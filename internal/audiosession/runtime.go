@@ -111,6 +111,10 @@ type PCMReceipt struct {
 	SourceEOF     bool
 	SinkSamples   uint64
 	Cutoff        bool
+
+	// SourceStopRequested records whether Runtime accepted StopSourceEffect
+	// before claiming this result.
+	SourceStopRequested bool
 }
 
 var (
@@ -304,8 +308,12 @@ func (r *Runtime) claimFailureLocked(s *resource) (Completion, bool) {
 
 func pcmReceiptLocked(s *resource, cutoff bool) PCMReceipt {
 	return PCMReceipt{
-		SampleRate: s.pcmRate, SourceSamples: s.sourceSamples.Load(),
-		SourceEOF: s.sourceEOF, SinkSamples: s.sinkSamples.Load(), Cutoff: cutoff,
+		SampleRate:          s.pcmRate,
+		SourceSamples:       s.sourceSamples.Load(),
+		SourceEOF:           s.sourceEOF,
+		SinkSamples:         s.sinkSamples.Load(),
+		Cutoff:              cutoff,
+		SourceStopRequested: s.stopStarted,
 	}
 }
 

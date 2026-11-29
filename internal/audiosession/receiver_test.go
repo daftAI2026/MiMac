@@ -298,7 +298,7 @@ func TestReceiverWatchFailureCancelsBlockedReadWithoutSecondToggle(t *testing.T)
 
 	close(stopTarget)
 	failed := waitCompletion(t, r)
-	if !errors.Is(failed.Err, fault) || FailureStage(failed.Err) != "receiver_watch" {
+	if failed.PCMReceipt.SourceStopRequested || !errors.Is(failed.Err, fault) || FailureStage(failed.Err) != "receiver_watch" {
 		t.Fatalf("receiver watch failure was lost: %+v", failed)
 	}
 	effects, err := core.Step(failed.Event)
@@ -378,8 +378,8 @@ func TestReceiverWatchIsJoinedBeforeNormalDrainCompletion(t *testing.T) {
 	}
 	close(watchRelease)
 	drained := waitCompletion(t, r)
-	if drained.Err != nil {
-		t.Fatalf("late watcher error polluted normal drain: %+v", drained)
+	if !drained.PCMReceipt.SourceStopRequested || drained.Err != nil {
+		t.Fatalf("late watcher error polluted normal drain or lost the stop receipt: %+v", drained)
 	}
 	waitSignal(t, watchExited)
 	finish, err := core.Step(drained.Event)

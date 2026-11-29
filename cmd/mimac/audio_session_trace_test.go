@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,6 +46,24 @@ func TestAudioCompletionTraceAddsOnlyFixedPCMReceipt(t *testing.T) {
 	prepared := audioCompletionTraceRecord(at, 42, 7, 2, "prepared", nil, receipt)
 	if prepared != audioTraceRecord(at, 42, 7, 0, 2, "prepared", nil) {
 		t.Fatalf("non-terminal completion unexpectedly recorded PCM receipt: %q", prepared)
+	}
+}
+
+func TestReceiverStopReceiptNamesHostStageWithoutTargetPayload(t *testing.T) {
+	for _, tc := range []struct {
+		stop bool
+		want string
+	}{{false, "source_stop_requested=0"}, {true, "source_stop_requested=1"}} {
+		r := audiosession.PCMReceipt{SourceStopRequested: tc.stop}
+		line := audioCompletionTraceRecord(time.Unix(0, 0), 1, 2, 3, "failed",
+			fmt.Errorf("private target text: %w", errCompatReceiverStopped), r)
+		if !strings.Contains(line, tc.want) || strings.Contains(line, "private") {
+			t.Fatalf("incorrect terminal receipt %q", line)
+		}
+		other := audioCompletionTraceRecord(time.Unix(0, 0), 1, 2, 3, "failed", errors.New("other"), r)
+		if strings.Contains(other, "source_stop_requested") {
+			t.Fatalf("unrelated completion changed: %q", other)
+		}
 	}
 }
 

@@ -47,6 +47,9 @@ func audioCompletionTraceRecord(at time.Time, pid int, generation, session uint6
 			receipt.SampleRate, receipt.SourceSamples, boolNumber(receipt.SourceEOF),
 			receipt.SinkSamples, boolNumber(receipt.Cutoff))
 	}
+	if event == "failed" && errors.Is(err, errCompatReceiverStopped) {
+		line += fmt.Sprintf(" source_stop_requested=%d", boolNumber(receipt.SourceStopRequested))
+	}
 	return line
 }
 
