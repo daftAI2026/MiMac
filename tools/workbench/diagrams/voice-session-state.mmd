@@ -6,6 +6,7 @@ flowchart TD
     pending -->|先松键、换设备或换动作| withdraw["撤销本按，丢弃尚未交付的声音"]
     withdraw --> idle
     admission -->|其他不满足条件的按压| idle
+    preparing -.->|Runtime 首次接纳本 token| observers["绑定本按的编辑器观察器与保存选项"]
     preparing -->|准备回调到达| prepared["SourcePrepared(token, resourceID)"]
     draining -->|允许尾段时准备回调到达| prepared
     cancel -->|取消后的迟到回调| prepared
@@ -19,12 +20,15 @@ flowchart TD
     handoff -->|同一接收端恢复| capturing
     handoff -->|已换进程或音频设备| cancel
     handoff -->|确认已停读且仍按住| keepSource
-    capturing -->|豆包提前停止且仍按住| keepSource["释放目标快捷键，继续收本次按压的音频"]
+    capturing -->|受支持的输入法确认提前停读且仍按住| keepSource["释放目标快捷键，继续收本次按压的音频"]
     keepSource -->|断连或取消| cancel
     keepSource -->|物理松开并收到完整尾段| retained["保留一份中断录音，结束会话"]
     retained --> idle
-    retained -.->|确认用户已切换输入位置| recovery["已安装的本机模型后台识别整句"]
+    retained -.->|豆包且确认用户已切换输入位置| recovery["已安装的本机模型后台识别整句"]
     recovery -->|完成且仍是最近一次中断| destination{"当前有可写目标，且与原字段明确不同？"}
+    retained -.->|微信输入法的原读端确认停读| wetypeRecovery["用已安装的本机模型恢复本句"]
+    wetypeRecovery -->|原字段仍为空、当前字段可验证为空、仍为本按| insert
+    wetypeRecovery -->|无法确认可安全写入| menu
     destination -->|是；未被下一按取代| insert["向当前字段写入一次"]
     destination -->|无法确认可安全写入| menu["菜单栏可主动复制"]
     draining -->|匹配 token 的 SourceDrained| finish["关闭 gate、释放资源并结束会话"]

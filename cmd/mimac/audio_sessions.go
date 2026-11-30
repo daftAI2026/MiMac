@@ -39,9 +39,7 @@ type audioSessionHost struct {
 	observeWeTypeEditor func() recoverySelectionObserver
 	historyPolicy       func(bridge.SessionToken) *historyPress
 	historyPresses      sync.Map // bridge.SessionToken -> *historyPress, removed on terminal/cancel.
-	preparedPresses     sync.Map // bridge.SessionToken -> struct{}, one preparation owner per active press.
 	prepareMu           sync.Mutex
-	lastPreparedSession uint64 // monotonic Core session ID; rejects stale Prepare effects without reinitializing them.
 	interruptedFocus    interruptedFocusWatch
 	runtime             *audiosession.Runtime
 	deliver             func(bridge.SessionToken, string) error
@@ -64,7 +62,6 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 		}
 	case bridge.CloseGateEffect:
 		h.prepareMu.Lock()
-		h.preparedPresses.Delete(e.Token)
 		if val, ok := h.historyPresses.LoadAndDelete(e.Token); ok {
 			if p := val.(*historyPress); p.cancel != nil {
 				p.cancel()
@@ -82,68 +79,25 @@ func (h *audioSessionHost) prepareSource(effect bridge.PrepareSourceEffect) erro
 	token := effect.Token
 	h.prepareMu.Lock()
 	defer h.prepareMu.Unlock()
-	if _, exists := h.preparedPresses.Load(token); exists {
-		// A repeated/retired Core effect must not tear down resources admitted
-		// by the first one, even if Runtime reports an error on this call.
-		return h.runtime.Submit(effect)
+	admitted, err := h.runtime.Prepare(token)
+	if !admitted {
+		return err
 	}
-	if token.ID() <= h.lastPreparedSession {
-		// CloseGate and terminal completion retire the active marker, but a late
-		// duplicate must not create a new observer for an already handled press.
-		return h.runtime.Submit(effect)
-	}
-	h.lastPreparedSession = token.ID()
-	h.preparedPresses.Store(token, struct{}{})
-
-	var history *historyPress
-	historyAdded := false
 	if h.historyPolicy != nil {
 		if press := h.historyPolicy(token); press != nil {
-			_, loaded := h.historyPresses.LoadOrStore(token, press)
-			if !loaded {
-				history, historyAdded = press, true
-			}
+			h.historyPresses.Store(token, press)
 		}
 	}
-
-	var origin recoverySelectionObserver
-	if h.toolID == wetypeVoiceToolID && h.interruptedFocus.token != token {
+	if h.toolID == wetypeVoiceToolID {
 		observe := h.observeWeTypeEditor
 		if observe == nil {
 			observe = func() recoverySelectionObserver {
 				return textoutputRecoveryObserver{observer: textoutput.ObserveDictationSelectionWithEmptyFieldEvidence()}
 			}
 		}
-		origin = observe()
-	}
-	if err := h.runtime.Submit(effect); err != nil {
-		if errors.Is(err, audiosession.ErrResourceBusy) {
-			// Runtime can accept the same token after the older resource finishes.
-			// Keep this token's one captured origin and policy for that retry.
-			return err
-		}
-		h.preparedPresses.Delete(token)
-		if historyAdded {
-			h.historyPresses.CompareAndDelete(token, history)
-			if history.cancel != nil {
-				history.cancel()
-			}
-		}
-		if origin != nil {
-			_ = origin.Close()
-		}
-		return err
-	}
-	if origin != nil {
-		h.interruptedFocus.start(token, origin, nil)
+		h.interruptedFocus.start(token, observe(), nil)
 	}
 	return nil
-}
-
-func (h *audioSessionHost) retirePreparation(token bridge.SessionToken) {
-	h.prepareMu.Lock()
-	h.preparedPresses.Delete(token)
-	h.prepareMu.Unlock()
 }
 
 func (h *audioSessionHost) InputLevel(token bridge.SessionToken) (audiosession.InputLevel, bool) {
@@ -224,9 +178,13 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		prepare = func(ctx context.Context, token bridge.SessionToken) (audiosession.Resources, error) {
 			resources, err := prepareAudio(ctx, token)
 			if err == nil && ctx.Err() == nil {
+				// The factory may start as soon as Runtime admits the token. Read
+				// its retention policy after the host publishes that same admission.
+				host.prepareMu.Lock()
 				if record, ok := host.historyPresses.Load(token); ok {
 					resources.RetainRecording = record.(*historyPress).audio
 				}
+				host.prepareMu.Unlock()
 				if s.sourceCheck != nil {
 					resources = s.sourceCheck.Wrap(token, resources)
 				}
@@ -506,9 +464,6 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 						traceAudioSession(before.Generation, 0, before.Session.Token.ID(), "source_recovery_rearmed", completion.Err)
 					}
 					s.recoverFailedLiveAudio(connection)
-				}
-				if completion.Event == bridge.SourceFailed(completionToken) || completion.Event == bridge.SourceDrained(completionToken) {
-					host.retirePreparation(completionToken)
 				}
 				s.coordinator.resumeDeferredVoice()
 				s.report.Core = s.coordinator.report()

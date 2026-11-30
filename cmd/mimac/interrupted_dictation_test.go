@@ -228,9 +228,6 @@ func TestRejectedRepeatedPrepareKeepsFirstPressObservers(t *testing.T) {
 	if saved, ok := audioHost.historyPresses.Load(token); !ok || saved != press {
 		t.Fatal("rejected duplicate prepare removed the first history entry")
 	}
-	if _, ok := audioHost.preparedPresses.Load(token); !ok {
-		t.Fatal("rejected duplicate prepare removed the first preparation marker")
-	}
 
 	if err := audioHost.Submit(bridge.CloseGateEffect{Token: token}); err != nil {
 		t.Fatalf("close gate after shutdown: %v", err)
@@ -255,5 +252,58 @@ func TestAudioHostDoesNotCaptureWeTypeEditorForAnotherTool(t *testing.T) {
 	beginTranscriptAudioSession(t, host)
 	if observes != 0 || audioHost.interruptedFocus.origin != nil {
 		t.Fatalf("non-WeType route captured an extra editor anchor: calls=%d origin=%v", observes, audioHost.interruptedFocus.origin)
+	}
+}
+
+func TestRejectedNewPrepareDoesNotReplaceTheCurrentPressObservers(t *testing.T) {
+	host, _, _, _, _ := newTranscriptAudioHost(t, nil)
+	h := host.audioSession
+	h.toolID = wetypeVoiceToolID
+	editorCalls, historyCalls := 0, 0
+	h.observeWeTypeEditor = func() recoverySelectionObserver { editorCalls++; return &watchTestOrigin{pid: 27} }
+	h.historyPolicy = func(bridge.SessionToken) *historyPress { historyCalls++; return &historyPress{} }
+	first, token := beginTranscriptAudioSession(t, host)
+	// Advance only Core. Runtime still has its first source, so it must decline
+	// the next token, without touching this press's editor or history policy.
+	core := host.coordinator.core
+	if _, err := core.Step(bridge.SourceFailed(token)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.Step(bridge.VoiceEnded(first)); err != nil {
+		t.Fatal(err)
+	}
+	second, err := bridge.NewPressToken(first.Device(), toolShortcutsTestButton, first.PressID()+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = core.Step(bridge.VoiceBegan(second)); err != nil {
+		t.Fatal(err)
+	}
+	next := core.Snapshot().Session.Token
+	if next.ID() <= token.ID() {
+		t.Fatal("fixture did not advance Core")
+	}
+	if err = h.Submit(bridge.PrepareSourceEffect{Token: next}); !errors.Is(err, audiosession.ErrResourceBusy) {
+		t.Fatalf("second admission = %v", err)
+	}
+	if editorCalls != 1 || historyCalls != 1 {
+		t.Fatalf("rejected press initialized editor=%d history=%d", editorCalls, historyCalls)
+	}
+	if _, ok := h.historyPresses.Load(next); ok {
+		t.Fatal("rejected press owns a history record")
+	}
+	if err = h.Submit(bridge.CloseGateEffect{Token: token}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = h.Submit(bridge.PrepareSourceEffect{Token: next}); err != nil {
+			t.Fatalf("retrying next press: %v", err)
+		}
+	}
+	if editorCalls != 2 || historyCalls != 2 {
+		t.Fatalf("admitted retry initialized editor=%d history=%d", editorCalls, historyCalls)
+	}
+	if _, ok := h.historyPresses.Load(next); !ok {
+		t.Fatal("accepted retry lacks its history record")
 	}
 }

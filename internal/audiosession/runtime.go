@@ -229,34 +229,45 @@ func New(prepare Prepare) (*Runtime, error) {
 
 func (r *Runtime) Completions() <-chan Completion { return r.completions }
 
+// Prepare reports whether this call admitted a new session. Hosts can bind
+// per-press resources to that decision without duplicating Runtime's token state.
+func (r *Runtime) Prepare(token bridge.SessionToken) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return false, ErrClosed
+	}
+	if token.ID() == 0 || token.Device().Generation() == 0 {
+		return false, errors.New("audiosession: invalid session token")
+	}
+	if token.ID() <= r.lastSession {
+		return false, nil // A repeated/retired Core effect cannot reopen resources.
+	}
+	if r.active != nil && (r.active.ctx.Err() == nil || r.active.cleanupErr != nil || r.pending != nil) {
+		return false, errors.Join(ErrResourceBusy, r.active.cleanupErr)
+	}
+	ctx, cancel := context.WithCancel(r.ctx)
+	s := &resource{token: token, ctx: ctx, cancel: cancel, gate: make(chan struct{}), ready: make(chan struct{}), done: make(chan struct{})}
+	r.lastSession = token.ID()
+	if r.active != nil {
+		r.pending = s
+		return true, nil
+	}
+	r.active = s
+	go r.run(s)
+	return true, nil
+}
+
 // Submit only accepts control requests; it never waits for native Open, Read,
 // Stop, Drain or Close. Success means accepted, not completed or recognized.
 func (r *Runtime) Submit(effect bridge.Effect) error {
+	if e, ok := effect.(bridge.PrepareSourceEffect); ok {
+		_, err := r.Prepare(e.Token)
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch e := effect.(type) {
-	case bridge.PrepareSourceEffect:
-		if r.closed {
-			return ErrClosed
-		}
-		if e.Token.ID() == 0 || e.Token.Device().Generation() == 0 {
-			return errors.New("audiosession: invalid session token")
-		}
-		if e.Token.ID() <= r.lastSession {
-			return nil // A repeated/retired Core effect cannot reopen resources.
-		}
-		if r.active != nil && (r.active.ctx.Err() == nil || r.active.cleanupErr != nil || r.pending != nil) {
-			return errors.Join(ErrResourceBusy, r.active.cleanupErr)
-		}
-		ctx, cancel := context.WithCancel(r.ctx)
-		s := &resource{token: e.Token, ctx: ctx, cancel: cancel, gate: make(chan struct{}), ready: make(chan struct{}), done: make(chan struct{})}
-		r.lastSession = e.Token.ID()
-		if r.active != nil {
-			r.pending = s
-			return nil
-		}
-		r.active = s
-		go r.run(s)
 	case bridge.OpenGateEffect:
 		if s := r.match(e.Token); s != nil && !s.finished && !s.gateOpened && s.ctx.Err() == nil {
 			s.gateOpened = true
