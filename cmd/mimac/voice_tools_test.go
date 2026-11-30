@@ -273,13 +273,15 @@ func TestDiscoveryRestartAndStopCannotRevivePendingSelection(t *testing.T) {
 	}
 }
 
-func TestBusyCleanupAndQuitDiscardPendingInputSourceSelection(t *testing.T) {
+func TestBusyCleanupRetainsAndQuitDiscardsPendingInputSourceSelection(t *testing.T) {
 	tests := []struct {
-		name       string
-		prepare    func(*shell)
-		wantStatus string
+		name            string
+		prepare         func(*shell)
+		wantStatus      string
+		wantPending     bool
+		retryAfterClear bool
 	}{
-		{name: "route transition busy", prepare: func(s *shell) { s.remoteState.cleanupInFlight = true }, wantStatus: inputSourceDeferredToolError},
+		{name: "route transition busy", prepare: func(s *shell) { s.remoteState.cleanupInFlight = true }, wantStatus: inputSourceWaitingToolError, wantPending: true, retryAfterClear: true},
 		{name: "audio quit pending", prepare: func(s *shell) { s.audioQuitPending = true }, wantStatus: inputSourceDeferredToolError},
 		{name: "cleanup failed", prepare: func(s *shell) { s.audioSession = &audioSessionHost{}; s.report.AudioCleanupFailed = true }, wantStatus: inputSourceCleanupFailedToolError},
 		{name: "quit", prepare: func(s *shell) { s.closing = true }},
@@ -306,8 +308,16 @@ func TestBusyCleanupAndQuitDiscardPendingInputSourceSelection(t *testing.T) {
 			if s.toolError != test.wantStatus {
 				t.Fatalf("completion status = %q, want %q", s.toolError, test.wantStatus)
 			}
-			if s.pendingInputSource != nil {
-				t.Fatal("ineligible intent was retained for a later automatic retry")
+			if (s.pendingInputSource != nil) != test.wantPending {
+				t.Fatalf("pending intent = %v, want retained=%t", s.pendingInputSource, test.wantPending)
+			}
+			if test.retryAfterClear {
+				s.remoteState.cleanupInFlight = false
+				s.retryPendingInputSourceSelection()
+				if controller.current != testDoubaoSourceID || len(controller.selectCalls) != 1 || s.pendingInputSource != nil || s.toolError != "" {
+					t.Fatalf("transition completion did not apply the queued TIS choice: source=%q calls=%v pending=%v error=%q",
+						controller.current, controller.selectCalls, s.pendingInputSource, s.toolError)
+				}
 			}
 		})
 	}

@@ -201,6 +201,11 @@ func (s *shell) watchLiveAudio(connection *liveAudioConnection) {
 // source returns PCM in a matching session; a route that fails before producing
 // audio cannot rearm itself into an unattended retry loop.
 func (s *shell) recoverFailedLiveAudio(connection *liveAudioConnection) bool {
+	if s != nil && connection != nil && s.liveAudio.connection == connection {
+		// Audio completion also clears Core's active-session barrier. Retry an
+		// explicit TIS selection deferred behind that same session.
+		s.retryPendingInputSourceSelection()
+	}
 	if s == nil || connection == nil || s.liveAudio.connection != connection || s.liveAudio.recoveryAttempted ||
 		s.liveAudio.retiring || s.audioSession == nil || s.plugins == nil || !s.plugins.Active(audioSessionPlugin) ||
 		s.plugins.Failure(audioSessionPlugin) != nil || s.report.AudioCleanupFailed ||

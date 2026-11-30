@@ -498,6 +498,12 @@ func (s *shell) remoteDeviceEvent(event xiaomi.MonitorEvent) {
 			}
 			s.queueRemoteReserve(event.Device.Generation())
 		}
+		for _, edge := range event.Edges {
+			if edge.Kind == xiaomi.EdgeUp {
+				s.retryPendingInputSourceSelection()
+				break
+			}
+		}
 		return
 	}
 	if event.State == xiaomi.MonitorStateDisconnected &&
@@ -537,12 +543,15 @@ func (s *shell) queueRemoteReserve(generation uint64) {
 			s.remoteState.reserveQueuedSequence = 0
 		}
 		if s.remoteState.reserveQueueSequence != queueSequence || s.remoteState.reservationRetry.epoch != retryEpoch {
+			s.retryPendingInputSourceSelection()
 			return
 		}
 		if s.closing || s.powerInputBlocked() || !s.remoteEnabled() || s.remoteState.cleanupInFlight || s.remoteState.stopPending {
+			s.retryPendingInputSourceSelection()
 			return
 		}
 		if s.remoteState.reservationRetry.blocks(generation) {
+			s.retryPendingInputSourceSelection()
 			return
 		}
 		if err := s.acquireRemoteReservation(generation, false); err != nil {
@@ -552,6 +561,9 @@ func (s *shell) queueRemoteReserve(generation uint64) {
 				s.remoteState.err = err
 			}
 		}
+		// The queued reservation is no longer a barrier. Complete an explicit
+		// input-source choice before the refreshed route starts using the target.
+		s.retryPendingInputSourceSelection()
 		s.syncVoiceBinding()
 		s.refreshRemoteOutput(false)
 		s.invalidateDeviceView()
@@ -678,9 +690,11 @@ func (s *shell) finishRemoteDisconnect(sequence uint64, generation uint64, host 
 	}
 	s.remoteState.cleanupInFlight = false
 	if audioErr != nil {
+		s.finishInputSourceHandoff(host, audioErr)
 		s.remoteState.err = audioErr
 		s.report.AudioCleanupFailed = true
 		s.report.AudioError = audioErr.Error()
+		s.retryPendingInputSourceSelection()
 		s.invalidateDeviceView()
 		return
 	}
@@ -689,21 +703,25 @@ func (s *shell) finishRemoteDisconnect(sequence uint64, generation uint64, host 
 	}
 	if s.plugins.Active(audioSessionPlugin) {
 		if err := s.plugins.Disable(audioSessionPlugin); err != nil {
+			s.finishInputSourceHandoff(host, err)
 			s.remoteState.err = err
 			s.report.AudioCleanupFailed = true
 			s.report.AudioError = err.Error()
+			s.retryPendingInputSourceSelection()
 			s.invalidateDeviceView()
 			return
 		}
 	} else if s.audioSession == host {
 		s.detachAudioSession(host)
 	}
+	s.finishInputSourceHandoff(host, nil)
 	// Do not restore the device mapping until the output adapter has confirmed
 	// that its synthesized key ledger is empty and its target is closed.
 	if s.plugins.Active(outputPlugin) {
 		if err := s.plugins.Disable(outputPlugin); err != nil {
 			s.outputNeedsRestart = true
 			s.remoteState.err = err
+			s.retryPendingInputSourceSelection()
 			s.invalidateDeviceView()
 			return
 		}
@@ -711,6 +729,7 @@ func (s *shell) finishRemoteDisconnect(sequence uint64, generation uint64, host 
 	if s.remoteState.reservation != nil && s.remoteState.reservationGeneration == generation {
 		if err := s.remoteState.reservation.Close(); err != nil {
 			s.remoteState.err = err
+			s.retryPendingInputSourceSelection()
 			s.invalidateDeviceView()
 			return
 		}
@@ -731,6 +750,10 @@ func (s *shell) finishRemoteDisconnect(sequence uint64, generation uint64, host 
 			}
 		}
 	}
+	// A pending explicit source choice may have waited for this cleanup even
+	// when no audio host was attached to the disconnect. Complete it before
+	// refreshing the replacement route.
+	s.retryPendingInputSourceSelection()
 	s.refreshRemoteOutput(false)
 	s.stopForPowerWhenReady()
 	s.invalidateDeviceView()

@@ -88,6 +88,7 @@ type pendingVoiceToolSelection struct {
 
 const (
 	inputSourceDeferredToolError      = "请在当前操作结束后重新选择此工具"
+	inputSourceWaitingToolError       = "当前操作结束后会自动切换输入法"
 	inputSourceFailedToolError        = "请在系统设置中检查输入法后重选"
 	inputSourceCleanupFailedToolError = "语音清理未完成，请先恢复再重选"
 )
@@ -449,31 +450,55 @@ func (s *shell) finishPendingInputSourceSelection(tool *voiceTool, sequence uint
 	if pending.retiringHost != nil {
 		return // The explicit switch owns both discovery and retirement.
 	}
-	s.pendingInputSource = nil
+	if s.closing || s.audioQuitPending {
+		// App/audio shutdown is terminal for this selection intent. Do not let a
+		// late discovery completion or cleanup callback change TIS during quit.
+		s.pendingInputSource = nil
+		s.toolError = inputSourceDeferredToolError
+		return
+	}
 	if _, required := requiredInputSourceForSelection(tool); !required {
+		s.pendingInputSource = nil
 		return
 	}
 	if s.inputSourceCleanupFailed() {
+		s.pendingInputSource = nil
 		s.toolError = inputSourceCleanupFailedToolError
 		return
 	}
 	if s.inputSourceTransitionBusy(tool) {
-		s.toolError = inputSourceDeferredToolError
+		// Keep the explicit choice until its remaining host-thread barriers
+		// settle. A later reservation, key-up, route, or session completion
+		// retries this same selection; a failed TIS request consumes it below.
+		s.toolError = inputSourceWaitingToolError
 		return
 	}
+	s.pendingInputSource = nil
 	if err := s.ensureVoiceInputSource(tool); err != nil {
 		s.toolError = inputSourceFailedToolError
 		return
 	}
-	if s.toolError == inputSourceDeferredToolError || s.toolError == inputSourceFailedToolError || s.toolError == inputSourceCleanupFailedToolError {
+	if s.toolError == inputSourceDeferredToolError || s.toolError == inputSourceWaitingToolError ||
+		s.toolError == inputSourceFailedToolError || s.toolError == inputSourceCleanupFailedToolError {
 		s.toolError = ""
 	}
+}
+
+func (s *shell) retryPendingInputSourceSelection() {
+	if s == nil || s.closing || s.audioQuitPending {
+		return
+	}
+	pending := s.pendingInputSource
+	if pending == nil || pending.retiringHost != nil || pending.tool == nil || pending.tool.busy {
+		return
+	}
+	s.finishPendingInputSourceSelection(pending.tool, pending.sequence)
 }
 
 // Called on the host thread after closing and detaching the previous route.
 func (s *shell) finishInputSourceHandoff(host *audioSessionHost, closeErr error) {
 	pending := s.pendingInputSource
-	if pending == nil || pending.retiringHost != host {
+	if host == nil || pending == nil || pending.retiringHost != host {
 		return
 	}
 	if closeErr != nil {
@@ -578,11 +603,14 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 	if s.closing || s.toolLoadFailed || !slices.Contains(s.tools, tool) || !tool.active {
 		return errors.New("voice tool selection unavailable")
 	}
-	// Re-selecting the target while its previous route is retiring must keep
-	// the original handoff alive. Its completion is the only switch owner.
-	if pending := s.pendingInputSource; s.currentVoiceTool == tool.id && pending != nil && pending.tool == tool &&
-		pending.sequence == tool.sequence && pending.retiringHost != nil && pending.retiringHost == s.audioSession {
-		return nil
+	// Re-selecting a target must keep its existing handoff or safe wait alive.
+	if pending := s.pendingInputSource; s.currentVoiceTool == tool.id && pending != nil && pending.tool == tool && pending.sequence == tool.sequence {
+		if pending.retiringHost != nil && pending.retiringHost == s.audioSession {
+			return nil // The previous owner still controls this handoff.
+		}
+		if pending.retiringHost == nil && (tool.busy || s.inputSourceTransitionBusy(tool)) {
+			return nil // Keep the explicit choice queued until the current owner settles.
+		}
 	}
 	s.pendingInputSource = nil
 	if s.currentVoiceTool == tool.id {
