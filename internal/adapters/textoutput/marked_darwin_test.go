@@ -31,6 +31,8 @@ type markedMockAX struct {
 	secureEventInput   bool
 	contentUnits       []uint16
 	markedRanges       []nativeRange
+	selectedRange      nativeRange
+	attributeErrors    map[string]int32
 	markedRangeIndex   int
 	parameterQueries   []nativeRange
 	parameterizedNames []string
@@ -42,12 +44,16 @@ type markedMockAX struct {
 func newMarkedMockAX(content string, ranges ...nativeRange) *markedMockAX {
 	contentUnits := utf16.Encode([]rune(content))
 	m := &markedMockAX{
-		objects:      make(map[uintptr]markedMockObject),
-		refs:         make(map[uintptr]int),
-		pid:          int32(len(contentUnits) + 1), // synthetic identity; no process is queried
-		focusedKey:   "original-editor",
-		contentUnits: contentUnits,
-		markedRanges: append([]nativeRange(nil), ranges...),
+		objects:         make(map[uintptr]markedMockObject),
+		refs:            make(map[uintptr]int),
+		pid:             int32(len(contentUnits) + 1), // synthetic identity; no process is queried
+		focusedKey:      "original-editor",
+		contentUnits:    contentUnits,
+		markedRanges:    append([]nativeRange(nil), ranges...),
+		attributeErrors: make(map[string]int32),
+	}
+	if len(ranges) > 0 {
+		m.selectedRange = nativeRange{location: ranges[0].location + ranges[0].length}
 	}
 	m.api = &nativeAPI{
 		createApplication: func(pid int32) uintptr {
@@ -206,6 +212,9 @@ func (m *markedMockAX) copyAttributeValue(element, attribute uintptr, output *ui
 	name := m.objects[attribute].text
 	m.attributeReads = append(m.attributeReads, name)
 	owner := m.objects[element]
+	if code, ok := m.attributeErrors[name]; ok {
+		return code
+	}
 	switch {
 	case owner.kind == "application" && name == "AXFocusedUIElement":
 		*output = m.alloc(markedMockObject{kind: "element", pid: owner.pid, key: m.focusedKey})
@@ -223,6 +232,9 @@ func (m *markedMockAX) copyAttributeValue(element, attribute uintptr, output *ui
 		}
 		m.markedRangeIndex++
 		*output = m.alloc(markedMockObject{kind: "axvalue", rangeValue: m.markedRanges[index]})
+		return axErrorSuccess
+	case owner.kind == "element" && name == "AXSelectedTextRange":
+		*output = m.alloc(markedMockObject{kind: "axvalue", rangeValue: m.selectedRange})
 		return axErrorSuccess
 	}
 	*output = 0
@@ -284,6 +296,83 @@ func (m *markedMockAX) newField(t *testing.T, anchor int64) markedTextField {
 	}
 }
 
+func TestMarkedTextElementValidationDoesNotRequireWritableAXSelectedText(t *testing.T) {
+	r := nativeRange{location: 4, length: 0}
+	mock := newMarkedMockAX("old text", r)
+	field := mock.newField(t, r.location)
+	settableCalls := 0
+	mock.api.isAttributeSettable = func(uintptr, uintptr, *uint8) int32 {
+		settableCalls++
+		return axErrorSuccess
+	}
+
+	if err := validateMarkedTextElement(mock.api, field.element); err != nil {
+		t.Fatalf("read-only editor validation = %v, want nil", err)
+	}
+	if settableCalls != 0 {
+		t.Fatalf("caption validation checked %d writable AX attributes, want none", settableCalls)
+	}
+	for _, name := range mock.attributeReads {
+		if name == "AXSelectedText" || name == "AXValue" {
+			t.Fatalf("read-only validation inspected editor content attribute %q", name)
+		}
+	}
+}
+
+func TestMarkedTextStatusSeparatesUnsupportedSecureAndFocusExit(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		err  error
+		want MarkedTextWatchStatus
+	}{
+		{name: "unsupported marked range", err: errMarkedTextUnsupported, want: MarkedTextWatchUnsupported},
+		{name: "secure input", err: ErrSecureInput, want: MarkedTextWatchSecure},
+		{name: "focus changed", err: ErrTargetChanged, want: MarkedTextWatchFocusChanged},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := markedTextWatchStatusForError(test.err); got != test.want {
+				t.Fatalf("status(%v) = %q, want %q", test.err, got.Code(), test.want.Code())
+			}
+		})
+	}
+}
+
+func TestMarkedTextQueryErrorIsReclassifiedWhenFocusOrSecurityChanges(t *testing.T) {
+	mock := newMarkedMockAX("synthetic marked text", nativeRange{})
+	field := mock.newField(t, 0)
+
+	if got := field.errorWithFocus(errMarkedTextUnsupported); !errors.Is(got, errMarkedTextUnsupported) {
+		t.Fatalf("same-field unsupported query error = %v, want preserved unsupported error", got)
+	}
+
+	field.frontmostPID = func() (int32, error) { return mock.pid + 1, nil }
+	if got := field.errorWithFocus(errMarkedTextUnsupported); !errors.Is(got, ErrTargetChanged) {
+		t.Fatalf("focus-raced unsupported query error = %v, want focus-changed", got)
+	}
+
+	field.frontmostPID = func() (int32, error) { return mock.pid, nil }
+	mock.secureEventInput = true
+	if got := field.errorWithFocus(errMarkedTextUnsupported); !errors.Is(got, ErrSecureInput) {
+		t.Fatalf("secure-raced unsupported query error = %v, want secure-input", got)
+	}
+}
+
+func TestUnsupportedMarkedRangeDoesNotReadAnyEditorText(t *testing.T) {
+	mock := newMarkedMockAX("synthetic marked text")
+	mock.attributeErrors["AXTextInputMarkedRange"] = axErrorAttrUnsupported
+	field := mock.newField(t, 0)
+
+	if _, err := field.markedRange(); !errors.Is(err, errMarkedTextUnsupported) {
+		t.Fatalf("markedRange() error = %v, want explicit unsupported code", err)
+	}
+	if got := markedTextWatchStatusForError(errMarkedTextUnsupported).Code(); got != "unsupported" {
+		t.Fatalf("unsupported status code = %q, want fixed unsupported", got)
+	}
+	if len(mock.parameterQueries) != 0 {
+		t.Fatalf("unsupported range triggered AXStringForRange reads: %#v", mock.parameterQueries)
+	}
+}
+
 func markedUTF16Length(text string) int64 {
 	return int64(len(utf16.Encode([]rune(text))))
 }
@@ -306,7 +395,7 @@ func TestMarkedDraftReadsOnlyTheOriginalMarkedRangeWithSurroundingText(t *testin
 		t.Fatalf("parameterized AX attributes = %#v, want only AXStringForRange", mock.parameterizedNames)
 	}
 	for _, name := range mock.attributeReads {
-		if name == "AXValue" || name == "AXSelectedText" || name == "AXSelectedTextRange" {
+		if name == "AXValue" || name == "AXSelectedText" {
 			t.Fatalf("draft path read unrelated editor attribute %q", name)
 		}
 	}
@@ -377,8 +466,12 @@ func TestMarkedDraftAbortsForSecureOrChangedFocusBeforeReadingText(t *testing.T)
 			field := mock.newField(t, r.location)
 			test.change(mock)
 
-			if got, stable, err := field.draft(); stable || !errors.Is(err, ErrTargetChanged) || got != "" {
-				t.Fatalf("draft() = (%q, %t, %v), want empty, unstable target-change abort", got, stable, err)
+			wantErr := ErrTargetChanged
+			if test.name != "different focused element" {
+				wantErr = ErrSecureInput
+			}
+			if got, stable, err := field.draft(); stable || !errors.Is(err, wantErr) || got != "" {
+				t.Fatalf("draft() = (%q, %t, %v), want empty, unstable %v abort", got, stable, err, wantErr)
 			}
 			for _, name := range mock.attributeReads {
 				if name == "AXTextInputMarkedRange" {

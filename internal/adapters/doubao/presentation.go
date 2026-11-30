@@ -41,6 +41,22 @@ func CaptureRecordingBarBaseline(pid int32, expectedExecutable string) *Recordin
 	return captureRecordingBarBaselineNative(pid, expectedExecutable)
 }
 
+// PrepareObservation arms the target app's window-created observer before the
+// caller posts its shortcut. Doubao remains eligible only after CG reports its
+// recorder onscreen.
+func (b *RecordingBarBaseline) PrepareObservation() error {
+	if b == nil || b.inner == nil {
+		return windowlease.ErrUnavailable
+	}
+	return b.inner.PrepareObservation()
+}
+
+func (b *RecordingBarBaseline) CloseObservation() {
+	if b != nil && b.inner != nil {
+		b.inner.CloseObservation()
+	}
+}
+
 func captureRecordingBarBaselineWithProbe(pid int32, checkIdentity func() error, probe windowlease.Probe) (*RecordingBarBaseline, error) {
 	baseline, err := windowlease.CaptureBaseline(pid, checkIdentity, probe)
 	if err != nil {

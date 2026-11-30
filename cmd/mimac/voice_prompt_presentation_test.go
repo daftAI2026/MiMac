@@ -93,10 +93,22 @@ func (l *voicePromptMaintainingTestLease) Maintain(ctx context.Context, sessionE
 }
 
 type voicePromptTestSuppressor struct {
-	called   chan struct{}
-	lease    voicePromptLease
-	blockFor time.Duration
-	calls    atomic.Int32
+	called       chan struct{}
+	lease        voicePromptLease
+	blockFor     time.Duration
+	prepareErr   error
+	calls        atomic.Int32
+	prepareCalls atomic.Int32
+	closeCalls   atomic.Int32
+}
+
+func (s *voicePromptTestSuppressor) PrepareObservation() error {
+	s.prepareCalls.Add(1)
+	return s.prepareErr
+}
+
+func (s *voicePromptTestSuppressor) CloseObservation() {
+	s.closeCalls.Add(1)
 }
 
 func (s *voicePromptTestSuppressor) Suppress(ctx context.Context) (voicePromptLease, string, error) {
@@ -154,6 +166,94 @@ func TestEarlyVoicePromptDiscoveryEndsWithItsOwnSession(t *testing.T) {
 	waitForVoicePromptSignal(t, stopped)
 	s.finishVoicePromptPresentation(token)
 	s.waitVoicePromptPresentationRestore()
+}
+
+func TestVoicePromptObservationIsPreparedBeforeSuppressionWorker(t *testing.T) {
+	suppressor := &voicePromptTestSuppressor{called: make(chan struct{})}
+	s := newVoicePromptTestShell(t, func(int32, string) voicePromptSuppressor { return suppressor })
+	token := voicePromptTestToken(t, "pre-key-observation", 1)
+
+	s.prepareVoicePromptPresentation()
+	if suppressor.prepareCalls.Load() != 1 || suppressor.calls.Load() != 0 {
+		t.Fatalf("pre-key state = prepared %d, suppress %d; want 1/0", suppressor.prepareCalls.Load(), suppressor.calls.Load())
+	}
+	s.syncVoicePromptPresentation(voiceOverlayFrame{Visible: true, Token: token, Phase: bridge.PhaseCapturing})
+	waitForVoicePromptSignal(t, suppressor.called)
+	if suppressor.prepareCalls.Load() != 1 || suppressor.calls.Load() != 1 {
+		t.Fatalf("worker state = prepared %d, suppress %d; want 1/1", suppressor.prepareCalls.Load(), suppressor.calls.Load())
+	}
+	s.stopVoicePromptPresentation()
+	s.waitVoicePromptPresentationRestore()
+}
+
+func TestVoicePromptPrepareFailureDoesNotStartSuppression(t *testing.T) {
+	prepareErr := errors.New("observer registration failed")
+	suppressor := &voicePromptTestSuppressor{called: make(chan struct{}), prepareErr: prepareErr}
+	s := newVoicePromptTestShell(t, func(int32, string) voicePromptSuppressor { return suppressor })
+	token := voicePromptTestToken(t, "observer-failure", 1)
+
+	s.prepareVoicePromptPresentation()
+	if s.voiceOverlay.voicePrompt.baseline != nil || suppressor.prepareCalls.Load() != 1 || suppressor.closeCalls.Load() != 1 {
+		t.Fatalf("failed preparation state = baseline %v, prepare %d, close %d", s.voiceOverlay.voicePrompt.baseline != nil, suppressor.prepareCalls.Load(), suppressor.closeCalls.Load())
+	}
+	s.syncVoicePromptPresentation(voiceOverlayFrame{Visible: true, Token: token, Phase: bridge.PhaseCapturing})
+	if suppressor.calls.Load() != 0 || len(s.voiceOverlay.voicePrompt.jobs) != 0 {
+		t.Fatalf("suppression started after failed preparation: calls=%d jobs=%d", suppressor.calls.Load(), len(s.voiceOverlay.voicePrompt.jobs))
+	}
+}
+
+func TestVoicePromptPendingObservationClosesOnShortPressOrCancellation(t *testing.T) {
+	tests := []struct {
+		name  string
+		close func(*shell)
+	}{
+		{name: "short press", close: func(s *shell) { s.syncVoicePromptPresentation(voiceOverlayFrame{}) }},
+		{name: "cancel before session", close: func(s *shell) { s.stopVoicePromptPresentation() }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			suppressor := &voicePromptTestSuppressor{called: make(chan struct{})}
+			s := newVoicePromptTestShell(t, func(int32, string) voicePromptSuppressor { return suppressor })
+			s.prepareVoicePromptPresentation()
+			if s.voiceOverlay.voicePrompt.baseline == nil || suppressor.prepareCalls.Load() != 1 {
+				t.Fatal("pre-key observation was not retained for the next session update")
+			}
+
+			test.close(s)
+			if s.voiceOverlay.voicePrompt.baseline != nil || suppressor.closeCalls.Load() != 1 || suppressor.calls.Load() != 0 {
+				t.Fatalf("pending observation after %s: baseline=%v close=%d suppress=%d", test.name, s.voiceOverlay.voicePrompt.baseline != nil, suppressor.closeCalls.Load(), suppressor.calls.Load())
+			}
+		})
+	}
+}
+
+func TestVoicePromptPendingObservationExpiresWithoutSuccessorSession(t *testing.T) {
+	closed := make(chan struct{})
+	var closeOnce sync.Once
+	var closeCalls, suppressCalls atomic.Int32
+	suppressor := newPreparedVoicePromptSuppressor(
+		func(context.Context) (voicePromptLease, string, error) {
+			suppressCalls.Add(1)
+			return nil, "suppressed", nil
+		},
+		func() error { return nil },
+		func() {
+			closeCalls.Add(1)
+			closeOnce.Do(func() { close(closed) })
+		},
+	).(*preparedVoicePromptSuppressor)
+	suppressor.pendingLimit = 15 * time.Millisecond
+	if err := suppressor.PrepareObservation(); err != nil {
+		t.Fatal(err)
+	}
+	waitForVoicePromptSignal(t, closed)
+	lease, outcome, err := suppressor.Suppress(context.Background())
+	if lease != nil || outcome != "unavailable" || !errors.Is(err, errVoicePromptObservationUnavailable) {
+		t.Fatalf("expired Suppress() = (lease %v, outcome %q, err %v)", lease != nil, outcome, err)
+	}
+	if closeCalls.Load() != 1 || suppressCalls.Load() != 0 {
+		t.Fatalf("expired observer state = close %d suppress %d, want 1/0", closeCalls.Load(), suppressCalls.Load())
+	}
 }
 
 func TestVoicePromptPresentationKeepsNaturalRestoresSeparateAcrossQuickSessions(t *testing.T) {

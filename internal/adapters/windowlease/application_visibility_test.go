@@ -51,6 +51,12 @@ func TestPositionLeaseWakesForFullyClassifiedRecorder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := baseline.PrepareObservation(); err != nil {
+		t.Fatalf("PrepareObservation() error = %v", err)
+	}
+	if state := probe.snapshot(); state.observerStarts != 1 || state.observerCloses != 0 {
+		t.Fatalf("pre-shortcut observer state = starts %d closes %d, want 1/0", state.observerStarts, state.observerCloses)
+	}
 	probe.putWindow(visibilityTestWindowRecord(true), true)
 	probe.incompleteFirstAXRead = true
 	probe.sendApplicationEvent(ApplicationEventWindowCreated)
@@ -66,9 +72,63 @@ func TestPositionLeaseWakesForFullyClassifiedRecorder(t *testing.T) {
 	}
 }
 
+func TestPreparedObservationClosesWhenNoSessionStarts(t *testing.T) {
+	t.Run("position lease", func(t *testing.T) {
+		probe := newVisibilityTestProbe()
+		baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := baseline.PrepareObservation(); err != nil {
+			t.Fatal(err)
+		}
+		baseline.CloseObservation()
+		if state := probe.snapshot(); state.observerStarts != 1 || state.observerCloses != 1 {
+			t.Fatalf("unclaimed observer state = starts %d closes %d, want 1/1", state.observerStarts, state.observerCloses)
+		}
+	})
+	t.Run("application visibility lease", func(t *testing.T) {
+		probe := newVisibilityTestProbe()
+		baseline := captureVisibilityTestBaseline(t, probe)
+		if err := baseline.PrepareObservation(); err != nil {
+			t.Fatal(err)
+		}
+		baseline.CloseObservation()
+		if state := probe.snapshot(); state.observerStarts != 1 || state.observerCloses != 1 {
+			t.Fatalf("unclaimed observer state = starts %d closes %d, want 1/1", state.observerStarts, state.observerCloses)
+		}
+	})
+}
+
+func TestPreparedPositionObservationClosesIfSessionIsAlreadyCancelled(t *testing.T) {
+	probe := newVisibilityTestProbe()
+	baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := baseline.PrepareObservation(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	lease, outcome, err := baseline.Suppress(ctx, visibilityTestEligible, time.Second, time.Millisecond, 0)
+	if lease != nil || outcome != OutcomeCancelled || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled Suppress() = (lease %v, outcome %q, err %v)", lease != nil, outcome, err)
+	}
+	if state := probe.snapshot(); state.observerStarts != 1 || state.observerCloses != 1 {
+		t.Fatalf("cancelled observer state = starts %d closes %d, want 1/1", state.observerStarts, state.observerCloses)
+	}
+}
+
 func TestWindowCreatedPrepaintClaimsExactOffscreenWindowAndRestoresOnWeTypeShow(t *testing.T) {
 	probe := newVisibilityTestProbe()
 	baseline := captureVisibilityTestBaseline(t, probe)
+	if err := baseline.PrepareObservation(); err != nil {
+		t.Fatalf("PrepareObservation() error = %v", err)
+	}
+	if state := probe.snapshot(); state.observerStarts != 1 || state.observerCloses != 0 {
+		t.Fatalf("pre-shortcut observer state = starts %d closes %d, want 1/0", state.observerStarts, state.observerCloses)
+	}
 	probe.putWindow(visibilityTestWindowRecord(false), true)
 	probe.sendApplicationEvent(ApplicationEventWindowCreated)
 	prepaintEligible := func(window Window) bool { return visibilityTestEligible(window) && !window.OnScreen }

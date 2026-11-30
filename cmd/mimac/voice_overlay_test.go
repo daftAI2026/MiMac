@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/dotscope"
 	"mimac.local/mimac/internal/platform/siriglass"
@@ -547,8 +548,9 @@ func TestLiveTextPreferencePublishesOnlyForTheCurrentDotSession(t *testing.T) {
 }
 
 type capturedMarkedTextWatch struct {
-	ctx   context.Context
-	draft func(string)
+	ctx    context.Context
+	draft  func(string)
+	status func(textoutput.MarkedTextWatchStatus)
 }
 
 func TestNativeMarkedTextWatchIsScopedToDoubaoAndWeTypeDotSessions(t *testing.T) {
@@ -561,8 +563,8 @@ func TestNativeMarkedTextWatchIsScopedToDoubaoAndWeTypeDotSessions(t *testing.T)
 			s.preferencesState.value.VoicePresentation = voicePresentationDotBar
 			s.preferencesState.value.ShowLiveText = true
 			watches := make([]capturedMarkedTextWatch, 0, 1)
-			s.voiceOverlay.watchMarked = func(ctx context.Context, onDraft func(string)) {
-				watches = append(watches, capturedMarkedTextWatch{ctx: ctx, draft: onDraft})
+			s.voiceOverlay.watchMarked = func(ctx context.Context, onDraft func(string), onStatus func(textoutput.MarkedTextWatchStatus)) {
+				watches = append(watches, capturedMarkedTextWatch{ctx: ctx, draft: onDraft, status: onStatus})
 			}
 			s.applyVoicePresentationSelection()
 			press := beginHostVoice(t, s)
@@ -571,6 +573,11 @@ func TestNativeMarkedTextWatchIsScopedToDoubaoAndWeTypeDotSessions(t *testing.T)
 			s.liveAudio.generation = token.Device().Generation()
 			if frame := s.voiceOverlayFrameAt(time.Now()); !frame.Visible || frame.Token != token || len(watches) != 1 {
 				t.Fatalf("marked-text watch did not start for active %s session: frame=%+v watches=%d", toolID, frame, len(watches))
+			}
+			watches[0].status(textoutput.MarkedTextWatchUnsupported)
+			s.voiceOverlayFrameAt(time.Now())
+			if got := textoutput.MarkedTextWatchStatus(s.voiceOverlay.markedText.reportedStatus.Load()); got != textoutput.MarkedTextWatchUnsupported {
+				t.Fatalf("caption watch status = %q, want current-session unsupported", got.Code())
 			}
 			watches[0].draft("合成预编辑")
 			if frame := s.voiceOverlayFrameAt(time.Now()); frame.InterimStable != "" || frame.InterimTentative != "合成预编辑" || frame.InterimClear {
@@ -610,8 +617,8 @@ func TestNativeMarkedTextWatchStopsOnPreferenceOrToolChange(t *testing.T) {
 	s.preferencesState.value.ShowLiveText = true
 	s.preferencesState.path = filepath.Join(t.TempDir(), "preferences.json")
 	watches := make([]capturedMarkedTextWatch, 0, 1)
-	s.voiceOverlay.watchMarked = func(ctx context.Context, onDraft func(string)) {
-		watches = append(watches, capturedMarkedTextWatch{ctx: ctx, draft: onDraft})
+	s.voiceOverlay.watchMarked = func(ctx context.Context, onDraft func(string), onStatus func(textoutput.MarkedTextWatchStatus)) {
+		watches = append(watches, capturedMarkedTextWatch{ctx: ctx, draft: onDraft, status: onStatus})
 	}
 	s.applyVoicePresentationSelection()
 	beginHostVoice(t, s)

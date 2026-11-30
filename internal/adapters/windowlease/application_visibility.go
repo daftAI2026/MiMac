@@ -39,6 +39,110 @@ type ApplicationEventSource interface {
 	Close()
 }
 
+type applicationEventRegistration struct {
+	mu     sync.Mutex
+	state  uint8
+	source ApplicationEventSource
+}
+
+const (
+	applicationEventsUnprepared uint8 = iota
+	applicationEventsPrepared
+	applicationEventsClaimed
+	applicationEventsClosed
+)
+
+func (r *applicationEventRegistration) prepare(pid int32, checkIdentity func() error, probe ApplicationVisibilityProbe) error {
+	if r == nil || pid <= 0 || checkIdentity == nil || probe == nil {
+		return ErrVisibilityUnavailable
+	}
+	r.mu.Lock()
+	switch r.state {
+	case applicationEventsPrepared:
+		r.mu.Unlock()
+		return nil
+	case applicationEventsClosed:
+		r.mu.Unlock()
+		return ErrVisibilityUnavailable
+	case applicationEventsClaimed:
+		r.mu.Unlock()
+		return ErrAlreadyUsed
+	}
+	r.mu.Unlock()
+	if err := checkIdentity(); err != nil {
+		return fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+	}
+	source, err := probe.WatchApplication(pid)
+	if err != nil || source == nil {
+		if source != nil {
+			source.Close()
+		}
+		if err == nil {
+			err = ErrVisibilityUnavailable
+		}
+		return fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
+	}
+	if err := checkIdentity(); err != nil {
+		source.Close()
+		return fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+	}
+	r.mu.Lock()
+	if r.state != applicationEventsUnprepared {
+		state := r.state
+		r.mu.Unlock()
+		source.Close()
+		if state == applicationEventsClosed {
+			return ErrVisibilityUnavailable
+		}
+		return ErrAlreadyUsed
+	}
+	r.source = source
+	r.state = applicationEventsPrepared
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *applicationEventRegistration) take() (ApplicationEventSource, bool, error) {
+	if r == nil {
+		return nil, false, ErrVisibilityUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch r.state {
+	case applicationEventsUnprepared:
+		r.state = applicationEventsClaimed
+		return nil, false, nil
+	case applicationEventsPrepared:
+		source := r.source
+		r.source = nil
+		r.state = applicationEventsClaimed
+		if source == nil {
+			return nil, true, ErrVisibilityUnavailable
+		}
+		return source, true, nil
+	case applicationEventsClosed:
+		return nil, true, ErrVisibilityUnavailable
+	default:
+		return nil, true, ErrAlreadyUsed
+	}
+}
+
+func (r *applicationEventRegistration) close() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	source := r.source
+	r.source = nil
+	if r.state != applicationEventsClaimed {
+		r.state = applicationEventsClosed
+	}
+	r.mu.Unlock()
+	if source != nil {
+		source.Close()
+	}
+}
+
 // ApplicationVisibilityProbe is optional so existing position leases retain
 // their current native dependencies and behavior.
 type ApplicationVisibilityProbe interface {
@@ -59,6 +163,7 @@ type HiddenBaseline struct {
 	checkIdentity func() error
 	probe         Probe
 	appProbe      ApplicationVisibilityProbe
+	events        applicationEventRegistration
 	focusedPID    int32
 	used          bool
 }
@@ -97,6 +202,24 @@ func CaptureHiddenBaseline(pid int32, checkIdentity func() error, probe Probe) (
 	return &HiddenBaseline{pid: pid, checkIdentity: checkIdentity, probe: probe, appProbe: appProbe, focusedPID: state.FocusedPID}, nil
 }
 
+// PrepareObservation registers the app-level AX observer before a caller
+// triggers the target. Suppress consumes this registration, including any
+// prepaint notification that arrives in the gap.
+func (b *HiddenBaseline) PrepareObservation() error {
+	if b == nil {
+		return ErrVisibilityUnavailable
+	}
+	return b.events.prepare(b.pid, b.checkIdentity, b.appProbe)
+}
+
+// CloseObservation releases an observer that was prepared for an action that
+// never produced a session.
+func (b *HiddenBaseline) CloseObservation() {
+	if b != nil {
+		b.events.close()
+	}
+}
+
 // Suppress claims one fresh, fully classified window. A CG window can precede
 // its AXWindows entry, so incomplete matches wait for the next event or bounded
 // observation rather than being treated as the recording panel.
@@ -128,25 +251,35 @@ func (b *HiddenBaseline) suppress(ctx context.Context, eligible, prepaintEligibl
 	}
 	b.used = true
 	b.mu.Unlock()
+	events, prepared, err := b.events.take()
+	if err != nil {
+		return nil, OutcomeUnavailable, err
+	}
+	transferEvents := false
+	defer func() {
+		if !transferEvents && events != nil {
+			events.Close()
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, err
 	}
 	if err := b.checkIdentity(); err != nil {
 		return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 	}
-	events, err := b.appProbe.WatchApplication(b.pid)
-	if err != nil || events == nil {
-		if err == nil {
-			err = ErrVisibilityUnavailable
+	if !prepared {
+		events, err = b.appProbe.WatchApplication(b.pid)
+		if err != nil || events == nil {
+			if events != nil {
+				events.Close()
+				events = nil
+			}
+			if err == nil {
+				err = ErrVisibilityUnavailable
+			}
+			return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
 		}
-		return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
 	}
-	transferEvents := false
-	defer func() {
-		if !transferEvents {
-			events.Close()
-		}
-	}()
 
 	deadline := time.NewTimer(observeLimit)
 	defer deadline.Stop()

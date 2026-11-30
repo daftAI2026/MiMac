@@ -25,6 +25,21 @@ func CaptureRecordingBarVisibilityBaseline(pid int32, expectedExecutable string)
 	return captureRecordingBarVisibilityBaselineNative(pid, expectedExecutable)
 }
 
+// PrepareObservation arms the exact WeType app observer before the caller
+// posts its shortcut, so a queued AXWindowCreated event can still see prepaint.
+func (b *RecordingBarVisibilityBaseline) PrepareObservation() error {
+	if b == nil || b.inner == nil {
+		return windowlease.ErrVisibilityUnavailable
+	}
+	return b.inner.PrepareObservation()
+}
+
+func (b *RecordingBarVisibilityBaseline) CloseObservation() {
+	if b != nil && b.inner != nil {
+		b.inner.CloseObservation()
+	}
+}
+
 func (b *RecordingBarVisibilityBaseline) Suppress(ctx context.Context) (*RecordingBarVisibilitySuppression, PresentationOutcome, error) {
 	if b == nil || b.inner == nil {
 		return nil, windowlease.OutcomeUnavailable, ErrPresentationUnavailable

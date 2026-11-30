@@ -112,6 +112,7 @@ type Baseline struct {
 	checkIdentity func() error
 	probe         Probe
 	existing      map[uint32]struct{}
+	events        applicationEventRegistration
 	used          bool
 }
 
@@ -140,6 +141,28 @@ func CaptureBaseline(pid int32, checkIdentity func() error, probe Probe) (*Basel
 	return &Baseline{pid: pid, checkIdentity: checkIdentity, probe: probe, existing: copyOfIDs}, nil
 }
 
+// PrepareObservation registers the app-level AX observer before a caller
+// triggers the target. Suppress consumes this registration and any queued
+// creation notification.
+func (b *Baseline) PrepareObservation() error {
+	if b == nil {
+		return ErrUnavailable
+	}
+	watcher, ok := b.probe.(ApplicationVisibilityProbe)
+	if !ok {
+		return ErrUnavailable
+	}
+	return b.events.prepare(b.pid, b.checkIdentity, watcher)
+}
+
+// CloseObservation releases an observer prepared for an action that never
+// produced a session.
+func (b *Baseline) CloseObservation() {
+	if b != nil {
+		b.events.close()
+	}
+}
+
 func (b *Baseline) Suppress(ctx context.Context, eligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration) (*Lease, Outcome, error) {
 	return b.suppress(ctx, eligible, observeLimit, pollInterval, stableInterval, false)
 }
@@ -164,6 +187,13 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 	}
 	b.used = true
 	b.mu.Unlock()
+	appEvents, prepared, err := b.events.take()
+	if err != nil {
+		return nil, OutcomeUnavailable, err
+	}
+	if appEvents != nil {
+		defer appEvents.Close()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, err
 	}
@@ -177,11 +207,19 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 	// A fully classified recorder can be parked on first sight. Wake on window
 	// creation when the target supports it; the ticker also covers delayed AX data.
 	var notices <-chan ApplicationNotice
-	if watcher, ok := b.probe.(ApplicationVisibilityProbe); ok && stableInterval == 0 {
-		if events, err := watcher.WatchApplication(b.pid); err == nil && events != nil {
-			defer events.Close()
-			notices = events.Events()
+	if !prepared && stableInterval == 0 {
+		if watcher, ok := b.probe.(ApplicationVisibilityProbe); ok {
+			appEvents, err = watcher.WatchApplication(b.pid)
+			if err == nil && appEvents != nil {
+				defer appEvents.Close()
+			} else if appEvents != nil {
+				appEvents.Close()
+				appEvents = nil
+			}
 		}
+	}
+	if appEvents != nil {
+		notices = appEvents.Events()
 	}
 	var candidateID uint32
 	var stableSince time.Time

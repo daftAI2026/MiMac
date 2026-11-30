@@ -102,6 +102,26 @@ func TestRecordingBarPresentationSuppressesOnlyOneNewSemanticWindow(t *testing.T
 	}
 }
 
+func TestRecordingBarPresentationRequiresWindowToBeOnScreen(t *testing.T) {
+	const pid = int32(42)
+	probe := newFakePresentationProbe()
+	baseline, err := captureRecordingBarBaseline(pid, func() error { return nil }, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offscreen := testRecordingWindow(11, pid, presentationPoint{x: 12, y: 13}, true)
+	offscreen.onScreen = false
+	probe.add(offscreen)
+
+	lease, outcome, err := suppressDoubaoForTest(baseline, context.Background(), 5*time.Millisecond, time.Millisecond, 0)
+	if err != nil || lease != nil || outcome != OutcomeUnchanged {
+		t.Fatalf("offscreen Doubao candidate = (lease %v, outcome %q, err %v), want unchanged", lease != nil, outcome, err)
+	}
+	if got := probe.counts().writes; got != 0 {
+		t.Fatalf("offscreen Doubao candidate triggered %d position writes, want 0", got)
+	}
+}
+
 func TestRecordingBarPresentationExcludesExistingAndAmbiguousWindows(t *testing.T) {
 	const pid = int32(42)
 	tests := []struct {

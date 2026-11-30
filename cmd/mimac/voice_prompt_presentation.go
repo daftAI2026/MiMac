@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"mimac.local/mimac/internal/adapters/doubao"
@@ -19,8 +21,14 @@ type voicePromptLease interface {
 }
 
 type voicePromptSuppressor interface {
+	PrepareObservation() error
+	CloseObservation()
 	Suppress(context.Context) (voicePromptLease, string, error)
 }
+
+const voicePromptPendingObservationLimit = 2 * time.Second
+
+var errVoicePromptObservationUnavailable = errors.New("voice prompt observation unavailable")
 
 type voicePromptLeaseMaintainer interface {
 	Maintain(context.Context, <-chan struct{}) error
@@ -36,18 +44,125 @@ func (suppress suppressRecordingWindow) Suppress(ctx context.Context) (voiceProm
 	return suppress(ctx)
 }
 
+func (suppressRecordingWindow) PrepareObservation() error { return nil }
+func (suppressRecordingWindow) CloseObservation()         {}
+
+type preparedVoicePromptSuppressor struct {
+	mu           sync.Mutex
+	suppress     func(context.Context) (voicePromptLease, string, error)
+	prepare      func() error
+	close        func()
+	pendingLimit time.Duration
+	timer        *time.Timer
+	prepared     bool
+	consumed     bool
+	closed       bool
+}
+
+func newPreparedVoicePromptSuppressor(
+	suppress func(context.Context) (voicePromptLease, string, error),
+	prepare func() error,
+	close func(),
+) voicePromptSuppressor {
+	return &preparedVoicePromptSuppressor{
+		suppress: suppress, prepare: prepare, close: close,
+		pendingLimit: voicePromptPendingObservationLimit,
+	}
+}
+
+func (s *preparedVoicePromptSuppressor) PrepareObservation() error {
+	if s == nil || s.suppress == nil || s.prepare == nil {
+		return errVoicePromptObservationUnavailable
+	}
+	s.mu.Lock()
+	if s.closed || s.consumed {
+		s.mu.Unlock()
+		return errVoicePromptObservationUnavailable
+	}
+	if s.prepared {
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+	if err := s.prepare(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.closed || s.consumed {
+		s.mu.Unlock()
+		if s.close != nil {
+			go s.close()
+		}
+		return errVoicePromptObservationUnavailable
+	}
+	s.prepared = true
+	limit := s.pendingLimit
+	if limit <= 0 {
+		limit = voicePromptPendingObservationLimit
+	}
+	s.timer = time.AfterFunc(limit, s.expire)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *preparedVoicePromptSuppressor) CloseObservation() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.consumed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	closePrepared := s.prepared
+	s.prepared = false
+	close := s.close
+	s.mu.Unlock()
+	if closePrepared && close != nil {
+		go close()
+	}
+}
+
+func (s *preparedVoicePromptSuppressor) Suppress(ctx context.Context) (voicePromptLease, string, error) {
+	if s == nil {
+		return nil, "unavailable", errVoicePromptObservationUnavailable
+	}
+	s.mu.Lock()
+	if !s.prepared || s.closed || s.consumed {
+		s.mu.Unlock()
+		return nil, "unavailable", errVoicePromptObservationUnavailable
+	}
+	s.prepared = false
+	s.consumed = true
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	s.mu.Unlock()
+	return s.suppress(ctx)
+}
+
+func (s *preparedVoicePromptSuppressor) expire() {
+	s.CloseObservation()
+}
+
 func newDoubaoVoicePromptSuppressor(pid int32, executable string) voicePromptSuppressor {
 	baseline := doubao.CaptureRecordingBarBaseline(pid, executable)
 	if baseline == nil {
 		return nil
 	}
-	return suppressRecordingWindow(func(ctx context.Context) (voicePromptLease, string, error) {
+	return newPreparedVoicePromptSuppressor(func(ctx context.Context) (voicePromptLease, string, error) {
 		lease, outcome, err := baseline.Suppress(ctx)
 		if lease == nil {
 			return nil, string(outcome), err
 		}
 		return lease, string(outcome), err
-	})
+	}, baseline.PrepareObservation, baseline.CloseObservation)
 }
 
 // voicePromptPresentation owns one pending baseline and any still-restoring
@@ -55,6 +170,15 @@ func newDoubaoVoicePromptSuppressor(pid int32, executable string) voicePromptSup
 type voicePromptPresentation struct {
 	baseline voicePromptSuppressor
 	jobs     map[bridge.SessionToken]*voicePromptPresentationJob
+}
+
+func (a *voicePromptPresentation) discardBaseline() {
+	if a == nil || a.baseline == nil {
+		return
+	}
+	baseline := a.baseline
+	a.baseline = nil
+	baseline.CloseObservation()
 }
 
 type voicePromptPresentationJob struct {
@@ -82,11 +206,12 @@ func (s *shell) canSuppressVoiceToolPrompt(tool *voiceTool) bool {
 // prepareVoicePromptPresentation captures the selected adapter's baseline
 // after route preflight and immediately before Core posts its existing key.
 func (s *shell) prepareVoicePromptPresentation() {
+	a := &s.voiceOverlay.voicePrompt
+	a.discardBaseline()
 	tool := s.selectedVoiceTool()
 	if !s.canSuppressVoiceToolPrompt(tool) {
 		return
 	}
-	a := &s.voiceOverlay.voicePrompt
 	a.finishCompletedWorkers()
 	for _, job := range a.jobs {
 		if job.explicitStop {
@@ -99,7 +224,6 @@ func (s *shell) prepareVoicePromptPresentation() {
 			job.cancelSearch()
 		}
 	}
-	a.baseline = nil
 	connection := s.liveAudio.connection
 	if connection == nil {
 		return
@@ -121,8 +245,15 @@ func (s *shell) prepareVoicePromptPresentation() {
 	if filepath.Base(executable) != executableName || !filepath.IsAbs(executable) {
 		return
 	}
+	if tool.voicePromptOnPrepare && !s.ensureVoiceOverlayView() {
+		return
+	}
 	baseline := tool.voicePromptSuppressor(pid, executable)
-	if baseline != nil && tool.voicePromptOnPrepare && !s.ensureVoiceOverlayView() {
+	if baseline == nil {
+		return
+	}
+	if err := baseline.PrepareObservation(); err != nil {
+		baseline.CloseObservation()
 		return
 	}
 	a.baseline = baseline
@@ -150,10 +281,14 @@ func (s *shell) syncVoicePromptPresentation(frame voiceOverlayFrame) {
 		return
 	}
 	if !frame.Visible {
-		a.baseline = nil
+		a.discardBaseline()
 		for token := range a.jobs {
 			s.finishVoicePromptPresentation(token)
 		}
+		return
+	}
+	if frame.Token == (bridge.SessionToken{}) {
+		a.discardBaseline()
 		return
 	}
 	for token := range a.jobs {
@@ -176,7 +311,13 @@ func (s *shell) syncVoicePromptPresentation(frame voiceOverlayFrame) {
 	}
 	// An input method can show its recorder before its audio route is ready.
 	preparing := tool.voicePromptOnPrepare && frame.Phase == bridge.PhasePreparing
-	if a.baseline == nil || (!preparing && frame.Phase != bridge.PhaseCapturing) {
+	if a.baseline == nil {
+		return
+	}
+	if !preparing && frame.Phase != bridge.PhaseCapturing {
+		if frame.Phase != bridge.PhasePreparing {
+			a.discardBaseline()
+		}
 		return
 	}
 
@@ -247,7 +388,7 @@ func (s *shell) stopVoicePromptPresentation() {
 		return
 	}
 	a := &s.voiceOverlay.voicePrompt
-	a.baseline = nil
+	a.discardBaseline()
 	for _, job := range a.jobs {
 		if job.explicitStop {
 			continue
@@ -265,6 +406,7 @@ func (s *shell) waitVoicePromptPresentationRestore() {
 		return
 	}
 	a := &s.voiceOverlay.voicePrompt
+	a.discardBaseline()
 	for _, job := range a.jobs {
 		<-job.done
 	}

@@ -104,6 +104,7 @@ func (v *mygoVoiceCaptionView) Update(stable, tentative string, bounds mygo.Rect
 }
 
 func (v *mygoVoiceCaptionView) draw(c *ui.Context) {
+	c.Root().Background(ui.Transparent)
 	if v.closed || !v.visible || strings.TrimSpace(v.stable) == "" && strings.TrimSpace(v.tentative) == "" {
 		return
 	}
@@ -111,8 +112,7 @@ func (v *mygoVoiceCaptionView) draw(c *ui.Context) {
 	ui.Column(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 		ui.Box(c).Height(voiceCaptionPillHeight).MaxWidth(voiceCaptionWidth-8).
 			Padding(0, voiceCaptionPillPadding).Radius(voiceCaptionPillRadius).
-			Background(theme.Surface).Border(0.5, theme.Border).
-			Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.16)).Children(func() {
+			Background(theme.Surface).Border(0.5, theme.Border).Children(func() {
 			rtl := voiceCaptionIsRTL(v.stable, v.tentative)
 			line := ui.Row(c).MinWidth(0).Shrink(1)
 			if rtl {

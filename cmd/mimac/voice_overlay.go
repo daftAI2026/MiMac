@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"math"
+	"sync/atomic"
 	"time"
 
 	"mimac.local/mimac/internal/adapters/textoutput"
@@ -47,14 +48,16 @@ type voiceOverlayState struct {
 	interimToken  bridge.SessionToken // Main-thread owner for Begin/End; provider calls use the feed mutex.
 	interimToolID string              // Selected tool identity bound to this session's caption draft.
 	markedText    *voiceMarkedTextWatch
-	watchMarked   func(context.Context, func(string)) // Test seam; production uses textoutput.WatchMarkedText.
+	watchMarked   func(context.Context, func(string), func(textoutput.MarkedTextWatchStatus)) // Test seam.
 	voicePrompt   voicePromptPresentation
 }
 
 type voiceMarkedTextWatch struct {
-	token  bridge.SessionToken
-	toolID string
-	cancel context.CancelFunc
+	token          bridge.SessionToken
+	toolID         string
+	cancel         context.CancelFunc
+	status         atomic.Uint32
+	reportedStatus atomic.Uint32
 }
 
 const voicePresentationPlugin = "voice-presentation"
@@ -170,16 +173,34 @@ func (s *shell) syncVoiceMarkedTextWatch(token bridge.SessionToken, tool *voiceT
 	}
 	s.stopVoiceMarkedTextWatch()
 	ctx, cancel := context.WithCancel(context.Background())
-	state.markedText = &voiceMarkedTextWatch{token: token, toolID: tool.id, cancel: cancel}
+	watch := &voiceMarkedTextWatch{token: token, toolID: tool.id, cancel: cancel}
+	state.markedText = watch
 	observe := state.watchMarked
 	if observe == nil {
-		observe = textoutput.WatchMarkedText
+		observe = textoutput.WatchMarkedTextWithStatus
 	}
 	observe(ctx, func(draft string) {
 		// This observer owns display only. The IME can revise every word and
 		// retains sole ownership of the final edit.
 		state.interim.publish(ctx, token, "", draft)
+	}, func(status textoutput.MarkedTextWatchStatus) {
+		if ctx.Err() == nil {
+			watch.status.Store(uint32(status))
+		}
 	})
+}
+
+func (s *shell) traceVoiceMarkedTextStatus(snapshot bridge.Snapshot) {
+	watch := s.voiceOverlay.markedText
+	if watch == nil || watch.token != snapshot.Session.Token || watch.toolID != s.liveAudio.toolID {
+		return
+	}
+	status := textoutput.MarkedTextWatchStatus(watch.status.Load())
+	if status == textoutput.MarkedTextWatchNone || watch.reportedStatus.Swap(uint32(status)) == uint32(status) {
+		return
+	}
+	press := snapshot.Session.Press
+	traceVoiceCaptionMarkedStatus(snapshot.Generation, press.PressID(), snapshot.Session.Token.ID(), status)
 }
 
 func (s *shell) stopVoiceMarkedTextWatch() {
@@ -226,6 +247,7 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		}
 		s.beginVoiceInterim(snapshot.Session.Token, toolID)
 		s.syncVoiceMarkedTextWatch(snapshot.Session.Token, tool)
+		s.traceVoiceMarkedTextStatus(snapshot)
 		draft := s.voiceOverlay.interim.Snapshot(snapshot.Session.Token)
 		frame.InterimStable, frame.InterimTentative = draft.Stable, draft.Tentative
 		frame.InterimClear = draft.Clear

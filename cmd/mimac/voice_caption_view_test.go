@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/dotscope"
 	"mimac.local/mimac/internal/testutil/dotfixture"
@@ -215,5 +216,20 @@ func TestVoiceCaptionFailureDoesNotFailDotAndCloseRetries(t *testing.T) {
 func TestVoiceCaptionDetectsRTLReadingDirection(t *testing.T) {
 	if !voiceCaptionIsRTL("", " مرحبا") || voiceCaptionIsRTL("Hello שלום", "") {
 		t.Fatal("caption did not follow the first strong letter's reading direction")
+	}
+}
+
+func TestVoiceCaptionOnlyPaintsThePlateAroundShortText(t *testing.T) {
+	view := &mygoVoiceCaptionView{visible: true, tentative: "测试字幕"}
+	tester := ui.NewTester(view.draw, voiceCaptionWidth, voiceCaptionHeight)
+	tester.Frame()
+	pixels := tester.Image()
+	for _, x := range []int{10, voiceCaptionWidth - 10} {
+		if got := pixels.RGBAAt(x, voiceCaptionHeight/2).A; got != 0 {
+			t.Fatalf("caption painted empty margin at x=%d, alpha=%d", x, got)
+		}
+	}
+	if got := pixels.RGBAAt(voiceCaptionWidth/2, voiceCaptionHeight/2).A; got == 0 {
+		t.Fatal("caption plate is missing")
 	}
 }
