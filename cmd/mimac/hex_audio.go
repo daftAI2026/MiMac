@@ -454,10 +454,7 @@ func (s *hexSessionSink) receiveEvent(event hexapi.Event) {
 		}
 		return
 	case "final":
-		s.finalPresent = true
-		s.finalText = event.Text
-		s.terminal = true
-		s.signalFinalLocked()
+		s.recordFinalLocked(event.Text)
 	case "error", "cancelled":
 		s.eventErr = event.Err()
 		s.terminal = true
@@ -505,9 +502,16 @@ func (s *hexSessionSink) setFinal(text string) error {
 	if s.finalPresent && s.finalText != text {
 		return errors.New("hex session: finish response disagrees with final event")
 	}
+	s.recordFinalLocked(text)
+	return nil
+}
+
+func (s *hexSessionSink) recordFinalLocked(text string) {
+	if !s.closed {
+		bindFinalTranscriptTarget(s.target, text)
+	}
 	s.finalPresent, s.finalText, s.terminal = true, text, true
 	s.signalFinalLocked()
-	return nil
 }
 
 func (s *hexSessionSink) finalResult() error {

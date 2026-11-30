@@ -226,6 +226,13 @@ func (s *appleSessionSink) TryWrite(pcm []int16) error      { return s.recognize
 func (s *appleSessionSink) Drain(ctx context.Context) error { return s.recognizer.Drain(ctx) }
 func (s *appleSessionSink) Transcript() (string, bool, error) {
 	text, err := s.recognizer.FinalText()
+	if err == nil {
+		s.mu.Lock()
+		if !s.closed {
+			bindFinalTranscriptTarget(s.target, text)
+		}
+		s.mu.Unlock()
+	}
 	return text, true, err
 }
 func (s *appleSessionSink) Close() error {

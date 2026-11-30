@@ -11,6 +11,7 @@ import (
 type directTranscript struct {
 	mu          sync.Mutex
 	preparation transcriptTarget
+	destination transcriptTarget
 	capture     func() (transcriptTarget, error)
 	consumed    bool
 }
@@ -25,6 +26,29 @@ func beginDirectTranscript() (transcriptTarget, error) {
 	}}, nil
 }
 
+// A fixed target supplied by a caller already owns its insertion point.
+// Direct recognizers bind when the route first receives the final text, before
+// the completion is queued for delivery on the Core owner.
+func bindFinalTranscriptTarget(target transcriptTarget, text string) {
+	d, ok := target.(*directTranscript)
+	if !ok || text == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.consumed || d.capture == nil {
+		return
+	}
+	captured, err := d.capture()
+	d.capture = nil
+	d.releasePreparation()
+	if err == nil {
+		d.destination = captured
+	} else if captured != nil {
+		_ = captured.Close()
+	}
+}
+
 func (d *directTranscript) Insert(text string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -35,14 +59,10 @@ func (d *directTranscript) Insert(text string) error {
 		return textoutput.ErrAlreadySubmitted
 	}
 	d.consumed = true
-	d.releasePreparation()
-	target, err := d.capture()
-	if err != nil || target == nil {
-		// No write was attempted. The existing output menu can retain the sentence.
+	if d.destination == nil {
 		return textoutput.ErrNoInsertionTarget
 	}
-	defer target.Close()
-	return target.Insert(text)
+	return d.destination.Insert(text)
 }
 
 func (d *directTranscript) releasePreparation() {
@@ -57,5 +77,10 @@ func (d *directTranscript) Close() error {
 	defer d.mu.Unlock()
 	d.consumed = true
 	d.releasePreparation()
+	if d.destination != nil {
+		err := d.destination.Close()
+		d.destination = nil
+		return err
+	}
 	return nil
 }

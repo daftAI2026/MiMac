@@ -71,6 +71,8 @@ flowchart LR
     drain --> completion["同一会话的终止 Completion
 携带 Source.Read 曾返回非空 PCM 的回执"]
     runtime -.->|失败且会话已读非空 PCM| completion
+    drain -->|识别器返回非空整句| finalTarget["在完成回执入主线程队列前固定当前输入框与选区"]
+    finalTarget -->|同一会话交付| checkedWrite["复核目标与选区后写入一次；位置已变化则保留整句"]
     completion --> rearm{"会话 token、路由连接与代际仍匹配？"}
     rearm -->|是：仅重置一次预算| recovery["后续源故障可触发一次有界音源重建"]
     rearm -->|否：未读 PCM、过期或清理失败| spent["预算保持已用；不自动循环"]
