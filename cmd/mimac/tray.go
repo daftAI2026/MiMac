@@ -6,9 +6,11 @@ import (
 )
 
 type trayState struct {
-	status, remoteAction string
-	remoteDisabled       bool
-	canCopyDictation     bool
+	status, remoteAction        string
+	remoteDisabled              bool
+	canCopyDictation            bool
+	canSaveInterruptedRecording bool
+	savingInterruptedRecording  bool
 }
 
 func (s *shell) showPage(page settingsPage) {
@@ -25,7 +27,9 @@ func (s *shell) updateTrayMenu() {
 	}
 	state := trayState{
 		status: s.remoteLabel(), remoteAction: s.remoteButtonLabel(), remoteDisabled: s.remoteButtonDisabled(),
-		canCopyDictation: s.uninsertedDictation != "",
+		canCopyDictation:            s.uninsertedDictation != "",
+		canSaveInterruptedRecording: hasRetainedInterruptedRecording(s.interruptedRecording),
+		savingInterruptedRecording:  s.interruptedRecordingSavePending,
 	}
 	if state == s.trayState {
 		return
@@ -42,6 +46,16 @@ func (s *shell) updateTrayMenu() {
 				s.updateTrayMenu()
 			}
 		}})
+	}
+	if state.canSaveInterruptedRecording {
+		label := "存储上次中断的录音…"
+		if state.savingInterruptedRecording {
+			label = "正在存储上次中断的录音…"
+		}
+		items = append(items, &mygo.MenuItem{
+			Label: label, Disabled: state.savingInterruptedRecording,
+			Click: func(_ *mygo.MenuItem, win *mygo.Window) { s.saveInterruptedRecording(win) },
+		})
 	}
 	menu := mygo.NewMenu(append(items, []*mygo.MenuItem{
 		mygo.Separator(),

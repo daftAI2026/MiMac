@@ -79,6 +79,13 @@ type Resources struct {
 	// this session. Returning nil before ctx is canceled is an error. Runtime
 	// cancels and joins the watcher before closing Source or Sink.
 	WatchReceiver func(context.Context) error
+	// RecoverableReceiverStop is an opt-in classifier for a confirmed external
+	// receiver stop. Runtime calls it only for WatchReceiver and Sink.TryWrite
+	// errors. It must be safe for concurrent calls and return promptly. When it
+	// accepts an error during capture, Runtime stops writing to Sink, reports one
+	// ReceiverStopped event, and keeps reading Source until the physical stop
+	// request and its EOF boundary. Nil preserves the ordinary fail-fast path.
+	RecoverableReceiverStop func(error) bool
 }
 
 // Prepare may return partial resources with an error. Their ownership always
@@ -98,6 +105,11 @@ type Completion struct {
 	// It records source frames returned and sink frames whose TryWrite succeeded;
 	// it does not mean the target consumed the audio or produced text.
 	PCMReceipt PCMReceipt
+	// ReceiverPCM is present only on the terminal SourceFailed completion for
+	// an opted-in, confirmed early receiver stop. Samples are supplied only when
+	// Source Stop reached its EOF boundary without history overflow. The host
+	// must still match Token and its current draining session before using them.
+	ReceiverPCM *ReceiverPCM
 }
 
 // PCMReceipt contains only fixed per-session counter snapshots. On failed
@@ -115,6 +127,9 @@ type PCMReceipt struct {
 	// SourceStopRequested records whether Runtime accepted StopSourceEffect
 	// before claiming this result.
 	SourceStopRequested bool
+	// ReceiverStoppedEarly is latched at the first confirmed receiver stop and
+	// remains true on the final completion after physical release.
+	ReceiverStoppedEarly bool
 }
 
 var (
@@ -144,31 +159,41 @@ type Runtime struct {
 }
 
 type resource struct {
-	token         bridge.SessionToken
-	ctx           context.Context
-	cancel        context.CancelFunc
-	gate          chan struct{}
-	ready         chan struct{}
-	done          chan struct{}
-	resources     Resources // Immutable until the Read/Stop tasks have finished.
-	gateOpened    bool
-	stopStarted   bool
-	stopDone      chan struct{}
-	stopCtx       context.Context
-	stopCancel    context.CancelFunc
-	stopWatch     func() bool
-	sourceEOF     bool
-	stopReturned  bool
-	tailSamples   int
-	sourcePCMRead bool // Protected by Runtime.mu; carries one fact to Completion.
-	pcmRate       int
-	sourceSamples atomic.Uint64
-	sinkSamples   atomic.Uint64
-	cause         error
-	terminalSent  bool // Protected by Runtime.mu; arbitrates Core terminal events.
-	finished      bool
-	cleanupErr    error
-	inputLevel    InputLevel // Protected by Runtime.mu; never contains PCM.
+	token                bridge.SessionToken
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	gate                 chan struct{}
+	ready                chan struct{}
+	done                 chan struct{}
+	resources            Resources // Immutable until the Read/Stop tasks have finished.
+	gateOpened           bool
+	stopStarted          bool
+	stopDone             chan struct{}
+	stopCtx              context.Context
+	stopCancel           context.CancelFunc
+	stopWatch            func() bool
+	sourceEOF            bool
+	stopReturned         bool
+	receiverStopEOFReady bool
+	tailSamples          int
+	sourcePCMRead        bool // Protected by Runtime.mu; carries one fact to Completion.
+	pcmRate              int
+	sourceSamples        atomic.Uint64
+	sinkSamples          atomic.Uint64
+	cause                error
+	terminalSent         bool // Protected by Runtime.mu; arbitrates Core terminal events.
+	finished             bool
+	cleanupErr           error
+	inputLevel           InputLevel // Protected by Runtime.mu; never contains PCM.
+	// Runtime.mu serializes receiver-stop transitions. The same early flag is
+	// atomically read by the opted-in PCM writer fast path.
+	receiverStopEarly atomic.Bool
+	receiverStopErr   error
+	receiverPCM       *pcmHistory
+	sinkWriteMu       sync.RWMutex
+	completionMu      sync.Mutex
+	sinkWriteCtx      context.Context
+	sinkWriteCancel   context.CancelFunc
 }
 
 type receiverWatch struct {
@@ -288,8 +313,70 @@ func (r *Runtime) fail(s *resource, err error) {
 	completion, claimed := r.claimFailureLocked(s)
 	r.mu.Unlock()
 	if claimed {
+		r.emitResource(s, completion)
+	}
+}
+
+// confirmReceiverStop classifies a receiver error without holding a runtime or
+// sink lock while invoking adapter code. A confirmed recovery cancels only the
+// sink-write context; source capture and the session gate remain alive until
+// physical Stop/EOF. The returned bool is also true for a duplicate error
+// arriving after this session already entered recovery.
+func (r *Runtime) confirmReceiverStop(s *resource, err error) bool {
+	if s == nil {
+		return false
+	}
+	if s.receiverStopEarly.Load() {
+		return true
+	}
+	classifier := s.resources.RecoverableReceiverStop
+	if classifier == nil || err == nil || !classifier(err) {
+		return s.receiverStopEarly.Load()
+	}
+
+	// Serializing terminal and early emissions guarantees that the
+	// receiver_stopped event cannot appear after SourceFailed for this token.
+	s.completionMu.Lock()
+	completion, newlyConfirmed, active := r.confirmReceiverStopLocked(s, err)
+	if newlyConfirmed {
+		// Cancel backpressure retries before waiting for an in-flight writer.
+		// The source reader never takes this lock and continues into its bounded
+		// FIFO while the sink worker winds down.
+		if s.sinkWriteCancel != nil {
+			s.sinkWriteCancel()
+		}
+		s.sinkWriteMu.Lock()
+		s.sinkWriteMu.Unlock()
 		r.emit(completion)
 	}
+	s.completionMu.Unlock()
+	return active
+}
+
+// confirmReceiverStopLocked publishes the one nonterminal event only if Core
+// has not already requested physical stop. Runtime.mu is the linearization
+// point shared with Submit(StopSourceEffect).
+func (r *Runtime) confirmReceiverStopLocked(s *resource, err error) (Completion, bool, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s.receiverStopEarly.Load() {
+		return Completion{}, false, true
+	}
+	if s.finished || s.terminalSent || s.ctx.Err() != nil || !s.gateOpened || s.stopStarted || s.sourceEOF {
+		return Completion{}, false, false
+	}
+	s.receiverStopEarly.Store(true)
+	s.receiverStopErr = err
+	return Completion{
+		Event: bridge.ReceiverStopped(s.token), Err: err,
+		SourcePCMRead: s.sourcePCMRead, PCMReceipt: pcmReceiptLocked(s, true),
+	}, true, true
+}
+
+func (r *Runtime) emitResource(s *resource, completion Completion) {
+	s.completionMu.Lock()
+	r.emit(completion)
+	s.completionMu.Unlock()
 }
 
 // claimFailureLocked is the single arbiter for terminal SourceFailed events.
@@ -300,20 +387,26 @@ func (r *Runtime) claimFailureLocked(s *resource) (Completion, bool) {
 	}
 	s.terminalSent = true
 	r.stopDeadlineLocked(s)
-	return Completion{
+	completion := Completion{
 		Event: bridge.SourceFailed(s.token), Err: s.cause,
 		SourcePCMRead: s.sourcePCMRead, PCMReceipt: pcmReceiptLocked(s, true),
-	}, true
+	}
+	if s.receiverStopEarly.Load() {
+		completion.Err = errors.Join(s.receiverStopErr, s.cause)
+		completion.ReceiverPCM = s.receiverPCM.take(s.token, s.pcmRate, false)
+	}
+	return completion, true
 }
 
 func pcmReceiptLocked(s *resource, cutoff bool) PCMReceipt {
 	return PCMReceipt{
-		SampleRate:          s.pcmRate,
-		SourceSamples:       s.sourceSamples.Load(),
-		SourceEOF:           s.sourceEOF,
-		SinkSamples:         s.sinkSamples.Load(),
-		Cutoff:              cutoff,
-		SourceStopRequested: s.stopStarted,
+		SampleRate:           s.pcmRate,
+		SourceSamples:        s.sourceSamples.Load(),
+		SourceEOF:            s.sourceEOF,
+		SinkSamples:          s.sinkSamples.Load(),
+		Cutoff:               cutoff,
+		SourceStopRequested:  s.stopStarted,
+		ReceiverStoppedEarly: s.receiverStopEarly.Load(),
 	}
 }
 
@@ -345,7 +438,11 @@ func (r *Runtime) startReceiverWatch(s *resource, watch func(context.Context) er
 		if err == nil {
 			err = errReceiverWatchReturned
 		}
-		r.fail(s, atStage("receiver_watch", err))
+		staged := atStage("receiver_watch", err)
+		if r.confirmReceiverStop(s, staged) {
+			return
+		}
+		r.fail(s, staged)
 	}()
 	return watcher
 }
@@ -375,10 +472,16 @@ func (r *Runtime) stop(s *resource) {
 	}
 	r.mu.Lock()
 	s.stopReturned = true
-	completion, claimed := r.advanceStopDeadlineLocked(s)
+	var completion Completion
+	var claimed bool
+	if s.receiverStopEarly.Load() {
+		completion, claimed = r.advanceReceiverStopLocked(s)
+	} else {
+		completion, claimed = r.advanceStopDeadlineLocked(s)
+	}
 	r.mu.Unlock()
 	if claimed {
-		r.emit(completion)
+		r.emitResource(s, completion)
 	}
 }
 
@@ -404,7 +507,7 @@ func (r *Runtime) armStopDeadlineLocked(s *resource, budget time.Duration) {
 		}
 		r.mu.Unlock()
 		if claimed {
-			r.emit(completion)
+			r.emitResource(s, completion)
 		}
 	})
 }
@@ -415,11 +518,36 @@ func (r *Runtime) sourceReachedEOF(s *resource, queued int) {
 	// The copy worker can have one block outside the FIFO. The sink's accepted
 	// buffers and finalization remain covered by the existing I/O allowance.
 	s.tailSamples = queued + s.resources.SampleRate/50
-	completion, claimed := r.advanceStopDeadlineLocked(s)
+	var completion Completion
+	var claimed bool
+	if s.receiverStopEarly.Load() {
+		completion, claimed = r.advanceReceiverStopLocked(s)
+	} else {
+		completion, claimed = r.advanceStopDeadlineLocked(s)
+	}
 	r.mu.Unlock()
 	if claimed {
-		r.emit(completion)
+		r.emitResource(s, completion)
 	}
+}
+
+// advanceReceiverStopLocked records the source's successful stop/EOF boundary
+// before retiring its deadline. The source buffer may still be moving through
+// the in-memory stage, so completion is emitted later by drainEOF.
+func (r *Runtime) advanceReceiverStopLocked(s *resource) (Completion, bool) {
+	if !s.sourceEOF || !s.stopReturned || s.ctx.Err() != nil || !s.stopStarted {
+		return Completion{}, false
+	}
+	if err := s.stopCtx.Err(); err != nil {
+		if s.cause == nil {
+			s.cause = atStage("stop_deadline", err)
+			s.cancel()
+		}
+		return r.claimFailureLocked(s)
+	}
+	s.receiverStopEOFReady = true
+	r.stopDeadlineLocked(s)
+	return Completion{}, false
 }
 
 func (r *Runtime) advanceStopDeadlineLocked(s *resource) (Completion, bool) {
@@ -449,6 +577,10 @@ func (r *Runtime) run(s *resource) {
 	s.resources = resources
 	if validPCM {
 		s.pcmRate = resources.SampleRate
+		if resources.RecoverableReceiverStop != nil {
+			s.receiverPCM = newPCMHistory()
+			s.sinkWriteCtx, s.sinkWriteCancel = context.WithCancel(s.ctx)
+		}
 	}
 	close(s.ready)
 	if err == nil && !validPCM {
@@ -513,12 +645,15 @@ func (r *Runtime) run(s *resource) {
 	// producing while the failure event releases the target's held shortcut.
 	s.cancel()
 	if claimed {
-		r.emit(completion)
+		r.emitResource(s, completion)
 	}
 	// The reader owns Source.Read until it joins. Never wait under Runtime.mu.
 	if reader != nil {
 		<-reader.done
 		reader.stage.release()
+	}
+	if s.receiverPCM != nil {
+		s.receiverPCM.clear()
 	}
 	r.clearInputLevel(s)
 	if resources.Observer != nil {
@@ -560,13 +695,12 @@ func (r *Runtime) copyPCM(s *resource, reader *startupReader, watcher *receiverW
 			if s.resources.Observer != nil {
 				s.resources.Observer.Observe(pcm[:n], time.Now())
 			}
-			if err := writePCM(s.ctx, s.resources.Sink, pcm[:n]); err != nil {
-				return atStage("sink_write", err)
+			if err := r.writeReceiverPCM(s, pcm[:n]); err != nil {
+				return err
 			}
-			s.sinkSamples.Add(uint64(n))
 		}
 		if readErr == io.EOF {
-			return r.drainEOF(s, watcher)
+			return r.drainEOF(s, reader, watcher)
 		}
 		if readErr != nil {
 			return atStage("source_read", readErr)
@@ -577,7 +711,44 @@ func (r *Runtime) copyPCM(s *resource, reader *startupReader, watcher *receiverW
 	}
 }
 
-func (r *Runtime) drainEOF(s *resource, watcher *receiverWatch) error {
+// writeReceiverPCM preserves a lock-free per-block path for ordinary
+// resources. For opted-in resources, the cancellable sink context stops any
+// backpressure retry after the receiver-stop transition without stopping the
+// independent source reader.
+func (r *Runtime) writeReceiverPCM(s *resource, pcm []int16) error {
+	if s.resources.RecoverableReceiverStop == nil {
+		if err := writePCM(s.ctx, s.resources.Sink, pcm); err != nil {
+			return atStage("sink_write", err)
+		}
+		s.sinkSamples.Add(uint64(len(pcm)))
+		return nil
+	}
+	if s.receiverStopEarly.Load() {
+		return nil
+	}
+	writeCtx := s.sinkWriteCtx
+	if writeCtx == nil {
+		writeCtx = s.ctx
+	}
+	s.sinkWriteMu.RLock()
+	if s.receiverStopEarly.Load() {
+		s.sinkWriteMu.RUnlock()
+		return nil
+	}
+	if err := writePCM(writeCtx, s.resources.Sink, pcm); err != nil {
+		s.sinkWriteMu.RUnlock()
+		staged := atStage("sink_write", err)
+		if r.confirmReceiverStop(s, staged) {
+			return nil
+		}
+		return staged
+	}
+	s.sinkSamples.Add(uint64(len(pcm)))
+	s.sinkWriteMu.RUnlock()
+	return nil
+}
+
+func (r *Runtime) drainEOF(s *resource, reader *startupReader, watcher *receiverWatch) error {
 	// The source has ended even if the output still needs time to drain.
 	r.clearInputLevel(s)
 	if s.resources.Observer != nil {
@@ -585,6 +756,7 @@ func (r *Runtime) drainEOF(s *resource, watcher *receiverWatch) error {
 	}
 	r.mu.Lock()
 	stopDone := s.stopDone
+	receiverStoppedEarly := s.receiverStopEarly.Load()
 	r.mu.Unlock()
 	if stopDone == nil {
 		return errors.New("audiosession: source ended without a stop request")
@@ -599,6 +771,15 @@ func (r *Runtime) drainEOF(s *resource, watcher *receiverWatch) error {
 	r.mu.Lock()
 	stopCtx := s.stopCtx
 	r.mu.Unlock()
+	if receiverStoppedEarly {
+		watcher.cancelAndWait()
+		<-reader.done
+		if err := r.finishReceiverStop(s, stopCtx); err != nil {
+			return err
+		}
+		<-s.ctx.Done() // Core retires the failed target session before disposal.
+		return nil
+	}
 	if err := s.resources.Sink.Drain(stopCtx); err != nil {
 		return atStage("sink_drain", err)
 	}
@@ -632,6 +813,53 @@ func (r *Runtime) drainEOF(s *resource, watcher *receiverWatch) error {
 	return nil
 }
 
+// finishReceiverStop reports the retained utterance only after Source.Stop
+// succeeded and its verified EOF tail was read. The known-stopped sink is
+// closed during cleanup and is never drained.
+func (r *Runtime) finishReceiverStop(s *resource, stopCtx context.Context) error {
+	healthErr := atStage("source_read", sourceHealth(s.resources.Source))
+	r.mu.Lock()
+	if s.finished || s.terminalSent {
+		r.mu.Unlock()
+		return errors.New("audiosession: receiver stop terminal result was already claimed")
+	}
+	if err := s.ctx.Err(); err != nil {
+		r.mu.Unlock()
+		return err
+	}
+	if healthErr != nil && s.cause == nil {
+		s.cause = healthErr
+	}
+	if stopCtx == nil || !s.receiverStopEOFReady || !s.stopStarted || !s.stopReturned || !s.sourceEOF || s.cause != nil {
+		if s.cause == nil {
+			s.cause = errors.New("audiosession: source did not reach the requested stop EOF boundary")
+		}
+		s.cancel()
+		completion, claimed := r.claimFailureLocked(s)
+		err := s.cause
+		r.mu.Unlock()
+		if claimed {
+			r.emitResource(s, completion)
+		}
+		return err
+	}
+	s.terminalSent = true
+	r.stopDeadlineLocked(s)
+	completion := Completion{
+		Event:         bridge.SourceFailed(s.token),
+		Err:           s.receiverStopErr,
+		PCMReceipt:    pcmReceiptLocked(s, true),
+		ReceiverPCM:   s.receiverPCM.take(s.token, s.pcmRate, true),
+		SourcePCMRead: s.sourcePCMRead,
+	}
+	// Retire the old session before notifying the host, so a next press can use
+	// Runtime's existing one-pending-session cleanup protocol immediately.
+	s.cancel()
+	r.mu.Unlock()
+	r.emitResource(s, completion)
+	return nil
+}
+
 // claimDrain serializes success with deadline/watch failures. In particular,
 // it checks the phase context while holding Runtime.mu so a late nil Drain
 // cannot win merely because context.AfterFunc has not run yet.
@@ -646,7 +874,7 @@ func (r *Runtime) claimDrain(s *resource, stopCtx context.Context, completion Co
 		failed, claimed := r.claimFailureLocked(s)
 		r.mu.Unlock()
 		if claimed {
-			r.emit(failed)
+			r.emitResource(s, failed)
 		}
 		return false
 	}
@@ -660,7 +888,7 @@ func (r *Runtime) claimDrain(s *resource, stopCtx context.Context, completion Co
 		failed, claimed := r.claimFailureLocked(s)
 		r.mu.Unlock()
 		if claimed {
-			r.emit(failed)
+			r.emitResource(s, failed)
 		}
 		return false
 	}
@@ -668,7 +896,7 @@ func (r *Runtime) claimDrain(s *resource, stopCtx context.Context, completion Co
 	completion.PCMReceipt = pcmReceiptLocked(s, false)
 	r.stopDeadlineLocked(s)
 	r.mu.Unlock()
-	r.emit(completion)
+	r.emitResource(s, completion)
 	return true
 }
 
@@ -750,9 +978,9 @@ func (r *Runtime) cleanup(s *resource) {
 	close(s.done)
 	r.mu.Unlock()
 	if closeErr != nil {
-		r.emit(Completion{Event: bridge.SourceFailed(s.token), Err: closeErr, CleanupFailed: true})
+		r.emitResource(s, Completion{Event: bridge.SourceFailed(s.token), Err: closeErr, CleanupFailed: true})
 		if rejected != nil {
-			r.emit(Completion{
+			r.emitResource(rejected, Completion{
 				Event: bridge.SourceFailed(rejected.token), Err: errors.Join(ErrResourceBusy, closeErr),
 				PCMReceipt: PCMReceipt{Cutoff: true},
 			})

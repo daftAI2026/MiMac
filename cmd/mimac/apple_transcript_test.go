@@ -761,7 +761,7 @@ func (r *transcriptDeliveryRecorder) entries() []transcriptDelivery {
 	return append([]transcriptDelivery(nil), r.entriesList...)
 }
 
-func newTranscriptAudioHost(t *testing.T, drainErr error) (*shell, chan func(), *hostPCMSource, *hostTranscriptTestSink, *transcriptDeliveryRecorder) {
+func newTranscriptAudioHost(t *testing.T, drainErr error, configure ...func(*audiosession.Resources)) (*shell, chan func(), *hostPCMSource, *hostTranscriptTestSink, *transcriptDeliveryRecorder) {
 	t.Helper()
 	host := &shell{}
 	if err := host.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
@@ -775,7 +775,11 @@ func newTranscriptAudioHost(t *testing.T, drainErr error) (*shell, chan func(), 
 	source, sink := newHostPCMSource(), newHostTranscriptTestSink(drainErr)
 	deliveries := &transcriptDeliveryRecorder{}
 	host.audioResources = func(context.Context, bridge.SessionToken) (audiosession.Resources, error) {
-		return audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}, nil
+		resources := audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}
+		for _, apply := range configure {
+			apply(&resources)
+		}
+		return resources, nil
 	}
 	host.audioResourcesDeliver = deliveries.deliver
 	if err := host.plugins.Enable(audioSessionPlugin); err != nil {

@@ -1072,3 +1072,45 @@ func containsDisposed(effects []Effect, resourceID string) bool {
 	}
 	return false
 }
+
+func TestReceiverStopsBeforePhysicalRelease(t *testing.T) {
+	for _, policy := range []EndPolicy{PolicyExactEdge, PolicyAfterDrain, PolicyToggle} {
+		core, device := setupCore(t, mustBinding(t, policy, "space"))
+		press := mustPress(t, device, "voice", 1)
+		token := prepareToken(t, mustStep(t, core, VoiceBegan(press)))
+		mustStep(t, core, SourcePrepared(token, "audio-stream"))
+
+		effects := mustStep(t, core, ReceiverStopped(token))
+		if policy == PolicyToggle {
+			if len(effects) != 0 {
+				t.Fatalf("receiver stop sent another toggle: %+v", effects)
+			}
+		} else if !reflect.DeepEqual(keyTransitions(effects), []string{"up:space"}) || len(effects) != 1 {
+			t.Fatalf("receiver stop did not release just the shortcut: %+v", effects)
+		}
+		if s := core.Snapshot(); !s.HasSession || s.Session.Phase != PhaseCapturing {
+			t.Fatal("early receiver stop ended capture")
+		}
+		if effects := mustStep(t, core, ReceiverStopped(token)); len(effects) != 0 {
+			t.Fatalf("duplicate stop produced effects: %+v", effects)
+		}
+		if effects := mustStep(t, core, VoiceEnded(press)); !hasEffect[StopSourceEffect](effects) || len(effects) != 1 {
+			t.Fatalf("physical release did not stop only the source: %+v", effects)
+		}
+		effects = mustStep(t, core, SourceFailed(token))
+		if len(keyTransitions(effects)) != 0 || len(tapKeys(t, effects)) != 0 || !containsDisposed(effects, "audio-stream") || core.Snapshot().HasSession {
+			t.Fatalf("terminal receiver failure repeated an action or kept the source: %+v", effects)
+		}
+		if policy != PolicyToggle {
+			nextPress := mustPress(t, device, "voice", 2)
+			next := prepareToken(t, mustStep(t, core, VoiceBegan(nextPress)))
+			mustStep(t, core, SourcePrepared(next, "next-audio"))
+			if effects := mustStep(t, core, ReceiverStopped(token)); len(effects) != 0 {
+				t.Fatalf("stale receiver stop affected the next press: %+v", effects)
+			}
+			if current := core.Snapshot(); !current.HasSession || current.Session.Token != next || len(current.HeldKeys) != 1 {
+				t.Fatal("next press did not own its shortcut")
+			}
+		}
+	}
+}

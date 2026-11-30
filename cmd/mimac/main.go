@@ -80,6 +80,8 @@ type shell struct {
 	tray                             *mygo.Tray
 	trayState                        trayState
 	uninsertedDictation              string
+	interruptedRecording             *audiosession.ReceiverPCM
+	interruptedRecordingSavePending  bool
 	closing                          bool // Main-thread state, independent of framework dispatcher shutdown.
 	cancel                           context.CancelFunc
 	monitor                          hidMonitor // Main-thread device adapter, survives settings closure.
@@ -448,6 +450,7 @@ func main() {
 		}
 		s.savePendingPermissionGuide()
 		s.closing = true
+		s.replaceInterruptedRecording(nil)
 		s.closeOnboarding()
 		s.closePermissionGuide()
 		s.clearReadyIndicator()

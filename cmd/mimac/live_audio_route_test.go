@@ -464,6 +464,9 @@ func TestOpenLiveXiaomiRouteDefersMiMacSelectionUntilBeforeStart(t *testing.T) {
 	if resources.WatchReceiver == nil {
 		t.Fatal("WatchReceiver was not transferred through prepared resources")
 	}
+	if keep := resources.RecoverableReceiverStop; keep == nil || !keep(errCompatReceiverStopped) || keep(errCompatRouteTargetMissing) || keep(context.Canceled) {
+		t.Fatal("Doubao recovery must require a verified active receiver that stopped")
+	}
 	if err := resources.WaitReceiver(ctx); err != nil {
 		t.Fatalf("WaitReceiver() error = %v", err)
 	}
@@ -851,6 +854,18 @@ func TestCompatRouteTargetContractSupportsAlternateInputMethod(t *testing.T) {
 	if got := requests.snapshot(); len(got) != 1 || got[0] == nil || *got[0] != compatAudioDeviceUID {
 		t.Fatalf("selection requests = %v, want only the compatibility UID", got)
 	}
+	if err := route.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitXiaomiRoute(t, route.Ready)
+	resources, err := route.Prepare(context.Background(), xiaomiRouteSessionToken(t, 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resources.RecoverableReceiverStop != nil {
+		t.Fatal("an alternate input method unexpectedly retains interrupted audio")
+	}
+	closeXiaomiResources(t, resources)
 	if err := route.Close(context.Background()); err != nil {
 		t.Fatalf("Close() = %v", err)
 	}

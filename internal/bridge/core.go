@@ -197,6 +197,7 @@ type sourcePreparedEvent struct {
 	token      SessionToken
 	resourceID string
 }
+type receiverStoppedEvent struct{ token SessionToken }
 type sourceFailedEvent struct{ token SessionToken }
 type sourceDrainedEvent struct{ token SessionToken }
 
@@ -207,6 +208,8 @@ func AudioEventIdentity(event Event) (string, SessionToken) {
 		return "prepared", e.token
 	case sourceDrainedEvent:
 		return "drained", e.token
+	case receiverStoppedEvent:
+		return "receiver_stopped", e.token
 	case sourceFailedEvent:
 		return "failed", e.token
 	default:
@@ -242,6 +245,7 @@ func (observedBeganEvent) bridgeEvent()        {}
 func (targetActionBeganEvent) bridgeEvent()    {}
 func (cancelToolActionsEvent) bridgeEvent()    {}
 func (sourcePreparedEvent) bridgeEvent()       {}
+func (receiverStoppedEvent) bridgeEvent()      {}
 func (sourceFailedEvent) bridgeEvent()         {}
 func (sourceDrainedEvent) bridgeEvent()        {}
 func (timeoutEvent) bridgeEvent()              {}
@@ -297,7 +301,11 @@ func CancelToolActions(toolID string) Event { return cancelToolActionsEvent{tool
 func SourcePrepared(token SessionToken, resourceID string) Event {
 	return sourcePreparedEvent{token: token, resourceID: resourceID}
 }
-func SourceFailed(token SessionToken) Event { return sourceFailedEvent{token: token} }
+
+// ReceiverStopped releases the target shortcut while the physical press still
+// owns its source. Only the matching release or cancellation ends collection.
+func ReceiverStopped(token SessionToken) Event { return receiverStoppedEvent{token: token} }
+func SourceFailed(token SessionToken) Event    { return sourceFailedEvent{token: token} }
 
 // SourceDrained means local source delivery has drained. It does not mean a
 // target app received audio, recognized speech, or committed text.
@@ -558,6 +566,13 @@ func (c *Core) Step(event Event) ([]Effect, error) {
 			return nil, fmt.Errorf("%w: invalid prepared source", ErrInvalidInput)
 		}
 		c.sourcePrepared(e.token, e.resourceID, &effects)
+	case receiverStoppedEvent:
+		if !e.token.valid() {
+			return nil, fmt.Errorf("%w: invalid receiver session", ErrInvalidInput)
+		}
+		if s := c.state.session; s != nil && s.token == e.token && s.resourceID != "" {
+			c.releaseKeys(s.binding.keys, leaseOwner{kind: ownerVoice, session: s.token}, &effects)
+		}
 	case sourceFailedEvent:
 		if !e.token.valid() {
 			return nil, fmt.Errorf("%w: invalid failed session", ErrInvalidInput)

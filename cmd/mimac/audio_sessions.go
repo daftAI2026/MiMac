@@ -233,6 +233,43 @@ func directTextDeliveryPrompt(err error) string {
 	}
 }
 
+const interruptedRecordingAvailable = "听写中断，可从菜单栏存储本次录音"
+
+// The menu owns at most one interrupted press on the main thread.
+func (s *shell) replaceInterruptedRecording(next *audiosession.ReceiverPCM) {
+	if old := s.interruptedRecording; old != nil && old != next {
+		clear(old.Samples)
+		old.Samples = nil
+	}
+	s.interruptedRecording = next
+	if next == nil && s.voiceStartBlocked == interruptedRecordingAvailable {
+		s.voiceStartBlocked = ""
+	}
+}
+
+func (s *shell) acceptInterruptedRecording(c audiosession.Completion, state bridge.Snapshot) {
+	pcm := c.ReceiverPCM
+	if pcm == nil || pcm == s.interruptedRecording {
+		return
+	}
+	if state.HasSession && state.Session.Token == pcm.Token && c.Event == bridge.SourceFailed(pcm.Token) {
+		switch pcm.Status {
+		case audiosession.PCMHistoryComplete:
+			if state.Session.Phase == bridge.PhaseDraining && len(pcm.Samples) > 0 {
+				s.replaceInterruptedRecording(pcm)
+				s.voiceStartBlocked = interruptedRecordingAvailable
+				return
+			}
+		case audiosession.PCMHistoryOverflow:
+			s.voiceStartBlocked = "听写中断，录音超过临时保留上限"
+		case audiosession.PCMHistorySourceIncomplete:
+			s.voiceStartBlocked = "听写中断，未收到完整录音"
+		}
+	}
+	clear(pcm.Samples)
+	pcm.Samples = nil
+}
+
 func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionHost, post func(func())) {
 	for {
 		select {
@@ -241,6 +278,10 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 		case completion := <-host.runtime.Completions():
 			post(func() {
 				if s.closing || s.audioSession != host || ctx.Err() != nil {
+					if pcm := completion.ReceiverPCM; pcm != nil && pcm != s.interruptedRecording {
+						clear(pcm.Samples)
+						pcm.Samples = nil
+					}
 					return
 				}
 				s.logAudioCompletion(completion.Event, completion.CleanupFailed, completion.Err)
@@ -254,6 +295,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 					traceAudioSession(completionToken.Device().Generation(), 0, completionToken.ID(), event, completion.Err)
 				}
 				before := s.coordinator.core.Snapshot()
+				s.acceptInterruptedRecording(completion, before)
 				successfulAudioDrain := completion.Err == nil && !completion.CleanupFailed && before.HasSession &&
 					before.Session.Phase == bridge.PhaseDraining &&
 					completion.Event == bridge.SourceDrained(before.Session.Token)

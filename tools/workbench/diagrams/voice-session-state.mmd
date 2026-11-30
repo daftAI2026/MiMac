@@ -15,6 +15,10 @@ flowchart TD
     preparing -->|ExactEdge 在资源就绪前松开| cancel["取消准备并释放本地按键租约"]
     preparing -->|AfterDrain/Toggle/Audio 提前松开| draining["Draining：停止 source"]
     capturing -->|物理松开| draining
+    capturing -->|豆包提前停止且仍按住| keepSource["释放目标快捷键，继续收本次按压的音频"]
+    keepSource -->|断连或取消| cancel
+    keepSource -->|物理松开并收到完整尾段| retained["保留一份中断录音，结束会话"]
+    retained --> idle
     draining -->|匹配 token 的 SourceDrained| finish["关闭 gate、释放资源并结束会话"]
     tail -->|匹配 token 的 SourceDrained| finish
     preparing -->|失败、断开或超时| cancel

@@ -305,6 +305,9 @@ func (r *startupReader) run() {
 			r.result = err
 			return
 		}
+		if r.session.receiverPCM != nil && n > 0 {
+			r.session.receiverPCM.append(pcm[:n])
+		}
 		if readErr == io.EOF {
 			// Publish the source barrier before EOF can wake the copy worker.
 			r.stage.mu.Lock()
