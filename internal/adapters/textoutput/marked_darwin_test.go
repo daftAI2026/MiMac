@@ -3,9 +3,11 @@
 package textoutput
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 )
@@ -565,5 +567,40 @@ func TestConfirmCommittedDraftReadsOnlyPreviouslyMarkedSpan(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHistoryWatcherSkipsNewCompositionAfterKeyRelease(t *testing.T) {
+	r := nativeRange{location: 0, length: 1}
+	m := newMarkedMockAX("新", r, r)
+	field := m.newField(t, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var drafts, commits int
+	followMarkedComposition(ctx, field, func(string) { drafts++ }, func(MarkedTextWatchStatus) {},
+		func() bool { return true }, func(string) { commits++ })
+	if drafts != 0 || commits != 0 || len(m.parameterQueries) != 0 {
+		t.Fatalf("composition started after release: drafts=%d commits=%d text reads=%d", drafts, commits, len(m.parameterQueries))
+	}
+}
+
+func TestHistoryWatcherFinishesTheCompositionObservedWhileHeld(t *testing.T) {
+	r := nativeRange{location: 0, length: 1}
+	m := newMarkedMockAX("字", r, r)
+	m.selectedRange = nativeRange{location: 1}
+	field := m.newField(t, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	released := false
+	var words []string
+	followMarkedComposition(ctx, field, func(draft string) {
+		if draft == "字" {
+			released = true
+			m.markedRanges = []nativeRange{{}}
+			m.markedRangeIndex = 0
+		}
+	}, func(MarkedTextWatchStatus) {}, func() bool { return released }, func(word string) { words = append(words, word) })
+	if len(words) != 1 || words[0] != "字" {
+		t.Fatalf("attributed commits = %v", words)
 	}
 }

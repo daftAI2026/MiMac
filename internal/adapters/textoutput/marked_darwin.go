@@ -90,8 +90,15 @@ func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft fu
 		return
 	}
 	report(MarkedTextWatchActive)
+	followMarkedComposition(ctx, field, onDraft, report, released, committed)
+}
+
+func followMarkedComposition(ctx context.Context, field markedTextField, onDraft func(string), report func(MarkedTextWatchStatus), released func() bool, committed func(string)) {
 	last := ""
 	lastComplete := false
+	// A new composition first seen after release cannot be attributed to
+	// this press. Only a draft already observed while held may finish.
+	releasedWithoutDraft := func() bool { return last == "" && released != nil && released() }
 	defer func() {
 		if last != "" && ctx.Err() == nil {
 			onDraft("")
@@ -104,13 +111,16 @@ func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft fu
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+			if releasedWithoutDraft() {
+				return
+			}
 			complete := false
 			text, stable, err := field.readDraft(&complete)
 			if err != nil {
 				report(markedTextWatchStatusForError(err))
 				return
 			}
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || releasedWithoutDraft() {
 				return
 			}
 			if stable && last != text {
@@ -118,7 +128,6 @@ func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft fu
 					if lastComplete && field.confirmCommittedDraft(last) && ctx.Err() == nil {
 						committed(last)
 					}
-					onDraft("")
 					return
 				}
 				last = text
