@@ -335,6 +335,7 @@ func openLiveXiaomiRouteForTargetWithDependencies(
 				}
 			}
 			receiver := &compatAudioReceiverSink{
+				confirmStartup:     target.bundleID == compatDoubaoBundleID,
 				xiaomiPreparedSink: sink,
 				inspector:          inspector,
 				identity:           identity,

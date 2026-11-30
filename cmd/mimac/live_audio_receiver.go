@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"mimac.local/mimac/internal/adapters/audiooutput"
 	"mimac.local/mimac/internal/platform/audioroute"
 )
 
@@ -28,6 +29,11 @@ type compatAudioReceiverSink struct {
 	deviceUID string
 	onFault   func(error)
 	onDrained func()
+
+	// At startup Doubao can replace its active input graph under the same PID.
+	// Hold the current block until the next observation resolves a single idle edge.
+	confirmStartup bool
+	startupIdle    bool
 
 	mu        sync.Mutex
 	ready     bool
@@ -88,10 +94,23 @@ func (s *compatAudioReceiverSink) checkReceiver(force bool) error {
 		return s.fault
 	}
 	if !force && !s.checkedAt.IsZero() && s.clock().Before(s.checkedAt.Add(compatReceiverCheckInterval)) {
+		if s.startupIdle {
+			return audiooutput.ErrBackpressure
+		}
 		return nil
 	}
-	s.fault = s.observeReceiver()
+	observed := s.observeReceiver()
+	if !force && s.confirmStartup && !s.startupIdle && errors.Is(observed, errCompatReceiverStopped) {
+		s.startupIdle = true
+		s.checkedAt = s.clock()
+		return audiooutput.ErrBackpressure
+	}
+	s.fault = observed
 	if s.fault == nil {
+		if !s.checkedAt.IsZero() {
+			s.confirmStartup = false
+		}
+		s.startupIdle = false
 		s.checkedAt = s.clock()
 	} else if s.onFault != nil {
 		s.onFault(s.fault)
@@ -131,7 +150,7 @@ func (s *compatAudioReceiverSink) WatchReceiver(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := s.checkReceiver(false); err != nil {
+	if err := s.checkReceiver(false); err != nil && !errors.Is(err, audiooutput.ErrBackpressure) {
 		return err
 	}
 	ticker := time.NewTicker(compatReceiverCheckInterval)
@@ -144,7 +163,7 @@ func (s *compatAudioReceiverSink) WatchReceiver(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := s.checkReceiver(false); err != nil {
+			if err := s.checkReceiver(false); err != nil && !errors.Is(err, audiooutput.ErrBackpressure) {
 				return err
 			}
 		}

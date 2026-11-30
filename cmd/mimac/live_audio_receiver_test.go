@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"mimac.local/mimac/internal/adapters/audiooutput"
 	"mimac.local/mimac/internal/platform/audioroute"
 	"mimac.local/mimac/internal/platform/processidentity"
 )
@@ -198,5 +199,92 @@ func TestCompatReceiverWatchCancellationDoesNotPoisonHealthyReceiver(t *testing.
 	}
 	if s.writes != 1 {
 		t.Fatal("cancelled observation changed sink")
+	}
+}
+
+func TestDoubaoStartupGraphReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		next audioroute.ProcessInput
+		want error
+	}{
+		{"same receiver returns", audioroute.ProcessInput{Found: true, PID: 42, RunningInput: true, InputDeviceUIDs: []string{compatAudioDeviceUID}}, nil},
+		{"receiver stays idle", audioroute.ProcessInput{Found: true, PID: 42}, errCompatReceiverStopped},
+		{"input changed", audioroute.ProcessInput{Found: true, PID: 42, RunningInput: true, InputDeviceUIDs: []string{"other-input"}}, audioroute.ErrInputRouteMismatch},
+		{"process exited", audioroute.ProcessInput{}, errCompatRouteTargetMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, i, _, sink := readyReceiverProbe(t)
+			r.confirmStartup = true
+			at := time.Unix(100, 0)
+			r.now = func() time.Time { return at }
+			if err := r.TryWrite([]int16{1}); err != nil {
+				t.Fatal(err)
+			}
+			at = at.Add(compatReceiverCheckInterval)
+			i.setRunning(false)
+			for range 2 {
+				if err := r.TryWrite([]int16{2}); !errors.Is(err, audiooutput.ErrBackpressure) {
+					t.Fatalf("idle startup write=%v", err)
+				}
+			}
+			if sink.writes != 1 || r.fault != nil {
+				t.Fatalf("pending transition writes=%d fault=%v", sink.writes, r.fault)
+			}
+			i.input = tc.next
+			at = at.Add(compatReceiverCheckInterval)
+			err := r.TryWrite([]int16{2})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("resolved write=%v want %v", err, tc.want)
+			}
+			if tc.want != nil {
+				if sink.writes != 1 {
+					t.Fatal("retired receiver received more PCM")
+				}
+				return
+			}
+			if sink.writes != 2 {
+				t.Fatalf("writes=%d", sink.writes)
+			}
+			at = at.Add(compatReceiverCheckInterval)
+			i.setRunning(false)
+			if err := r.TryWrite([]int16{3}); !errors.Is(err, errCompatReceiverStopped) {
+				t.Fatalf("established receiver stop=%v", err)
+			}
+		})
+	}
+}
+
+func TestDoubaoStartupWatchSurvivesAnIdleSnapshotWithoutPCM(t *testing.T) {
+	r, inspector, _, sink := readyReceiverProbe(t)
+	r.confirmStartup = true
+	inspector.setRunning(false)
+	observed := make(chan struct{}, 3)
+	inspector.afterInspect = func() {
+		select {
+		case observed <- struct{}{}:
+		default:
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- r.WatchReceiver(ctx) }()
+	for range 2 {
+		select {
+		case <-observed:
+			inspector.setRunning(true)
+		case err := <-done:
+			t.Fatalf("watch retired during startup: %v", err)
+		case <-time.After(time.Second):
+			t.Fatal("watch did not recheck the target")
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if sink.writes != 0 || sink.drains != 0 {
+		t.Fatal("watch forwarded audio")
 	}
 }
