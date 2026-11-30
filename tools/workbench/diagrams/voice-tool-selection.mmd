@@ -19,7 +19,10 @@ flowchart LR
     reading -->|否| required
     required -->|否| unchanged["不改系统输入法"]
     required -->|是| busy{"旧会话或路由仍未释放？"}
-    busy -->|是| retry["保留选择；释放后需显式重选"]
+    busy -->|本次改选正在释放上一工具| handoff["绑定上一音频会话的关闭回执"]
+    handoff -->|释放成功且选择仍有效| enabledSource
+    handoff -->|释放失败或选择已撤销| dropped
+    busy -->|其他占用| retry["释放后由用户重选"]
     busy -->|否| enabledSource["TIS：仅选择已启用的精确 ID"]
     enabledSource --> verify["立即读回确认；失败保留错误"]
     verify --> preflight

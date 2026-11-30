@@ -101,7 +101,7 @@
   {
     "id": "voice-session-state",
     "title": "核心语音会话状态机",
-    "summary": "Core 以完整 SessionToken 管理 admission、Preparing、Capturing、Draining 与本地取消，按 token 匹配回调并释放迟到资源。Core 回到 idle 或 SourceDrained 不代表目标已识别、提交或撤回排队结果。 点阵字幕观察按同一完整 SessionToken 绑定；松键进入 Draining、取消或替换会话时撤销观察并清空字幕。 豆包启动期间第一次出现空闲时暂停投递，再核对同一接收端。确认停读后释放识别快捷键，收音持续到匹配松键和源尾段。完整录音暂存内存，用户可从菜单栏存储。确认切换编辑器后，后台使用已安装的本机模型恢复文字，用户可在菜单栏复制。",
+    "summary": "Core 以完整 SessionToken 管理 admission、Preparing、Capturing、Draining 与本地取消，按 token 匹配回调并释放迟到资源。Core 回到 idle 或 SourceDrained 不代表目标已识别、提交或撤回排队结果。 点阵字幕观察按同一完整 SessionToken 绑定；松键进入 Draining、取消或替换会话时撤销观察并清空字幕。 豆包启动期间接收图短暂空闲时沿用原就绪时限，复核同一进程和输入设备。恢复后续送尚未交付的音频，保留用户的按压和已投递位置。确认停读后释放识别快捷键，收音持续到匹配松键和源尾段。完整录音暂存内存，用户可从菜单栏存储。确认切换编辑器后，后台使用已安装的本机模型恢复文字，明确切换到另一可写字段且未开始下一按时，可在最终位置交付；不能安全写入时保留菜单取回。",
     "sourcePaths": [
       "internal/bridge/core.go",
       "internal/bridge/action.go",
@@ -118,7 +118,10 @@
       "cmd/mimac/interrupted_transcription.go",
       "internal/adapters/textoutput/native_darwin.go",
       "internal/platform/runningapp/departure_darwin.go",
-      "cmd/mimac/tray.go"
+      "cmd/mimac/tray.go",
+      "cmd/mimac/live_audio_receiver.go",
+      "cmd/mimac/live_audio_receiver_test.go",
+      "internal/audiosession/receiver_recovery_test.go"
     ]
   },
   {
@@ -155,7 +158,7 @@
   {
     "id": "apple-text-target",
     "title": "听写、字幕与最终文字投递",
-    "summary": "音频采集与识别不等待 AX 目标；临时字幕按会话编号更新。Apple/Hex 听写起始捕获绑定按下时 PID；Apple 仅在该请求、原窗口仍前台且 Secure Event Input 关闭时按需启用可写的 AXManualAccessibility，并有界读取焦点。Doubao 接收故障时只读保存原编辑器位置；仅在旧进程经原 route Close 确认退役、新实例唯一且空闲、原焦点仍匹配且用户仍选 Doubao 时重连输入上下文。身份未确认时不改编辑器或输入源。通用 Capture 与恢复读取均保持只读。最终句写入前复核原 PID、焦点与选区；没有目标或目标已变时在内存保留一句，供用户从托盘菜单显式复制；状态不确定的提交不重试。 豆包与微信点阵字幕仅只读读取当前前台输入框的原生标记区；字幕清除和观察取消不改变输入法自己的预编辑或最终提交。",
+    "summary": "Apple/Hex 收音与识别独立于输入焦点。开始时可后台准备原编辑器的辅助功能，最终文字就绪时重新读取当前前台字段和选区，复核后单次写入。无可写目标时可从菜单栏主动复制，提交结果不明时不重试。豆包与微信自行提交文字，字幕只观察系统公开的当前组字。豆包旧进程退役后的输入上下文重连仍要求原字段、输入源和新进程身份匹配。",
     "sourcePaths": [
       "cmd/mimac/apple_audio.go",
       "cmd/mimac/audio_sessions.go",
@@ -176,15 +179,19 @@
       "cmd/mimac/voice_interim.go",
       "cmd/mimac/voice_live_text.go",
       "internal/adapters/textoutput/marked_darwin.go",
-      "internal/adapters/textoutput/native_other.go"
+      "internal/adapters/textoutput/native_other.go",
+      "cmd/mimac/hex_audio.go",
+      "cmd/mimac/direct_transcript.go",
+      "cmd/mimac/direct_transcript_test.go"
     ]
   },
   {
     "id": "voice-tool-selection",
     "title": "语音工具启用与选择",
-    "summary": "允许启用多个工具，但 Current 唯一；发现结果按 sequence 作废旧请求。显式选择/重选只能在旧会话和路由释放后，选择适配器声明且已启用的输入源并回读；每个 action 仍实读当前输入源。 Apple 在后台读取本机支持的语言和已安装模型。选择的语言保存到当前应用配置，每段识别沿用开始时的语言。缺少模型时由用户发起下载。模型准备复用发现任务；取消后保留任务至回调，原生清理未结束则保存 owner，重新检查先清理再重开。独立同包 UI 已验取消、清理提示与重试到 Ready；不表示可强制中止系统下载。 选择 Hex 时，宿主使用本机 /streams 服务接收遥控器 PCM，最终文字交给本轮可选的输出目标。 Hex 安装检测、服务状态和流式模型能力分别验证。 豆包接收故障时先只读保存同一编辑器位置；旧进程经 Close 明确退役后，仅在新实例唯一且空闲、原焦点和用户输入源仍匹配时重连输入上下文。",
+    "summary": "允许启用多个工具，但 Current 唯一；发现结果按 sequence 作废旧请求。显式改选绑定旧路由的关闭回执。发现完成且旧路由成功退出后，仍然有效的选择自动切换到适配器声明的已启用输入源并回读；每个 action 仍实读当前输入源。 Apple 在后台读取本机支持的语言和已安装模型。选择的语言保存到当前应用配置，每段识别沿用开始时的语言。缺少模型时由用户发起下载。模型准备复用发现任务；取消后保留任务至回调，原生清理未结束则保存 owner，重新检查先清理再重开。独立同包 UI 已验取消、清理提示与重试到 Ready；不表示可强制中止系统下载。 选择 Hex 时，宿主使用本机 /streams 服务接收遥控器 PCM，最终文字交给本轮可选的输出目标。 Hex 安装检测、服务状态和流式模型能力分别验证。 豆包接收故障时先只读保存同一编辑器位置；旧进程经 Close 明确退役后，仅在新实例唯一且空闲、原焦点和用户输入源仍匹配时重连输入上下文。",
     "sourcePaths": [
       "cmd/mimac/voice_tools.go",
+      "cmd/mimac/live_audio.go",
       "cmd/mimac/doubao_editor_recovery.go",
       "cmd/mimac/live_audio_route.go",
       "cmd/mimac/live_audio_receiver.go",

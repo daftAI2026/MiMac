@@ -12,7 +12,7 @@ flowchart LR
     routeOwner["liveAudioConnection + Runtime + preparedAudioOwner\n连接、预备资源与会话 source/sink owner 分层"]
     sourceRecovery["source 故障按实际音频会话限次恢复\nCore 空闲且无按键时 retire / close / 重建音频 owner\n仅成功 SourceDrained 后重新开放一次；权限/状态拒绝不自动重试\n不重启 HID、不补发按键"]
     tools["语音工具发现与动作快照"]
-    text["辅助功能文字投递：原目标可写时写入最终文字"]
+    text["辅助功能文字投递：最终结果就绪时读取当前可写目标"]
     prefs["voice_presentation 持久偏好"]
     measurement["可选 PCM 观测\n通用 audiometer；不改变音频"]
     projection["Host 语音呈现投影\nCore Snapshot + 当前 token 响度 / 球体频谱"]

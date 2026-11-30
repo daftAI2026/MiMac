@@ -15,12 +15,18 @@ flowchart TD
     preparing -->|ExactEdge 在资源就绪前松开| cancel["取消准备并释放本地按键租约"]
     preparing -->|AfterDrain/Toggle/Audio 提前松开| draining["Draining：停止 source"]
     capturing -->|物理松开| draining
+    capturing -->|豆包启动时同一进程的输入暂时空闲| handoff["继续收音；在原就绪时限内复核同一输入路由"]
+    handoff -->|同一接收端恢复| capturing
+    handoff -->|已换进程或音频设备| cancel
+    handoff -->|确认已停读且仍按住| keepSource
     capturing -->|豆包提前停止且仍按住| keepSource["释放目标快捷键，继续收本次按压的音频"]
     keepSource -->|断连或取消| cancel
     keepSource -->|物理松开并收到完整尾段| retained["保留一份中断录音，结束会话"]
     retained --> idle
     retained -.->|确认用户已切换输入位置| recovery["已安装的本机模型后台识别整句"]
-    recovery -->|成功且仍是最近一次中断| menu["菜单栏可复制中断听写，编辑器保持原样"]
+    recovery -->|完成且仍是最近一次中断| destination{"当前有可写目标，且与原字段明确不同？"}
+    destination -->|是；未被下一按取代| insert["向当前字段写入一次"]
+    destination -->|无法确认可安全写入| menu["菜单栏可主动复制"]
     draining -->|匹配 token 的 SourceDrained| finish["关闭 gate、释放资源并结束会话"]
     tail -->|匹配 token 的 SourceDrained| finish
     preparing -->|失败、断开或超时| cancel
