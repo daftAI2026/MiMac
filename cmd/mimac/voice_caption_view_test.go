@@ -223,6 +223,10 @@ func TestVoiceCaptionOnlyPaintsThePlateAroundShortText(t *testing.T) {
 	view := &mygoVoiceCaptionView{visible: true, tentative: "测试字幕"}
 	tester := ui.NewTester(view.draw, voiceCaptionWidth, voiceCaptionHeight)
 	tester.Frame()
+	line, ok := tester.Find(view.tentative)
+	if !ok || line.Y*2+line.H < voiceCaptionHeight-2 || line.Y*2+line.H > voiceCaptionHeight+2 {
+		t.Fatalf("caption line should be vertically centered in the plate: %+v", line)
+	}
 	pixels := tester.Image()
 	for _, x := range []int{10, voiceCaptionWidth - 10} {
 		if got := pixels.RGBAAt(x, voiceCaptionHeight/2).A; got != 0 {

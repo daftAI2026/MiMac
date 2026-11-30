@@ -110,7 +110,7 @@ func (v *mygoVoiceCaptionView) draw(c *ui.Context) {
 	}
 	theme := c.Theme()
 	ui.Column(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Height(voiceCaptionPillHeight).MaxWidth(voiceCaptionWidth-8).
+		ui.Row(c).Height(voiceCaptionPillHeight).MaxWidth(voiceCaptionWidth-8).AlignItems(ui.Center).
 			Padding(0, voiceCaptionPillPadding).Radius(voiceCaptionPillRadius).
 			Background(theme.Surface).Border(0.5, theme.Border).Children(func() {
 			rtl := voiceCaptionIsRTL(v.stable, v.tentative)
