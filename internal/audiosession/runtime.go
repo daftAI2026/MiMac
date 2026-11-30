@@ -71,8 +71,9 @@ type Resources struct {
 	// shortcut was sent. Nil is for routes requiring no external readiness.
 	// It runs before SourcePrepared and PCM delivery. Source.Read may already be
 	// staging bounded PCM, but no output is delivered until Core opens the gate.
-	// It must honor cancellation; a late return never opens the gate and the
-	// resources remain owned.
+	// A recoverable receiver may signal ErrReceiverTransition on an unaccepted
+	// block. The same check then runs under the original readiness deadline,
+	// while Source.Read continues. It must honor cancellation in both phases.
 	WaitReceiver func(context.Context) error
 	// WatchReceiver runs for the rest of the session after WaitReceiver succeeds.
 	// It should return a non-nil error when the verified receiver stops matching
@@ -133,6 +134,9 @@ type PCMReceipt struct {
 }
 
 var (
+	// ErrReceiverTransition means this PCM block was not accepted while the
+	// same receiver was rebuilding its input. Reuse its readiness check once.
+	ErrReceiverTransition    = errors.New("audiosession: receiver input is transitioning")
 	ErrClosed                = errors.New("audiosession: runtime is closed")
 	ErrResourceBusy          = errors.New("audiosession: previous resources are still owned")
 	ErrCleanupPending        = errors.New("audiosession: cleanup has not completed")
@@ -735,7 +739,16 @@ func (r *Runtime) writeReceiverPCM(s *resource, pcm []int16) error {
 		s.sinkWriteMu.RUnlock()
 		return nil
 	}
-	if err := writePCM(writeCtx, s.resources.Sink, pcm); err != nil {
+	err := writePCM(writeCtx, s.resources.Sink, pcm)
+	if errors.Is(err, ErrReceiverTransition) && s.resources.WaitReceiver != nil {
+		// The adapter retains its original startup deadline and checks the
+		// same target identity/route. Earlier accepted blocks stay accepted.
+		err = s.resources.WaitReceiver(writeCtx)
+		if err == nil {
+			err = writePCM(writeCtx, s.resources.Sink, pcm)
+		}
+	}
+	if err != nil {
 		s.sinkWriteMu.RUnlock()
 		staged := atStage("sink_write", err)
 		if r.confirmReceiverStop(s, staged) {

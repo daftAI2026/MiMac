@@ -13,6 +13,75 @@ import (
 	"mimac.local/mimac/internal/bridge"
 )
 
+func TestStartupReceiverTransitionContinuesOriginalAudio(t *testing.T) {
+	source, sink := newSourceStub(), newSinkStub()
+	source.stopTail = []int16{7}
+	sink.writeErrs = []error{nil, ErrReceiverTransition}
+	waitStarted, newGraph := make(chan struct{}), make(chan struct{})
+	var waits atomic.Int32
+	runtime := newRuntimeForTest(t, func(context.Context, bridge.SessionToken) (Resources, error) {
+		resources := testResources(source, sink)
+		resources.RecoverableReceiverStop = func(error) bool { return false }
+		resources.WaitReceiver = func(ctx context.Context) error {
+			if waits.Add(1) == 1 {
+				return nil
+			}
+			close(waitStarted)
+			select {
+			case <-newGraph:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return resources, nil
+	})
+	core, device := newCoreForSessionTest(t, "receiver-graph-replacement")
+	press, token, prepare := beginVoiceSession(t, core, device, 1)
+	if err := runtime.Submit(prepare); err != nil {
+		t.Fatal(err)
+	}
+	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
+	sourceSamples(t, source, []int16{1, 2})
+	var played []int16
+	readBlock := func() {
+		t.Helper()
+		select {
+		case pcm := <-sink.writes:
+			played = append(played, pcm...)
+		case <-time.After(audioSessionTestTimeout):
+			t.Fatal("receiver did not receive the next PCM block")
+		}
+	}
+	readBlock()
+	sourceSamples(t, source, []int16{3, 4})
+	waitSignal(t, waitStarted)
+	sourceSamples(t, source, []int16{5, 6})
+	waitSourceSamples(t, runtime, 6)
+	// The press can end during the handoff. Its queued audio and physical
+	// release must both survive until the same receiver is ready to drain.
+	effects, err := core.Step(bridge.VoiceEnded(press))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applySourceEffects(t, runtime, effects)
+	close(newGraph)
+	final := waitCompletion(t, runtime)
+	if final.Err != nil || final.Event != bridge.SourceDrained(token) || final.ReceiverPCM != nil ||
+		final.PCMReceipt.ReceiverStoppedEarly || waits.Load() != 2 {
+		t.Fatalf("startup replacement changed the dictation outcome: %+v waits=%d", final, waits.Load())
+	}
+	for len(played) < 7 {
+		readBlock()
+	}
+	if !reflect.DeepEqual(played, []int16{1, 2, 3, 4, 5, 6, 7}) || sink.drainCalls.Load() != 1 {
+		t.Fatalf("receiver got %v, drain calls=%d", played, sink.drainCalls.Load())
+	}
+	applySourceEffects(t, runtime, applyCompletion(t, core, final))
+	waitSignal(t, source.closeStart)
+	waitSignal(t, sink.closeStart)
+}
+
 func TestRecoverableReceiverStopRetainsSourceUntilPhysicalStop(t *testing.T) {
 	for _, mode := range []string{"watch", "try-write"} {
 		t.Run(mode, func(t *testing.T) {

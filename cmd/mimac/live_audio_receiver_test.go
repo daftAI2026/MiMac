@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"mimac.local/mimac/internal/adapters/audiooutput"
+	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/platform/audioroute"
 	"mimac.local/mimac/internal/platform/processidentity"
 )
@@ -30,6 +30,14 @@ type receiverProbeInspector struct {
 	*compatRouteTestInspector
 	inspectErr   error
 	afterInspect func()
+	waitInput    func(context.Context) error
+}
+
+func (i *receiverProbeInspector) WaitForInput(ctx context.Context, pid int32, uid string) error {
+	if i.waitInput != nil {
+		return i.waitInput(ctx)
+	}
+	return i.compatRouteTestInspector.WaitForInput(ctx, pid, uid)
 }
 
 func (i *receiverProbeInspector) ProcessInput(pid int32) (audioroute.ProcessInput, error) {
@@ -218,21 +226,33 @@ func TestDoubaoStartupGraphReplacement(t *testing.T) {
 			r.confirmStartup = true
 			at := time.Unix(100, 0)
 			r.now = func() time.Time { return at }
+			r.startupDeadline = at.Add(2 * time.Second)
 			if err := r.TryWrite([]int16{1}); err != nil {
 				t.Fatal(err)
 			}
 			at = at.Add(compatReceiverCheckInterval)
 			i.setRunning(false)
 			for range 2 {
-				if err := r.TryWrite([]int16{2}); !errors.Is(err, audiooutput.ErrBackpressure) {
+				if err := r.TryWrite([]int16{2}); !errors.Is(err, audiosession.ErrReceiverTransition) {
 					t.Fatalf("idle startup write=%v", err)
 				}
 			}
 			if sink.writes != 1 || r.fault != nil {
 				t.Fatalf("pending transition writes=%d fault=%v", sink.writes, r.fault)
 			}
+			// The observed daily graph handoff lasted 264 ms, spanning more
+			// than two polls. No block went to the idle receiver.
+			for range 2 {
+				at = at.Add(compatReceiverCheckInterval)
+				if err := r.TryWrite([]int16{2}); !errors.Is(err, audiosession.ErrReceiverTransition) {
+					t.Fatalf("startup rotation: %v", err)
+				}
+			}
 			i.input = tc.next
 			at = at.Add(compatReceiverCheckInterval)
+			if tc.name == "receiver stays idle" {
+				at = r.startupDeadline
+			}
 			err := r.TryWrite([]int16{2})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("resolved write=%v want %v", err, tc.want)
@@ -286,5 +306,38 @@ func TestDoubaoStartupWatchSurvivesAnIdleSnapshotWithoutPCM(t *testing.T) {
 	}
 	if sink.writes != 0 || sink.drains != 0 {
 		t.Fatal("watch forwarded audio")
+	}
+}
+
+func TestDoubaoRecheckRespectsOriginalBudgetAndCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		running, cancel bool
+		want            error
+	}{
+		{"still idle", false, false, errCompatReceiverStopped},
+		{"returned at deadline", true, false, nil},
+		{"session was cancelled", true, true, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, i, _, _ := readyReceiverProbe(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			i.waitInput = func(wait context.Context) error {
+				if limit, ok := wait.Deadline(); !ok || !limit.Equal(r.startupDeadline) {
+					t.Fatal("graph transition started a new readiness budget")
+				}
+				i.setRunning(tc.running)
+				if tc.cancel {
+					cancel()
+					return wait.Err()
+				}
+				return context.DeadlineExceeded
+			}
+			r.startupIdle, r.confirmStartup = true, true
+			if err := r.WaitReceiver(ctx); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
 	}
 }

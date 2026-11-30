@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"mimac.local/mimac/internal/adapters/audiooutput"
+	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/platform/audioroute"
 )
 
@@ -31,9 +31,10 @@ type compatAudioReceiverSink struct {
 	onDrained func()
 
 	// At startup Doubao can replace its active input graph under the same PID.
-	// Hold the current block until the next observation resolves a single idle edge.
-	confirmStartup bool
-	startupIdle    bool
+	// Keep the first readiness deadline across one such replacement.
+	confirmStartup  bool
+	startupIdle     bool
+	startupDeadline time.Time
 
 	mu        sync.Mutex
 	ready     bool
@@ -52,11 +53,30 @@ func (s *compatAudioReceiverSink) WaitReceiver(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	rechecking, deadline, fault := s.ready, s.startupDeadline, s.fault
+	s.mu.Unlock()
+	if fault != nil {
+		return fault
+	}
+	waitCtx := ctx
+	if rechecking {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
 	if err := s.identity.Check(); err != nil {
 		return fmt.Errorf("mimac-compat route: verify target before receiver wait: %w", err)
 	}
-	if err := s.inspector.WaitForInput(ctx, s.pid, s.deviceUID); err != nil {
-		return err
+	if err := s.inspector.WaitForInput(waitCtx, s.pid, s.deviceUID); err != nil {
+		if !rechecking || !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return err
+		}
+		// The watcher may have seen the replacement as the startup budget
+		// expired. Resolve against the live route before retiring this session.
+		if observed := s.checkReceiver(true); observed != nil {
+			return observed
+		}
 	}
 	if err := s.identity.Check(); err != nil {
 		return fmt.Errorf("mimac-compat route: verify target after receiver wait: %w", err)
@@ -68,6 +88,12 @@ func (s *compatAudioReceiverSink) WaitReceiver(ctx context.Context) error {
 	defer s.mu.Unlock()
 	if s.fault != nil {
 		return s.fault
+	}
+	if rechecking {
+		s.confirmStartup, s.startupIdle = false, false
+		s.checkedAt = s.clock()
+	} else {
+		s.startupDeadline, _ = ctx.Deadline()
 	}
 	s.ready = true
 	return nil
@@ -95,19 +121,19 @@ func (s *compatAudioReceiverSink) checkReceiver(force bool) error {
 	}
 	if !force && !s.checkedAt.IsZero() && s.clock().Before(s.checkedAt.Add(compatReceiverCheckInterval)) {
 		if s.startupIdle {
-			return audiooutput.ErrBackpressure
+			return audiosession.ErrReceiverTransition
 		}
 		return nil
 	}
 	observed := s.observeReceiver()
-	if !force && s.confirmStartup && !s.startupIdle && errors.Is(observed, errCompatReceiverStopped) {
+	if !force && s.confirmStartup && s.clock().Before(s.startupDeadline) && errors.Is(observed, errCompatReceiverStopped) {
 		s.startupIdle = true
 		s.checkedAt = s.clock()
-		return audiooutput.ErrBackpressure
+		return audiosession.ErrReceiverTransition
 	}
 	s.fault = observed
 	if s.fault == nil {
-		if !s.checkedAt.IsZero() {
+		if s.startupIdle || !s.clock().Before(s.startupDeadline) {
 			s.confirmStartup = false
 		}
 		s.startupIdle = false
@@ -150,7 +176,7 @@ func (s *compatAudioReceiverSink) WatchReceiver(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := s.checkReceiver(false); err != nil && !errors.Is(err, audiooutput.ErrBackpressure) {
+	if err := s.checkReceiver(false); err != nil && !errors.Is(err, audiosession.ErrReceiverTransition) {
 		return err
 	}
 	ticker := time.NewTicker(compatReceiverCheckInterval)
@@ -163,7 +189,7 @@ func (s *compatAudioReceiverSink) WatchReceiver(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := s.checkReceiver(false); err != nil && !errors.Is(err, audiooutput.ErrBackpressure) {
+			if err := s.checkReceiver(false); err != nil && !errors.Is(err, audiosession.ErrReceiverTransition) {
 				return err
 			}
 		}
