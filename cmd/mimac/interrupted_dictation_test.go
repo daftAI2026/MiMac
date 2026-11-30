@@ -73,9 +73,10 @@ func TestInterruptedDictationPreservesNextPressAndMenuRecording(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			clip := &audiosession.ReceiverPCM{Status: audiosession.PCMHistoryComplete, SampleRate: 16000, Samples: []int16{1, -3, 7}}
 			host := &shell{interruptedRecording: clip}
+			origin := &watchTestOrigin{pid: 3}
 			editorChecked, continueCheck := make(chan struct{}), make(chan struct{})
 			posted := make(chan func(), 1)
-			host.recoverInterruptedDictation(clip, func() bool {
+			host.recoverInterruptedDictation(clip, origin, func() bool {
 				close(editorChecked)
 				<-continueCheck
 				return true
@@ -114,4 +115,33 @@ func TestInterruptedDictationPreservesNextPressAndMenuRecording(t *testing.T) {
 			host.forgetInterruptedDictation()
 		})
 	}
+}
+
+func TestNextVoicePressKeepsMenuResultAndDisablesAutomaticWriteback(t *testing.T) {
+	job := &interruptedDictation{text: "旧的完整句", token: xiaomiRouteSessionToken(t, 1)}
+	host := &shell{interruptedDictation: job}
+	host.supersedeInterruptedDictation()
+	if !job.superseded || job.text != "旧的完整句" {
+		t.Fatalf("next press state = superseded:%t menuText:%q, want menu-only old result", job.superseded, job.text)
+	}
+}
+
+func TestInterruptedRecoveryDoesNotRunRecognitionWithoutConfirmedDeparture(t *testing.T) {
+	clip := &audiosession.ReceiverPCM{Status: audiosession.PCMHistoryComplete, SampleRate: 16000, Samples: []int16{1}}
+	origin := &watchTestOrigin{pid: 9}
+	transcribed := make(chan struct{}, 1)
+	host := &shell{interruptedRecording: clip}
+	host.recoverInterruptedDictation(clip, origin, func() bool { return false }, func(context.Context, int, []int16) (string, error) {
+		transcribed <- struct{}{}
+		return "不应重识别", nil
+	}, func(func()) { t.Error("same-field stop queued a transcription result") })
+	select {
+	case <-transcribed:
+		t.Fatal("same-field stop started a second recognizer")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if host.interruptedDictation == nil || host.interruptedDictation.text != "" {
+		t.Fatal("same-field stop created a duplicate full-sentence result")
+	}
+	host.forgetInterruptedDictation()
 }

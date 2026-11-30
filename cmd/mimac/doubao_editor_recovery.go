@@ -51,6 +51,11 @@ func (o textoutputRecoveryObserver) CapturedProcessID() int32 {
 	return o.observer.CapturedProcessID()
 }
 
+func (o textoutputRecoveryObserver) CapturedTarget() *textoutput.DictationTarget {
+	target, _ := o.observer.(*textoutput.DictationTarget)
+	return target
+}
+
 func (o textoutputRecoveryObserver) Close() error { return o.observer.Close() }
 
 type editorIdentityClassification uint8

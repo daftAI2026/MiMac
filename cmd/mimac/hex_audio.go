@@ -8,7 +8,6 @@ import (
 	"time"
 
 	hexapi "mimac.local/mimac/internal/adapters/hex"
-	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -58,12 +57,9 @@ func hexAudioRouteFactory(ctx context.Context, config audioRouteConfig) (liveAud
 	if owner == nil {
 		return nil, err
 	}
-	capture := func() (transcriptTarget, error) {
-		return textoutput.BeginDictation(), nil
-	}
 	route, routeErr := newHexAudioRoute(config.Generation, func(ctx context.Context, key atvv.StreamKey) (audiosession.Source, error) {
 		return owner.PrepareSource(ctx, key)
-	}, owner.Close, nativeHexStreamClient{client: client}, config.OnPartial, capture)
+	}, owner.Close, nativeHexStreamClient{client: client}, config.OnPartial, beginDirectTranscript)
 	if route != nil {
 		route.discardUnclaimed = owner.DiscardUnclaimedPress
 	}

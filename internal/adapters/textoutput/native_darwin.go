@@ -136,7 +136,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	if request.pid > 0 && frontPID != request.pid {
 		return snapshot{}, ErrTargetChanged
 	}
-	element, elementPID, err := focusedElement(api, frontPID)
+	element, elementPID, err := focusedElementWithTimeout(api, frontPID, request.axTimeout)
 	if errors.Is(err, ErrNoFocusedElement) && request.pid > 0 && request.prepareEditor {
 		// Electron keeps renderer accessibility off until an assistive
 		// technology requests it. Only try its documented per-process switch
@@ -147,7 +147,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	if err != nil {
 		return snapshot{}, err
 	}
-	state := snapshot{processID: elementPID, element: element}
+	state := snapshot{processID: elementPID, element: element, axTimeout: request.axTimeout}
 	releaseElement := true
 	defer func() {
 		if releaseElement {
@@ -156,6 +156,9 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	}()
 	if frontPID != elementPID {
 		return snapshot{}, ErrTargetChanged
+	}
+	if err := setElementAXTimeout(api, element, request.axTimeout); err != nil {
+		return snapshot{}, err
 	}
 	if err := validateEditableElement(api, element); err != nil {
 		return snapshot{}, err
@@ -718,11 +721,18 @@ func selectedRange(api *nativeAPI, element uintptr) (uintptr, error) {
 }
 
 func focusedElement(api *nativeAPI, pid int32) (uintptr, int32, error) {
+	return focusedElementWithTimeout(api, pid, 0)
+}
+
+func focusedElementWithTimeout(api *nativeAPI, pid int32, timeout time.Duration) (uintptr, int32, error) {
 	root := api.createApplication(pid)
 	if root == 0 {
 		return 0, 0, ErrPermissionDenied
 	}
 	defer api.cfRelease(root)
+	if err := setElementAXTimeout(api, root, timeout); err != nil {
+		return 0, 0, err
+	}
 	element, err := api.requiredAttribute(root, "AXFocusedUIElement")
 	if err != nil {
 		return 0, 0, err
@@ -738,7 +748,21 @@ func focusedElement(api *nativeAPI, pid int32) (uintptr, int32, error) {
 	return element, elementPID, nil
 }
 
+func setElementAXTimeout(api *nativeAPI, element uintptr, timeout time.Duration) error {
+	if api == nil || element == 0 || timeout <= 0 {
+		return nil
+	}
+	if code := api.setMessagingTimeout(element, float32(timeout.Seconds())); code != axErrorSuccess {
+		return nativeAXError("set AX messaging timeout", code)
+	}
+	return nil
+}
+
 func confirmSnapshot(api *nativeAPI, expected snapshot) error {
+	return confirmSnapshotWithTimeout(api, expected, expected.axTimeout)
+}
+
+func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.Duration) error {
 	if err := validateEditableElement(api, expected.element); err != nil {
 		return err
 	}
@@ -755,11 +779,14 @@ func confirmSnapshot(api *nativeAPI, expected snapshot) error {
 	if frontPID != expected.processID {
 		return ErrTargetChanged
 	}
-	element, pid, err := focusedElement(api, frontPID)
+	element, pid, err := focusedElementWithTimeout(api, frontPID, timeout)
 	if err != nil {
 		return err
 	}
 	defer api.cfRelease(element)
+	if err := setElementAXTimeout(api, element, timeout); err != nil {
+		return err
+	}
 	if pid != expected.processID || api.cfEqual(element, expected.element) == 0 {
 		return ErrTargetChanged
 	}

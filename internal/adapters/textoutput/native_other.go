@@ -8,6 +8,12 @@ type unsupportedNative struct{}
 
 func WatchMarkedText(context.Context, func(string)) {}
 
+func WatchMarkedTextWithStatus(_ context.Context, _ func(string), onStatus func(MarkedTextWatchStatus)) {
+	if onStatus != nil {
+		onStatus(MarkedTextWatchUnavailable)
+	}
+}
+
 func defaultNative() native { return unsupportedNative{} }
 
 func hasAccessibilityAccess() bool       { return false }

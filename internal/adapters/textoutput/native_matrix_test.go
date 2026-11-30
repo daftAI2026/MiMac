@@ -141,6 +141,42 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		}
 		return target, err
 	}
+	if !expectUnsupported && os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" {
+		for _, dest := range []string{"textview", "field"} {
+			t.Run("deliver_to_current_"+dest, func(t *testing.T) {
+				// Start and move between two controls inside one foreground PID.
+				command(t, "reset", dest)
+				command(t, "focus", "textview")
+				command(t, "focus", "field")
+				command(t, "focus", dest)
+				// Request a fixture-owned selection so preserving its surrounding
+				// text is an observable part of the delivery contract.
+				command(t, "selection", dest)
+				target, err := CaptureFocusedDictationTarget()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer target.Close()
+				if target.CapturedProcessID() != int32(pid) {
+					t.Fatal("delivery target is not the self-owned fixture")
+				}
+				if err := target.Insert(matrixText); err != nil {
+					t.Fatal(err)
+				}
+				state := command(t, "snapshot", dest)
+				other := "field"
+				if dest == "field" {
+					other = "textview"
+				}
+				if state.value(dest) != matrixText+"L|old|R" || state.value(other) != "L|old|R" {
+					t.Fatal("sentence or preexisting text changed in the wrong field")
+				}
+				if err := target.Insert(matrixText); !errors.Is(err, ErrAlreadySubmitted) {
+					t.Fatalf("second submission = %v", err)
+				}
+			})
+		}
+	}
 	for _, kind := range kinds {
 		t.Run(kind, func(t *testing.T) {
 			command(t, "reset", kind)

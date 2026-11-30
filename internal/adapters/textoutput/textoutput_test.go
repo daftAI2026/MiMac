@@ -30,7 +30,7 @@ func (n *fakeNative) capture(ctx context.Context, request captureRequest) (snaps
 	if n.noneditable {
 		return snapshot{}, ErrNotEditable
 	}
-	n.current = snapshot{processID: 101, element: 202, selection: 303}
+	n.current = snapshot{processID: 101, element: 202, selection: 303, axTimeout: request.axTimeout}
 	return n.current, nil
 }
 
@@ -95,6 +95,40 @@ func TestCaptureRequestBindsPIDAndPassesPrepareIntent(t *testing.T) {
 	if n.closeCalls != 1 {
 		t.Fatalf("mismatched captured target close calls = %d, want 1", n.closeCalls)
 	}
+}
+
+func TestFocusedCaptureBindsPIDElementAndSelectionSynchronously(t *testing.T) {
+	n := &fakeNative{}
+	target, err := captureFocusedDictationTargetWith(n, 101, 250*time.Millisecond)
+	if err != nil || target == nil {
+		t.Fatalf("focused capture = (%v, %v), want frozen target", target, err)
+	}
+	if len(n.captureRequests) != 1 || n.captureRequests[0] != (captureRequest{pid: 101, axTimeout: 250 * time.Millisecond}) {
+		t.Fatalf("focused request = %#v, want bounded, non-preparing PID 101 capture", n.captureRequests)
+	}
+	if target.CapturedProcessID() != 101 {
+		t.Fatalf("focused PID = %d, want 101", target.CapturedProcessID())
+	}
+	n.current.element++ // Same app, different field after the release snapshot.
+	if err := target.Insert("must stay out of the later field"); !errors.Is(err, ErrNoInsertionTarget) {
+		t.Fatalf("Insert after same-process focus change = %v, want ErrNoInsertionTarget", err)
+	}
+	if len(n.insertCalls) != 0 {
+		t.Fatalf("same-process field change reached native Insert: %#v", n.insertCalls)
+	}
+	_ = target.Close()
+}
+
+func TestFocusedCaptureDoesNotWaitBehindPressWarmupProbe(t *testing.T) {
+	if !editorProbe.TryLock() {
+		t.Fatal("test could not reserve the press warmup probe")
+	}
+	defer editorProbe.Unlock()
+	target, err := captureFocusedDictationTargetWith(&fakeNative{}, 101, 250*time.Millisecond)
+	if err != nil || target == nil {
+		t.Fatalf("focused capture during press warmup = (%v, %v), want independent capture", target, err)
+	}
+	_ = target.Close()
 }
 
 type requestRecordingNative struct {

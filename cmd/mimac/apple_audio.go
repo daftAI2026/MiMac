@@ -6,7 +6,6 @@ import (
 	"sync"
 
 	"mimac.local/mimac/internal/adapters/applespeech"
-	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -59,9 +58,7 @@ func openAppleAudioRoute(generation uint64, deviceLibrary, speechLibrary, locale
 		return owner.PrepareSource(ctx, key)
 	}, owner.Close, func(ctx context.Context) (localRecognizer, error) {
 		return openSpeech(ctx, false)
-	}, func() (transcriptTarget, error) {
-		return textoutput.BeginDictation(), nil
-	}, appleRoutePartialConfig{onPartial: onPartial, enabled: partialsEnabled, openWithPartials: openSpeech})
+	}, beginDirectTranscript, appleRoutePartialConfig{onPartial: onPartial, enabled: partialsEnabled, openWithPartials: openSpeech})
 	if route != nil {
 		route.discardUnclaimed = owner.DiscardUnclaimedPress
 	}

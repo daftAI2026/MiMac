@@ -3,7 +3,9 @@ package textoutput
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
+	"time"
 )
 
 // ErrNoInsertionTarget means no insertion was attempted. Recognition and
@@ -66,6 +68,108 @@ func ObserveDictationSelection() DictationSelectionObserver {
 		return &DictationTarget{}
 	}
 	return observeDictationSelectionForProcess(defaultNative(), pid)
+}
+
+// CaptureFocusedDictationTarget synchronously binds the focused editable
+// element and selection when a final result is ready to be delivered. Unlike
+// BeginDictation, it does not defer AX capture to a worker that could observe
+// a later field in the same app. The AX message timeout is bounded; a slow or
+// unsupported editor returns an error and the caller can retain the sentence
+// for menu recovery.
+func CaptureFocusedDictationTarget() (*DictationTarget, error) {
+	pid, err := frontmostProcessID()
+	if err != nil || pid <= 0 {
+		if err == nil {
+			err = ErrNoFrontmostApp
+		}
+		return nil, err
+	}
+	return captureFocusedDictationTargetWith(defaultNative(), pid, 250*time.Millisecond)
+}
+
+func captureFocusedDictationTargetWith(n native, pid int32, axTimeout time.Duration) (*DictationTarget, error) {
+	if n == nil {
+		return nil, ErrUnsupported
+	}
+	if pid <= 0 {
+		return nil, ErrNoFrontmostApp
+	}
+	if axTimeout <= 0 {
+		return nil, ErrInvalidTarget
+	}
+	target, err := captureRequestWithContext(context.Background(), n, captureRequest{
+		pid: pid, axTimeout: axTimeout,
+	})
+	if err != nil {
+		return nil, err
+	}
+	d := &DictationTarget{capturePID: pid, target: target, captureReady: make(chan struct{})}
+	close(d.captureReady)
+	return d, nil
+}
+
+// CompareDictationTargets compares the captured process and exact AX element
+// identity. It does not query the current focus or read field contents. Unknown
+// is returned if either capture is pending, consumed, or closed.
+func CompareDictationTargets(origin, candidate *DictationTarget) DictationFieldIdentity {
+	a, ok := comparisonTarget(origin)
+	if !ok {
+		return DictationFieldUnknown
+	}
+	b, ok := comparisonTarget(candidate)
+	if !ok {
+		return DictationFieldUnknown
+	}
+	if a == b {
+		return DictationFieldSame
+	}
+	if reflect.ValueOf(a).Pointer() < reflect.ValueOf(b).Pointer() {
+		a.mu.Lock()
+		b.mu.Lock()
+	} else {
+		b.mu.Lock()
+		a.mu.Lock()
+	}
+	defer a.mu.Unlock()
+	defer b.mu.Unlock()
+	if a.closed || b.closed || a.native == nil || b.native == nil {
+		return DictationFieldUnknown
+	}
+	if a.native.sameField(a.snapshot, b.snapshot) {
+		return DictationFieldSame
+	}
+	return DictationFieldSwitched
+}
+
+// InsertInDifferentCapturedField inserts only when the final target's saved
+// process/AX element differs from the original target. The target itself then
+// rechecks the captured process, element and selection immediately before its
+// single native write.
+func InsertInDifferentCapturedField(origin, candidate *DictationTarget, text string) error {
+	if text == "" {
+		return nil
+	}
+	if CompareDictationTargets(origin, candidate) != DictationFieldSwitched {
+		return ErrNoInsertionTarget
+	}
+	return candidate.Insert(text)
+}
+
+func comparisonTarget(d *DictationTarget) (*Target, bool) {
+	if d == nil {
+		return nil, false
+	}
+	d.mu.Lock()
+	ready, target, used := d.captureReady, d.target, d.used
+	d.mu.Unlock()
+	if ready != nil {
+		select {
+		case <-ready:
+		default:
+			return nil, false
+		}
+	}
+	return target, !used && target != nil
 }
 
 func observeDictationSelectionForProcess(n native, pid int32) DictationSelectionObserver {

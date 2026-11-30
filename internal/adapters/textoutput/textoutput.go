@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -41,6 +42,7 @@ type snapshot struct {
 	selection   uintptr
 	marker      uintptr // optional opaque selected range
 	unicodeText bool    // marker exists, but no AXTextOperation; use one whole text event
+	axTimeout   time.Duration
 }
 
 // captureRequest carries the intent for one target lookup. Only an explicitly
@@ -48,6 +50,7 @@ type snapshot struct {
 type captureRequest struct {
 	pid           int32
 	prepareEditor bool
+	axTimeout     time.Duration
 }
 
 // native keeps operating-system calls isolated from the one-shot lifecycle.
@@ -116,6 +119,9 @@ func captureRequestWithContext(ctx context.Context, n native, request captureReq
 	if request.pid > 0 && captured.processID != request.pid {
 		_ = n.close(captured)
 		return nil, ErrTargetChanged
+	}
+	if request.axTimeout > 0 {
+		captured.axTimeout = request.axTimeout
 	}
 	if captured.processID <= 0 || captured.element == 0 || captured.selection == 0 {
 		_ = n.close(captured)

@@ -166,3 +166,67 @@ func TestInterruptedCompositionKeepsEditorAndRechecksSelection(t *testing.T) {
 		t.Fatal("read-only focus validation inserted text")
 	}
 }
+
+func TestInsertInDifferentCapturedFieldUsesSavedElementNotAThirdFocusRead(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		candidatePID  int32
+		candidateElem uintptr
+		moveAfter     bool
+		moveAwayBack  bool
+		wantInsert    bool
+	}{
+		{name: "same original field", candidatePID: 731, candidateElem: 202},
+		{name: "different element in same app", candidatePID: 731, candidateElem: 203, wantInsert: true},
+		{name: "different app", candidatePID: 732, candidateElem: 203, wantInsert: true},
+		{name: "same field after focus moved away and back", candidatePID: 731, candidateElem: 202, moveAwayBack: true},
+		{name: "focus moves after final capture", candidatePID: 731, candidateElem: 203, moveAfter: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			originNative := &fakeNative{}
+			originTarget, err := captureWith(originNative)
+			if err != nil {
+				t.Fatal(err)
+			}
+			originTarget.snapshot.processID = 731
+			originNative.current = originTarget.snapshot
+			defer originTarget.Close()
+			origin := &DictationTarget{capturePID: 731, target: originTarget}
+
+			candidateNative := &fakeNative{}
+			candidateTarget, err := captureWith(candidateNative)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer candidateTarget.Close()
+			candidateTarget.snapshot.processID = test.candidatePID
+			candidateTarget.snapshot.element = test.candidateElem
+			candidateNative.current = candidateTarget.snapshot
+			candidate := &DictationTarget{capturePID: test.candidatePID, target: candidateTarget}
+
+			if test.moveAwayBack {
+				candidateNative.current.element = 999 // A third focus was seen between capture and delivery.
+				candidateNative.current.element = test.candidateElem
+			}
+			if test.moveAfter {
+				candidateNative.current.element++
+			}
+			err = InsertInDifferentCapturedField(origin, candidate, "整句恢复")
+			if test.wantInsert && !test.moveAfter {
+				if err != nil {
+					t.Fatalf("InsertInDifferentCapturedField = %v, want one write", err)
+				}
+				if len(candidateNative.insertCalls) != 1 || candidateNative.insertCalls[0] != "整句恢复" {
+					t.Fatalf("writes = %#v, want one full sentence", candidateNative.insertCalls)
+				}
+			} else {
+				if !errors.Is(err, ErrNoInsertionTarget) {
+					t.Fatalf("InsertInDifferentCapturedField = %v, want menu fallback", err)
+				}
+				if len(candidateNative.insertCalls) != 0 {
+					t.Fatalf("unsafe target reached native Insert: %#v", candidateNative.insertCalls)
+				}
+			}
+		})
+	}
+}

@@ -102,6 +102,15 @@ func (s *shell) handleDeviceEvent(event xiaomi.MonitorEvent) {
 	if !accepted {
 		return
 	}
+	for _, edge := range event.Edges {
+		if edge.Kind == devices.EdgeDown && s.coordinator.voiceButton != "" &&
+			edge.Press.PhysicalButtonID() == s.coordinator.voiceButton {
+			// A newer press owns future focus. Keep the older result available
+			// from its menu, but never write it into the newer press's target.
+			s.supersedeInterruptedDictation()
+			break
+		}
+	}
 	// A source fault can arrive while a physical press is active. The route
 	// watcher leaves recovery deferred until Core has observed a matching
 	// release; reconsider only then, without touching HID.

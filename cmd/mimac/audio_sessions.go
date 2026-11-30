@@ -325,8 +325,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 					origin, left := host.interruptedFocus.take(completionToken)
 					if origin != nil {
 						if accepted && !completion.CleanupFailed && errors.Is(completion.Err, errCompatReceiverStopped) {
-							s.recoverInterruptedDictation(completion.ReceiverPCM, func() bool {
-								defer origin.Close()
+							s.recoverInterruptedDictation(completion.ReceiverPCM, origin, func() bool {
 								return left || origin.ClassifyCurrentField() == editorIdentitySwitched
 							}, transcribeWithInstalledModel, post)
 						} else {
