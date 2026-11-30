@@ -26,6 +26,8 @@ type voiceOverlayFrame struct {
 	Spectrum         siriglass.Spectrum
 	Input            siriglass.InputState
 	DotAtBottom      bool
+	DotColor         int // 0 original, 1 reduced saturation, 2 monochrome.
+	DotSize          int // -1 compact, 0 standard, 1 large.
 	ShowLiveText     bool
 	InterimStable    string
 	InterimTentative string
@@ -168,6 +170,10 @@ func (s *shell) syncVoiceMarkedTextWatch(token bridge.SessionToken, tool *voiceT
 		}
 		return
 	}
+	if p := s.historyObserved; p != nil && p.token == token && p.observed.Err() == nil {
+		s.stopVoiceMarkedTextWatch()
+		return
+	}
 	if current := state.markedText; current != nil && current.token == token && current.toolID == tool.id {
 		return
 	}
@@ -216,7 +222,10 @@ func (s *shell) stopVoiceMarkedTextWatch() {
 }
 
 func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
-	frame := voiceOverlayFrame{DB: -60, DotAtBottom: s.preferencesState.value.DotAtBottom}
+	frame := voiceOverlayFrame{
+		DB: -60, DotAtBottom: s.preferencesState.value.DotAtBottom,
+		DotColor: s.preferencesState.value.DotColor, DotSize: s.preferencesState.value.DotSize,
+	}
 	frame.ShowLiveText = !s.closing && !s.preferencesState.loadFailed &&
 		s.preferencesState.value.ShowLiveText && s.preferencesState.value.VoicePresentation == voicePresentationDotBar
 	if !s.voicePresentationActive() || s.voiceOverlay.err != nil || s.closing ||

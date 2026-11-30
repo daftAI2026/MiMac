@@ -6,7 +6,8 @@ import "context"
 
 type unsupportedNative struct{}
 
-func WatchMarkedText(context.Context, func(string)) {}
+func WatchMarkedText(context.Context, func(string))                                 {}
+func WatchDictationCommit(context.Context, func() bool, func(string), func(string)) {}
 
 func WatchMarkedTextWithStatus(_ context.Context, _ func(string), onStatus func(MarkedTextWatchStatus)) {
 	if onStatus != nil {

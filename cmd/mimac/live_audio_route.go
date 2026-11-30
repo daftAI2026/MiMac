@@ -55,10 +55,11 @@ type compatProcessIdentity interface {
 }
 
 type compatAudioRouteTarget struct {
-	bundleID       string
-	bundleName     string
-	executableName string
-	name           string
+	keepSourceOnReceiverStop bool
+	bundleID                 string
+	bundleName               string
+	executableName           string
+	name                     string
 }
 
 type compatAudioSelection struct {
@@ -145,7 +146,7 @@ func defaultDoubaoAudioRouteDependencies() compatAudioRouteDependencies {
 func doubaoAudioRouteTarget() compatAudioRouteTarget {
 	return compatAudioRouteTarget{
 		bundleID: compatDoubaoBundleID, bundleName: compatDoubaoBundleName,
-		executableName: compatDoubaoExecutableName, name: "Doubao",
+		executableName: compatDoubaoExecutableName, name: "Doubao", keepSourceOnReceiverStop: true,
 	}
 }
 
@@ -634,7 +635,7 @@ func (r *compatLiveAudioRoute) Prepare(ctx context.Context, token bridge.Session
 		r.editorRecovery.bindSessionEditorIdentity(r, token)
 	}
 	resources, err := r.route.Prepare(ctx, token)
-	if err == nil && r.target.bundleID == compatDoubaoBundleID {
+	if err == nil && r.target.keepSourceOnReceiverStop {
 		resources.RecoverableReceiverStop = func(err error) bool {
 			return errors.Is(err, errCompatReceiverStopped)
 		}

@@ -26,6 +26,7 @@ const (
 	axErrorNoValue          = int32(-25212)
 	axErrorParamUnsupported = int32(-25213)
 	axValueCFRange          = uint32(4)
+	cfNumberSInt64Type      = int64(4)
 )
 
 type nativeAPI struct {
@@ -44,6 +45,8 @@ type nativeAPI struct {
 	cfStringGetTypeID           func() uintptr
 	cfStringGetLength           func(uintptr) int64
 	cfStringGetCharacters       func(uintptr, nativeRange, *uint16)
+	cfNumberGetTypeID           func() uintptr
+	cfNumberGetValue            func(uintptr, int64, unsafe.Pointer) uint8
 	copyParameterizedNames      func(uintptr, *uintptr) int32
 	copyParameterizedValue      func(uintptr, uintptr, uintptr, *uintptr) int32
 	getPID                      func(uintptr, *int32) int32
@@ -147,7 +150,10 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	if err != nil {
 		return snapshot{}, err
 	}
-	state := snapshot{processID: elementPID, element: element, axTimeout: request.axTimeout}
+	state := snapshot{
+		processID: elementPID, element: element, axTimeout: request.axTimeout,
+		requireEmptyField: request.captureEmptyField,
+	}
 	releaseElement := true
 	defer func() {
 		if releaseElement {
@@ -174,6 +180,9 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 			api.cfRelease(selection)
 		}
 	}()
+	if request.captureEmptyField {
+		state.fieldEmpty, state.fieldEmptyKnown = api.fieldIsEmpty(element)
+	}
 	state.marker, state.unicodeText, err = textCapability(api, element)
 	if err != nil {
 		return snapshot{}, err
@@ -359,6 +368,44 @@ func (systemNative) sameField(a, b snapshot) bool {
 	return err == nil && a.processID == b.processID && api.cfEqual(a.element, b.element) != 0
 }
 
+func (systemNative) sameSelection(a, b snapshot) bool {
+	api, err := loadNativeAPI()
+	if err != nil || a.processID != b.processID || a.selection == 0 || b.selection == 0 ||
+		api.cfEqual(a.element, b.element) == 0 || api.cfEqual(a.selection, b.selection) == 0 {
+		return false
+	}
+	if a.marker == 0 || b.marker == 0 {
+		return a.marker == 0 && b.marker == 0
+	}
+	return api.cfEqual(a.marker, b.marker) != 0
+}
+
+// verifiedStillEmpty checks the retained origin element directly without
+// requiring it to remain focused. It reads only AXNumberOfCharacters and fails
+// closed if the original process or editable element is no longer verifiable.
+func (systemNative) verifiedStillEmpty(expected snapshot) bool {
+	if expected.processID <= 0 || expected.element == 0 || !expected.requireEmptyField ||
+		!expected.fieldEmptyKnown || !expected.fieldEmpty {
+		return false
+	}
+	api, err := loadNativeAPI()
+	if err != nil || api.isProcessTrusted() == 0 || secureEventInputEnabled(api) {
+		return false
+	}
+	var pid int32
+	if code := api.getPID(expected.element, &pid); code != axErrorSuccess || pid != expected.processID {
+		return false
+	}
+	if err := setElementAXTimeout(api, expected.element, 250*time.Millisecond); err != nil {
+		return false
+	}
+	if err := validateEditableElement(api, expected.element); err != nil {
+		return false
+	}
+	empty, known := api.fieldIsEmpty(expected.element)
+	return known && empty
+}
+
 // classifyField compares the captured AX application and element with the
 // current focus. It never reads selected text, field contents, or history.
 func (systemNative) classifyField(expected snapshot) DictationFieldIdentity {
@@ -484,6 +531,8 @@ func loadNativeAPI() (*nativeAPI, error) {
 			{0, &api.cfStringGetTypeID, "CFStringGetTypeID"},
 			{0, &api.cfStringGetLength, "CFStringGetLength"},
 			{0, &api.cfStringGetCharacters, "CFStringGetCharacters"},
+			{0, &api.cfNumberGetTypeID, "CFNumberGetTypeID"},
+			{0, &api.cfNumberGetValue, "CFNumberGetValue"},
 			{1, &api.copyParameterizedNames, "AXUIElementCopyParameterizedAttributeNames"},
 			{1, &api.copyParameterizedValue, "AXUIElementCopyParameterizedAttributeValue"},
 			{1, &api.getPID, "AXUIElementGetPid"},
@@ -625,6 +674,24 @@ func (api *nativeAPI) optionalAttribute(element uintptr, name string) (uintptr, 
 		return 0, nil
 	}
 	return value, nil
+}
+
+// fieldIsEmpty reads only the numeric AXNumberOfCharacters attribute. It
+// deliberately does not fetch AXValue, which could contain user-entered text.
+func (api *nativeAPI) fieldIsEmpty(element uintptr) (bool, bool) {
+	value, err := api.optionalAttribute(element, "AXNumberOfCharacters")
+	if err != nil || value == 0 {
+		return false, false
+	}
+	defer api.cfRelease(value)
+	if api.cfGetTypeID(value) != api.cfNumberGetTypeID() {
+		return false, false
+	}
+	var count int64
+	if api.cfNumberGetValue(value, cfNumberSInt64Type, unsafe.Pointer(&count)) == 0 || count < 0 {
+		return false, false
+	}
+	return count == 0, true
 }
 
 func (api *nativeAPI) requiredAttribute(element uintptr, name string) (uintptr, error) {
@@ -807,6 +874,12 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		sameMarker := api.cfEqual(marker, expected.marker) != 0
 		api.cfRelease(marker)
 		if !sameMarker {
+			return ErrTargetChanged
+		}
+	}
+	if expected.requireEmptyField {
+		empty, known := api.fieldIsEmpty(element)
+		if !known || !empty {
 			return ErrTargetChanged
 		}
 	}

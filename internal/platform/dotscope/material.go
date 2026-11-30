@@ -213,6 +213,12 @@ func NewRenderer() (*Renderer, error) {
 // system appearance palette. Snapshot's dots are copied before this call
 // returns, so the model may advance immediately after Draw.
 func (r *Renderer) Draw(p *ui.Painter, bounds ui.Rect, snapshot Snapshot, dark bool) {
+	r.DrawWithSaturation(p, bounds, snapshot, dark, 1)
+}
+
+// DrawWithSaturation paints the Dot scope palette with Hex's saturation
+// multiplier (0 is monochrome, 1 is the original palette).
+func (r *Renderer) DrawWithSaturation(p *ui.Painter, bounds ui.Rect, snapshot Snapshot, dark bool, saturation float32) {
 	if r == nil || p == nil || bounds.W <= 0 || bounds.H <= 0 || snapshot.Columns <= 0 || snapshot.Rows <= 0 {
 		return
 	}
@@ -237,7 +243,7 @@ func (r *Renderer) Draw(p *ui.Painter, bounds ui.Rect, snapshot Snapshot, dark b
 	width := positive(pose.Width, 112)
 	height := positive(pose.Height, PlateHeight)
 	pitch := positive(snapshot.Pitch, 2.6)
-	palette := materialPalette(dark, pose.Cool, pose.Fail)
+	palette := materialPaletteWithSaturation(dark, pose.Cool, pose.Fail, saturation)
 
 	u := r.program.uniforms
 	r.values.
@@ -279,6 +285,10 @@ type materialColors struct {
 }
 
 func materialPalette(dark bool, cool, fail float32) materialColors {
+	return materialPaletteWithSaturation(dark, cool, fail, 1)
+}
+
+func materialPaletteWithSaturation(dark bool, cool, fail, saturation float32) materialColors {
 	var you, youCore, agent, agentCore, coral, coralCore [3]float32
 	if dark {
 		you = [3]float32{0.86, 0.83, 0.77}
@@ -296,8 +306,8 @@ func materialPalette(dark bool, cool, fail float32) materialColors {
 		coralCore = [3]float32{0.7, 0.18, 0.13}
 	}
 	cool, fail = finiteClamp(cool, 0, 1), finiteClamp(fail, 0, 1)
-	base := mix3(mix3(you, agent, cool), coral, fail)
-	core := mix3(mix3(youCore, agentCore, cool), coralCore, fail)
+	base := saturate3(mix3(mix3(you, agent, cool), coral, fail), finiteClamp(saturation, 0, 2.5))
+	core := saturate3(mix3(mix3(youCore, agentCore, cool), coralCore, fail), finiteClamp(saturation, 0, 2.5))
 	colors := materialColors{base: base, core: core}
 	if dark {
 		colors.plate = [4]float32{17.0 / 255, 17.0 / 255, 20.0 / 255, 0.94}
@@ -309,6 +319,21 @@ func materialPalette(dark bool, cool, fail float32) materialColors {
 		colors.shadow = [4]float32{20.0 / 255, 24.0 / 255, 40.0 / 255, 0.2}
 	}
 	return colors
+}
+
+func saturate3(color [3]float32, amount float32) [3]float32 {
+	if amount == 1 {
+		return color
+	}
+	luma := 0.2126*color[0] + 0.7152*color[1] + 0.0722*color[2]
+	if amount == 0 {
+		return [3]float32{luma, luma, luma}
+	}
+	return [3]float32{
+		finiteClamp(luma+(color[0]-luma)*amount, 0, 1),
+		finiteClamp(luma+(color[1]-luma)*amount, 0, 1),
+		finiteClamp(luma+(color[2]-luma)*amount, 0, 1),
+	}
 }
 
 func mix3(a, b [3]float32, t float32) [3]float32 {

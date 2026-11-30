@@ -34,23 +34,27 @@ var (
 	ErrAlreadySubmitted          = errors.New("textoutput: target has already been submitted")
 )
 
-// snapshot holds only target identity and selection metadata. Native
-// implementations must not read the field's text or interact with a clipboard.
+// snapshot holds target identity, selection, and optional empty-field evidence.
+// Native implementations must never return the field's text or use a clipboard.
 type snapshot struct {
-	processID   int32
-	element     uintptr
-	selection   uintptr
-	marker      uintptr // optional opaque selected range
-	unicodeText bool    // marker exists, but no AXTextOperation; use one whole text event
-	axTimeout   time.Duration
+	processID         int32
+	element           uintptr
+	selection         uintptr
+	marker            uintptr // optional opaque selected range
+	unicodeText       bool    // marker exists, but no AXTextOperation; use one whole text event
+	axTimeout         time.Duration
+	fieldEmpty        bool
+	fieldEmptyKnown   bool
+	requireEmptyField bool
 }
 
 // captureRequest carries the intent for one target lookup. Only an explicitly
 // bound dictation start may ask a platform adapter to prepare an editor.
 type captureRequest struct {
-	pid           int32
-	prepareEditor bool
-	axTimeout     time.Duration
+	pid               int32
+	prepareEditor     bool
+	axTimeout         time.Duration
+	captureEmptyField bool
 }
 
 // native keeps operating-system calls isolated from the one-shot lifecycle.

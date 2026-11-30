@@ -81,7 +81,7 @@ Apple 本机识别和 Hex 本机识别省略 `--audio-backend` 与 `--target-pid
 
 同一连接依次记录订阅就绪、遥控器开始发送、首个音频包和停止时收到的字节数。出现传输错误时记录数值错误码。日志只包含事件与计数；判断插件读入和整句结果仍用上面的现场流程。
 
-在遥控器已启用时，从正在使用的输入法切到另一个已启用的输入法。核对旧音频路由已释放、系统当前输入源与新工具一致，再按一次并检查新工具收到这一句。切换期间保留同一次选择，关闭旧路由失败、改选或停用时取消它。启动预检回执用 `input_source_read_failed` 和 `input_source_mismatch` 区分查询失败与选中项不一致。
+在遥控器已启用时，从正在使用的输入法切到另一个已启用的输入法。核对旧音频路由已释放、系统当前输入源与新工具一致，再按一次并检查新工具收到这一句。切换期间保留同一次选择，旧路由或遥控器资源仍在释放时，核对同一次选择随后自动生效。关闭失败、改选、停用或退出时核对旧选择已撤销。启动预检回执用 `input_source_read_failed` 和 `input_source_mismatch` 区分查询失败与选中项不一致。
 
 打包运行时，应用数据目录的 `audio-session.log` 记录宿主侧边界。用 UTC 时间与系统日志对时，再按 PID、设备代际、按压编号和会话编号关联。按下后若没有建立会话，查看同一按压的启动前检查。已建立的会话按 `prepared`、`drained` 或 `failed` 跟踪；失败的 `stage` 区分音源读取、等待读端、读端停读、写入、排空与获取最终文字。ATVV 源时序失败只记录固定枚举：`source_audio_before_start`（AUDIO_START 前音频）、`source_audio_after_stop`（AUDIO_STOP 后的迟到音频）、`source_stop_without_active_stream`（无活动流时收到 AUDIO_STOP；不进一步断言是重复 stop 还是缺少 start）；不记录逐包事件或内容。`source_rebuild` 和 `source_recovery_rearmed` 记录自动恢复及重新获得恢复机会的时点。
 
@@ -110,3 +110,9 @@ python3 script/inspect_audio_session_trace.py --trace "$HOME/Library/Application
 ### Verify the ordinary-launch audio route
 
 A session driven by an explicit backend argument verifies only that diagnostic launch. Check the ordinary launch with the same packaged identity, current tool, and installed audio endpoint before a Beta handoff. With a missing backend sidecar, a verified compatibility endpoint and a supported current tool select the existing route automatically. A saved or one-run empty value preserves shortcut-only mode. The independent restart verifier needs the expected automatic route for the fixed test machine. Confirm real source, target consumption and text in the live acceptance flow.
+
+### 听写记录与输入位置
+
+使用 Dev 专属配置、合成语句和两个自有输入框。分别验证关闭保存、仅文字、仅录音和两者开启。连续两按应有各自的记录 ID；直接识别的最终文字只投递一次。取消、错位或迟到的回执不能进入下一条记录。覆核删除和重开后的持久状态。
+
+外部输入法另验原编辑器的预编辑区解除、已知文字逐字匹配及光标位置。移焦、修改文字或无法取得预编辑区时不采集编辑器正文。手动 Apple 转写只更新选中的历史条目，操作前后核对外部编辑器内容。真实键盘、麦克风和录音条首帧结果另记。

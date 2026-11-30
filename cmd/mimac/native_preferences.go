@@ -30,7 +30,8 @@ func (s *shell) nativePreferencesState() nativeprefs.State {
 		ShowLiveText: p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
 		OnlyShowMiMacVoicePrompt: p.value.OnlyShowMiMacVoicePrompt,
 		VoicePromptTools:         s.voicePromptToolNames(),
-		DotAtBottom:              p.value.DotAtBottom, Appearance: string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
+		DotAtBottom:              p.value.DotAtBottom, DotColor: p.value.DotColor, DotSize: p.value.DotSize,
+		Appearance: string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
 		Disabled: p.loadFailed, Error: errorText, TextSize: p.value.TextSize,
 		BodySize: float64(a.fonts.body), CaptionSize: float64(a.fonts.caption), Permissions: generalPermissionRows(permissions),
 	}
@@ -95,6 +96,14 @@ func (s *shell) syncGeneralControls() {
 		},
 		DotAtBottom: func(bottom bool) {
 			_ = s.applyDotPlacement(bottom)
+			s.syncGeneralControls()
+		},
+		DotColor: func(color int) {
+			_ = s.applyDotColor(color)
+			s.syncGeneralControls()
+		},
+		DotSize: func(size int) {
+			_ = s.applyDotSize(size)
 			s.syncGeneralControls()
 		},
 		Appearance: func(source string) {

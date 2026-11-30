@@ -70,6 +70,7 @@ func (s *shell) updateTrayMenu() {
 	}
 	menu := mygo.NewMenu(append(items, []*mygo.MenuItem{
 		mygo.Separator(),
+		{Label: "听写记录…", Click: func(*mygo.MenuItem, *mygo.Window) { s.showHistoryPanel() }},
 		{Label: "按键映射…", Click: func(*mygo.MenuItem, *mygo.Window) { s.showPage(pageMappings) }},
 		{Label: "首次设置…", Click: func(*mygo.MenuItem, *mygo.Window) { s.showOnboarding() }},
 		{Label: "设置…", Click: func(*mygo.MenuItem, *mygo.Window) { s.showSettings() }},

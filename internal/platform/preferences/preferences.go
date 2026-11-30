@@ -30,7 +30,11 @@ type State struct {
 	LiveTextStatus string
 	// DotAtBottom selects the screen edge for the dot-bar HUD.
 	DotAtBottom bool
-	Appearance  string
+	// DotColor selects original, reduced-saturation, or monochrome dots.
+	DotColor int
+	// DotSize selects compact, standard, or large dot geometry (-1..1).
+	DotSize    int
+	Appearance string
 	// Dark is the effective theme state and does not select the Appearance segment.
 	Dark bool
 	// TextSize is -1 for small, 0 for standard, and 1 for large.
@@ -59,6 +63,8 @@ type Callbacks struct {
 	ShowLiveText             func(bool)
 	OnlyShowMiMacVoicePrompt func(bool)
 	DotAtBottom              func(bool)
+	DotColor                 func(int)
+	DotSize                  func(int)
 	Appearance               func(string)
 	TextSize                 func(int)
 	ManagePermissions        func(int32)

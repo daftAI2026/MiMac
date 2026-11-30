@@ -9,13 +9,16 @@ import (
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictationhistory"
 )
 
 // The menu owns the result separately from live dictation. A later successful
 // press can finish while this older, interrupted recording is being transcribed.
 type interruptedDictation struct {
+	history     *historyPress
 	cancel      context.CancelFunc
 	text        string
+	toolID      string
 	token       bridge.SessionToken
 	origin      recoverySelectionObserver
 	originClose sync.Once
@@ -34,6 +37,15 @@ func (j *interruptedDictation) closeOrigin() {
 }
 
 const recoveredDictationAvailable = "中断的听写已恢复，可从菜单栏复制"
+
+func interruptedRecoveryEligible(toolID string, left bool, identity editorIdentityClassification) bool {
+	if toolID == wetypeVoiceToolID {
+		// The confirmed WeType early receiver stop is enough to preserve and
+		// transcribe complete source PCM. Automatic insertion has stricter checks.
+		return true
+	}
+	return left || identity == editorIdentitySwitched
+}
 
 func (s *shell) forgetInterruptedDictation() {
 	if previous := s.interruptedDictation; previous != nil {
@@ -85,7 +97,7 @@ func (w *interruptedFocusWatch) start(token bridge.SessionToken, origin recovery
 	}
 	w.close()
 	w.token, w.origin = token, origin
-	if pid := origin.CapturedProcessID(); pid > 0 {
+	if pid := origin.CapturedProcessID(); pid > 0 && observe != nil {
 		w.stop = observe(pid)
 	}
 }
@@ -124,11 +136,16 @@ func transcribeWithInstalledModel(ctx context.Context, rate int, samples []int16
 
 func (s *shell) recoverInterruptedDictation(recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, switched func() bool,
 	transcribe func(context.Context, int, []int16) (string, error), post func(func())) {
+	s.recoverInterruptedDictationForTool("", recording, origin, switched, transcribe, post)
+}
+
+func (s *shell) recoverInterruptedDictationForTool(toolID string, recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, switched func() bool,
+	transcribe func(context.Context, int, []int16) (string, error), post func(func())) {
 	// The caller has admitted a complete recording. The worker owns its copy
 	// while the menu may concurrently save or replace its original.
 	audio, _ := snapshotInterruptedRecording(recording)
 	ctx, cancel := context.WithCancel(context.Background())
-	job := &interruptedDictation{cancel: cancel, token: recording.Token, origin: origin}
+	job := &interruptedDictation{cancel: cancel, toolID: toolID, token: recording.Token, origin: origin}
 	s.interruptedDictation = job
 	if s.interruptedRecognizer == nil {
 		s.interruptedRecognizer = make(chan struct{}, 1)
@@ -164,6 +181,7 @@ func (s *shell) recoverInterruptedDictation(recording *audiosession.ReceiverPCM,
 				job.closeOrigin()
 				return
 			}
+			s.updateHistoryTranscript(job.history, text, dictationhistory.TranscriptSourceUserLocal)
 			if !job.superseded && s.insertInterruptedResult(job, text) {
 				job.inserted = true
 				job.text = ""
@@ -198,6 +216,27 @@ func (s *shell) insertInterruptedResult(job *interruptedDictation, text string) 
 	})
 	if !ok || origin.CapturedTarget() == nil {
 		return false
+	}
+	if job.toolID == wetypeVoiceToolID {
+		if !origin.CapturedTarget().HasVerifiedEmptyField() {
+			return false
+		}
+		target, err := textoutput.CaptureFocusedDictationTargetWithEmptyFieldEvidence()
+		if err != nil {
+			if target != nil {
+				_ = target.Close()
+			}
+			return false
+		}
+		defer target.Close()
+		switch textoutput.CompareDictationTargets(origin.CapturedTarget(), target) {
+		case textoutput.DictationFieldSame:
+			return textoutput.InsertInSameVerifiedEmptyField(origin.CapturedTarget(), target, text) == nil
+		case textoutput.DictationFieldSwitched:
+			return textoutput.InsertInDifferentVerifiedEmptyField(origin.CapturedTarget(), target, text) == nil
+		default:
+			return false
+		}
 	}
 	target, err := textoutput.CaptureFocusedDictationTarget()
 	if err != nil || target == nil {

@@ -17,6 +17,8 @@ type fakeNative struct {
 	insertErr       error
 	insertCalls     []string
 	closeCalls      int
+	fieldEmpty      bool
+	fieldEmptyKnown bool
 }
 
 func (n *fakeNative) capture(ctx context.Context, request captureRequest) (snapshot, error) {
@@ -30,7 +32,11 @@ func (n *fakeNative) capture(ctx context.Context, request captureRequest) (snaps
 	if n.noneditable {
 		return snapshot{}, ErrNotEditable
 	}
-	n.current = snapshot{processID: 101, element: 202, selection: 303, axTimeout: request.axTimeout}
+	n.current = snapshot{
+		processID: 101, element: 202, selection: 303, axTimeout: request.axTimeout,
+		fieldEmpty: n.fieldEmpty, fieldEmptyKnown: request.captureEmptyField && n.fieldEmptyKnown,
+		requireEmptyField: request.captureEmptyField,
+	}
 	return n.current, nil
 }
 
@@ -42,6 +48,12 @@ func (n *fakeNative) checkFocus(expected snapshot) error {
 }
 func (n *fakeNative) sameField(a, b snapshot) bool {
 	return a.processID == b.processID && a.element == b.element
+}
+func (n *fakeNative) sameSelection(a, b snapshot) bool {
+	return a.processID == b.processID && a.element == b.element && a.selection == b.selection
+}
+func (n *fakeNative) verifiedStillEmpty(expected snapshot) bool {
+	return expected.requireEmptyField && expected.fieldEmptyKnown && expected.fieldEmpty && n.fieldEmptyKnown && n.fieldEmpty
 }
 func (n *fakeNative) insert(expected snapshot, text string) error {
 	if n.current != expected {

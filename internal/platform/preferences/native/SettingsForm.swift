@@ -20,6 +20,8 @@ private struct PreferencesState: Decodable {
     var OnlyShowMiMacVoicePrompt = false
     var VoicePromptTools: String? = nil
     var DotAtBottom = false
+    var DotColor = 0
+    var DotSize = 0
     var Appearance = "system"
     var Dark = false
     var TextSize = 0
@@ -112,6 +114,22 @@ private struct SettingsForm: View {
                     }
                     .pickerStyle(.menu)
                     .accessibilityIdentifier("voice-dot-position")
+
+                    Picker("点阵颜色", selection: Binding(get: { state.DotColor }, set: { changed(10, Int32($0)) })) {
+                        Text("原配色").tag(0)
+                        Text("降低饱和度").tag(1)
+                        Text("单色").tag(2)
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("voice-dot-color")
+
+                    Picker("点阵大小", selection: Binding(get: { state.DotSize }, set: { changed(11, Int32($0)) })) {
+                        Text("紧凑").tag(-1)
+                        Text("标准").tag(0)
+                        Text("加大").tag(1)
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("voice-dot-size")
                 }
             } header: {
                 Text("语音提示").font(.system(size: state.BodySize, weight: .semibold))
@@ -255,6 +273,8 @@ private final class PreferencesHost {
               state.CaptionSize.isFinite, state.CaptionSize >= 12,
               (-1...1).contains(state.TextSize),
               VoicePresentationChoice(rawValue: state.VoicePresentation) != nil,
+              (0...2).contains(state.DotColor),
+              (-1...1).contains(state.DotSize),
               ["system", "light", "dark"].contains(state.Appearance) else { return 1 }
         view.rootView = SettingsForm(state: state, changed: { [weak self] kind, value in
             guard let self, !self.closed else { return }

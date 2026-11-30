@@ -531,3 +531,39 @@ func TestRealCFStringGetCharactersABIWithSyntheticText(t *testing.T) {
 		t.Fatalf("single UTF-16 code unit at surrogate boundary = %#04x, want low surrogate", lowSurrogate[0])
 	}
 }
+
+func TestConfirmCommittedDraftReadsOnlyPreviouslyMarkedSpan(t *testing.T) {
+	for _, tc := range []struct {
+		name, value                    string
+		cursor                         int64
+		secure, other, composing, want bool
+	}{
+		{name: "same field confirmed", value: "字", cursor: 2, want: true},
+		{name: "IME revised final", value: "词", cursor: 2},
+		{name: "different cursor", value: "字", cursor: 3},
+		{name: "different editor", value: "字", cursor: 2, other: true},
+		{name: "secure", value: "字", cursor: 2, secure: true},
+		{name: "still composing", value: "字", cursor: 2, composing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := newMarkedMockAX("左" + tc.value + "右")
+			f := mock.newField(t, 1)
+			mock.selectedRange = nativeRange{location: tc.cursor}
+			mock.secureEventInput = tc.secure
+			if tc.other {
+				mock.focusedKey = "another-editor"
+			}
+			if tc.composing {
+				mock.markedRanges = []nativeRange{{location: 1, length: 1}}
+			}
+			if got := f.confirmCommittedDraft("字"); got != tc.want {
+				t.Fatalf("commit confirmed = %v", got)
+			}
+			for _, r := range mock.parameterQueries {
+				if r != (nativeRange{location: 1, length: 1}) {
+					t.Fatal("read outside attributed span")
+				}
+			}
+		})
+	}
+}

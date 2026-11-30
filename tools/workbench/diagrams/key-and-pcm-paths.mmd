@@ -40,7 +40,6 @@ flowchart LR
     sink --> targetInput["目标输入路由\n本地 Sink 接受不证明目标已消费"]
     consume -->|合法 EOF 且 Stop 已请求| drain["源停止与 EOF 后，按有限尾部时长排空
 本地 drain 与可选最终转写"]
-    drain --> text["本机识别路由向按下时捕获的文本目标投递一次"]
 
     source -.-> overflow["ErrSourceQueueFull 时：typed QueueOverflowError\nSnapshot 是冻结的 SourceSnapshot 诊断"]
     wait -.-> waitTrace["可选 I/O 明细跨度：receiver.wait\n不等于收音就绪或 PCM 消费确认"]
@@ -62,7 +61,8 @@ flowchart LR
     operation -->|是| material["呈现当前会话材质"]
     operation -->|否| failure["记录显示故障；音频会话继续"]
 
-    renderer -.-> vendor["后续：厂商语音条接管"]
+    prepare -.->|已开启仅显示 MiMac 提示| vendor["所选输入法录音条：发快捷键前开始观察，确认录音窗后由该会话持有，退出时恢复"]
+    projection -.-> vendor
     renderer -.-> siri["后续：完整 Siri 前景、思考状态与业务语义"]
 
     ordinaryAudio["日用启动：缺少后端配置时，已验证的兼容端点与受支持的当前工具启用现有 PCM 路由"] --> tool
@@ -77,3 +77,13 @@ flowchart LR
     rearm -->|是：仅重置一次预算| recovery["后续源故障可触发一次有界音源重建"]
     rearm -->|否：未读 PCM、过期或清理失败| spent["预算保持已用；不自动循环"]
     wait -.-> journal["宿主日志按代际、按压及会话记录读端等待、失败阶段与恢复"]
+
+    prepare -.->|文字或录音留存已开启| policy["固定本次工具、记录 ID 和保存选项"]
+    policy -.-> history["本机听写记录"]
+    sink -.->|绑定读端提前停止| continuedCapture["豆包、微信：只停向该读端投递，源端持续到物理松键及 EOF"]
+    continuedCapture -->|完整同次音频| completion
+    reader -.->|启用录音保存，完整源结束| history
+    drain -.->|启用文字保存，收到最终结果| history
+    targetInput -.->|同一输入框解除预编辑后，逐字确认已知区间| history
+    history --> panelHistory["菜单栏：听写记录"]
+    panelHistory -->|仅录音，显式操作| localTranscript["Apple 本机转写更新原条目"]

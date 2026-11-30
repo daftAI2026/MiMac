@@ -178,6 +178,66 @@ func TestApplyDotPlacementPersistsAndProjectsSelectedEdge(t *testing.T) {
 	}
 }
 
+func TestDotColorAndSizePreferencesPersistAndReachTheOverlayFrame(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	s := shell{preferencesState: preferencesState{value: defaultHostPreferences(), path: path}}
+	if got := s.preferencesState.value; got.DotColor != 0 || got.DotSize != 0 {
+		t.Fatalf("default dot color/size = %d/%d, want original palette and standard size", got.DotColor, got.DotSize)
+	}
+	for _, color := range []int{0, 1, 2} {
+		if err := s.applyDotColor(color); err != nil {
+			t.Fatal(err)
+		}
+		for _, size := range []int{-1, 0, 1} {
+			if err := s.applyDotSize(size); err != nil {
+				t.Fatal(err)
+			}
+			frame := s.voiceOverlayFrameAt(time.Now())
+			if frame.DotColor != color || frame.DotSize != size {
+				t.Fatalf("frame dot color/size = %d/%d, want %d/%d", frame.DotColor, frame.DotSize, color, size)
+			}
+			got, err := readHostPreferences(path)
+			if err != nil || got.DotColor != color || got.DotSize != size {
+				t.Fatalf("saved dot color/size = %d/%d, %v; want %d/%d", got.DotColor, got.DotSize, err, color, size)
+			}
+		}
+	}
+
+	if !validDotColor(0) || !validDotColor(1) || !validDotColor(2) || validDotColor(3) {
+		t.Fatal("dot color selection validation accepted an unsupported saturation level")
+	}
+	if !validDotSize(-1) || !validDotSize(0) || !validDotSize(1) || validDotSize(2) {
+		t.Fatal("dot size selection validation accepted an unsupported size")
+	}
+
+	if err := s.applyDotColor(3); err == nil {
+		t.Fatal("accepted an unsupported dot color")
+	}
+	if err := s.applyDotSize(2); err == nil {
+		t.Fatal("accepted an unsupported dot size")
+	}
+	got, err := readHostPreferences(path)
+	if err != nil || got.DotColor != 2 || got.DotSize != 1 {
+		t.Fatalf("rejected dot selection changed persisted state: %+v, %v", got, err)
+	}
+}
+
+func TestLegacyPreferencesDefaultDotAppearanceWithoutMigrationWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	original := []byte(`{"version":2,"show_in_dock":false,"voice_presentation":"dot-bar","appearance":"system"}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readHostPreferences(path)
+	if err != nil || got.DotColor != 0 || got.DotSize != 0 {
+		t.Fatalf("legacy dot appearance defaults = color %d size %d, %v", got.DotColor, got.DotSize, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != string(original) {
+		t.Fatalf("legacy preferences were modified during load: %q, %v", data, err)
+	}
+}
+
 func TestVoicePresentationNativeSelectionMapsThreeModesAndRejectsInvalidValues(t *testing.T) {
 	cases := []struct {
 		mode  voicePresentationMode

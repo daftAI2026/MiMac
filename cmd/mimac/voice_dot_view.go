@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"log"
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -219,9 +220,13 @@ func (v *voiceDotView) draw(c *ui.Context) {
 			v.window.Hide()
 			return
 		}
-		bounds.Y += float32(voiceDotPlateTopOffset(v.bottom)) + dotscope.PlateHeight/2 - bounds.H/2
+		sizeScale := voiceDotScale(frame.DotSize)
+		plateHeight := dotscope.PlateHeight * sizeScale
+		bounds.Y += float32(voiceDotPlateTopOffsetScaled(v.bottom, sizeScale)) + plateHeight/2 - bounds.H/2
 		// The live dots use a dark plate in either system appearance.
-		v.renderer.Draw(p, bounds, v.model.Snapshot(), true)
+		snapshot := v.model.Snapshot()
+		snapshot.Pose.Scale *= sizeScale
+		v.renderer.DrawWithSaturation(p, bounds, snapshot, true, dotColorSaturation(frame.DotColor))
 		// Ask the display clock only while the plate is moving or listening.
 		// The software fallback and reduced motion use fewer redraws.
 		if reduce || !p.Accelerated() {
@@ -265,10 +270,41 @@ func (v *voiceDotView) Close() error {
 }
 
 func voiceDotPlateTopOffset(bottom bool) int {
+	return voiceDotPlateTopOffsetScaled(bottom, 1)
+}
+
+func voiceDotPlateTopOffsetScaled(bottom bool, scale float32) int {
+	plateHeight := voiceDotPlateHeight(scale)
 	if bottom {
-		return voiceDotHeight - voiceDotBottomGap - int(dotscope.PlateHeight)
+		return voiceDotHeight - voiceDotBottomGap - plateHeight
 	}
 	return voiceDotGap
+}
+
+func voiceDotPlateHeight(scale float32) int {
+	return int(math.Round(float64(dotscope.PlateHeight * scale)))
+}
+
+func voiceDotScale(size int) float32 {
+	switch size {
+	case -1:
+		return 0.85
+	case 1:
+		return 1.15
+	default:
+		return 1
+	}
+}
+
+func dotColorSaturation(color int) float32 {
+	switch color {
+	case 1:
+		return 0.5
+	case 2:
+		return 0
+	default:
+		return 1
+	}
 }
 
 func voiceDotHUDBounds(screen, workArea mygo.Rectangle, bottom bool) (mygo.Rectangle, mygo.Rectangle) {
@@ -308,7 +344,7 @@ func (v *voiceDotView) syncCaption(frame voiceOverlayFrame, now time.Time) bool 
 				v.ensureCaption()
 				if v.caption != nil {
 					if err := v.caption.Update(v.captionDraft.Stable, v.captionDraft.Tentative,
-						voiceCaptionBoundsForHUD(v.hudBounds, v.screenBounds, frame.DotAtBottom), 1); err != nil {
+						voiceCaptionBoundsForHUDScale(v.hudBounds, v.screenBounds, frame.DotAtBottom, voiceDotScale(frame.DotSize)), 1); err != nil {
 						v.disableCaption(err)
 					}
 				}
@@ -323,7 +359,7 @@ func (v *voiceDotView) syncCaption(frame voiceOverlayFrame, now time.Time) bool 
 			return false
 		}
 		if err := v.caption.Update(v.captionDraft.Stable, v.captionDraft.Tentative,
-			voiceCaptionBoundsForHUD(v.hudBounds, v.screenBounds, frame.DotAtBottom), 1); err != nil {
+			voiceCaptionBoundsForHUDScale(v.hudBounds, v.screenBounds, frame.DotAtBottom, voiceDotScale(frame.DotSize)), 1); err != nil {
 			v.disableCaption(err)
 		}
 		return false
@@ -345,7 +381,7 @@ func (v *voiceDotView) syncCaption(frame voiceOverlayFrame, now time.Time) bool 
 		return false
 	}
 	if err := v.caption.Update(v.captionDraft.Stable, v.captionDraft.Tentative,
-		voiceCaptionBoundsForHUD(v.hudBounds, v.screenBounds, frame.DotAtBottom), opacity); err != nil {
+		voiceCaptionBoundsForHUDScale(v.hudBounds, v.screenBounds, frame.DotAtBottom, voiceDotScale(frame.DotSize)), opacity); err != nil {
 		v.disableCaption(err)
 		return false
 	}

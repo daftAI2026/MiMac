@@ -78,6 +78,37 @@ func TestVoiceCaptionTopAndBottomPlacementKeepsSafeInsetsAndGaps(t *testing.T) {
 	}
 }
 
+func TestDotSizeOptionsScalePlateAndKeepCaptionGapAtBothEdges(t *testing.T) {
+	screen := mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900}
+	workArea := mygo.Rectangle{X: 0, Y: 30, Width: 1440, Height: 840}
+	for _, size := range []int{-1, 0, 1} {
+		scale := voiceDotScale(size)
+		plateHeight := voiceDotPlateHeight(scale)
+		if size == 0 && scale != 1 {
+			t.Fatalf("standard dot scale = %v, want 1", scale)
+		}
+		top := voiceDotPlateTopOffsetScaled(false, scale)
+		bottom := voiceDotPlateTopOffsetScaled(true, scale)
+		if top != voiceDotGap || bottom+plateHeight != voiceDotHeight-voiceDotBottomGap {
+			t.Fatalf("size %d plate offsets top/bottom=%d/%d height=%d", size, top, bottom, plateHeight)
+		}
+		for _, atBottom := range []bool{false, true} {
+			dot, _ := voiceDotHUDBounds(screen, workArea, atBottom)
+			caption := voiceCaptionBoundsForHUDScale(dot, screen, atBottom, scale)
+			pillTop := caption.Y + (voiceCaptionHeight-voiceCaptionPillHeight)/2
+			plateTop := dot.Y + voiceDotPlateTopOffsetScaled(atBottom, scale)
+			gap := voiceCaptionGap
+			if atBottom {
+				if plateTop-(pillTop+voiceCaptionPillHeight) != gap {
+					t.Fatalf("size %d bottom caption gap = %d", size, plateTop-(pillTop+voiceCaptionPillHeight))
+				}
+			} else if pillTop-(plateTop+plateHeight) != gap {
+				t.Fatalf("size %d top caption gap = %d", size, pillTop-(plateTop+plateHeight))
+			}
+		}
+	}
+}
+
 func TestVoiceCaptionRepositionsRetainedPreviewWhenDotMovesToBottom(t *testing.T) {
 	caption := &fakeVoiceCaption{}
 	token := voiceInterimTestToken(t, 1)

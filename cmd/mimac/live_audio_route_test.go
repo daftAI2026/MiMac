@@ -840,10 +840,7 @@ func TestCompatRouteRejectsBusyOrAmbiguousTargetBeforeRequest(t *testing.T) {
 
 func TestCompatRouteTargetContractSupportsAlternateInputMethod(t *testing.T) {
 	saved := "original-device"
-	target := compatAudioRouteTarget{
-		bundleID: "com.tencent.inputmethod.wetype", bundleName: "WeType.app",
-		executableName: "WeType", name: "WeType",
-	}
+	target := wetypeAudioRouteTarget()
 	route, inspector, _, _, requests, _, _ := compatRouteTestFixtureForTarget(t, target, &saved, nil, nil, nil)
 	if route.target != target {
 		t.Fatalf("captured target = %#v, want %#v", route.target, target)
@@ -862,8 +859,8 @@ func TestCompatRouteTargetContractSupportsAlternateInputMethod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resources.RecoverableReceiverStop != nil {
-		t.Fatal("an alternate input method unexpectedly retains interrupted audio")
+	if keep := resources.RecoverableReceiverStop; keep == nil || !keep(errCompatReceiverStopped) || keep(errCompatRouteTargetMissing) || keep(context.Canceled) {
+		t.Fatal("WeType must keep physical capture only on confirmed early receiver stop")
 	}
 	closeXiaomiResources(t, resources)
 	if err := route.Close(context.Background()); err != nil {

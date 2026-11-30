@@ -70,15 +70,16 @@ type shell struct {
 	remoteState
 	permissionGuideState
 	appInstallState
-	voiceOverlay                     voiceOverlayState
-	readyIndicator                   readyIndicatorState
-	powerState                       powerState
-	liveAudio                        liveAudioState
-	window                           *mygo.Window
-	navigation                       *navigation.Control
-	generalControls                  *nativeprefs.Control
-	tray                             *mygo.Tray
-	trayState                        trayState
+	voiceOverlay    voiceOverlayState
+	readyIndicator  readyIndicatorState
+	powerState      powerState
+	liveAudio       liveAudioState
+	window          *mygo.Window
+	navigation      *navigation.Control
+	generalControls *nativeprefs.Control
+	tray            *mygo.Tray
+	trayState       trayState
+	dictationHistoryState
 	uninsertedDictation              string
 	interruptedDictation             *interruptedDictation
 	interruptedRecognizer            chan struct{}
@@ -452,6 +453,13 @@ func main() {
 		}
 		s.savePendingPermissionGuide()
 		s.closing = true
+		s.stopHistoryObservation()
+		if s.historyCancel != nil {
+			s.historyCancel()
+		}
+		if s.historyJobs != nil {
+			close(s.historyJobs)
+		}
 		s.forgetInterruptedDictation()
 		s.replaceInterruptedRecording(nil)
 		s.closeOnboarding()
@@ -484,6 +492,9 @@ func main() {
 	})
 	if err := mygo.App.Run(); err != nil {
 		s.report.Error = err.Error()
+	}
+	if s.historyDone != nil && s.closing {
+		<-s.historyDone
 	}
 	if s.sourceCheck != nil {
 		if diagErr := s.sourceCheck.Finish(sourceCheckLibrary); diagErr != nil {

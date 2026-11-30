@@ -27,7 +27,11 @@ type hostPreferences struct {
 	ShowInDock               bool                  `json:"show_in_dock"`
 	VoicePresentation        voicePresentationMode `json:"voice_presentation"`
 	ShowLiveText             bool                  `json:"show_live_text,omitempty"`
+	KeepDictationText        bool                  `json:"keep_dictation_text,omitempty"`
+	KeepDictationAudio       bool                  `json:"keep_dictation_audio,omitempty"`
 	DotAtBottom              bool                  `json:"dot_at_bottom,omitempty"`
+	DotColor                 int                   `json:"dot_color,omitempty"`
+	DotSize                  int                   `json:"dot_size,omitempty"`
 	OnlyShowMiMacVoicePrompt bool                  `json:"hide_doubao_bar,omitempty"`
 	Appearance               mygo.ThemeSource      `json:"appearance"`
 	TextSize                 int                   `json:"text_size,omitempty"`
@@ -44,15 +48,19 @@ type preferencesState struct {
 }
 
 type preferencesDocument struct {
-	Version           int                    `json:"version"`
-	ShowInDock        *bool                  `json:"show_in_dock"`
-	ShowVoiceOverlay  *bool                  `json:"show_voice_overlay"`
-	VoicePresentation *voicePresentationMode `json:"voice_presentation"`
-	ShowLiveText      *bool                  `json:"show_live_text"`
-	DotAtBottom       bool                   `json:"dot_at_bottom"`
-	HideDoubaoBar     *bool                  `json:"hide_doubao_bar"`
-	Appearance        *mygo.ThemeSource      `json:"appearance"`
-	TextSize          int                    `json:"text_size,omitempty"`
+	Version            int                    `json:"version"`
+	ShowInDock         *bool                  `json:"show_in_dock"`
+	ShowVoiceOverlay   *bool                  `json:"show_voice_overlay"`
+	VoicePresentation  *voicePresentationMode `json:"voice_presentation"`
+	ShowLiveText       *bool                  `json:"show_live_text"`
+	KeepDictationText  bool                   `json:"keep_dictation_text"`
+	KeepDictationAudio bool                   `json:"keep_dictation_audio"`
+	DotAtBottom        bool                   `json:"dot_at_bottom"`
+	DotColor           int                    `json:"dot_color"`
+	DotSize            int                    `json:"dot_size"`
+	HideDoubaoBar      *bool                  `json:"hide_doubao_bar"`
+	Appearance         *mygo.ThemeSource      `json:"appearance"`
+	TextSize           int                    `json:"text_size,omitempty"`
 }
 
 func defaultHostPreferences() hostPreferences {
@@ -136,14 +144,19 @@ func readHostPreferences(path string) (hostPreferences, error) {
 	if !validVoicePresentationMode(voicePresentation) {
 		return hostPreferences{}, errors.New("unsupported voice presentation preference")
 	}
+	if !validDotColor(doc.DotColor) || !validDotSize(doc.DotSize) {
+		return hostPreferences{}, errors.New("unsupported dot color or size preference")
+	}
 	if !validAppearance(appearance) || !validTextSize(doc.TextSize) {
 		return hostPreferences{}, errors.New("unsupported appearance preference")
 	}
 	return hostPreferences{
 		Version: preferencesVersion, ShowInDock: *doc.ShowInDock,
 		VoicePresentation: voicePresentation, ShowLiveText: showLiveText,
-		DotAtBottom: doc.DotAtBottom, OnlyShowMiMacVoicePrompt: onlyShowMiMacVoicePrompt,
-		Appearance: appearance, TextSize: doc.TextSize,
+		KeepDictationText: doc.KeepDictationText, KeepDictationAudio: doc.KeepDictationAudio,
+		DotAtBottom: doc.DotAtBottom, DotColor: doc.DotColor, DotSize: doc.DotSize,
+		OnlyShowMiMacVoicePrompt: onlyShowMiMacVoicePrompt,
+		Appearance:               appearance, TextSize: doc.TextSize,
 	}, nil
 }
 
@@ -153,6 +166,9 @@ func saveHostPreferences(path string, value hostPreferences) error {
 	}
 	if !validVoicePresentationMode(value.VoicePresentation) {
 		return errors.New("unsupported voice presentation preference")
+	}
+	if !validDotColor(value.DotColor) || !validDotSize(value.DotSize) {
+		return errors.New("unsupported dot color or size preference")
 	}
 	if !validAppearance(value.Appearance) || !validTextSize(value.TextSize) {
 		return errors.New("unsupported appearance preference")
@@ -205,6 +221,9 @@ func validVoicePresentationMode(mode voicePresentationMode) bool {
 		return false
 	}
 }
+
+func validDotColor(color int) bool { return color >= 0 && color <= 2 }
+func validDotSize(size int) bool   { return size >= -1 && size <= 1 }
 
 func voicePresentationIndex(mode voicePresentationMode) (int, bool) {
 	switch mode {
@@ -376,6 +395,34 @@ func (s *shell) applyLiveTextPreference(enabled bool) error {
 func (s *shell) applyDotPlacement(bottom bool) error {
 	next := s.preferencesState.value
 	next.DotAtBottom = bottom
+	if err := s.savePreferences(next); err != nil {
+		return err
+	}
+	s.syncVoiceOverlay()
+	return nil
+}
+
+func (s *shell) applyDotColor(color int) error {
+	if !validDotColor(color) {
+		s.preferencesState.errorText = "点阵颜色选项无效"
+		return errors.New("unsupported dot color preference")
+	}
+	next := s.preferencesState.value
+	next.DotColor = color
+	if err := s.savePreferences(next); err != nil {
+		return err
+	}
+	s.syncVoiceOverlay()
+	return nil
+}
+
+func (s *shell) applyDotSize(size int) error {
+	if !validDotSize(size) {
+		s.preferencesState.errorText = "点阵大小选项无效"
+		return errors.New("unsupported dot size preference")
+	}
+	next := s.preferencesState.value
+	next.DotSize = size
 	if err := s.savePreferences(next); err != nil {
 		return err
 	}

@@ -24,6 +24,16 @@ func WatchMarkedText(ctx context.Context, onDraft func(string)) {
 // Startup status may be reported on the caller; later status comes from the
 // observer goroutine. Keep the callback quick and free of UI work.
 func WatchMarkedTextWithStatus(ctx context.Context, onDraft func(string), onStatus func(MarkedTextWatchStatus)) {
+	watchCurrentComposition(ctx, onDraft, onStatus, nil, nil)
+}
+
+// WatchDictationCommit observes one opt-in session. A verified editor commit is a copy
+// for history only. The input method remains the sole writer.
+func WatchDictationCommit(ctx context.Context, released func() bool, draft, committed func(string)) {
+	watchCurrentComposition(ctx, draft, nil, released, committed)
+}
+
+func watchCurrentComposition(ctx context.Context, onDraft func(string), onStatus func(MarkedTextWatchStatus), released func() bool, committed func(string)) {
 	if ctx == nil || ctx.Err() != nil || onDraft == nil {
 		return
 	}
@@ -50,10 +60,10 @@ func WatchMarkedTextWithStatus(ctx context.Context, onDraft func(string), onStat
 		report(MarkedTextWatchUnavailable)
 		return
 	}
-	go watchMarkedField(ctx, api, pid, onDraft, onStatus)
+	go watchMarkedField(ctx, api, pid, onDraft, onStatus, released, committed)
 }
 
-func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft func(string), onStatus func(MarkedTextWatchStatus)) {
+func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft func(string), onStatus func(MarkedTextWatchStatus), released func() bool, committed func(string)) {
 	report := func(status MarkedTextWatchStatus) {
 		if onStatus != nil && status != MarkedTextWatchNone && ctx.Err() == nil {
 			onStatus(status)
@@ -81,6 +91,7 @@ func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft fu
 	}
 	report(MarkedTextWatchActive)
 	last := ""
+	lastComplete := false
 	defer func() {
 		if last != "" && ctx.Err() == nil {
 			onDraft("")
@@ -93,7 +104,8 @@ func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft fu
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			text, stable, err := field.draft()
+			complete := false
+			text, stable, err := field.readDraft(&complete)
 			if err != nil {
 				report(markedTextWatchStatusForError(err))
 				return
@@ -102,8 +114,18 @@ func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft fu
 				return
 			}
 			if stable && last != text {
+				if committed != nil && text == "" && last != "" && released != nil && released() {
+					if lastComplete && field.confirmCommittedDraft(last) && ctx.Err() == nil {
+						committed(last)
+					}
+					onDraft("")
+					return
+				}
 				last = text
 				onDraft(text)
+			}
+			if stable {
+				lastComplete = complete
 			}
 		}
 	}
@@ -275,7 +297,9 @@ func (f markedTextField) focusStatus() MarkedTextWatchStatus {
 
 // Read only the current field's bounded marked range. Selection movements
 // outside the composition are not a source of caption text.
-func (f markedTextField) draft() (string, bool, error) {
+func (f markedTextField) draft() (string, bool, error) { return f.readDraft(nil) }
+
+func (f markedTextField) readDraft(complete *bool) (string, bool, error) {
 	if status := f.focusStatus(); status != MarkedTextWatchActive {
 		return "", false, markedTextWatchError(status)
 	}
@@ -299,6 +323,9 @@ func (f markedTextField) draft() (string, bool, error) {
 	}
 	if after != marked {
 		return "", false, nil
+	}
+	if complete != nil {
+		*complete = marked.length > 0 && marked.length <= 256
 	}
 	return text, true, nil
 }
@@ -386,4 +413,36 @@ func validateMarkedTextElement(api *nativeAPI, element uintptr) error {
 		return ErrNotEditable
 	}
 	return nil
+}
+
+// confirmCommittedDraft reads only the exact span previously published by the
+// input method. A truncated draft, revised final, moved caret, secure field or
+// change of focus has no attributable result.
+func (f markedTextField) confirmCommittedDraft(last string) bool {
+	n := int64(len(utf16.Encode([]rune(last))))
+	if n == 0 || n > 256 || f.anchor < 0 || f.anchor > math.MaxInt64-n {
+		return false
+	}
+	atCommit := func() bool {
+		if f.focusStatus() != MarkedTextWatchActive {
+			return false
+		}
+		marked, err := f.markedRange()
+		if err != nil || marked.length != 0 {
+			return false
+		}
+		selected, err := selectedRange(f.api, f.element)
+		if err != nil {
+			return false
+		}
+		defer f.api.cfRelease(selected)
+		pos, ok := readNativeRange(f.api, selected)
+		return ok && pos.length == 0 && pos.location == f.anchor+n
+	}
+	if !atCommit() {
+		return false
+	}
+	span := nativeRange{location: f.anchor, length: n}
+	text, err := f.readMarkedRangeText(span)
+	return err == nil && text == last && atCommit()
 }

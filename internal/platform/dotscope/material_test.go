@@ -59,3 +59,19 @@ func TestRendererUsesAppearancePalette(t *testing.T) {
 		t.Fatalf("state palette did not respond: idle=%+v processing=%+v failure=%+v", dark.base, processing.base, failure.base)
 	}
 }
+
+func TestRendererSaturationMatchesDotScopeColorOptions(t *testing.T) {
+	original := materialPaletteWithSaturation(true, 0, 0, 1)
+	reduced := materialPaletteWithSaturation(true, 0, 0, 0.5)
+	monochrome := materialPaletteWithSaturation(true, 0, 0, 0)
+	if original.base == reduced.base || reduced.base == monochrome.base {
+		t.Fatalf("saturation choices did not affect dot color: original=%v reduced=%v monochrome=%v", original.base, reduced.base, monochrome.base)
+	}
+	if monochrome.base[0] != monochrome.base[1] || monochrome.base[1] != monochrome.base[2] ||
+		monochrome.core[0] != monochrome.core[1] || monochrome.core[1] != monochrome.core[2] {
+		t.Fatalf("zero saturation was not monochrome: base=%v core=%v", monochrome.base, monochrome.core)
+	}
+	if original.plate != reduced.plate || reduced.plate != monochrome.plate {
+		t.Fatalf("dot color preference changed the fixed recording plate: %v / %v / %v", original.plate, reduced.plate, monochrome.plate)
+	}
+}

@@ -145,3 +145,115 @@ func TestInterruptedRecoveryDoesNotRunRecognitionWithoutConfirmedDeparture(t *te
 	}
 	host.forgetInterruptedDictation()
 }
+
+func TestWeTypeEarlyReceiverStopRecoversSameOrUnknownFieldWhileDoubaoKeepsItsGate(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		toolID   string
+		left     bool
+		identity editorIdentityClassification
+		want     bool
+	}{
+		{name: "WeType same editor", toolID: wetypeVoiceToolID, identity: editorIdentitySame, want: true},
+		{name: "WeType unknown AX", toolID: wetypeVoiceToolID, identity: editorIdentityUnknown, want: true},
+		{name: "Doubao same editor", toolID: "voice-doubao", identity: editorIdentitySame},
+		{name: "Doubao switched editor", toolID: "voice-doubao", identity: editorIdentitySwitched, want: true},
+		{name: "Doubao confirmed departure", toolID: "voice-doubao", left: true, identity: editorIdentityUnknown, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := interruptedRecoveryEligible(test.toolID, test.left, test.identity); got != test.want {
+				t.Fatalf("recovery eligibility = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestAudioHostCapturesWeTypeEditorFromFrozenRouteIdentity(t *testing.T) {
+	host, _, _, _, _ := newTranscriptAudioHost(t, nil)
+	audioHost := host.audioSession
+	audioHost.toolID = wetypeVoiceToolID
+	origin := &watchTestOrigin{pid: 27}
+	observes := 0
+	audioHost.observeWeTypeEditor = func() recoverySelectionObserver {
+		observes++
+		return origin
+	}
+	_, token := beginTranscriptAudioSession(t, host)
+	host.currentVoiceTool = "voice-doubao" // UI selection changed after route/session binding.
+	if observes != 1 || audioHost.interruptedFocus.token != token || audioHost.interruptedFocus.origin != origin {
+		t.Fatalf("prepared WeType anchor = calls:%d token:%v origin:%v", observes, audioHost.interruptedFocus.token, audioHost.interruptedFocus.origin)
+	}
+	got, left := audioHost.interruptedFocus.take(token)
+	if got != origin || left {
+		t.Fatalf("frozen WeType completion anchor = %v left=%t", got, left)
+	}
+	got.Close()
+}
+
+func TestRejectedRepeatedPrepareKeepsFirstPressObservers(t *testing.T) {
+	host, _, _, _, _ := newTranscriptAudioHost(t, nil)
+	audioHost := host.audioSession
+	audioHost.toolID = wetypeVoiceToolID
+	origin := &watchTestOrigin{pid: 27}
+	observeCalls, historyCalls := 0, 0
+	audioHost.observeWeTypeEditor = func() recoverySelectionObserver {
+		observeCalls++
+		return origin
+	}
+	observed, cancel := context.WithCancel(context.Background())
+	press := &historyPress{cancel: cancel, observed: observed}
+	audioHost.historyPolicy = func(bridge.SessionToken) *historyPress {
+		historyCalls++
+		return press
+	}
+	_, token := beginTranscriptAudioSession(t, host)
+
+	ctx, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	if err := audioHost.runtime.Close(ctx); err != nil {
+		t.Fatalf("close runtime before duplicate prepare: %v", err)
+	}
+	if err := audioHost.Submit(bridge.PrepareSourceEffect{Token: token}); !errors.Is(err, audiosession.ErrClosed) {
+		t.Fatalf("repeated prepare error = %v, want ErrClosed", err)
+	}
+	if observeCalls != 1 || historyCalls != 1 {
+		t.Fatalf("preparation callbacks repeated: editor=%d history=%d", observeCalls, historyCalls)
+	}
+	if origin.closed != 0 || audioHost.interruptedFocus.token != token || audioHost.interruptedFocus.origin != origin {
+		t.Fatal("rejected duplicate prepare closed or replaced the first editor observer")
+	}
+	if observed.Err() != nil {
+		t.Fatal("rejected duplicate prepare cancelled the first history observer")
+	}
+	if saved, ok := audioHost.historyPresses.Load(token); !ok || saved != press {
+		t.Fatal("rejected duplicate prepare removed the first history entry")
+	}
+	if _, ok := audioHost.preparedPresses.Load(token); !ok {
+		t.Fatal("rejected duplicate prepare removed the first preparation marker")
+	}
+
+	if err := audioHost.Submit(bridge.CloseGateEffect{Token: token}); err != nil {
+		t.Fatalf("close gate after shutdown: %v", err)
+	}
+	if err := audioHost.Submit(bridge.PrepareSourceEffect{Token: token}); !errors.Is(err, audiosession.ErrClosed) {
+		t.Fatalf("stale prepare after gate close = %v, want ErrClosed", err)
+	}
+	if observeCalls != 1 || historyCalls != 1 || origin.closed != 1 || observed.Err() == nil {
+		t.Fatalf("stale prepare reinitialized retired press: editor=%d history=%d close=%d historyErr=%v", observeCalls, historyCalls, origin.closed, observed.Err())
+	}
+}
+
+func TestAudioHostDoesNotCaptureWeTypeEditorForAnotherTool(t *testing.T) {
+	host, _, _, _, _ := newTranscriptAudioHost(t, nil)
+	audioHost := host.audioSession
+	audioHost.toolID = "voice-doubao"
+	observes := 0
+	audioHost.observeWeTypeEditor = func() recoverySelectionObserver {
+		observes++
+		return &watchTestOrigin{pid: 27}
+	}
+	beginTranscriptAudioSession(t, host)
+	if observes != 0 || audioHost.interruptedFocus.origin != nil {
+		t.Fatalf("non-WeType route captured an extra editor anchor: calls=%d origin=%v", observes, audioHost.interruptedFocus.origin)
+	}
+}

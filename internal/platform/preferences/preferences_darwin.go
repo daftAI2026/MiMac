@@ -288,6 +288,14 @@ func nativePreferenceChanged(token uint64, kind int32, value int32) {
 			if callback, ok := boolCallback(c.callbacks.OnlyShowMiMacVoicePrompt, value); ok {
 				callback()
 			}
+		case 10:
+			if value >= 0 && value <= 2 && c.callbacks.DotColor != nil {
+				c.callbacks.DotColor(int(value))
+			}
+		case 11:
+			if value >= -1 && value <= 1 && c.callbacks.DotSize != nil {
+				c.callbacks.DotSize(int(value))
+			}
 		}
 	})
 }

@@ -10,6 +10,13 @@ import (
 
 const compatWeTypeBundleID = "com.tencent.inputmethod.wetype"
 
+// WeType may stop its own input graph when the editor is clicked while Fn is
+// still held. The remote owns the recording until physical key-up and EOF.
+func wetypeAudioRouteTarget() compatAudioRouteTarget {
+	return compatAudioRouteTarget{bundleID: compatWeTypeBundleID, bundleName: "WeType.app",
+		executableName: "WeType", name: "WeType", keepSourceOnReceiverStop: true}
+}
+
 // WeType prepares its input preference before device startup: changing it at
 // Fn-down can race its warm/recording graph handoff. Presses only verify the
 // preference. Device ownership, PCM delivery and retirement stay shared.
@@ -26,7 +33,7 @@ func wetypeAudioRouteFactory(ctx context.Context, config audioRouteConfig) (live
 	deps.verifySelection = wetype.VerifyMicrophoneSelection
 	return openLiveXiaomiRouteForTargetWithDependencies(ctx, config.Generation,
 		filepath.Join(config.ResourcesPath, "libMiMacATVV.dylib"),
-		compatAudioRouteTarget{bundleID: compatWeTypeBundleID, bundleName: "WeType.app", executableName: "WeType", name: "WeType"},
+		wetypeAudioRouteTarget(),
 		executablePath, config.Locator, deps)
 }
 

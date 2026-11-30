@@ -9,7 +9,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"mimac.local/mimac/internal/platform/dotscope"
 )
 
 const (
@@ -54,6 +53,10 @@ func newVoiceCaptionView() (voiceCaptionView, error) {
 }
 
 func voiceCaptionBoundsForHUD(dot, screen mygo.Rectangle, bottom bool) mygo.Rectangle {
+	return voiceCaptionBoundsForHUDScale(dot, screen, bottom, 1)
+}
+
+func voiceCaptionBoundsForHUDScale(dot, screen mygo.Rectangle, bottom bool, scale float32) mygo.Rectangle {
 	width := voiceCaptionWidth
 	if screen.Width > 0 {
 		width = min(width, max(0, screen.Width-2*voiceCaptionMargin))
@@ -66,8 +69,9 @@ func voiceCaptionBoundsForHUD(dot, screen mygo.Rectangle, bottom bool) mygo.Rect
 	// visible top is offset by voiceDotPlateTopOffset. Upstream hangs the
 	// caption on the screen-edge side of the plate with a 6 pt gap.
 	envelopeInset := (voiceCaptionHeight - voiceCaptionPillHeight) / 2
-	plateTop := dot.Y + voiceDotPlateTopOffset(bottom)
-	y := plateTop + int(dotscope.PlateHeight) + voiceCaptionGap - envelopeInset
+	plateTop := dot.Y + voiceDotPlateTopOffsetScaled(bottom, scale)
+	plateHeight := voiceDotPlateHeight(scale)
+	y := plateTop + plateHeight + voiceCaptionGap - envelopeInset
 	if bottom {
 		y = plateTop - voiceCaptionGap - voiceCaptionPillHeight - envelopeInset
 	}
