@@ -9,6 +9,7 @@ type trayState struct {
 	status, remoteAction        string
 	remoteDisabled              bool
 	canCopyDictation            bool
+	canCopyInterruptedDictation bool
 	canSaveInterruptedRecording bool
 	savingInterruptedRecording  bool
 }
@@ -28,6 +29,7 @@ func (s *shell) updateTrayMenu() {
 	state := trayState{
 		status: s.remoteLabel(), remoteAction: s.remoteButtonLabel(), remoteDisabled: s.remoteButtonDisabled(),
 		canCopyDictation:            s.uninsertedDictation != "",
+		canCopyInterruptedDictation: s.interruptedDictation != nil && s.interruptedDictation.text != "",
 		canSaveInterruptedRecording: hasRetainedInterruptedRecording(s.interruptedRecording),
 		savingInterruptedRecording:  s.interruptedRecordingSavePending,
 	}
@@ -43,6 +45,15 @@ func (s *shell) updateTrayMenu() {
 		items = append(items, &mygo.MenuItem{Label: "复制本次听写", Click: func(*mygo.MenuItem, *mygo.Window) {
 			if s.uninsertedDictation != "" && mygo.Clipboard.Write(transfer.TextData(s.uninsertedDictation)) == nil {
 				s.uninsertedDictation = ""
+				s.updateTrayMenu()
+			}
+		}})
+	}
+	if state.canCopyInterruptedDictation {
+		items = append(items, &mygo.MenuItem{Label: "复制上次中断的听写", Click: func(*mygo.MenuItem, *mygo.Window) {
+			recovered := s.interruptedDictation
+			if recovered != nil && recovered.text != "" && mygo.Clipboard.Write(transfer.TextData(recovered.text)) == nil {
+				s.forgetInterruptedDictation()
 				s.updateTrayMenu()
 			}
 		}})

@@ -119,6 +119,15 @@ class AcceptanceTests(unittest.TestCase):
     def test_complete_evidence_passes(self):
         self.assertEqual(self.result()["status"], "PASS")
 
+    def test_key_window_loss_between_focused_samples_fails_the_affected_session(self):
+        start = self.timeline[0]["time"]
+        for row in self.timeline[1:]:
+            row["field"] = {**self.field, "last_key_window_loss_time": start + 0.1}
+        self.assertFalse(self.result()["checks"]["session_focus_evidence"])
+        for row in self.timeline[1:]:
+            row["field"]["last_key_window_loss_time"] = start - 1
+        self.assertTrue(self.result()["checks"]["session_focus_evidence"])
+
     def test_planned_utterance_checks_the_whole_append_not_only_new_text(self):
         expected = "声音来自遥控器，最后是测试完成。"
         for text, passed in [

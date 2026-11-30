@@ -101,7 +101,7 @@
   {
     "id": "voice-session-state",
     "title": "核心语音会话状态机",
-    "summary": "Core 以完整 SessionToken 管理 admission、Preparing、Capturing、Draining 与本地取消，按 token 匹配回调并释放迟到资源。Core 回到 idle 或 SourceDrained 不代表目标已识别、提交或撤回排队结果。 点阵字幕观察按同一完整 SessionToken 绑定；松键进入 Draining、取消或替换会话时撤销观察并清空字幕。 豆包启动期间第一次出现空闲时暂停投递，再核对同一接收端。确认停读后释放识别快捷键，收音持续到匹配松键和源尾段。完整录音暂存内存，用户可从菜单栏存储。",
+    "summary": "Core 以完整 SessionToken 管理 admission、Preparing、Capturing、Draining 与本地取消，按 token 匹配回调并释放迟到资源。Core 回到 idle 或 SourceDrained 不代表目标已识别、提交或撤回排队结果。 点阵字幕观察按同一完整 SessionToken 绑定；松键进入 Draining、取消或替换会话时撤销观察并清空字幕。 豆包启动期间第一次出现空闲时暂停投递，再核对同一接收端。确认停读后释放识别快捷键，收音持续到匹配松键和源尾段。完整录音暂存内存，用户可从菜单栏存储。确认切换编辑器后，后台使用已安装的本机模型恢复文字，用户可在菜单栏复制。",
     "sourcePaths": [
       "internal/bridge/core.go",
       "internal/bridge/action.go",
@@ -113,6 +113,11 @@
       "cmd/mimac/voice_interim.go",
       "cmd/mimac/live_audio_route.go",
       "cmd/mimac/audio_sessions.go",
+      "cmd/mimac/doubao_editor_recovery.go",
+      "cmd/mimac/interrupted_dictation.go",
+      "cmd/mimac/interrupted_transcription.go",
+      "internal/adapters/textoutput/native_darwin.go",
+      "internal/platform/runningapp/departure_darwin.go",
       "cmd/mimac/tray.go"
     ]
   },

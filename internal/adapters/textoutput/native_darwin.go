@@ -356,6 +356,40 @@ func (systemNative) sameField(a, b snapshot) bool {
 	return err == nil && a.processID == b.processID && api.cfEqual(a.element, b.element) != 0
 }
 
+// classifyField compares the captured AX application and element with the
+// current focus. It never reads selected text, field contents, or history.
+func (systemNative) classifyField(expected snapshot) DictationFieldIdentity {
+	if expected.processID <= 0 || expected.element == 0 {
+		return DictationFieldUnknown
+	}
+	api, err := loadNativeAPI()
+	if err != nil || api.isProcessTrusted() == 0 || secureEventInputEnabled(api) {
+		return DictationFieldUnknown
+	}
+	frontPID, err := frontmostProcessID()
+	if err != nil {
+		return DictationFieldUnknown
+	}
+	if frontPID != expected.processID {
+		return DictationFieldSwitched
+	}
+	current, pid, err := focusedElement(api, frontPID)
+	if err != nil {
+		return DictationFieldUnknown
+	}
+	defer api.cfRelease(current)
+	if pid != expected.processID || api.secureState(current) != nil {
+		return DictationFieldUnknown
+	}
+	if api.cfEqual(current, expected.element) != 0 {
+		return DictationFieldSame
+	}
+	if validateEditableElement(api, current) == nil {
+		return DictationFieldSwitched
+	}
+	return DictationFieldUnknown
+}
+
 func (systemNative) insert(state snapshot, text string) error {
 	api, err := loadNativeAPI()
 	if err != nil {

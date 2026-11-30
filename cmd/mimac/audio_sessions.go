@@ -16,6 +16,7 @@ import (
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/platform/runningapp"
 	"mimac.local/mimac/internal/pluginrt"
 )
 
@@ -33,6 +34,7 @@ var (
 type audioSourceFactory func(context.Context, bridge.SessionToken) (audiosession.Source, audiooutput.Config, error)
 
 type audioSessionHost struct {
+	interruptedFocus interruptedFocusWatch
 	runtime          *audiosession.Runtime
 	deliver          func(bridge.SessionToken, string) error
 	connection       *liveAudioConnection
@@ -40,6 +42,19 @@ type audioSessionHost struct {
 	closeResources   func(context.Context) error
 	resourcesClosed  atomic.Bool
 	resourcesCloseMu sync.Mutex
+}
+
+// Core can cancel a press without requesting a final transcript. Release
+// that press's host observer as soon as its audio gate closes.
+func (h *audioSessionHost) Submit(effect bridge.Effect) error {
+	if closed, ok := effect.(bridge.CloseGateEffect); ok && h.interruptedFocus.token == closed.Token {
+		h.interruptedFocus.close()
+	}
+	return h.runtime.Submit(effect)
+}
+
+func (h *audioSessionHost) InputLevel(token bridge.SessionToken) (audiosession.InputLevel, bool) {
+	return h.runtime.InputLevel(token)
 }
 
 // Session resources close before their connection-level owner. A cancelled
@@ -127,11 +142,15 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		host := &audioSessionHost{
-			runtime: runner, cancel: cancel, closeResources: s.audioResourcesClose,
+			runtime: runner, closeResources: s.audioResourcesClose,
 			deliver: s.audioResourcesDeliver, connection: s.liveAudio.connection,
 		}
+		host.cancel = func() {
+			host.interruptedFocus.close()
+			cancel()
+		}
 		s.audioSession = host
-		s.coordinator.audio = runner
+		s.coordinator.audio = host
 		// Activating a verified audio factory must also select Core's audio
 		// path for physical voice edges. Otherwise they remain shortcut-only.
 		ready := s.audioResourcesReady
@@ -198,7 +217,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		go s.receiveAudioCompletions(ctx, host, post)
 		err = s.coordinator.step(bridge.RouteAvailable(true))
 		return func() error {
-			cancel()
+			host.cancel()
 			routeErr := s.coordinator.step(bridge.RouteAvailable(false))
 			// Normal quit awaits cleanup off-main before stopping modules. An
 			// unprepared direct unload must fail promptly and pin dependencies,
@@ -247,18 +266,19 @@ func (s *shell) replaceInterruptedRecording(next *audiosession.ReceiverPCM) {
 	}
 }
 
-func (s *shell) acceptInterruptedRecording(c audiosession.Completion, state bridge.Snapshot) {
+func (s *shell) acceptInterruptedRecording(c audiosession.Completion, state bridge.Snapshot) bool {
 	pcm := c.ReceiverPCM
 	if pcm == nil || pcm == s.interruptedRecording {
-		return
+		return false
 	}
 	if state.HasSession && state.Session.Token == pcm.Token && c.Event == bridge.SourceFailed(pcm.Token) {
 		switch pcm.Status {
 		case audiosession.PCMHistoryComplete:
 			if state.Session.Phase == bridge.PhaseDraining && len(pcm.Samples) > 0 {
+				s.forgetInterruptedDictation()
 				s.replaceInterruptedRecording(pcm)
 				s.voiceStartBlocked = interruptedRecordingAvailable
-				return
+				return true
 			}
 		case audiosession.PCMHistoryOverflow:
 			s.voiceStartBlocked = "听写中断，录音超过临时保留上限"
@@ -268,6 +288,7 @@ func (s *shell) acceptInterruptedRecording(c audiosession.Completion, state brid
 	}
 	clear(pcm.Samples)
 	pcm.Samples = nil
+	return false
 }
 
 func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionHost, post func(func())) {
@@ -295,7 +316,24 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 					traceAudioSession(completionToken.Device().Generation(), 0, completionToken.ID(), event, completion.Err)
 				}
 				before := s.coordinator.core.Snapshot()
-				s.acceptInterruptedRecording(completion, before)
+				if completion.Event == bridge.ReceiverStopped(completionToken) && before.HasSession && before.Session.Token == completionToken {
+					origin := host.connection.takeInterruptedOrigin(completionToken)
+					host.interruptedFocus.start(completionToken, origin, runningapp.WatchDeparture)
+				}
+				accepted := s.acceptInterruptedRecording(completion, before)
+				if completion.Event == bridge.SourceFailed(completionToken) || completion.Event == bridge.SourceDrained(completionToken) {
+					origin, left := host.interruptedFocus.take(completionToken)
+					if origin != nil {
+						if accepted && !completion.CleanupFailed && errors.Is(completion.Err, errCompatReceiverStopped) {
+							s.recoverInterruptedDictation(completion.ReceiverPCM, func() bool {
+								defer origin.Close()
+								return left || origin.ClassifyCurrentField() == editorIdentitySwitched
+							}, transcribeWithInstalledModel, post)
+						} else {
+							_ = origin.Close()
+						}
+					}
+				}
 				successfulAudioDrain := completion.Err == nil && !completion.CleanupFailed && before.HasSession &&
 					before.Session.Phase == bridge.PhaseDraining &&
 					completion.Event == bridge.SourceDrained(before.Session.Token)

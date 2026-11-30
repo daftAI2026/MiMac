@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -71,17 +72,174 @@ func TestVoiceShortcutReceiptIdentifiesHostSubmissionOnly(t *testing.T) {
 	token := preparedAudioToken(t)
 	for _, tt := range []struct {
 		batch, tail []bridge.Effect
+		origin      bridge.Event
 		event       string
 	}{
-		{[]bridge.Effect{bridge.KeyDownEffect{}, bridge.KeyDownEffect{}}, []bridge.Effect{bridge.PrepareSourceEffect{Token: token}}, "shortcut_down"},
-		{[]bridge.Effect{bridge.KeyUpEffect{}}, []bridge.Effect{bridge.CloseGateEffect{Token: token}}, "shortcut_up"},
-		{[]bridge.Effect{bridge.TargetTapEffect{}}, []bridge.Effect{bridge.CloseGateEffect{Token: token}}, "shortcut_tap"},
-		{[]bridge.Effect{bridge.KeyUpEffect{}}, nil, ""},
-		{[]bridge.Effect{bridge.KeyDownEffect{}, bridge.KeyUpEffect{}}, []bridge.Effect{bridge.StopSourceEffect{Token: token}}, ""},
+		{[]bridge.Effect{bridge.KeyDownEffect{}, bridge.KeyDownEffect{}}, []bridge.Effect{bridge.PrepareSourceEffect{Token: token}}, nil, "shortcut_down"},
+		{[]bridge.Effect{bridge.KeyUpEffect{}}, []bridge.Effect{bridge.CloseGateEffect{Token: token}}, nil, "shortcut_up"},
+		{[]bridge.Effect{bridge.TargetTapEffect{}}, []bridge.Effect{bridge.CloseGateEffect{Token: token}}, nil, "shortcut_tap"},
+		{[]bridge.Effect{bridge.KeyUpEffect{}}, nil, nil, ""},
+		{[]bridge.Effect{bridge.KeyDownEffect{}, bridge.KeyUpEffect{}}, []bridge.Effect{bridge.StopSourceEffect{Token: token}}, nil, ""},
+		{[]bridge.Effect{bridge.KeyUpEffect{}}, nil, bridge.ReceiverStopped(token), "shortcut_up"},
 	} {
-		id, event := voiceShortcutReceipt(tt.batch, tt.tail)
+		id, event := voiceShortcutReceipt(tt.batch, tt.tail, tt.origin)
 		if event != tt.event || (event != "" && id != token) {
 			t.Fatalf("got %v %q want %q", id, event, tt.event)
 		}
+	}
+}
+
+type capturedShortcutTrace struct {
+	generation uint64
+	press      uint64
+	session    uint64
+	event      string
+	err        error
+}
+
+func captureShortcutTrace(dst *[]capturedShortcutTrace) func(uint64, uint64, uint64, string, error) {
+	return func(generation, press, session uint64, event string, err error) {
+		*dst = append(*dst, capturedShortcutTrace{
+			generation: generation,
+			press:      press,
+			session:    session,
+			event:      event,
+			err:        err,
+		})
+	}
+}
+
+func stepWithShortcutTrace(d *deviceCoordinator, event bridge.Event, traces *[]capturedShortcutTrace) error {
+	return d.stepWithAudioTrace(event, captureShortcutTrace(traces))
+}
+
+func TestReceiverStoppedShortcutReceiptUsesExactEventToken(t *testing.T) {
+	d, device := newEffectsTestCoordinator(t, bridge.PolicyAfterDrain, "RightCommand")
+	keys := d.sink.(*routedEffectsKeySink)
+	audio := d.audio.(*routedEffectsAudioSink)
+	var traces []capturedShortcutTrace
+
+	press, err := bridge.NewPressToken(device, "voice", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stepWithShortcutTrace(d, bridge.VoiceBegan(press), &traces); err != nil {
+		t.Fatal(err)
+	}
+	token := d.core.Snapshot().Session.Token
+	if err := stepWithShortcutTrace(d, bridge.SourcePrepared(token, "first-source"), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(audio.effects); got != 2 {
+		t.Fatalf("prepare/open effects = %d, want 2", got)
+	}
+
+	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys.batches) != 2 || !reflect.DeepEqual(keys.batches[1], []bridge.Effect{bridge.KeyUpEffect{Key: "RightCommand"}}) {
+		t.Fatalf("receiver stop key batches = %#v, want one KeyUp", keys.batches)
+	}
+	if got := len(audio.effects); got != 2 {
+		t.Fatalf("ReceiverStopped submitted audio tail: %d effects", got-2)
+	}
+	if got := traces[len(traces)-1]; got.event != "shortcut_up" || got.session != token.ID() || got.generation != token.Device().Generation() || got.err != nil {
+		t.Fatalf("successful receiver-stop receipt = %+v, want exact token and ok result", got)
+	}
+
+	traceCount, keyBatchCount := len(traces), len(keys.batches)
+	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if len(traces) != traceCount || len(keys.batches) != keyBatchCount {
+		t.Fatalf("duplicate ReceiverStopped produced receipt/key output: traces=%d keys=%d", len(traces), len(keys.batches))
+	}
+
+	if err := stepWithShortcutTrace(d, bridge.VoiceEnded(press), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if err := stepWithShortcutTrace(d, bridge.SourceFailed(token), &traces); err != nil {
+		t.Fatal(err)
+	}
+	secondPress, err := bridge.NewPressToken(device, "voice", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stepWithShortcutTrace(d, bridge.VoiceBegan(secondPress), &traces); err != nil {
+		t.Fatal(err)
+	}
+	secondToken := d.core.Snapshot().Session.Token
+	if err := stepWithShortcutTrace(d, bridge.SourcePrepared(secondToken, "second-source"), &traces); err != nil {
+		t.Fatal(err)
+	}
+	traceCount, keyBatchCount = len(traces), len(keys.batches)
+	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if len(traces) != traceCount || len(keys.batches) != keyBatchCount {
+		t.Fatalf("stale ReceiverStopped affected current session: traces=%d keys=%d", len(traces), len(keys.batches))
+	}
+	if state := d.core.Snapshot(); !state.HasSession || state.Session.Token != secondToken || len(state.HeldKeys) != 1 {
+		t.Fatalf("stale ReceiverStopped changed current owner: %+v", state)
+	}
+	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(secondToken), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if got := traces[len(traces)-1]; got.event != "shortcut_up" || got.session != secondToken.ID() || got.generation != secondToken.Device().Generation() {
+		t.Fatalf("current receiver-stop receipt = %+v, want current exact token", got)
+	}
+
+	ordinaryPress, err := bridge.NewPressToken(device, "ordinary", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	traceCount = len(traces)
+	if err := stepWithShortcutTrace(d, bridge.OrdinaryBegan(ordinaryPress, "A"), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if err := stepWithShortcutTrace(d, bridge.OrdinaryEnded(ordinaryPress), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if len(traces) != traceCount {
+		t.Fatalf("ordinary key generated voice shortcut receipt: %+v", traces[traceCount:])
+	}
+}
+
+func TestReceiverStoppedShortcutReceiptKeepsNativeSubmitFailure(t *testing.T) {
+	d, device := newEffectsTestCoordinator(t, bridge.PolicyAfterDrain, "RightCommand")
+	keys := d.sink.(*routedEffectsKeySink)
+	var traces []capturedShortcutTrace
+
+	press, err := bridge.NewPressToken(device, "voice", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stepWithShortcutTrace(d, bridge.VoiceBegan(press), &traces); err != nil {
+		t.Fatal(err)
+	}
+	token := d.core.Snapshot().Session.Token
+	if err := stepWithShortcutTrace(d, bridge.SourcePrepared(token, "source"), &traces); err != nil {
+		t.Fatal(err)
+	}
+	nativeErr := errors.New("private keyboard submission detail")
+	keys.failAt = map[int]error{2: nativeErr}
+	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces); !errors.Is(err, nativeErr) {
+		t.Fatalf("ReceiverStopped submit error = %v, want native error", err)
+	}
+	var shortcutUps []capturedShortcutTrace
+	for _, got := range traces {
+		if got.event == "shortcut_up" {
+			shortcutUps = append(shortcutUps, got)
+		}
+	}
+	if len(shortcutUps) != 1 {
+		t.Fatalf("failed receiver-stop shortcut_up receipts = %+v, want exactly one", shortcutUps)
+	}
+	if got := shortcutUps[0]; got.session != token.ID() || got.generation != token.Device().Generation() || !errors.Is(got.err, nativeErr) {
+		t.Fatalf("failed receiver-stop receipt = %+v, want exact token and native result", got)
+	}
+	line := audioTraceRecord(time.Unix(0, 0), 1, shortcutUps[0].generation, shortcutUps[0].press, shortcutUps[0].session, shortcutUps[0].event, shortcutUps[0].err)
+	if !strings.Contains(line, "event=shortcut_up") || !strings.Contains(line, "result=error") || strings.Contains(line, "private keyboard submission detail") {
+		t.Fatalf("native failure receipt is not fixed-code/redacted: %q", line)
 	}
 }

@@ -420,12 +420,13 @@ func TestSynchronousUnloadWithPendingOpenFailsWithoutTakingOutputLock(t *testing
 	s.audioOutput.factory = func(audiooutput.Config) (audioOutputSink, error) { close(opening); <-release; return sink, nil }
 	beginHostVoice(t, s)
 	waitHostSignal(t, opening)
+	hook := s.coordinator.audio
 	runner := s.audioSession.runtime
 	err := s.plugins.Disable(audioSessionPlugin)
 	if !errors.Is(err, audiosession.ErrCleanupPending) {
 		t.Fatalf("pending unload = %v", err)
 	}
-	if s.audioSession == nil || s.coordinator.audio != runner || s.coordinator.voiceAudioBinding == nil {
+	if s.audioSession == nil || s.coordinator.audio != hook || s.coordinator.voiceAudioBinding == nil {
 		t.Fatal("pending cleanup detached the audio routing hook")
 	}
 	if !s.plugins.Active(audioOutputPlugin) || !s.plugins.Active(corePlugin) {

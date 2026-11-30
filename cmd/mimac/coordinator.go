@@ -76,13 +76,23 @@ func newDeviceCoordinator() *deviceCoordinator {
 }
 
 func (d *deviceCoordinator) step(event bridge.Event) error {
+	return d.stepWithAudioTrace(event, traceAudioSession)
+}
+
+// stepWithAudioTrace keeps the originating Core event beside its effects so
+// host-only receipts can use the exact token when Core emits no token-bearing
+// audio tail. The trace callback is injectable for deterministic unit tests.
+func (d *deviceCoordinator) stepWithAudioTrace(
+	event bridge.Event,
+	trace func(generation, press, session uint64, event string, err error),
+) error {
 	effects, err := d.core.Step(event)
 	if err != nil {
 		return err
 	}
 	d.steps++
 	d.peakHeld = max(d.peakHeld, len(d.core.Snapshot().PressedButtons))
-	return d.dispatchEffects(effects)
+	return d.dispatchEffects(effects, event, trace)
 }
 
 // accept returns false for events from a retired connection, so stale events

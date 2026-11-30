@@ -630,6 +630,9 @@ func (r *compatLiveAudioRoute) Prepare(ctx context.Context, token bridge.Session
 	if token.Device().Generation() != r.generation {
 		return audiosession.Resources{}, errXiaomiAudioTokenGeneration
 	}
+	if r.editorRecovery != nil {
+		r.editorRecovery.bindSessionEditorIdentity(r, token)
+	}
 	resources, err := r.route.Prepare(ctx, token)
 	if err == nil && r.target.bundleID == compatDoubaoBundleID {
 		resources.RecoverableReceiverStop = func(err error) bool {

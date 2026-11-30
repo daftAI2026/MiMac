@@ -20,12 +20,30 @@ type DictationTarget struct {
 	target        *Target
 	used          bool
 	captureCancel context.CancelFunc
+	capturePID    int32
+	captureReady  chan struct{}
 }
 
 // DictationSelectionObserver exposes only read-only editor recovery methods.
 type DictationSelectionObserver interface {
 	CaptureCurrentSelection() (*Target, error)
+	ClassifyCurrentField() DictationFieldIdentity
+	CapturedProcessID() int32
 	Close() error
+}
+
+// DictationFieldIdentity is a metadata-only comparison between the current
+// focused AX field and the field captured when dictation began.
+type DictationFieldIdentity uint8
+
+const (
+	DictationFieldUnknown DictationFieldIdentity = iota
+	DictationFieldSame
+	DictationFieldSwitched
+)
+
+type dictationFieldClassifier interface {
+	classifyField(snapshot) DictationFieldIdentity
 }
 
 var editorProbe sync.Mutex
@@ -55,8 +73,9 @@ func observeDictationSelectionForProcess(n native, pid int32) DictationSelection
 }
 
 func beginDictationForProcess(n native, pid int32, prepareEditor bool) *DictationTarget {
-	d := &DictationTarget{}
+	d := &DictationTarget{capturePID: pid, captureReady: make(chan struct{})}
 	if pid <= 0 || n == nil || !editorProbe.TryLock() {
+		close(d.captureReady)
 		return d
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -65,10 +84,52 @@ func beginDictationForProcess(n native, pid int32, prepareEditor bool) *Dictatio
 	d.mu.Unlock()
 	go func() {
 		defer editorProbe.Unlock()
+		defer close(d.captureReady)
 		target, _ := captureRequestWithContext(ctx, n, captureRequest{pid: pid, prepareEditor: prepareEditor})
 		d.attach(pid, target)
 	}()
 	return d
+}
+
+// CapturedProcessID returns the process ID sampled when BeginDictation or
+// ObserveDictationSelection began. It never re-reads the current foreground
+// process; zero means no process was available at key-down.
+func (d *DictationTarget) CapturedProcessID() int32 {
+	if d == nil {
+		return 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.capturePID
+}
+
+// ClassifyCurrentField compares the currently focused editor against the AX
+// field captured for this dictation. It only reads process/element identity
+// metadata and never reads or edits field contents.
+func (d *DictationTarget) ClassifyCurrentField() DictationFieldIdentity {
+	if d == nil {
+		return DictationFieldUnknown
+	}
+	d.mu.Lock()
+	if d.used {
+		d.mu.Unlock()
+		return DictationFieldUnknown
+	}
+	ready := d.captureReady
+	d.mu.Unlock()
+	if ready != nil {
+		<-ready
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.used || d.target == nil {
+		return DictationFieldUnknown
+	}
+	classifier, ok := d.target.native.(dictationFieldClassifier)
+	if !ok {
+		return DictationFieldUnknown
+	}
+	return classifier.classifyField(d.target.snapshot)
 }
 
 func (d *DictationTarget) attach(pid int32, target *Target) {

@@ -488,7 +488,9 @@ def assess(host, voice, baseline, final, timeline, expected_source, fixture_pid=
         samples = [x for x in timeline if start - .3 <= x.get("time", 0) <= end + .3]
         times = sorted(x["time"] for x in samples)
         covers_interval = bool(times) and times[0] <= start + .3 and times[-1] >= end - .3 and all(b - a <= .5 for a, b in zip(times, times[1:]))
-        coverage.append(covers_interval and all(x.get("field", {}).get("focused") is True and x["field"].get("app_active") is True and x["field"].get("window_title") == "MiMac 语音验收" and x["field"].get("frontmost_pid") == x["field"].get("pid") and (fixture_pid is None or x["field"].get("pid") == fixture_pid) and (not expected_source or x["field"].get("input_source_id") == expected_source) and "error" not in x for x in samples))
+        losses = (row.get("field", {}).get("last_key_window_loss_time") for row in samples)
+        lost_key_window = any(isinstance(loss, (int, float)) and start <= loss <= end for loss in losses)
+        coverage.append(covers_interval and not lost_key_window and all(x.get("field", {}).get("focused") is True and x["field"].get("app_active") is True and x["field"].get("window_title") == "MiMac 语音验收" and x["field"].get("frontmost_pid") == x["field"].get("pid") and (fixture_pid is None or x["field"].get("pid") == fixture_pid) and (not expected_source or x["field"].get("input_source_id") == expected_source) and "error" not in x for x in samples))
     checks["session_focus_evidence"] = bool(coverage) and all(coverage)
     if expected_source:
         target_rows = timeline if target_timeline is None else target_timeline

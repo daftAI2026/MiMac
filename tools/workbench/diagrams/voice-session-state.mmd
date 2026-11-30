@@ -19,6 +19,8 @@ flowchart TD
     keepSource -->|断连或取消| cancel
     keepSource -->|物理松开并收到完整尾段| retained["保留一份中断录音，结束会话"]
     retained --> idle
+    retained -.->|确认用户已切换输入位置| recovery["已安装的本机模型后台识别整句"]
+    recovery -->|成功且仍是最近一次中断| menu["菜单栏可复制中断听写，编辑器保持原样"]
     draining -->|匹配 token 的 SourceDrained| finish["关闭 gate、释放资源并结束会话"]
     tail -->|匹配 token 的 SourceDrained| finish
     preparing -->|失败、断开或超时| cancel

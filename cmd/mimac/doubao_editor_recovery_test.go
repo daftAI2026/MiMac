@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/audioroute"
 	"mimac.local/mimac/internal/platform/processidentity"
 	"mimac.local/mimac/internal/voicetools"
@@ -63,10 +64,13 @@ func (p *interruptedEditorProbe) CheckFocus() error {
 func (p *interruptedEditorProbe) Close() error { p.closed = true; return nil }
 
 type recoverySelectionObserverProbe struct {
-	editor       interruptedEditor
-	err          error
-	captureCalls int
-	closeCalls   int
+	editor         interruptedEditor
+	err            error
+	classification editorIdentityClassification
+	processID      int32
+	captureCalls   int
+	classifyCalls  int
+	closeCalls     int
 }
 
 func (p *recoverySelectionObserverProbe) CaptureCurrentSelection() (interruptedEditor, error) {
@@ -74,9 +78,135 @@ func (p *recoverySelectionObserverProbe) CaptureCurrentSelection() (interruptedE
 	return p.editor, p.err
 }
 
+func (p *recoverySelectionObserverProbe) ClassifyCurrentField() editorIdentityClassification {
+	p.classifyCalls++
+	return p.classification
+}
+
+func (p *recoverySelectionObserverProbe) CapturedProcessID() int32 { return p.processID }
+
 func (p *recoverySelectionObserverProbe) Close() error {
 	p.closeCalls++
 	return nil
+}
+
+func TestDoubaoInterruptedOriginTransferIsTokenBoundAndOwned(t *testing.T) {
+	recovery := newDoubaoEditorRecovery()
+	first := &recoverySelectionObserverProbe{classification: editorIdentitySwitched, processID: 101}
+	second := &recoverySelectionObserverProbe{classification: editorIdentitySame, processID: 202}
+	third := &recoverySelectionObserverProbe{classification: editorIdentityUnknown, processID: 303}
+	observers := []*recoverySelectionObserverProbe{first, second, third}
+	recovery.captureOrigin = func() recoverySelectionObserver {
+		observer := observers[0]
+		observers = observers[1:]
+		return observer
+	}
+	route := &compatLiveAudioRoute{editorRecovery: recovery}
+	tokens := []bridge.SessionToken{doubaoEditorIdentityTestToken(t, 11), doubaoEditorIdentityTestToken(t, 12), doubaoEditorIdentityTestToken(t, 13)}
+
+	// BeforeStart captures the original observer; Prepare attaches the exact
+	// session token without taking another AX sample.
+	recovery.begin(route)
+	if route.takeInterruptedOrigin(tokens[0]) != nil || recovery.origin != first {
+		t.Fatal("an unbound token took the original observer")
+	}
+	recovery.bindSessionEditorIdentity(route, tokens[0])
+	recovery.bindSessionEditorIdentity(route, tokens[1]) // duplicate Prepare must not rebind
+	if route.takeInterruptedOrigin(tokens[1]) != nil || recovery.originToken != tokens[0] {
+		t.Fatal("duplicate Prepare rebound the original observer")
+	}
+	if recovery.origin != first || recovery.originToken != tokens[0] {
+		t.Fatal("mismatched token changed the current origin binding")
+	}
+	transferred := route.takeInterruptedOrigin(tokens[0])
+	if transferred == nil || recovery.origin != nil || recovery.originToken != (bridge.SessionToken{}) {
+		t.Fatal("matching token did not transfer and clear the original observer")
+	}
+	if got := transferred.CapturedProcessID(); got != 101 {
+		t.Fatalf("transferred origin PID = %d, want key-down PID 101", got)
+	}
+	if got := transferred.ClassifyCurrentField(); got != editorIdentitySwitched || first.classifyCalls != 1 {
+		t.Fatalf("transferred classification = %d, calls=%d, want switched once", got, first.classifyCalls)
+	}
+	if err := transferred.Close(); err != nil || first.closeCalls != 1 {
+		t.Fatalf("transferred close error=%v calls=%d", err, first.closeCalls)
+	}
+	if route.takeInterruptedOrigin(tokens[0]) != nil {
+		t.Fatal("stale token retook the transferred observer")
+	}
+
+	// A later BeforeStart cannot make an old token claim the newer observer.
+	recovery.begin(route)
+	recovery.bindSessionEditorIdentity(route, tokens[1])
+	if route.takeInterruptedOrigin(tokens[0]) != nil {
+		t.Fatal("old token took the later press observer")
+	}
+	secondOrigin := route.takeInterruptedOrigin(tokens[1])
+	if secondOrigin == nil || secondOrigin.CapturedProcessID() != 202 || secondOrigin.ClassifyCurrentField() != editorIdentitySame {
+		t.Fatal("same-field classification or original PID was lost on second session")
+	}
+	_ = secondOrigin.Close()
+	if second.classifyCalls != 1 || second.closeCalls != 1 {
+		t.Fatalf("second observer calls=%d closes=%d, want one classification and close", second.classifyCalls, second.closeCalls)
+	}
+
+	// Unknown is distinct from switched and remains caller-owned until Close.
+	recovery.begin(route)
+	recovery.bindSessionEditorIdentity(route, tokens[2])
+	thirdOrigin := route.takeInterruptedOrigin(tokens[2])
+	if thirdOrigin == nil || thirdOrigin.ClassifyCurrentField() != editorIdentityUnknown || third.classifyCalls != 1 || third.closeCalls != 0 {
+		t.Fatalf("unknown classification/calls/closes = %v/%d/%d", thirdOrigin != nil, third.classifyCalls, third.closeCalls)
+	}
+	_ = thirdOrigin.Close()
+	if third.closeCalls != 1 {
+		t.Fatalf("transferred unknown observer close calls = %d, want 1", third.closeCalls)
+	}
+}
+
+func TestDoubaoEditorIdentityAnchorClosesOnNormalOrCancelledRoute(t *testing.T) {
+	recovery := newDoubaoEditorRecovery()
+	observer := &recoverySelectionObserverProbe{classification: editorIdentitySwitched, processID: 505}
+	route := &compatLiveAudioRoute{editorRecovery: recovery}
+	recovery.captureOrigin = func() recoverySelectionObserver { return observer }
+	token := doubaoEditorIdentityTestToken(t, 21)
+	recovery.begin(route)
+	recovery.bindSessionEditorIdentity(route, token)
+	recovery.releaseRoute(route)
+	if recovery.origin != nil || recovery.originToken != (bridge.SessionToken{}) || observer.closeCalls != 1 || observer.classifyCalls != 0 {
+		t.Fatalf("normal route cleanup: origin=%v token=%v closes=%d classifications=%d", recovery.origin != nil, recovery.originToken.ID(), observer.closeCalls, observer.classifyCalls)
+	}
+}
+
+func doubaoEditorIdentityTestToken(t *testing.T, generation uint64) bridge.SessionToken {
+	t.Helper()
+	core, err := bridge.NewCore(bridge.NewAudioBinding())
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := bridge.NewDevice("doubao-editor-identity", generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []bridge.Event{bridge.DeviceConnected(device), bridge.RouteAvailable(true), bridge.ScopeAvailable(true)} {
+		if _, err := core.Step(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	press, err := bridge.NewPressToken(device, "voice", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	effects, err := core.Step(bridge.VoiceBegan(press))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, effect := range effects {
+		if prepared, ok := effect.(bridge.PrepareSourceEffect); ok {
+			return prepared.Token
+		}
+	}
+	t.Fatal("test voice press produced no session token")
+	return bridge.SessionToken{}
 }
 
 func TestReplacementReconnectsSameEditorBeforeQueryingControl(t *testing.T) {

@@ -25,10 +25,19 @@ type effectDispatchState struct {
 	failedSources      map[bridge.SessionToken]bool
 	routeUnavailable   bool
 	routeChangeApplied bool
+	originEvent        bridge.Event
+	traceAudio         func(generation, press, session uint64, event string, err error)
 }
 
-func (d *deviceCoordinator) dispatchEffects(effects []bridge.Effect) error {
-	state := &effectDispatchState{}
+func (d *deviceCoordinator) dispatchEffects(
+	effects []bridge.Effect,
+	originEvent bridge.Event,
+	traceAudio func(generation, press, session uint64, event string, err error),
+) error {
+	if traceAudio == nil {
+		traceAudio = traceAudioSession
+	}
+	state := &effectDispatchState{originEvent: originEvent, traceAudio: traceAudio}
 	filtered, err := filterKnownEffects(effects)
 	if err != nil {
 		d.unexpected++
@@ -81,8 +90,12 @@ func (d *deviceCoordinator) dispatchSequence(effects []bridge.Effect, state *eff
 				submitErr = errKeyEffectSinkUnavailable
 			} else {
 				submitErr = d.sink.Submit(batch)
-				if token, event := voiceShortcutReceipt(batch, effects[end:]); event != "" {
-					traceAudioSession(token.Device().Generation(), 0, token.ID(), event, submitErr)
+				originEvent := state.originEvent
+				if cleanup {
+					originEvent = nil
+				}
+				if token, event := voiceShortcutReceipt(batch, effects[end:], originEvent); event != "" {
+					state.traceAudio(token.Device().Generation(), 0, token.ID(), event, submitErr)
 				}
 			}
 			if submitErr != nil {
@@ -232,15 +245,39 @@ func uncertainTapKeys(effects []bridge.Effect) []bridge.Key {
 	return keys
 }
 
-// Only classify a host shortcut batch immediately followed by a voice effect
-// for a known session. Ordinary keyboard mappings have no such receipt.
-func voiceShortcutReceipt(batch, tail []bridge.Effect) (bridge.SessionToken, string) {
-	if len(tail) == 0 || len(batch) == 0 {
+// Classify a host shortcut batch from its following session effect, or from
+// the exact ReceiverStopped event when Core emits only a KeyUp. Ordinary
+// keyboard mappings have neither form of voice-session context.
+func voiceShortcutReceipt(batch, tail []bridge.Effect, originEvent bridge.Event) (bridge.SessionToken, string) {
+	if len(batch) == 0 {
 		return bridge.SessionToken{}, ""
 	}
-	token, ok := effectSessionToken(tail[0])
-	if !ok || token.ID() == 0 {
+	if len(tail) > 0 {
+		token, ok := effectSessionToken(tail[0])
+		if !ok || token.ID() == 0 {
+			return bridge.SessionToken{}, ""
+		}
+		kind, homogeneous := voiceShortcutBatchKind(batch)
+		if !homogeneous {
+			return bridge.SessionToken{}, ""
+		}
+		return token, kind
+	}
+
+	kind, homogeneous := voiceShortcutBatchKind(batch)
+	if !homogeneous || kind != "shortcut_up" {
 		return bridge.SessionToken{}, ""
+	}
+	name, token := bridge.AudioEventIdentity(originEvent)
+	if name != "receiver_stopped" || token.ID() == 0 {
+		return bridge.SessionToken{}, ""
+	}
+	return token, kind
+}
+
+func voiceShortcutBatchKind(batch []bridge.Effect) (string, bool) {
+	if len(batch) == 0 {
+		return "", false
 	}
 	var kind string
 	for _, effect := range batch {
@@ -253,14 +290,14 @@ func voiceShortcutReceipt(batch, tail []bridge.Effect) (bridge.SessionToken, str
 		case bridge.TargetTapEffect:
 			code = "shortcut_tap"
 		default:
-			return bridge.SessionToken{}, ""
+			return "", false
 		}
 		if kind != "" && kind != code {
-			return bridge.SessionToken{}, ""
+			return "", false
 		}
 		kind = code
 	}
-	return token, kind
+	return kind, true
 }
 
 func effectSessionToken(effect bridge.Effect) (bridge.SessionToken, bool) {
