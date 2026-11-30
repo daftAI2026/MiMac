@@ -198,7 +198,7 @@ func (v *voiceDotView) advance(now time.Time, frame voiceOverlayFrame, reduce bo
 }
 
 func (v *voiceDotView) draw(c *ui.Context) {
-	dark, reduce := c.Theme().Dark, c.Preferences().ReduceMotion
+	reduce := c.Preferences().ReduceMotion
 	c.Root().Background(ui.Transparent).Draw(func(p *ui.Painter, bounds ui.Rect) {
 		if v.closed || !v.visible {
 			return
@@ -220,7 +220,8 @@ func (v *voiceDotView) draw(c *ui.Context) {
 			return
 		}
 		bounds.Y += float32(voiceDotPlateTopOffset(v.bottom)) + dotscope.PlateHeight/2 - bounds.H/2
-		v.renderer.Draw(p, bounds, v.model.Snapshot(), dark)
+		// The live dots use a dark plate in either system appearance.
+		v.renderer.Draw(p, bounds, v.model.Snapshot(), true)
 		// Ask the display clock only while the plate is moving or listening.
 		// The software fallback and reduced motion use fewer redraws.
 		if reduce || !p.Accelerated() {
