@@ -246,3 +246,85 @@ type voiceAudioSwitchPCMRoute struct {
 func (r *voiceAudioSwitchPCMRoute) Prepare(context.Context, bridge.SessionToken) (audiosession.Resources, error) {
 	return audiosession.Resources{Source: r.source, Sink: r.sink, SampleRate: 16000}, nil
 }
+
+func TestSwitchInputMethodFinishesSelectionWhenPreviousRouteCloses(t *testing.T) {
+	s, tasks := liveHostFixture(t, nil)
+	s.tools[0].id = "voice-wetype"
+	s.currentVoiceTool = s.tools[0].id
+	target := testInputSourceTool("voice-doubao")
+	target.snapshot.AppPath = "/Applications/TestDoubao.app"
+	target.audioRouteFactory = testAudioRouteFactory
+	s.tools = append(s.tools, target)
+	s.toolPreferencesPath = filepath.Join(t.TempDir(), "tools.json")
+	s.toolPreferences = toolPreferences{Version: 1, Enabled: []string{s.currentVoiceTool, target.id}, Current: s.currentVoiceTool}
+	controller := &fakeInputSourceController{current: "com.tencent.inputmethod.wetype.pinyin"}
+	s.inputSource = controller
+	s.liveAudio.factory = func(context.Context, uint64, string) (liveAudioRoute, error) {
+		return newLiveAudioConnectionTestRoute(), nil
+	}
+	s.syncVoiceBinding()
+	s.refreshLiveAudio()
+	old := s.liveAudio.connection
+	if old == nil {
+		t.Fatal("expected an active input method audio route")
+	}
+	waitLiveAudioDone(t, old)
+	if err := s.selectVoiceTool(target); err != nil {
+		t.Fatal(err)
+	}
+	if controller.current == testDoubaoSourceID {
+		t.Fatal("input method changed before old route retired")
+	}
+	if err := s.selectVoiceTool(target); err != nil {
+		t.Fatalf("reselect during retirement: %v", err)
+	}
+	pumpLiveHost(t, tasks, func() bool { return s.liveAudio.toolID == target.id && s.liveAudio.connection != old })
+	if controller.current != testDoubaoSourceID || len(controller.selectCalls) != 1 {
+		t.Fatalf("replacement route installed with wrong input source: current=%q calls=%v", controller.current, controller.selectCalls)
+	}
+}
+
+func TestInputMethodHandoffRejectsUnrelatedOwnerAndFailedCleanup(t *testing.T) {
+	target := testInputSourceTool("voice-doubao")
+	controller := &fakeInputSourceController{current: "previous"}
+	retiring := &audioSessionHost{}
+	s := &shell{voiceToolsState: voiceToolsState{currentVoiceTool: target.id, inputSource: controller}}
+	s.pendingInputSource = &pendingVoiceToolSelection{tool: target, sequence: target.sequence, retiringHost: retiring}
+	s.finishInputSourceHandoff(&audioSessionHost{}, nil)
+	if s.pendingInputSource == nil || controller.currentCalls != 0 {
+		t.Fatal("unrelated retirement claimed the selection")
+	}
+	s.finishInputSourceHandoff(retiring, errors.New("owner close failed"))
+	s.finishInputSourceHandoff(retiring, nil)
+	if s.pendingInputSource != nil || controller.currentCalls != 0 || s.toolError != inputSourceCleanupFailedToolError {
+		t.Fatal("failed retirement revived an input source selection")
+	}
+}
+
+func TestQueuedInputSourceSelectionWaitsForBothOwners(t *testing.T) {
+	for _, routeFirst := range []bool{true, false} {
+		target := testInputSourceTool("voice-doubao")
+		target.busy = true
+		controller := &fakeInputSourceController{current: "previous"}
+		retiring := &audioSessionHost{}
+		s := &shell{voiceToolsState: voiceToolsState{currentVoiceTool: target.id, inputSource: controller}}
+		s.pendingInputSource = &pendingVoiceToolSelection{tool: target, sequence: target.sequence, retiringHost: retiring}
+		discovered := func() {
+			target.busy = false
+			s.finishPendingInputSourceSelection(target, target.sequence)
+		}
+		retired := func() { s.finishInputSourceHandoff(retiring, nil) }
+		first, second := discovered, retired
+		if routeFirst {
+			first, second = retired, discovered
+		}
+		first()
+		if controller.currentCalls != 0 {
+			t.Fatal("changed input source early")
+		}
+		second()
+		if len(controller.selectCalls) != 1 || controller.current != testDoubaoSourceID || s.pendingInputSource != nil {
+			t.Fatalf("routeFirst=%v calls=%v pending=%v", routeFirst, controller.selectCalls, s.pendingInputSource)
+		}
+	}
+}

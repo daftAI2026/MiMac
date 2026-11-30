@@ -81,8 +81,9 @@ type voiceToolsState struct {
 }
 
 type pendingVoiceToolSelection struct {
-	tool     *voiceTool
-	sequence uint64
+	tool         *voiceTool
+	sequence     uint64
+	retiringHost *audioSessionHost
 }
 
 const (
@@ -440,12 +441,15 @@ func (s *shell) finishPendingInputSourceSelection(tool *voiceTool, sequence uint
 	if pending == nil || pending.tool != tool {
 		return
 	}
-	// Consume even stale or now-ineligible intent. A later refresh or tool
-	// switch must not revive an earlier explicit selection.
-	s.pendingInputSource = nil
-	if pending.sequence != sequence || tool == nil || !tool.active || tool.busy || tool.sequence != sequence || s.currentVoiceTool != tool.id {
+	// Never revive a superseded selection after discovery or route retirement.
+	if tool == nil || !tool.active || tool.busy || pending.sequence != sequence || tool.sequence != sequence || s.currentVoiceTool != tool.id {
+		s.pendingInputSource = nil
 		return
 	}
+	if pending.retiringHost != nil {
+		return // The explicit switch owns both discovery and retirement.
+	}
+	s.pendingInputSource = nil
 	if _, required := requiredInputSourceForSelection(tool); !required {
 		return
 	}
@@ -463,6 +467,23 @@ func (s *shell) finishPendingInputSourceSelection(tool *voiceTool, sequence uint
 	}
 	if s.toolError == inputSourceDeferredToolError || s.toolError == inputSourceFailedToolError || s.toolError == inputSourceCleanupFailedToolError {
 		s.toolError = ""
+	}
+}
+
+// Called on the host thread after closing and detaching the previous route.
+func (s *shell) finishInputSourceHandoff(host *audioSessionHost, closeErr error) {
+	pending := s.pendingInputSource
+	if pending == nil || pending.retiringHost != host {
+		return
+	}
+	if closeErr != nil {
+		s.pendingInputSource = nil
+		s.toolError = inputSourceCleanupFailedToolError
+		return
+	}
+	pending.retiringHost = nil
+	if !pending.tool.busy {
+		s.finishPendingInputSourceSelection(pending.tool, pending.tool.sequence)
 	}
 }
 
@@ -557,6 +578,12 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 	if s.closing || s.toolLoadFailed || !slices.Contains(s.tools, tool) || !tool.active {
 		return errors.New("voice tool selection unavailable")
 	}
+	// Re-selecting the target while its previous route is retiring must keep
+	// the original handoff alive. Its completion is the only switch owner.
+	if pending := s.pendingInputSource; s.currentVoiceTool == tool.id && pending != nil && pending.tool == tool &&
+		pending.sequence == tool.sequence && pending.retiringHost != nil && pending.retiringHost == s.audioSession {
+		return nil
+	}
 	s.pendingInputSource = nil
 	if s.currentVoiceTool == tool.id {
 		if tool.busy && tool.requiredInputSource != nil {
@@ -600,6 +627,15 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 	if err := s.cancelToolActions(oldTool); err != nil {
 		s.toolError = "原工具按键未能释放"
 		return err
+	}
+	if (needsInputSource || deferInputSourceSelection) && s.audioSession != nil && s.liveAudio.toolID != tool.id && !s.inputSourceCleanupFailed() {
+		// The user's selection starts retirement below. Complete the same
+		// request when that exact owner exits, before opening the new route.
+		s.pendingInputSource = &pendingVoiceToolSelection{tool: tool, sequence: tool.sequence, retiringHost: s.audioSession}
+		s.toolError = ""
+		s.refreshRemoteOutput(false)
+		s.invalidateDeviceView()
+		return nil
 	}
 	if deferInputSourceSelection {
 		s.pendingInputSource = &pendingVoiceToolSelection{tool: tool, sequence: tool.sequence}

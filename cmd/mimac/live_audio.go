@@ -276,6 +276,7 @@ func (s *shell) retireLiveAudioWithDeferral(preserveDeferredPress bool) {
 			s.report.AudioError = err.Error()
 			s.report.AudioCleanupFailed = true
 			s.liveAudio.audioFailure = err
+			s.finishInputSourceHandoff(host, err)
 			s.invalidateDeviceView()
 			return
 		}
@@ -287,9 +288,11 @@ func (s *shell) retireLiveAudioWithDeferral(preserveDeferredPress bool) {
 		if err != nil {
 			s.report.AudioError = err.Error()
 			s.liveAudio.audioFailure = err
+			s.finishInputSourceHandoff(host, err)
 			s.invalidateDeviceView()
 			return
 		}
+		s.finishInputSourceHandoff(host, nil)
 		s.refreshLiveAudio()
 		s.stopForPowerWhenReady()
 		s.invalidateDeviceView()

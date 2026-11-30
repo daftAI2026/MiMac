@@ -96,6 +96,10 @@ func audioTraceResult(err error) string {
 	switch {
 	case err == nil:
 		return "ok"
+	case errors.Is(err, errActionInputSourceRead):
+		return "input_source_read_failed"
+	case errors.Is(err, errActionInputSource):
+		return "input_source_mismatch"
 	case errors.Is(err, errCompatRouteTargetBusy):
 		return "target_busy"
 	case errors.Is(err, errCompatReceiverStopped):
