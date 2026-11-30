@@ -181,6 +181,24 @@ def _require_success(result, operation, path):
     )
 
 
+def require_unique_dev_registration(bundle, backend=None):
+    """Check both app resolution and the complete set for the fixed Dev identity."""
+    selected = _standard_path(bundle)
+    if backend is None:
+        backend = SystemLaunchServices()
+    default_url = backend.default_url(DEV_BUNDLE_IDENTIFIER)
+    actual_default = _standard_path(default_url) if default_url is not None else None
+    if actual_default != selected:
+        shown = os.fspath(actual_default) if actual_default is not None else "(none)"
+        raise RuntimeError(
+            f"Launch Services default URL does not match the current fixed Dev bundle: expected {selected}, got {shown}"
+        )
+    registered = {_standard_path(url) for url in backend.registered_urls(DEV_BUNDLE_IDENTIFIER)}
+    if registered != {selected}:
+        found = ", ".join(str(path) for path in sorted(registered)) or "(none)"
+        raise RuntimeError(f"Launch Services must list only the current fixed Dev bundle: expected {selected}, got {found}")
+
+
 def ensure_current_dev_registration(
     bundle_path,
     project_root,
@@ -189,7 +207,7 @@ def ensure_current_dev_registration(
     backend=None,
     cache_root=None,
 ):
-    """Remove only known local duplicate Dev records, register, then verify default URL."""
+    """Remove known local duplicate Dev records, register, then verify the complete registration."""
     if architecture not in ("arm64", "amd64"):
         raise RuntimeError(f"Unsupported Dev architecture for Launch Services registration: {architecture}")
     project_root = Path(project_root).resolve(strict=False)
@@ -245,11 +263,5 @@ def ensure_current_dev_registration(
         _require_success(backend.unregister(path), "unregister", path)
     _require_success(backend.register(selected), "register", selected)
 
-    default_url = backend.default_url(DEV_BUNDLE_IDENTIFIER)
-    actual_default = _standard_path(default_url) if default_url is not None else None
-    if actual_default != selected:
-        shown = os.fspath(actual_default) if actual_default is not None else "(none)"
-        raise RuntimeError(
-            f"Launch Services default URL does not match the current fixed Dev bundle: expected {selected}, got {shown}"
-        )
+    require_unique_dev_registration(selected, backend)
     return selected

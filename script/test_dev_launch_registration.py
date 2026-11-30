@@ -147,11 +147,22 @@ class DevLaunchRegistrationTests(unittest.TestCase):
 
         self._select(backend)
 
-        self.assertEqual(backend.queried_ids, [DEV_BUNDLE_IDENTIFIER])
+        self.assertEqual(backend.queried_ids, [DEV_BUNDLE_IDENTIFIER, DEV_BUNDLE_IDENTIFIER])
         self.assertEqual(backend.default_queries, [DEV_BUNDLE_IDENTIFIER])
         self.assertNotIn(Path(daily_path), backend.unregister_calls)
         self.assertEqual(backend.registered_by_id["dev.mimac.app"], [daily_path])
         self.assertEqual(backend.defaults["dev.mimac.app"], daily_path)
+
+    def test_unregister_success_with_duplicate_still_resolving_blocks_handoff(self):
+        old = self._make_bundle(self.cache_root / "old" / "MiMac Dev.app", DEV_BUNDLE_IDENTIFIER)
+        backend = MockLaunchServices(
+            registered_by_id={DEV_BUNDLE_IDENTIFIER: [str(self.selected), str(old)]},
+            defaults={DEV_BUNDLE_IDENTIFIER: str(self.selected)},
+        )
+        # A successful command and the right default can coexist with a stale second URL.
+        with patch.object(backend, "unregister", return_value=subprocess.CompletedProcess([], 0)):
+            with self.assertRaisesRegex(RuntimeError, "list only the current fixed Dev"):
+                self._select(backend)
 
     def test_out_of_scope_duplicate_refuses_before_any_mutation(self):
         outside = "/Applications/MiMac Dev.app"

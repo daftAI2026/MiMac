@@ -7,7 +7,7 @@ import platform
 import re
 import subprocess
 
-from dev_launch_registration import DEV_BUNDLE_IDENTIFIER, SystemLaunchServices
+from dev_launch_registration import DEV_BUNDLE_IDENTIFIER, require_unique_dev_registration
 from dev_bundle_path import development_bundle_path
 from verify_app_bundle import verify
 
@@ -61,8 +61,7 @@ def inspect(bundle, service):
 
 
 def require_stopped_default(bundle):
-    if SystemLaunchServices().default_url(DEV_BUNDLE_IDENTIFIER) != str(bundle):
-        raise RuntimeError("Launch Services does not select this fixed Dev bundle")
+    require_unique_dev_registration(bundle)
     script = (
         "ObjC.import('AppKit'); "
         f"$.NSRunningApplication.runningApplicationsWithBundleIdentifier('{DEV_BUNDLE_IDENTIFIER}').count.toString();"

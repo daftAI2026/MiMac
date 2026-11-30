@@ -39,6 +39,7 @@ PERMISSION_GUIDE_TRACE_LINE = re.compile(
     r"previous=(?P<previous>[a-z_]+)$"
 )
 SYSTEM_SETTINGS_PATH = "/System/Applications/System Settings.app"
+PERMISSION_DROP_TRACE_SERVICES = {"input-monitoring": "ListenEvent", "device-control": "Accessibility"}
 GENERAL_INPUT_MANAGE = "管理输入监控"
 GENERAL_CONTROL_MANAGE = tuple("管理" + title for title in CONTROL_PERMISSION_NAMES)
 GENERAL_BLUETOOTH_MANAGE = tuple("管理" + title for title in BLUETOOTH_PERMISSION_NAMES)
@@ -151,6 +152,64 @@ def permission_guide_trace_event(line):
     if at.tzinfo is None:
         return None
     return {**values, "pid": int(values["pid"]), "epoch": at.timestamp()}
+
+
+def system_settings_error_evidence(state):
+    """Accept only an error window read from the unique canonical System Settings process."""
+    if not isinstance(state, dict):
+        return None
+    settings_pid = state.get("settings")
+    window_count = state.get("settings_error_window_count")
+    extension_count = state.get("privacy_security_extension_exit_count")
+    raw_extension_pids = state.get("privacy_security_extension_exit_pids")
+    if (not isinstance(settings_pid, int) or isinstance(settings_pid, bool) or settings_pid <= 0 or
+        state.get("settings_process_count") != 1 or
+        state.get("settings_identity_verified") is not True or
+        state.get("settings_bundle_id") != "com.apple.systempreferences" or
+        state.get("settings_bundle_path") != SYSTEM_SETTINGS_PATH or
+        not isinstance(window_count, int) or isinstance(window_count, bool) or window_count < 1 or
+        state.get("password") is True or state.get("restart") is True):
+        return None
+    extension_pids = sorted({
+        pid for pid in raw_extension_pids
+        if isinstance(raw_extension_pids, list) and isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
+    }) if isinstance(raw_extension_pids, list) else []
+    if not isinstance(extension_count, int) or isinstance(extension_count, bool) or extension_count != len(extension_pids):
+        extension_pids = []
+    return {
+        "settings_pid": settings_pid,
+        "settings_error_window_count": window_count,
+        "privacy_security_extension_exit_pids": extension_pids,
+    }
+
+
+def permission_drop_trace_evidence(lines, *, app_pid, permission, mouse_up_posted_at,
+                                   checked_at_epoch=None):
+    """Match one product drop result to this app PID, service and just-posted mouse release."""
+    service = PERMISSION_DROP_TRACE_SERVICES.get(permission)
+    if (service is None or not isinstance(app_pid, int) or isinstance(app_pid, bool) or app_pid <= 0 or
+        not isinstance(mouse_up_posted_at, (int, float)) or isinstance(mouse_up_posted_at, bool) or
+        mouse_up_posted_at <= 0):
+        return None
+    checked_at = time.time() if checked_at_epoch is None else checked_at_epoch
+    if (not isinstance(checked_at, (int, float)) or isinstance(checked_at, bool) or
+        checked_at < mouse_up_posted_at - 0.1):
+        return None
+    matching = []
+    for line in lines:
+        event = permission_guide_trace_event(line)
+        if (event is not None and event["pid"] == app_pid and event["event"] == "native_drop" and
+            event["service"] == service and mouse_up_posted_at - 0.1 <= event["epoch"] <= checked_at):
+            matching.append(event)
+    if len(matching) != 1:
+        return None
+    event = matching[0]
+    return {
+        "permission": permission, "service": service, "result": event["result"],
+        "status": event["status"], "previous": event["previous"],
+        "event_time": event["time"], "event_epoch": event["epoch"],
+        "after_mouse_up_ms": round((event["epoch"] - mouse_up_posted_at) * 1_000, 3),
+    }
 
 
 def bluetooth_denial_trace_evidence(lines, *, action, pid, bundle_id, app_name, bundle_path,
@@ -295,7 +354,7 @@ class Acceptance:
             raise RuntimeError("--cold-settings-reattach requires an isolated verification identity")
         if self.fixed_dev:
             from live_acceptance import verify_fixed_dev
-            fixed, _ = verify_fixed_dev(args.fixed_dev_receipt)
+            fixed, self.fixed_arch = verify_fixed_dev(args.fixed_dev_receipt)
             if (self.bundle != fixed or self.identifier != "dev.mimac.app.dev" or self.name != "MiMac Dev"):
                 raise RuntimeError("the receipt and tested Dev must identify the same app")
         else:
@@ -416,6 +475,46 @@ class Acceptance:
             command.extend(["-parse-as-library", HERE / "fixtures" / "PermissionFramePixels.swift"])
         subprocess.run([*command, HERE / "fixtures" / name, "-o", destination], check=True)
 
+    def prepare_fixed_dev_registration(self, *, read_only=False):
+        if not getattr(self, "fixed_dev", False):
+            return None
+        project_root = HERE.parent.resolve(strict=True)
+        if read_only:
+            from dev_launch_registration import DEV_BUNDLE_IDENTIFIER, SystemLaunchServices
+            default_url = SystemLaunchServices().default_url(DEV_BUNDLE_IDENTIFIER)
+            if default_url is None or Path(os.path.normpath(default_url)) != self.bundle:
+                raise RuntimeError("Launch Services default does not point to the verified fixed Dev bundle")
+            mode = "read-only-default-matches"
+        else:
+            from build_dev import primary_repository_root
+            from dev_launch_registration import ensure_current_dev_registration
+            repository_root = primary_repository_root(project_root)
+            ensure_current_dev_registration(
+                self.bundle, project_root, self.fixed_arch, repository_root,
+            )
+            mode = "current-project-registration-ensured"
+        self.record("fixed_dev_registration_preflight", {
+            "mode": mode, "bundle_path": str(self.bundle), "architecture": self.fixed_arch,
+        })
+        return self.bundle
+
+    def raise_if_system_settings_error(self, state, permission):
+        evidence = system_settings_error_evidence(state)
+        if evidence is None:
+            return
+        extension_exited = bool(evidence["privacy_security_extension_exit_pids"])
+        stage = "SYSTEM_SETTINGS_EXTENSION_EXITED" if extension_exited else "SYSTEM_SETTINGS_ERROR"
+        self.record(stage, {
+            "permission": permission,
+            **evidence,
+            "front": redacted_auth_state(state)["front"],
+        })
+        reason = (
+            "System Settings reported that its Privacy & Security extension exited"
+            if extension_exited else "System Settings reported a Settings Error"
+        )
+        raise RuntimeError(f"{permission}: {reason}")
+
     def check_identity(self):
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", self.bundle], check=True)
         if hashlib.sha256(self.executable.read_bytes()).hexdigest() != self.sha:
@@ -426,6 +525,33 @@ class Acceptance:
         if result.get("extra_access_warning"):
             raise RuntimeError("an extra device-control prompt appeared for the tested app")
         return result
+
+    def check_pending_native_drop(self):
+        pending = getattr(self, "pending_native_drop", None)
+        if pending is None:
+            return
+        permission, pid, released = pending
+        if time.time() - released > 12:
+            self.pending_native_drop = None
+            return
+        path = self.config / f"permission-guide-{self.identifier}.log"
+        try:
+            if path.is_symlink() or not path.is_file():
+                return
+            with path.open("rb") as trace:
+                trace.seek(max(0, os.fstat(trace.fileno()).st_size - 65536))
+                lines = trace.read().decode("utf-8", errors="replace").splitlines()
+        except OSError:
+            return
+        receipt = permission_drop_trace_evidence(
+            lines, app_pid=pid, permission=permission, mouse_up_posted_at=released,
+        )
+        if receipt is None:
+            return
+        self.pending_native_drop = None
+        self.record("permission_drop_receipt", {**receipt, "app_pid": pid})
+        if receipt["result"] in {"canceled", "rejected", "failed", "stale"}:
+            raise RuntimeError(f"{permission}: AppKit reported native drop {receipt['result']}")
 
     def focus_recovery_candidate(self, state, app_pid, settings_pid, page):
         return focus_recovery_candidate(
@@ -1436,6 +1562,10 @@ class Acceptance:
         })
 
     def record(self, stage, values):
+        if stage == "native_drop" and values.get("performed") in ("drag-input", "drag-control"):
+            permission = "input-monitoring" if values["performed"] == "drag-input" else "device-control"
+            if isinstance(values.get("app"), int) and isinstance(values.get("mouse_up_posted_at"), (float, int)):
+                self.pending_native_drop = (permission, values["app"], values["mouse_up_posted_at"])
         # Event names and wall timestamps are protocol fields, even when a
         # caller accidentally passes colliding keys in its detail mapping.
         entry = {**values, "stage": stage, "timestamp": time.time()}
@@ -2156,6 +2286,8 @@ class Acceptance:
         last_auth_state = None
         while deadline is None or time.monotonic() < deadline:
             probe = self.probe()
+            self.raise_if_system_settings_error(probe, stage)
+            self.check_pending_native_drop()
             auth_state = redacted_auth_state(probe)
             if auth_state != last_auth_state:
                 self.record("AUTH_STATE_CHANGED", {"permission": stage, "state": auth_state})
@@ -4015,6 +4147,10 @@ def main():
     args = parser.parse_args()
     try:
         acceptance = Acceptance(args)
+        if acceptance.fixed_dev:
+            acceptance.prepare_fixed_dev_registration(read_only=bool(
+                args.finish or args.resume_input_drop or args.bluetooth_only or args.focus_check
+            ))
         with acceptance.observe_feedback():
             if args.bluetooth_only:
                 acceptance.run_bluetooth_only()

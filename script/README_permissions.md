@@ -13,7 +13,7 @@ When a checkout is under `~/Desktop`, `~/Documents`, or `~/Downloads`, Dev outpu
 
 To move an existing Dev bundle into that cache path, copy the bundle without changing its contents or signature, then run `script/verify_app_bundle.py` against the cache bundle and save the resulting receipt beside it. The app bytes and SHA values remain unchanged; a pre-migration receipt whose `bundle` field exactly names this checkout's former `.mygo/dev` path remains usable after its payload hashes match the cache bundle. New builds write a receipt with the cache path. Do not re-sign solely because the bundle moved.
 
-Beta uses the daily identity so its preferences and permissions carry across upgrades when macOS accepts the code identity. It is not a third testing identity. Dev launches select the fixed checkout bundle as the Launch Services default for `dev.mimac.app.dev`, so system Quit & Reopen cannot select a retired worktree copy. The builder removes only known local duplicate Dev registrations, preserves their files and the daily identity, and verifies the selected URL before launch. An out-of-scope duplicate stops with its exact path.
+Beta uses the daily identity so its preferences and permissions carry across upgrades when macOS accepts the code identity. It is not a third testing identity. Dev launches select the fixed checkout bundle as the Launch Services default for `dev.mimac.app.dev`, so system Quit & Reopen cannot select a retired worktree copy. The builder removes only known local duplicate Dev registrations, preserves their files and the daily identity, and verifies that only the selected URL is registered before launch. An out-of-scope duplicate stops with its exact path.
 
 Dev permissions do not authorize the daily app, or vice versa; an ad-hoc rebuild may require revalidation even when the Bundle ID stays the same. Never rename a Dev bundle to make it a daily package.
 
@@ -46,7 +46,7 @@ Opening or navigating the guide does not enable a remote or begin recording. Cho
 
 Preparing a list-permission drag starts a read-only check for this app and service. The guide waits for a narrowly filtered live `tccd` NDJSON stream to be ready, then launches one fresh process to query the actual permission. It accepts only a mismatch from an older CDHash to this bundle's current CDHash for the same Bundle ID and service during that query; the stream remains active and invalidates the proof if that service's record changes. Both Input Monitoring and Device Control can prefetch the file URL as soon as the drag begins. Once the pointer passes the native drag threshold, the guide checks the selected Settings page and consumes any matching proof before it publishes that URL. Only a fresh, denied, exact stale-registration proof can reset that app and service. System Settings handles the new grant. Canceling after a stale entry was cleared leaves that permission ungranted.
 
-For an upgrade regression, start with a known legitimately granted Dev, build the candidate once and keep its signature fixed. Record the source gesture, scoped reset, system registration and actual capability from that candidate. Check a clean registration separately. The automation uses the guide's permission buttons and never pre-opens the destination pane.
+For an upgrade regression, start with a known legitimately granted Dev, build the candidate once and keep its signature fixed. Record the source gesture, scoped reset, system registration and actual capability from that candidate. Check a clean registration separately. The automation uses the guide's permission buttons and never pre-opens the destination pane. A posted mouse-up records input delivery by the runner. Check AppKit’s drop result and read back the actual permission before counting a grant. If Settings reports that its privacy extension exited, record the failed attempt and preserve the extension PID for correlation with the macOS crash report.
 
 ## Inspect or repair a stale Dev registration
 
@@ -62,7 +62,7 @@ python3 script/permission_record_repair.py --permission accessibility
 
 If the result is `stale_registration`, quit the exact Dev app and rerun that
 command with `--apply`. It verifies the selected bundle, confirms it is the
-Launch Services default and resets only that service. Open the same Dev bundle
+only registered Dev URL and the Launch Services default, then resets only that service. Open the same Dev bundle
 again, drag it from the guide, complete authorization in System Settings, and
 check the app's actual permission after reopening. `no_stale_evidence` leaves
 the registration alone. An explicit reset is separate from authorization.

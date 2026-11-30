@@ -1719,6 +1719,81 @@ class AuthWaitTests(unittest.TestCase):
         self.assertIs(result, state)
         self.assertEqual([stage for stage, _ in instance.events], ["AUTH_STATE_CHANGED"])
 
+    def test_verified_system_settings_error_stops_before_auth_wait_timeout(self):
+        state = {
+            "app": 101, "settings": 202, "front": 202, "page": "Input Monitoring",
+            "settings_bundle_id": "com.apple.systempreferences",
+            "settings_bundle_path": "/System/Applications/System Settings.app",
+            "settings_identity_verified": True, "settings_process_count": 1,
+            "settings_error_window_count": 1,
+            "privacy_security_extension_exit_count": 0,
+            "privacy_security_extension_exit_pids": [],
+            "password": False, "system_sheet": False, "restart": False,
+        }
+        instance = self.acceptance(120, [state, state, state], [0.0, 1.0, 13.0])
+        with self.assertRaisesRegex(RuntimeError, "Settings Error"):
+            self.run_with_clock(instance, "input-monitoring continuation", lambda _: None)
+        self.assertEqual([stage for stage, _ in instance.events], ["SYSTEM_SETTINGS_ERROR"])
+
+    def test_same_system_settings_error_with_explicit_exit_text_records_only_extension_pid(self):
+        state = {
+            "app": 101, "settings": 202, "front": 202, "page": "Input Monitoring",
+            "settings_bundle_id": "com.apple.systempreferences",
+            "settings_bundle_path": "/System/Applications/System Settings.app",
+            "settings_identity_verified": True, "settings_process_count": 1,
+            "settings_error_window_count": 1,
+            "privacy_security_extension_exit_count": 1,
+            "privacy_security_extension_exit_pids": [90480],
+            "password": False, "system_sheet": False, "restart": False,
+        }
+        instance = self.acceptance(120, [state], [0.0, 1.0])
+        with self.assertRaisesRegex(RuntimeError, "Privacy & Security extension exited"):
+            self.run_with_clock(instance, "input-monitoring continuation", lambda _: None)
+        self.assertEqual([stage for stage, _ in instance.events], ["SYSTEM_SETTINGS_EXTENSION_EXITED"])
+        self.assertEqual(instance.events[0][1]["privacy_security_extension_exit_pids"], [90480])
+        self.assertNotIn("error_text", instance.events[0][1])
+
+    def test_extension_pid_change_alone_does_not_interrupt_a_normal_page_transition(self):
+        state = {
+            "app": 101, "settings": 202, "front": 202, "page": "Input Monitoring",
+            "settings_bundle_id": "com.apple.systempreferences",
+            "settings_bundle_path": "/System/Applications/System Settings.app",
+            "settings_identity_verified": True, "settings_process_count": 1,
+            "settings_error_window_count": 0,
+            "privacy_security_extension_exit_count": 0,
+            "privacy_security_extension_exit_pids": [],
+            "password": False, "system_sheet": False, "restart": False,
+        }
+        instance = self.acceptance(120, [state], [0.0, 1.0])
+        instance.expected_privacy_security_extension_pids = (90480,)
+        self.assertIs(
+            self.run_with_clock(instance, "input-monitoring continuation", lambda _: "ready"),
+            "ready",
+        )
+        self.assertEqual([stage for stage, _ in instance.events], ["AUTH_STATE_CHANGED"])
+
+    def test_posted_mouse_up_is_not_a_successful_drop(self):
+        from datetime import timedelta
+        with TemporaryDirectory() as tmp:
+            instance = object.__new__(Acceptance)
+            instance.config = Path(tmp)
+            instance.identifier = "dev.mimac.verification.test"
+            path = instance.config / f"permission-guide-{instance.identifier}.log"
+            seen = []
+            instance.record = lambda name, fields: seen.append((name, fields))
+            released = datetime.now(timezone.utc) - timedelta(seconds=1)
+            instance.pending_native_drop = ("input-monitoring", 101, released.timestamp())
+            line = (f"permission_guide time={datetime.now(timezone.utc).isoformat()} pid=101 "
+                    "event=native_drop service=ListenEvent result=canceled status=denied previous=unknown")
+            path.write_text(line.replace("pid=101", "pid=303"))
+            instance.check_pending_native_drop()
+            self.assertEqual(seen, [])
+            path.write_text(line)
+            with self.assertRaisesRegex(RuntimeError, "native drop canceled"):
+                instance.check_pending_native_drop()
+            self.assertEqual(seen[0][1]["result"], "canceled")
+            self.assertIsNone(instance.pending_native_drop)
+
     def test_timeout_records_only_changed_redacted_state_and_last_observation(self):
         state_before = {
             "app": 101, "settings": 202, "front": 202, "restart": False,

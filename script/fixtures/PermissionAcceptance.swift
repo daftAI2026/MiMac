@@ -4,6 +4,15 @@ import Security
 
 let settingsID = "com.apple.systempreferences"
 let settingsPath = "/System/Applications/System Settings.app"
+let settingsErrorTitles = [
+    "Settings Error", "System Settings Error", "[Internal] Settings Error",
+    "设置错误", "系统设置错误", "設定錯誤", "系統設定錯誤",
+    "設定エラー", "システム設定エラー", "설정 오류", "시스템 설정 오류",
+]
+// macOS may enclose the process description in backticks.
+let privacySecurityExtensionExitPattern = try! NSRegularExpression(
+    pattern: #"^Extension process (`?)Privacy & Security\(([0-9]+)\)\1 exited\.$"#
+)
 let bluetoothRequestID = "com.apple.UserNotificationCenter"
 let bluetoothRequestPath = "/System/Library/CoreServices/UserNotificationCenter.app"
 let bluetoothAllowLabels = ["Allow"]
@@ -29,6 +38,47 @@ func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
 
 func property(_ element: AXUIElement, _ name: String) -> String {
     attribute(element, name) as? String ?? ""
+}
+
+func elementPID(_ element: AXUIElement) -> Int32? {
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else { return nil }
+    return Int32(pid)
+}
+
+func isSettingsErrorTitle(_ title: String) -> Bool {
+    let normalized = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    return settingsErrorTitles.contains {
+        $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")) == normalized
+    }
+}
+
+func privacySecurityExtensionExitPID(in text: String) -> Int? {
+    let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let range = NSRange(value.startIndex..<value.endIndex, in: value)
+    guard let match = privacySecurityExtensionExitPattern.firstMatch(in: value, range: range),
+          let pidRange = Range(match.range(at: 2), in: value),
+          let pid = Int32(value[pidRange]), pid > 0 else { return nil }
+    return Int(pid)
+}
+
+func systemSettingsErrorEvidence(_ window: AXUIElement, descendants: [AXUIElement], settingsPID: Int32) -> (hasTitle: Bool, privacyExtensionExitPIDs: [Int])? {
+    let rootRole = property(window, "AXRole")
+    guard ["AXWindow", "AXDialog", "AXSheet"].contains(rootRole),
+          elementPID(window) == settingsPID else { return nil }
+    // Read labels only. The same Settings tree can also contain editable and secure fields.
+    let texts = descendants.filter { element in
+        let role = property(element, "AXRole")
+        return role == "AXStaticText" || role == "AXHeading"
+    }
+    let labels = texts.map { property($0, "AXValue") }
+    guard isSettingsErrorTitle(property(window, "AXTitle")) || labels.contains(where: isSettingsErrorTitle)
+            || texts.contains(where: { isSettingsErrorTitle(property($0, "AXTitle")) }) else { return nil }
+    let exitPIDs = Array(Set(labels.compactMap(privacySecurityExtensionExitPID(in:)) +
+        texts.compactMap { privacySecurityExtensionExitPID(in: property($0, "AXDescription")) } +
+        texts.compactMap { privacySecurityExtensionExitPID(in: property($0, "AXTitle")) })).sorted()
+    return (hasTitle: true, privacyExtensionExitPIDs: exitPIDs)
 }
 
 func elementsByRoot(_ roots: [AXUIElement]) -> [[AXUIElement]] {
@@ -499,6 +549,8 @@ if operation == "quit-app" {
 let settingsApps = NSRunningApplication.runningApplications(withBundleIdentifier: settingsID)
 let settingsApp = settingsApps.count == 1 ? settingsApps.first : nil
 let settingsPID = settingsApp?.processIdentifier ?? 0
+let settingsIdentityVerified = settingsApps.count == 1 && settingsApp?.bundleIdentifier == settingsID &&
+    settingsApp?.bundleURL?.resolvingSymlinksInPath().path == settingsPath
 let front = NSWorkspace.shared.frontmostApplication
 let frontPID = front?.processIdentifier ?? 0
 let settingsWindows = windows(settingsPID)
@@ -507,19 +559,30 @@ let pageIndex = pageIndices.count == 1 ? pageIndices[0] : nil
 let page = pageIndex.map { settingsWindows[$0] }
 let title = page.map { property($0, "AXTitle") } ?? ""
 let systemSheets = settingsWindows.flatMap { attribute($0, "AXSheets") as? [AXUIElement] ?? [] }
+let settingsScanRoots = uniqueAXElements(settingsWindows + systemSheets)
+let settingsScanTrees = elementsByRoot(settingsScanRoots)
+let settingsErrorEvidence = settingsIdentityVerified ? settingsScanRoots.enumerated().compactMap { index, root in
+    systemSettingsErrorEvidence(root, descendants: settingsScanTrees[index], settingsPID: settingsPID)
+} : []
+let settingsErrorWindowCount = settingsErrorEvidence.count
+let privacySecurityExtensionExitPIDs = Array(Set(settingsErrorEvidence.flatMap { $0.privacyExtensionExitPIDs })).sorted()
 let credentialWindow = front?.bundleIdentifier == "com.apple.SecurityAgent" ||
     front?.bundleIdentifier == "com.apple.LocalAuthentication.UIAgent"
 // The page tree is also part of the Settings window trees. Expand those
 // trees. Keep its full page walk for action detection, and omit that root from
 // the password scan so the same Settings page is not queried twice.
-let pageElements = page.map { elements([$0]) } ?? []
+let pageElements = page.flatMap { pageWindow in
+    settingsScanRoots.firstIndex(where: { CFEqual($0, pageWindow) }).map { settingsScanTrees[$0] }
+} ?? []
 let otherSettingsWindows: [AXUIElement]
 if let pageIndex {
     otherSettingsWindows = settingsWindows.enumerated().filter { $0.offset != pageIndex }.map { $0.element }
 } else {
     otherSettingsWindows = settingsWindows
 }
-let otherSettingsTrees = credentialWindow ? [] : elementsByRoot(otherSettingsWindows)
+let otherSettingsTrees = credentialWindow ? [] : otherSettingsWindows.compactMap { window in
+    settingsScanRoots.firstIndex(where: { CFEqual($0, window) }).map { settingsScanTrees[$0] }
+}
 let restartActions = pageElements.filter {
     property($0, "AXIdentifier") == "action-button-1" &&
     property($0, "AXRole") == "AXButton" && restartTitles.contains(property($0, "AXTitle")) &&
@@ -762,7 +825,11 @@ if operation == "probe" || restartInspectionOperation {
           "bundle_id": id, "bundle_path": bundleURL.path,
           "settings_bundle_id": settingsApp?.bundleIdentifier ?? "",
           "settings_bundle_path": settingsApp?.bundleURL?.resolvingSymlinksInPath().path ?? "",
+          "settings_identity_verified": settingsIdentityVerified,
           "settings_process_count": settingsApps.count, "settings_page_count": pageIndices.count,
+          "settings_error_window_count": settingsErrorWindowCount,
+          "privacy_security_extension_exit_count": privacySecurityExtensionExitPIDs.count,
+          "privacy_security_extension_exit_pids": privacySecurityExtensionExitPIDs,
           "frontmost_bundle_id": front?.bundleIdentifier ?? "",
           "restart": restartPromptOwned, "restart_action_count": restartActions.count,
           "password": password, "extra_access_warning": extraAccessWarning,
