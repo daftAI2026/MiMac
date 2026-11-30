@@ -16,14 +16,14 @@ func TestReadHostPreferencesMissingDefaultsToHiddenDockAndMiMacSphere(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Version != preferencesVersion || got.ShowInDock || got.VoicePresentation != voicePresentationMiMacSphere || got.Appearance != mygo.ThemeSystem {
+	if got.Version != preferencesVersion || got.ShowInDock || got.LocalCaptionFallback || got.VoicePresentation != voicePresentationMiMacSphere || got.Appearance != mygo.ThemeSystem {
 		t.Fatalf("default preferences = %+v, want version %d, hidden Dock, MiMac sphere, and system appearance", got, preferencesVersion)
 	}
 }
 
 func TestSaveAndReadHostPreferencesUsesPrivateFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "MiMac", "preferences.json")
-	want := hostPreferences{Version: preferencesVersion, ShowInDock: true, VoicePresentation: voicePresentationDotBar, Appearance: mygo.ThemeDark}
+	want := hostPreferences{Version: preferencesVersion, ShowInDock: true, VoicePresentation: voicePresentationDotBar, LocalCaptionFallback: true, Appearance: mygo.ThemeDark}
 	if err := saveHostPreferences(path, want); err != nil {
 		t.Fatal(err)
 	}

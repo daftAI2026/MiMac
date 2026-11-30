@@ -9,6 +9,19 @@ type unsupportedNative struct{}
 func WatchMarkedText(context.Context, func(string))                                 {}
 func WatchDictationCommit(context.Context, func() bool, func(string), func(string)) {}
 
+func WatchMarkedTextWithEligibility(ctx context.Context, onDraft func(string), onStatus func(MarkedTextWatchStatus), onEligibility func(bool)) {
+	if onEligibility != nil {
+		onEligibility(false)
+	}
+	WatchMarkedTextWithStatus(ctx, onDraft, onStatus)
+}
+
+func WatchDictationCommitWithEligibility(_ context.Context, _ func() bool, _ func(string), _ func(string), onEligibility func(bool)) {
+	if onEligibility != nil {
+		onEligibility(false)
+	}
+}
+
 func WatchMarkedTextWithStatus(_ context.Context, _ func(string), onStatus func(MarkedTextWatchStatus)) {
 	if onStatus != nil {
 		onStatus(MarkedTextWatchUnavailable)

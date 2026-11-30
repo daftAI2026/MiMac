@@ -5,6 +5,7 @@ package textoutput
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"time"
 	"unicode/utf16"
@@ -12,6 +13,11 @@ import (
 )
 
 var errMarkedTextUnsupported = errors.New("textoutput: native marked text query unsupported")
+
+// Keep the exact unsupported AXTextInputMarkedRange case distinguishable from
+// AXStringForRange being unavailable. Both disable marked-text observation,
+// but only the former says anything about the editor's caption capability.
+var errMarkedRangeUnsupported = fmt.Errorf("%w: AXTextInputMarkedRange", errMarkedTextUnsupported)
 
 // WatchMarkedText observes only the composition that begins in the original
 // field. The input method owns editing and commit. A slow AX server cannot
@@ -24,17 +30,42 @@ func WatchMarkedText(ctx context.Context, onDraft func(string)) {
 // Startup status may be reported on the caller; later status comes from the
 // observer goroutine. Keep the callback quick and free of UI work.
 func WatchMarkedTextWithStatus(ctx context.Context, onDraft func(string), onStatus func(MarkedTextWatchStatus)) {
-	watchCurrentComposition(ctx, onDraft, onStatus, nil, nil)
+	watchCurrentComposition(ctx, onDraft, onStatus, nil, nil, nil)
+}
+
+// WatchMarkedTextWithEligibility observes the same marked-text session while
+// also reporting whether the original field has explicitly unsupported
+// AXTextInputMarkedRange. Eligibility is false immediately and whenever the
+// focused field is unknown, changed, secure, or cannot be verified. It never
+// reads editor text to determine eligibility. It uses the same native observer
+// as text and status observation.
+func WatchMarkedTextWithEligibility(ctx context.Context, onDraft func(string), onStatus func(MarkedTextWatchStatus), onEligibility func(bool)) {
+	watchCurrentComposition(ctx, onDraft, onStatus, nil, nil, onEligibility)
 }
 
 // WatchDictationCommit observes one opt-in session. A verified editor commit is a copy
 // for history only. The input method remains the sole writer.
 func WatchDictationCommit(ctx context.Context, released func() bool, draft, committed func(string)) {
-	watchCurrentComposition(ctx, draft, nil, released, committed)
+	watchCurrentComposition(ctx, draft, nil, released, committed, nil)
 }
 
-func watchCurrentComposition(ctx context.Context, onDraft func(string), onStatus func(MarkedTextWatchStatus), released func() bool, committed func(string)) {
-	if ctx == nil || ctx.Err() != nil || onDraft == nil {
+// WatchDictationCommitWithEligibility has the same history behavior as
+// WatchDictationCommit and adds opt-in capability monitoring on that same
+// observer. Eligibility is withdrawn at release and when the original field
+// can no longer be verified.
+func WatchDictationCommitWithEligibility(ctx context.Context, released func() bool, draft, committed func(string), onEligibility func(bool)) {
+	watchCurrentComposition(ctx, draft, nil, released, committed, onEligibility)
+}
+
+func watchCurrentComposition(ctx context.Context, onDraft func(string), onStatus func(MarkedTextWatchStatus), released func() bool, committed func(string), onEligibility func(bool)) {
+	updateEligibility := newMarkedTextEligibilityUpdater(ctx, released, onEligibility)
+	if onDraft == nil && onEligibility == nil {
+		return
+	}
+	if updateEligibility != nil {
+		updateEligibility(false)
+	}
+	if ctx == nil || ctx.Err() != nil {
 		return
 	}
 	report := func(status MarkedTextWatchStatus) {
@@ -60,10 +91,32 @@ func watchCurrentComposition(ctx context.Context, onDraft func(string), onStatus
 		report(MarkedTextWatchUnavailable)
 		return
 	}
-	go watchMarkedField(ctx, api, pid, onDraft, onStatus, released, committed)
+	go watchMarkedField(ctx, api, pid, onDraft, onStatus, released, committed, updateEligibility)
 }
 
-func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft func(string), onStatus func(MarkedTextWatchStatus), released func() bool, committed func(string)) {
+func newMarkedTextEligibilityUpdater(ctx context.Context, released func() bool, onEligibility func(bool)) func(bool) {
+	if onEligibility == nil {
+		return nil
+	}
+	// Start as true so the first update below always publishes an explicit
+	// ineligible state to an opted-in caller.
+	eligible := true
+	return func(next bool) {
+		if next && (ctx == nil || ctx.Err() != nil || (released != nil && released())) {
+			next = false
+		}
+		if next == eligible {
+			return
+		}
+		eligible = next
+		onEligibility(next)
+	}
+}
+
+func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft func(string), onStatus func(MarkedTextWatchStatus), released func() bool, committed func(string), updateEligibility func(bool)) {
+	if updateEligibility != nil {
+		defer updateEligibility(false)
+	}
 	report := func(status MarkedTextWatchStatus) {
 		if onStatus != nil && status != MarkedTextWatchNone && ctx.Err() == nil {
 			onStatus(status)
@@ -82,7 +135,12 @@ func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft fu
 	// attribute a new marked range to this tool and this editor.
 	initial, err := field.markedRange()
 	if err != nil {
-		report(markedTextWatchStatusForError(field.errorWithFocus(err)))
+		verifiedErr := field.errorWithFocus(err)
+		status := markedTextWatchStatusForError(verifiedErr)
+		report(status)
+		if updateEligibility != nil && errors.Is(verifiedErr, errMarkedRangeUnsupported) {
+			followUnsupportedMarkedRange(ctx, field, released, updateEligibility, report)
+		}
 		return
 	}
 	if initial.length > 0 {
@@ -90,17 +148,46 @@ func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft fu
 		return
 	}
 	report(MarkedTextWatchActive)
-	followMarkedComposition(ctx, field, onDraft, report, released, committed)
+	if onDraft == nil && committed == nil {
+		return
+	}
+	if rangeUnsupported := followMarkedComposition(ctx, field, onDraft, report, released, committed); rangeUnsupported && updateEligibility != nil {
+		followUnsupportedMarkedRange(ctx, field, released, updateEligibility, report)
+	}
 }
 
-func followMarkedComposition(ctx context.Context, field markedTextField, onDraft func(string), report func(MarkedTextWatchStatus), released func() bool, committed func(string)) {
+func followUnsupportedMarkedRange(ctx context.Context, field markedTextField, released func() bool, updateEligibility func(bool), report func(MarkedTextWatchStatus)) {
+	if updateEligibility == nil {
+		return
+	}
+	defer updateEligibility(false)
+	tick := time.NewTicker(80 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if ctx == nil || ctx.Err() != nil || (released != nil && released()) {
+			return
+		}
+		if status := field.capabilityFocusStatus(); status != MarkedTextWatchActive {
+			report(status)
+			return
+		}
+		updateEligibility(true)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func followMarkedComposition(ctx context.Context, field markedTextField, onDraft func(string), report func(MarkedTextWatchStatus), released func() bool, committed func(string)) bool {
 	last := ""
 	lastComplete := false
 	// A new composition first seen after release cannot be attributed to
 	// this press. Only a draft already observed while held may finish.
 	releasedWithoutDraft := func() bool { return last == "" && released != nil && released() }
 	defer func() {
-		if last != "" && ctx.Err() == nil {
+		if last != "" && ctx.Err() == nil && onDraft != nil {
 			onDraft("")
 		}
 	}()
@@ -109,29 +196,31 @@ func followMarkedComposition(ctx context.Context, field markedTextField, onDraft
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-timer.C:
 			if releasedWithoutDraft() {
-				return
+				return false
 			}
 			complete := false
 			text, stable, err := field.readDraft(&complete)
 			if err != nil {
 				report(markedTextWatchStatusForError(err))
-				return
+				return errors.Is(err, errMarkedRangeUnsupported)
 			}
 			if ctx.Err() != nil || releasedWithoutDraft() {
-				return
+				return false
 			}
 			if stable && last != text {
 				if committed != nil && text == "" && last != "" && released != nil && released() {
 					if lastComplete && field.confirmCommittedDraft(last) && ctx.Err() == nil {
 						committed(last)
 					}
-					return
+					return false
 				}
 				last = text
-				onDraft(text)
+				if onDraft != nil {
+					onDraft(text)
+				}
 			}
 			if stable {
 				lastComplete = complete
@@ -265,7 +354,7 @@ func (f markedTextField) markedRange() (nativeRange, error) {
 	}
 	if code != axErrorSuccess {
 		if code == axErrorAttrUnsupported || code == axErrorNotImplemented {
-			return nativeRange{}, errMarkedTextUnsupported
+			return nativeRange{}, errMarkedRangeUnsupported
 		}
 		return nativeRange{}, nativeAXError("read marked range", code)
 	}
@@ -302,6 +391,92 @@ func (f markedTextField) focusStatus() MarkedTextWatchStatus {
 		return markedTextWatchStatusForError(err)
 	}
 	return MarkedTextWatchActive
+}
+
+// capabilityFocusStatus is deliberately stricter than the default watcher:
+// eligibility requires AX to explicitly confirm the same element is editable.
+// It reads no field value or selected text.
+func (f markedTextField) capabilityFocusStatus() MarkedTextWatchStatus {
+	if status := f.focusStatus(); status != MarkedTextWatchActive {
+		return status
+	}
+	return markedTextCapabilityElementStatus(f.api, f.element)
+}
+
+func markedTextCapabilityElementStatus(api *nativeAPI, element uintptr) MarkedTextWatchStatus {
+	editable, err := api.optionalAttribute(element, "AXIsEditable")
+	if err != nil {
+		return markedTextWatchStatusForError(err)
+	}
+	if editable != 0 {
+		defer api.cfRelease(editable)
+		if api.cfGetTypeID(editable) != api.cfBooleanGetTypeID() {
+			return MarkedTextWatchUnavailable
+		}
+		if api.cfBooleanGetValue(editable) == 0 {
+			return MarkedTextWatchNotEditable
+		}
+		return MarkedTextWatchActive
+	}
+
+	roleValue, err := api.optionalAttribute(element, "AXRole")
+	if err != nil {
+		return markedTextWatchStatusForError(err)
+	}
+	if roleValue == 0 {
+		return MarkedTextWatchUnavailable
+	}
+	role, ok := nativeStringValue(api, roleValue)
+	api.cfRelease(roleValue)
+	if !ok {
+		return MarkedTextWatchUnavailable
+	}
+	switch role {
+	case "AXTextField", "AXTextArea", "AXTextView", "AXComboBox", "AXSearchField":
+	default:
+		return MarkedTextWatchNotEditable
+	}
+
+	if api.isAttributeSettable == nil {
+		return MarkedTextWatchUnavailable
+	}
+	uncertain := false
+	for _, name := range []string{"AXSelectedText", "AXValue"} {
+		attribute, err := api.makeString(name)
+		if err != nil {
+			uncertain = true
+			continue
+		}
+		var settable uint8
+		code := api.isAttributeSettable(element, attribute, &settable)
+		api.cfRelease(attribute)
+		if code == axErrorSuccess {
+			if settable != 0 {
+				return MarkedTextWatchActive
+			}
+			continue
+		}
+		if code != axErrorAttrUnsupported && code != axErrorNoValue {
+			uncertain = true
+		}
+	}
+	if uncertain {
+		return MarkedTextWatchUnavailable
+	}
+	return MarkedTextWatchNotEditable
+}
+
+func nativeStringValue(api *nativeAPI, value uintptr) (string, bool) {
+	if api == nil || value == 0 || api.cfGetTypeID(value) != api.cfStringGetTypeID() {
+		return "", false
+	}
+	length := api.cfStringGetLength(value)
+	if length <= 0 || length > 64 {
+		return "", false
+	}
+	var units [64]uint16
+	api.cfStringGetCharacters(value, nativeRange{length: length}, &units[0])
+	return string(utf16.Decode(units[:length])), true
 }
 
 // Read only the current field's bounded marked range. Selection movements

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/applecaptions"
 	"mimac.local/mimac/internal/adapters/audiooutput"
 	hexapi "mimac.local/mimac/internal/adapters/hex"
 	"mimac.local/mimac/internal/adapters/textoutput"
@@ -37,6 +38,9 @@ type audioSourceFactory func(context.Context, bridge.SessionToken) (audiosession
 type audioSessionHost struct {
 	toolID              string
 	observeWeTypeEditor func() recoverySelectionObserver
+	localCaption        atomic.Pointer[localCaptionPress]
+	captionSlot         applecaptions.RecognizerSlot
+	captionPolicy       func(bridge.SessionToken) *localCaptionPress
 	historyPolicy       func(bridge.SessionToken) *historyPress
 	historyPresses      sync.Map // bridge.SessionToken -> *historyPress, removed on terminal/cancel.
 	prepareMu           sync.Mutex
@@ -57,10 +61,16 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 	case bridge.PrepareSourceEffect:
 		return h.prepareSource(e)
 	case bridge.StopSourceEffect:
+		if c := h.localCaptionFor(e.Token); c != nil {
+			c.Stop(applecaptions.KeyReleased)
+		}
 		if val, ok := h.historyPresses.Load(e.Token); ok {
 			val.(*historyPress).released.Store(true)
 		}
 	case bridge.CloseGateEffect:
+		if c := h.localCaptionFor(e.Token); c != nil {
+			c.Stop(applecaptions.Canceled)
+		}
 		h.prepareMu.Lock()
 		if val, ok := h.historyPresses.LoadAndDelete(e.Token); ok {
 			if p := val.(*historyPress); p.cancel != nil {
@@ -82,6 +92,12 @@ func (h *audioSessionHost) prepareSource(effect bridge.PrepareSourceEffect) erro
 	admitted, err := h.runtime.Prepare(token)
 	if !admitted {
 		return err
+	}
+	if h.captionPolicy != nil {
+		if old := h.localCaption.Load(); old != nil {
+			old.reader.Stop(applecaptions.Canceled)
+		}
+		h.localCaption.Store(h.captionPolicy(token))
 	}
 	if h.historyPolicy != nil {
 		if press := h.historyPolicy(token); press != nil {
@@ -114,6 +130,23 @@ func (h *audioSessionHost) close(ctx context.Context) error {
 		if err := h.runtime.Close(ctx); err != nil {
 			return err
 		}
+	}
+	if local := h.localCaption.Load(); local != nil {
+		local.reader.Stop(applecaptions.Canceled)
+		select {
+		case <-local.reader.Done():
+			h.localCaption.CompareAndSwap(local, nil)
+		default:
+			select {
+			case <-local.reader.Done():
+				h.localCaption.CompareAndSwap(local, nil)
+			case <-ctx.Done():
+				return errors.Join(audiosession.ErrCleanupPending, ctx.Err())
+			}
+		}
+	}
+	if err := h.captionSlot.WaitIdle(ctx); err != nil {
+		return errors.Join(audiosession.ErrCleanupPending, err)
 	}
 	if h.closeResources == nil || h.resourcesClosed.Load() {
 		return nil
@@ -170,6 +203,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		// Presentation observes this same source stream. It does not own a
 		// capture device, alter PCM, or introduce another session state machine.
 		host := &audioSessionHost{
+			captionSlot:    applecaptions.NewRecognizerSlot(),
 			toolID:         s.liveAudio.toolID,
 			closeResources: s.audioResourcesClose, deliver: s.audioResourcesDeliver,
 			connection: s.liveAudio.connection, historyPolicy: s.beginHistoryPress,
@@ -191,6 +225,9 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 				if resources.Observer == nil {
 					resources.Observer = s.voiceOverlay.meter.observer(ctx, token, resources.SampleRate)
 				}
+				if c := host.localCaptionFor(token); c != nil && resources.SampleRate == 16000 {
+					resources.Observer = captionedPCMObserver{primary: resources.Observer, captions: c}
+				}
 				resources = s.voiceOverlay.meter.trace.traceResources(token, resources)
 			}
 			return resources, err
@@ -200,8 +237,14 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 			return func() error { return nil }, err
 		}
 		ctx, cancel := context.WithCancel(context.Background())
+		host.captionPolicy = func(token bridge.SessionToken) *localCaptionPress {
+			return s.newLocalCaptionPress(ctx, token, host.captionSlot)
+		}
 		host.runtime = runner
 		host.cancel = func() {
+			if old := host.localCaption.Load(); old != nil {
+				old.reader.Stop(applecaptions.Canceled)
+			}
 			s.stopHistoryObservation()
 			host.interruptedFocus.close()
 			cancel()

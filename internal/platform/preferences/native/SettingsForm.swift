@@ -15,6 +15,8 @@ private struct PreferencesState: Decodable {
     var Dock = false
     var VoicePresentation = 0
     var ShowLiveText = false
+    var LocalCaptionFallback: Bool? = nil
+    var CanUseLocalCaptions: Bool? = nil
     var LiveTextSupported: Bool? = nil
     var LiveTextStatus: String? = nil
     var OnlyShowMiMacVoicePrompt = false
@@ -197,6 +199,11 @@ private struct SettingsForm: View {
                             .id(liveTextToggleIdentity)
                             .accessibilityIdentifier("voice-live-text-row")
                             .disabled(!(state.LiveTextSupported ?? true))
+                        if state.ShowLiveText && state.CanUseLocalCaptions == true {
+                            Toggle("用本机模型补充缺失的字幕", isOn: toggle(state.LocalCaptionFallback ?? false, kind: 12))
+                                .id(state.LocalCaptionFallback ?? false)
+                                .accessibilityIdentifier("voice-local-caption-fallback")
+                        }
                     }
                     Toggle("仅显示 MiMac 语音提示", isOn: toggle(state.OnlyShowMiMacVoicePrompt, kind: 9))
                         .id(state.OnlyShowMiMacVoicePrompt)

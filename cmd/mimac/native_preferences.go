@@ -1,11 +1,15 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"strings"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/applecaptions"
+	"mimac.local/mimac/internal/adapters/applespeech"
 	nativeprefs "mimac.local/mimac/internal/platform/preferences"
-	"strings"
 )
 
 func (s *shell) nativePreferencesState() nativeprefs.State {
@@ -24,13 +28,26 @@ func (s *shell) nativePreferencesState() nativeprefs.State {
 	if s.guideWindow == nil || !s.guideWindow.IsVisible() {
 		permissions = s.readPermissionGuideSnapshot()
 	}
-	liveTextSupported, liveTextStatus := voiceToolLiveTextSetting(s.selectedVoiceTool())
+	tool := s.selectedVoiceTool()
+	liveTextSupported, liveTextStatus := voiceToolLiveTextSetting(tool)
+	canSupplement := voiceToolUsesNativeMarkedText(tool)
+	if canSupplement && p.value.ShowLiveText && p.value.LocalCaptionFallback && s.audioSession != nil && s.audioSession.toolID == tool.id {
+		liveTextStatus = ""
+		if last := s.audioSession.localCaption.Load(); last != nil {
+			if err := last.reader.Err(); errors.Is(err, applespeech.ErrAssetsUnavailable) || errors.Is(err, applecaptions.ErrLocaleNotInstalled) {
+				liveTextStatus = "请在 Apple 语音识别中安装所选语言的模型。"
+			} else if err != nil {
+				liveTextStatus = "本次本机字幕未能启动。"
+			}
+		}
+	}
 	return nativeprefs.State{
 		Login: p.loginEnabled, Dock: p.value.ShowInDock, VoicePresentation: presentationIndex,
 		ShowLiveText: p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
 		OnlyShowMiMacVoicePrompt: p.value.OnlyShowMiMacVoicePrompt,
-		VoicePromptTools:         s.voicePromptToolNames(),
-		DotAtBottom:              p.value.DotAtBottom, DotColor: p.value.DotColor, DotSize: p.value.DotSize,
+		LocalCaptionFallback:     p.value.LocalCaptionFallback, CanUseLocalCaptions: canSupplement,
+		VoicePromptTools: s.voicePromptToolNames(),
+		DotAtBottom:      p.value.DotAtBottom, DotColor: p.value.DotColor, DotSize: p.value.DotSize,
 		Appearance: string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
 		Disabled: p.loadFailed, Error: errorText, TextSize: p.value.TextSize,
 		BodySize: float64(a.fonts.body), CaptionSize: float64(a.fonts.caption), Permissions: generalPermissionRows(permissions),
@@ -88,6 +105,10 @@ func (s *shell) syncGeneralControls() {
 		},
 		ShowLiveText: func(enabled bool) {
 			_ = s.applyLiveTextPreference(enabled)
+			s.syncGeneralControls()
+		},
+		LocalCaptionFallback: func(enabled bool) {
+			_ = s.applyLocalCaptionPreference(enabled)
 			s.syncGeneralControls()
 		},
 		OnlyShowMiMacVoicePrompt: func(enabled bool) {

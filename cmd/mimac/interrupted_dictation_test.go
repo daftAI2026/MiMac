@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"mimac.local/mimac/internal/adapters/applecaptions"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 )
@@ -260,6 +261,12 @@ func TestRejectedNewPrepareDoesNotReplaceTheCurrentPressObservers(t *testing.T) 
 	h := host.audioSession
 	h.toolID = wetypeVoiceToolID
 	editorCalls, historyCalls := 0, 0
+	var captionReaders []*applecaptions.Consumer
+	h.captionPolicy = func(token bridge.SessionToken) *localCaptionPress {
+		reader := applecaptions.New(context.Background(), "", "", nil)
+		captionReaders = append(captionReaders, reader)
+		return &localCaptionPress{token: token, reader: reader}
+	}
 	h.observeWeTypeEditor = func() recoverySelectionObserver { editorCalls++; return &watchTestOrigin{pid: 27} }
 	h.historyPolicy = func(bridge.SessionToken) *historyPress { historyCalls++; return &historyPress{} }
 	first, token := beginTranscriptAudioSession(t, host)
@@ -286,6 +293,9 @@ func TestRejectedNewPrepareDoesNotReplaceTheCurrentPressObservers(t *testing.T) 
 	if err = h.Submit(bridge.PrepareSourceEffect{Token: next}); !errors.Is(err, audiosession.ErrResourceBusy) {
 		t.Fatalf("second admission = %v", err)
 	}
+	if len(captionReaders) != 1 || h.localCaptionFor(token) != captionReaders[0] || captionReaders[0].Reason() != applecaptions.Unknown {
+		t.Fatal("rejected press replaced or canceled the active caption reader")
+	}
 	if editorCalls != 1 || historyCalls != 1 {
 		t.Fatalf("rejected press initialized editor=%d history=%d", editorCalls, historyCalls)
 	}
@@ -299,6 +309,9 @@ func TestRejectedNewPrepareDoesNotReplaceTheCurrentPressObservers(t *testing.T) 
 		if err = h.Submit(bridge.PrepareSourceEffect{Token: next}); err != nil {
 			t.Fatalf("retrying next press: %v", err)
 		}
+	}
+	if len(captionReaders) != 2 || h.localCaptionFor(next) != captionReaders[1] || captionReaders[0].Reason() != applecaptions.Canceled {
+		t.Fatal("admission retry did not replace the canceled reader exactly once")
 	}
 	if editorCalls != 2 || historyCalls != 2 {
 		t.Fatalf("admitted retry initialized editor=%d history=%d", editorCalls, historyCalls)

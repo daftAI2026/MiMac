@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -19,6 +21,7 @@ type markedMockObject struct {
 	key        string
 	pid        int32
 	rangeValue nativeRange
+	boolean    uint8
 }
 
 type markedMockAX struct {
@@ -27,18 +30,25 @@ type markedMockAX struct {
 	refs           map[uintptr]int
 	doubleReleases []uintptr
 
-	pid                int32
-	focusedKey         string
-	secureSubrole      bool
-	secureEventInput   bool
-	contentUnits       []uint16
-	markedRanges       []nativeRange
-	selectedRange      nativeRange
-	attributeErrors    map[string]int32
-	markedRangeIndex   int
-	parameterQueries   []nativeRange
-	parameterizedNames []string
-	attributeReads     []string
+	pid                  int32
+	focusedKey           string
+	secureSubrole        bool
+	secureEventInput     bool
+	editableKnown        bool
+	editable             bool
+	role                 string
+	selectedTextSettable bool
+	valueSettable        bool
+	settableReads        []string
+	focusMu              sync.RWMutex
+	contentUnits         []uint16
+	markedRanges         []nativeRange
+	selectedRange        nativeRange
+	attributeErrors      map[string]int32
+	markedRangeIndex     int
+	parameterQueries     []nativeRange
+	parameterizedNames   []string
+	attributeReads       []string
 
 	api *nativeAPI
 }
@@ -62,6 +72,27 @@ func newMarkedMockAX(content string, ranges ...nativeRange) *markedMockAX {
 			return m.alloc(markedMockObject{kind: "application", pid: pid})
 		},
 		copyAttributeValue: m.copyAttributeValue,
+		isAttributeSettable: func(element, attribute uintptr, settable *uint8) int32 {
+			name := m.objects[attribute].text
+			m.settableReads = append(m.settableReads, name)
+			if settable == nil || m.objects[element].kind != "element" {
+				return axErrorNoValue
+			}
+			switch name {
+			case "AXSelectedText":
+				if m.selectedTextSettable {
+					*settable = 1
+				}
+				return axErrorSuccess
+			case "AXValue":
+				if m.valueSettable {
+					*settable = 1
+				}
+				return axErrorSuccess
+			default:
+				return axErrorAttrUnsupported
+			}
+		},
 		getPID: func(element uintptr, pid *int32) int32 {
 			object, ok := m.objects[element]
 			if !ok || pid == nil {
@@ -129,9 +160,19 @@ func newMarkedMockAX(content string, ranges ...nativeRange) *markedMockAX {
 				return 12
 			case "axvalue":
 				return 13
+			case "boolean":
+				return 15
 			default:
 				return 14
 			}
+		},
+		cfBooleanGetTypeID: func() uintptr { return 15 },
+		cfBooleanGetValue: func(value uintptr) uint8 {
+			object, ok := m.objects[value]
+			if !ok || object.kind != "boolean" {
+				return 0
+			}
+			return object.boolean
 		},
 		axValueGetTypeID: func() uintptr { return 13 },
 		axValueGetType: func(value uintptr) uint32 {
@@ -189,6 +230,12 @@ func (m *markedMockAX) alloc(object markedMockObject) uintptr {
 	return id
 }
 
+func (m *markedMockAX) setFocusedKey(key string) {
+	m.focusMu.Lock()
+	m.focusedKey = key
+	m.focusMu.Unlock()
+}
+
 func (m *markedMockAX) stringUnits(object markedMockObject) []uint16 {
 	if object.units != nil {
 		return object.units
@@ -219,10 +266,23 @@ func (m *markedMockAX) copyAttributeValue(element, attribute uintptr, output *ui
 	}
 	switch {
 	case owner.kind == "application" && name == "AXFocusedUIElement":
-		*output = m.alloc(markedMockObject{kind: "element", pid: owner.pid, key: m.focusedKey})
+		m.focusMu.RLock()
+		key := m.focusedKey
+		m.focusMu.RUnlock()
+		*output = m.alloc(markedMockObject{kind: "element", pid: owner.pid, key: key})
 		return axErrorSuccess
 	case owner.kind == "element" && name == "AXSubrole" && m.secureSubrole:
 		*output = m.alloc(markedMockObject{kind: "string", text: "AXSecureTextField"})
+		return axErrorSuccess
+	case owner.kind == "element" && name == "AXIsEditable" && m.editableKnown:
+		value := uint8(0)
+		if m.editable {
+			value = 1
+		}
+		*output = m.alloc(markedMockObject{kind: "boolean", boolean: value})
+		return axErrorSuccess
+	case owner.kind == "element" && name == "AXRole" && m.role != "":
+		*output = m.alloc(markedMockObject{kind: "string", text: m.role})
 		return axErrorSuccess
 	case owner.kind == "element" && name == "AXTextInputMarkedRange":
 		if len(m.markedRanges) == 0 {
@@ -339,6 +399,13 @@ func TestMarkedTextStatusSeparatesUnsupportedSecureAndFocusExit(t *testing.T) {
 	}
 }
 
+func TestExistingMarkedTextWatchersDoNotRequireEligibilityOptIn(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	WatchMarkedTextWithStatus(ctx, func(string) {}, nil)
+	WatchDictationCommit(ctx, func() bool { return false }, func(string) {}, func(string) {})
+}
+
 func TestMarkedTextQueryErrorIsReclassifiedWhenFocusOrSecurityChanges(t *testing.T) {
 	mock := newMarkedMockAX("synthetic marked text", nativeRange{})
 	field := mock.newField(t, 0)
@@ -364,14 +431,201 @@ func TestUnsupportedMarkedRangeDoesNotReadAnyEditorText(t *testing.T) {
 	mock.attributeErrors["AXTextInputMarkedRange"] = axErrorAttrUnsupported
 	field := mock.newField(t, 0)
 
-	if _, err := field.markedRange(); !errors.Is(err, errMarkedTextUnsupported) {
+	_, err := field.markedRange()
+	if !errors.Is(err, errMarkedTextUnsupported) {
 		t.Fatalf("markedRange() error = %v, want explicit unsupported code", err)
+	}
+	if !errors.Is(err, errMarkedRangeUnsupported) {
+		t.Fatal("explicit unsupported AXTextInputMarkedRange was not identified as the capability source")
 	}
 	if got := markedTextWatchStatusForError(errMarkedTextUnsupported).Code(); got != "unsupported" {
 		t.Fatalf("unsupported status code = %q, want fixed unsupported", got)
 	}
 	if len(mock.parameterQueries) != 0 {
 		t.Fatalf("unsupported range triggered AXStringForRange reads: %#v", mock.parameterQueries)
+	}
+}
+
+func TestCapabilityFocusStatusRequiresExplicitEditableSameField(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		known                bool
+		editable             bool
+		secure               bool
+		secureSub            bool
+		otherFocus           bool
+		role                 string
+		selectedTextSettable bool
+		valueSettable        bool
+		want                 MarkedTextWatchStatus
+	}{
+		{name: "verified editable", known: true, editable: true, want: MarkedTextWatchActive},
+		{name: "editable attribute unknown", want: MarkedTextWatchUnavailable},
+		{name: "not editable", known: true, want: MarkedTextWatchNotEditable},
+		{name: "secure input", known: true, editable: true, secure: true, want: MarkedTextWatchSecure},
+		{name: "secure subrole", known: true, editable: true, secureSub: true, want: MarkedTextWatchSecure},
+		{name: "different focused element", known: true, editable: true, otherFocus: true, want: MarkedTextWatchFocusChanged},
+		{name: "text view with writable selected text", role: "AXTextView", selectedTextSettable: true, want: MarkedTextWatchActive},
+		{name: "text field with writable value", role: "AXTextField", valueSettable: true, want: MarkedTextWatchActive},
+		{name: "text role without writable text", role: "AXTextView", want: MarkedTextWatchNotEditable},
+		{name: "unsupported role with writable value", role: "AXGroup", valueSettable: true, want: MarkedTextWatchNotEditable},
+		{name: "explicit false overrides writable fallback", known: true, role: "AXTextView", selectedTextSettable: true, want: MarkedTextWatchNotEditable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := newMarkedMockAX("synthetic editor text")
+			mock.editableKnown, mock.editable = tc.known, tc.editable
+			mock.secureEventInput, mock.secureSubrole = tc.secure, tc.secureSub
+			mock.role = tc.role
+			mock.selectedTextSettable, mock.valueSettable = tc.selectedTextSettable, tc.valueSettable
+			field := mock.newField(t, 0)
+			if tc.otherFocus {
+				mock.focusedKey = "another-editor"
+			}
+			if got := field.capabilityFocusStatus(); got != tc.want {
+				t.Fatalf("capabilityFocusStatus() = %q, want %q", got.Code(), tc.want.Code())
+			}
+			for _, name := range mock.attributeReads {
+				if name == "AXValue" || name == "AXSelectedText" {
+					t.Fatalf("capability check read editor contents through %q", name)
+				}
+			}
+			if len(mock.parameterizedNames) != 0 {
+				t.Fatalf("capability check queried text ranges: %v", mock.parameterizedNames)
+			}
+			for _, name := range mock.settableReads {
+				if name == "AXSelectedTextRange" {
+					t.Fatal("selection-position writability was treated as text editability")
+				}
+			}
+		})
+	}
+}
+
+func TestUnsupportedCapabilityWithdrawsWhenFocusChanges(t *testing.T) {
+	mock := newMarkedMockAX("synthetic editor text")
+	mock.editableKnown, mock.editable = true, true
+	field := mock.newField(t, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	updates := make(chan bool, 4)
+	update := newMarkedTextEligibilityUpdater(ctx, nil, func(eligible bool) { updates <- eligible })
+	update(false)
+	if got := <-updates; got {
+		t.Fatal("initial capability state = eligible, want false")
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		followUnsupportedMarkedRange(ctx, field, nil, update, func(MarkedTextWatchStatus) {})
+	}()
+	select {
+	case got := <-updates:
+		if !got {
+			t.Fatal("eligible monitor did not publish true for the verified original field")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for eligible state")
+	}
+
+	mock.setFocusedKey("another-editor")
+	select {
+	case got := <-updates:
+		if got {
+			t.Fatal("focus change left capability eligible")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for focus-change withdrawal")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("capability monitor did not stop after focus changed")
+	}
+	for _, name := range mock.attributeReads {
+		if name == "AXValue" || name == "AXSelectedText" {
+			t.Fatalf("eligibility monitor read editor contents through %q", name)
+		}
+	}
+	if len(mock.parameterizedNames) != 0 {
+		t.Fatalf("eligibility monitor queried text ranges: %v", mock.parameterizedNames)
+	}
+}
+
+func TestUnsupportedCapabilityStaysIneligibleWhenEditableStateIsUnknownOrReleased(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		known    bool
+		editable bool
+		released bool
+	}{
+		{name: "unknown editable state"},
+		{name: "released press", known: true, editable: true, released: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := newMarkedMockAX("synthetic editor text")
+			mock.editableKnown, mock.editable = tc.known, tc.editable
+			field := mock.newField(t, 0)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var updates []bool
+			update := newMarkedTextEligibilityUpdater(ctx, func() bool { return tc.released }, func(eligible bool) {
+				updates = append(updates, eligible)
+			})
+			update(false)
+			followUnsupportedMarkedRange(ctx, field, func() bool { return tc.released }, update, func(MarkedTextWatchStatus) {})
+			for _, eligible := range updates {
+				if eligible {
+					t.Fatalf("unverified state became eligible: %v", updates)
+				}
+			}
+			if len(mock.parameterizedNames) != 0 {
+				t.Fatalf("eligibility check read text ranges: %v", mock.parameterizedNames)
+			}
+		})
+	}
+}
+
+func TestUnsupportedCapabilityWithdrawsAtRelease(t *testing.T) {
+	mock := newMarkedMockAX("synthetic editor text")
+	mock.editableKnown, mock.editable = true, true
+	field := mock.newField(t, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var released atomic.Bool
+	updates := make(chan bool, 4)
+	update := newMarkedTextEligibilityUpdater(ctx, released.Load, func(eligible bool) { updates <- eligible })
+	update(false)
+	if got := <-updates; got {
+		t.Fatal("initial capability state = eligible, want false")
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		followUnsupportedMarkedRange(ctx, field, released.Load, update, func(MarkedTextWatchStatus) {})
+	}()
+	select {
+	case got := <-updates:
+		if !got {
+			t.Fatal("press did not become eligible before release")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for eligible state")
+	}
+
+	released.Store(true)
+	select {
+	case got := <-updates:
+		if got {
+			t.Fatal("release kept capability eligible")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for release withdrawal")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("capability monitor did not stop after release")
 	}
 }
 

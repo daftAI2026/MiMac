@@ -27,6 +27,7 @@ type hostPreferences struct {
 	ShowInDock               bool                  `json:"show_in_dock"`
 	VoicePresentation        voicePresentationMode `json:"voice_presentation"`
 	ShowLiveText             bool                  `json:"show_live_text,omitempty"`
+	LocalCaptionFallback     bool                  `json:"local_caption_fallback,omitempty"`
 	KeepDictationText        bool                  `json:"keep_dictation_text,omitempty"`
 	KeepDictationAudio       bool                  `json:"keep_dictation_audio,omitempty"`
 	DotAtBottom              bool                  `json:"dot_at_bottom,omitempty"`
@@ -48,19 +49,20 @@ type preferencesState struct {
 }
 
 type preferencesDocument struct {
-	Version            int                    `json:"version"`
-	ShowInDock         *bool                  `json:"show_in_dock"`
-	ShowVoiceOverlay   *bool                  `json:"show_voice_overlay"`
-	VoicePresentation  *voicePresentationMode `json:"voice_presentation"`
-	ShowLiveText       *bool                  `json:"show_live_text"`
-	KeepDictationText  bool                   `json:"keep_dictation_text"`
-	KeepDictationAudio bool                   `json:"keep_dictation_audio"`
-	DotAtBottom        bool                   `json:"dot_at_bottom"`
-	DotColor           int                    `json:"dot_color"`
-	DotSize            int                    `json:"dot_size"`
-	HideDoubaoBar      *bool                  `json:"hide_doubao_bar"`
-	Appearance         *mygo.ThemeSource      `json:"appearance"`
-	TextSize           int                    `json:"text_size,omitempty"`
+	Version              int                    `json:"version"`
+	ShowInDock           *bool                  `json:"show_in_dock"`
+	ShowVoiceOverlay     *bool                  `json:"show_voice_overlay"`
+	VoicePresentation    *voicePresentationMode `json:"voice_presentation"`
+	ShowLiveText         *bool                  `json:"show_live_text"`
+	LocalCaptionFallback bool                   `json:"local_caption_fallback"`
+	KeepDictationText    bool                   `json:"keep_dictation_text"`
+	KeepDictationAudio   bool                   `json:"keep_dictation_audio"`
+	DotAtBottom          bool                   `json:"dot_at_bottom"`
+	DotColor             int                    `json:"dot_color"`
+	DotSize              int                    `json:"dot_size"`
+	HideDoubaoBar        *bool                  `json:"hide_doubao_bar"`
+	Appearance           *mygo.ThemeSource      `json:"appearance"`
+	TextSize             int                    `json:"text_size,omitempty"`
 }
 
 func defaultHostPreferences() hostPreferences {
@@ -152,7 +154,7 @@ func readHostPreferences(path string) (hostPreferences, error) {
 	}
 	return hostPreferences{
 		Version: preferencesVersion, ShowInDock: *doc.ShowInDock,
-		VoicePresentation: voicePresentation, ShowLiveText: showLiveText,
+		VoicePresentation: voicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback,
 		KeepDictationText: doc.KeepDictationText, KeepDictationAudio: doc.KeepDictationAudio,
 		DotAtBottom: doc.DotAtBottom, DotColor: doc.DotColor, DotSize: doc.DotSize,
 		OnlyShowMiMacVoicePrompt: onlyShowMiMacVoicePrompt,

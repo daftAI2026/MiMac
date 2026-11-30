@@ -307,6 +307,8 @@
       "cmd/mimac/plugins.go",
       "cmd/mimac/settings_mapping.go",
       "cmd/mimac/voice_caption_view.go",
+      "cmd/mimac/local_captions.go",
+      "internal/adapters/applecaptions/consumer.go",
       "cmd/mimac/voice_interim.go",
       "cmd/mimac/voice_prompt_presentation.go",
       "internal/adapters/doubao/presentation.go",

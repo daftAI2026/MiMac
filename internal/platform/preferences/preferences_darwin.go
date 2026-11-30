@@ -292,6 +292,10 @@ func nativePreferenceChanged(token uint64, kind int32, value int32) {
 			if value >= 0 && value <= 2 && c.callbacks.DotColor != nil {
 				c.callbacks.DotColor(int(value))
 			}
+		case 12:
+			if callback, ok := boolCallback(c.callbacks.LocalCaptionFallback, value); ok {
+				callback()
+			}
 		case 11:
 			if value >= -1 && value <= 1 && c.callbacks.DotSize != nil {
 				c.callbacks.DotSize(int(value))

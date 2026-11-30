@@ -63,6 +63,10 @@ flowchart TD
     markedWatch -->|焦点离开或标记区清空| clearCaption["立即清空字幕"]
     providerPartial --> caption["屏幕内侧的非激活字幕窗：顶部点阵下方、底部点阵上方"]
     imeDraft --> caption
+    markedWatch -->|明确缺少标记范围，且启用了本机补充| knownField{"同一可编辑字段，且未进入安全输入？"}
+    knownField -->|是| localCaption["本机识别器逐次接手；收尾期间下一按保留有界 PCM，仅输出本次临时字幕"]
+    knownField -->|否或失焦| clearCaption
+    localCaption --> caption
     clearCaption --> caption
     caption --> releaseCaption["物理松键 / Draining、取消或会话结束时收起"]
     releaseCaption --> imeOwnsText["输入法继续负责预编辑修改与最终提交；字幕不写回目标"]

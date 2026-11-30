@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"mimac.local/mimac/internal/adapters/applecaptions"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/siriglass"
@@ -58,6 +59,7 @@ type voiceMarkedTextWatch struct {
 	token          bridge.SessionToken
 	toolID         string
 	cancel         context.CancelFunc
+	localCaptions  *applecaptions.Consumer
 	status         atomic.Uint32
 	reportedStatus atomic.Uint32
 }
@@ -155,6 +157,9 @@ func (s *shell) beginVoiceInterim(token bridge.SessionToken, toolID string) {
 
 func (s *shell) endVoiceInterim() {
 	state := &s.voiceOverlay
+	if c := s.audioSession.localCaptionFor(state.interimToken); c != nil {
+		c.Stop(applecaptions.Disabled)
+	}
 	s.stopVoiceMarkedTextWatch()
 	state.interim.End(state.interimToken)
 	state.interimToken = bridge.SessionToken{}
@@ -174,16 +179,22 @@ func (s *shell) syncVoiceMarkedTextWatch(token bridge.SessionToken, tool *voiceT
 		s.stopVoiceMarkedTextWatch()
 		return
 	}
-	if current := state.markedText; current != nil && current.token == token && current.toolID == tool.id {
+	local := s.audioSession.localCaptionFor(token)
+	if current := state.markedText; current != nil && current.token == token && current.toolID == tool.id && current.localCaptions == local {
 		return
 	}
 	s.stopVoiceMarkedTextWatch()
 	ctx, cancel := context.WithCancel(context.Background())
-	watch := &voiceMarkedTextWatch{token: token, toolID: tool.id, cancel: cancel}
+	watch := &voiceMarkedTextWatch{token: token, toolID: tool.id, cancel: cancel, localCaptions: local}
 	state.markedText = watch
 	observe := state.watchMarked
 	if observe == nil {
 		observe = textoutput.WatchMarkedTextWithStatus
+		if local != nil {
+			observe = func(ctx context.Context, draft func(string), status func(textoutput.MarkedTextWatchStatus)) {
+				textoutput.WatchMarkedTextWithEligibility(ctx, draft, status, local.SetEligible)
+			}
+		}
 	}
 	observe(ctx, func(draft string) {
 		// This observer owns display only. The IME can revise every word and

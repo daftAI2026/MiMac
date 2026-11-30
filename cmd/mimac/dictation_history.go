@@ -60,7 +60,11 @@ func (s *shell) beginHistoryPress(token bridge.SessionToken) *historyPress {
 		if press.text && voiceToolUsesNativeMarkedText(tool) && tool.id == s.liveAudio.toolID && token.Device().Generation() == s.liveAudio.generation {
 			press.observed, press.cancel = context.WithCancel(context.Background())
 			s.historyObserved = press
-			textoutput.WatchDictationCommit(press.observed, press.released.Load, func(draft string) {
+			var onEligibility func(bool)
+			if c := s.audioSession.localCaptionFor(token); c != nil {
+				onEligibility = c.SetEligible
+			}
+			textoutput.WatchDictationCommitWithEligibility(press.observed, press.released.Load, func(draft string) {
 				s.voiceOverlay.interim.publish(press.observed, token, "", draft)
 			}, func(text string) {
 				mygo.RunOnMain(func() {
@@ -72,7 +76,7 @@ func (s *shell) beginHistoryPress(token bridge.SessionToken) *historyPress {
 						s.updateHistoryTranscript(press, text, dictationhistory.TranscriptSourceEditorCommit)
 					}
 				})
-			})
+			}, onEligibility)
 		}
 	}
 	return press
