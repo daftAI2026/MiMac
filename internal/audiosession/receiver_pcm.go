@@ -16,7 +16,7 @@ const (
 	PCMHistorySourceIncomplete PCMHistoryStatus = "source_incomplete"
 )
 
-// ReceiverPCM carries the source audio retained after a confirmed early
+// ReceiverPCM carries source audio retained for history or after an early
 // receiver stop. It is in-memory data owned by the terminal Completion; it is
 // never written to logs or persisted by Runtime.
 type ReceiverPCM struct {
@@ -26,8 +26,8 @@ type ReceiverPCM struct {
 	Samples    []int16
 }
 
-// pcmHistory retains source samples only for resources that opt in to
-// RecoverableReceiverStop. Capacity grows with captured audio and is capped at
+// pcmHistory retains source samples for opted-in recording or receiver
+// recovery. Capacity grows with captured audio and is capped at
 // 16 MiB of int16 PCM per session.
 type pcmHistory struct {
 	mu       sync.Mutex

@@ -62,6 +62,9 @@ type Resources struct {
 	Sink       Sink
 	SampleRate int
 	Observer   PCMObserver
+	// RetainRecording transfers source PCM to the host at normal completion.
+	// The reader shares its bounded buffer with early receiver-stop recovery.
+	RetainRecording bool
 	// DrainTimeout optionally extends the sink-finalization phase for adapters
 	// whose documented finish operation may wait beyond the ordinary tail
 	// deadline. Zero keeps the shared default. It does not extend Source.Stop.
@@ -111,6 +114,9 @@ type Completion struct {
 	// Source Stop reached its EOF boundary without history overflow. The host
 	// must still match Token and its current draining session before using them.
 	ReceiverPCM *ReceiverPCM
+	// Recording is a source recording explicitly requested for local history.
+	// Early receiver-stop completions use ReceiverPCM instead.
+	Recording *ReceiverPCM
 }
 
 // PCMReceipt contains only fixed per-session counter snapshots. On failed
@@ -398,6 +404,8 @@ func (r *Runtime) claimFailureLocked(s *resource) (Completion, bool) {
 	if s.receiverStopEarly.Load() {
 		completion.Err = errors.Join(s.receiverStopErr, s.cause)
 		completion.ReceiverPCM = s.receiverPCM.take(s.token, s.pcmRate, false)
+	} else if s.resources.RetainRecording && s.stopStarted && s.stopReturned && s.sourceEOF {
+		completion.Recording = s.receiverPCM.take(s.token, s.pcmRate, true)
 	}
 	return completion, true
 }
@@ -581,8 +589,10 @@ func (r *Runtime) run(s *resource) {
 	s.resources = resources
 	if validPCM {
 		s.pcmRate = resources.SampleRate
-		if resources.RecoverableReceiverStop != nil {
+		if resources.RecoverableReceiverStop != nil || resources.RetainRecording {
 			s.receiverPCM = newPCMHistory()
+		}
+		if resources.RecoverableReceiverStop != nil {
 			s.sinkWriteCtx, s.sinkWriteCancel = context.WithCancel(s.ctx)
 		}
 	}
@@ -907,6 +917,9 @@ func (r *Runtime) claimDrain(s *resource, stopCtx context.Context, completion Co
 	}
 	s.terminalSent = true
 	completion.PCMReceipt = pcmReceiptLocked(s, false)
+	if s.resources.RetainRecording {
+		completion.Recording = s.receiverPCM.take(s.token, s.pcmRate, s.sourceEOF)
+	}
 	r.stopDeadlineLocked(s)
 	r.mu.Unlock()
 	r.emitResource(s, completion)

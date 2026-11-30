@@ -3,6 +3,7 @@ package audiosession
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -88,5 +89,49 @@ func TestSinkPreparationFailureDoesNotDeliverPCMOrTranscript(t *testing.T) {
 	applySourceEffects(t, r, effects)
 	if baseSink.writeCalls.Load() != 0 || observer.observations.Load() != 0 {
 		t.Fatalf("failed SessionSink startup delivered PCM: writes=%d observes=%d", baseSink.writeCalls.Load(), observer.observations.Load())
+	}
+}
+
+func TestOptInRetainsStoppedSourceEvenWhenFinalTextFails(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		retain    bool
+		resultErr error
+	}{
+		{"disabled", false, nil}, {"direct", true, nil}, {"failed_transcription", true, errors.New("synthetic recognizer failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := newSourceStub()
+			source.stopTail = []int16{4, 8, 15}
+			sink := &transcriptSinkStub{Sink: newSinkStub(), resultErr: tc.resultErr}
+			r := newRuntimeForTest(t, func(context.Context, bridge.SessionToken) (Resources, error) {
+				return Resources{Source: source, Sink: sink, SampleRate: 16000, RetainRecording: tc.retain}, nil
+			})
+			core, device := newCoreForSessionTest(t, "history-"+tc.name)
+			press, token, prepare := beginVoiceSession(t, core, device, 1)
+			if err := r.Submit(prepare); err != nil {
+				t.Fatal(err)
+			}
+			applySourceEffects(t, r, applyCompletion(t, core, waitCompletion(t, r)))
+			ended, _ := core.Step(bridge.VoiceEnded(press))
+			applySourceEffects(t, r, ended)
+			fin := waitCompletion(t, r)
+			if tc.retain {
+				rec := fin.Recording
+				if rec == nil || rec.Status != PCMHistoryComplete || rec.Token != token || !slices.Equal(rec.Samples, source.stopTail) {
+					t.Fatalf("recording = %+v", rec)
+				}
+			} else if fin.Recording != nil {
+				t.Fatal("history was disabled")
+			}
+			if !errors.Is(fin.Err, tc.resultErr) || (fin.Transcript != nil) != (tc.resultErr == nil) {
+				t.Fatal("retention changed transcript or error")
+			}
+			effects, err := core.Step(fin.Event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			applySourceEffects(t, r, effects)
+		})
 	}
 }
