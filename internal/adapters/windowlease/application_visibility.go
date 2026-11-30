@@ -450,12 +450,12 @@ func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleE
 		}
 		return nil, OutcomeUnchanged, true, false, nil
 	}
-	return &HiddenLease{baseline: b, element: element, events: events, hiddenByLease: true}, OutcomeSuppressedPrepaint, true, true, nil
+	return &HiddenLease{baseline: b, element: element, windowID: window.ID, frame: window.Frame, events: events, hiddenByLease: true}, OutcomeSuppressedPrepaint, true, true, nil
 }
 
 func (b *HiddenBaseline) hideCandidate(ctx context.Context, window Window, events ApplicationEventSource, successOutcome Outcome) (result *HiddenLease, outcome Outcome, err error) {
 	lease := &HiddenLease{
-		baseline: b, element: window.Element, events: events,
+		baseline: b, element: window.Element, windowID: window.ID, frame: window.Frame, events: events,
 	}
 	defer func() {
 		if result == nil {
@@ -512,6 +512,8 @@ func samePrepaintCGWindow(a, b Window) bool {
 }
 
 type HiddenLease struct {
+	windowID      uint32
+	frame         Rect
 	mu            sync.Mutex
 	baseline      *HiddenBaseline
 	element       uintptr
@@ -536,6 +538,13 @@ func (s *HiddenLease) IsReleased() bool {
 // Maintain holds the lease through Fn-up and text delivery. Only the native
 // window's dismissal (or a user override) ends visibility ownership.
 func (s *HiddenLease) Maintain(ctx context.Context, sessionEnd <-chan struct{}) error {
+	return s.MaintainRecorder(ctx, sessionEnd, nil)
+}
+
+// MaintainRecorder lets the owning adapter identify a known in-session layout
+// transition. A different window, multiple surfaces or activating the input
+// method itself always yields display ownership back to the input method.
+func (s *HiddenLease) MaintainRecorder(ctx context.Context, sessionEnd <-chan struct{}, expanded func(Rect, Window) bool) error {
 	if s == nil {
 		return nil
 	}
@@ -560,7 +569,24 @@ func (s *HiddenLease) Maintain(ctx context.Context, sessionEnd <-chan struct{}) 
 			// A failed AXWindows query is not evidence that the recorder left.
 			if err == nil {
 				unreadableSince = time.Time{}
-				restore = !state.Hidden || !s.ownsPanel(state)
+				active := sessionEnd != nil && ctx.Err() == nil
+				if active {
+					select {
+					case <-sessionEnd:
+						active = false
+						sessionEnd = nil
+					default:
+					}
+				}
+				owns := s.ownsPanel(state)
+				if expanded != nil && state.WindowCount == 1 && state.ContainsElement && state.FocusedPID > 0 && state.FocusedPID != b.pid {
+					// A move between editors does not explicitly show the input method.
+					owns = true
+					if active && !state.Hidden && s.rehideExpanded(ctx, expanded) {
+						state.Hidden = true
+					}
+				}
+				restore = !state.Hidden || !owns
 			} else if unreadableSince.IsZero() {
 				unreadableSince = time.Now()
 			} else if time.Since(unreadableSince) >= time.Second {
@@ -630,4 +656,28 @@ func (s *HiddenLease) Restore(_ context.Context) error {
 		}
 	}
 	return restoreErr
+}
+
+// The initial claim has already retained the recorder AX element. Recheck its
+// membership and the sole visible CG window immediately before changing state.
+func (s *HiddenLease) rehideExpanded(ctx context.Context, expanded func(Rect, Window) bool) bool {
+	b := s.baseline
+	windows, err := b.probe.Windows(b.pid, nil)
+	defer releaseWindows(b.probe, windows)
+	if err != nil || len(windows) != 1 {
+		return false
+	}
+	w := windows[0]
+	if w.ID != s.windowID || w.OwnerPID != b.pid || !expanded(s.frame, w) || b.checkIdentity() != nil {
+		return false
+	}
+	state, err := b.appProbe.ApplicationVisibility(b.pid, s.element)
+	if err != nil || state.Hidden || state.WindowCount != 1 || !state.ContainsElement || state.FocusedPID <= 0 || state.FocusedPID == b.pid || ctx.Err() != nil {
+		return false
+	}
+	if b.appProbe.SetApplicationHidden(b.pid, true) != nil {
+		return false
+	}
+	state, err = b.appProbe.ApplicationVisibility(b.pid, s.element)
+	return err == nil && state.Hidden && state.WindowCount == 1 && state.ContainsElement
 }

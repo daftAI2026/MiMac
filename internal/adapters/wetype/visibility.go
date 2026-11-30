@@ -50,3 +50,18 @@ func (b *RecordingBarVisibilityBaseline) Suppress(ctx context.Context) (*Recordi
 	}
 	return &RecordingBarVisibilitySuppression{HiddenLease: lease}, outcome, err
 }
+
+// WeType expands its recording panel in place when the editor receives a
+// click. The normal candidate panel has a separate identity and layout.
+func (s *RecordingBarVisibilitySuppression) Maintain(ctx context.Context, end <-chan struct{}) error {
+	return s.HiddenLease.MaintainRecorder(ctx, end, sameRecordingPanelLayout)
+}
+
+func sameRecordingPanelLayout(original windowlease.Rect, current windowlease.Window) bool {
+	if !wechatRecordingWindowIdentity(current) || original.Size != (windowlease.Size{Width: 200, Height: 130}) ||
+		!finiteWindowGeometry(current) || current.Size.Width < original.Size.Width || current.Size.Height < original.Size.Height || current.Frame.Size != current.Size || current.Position != current.Frame.Origin {
+		return false
+	}
+	return current.Frame.Origin.X+current.Size.Width/2 == original.Origin.X+original.Size.Width/2 &&
+		current.Frame.Origin.Y+current.Size.Height == original.Origin.Y+original.Size.Height
+}

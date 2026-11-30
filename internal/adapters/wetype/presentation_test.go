@@ -626,3 +626,32 @@ func waitProbeQuery(t *testing.T, queries <-chan struct{}) {
 		t.Fatal("WeType lease did not inspect the bound window after AX event")
 	}
 }
+
+func TestExpandedRecorderAtBottomCentreAfterEditorClick(t *testing.T) {
+	base := windowlease.Rect{Origin: windowlease.Point{X: 860, Y: 980}, Size: windowlease.Size{Width: 200, Height: 130}}
+	w := testWeTypeWindow(52574, 33, 350, 180, true, nil)
+	w.Frame.Origin = windowlease.Point{X: 785, Y: 930}
+	w.Position = w.Frame.Origin
+	if !sameRecordingPanelLayout(base, w) {
+		t.Fatal("observed 350 x 180 in-place expansion was rejected")
+	}
+	for _, width := range []float64{200, 254} {
+		same := testWeTypeWindow(52574, 33, width, 130, true, nil)
+		same.Frame.Origin = windowlease.Point{X: 960 - width/2, Y: 980}
+		same.Position = same.Frame.Origin
+		if !sameRecordingPanelLayout(base, same) {
+			t.Fatalf("same panel width %v was rejected", width)
+		}
+	}
+	w.Frame.Origin.X += 1
+	w.Position = w.Frame.Origin
+	if sameRecordingPanelLayout(base, w) {
+		t.Fatal("unrelated window position accepted")
+	}
+	w.Frame.Origin.X -= 1
+	w.Position = w.Frame.Origin
+	w.ChildRoles = []string{"AXTable"}
+	if sameRecordingPanelLayout(base, w) {
+		t.Fatal("input candidates accepted")
+	}
+}

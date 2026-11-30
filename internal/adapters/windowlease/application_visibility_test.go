@@ -979,3 +979,105 @@ func (e *visibilityTestEvents) Close() {
 		}
 	})
 }
+
+func TestRecordingLeaseSurvivesEditorChangeButRequiresSameExpandedPanel(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		extra, stopped bool
+		wantRehide     bool
+	}{
+		{"expanded recorder", false, false, true}, {"candidate also open", true, false, false}, {"after session", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newVisibilityTestProbe()
+			b := captureVisibilityTestBaseline(t, p)
+			w := visibilityTestWindowRecord(true)
+			p.putWindow(w, true)
+			l, _, err := b.Suppress(context.Background(), visibilityTestEligible, time.Second, time.Millisecond)
+			if err != nil || l == nil {
+				t.Fatal("initial claim", err)
+			}
+			p.mu.Lock()
+			p.focusedPID = visibilityTestFocus + 11
+			p.hidden = false
+			p.mu.Unlock()
+			if tc.extra {
+				p.addForeignAXWindow(888)
+			}
+			end := make(chan struct{})
+			if tc.stopped {
+				close(end)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- l.MaintainRecorder(ctx, end, func(_ Rect, current Window) bool { return current.ID == w.ID })
+			}()
+			if tc.wantRehide {
+				deadline := time.Now().Add(time.Second)
+				for !p.snapshot().hidden && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
+				if snap := p.snapshot(); !snap.hidden || snap.hideWrites != 2 {
+					t.Fatalf("recorder not reclaimed: %+v", snap)
+				}
+				cancel()
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("lease did not retire")
+			}
+			if snap := p.snapshot(); snap.hidden || (!tc.wantRehide && snap.hideWrites != 1) {
+				t.Fatalf("candidate or dismissed recorder hidden: %+v", snap)
+			}
+		})
+	}
+}
+
+func TestRecorderStaysHiddenDuringCommitInNewEditor(t *testing.T) {
+	p := newVisibilityTestProbe()
+	b := captureVisibilityTestBaseline(t, p)
+	w := visibilityTestWindowRecord(true)
+	p.putWindow(w, true)
+	l, _, err := b.Suppress(context.Background(), visibilityTestEligible, time.Second, time.Millisecond)
+	if err != nil || l == nil {
+		t.Fatal("claim recorder", err)
+	}
+	end := make(chan struct{})
+	close(end)
+	p.mu.Lock()
+	p.focusedPID = visibilityTestFocus + 1
+	p.mu.Unlock()
+	done := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { done <- l.MaintainRecorder(ctx, end, func(Rect, Window) bool { return false }) }()
+	// Give the observer a full lifecycle event. A key-up must not by itself
+	// order the recording panel back onscreen while the IME is committing.
+	p.sendApplicationEvent(ApplicationEventWindowCreated)
+	select {
+	case <-done:
+		t.Fatal("editor change restored recorder during commit")
+	case <-time.After(20 * time.Millisecond):
+	}
+	if !p.snapshot().hidden {
+		t.Fatal("recorder shown during commit")
+	}
+	p.mu.Lock()
+	p.axWindows = nil
+	p.mu.Unlock()
+	p.sendApplicationEvent(ApplicationEventWindowCreated)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("recorder was not restored after dismissal")
+	}
+}
