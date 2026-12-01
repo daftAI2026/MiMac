@@ -19,6 +19,12 @@ REQUIRED = {
     "libMiMacVoiceDots.dylib": "mi_dot_model_abi_version",
 }
 REQUIRED_EXPORTS = {
+    "libMiMacATVV.dylib": (
+        "MiMacATVVTransportRequestStop",
+        "MiMacATVVTransportClose",
+        "MiMacATVVTransportReadConnectedBattery",
+        "MiMacATVVTransportCancelBatteryRead",
+    ),
     "libMiMacSpeech.dylib": (
         "MiMacAppleSpeechCreateWithPartials",
         "MiMacAppleSpeechWaitPartial",

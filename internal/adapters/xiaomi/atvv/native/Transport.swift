@@ -30,7 +30,7 @@ struct AudioPacketTiming {
     }
 }
 
-private let atvvServiceUUID = CBUUID(string: "AB5E0001-5A21-4F05-BC7D-AF01F617B664")
+let atvvServiceUUID = CBUUID(string: "AB5E0001-5A21-4F05-BC7D-AF01F617B664")
 private let atvvTransmitUUID = CBUUID(string: "AB5E0002-5A21-4F05-BC7D-AF01F617B664")
 private let atvvAudioUUID = CBUUID(string: "AB5E0003-5A21-4F05-BC7D-AF01F617B664")
 private let atvvControlUUID = CBUUID(string: "AB5E0004-5A21-4F05-BC7D-AF01F617B664")

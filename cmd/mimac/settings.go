@@ -12,6 +12,7 @@ import (
 
 // Settings state survives disposal of the settings window.
 type settingsState struct {
+	battery        remoteBatteryState
 	selectedButton string
 	revealButton   string
 
@@ -143,7 +144,10 @@ func settingsScrollingContent(view ui.Element) ui.Element {
 func (s *shell) deviceSettings(c *ui.Context, a appearance) {
 	settingsGroup(c, a, func() {
 		ui.Row(c).AlignItems(ui.Center).FillWidth().MinHeight(settingsRowHeight).Padding(settingsRowPadding, 0).Children(func() {
-			ui.Text(c, s.activeProfile().Name).FontSize(a.fonts.body).FontWeight(600).Grow(1)
+			ui.Column(c).Grow(1).MinWidth(0).AlignItems(ui.Start).Gap(spaceXS).Children(func() {
+				ui.Text(c, s.activeProfile().Name).FontSize(a.fonts.body).FontWeight(600)
+				s.remoteBatteryIndicator(c, a)
+			})
 			if appButton(c, a, "按键映射", false).Clicked() {
 				s.navigate(pageMappings)
 			}
@@ -262,6 +266,11 @@ func (s *shell) detectDevice() {
 					s.deviceStatus = "按键格式暂不支持"
 					s.deviceTone = toneWarning
 				}
+			}
+			if err != nil || result.Count != 1 || !result.Supported {
+				s.battery.clear()
+			} else if !s.battery.available {
+				s.refreshBatteryForVisiblePage()
 			}
 			s.invalidateDeviceView()
 		})

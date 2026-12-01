@@ -43,6 +43,7 @@ func (s *shell) navigateHistory(delta int) {
 }
 
 func (s *shell) navigationChanged() {
+	s.refreshBatteryForVisiblePage()
 	if s.page == pageHistory {
 		s.refreshHistoryPanel()
 	} else {

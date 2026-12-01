@@ -71,6 +71,18 @@ func (s *shell) handleDeviceEvent(event xiaomi.MonitorEvent) {
 		accepted, err = s.coordinator.accept(event)
 	}
 	s.report.Core = s.coordinator.report()
+	if accepted {
+		switch event.State {
+		case xiaomi.MonitorStateConnected:
+			if generation := event.Device.Generation(); generation != s.battery.generation {
+				s.battery.clear()
+				s.refreshBatteryForVisiblePage()
+				s.battery.generation = generation
+			}
+		case xiaomi.MonitorStateWaiting, xiaomi.MonitorStateDisconnected, xiaomi.MonitorStateAmbiguous, xiaomi.MonitorStateUnsupported:
+			s.battery.clear()
+		}
+	}
 	// Core may accept an observed physical press while rejecting its start
 	// preflight. Keep accepted-edge diagnostics even when that event has an
 	// error; stale identities still return accepted=false and stay uncounted.

@@ -29,19 +29,22 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 	frameHeight := mappingReferenceFrameHeight(a.fonts.caption, rowHeight)
 	ui.Row(c).Fill().MinWidth(0).AlignItems(ui.Start).Gap(windowInset).Children(func() {
 		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Height(frameHeight).MaxHeightPercent(100).MinHeight(0).Role(ui.RoleGroup).Label("遥控器预览").Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			if len(s.deviceProfiles) > 1 {
-				appMenuButton(c, a, profile.Name, false, s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize), func(menu *ui.Menu) {
-					for _, plugin := range s.deviceProfiles {
-						if menu.Item(plugin.Profile.Name).Checked(plugin.Profile.ID == profile.ID).Chosen() {
-							if err := s.selectDeviceProfile(plugin.Profile.ID); err != nil {
-								s.mappingError = "请先松开按键并停用当前设备"
+			ui.Column(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
+				if len(s.deviceProfiles) > 1 {
+					appMenuButton(c, a, profile.Name, false, s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize), func(menu *ui.Menu) {
+						for _, plugin := range s.deviceProfiles {
+							if menu.Item(plugin.Profile.Name).Checked(plugin.Profile.ID == profile.ID).Chosen() {
+								if err := s.selectDeviceProfile(plugin.Profile.ID); err != nil {
+									s.mappingError = "请先松开按键并停用当前设备"
+								}
 							}
 						}
-					}
-				}).FillWidth().MinWidth(0)
-			} else {
-				ui.Text(c, profile.Name).FillWidth().TextAlign(ui.Center).FontSize(a.fonts.body).FontWeight(600)
-			}
+					}).FillWidth().MinWidth(0)
+				} else {
+					ui.Text(c, profile.Name).FillWidth().TextAlign(ui.Center).FontSize(a.fonts.body).FontWeight(600)
+				}
+				s.remoteBatteryIndicator(c, a)
+			})
 			ui.Column(c).Grow(1).Basis(0).FillWidth().MinHeight(0).AlignItems(ui.Center).Justify(ui.Center).Role(ui.RoleGroup).Label("遥控器展示区").Children(func() {
 				s.remoteModel(c, a, profile)
 			})

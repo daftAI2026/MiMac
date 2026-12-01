@@ -27,6 +27,8 @@ flowchart LR
     shell --> plugins
     shell --> core
     shell --> hid
+    shell -->|设备名下方显示电量| battery["当前设备插件按需读取已连接遥控器的电池值"]
+    battery -->|已有授权且读到有效百分比| ui
     shell --> keys
     shell --> routeFactory
     routeFactory --> routeOwner

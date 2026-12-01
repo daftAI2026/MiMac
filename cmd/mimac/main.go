@@ -114,6 +114,7 @@ func (s *shell) showSettings() {
 		s.preferencesState.loginLoaded = false
 	}
 	if s.window != nil {
+		s.refreshBatteryForVisiblePage()
 		s.syncGeneralControls()
 		s.window.Invalidate()
 		s.window.Show()
@@ -136,16 +137,22 @@ func (s *shell) showSettings() {
 	s.syncNavigation()
 	s.syncGeneralControls()
 	s.report.WindowsCreated++
+	s.refreshBatteryForVisiblePage()
 	s.refreshHistoryPanel()
 	if !s.deviceReadBusy && s.monitor == nil && !s.deviceNeedsPermission && !s.deviceNeedsRestart {
 		s.detectDevice()
 	}
 	s.window.OnFocus(func() {
-		if !s.closing && s.page == pageDevice && s.monitor == nil && !s.deviceReadBusy {
+		if s.closing || !s.showsRemoteBattery() {
+			return
+		}
+		s.refreshBatteryForVisiblePage()
+		if s.page == pageDevice && s.monitor == nil && !s.deviceReadBusy {
 			s.detectDevice()
 		}
 	})
 	s.window.OnClosed(func() {
+		s.battery.clear()
 		s.clearReadyIndicator()
 		s.closeGeneralControls()
 		if s.navigation != nil {
@@ -455,6 +462,7 @@ func main() {
 		}
 		s.savePendingPermissionGuide()
 		s.closing = true
+		s.battery.clear()
 		s.stopHistoryPlayback()
 		s.stopHistoryObservation()
 		if s.historyCancel != nil {

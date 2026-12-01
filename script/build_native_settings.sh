@@ -41,8 +41,14 @@ for arch in arm64 amd64; do
 		-Xlinker -install_name -Xlinker @rpath/libMiMacATVV.dylib \
 		-framework CoreBluetooth -framework Foundation \
 		"$ROOT_DIR/internal/adapters/xiaomi/atvv/native/Transport.swift" \
+		"$ROOT_DIR/internal/adapters/xiaomi/atvv/native/Battery.swift" \
 		-o "$output_dir/libMiMacATVV.dylib"
-	for symbol in MiMacATVVTransportCreate MiMacATVVTransportRequestStop MiMacATVVTransportClose; do
+	for symbol in \
+		MiMacATVVTransportCreate \
+		MiMacATVVTransportRequestStop \
+		MiMacATVVTransportClose \
+		MiMacATVVTransportReadConnectedBattery \
+		MiMacATVVTransportCancelBatteryRead; do
 		/usr/bin/nm -gU "$output_dir/libMiMacATVV.dylib" | /usr/bin/grep -q " _$symbol$" || {
 			echo "missing ATVV transport export: $symbol" >&2
 			exit 1

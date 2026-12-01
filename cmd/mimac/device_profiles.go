@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"image"
 	"mimac.local/mimac/internal/devices"
@@ -14,6 +15,7 @@ type devicePlugin struct {
 	VoiceButtonID      string
 	UsesBluetoothAudio bool
 	Profile            devices.Profile
+	ReadBattery        func(context.Context) (int, bool)
 	Discover           func() (deviceDiscovery, error)
 	Artwork            func() (image.Image, error)
 }
@@ -85,6 +87,7 @@ func (s *shell) selectDeviceProfile(id string) error {
 		}
 	}
 	s.endShortcutRecording()
+	s.battery.clear()
 	s.selectedProfile = id
 	if s.coordinator != nil {
 		s.coordinator.mappings = keys
@@ -98,6 +101,7 @@ func (s *shell) selectDeviceProfile(id string) error {
 	s.deviceReadSequence++ // Ignore an in-flight discovery belonging to the old profile.
 	s.deviceReadBusy = false
 	s.outputNeedsPermission, s.outputStatus = false, ""
+	s.refreshBatteryForVisiblePage()
 	s.invalidateDeviceView()
 	return nil
 }
