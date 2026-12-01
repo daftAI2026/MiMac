@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -181,11 +182,11 @@ func TestApplyDotPlacementPersistsAndProjectsSelectedEdge(t *testing.T) {
 func TestDotColorAndSizePreferencesPersistAndReachTheOverlayFrame(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	s := shell{preferencesState: preferencesState{value: defaultHostPreferences(), path: path}}
-	if got := s.preferencesState.value; got.DotColor != 0 || got.DotSize != 0 {
-		t.Fatalf("default dot color/size = %d/%d, want original palette and standard size", got.DotColor, got.DotSize)
+	if got := s.preferencesState.value; got.effectiveDotSaturation() != 1 || got.DotSize != 0 {
+		t.Fatalf("default dot saturation/size = %v/%d, want 1.0 and standard size", got.effectiveDotSaturation(), got.DotSize)
 	}
-	for _, color := range []int{0, 1, 2} {
-		if err := s.applyDotColor(color); err != nil {
+	for _, saturation := range []float64{0, 0.5, 1, 1.75, 2.5} {
+		if err := s.applyDotSaturation(saturation); err != nil {
 			t.Fatal(err)
 		}
 		for _, size := range []int{-1, 0, 1} {
@@ -193,18 +194,45 @@ func TestDotColorAndSizePreferencesPersistAndReachTheOverlayFrame(t *testing.T) 
 				t.Fatal(err)
 			}
 			frame := s.voiceOverlayFrameAt(time.Now())
-			if frame.DotColor != color || frame.DotSize != size {
-				t.Fatalf("frame dot color/size = %d/%d, want %d/%d", frame.DotColor, frame.DotSize, color, size)
+			if frame.dotSaturation() != float32(saturation) || frame.DotSize != size {
+				t.Fatalf("frame dot saturation/size = %v/%d, want %v/%d", frame.dotSaturation(), frame.DotSize, saturation, size)
 			}
 			got, err := readHostPreferences(path)
-			if err != nil || got.DotColor != color || got.DotSize != size {
-				t.Fatalf("saved dot color/size = %d/%d, %v; want %d/%d", got.DotColor, got.DotSize, err, color, size)
+			if err != nil || got.effectiveDotSaturation() != saturation || got.DotSize != size {
+				t.Fatalf("saved dot saturation/size = %v/%d, %v; want %v/%d", got.effectiveDotSaturation(), got.DotSize, err, saturation, size)
 			}
 		}
 	}
 
+	// Default saturation omits dot_saturation; explicit 0 (monochrome) persists it.
+	if err := s.applyDotSaturation(1); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := fields["dot_saturation"]; exists {
+		t.Fatalf("default saturation should be omitted from JSON: %s", data)
+	}
+	if err := s.applyDotSaturation(0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readHostPreferences(path)
+	if err != nil || got.effectiveDotSaturation() != 0 {
+		t.Fatalf("monochrome saturation round-trip = %v, %v; want 0", got.effectiveDotSaturation(), err)
+	}
+
 	if !validDotColor(0) || !validDotColor(1) || !validDotColor(2) || validDotColor(3) {
 		t.Fatal("dot color selection validation accepted an unsupported saturation level")
+	}
+	if !validDotSaturation(0) || !validDotSaturation(1) || !validDotSaturation(2.5) ||
+		validDotSaturation(-0.01) || validDotSaturation(2.51) || validDotSaturation(math.NaN()) || validDotSaturation(math.Inf(1)) {
+		t.Fatal("dot saturation validation accepted an unsupported value")
 	}
 	if !validDotSize(-1) || !validDotSize(0) || !validDotSize(1) || validDotSize(2) {
 		t.Fatal("dot size selection validation accepted an unsupported size")
@@ -213,12 +241,50 @@ func TestDotColorAndSizePreferencesPersistAndReachTheOverlayFrame(t *testing.T) 
 	if err := s.applyDotColor(3); err == nil {
 		t.Fatal("accepted an unsupported dot color")
 	}
+	if err := s.applyDotSaturation(2.6); err == nil {
+		t.Fatal("accepted an unsupported dot saturation")
+	}
 	if err := s.applyDotSize(2); err == nil {
 		t.Fatal("accepted an unsupported dot size")
 	}
-	got, err := readHostPreferences(path)
-	if err != nil || got.DotColor != 2 || got.DotSize != 1 {
+	got, err = readHostPreferences(path)
+	if err != nil || got.effectiveDotSaturation() != 0 || got.DotSize != 1 {
 		t.Fatalf("rejected dot selection changed persisted state: %+v, %v", got, err)
+	}
+}
+
+func TestLegacyDotColorPresetMapsToContinuousSaturationWithoutMigrationWrite(t *testing.T) {
+	cases := []struct {
+		preset int
+		want   float64
+	}{
+		{preset: 0, want: 1},
+		{preset: 1, want: 0.5},
+		{preset: 2, want: 0},
+	}
+	for _, tc := range cases {
+		path := filepath.Join(t.TempDir(), "preferences.json")
+		raw, err := json.Marshal(map[string]any{
+			"version":            2,
+			"show_in_dock":       false,
+			"voice_presentation": "dot-bar",
+			"dot_color":          tc.preset,
+			"appearance":         "system",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readHostPreferences(path)
+		if err != nil || got.effectiveDotSaturation() != tc.want {
+			t.Fatalf("legacy dot_color %d mapped to saturation %v, %v; want %v", tc.preset, got.effectiveDotSaturation(), err, tc.want)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != string(raw) {
+			t.Fatalf("reading legacy dot_color modified file: %q", after)
+		}
 	}
 }
 
@@ -249,7 +315,7 @@ func TestChangingVoicePresentationKeepsExperimentalAndDotPreferences(t *testing.
 	want.LocalCaptionFallback = true
 	want.OnlyShowMiMacVoicePrompt = true
 	want.DotAtBottom = true
-	want.DotColor = 1
+	want.setDotSaturation(0.5)
 	want.DotSize = 1
 	s := shell{preferencesState: preferencesState{value: want, path: path}}
 
@@ -280,8 +346,8 @@ func TestLegacyPreferencesDefaultDotAppearanceWithoutMigrationWrite(t *testing.T
 		t.Fatal(err)
 	}
 	got, err := readHostPreferences(path)
-	if err != nil || got.DotColor != 0 || got.DotSize != 0 {
-		t.Fatalf("legacy dot appearance defaults = color %d size %d, %v", got.DotColor, got.DotSize, err)
+	if err != nil || got.effectiveDotSaturation() != 1 || got.DotSize != 0 {
+		t.Fatalf("legacy dot appearance defaults = saturation %v size %d, %v", got.effectiveDotSaturation(), got.DotSize, err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != string(original) {

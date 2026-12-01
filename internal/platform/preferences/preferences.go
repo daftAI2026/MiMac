@@ -35,8 +35,8 @@ type State struct {
 	LiveTextStatus string
 	// DotAtBottom selects the screen edge for the dot-bar HUD.
 	DotAtBottom bool
-	// DotColor selects original, reduced-saturation, or monochrome dots.
-	DotColor int
+	// DotSaturation selects the continuous dot palette saturation multiplier (0..2.5, default 1.0).
+	DotSaturation float64
 	// DotSize selects compact, standard, or large dot geometry (-1..1).
 	DotSize    int
 	Appearance string
@@ -72,7 +72,7 @@ type Callbacks struct {
 	LocalCaptionFallback     func(bool)
 	OnlyShowMiMacVoicePrompt func(bool)
 	DotAtBottom              func(bool)
-	DotColor                 func(int)
+	DotSaturation            func(float64)
 	DotSize                  func(int)
 	Appearance               func(string)
 	TextSize                 func(int)

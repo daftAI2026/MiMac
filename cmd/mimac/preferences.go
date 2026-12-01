@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/platform/dotscope"
 )
 
 const preferencesVersion = 2
@@ -32,11 +34,25 @@ type hostPreferences struct {
 	KeepDictationAudio       bool                  `json:"keep_dictation_audio"`
 	CopyDictationToClipboard bool                  `json:"copy_dictation_to_clipboard,omitempty"`
 	DotAtBottom              bool                  `json:"dot_at_bottom,omitempty"`
-	DotColor                 int                   `json:"dot_color,omitempty"`
+	DotSaturationSet         bool                  `json:"-"`
+	DotSaturation            float64               `json:"-"`
 	DotSize                  int                   `json:"dot_size,omitempty"`
 	OnlyShowMiMacVoicePrompt bool                  `json:"hide_doubao_bar,omitempty"`
 	Appearance               mygo.ThemeSource      `json:"appearance"`
 	TextSize                 int                   `json:"text_size,omitempty"`
+}
+
+func (p hostPreferences) MarshalJSON() ([]byte, error) {
+	type alias hostPreferences
+	out := struct {
+		alias
+		DotSaturation *float64 `json:"dot_saturation,omitempty"`
+	}{alias: alias(p)}
+	if p.DotSaturationSet {
+		sat := p.DotSaturation
+		out.DotSaturation = &sat
+	}
+	return json.Marshal(out)
 }
 
 type preferencesState struct {
@@ -60,7 +76,8 @@ type preferencesDocument struct {
 	KeepDictationAudio       bool                   `json:"keep_dictation_audio"`
 	CopyDictationToClipboard bool                   `json:"copy_dictation_to_clipboard"`
 	DotAtBottom              bool                   `json:"dot_at_bottom"`
-	DotColor                 int                    `json:"dot_color"`
+	DotColor                 *int                   `json:"dot_color"`
+	DotSaturation            *float64               `json:"dot_saturation"`
 	DotSize                  int                    `json:"dot_size"`
 	HideDoubaoBar            *bool                  `json:"hide_doubao_bar"`
 	Appearance               *mygo.ThemeSource      `json:"appearance"`
@@ -149,21 +166,33 @@ func readHostPreferences(path string) (hostPreferences, error) {
 	if !validVoicePresentationMode(voicePresentation) {
 		return hostPreferences{}, errors.New("unsupported voice presentation preference")
 	}
-	if !validDotColor(doc.DotColor) || !validDotSize(doc.DotSize) {
+	if doc.DotColor != nil && !validDotColor(*doc.DotColor) {
+		return hostPreferences{}, errors.New("unsupported dot color or size preference")
+	}
+	if doc.DotSaturation != nil && !validDotSaturation(*doc.DotSaturation) {
+		return hostPreferences{}, errors.New("unsupported dot color or size preference")
+	}
+	if !validDotSize(doc.DotSize) {
 		return hostPreferences{}, errors.New("unsupported dot color or size preference")
 	}
 	if !validAppearance(appearance) || !validTextSize(doc.TextSize) {
 		return hostPreferences{}, errors.New("unsupported appearance preference")
 	}
-	return hostPreferences{
+	result := hostPreferences{
 		Version: preferencesVersion, ShowInDock: *doc.ShowInDock,
 		VoicePresentation: voicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback,
 		KeepDictationText: doc.KeepDictationText, KeepDictationAudio: doc.KeepDictationAudio,
 		CopyDictationToClipboard: doc.CopyDictationToClipboard,
-		DotAtBottom:              doc.DotAtBottom, DotColor: doc.DotColor, DotSize: doc.DotSize,
+		DotAtBottom:              doc.DotAtBottom, DotSize: doc.DotSize,
 		OnlyShowMiMacVoicePrompt: onlyShowMiMacVoicePrompt,
 		Appearance:               appearance, TextSize: doc.TextSize,
-	}, nil
+	}
+	if doc.DotSaturation != nil {
+		result.setDotSaturation(*doc.DotSaturation)
+	} else if doc.DotColor != nil {
+		result.setDotSaturation(float64(dotColorSaturation(*doc.DotColor)))
+	}
+	return result, nil
 }
 
 func saveHostPreferences(path string, value hostPreferences) error {
@@ -173,7 +202,15 @@ func saveHostPreferences(path string, value hostPreferences) error {
 	if !validVoicePresentationMode(value.VoicePresentation) {
 		return errors.New("unsupported voice presentation preference")
 	}
-	if !validDotColor(value.DotColor) || !validDotSize(value.DotSize) {
+	if value.DotSaturationSet {
+		if !validDotSaturation(value.DotSaturation) {
+			return errors.New("unsupported dot color or size preference")
+		}
+		value.setDotSaturation(value.DotSaturation)
+	} else if value.DotSaturation != 0 {
+		return errors.New("unsupported dot color or size preference")
+	}
+	if !validDotSize(value.DotSize) {
 		return errors.New("unsupported dot color or size preference")
 	}
 	if !validAppearance(value.Appearance) || !validTextSize(value.TextSize) {
@@ -229,7 +266,28 @@ func validVoicePresentationMode(mode voicePresentationMode) bool {
 }
 
 func validDotColor(color int) bool { return color >= 0 && color <= 2 }
-func validDotSize(size int) bool   { return size >= -1 && size <= 1 }
+func validDotSaturation(saturation float64) bool {
+	return !math.IsNaN(saturation) && !math.IsInf(saturation, 0) &&
+		saturation >= float64(dotscope.MinSaturation) && saturation <= float64(dotscope.MaxSaturation)
+}
+func validDotSize(size int) bool { return size >= -1 && size <= 1 }
+
+func (p hostPreferences) effectiveDotSaturation() float64 {
+	if p.DotSaturationSet {
+		return p.DotSaturation
+	}
+	return float64(dotscope.DefaultSaturation)
+}
+
+func (p *hostPreferences) setDotSaturation(saturation float64) {
+	if saturation == float64(dotscope.DefaultSaturation) {
+		p.DotSaturationSet = false
+		p.DotSaturation = 0
+		return
+	}
+	p.DotSaturationSet = true
+	p.DotSaturation = saturation
+}
 
 func voicePresentationIndex(mode voicePresentationMode) (int, bool) {
 	switch mode {
@@ -432,18 +490,26 @@ func (s *shell) applyDotPlacement(bottom bool) error {
 	return nil
 }
 
-func (s *shell) applyDotColor(color int) error {
-	if !validDotColor(color) {
-		s.preferencesState.errorText = "点阵颜色选项无效"
-		return errors.New("unsupported dot color preference")
+func (s *shell) applyDotSaturation(saturation float64) error {
+	if !validDotSaturation(saturation) {
+		s.preferencesState.errorText = "点阵颜色饱和度无效"
+		return errors.New("unsupported dot saturation preference")
 	}
 	next := s.preferencesState.value
-	next.DotColor = color
+	next.setDotSaturation(saturation)
 	if err := s.savePreferences(next); err != nil {
 		return err
 	}
 	s.syncVoiceOverlay()
 	return nil
+}
+
+func (s *shell) applyDotColor(color int) error {
+	if !validDotColor(color) {
+		s.preferencesState.errorText = "点阵颜色选项无效"
+		return errors.New("unsupported dot color preference")
+	}
+	return s.applyDotSaturation(float64(dotColorSaturation(color)))
 }
 
 func (s *shell) applyDotSize(size int) error {

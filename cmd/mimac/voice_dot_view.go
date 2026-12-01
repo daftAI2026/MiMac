@@ -279,7 +279,7 @@ func (v *voiceDotView) draw(c *ui.Context) {
 		// The live dots use a dark plate in either system appearance.
 		snapshot := v.model.Snapshot()
 		snapshot.Pose.Scale *= sizeScale
-		v.renderer.DrawWithSaturation(p, bounds, snapshot, true, dotColorSaturation(frame.DotColor))
+		v.renderer.DrawWithSaturation(p, bounds, snapshot, true, frame.dotSaturation())
 		// Ask the display clock only while the plate is moving or listening.
 		// The software fallback and reduced motion use fewer redraws.
 		if reduce || !p.Accelerated() {

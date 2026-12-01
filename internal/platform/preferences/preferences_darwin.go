@@ -289,8 +289,8 @@ func nativePreferenceChanged(token uint64, kind int32, value int32) {
 				callback()
 			}
 		case 10:
-			if value >= 0 && value <= 2 && c.callbacks.DotColor != nil {
-				c.callbacks.DotColor(int(value))
+			if value >= 0 && value <= 250 && c.callbacks.DotSaturation != nil {
+				c.callbacks.DotSaturation(float64(value) / 100.0)
 			}
 		case 13:
 			if callback, ok := boolCallback(c.callbacks.KeepDictationText, value); ok {

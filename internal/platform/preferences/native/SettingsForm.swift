@@ -25,7 +25,7 @@ private struct PreferencesState: Decodable {
     var OnlyShowMiMacVoicePrompt = false
     var VoicePromptTools: String? = nil
     var DotAtBottom = false
-    var DotColor = 0
+    var DotSaturation = 1.0
     var DotSize = 0
     var Appearance = "system"
     var Dark = false
@@ -95,6 +95,31 @@ private struct SettingsForm: View {
         "\(state.LiveTextSupported ?? true)-\(state.ShowLiveText)"
     }
 
+    private var dotSaturationPercent: Int32 {
+        Int32((state.DotSaturation * 100.0).rounded())
+    }
+
+    private var dotSaturationBinding: Binding<Double> {
+        Binding(
+            get: { state.DotSaturation },
+            set: { value in
+                let clamped = min(max(value, 0.0), 2.5)
+                let next = Int32((clamped * 100.0).rounded())
+                if next != dotSaturationPercent {
+                    changed(10, next)
+                }
+            }
+        )
+    }
+
+    private func dotPresetButton(_ title: String, active: Bool, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.bordered)
+            .fontWeight(active ? .semibold : .regular)
+            .accessibilityIdentifier(identifier)
+            .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
     private func experimentalLabel(_ title: String) -> some View {
         HStack(spacing: 6) {
             Text(title)
@@ -135,13 +160,33 @@ private struct SettingsForm: View {
                     .pickerStyle(.menu)
                     .accessibilityIdentifier("voice-dot-position")
 
-                    Picker("点阵颜色", selection: Binding(get: { state.DotColor }, set: { changed(10, Int32($0)) })) {
-                        Text("原配色").tag(0)
-                        Text("降低饱和度").tag(1)
-                        Text("单色").tag(2)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text("点阵颜色")
+                            Spacer()
+                            Text(String(format: "%.2fx", state.DotSaturation))
+                                .font(.system(size: state.CaptionSize).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("voice-dot-color-value")
+                        }
+                        Slider(value: dotSaturationBinding, in: 0.0...2.5)
+                            .labelsHidden()
+                            .accessibilityLabel("点阵颜色饱和度")
+                            .accessibilityValue(String(format: "%.2fx", state.DotSaturation))
+                            .accessibilityIdentifier("voice-dot-color")
+                        HStack(spacing: 6) {
+                            dotPresetButton("原配色", active: dotSaturationPercent == 100, identifier: "voice-dot-color-preset-original") {
+                                if dotSaturationPercent != 100 { changed(10, 100) }
+                            }
+                            dotPresetButton("降低饱和度", active: dotSaturationPercent == 50, identifier: "voice-dot-color-preset-reduced") {
+                                if dotSaturationPercent != 50 { changed(10, 50) }
+                            }
+                            dotPresetButton("单色", active: dotSaturationPercent == 0, identifier: "voice-dot-color-preset-monochrome") {
+                                if dotSaturationPercent != 0 { changed(10, 0) }
+                            }
+                        }
+                        .controlSize(.small)
                     }
-                    .pickerStyle(.menu)
-                    .accessibilityIdentifier("voice-dot-color")
 
                     Picker("点阵大小", selection: Binding(get: { state.DotSize }, set: { changed(11, Int32($0)) })) {
                         Text("紧凑").tag(-1)
@@ -326,7 +371,7 @@ private final class PreferencesHost {
               state.CaptionSize.isFinite, state.CaptionSize >= 12,
               (-1...1).contains(state.TextSize),
               VoicePresentationChoice(rawValue: state.VoicePresentation) != nil,
-              (0...2).contains(state.DotColor),
+              state.DotSaturation.isFinite, (0.0...2.5).contains(state.DotSaturation),
               (-1...1).contains(state.DotSize),
               ["system", "light", "dark"].contains(state.Appearance) else { return 1 }
         view.rootView = SettingsForm(state: state, changed: { [weak self] kind, value in

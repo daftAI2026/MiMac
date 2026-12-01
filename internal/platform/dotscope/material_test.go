@@ -2,6 +2,7 @@ package dotscope
 
 import (
 	"image/color"
+	"math"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -96,5 +97,65 @@ func TestRendererSaturationMatchesDotScopeColorOptions(t *testing.T) {
 	}
 	if original.plate != reduced.plate || reduced.plate != monochrome.plate {
 		t.Fatalf("dot color preference changed the fixed recording plate: %v / %v / %v", original.plate, reduced.plate, monochrome.plate)
+	}
+}
+
+func TestRendererContinuousSaturationCoversFullRangeAndClampsInvalidValues(t *testing.T) {
+	mono := materialPaletteWithSaturation(true, 0, 0, 0)
+	half := materialPaletteWithSaturation(true, 0, 0, 0.5)
+	orig := materialPaletteWithSaturation(true, 0, 0, 1)
+	vivid := materialPaletteWithSaturation(true, 0, 0, 1.75)
+	peak := materialPaletteWithSaturation(true, 0, 0, 2.5)
+
+	chroma := func(c [3]float32) float32 {
+		return max(c[0], max(c[1], c[2])) - min(c[0], min(c[1], c[2]))
+	}
+	if chroma(mono.base) != 0 ||
+		!(chroma(mono.base) < chroma(half.base) && chroma(half.base) < chroma(orig.base) &&
+			chroma(orig.base) < chroma(vivid.base) && chroma(vivid.base) < chroma(peak.base)) {
+		t.Fatalf("continuous saturation chroma did not increase monotonically: mono=%v half=%v orig=%v vivid=%v peak=%v",
+			mono.base, half.base, orig.base, vivid.base, peak.base)
+	}
+	if got := materialPaletteWithSaturation(true, 0, 0, 4.0); got != peak {
+		t.Fatalf("saturation above max was not clamped to 2.5: got=%+v want=%+v", got, peak)
+	}
+	if got := materialPaletteWithSaturation(true, 0, 0, -1.0); got != mono {
+		t.Fatalf("negative saturation was not clamped to 0: got=%+v want=%+v", got, mono)
+	}
+	if got := materialPaletteWithSaturation(true, 0, 0, float32(math.NaN())); got != mono {
+		t.Fatalf("NaN saturation was not clamped safely: got=%+v want=%+v", got, mono)
+	}
+
+	renderer, err := NewRenderer()
+	if err != nil {
+		t.Fatalf("NewRenderer() error = %v", err)
+	}
+	snapshot := Snapshot{
+		Pose:    Pose{Width: 112, Height: PlateHeight, Opacity: 1, Scale: 1, Grid: 1, Live: 1},
+		Columns: 1, Rows: 1, Pitch: 2.6,
+		Dots: [][2]float32{{1, 1}},
+	}
+	sampleAt := func(saturation float32) color.RGBA {
+		view := ui.NewTester(func(c *ui.Context) {
+			c.Root().Background(ui.Transparent)
+			ui.Box(c).Fill().Draw(func(p *ui.Painter, bounds ui.Rect) {
+				renderer.DrawWithSaturation(p, bounds, snapshot, true, saturation)
+			})
+		}, 144, 64)
+		return view.Image().RGBAAt(72, 32)
+	}
+	monoPixel := sampleAt(0)
+	origPixel := sampleAt(1)
+	peakPixel := sampleAt(2.5)
+	spread := func(px color.RGBA) int {
+		hi := max(int(px.R), max(int(px.G), int(px.B)))
+		lo := min(int(px.R), min(int(px.G), int(px.B)))
+		return hi - lo
+	}
+	if spread(monoPixel) > 1 {
+		t.Fatalf("monochrome render pixel was not neutral: %+v", monoPixel)
+	}
+	if !(spread(origPixel) > spread(monoPixel) && spread(peakPixel) > spread(origPixel)) {
+		t.Fatalf("rendered saturation spread did not increase: mono=%+v orig=%+v peak=%+v", monoPixel, origPixel, peakPixel)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"mimac.local/mimac/internal/adapters/applecaptions"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/platform/dotscope"
 	"mimac.local/mimac/internal/platform/siriglass"
 	"mimac.local/mimac/internal/pluginrt"
 )
@@ -27,12 +28,20 @@ type voiceOverlayFrame struct {
 	Spectrum         siriglass.Spectrum
 	Input            siriglass.InputState
 	DotAtBottom      bool
-	DotColor         int // 0 original, 1 reduced saturation, 2 monochrome.
-	DotSize          int // -1 compact, 0 standard, 1 large.
+	DotSaturationSet bool
+	DotSaturation    float32 // 0..2.5 multiplier when DotSaturationSet; default 1.0.
+	DotSize          int     // -1 compact, 0 standard, 1 large.
 	ShowLiveText     bool
 	InterimStable    string
 	InterimTentative string
 	InterimClear     bool
+}
+
+func (f voiceOverlayFrame) dotSaturation() float32 {
+	if f.DotSaturationSet {
+		return f.DotSaturation
+	}
+	return dotscope.DefaultSaturation
 }
 
 type voiceOverlayView interface {
@@ -263,7 +272,9 @@ func (s *shell) stopVoiceMarkedTextWatch() {
 func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 	frame := voiceOverlayFrame{
 		DB: -60, DotAtBottom: s.preferencesState.value.DotAtBottom,
-		DotColor: s.preferencesState.value.DotColor, DotSize: s.preferencesState.value.DotSize,
+		DotSaturationSet: s.preferencesState.value.DotSaturationSet,
+		DotSaturation:    float32(s.preferencesState.value.DotSaturation),
+		DotSize:          s.preferencesState.value.DotSize,
 	}
 	frame.ShowLiveText = !s.closing && !s.preferencesState.loadFailed &&
 		s.preferencesState.value.ShowLiveText && s.preferencesState.value.VoicePresentation == voicePresentationDotBar

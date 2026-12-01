@@ -49,7 +49,7 @@ func (s *shell) nativePreferencesState() nativeprefs.State {
 		CopyDictationToClipboard: p.value.CopyDictationToClipboard,
 		LocalCaptionFallback:     p.value.LocalCaptionFallback, CanUseLocalCaptions: canSupplement,
 		VoicePromptTools: s.voicePromptToolNames(),
-		DotAtBottom:      p.value.DotAtBottom, DotColor: p.value.DotColor, DotSize: p.value.DotSize,
+		DotAtBottom:      p.value.DotAtBottom, DotSaturation: p.value.effectiveDotSaturation(), DotSize: p.value.DotSize,
 		Appearance: string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
 		Disabled: p.loadFailed, Error: errorText, TextSize: p.value.TextSize,
 		BodySize: float64(a.fonts.body), CaptionSize: float64(a.fonts.caption), Permissions: generalPermissionRows(permissions),
@@ -124,8 +124,8 @@ func (s *shell) syncGeneralControls() {
 			_ = s.applyDotPlacement(bottom)
 			s.syncGeneralControls()
 		},
-		DotColor: func(color int) {
-			_ = s.applyDotColor(color)
+		DotSaturation: func(saturation float64) {
+			_ = s.applyDotSaturation(saturation)
 			s.syncGeneralControls()
 		},
 		DotSize: func(size int) {
