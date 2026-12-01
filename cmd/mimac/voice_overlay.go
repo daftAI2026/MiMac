@@ -259,13 +259,9 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		return frame
 	}
 	routeMatches := s.liveAudio.toolID == "" || (s.currentVoiceTool == s.liveAudio.toolID && snapshot.Generation == s.liveAudio.generation)
-	tool := s.selectedVoiceTool()
-	if !routeMatches && s.pendingLiveAudioHandoff() {
-		tool = s.voiceToolForCurrentPress(snapshot)
-		routeMatches = tool != nil
-	}
 	if frame.ShowLiveText && routeMatches && snapshot.Session.Phase != bridge.PhaseDraining {
 		toolID := ""
+		tool := s.selectedVoiceTool()
 		if tool != nil {
 			toolID = tool.id
 		}

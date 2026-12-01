@@ -193,16 +193,10 @@
   {
     "id": "voice-tool-selection",
     "title": "语音工具启用与选择",
-    "summary": "允许启用多个工具，但 Current 唯一；发现结果按 sequence 作废旧请求。显式改选到要求输入源的工具、且旧路由仍承载 Core 会话时，只保留与本次选择及 retiring host 精确绑定的旧会话：Core 冻结的动作、PCM、字幕、历史和恢复归属延续到该会话终态，之后关闭旧 owner，再选择适配器声明的已启用输入源并立即回读。其他工具改选、停用、权限变化、退出和清理仍走原取消/退休路径；desired route 为空本身不触发保留。每个新 action 仍实读当前输入源。新增回归用合成 devices.InputEvent 经生产 coordinator 与 Runtime 验证按住收音、松键/EOF、旧目标文字归属、资源关闭、输入源选择和下一按；PCM route 与 TIS controller 为测试替身，未覆盖实物遥控器现场。 Apple 在后台读取本机支持的语言和已安装模型。选择的语言保存到当前应用配置，每段识别沿用开始时的语言。缺少模型时由用户发起下载。模型准备复用发现任务；取消后保留任务至回调，原生清理未结束则保存 owner，重新检查先清理再重开。独立同包 UI 已验取消、清理提示与重试到 Ready；不表示可强制中止系统下载。 选择 Hex 时，宿主使用本机 /streams 服务接收遥控器 PCM，最终文字交给本轮可选的输出目标。 Hex 安装检测、服务状态和流式模型能力分别验证。 豆包接收故障时先只读保存同一编辑器位置；旧进程经 Close 明确退役后，仅在新实例唯一且空闲、原焦点和用户输入源仍匹配时重连输入上下文。",
+    "summary": "允许启用多个工具，但 Current 唯一；发现结果按 sequence 作废旧请求。显式改选绑定旧路由的关闭回执。发现完成且旧路由成功退出后，仍然有效的选择自动切换到适配器声明的已启用输入源并回读；每个 action 仍实读当前输入源。 Apple 在后台读取本机支持的语言和已安装模型。选择的语言保存到当前应用配置，每段识别沿用开始时的语言。缺少模型时由用户发起下载。模型准备复用发现任务；取消后保留任务至回调，原生清理未结束则保存 owner，重新检查先清理再重开。独立同包 UI 已验取消、清理提示与重试到 Ready；不表示可强制中止系统下载。 选择 Hex 时，宿主使用本机 /streams 服务接收遥控器 PCM，最终文字交给本轮可选的输出目标。 Hex 安装检测、服务状态和流式模型能力分别验证。 豆包接收故障时先只读保存同一编辑器位置；旧进程经 Close 明确退役后，仅在新实例唯一且空闲、原焦点和用户输入源仍匹配时重连输入上下文。",
     "sourcePaths": [
       "cmd/mimac/voice_tools.go",
       "cmd/mimac/live_audio.go",
-      "cmd/mimac/audio_sessions.go",
-      "cmd/mimac/voice_overlay.go",
-      "cmd/mimac/voice_prompt_presentation.go",
-      "cmd/mimac/voice_active_selection_test.go",
-      "cmd/mimac/voice_audio_switch_test.go",
-      "cmd/mimac/voice_overlay_test.go",
       "cmd/mimac/doubao_editor_recovery.go",
       "cmd/mimac/live_audio_route.go",
       "cmd/mimac/live_audio_receiver.go",

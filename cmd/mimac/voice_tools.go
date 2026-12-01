@@ -612,8 +612,8 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 			return nil // Keep the explicit choice queued until the current owner settles.
 		}
 	}
+	s.pendingInputSource = nil
 	if s.currentVoiceTool == tool.id {
-		s.pendingInputSource = nil
 		if tool.busy && tool.requiredInputSource != nil {
 			s.pendingInputSource = &pendingVoiceToolSelection{tool: tool, sequence: tool.sequence}
 			return nil
@@ -641,37 +641,25 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 	deferInputSourceSelection := tool.busy && tool.requiredInputSource != nil
 	_, needsInputSource := requiredInputSourceForSelection(tool)
 	inputSourceBusy := needsInputSource && s.inputSourceTransitionBusy(tool)
-	oldTool := s.currentVoiceTool
-	preserveCurrentPressPresentation := (needsInputSource || deferInputSourceSelection) &&
-		(oldTool == s.liveAudio.toolID || s.pendingLiveAudioHandoff()) &&
-		s.coordinator != nil && s.coordinator.core != nil && s.currentPressOwnsLiveAudioRoute(s.coordinator.core.Snapshot())
 	next := s.toolPreferences
 	next.Current = tool.id
 	if err := saveToolPreferences(s.toolPreferencesPath, next); err != nil {
 		s.toolError = "保存失败，当前工具未更改"
 		return err
 	}
-	// Keep the previous choice live until its replacement has been saved.
-	s.pendingInputSource = nil
-	if oldTool != tool.id && !preserveCurrentPressPresentation {
+	oldTool := s.currentVoiceTool
+	if oldTool != tool.id {
 		s.stopVoicePromptPresentation()
 	}
 	s.toolPreferences, s.currentVoiceTool = next, tool.id
-	if !preserveCurrentPressPresentation {
-		if err := s.cancelToolActions(oldTool); err != nil {
-			s.toolError = "原工具按键未能释放"
-			return err
-		}
+	if err := s.cancelToolActions(oldTool); err != nil {
+		s.toolError = "原工具按键未能释放"
+		return err
 	}
-	if (needsInputSource || deferInputSourceSelection) && s.audioSession != nil && !s.inputSourceCleanupFailed() &&
-		(s.liveAudio.toolID != tool.id || preserveCurrentPressPresentation) {
-		pending := &pendingVoiceToolSelection{tool: tool, sequence: tool.sequence}
-		if s.liveAudio.toolID != tool.id {
-			pending.retiringHost = s.audioSession
-		}
-		// Returning to the owner withdraws retirement; the idle callback
-		// only rechecks its input source once the same press has completed.
-		s.pendingInputSource = pending
+	if (needsInputSource || deferInputSourceSelection) && s.audioSession != nil && s.liveAudio.toolID != tool.id && !s.inputSourceCleanupFailed() {
+		// The user's selection starts retirement below. Complete the same
+		// request when that exact owner exits, before opening the new route.
+		s.pendingInputSource = &pendingVoiceToolSelection{tool: tool, sequence: tool.sequence, retiringHost: s.audioSession}
 		s.toolError = ""
 		s.refreshRemoteOutput(false)
 		s.invalidateDeviceView()

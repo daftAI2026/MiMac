@@ -8,15 +8,8 @@ flowchart LR
     resolve --> preflight["每次新 action 读取实际输入源；不匹配则拒绝"]
     preflight --> freeze["Core 在物理按下时冻结动作计划"]
     freeze --> release["物理松开沿用已冻结计划"]
-    selected -->|切换工具| pressOwner{"新工具要求输入源，且当前旧路由仍有 Core 会话？"}
-    pressOwner -->|是，显式改选| persistHandoff["持久化新 Current；绑定精确工具、sequence 与旧 host"]
-    persistHandoff --> keepPress["保持旧动作、PCM、字幕、历史及恢复归属；TIS 不变"]
-    keepPress -->|松键前选回当前会话的工具| withdraw["撤回切换，保留本句和路由；空闲后核对原输入源"]
-    keepPress -->|物理松键 / 本地提交 / 失败或取消；Core 接受旧会话终态| retireAfterPress["结束旧会话后才关闭旧路由"]
-    retireAfterPress --> handoff["等待旧音频 owner 的关闭回执"]
-    pressOwner -->|否| cancel["持久化选择并取消旧工具仍按住的动作"]
+    selected -->|切换工具| cancel["持久化选择并取消旧工具仍按住的动作"]
     cancel --> refresh["刷新映射/输出与音频路由"]
-    routeLoss["权限变化、停用、退出或其他非显式关闭"] --> ordinaryRetire["按原取消与路由清理路径处理；不保留旧 press"]
     explicit["显式选择 / 重选当前工具 / 手动启用遥控器"] --> reading{"配置仍在读取？"}
     reading -->|是| intent["仅记录这次选择的工具与 discovery sequence"]
     intent --> completed{"同一工具及同一次读取完成？"}
@@ -26,8 +19,8 @@ flowchart LR
     reading -->|否| required
     required -->|否| unchanged["不改系统输入法"]
     required -->|是| busy{"旧会话或路由仍未释放？"}
-    busy -->|旧路由已无 Core 会话，等待 route cleanup| handoff
-    handoff -->|资源关闭成功且选择仍有效| enabledSource
+    busy -->|本次改选正在释放上一工具| handoff["绑定上一音频会话的关闭回执"]
+    handoff -->|释放成功且选择仍有效| enabledSource
     handoff -->|释放失败或选择已撤销| dropped
     busy -->|其他占用| retry["释放后由用户重选"]
     busy -->|否| enabledSource["TIS：仅选择已启用的精确 ID"]
