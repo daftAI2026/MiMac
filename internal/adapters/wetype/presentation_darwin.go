@@ -50,6 +50,25 @@ func captureRecordingBarVisibilityBaselineNative(pid int32, expectedExecutable s
 	return &RecordingBarVisibilityBaseline{inner: baseline}
 }
 
+func captureRecordingBarPromptBaselineNative(pid int32, expectedExecutable string) *RecordingBarPromptBaseline {
+	if pid <= 0 || !isVerifiedWeTypeBundleExecutable(expectedExecutable) {
+		return nil
+	}
+	identity, err := processidentity.Capture(pid, expectedExecutable)
+	if err != nil {
+		return nil
+	}
+	probe, err := windowlease.LoadDarwinProbe()
+	if err != nil {
+		return nil
+	}
+	baseline, err := captureRecordingBarPromptBaselineWithProbe(pid, identity.Check, probe)
+	if err != nil {
+		return nil
+	}
+	return baseline
+}
+
 func isVerifiedWeTypeBundleExecutable(executable string) bool {
 	if !filepath.IsAbs(executable) || strings.ContainsRune(executable, 0) {
 		return false

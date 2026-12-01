@@ -39,17 +39,41 @@ func CaptureRecordingBarBaseline(pid int32, expectedExecutable string) *Recordin
 	return captureRecordingBarBaselineNative(pid, expectedExecutable)
 }
 
+func (b *RecordingBarBaseline) PrepareObservation() error {
+	if b == nil || b.inner == nil {
+		return ErrPresentationUnavailable
+	}
+	return b.inner.PrepareObservation()
+}
+
+func (b *RecordingBarBaseline) CloseObservation() {
+	if b != nil && b.inner != nil {
+		b.inner.CloseObservation()
+	}
+}
+
 func (b *RecordingBarBaseline) Suppress(ctx context.Context) (*RecordingBarSuppression, PresentationOutcome, error) {
 	if b == nil || b.inner == nil {
 		return nil, windowlease.OutcomeUnavailable, ErrPresentationUnavailable
 	}
-	monitor := &weTypeWindowEventMonitor{}
 	lease, outcome, err := b.inner.SuppressWithWindowEvents(ctx, wechatRecordingWindow,
 		recordingObserveLimit, recordingPollInterval, recordingStableInterval)
 	if lease == nil {
 		return nil, outcome, err
 	}
-	return &RecordingBarSuppression{Lease: lease, monitor: monitor}, outcome, err
+	return &RecordingBarSuppression{Lease: lease, monitor: &weTypeWindowEventMonitor{}}, outcome, err
+}
+
+func (b *RecordingBarBaseline) suppressWithPrepaint(ctx context.Context) (*RecordingBarSuppression, PresentationOutcome, error) {
+	if b == nil || b.inner == nil {
+		return nil, windowlease.OutcomeUnavailable, ErrPresentationUnavailable
+	}
+	lease, outcome, err := b.inner.SuppressWithWindowCreatedPrepaint(ctx, wechatRecordingWindow, wechatPrepaintRecordingWindow,
+		recordingObserveLimit, recordingPollInterval, recordingStableInterval)
+	if lease == nil {
+		return nil, outcome, err
+	}
+	return &RecordingBarSuppression{Lease: lease, monitor: &weTypeWindowEventMonitor{}}, outcome, err
 }
 
 // Maintain is invoked by the host's existing session worker for WeType only.

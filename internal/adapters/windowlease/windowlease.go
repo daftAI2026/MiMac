@@ -72,6 +72,13 @@ type Probe interface {
 	Release(element uintptr)
 }
 
+// completeWindowNumberProbe includes off-screen and hidden-space windows in a
+// baseline. It lets callers protect a pre-existing lease even when its panel
+// is currently parked off-screen.
+type completeWindowNumberProbe interface {
+	WindowNumbersIncludingOffscreen(pid int32) (map[uint32]struct{}, error)
+}
+
 type WindowEvent uint8
 
 const (
@@ -112,6 +119,8 @@ type Baseline struct {
 	checkIdentity func() error
 	probe         Probe
 	existing      map[uint32]struct{}
+	focusProbe    ApplicationVisibilityProbe
+	focusedPID    int32
 	events        applicationEventRegistration
 	used          bool
 }
@@ -141,6 +150,51 @@ func CaptureBaseline(pid int32, checkIdentity func() error, probe Probe) (*Basel
 	return &Baseline{pid: pid, checkIdentity: checkIdentity, probe: probe, existing: copyOfIDs}, nil
 }
 
+// CaptureFocusProtectedBaseline captures all currently existing windows and
+// the external frontmost application. It may be prepared while the app is
+// hidden, but a later position lease can affect only a newly-created, fully
+// classified window after the app is visible and the captured focus is intact.
+// Existing off-screen windows stay excluded from the lease.
+func CaptureFocusProtectedBaseline(pid int32, checkIdentity func() error, probe Probe) (*Baseline, error) {
+	baseline, err := CaptureBaseline(pid, checkIdentity, probe)
+	if err != nil {
+		return nil, err
+	}
+	allWindows, ok := probe.(completeWindowNumberProbe)
+	if !ok {
+		return nil, ErrUnavailable
+	}
+	appProbe, ok := probe.(ApplicationVisibilityProbe)
+	if !ok {
+		return nil, ErrVisibilityUnavailable
+	}
+	if err := checkIdentity(); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+	}
+	ids, err := allWindows.WindowNumbersIncludingOffscreen(pid)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	state, err := appProbe.ApplicationVisibility(pid, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
+	}
+	if state.FocusedPID <= 0 || state.FocusedPID == pid {
+		return nil, ErrVisibilityConflict
+	}
+	if err := checkIdentity(); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+	}
+	for id := range ids {
+		if id != 0 {
+			baseline.existing[id] = struct{}{}
+		}
+	}
+	baseline.focusProbe = appProbe
+	baseline.focusedPID = state.FocusedPID
+	return baseline, nil
+}
+
 // PrepareObservation registers the app-level AX observer before a caller
 // triggers the target. Suppress consumes this registration and any queued
 // creation notification.
@@ -164,16 +218,27 @@ func (b *Baseline) CloseObservation() {
 }
 
 func (b *Baseline) Suppress(ctx context.Context, eligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration) (*Lease, Outcome, error) {
-	return b.suppress(ctx, eligible, observeLimit, pollInterval, stableInterval, false)
+	return b.suppress(ctx, eligible, observeLimit, pollInterval, stableInterval, false, nil)
 }
 
 // SuppressWithWindowEvents registers an exact-element observer before
 // parking. The lease owner consumes its event stream for the session.
 func (b *Baseline) SuppressWithWindowEvents(ctx context.Context, eligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration) (*Lease, Outcome, error) {
-	return b.suppress(ctx, eligible, observeLimit, pollInterval, stableInterval, true)
+	return b.suppress(ctx, eligible, observeLimit, pollInterval, stableInterval, true, nil)
 }
 
-func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration, watchWindowEvents bool) (*Lease, Outcome, error) {
+// SuppressWithWindowCreatedPrepaint may claim one newly-created exact AX
+// window while it is still off-screen. It moves only that retained element;
+// the baseline and focus fences remain in force, so existing app windows and
+// leases are not affected.
+func (b *Baseline) SuppressWithWindowCreatedPrepaint(ctx context.Context, eligible, prepaintEligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration) (*Lease, Outcome, error) {
+	if prepaintEligible == nil {
+		return nil, OutcomeUnavailable, ErrUnavailable
+	}
+	return b.suppress(ctx, eligible, observeLimit, pollInterval, stableInterval, true, prepaintEligible)
+}
+
+func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration, watchWindowEvents bool, prepaintEligible func(Window) bool) (*Lease, Outcome, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -207,7 +272,7 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 	// A fully classified recorder can be parked on first sight. Wake on window
 	// creation when the target supports it; the ticker also covers delayed AX data.
 	var notices <-chan ApplicationNotice
-	if !prepared && stableInterval == 0 {
+	if !prepared && (stableInterval == 0 || prepaintEligible != nil) {
 		if watcher, ok := b.probe.(ApplicationVisibilityProbe); ok {
 			appEvents, err = watcher.WatchApplication(b.pid)
 			if err == nil && appEvents != nil {
@@ -257,7 +322,19 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 				releaseWindows(b.probe, newWindows)
 				candidateID, stableSince = window.ID, time.Now()
 			} else if stableInterval == 0 || time.Since(stableSince) >= stableInterval {
-				lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents)
+				lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents, false)
+				if lease == nil && errors.Is(err, ErrVisibilityConflict) {
+					retry, focusErr := b.visibilityMayRecover(window.Element)
+					if retry {
+						releaseWindows(b.probe, newWindows)
+						candidateID, stableSince = 0, time.Time{}
+						continue
+					}
+					if focusErr != nil {
+						releaseWindows(b.probe, newWindows)
+						return nil, outcome, focusErr
+					}
+				}
 				releaseWindows(b.probe, newWindows)
 				return lease, outcome, err
 			} else {
@@ -293,6 +370,15 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 		case notice, open := <-notices:
 			if !open {
 				notices = nil
+			} else if notice.Event == ApplicationEventWindowCreated && notice.Element != 0 && prepaintEligible != nil {
+				lease, outcome, done, err := b.suppressPrepaintCandidate(ctx, eligible, prepaintEligible, notice.Element, watchWindowEvents)
+				b.probe.Release(notice.Element)
+				if lease != nil {
+					return lease, outcome, err
+				}
+				if err != nil || done {
+					return nil, outcome, err
+				}
 			} else if notice.Element != 0 {
 				b.probe.Release(notice.Element)
 			}
@@ -300,15 +386,105 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 	}
 }
 
-func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEvents bool) (*Lease, Outcome, error) {
+func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prepaintEligible func(Window) bool, element uintptr, watchWindowEvents bool) (*Lease, Outcome, bool, error) {
+	prepaintProbe, ok := b.probe.(prepaintWindowProbe)
+	if !ok {
+		return nil, OutcomeUnchanged, false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, OutcomeCancelled, true, err
+	}
+	if err := b.checkIdentity(); err != nil {
+		return nil, OutcomeUnavailable, true, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+	}
+	window, _, found, err := prepaintProbe.WindowForPrepaint(b.pid, element)
+	if err != nil {
+		if errors.Is(err, ErrAmbiguous) {
+			return nil, OutcomeAmbiguous, true, err
+		}
+		return nil, OutcomeUnavailable, true, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if !found || window.ID == 0 || window.OwnerPID != b.pid || window.Element != element {
+		return nil, OutcomeUnchanged, false, nil
+	}
+	if _, existed := b.existing[window.ID]; existed {
+		// A parked window may still belong to an earlier session lease. Never
+		// adopt it into this session, even if a queued AX event mentions it.
+		return nil, OutcomeUnchanged, false, nil
+	}
+	if window.OnScreen || !prepaintEligible(window) {
+		return nil, OutcomeUnchanged, false, nil
+	}
+	visibleWindow := window
+	visibleWindow.OnScreen = true
+	if !eligible(visibleWindow) {
+		return nil, OutcomeUnchanged, false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, OutcomeCancelled, true, err
+	}
+	if err := b.checkIdentity(); err != nil {
+		return nil, OutcomeUnavailable, true, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+	}
+	if b.focusProbe != nil {
+		state, err := b.focusProbe.ApplicationVisibility(b.pid, element)
+		if err != nil {
+			return nil, OutcomeUnavailable, true, fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
+		}
+		if state.Hidden {
+			// The old owner or the system may still be completing an app-wide
+			// hide. Keep observing, but do not write until a later visible sample.
+			return nil, OutcomeUnchanged, false, nil
+		}
+		if state.FocusedPID != b.focusedPID {
+			return nil, OutcomeUnchanged, true, ErrVisibilityConflict
+		}
+		if !state.ContainsElement {
+			return nil, OutcomeUnchanged, false, nil
+		}
+	}
+	lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents, true)
+	if lease == nil && errors.Is(err, ErrVisibilityConflict) {
+		retry, focusErr := b.visibilityMayRecover(element)
+		if retry {
+			return nil, OutcomeUnchanged, false, nil
+		}
+		if focusErr != nil {
+			return nil, outcome, true, focusErr
+		}
+	}
+	return lease, outcome, true, err
+}
+
+func (b *Baseline) visibilityMayRecover(element uintptr) (bool, error) {
+	if b == nil || b.focusProbe == nil {
+		return false, nil
+	}
+	if err := b.checkIdentity(); err != nil {
+		return false, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+	}
+	state, err := b.focusProbe.ApplicationVisibility(b.pid, element)
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
+	}
+	if state.FocusedPID != b.focusedPID {
+		return false, ErrVisibilityConflict
+	}
+	return state.Hidden || !state.ContainsElement, nil
+}
+
+func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEvents, prepaint bool) (*Lease, Outcome, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, err
 	}
 	if err := b.checkIdentity(); err != nil {
 		return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 	}
+	if err := b.validateFocus(window.Element); err != nil {
+		return nil, OutcomeUnchanged, err
+	}
 	current, found, err := b.probe.WindowByID(b.pid, window.ID)
-	if err != nil || !found || current.OwnerPID != b.pid || !current.OnScreen ||
+	if err != nil || !found || current.OwnerPID != b.pid || current.OnScreen == prepaint ||
 		current.Layer != window.Layer || !sameRect(current.Frame, window.Frame) {
 		if err == nil {
 			err = ErrWindowChanged
@@ -361,6 +537,10 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 		_ = lease.release()
 		return nil, OutcomeCancelled, err
 	}
+	if err := b.validateFocus(window.Element); err != nil {
+		_ = lease.release()
+		return nil, OutcomeUnchanged, err
+	}
 	if err := b.probe.SetPosition(window.Element, parked); err != nil {
 		rollbackErr := lease.rollbackUnconfirmedInitialPark()
 		return nil, OutcomeUnchanged, errors.Join(fmt.Errorf("recording window: AXPosition set failed: %w", err), rollbackErr)
@@ -371,6 +551,23 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 		return nil, OutcomeUnchanged, errors.Join(errors.New("recording window: AXPosition write was not confirmed"), err, rollbackErr)
 	}
 	return lease, OutcomeSuppressed, nil
+}
+
+func (b *Baseline) validateFocus(element uintptr) error {
+	if b == nil || b.focusProbe == nil {
+		return nil
+	}
+	if err := b.checkIdentity(); err != nil {
+		return fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+	}
+	state, err := b.focusProbe.ApplicationVisibility(b.pid, element)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
+	}
+	if state.Hidden || state.FocusedPID != b.focusedPID || (element != 0 && !state.ContainsElement) {
+		return ErrVisibilityConflict
+	}
+	return nil
 }
 
 // rollbackUnconfirmedInitialPark closes a prepared event source without

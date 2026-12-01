@@ -358,6 +358,20 @@ func (probe darwinPresentationProbe) WindowNumbers(pid int32) (map[uint32]struct
 	return result, nil
 }
 
+func (probe darwinPresentationProbe) WindowNumbersIncludingOffscreen(pid int32) (map[uint32]struct{}, error) {
+	records, err := probe.api.windowRecords(pid, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[uint32]struct{})
+	for _, record := range records {
+		if record.OwnerPID == pid {
+			result[record.ID] = struct{}{}
+		}
+	}
+	return result, nil
+}
+
 func (probe darwinPresentationProbe) Windows(pid int32, newerThan map[uint32]struct{}) ([]Window, error) {
 	records, err := probe.api.windowRecords(pid, presentationOnScreenWindows, 0)
 	if err != nil {

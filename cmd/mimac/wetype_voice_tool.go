@@ -38,7 +38,7 @@ func wetypeAudioRouteFactory(ctx context.Context, config audioRouteConfig) (live
 }
 
 func newWeTypeVoicePromptSuppressor(pid int32, executable string) voicePromptSuppressor {
-	baseline := wetype.CaptureRecordingBarVisibilityBaseline(pid, executable)
+	baseline := wetype.CaptureRecordingBarPromptBaseline(pid, executable)
 	if baseline == nil {
 		return nil
 	}

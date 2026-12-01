@@ -49,6 +49,178 @@ func TestWeTypeSuppressesOnlyTheSessionNewVoiceWindowAndRestoresIt(t *testing.T)
 	}
 }
 
+func TestWeTypePromptPrefersExistingVisibilityLeaseForEmptyApp(t *testing.T) {
+	baseline := captureWeTypePromptBaseline(t, newRecordingProbe())
+	if baseline.visibility == nil || baseline.window != nil {
+		t.Fatalf("empty-app prompt baseline = (visibility=%v, window=%v), want established AXHidden path", baseline.visibility != nil, baseline.window != nil)
+	}
+}
+
+func TestWeTypeFastNextPressPrepaintsOnlyNewWindowWhileOldRecorderRemains(t *testing.T) {
+	const pid = int32(4162)
+	probe := newRecordingProbe()
+	old := testWeTypeWindow(52574, pid, 200, 130, true, nil)
+	probe.setWindow(old)
+	baseline := captureWeTypePromptBaseline(t, probe)
+	if baseline.visibility != nil || baseline.window == nil {
+		t.Fatalf("busy-app prompt baseline = (visibility=%v, window=%v), want per-window fallback", baseline.visibility != nil, baseline.window != nil)
+	}
+	if err := baseline.PrepareObservation(); err != nil {
+		t.Fatalf("PrepareObservation() error = %v", err)
+	}
+	newWindow := testWeTypeWindow(52575, pid, 200, 130, true, nil)
+	newWindow.OnScreen = false
+	newWindow.Position = windowlease.Point{X: -640, Y: -360}
+	newWindow.Frame.Origin = newWindow.Position
+	probe.setWindow(newWindow)
+	probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, newWindow.Element)
+	suppression, outcome, err := baseline.Suppress(context.Background())
+	lease, ok := suppression.(*RecordingBarSuppression)
+	if err != nil || outcome != windowlease.OutcomeSuppressed || !ok {
+		t.Fatalf("Suppress() = (lease=%T, outcome=%q, err=%v), want the new recorder parked", suppression, outcome, err)
+	}
+	if got := probe.window(old.ID).Position; got != old.Position {
+		t.Fatalf("old recorder position = %+v, want unchanged %+v", got, old.Position)
+	}
+	if got := probe.window(newWindow.ID).Position; got != (windowlease.Point{X: -1000000, Y: -1000000}) {
+		t.Fatalf("new recorder position = %+v, want its private off-screen park", got)
+	}
+	if probe.visibilityWriteCount() != 0 {
+		t.Fatalf("AXHidden writes = %d, want zero on busy-window fallback", probe.visibilityWriteCount())
+	}
+	if got := probe.releaseCount(newWindow.Element); got != 1 {
+		t.Fatalf("new AX event element releases before lease cleanup = %d, want callback reference released once", got)
+	}
+	if err := lease.Lease.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore() cleanup error = %v", err)
+	}
+	if got := probe.releaseCount(newWindow.Element); got != 2 {
+		t.Fatalf("new AX event element releases after lease cleanup = %d, want callback plus lease references released", got)
+	}
+}
+
+func TestWeTypeBusyFallbackLeavesExistingOffscreenWindowIDAlone(t *testing.T) {
+	const pid = int32(4162)
+	probe := newRecordingProbe()
+	old := testWeTypeWindow(52574, pid, 200, 130, true, nil)
+	old.OnScreen = false
+	old.Position = windowlease.Point{X: -1000000, Y: -1000000}
+	old.Frame.Origin = old.Position
+	probe.setWindow(old)
+	baseline := captureWeTypePromptBaseline(t, probe)
+	if baseline.window == nil {
+		t.Fatal("off-screen old window did not select the per-window fallback")
+	}
+	if err := baseline.PrepareObservation(); err != nil {
+		t.Fatalf("PrepareObservation() error = %v", err)
+	}
+	probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, old.Element)
+	_, outcome, err := baseline.window.inner.SuppressWithWindowCreatedPrepaint(context.Background(),
+		wechatRecordingWindow, wechatPrepaintRecordingWindow, 100*time.Millisecond, 5*time.Millisecond, 0)
+	if err != nil || outcome != windowlease.OutcomeUnchanged {
+		t.Fatalf("SuppressWithWindowCreatedPrepaint() = (%q, %v), want unchanged", outcome, err)
+	}
+	if got := probe.writeCount(); got != 0 {
+		t.Fatalf("AX position writes = %d, want zero for an existing CG window ID", got)
+	}
+	if got := probe.window(old.ID).Position; got != old.Position {
+		t.Fatalf("old recorder position = %+v, want unchanged %+v", got, old.Position)
+	}
+}
+
+func TestWeTypeHiddenBusyFallbackWaitsUntilVisibleBeforePositionWrite(t *testing.T) {
+	const pid = int32(4162)
+	probe := newRecordingProbe()
+	probe.hidden = true
+	old := testWeTypeWindow(52574, pid, 200, 130, true, nil)
+	old.OnScreen = false
+	old.Position = windowlease.Point{X: -1000000, Y: -1000000}
+	old.Frame.Origin = old.Position
+	probe.setWindow(old)
+	baseline := captureWeTypePromptBaseline(t, probe)
+	if baseline.window == nil {
+		t.Fatal("hidden busy app did not receive a focus-protected observation baseline")
+	}
+	if err := baseline.PrepareObservation(); err != nil {
+		t.Fatalf("PrepareObservation() error = %v", err)
+	}
+	newWindow := testWeTypeWindow(52575, pid, 200, 130, true, nil)
+	newWindow.OnScreen = false
+	newWindow.Position = windowlease.Point{X: -640, Y: -360}
+	newWindow.Frame.Origin = newWindow.Position
+	probe.setWindow(newWindow)
+	probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, newWindow.Element)
+	go func() {
+		time.Sleep(35 * time.Millisecond)
+		probe.setHidden(false)
+		window := probe.window(newWindow.ID)
+		window.OnScreen = true
+		probe.setWindow(window)
+		probe.sendApplicationEvent(windowlease.ApplicationEventShown, 0)
+	}()
+	suppression, outcome, err := baseline.Suppress(context.Background())
+	lease, ok := suppression.(*RecordingBarSuppression)
+	if err != nil || outcome != windowlease.OutcomeSuppressed || !ok {
+		t.Fatalf("Suppress() = (lease=%T, outcome=%q, err=%v), want the new recorder parked only after show", suppression, outcome, err)
+	}
+	if probe.visibilityWriteCount() != 0 {
+		t.Fatalf("AXHidden writes = %d, want zero while the prior owner is restoring", probe.visibilityWriteCount())
+	}
+	if got := probe.window(old.ID).Position; got != old.Position {
+		t.Fatalf("old parked recorder position = %+v, want unchanged %+v", got, old.Position)
+	}
+	if err := lease.Lease.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore() cleanup error = %v", err)
+	}
+}
+
+func TestWeTypeBusyFallbackRejectsFocusChangeBeforeAnyPositionWrite(t *testing.T) {
+	const pid = int32(4162)
+	probe := newRecordingProbe()
+	probe.setWindow(testWeTypeWindow(52574, pid, 200, 130, true, nil))
+	baseline := captureWeTypePromptBaseline(t, probe)
+	if baseline.window == nil {
+		t.Fatal("visible old recorder did not select the per-window fallback")
+	}
+	if err := baseline.PrepareObservation(); err != nil {
+		t.Fatalf("PrepareObservation() error = %v", err)
+	}
+	window := testWeTypeWindow(52575, pid, 200, 130, true, nil)
+	window.OnScreen = false
+	window.Position = windowlease.Point{X: -640, Y: -360}
+	window.Frame.Origin = window.Position
+	probe.setWindow(window)
+	probe.setFocusedPID(9002)
+	probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, window.Element)
+	_, outcome, err := baseline.Suppress(context.Background())
+	if outcome != windowlease.OutcomeUnchanged || !errors.Is(err, windowlease.ErrVisibilityConflict) {
+		t.Fatalf("Suppress() = (%q, %v), want focus conflict", outcome, err)
+	}
+	if got := probe.writeCount(); got != 0 {
+		t.Fatalf("AX position writes = %d, want zero after focus changed", got)
+	}
+}
+
+func TestWeTypePromptFallbackIsUnavailableWhenTargetOwnsFocus(t *testing.T) {
+	const pid = int32(4162)
+	probe := newRecordingProbe()
+	probe.setWindow(testWeTypeWindow(52574, pid, 200, 130, true, nil))
+	probe.setFocusedPID(pid)
+	baseline, err := captureRecordingBarPromptBaselineWithProbe(pid, func() error { return nil }, probe)
+	if !errors.Is(err, windowlease.ErrVisibilityConflict) || baseline != nil {
+		t.Fatalf("capture busy fallback = (baseline=%v, err=%v), want focus conflict and no baseline", baseline != nil, err)
+	}
+}
+
+func captureWeTypePromptBaseline(t *testing.T, probe *recordingProbe) *RecordingBarPromptBaseline {
+	t.Helper()
+	baseline, err := captureRecordingBarPromptBaselineWithProbe(4162, func() error { return nil }, probe)
+	if err != nil {
+		t.Fatalf("captureRecordingBarPromptBaselineWithProbe() error = %v", err)
+	}
+	return baseline
+}
+
 func TestWeTypeClassifierRequiresExactObservedMetadata(t *testing.T) {
 	base := testWeTypeWindow(52574, 4162, 200, 130, true, nil)
 	tests := []struct {
@@ -393,20 +565,25 @@ func testWeTypeWindow(id uint32, pid int32, width, height float64, childrenKnown
 }
 
 type recordingProbe struct {
-	mu              sync.Mutex
-	windows         map[uint32]windowlease.Window
-	writes          int
-	boundSnapshots  int
-	elementPIDReads int
-	positionReads   int
-	sizeReads       int
-	events          *recordingEventSource
-	writeSignal     chan int
-	querySignal     chan struct{}
+	mu               sync.Mutex
+	windows          map[uint32]windowlease.Window
+	hidden           bool
+	focusedPID       int32
+	visibilityWrites int
+	appEvents        *recordingApplicationEventSource
+	releaseCounts    map[uintptr]int
+	writes           int
+	boundSnapshots   int
+	elementPIDReads  int
+	positionReads    int
+	sizeReads        int
+	events           *recordingEventSource
+	writeSignal      chan int
+	querySignal      chan struct{}
 }
 
 func newRecordingProbe() *recordingProbe {
-	return &recordingProbe{windows: make(map[uint32]windowlease.Window)}
+	return &recordingProbe{windows: make(map[uint32]windowlease.Window), focusedPID: 9001, releaseCounts: make(map[uintptr]int)}
 }
 
 func (p *recordingProbe) WindowNumbers(pid int32) (map[uint32]struct{}, error) {
@@ -415,6 +592,18 @@ func (p *recordingProbe) WindowNumbers(pid int32) (map[uint32]struct{}, error) {
 	ids := make(map[uint32]struct{})
 	for id, window := range p.windows {
 		if window.OwnerPID == pid && window.OnScreen {
+			ids[id] = struct{}{}
+		}
+	}
+	return ids, nil
+}
+
+func (p *recordingProbe) WindowNumbersIncludingOffscreen(pid int32) (map[uint32]struct{}, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ids := make(map[uint32]struct{})
+	for id, window := range p.windows {
+		if window.OwnerPID == pid {
 			ids[id] = struct{}{}
 		}
 	}
@@ -441,6 +630,23 @@ func (p *recordingProbe) WindowByID(pid int32, id uint32) (windowlease.Window, b
 	defer p.mu.Unlock()
 	window, ok := p.windows[id]
 	return window, ok && window.OwnerPID == pid, nil
+}
+
+func (p *recordingProbe) WindowForPrepaint(pid int32, element uintptr) (windowlease.Window, int, bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	onScreenCount := 0
+	for _, window := range p.windows {
+		if window.OwnerPID == pid && window.OnScreen {
+			onScreenCount++
+		}
+	}
+	for _, window := range p.windows {
+		if window.OwnerPID == pid && window.Element == element {
+			return window, onScreenCount, window.AXMatchCount == 1, nil
+		}
+	}
+	return windowlease.Window{}, onScreenCount, false, nil
 }
 
 func (p *recordingProbe) WindowByIDWithAX(pid int32, id uint32, element uintptr) (windowlease.Window, bool, error) {
@@ -516,22 +722,84 @@ func (p *recordingProbe) ElementPID(element uintptr) (int32, error) {
 }
 
 func (p *recordingProbe) Retain(element uintptr) uintptr { return element }
-func (p *recordingProbe) Release(uintptr)                {}
+func (p *recordingProbe) Release(element uintptr) {
+	p.mu.Lock()
+	p.releaseCounts[element]++
+	p.mu.Unlock()
+}
+
+func (p *recordingProbe) ApplicationVisibility(pid int32, element uintptr) (windowlease.ApplicationVisibility, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	state := windowlease.ApplicationVisibility{Hidden: p.hidden, FocusedPID: p.focusedPID}
+	for _, window := range p.windows {
+		if window.OwnerPID != pid {
+			continue
+		}
+		state.WindowCount++
+		if element != 0 && window.Element == element {
+			state.ContainsElement = true
+		}
+	}
+	return state, nil
+}
+
+func (p *recordingProbe) SetApplicationHidden(_ int32, hidden bool) error {
+	p.mu.Lock()
+	p.visibilityWrites++
+	p.hidden = hidden
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *recordingProbe) WatchApplication(_ int32) (windowlease.ApplicationEventSource, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	source := &recordingApplicationEventSource{events: make(chan windowlease.ApplicationNotice, 8), probe: p}
+	p.appEvents = source
+	return source, nil
+}
+
+func (p *recordingProbe) sendApplicationEvent(event windowlease.ApplicationEvent, element uintptr) {
+	p.mu.Lock()
+	source := p.appEvents
+	p.mu.Unlock()
+	if source == nil {
+		panic("test application event source is not ready")
+	}
+	if element != 0 {
+		p.Retain(element)
+	}
+	source.events <- windowlease.ApplicationNotice{Event: event, Element: element}
+}
 
 func (p *recordingProbe) WatchWindow(pid int32, element uintptr) (windowlease.WindowEventSource, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	window, ok := p.windows[52574]
-	if !ok || window.OwnerPID != pid || window.Element != element {
-		return nil, windowlease.ErrWindowChanged
+	for _, window := range p.windows {
+		if window.OwnerPID == pid && window.Element == element {
+			p.events = &recordingEventSource{events: make(chan windowlease.WindowEvent, 8)}
+			return p.events, nil
+		}
 	}
-	p.events = &recordingEventSource{events: make(chan windowlease.WindowEvent, 8)}
-	return p.events, nil
+	return nil, windowlease.ErrWindowChanged
 }
 
 func (p *recordingProbe) setWindow(window windowlease.Window) {
 	p.mu.Lock()
 	p.windows[window.ID] = window
+	p.mu.Unlock()
+}
+
+func (p *recordingProbe) setHidden(hidden bool) {
+	p.mu.Lock()
+	p.hidden = hidden
+	p.mu.Unlock()
+}
+
+func (p *recordingProbe) setFocusedPID(pid int32) {
+	p.mu.Lock()
+	p.focusedPID = pid
 	p.mu.Unlock()
 }
 
@@ -545,6 +813,18 @@ func (p *recordingProbe) writeCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.writes
+}
+
+func (p *recordingProbe) visibilityWriteCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.visibilityWrites
+}
+
+func (p *recordingProbe) releaseCount(element uintptr) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.releaseCounts[element]
 }
 
 type recordingProbeMetrics struct {
@@ -586,12 +866,37 @@ type recordingEventSource struct {
 	once   sync.Once
 }
 
+type recordingApplicationEventSource struct {
+	events chan windowlease.ApplicationNotice
+	probe  *recordingProbe
+	once   sync.Once
+}
+
+func (s *recordingApplicationEventSource) Events() <-chan windowlease.ApplicationNotice {
+	return s.events
+}
+func (s *recordingApplicationEventSource) Close() {
+	s.once.Do(func() {
+		close(s.events)
+		for notice := range s.events {
+			if notice.Element != 0 {
+				s.probe.Release(notice.Element)
+			}
+		}
+	})
+}
+
 func (s *recordingEventSource) Events() <-chan windowlease.WindowEvent { return s.events }
 func (s *recordingEventSource) Close() {
 	s.once.Do(func() { close(s.events) })
 }
 
 var _ windowlease.Probe = (*recordingProbe)(nil)
+var _ windowlease.ApplicationVisibilityProbe = (*recordingProbe)(nil)
+var _ interface {
+	WindowNumbersIncludingOffscreen(int32) (map[uint32]struct{}, error)
+	WindowForPrepaint(int32, uintptr) (windowlease.Window, int, bool, error)
+} = (*recordingProbe)(nil)
 var _ interface {
 	WindowByIDWithAX(int32, uint32, uintptr) (windowlease.Window, bool, error)
 } = (*recordingProbe)(nil)

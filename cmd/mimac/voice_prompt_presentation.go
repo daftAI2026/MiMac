@@ -169,11 +169,18 @@ func newDoubaoVoicePromptSuppressor(pid int32, executable string) voicePromptSup
 // session leases. It is main-thread state; each worker owns immutable copies.
 type voicePromptPresentation struct {
 	baseline voicePromptSuppressor
-	jobs     map[bridge.SessionToken]*voicePromptPresentationJob
+	// A failed baseline has no worker to report its outcome. Keep the
+	// fixed stage code until Core assigns the session for this press.
+	preparationFailure string
+	jobs               map[bridge.SessionToken]*voicePromptPresentationJob
 }
 
 func (a *voicePromptPresentation) discardBaseline() {
-	if a == nil || a.baseline == nil {
+	if a == nil {
+		return
+	}
+	a.preparationFailure = ""
+	if a.baseline == nil {
 		return
 	}
 	baseline := a.baseline
@@ -250,9 +257,11 @@ func (s *shell) prepareVoicePromptPresentation() {
 	}
 	baseline := tool.voicePromptSuppressor(pid, executable)
 	if baseline == nil {
+		a.preparationFailure = "prompt_baseline_unavailable"
 		return
 	}
 	if err := baseline.PrepareObservation(); err != nil {
+		a.preparationFailure = "prompt_observer_unavailable"
 		baseline.CloseObservation()
 		return
 	}
@@ -312,6 +321,10 @@ func (s *shell) syncVoicePromptPresentation(frame voiceOverlayFrame) {
 	// An input method can show its recorder before its audio route is ready.
 	preparing := tool.voicePromptOnPrepare && frame.Phase == bridge.PhasePreparing
 	if a.baseline == nil {
+		if a.preparationFailure != "" && (preparing || frame.Phase == bridge.PhaseCapturing) {
+			traceAudioSession(frame.Token.Device().Generation(), 0, frame.Token.ID(), a.preparationFailure, errVoicePromptObservationUnavailable)
+			a.preparationFailure = ""
+		}
 		return
 	}
 	if !preparing && frame.Phase != bridge.PhaseCapturing {

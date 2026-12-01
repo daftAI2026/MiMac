@@ -196,7 +196,13 @@ func TestVoicePromptPrepareFailureDoesNotStartSuppression(t *testing.T) {
 	if s.voiceOverlay.voicePrompt.baseline != nil || suppressor.prepareCalls.Load() != 1 || suppressor.closeCalls.Load() != 1 {
 		t.Fatalf("failed preparation state = baseline %v, prepare %d, close %d", s.voiceOverlay.voicePrompt.baseline != nil, suppressor.prepareCalls.Load(), suppressor.closeCalls.Load())
 	}
+	if s.voiceOverlay.voicePrompt.preparationFailure != "prompt_observer_unavailable" {
+		t.Fatal("missing reason for a press with no observer")
+	}
 	s.syncVoicePromptPresentation(voiceOverlayFrame{Visible: true, Token: token, Phase: bridge.PhaseCapturing})
+	if s.voiceOverlay.voicePrompt.preparationFailure != "" {
+		t.Fatal("preparation failure survived its own session")
+	}
 	if suppressor.calls.Load() != 0 || len(s.voiceOverlay.voicePrompt.jobs) != 0 {
 		t.Fatalf("suppression started after failed preparation: calls=%d jobs=%d", suppressor.calls.Load(), len(s.voiceOverlay.voicePrompt.jobs))
 	}
