@@ -2,7 +2,6 @@ package wetype
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"mimac.local/mimac/internal/adapters/windowlease"
@@ -19,13 +18,10 @@ type RecordingBarVisibilityBaseline struct{ inner *windowlease.HiddenBaseline }
 
 type RecordingBarVisibilitySuppression struct{ *windowlease.HiddenLease }
 
-// RecordingBarPromptBaseline prefers the established app-wide lease from an
-// empty visible baseline. If an older recorder window is still present, it
-// may instead hold a focus-protected per-window baseline for a distinct new
-// recorder window.
+// RecordingBarPromptBaseline holds a focus-protected, per-window baseline
+// for the distinct recorder window created by the voice prompt.
 type RecordingBarPromptBaseline struct {
-	visibility *RecordingBarVisibilityBaseline
-	window     *RecordingBarBaseline
+	window *RecordingBarBaseline
 }
 
 type RecordingBarPromptSuppression interface {
@@ -34,21 +30,14 @@ type RecordingBarPromptSuppression interface {
 	Restore(context.Context) error
 }
 
-// CaptureRecordingBarPromptBaseline keeps the normal empty-app AXHidden path
-// and enables per-window observation only for a visibility conflict. The
-// fallback never changes AXHidden and requires exact process/window identity.
+// CaptureRecordingBarPromptBaseline binds prompt suppression to a newly
+// created, exactly classified recorder window. It never changes app-wide
+// AXHidden state.
 func CaptureRecordingBarPromptBaseline(pid int32, expectedExecutable string) *RecordingBarPromptBaseline {
 	return captureRecordingBarPromptBaselineNative(pid, expectedExecutable)
 }
 
 func captureRecordingBarPromptBaselineWithProbe(pid int32, checkIdentity func() error, probe windowlease.Probe) (*RecordingBarPromptBaseline, error) {
-	baseline, err := windowlease.CaptureHiddenBaseline(pid, checkIdentity, probe)
-	if err == nil {
-		return &RecordingBarPromptBaseline{visibility: &RecordingBarVisibilityBaseline{inner: baseline}}, nil
-	}
-	if !errors.Is(err, windowlease.ErrVisibilityConflict) {
-		return nil, err
-	}
 	windowBaseline, err := windowlease.CaptureFocusProtectedBaseline(pid, checkIdentity, probe)
 	if err != nil {
 		return nil, err
@@ -60,9 +49,6 @@ func (b *RecordingBarPromptBaseline) PrepareObservation() error {
 	if b == nil {
 		return windowlease.ErrVisibilityUnavailable
 	}
-	if b.visibility != nil {
-		return b.visibility.PrepareObservation()
-	}
 	if b.window != nil {
 		return b.window.PrepareObservation()
 	}
@@ -73,9 +59,6 @@ func (b *RecordingBarPromptBaseline) CloseObservation() {
 	if b == nil {
 		return
 	}
-	if b.visibility != nil {
-		b.visibility.CloseObservation()
-	}
 	if b.window != nil {
 		b.window.CloseObservation()
 	}
@@ -84,9 +67,6 @@ func (b *RecordingBarPromptBaseline) CloseObservation() {
 func (b *RecordingBarPromptBaseline) Suppress(ctx context.Context) (RecordingBarPromptSuppression, PresentationOutcome, error) {
 	if b == nil {
 		return nil, windowlease.OutcomeUnavailable, ErrPresentationUnavailable
-	}
-	if b.visibility != nil {
-		return b.visibility.Suppress(ctx)
 	}
 	if b.window != nil {
 		return b.window.suppressWithPrepaint(ctx)

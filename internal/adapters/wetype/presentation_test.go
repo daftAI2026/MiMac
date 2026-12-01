@@ -49,10 +49,85 @@ func TestWeTypeSuppressesOnlyTheSessionNewVoiceWindowAndRestoresIt(t *testing.T)
 	}
 }
 
-func TestWeTypePromptPrefersExistingVisibilityLeaseForEmptyApp(t *testing.T) {
+func TestWeTypePromptUsesPerWindowLeaseForEmptyApp(t *testing.T) {
 	baseline := captureWeTypePromptBaseline(t, newRecordingProbe())
-	if baseline.visibility == nil || baseline.window != nil {
-		t.Fatalf("empty-app prompt baseline = (visibility=%v, window=%v), want established AXHidden path", baseline.visibility != nil, baseline.window != nil)
+	if baseline.window == nil {
+		t.Fatal("empty-app prompt did not capture a focus-protected per-window baseline")
+	}
+}
+
+func TestWeTypePromptParksOnlyTheNewRecorderAndRestoresIt(t *testing.T) {
+	const pid = int32(4162)
+	probe := newRecordingProbe()
+	candidate := testWeTypeWindow(34554, pid, 510, 32, true, []string{"AXButton", "AXImage", "AXStaticText"})
+	candidate.Position = windowlease.Point{X: 676, Y: 321}
+	candidate.Frame.Origin = candidate.Position
+	probe.setWindow(candidate)
+
+	baseline := captureWeTypePromptBaseline(t, probe)
+	if err := baseline.PrepareObservation(); err != nil {
+		t.Fatalf("PrepareObservation() error = %v", err)
+	}
+	recorder := testWeTypeWindow(52574, pid, 200, 130, true, nil)
+	recorder.OnScreen = false
+	recorder.Position = windowlease.Point{X: -640, Y: -360}
+	recorder.Frame.Origin = recorder.Position
+	probe.setWindow(recorder)
+	probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, recorder.Element)
+
+	suppression, outcome, err := baseline.Suppress(context.Background())
+	lease, ok := suppression.(*RecordingBarSuppression)
+	if err != nil || outcome != windowlease.OutcomeSuppressed || !ok {
+		t.Fatalf("Suppress() = (lease=%T, outcome=%q, err=%v), want the exact new recorder parked", suppression, outcome, err)
+	}
+	if got := probe.window(recorder.ID).Position; got != (windowlease.Point{X: -1000000, Y: -1000000}) {
+		t.Fatalf("recording AXPosition = %+v, want its off-screen park", got)
+	}
+	if got := probe.window(candidate.ID).Position; got != candidate.Position {
+		t.Fatalf("candidate AXPosition = %+v, want unchanged %+v", got, candidate.Position)
+	}
+	if got := probe.visibilityWriteCount(); got != 0 {
+		t.Fatalf("app-wide AXHidden writes = %d, want zero", got)
+	}
+	if err := lease.Lease.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	if got := probe.window(recorder.ID).Position; got != recorder.Position {
+		t.Fatalf("recording AXPosition after restore = %+v, want original %+v", got, recorder.Position)
+	}
+	if got := probe.window(candidate.ID).Position; got != candidate.Position {
+		t.Fatalf("candidate AXPosition after restore = %+v, want unchanged %+v", got, candidate.Position)
+	}
+	if got := probe.visibilityWriteCount(); got != 0 {
+		t.Fatalf("app-wide AXHidden writes after restore = %d, want zero", got)
+	}
+}
+
+func TestWeTypePromptRestoreDoesNotOverrideUserMove(t *testing.T) {
+	const pid = int32(4162)
+	probe := newRecordingProbe()
+	baseline := captureWeTypePromptBaseline(t, probe)
+	recorder := testWeTypeWindow(52574, pid, 200, 130, true, nil)
+	probe.setWindow(recorder)
+	suppression, outcome, err := baseline.Suppress(context.Background())
+	lease, ok := suppression.(*RecordingBarSuppression)
+	if err != nil || outcome != windowlease.OutcomeSuppressed || !ok {
+		t.Fatalf("Suppress() = (lease=%T, outcome=%q, err=%v), want the exact recorder parked", suppression, outcome, err)
+	}
+
+	userPosition := windowlease.Point{X: 744, Y: 408}
+	moved := probe.window(recorder.ID)
+	moved.Position = userPosition
+	moved.Frame.Origin = userPosition
+	probe.setWindow(moved)
+	if err := lease.Lease.Restore(context.Background()); !errors.Is(err, windowlease.ErrMovedByUser) {
+		t.Fatalf("Restore() after user move = %v, want ErrMovedByUser", err)
+	}
+	if got := probe.window(recorder.ID).Position; got != userPosition {
+		t.Fatalf("recording AXPosition after user move = %+v, want preserved %+v", got, userPosition)
+	}
+	if got := probe.visibilityWriteCount(); got != 0 {
+		t.Fatalf("app-wide AXHidden writes = %d, want zero", got)
 	}
 }
 
@@ -62,8 +137,8 @@ func TestWeTypeFastNextPressPrepaintsOnlyNewWindowWhileOldRecorderRemains(t *tes
 	old := testWeTypeWindow(52574, pid, 200, 130, true, nil)
 	probe.setWindow(old)
 	baseline := captureWeTypePromptBaseline(t, probe)
-	if baseline.visibility != nil || baseline.window == nil {
-		t.Fatalf("busy-app prompt baseline = (visibility=%v, window=%v), want per-window fallback", baseline.visibility != nil, baseline.window != nil)
+	if baseline.window == nil {
+		t.Fatal("busy-app prompt did not capture a focus-protected per-window baseline")
 	}
 	if err := baseline.PrepareObservation(); err != nil {
 		t.Fatalf("PrepareObservation() error = %v", err)
@@ -109,7 +184,7 @@ func TestWeTypeBusyFallbackLeavesExistingOffscreenWindowIDAlone(t *testing.T) {
 	probe.setWindow(old)
 	baseline := captureWeTypePromptBaseline(t, probe)
 	if baseline.window == nil {
-		t.Fatal("off-screen old window did not select the per-window fallback")
+		t.Fatal("off-screen old window did not select a per-window baseline")
 	}
 	if err := baseline.PrepareObservation(); err != nil {
 		t.Fatalf("PrepareObservation() error = %v", err)
@@ -180,7 +255,7 @@ func TestWeTypeBusyFallbackRejectsFocusChangeBeforeAnyPositionWrite(t *testing.T
 	probe.setWindow(testWeTypeWindow(52574, pid, 200, 130, true, nil))
 	baseline := captureWeTypePromptBaseline(t, probe)
 	if baseline.window == nil {
-		t.Fatal("visible old recorder did not select the per-window fallback")
+		t.Fatal("visible old recorder did not receive a per-window baseline")
 	}
 	if err := baseline.PrepareObservation(); err != nil {
 		t.Fatalf("PrepareObservation() error = %v", err)
@@ -448,14 +523,12 @@ func TestWeTypeReparkUsesOneBoundSnapshotWithoutRepeatedIdentityChecks(t *testin
 func TestWeTypeDoesNotReparkUserMoveAndDoesNotReenableLater(t *testing.T) {
 	const pid = int32(4162)
 	probe := newRecordingProbe()
-	baseline, err := windowlease.CaptureBaseline(pid, func() error { return nil }, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	baseline := captureWeTypePromptBaseline(t, probe)
 	probe.setWindow(testWeTypeWindow(52574, pid, 200, 130, true, nil))
-	lease, _, err := (&RecordingBarBaseline{inner: baseline}).Suppress(context.Background())
-	if err != nil || lease == nil {
-		t.Fatalf("Suppress() = (%v, %v), want lease", lease != nil, err)
+	suppression, outcome, err := baseline.Suppress(context.Background())
+	lease, ok := suppression.(*RecordingBarSuppression)
+	if err != nil || outcome != windowlease.OutcomeSuppressed || !ok {
+		t.Fatalf("Suppress() = (lease=%T, outcome=%q, err=%v), want prompt window lease", suppression, outcome, err)
 	}
 	probe.querySignal = make(chan struct{}, 4)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -483,6 +556,9 @@ func TestWeTypeDoesNotReparkUserMoveAndDoesNotReenableLater(t *testing.T) {
 	}
 	if got := probe.writeCount(); got != 1 {
 		t.Fatalf("AX writes = %d, want only the initial park after an unrecognized move", got)
+	}
+	if got := probe.visibilityWriteCount(); got != 0 {
+		t.Fatalf("app-wide AXHidden writes = %d, want zero", got)
 	}
 }
 

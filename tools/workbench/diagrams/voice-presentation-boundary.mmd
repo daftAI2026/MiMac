@@ -93,13 +93,10 @@ flowchart TD
     lateWait -->|会话结束或通知流关闭| leave
     baseline -->|Background context 或无通知观察器；固定限时到期| leave
     exclusive -->|微信| wx["本会话预先核对微信进程、编辑器前台和窗口"]
-    wx --> created["建窗通知携带原窗；核对微信进程、窗体特征、唯一窗口与编辑器焦点"]
-    created -->|复查时已显示，沿用同一窗口| wxHide["暂时隐藏微信输入法的浮窗"]
-    created -->|仍在屏外且满足原窗校验| wxHide
-    wxHide --> wxRestore["微信自行收起同一录音窗后恢复可见性"]
-    wx -->|已有微信窗口| wxExisting["记录现有窗口 ID，先订阅建窗，再触发听写"]
-    wxExisting -->|新录音窗可见、身份唯一且外部焦点仍相同| wxPark["只移动本次新窗；原窗收起后复位"]
-    wxExisting -->|旧 ID、焦点变化或归属不明| leave
-    wx -->|身份或焦点不确定| leave
+    wx --> wxExisting["记录可见与屏外窗口 ID，订阅建窗后触发听写"]
+    wxExisting --> created["以建窗通知和窗口列表核对本次新录音窗及编辑器焦点"]
+    created -->|唯一录音窗，仍在同一编辑器| wxPark["只移动该录音窗，保持候选窗原位"]
+    wxPark --> wxRestore["同一窗收起后归还位置；保留用户自行移动的位置"]
+    created -->|旧 ID、焦点变化或身份不明| leave
     exclusive -->|其他工具| leave
     baseline -->|候选窗或匹配不确定| leave["保留原窗"]
