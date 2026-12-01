@@ -136,6 +136,7 @@ func (s *shell) showSettings() {
 	s.syncNavigation()
 	s.syncGeneralControls()
 	s.report.WindowsCreated++
+	s.refreshHistoryPanel()
 	if !s.deviceReadBusy && s.monitor == nil && !s.deviceNeedsPermission && !s.deviceNeedsRestart {
 		s.detectDevice()
 	}
@@ -152,6 +153,7 @@ func (s *shell) showSettings() {
 			s.navigation = nil
 		}
 		s.releaseSettingsAssets()
+		s.closeHistoryPage()
 		s.endShortcutRecording()
 		s.window = nil
 		s.report.WindowsClosed++
@@ -453,6 +455,7 @@ func main() {
 		}
 		s.savePendingPermissionGuide()
 		s.closing = true
+		s.stopHistoryPlayback()
 		s.stopHistoryObservation()
 		if s.historyCancel != nil {
 			s.historyCancel()

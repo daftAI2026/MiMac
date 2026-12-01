@@ -55,6 +55,7 @@ const (
 	pageMappings settingsPage = "按键映射"
 	pageDevice   settingsPage = "设备"
 	pageVoice    settingsPage = "语音工具"
+	pageHistory  settingsPage = "听写记录"
 	pagePlugins  settingsPage = "插件"
 )
 
@@ -110,6 +111,8 @@ func (s *shell) settings(c *ui.Context) {
 							s.deviceSettings(c, a)
 						case pageVoice:
 							s.voiceSettings(c, a)
+						case pageHistory:
+							s.historySettings(c, a)
 						case pagePlugins:
 							s.pluginSettings(c, a)
 						}

@@ -89,5 +89,5 @@ flowchart LR
     finalResult -->|开了点阵字幕；同一可见会话| finalCaption["本句最终字幕"]
     finalResult -->|提供器返回整句；当前会话仍拥有投递| checkedWrite["复核已固定的目标与选区后写入一次"]
     checkedWrite -->|已无可写目标| explicitCopy["菜单栏保留待复制的一句"]
-    history --> panelHistory["菜单栏：听写记录"]
+    history --> panelHistory["主窗口：听写记录（菜单栏快捷入口共用）"]
     panelHistory -->|录音未转写或只有编辑器回执| localTranscript["主动重新转写更新原条目"]

@@ -33,8 +33,11 @@ type historyPress struct {
 
 type dictationHistoryState struct {
 	historyObserved                     *historyPress
-	historyWindow                       *mygo.Window
+	historyVisibleCount                 int
+	historyReadSequence                 uint64
+	historyRefreshPending               bool
 	historyRows                         []historyPanelEntry
+	historyPlayback                     historyPlaybackState
 	historyError                        string
 	historyLoading, historyTranscribing bool
 	historyTextEpoch, historyAudioEpoch uint64
@@ -88,8 +91,8 @@ func (s *shell) beginHistoryPress(token bridge.SessionToken) *historyPress {
 
 func (s *shell) setHistoryError(message string) {
 	s.historyError = message
-	if s.historyWindow != nil {
-		s.historyWindow.Invalidate()
+	if s.page == pageHistory && s.window != nil {
+		s.window.Invalidate()
 	}
 }
 
@@ -200,9 +203,7 @@ func (s *shell) historyMutationFinished(err error) {
 			s.setHistoryError("听写记录未能保存更改")
 			return
 		}
-		if s.historyWindow != nil {
-			s.refreshHistoryPanel()
-		}
+		s.refreshHistoryPanel()
 	})
 }
 
@@ -236,10 +237,16 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 }
 
 func (s *shell) refreshHistoryPanel() {
-	win := s.historyWindow
-	if win == nil {
+	win := s.window
+	if s.page != pageHistory || win == nil {
 		return
 	}
+	if s.historyLoading {
+		s.historyRefreshPending = true
+		return
+	}
+	s.historyReadSequence++
+	sequence := s.historyReadSequence
 	s.historyLoading = true
 	if !s.queueHistory(func(store *dictationhistory.Store, err error) {
 		var rows []historyPanelEntry
@@ -251,10 +258,14 @@ func (s *shell) refreshHistoryPanel() {
 			}
 		}
 		mygo.RunOnMain(func() {
-			if s.closing || s.historyWindow != win {
+			if s.closing || s.window != win || s.page != pageHistory || s.historyReadSequence != sequence {
 				return
 			}
 			s.historyLoading = false
+			if s.historyRefreshPending {
+				s.historyRefreshPending = false
+				s.refreshHistoryPanel()
+			}
 			if err != nil {
 				s.setHistoryError("暂时无法读取听写记录")
 				return
@@ -303,7 +314,7 @@ func (s *shell) historyPanelActions() historyPanelActions {
 		Snapshot: func() historyPanelSnapshot {
 			p := s.preferencesState.value
 			return historyPanelSnapshot{TextEnabled: p.KeepDictationText, AudioEnabled: p.KeepDictationAudio, Loading: s.historyLoading,
-				Busy: s.historyTranscribing, Error: s.historyError, Entries: s.historyRows}
+				Busy: s.historyTranscribing, Error: s.historyError, PlayingID: s.historyPlayback.playingID, Entries: s.historyRows}
 		},
 		SetTextEnabled:  func(on bool) { s.setHistoryRetention(false, on) },
 		SetAudioEnabled: func(on bool) { s.setHistoryRetention(true, on) },
@@ -317,20 +328,11 @@ func (s *shell) historyPanelActions() historyPanelActions {
 				}
 			}
 		},
-		OpenRecording: func(id string) {
-			s.queueHistory(func(store *dictationhistory.Store, err error) {
-				var path string
-				if err == nil {
-					path, err = store.AudioPath(id)
-				}
-				mygo.RunOnMain(func() {
-					if !s.closing && (err != nil || mygo.Shell.OpenPath(path) != nil) {
-						s.setHistoryError("无法打开此录音")
-					}
-				})
-			})
-		},
+		PlayRecording: s.playHistoryRecording,
 		DeleteEntry: func(id string) {
+			if s.historyPlayback.playingID == id {
+				s.stopHistoryPlayback()
+			}
 			s.queueHistory(func(store *dictationhistory.Store, err error) {
 				if err == nil {
 					err = store.Delete(id)

@@ -286,31 +286,61 @@ func (s *Store) AudioPath(id string) (string, error) {
 	if s == nil {
 		return "", errors.New("dictationhistory: nil store")
 	}
+	f, err := s.OpenAudioWAV(id)
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("dictationhistory: close WAV: %w", err)
+	}
+	return path, nil
+}
+
+// OpenAudioWAV opens one record's private, validated PCM WAV and returns the
+// file handle at its beginning. The caller owns the handle; a streaming audio
+// player can close it when playback stops. Keeping the handle open also makes
+// deletion safe while a player is retiring on the same private record.
+func (s *Store) OpenAudioWAV(id string) (*os.File, error) {
+	if s == nil {
+		return nil, errors.New("dictationhistory: nil store")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.readRecordLocked(id); err != nil {
-		return "", err
+	record, err := s.readRecordLocked(id)
+	if err != nil {
+		return nil, err
 	}
 	path := filepath.Join(s.root, id, "audio.wav")
 	f, info, err := openPrivateRegular(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", ErrAudioNotFound
+		return nil, ErrAudioNotFound
 	}
 	if err != nil {
-		return "", fmt.Errorf("dictationhistory: inspect WAV: %w", err)
+		return nil, fmt.Errorf("dictationhistory: open WAV stream: %w", err)
 	}
-	defer f.Close()
+	closeOnError := true
+	defer func() {
+		if closeOnError {
+			_ = f.Close()
+		}
+	}()
 	if info.Size() < wavHeaderBytes || info.Size() > MaxPCMBytes+wavHeaderBytes {
-		return "", ErrInvalidWAV
+		return nil, ErrInvalidWAV
 	}
-	header := make([]byte, wavHeaderBytes)
-	if _, err := io.ReadFull(f, header); err != nil {
-		return "", ErrInvalidWAV
+	var header [wavHeaderBytes]byte
+	if _, err := io.ReadFull(f, header[:]); err != nil {
+		return nil, ErrInvalidWAV
 	}
-	if _, err := validateWAVHeader(header, info.Size()); err != nil {
-		return "", err
+	rate, err := validateWAVHeader(header[:], info.Size())
+	if err != nil || rate != record.AudioSampleRate {
+		return nil, ErrInvalidWAV
 	}
-	return path, nil
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("dictationhistory: rewind WAV stream: %w", err)
+	}
+	closeOnError = false
+	return f, nil
 }
 
 // UpdateTranscript updates only an existing row. It never creates or revives

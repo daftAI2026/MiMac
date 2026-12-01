@@ -61,6 +61,7 @@ var sidebarEntries = []struct {
 }{
 	{pageMappings, "point.topleft.down.curvedto.point.bottomright.up"},
 	{pageVoice, "mic"},
+	{pageHistory, "clock.arrow.circlepath"},
 	{pageDevice, deviceIconSymbol},
 	{pagePlugins, "puzzlepiece.extension"},
 	{pageGeneral, "gearshape"},

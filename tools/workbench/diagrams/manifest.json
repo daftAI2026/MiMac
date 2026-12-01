@@ -74,6 +74,7 @@
       "cmd/mimac/voice_prompt_presentation.go",
       "cmd/mimac/interrupted_dictation.go",
       "cmd/mimac/history_panel.go",
+      "cmd/mimac/history_playback.go",
       "internal/dictationhistory/store.go",
       "cmd/mimac/prepared_audio.go",
       "cmd/mimac/voice_io_trace.go",

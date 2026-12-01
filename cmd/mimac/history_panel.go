@@ -26,6 +26,7 @@ type historyPanelSnapshot struct {
 	Busy         bool
 	Error        string
 	Status       string
+	PlayingID    string
 	Entries      []historyPanelEntry
 }
 
@@ -35,65 +36,44 @@ type historyPanelActions struct {
 	SetAudioEnabled     func(bool)
 	CopyText            func(string)
 	PlayRecording       func(string)
-	OpenRecording       func(string)
 	DeleteEntry         func(string)
 	TranscribeWithApple func(string)
 }
 
-const historyPanelTitle = "听写记录"
+const historyPageSize = 30
 
-// showHistoryPanel owns only the history window. The native tray remains the
-// host entry point, while the panel reads its snapshot from the shell cache.
+// The tray shortcut and the sidebar open the same page in the main window.
 func (s *shell) showHistoryPanel() {
 	if s == nil || s.closing {
 		return
 	}
-	if window := s.historyWindow; window != nil && !window.IsDestroyed() {
-		window.Invalidate()
-		window.Show()
-		s.refreshHistoryPanel()
-		return
-	}
+	s.navigate(pageHistory)
+	s.showSettings()
+}
 
+func (s *shell) closeHistoryPage() {
+	s.stopHistoryPlayback()
+	s.historyVisibleCount = 0
+	s.historyRows = nil
+	s.historyLoading = false
+	s.historyRefreshPending = false
+}
+
+func (s *shell) historySettings(c *ui.Context, a appearance) {
 	actions := s.historyPanelActions()
-	var window *mygo.Window
-	window = mygo.NewWindow(mygo.WindowOptions{
-		Title: historyPanelTitle, Width: windowWidth, Height: windowHeight,
-		MinWidth: windowMinWidth, MinHeight: windowMinHeight,
-		Content: ui.View(func(c *ui.Context) { s.historyPanelView(c, window, actions) }),
-	})
-	s.historyWindow = window
-	window.OnClosed(func() {
-		if s.historyWindow == window {
-			s.historyWindow = nil
-			s.historyRows = nil
-		}
-	})
-	s.refreshHistoryPanel()
-}
-
-func (s *shell) historyPanelView(c *ui.Context, window *mygo.Window, actions historyPanelActions) {
-	snapshot := historyPanelSnapshot{}
-	if actions.Snapshot != nil {
-		snapshot = actions.Snapshot()
+	snapshot := actions.Snapshot()
+	historyRetentionSection(c, a, actions, snapshot)
+	visible := min(len(snapshot.Entries), max(historyPageSize, s.historyVisibleCount))
+	more := len(snapshot.Entries) > visible
+	snapshot.Entries = snapshot.Entries[:visible]
+	historyEntriesSection(c, a, s.window, actions, snapshot)
+	if more && appButton(c, a, "显示更早的记录", false).Clicked() {
+		s.historyVisibleCount = visible + historyPageSize
+		c.Invalidate()
 	}
-
-	a := appAppearance(c.Theme().Dark, s.preferencesState.value.TextSize)
-	c.SetTheme(&a.theme)
-	ui.Column(c).Fill().Padding(settingsPaneTop, settingsPaneInset).Gap(spaceMD).Children(func() {
-		ui.Column(c).FillWidth().Gap(spaceXS).Shrink(0).Children(func() {
-			ui.Text(c, historyPanelTitle).FontSize(a.fonts.title).FontWeight(600).Role(ui.RoleHeading).Level(1)
-		})
-		ui.Scroll(c).Grow(1).Basis(0).FillWidth().MinHeight(0).Children(func() {
-			ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(func() {
-				historyRetentionSection(c, a, window, actions, snapshot)
-				historyEntriesSection(c, a, window, actions, snapshot)
-			})
-		})
-	})
 }
 
-func historyRetentionSection(c *ui.Context, a appearance, window *mygo.Window, actions historyPanelActions, snapshot historyPanelSnapshot) {
+func historyRetentionSection(c *ui.Context, a appearance, actions historyPanelActions, snapshot historyPanelSnapshot) {
 	ui.Column(c).FillWidth().Gap(spaceSM).Children(func() {
 		ui.Text(c, "保存选项").FontSize(a.fonts.body).FontWeight(600)
 		settingsGroup(c, a, func() {
@@ -101,7 +81,6 @@ func historyRetentionSection(c *ui.Context, a appearance, window *mygo.Window, a
 				historyRetentionRow(c, a, "保存最终文字", "history-save-text", snapshot.TextEnabled, actions.SetTextEnabled)
 				sectionLine(c, a)
 				historyRetentionRow(c, a, "保留录音", "history-save-audio", snapshot.AudioEnabled, actions.SetAudioEnabled)
-				ui.Text(c, "已保存的文字和录音可逐条删除。").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 			})
 		})
 	})
@@ -134,7 +113,7 @@ func historyEntriesSection(c *ui.Context, a appearance, window *mygo.Window, act
 			message := "还没有保存的听写记录。"
 			if snapshot.Loading {
 				message = "正在读取听写记录…"
-			} else if snapshot.Error == "" {
+			} else if snapshot.Error == "" && !snapshot.TextEnabled && !snapshot.AudioEnabled {
 				message = "开启文字或录音保存后，新记录会显示在这里。"
 			}
 			settingsGroup(c, a, func() {
@@ -144,13 +123,13 @@ func historyEntriesSection(c *ui.Context, a appearance, window *mygo.Window, act
 		}
 		ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
 			for _, entry := range snapshot.Entries {
-				historyEntryCard(c, a, window, actions, entry, snapshot.Busy)
+				historyEntryCard(c.Key("history/"+entry.ID), a, window, actions, entry, snapshot.Busy, snapshot.PlayingID == entry.ID)
 			}
 		})
 	})
 }
 
-func historyEntryCard(c *ui.Context, a appearance, window *mygo.Window, actions historyPanelActions, entry historyPanelEntry, busy bool) {
+func historyEntryCard(c *ui.Context, a appearance, window *mygo.Window, actions historyPanelActions, entry historyPanelEntry, busy, playing bool) {
 	settingsGroup(c, a, func() {
 		ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Padding(settingsRowPadding, 0).Children(func() {
 			ui.Row(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
@@ -158,8 +137,6 @@ func historyEntryCard(c *ui.Context, a appearance, window *mygo.Window, actions 
 				if entry.ToolName != "" {
 					ui.Text(c, entry.ToolName).SingleLine().Shrink(1).MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 				}
-				ui.Box(c).Grow(1)
-				historyEntryActions(c, a, window, actions, entry, busy)
 			})
 			if strings.TrimSpace(entry.Text) != "" {
 				ui.Text(c, entry.Text).FillWidth().MinWidth(0).FontSize(a.fonts.body)
@@ -174,34 +151,35 @@ func historyEntryCard(c *ui.Context, a appearance, window *mygo.Window, actions 
 			if entry.TranscriptSource != "" {
 				ui.Text(c, "文字来源："+entry.TranscriptSource).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 			}
+			ui.Row(c).FillWidth().Gap(spaceSM).Children(func() {
+				historyEntryActions(c, a, window, actions, entry, busy, playing)
+			})
 		})
 	})
 }
 
-func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actions historyPanelActions, entry historyPanelEntry, busy bool) {
+func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actions historyPanelActions, entry historyPanelEntry, busy, playing bool) {
 	if strings.TrimSpace(entry.Text) != "" && actions.CopyText != nil {
 		if appButton(c, a, "复制文字", busy).Clicked() && !busy {
 			actions.CopyText(entry.ID)
-			window.Invalidate()
+			c.Invalidate()
 		}
 	}
 	if entry.RecordingAvailable {
-		switch {
-		case actions.PlayRecording != nil:
-			if appButton(c, a, "播放录音", busy).Clicked() && !busy {
-				actions.PlayRecording(entry.ID)
-				window.Invalidate()
+		if actions.PlayRecording != nil {
+			label := "播放录音"
+			if playing {
+				label = "停止播放"
 			}
-		case actions.OpenRecording != nil:
-			if appButton(c, a, "打开录音", busy).Clicked() && !busy {
-				actions.OpenRecording(entry.ID)
-				window.Invalidate()
+			if appButton(c, a, label, false).Clicked() {
+				actions.PlayRecording(entry.ID)
+				c.Invalidate()
 			}
 		}
 		if (entry.Text == "" || entry.EditorConfirmed) && actions.TranscribeWithApple != nil {
 			if appButton(c, a, "用 Apple 转写", busy).Clicked() && !busy {
 				actions.TranscribeWithApple(entry.ID)
-				window.Invalidate()
+				c.Invalidate()
 			}
 		}
 	}

@@ -3,6 +3,7 @@ package dictationhistory
 import (
 	"encoding/binary"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -65,6 +66,41 @@ func TestSavePersistsPrivateRecordAndWAVAcrossOpen(t *testing.T) {
 	path, err := reopened.AudioPath(id)
 	if err != nil || path != filepath.Join(root, id, "audio.wav") {
 		t.Fatalf("AudioPath = %q, %v", path, err)
+	}
+}
+
+func TestOpenAudioWAVReturnsOwnedStreamAtBeginning(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "history")
+	store, err := Open(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := mustNewID(t)
+	if err := store.Save(Record{ID: id, TranscriptState: TranscriptUnavailable}, &WAV{
+		SampleRate: 16000,
+		Samples:    []int16{0, 0, 0, 0},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	stream, err := store.OpenAudioWAV(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	position, err := stream.Seek(0, io.SeekCurrent)
+	if err != nil || position != 0 {
+		t.Fatalf("stream position = %d, %v; want beginning", position, err)
+	}
+	header := make([]byte, 12)
+	if _, err := io.ReadFull(stream, header); err != nil {
+		t.Fatal(err)
+	}
+	if string(header[:4]) != "RIFF" || string(header[8:12]) != "WAVE" {
+		t.Fatalf("stream header = %q", header)
+	}
+	if got, want := stream.Name(), filepath.Join(root, id, "audio.wav"); got != want {
+		t.Fatalf("stream path = %q, want %q", got, want)
 	}
 }
 
