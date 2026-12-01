@@ -517,7 +517,7 @@ func TestUnsupportedCapabilityWithdrawsWhenFocusChanges(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		followUnsupportedMarkedRange(ctx, field, nil, update, func(MarkedTextWatchStatus) {})
+		followUnobservableComposition(ctx, field, nil, update, func(MarkedTextWatchStatus) {})
 	}()
 	select {
 	case got := <-updates:
@@ -573,7 +573,7 @@ func TestUnsupportedCapabilityStaysIneligibleWhenEditableStateIsUnknownOrRelease
 				updates = append(updates, eligible)
 			})
 			update(false)
-			followUnsupportedMarkedRange(ctx, field, func() bool { return tc.released }, update, func(MarkedTextWatchStatus) {})
+			followUnobservableComposition(ctx, field, func() bool { return tc.released }, update, func(MarkedTextWatchStatus) {})
 			for _, eligible := range updates {
 				if eligible {
 					t.Fatalf("unverified state became eligible: %v", updates)
@@ -602,7 +602,7 @@ func TestUnsupportedCapabilityWithdrawsAtRelease(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		followUnsupportedMarkedRange(ctx, field, released.Load, update, func(MarkedTextWatchStatus) {})
+		followUnobservableComposition(ctx, field, released.Load, update, func(MarkedTextWatchStatus) {})
 	}()
 	select {
 	case got := <-updates:
@@ -832,7 +832,7 @@ func TestHistoryWatcherSkipsNewCompositionAfterKeyRelease(t *testing.T) {
 	defer cancel()
 	var drafts, commits int
 	followMarkedComposition(ctx, field, func(string) { drafts++ }, func(MarkedTextWatchStatus) {},
-		func() bool { return true }, func(string) { commits++ })
+		func() bool { return true }, func(string) { commits++ }, nil)
 	if drafts != 0 || commits != 0 || len(m.parameterQueries) != 0 {
 		t.Fatalf("composition started after release: drafts=%d commits=%d text reads=%d", drafts, commits, len(m.parameterQueries))
 	}
@@ -853,8 +853,46 @@ func TestHistoryWatcherFinishesTheCompositionObservedWhileHeld(t *testing.T) {
 			m.markedRanges = []nativeRange{{}}
 			m.markedRangeIndex = 0
 		}
-	}, func(MarkedTextWatchStatus) {}, func() bool { return released }, func(word string) { words = append(words, word) })
+	}, func(MarkedTextWatchStatus) {}, func() bool { return released }, func(word string) { words = append(words, word) }, nil)
 	if len(words) != 1 || words[0] != "字" {
 		t.Fatalf("attributed commits = %v", words)
+	}
+}
+
+func TestLocalCaptionsInVerifiedFieldUntilFirstNativeDraft(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ranges []nativeRange
+		want   string
+	}{
+		{"no value for entire press", nil, "local"},
+		{"empty then native composition", []nativeRange{{}, {}, {length: 1}, {length: 1}}, "local,withdraw,字"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMarkedMockAX("字", tc.ranges...)
+			m.editableKnown, m.editable = true, true
+			field := m.newField(t, 0)
+			ctx, cancel := context.WithTimeout(context.Background(), 320*time.Millisecond)
+			defer cancel()
+			var events []string
+			update := newMarkedTextEligibilityUpdater(ctx, nil, func(eligible bool) {
+				if eligible {
+					events = append(events, "local")
+				} else if len(events) != 0 {
+					events = append(events, "withdraw")
+				}
+			})
+			update(false)
+			followMarkedComposition(ctx, field, func(draft string) {
+				events = append(events, draft)
+				cancel()
+			}, func(MarkedTextWatchStatus) {}, nil, nil, update)
+			if got := strings.Join(events, ","); got != tc.want {
+				t.Fatalf("caption source events = %q, want %q", got, tc.want)
+			}
+			if tc.ranges == nil && len(m.parameterQueries) != 0 {
+				t.Fatalf("read editor text from an empty composition: %v", m.parameterQueries)
+			}
+		})
 	}
 }

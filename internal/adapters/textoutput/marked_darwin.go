@@ -15,8 +15,8 @@ import (
 var errMarkedTextUnsupported = errors.New("textoutput: native marked text query unsupported")
 
 // Keep the exact unsupported AXTextInputMarkedRange case distinguishable from
-// AXStringForRange being unavailable. Both disable marked-text observation,
-// but only the former says anything about the editor's caption capability.
+// AXStringForRange being unavailable. A missing attribute at either stage
+// stops native drafts; a changed or secure field stops both caption sources.
 var errMarkedRangeUnsupported = fmt.Errorf("%w: AXTextInputMarkedRange", errMarkedTextUnsupported)
 
 // WatchMarkedText observes only the composition that begins in the original
@@ -34,8 +34,9 @@ func WatchMarkedTextWithStatus(ctx context.Context, onDraft func(string), onStat
 }
 
 // WatchMarkedTextWithEligibility observes the same marked-text session while
-// also reporting whether the original field has explicitly unsupported
-// AXTextInputMarkedRange. Eligibility is false immediately and whenever the
+// also reporting when local captions may supply the original field's missing
+// draft. Native composition takes over on its first verified text. Eligibility
+// is false initially and whenever the
 // focused field is unknown, changed, secure, or cannot be verified. It never
 // reads editor text to determine eligibility. It uses the same native observer
 // as text and status observation.
@@ -139,7 +140,7 @@ func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft fu
 		status := markedTextWatchStatusForError(verifiedErr)
 		report(status)
 		if updateEligibility != nil && errors.Is(verifiedErr, errMarkedRangeUnsupported) {
-			followUnsupportedMarkedRange(ctx, field, released, updateEligibility, report)
+			followUnobservableComposition(ctx, field, released, updateEligibility, report)
 		}
 		return
 	}
@@ -148,15 +149,15 @@ func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft fu
 		return
 	}
 	report(MarkedTextWatchActive)
-	if onDraft == nil && committed == nil {
+	if onDraft == nil && committed == nil && updateEligibility == nil {
 		return
 	}
-	if rangeUnsupported := followMarkedComposition(ctx, field, onDraft, report, released, committed); rangeUnsupported && updateEligibility != nil {
-		followUnsupportedMarkedRange(ctx, field, released, updateEligibility, report)
+	if textUnavailable := followMarkedComposition(ctx, field, onDraft, report, released, committed, updateEligibility); textUnavailable && updateEligibility != nil {
+		followUnobservableComposition(ctx, field, released, updateEligibility, report)
 	}
 }
 
-func followUnsupportedMarkedRange(ctx context.Context, field markedTextField, released func() bool, updateEligibility func(bool), report func(MarkedTextWatchStatus)) {
+func followUnobservableComposition(ctx context.Context, field markedTextField, released func() bool, updateEligibility func(bool), report func(MarkedTextWatchStatus)) {
 	if updateEligibility == nil {
 		return
 	}
@@ -180,7 +181,12 @@ func followUnsupportedMarkedRange(ctx context.Context, field markedTextField, re
 	}
 }
 
-func followMarkedComposition(ctx context.Context, field markedTextField, onDraft func(string), report func(MarkedTextWatchStatus), released func() bool, committed func(string)) bool {
+func followMarkedComposition(ctx context.Context, field markedTextField, onDraft func(string), report func(MarkedTextWatchStatus), released func() bool, committed func(string), updateEligibility func(bool)) bool {
+	// A supported marked range may remain empty for the entire dictation.
+	// Arm the opt-in local reader while this field can supply no native draft.
+	if updateEligibility != nil {
+		updateEligibility(field.capabilityFocusStatus() == MarkedTextWatchActive)
+	}
 	last := ""
 	lastComplete := false
 	// A new composition first seen after release cannot be attributed to
@@ -205,10 +211,19 @@ func followMarkedComposition(ctx context.Context, field markedTextField, onDraft
 			text, stable, err := field.readDraft(&complete)
 			if err != nil {
 				report(markedTextWatchStatusForError(err))
-				return errors.Is(err, errMarkedRangeUnsupported)
+				return updateEligibility != nil && errors.Is(err, errMarkedTextUnsupported)
 			}
 			if ctx.Err() != nil || releasedWithoutDraft() {
 				return false
+			}
+			if updateEligibility != nil {
+				if stable && text != "" {
+					// Stop and clear any local partial before publishing the IME's.
+					updateEligibility(false)
+					updateEligibility = nil
+				} else {
+					updateEligibility(markedTextCapabilityElementStatus(field.api, field.element) == MarkedTextWatchActive)
+				}
 			}
 			if stable && last != text {
 				if committed != nil && text == "" && last != "" && released != nil && released() {
