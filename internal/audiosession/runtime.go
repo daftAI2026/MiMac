@@ -675,7 +675,6 @@ func (r *Runtime) run(s *resource) {
 	var watcher *receiverWatch
 	if s.ctx.Err() == nil && err == nil {
 		r.emit(Completion{Event: bridge.SourcePrepared(s.token, resourceID)})
-		watcher = r.startReceiverWatch(s, resources.WatchReceiver)
 		select {
 		case <-s.gate:
 			if s.ctx.Err() == nil {
@@ -683,6 +682,10 @@ func (r *Runtime) run(s *resource) {
 				// Recheck it before the first staged sample can reach the sink.
 				err = atStage("source_ready", sourceHealth(resources.Source))
 				if err == nil {
+					// Start watching only after Core has opened this token's gate,
+					// so a recoverable receiver stop cannot race !s.gateOpened and
+					// fall through to terminal cancellation of a healthy source.
+					watcher = r.startReceiverWatch(s, resources.WatchReceiver)
 					reader.openDelivery()
 					err = r.copyPCM(s, reader, watcher)
 				}
