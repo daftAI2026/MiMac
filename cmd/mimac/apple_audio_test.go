@@ -134,11 +134,10 @@ func TestAppleBeforeStartRejectsExpiredCaptureAndClosesTarget(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	target := &appleRouteTestTarget{}
 	route := &appleAudioRoute{
-		sessions: make(map[bridge.SessionToken]*appleSessionSink),
-		capture: func() (transcriptTarget, error) {
+		targets: newTranscriptTargetHandoff("apple", func() (transcriptTarget, error) {
 			cancel() // Deterministically model capture returning after its admission budget expired.
 			return target, nil
-		},
+		}),
 	}
 
 	err := route.BeforeStart(ctx)
@@ -148,7 +147,7 @@ func TestAppleBeforeStartRejectsExpiredCaptureAndClosesTarget(t *testing.T) {
 	if target.closeCalls != 1 {
 		t.Fatalf("expired capture target Close calls = %d, want 1", target.closeCalls)
 	}
-	if route.pending != nil {
+	if transcriptHandoffHasPending(route.targets) {
 		t.Fatal("expired capture target was retained for a later session")
 	}
 }

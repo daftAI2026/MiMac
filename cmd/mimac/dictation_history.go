@@ -202,7 +202,7 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 			}
 			post(func() {
 				if !s.closing {
-					s.acceptDictationFinal(token, press, text, dictationhistory.TranscriptSourceEditorCommit)
+					s.acceptDictationFinal(token, press, text, dictationhistory.TranscriptSourceObservedEditor)
 				}
 			})
 		}, onEligibility)
@@ -430,6 +430,9 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 	case dictationhistory.TranscriptSourceEditorCommit:
 		row.EditorConfirmed = true
 		row.TranscriptSource = r.ToolName + "（编辑器确认）"
+	case dictationhistory.TranscriptSourceObservedEditor:
+		row.EditorConfirmed = true
+		row.TranscriptSource = r.ToolName + "（编辑器观察）"
 	case dictationhistory.TranscriptSourceProvider:
 		row.TranscriptSource = r.ToolName
 	case dictationhistory.TranscriptSourceUserLocal:

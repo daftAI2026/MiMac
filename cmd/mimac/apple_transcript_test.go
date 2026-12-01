@@ -601,9 +601,7 @@ func TestAppleRoutePartialRecognizerFailureReopensWithFreshTarget(t *testing.T) 
 	if firstSource.closed.Load() != 1 || firstTarget.closeCalls.Load() != 1 || firstRecognizer.closeCalls.Load() != 1 {
 		t.Fatalf("partial failure cleanup: source=%d target=%d recognizer=%d", firstSource.closed.Load(), firstTarget.closeCalls.Load(), firstRecognizer.closeCalls.Load())
 	}
-	route.mu.Lock()
-	_, retainedFirstToken := route.sessions[firstToken]
-	route.mu.Unlock()
+	retainedFirstToken := transcriptHandoffHasToken(route.targets, firstToken)
 	if retainedFirstToken {
 		t.Fatalf("failed token %v remained in Apple route", firstToken)
 	}
@@ -650,9 +648,7 @@ func TestAppleRoutePartialRecognizerFailureReopensWithFreshTarget(t *testing.T) 
 			firstSource.closed.Load(), firstTarget.closeCalls.Load(), firstRecognizer.closeCalls.Load(),
 			secondSource.closed.Load(), secondTarget.closeCalls.Load(), secondRecognizer.closeCalls.Load())
 	}
-	route.mu.Lock()
-	firstRetained, secondRetained := route.sessions[firstToken] != nil, route.sessions[secondToken] != nil
-	route.mu.Unlock()
+	firstRetained, secondRetained := transcriptHandoffHasToken(route.targets, firstToken), transcriptHandoffHasToken(route.targets, secondToken)
 	if firstRetained || secondRetained {
 		t.Fatalf("completed Apple route retained sessions: first=%t second=%t", firstRetained, secondRetained)
 	}

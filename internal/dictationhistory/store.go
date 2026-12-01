@@ -56,15 +56,20 @@ const (
 type TranscriptSource string
 
 const (
-	TranscriptSourceProvider     TranscriptSource = "provider"
-	TranscriptSourceUserLocal    TranscriptSource = "user_local"
-	TranscriptSourceEditorCommit TranscriptSource = "editor_commit"
+	TranscriptSourceProvider       TranscriptSource = "provider"
+	TranscriptSourceUserLocal      TranscriptSource = "user_local"
+	TranscriptSourceEditorCommit   TranscriptSource = "editor_commit"
+	TranscriptSourceObservedEditor TranscriptSource = "observed_editor"
 )
 
 // CanReplace keeps a late editor observation from replacing a transcript
-// obtained from the full recording. The editor can confirm a shorter prefix.
+// obtained from a provider or local re-transcription. The editor can confirm
+// a shorter prefix; editor observations may refine only another observation.
 func (source TranscriptSource) CanReplace(previous TranscriptSource) bool {
-	return source != TranscriptSourceEditorCommit || previous == "" || previous == TranscriptSourceEditorCommit
+	if source != TranscriptSourceEditorCommit && source != TranscriptSourceObservedEditor {
+		return true
+	}
+	return previous == "" || previous == TranscriptSourceEditorCommit || previous == TranscriptSourceObservedEditor
 }
 
 // Record is keyed by a persistent ID allocated for one accepted press. A

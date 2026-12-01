@@ -517,6 +517,11 @@ func TestDoubaoEditorReceiptUpdatesAudioHistoryWithoutLocalCaptions(t *testing.T
 	}
 
 	audioHost := s.audioSession
+	var redeliveries int
+	audioHost.deliver = func(bridge.SessionToken, string) error {
+		redeliveries++
+		return nil
+	}
 	audioHost.historyPresses.Store(token, press)
 	if err := audioHost.Submit(bridge.StopSourceEffect{Token: token}); err != nil {
 		t.Fatal(err)
@@ -547,8 +552,11 @@ func TestDoubaoEditorReceiptUpdatesAudioHistoryWithoutLocalCaptions(t *testing.T
 	received()
 	runJobs()
 	record, err = store.Get(press.id)
-	if err != nil || record.Transcript != "合成输入法提交结果" || record.TranscriptSource != dictationhistory.TranscriptSourceEditorCommit || !record.HasAudio {
+	if err != nil || record.Transcript != "合成输入法提交结果" || record.TranscriptSource != dictationhistory.TranscriptSourceObservedEditor || !record.HasAudio {
 		t.Fatalf("late editor receipt not attached to its audio: %+v, %v", record, err)
+	}
+	if redeliveries != 0 {
+		t.Fatalf("observed editor receipt was replayed through provider delivery %d times", redeliveries)
 	}
 }
 

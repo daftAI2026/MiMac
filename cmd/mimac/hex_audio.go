@@ -72,12 +72,8 @@ func hexAudioRouteFactory(ctx context.Context, config audioRouteConfig) (liveAud
 type hexAudioRoute struct {
 	*xiaomiAudioRoute
 	client    hexStreamClient
-	capture   func() (transcriptTarget, error)
+	targets   *transcriptTargetHandoff
 	onPartial func(bridge.SessionToken, string, string) bool
-
-	mu       sync.Mutex
-	pending  transcriptTarget
-	sessions map[bridge.SessionToken]*hexSessionSink
 }
 
 func newHexAudioRoute(generation uint64, source xiaomiAudioSourceFactory, closeDevice func() error,
@@ -86,10 +82,7 @@ func newHexAudioRoute(generation uint64, source xiaomiAudioSourceFactory, closeD
 	if client == nil || capture == nil {
 		return nil, errors.New("hex route: stream client and text target capture are required")
 	}
-	route := &hexAudioRoute{
-		client: client, capture: capture, onPartial: onPartial,
-		sessions: make(map[bridge.SessionToken]*hexSessionSink),
-	}
+	route := &hexAudioRoute{client: client, targets: newTranscriptTargetHandoff("hex", capture), onPartial: onPartial}
 	base, err := newXiaomiPCMRoute(generation, source, closeDevice, 16000, func(context.Context) (audiosession.Sink, error) {
 		return &hexSessionSink{route: route, client: client, onPartial: onPartial}, nil
 	})
@@ -101,36 +94,10 @@ func newHexAudioRoute(generation uint64, source xiaomiAudioSourceFactory, closeD
 }
 
 func (r *hexAudioRoute) BeforeStart(ctx context.Context) error {
-	if r == nil || r.capture == nil {
+	if r == nil {
 		return errors.New("hex route: text target capture is unavailable")
 	}
-	if ctx == nil {
-		return errors.New("hex route: start context is required")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	target, err := r.capture()
-	if err != nil {
-		if target != nil {
-			err = errors.Join(err, target.Close())
-		}
-		return err
-	}
-	if target == nil {
-		return errors.New("hex route: text target is unavailable")
-	}
-	if err := ctx.Err(); err != nil {
-		return errors.Join(err, target.Close())
-	}
-	r.mu.Lock()
-	old := r.pending
-	r.pending = target
-	r.mu.Unlock()
-	if old != nil {
-		_ = old.Close()
-	}
-	return nil
+	return r.targets.BeforeStart(ctx)
 }
 
 func (r *hexAudioRoute) Prepare(ctx context.Context, token bridge.SessionToken) (audiosession.Resources, error) {
@@ -146,15 +113,9 @@ func (r *hexAudioRoute) Prepare(ctx context.Context, token bridge.SessionToken) 
 	if !ok {
 		return resources, errors.New("hex route: prepared stream sink is missing")
 	}
-	r.mu.Lock()
-	target := r.pending
-	r.pending = nil
-	if target != nil {
-		r.sessions[token] = sink
-	}
-	r.mu.Unlock()
-	if target == nil {
-		return resources, errors.New("hex route: text target was not captured before start")
+	target, err := r.targets.Bind(token)
+	if err != nil {
+		return resources, err
 	}
 	sink.mu.Lock()
 	sink.target, sink.token = target, token
@@ -164,38 +125,14 @@ func (r *hexAudioRoute) Prepare(ctx context.Context, token bridge.SessionToken) 
 }
 
 func (r *hexAudioRoute) DeliverTranscript(token bridge.SessionToken, text string) error {
-	r.mu.Lock()
-	sink := r.sessions[token]
-	r.mu.Unlock()
-	if sink == nil {
-		return errors.New("hex route: transcript belongs to a retired session")
-	}
-	sink.mu.Lock()
-	defer sink.mu.Unlock()
-	if sink.closed || sink.target == nil {
-		return errors.New("hex route: text target is already released")
-	}
-	if text == "" {
-		return nil
-	}
-	if sink.delivered {
-		return errors.New("hex route: transcript was already delivered")
-	}
-	sink.delivered = true
-	return sink.target.Insert(text)
+	return r.targets.Deliver(token, text)
 }
 
 func (r *hexAudioRoute) Close(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
-	r.mu.Lock()
-	pending := r.pending
-	r.pending = nil
-	r.mu.Unlock()
-	if pending != nil {
-		_ = pending.Close()
-	}
+	_ = r.targets.ClosePending()
 	if r.xiaomiAudioRoute == nil {
 		return nil
 	}
@@ -223,7 +160,6 @@ type hexSessionSink struct {
 	eventErr       error
 	terminal       bool
 	finishing      bool
-	delivered      bool
 	closed         bool
 }
 
@@ -402,8 +338,14 @@ func (s *hexSessionSink) Close() error {
 
 	s.mu.Lock()
 	var targetErr error
+	routedTarget := false
 	if s.target != nil {
-		targetErr = s.target.Close()
+		if s.route != nil && s.route.targets != nil {
+			routedTarget, targetErr = s.route.targets.CloseTarget(s.token)
+		}
+		if !routedTarget {
+			targetErr = s.target.Close()
+		}
 		if targetErr == nil {
 			s.target = nil
 		}
@@ -413,10 +355,10 @@ func (s *hexSessionSink) Close() error {
 	}
 	closed := s.closed
 	s.mu.Unlock()
-	if closed && s.route != nil {
-		s.route.mu.Lock()
-		delete(s.route.sessions, s.token)
-		s.route.mu.Unlock()
+	if s.route != nil {
+		if closed {
+			s.route.targets.Retire(s.token)
+		}
 	}
 	return errors.Join(cancelErr, targetErr)
 }

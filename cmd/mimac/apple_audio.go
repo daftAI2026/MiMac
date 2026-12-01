@@ -27,10 +27,7 @@ type localPartialRecognizer interface {
 
 type appleAudioRoute struct {
 	*xiaomiAudioRoute
-	mu               sync.Mutex
-	pending          transcriptTarget
-	sessions         map[bridge.SessionToken]*appleSessionSink
-	capture          func() (transcriptTarget, error)
+	targets          *transcriptTargetHandoff
 	onPartial        func(bridge.SessionToken, string, string) bool
 	partialsEnabled  func() bool
 	openWithPartials func(context.Context, bool) (localRecognizer, error)
@@ -71,7 +68,7 @@ func newAppleAudioRoute(generation uint64, source xiaomiAudioSourceFactory, clos
 	if open == nil || capture == nil {
 		return nil, errors.New("local speech factories missing")
 	}
-	route := &appleAudioRoute{sessions: make(map[bridge.SessionToken]*appleSessionSink), capture: capture}
+	route := &appleAudioRoute{targets: newTranscriptTargetHandoff("apple", capture)}
 	if len(partials) > 0 {
 		route.onPartial = partials[0].onPartial
 		route.partialsEnabled = partials[0].enabled
@@ -89,30 +86,10 @@ func newAppleAudioRoute(generation uint64, source xiaomiAudioSourceFactory, clos
 }
 
 func (r *appleAudioRoute) BeforeStart(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if r == nil {
+		return errors.New("apple route: text target handoff is unavailable")
 	}
-	target, err := r.capture()
-	if err != nil {
-		if target != nil {
-			err = errors.Join(err, target.Close())
-		}
-		return err
-	}
-	if target == nil {
-		return errors.New("text input target unavailable")
-	}
-	if err := ctx.Err(); err != nil {
-		return errors.Join(err, target.Close())
-	}
-	r.mu.Lock()
-	old := r.pending
-	r.pending = target
-	r.mu.Unlock()
-	if old != nil {
-		_ = old.Close()
-	}
-	return nil
+	return r.targets.BeforeStart(ctx)
 }
 
 func (r *appleAudioRoute) Prepare(ctx context.Context, token bridge.SessionToken) (audiosession.Resources, error) {
@@ -128,15 +105,9 @@ func (r *appleAudioRoute) Prepare(ctx context.Context, token bridge.SessionToken
 	if !ok {
 		return resources, errors.New("local speech consumer missing")
 	}
-	r.mu.Lock()
-	target := r.pending
-	r.pending = nil
-	if target != nil {
-		r.sessions[token] = sink
-	}
-	r.mu.Unlock()
-	if target == nil {
-		return resources, errors.New("text target was not captured at press")
+	target, err := r.targets.Bind(token)
+	if err != nil {
+		return resources, err
 	}
 	sink.mu.Lock()
 	sink.target, sink.token = target, token
@@ -145,31 +116,14 @@ func (r *appleAudioRoute) Prepare(ctx context.Context, token bridge.SessionToken
 }
 
 func (r *appleAudioRoute) DeliverTranscript(token bridge.SessionToken, text string) error {
-	r.mu.Lock()
-	sink := r.sessions[token]
-	r.mu.Unlock()
-	if sink == nil {
-		return errors.New("text result belongs to a retired session")
-	}
-	sink.mu.Lock()
-	defer sink.mu.Unlock()
-	if sink.closed || sink.target == nil {
-		return errors.New("text target already released")
-	}
-	if text == "" {
-		return nil
-	}
-	return sink.target.Insert(text)
+	return r.targets.Deliver(token, text)
 }
 
 func (r *appleAudioRoute) Close(ctx context.Context) error {
-	r.mu.Lock()
-	target := r.pending
-	r.pending = nil
-	r.mu.Unlock()
-	if target != nil {
-		_ = target.Close()
+	if r == nil {
+		return nil
 	}
+	_ = r.targets.ClosePending()
 	return r.xiaomiAudioRoute.Close(ctx)
 }
 
@@ -239,17 +193,23 @@ func (s *appleSessionSink) Close() error {
 	s.mu.Lock()
 	s.closed = true
 	var targetErr error
+	routedTarget := false
 	if s.target != nil {
-		targetErr = s.target.Close()
+		if s.route != nil && s.route.targets != nil {
+			routedTarget, targetErr = s.route.targets.CloseAndRetire(s.token)
+		}
+		if !routedTarget {
+			targetErr = s.target.Close()
+		}
 		if targetErr == nil {
 			s.target = nil
 		}
 	}
 	recognizer := s.recognizer
 	s.mu.Unlock()
-	s.route.mu.Lock()
-	delete(s.route.sessions, s.token)
-	s.route.mu.Unlock()
+	if !routedTarget && s.route != nil && s.route.targets != nil {
+		s.route.targets.Retire(s.token)
+	}
 	if recognizer != nil {
 		return errors.Join(targetErr, recognizer.Close())
 	}

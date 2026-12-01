@@ -1,16 +1,23 @@
 flowchart TD
     press["按下听写"] --> audio["按会话开始收音与识别"]
-    press -.-> prepare["后台按需准备开始时编辑器的辅助功能"]
+    press -.-> prepare["Apple / Hex 后台按需准备编辑器辅助功能"]
+    prepare --> pendingTarget["共享 target handoff 暂存本次准备"]
+    pendingTarget -->|Prepare 绑定同一 SessionToken| tokenLease["按 token 保留 target lease"]
+    press -.->|新按键仅替换未绑定 pending；已绑定 token 的记录状态独立保留| pendingTarget
     audio --> preview["按会话更新临时字幕"]
-    audio -->|识别器向 MiMac 返回文字| final["松键、排空并取得最终文字"]
-    final --> capture["Apple / Hex 读取此刻的前台、可编辑字段与选区"]
-    capture -->|可写| insert["复核字段与选区；一次原生写入"]
-    capture -->|无可写目标| pending["菜单栏保留一句，用户可主动复制"]
+    audio -->|TranscriptSink 返回带同一 Token 与 Text 的 Transcript| final["正常完成通路取得模型定稿"]
+    final --> capture["Apple / Hex 在最终文字到达时读取前台字段与选区"]
+    capture --> tokenLease
+    tokenLease -->|finishAudioPress 核对 token 仍在当前 draining 会话| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
+    deliver -->|可写| insert["复核字段与选区；一次原生写入"]
+    deliver -->|无可写目标| pending["菜单栏保留一句，用户可主动复制"]
     insert -->|写前目标已变| pending
     insert -->|完成或结果不明| cleanup["释放目标；结束投递"]
-    prepare -->|最终结果到达或取消| release["释放准备时的引用"]
-    audio -->|桌面输入法自己处理组字| ime["输入法向其文本客户端提交；MiMac 无最终句回执"]
+    tokenLease -->|会话关闭| release["共享 handoff 序列化关闭与投递，再退役 token"]
+    final -->|旧 token 迟到| oldHistory["只结算原 token 的记录；不写入新按键目标"]
+    audio -->|桌面输入法自己处理组字| ime["输入法向其文本客户端提交；MiMac 无 provider final"]
     ime -.->|经该编辑器支持| marked["只读标记范围，供本次点阵字幕"]
+    commitObserver["编辑器已提交文字的兼容观察"] --> observedEditor["标记 observed_editor；仅记录观察，不重投"]
     observe["Doubao ObserveDictationSelection"] --> observeWorker["后台绑定原 PID；prepareEditor=false"]
     observeWorker --> readOnly["只读 Capture；不启用 AX"]
     recovery["通用 Capture / CaptureCurrentSelection"] --> readOnly

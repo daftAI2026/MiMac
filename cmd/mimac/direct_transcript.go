@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"sync"
 
 	"mimac.local/mimac/internal/adapters/textoutput"
+	"mimac.local/mimac/internal/bridge"
 )
 
 // Direct recognizers return text to MiMac. Prepare accessibility while the user
@@ -14,6 +18,197 @@ type directTranscript struct {
 	destination transcriptTarget
 	capture     func() (transcriptTarget, error)
 	consumed    bool
+}
+
+// transcriptTargetHandoff owns the one pending target captured for a physical
+// press, then associates it with the Core session token that consumed it. Both
+// Apple and Hex use this same handoff so final delivery and cleanup do not
+// depend on provider-specific route maps.
+type transcriptTargetHandoff struct {
+	name     string
+	capture  func() (transcriptTarget, error)
+	mu       sync.Mutex
+	pending  transcriptTarget
+	sessions map[bridge.SessionToken]*transcriptTargetLease
+}
+
+type transcriptTargetLease struct {
+	mu             sync.Mutex
+	target         transcriptTarget
+	delivered      bool
+	deliveryClosed bool
+}
+
+func newTranscriptTargetHandoff(name string, capture func() (transcriptTarget, error)) *transcriptTargetHandoff {
+	return &transcriptTargetHandoff{
+		name: name, capture: capture, sessions: make(map[bridge.SessionToken]*transcriptTargetLease),
+	}
+}
+
+func (h *transcriptTargetHandoff) BeforeStart(ctx context.Context) error {
+	if h == nil || h.capture == nil {
+		return errors.New("transcript target capture is unavailable")
+	}
+	if ctx == nil {
+		return fmt.Errorf("%s route: start context is required", h.name)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	target, err := h.capture()
+	if err != nil {
+		if target != nil {
+			err = errors.Join(err, target.Close())
+		}
+		return err
+	}
+	if target == nil {
+		return fmt.Errorf("%s route: text input target unavailable", h.name)
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, target.Close())
+	}
+	h.mu.Lock()
+	old := h.pending
+	h.pending = target
+	h.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	return nil
+}
+
+func (h *transcriptTargetHandoff) Bind(token bridge.SessionToken) (transcriptTarget, error) {
+	if h == nil {
+		return nil, errors.New("transcript target handoff is unavailable")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, exists := h.sessions[token]; exists {
+		return nil, fmt.Errorf("%s route: transcript target already bound to token", h.name)
+	}
+	target := h.pending
+	if target == nil {
+		return nil, fmt.Errorf("%s route: text target was not captured before start", h.name)
+	}
+	h.pending = nil
+	h.sessions[token] = &transcriptTargetLease{target: target}
+	return target, nil
+}
+
+func (h *transcriptTargetHandoff) Deliver(token bridge.SessionToken, text string) error {
+	if h == nil {
+		return errors.New("transcript target handoff is unavailable")
+	}
+	h.mu.Lock()
+	lease := h.sessions[token]
+	h.mu.Unlock()
+	if lease == nil {
+		return fmt.Errorf("%s route: text result belongs to a retired session", h.name)
+	}
+	lease.mu.Lock()
+	defer lease.mu.Unlock()
+	if lease.deliveryClosed {
+		return fmt.Errorf("%s route: transcript delivery is closed", h.name)
+	}
+	if lease.target == nil {
+		return fmt.Errorf("%s route: text target already released", h.name)
+	}
+	if text == "" {
+		return nil
+	}
+	if lease.delivered {
+		return fmt.Errorf("%s route: %w", h.name, textoutput.ErrAlreadySubmitted)
+	}
+	// Consume before attempting the target write. An uncertain native error
+	// must not permit a late result to write into the next focused field.
+	lease.delivered = true
+	return lease.target.Insert(text)
+}
+
+func (h *transcriptTargetHandoff) Retire(token bridge.SessionToken) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if lease := h.sessions[token]; lease != nil {
+		lease.mu.Lock()
+		lease.deliveryClosed = true
+		delete(h.sessions, token)
+		lease.mu.Unlock()
+	}
+	h.mu.Unlock()
+}
+
+// CloseAndRetire closes an Apple target and prevents any already-looked-up
+// delivery from racing the close. The map entry is removed even on close error;
+// the sink retains its target and can retry closing it directly.
+func (h *transcriptTargetHandoff) CloseAndRetire(token bridge.SessionToken) (bool, error) {
+	if h == nil {
+		return false, nil
+	}
+	h.mu.Lock()
+	lease := h.sessions[token]
+	if lease == nil {
+		h.mu.Unlock()
+		return false, nil
+	}
+	lease.mu.Lock()
+	h.mu.Unlock()
+	lease.deliveryClosed = true
+	var err error
+	if lease.target != nil {
+		err = lease.target.Close()
+		if err == nil {
+			lease.target = nil
+		}
+	}
+	lease.mu.Unlock()
+	h.mu.Lock()
+	if h.sessions[token] == lease {
+		delete(h.sessions, token)
+	}
+	h.mu.Unlock()
+	return true, err
+}
+
+// CloseTarget blocks delivery before closing. If Close reports an error, keep
+// the target in its closed lease so a later cleanup attempt can retry it.
+func (h *transcriptTargetHandoff) CloseTarget(token bridge.SessionToken) (bool, error) {
+	if h == nil {
+		return false, nil
+	}
+	h.mu.Lock()
+	lease := h.sessions[token]
+	h.mu.Unlock()
+	if lease == nil {
+		return false, nil
+	}
+	lease.mu.Lock()
+	defer lease.mu.Unlock()
+	lease.deliveryClosed = true
+	if lease.target == nil {
+		return true, nil
+	}
+	if err := lease.target.Close(); err != nil {
+		return true, err
+	}
+	lease.target = nil
+	return true, nil
+}
+
+func (h *transcriptTargetHandoff) ClosePending() error {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	target := h.pending
+	h.pending = nil
+	h.mu.Unlock()
+	if target != nil {
+		return target.Close()
+	}
+	return nil
 }
 
 func beginDirectTranscript() (transcriptTarget, error) {

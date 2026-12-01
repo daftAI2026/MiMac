@@ -213,6 +213,14 @@ func TestUpdateTranscriptOnlyUpdatesExistingRecord(t *testing.T) {
 	}
 }
 
+func TestObservedEditorSourceDoesNotMasqueradeAsProviderFinal(t *testing.T) {
+	if !TranscriptSourceObservedEditor.CanReplace("") ||
+		TranscriptSourceObservedEditor.CanReplace(TranscriptSourceProvider) ||
+		!TranscriptSourceProvider.CanReplace(TranscriptSourceObservedEditor) {
+		t.Fatal("observed editor text must remain distinct from provider finals and allow a later provider final to replace it")
+	}
+}
+
 func TestMaximumTranscriptFitsMetadataReadLimit(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "history")
 	store, err := Open(root, Options{})
