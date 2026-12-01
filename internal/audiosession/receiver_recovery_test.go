@@ -885,6 +885,84 @@ func TestRecoverableReceiverStopAfterPreparedBeforeGateOpenRetainsSource(t *test
 	waitSignal(t, sink.closeStart)
 }
 
+func TestPostReleaseReceiverStopCancelsSinkBackpressureAndRetainsCompleteSource(t *testing.T) {
+	fault := errors.New("confirmed receiver stopped after release")
+	source, sink := newSourceStub(), newSinkStub()
+	source.reads = make(chan readResult, 16)
+	source.stopTail = []int16{13}
+	watchStop := make(chan struct{})
+	runtime := newRuntimeForTest(t, func(context.Context, bridge.SessionToken) (Resources, error) {
+		resources := testResources(source, sink)
+		resources.RecoverableReceiverStop = func(err error) bool { return errors.Is(err, fault) }
+		resources.WatchReceiver = func(ctx context.Context) error {
+			select {
+			case <-watchStop:
+				return fault
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return resources, nil
+	})
+
+	core, device := newCoreForSessionTest(t, "post-release-backpressure")
+	press, token, prepare := beginVoiceSession(t, core, device, 1)
+	if err := runtime.Submit(prepare); err != nil {
+		t.Fatal(err)
+	}
+	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
+	waitSignal(t, source.readStarted)
+
+	source.reads <- readResult{pcm: []int16{1, 2}}
+	select {
+	case <-sink.writes:
+	case <-time.After(audioSessionTestTimeout):
+		t.Fatal("initial PCM did not reach sink")
+	}
+
+	sink.writeMu.Lock()
+	sink.defaultWriteErr = audiooutput.ErrBackpressure
+	sink.writeMu.Unlock()
+
+	// Queue ten realistic 20 ms (320-sample) tail blocks while the sink is
+	// stalled in backpressure, then end the physical press and report the
+	// post-release receiver stop.
+	var want []int16
+	want = append(want, 1, 2)
+	for block := 0; block < 10; block++ {
+		pcm := make([]int16, 320)
+		pcm[0] = int16(block + 3)
+		want = append(want, pcm...)
+		source.reads <- readResult{pcm: pcm}
+	}
+	want = append(want, source.stopTail...)
+	waitSourceSamples(t, runtime, 2+10*320)
+
+	ended, err := core.Step(bridge.VoiceEnded(press))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applySourceEffects(t, runtime, ended)
+	waitSignal(t, source.stopStarted)
+	close(watchStop)
+
+	terminal := waitCompletion(t, runtime)
+	if terminal.Event != bridge.SourceFailed(token) || !errors.Is(terminal.Err, fault) || !terminal.SourceFinished {
+		t.Fatalf("post-release backpressure stall aborted healthy source: %+v", terminal)
+	}
+	if terminal.ReceiverPCM == nil || terminal.ReceiverPCM.Status != PCMHistoryComplete ||
+		!reflect.DeepEqual(terminal.ReceiverPCM.Samples, want) {
+		t.Fatalf("post-release recovery PCM status=%v len=%d, want complete len=%d",
+			terminal.ReceiverPCM, len(terminal.ReceiverPCM.Samples), len(want))
+	}
+	if !terminal.PCMReceipt.SourceEOF || !terminal.PCMReceipt.SourceStopRequested || terminal.PCMReceipt.ReceiverStoppedEarly {
+		t.Fatalf("post-release receipt = %+v", terminal.PCMReceipt)
+	}
+	applySourceEffects(t, runtime, applyExpectedFailure(t, core, terminal))
+	waitSignal(t, source.closeStart)
+	waitSignal(t, sink.closeStart)
+}
+
 func waitSourceSamples(t *testing.T, runtime *Runtime, want uint64) {
 	t.Helper()
 	timer := time.NewTimer(audioSessionTestTimeout)

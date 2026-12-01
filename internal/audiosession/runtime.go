@@ -374,17 +374,17 @@ func (r *Runtime) confirmReceiverStop(s *resource, err error) bool {
 	s.completionMu.Lock()
 	completion, newlyConfirmed, active := r.confirmReceiverStopLocked(s, err)
 	if newlyConfirmed {
-		if completion.Event == nil {
-			// A late observer result is held until Drain decides whether the
-			// target accepted the complete source. It is not a second early event.
-			s.completionMu.Unlock()
-			return active
-		}
 		// Cancel backpressure retries before waiting for an in-flight writer.
 		// The source reader never takes this lock and continues into its bounded
 		// FIFO while the sink worker winds down.
 		if s.sinkWriteCancel != nil {
 			s.sinkWriteCancel()
+		}
+		if completion.Event == nil {
+			// A late observer result is held until Drain decides whether the
+			// target accepted the complete source. It is not a second early event.
+			s.completionMu.Unlock()
+			return active
 		}
 		s.sinkWriteMu.Lock()
 		s.sinkWriteMu.Unlock()
@@ -781,7 +781,7 @@ func (r *Runtime) writeReceiverPCM(s *resource, pcm []int16) error {
 		s.sinkSamples.Add(uint64(len(pcm)))
 		return nil
 	}
-	if s.receiverStopEarly.Load() {
+	if s.receiverStopEarly.Load() || s.receiverStopAfterRelease.Load() {
 		return nil
 	}
 	writeCtx := s.sinkWriteCtx
@@ -789,7 +789,7 @@ func (r *Runtime) writeReceiverPCM(s *resource, pcm []int16) error {
 		writeCtx = s.ctx
 	}
 	s.sinkWriteMu.RLock()
-	if s.receiverStopEarly.Load() {
+	if s.receiverStopEarly.Load() || s.receiverStopAfterRelease.Load() {
 		s.sinkWriteMu.RUnlock()
 		return nil
 	}
