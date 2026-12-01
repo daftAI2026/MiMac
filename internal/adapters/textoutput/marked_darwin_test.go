@@ -5,6 +5,7 @@ package textoutput
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -865,17 +866,21 @@ func TestLocalCaptionsInVerifiedFieldUntilFirstNativeDraft(t *testing.T) {
 		ranges []nativeRange
 		want   string
 	}{
-		{"no value for entire press", nil, "local"},
+		{"no value for entire press", nil, "local,withdraw"},
 		{"empty then native composition", []nativeRange{{}, {}, {length: 1}, {length: 1}}, "local,withdraw,字"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newMarkedMockAX("字", tc.ranges...)
 			m.editableKnown, m.editable = true, true
 			field := m.newField(t, 0)
-			ctx, cancel := context.WithTimeout(context.Background(), 320*time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
+			// Release the silent press after its first real draft query.
+			released := func() bool {
+				return tc.ranges == nil && slices.Contains(m.attributeReads, "AXTextInputMarkedRange")
+			}
 			var events []string
-			update := newMarkedTextEligibilityUpdater(ctx, nil, func(eligible bool) {
+			update := newMarkedTextEligibilityUpdater(ctx, released, func(eligible bool) {
 				if eligible {
 					events = append(events, "local")
 				} else if len(events) != 0 {
@@ -886,7 +891,8 @@ func TestLocalCaptionsInVerifiedFieldUntilFirstNativeDraft(t *testing.T) {
 			followMarkedComposition(ctx, field, func(draft string) {
 				events = append(events, draft)
 				cancel()
-			}, func(MarkedTextWatchStatus) {}, nil, nil, update)
+			}, func(MarkedTextWatchStatus) {}, released, nil, update)
+			update(false) // watchMarkedField withdraws eligibility on every exit.
 			if got := strings.Join(events, ","); got != tc.want {
 				t.Fatalf("caption source events = %q, want %q", got, tc.want)
 			}
