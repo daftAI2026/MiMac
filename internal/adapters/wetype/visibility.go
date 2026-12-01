@@ -65,13 +65,14 @@ func (b *RecordingBarPromptBaseline) CloseObservation() {
 }
 
 func (b *RecordingBarPromptBaseline) Suppress(ctx context.Context) (RecordingBarPromptSuppression, PresentationOutcome, error) {
-	if b == nil {
+	if b == nil || b.window == nil {
 		return nil, windowlease.OutcomeUnavailable, ErrPresentationUnavailable
 	}
-	if b.window != nil {
-		return b.window.suppressWithPrepaint(ctx)
+	lease, outcome, err := b.window.suppressWithPrepaint(ctx)
+	if lease == nil {
+		return nil, outcome, err
 	}
-	return nil, windowlease.OutcomeUnavailable, ErrPresentationUnavailable
+	return lease, outcome, err
 }
 
 // CaptureRecordingBarVisibilityBaseline binds the opt-in lease to the exact

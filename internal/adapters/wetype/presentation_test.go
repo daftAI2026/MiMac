@@ -56,6 +56,16 @@ func TestWeTypePromptUsesPerWindowLeaseForEmptyApp(t *testing.T) {
 	}
 }
 
+func TestWeTypePromptReturnsNoLeaseWhenDiscoveryIsCancelled(t *testing.T) {
+	baseline := captureWeTypePromptBaseline(t, newRecordingProbe())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	lease, outcome, err := baseline.Suppress(ctx)
+	if lease != nil || outcome != windowlease.OutcomeCancelled || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled discovery returned lease=%t outcome=%v err=%v", lease != nil, outcome, err)
+	}
+}
+
 func TestWeTypePromptParksOnlyTheNewRecorderAndRestoresIt(t *testing.T) {
 	const pid = int32(4162)
 	probe := newRecordingProbe()
