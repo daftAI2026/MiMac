@@ -55,6 +55,13 @@ func TestHistoryIsReachableFromMainSidebarAndKeepsOlderEntries(t *testing.T) {
 		}
 		t.Fatalf("scroll did not reach %s", label)
 	}
+	// The lower-right corner belongs to the scroll viewport, outside the cards.
+	for range 4 {
+		view.Scroll(898, 658, 0, 160)
+	}
+	if first, _ := s.historyList.Visible(); first < 1 {
+		t.Fatal("bottom or right window margin swallowed scrolling")
+	}
 	scrollTo(s.historyRows[historyPageSize].Text, 180)
 	first, _ := s.historyList.Visible()
 	if first < 1 {
@@ -93,5 +100,37 @@ func TestHistoryChangesKeepPageCursorAndTieOrder(t *testing.T) {
 	s.mergeHistoryRow(historyPanelEntry{ID: "a", CreatedAt: now})
 	if len(s.historyRows) != 4 || s.historyRows[3].ID != "a" {
 		t.Fatal("complete list discarded its oldest item")
+	}
+}
+
+func TestHistoryCopyFeedbackRequiresAClipboardReceipt(t *testing.T) {
+	for _, success := range []bool{false, true} {
+		calls := 0
+		v := ui.NewTester(func(c *ui.Context) {
+			a := appAppearance(false, 0)
+			actions := historyPanelActions{CopyText: func(id string) bool {
+				calls++
+				return id == "entry" && success
+			}}
+			historyEntryCard(c, a, nil, actions, historyPanelEntry{ID: "entry", Text: "sample"}, false, false)
+		}, 900, 400)
+		if err := v.Click("复制文字"); err != nil {
+			t.Fatal(err)
+		}
+		v.Frame()
+		if calls != 1 || v.HasText("已复制") != success {
+			t.Fatalf("clipboard success=%t, calls=%d, visible=%v", success, calls, v.Texts())
+		}
+	}
+}
+func TestHistoryShowsInterruptedRecordingAsAFragment(t *testing.T) {
+	entry := historyRow(dictationhistory.Record{ID: "partial", HasAudio: true, AudioIncomplete: true})
+	v := ui.NewTester(func(c *ui.Context) {
+		historyEntryCard(c, appAppearance(false, 0), nil, historyPanelActions{
+			PlayRecording: func(string) {}, TranscribeWithApple: func(string) {},
+		}, entry, false, false)
+	}, 900, 400)
+	if !v.HasText("播放片段") || !v.HasText("收音中断，已保留录音片段") || v.HasText("用 Apple 转写") {
+		t.Fatalf("incomplete recording actions or status: %v", v.Texts())
 	}
 }

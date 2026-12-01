@@ -49,6 +49,9 @@ func TestSavePersistsPrivateRecordAndWAVAcrossOpen(t *testing.T) {
 	if record.ToolID != "apple-speech" || record.ToolName != "Apple Speech" || !record.HasAudio || record.AudioSampleRate != 16000 {
 		t.Fatalf("reopened metadata = %+v", record)
 	}
+	if record.AudioIncomplete {
+		t.Fatal("complete WAV was marked incomplete")
+	}
 	data, sampleRate, err := reopened.ReadWAV(id)
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +69,50 @@ func TestSavePersistsPrivateRecordAndWAVAcrossOpen(t *testing.T) {
 	path, err := reopened.AudioPath(id)
 	if err != nil || path != filepath.Join(root, id, "audio.wav") {
 		t.Fatalf("AudioPath = %q, %v", path, err)
+	}
+}
+
+func TestIncompleteWAVMarkerSurvivesUpdatesAndRetention(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "history")
+	store, err := Open(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := mustNewID(t)
+	if err := store.Save(Record{ID: id, TranscriptState: TranscriptUnavailable}, &WAV{
+		SampleRate: 16000,
+		Samples:    []int16{14, -28, 56},
+		Incomplete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, id, incompleteWAVName)
+	assertMode(t, marker, 0o600)
+	reopened, err := Open(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := reopened.Get(id)
+	if err != nil || !record.HasAudio || !record.AudioIncomplete {
+		t.Fatalf("incomplete audio state after reopen = %+v, %v", record, err)
+	}
+	if err := reopened.UpdateTranscript(id, "局部输入", TranscriptSourceUserLocal); err != nil {
+		t.Fatal(err)
+	}
+	record, err = reopened.Get(id)
+	if err != nil || !record.AudioIncomplete || record.Transcript != "局部输入" {
+		t.Fatalf("transcript update erased incomplete audio state: %+v, %v", record, err)
+	}
+	trimmed, err := Open(root, Options{MaxAudioBytes: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err = trimmed.Get(id)
+	if err != nil || record.HasAudio || record.AudioIncomplete {
+		t.Fatalf("audio retention trim left stale incomplete state: %+v, %v", record, err)
+	}
+	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("audio retention trim left marker: %v", err)
 	}
 }
 

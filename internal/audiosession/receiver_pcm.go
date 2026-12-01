@@ -72,6 +72,17 @@ func (h *pcmHistory) append(samples []int16) {
 // take transfers complete samples to the caller. In every other state it
 // clears the retained audio and reports metadata only.
 func (h *pcmHistory) take(token bridge.SessionToken, sampleRate int, complete bool) *ReceiverPCM {
+	return h.takeWithIncomplete(token, sampleRate, complete, false)
+}
+
+// takeForHistory transfers a bounded partial recording after a terminal source
+// failure. Receiver recovery continues to use take, which discards incomplete
+// samples because they cannot be replayed as a complete utterance.
+func (h *pcmHistory) takeForHistory(token bridge.SessionToken, sampleRate int, complete bool) *ReceiverPCM {
+	return h.takeWithIncomplete(token, sampleRate, complete, true)
+}
+
+func (h *pcmHistory) takeWithIncomplete(token bridge.SessionToken, sampleRate int, complete, retainIncomplete bool) *ReceiverPCM {
 	if h == nil {
 		return &ReceiverPCM{Token: token, SampleRate: sampleRate, Status: PCMHistorySourceIncomplete}
 	}
@@ -85,6 +96,9 @@ func (h *pcmHistory) take(token bridge.SessionToken, sampleRate int, complete bo
 		status = PCMHistoryComplete
 		samples = h.samples
 		h.samples = nil // Ownership of the backing array transfers to Completion.
+	} else if retainIncomplete {
+		samples = h.samples
+		h.samples = nil // A failed history recording transfers its bounded prefix.
 	} else {
 		clear(h.samples)
 		h.samples = nil

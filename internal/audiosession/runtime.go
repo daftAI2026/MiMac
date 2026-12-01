@@ -101,6 +101,9 @@ type Completion struct {
 	Transcript    *Transcript
 	Err           error
 	CleanupFailed bool
+	// SourceFinished is set at a verified Stop/EOF boundary, independently
+	// of receiver success, retained samples or a provider transcript.
+	SourceFinished bool
 	// SourcePCMRead is true after this session's Source returned at least one
 	// nonempty PCM block. It does not imply that the Sink accepted the block or
 	// that a target consumed it.
@@ -109,12 +112,13 @@ type Completion struct {
 	// It records source frames returned and sink frames whose TryWrite succeeded;
 	// it does not mean the target consumed the audio or produced text.
 	PCMReceipt PCMReceipt
-	// ReceiverPCM is present only on a terminal SourceFailed completion for an
-	// opted-in, confirmed receiver stop. Samples are supplied only when Source
-	// Stop reached its EOF boundary without history overflow. The host must still
-	// match Token and its current draining session before using them.
+	// ReceiverPCM is present on a terminal SourceFailed completion for an
+	// opted-in, confirmed receiver stop. Only complete samples are eligible for
+	// interrupted-utterance recovery. The host must match Token and its current
+	// draining session before using them.
 	ReceiverPCM *ReceiverPCM
-	// Recording is a source recording explicitly requested for local history.
+	// Recording is source PCM explicitly retained for local history. A terminal
+	// source failure may carry a bounded prefix with SourceIncomplete status.
 	// Early receiver-stop completions use ReceiverPCM instead.
 	Recording *ReceiverPCM
 }
@@ -433,11 +437,16 @@ func (r *Runtime) claimFailureLocked(s *resource) (Completion, bool) {
 		Event: bridge.SourceFailed(s.token), Err: s.cause,
 		SourcePCMRead: s.sourcePCMRead, PCMReceipt: pcmReceiptLocked(s, true),
 	}
+	complete := s.stopStarted && s.stopReturned && s.sourceEOF
 	if s.receiverStopEarly.Load() {
 		completion.Err = errors.Join(s.receiverStopErr, s.cause)
-		completion.ReceiverPCM = s.receiverPCM.take(s.token, s.pcmRate, false)
-	} else if s.resources.RetainRecording && s.stopStarted && s.stopReturned && s.sourceEOF {
-		completion.Recording = s.receiverPCM.take(s.token, s.pcmRate, true)
+		if s.resources.RetainRecording {
+			completion.ReceiverPCM = s.receiverPCM.takeForHistory(s.token, s.pcmRate, false)
+		} else {
+			completion.ReceiverPCM = s.receiverPCM.take(s.token, s.pcmRate, false)
+		}
+	} else if s.resources.RetainRecording {
+		completion.Recording = s.receiverPCM.takeForHistory(s.token, s.pcmRate, complete)
 	}
 	return completion, true
 }
@@ -968,11 +977,12 @@ func (r *Runtime) finishReceiverStopBoundary(s *resource, stopCtx context.Contex
 	s.receiverStopFinishPending = false
 	r.stopDeadlineLocked(s)
 	completion := Completion{
-		Event:         bridge.SourceFailed(s.token),
-		Err:           receiverErr,
-		PCMReceipt:    pcmReceiptLocked(s, true),
-		ReceiverPCM:   s.receiverPCM.take(s.token, s.pcmRate, true),
-		SourcePCMRead: s.sourcePCMRead,
+		Event:          bridge.SourceFailed(s.token),
+		SourceFinished: true,
+		Err:            receiverErr,
+		PCMReceipt:     pcmReceiptLocked(s, true),
+		ReceiverPCM:    s.receiverPCM.take(s.token, s.pcmRate, true),
+		SourcePCMRead:  s.sourcePCMRead,
 	}
 	// Retire the old session before notifying the host, so a next press can use
 	// Runtime's existing one-pending-session cleanup protocol immediately.
@@ -1015,6 +1025,7 @@ func (r *Runtime) claimDrain(s *resource, stopCtx context.Context, completion Co
 		return false
 	}
 	s.terminalSent = true
+	completion.SourceFinished = true
 	completion.PCMReceipt = pcmReceiptLocked(s, false)
 	if s.resources.RetainRecording {
 		completion.Recording = s.receiverPCM.take(s.token, s.pcmRate, s.sourceEOF)

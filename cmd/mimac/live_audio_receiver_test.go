@@ -95,8 +95,13 @@ func TestCompatReceiverRejectsChangedTargetBeforeFirstPCM(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r, i, id, s := readyReceiverProbe(t)
 			tc.mutate(i, id)
-			if err := r.TryWrite([]int16{11, -11}); err == nil {
+			err := r.TryWrite([]int16{11, -11})
+			if err == nil {
 				t.Fatal("target loss accepted PCM")
+			}
+			recoverable := tc.name == "externally stopped" || tc.name == "missing process" || tc.name == "wrong pid"
+			if retainSourceAfterReceiverLoss(err) != recoverable {
+				t.Fatalf("unexpected source capture policy after ready receiver failure: %v", err)
 			}
 			if s.writes != 0 {
 				t.Fatalf("wrote %d blocks after target loss", s.writes)

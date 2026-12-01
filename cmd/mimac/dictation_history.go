@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -47,9 +48,105 @@ type dictationHistoryState struct {
 	historyError                        string
 	historyLoading, historyTranscribing bool
 	historyTextEpoch, historyAudioEpoch uint64
-	historyJobs                         chan func(*dictationhistory.Store, error)
+	historyJobs                         *historyJobQueue
 	historyDone                         chan struct{}
 	historyCancel                       context.CancelFunc
+}
+
+const maxQueuedHistoryAudioBytes = 64 << 20
+
+type historyJob struct {
+	run        func(*dictationhistory.Store, error)
+	audioBytes int
+}
+
+// historyJobQueue keeps accepted history mutations until the serial store
+// worker can run them. It has no fixed channel capacity that can silently
+// reject a completed press behind unrelated page reads.
+type historyJobQueue struct {
+	mu                sync.Mutex
+	jobs              []historyJob
+	pendingAudioBytes int
+	wake              chan struct{}
+	closed            bool
+}
+
+func newHistoryJobQueue() *historyJobQueue {
+	return &historyJobQueue{wake: make(chan struct{}, 1)}
+}
+
+func (q *historyJobQueue) enqueue(job func(*dictationhistory.Store, error), audioBytes int) bool {
+	if q == nil || job == nil || audioBytes < 0 || audioBytes > maxQueuedHistoryAudioBytes {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return false
+	}
+	if audioBytes > maxQueuedHistoryAudioBytes-q.pendingAudioBytes {
+		return false
+	}
+	q.jobs = append(q.jobs, historyJob{run: job, audioBytes: audioBytes})
+	q.pendingAudioBytes += audioBytes
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+func (q *historyJobQueue) next() (historyJob, bool) {
+	for {
+		q.mu.Lock()
+		if len(q.jobs) != 0 {
+			job := q.jobs[0]
+			q.jobs[0] = historyJob{}
+			q.jobs = q.jobs[1:]
+			q.mu.Unlock()
+			return job, true
+		}
+		if q.closed {
+			q.mu.Unlock()
+			return historyJob{}, false
+		}
+		wake := q.wake
+		q.mu.Unlock()
+		<-wake
+	}
+}
+
+func (q *historyJobQueue) finish(job historyJob) {
+	if q == nil || job.audioBytes == 0 {
+		return
+	}
+	q.mu.Lock()
+	q.pendingAudioBytes -= job.audioBytes
+	q.mu.Unlock()
+}
+
+func (q *historyJobQueue) isClosed() bool {
+	if q == nil {
+		return true
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.closed
+}
+
+func (q *historyJobQueue) close() {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	if !q.closed {
+		q.closed = true
+		select {
+		case q.wake <- struct{}{}:
+		default:
+		}
+	}
+	q.mu.Unlock()
 }
 
 func (s *shell) beginHistoryPress(token bridge.SessionToken) *historyPress {
@@ -93,8 +190,13 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 		watch(press.observed, press.released.Load, func(draft string) {
 			s.voiceOverlay.interim.publish(press.observed, token, "", draft)
 		}, func(text string) {
+			// Cancellation ends observation. A receipt already verified for this
+			// token can still reach its history after a new press takes the UI.
+			if press.observed.Err() != nil {
+				return
+			}
 			post(func() {
-				if !s.closing && press.observed.Err() == nil && s.historyObserved == press {
+				if !s.closing {
 					s.acceptDictationFinal(token, press, text, dictationhistory.TranscriptSourceEditorCommit)
 				}
 			})
@@ -113,6 +215,17 @@ func (s *shell) setHistoryError(message string) {
 // Only the worker touches the store. Opening, encoding and syncing files never
 // take the audio or UI thread. Accepted writes finish, in order, during quit.
 func (s *shell) queueHistory(work func(*dictationhistory.Store, error)) bool {
+	if !s.ensureHistoryWorker() {
+		return false
+	}
+	if !s.historyJobs.enqueue(work, 0) {
+		s.setHistoryError("听写记录正忙，本次操作未保存")
+		return false
+	}
+	return true
+}
+
+func (s *shell) ensureHistoryWorker() bool {
 	if s.closing {
 		return false
 	}
@@ -122,37 +235,39 @@ func (s *shell) queueHistory(work func(*dictationhistory.Store, error)) bool {
 			s.setHistoryError("听写记录目录不可用")
 			return false
 		}
-		s.historyJobs = make(chan func(*dictationhistory.Store, error), 4)
+		s.historyJobs = newHistoryJobQueue()
 		s.historyDone = make(chan struct{})
-		go func(jobs <-chan func(*dictationhistory.Store, error), done chan<- struct{}) {
+		go func(jobs *historyJobQueue, done chan<- struct{}) {
 			defer close(done)
 			var store *dictationhistory.Store
-			for job := range jobs {
+			for {
+				job, ok := jobs.next()
+				if !ok {
+					return
+				}
 				var err error
 				if store == nil {
 					store, err = dictationhistory.Open(path, dictationhistory.Options{})
 				}
-				job(store, err)
+				job.run(store, err)
+				jobs.finish(job)
 			}
 		}(s.historyJobs, s.historyDone)
 	}
-	select {
-	case s.historyJobs <- work:
-		return true
-	default:
-		s.setHistoryError("听写记录正忙，本次操作未保存")
-		return false
-	}
+	return true
 }
 
 func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Completion) {
 	if press == nil {
 		if c.Recording != nil {
 			clear(c.Recording.Samples)
+			c.Recording.Samples = nil
 		}
 		return
 	}
-	awaitingCommit := c.Err == nil && !c.CleanupFailed
+	// The editor may commit after the receiver has stopped and the remote
+	// finished normally. This receipt belongs to the released press.
+	awaitingCommit := !c.CleanupFailed && (c.Err == nil || (c.SourceFinished && press.released.Load()))
 	press.awaitingCommit.Store(awaitingCommit)
 	if press.cancel != nil {
 		if !awaitingCommit {
@@ -170,12 +285,13 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 	audio := press.audio && prefs.KeepDictationAudio && press.audioEpoch == s.historyAudioEpoch
 	if (!audio || press.id == "") && c.Recording != nil {
 		clear(c.Recording.Samples)
+		c.Recording.Samples = nil
 	}
 	if press.id == "" || (!text && !audio) {
 		press.finalText = ""
 		return
 	}
-	if c.Err != nil && !c.SourcePCMRead && press.finalText == "" && !hasRetainedInterruptedRecording(c.Recording) && !hasRetainedInterruptedRecording(c.ReceiverPCM) {
+	if c.Err != nil && !c.SourcePCMRead && press.finalText == "" && !hasHistoryRecordingPCM(c.Recording) && !hasHistoryRecordingPCM(c.ReceiverPCM) {
 		return
 	}
 	r := dictationhistory.Record{ID: press.id, StartedAt: press.start, EndedAt: time.Now(), CreatedAt: press.start,
@@ -189,24 +305,50 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 	press.finalText = ""
 	var wav *dictationhistory.WAV
 	if audio {
-		if pcm := c.Recording; hasRetainedInterruptedRecording(pcm) {
-			wav = &dictationhistory.WAV{SampleRate: pcm.SampleRate, Samples: pcm.Samples}
-		} else if recovered, ok := snapshotInterruptedRecording(c.ReceiverPCM); ok {
-			wav = &dictationhistory.WAV{SampleRate: recovered.sampleRate, Samples: recovered.samples}
+		if pcm := c.Recording; hasHistoryRecordingPCM(pcm) && pcm.Token == press.token {
+			wav = &dictationhistory.WAV{SampleRate: pcm.SampleRate, Samples: pcm.Samples, Incomplete: pcm.Status != audiosession.PCMHistoryComplete}
+			pcm.Samples = nil
+		} else if pcm := c.ReceiverPCM; hasHistoryRecordingPCM(pcm) && pcm.Token == press.token {
+			// ReceiverPCM may still be owned by interrupted recovery. Give the
+			// history worker a bounded copy so persistence cannot clear samples
+			// while the recovery path reads them.
+			wav = &dictationhistory.WAV{SampleRate: pcm.SampleRate, Samples: append([]int16(nil), pcm.Samples...), Incomplete: pcm.Status != audiosession.PCMHistoryComplete}
+		}
+		if c.Recording != nil && c.Recording.Samples != nil {
+			clear(c.Recording.Samples)
+			c.Recording.Samples = nil
 		}
 	}
-	press.saved = s.queueHistory(func(store *dictationhistory.Store, err error) {
-		if wav != nil {
-			defer clear(wav.Samples)
+	save := func(payload *dictationhistory.WAV) func(*dictationhistory.Store, error) {
+		return func(store *dictationhistory.Store, err error) {
+			if payload != nil {
+				defer clear(payload.Samples)
+			}
+			if err == nil {
+				err = store.Save(r, payload)
+			}
+			s.historyMutationFinished(store, r.ID, false, err)
 		}
-		if err == nil {
-			err = store.Save(r, wav)
+	}
+	if wav != nil {
+		if !s.ensureHistoryWorker() {
+			clear(wav.Samples)
+			return
 		}
-		s.historyMutationFinished(store, r.ID, false, err)
-	})
-	if !press.saved && wav != nil {
+		if s.historyJobs.enqueue(save(wav), len(wav.Samples)*2) {
+			press.saved = true
+			return
+		}
 		clear(wav.Samples)
+		wav = nil
+		s.setHistoryError("录音队列已满，本次仅保留听写记录")
 	}
+	press.saved = s.queueHistory(save(nil))
+}
+
+func hasHistoryRecordingPCM(pcm *audiosession.ReceiverPCM) bool {
+	return pcm != nil && (pcm.Status == audiosession.PCMHistoryComplete || pcm.Status == audiosession.PCMHistorySourceIncomplete) &&
+		(pcm.SampleRate == 8000 || pcm.SampleRate == 16000) && len(pcm.Samples) > 0
 }
 
 // Apply a single committed change. A long scroll position survives a new
@@ -217,6 +359,9 @@ func (s *shell) historyMutationFinished(store *dictationhistory.Store, id string
 		var record dictationhistory.Record
 		record, err = store.Get(id)
 		row = historyRow(record)
+	}
+	if s.historyJobs != nil && s.historyJobs.isClosed() {
+		return
 	}
 	post := s.audioPost
 	if post == nil {
@@ -275,7 +420,7 @@ func (s *shell) updateHistoryTranscript(p *historyPress, text string, source dic
 }
 
 func historyRow(r dictationhistory.Record) historyPanelEntry {
-	row := historyPanelEntry{ID: r.ID, CreatedAt: r.StartedAt, ToolName: r.ToolName, Text: r.Transcript, RecordingAvailable: r.HasAudio}
+	row := historyPanelEntry{ID: r.ID, CreatedAt: r.StartedAt, ToolName: r.ToolName, Text: r.Transcript, RecordingAvailable: r.HasAudio, RecordingIncomplete: r.AudioIncomplete}
 	switch r.TranscriptSource {
 	case dictationhistory.TranscriptSourceEditorCommit:
 		row.EditorConfirmed = true
@@ -290,6 +435,9 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 		if r.HasAudio {
 			row.DeliveryStatus = "已保留录音，尚未取得文字"
 		}
+	}
+	if row.RecordingIncomplete && row.Text == "" {
+		row.DeliveryStatus = "收音中断，已保留录音片段"
 	}
 	return row
 }
@@ -315,6 +463,9 @@ func (s *shell) readHistoryPage(before *dictationhistory.Cursor) {
 			for _, record := range records {
 				rows = append(rows, historyRow(record))
 			}
+		}
+		if s.historyJobs != nil && s.historyJobs.isClosed() {
+			return
 		}
 		mygo.RunOnMain(func() {
 			if s.closing || s.window != win || s.page != pageHistory || s.historyReadSequence != sequence {
@@ -379,15 +530,20 @@ func (s *shell) historyPanelActions() historyPanelActions {
 			return historyPanelSnapshot{TextEnabled: p.KeepDictationText, AudioEnabled: p.KeepDictationAudio, Loading: s.historyLoading,
 				Busy: s.historyTranscribing, Error: s.historyError, PlayingID: s.historyPlayback.playingID, Entries: s.historyRows}
 		},
-		CopyText: func(id string) {
+		CopyText: func(id string) bool {
 			for _, r := range s.historyRows {
 				if r.ID == id && r.Text != "" {
 					if err := mygo.Clipboard.Write(transfer.TextData(r.Text)); err != nil {
 						s.setHistoryError("复制文字失败")
+						return false
 					}
-					return
+					if s.historyError == "复制文字失败" {
+						s.setHistoryError("")
+					}
+					return true
 				}
 			}
+			return false
 		},
 		PlayRecording: s.playHistoryRecording,
 		DeleteEntry: func(id string) {

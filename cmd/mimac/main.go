@@ -461,7 +461,7 @@ func main() {
 			s.historyCancel()
 		}
 		if s.historyJobs != nil {
-			close(s.historyJobs)
+			s.historyJobs.close()
 		}
 		s.forgetInterruptedDictation()
 		s.replaceInterruptedRecording(nil)

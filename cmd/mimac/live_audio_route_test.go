@@ -464,7 +464,7 @@ func TestOpenLiveXiaomiRouteDefersMiMacSelectionUntilBeforeStart(t *testing.T) {
 	if resources.WatchReceiver == nil {
 		t.Fatal("WatchReceiver was not transferred through prepared resources")
 	}
-	if keep := resources.RecoverableReceiverStop; keep == nil || !keep(errCompatReceiverStopped) || keep(errCompatRouteTargetMissing) || keep(context.Canceled) {
+	if keep := resources.RecoverableReceiverStop; keep == nil || !keep(errCompatReceiverStopped) || !keep(errCompatActiveReceiverMissing) || keep(errCompatRouteTargetMissing) || keep(context.Canceled) {
 		t.Fatal("Doubao recovery must require a verified active receiver that stopped")
 	}
 	if err := resources.WaitReceiver(ctx); err != nil {
@@ -859,7 +859,7 @@ func TestCompatRouteTargetContractSupportsAlternateInputMethod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if keep := resources.RecoverableReceiverStop; keep == nil || !keep(errCompatReceiverStopped) || keep(errCompatRouteTargetMissing) || keep(context.Canceled) {
+	if keep := resources.RecoverableReceiverStop; keep == nil || !keep(errCompatReceiverStopped) || !keep(errCompatActiveReceiverMissing) || keep(errCompatRouteTargetMissing) || keep(context.Canceled) {
 		t.Fatal("WeType must keep physical capture only on confirmed early receiver stop")
 	}
 	closeXiaomiResources(t, resources)

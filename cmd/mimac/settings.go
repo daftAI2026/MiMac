@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	brand "mimac.local/mimac/Assets/Brand"
 )
@@ -90,6 +91,19 @@ func (s *shell) settings(c *ui.Context) {
 		})
 		ui.Box(c).Width(lineWidth).FillHeight().Shrink(0).Background(a.separator)
 		ui.Column(c).Grow(1).Basis(0).FillHeight().MinWidth(0).Children(func() {
+			if s.page == pageHistory || s.page == pageDevice {
+				if s.page == pageHistory {
+					s.historySettings(c, a)
+				} else {
+					settingsScrollingContent(ui.Scroll(c)).Children(func() {
+						ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(func() { s.deviceSettings(c, a) })
+					})
+				}
+				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(contentHeaderHeight + settingsRowInset).
+					PassThrough().Material(glass.ScrollEdge{})
+				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(contentHeaderHeight).DragWindow()
+				return
+			}
 			ui.Box(c).Height(contentHeaderHeight).FillWidth().Shrink(0).DragWindow()
 			ui.Box(c).Grow(1).Basis(0).FillWidth().MinHeight(0).MinWidth(0).Padding(settingsPaneTop, settingsPaneInset, settingsPaneInset, settingsPaneInset).Children(func() {
 				if s.page == pageGeneral {
@@ -100,10 +114,6 @@ func (s *shell) settings(c *ui.Context) {
 					s.aboutSettings(c, a)
 					return
 				}
-				if s.page == pageHistory {
-					s.historySettings(c, a)
-					return
-				}
 				if s.page == pageMappings {
 					s.mappingSettings(c, a)
 					return
@@ -111,8 +121,6 @@ func (s *shell) settings(c *ui.Context) {
 				ui.Scroll(c).Fill().Children(func() {
 					ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(func() {
 						switch s.page {
-						case pageDevice:
-							s.deviceSettings(c, a)
 						case pageVoice:
 							s.voiceSettings(c, a)
 						case pagePlugins:
@@ -123,6 +131,13 @@ func (s *shell) settings(c *ui.Context) {
 			})
 		})
 	})
+}
+
+// The viewport reaches the window edges. Only its contents carry the reading
+// margins, so rows scroll under the toolbar and the thumb stays at the edge.
+func settingsScrollingContent(view ui.Element) ui.Element {
+	return view.Fill().Padding(contentHeaderHeight+settingsPaneTop, settingsPaneInset, settingsPaneInset).
+		ScrollbarInsets(contentHeaderHeight, 0, 0)
 }
 
 func (s *shell) deviceSettings(c *ui.Context, a appearance) {

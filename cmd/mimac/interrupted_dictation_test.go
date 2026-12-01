@@ -320,3 +320,29 @@ func TestRejectedNewPrepareDoesNotReplaceTheCurrentPressObservers(t *testing.T) 
 		t.Fatal("accepted retry lacks its history record")
 	}
 }
+
+func TestInterruptedHistoryReceivesTextWithoutAnEditor(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	clip := &audiosession.ReceiverPCM{Token: token, Status: audiosession.PCMHistoryComplete, SampleRate: 16000, Samples: []int16{2, 4}}
+	host := &shell{}
+	host.preferencesState.value.KeepDictationText = true
+	history := &historyPress{token: token, id: "this-press", text: true}
+	posted := make(chan func(), 1)
+	host.recoverInterruptedDictationForTool("voice-doubao", history, clip, nil, func() bool { return false },
+		func(_ context.Context, _ int, pcm []int16) (string, error) {
+			if !slices.Equal(clip.Samples, pcm) {
+				t.Error("lost source PCM")
+			}
+			return "完整的句子", nil
+		}, func(f func()) { posted <- f })
+	select {
+	case f := <-posted:
+		f()
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing focus prevented recognition for history")
+	}
+	if history.finalText != "完整的句子" || host.interruptedDictation.inserted || host.interruptedDictation.text != "" {
+		t.Fatal("recognition for history must have its own result without an editor write")
+	}
+	host.forgetInterruptedDictation()
+}

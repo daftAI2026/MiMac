@@ -32,6 +32,16 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
             path.write_text("\n".join(rows) + "\n")
             return inspect(path, pid=pid, start=start, end=end, voice_report_path=voice_report_path)
 
+    def test_early_stop_preserves_explicit_false_and_older_receipts(self):
+        failed = row("2026-12-01T14:28:40Z", session=21, event="failed", result="target_stopped")
+        terminal = failed + pcm_fields(source=122880, sink=38160, cutoff=1)
+        receipt = parse_trace_line(terminal + " receiver_stopped_early=1 source_stop_requested=0", 1)["pcm_receipt"]
+        self.assertTrue(receipt["receiver_stopped_early"])
+        self.assertFalse(receipt["source_stop_requested"])
+        self.assertNotIn("source_stop_requested", parse_trace_line(terminal, 1)["pcm_receipt"])
+        with self.assertRaises(ValueError):
+            parse_trace_line(terminal + " source_stop_requested=maybe", 1)
+
     def test_accepted_press_owns_its_terminal_and_during_press_does_not_steal_it(self):
         result = self.inspect_rows([
             row("2026-11-28T10:00:01Z", press=1, session=8, event="press"),

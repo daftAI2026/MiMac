@@ -14,9 +14,16 @@ import (
 const compatReceiverCheckInterval = 100 * time.Millisecond
 
 var (
-	errCompatReceiverUnready = errors.New("mimac-compat route: receiver has not passed readiness")
-	errCompatReceiverStopped = errors.New("mimac-compat route: captured target stopped receiving input")
+	errCompatActiveReceiverMissing = fmt.Errorf("previously ready receiver: %w", errCompatRouteTargetMissing)
+	errCompatReceiverUnready       = errors.New("mimac-compat route: receiver has not passed readiness")
+	errCompatReceiverStopped       = errors.New("mimac-compat route: captured target stopped receiving input")
 )
+
+// Both outcomes end delivery to this client. The verified device source can
+// still finish the same physical press, without resolving another recipient.
+func retainSourceAfterReceiverLoss(err error) bool {
+	return errors.Is(err, errCompatReceiverStopped) || errors.Is(err, errCompatActiveReceiverMissing)
+}
 
 // This adapter owns observation of the target, not the voice state machine.
 // A fault stays latched for this resource generation. Runtime owns cancellation
@@ -126,6 +133,9 @@ func (s *compatAudioReceiverSink) checkReceiver(force bool) error {
 		return nil
 	}
 	observed := s.observeReceiver()
+	if errors.Is(observed, errCompatRouteTargetMissing) {
+		observed = errCompatActiveReceiverMissing
+	}
 	if !force && s.confirmStartup && s.clock().Before(s.startupDeadline) && errors.Is(observed, errCompatReceiverStopped) {
 		s.startupIdle = true
 		s.checkedAt = s.clock()

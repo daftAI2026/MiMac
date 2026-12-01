@@ -136,16 +136,21 @@ func transcribeWithInstalledModel(ctx context.Context, rate int, samples []int16
 
 func (s *shell) recoverInterruptedDictation(recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, switched func() bool,
 	transcribe func(context.Context, int, []int16) (string, error), post func(func())) {
-	s.recoverInterruptedDictationForTool("", recording, origin, switched, transcribe, post)
+	s.recoverInterruptedDictationForTool("", nil, recording, origin, switched, transcribe, post)
 }
 
-func (s *shell) recoverInterruptedDictationForTool(toolID string, recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, switched func() bool,
+func (s *shell) recoverInterruptedDictationForTool(toolID string, history *historyPress, recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, canDeliver func() bool,
 	transcribe func(context.Context, int, []int16) (string, error), post func(func())) {
 	// The caller has admitted a complete recording. The worker owns its copy
 	// while the menu may concurrently save or replace its original.
+	saveText := history != nil && history.token == recording.Token && history.id != "" && history.text &&
+		s.preferencesState.value.KeepDictationText && history.textEpoch == s.historyTextEpoch
+	if origin == nil && !saveText {
+		return
+	}
 	audio, _ := snapshotInterruptedRecording(recording)
 	ctx, cancel := context.WithCancel(context.Background())
-	job := &interruptedDictation{cancel: cancel, toolID: toolID, token: recording.Token, origin: origin}
+	job := &interruptedDictation{history: history, cancel: cancel, toolID: toolID, token: recording.Token, origin: origin}
 	s.interruptedDictation = job
 	if s.interruptedRecognizer == nil {
 		s.interruptedRecognizer = make(chan struct{}, 1)
@@ -155,7 +160,8 @@ func (s *shell) recoverInterruptedDictationForTool(toolID string, recording *aud
 	go func() {
 		defer clear(audio.samples)
 		defer cancel()
-		if switched == nil || !switched() || ctx.Err() != nil {
+		deliver := canDeliver != nil && canDeliver()
+		if (!saveText && !deliver) || ctx.Err() != nil {
 			job.closeOrigin()
 			return
 		}
@@ -172,7 +178,7 @@ func (s *shell) recoverInterruptedDictationForTool(toolID string, recording *aud
 			return
 		}
 		post(func() {
-			if s.closing || s.interruptedDictation != job {
+			if s.closing {
 				job.closeOrigin()
 				return
 			}
@@ -182,6 +188,10 @@ func (s *shell) recoverInterruptedDictationForTool(toolID string, recording *aud
 				return
 			}
 			s.acceptDictationFinal(job.token, job.history, text, dictationhistory.TranscriptSourceUserLocal)
+			if s.interruptedDictation != job || !deliver {
+				job.closeOrigin()
+				return
+			}
 			if !job.superseded && s.insertInterruptedResult(job, text) {
 				job.inserted = true
 				job.text = ""

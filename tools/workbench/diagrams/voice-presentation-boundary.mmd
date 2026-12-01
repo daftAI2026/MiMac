@@ -75,6 +75,9 @@ flowchart TD
     ownedResult --> releaseCaption
     markedWatch -.->|豆包 / 微信普通听写| imeOwnsText["当前由输入法提交；宿主只将可核实的编辑回执交给本句"]
     imeOwnsText --> releaseCaption
+    imeOwnsText --> verifiedHistory["按本次 token 保存已核实回执，下一按可独立开始"]
+    markedWatch -.->|已有完整组字；切回同一字段| checkOriginal["松键后仅核对已知范围、原文和光标"]
+    checkOriginal -->|一致| verifiedHistory
     controls --> grouping["通用设置的语音提示区选择样式；点阵可选择位置"]
     material --> localReady["本次会话的本地提示已显示"]
     dots --> localReady

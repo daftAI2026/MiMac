@@ -19,7 +19,8 @@ PCM_TRACE_FIELDS = {
     "pcm_rate_hz", "pcm_source_samples", "pcm_source_eof",
     "pcm_sink_accepted_samples", "pcm_cutoff",
 }
-OPTIONAL_TRACE_FIELDS = {"end_policy"} | PCM_TRACE_FIELDS
+STOP_TRACE_FIELDS = {"receiver_stopped_early", "source_stop_requested"}
+OPTIONAL_TRACE_FIELDS = {"end_policy"} | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS
 END_POLICIES = {"release_edge", "release_after_drain", "toggle", "audio_only"}
 PRESS_EDGE_EVENTS = {"press", "press_during_session", "press_without_session", "press_deferred"}
 ACCEPTANCE_EVENTS = {"press", "press_promoted"}
@@ -112,6 +113,11 @@ def parse_trace_line(line: str, line_number: int) -> dict:
             "sink_accepted_samples": values["pcm_sink_accepted_samples"],
             "cutoff": bool(values["pcm_cutoff"]),
         }
+    for key in fields.keys() & STOP_TRACE_FIELDS:
+        if (not present_pcm_fields or fields[key] not in {"0", "1"}
+                or (key == "source_stop_requested" and record["event"] != "failed")):
+            raise ValueError(f"line {line_number}: invalid stop receipt")
+        record["pcm_receipt"][key] = fields[key] == "1"
     return record
 
 

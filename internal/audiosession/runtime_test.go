@@ -652,6 +652,43 @@ func TestRuntimeFailureCompletionCarriesSourcePCMReadBeforeSinkError(t *testing.
 	applyExpectedFailure(t, core, failed)
 }
 
+func TestRuntimeFailureRetainsOptedInIncompleteSourcePCM(t *testing.T) {
+	source, sink := newSourceStub(), newSinkStub()
+	sink.defaultWriteErr = errors.New("target stopped")
+	runtime := newRuntimeForTest(t, func(context.Context, bridge.SessionToken) (Resources, error) {
+		resources := testResources(source, sink)
+		resources.RetainRecording = true
+		return resources, nil
+	})
+	core, device := newCoreForSessionTest(t, "audio-session-partial-recording")
+	_, token, prepare := beginVoiceSession(t, core, device, 1)
+	if err := runtime.Submit(prepare); err != nil {
+		t.Fatal(err)
+	}
+	prepared := waitCompletion(t, runtime)
+	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
+	waitSignal(t, source.readStarted)
+	want := []int16{4, -7, 11}
+	source.reads <- readResult{pcm: want}
+	failed := waitCompletion(t, runtime)
+	if failed.Event != bridge.SourceFailed(token) || !errors.Is(failed.Err, sink.defaultWriteErr) {
+		t.Fatalf("terminal failure = %#v", failed)
+	}
+	if !failed.PCMReceipt.Cutoff || failed.PCMReceipt.SourceEOF || failed.PCMReceipt.SourceSamples != uint64(len(want)) {
+		t.Fatalf("failure receipt lost the partial boundary: %+v", failed.PCMReceipt)
+	}
+	if rec := failed.Recording; rec == nil || rec.Token != token || rec.SampleRate != 16000 ||
+		rec.Status != PCMHistorySourceIncomplete || !reflect.DeepEqual(rec.Samples, want) {
+		t.Fatalf("opted-in partial source recording = %+v; want token-owned incomplete %v", rec, want)
+	}
+	applySourceEffects(t, runtime, applyExpectedFailure(t, core, failed))
+	ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
+	defer cancel()
+	if err := runtime.Close(ctx); err != nil {
+		t.Fatalf("close failed session: %v", err)
+	}
+}
+
 func TestRuntimeCountsPartialBlockReturnedWithEOF(t *testing.T) {
 	source, sink := newSourceStub(), newSinkStub()
 	source.stopTail = []int16{4, -7, 11}

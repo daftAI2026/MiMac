@@ -636,9 +636,7 @@ func (r *compatLiveAudioRoute) Prepare(ctx context.Context, token bridge.Session
 	}
 	resources, err := r.route.Prepare(ctx, token)
 	if err == nil && r.target.keepSourceOnReceiverStop {
-		resources.RecoverableReceiverStop = func(err error) bool {
-			return errors.Is(err, errCompatReceiverStopped)
-		}
+		resources.RecoverableReceiverStop = retainSourceAfterReceiverLoss
 	}
 	return resources, err
 }

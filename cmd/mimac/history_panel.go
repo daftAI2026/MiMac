@@ -9,14 +9,15 @@ import (
 )
 
 type historyPanelEntry struct {
-	ID                 string
-	CreatedAt          time.Time
-	ToolName           string
-	TranscriptSource   string
-	Text               string
-	DeliveryStatus     string
-	RecordingAvailable bool
-	EditorConfirmed    bool
+	ID                  string
+	CreatedAt           time.Time
+	ToolName            string
+	TranscriptSource    string
+	Text                string
+	DeliveryStatus      string
+	RecordingAvailable  bool
+	RecordingIncomplete bool
+	EditorConfirmed     bool
 }
 
 type historyPanelSnapshot struct {
@@ -32,7 +33,7 @@ type historyPanelSnapshot struct {
 
 type historyPanelActions struct {
 	Snapshot            func() historyPanelSnapshot
-	CopyText            func(string)
+	CopyText            func(string) bool
 	PlayRecording       func(string)
 	DeleteEntry         func(string)
 	TranscribeWithApple func(string)
@@ -67,10 +68,10 @@ func (s *shell) historySettings(c *ui.Context, a appearance) {
 		s.historyList.EndReached = func(int) { s.readHistoryPage(s.historyNext) }
 	}
 	header := 0
-	if len(snapshot.Entries) == 0 || snapshot.Loading || snapshot.Error != "" || snapshot.Status != "" {
+	if len(snapshot.Entries) == 0 || snapshot.Error != "" || snapshot.Status != "" {
 		header = 1
 	}
-	ui.List(c, &s.historyList, header+len(snapshot.Entries)).Fill().Gap(spaceSM).ItemKey(func(i int) any {
+	settingsScrollingContent(ui.List(c, &s.historyList, header+len(snapshot.Entries))).Gap(spaceSM).ItemKey(func(i int) any {
 		if i < header {
 			return i
 		}
@@ -87,9 +88,6 @@ func (s *shell) historySettings(c *ui.Context, a appearance) {
 
 func historyListHeader(c *ui.Context, a appearance, snapshot historyPanelSnapshot) {
 	ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
-		if snapshot.Loading && len(snapshot.Entries) != 0 {
-			ui.Text(c, "正在读取").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-		}
 		if snapshot.Error != "" {
 			ui.Text(c, snapshot.Error).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
 		}
@@ -141,13 +139,17 @@ func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actio
 	if actions.CopyText != nil {
 		canCopy := strings.TrimSpace(entry.Text) != ""
 		if appButton(c, a, "复制文字", !canCopy || busy).Clicked() && canCopy && !busy {
-			actions.CopyText(entry.ID)
-			c.Invalidate()
+			if actions.CopyText(entry.ID) {
+				c.Toast("已复制")
+			}
 		}
 	}
 	if entry.RecordingAvailable {
 		if actions.PlayRecording != nil {
 			label := "播放录音"
+			if entry.RecordingIncomplete {
+				label = "播放片段"
+			}
 			if playing {
 				label = "停止播放"
 			}
@@ -156,7 +158,7 @@ func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actio
 				c.Invalidate()
 			}
 		}
-		if (entry.Text == "" || entry.EditorConfirmed) && actions.TranscribeWithApple != nil {
+		if !entry.RecordingIncomplete && (entry.Text == "" || entry.EditorConfirmed) && actions.TranscribeWithApple != nil {
 			if appButton(c, a, "用 Apple 转写", busy).Clicked() && !busy {
 				actions.TranscribeWithApple(entry.ID)
 				c.Invalidate()

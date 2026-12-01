@@ -27,11 +27,12 @@ const (
 	MaxSamples         = MaxPCMBytes / 2
 	maxTranscriptBytes = 1 << 20
 	// JSON may expand a transcript to six bytes per character when escaping.
-	maxRecordBytes = 6*maxTranscriptBytes + (64 << 10)
-	maxSourceBytes = 256
-	wavHeaderBytes = 44
-	storeVersion   = 1
-	staleStageAge  = 24 * time.Hour
+	maxRecordBytes    = 6*maxTranscriptBytes + (64 << 10)
+	maxSourceBytes    = 256
+	wavHeaderBytes    = 44
+	storeVersion      = 1
+	staleStageAge     = 24 * time.Hour
+	incompleteWAVName = "audio.incomplete"
 )
 
 var (
@@ -80,6 +81,7 @@ type Record struct {
 	TranscriptSource TranscriptSource `json:"transcript_source,omitempty"`
 	AudioSampleRate  int              `json:"audio_sample_rate,omitempty"`
 	HasAudio         bool             `json:"-"`
+	AudioIncomplete  bool             `json:"-"`
 }
 
 // WAV describes the source PCM for one completed session. The store writes a
@@ -87,6 +89,7 @@ type Record struct {
 type WAV struct {
 	SampleRate int
 	Samples    []int16
+	Incomplete bool
 }
 
 // Options controls opt-in retention. Zero values keep records and audio until
@@ -179,9 +182,11 @@ func (s *Store) Save(record Record, wav *WAV) error {
 		}
 		record.AudioSampleRate = wav.SampleRate
 		record.HasAudio = true
+		record.AudioIncomplete = wav.Incomplete
 	} else {
 		record.AudioSampleRate = 0
 		record.HasAudio = false
+		record.AudioIncomplete = false
 	}
 
 	finalDir := filepath.Join(s.root, record.ID)
@@ -209,6 +214,11 @@ func (s *Store) Save(record Record, wav *WAV) error {
 	if wav != nil {
 		if err := writeWAVExclusive(stageDir, header, wav.Samples); err != nil {
 			return err
+		}
+		if wav.Incomplete {
+			if err := writeFileExclusive(filepath.Join(stageDir, incompleteWAVName), nil); err != nil {
+				return fmt.Errorf("dictationhistory: mark incomplete WAV: %w", err)
+			}
 		}
 	}
 	if err := syncDirectory(stageDir); err != nil {
@@ -482,9 +492,13 @@ func (s *Store) applyRetentionLocked(now time.Time) error {
 			if err := os.Remove(path); err != nil {
 				return fmt.Errorf("dictationhistory: remove expired WAV: %w", err)
 			}
+			if err := os.Remove(filepath.Join(s.root, record.ID, incompleteWAVName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("dictationhistory: remove incomplete WAV marker: %w", err)
+			}
 			total -= info.Size()
 			record.AudioSampleRate = 0
 			record.HasAudio = false
+			record.AudioIncomplete = false
 			if err := writeRecordAtomic(filepath.Join(s.root, record.ID), record); err != nil {
 				return err
 			}
@@ -595,6 +609,7 @@ func (s *Store) readRecordLocked(id string) (Record, error) {
 	if errors.Is(audioErr, os.ErrNotExist) {
 		record.HasAudio = false
 		record.AudioSampleRate = 0
+		record.AudioIncomplete = false
 	} else if audioErr != nil {
 		return Record{}, fmt.Errorf("dictationhistory: inspect record WAV: %w", audioErr)
 	} else {
@@ -603,6 +618,17 @@ func (s *Store) readRecordLocked(id string) (Record, error) {
 		}
 		if record.AudioSampleRate <= 0 {
 			return Record{}, ErrInvalidWAV
+		}
+		markerInfo, markerErr := os.Lstat(filepath.Join(dir, incompleteWAVName))
+		if errors.Is(markerErr, os.ErrNotExist) {
+			record.AudioIncomplete = false
+		} else if markerErr != nil {
+			return Record{}, fmt.Errorf("dictationhistory: inspect incomplete WAV marker: %w", markerErr)
+		} else {
+			if !markerInfo.Mode().IsRegular() || markerInfo.Mode()&os.ModeSymlink != 0 || markerInfo.Size() != 0 {
+				return Record{}, ErrInvalidWAV
+			}
+			record.AudioIncomplete = true
 		}
 		record.HasAudio = true
 	}

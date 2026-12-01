@@ -427,24 +427,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				var delivery dictationDelivery
 				var deliveryErr error
 				if terminal {
-					saved, ok := host.historyPresses.LoadAndDelete(completionToken)
-					if ok {
-						history = saved.(*historyPress)
-					}
-					if !completion.CleanupFailed && before.HasSession && before.Session.Token == completionToken {
-						var deliver func(bridge.SessionToken, string) error
-						if before.Session.Phase == bridge.PhaseDraining && before.Session.Binding.Policy() == bridge.PolicyAudio {
-							deliver = host.deliver
-						}
-						delivery, deliveryErr = s.finishDictationOutput(completionToken, history, completion, deliver)
-					} else {
-						if history != nil && history.cancel != nil {
-							history.cancel()
-						}
-						if completion.Recording != nil {
-							clear(completion.Recording.Samples)
-						}
-					}
+					history, delivery, deliveryErr = s.finishAudioPress(host, before, completionToken, completion)
 				} else if completion.Recording != nil {
 					clear(completion.Recording.Samples)
 				}
@@ -455,17 +438,14 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				accepted := s.acceptInterruptedRecording(completion, before)
 				if completion.Event == bridge.SourceFailed(completionToken) || completion.Event == bridge.SourceDrained(completionToken) {
 					origin, left := host.interruptedFocus.take(completionToken)
-					if origin != nil {
-						if accepted && !completion.CleanupFailed && errors.Is(completion.Err, errCompatReceiverStopped) {
-							switched := func() bool {
-								return interruptedRecoveryEligible(host.toolID, left, origin.ClassifyCurrentField())
-							}
-							s.recoverInterruptedDictationForTool(host.toolID, completion.ReceiverPCM, origin, switched,
-								transcribeWithInstalledModel, post)
-							s.interruptedDictation.history = history
-						} else {
-							_ = origin.Close()
+					if accepted && !completion.CleanupFailed && retainSourceAfterReceiverLoss(completion.Err) {
+						canDeliver := func() bool {
+							return origin != nil && errors.Is(completion.Err, errCompatReceiverStopped) && interruptedRecoveryEligible(host.toolID, left, origin.ClassifyCurrentField())
 						}
+						s.recoverInterruptedDictationForTool(host.toolID, history, completion.ReceiverPCM, origin, canDeliver,
+							transcribeWithInstalledModel, post)
+					} else if origin != nil {
+						_ = origin.Close()
 					}
 				}
 				successfulAudioDrain := completion.Err == nil && !completion.CleanupFailed && before.HasSession &&

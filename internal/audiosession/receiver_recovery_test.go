@@ -491,7 +491,7 @@ func TestRecoverableReceiverStopDiscoveredAtDrainRetainsCompleteSourceWithoutEar
 		terminal.ReceiverPCM.Status != PCMHistoryComplete || !reflect.DeepEqual(terminal.ReceiverPCM.Samples, []int16{1, 2, 3, 7, 8}) {
 		t.Fatalf("drain-discovered stop lost complete PCM: %+v", terminal.ReceiverPCM)
 	}
-	if !terminal.PCMReceipt.SourceStopRequested || !terminal.PCMReceipt.SourceEOF || terminal.PCMReceipt.ReceiverStoppedEarly {
+	if !terminal.SourceFinished || !terminal.PCMReceipt.SourceStopRequested || !terminal.PCMReceipt.SourceEOF || terminal.PCMReceipt.ReceiverStoppedEarly {
 		t.Fatalf("receipt mislabeled the post-release observation: %+v", terminal.PCMReceipt)
 	}
 	if got := sink.drainCalls.Load(); got != 1 {
@@ -540,7 +540,7 @@ func TestRecoverableReceiverStopAtDrainRejectsUnhealthySource(t *testing.T) {
 	if terminal.Event != bridge.SourceFailed(token) || !errors.Is(terminal.Err, sourceFault) {
 		t.Fatalf("unhealthy source completion = %+v", terminal)
 	}
-	if terminal.ReceiverPCM != nil || !terminal.PCMReceipt.SourceEOF || terminal.PCMReceipt.ReceiverStoppedEarly {
+	if terminal.SourceFinished || terminal.ReceiverPCM != nil || !terminal.PCMReceipt.SourceEOF || terminal.PCMReceipt.ReceiverStoppedEarly {
 		t.Fatalf("unhealthy source audio was admitted for recovery: %+v", terminal)
 	}
 	applySourceEffects(t, runtime, applyExpectedFailure(t, core, terminal))
@@ -714,6 +714,23 @@ func TestReceiverPCMHistoryIncompleteClearsSamples(t *testing.T) {
 	}
 }
 
+func TestReceiverPCMHistoryTransfersPartialOnlyToOptedInHistory(t *testing.T) {
+	history := newPCMHistory()
+	history.append([]int16{13, -21, 34})
+	backing := history.samples
+	result := history.takeForHistory(bridge.SessionToken{}, 16000, false)
+	if result.Status != PCMHistorySourceIncomplete || !reflect.DeepEqual(result.Samples, []int16{13, -21, 34}) {
+		t.Fatalf("history failure snapshot = %+v", result)
+	}
+	if history.samples != nil {
+		t.Fatal("history retained ownership after transferring the failed recording")
+	}
+	clear(result.Samples)
+	if !reflect.DeepEqual(backing, []int16{0, 0, 0}) {
+		t.Fatalf("transferred samples remained after owner cleared them: %v", backing)
+	}
+}
+
 func TestReceiverPCMHistoryClearedAfterNormalDrainAndCancellation(t *testing.T) {
 	for _, mode := range []string{"normal-drain", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
@@ -722,6 +739,7 @@ func TestReceiverPCMHistoryClearedAfterNormalDrainAndCancellation(t *testing.T) 
 			runtime := newRuntimeForTest(t, func(context.Context, bridge.SessionToken) (Resources, error) {
 				resources := testResources(source, sink)
 				resources.RecoverableReceiverStop = func(error) bool { return true }
+				resources.RetainRecording = true
 				resources.WatchReceiver = func(ctx context.Context) error {
 					<-ctx.Done()
 					return ctx.Err()
@@ -763,7 +781,8 @@ func TestReceiverPCMHistoryClearedAfterNormalDrainAndCancellation(t *testing.T) 
 				}
 				applySourceEffects(t, runtime, ended)
 				drained := waitCompletion(t, runtime)
-				if drained.Event != bridge.SourceDrained(token) || drained.Err != nil || drained.ReceiverPCM != nil {
+				if drained.Event != bridge.SourceDrained(token) || drained.Err != nil || drained.ReceiverPCM != nil || drained.Recording == nil ||
+					drained.Recording.Status != PCMHistoryComplete || !reflect.DeepEqual(drained.Recording.Samples, []int16{1, 2, 3}) {
 					t.Fatalf("normal drain exposed receiver recovery PCM: %+v", drained)
 				}
 				applySourceEffects(t, runtime, applyCompletion(t, core, drained))

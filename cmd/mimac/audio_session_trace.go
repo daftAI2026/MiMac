@@ -50,7 +50,7 @@ func audioCompletionTraceRecord(at time.Time, pid int, generation, session uint6
 	if receipt.ReceiverStoppedEarly {
 		line += " receiver_stopped_early=1"
 	}
-	if event == "failed" && errors.Is(err, errCompatReceiverStopped) {
+	if event == "failed" && retainSourceAfterReceiverLoss(err) {
 		line += fmt.Sprintf(" source_stop_requested=%d", boolNumber(receipt.SourceStopRequested))
 	}
 	return line

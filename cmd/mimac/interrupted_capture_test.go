@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -12,14 +11,20 @@ import (
 )
 
 func TestInterruptedPressKeepsWholeSourceWithoutTextDelivery(t *testing.T) {
+	for _, fault := range []error{errCompatReceiverStopped, errCompatActiveReceiverMissing} {
+		t.Run(fault.Error(), func(t *testing.T) { verifyInterruptedCapture(t, fault) })
+	}
+}
+
+func verifyInterruptedCapture(t *testing.T, fault error) {
 	interrupt := make(chan struct{})
 	consumed := make(chan struct{})
 	host, tasks, src, sink, _ := newTranscriptAudioHost(t, nil, func(r *audiosession.Resources) {
-		r.RecoverableReceiverStop = func(err error) bool { return errors.Is(err, errCompatReceiverStopped) }
+		r.RecoverableReceiverStop = retainSourceAfterReceiverLoss
 		r.WatchReceiver = func(ctx context.Context) error {
 			select {
 			case <-interrupt:
-				return errCompatReceiverStopped
+				return fault
 			case <-ctx.Done():
 				return ctx.Err()
 			}

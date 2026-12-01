@@ -18,20 +18,19 @@ flowchart TD
     capturing -->|物理松开| draining
     capturing -->|豆包启动时同一进程的输入暂时空闲| handoff["继续收音；在原就绪时限内复核同一输入路由"]
     handoff -->|同一接收端恢复| capturing
-    handoff -->|已换进程或音频设备| cancel
+    handoff -->|接收身份核对失败或音频设备不匹配| cancel
     handoff -->|确认已停读且仍按住| keepSource
-    capturing -->|受支持的输入法确认提前停读且仍按住| keepSource["释放目标快捷键，继续收本次按压的音频"]
+    capturing -->|已验证的输入法提前停读或失去原接收端，仍按住| keepSource["释放目标快捷键，继续收本次按压的音频"]
     keepSource -->|断连或取消| cancel
     keepSource -->|物理松开并收到完整尾段| retained["保留一份中断录音，结束会话"]
     draining -->|源正常到达 EOF，且收尾确认接收端停读并返回错误或有音频未接收| retained
     retained --> idle
-    retained -.->|豆包且确认用户已切换输入位置| recovery["已安装的本机模型后台识别整句"]
-    recovery -->|完成且仍是最近一次中断| destination{"当前有可写目标，且与原字段明确不同？"}
-    retained -.->|微信输入法的原读端确认停读| wetypeRecovery["用已安装的本机模型恢复本句"]
-    wetypeRecovery -->|原字段仍为空、当前字段可验证为空、仍为本按| insert
-    wetypeRecovery -->|无法确认可安全写入| menu
-    destination -->|是；未被下一按取代| insert["向当前字段写入一次"]
-    destination -->|无法确认可安全写入| menu["菜单栏可主动复制"]
+    retained -.->|已启用文字留存或本次可安全补回| recovery["同一次完整收音只启动一个本机转写任务"]
+    recovery -->|按原 token 和保存偏好| store["更新该条历史，注明本机转写"]
+    recovery -->|本次仍有编辑器交付资格| destination{"当前目标可验证且未被下一句取代？"}
+    destination -->|符合本工具的写入条件| insert["将结果写入一次"]
+    destination -->|无法安全写入| menu["保留可手动复制的结果"]
+    retained -.->|源已正常结束；原编辑器仍可能提交| receipt["继续接收本按已验证的原框回执"]
     draining -->|匹配 token 的 SourceDrained| finish["关闭 gate、释放资源并结束会话"]
     tail -->|匹配 token 的 SourceDrained| finish
     preparing -->|失败、断开或超时| cancel

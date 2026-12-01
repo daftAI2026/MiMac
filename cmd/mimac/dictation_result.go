@@ -70,3 +70,27 @@ func (s *shell) finishDictationOutput(token bridge.SessionToken, history *histor
 		return dictationInserted, nil
 	}
 }
+
+// Only the current draining press may insert text. A terminal receipt still
+// belongs to its original history until an explicit cancellation retires it.
+// Taking the map entry once also prevents a duplicate receipt from saving it.
+func (s *shell) finishAudioPress(host *audioSessionHost, current bridge.Snapshot, token bridge.SessionToken, c audiosession.Completion) (*historyPress, dictationDelivery, error) {
+	var press *historyPress
+	if value, ok := host.historyPresses.LoadAndDelete(token); ok {
+		press = value.(*historyPress)
+	}
+	active := current.HasSession && current.Session.Token == token
+	if !active && press == nil {
+		if c.Recording != nil {
+			clear(c.Recording.Samples)
+			c.Recording.Samples = nil
+		}
+		return nil, dictationNoDelivery, nil
+	}
+	var deliver func(bridge.SessionToken, string) error
+	if active && current.Session.Phase == bridge.PhaseDraining && current.Session.Binding.Policy() == bridge.PolicyAudio {
+		deliver = host.deliver
+	}
+	outcome, err := s.finishDictationOutput(token, press, c, deliver)
+	return press, outcome, err
+}

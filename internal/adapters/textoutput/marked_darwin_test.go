@@ -941,3 +941,31 @@ func TestCaptionEligibilityOnlyNeverReadsCompositionText(t *testing.T) {
 		t.Fatalf("events = %v, queried text ranges = %v", events, m.parameterQueries)
 	}
 }
+
+func TestVerifiedDraftCanBeConfirmedAfterReturnToOriginalField(t *testing.T) {
+	m := newMarkedMockAX("字", nativeRange{length: 1})
+	field := m.newField(t, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	away := false
+	checksAway := 0
+	field.frontmostPID = func() (int32, error) {
+		if away && checksAway < 3 {
+			checksAway++
+			return m.pid + 1, nil
+		}
+		return m.pid, nil
+	}
+	var events []string
+	followMarkedComposition(ctx, field, func(s string) {
+		events = append(events, s)
+		if s == "字" {
+			away = true
+			m.markedRanges = []nativeRange{{}}
+			m.markedRangeIndex = 0
+		}
+	}, func(MarkedTextWatchStatus) {}, func() bool { return away }, func(s string) { events = append(events, "commit="+s) }, nil)
+	if !slices.Equal(events, []string{"字", "", "commit=字"}) {
+		t.Fatalf("editor receipt after return = %q", events)
+	}
+}

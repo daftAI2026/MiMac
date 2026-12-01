@@ -52,7 +52,7 @@ func WatchDictationCommit(ctx context.Context, released func() bool, draft, comm
 
 // WatchDictationCommitWithEligibility has the same history behavior as
 // WatchDictationCommit and adds opt-in capability monitoring on that same
-// observer. Native text attribution ends when focus leaves the original field.
+// observer. Native attribution is limited to the original field and verified composition.
 // An active local caption reader may continue in another verified editable
 // field until release; unverified or protected focus ends eligibility.
 func WatchDictationCommitWithEligibility(ctx context.Context, released func() bool, draft, committed func(string), onEligibility func(bool)) {
@@ -229,6 +229,16 @@ func followMarkedComposition(ctx context.Context, field markedTextField, onDraft
 			text, stable, err := field.readDraft(&complete)
 			if err != nil {
 				report(markedTextWatchStatusForError(err))
+				if errors.Is(err, ErrTargetChanged) && lastComplete && released != nil && committed != nil &&
+					field.focusStatus() == MarkedTextWatchFocusChanged {
+					verified := last
+					last = ""
+					if onDraft != nil {
+						onDraft("")
+					}
+					waitForReturnedEditorCommit(ctx, field, verified, released, committed, timer.C)
+					return false
+				}
 				return updateEligibility != nil && (errors.Is(err, errMarkedTextUnsupported) || errors.Is(err, ErrTargetChanged))
 			}
 			if ctx.Err() != nil || releasedWithoutDraft() {
@@ -257,6 +267,34 @@ func followMarkedComposition(ctx context.Context, field markedTextField, onDraft
 			}
 			if stable {
 				lastComplete = complete
+			}
+		}
+	}
+}
+
+// While the user is elsewhere, keep only a draft this press already observed
+// in full. A return to that exact field can confirm the same span after release.
+// The press owns the deadline and cancellation on a newer composition.
+func waitForReturnedEditorCommit(ctx context.Context, field markedTextField, verified string,
+	released func() bool, committed func(string), tick <-chan time.Time) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick:
+			if ctx.Err() != nil || secureEventInputEnabled(field.api) {
+				return
+			}
+			switch field.focusStatus() {
+			case MarkedTextWatchFocusChanged:
+				continue
+			case MarkedTextWatchActive:
+				if released() && field.confirmCommittedDraft(verified) && ctx.Err() == nil {
+					committed(verified)
+					return
+				}
+			default:
+				return
 			}
 		}
 	}
