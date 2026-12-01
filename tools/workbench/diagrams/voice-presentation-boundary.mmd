@@ -67,7 +67,8 @@ flowchart TD
     knownField -->|是| localCaption["本机识别器逐次接手；收尾期间下一按保留有界 PCM，仅输出本次临时字幕"]
     knownField -->|否或失焦| clearCaption
     localCaption -->|首次读到本次组字时停止补充| imeDraft
-    localCaption --> caption
+    localCaption -->|同框或切至可验证的普通输入框，沿用本句音频| caption
+    localCaption -->|密码框或资格不明| clearCaption
     clearCaption --> caption
     caption --> releaseCaption["物理松键 / Draining、取消或会话结束时收起"]
     releaseCaption --> imeOwnsText["输入法继续负责预编辑修改与最终提交；字幕不写回目标"]

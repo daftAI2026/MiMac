@@ -72,7 +72,8 @@ func newMarkedMockAX(content string, ranges ...nativeRange) *markedMockAX {
 		createApplication: func(pid int32) uintptr {
 			return m.alloc(markedMockObject{kind: "application", pid: pid})
 		},
-		copyAttributeValue: m.copyAttributeValue,
+		copyAttributeValue:  m.copyAttributeValue,
+		setMessagingTimeout: func(uintptr, float32) int32 { return axErrorSuccess },
 		isAttributeSettable: func(element, attribute uintptr, settable *uint8) int32 {
 			name := m.objects[attribute].text
 			m.settableReads = append(m.settableReads, name)
@@ -502,10 +503,27 @@ func TestCapabilityFocusStatusRequiresExplicitEditableSameField(t *testing.T) {
 	}
 }
 
-func TestUnsupportedCapabilityWithdrawsWhenFocusChanges(t *testing.T) {
+func TestUnsupportedCapabilityContinuesOnEditableFocusAndWithdrawsOnPassword(t *testing.T) {
 	mock := newMarkedMockAX("synthetic editor text")
 	mock.editableKnown, mock.editable = true, true
 	field := mock.newField(t, 0)
+	checkedSecond := make(chan struct{}, 1)
+	copyAttribute := mock.api.copyAttributeValue
+	mock.api.copyAttributeValue = func(element, attribute uintptr, output *uintptr) int32 {
+		owner, name := mock.objects[element], mock.objects[attribute].text
+		if owner.key == "password" && name == "AXSubrole" {
+			*output = mock.alloc(markedMockObject{kind: "string", text: "AXSecureTextField"})
+			return axErrorSuccess
+		}
+		code := copyAttribute(element, attribute, output)
+		if owner.key == "another-editor" && name == "AXIsEditable" {
+			select {
+			case checkedSecond <- struct{}{}:
+			default:
+			}
+		}
+		return code
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	updates := make(chan bool, 4)
@@ -531,9 +549,17 @@ func TestUnsupportedCapabilityWithdrawsWhenFocusChanges(t *testing.T) {
 
 	mock.setFocusedKey("another-editor")
 	select {
+	case <-checkedSecond:
+	case <-updates:
+		t.Fatal("a verified editable field stopped the local captions")
+	case <-time.After(time.Second):
+		t.Fatal("did not verify the new focused field")
+	}
+	mock.setFocusedKey("password")
+	select {
 	case got := <-updates:
 		if got {
-			t.Fatal("focus change left capability eligible")
+			t.Fatal("password field left capability eligible")
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for focus-change withdrawal")
