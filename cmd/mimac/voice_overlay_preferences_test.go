@@ -222,6 +222,57 @@ func TestDotColorAndSizePreferencesPersistAndReachTheOverlayFrame(t *testing.T) 
 	}
 }
 
+func TestDotColorChoicesOnlySetThePaletteSaturationMultiplier(t *testing.T) {
+	cases := []struct {
+		choice int
+		want   float32
+	}{
+		{choice: 0, want: 1},
+		{choice: 1, want: 0.5},
+		{choice: 2, want: 0},
+	}
+	for _, tc := range cases {
+		if got := dotColorSaturation(tc.choice); got != tc.want {
+			t.Errorf("dot color choice %d saturation = %v, want %v", tc.choice, got, tc.want)
+		}
+	}
+	if got := dotColorSaturation(99); got != 1 {
+		t.Fatalf("unknown color choice saturation = %v, want the original palette", got)
+	}
+}
+
+func TestChangingVoicePresentationKeepsExperimentalAndDotPreferences(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	want := defaultHostPreferences()
+	want.VoicePresentation = voicePresentationDotBar
+	want.ShowLiveText = true
+	want.LocalCaptionFallback = true
+	want.OnlyShowMiMacVoicePrompt = true
+	want.DotAtBottom = true
+	want.DotColor = 1
+	want.DotSize = 1
+	s := shell{preferencesState: preferencesState{value: want, path: path}}
+
+	if err := s.applyVoicePresentationPreference(voicePresentationFollowTool); err != nil {
+		t.Fatal(err)
+	}
+	want.VoicePresentation = voicePresentationFollowTool
+	if got := s.preferencesState.value; got != want {
+		t.Fatalf("switching to the tool's presentation changed hidden preferences: got %+v, want %+v", got, want)
+	}
+	if got, err := readHostPreferences(path); err != nil || got != want {
+		t.Fatalf("saved settings after switching presentation = %+v, %v; want %+v", got, err, want)
+	}
+
+	if err := s.applyVoicePresentationPreference(voicePresentationDotBar); err != nil {
+		t.Fatal(err)
+	}
+	want.VoicePresentation = voicePresentationDotBar
+	if got := s.preferencesState.value; got != want {
+		t.Fatalf("switching back to the dot bar changed hidden preferences: got %+v, want %+v", got, want)
+	}
+}
+
 func TestLegacyPreferencesDefaultDotAppearanceWithoutMigrationWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	original := []byte(`{"version":2,"show_in_dock":false,"voice_presentation":"dot-bar","appearance":"system"}`)

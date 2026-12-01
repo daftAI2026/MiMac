@@ -60,6 +60,29 @@ func TestRendererUsesAppearancePalette(t *testing.T) {
 	}
 }
 
+func TestRendererDefaultRecordingPaletteUsesTheFullWarmNeutralColors(t *testing.T) {
+	palette := materialPalette(true, 0, 0)
+	wantBase := [3]float32{0.86, 0.83, 0.77}
+	wantCore := [3]float32{0.98, 0.96, 0.92}
+	wantPlate := [4]float32{17.0 / 255, 17.0 / 255, 20.0 / 255, 0.94}
+	wantRim := [4]float32{1, 1, 1, 0.11}
+	wantShadow := [4]float32{0, 0, 0, 0.5}
+	if palette.base != wantBase || palette.core != wantCore || palette.plate != wantPlate ||
+		palette.rim != wantRim || palette.shadow != wantShadow {
+		t.Fatalf("default recording palette = %+v, want base %v, core %v, plate %v, rim %v, shadow %v",
+			palette, wantBase, wantCore, wantPlate, wantRim, wantShadow)
+	}
+
+	processing := materialPalette(true, 1, 0)
+	if processing.base != [3]float32{0.70, 0.78, 0.90} || processing.core != [3]float32{0.92, 0.95, 1.0} {
+		t.Fatalf("processing palette = base %v core %v, want the blue state colors", processing.base, processing.core)
+	}
+	failure := materialPalette(true, 0, 1)
+	if failure.base != [3]float32{1.0, 0.38, 0.31} || failure.core != [3]float32{1.0, 0.66, 0.6} {
+		t.Fatalf("failure palette = base %v core %v, want the coral state colors", failure.base, failure.core)
+	}
+}
+
 func TestRendererSaturationMatchesDotScopeColorOptions(t *testing.T) {
 	original := materialPaletteWithSaturation(true, 0, 0, 1)
 	reduced := materialPaletteWithSaturation(true, 0, 0, 0.5)

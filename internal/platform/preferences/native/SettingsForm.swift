@@ -139,6 +139,56 @@ private struct SettingsForm: View {
                 Text("语音提示").font(.system(size: state.BodySize, weight: .semibold))
             }
 
+            if state.VoicePresentation != VoicePresentationChoice.followVoiceTool.rawValue {
+                Section {
+                    if state.VoicePresentation == VoicePresentationChoice.dotBar.rawValue {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle("点阵实时字幕", isOn: liveTextToggle)
+                                .id(liveTextToggleIdentity)
+                                .accessibilityIdentifier("voice-live-text-row")
+                                .disabled(!(state.LiveTextSupported ?? true))
+                            if let status = state.LiveTextStatus, !status.isEmpty {
+                                Text(status)
+                                    .font(.system(size: state.CaptionSize))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("voice-live-text-status")
+                            }
+                        }
+
+                        if state.ShowLiveText && state.CanUseLocalCaptions == true {
+                            Toggle("用本机模型补充缺失的字幕", isOn: toggle(state.LocalCaptionFallback ?? false, kind: 12))
+                                .id(state.LocalCaptionFallback ?? false)
+                                .accessibilityIdentifier("voice-local-caption-fallback")
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("仅显示 MiMac 语音提示", isOn: toggle(state.OnlyShowMiMacVoicePrompt, kind: 9))
+                            .id(state.OnlyShowMiMacVoicePrompt)
+                            .accessibilityIdentifier("voice-prompt-suppression-row")
+                        if let tools = state.VoicePromptTools, !tools.isEmpty {
+                            Text("可隐藏\(tools)的录音条")
+                                .font(.system(size: state.CaptionSize))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("voice-prompt-suppression-status")
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Text("实验")
+                            .font(.system(size: state.CaptionSize, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(.quaternary, in: Capsule())
+                            .accessibilityIdentifier("voice-experiment-badge")
+                    }
+                }
+            }
+
             Section {
                 Toggle("保存最终文字", isOn: toggle(state.KeepDictationText ?? true, kind: 13))
                 Toggle("保留录音", isOn: toggle(state.KeepDictationAudio ?? true, kind: 14))
@@ -198,41 +248,6 @@ private struct SettingsForm: View {
                     }
                 } header: {
                     Text("系统权限").font(.system(size: state.BodySize, weight: .semibold))
-                }
-            }
-
-            if state.VoicePresentation != VoicePresentationChoice.followVoiceTool.rawValue {
-                Section {
-                    if state.VoicePresentation == VoicePresentationChoice.dotBar.rawValue {
-                        Toggle("点阵实时字幕", isOn: liveTextToggle)
-                            .id(liveTextToggleIdentity)
-                            .accessibilityIdentifier("voice-live-text-row")
-                            .disabled(!(state.LiveTextSupported ?? true))
-                        if state.ShowLiveText && state.CanUseLocalCaptions == true {
-                            Toggle("用本机模型补充缺失的字幕", isOn: toggle(state.LocalCaptionFallback ?? false, kind: 12))
-                                .id(state.LocalCaptionFallback ?? false)
-                                .accessibilityIdentifier("voice-local-caption-fallback")
-                        }
-                    }
-                    Toggle("仅显示 MiMac 语音提示", isOn: toggle(state.OnlyShowMiMacVoicePrompt, kind: 9))
-                        .id(state.OnlyShowMiMacVoicePrompt)
-                        .accessibilityIdentifier("voice-prompt-suppression-row")
-                } header: {
-                    Text("实验室").font(.system(size: state.BodySize, weight: .semibold))
-                } footer: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if let tools = state.VoicePromptTools, !tools.isEmpty {
-                            Text("可隐藏\(tools)的录音条")
-                                .font(.system(size: state.CaptionSize))
-                                .accessibilityIdentifier("voice-prompt-suppression-status")
-                        }
-                        if state.VoicePresentation == VoicePresentationChoice.dotBar.rawValue,
-                           let status = state.LiveTextStatus, !status.isEmpty {
-                            Text(status)
-                                .font(.system(size: state.CaptionSize))
-                                .accessibilityIdentifier("voice-live-text-status")
-                        }
-                    }
                 }
             }
 
