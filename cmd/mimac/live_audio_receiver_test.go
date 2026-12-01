@@ -3,12 +3,22 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"mimac.local/mimac/internal/adapters/audiooutput"
+	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/devices"
 	"mimac.local/mimac/internal/platform/audioroute"
 	"mimac.local/mimac/internal/platform/processidentity"
+	"mimac.local/mimac/internal/voicetools"
 )
 
 type receiverProbeSink struct {
@@ -342,6 +352,297 @@ func TestDoubaoRecheckRespectsOriginalBudgetAndCancellation(t *testing.T) {
 			r.startupIdle, r.confirmStartup = true, true
 			if err := r.WaitReceiver(ctx); !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+type outputRouteFaultTransport struct {
+	mu           sync.Mutex
+	handler      atvv.NativeEventHandler
+	stopRequests []byte
+	closeCalls   int
+}
+
+func (*outputRouteFaultTransport) Ready(ctx context.Context) error { return ctx.Err() }
+
+func (t *outputRouteFaultTransport) RequestStop(_ context.Context, streamID byte) error {
+	t.mu.Lock()
+	t.stopRequests = append(t.stopRequests, streamID)
+	t.mu.Unlock()
+	return nil
+}
+
+func (t *outputRouteFaultTransport) Close() error {
+	t.mu.Lock()
+	t.closeCalls++
+	t.mu.Unlock()
+	return nil
+}
+
+func (t *outputRouteFaultTransport) counts() (stops int, closes int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.stopRequests), t.closeCalls
+}
+
+type outputRouteFaultSink struct {
+	mu          sync.Mutex
+	writes      chan []int16
+	writeErr    error
+	drainErr    error
+	writeCalls  atomic.Int32
+	closeCalls  atomic.Int32
+	faultAfter1 error
+}
+
+func newOutputRouteFaultSink(faultAfter1, drainErr error) *outputRouteFaultSink {
+	return &outputRouteFaultSink{
+		writes:      make(chan []int16, 16),
+		faultAfter1: faultAfter1,
+		drainErr:    drainErr,
+	}
+}
+
+func (*outputRouteFaultSink) Prepare(context.Context) error { return nil }
+
+func (s *outputRouteFaultSink) TryWrite(pcm []int16) error {
+	call := s.writeCalls.Add(1)
+	s.mu.Lock()
+	err := s.writeErr
+	if call > 1 && s.faultAfter1 != nil {
+		err = s.faultAfter1
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	s.writes <- append([]int16(nil), pcm...)
+	return nil
+}
+
+func (s *outputRouteFaultSink) Drain(context.Context) error {
+	s.mu.Lock()
+	err := s.drainErr
+	s.mu.Unlock()
+	return err
+}
+
+func (s *outputRouteFaultSink) Close() error {
+	s.closeCalls.Add(1)
+	return nil
+}
+
+func TestCompatOutputRouteFaultKeepsHealthyATVVSourceAndOwnerForNextPress(t *testing.T) {
+	cases := []struct {
+		name        string
+		faultAfter1 error
+		drainErr    error
+		expectEarly bool
+	}{
+		{
+			name:        "output route changed during TryWrite",
+			faultAfter1: errors.New("audiooutput: queue route changed"),
+			expectEarly: true,
+		},
+		{
+			name:        "output queue backpressure timeout",
+			faultAfter1: audiooutput.ErrBackpressure,
+			expectEarly: true,
+		},
+		{
+			name:     "output queue stopped during Drain",
+			drainErr: errors.New("audiooutput: queue stopped unexpectedly"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, queue := liveHostFixture(t, nil)
+			keys := &routedEffectsKeySink{}
+			if err := s.coordinator.attachOutput(keys); err != nil {
+				t.Fatal(err)
+			}
+			plan := voiceAudioTestPlan(t, bridge.ActionHold, bridge.RequestStart, bridge.RequestFinish, "RightCommand")
+			s.coordinator.resolveVoiceAction = func() (bridge.ActionPlan, error) { return plan, nil }
+
+			root := t.TempDir()
+			inputMethods := filepath.Join(root, "Library", "Input Methods")
+			executable := filepath.Join(inputMethods, "DoubaoIme.app", "Contents", "MacOS", compatDoubaoExecutableName)
+			if err := os.MkdirAll(filepath.Dir(executable), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(executable, []byte("fixture"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			locator := voicetools.Locator{Home: root, InputMethodDirs: []string{inputMethods}}
+
+			inspector := newCompatRouteTestInspector()
+			inspector.mu.Lock()
+			inspector.processes = []audioroute.ProcessInput{{Found: true, PID: 42}}
+			inspector.input = audioroute.ProcessInput{Found: true, PID: 42}
+			inspector.mu.Unlock()
+			identity := &compatRouteTestIdentity{}
+
+			transport := &outputRouteFaultTransport{}
+			deviceOwner, err := atvv.NewDeviceOwner(1, func(h atvv.NativeEventHandler) (atvv.DeviceTransport, error) {
+				transport.handler = h
+				return transport, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			sinks := []*outputRouteFaultSink{
+				newOutputRouteFaultSink(tc.faultAfter1, tc.drainErr),
+				newOutputRouteFaultSink(nil, nil),
+				newOutputRouteFaultSink(nil, nil),
+			}
+			var sinkOpens, routeFactoryCalls atomic.Int32
+			deps := compatAudioRouteDependencies{
+				newInspector: func() (compatAudioInspector, error) { return inspector, nil },
+				readSelection: func(context.Context, voicetools.Locator) (compatAudioSelection, error) {
+					return compatAudioSelection{}, nil
+				},
+				requestSelection: func(context.Context, voicetools.Locator, *string) error { return nil },
+				captureIdentity:  func(int32, string) (compatProcessIdentity, error) { return identity, nil },
+				openDeviceOwner: func(uint64, string) (compatATVVOwner, error) {
+					return &nativeCompatATVVOwner{owner: deviceOwner}, nil
+				},
+				openSink: func(audiooutput.Config) (xiaomiPreparedSink, error) {
+					idx := int(sinkOpens.Add(1)) - 1
+					if idx >= len(sinks) {
+						return nil, errors.New("unexpected sink open")
+					}
+					return sinks[idx], nil
+				},
+				idleTimeout: 50 * time.Millisecond,
+				idlePoll:    time.Millisecond,
+			}
+
+			s.liveAudio.factory = func(ctx context.Context, generation uint64, _ string) (liveAudioRoute, error) {
+				if routeFactoryCalls.Add(1) > 1 {
+					return nil, errors.New("healthy BLE route was unexpectedly rebuilt")
+				}
+				return openLiveXiaomiRouteWithDependencies(ctx, generation, "/tmp/libMiMacATVV.dylib", compatDoubaoBundleID, executable, locator, deps)
+			}
+
+			s.refreshLiveAudio()
+			connection := s.liveAudio.connection
+			if connection == nil {
+				t.Fatal("live audio connection was not created")
+			}
+			waitLiveAudioDone(t, connection)
+
+			emit := func(kind atvv.NativeEventKind, data ...byte) {
+				t.Helper()
+				if err := transport.handler(atvv.NativeEvent{Kind: kind, Bytes: data}); err != nil {
+					t.Fatalf("wire event kind=%d: %v", kind, err)
+				}
+			}
+			// Deliver device CAPS so DeviceOwner arms the first SessionSource.
+			emit(atvv.NativeEventControlValue, 0x0b, 1, 0, 0xa5, 0x5a, 0, 0x78, 0xcc)
+			pumpLiveHost(t, queue, func() bool { return connection.Ready() && s.audioResourcesReady() })
+
+			device, err := bridge.NewDevice("live-host", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			press := func(id uint64) bridge.PressToken {
+				t.Helper()
+				p, err := bridge.NewPressToken(device, toolShortcutsTestButton, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			edge := func(p bridge.PressToken, kind devices.EdgeKind) {
+				t.Helper()
+				s.handleDeviceEvent(devices.InputEvent{
+					State: devices.InputStateConnected, Device: device,
+					Edges: []devices.Edge{{Kind: kind, Press: p}},
+				})
+			}
+
+			// Press 1: target starts reading MiMac compat device, first ATVV packet succeeds.
+			first := press(1)
+			edge(first, devices.EdgeDown)
+			inspector.setProcessInput(audioroute.ProcessInput{
+				Found: true, PID: 42, RunningInput: true, InputDeviceUIDs: []string{compatAudioDeviceUID},
+			})
+			pumpLiveHost(t, queue, func() bool {
+				snap := s.coordinator.core.Snapshot()
+				return snap.HasSession && snap.Session.Phase == bridge.PhaseCapturing && snap.Session.Press == first
+			})
+			emit(atvv.NativeEventControlValue, 0x04, 0x03, 0x02, 0x01)
+			emit(atvv.NativeEventAudioValue, 0x70)
+			select {
+			case got := <-sinks[0].writes:
+				if !reflect.DeepEqual(got, []int16{11, 13}) {
+					t.Fatalf("first decoded block = %v, want [11 13]", got)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("first ATVV packet did not reach sink")
+			}
+
+			// Second ATVV packet triggers MiMac audio output route fault while button is still held.
+			emit(atvv.NativeEventAudioValue, 0x70)
+			if tc.expectEarly {
+				pumpLiveHost(t, queue, func() bool {
+					snap := s.coordinator.core.Snapshot()
+					return snap.HasSession && len(snap.HeldKeys) == 0
+				})
+				if snap := s.coordinator.core.Snapshot(); !snap.HasSession || snap.Session.Phase != bridge.PhaseCapturing {
+					t.Fatalf("output route fault terminated healthy ATVV capture while held: %+v", snap)
+				}
+			}
+
+			// Third ATVV packet arrives AFTER output fault, while button is still held.
+			emit(atvv.NativeEventAudioValue, 0x70)
+
+			// Physical release + wire AUDIO_STOP finishes Session 1 cleanly.
+			edge(first, devices.EdgeUp)
+			emit(atvv.NativeEventControlValue, 0x00)
+			pumpLiveHost(t, queue, func() bool {
+				return !s.coordinator.core.Snapshot().HasSession && s.interruptedRecording != nil &&
+					sinks[0].closeCalls.Load() == 1 && connection.Ready() && s.audioResourcesReady()
+			})
+			if got := s.interruptedRecording; got == nil || got.Status != audiosession.PCMHistoryComplete || len(got.Samples) != 6 {
+				t.Fatalf("retained recording after output route fault = %+v, want complete 6 samples", got)
+			}
+			if _, closes := transport.counts(); closes != 0 || routeFactoryCalls.Load() != 1 || s.liveAudio.connection != connection || connection.sourceFailure() != nil {
+				t.Fatalf("output route fault destroyed healthy BLE owner: closes=%d factories=%d same=%t sourceFailure=%v",
+					closes, routeFactoryCalls.Load(), s.liveAudio.connection == connection, connection.sourceFailure())
+			}
+
+			// Press 2 must continue immediately on the SAME healthy DeviceOwner and fresh sink.
+			inspector.setProcessInput(audioroute.ProcessInput{Found: true, PID: 42})
+			second := press(2)
+			edge(second, devices.EdgeDown)
+			inspector.setProcessInput(audioroute.ProcessInput{
+				Found: true, PID: 42, RunningInput: true, InputDeviceUIDs: []string{compatAudioDeviceUID},
+			})
+			pumpLiveHost(t, queue, func() bool {
+				snap := s.coordinator.core.Snapshot()
+				return snap.HasSession && snap.Session.Phase == bridge.PhaseCapturing && snap.Session.Press == second
+			})
+			emit(atvv.NativeEventControlValue, 0x04, 0x03, 0x02, 0x02)
+			emit(atvv.NativeEventAudioValue, 0xf0)
+			select {
+			case got := <-sinks[1].writes:
+				if !reflect.DeepEqual(got, []int16{-11, -9}) {
+					t.Fatalf("second press decoded PCM = %v, want [-11 -9]", got)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("next press did not reach the fresh sink")
+			}
+			edge(second, devices.EdgeUp)
+			emit(atvv.NativeEventControlValue, 0x00)
+			pumpLiveHost(t, queue, func() bool {
+				return !s.coordinator.core.Snapshot().HasSession && sinks[1].closeCalls.Load() == 1 && connection.Ready()
+			})
+			inspector.setProcessInput(audioroute.ProcessInput{Found: true, PID: 42})
+			if _, closes := transport.counts(); closes != 0 || routeFactoryCalls.Load() != 1 {
+				t.Fatalf("next press damaged healthy BLE owner: closes=%d factories=%d", closes, routeFactoryCalls.Load())
 			}
 		})
 	}

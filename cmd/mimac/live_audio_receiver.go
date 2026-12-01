@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"mimac.local/mimac/internal/adapters/audiooutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/platform/audioroute"
 )
@@ -17,12 +18,17 @@ var (
 	errCompatActiveReceiverMissing = fmt.Errorf("previously ready receiver: %w", errCompatRouteTargetMissing)
 	errCompatReceiverUnready       = errors.New("mimac-compat route: receiver has not passed readiness")
 	errCompatReceiverStopped       = errors.New("mimac-compat route: captured target stopped receiving input")
+	errCompatOutputRouteFailed     = errors.New("mimac-compat route: MiMac audio output route failed")
 )
 
-// Both outcomes end delivery to this client. The verified device source can
-// still finish the same physical press, without resolving another recipient.
+// These outcomes end delivery to the current target or MiMac output queue while
+// the verified device source remains healthy. Finish the same physical press
+// without resolving another recipient.
 func retainSourceAfterReceiverLoss(err error) bool {
-	return errors.Is(err, errCompatReceiverStopped) || errors.Is(err, errCompatActiveReceiverMissing)
+	return errors.Is(err, errCompatReceiverStopped) ||
+		errors.Is(err, errCompatActiveReceiverMissing) ||
+		errors.Is(err, errCompatOutputRouteFailed) ||
+		(errors.Is(err, audiooutput.ErrBackpressure) && errors.Is(err, context.DeadlineExceeded))
 }
 
 // This adapter owns observation of the target, not the voice state machine.
@@ -206,11 +212,26 @@ func (s *compatAudioReceiverSink) WatchReceiver(ctx context.Context) error {
 	}
 }
 
+func (s *compatAudioReceiverSink) latchOutputRouteFault(err error) error {
+	wrapped := fmt.Errorf("%w: %w", errCompatOutputRouteFailed, err)
+	s.mu.Lock()
+	if s.fault == nil {
+		s.fault = wrapped
+	}
+	fault := s.fault
+	s.mu.Unlock()
+	return fault
+}
+
 func (s *compatAudioReceiverSink) TryWrite(pcm []int16) error {
 	if err := s.checkReceiver(false); err != nil {
 		return err
 	}
-	return s.xiaomiPreparedSink.TryWrite(pcm)
+	err := s.xiaomiPreparedSink.TryWrite(pcm)
+	if err == nil || errors.Is(err, audiooutput.ErrBackpressure) {
+		return err
+	}
+	return s.latchOutputRouteFault(err)
 }
 
 // Short utterances must not skip the health check just because the last normal
@@ -230,7 +251,10 @@ func (s *compatAudioReceiverSink) Drain(ctx context.Context) error {
 		return err
 	}
 	if err := s.xiaomiPreparedSink.Drain(ctx); err != nil {
-		return err
+		if ctx.Err() != nil {
+			return err
+		}
+		return s.latchOutputRouteFault(err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err

@@ -1062,7 +1062,7 @@ func writePCM(ctx context.Context, sink Sink, pcm []int16) error {
 	for {
 		select {
 		case <-deadline.C:
-			return context.DeadlineExceeded
+			return fmt.Errorf("%w: %w", audiooutput.ErrBackpressure, context.DeadlineExceeded)
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
