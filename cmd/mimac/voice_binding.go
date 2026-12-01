@@ -68,7 +68,7 @@ func (s *shell) voiceDeferralIdentity() (deferredAudioRouteIdentity, bool) {
 		if s.liveAudio.toolID != tool.id || s.liveAudio.appPath != tool.snapshot.AppPath || s.liveAudio.generation != snapshot.Generation {
 			return deferredAudioRouteIdentity{}, false
 		}
-		if connection.Err() != nil && !s.liveAudio.recoveryAttempted && !s.liveAudio.retiring {
+		if connection.Err() != nil && !s.liveAudio.recoveryAttempted && !s.liveAudio.retiring && !s.liveAudioRecoveryPending(connection) {
 			return deferredAudioRouteIdentity{}, false
 		}
 	} else if !s.liveAudio.retiring && !s.liveAudio.recoveryAttempted {

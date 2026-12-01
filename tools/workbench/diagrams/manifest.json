@@ -120,6 +120,8 @@
       "cmd/mimac/voice_overlay.go",
       "cmd/mimac/voice_interim.go",
       "cmd/mimac/live_audio_route.go",
+      "cmd/mimac/live_audio.go",
+      "cmd/mimac/live_audio_recovery_test.go",
       "cmd/mimac/audio_sessions.go",
       "cmd/mimac/doubao_editor_recovery.go",
       "cmd/mimac/interrupted_dictation.go",

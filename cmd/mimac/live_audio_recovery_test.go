@@ -858,3 +858,160 @@ func TestVoiceDownBeforeSourceFaultNotification(t *testing.T) {
 		})
 	}
 }
+
+type drainFaultSource struct {
+	*hostPCMSource
+	stopStarted chan struct{}
+	stopRelease chan struct{}
+	stopErr     error
+	stopOnce    sync.Once
+}
+
+func (s *drainFaultSource) Stop(ctx context.Context) error {
+	s.stopOnce.Do(func() { close(s.stopStarted) })
+	select {
+	case <-s.stopRelease:
+		return s.stopErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestDeferredVoicePressDuringDrainSurvivesRecoverableSourceFault(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		fault             error
+		watchBeforeFailed bool
+		wantRecovered     bool
+	}{
+		{"recoverable watch before failed", atvv.ErrTransportFault, true, true},
+		{"recoverable failed before watch", atvv.ErrTransportFault, false, true},
+		{"non-recoverable permission fault", atvv.ErrBluetoothPermission, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, queue := liveHostFixture(t, nil)
+			first, next := newLiveAudioConnectionTestRoute(), newLiveAudioConnectionTestRoute()
+			source1 := &drainFaultSource{
+				hostPCMSource: newHostPCMSource(),
+				stopStarted:   make(chan struct{}),
+				stopRelease:   make(chan struct{}),
+				stopErr:       tc.fault,
+			}
+			t.Cleanup(func() {
+				select {
+				case <-source1.stopRelease:
+				default:
+					close(source1.stopRelease)
+				}
+			})
+			sink1 := newHostPCMSink()
+			first.resources = audiosession.Resources{Source: source1, Sink: sink1, SampleRate: 16000}
+			source2, sink2 := newHostPCMSource(), newHostPCMSink()
+			next.resources = audiosession.Resources{Source: source2, Sink: sink2, SampleRate: 16000}
+
+			var opens atomic.Int32
+			s.liveAudio.factory = func(context.Context, uint64, string) (liveAudioRoute, error) {
+				switch opens.Add(1) {
+				case 1:
+					return first, nil
+				case 2:
+					return next, nil
+				default:
+					return nil, errors.New("unexpected extra route rebuild")
+				}
+			}
+			keys := &routedEffectsKeySink{}
+			if err := s.coordinator.attachOutput(keys); err != nil {
+				t.Fatal(err)
+			}
+			plan := voiceAudioTestPlan(t, bridge.ActionHold, bridge.RequestStart, bridge.RequestFinish, "RightCommand")
+			s.coordinator.resolveVoiceAction = func() (bridge.ActionPlan, error) { return plan, nil }
+
+			s.refreshLiveAudio()
+			old := s.liveAudio.connection
+			waitLiveAudioDone(t, old)
+			pumpLiveHost(t, queue, func() bool { return old.Ready() && s.audioResourcesReady() })
+
+			device, _ := bridge.NewDevice("live-host", 1)
+			press1, _ := bridge.NewPressToken(device, toolShortcutsTestButton, 21)
+			press2, _ := bridge.NewPressToken(device, toolShortcutsTestButton, 22)
+			edge := func(p bridge.PressToken, kind devices.EdgeKind) {
+				s.handleDeviceEvent(devices.InputEvent{State: devices.InputStateConnected, Device: device, Edges: []devices.Edge{{Kind: kind, Press: p}}})
+			}
+
+			// Start Press 1, read one PCM block, then release into PhaseDraining.
+			edge(press1, devices.EdgeDown)
+			pumpLiveHost(t, queue, func() bool {
+				snap := s.coordinator.core.Snapshot()
+				return snap.HasSession && snap.Session.Phase == bridge.PhaseCapturing && snap.Session.Press == press1
+			})
+			waitHostSignal(t, source1.reading)
+			source1.samples <- []int16{11, -12}
+			select {
+			case <-sink1.writes:
+			case <-time.After(time.Second):
+				t.Fatal("press 1 PCM did not reach sink 1")
+			}
+
+			edge(press1, devices.EdgeUp)
+			waitHostSignal(t, source1.stopStarted)
+			if snap := s.coordinator.core.Snapshot(); !snap.HasSession || snap.Session.Phase != bridge.PhaseDraining {
+				t.Fatalf("press 1 did not enter draining: %+v", snap)
+			}
+
+			// Press 2 arrives while Session 1 is draining.
+			edge(press2, devices.EdgeDown)
+			if snap := s.coordinator.core.Snapshot(); !snap.HasDeferredVoice || snap.DeferredVoice != press2 {
+				t.Fatalf("press 2 was not deferred during drain: %+v", snap)
+			}
+
+			if tc.watchBeforeFailed {
+				failTestRouteSource(first, tc.fault)
+				pumpLiveHost(t, queue, func() bool { return s.report.AudioError == tc.fault.Error() })
+			} else {
+				first.mu.Lock()
+				first.currentErr = tc.fault
+				first.sourceFault = tc.fault
+				first.mu.Unlock()
+			}
+
+			if !tc.wantRecovered {
+				if snap := s.coordinator.core.Snapshot(); snap.HasDeferredVoice {
+					t.Fatalf("non-recoverable fault kept deferred press alive: %+v", snap)
+				}
+				close(source1.stopRelease)
+				pumpLiveHost(t, queue, func() bool { return !s.coordinator.core.Snapshot().HasSession })
+				edge(press2, devices.EdgeUp)
+				if opens.Load() != 1 || s.liveAudio.connection != old {
+					t.Fatalf("non-recoverable fault rebuilt route: opens=%d same=%t", opens.Load(), s.liveAudio.connection == old)
+				}
+				return
+			}
+
+			if snap := s.coordinator.core.Snapshot(); !snap.HasDeferredVoice || snap.DeferredVoice != press2 {
+				t.Fatalf("watch update cancelled deferred press before draining session failed: %+v", snap)
+			}
+			close(source1.stopRelease)
+			pumpLiveHost(t, queue, func() bool {
+				snap := s.coordinator.core.Snapshot()
+				return s.liveAudio.connection != nil && s.liveAudio.connection != old &&
+					snap.HasSession && snap.Session.Press == press2 && snap.Session.Phase == bridge.PhaseCapturing
+			})
+			waitHostSignal(t, source2.reading)
+			source2.samples <- []int16{41, -42}
+			select {
+			case got := <-sink2.writes:
+				if !reflect.DeepEqual(got, []int16{41, -42}) {
+					t.Fatalf("replacement wrote %v, want [41 -42]", got)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("press 2 audio did not reach replacement sink")
+			}
+			edge(press2, devices.EdgeUp)
+			pumpLiveHost(t, queue, func() bool { return !s.coordinator.core.Snapshot().HasSession })
+			if opens.Load() != 2 || countVoiceStartEffects(keys) != 2 {
+				t.Fatalf("opens=%d starts=%d, want 2/2", opens.Load(), countVoiceStartEffects(keys))
+			}
+		})
+	}
+}

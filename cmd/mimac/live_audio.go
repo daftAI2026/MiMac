@@ -206,31 +206,53 @@ func (s *shell) recoverFailedLiveAudio(connection *liveAudioConnection) bool {
 		// explicit TIS selection deferred behind that same session.
 		s.retryPendingInputSourceSelection()
 	}
-	if s == nil || connection == nil || s.liveAudio.connection != connection || s.liveAudio.recoveryAttempted ||
-		s.liveAudio.retiring || s.audioSession == nil || s.plugins == nil || !s.plugins.Active(audioSessionPlugin) ||
-		s.plugins.Failure(audioSessionPlugin) != nil || s.report.AudioCleanupFailed ||
-		s.closing || !s.audioRequested() || s.coordinator == nil || s.coordinator.core == nil {
+	snapshot, ok := s.liveAudioRecoveryEligible(connection)
+	if !ok {
 		return false
 	}
-	if !recoverableLiveAudioSourceFailure(connection.sourceFailure()) {
-		return false
-	}
-	if _, _, blocked := s.audioRetryBlocked(); blocked || !s.remoteHasReservation() {
-		return false
-	}
-	snapshot := s.coordinator.core.Snapshot()
-	if snapshot.Generation == 0 || snapshot.Generation != s.liveAudio.generation ||
-		s.remoteState.reservationGeneration != snapshot.Generation || len(snapshot.RecoveryKeys) != 0 {
-		return false
-	}
-	tool := s.desiredLiveAudioTool()
-	if tool == nil || tool.id != s.liveAudio.toolID || tool.snapshot.AppPath != s.liveAudio.appPath {
+	if snapshot.HasSession || len(snapshot.HeldKeys) != 0 ||
+		(len(snapshot.PressedButtons) != 0 && !onlyDeferredVoiceHeld(snapshot)) {
 		return false
 	}
 	s.liveAudio.recoveryAttempted = true
 	traceAudioSession(snapshot.Generation, 0, 0, "source_rebuild", connection.sourceFailure())
 	s.retireLiveAudioForRecovery()
 	return s.liveAudio.retiring
+}
+
+func (s *shell) liveAudioRecoveryEligible(connection *liveAudioConnection) (bridge.Snapshot, bool) {
+	if s == nil || connection == nil || s.liveAudio.connection != connection || s.liveAudio.recoveryAttempted ||
+		s.liveAudio.retiring || s.audioSession == nil || s.plugins == nil || !s.plugins.Active(audioSessionPlugin) ||
+		s.plugins.Failure(audioSessionPlugin) != nil || s.report.AudioCleanupFailed ||
+		s.closing || !s.audioRequested() || s.coordinator == nil || s.coordinator.core == nil {
+		return bridge.Snapshot{}, false
+	}
+	if !recoverableLiveAudioSourceFailure(connection.sourceFailure()) || !s.remoteHasReservation() {
+		return bridge.Snapshot{}, false
+	}
+	if s.remoteState.stopPending || s.remoteState.cleanupInFlight || s.remoteState.reserveInFlight || s.remoteState.reserveQueued != 0 {
+		return bridge.Snapshot{}, false
+	}
+	snapshot := s.coordinator.core.Snapshot()
+	if snapshot.Generation == 0 || snapshot.Generation != s.liveAudio.generation ||
+		s.remoteState.reservationGeneration != snapshot.Generation || len(snapshot.RecoveryKeys) != 0 {
+		return bridge.Snapshot{}, false
+	}
+	tool := s.desiredLiveAudioTool()
+	if tool == nil || tool.id != s.liveAudio.toolID || tool.snapshot.AppPath != s.liveAudio.appPath {
+		return bridge.Snapshot{}, false
+	}
+	return snapshot, true
+}
+
+func onlyDeferredVoiceHeld(snapshot bridge.Snapshot) bool {
+	return !snapshot.HasSession && len(snapshot.HeldKeys) == 0 && snapshot.HasDeferredVoice &&
+		len(snapshot.PressedButtons) == 1 && snapshot.PressedButtons[0] == snapshot.DeferredVoice
+}
+
+func (s *shell) liveAudioRecoveryPending(connection *liveAudioConnection) bool {
+	snapshot, ok := s.liveAudioRecoveryEligible(connection)
+	return ok && snapshot.HasSession && snapshot.Session.Phase == bridge.PhaseDraining
 }
 
 func recoverableLiveAudioSourceFailure(err error) bool {
