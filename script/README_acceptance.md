@@ -111,6 +111,10 @@ python3 script/inspect_audio_session_trace.py --trace "$HOME/Library/Application
 
 A session driven by an explicit backend argument verifies only that diagnostic launch. Check the ordinary launch with the same packaged identity, current tool, and installed audio endpoint before a Beta handoff. With a missing backend sidecar, a verified compatibility endpoint and a supported current tool select the existing route automatically. A saved or one-run empty value preserves shortcut-only mode. The independent restart verifier needs the expected automatic route for the fixed test machine. Confirm real source, target consumption and text in the live acceptance flow.
 
+### 点阵字幕
+
+在自有可编辑框开启点阵字幕与本机补充，从真实焦点观察器触发同一次按压。分别覆盖标记范围不受支持、持续为空、从空变为本句组字。用同源合成音频核对首个非空字幕、原生字幕窗、组字接手与松键清空。复核只读框和安全输入框。把测试字段、输入法、最终落字及是否用到真人遥控器写入回执。
+
 ### 听写记录与输入位置
 
 使用 Dev 专属配置、合成语句和两个自有输入框。分别验证关闭保存、仅文字、仅录音和两者开启。上一句仍占用资源时提交下一按，核对原观察器和记录仍属于上一句。释放资源后重试同一次按压，核对只创建一次新观察器和记录。连续两按应有各自的记录 ID；直接识别的最终文字只投递一次。取消、错位或迟到的回执不能进入下一条记录。覆核删除和重开后的持久状态。
