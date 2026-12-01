@@ -22,7 +22,8 @@ type historyPress struct {
 	released              atomic.Bool
 	observed              context.Context
 	cancel                context.CancelFunc
-	editorText            string
+	finalText             string
+	finalSource           dictationhistory.TranscriptSource
 	saved                 bool
 	id, toolID, toolName  string
 	start                 time.Time
@@ -45,39 +46,42 @@ type dictationHistoryState struct {
 func (s *shell) beginHistoryPress(token bridge.SessionToken) *historyPress {
 	s.stopHistoryObservation()
 	prefs := s.preferencesState.value
-	if !prefs.KeepDictationText && !prefs.KeepDictationAudio {
+	tool := s.selectedVoiceTool()
+	native := voiceToolUsesNativeMarkedText(tool) && tool.id == s.liveAudio.toolID && token.Device().Generation() == s.liveAudio.generation
+	captions := s.voiceOverlay.interim.PartialsEnabled()
+	if !prefs.KeepDictationText && !prefs.KeepDictationAudio && !(native && captions) {
 		return nil
 	}
-	id, err := dictationhistory.NewID()
-	if err != nil {
-		s.setHistoryError("无法创建本次听写记录")
-		return nil
-	}
-	press := &historyPress{token: token, id: id, start: time.Now(), text: prefs.KeepDictationText, audio: prefs.KeepDictationAudio,
+	press := &historyPress{token: token, start: time.Now(), text: prefs.KeepDictationText, audio: prefs.KeepDictationAudio,
 		textEpoch: s.historyTextEpoch, audioEpoch: s.historyAudioEpoch}
-	if tool := s.selectedVoiceTool(); tool != nil {
-		press.toolID, press.toolName, press.direct = tool.id, tool.name, tool.directText
-		if press.text && voiceToolUsesNativeMarkedText(tool) && tool.id == s.liveAudio.toolID && token.Device().Generation() == s.liveAudio.generation {
-			press.observed, press.cancel = context.WithCancel(context.Background())
-			s.historyObserved = press
-			var onEligibility func(bool)
-			if c := s.audioSession.localCaptionFor(token); c != nil {
-				onEligibility = c.SetEligible
-			}
-			textoutput.WatchDictationCommitWithEligibility(press.observed, press.released.Load, func(draft string) {
-				s.voiceOverlay.interim.publish(press.observed, token, "", draft)
-			}, func(text string) {
-				mygo.RunOnMain(func() {
-					if s.closing || press.observed.Err() != nil || s.historyObserved != press {
-						return
-					}
-					press.editorText = text
-					if press.saved {
-						s.updateHistoryTranscript(press, text, dictationhistory.TranscriptSourceEditorCommit)
-					}
-				})
-			}, onEligibility)
+	if press.audio || press.text {
+		id, err := dictationhistory.NewID()
+		if err != nil {
+			press.audio, press.text = false, false
+			s.setHistoryError("无法创建本次听写记录")
+		} else {
+			press.id = id
 		}
+	}
+	if tool != nil {
+		press.toolID, press.toolName, press.direct = tool.id, tool.name, tool.directText
+	}
+	if native && (press.text || captions) {
+		press.observed, press.cancel = context.WithCancel(context.Background())
+		s.historyObserved = press
+		var onEligibility func(bool)
+		if c := s.audioSession.localCaptionFor(token); c != nil {
+			onEligibility = c.SetEligible
+		}
+		textoutput.WatchDictationCommitWithEligibility(press.observed, press.released.Load, func(draft string) {
+			s.voiceOverlay.interim.publish(press.observed, token, "", draft)
+		}, func(text string) {
+			mygo.RunOnMain(func() {
+				if !s.closing && press.observed.Err() == nil && s.historyObserved == press {
+					s.acceptDictationFinal(token, press, text, dictationhistory.TranscriptSourceEditorCommit)
+				}
+			})
+		}, onEligibility)
 	}
 	return press
 }
@@ -125,31 +129,42 @@ func (s *shell) queueHistory(work func(*dictationhistory.Store, error)) bool {
 }
 
 func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Completion) {
+	if press == nil {
+		if c.Recording != nil {
+			clear(c.Recording.Samples)
+		}
+		return
+	}
+	if press.cancel != nil {
+		if c.Err != nil {
+			press.cancel()
+		} else {
+			time.AfterFunc(2*time.Second, press.cancel)
+		}
+	}
+
 	prefs := s.preferencesState.value
 	text := press.text && prefs.KeepDictationText && press.textEpoch == s.historyTextEpoch
 	audio := press.audio && prefs.KeepDictationAudio && press.audioEpoch == s.historyAudioEpoch
-	if !audio && c.Recording != nil {
+	if (!audio || press.id == "") && c.Recording != nil {
 		clear(c.Recording.Samples)
 	}
-	if !text && !audio {
+	if press.id == "" || (!text && !audio) {
+		press.finalText = ""
 		return
 	}
-	if c.Err != nil && !c.SourcePCMRead && c.Transcript == nil && press.editorText == "" && !hasRetainedInterruptedRecording(c.Recording) && !hasRetainedInterruptedRecording(c.ReceiverPCM) {
-		if press.cancel != nil {
-			press.cancel()
-		}
+	if c.Err != nil && !c.SourcePCMRead && press.finalText == "" && !hasRetainedInterruptedRecording(c.Recording) && !hasRetainedInterruptedRecording(c.ReceiverPCM) {
 		return
 	}
 	r := dictationhistory.Record{ID: press.id, StartedAt: press.start, EndedAt: time.Now(), CreatedAt: press.start,
 		ToolID: press.toolID, ToolName: press.toolName, TranscriptState: dictationhistory.TranscriptUnavailable}
 	switch {
-	case text && c.Transcript != nil && c.Transcript.Text != "":
-		r.Transcript, r.TranscriptState, r.TranscriptSource = c.Transcript.Text, dictationhistory.TranscriptAvailable, dictationhistory.TranscriptSourceProvider
-	case text && press.editorText != "":
-		r.Transcript, r.TranscriptState, r.TranscriptSource = press.editorText, dictationhistory.TranscriptAvailable, dictationhistory.TranscriptSourceEditorCommit
+	case text && press.finalText != "":
+		r.Transcript, r.TranscriptState, r.TranscriptSource = press.finalText, dictationhistory.TranscriptAvailable, press.finalSource
 	case text && !press.direct && c.Err == nil:
 		r.TranscriptState = dictationhistory.TranscriptUnobservedInputMethod
 	}
+	press.finalText = ""
 	var wav *dictationhistory.WAV
 	if audio {
 		if pcm := c.Recording; hasRetainedInterruptedRecording(pcm) {
@@ -169,13 +184,6 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 	})
 	if !press.saved && wav != nil {
 		clear(wav.Samples)
-	}
-	if press.cancel != nil {
-		if c.Err != nil {
-			press.cancel()
-		} else {
-			time.AfterFunc(2*time.Second, press.cancel)
-		}
 	}
 }
 
@@ -214,6 +222,7 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 	row := historyPanelEntry{ID: r.ID, CreatedAt: r.CreatedAt, ToolName: r.ToolName, Text: r.Transcript, RecordingAvailable: r.HasAudio}
 	switch r.TranscriptSource {
 	case dictationhistory.TranscriptSourceEditorCommit:
+		row.EditorConfirmed = true
 		row.TranscriptSource = r.ToolName + "（编辑器确认）"
 	case dictationhistory.TranscriptSourceProvider:
 		row.TranscriptSource = r.ToolName
@@ -261,8 +270,14 @@ func (s *shell) refreshHistoryPanel() {
 func (s *shell) setHistoryRetention(voice, enabled bool) {
 	prefs := s.preferencesState.value
 	if voice {
+		if prefs.KeepDictationAudio == enabled {
+			return
+		}
 		prefs.KeepDictationAudio = enabled
 	} else {
+		if prefs.KeepDictationText == enabled {
+			return
+		}
 		prefs.KeepDictationText = enabled
 	}
 	if err := s.savePreferences(prefs); err != nil {
@@ -273,7 +288,12 @@ func (s *shell) setHistoryRetention(voice, enabled bool) {
 		s.historyAudioEpoch++
 	} else {
 		s.historyTextEpoch++
-		s.stopHistoryObservation()
+		if p := s.historyObserved; p != nil {
+			p.text, p.finalText = false, ""
+			if !s.voiceOverlay.interim.PartialsEnabled() {
+				s.stopHistoryObservation()
+			}
+		}
 	}
 	s.setHistoryError("")
 }

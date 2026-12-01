@@ -16,6 +16,7 @@ type historyPanelEntry struct {
 	Text               string
 	DeliveryStatus     string
 	RecordingAvailable bool
+	EditorConfirmed    bool
 }
 
 type historyPanelSnapshot struct {
@@ -197,7 +198,7 @@ func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actio
 				window.Invalidate()
 			}
 		}
-		if strings.TrimSpace(entry.Text) == "" && actions.TranscribeWithApple != nil {
+		if (entry.Text == "" || entry.EditorConfirmed) && actions.TranscribeWithApple != nil {
 			if appButton(c, a, "用 Apple 转写", busy).Clicked() && !busy {
 				actions.TranscribeWithApple(entry.ID)
 				window.Invalidate()

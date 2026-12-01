@@ -60,6 +60,12 @@ const (
 	TranscriptSourceEditorCommit TranscriptSource = "editor_commit"
 )
 
+// CanReplace keeps a late editor observation from replacing a transcript
+// obtained from the full recording. The editor can confirm a shorter prefix.
+func (source TranscriptSource) CanReplace(previous TranscriptSource) bool {
+	return source != TranscriptSourceEditorCommit || previous == "" || previous == TranscriptSourceEditorCommit
+}
+
 // Record is keyed by a persistent ID allocated for one accepted press. A
 // record's ID remains the join key for its transcript and optional WAV.
 type Record struct {
@@ -322,6 +328,9 @@ func (s *Store) UpdateTranscript(id, text string, source TranscriptSource) error
 	record, err := s.readRecordLocked(id)
 	if err != nil {
 		return err
+	}
+	if !source.CanReplace(record.TranscriptSource) {
+		return nil
 	}
 	record.Transcript = text
 	record.TranscriptState = TranscriptAvailable

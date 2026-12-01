@@ -36,11 +36,15 @@ type voiceDotView struct {
 	captionErr                error // Optional subtitle failure never disables the dot HUD.
 	captionDraft              voiceInterimDraft
 	captionToken              bridge.SessionToken
+	captionFinalToken         bridge.SessionToken
 	captionFadeStarted        time.Time
+	captionBounds             mygo.Rectangle
 	hudBounds, screenBounds   mygo.Rectangle
+	dotSize                   int
 	token                     bridge.SessionToken
 	epoch, previousPaint      time.Time
 	started, submitted, ended bool
+	finishedSuccessfully      bool
 	visible, closed, reduce   bool
 	bottom                    bool
 }
@@ -88,6 +92,7 @@ func (v *voiceDotView) Update(frame voiceOverlayFrame) error {
 			v.window.SetBounds(v.hudBounds)
 		}
 		v.bottom = frame.DotAtBottom
+		v.dotSize = frame.DotSize
 	}
 	if frame.Phase == bridge.PhaseDraining {
 		v.submit(now)
@@ -116,6 +121,7 @@ func (v *voiceDotView) selectToken(token bridge.SessionToken, now time.Time) {
 	v.clearCaption()
 	v.token = token
 	v.started, v.submitted, v.ended = false, false, false
+	v.finishedSuccessfully = false
 }
 
 func (v *voiceDotView) seconds(now time.Time) float64 {
@@ -149,10 +155,14 @@ func (v *voiceDotView) job() uint64 {
 
 func (v *voiceDotView) retire(now time.Time) {
 	v.model.Cancel(v.job(), v.seconds(now))
-	// A neutral retirement is cancellation or an unacknowledged end. Drop the
-	// preview immediately; only an explicit successful finish gets the 150 ms fade.
-	v.clearCaption()
+	// A neutral retirement drops interim text. An authoritative final can still
+	// use the caption's existing short fade even when delivery had no writable
+	// target and therefore cannot report the success pose.
+	if v.captionFinalToken == (bridge.SessionToken{}) || v.captionFinalToken != v.token {
+		v.clearCaption()
+	}
 	v.ended = true
+	v.finishedSuccessfully = false
 }
 
 // Receipt can arrive before the next paint. Submit then finish within the same
@@ -165,11 +175,53 @@ func (v *voiceDotView) finish(token bridge.SessionToken, failed bool, now time.T
 	if failed {
 		v.model.Fail(v.job(), v.seconds(now))
 		v.clearCaption()
+		v.finishedSuccessfully = false
 	} else {
 		v.submit(now)
 		v.model.Done(v.job(), v.seconds(now))
+		v.finishedSuccessfully = true
 	}
 	v.ended = true
+}
+
+// presentFinal replaces an interim only for the token currently shown by this
+// dot view. A final arriving after a neutral retirement or cancellation cannot
+// resurrect that caption.
+func (v *voiceDotView) presentFinal(token bridge.SessionToken, text string) bool {
+	if v.closed || !v.visible || v.token != token || (v.ended && !v.finishedSuccessfully) {
+		return false
+	}
+	draft, valid := boundVoiceInterim(text, "")
+	if !valid || draft.Clear || draft.Stable == "" {
+		return false
+	}
+	v.setFinalCaption(token, draft.Stable)
+	return true
+}
+
+func (v *voiceDotView) setFinalCaption(token bridge.SessionToken, text string) {
+	if v.captionToken != (bridge.SessionToken{}) && v.captionToken != token {
+		v.clearCaption()
+	}
+	changed := v.captionFinalToken != token || v.captionDraft.Stable != text || v.captionDraft.Tentative != "" ||
+		!v.captionFadeStarted.IsZero()
+	v.captionDraft = voiceInterimDraft{Stable: text}
+	v.captionToken = token
+	v.captionFinalToken = token
+	v.captionFadeStarted = time.Time{}
+	bounds := voiceCaptionBoundsForHUDScale(v.hudBounds, v.screenBounds, v.bottom, voiceDotScale(v.dotSize))
+	changed = changed || v.captionBounds != bounds
+	v.ensureCaption()
+	if changed && v.caption != nil {
+		if err := v.caption.Update(v.captionDraft.Stable, "", bounds, 1); err != nil {
+			v.disableCaption(err)
+		} else {
+			v.captionBounds = bounds
+		}
+	}
+	if changed && v.window != nil && !v.window.IsDestroyed() {
+		v.window.Invalidate()
+	}
 }
 
 func (v *voiceDotView) advance(now time.Time, frame voiceOverlayFrame, reduce bool) bool {
@@ -217,6 +269,7 @@ func (v *voiceDotView) draw(c *ui.Context) {
 			v.visible = false
 			v.previousPaint = time.Time{}
 			v.token = bridge.SessionToken{}
+			v.finishedSuccessfully = false
 			v.window.Hide()
 			return
 		}
@@ -239,8 +292,9 @@ func (v *voiceDotView) draw(c *ui.Context) {
 
 func (v *voiceDotView) Hide() error {
 	// The dot may finish its neutral exit on the next paint, but text is never
-	// retained after the active voice owner disappears.
-	if v.captionDraft != (voiceInterimDraft{}) || v.captionToken != (bridge.SessionToken{}) {
+	// retained after the active voice owner disappears. A confirmed final
+	// remains for its existing short caption fade on either neutral or success exit.
+	if v.captionFinalToken == (bridge.SessionToken{}) || v.captionFinalToken != v.token {
 		v.clearCaption()
 	}
 	return nil
@@ -330,12 +384,27 @@ func (v *voiceDotView) syncCaption(frame voiceOverlayFrame, now time.Time) bool 
 		return false
 	}
 	if frame.InterimClear {
-		v.clearCaption()
-		return false
+		if (frame.Visible && v.captionFinalToken != frame.Token) ||
+			(!frame.Visible && (v.captionFinalToken == (bridge.SessionToken{}) || v.captionFinalToken != v.token)) {
+			v.clearCaption()
+			return false
+		}
 	}
 	if frame.Visible {
 		if v.captionToken != (bridge.SessionToken{}) && v.captionToken != frame.Token {
 			v.clearCaption()
+		}
+		if v.captionFinalToken == frame.Token {
+			bounds := voiceCaptionBoundsForHUDScale(v.hudBounds, v.screenBounds, frame.DotAtBottom, voiceDotScale(frame.DotSize))
+			if v.captionDraft.Stable != "" && v.caption != nil && bounds != v.captionBounds {
+				if err := v.caption.Update(v.captionDraft.Stable, "",
+					bounds, 1); err != nil {
+					v.disableCaption(err)
+				} else {
+					v.captionBounds = bounds
+				}
+			}
+			return false
 		}
 		if strings.TrimSpace(frame.InterimStable) == "" && strings.TrimSpace(frame.InterimTentative) == "" {
 			// A preference change can move the HUD between partial updates.
@@ -410,7 +479,9 @@ func (v *voiceDotView) ensureCaption() {
 func (v *voiceDotView) clearCaption() {
 	v.captionDraft = voiceInterimDraft{}
 	v.captionToken = bridge.SessionToken{}
+	v.captionFinalToken = bridge.SessionToken{}
 	v.captionFadeStarted = time.Time{}
+	v.captionBounds = mygo.Rectangle{}
 	if v.caption != nil {
 		if err := v.caption.Hide(); err != nil {
 			v.disableCaption(err)

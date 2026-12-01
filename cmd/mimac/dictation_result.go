@@ -1,0 +1,72 @@
+package main
+
+import (
+	"errors"
+	"strings"
+
+	"mimac.local/mimac/internal/adapters/textoutput"
+	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictationhistory"
+)
+
+// An output receipt describes the write only. The Core still owns the
+// lifetime of the press, and successful recognition can precede any write.
+type dictationDelivery uint8
+
+const (
+	dictationNoDelivery dictationDelivery = iota
+	dictationInserted
+	dictationAvailableToCopy
+	dictationDeliveryFailed
+)
+
+// The same final goes to the caption and, if requested, this press's history.
+// The caller still owns delivery: a desktop IME's confirmed edit must never be replayed.
+func (s *shell) acceptDictationFinal(token bridge.SessionToken, press *historyPress, text string, source dictationhistory.TranscriptSource) {
+	if strings.TrimSpace(text) == "" || (press != nil && press.token != token) {
+		return
+	}
+	if press != nil {
+		if !source.CanReplace(press.finalSource) {
+			return
+		}
+		press.finalSource = source
+	}
+	s.presentDictationFinal(token, text)
+	if press == nil || press.id == "" || !press.text || !s.preferencesState.value.KeepDictationText || s.historyTextEpoch != press.textEpoch {
+		return
+	}
+	if press.saved {
+		s.updateHistoryTranscript(press, text, source)
+	} else {
+		press.finalText = text
+	}
+}
+
+// The route bound its input target when the final text arrived. Publish that
+// result before attempting the write, even if the target has since disappeared.
+func (s *shell) finishDictationOutput(token bridge.SessionToken, history *historyPress, c audiosession.Completion, deliver func(bridge.SessionToken, string) error) (dictationDelivery, error) {
+	result := c.Transcript
+	hasFinal := c.Err == nil && !c.CleanupFailed && result != nil && result.Token == token
+	if hasFinal {
+		s.acceptDictationFinal(token, history, result.Text, dictationhistory.TranscriptSourceProvider)
+	}
+	s.storeHistoryCompletion(history, c)
+	if !hasFinal || deliver == nil || strings.TrimSpace(result.Text) == "" {
+		return dictationNoDelivery, nil
+	}
+	err := deliver(token, result.Text)
+	switch {
+	case errors.Is(err, textoutput.ErrNoInsertionTarget):
+		s.uninsertedDictation = result.Text
+		return dictationAvailableToCopy, nil
+	case err != nil:
+		s.outputNeedsPermission = errors.Is(err, textoutput.ErrPermissionDenied)
+		s.voiceStartBlocked = directTextDeliveryPrompt(err)
+		return dictationDeliveryFailed, err
+	default:
+		s.uninsertedDictation = ""
+		return dictationInserted, nil
+	}
+}

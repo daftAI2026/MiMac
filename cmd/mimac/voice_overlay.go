@@ -50,6 +50,10 @@ type voiceOverlayState struct {
 	interim       voiceInterimFeed
 	interimToken  bridge.SessionToken // Main-thread owner for Begin/End; provider calls use the feed mutex.
 	interimToolID string              // Selected tool identity bound to this session's caption draft.
+	captionToken  bridge.SessionToken // One Core session owns the cached drain projection.
+	captionDraft  voiceInterimDraft
+	captionClear  bool
+	captionSealed bool // The release snapshot was captured and draft sources stopped.
 	markedText    *voiceMarkedTextWatch
 	watchMarked   func(context.Context, func(string), func(textoutput.MarkedTextWatchStatus)) // Test seam.
 	voicePrompt   voicePromptPresentation
@@ -129,6 +133,7 @@ func (s *shell) stopVoicePresentation() {
 	s.stopVoicePromptPresentation()
 	s.endVoiceInterim()
 	s.voiceOverlay.interim.SetEnabled(false)
+	s.clearVoiceCaptionState()
 	if s.voicePresentationActive() {
 		s.recordVoiceOverlayError(s.plugins.Disable(voicePresentationPlugin))
 	}
@@ -141,6 +146,25 @@ func (s *shell) configureVoiceInterim() {
 	state.interim.SetEnabled(enabled)
 	if !enabled {
 		s.endVoiceInterim()
+		if p := s.historyObserved; p != nil && !p.text {
+			s.stopHistoryObservation()
+		}
+		s.clearVoiceCaptionState()
+	}
+}
+
+func (s *shell) resetVoiceCaptionState() {
+	state := &s.voiceOverlay
+	state.captionToken = bridge.SessionToken{}
+	state.captionDraft = voiceInterimDraft{}
+	state.captionClear = false
+	state.captionSealed = false
+}
+
+func (s *shell) clearVoiceCaptionState() {
+	s.resetVoiceCaptionState()
+	if view, ok := s.voiceOverlay.view.(interface{ clearCaption() }); ok {
+		view.clearCaption()
 	}
 }
 
@@ -152,6 +176,10 @@ func (s *shell) beginVoiceInterim(token bridge.SessionToken, toolID string) {
 		state.interim.Begin(token)
 		state.interimToken = token
 		state.interimToolID = toolID
+		if state.captionToken == token {
+			state.captionDraft = voiceInterimDraft{}
+			state.captionClear = true
+		}
 	}
 }
 
@@ -243,39 +271,66 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		s.powerInputBlocked() || s.remoteState.stopPending || s.liveAudio.retiring || s.coordinator == nil ||
 		s.audioSession == nil || s.audioSession.runtime == nil {
 		s.endVoiceInterim()
+		s.clearVoiceCaptionState()
 		frame.InterimClear = true
 		return frame
 	}
 	snapshot := s.coordinator.core.Snapshot()
 	if !snapshot.HasSession {
 		s.endVoiceInterim()
+		// The dot view owns any accepted final through its existing exit
+		// animation. No session means the host releases its cached draft now.
+		s.resetVoiceCaptionState()
 		frame.InterimClear = true
 		return frame
 	}
 	phase := presentVoiceSession(snapshot)
 	if phase.phase == "" {
 		s.endVoiceInterim()
+		s.clearVoiceCaptionState()
 		frame.InterimClear = true
 		return frame
 	}
+	state := &s.voiceOverlay
+	token := snapshot.Session.Token
+	if state.captionToken != token {
+		s.resetVoiceCaptionState()
+		state.captionToken = token
+	}
 	routeMatches := s.liveAudio.toolID == "" || (s.currentVoiceTool == s.liveAudio.toolID && snapshot.Generation == s.liveAudio.generation)
-	if frame.ShowLiveText && routeMatches && snapshot.Session.Phase != bridge.PhaseDraining {
-		toolID := ""
-		tool := s.selectedVoiceTool()
-		if tool != nil {
-			toolID = tool.id
+	if frame.ShowLiveText && routeMatches {
+		if snapshot.Session.Phase == bridge.PhaseDraining {
+			if !state.captionSealed {
+				draft := state.interim.Snapshot(token)
+				cacheVoiceCaptionDraft(state, draft)
+				state.captionSealed = true
+				// Stop caption sources at release. Their last token-scoped snapshot
+				// remains in the view projection while Core owns the drain.
+				s.endVoiceInterim()
+			}
+			frame.InterimStable, frame.InterimTentative = state.captionDraft.Stable, state.captionDraft.Tentative
+			frame.InterimClear = state.captionClear
+		} else {
+			state.captionSealed = false
+			toolID := ""
+			tool := s.selectedVoiceTool()
+			if tool != nil {
+				toolID = tool.id
+			}
+			s.beginVoiceInterim(token, toolID)
+			s.syncVoiceMarkedTextWatch(token, tool)
+			s.traceVoiceMarkedTextStatus(snapshot)
+			draft := state.interim.Snapshot(token)
+			cacheVoiceCaptionDraft(state, draft)
+			frame.InterimStable, frame.InterimTentative = state.captionDraft.Stable, state.captionDraft.Tentative
+			frame.InterimClear = state.captionClear
 		}
-		s.beginVoiceInterim(snapshot.Session.Token, toolID)
-		s.syncVoiceMarkedTextWatch(snapshot.Session.Token, tool)
-		s.traceVoiceMarkedTextStatus(snapshot)
-		draft := s.voiceOverlay.interim.Snapshot(snapshot.Session.Token)
-		frame.InterimStable, frame.InterimTentative = draft.Stable, draft.Tentative
-		frame.InterimClear = draft.Clear
 	} else {
 		s.endVoiceInterim()
+		s.clearVoiceCaptionState()
 		frame.InterimClear = true
 	}
-	frame.Visible, frame.Token, frame.Label = true, snapshot.Session.Token, phase.label
+	frame.Visible, frame.Token, frame.Label = true, token, phase.label
 	frame.Phase = snapshot.Session.Phase
 	frame.Input = siriglass.InputState{
 		IsRecording:            snapshot.Session.Phase == bridge.PhaseCapturing,
@@ -295,6 +350,18 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		frame.DB = float32(max(-60, min(0, 20*math.Log10(float64(level.RMS)))))
 	}
 	return frame
+}
+
+func cacheVoiceCaptionDraft(state *voiceOverlayState, draft voiceInterimDraft) {
+	if draft.Clear {
+		state.captionDraft = voiceInterimDraft{}
+		state.captionClear = true
+		return
+	}
+	if draft.Stable != "" || draft.Tentative != "" {
+		state.captionDraft = voiceInterimDraft{Stable: draft.Stable, Tentative: draft.Tentative}
+		state.captionClear = false
+	}
 }
 
 // The native constructor creates a hidden panel. Only Update may present it.
@@ -357,6 +424,53 @@ func (s *shell) finishVoiceOverlay(token bridge.SessionToken, failed bool) {
 	}
 }
 
+// presentDictationFinal accepts one authoritative final for the exact live
+// Core token. It projects text only; insertion and history remain owned by the
+// existing delivery and retention paths. Call this on the UI thread before
+// finishing the corresponding overlay.
+func (s *shell) presentDictationFinal(token bridge.SessionToken, text string) {
+	state := &s.voiceOverlay
+	if token == (bridge.SessionToken{}) || token.ID() == 0 || text == "" || s.closing || s.preferencesState.loadFailed ||
+		!s.preferencesState.value.ShowLiveText || s.preferencesState.value.VoicePresentation != voicePresentationDotBar ||
+		state.err != nil || !s.voicePresentationActive() {
+		return
+	}
+	draft, valid := boundVoiceInterim(text, "")
+	if !valid || draft.Clear || draft.Stable == "" {
+		return
+	}
+	if s.coordinator == nil {
+		return
+	}
+	snapshot := s.coordinator.core.Snapshot()
+	if !snapshot.HasSession || snapshot.Session.Token != token || snapshot.Session.Phase != bridge.PhaseDraining {
+		return
+	}
+	routeMatches := s.liveAudio.toolID == "" ||
+		(s.currentVoiceTool == s.liveAudio.toolID && snapshot.Generation == s.liveAudio.generation)
+	if !routeMatches {
+		return
+	}
+	view, ok := state.view.(interface {
+		presentFinal(bridge.SessionToken, string) bool
+	})
+	if !ok || !view.presentFinal(token, draft.Stable) {
+		return
+	}
+	if state.captionToken != token {
+		s.resetVoiceCaptionState()
+		state.captionToken = token
+	}
+	state.captionDraft = draft
+	state.captionClear = false
+	if !state.captionSealed {
+		state.captionSealed = true
+	}
+	// Final text is terminal for this token; stop draft sources without
+	// changing the Core phase or waiting for an editor commit.
+	s.endVoiceInterim()
+}
+
 func (s *shell) failVoiceOverlay(err error) {
 	if err == nil {
 		return
@@ -384,6 +498,7 @@ func (s *shell) releaseVoiceOverlay() error {
 func (s *shell) releaseVoiceOverlayView() error {
 	s.endVoiceInterim()
 	s.voiceOverlay.interim.Clear()
+	s.clearVoiceCaptionState()
 	view := s.voiceOverlay.view
 	if view == nil {
 		return nil

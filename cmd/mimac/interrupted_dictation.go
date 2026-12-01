@@ -181,7 +181,7 @@ func (s *shell) recoverInterruptedDictationForTool(toolID string, recording *aud
 				job.closeOrigin()
 				return
 			}
-			s.updateHistoryTranscript(job.history, text, dictationhistory.TranscriptSourceUserLocal)
+			s.acceptDictationFinal(job.token, job.history, text, dictationhistory.TranscriptSourceUserLocal)
 			if !job.superseded && s.insertInterruptedResult(job, text) {
 				job.inserted = true
 				job.text = ""

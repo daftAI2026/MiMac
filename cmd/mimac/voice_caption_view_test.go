@@ -184,15 +184,111 @@ func TestVoiceCaptionCancellationAndPreferenceOffClearImmediately(t *testing.T) 
 	v.caption = caption
 	v.captionDraft = voiceInterimDraft{Stable: "draft"}
 	v.captionToken = token
+	v.token = token
 	v.retire(time.Now())
-	if caption.hides != 1 || v.captionDraft != (voiceInterimDraft{}) {
+	if caption.hides != 1 || v.captionDraft != (voiceInterimDraft{}) || v.captionFinalToken != (bridge.SessionToken{}) {
 		t.Fatal("cancellation retained the interim caption")
 	}
 	v.captionDraft = voiceInterimDraft{Tentative: "next"}
 	v.captionToken = token
+	v.captionFinalToken = token
+	v.finishedSuccessfully = true
 	v.syncCaption(voiceOverlayFrame{ShowLiveText: false}, time.Now())
-	if caption.hides != 2 || v.captionDraft != (voiceInterimDraft{}) {
+	if caption.hides != 2 || v.captionDraft != (voiceInterimDraft{}) || v.captionFinalToken != (bridge.SessionToken{}) {
 		t.Fatal("turning the independent caption preference off retained text")
+	}
+}
+
+func TestVoiceCaptionFinalOnlyReplacesDraftAndUsesSuccessFade(t *testing.T) {
+	caption := &fakeVoiceCaption{}
+	token := voiceInterimTestToken(t, 1)
+	view := testDotView(t)
+	view.visible = true
+	start := time.Now()
+	view.selectToken(token, start)
+	view.caption = caption
+	frame := voiceOverlayFrame{
+		Visible: true, ShowLiveText: true, Token: token, Phase: bridge.PhaseDraining,
+		InterimStable: "同一句草稿",
+	}
+	view.syncCaption(frame, start)
+	if view.captionDraft.Stable != "同一句草稿" {
+		t.Fatal("draining frame dropped the interim before final receipt")
+	}
+	if !view.presentFinal(token, "final-only tool result") {
+		t.Fatal("visible draining token rejected its authoritative final")
+	}
+	if view.captionDraft.Stable != "final-only tool result" || view.captionFinalToken != token {
+		t.Fatalf("final-only result did not replace the draft: draft=%+v owner=%+v", view.captionDraft, view.captionFinalToken)
+	}
+	if got := caption.updates[len(caption.updates)-1].stable; got != "final-only tool result" {
+		t.Fatalf("caption update = %q", got)
+	}
+
+	view.finish(token, false, start.Add(30*time.Millisecond))
+	idle := voiceOverlayFrame{ShowLiveText: true, InterimClear: true}
+	if !view.syncCaption(idle, start.Add(time.Second)) || view.captionDraft.Stable != "final-only tool result" {
+		t.Fatal("successful final did not survive into the original exit fade")
+	}
+	if fading := view.syncCaption(idle, start.Add(time.Second+voiceCaptionFade)); fading || caption.hides != 1 || view.captionDraft != (voiceInterimDraft{}) {
+		t.Fatalf("final caption did not release after its 150 ms fade: fading=%t hides=%d draft=%+v started=%v", fading, caption.hides, view.captionDraft, view.captionFadeStarted)
+	}
+	view.selectToken(voiceInterimTestToken(t, 2), start.Add(2*time.Second))
+	if view.presentFinal(token, "late prior-session text") || view.captionDraft != (voiceInterimDraft{}) {
+		t.Fatal("new token accepted a prior session's final")
+	}
+
+	finalOnly := testDotView(t)
+	finalOnly.visible = true
+	finalToken := voiceInterimTestToken(t, 3)
+	finalOnly.selectToken(finalToken, start.Add(3*time.Second))
+	finalCaption := &fakeVoiceCaption{}
+	finalOnly.caption = finalCaption
+	if !finalOnly.presentFinal(finalToken, "only-final tool result") || finalOnly.captionDraft.Stable != "only-final tool result" ||
+		len(finalCaption.updates) != 1 {
+		t.Fatal("a final-only tool result did not appear without an interim draft")
+	}
+}
+
+func TestConfirmedFinalFadesOnNeutralExitWithoutSuccessPose(t *testing.T) {
+	caption := &fakeVoiceCaption{}
+	token := voiceInterimTestToken(t, 1)
+	view := testDotView(t)
+	start := time.Now()
+	view.visible = true
+	view.selectToken(token, start)
+	view.caption = caption
+	drain := voiceOverlayFrame{Visible: true, ShowLiveText: true, Token: token, Phase: bridge.PhaseDraining}
+	view.advance(start, drain, true)
+	if !view.presentFinal(token, "confirmed but not inserted") {
+		t.Fatal("visible draining token rejected final text")
+	}
+	idle := voiceOverlayFrame{ShowLiveText: true, InterimClear: true}
+	view.advance(start.Add(time.Second), idle, true)
+	if view.model.Snapshot().Pose.Done != 0 || view.model.Snapshot().Pose.Fail > 0 {
+		t.Fatal("neutral exit reported text delivery as a successful or failed dot result")
+	}
+	if !view.syncCaption(idle, start.Add(time.Second)) || view.captionDraft.Stable != "confirmed but not inserted" {
+		t.Fatal("confirmed text did not use the short caption fade on neutral exit")
+	}
+	if view.syncCaption(idle, start.Add(time.Second+voiceCaptionFade)) || view.captionDraft != (voiceInterimDraft{}) {
+		t.Fatal("neutral-exit caption did not release after its fade")
+	}
+}
+
+func TestFailedFinishClearsConfirmedCaptionImmediately(t *testing.T) {
+	caption := &fakeVoiceCaption{}
+	token := voiceInterimTestToken(t, 1)
+	view := testDotView(t)
+	view.visible = true
+	view.selectToken(token, time.Now())
+	view.caption = caption
+	if !view.presentFinal(token, "must clear on failure") {
+		t.Fatal("visible session rejected its final")
+	}
+	view.finish(token, true, time.Now())
+	if view.captionDraft != (voiceInterimDraft{}) || view.captionFinalToken != (bridge.SessionToken{}) || caption.hides != 1 {
+		t.Fatal("failed finish retained confirmed text")
 	}
 }
 

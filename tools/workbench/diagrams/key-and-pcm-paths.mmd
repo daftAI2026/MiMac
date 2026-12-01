@@ -71,8 +71,6 @@ flowchart LR
     drain --> completion["同一会话的终止 Completion
 携带 Source.Read 曾返回非空 PCM 的回执"]
     runtime -.->|失败且会话已读非空 PCM| completion
-    drain -->|识别器返回非空整句| finalTarget["在完成回执入主线程队列前固定当前输入框与选区"]
-    finalTarget -->|同一会话交付| checkedWrite["复核目标与选区后写入一次；位置已变化则保留整句"]
     completion --> rearm{"会话 token、路由连接与代际仍匹配？"}
     rearm -->|是：仅重置一次预算| recovery["后续源故障可触发一次有界音源重建"]
     rearm -->|否：未读 PCM、过期或清理失败| spent["预算保持已用；不自动循环"]
@@ -83,7 +81,13 @@ flowchart LR
     sink -.->|绑定读端提前停止| continuedCapture["豆包、微信：只停向该读端投递，源端持续到物理松键及 EOF"]
     continuedCapture -->|完整同次音频| completion
     reader -.->|启用录音保存，完整源结束| history
-    drain -.->|启用文字保存，收到最终结果| history
-    targetInput -.->|同一输入框解除预编辑后，逐字确认已知区间| history
+    drain -->|Apple / Hex 返回完整文本| finalTarget["在完成回执入主线程队列前固定当前输入框与选区"]
+    finalTarget --> finalResult["Host 按 SessionToken 接收本句结果"]
+    targetInput -.->|原字段在组字结束后逐字确认，只读回执| finalResult
+    continuedCapture -.->|完整音频经本机恢复| finalResult
+    finalResult -->|本次已开启文字保存| history
+    finalResult -->|开了点阵字幕；同一可见会话| finalCaption["本句最终字幕"]
+    finalResult -->|提供器返回整句；当前会话仍拥有投递| checkedWrite["复核已固定的目标与选区后写入一次"]
+    checkedWrite -->|已无可写目标| explicitCopy["菜单栏保留待复制的一句"]
     history --> panelHistory["菜单栏：听写记录"]
-    panelHistory -->|仅录音，显式操作| localTranscript["Apple 本机转写更新原条目"]
+    panelHistory -->|录音未转写或只有编辑器回执| localTranscript["主动重新转写更新原条目"]

@@ -100,7 +100,8 @@
       "internal/audiobackendprefs/backend.go",
       "cmd/mimac/audio_setup.go",
       "cmd/mimac/audio_session_trace.go",
-      "internal/audiosession/failure_stage.go"
+      "internal/audiosession/failure_stage.go",
+      "cmd/mimac/dictation_result.go"
     ]
   },
   {
@@ -187,7 +188,8 @@
       "internal/adapters/textoutput/native_other.go",
       "cmd/mimac/hex_audio.go",
       "cmd/mimac/direct_transcript.go",
-      "cmd/mimac/direct_transcript_test.go"
+      "cmd/mimac/direct_transcript_test.go",
+      "cmd/mimac/dictation_result.go"
     ]
   },
   {
@@ -320,7 +322,9 @@
       "internal/adapters/windowlease/native_darwin.go",
       "cmd/mimac/voice_live_text.go",
       "internal/adapters/textoutput/marked_darwin.go",
-      "internal/adapters/textoutput/native_other.go"
+      "internal/adapters/textoutput/native_other.go",
+      "cmd/mimac/dictation_history.go",
+      "cmd/mimac/dictation_result.go"
     ]
   },
   {

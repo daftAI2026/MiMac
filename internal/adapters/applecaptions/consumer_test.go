@@ -212,6 +212,46 @@ func TestPublishedCaptionIsClearedAfterInFlightCallbackAndCannotReturn(t *testin
 	}
 }
 
+func TestKeyReleaseKeepsLastPublishedCaptionForSessionDrain(t *testing.T) {
+	sink := newFakeSink()
+	events := make(chan [2]string, 4)
+	c := newConsumer(context.Background(), "unused", "zh-CN", func(stable, tentative string) {
+		events <- [2]string{stable, tentative}
+	},
+		func(string) ([]applespeech.Locale, error) {
+			return []applespeech.Locale{{Identifier: "zh-CN", Installed: true}}, nil
+		},
+		func(context.Context, applespeech.Config) (speechSink, error) { return sink, nil },
+	)
+	c.SetEligible(true)
+	c.Observe([]int16{1}, time.Now())
+	<-sink.writes
+	handler := waitPartialHandler(t, sink)
+	handler("last preview", "")
+	if got := <-events; got != [2]string{"last preview", ""} {
+		t.Fatalf("caption event = %v", got)
+	}
+
+	c.Stop(KeyReleased)
+	if err := c.Wait(waitContext(t)); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if got := c.Reason(); got != KeyReleased {
+		t.Fatalf("Stop reason = %v, want KeyReleased", got)
+	}
+	select {
+	case got := <-events:
+		t.Fatalf("key release cleared the drain preview: %v", got)
+	default:
+	}
+	handler("late after release", "")
+	select {
+	case got := <-events:
+		t.Fatalf("stopped consumer accepted a late partial: %v", got)
+	default:
+	}
+}
+
 func TestNoClearIsSentWhenThisConsumerNeverPublished(t *testing.T) {
 	events := make(chan [2]string, 2)
 	c := newTestConsumer(t, newFakeSink(), nil)

@@ -664,6 +664,75 @@ func TestNativeMarkedTextWatchStopsOnPreferenceOrToolChange(t *testing.T) {
 	}
 }
 
+func TestVoiceOverlayRetainsDraftThroughDrainingAndPresentsSameTokenFinal(t *testing.T) {
+	s, tasks, _, _ := newSessionHostTest(t)
+	s.preferencesState.value = defaultHostPreferences()
+	s.preferencesState.value.VoicePresentation = voicePresentationDotBar
+	s.preferencesState.value.ShowLiveText = true
+	s.applyVoicePresentationSelection()
+	view := testDotView(t)
+	caption := &fakeVoiceCaption{}
+	view.caption = caption
+	s.voiceOverlay.view = view
+
+	press := beginHostVoice(t, s)
+	runHostTask(t, tasks)
+	token := s.coordinator.core.Snapshot().Session.Token
+	view.visible, view.token = true, token
+	if frame := s.voiceOverlayFrameAt(time.Now()); !frame.Visible || frame.Token != token {
+		t.Fatalf("active overlay frame = %+v", frame)
+	}
+	if !s.voiceOverlay.interim.Publish(token, "同一句草稿", "") {
+		t.Fatal("active session rejected its interim")
+	}
+	if frame := s.voiceOverlayFrameAt(time.Now()); frame.InterimStable != "同一句草稿" || frame.InterimClear {
+		t.Fatalf("capture frame lost interim: %+v", frame)
+	}
+	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
+		t.Fatal(err)
+	}
+	drain := s.voiceOverlayFrameAt(time.Now())
+	if drain.Phase != bridge.PhaseDraining || drain.InterimStable != "同一句草稿" || drain.InterimClear {
+		t.Fatalf("draining frame did not retain the released sentence: %+v", drain)
+	}
+
+	s.presentDictationFinal(token, "权威最终文本")
+	if view.captionDraft.Stable != "权威最终文本" || view.captionFinalToken != token {
+		t.Fatalf("same-token final was not presented: draft=%+v owner=%+v", view.captionDraft, view.captionFinalToken)
+	}
+	wrong := voiceInterimTestToken(t, 2)
+	s.presentDictationFinal(wrong, "过期结果")
+	if view.captionDraft.Stable != "权威最终文本" || len(caption.updates) == 0 || caption.updates[len(caption.updates)-1].stable != "权威最终文本" {
+		t.Fatal("an unrelated token replaced the displayed final")
+	}
+	s.voiceOverlay.view = nil // The test helper owns the model's cleanup.
+}
+
+func TestDisablingCaptionsStopsOnlyCaptionOwnedHistoryObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		textRetention bool
+		wantStopped   bool
+	}{
+		{name: "caption-only", wantStopped: true},
+		{name: "retained-text", textRetention: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _, _ := newSessionHostTest(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			press := &historyPress{text: tc.textRetention, observed: ctx, cancel: cancel}
+			s.historyObserved = press
+			s.preferencesState.value = defaultHostPreferences()
+			s.configureVoiceInterim()
+			stopped := ctx.Err() != nil
+			if stopped != tc.wantStopped || (tc.wantStopped && s.historyObserved != nil) || (!tc.wantStopped && s.historyObserved != press) {
+				t.Fatalf("caption setting changed observer incorrectly: stopped=%t owner=%p", stopped, s.historyObserved)
+			}
+		})
+	}
+}
+
 func TestVoiceOverlayRenderErrorHidesWithoutEndingCapture(t *testing.T) {
 	s, tasks, _, _ := newSessionHostTest(t)
 	s.preferencesState.value = defaultHostPreferences()

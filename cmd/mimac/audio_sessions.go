@@ -410,6 +410,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				}
 				s.logAudioCompletion(completion.Event, completion.CleanupFailed, completion.Err)
 				event, completionToken := bridge.AudioEventIdentity(completion.Event)
+				terminal := event == "drained" || event == "failed"
 				if completion.CleanupFailed {
 					event = "cleanup_failed"
 				}
@@ -420,13 +421,28 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				}
 				before := s.coordinator.core.Snapshot()
 				var history *historyPress
-				if !completion.CleanupFailed && (event == "drained" || event == "failed") {
-					if saved, ok := host.historyPresses.LoadAndDelete(completionToken); ok && before.HasSession && before.Session.Token == completionToken {
+				var delivery dictationDelivery
+				var deliveryErr error
+				if terminal {
+					saved, ok := host.historyPresses.LoadAndDelete(completionToken)
+					if ok {
 						history = saved.(*historyPress)
-						s.storeHistoryCompletion(history, completion)
 					}
-				}
-				if history == nil && completion.Recording != nil {
+					if !completion.CleanupFailed && before.HasSession && before.Session.Token == completionToken {
+						var deliver func(bridge.SessionToken, string) error
+						if before.Session.Phase == bridge.PhaseDraining && before.Session.Binding.Policy() == bridge.PolicyAudio {
+							deliver = host.deliver
+						}
+						delivery, deliveryErr = s.finishDictationOutput(completionToken, history, completion, deliver)
+					} else {
+						if history != nil && history.cancel != nil {
+							history.cancel()
+						}
+						if completion.Recording != nil {
+							clear(completion.Recording.Samples)
+						}
+					}
+				} else if completion.Recording != nil {
 					clear(completion.Recording.Samples)
 				}
 				if completion.Event == bridge.ReceiverStopped(completionToken) && before.HasSession && before.Session.Token == completionToken {
@@ -452,27 +468,6 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				successfulAudioDrain := completion.Err == nil && !completion.CleanupFailed && before.HasSession &&
 					before.Session.Phase == bridge.PhaseDraining &&
 					completion.Event == bridge.SourceDrained(before.Session.Token)
-				var deliveryErr error
-				var reportTextDelivery bool
-				if result := completion.Transcript; result != nil {
-					if before.HasSession && before.Session.Token == result.Token && before.Session.Phase == bridge.PhaseDraining && before.Session.Binding.Policy() == bridge.PolicyAudio && host.deliver != nil {
-						deliveryErr = host.deliver(result.Token, result.Text)
-						reportTextDelivery = result.Text != ""
-						if reportTextDelivery && errors.Is(deliveryErr, textoutput.ErrNoInsertionTarget) {
-							// The editor did not receive this result. Only an explicit
-							// menu click copies it; retain one sentence in memory.
-							s.uninsertedDictation = result.Text
-							reportTextDelivery = false
-							deliveryErr = nil
-						} else if reportTextDelivery && deliveryErr == nil {
-							s.uninsertedDictation = ""
-						}
-						if deliveryErr != nil {
-							s.outputNeedsPermission = errors.Is(deliveryErr, textoutput.ErrPermissionDenied)
-							s.voiceStartBlocked = directTextDeliveryPrompt(deliveryErr)
-						}
-					}
-				}
 				stepErr := s.coordinator.step(completion.Event)
 				err := errors.Join(deliveryErr, stepErr)
 				if completion.CleanupFailed {
@@ -491,7 +486,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 					switch {
 					case completion.Event == bridge.SourceFailed(token):
 						s.finishVoiceOverlay(token, true)
-					case successfulAudioDrain && reportTextDelivery:
+					case successfulAudioDrain && (delivery == dictationInserted || delivery == dictationDeliveryFailed):
 						s.finishVoiceOverlay(token, err != nil)
 					}
 				}

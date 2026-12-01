@@ -280,7 +280,13 @@ func (c *Consumer) finishStop(previous uint32) {
 	c.writeMu.Unlock()
 	c.observeMu.Unlock()
 
-	c.clearPublished()
+	// Physical key release ends capture, but the last volatile partial may
+	// still be the only useful text to show while the owning session drains.
+	// The host retires that token-scoped draft when the session ends. Revocation,
+	// cancellation, observer clear, and failure still publish an immediate clear.
+	if StopReason(c.reason.Load()) != KeyReleased {
+		c.clearPublished()
+	}
 
 	if previous == stateDormant || previous == stateEligible {
 		c.closeDone()
