@@ -94,6 +94,21 @@ private struct SettingsForm: View {
         "\(state.LiveTextSupported ?? true)-\(state.ShowLiveText)"
     }
 
+    private func experimentalLabel(_ title: String) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+            Text("实验")
+                .font(.system(size: state.CaptionSize, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(.quaternary, in: Capsule())
+                .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title)，实验")
+    }
+
     var body: some View {
         Form {
             Section {
@@ -143,7 +158,9 @@ private struct SettingsForm: View {
                 Section {
                     if state.VoicePresentation == VoicePresentationChoice.dotBar.rawValue {
                         VStack(alignment: .leading, spacing: 4) {
-                            Toggle("点阵实时字幕", isOn: liveTextToggle)
+                            Toggle(isOn: liveTextToggle) {
+                                experimentalLabel("点阵实时字幕")
+                            }
                                 .id(liveTextToggleIdentity)
                                 .accessibilityIdentifier("voice-live-text-row")
                                 .disabled(!(state.LiveTextSupported ?? true))
@@ -157,14 +174,18 @@ private struct SettingsForm: View {
                         }
 
                         if state.ShowLiveText && state.CanUseLocalCaptions == true {
-                            Toggle("用本机模型补充缺失的字幕", isOn: toggle(state.LocalCaptionFallback ?? false, kind: 12))
+                            Toggle(isOn: toggle(state.LocalCaptionFallback ?? false, kind: 12)) {
+                                experimentalLabel("用本机模型补充缺失的字幕")
+                            }
                                 .id(state.LocalCaptionFallback ?? false)
                                 .accessibilityIdentifier("voice-local-caption-fallback")
                         }
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Toggle("仅显示 MiMac 语音提示", isOn: toggle(state.OnlyShowMiMacVoicePrompt, kind: 9))
+                        Toggle(isOn: toggle(state.OnlyShowMiMacVoicePrompt, kind: 9)) {
+                            experimentalLabel("仅显示 MiMac 语音提示")
+                        }
                             .id(state.OnlyShowMiMacVoicePrompt)
                             .accessibilityIdentifier("voice-prompt-suppression-row")
                         if let tools = state.VoicePromptTools, !tools.isEmpty {
@@ -174,17 +195,6 @@ private struct SettingsForm: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .accessibilityIdentifier("voice-prompt-suppression-status")
                         }
-                    }
-                } header: {
-                    HStack {
-                        Spacer(minLength: 0)
-                        Text("实验")
-                            .font(.system(size: state.CaptionSize, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(.quaternary, in: Capsule())
-                            .accessibilityIdentifier("voice-experiment-badge")
                     }
                 }
             }
