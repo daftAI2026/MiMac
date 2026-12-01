@@ -19,13 +19,21 @@ func TestSelectVoiceToolRetiresAppleSessionBeforeNewAudioRoute(t *testing.T) {
 	s, mainTasks := liveHostFixture(t, nil)
 	appleTool := s.tools[0]
 	appleTool.id, appleTool.name, appleTool.kind = appleSpeechToolID, "Apple speech", voiceRecognition
+	setVoiceToolHoldAction(t, &appleTool.snapshot, "Control+K")
 	s.currentVoiceTool = appleSpeechToolID // Fixture setup; the switch below uses selectVoiceTool.
 
 	newSnapshot := toolShortcutsTestSnapshot("Ctrl+L")
 	newSnapshot.AppPath = "/Applications/TestDoubao.app"
+	setVoiceToolHoldAction(t, &newSnapshot, "Control+L")
 	newTool := &voiceTool{
 		id: "voice-doubao", name: "Doubao", kind: voiceInputMethod,
 		active: true, sequence: 9, snapshot: newSnapshot, audioRouteFactory: testAudioRouteFactory,
+		requiredInputSource: func(actionID string) (string, bool) {
+			if actionID == "dictationMode" {
+				return testDoubaoSourceID, true
+			}
+			return "", false
+		},
 	}
 	s.tools = append(s.tools, newTool)
 	s.toolPreferencesPath = filepath.Join(t.TempDir(), "tools.json")
@@ -121,6 +129,7 @@ func TestSelectVoiceToolRetiresAppleSessionBeforeNewAudioRoute(t *testing.T) {
 	deliver(oldPress, devices.EdgeDown)
 	runHostTask(t, audioTasks) // SourcePrepared opens Core’s capture gate.
 	waitHostSignal(t, oldSource.reading)
+	oldSession := s.coordinator.core.Snapshot().Session
 	if snapshot := s.coordinator.core.Snapshot(); !snapshot.HasSession || snapshot.Session.Phase != bridge.PhaseCapturing {
 		t.Fatalf("old Apple session did not reach capture: %+v", snapshot)
 	}
@@ -133,7 +142,6 @@ func TestSelectVoiceToolRetiresAppleSessionBeforeNewAudioRoute(t *testing.T) {
 	if snapshot := s.coordinator.core.Snapshot(); !snapshot.HasSession || snapshot.Session.Phase != bridge.PhaseDraining {
 		t.Fatalf("queued transcript was not held against a draining session: %+v", snapshot)
 	}
-
 	failFirstClose.Store(true)
 	if err := s.selectVoiceTool(newTool); err != nil {
 		t.Fatal(err)
@@ -141,9 +149,16 @@ func TestSelectVoiceToolRetiresAppleSessionBeforeNewAudioRoute(t *testing.T) {
 	if s.currentVoiceTool != newTool.id {
 		t.Fatalf("Current = %q, want %q", s.currentVoiceTool, newTool.id)
 	}
-	lateTranscript() // The host was cancelled by retirement; this old token must be dropped.
-	if got := oldTarget.inserted(); len(got) != 0 {
-		t.Fatalf("old queued transcript reached its target after switching: %v", got)
+	if snapshot := s.coordinator.core.Snapshot(); !snapshot.HasSession || snapshot.Session.Token != oldSession.Token || snapshot.Session.Phase != bridge.PhaseDraining {
+		t.Fatalf("selection interrupted the old press's drain: snapshot=%+v pending=%+v route=%q host=%p session=%p",
+			snapshot, s.pendingInputSource, s.liveAudio.toolID, s.audioSession, s.liveAudio.connection)
+	}
+	if s.liveAudio.connection != oldConnection || s.liveAudio.retiring || factoryCalls.Load() != 1 {
+		t.Fatal("old route retired before its draining completion")
+	}
+	lateTranscript() // The old token completes normally; route retirement follows Core's terminal event.
+	if got := oldTarget.inserted(); !reflect.DeepEqual(got, []string{"old session transcript"}) {
+		t.Fatalf("old queued transcript did not finish on its original target: %v", got)
 	}
 
 	pumpLiveHost(t, mainTasks, func() bool {
@@ -191,6 +206,9 @@ func TestSelectVoiceToolRetiresAppleSessionBeforeNewAudioRoute(t *testing.T) {
 	if snapshot := s.coordinator.core.Snapshot(); !snapshot.HasSession || snapshot.Session.Token != newToken {
 		t.Fatal("old completion affected the replacement session")
 	}
+	if got := oldTarget.inserted(); !reflect.DeepEqual(got, []string{"old session transcript"}) {
+		t.Fatalf("stale old completion duplicated or reattributed transcript: %v", got)
+	}
 	deliver(newPress, devices.EdgeUp)
 	if snapshot := s.coordinator.core.Snapshot(); !snapshot.HasSession || snapshot.Session.Phase != bridge.PhaseDraining {
 		t.Fatalf("new tool session did not drain: %+v", snapshot)
@@ -204,8 +222,8 @@ func TestSelectVoiceToolRetiresAppleSessionBeforeNewAudioRoute(t *testing.T) {
 	if newSink.drains.Load() != 1 || newSource.closed.Load() != 1 || s.coordinator.core.Snapshot().HasSession {
 		t.Fatal("new tool did not drain and close its own audio session")
 	}
-	if got := oldTarget.inserted(); len(got) != 0 {
-		t.Fatalf("old session target received text during new session: %v", got)
+	if got := oldTarget.inserted(); !reflect.DeepEqual(got, []string{"old session transcript"}) {
+		t.Fatalf("new session changed the old target's transcript history: %v", got)
 	}
 }
 

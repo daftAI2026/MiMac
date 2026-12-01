@@ -8,23 +8,41 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/voicetools"
 )
 
-func TestSelectVoiceToolDuringCaptureCancelsOldSessionBeforeReplacement(t *testing.T) {
+func TestSelectVoiceToolDuringCaptureFinishesOldPressBeforeReplacement(t *testing.T) {
 	s, mainTasks := liveHostFixture(t, nil)
 	oldTool := s.tools[0]
-	oldTool.id, oldTool.name, oldTool.kind = appleSpeechToolID, "Apple speech", voiceRecognition
+	oldTool.id, oldTool.name, oldTool.kind = "voice-wetype", "WeType", voiceInputMethod
+	oldTool.snapshot.AppPath = "/Applications/WeType.app"
+	oldTool.audioRouteFactory = testAudioRouteFactory
+	setVoiceToolHoldAction(t, &oldTool.snapshot, "Control+K")
 	s.currentVoiceTool = oldTool.id
 
 	newSnapshot := toolShortcutsTestSnapshot("Ctrl+L")
 	newSnapshot.AppPath = "/Applications/TestDoubao.app"
-	newTool := &voiceTool{id: "voice-doubao", name: "Doubao", kind: voiceInputMethod, active: true, sequence: 9, snapshot: newSnapshot, audioRouteFactory: testAudioRouteFactory}
+	setVoiceToolHoldAction(t, &newSnapshot, "Control+L")
+	newTool := &voiceTool{
+		id: "voice-doubao", name: "Doubao", kind: voiceInputMethod,
+		active: true, sequence: 9, snapshot: newSnapshot, audioRouteFactory: testAudioRouteFactory,
+		requiredInputSource: func(actionID string) (string, bool) {
+			if actionID == "dictationMode" {
+				return testDoubaoSourceID, true
+			}
+			return "", false
+		},
+	}
 	s.tools = append(s.tools, newTool)
 	s.toolPreferencesPath = filepath.Join(t.TempDir(), "tools.json")
 	s.toolPreferences = toolPreferences{Version: 1, Enabled: []string{oldTool.id, newTool.id}, Current: oldTool.id}
+	s.preferencesState.value.KeepDictationAudio = true
+	controller := &fakeInputSourceController{current: "com.tencent.inputmethod.wetype.pinyin"}
+	s.inputSource = controller
 	s.syncVoiceBinding()
 	if err := s.coordinator.attachOutput(&toolShortcutsTestSink{}); err != nil {
 		t.Fatal(err)
@@ -33,25 +51,23 @@ func TestSelectVoiceToolDuringCaptureCancelsOldSessionBeforeReplacement(t *testi
 	audioTasks := make(chan func(), 16)
 	s.audioPost = func(fn func()) { audioTasks <- fn }
 	generation := s.coordinator.core.Snapshot().Generation
-	oldSource := newHostPCMSource()
-	oldTarget := &transcriptTargetTestStub{}
-	oldRecognizer := &appleRecognizerTestStub{hostPCMSink: newHostPCMSink(), text: "late old transcript"}
-	closeErr := errors.New("device close failed once")
-	var closeCalls atomic.Int32
+	oldSource, oldSink := newHostPCMSource(), newHostPCMSink()
+	oldRoute := &voiceAudioSwitchPCMRoute{
+		liveAudioConnectionTestRoute: newLiveAudioConnectionTestRoute(),
+		source:                       oldSource,
+		sink:                         oldSink,
+	}
+	newSource, newSink := newHostPCMSource(), newHostPCMSink()
+	newRoute := &voiceAudioSwitchPCMRoute{
+		liveAudioConnectionTestRoute: newLiveAudioConnectionTestRoute(),
+		source:                       newSource,
+		sink:                         newSink,
+	}
 	closeEntered, releaseClose := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(releaseClose) }) }
-	t.Cleanup(release)
-	oldRoute := newVoiceAudioSwitchAppleRoute(t, generation, oldSource, oldTarget, oldRecognizer, func() error {
-		if closeCalls.Add(1) == 1 {
-			close(closeEntered)
-			<-releaseClose
-			return closeErr
-		}
-		return nil
-	})
-	newSource, newSink := newHostPCMSource(), newHostPCMSink()
-	newRoute := &voiceAudioSwitchPCMRoute{liveAudioConnectionTestRoute: newLiveAudioConnectionTestRoute(), source: newSource, sink: newSink}
+	releaseOldClose := func() { releaseOnce.Do(func() { close(releaseClose) }) }
+	t.Cleanup(releaseOldClose)
+	oldRoute.closeEnter, oldRoute.closeBlock = closeEntered, releaseClose
 	var factoryCalls atomic.Int32
 	s.liveAudio.factory = func(context.Context, uint64, string) (liveAudioRoute, error) {
 		switch factoryCalls.Add(1) {
@@ -67,13 +83,14 @@ func TestSelectVoiceToolDuringCaptureCancelsOldSessionBeforeReplacement(t *testi
 	s.refreshLiveAudio()
 	oldConnection := s.liveAudio.connection
 	if oldConnection == nil {
-		t.Fatal("Apple route was not registered with the session host")
+		_, actionErr := s.selectedVoiceAction()
+		t.Fatalf("WeType route was not registered: desired=%+v action_err=%v", s.desiredLiveAudioTool(), actionErr)
 	}
 	waitLiveAudioDone(t, oldConnection)
 	pumpLiveHost(t, mainTasks, s.audioResourcesReady)
 	oldHost := s.audioSession
 	if oldHost == nil || !s.audioResourcesReady() {
-		t.Fatal("Apple route was not ready for the old session")
+		t.Fatal("WeType route was not ready for the old session")
 	}
 
 	device, err := bridge.NewDevice("live-host", generation)
@@ -98,57 +115,88 @@ func TestSelectVoiceToolDuringCaptureCancelsOldSessionBeforeReplacement(t *testi
 	runHostTask(t, audioTasks)
 	waitHostSignal(t, oldSource.reading)
 	oldSession := s.coordinator.core.Snapshot().Session
-	if snapshot := s.coordinator.core.Snapshot(); !snapshot.HasSession || snapshot.Session.Phase != bridge.PhaseCapturing {
-		t.Fatalf("old Apple session did not reach capture: %+v", snapshot)
+	if snapshot := s.coordinator.core.Snapshot(); !snapshot.HasSession || snapshot.Session.Phase != bridge.PhaseCapturing ||
+		snapshot.Session.Binding.Policy() != bridge.PolicyAfterDrain {
+		t.Fatalf("old WeType session did not reach held capture: %+v", snapshot)
 	}
+	if oldHost.toolID != oldTool.id {
+		t.Fatalf("audio recovery owner = %q, want the tool that opened the route %q", oldHost.toolID, oldTool.id)
+	}
+	pressValue, ok := oldHost.historyPresses.Load(oldSession.Token)
+	if !ok || pressValue.(*historyPress).toolID != oldTool.id {
+		t.Fatalf("history owner = %v, want the tool that admitted the press %q", pressValue, oldTool.id)
+	}
+	oldSource.samples <- []int16{1, 2, 3}
+	assertHostPCMWrite(t, oldSink, []int16{1, 2, 3})
 
-	// This is the same shared selector used by the mappings menu and tools page.
+	// The settings-page selector changes the next target. The active press keeps
+	// its original PCM route and its physical release still owns completion.
 	if err := s.selectVoiceTool(newTool); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := readToolPreferences(s.toolPreferencesPath)
 	if err != nil || stored.Current != newTool.id || s.currentVoiceTool != newTool.id {
-		t.Fatalf("selected target was not committed once: stored=%+v current=%q err=%v", stored, s.currentVoiceTool, err)
+		t.Fatalf("selected target was not committed: stored=%+v current=%q err=%v", stored, s.currentVoiceTool, err)
 	}
-	if snapshot := s.coordinator.core.Snapshot(); snapshot.HasSession || s.audioResourcesReady() {
-		t.Fatalf("selection did not cancel/fence the capturing session: %+v ready=%t", snapshot, s.audioResourcesReady())
-	}
-	waitHostSignal(t, closeEntered) // Session resources are disposed; device-owner Close is held open.
-	if s.audioSession != oldHost || s.liveAudio.connection != oldConnection || channelIsClosed(oldConnection.Closed()) || factoryCalls.Load() != 1 {
-		t.Fatal("replacement became available before old owner cleanup completed")
-	}
-	if err := oldRoute.DeliverTranscript(oldSession.Token, "late old transcript"); err == nil {
-		t.Fatal("retired Apple session accepted a late transcript")
-	}
-	if got := oldTarget.inserted(); len(got) != 0 {
-		t.Fatalf("late old transcript reached its captured target: %v", got)
-	}
-
-	release()
-	pumpLiveHost(t, mainTasks, func() bool { return s.report.AudioCleanupFailed && !s.liveAudio.retiring })
-	if s.audioSession != oldHost || s.liveAudio.connection != oldConnection || channelIsClosed(oldConnection.Closed()) ||
+	if snapshot := s.coordinator.core.Snapshot(); !snapshot.HasSession || snapshot.Session.Token != oldSession.Token ||
+		snapshot.Session.Phase != bridge.PhaseCapturing || s.liveAudio.connection != oldConnection || s.liveAudio.retiring ||
 		factoryCalls.Load() != 1 || s.audioResourcesReady() {
-		t.Fatal("failed old close lost its owner or opened the replacement route")
+		t.Fatalf("selection interrupted the captured old press or exposed its route to the new tool: snapshot=%+v retiring=%t calls=%d ready=%t",
+			snapshot, s.liveAudio.retiring, factoryCalls.Load(), s.audioResourcesReady())
 	}
-	if !s.report.AudioCleanupFailed {
-		t.Fatal("failed old cleanup was not reported")
+	if controller.current != "com.tencent.inputmethod.wetype.pinyin" || len(controller.selectCalls) != 0 || !oldTool.active || !newTool.active {
+		t.Fatalf("switch changed TIS or plugin enablement before old release: TIS=%q calls=%v old=%t new=%t",
+			controller.current, controller.selectCalls, oldTool.active, newTool.active)
 	}
+	if got := s.voiceToolForCurrentPress(s.coordinator.core.Snapshot()); got != oldTool {
+		t.Fatalf("active press was reattributed to %v after selecting %q", got, newTool.id)
+	}
+	if pressValue, ok := oldHost.historyPresses.Load(oldSession.Token); !ok || pressValue.(*historyPress).toolID != oldTool.id {
+		t.Fatalf("selection reattributed the active press history: value=%v ok=%t", pressValue, ok)
+	}
+	oldSource.samples <- []int16{4, 5, 6}
+	assertHostPCMWrite(t, oldSink, []int16{4, 5, 6})
 
 	deliver(oldPress, devices.EdgeUp)
-	s.refreshLiveAudio() // Retry the retained close after its injected one-time failure.
+	if snapshot := s.coordinator.core.Snapshot(); !snapshot.HasSession || snapshot.Session.Token != oldSession.Token || snapshot.Session.Phase != bridge.PhaseDraining {
+		t.Fatalf("old physical release did not enter normal drain: %+v", snapshot)
+	}
+	completion := runAndReturnHostTask(t, audioTasks)
+	// Avoid writing any user history from this synthetic route test.
+	s.preferencesState.value.KeepDictationAudio = false
+	completion()
+	assertHostPCMWrite(t, oldSink, []int16{7, -7, 9})
+	waitHostSignal(t, oldSink.closed)
+	if snapshot := s.coordinator.core.Snapshot(); snapshot.HasSession || oldSource.closed.Load() != 1 || oldSink.drains.Load() != 1 {
+		t.Fatalf("old press did not finish and drain once: snapshot=%+v source_close=%d drains=%d",
+			snapshot, oldSource.closed.Load(), oldSink.drains.Load())
+	}
+
+	// The old connection close is deliberately held. TIS and the replacement
+	// route must wait until that owner has finished disposing its resources.
+	waitHostSignal(t, closeEntered)
+	if s.audioSession != oldHost || s.liveAudio.connection != oldConnection || channelIsClosed(oldConnection.Closed()) ||
+		controller.current != "com.tencent.inputmethod.wetype.pinyin" || len(controller.selectCalls) != 0 || factoryCalls.Load() != 1 {
+		t.Fatal("new input source or route became available before old owner cleanup")
+	}
+	releaseOldClose()
 	pumpLiveHost(t, mainTasks, func() bool {
-		return closeCalls.Load() == 2 && s.audioSession != nil && s.audioSession != oldHost &&
-			s.liveAudio.connection != nil && s.liveAudio.connection != oldConnection
+		return !s.liveAudio.retiring && s.liveAudio.connection != nil && s.liveAudio.connection != oldConnection
 	})
 	newConnection := s.liveAudio.connection
 	waitLiveAudioClosed(t, oldConnection)
 	waitLiveAudioDone(t, newConnection)
 	pumpLiveHost(t, mainTasks, s.audioResourcesReady)
-	if factoryCalls.Load() != 2 || !s.audioResourcesReady() || s.currentVoiceTool != newTool.id || s.report.AudioCleanupFailed {
-		t.Fatalf("replacement route did not recover after old cleanup: factories=%d ready=%t current=%q cleanupFailed=%t",
-			factoryCalls.Load(), s.audioResourcesReady(), s.currentVoiceTool, s.report.AudioCleanupFailed)
+	if factoryCalls.Load() != 2 || !s.audioResourcesReady() || s.currentVoiceTool != newTool.id ||
+		controller.current != testDoubaoSourceID || !reflect.DeepEqual(controller.selectCalls, []string{testDoubaoSourceID}) ||
+		s.pendingInputSource != nil || s.report.AudioCleanupFailed {
+		t.Fatalf("replacement route did not follow the single verified selection: calls=%d ready=%t current=%q TIS=%q selections=%v pending=%v cleanupFailed=%t",
+			factoryCalls.Load(), s.audioResourcesReady(), s.currentVoiceTool, controller.current, controller.selectCalls,
+			s.pendingInputSource, s.report.AudioCleanupFailed)
 	}
 
+	// The next physical press automatically binds to the selected tool; no
+	// voice-tool disable/enable cycle was needed.
 	newPress, err := bridge.NewPressToken(device, toolShortcutsTestButton, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -157,16 +205,46 @@ func TestSelectVoiceToolDuringCaptureCancelsOldSessionBeforeReplacement(t *testi
 	runHostTask(t, audioTasks)
 	waitHostSignal(t, newSource.reading)
 	if snapshot := s.coordinator.core.Snapshot(); !snapshot.HasSession || snapshot.Session.Phase != bridge.PhaseCapturing {
-		t.Fatalf("new target did not capture after cleanup: %+v", snapshot)
+		t.Fatalf("next press did not start on the selected tool: %+v", snapshot)
 	}
-	if got := oldTarget.inserted(); len(got) != 0 {
-		t.Fatalf("old transcript contaminated the replacement target: %v", got)
-	}
+	newSource.samples <- []int16{20, 21}
+	assertHostPCMWrite(t, newSink, []int16{20, 21})
 	deliver(newPress, devices.EdgeUp)
-	completion := runAndReturnHostTask(t, audioTasks)
+	completion = runAndReturnHostTask(t, audioTasks)
 	completion()
+	assertHostPCMWrite(t, newSink, []int16{7, -7, 9})
 	waitHostSignal(t, newSink.closed)
-	if got := <-newSink.writes; !reflect.DeepEqual(got, []int16{7, -7, 9}) {
-		t.Fatalf("new target PCM tail = %v", got)
+}
+
+func setVoiceToolHoldAction(t *testing.T, snapshot *voicetools.Snapshot, raw string) {
+	t.Helper()
+	if snapshot == nil {
+		t.Fatal("missing voice tool snapshot")
+	}
+	for i := range snapshot.Actions {
+		if snapshot.Actions[i].ID != "dictationMode" {
+			continue
+		}
+		snapshot.Actions[i].Control = &voicetools.Control{
+			Trigger: bridge.ActionHold, Request: bridge.RequestStart, ReleaseRequest: bridge.RequestFinish,
+		}
+		if len(snapshot.Actions[i].Candidates) != 0 {
+			snapshot.Actions[i].Candidates[0].Raw = raw
+			snapshot.Actions[i].Candidates[0].Shortcut = raw
+		}
+		return
+	}
+	t.Fatal("dictation mode action missing from voice tool snapshot")
+}
+
+func assertHostPCMWrite(t *testing.T, sink *hostPCMSink, want []int16) {
+	t.Helper()
+	select {
+	case got := <-sink.writes:
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("PCM write = %v, want %v", got, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for PCM write %v", want)
 	}
 }

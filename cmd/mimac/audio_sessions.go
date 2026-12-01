@@ -487,6 +487,14 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				}
 				after := s.coordinator.core.Snapshot()
 				if before.HasSession && !after.HasSession {
+					if pending := s.pendingInputSource; pending != nil && pending.tool != nil &&
+						pending.sequence == pending.tool.sequence && pending.retiringHost == s.audioSession &&
+						s.liveAudio.connection != nil && s.liveAudio.toolID != pending.tool.id {
+						// A user selected another input method while this held press
+						// owned the old route. Start that exact handoff only after Core
+						// accepts the old session's terminal event.
+						s.refreshLiveAudio()
+					}
 					token := before.Session.Token
 					switch {
 					case completion.Event == bridge.SourceFailed(token):

@@ -641,20 +641,24 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 	deferInputSourceSelection := tool.busy && tool.requiredInputSource != nil
 	_, needsInputSource := requiredInputSourceForSelection(tool)
 	inputSourceBusy := needsInputSource && s.inputSourceTransitionBusy(tool)
+	oldTool := s.currentVoiceTool
+	preserveCurrentPressPresentation := (needsInputSource || deferInputSourceSelection) && oldTool == s.liveAudio.toolID &&
+		s.coordinator != nil && s.coordinator.core != nil && s.currentPressOwnsLiveAudioRoute(s.coordinator.core.Snapshot())
 	next := s.toolPreferences
 	next.Current = tool.id
 	if err := saveToolPreferences(s.toolPreferencesPath, next); err != nil {
 		s.toolError = "保存失败，当前工具未更改"
 		return err
 	}
-	oldTool := s.currentVoiceTool
-	if oldTool != tool.id {
+	if oldTool != tool.id && !preserveCurrentPressPresentation {
 		s.stopVoicePromptPresentation()
 	}
 	s.toolPreferences, s.currentVoiceTool = next, tool.id
-	if err := s.cancelToolActions(oldTool); err != nil {
-		s.toolError = "原工具按键未能释放"
-		return err
+	if !preserveCurrentPressPresentation {
+		if err := s.cancelToolActions(oldTool); err != nil {
+			s.toolError = "原工具按键未能释放"
+			return err
+		}
 	}
 	if (needsInputSource || deferInputSourceSelection) && s.audioSession != nil && s.liveAudio.toolID != tool.id && !s.inputSourceCleanupFailed() {
 		// The user's selection starts retirement below. Complete the same

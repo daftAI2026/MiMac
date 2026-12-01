@@ -191,16 +191,19 @@ type voicePromptPresentationJob struct {
 	cancelDiscoveryOnEnd bool
 }
 
-func (s *shell) canSuppressVoiceToolPrompt(tool *voiceTool) bool {
+func (s *shell) wantsVoicePromptSuppression() bool {
 	if s == nil {
 		return false
 	}
 	mode := s.preferencesState.value.VoicePresentation
-	return tool != nil && tool.voicePromptSuppressor != nil && tool.voicePromptBundleID != "" &&
-		s.preferencesState.value.OnlyShowMiMacVoicePrompt && !s.preferencesState.loadFailed && !s.closing &&
+	return s.preferencesState.value.OnlyShowMiMacVoicePrompt && !s.preferencesState.loadFailed && !s.closing &&
 		(mode == voicePresentationMiMacSphere || mode == voicePresentationDotBar) &&
-		s.currentVoiceTool == tool.id && s.liveAudio.toolID == tool.id && !s.liveAudio.retiring &&
 		s.voicePresentationActive() && s.voiceOverlay.err == nil
+}
+
+func (s *shell) canSuppressVoiceToolPrompt(tool *voiceTool) bool {
+	return s.wantsVoicePromptSuppression() && tool != nil && tool.voicePromptSuppressor != nil &&
+		tool.voicePromptBundleID != "" && s.liveAudio.toolID == tool.id && !s.liveAudio.retiring
 }
 
 // prepareVoicePromptPresentation captures the selected adapter's baseline
@@ -275,8 +278,7 @@ func (a *voicePromptPresentation) finishCompletedWorkers() {
 func (s *shell) syncVoicePromptPresentation(frame voiceOverlayFrame) {
 	a := &s.voiceOverlay.voicePrompt
 	a.finishCompletedWorkers()
-	tool := s.selectedVoiceTool()
-	if !s.canSuppressVoiceToolPrompt(tool) {
+	if !s.wantsVoicePromptSuppression() {
 		s.stopVoicePromptPresentation()
 		return
 	}
@@ -285,6 +287,14 @@ func (s *shell) syncVoicePromptPresentation(frame voiceOverlayFrame) {
 		for token := range a.jobs {
 			s.finishVoicePromptPresentation(token)
 		}
+		return
+	}
+	tool := s.selectedVoiceTool()
+	if s.pendingLiveAudioHandoff() && s.coordinator != nil && s.coordinator.core != nil {
+		tool = s.voiceToolForCurrentPress(s.coordinator.core.Snapshot())
+	}
+	if !s.canSuppressVoiceToolPrompt(tool) {
+		s.stopVoicePromptPresentation()
 		return
 	}
 	if frame.Token == (bridge.SessionToken{}) {

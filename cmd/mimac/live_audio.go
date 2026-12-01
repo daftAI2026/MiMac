@@ -83,6 +83,9 @@ func (s *shell) refreshLiveAudio() {
 	if connection := s.liveAudio.connection; connection != nil {
 		if tool == nil || tool.id != s.liveAudio.toolID || tool.snapshot.AppPath != s.liveAudio.appPath ||
 			s.coordinator.core.Snapshot().Generation != s.liveAudio.generation {
+			if s.holdLiveAudioForCurrentPress(connection, tool) {
+				return
+			}
 			s.retireLiveAudio()
 		} else {
 			s.recoverFailedLiveAudio(connection)
@@ -149,6 +152,78 @@ func (s *shell) refreshLiveAudio() {
 	}
 	close(start)
 	go s.watchLiveAudio(connection)
+}
+
+// A held voice press owns the route it started with through natural drain.
+// A settings-page selection changes the next press, but must not revoke the
+// current source before its physical release and EOF have completed.
+func (s *shell) holdLiveAudioForCurrentPress(connection *liveAudioConnection, tool *voiceTool) bool {
+	if s == nil || connection == nil || tool == nil || s.coordinator == nil || s.coordinator.core == nil ||
+		s.liveAudio.connection != connection || s.currentVoiceTool != tool.id || s.liveAudio.toolID == tool.id || connection.Err() != nil {
+		return false
+	}
+	if !s.pendingLiveAudioHandoff() || s.pendingInputSource.tool != tool {
+		return false
+	}
+	snapshot := s.coordinator.core.Snapshot()
+	return s.currentPressOwnsLiveAudioRoute(snapshot)
+}
+
+// A live audio session belongs to its route until Core accepts that session's
+// terminal event. Selection state can move ahead while an explicit input
+// source switch waits for this press to finish.
+func (s *shell) currentPressOwnsLiveAudioRoute(snapshot bridge.Snapshot) bool {
+	if s == nil || s.coordinator == nil || s.coordinator.core == nil || !snapshot.HasSession ||
+		s.audioSession == nil || s.liveAudio.connection == nil || s.liveAudio.toolID == "" ||
+		s.audioSession.connection != s.liveAudio.connection || snapshot.Generation != s.liveAudio.generation ||
+		(s.audioSession.toolID != "" && s.audioSession.toolID != s.liveAudio.toolID) {
+		return false
+	}
+	switch snapshot.Session.Phase {
+	case bridge.PhasePreparing, bridge.PhaseCapturing, bridge.PhaseDraining:
+		return true
+	default:
+		return false
+	}
+}
+
+// pendingLiveAudioHandoff is deliberately tied to the exact explicit target
+// choice and retiring host. A nil desired route caused by permissions,
+// shutdown, or plugin availability must continue through ordinary retirement.
+func (s *shell) pendingLiveAudioHandoff() bool {
+	if s == nil || s.closing || s.audioQuitPending || s.audioSession == nil || s.liveAudio.connection == nil ||
+		s.liveAudio.toolID == "" {
+		return false
+	}
+	pending := s.pendingInputSource
+	return pending != nil && pending.tool != nil && pending.tool.id == s.currentVoiceTool &&
+		pending.sequence == pending.tool.sequence && pending.retiringHost == s.audioSession &&
+		s.liveAudio.toolID != pending.tool.id && s.audioSession.connection == s.liveAudio.connection &&
+		(s.audioSession.toolID == "" || s.audioSession.toolID == s.liveAudio.toolID)
+}
+
+// voiceToolForCurrentPress resolves per-sentence overlays from the audio
+// route that admitted the Core token. It follows a different selected tool
+// only while that explicit handoff still owns the old host.
+func (s *shell) voiceToolForCurrentPress(snapshot bridge.Snapshot) *voiceTool {
+	if s == nil || !snapshot.HasSession {
+		return nil
+	}
+	if s.liveAudio.toolID == "" || s.liveAudio.connection == nil {
+		return s.selectedVoiceTool()
+	}
+	if !s.currentPressOwnsLiveAudioRoute(snapshot) {
+		return nil
+	}
+	if s.currentVoiceTool != s.liveAudio.toolID && !s.pendingLiveAudioHandoff() {
+		return nil
+	}
+	for _, tool := range s.tools {
+		if tool.id == s.liveAudio.toolID {
+			return tool
+		}
+	}
+	return nil
 }
 
 func (s *shell) watchLiveAudio(connection *liveAudioConnection) {
