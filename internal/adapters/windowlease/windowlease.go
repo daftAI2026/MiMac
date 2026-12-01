@@ -286,90 +286,87 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 	if appEvents != nil {
 		notices = appEvents.Events()
 	}
+	sampling := true
+	tickerC := ticker.C
+	deadlineC := deadline.C
 	var candidateID uint32
 	var stableSince time.Time
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, OutcomeCancelled, err
 		}
-		if err := b.checkIdentity(); err != nil {
-			return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
-		}
-		windows, err := b.probe.Windows(b.pid, b.existing)
-		if err != nil {
-			return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrUnavailable, err)
-		}
-		newWindows := make([]Window, 0, 2)
-		for _, window := range windows {
-			if window.OwnerPID != b.pid || window.ID == 0 {
-				continue
+		if sampling {
+			if err := b.checkIdentity(); err != nil {
+				return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 			}
-			if _, old := b.existing[window.ID]; old {
-				continue
+			windows, err := b.probe.Windows(b.pid, b.existing)
+			if err != nil {
+				return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrUnavailable, err)
 			}
-			newWindows = append(newWindows, window)
-		}
-		if len(newWindows) > 1 {
-			releaseWindows(b.probe, newWindows)
-			return nil, OutcomeAmbiguous, ErrAmbiguous
-		}
-		if len(newWindows) == 1 {
-			window := newWindows[0]
-			if !eligible(window) {
-				releaseWindows(b.probe, newWindows)
-				candidateID, stableSince = 0, time.Time{}
-			} else if stableInterval > 0 && candidateID != window.ID {
-				releaseWindows(b.probe, newWindows)
-				candidateID, stableSince = window.ID, time.Now()
-			} else if stableInterval == 0 || time.Since(stableSince) >= stableInterval {
-				lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents, false)
-				if lease == nil && errors.Is(err, ErrVisibilityConflict) {
-					retry, focusErr := b.visibilityMayRecover(window.Element)
-					if retry {
-						releaseWindows(b.probe, newWindows)
-						candidateID, stableSince = 0, time.Time{}
-						continue
-					}
-					if focusErr != nil {
-						releaseWindows(b.probe, newWindows)
-						return nil, outcome, focusErr
-					}
+			newWindows := make([]Window, 0, 2)
+			for _, window := range windows {
+				if window.OwnerPID != b.pid || window.ID == 0 {
+					continue
 				}
-				releaseWindows(b.probe, newWindows)
-				return lease, outcome, err
-			} else {
-				releaseWindows(b.probe, newWindows)
+				if _, old := b.existing[window.ID]; old {
+					continue
+				}
+				newWindows = append(newWindows, window)
 			}
-		} else {
-			candidateID, stableSince = 0, time.Time{}
+			if len(newWindows) > 1 {
+				releaseWindows(b.probe, newWindows)
+				return nil, OutcomeAmbiguous, ErrAmbiguous
+			}
+			if len(newWindows) == 1 {
+				window := newWindows[0]
+				if !eligible(window) {
+					releaseWindows(b.probe, newWindows)
+					candidateID, stableSince = 0, time.Time{}
+				} else if stableInterval > 0 && candidateID != window.ID {
+					releaseWindows(b.probe, newWindows)
+					candidateID, stableSince = window.ID, time.Now()
+				} else if stableInterval == 0 || time.Since(stableSince) >= stableInterval {
+					lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents, false)
+					if lease == nil && errors.Is(err, ErrVisibilityConflict) {
+						retry, focusErr := b.visibilityMayRecover(window.Element)
+						if retry {
+							releaseWindows(b.probe, newWindows)
+							candidateID, stableSince = 0, time.Time{}
+							continue
+						}
+						if focusErr != nil {
+							releaseWindows(b.probe, newWindows)
+							return nil, outcome, focusErr
+						}
+					}
+					releaseWindows(b.probe, newWindows)
+					return lease, outcome, err
+				} else {
+					releaseWindows(b.probe, newWindows)
+				}
+			} else {
+				candidateID, stableSince = 0, time.Time{}
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return nil, OutcomeCancelled, ctx.Err()
-		case <-deadline.C:
-			// Once the initial AX/CG sampling burst ends, a live utterance
-			// can still produce a late recorder. Sleep until the app reports
-			// a window, then allow CG and AX to converge again.
+		case <-deadlineC:
+			// Stop sampling while an active session is idle. A later application
+			// event resumes the same bounded sampling window.
 			if notices == nil || ctx.Done() == nil {
 				return nil, OutcomeUnchanged, nil
 			}
 			ticker.Stop()
-			select {
-			case <-ctx.Done():
-				return nil, OutcomeCancelled, ctx.Err()
-			case notice, open := <-notices:
-				if !open {
-					return nil, OutcomeUnchanged, nil
-				} else if notice.Element != 0 {
-					b.probe.Release(notice.Element)
-				}
-			}
-			ticker.Reset(pollInterval)
-			deadline.Reset(observeLimit)
-		case <-ticker.C:
+			sampling = false
+			tickerC, deadlineC = nil, nil
+		case <-tickerC:
 		case notice, open := <-notices:
 			if !open {
 				notices = nil
+				if !sampling {
+					return nil, OutcomeUnchanged, nil
+				}
 			} else if notice.Event == ApplicationEventWindowCreated && notice.Element != 0 && prepaintEligible != nil {
 				lease, outcome, done, err := b.suppressPrepaintCandidate(ctx, eligible, prepaintEligible, notice.Element, watchWindowEvents)
 				b.probe.Release(notice.Element)
@@ -381,6 +378,12 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 				}
 			} else if notice.Element != 0 {
 				b.probe.Release(notice.Element)
+			}
+			if !sampling {
+				sampling = true
+				ticker.Reset(pollInterval)
+				deadline.Reset(observeLimit)
+				tickerC, deadlineC = ticker.C, deadline.C
 			}
 		}
 	}

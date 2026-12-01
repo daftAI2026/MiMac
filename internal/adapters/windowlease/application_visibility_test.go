@@ -15,6 +15,10 @@ const (
 	visibilityTestElement = uintptr(707)
 )
 
+type visibilityTestRestorer interface{ Restore(context.Context) error }
+
+type visibilityTestSuppress func(context.Context) (visibilityTestRestorer, Outcome, error)
+
 func TestCaptureHiddenBaselineRequiresVisibleEmptyAppAndFocusedEditor(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -210,6 +214,239 @@ func TestWindowCreatedPrepaintRequiresNewUniqueAXAndExactRecorder(t *testing.T) 
 			t.Fatalf("onscreen peer: lease=%v outcome=%q err=%v writes=%d", lease != nil, outcome, err, probe.snapshot().hideWrites)
 		}
 	})
+}
+
+func TestLateWindowCreatedPrepaintDuringActiveSession(t *testing.T) {
+	for _, mode := range []string{"position lease", "application visibility lease"} {
+		t.Run(mode, func(t *testing.T) {
+			probe := newVisibilityTestProbe()
+			probe.windowReadSignal = make(chan struct{}, 4)
+			suppress := latePrepaintTestSuppressor(t, probe, mode, 10*time.Millisecond, time.Hour)
+			type result struct {
+				lease   visibilityTestRestorer
+				outcome Outcome
+				err     error
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			finished := make(chan result, 1)
+			go func() {
+				lease, outcome, err := suppress(ctx)
+				finished <- result{lease: lease, outcome: outcome, err: err}
+			}()
+			select {
+			case <-probe.windowReadSignal:
+			case <-time.After(time.Second):
+				t.Fatal("initial discovery sample did not run")
+			}
+			// Let the bounded initial sampling burst expire. The next recorder
+			// appears only through its late AXWindowCreated notification.
+			time.Sleep(30 * time.Millisecond)
+			select {
+			case early := <-finished:
+				t.Fatalf("discovery ended at the initial sampling limit: outcome %q err %v", early.outcome, early.err)
+			default:
+			}
+			probe.putWindow(visibilityTestWindowRecord(false), true)
+			probe.sendApplicationEvent(ApplicationEventWindowCreated)
+			var got result
+			select {
+			case got = <-finished:
+			case <-time.After(time.Second):
+				t.Fatal("late recorder notification did not resume discovery")
+			}
+			if got.err != nil || got.lease == nil {
+				t.Fatalf("late AXWindowCreated = (lease %v, outcome %q, err %v)", got.lease != nil, got.outcome, got.err)
+			}
+			if mode == "position lease" && got.outcome != OutcomeSuppressed {
+				t.Fatalf("position lease outcome = %q, want %q", got.outcome, OutcomeSuppressed)
+			}
+			if mode == "application visibility lease" && got.outcome != OutcomeSuppressedPrepaint {
+				t.Fatalf("application lease outcome = %q, want %q", got.outcome, OutcomeSuppressedPrepaint)
+			}
+			state := probe.snapshot()
+			if state.retained != 1 {
+				t.Fatalf("retained element refs after late claim = %d, want one lease-owned reference", state.retained)
+			}
+			if mode == "application visibility lease" && !state.hidden {
+				t.Fatal("late prepaint recorder was not hidden")
+			}
+			if err := got.lease.Restore(context.Background()); err != nil {
+				t.Fatalf("Restore() error = %v", err)
+			}
+			state = probe.snapshot()
+			if state.retained != 0 || state.observerCloses != 1 || state.hidden {
+				t.Fatalf("late claim cleanup = refs %d, observer closes %d, hidden %v; want 0/1/false", state.retained, state.observerCloses, state.hidden)
+			}
+		})
+	}
+}
+
+func TestLateWindowCreatedCancellationReleasesElementOnce(t *testing.T) {
+	for _, mode := range []string{"position lease", "application visibility lease"} {
+		t.Run(mode, func(t *testing.T) {
+			probe := newVisibilityTestProbe()
+			probe.windowReadSignal = make(chan struct{}, 4)
+			prepaintSignal := make(chan struct{}, 1)
+			probe.prepaintSignal = prepaintSignal
+			prepaintGate := make(chan struct{})
+			probe.prepaintGate = prepaintGate
+			suppress := latePrepaintTestSuppressor(t, probe, mode, 10*time.Millisecond, time.Hour)
+			ctx, cancel := context.WithCancel(context.Background())
+			type result struct {
+				lease   visibilityTestRestorer
+				outcome Outcome
+				err     error
+			}
+			finished := make(chan result, 1)
+			go func() {
+				lease, outcome, err := suppress(ctx)
+				finished <- result{lease: lease, outcome: outcome, err: err}
+			}()
+			select {
+			case <-probe.windowReadSignal:
+			case <-time.After(time.Second):
+				t.Fatal("initial discovery sample did not run")
+			}
+			time.Sleep(30 * time.Millisecond)
+			select {
+			case early := <-finished:
+				t.Fatalf("discovery ended before the late event/cancellation: outcome %q err %v", early.outcome, early.err)
+			default:
+			}
+			probe.putWindow(visibilityTestWindowRecord(false), true)
+			probe.sendApplicationEvent(ApplicationEventWindowCreated)
+			select {
+			case <-prepaintSignal:
+			case <-time.After(time.Second):
+				t.Fatal("late event did not enter exact prepaint classification")
+			}
+			cancel()
+			close(prepaintGate)
+			got := <-finished
+			if got.lease != nil || got.outcome != OutcomeCancelled || !errors.Is(got.err, context.Canceled) {
+				t.Fatalf("cancelled late event = (lease %v, outcome %q, err %v)", got.lease != nil, got.outcome, got.err)
+			}
+			state := probe.snapshot()
+			if state.retained != 0 || state.observerCloses != 1 || state.hideWrites != 0 || state.hidden {
+				t.Fatalf("cancel cleanup = refs %d, observer closes %d, hidden writes %d, hidden %v; want 0/1/0/false", state.retained, state.observerCloses, state.hideWrites, state.hidden)
+			}
+		})
+	}
+}
+
+func TestLateWindowCreatedPrepaintFailsOpenOnBadCandidateAndFocusChange(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mutate func(*visibilityTestProbe, Window)
+	}{
+		{name: "candidate does not match", mutate: func(p *visibilityTestProbe, window Window) {
+			window.Layer++
+			p.putWindow(window, true)
+		}},
+		{name: "focus changed", mutate: func(p *visibilityTestProbe, window Window) {
+			p.putWindow(window, true)
+			p.changeFocusOnNextSnapshot = true
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			probe := newVisibilityTestProbe()
+			probe.windowReadSignal = make(chan struct{}, 4)
+			probe.releaseSignal = make(chan uintptr, 4)
+			suppress := latePrepaintTestSuppressor(t, probe, "application visibility lease", 10*time.Millisecond, time.Hour)
+			ctx, cancel := context.WithCancel(context.Background())
+			type result struct {
+				lease   visibilityTestRestorer
+				outcome Outcome
+				err     error
+			}
+			finished := make(chan result, 1)
+			go func() {
+				lease, outcome, err := suppress(ctx)
+				finished <- result{lease: lease, outcome: outcome, err: err}
+			}()
+			select {
+			case <-probe.windowReadSignal:
+			case <-time.After(time.Second):
+				t.Fatal("initial discovery sample did not run")
+			}
+			time.Sleep(30 * time.Millisecond)
+			select {
+			case early := <-finished:
+				t.Fatalf("discovery ended before a late recorder event: outcome %q err %v", early.outcome, early.err)
+			default:
+			}
+			window := visibilityTestWindowRecord(false)
+			test.mutate(probe, window)
+			probe.sendApplicationEvent(ApplicationEventWindowCreated)
+			select {
+			case element := <-probe.releaseSignal:
+				if element != visibilityTestElement {
+					t.Fatalf("released AX element = %d, want %d", element, visibilityTestElement)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("late candidate event element was not released")
+			}
+			if state := probe.snapshot(); state.hidden || state.hideWrites != 0 || state.retained != 0 {
+				t.Fatalf("unsafe late event changed visibility: hidden=%v writes=%d refs=%d", state.hidden, state.hideWrites, state.retained)
+			}
+			cancel()
+			got := <-finished
+			if got.lease != nil || got.outcome != OutcomeCancelled || !errors.Is(got.err, context.Canceled) {
+				t.Fatalf("post-event cancellation = (lease %v, outcome %q, err %v)", got.lease != nil, got.outcome, got.err)
+			}
+			if state := probe.snapshot(); state.hidden || state.hideWrites != 0 || state.retained != 0 || state.observerCloses != 1 {
+				t.Fatalf("unsafe late event cleanup: hidden=%v writes=%d refs=%d closes=%d", state.hidden, state.hideWrites, state.retained, state.observerCloses)
+			}
+		})
+	}
+}
+
+func TestLateDiscoveryWithBackgroundContextKeepsFixedObservationLimit(t *testing.T) {
+	for _, mode := range []string{"position lease", "application visibility lease"} {
+		t.Run(mode, func(t *testing.T) {
+			probe := newVisibilityTestProbe()
+			suppress := latePrepaintTestSuppressor(t, probe, mode, 15*time.Millisecond, time.Millisecond)
+			lease, outcome, err := suppress(context.Background())
+			if err != nil || lease != nil || outcome != OutcomeUnchanged {
+				t.Fatalf("background %s discovery = (lease %v, outcome %q, err %v)", mode, lease != nil, outcome, err)
+			}
+			if state := probe.snapshot(); state.observerCloses != 1 || state.retained != 0 || state.hidden {
+				t.Fatalf("background cleanup = refs %d closes %d hidden %v", state.retained, state.observerCloses, state.hidden)
+			}
+		})
+	}
+}
+
+func TestHiddenDiscoveryReturnsAtInitialLimitWithoutNoticeChannel(t *testing.T) {
+	probe := newVisibilityTestProbe()
+	probe.events.events = nil
+	baseline := captureVisibilityTestBaseline(t, probe)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	type result struct {
+		lease   *HiddenLease
+		outcome Outcome
+		err     error
+	}
+	finished := make(chan result, 1)
+	go func() {
+		lease, outcome, err := baseline.SuppressWithWindowCreatedPrepaint(ctx, visibilityTestEligible,
+			func(window Window) bool { return visibilityTestEligible(window) && !window.OnScreen }, 10*time.Millisecond, time.Hour)
+		finished <- result{lease: lease, outcome: outcome, err: err}
+	}()
+	select {
+	case got := <-finished:
+		if got.lease != nil || got.outcome != OutcomeUnchanged || got.err != nil {
+			t.Fatalf("nil notice channel discovery = (lease %v, outcome %q, err %v)", got.lease != nil, got.outcome, got.err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("discovery waited for session end without a notice channel")
+	}
+	if state := probe.snapshot(); state.hidden || state.hideWrites != 0 || state.retained != 0 || state.observerCloses != 1 {
+		t.Fatalf("nil-channel cleanup = hidden %v writes %d refs %d closes %d; want false/0/0/1", state.hidden, state.hideWrites, state.retained, state.observerCloses)
+	}
 }
 
 func TestWindowCreatedPrepaintOnscreenRaceUsesExistingPath(t *testing.T) {
@@ -646,6 +883,36 @@ func captureVisibilityTestBaseline(t *testing.T, probe *visibilityTestProbe) *Hi
 	return baseline
 }
 
+func latePrepaintTestSuppressor(t *testing.T, probe *visibilityTestProbe, mode string, observeLimit, pollInterval time.Duration) visibilityTestSuppress {
+	t.Helper()
+	prepaintEligible := func(window Window) bool { return visibilityTestEligible(window) && !window.OnScreen }
+	if mode == "position lease" {
+		baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func(ctx context.Context) (visibilityTestRestorer, Outcome, error) {
+			lease, outcome, err := baseline.SuppressWithWindowCreatedPrepaint(ctx, visibilityTestEligible, prepaintEligible, observeLimit, pollInterval, 0)
+			if lease == nil {
+				return nil, outcome, err
+			}
+			return lease, outcome, err
+		}
+	}
+	if mode == "application visibility lease" {
+		baseline := captureVisibilityTestBaseline(t, probe)
+		return func(ctx context.Context) (visibilityTestRestorer, Outcome, error) {
+			lease, outcome, err := baseline.SuppressWithWindowCreatedPrepaint(ctx, visibilityTestEligible, prepaintEligible, observeLimit, pollInterval)
+			if lease == nil {
+				return nil, outcome, err
+			}
+			return lease, outcome, err
+		}
+	}
+	t.Fatalf("unknown test lease mode %q", mode)
+	return nil
+}
+
 func visibilityTestEligible(window Window) bool {
 	return window.OwnerPID == visibilityTestPID && window.ID == visibilityTestWindow &&
 		window.Layer == 17 && window.Role == "AXWindow" && window.Subrole == "AXSystemDialog" &&
@@ -690,7 +957,21 @@ type visibilityTestProbe struct {
 	windowOnScreenOnIDRead        bool
 	showOnFirstHide               bool
 	windowReadSignal              chan struct{}
+	prepaintSignal                chan struct{}
+	prepaintGate                  chan struct{}
+	releaseSignal                 chan uintptr
 	events                        *visibilityTestEvents
+}
+
+type visibilityTestWindowEventSource struct {
+	events chan WindowEvent
+	once   sync.Once
+}
+
+func (s *visibilityTestWindowEventSource) Events() <-chan WindowEvent { return s.events }
+
+func (s *visibilityTestWindowEventSource) Close() {
+	s.once.Do(func() { close(s.events) })
 }
 
 type visibilityTestSnapshot struct {
@@ -817,6 +1098,14 @@ func (p *visibilityTestProbe) WindowByID(pid int32, id uint32) (Window, bool, er
 
 func (p *visibilityTestProbe) WindowForPrepaint(pid int32, element uintptr) (Window, int, bool, error) {
 	p.mu.Lock()
+	started, gate := p.prepaintSignal, p.prepaintGate
+	p.prepaintSignal, p.prepaintGate = nil, nil
+	p.mu.Unlock()
+	if started != nil {
+		started <- struct{}{}
+		<-gate
+	}
+	p.mu.Lock()
 	defer p.mu.Unlock()
 	onScreenCount := 0
 	for _, window := range p.windows {
@@ -895,8 +1184,14 @@ func (p *visibilityTestProbe) Retain(element uintptr) uintptr {
 
 func (p *visibilityTestProbe) Release(element uintptr) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.retained[element]--
+	p.mu.Unlock()
+	if p.releaseSignal != nil {
+		select {
+		case p.releaseSignal <- element:
+		default:
+		}
+	}
 }
 
 func (p *visibilityTestProbe) ApplicationVisibility(pid int32, element uintptr) (ApplicationVisibility, error) {
@@ -955,6 +1250,10 @@ func (p *visibilityTestProbe) WatchApplication(pid int32) (ApplicationEventSourc
 	return p.events, nil
 }
 
+func (p *visibilityTestProbe) WatchWindow(pid int32, element uintptr) (WindowEventSource, error) {
+	return &visibilityTestWindowEventSource{events: make(chan WindowEvent)}, nil
+}
+
 type visibilityTestEvents struct {
 	events     chan ApplicationNotice
 	release    func(uintptr)
@@ -971,10 +1270,12 @@ func (e *visibilityTestEvents) Close() {
 		e.mu.Lock()
 		e.closeCount++
 		e.mu.Unlock()
-		close(e.events)
-		for notice := range e.events {
-			if notice.Element != 0 && e.release != nil {
-				e.release(notice.Element)
+		if e.events != nil {
+			close(e.events)
+			for notice := range e.events {
+				if notice.Element != 0 && e.release != nil {
+					e.release(notice.Element)
+				}
 			}
 		}
 	})

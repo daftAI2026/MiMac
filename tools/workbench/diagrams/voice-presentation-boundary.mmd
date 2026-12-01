@@ -79,8 +79,13 @@ flowchart TD
     material --> localReady["本次会话的本地提示已显示"]
     dots --> localReady
     localReady --> exclusive["按当前偏好，由已选工具处理自己的录音条"]
-    exclusive --> externalBar["已选工具：豆包输入法"] --> baseline["按下前取得可见窗并准备本地面板；本句准备阶段核对新窗；初始采样结束后等建窗事件，松手取消查找"]
-    baseline -->|首次确认唯一且布局匹配| park["暂移录音条；待原窗收起再复位，关开关时恢复"]
+    exclusive --> externalBar["已选工具：豆包输入法"] --> baseline["按下前取得可见窗并准备本地面板；本句准备阶段核对新窗；发现阶段初始限时采样"]
+    baseline -->|限时到且 ctx 有会话结束信号| lateWait["暂停轮询，只等待同一输入法的 AX 通知或会话结束"]
+    lateWait -->|AXWindowCreated| lateClassify["立即复核通知携带的原 AX 元素；符合唯一离屏分类则直接建立 lease"]
+    lateClassify -->|未命中或仍需 CG / AX 收敛| baseline
+    lateClassify -->|首次确认唯一且布局匹配| park["暂移录音条；待原窗收起再复位，关开关时恢复"]
+    lateWait -->|会话结束或通知流关闭| leave
+    baseline -->|Background context 或无通知观察器；固定限时到期| leave
     exclusive -->|微信| wx["本会话预先核对微信进程、编辑器前台和窗口"]
     wx --> created["建窗通知携带原窗；核对微信进程、窗体特征、唯一窗口与编辑器焦点"]
     created -->|复查时已显示，沿用同一窗口| wxHide["暂时隐藏微信输入法的浮窗"]

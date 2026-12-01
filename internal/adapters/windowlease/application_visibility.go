@@ -285,45 +285,58 @@ func (b *HiddenBaseline) suppress(ctx context.Context, eligible, prepaintEligibl
 	defer deadline.Stop()
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
+	sampling := true
+	tickerC := ticker.C
+	deadlineC := deadline.C
+	notices := events.Events()
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, OutcomeCancelled, err
 		}
-		if err := b.checkIdentity(); err != nil {
-			return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
-		}
-		windows, err := b.probe.Windows(b.pid, nil)
-		if err != nil {
-			return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
-		}
-		if len(windows) > 1 {
-			releaseWindows(b.probe, windows)
-			return nil, OutcomeAmbiguous, ErrAmbiguous
-		}
-		if len(windows) == 1 {
-			window := windows[0]
-			if window.OwnerPID != b.pid || !window.OnScreen || window.ID == 0 || window.AXMatchCount > 1 {
+		if sampling {
+			if err := b.checkIdentity(); err != nil {
+				return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+			}
+			windows, err := b.probe.Windows(b.pid, nil)
+			if err != nil {
+				return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
+			}
+			if len(windows) > 1 {
 				releaseWindows(b.probe, windows)
 				return nil, OutcomeAmbiguous, ErrAmbiguous
 			}
-			if window.AXMatchCount == 1 && window.Element != 0 {
-				if !eligible(window) {
+			if len(windows) == 1 {
+				window := windows[0]
+				if window.OwnerPID != b.pid || !window.OnScreen || window.ID == 0 || window.AXMatchCount > 1 {
 					releaseWindows(b.probe, windows)
-					return nil, OutcomeUnchanged, nil
+					return nil, OutcomeAmbiguous, ErrAmbiguous
 				}
-				// Pass the sole retained element and observer to the lease.
-				transferEvents = true
-				return b.hideCandidate(ctx, window, events, OutcomeSuppressed)
+				if window.AXMatchCount == 1 && window.Element != 0 {
+					if !eligible(window) {
+						releaseWindows(b.probe, windows)
+						return nil, OutcomeUnchanged, nil
+					}
+					// Pass the sole retained element and observer to the lease.
+					transferEvents = true
+					return b.hideCandidate(ctx, window, events, OutcomeSuppressed)
+				}
+				releaseWindows(b.probe, windows)
 			}
-			releaseWindows(b.probe, windows)
 		}
 		select {
 		case <-ctx.Done():
 			return nil, OutcomeCancelled, ctx.Err()
-		case <-deadline.C:
-			return nil, OutcomeUnchanged, nil
-		case <-ticker.C:
-		case notice, ok := <-events.Events():
+		case <-deadlineC:
+			// Stop sampling while an active session is idle. A later application
+			// event resumes the same bounded sampling window.
+			if notices == nil || ctx.Done() == nil {
+				return nil, OutcomeUnchanged, nil
+			}
+			ticker.Stop()
+			sampling = false
+			tickerC, deadlineC = nil, nil
+		case <-tickerC:
+		case notice, ok := <-notices:
 			if !ok {
 				return nil, OutcomeUnavailable, ErrVisibilityUnavailable
 			}
@@ -347,6 +360,12 @@ func (b *HiddenBaseline) suppress(ctx context.Context, eligible, prepaintEligibl
 				}
 			} else if notice.Element != 0 {
 				b.probe.Release(notice.Element)
+			}
+			if !sampling {
+				sampling = true
+				ticker.Reset(pollInterval)
+				deadline.Reset(observeLimit)
+				tickerC, deadlineC = ticker.C, deadline.C
 			}
 		}
 	}
