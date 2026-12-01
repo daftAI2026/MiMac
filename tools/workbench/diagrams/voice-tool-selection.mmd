@@ -11,6 +11,7 @@ flowchart LR
     selected -->|切换工具| pressOwner{"新工具要求输入源，且当前旧路由仍有 Core 会话？"}
     pressOwner -->|是，显式改选| persistHandoff["持久化新 Current；绑定精确工具、sequence 与旧 host"]
     persistHandoff --> keepPress["保持旧动作、PCM、字幕、历史及恢复归属；TIS 不变"]
+    keepPress -->|松键前选回当前会话的工具| withdraw["撤回切换，保留本句和路由；空闲后核对原输入源"]
     keepPress -->|物理松键 / 本地提交 / 失败或取消；Core 接受旧会话终态| retireAfterPress["结束旧会话后才关闭旧路由"]
     retireAfterPress --> handoff["等待旧音频 owner 的关闭回执"]
     pressOwner -->|否| cancel["持久化选择并取消旧工具仍按住的动作"]

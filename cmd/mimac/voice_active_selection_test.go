@@ -16,9 +16,20 @@ import (
 )
 
 func TestSelectVoiceToolDuringCaptureFinishesOldPressBeforeReplacement(t *testing.T) {
+	testSelectVoiceToolDuringCapture(t, false)
+}
+
+func TestSelectVoiceToolDuringCaptureWithdrawsPendingSwitch(t *testing.T) {
+	testSelectVoiceToolDuringCapture(t, true)
+}
+
+func testSelectVoiceToolDuringCapture(t *testing.T, stayWithOriginal bool) {
 	s, mainTasks := liveHostFixture(t, nil)
 	oldTool := s.tools[0]
 	oldTool.id, oldTool.name, oldTool.kind = "voice-wetype", "WeType", voiceInputMethod
+	oldTool.requiredInputSource = func(actionID string) (string, bool) {
+		return "com.tencent.inputmethod.wetype.pinyin", actionID == "dictationMode"
+	}
 	oldTool.snapshot.AppPath = "/Applications/WeType.app"
 	oldTool.audioRouteFactory = testAudioRouteFactory
 	setVoiceToolHoldAction(t, &oldTool.snapshot, "Control+K")
@@ -154,6 +165,28 @@ func TestSelectVoiceToolDuringCaptureFinishesOldPressBeforeReplacement(t *testin
 	if pressValue, ok := oldHost.historyPresses.Load(oldSession.Token); !ok || pressValue.(*historyPress).toolID != oldTool.id {
 		t.Fatalf("selection reattributed the active press history: value=%v ok=%t", pressValue, ok)
 	}
+	preferencesPath, pending := s.toolPreferencesPath, s.pendingInputSource
+	s.toolPreferencesPath = t.TempDir() // Saving a file over this directory must fail.
+	if err := s.selectVoiceTool(oldTool); err == nil || s.pendingInputSource != pending || s.liveAudio.connection != oldConnection {
+		t.Fatal("failed save destroyed the previous pending choice")
+	}
+	s.toolPreferencesPath = preferencesPath
+
+	// Choosing the original tool again withdraws the queued switch. Neither
+	// choice may release the held gesture or require a second settings action.
+	if err := s.selectVoiceTool(oldTool); err != nil {
+		t.Fatalf("withdraw pending selection during capture: %v", err)
+	}
+	if snapshot := s.coordinator.core.Snapshot(); !snapshot.HasSession || snapshot.Session.Token != oldSession.Token ||
+		s.voiceToolForCurrentPress(snapshot) != oldTool || s.liveAudio.connection != oldConnection ||
+		factoryCalls.Load() != 1 || len(controller.selectCalls) != 0 {
+		t.Fatal("withdrawing the pending selection disturbed the held press or switched the input source")
+	}
+	if !stayWithOriginal {
+		if err := s.selectVoiceTool(newTool); err != nil {
+			t.Fatalf("queue final selection: %v", err)
+		}
+	}
 	oldSource.samples <- []int16{4, 5, 6}
 	assertHostPCMWrite(t, oldSink, []int16{4, 5, 6})
 
@@ -170,6 +203,14 @@ func TestSelectVoiceToolDuringCaptureFinishesOldPressBeforeReplacement(t *testin
 	if snapshot := s.coordinator.core.Snapshot(); snapshot.HasSession || oldSource.closed.Load() != 1 || oldSink.drains.Load() != 1 {
 		t.Fatalf("old press did not finish and drain once: snapshot=%+v source_close=%d drains=%d",
 			snapshot, oldSource.closed.Load(), oldSink.drains.Load())
+	}
+
+	if stayWithOriginal {
+		if s.liveAudio.connection != oldConnection || s.audioSession != oldHost || s.pendingInputSource != nil ||
+			factoryCalls.Load() != 1 || len(controller.selectCalls) != 0 || !s.audioResourcesReady() {
+			t.Fatal("withdrawn switch changed route or TIS at release, or left a pending selection")
+		}
+		return
 	}
 
 	// The old connection close is deliberately held. TIS and the replacement
