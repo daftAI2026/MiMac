@@ -19,6 +19,7 @@ func bindNative(path string, api *nativeAPI) (func(), error) {
 		fn   any
 	}{
 		{"abi_version", &api.version}, {"create", &api.create}, {"destroy", &api.destroy},
+		{"set_dimensions", &api.setDimensions},
 		{"start", &api.start}, {"meter_rms", &api.meter}, {"submit", &api.submit},
 		{"done", &api.done}, {"fail", &api.fail}, {"cancel", &api.cancel}, {"step", &api.step},
 	} {

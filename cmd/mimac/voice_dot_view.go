@@ -17,14 +17,21 @@ import (
 // The free-floating plate sits 6 pt below the menu bar. The rest of this
 // click-through panel leaves room for its shadow, including during the exit.
 const (
-	voiceDotWidth  = 176
-	voiceDotHeight = 64
-	voiceDotGap    = 6
-	// Keep the visible plate this far above the work area's lower edge, as
-	// upstream does above the Dock.
+	voiceDotWidth            = 176
+	voiceDotHeight           = 68
+	voiceDotHorizontalMargin = 32
+	voiceDotVerticalMargin   = 42
+	voiceDotGap              = 6
+	// Keep the visible plate this far above the work area's lower edge.
 	voiceDotBottomGap = 24
 	voiceDotPeriod    = time.Second / 60
 )
+
+type voiceDotDimensions struct {
+	RecordingWidth  int
+	ProcessingWidth int
+	Height          int
+}
 
 type voiceDotView struct {
 	window                    *mygo.Window
@@ -40,7 +47,7 @@ type voiceDotView struct {
 	captionFadeStarted        time.Time
 	captionBounds             mygo.Rectangle
 	hudBounds, screenBounds   mygo.Rectangle
-	dotSize                   int
+	dotDims, appliedDims      voiceDotDimensions
 	token                     bridge.SessionToken
 	epoch, previousPaint      time.Time
 	started, submitted, ended bool
@@ -84,15 +91,17 @@ func (v *voiceDotView) Update(frame voiceOverlayFrame) error {
 		return v.Hide()
 	}
 	now := time.Now()
-	if !v.visible || v.token != frame.Token || v.bottom != frame.DotAtBottom {
+	dims := frame.dotDimensions()
+	v.syncDimensions(dims)
+	if !v.visible || v.token != frame.Token || v.bottom != frame.DotAtBottom || v.dotDims != dims {
 		v.selectToken(frame.Token, now)
 		display := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 		if display.WorkArea.Width > 0 {
-			v.hudBounds, v.screenBounds = voiceDotHUDBounds(display.Bounds, display.WorkArea, frame.DotAtBottom)
+			v.hudBounds, v.screenBounds = voiceDotHUDBoundsForDimensions(display.Bounds, display.WorkArea, frame.DotAtBottom, dims)
 			v.window.SetBounds(v.hudBounds)
 		}
 		v.bottom = frame.DotAtBottom
-		v.dotSize = frame.DotSize
+		v.dotDims = dims
 	}
 	if frame.Phase == bridge.PhaseDraining {
 		v.submit(now)
@@ -209,7 +218,7 @@ func (v *voiceDotView) setFinalCaption(token bridge.SessionToken, text string) {
 	v.captionToken = token
 	v.captionFinalToken = token
 	v.captionFadeStarted = time.Time{}
-	bounds := voiceCaptionBoundsForHUDScale(v.hudBounds, v.screenBounds, v.bottom, voiceDotScale(v.dotSize))
+	bounds := voiceCaptionBoundsForHUDHeight(v.hudBounds, v.screenBounds, v.bottom, normalizeVoiceDotDimensions(v.dotDims).Height)
 	changed = changed || v.captionBounds != bounds
 	v.ensureCaption()
 	if changed && v.caption != nil {
@@ -224,6 +233,18 @@ func (v *voiceDotView) setFinalCaption(token bridge.SessionToken, text string) {
 	}
 }
 
+func (v *voiceDotView) syncDimensions(dims voiceDotDimensions) {
+	if v.model == nil {
+		return
+	}
+	dims = normalizeVoiceDotDimensions(dims)
+	if v.appliedDims == dims {
+		return
+	}
+	v.model.SetDimensions(float32(dims.RecordingWidth), float32(dims.ProcessingWidth), float32(dims.Height))
+	v.appliedDims = dims
+}
+
 func (v *voiceDotView) advance(now time.Time, frame voiceOverlayFrame, reduce bool) bool {
 	v.reduce = reduce
 	dt := voiceDotPeriod
@@ -232,6 +253,7 @@ func (v *voiceDotView) advance(now time.Time, frame voiceOverlayFrame, reduce bo
 	}
 	v.previousPaint = now
 	if frame.Visible {
+		v.syncDimensions(frame.dotDimensions())
 		v.selectToken(frame.Token, now)
 		if !v.ended {
 			v.start(now)
@@ -273,13 +295,18 @@ func (v *voiceDotView) draw(c *ui.Context) {
 			v.window.Hide()
 			return
 		}
-		sizeScale := voiceDotScale(frame.DotSize)
-		plateHeight := dotscope.PlateHeight * sizeScale
-		bounds.Y += float32(voiceDotPlateTopOffsetScaled(v.bottom, sizeScale)) + plateHeight/2 - bounds.H/2
 		// The live dots use a dark plate in either system appearance.
 		snapshot := v.model.Snapshot()
-		snapshot.Pose.Scale *= sizeScale
-		v.renderer.DrawWithSaturation(p, bounds, snapshot, true, frame.dotSaturation())
+		plateHeight := snapshot.Pose.Height
+		if plateHeight <= 0 {
+			plateHeight = float32(frame.dotDimensions().Height)
+		}
+		panelHeight := int(math.Round(float64(bounds.H)))
+		topOffset := voiceDotPlateTopOffsetForHeight(v.bottom, panelHeight, int(math.Round(float64(plateHeight))))
+		plateCenterY := float32(topOffset) + plateHeight/2
+		halfDrawH := max(plateCenterY, bounds.H-plateCenterY)
+		drawBounds := ui.Rect{X: bounds.X, Y: plateCenterY - halfDrawH, W: bounds.W, H: 2 * halfDrawH}
+		v.renderer.DrawWithSaturation(p, drawBounds, snapshot, true, frame.dotSaturation())
 		// Ask the display clock only while the plate is moving or listening.
 		// The software fallback and reduced motion use fewer redraws.
 		if reduce || !p.Accelerated() {
@@ -323,31 +350,59 @@ func (v *voiceDotView) Close() error {
 	return err
 }
 
-func voiceDotPlateTopOffset(bottom bool) int {
-	return voiceDotPlateTopOffsetScaled(bottom, 1)
-}
-
-func voiceDotPlateTopOffsetScaled(bottom bool, scale float32) int {
-	plateHeight := voiceDotPlateHeight(scale)
-	if bottom {
-		return voiceDotHeight - voiceDotBottomGap - plateHeight
+func defaultVoiceDotDimensions() voiceDotDimensions {
+	return voiceDotDimensions{
+		RecordingWidth:  int(dotscope.DefaultRecordingWidth),
+		ProcessingWidth: int(dotscope.DefaultProcessingWidth),
+		Height:          int(dotscope.PlateHeight),
 	}
-	return voiceDotGap
 }
 
-func voiceDotPlateHeight(scale float32) int {
-	return int(math.Round(float64(dotscope.PlateHeight * scale)))
+func normalizeVoiceDotDimensions(dims voiceDotDimensions) voiceDotDimensions {
+	defaults := defaultVoiceDotDimensions()
+	if dims.RecordingWidth <= 0 {
+		dims.RecordingWidth = defaults.RecordingWidth
+	}
+	if dims.ProcessingWidth <= 0 {
+		dims.ProcessingWidth = defaults.ProcessingWidth
+	}
+	if dims.Height <= 0 {
+		dims.Height = defaults.Height
+	}
+	dims.RecordingWidth = min(max(dims.RecordingWidth, int(dotscope.MinRecordingWidth)), int(dotscope.MaxRecordingWidth))
+	dims.ProcessingWidth = min(max(dims.ProcessingWidth, int(dotscope.MinProcessingWidth)), int(dotscope.MaxProcessingWidth))
+	dims.Height = min(max(dims.Height, int(dotscope.MinPlateHeight)), int(dotscope.MaxPlateHeight))
+	return dims
 }
 
-func voiceDotScale(size int) float32 {
+func dotSizePresetDimensions(size int) (voiceDotDimensions, bool) {
 	switch size {
 	case -1:
-		return 0.85
+		return voiceDotDimensions{RecordingWidth: 95, ProcessingWidth: 65, Height: 22}, true
+	case 0:
+		return defaultVoiceDotDimensions(), true
 	case 1:
-		return 1.15
+		return voiceDotDimensions{RecordingWidth: 129, ProcessingWidth: 87, Height: 30}, true
 	default:
-		return 1
+		return defaultVoiceDotDimensions(), false
 	}
+}
+
+func voiceDotPanelSize(dims voiceDotDimensions) (int, int) {
+	dims = normalizeVoiceDotDimensions(dims)
+	maxPlateWidth := max(dims.RecordingWidth, max(dims.ProcessingWidth, dims.Height))
+	return maxPlateWidth + 2*voiceDotHorizontalMargin, dims.Height + voiceDotVerticalMargin
+}
+
+func voiceDotPlateTopOffset(bottom bool) int {
+	return voiceDotPlateTopOffsetForHeight(bottom, voiceDotHeight, int(dotscope.PlateHeight))
+}
+
+func voiceDotPlateTopOffsetForHeight(bottom bool, panelHeight, plateHeight int) int {
+	if bottom {
+		return max(0, panelHeight-voiceDotBottomGap-plateHeight)
+	}
+	return voiceDotGap
 }
 
 func dotColorSaturation(color int) float32 {
@@ -362,15 +417,26 @@ func dotColorSaturation(color int) float32 {
 }
 
 func voiceDotHUDBounds(screen, workArea mygo.Rectangle, bottom bool) (mygo.Rectangle, mygo.Rectangle) {
+	return voiceDotHUDBoundsForDimensions(screen, workArea, bottom, defaultVoiceDotDimensions())
+}
+
+func voiceDotHUDBoundsForDimensions(screen, workArea mygo.Rectangle, bottom bool, dims voiceDotDimensions) (mygo.Rectangle, mygo.Rectangle) {
+	w, h := voiceDotPanelSize(dims)
+	if screen.Width > 0 && w > screen.Width {
+		w = screen.Width
+	}
+	if workArea.Height > 0 && h > workArea.Height {
+		h = workArea.Height
+	}
 	y := workArea.Y
 	if bottom {
 		// Keep the transparent panel on the work area. draw() moves the plate
-		// inside it so its lower edge keeps the upstream Dock clearance.
-		y += max(0, workArea.Height-voiceDotHeight)
+		// inside it so its lower edge keeps the Dock clearance.
+		y += max(0, workArea.Height-h)
 	}
 	hud := mygo.Rectangle{
-		X: screen.X + (screen.Width-voiceDotWidth)/2, Y: y,
-		Width: voiceDotWidth, Height: voiceDotHeight,
+		X: screen.X + (screen.Width-w)/2, Y: y,
+		Width: w, Height: h,
 	}
 	return hud, screen
 }
@@ -391,11 +457,12 @@ func (v *voiceDotView) syncCaption(frame voiceOverlayFrame, now time.Time) bool 
 		}
 	}
 	if frame.Visible {
+		plateHeight := frame.dotDimensions().Height
 		if v.captionToken != (bridge.SessionToken{}) && v.captionToken != frame.Token {
 			v.clearCaption()
 		}
 		if v.captionFinalToken == frame.Token {
-			bounds := voiceCaptionBoundsForHUDScale(v.hudBounds, v.screenBounds, frame.DotAtBottom, voiceDotScale(frame.DotSize))
+			bounds := voiceCaptionBoundsForHUDHeight(v.hudBounds, v.screenBounds, frame.DotAtBottom, plateHeight)
 			if v.captionDraft.Stable != "" && v.caption != nil && bounds != v.captionBounds {
 				if err := v.caption.Update(v.captionDraft.Stable, "",
 					bounds, 1); err != nil {
@@ -413,7 +480,7 @@ func (v *voiceDotView) syncCaption(frame voiceOverlayFrame, now time.Time) bool 
 				v.ensureCaption()
 				if v.caption != nil {
 					if err := v.caption.Update(v.captionDraft.Stable, v.captionDraft.Tentative,
-						voiceCaptionBoundsForHUDScale(v.hudBounds, v.screenBounds, frame.DotAtBottom, voiceDotScale(frame.DotSize)), 1); err != nil {
+						voiceCaptionBoundsForHUDHeight(v.hudBounds, v.screenBounds, frame.DotAtBottom, plateHeight), 1); err != nil {
 						v.disableCaption(err)
 					}
 				}
@@ -428,7 +495,7 @@ func (v *voiceDotView) syncCaption(frame voiceOverlayFrame, now time.Time) bool 
 			return false
 		}
 		if err := v.caption.Update(v.captionDraft.Stable, v.captionDraft.Tentative,
-			voiceCaptionBoundsForHUDScale(v.hudBounds, v.screenBounds, frame.DotAtBottom, voiceDotScale(frame.DotSize)), 1); err != nil {
+			voiceCaptionBoundsForHUDHeight(v.hudBounds, v.screenBounds, frame.DotAtBottom, plateHeight), 1); err != nil {
 			v.disableCaption(err)
 		}
 		return false
@@ -450,7 +517,7 @@ func (v *voiceDotView) syncCaption(frame voiceOverlayFrame, now time.Time) bool 
 		return false
 	}
 	if err := v.caption.Update(v.captionDraft.Stable, v.captionDraft.Tentative,
-		voiceCaptionBoundsForHUDScale(v.hudBounds, v.screenBounds, frame.DotAtBottom, voiceDotScale(frame.DotSize)), opacity); err != nil {
+		voiceCaptionBoundsForHUDHeight(v.hudBounds, v.screenBounds, frame.DotAtBottom, frame.dotDimensions().Height), opacity); err != nil {
 		v.disableCaption(err)
 		return false
 	}

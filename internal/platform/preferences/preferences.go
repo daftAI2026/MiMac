@@ -37,9 +37,11 @@ type State struct {
 	DotAtBottom bool
 	// DotSaturation selects the continuous dot palette saturation multiplier (0..2.5, default 1.0).
 	DotSaturation float64
-	// DotSize selects compact, standard, or large dot geometry (-1..1).
-	DotSize    int
-	Appearance string
+	// DotRecordingWidth, DotProcessingWidth and DotHeight set independent dot plate dimensions in pt.
+	DotRecordingWidth  int
+	DotProcessingWidth int
+	DotHeight          int
+	Appearance         string
 	// Dark is the effective theme state and does not select the Appearance segment.
 	Dark bool
 	// TextSize is -1 for small, 0 for standard, and 1 for large.
@@ -74,6 +76,9 @@ type Callbacks struct {
 	DotAtBottom              func(bool)
 	DotSaturation            func(float64)
 	DotSize                  func(int)
+	DotRecordingWidth        func(int)
+	DotProcessingWidth       func(int)
+	DotHeight                func(int)
 	Appearance               func(string)
 	TextSize                 func(int)
 	ManagePermissions        func(int32)

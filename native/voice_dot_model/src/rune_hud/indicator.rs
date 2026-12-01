@@ -154,6 +154,14 @@ impl IndicatorModel {
         self.scope.restart(reduce_motion);
     }
 
+    pub fn set_dimensions(&mut self, recording_width: f32, processing_width: f32, height: f32) {
+        let tuning = Tuning::with_dimensions(recording_width, processing_width, height);
+        if self.tuning != tuning {
+            self.tuning = tuning;
+            self.scope.tune(fill_island(tuning, self.island));
+        }
+    }
+
     #[allow(dead_code)]
     pub fn set_island(&mut self, island: Option<Island>) {
         if self.island != island {

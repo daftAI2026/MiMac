@@ -41,6 +41,7 @@ func (s *shell) nativePreferencesState() nativeprefs.State {
 			}
 		}
 	}
+	dotDims := p.value.effectiveDotDimensions()
 	return nativeprefs.State{
 		Login: p.loginEnabled, Dock: p.value.ShowInDock, VoicePresentation: presentationIndex,
 		ShowLiveText: p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
@@ -48,9 +49,13 @@ func (s *shell) nativePreferencesState() nativeprefs.State {
 		KeepDictationText:        p.value.KeepDictationText, KeepDictationAudio: p.value.KeepDictationAudio,
 		CopyDictationToClipboard: p.value.CopyDictationToClipboard,
 		LocalCaptionFallback:     p.value.LocalCaptionFallback, CanUseLocalCaptions: canSupplement,
-		VoicePromptTools: s.voicePromptToolNames(),
-		DotAtBottom:      p.value.DotAtBottom, DotSaturation: p.value.effectiveDotSaturation(), DotSize: p.value.DotSize,
-		Appearance: string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
+		VoicePromptTools:   s.voicePromptToolNames(),
+		DotAtBottom:        p.value.DotAtBottom,
+		DotSaturation:      p.value.effectiveDotSaturation(),
+		DotRecordingWidth:  dotDims.RecordingWidth,
+		DotProcessingWidth: dotDims.ProcessingWidth,
+		DotHeight:          dotDims.Height,
+		Appearance:         string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
 		Disabled: p.loadFailed, Error: errorText, TextSize: p.value.TextSize,
 		BodySize: float64(a.fonts.body), CaptionSize: float64(a.fonts.caption), Permissions: generalPermissionRows(permissions),
 	}
@@ -130,6 +135,18 @@ func (s *shell) syncGeneralControls() {
 		},
 		DotSize: func(size int) {
 			_ = s.applyDotSize(size)
+			s.syncGeneralControls()
+		},
+		DotRecordingWidth: func(width int) {
+			_ = s.applyDotRecordingWidth(width)
+			s.syncGeneralControls()
+		},
+		DotProcessingWidth: func(width int) {
+			_ = s.applyDotProcessingWidth(width)
+			s.syncGeneralControls()
+		},
+		DotHeight: func(height int) {
+			_ = s.applyDotHeight(height)
 			s.syncGeneralControls()
 		},
 		Appearance: func(source string) {

@@ -42,6 +42,11 @@ typedef struct MiDotSnapshot {
 uint32_t mi_dot_model_abi_version(void);
 MiDotModel *mi_dot_model_create(void);
 void mi_dot_model_destroy(MiDotModel *model);
+void mi_dot_model_set_dimensions(
+    MiDotModel *model,
+    float recording_width,
+    float processing_width,
+    float height);
 void mi_dot_model_start(MiDotModel *model, double now_seconds, uint8_t reduce_motion);
 void mi_dot_model_meter_rms(MiDotModel *model, float centered_linear_rms);
 void mi_dot_model_submit(MiDotModel *model, uint64_t job_id, double now_seconds);

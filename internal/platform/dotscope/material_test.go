@@ -159,3 +159,57 @@ func TestRendererContinuousSaturationCoversFullRangeAndClampsInvalidValues(t *te
 		t.Fatalf("rendered saturation spread did not increase: mono=%+v orig=%+v peak=%+v", monoPixel, origPixel, peakPixel)
 	}
 }
+
+func TestRendererDrawsWideAndTallPlatesWithoutClipping(t *testing.T) {
+	renderer, err := NewRenderer()
+	if err != nil {
+		t.Fatalf("NewRenderer() error = %v", err)
+	}
+	cases := []struct {
+		name           string
+		width, height  float32
+		panelW, panelH int
+	}{
+		{name: "min", width: 40, height: 14, panelW: 104, panelH: 62},
+		{name: "default", width: 112, height: 26, panelW: 176, panelH: 74},
+		{name: "wide", width: 280, height: 26, panelW: 344, panelH: 74},
+		{name: "max", width: 280, height: 40, panelW: 344, panelH: 88},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := Snapshot{
+				Pose:    Pose{Width: tc.width, Height: tc.height, Opacity: 1, Scale: 1, Grid: 1, Live: 1},
+				Columns: 1, Rows: 1, Pitch: 2.6,
+				Dots: [][2]float32{{1, 1}},
+			}
+			view := ui.NewTester(func(c *ui.Context) {
+				c.Root().Background(ui.Transparent)
+				ui.Box(c).Fill().Draw(func(p *ui.Painter, bounds ui.Rect) {
+					renderer.DrawWithSaturation(p, bounds, snapshot, true, 1)
+				})
+			}, tc.panelW, tc.panelH)
+			img := view.Image()
+			center := img.RGBAAt(tc.panelW/2, tc.panelH/2)
+			if center.A < 200 {
+				t.Fatalf("plate center alpha = %d, want opaque plate", center.A)
+			}
+			// Left, right, top and bottom border pixels must remain fully transparent (no plate/shadow clipping).
+			for y := 0; y < tc.panelH; y++ {
+				if a := img.RGBAAt(0, y).A; a != 0 {
+					t.Fatalf("left border clipped at y=%d (alpha=%d)", y, a)
+				}
+				if a := img.RGBAAt(tc.panelW-1, y).A; a != 0 {
+					t.Fatalf("right border clipped at y=%d (alpha=%d)", y, a)
+				}
+			}
+			for x := 0; x < tc.panelW; x++ {
+				if a := img.RGBAAt(x, 0).A; a != 0 {
+					t.Fatalf("top border clipped at x=%d (alpha=%d)", x, a)
+				}
+				if a := img.RGBAAt(x, tc.panelH-1).A; a != 0 {
+					t.Fatalf("bottom border clipped at x=%d (alpha=%d)", x, a)
+				}
+			}
+		})
+	}
+}

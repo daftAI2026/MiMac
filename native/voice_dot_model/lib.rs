@@ -79,6 +79,18 @@ pub unsafe extern "C" fn mi_dot_model_destroy(handle: *mut std::ffi::c_void) {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn mi_dot_model_set_dimensions(
+    handle: *mut std::ffi::c_void,
+    recording_width: f32,
+    processing_width: f32,
+    height: f32,
+) {
+    if let Some(model) = unsafe { handle.cast::<IndicatorModel>().as_mut() } {
+        model.set_dimensions(recording_width, processing_width, height);
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn mi_dot_model_start(
     handle: *mut std::ffi::c_void,
     now_seconds: f64,
@@ -339,5 +351,44 @@ mod tests {
         };
         assert_eq!(result, -2);
         assert!(!model.active());
+    }
+
+    #[test]
+    fn custom_dimensions_control_recording_processing_and_height_independently() {
+        let mut model = IndicatorModel::new();
+        model.set_dimensions(112.0, 76.0, 26.0);
+        assert_eq!((model.columns(), model.rows()), (43, 9));
+        assert!((model.pitch() - 2.6).abs() < f32::EPSILON);
+
+        model.set_dimensions(220.0, 128.0, 34.0);
+        model.start(0.0, false);
+        for n in 1..=90 {
+            model.meter_rms(0.12);
+            tick(&mut model, n as f64 / 60.0, 1.0 / 60.0);
+        }
+        let rec = model.pose();
+        assert!((rec.width - 220.0).abs() < 1.0, "recording width {}", rec.width);
+        assert!((rec.height - 34.0).abs() < f32::EPSILON, "height {}", rec.height);
+        assert!(model.columns() * model.rows() <= MI_DOT_MAX_DOTS);
+
+        model.submit(9, 1.5);
+        for n in 91..=180 {
+            tick(&mut model, n as f64 / 60.0, 1.0 / 60.0);
+        }
+        let proc_pose = model.pose();
+        assert!(
+            (proc_pose.width - 128.0).abs() < 1.0,
+            "processing width {}",
+            proc_pose.width
+        );
+        assert!((proc_pose.height - 34.0).abs() < f32::EPSILON);
+
+        for (rw, pw, h) in [(40.0, 26.0, 14.0), (280.0, 280.0, 40.0), (f32::NAN, 999.0, 1.0)] {
+            model.set_dimensions(rw, pw, h);
+            assert!(model.columns() >= 11 && model.columns() <= 96);
+            assert!(model.rows() >= 3 && model.rows() <= 15);
+            assert!(model.columns() * model.rows() <= MI_DOT_MAX_DOTS);
+            assert!(model.pitch() >= 1.6 && model.pitch() <= 4.0);
+        }
     }
 }

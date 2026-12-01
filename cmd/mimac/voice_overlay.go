@@ -27,14 +27,16 @@ type voiceOverlayFrame struct {
 	CenteredRMS      float32
 	Spectrum         siriglass.Spectrum
 	Input            siriglass.InputState
-	DotAtBottom      bool
-	DotSaturationSet bool
-	DotSaturation    float32 // 0..2.5 multiplier when DotSaturationSet; default 1.0.
-	DotSize          int     // -1 compact, 0 standard, 1 large.
-	ShowLiveText     bool
-	InterimStable    string
-	InterimTentative string
-	InterimClear     bool
+	DotAtBottom        bool
+	DotSaturationSet   bool
+	DotSaturation      float32 // 0..2.5 multiplier when DotSaturationSet; default 1.0.
+	DotRecordingWidth  int     // 40..280 pt; 0 uses default 112 pt.
+	DotProcessingWidth int     // 26..280 pt; 0 uses default 76 pt.
+	DotHeight          int     // 14..40 pt; 0 uses default 26 pt.
+	ShowLiveText       bool
+	InterimStable      string
+	InterimTentative   string
+	InterimClear       bool
 }
 
 func (f voiceOverlayFrame) dotSaturation() float32 {
@@ -42,6 +44,14 @@ func (f voiceOverlayFrame) dotSaturation() float32 {
 		return f.DotSaturation
 	}
 	return dotscope.DefaultSaturation
+}
+
+func (f voiceOverlayFrame) dotDimensions() voiceDotDimensions {
+	return normalizeVoiceDotDimensions(voiceDotDimensions{
+		RecordingWidth:  f.DotRecordingWidth,
+		ProcessingWidth: f.DotProcessingWidth,
+		Height:          f.DotHeight,
+	})
 }
 
 type voiceOverlayView interface {
@@ -270,11 +280,14 @@ func (s *shell) stopVoiceMarkedTextWatch() {
 }
 
 func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
+	dims := s.preferencesState.value.effectiveDotDimensions()
 	frame := voiceOverlayFrame{
 		DB: -60, DotAtBottom: s.preferencesState.value.DotAtBottom,
-		DotSaturationSet: s.preferencesState.value.DotSaturationSet,
-		DotSaturation:    float32(s.preferencesState.value.DotSaturation),
-		DotSize:          s.preferencesState.value.DotSize,
+		DotSaturationSet:   s.preferencesState.value.DotSaturationSet,
+		DotSaturation:      float32(s.preferencesState.value.DotSaturation),
+		DotRecordingWidth:  dims.RecordingWidth,
+		DotProcessingWidth: dims.ProcessingWidth,
+		DotHeight:          dims.Height,
 	}
 	frame.ShowLiveText = !s.closing && !s.preferencesState.loadFailed &&
 		s.preferencesState.value.ShowLiveText && s.preferencesState.value.VoicePresentation == voicePresentationDotBar

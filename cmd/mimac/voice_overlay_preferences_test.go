@@ -182,8 +182,8 @@ func TestApplyDotPlacementPersistsAndProjectsSelectedEdge(t *testing.T) {
 func TestDotColorAndSizePreferencesPersistAndReachTheOverlayFrame(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	s := shell{preferencesState: preferencesState{value: defaultHostPreferences(), path: path}}
-	if got := s.preferencesState.value; got.effectiveDotSaturation() != 1 || got.DotSize != 0 {
-		t.Fatalf("default dot saturation/size = %v/%d, want 1.0 and standard size", got.effectiveDotSaturation(), got.DotSize)
+	if got := s.preferencesState.value; got.effectiveDotSaturation() != 1 || got.effectiveDotDimensions() != defaultVoiceDotDimensions() {
+		t.Fatalf("default dot saturation/dimensions = %v/%+v, want 1.0 and 112/76/26", got.effectiveDotSaturation(), got.effectiveDotDimensions())
 	}
 	for _, saturation := range []float64{0, 0.5, 1, 1.75, 2.5} {
 		if err := s.applyDotSaturation(saturation); err != nil {
@@ -193,19 +193,42 @@ func TestDotColorAndSizePreferencesPersistAndReachTheOverlayFrame(t *testing.T) 
 			if err := s.applyDotSize(size); err != nil {
 				t.Fatal(err)
 			}
+			wantDims, _ := dotSizePresetDimensions(size)
 			frame := s.voiceOverlayFrameAt(time.Now())
-			if frame.dotSaturation() != float32(saturation) || frame.DotSize != size {
-				t.Fatalf("frame dot saturation/size = %v/%d, want %v/%d", frame.dotSaturation(), frame.DotSize, saturation, size)
+			if frame.dotSaturation() != float32(saturation) || frame.dotDimensions() != wantDims {
+				t.Fatalf("frame dot saturation/dims = %v/%+v, want %v/%+v", frame.dotSaturation(), frame.dotDimensions(), saturation, wantDims)
 			}
 			got, err := readHostPreferences(path)
-			if err != nil || got.effectiveDotSaturation() != saturation || got.DotSize != size {
-				t.Fatalf("saved dot saturation/size = %v/%d, %v; want %v/%d", got.effectiveDotSaturation(), got.DotSize, err, saturation, size)
+			if err != nil || got.effectiveDotSaturation() != saturation || got.effectiveDotDimensions() != wantDims {
+				t.Fatalf("saved dot saturation/dims = %v/%+v, %v; want %v/%+v", got.effectiveDotSaturation(), got.effectiveDotDimensions(), err, saturation, wantDims)
 			}
 		}
 	}
 
-	// Default saturation omits dot_saturation; explicit 0 (monochrome) persists it.
+	// Independent recording width, processing width and height persist cleanly.
+	if err := s.applyDotRecordingWidth(240); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.applyDotProcessingWidth(48); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.applyDotHeight(38); err != nil {
+		t.Fatal(err)
+	}
+	wantCustom := voiceDotDimensions{RecordingWidth: 240, ProcessingWidth: 48, Height: 38}
+	if frame := s.voiceOverlayFrameAt(time.Now()); frame.dotDimensions() != wantCustom {
+		t.Fatalf("frame custom dimensions = %+v, want %+v", frame.dotDimensions(), wantCustom)
+	}
+	got, err := readHostPreferences(path)
+	if err != nil || got.effectiveDotDimensions() != wantCustom {
+		t.Fatalf("saved custom dimensions = %+v, %v; want %+v", got.effectiveDotDimensions(), err, wantCustom)
+	}
+
+	// Defaults omit dot_saturation and dimension fields; explicit 0 saturation persists.
 	if err := s.applyDotSaturation(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.applyDotSize(0); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -216,13 +239,18 @@ func TestDotColorAndSizePreferencesPersistAndReachTheOverlayFrame(t *testing.T) 
 	if err := json.Unmarshal(data, &fields); err != nil {
 		t.Fatal(err)
 	}
-	if _, exists := fields["dot_saturation"]; exists {
-		t.Fatalf("default saturation should be omitted from JSON: %s", data)
+	for _, key := range []string{"dot_saturation", "dot_recording_width", "dot_processing_width", "dot_height", "dot_color", "dot_size"} {
+		if _, exists := fields[key]; exists {
+			t.Fatalf("default %s should be omitted from JSON: %s", key, data)
+		}
 	}
 	if err := s.applyDotSaturation(0); err != nil {
 		t.Fatal(err)
 	}
-	got, err := readHostPreferences(path)
+	if err := s.applyDotSize(1); err != nil {
+		t.Fatal(err)
+	}
+	got, err = readHostPreferences(path)
 	if err != nil || got.effectiveDotSaturation() != 0 {
 		t.Fatalf("monochrome saturation round-trip = %v, %v; want 0", got.effectiveDotSaturation(), err)
 	}
@@ -237,6 +265,11 @@ func TestDotColorAndSizePreferencesPersistAndReachTheOverlayFrame(t *testing.T) 
 	if !validDotSize(-1) || !validDotSize(0) || !validDotSize(1) || validDotSize(2) {
 		t.Fatal("dot size selection validation accepted an unsupported size")
 	}
+	if !validDotRecordingWidth(40) || !validDotRecordingWidth(280) || validDotRecordingWidth(39) || validDotRecordingWidth(281) ||
+		!validDotProcessingWidth(26) || !validDotProcessingWidth(280) || validDotProcessingWidth(25) || validDotProcessingWidth(281) ||
+		!validDotHeight(14) || !validDotHeight(40) || validDotHeight(13) || validDotHeight(41) {
+		t.Fatal("dot dimension validation accepted an out-of-range value")
+	}
 
 	if err := s.applyDotColor(3); err == nil {
 		t.Fatal("accepted an unsupported dot color")
@@ -247,9 +280,47 @@ func TestDotColorAndSizePreferencesPersistAndReachTheOverlayFrame(t *testing.T) 
 	if err := s.applyDotSize(2); err == nil {
 		t.Fatal("accepted an unsupported dot size")
 	}
+	if err := s.applyDotRecordingWidth(300); err == nil {
+		t.Fatal("accepted an out-of-range recording width")
+	}
+	if err := s.applyDotProcessingWidth(10); err == nil {
+		t.Fatal("accepted an out-of-range processing width")
+	}
+	if err := s.applyDotHeight(42); err == nil {
+		t.Fatal("accepted an out-of-range height")
+	}
+	wantLarge, _ := dotSizePresetDimensions(1)
 	got, err = readHostPreferences(path)
-	if err != nil || got.effectiveDotSaturation() != 0 || got.DotSize != 1 {
+	if err != nil || got.effectiveDotSaturation() != 0 || got.effectiveDotDimensions() != wantLarge {
 		t.Fatalf("rejected dot selection changed persisted state: %+v, %v", got, err)
+	}
+}
+
+func TestLegacyDotSizePresetMapsToDimensionsWithoutMigrationWrite(t *testing.T) {
+	for _, preset := range []int{-1, 0, 1} {
+		want, _ := dotSizePresetDimensions(preset)
+		path := filepath.Join(t.TempDir(), "preferences.json")
+		raw, err := json.Marshal(map[string]any{
+			"version":            2,
+			"show_in_dock":       false,
+			"voice_presentation": "dot-bar",
+			"dot_size":           preset,
+			"appearance":         "system",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readHostPreferences(path)
+		if err != nil || got.effectiveDotDimensions() != want {
+			t.Fatalf("legacy dot_size %d mapped to %+v, %v; want %+v", preset, got.effectiveDotDimensions(), err, want)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != string(raw) {
+			t.Fatalf("reading legacy dot_size modified file: %q", after)
+		}
 	}
 }
 
@@ -316,7 +387,7 @@ func TestChangingVoicePresentationKeepsExperimentalAndDotPreferences(t *testing.
 	want.OnlyShowMiMacVoicePrompt = true
 	want.DotAtBottom = true
 	want.setDotSaturation(0.5)
-	want.DotSize = 1
+	want.setDotDimensions(voiceDotDimensions{RecordingWidth: 160, ProcessingWidth: 96, Height: 30})
 	s := shell{preferencesState: preferencesState{value: want, path: path}}
 
 	if err := s.applyVoicePresentationPreference(voicePresentationFollowTool); err != nil {
@@ -346,8 +417,8 @@ func TestLegacyPreferencesDefaultDotAppearanceWithoutMigrationWrite(t *testing.T
 		t.Fatal(err)
 	}
 	got, err := readHostPreferences(path)
-	if err != nil || got.effectiveDotSaturation() != 1 || got.DotSize != 0 {
-		t.Fatalf("legacy dot appearance defaults = saturation %v size %d, %v", got.effectiveDotSaturation(), got.DotSize, err)
+	if err != nil || got.effectiveDotSaturation() != 1 || got.effectiveDotDimensions() != defaultVoiceDotDimensions() {
+		t.Fatalf("legacy dot appearance defaults = saturation %v dims %+v, %v", got.effectiveDotSaturation(), got.effectiveDotDimensions(), err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != string(original) {

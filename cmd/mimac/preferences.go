@@ -36,7 +36,9 @@ type hostPreferences struct {
 	DotAtBottom              bool                  `json:"dot_at_bottom,omitempty"`
 	DotSaturationSet         bool                  `json:"-"`
 	DotSaturation            float64               `json:"-"`
-	DotSize                  int                   `json:"dot_size,omitempty"`
+	DotRecordingWidth        int                   `json:"dot_recording_width,omitempty"`
+	DotProcessingWidth       int                   `json:"dot_processing_width,omitempty"`
+	DotHeight                int                   `json:"dot_height,omitempty"`
 	OnlyShowMiMacVoicePrompt bool                  `json:"hide_doubao_bar,omitempty"`
 	Appearance               mygo.ThemeSource      `json:"appearance"`
 	TextSize                 int                   `json:"text_size,omitempty"`
@@ -78,7 +80,10 @@ type preferencesDocument struct {
 	DotAtBottom              bool                   `json:"dot_at_bottom"`
 	DotColor                 *int                   `json:"dot_color"`
 	DotSaturation            *float64               `json:"dot_saturation"`
-	DotSize                  int                    `json:"dot_size"`
+	DotSize                  *int                   `json:"dot_size"`
+	DotRecordingWidth        *int                   `json:"dot_recording_width"`
+	DotProcessingWidth       *int                   `json:"dot_processing_width"`
+	DotHeight                *int                   `json:"dot_height"`
 	HideDoubaoBar            *bool                  `json:"hide_doubao_bar"`
 	Appearance               *mygo.ThemeSource      `json:"appearance"`
 	TextSize                 int                    `json:"text_size,omitempty"`
@@ -172,7 +177,12 @@ func readHostPreferences(path string) (hostPreferences, error) {
 	if doc.DotSaturation != nil && !validDotSaturation(*doc.DotSaturation) {
 		return hostPreferences{}, errors.New("unsupported dot color or size preference")
 	}
-	if !validDotSize(doc.DotSize) {
+	if doc.DotSize != nil && !validDotSize(*doc.DotSize) {
+		return hostPreferences{}, errors.New("unsupported dot color or size preference")
+	}
+	if (doc.DotRecordingWidth != nil && !validDotRecordingWidth(*doc.DotRecordingWidth)) ||
+		(doc.DotProcessingWidth != nil && !validDotProcessingWidth(*doc.DotProcessingWidth)) ||
+		(doc.DotHeight != nil && !validDotHeight(*doc.DotHeight)) {
 		return hostPreferences{}, errors.New("unsupported dot color or size preference")
 	}
 	if !validAppearance(appearance) || !validTextSize(doc.TextSize) {
@@ -183,7 +193,7 @@ func readHostPreferences(path string) (hostPreferences, error) {
 		VoicePresentation: voicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback,
 		KeepDictationText: doc.KeepDictationText, KeepDictationAudio: doc.KeepDictationAudio,
 		CopyDictationToClipboard: doc.CopyDictationToClipboard,
-		DotAtBottom:              doc.DotAtBottom, DotSize: doc.DotSize,
+		DotAtBottom:              doc.DotAtBottom,
 		OnlyShowMiMacVoicePrompt: onlyShowMiMacVoicePrompt,
 		Appearance:               appearance, TextSize: doc.TextSize,
 	}
@@ -192,6 +202,20 @@ func readHostPreferences(path string) (hostPreferences, error) {
 	} else if doc.DotColor != nil {
 		result.setDotSaturation(float64(dotColorSaturation(*doc.DotColor)))
 	}
+	dims := defaultVoiceDotDimensions()
+	if doc.DotSize != nil {
+		dims, _ = dotSizePresetDimensions(*doc.DotSize)
+	}
+	if doc.DotRecordingWidth != nil {
+		dims.RecordingWidth = *doc.DotRecordingWidth
+	}
+	if doc.DotProcessingWidth != nil {
+		dims.ProcessingWidth = *doc.DotProcessingWidth
+	}
+	if doc.DotHeight != nil {
+		dims.Height = *doc.DotHeight
+	}
+	result.setDotDimensions(dims)
 	return result, nil
 }
 
@@ -210,9 +234,12 @@ func saveHostPreferences(path string, value hostPreferences) error {
 	} else if value.DotSaturation != 0 {
 		return errors.New("unsupported dot color or size preference")
 	}
-	if !validDotSize(value.DotSize) {
+	if (value.DotRecordingWidth != 0 && !validDotRecordingWidth(value.DotRecordingWidth)) ||
+		(value.DotProcessingWidth != 0 && !validDotProcessingWidth(value.DotProcessingWidth)) ||
+		(value.DotHeight != 0 && !validDotHeight(value.DotHeight)) {
 		return errors.New("unsupported dot color or size preference")
 	}
+	value.setDotDimensions(value.effectiveDotDimensions())
 	if !validAppearance(value.Appearance) || !validTextSize(value.TextSize) {
 		return errors.New("unsupported appearance preference")
 	}
@@ -271,6 +298,48 @@ func validDotSaturation(saturation float64) bool {
 		saturation >= float64(dotscope.MinSaturation) && saturation <= float64(dotscope.MaxSaturation)
 }
 func validDotSize(size int) bool { return size >= -1 && size <= 1 }
+func validDotRecordingWidth(width int) bool {
+	return width >= int(dotscope.MinRecordingWidth) && width <= int(dotscope.MaxRecordingWidth)
+}
+func validDotProcessingWidth(width int) bool {
+	return width >= int(dotscope.MinProcessingWidth) && width <= int(dotscope.MaxProcessingWidth)
+}
+func validDotHeight(height int) bool {
+	return height >= int(dotscope.MinPlateHeight) && height <= int(dotscope.MaxPlateHeight)
+}
+
+func (p hostPreferences) effectiveDotDimensions() voiceDotDimensions {
+	dims := defaultVoiceDotDimensions()
+	if p.DotRecordingWidth != 0 {
+		dims.RecordingWidth = p.DotRecordingWidth
+	}
+	if p.DotProcessingWidth != 0 {
+		dims.ProcessingWidth = p.DotProcessingWidth
+	}
+	if p.DotHeight != 0 {
+		dims.Height = p.DotHeight
+	}
+	return dims
+}
+
+func (p *hostPreferences) setDotDimensions(dims voiceDotDimensions) {
+	defaults := defaultVoiceDotDimensions()
+	if dims.RecordingWidth == defaults.RecordingWidth {
+		p.DotRecordingWidth = 0
+	} else {
+		p.DotRecordingWidth = dims.RecordingWidth
+	}
+	if dims.ProcessingWidth == defaults.ProcessingWidth {
+		p.DotProcessingWidth = 0
+	} else {
+		p.DotProcessingWidth = dims.ProcessingWidth
+	}
+	if dims.Height == defaults.Height {
+		p.DotHeight = 0
+	} else {
+		p.DotHeight = dims.Height
+	}
+}
 
 func (p hostPreferences) effectiveDotSaturation() float64 {
 	if p.DotSaturationSet {
@@ -512,13 +581,62 @@ func (s *shell) applyDotColor(color int) error {
 	return s.applyDotSaturation(float64(dotColorSaturation(color)))
 }
 
+func (s *shell) applyDotRecordingWidth(width int) error {
+	if !validDotRecordingWidth(width) {
+		s.preferencesState.errorText = "点阵录音宽度无效"
+		return errors.New("unsupported dot recording width preference")
+	}
+	next := s.preferencesState.value
+	dims := next.effectiveDotDimensions()
+	dims.RecordingWidth = width
+	next.setDotDimensions(dims)
+	if err := s.savePreferences(next); err != nil {
+		return err
+	}
+	s.syncVoiceOverlay()
+	return nil
+}
+
+func (s *shell) applyDotProcessingWidth(width int) error {
+	if !validDotProcessingWidth(width) {
+		s.preferencesState.errorText = "点阵处理宽度无效"
+		return errors.New("unsupported dot processing width preference")
+	}
+	next := s.preferencesState.value
+	dims := next.effectiveDotDimensions()
+	dims.ProcessingWidth = width
+	next.setDotDimensions(dims)
+	if err := s.savePreferences(next); err != nil {
+		return err
+	}
+	s.syncVoiceOverlay()
+	return nil
+}
+
+func (s *shell) applyDotHeight(height int) error {
+	if !validDotHeight(height) {
+		s.preferencesState.errorText = "点阵高度无效"
+		return errors.New("unsupported dot height preference")
+	}
+	next := s.preferencesState.value
+	dims := next.effectiveDotDimensions()
+	dims.Height = height
+	next.setDotDimensions(dims)
+	if err := s.savePreferences(next); err != nil {
+		return err
+	}
+	s.syncVoiceOverlay()
+	return nil
+}
+
 func (s *shell) applyDotSize(size int) error {
-	if !validDotSize(size) {
+	dims, ok := dotSizePresetDimensions(size)
+	if !ok {
 		s.preferencesState.errorText = "点阵大小选项无效"
 		return errors.New("unsupported dot size preference")
 	}
 	next := s.preferencesState.value
-	next.DotSize = size
+	next.setDotDimensions(dims)
 	if err := s.savePreferences(next); err != nil {
 		return err
 	}

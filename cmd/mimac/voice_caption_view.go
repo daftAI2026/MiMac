@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/platform/dotscope"
 )
 
 const (
@@ -53,10 +54,13 @@ func newVoiceCaptionView() (voiceCaptionView, error) {
 }
 
 func voiceCaptionBoundsForHUD(dot, screen mygo.Rectangle, bottom bool) mygo.Rectangle {
-	return voiceCaptionBoundsForHUDScale(dot, screen, bottom, 1)
+	return voiceCaptionBoundsForHUDHeight(dot, screen, bottom, int(dotscope.PlateHeight))
 }
 
-func voiceCaptionBoundsForHUDScale(dot, screen mygo.Rectangle, bottom bool, scale float32) mygo.Rectangle {
+func voiceCaptionBoundsForHUDHeight(dot, screen mygo.Rectangle, bottom bool, plateHeight int) mygo.Rectangle {
+	if plateHeight <= 0 {
+		plateHeight = int(dotscope.PlateHeight)
+	}
 	width := voiceCaptionWidth
 	if screen.Width > 0 {
 		width = min(width, max(0, screen.Width-2*voiceCaptionMargin))
@@ -65,12 +69,14 @@ func voiceCaptionBoundsForHUDScale(dot, screen mygo.Rectangle, bottom bool, scal
 	if screen.Width > 0 {
 		x = max(screen.X+voiceCaptionMargin, min(x, screen.X+screen.Width-width-voiceCaptionMargin))
 	}
-	// The shader centers its 26 pt plate inside the frozen dot panel; the
-	// visible top is offset by voiceDotPlateTopOffset. Upstream hangs the
-	// caption on the screen-edge side of the plate with a 6 pt gap.
+	// The visible plate sits inside the dot panel at voiceDotPlateTopOffsetForHeight;
+	// hang the caption on the screen-interior side of the plate with a 6 pt gap.
 	envelopeInset := (voiceCaptionHeight - voiceCaptionPillHeight) / 2
-	plateTop := dot.Y + voiceDotPlateTopOffsetScaled(bottom, scale)
-	plateHeight := voiceDotPlateHeight(scale)
+	panelHeight := dot.Height
+	if panelHeight <= 0 {
+		panelHeight = plateHeight + voiceDotVerticalMargin
+	}
+	plateTop := dot.Y + voiceDotPlateTopOffsetForHeight(bottom, panelHeight, plateHeight)
 	y := plateTop + plateHeight + voiceCaptionGap - envelopeInset
 	if bottom {
 		y = plateTop - voiceCaptionGap - voiceCaptionPillHeight - envelopeInset

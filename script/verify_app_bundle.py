@@ -26,6 +26,7 @@ REQUIRED_EXPORTS = {
     "libMiMacVoiceDots.dylib": (
         "mi_dot_model_create",
         "mi_dot_model_destroy",
+        "mi_dot_model_set_dimensions",
         "mi_dot_model_start",
         "mi_dot_model_meter_rms",
         "mi_dot_model_submit",

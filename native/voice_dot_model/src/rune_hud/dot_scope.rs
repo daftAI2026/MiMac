@@ -183,6 +183,56 @@ impl Tuning {
         (((room - 2.0 * edge) / self.spacing + 1e-3).floor() + 1.0).max(1.0)
     }
 
+    pub fn with_dimensions(recording_width: f32, processing_width: f32, height: f32) -> Self {
+        let defaults = Self::default();
+        let width = if recording_width.is_finite() {
+            recording_width
+        } else {
+            defaults.width
+        }
+        .clamp(40.0, 280.0);
+        let processing_width = if processing_width.is_finite() {
+            processing_width
+        } else {
+            defaults.processing_width
+        }
+        .clamp(26.0, 280.0);
+        let height = if height.is_finite() {
+            height
+        } else {
+            defaults.height
+        }
+        .clamp(14.0, 40.0);
+
+        const EDGE: f32 = 1.4;
+        const MAX_PITCH: f32 = 4.0;
+        let max_width = width.max(processing_width).max(height);
+        let fit_count = |span: f32, pitch: f32| -> usize {
+            (((span - 2.0 * EDGE) / pitch + 1e-3).floor() as isize + 1).max(1) as usize
+        };
+        let mut spacing = defaults.spacing;
+        let mut columns = fit_count(max_width, spacing);
+        let mut rows = fit_count(height, spacing);
+        while (columns > MAX_COLUMNS || rows > MAX_ROWS || columns * rows > MAX_DOTS)
+            && spacing < MAX_PITCH
+        {
+            spacing = (spacing + 0.02).min(MAX_PITCH);
+            columns = fit_count(max_width, spacing);
+            rows = fit_count(height, spacing);
+        }
+
+        Self {
+            columns: columns as f32,
+            rows: rows as f32,
+            spacing,
+            width,
+            processing_width,
+            height,
+            ..defaults
+        }
+        .clamped()
+    }
+
     pub fn clamped(mut self) -> Self {
         for knob in &KNOBS {
             let value = knob.get(&self);

@@ -131,6 +131,46 @@ func TestSilenceAndIdleRetirement(t *testing.T) {
 	t.Fatal("cancel did not settle")
 }
 
+func TestSetDimensionsUpdatesRecordingProcessingAndHeightIndependently(t *testing.T) {
+	m := testModel(t)
+	m.SetDimensions(240, 120, 36)
+	m.Start(0, false)
+	for i := 1; i <= 120; i++ {
+		m.Meter(0.14)
+		m.Step(float64(i)/60, 1.0/60, false)
+	}
+	rec := m.Snapshot()
+	if !near(rec.Pose.Width, 240, 1.5) || !near(rec.Pose.Height, 36, 0.01) {
+		t.Fatalf("recording pose width/height = %.2f/%.2f, want 240/36", rec.Pose.Width, rec.Pose.Height)
+	}
+	if rec.Columns*rec.Rows > MaxDots || len(rec.Dots) != rec.Columns*rec.Rows {
+		t.Fatalf("invalid dot grid %dx%d (dots=%d)", rec.Columns, rec.Rows, len(rec.Dots))
+	}
+
+	m.Submit(1, 2.0)
+	for i := 121; i <= 240; i++ {
+		m.Step(float64(i)/60, 1.0/60, false)
+	}
+	proc := m.Snapshot()
+	if !near(proc.Pose.Width, 120, 1.5) || !near(proc.Pose.Height, 36, 0.01) || proc.Pose.Cool < 0.9 {
+		t.Fatalf("processing pose = width %.2f height %.2f cool %.2f, want 120/36/>0.9",
+			proc.Pose.Width, proc.Pose.Height, proc.Pose.Cool)
+	}
+
+	// Verify extreme boundaries stay within the dot buffer and pitch range.
+	for _, tc := range [][3]float32{{40, 26, 14}, {280, 280, 40}, {40, 280, 40}} {
+		m.SetDimensions(tc[0], tc[1], tc[2])
+		m.Step(4.1, 1.0/60, false)
+		s := m.Snapshot()
+		if s.Columns < 11 || s.Columns > 96 || s.Rows < 3 || s.Rows > 15 || s.Columns*s.Rows > MaxDots {
+			t.Fatalf("dimensions %v produced invalid grid %dx%d", tc, s.Columns, s.Rows)
+		}
+		if s.Pitch < 1.6 || s.Pitch > 4.0 {
+			t.Fatalf("dimensions %v produced invalid pitch %v", tc, s.Pitch)
+		}
+	}
+}
+
 func near(got, want, tolerance float32) bool {
 	return math.Abs(float64(got-want)) <= float64(tolerance)
 }

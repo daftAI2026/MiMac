@@ -312,6 +312,18 @@ func nativePreferenceChanged(token uint64, kind int32, value int32) {
 			if value >= -1 && value <= 1 && c.callbacks.DotSize != nil {
 				c.callbacks.DotSize(int(value))
 			}
+		case 16:
+			if value >= 40 && value <= 280 && c.callbacks.DotRecordingWidth != nil {
+				c.callbacks.DotRecordingWidth(int(value))
+			}
+		case 17:
+			if value >= 26 && value <= 280 && c.callbacks.DotProcessingWidth != nil {
+				c.callbacks.DotProcessingWidth(int(value))
+			}
+		case 18:
+			if value >= 14 && value <= 40 && c.callbacks.DotHeight != nil {
+				c.callbacks.DotHeight(int(value))
+			}
 		}
 	})
 }

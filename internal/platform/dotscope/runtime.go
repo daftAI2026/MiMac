@@ -19,6 +19,7 @@ type nativeAPI struct {
 	version                    func() uint32
 	create                     func() uintptr
 	destroy                    func(uintptr)
+	setDimensions              func(uintptr, float32, float32, float32)
 	start                      func(uintptr, float64, uint8)
 	meter                      func(uintptr, float32)
 	submit, done, fail, cancel func(uintptr, uint64, float64)
@@ -66,6 +67,12 @@ func flag(b bool) uint8 {
 	return 0
 }
 
+func (m *Model) SetDimensions(recordingWidth, processingWidth, height float32) {
+	if m == nil || m.handle == 0 || m.api.setDimensions == nil {
+		return
+	}
+	m.api.setDimensions(m.handle, recordingWidth, processingWidth, height)
+}
 func (m *Model) Start(seconds float64, reduce bool) { m.api.start(m.handle, seconds, flag(reduce)) }
 func (m *Model) Meter(rms float32)                  { m.api.meter(m.handle, rms) }
 func (m *Model) Submit(id uint64, seconds float64)  { m.api.submit(m.handle, id, seconds) }

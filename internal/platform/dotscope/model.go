@@ -2,12 +2,20 @@
 package dotscope
 
 const (
-	MaxDots           = 1024
-	PlateHeight       = float32(26)
-	DefaultSaturation = float32(1)
-	MinSaturation     = float32(0)
-	MaxSaturation     = float32(2.5)
-	LibraryName       = "libMiMacVoiceDots.dylib"
+	MaxDots                = 1024
+	DefaultRecordingWidth  = float32(112)
+	MinRecordingWidth      = float32(40)
+	MaxRecordingWidth      = float32(280)
+	DefaultProcessingWidth = float32(76)
+	MinProcessingWidth     = float32(26)
+	MaxProcessingWidth     = float32(280)
+	PlateHeight            = float32(26)
+	MinPlateHeight         = float32(14)
+	MaxPlateHeight         = float32(40)
+	DefaultSaturation      = float32(1)
+	MinSaturation          = float32(0)
+	MaxSaturation          = float32(2.5)
+	LibraryName            = "libMiMacVoiceDots.dylib"
 )
 
 // Pose carries global geometry and material terms for the renderer.

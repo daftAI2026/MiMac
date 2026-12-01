@@ -78,34 +78,154 @@ func TestVoiceCaptionTopAndBottomPlacementKeepsSafeInsetsAndGaps(t *testing.T) {
 	}
 }
 
-func TestDotSizeOptionsScalePlateAndKeepCaptionGapAtBothEdges(t *testing.T) {
+func TestDotDimensionsSizePanelAndKeepCaptionGapWithoutClippingAtBothEdges(t *testing.T) {
 	screen := mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900}
 	workArea := mygo.Rectangle{X: 0, Y: 30, Width: 1440, Height: 840}
-	for _, size := range []int{-1, 0, 1} {
-		scale := voiceDotScale(size)
-		plateHeight := voiceDotPlateHeight(scale)
-		if size == 0 && scale != 1 {
-			t.Fatalf("standard dot scale = %v, want 1", scale)
-		}
-		top := voiceDotPlateTopOffsetScaled(false, scale)
-		bottom := voiceDotPlateTopOffsetScaled(true, scale)
-		if top != voiceDotGap || bottom+plateHeight != voiceDotHeight-voiceDotBottomGap {
-			t.Fatalf("size %d plate offsets top/bottom=%d/%d height=%d", size, top, bottom, plateHeight)
+	candidates := []voiceDotDimensions{
+		{RecordingWidth: 40, ProcessingWidth: 26, Height: 14},
+		{RecordingWidth: 95, ProcessingWidth: 65, Height: 22},
+		{RecordingWidth: 112, ProcessingWidth: 76, Height: 26},
+		{RecordingWidth: 129, ProcessingWidth: 87, Height: 30},
+		{RecordingWidth: 280, ProcessingWidth: 76, Height: 26},
+		{RecordingWidth: 76, ProcessingWidth: 280, Height: 32},
+		{RecordingWidth: 280, ProcessingWidth: 280, Height: 40},
+	}
+	for _, dims := range candidates {
+		maxPlateW := max(dims.RecordingWidth, max(dims.ProcessingWidth, dims.Height))
+		panelW, panelH := voiceDotPanelSize(dims)
+		if panelW < maxPlateW+2*voiceDotHorizontalMargin || panelH < dims.Height+voiceDotVerticalMargin {
+			t.Fatalf("dims %+v panel %dx%d leaves insufficient non-clipping room", dims, panelW, panelH)
 		}
 		for _, atBottom := range []bool{false, true} {
-			dot, _ := voiceDotHUDBounds(screen, workArea, atBottom)
-			caption := voiceCaptionBoundsForHUDScale(dot, screen, atBottom, scale)
-			pillTop := caption.Y + (voiceCaptionHeight-voiceCaptionPillHeight)/2
-			plateTop := dot.Y + voiceDotPlateTopOffsetScaled(atBottom, scale)
-			gap := voiceCaptionGap
+			dot, _ := voiceDotHUDBoundsForDimensions(screen, workArea, atBottom, dims)
+			if dot.Width != panelW || dot.Height != panelH {
+				t.Fatalf("dims %+v hud bounds = %+v, want size %dx%d", dims, dot, panelW, panelH)
+			}
+			if dot.Y < workArea.Y || dot.Y+dot.Height > workArea.Y+workArea.Height {
+				t.Fatalf("dims %+v bottom=%t hud escapes work area: %+v", dims, atBottom, dot)
+			}
+			topOffset := voiceDotPlateTopOffsetForHeight(atBottom, dot.Height, dims.Height)
+			plateTop := dot.Y + topOffset
 			if atBottom {
-				if plateTop-(pillTop+voiceCaptionPillHeight) != gap {
-					t.Fatalf("size %d bottom caption gap = %d", size, plateTop-(pillTop+voiceCaptionPillHeight))
+				if plateTop+dims.Height != workArea.Y+workArea.Height-voiceDotBottomGap {
+					t.Fatalf("dims %+v bottom plate edge = %d, want %d", dims, plateTop+dims.Height, workArea.Y+workArea.Height-voiceDotBottomGap)
 				}
-			} else if pillTop-(plateTop+plateHeight) != gap {
-				t.Fatalf("size %d top caption gap = %d", size, pillTop-(plateTop+plateHeight))
+				if topOffset < 18 {
+					t.Fatalf("dims %+v bottom plate top headroom = %d, want >= 18", dims, topOffset)
+				}
+			} else {
+				if topOffset != voiceDotGap || plateTop != workArea.Y+voiceDotGap {
+					t.Fatalf("dims %+v top plate = %d (offset %d)", dims, plateTop, topOffset)
+				}
+			}
+			caption := voiceCaptionBoundsForHUDHeight(dot, screen, atBottom, dims.Height)
+			pillTop := caption.Y + (voiceCaptionHeight-voiceCaptionPillHeight)/2
+			if atBottom {
+				if plateTop-(pillTop+voiceCaptionPillHeight) != voiceCaptionGap {
+					t.Fatalf("dims %+v bottom caption gap = %d", dims, plateTop-(pillTop+voiceCaptionPillHeight))
+				}
+			} else if pillTop-(plateTop+dims.Height) != voiceCaptionGap {
+				t.Fatalf("dims %+v top caption gap = %d", dims, pillTop-(plateTop+dims.Height))
 			}
 		}
+	}
+}
+
+func TestVoiceDotDrawRendersCustomDimensionsWithoutBorderClipping(t *testing.T) {
+	renderer, err := dotscope.NewRenderer()
+	if err != nil {
+		t.Fatalf("NewRenderer() error = %v", err)
+	}
+	model, err := dotscope.Open(dotfixture.Library(t, "../.."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(model.Close)
+
+	cases := []struct {
+		name   string
+		dims   voiceDotDimensions
+		bottom bool
+		phase  bridge.Phase
+		wantW  int
+	}{
+		{name: "min-top-recording", dims: voiceDotDimensions{RecordingWidth: 40, ProcessingWidth: 26, Height: 14}, bottom: false, phase: bridge.PhaseCapturing, wantW: 40},
+		{name: "wide-top-recording", dims: voiceDotDimensions{RecordingWidth: 280, ProcessingWidth: 80, Height: 26}, bottom: false, phase: bridge.PhaseCapturing, wantW: 280},
+		{name: "wide-top-processing", dims: voiceDotDimensions{RecordingWidth: 280, ProcessingWidth: 80, Height: 26}, bottom: false, phase: bridge.PhaseDraining, wantW: 80},
+		{name: "max-bottom-recording", dims: voiceDotDimensions{RecordingWidth: 280, ProcessingWidth: 280, Height: 40}, bottom: true, phase: bridge.PhaseCapturing, wantW: 280},
+	}
+	for idx, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			token := voiceInterimTestToken(t, uint64(idx+10))
+			frame := voiceOverlayFrame{
+				Visible:            true,
+				Token:              token,
+				Phase:              bridge.PhaseCapturing,
+				CenteredRMS:        0.15,
+				DotAtBottom:        tc.bottom,
+				DotRecordingWidth:  tc.dims.RecordingWidth,
+				DotProcessingWidth: tc.dims.ProcessingWidth,
+				DotHeight:          tc.dims.Height,
+			}
+			v := &voiceDotView{
+				model:    model,
+				renderer: renderer,
+				visible:  true,
+				bottom:   tc.bottom,
+				dotDims:  tc.dims,
+				read:     func() voiceOverlayFrame { return frame },
+			}
+			now := time.Now()
+			for step := range 90 {
+				v.advance(now.Add(time.Duration(step)*voiceDotPeriod), frame, false)
+			}
+			if tc.phase == bridge.PhaseDraining {
+				frame.Phase = bridge.PhaseDraining
+				for step := 90; step < 180; step++ {
+					v.advance(now.Add(time.Duration(step)*voiceDotPeriod), frame, false)
+				}
+			}
+			panelW, panelH := voiceDotPanelSize(tc.dims)
+			view := ui.NewTester(v.draw, panelW, panelH)
+			img := view.Image()
+
+			// Left, right, and bottom borders must stay transparent; in bottom mode the top border must also stay transparent.
+			for y := 0; y < panelH; y++ {
+				if a := img.RGBAAt(0, y).A; a != 0 {
+					t.Fatalf("left border clipped at y=%d (alpha=%d)", y, a)
+				}
+				if a := img.RGBAAt(panelW-1, y).A; a != 0 {
+					t.Fatalf("right border clipped at y=%d (alpha=%d)", y, a)
+				}
+			}
+			for x := 0; x < panelW; x++ {
+				if a := img.RGBAAt(x, panelH-1).A; a != 0 {
+					t.Fatalf("bottom border clipped at x=%d (alpha=%d)", x, a)
+				}
+				if tc.bottom {
+					if a := img.RGBAAt(x, 0).A; a != 0 {
+						t.Fatalf("top border clipped in bottom mode at x=%d (alpha=%d)", x, a)
+					}
+				}
+			}
+			// Measure opaque plate span along its vertical center line.
+			plateCenterY := voiceDotPlateTopOffsetForHeight(tc.bottom, panelH, tc.dims.Height) + tc.dims.Height/2
+			minX, maxX := panelW, -1
+			for x := 0; x < panelW; x++ {
+				if img.RGBAAt(x, plateCenterY).A >= 200 {
+					if x < minX {
+						minX = x
+					}
+					if x > maxX {
+						maxX = x
+					}
+				}
+			}
+			renderedW := maxX - minX + 1
+			if renderedW < tc.wantW-3 || renderedW > tc.wantW+3 {
+				t.Fatalf("rendered plate width = %d (span %d..%d at y=%d), want ~%d", renderedW, minX, maxX, plateCenterY, tc.wantW)
+			}
+		})
 	}
 }
 
