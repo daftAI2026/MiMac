@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"slices"
+	"sort"
 	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -33,9 +36,9 @@ type historyPress struct {
 
 type dictationHistoryState struct {
 	historyObserved                     *historyPress
-	historyVisibleCount                 int
+	historyList                         ui.ListState
+	historyNext                         *dictationhistory.Cursor
 	historyReadSequence                 uint64
-	historyRefreshPending               bool
 	historyRows                         []historyPanelEntry
 	historyPlayback                     historyPlaybackState
 	historyError                        string
@@ -183,14 +186,22 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 		if err == nil {
 			err = store.Save(r, wav)
 		}
-		s.historyMutationFinished(err)
+		s.historyMutationFinished(store, r.ID, false, err)
 	})
 	if !press.saved && wav != nil {
 		clear(wav.Samples)
 	}
 }
 
-func (s *shell) historyMutationFinished(err error) {
+// Apply a single committed change. A long scroll position survives a new
+// dictation, retranscription, or deletion without rereading older pages.
+func (s *shell) historyMutationFinished(store *dictationhistory.Store, id string, removed bool, err error) {
+	var row historyPanelEntry
+	if err == nil && !removed {
+		var record dictationhistory.Record
+		record, err = store.Get(id)
+		row = historyRow(record)
+	}
 	post := s.audioPost
 	if post == nil {
 		post = mygo.RunOnMain
@@ -203,8 +214,36 @@ func (s *shell) historyMutationFinished(err error) {
 			s.setHistoryError("听写记录未能保存更改")
 			return
 		}
-		s.refreshHistoryPanel()
+		if s.page != pageHistory || s.window == nil {
+			return
+		}
+		if removed {
+			for i, entry := range s.historyRows {
+				if entry.ID == id {
+					s.historyRows = slices.Delete(s.historyRows, i, i+1)
+					break
+				}
+			}
+		} else {
+			s.mergeHistoryRow(row)
+		}
+		s.window.Invalidate()
 	})
+}
+
+// A change older than the loaded range will appear as soon as the user
+// scrolls to its page. Rows are ordered by the same key as the store cursor.
+func (s *shell) mergeHistoryRow(row historyPanelEntry) {
+	at := sort.Search(len(s.historyRows), func(i int) bool {
+		e := s.historyRows[i]
+		return e.CreatedAt.Before(row.CreatedAt) || e.CreatedAt.Equal(row.CreatedAt) && e.ID <= row.ID
+	})
+	if at < len(s.historyRows) && s.historyRows[at].ID == row.ID {
+		s.historyRows[at] = row
+	} else if cursor := s.historyNext; cursor == nil || row.CreatedAt.After(cursor.StartedAt) ||
+		row.CreatedAt.Equal(cursor.StartedAt) && row.ID >= cursor.ID {
+		s.historyRows = slices.Insert(s.historyRows, at, row)
+	}
 }
 
 func (s *shell) updateHistoryTranscript(p *historyPress, text string, source dictationhistory.TranscriptSource) {
@@ -215,12 +254,12 @@ func (s *shell) updateHistoryTranscript(p *historyPress, text string, source dic
 		if err == nil {
 			err = store.UpdateTranscript(p.id, text, source)
 		}
-		s.historyMutationFinished(err)
+		s.historyMutationFinished(store, p.id, false, err)
 	})
 }
 
 func historyRow(r dictationhistory.Record) historyPanelEntry {
-	row := historyPanelEntry{ID: r.ID, CreatedAt: r.CreatedAt, ToolName: r.ToolName, Text: r.Transcript, RecordingAvailable: r.HasAudio}
+	row := historyPanelEntry{ID: r.ID, CreatedAt: r.StartedAt, ToolName: r.ToolName, Text: r.Transcript, RecordingAvailable: r.HasAudio}
 	switch r.TranscriptSource {
 	case dictationhistory.TranscriptSourceEditorCommit:
 		row.EditorConfirmed = true
@@ -237,12 +276,12 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 }
 
 func (s *shell) refreshHistoryPanel() {
+	s.readHistoryPage(nil)
+}
+
+func (s *shell) readHistoryPage(before *dictationhistory.Cursor) {
 	win := s.window
-	if s.page != pageHistory || win == nil {
-		return
-	}
-	if s.historyLoading {
-		s.historyRefreshPending = true
+	if s.closing || s.page != pageHistory || win == nil || s.historyLoading {
 		return
 	}
 	s.historyReadSequence++
@@ -250,11 +289,12 @@ func (s *shell) refreshHistoryPanel() {
 	s.historyLoading = true
 	if !s.queueHistory(func(store *dictationhistory.Store, err error) {
 		var rows []historyPanelEntry
+		var next *dictationhistory.Cursor
 		if err == nil {
-			var all []dictationhistory.Record
-			all, err = store.List()
-			for _, r := range all {
-				rows = append(rows, historyRow(r))
+			var records []dictationhistory.Record
+			records, next, err = store.ListPage(before, historyPageSize)
+			for _, record := range records {
+				rows = append(rows, historyRow(record))
 			}
 		}
 		mygo.RunOnMain(func() {
@@ -262,15 +302,19 @@ func (s *shell) refreshHistoryPanel() {
 				return
 			}
 			s.historyLoading = false
-			if s.historyRefreshPending {
-				s.historyRefreshPending = false
-				s.refreshHistoryPanel()
-			}
 			if err != nil {
 				s.setHistoryError("暂时无法读取听写记录")
 				return
 			}
-			s.historyRows = rows
+			if before == nil {
+				s.historyRows = rows
+			} else {
+				s.historyRows = append(s.historyRows, rows...)
+			}
+			s.historyNext = next
+			if s.historyError == "暂时无法读取听写记录" {
+				s.historyError = ""
+			}
 			win.Invalidate()
 		})
 	}) {
@@ -337,7 +381,7 @@ func (s *shell) historyPanelActions() historyPanelActions {
 				if err == nil {
 					err = store.Delete(id)
 				}
-				s.historyMutationFinished(err)
+				s.historyMutationFinished(store, id, true, err)
 			})
 		},
 		TranscribeWithApple: s.transcribeHistoryRecording,
@@ -377,7 +421,7 @@ func (s *shell) transcribeHistoryRecording(id string) {
 					if err == nil {
 						err = store.UpdateTranscript(id, text, dictationhistory.TranscriptSourceUserLocal)
 					}
-					s.historyMutationFinished(err)
+					s.historyMutationFinished(store, id, false, err)
 				})
 			})
 		}()

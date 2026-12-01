@@ -99,9 +99,11 @@ type Options struct {
 }
 
 type Store struct {
-	root string
-	opts Options
-	mu   sync.Mutex
+	root         string
+	opts         Options
+	mu           sync.Mutex
+	indexNames   []string
+	indexModTime time.Time
 }
 
 type recordFile struct {
@@ -123,8 +125,8 @@ func NewID() (string, error) {
 }
 
 // Open creates or opens a store at root and enforces private directory modes.
-// It cleans only staging files older than a day, so another live Store handle
-// cannot lose an in-progress write, then applies the supplied retention policy.
+// It cleans only root-level staging files older than a day, repairs the small
+// filename ordering index, then applies the supplied retention policy.
 func Open(root string, opts Options) (*Store, error) {
 	if strings.TrimSpace(root) == "" || opts.MaxAge < 0 || opts.MaxEntries < 0 || opts.MaxAudioBytes < 0 {
 		return nil, fmt.Errorf("dictationhistory: invalid store options or root")
@@ -142,6 +144,9 @@ func Open(root string, opts Options) (*Store, error) {
 	}
 	s := &Store{root: abs, opts: opts}
 	if err := s.cleanupStagingLocked(); err != nil {
+		return nil, err
+	}
+	if err := s.ensureIndexLocked(); err != nil {
 		return nil, err
 	}
 	if err := s.applyRetentionLocked(time.Now()); err != nil {
@@ -219,6 +224,10 @@ func (s *Store) Save(record Record, wav *WAV) error {
 	if err := syncDirectory(s.root); err != nil {
 		return fmt.Errorf("dictationhistory: sync store after record commit: %w", err)
 	}
+	if err := createIndexKey(filepath.Join(s.root, historyIndexDirectory), record.StartedAt, record.ID, true); err != nil {
+		return fmt.Errorf("dictationhistory: record saved but index update failed: %w", err)
+	}
+	s.invalidateIndexNames()
 	if err := s.applyRetentionLocked(now); err != nil {
 		return fmt.Errorf("dictationhistory: record saved but retention failed: %w", err)
 	}
@@ -392,7 +401,14 @@ func (s *Store) Delete(id string) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("dictationhistory: delete record: %w", err)
 	}
-	return syncDirectory(s.root)
+	if err := syncDirectory(s.root); err != nil {
+		return err
+	}
+	if err := removeIndexKeysForID(s.root, id); err != nil {
+		return err
+	}
+	s.invalidateIndexNames()
+	return nil
 }
 
 func (s *Store) applyRetentionLocked(now time.Time) error {
@@ -415,7 +431,7 @@ func (s *Store) applyRetentionLocked(now time.Time) error {
 	removedRecords := false
 	for _, record := range oldestFirst {
 		if s.opts.MaxAge > 0 && record.StartedAt.Before(cutoff) {
-			if err := s.deleteRecordLocked(record.ID); err != nil {
+			if err := s.deleteRecordLocked(record); err != nil {
 				return err
 			}
 			removedRecords = true
@@ -426,7 +442,7 @@ func (s *Store) applyRetentionLocked(now time.Time) error {
 	if s.opts.MaxEntries > 0 && len(kept) > s.opts.MaxEntries {
 		remove := len(kept) - s.opts.MaxEntries
 		for _, record := range kept[:remove] {
-			if err := s.deleteRecordLocked(record.ID); err != nil {
+			if err := s.deleteRecordLocked(record); err != nil {
 				return err
 			}
 			removedRecords = true
@@ -593,7 +609,8 @@ func (s *Store) readRecordLocked(id string) (Record, error) {
 	return record, nil
 }
 
-func (s *Store) deleteRecordLocked(id string) error {
+func (s *Store) deleteRecordLocked(record Record) error {
+	id := record.ID
 	dir := filepath.Join(s.root, id)
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -608,6 +625,10 @@ func (s *Store) deleteRecordLocked(id string) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("dictationhistory: remove record for retention: %w", err)
 	}
+	if err := removeIndexKey(s.root, record.StartedAt, id); err != nil {
+		return err
+	}
+	s.invalidateIndexNames()
 	return nil
 }
 
@@ -619,15 +640,19 @@ func (s *Store) cleanupStagingLocked() error {
 	removed := false
 	now := time.Now()
 	for _, entry := range entries {
-		path := filepath.Join(s.root, entry.Name())
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("dictationhistory: inspect history entry: %w", err)
-		}
-		if strings.HasPrefix(entry.Name(), ".pending-") && stale(info.ModTime(), now) {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".pending-") || (strings.HasPrefix(name, ".record-") && strings.HasSuffix(name, ".tmp")) {
+			info, err := entry.Info()
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("dictationhistory: inspect staging entry: %w", err)
+			}
+			if !stale(info.ModTime(), now) {
+				continue
+			}
+			path := filepath.Join(s.root, name)
 			if info.Mode()&os.ModeSymlink != 0 {
 				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 					return fmt.Errorf("dictationhistory: remove stale staging link: %w", err)
@@ -638,34 +663,6 @@ func (s *Store) cleanupStagingLocked() error {
 				}
 			} else if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("dictationhistory: remove stale staging file: %w", err)
-			}
-			removed = true
-			continue
-		}
-		if !validID(entry.Name()) || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			continue
-		}
-		tempFiles, err := os.ReadDir(path)
-		if err != nil {
-			return fmt.Errorf("dictationhistory: scan record temp files: %w", err)
-		}
-		for _, temp := range tempFiles {
-			if !strings.HasPrefix(temp.Name(), ".record-") || !strings.HasSuffix(temp.Name(), ".tmp") {
-				continue
-			}
-			tempPath := filepath.Join(path, temp.Name())
-			tempInfo, err := os.Lstat(tempPath)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return fmt.Errorf("dictationhistory: inspect record temp: %w", err)
-			}
-			if !stale(tempInfo.ModTime(), now) {
-				continue
-			}
-			if err := os.Remove(tempPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("dictationhistory: remove stale record temp: %w", err)
 			}
 			removed = true
 		}
@@ -833,7 +830,9 @@ func writeFileExclusive(path string, data []byte) error {
 
 func writeAtomicFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	temporary, err := os.CreateTemp(dir, ".record-*.tmp")
+	root := filepath.Dir(dir)
+	name := filepath.Base(dir)
+	temporary, err := os.CreateTemp(root, ".record-"+name+"-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -861,7 +860,10 @@ func writeAtomicFile(path string, data []byte) error {
 		return err
 	}
 	keep = true
-	return syncDirectory(dir)
+	if err := syncDirectory(dir); err != nil {
+		return err
+	}
+	return syncDirectory(root)
 }
 
 func writeWAVExclusive(dir string, header [wavHeaderBytes]byte, samples []int16) error {

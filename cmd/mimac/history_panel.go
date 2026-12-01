@@ -53,24 +53,37 @@ func (s *shell) showHistoryPanel() {
 
 func (s *shell) closeHistoryPage() {
 	s.stopHistoryPlayback()
-	s.historyVisibleCount = 0
+	s.historyList = ui.ListState{}
+	s.historyNext = nil
+	s.historyReadSequence++
 	s.historyRows = nil
 	s.historyLoading = false
-	s.historyRefreshPending = false
 }
 
 func (s *shell) historySettings(c *ui.Context, a appearance) {
 	actions := s.historyPanelActions()
 	snapshot := actions.Snapshot()
-	historyRetentionSection(c, a, actions, snapshot)
-	visible := min(len(snapshot.Entries), max(historyPageSize, s.historyVisibleCount))
-	more := len(snapshot.Entries) > visible
-	snapshot.Entries = snapshot.Entries[:visible]
-	historyEntriesSection(c, a, s.window, actions, snapshot)
-	if more && appButton(c, a, "显示更早的记录", false).Clicked() {
-		s.historyVisibleCount = visible + historyPageSize
-		c.Invalidate()
+	s.historyList.NearEnd = 6
+	s.historyList.EndReached = nil
+	if s.historyNext != nil {
+		s.historyList.EndReached = func(int) { s.readHistoryPage(s.historyNext) }
 	}
+	ui.List(c, &s.historyList, 2+len(snapshot.Entries)).Fill().Gap(spaceSM).ItemKey(func(i int) any {
+		if i < 2 {
+			return i
+		}
+		return snapshot.Entries[i-2].ID
+	}).Rows(func(row ui.ListRow) {
+		switch row.Index {
+		case 0:
+			historyRetentionSection(row.Context, a, actions, snapshot)
+		case 1:
+			historyListHeader(row.Context, a, snapshot)
+		default:
+			entry := snapshot.Entries[row.Index-2]
+			historyEntryCard(row.Context, a, s.window, actions, entry, snapshot.Busy, snapshot.PlayingID == entry.ID)
+		}
+	})
 }
 
 func historyRetentionSection(c *ui.Context, a appearance, actions historyPanelActions, snapshot historyPanelSnapshot) {
@@ -95,7 +108,7 @@ func historyRetentionRow(c *ui.Context, a appearance, label, key string, value b
 	})
 }
 
-func historyEntriesSection(c *ui.Context, a appearance, window *mygo.Window, actions historyPanelActions, snapshot historyPanelSnapshot) {
+func historyListHeader(c *ui.Context, a appearance, snapshot historyPanelSnapshot) {
 	ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "记录").FontSize(a.fonts.body).FontWeight(600).Grow(1)
@@ -119,13 +132,7 @@ func historyEntriesSection(c *ui.Context, a appearance, window *mygo.Window, act
 			settingsGroup(c, a, func() {
 				ui.Text(c, message).FillWidth().MinWidth(0).Padding(spaceMD, 0).FontSize(a.fonts.body).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 			})
-			return
 		}
-		ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
-			for _, entry := range snapshot.Entries {
-				historyEntryCard(c.Key("history/"+entry.ID), a, window, actions, entry, snapshot.Busy, snapshot.PlayingID == entry.ID)
-			}
-		})
 	})
 }
 

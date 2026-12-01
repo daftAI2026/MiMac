@@ -100,6 +100,10 @@ func (s *shell) settings(c *ui.Context) {
 					s.aboutSettings(c, a)
 					return
 				}
+				if s.page == pageHistory {
+					s.historySettings(c, a)
+					return
+				}
 				if s.page == pageMappings {
 					s.mappingSettings(c, a)
 					return
@@ -111,8 +115,6 @@ func (s *shell) settings(c *ui.Context) {
 							s.deviceSettings(c, a)
 						case pageVoice:
 							s.voiceSettings(c, a)
-						case pageHistory:
-							s.historySettings(c, a)
 						case pagePlugins:
 							s.pluginSettings(c, a)
 						}

@@ -76,6 +76,7 @@
       "cmd/mimac/history_panel.go",
       "cmd/mimac/history_playback.go",
       "internal/dictationhistory/store.go",
+      "internal/dictationhistory/index.go",
       "cmd/mimac/prepared_audio.go",
       "cmd/mimac/voice_io_trace.go",
       "cmd/mimac/voice_presentation.go",

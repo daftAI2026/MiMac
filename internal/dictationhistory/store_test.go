@@ -270,10 +270,11 @@ func TestOpenCleansOnlyIncompleteStagingDirectories(t *testing.T) {
 	if err := os.Mkdir(live, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, id, ".record-active.tmp"), []byte("partial metadata"), 0o600); err != nil {
+	staleMetadata := filepath.Join(root, ".record-"+id+"-crash.tmp")
+	if err := os.WriteFile(staleMetadata, []byte("partial metadata"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(filepath.Join(root, id, ".record-active.tmp"), old, old); err != nil {
+	if err := os.Chtimes(staleMetadata, old, old); err != nil {
 		t.Fatal(err)
 	}
 	store, err = Open(root, Options{})
@@ -286,7 +287,7 @@ func TestOpenCleansOnlyIncompleteStagingDirectories(t *testing.T) {
 	if _, err := os.Stat(live); err != nil {
 		t.Fatalf("live staging directory was removed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, id, ".record-active.tmp")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(staleMetadata); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stale metadata temp remains: %v", err)
 	}
 	if records, err := store.List(); err != nil || len(records) != 1 {
