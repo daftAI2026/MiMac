@@ -140,7 +140,7 @@ func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft fu
 		status := markedTextWatchStatusForError(verifiedErr)
 		report(status)
 		if updateEligibility != nil && errors.Is(verifiedErr, errMarkedRangeUnsupported) {
-			followUnobservableComposition(ctx, field, released, updateEligibility, report)
+			followCaptionEligibility(ctx, field, released, updateEligibility, report, false)
 		}
 		return
 	}
@@ -149,15 +149,16 @@ func watchMarkedField(ctx context.Context, api *nativeAPI, pid int32, onDraft fu
 		return
 	}
 	report(MarkedTextWatchActive)
-	if onDraft == nil && committed == nil && updateEligibility == nil {
+	if onDraft == nil && committed == nil {
+		followCaptionEligibility(ctx, field, released, updateEligibility, report, true)
 		return
 	}
 	if textUnavailable := followMarkedComposition(ctx, field, onDraft, report, released, committed, updateEligibility); textUnavailable && updateEligibility != nil {
-		followUnobservableComposition(ctx, field, released, updateEligibility, report)
+		followCaptionEligibility(ctx, field, released, updateEligibility, report, false)
 	}
 }
 
-func followUnobservableComposition(ctx context.Context, field markedTextField, released func() bool, updateEligibility func(bool), report func(MarkedTextWatchStatus)) {
+func followCaptionEligibility(ctx context.Context, field markedTextField, released func() bool, updateEligibility func(bool), report func(MarkedTextWatchStatus), checkRange bool) {
 	if updateEligibility == nil {
 		return
 	}
@@ -171,6 +172,18 @@ func followUnobservableComposition(ctx context.Context, field markedTextField, r
 		if status := field.capabilityFocusStatus(); status != MarkedTextWatchActive {
 			report(status)
 			return
+		}
+		if checkRange {
+			marked, err := field.markedRange()
+			switch {
+			case errors.Is(err, errMarkedRangeUnsupported):
+				checkRange = false
+			case err != nil:
+				report(markedTextWatchStatusForError(field.errorWithFocus(err)))
+				return
+			case marked.length > 0:
+				return
+			}
 		}
 		updateEligibility(true)
 		select {

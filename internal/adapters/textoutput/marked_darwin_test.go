@@ -517,7 +517,7 @@ func TestUnsupportedCapabilityWithdrawsWhenFocusChanges(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		followUnobservableComposition(ctx, field, nil, update, func(MarkedTextWatchStatus) {})
+		followCaptionEligibility(ctx, field, nil, update, func(MarkedTextWatchStatus) {}, false)
 	}()
 	select {
 	case got := <-updates:
@@ -573,7 +573,7 @@ func TestUnsupportedCapabilityStaysIneligibleWhenEditableStateIsUnknownOrRelease
 				updates = append(updates, eligible)
 			})
 			update(false)
-			followUnobservableComposition(ctx, field, func() bool { return tc.released }, update, func(MarkedTextWatchStatus) {})
+			followCaptionEligibility(ctx, field, func() bool { return tc.released }, update, func(MarkedTextWatchStatus) {}, false)
 			for _, eligible := range updates {
 				if eligible {
 					t.Fatalf("unverified state became eligible: %v", updates)
@@ -602,7 +602,7 @@ func TestUnsupportedCapabilityWithdrawsAtRelease(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		followUnobservableComposition(ctx, field, released.Load, update, func(MarkedTextWatchStatus) {})
+		followCaptionEligibility(ctx, field, released.Load, update, func(MarkedTextWatchStatus) {}, false)
 	}()
 	select {
 	case got := <-updates:
@@ -894,5 +894,18 @@ func TestLocalCaptionsInVerifiedFieldUntilFirstNativeDraft(t *testing.T) {
 				t.Fatalf("read editor text from an empty composition: %v", m.parameterQueries)
 			}
 		})
+	}
+}
+
+func TestCaptionEligibilityOnlyNeverReadsCompositionText(t *testing.T) {
+	m := newMarkedMockAX("字", nativeRange{}, nativeRange{length: 1})
+	m.editableKnown, m.editable = true, true
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var events []bool
+	followCaptionEligibility(ctx, m.newField(t, 0), nil, func(v bool) { events = append(events, v) },
+		func(MarkedTextWatchStatus) {}, true)
+	if len(events) != 2 || !events[0] || events[1] || len(m.parameterQueries) > 0 {
+		t.Fatalf("events = %v, queried text ranges = %v", events, m.parameterQueries)
 	}
 }
