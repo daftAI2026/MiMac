@@ -28,8 +28,8 @@ type hostPreferences struct {
 	VoicePresentation        voicePresentationMode `json:"voice_presentation"`
 	ShowLiveText             bool                  `json:"show_live_text,omitempty"`
 	LocalCaptionFallback     bool                  `json:"local_caption_fallback,omitempty"`
-	KeepDictationText        bool                  `json:"keep_dictation_text,omitempty"`
-	KeepDictationAudio       bool                  `json:"keep_dictation_audio,omitempty"`
+	KeepDictationText        bool                  `json:"keep_dictation_text"`
+	KeepDictationAudio       bool                  `json:"keep_dictation_audio"`
 	DotAtBottom              bool                  `json:"dot_at_bottom,omitempty"`
 	DotColor                 int                   `json:"dot_color,omitempty"`
 	DotSize                  int                   `json:"dot_size,omitempty"`
@@ -68,7 +68,7 @@ type preferencesDocument struct {
 func defaultHostPreferences() hostPreferences {
 	return hostPreferences{
 		Version: preferencesVersion, VoicePresentation: voicePresentationMiMacSphere,
-		Appearance: mygo.ThemeSystem,
+		Appearance: mygo.ThemeSystem, KeepDictationText: true, KeepDictationAudio: true,
 	}
 }
 
@@ -103,6 +103,7 @@ func readHostPreferences(path string) (hostPreferences, error) {
 
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
+	// Earlier versions omitted false. Preserve the choices of an existing profile.
 	var doc preferencesDocument
 	if err := d.Decode(&doc); err != nil {
 		return hostPreferences{}, err
@@ -273,6 +274,10 @@ func (s *shell) loadPreferences() {
 		} else {
 			p.value = value
 		}
+	}
+	if p.loadFailed {
+		p.value.KeepDictationText = false
+		p.value.KeepDictationAudio = false
 	}
 	s.setDockActivationPolicy(p.value.ShowInDock)
 }

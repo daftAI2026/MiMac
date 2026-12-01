@@ -19,6 +19,8 @@ type State struct {
 	VoicePresentation int
 	// ShowLiveText is an independent dot-bar interim caption preference.
 	ShowLiveText         bool
+	KeepDictationText    bool
+	KeepDictationAudio   bool
 	LocalCaptionFallback bool
 	CanUseLocalCaptions  bool
 	// OnlyShowMiMacVoicePrompt is a global opt-in. Only the selected tool's
@@ -59,6 +61,8 @@ type PermissionRow struct {
 // Callbacks report user changes to the host. The host applies changes and
 // calls Update with the actual resulting state.
 type Callbacks struct {
+	KeepDictationText        func(bool)
+	KeepDictationAudio       func(bool)
 	Login                    func(bool)
 	Dock                     func(bool)
 	VoicePresentation        func(int)

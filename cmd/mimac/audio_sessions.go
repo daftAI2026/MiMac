@@ -73,7 +73,10 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 		}
 		h.prepareMu.Lock()
 		if val, ok := h.historyPresses.LoadAndDelete(e.Token); ok {
-			if p := val.(*historyPress); p.cancel != nil {
+			if p := val.(*historyPress); p.cancel != nil && !p.awaitingCommit.Load() {
+				// A successful completion opens the bounded settlement window in
+				// storeHistoryCompletion. Keep that exact-field observer alive only
+				// for this confirmed drain; cancellation paths retire it immediately.
 				p.cancel()
 			}
 		}

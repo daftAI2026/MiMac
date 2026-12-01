@@ -84,6 +84,7 @@ flowchart LR
     drain -->|Apple / Hex 返回完整文本| finalTarget["在完成回执入主线程队列前固定当前输入框与选区"]
     finalTarget --> finalResult["Host 按 SessionToken 接收本句结果"]
     targetInput -.->|原字段在组字结束后逐字确认，只读回执| finalResult
+    completion -.->|正常排空后仍接收同一次的编辑器回执；取消及下一按结束观察| finalResult
     continuedCapture -.->|完整音频经本机恢复| finalResult
     finalResult -->|本次已开启文字保存| history
     finalResult -->|开了点阵字幕；同一可见会话| finalCaption["本句最终字幕"]

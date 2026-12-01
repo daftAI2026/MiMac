@@ -23,6 +23,7 @@ import (
 type historyPress struct {
 	token                 bridge.SessionToken
 	released              atomic.Bool
+	awaitingCommit        atomic.Bool
 	observed              context.Context
 	cancel                context.CancelFunc
 	finalText             string
@@ -33,6 +34,8 @@ type historyPress struct {
 	text, audio, direct   bool
 	textEpoch, audioEpoch uint64
 }
+
+type dictationCommitWatcher func(context.Context, func() bool, func(string), func(string), func(bool))
 
 type dictationHistoryState struct {
 	historyObserved                     *historyPress
@@ -50,6 +53,10 @@ type dictationHistoryState struct {
 }
 
 func (s *shell) beginHistoryPress(token bridge.SessionToken) *historyPress {
+	return s.beginHistoryPressWithObserver(token, textoutput.WatchDictationCommitWithEligibility)
+}
+
+func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch dictationCommitWatcher) *historyPress {
 	s.stopHistoryObservation()
 	prefs := s.preferencesState.value
 	tool := s.selectedVoiceTool()
@@ -75,14 +82,18 @@ func (s *shell) beginHistoryPress(token bridge.SessionToken) *historyPress {
 	if native && (press.text || captions) {
 		press.observed, press.cancel = context.WithCancel(context.Background())
 		s.historyObserved = press
+		post := s.audioPost
+		if post == nil {
+			post = mygo.RunOnMain
+		}
 		var onEligibility func(bool)
 		if c := s.audioSession.localCaptionFor(token); c != nil {
 			onEligibility = c.SetEligible
 		}
-		textoutput.WatchDictationCommitWithEligibility(press.observed, press.released.Load, func(draft string) {
+		watch(press.observed, press.released.Load, func(draft string) {
 			s.voiceOverlay.interim.publish(press.observed, token, "", draft)
 		}, func(text string) {
-			mygo.RunOnMain(func() {
+			post(func() {
 				if !s.closing && press.observed.Err() == nil && s.historyObserved == press {
 					s.acceptDictationFinal(token, press, text, dictationhistory.TranscriptSourceEditorCommit)
 				}
@@ -141,11 +152,16 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 		}
 		return
 	}
+	awaitingCommit := c.Err == nil && !c.CleanupFailed
+	press.awaitingCommit.Store(awaitingCommit)
 	if press.cancel != nil {
-		if c.Err != nil {
+		if !awaitingCommit {
 			press.cancel()
 		} else {
-			time.AfterFunc(2*time.Second, press.cancel)
+			time.AfterFunc(2*time.Second, func() {
+				press.awaitingCommit.Store(false)
+				press.cancel()
+			})
 		}
 	}
 
@@ -270,7 +286,10 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 		row.TranscriptSource = "Apple 本机转写"
 	}
 	if r.TranscriptState == dictationhistory.TranscriptUnobservedInputMethod {
-		row.DeliveryStatus = "未收到输入法的最终文字"
+		row.DeliveryStatus = "本次听写尚未取得文字"
+		if r.HasAudio {
+			row.DeliveryStatus = "已保留录音，尚未取得文字"
+		}
 	}
 	return row
 }
@@ -360,8 +379,6 @@ func (s *shell) historyPanelActions() historyPanelActions {
 			return historyPanelSnapshot{TextEnabled: p.KeepDictationText, AudioEnabled: p.KeepDictationAudio, Loading: s.historyLoading,
 				Busy: s.historyTranscribing, Error: s.historyError, PlayingID: s.historyPlayback.playingID, Entries: s.historyRows}
 		},
-		SetTextEnabled:  func(on bool) { s.setHistoryRetention(false, on) },
-		SetAudioEnabled: func(on bool) { s.setHistoryRetention(true, on) },
 		CopyText: func(id string) {
 			for _, r := range s.historyRows {
 				if r.ID == id && r.Text != "" {

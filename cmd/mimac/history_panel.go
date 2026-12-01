@@ -32,8 +32,6 @@ type historyPanelSnapshot struct {
 
 type historyPanelActions struct {
 	Snapshot            func() historyPanelSnapshot
-	SetTextEnabled      func(bool)
-	SetAudioEnabled     func(bool)
 	CopyText            func(string)
 	PlayRecording       func(string)
 	DeleteEntry         func(string)
@@ -68,54 +66,30 @@ func (s *shell) historySettings(c *ui.Context, a appearance) {
 	if s.historyNext != nil {
 		s.historyList.EndReached = func(int) { s.readHistoryPage(s.historyNext) }
 	}
-	ui.List(c, &s.historyList, 2+len(snapshot.Entries)).Fill().Gap(spaceSM).ItemKey(func(i int) any {
-		if i < 2 {
+	header := 0
+	if len(snapshot.Entries) == 0 || snapshot.Loading || snapshot.Error != "" || snapshot.Status != "" {
+		header = 1
+	}
+	ui.List(c, &s.historyList, header+len(snapshot.Entries)).Fill().Gap(spaceSM).ItemKey(func(i int) any {
+		if i < header {
 			return i
 		}
-		return snapshot.Entries[i-2].ID
+		return snapshot.Entries[i-header].ID
 	}).Rows(func(row ui.ListRow) {
-		switch row.Index {
-		case 0:
-			historyRetentionSection(row.Context, a, actions, snapshot)
-		case 1:
+		if row.Index < header {
 			historyListHeader(row.Context, a, snapshot)
-		default:
-			entry := snapshot.Entries[row.Index-2]
-			historyEntryCard(row.Context, a, s.window, actions, entry, snapshot.Busy, snapshot.PlayingID == entry.ID)
+			return
 		}
-	})
-}
-
-func historyRetentionSection(c *ui.Context, a appearance, actions historyPanelActions, snapshot historyPanelSnapshot) {
-	ui.Column(c).FillWidth().Gap(spaceSM).Children(func() {
-		ui.Text(c, "保存选项").FontSize(a.fonts.body).FontWeight(600).Padding(0, settingsRowInset).Role(ui.RoleHeading).Level(2)
-		settingsGroup(c, a, func() {
-			ui.Column(c).FillWidth().MinWidth(0).Children(func() {
-				historyRetentionRow(c, a, "保存最终文字", "history-save-text", snapshot.TextEnabled, actions.SetTextEnabled)
-				sectionLine(c, a)
-				historyRetentionRow(c, a, "保留录音", "history-save-audio", snapshot.AudioEnabled, actions.SetAudioEnabled)
-			})
-		})
-	})
-}
-
-func historyRetentionRow(c *ui.Context, a appearance, label, key string, value bool, set func(bool)) {
-	ui.Row(c).FillWidth().MinHeight(settingsRowHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
-		ui.Text(c, label).Grow(1).FontSize(a.fonts.body)
-		if ui.Switch(c.Key(key), &value).Label(label).Disabled(set == nil).Shrink(0).Changed() && set != nil {
-			set(value)
-		}
+		entry := snapshot.Entries[row.Index-header]
+		historyEntryCard(row.Context, a, s.window, actions, entry, snapshot.Busy, snapshot.PlayingID == entry.ID)
 	})
 }
 
 func historyListHeader(c *ui.Context, a appearance, snapshot historyPanelSnapshot) {
 	ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
-		ui.Row(c).FillWidth().Padding(sectionGap-spaceSM, settingsRowInset, 0, settingsRowInset).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "记录").FontSize(a.fonts.body).FontWeight(600).Role(ui.RoleHeading).Level(2).Grow(1)
-			if snapshot.Loading {
-				ui.Text(c, "正在读取").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-			}
-		})
+		if snapshot.Loading && len(snapshot.Entries) != 0 {
+			ui.Text(c, "正在读取").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+		}
 		if snapshot.Error != "" {
 			ui.Text(c, snapshot.Error).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
 		}
@@ -127,7 +101,7 @@ func historyListHeader(c *ui.Context, a appearance, snapshot historyPanelSnapsho
 			if snapshot.Loading {
 				message = "正在读取听写记录…"
 			} else if snapshot.Error == "" && !snapshot.TextEnabled && !snapshot.AudioEnabled {
-				message = "开启文字或录音保存后，新记录会显示在这里。"
+				message = "在「通用」中开启文字或录音保存后，新记录会显示在这里。"
 			}
 			settingsGroup(c, a, func() {
 				ui.Text(c, message).FillWidth().MinWidth(0).Padding(spaceMD, 0).FontSize(a.fonts.body).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
@@ -144,30 +118,29 @@ func historyEntryCard(c *ui.Context, a appearance, window *mygo.Window, actions 
 				if entry.ToolName != "" {
 					ui.Text(c, entry.ToolName).SingleLine().Shrink(1).MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 				}
+				ui.Box(c).Grow(1)
+				historyEntryActions(c, a, window, actions, entry, busy, playing)
 			})
 			if strings.TrimSpace(entry.Text) != "" {
 				ui.Text(c, entry.Text).FillWidth().MinWidth(0).FontSize(a.fonts.body)
+			} else if entry.DeliveryStatus != "" {
+				ui.Text(c, entry.DeliveryStatus).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 			} else if entry.RecordingAvailable {
 				ui.Text(c, "仅录音").FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 			} else {
 				ui.Text(c, "此记录没有可显示的正文或录音。").FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 			}
-			if entry.DeliveryStatus != "" {
-				ui.Text(c, entry.DeliveryStatus).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-			}
 			if entry.TranscriptSource != "" && entry.TranscriptSource != entry.ToolName {
 				ui.Text(c, "文字来源："+entry.TranscriptSource).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 			}
-			ui.Row(c).FillWidth().Gap(spaceSM).Children(func() {
-				historyEntryActions(c, a, window, actions, entry, busy, playing)
-			})
 		})
 	})
 }
 
 func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actions historyPanelActions, entry historyPanelEntry, busy, playing bool) {
-	if strings.TrimSpace(entry.Text) != "" && actions.CopyText != nil {
-		if appButton(c, a, "复制文字", busy).Clicked() && !busy {
+	if actions.CopyText != nil {
+		canCopy := strings.TrimSpace(entry.Text) != ""
+		if appButton(c, a, "复制文字", !canCopy || busy).Clicked() && canCopy && !busy {
 			actions.CopyText(entry.ID)
 			c.Invalidate()
 		}

@@ -19,8 +19,8 @@ func TestHistoryPressOwnsOneRecordingAndOneFinal(t *testing.T) {
 	s.historyJobs = make(chan func(*dictationhistory.Store, error), 4)
 	s.preferencesState.value = defaultHostPreferences()
 	s.preferencesState.path = filepath.Join(t.TempDir(), "preferences.json")
-	if s.beginHistoryPress(bridge.SessionToken{}) != nil {
-		t.Fatal("fresh install retained history")
+	if !s.preferencesState.value.KeepDictationText || !s.preferencesState.value.KeepDictationAudio {
+		t.Fatal("fresh install must enable both history options")
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
 	if err != nil {
@@ -173,6 +173,122 @@ func TestTextRetentionTogglePreservesActiveCaptionObservation(t *testing.T) {
 	s.configureVoiceInterim()
 	if ctx.Err() == nil || s.historyObserved != nil {
 		t.Fatal("observation remained after both consumers stopped")
+	}
+}
+
+func TestReleasedHistoryObserverSurvivesSuccessfulGateClose(t *testing.T) {
+	host, _, _, _, _ := newTranscriptAudioHost(t, nil)
+	audioHost := host.audioSession
+	token := xiaomiRouteSessionToken(t, 1)
+	observed, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	press := &historyPress{token: token, observed: observed, cancel: cancel}
+	audioHost.historyPresses.Store(token, press)
+
+	if err := audioHost.Submit(bridge.StopSourceEffect{Token: token}); err != nil {
+		t.Fatal(err)
+	}
+	if !press.released.Load() {
+		t.Fatal("stop source did not mark the press released")
+	}
+	host.storeHistoryCompletion(press, audiosession.Completion{})
+	if !press.awaitingCommit.Load() {
+		t.Fatal("successful completion did not open the editor-commit settlement window")
+	}
+	if err := audioHost.Submit(bridge.CloseGateEffect{Token: token}); err != nil {
+		t.Fatal(err)
+	}
+	if observed.Err() != nil {
+		t.Fatal("successful gate close canceled the released press before its editor commit could settle")
+	}
+}
+
+func TestReleasedHistoryObserverIsCanceledWithoutSuccessfulCompletion(t *testing.T) {
+	host, _, _, _, _ := newTranscriptAudioHost(t, nil)
+	audioHost := host.audioSession
+	token := xiaomiRouteSessionToken(t, 1)
+	observed, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	press := &historyPress{token: token, observed: observed, cancel: cancel}
+	audioHost.historyPresses.Store(token, press)
+
+	if err := audioHost.Submit(bridge.StopSourceEffect{Token: token}); err != nil {
+		t.Fatal(err)
+	}
+	if err := audioHost.Submit(bridge.CloseGateEffect{Token: token}); err != nil {
+		t.Fatal(err)
+	}
+	if observed.Err() == nil {
+		t.Fatal("gate close without a successful completion retained the observer")
+	}
+}
+
+func TestDoubaoEditorReceiptUpdatesAudioHistoryWithoutLocalCaptions(t *testing.T) {
+	s, _, _, _, _ := newTranscriptAudioHost(t, nil)
+	s.audioPost = func(fn func()) { fn() }
+	s.preferencesState.value = defaultHostPreferences()
+	s.historyJobs = make(chan func(*dictationhistory.Store, error), 4)
+	s.tools = builtInVoiceTools()
+	s.currentVoiceTool = "voice-doubao"
+	token := xiaomiRouteSessionToken(t, 1)
+	s.liveAudio.toolID = "voice-doubao"
+	s.liveAudio.generation = token.Device().Generation()
+	if s.voiceOverlay.interim.PartialsEnabled() {
+		t.Fatal("fixture unexpectedly enabled local caption fallback")
+	}
+
+	var watchCalls int
+	var commit func(string)
+	press := s.beginHistoryPressWithObserver(token, func(ctx context.Context, released func() bool, _ func(string), committed func(string), eligible func(bool)) {
+		watchCalls++
+		if ctx == nil || released == nil || committed == nil || eligible != nil {
+			t.Fatal("Doubao observer did not receive the isolated press without a local-caption consumer")
+		}
+		commit = committed
+	})
+	if press == nil || !press.text || watchCalls != 1 || commit == nil || s.audioSession.localCaptionFor(token) != nil {
+		t.Fatal("text retention did not start the native editor observer without local captions")
+	}
+
+	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runJobs := func() {
+		t.Helper()
+		for len(s.historyJobs) > 0 {
+			(<-s.historyJobs)(store, nil)
+		}
+	}
+
+	audioHost := s.audioSession
+	audioHost.historyPresses.Store(token, press)
+	if err := audioHost.Submit(bridge.StopSourceEffect{Token: token}); err != nil {
+		t.Fatal(err)
+	}
+	if !press.released.Load() {
+		t.Fatal("synthetic source release was not recorded")
+	}
+	s.storeHistoryCompletion(press, audiosession.Completion{Recording: &audiosession.ReceiverPCM{
+		Status: audiosession.PCMHistoryComplete, SampleRate: 16000, Samples: []int16{12, -34, 56},
+	}})
+	runJobs()
+	record, err := store.Get(press.id)
+	if err != nil || !record.HasAudio || record.TranscriptState != dictationhistory.TranscriptUnobservedInputMethod {
+		t.Fatalf("audio-only first save = %+v, %v", record, err)
+	}
+
+	if err := audioHost.Submit(bridge.CloseGateEffect{Token: token}); err != nil {
+		t.Fatal(err)
+	}
+	if press.observed.Err() != nil {
+		t.Fatal("successful drain canceled the session observer before editor receipt")
+	}
+	commit("合成输入法提交结果")
+	runJobs()
+	record, err = store.Get(press.id)
+	if err != nil || record.Transcript != "合成输入法提交结果" || record.TranscriptSource != dictationhistory.TranscriptSourceEditorCommit || !record.HasAudio {
+		t.Fatalf("late editor receipt not attached to its audio: %+v, %v", record, err)
 	}
 }
 

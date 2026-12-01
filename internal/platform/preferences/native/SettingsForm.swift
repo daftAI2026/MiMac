@@ -15,6 +15,8 @@ private struct PreferencesState: Decodable {
     var Dock = false
     var VoicePresentation = 0
     var ShowLiveText = false
+    var KeepDictationText: Bool? = nil
+    var KeepDictationAudio: Bool? = nil
     var LocalCaptionFallback: Bool? = nil
     var CanUseLocalCaptions: Bool? = nil
     var LiveTextSupported: Bool? = nil
@@ -135,6 +137,13 @@ private struct SettingsForm: View {
                 }
             } header: {
                 Text("语音提示").font(.system(size: state.BodySize, weight: .semibold))
+            }
+
+            Section {
+                Toggle("保存最终文字", isOn: toggle(state.KeepDictationText ?? true, kind: 13))
+                Toggle("保留录音", isOn: toggle(state.KeepDictationAudio ?? true, kind: 14))
+            } header: {
+                Text("听写记录").font(.system(size: state.BodySize, weight: .semibold))
             }
 
             Section {

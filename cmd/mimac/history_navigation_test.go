@@ -31,13 +31,16 @@ func TestHistoryIsReachableFromMainSidebarAndKeepsOlderEntries(t *testing.T) {
 	s.historyRows[1].Text = ""
 	s.historyRows[1].RecordingAvailable = true
 	view.Frame()
-	for _, label := range []string{"保存最终文字", "保留录音", "synthetic-0", "仅录音", "播放录音"} {
+	for _, label := range []string{"复制文字", "synthetic-0", "仅录音", "播放录音"} {
 		if !slices.Contains(view.Texts(), label) {
 			t.Errorf("history did not render %q", label)
 		}
 	}
 	if slices.Contains(view.Texts(), s.historyRows[historyPageSize].Text) {
 		t.Fatal("older entry rendered before paging")
+	}
+	if view.HasText("保存最终文字") || view.HasText("保留录音") {
+		t.Fatal("retention preferences belong in General")
 	}
 	if slices.Contains(view.Texts(), "显示更早的记录") {
 		t.Fatal("history should continue on scroll")
@@ -54,14 +57,14 @@ func TestHistoryIsReachableFromMainSidebarAndKeepsOlderEntries(t *testing.T) {
 	}
 	scrollTo(s.historyRows[historyPageSize].Text, 180)
 	first, _ := s.historyList.Visible()
-	if first < 2 {
+	if first < 1 {
 		t.Fatal("history list did not scroll away from its header")
 	}
-	anchor := s.historyRows[first-2].ID
+	anchor := s.historyRows[first].ID
 	s.historyRows = slices.Insert(s.historyRows, 0, historyPanelEntry{ID: "new-record", Text: "new dictation"})
 	view.Frame()
 	first, _ = s.historyList.Visible()
-	if first < 2 || s.historyRows[first-2].ID != anchor {
+	if first < 1 || s.historyRows[first].ID != anchor {
 		t.Fatalf("new dictation moved the reading position from %s", anchor)
 	}
 	scrollTo(s.historyRows[0].Text, -180)
