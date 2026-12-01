@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
@@ -39,6 +38,8 @@ type historyPress struct {
 type dictationCommitWatcher func(context.Context, func() bool, func(string), func(string), func(bool))
 
 type dictationHistoryState struct {
+	clipboardPress                      *historyPress // The most recent press opted in to leaving its final on the pasteboard.
+	clipboardWrite                      func(string) error
 	historyObserved                     *historyPress
 	historyList                         ui.ListState
 	historyNext                         *dictationhistory.Cursor
@@ -155,15 +156,19 @@ func (s *shell) beginHistoryPress(token bridge.SessionToken) *historyPress {
 
 func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch dictationCommitWatcher) *historyPress {
 	s.stopHistoryObservation()
+	s.clipboardPress = nil
 	prefs := s.preferencesState.value
 	tool := s.selectedVoiceTool()
 	native := voiceToolUsesNativeMarkedText(tool) && tool.id == s.liveAudio.toolID && token.Device().Generation() == s.liveAudio.generation
 	captions := s.voiceOverlay.interim.PartialsEnabled()
-	if !prefs.KeepDictationText && !prefs.KeepDictationAudio && !(native && captions) {
+	if !prefs.KeepDictationText && !prefs.KeepDictationAudio && !prefs.CopyDictationToClipboard && !(native && captions) {
 		return nil
 	}
 	press := &historyPress{token: token, start: time.Now(), text: prefs.KeepDictationText, audio: prefs.KeepDictationAudio,
 		textEpoch: s.historyTextEpoch, audioEpoch: s.historyAudioEpoch}
+	if prefs.CopyDictationToClipboard {
+		s.clipboardPress = press
+	}
 	if press.audio || press.text {
 		id, err := dictationhistory.NewID()
 		if err != nil {
@@ -176,7 +181,7 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 	if tool != nil {
 		press.toolID, press.toolName, press.direct = tool.id, tool.name, tool.directText
 	}
-	if native && (press.text || captions) {
+	if native && (press.text || captions || s.clipboardPress == press) {
 		press.observed, press.cancel = context.WithCancel(context.Background())
 		s.historyObserved = press
 		post := s.audioPost
@@ -515,7 +520,7 @@ func (s *shell) setHistoryRetention(voice, enabled bool) {
 		s.historyTextEpoch++
 		if p := s.historyObserved; p != nil {
 			p.text, p.finalText = false, ""
-			if !s.voiceOverlay.interim.PartialsEnabled() {
+			if !s.voiceOverlay.interim.PartialsEnabled() && s.clipboardPress != p {
 				s.stopHistoryObservation()
 			}
 		}
@@ -533,7 +538,7 @@ func (s *shell) historyPanelActions() historyPanelActions {
 		CopyText: func(id string) bool {
 			for _, r := range s.historyRows {
 				if r.ID == id && r.Text != "" {
-					if err := mygo.Clipboard.Write(transfer.TextData(r.Text)); err != nil {
+					if err := s.writeDictationClipboard(r.Text); err != nil {
 						s.setHistoryError("复制文字失败")
 						return false
 					}

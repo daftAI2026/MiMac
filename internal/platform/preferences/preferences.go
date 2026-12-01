@@ -18,11 +18,12 @@ type State struct {
 	// 0 MiMac sphere, 1 dot bar, 2 follow the selected voice tool.
 	VoicePresentation int
 	// ShowLiveText is an independent dot-bar interim caption preference.
-	ShowLiveText         bool
-	KeepDictationText    bool
-	KeepDictationAudio   bool
-	LocalCaptionFallback bool
-	CanUseLocalCaptions  bool
+	ShowLiveText             bool
+	KeepDictationText        bool
+	KeepDictationAudio       bool
+	CopyDictationToClipboard bool
+	LocalCaptionFallback     bool
+	CanUseLocalCaptions      bool
 	// OnlyShowMiMacVoicePrompt is a global opt-in. Only the selected tool's
 	// registered native presentation adapter can act on it.
 	OnlyShowMiMacVoicePrompt bool
@@ -63,6 +64,7 @@ type PermissionRow struct {
 type Callbacks struct {
 	KeepDictationText        func(bool)
 	KeepDictationAudio       func(bool)
+	CopyDictationToClipboard func(bool)
 	Login                    func(bool)
 	Dock                     func(bool)
 	VoicePresentation        func(int)

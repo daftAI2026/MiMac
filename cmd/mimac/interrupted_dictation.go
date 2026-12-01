@@ -187,7 +187,9 @@ func (s *shell) recoverInterruptedDictationForTool(toolID string, history *histo
 				job.closeOrigin()
 				return
 			}
-			s.acceptDictationFinal(job.token, job.history, text, dictationhistory.TranscriptSourceUserLocal)
+			if s.publishDictationFinal(job.token, job.history, text, dictationhistory.TranscriptSourceUserLocal) {
+				defer s.keepFinalOnClipboard(job.history, text)
+			}
 			if s.interruptedDictation != job || !deliver {
 				job.closeOrigin()
 				return

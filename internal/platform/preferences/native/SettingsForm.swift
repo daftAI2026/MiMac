@@ -17,6 +17,7 @@ private struct PreferencesState: Decodable {
     var ShowLiveText = false
     var KeepDictationText: Bool? = nil
     var KeepDictationAudio: Bool? = nil
+    var CopyDictationToClipboard = false
     var LocalCaptionFallback: Bool? = nil
     var CanUseLocalCaptions: Bool? = nil
     var LiveTextSupported: Bool? = nil
@@ -202,6 +203,17 @@ private struct SettingsForm: View {
             Section {
                 Toggle("保存最终文字", isOn: toggle(state.KeepDictationText ?? true, kind: 13))
                 Toggle("保留录音", isOn: toggle(state.KeepDictationAudio ?? true, kind: 14))
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("将听写结果保留在剪贴板", isOn: toggle(state.CopyDictationToClipboard, kind: 15))
+                        .id(state.CopyDictationToClipboard)
+                        .accessibilityIdentifier("dictation-copy-clipboard-row")
+                        .accessibilityHint("开启后保留本次听写，供再次粘贴。关闭时保留原剪贴板内容。")
+                    Text("照常输入文字，也可再次粘贴。")
+                        .font(.system(size: state.CaptionSize))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("dictation-copy-clipboard-help")
+                }
             } header: {
                 Text("听写记录").font(.system(size: state.BodySize, weight: .semibold))
             }

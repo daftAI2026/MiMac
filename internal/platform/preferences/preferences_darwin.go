@@ -300,6 +300,10 @@ func nativePreferenceChanged(token uint64, kind int32, value int32) {
 			if callback, ok := boolCallback(c.callbacks.KeepDictationAudio, value); ok {
 				callback()
 			}
+		case 15:
+			if callback, ok := boolCallback(c.callbacks.CopyDictationToClipboard, value); ok {
+				callback()
+			}
 		case 12:
 			if callback, ok := boolCallback(c.callbacks.LocalCaptionFallback, value); ok {
 				callback()

@@ -30,6 +30,7 @@ type hostPreferences struct {
 	LocalCaptionFallback     bool                  `json:"local_caption_fallback,omitempty"`
 	KeepDictationText        bool                  `json:"keep_dictation_text"`
 	KeepDictationAudio       bool                  `json:"keep_dictation_audio"`
+	CopyDictationToClipboard bool                  `json:"copy_dictation_to_clipboard,omitempty"`
 	DotAtBottom              bool                  `json:"dot_at_bottom,omitempty"`
 	DotColor                 int                   `json:"dot_color,omitempty"`
 	DotSize                  int                   `json:"dot_size,omitempty"`
@@ -49,20 +50,21 @@ type preferencesState struct {
 }
 
 type preferencesDocument struct {
-	Version              int                    `json:"version"`
-	ShowInDock           *bool                  `json:"show_in_dock"`
-	ShowVoiceOverlay     *bool                  `json:"show_voice_overlay"`
-	VoicePresentation    *voicePresentationMode `json:"voice_presentation"`
-	ShowLiveText         *bool                  `json:"show_live_text"`
-	LocalCaptionFallback bool                   `json:"local_caption_fallback"`
-	KeepDictationText    bool                   `json:"keep_dictation_text"`
-	KeepDictationAudio   bool                   `json:"keep_dictation_audio"`
-	DotAtBottom          bool                   `json:"dot_at_bottom"`
-	DotColor             int                    `json:"dot_color"`
-	DotSize              int                    `json:"dot_size"`
-	HideDoubaoBar        *bool                  `json:"hide_doubao_bar"`
-	Appearance           *mygo.ThemeSource      `json:"appearance"`
-	TextSize             int                    `json:"text_size,omitempty"`
+	Version                  int                    `json:"version"`
+	ShowInDock               *bool                  `json:"show_in_dock"`
+	ShowVoiceOverlay         *bool                  `json:"show_voice_overlay"`
+	VoicePresentation        *voicePresentationMode `json:"voice_presentation"`
+	ShowLiveText             *bool                  `json:"show_live_text"`
+	LocalCaptionFallback     bool                   `json:"local_caption_fallback"`
+	KeepDictationText        bool                   `json:"keep_dictation_text"`
+	KeepDictationAudio       bool                   `json:"keep_dictation_audio"`
+	CopyDictationToClipboard bool                   `json:"copy_dictation_to_clipboard"`
+	DotAtBottom              bool                   `json:"dot_at_bottom"`
+	DotColor                 int                    `json:"dot_color"`
+	DotSize                  int                    `json:"dot_size"`
+	HideDoubaoBar            *bool                  `json:"hide_doubao_bar"`
+	Appearance               *mygo.ThemeSource      `json:"appearance"`
+	TextSize                 int                    `json:"text_size,omitempty"`
 }
 
 func defaultHostPreferences() hostPreferences {
@@ -157,7 +159,8 @@ func readHostPreferences(path string) (hostPreferences, error) {
 		Version: preferencesVersion, ShowInDock: *doc.ShowInDock,
 		VoicePresentation: voicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback,
 		KeepDictationText: doc.KeepDictationText, KeepDictationAudio: doc.KeepDictationAudio,
-		DotAtBottom: doc.DotAtBottom, DotColor: doc.DotColor, DotSize: doc.DotSize,
+		CopyDictationToClipboard: doc.CopyDictationToClipboard,
+		DotAtBottom:              doc.DotAtBottom, DotColor: doc.DotColor, DotSize: doc.DotSize,
 		OnlyShowMiMacVoicePrompt: onlyShowMiMacVoicePrompt,
 		Appearance:               appearance, TextSize: doc.TextSize,
 	}, nil
@@ -382,6 +385,26 @@ func (s *shell) applyOnlyShowMiMacVoicePrompt(enabled bool) error {
 		s.stopVoicePromptPresentation()
 	}
 	s.syncVoiceOverlay()
+	return nil
+}
+
+// applyCopyDictationToClipboard persists whether a completed transcript should
+// remain available for another paste, independently of history retention.
+func (s *shell) applyCopyDictationToClipboard(enabled bool) error {
+	wasEnabled := s.preferencesState.value.CopyDictationToClipboard
+	next := s.preferencesState.value
+	next.CopyDictationToClipboard = enabled
+	if err := s.savePreferences(next); err != nil {
+		return err
+	}
+	if wasEnabled && !enabled {
+		// Retire this press only after the opt-out is durably saved, so a late
+		// result from it cannot repopulate the clipboard.
+		s.clipboardPress = nil
+		if p := s.historyObserved; p != nil && !p.text && !s.voiceOverlay.interim.PartialsEnabled() {
+			s.stopHistoryObservation()
+		}
+	}
 	return nil
 }
 

@@ -146,7 +146,7 @@ func (s *shell) configureVoiceInterim() {
 	state.interim.SetEnabled(enabled)
 	if !enabled {
 		s.endVoiceInterim()
-		if p := s.historyObserved; p != nil && !p.text {
+		if p := s.historyObserved; p != nil && !p.text && s.clipboardPress != p {
 			s.stopHistoryObservation()
 		}
 		s.clearVoiceCaptionState()

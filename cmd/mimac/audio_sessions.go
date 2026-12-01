@@ -249,6 +249,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 				old.reader.Stop(applecaptions.Canceled)
 			}
 			s.stopHistoryObservation()
+			s.clipboardPress = nil
 			host.interruptedFocus.close()
 			cancel()
 		}

@@ -46,7 +46,8 @@ func (s *shell) nativePreferencesState() nativeprefs.State {
 		ShowLiveText: p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
 		OnlyShowMiMacVoicePrompt: p.value.OnlyShowMiMacVoicePrompt,
 		KeepDictationText:        p.value.KeepDictationText, KeepDictationAudio: p.value.KeepDictationAudio,
-		LocalCaptionFallback: p.value.LocalCaptionFallback, CanUseLocalCaptions: canSupplement,
+		CopyDictationToClipboard: p.value.CopyDictationToClipboard,
+		LocalCaptionFallback:     p.value.LocalCaptionFallback, CanUseLocalCaptions: canSupplement,
 		VoicePromptTools: s.voicePromptToolNames(),
 		DotAtBottom:      p.value.DotAtBottom, DotColor: p.value.DotColor, DotSize: p.value.DotSize,
 		Appearance: string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
@@ -91,9 +92,10 @@ func (s *shell) syncGeneralControls() {
 		return
 	}
 	callbacks := nativeprefs.Callbacks{
-		KeepDictationText:  func(on bool) { s.setHistoryRetention(false, on); s.syncGeneralControls() },
-		KeepDictationAudio: func(on bool) { s.setHistoryRetention(true, on); s.syncGeneralControls() },
-		TextSize:           func(size int) { _ = s.applyTextSizePreference(size); s.syncGeneralControls() },
+		KeepDictationText:        func(on bool) { s.setHistoryRetention(false, on); s.syncGeneralControls() },
+		KeepDictationAudio:       func(on bool) { s.setHistoryRetention(true, on); s.syncGeneralControls() },
+		CopyDictationToClipboard: func(on bool) { _ = s.applyCopyDictationToClipboard(on); s.syncGeneralControls() },
+		TextSize:                 func(size int) { _ = s.applyTextSizePreference(size); s.syncGeneralControls() },
 		Login: func(enabled bool) {
 			_ = s.applyLoginAtStartup(enabled)
 			s.preferencesState.loginEnabled = mygo.App.OpenAtLogin()

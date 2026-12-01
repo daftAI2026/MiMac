@@ -74,6 +74,9 @@ flowchart TD
     providerPartial -.->|Apple / Hex 整句就绪| ownedResult["宿主将同一个结果交给字幕、可选历史和当前目标"]
     ownedResult --> releaseCaption
     markedWatch -.->|豆包 / 微信普通听写| imeOwnsText["当前由输入法提交；宿主只将可核实的编辑回执交给本句"]
+    ownedResult --> copy{"本按已松开，开启保留剪贴板且仍为最新一次？"}
+    imeOwnsText -.->|可核实的本句编辑回执| copy
+    copy -->|是且尚未复制| clipboard["最终文字留在剪贴板；正常落字和历史分别处理"]
     imeOwnsText --> releaseCaption
     imeOwnsText --> verifiedHistory["按本次 token 保存已核实回执，下一按可独立开始"]
     markedWatch -.->|已有完整组字；切回同一字段| checkOriginal["松键后仅核对已知范围、原文和光标"]

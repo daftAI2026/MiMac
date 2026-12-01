@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -24,23 +26,39 @@ const (
 // The same final goes to the caption and, if requested, this press's history.
 // The caller still owns delivery: a desktop IME's confirmed edit must never be replayed.
 func (s *shell) acceptDictationFinal(token bridge.SessionToken, press *historyPress, text string, source dictationhistory.TranscriptSource) {
+	if s.publishDictationFinal(token, press, text, source) {
+		s.keepFinalOnClipboard(press, text)
+	}
+}
+
+func (s *shell) publishDictationFinal(token bridge.SessionToken, press *historyPress, text string, source dictationhistory.TranscriptSource) bool {
 	if strings.TrimSpace(text) == "" || (press != nil && press.token != token) {
-		return
+		return false
 	}
 	if press != nil {
 		if !source.CanReplace(press.finalSource) {
-			return
+			return false
 		}
 		press.finalSource = source
 	}
 	s.presentDictationFinal(token, text)
 	if press == nil || press.id == "" || !press.text || !s.preferencesState.value.KeepDictationText || s.historyTextEpoch != press.textEpoch {
-		return
+		return true
 	}
 	if press.saved {
 		s.updateHistoryTranscript(press, text, source)
 	} else {
 		press.finalText = text
+	}
+	return true
+}
+
+func (s *shell) keepFinalOnClipboard(press *historyPress, text string) {
+	if press != nil && s.clipboardPress == press && press.released.Load() && s.preferencesState.value.CopyDictationToClipboard {
+		s.clipboardPress = nil
+		if err := s.writeDictationClipboard(text); err != nil {
+			s.setHistoryError("听写文字未能复制到剪贴板")
+		}
 	}
 }
 
@@ -49,8 +67,8 @@ func (s *shell) acceptDictationFinal(token bridge.SessionToken, press *historyPr
 func (s *shell) finishDictationOutput(token bridge.SessionToken, history *historyPress, c audiosession.Completion, deliver func(bridge.SessionToken, string) error) (dictationDelivery, error) {
 	result := c.Transcript
 	hasFinal := c.Err == nil && !c.CleanupFailed && result != nil && result.Token == token
-	if hasFinal {
-		s.acceptDictationFinal(token, history, result.Text, dictationhistory.TranscriptSourceProvider)
+	if hasFinal && s.publishDictationFinal(token, history, result.Text, dictationhistory.TranscriptSourceProvider) {
+		defer s.keepFinalOnClipboard(history, result.Text)
 	}
 	s.storeHistoryCompletion(history, c)
 	if !hasFinal || deliver == nil || strings.TrimSpace(result.Text) == "" {
@@ -93,4 +111,11 @@ func (s *shell) finishAudioPress(host *audioSessionHost, current bridge.Snapshot
 	}
 	outcome, err := s.finishDictationOutput(token, press, c, deliver)
 	return press, outcome, err
+}
+
+func (s *shell) writeDictationClipboard(text string) error {
+	if s.clipboardWrite != nil {
+		return s.clipboardWrite(text)
+	}
+	return mygo.Clipboard.Write(transfer.TextData(text))
 }
