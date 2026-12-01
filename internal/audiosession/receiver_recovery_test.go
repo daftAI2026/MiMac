@@ -450,6 +450,183 @@ func TestRecoverableReceiverStopWatcherDoesNotBlockCaptureOnSinkBackpressure(t *
 	waitSignal(t, sink.closeStart)
 }
 
+func TestRecoverableReceiverStopDiscoveredAtDrainRetainsCompleteSourceWithoutEarlyLabel(t *testing.T) {
+	fault := errors.New("confirmed receiver stopped")
+	source, sink := newSourceStub(), newSinkStub()
+	source.stopTail = []int16{7, 8}
+	sink.drainErr = fault
+	runtime := newRuntimeForTest(t, func(context.Context, bridge.SessionToken) (Resources, error) {
+		resources := testResources(source, sink)
+		resources.RecoverableReceiverStop = func(err error) bool { return errors.Is(err, fault) }
+		return resources, nil
+	})
+	core, device := newCoreForSessionTest(t, "receiver-recovery-detected-at-drain")
+	press, token, prepare := beginVoiceSession(t, core, device, 1)
+	if err := runtime.Submit(prepare); err != nil {
+		t.Fatal(err)
+	}
+	prepared := waitCompletion(t, runtime)
+	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
+	waitSignal(t, source.readStarted)
+	source.reads <- readResult{pcm: []int16{1, 2, 3}}
+	select {
+	case got := <-sink.writes:
+		if !reflect.DeepEqual(got, []int16{1, 2, 3}) {
+			t.Fatalf("sink received %v", got)
+		}
+	case <-time.After(audioSessionTestTimeout):
+		t.Fatal("source PCM did not reach the sink")
+	}
+
+	ended, err := core.Step(bridge.VoiceEnded(press))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applySourceEffects(t, runtime, ended)
+	terminal := waitCompletion(t, runtime)
+	if terminal.Event != bridge.SourceFailed(token) || !errors.Is(terminal.Err, fault) {
+		t.Fatalf("drain-discovered receiver stop completion = %+v", terminal)
+	}
+	if terminal.ReceiverPCM == nil || terminal.ReceiverPCM.Token != token ||
+		terminal.ReceiverPCM.Status != PCMHistoryComplete || !reflect.DeepEqual(terminal.ReceiverPCM.Samples, []int16{1, 2, 3, 7, 8}) {
+		t.Fatalf("drain-discovered stop lost complete PCM: %+v", terminal.ReceiverPCM)
+	}
+	if !terminal.PCMReceipt.SourceStopRequested || !terminal.PCMReceipt.SourceEOF || terminal.PCMReceipt.ReceiverStoppedEarly {
+		t.Fatalf("receipt mislabeled the post-release observation: %+v", terminal.PCMReceipt)
+	}
+	if got := sink.drainCalls.Load(); got != 1 {
+		t.Fatalf("drain calls = %d, want one forced target check", got)
+	}
+	failureEffects := applyExpectedFailure(t, core, terminal)
+	applySourceEffects(t, runtime, failureEffects)
+	waitSignal(t, source.closeStart)
+	waitSignal(t, sink.closeStart)
+}
+
+func TestRecoverableReceiverStopAtDrainRejectsUnhealthySource(t *testing.T) {
+	stopFault := errors.New("confirmed receiver stopped")
+	sourceFault := errors.New("source health check failed")
+	baseSource, sink := newSourceStub(), newSinkStub()
+	baseSource.stopTail = []int16{7, 8}
+	source := &sourceHealthStub{sourceStub: baseSource}
+	sink.drainErr = stopFault
+	runtime := newRuntimeForTest(t, func(context.Context, bridge.SessionToken) (Resources, error) {
+		resources := testResources(baseSource, sink)
+		resources.Source = source
+		resources.RecoverableReceiverStop = func(err error) bool { return errors.Is(err, stopFault) }
+		return resources, nil
+	})
+	core, device := newCoreForSessionTest(t, "receiver-recovery-drain-source-health")
+	press, token, prepare := beginVoiceSession(t, core, device, 1)
+	if err := runtime.Submit(prepare); err != nil {
+		t.Fatal(err)
+	}
+	prepared := waitCompletion(t, runtime)
+	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
+	waitSignal(t, baseSource.readStarted)
+	baseSource.reads <- readResult{pcm: []int16{1, 2, 3}}
+	select {
+	case <-sink.writes:
+	case <-time.After(audioSessionTestTimeout):
+		t.Fatal("source PCM did not reach the sink")
+	}
+	source.setErr(sourceFault)
+	ended, err := core.Step(bridge.VoiceEnded(press))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applySourceEffects(t, runtime, ended)
+	terminal := waitCompletion(t, runtime)
+	if terminal.Event != bridge.SourceFailed(token) || !errors.Is(terminal.Err, sourceFault) {
+		t.Fatalf("unhealthy source completion = %+v", terminal)
+	}
+	if terminal.ReceiverPCM != nil || !terminal.PCMReceipt.SourceEOF || terminal.PCMReceipt.ReceiverStoppedEarly {
+		t.Fatalf("unhealthy source audio was admitted for recovery: %+v", terminal)
+	}
+	applySourceEffects(t, runtime, applyExpectedFailure(t, core, terminal))
+	waitSignal(t, baseSource.closeStart)
+	waitSignal(t, sink.closeStart)
+}
+
+func TestPostReleaseReceiverStopAfterFullSinkAcceptanceDrainsNormally(t *testing.T) {
+	fault := errors.New("confirmed receiver stopped")
+	source, sink := newSourceStub(), newSinkStub()
+	source.stopTail = []int16{3, 4}
+	drainRelease := make(chan struct{})
+	sink.drainRelease = drainRelease
+	watchStop := make(chan struct{})
+	runtime := newRuntimeForTest(t, func(context.Context, bridge.SessionToken) (Resources, error) {
+		resources := testResources(source, sink)
+		resources.RecoverableReceiverStop = func(err error) bool { return errors.Is(err, fault) }
+		resources.WatchReceiver = func(ctx context.Context) error {
+			select {
+			case <-watchStop:
+				return fault
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return resources, nil
+	})
+	core, device := newCoreForSessionTest(t, "post-release-receiver-stop-full-drain")
+	press, token, prepare := beginVoiceSession(t, core, device, 1)
+	if err := runtime.Submit(prepare); err != nil {
+		t.Fatal(err)
+	}
+	prepared := waitCompletion(t, runtime)
+	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
+	waitSignal(t, source.readStarted)
+	source.reads <- readResult{pcm: []int16{1, 2}}
+	select {
+	case first := <-sink.writes:
+		if !reflect.DeepEqual(first, []int16{1, 2}) {
+			t.Fatalf("first sink block = %v", first)
+		}
+	case <-time.After(audioSessionTestTimeout):
+		t.Fatal("initial source PCM did not reach the sink")
+	}
+	ended, err := core.Step(bridge.VoiceEnded(press))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applySourceEffects(t, runtime, ended)
+	select {
+	case tail := <-sink.writes:
+		if !reflect.DeepEqual(tail, []int16{3, 4}) {
+			t.Fatalf("final source block = %v", tail)
+		}
+	case <-time.After(audioSessionTestTimeout):
+		t.Fatal("final source PCM did not reach the sink")
+	}
+	waitSignal(t, sink.drainStarted)
+	close(watchStop)
+	deadline := time.Now().Add(audioSessionTestTimeout)
+	lateStopObserved := func() bool {
+		runtime.mu.Lock()
+		active := runtime.active
+		runtime.mu.Unlock()
+		return active != nil && active.receiverStopAfterRelease.Load()
+	}
+	for !lateStopObserved() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !lateStopObserved() {
+		t.Fatal("post-release receiver stop was not observed before drain completed")
+	}
+	close(drainRelease)
+	terminal := waitCompletion(t, runtime)
+	if terminal.Event != bridge.SourceDrained(token) || terminal.Err != nil || terminal.ReceiverPCM != nil {
+		t.Fatalf("fully accepted normal completion was recovered: %+v", terminal)
+	}
+	if terminal.PCMReceipt.SourceSamples != 4 || terminal.PCMReceipt.SinkSamples != 4 ||
+		!terminal.PCMReceipt.SourceEOF || !terminal.PCMReceipt.SourceStopRequested || terminal.PCMReceipt.ReceiverStoppedEarly {
+		t.Fatalf("normal drain receipt = %+v", terminal.PCMReceipt)
+	}
+	applySourceEffects(t, runtime, applyCompletion(t, core, terminal))
+	waitSignal(t, source.closeStart)
+	waitSignal(t, sink.closeStart)
+}
+
 func TestRecoverableReceiverStopRaceKeepsEarlyEventBeforeTerminal(t *testing.T) {
 	for i := 0; i < 25; i++ {
 		t.Run(fmt.Sprintf("iteration-%02d", i), func(t *testing.T) {

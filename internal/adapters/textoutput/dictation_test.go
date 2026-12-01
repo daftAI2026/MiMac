@@ -411,6 +411,37 @@ func TestInsertInDifferentEmptyFieldRequiresOriginStillEmpty(t *testing.T) {
 	}
 }
 
+func TestLateWeTypeRecoveryDoesNotDuplicateNormalFinalCommitAfterFieldSwitch(t *testing.T) {
+	newTarget := func(t *testing.T, n *fakeNative, element uintptr) *DictationTarget {
+		t.Helper()
+		target, err := captureFocusedDictationTargetWithEmptyFieldEvidence(n, 101, 250*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target.target.snapshot.element = element
+		n.current.element = element
+		return target
+	}
+
+	t.Run("WeType commits to the original field after focus switched", func(t *testing.T) {
+		originNative := &fakeNative{fieldEmpty: true, fieldEmptyKnown: true}
+		candidateNative := &fakeNative{fieldEmpty: true, fieldEmptyKnown: true}
+		origin, candidate := newTarget(t, originNative, 902), newTarget(t, candidateNative, 903)
+		defer origin.Close()
+		defer candidate.Close()
+
+		// The normal WeType final insert arrives in A while focus is already in B.
+		originNative.fieldEmpty = false
+		originNative.current.fieldEmpty = false
+		if err := InsertInDifferentVerifiedEmptyField(origin, candidate, "正常完整提交"); !errors.Is(err, ErrNoInsertionTarget) {
+			t.Fatalf("late local result = %v, want existing final commit to win", err)
+		}
+		if len(candidateNative.insertCalls) != 0 {
+			t.Fatalf("normal WeType completion was duplicated into B: %#v", candidateNative.insertCalls)
+		}
+	})
+}
+
 func TestEmptyFieldObservationRequestsOnlyExplicitEvidence(t *testing.T) {
 	n := &fakeNative{fieldEmpty: true, fieldEmptyKnown: true}
 	observed := beginDictationForProcessWithEvidence(n, 101, false, true)

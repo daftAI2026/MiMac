@@ -259,6 +259,24 @@ type sourceStub struct {
 	closeErrs   []error
 }
 
+type sourceHealthStub struct {
+	*sourceStub
+	mu  sync.Mutex
+	err error
+}
+
+func (s *sourceHealthStub) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
+func (s *sourceHealthStub) setErr(err error) {
+	s.mu.Lock()
+	s.err = err
+	s.mu.Unlock()
+}
+
 func newSourceStub() *sourceStub {
 	return &sourceStub{
 		reads:       make(chan readResult, 8),
