@@ -23,6 +23,7 @@ flowchart TD
     capturing -->|受支持的输入法确认提前停读且仍按住| keepSource["释放目标快捷键，继续收本次按压的音频"]
     keepSource -->|断连或取消| cancel
     keepSource -->|物理松开并收到完整尾段| retained["保留一份中断录音，结束会话"]
+    draining -->|源正常到达 EOF，且收尾确认接收端停读并返回错误或有音频未接收| retained
     retained --> idle
     retained -.->|豆包且确认用户已切换输入位置| recovery["已安装的本机模型后台识别整句"]
     recovery -->|完成且仍是最近一次中断| destination{"当前有可写目标，且与原字段明确不同？"}

@@ -111,6 +111,8 @@ python3 script/inspect_audio_session_trace.py --trace "$HOME/Library/Application
 
 A session driven by an explicit backend argument verifies only that diagnostic launch. Check the ordinary launch with the same packaged identity, current tool, and installed audio endpoint before a Beta handoff. With a missing backend sidecar, a verified compatibility endpoint and a supported current tool select the existing route automatically. A saved or one-run empty value preserves shortcut-only mode. The independent restart verifier needs the expected automatic route for the fixed test machine. Confirm real source, target consumption and text in the live acceptance flow.
 
+微信切框复验从两个自有输入框开始。在已经收音时点入第二框，持续送入已知音频，直到松键和源 EOF。即使实际读端提前退出，保持测试音源并收集产品恢复回执。分开记录正常提交和恢复补写的次数，核对最终字段、另一框的原文及下一按。另覆盖松键后收尾才发现停读，以及完整正常提交后接收端回到空闲。
+
 ### 点阵字幕
 
 在自有可编辑框开启点阵字幕与本机补充，从真实焦点观察器触发同一次按压。分别覆盖标记范围不受支持、持续为空、从空变为本句组字。用同源合成音频核对首个非空字幕、原生字幕窗、组字接手与松键清空。复核只读框和安全输入框。把测试字段、输入法、最终落字及是否用到真人遥控器写入回执。
