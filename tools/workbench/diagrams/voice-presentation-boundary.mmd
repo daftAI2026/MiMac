@@ -17,8 +17,8 @@ flowchart TD
     match --> frame
     idle --> frame
 
-    preference["通用设置：MiMac 语音球 / 点阵语音条 / 跟随语音工具"] --> enabled{"语音提示插件已启用？"}
-    enabled -.-> status["插件页显示状态，设置入口共用通用设置"]
+    preference["设置的听写与语音页：MiMac 语音球 / 点阵语音条 / 跟随语音工具"] --> enabled{"语音提示插件已启用？"}
+    enabled -.-> status["插件页显示状态，设置入口指向听写与语音页"]
     frame --> enabled
     enabled -->|否| hidden["关闭 MiMac 面板和频谱分析"]
     hidden --> toolDisplay["语音工具自行决定是否显示原生提示"]
@@ -91,7 +91,7 @@ flowchart TD
     imeOwnsText --> verifiedHistory["按本次 token 保存已核实回执，下一按可独立开始"]
     markedWatch -.->|已有完整组字；切回同一字段| checkOriginal["松键后仅核对已知范围、原文和光标"]
     checkOriginal -->|一致| verifiedHistory
-    controls --> grouping["通用设置的语音提示区选择样式；点阵可选择位置"]
+    controls --> grouping["听写与语音页的语音提示区选择样式；点阵可选择位置"]
     material --> localReady["本地提示可用"]
     dots --> localReady
     localReady --> exclusive["按当前偏好，由已选工具处理自己的录音条"]
