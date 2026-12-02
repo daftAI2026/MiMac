@@ -54,6 +54,13 @@ flowchart LR
     create -->|成功完成| finalText["走共享文字投递；有原目标时尝试写入一次"]
     create -->|取消| discard["取消识别流并作废迟到结果"]
 
+    selected -->|OpenAI 兼容转写| providerConfig["接口、模型、语言与提示词保存在应用偏好"]
+    providerConfig --> providerKey["可选 API 密钥按应用和接口存入钥匙串"]
+    providerKey --> providerPCM["本次按压缓冲有界 PCM，松键后发起一次转写请求"]
+    providerPCM -->|成功| finalText
+    providerPCM -->|取消或下一次有效按下| providerCancel["取消 HTTP 并丢弃本次结果"]
+    providerCancel -->|新按压仍有效且路由就绪| promote["Core 接管新按压"]
+
     captureEditor["豆包按下时记住原编辑器"] --> receiverExit{"正在收音的进程已退出？"}
     receiverExit -->|是| retainEditor["仅保留同一编辑器的当前选区"]
     retainEditor --> replacement{"新进程独占且空闲，原输入源、编辑器和选区仍匹配？"}

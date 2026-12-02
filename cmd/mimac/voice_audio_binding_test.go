@@ -370,7 +370,7 @@ func TestVoiceAudioDeferredPressReleaseBeforeRouteReadyCannotPromote(t *testing.
 	// SourceDrained. It cancels Core ownership and asks the route to discard its
 	// unclaimed prepared stream through the existing host callback.
 	discardCalls := 0
-	d.discardDeferredVoice = func(bridge.ActionPlan) { discardCalls++ }
+	d.discardDeferredVoice = func(deferredAudioRouteIdentity) { discardCalls++ }
 	acceptVoiceAudioEdge(t, d, device, firstPress, devices.EdgeUp)
 	if snapshot := d.core.Snapshot(); snapshot.HasDeferredVoice || len(snapshot.PressedButtons) != 0 || d.deferredVoice != nil || discardCalls != 1 {
 		t.Fatalf("release did not retire pending gesture/source: snapshot=%+v metadata=%+v discards=%d", snapshot, d.deferredVoice, discardCalls)
@@ -407,7 +407,7 @@ func TestVoiceAudioDeferredPressIsCancelledWhenTargetIdentityChanges(t *testing.
 	identity := deferredAudioRouteIdentity{generation: device.Generation(), toolID: "target-a", appPath: "/Applications/target-a.app"}
 	d.voiceDeferralIdentity = func() (deferredAudioRouteIdentity, bool) { return identity, true }
 	discardCalls := 0
-	d.discardDeferredVoice = func(bridge.ActionPlan) { discardCalls++ }
+	d.discardDeferredVoice = func(deferredAudioRouteIdentity) { discardCalls++ }
 	if err := d.step(bridge.RouteAvailable(false)); err != nil {
 		t.Fatal(err)
 	}

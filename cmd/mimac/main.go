@@ -66,7 +66,8 @@ type shell struct {
 	settingsState
 	preferencesState
 	voiceToolsState
-	onboarding onboardingState
+	openAISpeechDraft *openAISpeechSettingsDraft
+	onboarding        onboardingState
 	remoteState
 	permissionGuideState
 	appInstallState
@@ -152,6 +153,7 @@ func (s *shell) showSettings() {
 		}
 	})
 	s.window.OnClosed(func() {
+		s.clearOpenAISpeechDraft()
 		s.battery.clear()
 		s.clearReadyIndicator()
 		s.closeGeneralControls()

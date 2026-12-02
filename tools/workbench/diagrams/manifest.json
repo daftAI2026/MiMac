@@ -2,8 +2,14 @@
   {
     "id": "architecture-boundaries",
     "title": "架构边界",
-    "summary": "MyGo 负责主线程、事件循环、菜单与窗口；cmd/mimac 作组合根。Core 持有唯一设备动作和语音会话状态，pluginrt 与设备/工具/音频/文本/显示适配分开。此前固定包 WeType 两轮真实遥控会话通过；2026-11-03 豆包固定包两轮通过。WeType 冷态首轮、外部麦克风变化和异常恢复仍待验；Pro 2 精确型号/协议仍待握手；Siri 实时随声未验。 后端选择在宿主启动前解析；保存选择不安装组件、不启用遥控器，也不等于路由就绪。 正式 App 的默认、保存、当次覆盖、覆盖后重开与清除五种配置情形已独立通过；音频准备和真实收音另验。 豆包控制服务在现有资源 worker 内、Sink.Prepare 后准备：原生应用启动完成及一次 UUID 配置应答，身份复核后才发布资源 Ready。不是录音/选路 ACK；Core、MyGo 主循环与实际 PID/UID 门保持。独立冷暖合成范围与正式 App 验收分别记录。 豆包与微信共用应用身份装饰器，将尚未注册音频的唯一应用识别为准备前空闲；原生查询错误继续拒绝。Source 明确故障且 Core 空闲、无按键时，宿主沿既有音频 owner retire/close/rebuild 一次；成功完成匹配的实际音频会话后重新开放一次独立恢复；权限、蓝牙状态与取消/超时不自动重试。不重启 HID、不补发按键，清理失败与持续故障保持保护。",
+    "summary": "MyGo 负责主线程、事件循环、菜单与窗口；cmd/mimac 作组合根。Core 持有唯一设备动作和语音会话状态，pluginrt 与设备/工具/音频/文本/显示适配分开。此前固定包 WeType 两轮真实遥控会话通过；2026-11-03 豆包固定包两轮通过。WeType 冷态首轮、外部麦克风变化和异常恢复仍待验；Pro 2 精确型号/协议仍待握手；Siri 实时随声未验。 后端选择在宿主启动前解析；保存选择不安装组件、不启用遥控器，也不等于路由就绪。 正式 App 的默认、保存、当次覆盖、覆盖后重开与清除五种配置情形已独立通过；音频准备和真实收音另验。 豆包控制服务在现有资源 worker 内、Sink.Prepare 后准备：原生应用启动完成及一次 UUID 配置应答，身份复核后才发布资源 Ready。不是录音/选路 ACK；Core、MyGo 主循环与实际 PID/UID 门保持。独立冷暖合成范围与正式 App 验收分别记录。 豆包与微信共用应用身份装饰器，将尚未注册音频的唯一应用识别为准备前空闲；原生查询错误继续拒绝。Source 明确故障且 Core 空闲、无按键时，宿主沿既有音频 owner retire/close/rebuild 一次；成功完成匹配的实际音频会话后重新开放一次独立恢复；权限、蓝牙状态与取消/超时不自动重试。不重启 HID、不补发按键，清理失败与持续故障保持保护。 可选 OpenAI 兼容转写复用 16 kHz ATVV 路由、Core 和共享最终文字投递。PCM 内存有界，松键排空发送一次 WAV，取消传给 HTTP；下一次有效按下复用 Core 延后按压，取消旧上传后才接管。本地合成契约已覆盖上传、错误、焦点和回退，真实遥控器及系统钥匙串另验。",
     "sourcePaths": [
+      "cmd/mimac/openai_speech.go",
+      "cmd/mimac/direct_recognition_route.go",
+      "internal/audiosession/cancel.go",
+      "internal/adapters/openaispeech/sink.go",
+      "internal/adapters/openaispeech/client.go",
+      "internal/platform/secretstore/keychain_darwin.go",
       "cmd/mimac/remote_battery.go",
       "cmd/mimac/remote_battery_view.go",
       "internal/adapters/xiaomi/atvv/battery_darwin.go",
@@ -210,8 +216,11 @@
   {
     "id": "voice-tool-selection",
     "title": "语音工具启用与选择",
-    "summary": "允许启用多个工具，但 Current 唯一；发现结果按 sequence 作废旧请求。显式改选绑定旧路由的关闭回执。发现完成且旧路由成功退出后，仍然有效的选择自动切换到适配器声明的已启用输入源并回读；每个 action 仍实读当前输入源。 Apple 在后台读取本机支持的语言和已安装模型。选择的语言保存到当前应用配置，每段识别沿用开始时的语言。缺少模型时由用户发起下载。模型准备复用发现任务；取消后保留任务至回调，原生清理未结束则保存 owner，重新检查先清理再重开。独立同包 UI 已验取消、清理提示与重试到 Ready；不表示可强制中止系统下载。 选择 Hex 时，宿主使用本机 /streams 服务接收遥控器 PCM，最终文字交给本轮可选的输出目标。 Hex 安装检测、服务状态和流式模型能力分别验证。 豆包接收故障时先只读保存同一编辑器位置；旧进程经 Close 明确退役后，仅在新实例唯一且空闲、原焦点和用户输入源仍匹配时重连输入上下文。",
+    "summary": "允许启用多个工具，但 Current 唯一；发现结果按 sequence 作废旧请求。显式改选绑定旧路由的关闭回执。发现完成且旧路由成功退出后，仍然有效的选择自动切换到适配器声明的已启用输入源并回读；每个 action 仍实读当前输入源。 Apple 在后台读取本机支持的语言和已安装模型。选择的语言保存到当前应用配置，每段识别沿用开始时的语言。缺少模型时由用户发起下载。模型准备复用发现任务；取消后保留任务至回调，原生清理未结束则保存 owner，重新检查先清理再重开。独立同包 UI 已验取消、清理提示与重试到 Ready；不表示可强制中止系统下载。 选择 Hex 时，宿主使用本机 /streams 服务接收遥控器 PCM，最终文字交给本轮可选的输出目标。 Hex 安装检测、服务状态和流式模型能力分别验证。 豆包接收故障时先只读保存同一编辑器位置；旧进程经 Close 明确退役后，仅在新实例唯一且空闲、原焦点和用户输入源仍匹配时重连输入上下文。 OpenAI 兼容转写由用户启用和选择。配置发现只检查配置与钥匙串；仅真实会话排空时请求转写接口。接口改变后独立读取对应密钥。",
     "sourcePaths": [
+      "cmd/mimac/openai_speech_settings.go",
+      "cmd/mimac/openai_speech_config.go",
+      "cmd/mimac/openai_speech.go",
       "cmd/mimac/voice_tools.go",
       "cmd/mimac/live_audio.go",
       "cmd/mimac/doubao_editor_recovery.go",

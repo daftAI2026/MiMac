@@ -260,7 +260,7 @@ func TestDirectRecognitionBindsAtFinalBeforeQueuedDelivery(t *testing.T) {
 			var result interface{ Transcript() (string, bool, error) }
 			focus = atFinal
 			if route == "Apple" {
-				result = &appleSessionSink{target: draft, recognizer: &appleRecognizerTestStub{text: "final"}}
+				result = &directRecognitionSink{target: draft, recognizer: &appleRecognizerTestStub{text: "final"}}
 			} else {
 				hex := &hexSessionSink{target: draft}
 				if route == "Hex final event" {

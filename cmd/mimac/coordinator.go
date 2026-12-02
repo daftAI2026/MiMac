@@ -25,7 +25,8 @@ type deviceCoordinator struct {
 	preflightAction       func(bridge.ActionPlan) error
 	voiceAudioBinding     func(bridge.ActionPlan) (bridge.Binding, error)
 	voiceDeferralIdentity func() (deferredAudioRouteIdentity, bool)
-	discardDeferredVoice  func(bridge.ActionPlan)
+	discardDeferredVoice  func(deferredAudioRouteIdentity)
+	cancelDrainingVoice   func(bridge.SessionToken)
 	resolveLocalVoice     func() (bridge.Binding, bool, error)
 	beforeAudioStart      func() error
 	deferredVoice         *deferredVoicePress
@@ -270,6 +271,14 @@ func (d *deviceCoordinator) voiceInput(press bridge.PressToken) (bridge.Event, b
 	if d.resolveLocalVoice != nil {
 		binding, selected, err := d.resolveLocalVoice()
 		if selected {
+			// The network recognizer can cancel its old upload. Core still
+			// owns admission and promotes only the same still-held press.
+			prior := d.core.Snapshot()
+			if d.cancelDrainingVoice != nil && prior.HasSession && prior.Session.Phase == bridge.PhaseDraining &&
+				d.deferVoicePress(press, bridge.ActionPlan{}, bridge.NewAudioBinding(), err == nil) {
+				d.cancelDrainingVoice(prior.Session.Token)
+				return nil, true, nil
+			}
 			if err != nil {
 				report("local_binding_rejected", err)
 				return observed, false, err
@@ -352,7 +361,7 @@ func (d *deviceCoordinator) deferVoicePress(press bridge.PressToken, plan bridge
 		return false
 	}
 	identity, ok := d.voiceDeferralIdentity()
-	if !ok || identity.generation == 0 || identity.toolID == "" || identity.appPath == "" {
+	if !ok || identity.generation == 0 || identity.toolID == "" {
 		return false
 	}
 	if existing := d.deferredVoice; existing != nil {
@@ -387,7 +396,7 @@ func (d *deviceCoordinator) clearDeferredVoice(observeHeld bool) {
 	pending := d.deferredVoice
 	d.deferredVoice = nil
 	if d.discardDeferredVoice != nil {
-		d.discardDeferredVoice(pending.plan)
+		d.discardDeferredVoice(pending.identity)
 	}
 	if observeHeld && d.core != nil {
 		_ = d.step(bridge.CancelDeferredVoice(pending.press))
@@ -401,14 +410,22 @@ func (d *deviceCoordinator) validateDeferredVoice() {
 	}
 	pending := d.deferredVoice
 	identity, ok := d.voiceDeferralIdentity()
-	if !ok || identity != pending.identity || d.resolveVoiceAction == nil {
+	if !ok || identity != pending.identity {
 		d.clearDeferredVoice(true)
 		return
 	}
-	current, err := d.resolveVoiceAction()
-	if err != nil || !sameActionPlan(current, pending.plan) {
-		d.clearDeferredVoice(true)
+	if pending.plan.Spec().ToolID == "" {
+		if d.resolveLocalVoice != nil {
+			if _, selected, _ := d.resolveLocalVoice(); selected {
+				return
+			}
+		}
+	} else if d.resolveVoiceAction != nil {
+		if current, err := d.resolveVoiceAction(); err == nil && sameActionPlan(current, pending.plan) {
+			return
+		}
 	}
+	d.clearDeferredVoice(true)
 }
 
 // resumeDeferredVoice is called by the existing session completion and route
@@ -417,26 +434,24 @@ func (d *deviceCoordinator) resumeDeferredVoice() bool {
 	if d == nil || d.deferredVoice == nil || d.core == nil {
 		return false
 	}
+	d.validateDeferredVoice()
 	pending := d.deferredVoice
+	if pending == nil {
+		return false
+	}
 	snapshot := d.core.Snapshot()
 	if !snapshot.HasDeferredVoice || snapshot.DeferredVoice != pending.press {
 		d.clearDeferredVoice(false)
 		return false
 	}
-	identity, ok := d.voiceDeferralIdentity()
-	if !ok || identity != pending.identity || d.resolveVoiceAction == nil {
-		d.clearDeferredVoice(true)
+	direct := pending.plan.Spec().ToolID == ""
+	if direct {
+		if _, _, err := d.resolveLocalVoice(); err != nil {
+			return false
+		}
+	} else if d.voiceAudioBinding == nil {
 		return false
-	}
-	current, err := d.resolveVoiceAction()
-	if err != nil || !sameActionPlan(current, pending.plan) {
-		d.clearDeferredVoice(true)
-		return false
-	}
-	if d.voiceAudioBinding == nil {
-		return false
-	}
-	if _, err := d.voiceAudioBinding(pending.plan); err != nil {
+	} else if _, err := d.voiceAudioBinding(pending.plan); err != nil {
 		return false // Wait for the connection's next existing Changes signal.
 	}
 	_ = d.step(bridge.VoiceRouteReady(pending.press))
@@ -450,7 +465,7 @@ func (d *deviceCoordinator) resumeDeferredVoice() bool {
 		}
 		return false
 	}
-	if d.preflightAction != nil {
+	if !direct && d.preflightAction != nil {
 		if err := d.preflightAction(pending.plan); err != nil {
 			d.clearDeferredVoice(true)
 			traceAudioSession(pending.press.Device().Generation(), pending.press.PressID(), 0, "action_preflight_rejected", err)

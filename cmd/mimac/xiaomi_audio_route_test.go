@@ -624,7 +624,7 @@ func TestCompatRouteClaimsOnlyAudioForTheCurrentGesture(t *testing.T) {
 	coordinator.voiceDeferralIdentity = func() (deferredAudioRouteIdentity, bool) {
 		return deferredAudioRouteIdentity{generation: remote.Generation(), toolID: plan.Spec().ToolID, appPath: "/test/tool.app"}, true
 	}
-	coordinator.discardDeferredVoice = func(bridge.ActionPlan) { live.DiscardUnclaimedPress() }
+	coordinator.discardDeferredVoice = func(deferredAudioRouteIdentity) { live.DiscardUnclaimedPress() }
 	first := voiceAudioTestPress(t, remote, 1)
 	acceptVoiceAudioEdge(t, coordinator, remote, first, devices.EdgeDown)
 	firstSession := coordinator.core.Snapshot().Session.Token

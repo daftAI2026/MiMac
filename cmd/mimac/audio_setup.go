@@ -91,7 +91,7 @@ func (s *shell) audioSetupSnapshot() audioSetupProjection {
 	if s.selectedVoiceUsesDirectText() && s.currentVoiceTool == appleSpeechToolID {
 		projection.ComponentNextStep = "Apple语音识别使用自己的语音输入，不需要遥控器音频组件"
 	} else if s.selectedVoiceUsesDirectText() {
-		projection.ComponentNextStep = "Hex 使用遥控器音频，不需要此组件"
+		projection.ComponentNextStep = "当前语音识别使用遥控器音频，无需此组件"
 	} else if s.effectiveAudioBackend() == "" {
 		projection.ComponentNextStep = "当前语音工具使用它自己的音频设置"
 	}

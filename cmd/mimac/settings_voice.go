@@ -132,6 +132,10 @@ func (s *shell) voiceToolChoice(c *ui.Context, a appearance, tool *voiceTool, se
 }
 
 func (s *shell) voiceToolDetails(c *ui.Context, a appearance, tool *voiceTool) {
+	if tool.id == openAISpeechToolID {
+		s.openAISpeechSettings(c, a, tool)
+		return
+	}
 	if tool.id == appleSpeechToolID {
 		s.appleSpeechSettings(c, a, tool)
 		return

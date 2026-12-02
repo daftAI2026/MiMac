@@ -322,12 +322,14 @@ func TestBuiltInAudioRouteFactoriesAreExplicit(t *testing.T) {
 		factories[tool.id] = tool.audioRouteFactory != nil
 	}
 	want := map[string]bool{
-		appleSpeechToolID: true,
-		"voice-doubao":    true,
-		"voice-wetype":    true,
-		"voice-typeless":  false,
-		"voice-shandian":  false,
-		"voice-chatgpt":   false,
+		appleSpeechToolID:  true,
+		hexStreamToolID:    true,
+		openAISpeechToolID: true,
+		"voice-doubao":     true,
+		"voice-wetype":     true,
+		"voice-typeless":   false,
+		"voice-shandian":   false,
+		"voice-chatgpt":    false,
 	}
 	for id, expected := range want {
 		if factories[id] != expected {

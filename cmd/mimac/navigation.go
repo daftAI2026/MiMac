@@ -43,6 +43,9 @@ func (s *shell) navigateHistory(delta int) {
 }
 
 func (s *shell) navigationChanged() {
+	if s.page != pageVoice {
+		s.clearOpenAISpeechDraft()
+	}
 	s.refreshBatteryForVisiblePage()
 	if s.page == pageHistory {
 		s.refreshHistoryPanel()

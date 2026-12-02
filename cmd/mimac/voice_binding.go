@@ -16,6 +16,10 @@ func (s *shell) syncVoiceBinding() {
 	s.coordinator.voiceButton = s.voiceButtonID()
 	s.coordinator.voiceDeferralIdentity = s.voiceDeferralIdentity
 	s.coordinator.discardDeferredVoice = s.discardDeferredVoiceSource
+	s.coordinator.cancelDrainingVoice = nil
+	if s.currentVoiceTool == openAISpeechToolID {
+		s.coordinator.cancelDrainingVoice = s.cancelDrainingOpenAISpeech
+	}
 	s.coordinator.resolveLocalVoice = func() (bridge.Binding, bool, error) {
 		if !s.directTextVoiceSelected() {
 			return bridge.Binding{}, false, nil
@@ -34,7 +38,7 @@ func (s *shell) syncVoiceBinding() {
 	s.coordinator.validateDeferredVoice()
 }
 
-func (s *shell) discardDeferredVoiceSource(plan bridge.ActionPlan) {
+func (s *shell) discardDeferredVoiceSource(identity deferredAudioRouteIdentity) {
 	if s == nil || s.coordinator == nil || s.coordinator.core == nil {
 		return
 	}
@@ -45,7 +49,8 @@ func (s *shell) discardDeferredVoiceSource(plan bridge.ActionPlan) {
 	snapshot := s.coordinator.core.Snapshot()
 	tool := s.desiredLiveAudioTool()
 	if !snapshot.Connected || snapshot.Generation != s.liveAudio.generation || snapshot.Generation != s.remoteState.reservationGeneration ||
-		tool == nil || tool.id != plan.Spec().ToolID || tool.id != s.liveAudio.toolID || tool.snapshot.AppPath == "" || tool.snapshot.AppPath != s.liveAudio.appPath {
+		tool == nil || tool.id != identity.toolID || tool.id != s.liveAudio.toolID ||
+		tool.snapshot.AppPath != identity.appPath || identity.appPath != s.liveAudio.appPath || snapshot.Generation != identity.generation {
 		return
 	}
 	connection.DiscardUnclaimedPress()
@@ -61,7 +66,8 @@ func (s *shell) voiceDeferralIdentity() (deferredAudioRouteIdentity, bool) {
 	}
 	snapshot := s.coordinator.core.Snapshot()
 	tool := s.desiredLiveAudioTool()
-	if !snapshot.Connected || snapshot.Generation == 0 || snapshot.Generation != s.remoteState.reservationGeneration || tool == nil || tool.snapshot.AppPath == "" {
+	if !snapshot.Connected || snapshot.Generation == 0 || snapshot.Generation != s.remoteState.reservationGeneration || tool == nil ||
+		(tool.id != openAISpeechToolID && tool.snapshot.AppPath == "") {
 		return deferredAudioRouteIdentity{}, false
 	}
 	if connection := s.liveAudio.connection; connection != nil {

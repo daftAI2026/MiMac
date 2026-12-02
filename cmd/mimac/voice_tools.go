@@ -239,6 +239,7 @@ func builtInVoiceTools() []*voiceTool {
 	recovery := newDoubaoEditorRecovery()
 	return []*voiceTool{
 		{id: appleSpeechToolID, name: "Apple 语音识别", kind: voiceRecognition, liveText: voiceToolLiveTextSupported, discover: discoverAppleSpeech, prepareAssets: prepareAppleSpeechAssets, audioRouteFactory: appleSpeechAudioRouteFactory, directText: true, systemArtwork: "apple.logo", releaseReady: true},
+		{id: openAISpeechToolID, name: "OpenAI 兼容转写", kind: voiceRecognition, discover: discoverOpenAISpeech, audioRouteFactory: openAISpeechAudioRouteFactory, directText: true, systemArtwork: "waveform", releaseReady: true},
 		{id: hexStreamToolID, name: "Hex", installURL: hexapi.InstallURL, kind: voiceRecognition, displayKind: voiceInputMethod, liveText: voiceToolLiveTextNeedsModel, discover: hexapi.Discover, locateApplication: hexapi.LocateApplication, audioRouteFactory: hexAudioRouteFactory, directText: true, fallbackIconPNG: hexapi.IconPNG, releaseReady: true},
 		{id: "voice-doubao", name: "豆包输入法", installURL: "https://shurufa.doubao.com/pc", kind: voiceInputMethod, liveText: voiceToolLiveTextMarkedRange, discover: doubao.Discover, locateApplication: doubao.LocateApplication, audioRouteFactory: recovery.audioRouteFactory, clearEditorRecovery: recovery.clear, voicePromptBundleID: compatDoubaoBundleID, voicePromptSuppressor: newDoubaoVoicePromptSuppressor, voicePromptOnPrepare: true, fallbackIconPNG: doubao.IconPNG, requiredInputSource: doubao.RequiredInputSourceID, releaseReady: true},
 		{id: "voice-typeless", name: "Typeless", kind: voiceInputMethod, discover: typeless.Discover, locateApplication: typeless.LocateApplication, fallbackIconPNG: typeless.IconPNG},
@@ -581,6 +582,9 @@ func (s *shell) setVoiceToolEnabled(tool *voiceTool, enabled bool) error {
 		s.stopVoicePromptPresentation()
 	}
 	s.currentVoiceTool = runtimeCurrent
+	if runtimeCurrent != openAISpeechToolID {
+		s.clearOpenAISpeechDraft()
+	}
 	var err error
 	if enabled {
 		err = s.plugins.Enable(tool.id)
@@ -652,6 +656,9 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 		s.stopVoicePromptPresentation()
 	}
 	s.toolPreferences, s.currentVoiceTool = next, tool.id
+	if oldTool == openAISpeechToolID {
+		s.clearOpenAISpeechDraft()
+	}
 	if err := s.cancelToolActions(oldTool); err != nil {
 		s.toolError = "原工具按键未能释放"
 		return err
@@ -701,6 +708,9 @@ func voiceToolStatus(tool *voiceTool) string {
 			return "Apple 语音语言设置读取失败"
 		}
 		return appleSpeechStatusForLocale(tool, locale)
+	}
+	if tool.id == openAISpeechToolID {
+		return openAISpeechToolStatus(tool)
 	}
 	if tool.id == hexStreamToolID {
 		if !tool.active {

@@ -464,7 +464,16 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				if errors.Is(completion.Err, hexapi.ErrModelUnavailable) && s.currentVoiceTool == hexStreamToolID {
 					s.voiceStartBlocked = hexModelUnavailableText
 				}
-				if err = errors.Join(completion.Err, err); err != nil {
+				if before.HasSession && before.Session.Token == completionToken && s.currentVoiceTool == openAISpeechToolID && host.toolID == openAISpeechToolID {
+					if message := openAISpeechFailureText(completion.Err); message != "" {
+						s.voiceStartBlocked = message
+					}
+				}
+				cancelled := host.toolID == openAISpeechToolID && errors.Is(completion.Err, context.Canceled) && !completion.CleanupFailed
+				if !cancelled {
+					err = errors.Join(completion.Err, err)
+				}
+				if err != nil {
 					s.report.AudioError = err.Error()
 				}
 				after := s.coordinator.core.Snapshot()
@@ -472,7 +481,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 					token := before.Session.Token
 					switch {
 					case completion.Event == bridge.SourceFailed(token):
-						s.finishVoiceOverlay(token, true)
+						s.finishVoiceOverlay(token, !cancelled)
 					case successfulAudioDrain && (delivery == dictationInserted || delivery == dictationDeliveryFailed):
 						s.finishVoiceOverlay(token, err != nil)
 					}

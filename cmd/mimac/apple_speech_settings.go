@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -87,29 +86,7 @@ func saveAppleSpeechPreferences(path string, value appleSpeechPreferences) error
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(dir, ".apple-speech-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	defer file.Close()
-	if err := file.Chmod(0600); err != nil {
-		return err
-	}
-	if _, err := file.Write(append(data, '\n')); err != nil {
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), path)
+	return saveSpeechSettingsFile(path, data)
 }
 
 func currentAppleSpeechLocale() (string, error) {
@@ -229,7 +206,7 @@ func (s *shell) appleSpeechSettings(c *ui.Context, a appearance, tool *voiceTool
 				label += " · 需下载"
 			}
 		}
-		button := appButton(c, a, label, tool.busy || s.appleSpeechSessionActive()).Grow(1).MinWidth(0).Label("选择 Apple 语音识别语言")
+		button := appButton(c, a, label, tool.busy || s.speechConfigurationBusy()).Grow(1).MinWidth(0).Label("选择 Apple 语音识别语言")
 		if button.Clicked() {
 			s.popupMenu(appleSpeechLocaleMenu(s, c, tool, locales, selected), button.Bounds())
 		}
@@ -271,7 +248,7 @@ func (s *shell) setAppleSpeechLocale(tool *voiceTool, identifier string) error {
 	if current == identifier {
 		return nil
 	}
-	if tool.busy || s.appleSpeechSessionActive() || s.liveAudio.retiring {
+	if tool.busy || s.speechConfigurationBusy() {
 		return errors.New("请结束当前语音会话后再切换语言")
 	}
 	locales, err := appleSpeechSupportedLocales()
@@ -306,8 +283,14 @@ func (s *shell) setAppleSpeechLocale(tool *voiceTool, identifier string) error {
 	return nil
 }
 
-func (s *shell) appleSpeechSessionActive() bool {
-	if s == nil || s.coordinator == nil || s.coordinator.core == nil {
+func (s *shell) speechConfigurationBusy() bool {
+	if s == nil {
+		return false
+	}
+	if s.closing || s.liveAudio.retiring {
+		return true
+	}
+	if s.coordinator == nil || s.coordinator.core == nil {
 		return false
 	}
 	snapshot := s.coordinator.core.Snapshot()

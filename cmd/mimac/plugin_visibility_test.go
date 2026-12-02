@@ -36,8 +36,8 @@ func TestVoicePluginVisibilityIsBuildSpecificAndPresentationOnly(t *testing.T) {
 			releaseCount++
 		}
 	}
-	if releaseCount != 4 {
-		t.Fatalf("release-visible plugin count = %d, want 4", releaseCount)
+	if releaseCount != 5 {
+		t.Fatalf("release-visible plugin count = %d, want 5", releaseCount)
 	}
 	if s.currentVoiceTool != current {
 		t.Fatalf("release visibility changed current tool: got %q, want %q", s.currentVoiceTool, current)
@@ -53,8 +53,8 @@ func TestVoicePluginVisibilityIsBuildSpecificAndPresentationOnly(t *testing.T) {
 			devCount++
 		}
 	}
-	if devCount != 7 {
-		t.Fatalf("development-visible plugin count = %d, want 7", devCount)
+	if devCount != 8 {
+		t.Fatalf("development-visible plugin count = %d, want 8", devCount)
 	}
 	if s.currentVoiceTool != current {
 		t.Fatalf("development visibility changed current tool: got %q, want %q", s.currentVoiceTool, current)
