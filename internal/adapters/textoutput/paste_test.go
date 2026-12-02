@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 )
 
 type pasteBoardFixture struct {
@@ -187,6 +188,72 @@ func TestPasteTransactionSerializesRapidFinals(t *testing.T) {
 	wg.Wait()
 	if !reflect.DeepEqual(board.items, original) {
 		t.Fatalf("final clipboard = %v", board.items)
+	}
+}
+
+func TestPasteQueuedFinalInheritsOriginalSnapshot(t *testing.T) {
+	for _, scenario := range []string{"handoff", "user copy", "secure successor"} {
+		t.Run(scenario, func(t *testing.T) {
+			original := []pasteboardItem{{{kind: "public.png", data: []byte{1, 3, 5}}}}
+			copied := []pasteboardItem{{{kind: pasteTextType, data: []byte("user copy")}}}
+			board := &pasteBoardFixture{count: 4, items: original}
+			firstPosted, releaseFirst := make(chan struct{}), make(chan struct{})
+			tx := pasteTransaction{wait: func() {
+				if string(board.items[0][0].data) == "first" {
+					close(firstPosted)
+					<-releaseFirst
+					if scenario == "user copy" {
+						board.count++
+						board.items = copied
+					}
+				}
+			}}
+			pass := func() error { return nil }
+			var first, second error
+			firstDone, secondDone := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(firstDone)
+				first = tx.run(board, "first", false, pass, pass)
+			}()
+			<-firstPosted
+			go func() {
+				defer close(secondDone)
+				second = tx.run(board, "second", false, func() error {
+					if scenario == "secure successor" {
+						return ErrSecureInput
+					}
+					return nil
+				}, func() error {
+					if got := string(board.items[0][0].data); got != "second" {
+						t.Errorf("posted %q", got)
+					}
+					return nil
+				})
+			}()
+			deadline := time.Now().Add(time.Second)
+			for tx.queued.Load() == 0 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			queued := tx.queued.Load()
+			close(releaseFirst)
+			<-firstDone
+			<-secondDone
+			if queued != 1 {
+				t.Fatal("second transaction never queued behind first")
+			}
+			wantLog, wantItems := []string{"snapshot", "write", "write", "write"}, original
+			var wantErr error
+			switch scenario {
+			case "user copy":
+				wantLog, wantItems = []string{"snapshot", "write", "snapshot", "write", "write"}, copied
+			case "secure successor":
+				wantLog, wantErr = []string{"snapshot", "write", "write"}, ErrSecureInput
+			}
+			if first != nil || !errors.Is(second, wantErr) || !slices.Equal(board.log, wantLog) ||
+				!reflect.DeepEqual(board.items, wantItems) {
+				t.Fatalf("results %v / %v, operations %v (want %v), clipboard %v", first, second, board.log, wantLog, board.items)
+			}
+		})
 	}
 }
 

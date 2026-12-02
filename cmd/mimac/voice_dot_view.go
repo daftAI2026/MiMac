@@ -45,7 +45,10 @@ type voiceDotView struct {
 	captionToken              bridge.SessionToken
 	captionFinalToken         bridge.SessionToken
 	captionFadeStarted        time.Time
-	captionBounds             mygo.Rectangle
+	captionPresented          voiceCaptionPresentation
+	phase                     bridge.Phase
+	saturation                float32
+	sessionVisible            bool
 	hudBounds, screenBounds   mygo.Rectangle
 	dotDims, appliedDims      voiceDotDimensions
 	token                     bridge.SessionToken
@@ -74,12 +77,7 @@ func openVoiceDotView(read func() voiceOverlayFrame, library string) (voiceOverl
 		return nil, err
 	}
 	v := &voiceDotView{read: read, model: model, renderer: renderer, newCaption: newVoiceCaptionView}
-	v.window = mygo.NewWindow(mygo.WindowOptions{
-		Title: "点阵语音条", Width: voiceDotWidth, Height: voiceDotHeight,
-		UseContentSize: true, Panel: true, PanelPointerOnly: true, IgnoreMouseEvents: true,
-		Frameless: true, Transparent: true, Hidden: true, DisableResize: true, DisableShadow: true,
-		Content: ui.View(v.draw),
-	})
+	v.window = mygo.NewWindow(voiceHUDPanel("点阵语音条", voiceDotWidth, voiceDotHeight, ui.View(v.draw)))
 	return v, nil
 }
 
@@ -93,7 +91,10 @@ func (v *voiceDotView) Update(frame voiceOverlayFrame) error {
 	now := time.Now()
 	dims := frame.dotDimensions()
 	v.syncDimensions(dims)
-	if !v.visible || v.token != frame.Token || v.bottom != frame.DotAtBottom || v.dotDims != dims {
+	reposition := !v.visible || v.token != frame.Token || v.bottom != frame.DotAtBottom || v.dotDims != dims
+	wake := reposition || !v.sessionVisible || v.phase != frame.Phase || v.saturation != frame.dotSaturation()
+	v.sessionVisible, v.phase, v.saturation = true, frame.Phase, frame.dotSaturation()
+	if reposition {
 		v.selectToken(frame.Token, now)
 		display := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 		if display.WorkArea.Width > 0 {
@@ -110,11 +111,10 @@ func (v *voiceDotView) Update(frame voiceOverlayFrame) error {
 		v.visible = true
 		v.window.ShowInactive()
 	}
-	if frame.ShowLiveText {
-		v.ensureCaption()
+	v.syncCaption(frame, now)
+	if wake {
+		v.window.Invalidate()
 	}
-	v.syncCaption(frame, time.Now())
-	v.window.Invalidate()
 	return nil
 }
 
@@ -191,6 +191,7 @@ func (v *voiceDotView) finish(token bridge.SessionToken, failed bool, now time.T
 		v.finishedSuccessfully = true
 	}
 	v.ended = true
+	v.invalidate()
 }
 
 // presentFinal replaces an interim only for the token currently shown by this
@@ -212,25 +213,12 @@ func (v *voiceDotView) setFinalCaption(token bridge.SessionToken, text string) {
 	if v.captionToken != (bridge.SessionToken{}) && v.captionToken != token {
 		v.clearCaption()
 	}
-	changed := v.captionFinalToken != token || v.captionDraft.Stable != text || v.captionDraft.Tentative != "" ||
-		!v.captionFadeStarted.IsZero()
 	v.captionDraft = voiceInterimDraft{Stable: text}
 	v.captionToken = token
 	v.captionFinalToken = token
 	v.captionFadeStarted = time.Time{}
 	bounds := voiceCaptionBoundsForHUDHeight(v.hudBounds, v.screenBounds, v.bottom, normalizeVoiceDotDimensions(v.dotDims).Height)
-	changed = changed || v.captionBounds != bounds
-	v.ensureCaption()
-	if changed && v.caption != nil {
-		if err := v.caption.Update(v.captionDraft.Stable, "", bounds, 1); err != nil {
-			v.disableCaption(err)
-		} else {
-			v.captionBounds = bounds
-		}
-	}
-	if changed && v.window != nil && !v.window.IsDestroyed() {
-		v.window.Invalidate()
-	}
+	v.updateCaption(bounds, 1)
 }
 
 func (v *voiceDotView) syncDimensions(dims voiceDotDimensions) {
@@ -269,7 +257,24 @@ func (v *voiceDotView) advance(now time.Time, frame voiceOverlayFrame, reduce bo
 		// when their audio owner retires, using the model's neutral exit.
 		v.retire(now)
 	}
-	return v.model.Step(v.seconds(now), float32(dt.Seconds()), reduce)
+	return v.model.Step(v.seconds(now), float32(dt.Seconds()), reduce || v.staticWait(frame))
+}
+
+func (v *voiceDotView) staticWait(frame voiceOverlayFrame) bool {
+	return frame.Visible && !v.ended && (frame.Phase == bridge.PhasePreparing || frame.Phase == bridge.PhaseDraining)
+}
+
+// The static waiting pose uses the model's reduced-motion path. Keep only
+// the finite opacity and color transition, then wait for a real state change.
+func (v *voiceDotView) needsFrame(frame voiceOverlayFrame, pose dotscope.Pose) bool {
+	if !v.staticWait(frame) {
+		return true
+	}
+	cool := pose.Cool
+	if frame.Phase == bridge.PhaseDraining {
+		cool = 1 - cool
+	}
+	return pose.Opacity < 0.998 || cool > 0.002
 }
 
 func (v *voiceDotView) draw(c *ui.Context) {
@@ -278,13 +283,17 @@ func (v *voiceDotView) draw(c *ui.Context) {
 		if v.closed || !v.visible {
 			return
 		}
-		now := time.Now()
+		now := p.Now()
 		frame := v.read()
 		continues := v.advance(now, frame, reduce)
 		captionFading := v.syncCaption(frame, now)
 		if !continues {
 			if captionFading {
-				p.AnimationFrameRate(60)
+				interval := voiceDotPeriod
+				if reduce || !p.Accelerated() {
+					interval = time.Second / 20
+				}
+				p.After(min(interval, v.captionFadeStarted.Add(voiceCaptionFade).Sub(now)))
 				return
 			}
 			v.clearCaption()
@@ -292,7 +301,9 @@ func (v *voiceDotView) draw(c *ui.Context) {
 			v.previousPaint = time.Time{}
 			v.token = bridge.SessionToken{}
 			v.finishedSuccessfully = false
-			v.window.Hide()
+			if v.window != nil {
+				v.window.Hide()
+			}
 			return
 		}
 		// The live dots use a dark plate in either system appearance.
@@ -309,15 +320,27 @@ func (v *voiceDotView) draw(c *ui.Context) {
 		v.renderer.DrawWithSaturation(p, drawBounds, snapshot, true, frame.dotSaturation())
 		// Ask the display clock only while the plate is moving or listening.
 		// The software fallback and reduced motion use fewer redraws.
-		if reduce || !p.Accelerated() {
-			p.AnimationFrameRate(20)
-		} else {
-			p.AnimationFrameRate(60)
+		if v.needsFrame(frame, snapshot.Pose) || captionFading {
+			if reduce || !p.Accelerated() {
+				p.AnimationFrameRate(20)
+			} else {
+				p.AnimationFrameRate(60)
+			}
 		}
 	})
 }
 
+func (v *voiceDotView) invalidate() {
+	if v.window != nil && !v.window.IsDestroyed() {
+		v.window.Invalidate()
+	}
+}
+
 func (v *voiceDotView) Hide() error {
+	if v.sessionVisible {
+		v.sessionVisible = false
+		v.invalidate()
+	}
 	// The dot may finish its neutral exit on the next paint, but text is never
 	// retained after the active voice owner disappears. A confirmed final
 	// remains for its existing short caption fade on either neutral or success exit.
@@ -456,48 +479,20 @@ func (v *voiceDotView) syncCaption(frame voiceOverlayFrame, now time.Time) bool 
 			return false
 		}
 	}
+	bounds := voiceCaptionBoundsForHUDHeight(v.hudBounds, v.screenBounds, frame.DotAtBottom, frame.dotDimensions().Height)
 	if frame.Visible {
-		plateHeight := frame.dotDimensions().Height
 		if v.captionToken != (bridge.SessionToken{}) && v.captionToken != frame.Token {
 			v.clearCaption()
 		}
-		if v.captionFinalToken == frame.Token {
-			bounds := voiceCaptionBoundsForHUDHeight(v.hudBounds, v.screenBounds, frame.DotAtBottom, plateHeight)
-			if v.captionDraft.Stable != "" && v.caption != nil && bounds != v.captionBounds {
-				if err := v.caption.Update(v.captionDraft.Stable, "",
-					bounds, 1); err != nil {
-					v.disableCaption(err)
-				} else {
-					v.captionBounds = bounds
-				}
-			}
-			return false
+		// Blank intermediate updates retain the last nonblank preview. An
+		// authoritative final is never replaced by a late interim update.
+		if v.captionFinalToken != frame.Token &&
+			(strings.TrimSpace(frame.InterimStable) != "" || strings.TrimSpace(frame.InterimTentative) != "") {
+			v.captionDraft = voiceInterimDraft{Stable: frame.InterimStable, Tentative: frame.InterimTentative}
+			v.captionToken = frame.Token
 		}
-		if strings.TrimSpace(frame.InterimStable) == "" && strings.TrimSpace(frame.InterimTentative) == "" {
-			// A preference change can move the HUD between partial updates.
-			// Keep the last nonblank preview anchored to its new side.
-			if v.captionDraft.Stable != "" || v.captionDraft.Tentative != "" {
-				v.ensureCaption()
-				if v.caption != nil {
-					if err := v.caption.Update(v.captionDraft.Stable, v.captionDraft.Tentative,
-						voiceCaptionBoundsForHUDHeight(v.hudBounds, v.screenBounds, frame.DotAtBottom, plateHeight), 1); err != nil {
-						v.disableCaption(err)
-					}
-				}
-			}
-			return false // Blank first updates do not erase words already shown.
-		}
-		v.captionDraft = voiceInterimDraft{Stable: frame.InterimStable, Tentative: frame.InterimTentative}
-		v.captionToken = frame.Token
 		v.captionFadeStarted = time.Time{}
-		v.ensureCaption()
-		if v.caption == nil {
-			return false
-		}
-		if err := v.caption.Update(v.captionDraft.Stable, v.captionDraft.Tentative,
-			voiceCaptionBoundsForHUDHeight(v.hudBounds, v.screenBounds, frame.DotAtBottom, plateHeight), 1); err != nil {
-			v.disableCaption(err)
-		}
+		v.updateCaption(bounds, 1)
 		return false
 	}
 	if v.captionDraft.Stable == "" && v.captionDraft.Tentative == "" {
@@ -513,15 +508,33 @@ func (v *voiceDotView) syncCaption(frame voiceOverlayFrame, now time.Time) bool 
 		return false
 	}
 	opacity := 1 - float64(elapsed)/float64(voiceCaptionFade)
-	if v.caption == nil {
-		return false
+	v.updateCaption(bounds, opacity)
+	return v.caption != nil && v.captionErr == nil
+}
+
+type voiceCaptionPresentation struct {
+	draft   voiceInterimDraft
+	bounds  mygo.Rectangle
+	opacity float64
+}
+
+func (v *voiceDotView) updateCaption(bounds mygo.Rectangle, opacity float64) {
+	if v.captionDraft.Stable == "" && v.captionDraft.Tentative == "" {
+		return
 	}
-	if err := v.caption.Update(v.captionDraft.Stable, v.captionDraft.Tentative,
-		voiceCaptionBoundsForHUDHeight(v.hudBounds, v.screenBounds, frame.DotAtBottom, frame.dotDimensions().Height), opacity); err != nil {
+	next := voiceCaptionPresentation{draft: v.captionDraft, bounds: bounds, opacity: opacity}
+	if next == v.captionPresented {
+		return
+	}
+	v.ensureCaption()
+	if v.caption == nil || v.captionErr != nil {
+		return
+	}
+	if err := v.caption.Update(next.draft.Stable, next.draft.Tentative, bounds, opacity); err != nil {
 		v.disableCaption(err)
-		return false
+		return
 	}
-	return true
+	v.captionPresented = next
 }
 
 func (v *voiceDotView) ensureCaption() {
@@ -544,12 +557,13 @@ func (v *voiceDotView) ensureCaption() {
 }
 
 func (v *voiceDotView) clearCaption() {
+	hadCaption := v.captionPresented != (voiceCaptionPresentation{}) || v.captionDraft != (voiceInterimDraft{})
 	v.captionDraft = voiceInterimDraft{}
 	v.captionToken = bridge.SessionToken{}
 	v.captionFinalToken = bridge.SessionToken{}
 	v.captionFadeStarted = time.Time{}
-	v.captionBounds = mygo.Rectangle{}
-	if v.caption != nil {
+	v.captionPresented = voiceCaptionPresentation{}
+	if hadCaption && v.caption != nil {
 		if err := v.caption.Hide(); err != nil {
 			v.disableCaption(err)
 		}

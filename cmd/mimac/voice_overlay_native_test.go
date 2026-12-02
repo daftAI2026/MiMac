@@ -20,7 +20,7 @@ func (n *rejectingOverlayNative) UpdateMeters(bool, float32, siriglass.Meters) e
 func (n *rejectingOverlayNative) Update(bool, float32) error { n.hides++; return nil }
 func (n *rejectingOverlayNative) Close() error               { n.closes++; return n.closeErr }
 
-func TestOverlayFirstFrameFailureStillClearsNativeInput(t *testing.T) {
+func TestVoiceOverlayFirstFrameFailureStillClearsNativeInput(t *testing.T) {
 	n := &rejectingOverlayNative{meterErr: errors.New("native meter refusal")}
 	v := &mygoVoiceOverlay{renderer: n}
 	f := voiceOverlayFrame{Visible: true, Input: siriglass.InputState{IsRecording: true, HasVoiceInputOwnership: true, SceneMode: "island"}}
@@ -36,12 +36,12 @@ func TestOverlayFirstFrameFailureStillClearsNativeInput(t *testing.T) {
 	if err := v.Hide(); err != nil {
 		t.Fatal(err)
 	}
-	if n.clears != 1 {
-		t.Fatal("idle hide repeatedly encoded JSON")
+	if n.clears != 1 || n.hides != 1 {
+		t.Fatal("idle hide repeatedly called native input or rendering")
 	}
 }
 
-func TestOverlayClearRefusalRetriesWithoutRevivingWindow(t *testing.T) {
+func TestVoiceOverlayClearRefusalRetriesWithoutRevivingWindow(t *testing.T) {
 	n := &rejectingOverlayNative{clearErr: errors.New("native clear refusal")}
 	v := &mygoVoiceOverlay{renderer: n, visible: true, inputAttached: true}
 	if err := v.Hide(); err == nil || v.visible || !v.inputAttached || n.hides != 1 {
@@ -67,7 +67,7 @@ func TestOverlayClearRefusalRetriesWithoutRevivingWindow(t *testing.T) {
 	}
 }
 
-func TestOverlayUnchangedFramesKeepControlOffMeterHotPath(t *testing.T) {
+func TestVoiceOverlayUnchangedFramesKeepControlOffMeterHotPath(t *testing.T) {
 	n := &rejectingOverlayNative{}
 	v := &mygoVoiceOverlay{renderer: n}
 	f := voiceOverlayFrame{Visible: true, Input: siriglass.InputState{IsRecording: true, HasVoiceInputOwnership: true, SceneMode: "island"}}
@@ -78,7 +78,7 @@ func TestOverlayUnchangedFramesKeepControlOffMeterHotPath(t *testing.T) {
 		v.visible = true
 		v.frame = f // Same successful-frame commit performed by render.
 	}
-	if n.inputs != 1 || n.meters != 240 || n.clears != 0 {
+	if n.inputs != 1 || n.meters != 1 || n.clears != 0 {
 		t.Fatalf("hot path controls=%d meters=%d clears=%d", n.inputs, n.meters, n.clears)
 	}
 	f.Input.IsRecording = false
@@ -87,5 +87,14 @@ func TestOverlayUnchangedFramesKeepControlOffMeterHotPath(t *testing.T) {
 	}
 	if n.inputs != 2 {
 		t.Fatal("capture exit not forwarded")
+	}
+	v.frame = f
+	before := n.meters
+	f.DB = -20
+	if err := v.updateNative(f); err != nil {
+		t.Fatal(err)
+	}
+	if n.meters != before {
+		t.Fatal("static wait submitted a late meter frame")
 	}
 }

@@ -486,17 +486,22 @@ func (systemNative) insert(state snapshot, text string) error {
 	if err := confirmSnapshot(api, state); err != nil {
 		return err
 	}
-	if code := api.setAttributeValue(state.element, attribute, value); code != axErrorSuccess {
-		err := nativeAXError("set AXSelectedText", code)
-		if state.verifyAX {
-			return errors.Join(ErrInsertionUnconfirmed, err)
+	return completeSelectedTextWrite(func() error {
+		code := api.setAttributeValue(state.element, attribute, value)
+		if code != axErrorSuccess {
+			return nativeAXError("set AXSelectedText", code)
 		}
-		return err
+		return nil
+	}, verify)
+}
+
+func completeSelectedTextWrite(set, verify func() error) error {
+	setErr := set()
+	if verify == nil {
+		return setErr
 	}
-	if verify != nil {
-		if err := verify(); err != nil {
-			return errors.Join(ErrInsertionUnconfirmed, err)
-		}
+	if readErr := verify(); readErr != nil {
+		return errors.Join(ErrInsertionUnconfirmed, setErr, readErr)
 	}
 	return nil
 }
@@ -703,19 +708,24 @@ func (api *nativeAPI) optionalAttribute(element uintptr, name string) (uintptr, 
 // fieldIsEmpty reads only the numeric AXNumberOfCharacters attribute. It
 // deliberately does not fetch AXValue, which could contain user-entered text.
 func (api *nativeAPI) fieldIsEmpty(element uintptr) (bool, bool) {
+	count, known := api.fieldCharacterCount(element)
+	return known && count == 0, known
+}
+
+func (api *nativeAPI) fieldCharacterCount(element uintptr) (int64, bool) {
 	value, err := api.optionalAttribute(element, "AXNumberOfCharacters")
 	if err != nil || value == 0 {
-		return false, false
+		return 0, false
 	}
 	defer api.cfRelease(value)
 	if api.cfGetTypeID(value) != api.cfNumberGetTypeID() {
-		return false, false
+		return 0, false
 	}
 	var count int64
 	if api.cfNumberGetValue(value, cfNumberSInt64Type, unsafe.Pointer(&count)) == 0 || count < 0 {
-		return false, false
+		return 0, false
 	}
-	return count == 0, true
+	return count, true
 }
 
 func (api *nativeAPI) requiredAttribute(element uintptr, name string) (uintptr, error) {
