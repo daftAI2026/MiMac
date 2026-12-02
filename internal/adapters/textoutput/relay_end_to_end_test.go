@@ -91,7 +91,7 @@ func TestDictationRelayEndToEndOpaquePasteAcrossTwoPresses(t *testing.T) {
 		t.Fatalf("delivery: queued=%d first=%q/%d second=%q/%d", queued,
 			firstField.text, firstField.posts, secondField.text, secondField.posts)
 	}
-	if !slices.Equal(board.log, []string{"snapshot", "write", "write", "write"}) || !reflect.DeepEqual(board.items, original) {
+	if !slices.Equal(board.log, []string{"snapshot", "write", "write", "write", "snapshot"}) || !reflect.DeepEqual(board.items, original) {
 		t.Fatalf("clipboard ownership and restoration: operations=%v, clipboard=%v", board.log, board.items)
 	}
 }

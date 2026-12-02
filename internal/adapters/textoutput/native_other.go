@@ -44,3 +44,7 @@ func (unsupportedNative) insert(snapshot, string) error { return ErrUnsupported 
 func (unsupportedNative) close(snapshot) error          { return nil }
 
 func captureRelayEditor(int32) (relayEditor, bool) { return nil, false }
+
+func captureRelayEditorDetailed(int32, bool) (relayEditor, bool, string, error) {
+	return nil, false, "read_failed", ErrUnsupported
+}

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/ebitengine/purego/cstrings"
@@ -19,7 +20,7 @@ const pasteReadWindow = 100 * time.Millisecond
 
 var finalPasteTransaction = pasteTransaction{wait: func() { time.Sleep(pasteReadWindow) }}
 
-func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed func() bool) error {
+func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func() bool) error {
 	api, err := loadNativeAPI()
 	if err != nil {
 		return err
@@ -66,7 +67,15 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 	if board == 0 {
 		return errPasteboardUnavailable
 	}
-	return finalPasteTransaction.run(board, text, keep, check, func() error {
+	var before relayDocument
+	var haveBefore, sent bool
+	err = finalPasteTransaction.run(board, text, false, check, func() error {
+		// Readback is optional. Final preflight still checks identity, window,
+		// protection and any available selection before the single key pair.
+		before, haveBefore = pasteReadback(api, state)
+		if err := check(); err != nil {
+			return err
+		}
 		pid, err := frontmostProcessID()
 		if err != nil {
 			return err
@@ -77,10 +86,55 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 		if secureEventInputEnabled(api) {
 			return ErrSecureInput
 		}
+		if !board.owns(finalPasteTransaction.pending.count, finalPasteTransaction.pending.lease) {
+			return errPasteboardChanged
+		}
+		sent = true
 		api.eventPostToPID(state.processID, events[0])
 		api.eventPostToPID(state.processID, events[1])
 		return nil
 	})
+	if !sent {
+		return err
+	}
+	if haveBefore {
+		after, ok := pasteReadback(api, state)
+		if ok && before.value != after.value && relayReplacementValueMatches(before, after, utf16.Encode([]rune(text))) {
+			return err
+		}
+	}
+	return errors.Join(ErrSentUnverified, ErrInsertionUnconfirmed, err)
+
+}
+
+func pasteReadback(api *nativeAPI, state snapshot) (relayDocument, bool) {
+	element, err := focusedSnapshotElement(api, state, state.axTimeout)
+	if err != nil {
+		return relayDocument{}, false
+	}
+	defer api.cfRelease(element)
+	window, err := pasteFocusedWindow(api, state.processID, element, state.axTimeout)
+	if err != nil {
+		return relayDocument{}, false
+	}
+	defer api.cfRelease(window)
+	if api.cfEqual(window, state.window) == 0 {
+		return relayDocument{}, false
+	}
+	editor := axRelayEditor{markedTextField: markedTextField{api: api, element: element, pid: state.processID}}
+	first, err := editor.selection()
+	if err != nil {
+		return relayDocument{}, false
+	}
+	value, err := editor.value()
+	if err != nil {
+		return relayDocument{}, false
+	}
+	last, err := editor.selection()
+	if err != nil || first != last {
+		return relayDocument{}, false
+	}
+	return relayDocument{value: value, start: int(first.location), length: int(first.length)}, true
 }
 
 type nativePasteboard objc.ID
@@ -176,7 +230,11 @@ func (b nativePasteboard) replace(expected int, items []pasteboardItem) (int, er
 	if !objc.Send[bool](objc.ID(b), objc.RegisterName("writeObjects:"), objects) {
 		return count, errPasteboardUnavailable
 	}
-	return b.changeCount(), nil
+	after := b.changeCount()
+	if after != count && after != count+1 {
+		return expected, errPasteboardChanged
+	}
+	return after, nil
 }
 
 func fillPasteboardItem(object objc.ID, item pasteboardItem) error {
@@ -196,28 +254,39 @@ func validatePasteElement(api *nativeAPI, element uintptr) error {
 	if err := api.secureState(element); err != nil {
 		return err
 	}
-	role, err := api.requiredAttribute(element, "AXRole")
+	textRole, err := editorRole(api, element)
 	if err != nil {
 		return err
-	}
-	defer api.cfRelease(role)
-	if api.cfGetTypeID(role) != api.cfStringGetTypeID() {
-		return ErrNotEditable
-	}
-	textRole := api.stringEquals(role, "AXTextField") || api.stringEquals(role, "AXTextArea")
-	switch {
-	case textRole:
-	case api.stringEquals(role, "AXWebArea"), api.stringEquals(role, "AXGroup"),
-		api.stringEquals(role, "AXScrollArea"), api.stringEquals(role, "AXUnknown"):
-	default:
-		return ErrNotEditable
 	}
 	editable, err := api.editableAttribute(element)
 	if err != nil {
 		return err
 	}
-	if !textRole && !editable {
+	enabled, known, err := api.boolAttribute(element, "AXEnabled")
+	if err != nil || (known && !enabled) {
+		if err != nil {
+			return err
+		}
 		return ErrNotEditable
+	}
+	focused, focusKnown, err := api.boolAttribute(element, "AXFocused")
+	if err != nil || !focusKnown || !focused {
+		if err != nil {
+			return err
+		}
+		return ErrNotEditable
+	}
+	if !textRole {
+		if !editable {
+			return errContainerOnly
+		}
+		protected, known, err := api.boolAttribute(element, "AXContainsProtectedContent")
+		if err != nil {
+			return err
+		}
+		if !known || protected {
+			return ErrSecureInput
+		}
 	}
 	settable, _, err := api.attributeWritability(element, "AXSelectedText")
 	if err != nil {
@@ -231,7 +300,20 @@ func validatePasteElement(api *nativeAPI, element uintptr) error {
 		return err
 	}
 	if !settable && !editable {
-		return ErrNotEditable
+		// Some hosts expose their focused editable root without AXIsEditable
+		// or writable setters. A selectable/readable text role alone also
+		// describes read-only content, so require the host's editable root.
+		root, err := api.optionalAttribute(element, "AXEditableAncestor")
+		if err != nil {
+			return err
+		}
+		if root == 0 {
+			return ErrNotEditable
+		}
+		defer api.cfRelease(root)
+		if api.cfEqual(root, element) == 0 {
+			return ErrNotEditable
+		}
 	}
 	marker, _, err := textCapability(api, element)
 	if marker != 0 {
@@ -259,6 +341,16 @@ func pasteFocusedWindow(api *nativeAPI, pid int32, element uintptr, timeout time
 	if err != nil {
 		return 0, err
 	}
+	for _, node := range []uintptr{root, window} {
+		protected, err := api.nodeProtection(node)
+		if err != nil || protected {
+			api.cfRelease(window)
+			if err != nil {
+				return 0, err
+			}
+			return 0, ErrSecureInput
+		}
+	}
 	var owner int32
 	if api.getPID(window, &owner) != axErrorSuccess || owner != pid {
 		api.cfRelease(window)
@@ -271,11 +363,41 @@ func pasteFocusedWindow(api *nativeAPI, pid int32, element uintptr, timeout time
 			err = ErrTargetChanged
 		}
 	}
+	if err == nil && reported == 0 && !hasWindowAncestor(api, element, window) {
+		err = ErrTargetChanged
+	}
 	if err != nil {
 		api.cfRelease(window)
 		return 0, err
 	}
 	return window, nil
+}
+
+func hasWindowAncestor(api *nativeAPI, element, window uintptr) bool {
+	current := element
+	defer func() {
+		if current != element {
+			api.cfRelease(current)
+		}
+	}()
+	for depth := 0; depth < 32; depth++ {
+		if api.cfEqual(current, window) != 0 {
+			return true
+		}
+		parent, err := api.optionalAttribute(current, "AXParent")
+		if err != nil || parent == 0 {
+			return false
+		}
+		if api.cfGetTypeID(parent) != api.axElementGetTypeID() || api.cfEqual(parent, element) != 0 {
+			api.cfRelease(parent)
+			return false
+		}
+		if current != element {
+			api.cfRelease(current)
+		}
+		current = parent
+	}
+	return false
 }
 
 func externalPasteApplication(pid int32) bool {
@@ -287,13 +409,12 @@ func externalPasteApplication(pid int32) bool {
 		return false
 	}
 	defer pool.Send(objc.RegisterName("drain"))
-	class := objc.ID(objc.GetClass("NSRunningApplication"))
-	app := class.Send(objc.RegisterName("runningApplicationWithProcessIdentifier:"), pid)
+	app := runningApplication(pid)
 	if app == 0 || objc.Send[int](app, objc.RegisterName("activationPolicy")) != regularApplicationPolicy {
 		return false
 	}
 	bundleID := cstrings.NSStringToString(app.Send(objc.RegisterName("bundleIdentifier")))
-	return bundleID != "" && bundleID != "com.apple.finder" &&
+	return bundleID != "" && bundleID != "com.apple.finder" && bundleID != "com.apple.dock" &&
 		bundleID != "dev.mimac.app" && !strings.HasPrefix(bundleID, "dev.mimac.app.")
 }
 

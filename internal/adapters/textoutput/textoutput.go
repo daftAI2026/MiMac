@@ -16,6 +16,7 @@ const MaxTextBytes = 64 * 1024
 
 var (
 	ErrUnsupported               = errors.New("textoutput: unsupported platform")
+	ErrSentUnverified            = errors.New("textoutput: text was sent but could not be verified")
 	ErrInsertionUnconfirmed      = errors.New("textoutput: final text insertion could not be confirmed")
 	ErrUnsupportedTarget         = errors.New("textoutput: target lacks a supported text replacement operation")
 	ErrPermissionDenied          = errors.New("textoutput: accessibility permission is unavailable")
@@ -40,7 +41,9 @@ var (
 type snapshot struct {
 	processID         int32
 	element           uintptr
-	window            uintptr // focused window required by paste delivery
+	window            uintptr // focused window for one-shot final delivery
+	processStart      float64
+	capturedAt        time.Time
 	selection         uintptr
 	marker            uintptr // optional opaque selected range
 	pasteText         bool    // AX preflight proved the direct setter unavailable
@@ -198,11 +201,7 @@ func (t *Target) insertFinalGuarded(text string, keep bool, pasteAllowed func() 
 		if !ok {
 			return true, ErrUnsupportedTarget
 		}
-		err := paster.paste(t.snapshot, text, keep, pasteAllowed)
-		if err != nil && !errors.Is(err, ErrTargetChanged) {
-			err = errors.Join(ErrInsertionUnconfirmed, err)
-		}
-		return true, err
+		return true, paster.paste(t.snapshot, text, keep, pasteAllowed)
 	}
 	if err := t.native.insert(t.snapshot, text); err != nil {
 		return false, fmt.Errorf("textoutput: insert final text: %w", err)

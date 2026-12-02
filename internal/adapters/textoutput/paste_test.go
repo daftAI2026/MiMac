@@ -62,15 +62,15 @@ func TestPasteTransaction(t *testing.T) {
 		wantErr     error
 		wantLog     []string
 	}{
-		{name: "round trip", wantLog: []string{"check", "snapshot", "write", "check", "post", "wait", "write"}},
+		{name: "round trip", wantLog: []string{"check", "snapshot", "write", "check", "post", "wait", "write", "snapshot"}},
 		{name: "keep transcript", keep: true, wantLog: []string{"check", "snapshot", "write", "check", "post", "wait"}},
 		{name: "user copy during wait", userCopy: true, wantLog: []string{"check", "snapshot", "write", "check", "post", "wait"}},
 		{name: "user copy with keep", keep: true, userCopy: true, wantLog: []string{"check", "snapshot", "write", "check", "post", "wait"}},
-		{name: "focus moved after write", keep: true, focusError: ErrTargetChanged, wantErr: ErrTargetChanged, wantLog: []string{"check", "snapshot", "write", "check", "write"}},
+		{name: "focus moved after write", keep: true, focusError: ErrTargetChanged, wantErr: ErrTargetChanged, wantLog: []string{"check", "snapshot", "write", "check", "write", "snapshot"}},
 		{name: "permission denied before snapshot", initialErr: ErrPostEventPermissionDenied, wantErr: ErrPostEventPermissionDenied, wantLog: []string{"check"}},
 		{name: "password before snapshot", initialErr: ErrSecureInput, wantErr: ErrSecureInput, wantLog: []string{"check"}},
-		{name: "final PID moved before key pair", postErr: ErrTargetChanged, wantErr: ErrTargetChanged, wantLog: []string{"check", "snapshot", "write", "check", "post", "write"}},
-		{name: "password after write", focusError: ErrSecureInput, wantErr: ErrSecureInput, wantLog: []string{"check", "snapshot", "write", "check", "write"}},
+		{name: "final PID moved before key pair", postErr: ErrTargetChanged, wantErr: ErrTargetChanged, wantLog: []string{"check", "snapshot", "write", "check", "post", "write", "snapshot"}},
+		{name: "password after write", focusError: ErrSecureInput, wantErr: ErrSecureInput, wantLog: []string{"check", "snapshot", "write", "check", "write", "snapshot"}},
 		{name: "unavailable flavor", snapshotErr: errPasteboardUnavailable, wantErr: errPasteboardUnavailable, wantLog: []string{"check", "snapshot"}},
 		{name: "user copy during snapshot", driftOnRead: true, wantErr: errPasteboardChanged, wantLog: []string{"check", "snapshot"}},
 	} {
@@ -241,13 +241,13 @@ func TestPasteQueuedFinalInheritsOriginalSnapshot(t *testing.T) {
 			if queued != 1 {
 				t.Fatal("second transaction never queued behind first")
 			}
-			wantLog, wantItems := []string{"snapshot", "write", "write", "write"}, original
+			wantLog, wantItems := []string{"snapshot", "write", "write", "write", "snapshot"}, original
 			var wantErr error
 			switch scenario {
 			case "user copy":
-				wantLog, wantItems = []string{"snapshot", "write", "snapshot", "write", "write"}, copied
+				wantLog, wantItems = []string{"snapshot", "write", "snapshot", "write", "write", "snapshot"}, copied
 			case "secure successor":
-				wantLog, wantErr = []string{"snapshot", "write", "write"}, ErrSecureInput
+				wantLog, wantErr = []string{"snapshot", "write", "write", "snapshot"}, ErrSecureInput
 			}
 			if first != nil || !errors.Is(second, wantErr) || !slices.Equal(board.log, wantLog) ||
 				!reflect.DeepEqual(board.items, wantItems) {
@@ -325,5 +325,25 @@ func TestPasteFinalDeliveryDistinguishesFocusDriftAfterAXWrite(t *testing.T) {
 		if errors.Is(err, ErrInsertionUnconfirmed) != afterWrite || errors.Is(err, ErrNoInsertionTarget) == afterWrite {
 			t.Fatalf("after write=%v, error=%v", afterWrite, err)
 		}
+	}
+}
+
+type corruptRestoreBoard struct{ pasteBoardFixture }
+
+func (b *corruptRestoreBoard) replace(expected int, items []pasteboardItem) (int, error) {
+	if expected == 2 {
+		items = []pasteboardItem{{{kind: "test.original", data: []byte{99}}}}
+	}
+	return b.pasteBoardFixture.replace(expected, items)
+}
+
+func TestPasteTransactionVerifiesActualRestoredBytes(t *testing.T) {
+	board := &corruptRestoreBoard{pasteBoardFixture{count: 1,
+		items: []pasteboardItem{{{kind: "test.original", data: []byte{42}}}},
+	}}
+	tx := pasteTransaction{wait: func() {}}
+	pass := func() error { return nil }
+	if err := tx.run(board, "synthetic", false, pass, pass); !errors.Is(err, ErrClipboardRestoreFailed) {
+		t.Fatal("corrupted restore passed without an error")
 	}
 }

@@ -38,6 +38,9 @@ type nativeAPI struct {
 	eventGetUnicode    func(uintptr, uint64, *uint64, *uint16)
 	eventSetFlags      func(uintptr, uint64)
 	eventPostToPID     func(int32, uintptr)
+	eventCounter       func(int32, uint32) uint32
+	eventKeyState      func(int32, uint16) bool
+	axElementGetTypeID func() uintptr
 
 	createApplication           func(int32) uintptr
 	copyAttributeValue          func(uintptr, uintptr, *uintptr) int32
@@ -140,12 +143,16 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		return snapshot{}, ErrTargetChanged
 	}
 	element, elementPID, err := focusedElementWithTimeout(api, frontPID, request.axTimeout)
-	if errors.Is(err, ErrNoFocusedElement) && request.pid > 0 && request.prepareEditor {
+	if request.pid > 0 && request.prepareEditor &&
+		(errors.Is(err, ErrNoFocusedElement) || (err == nil && focusIsContainer(api, element))) {
+		if element != 0 {
+			api.cfRelease(element)
+		}
 		// Electron keeps renderer accessibility off until an assistive
 		// technology requests it. Only try its documented per-process switch
 		// from the Apple/Hex dictation start and only for that exact process/window.
 		// Failure is best-effort: recognition does not depend on an AX text target.
-		element, elementPID, err = enableManualAccessibilityForFrontmostWindow(ctx, api, request.pid)
+		element, elementPID, err = prepareRendererForFrontmostWindow(ctx, api, request.pid, true)
 	}
 	if err != nil {
 		return snapshot{}, err
@@ -181,6 +188,19 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 			return snapshot{}, err
 		}
 		state.pasteText = true
+	}
+	if request.finalDelivery {
+		state.processStart = runningApplicationStart(elementPID)
+		if state.processStart == 0 {
+			return snapshot{}, ErrTargetChanged
+		}
+		state.capturedAt = time.Now()
+		if state.window == 0 {
+			state.window, err = pasteFocusedWindow(api, elementPID, element, request.axTimeout)
+			if err != nil {
+				return snapshot{}, err
+			}
+		}
 	}
 	selection, err := selectedRangeIfAvailable(api, element, state.pasteText)
 	if err != nil {
@@ -229,10 +249,9 @@ const (
 	manualAccessibilityRetryInterval  = 50 * time.Millisecond
 )
 
-// enableManualAccessibilityForFrontmostWindow sets the documented Electron
-// attribute only when it is explicitly settable for the same foreground app
-// and focused window. It never prompts or reads editor text.
-func enableManualAccessibilityForFrontmostWindow(ctx context.Context, api *nativeAPI, pid int32) (uintptr, int32, error) {
+// Prepare the renderer only for the same foreground application and window.
+// Relay leaves subsequent discovery to its existing read-only samples.
+func prepareRendererForFrontmostWindow(ctx context.Context, api *nativeAPI, pid int32, wait bool) (uintptr, int32, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
 	}
@@ -254,6 +273,9 @@ func enableManualAccessibilityForFrontmostWindow(ctx context.Context, api *nativ
 		return 0, 0, ErrNoFocusedElement
 	}
 	defer api.cfRelease(root)
+	if err := setElementAXTimeout(api, root, relayAXTimeout); err != nil {
+		return 0, 0, err
+	}
 	window, err := api.optionalAttribute(root, "AXFocusedWindow")
 	if err != nil || window == 0 {
 		return 0, 0, ErrNoFocusedElement
@@ -263,21 +285,9 @@ func enableManualAccessibilityForFrontmostWindow(ctx context.Context, api *nativ
 	if code := api.getPID(window, &windowPID); code != axErrorSuccess || windowPID != pid {
 		return 0, 0, ErrTargetChanged
 	}
-	attribute, err := api.makeString("AXManualAccessibility")
-	if err != nil {
-		return 0, 0, ErrNoFocusedElement
-	}
-	defer api.cfRelease(attribute)
-	var settable uint8
-	settableCode := api.isAttributeSettable(root, attribute, &settable)
-	if !manualAccessibilityEligible(pid, frontPID, windowPID, false, settableCode, settable) {
-		return 0, 0, ErrNoFocusedElement
-	}
-	alreadyEnabled := false
-	current, currentErr := api.optionalAttribute(root, "AXManualAccessibility")
-	if currentErr == nil && current != 0 {
-		alreadyEnabled = api.cfGetTypeID(current) == api.cfBooleanGetTypeID() && api.cfBooleanGetValue(current) != 0
-		api.cfRelease(current)
+	started := runningApplicationStart(pid)
+	if started == 0 {
+		return 0, 0, ErrTargetChanged
 	}
 	validateOriginalWindow := func() error {
 		if secureEventInputEnabled(api) {
@@ -287,7 +297,7 @@ func enableManualAccessibilityForFrontmostWindow(ctx context.Context, api *nativ
 		if pidErr != nil {
 			return pidErr
 		}
-		if currentPID != pid {
+		if currentPID != pid || runningApplicationStart(pid) != started {
 			return ErrTargetChanged
 		}
 		currentWindow, currentWindowErr := api.optionalAttribute(root, "AXFocusedWindow")
@@ -310,18 +320,29 @@ func enableManualAccessibilityForFrontmostWindow(ctx context.Context, api *nativ
 	if err := validateOriginalWindow(); err != nil {
 		return 0, 0, err
 	}
-	if !alreadyEnabled {
-		if code := api.setAttributeValue(root, attribute, api.cfBooleanTrue); code != axErrorSuccess {
-			return 0, 0, ErrNoFocusedElement
-		}
+	if err := enableRendererAX(api, root, rendererSwitchForProcess(pid), validateOriginalWindow); err != nil {
+		return 0, 0, err
 	}
 
-	// Electron may publish its renderer tree asynchronously. Retry reads only
+	if !wait {
+		if err := validateOriginalWindow(); err != nil {
+			return 0, 0, err
+		}
+		return focusedElementWithTimeout(api, pid, relayAXTimeout)
+	}
+	// The renderer may publish its tree asynchronously. Retry reads only
 	// for this PID and original AXFocusedWindow; audio stays on its own worker.
 	return waitForManualAccessibilityElement(
 		ctx,
 		validateOriginalWindow,
-		func() (uintptr, int32, error) { return focusedElement(api, pid) },
+		func() (uintptr, int32, error) {
+			element, owner, err := focusedElementWithTimeout(api, pid, relayAXTimeout)
+			if err == nil && (owner != pid || focusIsContainer(api, element)) {
+				api.cfRelease(element)
+				return 0, 0, ErrNoFocusedElement
+			}
+			return element, owner, err
+		},
 	)
 }
 
@@ -360,10 +381,6 @@ func waitForManualAccessibilityElement(
 		case <-ticker.C:
 		}
 	}
-}
-
-func manualAccessibilityEligible(targetPID, frontPID, windowPID int32, secure bool, settableCode int32, settable uint8) bool {
-	return targetPID > 0 && frontPID == targetPID && windowPID == targetPID && !secure && settableCode == axErrorSuccess && settable != 0
 }
 
 func manualAccessibilityWindowMatches(before, after uintptr, equal func(uintptr, uintptr) uint8) bool {
@@ -467,7 +484,11 @@ func (systemNative) insert(state snapshot, text string) error {
 		return insertUnicodeText(api, state, text)
 	}
 	if state.marker != 0 {
-		return insertTextOperation(api, state, text)
+		err := insertTextOperation(api, state, text)
+		if state.verifyAX && errors.Is(err, ErrInsertionUnconfirmed) {
+			return errors.Join(ErrSentUnverified, err)
+		}
+		return err
 	}
 	// Standard AppKit controls accept AXSelectedText on the captured element.
 	// Transport is chosen at capture, never retried after a possible write.
@@ -508,7 +529,7 @@ func completeSelectedTextWrite(set, verify func() error) error {
 		return setErr
 	}
 	if readErr := verify(); readErr != nil {
-		return errors.Join(ErrInsertionUnconfirmed, setErr, readErr)
+		return errors.Join(ErrSentUnverified, ErrInsertionUnconfirmed, setErr, readErr)
 	}
 	return nil
 }
@@ -565,6 +586,7 @@ func loadNativeAPI() (*nativeAPI, error) {
 			symbol  string
 		}{
 			{1, &api.createApplication, "AXUIElementCreateApplication"},
+			{1, &api.axElementGetTypeID, "AXUIElementGetTypeID"},
 			{1, &api.copyAttributeValue, "AXUIElementCopyAttributeValue"},
 			{1, &api.setMessagingTimeout, "AXUIElementSetMessagingTimeout"},
 			{0, &api.cfStringGetTypeID, "CFStringGetTypeID"},
@@ -607,6 +629,8 @@ func loadNativeAPI() (*nativeAPI, error) {
 			{5, &api.eventGetUnicode, "CGEventKeyboardGetUnicodeString"},
 			{5, &api.eventSetFlags, "CGEventSetFlags"},
 			{5, &api.eventPostToPID, "CGEventPostToPid"},
+			{5, &api.eventCounter, "CGEventSourceCounterForEventType"},
+			{5, &api.eventKeyState, "CGEventSourceKeyState"},
 		}
 		for _, binding := range bindings {
 			address, err := purego.Dlsym(handles[binding.library], binding.symbol)
@@ -753,34 +777,65 @@ func (api *nativeAPI) secureState(element uintptr) error {
 	if secureEventInputEnabled(api) {
 		return ErrSecureInput
 	}
+	node := element
+	for depth := 0; depth < 32; depth++ {
+		protected, err := api.nodeProtection(node)
+		var parent uintptr
+		if err == nil && !protected {
+			parent, err = api.optionalAttribute(node, "AXParent")
+			if parent != 0 && (api.axElementGetTypeID != nil &&
+				api.cfGetTypeID(parent) != api.axElementGetTypeID()) {
+				api.cfRelease(parent)
+				parent, err = 0, ErrSecureInput
+			}
+		}
+		if node != element {
+			api.cfRelease(node)
+		}
+		if err != nil {
+			return err
+		}
+		if protected {
+			return ErrSecureInput
+		}
+		if parent == 0 {
+			return nil
+		}
+		if api.cfEqual(parent, element) != 0 {
+			api.cfRelease(parent)
+			return ErrSecureInput
+		}
+		node = parent
+	}
+	api.cfRelease(node)
+	return ErrSecureInput
+}
+
+func (api *nativeAPI) nodeProtection(element uintptr) (bool, error) {
 	subrole, err := api.optionalAttribute(element, "AXSubrole")
 	if err != nil {
-		return err
+		return false, err
 	}
 	if subrole != 0 {
-		secureSubrole, createErr := api.makeString("AXSecureTextField")
-		if createErr != nil {
-			api.cfRelease(subrole)
-			return createErr
-		}
-		isSecure := api.cfEqual(subrole, secureSubrole) != 0
-		api.cfRelease(secureSubrole)
-		api.cfRelease(subrole)
-		if isSecure {
-			return ErrSecureInput
+		defer api.cfRelease(subrole)
+		if api.cfGetTypeID(subrole) != api.cfStringGetTypeID() || api.stringEquals(subrole, "AXSecureTextField") {
+			return true, nil
 		}
 	}
-	protected, err := api.optionalAttribute(element, "AXContainsProtectedContent")
-	if err != nil {
-		return err
+	protected, _, err := api.boolAttribute(element, "AXContainsProtectedContent")
+	return protected, err
+}
+
+func (api *nativeAPI) boolAttribute(element uintptr, name string) (value, known bool, err error) {
+	ref, err := api.optionalAttribute(element, name)
+	if err != nil || ref == 0 {
+		return false, false, err
 	}
-	if protected != 0 {
-		defer api.cfRelease(protected)
-		if api.cfGetTypeID(protected) != api.cfBooleanGetTypeID() || api.cfBooleanGetValue(protected) != 0 {
-			return ErrSecureInput
-		}
+	defer api.cfRelease(ref)
+	if api.cfGetTypeID(ref) != api.cfBooleanGetTypeID() {
+		return false, false, ErrSecureInput
 	}
-	return nil
+	return api.cfBooleanGetValue(ref) != 0, true, nil
 }
 
 func validateEditableElement(api *nativeAPI, element uintptr) error {
@@ -790,8 +845,32 @@ func validateEditableElement(api *nativeAPI, element uintptr) error {
 	if err := api.secureState(element); err != nil {
 		return err
 	}
-	if _, err := api.editableAttribute(element); err != nil {
+	textRole, err := editorRole(api, element)
+	if err != nil {
 		return err
+	}
+	editable, err := api.editableAttribute(element)
+	if err != nil {
+		return err
+	}
+	if !textRole && !editable {
+		return errContainerOnly
+	}
+	enabled, known, err := api.boolAttribute(element, "AXEnabled")
+	if err != nil {
+		return err
+	}
+	if known && !enabled {
+		return ErrNotEditable
+	}
+	if !textRole {
+		protected, known, err := api.boolAttribute(element, "AXContainsProtectedContent")
+		if err != nil {
+			return err
+		}
+		if !known || protected {
+			return ErrSecureInput
+		}
 	}
 	settable, _, err := api.attributeWritability(element, "AXSelectedText")
 	if err != nil {
@@ -867,7 +946,7 @@ func focusedElementWithTimeout(api *nativeAPI, pid int32, timeout time.Duration)
 	if err := setElementAXTimeout(api, root, timeout); err != nil {
 		return 0, 0, err
 	}
-	element, err := api.requiredAttribute(root, "AXFocusedUIElement")
+	element, err := api.focusedAttribute(root)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -880,6 +959,24 @@ func focusedElementWithTimeout(api *nativeAPI, pid int32, timeout time.Duration)
 		return 0, 0, ErrNoFocusedElement
 	}
 	return element, elementPID, nil
+}
+
+func (api *nativeAPI) focusedAttribute(root uintptr) (uintptr, error) {
+	attribute, err := api.makeString("AXFocusedUIElement")
+	if err != nil {
+		return 0, err
+	}
+	defer api.cfRelease(attribute)
+	var value uintptr
+	code := api.copyAttributeValue(root, attribute, &value)
+	switch {
+	case code == axErrorAttrUnsupported || code == axErrorNoValue || (code == axErrorSuccess && value == 0):
+		return 0, &axCallError{code: code, cause: ErrNoFocusedElement}
+	case code != axErrorSuccess:
+		return 0, nativeAXError("copy AXFocusedUIElement", code)
+	default:
+		return value, nil
+	}
 }
 
 func setElementAXTimeout(api *nativeAPI, element uintptr, timeout time.Duration) error {
@@ -897,6 +994,10 @@ func confirmSnapshot(api *nativeAPI, expected snapshot) error {
 }
 
 func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.Duration) error {
+	if expected.verifyAX && (time.Since(expected.capturedAt) > finalTargetLifetime ||
+		runningApplicationStart(expected.processID) != expected.processStart) {
+		return ErrTargetChanged
+	}
 	if expected.pasteText {
 		if err := validatePasteElement(api, expected.element); err != nil {
 			return err
@@ -938,7 +1039,7 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 			return ErrTargetChanged
 		}
 	}
-	if expected.pasteText {
+	if expected.window != 0 {
 		window, err := pasteFocusedWindow(api, expected.processID, element, timeout)
 		if err != nil {
 			return err
@@ -1024,10 +1125,11 @@ func frontmostProcessID() (int32, error) {
 }
 
 func nativeAXError(operation string, code int32) error {
+	cause := fmt.Errorf("textoutput: AX %s failed with error %d", operation, code)
 	if code == axErrorAPIDisabled {
-		return fmt.Errorf("%w: Accessibility API disabled during %s", ErrPermissionDenied, operation)
+		cause = fmt.Errorf("%w: Accessibility API disabled during %s", ErrPermissionDenied, operation)
 	}
-	return fmt.Errorf("textoutput: AX %s failed with error %d", operation, code)
+	return &axCallError{code: code, cause: cause}
 }
 
 var secureEventInputMu sync.Mutex

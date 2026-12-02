@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -37,9 +38,21 @@ func traceAudioSessionAt(at time.Time, generation, press, session uint64, event 
 }
 
 // The editor settlement has its own receipt, even when no recognizer ran.
-func traceDictationRelayDelivery(token bridge.SessionToken, outcome relayDeliveryOutcome) {
+func traceDictationRelayDelivery(token bridge.SessionToken, outcome relayDeliveryOutcome, status textoutput.DeliveryStatus, d textoutput.RelayDiagnostic) {
 	if path := audioSessionTracePath(); path != "" {
-		appendPrivateTrace(path, dictationRelayDeliveryTraceRecord(time.Now(), os.Getpid(), token, outcome))
+		line := dictationRelayDeliveryTraceRecord(time.Now(), os.Getpid(), token, outcome)
+		if status == "" {
+			status = textoutput.DeliveryBlockedBeforeSend
+		}
+		if d.FirstBlock == "" {
+			d.FirstBlock = "none"
+		}
+		if d.DraftPhase == "" {
+			d.DraftPhase = "none"
+		}
+		line += fmt.Sprintf(" delivery=%s first_block=%s ax_code=%d editor_process=%d editor_window=%d editor_field=%d draft_phase=%s draft_utf16=%d",
+			status, d.FirstBlock, d.AXCode, d.Process, d.Window, d.Field, d.DraftPhase, d.DraftUTF16)
+		appendPrivateTrace(path, line)
 	}
 }
 

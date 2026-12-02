@@ -10,28 +10,55 @@ import (
 	"time"
 )
 
-func TestManualAccessibilityRequiresOriginalForegroundAndSecureEditableState(t *testing.T) {
+func TestRendererAXUsesRuntimeSpecificSwitchAndRechecksWindow(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		targetPID  int32
-		frontPID   int32
-		windowPID  int32
-		secure     bool
-		settable   uint8
-		settableRC int32
-		want       bool
+		name                  string
+		settable              bool
+		drift                 bool
+		wantSets, wantQueries int
+		wantErr               error
 	}{
-		{name: "supported frontmost Electron root", targetPID: 55, frontPID: 55, windowPID: 55, settable: 1, settableRC: axErrorSuccess, want: true},
-		{name: "no captured target process", frontPID: 55, windowPID: 55, settable: 1, settableRC: axErrorSuccess},
-		{name: "foreground changed", targetPID: 55, frontPID: 56, windowPID: 55, settable: 1, settableRC: axErrorSuccess},
-		{name: "focused window changed process", targetPID: 55, frontPID: 55, windowPID: 56, settable: 1, settableRC: axErrorSuccess},
-		{name: "secure event input", targetPID: 55, frontPID: 55, windowPID: 55, secure: true, settable: 1, settableRC: axErrorSuccess},
-		{name: "attribute unsupported", targetPID: 55, frontPID: 55, windowPID: 55, settable: 1, settableRC: axErrorAttrUnsupported},
-		{name: "attribute not settable", targetPID: 55, frontPID: 55, windowPID: 55, settableRC: axErrorSuccess},
+		{name: "AXManualAccessibility", wantSets: 1},
+		{name: "AXEnhancedUserInterface", settable: true, wantSets: 1, wantQueries: 1},
+		{name: "AXEnhancedUserInterface", wantQueries: 1, wantErr: ErrNoFocusedElement},
+		{name: "AXManualAccessibility", drift: true, wantErr: ErrTargetChanged},
+		{wantErr: ErrNoFocusedElement},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := manualAccessibilityEligible(tc.targetPID, tc.frontPID, tc.windowPID, tc.secure, tc.settableRC, tc.settable); got != tc.want {
-				t.Fatalf("manual accessibility eligible = %t, want %t", got, tc.want)
+			sets, queries := 0, 0
+			api := &nativeAPI{
+				cfBooleanTrue: 9,
+				cfStringCreateCString: func(_ uintptr, value *byte, _ uint32) uintptr {
+					if readMarkedMockCString(value) != tc.name {
+						t.Fatal("queried a different renderer switch")
+					}
+					return 3
+				},
+				cfRelease:          func(uintptr) {},
+				copyAttributeValue: func(uintptr, uintptr, *uintptr) int32 { return axErrorAttrUnsupported },
+				isAttributeSettable: func(_, _ uintptr, out *uint8) int32 {
+					queries++
+					if tc.settable {
+						*out = 1
+						return axErrorSuccess
+					}
+					return axErrorAttrUnsupported
+				},
+				setAttributeValue: func(element, attribute, value uintptr) int32 {
+					sets++
+					if element != 8 || attribute != 3 || value != 9 {
+						t.Fatal("set did not address the original root and switch")
+					}
+					return axErrorSuccess
+				},
+			}
+			if err := enableRendererAX(api, 8, tc.name, func() error {
+				if tc.drift {
+					return ErrTargetChanged
+				}
+				return nil
+			}); !errors.Is(err, tc.wantErr) || queries != tc.wantQueries || sets != tc.wantSets {
+				t.Errorf("error=%v, queries=%d, sets=%d", err, queries, sets)
 			}
 		})
 	}

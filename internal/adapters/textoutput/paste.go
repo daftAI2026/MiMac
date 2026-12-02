@@ -1,6 +1,7 @@
 package textoutput
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"strconv"
@@ -16,8 +17,9 @@ const (
 )
 
 var (
-	errPasteboardChanged     = errors.New("textoutput: pasteboard changed")
-	errPasteboardUnavailable = errors.New("textoutput: pasteboard unavailable")
+	errPasteboardChanged      = errors.New("textoutput: pasteboard changed")
+	errPasteboardUnavailable  = errors.New("textoutput: pasteboard unavailable")
+	ErrClipboardRestoreFailed = errors.New("textoutput: clipboard restore failed")
 )
 
 type pasteboardFlavor struct {
@@ -131,11 +133,25 @@ func (p *pasteTransaction) restore(board pasteboard) error {
 		return nil
 	}
 	if pending.lease != "" && !board.owns(pending.count, pending.lease) {
-		return errPasteboardUnavailable
+		return errors.Join(ErrClipboardRestoreFailed, errPasteboardUnavailable)
 	}
 	count, err := board.replace(pending.count, pending.items)
-	if err == nil || errors.Is(err, errPasteboardChanged) {
+	if errors.Is(err, errPasteboardChanged) {
 		p.pending = nil
+		return nil
+	}
+	if err == nil {
+		p.pending = nil
+		if board.changeCount() != count {
+			return nil
+		}
+		actual, readErr := board.readItems()
+		if board.changeCount() != count {
+			return nil
+		}
+		if readErr != nil || !samePasteboardItems(pending.items, actual) {
+			return errors.Join(ErrClipboardRestoreFailed, readErr)
+		}
 		return nil
 	}
 	// Keep the original snapshot available if a failed restore took ownership
@@ -143,5 +159,23 @@ func (p *pasteTransaction) restore(board pasteboard) error {
 	if count != pending.count {
 		pending.count, pending.lease = count, ""
 	}
-	return err
+	return errors.Join(ErrClipboardRestoreFailed, err)
+}
+
+func samePasteboardItems(expected, actual []pasteboardItem) bool {
+	if len(expected) != len(actual) {
+		return false
+	}
+	for i, item := range expected {
+		if len(item) != len(actual[i]) {
+			return false
+		}
+		for j, flavor := range item {
+			other := actual[i][j]
+			if flavor.kind != other.kind || !bytes.Equal(flavor.data, other.data) {
+				return false
+			}
+		}
+	}
+	return true
 }

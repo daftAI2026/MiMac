@@ -8,7 +8,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strconv"
 	"testing"
@@ -27,10 +26,12 @@ func TestDictationRelayNativePasteFixture(t *testing.T) {
 		t.Fatal("invalid fixture PID")
 	}
 	type fixtureState struct {
-		PID                   int64
-		Focus, Source, Target string
-		Pastes, CommandVDown  int
-		PasswordLength        int
+		PID                              int64
+		Focus, Source, Target            string
+		Pastes, CommandVDown, CommandVUp int
+		PasswordLength                   int
+		Opaque, ReadOnly, Second         string
+		CopyOnPaste                      bool
 	}
 	state := func(focus string, ready func(fixtureState) bool) fixtureState {
 		t.Helper()
@@ -74,9 +75,44 @@ func TestDictationRelayNativePasteFixture(t *testing.T) {
 	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(objc.RegisterName("new"))
 	defer pool.Send(objc.RegisterName("drain"))
 	board := nativePasteboard(objc.ID(objc.GetClass("NSPasteboard")).Send(objc.RegisterName("generalPasteboard")))
+	initialCount := board.changeCount()
 	before, err := board.readItems()
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || board.changeCount() != initialCount {
+		t.Fatalf("cannot snapshot original clipboard: %v", err)
+	}
+	initial := []pasteboardItem{
+		{{kind: pasteTextType, data: []byte("fixture baseline")}, {kind: "test.fixture.binary", data: []byte{0, 42, 255}}},
+		{{kind: "test.fixture.secondary", data: []byte{1, 3, 5}}, {kind: "test.fixture.empty"}},
+	}
+	newCopy := []pasteboardItem{{{kind: pasteTextType, data: []byte("r5-new-copy")}}}
+	t.Cleanup(func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(objc.RegisterName("new"))
+		defer pool.Send(objc.RegisterName("drain"))
+		currentCount := board.changeCount()
+		items, err := board.readItems()
+		if err != nil {
+			t.Errorf("clipboard teardown read: %v", err)
+			return
+		}
+		if samePasteboardItems(items, initial) || samePasteboardItems(items, newCopy) {
+			count, err := board.replace(currentCount, before)
+			if errors.Is(err, errPasteboardChanged) {
+				return // A later owner remains in control.
+			}
+			if err != nil {
+				t.Errorf("clipboard teardown: %v", err)
+				return
+			}
+			actual, err := board.readItems()
+			if board.changeCount() == count && (err != nil || !samePasteboardItems(before, actual)) {
+				t.Errorf("clipboard teardown byte verification failed: %v", err)
+			}
+		}
+	})
+	if _, err := board.replace(initialCount, initial); err != nil {
+		t.Fatalf("could not seed isolated clipboard experiment: %v", err)
 	}
 
 	focus("source")
@@ -99,15 +135,15 @@ func TestDictationRelayNativePasteFixture(t *testing.T) {
 	}
 	target.Close()
 	got := r.Settle(sentence, DictationRelayDelivery{Allowed: true, ReceiverStopped: true})
-	if !got.Delivered || !got.ClipboardHandled {
+	if got.Delivery != DeliveryConfirmedInserted || !got.Delivered || !got.ClipboardHandled {
 		t.Errorf("relay result = %+v", got)
 	}
-	final := state("target", func(s fixtureState) bool { return s.Pastes > 0 })
-	if final.Source != "source" || final.Target != sentence || final.Pastes != 1 {
+	final := state("target", func(s fixtureState) bool { return s.CommandVUp >= 1 })
+	if final.Source != "source" || final.Target != sentence || final.Pastes != 1 || final.CommandVDown != 1 || final.CommandVUp != 1 {
 		t.Fatalf("fixture delivery = %+v", final)
 	}
 	after, err := board.readItems()
-	if err != nil || !reflect.DeepEqual(before, after) {
+	if err != nil || !samePasteboardItems(initial, after) {
 		t.Fatal("original clipboard was not restored byte for byte")
 	}
 	generation := board.changeCount()
@@ -127,13 +163,90 @@ func TestDictationRelayNativePasteFixture(t *testing.T) {
 	if !errors.Is(err, ErrSecureInput) {
 		t.Fatalf("password capture: %v", err)
 	}
-	if got := passwordRelay.Settle(sentence, DictationRelayDelivery{Allowed: true, ReceiverStopped: true}); got.Delivered || got.ClipboardHandled {
+	if got := passwordRelay.Settle(sentence, DictationRelayDelivery{Allowed: true, ReceiverStopped: true}); got.Delivery != DeliveryBlockedBeforeSend || got.Delivered || got.ClipboardHandled {
 		t.Fatalf("password delivery reported output: %+v", got)
 	}
 	final = state("password", nil)
 	if final.PasswordLength != 0 || final.Pastes != 1 || board.changeCount() != generation {
 		t.Fatalf("password focus mutated fixture or clipboard: %+v", final)
 	}
-	t.Logf("native destination = %q; original field unchanged; paste actions = %d, Cmd+V down = %d; original clipboard restored (%d items); password length = %d",
-		final.Target, final.Pastes, final.CommandVDown, len(before), final.PasswordLength)
+	t.Logf("A→B: %s; exact UTF-16=%t, original unchanged, %d paste and %d/%d key events; restored %d clipboard items byte-for-byte",
+		got.Delivery, final.Target == sentence, final.Pastes, final.CommandVDown, final.CommandVUp, len(after))
+
+	for _, where := range []string{"container", "readonly"} {
+		focus(where)
+		target, err := CaptureFinalDictationTarget()
+		if target != nil {
+			target.Close()
+			t.Fatalf("%s was accepted for output", where)
+		}
+		if !errors.Is(err, ErrNotEditable) && !errors.Is(err, ErrNoFocusedElement) {
+			t.Fatalf("%s preflight: %v", where, err)
+		}
+		if final := state(where, nil); final.Pastes != 1 || final.CommandVDown != 1 ||
+			final.ReadOnly != "read only" || board.changeCount() != generation {
+			t.Fatalf("%s preflight caused output", where)
+		}
+		t.Logf("%s: %s, 0 added key pairs, unchanged clipboard", where, DeliveryBlockedBeforeSend)
+	}
+
+	for _, stale := range []string{"second window", "expired target"} {
+		focus("target")
+		target, err := CaptureFinalDictationTarget()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stale == "second window" {
+			focus("second")
+		} else {
+			target.target.snapshot.capturedAt = time.Now().Add(-finalTargetLifetime - time.Second)
+		}
+		_, err = target.InsertFinal(sentence, false)
+		if deliveryStatus(err) != DeliveryBlockedBeforeSend || !errors.Is(err, ErrNoInsertionTarget) {
+			t.Errorf("%s insertion: %s %v", stale, deliveryStatus(err), err)
+		}
+		target.Close()
+		if board.changeCount() != generation {
+			t.Fatalf("%s touched the clipboard", stale)
+		}
+		t.Logf("%s: %s", stale, deliveryStatus(err))
+	}
+
+	focus("opaque")
+	target, err = CaptureFinalDictationTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = target.InsertFinal(sentence, false)
+	target.Close()
+	final = state("opaque", func(s fixtureState) bool { return s.CommandVUp >= 2 })
+	if deliveryStatus(err) != DeliverySentUnverified || !errors.Is(err, ErrSentUnverified) ||
+		final.Opaque != sentence || final.Pastes != 2 || final.CommandVDown != 2 || final.CommandVUp != 2 {
+		t.Fatalf("unverified paste: status=%s error=%v fixture=%+v", deliveryStatus(err), err, final)
+	}
+	t.Logf("opaque: %s; fixture confirms exact output, one added paste and one key pair", deliveryStatus(err))
+
+	focus("target")
+	copyCommand := filepath.Join(dir, "focus")
+	if err := os.WriteFile(copyCommand+".next", []byte("copy-on-paste"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(copyCommand+".next", copyCommand); err != nil {
+		t.Fatal(err)
+	}
+	state("target", func(s fixtureState) bool { return s.CopyOnPaste })
+	target, err = CaptureFinalDictationTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = target.InsertFinal("续写", true)
+	target.Close()
+	final = state("target", func(s fixtureState) bool { return s.CommandVUp >= 3 })
+	items, readErr := board.readItems()
+	if err != nil || readErr != nil || !samePasteboardItems(items, newCopy) || final.Target != sentence+"续写" ||
+		final.Pastes != 3 || final.CommandVDown != 3 || final.CommandVUp != 3 {
+		t.Fatalf("new clipboard owner: delivery=%v clipboard_read=%v matching_copy=%t fixture=%+v",
+			err, readErr, samePasteboardItems(items, newCopy), final)
+	}
+	t.Logf("user copy: %s; one added paste, new owner preserved", deliveryStatus(err))
 }

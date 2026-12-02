@@ -15,14 +15,15 @@ import (
 
 func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		role      string
-		editable  uintptr
-		selected  int32
-		value     int32
-		readOnly  bool
-		secure    bool
-		wantError error
+		name                                       string
+		role                                       string
+		editable                                   uintptr
+		selected                                   int32
+		value                                      int32
+		readOnly                                   bool
+		unfocused, editableRoot, protectedAncestor bool
+		secure                                     bool
+		wantError                                  error
 	}{
 		{name: "editable field and unsupported selector", role: "AXTextField", editable: 1, selected: axErrorAttrUnsupported},
 		{name: "explicit editable area and unknown value", role: "AXTextArea", editable: 1, selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported},
@@ -34,6 +35,9 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 		{name: "read only", role: "AXTextArea", editable: 2, selected: axErrorAttrUnsupported, wantError: ErrNotEditable},
 		{name: "uncertain editability", role: "AXTextArea", selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, wantError: ErrNotEditable},
 		{name: "other control", role: "AXButton", editable: 1, selected: axErrorAttrUnsupported, wantError: ErrNotEditable},
+		{name: "focused editable root without editability or setters", role: "AXTextArea", editableRoot: true, selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported},
+		{name: "unfocused editable root", role: "AXTextArea", editableRoot: true, unfocused: true, selected: axErrorAttrUnsupported, wantError: ErrNotEditable},
+		{name: "protected ancestor", role: "AXTextArea", editable: 1, protectedAncestor: true, selected: axErrorAttrUnsupported, wantError: ErrSecureInput},
 		{name: "writable AX takes precedence", role: "AXTextField", editable: 1, wantError: ErrUnsupportedTarget},
 		{name: "password", role: "AXTextField", editable: 1, secure: true, selected: axErrorAttrUnsupported, wantError: ErrSecureInput},
 	} {
@@ -52,7 +56,7 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 				},
 				cfRelease: func(uintptr) {},
 				cfEqual: func(a, b uintptr) uint8 {
-					if strings[a] == strings[b] {
+					if a == b || (a > 10 && b > 10 && strings[a] == strings[b]) {
 						return 1
 					}
 					return 0
@@ -72,12 +76,30 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 					}
 					return 0
 				},
-				copyAttributeValue: func(_, attribute uintptr, value *uintptr) int32 {
+				copyAttributeValue: func(element, attribute uintptr, value *uintptr) int32 {
 					switch strings[attribute] {
 					case "AXRole":
 						*value = str(tc.role)
 					case "AXIsEditable":
 						*value = tc.editable
+					case "AXContainsProtectedContent":
+						*value = 2
+						if element == 4 {
+							*value = 1
+						}
+					case "AXParent":
+						if tc.protectedAncestor && element == 3 {
+							*value = 4
+						}
+					case "AXFocused":
+						*value = 1
+						if tc.unfocused {
+							*value = 2
+						}
+					case "AXEditableAncestor":
+						if tc.editableRoot {
+							*value = 3
+						}
 					default:
 						return axErrorAttrUnsupported
 					}

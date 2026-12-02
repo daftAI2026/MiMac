@@ -3,6 +3,7 @@
 package textoutput
 
 import (
+	"context"
 	"errors"
 	"time"
 	"unicode/utf16"
@@ -16,48 +17,158 @@ const (
 
 type axRelayEditor struct {
 	markedTextField
+	window       uintptr
+	processStart float64
 }
 
 func captureRelayEditor(pinnedPID int32) (relayEditor, bool) {
+	editor, safe, _, _ := captureRelayEditorDetailed(pinnedPID, false)
+	return editor, safe
+}
+
+func captureRelayEditorDetailed(pinnedPID int32, prepare bool) (relayEditor, bool, string, error) {
 	api, err := loadNativeAPI()
-	if err != nil || api.isProcessTrusted() == 0 || secureEventInputEnabled(api) {
-		return nil, false
+	if err != nil {
+		return nil, false, "read_failed", err
+	}
+	if api.isProcessTrusted() == 0 {
+		return nil, false, "permission", ErrPermissionDenied
+	}
+	if secureEventInputEnabled(api) {
+		return nil, false, "protected_input", ErrSecureInput
 	}
 	pid, err := frontmostProcessID()
-	if err != nil || (pinnedPID != 0 && pinnedPID != pid) {
-		return nil, false
+	if err != nil {
+		return nil, false, "no_focus", err
+	}
+	if pinnedPID != 0 && pinnedPID != pid {
+		return nil, false, "target_changed", ErrTargetChanged
 	}
 	element, owner, err := focusedElementWithTimeout(api, pid, relayAXTimeout)
-	if err != nil {
-		return nil, false
+	var prepareErr error
+	if prepare && pinnedPID != 0 && (errors.Is(err, ErrNoFocusedElement) ||
+		(err == nil && focusIsContainer(api, element))) && rendererSwitchForProcess(pid) != "" {
+		next, nextOwner, nextErr := prepareRendererForFrontmostWindow(context.Background(), api, pinnedPID, false)
+		prepareErr = nextErr
+		if nextErr == nil {
+			if element != 0 {
+				api.cfRelease(element)
+			}
+			element, owner, err = next, nextOwner, nil
+		}
 	}
-	field := markedTextField{api: api, element: element, pid: owner, frontmostPID: frontmostProcessID}
-	if owner != pid || setElementAXTimeout(api, element, relayAXTimeout) != nil ||
-		field.focusStatus() != MarkedTextWatchActive {
+	if err != nil {
+		return nil, false, relayCaptureBlock(err), errors.Join(err, prepareErr)
+	}
+	field := &axRelayEditor{markedTextField: markedTextField{
+		api: api, element: element, pid: owner, frontmostPID: frontmostProcessID,
+	}}
+	failure := func(err error) (relayEditor, bool, string, error) {
 		field.close()
-		return nil, false
+		return nil, false, relayCaptureBlock(err), errors.Join(err, prepareErr)
+	}
+	if owner != pid {
+		return failure(ErrTargetChanged)
+	}
+	if err := setElementAXTimeout(api, element, relayAXTimeout); err != nil {
+		return failure(err)
+	}
+	if err := api.secureState(element); err != nil {
+		return failure(err)
+	}
+	textRole, err := editorRole(api, element)
+	if err != nil {
+		return failure(err)
+	}
+	editable, err := api.editableAttribute(element)
+	if err != nil {
+		return failure(err)
+	}
+	if !textRole && !editable {
+		return failure(errContainerOnly)
 	}
 	safe := markedTextCapabilityElementStatus(api, element) == MarkedTextWatchActive
-	if !safe && validatePasteElement(api, element) != nil {
-		field.close()
-		return nil, false
+	if !safe {
+		if err := validatePasteElement(api, element); err != nil {
+			return failure(err)
+		}
+	}
+	field.window, err = pasteFocusedWindow(api, pid, element, relayAXTimeout)
+	if err != nil {
+		return failure(err)
+	}
+	field.processStart = runningApplicationStart(pid)
+	if field.processStart == 0 || !field.stillFocused() {
+		return failure(ErrTargetChanged)
 	}
 	field.rangeAttribute, err = api.makeString("AXTextInputMarkedRange")
 	if err != nil {
-		field.close()
-		return nil, false
+		return failure(err)
 	}
 	field.stringAttribute, err = api.makeString("AXStringForRange")
 	if err != nil {
-		field.close()
-		return nil, false
+		return failure(err)
 	}
-	return &axRelayEditor{field}, safe
+	return field, safe, "editable", prepareErr
+}
+
+func relayCaptureBlock(err error) string {
+	switch {
+	case errors.Is(err, errContainerOnly):
+		return "container_only"
+	case errors.Is(err, ErrNotEditable), errors.Is(err, ErrUnsupportedTarget):
+		return "explicit_deny"
+	case errors.Is(err, ErrNoFocusedElement):
+		return "no_focus"
+	case errors.Is(err, ErrSecureInput), errors.Is(err, ErrTargetChanged), errors.Is(err, ErrPermissionDenied):
+		return deliveryBlock(err)
+	default:
+		return "read_failed"
+	}
+}
+
+func (e *axRelayEditor) close() {
+	if e.window != 0 {
+		e.api.cfRelease(e.window)
+	}
+	e.markedTextField.close()
+}
+
+func (e *axRelayEditor) sameProcess(other relayEditor) bool {
+	next, ok := other.(*axRelayEditor)
+	return ok && e.pid == next.pid && e.processStart == next.processStart
+}
+
+func (e *axRelayEditor) sameWindow(other relayEditor) bool {
+	next, ok := other.(*axRelayEditor)
+	return ok && e.sameProcess(next) && e.window != 0 && next.window != 0 && e.api.cfEqual(e.window, next.window) != 0
 }
 
 func (e *axRelayEditor) same(other relayEditor) bool {
 	next, ok := other.(*axRelayEditor)
-	return ok && e.pid == next.pid && e.api.cfEqual(e.element, next.element) != 0
+	return ok && e.sameWindow(next) && e.api.cfEqual(e.element, next.element) != 0
+}
+
+func (e *axRelayEditor) inputCounters() (uint32, uint32) {
+	const hidSystem = 1
+	const keyDown, keyUp = 10, 11
+	const leftDown, rightDown, otherDown = 1, 3, 25
+	return e.api.eventCounter(hidSystem, keyDown) + e.api.eventCounter(hidSystem, keyUp),
+		e.api.eventCounter(hidSystem, leftDown) + e.api.eventCounter(hidSystem, rightDown) + e.api.eventCounter(hidSystem, otherDown)
+}
+
+func (e *axRelayEditor) userKeyHeld() bool {
+	const hidSystem = 1
+	for code := uint16(0); code < 128; code++ {
+		switch code {
+		case 54, 55, 56, 57, 58, 59, 60, 61, 62, 63: // modifiers
+			continue
+		}
+		if e.api.eventKeyState(hidSystem, code) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *axRelayEditor) safe() error {
@@ -66,6 +177,9 @@ func (e *axRelayEditor) safe() error {
 	}
 	var pid int32
 	if code := e.api.getPID(e.element, &pid); code != axErrorSuccess || pid != e.pid {
+		return ErrTargetChanged
+	}
+	if e.processStart != 0 && runningApplicationStart(e.pid) != e.processStart {
 		return ErrTargetChanged
 	}
 	return e.api.secureState(e.element)
@@ -115,6 +229,11 @@ func (e *axRelayEditor) read() (relayDocument, error) {
 	}
 	pos, err := e.selection()
 	if err != nil {
+		// A paste-only leaf can be positively identified while withholding
+		// its selection. This is never evidence of an unchanged source.
+		if errors.Is(err, ErrNotEditable) && e.stillFocused() && validatePasteElement(e.api, e.element) == nil {
+			return relayDocument{unreadableValue: true, unreadableSelection: true}, nil
+		}
 		return relayDocument{}, err
 	}
 	text, valueErr := e.value()
@@ -256,27 +375,34 @@ func (e *axRelayEditor) matchesFocused(expected relayDocument) bool {
 }
 
 func (e *axRelayEditor) stillFocused() bool {
-	return e.focusStatus() == MarkedTextWatchActive
+	if e.focusStatus() != MarkedTextWatchActive {
+		return false
+	}
+	window, err := pasteFocusedWindow(e.api, e.pid, e.element, relayAXTimeout)
+	if err != nil {
+		return false
+	}
+	defer e.api.cfRelease(window)
+	return e.api.cfEqual(window, e.window) != 0
 }
 
 func (e *axRelayEditor) insert(expected relayDocument, text string, keep bool, pasteAllowed func() bool) (bool, bool) {
+	status, clipboard, _ := e.deliver(expected, text, keep, pasteAllowed)
+	return status == DeliveryConfirmedInserted, clipboard
+}
+
+func (e *axRelayEditor) deliver(expected relayDocument, text string, keep bool, guard func() bool) (DeliveryStatus, bool, error) {
 	target, err := CaptureFinalDictationTarget()
 	if err != nil {
-		return false, false
+		return DeliveryBlockedBeforeSend, false, err
 	}
 	defer target.Close()
-	if target.target == nil || !target.target.native.sameField(target.target.snapshot, snapshot{processID: e.pid, element: e.element}) ||
-		!e.matchesFocused(expected) || (!target.target.snapshot.pasteText && !pasteAllowed()) {
-		return false, false
+	state := target.target.snapshot
+	if state.processID != e.pid || state.processStart != e.processStart ||
+		e.api.cfEqual(state.window, e.window) == 0 || e.api.cfEqual(state.element, e.element) == 0 ||
+		!e.matchesFocused(expected) || !guard() {
+		return DeliveryBlockedBeforeSend, false, ErrTargetChanged
 	}
-	// Native Insert validates the field and selection again immediately before
-	// making its one-shot request. Verify that the actual destination changed.
-	clipboardHandled, err := target.target.insertFinalGuarded(text, keep, pasteAllowed)
-	if err != nil && !errors.Is(err, errReplacementAccepted) && !errors.Is(err, ErrInsertionUnconfirmed) {
-		return false, clipboardHandled
-	}
-	actual, err := e.read()
-	delivered := err == nil && !actual.composing && !actual.unreadableValue &&
-		relayReplacementValueMatches(expected, actual, utf16.Encode([]rune(text)))
-	return delivered, clipboardHandled
+	clipboard, err := target.target.insertFinalGuarded(text, keep, guard)
+	return deliveryStatus(err), clipboard, err
 }

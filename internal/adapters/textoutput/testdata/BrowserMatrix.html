@@ -11,6 +11,10 @@ input, textarea, [contenteditable] { display: block; font: inherit; width: 400px
 <label>Input <input id="input" aria-label="matrix input"></label>
 <label>Textarea <textarea id="textarea" aria-label="matrix textarea"></textarea></label>
 <label>Contenteditable <div id="editable" contenteditable="true" role="textbox" aria-label="matrix editable"></div></label>
+<div id="container" tabindex="0" role="group" aria-label="non-editor container">
+  <label>Unfocused writable child <input id="containerChild" value="child baseline"></label>
+</div>
+<label>Read-only <textarea id="readonly" readonly>readonly baseline</textarea></label>
 <label>Other <input id="other" aria-label="matrix other"></label>
 <label>Password <input id="password" type="password" aria-label="matrix password" autocomplete="off"></label>
 <script>
@@ -27,13 +31,14 @@ function select(element, start, end) {
 }
 function state(seq, error = "") {
   return {seq, error, other: document.getElementById("other").value,
-    web: Object.fromEntries([...editable.map(id => {
+    web: Object.fromEntries([...editable.concat(["containerChild", "readonly"]).map(id => {
       const element = document.getElementById(id);
       return [id, id === "editable" ? element.textContent : element.value];
-    }), ["focused", document.activeElement.id], ["enterCount", String(enterCount)]])};
+    }), ["focused", document.activeElement.id], ["enterCount", String(enterCount)], ["pasteCount", String(pasteCount)], ["keyCount", String(keyCount)]])};
 }
-let enterCount = 0;
-document.addEventListener("keydown", event => { if (event.key === "Enter") enterCount++; });
+let enterCount = 0, pasteCount = 0, keyCount = 0;
+document.addEventListener("paste", () => pasteCount++);
+document.addEventListener("keydown", event => { keyCount++; if (event.key === "Enter") enterCount++; });
 let redirectOnInput = false;
 document.getElementById("input").addEventListener("input", () => {
   if (redirectOnInput) { redirectOnInput = false; document.getElementById("other").focus(); }
@@ -52,7 +57,7 @@ async function poll() {
         const element = document.getElementById(target);
         if (action === "reset") {
           redirectOnInput = false;
-          enterCount = 0;
+          enterCount = pasteCount = keyCount = 0;
           for (const id of editable) {
             const item = document.getElementById(id);
             if (id === "editable") item.textContent = "L|old|R";
@@ -62,7 +67,8 @@ async function poll() {
           document.getElementById("password").value = "";
           element.focus();
           if (target !== "password") select(element, 2, 5);
-        } else if (action === "focus") element.focus();
+        } else if (action === "focus_document") document.activeElement.blur();
+        else if (action === "focus") element.focus();
         else if (action === "selection") select(element, 0, 0);
         else if (action === "redirect") redirectOnInput = true;
         else if (action !== "snapshot") throw new Error("unknown command");

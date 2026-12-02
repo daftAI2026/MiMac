@@ -310,6 +310,45 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				}
 			})
 		}
+		for _, scenario := range []struct{ action, target, focused, result string }{
+			{"focus", "container", "container", "container_only"},
+			{"focus", "readonly", "readonly", "explicit_deny"},
+			{"focus_document", "input", "", "container_only"},
+		} {
+			t.Run("no_final_delivery_"+scenario.target, func(t *testing.T) {
+				command(t, "reset", "input")
+				focus := command(t, scenario.action, scenario.target)
+				if focus.Web["focused"] != scenario.focused {
+					t.Fatalf("unexpected browser focus: %q", focus.Web["focused"])
+				}
+				if scenario.focused != "" {
+					waitForMatrixDOMFocus(t, int32(pid), scenario.focused)
+				}
+				editor, _, capability, captureErr := captureRelayEditorDetailed(int32(pid), false)
+				if editor != nil {
+					editor.close()
+					t.Fatal("relay accepted a target without editing evidence")
+				}
+				if capability != scenario.result {
+					t.Fatalf("capability = %s, want %s (native error %v)", capability, scenario.result, captureErr)
+				}
+				target, err := CaptureFinalDictationTarget()
+				if target != nil {
+					target.Close()
+					t.Fatal("final capture allowed an unfocused writable descendant or read-only target")
+				}
+				if !errors.Is(err, ErrNotEditable) && !errors.Is(err, ErrNoFocusedElement) {
+					t.Fatalf("final capture error = %v", err)
+				}
+				after := command(t, "snapshot", "input")
+				if after.Web["input"] != matrixValue("input", "old") || after.Web["containerChild"] != "child baseline" ||
+					after.Web["readonly"] != "readonly baseline" || after.Web["pasteCount"] != "0" || after.Web["keyCount"] != "0" {
+					t.Fatalf("rejected target received output: %+v", after.Web)
+				}
+				t.Logf("DOM focus=%q capability=%s, 0 key events and 0 paste events", scenario.focused, capability)
+			})
+		}
+
 		t.Run("focus_changes_during_dispatch", func(t *testing.T) {
 			command(t, "reset", "input")
 			target, err := capture(t, "input")

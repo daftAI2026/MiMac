@@ -20,6 +20,8 @@ type relayDeliveryOutcome string
 const (
 	relayDelivered       relayDeliveryOutcome = "delivered"
 	relayAvailableToCopy relayDeliveryOutcome = "available-to-copy"
+	relaySentUnverified  relayDeliveryOutcome = "sent-unverified"
+	relayRestoreFailed   relayDeliveryOutcome = "clipboard-restore-failed"
 	relaySuperseded      relayDeliveryOutcome = "superseded"
 	relayEmpty           relayDeliveryOutcome = "empty"
 )
@@ -165,14 +167,15 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 				if attempted {
 					traceAudioSession(p.token.Device().Generation(), 0, p.token.ID(), "dictation_relay_transcription", err)
 				}
-				outcome := s.completeAudioRelay(p, final, eligible, receiverStopped)
-				traceDictationRelayDelivery(p.token, outcome)
+				s.completeAudioRelay(p, final, eligible, receiverStopped)
 			}
 		})
 	}()
 }
 
-func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowDelivery, receiverStopped bool) relayDeliveryOutcome {
+func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowDelivery, receiverStopped bool) (outcome relayDeliveryOutcome) {
+	var receipt textoutput.DictationRelayResult
+	defer func() { traceDictationRelayDelivery(p.token, outcome, receipt.Delivery, receipt.Diagnostic) }()
 	current := s.relayPress == p
 	defer func() {
 		p.awaitingCommit.Store(false)
@@ -195,10 +198,17 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 	if !p.claimFinal(p.token) {
 		return relaySuperseded
 	}
-	result := p.relay.Settle(final.text, textoutput.DictationRelayDelivery{
+	receipt = p.relay.Settle(final.text, textoutput.DictationRelayDelivery{
 		Allowed: current && allowDelivery, KeepClipboard: current && s.shouldKeepFinalOnClipboard(p),
 		ReceiverStopped: receiverStopped,
 	})
+	if receipt.Delivery == "" {
+		receipt.Delivery = textoutput.DeliveryBlockedBeforeSend
+		if receipt.Delivered {
+			receipt.Delivery = textoutput.DeliveryConfirmedInserted
+		}
+	}
+	result := receipt
 	if result.ClipboardHandled && s.clipboardPress == p {
 		s.clipboardPress = nil
 	}
@@ -219,6 +229,15 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 	}
 	if p.capture == nil || result.Delivered {
 		s.keepFinalOnClipboard(p, final.text)
+	}
+	if result.Delivery == textoutput.DeliverySentUnverified || result.Delivery == textoutput.DeliveryClipboardRestoreFailed {
+		s.finishVoiceOverlay(p.token, false)
+		s.uninsertedDictation = ""
+		if result.Delivery == textoutput.DeliveryClipboardRestoreFailed {
+			s.setHistoryError("听写后未能恢复剪贴板")
+			return relayRestoreFailed
+		}
+		return relaySentUnverified
 	}
 	if !result.Delivered {
 		s.uninsertedDictation = result.Text

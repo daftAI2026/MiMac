@@ -20,6 +20,8 @@ const (
 	dictationNoDelivery dictationDelivery = iota
 	dictationInserted
 	dictationAvailableToCopy
+	dictationSentUnverified
+	dictationClipboardRestoreFailed
 	dictationDeliveryFailed
 )
 
@@ -118,6 +120,13 @@ func (s *shell) finishDictationOutput(token bridge.SessionToken, history *histor
 	}
 	err := deliver(token, result.Text)
 	switch {
+	case errors.Is(err, textoutput.ErrClipboardRestoreFailed):
+		s.uninsertedDictation = ""
+		s.setHistoryError("听写后未能恢复剪贴板")
+		return dictationClipboardRestoreFailed, nil
+	case errors.Is(err, textoutput.ErrSentUnverified):
+		s.uninsertedDictation = ""
+		return dictationSentUnverified, nil
 	case errors.Is(err, textoutput.ErrNoInsertionTarget), errors.Is(err, textoutput.ErrSecureInput):
 		s.uninsertedDictation = result.Text
 		return dictationAvailableToCopy, nil
