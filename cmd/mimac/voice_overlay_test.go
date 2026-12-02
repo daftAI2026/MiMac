@@ -85,6 +85,77 @@ func TestVoiceOverlayTracksRealSessionWithoutOwningAudio(t *testing.T) {
 	}
 }
 
+func TestVoiceOverlayShortPressCoreProjection(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		policy         bridge.EndPolicy
+		prepared       bool
+		drainOnRelease bool
+	}{
+		{"exact edge released before prepared", bridge.PolicyExactEdge, false, false},
+		{"after drain released before prepared", bridge.PolicyAfterDrain, false, true},
+		{"exact edge released from capture", bridge.PolicyExactEdge, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _, _ := newSessionHostTest(t)
+			s.preferencesState.value = defaultHostPreferences()
+			s.preferencesState.value.VoicePresentation = voicePresentationDotBar
+			s.applyVoicePresentationSelection()
+			core := s.coordinator.core
+			binding, err := bridge.NewBinding(tc.policy, "Space")
+			if err != nil {
+				t.Fatal(err)
+			}
+			device, err := bridge.NewDevice("short-press-test", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			press, err := bridge.NewPressToken(device, "voice", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			step := func(events ...bridge.Event) {
+				t.Helper()
+				for _, event := range events {
+					// Replay the Core events without dispatching hardware or source effects.
+					if _, err := core.Step(event); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			step(bridge.Configure(binding), bridge.RouteAvailable(true), bridge.ScopeAvailable(true),
+				bridge.DeviceConnected(device), bridge.VoiceBegan(press))
+			token := core.Snapshot().Session.Token
+			assertFrame := func(phase bridge.Phase, wantToken bridge.SessionToken) {
+				t.Helper()
+				frame := s.voiceOverlayFrameAt(time.Now())
+				if frame.Visible != (phase != 0) || frame.Phase != phase || frame.Token != wantToken {
+					t.Fatalf("overlay present=%v phase=%v token=%v, want phase=%v token=%v", frame.Visible, frame.Phase, frame.Token, phase, wantToken)
+				}
+			}
+			assertFrame(bridge.PhasePreparing, token)
+			if tc.prepared {
+				step(bridge.SourcePrepared(token, "fixture"))
+				assertFrame(bridge.PhaseCapturing, token)
+			}
+			step(bridge.VoiceEnded(press))
+			if tc.drainOnRelease {
+				assertFrame(bridge.PhaseDraining, token)
+				if !tc.prepared {
+					step(bridge.SourcePrepared(token, "fixture"))
+					assertFrame(bridge.PhaseDraining, token)
+				}
+				step(bridge.SourceDrained(token))
+				assertFrame(0, bridge.SessionToken{})
+			} else {
+				assertFrame(0, bridge.SessionToken{})
+				step(bridge.SourcePrepared(token, "late"))
+				assertFrame(0, bridge.SessionToken{})
+			}
+		})
+	}
+}
+
 func TestVoiceOverlayFailureDoesNotFailAudioOrRetry(t *testing.T) {
 	s, tasks, _, _ := newSessionHostTest(t)
 	s.preferencesState.value = defaultHostPreferences()
@@ -461,6 +532,7 @@ func TestVoiceOverlayPreferenceOnlyChangesDisplay(t *testing.T) {
 		t.Fatalf("dot reused stale input: %v", stale.CenteredRMS)
 	}
 	dot := testDotView(t)
+	dot.project(reading, now, false)
 	for i := 0; i < 45; i++ {
 		dot.advance(now.Add(time.Duration(i)*voiceDotPeriod), reading, false)
 	}
@@ -814,19 +886,16 @@ func TestDotViewFinishesOnlyTheSessionThatReported(t *testing.T) {
 	now := time.Now()
 	drain := voiceOverlayFrame{Visible: true, Token: token, Phase: bridge.PhaseDraining}
 	view := testDotView(t)
+	view.project(drain, now, true)
 	view.advance(now, drain, true)
 	view.finish(bridge.SessionToken{}, true, now)
 	if view.ended {
 		t.Fatal("an unrelated completion reached the displayed session")
 	}
 	view.finish(token, false, now)
-	view.advance(now.Add(60*time.Millisecond), voiceOverlayFrame{}, true)
-	if view.model.Snapshot().Pose.Done != 0 {
-		t.Fatal("quick delivery skipped the processing transition")
-	}
-	view.advance(now.Add(210*time.Millisecond), voiceOverlayFrame{}, true)
+	view.step(now.Add(voiceDotPeriod), true)
 	if view.model.Snapshot().Pose.Done != 1 {
-		t.Fatal("confirmed delivery did not render completion")
+		t.Fatal("confirmed delivery did not render completion on the next step")
 	}
 	// An error before the first paint must survive the deferred motion setup.
 	view = testDotView(t)
@@ -837,11 +906,11 @@ func TestDotViewFinishesOnlyTheSessionThatReported(t *testing.T) {
 		t.Fatal("failure before first paint was lost")
 	}
 	view = testDotView(t)
-	view.selectToken(token, now)
+	view.project(drain, now.Add(time.Second), true)
 	view.advance(now.Add(time.Second), drain, true)
-	idle := voiceOverlayFrame{}
+	view.retire(now.Add(time.Second))
 	for tick := 0; tick < 120; tick++ {
-		if !view.advance(now.Add(time.Second+time.Duration(tick)*voiceDotPeriod), idle, true) {
+		if !view.step(now.Add(time.Second+time.Duration(tick)*voiceDotPeriod), true) {
 			if view.model.Snapshot().Pose.Done != 0 || view.model.Snapshot().Pose.Fail > 0 {
 				t.Fatal("an ordinary drain reported a transcription result")
 			}

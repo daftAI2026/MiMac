@@ -25,7 +25,6 @@ const (
 	// Keep the visible plate this far above the work area's lower edge.
 	voiceDotBottomGap = 24
 	voiceDotPeriod    = time.Second / 60
-	voiceDotExitLimit = time.Second
 )
 
 type voiceDotDimensions struct {
@@ -53,8 +52,9 @@ type voiceDotView struct {
 	hudBounds, screenBounds   mygo.Rectangle
 	dotDims, appliedDims      voiceDotDimensions
 	token                     bridge.SessionToken
-	epoch, previousPaint      time.Time
+	epoch, previousStep       time.Time
 	exitTimer                 *time.Timer
+	framePeriod               time.Duration
 	exitGeneration            uint64
 	runOnMain                 func(func())
 	started, submitted, ended bool
@@ -92,15 +92,13 @@ func (v *voiceDotView) Update(frame voiceOverlayFrame) error {
 	if !frame.Visible {
 		return v.Hide()
 	}
-	v.cancelExit()
 	now := time.Now()
 	dims := frame.dotDimensions()
-	v.syncDimensions(dims)
 	reposition := !v.visible || v.token != frame.Token || v.bottom != frame.DotAtBottom || v.dotDims != dims
-	wake := reposition || !v.sessionVisible || v.phase != frame.Phase || v.saturation != frame.dotSaturation()
-	v.sessionVisible, v.phase, v.saturation = true, frame.Phase, frame.dotSaturation()
+	reduce := mygo.Theme.Preferences().ReduceMotion
+	wake := reposition || !v.sessionVisible || v.phase != frame.Phase || v.saturation != frame.dotSaturation() || v.reduce != reduce
+	v.project(frame, now, reduce)
 	if reposition {
-		v.selectToken(frame.Token, now)
 		display := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 		if display.WorkArea.Width > 0 {
 			v.hudBounds, v.screenBounds = voiceDotHUDBoundsForDimensions(display.Bounds, display.WorkArea, frame.DotAtBottom, dims)
@@ -108,9 +106,6 @@ func (v *voiceDotView) Update(frame voiceOverlayFrame) error {
 		}
 		v.bottom = frame.DotAtBottom
 		v.dotDims = dims
-	}
-	if frame.Phase == bridge.PhaseDraining {
-		v.submit(now)
 	}
 	if !v.visible {
 		v.visible = true
@@ -121,6 +116,21 @@ func (v *voiceDotView) Update(frame voiceOverlayFrame) error {
 		v.window.Invalidate()
 	}
 	return nil
+}
+
+// Apply the host's lifecycle edge before requesting any compositor work.
+func (v *voiceDotView) project(frame voiceOverlayFrame, now time.Time, reduce bool) {
+	v.cancelExit()
+	v.reduce = reduce
+	v.selectToken(frame.Token, now)
+	v.sessionVisible, v.phase, v.saturation = true, frame.Phase, frame.dotSaturation()
+	v.syncDimensions(frame.dotDimensions())
+	if !v.ended {
+		v.start(now)
+		if frame.Phase == bridge.PhaseDraining {
+			v.submit(now)
+		}
+	}
 }
 
 // The complete Core token scopes this projection, including connection generation.
@@ -134,6 +144,7 @@ func (v *voiceDotView) selectToken(token bridge.SessionToken, now time.Time) {
 	}
 	v.clearCaption()
 	v.token = token
+	v.previousStep = time.Time{}
 	v.started, v.submitted, v.ended = false, false, false
 	v.finishedSuccessfully = false
 }
@@ -180,7 +191,7 @@ func (v *voiceDotView) retire(now time.Time) {
 }
 
 // Receipt can arrive before the next paint. Submit then finish within the same
-// callback so a fast text delivery still uses the model's processing dwell.
+// callback so the next step can show the confirmed result.
 func (v *voiceDotView) finish(token bridge.SessionToken, failed bool, now time.Time) {
 	if v.closed || !v.visible || v.token != token || v.ended {
 		return
@@ -239,30 +250,19 @@ func (v *voiceDotView) syncDimensions(dims voiceDotDimensions) {
 }
 
 func (v *voiceDotView) advance(now time.Time, frame voiceOverlayFrame, reduce bool) bool {
-	v.reduce = reduce
+	if frame.Visible && frame.Token == v.token && frame.Phase == bridge.PhaseCapturing && !v.ended {
+		v.model.Meter(frame.CenteredRMS)
+	}
+	return v.step(now, reduce || v.staticWait(frame))
+}
+
+func (v *voiceDotView) step(now time.Time, reduce bool) bool {
 	dt := voiceDotPeriod
-	if !v.previousPaint.IsZero() {
-		dt = now.Sub(v.previousPaint)
+	if !v.previousStep.IsZero() {
+		dt = now.Sub(v.previousStep)
 	}
-	v.previousPaint = now
-	if frame.Visible {
-		v.syncDimensions(frame.dotDimensions())
-		v.selectToken(frame.Token, now)
-		if !v.ended {
-			v.start(now)
-			switch frame.Phase {
-			case bridge.PhaseCapturing:
-				v.model.Meter(frame.CenteredRMS)
-			case bridge.PhaseDraining:
-				v.submit(now)
-			}
-		}
-	} else if !v.ended && v.started {
-		// External input methods do not acknowledge a transcript. Fade away
-		// when their audio owner retires, using the model's neutral exit.
-		v.retire(now)
-	}
-	return v.model.Step(v.seconds(now), float32(dt.Seconds()), reduce || v.staticWait(frame))
+	v.previousStep = now
+	return v.model.Step(v.seconds(now), float32(dt.Seconds()), reduce)
 }
 
 func (v *voiceDotView) staticWait(frame voiceOverlayFrame) bool {
@@ -288,42 +288,45 @@ func (v *voiceDotView) draw(c *ui.Context) {
 		if v.closed || !v.visible {
 			return
 		}
-		now := p.Now()
-		frame := v.read()
-		continues := v.advance(now, frame, reduce)
-		captionFading := v.syncCaption(frame, now)
-		if !continues {
-			if captionFading {
-				interval := voiceDotPeriod
-				if reduce || !p.Accelerated() {
-					interval = time.Second / 20
+		v.reduce = reduce
+		v.framePeriod = voiceDotPeriod
+		if reduce || !p.Accelerated() {
+			v.framePeriod = time.Second / 20
+		}
+		var frame voiceOverlayFrame
+		var captionFading bool
+		// Once Hide takes ownership, drawing only reads the last model step.
+		// A delayed compositor cannot slow the exit or advance it twice.
+		if v.sessionVisible {
+			now := p.Now()
+			frame = v.read()
+			continues := v.advance(now, frame, reduce)
+			captionFading = v.syncCaption(frame, now)
+			if !continues {
+				if captionFading {
+					p.After(min(v.framePeriod, v.captionFadeStarted.Add(voiceCaptionFade).Sub(now)))
+				} else {
+					v.hidePanel()
 				}
-				p.After(min(interval, v.captionFadeStarted.Add(voiceCaptionFade).Sub(now)))
 				return
 			}
-			v.hidePanel()
-			return
 		}
 		// The live dots use a dark plate in either system appearance.
 		snapshot := v.model.Snapshot()
 		plateHeight := snapshot.Pose.Height
 		if plateHeight <= 0 {
-			plateHeight = float32(frame.dotDimensions().Height)
+			plateHeight = float32(normalizeVoiceDotDimensions(v.dotDims).Height)
 		}
 		panelHeight := int(math.Round(float64(bounds.H)))
 		topOffset := voiceDotPlateTopOffsetForHeight(v.bottom, panelHeight, int(math.Round(float64(plateHeight))))
 		plateCenterY := float32(topOffset) + plateHeight/2
 		halfDrawH := max(plateCenterY, bounds.H-plateCenterY)
 		drawBounds := ui.Rect{X: bounds.X, Y: plateCenterY - halfDrawH, W: bounds.W, H: 2 * halfDrawH}
-		v.renderer.DrawWithSaturation(p, drawBounds, snapshot, true, frame.dotSaturation())
+		v.renderer.DrawWithSaturation(p, drawBounds, snapshot, true, v.saturation)
 		// Ask the display clock only while the plate is moving or listening.
 		// The software fallback and reduced motion use fewer redraws.
-		if v.needsFrame(frame, snapshot.Pose) || captionFading {
-			if reduce || !p.Accelerated() {
-				p.AnimationFrameRate(20)
-			} else {
-				p.AnimationFrameRate(60)
-			}
+		if v.sessionVisible && (v.needsFrame(frame, snapshot.Pose) || captionFading) {
+			p.AnimationFrameRate(float32(time.Second) / float32(v.framePeriod))
 		}
 	})
 }
@@ -335,9 +338,6 @@ func (v *voiceDotView) invalidate() {
 }
 
 func (v *voiceDotView) Hide() error {
-	// The dot may finish its neutral exit on the next paint, but text is never
-	// retained after the active voice owner disappears. A confirmed final
-	// remains for its existing short caption fade on either neutral or success exit.
 	if v.captionFinalToken == (bridge.SessionToken{}) || v.captionFinalToken != v.token {
 		v.clearCaption()
 	}
@@ -348,24 +348,40 @@ func (v *voiceDotView) Hide() error {
 	if !v.visible {
 		return nil
 	}
-	if v.previousPaint.IsZero() && !v.ended && v.captionFinalToken == (bridge.SessionToken{}) {
+	now := time.Now()
+	if v.started && !v.ended {
+		v.retire(now)
+	}
+	v.advanceExit(now)
+	return nil
+}
+
+// MyGo may suspend window paints. Drive only the exit independently on its
+// main thread, and let the native model decide when the panel can order out.
+func (v *voiceDotView) advanceExit(now time.Time) {
+	active := v.step(now, v.reduce)
+	captionFading := v.fadeCaption(v.captionPresented.bounds, now)
+	if !active && !captionFading {
 		v.hidePanel()
-		return nil
+		return
 	}
 	v.invalidate()
-	// Invalidation and animation frames can be suspended by the compositor.
-	// A one-shot main-thread deadline also closes the panel in that case.
-	generation := v.exitGeneration
-	if post := v.runOnMain; post != nil {
-		v.exitTimer = time.AfterFunc(voiceDotExitLimit, func() {
-			post(func() {
-				if v.exitGeneration == generation {
-					v.hidePanel()
-				}
-			})
-		})
+	period := v.framePeriod
+	if period == 0 {
+		period = voiceDotPeriod
+		if v.reduce {
+			period = time.Second / 20
+		}
 	}
-	return nil
+	generation := v.exitGeneration
+	post := v.runOnMain
+	v.exitTimer = time.AfterFunc(period, func() {
+		post(func() {
+			if v.exitGeneration == generation {
+				v.advanceExit(time.Now())
+			}
+		})
+	})
 }
 
 func (v *voiceDotView) cancelExit() {
@@ -378,12 +394,9 @@ func (v *voiceDotView) cancelExit() {
 
 func (v *voiceDotView) hidePanel() {
 	v.cancelExit()
-	if v.started && !v.ended {
-		v.retire(time.Now())
-	}
 	v.clearCaption()
-	v.visible = false
-	v.previousPaint = time.Time{}
+	v.visible, v.sessionVisible = false, false
+	v.previousStep = time.Time{}
 	v.token = bridge.SessionToken{}
 	v.finishedSuccessfully = false
 	if v.window != nil {
@@ -537,6 +550,10 @@ func (v *voiceDotView) syncCaption(frame voiceOverlayFrame, now time.Time) bool 
 		v.updateCaption(bounds, 1)
 		return false
 	}
+	return v.fadeCaption(bounds, now)
+}
+
+func (v *voiceDotView) fadeCaption(bounds mygo.Rectangle, now time.Time) bool {
 	if v.captionDraft.Stable == "" && v.captionDraft.Tentative == "" {
 		v.clearCaption()
 		return false

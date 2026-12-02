@@ -29,7 +29,10 @@ flowchart TD
     dots --> placement["持久位置：顶部（默认）或底部；底部点阵在 Dock 上方保留 24 pt 间距"]
     placement --> motion["收音随音量；收尾变窄；确认交付或错误才显示终态"]
     motion -->|空结果、取消或仅保留待复制文本| neutral["中性退场"]
-    motion --> rest["静态等待结束过渡即停帧；首帧前收起；退场由可撤销主线程期限兜底"]
+    motion --> rest["静态等待结束过渡即停帧"]
+    neutral --> exitModel["主线程同步终止点阵模型，再独立于绘制推进退场帧"]
+    exitModel --> orderOut["模型停止且最终字幕淡出结束后隐藏面板"]
+    motion -->|确认交付或失败| outcome["下一模型帧呈现终态"]
     panel --> gate{"arm64 + macOS26公开API下限？"}
     gate -->|是| capability{"原生符号、布局与witness兼容？"}
     capability -->|是| renderer["siriglass：显示倍率×5一次 → 原生 audioMeters 数组入口"]
