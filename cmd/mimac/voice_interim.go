@@ -73,8 +73,19 @@ func (f *voiceInterimFeed) clearDrafts() {
 	f.relay = false
 }
 
-// Relay captions keep the local reader warm while the input method supplies
-// a verified composition. Losing writable focus hides both immediately.
+// Relay captions start with no editor evidence. Bind that restriction before
+// the observer starts, including when captions are re-enabled mid-session.
+func (f *voiceInterimFeed) requireRelayFocus(token bridge.SessionToken) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.enabled && f.token == token && !f.relay {
+		f.relay = true
+		f.draft = voiceInterimDraft{Clear: true}
+	}
+}
+
+// The local reader can stay warm across focus changes. Its draft and the
+// native composition both lose display eligibility when focus is unverified.
 func (f *voiceInterimFeed) allowLocal(ctx context.Context, token bridge.SessionToken, safe bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -84,6 +95,7 @@ func (f *voiceInterimFeed) allowLocal(ctx context.Context, token bridge.SessionT
 	f.relay, f.localAllowed = true, safe
 	if !safe {
 		f.native = voiceInterimDraft{}
+		f.draft = voiceInterimDraft{Clear: true}
 	}
 }
 
@@ -138,7 +150,7 @@ func (f *voiceInterimFeed) publish(ctx context.Context, token bridge.SessionToke
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.enabled || f.token != token || ctx.Err() != nil {
+	if !f.enabled || f.token != token || ctx.Err() != nil || (f.relay && !f.localAllowed) {
 		return false
 	}
 	f.draft = draft

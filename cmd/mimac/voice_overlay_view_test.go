@@ -25,7 +25,7 @@ func TestVoiceDotShortPressHidesWithoutAnotherPaint(t *testing.T) {
 			{"preparing", bridge.PhasePreparing, 50 * time.Millisecond, true, false, false},
 			{"capturing", bridge.PhaseCapturing, 150 * time.Millisecond, true, false, false},
 			{"external IME ends in drain", bridge.PhaseCapturing, 200 * time.Millisecond, true, false, true},
-			{"static wait has stopped", bridge.PhaseDraining, time.Second, true, true, false},
+			{"static wait has stopped", bridge.PhasePreparing, time.Second, true, true, false},
 		} {
 			t.Run(tc.name+"/reduce="+strconv.FormatBool(reduce), func(t *testing.T) {
 				v := testDotView(t)
@@ -174,6 +174,9 @@ func TestVoiceOverlayMeterClockFollowsVisibilityAndMotion(t *testing.T) {
 func TestVoiceDotStopsSchedulingInWaitAndWakesForCapture(t *testing.T) {
 	for _, reduce := range []bool{false, true} {
 		for _, phase := range []bridge.Phase{bridge.PhasePreparing, bridge.PhaseDraining} {
+			if phase == bridge.PhaseDraining && !reduce {
+				continue
+			}
 			v := testDotView(t)
 			renderer, err := dotscope.NewRenderer()
 			if err != nil {
@@ -206,5 +209,19 @@ func TestVoiceDotStopsSchedulingInWaitAndWakesForCapture(t *testing.T) {
 				t.Fatalf("capture did not restart with reduce=%t, clock=%v, reads=%d", reduce, got, reads-settled)
 			}
 		}
+	}
+}
+
+func TestVoiceDotDirectDrainAnimatesAtNormalMotion(t *testing.T) {
+	v := testDotView(t)
+	now := time.Now()
+	frame := voiceOverlayFrame{Visible: true, Token: voiceInterimTestToken(t, 1), Phase: bridge.PhaseDraining}
+	v.project(frame, now, false)
+	for i := range 36 {
+		v.advance(now.Add(time.Duration(i)*voiceDotPeriod), frame, false)
+	}
+	pose := v.model.Snapshot().Pose
+	if !v.submitted || pose.Clock < 0.4 || !v.needsFrame(frame, pose) {
+		t.Fatalf("live direct processing stopped: submitted=%t pose=%+v", v.submitted, pose)
 	}
 }

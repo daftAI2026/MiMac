@@ -784,16 +784,21 @@ func TestDisablingCaptionsStopsOnlyCaptionOwnedHistoryObservation(t *testing.T) 
 	for _, tc := range []struct {
 		name          string
 		textRetention bool
+		relay         bool
 		wantStopped   bool
 	}{
 		{name: "caption-only", wantStopped: true},
 		{name: "retained-text", textRetention: true},
+		{name: "relay-delivery", relay: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _, _, _ := newSessionHostTest(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			press := &historyPress{text: tc.textRetention, observed: ctx, cancel: cancel}
+			if tc.relay {
+				press.relay = &readyDictationRelay{}
+			}
 			s.historyObserved = press
 			s.preferencesState.value = defaultHostPreferences()
 			s.configureVoiceInterim()
@@ -924,7 +929,7 @@ func TestDotViewFinishesOnlyTheSessionThatReported(t *testing.T) {
 	t.Fatal("closing the session never stopped requesting frames")
 }
 
-func TestReleasedIMERelayPresentsFinalAfterCoreDrain(t *testing.T) {
+func TestReleasedIMERelaySettlesWithoutPresentingFinalAfterCoreDrain(t *testing.T) {
 	s, tasks, _, _ := newSessionHostTest(t)
 	s.preferencesState.value = defaultHostPreferences()
 	s.preferencesState.value.VoicePresentation = voicePresentationDotBar
@@ -947,20 +952,53 @@ func TestReleasedIMERelayPresentsFinalAfterCoreDrain(t *testing.T) {
 	p := &historyPress{token: token, toolID: s.currentVoiceTool}
 	p.released.Store(true)
 	p.awaitingCommit.Store(true)
-	p.relay = &readyDictationRelay{native: "已核实的输入法提交"}
+	editor := &readyDictationRelay{native: "已核实的输入法提交"}
+	p.relay = editor
 	s.relayPress = p
+	view.retire(time.Now())
 	if err := s.coordinator.step(bridge.SourceDrained(token)); err != nil {
 		t.Fatal(err)
 	}
 	if s.coordinator.core.Snapshot().HasSession {
 		t.Fatal("Core retained an audio session while awaiting an IME receipt")
 	}
-	if frame := s.voiceOverlayFrameAt(time.Now()); !frame.Visible || frame.Token != token || frame.Phase != bridge.PhaseDraining {
+	if frame := s.voiceOverlayFrameAt(time.Now()); frame.Visible || !p.awaitingCommit.Load() {
 		t.Fatalf("released relay frame = %+v", frame)
 	}
-	s.completeAudioRelay(p, dictationFinal{}, true, false)
-	if view.captionFinalToken != token || view.captionDraft.Stable != "已核实的输入法提交" ||
-		s.relayPress != nil || !view.finishedSuccessfully {
-		t.Fatalf("settled final = %+v, pending = %t, finished = %t", view.captionDraft, s.relayPress != nil, view.finishedSuccessfully)
+	if outcome := s.completeAudioRelay(p, dictationFinal{}, true, false); outcome != relayDelivered ||
+		editor.calls != 1 || s.relayPress != nil || p.awaitingCommit.Load() {
+		t.Fatalf("relay did not settle exactly once: %v, calls=%d, pending=%t", outcome, editor.calls, p.awaitingCommit.Load())
+	}
+	if view.captionFinalToken != (bridge.SessionToken{}) || view.captionDraft != (voiceInterimDraft{}) || view.finishedSuccessfully {
+		t.Fatalf("relay rewrote the retired HUD: caption=%+v, finished=%t", view.captionDraft, view.finishedSuccessfully)
+	}
+}
+
+func TestVoiceOverlayDoesNotKeepDotAliveForExternalRelay(t *testing.T) {
+	s, tasks, _, _ := newSessionHostTest(t)
+	s.preferencesState.value = defaultHostPreferences()
+	s.preferencesState.value.VoicePresentation = voicePresentationDotBar
+	s.applyVoicePresentationSelection()
+	press := beginHostVoice(t, s)
+	runHostTask(t, tasks)
+	core := s.coordinator.core
+	token := core.Snapshot().Session.Token
+	tool := &voiceTool{id: "voice-doubao", liveText: voiceToolLiveTextMarkedRange}
+	s.tools = []*voiceTool{tool}
+	s.currentVoiceTool, s.liveAudio.toolID, s.liveAudio.generation = tool.id, tool.id, token.Device().Generation()
+	relay := &historyPress{token: token, toolID: tool.id}
+	s.relayPress = relay
+	relay.awaitingCommit.Store(true)
+	if _, err := core.Step(bridge.VoiceEnded(press)); err != nil {
+		t.Fatal(err)
+	}
+	if frame := s.voiceOverlayFrameAt(time.Now()); !frame.Visible || !frame.DismissDot || !frame.InterimClear {
+		t.Fatalf("release did not retire local presentation while Core drains: %+v", frame)
+	}
+	if _, err := core.Step(bridge.SourceDrained(token)); err != nil {
+		t.Fatal(err)
+	}
+	if frame := s.voiceOverlayFrameAt(time.Now()); frame.Visible || !relay.awaitingCommit.Load() {
+		t.Fatalf("settling external editor still holds HUD: %+v", frame)
 	}
 }

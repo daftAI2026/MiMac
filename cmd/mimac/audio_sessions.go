@@ -469,8 +469,8 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				if before.HasSession && !after.HasSession {
 					token := before.Session.Token
 					switch {
-					case completion.Event == bridge.SourceFailed(token) && (history == nil || history.relay == nil || !history.awaitingCommit.Load()):
-						s.finishVoiceOverlay(token, !cancelled)
+					case !cancelled && completion.Event == bridge.SourceFailed(token) && (history == nil || history.relay == nil || !history.awaitingCommit.Load()):
+						s.finishVoiceOverlay(token, true)
 					case successfulAudioDrain && (delivery == dictationInserted || delivery == dictationDeliveryFailed):
 						s.finishVoiceOverlay(token, err != nil)
 					}

@@ -82,6 +82,7 @@ func openVoiceDotView(read func() voiceOverlayFrame, library string) (voiceOverl
 	}
 	v := &voiceDotView{read: read, model: model, renderer: renderer, newCaption: newVoiceCaptionView, runOnMain: mygo.RunOnMain}
 	v.window = mygo.NewWindow(voiceHUDPanel("点阵语音条", voiceDotWidth, voiceDotHeight, ui.View(v.draw)))
+	dotscope.UseModelWindowAnimation(v.window.NativeHandle())
 	return v, nil
 }
 
@@ -89,7 +90,7 @@ func (v *voiceDotView) Update(frame voiceOverlayFrame) error {
 	if v.closed || v.window.IsDestroyed() {
 		return errors.New("voice dots: view is closed")
 	}
-	if !frame.Visible {
+	if !frame.Visible || frame.DismissDot {
 		return v.Hide()
 	}
 	now := time.Now()
@@ -253,7 +254,7 @@ func (v *voiceDotView) advance(now time.Time, frame voiceOverlayFrame, reduce bo
 	if frame.Visible && frame.Token == v.token && frame.Phase == bridge.PhaseCapturing && !v.ended {
 		v.model.Meter(frame.CenteredRMS)
 	}
-	return v.step(now, reduce || v.staticWait(frame))
+	return v.step(now, reduce || v.staticWait(frame, reduce))
 }
 
 func (v *voiceDotView) step(now time.Time, reduce bool) bool {
@@ -265,14 +266,15 @@ func (v *voiceDotView) step(now time.Time, reduce bool) bool {
 	return v.model.Step(v.seconds(now), float32(dt.Seconds()), reduce)
 }
 
-func (v *voiceDotView) staticWait(frame voiceOverlayFrame) bool {
-	return frame.Visible && !v.ended && (frame.Phase == bridge.PhasePreparing || frame.Phase == bridge.PhaseDraining)
+func (v *voiceDotView) staticWait(frame voiceOverlayFrame, reduce bool) bool {
+	return frame.Visible && !v.ended &&
+		(frame.Phase == bridge.PhasePreparing || (reduce && frame.Phase == bridge.PhaseDraining))
 }
 
 // The static waiting pose uses the model's reduced-motion path. Keep only
 // the finite opacity and color transition, then wait for a real state change.
 func (v *voiceDotView) needsFrame(frame voiceOverlayFrame, pose dotscope.Pose) bool {
-	if !v.staticWait(frame) {
+	if !v.staticWait(frame, v.reduce) {
 		return true
 	}
 	cool := pose.Cool

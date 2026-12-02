@@ -62,6 +62,10 @@ func (s *shell) beginDictationRelay(p *historyPress) {
 	s.relayPress = p
 	reader := s.audioSession.localCaptionFor(p.token)
 	feed := &s.voiceOverlay.interim
+	if feed.PartialsEnabled() {
+		s.beginVoiceInterim(p.token, p.toolID)
+		feed.requireRelayFocus(p.token)
+	}
 	p.relay = textoutput.ObserveDictationRelay(p.released.Load, func(draft string) {
 		feed.publishNative(p.observed, p.token, draft)
 	}, func(safe bool) {
@@ -204,15 +208,4 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 		s.voiceStartBlocked = ""
 	}
 	return relayDelivered
-}
-
-// The existing relay lease can keep its dot presentation alive across Core's
-// audio terminal event. A newer press owns the normal live projection.
-func (s *shell) pendingDictationRelay(generation uint64) *historyPress {
-	p := s.relayPress
-	if p != nil && p.awaitingCommit.Load() && p.token.Device().Generation() == generation &&
-		s.currentVoiceTool == p.toolID && s.liveAudio.toolID == p.toolID {
-		return p
-	}
-	return nil
 }

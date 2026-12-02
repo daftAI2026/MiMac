@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -134,5 +135,35 @@ func TestVoiceInterimFeedDisableDropsAndRejectsDrafts(t *testing.T) {
 	feed.Begin(token)
 	if feed.Publish(token, "after disable", "") || feed.Snapshot(token) != (voiceInterimDraft{}) {
 		t.Fatal("disabled feed accepted or retained a callback")
+	}
+}
+
+func TestVoiceInterimRequiresFreshDraftAfterRelayFocusLoss(t *testing.T) {
+	token := voiceInterimTestToken(t, 1)
+	var feed voiceInterimFeed
+	feed.SetEnabled(true)
+	feed.Begin(token)
+	ctx := context.Background()
+	feed.requireRelayFocus(token)
+	if feed.Publish(token, "before editor verification", "") || !feed.Snapshot(token).Clear {
+		t.Fatal("relay displayed text before its first focus receipt")
+	}
+	feed.allowLocal(ctx, token, true)
+	feed.Publish(token, "old eligible draft", "")
+	if got := feed.Snapshot(token); got.Stable != "old eligible draft" {
+		t.Fatalf("eligible draft did not appear: %+v", got)
+	}
+	feed.allowLocal(ctx, token, false)
+	if !feed.Snapshot(token).Clear {
+		t.Fatal("lost focus did not clear the caption")
+	}
+	feed.Publish(token, "draft from unverified focus", "")
+	feed.allowLocal(ctx, token, true)
+	if got := feed.Snapshot(token); got.Stable != "" || got.Tentative != "" {
+		t.Fatalf("focus recovery exposed an earlier draft: %+v", got)
+	}
+	feed.Publish(token, "new eligible draft", "")
+	if got := feed.Snapshot(token); got.Stable != "new eligible draft" {
+		t.Fatalf("a fresh eligible draft did not appear: %+v", got)
 	}
 }

@@ -616,7 +616,15 @@ impl Scope {
             self.fail.step_to(fail, REDUCED_FADE, h);
         } else {
             self.width.step_to(width, bouncy, h);
-            self.opacity.step_to(shown, fade, h);
+            let opacity_fade =
+                if !frame.visible && matches!(self.stage, Stage::Recording | Stage::Processing) {
+                    // No result to dwell on. Use the same short opacity falloff
+                    // as reduced motion while keeping the regular shape motion.
+                    REDUCED_FADE
+                } else {
+                    fade
+                };
+            self.opacity.step_to(shown, opacity_fade, h);
             self.scale
                 .step_to(if frame.visible { 1.0 } else { HIDDEN_SCALE }, bouncy, h);
             self.softness

@@ -27,11 +27,13 @@ flowchart TD
     panel --> panelPolicy["语音球、点阵与字幕共用 MyGo 非激活、全 Space、全屏辅助与鼠标穿透面板"]
     dots --> panelPolicy
     dots --> placement["持久位置：顶部（默认）或底部；底部点阵在 Dock 上方保留 24 pt 间距"]
-    placement --> motion["收音随音量；收尾变窄；确认交付或错误才显示终态"]
+    placement --> motion["收音随音量；直连识别排空进入变窄的 Processing 动效"]
+    motion -->|外部输入法松键| neutral
     motion -->|空结果、取消或仅保留待复制文本| neutral["中性退场"]
-    motion --> rest["静态等待结束过渡即停帧"]
+    motion --> rest["准备期和降低动态效果的排空在静态过渡后停帧"]
     neutral --> exitModel["主线程同步终止点阵模型，再独立于绘制推进退场帧"]
-    exitModel --> orderOut["模型停止且最终字幕淡出结束后隐藏面板"]
+    exitModel --> orderOut["中性路径用短透明度过渡；模型和字幕结束后隐藏面板"]
+    orderOut --> nativeOrderOut["MyGo 负责撤窗；点阵关闭 AppKit 自动窗口动画"]
     motion -->|确认交付或失败| outcome["下一模型帧呈现终态"]
     panel --> gate{"arm64 + macOS26公开API下限？"}
     gate -->|是| capability{"原生符号、布局与witness兼容？"}
@@ -72,22 +74,23 @@ flowchart TD
     caption --> captionPacing["不重复提交相同文本、位置与透明度；淡出到期停止刷新"]
     markedWatch -->|组字为空或无法读取，且启用了本机补充| knownField{"同一可编辑字段，且未进入安全输入？"}
     knownField -->|是| localCaption["本机识别器逐次接手；收尾期间下一按保留有界 PCM，仅输出本次临时字幕"]
-    knownField -->|否或失焦| clearCaption
+    knownField -->|资格未确认或失焦| clearCaption
+    clearCaption --> freshDraft["资格恢复后使用新草稿"]
     localCaption -->|首次读到本次组字时停止补充| imeDraft
     localCaption -->|同框或切至可验证的普通输入框，沿用本句音频| caption
     localCaption -->|密码框或资格不明| clearCaption
     clearCaption --> caption
-    caption --> releaseCaption["输入法松键清草稿；同 token 的整句更新文字；取消或进入新句立即收起"]
+    caption --> releaseCaption["输入法松键清草稿并退场；直连同 token 的整句更新文字"]
     directResult["Apple / Hex / OpenAI 兼容转写整句"] --> ownedResult["Dispatcher 接收唯一 final，分发字幕、可选历史和当前目标"]
     ownedResult --> releaseCaption
     markedWatch -.->|豆包 / 微信普通听写| imeOwnsText["当前由输入法提交；宿主只将可核实的编辑回执交给本句"]
     ownedResult --> copy{"本按已松开，开启保留剪贴板且仍为最新一次？"}
     imeOwnsText -.->|可核实的本句编辑回执| copy
     copy -->|是且尚未复制| clipboard["最终文字留在剪贴板；正常落字和历史分别处理"]
-    imeOwnsText -->|同 token 终端结算期间沿用点阵| releaseCaption
+    imeOwnsText -->|松键后的编辑回执和转写兜底继续结算| verifiedHistory
     markedWatch -.->|明确停读或可读字段证实无提交；有完整 PCM| faultText["兜底结果标明识别器"]
     faultText --> ownedResult
-    markedWatch -.->|健康黑盒编辑器| noText["未回传原文，点阵中性退场"]
+    markedWatch -.->|健康黑盒编辑器| noText["未回传原文，交付观察到期结束"]
     imeOwnsText --> verifiedHistory["按本次 token 保存已核实回执，下一按可独立开始"]
     markedWatch -.->|已有完整组字；切回同一字段| checkOriginal["松键后仅核对已知范围、原文和光标"]
     checkOriginal -->|一致| verifiedHistory

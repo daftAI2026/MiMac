@@ -263,6 +263,31 @@ mod tests {
     }
 
     #[test]
+    fn neutral_exit_reaches_transparency_within_250ms() {
+        const FRAME: f32 = 1.0 / 60.0;
+        for job in [0, 42] {
+            for reduce in [false, true] {
+                let mut model = IndicatorModel::new();
+                model.start(0.0, reduce);
+                if job != 0 {
+                    model.submit(job, 0.0);
+                }
+                for n in 1..=120 {
+                    model.step(n as f64 / 60.0, FRAME, reduce).unwrap();
+                }
+                assert!(model.pose().opacity > 0.99);
+                model.cancel(job, 2.0);
+                assert!(model.step(2.0 + 1.0 / 60.0, FRAME, reduce).unwrap());
+                for n in 2..=15 {
+                    model.step(2.0 + n as f64 / 60.0, FRAME, reduce).unwrap();
+                }
+                assert!(!model.active(), "job={job}, reduce={reduce}");
+                assert!(model.pose().opacity < 0.002);
+            }
+        }
+    }
+
+    #[test]
     fn a_fast_job_completes_on_the_next_step_then_hides() {
         let mut model = IndicatorModel::new();
         model.start(0.0, false);

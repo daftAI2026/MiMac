@@ -27,6 +27,7 @@ type voiceOverlayFrame struct {
 	CenteredRMS        float32
 	Spectrum           siriglass.Spectrum
 	Input              siriglass.InputState
+	DismissDot         bool // Native IME released; its editor can still be settling.
 	DotAtBottom        bool
 	DotSaturationSet   bool
 	DotSaturation      float32 // 0..2.5 multiplier when DotSaturationSet; default 1.0.
@@ -165,7 +166,7 @@ func (s *shell) configureVoiceInterim() {
 	state.interim.SetEnabled(enabled)
 	if !enabled {
 		s.endVoiceInterim()
-		if p := s.historyObserved; p != nil && !p.text && s.clipboardPress != p {
+		if p := s.historyObserved; p != nil && p.relay == nil && !p.text && s.clipboardPress != p {
 			s.stopHistoryObservation()
 		}
 		s.clearVoiceCaptionState()
@@ -306,10 +307,6 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		// animation. No session means the host releases its cached draft now.
 		s.resetVoiceCaptionState()
 		frame.InterimClear = true
-		if p := s.pendingDictationRelay(snapshot.Generation); p != nil && s.voiceOverlay.mode == voicePresentationDotBar {
-			frame.Visible, frame.Token, frame.Label = true, p.token, "正在结束语音"
-			frame.Phase = bridge.PhaseDraining
-		}
 		return frame
 	}
 	phase := presentVoiceSession(snapshot)
@@ -321,18 +318,25 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 	}
 	state := &s.voiceOverlay
 	token := snapshot.Session.Token
+	frame.Visible, frame.Token, frame.Label = true, token, phase.label
+	frame.Phase = snapshot.Session.Phase
+	tool := s.selectedVoiceTool()
+	routeMatches := s.liveAudio.toolID == "" || (s.currentVoiceTool == s.liveAudio.toolID && snapshot.Generation == s.liveAudio.generation)
+	if state.mode == voicePresentationDotBar && frame.Phase == bridge.PhaseDraining &&
+		routeMatches && s.liveAudio.toolID != "" && voiceToolUsesNativeMarkedText(tool) {
+		s.endVoiceInterim()
+		s.resetVoiceCaptionState()
+		frame.DismissDot, frame.InterimClear = true, true
+		return frame
+	}
 	if state.captionToken != token {
 		s.resetVoiceCaptionState()
 		state.captionToken = token
 	}
-	routeMatches := s.liveAudio.toolID == "" || (s.currentVoiceTool == s.liveAudio.toolID && snapshot.Generation == s.liveAudio.generation)
 	if frame.ShowLiveText && routeMatches {
 		if snapshot.Session.Phase == bridge.PhaseDraining {
 			if !state.captionSealed {
 				draft := state.interim.Snapshot(token)
-				if press := s.historyObserved; press != nil && press.token == token && press.relay != nil {
-					draft = voiceInterimDraft{Clear: true}
-				}
 				cacheVoiceCaptionDraft(state, draft)
 				state.captionSealed = true
 				s.endVoiceInterim()
@@ -342,11 +346,13 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		} else {
 			state.captionSealed = false
 			toolID := ""
-			tool := s.selectedVoiceTool()
 			if tool != nil {
 				toolID = tool.id
 			}
 			s.beginVoiceInterim(token, toolID)
+			if press := s.historyObserved; press != nil && press.token == token && press.relay != nil {
+				state.interim.requireRelayFocus(token)
+			}
 			s.syncVoiceMarkedTextWatch(token, tool)
 			s.traceVoiceMarkedTextStatus(snapshot)
 			draft := state.interim.Snapshot(token)
@@ -359,8 +365,6 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		s.clearVoiceCaptionState()
 		frame.InterimClear = true
 	}
-	frame.Visible, frame.Token, frame.Label = true, token, phase.label
-	frame.Phase = snapshot.Session.Phase
 	frame.Input = siriglass.InputState{
 		IsRecording:            snapshot.Session.Phase == bridge.PhaseCapturing,
 		HasVoiceInputOwnership: snapshot.HasSession,
@@ -472,11 +476,8 @@ func (s *shell) presentDictationFinal(token bridge.SessionToken, text string) {
 		return
 	}
 	snapshot := s.coordinator.core.Snapshot()
-	if snapshot.HasSession {
-		if snapshot.Session.Token != token || snapshot.Session.Phase != bridge.PhaseDraining {
-			return
-		}
-	} else if relay := s.pendingDictationRelay(snapshot.Generation); relay == nil || relay.token != token {
+	if !snapshot.HasSession || snapshot.Session.Token != token || snapshot.Session.Phase != bridge.PhaseDraining ||
+		voiceToolUsesNativeMarkedText(s.selectedVoiceTool()) {
 		return
 	}
 	routeMatches := s.liveAudio.toolID == "" ||

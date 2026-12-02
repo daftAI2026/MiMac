@@ -157,9 +157,13 @@ func TestDictationEndToEnd(t *testing.T) {
 			if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
 				t.Fatal(err)
 			}
+			if frame := s.voiceOverlayFrameAt(time.Now()); !frame.Visible || frame.Token != token ||
+				frame.Phase != bridge.PhaseDraining || !frame.DismissDot {
+				t.Fatalf("released IME HUD did not start retiring: %+v", frame)
+			}
 			runHostTask(t, tasks)
-			if frame := s.voiceOverlayFrameAt(time.Now()); !frame.Visible || frame.Token != token || frame.Phase != bridge.PhaseDraining {
-				t.Fatalf("settling HUD = %+v", frame)
+			if frame := s.voiceOverlayFrameAt(time.Now()); frame.Visible || !history.awaitingCommit.Load() {
+				t.Fatalf("editor settlement still holds the HUD: %+v", frame)
 			}
 			close(editor.done)
 			runHostTask(t, tasks)

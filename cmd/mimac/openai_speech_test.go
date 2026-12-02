@@ -200,6 +200,15 @@ func TestOpenAISpeechRouteDeliversFinalAndSettlesHistory(t *testing.T) {
 	}
 }
 
+type voiceOverlayOutcomeSpy struct {
+	fakeVoiceOverlay
+	outcomes int
+}
+
+func (v *voiceOverlayOutcomeSpy) finish(bridge.SessionToken, bool, time.Time) {
+	v.outcomes++
+}
+
 func TestOpenAISpeechNextHeldPressCancelsUploadAndPromotes(t *testing.T) {
 	requested, disconnected := make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -222,6 +231,8 @@ func TestOpenAISpeechNextHeldPressCancelsUploadAndPromotes(t *testing.T) {
 		}
 	})
 	host.currentVoiceTool, host.audioSession.toolID = openAISpeechToolID, openAISpeechToolID
+	overlay := &voiceOverlayOutcomeSpy{}
+	host.voiceOverlay.view = overlay
 	d := host.coordinator
 	d.voiceButton = "voice"
 	ready := true
@@ -253,6 +264,9 @@ func TestOpenAISpeechNextHeldPressCancelsUploadAndPromotes(t *testing.T) {
 	}
 	waitHostSignal(t, disconnected)
 	runHostTask(t, tasks)
+	if overlay.outcomes != 0 {
+		t.Fatal("replaced transcription produced a terminal HUD outcome")
+	}
 	if snapshot := d.core.Snapshot(); snapshot.HasSession || !snapshot.HasDeferredVoice || opens.Load() != 1 {
 		t.Fatalf("the held press started before the replacement route was ready: %+v", snapshot)
 	}
