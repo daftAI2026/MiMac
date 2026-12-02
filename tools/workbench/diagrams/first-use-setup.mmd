@@ -45,17 +45,17 @@ flowchart TD
     resumeWindow --> permissionGuide
     permissionStep -->|续接的首启授权已齐| complete
     oneShot -.-> once
-    once -->|记录仍对应当前能力| recoverSettings["打开独立设置窗的通用标签及权限小卡，重查实际状态"]
+    once -->|记录仍对应当前能力| recoverSettings["打开独立设置窗的权限页及权限小卡，重查实际状态"]
     once -->|无适用记录| tray["保留菜单栏启动行为"]
     explicit["显式诊断窗口参数"] --> override["按参数显示或隐藏，不写首启配置"]
     device --> detected{"当前 HID 已发现可用设备？"}
-    device -.->|缺输入监控时可去通用| generalPermissions["独立设置窗的通用标签：各项权限分别显示状态"]
-    preferencesEntrypoints["侧栏品牌、菜单栏设置或 ⌘,"] --> preferencesWindow["同一设置窗：通用、关于"]
-    preferencesWindow --> generalPermissions
+    device -.->|缺输入监控时可去权限页| preferencesPermissions["独立设置窗的权限页：各项权限分别显示状态"]
+    preferencesEntrypoints["侧栏品牌、菜单栏设置或 ⌘,"] --> preferencesWindow["同一设置窗：通用、听写与语音、权限、关于"]
+    preferencesWindow --> preferencesPermissions
     menuPermissions["菜单：系统权限"] --> permissionGuide
-    generalPermissions -->|设备插件支持蓝牙音频即显示蓝牙| bluetoothPermission[蓝牙管理打开同一小卡，按蓝牙授权后才请求系统权限]
+    preferencesPermissions -->|设备插件支持蓝牙音频即显示蓝牙| bluetoothPermission[蓝牙管理打开同一小卡，按蓝牙授权后才请求系统权限]
     bluetoothPermission --> permissionGuide
-    generalPermissions -->|选择输入监控或设备控制| directPlacement{"已有可见的系统设置窗口？"}
+    preferencesPermissions -->|选择输入监控或设备控制| directPlacement{"已有可见的系统设置窗口？"}
     directPlacement -->|有且对应权限仍缺：首帧直接贴靠| permissionGuide
     directPlacement -->|无：独立小卡靠右| permissionGuide
     permissionGuide -.-> nativeWindow["MyGo 创建可点击和拖动的小卡，小卡不取得键盘"]
@@ -99,7 +99,7 @@ flowchart TD
     grantedFeedback["读到真实已授权：以SF圆圈勾与已授权胶囊替换按钮，取消当前指向并推进到下一项缺失能力"] --> permissionGuide
     guideRefresh -->|实际状态为已授权| grantedFeedback
     guideRefresh --> sharedSetup["同一授权快照推送首启权限页，变化时才重绘，不新增轮询"]
-    guideRefresh -->|授权状态变化| generalPermissions
+    guideRefresh -->|授权状态变化| preferencesPermissions
     sharedSetup --> permissionGuide
     sharedSetup -.-> permissionSummary["首启最后一项获准：收起小卡，主卡保留继续；本进程点击过首启授权时，向系统设置发一次正常退出请求，再请求回到首启；通用小卡保持打开"]
     identity["日用权限归 MiMac；开发权限归 MiMac Dev，均只管理自身 Bundle"] -.-> inspect

@@ -9,7 +9,8 @@ const (
 )
 
 func (s *shell) navigate(page settingsPage) {
-	if page == pageGeneral || page == pageAbout {
+	switch page {
+	case pageGeneral, pageDictation, pagePermissions, pageAbout:
 		s.showPreferences(page)
 		return
 	}

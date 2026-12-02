@@ -7,7 +7,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
-	brand "mimac.local/mimac/Assets/Brand"
 )
 
 // Settings state survives disposal of the settings window.
@@ -52,20 +51,19 @@ type settingsState struct {
 type settingsPage string
 
 const (
-	pageGeneral  settingsPage = "通用"
-	pageAbout    settingsPage = "关于"
-	pageMappings settingsPage = "按键映射"
-	pageDevice   settingsPage = "设备"
-	pageVoice    settingsPage = "语音工具"
-	pageHistory  settingsPage = "听写记录"
-	pagePlugins  settingsPage = "插件"
+	pageGeneral     settingsPage = "通用"
+	pageDictation   settingsPage = "听写与语音"
+	pagePermissions settingsPage = "权限"
+	pageAbout       settingsPage = "关于"
+	pageMappings    settingsPage = "按键映射"
+	pageDevice      settingsPage = "设备"
+	pageVoice       settingsPage = "语音工具"
+	pageHistory     settingsPage = "听写记录"
+	pagePlugins     settingsPage = "插件"
 )
 
 func (s *shell) settings(c *ui.Context) {
 	s.syncRecorderAccelerators()
-	if s.brandMark == nil {
-		s.brandMark = ui.MustParseSVG([]byte(brand.SVG))
-	}
 	if s.editButton == "" && (c.Shortcut(ui.Cmd, ui.KeyW) || c.Shortcut(0, ui.KeyEscape)) {
 		if s.window != nil {
 			s.window.Close()
@@ -80,37 +78,43 @@ func (s *shell) settings(c *ui.Context) {
 	if s.page != pageMappings {
 		s.clearReadyIndicator()
 	}
+	s.settingsSplit(c, a, sidebarEntries, s.page, s.navigate, func() {
+		s.settingsEntry(c, a, func() { s.showPreferences("") })
+	}, func() {
+		switch s.page {
+		case pageHistory:
+			s.historySettings(c, a)
+		case pageMappings:
+			// The preview and its 13-row reference frame stay anchored.
+			// Only the options list inside the mapping view can scroll.
+			settingsContentInsets(ui.Box(c).Fill().MinWidth(0).MinHeight(0)).Children(func() {
+				s.mappingSettings(c, a)
+			})
+		case pageDevice:
+			settingsScroll(c, s.page, false, func() { s.deviceSettings(c, a) })
+		case pageVoice:
+			s.voiceSettings(c, a)
+		case pagePlugins:
+			settingsScroll(c, s.page, true, func() { s.pluginSettings(c, a) })
+		}
+	}, nil)
+}
+
+func (s *shell) settingsSplit(c *ui.Context, a appearance, entries []navigationEntry, selected settingsPage, selectPage func(settingsPage), footer, content, header func()) {
 	ui.Row(c).Fill().Children(func() {
-		ui.Column(c).Width(sidebarWidth).Shrink(0).FillHeight().Padding(0, spaceMD, sectionGap, spaceMD).Background(a.theme.Surface).Children(func() {
-			ui.Box(c).Height(max(c.TitleBar().Height, sidebarHeaderHeight)).FillWidth().Shrink(0).DragWindow()
-			s.navigationItems(c, a)
-			ui.Box(c).Grow(1)
-			s.settingsEntry(c, a, func() { s.showPreferences("") })
+		ui.Column(c).Width(sidebarWidth).Shrink(0).FillHeight().Padding(0, spaceMD, spaceMD, spaceMD).Background(a.theme.Surface).Children(func() {
+			ui.Box(c).Height(contentHeaderHeight).FillWidth().Shrink(0).DragWindow()
+			ui.Box(c).Height(settingsPaneTop).Shrink(0)
+			s.navigationItems(c, a, entries, selected, selectPage)
+			if footer != nil {
+				ui.Box(c).Grow(1)
+				footer()
+			}
 		})
 		ui.Box(c).Width(lineWidth).FillHeight().Shrink(0).Background(a.separator)
 		ui.Column(c).Grow(1).Basis(0).FillHeight().MinWidth(0).Children(func() {
-			switch s.page {
-			case pageHistory:
-				s.historySettings(c, a)
-			case pageMappings:
-				// The preview and its 13-row reference frame stay anchored.
-				// Only the options list inside the mapping view can scroll.
-				settingsContentInsets(ui.Box(c).Fill().MinWidth(0).MinHeight(0)).Children(func() {
-					s.mappingSettings(c, a)
-				})
-			default:
-				settingsScroll(c, s.page, func() {
-					switch s.page {
-					case pageDevice:
-						s.deviceSettings(c, a)
-					case pageVoice:
-						s.voiceSettings(c, a)
-					case pagePlugins:
-						s.pluginSettings(c, a)
-					}
-				})
-			}
-			settingsHeader(c, a, nil)
+			content()
+			settingsHeader(c, a, header)
 		})
 	})
 }
@@ -118,7 +122,7 @@ func (s *shell) settings(c *ui.Context) {
 const settingsScrollEdgeHeight = spaceMD
 
 func settingsContentInsets(view ui.Element) ui.Element {
-	return view.Padding(contentHeaderHeight+settingsPaneTop, settingsPaneInset, settingsPaneInset)
+	return view.Padding(settingsCardTop, settingsPaneInset, settingsPaneInset)
 }
 
 // Keep the viewport at the window edges so content can scroll under the
@@ -127,8 +131,12 @@ func settingsScrollingContent(view ui.Element) ui.Element {
 	return settingsContentInsets(view.Fill()).ScrollbarInsets(contentHeaderHeight, 0, 0)
 }
 
-func settingsScroll(c *ui.Context, page settingsPage, content func()) {
-	settingsScrollingContent(ui.Scroll(c).Key(page)).Children(func() {
+func settingsScroll(c *ui.Context, page settingsPage, leadingHeading bool, content func()) {
+	view := settingsScrollingContent(ui.Scroll(c).Key(page))
+	if leadingHeading {
+		view.Padding(contentHeaderHeight, settingsPaneInset, settingsPaneInset)
+	}
+	view.Children(func() {
 		ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(content)
 	})
 }
@@ -184,9 +192,9 @@ func (s *shell) deviceSettings(c *ui.Context, a appearance) {
 		}
 		if s.deviceNeedsPermission {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(spaceSM).Children(func() {
-				ui.Text(c, "请在通用设置中授权输入监控").Grow(1).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
-				if appButton(c, a, "打开通用设置", false).Clicked() {
-					s.navigate(pageGeneral)
+				ui.Text(c, "请在权限设置中授权输入监控").Grow(1).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+				if appButton(c, a, "打开权限设置", false).Clicked() {
+					s.navigate(pagePermissions)
 				}
 			})
 		}

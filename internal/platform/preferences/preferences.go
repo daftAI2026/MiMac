@@ -10,8 +10,17 @@ type Layout struct {
 	Bottom float64
 }
 
+type Page string
+
+const (
+	General     Page = "general"
+	Dictation   Page = "dictation"
+	Permissions Page = "permissions"
+)
+
 // State is the host's source of truth. Appearance is system, light, or dark.
 type State struct {
+	Page  Page
 	Login bool
 	Dock  bool
 	// VoicePresentation is the selection index exposed by the native Picker:

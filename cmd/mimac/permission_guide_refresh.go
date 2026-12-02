@@ -70,8 +70,8 @@ func (s *shell) refreshPermissionGuideSnapshot() bool {
 	if nextHeight := permissionGuideWindowHeight(next); nextHeight != previousHeight {
 		window.SetSize(permissionGuideWidth, nextHeight)
 	}
-	if changed && s.generalControls != nil {
-		s.syncGeneralControls()
+	if changed && s.preferencesPage == pagePermissions && s.preferencesForm != nil {
+		s.syncPreferencesForm()
 	}
 	if closeOnboardingGuide {
 		s.closePermissionGuide()

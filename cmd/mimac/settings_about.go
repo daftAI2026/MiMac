@@ -34,11 +34,13 @@ func (s *shell) aboutSettings(c *ui.Context, a appearance) {
 		}
 	}
 	ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
-		ui.Column(c).FillWidth().Padding(spaceSM, 0, spaceLG, 0).Gap(spaceSM).AlignItems(ui.Center).Children(func() {
-			s.drawAppIcon(c, a, 64)
-			ui.Column(c).Gap(spaceXS).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, mygo.App.Name()).FontSize(a.fonts.title).FontWeight(600)
-				ui.Text(c, "版本 "+version).FontSize(a.fonts.body).TextColor(a.theme.TextMuted)
+		settingsGroup(c, a, func() {
+			ui.Column(c).FillWidth().Padding(spaceLG, 0).Gap(spaceSM).AlignItems(ui.Center).Children(func() {
+				s.drawAppIcon(c, a, 64)
+				ui.Column(c).Gap(spaceXS).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, mygo.App.Name()).FontSize(a.fonts.title).FontWeight(600)
+					ui.Text(c, "版本 "+version).FontSize(a.fonts.body).TextColor(a.theme.TextMuted)
+				})
 			})
 		})
 		ui.Column(c).FillWidth().Gap(spaceSM).Children(func() {

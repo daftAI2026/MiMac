@@ -10,7 +10,12 @@ private struct PermissionRow: Decodable {
 
 // Value snapshots come from the Go host. SwiftUI owns only the rendered form;
 // preference persistence, login items and appearance stay with MyGo.
+private enum PreferencePage: String, Decodable {
+    case general, dictation, permissions
+}
+
 private struct PreferencesState: Decodable {
+    var Page = PreferencePage.general
     var Login = false
     var Dock = false
     var VoicePresentation = 0
@@ -175,14 +180,15 @@ private struct SettingsForm: View {
 
     var body: some View {
         let inset = state.ScrollEdgeHeight ?? 0
+        let pageForm = form.id(state.Page)
         if #available(macOS 26.0, *), inset > 0 {
-            form
+            pageForm
                 .scrollEdgeEffectStyle(.soft, for: .top)
                 .safeAreaBar(edge: .top, spacing: 0) {
                     Color.clear.frame(height: inset).allowsHitTesting(false)
                 }
         } else {
-            form.safeAreaInset(edge: .top, spacing: 0) {
+            pageForm.safeAreaInset(edge: .top, spacing: 0) {
                 Color.clear.frame(height: inset).allowsHitTesting(false)
             }
         }
@@ -190,203 +196,17 @@ private struct SettingsForm: View {
 
     private var form: some View {
         Form {
-            Section {
-                Toggle("登录时启动", isOn: toggle(state.Login, kind: 1))
-                Toggle("在 Dock 中显示", isOn: toggle(state.Dock, kind: 2))
+            let page = state.Page
+            if page == .general {
+                startupSection
+                appearanceSection
             }
-
-            Section {
-                Picker("样式", selection: voicePresentation) {
-                    ForEach(VoicePresentationChoice.allCases, id: \.rawValue) { choice in
-                        Text(choice.title).tag(choice.rawValue)
-                    }
-                }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("voice-overlay-row")
-                .accessibilityHint("跟随语音工具时，由工具决定是否显示提示")
-
-                if state.VoicePresentation == VoicePresentationChoice.dotBar.rawValue {
-                    Picker("点阵位置", selection: toggle(state.DotAtBottom, kind: 8)) {
-                        Text("屏幕顶部").tag(false)
-                        Text("屏幕底部").tag(true)
-                    }
-                    .pickerStyle(.menu)
-                    .accessibilityIdentifier("voice-dot-position")
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .center, spacing: 8) {
-                            Text("点阵颜色")
-                            Spacer()
-                            Text(String(format: "%.2fx", state.DotSaturation))
-                                .font(.system(size: state.CaptionSize).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .accessibilityIdentifier("voice-dot-color-value")
-                        }
-                        Slider(value: dotSaturationBinding, in: 0.0...2.5)
-                            .labelsHidden()
-                            .accessibilityLabel("点阵颜色饱和度")
-                            .accessibilityValue(String(format: "%.2fx", state.DotSaturation))
-                            .accessibilityIdentifier("voice-dot-color")
-                        HStack(spacing: 6) {
-                            dotPresetButton("原配色", active: dotSaturationPercent == 100, identifier: "voice-dot-color-preset-original") {
-                                if dotSaturationPercent != 100 { changed(10, 100) }
-                            }
-                            dotPresetButton("降低饱和度", active: dotSaturationPercent == 50, identifier: "voice-dot-color-preset-reduced") {
-                                if dotSaturationPercent != 50 { changed(10, 50) }
-                            }
-                            dotPresetButton("单色", active: dotSaturationPercent == 0, identifier: "voice-dot-color-preset-monochrome") {
-                                if dotSaturationPercent != 0 { changed(10, 0) }
-                            }
-                        }
-                        .controlSize(.small)
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .center, spacing: 8) {
-                            Text("点阵尺寸")
-                            Spacer()
-                            HStack(spacing: 6) {
-                                dotPresetButton("紧凑", active: isDotDimensions(95, 65, 22), identifier: "voice-dot-size-preset-compact") {
-                                    if !isDotDimensions(95, 65, 22) { changed(11, -1) }
-                                }
-                                dotPresetButton("标准", active: isDotDimensions(112, 76, 26), identifier: "voice-dot-size-preset-standard") {
-                                    if !isDotDimensions(112, 76, 26) { changed(11, 0) }
-                                }
-                                dotPresetButton("加大", active: isDotDimensions(129, 87, 30), identifier: "voice-dot-size-preset-large") {
-                                    if !isDotDimensions(129, 87, 30) { changed(11, 1) }
-                                }
-                            }
-                            .controlSize(.small)
-                        }
-                        dotDimensionSlider(title: "录音宽度", current: state.DotRecordingWidth, range: 40...280, identifier: "voice-dot-recording-width", kind: 16)
-                        dotDimensionSlider(title: "处理宽度", current: state.DotProcessingWidth, range: 26...280, identifier: "voice-dot-processing-width", kind: 17)
-                        dotDimensionSlider(title: "高度", current: state.DotHeight, range: 14...40, identifier: "voice-dot-height", kind: 18)
-                    }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("voice-dot-size")
-                }
-            } header: {
-                Text("语音提示").font(.system(size: state.BodySize, weight: .semibold))
+            if page == .dictation {
+                dictationSections
             }
-
-            if state.VoicePresentation != VoicePresentationChoice.followVoiceTool.rawValue {
-                Section {
-                    if state.VoicePresentation == VoicePresentationChoice.dotBar.rawValue {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Toggle(isOn: liveTextToggle) {
-                                experimentalLabel("点阵实时字幕")
-                            }
-                                .id(liveTextToggleIdentity)
-                                .accessibilityIdentifier("voice-live-text-row")
-                                .disabled(!(state.LiveTextSupported ?? true))
-                            if let status = state.LiveTextStatus, !status.isEmpty {
-                                Text(status)
-                                    .font(.system(size: state.CaptionSize))
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .accessibilityIdentifier("voice-live-text-status")
-                            }
-                        }
-
-                        if state.ShowLiveText && state.CanUseLocalCaptions == true {
-                            Toggle(isOn: toggle(state.LocalCaptionFallback ?? false, kind: 12)) {
-                                experimentalLabel("用本机模型补充缺失的字幕")
-                            }
-                                .id(state.LocalCaptionFallback ?? false)
-                                .accessibilityIdentifier("voice-local-caption-fallback")
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Toggle(isOn: toggle(state.OnlyShowMiMacVoicePrompt, kind: 9)) {
-                            experimentalLabel("仅显示 MiMac 语音提示")
-                        }
-                            .id(state.OnlyShowMiMacVoicePrompt)
-                            .accessibilityIdentifier("voice-prompt-suppression-row")
-                        if let tools = state.VoicePromptTools, !tools.isEmpty {
-                            Text("可隐藏\(tools)的录音条")
-                                .font(.system(size: state.CaptionSize))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("voice-prompt-suppression-status")
-                        }
-                    }
-                }
+            if page == .permissions {
+                permissionsSection
             }
-
-            Section {
-                Toggle("保存最终文字", isOn: toggle(state.KeepDictationText ?? true, kind: 13))
-                Toggle("保留录音", isOn: toggle(state.KeepDictationAudio ?? true, kind: 14))
-                VStack(alignment: .leading, spacing: 4) {
-                    Toggle("将听写结果保留在剪贴板", isOn: toggle(state.CopyDictationToClipboard, kind: 15))
-                        .id(state.CopyDictationToClipboard)
-                        .accessibilityIdentifier("dictation-copy-clipboard-row")
-                        .accessibilityHint("开启后保留本次听写，供再次粘贴。关闭时保留原剪贴板内容。")
-                    Text("照常输入文字，也可再次粘贴。")
-                        .font(.system(size: state.CaptionSize))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("dictation-copy-clipboard-help")
-                }
-            } header: {
-                Text("听写记录").font(.system(size: state.BodySize, weight: .semibold))
-            }
-
-            Section {
-                HStack(alignment: .center) {
-                    Text("外观")
-                    Spacer()
-                    Picker("外观", selection: appearance) {
-                        Text("跟随系统").tag(0)
-                        Text("浅色").tag(1)
-                        Text("深色").tag(2)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("appearance-row")
-
-                HStack(alignment: .center) {
-                    Text("文字大小")
-                    Spacer()
-                    Picker("文字大小", selection: textSize) {
-                        Text("小").tag(-1)
-                        Text("标准").tag(0)
-                        Text("大").tag(1)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("text-size-row")
-            } header: {
-                Text("显示").font(.system(size: state.BodySize, weight: .semibold))
-            }
-
-            if !state.Permissions.isEmpty {
-                Section {
-                    ForEach(state.Permissions, id: \.ID) { permission in
-                        LabeledContent(permission.Title) {
-                            HStack(alignment: .center, spacing: 12) {
-                                if permission.Granted {
-                                    Label(permission.Status, systemImage: "checkmark.circle")
-                                        .foregroundStyle(.green)
-                                } else {
-                                    Text(permission.Status).foregroundStyle(.secondary)
-                                }
-                                Button("管理…") { changed(6, permission.ID) }
-                                    .accessibilityLabel("管理" + permission.Title)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("系统权限").font(.system(size: state.BodySize, weight: .semibold))
-                }
-            }
-
             if !state.Error.isEmpty {
                 Text(state.Error)
                     .font(.system(size: state.CaptionSize))
@@ -400,15 +220,229 @@ private struct SettingsForm: View {
         .font(.system(size: state.BodySize))
         .disabled(state.Disabled)
         .scrollContentBackground(.hidden)
-        // Insets, row metrics and control geometry belong to the native style.
         .environment(\.colorScheme, state.Dark ? .dark : .light)
+    }
+
+    private var startupSection: some View {
+        Section {
+            Toggle("登录时启动", isOn: toggle(state.Login, kind: 1))
+            Toggle("在 Dock 中显示", isOn: toggle(state.Dock, kind: 2))
+        }
+    }
+
+    @ViewBuilder
+    private var dictationSections: some View {
+        Section {
+            Picker("语音提示样式", selection: voicePresentation) {
+                ForEach(VoicePresentationChoice.allCases, id: \.rawValue) { choice in
+                    Text(choice.title).tag(choice.rawValue)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("voice-overlay-row")
+            .accessibilityHint("跟随语音工具时，由工具决定是否显示提示")
+
+            if state.VoicePresentation == VoicePresentationChoice.dotBar.rawValue {
+                Picker("点阵位置", selection: toggle(state.DotAtBottom, kind: 8)) {
+                    Text("屏幕顶部").tag(false)
+                    Text("屏幕底部").tag(true)
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("voice-dot-position")
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text("点阵颜色")
+                        Spacer()
+                        Text(String(format: "%.2fx", state.DotSaturation))
+                            .font(.system(size: state.CaptionSize).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("voice-dot-color-value")
+                    }
+                    Slider(value: dotSaturationBinding, in: 0.0...2.5)
+                        .labelsHidden()
+                        .accessibilityLabel("点阵颜色饱和度")
+                        .accessibilityValue(String(format: "%.2fx", state.DotSaturation))
+                        .accessibilityIdentifier("voice-dot-color")
+                    HStack(spacing: 6) {
+                        dotPresetButton("原配色", active: dotSaturationPercent == 100, identifier: "voice-dot-color-preset-original") {
+                            if dotSaturationPercent != 100 { changed(10, 100) }
+                        }
+                        dotPresetButton("降低饱和度", active: dotSaturationPercent == 50, identifier: "voice-dot-color-preset-reduced") {
+                            if dotSaturationPercent != 50 { changed(10, 50) }
+                        }
+                        dotPresetButton("单色", active: dotSaturationPercent == 0, identifier: "voice-dot-color-preset-monochrome") {
+                            if dotSaturationPercent != 0 { changed(10, 0) }
+                        }
+                    }
+                    .controlSize(.small)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text("点阵尺寸")
+                        Spacer()
+                        HStack(spacing: 6) {
+                            dotPresetButton("紧凑", active: isDotDimensions(95, 65, 22), identifier: "voice-dot-size-preset-compact") {
+                                if !isDotDimensions(95, 65, 22) { changed(11, -1) }
+                            }
+                            dotPresetButton("标准", active: isDotDimensions(112, 76, 26), identifier: "voice-dot-size-preset-standard") {
+                                if !isDotDimensions(112, 76, 26) { changed(11, 0) }
+                            }
+                            dotPresetButton("加大", active: isDotDimensions(129, 87, 30), identifier: "voice-dot-size-preset-large") {
+                                if !isDotDimensions(129, 87, 30) { changed(11, 1) }
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                    dotDimensionSlider(title: "录音宽度", current: state.DotRecordingWidth, range: 40...280, identifier: "voice-dot-recording-width", kind: 16)
+                    dotDimensionSlider(title: "处理宽度", current: state.DotProcessingWidth, range: 26...280, identifier: "voice-dot-processing-width", kind: 17)
+                    dotDimensionSlider(title: "高度", current: state.DotHeight, range: 14...40, identifier: "voice-dot-height", kind: 18)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("voice-dot-size")
+            }
+        }
+
+        if state.VoicePresentation != VoicePresentationChoice.followVoiceTool.rawValue {
+            Section {
+                if state.VoicePresentation == VoicePresentationChoice.dotBar.rawValue {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(isOn: liveTextToggle) {
+                            experimentalLabel("点阵实时字幕")
+                        }
+                            .id(liveTextToggleIdentity)
+                            .accessibilityIdentifier("voice-live-text-row")
+                            .disabled(!(state.LiveTextSupported ?? true))
+                        if let status = state.LiveTextStatus, !status.isEmpty {
+                            Text(status)
+                                .font(.system(size: state.CaptionSize))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("voice-live-text-status")
+                        }
+                    }
+
+                    if state.ShowLiveText && state.CanUseLocalCaptions == true {
+                        Toggle(isOn: toggle(state.LocalCaptionFallback ?? false, kind: 12)) {
+                            experimentalLabel("用本机模型补充缺失的字幕")
+                        }
+                            .id(state.LocalCaptionFallback ?? false)
+                            .accessibilityIdentifier("voice-local-caption-fallback")
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: toggle(state.OnlyShowMiMacVoicePrompt, kind: 9)) {
+                        experimentalLabel("仅显示 MiMac 语音提示")
+                    }
+                        .id(state.OnlyShowMiMacVoicePrompt)
+                        .accessibilityIdentifier("voice-prompt-suppression-row")
+                    if let tools = state.VoicePromptTools, !tools.isEmpty {
+                        Text("可隐藏\(tools)的录音条")
+                            .font(.system(size: state.CaptionSize))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("voice-prompt-suppression-status")
+                    }
+                }
+            }
+        }
+
+        Section {
+            Toggle("保存最终文字", isOn: toggle(state.KeepDictationText ?? true, kind: 13))
+            Toggle("保留录音", isOn: toggle(state.KeepDictationAudio ?? true, kind: 14))
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("将听写结果保留在剪贴板", isOn: toggle(state.CopyDictationToClipboard, kind: 15))
+                    .id(state.CopyDictationToClipboard)
+                    .accessibilityIdentifier("dictation-copy-clipboard-row")
+                    .accessibilityHint("开启后保留本次听写，供再次粘贴。关闭时保留原剪贴板内容。")
+                Text("照常输入文字，也可再次粘贴。")
+                    .font(.system(size: state.CaptionSize))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dictation-copy-clipboard-help")
+            }
+        } header: {
+            Text("听写记录").font(.system(size: state.BodySize, weight: .semibold))
+        }
+    }
+
+    private var appearanceSection: some View {
+        Section {
+            HStack(alignment: .center) {
+                Text("外观")
+                Spacer()
+                Picker("外观", selection: appearance) {
+                    Text("跟随系统").tag(0)
+                    Text("浅色").tag(1)
+                    Text("深色").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("appearance-row")
+
+            HStack(alignment: .center) {
+                Text("文字大小")
+                Spacer()
+                Picker("文字大小", selection: textSize) {
+                    Text("小").tag(-1)
+                    Text("标准").tag(0)
+                    Text("大").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("text-size-row")
+        } header: {
+            Text("显示").font(.system(size: state.BodySize, weight: .semibold))
+        }
+    }
+
+    @ViewBuilder
+    private var permissionsSection: some View {
+        if !state.Permissions.isEmpty {
+            Section {
+                ForEach(state.Permissions, id: \.ID) { permission in
+                    LabeledContent(permission.Title) {
+                        HStack(alignment: .center, spacing: 12) {
+                            if permission.Granted {
+                                Label(permission.Status, systemImage: "checkmark.circle")
+                                    .foregroundStyle(.green)
+                            } else {
+                                Text(permission.Status).foregroundStyle(.secondary)
+                            }
+                            Button("管理…") { changed(6, permission.ID) }
+                                .accessibilityLabel("管理" + permission.Title)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private final class PreferencesHostingView: NSHostingView<SettingsForm> {
+    var scrollEdgeHeight: CGFloat = 0
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // The fade draws across the bottom of MyGo's draggable toolbar.
+        let local = convert(point, from: superview)
+        let fromTop = isFlipped ? local.y - bounds.minY : bounds.maxY - local.y
+        if fromTop >= 0 && fromTop < scrollEdgeHeight { return nil }
+        return super.hitTest(point)
     }
 }
 
 @MainActor
 private final class PreferencesHost {
     private let window: NSWindow
-    private let view: NSHostingView<SettingsForm>
+    private let view: PreferencesHostingView
     private var constraints: [NSLayoutConstraint] = []
     private let token: UInt64
     private let callback: PreferenceCallback
@@ -419,7 +453,7 @@ private final class PreferencesHost {
         self.window = window
         self.token = token
         self.callback = callback
-        view = NSHostingView(rootView: SettingsForm(state: PreferencesState(), changed: { _, _ in }))
+        view = PreferencesHostingView(rootView: SettingsForm(state: PreferencesState(), changed: { _, _ in }))
         view.translatesAutoresizingMaskIntoConstraints = false
         let content = window.contentView!
         content.addSubview(view)
@@ -446,6 +480,7 @@ private final class PreferencesHost {
               (26...280).contains(state.DotProcessingWidth),
               (14...40).contains(state.DotHeight),
               ["system", "light", "dark"].contains(state.Appearance) else { return 1 }
+        view.scrollEdgeHeight = CGFloat(state.ScrollEdgeHeight ?? 0)
         view.rootView = SettingsForm(state: state, changed: { [weak self] kind, value in
             guard let self, !self.closed else { return }
             self.callback(self.token, kind, value)

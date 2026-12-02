@@ -6,16 +6,18 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	brand "mimac.local/mimac/Assets/Brand"
 	"mimac.local/mimac/internal/platform/symbols"
 )
 
-func (s *shell) navigationItems(c *ui.Context, a appearance) {
-	list := ui.Column(c).Key("settings-navigation-list").Gap(spaceXS).FillWidth()
+func (s *shell) navigationItems(c *ui.Context, a appearance, entries []navigationEntry, page settingsPage, selectPage func(settingsPage)) {
+	list := ui.Column(c).Key("settings-navigation-list").Role(ui.RoleTabList).Label("导航").Gap(spaceXS).FillWidth()
 	var selected ui.Rect
 	list.Children(func() {
-		for _, entry := range sidebarEntries {
-			bounds := s.navigationItem(c, a, entry.page)
-			if entry.page == s.page {
+		for _, entry := range entries {
+			active := entry.page == page
+			bounds := s.navigationItem(c, a, entries, entry, active, selectPage)
+			if active {
 				selected = bounds
 			}
 		}
@@ -23,10 +25,11 @@ func (s *shell) navigationItems(c *ui.Context, a appearance) {
 	movingSelectionBackground(c, list, selected, a.theme.SurfacePressed, controlRadius, "navigation-selection")
 }
 
-func (s *shell) navigationItem(c *ui.Context, a appearance, page settingsPage) ui.Rect {
-	row := ui.ButtonBase(c).Key("navigation/"+string(page)).Label(string(page)).FocusRing(false).Justify(ui.Start).AlignItems(ui.Center).Gap(sidebarLabelGap).
+func (s *shell) navigationItem(c *ui.Context, a appearance, entries []navigationEntry, entry navigationEntry, selected bool, selectPage func(settingsPage)) ui.Rect {
+	page := entry.page
+	row := ui.ButtonBase(c).Key("navigation/"+string(page)).Role(ui.RoleTab).Label(string(page)).AccessSelected(selected).FocusRing(false).Justify(ui.Start).AlignItems(ui.Center).Gap(sidebarLabelGap).
 		Padding(spaceXS, spaceMD, spaceXS, sidebarItemInset).MinHeight(navigationHeight).FillWidth().Radius(controlRadius)
-	if s.page != page && row.Hovered() {
+	if !selected && row.Hovered() {
 		row.Background(a.theme.SurfaceHover)
 	}
 	if row.Pressed() {
@@ -37,18 +40,18 @@ func (s *shell) navigationItem(c *ui.Context, a appearance, page settingsPage) u
 	}
 	row.Children(func() {
 		ui.Box(c).Width(settingsIconSize).Height(settingsIconSize).Shrink(0).Justify(ui.Center).AlignItems(ui.Start).Children(func() {
-			if icon := s.navigationSymbol(page, a.theme.Dark); icon != nil {
+			if icon := s.navigationSymbol(entries, entry.symbol, a.theme.Dark); icon != nil {
 				ui.Image(c, icon).Width(sidebarIconSize).Height(sidebarIconSize).Fit(ui.Contain).Shrink(0)
 			}
 		})
 		weight := 400
-		if s.page == page {
+		if selected {
 			weight = 600
 		}
 		ui.Text(c, string(page)).FontSize(a.fonts.body).FontWeight(weight)
 	})
-	if row.Clicked() {
-		s.navigate(page)
+	if row.Clicked() && !selected {
+		selectPage(page)
 		c.Invalidate()
 	}
 	return row.LayoutBounds()
@@ -56,10 +59,12 @@ func (s *shell) navigationItem(c *ui.Context, a appearance, page settingsPage) u
 
 const deviceIconSymbol = "externaldrive"
 
-var sidebarEntries = []struct {
+type navigationEntry struct {
 	page   settingsPage
 	symbol string
-}{
+}
+
+var sidebarEntries = []navigationEntry{
 	{pageHistory, "clock.arrow.circlepath"},
 	{pageMappings, "point.topleft.down.curvedto.point.bottomright.up"},
 	{pageVoice, "mic"},
@@ -67,13 +72,14 @@ var sidebarEntries = []struct {
 	{pagePlugins, "puzzlepiece.extension"},
 }
 
-func (s *shell) navigationSymbol(page settingsPage, dark bool) *ui.Bitmap {
-	var name string
-	for _, entry := range sidebarEntries {
-		if entry.page == page {
-			name = entry.symbol
-		}
-	}
+var preferencesEntries = []navigationEntry{
+	{pageGeneral, "gearshape"},
+	{pageDictation, "waveform"},
+	{pagePermissions, "lock.shield"},
+	{pageAbout, "info.circle"},
+}
+
+func (s *shell) navigationSymbol(entries []navigationEntry, name string, dark bool) *ui.Bitmap {
 	key := symbolKey{name: name, dark: dark, size: sidebarIconSize, sidebar: true}
 	if bitmap, exists := s.navigationSymbols[key]; exists {
 		return bitmap
@@ -81,8 +87,8 @@ func (s *shell) navigationSymbol(page settingsPage, dark bool) *ui.Bitmap {
 	if s.navigationSymbols == nil {
 		s.navigationSymbols = make(map[symbolKey]*ui.Bitmap)
 	}
-	names := make([]string, len(sidebarEntries))
-	for i, entry := range sidebarEntries {
+	names := make([]string, len(entries))
+	for i, entry := range entries {
 		names[i] = entry.symbol
 	}
 	// A single native batch gives the set one scale and one stroke weight.
@@ -91,7 +97,7 @@ func (s *shell) navigationSymbol(page settingsPage, dark bool) *ui.Bitmap {
 	if err == nil {
 		aligned = centeredSidebarSymbols(pixels)
 	}
-	for i, entry := range sidebarEntries {
+	for i, entry := range entries {
 		entryKey := symbolKey{name: entry.symbol, dark: dark, size: sidebarIconSize, sidebar: true}
 		var bitmap *ui.Bitmap
 		if i < len(aligned) {
@@ -176,6 +182,9 @@ func centeredSidebarSymbols(sources []image.Image) []image.Image {
 }
 
 func (s *shell) settingsEntry(c *ui.Context, a appearance, open func()) {
+	if s.brandMark == nil {
+		s.brandMark = ui.MustParseSVG([]byte(brand.SVG))
+	}
 	row := ui.ButtonBase(c).Label("打开设置").FocusRing(false).
 		Justify(ui.Start).AlignItems(ui.Center).Gap(sidebarLabelGap).
 		Padding(0, spaceMD, 0, sidebarItemInset).MinHeight(navigationHeight).

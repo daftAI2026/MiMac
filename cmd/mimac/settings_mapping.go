@@ -305,14 +305,9 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 		}
 	}
 	pluginSection := func(title string, cards ...func()) {
-		if len(cards) == 0 {
-			return
+		if len(cards) > 0 {
+			settingsSection(c, a, title, false, cards...)
 		}
-		ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
-			ui.Text(c, title).FontSize(a.fonts.body).FontWeight(600).
-				Padding(0, settingsRowInset).Role(ui.RoleHeading).Level(2)
-			settingsColumns(c, cards...).Role(ui.RoleGroup).Label(title + "列表")
-		})
 	}
 
 	coreStatus := "未启用"
@@ -334,15 +329,15 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 			displayStatus = "跟随语音工具"
 		}
 	}
-	pluginSection("系统插件",
+	settingsSection(c, a, "系统插件", true,
 		pluginCard("按键核心", coreStatus, nil, func() {
 			if appButton(c, a, "按键映射", false).Clicked() {
 				s.navigate(pageMappings)
 			}
 		}),
 		pluginCard("语音提示", displayStatus, nil, func() {
-			if appButton(c, a, "通用设置", false).Clicked() {
-				s.navigate(pageGeneral)
+			if appButton(c, a, "听写与语音设置", false).Clicked() {
+				s.navigate(pageDictation)
 			}
 		}),
 	)

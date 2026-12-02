@@ -5,7 +5,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const preferencesWindowWidth = windowWidth - int(sidebarWidth)
+// Preserve the previous content width alongside the shared sidebar.
+const preferencesWindowWidth = windowWidth
 
 func (s *shell) openPreferences(*mygo.MenuItem, *mygo.Window) {
 	s.showPreferences("")
@@ -38,8 +39,8 @@ func (s *shell) showPreferences(page settingsPage) {
 			page = pageGeneral
 		}
 	}
-	s.preferencesPage = page
 	if s.preferencesWindow == nil {
+		s.preferencesPage = page
 		s.preferencesWindow = mygo.NewWindow(mygo.WindowOptions{
 			Title: mygo.App.Name() + " 设置",
 			Width: preferencesWindowWidth, Height: windowHeight,
@@ -51,7 +52,7 @@ func (s *shell) showPreferences(page settingsPage) {
 			Content: ui.View(s.preferencesView),
 		})
 		s.preferencesWindow.OnClosed(func() {
-			s.closeGeneralControls()
+			s.closePreferencesForm()
 			s.preferencesWindow = nil
 			s.socialIcons = nil
 			if s.onboarding.window == nil && s.guideWindow == nil {
@@ -60,12 +61,19 @@ func (s *shell) showPreferences(page settingsPage) {
 			s.aboutError = ""
 		})
 	}
+	s.selectPreferencesPage(page)
+	s.preferencesWindow.Show()
+}
+
+func (s *shell) selectPreferencesPage(page settingsPage) {
+	s.preferencesPage = page
 	if page == pageGeneral {
 		s.preferencesState.loginLoaded = false
 	}
-	s.syncGeneralControls()
-	s.preferencesWindow.Invalidate()
-	s.preferencesWindow.Show()
+	s.syncPreferencesForm()
+	if s.preferencesWindow != nil {
+		s.preferencesWindow.Invalidate()
+	}
 }
 
 func (s *shell) preferencesView(c *ui.Context) {
@@ -75,36 +83,15 @@ func (s *shell) preferencesView(c *ui.Context) {
 		s.preferencesWindow.Close()
 		return
 	}
-	ui.Box(c).Fill().Children(func() {
-		settingsScroll(c, s.preferencesPage, func() {
+	s.settingsSplit(c, a, preferencesEntries, s.preferencesPage, s.selectPreferencesPage, nil, func() {
+		settingsScroll(c, s.preferencesPage, false, func() {
 			if s.preferencesPage == pageAbout {
 				s.aboutSettings(c, a)
 			} else {
-				s.generalSettings(c, a)
+				s.preferencesFormFallback(c, a)
 			}
 		})
-		settingsHeader(c, a, func() {
-			s.preferencesTabs(c, a)
-		})
-	})
-}
-
-func (s *shell) preferencesTabs(c *ui.Context, a appearance) {
-	ui.Row(c).Role(ui.RoleTabList).Label("设置分页").Gap(spaceXS).Children(func() {
-		for _, page := range []settingsPage{pageGeneral, pageAbout} {
-			selected := s.preferencesPage == page
-			tab := styleAppButton(ui.ButtonBase(c), a, false).Label(string(page)).Role(ui.RoleTab).AccessSelected(selected)
-			if selected && !tab.Pressed() {
-				tab.Background(a.theme.SurfacePressed)
-			}
-			tab.Children(func() {
-				ui.Text(c, string(page)).FontSize(a.fonts.body)
-			})
-			if tab.Clicked() && !selected {
-				s.preferencesPage = page
-				s.syncGeneralControls()
-				c.Invalidate()
-			}
-		}
+	}, func() {
+		ui.Text(c, string(s.preferencesPage)).FontSize(a.fonts.title).FontWeight(600).Role(ui.RoleHeading).Level(1)
 	})
 }

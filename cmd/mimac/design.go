@@ -33,7 +33,6 @@ const (
 	controlHeight        float32 = 24
 	controlRadius        float32 = 5
 	sidebarWidth         float32 = 184
-	sidebarHeaderHeight  float32 = 64
 	contentHeaderHeight  float32 = 52
 	navigationHeight     float32 = 36
 	navigationWidth      float32 = 76

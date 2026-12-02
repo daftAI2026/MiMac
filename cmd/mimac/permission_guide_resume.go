@@ -132,7 +132,7 @@ func (s *shell) resumePermissionGuideOnLaunch(continuation permissionGuideContin
 		s.onboarding.permissionActionTaken = finishVisit
 		s.showOnboardingPermissionGuideFor(target)
 	} else {
-		s.showPreferences(pageGeneral)
+		s.showPreferences(pagePermissions)
 		s.showPermissionGuideFor(target)
 	}
 }

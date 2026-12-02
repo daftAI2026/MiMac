@@ -40,7 +40,7 @@ func TestHistoryIsReachableFromMainSidebarAndKeepsOlderEntries(t *testing.T) {
 		t.Fatal("older entry rendered before paging")
 	}
 	if view.HasText("保存最终文字") || view.HasText("保留录音") {
-		t.Fatal("retention preferences belong in General")
+		t.Fatal("retention preferences belong in Dictation & Voice")
 	}
 	if slices.Contains(view.Texts(), "显示更早的记录") {
 		t.Fatal("history should continue on scroll")

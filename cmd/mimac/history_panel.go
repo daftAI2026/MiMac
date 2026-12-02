@@ -88,24 +88,24 @@ func (s *shell) historySettings(c *ui.Context, a appearance) {
 }
 
 func historyListHeader(c *ui.Context, a appearance, snapshot historyPanelSnapshot) {
-	ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
-		if snapshot.Error != "" {
-			ui.Text(c, snapshot.Error).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
-		}
-		if snapshot.Status != "" {
-			ui.Text(c, snapshot.Status).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-		}
-		if len(snapshot.Entries) == 0 {
-			message := "还没有保存的听写记录。"
-			if snapshot.Loading {
-				message = "正在读取听写记录…"
-			} else if snapshot.Error == "" && !snapshot.TextEnabled && !snapshot.AudioEnabled {
-				message = "在「通用」中开启文字或录音保存后，新记录会显示在这里。"
+	settingsGroup(c, a, func() {
+		ui.Column(c).FillWidth().MinWidth(0).Padding(spaceMD, 0).Gap(spaceSM).Children(func() {
+			if snapshot.Error != "" {
+				ui.Text(c, snapshot.Error).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
 			}
-			settingsGroup(c, a, func() {
-				ui.Text(c, message).FillWidth().MinWidth(0).Padding(spaceMD, 0).FontSize(a.fonts.body).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-			})
-		}
+			if snapshot.Status != "" {
+				ui.Text(c, snapshot.Status).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+			}
+			if len(snapshot.Entries) == 0 {
+				message := "还没有保存的听写记录。"
+				if snapshot.Loading {
+					message = "正在读取听写记录…"
+				} else if snapshot.Error == "" && !snapshot.TextEnabled && !snapshot.AudioEnabled {
+					message = "在「听写与语音」中开启文字或录音保存后，新记录会显示在这里。"
+				}
+				ui.Text(c, message).FillWidth().MinWidth(0).FontSize(a.fonts.body).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+			}
+		})
 	})
 }
 

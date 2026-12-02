@@ -12,9 +12,9 @@ import (
 	nativeprefs "mimac.local/mimac/internal/platform/preferences"
 )
 
-func (s *shell) nativePreferencesState() nativeprefs.State {
+func (s *shell) nativePreferencesState(page nativeprefs.Page) nativeprefs.State {
 	p := &s.preferencesState
-	if !p.loginLoaded {
+	if page == nativeprefs.General && !p.loginLoaded {
 		p.loginEnabled = mygo.App.OpenAtLogin()
 		p.loginLoaded = true
 	}
@@ -24,9 +24,13 @@ func (s *shell) nativePreferencesState() nativeprefs.State {
 	}
 	a := appAppearance(mygo.Theme.IsDark(), p.value.TextSize)
 	presentationIndex, _ := voicePresentationIndex(p.value.VoicePresentation)
-	permissions := s.snapshot
-	if s.guideWindow == nil || !s.guideWindow.IsVisible() {
-		permissions = s.readPermissionGuideSnapshot()
+	rows := []nativeprefs.PermissionRow{}
+	if page == nativeprefs.Permissions {
+		permissions := s.snapshot
+		if s.guideWindow == nil || !s.guideWindow.IsVisible() {
+			permissions = s.readPermissionGuideSnapshot()
+		}
+		rows = preferencesPermissionRows(permissions)
 	}
 	tool := s.selectedVoiceTool()
 	liveTextSupported, liveTextStatus := voiceToolLiveTextSetting(tool)
@@ -43,6 +47,7 @@ func (s *shell) nativePreferencesState() nativeprefs.State {
 	}
 	dotDims := p.value.effectiveDotDimensions()
 	return nativeprefs.State{
+		Page:  page,
 		Login: p.loginEnabled, Dock: p.value.ShowInDock, VoicePresentation: presentationIndex,
 		ShowLiveText: p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
 		OnlyShowMiMacVoicePrompt: p.value.OnlyShowMiMacVoicePrompt,
@@ -57,7 +62,7 @@ func (s *shell) nativePreferencesState() nativeprefs.State {
 		DotHeight:          dotDims.Height,
 		Appearance:         string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
 		Disabled: p.loadFailed, Error: errorText, TextSize: p.value.TextSize,
-		BodySize: float64(a.fonts.body), CaptionSize: float64(a.fonts.caption), Permissions: generalPermissionRows(permissions),
+		BodySize: float64(a.fonts.body), CaptionSize: float64(a.fonts.caption), Permissions: rows,
 		ScrollEdgeHeight: float64(settingsScrollEdgeHeight),
 	}
 }
@@ -72,7 +77,7 @@ func (s *shell) voicePromptToolNames() string {
 	return strings.Join(names, "、")
 }
 
-func generalPermissionRows(snapshot permissionGuideSnapshot) []nativeprefs.PermissionRow {
+func preferencesPermissionRows(snapshot permissionGuideSnapshot) []nativeprefs.PermissionRow {
 	rows := make([]nativeprefs.PermissionRow, 0, len(snapshot.rows))
 	for _, row := range snapshot.rows {
 		rows = append(rows, nativeprefs.PermissionRow{
@@ -82,86 +87,103 @@ func generalPermissionRows(snapshot permissionGuideSnapshot) []nativeprefs.Permi
 	return rows
 }
 
-func (s *shell) syncGeneralControls() {
-	if s.closing || s.preferencesWindow == nil || s.preferencesPage != pageGeneral {
-		s.closeGeneralControls()
+func nativePreferencesPage(page settingsPage) nativeprefs.Page {
+	switch page {
+	case pageGeneral:
+		return nativeprefs.General
+	case pageDictation:
+		return nativeprefs.Dictation
+	case pagePermissions:
+		return nativeprefs.Permissions
+	default:
+		return ""
+	}
+}
+
+func (s *shell) syncPreferencesForm() {
+	page := nativePreferencesPage(s.preferencesPage)
+	if s.closing || s.preferencesWindow == nil || page == "" {
+		s.closePreferencesForm()
 		return
 	}
-	state := s.nativePreferencesState()
-	if s.generalControls != nil {
-		if err := s.generalControls.Update(state); err != nil {
+	state := s.nativePreferencesState(page)
+	if s.preferencesForm != nil {
+		if err := s.preferencesForm.Update(state); err != nil {
 			s.report.Error = fmt.Sprintf("preferences: %v", err)
-			s.closeGeneralControls()
-			s.preferencesState.errorText = "通用设置暂不可用"
+			s.closePreferencesForm()
+			s.preferencesState.errorText = "设置暂不可用"
 			s.preferencesWindow.Invalidate()
 		}
 		return
 	}
 	callbacks := nativeprefs.Callbacks{
-		KeepDictationText:        func(on bool) { s.setHistoryRetention(false, on); s.syncGeneralControls() },
-		KeepDictationAudio:       func(on bool) { s.setHistoryRetention(true, on); s.syncGeneralControls() },
-		CopyDictationToClipboard: func(on bool) { _ = s.applyCopyDictationToClipboard(on); s.syncGeneralControls() },
-		TextSize:                 func(size int) { _ = s.applyTextSizePreference(size); s.syncGeneralControls() },
+		KeepDictationText:        func(on bool) { s.setHistoryRetention(false, on); s.syncPreferencesForm() },
+		KeepDictationAudio:       func(on bool) { s.setHistoryRetention(true, on); s.syncPreferencesForm() },
+		CopyDictationToClipboard: func(on bool) { _ = s.applyCopyDictationToClipboard(on); s.syncPreferencesForm() },
+		TextSize:                 func(size int) { _ = s.applyTextSizePreference(size); s.syncPreferencesForm() },
 		Login: func(enabled bool) {
 			_ = s.applyLoginAtStartup(enabled)
 			s.preferencesState.loginEnabled = mygo.App.OpenAtLogin()
-			s.syncGeneralControls()
+			s.syncPreferencesForm()
 		},
-		Dock: func(enabled bool) { _ = s.applyDockPreference(enabled); s.syncGeneralControls() },
+		Dock: func(enabled bool) { _ = s.applyDockPreference(enabled); s.syncPreferencesForm() },
 		VoicePresentation: func(index int) {
 			if mode, ok := voicePresentationModeForIndex(index); ok {
 				_ = s.applyVoicePresentationPreference(mode)
 			}
-			s.syncGeneralControls()
+			s.syncPreferencesForm()
 		},
 		ShowLiveText: func(enabled bool) {
 			_ = s.applyLiveTextPreference(enabled)
-			s.syncGeneralControls()
+			s.syncPreferencesForm()
 		},
 		LocalCaptionFallback: func(enabled bool) {
 			_ = s.applyLocalCaptionPreference(enabled)
-			s.syncGeneralControls()
+			s.syncPreferencesForm()
 		},
 		OnlyShowMiMacVoicePrompt: func(enabled bool) {
 			_ = s.applyOnlyShowMiMacVoicePrompt(enabled)
-			s.syncGeneralControls()
+			s.syncPreferencesForm()
 		},
 		DotAtBottom: func(bottom bool) {
 			_ = s.applyDotPlacement(bottom)
-			s.syncGeneralControls()
+			s.syncPreferencesForm()
 		},
 		DotSaturation: func(saturation float64) {
 			_ = s.applyDotSaturation(saturation)
-			s.syncGeneralControls()
+			s.syncPreferencesForm()
 		},
 		DotSize: func(size int) {
 			_ = s.applyDotSize(size)
-			s.syncGeneralControls()
+			s.syncPreferencesForm()
 		},
 		DotRecordingWidth: func(width int) {
 			_ = s.applyDotRecordingWidth(width)
-			s.syncGeneralControls()
+			s.syncPreferencesForm()
 		},
 		DotProcessingWidth: func(width int) {
 			_ = s.applyDotProcessingWidth(width)
-			s.syncGeneralControls()
+			s.syncPreferencesForm()
 		},
 		DotHeight: func(height int) {
 			_ = s.applyDotHeight(height)
-			s.syncGeneralControls()
+			s.syncPreferencesForm()
 		},
 		Appearance: func(source string) {
 			_ = s.applyAppearancePreference(mygo.ThemeSource(source))
-			s.syncGeneralControls()
+			s.syncPreferencesForm()
 		},
 		ManagePermissions: func(value int32) {
+			if s.preferencesPage != pagePermissions {
+				return
+			}
 			id := permissionGuideID(value)
 			if int32(id) != value {
 				return
 			}
 			snapshot := s.readPermissionGuideSnapshot()
 			if _, exists := permissionGuideAccessForID(snapshot, id); !exists {
-				s.syncGeneralControls()
+				s.syncPreferencesForm()
 				return
 			}
 			s.onboarding.permissionGuideOpened = false
@@ -172,22 +194,25 @@ func (s *shell) syncGeneralControls() {
 		},
 	}
 	var err error
-	s.generalControls, err = nativeprefs.New(s.preferencesWindow.NativeHandle(), nativeprefs.Layout{Top: float64(contentHeaderHeight - settingsScrollEdgeHeight)}, state, callbacks)
+	s.preferencesForm, err = nativeprefs.New(s.preferencesWindow.NativeHandle(), nativeprefs.Layout{
+		Left: float64(sidebarWidth + lineWidth),
+		Top:  float64(contentHeaderHeight - settingsScrollEdgeHeight),
+	}, state, callbacks)
 	if err != nil {
 		s.report.Error = fmt.Sprintf("preferences: %v", err)
-		s.preferencesState.errorText = "通用设置暂不可用"
+		s.preferencesState.errorText = "设置暂不可用"
 	}
 }
 
-func (s *shell) closeGeneralControls() {
-	if s.generalControls != nil {
-		s.generalControls.Close()
-		s.generalControls = nil
+func (s *shell) closePreferencesForm() {
+	if s.preferencesForm != nil {
+		s.preferencesForm.Close()
+		s.preferencesForm = nil
 	}
 }
 
-func (s *shell) generalSettings(c *ui.Context, a appearance) {
-	if s.generalControls == nil && s.preferencesState.errorText != "" {
+func (s *shell) preferencesFormFallback(c *ui.Context, a appearance) {
+	if s.preferencesForm == nil && s.preferencesState.errorText != "" {
 		ui.Text(c, s.preferencesState.errorText).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
 	}
 }

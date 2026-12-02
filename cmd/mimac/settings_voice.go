@@ -9,10 +9,6 @@ import (
 )
 
 func (s *shell) voiceSettings(c *ui.Context, a appearance) {
-	if s.toolError != "" {
-		ui.Text(c, s.toolError).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
-	}
-
 	enabled := make([]*voiceTool, 0, len(s.tools))
 	for _, tool := range s.tools {
 		if tool.active {
@@ -20,40 +16,49 @@ func (s *shell) voiceSettings(c *ui.Context, a appearance) {
 		}
 	}
 
-	if len(enabled) == 0 {
-		settingsGroup(c, a, func() {
-			ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowInset, 0).Gap(spaceSM).Children(func() {
-				ui.Text(c, "尚未启用语音工具").FontSize(a.fonts.body).Role(ui.RoleStatus)
-				button := appButton(c, a, "管理插件", false).Label("管理语音工具插件")
-				if button.Clicked() {
-					s.navigate(pagePlugins)
-					c.Invalidate()
-				}
+	settingsScroll(c, pageVoice, len(enabled) > 0, func() {
+		showError := func() {
+			if s.toolError != "" {
+				ui.Text(c, s.toolError).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
+			}
+		}
+		if len(enabled) == 0 {
+			settingsGroup(c, a, func() {
+				ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowInset, 0).Gap(spaceSM).Children(func() {
+					ui.Text(c, "尚未启用语音工具").FontSize(a.fonts.body).Role(ui.RoleStatus)
+					button := appButton(c, a, "管理插件", false).Label("管理语音工具插件")
+					if button.Clicked() {
+						s.navigate(pagePlugins)
+						c.Invalidate()
+					}
+				})
 			})
-		})
-		return
-	}
+			showError()
+			return
+		}
 
-	for _, kind := range []voiceToolKind{voiceInputMethod, voiceRecognition, voiceApplication} {
-		cards := make([]func(), 0, len(enabled))
-		for _, tool := range enabled {
-			if voiceToolSettingsKind(tool) != kind {
+		first := true
+		for _, kind := range []voiceToolKind{voiceInputMethod, voiceRecognition, voiceApplication} {
+			cards := make([]func(), 0, len(enabled))
+			for _, tool := range enabled {
+				if voiceToolSettingsKind(tool) != kind {
+					continue
+				}
+				tool := tool
+				selected := tool.id == s.currentVoiceTool
+				cards = append(cards, func() { s.voiceToolChoice(c, a, tool, selected) })
+			}
+			if len(cards) == 0 {
 				continue
 			}
-			tool := tool
-			selected := tool.id == s.currentVoiceTool
-			cards = append(cards, func() { s.voiceToolChoice(c, a, tool, selected) })
-		}
-		if len(cards) == 0 {
-			continue
-		}
 
-		ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
-			ui.Text(c, string(kind)).FontSize(a.fonts.body).FontWeight(600).
-				Padding(0, settingsRowInset).Role(ui.RoleHeading).Level(2)
-			settingsColumns(c, cards...).Role(ui.RoleGroup).Label(string(kind) + "列表")
-		})
-	}
+			settingsSection(c, a, string(kind), first, cards...)
+			if first {
+				showError()
+				first = false
+			}
+		}
+	})
 }
 
 func (s *shell) voiceToolChoice(c *ui.Context, a appearance, tool *voiceTool, selected bool) {

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -26,6 +28,123 @@ func TestNavigationSidebarAndInitialPage(t *testing.T) {
 	s.navigateHistory(-1)
 	if s.page != pageHistory {
 		t.Errorf("first page restored by Back = %q", s.page)
+	}
+}
+
+func TestSettingsWorkspaceEdges(t *testing.T) {
+	a := appAppearance(false, 0)
+	s := &shell{}
+	s.historyRows = []historyPanelEntry{{ID: "example", Text: "一条听写记录"}}
+	s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+	view := ui.NewTester(s.settings, windowMinWidth, windowMinHeight)
+	view.Frame()
+	saveSettingsEvidence(t, "workspace-history", view)
+	first, ok := view.AccessByRole(ui.RoleTab, string(pageHistory))
+	if !ok {
+		t.Fatal("missing History navigation item")
+	}
+	brand, ok := view.AccessByRole(ui.RoleButton, "打开设置")
+	if !ok {
+		t.Fatal("missing MiMac entry")
+	}
+	if left, right, bottom := brand.Bounds.X, sidebarWidth-brand.Bounds.X-brand.Bounds.W, windowMinHeight-brand.Bounds.Y-brand.Bounds.H; left != spaceMD || right != left || bottom != left {
+		t.Errorf("MiMac left, right, bottom insets = %.1f, %.1f, %.1f pt", left, right, bottom)
+	}
+	assertSettingsCardEdge(t, view, a, windowMinWidth-2*int(settingsPaneInset), first.Bounds.Y)
+
+	for _, page := range []settingsPage{pageDevice, pageVoice, pagePlugins, pageMappings} {
+		t.Run(string(page), func(t *testing.T) {
+			if page == pageVoice {
+				s.tools = []*voiceTool{{name: "示例语音工具", kind: voiceApplication, active: true}}
+				s.toolError = "示例状态"
+			}
+			s.page = page
+			view.Frame()
+			if page == pageMappings {
+				for _, label := range []string{"遥控器预览", "按键设置"} {
+					if group, ok := view.AccessByRole(ui.RoleGroup, label); !ok || group.Bounds.Y != first.Bounds.Y {
+						t.Fatalf("mapping column %q bounds = %v", label, group.Bounds)
+					}
+				}
+				return
+			}
+			assertSettingsCardEdge(t, view, a, int(sidebarWidth+2*settingsPaneInset), first.Bounds.Y)
+		})
+	}
+}
+
+func assertSettingsCardEdge(t *testing.T, view *ui.Tester, a appearance, x int, want float32) {
+	t.Helper()
+	im := view.Image()
+	cardColor := color.RGBA{R: a.theme.Surface.R, G: a.theme.Surface.G, B: a.theme.Surface.B, A: 255}
+	firstCardY := -1
+	for y := int(contentHeaderHeight); y < im.Bounds().Dy(); y++ {
+		if im.At(x, y) == cardColor {
+			firstCardY = y
+			break
+		}
+	}
+	t.Logf("first card Y = %d pt, first sidebar row Y = %.1f pt", firstCardY, want)
+	if float32(firstCardY) != want {
+		t.Fail()
+	}
+}
+
+func TestBatteryIconSemanticColors(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		a := appAppearance(dark, 0)
+		green, red := ui.RGB(48, 209, 88), ui.LightTheme().Danger
+		if dark {
+			red = ui.DarkTheme().Danger
+		}
+		resolved := 0
+		systemGreen := func(appearance bool) (ui.Color, error) {
+			if appearance != dark {
+				t.Fatal("wrong effective appearance for AppKit green")
+			}
+			resolved++
+			return green, nil
+		}
+		for _, test := range []struct {
+			available bool
+			level     int
+			want      ui.Color
+		}{
+			{false, 0, a.theme.TextMuted}, {true, 0, red}, {true, 20, red}, {true, 21, green}, {true, 91, green},
+		} {
+			if got := batteryIconTint(a, test.available, test.level, systemGreen); got != test.want {
+				t.Errorf("dark=%t available=%t level=%d tint=%v, want %v", dark, test.available, test.level, got, test.want)
+			}
+		}
+		if resolved != 2 {
+			t.Errorf("green resolver called %d times, want 2", resolved)
+		}
+	}
+}
+
+func TestBatteryWarningUsesDangerSymbol(t *testing.T) {
+	a := appAppearance(false, 0)
+	s := &shell{deviceProfiles: []devicePlugin{{
+		ReadBattery: func(context.Context) (int, bool) { return 0, false },
+	}}}
+	s.battery.available, s.battery.percent = true, 20
+	red := ui.LightTheme().Danger
+	ink := image.NewRGBA(image.Rect(0, 0, 20, 20))
+	for y := 0; y < 20; y++ {
+		for x := 0; x < 20; x++ {
+			ink.SetRGBA(x, y, color.RGBA{R: red.R, G: red.G, B: red.B, A: 255})
+		}
+	}
+	s.navigationSymbols = map[symbolKey]*ui.Bitmap{
+		{name: "battery.25percent", size: settingsIconSize, tint: a.theme.TextMuted}: nil,
+		{name: "battery.25percent", size: settingsIconSize, tint: red}:               ui.NewBitmap(ink),
+	}
+	view := ui.NewTester(func(c *ui.Context) { s.remoteBatteryIndicator(c, a) }, 140, 32)
+	if _, ok := view.Access("遥控器电量 20%"); !ok {
+		t.Fatal("missing battery value")
+	}
+	if got := view.Image().At(10, 10); got != ink.At(10, 10) {
+		t.Errorf("20%% battery symbol did not use the red danger tint")
 	}
 }
 
@@ -70,6 +189,15 @@ func TestBatteryLayoutAtMinimumWindow(t *testing.T) {
 						t.Errorf("battery label moved from %v to %v", placeholder.Bounds, reading.Bounds)
 					}
 					saveSettingsEvidence(t, fmt.Sprintf("%s-%t-%d-ready", page, dark, size), view)
+					for _, level := range []int{20, 0} {
+						s.battery.percent = level
+						view.Frame()
+						low, ok := view.Access(fmt.Sprintf("遥控器电量 %d%%", level))
+						if !ok || low.Bounds != placeholder.Bounds {
+							t.Errorf("%d%% battery moved from %v to %v", level, placeholder.Bounds, low.Bounds)
+						}
+					}
+					s.battery.percent = 91
 					s.navigate(pageHistory)
 					view.Frame()
 					s.navigateHistory(-1)
@@ -94,15 +222,17 @@ func TestBatteryLayoutAtMinimumWindow(t *testing.T) {
 }
 
 func headlessSettingsSymbols(dark bool, muted ui.Color) map[symbolKey]*ui.Bitmap {
-	cache := map[symbolKey]*ui.Bitmap{}
-	for _, entry := range sidebarEntries {
+	cache := map[symbolKey]*ui.Bitmap{{name: "app", dark: dark, size: settingsIconSize}: nil}
+	for _, entry := range slices.Concat(sidebarEntries, preferencesEntries) {
 		cache[symbolKey{name: entry.symbol, dark: dark, size: sidebarIconSize, sidebar: true}] = nil
 	}
 	for _, name := range []string{"ellipsis", "arrow.up.right", "chevron.up.chevron.down"} {
 		cache[symbolKey{name: name, dark: dark, size: accessoryIconSize}] = nil
 	}
-	for _, name := range []string{"battery.0percent", "battery.100percent"} {
-		cache[symbolKey{name: name, dark: dark, size: settingsIconSize, tint: muted}] = nil
+	for _, tint := range []ui.Color{muted, ui.LightTheme().Danger, ui.DarkTheme().Danger} {
+		for _, name := range []string{"battery.0percent", "battery.25percent", "battery.100percent"} {
+			cache[symbolKey{name: name, dark: dark, size: settingsIconSize, tint: tint}] = nil
+		}
 	}
 	return cache
 }
@@ -122,7 +252,7 @@ func saveSettingsEvidence(t *testing.T, name string, view *ui.Tester) {
 	}
 }
 
-func TestSettingsEntryAndTabsAtMinimumWindow(t *testing.T) {
+func TestSettingsEntryAndSidebarAtMinimumWindow(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, size := range []int{-1, 0, 1} {
 			t.Run(fmt.Sprintf("dark=%t/size=%d", dark, size), func(t *testing.T) {
@@ -147,20 +277,29 @@ func TestSettingsEntryAndTabsAtMinimumWindow(t *testing.T) {
 				view := ui.NewTesterWith(s.preferencesView, preferencesWindowWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
 				click := func(page settingsPage) {
 					t.Helper()
-					tab, ok := view.AccessByRole(ui.RoleTab, string(page))
-					if !ok || tab.Bounds.Y < 0 || tab.Bounds.Y+tab.Bounds.H > contentHeaderHeight-settingsScrollEdgeHeight {
-						t.Fatalf("tab %q outside the header controls: %v", page, tab.Bounds)
+					row, ok := view.AccessByRole(ui.RoleTab, string(page))
+					if !ok || row.Bounds.Y < contentHeaderHeight || row.Bounds.X+row.Bounds.W > sidebarWidth {
+						t.Fatalf("row %q outside the sidebar: %v", page, row.Bounds)
 					}
-					view.ClickAt(tab.Bounds.X+tab.Bounds.W/2, tab.Bounds.Y+tab.Bounds.H/2)
+					view.ClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
+					view.Frame()
+					selected, ok := view.AccessByRole(ui.RoleTab, string(page))
+					if !ok || !selected.Selected {
+						t.Fatalf("%q is missing its accessible selected state", page)
+					}
 					if s.preferencesPage != page || s.page != pageHistory || len(s.backPages) != 0 {
-						t.Fatalf("switching %q changed workspace navigation or did not activate the tab", page)
+						t.Fatalf("switching %q changed workspace navigation or did not activate the page", page)
 					}
 				}
+				saveSettingsEvidence(t, fmt.Sprintf("preferences-initial-%t-%d", dark, size), view)
 				click(pageAbout)
+				assertSettingsCardEdge(t, view, a, int(sidebarWidth+2*settingsPaneInset), settingsCardTop)
 				if !view.HasText("版本 1.0") {
-					t.Fatal("About tab did not render the existing About view")
+					t.Fatal("About page did not render the existing About view")
 				}
 				saveSettingsEvidence(t, fmt.Sprintf("about-%t-%d", dark, size), view)
+				click(pageDictation)
+				click(pagePermissions)
 				click(pageGeneral)
 				if view.HasText("版本 1.0") {
 					t.Fatal("About content remained after switching to General")
@@ -186,7 +325,7 @@ func TestSettingsScrollTransitionUsesSharedHeaderAndInsets(t *testing.T) {
 		view := ui.NewTesterWith(func(c *ui.Context) {
 			c.SetTheme(&a.theme)
 			ui.Box(c).Fill().Children(func() {
-				settingsScroll(c, pageDevice, func() {
+				settingsScroll(c, pageDevice, false, func() {
 					ui.Box(c).FillWidth().Height(900).Background(ui.RGB(100, 100, 100)).Role(ui.RoleGroup).Label("Scrolling content")
 				})
 				settingsHeader(c, a, nil)

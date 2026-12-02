@@ -79,7 +79,7 @@ type shell struct {
 	preferencesWindow *mygo.Window
 	preferencesPage   settingsPage
 	navigation        *navigation.Control
-	generalControls   *nativeprefs.Control
+	preferencesForm   *nativeprefs.Control
 	tray              *mygo.Tray
 	trayState         trayState
 	dictationHistoryState
@@ -406,8 +406,8 @@ func main() {
 	})
 	mygo.Theme.OnUpdated(func() {
 		s.syncVoiceOverlay()
-		if s.generalControls != nil {
-			s.syncGeneralControls()
+		if s.preferencesForm != nil {
+			s.syncPreferencesForm()
 		}
 	})
 	// Refresh the visible permission projection on real activation; reopening
@@ -416,8 +416,8 @@ func main() {
 		if s.guideWindow != nil && s.guideWindow.IsVisible() {
 			s.refreshPermissionGuide()
 		} else {
-			if s.generalControls != nil {
-				s.syncGeneralControls()
+			if s.preferencesForm != nil {
+				s.syncPreferencesForm()
 			}
 			if !s.closing && s.onboarding.step == onboardingStepPermissions {
 				s.refreshOnboardingProjection()
@@ -484,7 +484,7 @@ func main() {
 		s.closePermissionGuide()
 		s.clearReadyIndicator()
 		s.unwatchPower()
-		s.closeGeneralControls()
+		s.closePreferencesForm()
 		if s.navigation != nil {
 			s.navigation.Close()
 			s.navigation = nil
