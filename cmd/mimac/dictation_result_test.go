@@ -283,3 +283,17 @@ func TestEmptyDirectResultStillRetainsRecording(t *testing.T) {
 		t.Fatalf("history=%+v err=%v", row, err)
 	}
 }
+
+func TestDirectFinalRemainsAvailableWhenFocusEntersSecureInput(t *testing.T) {
+	s := &shell{}
+	token := xiaomiRouteSessionToken(t, 1)
+	c := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: "待复制的听写"}}
+	calls := 0
+	delivery, err := s.finishDictationOutput(token, nil, c, func(bridge.SessionToken, string) error {
+		calls++
+		return textoutput.ErrSecureInput
+	})
+	if err != nil || delivery != dictationAvailableToCopy || s.uninsertedDictation != c.Transcript.Text || calls != 1 {
+		t.Fatalf("delivery=%v err=%v copy=%q attempts=%d", delivery, err, s.uninsertedDictation, calls)
+	}
+}

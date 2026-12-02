@@ -29,11 +29,12 @@ type relayEditor interface {
 }
 
 type relayField struct {
-	editor          relayEditor
-	before, current relayDocument
-	known, readable bool
-	confirmed       bool
-	draft, commit   string
+	editor           relayEditor
+	before, current  relayDocument
+	known, readable  bool
+	confirmed        bool
+	unattributedEdit bool
+	draft, commit    string
 }
 
 type relayTarget struct {
@@ -101,12 +102,20 @@ func (r *relayTarget) observe(ctx context.Context, focus relayEditor, released b
 		case !doc.composing && field.confirmsDraft() && ctx.Err() == nil:
 			// Focus loss can commit a composition before physical key-up.
 			field.commit, field.confirmed = field.draft, true
-		case !released && field == r.focus && !doc.composing && relayUnchanged(field.before, doc):
-			// A click can move the caret without changing the document.
-			if doc.start != field.before.start || doc.length != field.before.length {
-				field.draft = ""
+		case !released && field == r.focus && !doc.composing:
+			switch {
+			case relayUnchanged(field.before, doc):
+				// A click can move the caret without changing the document.
+				if doc.start != field.before.start || doc.length != field.before.length {
+					field.draft = ""
+				}
+				field.before = doc
+			case !field.before.unreadableValue && !doc.unreadableValue:
+				// A later composition may be verified against this new
+				// baseline. The edit itself has no provenance, so it cannot
+				// serve as evidence of no commit or authorize a replay.
+				field.before, field.draft, field.unattributedEdit = doc, "", true
 			}
-			field.before = doc
 		}
 	}
 }
@@ -183,7 +192,7 @@ func (r *relayTarget) evidence() DictationEditorEvidence {
 }
 
 func (f *relayField) unchanged(allowOpaque bool) bool {
-	if !f.known || !f.readable || f.current.composing {
+	if !f.known || !f.readable || f.current.composing || f.unattributedEdit {
 		return false
 	}
 	return relayUnchanged(f.before, f.current) ||
@@ -202,7 +211,7 @@ func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool)
 	for _, field := range r.fields {
 		switch {
 		case field.commit != "":
-			uncertain = uncertain || committed != nil
+			uncertain = uncertain || committed != nil || field.unattributedEdit
 			if committed == nil || field == r.focus {
 				committedText, committed = field.commit, field
 			}
@@ -331,22 +340,14 @@ func (r *DictationRelay) Settle(fallback string, delivery DictationRelayDelivery
 		return DictationRelayResult{}
 	}
 	r.settled = true
-	if !delivery.Allowed || r.target.focus == nil {
-		return r.target.settle(fallback, false, false, delivery.ReceiverStopped)
+	if delivery.Allowed {
+		// Bind the final field and selection when text is ready. A field
+		// observed earlier in the press can regain focus while recognition
+		// finishes. Unknown fields still lack a pre-commit baseline.
+		editor, _ := r.capture(0)
+		r.target.observe(context.Background(), editor, true)
 	}
-	final := r.target.focus
-	selection := final.current
-	editor, _ := r.capture(0)
-	if editor == nil || !final.editor.same(editor) {
-		if editor != nil {
-			editor.close()
-		}
-		r.target.focus = nil
-		return r.target.settle(fallback, false, false, delivery.ReceiverStopped)
-	}
-	r.target.observe(context.Background(), editor, true)
-	sameSelection := final.current.start == selection.start && final.current.length == selection.length
-	return r.target.settle(fallback, sameSelection, delivery.KeepClipboard, delivery.ReceiverStopped)
+	return r.target.settle(fallback, delivery.Allowed, delivery.KeepClipboard, delivery.ReceiverStopped)
 }
 
 func (r *DictationRelay) Close() {
