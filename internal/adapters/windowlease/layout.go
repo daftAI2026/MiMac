@@ -17,7 +17,21 @@ func (s *Lease) MaintainLayout(ctx context.Context, sessionEnd <-chan struct{}, 
 		ctx = context.Background()
 	}
 	active := sessionEnd != nil
+	finishEndedSession := func() {
+		select {
+		case <-sessionEnd:
+			active = false
+			sessionEnd = nil
+		default:
+		}
+	}
 	repark := func(window Window, original, parked Point, size Size) ReparkDecision {
+		if ctx.Err() != nil {
+			return ReparkWait
+		}
+		// An AX lookup can span a session ending. Decide with the current
+		// lifecycle even if the loop woke for a move before the end.
+		finishEndedSession()
 		return policy(window, original, parked, size, active)
 	}
 	events := s.WindowEvents()
@@ -32,12 +46,12 @@ func (s *Lease) MaintainLayout(ctx context.Context, sessionEnd <-chan struct{}, 
 	defer ticker.Stop()
 	var offscreenSince time.Time
 	for {
+		finishEndedSession()
 		select {
 		case <-ctx.Done():
 			return s.Restore(context.Background())
 		case <-sessionEnd:
-			active = false
-			sessionEnd = nil
+			finishEndedSession()
 		case event, ok := <-events:
 			if !ok {
 				events = nil

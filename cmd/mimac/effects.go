@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"mimac.local/mimac/internal/bridge"
 )
@@ -26,7 +27,7 @@ type effectDispatchState struct {
 	routeUnavailable   bool
 	routeChangeApplied bool
 	originEvent        bridge.Event
-	traceAudio         func(generation, press, session uint64, event string, err error)
+	traceShortcut      func(at time.Time, generation, press, session uint64, event string, err error)
 }
 
 func (d *deviceCoordinator) dispatchEffects(
@@ -34,10 +35,13 @@ func (d *deviceCoordinator) dispatchEffects(
 	originEvent bridge.Event,
 	traceAudio func(generation, press, session uint64, event string, err error),
 ) error {
-	if traceAudio == nil {
-		traceAudio = traceAudioSession
+	traceShortcut := traceAudioSessionAt
+	if traceAudio != nil {
+		traceShortcut = func(_ time.Time, generation, press, session uint64, event string, err error) {
+			traceAudio(generation, press, session, event, err)
+		}
 	}
-	state := &effectDispatchState{originEvent: originEvent, traceAudio: traceAudio}
+	state := &effectDispatchState{originEvent: originEvent, traceShortcut: traceShortcut}
 	filtered, err := filterKnownEffects(effects)
 	if err != nil {
 		d.unexpected++
@@ -95,11 +99,12 @@ func (d *deviceCoordinator) dispatchSequence(effects []bridge.Effect, state *eff
 					originEvent = nil
 				}
 				if token, event := voiceShortcutReceipt(batch, effects[end:], originEvent); event != "" {
-					state.traceAudio(token.Device().Generation(), 0, token.ID(), event, submitErr)
+					submittedAt := time.Now()
 					if !cleanup && submitErr == nil && d.afterVoiceShortcut != nil &&
 						(event == "shortcut_down" || event == "shortcut_tap") {
 						d.afterVoiceShortcut(token)
 					}
+					state.traceShortcut(submittedAt, token.Device().Generation(), 0, token.ID(), event, submitErr)
 				}
 			}
 			if submitErr != nil {

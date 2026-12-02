@@ -113,6 +113,31 @@ func stepWithShortcutTrace(d *deviceCoordinator, event bridge.Event, traces *[]c
 	return d.stepWithAudioTrace(event, captureShortcutTrace(traces))
 }
 
+func TestVoicePromptShortcutStartsDiscoveryBeforeSynchronousReceipt(t *testing.T) {
+	d, device := newEffectsTestCoordinator(t, bridge.PolicyAfterDrain, "RightCommand")
+	var discovered bridge.SessionToken
+	d.afterVoiceShortcut = func(token bridge.SessionToken) { discovered = token }
+	press, err := bridge.NewPressToken(device, "voice", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var traced bool
+	if err := d.stepWithAudioTrace(bridge.VoiceBegan(press), func(_, _, id uint64, event string, err error) {
+		if event != "shortcut_down" || err != nil {
+			return
+		}
+		traced = true
+		if discovered == (bridge.SessionToken{}) || discovered.ID() != id {
+			t.Errorf("shortcut receipt ran before discovery was scheduled for session %d", id)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !traced {
+		t.Fatal("missing shortcut receipt")
+	}
+}
+
 func TestReceiverStoppedShortcutReceiptUsesExactEventToken(t *testing.T) {
 	d, device := newEffectsTestCoordinator(t, bridge.PolicyAfterDrain, "RightCommand")
 	keys := d.sink.(*routedEffectsKeySink)

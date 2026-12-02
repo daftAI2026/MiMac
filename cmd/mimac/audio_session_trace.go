@@ -27,8 +27,12 @@ func audioSessionTracePath() string {
 // Only fixed stage and result codes leave the audio path. A target error may
 // contain text from another application and must not be persisted verbatim.
 func traceAudioSession(generation, press, session uint64, event string, err error) {
+	traceAudioSessionAt(time.Now(), generation, press, session, event, err)
+}
+
+func traceAudioSessionAt(at time.Time, generation, press, session uint64, event string, err error) {
 	if path := audioSessionTracePath(); path != "" {
-		appendPrivateTrace(path, audioTraceRecord(time.Now(), os.Getpid(), generation, press, session, event, err))
+		appendPrivateTrace(path, audioTraceRecord(at, os.Getpid(), generation, press, session, event, err))
 	}
 }
 

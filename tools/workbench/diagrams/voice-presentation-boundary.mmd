@@ -92,7 +92,7 @@ flowchart TD
     material --> localReady["本地提示可用"]
     dots --> localReady
     localReady --> exclusive["按当前偏好，由已选工具处理自己的录音条"]
-    exclusive --> nextShortcut["发键前准备基线和观察器；发键成功即按 token 启动发现"]
+    exclusive --> nextShortcut["发键前准备基线和观察器；发键成功即按 token 调度发现，再写发键回执"]
     nextShortcut --> externalBar["已选工具：豆包输入法"] --> baseline["核对建窗通知，初始 600 ms 有界采样"]
     baseline -->|限时到且 ctx 有会话结束信号| lateWait["暂停轮询，只等待同一输入法的 AX 通知或会话结束"]
     lateWait -->|AXWindowCreated| lateClassify["立即复核通知携带的原 AX 元素；符合唯一离屏分类则直接建立 lease"]
@@ -109,7 +109,7 @@ flowchart TD
     park --> maintain["会话 worker：保留已绑定 AX 元素、PID、CG 窗号及层级"]
     wxPark --> maintain
     maintain --> repark["AX 移动或尺寸变化优先；250 ms 单窗 CG 复检覆盖静默重显"]
-    repark -->|匹配录音窗布局| hideAgain["将同一录音窗再次移出，不扫描候选窗"]
+    repark -->|绑定查询后按最新会话阶段判定布局| hideAgain["将符合该阶段布局的同一录音窗再次移出"]
     hideAgain --> maintain
     repark -->|收尾且同一窗连续离屏| wxRestore["写入前再次确认离屏与停放位置，再归还原位"]
     repark -->|身份变化或不支持的布局| releaseLease["停止重停放；不覆盖外部位置"]

@@ -294,6 +294,40 @@ func TestWeTypeMaintainedLeaseRequiresStableOrderOut(t *testing.T) {
 	})
 }
 
+func TestWeTypeReanchorUsesSessionStateAfterBoundLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const pid = int32(4162)
+		probe := newRecordingProbe()
+		baseline := captureWeTypePromptBaseline(t, probe)
+		initial := testWeTypeWindow(52574, pid, 200, 130, true, nil)
+		probe.setWindow(initial)
+		lease, _, err := baseline.Suppress(context.Background())
+		if err != nil || lease == nil {
+			t.Fatalf("Suppress() = (%v, %v), want lease", lease, err)
+		}
+		end, done := make(chan struct{}), make(chan error, 1)
+		// The bound snapshot pauses after it read a frame at a new caret.
+		probe.querySignal = make(chan struct{})
+		go func() { done <- lease.Maintain(context.Background(), end) }()
+		reopened := probe.window(initial.ID)
+		reopened.Position = windowlease.Point{X: -900, Y: 500}
+		reopened.Frame.Origin = reopened.Position
+		probe.setWindow(reopened)
+		probe.sendEvent(windowlease.WindowEventMoved)
+		synctest.Wait()
+		close(end)
+		<-probe.querySignal
+		synctest.Wait()
+		if got := probe.window(initial.ID).Position; got != reopened.Position || probe.writeCount() != 1 {
+			t.Errorf("previous worker moved the reanchored frame to %+v; writes = %d", got, probe.writeCount())
+		}
+		probe.sendEvent(windowlease.WindowEventDestroyed)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestWeTypeDismissalRevalidatesAtPositionWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		probe := &reopeningRecordingProbe{recordingProbe: newRecordingProbe()}
