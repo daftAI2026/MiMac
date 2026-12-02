@@ -323,7 +323,7 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 	case text && press.pendingFinal.text != "":
 		r.Transcript, r.TranscriptState, r.TranscriptSource = press.pendingFinal.text, dictationhistory.TranscriptAvailable, press.pendingFinal.source
 		r.TranscriptRecognizer = press.pendingFinal.recognizer
-	case !press.direct && c.Err == nil && !c.CleanupFailed && (text || press.relay != nil):
+	case press.capture == nil && !press.direct && c.Err == nil && !c.CleanupFailed && (text || press.relay != nil):
 		r.TranscriptState = dictationhistory.TranscriptUnobservedInputMethod
 	}
 	press.pendingFinal = dictationFinal{}

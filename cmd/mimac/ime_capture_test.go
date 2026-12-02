@@ -66,7 +66,8 @@ func TestIMECaptureSettlesOnceAfterCloseAndKeepsToolText(t *testing.T) {
 		}
 		r.sink.ReplaceText(nil, "中间")
 		p.released.Store(true)
-		s.finishIMECaptureShortcut(token)
+		r.sourceEOF = true
+		s.beginIMECaptureFinish(token)(nil)
 		r.sink.ReplaceText(nil, "定稿。")
 		r.Stop()
 		r.sink.ReplaceText(nil, "迟到")
@@ -105,6 +106,7 @@ func TestIMECaptureRejectsBlurLateInputAndChangedFocus(t *testing.T) {
 		r := newIMECaptureRelay(xiaomiRouteSessionToken(t, 1), target, func() bool { return true }, func(f func()) { f() })
 		r.panel = func() { open = false }
 		r.released = func() bool { return true }
+		r.sourceEOF = true
 		r.sink.Arm()
 		r.sink.ReplaceText(nil, "封存")
 		if blur {
@@ -117,6 +119,7 @@ func TestIMECaptureRejectsBlurLateInputAndChangedFocus(t *testing.T) {
 		next := newIMECaptureRelay(xiaomiRouteSessionToken(t, 2), target, func() bool { return true }, func(f func()) { f() })
 		next.sink.Arm()
 		next.released = r.released
+		next.sourceEOF = true
 		next.sink.ReplaceText(nil, "下一轮")
 		next.Stop()
 		got := r.Settle("", textoutput.DictationRelayDelivery{Allowed: true})
@@ -145,7 +148,10 @@ func TestIMECapturePreflightOnlyCreatesAnEligibleSlot(t *testing.T) {
 			s.preferencesState.value.ExperimentalIMECapture = tc.enabled
 			var opens int
 			open := false
-			r := s.tryIMECapture(xiaomiRouteSessionToken(t, 1), func() bool { return true }, func() (imeCaptureTarget, error) {
+			if !tc.enabled {
+				return
+			}
+			r, _, err := s.tryIMECapture(xiaomiRouteSessionToken(t, 1), func() bool { return true }, func() bool { return true }, func() (imeCaptureTarget, error) {
 				return &captureTestTarget{open: &open}, tc.targetErr
 			}, func(_ *imecapture.Sink, _ func() bool, _ func()) func() {
 				opens++
@@ -155,7 +161,7 @@ func TestIMECapturePreflightOnlyCreatesAnEligibleSlot(t *testing.T) {
 				open = true
 				return func() { open = false }
 			}, func(f func()) { f() })
-			if opens != tc.opens || (r != nil) != tc.slotOK {
+			if err != nil || opens != tc.opens || (r != nil) != tc.slotOK {
 				t.Fatalf("opens=%d relay=%v", opens, r)
 			}
 			if r != nil {
@@ -176,12 +182,20 @@ func TestIMECaptureDispatchPreparesBeforeStartAndReceiptsOnlyRealFinish(t *testi
 			audio := d.audio.(*routedEffectsAudioSink)
 			audio.order = &order
 			var staged, finished bridge.SessionToken
-			d.stageIMECapture = func(token bridge.SessionToken) func() {
+			d.stageIMECapture = func(token bridge.SessionToken) (func(), error) {
 				staged = token
 				order = append(order, "stage")
-				return func() { order = append(order, "retire-unadopted") }
+				return func() { order = append(order, "retire-unadopted") }, nil
 			}
-			d.finishIMECaptureShortcut = func(token bridge.SessionToken) { finished = token }
+			d.beginIMECaptureFinish = func(token bridge.SessionToken) func(error) {
+				order = append(order, "finish-in-flight")
+				return func(err error) {
+					if err == nil {
+						finished = token
+						order = append(order, "finish-submitted")
+					}
+				}
+			}
 			press, err := bridge.NewPressToken(device, "voice", 1)
 			if err != nil {
 				t.Fatal(err)
@@ -203,8 +217,8 @@ func TestIMECaptureDispatchPreparesBeforeStartAndReceiptsOnlyRealFinish(t *testi
 					t.Fatal(err)
 				}
 			}
-			if finished != token || len(keys.batches) != 2 {
-				t.Fatalf("finished=%v keys=%v", finished, keys.batches)
+			if finished != token || len(keys.batches) != 2 || order[len(order)-5] != "finish-in-flight" || order[len(order)-3] != "finish-submitted" {
+				t.Fatalf("finished=%v keys=%v order=%v", finished, keys.batches, order)
 			}
 		})
 	}
@@ -224,6 +238,7 @@ func TestIMECaptureDoesNotFinalizeShortCanceledOrMarkedInput(t *testing.T) {
 			target := &captureTestTarget{open: &open}
 			r := newIMECaptureRelay(xiaomiRouteSessionToken(t, 1), target, func() bool { return true }, func(f func()) { f() })
 			r.released = func() bool { return tc.ended }
+			r.sourceEOF = tc.ended
 			r.sink.Arm()
 			r.sink.ReplaceText(nil, "片段")
 			if tc.mark {
@@ -232,7 +247,11 @@ func TestIMECaptureDoesNotFinalizeShortCanceledOrMarkedInput(t *testing.T) {
 			r.Stop()
 			r.sink.ReplaceText(nil, "已经超时")
 			got := r.Settle("", textoutput.DictationRelayDelivery{Allowed: true})
-			if got.Text != "" || got.Delivered || len(target.writes) > 0 {
+			want := ""
+			if tc.mark {
+				want = "片段"
+			}
+			if got.Text != want || got.Delivered || len(target.writes) > 0 {
 				t.Fatalf("result = %+v, writes = %v", got, target.writes)
 			}
 		})
@@ -252,5 +271,213 @@ func TestIMECapturePreferencePersistsWithoutChangingDefault(t *testing.T) {
 	reopened, err := readHostPreferences(path)
 	if err != nil || !reopened.ExperimentalIMECapture {
 		t.Fatalf("preference=%+v err=%v", reopened, err)
+	}
+}
+
+func TestIMECaptureEarlyInsertSettlesWithoutSecondCallback(t *testing.T) {
+	s := &shell{}
+	token := xiaomiRouteSessionToken(t, 1)
+	open := true
+	target := &captureTestTarget{open: &open}
+	p := &historyPress{token: token}
+	r := newIMECaptureRelay(token, target, func() bool { return true }, func(f func()) { f() })
+	r.panel = func() { open = false }
+	s.stagedIMECapture = r
+	s.beginDictationRelay(p)
+	r.sink.Arm()
+	r.sink.ReplaceText(nil, "首段😀")
+	r.sink.ReplaceText(nil, "末段。")
+	p.released.Store(true)
+	r.sourceEOF = true
+	s.beginIMECaptureFinish(token)(nil)
+	r.Stop()
+	if got := r.Settle("", textoutput.DictationRelayDelivery{Allowed: true}); got.Text != "首段😀末段。" || !got.Delivered {
+		t.Fatalf("early insert settlement: %+v", got)
+	}
+}
+
+func TestIMECaptureReceiverStoppedKeepsFallbackForCopy(t *testing.T) {
+	open := false
+	target := &captureTestTarget{open: &open}
+	r := newIMECaptureRelay(xiaomiRouteSessionToken(t, 1), target, func() bool { return true }, func(f func()) { f() })
+	r.released = func() bool { return true }
+	r.sourceEOF = true
+	r.Stop()
+	got := r.Settle("停读转写😀", textoutput.DictationRelayDelivery{Allowed: true, ReceiverStopped: true})
+	if got.Text != "停读转写😀" || got.Delivered || len(target.writes) != 0 {
+		t.Fatalf("receiver-stop settlement: %+v, writes=%v", got, target.writes)
+	}
+}
+
+func TestIMECaptureReceiverStopSnapshotsPCMAndPreservesProvenance(t *testing.T) {
+	for _, confirmed := range []string{"", "已确认😀"} {
+		t.Run(confirmed, func(t *testing.T) {
+			token := xiaomiRouteSessionToken(t, 1)
+			p := &historyPress{token: token, id: "capture", text: true}
+			p.released.Store(true)
+			open := false
+			target := &captureTestTarget{open: &open}
+			r := newIMECaptureRelay(token, target, func() bool { return true }, func(f func()) { f() })
+			r.released = p.released.Load
+			p.relay, p.capture = r, r
+			r.sink.Arm()
+			if confirmed != "" {
+				r.sink.ReplaceText(nil, confirmed)
+				r.sink.SetMarkedText(nil, "未知草稿", ui.TextInputRange{})
+			}
+			s := &shell{relayPress: p}
+			s.preferencesState.value.KeepDictationText = true
+			fallbackCalls := make(chan []int16, 1)
+			s.relayTranscriber = func(_ context.Context, _ int, pcm []int16) (string, string, error) {
+				fallbackCalls <- append([]int16(nil), pcm...)
+				return "停读转写😀", "测试识别", nil
+			}
+			post := make(chan func(), 1)
+			pcm := &audiosession.ReceiverPCM{Token: token, SampleRate: 16000, Samples: []int16{7, -9}, Status: audiosession.PCMHistoryComplete}
+			s.settleAudioRelay(p, audiosession.Completion{
+				Event: bridge.SourceFailed(token), Err: errCompatReceiverStopped, SourceFinished: true, SourcePCMRead: true, ReceiverPCM: pcm,
+			}, func(fn func()) { post <- fn })
+			clear(pcm.Samples)
+			r.Stop()
+			select {
+			case fn := <-post:
+				fn()
+			case <-time.After(time.Second):
+				t.Fatal("capture settlement did not return")
+			}
+			want, source := confirmed, dictationhistory.TranscriptSourceIMECapture
+			if confirmed == "" {
+				want, source = "停读转写😀", dictationhistory.TranscriptSourceFallback
+				select {
+				case samples := <-fallbackCalls:
+					if len(samples) != 2 || samples[0] != 7 || samples[1] != -9 {
+						t.Fatalf("retained PCM = %v", samples)
+					}
+				default:
+					t.Fatal("receiver-stop PCM did not reach the recognizer")
+				}
+			}
+			if len(fallbackCalls) != 0 || p.pendingFinal.text != want || p.pendingFinal.source != source ||
+				s.uninsertedDictation != want || len(target.writes) != 0 {
+				t.Fatalf("final = %+v, copy = %q, writes = %v", p.pendingFinal, s.uninsertedDictation, target.writes)
+			}
+		})
+	}
+}
+
+func TestIMECaptureFinishDispatchPreservesSynchronousInsertOnUncertainReceipt(t *testing.T) {
+	for _, dispatchErr := range []error{nil, errors.New("partial post")} {
+		token := xiaomiRouteSessionToken(t, 1)
+		p := &historyPress{token: token}
+		p.released.Store(true)
+		open := false
+		r := newIMECaptureRelay(token, &captureTestTarget{open: &open}, func() bool { return true }, func(f func()) { f() })
+		r.released = p.released.Load
+		r.sourceEOF = true
+		p.capture = r
+		s := &shell{relayPress: p}
+		r.sink.Arm()
+		confirm := s.beginIMECaptureFinish(token)
+		if r.finishState != imeFinishInFlight || confirm == nil {
+			t.Fatal("finish was not recorded before dispatch")
+		}
+		r.sink.ReplaceText(nil, "同步定稿")
+		confirm(dispatchErr)
+		r.Stop()
+		if got := r.Settle("", textoutput.DictationRelayDelivery{Allowed: true}); got.Text != "同步定稿" || got.Delivered != (dispatchErr == nil) {
+			t.Fatalf("dispatch err = %v, receipt = %+v", dispatchErr, got)
+		}
+	}
+}
+
+func TestIMECapturePreparationRequiresVerifiedKeyboardReturn(t *testing.T) {
+	for _, tc := range []struct {
+		reason                            imeCapturePreparation
+		changed, canceled, differentField bool
+	}{
+		{reason: imeCaptureContextMismatch},
+		{reason: imeCaptureContextMismatch, differentField: true},
+		{reason: imeCaptureContextChanged, changed: true},
+		{reason: imeCaptureCanceled, canceled: true},
+	} {
+		open, valid, requested := false, true, true
+		target := &captureTestTarget{open: &open}
+		s := &shell{}
+		relay, reason, err := s.tryIMECapture(xiaomiRouteSessionToken(t, 1), func() bool { return valid }, func() bool { return requested },
+			func() (imeCaptureTarget, error) { return target, nil },
+			func(*imecapture.Sink, func() bool, func()) func() {
+				open = true
+				valid, requested = !tc.changed, !tc.canceled
+				if tc.differentField {
+					target.focusErr = textoutput.ErrTargetChanged
+				}
+				if !tc.changed && !tc.canceled {
+					open = false
+					return nil
+				}
+				return func() { open = false }
+			}, func(f func()) { f() })
+		wantReject := tc.changed || tc.canceled || tc.differentField
+		if relay != nil || open || reason != tc.reason || errors.Is(err, errIMECaptureFocusNotRestored) != wantReject {
+			t.Fatalf("case %+v: relay=%v open=%v reason=%v err=%v", tc, relay, open, reason, err)
+		}
+	}
+}
+
+func TestIMECaptureAbortedPreparationSubmitsNoKeyAndAllowsNextPress(t *testing.T) {
+	for _, policy := range []bridge.EndPolicy{bridge.PolicyAfterDrain, bridge.PolicyToggle} {
+		d, device := newEffectsTestCoordinator(t, policy, "RightCommand")
+		keys := d.sink.(*routedEffectsKeySink)
+		d.stageIMECapture = func(bridge.SessionToken) (func(), error) {
+			return nil, errIMECaptureFocusNotRestored
+		}
+		press, err := bridge.NewPressToken(device, "voice", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.step(bridge.VoiceBegan(press)); !errors.Is(err, errIMECaptureFocusNotRestored) {
+			t.Fatal(err)
+		}
+		if d.core.Snapshot().HasSession || len(keys.batches) != 0 || keys.releases != 0 {
+			t.Fatalf("unsafe preparation left a session or sent keys: %v", keys.batches)
+		}
+		if err := d.step(bridge.VoiceEnded(press)); err != nil {
+			t.Fatal(err)
+		}
+		next, err := bridge.NewPressToken(device, "voice", 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.stageIMECapture = nil
+		if err := d.step(bridge.VoiceBegan(next)); err != nil || !d.core.Snapshot().HasSession || len(keys.batches) != 1 {
+			t.Fatalf("next press blocked: %v, batches = %v", err, keys.batches)
+		}
+	}
+}
+
+func TestIMECaptureHistoryDoesNotReportAnEditorObservationFailure(t *testing.T) {
+	s := &shell{historyJobs: newHistoryJobQueue(), audioPost: func(f func()) { f() }}
+	s.preferencesState.value.KeepDictationText = true
+	token := xiaomiRouteSessionToken(t, 1)
+	id, err := dictationhistory.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &historyPress{token: token, id: id, text: true, start: time.Now()}
+	open := true
+	r := newIMECaptureRelay(token, &captureTestTarget{open: &open}, func() bool { return true }, func(f func()) { f() })
+	p.capture, p.relay = r, r
+	s.storeHistoryCompletion(p, audiosession.Completion{Event: bridge.SourceDrained(token), SourceFinished: true, SourcePCMRead: true})
+	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runHistoryJobForTest(t, s.historyJobs, store)
+	record, err := store.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.TranscriptState != dictationhistory.TranscriptUnavailable || historyRow(record).DeliveryStatus != "" {
+		t.Fatalf("capture waiting for settlement was recorded as an editor observation failure: %+v", record)
 	}
 }

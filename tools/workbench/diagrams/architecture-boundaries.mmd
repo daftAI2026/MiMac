@@ -22,7 +22,7 @@ flowchart LR
     glass["siriglass 可选材质 renderer\narm64 + macOS26公开API下限 / 当前原生能力检查"]
     fault["显示故障只关闭呈现\nCore 与音频会话继续"]
     imeSlot["可选输入法接收槽：每按独立文本客户端
-先准备后发开始动作，失焦立即封存"]
+绑定原键盘目标后发开始动作，失焦立即封存"]
     captureProbe["独立输入法接收实验：自有文本客户端\n记录预编辑、替换与失焦"]
     future["未来：完整 Siri 前景与业务语义"]
 
@@ -48,9 +48,10 @@ flowchart LR
     routeOwner --> audio
     shell --> tools
     shell --> imeSlot
-    captureProbe -. 共用文本缓冲 .-> imeSlot
-    imeSlot -->|当前令牌的预编辑| interim
-    imeSlot -->|结束后的替换回执，关窗并复核原字段| settlement
+    captureProbe -. 共用 UTF-16 范围缓冲 .-> imeSlot
+    audio -->|停读后保留完整源 PCM| settlement
+    imeSlot -->|当前令牌的确认段和预编辑| interim
+    imeSlot -->|确认段、源 EOF 和结束回执，关窗后结算| settlement
     shell --> settlement
     routeOwner -->|直连定稿或外部输入法会话回执| settlement
     settlement -->|可投递的终稿| text

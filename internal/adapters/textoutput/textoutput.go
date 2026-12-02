@@ -41,12 +41,13 @@ var (
 type snapshot struct {
 	processID         int32
 	element           uintptr
-	window            uintptr // focused window for one-shot final delivery
+	window            uintptr // focused window for paste, final delivery, or IME capture
 	processStart      float64
 	capturedAt        time.Time
 	selection         uintptr
 	marker            uintptr // optional opaque selected range
 	pasteText         bool    // AX preflight proved the direct setter unavailable
+	focusOnly         bool    // observe the IME origin independently of delivery
 	verifyAX          bool    // require evidence of the final selected-text change
 	unicodeText       bool    // marker exists, but no AXTextOperation; use one whole text event
 	axTimeout         time.Duration
@@ -63,6 +64,7 @@ type captureRequest struct {
 	axTimeout         time.Duration
 	captureEmptyField bool
 	finalDelivery     bool
+	focusOnly         bool
 }
 
 // native keeps operating-system calls isolated from the one-shot lifecycle.
@@ -135,7 +137,7 @@ func captureRequestWithContext(ctx context.Context, n native, request captureReq
 	if request.axTimeout > 0 {
 		captured.axTimeout = request.axTimeout
 	}
-	if captured.processID <= 0 || captured.element == 0 || (captured.selection == 0 && !captured.pasteText) {
+	if captured.processID <= 0 || captured.element == 0 || (captured.selection == 0 && !captured.pasteText && !request.focusOnly) {
 		_ = n.close(captured)
 		return nil, ErrInvalidTarget
 	}

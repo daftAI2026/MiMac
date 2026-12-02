@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -17,56 +18,72 @@ type imeCaptureTarget interface {
 	Close() error
 }
 
+type imeFinishState uint8
+
+const (
+	imeFinishPending imeFinishState = iota
+	imeFinishInFlight
+	imeFinishSubmitted
+	imeFinishUncertain
+)
+
+type imeCapturePreparation string
+
+const (
+	imeCaptureReady           imeCapturePreparation = "armed"
+	imeCaptureNoTarget        imeCapturePreparation = "no_target"
+	imeCaptureContextMismatch imeCapturePreparation = "context_mismatch"
+	imeCaptureContextChanged  imeCapturePreparation = "front_or_source_changed"
+	imeCaptureCanceled        imeCapturePreparation = "user_canceled"
+)
+
+var errIMECaptureFocusNotRestored = errors.New("input method capture could not verify the original keyboard target")
+
 // One AppKit client belongs to one Core token. The owner thread seals the
-// receipt before closing done. The settlement worker reads it only after Done.
+// candidate before closing done. The settlement worker reads it after Done.
 type imeCaptureRelay struct {
-	token        bridge.SessionToken
-	target       imeCaptureTarget
-	sink         *imecapture.Sink
-	valid        func() bool
-	owner        func(func())
-	panel        func()
-	done         chan struct{}
-	released     func() bool
-	draft        func(string)
-	lateCommit   bool
-	finishPosted bool
-	frozen       bool
-	interrupted  bool
-	text         string
-	settled      bool
+	token       bridge.SessionToken
+	target      imeCaptureTarget
+	sink        *imecapture.Sink
+	valid       func() bool
+	owner       func(func())
+	panel       func()
+	done        chan struct{}
+	released    func() bool
+	draft       func(string, string)
+	finishState imeFinishState
+	sourceEOF   bool
+	frozen      bool
+	interrupted bool
+	candidate   imecapture.Receipt
+	settled     bool
 }
 
 func newIMECaptureRelay(token bridge.SessionToken, target imeCaptureTarget, valid func() bool, owner func(func())) *imeCaptureRelay {
 	r := &imeCaptureRelay{token: token, target: target, valid: valid, owner: owner, done: make(chan struct{})}
 	r.sink = imecapture.NewSink(r.receive)
+	r.sink.Guard(func() bool {
+		if !r.valid() {
+			r.interrupt()
+			return false
+		}
+		return r.released != nil
+	})
 	return r
 }
 
 func (r *imeCaptureRelay) receive(event imecapture.Event) {
-	if !r.valid() {
-		r.invalidate()
-		return
-	}
-	if r.released == nil {
-		// The press has not been admitted by the audio host yet.
-		r.invalidate()
-		return
-	}
 	switch event.Kind {
-	case "marked":
+	case "marked", "unmark", "insert":
 		if r.draft != nil {
-			r.draft(event.Text)
-		}
-	case "unmark", "insert":
-		if r.draft != nil {
-			r.draft("")
-		}
-		if event.Kind == "insert" && strings.TrimSpace(event.Text) != "" && r.released() {
-			r.lateCommit = true
+			var tentative string
+			if event.Kind == "marked" {
+				tentative = event.Text
+			}
+			r.draft(r.sink.Receipt().Confirmed, tentative)
 		}
 	case "limit", "rejected-range":
-		r.invalidate()
+		r.interrupt()
 	}
 }
 
@@ -75,9 +92,7 @@ func (r *imeCaptureRelay) freeze() {
 		return
 	}
 	r.frozen = true
-	if r.lateCommit {
-		r.text = r.sink.CommittedDocument()
-	}
+	r.candidate = r.sink.Receipt()
 	r.sink.Close()
 }
 
@@ -95,23 +110,18 @@ func (r *imeCaptureRelay) finish() {
 	}
 }
 
-// Blur callbacks run inside an AppKit notification. Seal immediately so
-// unmark/insert callbacks from the same notification cannot extend the receipt.
+// Blur callbacks run inside an AppKit notification. Seal the document
+// immediately and defer window destruction until the notification returns.
 func (r *imeCaptureRelay) interrupt() {
 	if r.frozen {
 		return
 	}
 	r.interrupted = true
 	if r.draft != nil {
-		r.draft("")
+		r.draft("", "")
 	}
 	r.freeze()
 	go r.owner(r.finish)
-}
-
-func (r *imeCaptureRelay) invalidate() {
-	r.lateCommit = false
-	r.interrupt()
 }
 
 func (r *imeCaptureRelay) Stop() {
@@ -122,82 +132,130 @@ func (r *imeCaptureRelay) Stop() {
 		r.finish()
 	})
 }
+
 func (r *imeCaptureRelay) Done() <-chan struct{} { return r.done }
 func (r *imeCaptureRelay) Close()                { _ = r.target.Close() }
 
 func (r *imeCaptureRelay) Evidence() textoutput.DictationEditorEvidence {
-	if strings.TrimSpace(r.text) != "" {
+	if strings.TrimSpace(r.candidate.Confirmed) != "" {
 		return textoutput.DictationEditorCommitted
 	}
 	return textoutput.DictationEditorUnobserved
 }
 
-func (r *imeCaptureRelay) Settle(_ string, delivery textoutput.DictationRelayDelivery) textoutput.DictationRelayResult {
+func (r *imeCaptureRelay) Settle(fallback string, delivery textoutput.DictationRelayDelivery) textoutput.DictationRelayResult {
 	if r.settled {
 		return textoutput.DictationRelayResult{}
 	}
 	r.settled = true
-	result := textoutput.DictationRelayResult{Text: r.text}
-	if delivery.Allowed && !delivery.ReceiverStopped && !r.interrupted &&
-		strings.TrimSpace(r.text) != "" && r.target.CheckFocus() == nil {
-		handled, err := r.target.InsertFinal(r.text, delivery.KeepClipboard)
+	if r.released == nil || !r.released() || !r.sourceEOF {
+		return textoutput.DictationRelayResult{}
+	}
+	if r.Evidence() == textoutput.DictationEditorUnobserved && delivery.ReceiverStopped {
+		// Closing the local client cannot prove the input method did not
+		// submit elsewhere. Recovered PCM is therefore a copyable result.
+		return textoutput.DictationRelayResult{Text: fallback}
+	}
+	result := textoutput.DictationRelayResult{Text: r.candidate.Confirmed, Observed: true}
+	if delivery.Allowed && !delivery.ReceiverStopped && !r.interrupted && r.valid() &&
+		r.finishState == imeFinishSubmitted && r.candidate.Complete &&
+		strings.TrimSpace(result.Text) != "" && r.target.CheckFocus() == nil {
+		handled, err := r.target.InsertFinal(result.Text, delivery.KeepClipboard)
 		result.Delivered, result.ClipboardHandled = err == nil, handled
 	}
 	return result
 }
 
-func (s *shell) tryIMECapture(token bridge.SessionToken, valid func() bool, capture func() (imeCaptureTarget, error),
-	open func(*imecapture.Sink, func() bool, func()) func(), owner func(func())) *imeCaptureRelay {
-	if !s.preferencesState.value.ExperimentalIMECapture || !valid() {
-		return nil
+func (s *shell) tryIMECapture(token bridge.SessionToken, valid, requested func() bool, capture func() (imeCaptureTarget, error),
+	open func(*imecapture.Sink, func() bool, func()) func(), owner func(func())) (*imeCaptureRelay, imeCapturePreparation, error) {
+	if !requested() {
+		return nil, imeCaptureCanceled, errIMECaptureFocusNotRestored
+	}
+	if !valid() {
+		return nil, imeCaptureContextChanged, errIMECaptureFocusNotRestored
 	}
 	target, err := capture()
+	if !valid() || errors.Is(err, textoutput.ErrTargetChanged) {
+		if target != nil {
+			_ = target.Close()
+		}
+		return nil, imeCaptureContextChanged, errIMECaptureFocusNotRestored
+	}
 	if err != nil {
-		return nil
+		return nil, imeCaptureNoTarget, nil
 	}
 	r := newIMECaptureRelay(token, target, valid, owner)
 	r.panel = open(r.sink, valid, r.interrupt)
-	if r.panel == nil || r.frozen {
-		r.Stop()
-		r.Close()
-		return nil
+	if r.panel != nil && !r.frozen && requested() && valid() {
+		return r, imeCaptureReady, nil
 	}
-	return r
+	r.Stop()
+	defer r.Close()
+	if !valid() {
+		return nil, imeCaptureContextChanged, errIMECaptureFocusNotRestored
+	}
+	if !requested() || r.interrupted {
+		return nil, imeCaptureCanceled, errIMECaptureFocusNotRestored
+	}
+	if target.CheckFocus() != nil {
+		return nil, imeCaptureContextMismatch, errIMECaptureFocusNotRestored
+	}
+	return nil, imeCaptureContextMismatch, nil
 }
 
-func (s *shell) finishIMECaptureShortcut(token bridge.SessionToken) {
-	if p := s.relayPress; p != nil && p.token == token && p.capture != nil && p.released.Load() {
-		p.capture.finishPosted = true
+func (s *shell) beginIMECaptureFinish(token bridge.SessionToken) func(error) {
+	p := s.relayPress
+	if p == nil || p.token != token || p.capture == nil {
+		return nil
+	}
+	r := p.capture
+	if r.finishState != imeFinishPending {
+		return nil
+	}
+	r.finishState = imeFinishInFlight
+	return func(err error) {
+		if err != nil {
+			r.finishState = imeFinishUncertain
+			return
+		}
+		r.finishState = imeFinishSubmitted
 	}
 }
 
 // Called before the one existing tool shortcut. The audio host adopts the
 // staged slot only if it admits the exact token; the dispatch tail retires it
 // otherwise, including an uncertain shortcut submission.
-func (s *shell) stageIMECapture(token bridge.SessionToken) func() {
+func (s *shell) stageIMECapture(token bridge.SessionToken) (func(), error) {
 	if old := s.relayPress; old != nil && old.capture != nil && old.released.Load() {
-		// The producer has no token in its callbacks. During a rapid
-		// follow-up use the direct route while the previous slot retires.
+		// The producer has no token in its callbacks. A fast follow-up uses
+		// the direct route only once the old slot has returned the keyboard.
+		r := old.capture
 		s.supersedeDictationRelay()
-		return nil
+		if !r.valid() || r.target.CheckFocus() != nil {
+			return nil, errIMECaptureFocusNotRestored
+		}
+		return nil, nil
 	}
 	if !s.preferencesState.value.ExperimentalIMECapture || s.preferencesState.loadFailed {
-		return nil
+		return nil, nil
 	}
 	tool := s.selectedVoiceTool()
 	if s.closing || s.coordinator == nil || !voiceToolUsesNativeMarkedText(tool) || tool.id != s.liveAudio.toolID ||
 		token.Device().Generation() != s.liveAudio.generation {
-		return nil
+		return nil, nil
 	}
-	state := s.coordinator.core.Snapshot()
-	if !state.HasSession || state.Session.Token != token {
-		return nil
+	requested := func() bool {
+		state := s.coordinator.core.Snapshot()
+		return !s.closing && state.HasSession && state.Session.Token == token
 	}
-	keys := state.Session.Binding.Keys()
+	if !requested() {
+		return nil, errIMECaptureFocusNotRestored
+	}
+	keys := s.coordinator.core.Snapshot().Session.Binding.Keys()
 	source, required := requiredInputSourceForSelection(tool)
 	pid, err := runningapp.FrontmostPID()
 	if !required || err != nil || pid <= 0 {
-		return nil
+		return nil, nil
 	}
 	valid := func() bool {
 		front, err := runningapp.FrontmostPID()
@@ -207,13 +265,12 @@ func (s *shell) stageIMECapture(token bridge.SessionToken) func() {
 		current, err := s.inputSourceController().CurrentID()
 		return err == nil && current == source
 	}
-	r := s.tryIMECapture(token, valid, func() (imeCaptureTarget, error) {
-		target, err := textoutput.CaptureFinalDictationTarget()
-		if err == nil && target.CapturedProcessID() != pid {
-			_ = target.Close()
-			return nil, textoutput.ErrTargetChanged
+	r, preparation, err := s.tryIMECapture(token, valid, requested, func() (imeCaptureTarget, error) {
+		target, err := textoutput.CaptureIMEDictationFocus(pid)
+		if err != nil {
+			return nil, err
 		}
-		return target, err
+		return target, nil
 	}, func(sink *imecapture.Sink, validate func() bool, interrupt func()) func() {
 		onBlur := func() {
 			traceAudioSession(token.Device().Generation(), 0, token.ID(), "ime_capture_interrupted", nil)
@@ -223,11 +280,10 @@ func (s *shell) stageIMECapture(token bridge.SessionToken) func() {
 			return keyoutput.MatchesPostedModifier(event, keys)
 		})
 	}, mygo.RunOnMain)
+	traceAudioSession(token.Device().Generation(), 0, token.ID(), "ime_capture_"+string(preparation), err)
 	if r == nil {
-		traceAudioSession(token.Device().Generation(), 0, token.ID(), "ime_capture_direct_fallback", nil)
-		return nil
+		return nil, err
 	}
-	traceAudioSession(token.Device().Generation(), 0, token.ID(), "ime_capture_armed", nil)
 	s.stagedIMECapture = r
 	return func() {
 		if s.stagedIMECapture == r {
@@ -235,5 +291,5 @@ func (s *shell) stageIMECapture(token bridge.SessionToken) func() {
 			r.Stop()
 			r.Close()
 		}
-	}
+	}, nil
 }
