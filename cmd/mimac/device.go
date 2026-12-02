@@ -76,8 +76,8 @@ func (s *shell) handleDeviceEvent(event xiaomi.MonitorEvent) {
 		case xiaomi.MonitorStateConnected:
 			if generation := event.Device.Generation(); generation != s.battery.generation {
 				s.battery.clear()
-				s.refreshBatteryForVisiblePage()
 				s.battery.generation = generation
+				s.refreshBatteryForVisiblePage()
 			}
 		case xiaomi.MonitorStateWaiting, xiaomi.MonitorStateDisconnected, xiaomi.MonitorStateAmbiguous, xiaomi.MonitorStateUnsupported:
 			s.battery.clear()

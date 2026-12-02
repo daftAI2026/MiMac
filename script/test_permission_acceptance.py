@@ -242,6 +242,19 @@ class OrdinaryGeneralPermissionViewTests(unittest.TestCase):
         self.assertNotEqual(observed["app"], observed["front"])
         self.assertTrue(ordinary_general_startup_ready(observed["app"], nodes, self.name))
 
+    def test_unified_settings_entry_and_standalone_permission_rows(self):
+        main = [
+            node("AXWindow", self.name, bounds=ax_bounds(0, 0, 900, 680)),
+            node("AXButton", "打开设置", bounds=ax_bounds(20, 620, 140, 30)),
+        ]
+        self.assertTrue(ordinary_general_startup_ready(10892, main, self.name))
+        settings = ordinary_permission_nodes(input_pending=False, control_pending=True)
+        settings[0]["title"] += " 设置"
+        settings[1]["role"] = "AXRadioButton"
+        self.assertTrue(ordinary_general_startup_ready(10892, settings, self.name))
+        self.assertTrue(ordinary_general_surface_ready(settings, self.name))
+        self.assertEqual(existing_input_target(settings, self.name), CONTROL_ROW_TITLES[0])
+
     def test_existing_input_target_uses_the_two_real_ordinary_surfaces(self):
         nodes = ordinary_permission_nodes(input_pending=False, control_pending=True)
         self.assertEqual(ordinary_existing_input_target(nodes, self.name), CONTROL_ROW_TITLES[0])

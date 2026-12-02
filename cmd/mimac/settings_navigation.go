@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/draw"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/platform/symbols"
 )
@@ -59,13 +60,11 @@ var sidebarEntries = []struct {
 	page   settingsPage
 	symbol string
 }{
+	{pageHistory, "clock.arrow.circlepath"},
 	{pageMappings, "point.topleft.down.curvedto.point.bottomright.up"},
 	{pageVoice, "mic"},
-	{pageHistory, "clock.arrow.circlepath"},
 	{pageDevice, deviceIconSymbol},
 	{pagePlugins, "puzzlepiece.extension"},
-	{pageGeneral, "gearshape"},
-	{pageAbout, "info.circle"},
 }
 
 func (s *shell) navigationSymbol(page settingsPage, dark bool) *ui.Bitmap {
@@ -174,4 +173,27 @@ func centeredSidebarSymbols(sources []image.Image) []image.Image {
 		out[i] = dst
 	}
 	return out
+}
+
+func (s *shell) settingsEntry(c *ui.Context, a appearance, open func()) {
+	row := ui.ButtonBase(c).Label("打开设置").FocusRing(false).
+		Justify(ui.Start).AlignItems(ui.Center).Gap(sidebarLabelGap).
+		Padding(0, spaceMD, 0, sidebarItemInset).MinHeight(navigationHeight).
+		FillWidth().Radius(controlRadius).Cursor(ui.CursorPointer)
+	if row.Hovered() {
+		row.Background(a.theme.SurfaceHover)
+	}
+	if row.Pressed() {
+		row.Background(a.theme.SurfacePressed)
+	}
+	if row.FocusVisible() {
+		row.Border(lineWidth, a.theme.Focus)
+	}
+	row.Children(func() {
+		ui.Icon(c, s.brandMark).FontSize(settingsIconSize).TextColor(a.theme.Text)
+		ui.Text(c, mygo.App.Name()).FontSize(a.fonts.body).TextColor(a.theme.Text)
+	})
+	if row.Clicked() {
+		open()
+	}
 }

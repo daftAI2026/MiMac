@@ -1,13 +1,20 @@
 package main
 
-// Navigation history belongs to the settings window, not to device plugins.
+// Navigation history belongs to the workspace.
 // Opening a new destination clears the forward branch; repeated selections do
 // not create entries. The cap prevents unbounded history in a menu-bar app.
-const navigationHistoryLimit = 32
+const (
+	navigationHistoryLimit = 32
+	initialWorkspacePage   = pageHistory
+)
 
 func (s *shell) navigate(page settingsPage) {
+	if page == pageGeneral || page == pageAbout {
+		s.showPreferences(page)
+		return
+	}
 	if s.page == "" {
-		s.page = pageMappings
+		s.page = initialWorkspacePage
 	}
 	if page == s.page {
 		return
@@ -52,16 +59,12 @@ func (s *shell) navigationChanged() {
 	} else {
 		s.closeHistoryPage()
 	}
-	if s.page == pageGeneral {
-		s.preferencesState.loginLoaded = false
-	}
 	if s.page == pageDevice && s.monitor == nil && !s.deviceReadBusy {
 		s.detectDevice()
 	}
 	s.mappingError = ""
 	s.endShortcutRecording()
 	s.syncNavigation()
-	s.syncGeneralControls()
 	s.invalidateDeviceView()
 }
 
@@ -70,7 +73,7 @@ func (s *shell) syncNavigation() {
 		s.navigation.SetEnabled(len(s.backPages) > 0, len(s.forwardPages) > 0)
 		page := s.page
 		if page == "" {
-			page = pageMappings
+			page = initialWorkspacePage
 		}
 		s.navigation.SetTitle(string(page))
 		s.navigation.SetTitleSize(float64(textStyles(s.preferencesState.value.TextSize).title))

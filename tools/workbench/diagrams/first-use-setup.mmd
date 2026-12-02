@@ -45,11 +45,13 @@ flowchart TD
     resumeWindow --> permissionGuide
     permissionStep -->|续接的首启授权已齐| complete
     oneShot -.-> once
-    once -->|记录仍对应当前能力| recoverSettings["回通用页及权限小卡，重查并显示实际状态"]
+    once -->|记录仍对应当前能力| recoverSettings["打开独立设置窗的通用标签及权限小卡，重查实际状态"]
     once -->|无适用记录| tray["保留菜单栏启动行为"]
     explicit["显式诊断窗口参数"] --> override["按参数显示或隐藏，不写首启配置"]
     device --> detected{"当前 HID 已发现可用设备？"}
-    device -.->|缺输入监控时可去通用| generalPermissions["通用：各项权限分别显示状态"]
+    device -.->|缺输入监控时可去通用| generalPermissions["独立设置窗的通用标签：各项权限分别显示状态"]
+    preferencesEntrypoints["侧栏品牌、菜单栏设置或 ⌘,"] --> preferencesWindow["同一设置窗：通用、关于"]
+    preferencesWindow --> generalPermissions
     menuPermissions["菜单：系统权限"] --> permissionGuide
     generalPermissions -->|设备插件支持蓝牙音频即显示蓝牙| bluetoothPermission[蓝牙管理打开同一小卡，按蓝牙授权后才请求系统权限]
     bluetoothPermission --> permissionGuide

@@ -71,15 +71,17 @@ type shell struct {
 	remoteState
 	permissionGuideState
 	appInstallState
-	voiceOverlay    voiceOverlayState
-	readyIndicator  readyIndicatorState
-	powerState      powerState
-	liveAudio       liveAudioState
-	window          *mygo.Window
-	navigation      *navigation.Control
-	generalControls *nativeprefs.Control
-	tray            *mygo.Tray
-	trayState       trayState
+	voiceOverlay      voiceOverlayState
+	readyIndicator    readyIndicatorState
+	powerState        powerState
+	liveAudio         liveAudioState
+	window            *mygo.Window
+	preferencesWindow *mygo.Window
+	preferencesPage   settingsPage
+	navigation        *navigation.Control
+	generalControls   *nativeprefs.Control
+	tray              *mygo.Tray
+	trayState         trayState
 	dictationHistoryState
 	uninsertedDictation              string
 	interruptedDictation             *interruptedDictation
@@ -107,16 +109,15 @@ type shell struct {
 	report                           hostReport
 }
 
-func (s *shell) showSettings() {
+func (s *shell) showWorkspace() {
 	if s.closing {
 		return
 	}
-	if s.page == pageGeneral {
-		s.preferencesState.loginLoaded = false
+	if s.page == "" {
+		s.page = initialWorkspacePage
 	}
 	if s.window != nil {
 		s.refreshBatteryForVisiblePage()
-		s.syncGeneralControls()
 		s.window.Invalidate()
 		s.window.Show()
 		return
@@ -136,7 +137,6 @@ func (s *shell) showSettings() {
 	s.window.OnReadyToShow(control.Align)
 	s.window.OnResize(control.Align)
 	s.syncNavigation()
-	s.syncGeneralControls()
 	s.report.WindowsCreated++
 	s.refreshBatteryForVisiblePage()
 	s.refreshHistoryPanel()
@@ -154,9 +154,8 @@ func (s *shell) showSettings() {
 	})
 	s.window.OnClosed(func() {
 		s.clearOpenAISpeechDraft()
-		s.battery.clear()
+		s.battery.cancelRead()
 		s.clearReadyIndicator()
-		s.closeGeneralControls()
 		if s.navigation != nil {
 			s.navigation.Close()
 			s.navigation = nil
@@ -201,10 +200,11 @@ func (s *shell) ready(ctx context.Context, show, showSpecified bool, smoke time.
 	}
 	s.tray = tray
 	s.report.Ready, s.report.TrayCreated = true, true
+	mygo.App.SetMenu(s.applicationMenu())
 	s.updateTrayMenu()
 	settingsPlan := planInitialSettings(showSpecified, show, false)
 	if settingsPlan.open {
-		s.showSettings()
+		s.showWorkspace()
 	}
 	if !showSpecified {
 		if s.onboarding.showOnboardingOnLaunch {
@@ -437,7 +437,12 @@ func main() {
 				s.refreshOnboardingAfterActivation()
 				return
 			}
-			s.showSettings()
+			if s.preferencesWindow != nil && s.preferencesWindow.IsVisible() {
+				s.preferencesWindow.Focus()
+				s.refreshSetupAfterActivation()
+				return
+			}
+			s.showWorkspace()
 			if s.window != nil {
 				s.window.Focus()
 			}
