@@ -432,25 +432,13 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				var deliveryErr error
 				if terminal {
 					history, delivery, deliveryErr = s.finishAudioPress(host, before, completionToken, completion)
+					s.finishInterruptedPress(host, before, completionToken, history, completion, post)
 				} else if completion.Recording != nil {
 					clear(completion.Recording.Samples)
 				}
 				if completion.Event == bridge.ReceiverStopped(completionToken) && before.HasSession && before.Session.Token == completionToken {
 					origin := host.connection.takeInterruptedOrigin(completionToken)
 					host.interruptedFocus.start(completionToken, origin, runningapp.WatchDeparture)
-				}
-				accepted := s.acceptInterruptedRecording(completion, before)
-				if completion.Event == bridge.SourceFailed(completionToken) || completion.Event == bridge.SourceDrained(completionToken) {
-					origin, left := host.interruptedFocus.take(completionToken)
-					if accepted && (history == nil || history.relay == nil) && !completion.CleanupFailed && errors.Is(completion.Err, errCompatReceiverStopped) {
-						canDeliver := func() bool {
-							return origin != nil && errors.Is(completion.Err, errCompatReceiverStopped) && interruptedRecoveryEligible(host.toolID, left, origin.ClassifyCurrentField())
-						}
-						s.recoverInterruptedDictationForTool(host.toolID, history, completion.ReceiverPCM, origin, canDeliver,
-							s.dictationFallback(), post)
-					} else if origin != nil {
-						_ = origin.Close()
-					}
 				}
 				successfulAudioDrain := completion.Err == nil && !completion.CleanupFailed && before.HasSession &&
 					before.Session.Phase == bridge.PhaseDraining &&

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/dictationhistory"
 	"mimac.local/mimac/internal/platform/secretstore"
 	"mimac.local/mimac/internal/voicetools"
 )
@@ -15,6 +16,33 @@ const (
 )
 
 type dictationFallbackRecognizer func(context.Context, int, []int16) (text, recognizer string, err error)
+
+// Recorded-PCM work shares one recognizer slot. Capture and its live
+// provider streams keep their own lifetimes.
+func (s *shell) dictationRecoveryGate() chan struct{} {
+	if s.interruptedRecognizer == nil {
+		s.interruptedRecognizer = make(chan struct{}, 1)
+	}
+	return s.interruptedRecognizer
+}
+
+func transcribeRecordedDictation(ctx context.Context, gate chan struct{}, audio *interruptedRecordingSnapshot,
+	source dictationhistory.TranscriptSource, transcribe dictationFallbackRecognizer) (dictationFinal, error) {
+	select {
+	case gate <- struct{}{}:
+		defer func() { <-gate }()
+	case <-ctx.Done():
+		return dictationFinal{}, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return dictationFinal{}, err
+	}
+	text, recognizer, err := transcribe(ctx, audio.sampleRate, audio.samples)
+	if err != nil {
+		return dictationFinal{}, err
+	}
+	return dictationFinal{text: text, source: source, recognizer: recognizer}, nil
+}
 
 // Take eligibility on the owner thread. Read the endpoint and credentials only
 // when a proven fault actually needs recognition.

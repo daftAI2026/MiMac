@@ -104,10 +104,7 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		audio, _ = snapshotInterruptedRecording(pcm)
 	}
 	transcribe := s.dictationFallback()
-	if s.interruptedRecognizer == nil {
-		s.interruptedRecognizer = make(chan struct{}, 1)
-	}
-	gate := s.interruptedRecognizer
+	gate := s.dictationRecoveryGate()
 	if post == nil {
 		post = mygo.RunOnMain
 	}
@@ -128,7 +125,9 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 			if evidence != textoutput.DictationEditorCommitted &&
 				(receiverStopped || (p.awaitingCommit.Load() && evidence == textoutput.DictationEditorNoCommit)) {
 				attempted = true
-				final, err = transcribeRelayPCM(gate, audio, transcribe)
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				final, err = transcribeRecordedDictation(ctx, gate, audio, dictationhistory.TranscriptSourceFallback, transcribe)
+				cancel()
 			}
 			clear(audio.samples)
 		}
@@ -151,22 +150,6 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 	}()
 }
 
-func transcribeRelayPCM(gate chan struct{}, audio *interruptedRecordingSnapshot, transcribe dictationFallbackRecognizer) (dictationFinal, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	select {
-	case gate <- struct{}{}:
-		defer func() { <-gate }()
-	case <-ctx.Done():
-		return dictationFinal{}, ctx.Err()
-	}
-	text, recognizer, err := transcribe(ctx, audio.sampleRate, audio.samples)
-	if err != nil {
-		return dictationFinal{}, err
-	}
-	return dictationFinal{text: text, source: dictationhistory.TranscriptSourceFallback, recognizer: recognizer}, nil
-}
-
 func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowDelivery, receiverStopped bool) relayDeliveryOutcome {
 	current := s.relayPress == p
 	defer func() {
@@ -187,6 +170,9 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 			(!state.HasSession || state.Session.Token == p.token) &&
 			s.currentVoiceTool == p.toolID && s.liveAudio.toolID == p.toolID
 	}
+	if !p.claimFinal(p.token) {
+		return relaySuperseded
+	}
 	result := p.relay.Settle(final.text, textoutput.DictationRelayDelivery{
 		Allowed: current && allowDelivery, KeepClipboard: current && s.shouldKeepFinalOnClipboard(p),
 		ReceiverStopped: receiverStopped,
@@ -203,7 +189,8 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 	if result.Observed {
 		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceObservedEditor}
 	}
-	if !s.publishDictationFinal(p.token, p, final) || !current {
+	s.publishClaimedDictationFinal(p.token, p, final)
+	if !current {
 		return relaySuperseded
 	}
 	s.keepFinalOnClipboard(p, final.text)

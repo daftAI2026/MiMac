@@ -10,6 +10,7 @@ import (
 	"mimac.local/mimac/internal/adapters/applecaptions"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictationhistory"
 )
 
 type watchTestOrigin struct {
@@ -341,8 +342,97 @@ func TestInterruptedHistoryReceivesTextWithoutAnEditor(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("missing focus prevented recognition for history")
 	}
-	if history.finalText != "完整的句子" || host.interruptedDictation.inserted || host.interruptedDictation.text != "" {
+	if history.pendingFinal.text != "完整的句子" || host.interruptedDictation.inserted || host.interruptedDictation.text != "" {
 		t.Fatal("recognition for history must have its own result without an editor write")
 	}
 	host.forgetInterruptedDictation()
+}
+
+func TestInterruptedRecoveryRespectsAnAlreadyClaimedFinal(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	clip := &audiosession.ReceiverPCM{Token: token, Status: audiosession.PCMHistoryComplete, SampleRate: 16000, Samples: []int16{2, 4}}
+	s := &shell{}
+	s.preferencesState.value.KeepDictationText = true
+	p := &historyPress{token: token, id: "this-press", text: true}
+	posts := make(chan func(), 1)
+	s.recoverInterruptedDictationForTool("voice-doubao", p, clip, nil, func() bool { return true },
+		func(context.Context, int, []int16) (string, string, error) {
+			return "同一按压的迟到识别", appleFallbackRecognizerName, nil
+		}, func(f func()) { posts <- f })
+	s.acceptDictationFinal(token, p, "已核实的提交", dictationhistory.TranscriptSourceObservedEditor)
+	select {
+	case f := <-posts:
+		f()
+	case <-time.After(time.Second):
+		t.Fatal("recovery did not reach settlement")
+	}
+	if s.interruptedDictation.text != "" || s.interruptedDictation.inserted {
+		t.Fatalf("second final reached the interrupted output: %+v", s.interruptedDictation)
+	}
+}
+
+func TestRecordedDictationSharesSlotAndSkipsCancelledWork(t *testing.T) {
+	s := &shell{}
+	gate := s.dictationRecoveryGate()
+	if gate != s.dictationRecoveryGate() || cap(gate) != 1 {
+		t.Fatal("recorded dictation failed to reuse one recognition slot")
+	}
+	audio := &interruptedRecordingSnapshot{sampleRate: 16000, samples: []int16{1, -2}}
+	inUse, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	type result struct {
+		final dictationFinal
+		err   error
+	}
+	finished := make(chan result, 1)
+	go func() {
+		final, err := transcribeRecordedDictation(context.Background(), gate, audio, dictationhistory.TranscriptSourceFallback,
+			func(context.Context, int, []int16) (string, string, error) {
+				close(inUse)
+				<-release
+				return "兜底文字", appleFallbackRecognizerName, nil
+			})
+		finished <- result{final, err}
+	}()
+	select {
+	case <-inUse:
+	case <-time.After(time.Second):
+		t.Fatal("no fallback recognizer started")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := transcribeRecordedDictation(ctx, gate, audio, dictationhistory.TranscriptSourceManual,
+		func(context.Context, int, []int16) (string, string, error) {
+			t.Error("cancelled manual request started a recognizer")
+			return "", "", nil
+		})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled request err=%v", err)
+	}
+	close(release)
+	select {
+	case got := <-finished:
+		if got.err != nil || got.final.text != "兜底文字" || got.final.source != dictationhistory.TranscriptSourceFallback {
+			t.Fatalf("fallback=%+v err=%v", got.final, got.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("fallback recognizer hung")
+	}
+	manual, err := transcribeRecordedDictation(context.Background(), gate, audio, dictationhistory.TranscriptSourceManual,
+		func(_ context.Context, rate int, samples []int16) (string, string, error) {
+			if rate != audio.sampleRate || !slices.Equal(samples, audio.samples) {
+				t.Errorf("recognizer received unexpected PCM: %d %v", rate, samples)
+			}
+			return "主动重转写", appleFallbackRecognizerName, nil
+		})
+	if err != nil || manual.text != "主动重转写" || manual.source != dictationhistory.TranscriptSourceManual ||
+		manual.recognizer != appleFallbackRecognizerName {
+		t.Fatalf("manual=%+v err=%v", manual, err)
+	}
 }

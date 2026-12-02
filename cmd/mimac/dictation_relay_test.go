@@ -284,3 +284,19 @@ func TestDictationRelayDeliveryTraceUsesOnlyFixedOutcome(t *testing.T) {
 		})
 	}
 }
+
+func TestDictationRelayClaimPrecedesEditorMutation(t *testing.T) {
+	s := &shell{}
+	p := &historyPress{token: xiaomiRouteSessionToken(t, 1)}
+	observer := &readyDictationRelay{target: true}
+	p.relay, s.relayPress = observer, p
+	p.released.Store(true)
+	s.acceptDictationFinal(p.token, p, "已认领的终稿", dictationhistory.TranscriptSourceObservedEditor)
+
+	outcome := s.completeAudioRelay(p, dictationFinal{
+		text: "迟到的兜底", source: dictationhistory.TranscriptSourceFallback,
+	}, true, true)
+	if outcome != relaySuperseded || observer.calls != 0 || len(observer.writes) != 0 {
+		t.Fatalf("second final reached editor: outcome=%s observer=%+v", outcome, observer)
+	}
+}

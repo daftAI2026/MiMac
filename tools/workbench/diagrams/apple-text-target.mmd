@@ -31,8 +31,8 @@ flowchart TD
     editBaseline -.-> observedEditor
     commitObserver --> observedEditor["同一最终框已确认提交；标记 observed_editor"]
     commitObserver -->|旧提交归属或焦点不明| pending
-    commitObserver -->|旧框有可撤回的明确提交| relay["按终稿时点采样已跟踪的最终字段与选区；复用单次投递"]
-    commitObserver -->|明确停读或可读字段证实未提交| fallback["完整源 PCM → Apple 或已获准识别器"]
+    commitObserver -->|旧框有可撤回的明确提交| relay["先认领会话终态；再采样已跟踪的最终字段与选区并单次投递"]
+    commitObserver -->|明确停读或可读字段证实未提交| fallback["单槽识别完整源 PCM：Apple 或已获准识别器"]
     commitObserver -->|正常排空且字段不可观察| opaque["保存所选工具和未回传状态；按开关留录音"]
     fallback --> relay
     fallback -->|待复制或已确认投递| settlement

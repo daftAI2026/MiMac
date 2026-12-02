@@ -37,26 +37,38 @@ func (s *shell) acceptDictationFinal(token bridge.SessionToken, press *historyPr
 	}
 }
 
-func (s *shell) publishDictationFinal(token bridge.SessionToken, press *historyPress, final dictationFinal) bool {
-	if strings.TrimSpace(final.text) == "" || final.source == "" {
+// Claim on the host owner before invoking an adapter that might edit a field.
+func (p *historyPress) claimFinal(token bridge.SessionToken) bool {
+	if p == nil {
+		return true
+	}
+	if p.token != token || p.finalClaimed {
 		return false
 	}
-	if press != nil {
-		if press.token != token || press.finalSource != "" {
-			return false
-		}
-		press.finalSource = final.source
+	p.finalClaimed = true
+	return true
+}
+
+func (s *shell) publishDictationFinal(token bridge.SessionToken, press *historyPress, final dictationFinal) bool {
+	if strings.TrimSpace(final.text) == "" || final.source == "" || !press.claimFinal(token) {
+		return false
 	}
+	s.publishClaimedDictationFinal(token, press, final)
+	return true
+}
+
+// An external IME claims the terminal before asking its adapter for the
+// result because obtaining that receipt may require migrating an edit.
+func (s *shell) publishClaimedDictationFinal(token bridge.SessionToken, press *historyPress, final dictationFinal) {
 	s.presentDictationFinal(token, final.text)
 	if press == nil || press.id == "" || !press.text || !s.preferencesState.value.KeepDictationText || s.historyTextEpoch != press.textEpoch {
-		return true
+		return
 	}
 	if press.saved {
 		s.updateHistoryTranscript(press, final)
 	} else {
-		press.finalText, press.finalRecognizer = final.text, final.recognizer
+		press.pendingFinal = final
 	}
-	return true
 }
 
 func (s *shell) keepFinalOnClipboard(press *historyPress, text string) {

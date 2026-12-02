@@ -406,10 +406,10 @@ func TestTextRetentionTogglePreservesActiveCaptionObservation(t *testing.T) {
 	s.voiceOverlay.interim.SetEnabled(true)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	p := &historyPress{text: true, finalText: "合成", observed: ctx, cancel: cancel}
+	p := &historyPress{text: true, pendingFinal: dictationFinal{text: "合成"}, observed: ctx, cancel: cancel}
 	s.historyObserved = p
 	s.setHistoryRetention(false, false)
-	if ctx.Err() != nil || s.historyObserved != p || p.text || p.finalText != "" {
+	if ctx.Err() != nil || s.historyObserved != p || p.text || p.pendingFinal.text != "" {
 		t.Fatal("disabling storage either interrupted the caption or retained text")
 	}
 	s.setHistoryRetention(false, true)

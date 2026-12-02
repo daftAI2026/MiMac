@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 
@@ -134,6 +135,22 @@ func transcribeWithInstalledModel(ctx context.Context, rate int, samples []int16
 	return transcribeInterruptedLocally(ctx, filepath.Join(resources, "libMiMacSpeech.dylib"), locale, rate, samples)
 }
 
+func (s *shell) finishInterruptedPress(host *audioSessionHost, state bridge.Snapshot, token bridge.SessionToken,
+	history *historyPress, completion audiosession.Completion, post func(func())) {
+	origin, left := host.interruptedFocus.take(token)
+	if !s.acceptInterruptedRecording(completion, state) || (history != nil && history.relay != nil) ||
+		completion.CleanupFailed || !errors.Is(completion.Err, errCompatReceiverStopped) {
+		if origin != nil {
+			_ = origin.Close()
+		}
+		return
+	}
+	canDeliver := func() bool {
+		return origin != nil && interruptedRecoveryEligible(host.toolID, left, origin.ClassifyCurrentField())
+	}
+	s.recoverInterruptedDictationForTool(host.toolID, history, completion.ReceiverPCM, origin, canDeliver, s.dictationFallback(), post)
+}
+
 func (s *shell) recoverInterruptedDictation(recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, switched func() bool,
 	transcribe func(context.Context, int, []int16) (string, error), post func(func())) {
 	s.recoverInterruptedDictationForTool("", nil, recording, origin, switched,
@@ -156,10 +173,7 @@ func (s *shell) recoverInterruptedDictationForTool(toolID string, history *histo
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &interruptedDictation{history: history, cancel: cancel, toolID: toolID, token: recording.Token, origin: origin}
 	s.interruptedDictation = job
-	if s.interruptedRecognizer == nil {
-		s.interruptedRecognizer = make(chan struct{}, 1)
-	}
-	gate := s.interruptedRecognizer
+	gate := s.dictationRecoveryGate()
 	token := recording.Token
 	go func() {
 		defer clear(audio.samples)
@@ -169,14 +183,7 @@ func (s *shell) recoverInterruptedDictationForTool(toolID string, history *histo
 			job.closeOrigin()
 			return
 		}
-		select {
-		case gate <- struct{}{}:
-			defer func() { <-gate }()
-		case <-ctx.Done():
-			job.closeOrigin()
-			return
-		}
-		text, recognizer, err := transcribe(ctx, audio.sampleRate, audio.samples)
+		final, err := transcribeRecordedDictation(ctx, gate, audio, dictationhistory.TranscriptSourceFallback, transcribe)
 		if ctx.Err() != nil {
 			job.closeOrigin()
 			return
@@ -187,25 +194,23 @@ func (s *shell) recoverInterruptedDictationForTool(toolID string, history *histo
 				return
 			}
 			traceAudioSession(token.Device().Generation(), 0, token.ID(), "interrupted_fallback_transcription", err)
-			if err != nil || text == "" {
+			if err != nil || !s.publishDictationFinal(job.token, job.history, final) {
 				job.closeOrigin()
 				return
 			}
-			if s.publishDictationFinal(job.token, job.history, dictationFinal{text: text, source: dictationhistory.TranscriptSourceFallback, recognizer: recognizer}) {
-				defer s.keepFinalOnClipboard(job.history, text)
-			}
+			defer s.keepFinalOnClipboard(job.history, final.text)
 			if s.interruptedDictation != job || !deliver {
 				job.closeOrigin()
 				return
 			}
-			if !job.superseded && s.insertInterruptedResult(job, text) {
+			if !job.superseded && s.insertInterruptedResult(job, final.text) {
 				job.inserted = true
 				job.text = ""
 				if s.voiceStartBlocked == interruptedRecordingAvailable || s.voiceStartBlocked == recoveredDictationAvailable {
 					s.voiceStartBlocked = ""
 				}
 			} else {
-				job.text = text
+				job.text = final.text
 				if s.voiceStartBlocked == interruptedRecordingAvailable {
 					s.voiceStartBlocked = recoveredDictationAvailable
 				}
