@@ -323,9 +323,7 @@ func (s *shell) stageIMECapture(token bridge.SessionToken) (func(), error) {
 	if r == nil {
 		return nil, err
 	}
-	r.finalSink = s.ownedDictationDelivery(r, func() (finalDictationTarget, error) {
-		return textoutput.CaptureFinalDictationTarget()
-	})
+	r.finalSink = s.ownedDictationDelivery(r, captureRecoveryDictationTarget)
 	s.stagedIMECapture = r
 	return func() {
 		if s.stagedIMECapture == r {

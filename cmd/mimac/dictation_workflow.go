@@ -31,6 +31,10 @@ type finalDictationTarget interface {
 	Close() error
 }
 
+func captureRecoveryDictationTarget() (finalDictationTarget, error) {
+	return textoutput.CaptureOwnedDeliveryTarget()
+}
+
 // The panel has already returned the keyboard. Sample focus here, then let
 // Layer 4 verify that same focus and selection at the actual write.
 func (s *shell) ownedDictationDelivery(r *imeCaptureRelay, capture func() (finalDictationTarget, error)) dictation.DeliverySink {

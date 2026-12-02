@@ -2,11 +2,12 @@ flowchart LR
     capture["1 · CaptureSource<br/>Core 按下、松键与取消<br/>音频 Runtime 持有源 PCM 与 EOF"]
     recognition["2 · 识别插件<br/>接收槽 · 直连识别 · 外部编辑器观察<br/>Draft · Segment · Final · Stopped · Failed"]
     middle["3 · MiddleLayerSession<br/>按 SessionToken 合并确认段和草稿<br/>结算实际文本、来源和插件 ID"]
-    delivery["4 · DeliverySink<br/>归属、目标与交付权限<br/>验证字段与选区后尝试一次"]
+    delivery["4 · DeliverySink<br/>归属、目标与交付权限<br/>自有定稿走 Layer 4：AX 优先，安全目标单次粘贴"]
     fallback["备选识别插件<br/>转写同轮完整 16 kHz PCM"]
     hud["非激活字幕<br/>确认正文和当前草稿"]
     history["听写记录<br/>来源、识别插件、原文及按偏好保留的音频"]
     copy["可复制本次听写"]
+    observer["外部直接上屏<br/>沿原观测与防重规则结算"]
 
     capture -->|统一会话令牌| recognition
     capture -->|松键与源 EOF| middle
@@ -17,3 +18,4 @@ flowchart LR
     middle -->|唯一终稿| history
     middle -->|终稿与已验证的归属| delivery
     delivery -->|保护输入或目标不可写| copy
+    delivery -->|文字由外部输入法写入| observer

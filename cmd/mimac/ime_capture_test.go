@@ -14,6 +14,7 @@ import (
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictation"
 	"mimac.local/mimac/internal/dictationhistory"
 )
 
@@ -552,17 +553,34 @@ func TestIMECaptureBlurKeepsCompletePCMAndRecoversAfterRelease(t *testing.T) {
 		{name: "protected new window leaves the full text to copy", protected: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testIMECaptureRecovery(t, tc.earlyStop, tc.protected)
+			target := &captureFinalTestTarget{}
+			verify := func(s *shell, want string) {
+				if tc.protected {
+					if s.uninsertedDictation != want || len(target.writes) != 0 {
+						t.Fatalf("copy=%q protected writes=%v", s.uninsertedDictation, target.writes)
+					}
+					return
+				}
+				if len(target.writes) != 1 || target.writes[0] != want || !target.closed {
+					t.Fatalf("final target=%+v", target)
+				}
+			}
+			testIMECaptureRecovery(t, tc.earlyStop, func() (finalDictationTarget, error) {
+				if tc.protected {
+					return nil, textoutput.ErrSecureInput
+				}
+				return target, nil
+			}, nil, verify)
 		})
 	}
 }
 
-func testIMECaptureRecovery(t *testing.T, earlyStop, protected bool) {
+func testIMECaptureRecovery(t *testing.T, earlyStop bool, capture func() (finalDictationTarget, error),
+	changeFocus func(), verify func(*shell, string)) {
 	t.Helper()
 	token := xiaomiRouteSessionToken(t, 1)
 	open, originalFocus := true, true
 	original := &captureTestTarget{open: &open}
-	finalTarget := &captureFinalTestTarget{}
 	p := &historyPress{token: token, id: "blur", text: true, audio: true, start: time.Now()}
 	p.observed, p.cancel = context.WithCancel(context.Background())
 	defer p.cancel()
@@ -579,10 +597,7 @@ func testIMECaptureRecovery(t *testing.T, earlyStop, protected bool) {
 		if open || originalFocus || !p.released.Load() {
 			t.Fatal("delivery did not sample focus after keyboard handoff and release")
 		}
-		if protected {
-			return nil, textoutput.ErrSecureInput
-		}
-		return finalTarget, nil
+		return capture()
 	})
 	s.stagedIMECapture = r
 	feed := &s.voiceOverlay.interim
@@ -595,6 +610,9 @@ func testIMECaptureRecovery(t *testing.T, earlyStop, protected bool) {
 	r.sink.SetMarkedText(nil, "uncertain draft", ui.TextInputRange{})
 	if draft := feed.Snapshot(token); draft.Stable != "the first spoken segment" || draft.Tentative != "uncertain draft" {
 		t.Fatalf("draft = %+v", draft)
+	}
+	if changeFocus != nil {
+		changeFocus()
 	}
 	originalFocus = false
 	r.interrupt()
@@ -641,13 +659,7 @@ func testIMECaptureRecovery(t *testing.T, earlyStop, protected bool) {
 	if captures != 1 || len(original.writes) != 0 {
 		t.Fatalf("focus sampled %d times, original writes=%v", captures, original.writes)
 	}
-	if protected {
-		if s.uninsertedDictation != want || len(finalTarget.writes) != 0 {
-			t.Fatalf("copy=%q protected writes=%v", s.uninsertedDictation, finalTarget.writes)
-		}
-	} else if len(finalTarget.writes) != 1 || finalTarget.writes[0] != want || !finalTarget.closed {
-		t.Fatalf("final target=%+v", finalTarget)
-	}
+	verify(s, want)
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -663,5 +675,24 @@ func testIMECaptureRecovery(t *testing.T, earlyStop, protected bool) {
 	wav, rate, wavErr := store.ReadWAV(p.id)
 	if wavErr != nil || rate != 16000 || !slices.Equal(wav[44:], []byte{11, 0, 22, 0, 33, 0}) {
 		t.Fatalf("WAV rate=%d data=%v err=%v", rate, wav, wavErr)
+	}
+}
+
+func TestOwnedDictationDeliveryRequiresTextOwnershipAndCurrentPress(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	relay := &imeCaptureRelay{}
+	s := &shell{relayPress: &historyPress{token: token, capture: relay}}
+	sink := s.ownedDictationDelivery(relay, func() (finalDictationTarget, error) {
+		t.Fatal("ineligible request captured a target")
+		return nil, nil
+	})
+	for _, req := range []dictation.OwnedText{
+		{Token: token, Text: "external", AllowFinalFocus: true},
+		{Token: token, Text: "owned", OwnedByMiMac: true},
+		{Token: xiaomiRouteSessionToken(t, 2), Text: "stale", OwnedByMiMac: true, AllowFinalFocus: true},
+	} {
+		if got := sink.Deliver(context.Background(), req); got.Status != dictation.BlockedBeforeSend {
+			t.Fatalf("ineligible delivery: %+v", got)
+		}
 	}
 }

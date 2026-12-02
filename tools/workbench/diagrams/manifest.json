@@ -64,7 +64,7 @@
   {
     "id": "dictation-workflow",
     "title": "听写文本工作流",
-    "summary": "采集与识别沿用同一 SessionToken。接收槽失焦即封存确认文字，音频继续到松键和 EOF。备选插件用完整 PCM 转写，按可证的前缀对齐。中间态统一投字幕、保存真实来源与终稿，并通过 DeliverySink 单次结算。受保护的目标保留复制入口。",
+    "summary": "采集与识别沿用同一 SessionToken。接收槽失焦即封存确认文字，音频继续到松键和 EOF。备选插件用完整 PCM 转写，按可证的前缀对齐。中间态统一投字幕、保存真实来源与终稿，并通过 DeliverySink 单次结算。自有定稿优先走 AX，合格前台容器可单次粘贴。外部直写沿用观测防重，受保护目标保留复制入口。",
     "sourcePaths": [
       "internal/dictation/session.go",
       "internal/dictation/suffix.go",
@@ -72,7 +72,9 @@
       "cmd/mimac/dictation_relay.go",
       "cmd/mimac/ime_capture.go",
       "cmd/mimac/direct_recognition_route.go",
+      "cmd/mimac/direct_transcript.go",
       "cmd/mimac/audio_sessions.go",
+      "internal/adapters/textoutput/dictation.go",
       "internal/dictationhistory/record.go"
     ]
   },
