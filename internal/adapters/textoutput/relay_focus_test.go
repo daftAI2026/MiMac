@@ -150,3 +150,72 @@ func TestDictationRelayDoesNotMoveVerifiedCommitToUnknownOrSecureField(t *testin
 		})
 	}
 }
+
+func TestDictationRelayAcknowledgesConfirmedCommitFollowedByPunctuation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		switchField bool
+	}{{name: "same field stays delivered"}, {name: "a different field does not authorize rollback", switchField: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			field := &relaySelectionFixture{relayFixture{doc: relayDocument{value: "前😀后", start: 3}}}
+			other := &relaySelectionFixture{}
+			var r DictationRelay
+			r.target.observe(ctx, other, false)
+			r.target.observe(ctx, field, false)
+			field.doc = relayDocument{marked: "听写", composing: true, start: 3, length: 2}
+			r.target.observe(ctx, field, false)
+			field.doc = relayDocument{value: "前😀听写后", start: 5}
+			r.target.observe(ctx, field, false)
+			if got := r.Evidence(); got != DictationEditorCommitted {
+				t.Fatalf("original native commit missing: %v", got)
+			}
+			field.doc = relayDocument{value: "前😀听写，后", start: 6}
+			focus := field
+			if tc.switchField {
+				focus = other
+			}
+			r.target.observe(ctx, focus, true)
+			r.capture = func(int32) (relayEditor, bool) { return focus, true }
+			got := r.Settle("", DictationRelayDelivery{Allowed: true})
+			if !got.Observed || got.Delivered == tc.switchField || got.Text != "听写" ||
+				field.doc.value != "前😀听写，后" || field.writes != 0 || field.removals != 0 || other.writes != 0 {
+				t.Fatalf("receipt=%+v, field=%+v, other=%+v", got, field, other)
+			}
+		})
+	}
+}
+
+func TestDictationRelayUnattributedRewriteBeforeCommitRemainsManual(t *testing.T) {
+	for _, tc := range []struct {
+		name, fallback  string
+		receiverStopped bool
+	}{
+		{name: "healthy completion keeps an unobserved receipt"},
+		{name: "proven stop keeps separately recognized text available", fallback: "听写", receiverStopped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			field := &relaySelectionFixture{relayFixture{doc: relayDocument{value: "原稿", start: 2}}}
+			bystander := &relaySelectionFixture{}
+			var r DictationRelay
+			r.target.observe(ctx, bystander, false)
+			r.target.observe(ctx, field, false)
+			field.doc = relayDocument{value: "改稿，", start: 3}
+			r.target.observe(ctx, field, false)
+			// The resulting insertion happens to equal the recognizer output,
+			// but there was no observed marked text for this occurrence.
+			field.doc = relayDocument{value: "改稿，听写", start: 5}
+			r.target.observe(ctx, field, true)
+			if got := r.Evidence(); got != DictationEditorUnobserved {
+				t.Fatalf("unattributed rewrite became proof of commit or no commit: %v", got)
+			}
+			r.capture = func(int32) (relayEditor, bool) { return field, true }
+			got := r.Settle(tc.fallback, DictationRelayDelivery{Allowed: true, ReceiverStopped: tc.receiverStopped})
+			if got.Observed || got.Delivered || got.Text != tc.fallback || field.doc.value != "改稿，听写" ||
+				field.writes != 0 || field.removals != 0 {
+				t.Fatalf("receipt=%+v, field=%+v", got, field)
+			}
+		})
+	}
+}
