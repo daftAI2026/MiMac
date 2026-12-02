@@ -218,24 +218,33 @@ func (b *Baseline) CloseObservation() {
 }
 
 func (b *Baseline) Suppress(ctx context.Context, eligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration) (*Lease, Outcome, error) {
-	return b.suppress(ctx, eligible, observeLimit, pollInterval, stableInterval, false, nil)
+	return b.suppress(ctx, eligible, PollSchedule{Limit: observeLimit, Interval: pollInterval}, stableInterval, false, nil)
 }
 
 // SuppressWithWindowEvents registers an exact-element observer before
 // parking. The lease owner consumes its event stream for the session.
 func (b *Baseline) SuppressWithWindowEvents(ctx context.Context, eligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration) (*Lease, Outcome, error) {
-	return b.suppress(ctx, eligible, observeLimit, pollInterval, stableInterval, true, nil)
+	return b.suppress(ctx, eligible, PollSchedule{Limit: observeLimit, Interval: pollInterval}, stableInterval, true, nil)
+}
+
+// PollSchedule bounds each observation burst. FastFor and FastInterval
+// optionally subdivide the beginning of that burst.
+type PollSchedule struct {
+	Limit        time.Duration
+	Interval     time.Duration
+	FastFor      time.Duration
+	FastInterval time.Duration
 }
 
 // SuppressWithWindowCreatedPrepaint may claim one newly-created exact AX
 // window while it is still off-screen. It moves only that retained element;
 // the baseline and focus fences remain in force, so existing app windows and
 // leases are not affected.
-func (b *Baseline) SuppressWithWindowCreatedPrepaint(ctx context.Context, eligible, prepaintEligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration) (*Lease, Outcome, error) {
+func (b *Baseline) SuppressWithWindowCreatedPrepaint(ctx context.Context, eligible, prepaintEligible func(Window) bool, schedule PollSchedule, stableInterval time.Duration) (*Lease, Outcome, error) {
 	if prepaintEligible == nil {
 		return nil, OutcomeUnavailable, ErrUnavailable
 	}
-	return b.suppress(ctx, eligible, observeLimit, pollInterval, stableInterval, true, prepaintEligible)
+	return b.suppress(ctx, eligible, schedule, stableInterval, true, prepaintEligible)
 }
 
 // SuppressOnWindowCreated checks the exact notified element before polling.
@@ -244,10 +253,10 @@ func (b *Baseline) SuppressOnWindowCreated(ctx context.Context, eligible, prepai
 	if prepaintEligible == nil {
 		return nil, OutcomeUnavailable, ErrUnavailable
 	}
-	return b.suppress(ctx, eligible, observeLimit, pollInterval, 0, false, prepaintEligible)
+	return b.suppress(ctx, eligible, PollSchedule{Limit: observeLimit, Interval: pollInterval}, 0, false, prepaintEligible)
 }
 
-func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration, watchWindowEvents bool, prepaintEligible func(Window) bool) (*Lease, Outcome, error) {
+func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, schedule PollSchedule, stableInterval time.Duration, watchWindowEvents bool, prepaintEligible func(Window) bool) (*Lease, Outcome, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -271,12 +280,22 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, err
 	}
-	if observeLimit <= 0 || pollInterval <= 0 || stableInterval < 0 {
+	if schedule.Limit <= 0 || schedule.Interval <= 0 || stableInterval < 0 ||
+		schedule.FastFor < 0 || schedule.FastFor >= schedule.Limit ||
+		(schedule.FastFor > 0 && schedule.FastInterval <= 0) {
 		return nil, OutcomeUnavailable, ErrUnavailable
 	}
-	deadline := time.NewTimer(observeLimit)
+	initialInterval := schedule.Interval
+	if schedule.FastFor > 0 {
+		initialInterval = schedule.FastInterval
+	}
+	started := time.Now()
+	pollUntil := started.Add(schedule.Limit)
+	fastUntil := started.Add(schedule.FastFor)
+	fast := schedule.FastFor > 0
+	deadline := time.NewTimer(time.Until(pollUntil))
 	defer deadline.Stop()
-	ticker := time.NewTicker(pollInterval)
+	ticker := time.NewTicker(initialInterval)
 	defer ticker.Stop()
 	// A fully classified recorder can be parked on first sight. Wake on window
 	// creation when the target supports it; the ticker also covers delayed AX data.
@@ -303,6 +322,21 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, OutcomeCancelled, err
+		}
+		if sampling {
+			now := time.Now()
+			if !now.Before(pollUntil) {
+				if notices == nil || ctx.Done() == nil {
+					return nil, OutcomeUnchanged, nil
+				}
+				ticker.Stop()
+				deadline.Stop()
+				sampling = false
+				tickerC, deadlineC = nil, nil
+			} else if fast && !now.Before(fastUntil) {
+				ticker.Reset(schedule.Interval)
+				fast = false
+			}
 		}
 		// Give buffered creation notices priority over enumerating AXWindows.
 		// This worker is the only reader of the notice channel during discovery.
@@ -365,14 +399,6 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 		case <-ctx.Done():
 			return nil, OutcomeCancelled, ctx.Err()
 		case <-deadlineC:
-			// Stop sampling while an active session is idle. A later application
-			// event resumes the same bounded sampling window.
-			if notices == nil || ctx.Done() == nil {
-				return nil, OutcomeUnchanged, nil
-			}
-			ticker.Stop()
-			sampling = false
-			tickerC, deadlineC = nil, nil
 		case <-tickerC:
 		case notice, open := <-notices:
 			if !open {
@@ -393,9 +419,14 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 				b.probe.Release(notice.Element)
 			}
 			if !sampling {
+				// A later application notice can start another bounded burst.
+				started := time.Now()
+				pollUntil = started.Add(schedule.Limit)
+				fastUntil = started.Add(schedule.FastFor)
+				fast = schedule.FastFor > 0
 				sampling = true
-				ticker.Reset(pollInterval)
-				deadline.Reset(observeLimit)
+				ticker.Reset(initialInterval)
+				deadline.Reset(time.Until(pollUntil))
 				tickerC, deadlineC = ticker.C, deadline.C
 			}
 		}

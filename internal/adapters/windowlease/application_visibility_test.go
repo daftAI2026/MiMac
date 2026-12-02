@@ -90,7 +90,7 @@ func TestPositionLeaseChecksQueuedRecorderBeforeVisiblePolling(t *testing.T) {
 	probe.putWindow(visibilityTestWindowRecord(true), true)
 	probe.sendApplicationEvent(ApplicationEventWindowCreated)
 	lease, outcome, err := baseline.SuppressWithWindowCreatedPrepaint(context.Background(),
-		visibilityTestEligible, func(w Window) bool { return !w.OnScreen }, time.Second, time.Hour, 0)
+		visibilityTestEligible, func(w Window) bool { return !w.OnScreen }, PollSchedule{Limit: time.Second, Interval: time.Hour}, 0)
 	if lease == nil || outcome != OutcomeSuppressed || err != nil {
 		t.Fatalf("queued event: lease=%t outcome=%q err=%v", lease != nil, outcome, err)
 	}
@@ -962,7 +962,7 @@ func latePrepaintTestSuppressor(t *testing.T, probe *visibilityTestProbe, mode s
 			t.Fatal(err)
 		}
 		return func(ctx context.Context) (visibilityTestRestorer, Outcome, error) {
-			lease, outcome, err := baseline.SuppressWithWindowCreatedPrepaint(ctx, visibilityTestEligible, prepaintEligible, observeLimit, pollInterval, 0)
+			lease, outcome, err := baseline.SuppressWithWindowCreatedPrepaint(ctx, visibilityTestEligible, prepaintEligible, PollSchedule{Limit: observeLimit, Interval: pollInterval}, 0)
 			if lease == nil {
 				return nil, outcome, err
 			}

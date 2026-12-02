@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"mimac.local/mimac/internal/adapters/windowlease"
@@ -201,7 +202,7 @@ func TestWeTypePromptDoesNotPrepaintAnExistingOffscreenWindow(t *testing.T) {
 	}
 	probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, old.Element)
 	_, outcome, err := baseline.window.inner.SuppressWithWindowCreatedPrepaint(context.Background(),
-		wechatRecordingWindow, wechatPrepaintRecordingWindow, 100*time.Millisecond, 5*time.Millisecond, 0)
+		wechatRecordingWindow, wechatPrepaintRecordingWindow, windowlease.PollSchedule{Limit: 100 * time.Millisecond, Interval: 5 * time.Millisecond}, 0)
 	if err != nil || outcome != windowlease.OutcomeUnchanged {
 		t.Fatalf("SuppressWithWindowCreatedPrepaint() = (%q, %v), want unchanged", outcome, err)
 	}
@@ -247,6 +248,87 @@ func TestWeTypePromptReusesRecorderAfterOrderOutAndRestore(t *testing.T) {
 	if got := probe.visibilityWriteCount(); got != 0 {
 		t.Fatalf("AXHidden writes = %d, want zero", got)
 	}
+}
+
+func TestWeTypePromptDiscoversLateReusedRecorderWithoutCreationNotice(t *testing.T) {
+	for _, name := range []string{"reused recorder", "ordinary candidate"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const pid = int32(4162)
+				start := time.Now()
+				probe := &timedRecordingProbe{recordingProbe: newRecordingProbe(), start: start}
+				window := testWeTypeWindow(52574, pid, 200, 130, true, nil)
+				window.OnScreen = false
+				if name == "ordinary candidate" {
+					window.ChildRoles = []string{"AXStaticText"}
+				}
+				probe.setWindow(window)
+				baseline, err := captureRecordingBarPromptBaselineWithProbe(pid, func() error { return nil }, probe)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := baseline.PrepareObservation(); err != nil {
+					t.Fatal(err)
+				}
+				defer baseline.CloseObservation()
+				window.OnScreen = true
+				time.AfterFunc(650*time.Millisecond, func() { probe.setWindow(window) })
+				ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
+				defer cancel()
+				lease, outcome, err := baseline.Suppress(ctx)
+				wantFallback := 3
+				if name == "ordinary candidate" {
+					wantFallback = 9
+					if lease != nil || outcome != windowlease.OutcomeCancelled || !errors.Is(err, context.DeadlineExceeded) || probe.writeCount() != 0 {
+						t.Fatalf("candidate: lease=%t outcome=%q err=%v writes=%d", lease != nil, outcome, err, probe.writeCount())
+					}
+					if got := probe.window(window.ID).Position; got != window.Position {
+						t.Fatalf("candidate position = %+v, want %+v", got, window.Position)
+					}
+				} else {
+					if lease == nil || outcome != windowlease.OutcomeSuppressed || err != nil || probe.writeCount() != 1 {
+						t.Fatalf("650ms reused recorder: lease=%t outcome=%q err=%v writes=%d", lease != nil, outcome, err, probe.writeCount())
+					}
+					t.Logf("650ms reused recorder parked at %v", time.Since(start))
+					if err := lease.Restore(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var fast, fallback int
+				for index, sample := range probe.samples {
+					switch {
+					case sample <= 600*time.Millisecond:
+						if index > 0 && sample-probe.samples[index-1] != 4*time.Millisecond {
+							t.Fatalf("fast sample at %v did not follow 4ms cadence", sample)
+						}
+						fast++
+					case sample < 800*time.Millisecond:
+						if sample-probe.samples[index-1] != 20*time.Millisecond {
+							t.Fatalf("fallback sample at %v did not follow 20ms cadence", sample)
+						}
+						fallback++
+					default:
+						t.Fatalf("polling continued at %v", sample)
+					}
+				}
+				if fast != 151 || fallback != wantFallback {
+					t.Fatalf("samples: fast=%d fallback=%d, want 151 fast and %d fallback", fast, fallback, wantFallback)
+				}
+				t.Logf("fast polls=%d, fallback polls=%d, position writes=%d", fast, fallback, probe.writeCount())
+			})
+		})
+	}
+}
+
+type timedRecordingProbe struct {
+	*recordingProbe
+	start   time.Time
+	samples []time.Duration
+}
+
+func (p *timedRecordingProbe) Windows(pid int32, excluded map[uint32]struct{}) ([]windowlease.Window, error) {
+	p.samples = append(p.samples, time.Since(p.start))
+	return p.recordingProbe.Windows(pid, excluded)
 }
 
 func TestWeTypePromptParkOnFirstExactVisibleSample(t *testing.T) {

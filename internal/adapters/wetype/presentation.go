@@ -19,8 +19,8 @@ const (
 	recordingObserveLimit   = 800 * time.Millisecond
 	recordingPollInterval   = 20 * time.Millisecond
 	recordingStableInterval = 60 * time.Millisecond
-	promptObserveLimit      = 600 * time.Millisecond
-	promptPollInterval      = 4 * time.Millisecond
+	promptFastObserveLimit  = 600 * time.Millisecond
+	promptFastPollInterval  = 4 * time.Millisecond
 	wechatRecordingLayer    = int32(2147483629)
 )
 
@@ -71,7 +71,12 @@ func (b *RecordingBarBaseline) suppressWithPrepaint(ctx context.Context) (*Recor
 		return nil, windowlease.OutcomeUnavailable, ErrPresentationUnavailable
 	}
 	lease, outcome, err := b.inner.SuppressWithWindowCreatedPrepaint(ctx, wechatRecordingWindow, wechatPrepaintRecordingWindow,
-		promptObserveLimit, promptPollInterval, 0)
+		windowlease.PollSchedule{
+			Limit:        recordingObserveLimit,
+			Interval:     recordingPollInterval,
+			FastFor:      promptFastObserveLimit,
+			FastInterval: promptFastPollInterval,
+		}, 0)
 	if lease == nil {
 		return nil, outcome, err
 	}
