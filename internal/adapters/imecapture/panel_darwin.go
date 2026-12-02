@@ -15,19 +15,26 @@ func send[T any](receiver objc.ID, name string) T {
 // ActiveContext verifies the current AppKit input context belongs to this
 // window's key responder. Existence of a local inputContext alone is weaker.
 func ActiveContext(window *mygo.Window) bool {
+	return activeContext(window) != 0
+}
+
+func activeContext(window *mygo.Window) objc.ID {
 	if window == nil || !window.IsFocused() {
-		return false
+		return 0
 	}
 	native := objc.ID(window.NativeHandle())
 	if native == 0 {
-		return false
+		return 0
 	}
 	responder := send[objc.ID](native, "firstResponder")
 	if responder == 0 || !objc.Send[bool](responder, objc.RegisterName("conformsToProtocol:"), objc.GetProtocol("NSTextInputClient")) {
-		return false
+		return 0
 	}
 	context := send[objc.ID](responder, "inputContext")
-	return context != 0 && context == send[objc.ID](objc.ID(objc.GetClass("NSTextInputContext")), "currentInputContext")
+	if context == 0 || context != send[objc.ID](objc.ID(objc.GetClass("NSTextInputContext")), "currentInputContext") {
+		return 0
+	}
+	return context
 }
 
 // OpenPanel and the returned closer belong to the MyGo owner thread.
@@ -65,7 +72,15 @@ func OpenPanel(sink *Sink, validate func() bool, interrupt func(), shortcutEvent
 		window.Destroy()
 	}
 	window.Show()
-	if monitor == 0 || !ActiveContext(window) || !validate() || !sink.Arm() {
+	context := activeContext(window)
+	if monitor == 0 || context == 0 || !validate() {
+		close()
+		return nil
+	}
+	// A key panel's current context can still receive plain text on the first
+	// key. Explicitly activate the capture client before accepting IME edits.
+	send[objc.ID](context, "activate")
+	if activeContext(window) != context || !validate() || !sink.Arm() {
 		close()
 		return nil
 	}
