@@ -58,7 +58,7 @@ flowchart TD
 
     dots --> captionPref{"点阵字幕已开启，且存在有效 Core 会话？"}
     captionPref -->|Apple / Hex| providerPartial["接收当前工具的会话文字"]
-    captionPref -->|豆包 / 微信| markedWatch["WatchMarkedText：绑定前台 PID，只读 AXTextInputMarkedRange"]
+    captionPref -->|豆包 / 微信音频路由| markedWatch["DictationRelay：按本次 token 观察当前可编辑字段的组字与焦点"]
     markedWatch -->|新预编辑文字| imeDraft["当前会话的临时字幕"]
     markedWatch -->|焦点离开或标记区清空| clearCaption["立即清空字幕"]
     providerPartial --> caption["屏幕内侧的非激活字幕窗：顶部点阵下方、底部点阵上方"]
@@ -70,8 +70,8 @@ flowchart TD
     localCaption -->|同框或切至可验证的普通输入框，沿用本句音频| caption
     localCaption -->|密码框或资格不明| clearCaption
     clearCaption --> caption
-    caption --> releaseCaption["本句收尾保留可用字幕；同 token 的整句更新文字；取消或进入新句立即收起"]
-    providerPartial -.->|Apple / Hex 整句就绪| ownedResult["宿主将同一个结果交给字幕、可选历史和当前目标"]
+    caption --> releaseCaption["输入法松键清草稿；同 token 的整句更新文字；取消或进入新句立即收起"]
+    directResult["Apple / Hex / OpenAI 兼容转写整句"] --> ownedResult["宿主将同一个结果交给字幕、可选历史和当前目标"]
     ownedResult --> releaseCaption
     markedWatch -.->|豆包 / 微信普通听写| imeOwnsText["当前由输入法提交；宿主只将可核实的编辑回执交给本句"]
     ownedResult --> copy{"本按已松开，开启保留剪贴板且仍为最新一次？"}
