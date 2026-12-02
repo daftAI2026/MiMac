@@ -14,7 +14,7 @@ import (
 
 type imeCaptureTarget interface {
 	CheckFocus() error
-	InsertFinal(string, bool) (bool, error)
+	InsertFinal(string, bool, func() bool) (bool, error)
 	Close() error
 }
 
@@ -46,6 +46,7 @@ type imeCaptureRelay struct {
 	target      imeCaptureTarget
 	sink        *imecapture.Sink
 	valid       func() bool
+	current     func() bool
 	owner       func(func())
 	panel       func()
 	done        chan struct{}
@@ -144,6 +145,11 @@ func (r *imeCaptureRelay) Evidence() textoutput.DictationEditorEvidence {
 }
 
 func (r *imeCaptureRelay) Settle(fallback string, delivery textoutput.DictationRelayDelivery) textoutput.DictationRelayResult {
+	select {
+	case <-r.done:
+	default:
+		return textoutput.DictationRelayResult{}
+	}
 	if r.settled {
 		return textoutput.DictationRelayResult{}
 	}
@@ -156,12 +162,19 @@ func (r *imeCaptureRelay) Settle(fallback string, delivery textoutput.DictationR
 		// submit elsewhere. Recovered PCM is therefore a copyable result.
 		return textoutput.DictationRelayResult{Text: fallback}
 	}
-	result := textoutput.DictationRelayResult{Text: r.candidate.Confirmed, Observed: true}
-	if delivery.Allowed && !delivery.ReceiverStopped && !r.interrupted && r.valid() &&
+	result := textoutput.DictationRelayResult{
+		Text: r.candidate.Confirmed, Observed: true, Delivery: textoutput.DeliveryBlockedBeforeSend,
+	}
+	allowed := func() bool {
+		return (r.current == nil || r.current()) && r.valid()
+	}
+	if delivery.Allowed && !delivery.ReceiverStopped && !r.interrupted && allowed() &&
 		r.finishState == imeFinishSubmitted && r.candidate.Complete &&
-		strings.TrimSpace(result.Text) != "" && r.target.CheckFocus() == nil {
-		handled, err := r.target.InsertFinal(result.Text, delivery.KeepClipboard)
-		result.Delivered, result.ClipboardHandled = err == nil, handled
+		strings.TrimSpace(result.Text) != "" {
+		handled, err := r.target.InsertFinal(result.Text, delivery.KeepClipboard, allowed)
+		result.Delivery = textoutput.DictationDeliveryStatus(err)
+		result.Delivered = result.Delivery == textoutput.DeliveryConfirmedInserted
+		result.ClipboardHandled = handled
 	}
 	return result
 }

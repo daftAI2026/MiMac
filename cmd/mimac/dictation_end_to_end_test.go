@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/imecapture"
 	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -212,6 +213,15 @@ func TestDictationEndToEnd(t *testing.T) {
 }
 
 func TestDictationEndToEndCaptureSlot(t *testing.T) {
+	t.Run("long press confirms one write", func(t *testing.T) {
+		runDictationCaptureSlot(t, 6*time.Second, nil)
+	})
+	t.Run("sent without readback is never offered for copy", func(t *testing.T) {
+		runDictationCaptureSlot(t, 0, textoutput.ErrSentUnverified)
+	})
+}
+
+func runDictationCaptureSlot(t *testing.T, hold time.Duration, insertErr error) {
 	s, tasks, source, sink := newSessionHostTest(t)
 	s.preferencesState.value = defaultHostPreferences()
 	if s.preferencesState.value.ExperimentalIMECapture {
@@ -230,7 +240,7 @@ func TestDictationEndToEndCaptureSlot(t *testing.T) {
 	s.currentVoiceTool, s.liveAudio.toolID, s.liveAudio.generation = tool.id, tool.id, 1
 
 	open := false
-	target := &captureTestTarget{open: &open}
+	target := &captureTestTarget{open: &open, insertErr: insertErr}
 	s.coordinator.stageIMECapture = func(token bridge.SessionToken) (func(), error) {
 		r, _, err := s.tryIMECapture(token, func() bool { return true }, func() bool { return true }, func() (imeCaptureTarget, error) {
 			return target, nil
@@ -283,6 +293,9 @@ func TestDictationEndToEndCaptureSlot(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("audio never reached the receiver")
 	}
+	if hold > 0 {
+		time.Sleep(hold)
+	}
 	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +310,7 @@ func TestDictationEndToEndCaptureSlot(t *testing.T) {
 	history.capture.Stop()
 	runHostTask(t, tasks)
 	if open || !slices.Equal(target.writes, []string{"接收槽定稿"}) ||
-		s.relayPress != nil || s.voiceOverlayFrameAt(time.Now()).Visible {
+		s.relayPress != nil || s.voiceOverlayFrameAt(time.Now()).Visible || s.uninsertedDictation != "" {
 		t.Fatalf("settlement: slot open=%t, writes=%v, live relay=%t", open, target.writes, s.relayPress != nil)
 	}
 }

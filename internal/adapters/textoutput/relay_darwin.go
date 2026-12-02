@@ -404,5 +404,5 @@ func (e *axRelayEditor) deliver(expected relayDocument, text string, keep bool, 
 		return DeliveryBlockedBeforeSend, false, ErrTargetChanged
 	}
 	clipboard, err := target.target.insertFinalGuarded(text, keep, guard)
-	return deliveryStatus(err), clipboard, err
+	return DictationDeliveryStatus(err), clipboard, err
 }

@@ -176,7 +176,7 @@ func (t *Target) insertFinal(text string, keep bool) (bool, error) {
 	return t.insertFinalGuarded(text, keep, nil)
 }
 
-func (t *Target) insertFinalGuarded(text string, keep bool, pasteAllowed func() bool) (bool, error) {
+func (t *Target) insertFinalGuarded(text string, keep bool, allowed func() bool) (bool, error) {
 	if t == nil {
 		return false, ErrClosed
 	}
@@ -198,12 +198,15 @@ func (t *Target) insertFinalGuarded(text string, keep bool, pasteAllowed func() 
 	// Consume the attempt even when validation or the native request fails. A
 	// delayed retry must never write into a later field or repeat partial output.
 	t.submitted = true
+	if allowed != nil && !allowed() {
+		return false, ErrTargetChanged
+	}
 	if t.snapshot.pasteText {
 		paster, ok := t.native.(pasteNative)
 		if !ok {
 			return true, ErrUnsupportedTarget
 		}
-		return true, paster.paste(t.snapshot, text, keep, pasteAllowed)
+		return true, paster.paste(t.snapshot, text, keep, allowed)
 	}
 	if err := t.native.insert(t.snapshot, text); err != nil {
 		return false, fmt.Errorf("textoutput: insert final text: %w", err)

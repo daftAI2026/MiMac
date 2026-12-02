@@ -197,11 +197,13 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		}
 		state.pasteText = true
 	}
-	if request.finalDelivery {
+	if request.finalDelivery || request.focusOnly {
 		state.processStart = runningApplicationStart(elementPID)
 		if state.processStart == 0 {
 			return snapshot{}, ErrTargetChanged
 		}
+	}
+	if request.finalDelivery {
 		state.capturedAt = time.Now()
 		if state.window == 0 {
 			state.window, err = pasteFocusedWindow(api, elementPID, element, request.axTimeout)
@@ -1101,7 +1103,8 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 	if err != nil {
 		return err
 	}
-	if finalPID != expected.processID {
+	if finalPID != expected.processID ||
+		(expected.processStart != 0 && runningApplicationStart(expected.processID) != expected.processStart) {
 		return ErrTargetChanged
 	}
 	return nil

@@ -83,11 +83,12 @@ func deliveryBlock(err error) string {
 	}
 }
 
-func deliveryStatus(err error) DeliveryStatus {
+// DictationDeliveryStatus classifies the one-shot final write receipt.
+func DictationDeliveryStatus(err error) DeliveryStatus {
 	switch {
 	case errors.Is(err, ErrClipboardRestoreFailed):
 		return DeliveryClipboardRestoreFailed
-	case errors.Is(err, ErrInsertionUnconfirmed):
+	case errors.Is(err, ErrSentUnverified), errors.Is(err, ErrInsertionUnconfirmed):
 		return DeliverySentUnverified
 	case err == nil, errors.Is(err, errReplacementAccepted):
 		return DeliveryConfirmedInserted

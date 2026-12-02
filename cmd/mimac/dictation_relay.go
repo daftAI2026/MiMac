@@ -72,6 +72,7 @@ func (s *shell) beginDictationRelay(p *historyPress) {
 		s.stagedIMECapture = nil
 		p.capture, p.relay = r, r
 		r.released = p.released.Load
+		r.current = func() bool { return s.relayPress == p && !s.closing }
 		r.draft = func(confirmed, tentative string) {
 			if !p.released.Load() {
 				feed.publish(p.observed, p.token, confirmed, tentative)

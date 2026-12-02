@@ -17,10 +17,11 @@ import (
 )
 
 type captureTestTarget struct {
-	open     *bool
-	writes   []string
-	focusErr error
-	paste    bool
+	open      *bool
+	writes    []string
+	focusErr  error
+	paste     bool
+	insertErr error
 }
 
 func (d *captureTestTarget) CheckFocus() error {
@@ -29,12 +30,15 @@ func (d *captureTestTarget) CheckFocus() error {
 	}
 	return d.focusErr
 }
-func (d *captureTestTarget) InsertFinal(text string, _ bool) (bool, error) {
+func (d *captureTestTarget) InsertFinal(text string, _ bool, allowed func() bool) (bool, error) {
 	if err := d.CheckFocus(); err != nil {
 		return false, err
 	}
+	if allowed != nil && !allowed() {
+		return false, textoutput.ErrTargetChanged
+	}
 	d.writes = append(d.writes, text)
-	return d.paste, nil
+	return d.paste, d.insertErr
 }
 func (*captureTestTarget) Close() error { return nil }
 
@@ -479,5 +483,46 @@ func TestIMECaptureHistoryDoesNotReportAnEditorObservationFailure(t *testing.T) 
 	}
 	if record.TranscriptState != dictationhistory.TranscriptUnavailable || historyRow(record).DeliveryStatus != "" {
 		t.Fatalf("capture waiting for settlement was recorded as an editor observation failure: %+v", record)
+	}
+}
+
+func TestIMECapturePreservesLayer4DeliveryStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		status  textoutput.DeliveryStatus
+		outcome relayDeliveryOutcome
+		handled bool
+	}{
+		{"sent without readback", fmt.Errorf("adapter: %w", textoutput.ErrSentUnverified), textoutput.DeliverySentUnverified, relaySentUnverified, false},
+		{"clipboard restore takes precedence", errors.Join(textoutput.ErrSentUnverified, textoutput.ErrClipboardRestoreFailed), textoutput.DeliveryClipboardRestoreFailed, relayRestoreFailed, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			makeRelay := func() (*imeCaptureRelay, *captureTestTarget) {
+				open := true
+				target := &captureTestTarget{open: &open, insertErr: tc.err, paste: tc.handled}
+				r := newIMECaptureRelay(xiaomiRouteSessionToken(t, 1), target, func() bool { return true }, func(f func()) { f() })
+				r.panel = func() { open = false }
+				r.released, r.sourceEOF, r.finishState = func() bool { return true }, true, imeFinishSubmitted
+				r.sink.Arm()
+				r.sink.ReplaceText(nil, "定稿")
+				r.Stop()
+				return r, target
+			}
+			r, target := makeRelay()
+			got := r.Settle("", textoutput.DictationRelayDelivery{Allowed: true})
+			if got.Delivery != tc.status || got.Delivered || got.ClipboardHandled != tc.handled ||
+				got.Text != "定稿" || len(target.writes) != 1 {
+				t.Fatalf("receipt=%+v writes=%v", got, target.writes)
+			}
+			r, target = makeRelay()
+			p := &historyPress{token: r.token, id: "capture", text: true, capture: r, relay: r}
+			s := &shell{relayPress: p, uninsertedDictation: "old"}
+			s.preferencesState.value.KeepDictationText = true
+			if got := s.completeAudioRelay(p, dictationFinal{}, true, false); got != tc.outcome ||
+				s.uninsertedDictation != "" || p.pendingFinal.text != "定稿" || len(target.writes) != 1 {
+				t.Fatalf("outcome=%s copy=%q history=%+v writes=%v", got, s.uninsertedDictation, p.pendingFinal, target.writes)
+			}
+		})
 	}
 }

@@ -202,14 +202,14 @@ func TestDictationRelayNativePasteFixture(t *testing.T) {
 			target.target.snapshot.capturedAt = time.Now().Add(-finalTargetLifetime - time.Second)
 		}
 		_, err = target.InsertFinal(sentence, false)
-		if deliveryStatus(err) != DeliveryBlockedBeforeSend || !errors.Is(err, ErrNoInsertionTarget) {
-			t.Errorf("%s insertion: %s %v", stale, deliveryStatus(err), err)
+		if DictationDeliveryStatus(err) != DeliveryBlockedBeforeSend || !errors.Is(err, ErrNoInsertionTarget) {
+			t.Errorf("%s insertion: %s %v", stale, DictationDeliveryStatus(err), err)
 		}
 		target.Close()
 		if board.changeCount() != generation {
 			t.Fatalf("%s touched the clipboard", stale)
 		}
-		t.Logf("%s: %s", stale, deliveryStatus(err))
+		t.Logf("%s: %s", stale, DictationDeliveryStatus(err))
 	}
 
 	focus("opaque")
@@ -220,11 +220,11 @@ func TestDictationRelayNativePasteFixture(t *testing.T) {
 	_, err = target.InsertFinal(sentence, false)
 	target.Close()
 	final = state("opaque", func(s fixtureState) bool { return s.CommandVUp >= 2 })
-	if deliveryStatus(err) != DeliverySentUnverified || !errors.Is(err, ErrSentUnverified) ||
+	if DictationDeliveryStatus(err) != DeliverySentUnverified || !errors.Is(err, ErrSentUnverified) ||
 		final.Opaque != sentence || final.Pastes != 2 || final.CommandVDown != 2 || final.CommandVUp != 2 {
-		t.Fatalf("unverified paste: status=%s error=%v fixture=%+v", deliveryStatus(err), err, final)
+		t.Fatalf("unverified paste: status=%s error=%v fixture=%+v", DictationDeliveryStatus(err), err, final)
 	}
-	t.Logf("opaque: %s; fixture confirms exact output, one added paste and one key pair", deliveryStatus(err))
+	t.Logf("opaque: %s; fixture confirms exact output, one added paste and one key pair", DictationDeliveryStatus(err))
 
 	focus("target")
 	copyCommand := filepath.Join(dir, "focus")
@@ -248,5 +248,5 @@ func TestDictationRelayNativePasteFixture(t *testing.T) {
 		t.Fatalf("new clipboard owner: delivery=%v clipboard_read=%v matching_copy=%t fixture=%+v",
 			err, readErr, samePasteboardItems(items, newCopy), final)
 	}
-	t.Logf("user copy: %s; one added paste, new owner preserved", deliveryStatus(err))
+	t.Logf("user copy: %s; one added paste, new owner preserved", DictationDeliveryStatus(err))
 }
