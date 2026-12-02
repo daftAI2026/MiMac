@@ -88,6 +88,8 @@ flowchart LR
     continuedCapture -.->|明确停读且完整源 PCM 经识别器恢复| finalResult
     completion -.->|可读字段证实无提交且完整源 PCM| finalResult
     completion -.->|健康输入法不可观察，只保留真实工具与状态| history
+    completion -.->|外部输入法终端结算，包括无文本| relayReceipt["投递回执：已确认、可复制、已取代、无文本"]
+    relayReceipt -.->|仅固定结果码| journal
     finalResult -->|本次已开启文字保存| history
     finalResult -->|开了点阵字幕；同一可见会话| finalCaption["本句最终字幕"]
     finalResult -->|提供器返回整句；当前会话仍拥有投递| checkedWrite["复核已固定的目标与选区后写入一次"]

@@ -14,6 +14,15 @@ import (
 
 const dictationCommitWindow = 2 * time.Second
 
+type relayDeliveryOutcome string
+
+const (
+	relayDelivered       relayDeliveryOutcome = "delivered"
+	relayAvailableToCopy relayDeliveryOutcome = "available-to-copy"
+	relaySuperseded      relayDeliveryOutcome = "superseded"
+	relayEmpty           relayDeliveryOutcome = "empty"
+)
+
 // The source adapter owns stop and EOF. This interface only relates that
 // press's final text to editable fields and permits one settlement.
 type dictationRelayObserver interface {
@@ -135,7 +144,8 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 				if attempted {
 					traceAudioSession(p.token.Device().Generation(), 0, p.token.ID(), "dictation_relay_transcription", err)
 				}
-				s.completeAudioRelay(p, final, eligible, receiverStopped)
+				outcome := s.completeAudioRelay(p, final, eligible, receiverStopped)
+				traceDictationRelayDelivery(p.token, outcome)
 			}
 		})
 	}()
@@ -157,7 +167,7 @@ func transcribeRelayPCM(gate chan struct{}, audio *interruptedRecordingSnapshot,
 	return dictationFinal{text: text, source: dictationhistory.TranscriptSourceFallback, recognizer: recognizer}, nil
 }
 
-func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowDelivery, receiverStopped bool) {
+func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowDelivery, receiverStopped bool) relayDeliveryOutcome {
 	current := s.relayPress == p
 	defer func() {
 		p.awaitingCommit.Store(false)
@@ -188,25 +198,25 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 		if current && receiverStopped {
 			s.finishVoiceOverlay(p.token, true)
 		}
-		return
+		return relayEmpty
 	}
 	if result.Observed {
 		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceObservedEditor}
 	}
-	if !s.publishDictationFinal(p.token, p, final) {
-		return
+	if !s.publishDictationFinal(p.token, p, final) || !current {
+		return relaySuperseded
 	}
-	if current {
-		s.keepFinalOnClipboard(p, final.text)
+	s.keepFinalOnClipboard(p, final.text)
+	if !result.Delivered {
 		s.uninsertedDictation = result.Text
-		if result.Delivered {
-			s.finishVoiceOverlay(p.token, false)
-			s.uninsertedDictation = ""
-			if s.voiceStartBlocked == interruptedRecordingAvailable {
-				s.voiceStartBlocked = ""
-			}
-		}
+		return relayAvailableToCopy
 	}
+	s.finishVoiceOverlay(p.token, false)
+	s.uninsertedDictation = ""
+	if s.voiceStartBlocked == interruptedRecordingAvailable {
+		s.voiceStartBlocked = ""
+	}
+	return relayDelivered
 }
 
 // The existing relay lease can keep its dot presentation alive across Core's

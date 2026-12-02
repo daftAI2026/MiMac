@@ -249,3 +249,38 @@ func TestDictationRelayPasteOwnsClipboardRetention(t *testing.T) {
 		t.Fatalf("keep=%v, pending clipboard=%v, available=%q", observer.sawKeep, s.clipboardPress != nil, s.uninsertedDictation)
 	}
 }
+
+func TestDictationRelayDeliveryTraceUsesOnlyFixedOutcome(t *testing.T) {
+	const transcript = "private dictated text\nresult=forged"
+	for _, tc := range []struct {
+		result, native, fallback, wantCopy string
+		superseded, writable               bool
+	}{
+		{result: "delivered", native: transcript},
+		{result: "delivered", fallback: transcript, writable: true},
+		{result: "available-to-copy", fallback: transcript, wantCopy: transcript},
+		{result: "superseded", fallback: transcript, superseded: true, writable: true, wantCopy: "new press"},
+		{result: "empty", fallback: " "},
+	} {
+		t.Run(tc.result, func(t *testing.T) {
+			s := &shell{}
+			token := xiaomiRouteSessionToken(t, 1)
+			relay := &readyDictationRelay{native: tc.native, target: tc.writable}
+			p := &historyPress{token: token, relay: relay}
+			p.released.Store(true)
+			if tc.superseded {
+				s.relayPress = &historyPress{token: xiaomiRouteSessionToken(t, 2)}
+				s.uninsertedDictation = "new press"
+			} else {
+				s.relayPress = p
+			}
+			final := dictationFinal{text: tc.fallback, source: dictationhistory.TranscriptSourceFallback}
+			outcome := s.completeAudioRelay(p, final, true, false)
+			line := dictationRelayDeliveryTraceRecord(time.Unix(0, 0), 42, token, outcome)
+			want := "time=1970-01-01T00:00:00Z pid=42 generation=1 press=0 session=1 event=dictation_relay_delivery stage= result=" + tc.result
+			if line != want || s.uninsertedDictation != tc.wantCopy || (tc.superseded && len(relay.writes) != 0) {
+				t.Fatalf("record=%q, want=%q, copy=%q, writes=%v", line, want, s.uninsertedDictation, relay.writes)
+			}
+		})
+	}
+}
