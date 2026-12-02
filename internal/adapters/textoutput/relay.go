@@ -145,6 +145,24 @@ func (f *relayField) confirmsDraft() bool {
 	return f.matchesCommit(f.draft)
 }
 
+// A commit already verified in this field can survive a user edit after
+// its anchored text. This receipt never authorizes off-focus deletion.
+func (f *relayField) commitStillAtAnchor() bool {
+	if !f.readable || f.current.composing || f.before.unreadableValue || f.current.unreadableValue {
+		return false
+	}
+	before := utf16.Encode([]rune(f.before.value))
+	at := f.before.start
+	if at < 0 || at > len(before) {
+		return false
+	}
+	actual := utf16.Encode([]rune(f.current.value))
+	added := utf16.Encode([]rune(f.commit))
+	end := at + len(added)
+	return end <= len(actual) && slices.Equal(actual[:at], before[:at]) &&
+		slices.Equal(actual[at:end], added)
+}
+
 func relayUnchanged(before, after relayDocument) bool {
 	return !before.unreadableValue && !after.unreadableValue && before.value == after.value
 }
@@ -223,8 +241,8 @@ func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool)
 	}
 	if committed != nil {
 		result.Text, result.Observed = committedText, true
-		if committed == r.focus && (committed.matchesCommit(committedText) || (committed.readable && committed.confirmed)) {
-			result.Delivered = true
+		if committed == r.focus {
+			result.Delivered = (committed.readable && committed.confirmed) || committed.commitStillAtAnchor()
 			return result
 		}
 	}
