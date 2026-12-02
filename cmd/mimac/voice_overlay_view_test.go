@@ -2,12 +2,65 @@ package main
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/dotscope"
 )
+
+func TestVoiceDotShortPressHidesWithoutAnotherPaint(t *testing.T) {
+	for _, reduce := range []bool{false, true} {
+		for _, tc := range []struct {
+			name  string
+			phase bridge.Phase
+			hold  time.Duration
+			paint bool
+		}{
+			{"before first paint", bridge.PhasePreparing, 10 * time.Millisecond, false},
+			{"preparing", bridge.PhasePreparing, 50 * time.Millisecond, true},
+			{"capturing", bridge.PhaseCapturing, 150 * time.Millisecond, true},
+			{"draining", bridge.PhaseDraining, 300 * time.Millisecond, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				v := testDotView(t)
+				token := voiceInterimTestToken(t, 1)
+				synctest.Test(t, func(t *testing.T) {
+					onMain := make(chan func(), 1)
+					v.runOnMain = func(fn func()) { onMain <- fn }
+					now := time.Now()
+					v.selectToken(token, now)
+					v.sessionVisible = true
+					if tc.paint {
+						frame := voiceOverlayFrame{Token: token, Visible: true, Phase: tc.phase}
+						for elapsed := time.Duration(0); elapsed < tc.hold; elapsed += voiceDotPeriod {
+							v.advance(now.Add(elapsed), frame, reduce)
+						}
+					}
+					time.Sleep(tc.hold)
+					if err := v.Hide(); err != nil {
+						t.Fatal(err)
+					}
+					if !tc.paint && v.visible {
+						t.Error("unpainted panel stayed visible after Hide")
+					}
+					// An occluded or suspended overlay might not receive the requested frame.
+					time.Sleep(time.Second)
+					synctest.Wait()
+					select {
+					case hide := <-onMain:
+						hide()
+					default:
+					}
+					if v.visible {
+						t.Fatal("panel kept ownership despite session end and no subsequent paints")
+					}
+				})
+			})
+		}
+	}
+}
 
 func TestVoiceOverlayRootHasNoOpaqueBackdrop(t *testing.T) {
 	for _, dark := range []bool{false, true} {

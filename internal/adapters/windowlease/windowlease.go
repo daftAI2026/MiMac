@@ -17,7 +17,10 @@ var (
 	ErrWindowChanged   = errors.New("recording window: window identity changed")
 	ErrMovedByUser     = errors.New("recording window: position changed externally")
 	ErrAlreadyUsed     = errors.New("recording window: baseline already consumed")
+	errStillOnScreen   = errors.New("recording window: order-out is no longer current")
 )
+
+const orderOutConfirmationInterval = 40 * time.Millisecond
 
 type Outcome string
 
@@ -946,7 +949,8 @@ func (s *Lease) IsReleased() bool {
 func (s *Lease) ReleaseWithoutRestore() error { return s.release() }
 
 // WaitForOrderOut is the shared low-frequency CG fallback used after a normal
-// end. It restores only while the captured window still owns the parked point.
+// end. It restores only after consecutive off-screen observations and while
+// the captured window still owns the parked point.
 func (s *Lease) WaitForOrderOut(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -954,7 +958,8 @@ func (s *Lease) WaitForOrderOut(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	interval := 40 * time.Millisecond
+	interval := orderOutConfirmationInterval
+	var offscreenSince time.Time
 	for {
 		if err := s.checkIdentity(); err != nil {
 			return s.release()
@@ -967,10 +972,25 @@ func (s *Lease) WaitForOrderOut(ctx context.Context) error {
 		if !found {
 			return s.release()
 		}
-		if !w.OnScreen {
-			return s.Restore(ctx)
+		if w.OnScreen {
+			offscreenSince = time.Time{}
+		} else {
+			now := time.Now()
+			if offscreenSince.IsZero() {
+				offscreenSince = now
+			} else if now.Sub(offscreenSince) >= orderOutConfirmationInterval {
+				err := s.restore(true)
+				if err != errStillOnScreen {
+					return err
+				}
+				offscreenSince = time.Time{}
+			}
 		}
-		timer := time.NewTimer(interval)
+		delay := interval
+		if !offscreenSince.IsZero() {
+			delay = orderOutConfirmationInterval
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -981,17 +1001,22 @@ func (s *Lease) WaitForOrderOut(ctx context.Context) error {
 	}
 }
 
-func (s *Lease) Restore(ctx context.Context) error {
+func (s *Lease) Restore(context.Context) error { return s.restore(false) }
+
+func (s *Lease) restore(requireOrderOut bool) (result error) {
 	if s == nil {
 		return nil
 	}
-	_ = ctx
 	s.mu.Lock()
 	if s.restored {
 		s.mu.Unlock()
 		return nil
 	}
 	defer func() {
+		if result == errStillOnScreen {
+			s.mu.Unlock()
+			return
+		}
 		probe, element, source := s.detachLocked()
 		s.mu.Unlock()
 		if source != nil {
@@ -1014,6 +1039,9 @@ func (s *Lease) Restore(ctx context.Context) error {
 		}
 		return ErrWindowChanged
 	}
+	if requireOrderOut && window.OnScreen {
+		return errStillOnScreen
+	}
 	if !samePoint(window.Frame.Origin, s.parked) {
 		return ErrMovedByUser
 	}
@@ -1033,6 +1061,23 @@ func (s *Lease) Restore(ctx context.Context) error {
 	}
 	if err := s.checkIdentity(); err != nil {
 		return fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+	}
+	if requireOrderOut {
+		// AX geometry reads can cross another order-front. Refresh CG at the
+		// write boundary and keep the lease if the recorder became visible.
+		window, found, err := s.probe.WindowByID(s.pid, s.windowID)
+		if err != nil || !found || window.OwnerPID != s.pid || window.ID != s.windowID || window.Layer != s.layer {
+			if err != nil {
+				return fmt.Errorf("%w: %v", ErrWindowChanged, err)
+			}
+			return ErrWindowChanged
+		}
+		if window.OnScreen {
+			return errStillOnScreen
+		}
+		if !samePoint(window.Frame.Origin, s.parked) {
+			return ErrMovedByUser
+		}
 	}
 	if err := s.probe.SetPosition(s.element, s.original); err != nil {
 		return fmt.Errorf("recording window: AXPosition restore failed: %w", err)

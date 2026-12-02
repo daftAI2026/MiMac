@@ -96,6 +96,10 @@ func (d *deviceCoordinator) dispatchSequence(effects []bridge.Effect, state *eff
 				}
 				if token, event := voiceShortcutReceipt(batch, effects[end:], originEvent); event != "" {
 					state.traceAudio(token.Device().Generation(), 0, token.ID(), event, submitErr)
+					if !cleanup && submitErr == nil && d.afterVoiceShortcut != nil &&
+						(event == "shortcut_down" || event == "shortcut_tap") {
+						d.afterVoiceShortcut(token)
+					}
 				}
 			}
 			if submitErr != nil {

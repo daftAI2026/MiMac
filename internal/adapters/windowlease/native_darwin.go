@@ -20,7 +20,6 @@ const (
 	presentationAXSizeType      = uint32(2)
 	presentationCFNumberIntType = int64(3)
 	presentationOnScreenWindows = uint32(1)
-	presentationIncludeWindow   = uint32(1 << 3)
 	presentationMaxWindowCount  = int64(8192)
 	presentationMaxAXWindows    = int64(2048)
 )
@@ -737,7 +736,9 @@ func (api *presentationNativeAPI) childRolesInArray(children uintptr) ([]string,
 }
 
 func (probe darwinPresentationProbe) WindowByID(pid int32, id uint32) (Window, bool, error) {
-	records, err := probe.api.windowRecords(pid, presentationIncludeWindow, id, nil)
+	// An exact description also returns ordered-out windows. A list query
+	// with the relative-window option alone can omit them.
+	records, err := probe.api.describeWindows(pid, []uintptr{uintptr(id)})
 	if err != nil {
 		return Window{}, false, err
 	}

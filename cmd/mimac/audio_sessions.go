@@ -284,6 +284,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 			return voiceAudioBindingForAction(plan)
 		}
 		beforeStart := s.audioResourcesBeforeStart
+		s.coordinator.afterVoiceShortcut = s.startVoicePromptAfterShortcut
 		s.coordinator.beforeAudioStart = func() error {
 			if err := checkReady(); err != nil {
 				return err
@@ -590,6 +591,7 @@ func (s *shell) detachAudioSession(host *audioSessionHost) {
 		s.coordinator.audio = nil
 		s.coordinator.voiceAudioBinding = nil
 		s.coordinator.beforeAudioStart = nil
+		s.coordinator.afterVoiceShortcut = nil
 	}
 	s.blockUnpreparedLiveAudio()
 }

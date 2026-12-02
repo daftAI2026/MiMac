@@ -168,6 +168,29 @@ func TestEarlyVoicePromptDiscoveryEndsWithItsOwnSession(t *testing.T) {
 	s.waitVoicePromptPresentationRestore()
 }
 
+func TestVoicePromptDiscoveryStartsFromShortcutBeforeLocalUpdateOrPrepared(t *testing.T) {
+	s, tasks, _, _ := newSessionHostTest(t)
+	suppressor := &voicePromptTestSuppressor{called: make(chan struct{})}
+	setupVoicePromptSessionTarget(t, s, voicePresentationDotBar, suppressor)
+	s.selectedVoiceTool().voicePromptOnPrepare = true
+	s.voiceOverlay.view = &fakeVoiceOverlay{}
+	press := beginHostVoice(t, s)
+	token := s.coordinator.core.Snapshot().Session.Token
+	waitForVoicePromptSignal(t, suppressor.called)
+	if s.coordinator.core.Snapshot().Session.Phase != bridge.PhasePreparing ||
+		s.voiceOverlay.voicePrompt.jobs[token] == nil || len(s.voiceOverlay.view.(*fakeVoiceOverlay).frames) != 0 {
+		t.Fatal("discovery must own the posted shortcut's token before local update or prepared")
+	}
+	runHostTask(t, tasks)
+	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
+		t.Fatal(err)
+	}
+	runHostTask(t, tasks)
+	if suppressor.calls.Load() != 1 {
+		t.Fatal("audio completion started a duplicate suppressor")
+	}
+}
+
 func TestVoicePromptObservationIsPreparedBeforeSuppressionWorker(t *testing.T) {
 	suppressor := &voicePromptTestSuppressor{called: make(chan struct{})}
 	s := newVoicePromptTestShell(t, func(int32, string) voicePromptSuppressor { return suppressor })

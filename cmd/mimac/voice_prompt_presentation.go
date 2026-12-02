@@ -281,6 +281,14 @@ func (a *voicePromptPresentation) finishCompletedWorkers() {
 	}
 }
 
+func (s *shell) startVoicePromptAfterShortcut(token bridge.SessionToken) {
+	tool := s.selectedVoiceTool()
+	if !s.canSuppressVoiceToolPrompt(tool) || !tool.voicePromptOnPrepare {
+		return
+	}
+	s.startVoicePromptDiscovery(token, true)
+}
+
 func (s *shell) syncVoicePromptPresentation(frame voiceOverlayFrame) {
 	a := &s.voiceOverlay.voicePrompt
 	a.finishCompletedWorkers()
@@ -320,20 +328,27 @@ func (s *shell) syncVoicePromptPresentation(frame voiceOverlayFrame) {
 	}
 	// An input method can show its recorder before its audio route is ready.
 	preparing := tool.voicePromptOnPrepare && frame.Phase == bridge.PhasePreparing
-	if a.baseline == nil {
-		if a.preparationFailure != "" && (preparing || frame.Phase == bridge.PhaseCapturing) {
-			traceAudioSession(frame.Token.Device().Generation(), 0, frame.Token.ID(), a.preparationFailure, errVoicePromptObservationUnavailable)
-			a.preparationFailure = ""
-		}
-		return
-	}
 	if !preparing && frame.Phase != bridge.PhaseCapturing {
 		if frame.Phase != bridge.PhasePreparing {
 			a.discardBaseline()
 		}
 		return
 	}
+	s.startVoicePromptDiscovery(frame.Token, tool.voicePromptOnPrepare)
+}
 
+func (s *shell) startVoicePromptDiscovery(token bridge.SessionToken, cancelOnEnd bool) {
+	a := &s.voiceOverlay.voicePrompt
+	if a.jobs[token] != nil {
+		return
+	}
+	if a.baseline == nil {
+		if a.preparationFailure != "" {
+			traceAudioSession(token.Device().Generation(), 0, token.ID(), a.preparationFailure, errVoicePromptObservationUnavailable)
+			a.preparationFailure = ""
+		}
+		return
+	}
 	baseline := a.baseline
 	a.baseline = nil
 	ctx, cancel := context.WithCancel(context.Background())
@@ -342,13 +357,13 @@ func (s *shell) syncVoicePromptPresentation(frame voiceOverlayFrame) {
 	// an event-driven adapter can sleep until a late recorder or session end.
 	searchCtx, cancelSearch := context.WithCancel(ctx)
 	job := &voicePromptPresentationJob{
-		token: frame.Token, cancel: cancel, cancelSearch: cancelSearch,
-		sessionEnd: ended, done: done, cancelDiscoveryOnEnd: tool.voicePromptOnPrepare,
+		token: token, cancel: cancel, cancelSearch: cancelSearch,
+		sessionEnd: ended, done: done, cancelDiscoveryOnEnd: cancelOnEnd,
 	}
 	if a.jobs == nil {
 		a.jobs = make(map[bridge.SessionToken]*voicePromptPresentationJob)
 	}
-	a.jobs[frame.Token] = job
+	a.jobs[token] = job
 	tracePath := audioSessionTracePath()
 	go func(job *voicePromptPresentationJob) {
 		defer close(done)

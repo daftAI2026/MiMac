@@ -30,6 +30,7 @@ func (s *Lease) MaintainLayout(ctx context.Context, sessionEnd <-chan struct{}, 
 	const checkInterval = 250 * time.Millisecond
 	ticker := time.NewTicker(checkInterval)
 	defer ticker.Stop()
+	var offscreenSince time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -61,9 +62,24 @@ func (s *Lease) MaintainLayout(ctx context.Context, sessionEnd <-chan struct{}, 
 			}
 			if !observation.Window.OnScreen {
 				if !active {
-					return s.Restore(ctx)
+					now := time.Now()
+					if offscreenSince.IsZero() {
+						offscreenSince = now
+						ticker.Reset(orderOutConfirmationInterval)
+					} else if now.Sub(offscreenSince) >= orderOutConfirmationInterval {
+						err := s.restore(true)
+						if err != errStillOnScreen {
+							return err
+						}
+						offscreenSince = time.Time{}
+						ticker.Reset(checkInterval)
+					}
 				}
 				continue
+			}
+			if !offscreenSince.IsZero() {
+				offscreenSince = time.Time{}
+				ticker.Reset(checkInterval)
 			}
 			if !observation.AtParked {
 				_, _ = s.ReparkIfLayout(repark)
