@@ -417,7 +417,7 @@ func (s *shell) finishOnboarding() {
 	s.stopOnboardingVoiceLocations()
 	s.page = pageMappings
 	s.closeOnboarding()
-	s.showSettings()
+	s.showWorkspace()
 	if s.window != nil {
 		s.window.Focus()
 	}
@@ -428,7 +428,7 @@ func (s *shell) openOnboardingSettingsPage(page settingsPage) {
 		return
 	}
 	s.page = page
-	s.showSettings()
+	s.showWorkspace()
 	if s.window != nil {
 		s.window.Focus()
 	}

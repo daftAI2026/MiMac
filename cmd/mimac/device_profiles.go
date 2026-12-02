@@ -21,8 +21,9 @@ type devicePlugin struct {
 }
 
 type deviceDiscovery struct {
-	Count     int
-	Supported bool
+	Count       int
+	Supported   bool
+	InterfaceID uint64
 }
 
 func (s *shell) activeDevicePlugin() devicePlugin {

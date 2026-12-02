@@ -38,8 +38,8 @@ func TestRemoteBatteryIgnoresAnOldDevicesPendingResult(t *testing.T) {
 
 	battery.read(func(context.Context) (int, bool) { return 0, false }, post, draw)
 	(<-posted)()
-	if battery.available || invalidations != 2 {
-		t.Fatal("unavailable device still shows a battery")
+	if !battery.available || battery.percent != 0 || invalidations != 1 {
+		t.Fatal("failed refresh discarded the connection’s successful 0% reading")
 	}
 }
 
@@ -57,5 +57,36 @@ func TestRemoteBatteryRequiresAValidReading(t *testing.T) {
 		if battery.available != (level >= 0 && level <= 100) {
 			t.Fatalf("level %d has available=%t", level, battery.available)
 		}
+	}
+}
+
+func TestBatteryWindowCloseCancelsOnlyPendingRead(t *testing.T) {
+	battery := remoteBatteryState{generation: 7, percent: 91, available: true}
+	post := make(chan func(), 1)
+	battery.read(func(context.Context) (int, bool) { return 50, true }, func(f func()) { post <- f }, func() {
+		t.Error("closed window received a stale reading")
+	})
+	complete := <-post
+	battery.cancelRead()
+	complete()
+	if battery.generation != 7 || !battery.available || battery.percent != 91 || battery.cancel != nil {
+		t.Fatalf("window close changed cached reading: %+v", battery)
+	}
+	battery.clear()
+	if battery.available || battery.generation != 0 {
+		t.Fatalf("disconnect retained a stale reading: %+v", battery)
+	}
+}
+
+func TestBatteryDiscoveryKeepsOnlyTheSameConnectedInterface(t *testing.T) {
+	battery := remoteBatteryState{interfaceID: 42, percent: 91, available: true}
+	same := deviceDiscovery{Count: 1, Supported: true, InterfaceID: 42}
+	battery.observeDiscovery(same)
+	if !battery.available || battery.percent != 91 {
+		t.Fatal("rediscovering the connected interface discarded the reading")
+	}
+	battery.observeDiscovery(deviceDiscovery{Count: 1, Supported: true, InterfaceID: 43})
+	if battery.available || battery.interfaceID != 43 {
+		t.Fatal("a different interface inherited the old reading")
 	}
 }

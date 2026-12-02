@@ -58,6 +58,7 @@ func (s *shell) nativePreferencesState() nativeprefs.State {
 		Appearance:         string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
 		Disabled: p.loadFailed, Error: errorText, TextSize: p.value.TextSize,
 		BodySize: float64(a.fonts.body), CaptionSize: float64(a.fonts.caption), Permissions: generalPermissionRows(permissions),
+		ScrollEdgeHeight: float64(settingsScrollEdgeHeight),
 	}
 }
 
@@ -82,7 +83,7 @@ func generalPermissionRows(snapshot permissionGuideSnapshot) []nativeprefs.Permi
 }
 
 func (s *shell) syncGeneralControls() {
-	if s.closing || s.window == nil || s.page != pageGeneral {
+	if s.closing || s.preferencesWindow == nil || s.preferencesPage != pageGeneral {
 		s.closeGeneralControls()
 		return
 	}
@@ -92,7 +93,7 @@ func (s *shell) syncGeneralControls() {
 			s.report.Error = fmt.Sprintf("preferences: %v", err)
 			s.closeGeneralControls()
 			s.preferencesState.errorText = "通用设置暂不可用"
-			s.window.Invalidate()
+			s.preferencesWindow.Invalidate()
 		}
 		return
 	}
@@ -171,7 +172,7 @@ func (s *shell) syncGeneralControls() {
 		},
 	}
 	var err error
-	s.generalControls, err = nativeprefs.New(s.window.NativeHandle(), nativeprefs.Layout{Left: float64(sidebarWidth + lineWidth), Top: float64(contentHeaderHeight)}, state, callbacks)
+	s.generalControls, err = nativeprefs.New(s.preferencesWindow.NativeHandle(), nativeprefs.Layout{Top: float64(contentHeaderHeight - settingsScrollEdgeHeight)}, state, callbacks)
 	if err != nil {
 		s.report.Error = fmt.Sprintf("preferences: %v", err)
 		s.preferencesState.errorText = "通用设置暂不可用"

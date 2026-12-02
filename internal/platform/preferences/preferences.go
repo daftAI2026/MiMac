@@ -46,6 +46,8 @@ type State struct {
 	Dark bool
 	// TextSize is -1 for small, 0 for standard, and 1 for large.
 	TextSize int
+	// ScrollEdgeHeight pairs the native Form with the host toolbar.
+	ScrollEdgeHeight float64
 	// BodySize and CaptionSize are point sizes from the host appearance state.
 	BodySize    float64
 	CaptionSize float64

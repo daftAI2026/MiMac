@@ -75,7 +75,7 @@ func (s *shell) settings(c *ui.Context) {
 	a := appAppearance(c.Theme().Dark, s.preferencesState.value.TextSize)
 	c.SetTheme(&a.theme)
 	if s.page == "" {
-		s.page = pageMappings
+		s.page = initialWorkspacePage
 	}
 	if s.page != pageMappings {
 		s.clearReadyIndicator()
@@ -85,60 +85,63 @@ func (s *shell) settings(c *ui.Context) {
 			ui.Box(c).Height(max(c.TitleBar().Height, sidebarHeaderHeight)).FillWidth().Shrink(0).DragWindow()
 			s.navigationItems(c, a)
 			ui.Box(c).Grow(1)
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(sidebarLabelGap).Padding(0, spaceMD, 0, sidebarItemInset).Children(func() {
-				ui.Icon(c, s.brandMark).FontSize(settingsIconSize).TextColor(a.theme.Text)
-				ui.Text(c, mygo.App.Name()).FontSize(a.fonts.body).TextColor(a.theme.Text)
-			})
+			s.settingsEntry(c, a, func() { s.showPreferences("") })
 		})
 		ui.Box(c).Width(lineWidth).FillHeight().Shrink(0).Background(a.separator)
 		ui.Column(c).Grow(1).Basis(0).FillHeight().MinWidth(0).Children(func() {
-			if s.page == pageHistory || s.page == pageDevice {
-				if s.page == pageHistory {
-					s.historySettings(c, a)
-				} else {
-					settingsScrollingContent(ui.Scroll(c)).Children(func() {
-						ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(func() { s.deviceSettings(c, a) })
-					})
-				}
-				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(contentHeaderHeight + settingsRowInset).
-					PassThrough().Material(glass.ScrollEdge{})
-				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(contentHeaderHeight).DragWindow()
-				return
-			}
-			ui.Box(c).Height(contentHeaderHeight).FillWidth().Shrink(0).DragWindow()
-			ui.Box(c).Grow(1).Basis(0).FillWidth().MinHeight(0).MinWidth(0).Padding(settingsPaneTop, settingsPaneInset, settingsPaneInset, settingsPaneInset).Children(func() {
-				if s.page == pageGeneral {
-					s.generalSettings(c, a)
-					return
-				}
-				if s.page == pageAbout {
-					s.aboutSettings(c, a)
-					return
-				}
-				if s.page == pageMappings {
+			switch s.page {
+			case pageHistory:
+				s.historySettings(c, a)
+			case pageMappings:
+				// The preview and its 13-row reference frame stay anchored.
+				// Only the options list inside the mapping view can scroll.
+				settingsContentInsets(ui.Box(c).Fill().MinWidth(0).MinHeight(0)).Children(func() {
 					s.mappingSettings(c, a)
-					return
-				}
-				ui.Scroll(c).Fill().Children(func() {
-					ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(func() {
-						switch s.page {
-						case pageVoice:
-							s.voiceSettings(c, a)
-						case pagePlugins:
-							s.pluginSettings(c, a)
-						}
-					})
 				})
-			})
+			default:
+				settingsScroll(c, s.page, func() {
+					switch s.page {
+					case pageDevice:
+						s.deviceSettings(c, a)
+					case pageVoice:
+						s.voiceSettings(c, a)
+					case pagePlugins:
+						s.pluginSettings(c, a)
+					}
+				})
+			}
+			settingsHeader(c, a, nil)
 		})
 	})
 }
 
-// The viewport reaches the window edges. Only its contents carry the reading
-// margins, so rows scroll under the toolbar and the thumb stays at the edge.
+const settingsScrollEdgeHeight = spaceMD
+
+func settingsContentInsets(view ui.Element) ui.Element {
+	return view.Padding(contentHeaderHeight+settingsPaneTop, settingsPaneInset, settingsPaneInset)
+}
+
+// Keep the viewport at the window edges so content can scroll under the
+// toolbar while the scrollbar thumb stays outside it.
 func settingsScrollingContent(view ui.Element) ui.Element {
-	return view.Fill().Padding(contentHeaderHeight+settingsPaneTop, settingsPaneInset, settingsPaneInset).
-		ScrollbarInsets(contentHeaderHeight, 0, 0)
+	return settingsContentInsets(view.Fill()).ScrollbarInsets(contentHeaderHeight, 0, 0)
+}
+
+func settingsScroll(c *ui.Context, page settingsPage, content func()) {
+	settingsScrollingContent(ui.Scroll(c).Key(page)).Children(func() {
+		ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(content)
+	})
+}
+
+func settingsHeader(c *ui.Context, a appearance, controls func()) {
+	bar := func() ui.Element { return ui.Box(c).Absolute().Top(0).Left(0).Right(0) }
+	bar().Height(contentHeaderHeight - settingsScrollEdgeHeight).Background(a.theme.Background).PassThrough()
+	bar().Top(contentHeaderHeight - settingsScrollEdgeHeight).Height(settingsScrollEdgeHeight).
+		PassThrough().Material(glass.ScrollEdge{})
+	bar().Height(contentHeaderHeight).DragWindow()
+	if controls != nil {
+		bar().Height(contentHeaderHeight).Center().PassThrough().Children(controls)
+	}
 }
 
 func (s *shell) deviceSettings(c *ui.Context, a appearance) {
@@ -267,10 +270,11 @@ func (s *shell) detectDevice() {
 					s.deviceTone = toneWarning
 				}
 			}
-			if err != nil || result.Count != 1 || !result.Supported {
-				s.battery.clear()
-			} else if !s.battery.available {
-				s.refreshBatteryForVisiblePage()
+			if err == nil && s.monitor == nil {
+				s.battery.observeDiscovery(result)
+				if result.Count == 1 && result.Supported && !s.battery.available {
+					s.refreshBatteryForVisiblePage()
+				}
 			}
 			s.invalidateDeviceView()
 		})

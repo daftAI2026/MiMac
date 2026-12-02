@@ -5,8 +5,8 @@ import "testing"
 func TestSettingsHistoryBranchesAndIgnoresRepeatedSelection(t *testing.T) {
 	s := &shell{}
 	s.navigate(pageDevice)
-	s.navigate(pageGeneral)
-	s.navigate(pageGeneral)
+	s.navigate(pageVoice)
+	s.navigate(pageVoice)
 	if len(s.backPages) != 2 {
 		t.Fatalf("history duplicates: %v", s.backPages)
 	}
@@ -15,7 +15,7 @@ func TestSettingsHistoryBranchesAndIgnoresRepeatedSelection(t *testing.T) {
 		t.Fatal("back did not restore previous page")
 	}
 	s.navigateHistory(1)
-	if s.page != pageGeneral || len(s.forwardPages) != 0 {
+	if s.page != pageVoice || len(s.forwardPages) != 0 {
 		t.Fatal("forward did not restore next page")
 	}
 	s.navigateHistory(-1)

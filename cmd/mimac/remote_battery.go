@@ -8,13 +8,14 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 )
 
-// The settings window owns a single read. All state transitions run on the
-// main thread, including completion of a background Bluetooth query.
+// The selected device owns a single read and the last valid value. All state
+// transitions run on the main thread, including completion of a Bluetooth query.
 type remoteBatteryState struct {
-	generation uint64
-	cancel     context.CancelFunc
-	percent    int
-	available  bool
+	generation  uint64
+	interfaceID uint64
+	cancel      context.CancelFunc
+	percent     int
+	available   bool
 }
 
 func readXiaomiBattery(ctx context.Context) (int, bool) {
@@ -25,24 +26,44 @@ func readXiaomiBattery(ctx context.Context) (int, bool) {
 	return atvv.ReadBatteryLevel(ctx, filepath.Join(resources, "libMiMacATVV.dylib"))
 }
 
-func (b *remoteBatteryState) clear() {
+func (b *remoteBatteryState) cancelRead() {
 	if b.cancel != nil {
 		b.cancel()
+		b.cancel = nil
 	}
+}
+
+func (b *remoteBatteryState) clear() {
+	b.cancelRead()
 	*b = remoteBatteryState{}
 }
 
+// Discovery identifies an interface for the period when no monitor owns
+// connection generations. Its numeric IDs are a separate namespace.
+func (b *remoteBatteryState) observeDiscovery(result deviceDiscovery) {
+	if result.Count != 1 || !result.Supported {
+		b.clear()
+		return
+	}
+	if result.InterfaceID == 0 {
+		return
+	}
+	if b.interfaceID != 0 && b.interfaceID != result.InterfaceID {
+		b.clear()
+	}
+	b.interfaceID = result.InterfaceID
+}
+
 func (s *shell) showsRemoteBattery() bool {
-	return s.page == "" || s.page == pageDevice || s.page == pageMappings
+	return s.page == pageDevice || s.page == pageMappings
 }
 
 func (s *shell) refreshBatteryForVisiblePage() {
 	if s.closing || s.window == nil || !s.showsRemoteBattery() {
-		s.battery.clear()
 		return
 	}
 	s.battery.read(s.activeDevicePlugin().ReadBattery, s.postRemoteMain, func() {
-		if s.window != nil && !s.window.IsDestroyed() {
+		if s.showsRemoteBattery() && s.window != nil && !s.window.IsDestroyed() {
 			s.window.Invalidate()
 		}
 	})
@@ -65,10 +86,8 @@ func (b *remoteBatteryState) read(reader func(context.Context) (int, bool), post
 			}
 			cancel()
 			b.cancel = nil
-			available := ok && level >= 0 && level <= 100
-			changed := available != b.available || (available && level != b.percent)
-			b.percent, b.available = level, available
-			if changed {
+			if ok && level >= 0 && level <= 100 && (!b.available || level != b.percent) {
+				b.percent, b.available = level, true
 				invalidate()
 			}
 		})

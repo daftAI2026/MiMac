@@ -47,7 +47,7 @@ func (s *shell) showHistoryPanel() {
 		return
 	}
 	s.navigate(pageHistory)
-	s.showSettings()
+	s.showWorkspace()
 }
 
 func (s *shell) closeHistoryPage() {

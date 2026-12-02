@@ -806,14 +806,9 @@ class Acceptance:
             lambda: (current if ordinary_general_startup_ready(
                 pid, current := self.view_if_windows_available(pid), self.name
             ) else None),
-            "the frozen verification app's main window and visible General button",
+            "the frozen verification app's window and visible Settings entry",
         )
-        if not ordinary_general_surface_ready(nodes, self.name):
-            self.press(pid, "通用")
-            nodes = wait_for(
-                lambda: (current if ordinary_general_surface_ready(current := self.view(pid), self.name) else None),
-                "the frozen verification app's General settings page",
-            )
+        nodes = self.open_ordinary_general_settings(pid, nodes)
         if not ordinary_permission_guide_card_present(nodes, self.name):
             self.press(pid, "管理输入监控")
 
@@ -1214,16 +1209,9 @@ class Acceptance:
             lambda: (current if ordinary_general_startup_ready(
                 pid, current := self.view_if_windows_available(pid), self.name
             ) else None),
-            "the frozen Dev main window and visible General button",
+            "the frozen Dev window and visible Settings entry",
         )
-        if not ordinary_general_surface_ready(nodes, self.name):
-            self.press(pid, "通用")
-            nodes = wait_for(
-                lambda: (current if ordinary_general_surface_ready(
-                    current := self.view_if_windows_available(pid), self.name
-                ) else None),
-                "the Dev General permission rows",
-            )
+        nodes = self.open_ordinary_general_settings(pid, nodes)
         if not ordinary_permission_guide_card_present(nodes, self.name):
             self.press(pid, GENERAL_INPUT_MANAGE)
 
@@ -1592,8 +1580,33 @@ class Acceptance:
         """Retry only this PID's launch-time AXCannotComplete while its process remains alive."""
         return wait_for(lambda: self.view_if_windows_available(pid), description)
 
-    def press(self, pid, label):
-        result = capture(self.ax, str(pid), "press", "AXButton", label)
+    def open_ordinary_general_settings(self, pid, nodes):
+        if ordinary_general_surface_ready(nodes, self.name):
+            return nodes
+        if ordinary_general_settings_tab(nodes, self.name):
+            self.press(pid, "通用", role="AXRadioButton")
+        elif ordinary_workspace_settings_entry(nodes, self.name):
+            self.press(pid, "打开设置")
+            nodes = wait_for(
+                lambda: (current if ordinary_general_settings_tab(
+                    current := self.view_if_windows_available(pid), self.name
+                ) else None),
+                "the unified Settings window and General tab",
+            )
+            if not ordinary_general_surface_ready(nodes, self.name):
+                self.press(pid, "通用", role="AXRadioButton")
+        else:
+            # Fixed Dev builds from before the Settings window used a sidebar item.
+            self.press(pid, "通用")
+        return wait_for(
+            lambda: (current if ordinary_general_surface_ready(
+                current := self.view_if_windows_available(pid), self.name
+            ) else None),
+            "the frozen app's General settings and permission rows",
+        )
+
+    def press(self, pid, label, *, role="AXButton"):
+        result = capture(self.ax, str(pid), "press", role, label)
         self.record("app_button", {
             "app": pid, "action": label, "result": result["status"],
             "ax_press_started_at": result["ax_press_started_at"],
@@ -3143,16 +3156,36 @@ def ordinary_general_surface_ready(nodes, name):
     return surfaces is not None
 
 
+def ordinary_window_nodes(nodes, title):
+    if window_names(nodes).count(title) != 1:
+        return None, None
+    window = next(node for node in nodes if node.get("role") == "AXWindow" and node.get("title") == title)
+    return nodes_in_window(nodes, window), window
+
+
+def ordinary_workspace_settings_entry(nodes, name):
+    main, _ = ordinary_window_nodes(nodes, name)
+    return main is not None and exact_button_count(main, "打开设置") == 1
+
+
+def ordinary_general_settings_tab(nodes, name):
+    settings, _ = ordinary_window_nodes(nodes, name + " 设置")
+    return settings is not None and sum(
+        node.get("role") == "AXRadioButton" and "通用" in (node.get("title"), node.get("description"))
+        for node in settings
+    ) == 1
+
+
 def ordinary_general_startup_ready(app_pid, nodes, name):
-    """Wait for the real ordinary window and visible General navigation, independent of launch focus."""
+    """Wait for a real ordinary window and its settings entry, independent of focus."""
     if not isinstance(app_pid, int) or isinstance(app_pid, bool) or app_pid <= 0:
         return False
-    names = window_names(nodes)
-    if name + " 首次设置" in names or names.count(name) != 1:
+    if name + " 首次设置" in window_names(nodes):
         return False
-    main_window = next(node for node in nodes if node.get("role") == "AXWindow" and node.get("title") == name)
-    main_nodes = nodes_in_window(nodes, main_window)
-    return main_nodes is not None and exact_button_count(main_nodes, "通用") == 1
+    if ordinary_general_settings_tab(nodes, name) or ordinary_workspace_settings_entry(nodes, name):
+        return True
+    main, _ = ordinary_window_nodes(nodes, name)
+    return main is not None and exact_button_count(main, "通用") == 1
 
 
 def ordinary_permission_guide_card_present(nodes, name):
@@ -3223,13 +3256,16 @@ def ordinary_existing_input_target(nodes, name, *, allow_bluetooth_pending=False
 
 def ordinary_general_nodes(nodes, name):
     names = window_names(nodes)
-    if name + " 首次设置" in names or names.count(name) != 1:
+    if name + " 首次设置" in names:
         return None
-    general_window = next(node for node in nodes if node.get("role") == "AXWindow" and node.get("title") == name)
-    general = nodes_in_window(nodes, general_window)
+    title = name + " 设置"
+    # Retain support for fixed Dev builds captured before the standalone window.
+    if title not in names:
+        title = name
+    general, window = ordinary_window_nodes(nodes, title)
     if general is None or general_manage_rows(general) is None:
         return None
-    return general, general_window
+    return general, window
 
 
 def ordinary_permission_surfaces(nodes, name):

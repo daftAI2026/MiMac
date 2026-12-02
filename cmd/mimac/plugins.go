@@ -58,6 +58,7 @@ func (s *shell) setupPluginsWith(start startHIDMonitor) error {
 		result := deviceDiscovery{Count: len(devices)}
 		if len(devices) == 1 {
 			result.Supported = devices[0].KnownReportLayout
+			result.InterfaceID = devices[0].RegistryID
 		}
 		return result, err
 	}}}

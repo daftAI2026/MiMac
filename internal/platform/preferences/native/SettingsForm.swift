@@ -32,6 +32,7 @@ private struct PreferencesState: Decodable {
     var Appearance = "system"
     var Dark = false
     var TextSize = 0
+    var ScrollEdgeHeight: Double? = nil
     var BodySize = 13.0
     var CaptionSize = 12.0
     var Permissions: [PermissionRow] = []
@@ -173,6 +174,21 @@ private struct SettingsForm: View {
     }
 
     var body: some View {
+        let inset = state.ScrollEdgeHeight ?? 0
+        if #available(macOS 26.0, *), inset > 0 {
+            form
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .safeAreaBar(edge: .top, spacing: 0) {
+                    Color.clear.frame(height: inset).allowsHitTesting(false)
+                }
+        } else {
+            form.safeAreaInset(edge: .top, spacing: 0) {
+                Color.clear.frame(height: inset).allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var form: some View {
         Form {
             Section {
                 Toggle("登录时启动", isOn: toggle(state.Login, kind: 1))
@@ -421,6 +437,7 @@ private final class PreferencesHost {
         let data = Data(String(cString: json).utf8)
         guard let state = try? JSONDecoder().decode(PreferencesState.self, from: data),
               state.BodySize.isFinite, state.BodySize >= 12,
+              (0...52).contains(state.ScrollEdgeHeight ?? 0),
               state.CaptionSize.isFinite, state.CaptionSize >= 12,
               (-1...1).contains(state.TextSize),
               VoicePresentationChoice(rawValue: state.VoicePresentation) != nil,
