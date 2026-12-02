@@ -1,0 +1,177 @@
+package main
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"mimac.local/mimac/internal/adapters/textoutput"
+	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictationhistory"
+)
+
+type readyDictationRelay struct {
+	done   chan struct{}
+	native string
+	writes []string
+	closed bool
+	target bool
+	calls  int
+}
+
+func (*readyDictationRelay) Stop()                   {}
+func (r *readyDictationRelay) Done() <-chan struct{} { return r.done }
+func (r *readyDictationRelay) Observed() bool        { return r.native != "" }
+func (r *readyDictationRelay) Close()                { r.closed = true }
+func (r *readyDictationRelay) Settle(text string, current bool) textoutput.DictationRelayResult {
+	r.calls++
+	if r.native != "" {
+		return textoutput.DictationRelayResult{Text: r.native, Observed: true, Delivered: true}
+	}
+	if current && r.target {
+		r.writes = append(r.writes, text)
+	}
+	return textoutput.DictationRelayResult{Text: text, Delivered: current && r.target}
+}
+
+func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
+	const sentence = "本次听写。"
+	samples := []int16{1, -1, 4, 9, -3, 77}
+	for _, tc := range []struct {
+		name                                              string
+		native, receiverStopped, target, keepAudio, newer bool
+	}{
+		{name: "same field observed commit", native: true},
+		{name: "recover from loss through source EOF", receiverStopped: true, target: true, keepAudio: true},
+		{name: "normal drain with no visible commit", target: true},
+		{name: "no writable focus leaves a copy", receiverStopped: true},
+		{name: "older result only updates its row", receiverStopped: true, target: true, newer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			native := tc.native
+			posts := make(chan func(), 2)
+			s := &shell{}
+			s.preferencesState.value.KeepDictationText = true
+			s.preferencesState.value.KeepDictationAudio = tc.keepAudio
+			s.historyJobs = newHistoryJobQueue()
+			s.audioPost = func(f func()) { posts <- f }
+			s.relayTranscriber = func(_ context.Context, rate int, got []int16) (string, error) {
+				if native || rate != 16000 || !slices.Equal(got, samples) {
+					t.Errorf("unexpected transcription rate=%d PCM=%v", rate, got)
+				}
+				return sentence, nil
+			}
+			token := xiaomiRouteSessionToken(t, 1)
+			p := s.beginHistoryPress(token)
+			p.released.Store(true)
+			observer := &readyDictationRelay{done: make(chan struct{}), target: tc.target}
+			if native {
+				observer.native = sentence
+			}
+			close(observer.done)
+			p.relay = observer
+			s.relayPress = p
+			host := &audioSessionHost{}
+			host.historyPresses.Store(token, p)
+			state := bridge.Snapshot{HasSession: true, Session: bridge.SessionSnapshot{Token: token, Phase: bridge.PhaseDraining}}
+			recording := &audiosession.ReceiverPCM{Token: token, SampleRate: 16000, Samples: slices.Clone(samples), Status: audiosession.PCMHistoryComplete}
+			c := audiosession.Completion{Event: bridge.SourceDrained(token), SourceFinished: true, SourcePCMRead: true, Recording: recording}
+			if tc.receiverStopped {
+				c.Event, c.Err, c.Recording, c.ReceiverPCM = bridge.SourceFailed(token), errCompatReceiverStopped, nil, recording
+			}
+			s.finishAudioPress(host, state, token, c)
+			s.finishAudioPress(host, bridge.Snapshot{}, token, audiosession.Completion{Event: c.Event})
+			var next *historyPress
+			if tc.newer {
+				next = s.beginHistoryPress(xiaomiRouteSessionToken(t, 2))
+				s.relayPress = next
+				next.released.Store(true)
+				s.finishDictationOutput(next.token, next, audiosession.Completion{
+					Transcript: &audiosession.Transcript{Token: next.token, Text: "下一句"},
+				}, nil)
+				s.uninsertedDictation = "下一句"
+			}
+			select {
+			case apply := <-posts:
+				apply()
+			case <-time.After(time.Second):
+				t.Fatal("no audio relay completion posted")
+			}
+			wantWrites := 0
+			if tc.target && !tc.newer {
+				wantWrites = 1
+			}
+			if observer.calls != 1 || !observer.closed || len(observer.writes) != wantWrites {
+				t.Fatalf("observer = %+v", observer)
+			}
+			wantCopy := ""
+			if tc.newer {
+				wantCopy = "下一句"
+			} else if !tc.target && !native {
+				wantCopy = sentence
+			}
+			if s.uninsertedDictation != wantCopy {
+				t.Fatalf("copy = %q, want %q", s.uninsertedDictation, wantCopy)
+			}
+			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The original record and its final transcript are serialized in
+			// one history queue, even when the final arrives after another press.
+			wantJobs := 2
+			if next != nil {
+				wantJobs++
+			}
+			if jobs := historyJobCountForTest(s.historyJobs); jobs != wantJobs {
+				t.Fatalf("history jobs = %d, want %d", jobs, wantJobs)
+			}
+			for range wantJobs {
+				runHistoryJobForTest(t, s.historyJobs, store)
+				apply := <-posts
+				apply()
+			}
+			if next != nil {
+				second, err := store.Get(next.id)
+				if err != nil || second.Transcript != "下一句" {
+					t.Fatalf("next history = %+v, %v", second, err)
+				}
+			}
+			row, err := store.Get(p.id)
+			if err != nil || row.Transcript != sentence || row.HasAudio != tc.keepAudio {
+				t.Fatalf("history = %+v, %v", row, err)
+			}
+		})
+	}
+}
+
+func TestRelayCaptionReturnsToLocalAfterNativeDraft(t *testing.T) {
+	ctx := context.Background()
+	first, next := xiaomiRouteSessionToken(t, 1), xiaomiRouteSessionToken(t, 2)
+	var feed voiceInterimFeed
+	feed.SetEnabled(true)
+	feed.Begin(first)
+	feed.allowLocal(ctx, first, true)
+	feed.Publish(first, "本机", "")
+	feed.publishNative(ctx, first, "输入法")
+	feed.Publish(first, "本机持续更新", "")
+	if got := feed.Snapshot(first); got.Tentative != "输入法" {
+		t.Fatalf("native draft = %+v", got)
+	}
+	feed.publishNative(ctx, first, "")
+	if got := feed.Snapshot(first); got.Stable != "本机持续更新" {
+		t.Fatalf("local fallback = %+v", got)
+	}
+	feed.allowLocal(ctx, first, false)
+	if got := feed.Snapshot(first); !got.Clear {
+		t.Fatalf("unverified focus displays %+v", got)
+	}
+	feed.End(first)
+	feed.Begin(next)
+	feed.allowLocal(ctx, first, true)
+	if got := feed.Snapshot(next); got != (voiceInterimDraft{}) {
+		t.Fatalf("old caption reached next press: %+v", got)
+	}
+}

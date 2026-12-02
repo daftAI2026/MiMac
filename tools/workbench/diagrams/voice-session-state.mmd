@@ -28,12 +28,21 @@ flowchart TD
     keepSource -->|物理松开并收到完整尾段| retained["保留一份中断录音，结束会话"]
     draining -->|源正常到达 EOF，且收尾确认接收端停读并返回错误或有音频未接收| retained
     retained --> idle
-    retained -.->|已启用文字留存或本次可安全补回| recovery["同一次完整收音只启动一个本机转写任务"]
-    recovery -->|按原 token 和保存偏好| store["更新该条历史，注明本机转写"]
-    recovery -->|本次仍有编辑器交付资格| destination{"当前目标可验证且未被下一句取代？"}
-    destination -->|符合本工具的写入条件| insert["将结果写入一次"]
-    destination -->|无法安全写入| menu["保留可手动复制的结果"]
-    retained -.->|源已正常结束；原编辑器仍可能提交| receipt["继续接收本按已验证的原框回执"]
+    observers -.->|输入法音频路由| editor["跟踪本按的起始字段、当前焦点和可核实文本基线"]
+    retained -.-> settle["松键与源 EOF 后核对本按提交"]
+    finish -.-> settle
+    editor -.-> settle
+    settle -->|输入法已在最终框提交| store["同一条听写历史按开关保存文字与录音"]
+    settle -->|未确认整句| recovery["完整源 PCM 交给本机转写"]
+    settle -->|确认整句在旧框| destination
+    recovery --> store
+    recovery --> destination{"可写焦点与字段证据仍有效，且没有下一按？"}
+    destination -->|旧框可安全恢复，仅移除确切新增范围| insert["向最终字段尝试写入一次"]
+    destination -->|各框已核实未提交| insert
+    destination -->|目标不安全或原文有改动| menu["本按仍有效时保留可复制文字"]
+    insert --> store
+    insert -->|未确认写入| menu
+    menu --> store
     draining -->|匹配 token 的 SourceDrained| finish["关闭 gate、释放资源并结束会话"]
     tail -->|匹配 token 的 SourceDrained| finish
     preparing -->|失败、断开或超时| cancel

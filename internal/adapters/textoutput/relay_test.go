@@ -1,0 +1,104 @@
+package textoutput
+
+import (
+	"context"
+	"testing"
+)
+
+type relayFixture struct {
+	doc              relayDocument
+	secure           bool
+	writes, removals int
+}
+
+func (f *relayFixture) same(other relayEditor) bool { return f == other }
+func (f *relayFixture) read() (relayDocument, error) {
+	if f.secure {
+		return relayDocument{}, ErrSecureInput
+	}
+	return f.doc, nil
+}
+func (f *relayFixture) remove(before, current relayDocument, text string, destination relayEditor, expected relayDocument) bool {
+	if f.secure || f.doc != current || text == "" {
+		return false
+	}
+	doc, err := destination.read()
+	if err != nil || doc != expected {
+		return false
+	}
+	f.doc = before
+	f.removals++
+	return true
+}
+func (f *relayFixture) insert(expected relayDocument, text string) bool {
+	if f.secure || f.doc != expected {
+		return false
+	}
+	f.doc.value += text
+	f.writes++
+	return true
+}
+func (f *relayFixture) close()                       {}
+func (f *relayFixture) verifyDraft(int, string) bool { return false }
+
+func TestDictationRelay(t *testing.T) {
+	const sentence = "本次听写。"
+	for _, tc := range []struct {
+		name                                                                 string
+		changeFocus, commit, edited, secure, superseded, nativeB, browseAway bool
+		wantDelivered                                                        bool
+		wantA, wantB                                                         string
+		writes, removals                                                     int
+	}{
+		{name: "same-field commits once", commit: true, wantDelivered: true, wantA: "原文" + sentence},
+		{name: "old field commit moves", changeFocus: true, commit: true, wantDelivered: true, wantA: "原文", wantB: sentence, writes: 1, removals: 1},
+		{name: "receiver stopped without a commit", changeFocus: true, wantDelivered: true, wantA: "原文", wantB: sentence, writes: 1},
+		{name: "password focus", changeFocus: true, secure: true, wantA: "原文"},
+		{name: "secure focus preserves verified old commit", changeFocus: true, secure: true, commit: true, wantA: "原文" + sentence},
+		{name: "subsequent press owns output", changeFocus: true, superseded: true, wantA: "原文"},
+		{name: "user changed old field after commit", changeFocus: true, commit: true, edited: true, wantA: "原文已修改"},
+		{name: "input method already committed to B", changeFocus: true, nativeB: true, wantDelivered: true, wantA: "原文", wantB: sentence},
+		{name: "user returns to start field", commit: true, browseAway: true, wantDelivered: true, wantA: "原文" + sentence},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &relayFixture{doc: relayDocument{value: "原文", start: 2}}
+			b := &relayFixture{}
+			var relay relayTarget
+			relay.observe(context.Background(), a, false)
+			if tc.commit {
+				original := a.doc
+				a.doc = relayDocument{value: "原文" + sentence, start: 2, marked: sentence, composing: true}
+				relay.observe(context.Background(), a, false)
+				a.doc = original
+			}
+			if tc.changeFocus || tc.browseAway {
+				relay.observe(context.Background(), b, false)
+			}
+			focus := a
+			if tc.changeFocus {
+				focus = b
+			}
+			if tc.commit {
+				a.doc = relayDocument{value: "原文" + sentence, start: 7}
+			}
+			if tc.nativeB {
+				b.doc = relayDocument{value: sentence, start: 5}
+			}
+			relay.observe(context.Background(), focus, true)
+			if tc.edited {
+				a.doc = relayDocument{value: "原文已修改", start: 5}
+			}
+			b.secure = tc.secure
+			relay.observe(context.Background(), focus, true)
+			fallback := sentence
+			if tc.commit {
+				fallback = ""
+			}
+			result := relay.settle(fallback, !tc.superseded)
+			if result.Text != sentence || result.Delivered != tc.wantDelivered || a.doc.value != tc.wantA ||
+				b.doc.value != tc.wantB || a.removals != tc.removals || a.writes+b.writes != tc.writes {
+				t.Fatalf("result=%+v, A=%+v, B=%+v", result, a, b)
+			}
+		})
+	}
+}

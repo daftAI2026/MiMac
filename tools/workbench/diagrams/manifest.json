@@ -113,7 +113,7 @@
   {
     "id": "voice-session-state",
     "title": "核心语音会话状态机",
-    "summary": "Core 以完整 SessionToken 管理 admission、Preparing、Capturing、Draining 与本地取消，按 token 匹配回调并释放迟到资源。Core 回到 idle 或 SourceDrained 不代表目标已识别、提交或撤回排队结果。 点阵字幕观察按同一完整 SessionToken 绑定；松键进入 Draining、取消或替换会话时撤销观察并清空字幕。 豆包启动期间接收图短暂空闲时沿用原就绪时限，复核同一进程和输入设备。恢复后续送尚未交付的音频，保留用户的按压和已投递位置。按住期间确认停读后释放识别快捷键，收音持续到匹配松键和源尾段。松键后才确认停读时，音源正常到达 EOF 且接收端排空报停或有未接收的样本，才保留该句供恢复。接收端正常排空且样本已全部交付时走普通结束。完整录音暂存内存，用户可从菜单栏存储。确认切换编辑器后，后台使用已安装的本机模型恢复文字，明确切换到另一可写字段且未开始下一按时，可在最终位置交付；不能安全写入时保留菜单取回。",
+    "summary": "Core 以完整 SessionToken 管理 admission、Preparing、Capturing、Draining 与取消。按住期间确认停读后释放识别快捷键，源 PCM 延续至匹配松键和 EOF。输入法音频路由另按同一令牌观察编辑器，松键清除中间字幕，源结束后用有界窗口核对提交。已确认的最终框提交无需重写。旧框仅在新增范围、基线和目标仍核实的情况下尝试撤回和迁移。缺少可归属的整句时，完整源 PCM 交本机模型转写。会话被下一按取代后只更新原历史，无法安全交付的最新结果可从菜单复制。原生写入回执与真实应用验收分别核对。",
     "sourcePaths": [
       "internal/bridge/core.go",
       "internal/bridge/action.go",
@@ -127,6 +127,11 @@
       "cmd/mimac/live_audio.go",
       "cmd/mimac/live_audio_recovery_test.go",
       "cmd/mimac/audio_sessions.go",
+      "cmd/mimac/dictation_relay.go",
+      "cmd/mimac/dictation_relay_test.go",
+      "internal/adapters/textoutput/relay.go",
+      "internal/adapters/textoutput/relay_darwin.go",
+      "internal/adapters/textoutput/relay_test.go",
       "cmd/mimac/doubao_editor_recovery.go",
       "cmd/mimac/interrupted_dictation.go",
       "cmd/mimac/interrupted_transcription.go",

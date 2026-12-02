@@ -42,3 +42,5 @@ func (unsupportedNative) capture(context.Context, captureRequest) (snapshot, err
 }
 func (unsupportedNative) insert(snapshot, string) error { return ErrUnsupported }
 func (unsupportedNative) close(snapshot) error          { return nil }
+
+func captureRelayEditor(int32) (relayEditor, bool) { return nil, false }

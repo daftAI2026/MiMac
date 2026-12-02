@@ -24,6 +24,7 @@ type historyPress struct {
 	token                 bridge.SessionToken
 	released              atomic.Bool
 	awaitingCommit        atomic.Bool
+	relay                 dictationRelayObserver
 	observed              context.Context
 	cancel                context.CancelFunc
 	finalText             string
@@ -38,6 +39,8 @@ type historyPress struct {
 type dictationCommitWatcher func(context.Context, func() bool, func(string), func(string), func(bool))
 
 type dictationHistoryState struct {
+	relayPress                          *historyPress
+	relayTranscriber                    dictationRelayTranscriber
 	clipboardPress                      *historyPress // The most recent press opted in to leaving its final on the pasteboard.
 	clipboardWrite                      func(string) error
 	historyObserved                     *historyPress
@@ -151,17 +154,19 @@ func (q *historyJobQueue) close() {
 }
 
 func (s *shell) beginHistoryPress(token bridge.SessionToken) *historyPress {
-	return s.beginHistoryPressWithObserver(token, textoutput.WatchDictationCommitWithEligibility)
+	return s.beginHistoryPressWithObserver(token, nil)
 }
 
 func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch dictationCommitWatcher) *historyPress {
+	s.supersedeDictationRelay()
 	s.stopHistoryObservation()
 	s.clipboardPress = nil
 	prefs := s.preferencesState.value
 	tool := s.selectedVoiceTool()
 	native := voiceToolUsesNativeMarkedText(tool) && tool.id == s.liveAudio.toolID && token.Device().Generation() == s.liveAudio.generation
 	captions := s.voiceOverlay.interim.PartialsEnabled()
-	if !prefs.KeepDictationText && !prefs.KeepDictationAudio && !prefs.CopyDictationToClipboard && !(native && captions) {
+	relay := native && watch == nil && s.audioSession != nil
+	if !prefs.KeepDictationText && !prefs.KeepDictationAudio && !prefs.CopyDictationToClipboard && !relay && !(native && captions) {
 		return nil
 	}
 	press := &historyPress{token: token, start: time.Now(), text: prefs.KeepDictationText, audio: prefs.KeepDictationAudio,
@@ -181,9 +186,16 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 	if tool != nil {
 		press.toolID, press.toolName, press.direct = tool.id, tool.name, tool.directText
 	}
-	if native && (press.text || captions || s.clipboardPress == press) {
+	if native && (relay || press.text || captions || s.clipboardPress == press) {
 		press.observed, press.cancel = context.WithCancel(context.Background())
 		s.historyObserved = press
+		if relay {
+			s.beginDictationRelay(press)
+			return press
+		}
+		if watch == nil {
+			watch = textoutput.WatchDictationCommitWithEligibility
+		}
 		post := s.audioPost
 		if post == nil {
 			post = mygo.RunOnMain
@@ -278,7 +290,7 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 		if !awaitingCommit {
 			press.cancel()
 		} else {
-			time.AfterFunc(2*time.Second, func() {
+			time.AfterFunc(dictationCommitWindow, func() {
 				press.awaitingCommit.Store(false)
 				press.cancel()
 			})

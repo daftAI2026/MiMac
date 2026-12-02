@@ -14,10 +14,13 @@ import (
 // one current Core session. Provider callbacks may publish from a worker;
 // presentation reads the same bounded snapshot from the UI thread.
 type voiceInterimFeed struct {
-	mu      sync.RWMutex
-	enabled bool
-	token   bridge.SessionToken
-	draft   voiceInterimDraft
+	mu           sync.RWMutex
+	enabled      bool
+	token        bridge.SessionToken
+	draft        voiceInterimDraft
+	native       voiceInterimDraft
+	localAllowed bool
+	relay        bool
 }
 
 type voiceInterimDraft struct {
@@ -37,7 +40,7 @@ func (f *voiceInterimFeed) SetEnabled(enabled bool) {
 	if !enabled {
 		f.enabled = false
 		f.token = bridge.SessionToken{}
-		f.draft = voiceInterimDraft{}
+		f.clearDrafts()
 		return
 	}
 	if f.enabled {
@@ -53,12 +56,46 @@ func (f *voiceInterimFeed) Begin(token bridge.SessionToken) {
 	defer f.mu.Unlock()
 	if token == (bridge.SessionToken{}) || token.ID() == 0 {
 		f.token = bridge.SessionToken{}
-		f.draft = voiceInterimDraft{}
+		f.clearDrafts()
 		return
 	}
 	if f.token != token {
 		f.token = token
-		f.draft = voiceInterimDraft{}
+		f.clearDrafts()
+	}
+}
+
+// clearDrafts runs with the feed lock held.
+func (f *voiceInterimFeed) clearDrafts() {
+	f.draft = voiceInterimDraft{}
+	f.native = voiceInterimDraft{}
+	f.localAllowed = false
+	f.relay = false
+}
+
+// Relay captions keep the local reader warm while the input method supplies
+// a verified composition. Losing writable focus hides both immediately.
+func (f *voiceInterimFeed) allowLocal(ctx context.Context, token bridge.SessionToken, safe bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.enabled || f.token != token || ctx.Err() != nil {
+		return
+	}
+	f.relay, f.localAllowed = true, safe
+	if !safe {
+		f.native = voiceInterimDraft{}
+	}
+}
+
+func (f *voiceInterimFeed) publishNative(ctx context.Context, token bridge.SessionToken, text string) {
+	draft, valid := boundVoiceInterim("", text)
+	if !valid {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.enabled && f.token == token && f.relay && f.localAllowed && ctx.Err() == nil {
+		f.native = draft
 	}
 }
 
@@ -116,6 +153,17 @@ func (f *voiceInterimFeed) Snapshot(token bridge.SessionToken) voiceInterimDraft
 	if token == (bridge.SessionToken{}) || f.token != token {
 		return voiceInterimDraft{}
 	}
+	if f.relay {
+		if !f.localAllowed {
+			return voiceInterimDraft{Clear: true}
+		}
+		if f.native.Tentative != "" {
+			return f.native
+		}
+		if f.native.Clear && f.draft == (voiceInterimDraft{}) {
+			return f.native
+		}
+	}
 	return f.draft
 }
 
@@ -126,7 +174,7 @@ func (f *voiceInterimFeed) End(token bridge.SessionToken) {
 	defer f.mu.Unlock()
 	if token != (bridge.SessionToken{}) && f.token == token {
 		f.token = bridge.SessionToken{}
-		f.draft = voiceInterimDraft{}
+		f.clearDrafts()
 	}
 }
 
@@ -134,7 +182,7 @@ func (f *voiceInterimFeed) End(token bridge.SessionToken) {
 func (f *voiceInterimFeed) Clear() {
 	f.mu.Lock()
 	f.token = bridge.SessionToken{}
-	f.draft = voiceInterimDraft{}
+	f.clearDrafts()
 	f.mu.Unlock()
 }
 

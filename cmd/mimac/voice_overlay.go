@@ -19,14 +19,14 @@ import (
 // This is a render snapshot. Core and the existing PCM owner remain the only
 // sources of session identity, phase and input level.
 type voiceOverlayFrame struct {
-	Visible          bool
-	Token            bridge.SessionToken
-	Phase            bridge.Phase
-	Label            string
-	DB               float32
-	CenteredRMS      float32
-	Spectrum         siriglass.Spectrum
-	Input            siriglass.InputState
+	Visible            bool
+	Token              bridge.SessionToken
+	Phase              bridge.Phase
+	Label              string
+	DB                 float32
+	CenteredRMS        float32
+	Spectrum           siriglass.Spectrum
+	Input              siriglass.InputState
 	DotAtBottom        bool
 	DotSaturationSet   bool
 	DotSaturation      float32 // 0..2.5 multiplier when DotSaturationSet; default 1.0.
@@ -326,10 +326,11 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		if snapshot.Session.Phase == bridge.PhaseDraining {
 			if !state.captionSealed {
 				draft := state.interim.Snapshot(token)
+				if press := s.historyObserved; press != nil && press.token == token && press.relay != nil {
+					draft = voiceInterimDraft{Clear: true}
+				}
 				cacheVoiceCaptionDraft(state, draft)
 				state.captionSealed = true
-				// Stop caption sources at release. Their last token-scoped snapshot
-				// remains in the view projection while Core owns the drain.
 				s.endVoiceInterim()
 			}
 			frame.InterimStable, frame.InterimTentative = state.captionDraft.Stable, state.captionDraft.Tentative

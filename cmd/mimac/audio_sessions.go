@@ -73,7 +73,9 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 		}
 		h.prepareMu.Lock()
 		if val, ok := h.historyPresses.LoadAndDelete(e.Token); ok {
-			if p := val.(*historyPress); p.cancel != nil && !p.awaitingCommit.Load() {
+			p := val.(*historyPress)
+			p.retireRelay()
+			if p.cancel != nil && !p.awaitingCommit.Load() {
 				// A successful completion opens the bounded settlement window in
 				// storeHistoryCompletion. Keep that exact-field observer alive only
 				// for this confirmed drain; cancellation paths retire it immediately.
@@ -219,7 +221,8 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 				// its retention policy after the host publishes that same admission.
 				host.prepareMu.Lock()
 				if record, ok := host.historyPresses.Load(token); ok {
-					resources.RetainRecording = record.(*historyPress).audio
+					press := record.(*historyPress)
+					resources.RetainRecording = press.audio || (press.relay != nil && resources.SampleRate == 16000)
 				}
 				host.prepareMu.Unlock()
 				if s.sourceCheck != nil {
@@ -439,7 +442,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				accepted := s.acceptInterruptedRecording(completion, before)
 				if completion.Event == bridge.SourceFailed(completionToken) || completion.Event == bridge.SourceDrained(completionToken) {
 					origin, left := host.interruptedFocus.take(completionToken)
-					if accepted && !completion.CleanupFailed && retainSourceAfterReceiverLoss(completion.Err) {
+					if accepted && (history == nil || history.relay == nil) && !completion.CleanupFailed && retainSourceAfterReceiverLoss(completion.Err) {
 						canDeliver := func() bool {
 							return origin != nil && errors.Is(completion.Err, errCompatReceiverStopped) && interruptedRecoveryEligible(host.toolID, left, origin.ClassifyCurrentField())
 						}

@@ -105,6 +105,9 @@ func (s *shell) finishAudioPress(host *audioSessionHost, current bridge.Snapshot
 		}
 		return nil, dictationNoDelivery, nil
 	}
+	if press != nil && press.relay != nil {
+		s.settleAudioRelay(press, c, s.audioPost)
+	}
 	var deliver func(bridge.SessionToken, string) error
 	if active && current.Session.Phase == bridge.PhaseDraining && current.Session.Binding.Policy() == bridge.PolicyAudio {
 		deliver = host.deliver
