@@ -8,6 +8,32 @@ import (
 	"unsafe"
 )
 
+func TestWeTypeExactWindowLookupUsesSingleIDDescription(t *testing.T) {
+	const id = uint32(42)
+	var described bool
+	probe := darwinPresentationProbe{api: &presentationNativeAPI{
+		windowList: func(uint32, uint32) uintptr {
+			t.Error("optionIncludingWindow can omit an ordered-out window")
+			return 0
+		},
+		cfArrayCreate: func(_ uintptr, ids *uintptr, count int64, callbacks uintptr) uintptr {
+			if *ids != uintptr(id) || count != 1 || callbacks != 0 {
+				t.Fatalf("expected one raw CGWindowID, got %d with count %d and callbacks %d", *ids, count, callbacks)
+			}
+			return 1
+		},
+		windowDescriptions: func(list uintptr) uintptr {
+			described = list == 1
+			return 2
+		},
+		cfArrayCount: func(uintptr) int64 { return 0 },
+		cfRelease:    func(uintptr) {},
+	}}
+	if _, found, err := probe.WindowByID(17, id); found || err != nil || !described {
+		t.Fatalf("exact lookup: found=%t err=%v described=%t", found, err, described)
+	}
+}
+
 func TestPromptWindowDescriptionIncludesExistingOwnerForGeometryJoin(t *testing.T) {
 	got := mergeWindowIDs([]uintptr{40, 41}, []uintptr{39, 41, 42}, []uintptr{32, 39})
 	if want := []uintptr{40, 41, 39, 42, 32}; !slices.Equal(got, want) {

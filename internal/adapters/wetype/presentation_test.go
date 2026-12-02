@@ -250,6 +250,101 @@ func TestWeTypePromptReusesRecorderAfterOrderOutAndRestore(t *testing.T) {
 	}
 }
 
+func TestWeTypeMaintainedLeaseRequiresStableOrderOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		probe := newRecordingProbe()
+		baseline := captureWeTypePromptBaseline(t, probe)
+		original := testWeTypeWindow(52574, 4162, 200, 130, true, nil)
+		probe.setWindow(original)
+		lease, _, err := baseline.Suppress(context.Background())
+		if err != nil || lease == nil {
+			t.Fatalf("Suppress() = (%v, %v), want lease", lease, err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		end, done := make(chan struct{}), make(chan error, 1)
+		go func() { done <- lease.Maintain(ctx, end) }()
+		close(end)
+		synctest.Wait()
+		time.Sleep(240 * time.Millisecond)
+		parked := probe.window(original.ID)
+		parked.OnScreen = false
+		probe.setWindow(parked)
+		time.Sleep(20 * time.Millisecond)
+		parked.OnScreen = true
+		probe.setWindow(parked)
+		time.Sleep(250 * time.Millisecond)
+		if got := probe.writeCount(); got != 1 {
+			t.Errorf("brief order-out caused %d position writes, want only the initial park", got)
+		}
+		parked.OnScreen = false
+		probe.setWindow(parked)
+		time.Sleep(time.Second)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("stable order-out did not retire the lease")
+		}
+		if got := probe.window(original.ID); probe.writeCount() != 2 || got.OnScreen || got.Position != original.Position {
+			t.Fatalf("stable order-out did not restore the hidden recorder: %+v", got)
+		}
+	})
+}
+
+func TestWeTypeDismissalRevalidatesAtPositionWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		probe := &reopeningRecordingProbe{recordingProbe: newRecordingProbe()}
+		baseline, err := captureRecordingBarPromptBaselineWithProbe(4162, func() error { return nil }, probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder := testWeTypeWindow(52574, 4162, 200, 130, true, nil)
+		probe.setWindow(recorder)
+		lease, _, err := baseline.window.suppressWithPrepaint(context.Background())
+		if err != nil || lease == nil {
+			t.Fatalf("Suppress() = (%v, %v), want lease", lease, err)
+		}
+		parked := probe.window(recorder.ID)
+		parked.OnScreen = false
+		probe.setWindow(parked)
+		// Simulate order-front during the AX geometry read, after CG
+		// confirmed the previous off-screen observation.
+		probe.reopen = recorder.ID
+		done := make(chan error, 1)
+		go func() { done <- lease.RestoreAfterDismissal(context.Background()) }()
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		if got := probe.window(recorder.ID); !got.OnScreen || probe.writeCount() != 1 || lease.IsReleased() {
+			t.Errorf("order-front lost the parked lease: onscreen=%t writes=%d released=%t", got.OnScreen, probe.writeCount(), lease.IsReleased())
+		}
+		probe.setWindow(parked)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if got := probe.window(recorder.ID).Position; got != recorder.Position {
+			t.Fatalf("restore after later dismissal = %+v, want %+v", got, recorder.Position)
+		}
+	})
+}
+
+type reopeningRecordingProbe struct {
+	*recordingProbe
+	reopen uint32
+}
+
+func (p *reopeningRecordingProbe) Position(element uintptr) (windowlease.Point, error) {
+	if p.reopen != 0 {
+		w := p.window(p.reopen)
+		w.OnScreen = true
+		p.setWindow(w)
+		p.reopen = 0
+	}
+	return p.recordingProbe.Position(element)
+}
+
 func TestWeTypePromptDiscoversLateReusedRecorderWithoutCreationNotice(t *testing.T) {
 	for _, name := range []string{"reused recorder", "ordinary candidate"} {
 		t.Run(name, func(t *testing.T) {

@@ -29,6 +29,7 @@ type deviceCoordinator struct {
 	cancelDrainingVoice   func(bridge.SessionToken)
 	resolveLocalVoice     func() (bridge.Binding, bool, error)
 	beforeAudioStart      func() error
+	afterVoiceShortcut    func(bridge.SessionToken)
 	deferredVoice         *deferredVoicePress
 	failureID             uint64
 	submitted             uint64

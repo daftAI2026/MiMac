@@ -25,6 +25,7 @@ const (
 	// Keep the visible plate this far above the work area's lower edge.
 	voiceDotBottomGap = 24
 	voiceDotPeriod    = time.Second / 60
+	voiceDotExitLimit = time.Second
 )
 
 type voiceDotDimensions struct {
@@ -53,6 +54,9 @@ type voiceDotView struct {
 	dotDims, appliedDims      voiceDotDimensions
 	token                     bridge.SessionToken
 	epoch, previousPaint      time.Time
+	exitTimer                 *time.Timer
+	exitGeneration            uint64
+	runOnMain                 func(func())
 	started, submitted, ended bool
 	finishedSuccessfully      bool
 	visible, closed, reduce   bool
@@ -76,7 +80,7 @@ func openVoiceDotView(read func() voiceOverlayFrame, library string) (voiceOverl
 	if err != nil {
 		return nil, err
 	}
-	v := &voiceDotView{read: read, model: model, renderer: renderer, newCaption: newVoiceCaptionView}
+	v := &voiceDotView{read: read, model: model, renderer: renderer, newCaption: newVoiceCaptionView, runOnMain: mygo.RunOnMain}
 	v.window = mygo.NewWindow(voiceHUDPanel("点阵语音条", voiceDotWidth, voiceDotHeight, ui.View(v.draw)))
 	return v, nil
 }
@@ -88,6 +92,7 @@ func (v *voiceDotView) Update(frame voiceOverlayFrame) error {
 	if !frame.Visible {
 		return v.Hide()
 	}
+	v.cancelExit()
 	now := time.Now()
 	dims := frame.dotDimensions()
 	v.syncDimensions(dims)
@@ -296,14 +301,7 @@ func (v *voiceDotView) draw(c *ui.Context) {
 				p.After(min(interval, v.captionFadeStarted.Add(voiceCaptionFade).Sub(now)))
 				return
 			}
-			v.clearCaption()
-			v.visible = false
-			v.previousPaint = time.Time{}
-			v.token = bridge.SessionToken{}
-			v.finishedSuccessfully = false
-			if v.window != nil {
-				v.window.Hide()
-			}
+			v.hidePanel()
 			return
 		}
 		// The live dots use a dark plate in either system appearance.
@@ -337,17 +335,60 @@ func (v *voiceDotView) invalidate() {
 }
 
 func (v *voiceDotView) Hide() error {
-	if v.sessionVisible {
-		v.sessionVisible = false
-		v.invalidate()
-	}
 	// The dot may finish its neutral exit on the next paint, but text is never
 	// retained after the active voice owner disappears. A confirmed final
 	// remains for its existing short caption fade on either neutral or success exit.
 	if v.captionFinalToken == (bridge.SessionToken{}) || v.captionFinalToken != v.token {
 		v.clearCaption()
 	}
+	if !v.sessionVisible {
+		return nil
+	}
+	v.sessionVisible = false
+	if !v.visible {
+		return nil
+	}
+	if v.previousPaint.IsZero() && !v.ended && v.captionFinalToken == (bridge.SessionToken{}) {
+		v.hidePanel()
+		return nil
+	}
+	v.invalidate()
+	// Invalidation and animation frames can be suspended by the compositor.
+	// A one-shot main-thread deadline also closes the panel in that case.
+	generation := v.exitGeneration
+	if post := v.runOnMain; post != nil {
+		v.exitTimer = time.AfterFunc(voiceDotExitLimit, func() {
+			post(func() {
+				if v.exitGeneration == generation {
+					v.hidePanel()
+				}
+			})
+		})
+	}
 	return nil
+}
+
+func (v *voiceDotView) cancelExit() {
+	if v.exitTimer != nil {
+		v.exitTimer.Stop()
+		v.exitTimer = nil
+		v.exitGeneration++
+	}
+}
+
+func (v *voiceDotView) hidePanel() {
+	v.cancelExit()
+	if v.started && !v.ended {
+		v.retire(time.Now())
+	}
+	v.clearCaption()
+	v.visible = false
+	v.previousPaint = time.Time{}
+	v.token = bridge.SessionToken{}
+	v.finishedSuccessfully = false
+	if v.window != nil {
+		v.window.Hide()
+	}
 }
 
 func (v *voiceDotView) Close() error {
@@ -356,6 +397,7 @@ func (v *voiceDotView) Close() error {
 	}
 	var err error
 	if !v.closed {
+		v.cancelExit()
 		v.closed, v.visible = true, false
 		if v.window != nil && !v.window.IsDestroyed() {
 			v.window.Hide()
