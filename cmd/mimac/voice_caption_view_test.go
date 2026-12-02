@@ -176,11 +176,13 @@ func TestVoiceDotDrawRendersCustomDimensionsWithoutBorderClipping(t *testing.T) 
 				read:     func() voiceOverlayFrame { return frame },
 			}
 			now := time.Now()
+			v.project(frame, now, false)
 			for step := range 90 {
 				v.advance(now.Add(time.Duration(step)*voiceDotPeriod), frame, false)
 			}
 			if tc.phase == bridge.PhaseDraining {
 				frame.Phase = bridge.PhaseDraining
+				v.project(frame, now.Add(90*voiceDotPeriod), false)
 				for step := 90; step < 180; step++ {
 					v.advance(now.Add(time.Duration(step)*voiceDotPeriod), frame, false)
 				}
@@ -379,12 +381,14 @@ func TestConfirmedFinalFadesOnNeutralExitWithoutSuccessPose(t *testing.T) {
 	view.selectToken(token, start)
 	view.caption = caption
 	drain := voiceOverlayFrame{Visible: true, ShowLiveText: true, Token: token, Phase: bridge.PhaseDraining}
+	view.project(drain, start, true)
 	view.advance(start, drain, true)
 	if !view.presentFinal(token, "confirmed but not inserted") {
 		t.Fatal("visible draining token rejected final text")
 	}
 	idle := voiceOverlayFrame{ShowLiveText: true, InterimClear: true}
-	view.advance(start.Add(time.Second), idle, true)
+	view.retire(start.Add(time.Second))
+	view.step(start.Add(time.Second), true)
 	if view.model.Snapshot().Pose.Done != 0 || view.model.Snapshot().Pose.Fail > 0 {
 		t.Fatal("neutral exit reported text delivery as a successful or failed dot result")
 	}

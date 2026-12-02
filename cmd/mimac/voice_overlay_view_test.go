@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,53 +14,111 @@ import (
 func TestVoiceDotShortPressHidesWithoutAnotherPaint(t *testing.T) {
 	for _, reduce := range []bool{false, true} {
 		for _, tc := range []struct {
-			name  string
-			phase bridge.Phase
-			hold  time.Duration
-			paint bool
+			name           string
+			phase          bridge.Phase
+			hold           time.Duration
+			paint          bool
+			settled        bool
+			drainOnRelease bool
 		}{
-			{"before first paint", bridge.PhasePreparing, 10 * time.Millisecond, false},
-			{"preparing", bridge.PhasePreparing, 50 * time.Millisecond, true},
-			{"capturing", bridge.PhaseCapturing, 150 * time.Millisecond, true},
-			{"draining", bridge.PhaseDraining, 300 * time.Millisecond, true},
+			{"before first paint", bridge.PhasePreparing, 10 * time.Millisecond, false, false, false},
+			{"preparing", bridge.PhasePreparing, 50 * time.Millisecond, true, false, false},
+			{"capturing", bridge.PhaseCapturing, 150 * time.Millisecond, true, false, false},
+			{"external IME ends in drain", bridge.PhaseCapturing, 200 * time.Millisecond, true, false, true},
+			{"static wait has stopped", bridge.PhaseDraining, time.Second, true, true, false},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run(tc.name+"/reduce="+strconv.FormatBool(reduce), func(t *testing.T) {
 				v := testDotView(t)
 				token := voiceInterimTestToken(t, 1)
 				synctest.Test(t, func(t *testing.T) {
 					onMain := make(chan func(), 1)
 					v.runOnMain = func(fn func()) { onMain <- fn }
 					now := time.Now()
-					v.selectToken(token, now)
-					v.sessionVisible = true
+					frame := voiceOverlayFrame{Token: token, Visible: true, Phase: tc.phase}
+					v.project(frame, now, reduce)
+					if !v.started || (frame.Phase == bridge.PhaseDraining) != v.submitted {
+						t.Fatal("presentation edge did not reach the model before paint")
+					}
 					if tc.paint {
-						frame := voiceOverlayFrame{Token: token, Visible: true, Phase: tc.phase}
 						for elapsed := time.Duration(0); elapsed < tc.hold; elapsed += voiceDotPeriod {
 							v.advance(now.Add(elapsed), frame, reduce)
 						}
 					}
+					if tc.settled && v.needsFrame(frame, v.model.Snapshot().Pose) {
+						t.Fatal("fixture did not reach the static waiting pose")
+					}
 					time.Sleep(tc.hold)
+					if tc.drainOnRelease {
+						frame.Phase = bridge.PhaseDraining
+						v.project(frame, time.Now(), reduce)
+						if !v.submitted {
+							t.Fatal("drain did not submit before paint")
+						}
+					}
 					if err := v.Hide(); err != nil {
 						t.Fatal(err)
 					}
 					if !tc.paint && v.visible {
 						t.Error("unpainted panel stayed visible after Hide")
 					}
-					// An occluded or suspended overlay might not receive the requested frame.
-					time.Sleep(time.Second)
-					synctest.Wait()
-					select {
-					case hide := <-onMain:
-						hide()
-					default:
+					if tc.paint && !v.visible {
+						t.Error("painted neutral exit skipped the model's fade")
 					}
-					if v.visible {
-						t.Fatal("panel kept ownership despite session end and no subsequent paints")
+					if tc.paint && !v.ended {
+						t.Error("Hide did not deliver cancellation before paint")
+					}
+					for range 45 {
+						time.Sleep(2 * voiceDotPeriod)
+						synctest.Wait()
+						select {
+						case tick := <-onMain:
+							tick()
+						default:
+						}
+						if !v.visible {
+							break
+						}
+					}
+					pose := v.model.Snapshot().Pose
+					if v.visible || v.exitTimer != nil || pose.Opacity >= 0.002 || pose.Done != 0 || pose.Fail != 0 {
+						t.Fatalf("neutral exit did not settle without a paint: visible=%v pose=%+v", v.visible, pose)
 					}
 				})
 			})
 		}
 	}
+}
+
+func TestVoiceDotNewPressSupersedesQueuedExit(t *testing.T) {
+	v := testDotView(t)
+	a, b := voiceInterimTestToken(t, 1), voiceInterimTestToken(t, 2)
+	synctest.Test(t, func(t *testing.T) {
+		onMain := make(chan func(), 1)
+		v.runOnMain = func(fn func()) { onMain <- fn }
+		first := voiceOverlayFrame{Visible: true, Token: a, Phase: bridge.PhaseCapturing}
+		v.project(first, time.Now(), false)
+		v.advance(time.Now(), first, false)
+		time.Sleep(10 * time.Millisecond)
+		if err := v.Hide(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		var stale func()
+		select {
+		case stale = <-onMain:
+		default:
+			t.Fatal("first exit did not wake independently of paint")
+		}
+		second := voiceOverlayFrame{Visible: true, Token: b, Phase: bridge.PhaseCapturing}
+		v.project(second, time.Now(), false)
+		v.advance(time.Now(), second, false)
+		before := v.model.Snapshot().Pose
+		stale()
+		if !v.visible || v.ended || v.token != b || v.model.Snapshot().Pose != before {
+			t.Fatal("a queued exit changed the next press")
+		}
+	})
 }
 
 func TestVoiceOverlayRootHasNoOpaqueBackdrop(t *testing.T) {
@@ -112,7 +171,7 @@ func TestVoiceOverlayMeterClockFollowsVisibilityAndMotion(t *testing.T) {
 	}
 }
 
-func TestVoiceDotStopsSchedulingInWaitAndAfterExit(t *testing.T) {
+func TestVoiceDotStopsSchedulingInWaitAndWakesForCapture(t *testing.T) {
 	for _, reduce := range []bool{false, true} {
 		for _, phase := range []bridge.Phase{bridge.PhasePreparing, bridge.PhaseDraining} {
 			v := testDotView(t)
@@ -124,6 +183,7 @@ func TestVoiceDotStopsSchedulingInWaitAndAfterExit(t *testing.T) {
 			frame := voiceOverlayFrame{Visible: true, Phase: phase, Token: voiceInterimTestToken(t, 1)}
 			reads := 0
 			v.read = func() voiceOverlayFrame { reads++; return frame }
+			v.project(frame, time.Now(), reduce)
 			window := ui.NewTesterWith(v.draw, 12, 12, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: reduce}})
 			window.Advance(2 * time.Second)
 			pose := v.model.Snapshot().Pose
@@ -139,21 +199,11 @@ func TestVoiceDotStopsSchedulingInWaitAndAfterExit(t *testing.T) {
 			if phase == bridge.PhaseDraining {
 				frame.Token = voiceInterimTestToken(t, 2)
 			}
+			v.project(frame, time.Now(), reduce)
 			window.Frame()
 			window.Advance(150 * time.Millisecond)
 			if got := v.model.Snapshot().Pose.Clock; (got == 0) != reduce || reads <= settled+1 {
 				t.Fatalf("capture did not restart with reduce=%t, clock=%v, reads=%d", reduce, got, reads-settled)
-			}
-			frame.Visible = false
-			window.Frame() // The explicit session-end wake in the native view.
-			window.Advance(2 * time.Second)
-			if v.visible {
-				t.Fatal("session end did not retire the panel")
-			}
-			retired := reads
-			window.Advance(time.Second)
-			if reads != retired {
-				t.Fatalf("hidden HUD scheduled %d extra frames", reads-retired)
 			}
 		}
 	}

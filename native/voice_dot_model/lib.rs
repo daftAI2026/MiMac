@@ -263,18 +263,14 @@ mod tests {
     }
 
     #[test]
-    fn a_completed_job_has_minimum_processing_dwell_then_hides() {
+    fn a_fast_job_completes_on_the_next_step_then_hides() {
         let mut model = IndicatorModel::new();
         model.start(0.0, false);
         model.submit(12, 0.05);
         model.complete_job(12, 0.10);
-        tick(&mut model, 0.20, 1.0 / 60.0);
-        assert_eq!(model.status(), Some("Transcribing"));
-        for n in 13..40 {
-            tick(&mut model, n as f64 / 60.0, 1.0 / 60.0);
-        }
+        assert!(tick(&mut model, 0.10, 1.0 / 60.0));
         assert_eq!(model.pose().done, 1.0);
-        for n in 40..200 {
+        for n in 7..200 {
             tick(&mut model, n as f64 / 60.0, 1.0 / 60.0);
         }
         assert!(!model.active());
@@ -287,15 +283,13 @@ mod tests {
         model.submit(7, 0.010);
         model.complete_job(7, 0.010);
 
-        tick(&mut model, 0.209_999_999, 1.0 / 60.0);
-        assert_eq!(model.status(), Some("Transcribing"));
-        tick(&mut model, 0.210, 1.0 / 60.0);
+        tick(&mut model, 0.010, 1.0 / 60.0);
         assert_eq!(model.pose().done, 1.0);
-
-        tick(&mut model, 0.309_999_999, 1.0 / 60.0);
-        assert!(model.active());
-        tick(&mut model, 0.310, 1.0 / 60.0);
-        assert_eq!(model.status(), None);
+        tick(&mut model, 0.060, 1.0 / 20.0);
+        tick(&mut model, 0.109_999_999, 1.0 / 20.0);
+        let before_collapse = model.pose().opacity;
+        tick(&mut model, 0.110, 1.0 / 20.0);
+        assert!(model.pose().opacity < before_collapse);
     }
 
     #[test]

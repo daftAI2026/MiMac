@@ -5,7 +5,6 @@ use super::dot_scope::{self, Frame, Pose, Scope, Stage, Tuning};
 use super::hud_placement::Island;
 
 const SILENT: f32 = -120.0;
-const PROCESSING_MIN_DURATION: Duration = Duration::from_millis(200);
 const COMPLETED_VISIBLE_DURATION: Duration = Duration::from_millis(100);
 const EARS_COMPLETED_VISIBLE_DURATION: Duration = Duration::from_millis(700);
 const FAILED_VISIBLE_DURATION: Duration = Duration::from_millis(600);
@@ -15,22 +14,10 @@ const FIELD_EDGE_FADE: f32 = 3.0;
 #[derive(Debug, Eq, PartialEq)]
 enum HudState {
     Hidden,
-    Recording {
-        jobs: BTreeSet<u64>,
-    },
-    Transcribing {
-        jobs: BTreeSet<u64>,
-        working_since: Instant,
-    },
-    Completing {
-        working_since: Instant,
-    },
-    Completed {
-        started: Instant,
-    },
-    Failed {
-        started: Instant,
-    },
+    Recording { jobs: BTreeSet<u64> },
+    Transcribing { jobs: BTreeSet<u64> },
+    Completed { started: Instant },
+    Failed { started: Instant },
 }
 
 #[derive(Clone, Copy)]
@@ -43,11 +30,8 @@ enum JobOutcome {
 impl HudState {
     fn take_jobs(&mut self) -> BTreeSet<u64> {
         match self {
-            Self::Recording { jobs } | Self::Transcribing { jobs, .. } => std::mem::take(jobs),
-            Self::Hidden
-            | Self::Completing { .. }
-            | Self::Completed { .. }
-            | Self::Failed { .. } => BTreeSet::new(),
+            Self::Recording { jobs } | Self::Transcribing { jobs } => std::mem::take(jobs),
+            Self::Hidden | Self::Completed { .. } | Self::Failed { .. } => BTreeSet::new(),
         }
     }
 
@@ -55,7 +39,7 @@ impl HudState {
     fn status(&self) -> Option<&'static str> {
         match self {
             Self::Recording { .. } => Some("Recording"),
-            Self::Transcribing { .. } | Self::Completing { .. } => Some("Transcribing"),
+            Self::Transcribing { .. } => Some("Transcribing"),
             Self::Failed { .. } => Some("Failed"),
             Self::Hidden | Self::Completed { .. } => None,
         }
@@ -64,7 +48,7 @@ impl HudState {
     fn stage(&self) -> Option<Stage> {
         match self {
             Self::Recording { .. } => Some(Stage::Recording),
-            Self::Transcribing { .. } | Self::Completing { .. } => Some(Stage::Processing),
+            Self::Transcribing { .. } => Some(Stage::Processing),
             Self::Completed { .. } => Some(Stage::Done),
             Self::Failed { .. } => Some(Stage::Failed),
             Self::Hidden => None,
@@ -181,23 +165,12 @@ impl IndicatorModel {
 
     pub fn submit(&mut self, job_id: u64, now: f64) {
         self.active = true;
-        let Some(now) = self.monotonic_now(now) else {
-            return;
-        };
-        if job_id == 0 {
+        if self.monotonic_now(now).is_none() || job_id == 0 {
             return;
         }
-        let working_since = match self.state {
-            HudState::Transcribing { working_since, .. }
-            | HudState::Completing { working_since } => working_since,
-            _ => now,
-        };
         let mut jobs = self.state.take_jobs();
         jobs.insert(job_id);
-        self.state = HudState::Transcribing {
-            jobs,
-            working_since,
-        };
+        self.state = HudState::Transcribing { jobs };
     }
 
     pub fn complete_job(&mut self, job_id: u64, now: f64) {
@@ -237,19 +210,10 @@ impl IndicatorModel {
     fn finish_capture(&mut self, now: Instant, failed: bool) {
         match std::mem::replace(&mut self.state, HudState::Hidden) {
             HudState::Recording { jobs } if !jobs.is_empty() => {
-                self.state = HudState::Transcribing {
-                    jobs,
-                    working_since: now,
-                };
+                self.state = HudState::Transcribing { jobs };
             }
-            HudState::Transcribing {
-                jobs,
-                working_since,
-            } => {
-                self.state = HudState::Transcribing {
-                    jobs,
-                    working_since,
-                };
+            HudState::Transcribing { jobs } => {
+                self.state = HudState::Transcribing { jobs };
             }
             _ => {
                 self.state = if failed {
@@ -266,24 +230,17 @@ impl IndicatorModel {
             HudState::Recording { jobs } => {
                 jobs.remove(&job_id);
             }
-            HudState::Transcribing {
-                jobs,
-                working_since,
-            } => {
+            HudState::Transcribing { jobs } => {
                 if !jobs.remove(&job_id) || !jobs.is_empty() {
                     return;
                 }
-                let working_since = *working_since;
                 self.state = match outcome {
-                    JobOutcome::Completed => HudState::Completing { working_since },
+                    JobOutcome::Completed => HudState::Completed { started: now },
                     JobOutcome::Cancelled => HudState::Hidden,
                     JobOutcome::Failed => HudState::Failed { started: now },
                 };
             }
-            HudState::Hidden
-            | HudState::Completing { .. }
-            | HudState::Completed { .. }
-            | HudState::Failed { .. } => {}
+            HudState::Hidden | HudState::Completed { .. } | HudState::Failed { .. } => {}
         }
     }
 
@@ -300,11 +257,6 @@ impl IndicatorModel {
             COMPLETED_VISIBLE_DURATION
         };
         match self.state {
-            HudState::Completing { working_since }
-                if now.saturating_duration_since(working_since) >= PROCESSING_MIN_DURATION =>
-            {
-                self.state = HudState::Completed { started: now };
-            }
             HudState::Completed { started }
                 if now.saturating_duration_since(started) >= completed_duration =>
             {
