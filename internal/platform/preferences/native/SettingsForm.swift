@@ -38,9 +38,11 @@ private struct PreferencesState: Decodable {
     var Dark = false
     var TextSize = 0
     var ToolbarHeight = 0.0
-    var ToolbarTitle = ""
-    var ToolbarTitleSize = 16.0
     var ToolbarBackground: [UInt8] = [255, 255, 255]
+    var ToolbarTint = 0.66
+    var ToolbarLineWidth = 0.5
+    var ToolbarLineOpacity = 0.10
+    var ToolbarLineFade = 8.0
     var BodySize = 13.0
     var CaptionSize = 12.0
     var Permissions: [PermissionRow] = []
@@ -71,13 +73,18 @@ private func emitVoicePresentationSelection(_ index: Int, changed: (Int32, Int32
 
 private typealias PreferenceCallback = @convention(c) (UInt64, Int32, Int32) -> Void
 
+private struct ToolbarScroll: Equatable {
+    let page: PreferencePage
+    let strength: Double
+}
+
 // Use the property wrapper with the standalone Command Line Tools toolchain.
-private typealias ToolbarScrollState = State<PreferencePage?>
+private typealias ToolbarScrollState = State<ToolbarScroll?>
 
 private struct SettingsForm: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayScale) private var displayScale
-    @ToolbarScrollState private var scrolledPage: PreferencePage?
+    @ToolbarScrollState private var toolbarScroll: ToolbarScroll?
     let state: PreferencesState
     let changed: (Int32, Int32) -> Void
 
@@ -194,25 +201,38 @@ private struct SettingsForm: View {
     @ViewBuilder
     private var formWithToolbar: some View {
         let pageForm = form.id(state.Page)
+        let strength = toolbarScroll?.page == state.Page ? toolbarScroll?.strength ?? 0 : 0
         if #available(macOS 26.0, *) {
             pageForm
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.contentOffset.y + geometry.contentInsets.top > 0.5
-                } action: { _, scrolled in
-                    scrolledPage = scrolled ? state.Page : nil
+                .onScrollGeometryChange(for: Double.self) { geometry in
+                    let offset = geometry.contentOffset.y + geometry.contentInsets.top
+                    return min(max(Double(offset) / state.ToolbarLineFade, 0), 1)
+                } action: { _, strength in
+                    toolbarScroll = ToolbarScroll(page: state.Page, strength: strength)
                 }
-                .safeAreaBar(edge: .top, spacing: 0) {
-                    toolbar.background(reduceTransparency ? toolbarBackground : .clear)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    toolbarSpace.background {
+                        if reduceTransparency || strength == 0 {
+                            toolbarBackground
+                        } else {
+                            Rectangle().fill(.regularMaterial)
+                                .overlay(toolbarBackground.opacity(state.ToolbarTint))
+                        }
+                    }
                 }
-                .scrollEdgeEffectStyle(.hard, for: .top)
-                .scrollEdgeEffectHidden(reduceTransparency || scrolledPage != state.Page, for: .top)
+                // Keep the same boundary as the MyGo toolbar. The system
+                // safe-area bar draws its own appearance-dependent separator.
+                .scrollEdgeEffectHidden(true, for: .top)
                 .onChange(of: state.Page) { _, page in
-                    if scrolledPage != page { scrolledPage = nil }
+                    if toolbarScroll?.page != page { toolbarScroll = nil }
                 }
                 .overlay(alignment: .top) {
-                    // The grouped form may keep a one-pixel separator at rest.
-                    if scrolledPage != state.Page {
-                        toolbarBackground.frame(height: 1 / displayScale)
+                    if strength > 0 && !reduceTransparency {
+                        let height = max(state.ToolbarLineWidth, 1 / displayScale)
+                        let opacity = state.ToolbarLineOpacity * strength * state.ToolbarLineWidth / height
+                        (state.Dark ? Color.white : Color.black)
+                            .opacity(opacity)
+                            .frame(height: height)
                             .offset(y: state.ToolbarHeight)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
@@ -220,22 +240,20 @@ private struct SettingsForm: View {
                 }
         } else if reduceTransparency {
             pageForm.safeAreaInset(edge: .top, spacing: 0) {
-                toolbar.background(toolbarBackground)
+                toolbarSpace.background(toolbarBackground)
             }
         } else {
             pageForm.safeAreaInset(edge: .top, spacing: 0) {
-                toolbar.background(.regularMaterial)
+                toolbarSpace.background(.regularMaterial)
             }
         }
     }
 
-    private var toolbar: some View {
-        Text(state.ToolbarTitle)
-            .font(.system(size: state.ToolbarTitleSize, weight: .semibold))
-            .accessibilityAddTraits(.isHeader)
-            .frame(maxWidth: .infinity)
+    private var toolbarSpace: some View {
+        Color.clear
             .frame(height: state.ToolbarHeight)
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private var toolbarBackground: Color {
@@ -504,6 +522,9 @@ private final class PreferencesHost {
         self.callback = callback
         view = PreferencesHostingView(rootView: SettingsForm(state: PreferencesState(), changed: { _, _ in }))
         view.translatesAutoresizingMaskIntoConstraints = false
+        // The Form reserves the toolbar space itself. Inheriting AppKit's
+        // title-bar safe area would count that space twice.
+        view.safeAreaRegions = []
         let content = window.contentView!
         content.addSubview(view)
         constraints = [
@@ -521,8 +542,11 @@ private final class PreferencesHost {
         guard let state = try? JSONDecoder().decode(PreferencesState.self, from: data),
               state.BodySize.isFinite, state.BodySize >= 12,
               (0...52).contains(state.ToolbarHeight),
-              state.ToolbarTitleSize.isFinite, state.ToolbarTitleSize >= 12,
               state.ToolbarBackground.count == 3,
+              (0...1).contains(state.ToolbarTint),
+              (0...1).contains(state.ToolbarLineWidth),
+              (0...1).contains(state.ToolbarLineOpacity),
+              state.ToolbarLineFade.isFinite, state.ToolbarLineFade > 0,
               state.CaptionSize.isFinite, state.CaptionSize >= 12,
               (-1...1).contains(state.TextSize),
               VoicePresentationChoice(rawValue: state.VoicePresentation) != nil,

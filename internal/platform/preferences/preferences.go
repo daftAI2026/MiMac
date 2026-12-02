@@ -56,10 +56,12 @@ type State struct {
 	// TextSize is -1 for small, 0 for standard, and 1 for large.
 	TextSize int
 	// Toolbar metrics and opaque accessibility background are shared with MyGo.
-	ToolbarHeight     float64
-	ToolbarTitle      string
-	ToolbarTitleSize  float64
-	ToolbarBackground [3]uint8
+	ToolbarHeight      float64
+	ToolbarBackground  [3]uint8
+	ToolbarTint        float64
+	ToolbarLineWidth   float64
+	ToolbarLineOpacity float64
+	ToolbarLineFade    float64
 	// BodySize and CaptionSize are point sizes from the host appearance state.
 	BodySize    float64
 	CaptionSize float64

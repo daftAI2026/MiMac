@@ -51,6 +51,7 @@ flowchart TD
     device --> detected{"当前 HID 已发现可用设备？"}
     device -.->|缺输入监控时可去权限页| preferencesPermissions["独立设置窗的权限页：各项权限分别显示状态"]
     preferencesEntrypoints["侧栏品牌、菜单栏设置或 ⌘,"] --> preferencesWindow["同一设置窗：通用、听写与语音、权限、关于"]
+    preferencesWindow --> preferencesNavigation["与工作区共用原生标题和返回／前进控件；历史按窗口独立"]
     preferencesWindow --> preferencesPermissions
     menuPermissions["菜单：系统权限"] --> permissionGuide
     preferencesPermissions -->|设备插件支持蓝牙音频即显示蓝牙| bluetoothPermission[蓝牙管理打开同一小卡，按蓝牙授权后才请求系统权限]

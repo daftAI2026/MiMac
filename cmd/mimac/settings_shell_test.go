@@ -259,7 +259,7 @@ func TestSettingsEntryAndSidebarAtMinimumWindow(t *testing.T) {
 				a := appAppearance(dark, size)
 				s := &shell{releaseVersion: "1.0"}
 				s.page = pageHistory
-				s.preferencesPage = pageGeneral
+				s.preferencesHistory.page = pageGeneral
 				s.preferencesState.value.TextSize = size
 				s.navigationSymbols = headlessSettingsSymbols(dark, a.theme.TextMuted)
 				opened := 0
@@ -274,7 +274,7 @@ func TestSettingsEntryAndSidebarAtMinimumWindow(t *testing.T) {
 				if opened != 1 {
 					t.Fatalf("settings entry opened %d times", opened)
 				}
-				view := ui.NewTesterWith(s.preferencesView, preferencesWindowWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
+				view := ui.NewTesterWith(s.preferencesView, windowMinWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
 				click := func(page settingsPage) {
 					t.Helper()
 					row, ok := view.AccessByRole(ui.RoleTab, string(page))
@@ -287,7 +287,7 @@ func TestSettingsEntryAndSidebarAtMinimumWindow(t *testing.T) {
 					if !ok || !selected.Selected {
 						t.Fatalf("%q is missing its accessible selected state", page)
 					}
-					if s.preferencesPage != page || s.page != pageHistory || len(s.backPages) != 0 {
+					if s.preferencesHistory.page != page || s.page != pageHistory || len(s.backPages) != 0 {
 						t.Fatalf("switching %q changed workspace navigation or did not activate the page", page)
 					}
 				}
@@ -336,7 +336,7 @@ func TestSettingsScrollTransitionUsesSharedHeaderAndInsets(t *testing.T) {
 								}
 							})
 					})
-					settingsHeader(c, &scroll, nil)
+					settingsHeader(c, &scroll)
 				})
 			}, windowMinWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
 			view.SetScale(2)
@@ -412,5 +412,34 @@ func TestSettingsVirtualHistoryScrollOwnsToolbarEdge(t *testing.T) {
 	view.Scroll(600, 300, 0, -160)
 	if returned := view.Image().At(x, y); returned != start {
 		t.Errorf("returning to the start left a toolbar edge: %v", returned)
+	}
+}
+
+func TestSettingsPreferencesHeaderUsesWorkspaceGeometry(t *testing.T) {
+	a := appAppearance(false, 0)
+	s := &shell{preferencesHistory: pageHistoryStack{page: pageAbout}}
+	s.historyRows = []historyPanelEntry{{ID: "example", Text: "一条听写记录"}}
+	s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+	workspace := ui.NewTester(s.settings, windowMinWidth, windowMinHeight)
+	preferences := ui.NewTester(s.preferencesView, windowMinWidth, windowMinHeight)
+
+	for _, test := range []struct {
+		view  *ui.Tester
+		page  settingsPage
+		first settingsPage
+	}{
+		{workspace, pageHistory, pageHistory},
+		{preferences, pageAbout, pageGeneral},
+	} {
+		first, ok := test.view.AccessByRole(ui.RoleTab, string(test.first))
+		if !ok || first.Bounds.Y != 72 {
+			t.Errorf("%s sidebar first row Y = %.1f pt, want 72 pt", test.page, first.Bounds.Y)
+		}
+		assertSettingsCardEdge(t, test.view, a, int(sidebarWidth+2*settingsPaneInset), 72)
+		// The title belongs to the native toolbar in both windows. A title
+		// painted by the MyGo pane bypasses the shared native alignment.
+		if title, ok := test.view.AccessByRole(ui.RoleHeading, string(test.page)); ok && title.Bounds.Y < 52 {
+			t.Errorf("%s pane duplicates the native title at %v", test.page, title.Bounds)
+		}
 	}
 }

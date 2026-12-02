@@ -10,13 +10,11 @@ import (
 
 // Settings state survives disposal of the settings window.
 type settingsState struct {
+	pageHistoryStack
 	battery        remoteBatteryState
 	selectedButton string
 	revealButton   string
 
-	page                  settingsPage
-	backPages             []settingsPage
-	forwardPages          []settingsPage
 	profile               mappingProfile
 	mappingPath           string
 	mappingError          string
@@ -96,7 +94,7 @@ func (s *shell) settings(c *ui.Context) {
 		case pagePlugins:
 			settingsScroll(c, s.page, scroll, true, func() { s.pluginSettings(c, a) })
 		}
-	}, nil)
+	})
 }
 
 func (s *shell) deviceSettings(c *ui.Context, a appearance) {

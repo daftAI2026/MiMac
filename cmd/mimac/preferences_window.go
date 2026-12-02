@@ -5,9 +5,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Preserve the previous content width alongside the shared sidebar.
-const preferencesWindowWidth = windowWidth
-
 func (s *shell) openPreferences(*mygo.MenuItem, *mygo.Window) {
 	s.showPreferences("")
 }
@@ -34,25 +31,19 @@ func (s *shell) showPreferences(page settingsPage) {
 		return
 	}
 	if page == "" {
-		page = s.preferencesPage
+		page = s.preferencesHistory.page
 		if page == "" {
 			page = pageGeneral
 		}
 	}
 	if s.preferencesWindow == nil {
-		s.preferencesPage = page
-		s.preferencesWindow = mygo.NewWindow(mygo.WindowOptions{
-			Title: mygo.App.Name() + " 设置",
-			Width: preferencesWindowWidth, Height: windowHeight,
-			MinWidth: preferencesWindowWidth, MinHeight: windowMinHeight,
-			TitleBarStyle:        mygo.TitleBarHidden,
-			TrafficLightPosition: &mygo.Point{X: trafficLightInset, Y: trafficLightInset},
-			Hidden:               true,
-			DisableMinimize:      true, DisableMaximize: true,
-			Content: ui.View(s.preferencesView),
-		})
+		options := settingsWindowOptions(mygo.App.Name()+" 设置", s.preferencesView)
+		options.Hidden, options.DisableMinimize, options.DisableMaximize = true, true, true
+		s.preferencesWindow = mygo.NewWindow(options)
+		s.preferencesNavigation = s.attachNavigation(s.preferencesWindow, s.navigatePreferencesHistory)
 		s.preferencesWindow.OnClosed(func() {
 			s.closePreferencesForm()
+			s.closePreferencesNavigation()
 			s.preferencesWindow = nil
 			s.socialIcons = nil
 			if s.onboarding.window == nil && s.guideWindow == nil {
@@ -66,13 +57,31 @@ func (s *shell) showPreferences(page settingsPage) {
 }
 
 func (s *shell) selectPreferencesPage(page settingsPage) {
-	s.preferencesPage = page
-	if page == pageGeneral {
+	s.preferencesHistory.selectPage(page)
+	s.preferencesPageChanged()
+}
+
+func (s *shell) navigatePreferencesHistory(delta int) {
+	if s.preferencesHistory.move(delta) {
+		s.preferencesPageChanged()
+	}
+}
+
+func (s *shell) preferencesPageChanged() {
+	if s.preferencesHistory.page == pageGeneral {
 		s.preferencesState.loginLoaded = false
 	}
+	s.syncNavigation()
 	s.syncPreferencesForm()
 	if s.preferencesWindow != nil {
 		s.preferencesWindow.Invalidate()
+	}
+}
+
+func (s *shell) closePreferencesNavigation() {
+	if s.preferencesNavigation != nil {
+		s.preferencesNavigation.Close()
+		s.preferencesNavigation = nil
 	}
 }
 
@@ -83,23 +92,17 @@ func (s *shell) preferencesView(c *ui.Context) {
 		s.preferencesWindow.Close()
 		return
 	}
-	var header func()
-	if s.preferencesForm == nil {
-		header = func() {
-			ui.Text(c, string(s.preferencesPage)).FontSize(a.fonts.title).FontWeight(600).Role(ui.RoleHeading).Level(1)
-		}
-	}
-	s.settingsSplit(c, a, preferencesEntries, s.preferencesPage, s.selectPreferencesPage, nil, func(scroll *ui.ScrollState) {
+	page := s.preferencesHistory.page
+	s.settingsSplit(c, a, preferencesEntries, page, s.selectPreferencesPage, nil, func(scroll *ui.ScrollState) {
 		if s.preferencesForm != nil {
-			// The SwiftUI Form draws its own toolbar above the MyGo drag area.
 			return
 		}
-		settingsScroll(c, s.preferencesPage, scroll, false, func() {
-			if s.preferencesPage == pageAbout {
+		settingsScroll(c, page, scroll, false, func() {
+			if page == pageAbout {
 				s.aboutSettings(c, a)
 			} else {
 				s.preferencesFormFallback(c, a)
 			}
 		})
-	}, header)
+	})
 }

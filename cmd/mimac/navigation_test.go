@@ -31,3 +31,29 @@ func TestSettingsHistoryBranchesAndIgnoresRepeatedSelection(t *testing.T) {
 		t.Fatal("history is not bounded")
 	}
 }
+
+func TestPreferencesHistoryIsIndependentOfWorkspace(t *testing.T) {
+	s := &shell{}
+	s.navigate(pageVoice)
+	s.selectPreferencesPage(pageGeneral)
+	s.selectPreferencesPage(pageDictation)
+	s.selectPreferencesPage(pageDictation)
+	s.selectPreferencesPage(pagePermissions)
+	s.navigatePreferencesHistory(-1)
+	if s.preferencesHistory.page != pageDictation || len(s.preferencesHistory.backPages) != 1 || len(s.preferencesHistory.forwardPages) != 1 {
+		t.Fatalf("preferences back state = %+v", s.preferencesHistory)
+	}
+	s.navigatePreferencesHistory(1)
+	if s.preferencesHistory.page != pagePermissions || len(s.preferencesHistory.forwardPages) != 0 {
+		t.Fatalf("preferences forward state = %+v", s.preferencesHistory)
+	}
+	s.navigatePreferencesHistory(-1)
+	s.selectPreferencesPage(pageAbout)
+	if s.preferencesHistory.page != pageAbout || len(s.preferencesHistory.forwardPages) != 0 {
+		t.Fatalf("preferences branch state = %+v", s.preferencesHistory)
+	}
+	s.navigateHistory(-1)
+	if s.page != pageHistory || s.preferencesHistory.page != pageAbout {
+		t.Fatalf("workspace page = %q, preferences page = %q", s.page, s.preferencesHistory.page)
+	}
+}

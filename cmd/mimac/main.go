@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	brand "mimac.local/mimac/Assets/Brand"
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/audiobackendprefs"
@@ -71,17 +70,18 @@ type shell struct {
 	remoteState
 	permissionGuideState
 	appInstallState
-	voiceOverlay      voiceOverlayState
-	readyIndicator    readyIndicatorState
-	powerState        powerState
-	liveAudio         liveAudioState
-	window            *mygo.Window
-	preferencesWindow *mygo.Window
-	preferencesPage   settingsPage
-	navigation        *navigation.Control
-	preferencesForm   *nativeprefs.Control
-	tray              *mygo.Tray
-	trayState         trayState
+	voiceOverlay          voiceOverlayState
+	readyIndicator        readyIndicatorState
+	powerState            powerState
+	liveAudio             liveAudioState
+	window                *mygo.Window
+	preferencesWindow     *mygo.Window
+	preferencesHistory    pageHistoryStack
+	preferencesNavigation *navigation.Control
+	navigation            *navigation.Control
+	preferencesForm       *nativeprefs.Control
+	tray                  *mygo.Tray
+	trayState             trayState
 	dictationHistoryState
 	uninsertedDictation              string
 	interruptedDictation             *interruptedDictation
@@ -122,20 +122,8 @@ func (s *shell) showWorkspace() {
 		s.window.Show()
 		return
 	}
-	s.window = mygo.NewWindow(mygo.WindowOptions{
-		Title: mygo.App.Name(), Width: windowWidth, Height: windowHeight, MinWidth: windowMinWidth, MinHeight: windowMinHeight,
-		TitleBarStyle:        mygo.TitleBarHidden,
-		TrafficLightPosition: &mygo.Point{X: trafficLightInset, Y: trafficLightInset},
-		Content:              ui.View(s.settings),
-	})
-	var navigationErr error
-	s.navigation, navigationErr = navigation.New(s.window.NativeHandle(), float64(sidebarWidth), float64(toolbarInset), s.navigateHistory)
-	if navigationErr != nil {
-		s.report.Error = fmt.Sprintf("navigation: %v", navigationErr)
-	}
-	control := s.navigation
-	s.window.OnReadyToShow(control.Align)
-	s.window.OnResize(control.Align)
+	s.window = mygo.NewWindow(settingsWindowOptions(mygo.App.Name(), s.settings))
+	s.navigation = s.attachNavigation(s.window, s.navigateHistory)
 	s.syncNavigation()
 	s.report.WindowsCreated++
 	s.refreshBatteryForVisiblePage()
@@ -485,6 +473,7 @@ func main() {
 		s.clearReadyIndicator()
 		s.unwatchPower()
 		s.closePreferencesForm()
+		s.closePreferencesNavigation()
 		if s.navigation != nil {
 			s.navigation.Close()
 			s.navigation = nil

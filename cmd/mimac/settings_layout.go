@@ -1,11 +1,27 @@
 package main
 
 import (
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 )
 
-const settingsCardTop = contentHeaderHeight + settingsPaneTop
+const (
+	settingsCardTop         = contentHeaderHeight + settingsPaneTop
+	settingsHeaderTint      = .66
+	settingsHeaderLineLight = .10
+	settingsHeaderLineDark  = .07
+	settingsHeaderLineFade  = 8
+)
+
+func settingsWindowOptions(title string, view func(*ui.Context)) mygo.WindowOptions {
+	return mygo.WindowOptions{
+		Title: title, Width: windowWidth, Height: windowHeight, MinWidth: windowMinWidth, MinHeight: windowMinHeight,
+		TitleBarStyle:        mygo.TitleBarHidden,
+		TrafficLightPosition: &mygo.Point{X: trafficLightInset, Y: trafficLightInset},
+		Content:              ui.View(view),
+	}
+}
 
 // settingsColumns shares equal column widths, spacing and top alignment across
 // settings pages. An unmatched item keeps one column instead of stretching.
@@ -43,7 +59,7 @@ func settingsSection(c *ui.Context, a appearance, title string, first bool, card
 	})
 }
 
-func (s *shell) settingsSplit(c *ui.Context, a appearance, entries []navigationEntry, selected settingsPage, selectPage func(settingsPage), footer func(), content func(*ui.ScrollState), header func()) {
+func (s *shell) settingsSplit(c *ui.Context, a appearance, entries []navigationEntry, selected settingsPage, selectPage func(settingsPage), footer func(), content func(*ui.ScrollState)) {
 	ui.Row(c).Fill().Children(func() {
 		ui.Column(c).Width(sidebarWidth).Shrink(0).FillHeight().Padding(0, spaceMD, spaceMD, spaceMD).Background(a.theme.Surface).Children(func() {
 			ui.Box(c).Height(contentHeaderHeight).FillWidth().Shrink(0).DragWindow()
@@ -59,7 +75,7 @@ func (s *shell) settingsSplit(c *ui.Context, a appearance, entries []navigationE
 		scroll := ui.Local(pane, "scroll", func() ui.ScrollState { return ui.ScrollState{} })
 		pane.Children(func() {
 			content(scroll)
-			settingsHeader(c, scroll, header)
+			settingsHeader(c, scroll)
 		})
 	})
 }
@@ -97,28 +113,25 @@ func (m settingsHeaderBackdrop) PaintMaterial(p *ui.Painter, box ui.Rect, radii 
 		return
 	}
 	glass.Blur{Radius: 7.5}.PaintMaterial(p, box, radii)
-	p.FillRadii(box, radii, bg.Alpha(.66))
+	p.FillRadii(box, radii, bg.Alpha(settingsHeaderTint))
 }
 
-func settingsHeader(c *ui.Context, scroll *ui.ScrollState, controls func()) {
+func settingsHeader(c *ui.Context, scroll *ui.ScrollState) {
 	bar := func() ui.Element { return ui.Box(c).Absolute().Top(0).Left(0).Right(0) }
 	bar().Height(contentHeaderHeight).PassThrough().Material(settingsHeaderBackdrop{scroll: scroll})
 	if scroll != nil {
 		bar().Top(contentHeaderHeight).Height(1).PassThrough().Draw(func(p *ui.Painter, bounds ui.Rect) {
-			strength := min(max(scroll.Y/8, 0), 1)
+			strength := min(max(scroll.Y/settingsHeaderLineFade, 0), 1)
 			if strength == 0 || p.Preferences().ReduceTransparency {
 				return
 			}
-			line := ui.RGBA(0, 0, 0, .10)
+			line := ui.RGBA(0, 0, 0, settingsHeaderLineLight)
 			if p.Theme().Dark {
-				line = ui.RGBA(255, 255, 255, .07)
+				line = ui.RGBA(255, 255, 255, settingsHeaderLineDark)
 			}
 			bounds.H = max(lineWidth, 1/p.Scale())
 			p.Fill(bounds, line.Alpha(strength*lineWidth/bounds.H), 0)
 		})
 	}
 	bar().Height(contentHeaderHeight).DragWindow()
-	if controls != nil {
-		bar().Height(contentHeaderHeight).Center().PassThrough().Children(controls)
-	}
 }

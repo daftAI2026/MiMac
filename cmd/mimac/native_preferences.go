@@ -46,6 +46,10 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page) nativeprefs.State 
 		}
 	}
 	dotDims := p.value.effectiveDotDimensions()
+	lineOpacity := float64(settingsHeaderLineLight)
+	if a.theme.Dark {
+		lineOpacity = settingsHeaderLineDark
+	}
 	return nativeprefs.State{
 		Page:  page,
 		Login: p.loginEnabled, Dock: p.value.ShowInDock, VoicePresentation: presentationIndex,
@@ -63,10 +67,12 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page) nativeprefs.State 
 		Appearance:         string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
 		Disabled: p.loadFailed, Error: errorText, TextSize: p.value.TextSize,
 		BodySize: float64(a.fonts.body), CaptionSize: float64(a.fonts.caption), Permissions: rows,
-		ToolbarHeight:     float64(contentHeaderHeight),
-		ToolbarTitle:      string(s.preferencesPage),
-		ToolbarTitleSize:  float64(a.fonts.title),
-		ToolbarBackground: [3]uint8{a.theme.Background.R, a.theme.Background.G, a.theme.Background.B},
+		ToolbarHeight:      float64(contentHeaderHeight),
+		ToolbarBackground:  [3]uint8{a.theme.Background.R, a.theme.Background.G, a.theme.Background.B},
+		ToolbarTint:        settingsHeaderTint,
+		ToolbarLineWidth:   float64(lineWidth),
+		ToolbarLineOpacity: lineOpacity,
+		ToolbarLineFade:    settingsHeaderLineFade,
 	}
 }
 
@@ -104,7 +110,7 @@ func nativePreferencesPage(page settingsPage) nativeprefs.Page {
 }
 
 func (s *shell) syncPreferencesForm() {
-	page := nativePreferencesPage(s.preferencesPage)
+	page := nativePreferencesPage(s.preferencesHistory.page)
 	if s.closing || s.preferencesWindow == nil || page == "" {
 		s.closePreferencesForm()
 		return
@@ -177,7 +183,7 @@ func (s *shell) syncPreferencesForm() {
 			s.syncPreferencesForm()
 		},
 		ManagePermissions: func(value int32) {
-			if s.preferencesPage != pagePermissions {
+			if s.preferencesHistory.page != pagePermissions {
 				return
 			}
 			id := permissionGuideID(value)

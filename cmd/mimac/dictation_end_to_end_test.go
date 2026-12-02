@@ -223,14 +223,14 @@ func assertDictationWorkspace(t *testing.T, s *shell, row dictationhistory.Recor
 		t.Fatal("initial workspace did not render the saved final and actual recognizer")
 	}
 
-	s.preferencesPage = pageGeneral
-	settings := ui.NewTester(s.preferencesView, preferencesWindowWidth, windowMinHeight)
+	s.preferencesHistory.page = pageGeneral
+	settings := ui.NewTester(s.preferencesView, windowMinWidth, windowMinHeight)
 	about, ok := settings.AccessByRole(ui.RoleTab, string(pageAbout))
 	if !ok || about.Bounds.Y < settingsCardTop || about.Bounds.X+about.Bounds.W > sidebarWidth {
 		t.Fatalf("Settings About row did not stay in the sidebar: %+v", about.Bounds)
 	}
 	settings.ClickAt(about.Bounds.X+about.Bounds.W/2, about.Bounds.Y+about.Bounds.H/2)
-	if s.preferencesPage != pageAbout || s.page != pageHistory || len(s.backPages) != 0 {
+	if s.preferencesHistory.page != pageAbout || s.page != pageHistory || len(s.backPages) != 0 {
 		t.Fatal("settings navigation changed the workspace")
 	}
 
