@@ -24,6 +24,11 @@ const (
 	wechatRecordingLayer    = int32(2147483629)
 )
 
+var (
+	compactRecordingSize  = windowlease.Size{Width: 200, Height: 130}
+	expandedRecordingSize = windowlease.Size{Width: 350, Height: 180}
+)
+
 type RecordingBarBaseline struct{ inner *windowlease.Baseline }
 
 // RecordingBarSuppression is the WeType-specific lease policy. The host's
@@ -67,7 +72,7 @@ func (b *RecordingBarBaseline) suppressWithPrepaint(ctx context.Context) (*Recor
 	if b == nil || b.inner == nil {
 		return nil, windowlease.OutcomeUnavailable, ErrPresentationUnavailable
 	}
-	lease, outcome, err := b.inner.SuppressWithWindowCreatedPrepaint(ctx, wechatRecordingWindow, wechatPrepaintRecordingWindow,
+	lease, outcome, err := b.inner.SuppressWithWindowCreatedPrepaint(ctx, wechatVisiblePromptWindow, wechatPrepaintRecordingWindow,
 		windowlease.PollSchedule{
 			Limit:        recordingObserveLimit,
 			Interval:     recordingPollInterval,
@@ -96,15 +101,14 @@ func weTypeLayoutDecision(window windowlease.Window, original, parked windowleas
 		return windowlease.ReparkWait
 	}
 	size := window.Size
-	centered := size.Width >= originalSize.Width && size.Width <= 350 &&
-		size.Height >= originalSize.Height && size.Height <= 180 &&
+	centered := size.Width >= compactRecordingSize.Width && size.Width <= expandedRecordingSize.Width &&
+		size.Height >= compactRecordingSize.Height && size.Height <= expandedRecordingSize.Height &&
 		math.Abs(window.Position.X+size.Width/2-(original.X+originalSize.Width/2)) <= 0.01 &&
 		math.Abs(window.Position.Y+size.Height-(original.Y+originalSize.Height)) <= 0.01
 	// A panel already parked outside every display cannot receive a mouse
 	// down there. During capture its known layouts may reopen at a new caret
 	// or on another display. Once capture ends, allow only centered reflow.
-	reanchored := active && (size == originalSize || size == (windowlease.Size{Width: 254, Height: 130}) ||
-		size == (windowlease.Size{Width: 350, Height: 180}))
+	reanchored := active && knownRecordingSize(size)
 	if window.Frame.Origin == parked || (window.Frame.Origin == window.Position && window.Frame.Size == size) {
 		if centered || reanchored {
 			return windowlease.ReparkNow
@@ -125,7 +129,7 @@ func wechatRecordingWindowIdentity(window windowlease.Window) bool {
 // while it is still off-screen. It is used solely for AXWindowCreated events.
 func wechatPrepaintRecordingWindow(window windowlease.Window) bool {
 	return !window.OnScreen && wechatRecordingWindowClassified(window) &&
-		window.Frame.Size == (windowlease.Size{Width: 200, Height: 130}) &&
+		window.Frame.Size == compactRecordingSize &&
 		window.Position == window.Frame.Origin && window.Size == window.Frame.Size
 }
 
@@ -158,8 +162,18 @@ func finiteWindowGeometry(window windowlease.Window) bool {
 	return window.Frame.Size.Width > 0 && window.Frame.Size.Height > 0 && window.Size.Width > 0 && window.Size.Height > 0
 }
 
+func knownRecordingSize(size windowlease.Size) bool {
+	return size == compactRecordingSize || size == expandedRecordingSize ||
+		size == (windowlease.Size{Width: 254, Height: 130})
+}
+
+func wechatVisiblePromptWindow(window windowlease.Window) bool {
+	return wechatRecordingWindowIdentity(window) && knownRecordingSize(window.Frame.Size) &&
+		window.Position == window.Frame.Origin && window.Size == window.Frame.Size
+}
+
 func wechatRecordingWindow(window windowlease.Window) bool {
 	return wechatRecordingWindowIdentity(window) &&
-		window.Frame.Size == (windowlease.Size{Width: 200, Height: 130}) &&
+		window.Frame.Size == compactRecordingSize &&
 		window.Position == window.Frame.Origin && window.Size == window.Frame.Size
 }

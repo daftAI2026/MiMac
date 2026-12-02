@@ -121,7 +121,6 @@ type Baseline struct {
 	existing         map[uint32]struct{}
 	prepaintExisting map[uint32]struct{}
 	focusProbe       ApplicationVisibilityProbe
-	focusedPID       int32
 	events           applicationEventRegistration
 	used             bool
 }
@@ -155,7 +154,7 @@ func CaptureBaseline(pid int32, checkIdentity func() error, probe Probe) (*Basel
 	return &Baseline{pid: pid, checkIdentity: checkIdentity, probe: probe, existing: copyOfIDs}, nil
 }
 
-// CaptureFocusProtectedBaseline captures the external frontmost application
+// CaptureFocusProtectedBaseline requires an external frontmost application
 // and separates the visible baseline from the prepaint baseline. An unleased
 // window that already exists off-screen must show before it can be claimed.
 func CaptureFocusProtectedBaseline(pid int32, checkIdentity func() error, probe Probe) (*Baseline, error) {
@@ -191,7 +190,6 @@ func CaptureFocusProtectedBaseline(pid int32, checkIdentity func() error, probe 
 	baseline.existing = excludeActiveWindowLeases(pid, baseline.existing)
 	baseline.prepaintExisting = maps.Clone(ids)
 	baseline.focusProbe = appProbe
-	baseline.focusedPID = state.FocusedPID
 	return baseline, nil
 }
 
@@ -494,7 +492,7 @@ func (b *Baseline) visibilityMayRecover(element uintptr) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
 	}
-	if state.FocusedPID != b.focusedPID {
+	if state.FocusedPID <= 0 || state.FocusedPID == b.pid {
 		return false, ErrVisibilityConflict
 	}
 	return state.Hidden || !state.ContainsElement, nil
@@ -601,7 +599,9 @@ func (b *Baseline) validateFocus(element uintptr) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
 	}
-	if state.Hidden || state.FocusedPID != b.focusedPID || (element != 0 && !state.ContainsElement) {
+	// Window leases touch only a classified member of the input method.
+	// Switching between external editors does not change that ownership.
+	if state.Hidden || state.FocusedPID <= 0 || state.FocusedPID == b.pid || !state.ContainsElement {
 		return ErrVisibilityConflict
 	}
 	return nil

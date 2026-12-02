@@ -97,7 +97,7 @@ flowchart TD
     wxExisting --> created["建窗通知优先；可见窗号差集复核新窗与本轮上屏的闲置窗"]
     created --> wxPoll["前 600 ms 每 4 ms 采样；之后每 20 ms 至 800 ms 停止"]
     wxPoll -->|当前会话仍有效| lateWait
-    created -->|唯一录音窗，仍在同一编辑器| wxPark["只移动该录音窗，保持候选窗原位"]
+    created -->|唯一录音窗，仍是外部应用持有焦点| wxPark["只移动该录音窗，保持候选窗原位"]
     park --> maintain["会话 worker：保留已绑定 AX 元素、PID、CG 窗号及层级"]
     wxPark --> maintain
     maintain --> repark["AX 移动或尺寸变化优先；250 ms 单窗 CG 复检覆盖静默重显"]
@@ -107,6 +107,6 @@ flowchart TD
     repark -->|身份变化或不支持的布局| releaseLease["停止重停放；不覆盖外部位置"]
     imeOwnsText -->|旧框正文可核实且焦点已切换| moveVerified["按已观察组字和 UTF-16 插入范围核对；点击改光标不抹除正文证据"]
     moveVerified -->|原框可撤销且目标仍有效| ownedResult
-    created -->|基线可见窗、租约被占用、焦点变化或身份不明| leave
+    created -->|基线可见窗、租约被占用、输入法持有焦点或身份不明| leave
     exclusive -->|其他工具| leave
     baseline -->|候选窗或匹配不确定| leave["保留原窗"]

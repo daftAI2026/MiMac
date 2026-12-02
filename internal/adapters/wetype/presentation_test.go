@@ -490,7 +490,7 @@ func TestWeTypeHiddenBusyFallbackWaitsUntilVisibleBeforePositionWrite(t *testing
 	}
 }
 
-func TestWeTypeBusyFallbackRejectsFocusChangeBeforeAnyPositionWrite(t *testing.T) {
+func TestWeTypeBusyFallbackRejectsInputMethodFocusBeforeAnyPositionWrite(t *testing.T) {
 	const pid = int32(4162)
 	probe := newRecordingProbe()
 	probe.setWindow(testWeTypeWindow(52574, pid, 200, 130, true, nil))
@@ -506,7 +506,7 @@ func TestWeTypeBusyFallbackRejectsFocusChangeBeforeAnyPositionWrite(t *testing.T
 	window.Position = windowlease.Point{X: -640, Y: -360}
 	window.Frame.Origin = window.Position
 	probe.setWindow(window)
-	probe.setFocusedPID(9002)
+	probe.setFocusedPID(pid)
 	probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, window.Element)
 	_, outcome, err := baseline.Suppress(context.Background())
 	if outcome != windowlease.OutcomeUnchanged || !errors.Is(err, windowlease.ErrVisibilityConflict) {
@@ -514,6 +514,42 @@ func TestWeTypeBusyFallbackRejectsFocusChangeBeforeAnyPositionWrite(t *testing.T
 	}
 	if got := probe.writeCount(); got != 0 {
 		t.Fatalf("AX position writes = %d, want zero after focus changed", got)
+	}
+}
+
+func TestWeTypePromptAcquiresAfterExternalFocusSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		size    windowlease.Size
+		visible bool
+	}{
+		{name: "first offscreen recorder", size: windowlease.Size{Width: 200, Height: 130}},
+		{name: "already expanded visible recorder", size: windowlease.Size{Width: 350, Height: 180}, visible: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const pid = int32(4162)
+			probe := newRecordingProbe()
+			baseline := captureWeTypePromptBaseline(t, probe)
+			if err := baseline.PrepareObservation(); err != nil {
+				t.Fatal(err)
+			}
+			// No lease could have been obtained before the focus switched.
+			probe.setFocusedPID(9002)
+			window := testWeTypeWindow(52575, pid, tc.size.Width, tc.size.Height, true, nil)
+			window.OnScreen = tc.visible
+			probe.setWindow(window)
+			probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, window.Element)
+			suppression, outcome, err := baseline.Suppress(context.Background())
+			if err != nil || outcome != windowlease.OutcomeSuppressed || suppression == nil {
+				t.Fatalf("Suppress = (%v, %s, %v), want identified recorder parked", suppression != nil, outcome, err)
+			}
+			if probe.writeCount() != 1 || probe.visibilityWriteCount() != 0 {
+				t.Fatalf("position writes=%d, application visibility writes=%d", probe.writeCount(), probe.visibilityWriteCount())
+			}
+			if err := suppression.Restore(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
