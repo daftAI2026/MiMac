@@ -353,6 +353,20 @@ func TestVoicePromptSessionWorkerMaintainsAdapterLeaseUntilSessionEnd(t *testing
 	}
 }
 
+func TestVoicePromptWithExclusiveSettingOffDoesNotTouchThirdPartyWindows(t *testing.T) {
+	s := newVoicePromptTestShell(t, func(int32, string) voicePromptSuppressor {
+		t.Fatal("exclusive setting was off but the adapter captured its windows")
+		return nil
+	})
+	s.preferencesState.value.OnlyShowMiMacVoicePrompt = false
+	token := voicePromptTestToken(t, "test-source", 1)
+	s.prepareVoicePromptPresentation()
+	s.syncVoicePromptPresentation(voiceOverlayFrame{Visible: true, Token: token, Phase: bridge.PhaseCapturing})
+	if s.voiceOverlay.voicePrompt.baseline != nil || len(s.voiceOverlay.voicePrompt.jobs) != 0 {
+		t.Fatal("exclusive setting was off but window lease work was created")
+	}
+}
+
 func TestVoicePromptSettingOffCancelsWithoutBlockingAndQuitJoinsRestore(t *testing.T) {
 	lease := newVoicePromptTestLease()
 	gate := make(chan struct{})

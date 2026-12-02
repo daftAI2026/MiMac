@@ -112,7 +112,15 @@ func (f *relayField) matchesCommit(text string) bool {
 	if !f.known || !f.readable || f.current.composing || strings.TrimSpace(text) == "" {
 		return false
 	}
-	return !f.before.unreadableValue && !f.current.unreadableValue && relayMatchesReplacement(f.before, f.current, text)
+	if f.before.unreadableValue || f.current.unreadableValue || f.current.length != 0 {
+		return false
+	}
+	added := utf16.Encode([]rune(text))
+	// Without an observed composition, also require the IME's resulting caret.
+	if text != f.draft && f.current.start != f.before.start+len(added) {
+		return false
+	}
+	return relayReplacementValueMatches(f.before, f.current, added)
 }
 
 func (f *relayField) confirmsDraft() bool {
@@ -127,12 +135,6 @@ func (f *relayField) confirmsDraft() bool {
 
 func relayUnchanged(before, after relayDocument) bool {
 	return !before.unreadableValue && !after.unreadableValue && before.value == after.value
-}
-
-func relayMatchesReplacement(before, after relayDocument, text string) bool {
-	added := utf16.Encode([]rune(text))
-	return after.length == 0 && after.start == before.start+len(added) &&
-		relayReplacementValueMatches(before, after, added)
 }
 
 func relayReplacementValueMatches(before, after relayDocument, added []uint16) bool {

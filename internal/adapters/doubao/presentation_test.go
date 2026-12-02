@@ -3,7 +3,9 @@ package doubao
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"mimac.local/mimac/internal/adapters/windowlease"
@@ -52,7 +54,11 @@ func suppressDoubaoForTest(baseline *RecordingBarBaseline, ctx context.Context, 
 	if baseline == nil || baseline.inner == nil {
 		return nil, OutcomeUnavailable, ErrPresentationUnavailable
 	}
-	return baseline.inner.Suppress(ctx, doubaoRecordingWindow, observeLimit, pollInterval, stableInterval)
+	lease, outcome, err := baseline.inner.Suppress(ctx, doubaoRecordingWindow, observeLimit, pollInterval, stableInterval)
+	if lease == nil {
+		return nil, outcome, err
+	}
+	return &Suppression{Lease: lease}, outcome, err
 }
 
 func TestRecordingBarPresentationSuppressesOnlyOneNewSemanticWindow(t *testing.T) {
@@ -362,6 +368,54 @@ func TestEndedSessionRestoresOnlyAfterWindowOrdersOut(t *testing.T) {
 	}
 }
 
+func TestDoubaoReparksOnlyTheBoundRecordingBar(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const pid int32 = 42
+		candidate := testRecordingWindow(10, pid, presentationPoint{x: 2, y: 3}, false)
+		probe := newFakePresentationProbe(candidate)
+		baseline, err := captureRecordingBarBaseline(pid, func() error { return nil }, probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bar := testRecordingWindow(11, pid, presentationPoint{x: 100, y: 200}, true)
+		probe.add(bar)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		lease, outcome, err := baseline.Suppress(ctx)
+		if err != nil || outcome != OutcomeSuppressed || lease == nil {
+			t.Fatalf("Suppress = (%v, %s, %v)", lease, outcome, err)
+		}
+		end, done := make(chan struct{}), make(chan error, 1)
+		go func() { done <- lease.Maintain(ctx, end) }()
+		synctest.Wait()
+		parked := probe.positionOf(bar.element)
+		if parked == bar.position {
+			t.Fatal("initial park did not move recorder")
+		}
+		probe.setExternalPosition(bar.element, presentationPoint{x: -300, y: 380})
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		if got := probe.positionOf(bar.element); got != parked {
+			t.Fatalf("re-shown recorder = %+v, want %+v", got, parked)
+		}
+		hidden, _, _ := probe.windowByID(pid, bar.id)
+		hidden.onScreen = false
+		probe.add(hidden)
+		close(end)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("maintenance did not retire")
+		}
+		if probe.positionOf(bar.element) != bar.position || probe.positionOf(candidate.element) != candidate.position || probe.counts().writes != 3 {
+			t.Fatalf("recorder=%+v candidate=%+v writes=%d", probe.positionOf(bar.element), probe.positionOf(candidate.element), probe.counts().writes)
+		}
+	})
+}
+
 func testRecordingWindow(id uint32, pid int32, origin presentationPoint, marker bool) presentationWindow {
 	size := presentationSize{width: 118, height: 32}
 	return presentationWindow{
@@ -381,6 +435,7 @@ type fakePresentationCounts struct {
 }
 
 type fakePresentationProbe struct {
+	mu          sync.Mutex
 	records     map[uint32]presentationWindow
 	countsValue fakePresentationCounts
 	windowsHook func()
@@ -396,14 +451,20 @@ func newFakePresentationProbe(windows ...presentationWindow) *fakePresentationPr
 }
 
 func (p *fakePresentationProbe) add(window presentationWindow) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.records[window.id] = window
 }
 
 func (p *fakePresentationProbe) remove(id uint32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	delete(p.records, id)
 }
 
 func (p *fakePresentationProbe) setExternalPosition(element uintptr, position presentationPoint) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for id, window := range p.records {
 		if window.element == element {
 			window.position = position
@@ -414,6 +475,8 @@ func (p *fakePresentationProbe) setExternalPosition(element uintptr, position pr
 }
 
 func (p *fakePresentationProbe) windowNumbers(pid int32) (map[uint32]struct{}, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.countsValue.windowNumberQueries++
 	result := make(map[uint32]struct{})
 	for _, window := range p.records {
@@ -429,6 +492,8 @@ func (p *fakePresentationProbe) windows(pid int32, newerThan map[uint32]struct{}
 		p.windowsHook()
 		p.windowsHook = nil
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	var result []presentationWindow
 	for _, window := range p.records {
 		if window.ownerPID != pid {
@@ -446,11 +511,15 @@ func (p *fakePresentationProbe) windowByID(pid int32, id uint32) (presentationWi
 	if p.lookupHook != nil {
 		p.lookupHook()
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	window, ok := p.records[id]
 	return window, ok && window.ownerPID == pid, nil
 }
 
 func (p *fakePresentationProbe) setPosition(element uintptr, position presentationPoint) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.countsValue.writes++
 	for id, window := range p.records {
 		if window.element == element {
@@ -464,6 +533,8 @@ func (p *fakePresentationProbe) setPosition(element uintptr, position presentati
 }
 
 func (p *fakePresentationProbe) position(element uintptr) (presentationPoint, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, window := range p.records {
 		if window.element == element {
 			return window.position, nil
@@ -478,6 +549,8 @@ func (p *fakePresentationProbe) positionOf(element uintptr) presentationPoint {
 }
 
 func (p *fakePresentationProbe) size(element uintptr) (presentationSize, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, window := range p.records {
 		if window.element == element {
 			return window.size, nil
@@ -487,6 +560,8 @@ func (p *fakePresentationProbe) size(element uintptr) (presentationSize, error) 
 }
 
 func (p *fakePresentationProbe) elementPID(element uintptr) (int32, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, window := range p.records {
 		if window.element == element {
 			return window.ownerPID, nil
@@ -496,6 +571,8 @@ func (p *fakePresentationProbe) elementPID(element uintptr) (int32, error) {
 }
 
 func (p *fakePresentationProbe) retain(element uintptr) uintptr {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if element != 0 {
 		p.countsValue.retained++
 	}
@@ -503,12 +580,18 @@ func (p *fakePresentationProbe) retain(element uintptr) uintptr {
 }
 
 func (p *fakePresentationProbe) release(element uintptr) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if element != 0 {
 		p.countsValue.released++
 	}
 }
 
-func (p *fakePresentationProbe) counts() fakePresentationCounts { return p.countsValue }
+func (p *fakePresentationProbe) counts() fakePresentationCounts {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.countsValue
+}
 
 var _ presentationProbe = (*fakePresentationProbe)(nil)
 
@@ -531,6 +614,10 @@ func (p testPresentationProbeAdapter) Windows(pid int32, newerThan map[uint32]st
 func (p testPresentationProbeAdapter) WindowByID(pid int32, id uint32) (windowlease.Window, bool, error) {
 	window, found, err := p.probe.windowByID(pid, id)
 	return toSharedPresentationWindow(window), found, err
+}
+func (p testPresentationProbeAdapter) WindowByIDWithAX(pid int32, id uint32, element uintptr) (windowlease.Window, bool, error) {
+	window, found, err := p.WindowByID(pid, id)
+	return window, found && window.Element == element, err
 }
 func (p testPresentationProbeAdapter) SetPosition(element uintptr, point windowlease.Point) error {
 	return p.probe.setPosition(element, presentationPoint{x: point.X, y: point.Y})

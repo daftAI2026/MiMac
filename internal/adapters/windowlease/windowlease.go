@@ -248,7 +248,7 @@ func (b *Baseline) SuppressWithWindowCreatedPrepaint(ctx context.Context, eligib
 }
 
 // SuppressOnWindowCreated checks the exact notified element before polling.
-// It uses the same position lease without subscribing to later layout events.
+// A recording-bar owner can subscribe after this first position write.
 func (b *Baseline) SuppressOnWindowCreated(ctx context.Context, eligible, prepaintEligible func(Window) bool, observeLimit, pollInterval time.Duration) (*Lease, Outcome, error) {
 	if prepaintEligible == nil {
 		return nil, OutcomeUnavailable, ErrUnavailable
@@ -758,12 +758,11 @@ func (s *Lease) claimWindow() bool {
 }
 
 // LeaseWindowObservation contains only the exact CG window's identity and
-// geometry for the low-frequency orderOut fallback.
+// geometry for the low-frequency re-entry and order-out checks.
 type LeaseWindowObservation struct {
-	Window     Window
-	Found      bool
-	AtOriginal bool
-	AtParked   bool
+	Window   Window
+	Found    bool
+	AtParked bool
 }
 
 // ObserveWindow performs only the exact CG window lookup; it never queries AX.
@@ -787,10 +786,9 @@ func (s *Lease) ObserveWindow() (LeaseWindowObservation, error) {
 		return LeaseWindowObservation{}, ErrWindowChanged
 	}
 	return LeaseWindowObservation{
-		Window:     window,
-		Found:      true,
-		AtOriginal: samePoint(window.Frame.Origin, s.original),
-		AtParked:   samePoint(window.Frame.Origin, s.parked),
+		Window:   window,
+		Found:    true,
+		AtParked: samePoint(window.Frame.Origin, s.parked),
 	}, nil
 }
 
@@ -819,7 +817,12 @@ func (s *Lease) ReparkIfLayout(policy ReparkPolicy) (bool, error) {
 		s.reparkDisabled = true
 		return false, fmt.Errorf("%w: %v", ErrWindowChanged, err)
 	}
-	if !found || window.OwnerPID != s.pid || window.ID != s.windowID {
+	if !found {
+		// An ordered-out window or an incomplete AX snapshot can be absent
+		// briefly while the same retained window is still alive.
+		return false, nil
+	}
+	if window.OwnerPID != s.pid || window.ID != s.windowID || window.Element != s.element {
 		s.reparkDisabled = true
 		return false, ErrWindowChanged
 	}
@@ -830,9 +833,8 @@ func (s *Lease) ReparkIfLayout(policy ReparkPolicy) (bool, error) {
 		s.reparkDisabled = true
 		return false, ErrWindowChanged
 	}
-	// The native probe's bound lookup checks the retained element's PID and
-	// samples AX geometry once alongside this CG record. The event source has
-	// already matched this notification to the same retained AX element.
+	// The bound lookup checks the retained element's PID and samples its AX
+	// geometry alongside the exact CG record.
 	window.PositionSettable = s.positionSettable
 	position := window.Position
 	switch policy(window, s.original, s.parked, s.frameSize) {
@@ -1006,7 +1008,7 @@ func (s *Lease) Restore(ctx context.Context) error {
 		return fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 	}
 	window, found, err := s.probe.WindowByID(s.pid, s.windowID)
-	if err != nil || !found || window.OwnerPID != s.pid {
+	if err != nil || !found || window.OwnerPID != s.pid || window.ID != s.windowID || window.Layer != s.layer {
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrWindowChanged, err)
 		}

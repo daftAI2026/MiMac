@@ -17,7 +17,7 @@ var (
 )
 
 type Outcome = windowlease.Outcome
-type Suppression = windowlease.Lease
+type Suppression struct{ *windowlease.Lease }
 
 const (
 	OutcomeUnchanged   = windowlease.OutcomeUnchanged
@@ -68,7 +68,28 @@ func (b *RecordingBarBaseline) Suppress(ctx context.Context) (*Suppression, Outc
 	if b == nil || b.inner == nil {
 		return nil, OutcomeUnavailable, ErrPresentationUnavailable
 	}
-	return b.inner.SuppressOnWindowCreated(ctx, doubaoRecordingWindow, doubaoPrepaintRecordingWindow, presentationObserveLimit, presentationPollInterval)
+	lease, outcome, err := b.inner.SuppressOnWindowCreated(ctx, doubaoRecordingWindow, doubaoPrepaintRecordingWindow, presentationObserveLimit, presentationPollInterval)
+	if lease == nil {
+		return nil, outcome, err
+	}
+	return &Suppression{Lease: lease}, outcome, err
+}
+
+func (s *Suppression) Maintain(ctx context.Context, sessionEnd <-chan struct{}) error {
+	if s == nil {
+		return nil
+	}
+	return s.MaintainLayout(ctx, sessionEnd, doubaoLayoutDecision)
+}
+
+func doubaoLayoutDecision(window windowlease.Window, original, parked windowlease.Point, originalSize windowlease.Size, active bool) windowlease.ReparkDecision {
+	if window.Position == parked || window.Position != window.Frame.Origin || window.Size != window.Frame.Size {
+		return windowlease.ReparkWait
+	}
+	if window.Size == originalSize && (active || window.Position == original) {
+		return windowlease.ReparkNow
+	}
+	return windowlease.ReparkDisable
 }
 
 func doubaoRecordingWindow(window windowlease.Window) bool {

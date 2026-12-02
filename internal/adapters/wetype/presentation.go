@@ -29,10 +29,7 @@ type RecordingBarBaseline struct{ inner *windowlease.Baseline }
 // RecordingBarSuppression is the WeType-specific lease policy. The host's
 // existing per-session worker calls Maintain for the full session lifetime;
 // no second watcher goroutine or session clock is created here.
-type RecordingBarSuppression struct {
-	*windowlease.Lease
-	monitor *weTypeWindowEventMonitor
-}
+type RecordingBarSuppression struct{ *windowlease.Lease }
 
 // CaptureRecordingBarBaseline binds a one-shot window baseline to the exact,
 // already-running WeType process selected by the host. Failure leaves its UI
@@ -63,7 +60,7 @@ func (b *RecordingBarBaseline) Suppress(ctx context.Context) (*RecordingBarSuppr
 	if lease == nil {
 		return nil, outcome, err
 	}
-	return &RecordingBarSuppression{Lease: lease, monitor: &weTypeWindowEventMonitor{}}, outcome, err
+	return &RecordingBarSuppression{Lease: lease}, outcome, err
 }
 
 func (b *RecordingBarBaseline) suppressWithPrepaint(ctx context.Context) (*RecordingBarSuppression, PresentationOutcome, error) {
@@ -80,153 +77,43 @@ func (b *RecordingBarBaseline) suppressWithPrepaint(ctx context.Context) (*Recor
 	if lease == nil {
 		return nil, outcome, err
 	}
-	return &RecordingBarSuppression{Lease: lease, monitor: &weTypeWindowEventMonitor{}}, outcome, err
+	return &RecordingBarSuppression{Lease: lease}, outcome, err
 }
 
-// Maintain is invoked by the host's existing session worker for WeType only.
-// It handles qualified AX move/resize reflows throughout capture and after
-// key-up, then waits for the same bound window to order out or be destroyed.
+// Maintain runs on the existing session worker until this window is dismissed.
 func (s *RecordingBarSuppression) Maintain(ctx context.Context, sessionEnd <-chan struct{}) error {
-	if s == nil || s.Lease == nil {
+	if s == nil {
 		return nil
 	}
-	monitor := s.monitor
-	if monitor == nil {
-		monitor = &weTypeWindowEventMonitor{}
-		s.monitor = monitor
-	}
-	return monitor.maintain(ctx, s.Lease, sessionEnd)
+	return s.MaintainLayout(ctx, sessionEnd, weTypeLayoutDecision)
 }
 
-type weTypeWindowEventMonitor struct {
-	knownSizes     map[windowlease.Size]struct{}
-	reparkDisabled bool
-}
-
-func (m *weTypeWindowEventMonitor) maintain(ctx context.Context, lease *windowlease.Lease, sessionEnd <-chan struct{}) error {
-	if lease == nil {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if lease.IsReleased() {
-		return nil
-	}
-	events := lease.WindowEvents()
-	if events == nil {
-		if sessionEnd == nil {
-			return lease.WaitForOrderOut(ctx)
-		}
-		return lease.Restore(context.Background())
-	}
-	ended := sessionEnd == nil
-	end := sessionEnd
-	fallback := time.NewTicker(2 * time.Second)
-	defer fallback.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return lease.Restore(context.Background())
-		case <-end:
-			ended = true
-			end = nil
-		case event, ok := <-events:
-			if !ok {
-				if lease.IsReleased() {
-					return nil
-				}
-				if ended {
-					return lease.WaitForOrderOut(ctx)
-				}
-				return lease.Restore(context.Background())
-			}
-			switch event {
-			case windowlease.WindowEventDestroyed:
-				return lease.ReleaseWithoutRestore()
-			case windowlease.WindowEventMoved, windowlease.WindowEventResized:
-				_, err := lease.ReparkIfLayout(m.layoutDecision)
-				if err != nil {
-					m.reparkDisabled = true
-				}
-			}
-		case <-fallback.C:
-			if !ended {
-				continue
-			}
-			// AX notifications own the active-session path. This low-frequency
-			// check only covers targets that order out without destroying AX.
-			observation, err := lease.ObserveWindow()
-			if err != nil || !observation.Found {
-				return lease.ReleaseWithoutRestore()
-			}
-			if !observation.Window.OnScreen {
-				return lease.Restore(ctx)
-			}
-			if m.reparkDisabled && !observation.AtParked && !observation.AtOriginal {
-				// The bound window was already rejected by the adapter's AX
-				// identity/geometry policy. Once the session ends, retire it if it
-				// remains at an unrecognized point instead of retaining an observer
-				// for a user-moved window.
-				return lease.ReleaseWithoutRestore()
-			}
-		}
-	}
-}
-
-func (m *weTypeWindowEventMonitor) layoutDecision(window windowlease.Window, original, parked windowlease.Point, originalSize windowlease.Size) windowlease.ReparkDecision {
+func weTypeLayoutDecision(window windowlease.Window, original, parked windowlease.Point, originalSize windowlease.Size, active bool) windowlease.ReparkDecision {
 	if !wechatBoundRecordingWindow(window) || !finiteWindowGeometry(window) {
-		return m.disableRepark()
+		return windowlease.ReparkDisable
 	}
-	if m.knownSizes == nil {
-		m.knownSizes = map[windowlease.Size]struct{}{originalSize: {}}
-	}
-	centerX := original.X + originalSize.Width/2
-	layout := func(origin windowlease.Point, size windowlease.Size) bool {
-		if size.Width <= 0 || size.Height != originalSize.Height || math.Abs(origin.Y-original.Y) > 0.01 {
-			return false
-		}
-		return math.Abs(origin.X+size.Width/2-centerX) <= 0.01
-	}
-	knownSize := func(size windowlease.Size) bool {
-		_, ok := m.knownSizes[size]
-		return ok && size.Height == originalSize.Height
-	}
-	axScreen := layout(window.Position, window.Size)
-	cgScreen := layout(window.Frame.Origin, window.Frame.Size)
-	if axScreen {
-		m.knownSizes[window.Size] = struct{}{}
-	}
-	if cgScreen {
-		m.knownSizes[window.Frame.Size] = struct{}{}
-	}
-	axAtParked := sameWeTypePoint(window.Position, parked)
-	cgAtParked := sameWeTypePoint(window.Frame.Origin, parked)
-	axParked := axAtParked && knownSize(window.Size)
-	cgParked := cgAtParked && knownSize(window.Frame.Size)
-	axKnown, cgKnown := axScreen || axParked, cgScreen || cgParked
-	if !axKnown && !cgKnown {
-		if axAtParked || cgAtParked {
-			// A resize can arrive before the corresponding location update while
-			// the window is parked. Wait for its paired notification so a later
-			// visible layout can be judged by its center and baseline geometry.
-			return windowlease.ReparkWait
-		}
-		return m.disableRepark()
-	}
-	if !axKnown || !cgKnown {
-		// AX and CG can publish the two halves of one native geometry change
-		// on adjacent turns. Wait for the paired move/resize notification.
+	if window.Position == parked {
 		return windowlease.ReparkWait
 	}
-	if axScreen && !sameWeTypePoint(window.Position, parked) {
-		return windowlease.ReparkNow
+	size := window.Size
+	centered := size.Width >= originalSize.Width && size.Width <= 350 &&
+		size.Height >= originalSize.Height && size.Height <= 180 &&
+		math.Abs(window.Position.X+size.Width/2-(original.X+originalSize.Width/2)) <= 0.01 &&
+		math.Abs(window.Position.Y+size.Height-(original.Y+originalSize.Height)) <= 0.01
+	// A panel already parked outside every display cannot receive a mouse
+	// down there. During capture its known layouts may reopen at a new caret
+	// or on another display. Once capture ends, allow only centered reflow.
+	reanchored := active && (size == originalSize || size == (windowlease.Size{Width: 254, Height: 130}) ||
+		size == (windowlease.Size{Width: 350, Height: 180}))
+	if window.Frame.Origin == parked || (window.Frame.Origin == window.Position && window.Frame.Size == size) {
+		if centered || reanchored {
+			return windowlease.ReparkNow
+		}
 	}
-	return windowlease.ReparkWait
-}
-
-func (m *weTypeWindowEventMonitor) disableRepark() windowlease.ReparkDecision {
-	m.reparkDisabled = true
+	if window.Frame.Origin != window.Position || window.Frame.Size != size {
+		// AX and CG can publish a single frame change on adjacent turns.
+		return windowlease.ReparkWait
+	}
 	return windowlease.ReparkDisable
 }
 
@@ -276,5 +163,3 @@ func wechatRecordingWindow(window windowlease.Window) bool {
 		window.Frame.Size == (windowlease.Size{Width: 200, Height: 130}) &&
 		window.Position == window.Frame.Origin && window.Size == window.Frame.Size
 }
-
-func sameWeTypePoint(a, b windowlease.Point) bool { return a.X == b.X && a.Y == b.Y }
