@@ -490,7 +490,7 @@ func TestWeTypeHiddenBusyFallbackWaitsUntilVisibleBeforePositionWrite(t *testing
 	}
 }
 
-func TestWeTypeBusyFallbackRejectsFocusChangeBeforeAnyPositionWrite(t *testing.T) {
+func TestWeTypeBusyFallbackRejectsInputMethodFocusBeforeAnyPositionWrite(t *testing.T) {
 	const pid = int32(4162)
 	probe := newRecordingProbe()
 	probe.setWindow(testWeTypeWindow(52574, pid, 200, 130, true, nil))
@@ -506,7 +506,7 @@ func TestWeTypeBusyFallbackRejectsFocusChangeBeforeAnyPositionWrite(t *testing.T
 	window.Position = windowlease.Point{X: -640, Y: -360}
 	window.Frame.Origin = window.Position
 	probe.setWindow(window)
-	probe.setFocusedPID(9002)
+	probe.setFocusedPID(pid)
 	probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, window.Element)
 	_, outcome, err := baseline.Suppress(context.Background())
 	if outcome != windowlease.OutcomeUnchanged || !errors.Is(err, windowlease.ErrVisibilityConflict) {
@@ -514,6 +514,42 @@ func TestWeTypeBusyFallbackRejectsFocusChangeBeforeAnyPositionWrite(t *testing.T
 	}
 	if got := probe.writeCount(); got != 0 {
 		t.Fatalf("AX position writes = %d, want zero after focus changed", got)
+	}
+}
+
+func TestWeTypePromptAcquiresAfterExternalFocusSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		size    windowlease.Size
+		visible bool
+	}{
+		{name: "first offscreen recorder", size: windowlease.Size{Width: 200, Height: 130}},
+		{name: "already expanded visible recorder", size: windowlease.Size{Width: 350, Height: 180}, visible: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const pid = int32(4162)
+			probe := newRecordingProbe()
+			baseline := captureWeTypePromptBaseline(t, probe)
+			if err := baseline.PrepareObservation(); err != nil {
+				t.Fatal(err)
+			}
+			// No lease could have been obtained before the focus switched.
+			probe.setFocusedPID(9002)
+			window := testWeTypeWindow(52575, pid, tc.size.Width, tc.size.Height, true, nil)
+			window.OnScreen = tc.visible
+			probe.setWindow(window)
+			probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, window.Element)
+			suppression, outcome, err := baseline.Suppress(context.Background())
+			if err != nil || outcome != windowlease.OutcomeSuppressed || suppression == nil {
+				t.Fatalf("Suppress = (%v, %s, %v), want identified recorder parked", suppression != nil, outcome, err)
+			}
+			if probe.writeCount() != 1 || probe.visibilityWriteCount() != 0 {
+				t.Fatalf("position writes=%d, application visibility writes=%d", probe.writeCount(), probe.visibilityWriteCount())
+			}
+			if err := suppression.Restore(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -629,6 +665,97 @@ func TestWeTypeIdentityChangePreventsAnyWindowWrite(t *testing.T) {
 	if probe.writes != 0 {
 		t.Fatalf("AX position writes = %d, want zero", probe.writes)
 	}
+}
+
+func TestWeTypeClickLayoutReparks(t *testing.T) {
+	original := windowlease.Point{X: 860, Y: 980}
+	parked := windowlease.Point{X: -1000000, Y: -1000000}
+	initialSize := windowlease.Size{Width: 200, Height: 130}
+	for _, tc := range []struct {
+		name     string
+		position windowlease.Point
+		size     windowlease.Size
+	}{
+		{"same center and bottom", windowlease.Point{X: 785, Y: 930}, windowlease.Size{Width: 350, Height: 180}},
+		{"repositioned on another display", windowlease.Point{X: -900, Y: 500}, initialSize},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			window := testWeTypeWindow(52, 4162, tc.size.Width, tc.size.Height, true, nil)
+			window.Position, window.Frame.Origin = tc.position, tc.position
+			got := weTypeLayoutDecision(window, original, parked, initialSize, true)
+			if got != windowlease.ReparkNow {
+				t.Fatalf("layout decision = %v (ReparkDisable = %v), want ReparkNow", got, windowlease.ReparkDisable)
+			}
+		})
+	}
+}
+
+func TestWeTypeClickReparksRepeatedlyAndRestoresAfterOrderOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const pid = int32(4162)
+		probe := newRecordingProbe()
+		candidate := testWeTypeWindow(52575, pid, 200, 130, true, nil)
+		probe.setWindow(candidate)
+		baseline := captureWeTypePromptBaseline(t, probe)
+		initial := testWeTypeWindow(52574, pid, 200, 130, true, nil)
+		probe.setWindow(initial)
+		suppression, outcome, err := baseline.Suppress(context.Background())
+		lease, ok := suppression.(*RecordingBarSuppression)
+		if err != nil || outcome != windowlease.OutcomeSuppressed || !ok {
+			t.Fatalf("Suppress = (%T, %s, %v)", suppression, outcome, err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		end, done := make(chan struct{}), make(chan error, 1)
+		go func() { done <- lease.Maintain(ctx, end) }()
+		synctest.Wait()
+		parked := probe.window(initial.ID).Position
+		for i, position := range []windowlease.Point{
+			{X: 785, Y: 930}, {X: -900, Y: 500}, {X: 450, Y: 760},
+		} {
+			window := probe.window(initial.ID)
+			if i == 2 {
+				// The retained panel can leave the CG list before re-showing.
+				probe.removeWindow(initial.ID)
+				time.Sleep(500 * time.Millisecond)
+				synctest.Wait()
+			}
+			window.Position, window.Frame.Origin = position, position
+			window.Size = windowlease.Size{Width: 350, Height: 180}
+			window.Frame.Size = window.Size
+			probe.setWindow(window)
+			if i < 2 {
+				probe.sendEvent(windowlease.WindowEventMoved)
+			} else {
+				// A re-show need not generate an AX move or resize.
+				time.Sleep(500 * time.Millisecond)
+			}
+			synctest.Wait()
+			if got := probe.window(initial.ID).Position; got != parked {
+				t.Errorf("click %d left recorder at %+v, want %+v", i+1, got, parked)
+			}
+		}
+		close(end)
+		window := probe.window(initial.ID)
+		window.OnScreen = false
+		probe.setWindow(window)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("maintenance did not retire after order-out")
+		}
+		if got := probe.window(initial.ID).Position; got != initial.Position || probe.writeCount() != 5 {
+			t.Fatalf("restore position=%+v writes=%d, want %+v and five writes", got, probe.writeCount(), initial.Position)
+		}
+		if got := probe.window(candidate.ID).Position; got != candidate.Position {
+			t.Fatalf("candidate moved to %+v from %+v", got, candidate.Position)
+		}
+	})
 }
 
 func TestWeTypeReparksResizeDuringCaptureAndAfterKeyUp(t *testing.T) {
@@ -1117,6 +1244,12 @@ func (p *recordingProbe) setHidden(hidden bool) {
 func (p *recordingProbe) setFocusedPID(pid int32) {
 	p.mu.Lock()
 	p.focusedPID = pid
+	p.mu.Unlock()
+}
+
+func (p *recordingProbe) removeWindow(id uint32) {
+	p.mu.Lock()
+	delete(p.windows, id)
 	p.mu.Unlock()
 }
 

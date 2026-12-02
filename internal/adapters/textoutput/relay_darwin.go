@@ -177,7 +177,9 @@ func (e *axRelayEditor) value() (string, error) {
 
 func (e *axRelayEditor) remove(before, after relayDocument, text string, destination relayEditor, expected relayDocument) bool {
 	dest, ok := destination.(*axRelayEditor)
-	if !ok || e.safe() != nil || !relayMatchesReplacement(before, after, text) ||
+	added := utf16.Encode([]rune(text))
+	if !ok || e.safe() != nil || after.composing || before.unreadableValue || after.unreadableValue ||
+		!relayReplacementValueMatches(before, after, added) ||
 		validateEditableElement(e.api, e.element) != nil {
 		return false
 	}
@@ -209,14 +211,14 @@ func (e *axRelayEditor) remove(before, after relayDocument, text string, destina
 	if e.api.isAttributeSettable(e.element, rangeAttr, &writable) != axErrorSuccess || writable == 0 {
 		return false
 	}
-	span := nativeRange{location: int64(before.start), length: int64(after.start - before.start)}
+	span := nativeRange{location: int64(before.start), length: int64(len(added))}
 	selected := e.api.axValueCreate(axValueCFRange, unsafe.Pointer(&span))
 	if selected == 0 {
 		return false
 	}
 	defer e.api.cfRelease(selected)
-	caret := nativeRange{location: int64(after.start)}
-	restore := e.api.axValueCreate(axValueCFRange, unsafe.Pointer(&caret))
+	selection := nativeRange{location: int64(after.start), length: int64(after.length)}
+	restore := e.api.axValueCreate(axValueCFRange, unsafe.Pointer(&selection))
 	if restore == 0 {
 		return false
 	}

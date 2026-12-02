@@ -1,0 +1,82 @@
+package windowlease
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// MaintainLayout follows only the window already owned by this lease. AX is
+// the fast path. A single-window CG lookup catches re-entry and dismissal
+// without enumerating windows or querying AX while the frame is still parked.
+func (s *Lease) MaintainLayout(ctx context.Context, sessionEnd <-chan struct{}, policy func(Window, Point, Point, Size, bool) ReparkDecision) error {
+	if s == nil || s.IsReleased() {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	active := sessionEnd != nil
+	repark := func(window Window, original, parked Point, size Size) ReparkDecision {
+		return policy(window, original, parked, size, active)
+	}
+	events := s.WindowEvents()
+	if events == nil && ctx.Err() == nil {
+		if err := s.startWindowEvents(); errors.Is(err, ErrIdentityChanged) || errors.Is(err, ErrWindowChanged) {
+			return s.ReleaseWithoutRestore()
+		}
+		events = s.WindowEvents()
+	}
+	const checkInterval = 250 * time.Millisecond
+	ticker := time.NewTicker(checkInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return s.Restore(context.Background())
+		case <-sessionEnd:
+			active = false
+			sessionEnd = nil
+		case event, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
+			switch event {
+			case WindowEventDestroyed:
+				return s.ReleaseWithoutRestore()
+			case WindowEventMoved, WindowEventResized:
+				_, _ = s.ReparkIfLayout(repark)
+			}
+		case <-ticker.C:
+			if s.IsReleased() {
+				return nil
+			}
+			observation, err := s.ObserveWindow()
+			if err != nil || !observation.Found {
+				if !active {
+					return s.ReleaseWithoutRestore()
+				}
+				continue
+			}
+			if !observation.Window.OnScreen {
+				if !active {
+					return s.Restore(ctx)
+				}
+				continue
+			}
+			if !observation.AtParked {
+				_, _ = s.ReparkIfLayout(repark)
+				if !active && s.reparkingDisabled() {
+					return s.ReleaseWithoutRestore()
+				}
+			}
+		}
+	}
+}
+
+func (s *Lease) reparkingDisabled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reparkDisabled
+}

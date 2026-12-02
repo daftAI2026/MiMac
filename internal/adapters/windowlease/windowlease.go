@@ -121,7 +121,6 @@ type Baseline struct {
 	existing         map[uint32]struct{}
 	prepaintExisting map[uint32]struct{}
 	focusProbe       ApplicationVisibilityProbe
-	focusedPID       int32
 	events           applicationEventRegistration
 	used             bool
 }
@@ -155,7 +154,7 @@ func CaptureBaseline(pid int32, checkIdentity func() error, probe Probe) (*Basel
 	return &Baseline{pid: pid, checkIdentity: checkIdentity, probe: probe, existing: copyOfIDs}, nil
 }
 
-// CaptureFocusProtectedBaseline captures the external frontmost application
+// CaptureFocusProtectedBaseline requires an external frontmost application
 // and separates the visible baseline from the prepaint baseline. An unleased
 // window that already exists off-screen must show before it can be claimed.
 func CaptureFocusProtectedBaseline(pid int32, checkIdentity func() error, probe Probe) (*Baseline, error) {
@@ -191,7 +190,6 @@ func CaptureFocusProtectedBaseline(pid int32, checkIdentity func() error, probe 
 	baseline.existing = excludeActiveWindowLeases(pid, baseline.existing)
 	baseline.prepaintExisting = maps.Clone(ids)
 	baseline.focusProbe = appProbe
-	baseline.focusedPID = state.FocusedPID
 	return baseline, nil
 }
 
@@ -248,7 +246,7 @@ func (b *Baseline) SuppressWithWindowCreatedPrepaint(ctx context.Context, eligib
 }
 
 // SuppressOnWindowCreated checks the exact notified element before polling.
-// It uses the same position lease without subscribing to later layout events.
+// A recording-bar owner can subscribe after this first position write.
 func (b *Baseline) SuppressOnWindowCreated(ctx context.Context, eligible, prepaintEligible func(Window) bool, observeLimit, pollInterval time.Duration) (*Lease, Outcome, error) {
 	if prepaintEligible == nil {
 		return nil, OutcomeUnavailable, ErrUnavailable
@@ -494,7 +492,7 @@ func (b *Baseline) visibilityMayRecover(element uintptr) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
 	}
-	if state.FocusedPID != b.focusedPID {
+	if state.FocusedPID <= 0 || state.FocusedPID == b.pid {
 		return false, ErrVisibilityConflict
 	}
 	return state.Hidden || !state.ContainsElement, nil
@@ -601,7 +599,9 @@ func (b *Baseline) validateFocus(element uintptr) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
 	}
-	if state.Hidden || state.FocusedPID != b.focusedPID || (element != 0 && !state.ContainsElement) {
+	// Window leases touch only a classified member of the input method.
+	// Switching between external editors does not change that ownership.
+	if state.Hidden || state.FocusedPID <= 0 || state.FocusedPID == b.pid || !state.ContainsElement {
 		return ErrVisibilityConflict
 	}
 	return nil
@@ -758,12 +758,11 @@ func (s *Lease) claimWindow() bool {
 }
 
 // LeaseWindowObservation contains only the exact CG window's identity and
-// geometry for the low-frequency orderOut fallback.
+// geometry for the low-frequency re-entry and order-out checks.
 type LeaseWindowObservation struct {
-	Window     Window
-	Found      bool
-	AtOriginal bool
-	AtParked   bool
+	Window   Window
+	Found    bool
+	AtParked bool
 }
 
 // ObserveWindow performs only the exact CG window lookup; it never queries AX.
@@ -787,10 +786,9 @@ func (s *Lease) ObserveWindow() (LeaseWindowObservation, error) {
 		return LeaseWindowObservation{}, ErrWindowChanged
 	}
 	return LeaseWindowObservation{
-		Window:     window,
-		Found:      true,
-		AtOriginal: samePoint(window.Frame.Origin, s.original),
-		AtParked:   samePoint(window.Frame.Origin, s.parked),
+		Window:   window,
+		Found:    true,
+		AtParked: samePoint(window.Frame.Origin, s.parked),
 	}, nil
 }
 
@@ -819,7 +817,12 @@ func (s *Lease) ReparkIfLayout(policy ReparkPolicy) (bool, error) {
 		s.reparkDisabled = true
 		return false, fmt.Errorf("%w: %v", ErrWindowChanged, err)
 	}
-	if !found || window.OwnerPID != s.pid || window.ID != s.windowID {
+	if !found {
+		// An ordered-out window or an incomplete AX snapshot can be absent
+		// briefly while the same retained window is still alive.
+		return false, nil
+	}
+	if window.OwnerPID != s.pid || window.ID != s.windowID || window.Element != s.element {
 		s.reparkDisabled = true
 		return false, ErrWindowChanged
 	}
@@ -830,9 +833,8 @@ func (s *Lease) ReparkIfLayout(policy ReparkPolicy) (bool, error) {
 		s.reparkDisabled = true
 		return false, ErrWindowChanged
 	}
-	// The native probe's bound lookup checks the retained element's PID and
-	// samples AX geometry once alongside this CG record. The event source has
-	// already matched this notification to the same retained AX element.
+	// The bound lookup checks the retained element's PID and samples its AX
+	// geometry alongside the exact CG record.
 	window.PositionSettable = s.positionSettable
 	position := window.Position
 	switch policy(window, s.original, s.parked, s.frameSize) {
@@ -1006,7 +1008,7 @@ func (s *Lease) Restore(ctx context.Context) error {
 		return fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 	}
 	window, found, err := s.probe.WindowByID(s.pid, s.windowID)
-	if err != nil || !found || window.OwnerPID != s.pid {
+	if err != nil || !found || window.OwnerPID != s.pid || window.ID != s.windowID || window.Layer != s.layer {
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrWindowChanged, err)
 		}

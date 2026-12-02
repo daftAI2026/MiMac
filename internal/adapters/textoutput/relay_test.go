@@ -144,3 +144,50 @@ func TestDictationRelayPasteRequiresEstablishedOldDocument(t *testing.T) {
 		})
 	}
 }
+
+func TestDictationRelayClickMovesCaretBeforeOldFieldCommitIsObserved(t *testing.T) {
+	const sentence = "本次听写😀"
+	const oldText = "旧文"
+	for _, tc := range []struct {
+		name      string
+		draft     bool
+		oldValue  string
+		sameField bool
+		delivered bool
+	}{
+		{name: "known draft moves to current field", draft: true, oldValue: oldText + sentence, delivered: true},
+		{name: "same field keeps its commit", draft: true, oldValue: oldText + sentence, sameField: true, delivered: true},
+		{name: "fallback alone cannot identify unknown edit", oldValue: oldText + sentence},
+		{name: "unrelated edit prevents moving commit", draft: true, oldValue: oldText + sentence + "另加"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			old := &relayFixture{doc: relayDocument{value: oldText, start: 2}}
+			destination := &relayFixture{}
+			var relay relayTarget
+			relay.observe(ctx, old, false)
+			if tc.draft {
+				old.doc = relayDocument{marked: sentence, composing: true, start: 2, length: 6}
+				relay.observe(ctx, old, false)
+			}
+			// The click moved the caret before the observer read the unmarked document.
+			old.doc = relayDocument{value: tc.oldValue, start: 0}
+			focus := destination
+			if tc.sameField {
+				focus = old
+			}
+			relay.observe(ctx, focus, false)
+			relay.observe(ctx, focus, true)
+			result := relay.settle(sentence, true, false)
+			wantOld, wantDestination, wantWrites := tc.oldValue, "", 0
+			if tc.delivered && !tc.sameField {
+				wantOld, wantDestination, wantWrites = oldText, sentence, 1
+			}
+			if result.Observed != tc.delivered || result.Delivered != tc.delivered || result.Text != sentence ||
+				old.doc.value != wantOld || old.removals != wantWrites || old.writes != 0 ||
+				destination.doc.value != wantDestination || destination.writes != wantWrites {
+				t.Fatalf("settlement=%+v old=%+v destination=%+v", result, old, destination)
+			}
+		})
+	}
+}
