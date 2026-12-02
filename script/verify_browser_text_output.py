@@ -308,13 +308,10 @@ def run():
                         "--new-window", url]
         if args.force_renderer_accessibility:
             app_args.insert(0, "--force-renderer-accessibility")
-        if args.electron:
-            # Standalone Electron's CLI loads this test-owned JS entry point.
-            with (work / "engine.log").open("w") as log:
-                launcher = subprocess.Popen([str(executable), *app_args], stdout=log, stderr=subprocess.STDOUT)
-        else:
-            launcher = subprocess.Popen(["open", "-n", "-W", "--stdout", str(work / "engine.log"),
-                                         "--stderr", str(work / "engine.log"), str(bundle), "--args", *app_args])
+        # Launch Services supplies the application instance identity used by AX
+        # delivery. The Electron fixture still receives its local JS entry point.
+        launcher = subprocess.Popen(["open", "-n", "-W", "--stdout", str(work / "engine.log"),
+                                     "--stderr", str(work / "engine.log"), str(bundle), "--args", *app_args])
 
         pid = 0
         deadline = time.monotonic() + 20

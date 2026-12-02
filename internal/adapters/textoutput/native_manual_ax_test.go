@@ -105,7 +105,26 @@ func TestManualAccessibilityFocusWaitUsesOnlyReadCallbacksUntilTargetAppears(t *
 	})
 }
 
-func TestManualAccessibilityFocusWaitStopsAtTwoSecondDeadline(t *testing.T) {
+func TestRendererAXCanBindAfterTwoSecondActivation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		published := time.Now().Add(2250 * time.Millisecond)
+		element, pid, err := waitForRendererAccessibilityElement(
+			context.Background(), manualAccessibilityFocusWaitLimit,
+			func() error { return nil },
+			func() (uintptr, int32, error) {
+				if time.Now().Before(published) {
+					return 0, 0, ErrNoFocusedElement
+				}
+				return 99, 55, nil
+			},
+		)
+		if err != nil || element != 99 || pid != 55 {
+			t.Fatalf("late renderer returned (%d, %d, %v)", element, pid, err)
+		}
+	})
+}
+
+func TestManualAccessibilityFocusWaitStopsAtThreeSecondDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		focusCalls, validations := 0, 0
@@ -117,7 +136,7 @@ func TestManualAccessibilityFocusWaitStopsAtTwoSecondDeadline(t *testing.T) {
 		if !errors.Is(err, ErrNoFocusedElement) {
 			t.Fatalf("deadline result = %v, want ErrNoFocusedElement", err)
 		}
-		if elapsed := time.Since(start); elapsed != 2*time.Second || elapsed > manualAccessibilityFocusWaitLimit {
+		if elapsed := time.Since(start); elapsed != 3*time.Second || elapsed > manualAccessibilityFocusWaitLimit {
 			t.Fatalf("focus wait elapsed %s, want maximum %s", elapsed, manualAccessibilityFocusWaitLimit)
 		}
 		if focusCalls == 0 || validations != focusCalls {

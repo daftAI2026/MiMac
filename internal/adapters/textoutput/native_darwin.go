@@ -260,7 +260,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 }
 
 const (
-	manualAccessibilityFocusWaitLimit = 2 * time.Second
+	manualAccessibilityFocusWaitLimit = 3 * time.Second
 	manualAccessibilityRetryInterval  = 50 * time.Millisecond
 )
 
@@ -353,13 +353,10 @@ func prepareRendererForFrontmostWindow(ctx context.Context, api *nativeAPI, pid 
 	}
 	// The renderer may publish its tree asynchronously. Retry reads only
 	// for this PID and original AXFocusedWindow; audio stays on its own worker.
-	waitLimit := manualAccessibilityFocusWaitLimit
-	if rendererSwitch == "AXEnhancedUserInterface" {
-		// Chromium debounces requests for two seconds before publishing its renderer AX tree.
-		waitLimit = 3 * time.Second
-	}
+	// Chromium-based renderers can finish activating after two seconds,
+	// including when their public setter returns before the tree is ready.
 	element, owner, readErr := waitForRendererAccessibilityElement(
-		ctx, waitLimit,
+		ctx, manualAccessibilityFocusWaitLimit,
 		validateOriginalWindow,
 		func() (uintptr, int32, error) {
 			element, owner, err := focusedElementWithTimeout(api, pid, relayAXTimeout)
