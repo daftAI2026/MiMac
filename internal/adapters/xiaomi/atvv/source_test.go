@@ -700,3 +700,15 @@ func TestSourceReadyCancellationAndEightKCodec(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestR7PacketTimingSnapshot(t *testing.T) {
+	var s Source
+	s.startAt = time.Now()
+	for _, offset := range []time.Duration{38, 53, 108, 123} {
+		s.noteAudioPacket(s.startAt.Add(offset * time.Millisecond))
+	}
+	got := s.Snapshot()
+	if got.FirstPacketAt.Sub(got.StartAt) != 38*time.Millisecond || got.MaxPacketInterval != 55*time.Millisecond || got.Packets != 4 {
+		t.Fatalf("packet timing = %+v", got)
+	}
+}

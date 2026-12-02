@@ -36,7 +36,10 @@ flowchart LR
     consume --> pcm["有序 PCM 数据块"]
     pcm --> sink["配置的 Sink：Apple Speech、Hex 本机识别或兼容音频路由"]
     sink -.->|虚拟麦输出| epoch["写入恢复时核对队列播放时钟\n已投递音频播完且队列耗尽时，在同一设备上重新开始播放"]
-    sink -.-> startupCheck["豆包启动阶段首次停读：保留当前块，下次核验同一 PID 与设备；仍停读则退役"]
+    sink -.-> startupCheck["已就绪读端暂时空闲：保留首个未接受块并短时复查同一 PID/UID"]
+    startupCheck -->|恢复| sink
+    startupCheck -->|持续停读或路由丢失| continuedCapture
+    sinkPrepare -.-> preroll["预热后同步清空静音；第一块源 PCM 入队后再启动"]
     sink --> targetInput["目标输入路由\n本地 Sink 接受不证明目标已消费"]
     consume -->|合法 EOF 且 Stop 已请求| drain["源停止与 EOF 后，按有限尾部时长排空
 本地 drain 与可选最终转写"]
@@ -69,7 +72,7 @@ flowchart LR
     explicitAudio["显式关闭保留快捷键路径"] -.-> resolve
 
     drain --> completion["同一会话的终止 Completion
-携带 Source.Read 曾返回非空 PCM 的回执"]
+记录源解码、读出、输出接受、采样覆盖率与低能量时长"]
     runtime -.->|失败且会话已读非空 PCM| completion
     completion --> rearm{"会话 token、路由连接与代际仍匹配？"}
     rearm -->|是：仅重置一次预算| recovery["后续源故障可触发一次有界音源重建"]
@@ -85,7 +88,10 @@ flowchart LR
     finalTarget --> finalResult["Dispatcher 按 SessionToken 认领唯一整句"]
     targetInput -.->|原字段在组字结束后逐字确认，只读回执| finalResult
     completion -.->|正常排空后仍接收同一次的编辑器回执；取消及下一按结束观察| finalResult
-    continuedCapture -.->|明确停读且完整源 PCM 经识别器恢复| finalResult
+    continuedCapture -.->|完整源 PCM 转写| suffix["已有前缀时，仅同一验证字段、光标紧贴且尾锚唯一才补写后缀"]
+    suffix -->|原字段或锚点无法验证| explicitCopy
+    suffix -->|完整转写| history
+    suffix -.-> finalResult
     completion -.->|可读字段证实无提交且完整源 PCM| finalResult
     completion -.->|健康输入法不可观察，只保留真实工具与状态| history
     completion -.->|外部输入法终端结算，包括无文本| relayReceipt["投递回执：写前阻断、已发未确认、确认落字、剪贴板还原失败"]

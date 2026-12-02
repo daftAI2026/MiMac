@@ -5,19 +5,26 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"mimac.local/mimac/internal/adapters/audiooutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/platform/audioroute"
+	"mimac.local/mimac/internal/platform/processidentity"
 )
 
-const compatReceiverCheckInterval = 100 * time.Millisecond
+const (
+	compatReceiverCheckInterval   = 100 * time.Millisecond
+	compatReceiverConfirmInterval = 30 * time.Millisecond
+	compatReceiverConfirmBudget   = 120 * time.Millisecond
+)
 
 var (
 	errCompatActiveReceiverMissing = fmt.Errorf("previously ready receiver: %w", errCompatRouteTargetMissing)
 	errCompatReceiverUnready       = errors.New("mimac-compat route: receiver has not passed readiness")
 	errCompatReceiverStopped       = errors.New("mimac-compat route: captured target stopped receiving input")
+	errCompatActiveRouteChanged    = errors.New("mimac-compat route: captured receiver route changed")
 	errCompatOutputRouteFailed     = errors.New("mimac-compat route: MiMac audio output route failed")
 )
 
@@ -27,6 +34,7 @@ var (
 func retainSourceAfterReceiverLoss(err error) bool {
 	return errors.Is(err, errCompatReceiverStopped) ||
 		errors.Is(err, errCompatActiveReceiverMissing) ||
+		errors.Is(err, errCompatActiveRouteChanged) ||
 		errors.Is(err, errCompatOutputRouteFailed) ||
 		(errors.Is(err, audiooutput.ErrBackpressure) && errors.Is(err, context.DeadlineExceeded))
 }
@@ -54,6 +62,7 @@ type compatAudioReceiverSink struct {
 	fault     error
 	checkedAt time.Time
 	now       func() time.Time
+	timeline  atomic.Pointer[audiosession.ReceiverTimeline]
 }
 
 func (s *compatAudioReceiverSink) WaitReceiver(ctx context.Context) error {
@@ -103,10 +112,12 @@ func (s *compatAudioReceiverSink) WaitReceiver(ctx context.Context) error {
 		return s.fault
 	}
 	if rechecking {
+		s.markReceiverTime("transient_recovered")
 		s.confirmStartup, s.startupIdle = false, false
 		s.checkedAt = s.clock()
 	} else {
 		s.startupDeadline, _ = ctx.Deadline()
+		s.markReceiverTime("first_ready")
 	}
 	s.ready = true
 	return nil
@@ -139,14 +150,34 @@ func (s *compatAudioReceiverSink) checkReceiver(force bool) error {
 		return nil
 	}
 	observed := s.observeReceiver()
+	if errors.Is(observed, errCompatReceiverStopped) {
+		s.markReceiverTime("first_false")
+		if !force && s.confirmStartup && s.clock().Before(s.startupDeadline) {
+			s.startupIdle = true
+			s.checkedAt = s.clock()
+			return audiosession.ErrReceiverTransition
+		}
+		// Hold the first unaccepted block on the caller's stack. Serializing
+		// these probes also keeps the watcher from retiring a recovered graph.
+		// The existing startup deadline handles the separate initial handoff.
+		if !s.startupIdle {
+			observed = s.confirmReceiverIdle()
+		}
+		if errors.Is(observed, errCompatReceiverStopped) {
+			s.markReceiverTime("sustained_stop")
+		} else if observed == nil {
+			s.markReceiverTime("transient_recovered")
+		}
+	} else if observed == nil && s.startupIdle {
+		s.markReceiverTime("transient_recovered")
+	}
 	if errors.Is(observed, errCompatRouteTargetMissing) {
-		observed = errCompatActiveReceiverMissing
+		observed = errors.Join(errCompatActiveReceiverMissing, observed)
 	}
-	if !force && s.confirmStartup && s.clock().Before(s.startupDeadline) && errors.Is(observed, errCompatReceiverStopped) {
-		s.startupIdle = true
-		s.checkedAt = s.clock()
-		return audiosession.ErrReceiverTransition
+	if errors.Is(observed, audioroute.ErrInputRouteMismatch) {
+		observed = errors.Join(errCompatActiveRouteChanged, observed)
 	}
+
 	s.fault = observed
 	if s.fault == nil {
 		if s.startupIdle || !s.clock().Before(s.startupDeadline) {
@@ -160,8 +191,62 @@ func (s *compatAudioReceiverSink) checkReceiver(force bool) error {
 	return s.fault
 }
 
+// The budget bounds scheduling of retries. A Core Audio property read
+// already in flight is synchronous and can outlast that budget.
+func (s *compatAudioReceiverSink) confirmReceiverIdle() error {
+	deadline := time.Now().Add(compatReceiverConfirmBudget)
+	for range 2 {
+		if time.Until(deadline) < compatReceiverConfirmInterval {
+			break
+		}
+		time.Sleep(compatReceiverConfirmInterval)
+		if !time.Now().Before(deadline) {
+			break
+		}
+		if observed := s.observeReceiver(); !errors.Is(observed, errCompatReceiverStopped) {
+			return observed
+		}
+	}
+	return errCompatReceiverStopped
+}
+
+func (s *compatAudioReceiverSink) markReceiverTime(event string) {
+	var timeline audiosession.ReceiverTimeline
+	if previous := s.timeline.Load(); previous != nil {
+		timeline = *previous
+	}
+	now := s.clock()
+	switch event {
+	case "first_ready":
+		timeline.FirstReady = now
+	case "first_false":
+		if !timeline.FirstFalse.IsZero() {
+			return
+		}
+		timeline.FirstFalse = now
+	case "transient_recovered":
+		if !timeline.TransientRecovered.IsZero() {
+			return
+		}
+		timeline.TransientRecovered = now
+	case "sustained_stop":
+		timeline.SustainedStop = now
+	}
+	s.timeline.Store(&timeline)
+}
+
+func (s *compatAudioReceiverSink) receiverTimeline() audiosession.ReceiverTimeline {
+	if value := s.timeline.Load(); value != nil {
+		return *value
+	}
+	return audiosession.ReceiverTimeline{}
+}
+
 func (s *compatAudioReceiverSink) observeReceiver() error {
 	if err := s.identity.Check(); err != nil {
+		if errors.Is(err, processidentity.ErrReadFailed) {
+			return errors.Join(errCompatActiveReceiverMissing, err)
+		}
 		return fmt.Errorf("mimac-compat route: receiver identity: %w", err)
 	}
 	input, err := s.inspector.ProcessInput(s.pid)
@@ -169,16 +254,23 @@ func (s *compatAudioReceiverSink) observeReceiver() error {
 		return fmt.Errorf("mimac-compat route: receiver input: %w", err)
 	}
 	if err := s.identity.Check(); err != nil {
+		if errors.Is(err, processidentity.ErrReadFailed) {
+			return errors.Join(errCompatActiveReceiverMissing, err)
+		}
 		return fmt.Errorf("mimac-compat route: receiver identity after input query: %w", err)
 	}
 	if !input.Found || input.PID != s.pid {
 		return errCompatRouteTargetMissing
 	}
+	// Some graphs temporarily publish no input devices while idle. Preserve
+	// the startup replacement path and confirm other idle snapshots before
+	// writing again. A different published UID is an immediate route loss.
+	if (input.RunningInput || len(input.InputDeviceUIDs) != 0) &&
+		(len(input.InputDeviceUIDs) != 1 || input.InputDeviceUIDs[0] != s.deviceUID) {
+		return fmt.Errorf("%w: expected UID %q, got %q", audioroute.ErrInputRouteMismatch, s.deviceUID, input.InputDeviceUIDs)
+	}
 	if !input.RunningInput {
 		return errCompatReceiverStopped
-	}
-	if len(input.InputDeviceUIDs) != 1 || input.InputDeviceUIDs[0] != s.deviceUID {
-		return fmt.Errorf("%w: expected UID %q, got %q", audioroute.ErrInputRouteMismatch, s.deviceUID, input.InputDeviceUIDs)
 	}
 	return nil
 }

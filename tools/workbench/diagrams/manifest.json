@@ -80,6 +80,9 @@
     "title": "物理按键与 PCM 双通路",
     "summary": "虚拟麦输出从停写恢复时检查播放时钟与已提交样本；已播完的空队列在原设备上重新开始，沿用同次按压和识别会话。等待接收器与 Core 期间只填有界 FIFO，双门后才输出；源停止与 EOF 完成后按有限尾部时长排空。217c47d 固定包两轮真实豆包整句追加，109680/93360 源样本与已知输出接受数分别相等；旧偶发缺字与 Siri 观感仍待。 豆包控制服务在现有资源 worker 内、Sink.Prepare 后准备：原生应用启动完成及一次 UUID 配置应答，身份复核后才发布资源 Ready。不是录音/选路 ACK；Core、MyGo 主循环与实际 PID/UID 门保持。独立冷暖合成范围与正式 App 验收分别记录。 豆包与微信共用应用身份装饰器，将尚未注册音频的唯一应用识别为准备前空闲；原生查询错误继续拒绝。 宿主按钮诊断只统计协调器接受的设备事件，启动前检查失败仍保留边沿计数；诊断计数不代表动作或音频启动成功。 日用普通启动在缺少后端配置时可自动复用已经验证的兼容端点和受支持工具，显式空值保留快捷键路径。 按下时若音源已报可恢复故障，即便主线程尚未收到通知，也先启动同一条有界恢复流程。新按压若发生在上一会话排空或同一路由恢复期间，只保留这一枚仍按住的 press token 与冻结 Binding；仅同设备代次、工具路径、动作不变且路由就绪后晋升一次。松手、取消或身份变化清除候选，并只丢弃尚未交给 Runtime 的源，不自动补按。仅同一代际、同一连接、同一会话 token 的终止 Completion 证实 Source.Read 曾返回非空 PCM，才恢复一次音源重建预算；目标 Sink/应用消费无需成功，但准备、零样本、过期会话或清理失败均不重置预算。日用阶段日志可关联宿主按压、接收端和会话失败。 ATVV 的同一份有界 PCM 队列自会话预留起接收数据。实际订阅和 CAPS 就绪后才交给消费者。生产连接先预留首句再注册原生回调，未预留且已开始的流等自身 STOP。上一句仍在排空时，下一条实际 START 只进入同一连接的下一预留；该流在被接手前已经 STOP 时丢弃，避免串句。撤销等待中的手势只丢未交付的样本，Runtime 已接管的上一句保留到排空。",
     "sourcePaths": [
+      "internal/adapters/audiooutput/sink.go",
+      "internal/adapters/audiooutput/native_darwin.go",
+      "internal/adapters/textoutput/relay_suffix.go",
       "cmd/mimac/device.go",
       "cmd/mimac/coordinator.go",
       "cmd/mimac/voice_binding.go",
@@ -130,6 +133,7 @@
     "title": "核心语音会话状态机",
     "summary": "Core 以完整 SessionToken 管理 admission、Preparing、Capturing、Draining 与取消。按住期间确认停读后释放识别快捷键，源 PCM 延续至匹配松键和 EOF。输入法音频路由另按同一令牌观察编辑器，松键清除中间字幕，源结束后用有界窗口核对提交。已确认的最终框提交无需重写。旧框仅在新增范围、基线和目标仍核实的情况下尝试撤回和迁移。仅明确提前停读或可读字段证实无提交时，完整源 PCM 可交 Apple 或获准的外部识别器。健康黑盒编辑器只记录工具、未回传状态与可选录音。会话被下一按取代后只更新原历史，无法安全交付的最新结果可从菜单复制。原生写入回执与真实应用验收分别核对。",
     "sourcePaths": [
+      "internal/adapters/textoutput/relay_suffix.go",
       "internal/bridge/core.go",
       "internal/bridge/action.go",
       "cmd/mimac/coordinator.go",
@@ -164,6 +168,8 @@
     "title": "资源准备、失败与清理",
     "summary": "设备停止与 EOF 双条件后按有限 PCM 时长排空。截止回调可在原生 Drain 阻塞时单次通知 SourceFailed；原 worker 继续独占资源，迟到成功不再提交，清理错误单独报告。假阻塞红绿与 race 通过；不代表原生调用可被强制中断或永久阻塞已实机复现。 豆包控制服务在现有资源 worker 内、Sink.Prepare 后准备：原生应用启动完成及一次 UUID 配置应答，身份复核后才发布资源 Ready。不是录音/选路 ACK；Core、MyGo 主循环与实际 PID/UID 门保持。独立冷暖合成范围与正式 App 验收分别记录。 豆包与微信共用应用身份装饰器，将尚未注册音频的唯一应用识别为准备前空闲；原生查询错误继续拒绝。 Apple Speech 的 analyzeSequence 即使在取消后正常返回，也先检查 Task cancellation 与共享取消标记，再决定是否进入正常 finalize；成功 drain 与晚取消在现有锁内仲裁。取消路径 join 同一 cancellationTask 与 analysis/results 后才设置 workerTerminated，Go Close 随后等待并释放 owner。",
     "sourcePaths": [
+      "internal/adapters/audiooutput/sink.go",
+      "internal/adapters/audiooutput/native_darwin.go",
       "internal/audiosession/runtime.go",
       "cmd/mimac/audio_sessions.go",
       "cmd/mimac/prepared_audio.go",
@@ -195,6 +201,7 @@
     "title": "听写、字幕与最终文字投递",
     "summary": "Apple、Hex 与 OpenAI 兼容提供器的收音和识别独立于输入焦点。开始时可后台准备辅助引用，共享 target handoff 在 Prepare 按 SessionToken 保留 target lease；新按键只替换未绑定 pending，已绑定会话的历史状态独立保留。audiosession TranscriptSink 以同一 token 返回模型定稿，最终文字到达时读取当前前台字段和选区，再经 finishAudioPress 与同 token 路由单次写入；该通路不依赖字幕、历史或剪贴板开关。迟到结果只结算原 token，不写入新按键目标；目标关闭与投递由 handoff 序列化。直接写入可用时优先使用原生路由。仅在预检确认普通文本框缺少直写能力时启用串行粘贴事务，完整快照后复核焦点、权限和租约，向绑定 PID 发送一次 Cmd+V。还原受剪贴板所有权约束；恢复后逐项比较类型及字节。后继事务已经排队且租约仍归当前操作时继承初始快照，用户新复制优先。文件承诺或无法物化的类型在写入前拒绝。AXSelectedText 写后回读同一字段的 UTF-16 长度和插入范围，setter 返回错误时也以实际内容判定。投递回执区分写前阻断、已发未确认、确认落字和剪贴板还原失败。流式定稿的首个回执固定正文与目标，相同重报幂等，发布前遇到异值则报告冲突。豆包与微信自行提交文字，字幕观察系统公开的当前组字。正常排空且编辑器不可观察时不运行兜底。确认停读或可读字段证实无提交才允许完整 PCM 转写。兜底与手动重转写共享单槽录音识别，各自保存真实识别器。宿主在投递副作用前先认领会话终态。在终稿到达时采样已跟踪字段的最终焦点与选区，单次投递前复核，粘贴事务还核对租约。按住期间可读编辑变化为后续组字更新基线，未归因改动仍不能授权兜底或迁移。最终框的已确认输入法提交标记为 observed_editor，同窗同字段的原锚点与输入证据可识别直出和定稿改写；临时读空只有在同字段的值、选区和输入计数连续时可恢复。豆包旧进程退役后的输入上下文重连仍要求原字段、输入源和新进程身份匹配。",
     "sourcePaths": [
+      "internal/adapters/textoutput/relay_suffix.go",
       "cmd/mimac/apple_audio.go",
       "cmd/mimac/audio_sessions.go",
       "internal/adapters/textoutput/textoutput.go",

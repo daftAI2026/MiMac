@@ -250,3 +250,42 @@ func TestDictationRelayUnattributedRewriteBeforeCommitRemainsManual(t *testing.T
 		})
 	}
 }
+
+func TestR7PartialCommitSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix, full, document string
+		changeFocus, moveCaret       bool
+		wantWrites                   int
+	}{
+		{"suffix", "今天下午", "今天下午，记得开会。", "原稿今天下午，记得开会。尾", false, false, 1},
+		{"temporary punctuation", "今天下午。", "今天下午，记得开会。", "原稿今天下午。记得开会。尾", false, false, 1},
+		{"repeated anchor", "今天下午", "今天下午，今天下午记得开会。", "原稿今天下午尾", false, false, 0},
+		{"changed field", "今天下午", "今天下午，记得开会。", "原稿今天下午尾", true, false, 0},
+		{"moved caret", "今天下午", "今天下午，记得开会。", "原稿今天下午尾", false, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &trackedRelayFixture{}
+			a.doc = relayDocument{value: "原稿尾", start: 2}
+			ctx := context.Background()
+			var r DictationRelay
+			r.target.observe(ctx, a, false)
+			a.doc = relayDocument{value: "原稿" + tc.prefix + "尾", start: 2 + len(utf16.Encode([]rune(tc.prefix)))}
+			r.target.observe(ctx, a, true)
+			if r.Evidence() != DictationEditorCommitted {
+				t.Fatal("fixture did not observe a commit")
+			}
+			var focus relayEditor = a
+			if tc.changeFocus {
+				focus = &relaySelectionFixture{}
+			}
+			if tc.moveCaret {
+				a.doc.start--
+			}
+			r.capture = func(int32) (relayEditor, bool) { return focus, true }
+			got := r.Settle(tc.full, DictationRelayDelivery{Allowed: true, ReceiverStopped: true})
+			if got.Text != tc.full || a.doc.value != tc.document || a.writes != tc.wantWrites || got.Delivered != (tc.wantWrites == 1) {
+				t.Fatalf("settlement=%+v document=%q writes=%d", got, a.doc.value, a.writes)
+			}
+		})
+	}
+}

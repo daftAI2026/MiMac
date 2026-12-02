@@ -41,7 +41,10 @@ flowchart TD
     commitObserver -->|旧框有可撤回的明确提交| relay["先认领会话终态；再采样已跟踪的最终字段与选区并单次投递"]
     commitObserver -->|明确停读或可读字段证实未提交| fallback["单槽识别完整源 PCM：Apple 或已获准识别器"]
     commitObserver -->|正常排空且字段不可观察| opaque["保存所选工具和未回传状态；按开关留录音"]
-    fallback --> relay
+    fallback -->|未观察到提交| relay
+    fallback -->|已提交前缀| suffix{"同一已验证字段、紧贴光标与唯一尾锚"}
+    suffix -->|可接续| relay
+    suffix -->|焦点或原文无从核实| pending
     fallback -->|待复制或已确认投递| settlement
     observedEditor --> settlement["按 SessionToken 结算唯一整句及其出处"]
     final --> settlement

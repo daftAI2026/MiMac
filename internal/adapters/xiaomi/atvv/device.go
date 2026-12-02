@@ -294,6 +294,14 @@ func (d *DeviceOwner) resetUnclaimedLocked(lease *deviceLease) {
 	d.nextLease = nil
 }
 
+// Snapshot exposes the cumulative counters of this lease.
+func (s *SessionSource) Snapshot() SourceSnapshot {
+	if s == nil {
+		return SourceSnapshot{}
+	}
+	return s.source.Snapshot()
+}
+
 func (s *SessionSource) Read(ctx context.Context, dst []int16) (int, error) {
 	if s == nil || s.source == nil {
 		return 0, ErrSourceClosed

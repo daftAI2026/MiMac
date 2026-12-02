@@ -149,8 +149,7 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		attempted := false
 		evidence := p.relay.Evidence()
 		if audio != nil {
-			if evidence != textoutput.DictationEditorCommitted &&
-				(receiverStopped || (p.awaitingCommit.Load() && evidence == textoutput.DictationEditorNoCommit)) {
+			if receiverStopped || (p.awaitingCommit.Load() && evidence == textoutput.DictationEditorNoCommit) {
 				attempted = true
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				final, err = transcribeRecordedDictation(ctx, gate, audio, dictationhistory.TranscriptSourceFallback, transcribe)
@@ -178,7 +177,9 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 
 func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowDelivery, receiverStopped bool) (outcome relayDeliveryOutcome) {
 	var receipt textoutput.DictationRelayResult
-	defer func() { traceDictationRelayDelivery(p.token, outcome, receipt.Delivery, receipt.Diagnostic) }()
+	defer func() {
+		traceDictationRelayDelivery(p.token, outcome, receipt.Delivery, receipt.Diagnostic, receipt.Suffix)
+	}()
 	current := s.relayPress == p
 	defer func() {
 		p.awaitingCommit.Store(false)
@@ -240,6 +241,9 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 	if result.Delivery == textoutput.DeliverySentUnverified || result.Delivery == textoutput.DeliveryClipboardRestoreFailed {
 		s.finishVoiceOverlay(p.token, false)
 		s.uninsertedDictation = ""
+		if result.Suffix == textoutput.SuffixDeliveryUnconfirmed {
+			s.uninsertedDictation = result.Text
+		}
 		if result.Delivery == textoutput.DeliveryClipboardRestoreFailed {
 			s.setHistoryError("听写后未能恢复剪贴板")
 			return relayRestoreFailed

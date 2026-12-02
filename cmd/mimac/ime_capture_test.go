@@ -349,18 +349,16 @@ func TestIMECaptureReceiverStopSnapshotsPCMAndPreservesProvenance(t *testing.T) 
 			case <-time.After(time.Second):
 				t.Fatal("capture settlement did not return")
 			}
-			want, source := confirmed, dictationhistory.TranscriptSourceIMECapture
-			if confirmed == "" {
-				want, source = "停读转写😀", dictationhistory.TranscriptSourceFallback
-				select {
-				case samples := <-fallbackCalls:
-					if len(samples) != 2 || samples[0] != 7 || samples[1] != -9 {
-						t.Fatalf("retained PCM = %v", samples)
-					}
-				default:
-					t.Fatal("receiver-stop PCM did not reach the recognizer")
+			want, source := "停读转写😀", dictationhistory.TranscriptSourceFallback
+			select {
+			case samples := <-fallbackCalls:
+				if len(samples) != 2 || samples[0] != 7 || samples[1] != -9 {
+					t.Fatalf("retained PCM = %v", samples)
 				}
+			default:
+				t.Fatal("receiver-stop PCM did not reach the recognizer")
 			}
+
 			if len(fallbackCalls) != 0 || p.pendingFinal.text != want || p.pendingFinal.source != source ||
 				s.uninsertedDictation != want || len(target.writes) != 0 {
 				t.Fatalf("final = %+v, copy = %q, writes = %v", p.pendingFinal, s.uninsertedDictation, target.writes)

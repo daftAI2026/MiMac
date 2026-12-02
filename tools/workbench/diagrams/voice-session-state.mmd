@@ -19,9 +19,9 @@ flowchart TD
     preparing -->|ExactEdge 在资源就绪前松开| cancel["取消准备并释放本地按键租约"]
     preparing -->|AfterDrain/Toggle/Audio 提前松开| draining["Draining：停止 source"]
     capturing -->|物理松开| draining
-    capturing -->|豆包启动时同一进程的输入暂时空闲| handoff["继续收音；在原就绪时限内复核同一输入路由"]
+    capturing -->|已就绪接收端输入暂时空闲| handoff["保留当前待送块；在短时确认窗口复核同一 PID/UID"]
     handoff -->|同一接收端恢复| capturing
-    handoff -->|接收身份核对失败或音频设备不匹配| cancel
+    handoff -->|读端消失或 UID 变化| keepSource
     handoff -->|确认已停读且仍按住| keepSource
     capturing -->|接收端确认停读或输出路由失败，音源仍健康且按住| keepSource["释放目标快捷键，继续收本次按压的音频"]
     keepSource -->|断连或取消| cancel
@@ -34,11 +34,15 @@ flowchart TD
     editor -.-> settle
     settle -->|输入法已在最终框提交| store["同一条听写历史按开关保存文字与录音"]
     settle -->|正常排空但编辑器不可观察| unobserved["按实际工具保存未回传状态；录音按开关保存"]
-    settle -->|明确停读或可读字段证实无提交| recovery["完整源 PCM 交给 Apple 或获准的外部识别器"]
+    settle -->|明确停读，即使已有前缀；或可读字段证实无提交| recovery["完整源 PCM 交给 Apple 或获准的外部识别器"]
     unobserved --> store
     settle -->|确认整句在旧框| destination
     recovery --> store
-    recovery --> destination{"可写焦点与字段证据仍有效，且没有下一按？"}
+    recovery -->|已有前缀| suffix{"同一字段、光标紧贴且尾锚唯一？"}
+    suffix -->|是| insertSuffix["经现有投递层插入缺失后缀一次"]
+    suffix -->|否，或仅有本机采集槽文本| menu
+    insertSuffix --> store
+    recovery -->|无已提交前缀| destination{"可写焦点与字段证据仍有效，且没有下一按？"}
     destination -->|旧框可安全恢复，仅移除确切新增范围| insert["向最终字段尝试写入一次"]
     destination -->|各框无提交；或停读且单一黑盒目标仍匹配| insert
     destination -->|目标不安全或原文有改动| menu["本按仍有效时保留可复制文字"]

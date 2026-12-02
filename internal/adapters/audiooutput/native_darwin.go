@@ -415,10 +415,24 @@ func (d *darwinNativeQueue) ResetIfTimelineExhausted() (bool, error) {
 	if current.sampleTime < expectedEnd+float64(d.framesPerBuffer) {
 		return false, nil
 	}
-	if status := d.api.stop(d.queue, true); status != 0 {
-		return false, fmt.Errorf("audiooutput: AudioQueueStop(immediate=true) timeline reset status=%d", status)
+	return true, d.stopForReuseLocked()
+}
+
+// FinishPreparation discards the preflight PCM before the target can start
+// consuming session data. Immediate Stop resets the queue and returns buffers.
+func (d *darwinNativeQueue) FinishPreparation() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.disposed.Load() || d.disposing.Load() || d.queue == 0 || d.stopRequested || !d.startAttempted {
+		return errors.New("audiooutput: queue was not started for preparation")
 	}
-	d.stopRequested = false
+	return d.stopForReuseLocked()
+}
+
+func (d *darwinNativeQueue) stopForReuseLocked() error {
+	if status := d.api.stop(d.queue, true); status != 0 {
+		return fmt.Errorf("audiooutput: AudioQueueStop(immediate=true) for reuse status=%d", status)
+	}
 	d.timelineFrames = 0
 	var resetTime audioTimeStamp
 	if status := d.api.getCurrentTime(d.queue, 0, &resetTime, nil); status == 0 &&
@@ -428,7 +442,7 @@ func (d *darwinNativeQueue) ResetIfTimelineExhausted() (bool, error) {
 	} else {
 		d.timelineBase = 0
 	}
-	return true, nil
+	return nil
 }
 
 func (d *darwinNativeQueue) Start() error {
@@ -475,8 +489,8 @@ func (d *darwinNativeQueue) Prime() error {
 	return nil
 }
 
-// Pause preserves queued buffers and converter state so a later Start resumes
-// the same AudioQueue. IsRunning is not used as an indication of PCM playout.
+// Pause stops playback during an unsuccessful preflight. Close still owns
+// disposal and any remaining buffers.
 func (d *darwinNativeQueue) Pause() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()

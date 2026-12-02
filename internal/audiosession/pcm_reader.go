@@ -245,11 +245,12 @@ func (s *pcmStage) release() {
 // first fills only the bounded startup stage, then keeps moving PCM from the
 // source into that same FIFO while Runtime's existing copyPCM consumes it.
 type startupReader struct {
-	runtime *Runtime
-	session *resource
-	stage   *pcmStage
-	done    chan struct{}
-	result  error // Written by run and read only after done closes.
+	runtime                *Runtime
+	session                *resource
+	stage                  *pcmStage
+	done                   chan struct{}
+	result                 error  // Written by run and read only after done closes.
+	quietRun, longestQuiet uint64 // Owned by the source reader.
 }
 
 func newStartupReader(runtime *Runtime, session *resource) *startupReader {
@@ -267,6 +268,23 @@ func (r *startupReader) openDelivery() { r.stage.openDelivery() }
 
 func (r *startupReader) read(dst []int16) (int, error) {
 	return r.stage.read(r.session.ctx, r.done, func() error { return r.result }, dst)
+}
+
+// Count consecutive samples no greater than -60 dBFS in magnitude, even
+// across read boundaries. This signal measure does not infer missing samples.
+func (r *startupReader) measureQuietPCM(pcm []int16) {
+	previousLongest := r.longestQuiet
+	for _, sample := range pcm {
+		if sample >= -32 && sample <= 32 {
+			r.quietRun++
+			r.longestQuiet = max(r.longestQuiet, r.quietRun)
+		} else {
+			r.quietRun = 0
+		}
+	}
+	if r.longestQuiet != previousLongest {
+		r.session.longestQuietSamples.Store(r.longestQuiet)
+	}
 }
 
 func (r *startupReader) run() {
@@ -300,6 +318,7 @@ func (r *startupReader) run() {
 		}
 		if n > 0 {
 			r.session.sourceSamples.Add(uint64(n))
+			r.measureQuietPCM(pcm[:n])
 		}
 		if err := r.session.ctx.Err(); err != nil {
 			r.result = err

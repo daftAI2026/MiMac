@@ -15,6 +15,7 @@ import (
 	"mimac.local/mimac/internal/adapters/audiooutput"
 	hexapi "mimac.local/mimac/internal/adapters/hex"
 	"mimac.local/mimac/internal/adapters/textoutput"
+	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/runningapp"
@@ -124,6 +125,34 @@ func (h *audioSessionHost) prepareSource(effect bridge.PrepareSourceEffect) erro
 	return nil
 }
 
+// Bind snapshots to the admitted source and receiver before optional host
+// checkers wrap the resources.
+func bindAudioReceiptMetrics(resources *audiosession.Resources) {
+	source := resources.Source
+	if prepared, ok := source.(preparedAudioSource); ok {
+		source = prepared.inner
+	}
+	if xiaomi, ok := source.(*xiaomiRateCheckedSource); ok {
+		source = xiaomi.inner
+	}
+	if source, ok := source.(interface{ Snapshot() atvv.SourceSnapshot }); ok {
+		resources.SourceMetrics = func() audiosession.SourceMetrics {
+			s := source.Snapshot()
+			return audiosession.SourceMetrics{
+				Known: true, DecodedSamples: s.DecodedSamples, FirstPacketAt: s.FirstPacketAt,
+				StreamStartedAt: s.StartAt, MaxPacketInterval: s.MaxPacketInterval,
+			}
+		}
+	}
+	sink := resources.Sink
+	if prepared, ok := sink.(preparedAudioSink); ok {
+		sink = prepared.inner
+	}
+	if receiver, ok := sink.(*compatAudioReceiverSink); ok {
+		resources.ReceiverTimeline = receiver.receiverTimeline
+	}
+}
+
 func (h *audioSessionHost) InputLevel(token bridge.SessionToken) (audiosession.InputLevel, bool) {
 	return h.runtime.InputLevel(token)
 }
@@ -219,6 +248,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		prepareAudio := prepare
 		prepare = func(ctx context.Context, token bridge.SessionToken) (audiosession.Resources, error) {
 			resources, err := prepareAudio(ctx, token)
+			bindAudioReceiptMetrics(&resources)
 			if err == nil && ctx.Err() == nil {
 				// The factory may start as soon as Runtime admits the token. Read
 				// its retention policy after the host publishes that same admission.

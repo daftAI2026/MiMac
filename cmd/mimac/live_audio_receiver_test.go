@@ -24,10 +24,15 @@ import (
 type receiverProbeSink struct {
 	*compatRouteTestSink
 	writes, drains int
+	blocks         [][]int16
 	onDrain        func()
 }
 
-func (s *receiverProbeSink) TryWrite([]int16) error { s.writes++; return nil }
+func (s *receiverProbeSink) TryWrite(pcm []int16) error {
+	s.writes++
+	s.blocks = append(s.blocks, append([]int16(nil), pcm...))
+	return nil
+}
 func (s *receiverProbeSink) Drain(context.Context) error {
 	s.drains++
 	if s.onDrain != nil {
@@ -94,6 +99,9 @@ func TestCompatReceiverRejectsChangedTargetBeforeFirstPCM(t *testing.T) {
 		{"read error", func(i *receiverProbeInspector, _ *compatRouteTestIdentity) {
 			i.inspectErr = errors.New("native query failed")
 		}},
+		{"process identity no longer readable", func(_ *receiverProbeInspector, id *compatRouteTestIdentity) {
+			id.setError(processidentity.ErrReadFailed)
+		}},
 		{"identity changed", func(_ *receiverProbeInspector, id *compatRouteTestIdentity) {
 			id.setError(processidentity.ErrIdentityChanged)
 		}},
@@ -109,7 +117,8 @@ func TestCompatReceiverRejectsChangedTargetBeforeFirstPCM(t *testing.T) {
 			if err == nil {
 				t.Fatal("target loss accepted PCM")
 			}
-			recoverable := tc.name == "externally stopped" || tc.name == "missing process" || tc.name == "wrong pid"
+			recoverable := tc.name != "read error" && tc.name != "identity changed" &&
+				tc.name != "identity changes during snapshot"
 			if retainSourceAfterReceiverLoss(err) != recoverable {
 				t.Fatalf("unexpected source capture policy after ready receiver failure: %v", err)
 			}
@@ -645,5 +654,54 @@ func TestCompatOutputRouteFaultKeepsHealthyATVVSourceAndOwnerForNextPress(t *tes
 				t.Fatalf("next press damaged healthy BLE owner: closes=%d factories=%d", closes, routeFactoryCalls.Load())
 			}
 		})
+	}
+}
+
+func TestR7ReceiverResumesSameBlockAfterTransientIdle(t *testing.T) {
+	r, i, _, sink := readyReceiverProbe(t)
+	faults := 0
+	r.onFault = func(error) { faults++ }
+	i.setRunning(false)
+	i.afterInspect = func() { i.setRunning(true) }
+	if err := r.TryWrite([]int16{17}); err != nil || sink.writes != 1 || faults != 0 {
+		t.Fatalf("transient idle: write=%v writes=%d faults=%d", err, sink.writes, faults)
+	}
+	if err := r.TryWrite([]int16{18, 19}); err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]int16{{17}, {18, 19}}; !reflect.DeepEqual(sink.blocks, want) {
+		t.Fatalf("accepted blocks=%v, want %v", sink.blocks, want)
+	}
+	timeline := r.receiverTimeline()
+	if timeline.FirstReady.IsZero() || timeline.FirstFalse.Before(timeline.FirstReady) ||
+		timeline.TransientRecovered.Before(timeline.FirstFalse) || !timeline.SustainedStop.IsZero() {
+		t.Fatalf("transient receipt=%+v", timeline)
+	}
+}
+
+func TestR7ReceiverConfirmsSustainedIdleBeforeRetainingSource(t *testing.T) {
+	r, i, _, sink := readyReceiverProbe(t)
+	i.setRunning(false)
+	faults := 0
+	r.onFault = func(error) { faults++ }
+	for range 2 {
+		if err := r.TryWrite([]int16{17}); !errors.Is(err, errCompatReceiverStopped) || !retainSourceAfterReceiverLoss(err) {
+			t.Fatalf("sustained idle: %v", err)
+		}
+	}
+	_, _, _, _, probes := i.snapshot()
+	if probes < 2 || probes > 3 || faults != 1 || sink.writes != 0 {
+		t.Fatalf("probes=%d faults=%d writes=%d", probes, faults, sink.writes)
+	}
+}
+
+func TestR7IdleSnapshotWithDifferentUIDRetiresImmediately(t *testing.T) {
+	r, i, _, sink := readyReceiverProbe(t)
+	i.input.RunningInput = false
+	i.input.InputDeviceUIDs = []string{"other-input"}
+	err := r.TryWrite([]int16{17})
+	_, _, _, _, probes := i.snapshot()
+	if !errors.Is(err, audioroute.ErrInputRouteMismatch) || !retainSourceAfterReceiverLoss(err) || probes != 1 || sink.writes != 0 {
+		t.Fatalf("changed UID: error=%v probes=%d writes=%d", err, probes, sink.writes)
 	}
 }

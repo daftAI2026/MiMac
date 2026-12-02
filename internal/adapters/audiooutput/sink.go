@@ -43,11 +43,12 @@ type nativeQueue interface {
 	Dispose() error
 }
 
-// nativeQueuePreparation is available only on queues that can prime and park
+// nativeQueuePreparation is available only on queues that can prime and reset
 // their native output without changing the ordinary Open/TryWrite path.
 type nativeQueuePreparation interface {
 	Prime() error
 	Pause() error
+	FinishPreparation() error
 }
 
 // nativeQueueTimelineResetter may restart a queue whose output clock has
@@ -71,7 +72,7 @@ type Sink struct {
 	retired                            atomic.Bool
 	started, draining, drained, closed bool
 	observedRunning                    bool
-	prepared, paused, wrotePCM         bool
+	prepared, wrotePCM                 bool
 	fault                              error
 }
 
@@ -136,8 +137,8 @@ func (s *Sink) writable() error {
 }
 
 // Prepare primes a fresh queue with four 20 ms zero-PCM buffers, briefly starts
-// it until the native queue reports running, then pauses that same queue. It
-// keeps ownership of the queue and does not create a worker or refill silence.
+// it until the native queue reports running, then clears all warmup buffers.
+// The first session write starts that same queue with only source PCM.
 // Native calls are synchronous and cannot be interrupted; callers should pass
 // a bounded context, and Close remains responsible for cleanup after errors.
 func (s *Sink) Prepare(ctx context.Context) error {
@@ -226,12 +227,30 @@ func (s *Sink) Prepare(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return s.failPrepare(preparer, err, true)
 	}
-	if err := preparer.Pause(); err != nil {
-		s.fault = errors.Join(s.fault, err)
-		return err
+	if err := preparer.FinishPreparation(); err != nil {
+		return s.failPrepare(preparer, err, false)
 	}
 	s.started = false
-	s.paused = true
+	for {
+		if err := ctx.Err(); err != nil {
+			return s.failPrepare(preparer, err, false)
+		}
+		running, err := s.queue.Check()
+		if err != nil {
+			return s.failPrepare(preparer, err, false)
+		}
+		if s.callbackFault.Load() {
+			return s.failPrepare(preparer, errors.New("audiooutput: invalid preparation buffer callback"), false)
+		}
+		if !running && len(s.free) == bufferCount {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return s.failPrepare(preparer, ctx.Err(), false)
+		case <-ticker.C:
+		}
+	}
 	s.observedRunning = false
 	s.prepared = true
 	return nil
@@ -243,7 +262,6 @@ func (s *Sink) failPrepare(preparer nativeQueuePreparation, cause error, pause b
 			cause = errors.Join(cause, err)
 		} else {
 			s.started = false
-			s.paused = true
 			s.observedRunning = false
 		}
 	}
@@ -267,18 +285,6 @@ func (s *Sink) TryWrite(pcm []int16) error {
 		return ErrBlockTooLarge
 	}
 	needed := (len(pcm) + s.frames - 1) / s.frames
-	// Resume the parked queue on the first real write attempt, even when its
-	// primed silence still owns all buffers. Runtime backpressure retries then
-	// wait for those bounded buffers to return before submitting PCM.
-	if s.paused {
-		if err := s.queue.Start(); err != nil {
-			s.fault = err
-			return err
-		}
-		s.paused = false
-		s.started = true
-		s.observedRunning = false
-	}
 	running, err := s.queue.Check()
 	if err != nil {
 		s.fault = err
@@ -306,9 +312,7 @@ func (s *Sink) TryWrite(pcm []int16) error {
 	// Only a later falling edge proves an unexpected stop. A start that never
 	// completes stays bounded by four buffers and the Drain deadline.
 	if !running && !s.wrotePCM {
-		// The finite preparation buffers may finish before the first real PCM
-		// block gets a free slot. A falling edge during silence is recoverable;
-		// the next write will enqueue data and start the queue again.
+		// No source PCM has started on this queue yet.
 		s.started = false
 		s.observedRunning = false
 	} else if s.observedRunning && !running {

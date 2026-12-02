@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -25,6 +26,16 @@ func audioSessionTracePath() string {
 	return path
 }
 
+// The offline inspector accepts the fixed session log schema. Keep extended
+// counters and editor receipts in a companion log keyed by the same session.
+func audioSessionMetricsPath() string {
+	if !mygo.App.IsPackaged() {
+		return ""
+	}
+	path, _ := hostDataPath("audio-session-metrics.log")
+	return path
+}
+
 // Only fixed stage and result codes leave the audio path. A target error may
 // contain text from another application and must not be persisted verbatim.
 func traceAudioSession(generation, press, session uint64, event string, err error) {
@@ -38,9 +49,12 @@ func traceAudioSessionAt(at time.Time, generation, press, session uint64, event 
 }
 
 // The editor settlement has its own receipt, even when no recognizer ran.
-func traceDictationRelayDelivery(token bridge.SessionToken, outcome relayDeliveryOutcome, status textoutput.DeliveryStatus, d textoutput.RelayDiagnostic) {
+func traceDictationRelayDelivery(token bridge.SessionToken, outcome relayDeliveryOutcome, status textoutput.DeliveryStatus, d textoutput.RelayDiagnostic, suffix textoutput.SuffixStatus) {
+	line := dictationRelayDeliveryTraceRecord(time.Now(), os.Getpid(), token, outcome)
 	if path := audioSessionTracePath(); path != "" {
-		line := dictationRelayDeliveryTraceRecord(time.Now(), os.Getpid(), token, outcome)
+		appendPrivateTrace(path, line)
+	}
+	if path := audioSessionMetricsPath(); path != "" {
 		if status == "" {
 			status = textoutput.DeliveryBlockedBeforeSend
 		}
@@ -52,12 +66,15 @@ func traceDictationRelayDelivery(token bridge.SessionToken, outcome relayDeliver
 		}
 		line += fmt.Sprintf(" delivery=%s first_block=%s ax_code=%d editor_process=%d editor_window=%d editor_field=%d draft_phase=%s draft_utf16=%d",
 			status, d.FirstBlock, d.AXCode, d.Process, d.Window, d.Field, d.DraftPhase, d.DraftUTF16)
+		if suffix != "" {
+			line += " suffix=" + string(suffix)
+		}
 		appendPrivateTrace(path, line)
 	}
 }
 
 func dictationRelayDeliveryTraceRecord(at time.Time, pid int, token bridge.SessionToken, outcome relayDeliveryOutcome) string {
-	return audioTraceLine(at, pid, token.Device().Generation(), 0, token.ID(), "dictation_relay_delivery", "", string(outcome))
+	return audioTraceLine(at, pid, token.Device().Generation(), 0, token.ID(), "dictation_relay_delivery", "", strings.ReplaceAll(string(outcome), "-", "_"))
 }
 
 func traceAudioCompletion(generation, session uint64, event string, err error, receipt audiosession.PCMReceipt) {
@@ -65,7 +82,11 @@ func traceAudioCompletion(generation, session uint64, event string, err error, r
 	if path == "" {
 		return
 	}
-	appendPrivateTrace(path, audioCompletionTraceRecord(time.Now(), os.Getpid(), generation, session, event, err, receipt))
+	line := audioCompletionTraceRecord(time.Now(), os.Getpid(), generation, session, event, err, receipt)
+	appendPrivateTrace(path, line)
+	if metricsPath := audioSessionMetricsPath(); metricsPath != "" {
+		appendPrivateTrace(metricsPath, line+audioSourceTraceFields(receipt))
+	}
 }
 
 func audioCompletionTraceRecord(at time.Time, pid int, generation, session uint64, event string, err error, receipt audiosession.PCMReceipt) string {
@@ -82,6 +103,53 @@ func audioCompletionTraceRecord(at time.Time, pid int, generation, session uint6
 		line += fmt.Sprintf(" source_stop_requested=%d", boolNumber(receipt.SourceStopRequested))
 	}
 	return line
+}
+
+func audioSourceTraceFields(receipt audiosession.PCMReceipt) string {
+	var fields string
+	if receipt.SampleRate > 0 {
+		rate := float64(receipt.SampleRate)
+		sourceSamples := receipt.SourceSamples
+		if receipt.SourceMetrics.Known {
+			sourceSamples = receipt.SourceMetrics.DecodedSamples
+			fields += fmt.Sprintf(" pcm_source_decoded_samples=%d", sourceSamples)
+		}
+		sourceMS := float64(sourceSamples) * 1000 / rate
+		fields += fmt.Sprintf(" source_duration_ms=%.3f source_longest_quiet_ms=%.3f",
+			sourceMS, float64(receipt.LongestQuietSamples)*1000/rate)
+		if receipt.HeldFor > 0 {
+			heldMS := audioMilliseconds(receipt.HeldFor)
+			fields += fmt.Sprintf(" press_held_ms=%.3f source_coverage_pct=%.3f source_gap_ms=%.3f",
+				heldMS, sourceMS*100/heldMS, max(0, heldMS-sourceMS))
+		}
+	}
+	source := receipt.SourceMetrics
+	if !source.FirstPacketAt.IsZero() && !source.StreamStartedAt.IsZero() {
+		fields += fmt.Sprintf(" ble_first_packet_ms=%.3f ble_max_callback_interval_ms=%.3f",
+			audioMilliseconds(source.FirstPacketAt.Sub(source.StreamStartedAt)), audioMilliseconds(source.MaxPacketInterval))
+		if !receipt.AdmittedAt.IsZero() {
+			fields += fmt.Sprintf(" ble_first_packet_from_admission_ms=%.3f", audioMilliseconds(source.FirstPacketAt.Sub(receipt.AdmittedAt)))
+		}
+	}
+	t := receipt.ReceiverTimeline
+	for _, point := range []struct {
+		name string
+		at   time.Time
+	}{
+		{"first_ready", t.FirstReady},
+		{"first_false", t.FirstFalse},
+		{"transient_recovered", t.TransientRecovered},
+		{"sustained_stop", t.SustainedStop},
+	} {
+		if !point.at.IsZero() && !receipt.AdmittedAt.IsZero() {
+			fields += fmt.Sprintf(" %s_ms=%.3f", point.name, audioMilliseconds(point.at.Sub(receipt.AdmittedAt)))
+		}
+	}
+	return fields
+}
+
+func audioMilliseconds(d time.Duration) float64 {
+	return float64(d) / float64(time.Millisecond)
 }
 
 func boolNumber(value bool) int {

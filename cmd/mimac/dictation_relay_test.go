@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,7 +41,7 @@ func (r *readyDictationRelay) Close() { r.closed = true }
 func (r *readyDictationRelay) Settle(text string, delivery textoutput.DictationRelayDelivery) textoutput.DictationRelayResult {
 	r.calls++
 	r.sawKeep = delivery.KeepClipboard
-	if r.native != "" {
+	if r.native != "" && (!delivery.ReceiverStopped || text == "") {
 		return textoutput.DictationRelayResult{Text: r.native, Observed: true, Delivered: true}
 	}
 	if text != "" && delivery.Allowed && r.target {
@@ -57,6 +58,7 @@ func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 		native, receiverStopped, target, keepAudio, newer, noCommit, incomplete, receiverUnknown, configuredProvider bool
 	}{
 		{name: "same field observed commit", native: true},
+		{name: "recover despite a prior editor commit", receiverStopped: true, native: true},
 		{name: "recover from loss through source EOF", receiverStopped: true, target: true, keepAudio: true},
 		{name: "recover with configured provider under the IME tool", receiverStopped: true, target: true, configuredProvider: true},
 		{name: "healthy opaque editor keeps audio without replay", target: true, keepAudio: true},
@@ -278,7 +280,7 @@ func TestDictationRelayDeliveryTraceUsesOnlyFixedOutcome(t *testing.T) {
 			final := dictationFinal{text: tc.fallback, source: dictationhistory.TranscriptSourceFallback}
 			outcome := s.completeAudioRelay(p, final, true, false)
 			line := dictationRelayDeliveryTraceRecord(time.Unix(0, 0), 42, token, outcome)
-			want := "time=1970-01-01T00:00:00Z pid=42 generation=1 press=0 session=1 event=dictation_relay_delivery stage= result=" + tc.result
+			want := "time=1970-01-01T00:00:00Z pid=42 generation=1 press=0 session=1 event=dictation_relay_delivery stage= result=" + strings.ReplaceAll(tc.result, "-", "_")
 			if line != want || s.uninsertedDictation != tc.wantCopy || (tc.superseded && len(relay.writes) != 0) {
 				t.Fatalf("record=%q, want=%q, copy=%q, writes=%v", line, want, s.uninsertedDictation, relay.writes)
 			}

@@ -157,10 +157,15 @@ func (r *imeCaptureRelay) Settle(fallback string, delivery textoutput.DictationR
 	if r.released == nil || !r.released() || !r.sourceEOF {
 		return textoutput.DictationRelayResult{}
 	}
-	if r.Evidence() == textoutput.DictationEditorUnobserved && delivery.ReceiverStopped {
-		// Closing the local client cannot prove the input method did not
-		// submit elsewhere. Recovered PCM is therefore a copyable result.
-		return textoutput.DictationRelayResult{Text: fallback}
+	if delivery.ReceiverStopped {
+		// Confirmed text belongs to the local capture client. It cannot
+		// prove what the input method committed in the external editor.
+		if strings.TrimSpace(fallback) != "" {
+			return textoutput.DictationRelayResult{Text: fallback, Suffix: textoutput.SuffixCaptureOnly}
+		}
+		return textoutput.DictationRelayResult{
+			Text: r.candidate.Confirmed, Observed: true, Suffix: textoutput.SuffixFallbackUnavailable,
+		}
 	}
 	result := textoutput.DictationRelayResult{
 		Text: r.candidate.Confirmed, Observed: true, Delivery: textoutput.DeliveryBlockedBeforeSend,
@@ -168,7 +173,7 @@ func (r *imeCaptureRelay) Settle(fallback string, delivery textoutput.DictationR
 	allowed := func() bool {
 		return (r.current == nil || r.current()) && r.valid()
 	}
-	if delivery.Allowed && !delivery.ReceiverStopped && !r.interrupted && allowed() &&
+	if delivery.Allowed && !r.interrupted && allowed() &&
 		r.finishState == imeFinishSubmitted && r.candidate.Complete &&
 		strings.TrimSpace(result.Text) != "" {
 		handled, err := r.target.InsertFinal(result.Text, delivery.KeepClipboard, allowed)

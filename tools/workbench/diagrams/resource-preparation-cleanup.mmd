@@ -1,6 +1,6 @@
 flowchart TD
     appIdentity["共用 application inspector 核唯一 Bundle/路径/PID；CA 成功 absent 只作准备前 idle，错误拒绝"] --> resourceWorker
-    resourceWorker["连接或资源回收后的现有准备 worker"] --> nativePrepare["预订阅 Source；定向 Sink.Prepare"]
+    resourceWorker["连接或资源回收后的现有准备 worker"] --> nativePrepare["预订阅 Source；定向 Sink 预热并清空预热静音"]
     nativePrepare --> hasController{"适配器提供 prepareControl？"}
     hasController -->|否| resourceReady["preparedOwner 发布资源 Ready"]
     hasController -->|是，仅豆包| controllerLaunch["核唯一 App 与捕获进程身份；等原生 finishedLaunching"]

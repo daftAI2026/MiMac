@@ -90,6 +90,10 @@ type Resources struct {
 	// ReceiverStopped event, and keeps reading Source until the physical stop
 	// request and its EOF boundary. Nil preserves the ordinary fail-fast path.
 	RecoverableReceiverStop func(error) bool
+
+	// Optional in-memory snapshots from adapters for the terminal receipt.
+	SourceMetrics    func() SourceMetrics
+	ReceiverTimeline func() ReceiverTimeline
 }
 
 // Prepare may return partial resources with an error. Their ownership always
@@ -141,6 +145,25 @@ type PCMReceipt struct {
 	// ReceiverStoppedEarly is latched at the first confirmed receiver stop and
 	// remains true on the final completion after physical release.
 	ReceiverStoppedEarly bool
+	AdmittedAt           time.Time
+	HeldFor              time.Duration
+	LongestQuietSamples  uint64
+	SourceMetrics        SourceMetrics
+	ReceiverTimeline     ReceiverTimeline
+}
+
+// SourceMetrics counts decoded frames and callback timing when the adapter
+// can distinguish those from frames read through the source interface.
+type SourceMetrics struct {
+	Known             bool
+	DecodedSamples    uint64
+	FirstPacketAt     time.Time
+	StreamStartedAt   time.Time
+	MaxPacketInterval time.Duration
+}
+
+type ReceiverTimeline struct {
+	FirstReady, FirstFalse, TransientRecovered, SustainedStop time.Time
 }
 
 var (
@@ -174,6 +197,9 @@ type Runtime struct {
 
 type resource struct {
 	token                bridge.SessionToken
+	admittedAt           time.Time
+	releasedAt           time.Time
+	longestQuietSamples  atomic.Uint64
 	ctx                  context.Context
 	cancel               context.CancelFunc
 	gate                 chan struct{}
@@ -261,7 +287,7 @@ func (r *Runtime) Prepare(token bridge.SessionToken) (bool, error) {
 		return false, errors.Join(ErrResourceBusy, r.active.cleanupErr)
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
-	s := &resource{token: token, ctx: ctx, cancel: cancel, gate: make(chan struct{}), ready: make(chan struct{}), done: make(chan struct{})}
+	s := &resource{token: token, admittedAt: time.Now(), ctx: ctx, cancel: cancel, gate: make(chan struct{}), ready: make(chan struct{}), done: make(chan struct{})}
 	r.lastSession = token.ID()
 	if r.active != nil {
 		r.pending = s
@@ -290,6 +316,7 @@ func (r *Runtime) Submit(effect bridge.Effect) error {
 	case bridge.StopSourceEffect:
 		if s := r.match(e.Token); s != nil && !s.finished && !s.stopStarted && s.ctx.Err() == nil {
 			s.stopStarted = true
+			s.releasedAt = time.Now()
 			s.stopDone = make(chan struct{})
 			r.armStopDeadlineLocked(s, 2*time.Second)
 			go r.stop(s)
@@ -452,7 +479,7 @@ func (r *Runtime) claimFailureLocked(s *resource) (Completion, bool) {
 }
 
 func pcmReceiptLocked(s *resource, cutoff bool) PCMReceipt {
-	return PCMReceipt{
+	receipt := PCMReceipt{
 		SampleRate:           s.pcmRate,
 		SourceSamples:        s.sourceSamples.Load(),
 		SourceEOF:            s.sourceEOF,
@@ -460,7 +487,19 @@ func pcmReceiptLocked(s *resource, cutoff bool) PCMReceipt {
 		Cutoff:               cutoff,
 		SourceStopRequested:  s.stopStarted,
 		ReceiverStoppedEarly: s.receiverStopEarly.Load(),
+		AdmittedAt:           s.admittedAt,
+		LongestQuietSamples:  s.longestQuietSamples.Load(),
 	}
+	if !s.releasedAt.IsZero() {
+		receipt.HeldFor = s.releasedAt.Sub(s.admittedAt)
+	}
+	if s.resources.SourceMetrics != nil {
+		receipt.SourceMetrics = s.resources.SourceMetrics()
+	}
+	if s.resources.ReceiverTimeline != nil {
+		receipt.ReceiverTimeline = s.resources.ReceiverTimeline()
+	}
+	return receipt
 }
 
 func (r *Runtime) stopDeadlineLocked(s *resource) {

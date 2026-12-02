@@ -71,6 +71,7 @@ type DictationRelayResult struct {
 	ClipboardHandled bool
 	Delivery         DeliveryStatus
 	Diagnostic       RelayDiagnostic
+	Suffix           SuffixStatus
 }
 
 func (r *relayTarget) observe(ctx context.Context, focus relayEditor, released bool) {
@@ -319,6 +320,11 @@ func (f *relayField) unchanged(allowOpaque bool) bool {
 
 func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool) DictationRelayResult {
 	result := DictationRelayResult{Text: fallback, Delivery: DeliveryBlockedBeforeSend, Diagnostic: r.diagnostic}
+	if receiverStopped && strings.TrimSpace(fallback) != "" {
+		if partial, ok := r.settleStoppedPartial(fallback, write, keep); ok {
+			return partial
+		}
+	}
 	var committed *relayField
 	var committedText string
 	uncertain := r.incomplete || r.gap != nil
@@ -406,20 +412,24 @@ func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool)
 		}
 		return true
 	}
-	if editor, ok := destination.editor.(interface {
+	deliverRelayText(&result, destination.editor, destination.current, result.Text, keep, pasteAllowed)
+	return result
+}
+
+func deliverRelayText(result *DictationRelayResult, destination relayEditor, expected relayDocument, text string, keep bool, pasteAllowed func() bool) {
+	if editor, ok := destination.(interface {
 		deliver(relayDocument, string, bool, func() bool) (DeliveryStatus, bool, error)
 	}); ok {
-		status, clipboard, err := editor.deliver(destination.current, result.Text, keep, pasteAllowed)
+		status, clipboard, err := editor.deliver(expected, text, keep, pasteAllowed)
 		result.Delivery, result.ClipboardHandled = status, clipboard
 		result.Delivered = status == DeliveryConfirmedInserted
 		result.Diagnostic.block(deliveryBlock(err), err)
 	} else {
-		result.Delivered, result.ClipboardHandled = destination.editor.insert(destination.current, result.Text, keep, pasteAllowed)
+		result.Delivered, result.ClipboardHandled = destination.insert(expected, text, keep, pasteAllowed)
 		if result.Delivered {
 			result.Delivery = DeliveryConfirmedInserted
 		}
 	}
-	return result
 }
 
 // DictationRelay observes at most four fields during one physical press.

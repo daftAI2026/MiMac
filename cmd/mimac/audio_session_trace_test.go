@@ -268,3 +268,31 @@ func TestReceiverStoppedShortcutReceiptKeepsNativeSubmitFailure(t *testing.T) {
 		t.Fatalf("native failure receipt is not fixed-code/redacted: %q", line)
 	}
 }
+
+func TestR7TraceExposesSourceGapOnSuccessfulDrain(t *testing.T) {
+	at := time.Now()
+	receipt := audiosession.PCMReceipt{
+		SampleRate: 16000, SourceSamples: 48240, SourceEOF: true, SinkSamples: 48240,
+		AdmittedAt: at, HeldFor: 7250 * time.Millisecond, LongestQuietSamples: 160,
+		SourceMetrics: audiosession.SourceMetrics{
+			Known: true, DecodedSamples: 48240, StreamStartedAt: at.Add(30 * time.Millisecond),
+			FirstPacketAt: at.Add(75 * time.Millisecond), MaxPacketInterval: 53 * time.Millisecond,
+		},
+		ReceiverTimeline: audiosession.ReceiverTimeline{
+			FirstReady: at.Add(200 * time.Millisecond), FirstFalse: at.Add(time.Second),
+			TransientRecovered: at.Add(1030 * time.Millisecond), SustainedStop: at.Add(7200 * time.Millisecond),
+		},
+	}
+	trace := audioCompletionTraceRecord(at, 42, 1, 2, "drained", nil, receipt) + audioSourceTraceFields(receipt)
+	for _, want := range []string{
+		"pcm_source_samples=48240", "pcm_sink_accepted_samples=48240", "pcm_source_decoded_samples=48240",
+		"press_held_ms=7250.000", "source_duration_ms=3015.000", "source_coverage_pct=41.586", "source_gap_ms=4235.000",
+		"ble_first_packet_ms=45.000", "ble_first_packet_from_admission_ms=75.000", "ble_max_callback_interval_ms=53.000",
+		"source_longest_quiet_ms=10.000", "first_ready_ms=200.000", "first_false_ms=1000.000",
+		"transient_recovered_ms=1030.000", "sustained_stop_ms=7200.000",
+	} {
+		if !strings.Contains(trace, want) {
+			t.Errorf("trace field missing: %s", want)
+		}
+	}
+}
