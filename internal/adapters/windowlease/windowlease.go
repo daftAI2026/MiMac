@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"sync"
 	"time"
@@ -72,9 +73,8 @@ type Probe interface {
 	Release(element uintptr)
 }
 
-// completeWindowNumberProbe includes off-screen and hidden-space windows in a
-// baseline. It lets callers protect a pre-existing lease even when its panel
-// is currently parked off-screen.
+// completeWindowNumberProbe identifies windows that already existed before an
+// AXWindowCreated notice, including off-screen and hidden-space windows.
 type completeWindowNumberProbe interface {
 	WindowNumbersIncludingOffscreen(pid int32) (map[uint32]struct{}, error)
 }
@@ -114,15 +114,16 @@ const (
 type ReparkPolicy func(window Window, original, parked Point, originalSize Size) ReparkDecision
 
 type Baseline struct {
-	mu            sync.Mutex
-	pid           int32
-	checkIdentity func() error
-	probe         Probe
-	existing      map[uint32]struct{}
-	focusProbe    ApplicationVisibilityProbe
-	focusedPID    int32
-	events        applicationEventRegistration
-	used          bool
+	mu               sync.Mutex
+	pid              int32
+	checkIdentity    func() error
+	probe            Probe
+	existing         map[uint32]struct{}
+	prepaintExisting map[uint32]struct{}
+	focusProbe       ApplicationVisibilityProbe
+	focusedPID       int32
+	events           applicationEventRegistration
+	used             bool
 }
 
 // CaptureBaseline snapshots visible window numbers for one already running
@@ -134,6 +135,9 @@ func CaptureBaseline(pid int32, checkIdentity func() error, probe Probe) (*Basel
 	if err := checkIdentity(); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 	}
+	// Keep windows held at capture excluded for this entire baseline, even
+	// if their owner finishes restoring them during discovery.
+	existingLeases := excludeActiveWindowLeases(pid, nil)
 	existing, err := probe.WindowNumbers(pid)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
@@ -147,14 +151,13 @@ func CaptureBaseline(pid int32, checkIdentity func() error, probe Probe) (*Basel
 			copyOfIDs[id] = struct{}{}
 		}
 	}
+	maps.Copy(copyOfIDs, existingLeases)
 	return &Baseline{pid: pid, checkIdentity: checkIdentity, probe: probe, existing: copyOfIDs}, nil
 }
 
-// CaptureFocusProtectedBaseline captures all currently existing windows and
-// the external frontmost application. It may be prepared while the app is
-// hidden, but a later position lease can affect only a newly-created, fully
-// classified window after the app is visible and the captured focus is intact.
-// Existing off-screen windows stay excluded from the lease.
+// CaptureFocusProtectedBaseline captures the external frontmost application
+// and separates the visible baseline from the prepaint baseline. An unleased
+// window that already exists off-screen must show before it can be claimed.
 func CaptureFocusProtectedBaseline(pid int32, checkIdentity func() error, probe Probe) (*Baseline, error) {
 	baseline, err := CaptureBaseline(pid, checkIdentity, probe)
 	if err != nil {
@@ -185,11 +188,8 @@ func CaptureFocusProtectedBaseline(pid int32, checkIdentity func() error, probe 
 	if err := checkIdentity(); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 	}
-	for id := range ids {
-		if id != 0 {
-			baseline.existing[id] = struct{}{}
-		}
-	}
+	baseline.existing = excludeActiveWindowLeases(pid, baseline.existing)
+	baseline.prepaintExisting = maps.Clone(ids)
 	baseline.focusProbe = appProbe
 	baseline.focusedPID = state.FocusedPID
 	return baseline, nil
@@ -299,16 +299,18 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 			if err := b.checkIdentity(); err != nil {
 				return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 			}
-			windows, err := b.probe.Windows(b.pid, b.existing)
+			excluded := excludeActiveWindowLeases(b.pid, b.existing)
+			windows, err := b.probe.Windows(b.pid, excluded)
 			if err != nil {
 				return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrUnavailable, err)
 			}
 			newWindows := make([]Window, 0, 2)
 			for _, window := range windows {
-				if window.OwnerPID != b.pid || window.ID == 0 {
-					continue
-				}
-				if _, old := b.existing[window.ID]; old {
+				_, old := excluded[window.ID]
+				if window.OwnerPID != b.pid || window.ID == 0 || old {
+					if window.Element != 0 {
+						b.probe.Release(window.Element)
+					}
 					continue
 				}
 				newWindows = append(newWindows, window)
@@ -319,7 +321,7 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 			}
 			if len(newWindows) == 1 {
 				window := newWindows[0]
-				if !eligible(window) {
+				if !window.OnScreen || !eligible(window) {
 					releaseWindows(b.probe, newWindows)
 					candidateID, stableSince = 0, time.Time{}
 				} else if stableInterval > 0 && candidateID != window.ID {
@@ -340,7 +342,10 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 						}
 					}
 					releaseWindows(b.probe, newWindows)
-					return lease, outcome, err
+					if lease != nil || err != nil {
+						return lease, outcome, err
+					}
+					candidateID, stableSince = 0, time.Time{}
 				} else {
 					releaseWindows(b.probe, newWindows)
 				}
@@ -410,9 +415,9 @@ func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prep
 	if !found || window.ID == 0 || window.OwnerPID != b.pid || window.Element != element {
 		return nil, OutcomeUnchanged, false, nil
 	}
-	if _, existed := b.existing[window.ID]; existed {
-		// A parked window may still belong to an earlier session lease. Never
-		// adopt it into this session, even if a queued AX event mentions it.
+	_, existed := b.prepaintExisting[window.ID]
+	_, excluded := b.existing[window.ID]
+	if existed || excluded || hasActiveWindowLease(b.pid, window.ID) {
 		return nil, OutcomeUnchanged, false, nil
 	}
 	if window.OnScreen || !prepaintEligible(window) {
@@ -456,7 +461,7 @@ func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prep
 			return nil, outcome, true, focusErr
 		}
 	}
-	return lease, outcome, true, err
+	return lease, outcome, lease != nil || err != nil, err
 }
 
 func (b *Baseline) visibilityMayRecover(element uintptr) (bool, error) {
@@ -480,6 +485,16 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, err
 	}
+	lease := &Lease{pid: b.pid, windowID: window.ID, checkIdentity: b.checkIdentity, probe: b.probe}
+	if !lease.claimWindow() {
+		return nil, OutcomeUnchanged, nil
+	}
+	parkConfirmed := false
+	defer func() {
+		if !parkConfirmed {
+			_ = lease.release()
+		}
+	}()
 	if err := b.checkIdentity(); err != nil {
 		return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 	}
@@ -525,23 +540,17 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 	if retained == 0 {
 		return nil, OutcomeUnavailable, ErrUnavailable
 	}
-	lease := &Lease{
-		pid: b.pid, windowID: window.ID, checkIdentity: b.checkIdentity,
-		probe: b.probe, element: retained, original: position, parked: parked,
-		layer: window.Layer, frameSize: window.Frame.Size, positionSettable: window.PositionSettable,
-	}
+	lease.element, lease.original, lease.parked = retained, position, parked
+	lease.layer, lease.frameSize, lease.positionSettable = window.Layer, window.Frame.Size, window.PositionSettable
 	if watchWindowEvents {
 		if err := lease.startWindowEvents(); err != nil {
-			_ = lease.release()
 			return nil, OutcomeUnavailable, err
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		_ = lease.release()
 		return nil, OutcomeCancelled, err
 	}
 	if err := b.validateFocus(window.Element); err != nil {
-		_ = lease.release()
 		return nil, OutcomeUnchanged, err
 	}
 	if err := b.probe.SetPosition(window.Element, parked); err != nil {
@@ -553,6 +562,7 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 		rollbackErr := lease.rollbackUnconfirmedInitialPark()
 		return nil, OutcomeUnchanged, errors.Join(errors.New("recording window: AXPosition write was not confirmed"), err, rollbackErr)
 	}
+	parkConfirmed = true
 	return lease, OutcomeSuppressed, nil
 }
 
@@ -671,6 +681,56 @@ type Lease struct {
 	eventSource      WindowEventSource
 	released         bool
 	restored         bool
+}
+
+type windowLeaseKey struct {
+	pid int32
+	id  uint32
+}
+
+// Position leases share ownership across baselines and native probe instances.
+var activeWindowLeases = struct {
+	sync.Mutex
+	owners map[windowLeaseKey]*Lease
+}{owners: make(map[windowLeaseKey]*Lease)}
+
+func excludeActiveWindowLeases(pid int32, existing map[uint32]struct{}) map[uint32]struct{} {
+	activeWindowLeases.Lock()
+	defer activeWindowLeases.Unlock()
+	excluded := existing
+	copied := false
+	for key := range activeWindowLeases.owners {
+		if key.pid != pid {
+			continue
+		}
+		if _, alreadyExcluded := existing[key.id]; alreadyExcluded {
+			continue
+		}
+		if !copied {
+			excluded = make(map[uint32]struct{}, len(existing)+1)
+			maps.Copy(excluded, existing)
+			copied = true
+		}
+		excluded[key.id] = struct{}{}
+	}
+	return excluded
+}
+
+func hasActiveWindowLease(pid int32, id uint32) bool {
+	activeWindowLeases.Lock()
+	defer activeWindowLeases.Unlock()
+	return activeWindowLeases.owners[windowLeaseKey{pid: pid, id: id}] != nil
+}
+
+func (s *Lease) claimWindow() bool {
+	activeWindowLeases.Lock()
+	defer activeWindowLeases.Unlock()
+	key := windowLeaseKey{pid: s.pid, id: s.windowID}
+	if activeWindowLeases.owners[key] != nil {
+		return false
+	}
+	activeWindowLeases.owners[key] = s
+	return true
 }
 
 // LeaseWindowObservation contains only the exact CG window's identity and
@@ -986,6 +1046,12 @@ func (s *Lease) detachLocked() (Probe, uintptr, WindowEventSource) {
 	s.eventSource = nil
 	s.element = 0
 	s.released = true
+	activeWindowLeases.Lock()
+	key := windowLeaseKey{pid: s.pid, id: s.windowID}
+	if activeWindowLeases.owners[key] == s {
+		delete(activeWindowLeases.owners, key)
+	}
+	activeWindowLeases.Unlock()
 	return probe, element, source
 }
 

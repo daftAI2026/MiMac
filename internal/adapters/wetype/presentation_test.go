@@ -184,12 +184,12 @@ func TestWeTypeFastNextPressPrepaintsOnlyNewWindowWhileOldRecorderRemains(t *tes
 	}
 }
 
-func TestWeTypeBusyFallbackLeavesExistingOffscreenWindowIDAlone(t *testing.T) {
+func TestWeTypePromptDoesNotPrepaintAnExistingOffscreenWindow(t *testing.T) {
 	const pid = int32(4162)
 	probe := newRecordingProbe()
 	old := testWeTypeWindow(52574, pid, 200, 130, true, nil)
 	old.OnScreen = false
-	old.Position = windowlease.Point{X: -1000000, Y: -1000000}
+	old.Position = windowlease.Point{X: -640, Y: -360}
 	old.Frame.Origin = old.Position
 	probe.setWindow(old)
 	baseline := captureWeTypePromptBaseline(t, probe)
@@ -210,6 +210,104 @@ func TestWeTypeBusyFallbackLeavesExistingOffscreenWindowIDAlone(t *testing.T) {
 	}
 	if got := probe.window(old.ID).Position; got != old.Position {
 		t.Fatalf("old recorder position = %+v, want unchanged %+v", got, old.Position)
+	}
+}
+
+func TestWeTypePromptReusesRecorderAfterOrderOutAndRestore(t *testing.T) {
+	const pid = int32(4162)
+	probe := newRecordingProbe()
+	candidate := testWeTypeWindow(34554, pid, 510, 32, true, []string{"AXButton", "AXImage", "AXStaticText"})
+	probe.setWindow(candidate)
+	recorder := testWeTypeWindow(52574, pid, 200, 130, true, nil)
+	for _, session := range []string{"first", "reused"} {
+		t.Run(session, func(t *testing.T) {
+			baseline := captureWeTypePromptBaseline(t, probe)
+			probe.setWindow(recorder)
+			lease, outcome, err := baseline.Suppress(context.Background())
+			if err != nil || outcome != windowlease.OutcomeSuppressed || lease == nil {
+				t.Fatalf("Suppress() = (lease=%t, outcome=%q, err=%v), want the onscreen recorder parked", lease != nil, outcome, err)
+			}
+			if got := probe.window(recorder.ID).Position; got != (windowlease.Point{X: -1000000, Y: -1000000}) {
+				t.Fatalf("recorder position = %+v, want parked", got)
+			}
+			orderedOut := probe.window(recorder.ID)
+			orderedOut.OnScreen = false
+			probe.setWindow(orderedOut)
+			if err := lease.RestoreAfterDismissal(context.Background()); err != nil {
+				t.Fatalf("RestoreAfterDismissal() = %v", err)
+			}
+			if got := probe.window(recorder.ID); got.OnScreen || got.Position != recorder.Position {
+				t.Fatalf("recorder after restore = (onscreen=%t, position=%+v), want ordered out at %+v", got.OnScreen, got.Position, recorder.Position)
+			}
+			if got := probe.window(candidate.ID).Position; got != candidate.Position {
+				t.Fatalf("candidate position = %+v, want unchanged %+v", got, candidate.Position)
+			}
+		})
+	}
+	if got := probe.visibilityWriteCount(); got != 0 {
+		t.Fatalf("AXHidden writes = %d, want zero", got)
+	}
+}
+
+func TestWeTypePromptExcludesActiveLeaseAcquiredBeforeOrAfterBaseline(t *testing.T) {
+	const pid = int32(4162)
+	for _, test := range []struct {
+		name                   string
+		captureBeforeAcquiring bool
+		prepaint               bool
+	}{
+		{name: "active at capture"},
+		{name: "acquired after capture", captureBeforeAcquiring: true},
+		{name: "queued creation for active lease", captureBeforeAcquiring: true, prepaint: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			probe := newRecordingProbe()
+			first := captureWeTypePromptBaseline(t, probe)
+			var next *RecordingBarPromptBaseline
+			if test.captureBeforeAcquiring {
+				next = captureWeTypePromptBaseline(t, probe)
+			}
+			old := testWeTypeWindow(52574, pid, 200, 130, true, nil)
+			probe.setWindow(old)
+			lease, _, err := first.Suppress(context.Background())
+			if err != nil || lease == nil {
+				t.Fatalf("first Suppress() = (lease=%t, err=%v), want an active lease", lease != nil, err)
+			}
+			t.Cleanup(func() { _ = lease.Restore(context.Background()) })
+			parked := probe.window(old.ID)
+			parked.OnScreen = false
+			probe.setWindow(parked)
+			if next == nil {
+				next = captureWeTypePromptBaseline(t, probe)
+			}
+
+			// A previous recorder may reflow back to its original onscreen
+			// geometry before its owning lease handles the layout event.
+			recorder := testWeTypeWindow(52575, pid, 200, 130, true, nil)
+			if test.prepaint {
+				if err := next.PrepareObservation(); err != nil {
+					t.Fatal(err)
+				}
+				old.OnScreen = false
+				recorder.OnScreen = false
+				recorder.Position = windowlease.Point{X: -640, Y: -360}
+				recorder.Frame.Origin = recorder.Position
+			}
+			probe.setWindow(old)
+			probe.setWindow(recorder)
+			if test.prepaint {
+				probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, old.Element)
+				probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, recorder.Element)
+			}
+			nextLease, outcome, err := next.Suppress(context.Background())
+			if err != nil || outcome != windowlease.OutcomeSuppressed || nextLease == nil {
+				t.Fatalf("next Suppress() = (lease=%t, outcome=%q, err=%v), want the distinct recorder parked", nextLease != nil, outcome, err)
+			}
+			t.Cleanup(func() { _ = nextLease.Restore(context.Background()) })
+			if got := probe.window(old.ID).Position; got != old.Position {
+				t.Fatalf("old recorder position = %+v, want unchanged %+v", got, old.Position)
+			}
+		})
 	}
 }
 

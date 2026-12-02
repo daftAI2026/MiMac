@@ -19,7 +19,7 @@ type RecordingBarVisibilityBaseline struct{ inner *windowlease.HiddenBaseline }
 type RecordingBarVisibilitySuppression struct{ *windowlease.HiddenLease }
 
 // RecordingBarPromptBaseline holds a focus-protected, per-window baseline
-// for the distinct recorder window created by the voice prompt.
+// for the distinct recorder window shown by the voice prompt.
 type RecordingBarPromptBaseline struct {
 	window *RecordingBarBaseline
 }
@@ -30,9 +30,9 @@ type RecordingBarPromptSuppression interface {
 	Restore(context.Context) error
 }
 
-// CaptureRecordingBarPromptBaseline binds prompt suppression to a newly
-// created, exactly classified recorder window. It never changes app-wide
-// AXHidden state.
+// CaptureRecordingBarPromptBaseline binds prompt suppression to an exactly
+// classified recorder window created or shown for this session. It leaves
+// app-wide AXHidden state alone.
 func CaptureRecordingBarPromptBaseline(pid int32, expectedExecutable string) *RecordingBarPromptBaseline {
 	return captureRecordingBarPromptBaselineNative(pid, expectedExecutable)
 }

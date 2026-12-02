@@ -289,7 +289,7 @@ func (api *presentationNativeAPI) newString(value string) (uintptr, error) {
 	return ref, nil
 }
 
-func (api *presentationNativeAPI) windowRecords(pid int32, options, relative uint32) ([]Window, error) {
+func (api *presentationNativeAPI) windowRecords(pid int32, options, relative uint32, excluded map[uint32]struct{}) ([]Window, error) {
 	list := api.windowList(options, relative)
 	if list == 0 {
 		return nil, ErrUnavailable
@@ -310,9 +310,15 @@ func (api *presentationNativeAPI) windowRecords(pid int32, options, relative uin
 			continue
 		}
 		number := api.numberValue(api.cfDictionaryGet(entry, api.keyWindowNumber))
+		if number <= 0 || number > int64(^uint32(0)) {
+			continue
+		}
+		if _, old := excluded[uint32(number)]; old {
+			continue
+		}
 		layer := api.numberValue(api.cfDictionaryGet(entry, api.keyWindowLayer))
 		bounds := api.cfDictionaryGet(entry, api.keyWindowBounds)
-		if number <= 0 || number > int64(^uint32(0)) || bounds == 0 {
+		if bounds == 0 {
 			continue
 		}
 		var frame Rect
@@ -345,57 +351,39 @@ func (api *presentationNativeAPI) numberValue(value uintptr) int64 {
 }
 
 func (probe darwinPresentationProbe) WindowNumbers(pid int32) (map[uint32]struct{}, error) {
-	records, err := probe.api.windowRecords(pid, presentationOnScreenWindows, 0)
-	if err != nil {
-		return nil, err
-	}
-	result := make(map[uint32]struct{})
-	for _, record := range records {
-		if record.OwnerPID == pid {
-			result[record.ID] = struct{}{}
-		}
-	}
-	return result, nil
+	return probe.windowNumbers(pid, presentationOnScreenWindows)
 }
 
 func (probe darwinPresentationProbe) WindowNumbersIncludingOffscreen(pid int32) (map[uint32]struct{}, error) {
-	records, err := probe.api.windowRecords(pid, 0, 0)
+	return probe.windowNumbers(pid, 0)
+}
+
+func (probe darwinPresentationProbe) windowNumbers(pid int32, options uint32) (map[uint32]struct{}, error) {
+	records, err := probe.api.windowRecords(pid, options, 0, nil)
 	if err != nil {
 		return nil, err
 	}
-	result := make(map[uint32]struct{})
+	result := make(map[uint32]struct{}, len(records))
 	for _, record := range records {
-		if record.OwnerPID == pid {
-			result[record.ID] = struct{}{}
-		}
+		result[record.ID] = struct{}{}
 	}
 	return result, nil
 }
 
 func (probe darwinPresentationProbe) Windows(pid int32, newerThan map[uint32]struct{}) ([]Window, error) {
-	records, err := probe.api.windowRecords(pid, presentationOnScreenWindows, 0)
+	records, err := probe.api.windowRecords(pid, presentationOnScreenWindows, 0, newerThan)
 	if err != nil {
 		return nil, err
 	}
-	newRecords := make([]Window, 0, 2)
-	for _, record := range records {
-		if record.OwnerPID != pid {
-			continue
-		}
-		if _, old := newerThan[record.ID]; old {
-			continue
-		}
-		newRecords = append(newRecords, record)
+	if len(records) != 1 {
+		return records, nil
 	}
-	if len(newRecords) != 1 {
-		return newRecords, nil
-	}
-	matched, err := probe.api.matchAXWindow(pid, newRecords[0].Frame)
+	matched, err := probe.api.matchAXWindow(pid, records[0].Frame)
 	if err != nil {
 		return nil, err
 	}
-	setAXWindowMatch(&newRecords[0], matched)
-	return newRecords, nil
+	setAXWindowMatch(&records[0], matched)
+	return records, nil
 }
 
 // WindowForPrepaint joins the AXWindowCreated callback element directly to
@@ -418,7 +406,7 @@ func (probe darwinPresentationProbe) WindowForPrepaint(pid int32, element uintpt
 	if !positionOK || !sizeOK {
 		return Window{}, 0, false, nil
 	}
-	records, err := probe.api.windowRecords(pid, 0, 0)
+	records, err := probe.api.windowRecords(pid, 0, 0, nil)
 	if err != nil {
 		return Window{}, 0, false, err
 	}
@@ -727,7 +715,7 @@ func (api *presentationNativeAPI) childRolesInArray(children uintptr) ([]string,
 }
 
 func (probe darwinPresentationProbe) WindowByID(pid int32, id uint32) (Window, bool, error) {
-	records, err := probe.api.windowRecords(pid, presentationIncludeWindow, id)
+	records, err := probe.api.windowRecords(pid, presentationIncludeWindow, id, nil)
 	if err != nil {
 		return Window{}, false, err
 	}
