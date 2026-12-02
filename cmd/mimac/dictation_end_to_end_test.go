@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/imecapture"
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/audiosession"
@@ -207,6 +208,97 @@ func TestDictationEndToEnd(t *testing.T) {
 				assertDictationWorkspace(t, s, row)
 			}
 		})
+	}
+}
+
+func TestDictationEndToEndCaptureSlot(t *testing.T) {
+	s, tasks, source, sink := newSessionHostTest(t)
+	s.preferencesState.value = defaultHostPreferences()
+	if s.preferencesState.value.ExperimentalIMECapture {
+		t.Fatal("the capture slot must be opt-in")
+	}
+	s.preferencesState.value.ExperimentalIMECapture = true
+	s.preferencesState.value.VoicePresentation = voicePresentationDotBar
+	s.preferencesState.value.ShowLiveText = true
+	s.voiceOverlay.mode = voicePresentationDotBar
+	s.configureVoiceInterim()
+	if err := s.plugins.Enable(voicePresentationPlugin); err != nil {
+		t.Fatal(err)
+	}
+	tool := &voiceTool{id: wetypeVoiceToolID, liveText: voiceToolLiveTextMarkedRange}
+	s.tools = []*voiceTool{tool}
+	s.currentVoiceTool, s.liveAudio.toolID, s.liveAudio.generation = tool.id, tool.id, 1
+
+	open := false
+	target := &captureTestTarget{open: &open}
+	s.coordinator.stageIMECapture = func(token bridge.SessionToken) func() {
+		r := s.tryIMECapture(token, func() bool { return true }, func() (imeCaptureTarget, error) {
+			return target, nil
+		}, func(slot *imecapture.Sink, _ func() bool, _ func()) func() {
+			slot.Arm()
+			open = true
+			return func() { open = false }
+		}, func(fn func()) { fn() })
+		if r == nil {
+			t.Fatal("synthetic slot failed to open")
+		}
+		s.stagedIMECapture = r
+		return func() {
+			if s.stagedIMECapture == r {
+				t.Error("audio host never adopted the staged slot")
+				s.stagedIMECapture = nil
+				r.Stop()
+				r.Close()
+			}
+		}
+	}
+	press := beginHostVoice(t, s)
+	runHostTask(t, tasks)
+	history := s.relayPress
+	if history == nil || history.capture == nil || !open {
+		t.Fatal("the audio host did not adopt the staged slot")
+	}
+	slot := history.capture.sink
+	assertDraft := func(text string) {
+		t.Helper()
+		slot.SetMarkedText(nil, text, ui.TextInputRange{})
+		if frame := s.voiceOverlayFrameAt(time.Now()); frame.InterimTentative != text {
+			t.Fatalf("caption = %q, want %q", frame.InterimTentative, text)
+		}
+	}
+	assertDraft("接收槽草稿")
+	s.preferencesState.value.ShowLiveText = false
+	s.configureVoiceInterim()
+	if !open || history.observed.Err() != nil {
+		t.Fatal("turning off captions retired the delivery slot")
+	}
+	s.preferencesState.value.ShowLiveText = true
+	s.configureVoiceInterim()
+	s.voiceOverlayFrameAt(time.Now())
+	assertDraft("重开后的草稿")
+
+	source.samples <- []int16{2, -2}
+	select {
+	case <-sink.writes:
+	case <-time.After(time.Second):
+		t.Fatal("audio never reached the receiver")
+	}
+	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
+		t.Fatal(err)
+	}
+	if frame := s.voiceOverlayFrameAt(time.Now()); !frame.DismissDot || !frame.InterimClear {
+		t.Fatalf("release left the capture-slot HUD visible: %+v", frame)
+	}
+	runHostTask(t, tasks)
+	if !open || !history.awaitingCommit.Load() || !history.capture.finishPosted {
+		t.Fatal("confirmed drain did not retain the slot for the final commit")
+	}
+	slot.ReplaceText(nil, "接收槽定稿")
+	history.capture.Stop()
+	runHostTask(t, tasks)
+	if open || !slices.Equal(target.writes, []string{"接收槽定稿"}) ||
+		s.relayPress != nil || s.voiceOverlayFrameAt(time.Now()).Visible {
+		t.Fatalf("settlement: slot open=%t, writes=%v, live relay=%t", open, target.writes, s.relayPress != nil)
 	}
 }
 
