@@ -9,6 +9,36 @@ import (
 	"mimac.local/mimac/internal/bridge"
 )
 
+func TestVoiceInterimRelayDiscardsDraftWhenFocusBecomesIneligible(t *testing.T) {
+	ctx := context.Background()
+	token := voiceInterimTestToken(t, 1)
+	var feed voiceInterimFeed
+	feed.SetEnabled(true)
+	feed.Begin(token)
+	feed.allowLocal(ctx, token, true)
+	feed.Publish(token, "", "before focus change")
+	feed.publishNative(ctx, token, "native")
+	if got := feed.Snapshot(token); got.Tentative != "native" {
+		t.Fatalf("draft in an eligible editor = %+v", got)
+	}
+	feed.allowLocal(ctx, token, false)
+	if feed.Publish(token, "", "late local draft") {
+		t.Error("a local partial was accepted while focus was ineligible")
+	}
+	feed.publishNative(ctx, token, "late native draft")
+	if got := feed.Snapshot(token); !got.Clear || got.Tentative != "" || got.Stable != "" {
+		t.Fatalf("draft in an ineligible editor = %+v", got)
+	}
+	feed.allowLocal(ctx, token, true)
+	if got := feed.Snapshot(token); !got.Clear || got.Tentative != "" || got.Stable != "" {
+		t.Fatalf("old draft revived in newly eligible editor: %+v", got)
+	}
+	feed.publishNative(ctx, token, "new editor")
+	if got := feed.Snapshot(token); got.Tentative != "new editor" {
+		t.Fatalf("fresh draft in newly eligible editor = %+v", got)
+	}
+}
+
 func voiceInterimTestToken(t *testing.T, generation uint64) bridge.SessionToken {
 	t.Helper()
 	binding, err := bridge.NewBinding(bridge.PolicyAfterDrain, "Control", "Space")

@@ -5,12 +5,12 @@ package textoutput
 import (
 	"errors"
 	"runtime"
-
-	"github.com/ebitengine/purego/cstrings"
-	"github.com/ebitengine/purego/objc"
 	"testing"
 	"unicode/utf16"
 	"unsafe"
+
+	"github.com/ebitengine/purego/cstrings"
+	"github.com/ebitengine/purego/objc"
 )
 
 func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *testing.T) {
@@ -20,11 +20,17 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 		editable  uintptr
 		selected  int32
 		value     int32
+		readOnly  bool
 		secure    bool
 		wantError error
 	}{
 		{name: "editable field and unsupported selector", role: "AXTextField", editable: 1, selected: axErrorAttrUnsupported},
 		{name: "explicit editable area and unknown value", role: "AXTextArea", editable: 1, selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported},
+		{name: "editable web area with read-only AX value", role: "AXWebArea", editable: 1, selected: axErrorAttrUnsupported, readOnly: true},
+		{name: "editable group with unavailable text setters", role: "AXGroup", editable: 1, selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported},
+		{name: "editable scroll area", role: "AXScrollArea", editable: 1, selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported},
+		{name: "ambiguous web area", role: "AXWebArea", selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, wantError: ErrNotEditable},
+		{name: "application focus without an editor", role: "AXApplication", editable: 1, selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, wantError: ErrNotEditable},
 		{name: "read only", role: "AXTextArea", editable: 2, selected: axErrorAttrUnsupported, wantError: ErrNotEditable},
 		{name: "uncertain editability", role: "AXTextArea", selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, wantError: ErrNotEditable},
 		{name: "other control", role: "AXButton", editable: 1, selected: axErrorAttrUnsupported, wantError: ErrNotEditable},
@@ -81,6 +87,9 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 					*settable = 1
 					if strings[attribute] == "AXSelectedText" {
 						return tc.selected
+					}
+					if tc.readOnly {
+						*settable = 0
 					}
 					return tc.value
 				},

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -168,11 +169,20 @@ func newDoubaoVoicePromptSuppressor(pid int32, executable string) voicePromptSup
 // voicePromptPresentation owns one pending baseline and any still-restoring
 // session leases. It is main-thread state; each worker owns immutable copies.
 type voicePromptPresentation struct {
-	baseline voicePromptSuppressor
+	baseline          voicePromptSuppressor
+	resolveTracePath  func() string
+	baselineTracePath string
 	// A failed baseline has no worker to report its outcome. Keep the
 	// fixed stage code until Core assigns the session for this press.
 	preparationFailure string
 	jobs               map[bridge.SessionToken]*voicePromptPresentationJob
+}
+
+func (a *voicePromptPresentation) tracePath() string {
+	if a.resolveTracePath != nil {
+		return a.resolveTracePath()
+	}
+	return audioSessionTracePath()
 }
 
 func (a *voicePromptPresentation) discardBaseline() {
@@ -180,6 +190,7 @@ func (a *voicePromptPresentation) discardBaseline() {
 		return
 	}
 	a.preparationFailure = ""
+	a.baselineTracePath = ""
 	if a.baseline == nil {
 		return
 	}
@@ -255,6 +266,9 @@ func (s *shell) prepareVoicePromptPresentation() {
 	if tool.voicePromptOnPrepare && !s.ensureVoiceOverlayView() {
 		return
 	}
+	// Resolving the packaged user data path can touch the filesystem. Do it
+	// before capturing the baseline so it cannot delay discovery after posting.
+	tracePath := a.tracePath()
 	baseline := tool.voicePromptSuppressor(pid, executable)
 	if baseline == nil {
 		a.preparationFailure = "prompt_baseline_unavailable"
@@ -266,6 +280,7 @@ func (s *shell) prepareVoicePromptPresentation() {
 		return
 	}
 	a.baseline = baseline
+	a.baselineTracePath = tracePath
 }
 
 func (a *voicePromptPresentation) finishCompletedWorkers() {
@@ -349,8 +364,9 @@ func (s *shell) startVoicePromptDiscovery(token bridge.SessionToken, cancelOnEnd
 		}
 		return
 	}
-	baseline := a.baseline
+	baseline, tracePath := a.baseline, a.baselineTracePath
 	a.baseline = nil
+	a.baselineTracePath = ""
 	ctx, cancel := context.WithCancel(context.Background())
 	ended, done := make(chan struct{}), make(chan struct{})
 	// Discovery belongs to this press. Each adapter bounds its own polling;
@@ -364,13 +380,15 @@ func (s *shell) startVoicePromptDiscovery(token bridge.SessionToken, cancelOnEnd
 		a.jobs = make(map[bridge.SessionToken]*voicePromptPresentationJob)
 	}
 	a.jobs[token] = job
-	tracePath := audioSessionTracePath()
 	go func(job *voicePromptPresentationJob) {
 		defer close(done)
+		startedAt := time.Now()
 		lease, outcome, err := baseline.Suppress(searchCtx)
+		finishedAt := time.Now()
 		job.cancelSearch()
 		if tracePath != "" {
-			appendPrivateTrace(tracePath, audioTraceRecord(time.Now(), os.Getpid(), job.token.Device().Generation(), 0, job.token.ID(), "prompt_"+outcome, err))
+			record := audioTraceRecord(finishedAt, os.Getpid(), job.token.Device().Generation(), 0, job.token.ID(), "prompt_"+outcome, err)
+			appendPrivateTrace(tracePath, fmt.Sprintf("%s discover_us=%d", record, finishedAt.Sub(startedAt).Microseconds()))
 		}
 		if lease == nil {
 			return

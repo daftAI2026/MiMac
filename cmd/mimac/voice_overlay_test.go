@@ -1002,3 +1002,39 @@ func TestVoiceOverlayDoesNotKeepDotAliveForExternalRelay(t *testing.T) {
 		t.Fatalf("settling external editor still holds HUD: %+v", frame)
 	}
 }
+
+func TestDoubaoRelayKeepsCaptionClearAfterRelease(t *testing.T) {
+	for _, delivered := range []bool{false, true} {
+		s, tasks, _, _ := newSessionHostTest(t)
+		s.preferencesState.value = defaultHostPreferences()
+		s.preferencesState.value.VoicePresentation = voicePresentationDotBar
+		s.preferencesState.value.ShowLiveText = true
+		s.applyVoicePresentationSelection()
+		view := testDotView(t)
+		view.caption = &fakeVoiceCaption{}
+		s.voiceOverlay.view = view
+
+		press := beginHostVoice(t, s)
+		runHostTask(t, tasks)
+		token := s.coordinator.core.Snapshot().Session.Token
+		view.visible, view.token = true, token
+		s.currentVoiceTool, s.liveAudio.toolID = "voice-doubao", "voice-doubao"
+		s.liveAudio.generation = token.Device().Generation()
+		if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
+			t.Fatal(err)
+		}
+		p := &historyPress{token: token, toolID: s.currentVoiceTool}
+		p.released.Store(true)
+		p.awaitingCommit.Store(true)
+		p.relay = &readyDictationRelay{target: delivered}
+		s.relayPress = p
+		s.completeAudioRelay(p, dictationFinal{text: "本轮最终文字"}, true, true)
+		s.voiceOverlay.view = nil
+		if view.captionFinalToken == token || view.captionDraft != (voiceInterimDraft{}) {
+			t.Fatalf("release allowed late caption, delivered=%t draft=%+v", delivered, view.captionDraft)
+		}
+		if !delivered && s.uninsertedDictation != "本轮最终文字" {
+			t.Fatal("uninserted text no longer available to copy")
+		}
+	}
+}

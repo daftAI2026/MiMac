@@ -67,11 +67,14 @@ func (s *shell) beginDictationRelay(p *historyPress) {
 		feed.requireRelayFocus(p.token)
 	}
 	p.relay = textoutput.ObserveDictationRelay(p.released.Load, func(draft string) {
-		feed.publishNative(p.observed, p.token, draft)
+		if !p.released.Load() {
+			feed.publishNative(p.observed, p.token, draft)
+		}
 	}, func(safe bool) {
+		safe = safe && !p.released.Load()
 		feed.allowLocal(p.observed, p.token, safe)
-		if reader != nil && safe && p.observed.Err() == nil {
-			reader.SetEligible(true)
+		if reader != nil && p.observed.Err() == nil {
+			reader.SetEligible(safe)
 		}
 	})
 }
@@ -193,7 +196,7 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 	if result.Observed {
 		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceObservedEditor}
 	}
-	s.publishClaimedDictationFinal(p.token, p, final)
+	s.publishClaimedDictationFinal(p.token, p, final, p.toolID != "voice-doubao")
 	if !current {
 		return relaySuperseded
 	}

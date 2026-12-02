@@ -5,7 +5,9 @@ package textoutput
 import (
 	"bytes"
 	"errors"
+	"os"
 	"runtime"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -202,12 +204,20 @@ func validatePasteElement(api *nativeAPI, element uintptr) error {
 	if api.cfGetTypeID(role) != api.cfStringGetTypeID() {
 		return ErrNotEditable
 	}
-	if !api.stringEquals(role, "AXTextField") && !api.stringEquals(role, "AXTextArea") {
+	textRole := api.stringEquals(role, "AXTextField") || api.stringEquals(role, "AXTextArea")
+	switch {
+	case textRole:
+	case api.stringEquals(role, "AXWebArea"), api.stringEquals(role, "AXGroup"),
+		api.stringEquals(role, "AXScrollArea"), api.stringEquals(role, "AXUnknown"):
+	default:
 		return ErrNotEditable
 	}
 	editable, err := api.editableAttribute(element)
 	if err != nil {
 		return err
+	}
+	if !textRole && !editable {
+		return ErrNotEditable
 	}
 	settable, _, err := api.attributeWritability(element, "AXSelectedText")
 	if err != nil {
@@ -216,11 +226,11 @@ func validatePasteElement(api *nativeAPI, element uintptr) error {
 	if settable {
 		return ErrUnsupportedTarget
 	}
-	settable, known, err := api.attributeWritability(element, "AXValue")
+	settable, _, err = api.attributeWritability(element, "AXValue")
 	if err != nil {
 		return err
 	}
-	if (known && !settable) || (!known && !editable) {
+	if !settable && !editable {
 		return ErrNotEditable
 	}
 	marker, _, err := textCapability(api, element)
@@ -229,6 +239,62 @@ func validatePasteElement(api *nativeAPI, element uintptr) error {
 		return ErrUnsupportedTarget
 	}
 	return err
+}
+
+// Capture a window for the paste route as well as the focused element. An
+// application root, Finder desktop, or background app cannot own this route.
+func pasteFocusedWindow(api *nativeAPI, pid int32, element uintptr, timeout time.Duration) (uintptr, error) {
+	if pid <= 0 || int32(os.Getpid()) == pid || !externalPasteApplication(pid) {
+		return 0, ErrNotEditable
+	}
+	root := api.createApplication(pid)
+	if root == 0 {
+		return 0, ErrNoFrontmostApp
+	}
+	defer api.cfRelease(root)
+	if err := setElementAXTimeout(api, root, timeout); err != nil {
+		return 0, err
+	}
+	window, err := api.requiredAttribute(root, "AXFocusedWindow")
+	if err != nil {
+		return 0, err
+	}
+	var owner int32
+	if api.getPID(window, &owner) != axErrorSuccess || owner != pid {
+		api.cfRelease(window)
+		return 0, ErrTargetChanged
+	}
+	reported, err := api.optionalAttribute(element, "AXWindow")
+	if reported != 0 {
+		defer api.cfRelease(reported)
+		if api.cfEqual(reported, window) == 0 {
+			err = ErrTargetChanged
+		}
+	}
+	if err != nil {
+		api.cfRelease(window)
+		return 0, err
+	}
+	return window, nil
+}
+
+func externalPasteApplication(pid int32) bool {
+	const regularApplicationPolicy = 0 // NSApplicationActivationPolicyRegular
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(objc.RegisterName("new"))
+	if pool == 0 {
+		return false
+	}
+	defer pool.Send(objc.RegisterName("drain"))
+	class := objc.ID(objc.GetClass("NSRunningApplication"))
+	app := class.Send(objc.RegisterName("runningApplicationWithProcessIdentifier:"), pid)
+	if app == 0 || objc.Send[int](app, objc.RegisterName("activationPolicy")) != regularApplicationPolicy {
+		return false
+	}
+	bundleID := cstrings.NSStringToString(app.Send(objc.RegisterName("bundleIdentifier")))
+	return bundleID != "" && bundleID != "com.apple.finder" &&
+		bundleID != "dev.mimac.app" && !strings.HasPrefix(bundleID, "dev.mimac.app.")
 }
 
 func (api *nativeAPI) stringEquals(value uintptr, name string) bool {

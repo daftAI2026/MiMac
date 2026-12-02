@@ -157,6 +157,9 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	releaseElement := true
 	defer func() {
 		if releaseElement {
+			if state.window != 0 {
+				api.cfRelease(state.window)
+			}
 			api.cfRelease(element)
 		}
 	}()
@@ -171,6 +174,10 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 			return snapshot{}, err
 		}
 		if err := validatePasteElement(api, element); err != nil {
+			return snapshot{}, err
+		}
+		state.window, err = pasteFocusedWindow(api, elementPID, element, request.axTimeout)
+		if err != nil {
 			return snapshot{}, err
 		}
 		state.pasteText = true
@@ -508,6 +515,9 @@ func completeSelectedTextWrite(set, verify func() error) error {
 
 func (systemNative) close(state snapshot) error {
 	if api, err := loadNativeAPI(); err == nil {
+		if state.window != 0 {
+			api.cfRelease(state.window)
+		}
 		if state.marker != 0 {
 			api.cfRelease(state.marker)
 		}
@@ -929,6 +939,15 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		}
 	}
 	if expected.pasteText {
+		window, err := pasteFocusedWindow(api, expected.processID, element, timeout)
+		if err != nil {
+			return err
+		}
+		sameWindow := api.cfEqual(window, expected.window) != 0
+		api.cfRelease(window)
+		if !sameWindow {
+			return ErrTargetChanged
+		}
 		if err := api.secureState(element); err != nil {
 			return err
 		}

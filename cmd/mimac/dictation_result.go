@@ -53,14 +53,16 @@ func (s *shell) publishDictationFinal(token bridge.SessionToken, press *historyP
 	if strings.TrimSpace(final.text) == "" || final.source == "" || !press.claimFinal(token) {
 		return false
 	}
-	s.publishClaimedDictationFinal(token, press, final)
+	s.publishClaimedDictationFinal(token, press, final, true)
 	return true
 }
 
 // An external IME claims the terminal before asking its adapter for the
 // result because obtaining that receipt may require migrating an edit.
-func (s *shell) publishClaimedDictationFinal(token bridge.SessionToken, press *historyPress, final dictationFinal) {
-	s.presentDictationFinal(token, final.text)
+func (s *shell) publishClaimedDictationFinal(token bridge.SessionToken, press *historyPress, final dictationFinal, showCaption bool) {
+	if showCaption {
+		s.presentDictationFinal(token, final.text)
+	}
 	if press == nil || press.id == "" || !press.text || !s.preferencesState.value.KeepDictationText || s.historyTextEpoch != press.textEpoch {
 		return
 	}

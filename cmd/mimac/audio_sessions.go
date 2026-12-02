@@ -61,11 +61,11 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 	case bridge.PrepareSourceEffect:
 		return h.prepareSource(e)
 	case bridge.StopSourceEffect:
-		if c := h.localCaptionFor(e.Token); c != nil {
-			c.Stop(applecaptions.KeyReleased)
-		}
 		if val, ok := h.historyPresses.Load(e.Token); ok {
 			val.(*historyPress).released.Store(true)
+		}
+		if c := h.localCaptionFor(e.Token); c != nil {
+			c.Stop(applecaptions.KeyReleased)
 		}
 	case bridge.CloseGateEffect:
 		if c := h.localCaptionFor(e.Token); c != nil {

@@ -33,22 +33,26 @@ func captureRelayEditor(pinnedPID int32) (relayEditor, bool) {
 	}
 	field := markedTextField{api: api, element: element, pid: owner, frontmostPID: frontmostProcessID}
 	if owner != pid || setElementAXTimeout(api, element, relayAXTimeout) != nil ||
-		api.secureState(element) != nil || markedTextCapabilityElementStatus(api, element) != MarkedTextWatchActive ||
-		!relayHasFocus(field) {
+		field.focusStatus() != MarkedTextWatchActive {
+		field.close()
+		return nil, false
+	}
+	safe := markedTextCapabilityElementStatus(api, element) == MarkedTextWatchActive
+	if !safe && validatePasteElement(api, element) != nil {
 		field.close()
 		return nil, false
 	}
 	field.rangeAttribute, err = api.makeString("AXTextInputMarkedRange")
 	if err != nil {
 		field.close()
-		return nil, true
+		return nil, false
 	}
 	field.stringAttribute, err = api.makeString("AXStringForRange")
 	if err != nil {
 		field.close()
-		return nil, true
+		return nil, false
 	}
-	return &axRelayEditor{field}, true
+	return &axRelayEditor{field}, safe
 }
 
 func (e *axRelayEditor) same(other relayEditor) bool {
@@ -248,12 +252,11 @@ func (e *axRelayEditor) matches(expected relayDocument) bool {
 }
 
 func (e *axRelayEditor) matchesFocused(expected relayDocument) bool {
-	return relayHasFocus(e.markedTextField) && e.matches(expected)
+	return e.stillFocused() && e.matches(expected)
 }
 
-func relayHasFocus(field markedTextField) bool {
-	same, status := field.inspectFocusedElement(true)
-	return same && status == MarkedTextWatchActive
+func (e *axRelayEditor) stillFocused() bool {
+	return e.focusStatus() == MarkedTextWatchActive
 }
 
 func (e *axRelayEditor) insert(expected relayDocument, text string, keep bool, pasteAllowed func() bool) (bool, bool) {

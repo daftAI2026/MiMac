@@ -191,6 +191,30 @@ func TestVoicePromptDiscoveryStartsFromShortcutBeforeLocalUpdateOrPrepared(t *te
 	}
 }
 
+func TestVoicePromptResolvesDiagnosticPathBeforeShortcut(t *testing.T) {
+	suppressor := &voicePromptTestSuppressor{called: make(chan struct{})}
+	s := newVoicePromptTestShell(t, func(int32, string) voicePromptSuppressor { return suppressor })
+	s.selectedVoiceTool().voicePromptOnPrepare = true
+	s.voiceOverlay.view = &fakeVoiceOverlay{}
+	pathLookups := 0
+	s.voiceOverlay.voicePrompt.resolveTracePath = func() string {
+		pathLookups++
+		return ""
+	}
+	s.prepareVoicePromptPresentation()
+	if pathLookups != 1 {
+		t.Fatalf("pre-key trace path lookups = %d, want 1", pathLookups)
+	}
+	token := voicePromptTestToken(t, "trace-path", 1)
+	s.startVoicePromptAfterShortcut(token)
+	waitForVoicePromptSignal(t, suppressor.called)
+	if pathLookups != 1 {
+		t.Fatal("window discovery depended on a second trace path lookup after key submission")
+	}
+	s.finishVoicePromptPresentation(token)
+	s.waitVoicePromptPresentationRestore()
+}
+
 func TestVoicePromptObservationIsPreparedBeforeSuppressionWorker(t *testing.T) {
 	suppressor := &voicePromptTestSuppressor{called: make(chan struct{})}
 	s := newVoicePromptTestShell(t, func(int32, string) voicePromptSuppressor { return suppressor })

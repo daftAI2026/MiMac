@@ -34,6 +34,7 @@ type relayField struct {
 	known, readable  bool
 	confirmed        bool
 	unattributedEdit bool
+	finalOnly        bool
 	draft, commit    string
 }
 
@@ -51,6 +52,10 @@ type DictationRelayResult struct {
 }
 
 func (r *relayTarget) observe(ctx context.Context, focus relayEditor, released bool) {
+	r.observeFocus(ctx, focus, released, false)
+}
+
+func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, released, admitFinal bool) {
 	r.focus = nil
 	if focus == nil {
 		r.incomplete = true
@@ -64,11 +69,11 @@ func (r *relayTarget) observe(ctx context.Context, focus relayEditor, released b
 			}
 		}
 		if r.focus == nil {
-			if released || len(r.fields) == maxRelayFields {
+			if (released && !admitFinal) || len(r.fields) == maxRelayFields {
 				focus.close()
 				r.incomplete = true
 			} else {
-				r.focus = &relayField{editor: focus}
+				r.focus = &relayField{editor: focus, finalOnly: released}
 				r.fields = append(r.fields, r.focus)
 			}
 		}
@@ -83,7 +88,7 @@ func (r *relayTarget) observe(ctx context.Context, focus relayEditor, released b
 			continue
 		}
 		field.current = doc
-		if field == r.focus && !field.known && !released && !doc.composing {
+		if field == r.focus && !field.known && (!released || field.finalOnly) && !doc.composing {
 			field.before, field.known = doc, true
 		}
 		if !field.known {
@@ -254,7 +259,7 @@ func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool)
 	if committed != nil {
 		// Chosen text in the original field may include styling. Only a
 		// verified insertion at a collapsed caret can be removed safely.
-		if committed.before.length != 0 || committed.before.unreadableValue || committed.current.unreadableValue || !committed.matchesCommit(committedText) ||
+		if destination.finalOnly || committed.before.length != 0 || committed.before.unreadableValue || committed.current.unreadableValue || !committed.matchesCommit(committedText) ||
 			!committed.editor.remove(committed.before, committed.current, committedText, destination.editor, destination.current) {
 			return result
 		}
@@ -315,16 +320,25 @@ func observeDictationRelay(pid int32, capture func(int32) (relayEditor, bool), r
 		for ctx.Err() == nil {
 			up := released()
 			editor, safe := capture(pinned)
+			if !up && (!safe || released()) && eligible != nil && ctx.Err() == nil {
+				eligible(false)
+			}
 			if pinned != 0 && (up || editor == nil) {
 				r.target.incomplete = true
 			}
 			pinned = 0
+			up = up || released()
 			r.target.observe(ctx, editor, up)
-			if !up && ctx.Err() == nil {
+			if !up && !released() && ctx.Err() == nil && safe {
+				if field := r.target.focus; field == nil || !field.readable || !field.known {
+					safe = false
+				} else if focused, ok := field.editor.(interface{ stillFocused() bool }); ok {
+					safe = focused.stillFocused()
+				}
 				if eligible != nil {
 					eligible(safe)
 				}
-				if draft != nil {
+				if draft != nil && safe && !released() && ctx.Err() == nil {
 					text := ""
 					if field := r.target.focus; field != nil && field.readable && field.known && field.current.composing {
 						text = field.current.marked
@@ -363,9 +377,11 @@ func (r *DictationRelay) Settle(fallback string, delivery DictationRelayDelivery
 	if delivery.Allowed {
 		// Bind the final field and selection when text is ready. A field
 		// observed earlier in the press can regain focus while recognition
-		// finishes. Unknown fields still lack a pre-commit baseline.
+		// finishes. After a confirmed receiver stop a new destination may
+		// accept fallback text if earlier fields prove no prior commit.
 		editor, _ := r.capture(0)
-		r.target.observe(context.Background(), editor, true)
+		admitFinal := delivery.ReceiverStopped && strings.TrimSpace(fallback) != "" && len(r.target.fields) != 0
+		r.target.observeFocus(context.Background(), editor, true, admitFinal)
 	}
 	return r.target.settle(fallback, delivery.Allowed, delivery.KeepClipboard, delivery.ReceiverStopped)
 }

@@ -40,6 +40,7 @@ var (
 type snapshot struct {
 	processID         int32
 	element           uintptr
+	window            uintptr // focused window required by paste delivery
 	selection         uintptr
 	marker            uintptr // optional opaque selected range
 	pasteText         bool    // AX preflight proved the direct setter unavailable

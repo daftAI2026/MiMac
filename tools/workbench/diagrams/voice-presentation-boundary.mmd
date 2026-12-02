@@ -79,8 +79,9 @@ flowchart TD
     localCaption -->|首次读到本次组字时停止补充| imeDraft
     localCaption -->|同框或切至可验证的普通输入框，沿用本句音频| caption
     localCaption -->|密码框或资格不明| clearCaption
+    clearCaption --> retireDraft["丢弃两种草稿并退役本次已启用的本机识别器；再次核实焦点后只接收新组字"]
     clearCaption --> caption
-    caption --> releaseCaption["输入法松键清草稿并退场；直连同 token 的整句更新文字"]
+    caption --> releaseCaption["外部输入法松键清草稿、点阵退场，定稿结算不重开字幕；直连同 token 定稿更新字幕"]
     directResult["Apple / Hex / OpenAI 兼容转写整句"] --> ownedResult["Dispatcher 接收唯一 final，分发字幕、可选历史和当前目标"]
     ownedResult --> releaseCaption
     markedWatch -.->|豆包 / 微信普通听写| imeOwnsText["当前由输入法提交；宿主只将可核实的编辑回执交给本句"]
@@ -90,6 +91,9 @@ flowchart TD
     imeOwnsText -->|松键后的编辑回执和转写兜底继续结算| verifiedHistory
     markedWatch -.->|明确停读或可读字段证实无提交；有完整 PCM| faultText["兜底结果标明识别器"]
     faultText --> ownedResult
+    faultText --> finalFocus["明确停读且原有编辑证据无歧义，可重新绑定定稿时的新焦点"]
+    finalFocus --> pasteTarget["直接写入不可用时，确认普通外部窗口、非安全编辑焦点和发键许可"]
+    pasteTarget --> pasteOnce["一次 Cmd+V；按剪贴板租约还原并核对目标实际变化"]
     markedWatch -.->|健康黑盒编辑器| noText["未回传原文，交付观察到期结束"]
     imeOwnsText --> verifiedHistory["按本次 token 保存已核实回执，下一按可独立开始"]
     markedWatch -.->|已有完整组字；切回同一字段| checkOriginal["松键后仅核对已知范围、原文和光标"]
@@ -98,8 +102,8 @@ flowchart TD
     material --> localReady["本地提示可用"]
     dots --> localReady
     localReady --> exclusive["按当前偏好，由已选工具处理自己的录音条"]
-    exclusive --> nextShortcut["发键前准备基线和观察器；发键成功即按 token 调度发现，再写发键回执"]
-    nextShortcut --> externalBar["已选工具：豆包输入法"] --> baseline["核对建窗通知，初始 600 ms 有界采样"]
+    exclusive --> nextShortcut["发键前解析回执路径并准备基线和观察器；发键成功即按 token 调度发现，再写发键回执"]
+    nextShortcut --> externalBar["已选工具：豆包输入法"] --> baseline["核对建窗通知，初始 600 ms 有界采样，回执记录实际发现耗时"]
     baseline -->|限时到且 ctx 有会话结束信号| lateWait["暂停轮询，只等待同一输入法的 AX 通知或会话结束"]
     lateWait -->|AXWindowCreated| lateClassify["立即复核通知携带的原 AX 元素；符合唯一离屏分类则直接建立 lease"]
     lateClassify -->|未命中或仍需 CG / AX 收敛| baseline

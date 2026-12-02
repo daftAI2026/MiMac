@@ -6,6 +6,37 @@ import (
 	"unicode/utf16"
 )
 
+func TestDictationRelayConfirmedStopBindsNewFinalEditor(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		stopped, gap, edit, deliver bool
+	}{
+		{name: "new final editor with a proven unchanged source", stopped: true, deliver: true},
+		{name: "receiver still active"},
+		{name: "ambiguous earlier focus", stopped: true, gap: true},
+		{name: "source changed before settlement", stopped: true, edit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			a := &relayFixture{doc: relayDocument{value: "source", start: 6}}
+			b := &relayFixture{beforePaste: func() {}}
+			var r DictationRelay
+			r.target.observe(ctx, a, false)
+			if tc.gap {
+				r.target.observe(ctx, nil, false)
+			}
+			if tc.edit {
+				a.doc.value += " edited"
+			}
+			r.capture = func(int32) (relayEditor, bool) { return b, false }
+			got := r.Settle("本次听写", DictationRelayDelivery{Allowed: true, ReceiverStopped: tc.stopped})
+			if got.Delivered != tc.deliver || (b.writes == 1) != tc.deliver || a.removals != 0 {
+				t.Fatalf("result=%+v, source=%+v, destination=%+v", got, a, b)
+			}
+		})
+	}
+}
+
 // A separate fixture models the final UTF-16 caret and selected-text
 // replacement rather than appending every write to the end of the field.
 type relaySelectionFixture struct{ relayFixture }
