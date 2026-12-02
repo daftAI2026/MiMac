@@ -377,6 +377,8 @@
       "internal/adapters/windowlease/layout.go",
       "internal/adapters/windowlease/native_darwin.go",
       "internal/adapters/windowlease/prompt_windows_darwin.go",
+      "internal/adapters/windowlease/timing.go",
+      "internal/platform/processidentity/identity.go",
       "cmd/mimac/voice_live_text.go",
       "internal/adapters/textoutput/marked_darwin.go",
       "internal/adapters/textoutput/native_other.go",

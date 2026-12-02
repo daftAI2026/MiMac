@@ -50,6 +50,14 @@ func (p *promptDarwinProbe) WindowNumbersIncludingOffscreen(pid int32) (map[uint
 }
 
 func (p *promptDarwinProbe) Windows(pid int32, excluded map[uint32]struct{}) ([]Window, error) {
+	windows, err := p.VisibleCandidates(pid, excluded)
+	if err != nil {
+		return nil, err
+	}
+	return p.ClassifyVisibleCandidate(pid, windows)
+}
+
+func (p *promptDarwinProbe) VisibleCandidates(pid int32, excluded map[uint32]struct{}) ([]Window, error) {
 	if p.beforeVisible == nil {
 		return nil, ErrUnavailable
 	}
@@ -57,11 +65,11 @@ func (p *promptDarwinProbe) Windows(pid int32, excluded map[uint32]struct{}) ([]
 	if err != nil {
 		return nil, err
 	}
-	windows, err := p.api.describeWindows(pid, ids)
-	if err != nil {
-		return nil, err
-	}
-	return p.matchSingleWindow(pid, windows)
+	return p.api.describeWindows(pid, ids)
+}
+
+func (p *promptDarwinProbe) ClassifyVisibleCandidate(pid int32, records []Window) ([]Window, error) {
+	return p.matchSingleWindow(pid, records)
 }
 
 func (p *promptDarwinProbe) WindowForPrepaint(pid int32, element uintptr) (Window, int, bool, error) {

@@ -1539,3 +1539,50 @@ func TestExpandedRecorderAtBottomCentreAfterEditorClick(t *testing.T) {
 		t.Fatal("input candidates accepted")
 	}
 }
+
+type expandingAtRegistrationProbe struct{ *recordingProbe }
+
+func (p expandingAtRegistrationProbe) WatchWindow(pid int32, element uintptr) (windowlease.WindowEventSource, error) {
+	w := p.window(uint32(element))
+	w.Position = windowlease.Point{X: 785, Y: 930}
+	w.Size = windowlease.Size{Width: 350, Height: 180}
+	// AX has published the expansion while CG still describes the parked
+	// frame. No resize event was delivered during observer registration.
+	p.setWindow(w)
+	return p.recordingProbe.WatchWindow(pid, element)
+}
+
+func TestPromptRepairsAnExpansionDuringObserverRegistration(t *testing.T) {
+	const pid, id = int32(4162), uint32(52574)
+	probe := expandingAtRegistrationProbe{newRecordingProbe()}
+	baseline, err := captureRecordingBarPromptBaselineWithProbe(pid, func() error { return nil }, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := baseline.PrepareObservation(); err != nil {
+		t.Fatal(err)
+	}
+	window := testWeTypeWindow(id, pid, 200, 130, true, nil)
+	probe.setWindow(window)
+	probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, window.Element)
+	lease, outcome, err := baseline.Suppress(context.Background())
+	if err != nil || lease == nil || outcome != windowlease.OutcomeSuppressed {
+		t.Fatalf("Suppress = (%v, %q, %v), want initial confirmed park", lease != nil, outcome, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	probe.writeSignal = make(chan int, 2)
+	go func() { done <- lease.Maintain(ctx, make(chan struct{})) }()
+	select {
+	case writes := <-probe.writeSignal:
+		if writes != 2 || probe.window(id).Position.X != -1000000 {
+			t.Fatalf("gap recovery wrote %d positions, window=%+v", writes, probe.window(id))
+		}
+	case <-ctx.Done():
+		t.Fatal("maintenance waited for a resize event or a CG poll")
+	}
+	if err := waitMaintenance(t, done); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -62,6 +62,7 @@ type Window struct {
 	PositionSettable bool
 	ChildrenKnown    bool
 	ChildRoles       []string
+	geometryReadAt   time.Time
 }
 
 type Probe interface {
@@ -76,8 +77,19 @@ type Probe interface {
 	Release(element uintptr)
 }
 
-// completeWindowNumberProbe identifies windows that already existed before an
-// AXWindowCreated notice, including off-screen and hidden-space windows.
+// splitWindowPollProbe separates a read-only CG snapshot from AX classification.
+type splitWindowPollProbe interface {
+	VisibleCandidates(pid int32, excluded map[uint32]struct{}) ([]Window, error)
+	ClassifyVisibleCandidate(pid int32, records []Window) ([]Window, error)
+}
+
+type windowPollResult struct {
+	windows    []Window
+	err        error
+	detectedAt time.Time
+}
+
+// completeWindowNumberProbe includes windows already present off-screen.
 type completeWindowNumberProbe interface {
 	WindowNumbersIncludingOffscreen(pid int32) (map[uint32]struct{}, error)
 }
@@ -222,8 +234,8 @@ func (b *Baseline) Suppress(ctx context.Context, eligible func(Window) bool, obs
 	return b.suppress(ctx, eligible, PollSchedule{Limit: observeLimit, Interval: pollInterval}, stableInterval, false, nil)
 }
 
-// SuppressWithWindowEvents registers an exact-element observer before
-// parking. The lease owner consumes its event stream for the session.
+// SuppressWithWindowEvents acquires a lease with an exact-element observer.
+// The lease owner consumes its event stream for the session.
 func (b *Baseline) SuppressWithWindowEvents(ctx context.Context, eligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration) (*Lease, Outcome, error) {
 	return b.suppress(ctx, eligible, PollSchedule{Limit: observeLimit, Interval: pollInterval}, stableInterval, true, nil)
 }
@@ -320,6 +332,51 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, sch
 	deadlineC := deadline.C
 	var candidateID uint32
 	var stableSince time.Time
+	splitProbe, splitPoll := b.probe.(splitWindowPollProbe)
+	pollCtx, stopPoll := context.WithCancel(ctx)
+	defer stopPoll()
+	var inflight <-chan windowPollResult
+	var completed windowPollResult
+	defer func() { releaseWindows(b.probe, completed.windows) }()
+	var notice ApplicationNotice
+	defer func() {
+		if notice.Element != 0 {
+			b.probe.Release(notice.Element)
+		}
+	}()
+	var noticeOpen, haveNotice, havePoll, discardPoll bool
+	queued, _ := appEvents.(interface{ queuedNoticeProgress() <-chan struct{} })
+	takeNotice := func() bool {
+		for {
+			select {
+			case notice, noticeOpen = <-notices:
+				return true
+			default:
+			}
+			if queued == nil || notices == nil {
+				return false
+			}
+			progress := queued.queuedNoticeProgress()
+			if progress == nil {
+				// The delivery pump may have transferred the head since the
+				// first channel check.
+				select {
+				case notice, noticeOpen = <-notices:
+					return true
+				default:
+					return false
+				}
+			}
+			select {
+			case notice, noticeOpen = <-notices:
+				return true
+			case <-progress:
+			case <-ctx.Done():
+				return false
+			}
+		}
+	}
+	pollDue := true
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, OutcomeCancelled, err
@@ -339,17 +396,91 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, sch
 				fast = false
 			}
 		}
-		// Give buffered creation notices priority over enumerating AXWindows.
-		// This worker is the only reader of the notice channel during discovery.
-		if sampling && (prepaintEligible == nil || len(notices) == 0) {
+		// Take an already delivered notice before starting classification or
+		// using a poll result. Only this loop can acquire and write a lease.
+		if !haveNotice && prepaintEligible != nil {
+			haveNotice = takeNotice()
+		}
+		if haveNotice {
+			haveNotice = false
+			if !noticeOpen {
+				notices = nil
+				if !sampling {
+					return nil, OutcomeUnchanged, nil
+				}
+			} else if notice.Event == ApplicationEventWindowCreated && notice.Element != 0 && prepaintEligible != nil {
+				discardPoll = inflight != nil
+				havePoll = false
+				releaseWindows(b.probe, completed.windows)
+				completed = windowPollResult{}
+				lease, outcome, done, err := b.suppressPrepaintCandidate(ctx, eligible, prepaintEligible, notice, watchWindowEvents, stableInterval == 0)
+				b.probe.Release(notice.Element)
+				notice.Element = 0
+				if lease != nil || err != nil || done {
+					return lease, outcome, err
+				}
+			} else if notice.Element != 0 {
+				b.probe.Release(notice.Element)
+				notice.Element = 0
+			}
+			if !sampling {
+				// A later application notice can start another bounded burst.
+				started := time.Now()
+				pollUntil = started.Add(schedule.Limit)
+				fastUntil = started.Add(schedule.FastFor)
+				fast = schedule.FastFor > 0
+				sampling = true
+				ticker.Reset(initialInterval)
+				deadline.Reset(time.Until(pollUntil))
+				tickerC, deadlineC = ticker.C, deadline.C
+			}
+			pollDue = true
+			continue
+		}
+		if sampling && pollDue && inflight == nil && !havePoll {
+			pollDue = false
 			if err := b.checkIdentity(); err != nil {
 				return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 			}
 			excluded := excludeActiveWindowLeases(b.pid, b.existing)
-			windows, err := b.probe.Windows(b.pid, excluded)
+			if splitPoll && notices != nil && prepaintEligible != nil {
+				windows, err := splitProbe.VisibleCandidates(b.pid, excluded)
+				detectedAt := time.Now()
+				if len(windows) == 1 && err == nil {
+					if haveNotice = takeNotice(); haveNotice {
+						continue
+					}
+					results := make(chan windowPollResult)
+					inflight = results
+					go func() {
+						windows, err := splitProbe.ClassifyVisibleCandidate(b.pid, windows)
+						select {
+						case results <- windowPollResult{windows: windows, err: err, detectedAt: detectedAt}:
+						case <-pollCtx.Done():
+							releaseWindows(b.probe, windows)
+						}
+					}()
+				} else {
+					completed = windowPollResult{windows: windows, err: err, detectedAt: detectedAt}
+					havePoll = true
+				}
+			} else {
+				windows, err := b.probe.Windows(b.pid, excluded)
+				completed = windowPollResult{windows: windows, err: err, detectedAt: time.Now()}
+				havePoll = true
+			}
+			if havePoll && prepaintEligible != nil {
+				continue // Recheck notices before consuming this result.
+			}
+		}
+		if havePoll {
+			windows, err, detectedAt := completed.windows, completed.err, completed.detectedAt
+			completed, havePoll = windowPollResult{}, false
 			if err != nil {
+				releaseWindows(b.probe, windows)
 				return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrUnavailable, err)
 			}
+			excluded := excludeActiveWindowLeases(b.pid, b.existing)
 			newWindows := make([]Window, 0, 2)
 			for _, window := range windows {
 				_, old := excluded[window.ID]
@@ -374,7 +505,7 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, sch
 					releaseWindows(b.probe, newWindows)
 					candidateID, stableSince = window.ID, time.Now()
 				} else if stableInterval == 0 || time.Since(stableSince) >= stableInterval {
-					lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents, false)
+					lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents, false, detectedAt)
 					if lease == nil && errors.Is(err, ErrVisibilityConflict) {
 						retry, focusErr := b.visibilityMayRecover(window.Element)
 						if retry {
@@ -396,45 +527,31 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, sch
 				candidateID, stableSince = 0, time.Time{}
 			}
 		}
+		if sampling && pollDue && inflight == nil {
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return nil, OutcomeCancelled, ctx.Err()
 		case <-deadlineC:
 		case <-tickerC:
-		case notice, open := <-notices:
-			if !open {
-				notices = nil
-				if !sampling {
-					return nil, OutcomeUnchanged, nil
-				}
-			} else if notice.Event == ApplicationEventWindowCreated && notice.Element != 0 && prepaintEligible != nil {
-				lease, outcome, done, err := b.suppressPrepaintCandidate(ctx, eligible, prepaintEligible, notice.Element, watchWindowEvents, stableInterval == 0)
-				b.probe.Release(notice.Element)
-				if lease != nil {
-					return lease, outcome, err
-				}
-				if err != nil || done {
-					return nil, outcome, err
-				}
-			} else if notice.Element != 0 {
-				b.probe.Release(notice.Element)
-			}
-			if !sampling {
-				// A later application notice can start another bounded burst.
-				started := time.Now()
-				pollUntil = started.Add(schedule.Limit)
-				fastUntil = started.Add(schedule.FastFor)
-				fast = schedule.FastFor > 0
-				sampling = true
-				ticker.Reset(initialInterval)
-				deadline.Reset(time.Until(pollUntil))
-				tickerC, deadlineC = ticker.C, deadline.C
+			pollDue = true
+		case notice, noticeOpen = <-notices:
+			haveNotice = true
+		case completed = <-inflight:
+			inflight = nil
+			if discardPoll || !sampling || !time.Now().Before(pollUntil) {
+				releaseWindows(b.probe, completed.windows)
+				completed = windowPollResult{}
+				discardPoll = false
+			} else {
+				havePoll = true
 			}
 		}
 	}
 }
 
-func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prepaintEligible func(Window) bool, element uintptr, watchWindowEvents, allowVisible bool) (*Lease, Outcome, bool, error) {
+func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prepaintEligible func(Window) bool, notice ApplicationNotice, watchWindowEvents, allowVisible bool) (*Lease, Outcome, bool, error) {
 	prepaintProbe, ok := b.probe.(prepaintWindowProbe)
 	if !ok {
 		return nil, OutcomeUnchanged, false, nil
@@ -444,6 +561,11 @@ func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prep
 	}
 	if err := b.checkIdentity(); err != nil {
 		return nil, OutcomeUnavailable, true, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+	}
+	element := notice.Element
+	detectedAt := notice.receivedAt
+	if detectedAt.IsZero() {
+		detectedAt = time.Now()
 	}
 	window, visibleCount, found, err := prepaintProbe.WindowForPrepaint(b.pid, element)
 	if err != nil {
@@ -471,7 +593,7 @@ func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prep
 	if !eligible(visibleWindow) {
 		return nil, OutcomeUnchanged, false, nil
 	}
-	lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents, !window.OnScreen)
+	lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents, !window.OnScreen, detectedAt)
 	if lease == nil && errors.Is(err, ErrVisibilityConflict) {
 		retry, focusErr := b.visibilityMayRecover(element)
 		if retry {
@@ -501,11 +623,14 @@ func (b *Baseline) visibilityMayRecover(element uintptr) (bool, error) {
 	return state.Hidden || !state.ContainsElement, nil
 }
 
-func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEvents, prepaint bool) (*Lease, Outcome, error) {
+func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEvents, prepaint bool, detectedAt time.Time) (*Lease, Outcome, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, err
 	}
-	lease := &Lease{pid: b.pid, windowID: window.ID, checkIdentity: b.checkIdentity, probe: b.probe}
+	lease := &Lease{
+		pid: b.pid, windowID: window.ID, checkIdentity: b.checkIdentity,
+		probe: b.probe, reconcileWindowEvents: b.focusProbe != nil,
+	}
 	if !lease.claimWindow() {
 		return nil, OutcomeUnchanged, nil
 	}
@@ -518,8 +643,10 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 	if err := b.checkIdentity(); err != nil {
 		return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 	}
-	if err := b.validateFocus(window.Element); err != nil {
-		return nil, OutcomeUnchanged, err
+	timing := timingFromContext(ctx)
+	if timing != nil {
+		timing.DetectUS = detectedAt.Sub(timing.start).Microseconds()
+		timing.GuardUS = time.Since(timing.start).Microseconds()
 	}
 	current, found, err := b.probe.WindowByID(b.pid, window.ID)
 	if err != nil || !found || current.OwnerPID != b.pid || current.ID != window.ID ||
@@ -537,15 +664,19 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, err
 	}
-	if err := b.checkIdentity(); err != nil {
-		return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
-	}
-	position, err := b.probe.Position(window.Element)
-	if err != nil || !samePoint(position, window.Position) {
-		if err == nil {
-			err = ErrWindowChanged
+	position := window.Position
+	// A fresh AX geometry batch paired with the exact CG row proves the
+	// rollback anchor. Slow or incomplete snapshots still need a position read.
+	const geometryFreshness = 20 * time.Millisecond
+	if window.geometryReadAt.IsZero() || time.Since(window.geometryReadAt) > geometryFreshness ||
+		window.AXMatchCount != 1 || !sameRect(Rect{Origin: position, Size: window.Size}, current.Frame) {
+		position, err = b.probe.Position(window.Element)
+		if err != nil || !samePoint(position, window.Position) {
+			if err == nil {
+				err = ErrWindowChanged
+			}
+			return nil, OutcomeUnchanged, fmt.Errorf("%w: %v", ErrWindowChanged, err)
 		}
-		return nil, OutcomeUnchanged, fmt.Errorf("%w: %v", ErrWindowChanged, err)
 	}
 	pid, err := b.probe.ElementPID(window.Element)
 	if err != nil || pid != b.pid {
@@ -567,7 +698,7 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 	}
 	lease.element, lease.original, lease.parked = retained, position, parked
 	lease.layer, lease.frameSize, lease.positionSettable = window.Layer, window.Frame.Size, window.PositionSettable
-	if watchWindowEvents {
+	if watchWindowEvents && !lease.reconcileWindowEvents {
 		if err := lease.startWindowEvents(); err != nil {
 			return nil, OutcomeUnavailable, err
 		}
@@ -578,14 +709,35 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 	if err := b.validateFocus(window.Element); err != nil {
 		return nil, OutcomeUnchanged, err
 	}
-	if err := b.probe.SetPosition(window.Element, parked); err != nil {
+	if err := b.checkIdentity(); err != nil {
+		return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, OutcomeCancelled, err
+	}
+	if timing != nil {
+		timing.SetBeginUS = time.Since(timing.start).Microseconds()
+	}
+	writeErr := b.probe.SetPosition(window.Element, parked)
+	if timing != nil {
+		timing.SetDoneUS = time.Since(timing.start).Microseconds()
+	}
+	if writeErr != nil {
 		rollbackErr := lease.rollbackUnconfirmedInitialPark()
-		return nil, OutcomeUnchanged, errors.Join(fmt.Errorf("recording window: AXPosition set failed: %w", err), rollbackErr)
+		return nil, OutcomeUnchanged, errors.Join(fmt.Errorf("recording window: AXPosition set failed: %w", writeErr), rollbackErr)
 	}
 	confirmed, err := b.probe.Position(window.Element)
+	if timing != nil {
+		timing.ReadbackUS = time.Since(timing.start).Microseconds()
+	}
 	if err != nil || !samePoint(confirmed, parked) {
 		rollbackErr := lease.rollbackUnconfirmedInitialPark()
 		return nil, OutcomeUnchanged, errors.Join(errors.New("recording window: AXPosition write was not confirmed"), err, rollbackErr)
+	}
+	if watchWindowEvents && lease.reconcileWindowEvents {
+		// A subscription failure leaves the confirmed park owned by the
+		// lease. Maintenance can still use its exact-window fallback.
+		_ = lease.startWindowEvents()
 	}
 	parkConfirmed = true
 	return lease, OutcomeSuppressed, nil
@@ -594,9 +746,6 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 func (b *Baseline) validateFocus(element uintptr) error {
 	if b == nil || b.focusProbe == nil {
 		return nil
-	}
-	if err := b.checkIdentity(); err != nil {
-		return fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 	}
 	state, err := b.focusProbe.ApplicationVisibility(b.pid, element)
 	if err != nil {
@@ -610,9 +759,8 @@ func (b *Baseline) validateFocus(element uintptr) error {
 	return nil
 }
 
-// rollbackUnconfirmedInitialPark closes a prepared event source without
-// enabling its handler. It restores only a partial initial move of the same
-// element while the captured geometry is still intact.
+// rollbackUnconfirmedInitialPark restores only a partial initial move of the
+// same element while the captured geometry is still intact.
 func (s *Lease) rollbackUnconfirmedInitialPark() (result error) {
 	if s == nil {
 		return ErrUnavailable
@@ -693,21 +841,22 @@ func releaseWindows(probe Probe, windows []Window) {
 }
 
 type Lease struct {
-	mu               sync.Mutex
-	pid              int32
-	windowID         uint32
-	checkIdentity    func() error
-	probe            Probe
-	element          uintptr
-	original         Point
-	parked           Point
-	layer            int32
-	frameSize        Size
-	positionSettable bool
-	reparkDisabled   bool
-	eventSource      WindowEventSource
-	released         bool
-	restored         bool
+	mu                    sync.Mutex
+	pid                   int32
+	windowID              uint32
+	checkIdentity         func() error
+	probe                 Probe
+	element               uintptr
+	original              Point
+	parked                Point
+	layer                 int32
+	frameSize             Size
+	positionSettable      bool
+	reconcileWindowEvents bool
+	reparkDisabled        bool
+	eventSource           WindowEventSource
+	released              bool
+	restored              bool
 }
 
 type windowLeaseKey struct {
@@ -880,8 +1029,8 @@ func (s *Lease) RestoreAfterDismissal(ctx context.Context) error {
 	return s.WaitForOrderOut(ctx)
 }
 
-// startWindowEvents subscribes before the first AX write. The session owner
-// consumes this exact retained element's events in its existing worker.
+// startWindowEvents subscribes to the exact retained AX element. The prompt
+// path calls it after the first confirmed write.
 func (s *Lease) startWindowEvents() error {
 	if s == nil {
 		return ErrUnavailable

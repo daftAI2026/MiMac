@@ -5,6 +5,7 @@ package windowlease
 import (
 	"fmt"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -108,16 +109,108 @@ func (p darwinPresentationProbe) SetApplicationHidden(pid int32, hidden bool) er
 
 type darwinApplicationEvents struct {
 	*darwinWindowEventSource
-	notices chan ApplicationNotice
+	notices     chan ApplicationNotice
+	wake        chan struct{}
+	drained     chan struct{}
+	mu          sync.Mutex
+	pending     []ApplicationNotice
+	shownQueued bool
+	progress    chan struct{}
 }
 
 func (s *darwinApplicationEvents) Events() <-chan ApplicationNotice { return s.notices }
 
 func (s *darwinApplicationEvents) Close() {
 	s.darwinWindowEventSource.Close()
+	<-s.drained
 	for notice := range s.notices {
 		if notice.Element != 0 {
 			s.api.cfRelease(notice.Element)
+		}
+	}
+}
+
+func (s *darwinApplicationEvents) queuedNoticeProgress() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.pending) == 0 {
+		return nil
+	}
+	if s.progress == nil {
+		s.progress = make(chan struct{})
+	}
+	return s.progress
+}
+
+// enqueue keeps the native callback nonblocking and retains every created
+// element until delivery or observer teardown. Shown is only a poll wake-up.
+func (s *darwinApplicationEvents) enqueue(notice ApplicationNotice) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.pending) == 0 {
+		select {
+		case s.notices <- notice:
+			return
+		default:
+		}
+	}
+	if notice.Event == ApplicationEventShown {
+		if s.shownQueued {
+			return
+		}
+		s.shownQueued = true
+	}
+	s.pending = append(s.pending, notice)
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *darwinApplicationEvents) deliver() {
+	defer close(s.drained)
+	defer close(s.notices)
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, notice := range s.pending {
+			if notice.Element != 0 {
+				s.api.cfRelease(notice.Element)
+			}
+		}
+		s.pending = nil
+	}()
+	for {
+		s.mu.Lock()
+		if len(s.pending) == 0 {
+			s.mu.Unlock()
+			select {
+			case <-s.wake:
+				continue
+			case <-s.done:
+				return
+			}
+		}
+		notice := s.pending[0]
+		s.mu.Unlock()
+		select {
+		case s.notices <- notice:
+			s.mu.Lock()
+			s.pending[0] = ApplicationNotice{}
+			s.pending = s.pending[1:]
+			if notice.Event == ApplicationEventShown {
+				s.shownQueued = false
+			}
+			if len(s.pending) == 0 {
+				s.pending = nil
+			}
+			if s.progress != nil {
+				close(s.progress)
+				s.progress = nil
+			}
+			s.mu.Unlock()
+		case <-s.done:
+			return
 		}
 	}
 }
@@ -129,17 +222,11 @@ var appAXCallback = purego.NewCallback(func(observer, element, notification, ref
 		return
 	}
 	source := value.(*darwinApplicationEvents)
-	notice := ApplicationNotice{Event: ApplicationEvent(ref)}
+	notice := ApplicationNotice{Event: ApplicationEvent(ref), receivedAt: time.Now()}
 	if notice.Event == ApplicationEventWindowCreated && element != 0 {
 		notice.Element = source.api.cfRetain(element)
 	}
-	select {
-	case source.notices <- notice:
-	default:
-		if notice.Element != 0 {
-			source.api.cfRelease(notice.Element)
-		}
-	}
+	source.enqueue(notice)
 })
 
 func (p darwinPresentationProbe) WatchApplication(pid int32) (ApplicationEventSource, error) {
@@ -149,12 +236,14 @@ func (p darwinPresentationProbe) WatchApplication(pid int32) (ApplicationEventSo
 	}
 	source := &darwinApplicationEvents{
 		darwinWindowEventSource: &darwinWindowEventSource{api: p.api, element: app, stop: make(chan struct{}), done: make(chan struct{})},
-		notices:                 make(chan ApplicationNotice, 2),
+		notices:                 make(chan ApplicationNotice, 8),
+		wake:                    make(chan struct{}, 1),
+		drained:                 make(chan struct{}),
 	}
+	go source.deliver()
 	ready := make(chan error, 1)
 	go func() {
 		defer close(source.done)
-		defer close(source.notices)
 		defer p.api.cfRelease(app)
 		source.observe(pid, ready, appAXCallback, []axSubscription{
 			{"AXWindowCreated", uintptr(ApplicationEventWindowCreated)},

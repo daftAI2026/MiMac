@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/adapters/doubao"
+	"mimac.local/mimac/internal/adapters/windowlease"
 	"mimac.local/mimac/internal/bridge"
 )
 
@@ -383,12 +384,20 @@ func (s *shell) startVoicePromptDiscovery(token bridge.SessionToken, cancelOnEnd
 	go func(job *voicePromptPresentationJob) {
 		defer close(done)
 		startedAt := time.Now()
+		var timing *windowlease.Timing
+		if tracePath != "" {
+			searchCtx, timing = windowlease.WithTiming(searchCtx, startedAt)
+		}
 		lease, outcome, err := baseline.Suppress(searchCtx)
 		finishedAt := time.Now()
 		job.cancelSearch()
-		if tracePath != "" {
-			record := audioTraceRecord(finishedAt, os.Getpid(), job.token.Device().Generation(), 0, job.token.ID(), "prompt_"+outcome, err)
-			appendPrivateTrace(tracePath, fmt.Sprintf("%s discover_us=%d", record, finishedAt.Sub(startedAt).Microseconds()))
+		if timing != nil {
+			defer func() {
+				timing.Finish()
+				record := audioTraceRecord(finishedAt, os.Getpid(), job.token.Device().Generation(), 0, job.token.ID(), "prompt_"+outcome, err)
+				appendPrivateTrace(tracePath, fmt.Sprintf("%s discover_us=%d detect_us=%d guard_us=%d set_begin_us=%d set_done_us=%d readback_us=%d cleanup_us=%d",
+					record, finishedAt.Sub(startedAt).Microseconds(), timing.DetectUS, timing.GuardUS, timing.SetBeginUS, timing.SetDoneUS, timing.ReadbackUS, timing.CleanupUS))
+			}()
 		}
 		if lease == nil {
 			return

@@ -41,6 +41,20 @@ func (s *Lease) MaintainLayout(ctx context.Context, sessionEnd <-chan struct{}, 
 		}
 		events = s.WindowEvents()
 	}
+	// Reconcile changes made between the initial readback and observer
+	// registration, including a reflow that occurred before the first event.
+	if s.reconcileWindowEvents && ctx.Err() == nil {
+		select {
+		case event, ok := <-events:
+			if !ok {
+				events = nil
+			} else if event == WindowEventDestroyed {
+				return s.ReleaseWithoutRestore()
+			}
+		default:
+		}
+		_, _ = s.ReparkIfLayout(repark)
+	}
 	const checkInterval = 250 * time.Millisecond
 	ticker := time.NewTicker(checkInterval)
 	defer ticker.Stop()

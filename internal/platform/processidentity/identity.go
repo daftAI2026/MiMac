@@ -57,6 +57,17 @@ func Capture(pid int32, expectedExecutable string) (*Identity, error) {
 
 // Check verifies that the PID still has its captured start time and executable.
 func (i *Identity) Check() error {
+	return i.check(false)
+}
+
+// CheckSameInstance also compares the fresh kernel path and start time. When
+// the kernel returns the already canonical path captured for this session,
+// there is no path alias to resolve again.
+func (i *Identity) CheckSameInstance() error {
+	return i.check(true)
+}
+
+func (i *Identity) check(useCapturedPath bool) error {
 	if i == nil || i.pid <= 0 || i.read == nil {
 		return ErrInvalidProcessState
 	}
@@ -67,11 +78,17 @@ func (i *Identity) Check() error {
 	if err := validateSnapshot(current); err != nil {
 		return err
 	}
+	if current.startedAt != i.startedAt {
+		return fmt.Errorf("%w for PID %d", ErrIdentityChanged, i.pid)
+	}
+	if useCapturedPath && current.executable == i.executable {
+		return nil
+	}
 	currentPath, err := canonicalExecutable(current.executable)
 	if err != nil {
 		return fmt.Errorf("%w for PID %d: %v", ErrReadFailed, i.pid, err)
 	}
-	if current.startedAt != i.startedAt || currentPath != i.executable {
+	if currentPath != i.executable {
 		return fmt.Errorf("%w for PID %d", ErrIdentityChanged, i.pid)
 	}
 	return nil
