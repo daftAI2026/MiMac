@@ -37,6 +37,9 @@ type deviceCoordinator struct {
 	edges                 uint64
 	peakHeld              int
 	unexpected            uint64
+
+	stageIMECapture          func(bridge.SessionToken) func()
+	finishIMECaptureShortcut func(bridge.SessionToken)
 }
 
 // A single physical voice press may wait for the previous sentence to finish

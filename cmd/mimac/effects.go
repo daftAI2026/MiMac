@@ -93,6 +93,13 @@ func (d *deviceCoordinator) dispatchSequence(effects []bridge.Effect, state *eff
 				d.unexpected += uint64(len(batch))
 				submitErr = errKeyEffectSinkUnavailable
 			} else {
+				if !cleanup && d.stageIMECapture != nil && end < len(effects) {
+					if start, ok := effects[end].(bridge.PrepareSourceEffect); ok {
+						if retire := d.stageIMECapture(start.Token); retire != nil {
+							defer retire()
+						}
+					}
+				}
 				submitErr = d.sink.Submit(batch)
 				originEvent := state.originEvent
 				if cleanup {
@@ -103,6 +110,10 @@ func (d *deviceCoordinator) dispatchSequence(effects []bridge.Effect, state *eff
 					if !cleanup && submitErr == nil && d.afterVoiceShortcut != nil &&
 						(event == "shortcut_down" || event == "shortcut_tap") {
 						d.afterVoiceShortcut(token)
+					}
+					if d.finishIMECaptureShortcut != nil && !cleanup && submitErr == nil && (event == "shortcut_up" || event == "shortcut_tap") &&
+						originEvent == bridge.SourceDrained(token) {
+						d.finishIMECaptureShortcut(token)
 					}
 					state.traceShortcut(submittedAt, token.Device().Generation(), 0, token.ID(), event, submitErr)
 				}

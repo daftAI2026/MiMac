@@ -35,6 +35,9 @@ func (s *shell) applyLocalCaptionPreference(enabled bool) error {
 }
 
 func (s *shell) newLocalCaptionPress(ctx context.Context, token bridge.SessionToken, slot applecaptions.RecognizerSlot) *localCaptionPress {
+	if r := s.stagedIMECapture; r != nil && r.token == token {
+		return nil
+	}
 	prefs := s.preferencesState.value
 	tool := s.selectedVoiceTool()
 	if s.closing || s.preferencesState.loadFailed || !s.voicePresentationActive() || s.voiceOverlay.err != nil ||

@@ -223,6 +223,10 @@ func (s *shell) syncVoiceMarkedTextWatch(token bridge.SessionToken, tool *voiceT
 		}
 		return
 	}
+	if p := s.relayPress; p != nil && p.token == token && p.capture != nil {
+		s.stopVoiceMarkedTextWatch()
+		return
+	}
 	if p := s.historyObserved; p != nil && p.token == token && p.observed.Err() == nil {
 		s.stopVoiceMarkedTextWatch()
 		return
@@ -350,7 +354,7 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 				toolID = tool.id
 			}
 			s.beginVoiceInterim(token, toolID)
-			if press := s.historyObserved; press != nil && press.token == token && press.relay != nil {
+			if press := s.historyObserved; press != nil && press.token == token && press.relay != nil && press.capture == nil {
 				state.interim.requireRelayFocus(token)
 			}
 			s.syncVoiceMarkedTextWatch(token, tool)

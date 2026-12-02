@@ -53,6 +53,7 @@ type eventAPI struct {
 	eventCreate    func(uintptr, uint16, bool) uintptr
 	setFlags       func(uintptr, uint64)
 	setInteger     func(uintptr, uint32, int64)
+	getInteger     func(uintptr, uint32) int64
 	postGlobal     func(int32, uintptr)
 	postToPID      func(int32, uintptr)
 	release        func(uintptr)
@@ -67,6 +68,23 @@ var defaultAPI struct {
 func getDefaultAPI() (*eventAPI, error) {
 	defaultAPI.Do(func() { defaultAPI.api, defaultAPI.err = loadEventAPI() })
 	return defaultAPI.api, defaultAPI.err
+}
+
+// MatchesPostedModifier recognizes the host's tagged synthetic shortcut only.
+func MatchesPostedModifier(event uintptr, keys []bridge.Key) bool {
+	api, err := getDefaultAPI()
+	if event == 0 || err != nil || api.getInteger == nil || api.getInteger(event, eventSourceUserData) != eventMarker {
+		return false
+	}
+	const keyboardKeycode = 9 // kCGKeyboardEventKeycode
+	code := api.getInteger(event, keyboardKeycode)
+	for _, key := range keys {
+		spec, err := specFor(key)
+		if err == nil && spec.flag != 0 && int64(spec.code) == code {
+			return true
+		}
+	}
+	return false
 }
 
 // HasAccess reports the current Post Event permission state. It never requests

@@ -62,6 +62,7 @@ const (
 	TranscriptSourceManual         TranscriptSource = "manual"
 	TranscriptSourceEditorCommit   TranscriptSource = "editor_commit"
 	TranscriptSourceObservedEditor TranscriptSource = "observed_editor"
+	TranscriptSourceIMECapture     TranscriptSource = "ime_capture"
 )
 
 // CanReplace keeps a late editor observation from replacing a transcript

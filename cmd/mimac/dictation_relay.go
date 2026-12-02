@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictationhistory"
 )
 
@@ -64,8 +65,19 @@ func (s *shell) beginDictationRelay(p *historyPress) {
 	feed := &s.voiceOverlay.interim
 	if feed.PartialsEnabled() {
 		s.beginVoiceInterim(p.token, p.toolID)
-		feed.requireRelayFocus(p.token)
 	}
+	if r := s.stagedIMECapture; r != nil && r.token == p.token {
+		s.stagedIMECapture = nil
+		p.capture, p.relay = r, r
+		r.released = func() bool { return p.released.Load() && r.finishPosted }
+		r.draft = func(text string) {
+			if !p.released.Load() {
+				feed.publish(p.observed, p.token, "", text)
+			}
+		}
+		return
+	}
+	feed.requireRelayFocus(p.token)
 	p.relay = textoutput.ObserveDictationRelay(p.released.Load, func(draft string) {
 		if !p.released.Load() {
 			feed.publishNative(p.observed, p.token, draft)
@@ -98,6 +110,9 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 	}
 	receiverStopped := errors.Is(c.Err, errCompatReceiverStopped)
 	eligible := c.SourceFinished && !c.CleanupFailed && (c.Err == nil || receiverStopped)
+	if p.capture != nil {
+		eligible = eligible && c.SourcePCMRead && c.Event == bridge.SourceDrained(p.token)
+	}
 	p.awaitingCommit.Store(eligible)
 	if !eligible {
 		p.relay.Stop()
@@ -107,7 +122,7 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		pcm = c.ReceiverPCM
 	}
 	var audio *interruptedRecordingSnapshot
-	if eligible && pcm != nil && pcm.Token == p.token {
+	if eligible && p.capture == nil && pcm != nil && pcm.Token == p.token {
 		audio, _ = snapshotInterruptedRecording(pcm)
 	}
 	transcribe := s.dictationFallback()
@@ -188,19 +203,23 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 		s.clipboardPress = nil
 	}
 	if strings.TrimSpace(result.Text) == "" {
-		if current && receiverStopped {
+		if current && (receiverStopped || p.capture != nil) {
 			s.finishVoiceOverlay(p.token, true)
 		}
 		return relayEmpty
 	}
-	if result.Observed {
+	if p.capture != nil {
+		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceIMECapture}
+	} else if result.Observed {
 		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceObservedEditor}
 	}
 	s.publishClaimedDictationFinal(p.token, p, final, p.toolID != "voice-doubao")
 	if !current {
 		return relaySuperseded
 	}
-	s.keepFinalOnClipboard(p, final.text)
+	if p.capture == nil || result.Delivered {
+		s.keepFinalOnClipboard(p, final.text)
+	}
 	if !result.Delivered {
 		s.uninsertedDictation = result.Text
 		return relayAvailableToCopy

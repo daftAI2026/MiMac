@@ -29,6 +29,7 @@ type hostPreferences struct {
 	ShowInDock               bool                  `json:"show_in_dock"`
 	VoicePresentation        voicePresentationMode `json:"voice_presentation"`
 	ShowLiveText             bool                  `json:"show_live_text,omitempty"`
+	ExperimentalIMECapture   bool                  `json:"experimental_ime_capture,omitempty"`
 	LocalCaptionFallback     bool                  `json:"local_caption_fallback,omitempty"`
 	KeepDictationText        bool                  `json:"keep_dictation_text"`
 	KeepDictationAudio       bool                  `json:"keep_dictation_audio"`
@@ -73,6 +74,7 @@ type preferencesDocument struct {
 	ShowVoiceOverlay         *bool                  `json:"show_voice_overlay"`
 	VoicePresentation        *voicePresentationMode `json:"voice_presentation"`
 	ShowLiveText             *bool                  `json:"show_live_text"`
+	ExperimentalIMECapture   bool                   `json:"experimental_ime_capture,omitempty"`
 	LocalCaptionFallback     bool                   `json:"local_caption_fallback"`
 	KeepDictationText        bool                   `json:"keep_dictation_text"`
 	KeepDictationAudio       bool                   `json:"keep_dictation_audio"`
@@ -190,7 +192,7 @@ func readHostPreferences(path string) (hostPreferences, error) {
 	}
 	result := hostPreferences{
 		Version: preferencesVersion, ShowInDock: *doc.ShowInDock,
-		VoicePresentation: voicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback,
+		VoicePresentation: voicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback, ExperimentalIMECapture: doc.ExperimentalIMECapture,
 		KeepDictationText: doc.KeepDictationText, KeepDictationAudio: doc.KeepDictationAudio,
 		CopyDictationToClipboard: doc.CopyDictationToClipboard,
 		DotAtBottom:              doc.DotAtBottom,

@@ -8,6 +8,15 @@ flowchart TD
     text --> noSubmit["不发送 Enter，不广播到其他入口"]
     route -->|外部工具动作| contract{"动作合同是否可执行"}
     contract -->|已验证 global 与 Control| freeze["按下冻结唯一动作和配置版本"]
+    freeze -->|启用输入法接收实验| arm["开始前绑定安全字段与选区；验证接收窗 key 与活跃输入上下文"]
+    arm -->|准备失败| request
+    arm -->|准备完成| receive["当前令牌接收预编辑与替换；预编辑投影到点阵字幕"]
+    receive --> request
+    receive -->|失焦| seal["封存接收器并退让焦点；保留已确认文字供复制"]
+    receive -->|音频完成、结束动作已发且收到替换| close["封存接收器并销毁接收窗"]
+    close -->|原字段与选区仍匹配| text
+    close -->|无法确认焦点归还| copy
+    close --> history["按冻结工具归属保存已确认原文"]
     freeze --> request["按冻结计划请求开始与结束"]
     request --> outcome["请求已发送不等于识别或提交成功"]
     contract -->|app 或 unknown 或缺 Control| blocked["拒绝绑定，不发送快捷键"]

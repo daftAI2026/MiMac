@@ -31,6 +31,7 @@ type State struct {
 	KeepDictationText        bool
 	KeepDictationAudio       bool
 	CopyDictationToClipboard bool
+	ExperimentalIMECapture   bool
 	LocalCaptionFallback     bool
 	CanUseLocalCaptions      bool
 	// OnlyShowMiMacVoicePrompt is a global opt-in. Only the selected tool's
@@ -87,6 +88,7 @@ type Callbacks struct {
 	Dock                     func(bool)
 	VoicePresentation        func(int)
 	ShowLiveText             func(bool)
+	ExperimentalIMECapture   func(bool)
 	LocalCaptionFallback     func(bool)
 	OnlyShowMiMacVoicePrompt func(bool)
 	DotAtBottom              func(bool)

@@ -26,6 +26,7 @@ type historyPress struct {
 	released              atomic.Bool
 	awaitingCommit        atomic.Bool
 	relay                 dictationRelayObserver
+	capture               *imeCaptureRelay
 	observed              context.Context
 	cancel                context.CancelFunc
 	finalClaimed          bool
@@ -41,6 +42,7 @@ type dictationCommitWatcher func(context.Context, func() bool, func(string), fun
 
 type dictationHistoryState struct {
 	relayPress                          *historyPress
+	stagedIMECapture                    *imeCaptureRelay
 	relayTranscriber                    dictationFallbackRecognizer
 	clipboardPress                      *historyPress // The most recent press opted in to leaving its final on the pasteboard.
 	clipboardWrite                      func(string) error
@@ -450,6 +452,8 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 	case dictationhistory.TranscriptSourceObservedEditor:
 		row.EditorConfirmed = true
 		row.TranscriptSource = r.ToolName + "（编辑器观察）"
+	case dictationhistory.TranscriptSourceIMECapture:
+		row.TranscriptSource = r.ToolName + "（接收槽）"
 	case dictationhistory.TranscriptSourceProvider:
 		row.TranscriptSource = r.ToolName + "（直接返回）"
 	case dictationhistory.TranscriptSourceUserLocal:

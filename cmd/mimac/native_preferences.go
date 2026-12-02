@@ -57,6 +57,7 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page) nativeprefs.State 
 		OnlyShowMiMacVoicePrompt: p.value.OnlyShowMiMacVoicePrompt,
 		KeepDictationText:        p.value.KeepDictationText, KeepDictationAudio: p.value.KeepDictationAudio,
 		CopyDictationToClipboard: p.value.CopyDictationToClipboard,
+		ExperimentalIMECapture:   p.value.ExperimentalIMECapture,
 		LocalCaptionFallback:     p.value.LocalCaptionFallback, CanUseLocalCaptions: canSupplement,
 		VoicePromptTools:   s.voicePromptToolNames(),
 		DotAtBottom:        p.value.DotAtBottom,
@@ -144,6 +145,12 @@ func (s *shell) syncPreferencesForm() {
 		},
 		ShowLiveText: func(enabled bool) {
 			_ = s.applyLiveTextPreference(enabled)
+			s.syncPreferencesForm()
+		},
+		ExperimentalIMECapture: func(enabled bool) {
+			next := s.preferencesState.value
+			next.ExperimentalIMECapture = enabled
+			_ = s.savePreferences(next)
 			s.syncPreferencesForm()
 		},
 		LocalCaptionFallback: func(enabled bool) {

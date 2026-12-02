@@ -320,6 +320,10 @@ func nativePreferenceChanged(token uint64, kind int32, value int32) {
 			if value >= 26 && value <= 280 && c.callbacks.DotProcessingWidth != nil {
 				c.callbacks.DotProcessingWidth(int(value))
 			}
+		case 19:
+			if callback, ok := boolCallback(c.callbacks.ExperimentalIMECapture, value); ok {
+				callback()
+			}
 		case 18:
 			if value >= 14 && value <= 40 && c.callbacks.DotHeight != nil {
 				c.callbacks.DotHeight(int(value))

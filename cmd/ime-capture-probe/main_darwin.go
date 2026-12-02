@@ -15,6 +15,7 @@ import (
 	"github.com/ebitengine/purego/objc"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/imecapture"
 	"mimac.local/mimac/internal/platform/inputsource"
 	"mimac.local/mimac/internal/platform/runningapp"
 )
@@ -35,6 +36,7 @@ type probeFocus struct {
 	Opacity             float64 `json:"opacity"`
 	WindowNumber        int     `json:"window_number"`
 	TextResponder       bool    `json:"text_responder"`
+	CurrentInputContext bool    `json:"current_input_context"`
 	ResponderHasContext bool    `json:"responder_has_context"`
 }
 
@@ -76,6 +78,7 @@ func snapshotProbeFocus(window *mygo.Window) probeFocus {
 	responder := objc.Send[objc.ID](native, selector("firstResponder"))
 	protocol := objc.GetProtocol("NSTextInputClient")
 	snapshot.Key = window.IsFocused()
+	snapshot.CurrentInputContext = imecapture.ActiveContext(window)
 	snapshot.Main = objc.Send[bool](native, selector("isMainWindow"))
 	snapshot.Visible = objc.Send[bool](native, selector("isVisible"))
 	snapshot.MouseTransparent = objc.Send[bool](native, selector("ignoresMouseEvents"))
@@ -113,29 +116,29 @@ func runProbe(mode string, duration time.Duration, recordText bool) error {
 	var expiry *time.Timer
 	start := time.Now()
 	encoder := json.NewEncoder(os.Stdout)
-	emit := func(event captureEvent) {
+	emit := func(event imecapture.Event) {
 		if traceErr != nil {
 			return
 		}
 		now := time.Now()
 		result := probeRecord{
-			Kind: event.kind, At: now.UTC(), ElapsedNS: now.Sub(start).Nanoseconds(),
+			Kind: event.Kind, At: now.UTC(), ElapsedNS: now.Sub(start).Nanoseconds(),
 			Mode: mode, PID: os.Getpid(), Focus: snapshotProbeFocus(window),
 		}
-		if event.kind == "insert" || event.kind == "marked" {
-			digest := sha256.Sum256([]byte(event.text))
-			result.Bytes, result.SHA256 = len(event.text), hex.EncodeToString(digest[:])
+		if event.Kind == "insert" || event.Kind == "marked" {
+			digest := sha256.Sum256([]byte(event.Text))
+			result.Bytes, result.SHA256 = len(event.Text), hex.EncodeToString(digest[:])
 			if recordText {
-				result.Text = &event.text
+				result.Text = &event.Text
 			}
 		}
 		traceErr = encoder.Encode(result)
 	}
-	sink := &captureSink{emit: emit}
+	sink := imecapture.NewSink(emit)
 
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 	mygo.App.WhenReady(func() {
-		emit(captureEvent{kind: "before-window"})
+		emit(imecapture.Event{Kind: "before-window"})
 		window = mygo.NewWindow(mygo.WindowOptions{
 			Title: "IME Capture Probe", Width: 48, Height: 24, Hidden: true,
 			Panel: mode != "window", PanelPointerOnly: mode == "passive",
@@ -146,8 +149,8 @@ func runProbe(mode string, duration time.Duration, recordText bool) error {
 			}),
 		})
 		window.OnFocus(func() {
-			if (mode == "panel" || mode == "window") && window.IsFocused() && sink.arm() {
-				emit(captureEvent{kind: "focus"})
+			if (mode == "panel" || mode == "window") && window.IsFocused() && sink.Arm() {
+				emit(imecapture.Event{Kind: "focus"})
 			}
 		})
 		finished := false
@@ -156,16 +159,16 @@ func runProbe(mode string, duration time.Duration, recordText bool) error {
 				return
 			}
 			finished = true
-			sink.close()
-			emit(captureEvent{kind: reason})
+			sink.Close()
+			emit(imecapture.Event{Kind: reason})
 			window.Destroy()
 			window = nil
-			emit(captureEvent{kind: "after-destroy"})
+			emit(imecapture.Event{Kind: "after-destroy"})
 			mygo.App.Quit()
 		}
 		window.OnBlur(func() {
-			sink.close()
-			emit(captureEvent{kind: "blur"})
+			sink.Close()
+			emit(imecapture.Event{Kind: "blur"})
 			// Close outside the AppKit key-window notification.
 			go mygo.RunOnMain(func() { finish("focus-lost") })
 		})
@@ -177,7 +180,7 @@ func runProbe(mode string, duration time.Duration, recordText bool) error {
 		}
 		go mygo.RunOnMain(func() {
 			if !finished {
-				emit(captureEvent{kind: "window-presented"})
+				emit(imecapture.Event{Kind: "window-presented"})
 			}
 		})
 		expiry = time.AfterFunc(duration, func() { mygo.RunOnMain(func() { finish("timeout") }) })
@@ -186,7 +189,7 @@ func runProbe(mode string, duration time.Duration, recordText bool) error {
 		if expiry != nil {
 			expiry.Stop()
 		}
-		sink.close()
+		sink.Close()
 	})
 	return errors.Join(mygo.App.Run(), traceErr)
 }

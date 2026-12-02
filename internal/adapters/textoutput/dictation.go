@@ -412,6 +412,16 @@ func (d *DictationTarget) CaptureCurrentSelection() (*Target, error) {
 	return current, nil
 }
 
+// CheckFocus checks the retained field and selection without consuming the write.
+func (d *DictationTarget) CheckFocus() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.used || d.target == nil {
+		return ErrNoInsertionTarget
+	}
+	return d.target.CheckFocus()
+}
+
 func (d *DictationTarget) Insert(text string) error {
 	_, err := d.InsertFinal(text, false)
 	return err

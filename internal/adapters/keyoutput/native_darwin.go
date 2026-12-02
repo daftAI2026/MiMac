@@ -24,6 +24,7 @@ func loadEventAPI() (*eventAPI, error) {
 	purego.RegisterLibFunc(&api.eventCreate, cg, "CGEventCreateKeyboardEvent")
 	purego.RegisterLibFunc(&api.setFlags, cg, "CGEventSetFlags")
 	purego.RegisterLibFunc(&api.setInteger, cg, "CGEventSetIntegerValueField")
+	purego.RegisterLibFunc(&api.getInteger, cg, "CGEventGetIntegerValueField")
 	purego.RegisterLibFunc(&api.postGlobal, cg, "CGEventPost")
 	purego.RegisterLibFunc(&api.postToPID, cg, "CGEventPostToPid")
 	purego.RegisterLibFunc(&api.release, cf, "CFRelease")

@@ -24,6 +24,7 @@ private struct PreferencesState: Decodable {
     var KeepDictationAudio: Bool? = nil
     var CopyDictationToClipboard = false
     var LocalCaptionFallback: Bool? = nil
+ var ExperimentalIMECapture: Bool? = nil
     var CanUseLocalCaptions: Bool? = nil
     var LiveTextSupported: Bool? = nil
     var LiveTextStatus: String? = nil
@@ -414,6 +415,15 @@ private struct SettingsForm: View {
                     }
                 }
             }
+        }
+
+        Section {
+            Toggle(isOn: toggle(state.ExperimentalIMECapture ?? false, kind: 19)) {
+                experimentalLabel("中转接收输入法原文")
+            }
+                .id(state.ExperimentalIMECapture ?? false)
+                .accessibilityIdentifier("dictation-ime-capture")
+                .accessibilityHint("用于豆包输入法和微信输入法。听写期间会暂时接管键盘焦点。")
         }
 
         Section {
