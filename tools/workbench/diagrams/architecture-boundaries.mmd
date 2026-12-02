@@ -2,7 +2,7 @@ flowchart LR
     mygo["MyGo 宿主：主线程与事件循环"]
     shell["cmd/mimac 组合根"]
     backendPrefs["启动前解析音频后端偏好\n独立文件；显式当次参数优先；无选择则关闭"]
-    ui["MyGo 设置窗口与菜单栏托盘"]
+    ui["MyGo 工作区、统一设置窗口与菜单栏托盘"]
     plugins["pluginrt 固定清单生命周期\n串行调用；不另建事件循环"]
     core["bridge.Core 唯一设备动作与语音会话状态"]
     hid["Xiaomi HID 适配器"]
@@ -12,11 +12,13 @@ flowchart LR
     routeOwner["liveAudioConnection + Runtime + preparedAudioOwner\n连接、预备资源与会话 source/sink owner 分层"]
     sourceRecovery["source 故障按实际音频会话限次恢复\nCore 空闲且无按键时 retire / close / 重建音频 owner\n仅成功 SourceDrained 后重新开放一次；权限/状态拒绝不自动重试\n不重启 HID、不补发按键"]
     tools["语音工具发现与动作快照"]
-    text["辅助功能文字投递：最终结果就绪时读取当前可写目标"]
+    settlement["宿主按 SessionToken 认领与结算唯一终态及真实来源"]
+    text["最终可写目标：验证字段与选区，使用 AX 或单次受控粘贴"]
+    history["按 token 更新听写记录"]
     prefs["voice_presentation 持久偏好"]
     measurement["可选 PCM 观测\n通用 audiometer；不改变音频"]
     projection["Host 语音呈现投影\nCore Snapshot + 当前 token 响度 / 球体频谱"]
-    panel["MyGo 非激活 Panel\n显示时请求帧；鼠标穿透"]
+    panel["MyGo 非激活 Panel\n鼠标穿透、全 Space、全屏辅助；按阶段请求帧"]
     glass["siriglass 可选材质 renderer\narm64 + macOS26公开API下限 / 当前原生能力检查"]
     fault["显示故障只关闭呈现\nCore 与音频会话继续"]
     future["未来：完整 Siri 前景与业务语义"]
@@ -41,19 +43,21 @@ flowchart LR
     sourceRecovery -->|same tool and device generation| routeFactory
     routeOwner --> audio
     shell --> tools
-    shell --> text
-    routeOwner -->|识别工具的最终文字| text
+    shell --> settlement
+    routeOwner -->|直连定稿或外部输入法会话回执| settlement
+    settlement -->|可投递的终稿| text
+    settlement --> history
     text -->|无可写目标| recover["菜单栏可复制一条未写入的结果"]
     contracts -->|受支持的工具提供中间文字| interim["会话绑定的点阵字幕"]
     interim --> projection
     prefs --> exclusive["仅显示 MiMac 提示的全局偏好"]
-    exclusive -->|当前工具已注册| adapterDisplay["适配器管理临时录音窗；WeType 在会话 worker 内监听已绑定窗口的 AX 移动与尺寸事件"]
+    exclusive -->|当前工具已注册| adapterDisplay["适配器管理临时录音窗；会话 worker 观察已绑定窗口的移动、尺寸与重显"]
     core --> projection
     audio --> measurement
     measurement --> projection
     prefs --> projection
     projection --> panel
-    panel --> dots["点阵语音条：Rust 模型接收去直流的 RMS；收起后停止请求帧"]
+    panel --> dots["点阵语音条：Rust 模型接收去直流的 RMS；静态等待结束过渡后停止请求帧"]
     panel --> glass
     glass --> fault
     glass -.-> future
