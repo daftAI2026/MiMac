@@ -51,7 +51,7 @@ func (s *shell) ownedDictationDelivery(r *imeCaptureRelay, capture func() (final
 }
 
 func recordedRecognitionPlugin(gate chan struct{}, transcribe dictationFallbackRecognizer) dictation.RecognitionPlugin {
-	return dictation.RecognitionFunc(func(ctx context.Context, capture dictation.CaptureSnapshot, emit func(dictation.Event)) {
+	return func(ctx context.Context, capture dictation.CaptureSnapshot, emit func(dictation.Event)) {
 		final, err := transcribeRecordedDictation(ctx, gate,
 			&interruptedRecordingSnapshot{sampleRate: capture.SampleRate, samples: capture.PCM},
 			dictationhistory.TranscriptSourceFallback, transcribe)
@@ -61,7 +61,7 @@ func recordedRecognitionPlugin(gate chan struct{}, transcribe dictationFallbackR
 		}
 		emit(dictation.Event{Token: capture.Token, Kind: dictation.EventFinal, Text: final.text,
 			PluginID: final.pluginID, Recognizer: final.recognizer, Source: string(final.source)})
-	})
+	}
 }
 
 func recognitionEvent(token bridge.SessionToken, final dictationFinal) dictation.Event {

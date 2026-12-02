@@ -27,13 +27,7 @@ type CaptureSnapshot struct {
 	Complete   bool
 }
 
-type CaptureSource interface {
-	CaptureSnapshot() CaptureSnapshot
-}
-
-type CaptureSourceFunc func() CaptureSnapshot
-
-func (f CaptureSourceFunc) CaptureSnapshot() CaptureSnapshot { return f() }
+type CaptureSource func() CaptureSnapshot
 
 type EventKind uint8
 
@@ -48,6 +42,7 @@ const (
 // A live adapter pushes the same events that a PCM plugin emits. Snapshot
 // covers live recognizers with a cumulative stable prefix and native inputs
 // that can edit existing text. Other segments append exactly once per event.
+// An empty final seals the accumulated confirmed segments.
 type Event struct {
 	Token            bridge.SessionToken
 	Kind             EventKind
@@ -60,15 +55,8 @@ type Event struct {
 	Err              error
 }
 
-type RecognitionPlugin interface {
-	Recognize(context.Context, CaptureSnapshot, func(Event))
-}
-
-type RecognitionFunc func(context.Context, CaptureSnapshot, func(Event))
-
-func (f RecognitionFunc) Recognize(ctx context.Context, capture CaptureSnapshot, emit func(Event)) {
-	f(ctx, capture, emit)
-}
+// RecognitionPlugin reads one PCM snapshot and emits recognition events before returning.
+type RecognitionPlugin func(context.Context, CaptureSnapshot, func(Event))
 
 type Projection struct {
 	Confirmed string
@@ -80,7 +68,6 @@ type Recovery struct {
 	PluginID     string
 	Recognizer   string
 	SuffixAnchor string
-	Alignment    SuffixAlignment
 }
 
 type MiddleLayerSession struct {
@@ -117,25 +104,39 @@ func (s *MiddleLayerSession) Receive(e Event) (Projection, bool) {
 	if e.Token != s.token || s.settled || s.stopped || s.finalReceived {
 		return s.projection, false
 	}
-	if e.ReplaceConfirmed {
-		s.projection.Confirmed = e.Confirmed
+	if !s.projection.apply(e) {
+		return s.projection, false
 	}
-	switch e.Kind {
-	case EventDraft:
-		s.projection.Draft = e.Text
-	case EventSegment:
-		if !e.ReplaceConfirmed {
-			s.projection.Confirmed += e.Text
-		}
-		s.projection.Draft = ""
-	case EventFinal:
-		s.finalReceived = true
-		s.projection = Projection{Confirmed: e.Text}
-	case EventStopped, EventFailed:
-		s.stopped = true
-		s.projection.Draft = ""
-	}
+	s.finalReceived = e.Kind == EventFinal
+	s.stopped = e.Kind == EventStopped || e.Kind == EventFailed
 	return s.projection, true
+}
+
+func (p *Projection) apply(e Event) bool {
+	switch e.Kind {
+	case EventDraft, EventSegment:
+		if e.ReplaceConfirmed {
+			p.Confirmed = e.Confirmed
+		}
+		if e.Kind == EventDraft {
+			p.Draft = e.Text
+		} else {
+			if !e.ReplaceConfirmed {
+				p.Confirmed += e.Text
+			}
+			p.Draft = ""
+		}
+	case EventFinal:
+		if e.Text != "" {
+			p.Confirmed = e.Text
+		}
+		p.Draft = ""
+	case EventStopped, EventFailed:
+		p.Draft = ""
+	default:
+		return false
+	}
+	return true
 }
 
 func (s *MiddleLayerSession) Projection() Projection {
@@ -156,7 +157,7 @@ func (s *MiddleLayerSession) Recover(ctx context.Context, source CaptureSource, 
 	if source == nil || plugin == nil {
 		return Recovery{}, nil
 	}
-	capture := source.CaptureSnapshot()
+	capture := source()
 	if capture.Token != s.token || capture.Kind != CaptureReleased || !capture.Complete ||
 		capture.SampleRate != 16000 || len(capture.PCM) == 0 {
 		return Recovery{}, nil
@@ -174,25 +175,33 @@ func (s *MiddleLayerSession) Recover(ctx context.Context, source CaptureSource, 
 	s.mu.Unlock()
 
 	var mu sync.Mutex
-	var final Event
-	closed := false
-	plugin.Recognize(ctx, capture, func(e Event) {
+	var projection Projection
+	var terminal Event
+	done := false
+	plugin(ctx, capture, func(e Event) {
 		mu.Lock()
 		defer mu.Unlock()
-		if !closed && e.Token == s.token && final.Kind != EventFinal && (e.Kind == EventFinal || e.Kind == EventFailed) {
-			final = e
+		if done || e.Token != s.token {
+			return
+		}
+		projection.apply(e)
+		switch e.Kind {
+		case EventFinal, EventStopped, EventFailed:
+			terminal, done = e, true
 		}
 	})
 	mu.Lock()
-	closed = true
+	done = true
 	mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return Recovery{}, err
 	}
-	result := Recovery{Text: final.Text, PluginID: final.PluginID, Recognizer: final.Recognizer, SuffixAnchor: prefix}
-	if final.Kind == EventFinal && strings.TrimSpace(prefix) != "" && strings.TrimSpace(result.Text) != "" {
+	if terminal.Kind != EventFinal {
+		return Recovery{}, terminal.Err
+	}
+	result := Recovery{Text: projection.Confirmed, PluginID: terminal.PluginID, Recognizer: terminal.Recognizer, SuffixAnchor: prefix}
+	if strings.TrimSpace(prefix) != "" && strings.TrimSpace(result.Text) != "" {
 		suffix, alignment := AlignSuffix(prefix, result.Text)
-		result.Alignment = alignment
 		switch alignment {
 		case SuffixReady:
 			result.Text = prefix + suffix
@@ -200,7 +209,7 @@ func (s *MiddleLayerSession) Recover(ctx context.Context, source CaptureSource, 
 			result.Text = prefix
 		}
 	}
-	return result, final.Err
+	return result, terminal.Err
 }
 
 type DeliveryStatus string

@@ -159,9 +159,7 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		attempted := capture.Complete && middle.NeedsRecovery()
 		if attempted {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			recovered, recoveryErr := middle.Recover(ctx, dictation.CaptureSourceFunc(func() dictation.CaptureSnapshot {
-				return capture
-			}), recordedRecognitionPlugin(gate, transcribe))
+			recovered, recoveryErr := middle.Recover(ctx, func() dictation.CaptureSnapshot { return capture }, recordedRecognitionPlugin(gate, transcribe))
 			cancel()
 			err = recoveryErr
 			if err == nil {

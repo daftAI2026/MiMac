@@ -27,10 +27,10 @@ func TestWorkflowAcceptsNewPluginAndSettlesOnce(t *testing.T) {
 		session := NewSession(token)
 		session.Receive(Event{Token: token, Kind: EventSegment, Text: "first words "})
 		session.Receive(Event{Token: token, Kind: stop, Err: errors.New("recognition interrupted")})
-		source := CaptureSourceFunc(func() CaptureSnapshot {
+		source := CaptureSource(func() CaptureSnapshot {
 			return CaptureSnapshot{Token: token, Kind: CaptureReleased, SampleRate: 16000, PCM: []int16{1, 2, 3}, Complete: true}
 		})
-		plugin := RecognitionFunc(func(_ context.Context, capture CaptureSnapshot, emit func(Event)) {
+		plugin := RecognitionPlugin(func(_ context.Context, capture CaptureSnapshot, emit func(Event)) {
 			if !slices.Equal(capture.PCM, []int16{1, 2, 3}) {
 				t.Fatalf("PCM = %v", capture.PCM)
 			}
@@ -62,15 +62,15 @@ func TestWorkflowAcceptsNewPluginAndSettlesOnce(t *testing.T) {
 func TestWorkflowPublishesOnlyTheSettledPluginFinal(t *testing.T) {
 	var token bridge.SessionToken
 	session := NewSession(token)
-	source := CaptureSourceFunc(func() CaptureSnapshot {
+	source := CaptureSource(func() CaptureSnapshot {
 		return CaptureSnapshot{Token: token, Kind: CaptureReleased, SampleRate: 16000, PCM: []int16{42}, Complete: true}
 	})
-	var plugin RecognitionPlugin = RecognitionFunc(func(_ context.Context, source CaptureSnapshot, emit func(Event)) {
+	var plugin RecognitionPlugin = RecognitionPlugin(func(_ context.Context, source CaptureSnapshot, emit func(Event)) {
 		emit(Event{Token: source.Token, Kind: EventDraft, Text: "draft"})
 		emit(Event{Token: source.Token, Kind: EventFinal, Text: "finished", PluginID: "new-local", Source: "provider"})
 	})
 	var final Event
-	plugin.Recognize(context.Background(), source.CaptureSnapshot(), func(e Event) {
+	plugin(context.Background(), source(), func(e Event) {
 		if _, accepted := session.Receive(e); accepted && e.Kind == EventFinal {
 			final = e
 		}
@@ -101,5 +101,25 @@ func TestWorkflowPublishesOnlyTheSettledPluginFinal(t *testing.T) {
 	}
 	if publications != 1 {
 		t.Fatalf("final publications = %d", publications)
+	}
+}
+
+func TestRecoveryPluginCanFinalizeAccumulatedSegments(t *testing.T) {
+	var token bridge.SessionToken
+	session := NewSession(token)
+	session.Receive(Event{Token: token, Kind: EventSegment, Text: "confirmed words "})
+	session.Receive(Event{Token: token, Kind: EventStopped})
+	source := CaptureSource(func() CaptureSnapshot {
+		return CaptureSnapshot{Token: token, Kind: CaptureReleased, SampleRate: 16000, PCM: []int16{42}, Complete: true}
+	})
+	plugin := RecognitionPlugin(func(_ context.Context, capture CaptureSnapshot, emit func(Event)) {
+		emit(Event{Token: capture.Token, Kind: EventSegment, Text: "confirmed words "})
+		emit(Event{Token: capture.Token, Kind: EventSegment, Text: "and a tail"})
+		emit(Event{Token: capture.Token, Kind: EventDraft, Text: "unconfirmed draft"})
+		emit(Event{Token: capture.Token, Kind: EventFinal, PluginID: "new-local-model"})
+	})
+	final, err := session.Recover(context.Background(), source, plugin)
+	if err != nil || final.Text != "confirmed words and a tail" || final.PluginID != "new-local-model" {
+		t.Fatalf("recovery = %+v, err = %v", final, err)
 	}
 }
