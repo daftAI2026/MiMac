@@ -21,9 +21,11 @@ flowchart LR
     panel["MyGo 非激活 Panel\n鼠标穿透、全 Space、全屏辅助；按阶段请求帧"]
     glass["siriglass 可选材质 renderer\narm64 + macOS26公开API下限 / 当前原生能力检查"]
     fault["显示故障只关闭呈现\nCore 与音频会话继续"]
+    captureProbe["独立输入法接收实验：自有文本客户端\n记录预编辑、替换与失焦"]
     future["未来：完整 Siri 前景与业务语义"]
 
     mygo --> shell
+    mygo -. 独立诊断启动 .-> captureProbe
     backendPrefs --> shell
     mygo --> ui
     shell --> plugins
