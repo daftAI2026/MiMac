@@ -84,7 +84,7 @@ func TestHistoryPressOwnsOneRecordingAndOneFinal(t *testing.T) {
 	if err != nil || rec.Transcript != "" || !rec.HasAudio || rec.ToolID != "voice-doubao" {
 		t.Fatalf("external result before commit: %+v %v", rec, err)
 	}
-	s.updateHistoryTranscript(first, "合成一", dictationhistory.TranscriptSourceEditorCommit)
+	s.updateHistoryTranscript(first, dictationFinal{text: "合成一", source: dictationhistory.TranscriptSourceEditorCommit})
 	run()
 	s.finishDictationOutput(bridge.SessionToken{}, second, audiosession.Completion{Transcript: &audiosession.Transcript{Text: "合成二"}}, nil)
 	run()
@@ -103,7 +103,7 @@ func TestHistoryPressOwnsOneRecordingAndOneFinal(t *testing.T) {
 	if err = store.Delete(first.id); err != nil {
 		t.Fatal(err)
 	}
-	s.updateHistoryTranscript(first, "迟到", dictationhistory.TranscriptSourceUserLocal)
+	s.updateHistoryTranscript(first, dictationFinal{text: "迟到", source: dictationhistory.TranscriptSourceUserLocal})
 	run()
 	if _, err = store.Get(first.id); err == nil {
 		t.Fatal("deleted record resurrected")
@@ -301,7 +301,7 @@ func TestTranscriptUpdateQueuesBehindHistoryBacklog(t *testing.T) {
 	}
 	runHistoryJobForTest(t, s.historyJobs, store)
 	fillHistoryQueueForTest(t, s.historyJobs, 4, 0)
-	s.updateHistoryTranscript(p, "已核实的迟到 final", dictationhistory.TranscriptSourceEditorCommit)
+	s.updateHistoryTranscript(p, dictationFinal{text: "已核实的迟到 final", source: dictationhistory.TranscriptSourceEditorCommit})
 	if got := historyJobCountForTest(s.historyJobs); got != 5 {
 		t.Fatalf("transcript update jobs = %d, want four old jobs plus the final update", got)
 	}
@@ -406,10 +406,10 @@ func TestTextRetentionTogglePreservesActiveCaptionObservation(t *testing.T) {
 	s.voiceOverlay.interim.SetEnabled(true)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	p := &historyPress{text: true, finalText: "合成", observed: ctx, cancel: cancel}
+	p := &historyPress{text: true, pendingFinal: dictationFinal{text: "合成"}, observed: ctx, cancel: cancel}
 	s.historyObserved = p
 	s.setHistoryRetention(false, false)
-	if ctx.Err() != nil || s.historyObserved != p || p.text || p.finalText != "" {
+	if ctx.Err() != nil || s.historyObserved != p || p.text || p.pendingFinal.text != "" {
 		t.Fatal("disabling storage either interrupted the caption or retained text")
 	}
 	s.setHistoryRetention(false, true)
@@ -585,11 +585,13 @@ func TestEditorReceiptCannotReplaceRecoveredSentenceAcrossPresses(t *testing.T) 
 	next := s.beginHistoryPress(xiaomiRouteSessionToken(t, 2))
 	s.acceptDictationFinal(next.token, first, "错误归属", dictationhistory.TranscriptSourceProvider)
 	s.finishDictationOutput(next.token, next, audiosession.Completion{Transcript: &audiosession.Transcript{Token: next.token, Text: "另一句"}}, nil)
-	s.acceptDictationFinal(first.token, first, whole, dictationhistory.TranscriptSourceUserLocal)
 	s.acceptDictationFinal(first.token, first, head, dictationhistory.TranscriptSourceEditorCommit)
 	drain()
 	// A transcription initiated in the panel may have updated the store
 	// independently of the live press before a late observation arrives.
+	if err := store.UpdateTranscriptWithRecognizer(first.id, whole, dictationhistory.TranscriptSourceManual, appleFallbackRecognizerName); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.UpdateTranscript(first.id, head, dictationhistory.TranscriptSourceEditorCommit); err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +604,7 @@ func TestEditorReceiptCannotReplaceRecoveredSentenceAcrossPresses(t *testing.T) 
 		t.Fatalf("rows: %d, error: %v", len(rows), err)
 	}
 	record, err := reopened.Get(first.id)
-	if err != nil || record.Transcript != whole || record.TranscriptSource != dictationhistory.TranscriptSourceUserLocal || !historyRow(record).RecordingAvailable {
+	if err != nil || record.Transcript != whole || record.TranscriptSource != dictationhistory.TranscriptSourceManual || record.TranscriptRecognizer != appleFallbackRecognizerName || !historyRow(record).RecordingAvailable {
 		t.Fatal("missing recovered text or attached recording after reopening", err)
 	}
 	wav, rate, err := reopened.ReadWAV(first.id)

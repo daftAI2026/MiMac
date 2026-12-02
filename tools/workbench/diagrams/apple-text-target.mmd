@@ -27,9 +27,19 @@ flowchart TD
     audio -->|桌面输入法自己处理组字| ime["输入法向其文本客户端提交；MiMac 无 provider final"]
     ime -.->|经该编辑器支持| marked["只读标记范围，供本次点阵字幕"]
     ime --> commitObserver["观察本轮字段、原选区和已提交内容"]
+    commitObserver -.->|按住时可读编辑变化| editBaseline["更新后续组字基线；无归因的改动不能作为无提交证据"]
+    editBaseline -.-> observedEditor
     commitObserver --> observedEditor["同一最终框已确认提交；标记 observed_editor"]
     commitObserver -->|旧提交归属或焦点不明| pending
-    commitObserver -->|本机兜底且旧字段可证实；源提交如需迁移已确认撤回| relay["绑定最终字段；复用单次投递"]
+    commitObserver -->|旧框有可撤回的明确提交| relay["先认领会话终态；再采样已跟踪的最终字段与选区并单次投递"]
+    commitObserver -->|明确停读或可读字段证实未提交| fallback["单槽识别完整源 PCM：Apple 或已获准识别器"]
+    commitObserver -->|正常排空且字段不可观察| opaque["保存所选工具和未回传状态；按开关留录音"]
+    fallback --> relay
+    fallback -->|待复制或已确认投递| settlement
+    observedEditor --> settlement["按 SessionToken 结算唯一整句及其出处"]
+    final --> settlement
+    opaque --> history["听写记录"]
+    settlement --> history
     relay -->|原生路由可用| insert
     relay -->|满足粘贴条件| paste
     paste -->|Relay 同样复核焦点、权限与租约| relayGuard["旧字段未出现新提交；目标值和选区一致"]

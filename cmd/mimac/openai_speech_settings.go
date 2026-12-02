@@ -26,8 +26,14 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 	}
 	draft := s.openAISpeechDraft
 	busy := tool.busy || s.speechConfigurationBusy()
-	changed := draft.config != draft.saved
 	renderOpenAISpeechFields(c, a, draft, busy)
+	ui.Row(c).FillWidth().Gap(spaceSM).Children(func() {
+		ui.Text(c, "用于输入法故障兜底").FontSize(a.fonts.body).Grow(1)
+		ui.Switch(c, &draft.config.UseForDictationFallback).Label("用于输入法故障兜底").Disabled(busy).Shrink(0)
+	})
+	ui.Text(c, "启用后，确认输入法提前停读或编辑器未收到提交时，完整录音会发送到所填接口。").
+		FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+	changed := draft.config != draft.saved
 	if appButton(c, a, "保存转写设置", busy || !changed).Clicked() {
 		s.saveOpenAISpeechSettings(tool, draft)
 		c.Invalidate()

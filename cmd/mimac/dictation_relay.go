@@ -14,17 +14,24 @@ import (
 
 const dictationCommitWindow = 2 * time.Second
 
+type relayDeliveryOutcome string
+
+const (
+	relayDelivered       relayDeliveryOutcome = "delivered"
+	relayAvailableToCopy relayDeliveryOutcome = "available-to-copy"
+	relaySuperseded      relayDeliveryOutcome = "superseded"
+	relayEmpty           relayDeliveryOutcome = "empty"
+)
+
 // The source adapter owns stop and EOF. This interface only relates that
 // press's final text to editable fields and permits one settlement.
 type dictationRelayObserver interface {
 	Stop()
 	Done() <-chan struct{}
-	Observed() bool
-	Settle(string, bool, bool) textoutput.DictationRelayResult
+	Evidence() textoutput.DictationEditorEvidence
+	Settle(string, textoutput.DictationRelayDelivery) textoutput.DictationRelayResult
 	Close()
 }
-
-type dictationRelayTranscriber func(context.Context, int, []int16) (string, error)
 
 func (p *historyPress) retireRelay() {
 	if p == nil || p.relay == nil {
@@ -39,6 +46,10 @@ func (p *historyPress) retireRelay() {
 
 func (s *shell) supersedeDictationRelay() {
 	if p := s.relayPress; p != nil && p.released.Load() {
+		if p.cancel != nil {
+			p.cancel()
+		}
+		p.awaitingCommit.Store(false)
 		p.relay.Stop()
 		s.relayPress = nil
 		if s.clipboardPress == p {
@@ -63,12 +74,25 @@ func (s *shell) beginDictationRelay(p *historyPress) {
 
 func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, post func(func())) {
 	if !p.released.Load() {
+		if p.cancel != nil {
+			p.cancel()
+		}
+		if s.historyObserved == p {
+			s.historyObserved = nil
+		}
+		if s.relayPress == p {
+			s.relayPress = nil
+		}
+		if s.clipboardPress == p {
+			s.clipboardPress = nil
+		}
 		p.retireRelay()
 		return
 	}
-	completePCM := c.SourceFinished && !c.CleanupFailed && (c.Err == nil || retainSourceAfterReceiverLoss(c.Err))
-	allowDelivery := completePCM && (c.Err == nil || errors.Is(c.Err, errCompatReceiverStopped))
-	if !completePCM {
+	receiverStopped := errors.Is(c.Err, errCompatReceiverStopped)
+	eligible := c.SourceFinished && !c.CleanupFailed && (c.Err == nil || receiverStopped)
+	p.awaitingCommit.Store(eligible)
+	if !eligible {
 		p.relay.Stop()
 	}
 	pcm := c.Recording
@@ -76,17 +100,11 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		pcm = c.ReceiverPCM
 	}
 	var audio *interruptedRecordingSnapshot
-	if completePCM && pcm != nil && pcm.Token == p.token {
+	if eligible && pcm != nil && pcm.Token == p.token {
 		audio, _ = snapshotInterruptedRecording(pcm)
 	}
-	transcribe := s.relayTranscriber
-	if transcribe == nil {
-		transcribe = transcribeWithInstalledModel
-	}
-	if s.interruptedRecognizer == nil {
-		s.interruptedRecognizer = make(chan struct{}, 1)
-	}
-	gate := s.interruptedRecognizer
+	transcribe := s.dictationFallback()
+	gate := s.dictationRecoveryGate()
 	if post == nil {
 		post = mygo.RunOnMain
 	}
@@ -99,72 +117,102 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 			p.relay.Stop()
 			<-p.relay.Done()
 		}
-		text, err := transcribeRelayPCM(gate, p.relay, audio, transcribe)
+		var final dictationFinal
+		var err error
+		attempted := false
+		evidence := p.relay.Evidence()
+		if audio != nil {
+			if evidence != textoutput.DictationEditorCommitted &&
+				(receiverStopped || (p.awaitingCommit.Load() && evidence == textoutput.DictationEditorNoCommit)) {
+				attempted = true
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				final, err = transcribeRecordedDictation(ctx, gate, audio, dictationhistory.TranscriptSourceFallback, transcribe)
+				cancel()
+			}
+			clear(audio.samples)
+		}
 		post(func() {
 			defer p.relay.Close()
+			if p.cancel != nil {
+				p.cancel()
+			}
+			if s.historyObserved == p {
+				s.historyObserved = nil
+			}
 			if !s.closing {
-				s.completeAudioRelay(p, text, err, allowDelivery)
+				if attempted {
+					traceAudioSession(p.token.Device().Generation(), 0, p.token.ID(), "dictation_relay_transcription", err)
+				}
+				outcome := s.completeAudioRelay(p, final, eligible, receiverStopped)
+				traceDictationRelayDelivery(p.token, outcome)
 			}
 		})
 	}()
 }
 
-func transcribeRelayPCM(gate chan struct{}, relay dictationRelayObserver, audio *interruptedRecordingSnapshot, transcribe dictationRelayTranscriber) (string, error) {
-	if audio == nil {
-		return "", nil
-	}
-	defer clear(audio.samples)
-	if relay.Observed() {
-		return "", nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	select {
-	case gate <- struct{}{}:
-		defer func() { <-gate }()
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-	text, err := transcribe(ctx, audio.sampleRate, audio.samples)
-	if err != nil {
-		return "", err
-	}
-	return text, nil
-}
-
-func (s *shell) completeAudioRelay(p *historyPress, fallback string, err error, allowDelivery bool) {
-	traceAudioSession(p.token.Device().Generation(), 0, p.token.ID(), "dictation_relay_transcription", err)
+func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowDelivery, receiverStopped bool) relayDeliveryOutcome {
 	current := s.relayPress == p
-	if current {
-		s.relayPress = nil
-	}
+	defer func() {
+		p.awaitingCommit.Store(false)
+		if s.relayPress == p {
+			s.relayPress = nil
+		}
+		if s.clipboardPress == p {
+			s.clipboardPress = nil
+		}
+		if current {
+			s.invalidateDeviceView()
+		}
+	}()
 	if current && s.coordinator != nil && s.coordinator.core != nil {
 		state := s.coordinator.core.Snapshot()
-		current = !state.HasSession || state.Session.Token == p.token
+		current = state.Generation == p.token.Device().Generation() &&
+			(!state.HasSession || state.Session.Token == p.token) &&
+			s.currentVoiceTool == p.toolID && s.liveAudio.toolID == p.toolID
 	}
-	result := p.relay.Settle(fallback, current && allowDelivery, s.shouldKeepFinalOnClipboard(p))
+	if !p.claimFinal(p.token) {
+		return relaySuperseded
+	}
+	result := p.relay.Settle(final.text, textoutput.DictationRelayDelivery{
+		Allowed: current && allowDelivery, KeepClipboard: current && s.shouldKeepFinalOnClipboard(p),
+		ReceiverStopped: receiverStopped,
+	})
 	if result.ClipboardHandled && s.clipboardPress == p {
 		s.clipboardPress = nil
 	}
 	if strings.TrimSpace(result.Text) == "" {
-		return
-	}
-	source := dictationhistory.TranscriptSourceUserLocal
-	if result.Observed {
-		source = dictationhistory.TranscriptSourceObservedEditor
-	}
-	s.acceptDictationFinal(p.token, p, result.Text, source)
-	if !p.saved && p.finalText != "" {
-		s.storeHistoryCompletion(p, audiosession.Completion{})
-	}
-	if current {
-		s.uninsertedDictation = result.Text
-		if result.Delivered {
-			s.uninsertedDictation = ""
-			if s.voiceStartBlocked == interruptedRecordingAvailable {
-				s.voiceStartBlocked = ""
-			}
+		if current && receiverStopped {
+			s.finishVoiceOverlay(p.token, true)
 		}
-		s.invalidateDeviceView()
+		return relayEmpty
 	}
+	if result.Observed {
+		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceObservedEditor}
+	}
+	s.publishClaimedDictationFinal(p.token, p, final)
+	if !current {
+		return relaySuperseded
+	}
+	s.keepFinalOnClipboard(p, final.text)
+	if !result.Delivered {
+		s.uninsertedDictation = result.Text
+		return relayAvailableToCopy
+	}
+	s.finishVoiceOverlay(p.token, false)
+	s.uninsertedDictation = ""
+	if s.voiceStartBlocked == interruptedRecordingAvailable {
+		s.voiceStartBlocked = ""
+	}
+	return relayDelivered
+}
+
+// The existing relay lease can keep its dot presentation alive across Core's
+// audio terminal event. A newer press owns the normal live projection.
+func (s *shell) pendingDictationRelay(generation uint64) *historyPress {
+	p := s.relayPress
+	if p != nil && p.awaitingCommit.Load() && p.token.Device().Generation() == generation &&
+		s.currentVoiceTool == p.toolID && s.liveAudio.toolID == p.toolID {
+		return p
+	}
+	return nil
 }

@@ -23,34 +23,52 @@ const (
 	dictationDeliveryFailed
 )
 
-// The same final goes to the caption and, if requested, this press's history.
-// The caller still owns delivery: a desktop IME's confirmed edit must never be replayed.
+// A settled final keeps its transcript provenance separate from the tool
+// selected for the press. Only the matching press can claim the live final.
+type dictationFinal struct {
+	text       string
+	source     dictationhistory.TranscriptSource
+	recognizer string
+}
+
 func (s *shell) acceptDictationFinal(token bridge.SessionToken, press *historyPress, text string, source dictationhistory.TranscriptSource) {
-	if s.publishDictationFinal(token, press, text, source) {
+	if s.publishDictationFinal(token, press, dictationFinal{text: text, source: source}) {
 		s.keepFinalOnClipboard(press, text)
 	}
 }
 
-func (s *shell) publishDictationFinal(token bridge.SessionToken, press *historyPress, text string, source dictationhistory.TranscriptSource) bool {
-	if strings.TrimSpace(text) == "" || (press != nil && press.token != token) {
-		return false
-	}
-	if press != nil {
-		if !source.CanReplace(press.finalSource) {
-			return false
-		}
-		press.finalSource = source
-	}
-	s.presentDictationFinal(token, text)
-	if press == nil || press.id == "" || !press.text || !s.preferencesState.value.KeepDictationText || s.historyTextEpoch != press.textEpoch {
+// Claim on the host owner before invoking an adapter that might edit a field.
+func (p *historyPress) claimFinal(token bridge.SessionToken) bool {
+	if p == nil {
 		return true
 	}
-	if press.saved {
-		s.updateHistoryTranscript(press, text, source)
-	} else {
-		press.finalText = text
+	if p.token != token || p.finalClaimed {
+		return false
 	}
+	p.finalClaimed = true
 	return true
+}
+
+func (s *shell) publishDictationFinal(token bridge.SessionToken, press *historyPress, final dictationFinal) bool {
+	if strings.TrimSpace(final.text) == "" || final.source == "" || !press.claimFinal(token) {
+		return false
+	}
+	s.publishClaimedDictationFinal(token, press, final)
+	return true
+}
+
+// An external IME claims the terminal before asking its adapter for the
+// result because obtaining that receipt may require migrating an edit.
+func (s *shell) publishClaimedDictationFinal(token bridge.SessionToken, press *historyPress, final dictationFinal) {
+	s.presentDictationFinal(token, final.text)
+	if press == nil || press.id == "" || !press.text || !s.preferencesState.value.KeepDictationText || s.historyTextEpoch != press.textEpoch {
+		return
+	}
+	if press.saved {
+		s.updateHistoryTranscript(press, final)
+	} else {
+		press.pendingFinal = final
+	}
 }
 
 func (s *shell) keepFinalOnClipboard(press *historyPress, text string) {
@@ -84,17 +102,21 @@ func (s *shell) finalTranscriptDelivery(deliver func(bridge.SessionToken, string
 // result before attempting the write, even if the target has since disappeared.
 func (s *shell) finishDictationOutput(token bridge.SessionToken, history *historyPress, c audiosession.Completion, deliver func(bridge.SessionToken, string) error) (dictationDelivery, error) {
 	result := c.Transcript
-	hasFinal := c.Err == nil && !c.CleanupFailed && result != nil && result.Token == token
-	if hasFinal && s.publishDictationFinal(token, history, result.Text, dictationhistory.TranscriptSourceProvider) {
+	hasFinal := c.Err == nil && !c.CleanupFailed && result != nil && result.Token == token && strings.TrimSpace(result.Text) != ""
+	if hasFinal {
+		final := dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceProvider}
+		if !s.publishDictationFinal(token, history, final) {
+			return dictationNoDelivery, nil
+		}
 		defer s.keepFinalOnClipboard(history, result.Text)
 	}
 	s.storeHistoryCompletion(history, c)
-	if !hasFinal || deliver == nil || strings.TrimSpace(result.Text) == "" {
+	if !hasFinal || deliver == nil {
 		return dictationNoDelivery, nil
 	}
 	err := deliver(token, result.Text)
 	switch {
-	case errors.Is(err, textoutput.ErrNoInsertionTarget):
+	case errors.Is(err, textoutput.ErrNoInsertionTarget), errors.Is(err, textoutput.ErrSecureInput):
 		s.uninsertedDictation = result.Text
 		return dictationAvailableToCopy, nil
 	case err != nil:
@@ -128,6 +150,8 @@ func (s *shell) finishAudioPress(host *audioSessionHost, current bridge.Snapshot
 	}
 	if press != nil && press.relay != nil {
 		s.settleAudioRelay(press, c, s.audioPost)
+		s.storeHistoryCompletion(press, c)
+		return press, dictationNoDelivery, nil
 	}
 	var deliver func(bridge.SessionToken, string) error
 	if active && current.Session.Phase == bridge.PhaseDraining && current.Session.Binding.Policy() == bridge.PolicyAudio {

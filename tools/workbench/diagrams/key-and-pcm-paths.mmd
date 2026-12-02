@@ -76,16 +76,20 @@ flowchart LR
     rearm -->|否：未读 PCM、过期或清理失败| spent["预算保持已用；不自动循环"]
     wait -.-> journal["宿主日志按代际、按压及会话记录读端等待、失败阶段与恢复"]
 
-    prepare -.->|文字或录音留存已开启| policy["固定本次工具、记录 ID 和保存选项"]
+    prepare -.->|按压已接收| policy["固定本次工具、记录 ID 和保存选项"]
     policy -.-> history["本机听写记录"]
     sink -.->|绑定读端提前停止| continuedCapture["豆包、微信：只停向该读端投递，源端持续到物理松键及 EOF"]
     continuedCapture -->|完整同次音频| completion
     reader -.->|启用录音保存，完整源结束| history
-    drain -->|Apple / Hex 返回完整文本| finalTarget["在完成回执入主线程队列前固定当前输入框与选区"]
-    finalTarget --> finalResult["Host 按 SessionToken 接收本句结果"]
+    drain -->|Apple / Hex / OpenAI 兼容返回整句| finalTarget["在完成回执入主线程队列前固定当前输入框与选区"]
+    finalTarget --> finalResult["Dispatcher 按 SessionToken 认领唯一整句"]
     targetInput -.->|原字段在组字结束后逐字确认，只读回执| finalResult
     completion -.->|正常排空后仍接收同一次的编辑器回执；取消及下一按结束观察| finalResult
-    continuedCapture -.->|完整音频经本机恢复| finalResult
+    continuedCapture -.->|明确停读且完整源 PCM 经识别器恢复| finalResult
+    completion -.->|可读字段证实无提交且完整源 PCM| finalResult
+    completion -.->|健康输入法不可观察，只保留真实工具与状态| history
+    completion -.->|外部输入法终端结算，包括无文本| relayReceipt["投递回执：已确认、可复制、已取代、无文本"]
+    relayReceipt -.->|仅固定结果码| journal
     finalResult -->|本次已开启文字保存| history
     finalResult -->|开了点阵字幕；同一可见会话| finalCaption["本句最终字幕"]
     finalResult -->|提供器返回整句；当前会话仍拥有投递| checkedWrite["复核已固定的目标与选区后写入一次"]

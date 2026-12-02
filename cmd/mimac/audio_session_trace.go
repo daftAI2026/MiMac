@@ -32,6 +32,17 @@ func traceAudioSession(generation, press, session uint64, event string, err erro
 	}
 }
 
+// The editor settlement has its own receipt, even when no recognizer ran.
+func traceDictationRelayDelivery(token bridge.SessionToken, outcome relayDeliveryOutcome) {
+	if path := audioSessionTracePath(); path != "" {
+		appendPrivateTrace(path, dictationRelayDeliveryTraceRecord(time.Now(), os.Getpid(), token, outcome))
+	}
+}
+
+func dictationRelayDeliveryTraceRecord(at time.Time, pid int, token bridge.SessionToken, outcome relayDeliveryOutcome) string {
+	return audioTraceLine(at, pid, token.Device().Generation(), 0, token.ID(), "dictation_relay_delivery", "", string(outcome))
+}
+
 func traceAudioCompletion(generation, session uint64, event string, err error, receipt audiosession.PCMReceipt) {
 	path := audioSessionTracePath()
 	if path == "" {
@@ -87,9 +98,12 @@ func traceVoiceEdge(press bridge.PressToken, state bridge.Snapshot, event string
 }
 
 func audioTraceRecord(at time.Time, pid int, generation, press, session uint64, event string, err error) string {
+	return audioTraceLine(at, pid, generation, press, session, event, audiosession.FailureStage(err), audioTraceResult(err))
+}
+
+func audioTraceLine(at time.Time, pid int, generation, press, session uint64, event, stage, result string) string {
 	return fmt.Sprintf("time=%s pid=%d generation=%d press=%d session=%d event=%s stage=%s result=%s",
-		at.UTC().Format(time.RFC3339Nano), pid, generation, press, session,
-		event, audiosession.FailureStage(err), audioTraceResult(err))
+		at.UTC().Format(time.RFC3339Nano), pid, generation, press, session, event, stage, result)
 }
 
 func audioTraceResult(err error) string {

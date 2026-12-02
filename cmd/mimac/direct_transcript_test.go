@@ -243,7 +243,7 @@ func TestFinishAudioPressDeliversDirectFinalWithOptionalConsumersOff(t *testing.
 }
 
 func TestDirectRecognitionBindsAtFinalBeforeQueuedDelivery(t *testing.T) {
-	for _, route := range []string{"Apple", "Hex final event", "Hex finish response"} {
+	for _, route := range []string{"Apple", "OpenAI compatible", "Hex final event", "Hex finish response"} {
 		t.Run(route, func(t *testing.T) {
 			atRelease, atFinal, afterFinal := &transcriptTargetTestStub{}, &transcriptTargetTestStub{}, &transcriptTargetTestStub{}
 			focus := atRelease
@@ -259,7 +259,7 @@ func TestDirectRecognitionBindsAtFinalBeforeQueuedDelivery(t *testing.T) {
 
 			var result interface{ Transcript() (string, bool, error) }
 			focus = atFinal
-			if route == "Apple" {
+			if route == "Apple" || route == "OpenAI compatible" {
 				result = &directRecognitionSink{target: draft, recognizer: &appleRecognizerTestStub{text: "final"}}
 			} else {
 				hex := &hexSessionSink{target: draft}

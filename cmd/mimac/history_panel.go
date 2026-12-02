@@ -18,6 +18,7 @@ type historyPanelEntry struct {
 	RecordingAvailable  bool
 	RecordingIncomplete bool
 	EditorConfirmed     bool
+	CanRetranscribe     bool
 }
 
 type historyPanelSnapshot struct {
@@ -32,11 +33,11 @@ type historyPanelSnapshot struct {
 }
 
 type historyPanelActions struct {
-	Snapshot            func() historyPanelSnapshot
-	CopyText            func(string) bool
-	PlayRecording       func(string)
-	DeleteEntry         func(string)
-	TranscribeWithApple func(string)
+	Snapshot      func() historyPanelSnapshot
+	CopyText      func(string) bool
+	PlayRecording func(string)
+	DeleteEntry   func(string)
+	Retranscribe  func(string)
 }
 
 const historyPageSize = 30
@@ -158,9 +159,9 @@ func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actio
 				c.Invalidate()
 			}
 		}
-		if !entry.RecordingIncomplete && (entry.Text == "" || entry.EditorConfirmed) && actions.TranscribeWithApple != nil {
-			if appButton(c, a, "用 Apple 转写", busy).Clicked() && !busy {
-				actions.TranscribeWithApple(entry.ID)
+		if !entry.RecordingIncomplete && (entry.Text == "" || entry.EditorConfirmed || entry.CanRetranscribe) && actions.Retranscribe != nil {
+			if appButton(c, a, "用 Apple 重新转写", busy).Clicked() && !busy {
+				actions.Retranscribe(entry.ID)
 				c.Invalidate()
 			}
 		}

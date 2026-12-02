@@ -57,7 +57,9 @@ type TranscriptSource string
 
 const (
 	TranscriptSourceProvider       TranscriptSource = "provider"
-	TranscriptSourceUserLocal      TranscriptSource = "user_local"
+	TranscriptSourceUserLocal      TranscriptSource = "user_local" // legacy automatic or manual Apple transcription
+	TranscriptSourceFallback       TranscriptSource = "fallback"
+	TranscriptSourceManual         TranscriptSource = "manual"
 	TranscriptSourceEditorCommit   TranscriptSource = "editor_commit"
 	TranscriptSourceObservedEditor TranscriptSource = "observed_editor"
 )
@@ -66,6 +68,9 @@ const (
 // obtained from a provider or local re-transcription. The editor can confirm
 // a shorter prefix; editor observations may refine only another observation.
 func (source TranscriptSource) CanReplace(previous TranscriptSource) bool {
+	if source == TranscriptSourceFallback {
+		return previous == "" || previous == TranscriptSourceEditorCommit || previous == TranscriptSourceObservedEditor
+	}
 	if source != TranscriptSourceEditorCommit && source != TranscriptSourceObservedEditor {
 		return true
 	}
@@ -75,18 +80,19 @@ func (source TranscriptSource) CanReplace(previous TranscriptSource) bool {
 // Record is keyed by a persistent ID allocated for one accepted press. A
 // record's ID remains the join key for its transcript and optional WAV.
 type Record struct {
-	ID               string           `json:"id"`
-	StartedAt        time.Time        `json:"started_at"`
-	EndedAt          time.Time        `json:"ended_at"`
-	CreatedAt        time.Time        `json:"created_at"`
-	ToolID           string           `json:"tool_id,omitempty"`
-	ToolName         string           `json:"tool_name,omitempty"`
-	Transcript       string           `json:"transcript,omitempty"`
-	TranscriptState  TranscriptState  `json:"transcript_state"`
-	TranscriptSource TranscriptSource `json:"transcript_source,omitempty"`
-	AudioSampleRate  int              `json:"audio_sample_rate,omitempty"`
-	HasAudio         bool             `json:"-"`
-	AudioIncomplete  bool             `json:"-"`
+	ID                   string           `json:"id"`
+	StartedAt            time.Time        `json:"started_at"`
+	EndedAt              time.Time        `json:"ended_at"`
+	CreatedAt            time.Time        `json:"created_at"`
+	ToolID               string           `json:"tool_id,omitempty"`
+	ToolName             string           `json:"tool_name,omitempty"`
+	Transcript           string           `json:"transcript,omitempty"`
+	TranscriptState      TranscriptState  `json:"transcript_state"`
+	TranscriptSource     TranscriptSource `json:"transcript_source,omitempty"`
+	TranscriptRecognizer string           `json:"transcript_recognizer,omitempty"`
+	AudioSampleRate      int              `json:"audio_sample_rate,omitempty"`
+	HasAudio             bool             `json:"-"`
+	AudioIncomplete      bool             `json:"-"`
 }
 
 // WAV describes the source PCM for one completed session. The store writes a
@@ -371,10 +377,14 @@ func (s *Store) OpenAudioWAV(id string) (*os.File, error) {
 // a deleted record, so a delayed local transcription cannot restore a row the
 // user removed from history.
 func (s *Store) UpdateTranscript(id, text string, source TranscriptSource) error {
+	return s.UpdateTranscriptWithRecognizer(id, text, source, "")
+}
+
+func (s *Store) UpdateTranscriptWithRecognizer(id, text string, source TranscriptSource, recognizer string) error {
 	if s == nil {
 		return errors.New("dictationhistory: nil store")
 	}
-	if strings.TrimSpace(text) == "" || len(text) > maxTranscriptBytes || source == "" || !validSource(source) {
+	if strings.TrimSpace(text) == "" || len(text) > maxTranscriptBytes || source == "" || !validSource(source) || !validLabel(recognizer) {
 		return fmt.Errorf("%w: transcript or source", ErrInvalidRecord)
 	}
 	s.mu.Lock()
@@ -389,6 +399,7 @@ func (s *Store) UpdateTranscript(id, text string, source TranscriptSource) error
 	record.Transcript = text
 	record.TranscriptState = TranscriptAvailable
 	record.TranscriptSource = source
+	record.TranscriptRecognizer = recognizer
 	return writeRecordAtomic(filepath.Join(s.root, id), record)
 }
 
@@ -723,7 +734,7 @@ func (s *Store) ensureRootLocked() error {
 }
 
 func normalizeRecord(record Record, now time.Time) (Record, error) {
-	if !validID(record.ID) || len(record.Transcript) > maxTranscriptBytes || !validLabel(record.ToolID) || !validLabel(record.ToolName) || !validSource(record.TranscriptSource) {
+	if !validID(record.ID) || len(record.Transcript) > maxTranscriptBytes || !validLabel(record.ToolID) || !validLabel(record.ToolName) || !validSource(record.TranscriptSource) || !validLabel(record.TranscriptRecognizer) {
 		return Record{}, ErrInvalidRecord
 	}
 	if record.CreatedAt.IsZero() {
@@ -757,7 +768,7 @@ func normalizeRecord(record Record, now time.Time) (Record, error) {
 			return Record{}, ErrInvalidRecord
 		}
 	case TranscriptUnobservedInputMethod, TranscriptUnavailable:
-		if record.Transcript != "" || record.TranscriptSource != "" {
+		if record.Transcript != "" || record.TranscriptSource != "" || record.TranscriptRecognizer != "" {
 			return Record{}, ErrInvalidRecord
 		}
 	default:

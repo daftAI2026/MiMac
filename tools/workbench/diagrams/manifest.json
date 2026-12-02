@@ -119,7 +119,7 @@
   {
     "id": "voice-session-state",
     "title": "核心语音会话状态机",
-    "summary": "Core 以完整 SessionToken 管理 admission、Preparing、Capturing、Draining 与取消。按住期间确认停读后释放识别快捷键，源 PCM 延续至匹配松键和 EOF。输入法音频路由另按同一令牌观察编辑器，松键清除中间字幕，源结束后用有界窗口核对提交。已确认的最终框提交无需重写。旧框仅在新增范围、基线和目标仍核实的情况下尝试撤回和迁移。缺少可归属的整句时，完整源 PCM 交本机模型转写。会话被下一按取代后只更新原历史，无法安全交付的最新结果可从菜单复制。原生写入回执与真实应用验收分别核对。",
+    "summary": "Core 以完整 SessionToken 管理 admission、Preparing、Capturing、Draining 与取消。按住期间确认停读后释放识别快捷键，源 PCM 延续至匹配松键和 EOF。输入法音频路由另按同一令牌观察编辑器，松键清除中间字幕，源结束后用有界窗口核对提交。已确认的最终框提交无需重写。旧框仅在新增范围、基线和目标仍核实的情况下尝试撤回和迁移。仅明确提前停读或可读字段证实无提交时，完整源 PCM 可交 Apple 或获准的外部识别器。健康黑盒编辑器只记录工具、未回传状态与可选录音。会话被下一按取代后只更新原历史，无法安全交付的最新结果可从菜单复制。原生写入回执与真实应用验收分别核对。",
     "sourcePaths": [
       "internal/bridge/core.go",
       "internal/bridge/action.go",
@@ -134,6 +134,7 @@
       "cmd/mimac/live_audio_recovery_test.go",
       "cmd/mimac/audio_sessions.go",
       "cmd/mimac/dictation_relay.go",
+      "cmd/mimac/dictation_fallback.go",
       "cmd/mimac/dictation_relay_test.go",
       "internal/adapters/textoutput/relay.go",
       "internal/adapters/textoutput/relay_darwin.go",
@@ -183,7 +184,7 @@
   {
     "id": "apple-text-target",
     "title": "听写、字幕与最终文字投递",
-    "summary": "Apple/Hex 收音与识别独立于输入焦点。开始时可后台准备辅助引用，共享 target handoff 在 Prepare 按 SessionToken 保留 target lease；新按键只替换未绑定 pending，已绑定会话的历史状态独立保留。audiosession TranscriptSink 以同一 token 返回模型定稿，最终文字到达时读取当前前台字段和选区，再经 finishAudioPress 与同 token 路由单次写入；该通路不依赖字幕、历史或剪贴板开关。迟到结果只结算原 token，不写入新按键目标；目标关闭与投递由 handoff 序列化。直接写入可用时优先使用原生路由。仅在预检确认普通文本框缺少直写能力时启用串行粘贴事务，完整快照后复核焦点、权限和租约，向绑定 PID 发送一次 Cmd+V。还原受剪贴板所有权与保留偏好约束。目标不可用或写入结果不明时可从菜单栏主动复制。流式定稿的首个回执固定正文与目标，相同重报幂等，发布前遇到异值则报告冲突。豆包与微信自行提交文字，字幕观察系统公开的当前组字。兼容观察只有在旧字段结果可确定时才允许本机兜底进入最终投递；粘贴准备后再次核对旧字段与目标快照。确认仍在最终框的输入法提交标记为 observed_editor。豆包旧进程退役后的输入上下文重连仍要求原字段、输入源和新进程身份匹配。",
+    "summary": "Apple、Hex 与 OpenAI 兼容提供器的收音和识别独立于输入焦点。开始时可后台准备辅助引用，共享 target handoff 在 Prepare 按 SessionToken 保留 target lease；新按键只替换未绑定 pending，已绑定会话的历史状态独立保留。audiosession TranscriptSink 以同一 token 返回模型定稿，最终文字到达时读取当前前台字段和选区，再经 finishAudioPress 与同 token 路由单次写入；该通路不依赖字幕、历史或剪贴板开关。迟到结果只结算原 token，不写入新按键目标；目标关闭与投递由 handoff 序列化。直接写入可用时优先使用原生路由。仅在预检确认普通文本框缺少直写能力时启用串行粘贴事务，完整快照后复核焦点、权限和租约，向绑定 PID 发送一次 Cmd+V。还原受剪贴板所有权与保留偏好约束。目标不可用或写入结果不明时可从菜单栏主动复制。流式定稿的首个回执固定正文与目标，相同重报幂等，发布前遇到异值则报告冲突。豆包与微信自行提交文字，字幕观察系统公开的当前组字。正常排空且编辑器不可观察时不运行兜底。确认停读或可读字段证实无提交才允许完整 PCM 转写。兜底与手动重转写共享单槽录音识别，各自保存真实识别器。宿主在投递副作用前先认领会话终态。在终稿到达时采样已跟踪字段的最终焦点与选区，单次投递前复核，粘贴事务还核对租约。按住期间可读编辑变化为后续组字更新基线，未归因改动仍不能授权兜底或迁移。确认仍在最终框的输入法提交标记为 observed_editor。豆包旧进程退役后的输入上下文重连仍要求原字段、输入源和新进程身份匹配。",
     "sourcePaths": [
       "cmd/mimac/apple_audio.go",
       "cmd/mimac/audio_sessions.go",
@@ -195,7 +196,9 @@
       "internal/adapters/textoutput/relay.go",
       "internal/adapters/textoutput/relay_darwin.go",
       "internal/adapters/textoutput/relay_test.go",
+      "internal/adapters/textoutput/relay_focus_test.go",
       "cmd/mimac/dictation_relay.go",
+      "cmd/mimac/dictation_fallback.go",
       "cmd/mimac/dictation_relay_test.go",
       "internal/adapters/applespeech/applespeech.go",
       "internal/adapters/applespeech/native/AppleSpeechBridge.swift",
@@ -363,6 +366,7 @@
       "internal/adapters/textoutput/relay.go",
       "internal/adapters/textoutput/relay_darwin.go",
       "cmd/mimac/dictation_relay.go",
+      "cmd/mimac/dictation_fallback.go",
       "cmd/mimac/dictation_history.go",
       "cmd/mimac/dictation_result.go"
     ]

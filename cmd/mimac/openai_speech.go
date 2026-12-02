@@ -10,6 +10,7 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/platform/secretstore"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -53,21 +54,11 @@ func openAISpeechAudioRouteFactory(ctx context.Context, config audioRouteConfig)
 		return nil, errOpenAISpeechKeychain
 	}
 	open := func(ctx context.Context) (localRecognizer, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		sessionConfig, err := withOpenAISpeechCredential(store, cfg)
+		sink, err := openOpenAISpeechRecognizer(ctx, store, cfg)
 		if err != nil {
 			return nil, err
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		client, err := openaispeech.NewClient(sessionConfig)
-		if err != nil {
-			return nil, err
-		}
-		return client.NewSink(), nil
+		return sink, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -84,6 +75,24 @@ func openAISpeechAudioRouteFactory(ctx context.Context, config audioRouteConfig)
 	}
 	route.discardUnclaimed = owner.DiscardUnclaimedPress
 	return route, err
+}
+
+func openOpenAISpeechRecognizer(ctx context.Context, store secretstore.Store, cfg openaispeech.Config) (*openaispeech.Sink, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sessionConfig, err := withOpenAISpeechCredential(store, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	client, err := openaispeech.NewClient(sessionConfig)
+	if err != nil {
+		return nil, err
+	}
+	return client.NewSink(), nil
 }
 
 func newOpenAISpeechRoute(generation uint64, source xiaomiAudioSourceFactory, closeDevice func() error,

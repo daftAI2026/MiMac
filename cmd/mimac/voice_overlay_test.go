@@ -854,3 +854,44 @@ func TestDotViewFinishesOnlyTheSessionThatReported(t *testing.T) {
 	}
 	t.Fatal("closing the session never stopped requesting frames")
 }
+
+func TestReleasedIMERelayPresentsFinalAfterCoreDrain(t *testing.T) {
+	s, tasks, _, _ := newSessionHostTest(t)
+	s.preferencesState.value = defaultHostPreferences()
+	s.preferencesState.value.VoicePresentation = voicePresentationDotBar
+	s.preferencesState.value.ShowLiveText = true
+	s.applyVoicePresentationSelection()
+	view := testDotView(t)
+	view.caption = &fakeVoiceCaption{}
+	s.voiceOverlay.view = view
+	defer func() { s.voiceOverlay.view = nil }()
+
+	press := beginHostVoice(t, s)
+	runHostTask(t, tasks)
+	token := s.coordinator.core.Snapshot().Session.Token
+	view.visible, view.token = true, token
+	s.currentVoiceTool, s.liveAudio.toolID = "voice-wetype", "voice-wetype"
+	s.liveAudio.generation = token.Device().Generation()
+	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
+		t.Fatal(err)
+	}
+	p := &historyPress{token: token, toolID: s.currentVoiceTool}
+	p.released.Store(true)
+	p.awaitingCommit.Store(true)
+	p.relay = &readyDictationRelay{native: "已核实的输入法提交"}
+	s.relayPress = p
+	if err := s.coordinator.step(bridge.SourceDrained(token)); err != nil {
+		t.Fatal(err)
+	}
+	if s.coordinator.core.Snapshot().HasSession {
+		t.Fatal("Core retained an audio session while awaiting an IME receipt")
+	}
+	if frame := s.voiceOverlayFrameAt(time.Now()); !frame.Visible || frame.Token != token || frame.Phase != bridge.PhaseDraining {
+		t.Fatalf("released relay frame = %+v", frame)
+	}
+	s.completeAudioRelay(p, dictationFinal{}, true, false)
+	if view.captionFinalToken != token || view.captionDraft.Stable != "已核实的输入法提交" ||
+		s.relayPress != nil || !view.finishedSuccessfully {
+		t.Fatalf("settled final = %+v, pending = %t, finished = %t", view.captionDraft, s.relayPress != nil, view.finishedSuccessfully)
+	}
+}
