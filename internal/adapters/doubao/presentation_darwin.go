@@ -24,7 +24,7 @@ func captureRecordingBarBaselineNative(pid int32, expectedExecutable string) *Re
 	if err != nil {
 		return nil
 	}
-	baseline, err := windowlease.CaptureFocusProtectedBaseline(pid, identity.Check, probe)
+	baseline, err := windowlease.CaptureFocusProtectedBaseline(pid, identity.CheckSameInstance, probe)
 	if err != nil {
 		return nil
 	}

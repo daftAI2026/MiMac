@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -422,6 +423,7 @@ func (probe darwinPresentationProbe) matchNotifiedElement(pid int32, element uin
 		return Window{}, 0, false, err
 	}
 	defer probe.api.cfRelease(values)
+	geometryReadAt := time.Now()
 	position, positionOK := probe.api.pointValue(probe.api.cfArrayValue(values, 2))
 	size, sizeOK := probe.api.sizeValue(probe.api.cfArrayValue(values, 3))
 	if !positionOK || !sizeOK {
@@ -453,6 +455,7 @@ func (probe darwinPresentationProbe) matchNotifiedElement(pid int32, element uin
 	window.Element = element
 	window.Position = position
 	window.Size = size
+	window.geometryReadAt = geometryReadAt
 	window.AXMatchCount = 1
 	window.IdentifierEmpty, window.IdentifierKnown = probe.api.optionalStringEmpty(probe.api.cfArrayValue(values, 4))
 	window.DescriptionEmpty, window.DescriptionKnown = probe.api.optionalStringEmpty(probe.api.cfArrayValue(values, 5))
@@ -481,6 +484,7 @@ func setAXWindowMatch(window *Window, matched axWindowMatch) {
 	window.DescriptionKnown = matched.DescriptionKnown
 	window.ChildrenKnown = matched.ChildrenKnown
 	window.ChildRoles = matched.ChildRoles
+	window.geometryReadAt = matched.geometryReadAt
 }
 
 type axWindowMatch struct {
@@ -497,6 +501,7 @@ type axWindowMatch struct {
 	DescriptionKnown bool
 	ChildrenKnown    bool
 	ChildRoles       []string
+	geometryReadAt   time.Time
 }
 
 func (api *presentationNativeAPI) matchAXWindow(pid int32, frame Rect) (axWindowMatch, error) {
@@ -535,6 +540,7 @@ func (api *presentationNativeAPI) matchAXWindow(pid int32, frame Rect) (axWindow
 			}
 			return axWindowMatch{}, err
 		}
+		geometryReadAt := time.Now()
 		position, positionOK := api.pointValue(api.cfArrayValue(values, 2))
 		size, sizeOK := api.sizeValue(api.cfArrayValue(values, 3))
 		if !positionOK || !sizeOK || !sameRect(Rect{Origin: position, Size: size}, frame) {
@@ -553,6 +559,7 @@ func (api *presentationNativeAPI) matchAXWindow(pid int32, frame Rect) (axWindow
 		result.Role = api.stringValue(api.cfArrayValue(values, 0))
 		result.Subrole = api.stringValue(api.cfArrayValue(values, 1))
 		result.Position, result.Size = position, size
+		result.geometryReadAt = geometryReadAt
 		result.IdentifierEmpty, result.IdentifierKnown = api.optionalStringEmpty(api.cfArrayValue(values, 4))
 		result.DescriptionEmpty, result.DescriptionKnown = api.optionalStringEmpty(api.cfArrayValue(values, 5))
 		result.ChildRoles, result.ChildrenKnown = api.childRolesInArray(api.cfArrayValue(values, 6))

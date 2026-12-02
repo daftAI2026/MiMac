@@ -62,7 +62,7 @@ func captureRecordingBarPromptBaselineNative(pid int32, expectedExecutable strin
 	if err != nil {
 		return nil
 	}
-	baseline, err := captureRecordingBarPromptBaselineWithProbe(pid, identity.Check, probe)
+	baseline, err := captureRecordingBarPromptBaselineWithProbe(pid, identity.CheckSameInstance, probe)
 	if err != nil {
 		return nil
 	}

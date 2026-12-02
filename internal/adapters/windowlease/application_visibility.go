@@ -30,8 +30,9 @@ const (
 )
 
 type ApplicationNotice struct {
-	Event   ApplicationEvent
-	Element uintptr
+	Event      ApplicationEvent
+	Element    uintptr
+	receivedAt time.Time
 }
 
 type ApplicationEventSource interface {
