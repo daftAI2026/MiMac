@@ -225,7 +225,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 				host.prepareMu.Lock()
 				if record, ok := host.historyPresses.Load(token); ok {
 					press := record.(*historyPress)
-					resources.RetainRecording = press.audio || (press.relay != nil && press.capture == nil && resources.SampleRate == 16000)
+					resources.RetainRecording = press.audio || (press.relay != nil && resources.SampleRate == 16000)
 				}
 				host.prepareMu.Unlock()
 				if s.sourceCheck != nil {
@@ -292,7 +292,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		beforeStart := s.audioResourcesBeforeStart
 		s.coordinator.afterVoiceShortcut = s.startVoicePromptAfterShortcut
 		s.coordinator.stageIMECapture = s.stageIMECapture
-		s.coordinator.finishIMECaptureShortcut = s.finishIMECaptureShortcut
+		s.coordinator.beginIMECaptureFinish = s.beginIMECaptureFinish
 		s.coordinator.beforeAudioStart = func() error {
 			if err := checkReady(); err != nil {
 				return err
@@ -447,7 +447,12 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				}
 				if completion.Event == bridge.ReceiverStopped(completionToken) && before.HasSession && before.Session.Token == completionToken {
 					origin := host.connection.takeInterruptedOrigin(completionToken)
-					host.interruptedFocus.start(completionToken, origin, runningapp.WatchDeparture)
+					record, _ := host.historyPresses.Load(completionToken)
+					if press, _ := record.(*historyPress); press == nil || press.capture == nil {
+						host.interruptedFocus.start(completionToken, origin, runningapp.WatchDeparture)
+					} else if origin != nil {
+						_ = origin.Close()
+					}
 				}
 				successfulAudioDrain := completion.Err == nil && !completion.CleanupFailed && before.HasSession &&
 					before.Session.Phase == bridge.PhaseDraining &&
@@ -601,7 +606,7 @@ func (s *shell) detachAudioSession(host *audioSessionHost) {
 		s.coordinator.beforeAudioStart = nil
 		s.coordinator.afterVoiceShortcut = nil
 		s.coordinator.stageIMECapture = nil
-		s.coordinator.finishIMECaptureShortcut = nil
+		s.coordinator.beginIMECaptureFinish = nil
 	}
 	s.blockUnpreparedLiveAudio()
 }

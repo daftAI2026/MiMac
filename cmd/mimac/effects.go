@@ -95,25 +95,35 @@ func (d *deviceCoordinator) dispatchSequence(effects []bridge.Effect, state *eff
 			} else {
 				if !cleanup && d.stageIMECapture != nil && end < len(effects) {
 					if start, ok := effects[end].(bridge.PrepareSourceEffect); ok {
-						if retire := d.stageIMECapture(start.Token); retire != nil {
+						retire, err := d.stageIMECapture(start.Token)
+						if err != nil {
+							d.abortIMECaptureStart(start.Token, batch, state, err)
+							return
+						}
+						if retire != nil {
 							defer retire()
 						}
 					}
 				}
-				submitErr = d.sink.Submit(batch)
 				originEvent := state.originEvent
 				if cleanup {
 					originEvent = nil
 				}
-				if token, event := voiceShortcutReceipt(batch, effects[end:], originEvent); event != "" {
+				token, event := voiceShortcutReceipt(batch, effects[end:], originEvent)
+				var confirmFinish func(error)
+				if d.beginIMECaptureFinish != nil && !cleanup && (event == "shortcut_up" || event == "shortcut_tap") &&
+					(originEvent == bridge.SourceDrained(token) || originEvent == bridge.ReceiverStopped(token)) {
+					confirmFinish = d.beginIMECaptureFinish(token)
+				}
+				submitErr = d.sink.Submit(batch)
+				if confirmFinish != nil {
+					confirmFinish(submitErr)
+				}
+				if event != "" {
 					submittedAt := time.Now()
 					if !cleanup && submitErr == nil && d.afterVoiceShortcut != nil &&
 						(event == "shortcut_down" || event == "shortcut_tap") {
 						d.afterVoiceShortcut(token)
-					}
-					if d.finishIMECaptureShortcut != nil && !cleanup && submitErr == nil && (event == "shortcut_up" || event == "shortcut_tap") &&
-						originEvent == bridge.SourceDrained(token) {
-						d.finishIMECaptureShortcut(token)
 					}
 					state.traceShortcut(submittedAt, token.Device().Generation(), 0, token.ID(), event, submitErr)
 				}
@@ -143,6 +153,23 @@ func (d *deviceCoordinator) dispatchSequence(effects []bridge.Effect, state *eff
 			return
 		}
 		state.submitted++
+	}
+}
+
+// Core had reserved this session, but the start shortcut never reached
+// the key sink. Retire its audio resources and logical leases without a key
+// up for the unsent key down or an idle lockout for the unsent toggle.
+func (d *deviceCoordinator) abortIMECaptureStart(token bridge.SessionToken, batch []bridge.Effect, state *effectDispatchState, cause error) {
+	effects, err := d.applyCoreEvent(bridge.SourceFailed(token))
+	state.errs = errors.Join(state.errs, cause, err)
+	if keys := uncertainTapKeys(batch); len(keys) != 0 {
+		_, err := d.applyCoreEvent(bridge.ConfirmToggleIdle(keys...))
+		state.errs = errors.Join(state.errs, err)
+	}
+	for _, effect := range effects {
+		if !isKeyEffect(effect) {
+			d.dispatchSequence([]bridge.Effect{effect}, state, true)
+		}
 	}
 }
 

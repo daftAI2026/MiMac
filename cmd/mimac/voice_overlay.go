@@ -306,6 +306,12 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 	}
 	snapshot := s.coordinator.core.Snapshot()
 	if !snapshot.HasSession {
+		if p := s.relayPress; p != nil && p.capture != nil && p.awaitingCommit.Load() &&
+			snapshot.Generation == p.token.Device().Generation() && s.voiceOverlay.mode == voicePresentationDotBar {
+			frame.Visible, frame.Token, frame.Phase = true, p.token, bridge.PhaseDraining
+			frame.InterimClear = true
+			return frame
+		}
 		s.endVoiceInterim()
 		// The dot view owns any accepted final through its existing exit
 		// animation. No session means the host releases its cached draft now.
@@ -327,7 +333,8 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 	tool := s.selectedVoiceTool()
 	routeMatches := s.liveAudio.toolID == "" || (s.currentVoiceTool == s.liveAudio.toolID && snapshot.Generation == s.liveAudio.generation)
 	if state.mode == voicePresentationDotBar && frame.Phase == bridge.PhaseDraining &&
-		routeMatches && s.liveAudio.toolID != "" && voiceToolUsesNativeMarkedText(tool) {
+		routeMatches && s.liveAudio.toolID != "" && voiceToolUsesNativeMarkedText(tool) &&
+		(s.relayPress == nil || s.relayPress.token != token || s.relayPress.capture == nil) {
 		s.endVoiceInterim()
 		s.resetVoiceCaptionState()
 		frame.DismissDot, frame.InterimClear = true, true
@@ -480,8 +487,11 @@ func (s *shell) presentDictationFinal(token bridge.SessionToken, text string) {
 		return
 	}
 	snapshot := s.coordinator.core.Snapshot()
-	if !snapshot.HasSession || snapshot.Session.Token != token || snapshot.Session.Phase != bridge.PhaseDraining ||
-		voiceToolUsesNativeMarkedText(s.selectedVoiceTool()) {
+	p := s.relayPress
+	captureFinal := p != nil && p.capture != nil && p.token == token && p.awaitingCommit.Load() &&
+		(!snapshot.HasSession || (snapshot.Session.Token == token && snapshot.Session.Phase == bridge.PhaseDraining))
+	if !captureFinal && (!snapshot.HasSession || snapshot.Session.Token != token || snapshot.Session.Phase != bridge.PhaseDraining ||
+		voiceToolUsesNativeMarkedText(s.selectedVoiceTool())) {
 		return
 	}
 	routeMatches := s.liveAudio.toolID == "" ||

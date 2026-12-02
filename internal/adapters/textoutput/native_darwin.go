@@ -152,7 +152,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	}
 	state := snapshot{
 		processID: elementPID, element: element, axTimeout: request.axTimeout,
-		requireEmptyField: request.captureEmptyField, verifyAX: request.finalDelivery,
+		requireEmptyField: request.captureEmptyField, verifyAX: request.finalDelivery, focusOnly: request.focusOnly,
 	}
 	releaseElement := true
 	defer func() {
@@ -169,7 +169,15 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	if err := setElementAXTimeout(api, element, request.axTimeout); err != nil {
 		return snapshot{}, err
 	}
-	if err := validateEditableElement(api, element); err != nil {
+	if request.focusOnly {
+		if err := validateIMECaptureElement(api, element); err != nil {
+			return snapshot{}, err
+		}
+		state.window, err = pasteFocusedWindow(api, elementPID, element, request.axTimeout)
+		if err != nil {
+			return snapshot{}, err
+		}
+	} else if err := validateEditableElement(api, element); err != nil {
 		if !request.finalDelivery || !errors.Is(err, ErrNotEditable) {
 			return snapshot{}, err
 		}
@@ -182,7 +190,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		}
 		state.pasteText = true
 	}
-	selection, err := selectedRangeIfAvailable(api, element, state.pasteText)
+	selection, err := selectedRangeIfAvailable(api, element, state.pasteText || state.focusOnly)
 	if err != nil {
 		return snapshot{}, err
 	}
@@ -196,7 +204,12 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	if request.captureEmptyField {
 		state.fieldEmpty, state.fieldEmptyKnown = api.fieldIsEmpty(element)
 	}
-	if !state.pasteText {
+	if state.focusOnly {
+		state.marker, err = api.optionalAttribute(element, "AXSelectedTextMarkerRange")
+		if err != nil {
+			return snapshot{}, err
+		}
+	} else if !state.pasteText {
 		state.marker, state.unicodeText, err = textCapability(api, element)
 		if err != nil {
 			return snapshot{}, err
@@ -897,7 +910,11 @@ func confirmSnapshot(api *nativeAPI, expected snapshot) error {
 }
 
 func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.Duration) error {
-	if expected.pasteText {
+	if expected.focusOnly {
+		if err := validateIMECaptureElement(api, expected.element); err != nil {
+			return err
+		}
+	} else if expected.pasteText {
 		if err := validatePasteElement(api, expected.element); err != nil {
 			return err
 		}
@@ -909,7 +926,7 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		return err
 	}
 	defer api.cfRelease(element)
-	selection, err := selectedRangeIfAvailable(api, element, expected.pasteText)
+	selection, err := selectedRangeIfAvailable(api, element, expected.pasteText || expected.focusOnly)
 	if err != nil {
 		return err
 	}
@@ -938,7 +955,7 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 			return ErrTargetChanged
 		}
 	}
-	if expected.pasteText {
+	if expected.window != 0 {
 		window, err := pasteFocusedWindow(api, expected.processID, element, timeout)
 		if err != nil {
 			return err

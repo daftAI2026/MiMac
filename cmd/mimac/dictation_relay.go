@@ -69,10 +69,10 @@ func (s *shell) beginDictationRelay(p *historyPress) {
 	if r := s.stagedIMECapture; r != nil && r.token == p.token {
 		s.stagedIMECapture = nil
 		p.capture, p.relay = r, r
-		r.released = func() bool { return p.released.Load() && r.finishPosted }
-		r.draft = func(text string) {
+		r.released = p.released.Load
+		r.draft = func(confirmed, tentative string) {
 			if !p.released.Load() {
-				feed.publish(p.observed, p.token, "", text)
+				feed.publish(p.observed, p.token, confirmed, tentative)
 			}
 		}
 		return
@@ -111,7 +111,9 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 	receiverStopped := errors.Is(c.Err, errCompatReceiverStopped)
 	eligible := c.SourceFinished && !c.CleanupFailed && (c.Err == nil || receiverStopped)
 	if p.capture != nil {
-		eligible = eligible && c.SourcePCMRead && c.Event == bridge.SourceDrained(p.token)
+		p.capture.sourceEOF = eligible && c.SourcePCMRead &&
+			(c.Event == bridge.SourceDrained(p.token) || (receiverStopped && c.Event == bridge.SourceFailed(p.token)))
+		eligible = p.capture.sourceEOF
 	}
 	p.awaitingCommit.Store(eligible)
 	if !eligible {
@@ -122,7 +124,7 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		pcm = c.ReceiverPCM
 	}
 	var audio *interruptedRecordingSnapshot
-	if eligible && p.capture == nil && pcm != nil && pcm.Token == p.token {
+	if eligible && (p.capture == nil || receiverStopped) && pcm != nil && pcm.Token == p.token {
 		audio, _ = snapshotInterruptedRecording(pcm)
 	}
 	transcribe := s.dictationFallback()
@@ -208,12 +210,16 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 		}
 		return relayEmpty
 	}
-	if p.capture != nil {
+	if p.capture != nil && result.Observed {
 		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceIMECapture}
 	} else if result.Observed {
 		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceObservedEditor}
 	}
-	s.publishClaimedDictationFinal(p.token, p, final, p.toolID != "voice-doubao")
+	if p.capture != nil {
+		s.publishClaimedDictationFinal(p.token, p, final, current)
+	} else {
+		s.publishClaimedDictationFinal(p.token, p, final, p.toolID != "voice-doubao")
+	}
 	if !current {
 		return relaySuperseded
 	}
@@ -221,6 +227,9 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 		s.keepFinalOnClipboard(p, final.text)
 	}
 	if !result.Delivered {
+		if p.capture != nil {
+			s.finishVoiceOverlay(p.token, false)
+		}
 		s.uninsertedDictation = result.Text
 		return relayAvailableToCopy
 	}

@@ -35,6 +35,7 @@
       "cmd/mimac/ime_capture.go",
       "internal/adapters/imecapture/panel_darwin.go",
       "internal/adapters/imecapture/sink.go",
+      "internal/adapters/textoutput/ime_capture_darwin.go",
       "internal/adapters/windowlease/layout.go",
       "internal/pluginrt/runtime.go",
       "internal/bridge/core.go",

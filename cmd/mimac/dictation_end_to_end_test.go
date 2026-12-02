@@ -231,16 +231,16 @@ func TestDictationEndToEndCaptureSlot(t *testing.T) {
 
 	open := false
 	target := &captureTestTarget{open: &open}
-	s.coordinator.stageIMECapture = func(token bridge.SessionToken) func() {
-		r := s.tryIMECapture(token, func() bool { return true }, func() (imeCaptureTarget, error) {
+	s.coordinator.stageIMECapture = func(token bridge.SessionToken) (func(), error) {
+		r, _, err := s.tryIMECapture(token, func() bool { return true }, func() bool { return true }, func() (imeCaptureTarget, error) {
 			return target, nil
 		}, func(slot *imecapture.Sink, _ func() bool, _ func()) func() {
 			slot.Arm()
 			open = true
 			return func() { open = false }
 		}, func(fn func()) { fn() })
-		if r == nil {
-			t.Fatal("synthetic slot failed to open")
+		if r == nil || err != nil {
+			t.Fatalf("synthetic slot failed to open: %v", err)
 		}
 		s.stagedIMECapture = r
 		return func() {
@@ -250,7 +250,7 @@ func TestDictationEndToEndCaptureSlot(t *testing.T) {
 				r.Stop()
 				r.Close()
 			}
-		}
+		}, nil
 	}
 	press := beginHostVoice(t, s)
 	runHostTask(t, tasks)
@@ -286,11 +286,11 @@ func TestDictationEndToEndCaptureSlot(t *testing.T) {
 	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
 		t.Fatal(err)
 	}
-	if frame := s.voiceOverlayFrameAt(time.Now()); !frame.DismissDot || !frame.InterimClear {
-		t.Fatalf("release left the capture-slot HUD visible: %+v", frame)
+	if frame := s.voiceOverlayFrameAt(time.Now()); frame.DismissDot || frame.Phase != bridge.PhaseDraining {
+		t.Fatalf("capture-slot HUD did not wait for settlement: %+v", frame)
 	}
 	runHostTask(t, tasks)
-	if !open || !history.awaitingCommit.Load() || !history.capture.finishPosted {
+	if !open || !history.awaitingCommit.Load() || history.capture.finishState != imeFinishSubmitted {
 		t.Fatal("confirmed drain did not retain the slot for the final commit")
 	}
 	slot.ReplaceText(nil, "接收槽定稿")

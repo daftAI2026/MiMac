@@ -1,10 +1,15 @@
 package imecapture
 
-import "github.com/egoist/mygo/ui"
+import (
+	"strings"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/ui"
+)
 
 const (
-	maxCaptureBytes  = 16 * 1024
-	maxCaptureEvents = 256
+	maxCaptureBytes   = 16 * 1024
+	maxCaptureInserts = 256
 )
 
 type Event struct {
@@ -12,33 +17,51 @@ type Event struct {
 	Text string
 }
 
-// Sink belongs to one window and is used only on the MyGo owner
-// thread. AppKit can supply several replacements in a single composition.
-// Preserve their payloads and order without inferring a dictation final.
+type Receipt struct {
+	Revision  uint64
+	Confirmed string
+	Complete  bool
+}
+
+// Sink belongs to one MyGo window and is used only on its owner thread.
+// Confirmed spans use UTF-8 byte offsets and map to whole UTF-16 characters.
 type Sink struct {
-	document    string
-	selection   ui.TextInputRange
-	mark        ui.TextInputRange
-	hasMark     bool
-	armed       bool
-	closed      bool
-	bytes       int
-	eventCount  int
-	unconfirmed bool
-	emit        func(Event)
+	document  string
+	confirmed []ui.TextInputRange
+	selection ui.TextInputRange
+	mark      ui.TextInputRange
+	hasMark   bool
+	armed     bool
+	closed    bool
+	limited   bool
+	revision  uint64
+	inserts   int
+	accept    func() bool
+	emit      func(Event)
 }
 
 var _ ui.TextInputClient = (*Sink)(nil)
 
 func NewSink(emit func(Event)) *Sink { return &Sink{emit: emit} }
 
-// CommittedDocument returns the document only when every remaining byte came
-// from a confirmed replacement. Losing a mark alone cannot validate its text.
-func (s *Sink) CommittedDocument() string {
-	if !s.active() || s.hasMark || s.unconfirmed {
-		return ""
+func (s *Sink) Guard(accept func() bool) { s.accept = accept }
+
+func (s *Sink) Receipt() Receipt {
+	var confirmed strings.Builder
+	for _, span := range s.confirmed {
+		confirmed.WriteString(s.document[span.Start:span.End])
 	}
-	return s.document
+	return Receipt{
+		Revision: s.revision, Confirmed: confirmed.String(),
+		Complete: s.armed && !s.closed && !s.limited && !s.hasMark && confirmed.Len() == len(s.document),
+	}
+}
+
+func (s *Sink) CommittedDocument() string {
+	if receipt := s.Receipt(); receipt.Complete {
+		return receipt.Confirmed
+	}
+	return ""
 }
 
 func (s *Sink) Arm() bool {
@@ -52,11 +75,12 @@ func (s *Sink) Arm() bool {
 func (s *Sink) Close() {
 	s.closed = true
 	s.document = ""
+	s.confirmed = nil
 	s.selection = ui.TextInputRange{}
 	s.mark, s.hasMark = ui.TextInputRange{}, false
 }
 
-func (s *Sink) active() bool { return s.armed && !s.closed }
+func (s *Sink) active() bool { return s.armed && !s.closed && !s.limited }
 
 func (s *Sink) TextForRange(r ui.TextInputRange) (string, ui.TextInputRange) {
 	start := ui.UTF16ByteOffset(s.document, r.Start)
@@ -72,7 +96,14 @@ func (s *Sink) Selection() ui.TextInputSelection {
 
 func (s *Sink) MarkedRange() (ui.TextInputRange, bool) { return s.mark, s.hasMark }
 
-func (s *Sink) replace(r *ui.TextInputRange, text string) (ui.TextInputRange, bool) {
+func (s *Sink) canEdit() bool {
+	return s.active() && (s.accept == nil || s.accept())
+}
+
+func (s *Sink) replace(r *ui.TextInputRange, text string, confirmed bool) (ui.TextInputRange, bool) {
+	if !s.canEdit() {
+		return ui.TextInputRange{}, false
+	}
 	replacement := s.selection
 	if s.hasMark {
 		replacement = s.mark
@@ -80,36 +111,67 @@ func (s *Sink) replace(r *ui.TextInputRange, text string) (ui.TextInputRange, bo
 	if r != nil {
 		replacement = *r
 	}
-	_, actual := s.TextForRange(replacement)
-	if actual != replacement {
-		s.unconfirmed = true
-		s.record(Event{Kind: "rejected-range"})
+	removed, actual := s.TextForRange(replacement)
+	if actual != replacement || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+		s.emit(Event{Kind: "rejected-range"})
+		return ui.TextInputRange{}, false
+	}
+	if len(text) > maxCaptureBytes-len(s.document)+len(removed) || (confirmed && s.inserts >= maxCaptureInserts) {
+		s.limited = true
+		s.emit(Event{Kind: "limit"})
 		return ui.TextInputRange{}, false
 	}
 	start := ui.UTF16ByteOffset(s.document, replacement.Start)
-	end := ui.UTF16ByteOffset(s.document, replacement.End)
+	end := start + len(removed)
+	s.replaceConfirmedSpans(start, end, len(text), confirmed)
 	s.document = s.document[:start] + text + s.document[end:]
+	s.revision++
 	inserted := ui.TextInputRange{Start: replacement.Start, End: replacement.Start + ui.UTF16Len(text)}
 	s.selection = ui.TextInputRange{Start: inserted.End, End: inserted.End}
 	return inserted, true
 }
 
+func (s *Sink) replaceConfirmedSpans(start, end, size int, confirmed bool) {
+	delta := size - (end - start)
+	spans := make([]ui.TextInputRange, 0, len(s.confirmed)+2)
+	for _, span := range s.confirmed {
+		if span.Start < start {
+			spans = appendConfirmedSpan(spans, span.Start, min(span.End, start))
+		}
+	}
+	if confirmed {
+		spans = appendConfirmedSpan(spans, start, start+size)
+	}
+	for _, span := range s.confirmed {
+		if span.End > end {
+			spans = appendConfirmedSpan(spans, max(span.Start, end)+delta, span.End+delta)
+		}
+	}
+	s.confirmed = spans
+}
+
+func appendConfirmedSpan(spans []ui.TextInputRange, start, end int) []ui.TextInputRange {
+	if start == end {
+		return spans
+	}
+	if last := len(spans) - 1; last >= 0 && spans[last].End == start {
+		spans[last].End = end
+		return spans
+	}
+	return append(spans, ui.TextInputRange{Start: start, End: end})
+}
+
 func (s *Sink) ReplaceText(r *ui.TextInputRange, text string) {
-	if !s.canRecord(text) {
+	if _, ok := s.replace(r, text, true); !ok {
 		return
 	}
-	if _, ok := s.replace(r, text); !ok {
-		return
-	}
+	s.inserts++
 	s.mark, s.hasMark = ui.TextInputRange{}, false
-	s.record(Event{Kind: "insert", Text: text})
+	s.emit(Event{Kind: "insert", Text: text})
 }
 
 func (s *Sink) SetMarkedText(r *ui.TextInputRange, text string, selected ui.TextInputRange) {
-	if !s.canRecord(text) {
-		return
-	}
-	mark, ok := s.replace(r, text)
+	mark, ok := s.replace(r, text, false)
 	if !ok {
 		return
 	}
@@ -121,41 +183,21 @@ func (s *Sink) SetMarkedText(r *ui.TextInputRange, text string, selected ui.Text
 	if length > 0 {
 		s.mark, s.hasMark = mark, true
 	}
-	s.record(Event{Kind: "marked", Text: text})
+	s.emit(Event{Kind: "marked", Text: text})
 }
 
 func (s *Sink) UnmarkText() {
-	if !s.canRecord("") {
+	if !s.canEdit() {
 		return
 	}
-	s.unconfirmed = s.unconfirmed || s.hasMark
 	s.mark, s.hasMark = ui.TextInputRange{}, false
-	s.record(Event{Kind: "unmark"})
-}
-
-func (s *Sink) canRecord(text string) bool {
-	if !s.active() {
-		return false
-	}
-	if s.eventCount >= maxCaptureEvents || len(text) > maxCaptureBytes-s.bytes {
-		s.Close()
-		s.emit(Event{Kind: "limit"})
-		return false
-	}
-	return true
-}
-
-func (s *Sink) record(event Event) {
-	s.bytes += len(event.Text)
-	s.eventCount++
-	s.emit(event)
+	s.emit(Event{Kind: "unmark"})
 }
 
 func (s *Sink) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {
 	if !s.active() {
 		return ui.Rect{}, ui.TextInputRange{}, false
 	}
-	// Report the slot's single caret as the candidate anchor.
 	_, actual := s.TextForRange(r)
 	return ui.Rect{X: 4, Y: 4, W: 1, H: 16}, actual, true
 }

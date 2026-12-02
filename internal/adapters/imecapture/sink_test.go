@@ -79,7 +79,7 @@ func TestIMECaptureSinkBoundsAndMalformedRanges(t *testing.T) {
 	sink.ReplaceText(nil, strings.Repeat("x", maxCaptureBytes))
 	sink.ReplaceText(nil, "late")
 	want := []Event{{Kind: "insert", Text: "😀"}, {Kind: "rejected-range"}, {Kind: "rejected-range"}, {Kind: "limit"}}
-	if !reflect.DeepEqual(events, want) || !sink.closed || sink.document != "" {
+	if !reflect.DeepEqual(events, want) || !sink.limited || sink.Receipt().Confirmed != "😀" || sink.Receipt().Complete {
 		t.Fatalf("bounded capture = %#v, %+v", events, sink)
 	}
 }
@@ -89,10 +89,62 @@ func TestIMECaptureSinkBoundsCallbackVolume(t *testing.T) {
 	last := ""
 	sink := Sink{emit: func(event Event) { count++; last = event.Kind }}
 	sink.Arm()
-	for i := 0; i <= maxCaptureEvents+10; i++ {
-		sink.SetMarkedText(nil, "draft", ui.TextInputRange{})
+	for i := 0; i <= maxCaptureInserts+10; i++ {
+		sink.ReplaceText(nil, "段")
 	}
-	if count != maxCaptureEvents+1 || last != "limit" || !sink.closed {
-		t.Fatalf("capture recorded %d callbacks and ended with %q, closed = %v", count, last, sink.closed)
+	receipt := sink.Receipt()
+	if count != maxCaptureInserts+1 || last != "limit" || receipt.Complete ||
+		receipt.Revision != maxCaptureInserts || receipt.Confirmed != strings.Repeat("段", maxCaptureInserts) {
+		t.Fatalf("capture recorded %d callbacks and ended with %q, receipt = %+v", count, last, receipt)
+	}
+}
+
+func TestIMECaptureSinkUnmarkThenConfirmedReplacement(t *testing.T) {
+	sink := NewSink(func(Event) {})
+	sink.Arm()
+	sink.ReplaceText(nil, "首段😀")
+	sink.SetMarkedText(nil, "草稿", ui.TextInputRange{})
+	sink.UnmarkText()
+	if got := sink.CommittedDocument(); got != "" {
+		t.Fatalf("unmark committed %q", got)
+	}
+	sink.ReplaceText(&ui.TextInputRange{Start: 4, End: 6}, "末段。")
+	if got := sink.CommittedDocument(); got != "首段😀末段。" {
+		t.Fatalf("explicit replacement did not confirm the document: %q", got)
+	}
+}
+
+func TestIMECaptureSinkKeepsCommittedTextAcrossFrequentDrafts(t *testing.T) {
+	sink := NewSink(func(Event) {})
+	sink.Arm()
+	sink.ReplaceText(nil, "前😀")
+	for i := 0; i < 512; i++ {
+		sink.SetMarkedText(nil, strings.Repeat("草", 20), ui.TextInputRange{})
+	}
+	sink.ReplaceText(nil, "后。")
+	if got := sink.CommittedDocument(); got != "前😀后。" {
+		t.Fatalf("draft churn lost committed text: %q", got)
+	}
+}
+
+func TestIMECaptureSinkRetainsNonoverlappingSpansAcrossFullRewrite(t *testing.T) {
+	sink := NewSink(func(Event) {})
+	sink.Arm()
+	sink.ReplaceText(nil, "左😀中右")
+	sink.SetMarkedText(&ui.TextInputRange{Start: 3, End: 4}, "草🦉", ui.TextInputRange{})
+	sink.UnmarkText()
+	sink.ReplaceText(&ui.TextInputRange{Start: 3, End: 4}, "新")
+	if receipt := sink.Receipt(); receipt.Revision != 3 || receipt.Complete || receipt.Confirmed != "左😀新右" {
+		t.Fatalf("partially confirmed = %+v", receipt)
+	}
+	sink.ReplaceText(&ui.TextInputRange{Start: 4, End: 6}, "")
+	if got := sink.CommittedDocument(); got != "左😀新右" {
+		t.Fatalf("deleting the unknown span produced %q", got)
+	}
+	sink.SetMarkedText(&ui.TextInputRange{Start: 0, End: 5}, "整段改写", ui.TextInputRange{})
+	sink.UnmarkText()
+	sink.ReplaceText(&ui.TextInputRange{Start: 0, End: 4}, "新正文😀")
+	if got := sink.CommittedDocument(); got != "新正文😀" {
+		t.Fatalf("full replacement produced %q", got)
 	}
 }
