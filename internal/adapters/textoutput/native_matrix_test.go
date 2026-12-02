@@ -351,6 +351,39 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			})
 		}
 
+		for _, kind := range kinds {
+			t.Run("owned_receipt_"+kind, func(t *testing.T) {
+				command(t, "reset", kind)
+				waitForMatrixDOMFocus(t, int32(pid), kind)
+				board, initial := seedMatrixPasteboard(t)
+				target, err := CaptureOwnedDeliveryTarget()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer target.Close()
+				handled, err := target.InsertFinal(matrixText, false)
+				status := DictationDeliveryStatus(err)
+				if !handled || (status != DeliveryConfirmedInserted && status != DeliverySentUnverified) {
+					t.Fatalf("owned browser final delivery=%s, clipboard=%t: %v", status, handled, err)
+				}
+				want := matrixValue(kind, matrixText)
+				final := command(t, "snapshot", kind)
+				deadline := time.Now().Add(time.Second)
+				for final.value(kind) != want && time.Now().Before(deadline) {
+					time.Sleep(20 * time.Millisecond)
+					final = command(t, "snapshot", kind)
+				}
+				if final.value(kind) != want || final.Web["pasteCount"] != "1" ||
+					final.Web["enterCount"] != "0" || final.Other != "untouched" {
+					t.Fatalf("owned browser delivery=%s, focus=%q, paste events=%s, baseline retained=%t, stale clipboard pasted=%t, final bytes=%d (want %d)",
+						status, final.Web["focused"], final.Web["pasteCount"], final.value(kind) == matrixValue(kind, "old"),
+						strings.Contains(final.value(kind), "matrix original"), len(final.value(kind)), len(want))
+				}
+				assertMatrixClipboard(t, board, initial)
+				t.Logf("exact browser replacement, 1 paste, clipboard restored, adapter receipt=%s", status)
+			})
+		}
+
 		for _, scenario := range []struct{ action, target, focused, result string }{
 			{"focus", "container", "container", "container_only"},
 			{"focus", "readonly", "readonly", "explicit_deny"},
@@ -448,17 +481,25 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			}
 		})
 	}
+	if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" && !expectUnsupported {
+		t.Run("owned_window", func(t *testing.T) {
+			runOwnedWindowMatrix(t, int32(pid), func(action, kind string) matrixResult {
+				return command(t, action, kind)
+			}, matrixText)
+		})
+	}
 	command(t, "reset", kinds[0])
 }
 
 type matrixResult struct {
-	Seq      int               `json:"seq"`
-	PID      int               `json:"pid"`
-	Error    string            `json:"error"`
-	TextView string            `json:"textview"`
-	Field    string            `json:"field"`
-	Other    string            `json:"other"`
-	Web      map[string]string `json:"web"`
+	Seq          int                `json:"seq"`
+	PID          int                `json:"pid"`
+	Error        string             `json:"error"`
+	TextView     string             `json:"textview"`
+	Field        string             `json:"field"`
+	Other        string             `json:"other"`
+	Web          map[string]string  `json:"web"`
+	WindowEditor windowEditorResult `json:"windowEditor"`
 }
 
 func matrixValue(kind, text string) string {

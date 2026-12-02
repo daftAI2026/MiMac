@@ -199,7 +199,7 @@
   {
     "id": "apple-text-target",
     "title": "听写、字幕与最终文字投递",
-    "summary": "Apple、Hex 与 OpenAI 兼容提供器的收音和识别独立于输入焦点。开始时可后台准备辅助引用，共享 target handoff 在 Prepare 按 SessionToken 保留 target lease；新按键只替换未绑定 pending，已绑定会话的历史状态独立保留。audiosession TranscriptSink 以同一 token 返回模型定稿，最终文字到达时读取当前前台字段和选区，再经 finishAudioPress 与同 token 路由单次写入；该通路不依赖字幕、历史或剪贴板开关。迟到结果只结算原 token，不写入新按键目标；目标关闭与投递由 handoff 序列化。直接写入可用时优先使用原生路由。仅在预检确认普通文本框缺少直写能力时启用串行粘贴事务，完整快照后复核焦点、权限和租约，向绑定 PID 发送一次 Cmd+V。还原受剪贴板所有权约束；恢复后逐项比较类型及字节。后继事务已经排队且租约仍归当前操作时继承初始快照，用户新复制优先。文件承诺或无法物化的类型在写入前拒绝。AXSelectedText 写后回读同一字段的 UTF-16 长度和插入范围，setter 返回错误时也以实际内容判定。投递回执区分写前阻断、已发未确认、确认落字和剪贴板还原失败。流式定稿的首个回执固定正文与目标，相同重报幂等，发布前遇到异值则报告冲突。豆包与微信自行提交文字，字幕观察系统公开的当前组字。正常排空且编辑器不可观察时不运行兜底。确认停读或可读字段证实无提交才允许完整 PCM 转写。兜底与手动重转写共享单槽录音识别，各自保存真实识别器。宿主在投递副作用前先认领会话终态。在终稿到达时采样已跟踪字段的最终焦点与选区，单次投递前复核，粘贴事务还核对租约。按住期间可读编辑变化为后续组字更新基线，未归因改动仍不能授权兜底或迁移。最终框的已确认输入法提交标记为 observed_editor，同窗同字段的原锚点与输入证据可识别直出和定稿改写；临时读空只有在同字段的值、选区和输入计数连续时可恢复。豆包旧进程退役后的输入上下文重连仍要求原字段、输入源和新进程身份匹配。",
+    "summary": "直连识别器的收音和识别独立于输入焦点。开始时可后台准备辅助引用，共享 target handoff 在 Prepare 按 SessionToken 保留 target lease；新按键只替换未绑定 pending，已绑定会话的历史状态独立保留。audiosession TranscriptSink 以同一 token 返回模型定稿，最终文字到达时读取当前前台字段和选区，再经 finishAudioPress 与同 token 路由单次写入；该通路不依赖字幕、历史或剪贴板开关。迟到结果只结算原 token，不写入新按键目标；目标关闭与投递由 handoff 序列化。直接写入可用时优先使用原生路由。本地输入槽在定稿后重新绑定同一进程、窗口、元素及可用选区。自有正文缺少 AX 写入能力时，合法前台窗口即使只暴露 AX 容器，也可启用串行粘贴事务。系统非编辑应用、不可编辑控件、保护元素及安全输入拒写。完整快照后复核原窗口、焦点、权限和租约，向绑定 PID 发送一次 Cmd+V。确认停读且各已观察编辑器证实无提交的整句兜底使用自有正文策略，旁观提交和尾段接续继续要求编辑证据。还原受剪贴板所有权约束；恢复后逐项比较类型及字节。后继事务已经排队且租约仍归当前操作时继承初始快照，用户新复制优先。文件承诺或无法物化的类型在写入前拒绝。AXSelectedText 写后回读同一字段的 UTF-16 长度和插入范围，setter 返回错误时也以实际内容判定。投递回执区分写前阻断、已发未确认、确认落字和剪贴板还原失败。流式定稿的首个回执固定正文与目标，相同重报幂等，发布前遇到异值则报告冲突。豆包与微信自行提交文字，字幕观察系统公开的当前组字。正常排空且编辑器不可观察时不运行兜底。确认停读或可读字段证实无提交才允许完整 PCM 转写。兜底与手动重转写共享单槽录音识别，各自保存真实识别器。宿主在投递副作用前先认领会话终态。在终稿到达时采样已跟踪字段的最终焦点与选区，单次投递前复核，粘贴事务还核对租约。按住期间可读编辑变化为后续组字更新基线，未归因改动仍不能授权兜底或迁移。最终框的已确认输入法提交标记为 observed_editor，同窗同字段的原锚点与输入证据可识别直出和定稿改写；临时读空只有在同字段的值、选区和输入计数连续时可恢复。豆包旧进程退役后的输入上下文重连仍要求原字段、输入源和新进程身份匹配。",
     "sourcePaths": [
       "internal/adapters/textoutput/relay_suffix.go",
       "cmd/mimac/apple_audio.go",
@@ -208,6 +208,9 @@
       "internal/adapters/textoutput/native_darwin.go",
       "internal/adapters/textoutput/editor_darwin.go",
       "internal/adapters/textoutput/receipt.go",
+      "internal/adapters/textoutput/ime_capture.go",
+      "internal/adapters/textoutput/ime_capture_darwin.go",
+      "cmd/mimac/direct_transcript.go",
       "internal/adapters/textoutput/paste.go",
       "internal/adapters/textoutput/paste_darwin.go",
       "internal/adapters/textoutput/native_text_operation_darwin.go",

@@ -1,8 +1,29 @@
 import AppKit
+import Carbon
+
+final class WindowEditor: NSWindow {
+    var text = ""
+    var pastes = 0
+    var commandVDown = 0
+    var commandVUp = 0
+
+    override func accessibilityChildren() -> [Any]? { [] }
+    override var accessibilityFocusedUIElement: Any? { self }
+
+    @objc func paste(_ sender: Any?) {
+        pastes += 1
+        if let content = NSPasteboard.general.string(forType: .string) {
+            text += content
+        }
+    }
+}
 import WebKit
 
 final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var window: NSWindow!
+    var windowEditor: WindowEditor!
+    var secureEventInput = false
+    let button = NSButton(title: "验收按钮", target: nil, action: nil)
     let text = NSTextView(frame: .zero)
     let field = NSTextField(frame: .zero)
     let other = NSTextField(frame: .zero)
@@ -18,6 +39,22 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         window = NSWindow(contentRect: NSRect(x: 160, y: 160, width: 760, height: 480), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "MiMac 输入兼容性测试"
+        windowEditor = WindowEditor(contentRect: NSRect(x: 220, y: 220, width: 480, height: 240),
+                                    styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        windowEditor.title = "MiMac 自定义编辑窗口"
+        NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            guard let editor = self?.windowEditor, editor.isKeyWindow,
+                  event.keyCode == 9, event.modifierFlags.contains(.command) else { return event }
+            if event.type == .keyDown {
+                editor.commandVDown += 1
+                editor.paste(nil)
+            } else {
+                editor.commandVUp += 1
+            }
+            return event
+        }
+        button.refusesFirstResponder = false
+        button.isEnabled = true
         text.isRichText = false; text.font = .systemFont(ofSize: 16)
         text.wantsLayer = true
         text.layer?.borderColor = NSColor.separatorColor.cgColor
@@ -53,6 +90,7 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         nativeRow.distribution = .fillEqually
         nativeRow.spacing = 12
         addFullWidth(nativeRow, to: native)
+        native.addArrangedSubview(button)
         addFullWidth(native, to: content)
 
         let config = WKWebViewConfiguration()
@@ -115,9 +153,26 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
               let action = c["action"] as? String else { return }
         sequence = seq; busy = true
         let target = c["target"] as? String ?? "textview"
-        if action == "quit" { NSApp.terminate(nil); return }
+        if action == "quit" {
+            if secureEventInput { DisableSecureEventInput() }
+            NSApp.terminate(nil)
+            return
+        }
+        if action == "secure_event_input" {
+            let enable = target == "enable"
+            let status = enable ? EnableSecureEventInput() : DisableSecureEventInput()
+            if status == noErr { secureEventInput = enable }
+            respond(seq, error: status == noErr ? nil : "SecureEventInput status \(status)")
+            return
+        }
         if action == "snapshot" { respond(seq); return }
         if action == "reset" {
+            if target == "window" {
+                windowEditor.text = ""
+                windowEditor.pastes = 0
+                windowEditor.commandVDown = 0
+                windowEditor.commandVUp = 0
+            }
             text.string = "L|old|R"; field.stringValue = "L|old|R"; other.stringValue = "untouched"
             secure.stringValue = "" // no password input or value recording
             web.evaluateJavaScript("for (const id of ['input','textarea','editable']) { const e=document.getElementById(id); if(id==='editable')e.textContent='L|old|R';else e.value='L|old|R'; } document.getElementById('rich').innerHTML=`<p data-node=\"paragraph\">L|<strong>ol</strong><em>d</em>|R</p><ul data-node=\"list\"><li><p><span contenteditable=\"false\" data-decoration=\"bullet\">•</span> keep item</p></li></ul><p data-node=\"paragraph\"><span contenteditable=\"false\" data-decoration=\"comment\">[comment]</span>tail</p>`; document.getElementById('password').value='';") { [weak self] _, error in
@@ -158,8 +213,17 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         }
     }
     func focus(_ target: String, seq: Int, reset: Bool) {
+        if target == "window" {
+            windowEditor.makeKeyAndOrderFront(nil)
+            windowEditor.makeFirstResponder(windowEditor)
+            NSApp.activate(ignoringOtherApps: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.respond(seq) }
+            return
+        }
+        windowEditor.orderOut(nil)
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         switch target {
+        case "button": window.makeFirstResponder(button)
         case "textview": window.makeFirstResponder(text); if reset { text.setSelectedRange(NSRange(location:2,length:3)) }
         case "field": window.makeFirstResponder(field); if reset { (window.firstResponder as? NSTextView)?.setSelectedRange(NSRange(location:2,length:3)) }
         case "other": window.makeFirstResponder(other)
@@ -182,6 +246,11 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         web.evaluateJavaScript("(()=>{const r=document.getElementById('rich');return {input:document.getElementById('input').value,textarea:document.getElementById('textarea').value,editable:document.getElementById('editable').textContent,rich:r.querySelector(':scope > p').innerText,richList:Array.from(r.querySelectorAll('ul li')).map(e=>e.textContent).join('|'),richTail:r.querySelector(':scope > p:last-of-type').textContent,richDecorations:Array.from(r.querySelectorAll('[data-decoration]')).map(e=>e.dataset.decoration+':'+e.getAttribute('contenteditable')+':'+e.textContent).join('|'),richStructure:Array.from(r.children).map(e=>e.tagName).join(','),focused:document.activeElement.id};})()") { [weak self] value, jsError in
             guard let self else { return }
             var state: [String: Any] = ["seq":seq,"pid":ProcessInfo.processInfo.processIdentifier,"textview":self.text.string,"field":self.field.currentEditor()?.string ?? self.field.stringValue,"other":self.other.stringValue,"web":value as? [String:Any] ?? [:]]
+            state["windowEditor"] = [
+                "text": self.windowEditor.text, "pastes": self.windowEditor.pastes,
+                "down": self.windowEditor.commandVDown, "up": self.windowEditor.commandVUp,
+                "passwordLength": self.secure.currentEditor()?.string.utf16.count ?? self.secure.stringValue.utf16.count,
+            ]
             if let e = error ?? jsError.map({String(describing:$0)}) { state["error"] = e }
             if let data = try? JSONSerialization.data(withJSONObject:state,options:[.sortedKeys]), (try? data.write(to:self.directory.appendingPathComponent("result.json"),options:.atomic)) != nil { }
             self.busy = false

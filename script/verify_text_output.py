@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Opt-in native text compatibility test. Opens only a synthetic fixture window.
 
-Requires existing Accessibility access for the invoking terminal. Does not
-prompt, change permissions, use the clipboard, or type into other applications.
+Requires existing Accessibility and Post Event access for the invoking terminal.
+The paste cases temporarily seed the clipboard and verify its restoration.
+Text events are restricted to the synthetic fixture.
 Set MIMAC_GO to the Go executable when the toolchain is not on PATH.
 """
 

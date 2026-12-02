@@ -28,7 +28,7 @@ func captureIMEDictationFocus(n native, pid int32) (*IMEDictationFocus, error) {
 		return nil, ErrUnsupported
 	}
 	origin, err := captureRequestWithContext(context.Background(), n, captureRequest{
-		pid: pid, axTimeout: 250 * time.Millisecond, focusOnly: true,
+		pid: pid, axTimeout: 250 * time.Millisecond, focusOnly: true, ownedText: true,
 	})
 	if err != nil {
 		return nil, err
@@ -48,16 +48,13 @@ func (f *IMEDictationFocus) InsertFinal(text string, keep bool, allowed func() b
 	}
 	origin.submitted = true
 	saved := origin.snapshot
-	if saved.selection == 0 {
-		return false, ErrNoInsertionTarget
-	}
 	if err := origin.native.checkFocus(saved); err != nil {
 		return false, err
 	}
 	// Bind the short delivery lease after the slot is closed, then match the
 	// new snapshot against the process, window, field and selection at key-down.
 	dest, err := captureRequestWithContext(context.Background(), origin.native, captureRequest{
-		pid: saved.processID, axTimeout: saved.axTimeout, finalDelivery: true,
+		pid: saved.processID, axTimeout: saved.axTimeout, finalDelivery: true, ownedText: true,
 	})
 	if err != nil {
 		return false, err

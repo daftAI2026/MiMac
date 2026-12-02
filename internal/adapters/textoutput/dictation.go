@@ -99,15 +99,26 @@ func CaptureFocusedDictationTarget() (*DictationTarget, error) {
 	return captureFocusedDictationTargetWith(defaultNative(), pid, 250*time.Millisecond)
 }
 
-// CaptureFinalDictationTarget binds the provider's one-shot final delivery.
-// A paste transport is eligible only when AX preflight rules out a direct write.
+// CaptureFinalDictationTarget binds one final delivery with positive AX editor
+// evidence. Use this policy when an external input method may have submitted.
 func CaptureFinalDictationTarget() (*DictationTarget, error) {
+	return captureFinalDictationTarget(false)
+}
+
+// CaptureOwnedDeliveryTarget binds one final delivery of text exclusively owned
+// by the caller. A protected or explicitly non-editable focus is always rejected.
+// A valid foreground container can receive one paste when AX exposes no editor.
+func CaptureOwnedDeliveryTarget() (*DictationTarget, error) {
+	return captureFinalDictationTarget(true)
+}
+
+func captureFinalDictationTarget(owned bool) (*DictationTarget, error) {
 	pid, err := frontmostProcessID()
 	if err != nil {
 		return nil, err
 	}
 	return captureFocusedDictationTargetWithRequest(defaultNative(), captureRequest{
-		pid: pid, axTimeout: 250 * time.Millisecond, finalDelivery: true,
+		pid: pid, axTimeout: 250 * time.Millisecond, finalDelivery: true, ownedText: owned,
 	})
 }
 

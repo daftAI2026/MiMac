@@ -16,7 +16,8 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-const pasteReadWindow = 100 * time.Millisecond
+// Leave time for WebKit and other hosts to consume the queued paste.
+const pasteReadWindow = 250 * time.Millisecond
 
 var finalPasteTransaction = pasteTransaction{wait: func() { time.Sleep(pasteReadWindow) }}
 
@@ -104,7 +105,6 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 		}
 	}
 	return errors.Join(ErrSentUnverified, ErrInsertionUnconfirmed, err)
-
 }
 
 func pasteReadback(api *nativeAPI, state snapshot) (relayDocument, bool) {
@@ -118,7 +118,7 @@ func pasteReadback(api *nativeAPI, state snapshot) (relayDocument, bool) {
 		return relayDocument{}, false
 	}
 	defer api.cfRelease(window)
-	if api.cfEqual(window, state.window) == 0 {
+	if api.cfEqual(window, state.window) == 0 || api.secureState(element) != nil {
 		return relayDocument{}, false
 	}
 	editor := axRelayEditor{markedTextField: markedTextField{api: api, element: element, pid: state.processID}}
@@ -250,6 +250,46 @@ func fillPasteboardItem(object objc.ID, item pasteboardItem) error {
 	return nil
 }
 
+// validateDeliveryFocus applies the same policy when binding and when posting.
+func validateDeliveryFocus(api *nativeAPI, element uintptr, state snapshot) error {
+	if state.ownedText && (state.focusOnly || state.pasteText && state.marker == 0) {
+		role, err := api.requiredAttribute(element, "AXRole")
+		if err != nil {
+			return err
+		}
+		defer api.cfRelease(role)
+		if api.cfGetTypeID(role) != api.cfStringGetTypeID() {
+			return ErrNotEditable
+		}
+		switch {
+		case api.stringEquals(role, "AXWindow"), api.stringEquals(role, "AXGroup"),
+			api.stringEquals(role, "AXWebArea"), api.stringEquals(role, "AXUnknown"):
+			if err := api.secureState(element); err != nil {
+				return err
+			}
+			if _, err := api.editableAttribute(element); err != nil {
+				return err // An explicit AXIsEditable=false still vetoes paste.
+			}
+			enabled, known, err := api.boolAttribute(element, "AXEnabled")
+			if err != nil {
+				return err
+			}
+			if known && !enabled {
+				return ErrNotEditable
+			}
+			return nil
+		}
+	}
+	switch {
+	case state.focusOnly:
+		return validateIMECaptureElement(api, element)
+	case state.pasteText && state.marker == 0:
+		return validatePasteElement(api, element)
+	default:
+		return validateEditableElement(api, element)
+	}
+}
+
 func validatePasteElement(api *nativeAPI, element uintptr) error {
 	if err := api.secureState(element); err != nil {
 		return err
@@ -351,6 +391,21 @@ func pasteFocusedWindow(api *nativeAPI, pid int32, element uintptr, timeout time
 			return 0, ErrSecureInput
 		}
 	}
+	if api.cfGetTypeID(window) != api.axElementGetTypeID() {
+		api.cfRelease(window)
+		return 0, ErrInvalidTarget
+	}
+	role, err := api.requiredAttribute(window, "AXRole")
+	if err != nil {
+		api.cfRelease(window)
+		return 0, err
+	}
+	isWindow := api.cfGetTypeID(role) == api.cfStringGetTypeID() && api.stringEquals(role, "AXWindow")
+	api.cfRelease(role)
+	if !isWindow {
+		api.cfRelease(window)
+		return 0, ErrInvalidTarget
+	}
 	var owner int32
 	if api.getPID(window, &owner) != axErrorSuccess || owner != pid {
 		api.cfRelease(window)
@@ -414,8 +469,14 @@ func externalPasteApplication(pid int32) bool {
 		return false
 	}
 	bundleID := cstrings.NSStringToString(app.Send(objc.RegisterName("bundleIdentifier")))
-	return bundleID != "" && bundleID != "com.apple.finder" && bundleID != "com.apple.dock" &&
-		bundleID != "dev.mimac.app" && !strings.HasPrefix(bundleID, "dev.mimac.app.")
+	bundleID = strings.ToLower(bundleID)
+	switch bundleID {
+	case "", "com.apple.finder", "com.apple.dock", "com.apple.loginwindow", "com.apple.spotlight",
+		"com.apple.controlcenter", "com.apple.notificationcenterui", "com.apple.windowmanager", "dev.mimac.app":
+		return false
+	default:
+		return !strings.HasPrefix(bundleID, "dev.mimac.app.")
+	}
 }
 
 func (api *nativeAPI) stringEquals(value uintptr, name string) bool {

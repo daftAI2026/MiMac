@@ -46,7 +46,8 @@ type snapshot struct {
 	capturedAt        time.Time
 	selection         uintptr
 	marker            uintptr // optional opaque selected range
-	pasteText         bool    // AX preflight proved the direct setter unavailable
+	pasteText         bool    // use one paste transaction
+	ownedText         bool    // final transcript is exclusively owned by this adapter
 	focusOnly         bool    // observe the IME origin independently of delivery
 	verifyAX          bool    // require evidence of the final selected-text change
 	unicodeText       bool    // marker exists, but no AXTextOperation; use one whole text event
@@ -64,6 +65,7 @@ type captureRequest struct {
 	axTimeout         time.Duration
 	captureEmptyField bool
 	finalDelivery     bool
+	ownedText         bool
 	focusOnly         bool
 }
 

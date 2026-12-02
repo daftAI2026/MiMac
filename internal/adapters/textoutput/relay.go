@@ -412,15 +412,21 @@ func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool)
 		}
 		return true
 	}
-	deliverRelayText(&result, destination.editor, destination.current, result.Text, keep, pasteAllowed)
+	// A stopped receiver's whole fallback is owned only when every tracked
+	// field proves there was no commit. Opaque reads still use relay policy.
+	owned := receiverStopped && committed == nil
+	for _, field := range r.fields {
+		owned = owned && field.readable && !field.current.unreadableValue && !field.current.unreadableSelection
+	}
+	deliverRelayText(&result, destination.editor, destination.current, result.Text, keep, pasteAllowed, owned)
 	return result
 }
 
-func deliverRelayText(result *DictationRelayResult, destination relayEditor, expected relayDocument, text string, keep bool, pasteAllowed func() bool) {
+func deliverRelayText(result *DictationRelayResult, destination relayEditor, expected relayDocument, text string, keep bool, pasteAllowed func() bool, owned bool) {
 	if editor, ok := destination.(interface {
-		deliver(relayDocument, string, bool, func() bool) (DeliveryStatus, bool, error)
+		deliver(relayDocument, string, bool, func() bool, bool) (DeliveryStatus, bool, error)
 	}); ok {
-		status, clipboard, err := editor.deliver(expected, text, keep, pasteAllowed)
+		status, clipboard, err := editor.deliver(expected, text, keep, pasteAllowed, owned)
 		result.Delivery, result.ClipboardHandled = status, clipboard
 		result.Delivered = status == DeliveryConfirmedInserted
 		result.Diagnostic.block(deliveryBlock(err), err)

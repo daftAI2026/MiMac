@@ -30,6 +30,6 @@ func (systemNative) sameIMEFocus(a, b snapshot) bool {
 	return err == nil && a.processID == b.processID && a.processStart != 0 &&
 		a.processStart == b.processStart && a.window != 0 && b.window != 0 &&
 		api.cfEqual(a.window, b.window) != 0 && a.element != 0 && b.element != 0 &&
-		api.cfEqual(a.element, b.element) != 0 && a.selection != 0 && b.selection != 0 &&
-		api.cfEqual(a.selection, b.selection) != 0
+		api.cfEqual(a.element, b.element) != 0 && ((a.selection == 0 && b.selection == 0 && b.pasteText) ||
+		(a.selection != 0 && b.selection != 0 && api.cfEqual(a.selection, b.selection) != 0))
 }

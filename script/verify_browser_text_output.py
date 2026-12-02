@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Run the production text adapter against a disposable Chrome/Electron page.
 
-No audio, account, clipboard, Return or privacy prompts. Text events target only
-the captured fixture PID. Existing browser
-profiles and windows are not used. Requires already granted Accessibility access.
+Uses an isolated profile and targets text events only to the fixture PID.
+The paste cases temporarily seed the clipboard and verify its restoration.
+Requires existing Accessibility and Post Event access.
 """
 import argparse
 from dataclasses import dataclass

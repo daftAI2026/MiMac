@@ -8,11 +8,11 @@ flowchart TD
     audio -->|TranscriptSink 返回带同一 Token 与 Text 的 Transcript| final["正常完成通路取得模型定稿"]
     hexFinal["流式终态回执合并；首个正文与目标固定"] -->|首收或相同重报| final
     hexFinal -->|发布前发现正文冲突| finalConflict["结束本轮并报告错误"]
-    final --> capture["Apple / Hex / 可选 Provider 在整句就绪时绑定前台字段与可用选区"]
+    final --> capture["直连识别器 在整句就绪时绑定前台字段与可用选区"]
     capture --> tokenLease
     tokenLease -->|finishAudioPress 核对 token 仍在当前 draining 会话| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
     deliver -->|原生路由可用| insert["复核字段与选区；一次原生写入"]
-    deliver -->|AX 预检明确缺少直写能力；已验证聚焦的非保护编辑器| paste["串行借用可完整还原的剪贴板；写入纯文本和租约"]
+    deliver -->|自有正文且 AX 无可用写入；允许通过围栏的前台容器| paste["串行借用可完整还原的剪贴板；写入纯文本和租约"]
     paste -->|无法完整物化或存在文件承诺| pending
     paste -->|直接定稿复核焦点、非安全输入、Post Event 与租约| post["向同一 PID 发送一次 Cmd+V"]
     post -->|有界等待| restore["按同代次与租约还原；逐项校验原字节，用户新复制优先"]
@@ -27,6 +27,7 @@ flowchart TD
     checkAX -->|确认改变，含 setter 报错| cleanup
     checkAX -->|已发送但无法确认改变| receipt
     insert -->|其他原生路径完成| cleanup["释放目标；结束投递"]
+    imeSlot["本地输入槽完成定稿"] -->|退槽后复核原进程、窗口、元素及可用选区| deliver
     tokenLease -->|会话关闭| release["共享 handoff 序列化关闭与投递，再退役 token"]
     final -->|旧 token 迟到| oldHistory["只结算原 token 的记录；不写入新按键目标"]
     audio -->|桌面输入法自己处理组字| ime["输入法向其文本客户端提交；MiMac 无 provider final"]
@@ -51,7 +52,7 @@ flowchart TD
     opaque --> history["听写记录"]
     settlement --> history
     relay -->|原生路由可用| insert
-    relay -->|满足粘贴条件| paste
+    relay -->|满足原编辑证据；停读且逐字段证实无提交的整句可用自有正文策略| paste
     paste -->|Relay 同样复核焦点、权限与租约| relayGuard["旧字段未出现新提交；目标值和选区一致"]
     relayGuard -->|全部复核通过| post
     relayGuard -->|证据变化| pending

@@ -103,3 +103,23 @@ func TestIMECaptureBindsFinalLeaseAfterLongPress(t *testing.T) {
 		})
 	}
 }
+
+func (n *imeLeaseNative) paste(s snapshot, text string, _ bool, _ func() bool) error {
+	return n.insert(s, text)
+}
+
+func TestIMECaptureDeliversWithoutAXSelection(t *testing.T) {
+	n := &imeLeaseNative{
+		now:    time.Now(),
+		editor: snapshot{processID: 101, processStart: 45, element: 202, window: 203, pasteText: true},
+	}
+	origin, err := captureIMEDictationFocus(n, 101)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer origin.Close()
+	handled, err := origin.InsertFinal("定稿", false, nil)
+	if err != nil || !handled || len(n.insertCalls) != 1 || n.insertCalls[0] != "定稿" {
+		t.Fatalf("window-only target: handled=%v, writes=%v, err=%v", handled, n.insertCalls, err)
+	}
+}

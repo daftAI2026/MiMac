@@ -142,6 +142,9 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	if request.pid > 0 && frontPID != request.pid {
 		return snapshot{}, ErrTargetChanged
 	}
+	if request.ownedText && !externalPasteApplication(frontPID) {
+		return snapshot{}, ErrNotEditable
+	}
 	element, elementPID, err := focusedElementWithTimeout(api, frontPID, request.axTimeout)
 	if request.pid > 0 && request.prepareEditor &&
 		(errors.Is(err, ErrNoFocusedElement) || (err == nil && focusIsContainer(api, element))) {
@@ -159,7 +162,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	}
 	state := snapshot{
 		processID: elementPID, element: element, axTimeout: request.axTimeout,
-		requireEmptyField: request.captureEmptyField, verifyAX: request.finalDelivery, focusOnly: request.focusOnly,
+		requireEmptyField: request.captureEmptyField, verifyAX: request.finalDelivery, focusOnly: request.focusOnly, ownedText: request.ownedText,
 	}
 	releaseElement := true
 	defer func() {
@@ -177,7 +180,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		return snapshot{}, err
 	}
 	if request.focusOnly {
-		if err := validateIMECaptureElement(api, element); err != nil {
+		if err := validateDeliveryFocus(api, element, state); err != nil {
 			return snapshot{}, err
 		}
 		state.window, err = pasteFocusedWindow(api, elementPID, element, request.axTimeout)
@@ -188,14 +191,10 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		if !request.finalDelivery || !errors.Is(err, ErrNotEditable) {
 			return snapshot{}, err
 		}
-		if err := validatePasteElement(api, element); err != nil {
-			return snapshot{}, err
-		}
-		state.window, err = pasteFocusedWindow(api, elementPID, element, request.axTimeout)
-		if err != nil {
-			return snapshot{}, err
-		}
 		state.pasteText = true
+		if err := validateDeliveryFocus(api, element, state); err != nil {
+			return snapshot{}, err
+		}
 	}
 	if request.finalDelivery || request.focusOnly {
 		state.processStart = runningApplicationStart(elementPID)
@@ -235,6 +234,10 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		state.marker, state.unicodeText, err = textCapability(api, element)
 		if err != nil {
 			return snapshot{}, err
+		}
+		if state.ownedText && state.unicodeText {
+			// Marker-only editors have no usable AX replacement operation.
+			state.unicodeText, state.pasteText = false, true
 		}
 	}
 	releaseMarker := true
@@ -856,6 +859,16 @@ func (api *nativeAPI) nodeProtection(element uintptr) (bool, error) {
 			return true, nil
 		}
 	}
+	role, err := api.optionalAttribute(element, "AXRole")
+	if err != nil {
+		return false, err
+	}
+	if role != 0 {
+		defer api.cfRelease(role)
+		if api.cfGetTypeID(role) != api.cfStringGetTypeID() || api.stringEquals(role, "AXSecureTextField") {
+			return true, nil
+		}
+	}
 	protected, _, err := api.boolAttribute(element, "AXContainsProtectedContent")
 	return protected, err
 }
@@ -1039,15 +1052,7 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		return err
 	}
 	defer api.cfRelease(element)
-	if expected.focusOnly {
-		if err := validateIMECaptureElement(api, element); err != nil {
-			return err
-		}
-	} else if expected.pasteText {
-		if err := validatePasteElement(api, element); err != nil {
-			return err
-		}
-	} else if err := validateEditableElement(api, element); err != nil {
+	if err := validateDeliveryFocus(api, element, expected); err != nil {
 		return err
 	}
 	selection, err := selectedRangeIfAvailable(api, element, expected.pasteText || expected.focusOnly)

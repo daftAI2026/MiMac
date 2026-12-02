@@ -109,7 +109,7 @@ func (r *relayTarget) settleSuffix(field *relayField, full string, write, keep b
 			actual, err := field.editor.read()
 			return err == nil && actual == expected && readRelayInput(field.editor) == input
 		}
-		deliverRelayText(&result, field.editor, expected, suffix, keep, guard)
+		deliverRelayText(&result, field.editor, expected, suffix, keep, guard, false)
 		switch {
 		case result.Delivered:
 			result.Suffix = SuffixInserted

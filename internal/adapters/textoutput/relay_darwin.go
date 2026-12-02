@@ -387,12 +387,12 @@ func (e *axRelayEditor) stillFocused() bool {
 }
 
 func (e *axRelayEditor) insert(expected relayDocument, text string, keep bool, pasteAllowed func() bool) (bool, bool) {
-	status, clipboard, _ := e.deliver(expected, text, keep, pasteAllowed)
+	status, clipboard, _ := e.deliver(expected, text, keep, pasteAllowed, false)
 	return status == DeliveryConfirmedInserted, clipboard
 }
 
-func (e *axRelayEditor) deliver(expected relayDocument, text string, keep bool, guard func() bool) (DeliveryStatus, bool, error) {
-	target, err := CaptureFinalDictationTarget()
+func (e *axRelayEditor) deliver(expected relayDocument, text string, keep bool, guard func() bool, owned bool) (DeliveryStatus, bool, error) {
+	target, err := captureFinalDictationTarget(owned)
 	if err != nil {
 		return DeliveryBlockedBeforeSend, false, err
 	}
