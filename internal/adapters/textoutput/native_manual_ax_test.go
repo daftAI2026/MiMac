@@ -165,3 +165,19 @@ func TestManualAccessibilityFocusWaitCancellationAndSafetyGates(t *testing.T) {
 		})
 	}
 }
+
+func TestChromiumEnhancedRequestCanApplyDespiteNotImplemented(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int32
+		want bool
+	}{
+		{"AXEnhancedUserInterface", axErrorNotImplemented, true},
+		{"AXEnhancedUserInterface", axErrorAttrUnsupported, false},
+		{"AXManualAccessibility", axErrorNotImplemented, false},
+	} {
+		if got := rendererRequestMayHaveApplied(tc.name, nativeAXError("enable renderer accessibility", tc.code)); got != tc.want {
+			t.Errorf("%s code=%d: received=%t, want %t", tc.name, tc.code, got, tc.want)
+		}
+	}
+}

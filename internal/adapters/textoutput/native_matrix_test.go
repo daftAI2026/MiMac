@@ -334,15 +334,20 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				}
 				defer target.Close()
 				clipboard, err := target.InsertFinal(matrixText, false)
-				if err != nil || clipboard {
+				if (err != nil && !errors.Is(err, ErrSentUnverified)) || clipboard {
 					t.Fatalf("final browser delivery status=%s, used clipboard=%t: %v", deliveryStatus(err), clipboard, err)
 				}
 				final := command(t, "snapshot", kind)
+				deadline := time.Now().Add(time.Second)
+				for final.value(kind) != matrixValue(kind, matrixText) && time.Now().Before(deadline) {
+					time.Sleep(20 * time.Millisecond)
+					final = command(t, "snapshot", kind)
+				}
 				if final.value(kind) != matrixValue(kind, matrixText) || final.Web["pasteCount"] != "0" ||
 					final.Web["enterCount"] != "0" || final.Other != "untouched" {
 					t.Fatal("final browser delivery did not replace the original selection exactly once")
 				}
-				t.Logf("Unicode selected-range replacement: %s", deliveryStatus(err))
+				t.Logf("Unicode selected-range replacement independently verified by DOM; adapter receipt=%s", deliveryStatus(err))
 			})
 		}
 

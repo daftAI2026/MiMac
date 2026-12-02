@@ -55,10 +55,7 @@ func awaitTextReadback(api *nativeAPI, state snapshot, before relayDocument, tex
 	added := utf16.Encode([]rune(text))
 	for deadline := time.Now().Add(pasteReadWindow); time.Now().Before(deadline); {
 		actual, ok := pasteReadback(api, state)
-		if !ok {
-			return false
-		}
-		if before.value != actual.value && relayReplacementValueMatches(before, actual, added) {
+		if ok && before.value != actual.value && relayReplacementValueMatches(before, actual, added) {
 			return true
 		}
 		time.Sleep(10 * time.Millisecond)

@@ -321,15 +321,20 @@ func prepareRendererForFrontmostWindow(ctx context.Context, api *nativeAPI, pid 
 		return 0, 0, err
 	}
 	rendererSwitch := rendererSwitchForProcess(pid)
-	if err := enableRendererAX(api, root, rendererSwitch, validateOriginalWindow); err != nil {
-		return 0, 0, err
+	requestErr := enableRendererAX(api, root, rendererSwitch, validateOriginalWindow)
+	if requestErr != nil && !rendererRequestMayHaveApplied(rendererSwitch, requestErr) {
+		return 0, 0, requestErr
 	}
 
 	if !wait {
 		if err := validateOriginalWindow(); err != nil {
 			return 0, 0, err
 		}
-		return focusedElementWithTimeout(api, pid, relayAXTimeout)
+		element, owner, readErr := focusedElementWithTimeout(api, pid, relayAXTimeout)
+		if readErr != nil {
+			return 0, 0, errors.Join(requestErr, readErr)
+		}
+		return element, owner, nil
 	}
 	// The renderer may publish its tree asynchronously. Retry reads only
 	// for this PID and original AXFocusedWindow; audio stays on its own worker.
@@ -338,7 +343,7 @@ func prepareRendererForFrontmostWindow(ctx context.Context, api *nativeAPI, pid 
 		// Chromium debounces requests for two seconds before publishing its renderer AX tree.
 		waitLimit = 3 * time.Second
 	}
-	return waitForRendererAccessibilityElement(
+	element, owner, readErr := waitForRendererAccessibilityElement(
 		ctx, waitLimit,
 		validateOriginalWindow,
 		func() (uintptr, int32, error) {
@@ -350,6 +355,10 @@ func prepareRendererForFrontmostWindow(ctx context.Context, api *nativeAPI, pid 
 			return element, owner, err
 		},
 	)
+	if readErr != nil {
+		return 0, 0, errors.Join(requestErr, readErr)
+	}
+	return element, owner, nil
 }
 
 func waitForRendererAccessibilityElement(

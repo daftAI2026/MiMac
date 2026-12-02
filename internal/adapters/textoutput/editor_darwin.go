@@ -138,3 +138,11 @@ func enableRendererAX(api *nativeAPI, root uintptr, name string, stillOriginal f
 	}
 	return nil
 }
+
+// Chromium handles the activation request before forwarding it to AppKit.
+// The forwarded call can report notImplemented while the renderer's delayed
+// activation is pending. Only a later focused-element read proves success.
+func rendererRequestMayHaveApplied(name string, err error) bool {
+	var ax *axCallError
+	return name == "AXEnhancedUserInterface" && errors.As(err, &ax) && ax.code == axErrorNotImplemented
+}
