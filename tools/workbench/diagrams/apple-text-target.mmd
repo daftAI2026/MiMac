@@ -6,12 +6,14 @@ flowchart TD
     press -.->|新按键仅替换未绑定 pending；已绑定 token 的记录状态独立保留| pendingTarget
     audio --> preview["按会话更新临时字幕"]
     audio -->|TranscriptSink 返回带同一 Token 与 Text 的 Transcript| final["正常完成通路取得模型定稿"]
+    hexFinal["流式终态回执合并；首个正文与目标固定"] -->|首收或相同重报| final
+    hexFinal -->|发布前发现正文冲突| finalConflict["结束本轮并报告错误"]
     final --> capture["Apple / Hex / 可选 Provider 在整句就绪时绑定前台字段与可用选区"]
     capture --> tokenLease
     tokenLease -->|finishAudioPress 核对 token 仍在当前 draining 会话| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
     deliver -->|原生路由可用| insert["复核字段与选区；一次原生写入"]
     deliver -->|AX 预检明确缺少直写能力；已验证普通文本框| paste["串行读取完整剪贴板快照；写入纯文本和租约"]
-    paste -->|再验焦点、非安全输入、Post Event 与租约| post["向同一 PID 发送一次 Cmd+V"]
+    paste -->|直接定稿复核焦点、非安全输入、Post Event 与租约| post["向同一 PID 发送一次 Cmd+V"]
     post -->|有界等待| restore["仍持有同一代次与租约时按偏好还原或保留本句"]
     paste -->|发送前未通过复核| pending
     paste -->|发送前失败且仍持有租约| restore
@@ -24,7 +26,15 @@ flowchart TD
     final -->|旧 token 迟到| oldHistory["只结算原 token 的记录；不写入新按键目标"]
     audio -->|桌面输入法自己处理组字| ime["输入法向其文本客户端提交；MiMac 无 provider final"]
     ime -.->|经该编辑器支持| marked["只读标记范围，供本次点阵字幕"]
-    commitObserver["编辑器已提交文字的兼容观察"] --> observedEditor["标记 observed_editor；仅记录观察，不重投"]
+    ime --> commitObserver["观察本轮字段、原选区和已提交内容"]
+    commitObserver --> observedEditor["同一最终框已确认提交；标记 observed_editor"]
+    commitObserver -->|旧提交归属或焦点不明| pending
+    commitObserver -->|本机兜底且旧字段可证实；源提交如需迁移已确认撤回| relay["绑定最终字段；复用单次投递"]
+    relay -->|原生路由可用| insert
+    relay -->|满足粘贴条件| paste
+    paste -->|Relay 同样复核焦点、权限与租约| relayGuard["旧字段未出现新提交；目标值和选区一致"]
+    relayGuard -->|全部复核通过| post
+    relayGuard -->|证据变化| pending
     observe["Doubao ObserveDictationSelection"] --> observeWorker["后台绑定原 PID；prepareEditor=false"]
     observeWorker --> readOnly["只读 Capture；不启用 AX"]
     recovery["通用 Capture / CaptureCurrentSelection"] --> readOnly

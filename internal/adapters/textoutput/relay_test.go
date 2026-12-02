@@ -9,6 +9,8 @@ type relayFixture struct {
 	doc              relayDocument
 	secure           bool
 	writes, removals int
+	beforePaste      func()
+	keepClipboard    bool
 }
 
 func (f *relayFixture) same(other relayEditor) bool { return f == other }
@@ -30,13 +32,21 @@ func (f *relayFixture) remove(before, current relayDocument, text string, destin
 	f.removals++
 	return true
 }
-func (f *relayFixture) insert(expected relayDocument, text string) bool {
+func (f *relayFixture) insert(expected relayDocument, text string, keep bool, pasteAllowed func() bool) (bool, bool) {
 	if f.secure || f.doc != expected {
-		return false
+		return false, false
+	}
+	paste := f.beforePaste != nil
+	if paste {
+		f.keepClipboard = keep
+		f.beforePaste()
+		if !pasteAllowed() {
+			return false, true
+		}
 	}
 	f.doc.value += text
 	f.writes++
-	return true
+	return true, paste
 }
 func (f *relayFixture) close()                       {}
 func (f *relayFixture) verifyDraft(int, string) bool { return false }
@@ -94,10 +104,42 @@ func TestDictationRelay(t *testing.T) {
 			if tc.commit {
 				fallback = ""
 			}
-			result := relay.settle(fallback, !tc.superseded)
+			result := relay.settle(fallback, !tc.superseded, false)
 			if result.Text != sentence || result.Delivered != tc.wantDelivered || a.doc.value != tc.wantA ||
 				b.doc.value != tc.wantB || a.removals != tc.removals || a.writes+b.writes != tc.writes {
 				t.Fatalf("result=%+v, A=%+v, B=%+v", result, a, b)
+			}
+		})
+	}
+}
+
+func TestDictationRelayPasteRequiresEstablishedOldDocument(t *testing.T) {
+	const sentence = "新一句"
+	for _, tc := range []struct {
+		name                    string
+		unreadable, lateCommit  bool
+		wantPaste, wantDelivery bool
+	}{
+		{name: "verified source and paste destination", wantPaste: true, wantDelivery: true},
+		{name: "unreadable old commit", unreadable: true},
+		{name: "old commit during clipboard preparation", lateCommit: true, wantPaste: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &relayFixture{doc: relayDocument{value: "旧", start: 1, unreadableValue: tc.unreadable}}
+			b := &relayFixture{beforePaste: func() {
+				if tc.lateCommit {
+					a.doc.value += sentence
+				}
+			}}
+			var relay relayTarget
+			ctx := context.Background()
+			relay.observe(ctx, a, false)
+			relay.observe(ctx, b, false)
+			relay.observe(ctx, b, true)
+			result := relay.settle(sentence, true, true)
+			if result.Text != sentence || result.Delivered != tc.wantDelivery || result.ClipboardHandled != tc.wantPaste ||
+				b.keepClipboard != tc.wantPaste || (b.writes == 1) != tc.wantDelivery || a.removals != 0 {
+				t.Fatalf("result=%+v old=%+v destination=%+v", result, a, b)
 			}
 		})
 	}

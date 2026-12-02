@@ -24,7 +24,7 @@ type relayEditor interface {
 	read() (relayDocument, error)
 	verifyDraft(int, string) bool
 	remove(relayDocument, relayDocument, string, relayEditor, relayDocument) bool
-	insert(relayDocument, string) bool
+	insert(expected relayDocument, text string, keep bool, pasteAllowed func() bool) (delivered, clipboardHandled bool)
 	close()
 }
 
@@ -43,9 +43,10 @@ type relayTarget struct {
 }
 
 type DictationRelayResult struct {
-	Text      string
-	Observed  bool
-	Delivered bool
+	Text             string
+	Observed         bool
+	Delivered        bool
+	ClipboardHandled bool
 }
 
 func (r *relayTarget) observe(ctx context.Context, focus relayEditor, released bool) {
@@ -146,7 +147,7 @@ func relayReplacementValueMatches(before, after relayDocument, added []uint16) b
 		slices.Equal(next[at:afterEnd], added) && slices.Equal(next[afterEnd:], source[end:])
 }
 
-func (r *relayTarget) settle(fallback string, write bool) DictationRelayResult {
+func (r *relayTarget) settle(fallback string, write, keep bool) DictationRelayResult {
 	result := DictationRelayResult{Text: fallback}
 	var committed *relayField
 	var committedText string
@@ -188,7 +189,25 @@ func (r *relayTarget) settle(fallback string, write bool) DictationRelayResult {
 			return result
 		}
 	}
-	result.Delivered = destination.editor.insert(destination.current, result.Text)
+	// A native IME can settle while the paste transaction materializes the
+	// clipboard. Revalidate the observed source documents before posting.
+	pasteAllowed := func() bool {
+		for _, field := range r.fields {
+			actual, err := field.editor.read()
+			if err != nil || actual.composing {
+				return false
+			}
+			expected := field.current
+			if field == committed {
+				expected = field.before // remove already verified the rollback
+			}
+			if !relayUnchanged(expected, actual) || (field == destination && actual != expected) {
+				return false
+			}
+		}
+		return true
+	}
+	result.Delivered, result.ClipboardHandled = destination.editor.insert(destination.current, result.Text, keep, pasteAllowed)
 	return result
 }
 
@@ -265,13 +284,13 @@ func (r *DictationRelay) Observed() bool {
 
 // Settle is called by the owner after Done. The latest press may revalidate
 // live fields; a superseded press uses only its frozen evidence.
-func (r *DictationRelay) Settle(fallback string, current bool) DictationRelayResult {
+func (r *DictationRelay) Settle(fallback string, current, keep bool) DictationRelayResult {
 	if r.settled {
 		return DictationRelayResult{}
 	}
 	r.settled = true
 	if !current || r.target.focus == nil {
-		return r.target.settle(fallback, false)
+		return r.target.settle(fallback, false, false)
 	}
 	final := r.target.focus
 	selection := final.current
@@ -281,11 +300,11 @@ func (r *DictationRelay) Settle(fallback string, current bool) DictationRelayRes
 			editor.close()
 		}
 		r.target.focus = nil
-		return r.target.settle(fallback, false)
+		return r.target.settle(fallback, false, false)
 	}
 	r.target.observe(context.Background(), editor, true)
 	sameSelection := final.current.start == selection.start && final.current.length == selection.length
-	return r.target.settle(fallback, sameSelection)
+	return r.target.settle(fallback, sameSelection, keep)
 }
 
 func (r *DictationRelay) Close() {

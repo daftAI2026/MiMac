@@ -254,21 +254,24 @@ func relayHasFocus(field markedTextField) bool {
 	return same && status == MarkedTextWatchActive
 }
 
-func (e *axRelayEditor) insert(expected relayDocument, text string) bool {
-	target, err := CaptureFocusedDictationTarget()
+func (e *axRelayEditor) insert(expected relayDocument, text string, keep bool, pasteAllowed func() bool) (bool, bool) {
+	target, err := CaptureFinalDictationTarget()
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer target.Close()
 	if target.target == nil || !target.target.native.sameField(target.target.snapshot, snapshot{processID: e.pid, element: e.element}) ||
 		!e.matchesFocused(expected) {
-		return false
+		return false, false
 	}
 	// Native Insert validates the field and selection again immediately before
 	// making its one-shot request. Verify that the actual destination changed.
-	if target.Insert(text) != nil {
-		return false
+	clipboardHandled, err := target.target.insertFinalGuarded(text, keep, pasteAllowed)
+	if err != nil && !errors.Is(err, errReplacementAccepted) && !errors.Is(err, ErrInsertionUnconfirmed) {
+		return false, clipboardHandled
 	}
 	actual, err := e.read()
-	return err == nil && !actual.composing && relayReplacementValueMatches(expected, actual, utf16.Encode([]rune(text)))
+	delivered := err == nil && !actual.composing && !actual.unreadableValue &&
+		relayReplacementValueMatches(expected, actual, utf16.Encode([]rune(text)))
+	return delivered, clipboardHandled
 }

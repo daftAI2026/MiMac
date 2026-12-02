@@ -13,27 +13,30 @@ import (
 )
 
 type readyDictationRelay struct {
-	done   chan struct{}
-	native string
-	writes []string
-	closed bool
-	target bool
-	calls  int
+	done             chan struct{}
+	native           string
+	writes           []string
+	closed           bool
+	target           bool
+	calls            int
+	clipboardHandled bool
+	sawKeep          bool
 }
 
 func (*readyDictationRelay) Stop()                   {}
 func (r *readyDictationRelay) Done() <-chan struct{} { return r.done }
 func (r *readyDictationRelay) Observed() bool        { return r.native != "" }
 func (r *readyDictationRelay) Close()                { r.closed = true }
-func (r *readyDictationRelay) Settle(text string, current bool) textoutput.DictationRelayResult {
+func (r *readyDictationRelay) Settle(text string, current, keep bool) textoutput.DictationRelayResult {
 	r.calls++
+	r.sawKeep = keep
 	if r.native != "" {
 		return textoutput.DictationRelayResult{Text: r.native, Observed: true, Delivered: true}
 	}
 	if current && r.target {
 		r.writes = append(r.writes, text)
 	}
-	return textoutput.DictationRelayResult{Text: text, Delivered: current && r.target}
+	return textoutput.DictationRelayResult{Text: text, Delivered: current && r.target, ClipboardHandled: r.clipboardHandled}
 }
 
 func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
@@ -173,5 +176,22 @@ func TestRelayCaptionReturnsToLocalAfterNativeDraft(t *testing.T) {
 	feed.allowLocal(ctx, first, true)
 	if got := feed.Snapshot(next); got != (voiceInterimDraft{}) {
 		t.Fatalf("old caption reached next press: %+v", got)
+	}
+}
+
+func TestDictationRelayPasteOwnsClipboardRetention(t *testing.T) {
+	s := &shell{}
+	s.preferencesState.value.CopyDictationToClipboard = true
+	s.clipboardWrite = func(string) error {
+		t.Fatal("relay settlement attempted another clipboard write")
+		return nil
+	}
+	p := s.beginHistoryPress(xiaomiRouteSessionToken(t, 1))
+	p.released.Store(true)
+	observer := &readyDictationRelay{clipboardHandled: true}
+	p.relay, s.relayPress = observer, p
+	s.completeAudioRelay(p, "保留整句", nil, true)
+	if !observer.sawKeep || s.clipboardPress != nil || s.uninsertedDictation != "保留整句" {
+		t.Fatalf("keep=%v, pending clipboard=%v, available=%q", observer.sawKeep, s.clipboardPress != nil, s.uninsertedDictation)
 	}
 }

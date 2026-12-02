@@ -432,3 +432,66 @@ func hexRouteTestTokens(t *testing.T, count int) []bridge.SessionToken {
 var _ hexStream = (*hexRouteTestStream)(nil)
 var _ hexStreamClient = (*hexRouteTestClient)(nil)
 var _ audiosession.Source = (*hexRouteTestSource)(nil)
+
+func TestDirectHexFinalReceiptsKeepFirstTextAndTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		httpFirst bool
+		first     string
+		second    string
+	}{
+		{name: "HTTP then matching SSE", httpFirst: true, first: "first", second: "first"},
+		{name: "HTTP then conflicting SSE", httpFirst: true, first: "first", second: "different"},
+		{name: "HTTP empty then conflicting SSE", httpFirst: true, second: "different"},
+		{name: "SSE then conflicting HTTP", first: "first", second: "different"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			atFirst, later := &transcriptTargetTestStub{}, &transcriptTargetTestStub{}
+			focus, captures := atFirst, 0
+			target := &directTranscript{capture: func() (transcriptTarget, error) {
+				captures++
+				return focus, nil
+			}}
+			defer target.Close()
+			stream := newHexRouteTestStream(1)
+			stream.final = tc.first
+			sink := &hexSessionSink{stream: stream, target: target}
+
+			if tc.httpFirst {
+				if err := sink.Drain(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				focus = later
+				sink.receiveEvent(hexapi.Event{Type: "final", Text: tc.second})
+			} else {
+				sink.receiveEvent(hexapi.Event{Type: "final", Text: tc.first})
+				focus = later
+				if err := sink.setFinal(tc.second); !errors.Is(err, errHexConflictingFinal) {
+					t.Fatalf("conflicting HTTP result = %v", err)
+				}
+			}
+			wantCaptures := 1
+			if tc.first == "" {
+				wantCaptures = 0
+			}
+			if captures != wantCaptures || sink.finalText != tc.first {
+				t.Fatalf("captures=%d, first final=%q", captures, sink.finalText)
+			}
+			// Replaying the accepted text cannot clear a conflict.
+			sink.receiveEvent(hexapi.Event{Type: "final", Text: tc.first})
+			text, present, err := sink.Transcript()
+			if tc.first != tc.second {
+				if !errors.Is(err, errHexConflictingFinal) || present || text != "" {
+					t.Fatalf("conflicting receipt published: %q, %v, %v", text, present, err)
+				}
+				return
+			}
+			if err != nil || !present || text != tc.first {
+				t.Fatalf("matching receipt = %q, %v, %v", text, present, err)
+			}
+			if err := target.Insert(text); err != nil || len(atFirst.inserted()) != 1 || len(later.inserted()) != 0 {
+				t.Fatalf("first delivery = %v, first=%v, later=%v", err, atFirst.inserted(), later.inserted())
+			}
+		})
+	}
+}

@@ -203,7 +203,7 @@ func (f *pasteTargetFixture) insert(snapshot, string) error {
 	return f.axErr
 }
 
-func (f *pasteTargetFixture) paste(_ snapshot, _ string, _ bool) error {
+func (f *pasteTargetFixture) paste(_ snapshot, _ string, _ bool, _ func() bool) error {
 	f.pasteCalls++
 	return f.focusErr
 }

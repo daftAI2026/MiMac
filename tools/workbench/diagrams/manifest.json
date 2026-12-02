@@ -183,7 +183,7 @@
   {
     "id": "apple-text-target",
     "title": "听写、字幕与最终文字投递",
-    "summary": "Apple/Hex 收音与识别独立于输入焦点。开始时可后台准备辅助引用，共享 target handoff 在 Prepare 按 SessionToken 保留 target lease；新按键只替换未绑定 pending，已绑定会话的历史状态独立保留。audiosession TranscriptSink 以同一 token 返回模型定稿，最终文字到达时读取当前前台字段和选区，再经 finishAudioPress 与同 token 路由单次写入；该通路不依赖字幕、历史或剪贴板开关。迟到结果只结算原 token，不写入新按键目标；目标关闭与投递由 handoff 序列化。直接写入可用时优先使用原生路由。仅在预检确认普通文本框缺少直写能力时启用串行粘贴事务，完整快照后复核焦点、权限和租约，向绑定 PID 发送一次 Cmd+V。还原受剪贴板所有权与保留偏好约束。目标不可用或写入结果不明时可从菜单栏主动复制。豆包与微信自行提交文字，字幕观察系统公开的当前组字；兼容编辑器观察标记为 observed_editor，不伪装 provider final，也不重投已提交文字。豆包旧进程退役后的输入上下文重连仍要求原字段、输入源和新进程身份匹配。",
+    "summary": "Apple/Hex 收音与识别独立于输入焦点。开始时可后台准备辅助引用，共享 target handoff 在 Prepare 按 SessionToken 保留 target lease；新按键只替换未绑定 pending，已绑定会话的历史状态独立保留。audiosession TranscriptSink 以同一 token 返回模型定稿，最终文字到达时读取当前前台字段和选区，再经 finishAudioPress 与同 token 路由单次写入；该通路不依赖字幕、历史或剪贴板开关。迟到结果只结算原 token，不写入新按键目标；目标关闭与投递由 handoff 序列化。直接写入可用时优先使用原生路由。仅在预检确认普通文本框缺少直写能力时启用串行粘贴事务，完整快照后复核焦点、权限和租约，向绑定 PID 发送一次 Cmd+V。还原受剪贴板所有权与保留偏好约束。目标不可用或写入结果不明时可从菜单栏主动复制。流式定稿的首个回执固定正文与目标，相同重报幂等，发布前遇到异值则报告冲突。豆包与微信自行提交文字，字幕观察系统公开的当前组字。兼容观察只有在旧字段结果可确定时才允许本机兜底进入最终投递；粘贴准备后再次核对旧字段与目标快照。确认仍在最终框的输入法提交标记为 observed_editor。豆包旧进程退役后的输入上下文重连仍要求原字段、输入源和新进程身份匹配。",
     "sourcePaths": [
       "cmd/mimac/apple_audio.go",
       "cmd/mimac/audio_sessions.go",
@@ -192,6 +192,11 @@
       "internal/adapters/textoutput/paste.go",
       "internal/adapters/textoutput/paste_darwin.go",
       "internal/adapters/textoutput/paste_test.go",
+      "internal/adapters/textoutput/relay.go",
+      "internal/adapters/textoutput/relay_darwin.go",
+      "internal/adapters/textoutput/relay_test.go",
+      "cmd/mimac/dictation_relay.go",
+      "cmd/mimac/dictation_relay_test.go",
       "internal/adapters/applespeech/applespeech.go",
       "internal/adapters/applespeech/native/AppleSpeechBridge.swift",
       "internal/adapters/textoutput/dictation.go",
@@ -209,6 +214,7 @@
       "internal/adapters/textoutput/marked_darwin.go",
       "internal/adapters/textoutput/native_other.go",
       "cmd/mimac/hex_audio.go",
+      "cmd/mimac/hex_audio_test.go",
       "cmd/mimac/direct_transcript.go",
       "cmd/mimac/direct_transcript_test.go",
       "cmd/mimac/dictation_result.go",

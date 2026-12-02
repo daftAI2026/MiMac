@@ -22,6 +22,8 @@ const (
 	hexModelUnavailableText = "请在 Hex 中启动本地识别服务并加载听写模型后重试"
 )
 
+var errHexConflictingFinal = errors.New("hex session: final receipts disagree")
+
 type hexStream interface {
 	ID() uint64
 	Partials() bool
@@ -161,6 +163,7 @@ type hexSessionSink struct {
 	readySignalled bool
 	finalPresent   bool
 	finalText      string
+	finalErr       error
 	eventErr       error
 	terminal       bool
 	finishing      bool
@@ -268,8 +271,9 @@ func (s *hexSessionSink) Drain(ctx context.Context) error {
 	}
 	if finalPresent {
 		s.finishing = true
+		finalErr := s.finalErr
 		s.mu.Unlock()
-		return nil
+		return finalErr
 	}
 	s.finishing = true
 	s.mu.Unlock()
@@ -280,10 +284,11 @@ func (s *hexSessionSink) Drain(ctx context.Context) error {
 	}
 	if !errors.Is(err, hexapi.ErrFinishTimeout) {
 		s.mu.Lock()
+		finalErr := s.finalErr
 		finalPresent = s.finalPresent
 		s.mu.Unlock()
 		if finalPresent {
-			return nil
+			return finalErr
 		}
 		return err
 	}
@@ -298,6 +303,9 @@ func (s *hexSessionSink) Drain(ctx context.Context) error {
 func (s *hexSessionSink) Transcript() (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.finalErr != nil {
+		return "", false, s.finalErr
+	}
 	if s.eventErr != nil && !s.finalPresent {
 		return "", false, s.eventErr
 	}
@@ -445,14 +453,17 @@ func (s *hexSessionSink) eventError() error {
 func (s *hexSessionSink) setFinal(text string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.finalPresent && s.finalText != text {
-		return errors.New("hex session: finish response disagrees with final event")
-	}
 	s.recordFinalLocked(text)
-	return nil
+	return s.finalErr
 }
 
 func (s *hexSessionSink) recordFinalLocked(text string) {
+	if s.finalPresent {
+		if s.finalText != text {
+			s.finalErr = errHexConflictingFinal
+		}
+		return
+	}
 	if !s.closed {
 		bindFinalTranscriptTarget(s.target, text)
 	}
@@ -469,7 +480,7 @@ func (s *hexSessionSink) finalResult() error {
 	if !s.finalPresent {
 		return errors.New("hex session: finish ended without a final transcript")
 	}
-	return nil
+	return s.finalErr
 }
 
 func (s *hexSessionSink) signalReadyLocked() {

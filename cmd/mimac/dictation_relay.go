@@ -20,7 +20,7 @@ type dictationRelayObserver interface {
 	Stop()
 	Done() <-chan struct{}
 	Observed() bool
-	Settle(string, bool) textoutput.DictationRelayResult
+	Settle(string, bool, bool) textoutput.DictationRelayResult
 	Close()
 }
 
@@ -142,7 +142,10 @@ func (s *shell) completeAudioRelay(p *historyPress, fallback string, err error, 
 		state := s.coordinator.core.Snapshot()
 		current = !state.HasSession || state.Session.Token == p.token
 	}
-	result := p.relay.Settle(fallback, current && allowDelivery)
+	result := p.relay.Settle(fallback, current && allowDelivery, s.shouldKeepFinalOnClipboard(p))
+	if result.ClipboardHandled && s.clipboardPress == p {
+		s.clipboardPress = nil
+	}
 	if strings.TrimSpace(result.Text) == "" {
 		return
 	}

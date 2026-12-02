@@ -163,10 +163,14 @@ func (t *Target) Insert(text string) error {
 }
 
 type pasteNative interface {
-	paste(snapshot, string, bool) error
+	paste(snapshot, string, bool, func() bool) error
 }
 
 func (t *Target) insertFinal(text string, keep bool) (bool, error) {
+	return t.insertFinalGuarded(text, keep, nil)
+}
+
+func (t *Target) insertFinalGuarded(text string, keep bool, pasteAllowed func() bool) (bool, error) {
 	if t == nil {
 		return false, ErrClosed
 	}
@@ -193,7 +197,7 @@ func (t *Target) insertFinal(text string, keep bool) (bool, error) {
 		if !ok {
 			return true, ErrUnsupportedTarget
 		}
-		err := paster.paste(t.snapshot, text, keep)
+		err := paster.paste(t.snapshot, text, keep, pasteAllowed)
 		if err != nil && !errors.Is(err, ErrTargetChanged) {
 			err = errors.Join(ErrInsertionUnconfirmed, err)
 		}

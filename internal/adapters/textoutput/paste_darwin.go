@@ -17,12 +17,15 @@ const pasteReadWindow = 100 * time.Millisecond
 
 var finalPasteTransaction = pasteTransaction{wait: func() { time.Sleep(pasteReadWindow) }}
 
-func (systemNative) paste(state snapshot, text string, keep bool) error {
+func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed func() bool) error {
 	api, err := loadNativeAPI()
 	if err != nil {
 		return err
 	}
 	check := func() error {
+		if pasteAllowed != nil && !pasteAllowed() {
+			return ErrTargetChanged
+		}
 		if err := confirmSnapshot(api, state); err != nil {
 			return err
 		}
