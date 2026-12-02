@@ -484,3 +484,26 @@ func TestVoiceCaptionOnlyPaintsThePlateAroundShortText(t *testing.T) {
 		t.Fatal("caption plate is missing")
 	}
 }
+
+func TestVoiceCaptionFadeStopsSubmittingAtDeadline(t *testing.T) {
+	caption := &fakeVoiceCaption{}
+	token := voiceInterimTestToken(t, 1)
+	v := &voiceDotView{caption: caption, captionToken: token, captionDraft: voiceInterimDraft{Stable: "final"}}
+	now := time.Now()
+	frame := voiceOverlayFrame{Visible: true, ShowLiveText: true, Token: token, InterimStable: "final"}
+	v.syncCaption(frame, now)
+	v.syncCaption(frame, now.Add(time.Millisecond))
+	if len(caption.updates) != 1 {
+		t.Fatalf("stationary text produced %d submissions", len(caption.updates))
+	}
+	frame.Visible = false
+	v.syncCaption(frame, now)
+	for _, elapsed := range []time.Duration{voiceCaptionFade, time.Second, 2 * time.Second} {
+		if v.syncCaption(frame, now.Add(elapsed)) {
+			t.Fatal("fade kept its frame source beyond the deadline")
+		}
+	}
+	if caption.hides != 1 || len(caption.updates) != 1 {
+		t.Fatalf("post-fade submissions: %d updates, %d hides", len(caption.updates), caption.hides)
+	}
+}

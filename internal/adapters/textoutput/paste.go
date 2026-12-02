@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 )
 
 const (
@@ -42,28 +43,24 @@ type pasteRestore struct {
 
 type pasteTransaction struct {
 	mu      sync.Mutex
+	queued  atomic.Int64
 	serial  uint64
 	pending *pasteRestore
 	wait    func()
 }
 
 func (p *pasteTransaction) run(board pasteboard, text string, keep bool, check func() error, post func() error) error {
+	p.queued.Add(1)
 	p.mu.Lock()
+	p.queued.Add(-1)
 	defer p.mu.Unlock()
 
 	if err := check(); err != nil {
-		return err
+		return errors.Join(err, p.restore(board))
 	}
-	if err := p.restore(board); err != nil {
-		return err
-	}
-	before := board.changeCount()
-	original, err := board.readItems()
+	before, original, err := p.borrow(board)
 	if err != nil {
 		return err
-	}
-	if board.changeCount() != before {
-		return errPasteboardChanged
 	}
 
 	p.serial++
@@ -78,9 +75,8 @@ func (p *pasteTransaction) run(board pasteboard, text string, keep bool, check f
 	if err != nil {
 		if owned != before && !errors.Is(err, errPasteboardChanged) {
 			p.pending = &pasteRestore{count: owned, items: original}
-			return errors.Join(err, p.restore(board))
 		}
-		return err
+		return errors.Join(err, p.restore(board))
 	}
 	p.pending = &pasteRestore{count: owned, lease: lease, items: original}
 	if err := check(); err != nil {
@@ -98,7 +94,31 @@ func (p *pasteTransaction) run(board pasteboard, text string, keep bool, check f
 		p.pending = nil
 		return nil
 	}
+	// Leave the original snapshot with a queued successor. Once this target's
+	// read window ends, the next payload may replace ours directly.
+	if p.queued.Load() != 0 {
+		return nil
+	}
 	return p.restore(board)
+}
+
+func (p *pasteTransaction) borrow(board pasteboard) (int, []pasteboardItem, error) {
+	if pending := p.pending; pending != nil && pending.lease != "" && board.owns(pending.count, pending.lease) {
+		return pending.count, pending.items, nil
+	}
+	// Resolve a previous partial write or drop a lease lost to a fresh copy.
+	if err := p.restore(board); err != nil {
+		return 0, nil, err
+	}
+	before := board.changeCount()
+	items, err := board.readItems()
+	if err != nil {
+		return 0, nil, err
+	}
+	if board.changeCount() != before {
+		return 0, nil, errPasteboardChanged
+	}
+	return before, items, nil
 }
 
 func (p *pasteTransaction) restore(board pasteboard) error {

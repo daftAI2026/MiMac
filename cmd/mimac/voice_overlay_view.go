@@ -16,6 +16,15 @@ const voiceOverlaySlot = 160
 const voiceOverlayHeight = voiceOverlaySlot + int(2*windowInset)
 const voiceOverlayFrameInterval = time.Second / 30
 
+func voiceHUDPanel(title string, width, height int, draw *ui.Content) mygo.WindowOptions {
+	// MyGo's Panel supplies the native nonactivating all-Spaces policy.
+	return mygo.WindowOptions{
+		Title: title, Width: width, Height: height, Content: draw,
+		UseContentSize: true, Panel: true, PanelPointerOnly: true, IgnoreMouseEvents: true,
+		Frameless: true, Transparent: true, Hidden: true, DisableResize: true, DisableShadow: true,
+	}
+}
+
 // MyGo owns the nonactivating panel and frame scheduling. The native adapter
 // owns only the material view inside it, never microphone or session state.
 type voiceOverlayNative interface {
@@ -35,17 +44,13 @@ type mygoVoiceOverlay struct {
 	trace           *voiceOverlayTrace
 	visible, closed bool
 	inputAttached   bool // Native observer resource, independent of window visibility.
+	nativeVisible   bool // A failed show may also need a matching native hide.
+	meters          siriglass.Meters
 }
 
 func newVoiceOverlayView(read func() voiceOverlayFrame, failed func(error)) (voiceOverlayView, error) {
 	view := &mygoVoiceOverlay{read: read, failed: failed, frame: voiceOverlayFrame{DB: -60}}
-	view.window = mygo.NewWindow(mygo.WindowOptions{
-		Title: "MiMac 语音状态", Width: voiceOverlaySlot, Height: voiceOverlayHeight,
-		UseContentSize: true, Hidden: true, DisableResize: true, DisableShadow: true,
-		Transparent: true, Panel: true, Frameless: true,
-		Content: ui.View(view.draw),
-	})
-	view.window.SetIgnoreMouseEvents(true)
+	view.window = mygo.NewWindow(voiceHUDPanel("MiMac 语音状态", voiceOverlaySlot, voiceOverlayHeight, ui.View(view.draw)))
 	renderer, err := siriglass.Open(view.window.NativeHandle())
 	if renderer != nil {
 		view.renderer = renderer
@@ -72,10 +77,11 @@ func newVoiceOverlayView(read func() voiceOverlayFrame, failed func(error)) (voi
 }
 
 func (v *mygoVoiceOverlay) Update(frame voiceOverlayFrame) error {
+	wake := frame.Visible && (!v.visible || v.frame.Token != frame.Token || v.frame.Input.IsRecording != frame.Input.IsRecording)
 	if err := v.render(frame); err != nil {
 		return err
 	}
-	if frame.Visible {
+	if wake {
 		v.window.Invalidate()
 	}
 	return nil
@@ -96,9 +102,7 @@ func (v *mygoVoiceOverlay) render(frame voiceOverlayFrame) error {
 	// This panel is the floating scene. Scene policy belongs to the display
 	// adapter, while capture and ownership come from the current Core snapshot.
 	frame.Input.SceneMode = "island"
-	err := v.updateNative(frame)
-	v.trace.render(frame, err)
-	if err != nil {
+	if err := v.updateNative(frame); err != nil {
 		return err
 	}
 	if !v.visible || v.frame.Token != frame.Token {
@@ -131,10 +135,27 @@ func (v *mygoVoiceOverlay) updateNative(frame voiceOverlayFrame) error {
 			v.inputAttached = true
 		}
 	}
-	if err == nil {
-		err = v.renderer.UpdateMeters(true, frame.DB, siriglass.MetersFromSpectrum(frame.Spectrum))
+	if err != nil {
+		return err
 	}
-	return err
+	spectrum := frame.Spectrum
+	db := frame.DB
+	if !frame.Input.IsRecording {
+		spectrum, db = siriglass.Spectrum{}, -60
+	}
+	meters := siriglass.MetersFromSpectrum(spectrum)
+	if v.nativeVisible && v.visible && v.frame.Token == frame.Token && v.meters == meters {
+		return nil
+	}
+	v.nativeVisible = true
+	err = v.renderer.UpdateMeters(true, db, meters)
+	frame.Spectrum = spectrum
+	v.trace.render(frame, err)
+	if err != nil {
+		return err
+	}
+	v.meters = meters
+	return nil
 }
 
 func (v *mygoVoiceOverlay) clearNativeInput() error {
@@ -160,27 +181,45 @@ func (v *mygoVoiceOverlay) draw(c *ui.Context) {
 			v.failed(err)
 			return
 		}
-		if v.visible {
-			p.After(voiceOverlayFrameInterval)
+		if interval := voiceSphereFrameInterval(v.frame, c.Preferences().ReduceMotion); interval > 0 {
+			p.After(interval)
 		}
 	})
+}
+
+func voiceSphereFrameInterval(frame voiceOverlayFrame, reduce bool) time.Duration {
+	if !frame.Visible || !frame.Input.IsRecording {
+		return 0
+	}
+	if reduce {
+		return 2 * voiceOverlayFrameInterval
+	}
+	return voiceOverlayFrameInterval
 }
 
 func (v *mygoVoiceOverlay) Hide() error {
 	wasVisible, token := v.visible, v.frame.Token
 	v.visible = false
 	v.frame = voiceOverlayFrame{DB: -60}
-	if v.window != nil && !v.window.IsDestroyed() {
+	if wasVisible && v.window != nil && !v.window.IsDestroyed() {
 		v.window.Hide()
 	}
-	if !v.closed && v.renderer != nil {
-		err := errors.Join(v.clearNativeInput(), v.renderer.Update(false, -60))
-		if wasVisible {
-			v.trace.hidden(token, err)
-		}
-		return err
+	if v.closed || v.renderer == nil {
+		return nil
 	}
-	return nil
+	needsHide := wasVisible || v.inputAttached || v.nativeVisible
+	err := v.clearNativeInput()
+	if needsHide {
+		hideErr := v.renderer.Update(false, -60)
+		if hideErr == nil {
+			v.nativeVisible = false
+		}
+		err = errors.Join(err, hideErr)
+	}
+	if wasVisible {
+		v.trace.hidden(token, err)
+	}
+	return err
 }
 
 func (v *mygoVoiceOverlay) Close() error {

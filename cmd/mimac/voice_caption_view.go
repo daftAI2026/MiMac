@@ -39,12 +39,7 @@ type mygoVoiceCaptionView struct {
 
 func newVoiceCaptionView() (voiceCaptionView, error) {
 	v := &mygoVoiceCaptionView{}
-	v.window = mygo.NewWindow(mygo.WindowOptions{
-		Title: "MiMac 实时识别文字", Width: voiceCaptionWidth, Height: voiceCaptionHeight,
-		UseContentSize: true, Panel: true, PanelPointerOnly: true, IgnoreMouseEvents: true,
-		Frameless: true, Transparent: true, Hidden: true, DisableResize: true, DisableShadow: true,
-		Content: ui.View(v.draw),
-	})
+	v.window = mygo.NewWindow(voiceHUDPanel("MiMac 实时识别文字", voiceCaptionWidth, voiceCaptionHeight, ui.View(v.draw)))
 	v.window.OnClose(func(event *mygo.CloseEvent) {
 		v.visible = false
 		v.closed = true

@@ -43,7 +43,7 @@ type snapshot struct {
 	selection         uintptr
 	marker            uintptr // optional opaque selected range
 	pasteText         bool    // AX preflight proved the direct setter unavailable
-	verifyAX          bool    // verify selected-text delivery in the final route
+	verifyAX          bool    // require evidence of the final selected-text change
 	unicodeText       bool    // marker exists, but no AXTextOperation; use one whole text event
 	axTimeout         time.Duration
 	fieldEmpty        bool
@@ -153,10 +153,10 @@ func (t *Target) CheckFocus() error {
 
 // Insert sends one final, non-empty UTF-8 transcript to the captured element.
 // Empty recognition results are accepted as no-ops and do not consume the
-// one-shot insertion. A successful return means the native text request was
-// accepted; it does not prove that the target application visibly committed it.
-// An error may also occur after text was accepted (for example, if focus changed
-// before collapsing the replacement selection). Never retry the transcript.
+// one-shot insertion. Final AXSelectedText delivery requires readback evidence
+// of the replacement. Other successful routes acknowledge the native request.
+// An error can occur after insertion, for example when focus changes before
+// collapsing the replacement selection. Never retry the transcript.
 func (t *Target) Insert(text string) error {
 	_, err := t.insertFinal(text, false)
 	return err

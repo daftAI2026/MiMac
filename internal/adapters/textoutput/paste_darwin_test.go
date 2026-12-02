@@ -4,7 +4,13 @@ package textoutput
 
 import (
 	"errors"
+	"runtime"
+
+	"github.com/ebitengine/purego/cstrings"
+	"github.com/ebitengine/purego/objc"
 	"testing"
+	"unicode/utf16"
+	"unsafe"
 )
 
 func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *testing.T) {
@@ -82,6 +88,154 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 			}
 			if err := validatePasteElement(api, 3); !errors.Is(err, tc.wantError) {
 				t.Fatalf("eligibility = %v, want %v", err, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestPasteAXSetterOutcomeUsesReadback(t *testing.T) {
+	setterError := errors.New("setter reported failure")
+	readbackError := errors.New("readback unavailable")
+	for _, tc := range []struct {
+		name      string
+		set, read error
+	}{
+		{name: "success and verified"},
+		{name: "reported failure with confirmed insertion", set: setterError},
+		{name: "reported success with unchanged field", read: readbackError},
+		{name: "reported failure and unconfirmed write", set: setterError, read: readbackError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sets, reads := 0, 0
+			err := completeSelectedTextWrite(func() error {
+				sets++
+				return tc.set
+			}, func() error {
+				reads++
+				return tc.read
+			})
+			if sets != 1 || reads != 1 || (err != nil) != (tc.read != nil) ||
+				(tc.read != nil && (!errors.Is(err, ErrInsertionUnconfirmed) || !errors.Is(err, tc.read))) {
+				t.Fatalf("sets=%d reads=%d result=%v", sets, reads, err)
+			}
+		})
+	}
+}
+
+func TestPasteFilePromiseIsNeverReplaced(t *testing.T) {
+	if _, err := loadNativeAPI(); err != nil {
+		t.Fatal(err)
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(objc.RegisterName("new"))
+	defer pool.Send(objc.RegisterName("drain"))
+	rawBoard := objc.ID(objc.GetClass("NSPasteboard")).Send(objc.RegisterName("pasteboardWithUniqueName"))
+	defer rawBoard.Send(objc.RegisterName("releaseGlobally"))
+	board := nativePasteboard(rawBoard)
+	types := objc.ID(objc.GetClass("NSFilePromiseReceiver")).Send(objc.RegisterName("readableDraggedTypes"))
+	promise := cstrings.NSStringToString(types.Send(objc.RegisterName("firstObject")))
+	if promise == "" {
+		t.Fatal("AppKit has no readable file promise type")
+	}
+	snapshot := []pasteboardItem{{{kind: "public.utf8-plain-text", data: []byte("user text")}, {kind: promise, data: []byte("metadata")}}}
+	before, err := board.replace(board.changeCount(), snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	posts := 0
+	tx := pasteTransaction{wait: func() {}}
+	err = tx.run(board, "dictation", false, func() error { return nil }, func() error {
+		posts++
+		return nil
+	})
+	if !errors.Is(err, errPasteboardUnavailable) || posts != 0 || board.changeCount() != before {
+		t.Fatalf("promise borrow result=%v, posts=%d, generation=%d (want %d)", err, posts, board.changeCount(), before)
+	}
+}
+
+func TestPasteAXReadbackRequiresAChangeAtTheSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		length              int64
+		want                bool
+	}{
+		{name: "supplementary character inserted", before: "x🎙y", after: "x🎙🎙y", want: true},
+		{name: "same text already after caret", before: "x🎙y", after: "x🎙y"},
+		{name: "equal length but different original text", before: "xaby", after: "x🎙y", length: 2, want: true},
+		{name: "same selected text", before: "x🎙y", after: "x🎙y", length: 2},
+		{name: "different edited span", before: "xaby", after: "xcdy", length: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asUTF16 := func(s string) []uint16 { return utf16.Encode([]rune(s)) }
+			field := tc.before
+			selection := nativeRange{location: 1, length: tc.length}
+			var rangeRead nativeRange
+			names := map[uintptr]string{}
+			var actual string
+			const (
+				selected    = 1
+				fieldValue  = 2
+				actualValue = 3
+				expected    = 4
+				element     = 5
+				parameter   = 6
+			)
+			api := &nativeAPI{
+				axValueGetTypeID: func() uintptr { return 1 },
+				axValueGetType:   func(uintptr) uint32 { return axValueCFRange },
+				axValueGetValue: func(_ uintptr, _ uint32, out unsafe.Pointer) uint8 {
+					*(*nativeRange)(out) = selection
+					return 1
+				},
+				axValueCreate: func(_ uint32, in unsafe.Pointer) uintptr {
+					rangeRead = *(*nativeRange)(in)
+					return parameter
+				},
+				cfGetTypeID: func(value uintptr) uintptr {
+					if value == selected {
+						return 1
+					}
+					return 2
+				},
+				cfStringGetTypeID: func() uintptr { return 2 },
+				cfStringGetLength: func(uintptr) int64 { return int64(len(asUTF16(field))) },
+				cfStringCreateCString: func(_ uintptr, data *byte, _ uint32) uintptr {
+					id := uintptr(7 + len(names))
+					names[id] = readMarkedMockCString(data)
+					return id
+				},
+				cfRelease: func(uintptr) {},
+				cfEqual: func(a, b uintptr) uint8 {
+					if a == actualValue && b == expected && actual == "🎙" {
+						return 1
+					}
+					return 0
+				},
+				isSecureEventInputOn: func() uint8 { return 0 },
+				copyAttributeValue: func(_, name uintptr, out *uintptr) int32 {
+					if names[name] != "AXValue" {
+						return axErrorAttrUnsupported
+					}
+					*out = fieldValue
+					return axErrorSuccess
+				},
+				copyParameterizedValue: func(_, name, span uintptr, out *uintptr) int32 {
+					if names[name] != "AXStringForRange" || span != parameter || rangeRead != (nativeRange{1, 2}) {
+						t.Fatalf("requested range %v", rangeRead)
+					}
+					actual = string(utf16.Decode(asUTF16(field)[1:3]))
+					*out = actualValue
+					return axErrorSuccess
+				},
+			}
+			verify, err := selectedTextVerification(api, selected, "🎙", expected, func() (uintptr, error) { return element, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			field = tc.after
+			if err := verify(); (err == nil) != tc.want {
+				t.Fatalf("readback=%v, want confirmation=%t", err, tc.want)
 			}
 		})
 	}

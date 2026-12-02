@@ -88,6 +88,12 @@ func (b nativePasteboard) changeCount() int {
 }
 
 func (b nativePasteboard) readItems() ([]pasteboardItem, error) {
+	// Promise metadata alone cannot reproduce the source's ability to deliver
+	// a file. Reject these types before asking any provider to materialize data.
+	promiseTypes := objc.ID(objc.GetClass("NSFilePromiseReceiver")).Send(objc.RegisterName("readableDraggedTypes"))
+	if promiseTypes != 0 && objc.ID(b).Send(objc.RegisterName("availableTypeFromArray:"), promiseTypes) != 0 {
+		return nil, errPasteboardUnavailable
+	}
 	objects := objc.ID(b).Send(objc.RegisterName("pasteboardItems"))
 	if objects == 0 {
 		return nil, errPasteboardUnavailable
