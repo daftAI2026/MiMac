@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	cfStringEncodingUTF8 uint32 = 0x08000100
+	cfStringEncodingUTF8          uint32 = 0x08000100
 	audioTimeStampSampleTimeValid uint32 = 1 << 0
 
 	audioFormatLinearPCM             uint32 = 0x6c70636d // 'lpcm'
