@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -522,5 +523,145 @@ func TestIMECapturePreservesLayer4DeliveryStatus(t *testing.T) {
 				t.Fatalf("outcome=%s copy=%q history=%+v writes=%v", got, s.uninsertedDictation, p.pendingFinal, target.writes)
 			}
 		})
+	}
+}
+
+type captureFinalTestTarget struct {
+	writes []string
+	closed bool
+}
+
+func (d *captureFinalTestTarget) InsertFinal(text string, _ bool) (bool, error) {
+	d.writes = append(d.writes, text)
+	return false, nil
+}
+
+func (d *captureFinalTestTarget) Close() error {
+	d.closed = true
+	return nil
+}
+
+func TestIMECaptureBlurKeepsCompletePCMAndRecoversAfterRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		earlyStop bool
+		protected bool
+	}{
+		{name: "blur and write to the new window"},
+		{name: "early receiver stop and write to the new window", earlyStop: true},
+		{name: "protected new window leaves the full text to copy", protected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testIMECaptureRecovery(t, tc.earlyStop, tc.protected)
+		})
+	}
+}
+
+func testIMECaptureRecovery(t *testing.T, earlyStop, protected bool) {
+	t.Helper()
+	token := xiaomiRouteSessionToken(t, 1)
+	open, originalFocus := true, true
+	original := &captureTestTarget{open: &open}
+	finalTarget := &captureFinalTestTarget{}
+	p := &historyPress{token: token, id: "blur", text: true, audio: true, start: time.Now()}
+	p.observed, p.cancel = context.WithCancel(context.Background())
+	defer p.cancel()
+	r := newIMECaptureRelay(token, original, func() bool { return originalFocus }, func(f func()) { f() })
+	r.panel = func() { open = false }
+	s := &shell{}
+	s.preferencesState.value.KeepDictationText = true
+	s.preferencesState.value.KeepDictationAudio = true
+	s.historyJobs = newHistoryJobQueue()
+	s.audioPost = func(f func()) { f() }
+	captures := 0
+	r.finalSink = s.ownedDictationDelivery(r, func() (finalDictationTarget, error) {
+		captures++
+		if open || originalFocus || !p.released.Load() {
+			t.Fatal("delivery did not sample focus after keyboard handoff and release")
+		}
+		if protected {
+			return nil, textoutput.ErrSecureInput
+		}
+		return finalTarget, nil
+	})
+	s.stagedIMECapture = r
+	feed := &s.voiceOverlay.interim
+	feed.SetEnabled(true)
+	s.beginDictationRelay(p)
+	r.sink.Arm()
+	r.sink.ReplaceText(nil, "the first ")
+	r.sink.ReplaceText(nil, "spoken ")
+	r.sink.ReplaceText(nil, "segment")
+	r.sink.SetMarkedText(nil, "uncertain draft", ui.TextInputRange{})
+	if draft := feed.Snapshot(token); draft.Stable != "the first spoken segment" || draft.Tentative != "uncertain draft" {
+		t.Fatalf("draft = %+v", draft)
+	}
+	originalFocus = false
+	r.interrupt()
+	<-r.Done()
+	r.sink.ReplaceText(nil, "late callback")
+	if open || r.middle.Projection().Confirmed != "the first spoken segment" {
+		t.Fatal("blur did not seal the prefix and return the keyboard")
+	}
+	calls := make(chan []int16, 1)
+	const want = "the first spoken segment, followed by the rest"
+	s.relayTranscriber = func(_ context.Context, _ int, pcm []int16) (string, string, error) {
+		calls <- append([]int16(nil), pcm...)
+		return want, appleFallbackRecognizerName, nil
+	}
+	p.released.Store(true)
+	posts := make(chan func(), 1)
+	completion := audiosession.Completion{
+		Event: bridge.SourceDrained(token), SourceFinished: true, SourcePCMRead: true,
+		Recording: &audiosession.ReceiverPCM{Token: token, SampleRate: 16000, Samples: []int16{11, 22, 33}, Status: audiosession.PCMHistoryComplete},
+	}
+	if earlyStop {
+		completion.Event, completion.Err = bridge.SourceFailed(token), errCompatReceiverStopped
+		completion.ReceiverPCM, completion.Recording = completion.Recording, nil
+	}
+	s.settleAudioRelay(p, completion, func(fn func()) { posts <- fn })
+	s.storeHistoryCompletion(p, completion)
+	select {
+	case fn := <-posts:
+		fn()
+	case <-time.After(time.Second):
+		t.Fatal("recovery settlement did not finish")
+	}
+	select {
+	case pcm := <-calls:
+		if len(pcm) != 3 || pcm[0] != 11 || pcm[2] != 33 {
+			t.Fatalf("PCM = %v", pcm)
+		}
+	default:
+		t.Fatal("recovery discarded retained audio")
+	}
+	if got := s.completeAudioRelay(p, dictationFinal{text: want}, true, earlyStop); got != relaySuperseded {
+		t.Fatalf("second settlement = %v", got)
+	}
+	if captures != 1 || len(original.writes) != 0 {
+		t.Fatalf("focus sampled %d times, original writes=%v", captures, original.writes)
+	}
+	if protected {
+		if s.uninsertedDictation != want || len(finalTarget.writes) != 0 {
+			t.Fatalf("copy=%q protected writes=%v", s.uninsertedDictation, finalTarget.writes)
+		}
+	} else if len(finalTarget.writes) != 1 || finalTarget.writes[0] != want || !finalTarget.closed {
+		t.Fatalf("final target=%+v", finalTarget)
+	}
+	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		runHistoryJobForTest(t, s.historyJobs, store)
+	}
+	record, err := store.Get(p.id)
+	if err != nil || record.Transcript != want || record.TranscriptSource != dictationhistory.TranscriptSourceFallback ||
+		record.TranscriptPluginID != appleSpeechToolID || !record.HasAudio {
+		t.Fatalf("history=%+v err=%v", record, err)
+	}
+	wav, rate, wavErr := store.ReadWAV(p.id)
+	if wavErr != nil || rate != 16000 || !slices.Equal(wav[44:], []byte{11, 0, 22, 0, 33, 0}) {
+		t.Fatalf("WAV rate=%d data=%v err=%v", rate, wav, wavErr)
 	}
 }

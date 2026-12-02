@@ -10,6 +10,7 @@ import (
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictation"
 	"mimac.local/mimac/internal/dictationhistory"
 )
 
@@ -80,10 +81,13 @@ func (s *shell) beginDictationRelay(p *historyPress) {
 		}
 		return
 	}
+	p.middleSession()
 	feed.requireRelayFocus(p.token)
 	p.relay = textoutput.ObserveDictationRelay(p.released.Load, func(draft string) {
 		if !p.released.Load() {
-			feed.publishNative(p.observed, p.token, draft)
+			if projection, ok := p.middle.Receive(dictation.Event{Token: p.token, Kind: dictation.EventDraft, Text: draft}); ok {
+				feed.publishNative(p.observed, p.token, projection.Draft)
+			}
 		}
 	}, func(safe bool) {
 		safe = safe && !p.released.Load()
@@ -96,6 +100,7 @@ func (s *shell) beginDictationRelay(p *historyPress) {
 
 func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, post func(func())) {
 	if !p.released.Load() {
+		p.middleSession().ObserveCapture(dictation.CaptureSnapshot{Token: p.token, Kind: dictation.CaptureCanceled})
 		if p.cancel != nil {
 			p.cancel()
 		}
@@ -126,9 +131,11 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 	if pcm == nil {
 		pcm = c.ReceiverPCM
 	}
-	var audio *interruptedRecordingSnapshot
-	if eligible && (p.capture == nil || receiverStopped) && pcm != nil && pcm.Token == p.token {
-		audio, _ = snapshotInterruptedRecording(pcm)
+	middle := p.middleSession()
+	capture := dictation.CaptureSnapshot{Token: p.token, Kind: dictation.CaptureReleased}
+	if eligible && pcm != nil && pcm.Token == p.token && pcm.SampleRate == 16000 && hasRetainedInterruptedRecording(pcm) {
+		capture.SampleRate, capture.Complete = pcm.SampleRate, true
+		capture.PCM = append([]int16(nil), pcm.Samples...)
 	}
 	transcribe := s.dictationFallback()
 	gate := s.dictationRecoveryGate()
@@ -146,17 +153,23 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		}
 		var final dictationFinal
 		var err error
-		attempted := false
-		evidence := p.relay.Evidence()
-		if audio != nil {
-			if receiverStopped || (p.awaitingCommit.Load() && evidence == textoutput.DictationEditorNoCommit) {
-				attempted = true
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				final, err = transcribeRecordedDictation(ctx, gate, audio, dictationhistory.TranscriptSourceFallback, transcribe)
-				cancel()
-			}
-			clear(audio.samples)
+		if receiverStopped || (p.capture == nil && p.awaitingCommit.Load() && p.relay.Evidence() == textoutput.DictationEditorNoCommit) {
+			middle.Receive(dictation.Event{Token: p.token, Kind: dictation.EventStopped})
 		}
+		attempted := capture.Complete && middle.NeedsRecovery()
+		if attempted {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			recovered, recoveryErr := middle.Recover(ctx, dictation.CaptureSourceFunc(func() dictation.CaptureSnapshot {
+				return capture
+			}), recordedRecognitionPlugin(gate, transcribe))
+			cancel()
+			err = recoveryErr
+			if err == nil {
+				final = dictationFinal{text: recovered.Text, source: dictationhistory.TranscriptSourceFallback,
+					recognizer: recovered.Recognizer, pluginID: recovered.PluginID, suffixAnchor: recovered.SuffixAnchor}
+			}
+		}
+		clear(capture.PCM)
 		post(func() {
 			defer p.relay.Close()
 			if p.cancel != nil {
@@ -199,13 +212,26 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 			(!state.HasSession || state.Session.Token == p.token) &&
 			s.currentVoiceTool == p.toolID && s.liveAudio.toolID == p.toolID
 	}
-	if !p.claimFinal(p.token) {
-		return relaySuperseded
-	}
-	receipt = p.relay.Settle(final.text, textoutput.DictationRelayDelivery{
+	delivery := textoutput.DictationRelayDelivery{
 		Allowed: current && allowDelivery, KeepClipboard: current && s.shouldKeepFinalOnClipboard(p),
 		ReceiverStopped: receiverStopped,
-	})
+	}
+	var accepted bool
+	if p.capture != nil {
+		receipt, accepted = p.capture.settle(final.text, final.suffixAnchor, delivery)
+	} else {
+		// A compatibility observer may need to reconcile its receipt with
+		// editor evidence before the workflow can publish the text.
+		_, accepted = p.middleSession().Settle(context.Background(), dictation.OwnedText{
+			Token: p.token, Text: final.text, OwnedByMiMac: final.text != "", AllowFinalFocus: delivery.Allowed,
+		}, dictation.DeliveryFunc(func(_ context.Context, request dictation.OwnedText) dictation.DeliveryResult {
+			receipt = p.relay.Settle(request.Text, delivery)
+			return dictation.DeliveryResult{Status: dictation.DeliveryStatus(receipt.Delivery), ClipboardHandled: receipt.ClipboardHandled}
+		}))
+	}
+	if !accepted {
+		return relaySuperseded
+	}
 	if receipt.Delivery == "" {
 		receipt.Delivery = textoutput.DeliveryBlockedBeforeSend
 		if receipt.Delivered {
@@ -223,10 +249,11 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 		return relayEmpty
 	}
 	if p.capture != nil && result.Observed {
-		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceIMECapture}
+		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceIMECapture, pluginID: "ime-capture"}
 	} else if result.Observed {
-		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceObservedEditor}
+		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceObservedEditor, pluginID: "external-ime-observer"}
 	}
+	final.text = result.Text
 	if p.capture != nil {
 		s.publishClaimedDictationFinal(p.token, p, final, current)
 	} else {

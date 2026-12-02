@@ -16,6 +16,7 @@ import (
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictation"
 	"mimac.local/mimac/internal/dictationhistory"
 )
 
@@ -29,7 +30,7 @@ type historyPress struct {
 	capture               *imeCaptureRelay
 	observed              context.Context
 	cancel                context.CancelFunc
-	finalClaimed          bool
+	middle                *dictation.MiddleLayerSession
 	pendingFinal          dictationFinal
 	saved                 bool
 	id, toolID, toolName  string
@@ -189,6 +190,9 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 	}
 	if tool != nil {
 		press.toolID, press.toolName, press.direct = tool.id, tool.name, direct
+		if direct {
+			s.voiceOverlay.interim.bindWorkflow(token, press.middleSession())
+		}
 	}
 	if native && (relay || press.text || captions || s.clipboardPress == press) {
 		press.observed, press.cancel = context.WithCancel(context.Background())
@@ -208,8 +212,11 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 		if c := s.audioSession.localCaptionFor(token); c != nil {
 			onEligibility = c.SetEligible
 		}
+		middle := press.middleSession()
 		watch(press.observed, press.released.Load, func(draft string) {
-			s.voiceOverlay.interim.publish(press.observed, token, "", draft)
+			if projection, ok := middle.Receive(dictation.Event{Token: token, Kind: dictation.EventDraft, Text: draft}); ok {
+				s.voiceOverlay.interim.publish(press.observed, token, projection.Confirmed, projection.Draft)
+			}
 		}, func(text string) {
 			// Cancellation ends observation. A receipt already verified for this
 			// token can still reach its history after a new press takes the UI.
@@ -323,6 +330,7 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 	case text && press.pendingFinal.text != "":
 		r.Transcript, r.TranscriptState, r.TranscriptSource = press.pendingFinal.text, dictationhistory.TranscriptAvailable, press.pendingFinal.source
 		r.TranscriptRecognizer = press.pendingFinal.recognizer
+		r.TranscriptPluginID = press.pendingFinal.pluginID
 	case press.capture == nil && !press.direct && c.Err == nil && !c.CleanupFailed && (text || press.relay != nil):
 		r.TranscriptState = dictationhistory.TranscriptUnobservedInputMethod
 	}
@@ -437,7 +445,7 @@ func (s *shell) updateHistoryTranscript(p *historyPress, final dictationFinal) {
 	}
 	s.queueHistory(func(store *dictationhistory.Store, err error) {
 		if err == nil {
-			err = store.UpdateTranscriptWithRecognizer(p.id, final.text, final.source, final.recognizer)
+			err = store.UpdateTranscriptWithPlugin(p.id, final.text, final.source, final.recognizer, final.pluginID)
 		}
 		s.historyMutationFinished(store, p.id, false, err)
 	})

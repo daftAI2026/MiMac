@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -9,6 +10,7 @@ import (
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictation"
 	"mimac.local/mimac/internal/dictationhistory"
 )
 
@@ -28,9 +30,11 @@ const (
 // A settled final keeps its transcript provenance separate from the tool
 // selected for the press. Only the matching press can claim the live final.
 type dictationFinal struct {
-	text       string
-	source     dictationhistory.TranscriptSource
-	recognizer string
+	text         string
+	source       dictationhistory.TranscriptSource
+	recognizer   string
+	pluginID     string
+	suffixAnchor string
 }
 
 func (s *shell) acceptDictationFinal(token bridge.SessionToken, press *historyPress, text string, source dictationhistory.TranscriptSource) {
@@ -39,40 +43,47 @@ func (s *shell) acceptDictationFinal(token bridge.SessionToken, press *historyPr
 	}
 }
 
-// Claim on the host owner before invoking an adapter that might edit a field.
-func (p *historyPress) claimFinal(token bridge.SessionToken) bool {
-	if p == nil {
-		return true
-	}
-	if p.token != token || p.finalClaimed {
-		return false
-	}
-	p.finalClaimed = true
-	return true
-}
-
 func (s *shell) publishDictationFinal(token bridge.SessionToken, press *historyPress, final dictationFinal) bool {
-	if strings.TrimSpace(final.text) == "" || final.source == "" || !press.claimFinal(token) {
+	if strings.TrimSpace(final.text) == "" || final.source == "" {
 		return false
 	}
-	s.publishClaimedDictationFinal(token, press, final, true)
-	return true
+	if final.pluginID == "" {
+		if final.source == dictationhistory.TranscriptSourceObservedEditor {
+			final.pluginID = "external-ime-observer"
+		} else if press != nil {
+			final.pluginID = press.toolID
+		}
+	}
+	if press == nil {
+		press = &historyPress{token: token}
+	}
+	middle := press.middleSession()
+	if _, accepted := middle.Receive(recognitionEvent(token, final)); !accepted {
+		return false
+	}
+	_, accepted := middle.Settle(context.Background(), dictation.OwnedText{Token: token, Text: final.text}, nil)
+	if accepted {
+		s.publishClaimedDictationFinal(token, press, final, true)
+	}
+	return accepted
 }
 
-// An external IME claims the terminal before asking its adapter for the
-// result because obtaining that receipt may require migrating an edit.
 func (s *shell) publishClaimedDictationFinal(token bridge.SessionToken, press *historyPress, final dictationFinal, showCaption bool) {
-	if showCaption {
-		s.presentDictationFinal(token, final.text)
-	}
-	if press == nil || press.id == "" || !press.text || !s.preferencesState.value.KeepDictationText || s.historyTextEpoch != press.textEpoch {
-		return
-	}
-	if press.saved {
-		s.updateHistoryTranscript(press, final)
-	} else {
-		press.pendingFinal = final
-	}
+	press.middleSession().PublishFinal(recognitionEvent(token, final), func(event dictation.Event) {
+		if showCaption {
+			s.presentDictationFinal(event.Token, event.Text)
+		}
+		if press.id == "" || !press.text || !s.preferencesState.value.KeepDictationText || s.historyTextEpoch != press.textEpoch {
+			return
+		}
+		settled := dictationFinal{text: event.Text, source: dictationhistory.TranscriptSource(event.Source),
+			recognizer: event.Recognizer, pluginID: event.PluginID}
+		if press.saved {
+			s.updateHistoryTranscript(press, settled)
+		} else {
+			press.pendingFinal = settled
+		}
+	})
 }
 
 func (s *shell) keepFinalOnClipboard(press *historyPress, text string) {
@@ -107,18 +118,43 @@ func (s *shell) finalTranscriptDelivery(deliver func(bridge.SessionToken, string
 func (s *shell) finishDictationOutput(token bridge.SessionToken, history *historyPress, c audiosession.Completion, deliver func(bridge.SessionToken, string) error) (dictationDelivery, error) {
 	result := c.Transcript
 	hasFinal := c.Err == nil && !c.CleanupFailed && result != nil && result.Token == token && strings.TrimSpace(result.Text) != ""
-	if hasFinal {
-		final := dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceProvider}
-		if !s.publishDictationFinal(token, history, final) {
-			return dictationNoDelivery, nil
+	if !hasFinal {
+		if history != nil && history.direct && (c.Err != nil || c.CleanupFailed) {
+			history.middleSession().Receive(dictation.Event{Token: token, Kind: dictation.EventFailed, Err: c.Err})
 		}
-		defer s.keepFinalOnClipboard(history, result.Text)
-	}
-	s.storeHistoryCompletion(history, c)
-	if !hasFinal || deliver == nil {
+		s.storeHistoryCompletion(history, c)
 		return dictationNoDelivery, nil
 	}
-	err := deliver(token, result.Text)
+	final := dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceProvider}
+	if history != nil {
+		final.pluginID = history.toolID
+	}
+	if history == nil {
+		history = &historyPress{token: token}
+	}
+	middle := history.middleSession()
+	event := recognitionEvent(token, final)
+	if _, accepted := middle.Receive(event); !accepted {
+		return dictationNoDelivery, nil
+	}
+	receipt, accepted := middle.Settle(context.Background(), dictation.OwnedText{
+		Token: event.Token, Text: event.Text, OwnedByMiMac: true, AllowFinalFocus: deliver != nil,
+	}, dictation.DeliveryFunc(func(_ context.Context, req dictation.OwnedText) dictation.DeliveryResult {
+		s.publishClaimedDictationFinal(req.Token, history, final, true)
+		s.storeHistoryCompletion(history, c)
+		if deliver == nil {
+			return dictation.DeliveryResult{Status: dictation.AvailableToCopy}
+		}
+		return deliveryResult(false, deliver(req.Token, req.Text))
+	}))
+	if !accepted {
+		return dictationNoDelivery, nil
+	}
+	defer s.keepFinalOnClipboard(history, final.text)
+	if deliver == nil {
+		return dictationNoDelivery, nil
+	}
+	err := receipt.Err
 	switch {
 	case errors.Is(err, textoutput.ErrClipboardRestoreFailed):
 		s.uninsertedDictation = ""

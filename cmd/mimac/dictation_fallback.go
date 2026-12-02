@@ -41,7 +41,14 @@ func transcribeRecordedDictation(ctx context.Context, gate chan struct{}, audio 
 	if err != nil {
 		return dictationFinal{}, err
 	}
-	return dictationFinal{text: text, source: source, recognizer: recognizer}, nil
+	pluginID := "recorded-pcm"
+	switch recognizer {
+	case appleFallbackRecognizerName:
+		pluginID = appleSpeechToolID
+	case openAIFallbackRecognizerName:
+		pluginID = openAISpeechToolID
+	}
+	return dictationFinal{text: text, source: source, recognizer: recognizer, pluginID: pluginID}, nil
 }
 
 // Take eligibility on the owner thread. Read the endpoint and credentials only

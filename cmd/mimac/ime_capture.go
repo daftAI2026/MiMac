@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -9,6 +10,7 @@ import (
 	"mimac.local/mimac/internal/adapters/keyoutput"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictation"
 	"mimac.local/mimac/internal/platform/runningapp"
 )
 
@@ -56,12 +58,13 @@ type imeCaptureRelay struct {
 	sourceEOF   bool
 	frozen      bool
 	interrupted bool
-	candidate   imecapture.Receipt
-	settled     bool
+	complete    bool
+	middle      *dictation.MiddleLayerSession
+	finalSink   dictation.DeliverySink
 }
 
 func newIMECaptureRelay(token bridge.SessionToken, target imeCaptureTarget, valid func() bool, owner func(func())) *imeCaptureRelay {
-	r := &imeCaptureRelay{token: token, target: target, valid: valid, owner: owner, done: make(chan struct{})}
+	r := &imeCaptureRelay{token: token, target: target, valid: valid, owner: owner, done: make(chan struct{}), middle: dictation.NewSession(token)}
 	r.sink = imecapture.NewSink(r.receive)
 	r.sink.Guard(func() bool {
 		if !r.valid() {
@@ -76,16 +79,27 @@ func newIMECaptureRelay(token bridge.SessionToken, target imeCaptureTarget, vali
 func (r *imeCaptureRelay) receive(event imecapture.Event) {
 	switch event.Kind {
 	case "marked", "unmark", "insert":
-		if r.draft != nil {
-			var tentative string
-			if event.Kind == "marked" {
-				tentative = event.Text
-			}
-			r.draft(r.sink.Receipt().Confirmed, tentative)
+		input := dictation.Event{Token: r.token, Kind: dictation.EventDraft, Text: event.Text,
+			ReplaceConfirmed: true, Confirmed: r.sink.Receipt().Confirmed}
+		if event.Kind == "insert" {
+			input.Kind = dictation.EventSegment
 		}
+		r.project(input)
 	case "limit", "rejected-range":
 		r.interrupt()
 	}
+}
+
+func (r *imeCaptureRelay) project(event dictation.Event) {
+	projection, accepted := r.middle.Receive(event)
+	if accepted && r.draft != nil {
+		r.draft(projection.Confirmed, projection.Draft)
+	}
+}
+
+func (r *imeCaptureRelay) markInterrupted() {
+	r.interrupted = true
+	r.project(dictation.Event{Token: r.token, Kind: dictation.EventStopped})
 }
 
 func (r *imeCaptureRelay) freeze() {
@@ -93,7 +107,7 @@ func (r *imeCaptureRelay) freeze() {
 		return
 	}
 	r.frozen = true
-	r.candidate = r.sink.Receipt()
+	r.complete = r.sink.Receipt().Complete
 	r.sink.Close()
 }
 
@@ -117,10 +131,7 @@ func (r *imeCaptureRelay) interrupt() {
 	if r.frozen {
 		return
 	}
-	r.interrupted = true
-	if r.draft != nil {
-		r.draft("", "")
-	}
+	r.markInterrupted()
 	r.freeze()
 	go r.owner(r.finish)
 }
@@ -128,7 +139,7 @@ func (r *imeCaptureRelay) interrupt() {
 func (r *imeCaptureRelay) Stop() {
 	r.owner(func() {
 		if !r.frozen && !r.valid() {
-			r.interrupted = true
+			r.markInterrupted()
 		}
 		r.finish()
 	})
@@ -138,50 +149,60 @@ func (r *imeCaptureRelay) Done() <-chan struct{} { return r.done }
 func (r *imeCaptureRelay) Close()                { _ = r.target.Close() }
 
 func (r *imeCaptureRelay) Evidence() textoutput.DictationEditorEvidence {
-	if strings.TrimSpace(r.candidate.Confirmed) != "" {
+	if strings.TrimSpace(r.middle.Projection().Confirmed) != "" {
 		return textoutput.DictationEditorCommitted
 	}
 	return textoutput.DictationEditorUnobserved
 }
 
 func (r *imeCaptureRelay) Settle(fallback string, delivery textoutput.DictationRelayDelivery) textoutput.DictationRelayResult {
+	result, _ := r.settle(fallback, "", delivery)
+	return result
+}
+
+func (r *imeCaptureRelay) settle(fallback, anchor string, delivery textoutput.DictationRelayDelivery) (textoutput.DictationRelayResult, bool) {
 	select {
 	case <-r.done:
 	default:
-		return textoutput.DictationRelayResult{}
+		return textoutput.DictationRelayResult{}, false
 	}
-	if r.settled {
-		return textoutput.DictationRelayResult{}
-	}
-	r.settled = true
-	if r.released == nil || !r.released() || !r.sourceEOF {
-		return textoutput.DictationRelayResult{}
-	}
-	if delivery.ReceiverStopped {
-		// Confirmed text belongs to the local capture client. It cannot
-		// prove what the input method committed in the external editor.
-		if strings.TrimSpace(fallback) != "" {
-			return textoutput.DictationRelayResult{Text: fallback, Suffix: textoutput.SuffixCaptureOnly}
+	result := textoutput.DictationRelayResult{Delivery: textoutput.DeliveryBlockedBeforeSend}
+	req := dictation.OwnedText{Token: r.token, OriginalTarget: r.target, OwnedByMiMac: true, SuffixAnchor: anchor}
+	var sink dictation.DeliverySink
+	if r.released != nil && r.released() && r.sourceEOF {
+		prefix := r.middle.Projection().Confirmed
+		req.Text, result.Observed = prefix, true
+		recovering := r.interrupted || delivery.ReceiverStopped
+		allowed := func() bool { return r.current == nil || r.current() }
+		switch {
+		case recovering:
+			if strings.TrimSpace(fallback) != "" {
+				req.Text, result.Observed = fallback, false
+				req.AllowFinalFocus = delivery.Allowed && allowed()
+				result.Suffix = textoutput.SuffixCaptureOnly
+				if req.AllowFinalFocus {
+					sink = r.finalSink
+				}
+			} else {
+				result.Suffix = textoutput.SuffixFallbackUnavailable
+			}
+		case delivery.Allowed && allowed() && r.valid() && r.finishState == imeFinishSubmitted &&
+			r.complete && strings.TrimSpace(req.Text) != "":
+			sink = dictation.DeliveryFunc(func(_ context.Context, req dictation.OwnedText) dictation.DeliveryResult {
+				handled, err := req.OriginalTarget.(imeCaptureTarget).InsertFinal(req.Text, delivery.KeepClipboard,
+					func() bool { return allowed() && r.valid() })
+				return deliveryResult(handled, err)
+			})
 		}
-		return textoutput.DictationRelayResult{
-			Text: r.candidate.Confirmed, Observed: true, Suffix: textoutput.SuffixFallbackUnavailable,
-		}
 	}
-	result := textoutput.DictationRelayResult{
-		Text: r.candidate.Confirmed, Observed: true, Delivery: textoutput.DeliveryBlockedBeforeSend,
+	receipt, accepted := r.middle.Settle(context.Background(), req, sink)
+	result.Text = req.Text
+	if receipt.Status != "" && receipt.Status != dictation.AvailableToCopy {
+		result.Delivery = textoutput.DeliveryStatus(receipt.Status)
 	}
-	allowed := func() bool {
-		return (r.current == nil || r.current()) && r.valid()
-	}
-	if delivery.Allowed && !r.interrupted && allowed() &&
-		r.finishState == imeFinishSubmitted && r.candidate.Complete &&
-		strings.TrimSpace(result.Text) != "" {
-		handled, err := r.target.InsertFinal(result.Text, delivery.KeepClipboard, allowed)
-		result.Delivery = textoutput.DictationDeliveryStatus(err)
-		result.Delivered = result.Delivery == textoutput.DeliveryConfirmedInserted
-		result.ClipboardHandled = handled
-	}
-	return result
+	result.Delivered = receipt.Status == dictation.ConfirmedInserted
+	result.ClipboardHandled = receipt.ClipboardHandled
+	return result, accepted
 }
 
 func (s *shell) tryIMECapture(token bridge.SessionToken, valid, requested func() bool, capture func() (imeCaptureTarget, error),
@@ -302,6 +323,9 @@ func (s *shell) stageIMECapture(token bridge.SessionToken) (func(), error) {
 	if r == nil {
 		return nil, err
 	}
+	r.finalSink = s.ownedDictationDelivery(r, func() (finalDictationTarget, error) {
+		return textoutput.CaptureFinalDictationTarget()
+	})
 	s.stagedIMECapture = r
 	return func() {
 		if s.stagedIMECapture == r {

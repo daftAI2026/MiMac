@@ -12,7 +12,8 @@ flowchart LR
     routeOwner["liveAudioConnection + Runtime + preparedAudioOwner\n连接、预备资源与会话 source/sink owner 分层"]
     sourceRecovery["source 故障按实际音频会话限次恢复\nCore 空闲且无按键时 retire / close / 重建音频 owner\n仅成功 SourceDrained 后重新开放一次；权限/状态拒绝不自动重试\n不重启 HID、不补发按键"]
     tools["语音工具发现与动作快照"]
-    settlement["宿主按 SessionToken 认领与结算唯一终态及真实来源"]
+    settlement["dictation.MiddleLayerSession
+按 SessionToken 汇聚文本、投影字幕、结算一次"]
     text["最终可写目标：验证字段与选区，使用 AX 或单次受控粘贴"]
     history["按 token 更新听写记录"]
     prefs["voice_presentation 持久偏好"]
@@ -23,7 +24,7 @@ flowchart LR
     fault["显示故障只关闭呈现\nCore 与音频会话继续"]
     imeSlot["可选输入法接收槽：每按独立文本客户端
 绑定原键盘目标后发开始动作，失焦立即封存
-关槽后校验原进程、窗口、字段和选区，绑定 5 秒最终租期"]
+正常结束校验原目标；中途失焦按完整源 PCM 补完"]
     captureProbe["独立输入法接收实验：自有文本客户端\n记录预编辑、替换与失焦"]
     future["未来：完整 Siri 前景与业务语义"]
 
@@ -50,15 +51,14 @@ flowchart LR
     shell --> tools
     shell --> imeSlot
     captureProbe -. 共用 UTF-16 范围缓冲 .-> imeSlot
-    audio -->|停读后保留完整源 PCM| settlement
-    imeSlot -->|当前令牌的确认段和预编辑| interim
-    imeSlot -->|确认段、源 EOF 和结束回执，关窗后结算| settlement
+    audio -->|采集边沿与源 EOF，停读后继续保留 PCM| settlement
+    imeSlot -->|确认段、预编辑与失焦事件| settlement
     shell --> settlement
-    routeOwner -->|直连定稿或外部输入法会话回执| settlement
-    settlement -->|可投递的终稿| text
+    routeOwner -->|直连草稿与定稿或外部编辑器回执| settlement
+    settlement -->|DeliverySink 单次请求| text
     settlement --> history
     text -->|无可写目标| recover["菜单栏可复制一条未写入的结果"]
-    contracts -->|受支持的工具提供中间文字| interim["会话绑定的点阵字幕"]
+    settlement -->|当前令牌的确认正文和草稿| interim["会话绑定的点阵字幕"]
     interim --> projection
     prefs --> exclusive["仅显示 MiMac 提示的全局偏好"]
     exclusive -->|当前工具已注册| adapterDisplay["适配器管理临时录音窗；会话 worker 观察已绑定窗口的移动、尺寸与重显"]
