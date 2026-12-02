@@ -63,7 +63,10 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page) nativeprefs.State 
 		Appearance:         string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
 		Disabled: p.loadFailed, Error: errorText, TextSize: p.value.TextSize,
 		BodySize: float64(a.fonts.body), CaptionSize: float64(a.fonts.caption), Permissions: rows,
-		ScrollEdgeHeight: float64(settingsScrollEdgeHeight),
+		ToolbarHeight:     float64(contentHeaderHeight),
+		ToolbarTitle:      string(s.preferencesPage),
+		ToolbarTitleSize:  float64(a.fonts.title),
+		ToolbarBackground: [3]uint8{a.theme.Background.R, a.theme.Background.G, a.theme.Background.B},
 	}
 }
 
@@ -196,7 +199,6 @@ func (s *shell) syncPreferencesForm() {
 	var err error
 	s.preferencesForm, err = nativeprefs.New(s.preferencesWindow.NativeHandle(), nativeprefs.Layout{
 		Left: float64(sidebarWidth + lineWidth),
-		Top:  float64(contentHeaderHeight - settingsScrollEdgeHeight),
 	}, state, callbacks)
 	if err != nil {
 		s.report.Error = fmt.Sprintf("preferences: %v", err)

@@ -5,7 +5,6 @@ import (
 	"strconv"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -80,10 +79,10 @@ func (s *shell) settings(c *ui.Context) {
 	}
 	s.settingsSplit(c, a, sidebarEntries, s.page, s.navigate, func() {
 		s.settingsEntry(c, a, func() { s.showPreferences("") })
-	}, func() {
+	}, func(scroll *ui.ScrollState) {
 		switch s.page {
 		case pageHistory:
-			s.historySettings(c, a)
+			s.historySettings(c, a, scroll)
 		case pageMappings:
 			// The preview and its 13-row reference frame stay anchored.
 			// Only the options list inside the mapping view can scroll.
@@ -91,65 +90,13 @@ func (s *shell) settings(c *ui.Context) {
 				s.mappingSettings(c, a)
 			})
 		case pageDevice:
-			settingsScroll(c, s.page, false, func() { s.deviceSettings(c, a) })
+			settingsScroll(c, s.page, scroll, false, func() { s.deviceSettings(c, a) })
 		case pageVoice:
-			s.voiceSettings(c, a)
+			s.voiceSettings(c, a, scroll)
 		case pagePlugins:
-			settingsScroll(c, s.page, true, func() { s.pluginSettings(c, a) })
+			settingsScroll(c, s.page, scroll, true, func() { s.pluginSettings(c, a) })
 		}
 	}, nil)
-}
-
-func (s *shell) settingsSplit(c *ui.Context, a appearance, entries []navigationEntry, selected settingsPage, selectPage func(settingsPage), footer, content, header func()) {
-	ui.Row(c).Fill().Children(func() {
-		ui.Column(c).Width(sidebarWidth).Shrink(0).FillHeight().Padding(0, spaceMD, spaceMD, spaceMD).Background(a.theme.Surface).Children(func() {
-			ui.Box(c).Height(contentHeaderHeight).FillWidth().Shrink(0).DragWindow()
-			ui.Box(c).Height(settingsPaneTop).Shrink(0)
-			s.navigationItems(c, a, entries, selected, selectPage)
-			if footer != nil {
-				ui.Box(c).Grow(1)
-				footer()
-			}
-		})
-		ui.Box(c).Width(lineWidth).FillHeight().Shrink(0).Background(a.separator)
-		ui.Column(c).Grow(1).Basis(0).FillHeight().MinWidth(0).Children(func() {
-			content()
-			settingsHeader(c, a, header)
-		})
-	})
-}
-
-const settingsScrollEdgeHeight = spaceMD
-
-func settingsContentInsets(view ui.Element) ui.Element {
-	return view.Padding(settingsCardTop, settingsPaneInset, settingsPaneInset)
-}
-
-// Keep the viewport at the window edges so content can scroll under the
-// toolbar while the scrollbar thumb stays outside it.
-func settingsScrollingContent(view ui.Element) ui.Element {
-	return settingsContentInsets(view.Fill()).ScrollbarInsets(contentHeaderHeight, 0, 0)
-}
-
-func settingsScroll(c *ui.Context, page settingsPage, leadingHeading bool, content func()) {
-	view := settingsScrollingContent(ui.Scroll(c).Key(page))
-	if leadingHeading {
-		view.Padding(contentHeaderHeight, settingsPaneInset, settingsPaneInset)
-	}
-	view.Children(func() {
-		ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(content)
-	})
-}
-
-func settingsHeader(c *ui.Context, a appearance, controls func()) {
-	bar := func() ui.Element { return ui.Box(c).Absolute().Top(0).Left(0).Right(0) }
-	bar().Height(contentHeaderHeight - settingsScrollEdgeHeight).Background(a.theme.Background).PassThrough()
-	bar().Top(contentHeaderHeight - settingsScrollEdgeHeight).Height(settingsScrollEdgeHeight).
-		PassThrough().Material(glass.ScrollEdge{})
-	bar().Height(contentHeaderHeight).DragWindow()
-	if controls != nil {
-		bar().Height(contentHeaderHeight).Center().PassThrough().Children(controls)
-	}
 }
 
 func (s *shell) deviceSettings(c *ui.Context, a appearance) {

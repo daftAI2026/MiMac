@@ -1,6 +1,9 @@
 package main
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/ui"
+)
 
 const settingsCardTop = contentHeaderHeight + settingsPaneTop
 
@@ -38,4 +41,84 @@ func settingsSection(c *ui.Context, a appearance, title string, first bool, card
 		})
 		settingsColumns(c, cards...).Role(ui.RoleGroup).Label(title + "列表")
 	})
+}
+
+func (s *shell) settingsSplit(c *ui.Context, a appearance, entries []navigationEntry, selected settingsPage, selectPage func(settingsPage), footer func(), content func(*ui.ScrollState), header func()) {
+	ui.Row(c).Fill().Children(func() {
+		ui.Column(c).Width(sidebarWidth).Shrink(0).FillHeight().Padding(0, spaceMD, spaceMD, spaceMD).Background(a.theme.Surface).Children(func() {
+			ui.Box(c).Height(contentHeaderHeight).FillWidth().Shrink(0).DragWindow()
+			ui.Box(c).Height(settingsPaneTop).Shrink(0)
+			s.navigationItems(c, a, entries, selected, selectPage)
+			if footer != nil {
+				ui.Box(c).Grow(1)
+				footer()
+			}
+		})
+		ui.Box(c).Width(lineWidth).FillHeight().Shrink(0).Background(a.separator)
+		pane := ui.Column(c).Key(selected).Grow(1).Basis(0).FillHeight().MinWidth(0)
+		scroll := ui.Local(pane, "scroll", func() ui.ScrollState { return ui.ScrollState{} })
+		pane.Children(func() {
+			content(scroll)
+			settingsHeader(c, scroll, header)
+		})
+	})
+}
+
+func settingsContentInsets(view ui.Element) ui.Element {
+	return view.Padding(settingsCardTop, settingsPaneInset, settingsPaneInset)
+}
+
+// Keep the viewport at the window edges so content can scroll under the
+// toolbar while the scrollbar thumb stays outside it.
+func settingsScrollingContent(view ui.Element) ui.Element {
+	return settingsContentInsets(view.Fill()).ScrollbarInsets(contentHeaderHeight, 0, 0)
+}
+
+func settingsScroll(c *ui.Context, page settingsPage, scroll *ui.ScrollState, leadingHeading bool, content func()) {
+	view := settingsScrollingContent(ui.Scroll(c).Key(page).TrackScroll(scroll))
+	if leadingHeading {
+		view.Padding(contentHeaderHeight, settingsPaneInset, settingsPaneInset)
+	}
+	view.Children(func() {
+		ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(content)
+	})
+}
+
+// The backdrop reads the offset at paint time, after MyGo lays out Scroll
+// and List. The first frame has no content behind the toolbar.
+type settingsHeaderBackdrop struct {
+	scroll *ui.ScrollState
+}
+
+func (m settingsHeaderBackdrop) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
+	bg := p.Theme().Background
+	if m.scroll == nil || m.scroll.Y <= 0 || p.Preferences().ReduceTransparency {
+		p.FillRadii(box, radii, bg)
+		return
+	}
+	glass.Blur{Radius: 7.5}.PaintMaterial(p, box, radii)
+	p.FillRadii(box, radii, bg.Alpha(.66))
+}
+
+func settingsHeader(c *ui.Context, scroll *ui.ScrollState, controls func()) {
+	bar := func() ui.Element { return ui.Box(c).Absolute().Top(0).Left(0).Right(0) }
+	bar().Height(contentHeaderHeight).PassThrough().Material(settingsHeaderBackdrop{scroll: scroll})
+	if scroll != nil {
+		bar().Top(contentHeaderHeight).Height(1).PassThrough().Draw(func(p *ui.Painter, bounds ui.Rect) {
+			strength := min(max(scroll.Y/8, 0), 1)
+			if strength == 0 || p.Preferences().ReduceTransparency {
+				return
+			}
+			line := ui.RGBA(0, 0, 0, .10)
+			if p.Theme().Dark {
+				line = ui.RGBA(255, 255, 255, .07)
+			}
+			bounds.H = max(lineWidth, 1/p.Scale())
+			p.Fill(bounds, line.Alpha(strength*lineWidth/bounds.H), 0)
+		})
+	}
+	bar().Height(contentHeaderHeight).DragWindow()
+	if controls != nil {
+		bar().Height(contentHeaderHeight).Center().PassThrough().Children(controls)
+	}
 }

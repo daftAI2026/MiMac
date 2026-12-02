@@ -83,15 +83,23 @@ func (s *shell) preferencesView(c *ui.Context) {
 		s.preferencesWindow.Close()
 		return
 	}
-	s.settingsSplit(c, a, preferencesEntries, s.preferencesPage, s.selectPreferencesPage, nil, func() {
-		settingsScroll(c, s.preferencesPage, false, func() {
+	var header func()
+	if s.preferencesForm == nil {
+		header = func() {
+			ui.Text(c, string(s.preferencesPage)).FontSize(a.fonts.title).FontWeight(600).Role(ui.RoleHeading).Level(1)
+		}
+	}
+	s.settingsSplit(c, a, preferencesEntries, s.preferencesPage, s.selectPreferencesPage, nil, func(scroll *ui.ScrollState) {
+		if s.preferencesForm != nil {
+			// The SwiftUI Form draws its own toolbar above the MyGo drag area.
+			return
+		}
+		settingsScroll(c, s.preferencesPage, scroll, false, func() {
 			if s.preferencesPage == pageAbout {
 				s.aboutSettings(c, a)
 			} else {
 				s.preferencesFormFallback(c, a)
 			}
 		})
-	}, func() {
-		ui.Text(c, string(s.preferencesPage)).FontSize(a.fonts.title).FontWeight(600).Role(ui.RoleHeading).Level(1)
-	})
+	}, header)
 }

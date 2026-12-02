@@ -321,29 +321,96 @@ func TestSettingsMenuUsesNativeCommandComma(t *testing.T) {
 
 func TestSettingsScrollTransitionUsesSharedHeaderAndInsets(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		a := appAppearance(dark, 0)
-		view := ui.NewTesterWith(func(c *ui.Context) {
-			c.SetTheme(&a.theme)
-			ui.Box(c).Fill().Children(func() {
-				settingsScroll(c, pageDevice, false, func() {
-					ui.Box(c).FillWidth().Height(900).Background(ui.RGB(100, 100, 100)).Role(ui.RoleGroup).Label("Scrolling content")
+		t.Run(fmt.Sprintf("dark=%t", dark), func(t *testing.T) {
+			a := appAppearance(dark, 0)
+			base, stripe := ui.RGB(100, 100, 100), ui.RGB(25, 25, 25)
+			var scroll ui.ScrollState
+			view := ui.NewTesterWith(func(c *ui.Context) {
+				c.SetTheme(&a.theme)
+				ui.Box(c).Fill().Children(func() {
+					settingsScroll(c, pageDevice, &scroll, false, func() {
+						ui.Box(c).FillWidth().Height(900).Background(base).Role(ui.RoleGroup).Label("Scrolling content").
+							Draw(func(p *ui.Painter, bounds ui.Rect) {
+								for x := bounds.X + 100; x < bounds.X+200; x += 8 {
+									p.Fill(ui.Rect{X: x, Y: bounds.Y, W: 4, H: bounds.H}, stripe, 0)
+								}
+							})
+					})
+					settingsHeader(c, &scroll, nil)
 				})
-				settingsHeader(c, a, nil)
-			})
-		}, windowMinWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
-		before, ok := view.Access("Scrolling content")
-		if !ok || before.Bounds.Y != contentHeaderHeight+settingsPaneTop || before.Bounds.X != settingsPaneInset {
-			t.Fatalf("initial content insets = %v", before.Bounds)
-		}
-		view.Scroll(120, 160, 0, 140)
-		im := view.Image()
-		x := int(settingsPaneInset + spaceLG)
-		y := int(contentHeaderHeight - settingsScrollEdgeHeight)
-		solid, edgeStart, edgeEnd := im.At(x, y-1), im.At(x, y), im.At(x, y+int(settingsScrollEdgeHeight)-1)
-		body := im.At(x, int(contentHeaderHeight)+1)
-		if solid == edgeStart || edgeStart == edgeEnd || edgeEnd == body {
-			t.Fatalf("scrolling content does not fade under the short header edge: %v, %v, %v, %v", solid, edgeStart, edgeEnd, body)
-		}
-		saveSettingsEvidence(t, fmt.Sprintf("scroll-edge-%t", dark), view)
+			}, windowMinWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
+			view.SetScale(2)
+			before, ok := view.Access("Scrolling content")
+			if !ok || before.Bounds.Y != settingsCardTop || before.Bounds.X != settingsPaneInset {
+				t.Fatalf("initial content insets = %v", before.Bounds)
+			}
+			bg := color.RGBA{R: a.theme.Background.R, G: a.theme.Background.G, B: a.theme.Background.B, A: 255}
+			if pixel := view.Image().At(120, 2*int(contentHeaderHeight)); pixel != bg {
+				t.Errorf("initial toolbar edge = %v, want themed background %v", pixel, bg)
+			}
+
+			view.Scroll(120, 160, 0, 140)
+			saveSettingsEvidence(t, fmt.Sprintf("scroll-edge-%t", dark), view)
+			im := view.Image()
+			channel := func(x, pixelY int) int {
+				r, _, _, _ := im.At(2*x, pixelY).RGBA()
+				return int(r >> 8)
+			}
+			mixed := int(float32(bg.R)*.66 + float32(base.R)*.34 + .5)
+			for _, y := range []int{0, 40, 80, 103} {
+				if got := channel(60, y); got < mixed-3 || got > mixed+3 {
+					t.Errorf("2x pixel row %d flat tint = %d, want %d", y, got, mixed)
+				}
+				if contrast := channel(150, y) - channel(146, y); contrast < -6 || contrast > 6 {
+					t.Errorf("2x pixel row %d high-frequency contrast %d remained under toolbar", y, contrast)
+				}
+			}
+			wantLine := 90
+			if dark {
+				wantLine = 111
+			}
+			line, body := channel(60, 104), channel(60, 105)
+			if line < wantLine-1 || line > wantLine+1 || body != int(base.R) {
+				t.Errorf("line/body at 2x rows 104/105 = %d/%d, want %d/%d", line, body, wantLine, base.R)
+			}
+			if contrast := channel(150, 105) - channel(146, 105); contrast != int(base.R)-int(stripe.R) {
+				t.Errorf("content at 2x row 105 lost its sharp detail: contrast=%d", contrast)
+			}
+			t.Logf("2x toolbar 0–103, edge row 104 (%d), sharp body row 105 (%d)", line, body)
+
+			view.SetPreferences(ui.Preferences{ReduceTransparency: true})
+			im = view.Image()
+			saveSettingsEvidence(t, fmt.Sprintf("scroll-edge-opaque-%t", dark), view)
+			for _, y := range []int{0, 40, 80, 103} {
+				if got := im.At(292, y); got != bg {
+					t.Errorf("reduce transparency y=%d = %v, want %v", y, got, bg)
+				}
+			}
+			if got := channel(60, 104); got != int(base.R) {
+				t.Errorf("reduce transparency should end at 52 pt: y=52 = %d", got)
+			}
+		})
+	}
+}
+
+func TestSettingsVirtualHistoryScrollOwnsToolbarEdge(t *testing.T) {
+	a := appAppearance(false, 0)
+	s := &shell{}
+	s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+	for i := range 50 {
+		s.historyRows = append(s.historyRows, historyPanelEntry{ID: fmt.Sprint(i), Text: "滚动记录"})
+	}
+	view := ui.NewTester(s.settings, windowMinWidth, windowMinHeight)
+	view.SetScale(2)
+	x, y := 2*int(sidebarWidth+10), 2*int(contentHeaderHeight)
+	start := view.Image().At(x, y)
+	view.Scroll(600, 300, 0, 160)
+	scrolled := view.Image().At(x, y)
+	if scrolled == start {
+		t.Fatal("scrolling the virtualized history list did not show the toolbar edge")
+	}
+	view.Scroll(600, 300, 0, -160)
+	if returned := view.Image().At(x, y); returned != start {
+		t.Errorf("returning to the start left a toolbar edge: %v", returned)
 	}
 }

@@ -60,7 +60,7 @@ func (s *shell) closeHistoryPage() {
 	s.historyLoading = false
 }
 
-func (s *shell) historySettings(c *ui.Context, a appearance) {
+func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollState) {
 	actions := s.historyPanelActions()
 	snapshot := actions.Snapshot()
 	s.historyList.NearEnd = 6
@@ -72,7 +72,7 @@ func (s *shell) historySettings(c *ui.Context, a appearance) {
 	if len(snapshot.Entries) == 0 || snapshot.Error != "" || snapshot.Status != "" {
 		header = 1
 	}
-	settingsScrollingContent(ui.List(c, &s.historyList, header+len(snapshot.Entries))).Gap(spaceSM).ItemKey(func(i int) any {
+	settingsScrollingContent(ui.List(c, &s.historyList, header+len(snapshot.Entries)).TrackScroll(scroll)).Gap(spaceSM).ItemKey(func(i int) any {
 		if i < header {
 			return i
 		}

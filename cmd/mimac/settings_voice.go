@@ -8,7 +8,7 @@ import (
 	"mimac.local/mimac/internal/voicetools"
 )
 
-func (s *shell) voiceSettings(c *ui.Context, a appearance) {
+func (s *shell) voiceSettings(c *ui.Context, a appearance, scroll *ui.ScrollState) {
 	enabled := make([]*voiceTool, 0, len(s.tools))
 	for _, tool := range s.tools {
 		if tool.active {
@@ -16,7 +16,7 @@ func (s *shell) voiceSettings(c *ui.Context, a appearance) {
 		}
 	}
 
-	settingsScroll(c, pageVoice, len(enabled) > 0, func() {
+	settingsScroll(c, pageVoice, scroll, len(enabled) > 0, func() {
 		showError := func() {
 			if s.toolError != "" {
 				ui.Text(c, s.toolError).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)

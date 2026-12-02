@@ -37,7 +37,10 @@ private struct PreferencesState: Decodable {
     var Appearance = "system"
     var Dark = false
     var TextSize = 0
-    var ScrollEdgeHeight: Double? = nil
+    var ToolbarHeight = 0.0
+    var ToolbarTitle = ""
+    var ToolbarTitleSize = 16.0
+    var ToolbarBackground: [UInt8] = [255, 255, 255]
     var BodySize = 13.0
     var CaptionSize = 12.0
     var Permissions: [PermissionRow] = []
@@ -68,7 +71,13 @@ private func emitVoicePresentationSelection(_ index: Int, changed: (Int32, Int32
 
 private typealias PreferenceCallback = @convention(c) (UInt64, Int32, Int32) -> Void
 
+// Use the property wrapper with the standalone Command Line Tools toolchain.
+private typealias ToolbarScrollState = State<PreferencePage?>
+
 private struct SettingsForm: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayScale) private var displayScale
+    @ToolbarScrollState private var scrolledPage: PreferencePage?
     let state: PreferencesState
     let changed: (Int32, Int32) -> Void
 
@@ -179,19 +188,59 @@ private struct SettingsForm: View {
     }
 
     var body: some View {
-        let inset = state.ScrollEdgeHeight ?? 0
+        formWithToolbar.environment(\.colorScheme, state.Dark ? .dark : .light)
+    }
+
+    @ViewBuilder
+    private var formWithToolbar: some View {
         let pageForm = form.id(state.Page)
-        if #available(macOS 26.0, *), inset > 0 {
+        if #available(macOS 26.0, *) {
             pageForm
-                .scrollEdgeEffectStyle(.soft, for: .top)
-                .safeAreaBar(edge: .top, spacing: 0) {
-                    Color.clear.frame(height: inset).allowsHitTesting(false)
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top > 0.5
+                } action: { _, scrolled in
+                    scrolledPage = scrolled ? state.Page : nil
                 }
+                .safeAreaBar(edge: .top, spacing: 0) {
+                    toolbar.background(reduceTransparency ? toolbarBackground : .clear)
+                }
+                .scrollEdgeEffectStyle(.hard, for: .top)
+                .scrollEdgeEffectHidden(reduceTransparency || scrolledPage != state.Page, for: .top)
+                .onChange(of: state.Page) { _, page in
+                    if scrolledPage != page { scrolledPage = nil }
+                }
+                .overlay(alignment: .top) {
+                    // The grouped form may keep a one-pixel separator at rest.
+                    if scrolledPage != state.Page {
+                        toolbarBackground.frame(height: 1 / displayScale)
+                            .offset(y: state.ToolbarHeight)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+        } else if reduceTransparency {
+            pageForm.safeAreaInset(edge: .top, spacing: 0) {
+                toolbar.background(toolbarBackground)
+            }
         } else {
             pageForm.safeAreaInset(edge: .top, spacing: 0) {
-                Color.clear.frame(height: inset).allowsHitTesting(false)
+                toolbar.background(.regularMaterial)
             }
         }
+    }
+
+    private var toolbar: some View {
+        Text(state.ToolbarTitle)
+            .font(.system(size: state.ToolbarTitleSize, weight: .semibold))
+            .accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: .infinity)
+            .frame(height: state.ToolbarHeight)
+            .allowsHitTesting(false)
+    }
+
+    private var toolbarBackground: Color {
+        let rgb = state.ToolbarBackground
+        return Color(.sRGB, red: Double(rgb[0])/255, green: Double(rgb[1])/255, blue: Double(rgb[2])/255)
     }
 
     private var form: some View {
@@ -428,13 +477,13 @@ private struct SettingsForm: View {
 }
 
 private final class PreferencesHostingView: NSHostingView<SettingsForm> {
-    var scrollEdgeHeight: CGFloat = 0
+    var toolbarHeight: CGFloat = 0
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        // The fade draws across the bottom of MyGo's draggable toolbar.
+        // The native scroll material covers MyGo's draggable toolbar.
         let local = convert(point, from: superview)
         let fromTop = isFlipped ? local.y - bounds.minY : bounds.maxY - local.y
-        if fromTop >= 0 && fromTop < scrollEdgeHeight { return nil }
+        if fromTop >= 0 && fromTop < toolbarHeight { return nil }
         return super.hitTest(point)
     }
 }
@@ -471,7 +520,9 @@ private final class PreferencesHost {
         let data = Data(String(cString: json).utf8)
         guard let state = try? JSONDecoder().decode(PreferencesState.self, from: data),
               state.BodySize.isFinite, state.BodySize >= 12,
-              (0...52).contains(state.ScrollEdgeHeight ?? 0),
+              (0...52).contains(state.ToolbarHeight),
+              state.ToolbarTitleSize.isFinite, state.ToolbarTitleSize >= 12,
+              state.ToolbarBackground.count == 3,
               state.CaptionSize.isFinite, state.CaptionSize >= 12,
               (-1...1).contains(state.TextSize),
               VoicePresentationChoice(rawValue: state.VoicePresentation) != nil,
@@ -480,7 +531,7 @@ private final class PreferencesHost {
               (26...280).contains(state.DotProcessingWidth),
               (14...40).contains(state.DotHeight),
               ["system", "light", "dark"].contains(state.Appearance) else { return 1 }
-        view.scrollEdgeHeight = CGFloat(state.ScrollEdgeHeight ?? 0)
+        view.toolbarHeight = CGFloat(state.ToolbarHeight)
         view.rootView = SettingsForm(state: state, changed: { [weak self] kind, value in
             guard let self, !self.closed else { return }
             self.callback(self.token, kind, value)

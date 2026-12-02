@@ -55,8 +55,11 @@ type State struct {
 	Dark bool
 	// TextSize is -1 for small, 0 for standard, and 1 for large.
 	TextSize int
-	// ScrollEdgeHeight pairs the native Form with the host toolbar.
-	ScrollEdgeHeight float64
+	// Toolbar metrics and opaque accessibility background are shared with MyGo.
+	ToolbarHeight     float64
+	ToolbarTitle      string
+	ToolbarTitleSize  float64
+	ToolbarBackground [3]uint8
 	// BodySize and CaptionSize are point sizes from the host appearance state.
 	BodySize    float64
 	CaptionSize float64
