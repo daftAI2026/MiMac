@@ -362,32 +362,37 @@ func (c *liveAudioConnection) Close(ctx context.Context) error {
 }
 
 // Final text uses the same captured route and cleanup gate as start preflight.
-func (c *liveAudioConnection) DeliverTranscript(token bridge.SessionToken, text string) error {
+func (c *liveAudioConnection) deliverFinalTranscript(token bridge.SessionToken, text string, keep bool) (bool, error) {
 	if c == nil {
-		return errLiveAudioRouteNil
+		return false, errLiveAudioRouteNil
 	}
 	select {
 	case c.closeGate <- struct{}{}:
 	default:
-		return errLiveAudioClosed
+		return false, errLiveAudioClosed
 	}
 	defer func() { <-c.closeGate }()
 	select {
 	case <-c.done:
 	default:
-		return errLiveAudioNotReady
+		return false, errLiveAudioNotReady
 	}
 	c.stateMu.Lock()
 	closing, route := c.closing || c.isClosed, c.route
 	c.stateMu.Unlock()
 	if closing || route == nil {
-		return errLiveAudioClosed
+		return false, errLiveAudioClosed
+	}
+	if delivery, ok := route.(interface {
+		deliverFinalTranscript(bridge.SessionToken, string, bool) (bool, error)
+	}); ok {
+		return delivery.deliverFinalTranscript(token, text, keep)
 	}
 	delivery, ok := route.(interface {
 		DeliverTranscript(bridge.SessionToken, string) error
 	})
 	if !ok {
-		return errors.New("audio route does not deliver text")
+		return false, errors.New("audio route does not deliver text")
 	}
-	return delivery.DeliverTranscript(token, text)
+	return false, delivery.DeliverTranscript(token, text)
 }

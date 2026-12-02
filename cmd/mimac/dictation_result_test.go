@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictationhistory"
@@ -160,5 +161,57 @@ func TestClipboardCanObserveNativeCommitIndependentlyOfHistoryAndCaptions(t *tes
 	final("已提交")
 	if len(writes) != 1 || writes[0] != "已提交" || s.historyJobs != nil {
 		t.Fatalf("writes=%v history=%v", writes, s.historyJobs)
+	}
+}
+
+func TestDictationFailedWriteRemainsAvailableToCopy(t *testing.T) {
+	s := &shell{}
+	token := xiaomiRouteSessionToken(t, 1)
+	r := audiosession.Completion{SourceFinished: true, Transcript: &audiosession.Transcript{Token: token, Text: "保留整句"}}
+	uncertain := textoutput.ErrInsertionUnconfirmed
+	outcome, err := s.finishDictationOutput(token, nil, r, func(bridge.SessionToken, string) error {
+		return uncertain
+	})
+	if !errors.Is(err, uncertain) || outcome != dictationDeliveryFailed || s.uninsertedDictation != r.Transcript.Text {
+		t.Fatalf("outcome=%v err=%v available=%q", outcome, err, s.uninsertedDictation)
+	}
+}
+
+func TestDictationPasteOwnsClipboardRetention(t *testing.T) {
+	for _, decision := range []struct {
+		name string
+		err  error
+	}{
+		{name: "posted"},
+		{name: "no longer focused", err: textoutput.ErrNoInsertionTarget},
+	} {
+		t.Run(decision.name, func(t *testing.T) {
+			s := &shell{}
+			s.preferencesState.value.CopyDictationToClipboard = true
+			s.clipboardWrite = func(string) error {
+				t.Fatal("a second clipboard write could overwrite a newer copy")
+				return nil
+			}
+			token := xiaomiRouteSessionToken(t, 1)
+			press := s.beginHistoryPress(token)
+			press.released.Store(true)
+			r := audiosession.Completion{SourceFinished: true, Transcript: &audiosession.Transcript{Token: token, Text: "整句"}}
+			deliver := s.finalTranscriptDelivery(func(actual bridge.SessionToken, text string, keep bool) (bool, error) {
+				if actual != token || text != r.Transcript.Text || !keep {
+					t.Fatalf("token=%v text=%q keep=%v", actual, text, keep)
+				}
+				return true, decision.err
+			})
+			outcome, err := s.finishDictationOutput(token, press, r, deliver)
+			if err != nil || s.clipboardPress != nil {
+				t.Fatalf("err=%v pending copy=%v", err, s.clipboardPress)
+			}
+			if decision.err == nil && outcome != dictationInserted {
+				t.Fatalf("outcome=%v", outcome)
+			}
+			if decision.err != nil && (outcome != dictationAvailableToCopy || s.uninsertedDictation != r.Transcript.Text) {
+				t.Fatalf("outcome=%v available=%q", outcome, s.uninsertedDictation)
+			}
+		})
 	}
 }

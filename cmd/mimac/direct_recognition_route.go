@@ -97,6 +97,10 @@ func (r *directRecognitionRoute) DeliverTranscript(token bridge.SessionToken, te
 	return r.targets.Deliver(token, text)
 }
 
+func (r *directRecognitionRoute) deliverFinalTranscript(token bridge.SessionToken, text string, keep bool) (bool, error) {
+	return r.targets.deliverFinal(token, text, keep)
+}
+
 func (r *directRecognitionRoute) Close(ctx context.Context) error {
 	if r == nil {
 		return nil

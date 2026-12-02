@@ -1,0 +1,127 @@
+package textoutput
+
+import (
+	"errors"
+	"os"
+	"strconv"
+	"sync"
+)
+
+const (
+	pasteTextType      = "public.utf8-plain-text"
+	pasteTransientType = "org.nspasteboard.TransientType"
+	pasteConcealedType = "org.nspasteboard.ConcealedType"
+	pasteLeaseType     = "dev.mimac.paste-lease"
+)
+
+var (
+	errPasteboardChanged     = errors.New("textoutput: pasteboard changed")
+	errPasteboardUnavailable = errors.New("textoutput: pasteboard unavailable")
+)
+
+type pasteboardFlavor struct {
+	kind string
+	data []byte
+}
+
+type pasteboardItem []pasteboardFlavor
+
+type pasteboard interface {
+	changeCount() int
+	readItems() ([]pasteboardItem, error)
+	// On failure, replace returns the generation it acquired, if any.
+	replace(int, []pasteboardItem) (int, error)
+	owns(int, string) bool
+}
+
+type pasteRestore struct {
+	count int
+	lease string
+	items []pasteboardItem
+}
+
+type pasteTransaction struct {
+	mu      sync.Mutex
+	serial  uint64
+	pending *pasteRestore
+	wait    func()
+}
+
+func (p *pasteTransaction) run(board pasteboard, text string, keep bool, check func() error, post func() error) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err := check(); err != nil {
+		return err
+	}
+	if err := p.restore(board); err != nil {
+		return err
+	}
+	before := board.changeCount()
+	original, err := board.readItems()
+	if err != nil {
+		return err
+	}
+	if board.changeCount() != before {
+		return errPasteboardChanged
+	}
+
+	p.serial++
+	lease := strconv.Itoa(os.Getpid()) + ":" + strconv.FormatUint(p.serial, 10)
+	payload := []pasteboardItem{{
+		{kind: pasteTextType, data: []byte(text)},
+		{kind: pasteTransientType},
+		{kind: pasteConcealedType},
+		{kind: pasteLeaseType, data: []byte(lease)},
+	}}
+	owned, err := board.replace(before, payload)
+	if err != nil {
+		if owned != before && !errors.Is(err, errPasteboardChanged) {
+			p.pending = &pasteRestore{count: owned, items: original}
+			return errors.Join(err, p.restore(board))
+		}
+		return err
+	}
+	p.pending = &pasteRestore{count: owned, lease: lease, items: original}
+	if err := check(); err != nil {
+		return errors.Join(err, p.restore(board))
+	}
+	if !board.owns(owned, lease) {
+		return errors.Join(errPasteboardChanged, p.restore(board))
+	}
+
+	if err := post(); err != nil {
+		return errors.Join(err, p.restore(board))
+	}
+	p.wait()
+	if keep {
+		p.pending = nil
+		return nil
+	}
+	return p.restore(board)
+}
+
+func (p *pasteTransaction) restore(board pasteboard) error {
+	pending := p.pending
+	if pending == nil {
+		return nil
+	}
+	if board.changeCount() != pending.count {
+		p.pending = nil
+		return nil
+	}
+	if pending.lease != "" && !board.owns(pending.count, pending.lease) {
+		return errPasteboardUnavailable
+	}
+	count, err := board.replace(pending.count, pending.items)
+	if err == nil || errors.Is(err, errPasteboardChanged) {
+		p.pending = nil
+		return nil
+	}
+	// Keep the original snapshot available if a failed restore took ownership
+	// but could not finish writing. A later transaction must settle it first.
+	if count != pending.count {
+		pending.count, pending.lease = count, ""
+	}
+	return err
+}

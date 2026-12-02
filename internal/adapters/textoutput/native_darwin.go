@@ -152,7 +152,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	}
 	state := snapshot{
 		processID: elementPID, element: element, axTimeout: request.axTimeout,
-		requireEmptyField: request.captureEmptyField,
+		requireEmptyField: request.captureEmptyField, verifyAX: request.finalDelivery,
 	}
 	releaseElement := true
 	defer func() {
@@ -167,25 +167,33 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		return snapshot{}, err
 	}
 	if err := validateEditableElement(api, element); err != nil {
-		return snapshot{}, err
+		if !request.finalDelivery || !errors.Is(err, ErrNotEditable) {
+			return snapshot{}, err
+		}
+		if err := validatePasteElement(api, element); err != nil {
+			return snapshot{}, err
+		}
+		state.pasteText = true
 	}
-	selection, err := selectedRange(api, element)
+	selection, err := selectedRangeIfAvailable(api, element, state.pasteText)
 	if err != nil {
 		return snapshot{}, err
 	}
 	state.selection = selection
 	releaseSelection := true
 	defer func() {
-		if releaseSelection {
+		if releaseSelection && selection != 0 {
 			api.cfRelease(selection)
 		}
 	}()
 	if request.captureEmptyField {
 		state.fieldEmpty, state.fieldEmptyKnown = api.fieldIsEmpty(element)
 	}
-	state.marker, state.unicodeText, err = textCapability(api, element)
-	if err != nil {
-		return snapshot{}, err
+	if !state.pasteText {
+		state.marker, state.unicodeText, err = textCapability(api, element)
+		if err != nil {
+			return snapshot{}, err
+		}
 	}
 	releaseMarker := true
 	defer func() {
@@ -194,7 +202,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		}
 	}()
 
-	if state.unicodeText && !api.preflightPostEvent() {
+	if (state.unicodeText || state.pasteText) && !api.preflightPostEvent() {
 		return snapshot{}, ErrPostEventPermissionDenied
 	}
 
@@ -466,13 +474,29 @@ func (systemNative) insert(state snapshot, text string) error {
 		return err
 	}
 	defer api.cfRelease(value)
+	var verify func() error
+	if state.verifyAX {
+		verify, err = prepareSelectedTextVerification(api, state, text, value)
+		if err != nil {
+			return err
+		}
+	}
 	// Do all allocation before the final foreground/focus/selection check. Once
 	// it passes, the next native operation is the single set request.
 	if err := confirmSnapshot(api, state); err != nil {
 		return err
 	}
 	if code := api.setAttributeValue(state.element, attribute, value); code != axErrorSuccess {
-		return nativeAXError("set AXSelectedText", code)
+		err := nativeAXError("set AXSelectedText", code)
+		if state.verifyAX {
+			return errors.Join(ErrInsertionUnconfirmed, err)
+		}
+		return err
+	}
+	if verify != nil {
+		if err := verify(); err != nil {
+			return errors.Join(ErrInsertionUnconfirmed, err)
+		}
 	}
 	return nil
 }
@@ -746,39 +770,62 @@ func validateEditableElement(api *nativeAPI, element uintptr) error {
 	if err := api.secureState(element); err != nil {
 		return err
 	}
-	if editable, err := api.optionalAttribute(element, "AXIsEditable"); err != nil {
+	if _, err := api.editableAttribute(element); err != nil {
 		return err
-	} else if editable != 0 {
-		defer api.cfRelease(editable)
-		if api.cfGetTypeID(editable) != api.cfBooleanGetTypeID() || api.cfBooleanGetValue(editable) == 0 {
-			return ErrNotEditable
-		}
 	}
-	attribute, err := api.makeString("AXSelectedText")
+	settable, _, err := api.attributeWritability(element, "AXSelectedText")
 	if err != nil {
 		return err
 	}
-	defer api.cfRelease(attribute)
-	var settable uint8
-	if code := api.isAttributeSettable(element, attribute, &settable); code != axErrorSuccess {
-		if code == axErrorAttrUnsupported || code == axErrorNoValue {
-			return ErrNotEditable
-		}
-		return nativeAXError("check AXSelectedText writability", code)
-	}
-	if settable == 0 {
+	if !settable {
 		return ErrNotEditable
 	}
 	return nil
 }
 
-func selectedRange(api *nativeAPI, element uintptr) (uintptr, error) {
-	value, err := api.requiredAttribute(element, "AXSelectedTextRange")
+func (api *nativeAPI) editableAttribute(element uintptr) (bool, error) {
+	editable, err := api.optionalAttribute(element, "AXIsEditable")
+	if err != nil || editable == 0 {
+		return false, err
+	}
+	defer api.cfRelease(editable)
+	if api.cfGetTypeID(editable) != api.cfBooleanGetTypeID() || api.cfBooleanGetValue(editable) == 0 {
+		return false, ErrNotEditable
+	}
+	return true, nil
+}
+
+func (api *nativeAPI) attributeWritability(element uintptr, name string) (settable, known bool, err error) {
+	attribute, err := api.makeString(name)
 	if err != nil {
-		if errors.Is(err, ErrNoFocusedElement) {
-			return 0, ErrNotEditable
-		}
+		return false, false, err
+	}
+	defer api.cfRelease(attribute)
+	var writable uint8
+	switch code := api.isAttributeSettable(element, attribute, &writable); code {
+	case axErrorSuccess:
+		return writable != 0, true, nil
+	case axErrorAttrUnsupported, axErrorNoValue:
+		return false, false, nil
+	default:
+		return false, false, nativeAXError("check "+name+" writability", code)
+	}
+}
+
+func selectedRange(api *nativeAPI, element uintptr) (uintptr, error) {
+	return selectedRangeIfAvailable(api, element, false)
+}
+
+func selectedRangeIfAvailable(api *nativeAPI, element uintptr, allowMissing bool) (uintptr, error) {
+	value, err := api.optionalAttribute(element, "AXSelectedTextRange")
+	if err != nil {
 		return 0, err
+	}
+	if value == 0 {
+		if allowMissing {
+			return 0, nil
+		}
+		return 0, ErrNotEditable
 	}
 	if api.cfGetTypeID(value) != api.axValueGetTypeID() || api.axValueGetType(value) != axValueCFRange {
 		api.cfRelease(value)
@@ -830,39 +877,27 @@ func confirmSnapshot(api *nativeAPI, expected snapshot) error {
 }
 
 func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.Duration) error {
-	if err := validateEditableElement(api, expected.element); err != nil {
+	if expected.pasteText {
+		if err := validatePasteElement(api, expected.element); err != nil {
+			return err
+		}
+	} else if err := validateEditableElement(api, expected.element); err != nil {
 		return err
 	}
-	if api.isProcessTrusted() == 0 {
-		return ErrPermissionDenied
-	}
-	if secureEventInputEnabled(api) {
-		return ErrSecureInput
-	}
-	frontPID, err := frontmostProcessID()
-	if err != nil {
-		return err
-	}
-	if frontPID != expected.processID {
-		return ErrTargetChanged
-	}
-	element, pid, err := focusedElementWithTimeout(api, frontPID, timeout)
+	element, err := focusedSnapshotElement(api, expected, timeout)
 	if err != nil {
 		return err
 	}
 	defer api.cfRelease(element)
-	if err := setElementAXTimeout(api, element, timeout); err != nil {
-		return err
-	}
-	if pid != expected.processID || api.cfEqual(element, expected.element) == 0 {
-		return ErrTargetChanged
-	}
-	selection, err := selectedRange(api, element)
+	selection, err := selectedRangeIfAvailable(api, element, expected.pasteText)
 	if err != nil {
 		return err
 	}
-	sameSelection := api.cfEqual(selection, expected.selection) != 0
-	api.cfRelease(selection)
+	sameSelection := expected.selection == selection
+	if selection != 0 {
+		sameSelection = expected.selection != 0 && api.cfEqual(selection, expected.selection) != 0
+		api.cfRelease(selection)
+	}
 	if !sameSelection {
 		return ErrTargetChanged
 	}
@@ -883,6 +918,11 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 			return ErrTargetChanged
 		}
 	}
+	if expected.pasteText {
+		if err := api.secureState(element); err != nil {
+			return err
+		}
+	}
 	// Process identity is checked again after the final AX element and selection
 	// reads, immediately before the caller asks this same captured element to
 	// accept the requested text or selection change.
@@ -894,6 +934,36 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		return ErrTargetChanged
 	}
 	return nil
+}
+
+// focusedSnapshotElement returns a retained reference to the same focused field.
+func focusedSnapshotElement(api *nativeAPI, expected snapshot, timeout time.Duration) (uintptr, error) {
+	if api.isProcessTrusted() == 0 {
+		return 0, ErrPermissionDenied
+	}
+	if secureEventInputEnabled(api) {
+		return 0, ErrSecureInput
+	}
+	frontPID, err := frontmostProcessID()
+	if err != nil {
+		return 0, err
+	}
+	if frontPID != expected.processID {
+		return 0, ErrTargetChanged
+	}
+	element, pid, err := focusedElementWithTimeout(api, frontPID, timeout)
+	if err != nil {
+		return 0, err
+	}
+	if pid != expected.processID || api.cfEqual(element, expected.element) == 0 {
+		api.cfRelease(element)
+		return 0, ErrTargetChanged
+	}
+	if err := setElementAXTimeout(api, element, timeout); err != nil {
+		api.cfRelease(element)
+		return 0, err
+	}
+	return element, nil
 }
 
 func frontmostProcessID() (int32, error) {

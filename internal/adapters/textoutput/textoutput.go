@@ -16,6 +16,7 @@ const MaxTextBytes = 64 * 1024
 
 var (
 	ErrUnsupported               = errors.New("textoutput: unsupported platform")
+	ErrInsertionUnconfirmed      = errors.New("textoutput: final text insertion could not be confirmed")
 	ErrUnsupportedTarget         = errors.New("textoutput: target lacks a supported text replacement operation")
 	ErrPermissionDenied          = errors.New("textoutput: accessibility permission is unavailable")
 	ErrPostEventPermissionDenied = fmt.Errorf("%w (Post Event)", ErrPermissionDenied)
@@ -35,12 +36,14 @@ var (
 )
 
 // snapshot holds target identity, selection, and optional empty-field evidence.
-// Native implementations must never return the field's text or use a clipboard.
+// Capture must never return the field's text or touch the clipboard.
 type snapshot struct {
 	processID         int32
 	element           uintptr
 	selection         uintptr
 	marker            uintptr // optional opaque selected range
+	pasteText         bool    // AX preflight proved the direct setter unavailable
+	verifyAX          bool    // verify selected-text delivery in the final route
 	unicodeText       bool    // marker exists, but no AXTextOperation; use one whole text event
 	axTimeout         time.Duration
 	fieldEmpty        bool
@@ -55,6 +58,7 @@ type captureRequest struct {
 	prepareEditor     bool
 	axTimeout         time.Duration
 	captureEmptyField bool
+	finalDelivery     bool
 }
 
 // native keeps operating-system calls isolated from the one-shot lifecycle.
@@ -127,7 +131,7 @@ func captureRequestWithContext(ctx context.Context, n native, request captureReq
 	if request.axTimeout > 0 {
 		captured.axTimeout = request.axTimeout
 	}
-	if captured.processID <= 0 || captured.element == 0 || captured.selection == 0 {
+	if captured.processID <= 0 || captured.element == 0 || (captured.selection == 0 && !captured.pasteText) {
 		_ = n.close(captured)
 		return nil, ErrInvalidTarget
 	}
@@ -154,31 +158,51 @@ func (t *Target) CheckFocus() error {
 // An error may also occur after text was accepted (for example, if focus changed
 // before collapsing the replacement selection). Never retry the transcript.
 func (t *Target) Insert(text string) error {
+	_, err := t.insertFinal(text, false)
+	return err
+}
+
+type pasteNative interface {
+	paste(snapshot, string, bool) error
+}
+
+func (t *Target) insertFinal(text string, keep bool) (bool, error) {
 	if t == nil {
-		return ErrClosed
+		return false, ErrClosed
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closed {
-		return ErrClosed
+		return false, ErrClosed
 	}
 	if t.submitted {
-		return ErrAlreadySubmitted
+		return false, ErrAlreadySubmitted
 	}
 	if err := validateText(text); err != nil {
-		return err
+		return false, err
 	}
 	if text == "" {
-		return nil
+		return false, nil
 	}
 
 	// Consume the attempt even when validation or the native request fails. A
 	// delayed retry must never write into a later field or repeat partial output.
 	t.submitted = true
-	if err := t.native.insert(t.snapshot, text); err != nil {
-		return fmt.Errorf("textoutput: insert final text: %w", err)
+	if t.snapshot.pasteText {
+		paster, ok := t.native.(pasteNative)
+		if !ok {
+			return true, ErrUnsupportedTarget
+		}
+		err := paster.paste(t.snapshot, text, keep)
+		if err != nil && !errors.Is(err, ErrTargetChanged) {
+			err = errors.Join(ErrInsertionUnconfirmed, err)
+		}
+		return true, err
 	}
-	return nil
+	if err := t.native.insert(t.snapshot, text); err != nil {
+		return false, fmt.Errorf("textoutput: insert final text: %w", err)
+	}
+	return false, nil
 }
 
 func validateText(text string) error {

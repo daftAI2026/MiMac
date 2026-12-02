@@ -6,13 +6,20 @@ flowchart TD
     press -.->|新按键仅替换未绑定 pending；已绑定 token 的记录状态独立保留| pendingTarget
     audio --> preview["按会话更新临时字幕"]
     audio -->|TranscriptSink 返回带同一 Token 与 Text 的 Transcript| final["正常完成通路取得模型定稿"]
-    final --> capture["Apple / Hex 在最终文字到达时读取前台字段与选区"]
+    final --> capture["Apple / Hex / 可选 Provider 在整句就绪时绑定前台字段与可用选区"]
     capture --> tokenLease
     tokenLease -->|finishAudioPress 核对 token 仍在当前 draining 会话| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
-    deliver -->|可写| insert["复核字段与选区；一次原生写入"]
+    deliver -->|原生路由可用| insert["复核字段与选区；一次原生写入"]
+    deliver -->|AX 预检明确缺少直写能力；已验证普通文本框| paste["串行读取完整剪贴板快照；写入纯文本和租约"]
+    paste -->|再验焦点、非安全输入、Post Event 与租约| post["向同一 PID 发送一次 Cmd+V"]
+    post -->|有界等待| restore["仍持有同一代次与租约时按偏好还原或保留本句"]
+    paste -->|发送前未通过复核| pending
+    paste -->|发送前失败且仍持有租约| restore
+    restore --> cleanup
     deliver -->|无可写目标| pending["菜单栏保留一句，用户可主动复制"]
     insert -->|写前目标已变| pending
-    insert -->|完成或结果不明| cleanup["释放目标；结束投递"]
+    insert -->|写后无法确认| pending
+    insert -->|完成| cleanup["释放目标；结束投递"]
     tokenLease -->|会话关闭| release["共享 handoff 序列化关闭与投递，再退役 token"]
     final -->|旧 token 迟到| oldHistory["只结算原 token 的记录；不写入新按键目标"]
     audio -->|桌面输入法自己处理组字| ime["输入法向其文本客户端提交；MiMac 无 provider final"]

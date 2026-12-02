@@ -97,33 +97,41 @@ func (h *transcriptTargetHandoff) Bind(token bridge.SessionToken) (transcriptTar
 }
 
 func (h *transcriptTargetHandoff) Deliver(token bridge.SessionToken, text string) error {
+	_, err := h.deliverFinal(token, text, false)
+	return err
+}
+
+func (h *transcriptTargetHandoff) deliverFinal(token bridge.SessionToken, text string, keep bool) (bool, error) {
 	if h == nil {
-		return errors.New("transcript target handoff is unavailable")
+		return false, errors.New("transcript target handoff is unavailable")
 	}
 	h.mu.Lock()
 	lease := h.sessions[token]
 	h.mu.Unlock()
 	if lease == nil {
-		return fmt.Errorf("%s route: text result belongs to a retired session", h.name)
+		return false, fmt.Errorf("%s route: text result belongs to a retired session", h.name)
 	}
 	lease.mu.Lock()
 	defer lease.mu.Unlock()
 	if lease.deliveryClosed {
-		return fmt.Errorf("%s route: transcript delivery is closed", h.name)
+		return false, fmt.Errorf("%s route: transcript delivery is closed", h.name)
 	}
 	if lease.target == nil {
-		return fmt.Errorf("%s route: text target already released", h.name)
+		return false, fmt.Errorf("%s route: text target already released", h.name)
 	}
 	if text == "" {
-		return nil
+		return false, nil
 	}
 	if lease.delivered {
-		return fmt.Errorf("%s route: %w", h.name, textoutput.ErrAlreadySubmitted)
+		return false, fmt.Errorf("%s route: %w", h.name, textoutput.ErrAlreadySubmitted)
 	}
 	// Consume before attempting the target write. An uncertain native error
 	// must not permit a late result to write into the next focused field.
 	lease.delivered = true
-	return lease.target.Insert(text)
+	if target, ok := lease.target.(*directTranscript); ok {
+		return target.insertFinal(text, keep)
+	}
+	return false, lease.target.Insert(text)
 }
 
 func (h *transcriptTargetHandoff) Retire(token bridge.SessionToken) {
@@ -213,7 +221,7 @@ func (h *transcriptTargetHandoff) ClosePending() error {
 
 func beginDirectTranscript() (transcriptTarget, error) {
 	return &directTranscript{preparation: textoutput.BeginDictation(), capture: func() (transcriptTarget, error) {
-		t, err := textoutput.CaptureFocusedDictationTarget()
+		t, err := textoutput.CaptureFinalDictationTarget()
 		if err != nil {
 			return nil, err
 		}
@@ -245,19 +253,29 @@ func bindFinalTranscriptTarget(target transcriptTarget, text string) {
 }
 
 func (d *directTranscript) Insert(text string) error {
+	_, err := d.insertFinal(text, false)
+	return err
+}
+
+func (d *directTranscript) insertFinal(text string, keep bool) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if text == "" {
-		return nil
+		return false, nil
 	}
 	if d.consumed {
-		return textoutput.ErrAlreadySubmitted
+		return false, textoutput.ErrAlreadySubmitted
 	}
 	d.consumed = true
 	if d.destination == nil {
-		return textoutput.ErrNoInsertionTarget
+		return false, textoutput.ErrNoInsertionTarget
 	}
-	return d.destination.Insert(text)
+	if target, ok := d.destination.(interface {
+		InsertFinal(string, bool) (bool, error)
+	}); ok {
+		return target.InsertFinal(text, keep)
+	}
+	return false, d.destination.Insert(text)
 }
 
 func (d *directTranscript) releasePreparation() {

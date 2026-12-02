@@ -99,6 +99,18 @@ func CaptureFocusedDictationTarget() (*DictationTarget, error) {
 	return captureFocusedDictationTargetWith(defaultNative(), pid, 250*time.Millisecond)
 }
 
+// CaptureFinalDictationTarget binds the provider's one-shot final delivery.
+// A paste transport is eligible only when AX preflight rules out a direct write.
+func CaptureFinalDictationTarget() (*DictationTarget, error) {
+	pid, err := frontmostProcessID()
+	if err != nil {
+		return nil, err
+	}
+	return captureFocusedDictationTargetWithRequest(defaultNative(), captureRequest{
+		pid: pid, axTimeout: 250 * time.Millisecond, finalDelivery: true,
+	})
+}
+
 // CaptureFocusedDictationTargetWithEmptyFieldEvidence captures a bounded
 // snapshot for an interrupted dictation. It proves only that
 // AXNumberOfCharacters is currently zero and never returns editor contents.
@@ -114,30 +126,28 @@ func CaptureFocusedDictationTargetWithEmptyFieldEvidence() (*DictationTarget, er
 }
 
 func captureFocusedDictationTargetWith(n native, pid int32, axTimeout time.Duration) (*DictationTarget, error) {
-	return captureFocusedDictationTargetWithRequest(n, pid, axTimeout, false)
+	return captureFocusedDictationTargetWithRequest(n, captureRequest{pid: pid, axTimeout: axTimeout})
 }
 
 func captureFocusedDictationTargetWithEmptyFieldEvidence(n native, pid int32, axTimeout time.Duration) (*DictationTarget, error) {
-	return captureFocusedDictationTargetWithRequest(n, pid, axTimeout, true)
+	return captureFocusedDictationTargetWithRequest(n, captureRequest{pid: pid, axTimeout: axTimeout, captureEmptyField: true})
 }
 
-func captureFocusedDictationTargetWithRequest(n native, pid int32, axTimeout time.Duration, captureEmptyField bool) (*DictationTarget, error) {
+func captureFocusedDictationTargetWithRequest(n native, request captureRequest) (*DictationTarget, error) {
 	if n == nil {
 		return nil, ErrUnsupported
 	}
-	if pid <= 0 {
+	if request.pid <= 0 {
 		return nil, ErrNoFrontmostApp
 	}
-	if axTimeout <= 0 {
+	if request.axTimeout <= 0 {
 		return nil, ErrInvalidTarget
 	}
-	target, err := captureRequestWithContext(context.Background(), n, captureRequest{
-		pid: pid, axTimeout: axTimeout, captureEmptyField: captureEmptyField,
-	})
+	target, err := captureRequestWithContext(context.Background(), n, request)
 	if err != nil {
 		return nil, err
 	}
-	d := &DictationTarget{capturePID: pid, target: target, captureReady: make(chan struct{})}
+	d := &DictationTarget{capturePID: request.pid, target: target, captureReady: make(chan struct{})}
 	close(d.captureReady)
 	return d, nil
 }
@@ -403,13 +413,20 @@ func (d *DictationTarget) CaptureCurrentSelection() (*Target, error) {
 }
 
 func (d *DictationTarget) Insert(text string) error {
+	_, err := d.InsertFinal(text, false)
+	return err
+}
+
+// InsertFinal consumes this target once. If a paste transaction handled the
+// clipboard, the caller should skip any separate copy-on-completion write.
+func (d *DictationTarget) InsertFinal(text string, keep bool) (clipboardHandled bool, err error) {
 	if text == "" {
-		return nil
+		return false, nil
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.used {
-		return ErrAlreadySubmitted
+		return false, ErrAlreadySubmitted
 	}
 	d.used = true
 	if d.target == nil {
@@ -418,19 +435,19 @@ func (d *DictationTarget) Insert(text string) error {
 			d.captureCancel = nil
 		}
 		if err := validateText(text); err != nil {
-			return err
+			return false, err
 		}
-		return ErrNoInsertionTarget
+		return false, ErrNoInsertionTarget
 	}
 	// Target rechecks the app, field and selection immediately before writing.
-	err := d.target.Insert(text)
+	handled, err := d.target.insertFinal(text, keep)
 	if errors.Is(err, errReplacementAccepted) {
-		return nil
+		return false, nil
 	}
-	if errors.Is(err, ErrTargetChanged) {
-		return ErrNoInsertionTarget
+	if errors.Is(err, ErrTargetChanged) && !errors.Is(err, ErrInsertionUnconfirmed) {
+		return handled, ErrNoInsertionTarget
 	}
-	return err
+	return handled, err
 }
 
 func (d *DictationTarget) Close() error {

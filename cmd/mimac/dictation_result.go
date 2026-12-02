@@ -54,11 +54,29 @@ func (s *shell) publishDictationFinal(token bridge.SessionToken, press *historyP
 }
 
 func (s *shell) keepFinalOnClipboard(press *historyPress, text string) {
-	if press != nil && s.clipboardPress == press && press.released.Load() && s.preferencesState.value.CopyDictationToClipboard {
+	if s.shouldKeepFinalOnClipboard(press) {
 		s.clipboardPress = nil
 		if err := s.writeDictationClipboard(text); err != nil {
 			s.setHistoryError("听写文字未能复制到剪贴板")
 		}
+	}
+}
+
+func (s *shell) shouldKeepFinalOnClipboard(press *historyPress) bool {
+	return press != nil && s.clipboardPress == press && press.released.Load() && s.preferencesState.value.CopyDictationToClipboard
+}
+
+func (s *shell) finalTranscriptDelivery(deliver func(bridge.SessionToken, string, bool) (bool, error)) func(bridge.SessionToken, string) error {
+	return func(token bridge.SessionToken, text string) error {
+		press := s.clipboardPress
+		keep := s.shouldKeepFinalOnClipboard(press) && press.token == token
+		handled, err := deliver(token, text, keep)
+		if handled && press != nil && s.clipboardPress == press && press.token == token {
+			// The paste transaction already decided whether it still owned
+			// the clipboard. A separate copy could overwrite a newer owner.
+			s.clipboardPress = nil
+		}
+		return err
 	}
 }
 
@@ -80,6 +98,9 @@ func (s *shell) finishDictationOutput(token bridge.SessionToken, history *histor
 		s.uninsertedDictation = result.Text
 		return dictationAvailableToCopy, nil
 	case err != nil:
+		if errors.Is(err, textoutput.ErrInsertionUnconfirmed) {
+			s.uninsertedDictation = result.Text
+		}
 		s.outputNeedsPermission = errors.Is(err, textoutput.ErrPermissionDenied)
 		s.voiceStartBlocked = directTextDeliveryPrompt(err)
 		return dictationDeliveryFailed, err

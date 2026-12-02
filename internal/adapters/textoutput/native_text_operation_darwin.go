@@ -117,12 +117,12 @@ func insertTextOperation(api *nativeAPI, state snapshot, text string) error {
 		defer api.cfRelease(result)
 	}
 	if code != axErrorSuccess {
-		return nativeAXError("replace selected text", code)
+		return errors.Join(ErrInsertionUnconfirmed, nativeAXError("replace selected text", code))
 	}
 	// An empty result means that no range was handled. Never read returned
 	// strings and never retry through another path after this request.
 	if result == 0 || api.cfGetTypeID(result) != api.cfArrayGetTypeID() || api.cfArrayGetCount(result) != 1 {
-		return errors.New("textoutput: text operation returned no replacement result")
+		return ErrInsertionUnconfirmed
 	}
 	if replacement != 0 {
 		expected := snapshot{processID: state.processID, element: state.element, selection: replacement}
@@ -181,4 +181,50 @@ func textOperationParameters(api *nativeAPI, marker uintptr, text string) (uintp
 	}
 	keep = true
 	return parameters, nil
+}
+
+// Read only the span the final setter was asked to replace. Failure here
+// occurs after the setter was invoked, so the transcript can only be offered
+// for manual recovery.
+func prepareSelectedTextVerification(api *nativeAPI, state snapshot, text string, expected uintptr) (func() error, error) {
+	selection, ok := readNativeRange(api, state.selection)
+	if !ok || selection.location < 0 || selection.length < 0 {
+		return nil, ErrInvalidTarget
+	}
+	selection.length = 0
+	for _, r := range text {
+		selection.length += int64(utf16.RuneLen(r))
+	}
+	if selection.location > math.MaxInt64-selection.length {
+		return nil, ErrInvalidTarget
+	}
+	return func() error {
+		element, err := focusedSnapshotElement(api, state, state.axTimeout)
+		if err != nil {
+			return err
+		}
+		defer api.cfRelease(element)
+		if err := api.secureState(element); err != nil {
+			return err
+		}
+		attribute, err := api.makeString("AXStringForRange")
+		if err != nil {
+			return err
+		}
+		defer api.cfRelease(attribute)
+		span := api.axValueCreate(axValueCFRange, unsafe.Pointer(&selection))
+		if span == 0 {
+			return ErrInvalidTarget
+		}
+		defer api.cfRelease(span)
+		var actual uintptr
+		code := api.copyParameterizedValue(element, attribute, span, &actual)
+		if actual != 0 {
+			defer api.cfRelease(actual)
+		}
+		if code != axErrorSuccess || actual == 0 || api.cfGetTypeID(actual) != api.cfStringGetTypeID() || api.cfEqual(actual, expected) == 0 {
+			return errors.New("textoutput: selected-text write could not be confirmed")
+		}
+		return nil
+	}, nil
 }

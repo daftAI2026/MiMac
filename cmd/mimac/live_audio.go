@@ -134,7 +134,7 @@ func (s *shell) refreshLiveAudio() {
 	}
 	s.audioResourcesClose = connection.Close
 	s.audioResourcesBeforeStart = connection.BeforeStart
-	s.audioResourcesDeliver = connection.DeliverTranscript
+	s.audioResourcesDeliver = s.finalTranscriptDelivery(connection.deliverFinalTranscript)
 	if err := s.plugins.Enable(audioSessionPlugin); err != nil {
 		connection.cancel() // The closed startup gate proves no native owner exists.
 		s.liveAudio.connection = nil
