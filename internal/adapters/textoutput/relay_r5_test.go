@@ -47,6 +47,7 @@ func TestRelayAttributesAnchoredFinalChange(t *testing.T) {
 		{name: "direct commit before release and punctuation after", prior: "原文", final: "原文。", want: true},
 		{name: "last marked text rewritten", draft: "元文", final: "原文。", want: true},
 		{name: "keystroke collision", final: "用户键入", userKey: true},
+		{name: "keystroke matching last draft", draft: "听写", final: "听写", userKey: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &trackedRelayFixture{}

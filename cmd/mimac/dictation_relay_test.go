@@ -22,6 +22,7 @@ type readyDictationRelay struct {
 	calls            int
 	clipboardHandled bool
 	sawKeep          bool
+	delivery         textoutput.DeliveryStatus
 }
 
 func (*readyDictationRelay) Stop()                   {}
@@ -45,7 +46,7 @@ func (r *readyDictationRelay) Settle(text string, delivery textoutput.DictationR
 	if text != "" && delivery.Allowed && r.target {
 		r.writes = append(r.writes, text)
 	}
-	return textoutput.DictationRelayResult{Text: text, Delivered: delivery.Allowed && r.target, ClipboardHandled: r.clipboardHandled}
+	return textoutput.DictationRelayResult{Text: text, Delivered: delivery.Allowed && r.target, ClipboardHandled: r.clipboardHandled, Delivery: r.delivery}
 }
 
 func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
@@ -298,5 +299,25 @@ func TestDictationRelayClaimPrecedesEditorMutation(t *testing.T) {
 	}, true, true)
 	if outcome != relaySuperseded || observer.calls != 0 || len(observer.writes) != 0 {
 		t.Fatalf("second final reached editor: outcome=%s observer=%+v", outcome, observer)
+	}
+}
+
+func TestAudioRelaySentUnverifiedIsNotOfferedForReplay(t *testing.T) {
+	s := &shell{uninsertedDictation: "prior"}
+	s.preferencesState.value.CopyDictationToClipboard = true
+	token := xiaomiRouteSessionToken(t, 1)
+	p := s.beginHistoryPress(token)
+	p.released.Store(true)
+	observer := &readyDictationRelay{delivery: textoutput.DeliverySentUnverified, clipboardHandled: true}
+	p.relay = observer
+	s.relayPress = p
+	s.clipboardPress = p
+	copies := 0
+	s.clipboardWrite = func(string) error { copies++; return nil }
+	s.preferencesState.value.CopyDictationToClipboard = true
+	outcome := s.completeAudioRelay(p, dictationFinal{text: "fixture", source: dictationhistory.TranscriptSourceFallback}, true, true)
+	if outcome != relaySentUnverified || copies != 0 || s.uninsertedDictation != "" || observer.calls != 1 {
+		t.Fatalf("outcome=%s copies=%d manual remainder=%t settlements=%d",
+			outcome, copies, s.uninsertedDictation != "", observer.calls)
 	}
 }

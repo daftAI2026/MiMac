@@ -93,6 +93,20 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		t.Fatalf("fixture command %s timed out", action)
 		return matrixResult{}
 	}
+	if !expectUnsupported && os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") == "1" && os.Getenv("MIMAC_TEXT_MATRIX_FORCED_BROWSER_AX") != "1" {
+		command(t, "reset", "input")
+		started := time.Now()
+		prepared, err := captureRequestWithContext(context.Background(), defaultNative(), captureRequest{
+			pid: int32(pid), axTimeout: 250 * time.Millisecond, prepareEditor: true,
+		})
+		if err != nil {
+			t.Fatalf("default renderer AX preparation returned %v after %s", err, time.Since(started))
+		}
+		prepared.Close()
+		waitForMatrixDOMFocus(t, int32(pid), "input")
+		t.Logf("default renderer AX preparation bound the focused input after %d ms", time.Since(started).Milliseconds())
+	}
+
 	if !expectUnsupported && os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" {
 		// Focus the self-owned editor without querying AX first. The probe child
 		// calls Capture exactly once; it accepts only a successful target or the
@@ -310,6 +324,28 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				}
 			})
 		}
+		for _, kind := range kinds {
+			t.Run("final_receipt_"+kind, func(t *testing.T) {
+				command(t, "reset", kind)
+				waitForMatrixDOMFocus(t, int32(pid), kind)
+				target, err := CaptureFinalDictationTarget()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer target.Close()
+				clipboard, err := target.InsertFinal(matrixText, false)
+				if err != nil || clipboard {
+					t.Fatalf("final browser delivery status=%s, used clipboard=%t: %v", deliveryStatus(err), clipboard, err)
+				}
+				final := command(t, "snapshot", kind)
+				if final.value(kind) != matrixValue(kind, matrixText) || final.Web["pasteCount"] != "0" ||
+					final.Web["enterCount"] != "0" || final.Other != "untouched" {
+					t.Fatal("final browser delivery did not replace the original selection exactly once")
+				}
+				t.Logf("Unicode selected-range replacement: %s", deliveryStatus(err))
+			})
+		}
+
 		for _, scenario := range []struct{ action, target, focused, result string }{
 			{"focus", "container", "container", "container_only"},
 			{"focus", "readonly", "readonly", "explicit_deny"},
@@ -337,7 +373,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 					target.Close()
 					t.Fatal("final capture allowed an unfocused writable descendant or read-only target")
 				}
-				if !errors.Is(err, ErrNotEditable) && !errors.Is(err, ErrNoFocusedElement) {
+				if !errors.Is(err, ErrNotEditable) && !errors.Is(err, ErrNoFocusedElement) && !errors.Is(err, ErrUnsupportedTarget) {
 					t.Fatalf("final capture error = %v", err)
 				}
 				after := command(t, "snapshot", "input")

@@ -43,7 +43,7 @@ func insertUnicodeText(api *nativeAPI, state snapshot, text string) error {
 	api.eventPostToPID(state.processID, events[0])
 	api.eventPostToPID(state.processID, events[1])
 	if state.verifyAX {
-		if readable && awaitUnicodeReadback(api, state, before, text) {
+		if readable && awaitTextReadback(api, state, before, text) {
 			return nil
 		}
 		return errors.Join(ErrSentUnverified, ErrInsertionUnconfirmed)
@@ -51,7 +51,7 @@ func insertUnicodeText(api *nativeAPI, state snapshot, text string) error {
 	return nil
 }
 
-func awaitUnicodeReadback(api *nativeAPI, state snapshot, before relayDocument, text string) bool {
+func awaitTextReadback(api *nativeAPI, state snapshot, before relayDocument, text string) bool {
 	added := utf16.Encode([]rune(text))
 	for deadline := time.Now().Add(pasteReadWindow); time.Now().Before(deadline); {
 		actual, ok := pasteReadback(api, state)

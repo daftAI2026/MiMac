@@ -320,7 +320,8 @@ func prepareRendererForFrontmostWindow(ctx context.Context, api *nativeAPI, pid 
 	if err := validateOriginalWindow(); err != nil {
 		return 0, 0, err
 	}
-	if err := enableRendererAX(api, root, rendererSwitchForProcess(pid), validateOriginalWindow); err != nil {
+	rendererSwitch := rendererSwitchForProcess(pid)
+	if err := enableRendererAX(api, root, rendererSwitch, validateOriginalWindow); err != nil {
 		return 0, 0, err
 	}
 
@@ -332,8 +333,13 @@ func prepareRendererForFrontmostWindow(ctx context.Context, api *nativeAPI, pid 
 	}
 	// The renderer may publish its tree asynchronously. Retry reads only
 	// for this PID and original AXFocusedWindow; audio stays on its own worker.
-	return waitForManualAccessibilityElement(
-		ctx,
+	waitLimit := manualAccessibilityFocusWaitLimit
+	if rendererSwitch == "AXEnhancedUserInterface" {
+		// Chromium debounces requests for two seconds before publishing its renderer AX tree.
+		waitLimit = 3 * time.Second
+	}
+	return waitForRendererAccessibilityElement(
+		ctx, waitLimit,
 		validateOriginalWindow,
 		func() (uintptr, int32, error) {
 			element, owner, err := focusedElementWithTimeout(api, pid, relayAXTimeout)
@@ -346,13 +352,13 @@ func prepareRendererForFrontmostWindow(ctx context.Context, api *nativeAPI, pid 
 	)
 }
 
-func waitForManualAccessibilityElement(
-	ctx context.Context,
+func waitForRendererAccessibilityElement(
+	ctx context.Context, waitLimit time.Duration,
 	validate func() error,
 	focused func() (uintptr, int32, error),
 ) (uintptr, int32, error) {
-	deadline := time.Now().Add(manualAccessibilityFocusWaitLimit)
-	timer := time.NewTimer(manualAccessibilityFocusWaitLimit)
+	deadline := time.Now().Add(waitLimit)
+	timer := time.NewTimer(waitLimit)
 	defer timer.Stop()
 	ticker := time.NewTicker(manualAccessibilityRetryInterval)
 	defer ticker.Stop()
@@ -484,11 +490,18 @@ func (systemNative) insert(state snapshot, text string) error {
 		return insertUnicodeText(api, state, text)
 	}
 	if state.marker != 0 {
-		err := insertTextOperation(api, state, text)
-		if state.verifyAX && errors.Is(err, ErrInsertionUnconfirmed) {
-			return errors.Join(ErrSentUnverified, err)
+		if !state.verifyAX {
+			return insertTextOperation(api, state, text)
 		}
-		return err
+		before, readable := pasteReadback(api, state)
+		err := insertTextOperation(api, state, text)
+		if err != nil && !errors.Is(err, ErrInsertionUnconfirmed) && !errors.Is(err, errReplacementAccepted) {
+			return err
+		}
+		if readable && awaitTextReadback(api, state, before, text) {
+			return nil
+		}
+		return errors.Join(ErrSentUnverified, ErrInsertionUnconfirmed, err)
 	}
 	// Standard AppKit controls accept AXSelectedText on the captured element.
 	// Transport is chosen at capture, never retried after a possible write.
@@ -998,18 +1011,18 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		runningApplicationStart(expected.processID) != expected.processStart) {
 		return ErrTargetChanged
 	}
-	if expected.pasteText {
-		if err := validatePasteElement(api, expected.element); err != nil {
-			return err
-		}
-	} else if err := validateEditableElement(api, expected.element); err != nil {
-		return err
-	}
 	element, err := focusedSnapshotElement(api, expected, timeout)
 	if err != nil {
 		return err
 	}
 	defer api.cfRelease(element)
+	if expected.pasteText {
+		if err := validatePasteElement(api, element); err != nil {
+			return err
+		}
+	} else if err := validateEditableElement(api, element); err != nil {
+		return err
+	}
 	selection, err := selectedRangeIfAvailable(api, element, expected.pasteText)
 	if err != nil {
 		return err

@@ -451,10 +451,10 @@ func (d *DictationTarget) InsertFinal(text string, keep bool) (clipboardHandled 
 	}
 	// Target rechecks the app, field and selection immediately before writing.
 	handled, err := d.target.insertFinal(text, keep)
-	if errors.Is(err, errReplacementAccepted) {
+	if errors.Is(err, errReplacementAccepted) && !errors.Is(err, ErrSentUnverified) {
 		return false, nil
 	}
-	if errors.Is(err, ErrTargetChanged) && !errors.Is(err, ErrInsertionUnconfirmed) {
+	if errors.Is(err, ErrTargetChanged) && !errors.Is(err, ErrInsertionUnconfirmed) && !errors.Is(err, ErrClipboardRestoreFailed) {
 		return handled, ErrNoInsertionTarget
 	}
 	return handled, err

@@ -344,6 +344,10 @@ def run():
                           "mode": "unsupported-rejection" if args.expect_unsupported
                           else "editable-support"}), flush=True)
         env = matrix_environment(os.environ, work, args.expect_unsupported)
+        if args.force_renderer_accessibility:
+            env["MIMAC_TEXT_MATRIX_FORCED_BROWSER_AX"] = "1"
+        else:
+            env.pop("MIMAC_TEXT_MATRIX_FORCED_BROWSER_AX", None)
         result = subprocess.run(
             [go, "test", "./internal/adapters/textoutput", "-run",
              "^TestNative(Editable|UnsupportedWeb)Matrix$", "-count=1", "-v"],

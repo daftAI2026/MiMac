@@ -356,16 +356,31 @@ func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool)
 			return result
 		}
 	}
-	if !write || uncertain || r.focus == nil || validateText(result.Text) != nil ||
-		strings.TrimSpace(result.Text) == "" {
+	var block string
+	switch {
+	case !write:
+		block = "session_ineligible"
+	case uncertain:
+		block = "unverified_origin"
+	case r.focus == nil:
+		block = "no_focus"
+	case strings.TrimSpace(result.Text) == "":
+		block = "no_attributable_text"
+	case validateText(result.Text) != nil:
+		block = "invalid_text"
+	}
+	if block != "" {
+		result.Diagnostic.block(block, nil)
 		return result
 	}
+
 	destination := r.focus
 	if committed != nil {
 		// Chosen text in the original field may include styling. Only a
 		// verified insertion at a collapsed caret can be removed safely.
 		if committed.inferred || destination.finalOnly || committed.before.length != 0 || committed.before.unreadableValue || committed.current.unreadableValue || !committed.matchesCommit(committedText) ||
 			!committed.editor.remove(committed.before, committed.current, committedText, destination.editor, destination.current) {
+			result.Diagnostic.block("source_commit_retained", nil)
 			return result
 		}
 	}

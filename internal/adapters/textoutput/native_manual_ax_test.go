@@ -82,8 +82,8 @@ func TestManualAccessibilityFocusWaitUsesOnlyReadCallbacksUntilTargetAppears(t *
 		ctx := context.Background()
 		start := time.Now()
 		focusCalls, validations := 0, 0
-		element, pid, err := waitForManualAccessibilityElement(
-			ctx,
+		element, pid, err := waitForRendererAccessibilityElement(
+			ctx, manualAccessibilityFocusWaitLimit,
 			func() error { validations++; return nil },
 			func() (uintptr, int32, error) {
 				focusCalls++
@@ -109,8 +109,8 @@ func TestManualAccessibilityFocusWaitStopsAtTwoSecondDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		focusCalls, validations := 0, 0
-		_, _, err := waitForManualAccessibilityElement(
-			context.Background(),
+		_, _, err := waitForRendererAccessibilityElement(
+			context.Background(), manualAccessibilityFocusWaitLimit,
 			func() error { validations++; return nil },
 			func() (uintptr, int32, error) { focusCalls++; return 0, 0, ErrNoFocusedElement },
 		)
@@ -133,8 +133,8 @@ func TestManualAccessibilityFocusWaitCancellationAndSafetyGates(t *testing.T) {
 			defer cancel()
 			go func() { time.Sleep(75 * time.Millisecond); cancel() }()
 			focusCalls := 0
-			_, _, err := waitForManualAccessibilityElement(
-				ctx,
+			_, _, err := waitForRendererAccessibilityElement(
+				ctx, manualAccessibilityFocusWaitLimit,
 				func() error { return nil },
 				func() (uintptr, int32, error) { focusCalls++; return 0, 0, ErrNoFocusedElement },
 			)
@@ -153,8 +153,8 @@ func TestManualAccessibilityFocusWaitCancellationAndSafetyGates(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				focusCalls := 0
-				_, _, err := waitForManualAccessibilityElement(
-					context.Background(),
+				_, _, err := waitForRendererAccessibilityElement(
+					context.Background(), manualAccessibilityFocusWaitLimit,
 					func() error { return test.err },
 					func() (uintptr, int32, error) { focusCalls++; return 0, 0, ErrNoFocusedElement },
 				)
