@@ -329,11 +329,11 @@ func TestInterruptedHistoryReceivesTextWithoutAnEditor(t *testing.T) {
 	history := &historyPress{token: token, id: "this-press", text: true}
 	posted := make(chan func(), 1)
 	host.recoverInterruptedDictationForTool("voice-doubao", history, clip, nil, func() bool { return false },
-		func(_ context.Context, _ int, pcm []int16) (string, error) {
+		func(_ context.Context, _ int, pcm []int16) (string, string, error) {
 			if !slices.Equal(clip.Samples, pcm) {
 				t.Error("lost source PCM")
 			}
-			return "完整的句子", nil
+			return "完整的句子", appleFallbackRecognizerName, nil
 		}, func(f func()) { posted <- f })
 	select {
 	case f := <-posted:

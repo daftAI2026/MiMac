@@ -136,11 +136,15 @@ func transcribeWithInstalledModel(ctx context.Context, rate int, samples []int16
 
 func (s *shell) recoverInterruptedDictation(recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, switched func() bool,
 	transcribe func(context.Context, int, []int16) (string, error), post func(func())) {
-	s.recoverInterruptedDictationForTool("", nil, recording, origin, switched, transcribe, post)
+	s.recoverInterruptedDictationForTool("", nil, recording, origin, switched,
+		func(ctx context.Context, rate int, samples []int16) (string, string, error) {
+			text, err := transcribe(ctx, rate, samples)
+			return text, appleFallbackRecognizerName, err
+		}, post)
 }
 
 func (s *shell) recoverInterruptedDictationForTool(toolID string, history *historyPress, recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, canDeliver func() bool,
-	transcribe func(context.Context, int, []int16) (string, error), post func(func())) {
+	transcribe dictationFallbackRecognizer, post func(func())) {
 	// The caller has admitted a complete recording. The worker owns its copy
 	// while the menu may concurrently save or replace its original.
 	saveText := history != nil && history.token == recording.Token && history.id != "" && history.text &&
@@ -172,7 +176,7 @@ func (s *shell) recoverInterruptedDictationForTool(toolID string, history *histo
 			job.closeOrigin()
 			return
 		}
-		text, err := transcribe(ctx, audio.sampleRate, audio.samples)
+		text, recognizer, err := transcribe(ctx, audio.sampleRate, audio.samples)
 		if ctx.Err() != nil {
 			job.closeOrigin()
 			return
@@ -182,12 +186,12 @@ func (s *shell) recoverInterruptedDictationForTool(toolID string, history *histo
 				job.closeOrigin()
 				return
 			}
-			traceAudioSession(token.Device().Generation(), 0, token.ID(), "interrupted_local_transcription", err)
+			traceAudioSession(token.Device().Generation(), 0, token.ID(), "interrupted_fallback_transcription", err)
 			if err != nil || text == "" {
 				job.closeOrigin()
 				return
 			}
-			if s.publishDictationFinal(job.token, job.history, text, dictationhistory.TranscriptSourceUserLocal) {
+			if s.publishDictationFinal(job.token, job.history, dictationFinal{text: text, source: dictationhistory.TranscriptSourceFallback, recognizer: recognizer}) {
 				defer s.keepFinalOnClipboard(job.history, text)
 			}
 			if s.interruptedDictation != job || !deliver {

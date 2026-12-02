@@ -34,13 +34,14 @@ var (
 )
 
 type Config struct {
-	BaseURL       string        `json:"base_url,omitempty"`
-	Model         string        `json:"model,omitempty"`
-	Language      string        `json:"language,omitempty"`
-	Prompt        string        `json:"prompt,omitempty"`
-	APIKey        string        `json:"-"`
-	Timeout       time.Duration `json:"timeout,omitempty"`
-	MaxAudioBytes int           `json:"max_audio_bytes,omitempty"`
+	BaseURL                 string        `json:"base_url,omitempty"`
+	Model                   string        `json:"model,omitempty"`
+	Language                string        `json:"language,omitempty"`
+	Prompt                  string        `json:"prompt,omitempty"`
+	APIKey                  string        `json:"-"`
+	Timeout                 time.Duration `json:"timeout,omitempty"`
+	MaxAudioBytes           int           `json:"max_audio_bytes,omitempty"`
+	UseForDictationFallback bool          `json:"use_for_dictation_fallback,omitempty"`
 }
 
 func (Config) String() string     { return "transcription configuration" }

@@ -29,11 +29,11 @@ type relayEditor interface {
 }
 
 type relayField struct {
-	editor           relayEditor
-	before, current  relayDocument
-	known, readable  bool
-	early, confirmed bool
-	draft, commit    string
+	editor          relayEditor
+	before, current relayDocument
+	known, readable bool
+	confirmed       bool
+	draft, commit   string
 }
 
 type relayTarget struct {
@@ -51,6 +51,9 @@ type DictationRelayResult struct {
 
 func (r *relayTarget) observe(ctx context.Context, focus relayEditor, released bool) {
 	r.focus = nil
+	if focus == nil {
+		r.incomplete = true
+	}
 	if focus != nil {
 		for _, field := range r.fields {
 			if field.editor.same(focus) {
@@ -97,7 +100,7 @@ func (r *relayTarget) observe(ctx context.Context, focus relayEditor, released b
 			}
 		case !doc.composing && field.confirmsDraft() && ctx.Err() == nil:
 			// Focus loss can commit a composition before physical key-up.
-			field.commit, field.early, field.confirmed = field.draft, !released, true
+			field.commit, field.confirmed = field.draft, true
 		case !released && field == r.focus && !doc.composing && relayUnchanged(field.before, doc):
 			// A click can move the caret without changing the document.
 			if doc.start != field.before.start || doc.length != field.before.length {
@@ -147,32 +150,70 @@ func relayReplacementValueMatches(before, after relayDocument, added []uint16) b
 		slices.Equal(next[at:afterEnd], added) && slices.Equal(next[afterEnd:], source[end:])
 }
 
-func (r *relayTarget) settle(fallback string, write, keep bool) DictationRelayResult {
+// DictationEditorEvidence distinguishes an observed commit from a verified
+// absence of edits and an editor whose result cannot be attributed.
+type DictationEditorEvidence uint8
+
+const (
+	DictationEditorUnobserved DictationEditorEvidence = iota
+	DictationEditorCommitted
+	DictationEditorNoCommit
+)
+
+func (r *relayTarget) evidence() DictationEditorEvidence {
+	for _, field := range r.fields {
+		if field.commit != "" {
+			return DictationEditorCommitted
+		}
+	}
+	if r.incomplete || r.focus == nil {
+		return DictationEditorUnobserved
+	}
+	for _, field := range r.fields {
+		if !field.unchanged(false) {
+			return DictationEditorUnobserved
+		}
+	}
+	// A readably empty field, or a documented switch with all fields
+	// unchanged, provides negative evidence. An opaque AXValue never does.
+	if r.focus.current.value == "" || len(r.fields) > 1 {
+		return DictationEditorNoCommit
+	}
+	return DictationEditorUnobserved
+}
+
+func (f *relayField) unchanged(allowOpaque bool) bool {
+	if !f.known || !f.readable || f.current.composing {
+		return false
+	}
+	return relayUnchanged(f.before, f.current) ||
+		(allowOpaque && f.before.unreadableValue && f.current == f.before)
+}
+
+func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool) DictationRelayResult {
 	result := DictationRelayResult{Text: fallback}
 	var committed *relayField
 	var committedText string
 	uncertain := r.incomplete
+	// A confirmed receiver stop can recover into the same opaque field if
+	// its identity and selection still match. Any other unverified field
+	// might already own a commit, so delivery requires readable evidence.
+	opaque := receiverStopped && len(r.fields) == 1
 	for _, field := range r.fields {
-		text := field.commit
-		if text == "" && field.matchesCommit(fallback) {
-			text = fallback
-		}
 		switch {
-		case text != "":
+		case field.commit != "":
 			uncertain = uncertain || committed != nil
 			if committed == nil || field == r.focus {
-				committedText, committed = text, field
+				committedText, committed = field.commit, field
 			}
-		case !field.known || !field.readable || field.current.composing || !relayUnchanged(field.before, field.current):
+		case !field.unchanged(opaque):
 			uncertain = true
 		}
 	}
 	if committed != nil {
-		if !committed.early || fallback == "" || fallback == committedText {
-			result.Text, result.Observed = committedText, true
-		}
+		result.Text, result.Observed = committedText, true
 		if committed == r.focus && (committed.matchesCommit(committedText) || (committed.readable && committed.confirmed)) {
-			result.Delivered = result.Text == committedText
+			result.Delivered = true
 			return result
 		}
 	}
@@ -201,7 +242,11 @@ func (r *relayTarget) settle(fallback string, write, keep bool) DictationRelayRe
 			if field == committed {
 				expected = field.before // remove already verified the rollback
 			}
-			if !relayUnchanged(expected, actual) || (field == destination && actual != expected) {
+			if field == destination {
+				if actual != expected {
+					return false
+				}
+			} else if !relayUnchanged(expected, actual) {
 				return false
 			}
 		}
@@ -272,25 +317,22 @@ func (r *DictationRelay) Stop() { r.stop() }
 
 func (r *DictationRelay) Done() <-chan struct{} { return r.done }
 
-// Observed is a press-scoped result obtained before observation was retired.
-func (r *DictationRelay) Observed() bool {
-	for _, field := range r.target.fields {
-		if field.commit != "" && !field.early {
-			return true
-		}
-	}
-	return false
+// Evidence reads the frozen observation after Done.
+func (r *DictationRelay) Evidence() DictationEditorEvidence { return r.target.evidence() }
+
+type DictationRelayDelivery struct {
+	Allowed, KeepClipboard, ReceiverStopped bool
 }
 
 // Settle is called by the owner after Done. The latest press may revalidate
 // live fields; a superseded press uses only its frozen evidence.
-func (r *DictationRelay) Settle(fallback string, current, keep bool) DictationRelayResult {
+func (r *DictationRelay) Settle(fallback string, delivery DictationRelayDelivery) DictationRelayResult {
 	if r.settled {
 		return DictationRelayResult{}
 	}
 	r.settled = true
-	if !current || r.target.focus == nil {
-		return r.target.settle(fallback, false, false)
+	if !delivery.Allowed || r.target.focus == nil {
+		return r.target.settle(fallback, false, false, delivery.ReceiverStopped)
 	}
 	final := r.target.focus
 	selection := final.current
@@ -300,11 +342,11 @@ func (r *DictationRelay) Settle(fallback string, current, keep bool) DictationRe
 			editor.close()
 		}
 		r.target.focus = nil
-		return r.target.settle(fallback, false, false)
+		return r.target.settle(fallback, false, false, delivery.ReceiverStopped)
 	}
 	r.target.observe(context.Background(), editor, true)
 	sameSelection := final.current.start == selection.start && final.current.length == selection.length
-	return r.target.settle(fallback, sameSelection, keep)
+	return r.target.settle(fallback, sameSelection, delivery.KeepClipboard, delivery.ReceiverStopped)
 }
 
 func (r *DictationRelay) Close() {

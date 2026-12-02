@@ -29,6 +29,7 @@ type historyPress struct {
 	cancel                context.CancelFunc
 	finalText             string
 	finalSource           dictationhistory.TranscriptSource
+	finalRecognizer       string
 	saved                 bool
 	id, toolID, toolName  string
 	start                 time.Time
@@ -40,7 +41,7 @@ type dictationCommitWatcher func(context.Context, func() bool, func(string), fun
 
 type dictationHistoryState struct {
 	relayPress                          *historyPress
-	relayTranscriber                    dictationRelayTranscriber
+	relayTranscriber                    dictationFallbackRecognizer
 	clipboardPress                      *historyPress // The most recent press opted in to leaving its final on the pasteboard.
 	clipboardWrite                      func(string) error
 	historyObserved                     *historyPress
@@ -166,7 +167,8 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 	native := voiceToolUsesNativeMarkedText(tool) && tool.id == s.liveAudio.toolID && token.Device().Generation() == s.liveAudio.generation
 	captions := s.voiceOverlay.interim.PartialsEnabled()
 	relay := native && watch == nil && s.audioSession != nil
-	if !prefs.KeepDictationText && !prefs.KeepDictationAudio && !prefs.CopyDictationToClipboard && !relay && !(native && captions) {
+	direct := voiceToolUsesDirectText(tool)
+	if !prefs.KeepDictationText && !prefs.KeepDictationAudio && !prefs.CopyDictationToClipboard && !direct && !relay && !(native && captions) {
 		return nil
 	}
 	press := &historyPress{token: token, start: time.Now(), text: prefs.KeepDictationText, audio: prefs.KeepDictationAudio,
@@ -184,7 +186,7 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 		}
 	}
 	if tool != nil {
-		press.toolID, press.toolName, press.direct = tool.id, tool.name, tool.directText
+		press.toolID, press.toolName, press.direct = tool.id, tool.name, direct
 	}
 	if native && (relay || press.text || captions || s.clipboardPress == press) {
 		press.observed, press.cancel = context.WithCancel(context.Background())
@@ -285,15 +287,17 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 	// The editor may commit after the receiver has stopped and the remote
 	// finished normally. This receipt belongs to the released press.
 	awaitingCommit := !c.CleanupFailed && (c.Err == nil || (c.SourceFinished && press.released.Load()))
-	press.awaitingCommit.Store(awaitingCommit)
-	if press.cancel != nil {
-		if !awaitingCommit {
-			press.cancel()
-		} else {
-			time.AfterFunc(dictationCommitWindow, func() {
-				press.awaitingCommit.Store(false)
+	if press.relay == nil {
+		press.awaitingCommit.Store(awaitingCommit)
+		if press.cancel != nil {
+			if !awaitingCommit {
 				press.cancel()
-			})
+			} else {
+				time.AfterFunc(dictationCommitWindow, func() {
+					press.awaitingCommit.Store(false)
+					press.cancel()
+				})
+			}
 		}
 	}
 
@@ -305,7 +309,7 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 		c.Recording.Samples = nil
 	}
 	if press.id == "" || (!text && !audio) {
-		press.finalText = ""
+		press.finalText, press.finalRecognizer = "", ""
 		return
 	}
 	if c.Err != nil && !c.SourcePCMRead && press.finalText == "" && !hasHistoryRecordingPCM(c.Recording) && !hasHistoryRecordingPCM(c.ReceiverPCM) {
@@ -316,10 +320,11 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 	switch {
 	case text && press.finalText != "":
 		r.Transcript, r.TranscriptState, r.TranscriptSource = press.finalText, dictationhistory.TranscriptAvailable, press.finalSource
-	case text && !press.direct && c.Err == nil:
+		r.TranscriptRecognizer = press.finalRecognizer
+	case !press.direct && c.Err == nil && !c.CleanupFailed && (text || press.relay != nil):
 		r.TranscriptState = dictationhistory.TranscriptUnobservedInputMethod
 	}
-	press.finalText = ""
+	press.finalText, press.finalRecognizer = "", ""
 	var wav *dictationhistory.WAV
 	if audio {
 		if pcm := c.Recording; hasHistoryRecordingPCM(pcm) && pcm.Token == press.token {
@@ -424,13 +429,13 @@ func (s *shell) mergeHistoryRow(row historyPanelEntry) {
 	}
 }
 
-func (s *shell) updateHistoryTranscript(p *historyPress, text string, source dictationhistory.TranscriptSource) {
+func (s *shell) updateHistoryTranscript(p *historyPress, final dictationFinal) {
 	if p == nil || !p.text || !s.preferencesState.value.KeepDictationText || s.historyTextEpoch != p.textEpoch {
 		return
 	}
 	s.queueHistory(func(store *dictationhistory.Store, err error) {
 		if err == nil {
-			err = store.UpdateTranscript(p.id, text, source)
+			err = store.UpdateTranscriptWithRecognizer(p.id, final.text, final.source, final.recognizer)
 		}
 		s.historyMutationFinished(store, p.id, false, err)
 	})
@@ -446,14 +451,19 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 		row.EditorConfirmed = true
 		row.TranscriptSource = r.ToolName + "（编辑器观察）"
 	case dictationhistory.TranscriptSourceProvider:
-		row.TranscriptSource = r.ToolName
+		row.TranscriptSource = r.ToolName + "（直接返回）"
 	case dictationhistory.TranscriptSourceUserLocal:
-		row.TranscriptSource = "Apple 本机转写"
+		row.TranscriptSource = "Apple 本机转写（旧记录）"
+	case dictationhistory.TranscriptSourceFallback:
+		row.CanRetranscribe = true
+		row.TranscriptSource = "兜底转写（" + r.TranscriptRecognizer + "）"
+	case dictationhistory.TranscriptSourceManual:
+		row.TranscriptSource = "手动重转写（" + r.TranscriptRecognizer + "）"
 	}
 	if r.TranscriptState == dictationhistory.TranscriptUnobservedInputMethod {
-		row.DeliveryStatus = "本次听写尚未取得文字"
-		if r.HasAudio {
-			row.DeliveryStatus = "已保留录音，尚未取得文字"
+		row.DeliveryStatus = "编辑器未回传原文"
+		if r.ToolName != "" {
+			row.DeliveryStatus = r.ToolName + "处理了本次听写，编辑器未回传原文"
 		}
 	}
 	if row.RecordingIncomplete && row.Text == "" {
@@ -577,7 +587,7 @@ func (s *shell) historyPanelActions() historyPanelActions {
 				s.historyMutationFinished(store, id, true, err)
 			})
 		},
-		TranscribeWithApple: s.transcribeHistoryRecording,
+		Retranscribe: s.transcribeHistoryRecording,
 	}
 }
 
@@ -612,7 +622,7 @@ func (s *shell) transcribeHistoryRecording(id string) {
 				}
 				s.queueHistory(func(store *dictationhistory.Store, err error) {
 					if err == nil {
-						err = store.UpdateTranscript(id, text, dictationhistory.TranscriptSourceUserLocal)
+						err = store.UpdateTranscriptWithRecognizer(id, text, dictationhistory.TranscriptSourceManual, appleFallbackRecognizerName)
 					}
 					s.historyMutationFinished(store, id, false, err)
 				})

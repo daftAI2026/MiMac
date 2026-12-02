@@ -57,7 +57,7 @@ flowchart TD
     target["未来：可靠目标思考反馈；当前未知保持false"] -.-> thinkEdge
 
     dots --> captionPref{"点阵字幕已开启，且存在有效 Core 会话？"}
-    captionPref -->|Apple / Hex| providerPartial["接收当前工具的会话文字"]
+    captionPref -->|Apple / Hex / OpenAI 兼容| providerPartial["接收当前工具的会话文字"]
     captionPref -->|豆包 / 微信音频路由| markedWatch["DictationRelay：按本次 token 观察当前可编辑字段的组字与焦点"]
     markedWatch -->|新预编辑文字| imeDraft["当前会话的临时字幕"]
     markedWatch -->|焦点离开或标记区清空| clearCaption["立即清空字幕"]
@@ -71,13 +71,16 @@ flowchart TD
     localCaption -->|密码框或资格不明| clearCaption
     clearCaption --> caption
     caption --> releaseCaption["输入法松键清草稿；同 token 的整句更新文字；取消或进入新句立即收起"]
-    directResult["Apple / Hex / OpenAI 兼容转写整句"] --> ownedResult["宿主将同一个结果交给字幕、可选历史和当前目标"]
+    directResult["Apple / Hex / OpenAI 兼容转写整句"] --> ownedResult["Dispatcher 接收唯一 final，分发字幕、可选历史和当前目标"]
     ownedResult --> releaseCaption
     markedWatch -.->|豆包 / 微信普通听写| imeOwnsText["当前由输入法提交；宿主只将可核实的编辑回执交给本句"]
     ownedResult --> copy{"本按已松开，开启保留剪贴板且仍为最新一次？"}
     imeOwnsText -.->|可核实的本句编辑回执| copy
     copy -->|是且尚未复制| clipboard["最终文字留在剪贴板；正常落字和历史分别处理"]
-    imeOwnsText --> releaseCaption
+    imeOwnsText -->|同 token 终端结算期间沿用点阵| releaseCaption
+    markedWatch -.->|明确停读或可读字段证实无提交；有完整 PCM| faultText["兜底结果标明识别器"]
+    faultText --> ownedResult
+    markedWatch -.->|健康黑盒编辑器| noText["未回传原文，点阵中性退场"]
     imeOwnsText --> verifiedHistory["按本次 token 保存已核实回执，下一按可独立开始"]
     markedWatch -.->|已有完整组字；切回同一字段| checkOriginal["松键后仅核对已知范围、原文和光标"]
     checkOriginal -->|一致| verifiedHistory

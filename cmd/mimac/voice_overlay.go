@@ -306,6 +306,10 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		// animation. No session means the host releases its cached draft now.
 		s.resetVoiceCaptionState()
 		frame.InterimClear = true
+		if p := s.pendingDictationRelay(snapshot.Generation); p != nil && s.voiceOverlay.mode == voicePresentationDotBar {
+			frame.Visible, frame.Token, frame.Label = true, p.token, "正在结束语音"
+			frame.Phase = bridge.PhaseDraining
+		}
 		return frame
 	}
 	phase := presentVoiceSession(snapshot)
@@ -464,11 +468,15 @@ func (s *shell) presentDictationFinal(token bridge.SessionToken, text string) {
 	if !valid || draft.Clear || draft.Stable == "" {
 		return
 	}
-	if s.coordinator == nil {
+	if s.coordinator == nil || s.coordinator.core == nil {
 		return
 	}
 	snapshot := s.coordinator.core.Snapshot()
-	if !snapshot.HasSession || snapshot.Session.Token != token || snapshot.Session.Phase != bridge.PhaseDraining {
+	if snapshot.HasSession {
+		if snapshot.Session.Token != token || snapshot.Session.Phase != bridge.PhaseDraining {
+			return
+		}
+	} else if relay := s.pendingDictationRelay(snapshot.Generation); relay == nil || relay.token != token {
 		return
 	}
 	routeMatches := s.liveAudio.toolID == "" ||

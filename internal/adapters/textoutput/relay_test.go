@@ -92,6 +92,8 @@ func TestDictationRelay(t *testing.T) {
 				a.doc = relayDocument{value: "原文" + sentence, start: 7}
 			}
 			if tc.nativeB {
+				b.doc = relayDocument{marked: sentence, composing: true}
+				relay.observe(context.Background(), b, false)
 				b.doc = relayDocument{value: sentence, start: 5}
 			}
 			relay.observe(context.Background(), focus, true)
@@ -104,7 +106,7 @@ func TestDictationRelay(t *testing.T) {
 			if tc.commit {
 				fallback = ""
 			}
-			result := relay.settle(fallback, !tc.superseded, false)
+			result := relay.settle(fallback, !tc.superseded, false, false)
 			if result.Text != sentence || result.Delivered != tc.wantDelivered || a.doc.value != tc.wantA ||
 				b.doc.value != tc.wantB || a.removals != tc.removals || a.writes+b.writes != tc.writes {
 				t.Fatalf("result=%+v, A=%+v, B=%+v", result, a, b)
@@ -136,10 +138,82 @@ func TestDictationRelayPasteRequiresEstablishedOldDocument(t *testing.T) {
 			relay.observe(ctx, a, false)
 			relay.observe(ctx, b, false)
 			relay.observe(ctx, b, true)
-			result := relay.settle(sentence, true, true)
+			result := relay.settle(sentence, true, true, false)
 			if result.Text != sentence || result.Delivered != tc.wantDelivery || result.ClipboardHandled != tc.wantPaste ||
 				b.keepClipboard != tc.wantPaste || (b.writes == 1) != tc.wantDelivery || a.removals != 0 {
 				t.Fatalf("result=%+v old=%+v destination=%+v", result, a, b)
+			}
+		})
+	}
+}
+
+func TestRelayEditorEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		old, final    relayDocument
+		switched, gap bool
+		want          DictationEditorEvidence
+	}{
+		{name: "opaque is unknown", old: relayDocument{unreadableValue: true}},
+		{name: "same empty field", want: DictationEditorNoCommit},
+		{name: "readable switch without edits", old: relayDocument{value: "原文", start: 2}, switched: true, want: DictationEditorNoCommit},
+		{name: "unreadable original after a switch", old: relayDocument{unreadableValue: true}, switched: true},
+		{name: "untracked field during recording", gap: true},
+		{name: "unattributed text change", final: relayDocument{value: "新字", start: 2}},
+		{name: "composition is not empty", final: relayDocument{composing: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r relayTarget
+			ctx := context.Background()
+			a := &relayFixture{doc: tc.old}
+			r.observe(ctx, a, false)
+			if tc.gap {
+				r.observe(ctx, nil, false)
+			}
+			focus := a
+			if tc.switched {
+				focus = &relayFixture{}
+				r.observe(ctx, focus, false)
+			}
+			if !tc.old.unreadableValue || tc.switched {
+				focus.doc = tc.final
+			}
+			r.observe(ctx, focus, true)
+			if got := r.evidence(); got != tc.want {
+				t.Fatalf("editor evidence = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRelayConfirmedStopCanPasteIntoSameOpaqueField(t *testing.T) {
+	for _, tc := range []struct {
+		name                                                             string
+		stopped, moveSelection, lateComposition, wantPaste, wantDelivery bool
+	}{
+		{name: "confirmed stop", stopped: true, wantPaste: true, wantDelivery: true},
+		{name: "healthy opaque target"},
+		{name: "selection drift", stopped: true, moveSelection: true},
+		{name: "late composition blocks paste", stopped: true, lateComposition: true, wantPaste: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			var r relayTarget
+			field := &relayFixture{doc: relayDocument{unreadableValue: true}}
+			field.beforePaste = func() {
+				if tc.lateComposition {
+					field.doc.composing = true
+				}
+			}
+			r.observe(ctx, field, false)
+			if tc.moveSelection {
+				field.doc.start = 1
+			}
+			r.observe(ctx, field, true)
+			result := r.settle("本次听写", true, true, tc.stopped)
+			if result.Observed || result.ClipboardHandled != tc.wantPaste ||
+				result.Delivered != tc.wantDelivery || (field.writes == 1) != tc.wantDelivery {
+				t.Fatalf("result = %+v, writes = %d", result, field.writes)
 			}
 		})
 	}

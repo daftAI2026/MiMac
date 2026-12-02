@@ -261,7 +261,7 @@ func (e *axRelayEditor) insert(expected relayDocument, text string, keep bool, p
 	}
 	defer target.Close()
 	if target.target == nil || !target.target.native.sameField(target.target.snapshot, snapshot{processID: e.pid, element: e.element}) ||
-		!e.matchesFocused(expected) {
+		!e.matchesFocused(expected) || (!target.target.snapshot.pasteText && !pasteAllowed()) {
 		return false, false
 	}
 	// Native Insert validates the field and selection again immediately before

@@ -215,3 +215,71 @@ func TestDictationPasteOwnsClipboardRetention(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectProvidersUseOneClaimWithTheirOwnHistorySource(t *testing.T) {
+	for _, id := range []string{appleSpeechToolID, hexStreamToolID, openAISpeechToolID} {
+		t.Run(id, func(t *testing.T) {
+			s := &shell{}
+			s.tools = builtInVoiceTools()
+			s.currentVoiceTool = id
+			s.preferencesState.value.KeepDictationText = true
+			s.preferencesState.value.CopyDictationToClipboard = true
+			s.historyJobs = newHistoryJobQueue()
+			s.audioPost = func(f func()) { f() }
+			writes, copies := 0, 0
+			s.clipboardWrite = func(string) error { copies++; return nil }
+			token := xiaomiRouteSessionToken(t, 1)
+			p := s.beginHistoryPress(token)
+			p.released.Store(true)
+			deliver := func(bridge.SessionToken, string) error { writes++; return nil }
+			c := audiosession.Completion{SourceFinished: true, Transcript: &audiosession.Transcript{Token: token, Text: "提供器返回"}}
+			s.currentVoiceTool = "voice-wetype"
+			outcome, err := s.finishDictationOutput(token, p, c, deliver)
+			c.Transcript.Text = "重复回执"
+			s.finishDictationOutput(token, p, c, deliver)
+			if outcome != dictationInserted || err != nil || writes != 1 || copies != 1 || historyJobCountForTest(s.historyJobs) != 1 {
+				t.Fatalf("delivery=%v, err=%v, writes=%d, copies=%d", outcome, err, writes, copies)
+			}
+			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runHistoryJobForTest(t, s.historyJobs, store)
+			row, err := store.Get(p.id)
+			if err != nil || row.ToolID != id || row.ToolName != p.toolName || row.Transcript != "提供器返回" ||
+				row.TranscriptSource != dictationhistory.TranscriptSourceProvider || row.TranscriptRecognizer != "" ||
+				historyRow(row).TranscriptSource != p.toolName+"（直接返回）" {
+				t.Fatalf("history=%+v err=%v", row, err)
+			}
+		})
+	}
+}
+
+func TestEmptyDirectResultStillRetainsRecording(t *testing.T) {
+	s := &shell{}
+	s.preferencesState.value.KeepDictationAudio = true
+	s.historyJobs = newHistoryJobQueue()
+	s.audioPost = func(f func()) { f() }
+	token := xiaomiRouteSessionToken(t, 1)
+	p := s.beginHistoryPress(token)
+	c := audiosession.Completion{
+		SourceFinished: true, Transcript: &audiosession.Transcript{Token: token, Text: " "},
+		Recording: &audiosession.ReceiverPCM{Token: token, Status: audiosession.PCMHistoryComplete, SampleRate: 16000, Samples: []int16{1, 2}},
+	}
+	s.finishDictationOutput(token, p, c, func(bridge.SessionToken, string) error {
+		t.Fatal("empty transcript attempted an editor write")
+		return nil
+	})
+	if historyJobCountForTest(s.historyJobs) != 1 {
+		t.Fatal("empty transcript dropped history recording")
+	}
+	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runHistoryJobForTest(t, s.historyJobs, store)
+	row, err := store.Get(p.id)
+	if err != nil || !row.HasAudio || row.Transcript != "" {
+		t.Fatalf("history=%+v err=%v", row, err)
+	}
+}

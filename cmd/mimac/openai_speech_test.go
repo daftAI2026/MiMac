@@ -303,3 +303,45 @@ func TestOpenAISpeechSettingsUsesProtectedCredentialFieldAtEachTextSize(t *testi
 		}
 	}
 }
+
+func TestOpenAISpeechFallbackUsesExistingProviderProtocol(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/transcriptions" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		f, _, err := r.FormFile("file")
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer f.Close()
+		wav, err := io.ReadAll(f)
+		if err != nil || len(wav) != 48 || string(wav[44:]) != "\x02\x00\xfe\xff" || r.FormValue("model") != "configured-model" {
+			t.Errorf("expected complete PCM and configured model, bytes=%d err=%v", len(wav), err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"text":"允许的故障恢复"}`)
+	}))
+	defer server.Close()
+	cfg := openaispeech.Config{BaseURL: server.URL + "/v1", Model: "configured-model", UseForDictationFallback: true}
+	path := filepath.Join(t.TempDir(), openAISpeechSettingsFilename)
+	if err := saveOpenAISpeechConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := readOpenAISpeechConfig(path)
+	if err != nil || !cfg.UseForDictationFallback {
+		t.Fatalf("saved fallback preference = %t, err=%v", cfg.UseForDictationFallback, err)
+	}
+	text, err := transcribeWithOpenAISpeech(context.Background(), speechTestSecrets{}, cfg, []int16{2, -2})
+	if err != nil || text != "允许的故障恢复" || requests.Load() != 1 {
+		t.Fatalf("fallback text=%q err=%v requests=%d", text, err, requests.Load())
+	}
+}

@@ -33,12 +33,14 @@ flowchart TD
     finish -.-> settle
     editor -.-> settle
     settle -->|输入法已在最终框提交| store["同一条听写历史按开关保存文字与录音"]
-    settle -->|未确认整句| recovery["完整源 PCM 交给本机转写"]
+    settle -->|正常排空但编辑器不可观察| unobserved["按实际工具保存未回传状态；录音按开关保存"]
+    settle -->|明确停读或可读字段证实无提交| recovery["完整源 PCM 交给 Apple 或获准的外部识别器"]
+    unobserved --> store
     settle -->|确认整句在旧框| destination
     recovery --> store
     recovery --> destination{"可写焦点与字段证据仍有效，且没有下一按？"}
     destination -->|旧框可安全恢复，仅移除确切新增范围| insert["向最终字段尝试写入一次"]
-    destination -->|各框已核实未提交| insert
+    destination -->|各框无提交；或停读且单一黑盒目标仍匹配| insert
     destination -->|目标不安全或原文有改动| menu["本按仍有效时保留可复制文字"]
     insert --> store
     insert -->|未确认写入| menu
