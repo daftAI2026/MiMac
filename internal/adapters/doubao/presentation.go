@@ -30,8 +30,8 @@ const (
 type RecordingBarBaseline struct{ inner *windowlease.Baseline }
 
 const (
-	presentationObserveLimit = 800 * time.Millisecond
-	presentationPollInterval = 20 * time.Millisecond
+	presentationObserveLimit = 600 * time.Millisecond
+	presentationPollInterval = 4 * time.Millisecond
 )
 
 // CaptureRecordingBarBaseline snapshots IDs from the exact, already-running
@@ -42,8 +42,7 @@ func CaptureRecordingBarBaseline(pid int32, expectedExecutable string) *Recordin
 }
 
 // PrepareObservation arms the target app's window-created observer before the
-// caller posts its shortcut. Doubao remains eligible only after CG reports its
-// recorder onscreen.
+// caller posts its shortcut.
 func (b *RecordingBarBaseline) PrepareObservation() error {
 	if b == nil || b.inner == nil {
 		return windowlease.ErrUnavailable
@@ -69,13 +68,21 @@ func (b *RecordingBarBaseline) Suppress(ctx context.Context) (*Suppression, Outc
 	if b == nil || b.inner == nil {
 		return nil, OutcomeUnavailable, ErrPresentationUnavailable
 	}
-	return b.inner.Suppress(ctx, doubaoRecordingWindow, presentationObserveLimit, presentationPollInterval, 0)
+	return b.inner.SuppressOnWindowCreated(ctx, doubaoRecordingWindow, doubaoPrepaintRecordingWindow, presentationObserveLimit, presentationPollInterval)
 }
 
 func doubaoRecordingWindow(window windowlease.Window) bool {
+	return window.OnScreen && doubaoRecordingWindowClassified(window)
+}
+
+func doubaoPrepaintRecordingWindow(window windowlease.Window) bool {
+	return !window.OnScreen && doubaoRecordingWindowClassified(window)
+}
+
+func doubaoRecordingWindowClassified(window windowlease.Window) bool {
 	childrenMatch := window.ChildrenKnown && len(window.ChildRoles) == 2 &&
 		window.ChildRoles[0] == "AXStaticText" && window.ChildRoles[1] == "AXStaticText"
-	return window.OnScreen && window.Layer == 3 && window.Role == "AXWindow" && window.Subrole == "AXSystemDialog" &&
+	return window.Layer == 3 && window.Role == "AXWindow" && window.Subrole == "AXSystemDialog" &&
 		window.Frame.Size == (windowlease.Size{Width: 118, Height: 32}) && window.AXMatchCount == 1 && childrenMatch &&
 		window.Element != 0 && window.PositionSettable && window.Position == window.Frame.Origin && window.Size == window.Frame.Size
 }

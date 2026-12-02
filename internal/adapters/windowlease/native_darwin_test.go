@@ -3,9 +3,17 @@
 package windowlease
 
 import (
+	"slices"
 	"testing"
 	"unsafe"
 )
+
+func TestPromptWindowDescriptionIncludesExistingOwnerForGeometryJoin(t *testing.T) {
+	got := mergeWindowIDs([]uintptr{40, 41}, []uintptr{39, 41, 42}, []uintptr{32, 39})
+	if want := []uintptr{40, 41, 39, 42, 32}; !slices.Equal(got, want) {
+		t.Fatalf("description IDs = %v, want %v", got, want)
+	}
+}
 
 func TestWindowAXCallbackAcceptsOnlyTheRetainedElement(t *testing.T) {
 	const observer uintptr = 73

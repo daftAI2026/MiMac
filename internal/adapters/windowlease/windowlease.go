@@ -238,6 +238,15 @@ func (b *Baseline) SuppressWithWindowCreatedPrepaint(ctx context.Context, eligib
 	return b.suppress(ctx, eligible, observeLimit, pollInterval, stableInterval, true, prepaintEligible)
 }
 
+// SuppressOnWindowCreated checks the exact notified element before polling.
+// It uses the same position lease without subscribing to later layout events.
+func (b *Baseline) SuppressOnWindowCreated(ctx context.Context, eligible, prepaintEligible func(Window) bool, observeLimit, pollInterval time.Duration) (*Lease, Outcome, error) {
+	if prepaintEligible == nil {
+		return nil, OutcomeUnavailable, ErrUnavailable
+	}
+	return b.suppress(ctx, eligible, observeLimit, pollInterval, 0, false, prepaintEligible)
+}
+
 func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration, watchWindowEvents bool, prepaintEligible func(Window) bool) (*Lease, Outcome, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -295,7 +304,9 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 		if err := ctx.Err(); err != nil {
 			return nil, OutcomeCancelled, err
 		}
-		if sampling {
+		// Give buffered creation notices priority over enumerating AXWindows.
+		// This worker is the only reader of the notice channel during discovery.
+		if sampling && (prepaintEligible == nil || len(notices) == 0) {
 			if err := b.checkIdentity(); err != nil {
 				return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 			}
@@ -332,11 +343,8 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 					if lease == nil && errors.Is(err, ErrVisibilityConflict) {
 						retry, focusErr := b.visibilityMayRecover(window.Element)
 						if retry {
-							releaseWindows(b.probe, newWindows)
-							candidateID, stableSince = 0, time.Time{}
-							continue
-						}
-						if focusErr != nil {
+							err = nil
+						} else if focusErr != nil {
 							releaseWindows(b.probe, newWindows)
 							return nil, outcome, focusErr
 						}
@@ -373,7 +381,7 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 					return nil, OutcomeUnchanged, nil
 				}
 			} else if notice.Event == ApplicationEventWindowCreated && notice.Element != 0 && prepaintEligible != nil {
-				lease, outcome, done, err := b.suppressPrepaintCandidate(ctx, eligible, prepaintEligible, notice.Element, watchWindowEvents)
+				lease, outcome, done, err := b.suppressPrepaintCandidate(ctx, eligible, prepaintEligible, notice.Element, watchWindowEvents, stableInterval == 0)
 				b.probe.Release(notice.Element)
 				if lease != nil {
 					return lease, outcome, err
@@ -394,7 +402,7 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, obs
 	}
 }
 
-func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prepaintEligible func(Window) bool, element uintptr, watchWindowEvents bool) (*Lease, Outcome, bool, error) {
+func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prepaintEligible func(Window) bool, element uintptr, watchWindowEvents, allowVisible bool) (*Lease, Outcome, bool, error) {
 	prepaintProbe, ok := b.probe.(prepaintWindowProbe)
 	if !ok {
 		return nil, OutcomeUnchanged, false, nil
@@ -405,7 +413,7 @@ func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prep
 	if err := b.checkIdentity(); err != nil {
 		return nil, OutcomeUnavailable, true, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 	}
-	window, _, found, err := prepaintProbe.WindowForPrepaint(b.pid, element)
+	window, visibleCount, found, err := prepaintProbe.WindowForPrepaint(b.pid, element)
 	if err != nil {
 		if errors.Is(err, ErrAmbiguous) {
 			return nil, OutcomeAmbiguous, true, err
@@ -420,7 +428,10 @@ func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prep
 	if existed || excluded || hasActiveWindowLease(b.pid, window.ID) {
 		return nil, OutcomeUnchanged, false, nil
 	}
-	if window.OnScreen || !prepaintEligible(window) {
+	if window.OnScreen && (!allowVisible || visibleCount != 1) {
+		return nil, OutcomeUnchanged, false, nil
+	}
+	if !window.OnScreen && !prepaintEligible(window) {
 		return nil, OutcomeUnchanged, false, nil
 	}
 	visibleWindow := window
@@ -428,30 +439,7 @@ func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prep
 	if !eligible(visibleWindow) {
 		return nil, OutcomeUnchanged, false, nil
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, OutcomeCancelled, true, err
-	}
-	if err := b.checkIdentity(); err != nil {
-		return nil, OutcomeUnavailable, true, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
-	}
-	if b.focusProbe != nil {
-		state, err := b.focusProbe.ApplicationVisibility(b.pid, element)
-		if err != nil {
-			return nil, OutcomeUnavailable, true, fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
-		}
-		if state.Hidden {
-			// The old owner or the system may still be completing an app-wide
-			// hide. Keep observing, but do not write until a later visible sample.
-			return nil, OutcomeUnchanged, false, nil
-		}
-		if state.FocusedPID != b.focusedPID {
-			return nil, OutcomeUnchanged, true, ErrVisibilityConflict
-		}
-		if !state.ContainsElement {
-			return nil, OutcomeUnchanged, false, nil
-		}
-	}
-	lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents, true)
+	lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents, !window.OnScreen)
 	if lease == nil && errors.Is(err, ErrVisibilityConflict) {
 		retry, focusErr := b.visibilityMayRecover(element)
 		if retry {
@@ -502,12 +490,17 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 		return nil, OutcomeUnchanged, err
 	}
 	current, found, err := b.probe.WindowByID(b.pid, window.ID)
-	if err != nil || !found || current.OwnerPID != b.pid || current.OnScreen == prepaint ||
+	if err != nil || !found || current.OwnerPID != b.pid || current.ID != window.ID ||
 		current.Layer != window.Layer || !sameRect(current.Frame, window.Frame) {
 		if err == nil {
 			err = ErrWindowChanged
 		}
 		return nil, OutcomeUnchanged, fmt.Errorf("%w: %v", ErrWindowChanged, err)
+	}
+	if current.OnScreen == prepaint {
+		// Order-front may publish between the notice and the fresh CG read.
+		// Continue observation so the visible path can reclassify the window.
+		return nil, OutcomeUnchanged, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, err
@@ -609,7 +602,7 @@ func (s *Lease) rollbackUnconfirmedInitialPark() (result error) {
 	}
 	window, found, err := s.probe.WindowByID(s.pid, s.windowID)
 	if err != nil || !found || window.OwnerPID != s.pid || window.ID != s.windowID ||
-		!window.OnScreen || window.Layer != s.layer || !sameSize(window.Frame.Size, s.frameSize) ||
+		window.Layer != s.layer || !sameSize(window.Frame.Size, s.frameSize) ||
 		(!samePoint(window.Frame.Origin, s.original) && !samePoint(window.Frame.Origin, s.parked)) {
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrWindowChanged, err)

@@ -249,6 +249,57 @@ func TestWeTypePromptReusesRecorderAfterOrderOutAndRestore(t *testing.T) {
 	}
 }
 
+func TestWeTypePromptParkOnFirstExactVisibleSample(t *testing.T) {
+	const pid = int32(4162)
+	for _, candidate := range []bool{false, true} {
+		name := "reused recorder"
+		if candidate {
+			name = "ordinary candidate"
+		}
+		t.Run(name, func(t *testing.T) {
+			probe := &singleSampleRecordingProbe{recordingProbe: newRecordingProbe()}
+			window := testWeTypeWindow(52574, pid, 200, 130, true, nil)
+			if candidate {
+				window.ChildRoles = []string{"AXStaticText"}
+			}
+			window.OnScreen = false
+			probe.setWindow(window)
+			baseline, err := captureRecordingBarPromptBaselineWithProbe(pid, func() error { return nil }, probe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			window.OnScreen = true
+			probe.setWindow(window)
+			lease, outcome, err := baseline.Suppress(context.Background())
+			if candidate {
+				if lease != nil || outcome != windowlease.OutcomeUnchanged || err != nil || probe.writeCount() != 0 {
+					t.Fatalf("candidate was not left alone: lease=%t outcome=%q err=%v writes=%d", lease != nil, outcome, err, probe.writeCount())
+				}
+				return
+			}
+			if lease == nil || outcome != windowlease.OutcomeSuppressed || err != nil || probe.samples != 1 {
+				t.Fatalf("first exact visible sample: lease=%t outcome=%q err=%v samples=%d", lease != nil, outcome, err, probe.samples)
+			}
+			if err := lease.Restore(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+type singleSampleRecordingProbe struct {
+	*recordingProbe
+	samples int
+}
+
+func (p *singleSampleRecordingProbe) Windows(pid int32, excluded map[uint32]struct{}) ([]windowlease.Window, error) {
+	p.samples++
+	if p.samples > 1 {
+		return nil, nil
+	}
+	return p.recordingProbe.Windows(pid, excluded)
+}
+
 func TestWeTypePromptExcludesActiveLeaseAcquiredBeforeOrAfterBaseline(t *testing.T) {
 	const pid = int32(4162)
 	for _, test := range []struct {

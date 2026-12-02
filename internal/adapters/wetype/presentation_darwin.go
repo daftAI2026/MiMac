@@ -58,7 +58,7 @@ func captureRecordingBarPromptBaselineNative(pid int32, expectedExecutable strin
 	if err != nil {
 		return nil
 	}
-	probe, err := windowlease.LoadDarwinProbe()
+	probe, err := windowlease.LoadPromptDarwinProbe()
 	if err != nil {
 		return nil
 	}

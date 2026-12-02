@@ -25,27 +25,32 @@ const (
 	presentationMaxAXWindows    = int64(2048)
 )
 
+type presentationCFRange struct{ Location, Length int64 }
+
 type presentationNativeAPI struct {
-	windowList      func(uint32, uint32) uintptr
-	cfArrayCount    func(uintptr) int64
-	cfArrayValue    func(uintptr, int64) uintptr
-	cfArrayCreate   func(uintptr, *uintptr, int64, uintptr) uintptr
-	cfDictionaryGet func(uintptr, uintptr) uintptr
-	cfNumberGet     func(uintptr, int64, unsafe.Pointer) uint8
-	cfBooleanValue  func(uintptr) uint8
-	cfGetTypeID     func(uintptr) uintptr
-	cfEqual         func(uintptr, uintptr) uint8
-	cfStringTypeID  func() uintptr
-	cfNumberTypeID  func() uintptr
-	cfBooleanTypeID func() uintptr
-	cfArrayTypeID   func() uintptr
-	cfCreateString  func(uintptr, *byte, uint32) uintptr
-	cfStringLength  func(uintptr) int64
-	cfStringCString func(uintptr, *byte, int64, uint32) uint8
-	cfRetain        func(uintptr) uintptr
-	cfRelease       func(uintptr)
-	copyNative      func(*uintptr, uintptr, uintptr) uintptr
-	rectFromDict    func(uintptr, *Rect) uint8
+	windowList         func(uint32, uint32) uintptr
+	windowIDs          func(uint32, uint32) uintptr
+	windowDescriptions func(uintptr) uintptr
+	cfArrayCount       func(uintptr) int64
+	cfArrayValue       func(uintptr, int64) uintptr
+	cfArrayGetValues   func(uintptr, presentationCFRange, *uintptr)
+	cfArrayCreate      func(uintptr, *uintptr, int64, uintptr) uintptr
+	cfDictionaryGet    func(uintptr, uintptr) uintptr
+	cfNumberGet        func(uintptr, int64, unsafe.Pointer) uint8
+	cfBooleanValue     func(uintptr) uint8
+	cfGetTypeID        func(uintptr) uintptr
+	cfEqual            func(uintptr, uintptr) uint8
+	cfStringTypeID     func() uintptr
+	cfNumberTypeID     func() uintptr
+	cfBooleanTypeID    func() uintptr
+	cfArrayTypeID      func() uintptr
+	cfCreateString     func(uintptr, *byte, uint32) uintptr
+	cfStringLength     func(uintptr) int64
+	cfStringCString    func(uintptr, *byte, int64, uint32) uint8
+	cfRetain           func(uintptr) uintptr
+	cfRelease          func(uintptr)
+	copyNative         func(*uintptr, uintptr, uintptr) uintptr
+	rectFromDict       func(uintptr, *Rect) uint8
 
 	axCreateApplication   func(int32) uintptr
 	axCopyAttribute       func(uintptr, uintptr, *uintptr) int32
@@ -174,6 +179,9 @@ func loadPresentationNativeAPI() (*presentationNativeAPI, error) {
 			target  any
 		}{
 			{1, "CGWindowListCopyWindowInfo", &api.windowList},
+			{1, "CGWindowListCreate", &api.windowIDs},
+			{1, "CGWindowListCreateDescriptionFromArray", &api.windowDescriptions},
+			{0, "CFArrayGetValues", &api.cfArrayGetValues},
 			{0, "CFArrayGetCount", &api.cfArrayCount},
 			{0, "CFArrayGetValueAtIndex", &api.cfArrayValue},
 			{0, "CFArrayCreate", &api.cfArrayCreate},
@@ -295,6 +303,10 @@ func (api *presentationNativeAPI) windowRecords(pid int32, options, relative uin
 		return nil, ErrUnavailable
 	}
 	defer api.cfRelease(list)
+	return api.readWindowRecords(pid, list, excluded)
+}
+
+func (api *presentationNativeAPI) readWindowRecords(pid int32, list uintptr, excluded map[uint32]struct{}) ([]Window, error) {
 	count := api.cfArrayCount(list)
 	if count < 0 || count > presentationMaxWindowCount {
 		return nil, ErrUnavailable
@@ -375,6 +387,10 @@ func (probe darwinPresentationProbe) Windows(pid int32, newerThan map[uint32]str
 	if err != nil {
 		return nil, err
 	}
+	return probe.matchSingleWindow(pid, records)
+}
+
+func (probe darwinPresentationProbe) matchSingleWindow(pid int32, records []Window) ([]Window, error) {
 	if len(records) != 1 {
 		return records, nil
 	}
@@ -389,6 +405,12 @@ func (probe darwinPresentationProbe) Windows(pid int32, newerThan map[uint32]str
 // WindowForPrepaint joins the AXWindowCreated callback element directly to
 // one same-PID CG row. The callback owns element until the lease takes it.
 func (probe darwinPresentationProbe) WindowForPrepaint(pid int32, element uintptr) (Window, int, bool, error) {
+	return probe.matchNotifiedElement(pid, element, func() ([]Window, error) {
+		return probe.api.windowRecords(pid, 0, 0, nil)
+	})
+}
+
+func (probe darwinPresentationProbe) matchNotifiedElement(pid int32, element uintptr, readRecords func() ([]Window, error)) (Window, int, bool, error) {
 	if pid <= 0 || element == 0 {
 		return Window{}, 0, false, ErrUnavailable
 	}
@@ -406,7 +428,7 @@ func (probe darwinPresentationProbe) WindowForPrepaint(pid int32, element uintpt
 	if !positionOK || !sizeOK {
 		return Window{}, 0, false, nil
 	}
-	records, err := probe.api.windowRecords(pid, 0, 0, nil)
+	records, err := readRecords()
 	if err != nil {
 		return Window{}, 0, false, err
 	}

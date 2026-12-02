@@ -20,15 +20,15 @@ func captureRecordingBarBaselineNative(pid int32, expectedExecutable string) *Re
 	if err != nil {
 		return nil
 	}
-	probe, err := windowlease.LoadDarwinProbe()
+	probe, err := windowlease.LoadPromptDarwinProbe()
 	if err != nil {
 		return nil
 	}
-	baseline, err := captureRecordingBarBaselineWithProbe(pid, identity.Check, probe)
+	baseline, err := windowlease.CaptureFocusProtectedBaseline(pid, identity.Check, probe)
 	if err != nil {
 		return nil
 	}
-	return baseline
+	return &RecordingBarBaseline{inner: baseline}
 }
 
 // Verify the enclosing app identity without restricting installation path or

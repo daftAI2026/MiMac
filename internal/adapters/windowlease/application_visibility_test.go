@@ -76,6 +76,76 @@ func TestPositionLeaseWakesForFullyClassifiedRecorder(t *testing.T) {
 	}
 }
 
+func TestPositionLeaseChecksQueuedRecorderBeforeVisiblePolling(t *testing.T) {
+	probe := newVisibilityTestProbe()
+	windowReads := make(chan struct{}, 10)
+	probe.windowReadSignal = windowReads
+	baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := baseline.PrepareObservation(); err != nil {
+		t.Fatal(err)
+	}
+	probe.putWindow(visibilityTestWindowRecord(true), true)
+	probe.sendApplicationEvent(ApplicationEventWindowCreated)
+	lease, outcome, err := baseline.SuppressWithWindowCreatedPrepaint(context.Background(),
+		visibilityTestEligible, func(w Window) bool { return !w.OnScreen }, time.Second, time.Hour, 0)
+	if lease == nil || outcome != OutcomeSuppressed || err != nil {
+		t.Fatalf("queued event: lease=%t outcome=%q err=%v", lease != nil, outcome, err)
+	}
+	defer lease.Restore(context.Background())
+	if got := len(windowReads); got != 0 {
+		t.Fatalf("visible polls before the queued exact recorder = %d, want zero", got)
+	}
+}
+
+func TestPositionLeaseStopsPollingAfterBurstUntilSessionEnds(t *testing.T) {
+	probe := newVisibilityTestProbe()
+	reads := make(chan struct{}, 32)
+	probe.windowReadSignal = reads
+	baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := baseline.PrepareObservation(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := baseline.SuppressOnWindowCreated(ctx, visibilityTestEligible, visibilityTestEligible,
+			10*time.Millisecond, time.Millisecond)
+		done <- err
+	}()
+	select {
+	case <-reads:
+	case <-time.After(time.Second):
+		t.Fatal("discovery never took its initial sample")
+	}
+	quiet := time.NewTimer(40 * time.Millisecond)
+	defer quiet.Stop()
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	for observing := true; observing; {
+		select {
+		case <-reads:
+			quiet.Reset(40 * time.Millisecond)
+		case <-quiet.C:
+			observing = false
+		case err := <-done:
+			t.Fatalf("observation finished while the session is active: %v", err)
+		case <-deadline.C:
+			t.Fatal("discovery did not stop polling")
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("idle discovery cancellation = %v", err)
+	}
+}
+
 func TestPreparedObservationClosesWhenNoSessionStarts(t *testing.T) {
 	t.Run("position lease", func(t *testing.T) {
 		probe := newVisibilityTestProbe()
