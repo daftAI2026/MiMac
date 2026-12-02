@@ -102,7 +102,7 @@ func (s *shell) refreshLiveAudio() {
 			s.liveAudio.audioFailure = err
 			return
 		}
-		factory = bindAudioRouteFactory(tool.audioRouteFactory, resourcesPath, locator, s.voiceOverlay.interim.Publish, s.voiceOverlay.interim.PartialsEnabled)
+		factory = bindAudioRouteFactory(tool.audioRouteFactory, resourcesPath, locator, s.voiceOverlay.interim.publishProvider, s.voiceOverlay.interim.PartialsEnabled)
 		if factory == nil {
 			err := errors.New("selected voice tool has no audio route factory")
 			s.report.AudioError = err.Error()

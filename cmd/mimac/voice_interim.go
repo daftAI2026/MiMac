@@ -8,19 +8,22 @@ import (
 	"unicode/utf8"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictation"
 )
 
 // voiceInterimFeed keeps only the latest stable and tentative draft for the
 // one current Core session. Provider callbacks may publish from a worker;
 // presentation reads the same bounded snapshot from the UI thread.
 type voiceInterimFeed struct {
-	mu           sync.RWMutex
-	enabled      bool
-	token        bridge.SessionToken
-	draft        voiceInterimDraft
-	native       voiceInterimDraft
-	localAllowed bool
-	relay        bool
+	mu            sync.RWMutex
+	enabled       bool
+	token         bridge.SessionToken
+	workflowToken bridge.SessionToken
+	workflow      *dictation.MiddleLayerSession
+	draft         voiceInterimDraft
+	native        voiceInterimDraft
+	localAllowed  bool
+	relay         bool
 }
 
 type voiceInterimDraft struct {
@@ -131,6 +134,26 @@ func (f *voiceInterimFeed) WantsPartials(token bridge.SessionToken) bool {
 	return f.enabled && f.token == token
 }
 
+func (f *voiceInterimFeed) bindWorkflow(token bridge.SessionToken, workflow *dictation.MiddleLayerSession) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.workflowToken, f.workflow = token, workflow
+}
+
+func (f *voiceInterimFeed) publishProvider(token bridge.SessionToken, stable, tentative string) bool {
+	f.mu.RLock()
+	workflow := f.workflow
+	active := f.workflowToken == token && f.token == token && f.enabled
+	f.mu.RUnlock()
+	if !active || workflow == nil {
+		return false
+	}
+	projection, accepted := workflow.Receive(dictation.Event{
+		Token: token, Kind: dictation.EventDraft, Text: tentative, Confirmed: stable, ReplaceConfirmed: true,
+	})
+	return accepted && f.Publish(token, projection.Confirmed, projection.Draft)
+}
+
 // Publish replaces the current draft only for the enabled, active session.
 // Stable and tentative words are kept separate for visual emphasis. It never
 // queues text and never touches an editor or a final transcript.
@@ -184,6 +207,9 @@ func (f *voiceInterimFeed) Snapshot(token bridge.SessionToken) voiceInterimDraft
 func (f *voiceInterimFeed) End(token bridge.SessionToken) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if token != (bridge.SessionToken{}) && f.workflowToken == token {
+		f.workflowToken, f.workflow = bridge.SessionToken{}, nil
+	}
 	if token != (bridge.SessionToken{}) && f.token == token {
 		f.token = bridge.SessionToken{}
 		f.clearDrafts()

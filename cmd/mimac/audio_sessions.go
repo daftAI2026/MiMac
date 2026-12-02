@@ -18,6 +18,7 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictation"
 	"mimac.local/mimac/internal/platform/runningapp"
 	"mimac.local/mimac/internal/pluginrt"
 )
@@ -76,6 +77,9 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 		if val, ok := h.historyPresses.LoadAndDelete(e.Token); ok {
 			p := val.(*historyPress)
 			p.retireRelay()
+			if !p.awaitingCommit.Load() {
+				p.middleSession().ObserveCapture(dictation.CaptureSnapshot{Token: e.Token, Kind: dictation.CaptureCanceled})
+			}
 			if p.cancel != nil && !p.awaitingCommit.Load() {
 				// A successful completion opens the bounded settlement window in
 				// storeHistoryCompletion. Keep that exact-field observer alive only
@@ -488,6 +492,11 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 					before.Session.Phase == bridge.PhaseDraining &&
 					completion.Event == bridge.SourceDrained(before.Session.Token)
 				stepErr := s.coordinator.step(completion.Event)
+				if completion.Event == bridge.ReceiverStopped(completionToken) {
+					if p := s.relayPress; p != nil && p.token == completionToken && p.capture != nil {
+						p.capture.interrupt()
+					}
+				}
 				err := errors.Join(deliveryErr, stepErr)
 				if completion.CleanupFailed {
 					err = errors.Join(err, s.coordinator.step(bridge.RouteAvailable(false)))

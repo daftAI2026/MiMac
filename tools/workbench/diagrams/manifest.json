@@ -62,6 +62,21 @@
     ]
   },
   {
+    "id": "dictation-workflow",
+    "title": "听写文本工作流",
+    "summary": "采集与识别沿用同一 SessionToken。接收槽失焦即封存确认文字，音频继续到松键和 EOF。备选插件用完整 PCM 转写，按可证的前缀对齐。中间态统一投字幕、保存真实来源与终稿，并通过 DeliverySink 单次结算。受保护的目标保留复制入口。",
+    "sourcePaths": [
+      "internal/dictation/session.go",
+      "internal/dictation/suffix.go",
+      "cmd/mimac/dictation_workflow.go",
+      "cmd/mimac/dictation_relay.go",
+      "cmd/mimac/ime_capture.go",
+      "cmd/mimac/direct_recognition_route.go",
+      "cmd/mimac/audio_sessions.go",
+      "internal/dictationhistory/record.go"
+    ]
+  },
+  {
     "id": "plugin-lifecycle",
     "title": "插件依赖与生命周期",
     "summary": "MyGo 串行调用固定 pluginrt 清单。Enable 按依赖序启动，Close 按逆依赖序停止；启动失败回滚，清理失败时保留故障模块及依赖。pluginrt 不创建事件循环或轮询 goroutine。 插件页复用MyGo Switch调用原启停入口，恢复操作保留按钮。正式版只显示适配可用插件，开发版显示全部；不改写注册或已保存配置；正式启动跳过未开放插件及其当前选择，启停其他插件保留隐藏的已存选择，开发版仍可恢复原配置。",
