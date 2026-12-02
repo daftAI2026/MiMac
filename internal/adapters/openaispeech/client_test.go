@@ -241,7 +241,14 @@ func TestNetworkFailureAndBoundedResponse(t *testing.T) {
 	for _, response := range []string{
 		strings.Repeat("x", maxResponseBytes+1), "synthetic-secret", `{"text":"synthetic-secret"}`,
 	} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// The client closes after each response. Consume the upload so
+			// closing the test connection cannot truncate the bounded response.
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Error(err)
+				http.Error(w, "fixture could not read request", http.StatusBadRequest)
+				return
+			}
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = io.WriteString(w, response)
 		}))
