@@ -67,7 +67,7 @@ func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 }
 
 func localASRSettingsRow(c *ui.Context) ui.Element {
-	return ui.Row(c).FillWidth().MinWidth(0).MinHeight(controlHeight).Padding(spaceSM, 0).
+	return ui.Row(c).FillWidth().MinWidth(0).MinHeight(settingsRowHeight).Padding(settingsRowPadding, 0).
 		AlignItems(ui.Center).Gap(spaceSM)
 }
 
@@ -87,7 +87,7 @@ func (s *shell) localASRInstallation(c *ui.Context, a appearance, model localasr
 			c.Invalidate()
 		}
 	})
-	ui.Column(c).FillWidth().MinWidth(0).Gap(spaceXS).Children(func() {
+	ui.Column(c).FillWidth().MinWidth(0).Gap(spaceXS).Padding(0, 0, settingsRowPadding).Children(func() {
 		for _, file := range model.Files {
 			localASRCaption(c, a, file.Path)
 		}
