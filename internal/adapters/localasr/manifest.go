@@ -1,4 +1,4 @@
-// Package localasr runs user-installed offline speech plugins one press at a time.
+// Package localasr connects to OpenAI-compatible speech services on loopback.
 package localasr
 
 import (
@@ -41,12 +41,9 @@ type Manifest struct {
 	ID          string      `json:"id"`
 	DisplayName string      `json:"display_name"`
 	Transport   string      `json:"transport"`
-	Command     string      `json:"command,omitempty"`
-	Args        []string    `json:"args,omitempty"`
-	Endpoint    string      `json:"endpoint,omitempty"`
+	Endpoint    string      `json:"endpoint"`
 	Model       string      `json:"model,omitempty"`
 	SampleRate  int         `json:"sample_rate"`
-	Streaming   bool        `json:"streaming"`
 	ModelFiles  []ModelFile `json:"model_files"`
 }
 
@@ -141,12 +138,6 @@ func load(ctx context.Context, path string) (*Plugin, error) {
 	if err := p.checkAssets(ctx); err != nil {
 		return nil, err
 	}
-	if p.Transport == "stdio_jsonl" {
-		info, err := os.Stat(p.command())
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-			return nil, fmt.Errorf("%w: worker unavailable or non-executable: %s", ErrAssets, m.Command)
-		}
-	}
 	return p, nil
 }
 
@@ -187,25 +178,11 @@ func (p *Plugin) validate() error {
 			}
 		}
 	}
-	switch p.Transport {
-	case "stdio_jsonl":
-		if p.Command == "" || strings.ContainsRune(p.Command, 0) || p.Endpoint != "" || p.Model != "" {
-			return fmt.Errorf("%w: stdio_jsonl requires a command path", ErrManifest)
-		}
-	case "local_http":
-		if p.Streaming || p.Command != "" || len(p.Args) > 0 {
-			return fmt.Errorf("%w: local_http delivers one final transcript", ErrManifest)
-		}
-		_, err := p.httpConfig()
-		return err
-	default:
-		return fmt.Errorf("%w: unsupported transport", ErrManifest)
+	if p.Transport != "local_http" {
+		return fmt.Errorf("%w: expected local_http (OpenAI-compatible transcription)", ErrManifest)
 	}
-	return nil
-}
-
-func (p *Plugin) command() string {
-	return p.resolve(p.Command)
+	_, err := p.httpConfig()
+	return err
 }
 
 func (p *Plugin) resolve(path string) string {

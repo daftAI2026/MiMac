@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,25 +22,39 @@ import (
 	"mimac.local/mimac/internal/voicetools"
 )
 
-func TestLocalASRRouteStreamsToWorkflowAndDeliversOneFinal(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 is required for the external worker fixture")
-	}
-	script, err := filepath.Abs("../../internal/adapters/localasr/testdata/worker.py")
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestLocalASRRouteUsesStandardHTTPAndDeliversOneFinal(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/transcriptions" || r.FormValue("model") != "fixture" {
+			t.Errorf("unexpected transcription request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		wav, err := io.ReadAll(file)
+		if err != nil || len(wav) != 32044 {
+			t.Errorf("received %d WAV bytes: %v", len(wav), err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"text":"离线定稿"}`)
+	}))
+	defer server.Close()
 	root := t.TempDir()
 	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
 	dir := filepath.Join(root, "fixture")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	pidFile := filepath.Join(root, "pid")
 	data, err := json.Marshal(localasr.Manifest{
-		ID: "fixture", DisplayName: "离线模型夹具", Transport: "stdio_jsonl", Streaming: true,
-		Command: python, Args: []string{script, "clean", pidFile}, SampleRate: 16000,
+		ID: "fixture", DisplayName: "离线模型夹具", Transport: "local_http",
+		Endpoint: server.URL + "/v1/audio/transcriptions", SampleRate: 16000,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -57,8 +73,8 @@ func TestLocalASRRouteStreamsToWorkflowAndDeliversOneFinal(t *testing.T) {
 	}
 	tool.active = true
 	tool.snapshot = tool.discover(ctx, voicetools.Locator{})
-	if !s.directTextVoiceSelected() || !tool.snapshot.Streaming {
-		t.Fatalf("streaming local tool not ready: %+v", tool.snapshot)
+	if !s.directTextVoiceSelected() {
+		t.Fatalf("local tool not ready: %+v", tool.snapshot)
 	}
 
 	s.preferencesState.value.KeepDictationText = true
@@ -69,17 +85,8 @@ func TestLocalASRRouteStreamsToWorkflowAndDeliversOneFinal(t *testing.T) {
 	token := xiaomiRouteSessionToken(t, generation)
 	history := s.beginHistoryPress(token)
 	target := &transcriptTargetTestStub{}
-	draft := make(chan string, 1)
 	route, err := newLocalASRRoute(audioRouteConfig{
 		Generation: generation, AppPath: tool.snapshot.AppPath,
-		PartialsEnabled: s.voiceOverlay.interim.PartialsEnabled,
-		OnPartial: func(token bridge.SessionToken, stable, tentative string) bool {
-			accepted := s.voiceOverlay.interim.publishProvider(token, stable, tentative)
-			if accepted {
-				draft <- tentative
-			}
-			return accepted
-		},
 	}, func(context.Context, atvv.StreamKey) (audiosession.Source, error) {
 		return &appleRouteTestPCMSource{hostPCMSource: newHostPCMSource()}, nil
 	}, func() error { return nil }, func() (transcriptTarget, error) { return target, nil })
@@ -110,9 +117,6 @@ func TestLocalASRRouteStreamsToWorkflowAndDeliversOneFinal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(pidFile); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("worker started while idle: %v", err)
-	}
 	if err := resources.Sink.(audiosession.SessionSink).StartSession(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -120,19 +124,11 @@ func TestLocalASRRouteStreamsToWorkflowAndDeliversOneFinal(t *testing.T) {
 	for i := range pcm {
 		pcm[i] = int16(i - 8000)
 	}
-	if err := resources.Sink.TryWrite(pcm[:8000]); err != nil {
+	if err := resources.Sink.TryWrite(pcm); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case got := <-draft:
-		if got != "离线草稿" || history.middleSession().Projection().Draft != got || len(target.inserted()) != 0 {
-			t.Fatalf("draft %q did not stay in the middle layer", got)
-		}
-	case <-ctx.Done():
-		t.Fatal("missing live draft")
-	}
-	if err := resources.Sink.TryWrite(pcm[8000:]); err != nil {
-		t.Fatal(err)
+	if requests.Load() != 0 || len(target.inserted()) != 0 {
+		t.Fatal("local service or editor used during capture")
 	}
 	if err := resources.Sink.Drain(ctx); err != nil {
 		t.Fatal(err)
@@ -147,7 +143,7 @@ func TestLocalASRRouteStreamsToWorkflowAndDeliversOneFinal(t *testing.T) {
 		t.Fatalf("Layer 4 receipt = %v, %v", first, err)
 	}
 	second, err := s.finishDictationOutput(token, history, completion, route.DeliverTranscript)
-	if second != dictationNoDelivery || err != nil || !slices.Equal(target.inserted(), []string{final}) {
+	if second != dictationNoDelivery || requests.Load() != 1 || err != nil || !slices.Equal(target.inserted(), []string{final}) {
 		t.Fatalf("duplicate Layer 4 delivery: %v, %v, %v", second, err, target.inserted())
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})

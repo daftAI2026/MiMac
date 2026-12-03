@@ -11,12 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -43,19 +40,9 @@ func writeManifest(t *testing.T, path string, m Manifest) {
 	}
 }
 
-func workerManifest(t *testing.T, mode string) (Manifest, string) {
-	t.Helper()
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 is required for the external worker fixture")
-	}
-	script, err := filepath.Abs("testdata/worker.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pidPath := filepath.Join(t.TempDir(), "pid")
+func httpManifest(endpoint string) Manifest {
 	return Manifest{ID: "fixture", DisplayName: "Fixture", SampleRate: 16000,
-		Transport: "stdio_jsonl", Command: python, Args: []string{script, mode, pidPath}, Streaming: true}, pidPath
+		Transport: "local_http", Endpoint: endpoint + "/v1/audio/transcriptions"}
 }
 
 func fixtureAudio() []int16 {
@@ -66,142 +53,22 @@ func fixtureAudio() []int16 {
 	return pcm
 }
 
-func startFixture(t *testing.T, ctx context.Context, manifest Manifest, partials bool) (*Plugin, Recognizer) {
+func startFixture(t *testing.T, ctx context.Context, manifest Manifest) *Recognizer {
 	t.Helper()
-	root := pluginFixture(t, manifest)
-	plugin, err := Discover(ctx, root)
+	plugin, err := Discover(ctx, pluginFixture(t, manifest))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink, err := plugin.Open(ctx, partials)
+	sink, err := Open(ctx, plugin.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sink.Close() })
-	return plugin, sink
+	return sink
 }
 
-func waitPID(t *testing.T, ctx context.Context, path string) int {
-	t.Helper()
-	for {
-		raw, _ := os.ReadFile(path)
-		if pid, err := strconv.Atoi(string(raw)); err == nil {
-			return pid
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("worker did not record PID")
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
-}
-
-func requireReaped(t *testing.T, pid int) {
-	t.Helper()
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("worker %d remains after cleanup: %v", pid, err)
-	}
-}
-
-func TestStdioDraftBeforeDrainAndCheckedFinal(t *testing.T) {
-	m, pidPath := workerManifest(t, "clean")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, sink := startFixture(t, ctx, m, true)
-	drafts := make(chan string, 1)
-	if err := sink.SetPartialHandler(func(_ string, tentative string) { drafts <- tentative }); err != nil {
-		t.Fatal(err)
-	}
-	pcm := fixtureAudio()
-	if err := sink.TryWrite(pcm[:8000]); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-drafts:
-		if got != "离线草稿" {
-			t.Fatalf("draft = %q", got)
-		}
-	case <-ctx.Done():
-		t.Fatal("draft did not arrive while still recording")
-	}
-	if err := sink.TryWrite(pcm[8000:]); err != nil {
-		t.Fatal(err)
-	}
-	if err := sink.Drain(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := sink.FinalText(); got != "离线定稿" || err != nil {
-		t.Fatalf("final = %q, %v", got, err)
-	}
-	requireReaped(t, waitPID(t, ctx, pidPath))
-}
-
-func TestStdioCancelAndKillReapsWorker(t *testing.T) {
-	m, pidPath := workerManifest(t, "stubborn")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, sink := startFixture(t, ctx, m, false)
-	if err := sink.TryWrite(fixtureAudio()[:8000]); err != nil {
-		t.Fatal(err)
-	}
-	pid := waitPID(t, ctx, pidPath)
-	start := time.Now()
-	cancel()
-	if err := sink.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("cleanup took %v", elapsed)
-	}
-	requireReaped(t, pid)
-	if got, err := sink.FinalText(); got != "" || err == nil {
-		t.Fatalf("cancelled final = %q, %v", got, err)
-	}
-}
-
-func TestStdioCrashAndDuplicateFinalAreRecoverable(t *testing.T) {
-	for _, mode := range []string{"crash", "duplicate"} {
-		t.Run(mode, func(t *testing.T) {
-			m, pidPath := workerManifest(t, mode)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			plugin, sink := startFixture(t, ctx, m, false)
-			send := func(sink Recognizer) error {
-				pcm := fixtureAudio()
-				if err := sink.TryWrite(pcm[:8000]); err != nil {
-					return err
-				}
-				if err := sink.TryWrite(pcm[8000:]); err != nil {
-					return err
-				}
-				return sink.Drain(ctx)
-			}
-			if err := send(sink); err == nil || ctx.Err() != nil {
-				t.Fatalf("expected worker failure before timeout, got %v", err)
-			}
-			if err := sink.Close(); err != nil {
-				t.Fatal(err)
-			}
-			requireReaped(t, waitPID(t, ctx, pidPath))
-			m.Args[1] = "clean"
-			writeManifest(t, plugin.Path, m)
-			reopened, err := plugin.Open(ctx, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer reopened.Close()
-			if err := send(reopened); err != nil {
-				t.Fatal(err)
-			}
-			if text, err := reopened.FinalText(); err != nil || text != "离线定稿" {
-				t.Fatalf("recovered final = %q, %v", text, err)
-			}
-		})
-	}
-}
-
-func TestPreflightListsAllMissingAndRejectsChangedModelBeforeExec(t *testing.T) {
-	m, pidPath := workerManifest(t, "clean")
+func TestPreflightListsAllMissingAndRejectsChangedModelBeforeRequest(t *testing.T) {
+	m := httpManifest("http://127.0.0.1:9001")
 	m.ModelFiles = []ModelFile{
 		{Path: "weights.bin", Bytes: 3, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("abc")))},
 		{Path: "tokens.txt", Bytes: 1},
@@ -223,11 +90,8 @@ func TestPreflightListsAllMissingAndRejectsChangedModelBeforeExec(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(root, m.ID, "weights.bin"), []byte("bad"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if sink, err := plugin.Open(ctx, true); sink != nil || !errors.Is(err, ErrAssets) {
+	if sink, err := Open(ctx, plugin.Path); sink != nil || !errors.Is(err, ErrAssets) {
 		t.Fatalf("invalid asset opened: %v", err)
-	}
-	if _, err := os.Stat(pidPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("worker launched despite failed preflight: %v", err)
 	}
 }
 
@@ -260,7 +124,7 @@ func TestHTTPLoopbackWAVAndNoRedirect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	t.Setenv("HTTP_PROXY", outside.URL)
-	_, sink := startFixture(t, ctx, m, true)
+	sink := startFixture(t, ctx, m)
 	if err := sink.TryWrite(fixtureAudio()); err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +139,7 @@ func TestHTTPLoopbackWAVAndNoRedirect(t *testing.T) {
 	}))
 	defer redirect.Close()
 	m.Endpoint = redirect.URL + "/v1/audio/transcriptions"
-	_, blocked := startFixture(t, ctx, m, false)
+	blocked := startFixture(t, ctx, m)
 	if err := blocked.TryWrite(fixtureAudio()); err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +185,63 @@ func TestDiscoveryRequiresExplicitChoiceAndPinsInFlightPlugin(t *testing.T) {
 	if err := os.Remove(first.Path); err != nil {
 		t.Fatal(err)
 	}
-	if sink, err := first.Open(ctx, false); sink != nil || !errors.Is(err, os.ErrNotExist) {
+	if sink, err := Open(ctx, first.Path); sink != nil || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("removed plugin still opened: %v", err)
+	}
+}
+
+func TestObsoletePrivateTransportRejected(t *testing.T) {
+	m := httpManifest("http://127.0.0.1:9001")
+	m.Transport = "stdio_jsonl"
+	if _, err := Discover(context.Background(), pluginFixture(t, m)); !errors.Is(err, ErrManifest) {
+		t.Fatalf("private transport exposed: %v", err)
+	}
+}
+
+func TestCancellationInterruptsLoopbackUpload(t *testing.T) {
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(started)
+		select {
+		case <-r.Context().Done():
+			close(stopped)
+		case <-time.After(5 * time.Second):
+			t.Error("request was not cancelled")
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sink := startFixture(t, ctx, httpManifest(server.URL))
+	if err := sink.TryWrite(fixtureAudio()); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	deadline, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	go func() { result <- sink.Drain(deadline) }()
+	select {
+	case <-started:
+	case <-deadline.Done():
+		t.Fatal("request did not start")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled drain: %v", err)
+		}
+	case <-deadline.Done():
+		t.Fatal("drain did not cancel")
+	}
+	select {
+	case <-stopped:
+	case <-deadline.Done():
+		t.Fatal("server did not see cancellation")
+	}
+	if text, err := sink.FinalText(); text != "" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled transcript: %q, %v", text, err)
 	}
 }

@@ -5,28 +5,14 @@ import (
 	"errors"
 
 	"mimac.local/mimac/internal/adapters/openaispeech"
-	"mimac.local/mimac/internal/audiosession"
 )
 
-type Recognizer interface {
-	audiosession.Sink
-	FinalText() (string, error)
-	SetPartialHandler(func(stable, tentative string)) error
-}
-
-// Open revalidates the manifest and model files before each press. A refresh
-// may select a different plugin; this instance remains bound to its path.
-func (p *Plugin) Open(ctx context.Context, partials bool) (Recognizer, error) {
-	return Open(ctx, p.Path, partials)
-}
-
-func Open(ctx context.Context, path string, partials bool) (Recognizer, error) {
+// Open revalidates the selected manifest and model files before each press.
+// The HTTP request is deferred until Drain.
+func Open(ctx context.Context, path string) (*Recognizer, error) {
 	plugin, err := load(ctx, path)
 	if err != nil {
 		return nil, err
-	}
-	if plugin.Transport == "stdio_jsonl" {
-		return openWorker(ctx, plugin, partials && plugin.Streaming)
 	}
 	cfg, err := plugin.httpConfig()
 	if err != nil {
@@ -36,17 +22,15 @@ func Open(ctx context.Context, path string, partials bool) (Recognizer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &httpRecognizer{Sink: client.NewSink(), session: ctx}, nil
+	return &Recognizer{Sink: client.NewSink(), session: ctx}, nil
 }
 
-type httpRecognizer struct {
+type Recognizer struct {
 	*openaispeech.Sink
 	session context.Context
 }
 
-func (*httpRecognizer) SetPartialHandler(func(string, string)) error { return nil }
-
-func (s *httpRecognizer) Drain(ctx context.Context) error {
+func (s *Recognizer) Drain(ctx context.Context) error {
 	if err := s.session.Err(); err != nil {
 		return err
 	}

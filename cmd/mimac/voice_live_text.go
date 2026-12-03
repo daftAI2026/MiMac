@@ -15,13 +15,7 @@ func voiceToolLiveTextSetting(tool *voiceTool) (supported bool, status string) {
 		return false, "选择支持实时字幕的语音工具。"
 	}
 	if tool.id == localASRToolID {
-		if tool.snapshot.State != voicetools.Ready {
-			return false, "请先启用并读取离线模型配置。"
-		}
-		if !tool.snapshot.Streaming {
-			return false, "当前离线模型只提供定稿。"
-		}
-		return true, ""
+		return false, "本机回环转写在松键后提供定稿。"
 	}
 	switch tool.liveText {
 	case voiceToolLiveTextSupported:

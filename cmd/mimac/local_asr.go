@@ -33,10 +33,7 @@ func discoverLocalASR(ctx context.Context, _ voicetools.Locator) voicetools.Snap
 	default:
 		// The manifest path is this tool's route identity, as a bundle path is
 		// for an external app. A refreshed selection retires the old route.
-		return voicetools.Snapshot{
-			State: voicetools.Ready, AppPath: plugin.Path, Source: plugin.DisplayName,
-			Streaming: plugin.Streaming,
-		}
+		return voicetools.Snapshot{State: voicetools.Ready, AppPath: plugin.Path, Source: plugin.DisplayName}
 	}
 }
 
@@ -62,12 +59,14 @@ func localASRAudioRouteFactory(ctx context.Context, config audioRouteConfig) (li
 
 func newLocalASRRoute(config audioRouteConfig, source xiaomiAudioSourceFactory, closeDevice func() error,
 	capture func() (transcriptTarget, error)) (*directRecognitionRoute, error) {
-	open := func(ctx context.Context, partials bool) (localRecognizer, error) {
-		return localasr.Open(ctx, config.AppPath, partials)
-	}
 	route, err := newDirectRecognitionRoute(localASRToolID, config.Generation, source, closeDevice,
-		func(ctx context.Context) (localRecognizer, error) { return open(ctx, false) }, capture,
-		directRecognitionPartials{onPartial: config.OnPartial, enabled: config.PartialsEnabled, openWithPartials: open})
+		func(ctx context.Context) (localRecognizer, error) {
+			sink, err := localasr.Open(ctx, config.AppPath)
+			if err != nil {
+				return nil, err
+			}
+			return sink, nil
+		}, capture)
 	if route != nil {
 		route.drainTimeout = localasr.DrainTimeout
 	}
