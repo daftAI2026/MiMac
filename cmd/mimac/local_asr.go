@@ -21,20 +21,34 @@ func discoverLocalASR(ctx context.Context, _ voicetools.Locator) voicetools.Snap
 		var err error
 		root, err = hostDataPath("asr-plugins")
 		if err != nil {
-			return voicetools.Snapshot{State: voicetools.ReadError, Source: "无法定位离线模型目录"}
+			return voicetools.Snapshot{State: voicetools.ReadError, Source: "无法定位模型目录"}
 		}
 	}
-	plugin, err := localasr.Discover(ctx, root)
-	switch {
-	case errors.Is(err, localasr.ErrNoPlugin), errors.Is(err, localasr.ErrChoose), errors.Is(err, localasr.ErrAssets):
-		return voicetools.Snapshot{State: voicetools.ConfigMissing, Source: err.Error()}
-	case err != nil:
-		return voicetools.Snapshot{State: voicetools.ReadError, Source: err.Error()}
-	default:
-		// The manifest path is this tool's route identity, as a bundle path is
-		// for an external app. A refreshed selection retires the old route.
-		return voicetools.Snapshot{State: voicetools.Ready, AppPath: plugin.Path, Source: plugin.DisplayName}
+	catalog, err := localasr.Inspect(ctx, root)
+	result := voicetools.Snapshot{State: voicetools.ReadError, SettingsPath: root, ModelID: catalog.SelectedID}
+	for _, model := range catalog.Models {
+		result.Models = append(result.Models, voicetools.ModelChoice{ID: model.ID, Name: model.DisplayName})
 	}
+	switch {
+	case errors.Is(err, localasr.ErrNoPlugin):
+		result.State = voicetools.ConfigMissing
+		result.Source = "未找到模型清单"
+	case errors.Is(err, localasr.ErrChoose):
+		result.State = voicetools.ConfigMissing
+		result.Source = "请选择识别模型"
+	case errors.Is(err, localasr.ErrAssets):
+		result.State = voicetools.ConfigMissing
+		result.Source = "所选模型文件缺失或校验失败"
+	case errors.Is(err, localasr.ErrManifest):
+		result.Source = "模型清单无效"
+	case err != nil:
+		result.Source = "无法读取模型目录"
+	default:
+		// The manifest path identifies the route and retires the previous model
+		// through the existing voice tool lifecycle after a selection change.
+		result.State, result.AppPath, result.Source = voicetools.Ready, catalog.Plugin.Path, catalog.Plugin.DisplayName
+	}
+	return result
 }
 
 func localASRAudioRouteFactory(ctx context.Context, config audioRouteConfig) (liveAudioRoute, error) {
@@ -80,7 +94,7 @@ func localASRToolStatus(tool *voiceTool) string {
 	case tool.busy:
 		return "正在检查离线模型"
 	case tool.snapshot.State == voicetools.Ready:
-		return "已读取模型配置：" + tool.snapshot.Source
+		return "模型配置已通过检查"
 	default:
 		return tool.snapshot.Source
 	}

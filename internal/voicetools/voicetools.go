@@ -36,6 +36,11 @@ type Action struct {
 	Control    *Control // Nil until the adapter has an explicit command contract.
 }
 
+type ModelChoice struct {
+	ID   string
+	Name string
+}
+
 type Snapshot struct {
 	State        State
 	Version      string
@@ -43,6 +48,8 @@ type Snapshot struct {
 	SettingsPath string
 	Source       string
 	Actions      []Action
+	Models       []ModelChoice
+	ModelID      string
 }
 
 type Locator struct {

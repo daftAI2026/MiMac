@@ -58,63 +58,94 @@ type Plugin struct {
 	Manifest
 }
 
-// Discover reads only the selected manifest, or requires exactly one installed
-// manifest when no selection file exists. Nothing starts during discovery.
-func Discover(ctx context.Context, root string) (*Plugin, error) {
+type ModelChoice struct {
+	ID          string
+	DisplayName string
+}
+
+type Catalog struct {
+	Models     []ModelChoice
+	SelectedID string
+	Plugin     *Plugin
+}
+
+// Inspect reads the available manifests and checks the assets of the selected
+// model. The service is contacted only when a completed recording is sent.
+func Inspect(ctx context.Context, root string) (Catalog, error) {
+	var catalog Catalog
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return catalog, err
 	}
 	if !filepath.IsAbs(root) {
-		return nil, fmt.Errorf("%w: plugin root must be absolute", ErrManifest)
-	}
-	selection, err := readSmallFile(filepath.Join(root, "selected"), 256)
-	if err == nil {
-		id := strings.TrimSpace(string(selection))
-		if !pluginID.MatchString(id) {
-			return nil, ErrChoose
-		}
-		plugin, err := load(ctx, filepath.Join(root, id, "plugin.json"))
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("%w: %s/plugin.json", ErrNoPlugin, id)
-		}
-		return plugin, err
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return catalog, fmt.Errorf("%w: plugin root must be absolute", ErrManifest)
 	}
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrNoPlugin
+		return catalog, ErrNoPlugin
 	}
 	if err != nil {
-		return nil, err
+		return catalog, err
 	}
-	var path string
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return catalog, err
 		}
-		if (!entry.IsDir() && entry.Type()&os.ModeSymlink == 0) || !pluginID.MatchString(entry.Name()) {
+		id := entry.Name()
+		if (!entry.IsDir() && entry.Type()&os.ModeSymlink == 0) || !pluginID.MatchString(id) {
 			continue
 		}
-		candidate := filepath.Join(root, entry.Name(), "plugin.json")
-		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
+		candidate, err := readManifest(ctx, filepath.Join(root, id, "plugin.json"))
+		if errors.Is(err, os.ErrNotExist) {
 			continue
-		} else if err != nil {
-			return nil, err
 		}
-		if path != "" {
-			return nil, ErrChoose
+		// Keep a broken installation selectable so its actual error is visible.
+		name := id
+		if err == nil {
+			name = candidate.DisplayName
 		}
-		path = candidate
+		catalog.Models = append(catalog.Models, ModelChoice{ID: id, DisplayName: name})
 	}
-	if path == "" {
-		return nil, ErrNoPlugin
+	selection, err := readSmallFile(filepath.Join(root, "selected"), 256)
+	switch {
+	case err == nil:
+		catalog.SelectedID = strings.TrimSpace(string(selection))
+		if !pluginID.MatchString(catalog.SelectedID) {
+			catalog.SelectedID = ""
+			return catalog, ErrChoose
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return catalog, err
+	case len(catalog.Models) == 0:
+		return catalog, ErrNoPlugin
+	case len(catalog.Models) == 1:
+		catalog.SelectedID = catalog.Models[0].ID
+	default:
+		return catalog, ErrChoose
 	}
-	return load(ctx, path)
+	catalog.Plugin, err = load(ctx, filepath.Join(root, catalog.SelectedID, "plugin.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return catalog, fmt.Errorf("%w: %s/plugin.json", ErrNoPlugin, catalog.SelectedID)
+	}
+	return catalog, err
+}
+
+func Discover(ctx context.Context, root string) (*Plugin, error) {
+	catalog, err := Inspect(ctx, root)
+	return catalog.Plugin, err
 }
 
 func load(ctx context.Context, path string) (*Plugin, error) {
+	p, err := readManifest(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.checkAssets(ctx); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func readManifest(ctx context.Context, path string) (*Plugin, error) {
 	if !filepath.IsAbs(path) || filepath.Base(path) != "plugin.json" {
 		return nil, fmt.Errorf("%w: expected absolute plugin.json path", ErrManifest)
 	}
@@ -133,9 +164,6 @@ func load(ctx context.Context, path string) (*Plugin, error) {
 	}
 	p := &Plugin{Path: path, Manifest: m}
 	if err := p.validate(); err != nil {
-		return nil, err
-	}
-	if err := p.checkAssets(ctx); err != nil {
 		return nil, err
 	}
 	return p, nil

@@ -98,7 +98,7 @@ func (s *shell) voiceToolChoice(c *ui.Context, a appearance, tool *voiceTool, se
 			ui.Row(c).FillWidth().MinWidth(0).MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
 				ui.Text(c, voiceToolStatus(tool)).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus).Grow(1).MinWidth(0)
 				label := "重新读取"
-				disabled := tool.busy || !tool.active
+				disabled := tool.busy || !tool.active || (tool.id == localASRToolID && s.speechConfigurationBusy())
 				if tool.prepareAssets != nil {
 					label = "重新检查"
 					if tool.snapshot.State == voicetools.ConfigMissing {
@@ -156,6 +156,7 @@ func (s *shell) voiceToolDetails(c *ui.Context, a appearance, tool *voiceTool) {
 		return
 	}
 	if tool.id == localASRToolID {
+		s.localASRSettings(c, a, tool)
 		return
 	}
 	if tool.busy || tool.snapshot.State != voicetools.Ready {

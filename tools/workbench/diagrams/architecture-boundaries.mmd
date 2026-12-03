@@ -46,6 +46,8 @@ flowchart LR
 选择地址、模型与协议"]
     cloudPresets --> provider["可选批量转写：OpenAI 兼容 / Deepgram\n松键后发送有界 16 kHz WAV；取消随会话传播"]
     routeFactory --> offline["本机离线 ASR 插件<br/>启用时发现清单，按压预检资源<br/>OpenAI 兼容数字回环 HTTP"]
+    offlineSettings["语音工具页<br/>选择已安装模型，检查清单及选中资产"]
+    offlineSettings -->|切换退出旧路由| offline
     offline -->|音源 EOF 后提交，取消终止请求| routeOwner
     provider --> routeOwner
     provider --> keychain["钥匙串：按 Bundle 与接口地址隔离密钥"]
