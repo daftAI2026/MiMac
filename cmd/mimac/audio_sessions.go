@@ -319,6 +319,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		}
 		s.coordinator.voiceAudioBinding = func(plan bridge.ActionPlan) (bridge.Binding, error) {
 			if err := checkReady(); err != nil {
+				s.retryBusyLiveAudioOnPress(host)
 				return bridge.Binding{}, err
 			}
 			return voiceAudioBindingForAction(plan)
@@ -400,6 +401,34 @@ func directTextDeliveryPrompt(err error) string {
 	default:
 		return "请检查输入结果"
 	}
+}
+
+// A busy target can leave preparation latched even after the input method
+// releases its microphone. A fresh physical press may rebuild that route once.
+// Deferred admission already has a held button, so a readiness callback cannot
+// retry a replacement that is still busy.
+func (s *shell) retryBusyLiveAudioOnPress(host *audioSessionHost) {
+	connection := host.connection
+	if connection == nil || connection != s.liveAudio.connection || host != s.audioSession ||
+		s.remoteBusy() || s.report.AudioCleanupFailed {
+		return
+	}
+	err := connection.Err()
+	if !errors.Is(err, errCompatRouteTargetBusy) {
+		return
+	}
+	tool := s.desiredLiveAudioTool()
+	if tool == nil || tool.id != s.liveAudio.toolID || tool.snapshot.AppPath != s.liveAudio.appPath ||
+		s.plugins.Failure(audioSessionPlugin) != nil {
+		return
+	}
+	snapshot := s.coordinator.core.Snapshot()
+	if snapshot.Generation != s.liveAudio.generation || snapshot.HasSession || len(snapshot.PressedButtons) != 0 ||
+		len(snapshot.HeldKeys) != 0 || len(snapshot.RecoveryKeys) != 0 {
+		return
+	}
+	traceAudioSession(snapshot.Generation, 0, 0, "target_busy_retry", err)
+	s.retireLiveAudioForRecovery()
 }
 
 const interruptedRecordingAvailable = "听写中断，可从菜单栏存储本次录音"

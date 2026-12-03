@@ -1015,3 +1015,81 @@ func TestDeferredVoicePressDuringDrainSurvivesRecoverableSourceFault(t *testing.
 		})
 	}
 }
+
+func TestPhysicalVoicePressRetriesBusyLiveAudioRoute(t *testing.T) {
+	for _, releaseEarly := range []bool{false, true} {
+		name := "held press starts after target becomes idle"
+		if releaseEarly {
+			name = "release before readiness never starts target"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, queue := liveHostFixture(t, nil)
+			keys := &routedEffectsKeySink{}
+			if err := s.coordinator.attachOutput(keys); err != nil {
+				t.Fatal(err)
+			}
+			route := newLiveAudioConnectionTestRoute()
+			source, sink := newHostPCMSource(), newHostPCMSink()
+			route.resources = audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}
+			var busy atomic.Bool
+			busy.Store(true)
+			var opens atomic.Int32
+			s.liveAudio.factory = func(context.Context, uint64, string) (liveAudioRoute, error) {
+				opens.Add(1)
+				if busy.Load() {
+					return nil, errCompatRouteTargetBusy
+				}
+				return route, nil
+			}
+			s.refreshLiveAudio()
+			pumpLiveHost(t, queue, func() bool { return errors.Is(s.liveAudio.audioFailure, errCompatRouteTargetBusy) })
+			failed, reservation := s.liveAudio.connection, s.remoteState.reservation
+			device, _ := bridge.NewDevice("live-host", 1)
+			edge := func(id uint64, kind devices.EdgeKind) bridge.PressToken {
+				press, err := bridge.NewPressToken(device, toolShortcutsTestButton, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.handleDeviceEvent(devices.InputEvent{State: devices.InputStateConnected, Device: device,
+					Edges: []devices.Edge{{Kind: kind, Press: press}}})
+				return press
+			}
+
+			edge(1, devices.EdgeDown)
+			edge(1, devices.EdgeUp)
+			pumpLiveHost(t, queue, func() bool {
+				return s.liveAudio.connection != failed && errors.Is(s.liveAudio.audioFailure, errCompatRouteTargetBusy)
+			})
+			s.refreshLiveAudio()
+			if opens.Load() != 2 || countVoiceStartEffects(keys) != 0 || s.liveAudio.retiring {
+				t.Fatalf("persistent busy: opens=%d target starts=%d retiring=%v", opens.Load(), countVoiceStartEffects(keys), s.liveAudio.retiring)
+			}
+
+			busy.Store(false)
+			press := edge(2, devices.EdgeDown)
+			if releaseEarly {
+				edge(2, devices.EdgeUp)
+			}
+			pumpLiveHost(t, queue, func() bool {
+				return s.audioResourcesReady != nil && s.audioResourcesReady() &&
+					s.liveAudio.audioFailure == nil && !s.report.AudioCleanupFailed &&
+					(releaseEarly || s.coordinator.core.Snapshot().Session.Phase == bridge.PhaseCapturing)
+			})
+			snapshot := s.coordinator.core.Snapshot()
+			if starts := countVoiceStartEffects(keys); releaseEarly {
+				if starts != 0 || snapshot.HasDeferredVoice || snapshot.HasSession {
+					t.Fatalf("released retry was replayed: starts=%d snapshot=%+v", starts, snapshot)
+				}
+			} else {
+				if starts != 1 || !snapshot.HasSession || snapshot.Session.Press != press {
+					t.Fatalf("held retry was not admitted once: starts=%d snapshot=%+v", starts, snapshot)
+				}
+				edge(2, devices.EdgeUp)
+				pumpLiveHost(t, queue, func() bool { return !s.coordinator.core.Snapshot().HasSession })
+			}
+			if opens.Load() != 3 || s.liveAudio.recoveryAttempted || snapshot.Generation != 1 || s.remoteState.reservation != reservation {
+				t.Fatalf("retry changed HID or source recovery budget: opens=%d generation=%d recovery_attempted=%v", opens.Load(), snapshot.Generation, s.liveAudio.recoveryAttempted)
+			}
+		})
+	}
+}
