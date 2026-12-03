@@ -40,9 +40,15 @@ func settingsColumns(c *ui.Context, contents ...func()) ui.Element {
 	})
 }
 
-// The leading heading uses the gap between the toolbar and the first card.
-// Subsequent headings keep their regular spacing in the scroll content.
 func settingsSection(c *ui.Context, a appearance, title string, first bool, cards ...func()) {
+	settingsSectionContent(c, a, title, first, func() {
+		settingsColumns(c, cards...).Role(ui.RoleGroup).Label(title + "列表")
+	})
+}
+
+// The first section heading shares the height and text center of the first
+// sidebar item. Heading-free pages align their first card to the item's top.
+func settingsSectionContent(c *ui.Context, a appearance, title string, first bool, content func()) {
 	gap := spaceSM
 	if first {
 		gap = 0
@@ -50,12 +56,12 @@ func settingsSection(c *ui.Context, a appearance, title string, first bool, card
 	ui.Column(c).FillWidth().MinWidth(0).Gap(gap).Children(func() {
 		heading := ui.Box(c).FillWidth().Padding(0, settingsRowInset).Justify(ui.Center)
 		if first {
-			heading.Height(settingsPaneTop).Shrink(0)
+			heading.MinHeight(navigationHeight).Shrink(0)
 		}
 		heading.Children(func() {
 			ui.Text(c, title).FontSize(a.fonts.body).FontWeight(600).Role(ui.RoleHeading).Level(2)
 		})
-		settingsColumns(c, cards...).Role(ui.RoleGroup).Label(title + "列表")
+		content()
 	})
 }
 
@@ -90,11 +96,8 @@ func settingsScrollingContent(view ui.Element) ui.Element {
 	return settingsContentInsets(view.Fill()).ScrollbarInsets(contentHeaderHeight, 0, 0)
 }
 
-func settingsScroll(c *ui.Context, page settingsPage, scroll *ui.ScrollState, leadingHeading bool, content func()) {
+func settingsScroll(c *ui.Context, page settingsPage, scroll *ui.ScrollState, content func()) {
 	view := settingsScrollingContent(ui.Scroll(c).Key(page).TrackScroll(scroll))
-	if leadingHeading {
-		view.Padding(contentHeaderHeight, settingsPaneInset, settingsPaneInset)
-	}
 	view.Children(func() {
 		ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(content)
 	})

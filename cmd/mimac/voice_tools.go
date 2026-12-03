@@ -76,6 +76,7 @@ type voiceToolsState struct {
 	toolPreferences     toolPreferences
 	toolPreferencesPath string
 	toolLoadFailed      bool
+	cloudSpeechSaving   bool
 	toolError           string
 	voiceStartBlocked   string
 }
@@ -239,7 +240,6 @@ func builtInVoiceTools() []*voiceTool {
 	recovery := newDoubaoEditorRecovery()
 	return []*voiceTool{
 		{id: appleSpeechToolID, name: "Apple 语音识别", kind: voiceRecognition, liveText: voiceToolLiveTextSupported, discover: discoverAppleSpeech, prepareAssets: prepareAppleSpeechAssets, audioRouteFactory: appleSpeechAudioRouteFactory, directText: true, systemArtwork: "apple.logo", releaseReady: true},
-		{id: volcASRToolID, name: volcASRToolName, kind: voiceRecognition, liveText: voiceToolLiveTextSupported, discover: discoverVolcASR, audioRouteFactory: volcASRAudioRouteFactory, directText: true, systemArtwork: "waveform", releaseReady: true},
 		{id: openAISpeechToolID, name: "云端语音供应商", kind: voiceRecognition, discover: discoverOpenAISpeech, audioRouteFactory: openAISpeechAudioRouteFactory, directText: true, systemArtwork: "waveform", releaseReady: true},
 		{id: localASRToolID, name: "本机离线语音识别", kind: voiceRecognition, discover: discoverLocalASR, audioRouteFactory: localASRAudioRouteFactory, directText: true, systemArtwork: "waveform", releaseReady: true},
 		{id: hexStreamToolID, name: "Hex", installURL: hexapi.InstallURL, kind: voiceRecognition, displayKind: voiceInputMethod, liveText: voiceToolLiveTextNeedsModel, discover: hexapi.Discover, locateApplication: hexapi.LocateApplication, audioRouteFactory: hexAudioRouteFactory, directText: true, fallbackIconPNG: hexapi.IconPNG, releaseReady: true},
@@ -536,6 +536,14 @@ func (s *shell) loadVoiceTools() {
 		s.toolLoadFailed, s.toolError = true, "插件设置读取失败，原文件已保留"
 		return
 	}
+	s.toolPreferences, err = migrateCloudSpeechToolPreferences(s.toolPreferencesPath, s.toolPreferences)
+	if err != nil {
+		s.toolLoadFailed, s.toolError = true, "无法迁移云端语音插件设置"
+		return
+	}
+	if tool := s.cloudSpeechTool(); tool != nil {
+		tool.setCloudSpeechProvider(currentCloudSpeechProvider())
+	}
 	if startupFailed := s.restoreVoiceTools(s.toolPreferences, s.plugins.Enable); startupFailed {
 		s.toolError = "插件启动失败"
 	}
@@ -545,6 +553,9 @@ func (s *shell) setVoiceToolEnabled(tool *voiceTool, enabled bool) error {
 	defer s.refreshLiveAudio()
 	if s.closing || s.toolLoadFailed || s.plugins == nil || !slices.Contains(s.tools, tool) {
 		return errors.New("voice tool activation unavailable")
+	}
+	if tool.id == openAISpeechToolID && s.cloudSpeechSaving {
+		return errors.New("cloud speech save in progress")
 	}
 	if !enabled && s.pendingInputSource != nil && s.pendingInputSource.tool == tool {
 		s.pendingInputSource = nil
@@ -584,9 +595,6 @@ func (s *shell) setVoiceToolEnabled(tool *voiceTool, enabled bool) error {
 		s.stopVoicePromptPresentation()
 	}
 	s.currentVoiceTool = runtimeCurrent
-	if runtimeCurrent != volcASRToolID {
-		s.clearVolcASRDraft()
-	}
 	if runtimeCurrent != openAISpeechToolID {
 		s.clearOpenAISpeechDraft()
 	}
@@ -661,9 +669,6 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 		s.stopVoicePromptPresentation()
 	}
 	s.toolPreferences, s.currentVoiceTool = next, tool.id
-	if oldTool == volcASRToolID {
-		s.clearVolcASRDraft()
-	}
 	if tool.id != openAISpeechToolID {
 		s.clearOpenAISpeechDraft()
 	}
@@ -719,9 +724,6 @@ func voiceToolStatus(tool *voiceTool) string {
 	}
 	if tool.id == openAISpeechToolID {
 		return openAISpeechToolStatus(tool)
-	}
-	if tool.id == volcASRToolID {
-		return volcASRToolStatus(tool)
 	}
 	if tool.id == localASRToolID {
 		return localASRToolStatus(tool)

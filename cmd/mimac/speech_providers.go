@@ -11,19 +11,19 @@ import (
 )
 
 type speechProvider struct {
-	name, toolID, endpoint, model string
-	protocol                      openaispeech.Protocol
+	name, key, endpoint, model string
+	protocol                   openaispeech.Protocol
 }
 
 var (
-	openAIProvider  = speechProvider{"OpenAI", openAISpeechToolID, openaispeech.DefaultBaseURL, openaispeech.DefaultModel, ""}
-	groqProvider    = speechProvider{"Groq", openAISpeechToolID, "https://api.groq.com/openai/v1", "whisper-large-v3-turbo", ""}
-	siliconProvider = speechProvider{"硅基流动 SenseVoice", openAISpeechToolID, "https://api.siliconflow.cn/v1",
+	openAIProvider  = speechProvider{"OpenAI", "openai", openaispeech.DefaultBaseURL, openaispeech.DefaultModel, ""}
+	groqProvider    = speechProvider{"Groq", "groq", "https://api.groq.com/openai/v1", "whisper-large-v3-turbo", ""}
+	siliconProvider = speechProvider{"硅基流动 SenseVoice", "siliconflow", "https://api.siliconflow.cn/v1",
 		"FunAudioLLM/SenseVoiceSmall", ""}
-	deepgramProvider = speechProvider{"Deepgram", openAISpeechToolID, openaispeech.DeepgramBaseURL,
+	deepgramProvider = speechProvider{"Deepgram", "deepgram", openaispeech.DeepgramBaseURL,
 		openaispeech.DeepgramDefaultModel, openaispeech.ProtocolDeepgram}
-	seedProvider    = speechProvider{volcASRToolName, volcASRToolID, volcasr.DefaultEndpoint, volcasr.DefaultResourceID, ""}
-	customProvider  = speechProvider{name: "自定义 OpenAI 兼容", toolID: openAISpeechToolID}
+	seedProvider    = speechProvider{volcASRToolName, "seed", volcasr.DefaultEndpoint, volcasr.DefaultResourceID, ""}
+	customProvider  = speechProvider{name: "自定义 OpenAI 兼容", key: "custom"}
 	speechProviders = [...]speechProvider{openAIProvider, groqProvider, siliconProvider, deepgramProvider, seedProvider, customProvider}
 )
 
@@ -33,7 +33,7 @@ func batchSpeechProvider(cfg openaispeech.Config) speechProvider {
 	}
 	endpoint := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	for _, provider := range speechProviders {
-		if provider.toolID == openAISpeechToolID && provider.protocol == cfg.Protocol &&
+		if provider != seedProvider && provider.protocol == cfg.Protocol &&
 			provider.endpoint == endpoint && endpoint != "" {
 			return provider
 		}
@@ -62,61 +62,13 @@ func speechEndpointAccount(endpoint string, protocol openaispeech.Protocol) stri
 	return hex.EncodeToString(digest[:])
 }
 
-func (s *shell) speechProviderMenu(c *ui.Context, a appearance, current speechProvider, busy bool) {
-	ui.Row(c).FillWidth().MinWidth(0).Gap(spaceSM).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "供应商").FontSize(a.fonts.body)
-		appMenuButton(c, a, current.name, busy, nil, func(menu *ui.Menu) {
-			for _, provider := range speechProviders {
-				if menu.Item(provider.name).Checked(provider == current).Chosen() && provider != current && !busy {
-					s.chooseSpeechProvider(provider)
-					c.Invalidate()
-				}
+func speechProviderMenu(c *ui.Context, a appearance, current speechProvider, disabled bool, indicator *ui.Bitmap, choose func(speechProvider)) {
+	appMenuButton(c, a, current.name, disabled, indicator, func(menu *ui.Menu) {
+		for _, provider := range speechProviders {
+			if menu.Item(provider.name).Checked(provider == current).Chosen() && provider != current && !disabled {
+				choose(provider)
+				c.Invalidate()
 			}
-		}).Label("选择供应商").Grow(1).MinWidth(0)
-	})
-}
-
-func (s *shell) chooseSpeechProvider(provider speechProvider) {
-	var selected *voiceTool
-	for _, tool := range s.tools {
-		if tool.id == provider.toolID {
-			selected = tool
-			break
 		}
-	}
-	if selected == nil || s.speechConfigurationBusy() {
-		return
-	}
-	if provider.toolID == volcASRToolID {
-		if !selected.active && s.setVoiceToolEnabled(selected, true) != nil {
-			return
-		}
-		if s.selectVoiceTool(selected) == nil {
-			s.clearOpenAISpeechDraft()
-		}
-		return
-	}
-
-	var saved openaispeech.Config
-	if s.openAISpeechDraft != nil {
-		saved = s.openAISpeechDraft.saved
-	} else {
-		var err error
-		saved, err = currentOpenAISpeechConfig()
-		if err != nil {
-			s.toolError = "无法读取供应商设置"
-			return
-		}
-	}
-	cfg := provider.batchConfig(saved)
-	switchTool := s.currentVoiceTool != selected.id
-	if switchTool && cfg == saved {
-		if !selected.active && s.setVoiceToolEnabled(selected, true) != nil {
-			return
-		}
-		_ = s.selectVoiceTool(selected)
-		return
-	}
-	// Keep the current recognizer until the chosen destination is saved.
-	s.openAISpeechDraft = &openAISpeechSettingsDraft{saved: saved, config: cfg, selectOnSave: switchTool}
+	}).Label("选择供应商").FillWidth()
 }

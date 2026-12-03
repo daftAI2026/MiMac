@@ -18,14 +18,6 @@ const volcASRSettingsFilename = "volc-asr.json"
 
 var errVolcASRKeychain = errors.New("streaming ASR: credentials could not be accessed")
 
-func currentVolcASRConfig() (volcasr.Config, error) {
-	path, err := hostDataPath(volcASRSettingsFilename)
-	if err != nil {
-		return volcasr.Config{}, err
-	}
-	return readVolcASRConfig(path)
-}
-
 func readVolcASRConfig(path string) (volcasr.Config, error) {
 	var cfg volcasr.Config
 	raw, err := voicetools.ReadRegularFile(context.Background(), path, 32<<10)

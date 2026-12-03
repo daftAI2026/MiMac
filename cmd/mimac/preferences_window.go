@@ -105,7 +105,7 @@ func (s *shell) preferencesView(c *ui.Context) {
 		if s.preferencesForm != nil {
 			return
 		}
-		settingsScroll(c, page, scroll, false, func() {
+		settingsScroll(c, page, scroll, func() {
 			if page == pageAbout {
 				s.aboutSettings(c, a)
 			} else {

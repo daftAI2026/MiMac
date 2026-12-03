@@ -35,13 +35,13 @@ func TestVolcASRPluginAndCredentials(t *testing.T) {
 	if !slices.Equal(enabled, []string{appleSpeechToolID}) || host.currentVoiceTool != appleSpeechToolID {
 		t.Fatal("restoring prior preferences enabled the cloud recognizer")
 	}
-	i := slices.IndexFunc(host.tools, func(tool *voiceTool) bool { return tool.id == volcASRToolID })
+	i := slices.IndexFunc(host.tools, func(tool *voiceTool) bool { return tool.id == openAISpeechToolID })
 	if i < 0 {
-		t.Fatal("streaming plugin not registered")
+		t.Fatal("cloud plugin not registered")
 	}
 	tool := host.tools[i]
 	if tool.active || !host.voicePluginVisible(tool) || !voiceToolUsesDirectText(tool) ||
-		tool.liveText != voiceToolLiveTextSupported || tool.discover == nil ||
+		tool.liveText != voiceToolLiveTextUnsupported || tool.discover == nil ||
 		tool.audioRouteFactory == nil || tool.requiredInputSource != nil || tool.voicePromptSuppressor != nil {
 		t.Fatal("unexpected streaming plugin registration")
 	}
@@ -145,7 +145,8 @@ func TestVolcASRRouteStreamsDraftsAndSettlesHistory(t *testing.T) {
 	prefs.KeepDictationText, prefs.KeepDictationAudio, prefs.CopyDictationToClipboard = true, false, false
 	host.preferencesState.value = prefs
 	host.historyJobs = newHistoryJobQueue()
-	tool := &voiceTool{id: volcASRToolID, name: volcASRToolName, active: true, directText: true, liveText: voiceToolLiveTextSupported}
+	tool := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", active: true, directText: true}
+	tool.setCloudSpeechProvider(seedProvider)
 	host.tools = []*voiceTool{tool}
 	host.currentVoiceTool = tool.id
 	host.liveAudio.toolID, host.liveAudio.generation = tool.id, 1
@@ -155,19 +156,17 @@ func TestVolcASRRouteStreamsDraftsAndSettlesHistory(t *testing.T) {
 		t.Fatal("default direct recognition dots did not enable captions")
 	}
 	drafts := make(chan string, 2)
+	selection := cloudSpeechSelection{provider: seedProvider, seed: volcasr.Config{Endpoint: "ws" + strings.TrimPrefix(srv.URL, "http")}}
+	keys := speechTestSecrets{}
+	if err := writeVolcASRCredentials(keys, selection.seed, volcasr.Credentials{AppID: "test-app", AccessToken: "test-token"}); err != nil {
+		t.Fatal(err)
+	}
 	route, err := newVolcASRRoute(1,
 		func(context.Context, atvv.StreamKey) (audiosession.Source, error) {
 			return volcASRTestSource{source}, nil
 		},
 		func() error { return nil },
-		func(ctx context.Context) (localRecognizer, error) {
-			sink, err := volcasr.Open(ctx, volcasr.Config{Endpoint: "ws" + strings.TrimPrefix(srv.URL, "http")},
-				volcasr.Credentials{AppID: "test-app", AccessToken: "test-token"})
-			if err != nil {
-				return nil, err
-			}
-			return sink, nil
-		}, func() (transcriptTarget, error) { return editor, nil },
+		func(ctx context.Context) (localRecognizer, error) { return selection.open(ctx, keys) }, func() (transcriptTarget, error) { return editor, nil },
 		directRecognitionPartials{enabled: interim.PartialsEnabled, onPartial: func(token bridge.SessionToken, stable, tentative string) bool {
 			accepted := interim.publishProvider(token, stable, tentative)
 			if accepted {
@@ -251,7 +250,7 @@ func TestVolcASRRouteStreamsDraftsAndSettlesHistory(t *testing.T) {
 	runHistoryJobForTest(t, host.historyJobs, store)
 	row, err := store.Get(history.id)
 	if err != nil || row.Transcript != final || row.TranscriptSource != dictationhistory.TranscriptSourceProvider ||
-		row.ToolID != volcASRToolID {
+		row.ToolID != openAISpeechToolID {
 		t.Fatal("history lost the exact provider transcript or provenance")
 	}
 }
@@ -262,18 +261,20 @@ func TestVolcASRSettingsProtectBothFields(t *testing.T) {
 		for _, size := range []int{-1, 0, 1} {
 			t.Run(fmt.Sprintf("dark=%t/size=%d", dark, size), func(t *testing.T) {
 				a := appAppearance(dark, size)
-				host := &shell{volcASRDraft: &volcASRSettingsDraft{saved: cfg, config: cfg}}
-				tool := &voiceTool{id: volcASRToolID, name: volcASRToolName, systemArtwork: "waveform",
+				selection := cloudSpeechSelection{provider: seedProvider, seed: cfg}
+				host := &shell{openAISpeechDraft: &openAISpeechSettingsDraft{original: selection, editing: selection}}
+				tool := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", systemArtwork: "waveform",
 					active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
 				host.navigationSymbols = map[symbolKey]*ui.Bitmap{
-					{name: "waveform", dark: dark, size: settingsIconSize}: nil,
-					{name: "app", dark: dark, size: settingsIconSize}:      nil,
+					{name: "chevron.up.chevron.down", dark: dark, size: accessoryIconSize}: nil,
+					{name: "waveform", dark: dark, size: settingsIconSize}:                 nil,
+					{name: "app", dark: dark, size: settingsIconSize}:                      nil,
 				}
 				view := ui.NewTesterWith(func(c *ui.Context) {
 					c.SetTheme(&a.theme)
-					ui.Column(c).FillWidth().Padding(spaceSM).Gap(spaceSM).Children(func() { host.voiceToolChoice(c, a, tool, true) })
+					ui.Column(c).FillWidth().Padding(spaceSM).Gap(spaceSM).Children(func() { host.selectedCloudSpeechSettings(c, a, tool) })
 				}, 300, 540, ui.TesterOptions{Dark: dark})
-				for _, label := range []string{"接口地址", "资源 ID", "App ID", "Access Token"} {
+				for _, label := range []string{"Endpoint", "Resource ID", "App ID", "Access Token"} {
 					field, ok := view.AccessByRole(ui.RoleTextField, label)
 					if !ok || field.Offscreen || field.Bounds.W <= 0 || field.Bounds.W > 300 {
 						t.Fatalf("field %q is clipped or inaccessible: %+v", label, field)
@@ -288,7 +289,7 @@ func TestVolcASRSettingsProtectBothFields(t *testing.T) {
 						t.Fatalf("credential appeared in accessibility snapshot for %s", label)
 					}
 				}
-				if host.volcASRDraft.credentials != (volcasr.Credentials{AppID: "test-value", AccessToken: "test-value"}) {
+				if host.openAISpeechDraft.credentials != (volcasr.Credentials{AppID: "test-value", AccessToken: "test-value"}) {
 					t.Fatal("both protected inputs must accept editing")
 				}
 				saveSettingsEvidence(t, fmt.Sprintf("volc-asr-dark-%t-size-%d", dark, size), view)

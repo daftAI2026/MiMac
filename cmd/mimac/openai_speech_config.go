@@ -22,11 +22,14 @@ var (
 )
 
 func currentOpenAISpeechConfig() (openaispeech.Config, error) {
-	path, err := hostDataPath(openAISpeechSettingsFilename)
+	selection, err := currentCloudSpeechSelection()
 	if err != nil {
 		return openaispeech.Config{}, err
 	}
-	return readOpenAISpeechConfig(path)
+	if selection.provider == seedProvider {
+		return openaispeech.Config{}, openaispeech.ErrInvalidConfig
+	}
+	return selection.batch, nil
 }
 
 func readOpenAISpeechConfig(path string) (openaispeech.Config, error) {
@@ -72,7 +75,7 @@ func openAISpeechAccount(cfg openaispeech.Config) string {
 	return speechEndpointAccount(cfg.BaseURL, cfg.Protocol)
 }
 
-func withOpenAISpeechCredential(store secretstore.Store, cfg openaispeech.Config) (openaispeech.Config, error) {
+func withProviderCredential(store secretstore.Store, cfg openaispeech.Config, provider speechProvider) (openaispeech.Config, error) {
 	cfg.APIKey = ""
 	cfg, err := cfg.Normalize()
 	if err != nil {
@@ -86,7 +89,7 @@ func withOpenAISpeechCredential(store secretstore.Store, cfg openaispeech.Config
 	default:
 		return openaispeech.Config{}, errOpenAISpeechKeychain
 	}
-	if cfg.APIKey == "" && batchSpeechProvider(cfg) != customProvider {
+	if cfg.APIKey == "" && provider != customProvider {
 		return openaispeech.Config{}, errOpenAISpeechKeyMissing
 	}
 	return cfg, nil

@@ -81,7 +81,7 @@ func TestVoicePresentationFamiliesFollowDotAndSphere(t *testing.T) {
 }
 
 func TestVoicePresentationFamiliesForDirectRecognitionPlugins(t *testing.T) {
-	for _, id := range []string{appleSpeechToolID, openAISpeechToolID, volcASRToolID, localASRToolID} {
+	for _, id := range []string{appleSpeechToolID, openAISpeechToolID, localASRToolID} {
 		t.Run(id, func(t *testing.T) {
 			s, ime, _ := newVoicePresentationFamilyTest(t, defaultHostPreferences(), t.TempDir())
 			var provider *voiceTool
