@@ -17,8 +17,8 @@ func (s *shell) syncVoiceBinding() {
 	s.coordinator.voiceDeferralIdentity = s.voiceDeferralIdentity
 	s.coordinator.discardDeferredVoice = s.discardDeferredVoiceSource
 	s.coordinator.cancelDrainingVoice = nil
-	if s.currentVoiceTool == openAISpeechToolID {
-		s.coordinator.cancelDrainingVoice = s.cancelDrainingOpenAISpeech
+	if isCloudSpeechTool(s.currentVoiceTool) {
+		s.coordinator.cancelDrainingVoice = s.cancelDrainingCloudSpeech
 	}
 	s.coordinator.resolveLocalVoice = func() (bridge.Binding, bool, error) {
 		if !s.directTextVoiceSelected() {
@@ -67,7 +67,7 @@ func (s *shell) voiceDeferralIdentity() (deferredAudioRouteIdentity, bool) {
 	snapshot := s.coordinator.core.Snapshot()
 	tool := s.desiredLiveAudioTool()
 	if !snapshot.Connected || snapshot.Generation == 0 || snapshot.Generation != s.remoteState.reservationGeneration || tool == nil ||
-		(tool.id != openAISpeechToolID && tool.snapshot.AppPath == "") {
+		(!isCloudSpeechTool(tool.id) && tool.snapshot.AppPath == "") {
 		return deferredAudioRouteIdentity{}, false
 	}
 	if connection := s.liveAudio.connection; connection != nil {
@@ -136,4 +136,14 @@ func (s *shell) voiceSelectionLabel() string {
 		}
 	}
 	return "选择语音工具"
+}
+
+func isCloudSpeechTool(id string) bool {
+	return id == openAISpeechToolID || id == volcASRToolID
+}
+
+func (s *shell) cancelDrainingCloudSpeech(token bridge.SessionToken) {
+	if host := s.audioSession; host != nil && isCloudSpeechTool(host.toolID) {
+		host.runtime.CancelDrain(token)
+	}
 }

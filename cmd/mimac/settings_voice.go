@@ -137,6 +137,10 @@ func (s *shell) voiceToolChoice(c *ui.Context, a appearance, tool *voiceTool, se
 }
 
 func (s *shell) voiceToolDetails(c *ui.Context, a appearance, tool *voiceTool) {
+	if tool.id == volcASRToolID {
+		s.volcASRSettings(c, a, tool)
+		return
+	}
 	if tool.id == openAISpeechToolID {
 		s.openAISpeechSettings(c, a, tool)
 		return

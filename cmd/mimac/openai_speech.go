@@ -9,7 +9,6 @@ import (
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
-	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/secretstore"
 	"mimac.local/mimac/internal/voicetools"
 )
@@ -146,11 +145,5 @@ func openAISpeechToolStatus(tool *voiceTool) string {
 		return "未能更新钥匙串，请检查密钥后重试"
 	default:
 		return "无法读取转写配置"
-	}
-}
-
-func (s *shell) cancelDrainingOpenAISpeech(token bridge.SessionToken) {
-	if host := s.audioSession; host != nil && host.toolID == openAISpeechToolID {
-		host.runtime.CancelDrain(token)
 	}
 }

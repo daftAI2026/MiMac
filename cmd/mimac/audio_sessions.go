@@ -534,12 +534,19 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				if errors.Is(completion.Err, hexapi.ErrModelUnavailable) && s.currentVoiceTool == hexStreamToolID {
 					s.voiceStartBlocked = hexModelUnavailableText
 				}
-				if before.HasSession && before.Session.Token == completionToken && s.currentVoiceTool == openAISpeechToolID && host.toolID == openAISpeechToolID {
-					if message := openAISpeechFailureText(completion.Err); message != "" {
+				if before.HasSession && before.Session.Token == completionToken && s.currentVoiceTool == host.toolID {
+					var message string
+					switch host.toolID {
+					case openAISpeechToolID:
+						message = openAISpeechFailureText(completion.Err)
+					case volcASRToolID:
+						message = volcASRFailureText(completion.Err)
+					}
+					if message != "" {
 						s.voiceStartBlocked = message
 					}
 				}
-				cancelled := host.toolID == openAISpeechToolID && errors.Is(completion.Err, context.Canceled) && !completion.CleanupFailed
+				cancelled := isCloudSpeechTool(host.toolID) && errors.Is(completion.Err, context.Canceled) && !completion.CleanupFailed
 				if !cancelled {
 					err = errors.Join(completion.Err, err)
 				}

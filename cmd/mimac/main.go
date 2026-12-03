@@ -66,6 +66,7 @@ type shell struct {
 	preferencesState
 	voiceToolsState
 	openAISpeechDraft *openAISpeechSettingsDraft
+	volcASRDraft      *volcASRSettingsDraft
 	onboarding        onboardingState
 	remoteState
 	permissionGuideState
@@ -142,6 +143,7 @@ func (s *shell) showWorkspace() {
 	})
 	s.window.OnClosed(func() {
 		s.clearOpenAISpeechDraft()
+		s.clearVolcASRDraft()
 		s.battery.cancelRead()
 		s.clearReadyIndicator()
 		if s.navigation != nil {

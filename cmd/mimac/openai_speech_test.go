@@ -246,7 +246,7 @@ func TestOpenAISpeechNextHeldPressCancelsUploadAndPromotes(t *testing.T) {
 	d.voiceDeferralIdentity = func() (deferredAudioRouteIdentity, bool) {
 		return deferredAudioRouteIdentity{generation: first.Device().Generation(), toolID: openAISpeechToolID}, true
 	}
-	d.cancelDrainingVoice = host.cancelDrainingOpenAISpeech
+	d.cancelDrainingVoice = host.cancelDrainingCloudSpeech
 	runHostTask(t, tasks)
 	waitHostSignal(t, source.reading)
 	if err := d.step(bridge.VoiceEnded(first)); err != nil {

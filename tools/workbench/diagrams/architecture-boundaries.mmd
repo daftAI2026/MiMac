@@ -45,6 +45,11 @@ flowchart LR
     routeFactory --> provider["可选 OpenAI 兼容转写\n松键后发送有界 16 kHz WAV；取消随会话传播"]
     provider --> routeOwner
     provider --> keychain["钥匙串：按 Bundle 与接口地址隔离密钥"]
+    routeFactory --> volcASR["可选 Seed-ASR 2.0
+按键开始连接，采集中上传 16 kHz PCM，松键发送末帧
+会话取消或定稿后关闭 WebSocket"]
+    volcASR --> keychain
+    volcASR --> routeOwner
     routeOwner -. source fault .-> sourceRecovery
     sourceRecovery -->|same tool and device generation| routeFactory
     routeOwner --> audio

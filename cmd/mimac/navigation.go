@@ -79,6 +79,7 @@ func (h *pageHistoryStack) move(delta int) bool {
 func (s *shell) navigationChanged() {
 	if s.page != pageVoice {
 		s.clearOpenAISpeechDraft()
+		s.clearVolcASRDraft()
 	}
 	s.refreshBatteryForVisiblePage()
 	if s.page == pageHistory {
