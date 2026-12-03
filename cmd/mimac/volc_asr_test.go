@@ -141,6 +141,7 @@ func TestVolcASRRouteStreamsDraftsAndSettlesHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	prefs := defaultHostPreferences()
+	prefs.ShowLiveText = true
 	prefs.KeepDictationText, prefs.KeepDictationAudio, prefs.CopyDictationToClipboard = true, false, false
 	host.preferencesState.value = prefs
 	host.historyJobs = newHistoryJobQueue()
@@ -148,8 +149,11 @@ func TestVolcASRRouteStreamsDraftsAndSettlesHistory(t *testing.T) {
 	host.tools = []*voiceTool{tool}
 	host.currentVoiceTool = tool.id
 	host.liveAudio.toolID, host.liveAudio.generation = tool.id, 1
+	host.syncVoiceOverlay()
 	interim := &host.voiceOverlay.interim
-	interim.SetEnabled(true)
+	if !interim.PartialsEnabled() {
+		t.Fatal("default direct recognition dots did not enable captions")
+	}
 	drafts := make(chan string, 2)
 	route, err := newVolcASRRoute(1,
 		func(context.Context, atvv.StreamKey) (audiosession.Source, error) {
