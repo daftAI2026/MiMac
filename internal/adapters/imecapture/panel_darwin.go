@@ -39,7 +39,7 @@ func activeContext(window *mygo.Window) objc.ID {
 
 // OpenPanel and the returned closer belong to the MyGo owner thread.
 // validate must confirm the expected foreground process and input source.
-func OpenPanel(sink *Sink, validate func() bool, interrupt func(), shortcutEvent func(uintptr) bool) func() {
+func OpenPanel(sink *Sink, validate func() bool, interrupt func(string), shortcutEvent func(uintptr) bool) func() {
 	window := mygo.NewWindow(mygo.WindowOptions{
 		Title: "MiMac Input Method Capture", Width: 48, Height: 24, Hidden: true,
 		Panel: true, Frameless: true, Transparent: true, Opacity: 0.01, IgnoreMouseEvents: true,
@@ -48,7 +48,7 @@ func OpenPanel(sink *Sink, validate func() bool, interrupt func(), shortcutEvent
 			ui.Box(c).Size(48, 24).Key("capture").HandleTextInput(sink).AutoFocus()
 		}),
 	})
-	off := window.OnBlur(interrupt)
+	off := window.OnBlur(func() { interrupt("blur") })
 	// This slot receives asynchronous IME edits. AppKit key-down edits could
 	// equally be ordinary typing. Retire the slot before the surface can
 	// attribute that keyboard event's text to dictation.
@@ -58,7 +58,7 @@ func OpenPanel(sink *Sink, validate func() bool, interrupt func(), shortcutEvent
 		eventWindow := send[objc.ID](event, "window")
 		ourEvent := eventWindow == objc.ID(window.NativeHandle()) || (eventWindow == 0 && window.IsFocused())
 		if ourEvent && !shortcutEvent(send[uintptr](event, "CGEvent")) {
-			interrupt()
+			interrupt("key_down")
 		}
 		return event
 	})

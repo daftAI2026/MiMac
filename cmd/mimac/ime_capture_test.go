@@ -543,40 +543,14 @@ func (d *captureFinalTestTarget) Close() error {
 }
 
 func TestIMECaptureBlurKeepsCompletePCMAndRecoversAfterRelease(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		earlyStop bool
-		protected bool
-	}{
-		{name: "blur and write to the new window"},
-		{name: "early receiver stop and write to the new window", earlyStop: true},
-		{name: "protected new window leaves the full text to copy", protected: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			target := &captureFinalTestTarget{}
-			verify := func(s *shell, want string) {
-				if tc.protected {
-					if s.uninsertedDictation != want || len(target.writes) != 0 {
-						t.Fatalf("copy=%q protected writes=%v", s.uninsertedDictation, target.writes)
-					}
-					return
-				}
-				if len(target.writes) != 1 || target.writes[0] != want || !target.closed {
-					t.Fatalf("final target=%+v", target)
-				}
-			}
-			testIMECaptureRecovery(t, tc.earlyStop, func() (finalDictationTarget, error) {
-				if tc.protected {
-					return nil, textoutput.ErrSecureInput
-				}
-				return target, nil
-			}, nil, verify)
+	for _, earlyStop := range []bool{false, true} {
+		t.Run(fmt.Sprintf("receiver stop=%t", earlyStop), func(t *testing.T) {
+			testIMECaptureRecovery(t, earlyStop, nil, nil)
 		})
 	}
 }
 
-func testIMECaptureRecovery(t *testing.T, earlyStop bool, capture func() (finalDictationTarget, error),
-	changeFocus func(), verify func(*shell, string)) {
+func testIMECaptureRecovery(t *testing.T, earlyStop bool, changeFocus func(), verify func(*shell, string)) {
 	t.Helper()
 	token := xiaomiRouteSessionToken(t, 1)
 	open, originalFocus := true, true
@@ -591,14 +565,6 @@ func testIMECaptureRecovery(t *testing.T, earlyStop bool, capture func() (finalD
 	s.preferencesState.value.KeepDictationAudio = true
 	s.historyJobs = newHistoryJobQueue()
 	s.audioPost = func(f func()) { f() }
-	captures := 0
-	r.finalSink = s.ownedDictationDelivery(r, func() (finalDictationTarget, error) {
-		captures++
-		if open || originalFocus || !p.released.Load() {
-			t.Fatal("delivery did not sample focus after keyboard handoff and release")
-		}
-		return capture()
-	})
 	s.stagedIMECapture = r
 	feed := &s.voiceOverlay.interim
 	feed.SetEnabled(true)
@@ -656,10 +622,12 @@ func testIMECaptureRecovery(t *testing.T, earlyStop bool, capture func() (finalD
 	if got := s.completeAudioRelay(p, dictationFinal{text: want}, true, earlyStop); got != relaySuperseded {
 		t.Fatalf("second settlement = %v", got)
 	}
-	if captures != 1 || len(original.writes) != 0 {
-		t.Fatalf("focus sampled %d times, original writes=%v", captures, original.writes)
+	if len(original.writes) != 0 || s.uninsertedDictation != want {
+		t.Fatalf("original writes=%v, copy=%q", original.writes, s.uninsertedDictation)
 	}
-	verify(s, want)
+	if verify != nil {
+		verify(s, want)
+	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -694,5 +662,66 @@ func TestOwnedDictationDeliveryRequiresTextOwnershipAndCurrentPress(t *testing.T
 		if got := sink.Deliver(context.Background(), req); got.Status != dictation.BlockedBeforeSend {
 			t.Fatalf("ineligible delivery: %+v", got)
 		}
+	}
+}
+
+func TestIMECaptureInterruptedRecoveryDoesNotSendSecondEdit(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	open := true
+	original := &captureTestTarget{open: &open}
+	r := newIMECaptureRelay(token, original, func() bool { return true }, func(fn func()) { fn() })
+	r.panel = func() { open = false }
+	r.released = func() bool { return true }
+	r.sourceEOF = true
+	r.sink.Arm()
+	r.interrupt()
+	<-r.Done()
+
+	// Represent a late producer commit to the editor after the slot lost focus.
+	original.writes = append(original.writes, "synthetic final")
+	got := r.Settle("synthetic final", textoutput.DictationRelayDelivery{Allowed: true})
+	if got.Delivered || got.Text != "synthetic final" || got.Observed || len(original.writes) != 1 {
+		t.Fatalf("recovery was expected to preserve one external edit and the local transcript, got %+v (%d editor edits)", got, len(original.writes))
+	}
+}
+
+func TestIMECaptureEmptyDeadlineReplaysCompleteRecording(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		t.Run(fmt.Sprint(marked), func(t *testing.T) {
+			token := xiaomiRouteSessionToken(t, 1)
+			open := true
+			target := &captureTestTarget{open: &open}
+			r := newIMECaptureRelay(token, target, func() bool { return true }, func(fn func()) { fn() })
+			p := &historyPress{token: token, id: "capture", text: true, capture: r, relay: r}
+			p.released.Store(true)
+			r.released = p.released.Load
+			r.finishState = imeFinishSubmitted
+			r.panel = func() { open = false }
+			r.sink.Arm()
+			if marked {
+				r.sink.SetMarkedText(nil, "synthetic draft", ui.TextInputRange{})
+			}
+			s := &shell{relayPress: p}
+			s.preferencesState.value.KeepDictationText = true
+			s.relayTranscriber = func(_ context.Context, _ int, _ []int16) (string, string, error) {
+				return "synthetic recovered text", appleFallbackRecognizerName, nil
+			}
+			post := make(chan func(), 1)
+			s.settleAudioRelay(p, audiosession.Completion{
+				Event: bridge.SourceDrained(token), SourceFinished: true, SourcePCMRead: true,
+				Recording: &audiosession.ReceiverPCM{Token: token, SampleRate: 16000, Samples: []int16{1, 2}, Status: audiosession.PCMHistoryComplete},
+			}, func(fn func()) { post <- fn })
+			r.Stop() // The same close used when the final-event deadline expires.
+			select {
+			case fn := <-post:
+				fn()
+			case <-time.After(time.Second):
+				t.Fatal("settlement did not finish")
+			}
+			if p.pendingFinal.source != dictationhistory.TranscriptSourceFallback ||
+				s.uninsertedDictation != "synthetic recovered text" || len(target.writes) != 0 || open {
+				t.Fatalf("final=%+v copy=%q writes=%v open=%v", p.pendingFinal, s.uninsertedDictation, target.writes, open)
+			}
+		})
 	}
 }

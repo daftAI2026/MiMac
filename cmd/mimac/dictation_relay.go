@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/applecaptions"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -76,7 +77,19 @@ func (s *shell) beginDictationRelay(p *historyPress) {
 		r.current = func() bool { return s.relayPress == p && !s.closing }
 		r.draft = func(confirmed, tentative string) {
 			if !p.released.Load() {
-				feed.publish(p.observed, p.token, confirmed, tentative)
+				// A slot edit has already passed the bound context guard.
+				feed.allowLocal(p.observed, p.token, true)
+				feed.publishNativeDraft(p.observed, p.token, confirmed, tentative)
+			}
+		}
+		feed.allowLocal(p.observed, p.token, !r.frozen)
+		if reader != nil && !r.frozen {
+			reader.SetEligible(true)
+		}
+		r.revokeDraft = func() {
+			feed.allowLocal(p.observed, p.token, false)
+			if reader != nil {
+				reader.Stop(applecaptions.Disabled)
 			}
 		}
 		return
@@ -153,7 +166,8 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		}
 		var final dictationFinal
 		var err error
-		if receiverStopped || (p.capture == nil && p.awaitingCommit.Load() && p.relay.Evidence() == textoutput.DictationEditorNoCommit) {
+		if receiverStopped || (eligible && p.capture != nil && p.capture.needsRecovery()) ||
+			(p.capture == nil && p.awaitingCommit.Load() && p.relay.Evidence() == textoutput.DictationEditorNoCommit) {
 			middle.Receive(dictation.Event{Token: p.token, Kind: dictation.EventStopped})
 		}
 		attempted := capture.Complete && middle.NeedsRecovery()
@@ -177,6 +191,16 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 				s.historyObserved = nil
 			}
 			if !s.closing {
+				if p.capture != nil && eligible {
+					p.capture.traceSealed()
+					if s.relayPress == p && p.capture.needsRecovery() && strings.TrimSpace(final.text) == "" {
+						if attempted {
+							s.setHistoryError("输入法接收槽未收到完整定稿，备用转写未返回文字")
+						} else {
+							s.setHistoryError("输入法接收槽未收到完整定稿，本轮没有可转写的完整录音")
+						}
+					}
+				}
 				if attempted {
 					traceAudioSession(p.token.Device().Generation(), 0, p.token.ID(), "dictation_relay_transcription", err)
 				}

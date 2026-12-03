@@ -1,6 +1,8 @@
 package main
 
 import (
+	"mimac.local/mimac/internal/dictation"
+
 	"context"
 	"strings"
 	"testing"
@@ -195,5 +197,19 @@ func TestVoiceInterimRequiresFreshDraftAfterRelayFocusLoss(t *testing.T) {
 	feed.Publish(token, "new eligible draft", "")
 	if got := feed.Snapshot(token); got.Stable != "new eligible draft" {
 		t.Fatalf("a fresh eligible draft did not appear: %+v", got)
+	}
+}
+
+func TestVoiceInterimAcceptsProviderDraftBeforeFirstFrame(t *testing.T) {
+	token := voiceInterimTestToken(t, 1)
+	var feed voiceInterimFeed
+	feed.SetEnabled(true)
+	feed.bindWorkflow(token, dictation.NewSession(token))
+	if !feed.publishProvider(token, "synthetic stable", " synthetic partial") {
+		t.Fatal("provider draft emitted before the first HUD frame was dropped")
+	}
+	feed.Begin(token)
+	if got := feed.Snapshot(token); got.Stable != "synthetic stable" || got.Tentative != " synthetic partial" {
+		t.Fatalf("first HUD frame got %+v", got)
 	}
 }

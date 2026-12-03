@@ -2,4 +2,4 @@
 
 package imecapture
 
-func OpenPanel(*Sink, func() bool, func(), func(uintptr) bool) func() { return nil }
+func OpenPanel(*Sink, func() bool, func(string), func(uintptr) bool) func() { return nil }

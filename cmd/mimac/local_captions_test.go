@@ -1,6 +1,9 @@
 package main
 
 import (
+	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/applespeech"
+
 	"context"
 	"slices"
 	"testing"
@@ -84,5 +87,43 @@ func TestPrimaryObserverContinuesAfterCaptionStops(t *testing.T) {
 	observer.Clear()
 	if !slices.Equal(primary.pcm, []int16{12, 23, 34}) || primary.at != now.Add(time.Second) || primary.cleared != 1 {
 		t.Fatalf("primary observer lost source data or lifetime: %+v", primary)
+	}
+}
+
+func TestLocalCaptionCaptureSlotKeepsLiveDraftWhenProviderIsSilent(t *testing.T) {
+	token := voiceInterimTestToken(t, 1)
+	s := &shell{audioSession: &audioSessionHost{}}
+	reader := applecaptions.New(context.Background(), "", "", nil)
+	defer reader.Stop(applecaptions.Canceled)
+	s.audioSession.localCaption.Store(&localCaptionPress{token: token, reader: reader})
+	r := newIMECaptureRelay(token, &captureTestTarget{open: new(bool)}, func() bool { return true }, func(fn func()) { fn() })
+	r.sink.Arm()
+	s.stagedIMECapture = r
+	p := &historyPress{token: token}
+	p.observed, p.cancel = context.WithCancel(context.Background())
+	defer p.cancel()
+	feed := &s.voiceOverlay.interim
+	feed.SetEnabled(true)
+	s.beginDictationRelay(p)
+
+	// An overlarge synthetic block fails before any native initialization and
+	// distinguishes an eligible PCM observer from a dormant observer.
+	reader.Observe(make([]int16, applespeech.MaxBlockSamples+1), time.Now())
+	if err := reader.Err(); err == nil {
+		t.Fatal("capturing slot left the optional PCM caption reader ineligible")
+	}
+	feed.Publish(token, "", "synthetic local draft")
+	if got := feed.Snapshot(token); got.Tentative != "synthetic local draft" {
+		t.Fatalf("silent slot hid the local draft: %+v", got)
+	}
+	r.sink.SetMarkedText(nil, "synthetic native draft", ui.TextInputRange{})
+	feed.Publish(token, "", "later local draft")
+	if got := feed.Snapshot(token); got.Tentative != "synthetic native draft" {
+		t.Fatalf("local draft replaced native draft: %+v", got)
+	}
+	r.interrupt()
+	<-r.Done()
+	if feed.Publish(token, "", "late local draft") || !feed.Snapshot(token).Clear {
+		t.Fatal("interrupted slot accepted stale caption text")
 	}
 }

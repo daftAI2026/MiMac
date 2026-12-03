@@ -54,13 +54,13 @@ type imeCaptureRelay struct {
 	done        chan struct{}
 	released    func() bool
 	draft       func(string, string)
+	revokeDraft func()
 	finishState imeFinishState
 	sourceEOF   bool
 	frozen      bool
 	interrupted bool
 	complete    bool
 	middle      *dictation.MiddleLayerSession
-	finalSink   dictation.DeliverySink
 }
 
 func newIMECaptureRelay(token bridge.SessionToken, target imeCaptureTarget, valid func() bool, owner func(func())) *imeCaptureRelay {
@@ -99,6 +99,10 @@ func (r *imeCaptureRelay) project(event dictation.Event) {
 
 func (r *imeCaptureRelay) markInterrupted() {
 	r.interrupted = true
+	r.draft = nil
+	if r.revokeDraft != nil {
+		r.revokeDraft()
+	}
 	r.project(dictation.Event{Token: r.token, Kind: dictation.EventStopped})
 }
 
@@ -155,6 +159,25 @@ func (r *imeCaptureRelay) Evidence() textoutput.DictationEditorEvidence {
 	return textoutput.DictationEditorUnobserved
 }
 
+// Read the sealed receipt only after Done. An armed slot can drain all audio
+// without ever receiving a complete AppKit commit.
+func (r *imeCaptureRelay) needsRecovery() bool {
+	return r.interrupted || !r.complete || r.Evidence() != textoutput.DictationEditorCommitted
+}
+
+func (r *imeCaptureRelay) traceSealed() {
+	event := "ime_capture_sealed_empty"
+	switch {
+	case r.interrupted:
+		event = "ime_capture_sealed_interrupted"
+	case !r.complete:
+		event = "ime_capture_sealed_incomplete"
+	case r.Evidence() == textoutput.DictationEditorCommitted:
+		event = "ime_capture_sealed_confirmed"
+	}
+	traceAudioSession(r.token.Device().Generation(), 0, r.token.ID(), event, nil)
+}
+
 func (r *imeCaptureRelay) Settle(fallback string, delivery textoutput.DictationRelayDelivery) textoutput.DictationRelayResult {
 	result, _ := r.settle(fallback, "", delivery)
 	return result
@@ -172,17 +195,16 @@ func (r *imeCaptureRelay) settle(fallback, anchor string, delivery textoutput.Di
 	if r.released != nil && r.released() && r.sourceEOF {
 		prefix := r.middle.Projection().Confirmed
 		req.Text, result.Observed = prefix, true
-		recovering := r.interrupted || delivery.ReceiverStopped
+		recovering := r.needsRecovery() || delivery.ReceiverStopped
 		allowed := func() bool { return r.current == nil || r.current() }
 		switch {
 		case recovering:
 			if strings.TrimSpace(fallback) != "" {
 				req.Text, result.Observed = fallback, false
-				req.AllowFinalFocus = delivery.Allowed && allowed()
+				// A lost or unconfirmed input context can still commit queued
+				// text to an editor after keyboard handoff. Keep the recovered
+				// text available to copy without sending another edit.
 				result.Suffix = textoutput.SuffixCaptureOnly
-				if req.AllowFinalFocus {
-					sink = r.finalSink
-				}
 			} else {
 				result.Suffix = textoutput.SuffixFallbackUnavailable
 			}
@@ -311,11 +333,12 @@ func (s *shell) stageIMECapture(token bridge.SessionToken) (func(), error) {
 		}
 		return target, nil
 	}, func(sink *imecapture.Sink, validate func() bool, interrupt func()) func() {
-		onBlur := func() {
+		onInterruption := func(reason string) {
 			traceAudioSession(token.Device().Generation(), 0, token.ID(), "ime_capture_interrupted", nil)
+			traceAudioSession(token.Device().Generation(), 0, token.ID(), "ime_capture_interrupt_"+reason, nil)
 			interrupt()
 		}
-		return imecapture.OpenPanel(sink, validate, onBlur, func(event uintptr) bool {
+		return imecapture.OpenPanel(sink, validate, onInterruption, func(event uintptr) bool {
 			return keyoutput.MatchesPostedModifier(event, keys)
 		})
 	}, mygo.RunOnMain)
@@ -323,7 +346,6 @@ func (s *shell) stageIMECapture(token bridge.SessionToken) (func(), error) {
 	if r == nil {
 		return nil, err
 	}
-	r.finalSink = s.ownedDictationDelivery(r, captureRecoveryDictationTarget)
 	s.stagedIMECapture = r
 	return func() {
 		if s.stagedIMECapture == r {

@@ -103,7 +103,11 @@ func (f *voiceInterimFeed) allowLocal(ctx context.Context, token bridge.SessionT
 }
 
 func (f *voiceInterimFeed) publishNative(ctx context.Context, token bridge.SessionToken, text string) {
-	draft, valid := boundVoiceInterim("", text)
+	f.publishNativeDraft(ctx, token, "", text)
+}
+
+func (f *voiceInterimFeed) publishNativeDraft(ctx context.Context, token bridge.SessionToken, stable, tentative string) {
+	draft, valid := boundVoiceInterim(stable, tentative)
 	if !valid {
 		return
 	}
@@ -138,6 +142,11 @@ func (f *voiceInterimFeed) bindWorkflow(token bridge.SessionToken, workflow *dic
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.workflowToken, f.workflow = token, workflow
+	// The admitted recognizer can emit before the HUD renders its first frame.
+	if f.enabled && f.token != token {
+		f.token = token
+		f.clearDrafts()
+	}
 }
 
 func (f *voiceInterimFeed) publishProvider(token bridge.SessionToken, stable, tentative string) bool {
@@ -192,7 +201,7 @@ func (f *voiceInterimFeed) Snapshot(token bridge.SessionToken) voiceInterimDraft
 		if !f.localAllowed {
 			return voiceInterimDraft{Clear: true}
 		}
-		if f.native.Tentative != "" {
+		if f.native.Stable != "" || f.native.Tentative != "" {
 			return f.native
 		}
 		if f.native.Clear && f.draft == (voiceInterimDraft{}) {

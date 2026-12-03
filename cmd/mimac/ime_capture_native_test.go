@@ -95,32 +95,7 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 			if err := origin.Close(); err != nil {
 				t.Fatal(err)
 			}
-			testIMECaptureRecovery(t, false, func() (finalDictationTarget, error) {
-				front, err := runningapp.FrontmostPID()
-				if err != nil || front != int32(pid) {
-					t.Fatalf("fixture lost foreground: %d, %v", front, err)
-				}
-				target, err := captureRecoveryDictationTarget()
-				switch destination {
-				case "secure":
-					if !errors.Is(err, textoutput.ErrSecureInput) {
-						t.Errorf("protected field capture: %v", err)
-					}
-				case "button":
-					if !errors.Is(err, textoutput.ErrNotEditable) {
-						t.Errorf("noneditable button capture: %v", err)
-					}
-				}
-				if err != nil {
-					return nil, err
-				}
-				// Confirm the short lease before letting the host send any text.
-				if got := target.(*textoutput.DictationTarget).CapturedProcessID(); got != int32(pid) {
-					_ = target.Close()
-					t.Fatalf("delivery bound a different process: %d", got)
-				}
-				return target, nil
-			}, func() {
+			testIMECaptureRecovery(t, false, func() {
 				command(t, "focus", destination)
 				if destination == "window" {
 					strict, err := textoutput.CaptureFinalDictationTarget()
@@ -133,12 +108,7 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 				}
 			}, func(s *shell, want string) {
 				got := command(t, "snapshot", destination)
-				expected := editor{}
-				if destination == "window" {
-					expected = editor{Text: want, Pastes: 1, Down: 1, Up: 1}
-					want = ""
-				}
-				if got.TextView != sourceText || got.WindowEditor != expected || s.uninsertedDictation != want {
+				if got.TextView != sourceText || got.WindowEditor != (editor{}) || s.uninsertedDictation != want {
 					t.Fatalf("source=%q destination=%+v copy=%q", got.TextView, got.WindowEditor, s.uninsertedDictation)
 				}
 			})
