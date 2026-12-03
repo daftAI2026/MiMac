@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -26,22 +25,15 @@ func TestLocalASRSettingsChooseInstalledModelAndPreserveChoice(t *testing.T) {
 		}
 	}
 	snapshot := discoverLocalASR(context.Background(), voicetools.Locator{})
-	if snapshot.State != voicetools.ConfigMissing || len(snapshot.Models) != 2 || snapshot.ModelID != "" {
+	if snapshot.State != voicetools.ConfigMissing || len(snapshot.Models) != 6 || snapshot.ModelID != "" {
 		t.Fatalf("ambiguous catalog = %+v", snapshot)
 	}
 	tool := &voiceTool{id: localASRToolID, active: true, snapshot: snapshot,
 		discover: func(context.Context, voicetools.Locator) voicetools.Snapshot { return voicetools.Snapshot{} }}
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
 	a := appAppearance(false, 0)
-	s.navigationSymbols = map[symbolKey]*ui.Bitmap{{name: "chevron.up.chevron.down", size: accessoryIconSize}: nil}
-	view := ui.NewTester(func(c *ui.Context) { s.localASRSettings(c, a, tool) }, 485, 94)
-	if err := view.Click("选择离线识别模型：选择模型"); err != nil {
-		t.Fatal(err)
-	}
-	if got := view.Menu(); !slices.Equal(got, []string{"first", "second"}) {
-		t.Fatalf("model menu = %v", got)
-	}
-	if err := view.ChooseMenuItem("second"); err != nil {
+	view := ui.NewTester(func(c *ui.Context) { s.localASRSettings(c, a, tool) }, 320, 550)
+	if err := view.Click("选择：second"); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(filepath.Join(root, "selected")); err != nil || string(got) != "second\n" {
@@ -65,8 +57,39 @@ func TestLocalASRCatalogKeepsAlternativesWhenSelectedAssetsAreMissing(t *testing
 		t.Fatal(err)
 	}
 	got := discoverLocalASR(context.Background(), voicetools.Locator{})
-	if got.State != voicetools.ConfigMissing || got.ModelID != "missing" || len(got.Models) != 1 ||
+	if got.State != voicetools.ConfigMissing || got.ModelID != "missing" || len(got.Models) != 5 ||
 		got.AppPath != "" || got.Source != "所选模型文件缺失或校验失败" {
 		t.Fatalf("invalid selection advertised a ready route: %+v", got)
+	}
+}
+
+func TestLocalASREmptyDirectoryShowsRecommendations(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "not-created")
+	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
+	snapshot := discoverLocalASR(context.Background(), voicetools.Locator{})
+	if snapshot.State != voicetools.ConfigMissing || len(snapshot.Models) != 4 ||
+		snapshot.Source != "已内置 4 个推荐模型，尚未安装本地模型" || snapshot.AppPath != "" {
+		t.Fatalf("empty catalog = %+v", snapshot)
+	}
+	tool := &voiceTool{id: localASRToolID, active: true, snapshot: snapshot}
+	if localASRToolStatus(tool) != snapshot.Source {
+		t.Fatalf("card status = %q", localASRToolStatus(tool))
+	}
+}
+
+func TestLocalASRCanSelectRecommendationBeforeImport(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "not-created")
+	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
+	tool := &voiceTool{id: localASRToolID, active: true, snapshot: discoverLocalASR(context.Background(), voicetools.Locator{}),
+		discover: func(context.Context, voicetools.Locator) voicetools.Snapshot { return voicetools.Snapshot{} }}
+	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
+	view := ui.NewTester(func(c *ui.Context) { s.localASRSettings(c, appAppearance(false, 0), tool) }, 320, 550)
+	if err := view.Click("选择：SenseVoiceSmall"); err != nil {
+		t.Fatal(err)
+	}
+	got := discoverLocalASR(context.Background(), voicetools.Locator{})
+	if got.ModelID != "sherpa-sensevoice-small" || got.State != voicetools.ConfigMissing ||
+		got.Source != "模型未安装，导入后请重新读取" || got.AppPath != "" {
+		t.Fatalf("uninstalled selection = %+v", got)
 	}
 }

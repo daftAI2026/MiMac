@@ -40,15 +40,15 @@ func (s *shell) voiceSettings(c *ui.Context, a appearance, scroll *ui.ScrollStat
 		first := true
 		for _, kind := range []voiceToolKind{voiceInputMethod, voiceRecognition, voiceApplication} {
 			cards := make([]func(), 0, len(enabled))
-			expandedCloud := false
+			expandedRecognition := false
 			for _, tool := range enabled {
 				if voiceToolSettingsKind(tool) != kind {
 					continue
 				}
 				tool := tool
 				selected := tool.id == s.currentVoiceTool
-				if selected && tool.id == openAISpeechToolID {
-					expandedCloud = true
+				if selected && (tool.id == openAISpeechToolID || tool.id == localASRToolID) {
+					expandedRecognition = true
 				}
 				cards = append(cards, func() { s.voiceToolChoice(c, a, tool, selected) })
 			}
@@ -56,7 +56,7 @@ func (s *shell) voiceSettings(c *ui.Context, a appearance, scroll *ui.ScrollStat
 				continue
 			}
 
-			if expandedCloud {
+			if expandedRecognition {
 				settingsSectionContent(c, a, string(kind), first, func() {
 					voiceToolColumns(c, string(kind), cards)
 				})

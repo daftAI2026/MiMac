@@ -245,3 +245,58 @@ func TestCancellationInterruptsLoopbackUpload(t *testing.T) {
 		t.Fatalf("cancelled transcript: %q, %v", text, err)
 	}
 }
+
+func TestInspectMergesRecommendationsWithLocalManifest(t *testing.T) {
+	root := pluginFixture(t, Manifest{
+		ID: "custom", DisplayName: "My offline model", Transport: "local_http",
+		Endpoint: "http://127.0.0.1:8764/v1/audio/transcriptions", SampleRate: SampleRate,
+	})
+	got, err := Inspect(context.Background(), root)
+	if err != nil || got.SelectedID != "custom" || len(got.Models) != 5 || got.Models[4].ID != "custom" {
+		t.Fatalf("merged catalog = %+v, %v", got, err)
+	}
+}
+
+func TestInspectRecommendedAssetsCannotBeBypassedByManifest(t *testing.T) {
+	ctx := context.Background()
+	model, ok := RecommendedModel("sherpa-paraformer-zh")
+	if !ok {
+		t.Fatal("Paraformer recommendation is missing")
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "selected"), []byte(model.ID+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Inspect(ctx, root)
+	if !errors.Is(err, ErrAssetMissing) || got.Plugin != nil || got.SelectedID != model.ID {
+		t.Fatalf("missing assets = %+v, %v", got, err)
+	}
+
+	manifest := model.ManifestTemplate()
+	manifest.ModelFiles = nil
+	dir := filepath.Join(root, model.ID)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "plugin.json")
+	writeManifest(t, path, manifest)
+	got, err = Inspect(ctx, root)
+	if !errors.Is(err, ErrAssetMissing) || got.Plugin != nil || len(got.Models) != RecommendedModelCount() {
+		t.Fatalf("incomplete recommendation was duplicated or marked ready = %+v, %v", got, err)
+	}
+	modelPath := filepath.Join(dir, model.Files[0].Path)
+	if err := os.WriteFile(modelPath, []byte{1}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(modelPath, model.Files[0].Bytes); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Inspect(ctx, root)
+	if !errors.Is(err, ErrAssets) || errors.Is(err, ErrAssetMissing) ||
+		!strings.Contains(err.Error(), "SHA-256 mismatch") || got.Plugin != nil {
+		t.Fatalf("same-size corrupted asset = %+v, %v", got, err)
+	}
+	if sink, err := Open(ctx, path); sink != nil || !errors.Is(err, ErrAssets) {
+		t.Fatalf("opening corrupted model returned %v, %v", sink, err)
+	}
+}

@@ -1,33 +1,28 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/voicetools"
 )
 
 func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 	snapshot := tool.snapshot
-	label := "选择模型"
-	if len(snapshot.Models) == 0 {
-		label = "没有可选模型"
-	}
-	for _, model := range snapshot.Models {
-		if model.ID == snapshot.ModelID {
-			label = model.Name
-			break
-		}
-	}
-	sectionLine(c, a)
-	ui.Column(c).FillWidth().MinWidth(0).Gap(spaceXS).Children(func() {
-		ui.Row(c).FillWidth().MinWidth(0).MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
-			ui.Text(c, "识别模型").Grow(1).MinWidth(0).FontSize(a.fonts.body)
-			if appButton(c, a, "打开模型目录", tool.busy || !filepath.IsAbs(snapshot.SettingsPath)).Clicked() {
+	disabled := tool.busy || s.speechConfigurationBusy() || !filepath.IsAbs(snapshot.SettingsPath)
+
+	ui.Column(c).FillWidth().MinWidth(0).Children(func() {
+		sectionLine(c, a)
+		localASRSettingsRow(c).Children(func() {
+			ui.Text(c, "识别模型").FontSize(a.fonts.body).FontWeight(600).Grow(1).MinWidth(0)
+			if appButton(c, a, "打开模型目录", !filepath.IsAbs(snapshot.SettingsPath)).Shrink(0).Clicked() {
 				s.toolError = ""
 				if err := os.MkdirAll(snapshot.SettingsPath, 0700); err != nil || mygo.Shell.OpenPath(snapshot.SettingsPath) != nil {
 					s.toolError = "无法打开模型目录"
@@ -35,23 +30,91 @@ func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 				c.Invalidate()
 			}
 		})
-		disabled := len(snapshot.Models) == 0 || tool.busy || s.speechConfigurationBusy()
-		icon := s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize)
-		appMenuButton(c, a, label, disabled, icon, func(menu *ui.Menu) {
-			for _, model := range snapshot.Models {
-				name := model.Name
-				if name != model.ID {
-					name += " (" + model.ID + ")"
+		for _, model := range snapshot.Models {
+			recommendation, builtIn := localasr.RecommendedModel(model.ID)
+			selected := model.ID == snapshot.ModelID
+			sectionLine(c, a)
+			localASRSettingsRow(c).Key(model.ID).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
+					ui.Text(c, model.Name).FontSize(a.fonts.body).FillWidth().MinWidth(0)
+					details := "本地导入"
+					if builtIn {
+						details = strings.Join([]string{recommendation.Languages, recommendation.Size, recommendation.Label}, "  ")
+					}
+					localASRCaption(c, a, details)
+				})
+				label := "选择"
+				if selected {
+					label = "已选"
 				}
-				if menu.Item(name).Checked(model.ID == snapshot.ModelID).Chosen() {
+				if appButton(c, a, label, selected || disabled).Shrink(0).Label(label + "：" + model.Name).Clicked() {
 					if err := s.setLocalASRModel(tool, model.ID); err != nil {
 						s.toolError = "无法切换离线模型"
 					}
 					c.Invalidate()
 				}
-			}
-		}).FillWidth().MinWidth(0).Label("选择离线识别模型：" + label)
+			})
+		}
+		if model, builtIn := localasr.RecommendedModel(snapshot.ModelID); builtIn {
+			s.localASRInstallation(c, a, model, snapshot.State == voicetools.Ready && !tool.busy)
+		} else if !tool.busy && snapshot.State != voicetools.Ready {
+			sectionLine(c, a)
+			ui.Column(c).FillWidth().MinWidth(0).Padding(spaceSM, 0).Children(func() {
+				localASRCaption(c, a, "选择一个推荐模型查看安装方法。已有本机服务时，可将模型文件和 plugin.json 放入同名子目录，再点「重新读取」")
+			})
+		}
 	})
+}
+
+func localASRSettingsRow(c *ui.Context) ui.Element {
+	return ui.Row(c).FillWidth().MinWidth(0).MinHeight(controlHeight).Padding(spaceSM, 0).
+		AlignItems(ui.Center).Gap(spaceSM)
+}
+
+func localASRCaption(c *ui.Context, a appearance, text string) {
+	ui.Text(c, text).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).FillWidth().MinWidth(0)
+}
+
+func (s *shell) localASRInstallation(c *ui.Context, a appearance, model localasr.Recommendation, ready bool) {
+	sectionLine(c, a)
+	localASRSettingsRow(c).Children(func() {
+		ui.Text(c, "模型文件").FontSize(a.fonts.body).Grow(1).MinWidth(0)
+		if appButton(c, a, "查看来源", false).Shrink(0).Clicked() {
+			s.toolError = ""
+			if err := mygo.Shell.OpenExternal(model.SourceURL); err != nil {
+				s.toolError = "无法打开模型来源"
+			}
+			c.Invalidate()
+		}
+	})
+	ui.Column(c).FillWidth().MinWidth(0).Gap(spaceXS).Children(func() {
+		for _, file := range model.Files {
+			localASRCaption(c, a, file.Path)
+		}
+		if ready {
+			localASRCaption(c, a, "文件已通过校验，请保持本机转写服务运行")
+		} else {
+			localASRCaption(c, a, "下载后放入模型目录下的 "+model.ID+" 子目录")
+		}
+	})
+	sectionLine(c, a)
+	localASRSettingsRow(c).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
+			ui.Text(c, "本机服务").FontSize(a.fonts.body).FillWidth().MinWidth(0)
+			localASRCaption(c, a, model.Runtime+"，兼容 OpenAI 转写接口")
+		})
+		if appButton(c, a, "复制清单", false).Shrink(0).Label("复制模型清单").Clicked() {
+			s.toolError = ""
+			raw, err := json.MarshalIndent(model.ManifestTemplate(), "", "  ")
+			if err != nil || s.writeDictationClipboard(string(raw)+"\n") != nil {
+				s.toolError = "无法复制模型清单"
+			}
+			c.Invalidate()
+		}
+	})
+	if !ready {
+		localASRCaption(c, a, "将清单保存为 plugin.json，按本机服务填写 endpoint 和 model，再点「重新读取」")
+	}
 }
 
 func (s *shell) setLocalASRModel(tool *voiceTool, id string) error {
@@ -66,10 +129,12 @@ func (s *shell) setLocalASRModel(tool *voiceTool, id string) error {
 	if id == snapshot.ModelID {
 		return nil
 	}
-	manifest := filepath.Join(snapshot.SettingsPath, id, "plugin.json")
-	info, err := os.Stat(manifest)
-	if err != nil || !info.Mode().IsRegular() {
-		return errors.New("local ASR model manifest is no longer available")
+	if _, recommended := localasr.RecommendedModel(id); !recommended {
+		manifest := filepath.Join(snapshot.SettingsPath, id, "plugin.json")
+		info, err := os.Stat(manifest)
+		if err != nil || !info.Mode().IsRegular() {
+			return errors.New("local ASR model manifest is no longer available")
+		}
 	}
 	if err := saveSpeechSettingsFile(filepath.Join(snapshot.SettingsPath, "selected"), []byte(id)); err != nil {
 		return err

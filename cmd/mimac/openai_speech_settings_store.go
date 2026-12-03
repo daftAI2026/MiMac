@@ -1,3 +1,5 @@
+// Cloud speech settings persist the selected provider and its non-secret options.
+// Credentials stay in the provider-specific secret store.
 package main
 
 import (
