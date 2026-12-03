@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -34,6 +35,7 @@ type historyPress struct {
 	pendingFinal          dictationFinal
 	saved                 bool
 	id, toolID, toolName  string
+	recognizer, pluginID  string
 	start                 time.Time
 	text, audio, direct   bool
 	textEpoch, audioEpoch uint64
@@ -190,6 +192,10 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 	}
 	if tool != nil {
 		press.toolID, press.toolName, press.direct = tool.id, tool.name, direct
+		if tool.id == localASRToolID && tool.snapshot.AppPath != "" {
+			press.recognizer = tool.snapshot.Source
+			press.pluginID = "localasr/" + filepath.Base(filepath.Dir(tool.snapshot.AppPath))
+		}
 		if direct {
 			s.voiceOverlay.interim.bindWorkflow(token, press.middleSession())
 		}

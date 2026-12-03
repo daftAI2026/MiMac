@@ -128,8 +128,10 @@ func (h *transcriptTargetHandoff) deliverFinal(token bridge.SessionToken, text s
 	// Consume before attempting the target write. An uncertain native error
 	// must not permit a late result to write into the next focused field.
 	lease.delivered = true
-	if target, ok := lease.target.(*directTranscript); ok {
-		return target.insertFinal(text, keep)
+	if target, ok := lease.target.(interface {
+		InsertFinal(string, bool) (bool, error)
+	}); ok {
+		return target.InsertFinal(text, keep)
 	}
 	return false, lease.target.Insert(text)
 }
@@ -253,11 +255,11 @@ func bindFinalTranscriptTarget(target transcriptTarget, text string) {
 }
 
 func (d *directTranscript) Insert(text string) error {
-	_, err := d.insertFinal(text, false)
+	_, err := d.InsertFinal(text, false)
 	return err
 }
 
-func (d *directTranscript) insertFinal(text string, keep bool) (bool, error) {
+func (d *directTranscript) InsertFinal(text string, keep bool) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if text == "" {

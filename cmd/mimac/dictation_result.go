@@ -127,7 +127,10 @@ func (s *shell) finishDictationOutput(token bridge.SessionToken, history *histor
 	}
 	final := dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceProvider}
 	if history != nil {
-		final.pluginID = history.toolID
+		final.pluginID, final.recognizer = history.pluginID, history.recognizer
+		if final.pluginID == "" {
+			final.pluginID = history.toolID
+		}
 	}
 	if history == nil {
 		history = &historyPress{token: token}

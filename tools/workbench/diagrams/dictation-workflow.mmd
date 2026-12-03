@@ -1,6 +1,7 @@
 flowchart LR
     capture["1 · CaptureSource<br/>Core 按下、松键与取消<br/>音频 Runtime 持有源 PCM 与 EOF"]
     recognition["2 · 识别插件<br/>接收槽 · 直连识别（含 Seed-ASR） · 外部编辑器观察<br/>Draft · Segment · Final · Stopped · Failed"]
+    local["本机离线 ASR<br/>按压启动 · JSONL 分块草稿 · 回环 HTTP 定稿<br/>取消回收 worker · 原目标复核"]
     middle["3 · MiddleLayerSession<br/>按 SessionToken 合并确认段和草稿<br/>结算实际文本、来源和插件 ID"]
     delivery["4 · DeliverySink<br/>归属、目标与交付权限<br/>自有定稿走 Layer 4：AX 优先，安全目标单次粘贴"]
     fallback["备选识别插件<br/>转写同轮完整 16 kHz PCM"]
@@ -10,6 +11,8 @@ flowchart LR
     observer["外部直接上屏<br/>沿原观测与防重规则结算"]
 
     capture -->|统一会话令牌| recognition
+    capture -->|16 kHz PCM 与令牌| local
+    local -->|草稿与定稿沿直连路由| middle
     capture -->|松键与源 EOF| middle
     recognition -->|文本事件| middle
     middle -->|接收槽中断、空槽或未定稿，且有同轮完整录音| fallback

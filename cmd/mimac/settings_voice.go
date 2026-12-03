@@ -155,6 +155,9 @@ func (s *shell) voiceToolDetails(c *ui.Context, a appearance, tool *voiceTool) {
 		s.appleSpeechSettings(c, a, tool)
 		return
 	}
+	if tool.id == localASRToolID {
+		return
+	}
 	if tool.busy || tool.snapshot.State != voicetools.Ready {
 		return
 	}

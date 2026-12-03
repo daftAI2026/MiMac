@@ -45,6 +45,8 @@ flowchart LR
     routeFactory --> cloudPresets["云端语音供应商预设
 选择地址、模型与协议"]
     cloudPresets --> provider["可选批量转写：OpenAI 兼容 / Deepgram\n松键后发送有界 16 kHz WAV；取消随会话传播"]
+    routeFactory --> offline["本机离线 ASR 插件<br/>启用时发现清单，按压预检资源<br/>独立 JSONL worker 或数字回环 HTTP"]
+    offline -->|会话拥有采集期间的 worker，取消回收| routeOwner
     provider --> routeOwner
     provider --> keychain["钥匙串：按 Bundle 与接口地址隔离密钥"]
     cloudPresets --> volcASR["可选 Seed-ASR 2.0

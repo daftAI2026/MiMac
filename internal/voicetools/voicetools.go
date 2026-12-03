@@ -42,6 +42,7 @@ type Snapshot struct {
 	AppPath      string
 	SettingsPath string
 	Source       string
+	Streaming    bool // The selected recognizer manifest offers interim text.
 	Actions      []Action
 }
 
