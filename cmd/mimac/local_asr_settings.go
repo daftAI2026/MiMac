@@ -1,3 +1,6 @@
+// [INPUT] Local ASR discovery snapshots and the built-in model catalog.
+// [OUTPUT] Grouped model choices, installation status and a service manifest template.
+// [POS] Offline recognition settings within the voice tools page. Update CLAUDE.md with this contract.
 package main
 
 import (
@@ -14,9 +17,28 @@ import (
 	"mimac.local/mimac/internal/voicetools"
 )
 
+const localASRImportedGroup = "本地导入"
+
 func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 	snapshot := tool.snapshot
 	disabled := tool.busy || s.speechConfigurationBusy() || !filepath.IsAbs(snapshot.SettingsPath)
+	groups := []string{localasr.GroupChinese, localasr.GroupLightweight, localasr.GroupMultilingual, localasr.GroupHighAccuracy, localASRImportedGroup}
+	models := make(map[string][]voicetools.ModelChoice, len(groups))
+	selectedGroup := localasr.GroupChinese
+	for _, model := range snapshot.Models {
+		group := localASRImportedGroup
+		if recommendation, builtIn := localasr.RecommendedModel(model.ID); builtIn {
+			group = recommendation.Group
+		}
+		models[group] = append(models[group], model)
+		if model.ID == snapshot.ModelID {
+			selectedGroup = group
+		}
+	}
+	group := s.localASRGroup
+	if len(models[group]) == 0 {
+		group = selectedGroup
+	}
 
 	ui.Column(c).FillWidth().MinWidth(0).Children(func() {
 		sectionLine(c, a)
@@ -30,14 +52,29 @@ func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 				c.Invalidate()
 			}
 		})
-		for _, model := range snapshot.Models {
+		if len(models) > 1 {
+			sectionLine(c, a)
+			localASRSettingsRow(c).Children(func() {
+				ui.Text(c, "模型分组").FontSize(a.fonts.body).Grow(1).MinWidth(0)
+				indicator := s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize)
+				appMenuButton(c, a, group, false, indicator, func(menu *ui.Menu) {
+					for _, option := range groups {
+						if len(models[option]) != 0 && menu.Item(option).Checked(option == group).Chosen() {
+							s.localASRGroup = option
+							c.Invalidate()
+						}
+					}
+				}).Shrink(0).Label("选择模型分组")
+			})
+		}
+		for _, model := range models[group] {
 			recommendation, builtIn := localasr.RecommendedModel(model.ID)
 			selected := model.ID == snapshot.ModelID
 			sectionLine(c, a)
 			localASRSettingsRow(c).Key(model.ID).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
 					ui.Text(c, model.Name).FontSize(a.fonts.body).FillWidth().MinWidth(0)
-					details := "本地导入"
+					details := localASRImportedGroup
 					if builtIn {
 						details = strings.Join([]string{recommendation.Languages, recommendation.Size, recommendation.Label}, "  ")
 					}
@@ -55,12 +92,12 @@ func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 				}
 			})
 		}
-		if model, builtIn := localasr.RecommendedModel(snapshot.ModelID); builtIn {
+		if model, builtIn := localasr.RecommendedModel(snapshot.ModelID); builtIn && model.Group == group {
 			s.localASRInstallation(c, a, model, snapshot.State == voicetools.Ready && !tool.busy)
-		} else if !tool.busy && snapshot.State != voicetools.Ready {
+		} else if snapshot.ModelID == "" && !tool.busy && snapshot.State != voicetools.Ready {
 			sectionLine(c, a)
 			ui.Column(c).FillWidth().MinWidth(0).Padding(spaceSM, 0).Children(func() {
-				localASRCaption(c, a, "选择一个推荐模型查看安装方法。已有本机服务时，可将模型文件和 plugin.json 放入同名子目录，再点「重新读取」")
+				localASRCaption(c, a, "选择模型查看安装方法。已有本机服务时，可将模型文件和 plugin.json 放入同名子目录")
 			})
 		}
 	})
@@ -101,7 +138,7 @@ func (s *shell) localASRInstallation(c *ui.Context, a appearance, model localasr
 	localASRSettingsRow(c).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
 			ui.Text(c, "本机服务").FontSize(a.fonts.body).FillWidth().MinWidth(0)
-			localASRCaption(c, a, model.Runtime+"，兼容 OpenAI 转写接口")
+			localASRCaption(c, a, model.Runtime+"，OpenAI 兼容转写")
 		})
 		if appButton(c, a, "复制清单", false).Shrink(0).Label("复制模型清单").Clicked() {
 			s.toolError = ""
@@ -113,7 +150,8 @@ func (s *shell) localASRInstallation(c *ui.Context, a appearance, model localasr
 		}
 	})
 	if !ready {
-		localASRCaption(c, a, "将清单保存为 plugin.json，按本机服务填写 endpoint 和 model，再点「重新读取」")
+		localASRCaption(c, a, model.ServiceHint())
+		localASRCaption(c, a, "将清单保存为 plugin.json，填写回环 endpoint，再点「重新读取」")
 	}
 }
 

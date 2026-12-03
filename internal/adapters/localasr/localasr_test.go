@@ -1,15 +1,20 @@
+// [INPUT] Catalog data, loopback HTTP and isolated model directories.
+// [OUTPUT] Regression coverage for manifests, model selection and recognition.
+// [POS] Local ASR adapter tests. Update CLAUDE.md when the covered contract changes.
 package localasr
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -252,7 +257,7 @@ func TestInspectMergesRecommendationsWithLocalManifest(t *testing.T) {
 		Endpoint: "http://127.0.0.1:8764/v1/audio/transcriptions", SampleRate: SampleRate,
 	})
 	got, err := Inspect(context.Background(), root)
-	if err != nil || got.SelectedID != "custom" || len(got.Models) != 5 || got.Models[4].ID != "custom" {
+	if err != nil || got.SelectedID != "custom" || len(got.Models) != RecommendedModelCount()+1 || got.Models[len(got.Models)-1].ID != "custom" {
 		t.Fatalf("merged catalog = %+v, %v", got, err)
 	}
 }
@@ -298,5 +303,66 @@ func TestInspectRecommendedAssetsCannotBeBypassedByManifest(t *testing.T) {
 	}
 	if sink, err := Open(ctx, path); sink != nil || !errors.Is(err, ErrAssets) {
 		t.Fatalf("opening corrupted model returned %v, %v", sink, err)
+	}
+}
+
+func TestR14RecommendationsComplete(t *testing.T) {
+	if len(recommendations) != 10 {
+		t.Fatalf("recommendations = %d, want 10", len(recommendations))
+	}
+	seen := make(map[string]bool)
+	groups := make(map[string]int)
+	for _, model := range recommendations {
+		if !pluginID.MatchString(model.ID) || seen[model.ID] {
+			t.Fatalf("invalid or duplicate recommendation ID %q", model.ID)
+		}
+		seen[model.ID] = true
+		source, err := url.Parse(model.SourceURL)
+		if err != nil || source.Scheme != "https" || source.Host == "" ||
+			model.Name == "" || model.Languages == "" || model.Size == "" || model.Label == "" ||
+			model.Runtime == "" || model.ServiceHint() == "" || len(model.Files) == 0 {
+			t.Fatalf("incomplete recommendation %q", model.ID)
+		}
+		switch model.Group {
+		case GroupChinese, GroupLightweight, GroupMultilingual, GroupHighAccuracy:
+			groups[model.Group]++
+		default:
+			t.Fatalf("invalid recommendation group %q", model.Group)
+		}
+		files := make(map[string]bool)
+		for _, file := range model.Files {
+			digest, err := hex.DecodeString(file.SHA256)
+			if err != nil || len(digest) != sha256.Size || file.Bytes <= 0 || file.Path == "" || files[file.Path] {
+				t.Fatalf("invalid asset for %q: %+v", model.ID, file)
+			}
+			files[file.Path] = true
+		}
+		template := model.ManifestTemplate()
+		if template.ID != model.ID || template.Model == "" ||
+			template.Endpoint != "http://127.0.0.1:8764/v1/audio/transcriptions" {
+			t.Fatalf("invalid service template for %q: %+v", model.ID, template)
+		}
+	}
+	if len(groups) != 4 {
+		t.Fatalf("catalog groups = %v", groups)
+	}
+}
+
+func TestR13SelectionsRemainCompatible(t *testing.T) {
+	for _, id := range []string{"sherpa-paraformer-zh", "sherpa-sensevoice-small", "whisper-large-v3-turbo", "qwen3-asr-1-7b"} {
+		t.Run(id, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "selected"), []byte(id+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := Inspect(context.Background(), root)
+			if !errors.Is(err, ErrAssetMissing) || got.SelectedID != id || got.Plugin != nil {
+				t.Fatalf("persisted model %q = %+v, %v", id, got, err)
+			}
+			model, ok := RecommendedModel(id)
+			if !ok || model.ManifestTemplate().Model != id {
+				t.Fatalf("legacy model template changed for %q", id)
+			}
+		})
 	}
 }

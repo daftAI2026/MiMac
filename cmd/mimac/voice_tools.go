@@ -1,3 +1,6 @@
+// [INPUT] Plugin registrations, discovered tool capabilities and saved preferences.
+// [OUTPUT] Voice tool lifecycle, selection and settings state.
+// [POS] Host voice tool ownership. Update CLAUDE.md with changes to this contract.
 package main
 
 import (
@@ -70,6 +73,7 @@ const (
 type voiceToolsState struct {
 	tools               []*voiceTool
 	currentVoiceTool    string
+	localASRGroup       string // Session-only filter for the offline model catalog.
 	pendingInputSource  *pendingVoiceToolSelection
 	inputSource         inputSourceAccess
 	toolLocator         voicetools.Locator

@@ -1,3 +1,6 @@
+// [INPUT] Local ASR fixture directories and the headless MyGo settings harness.
+// [OUTPUT] Regression coverage for catalog groups, selection and reload.
+// [POS] Voice settings tests. Update CLAUDE.md with changes to the covered contract.
 package main
 
 import (
@@ -5,9 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -25,14 +30,20 @@ func TestLocalASRSettingsChooseInstalledModelAndPreserveChoice(t *testing.T) {
 		}
 	}
 	snapshot := discoverLocalASR(context.Background(), voicetools.Locator{})
-	if snapshot.State != voicetools.ConfigMissing || len(snapshot.Models) != 6 || snapshot.ModelID != "" {
+	if snapshot.State != voicetools.ConfigMissing || len(snapshot.Models) != localasr.RecommendedModelCount()+2 || snapshot.ModelID != "" {
 		t.Fatalf("ambiguous catalog = %+v", snapshot)
 	}
 	tool := &voiceTool{id: localASRToolID, active: true, snapshot: snapshot,
 		discover: func(context.Context, voicetools.Locator) voicetools.Snapshot { return voicetools.Snapshot{} }}
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
 	a := appAppearance(false, 0)
-	view := ui.NewTester(func(c *ui.Context) { s.localASRSettings(c, a, tool) }, 320, 550)
+	view := testLocalASRView(s, tool, a)
+	if err := view.Click("选择模型分组"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("本地导入"); err != nil {
+		t.Fatal(err)
+	}
 	if err := view.Click("选择：second"); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +68,7 @@ func TestLocalASRCatalogKeepsAlternativesWhenSelectedAssetsAreMissing(t *testing
 		t.Fatal(err)
 	}
 	got := discoverLocalASR(context.Background(), voicetools.Locator{})
-	if got.State != voicetools.ConfigMissing || got.ModelID != "missing" || len(got.Models) != 5 ||
+	if got.State != voicetools.ConfigMissing || got.ModelID != "missing" || len(got.Models) != localasr.RecommendedModelCount()+1 ||
 		got.AppPath != "" || got.Source != "所选模型文件缺失或校验失败" {
 		t.Fatalf("invalid selection advertised a ready route: %+v", got)
 	}
@@ -67,8 +78,8 @@ func TestLocalASREmptyDirectoryShowsRecommendations(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "not-created")
 	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
 	snapshot := discoverLocalASR(context.Background(), voicetools.Locator{})
-	if snapshot.State != voicetools.ConfigMissing || len(snapshot.Models) != 4 ||
-		snapshot.Source != "已内置 4 个推荐模型，尚未安装本地模型" || snapshot.AppPath != "" {
+	if snapshot.State != voicetools.ConfigMissing || len(snapshot.Models) != localasr.RecommendedModelCount() ||
+		snapshot.Source != fmt.Sprintf("已内置 %d 个推荐模型，尚未安装本地模型", localasr.RecommendedModelCount()) || snapshot.AppPath != "" {
 		t.Fatalf("empty catalog = %+v", snapshot)
 	}
 	tool := &voiceTool{id: localASRToolID, active: true, snapshot: snapshot}
@@ -83,7 +94,7 @@ func TestLocalASRCanSelectRecommendationBeforeImport(t *testing.T) {
 	tool := &voiceTool{id: localASRToolID, active: true, snapshot: discoverLocalASR(context.Background(), voicetools.Locator{}),
 		discover: func(context.Context, voicetools.Locator) voicetools.Snapshot { return voicetools.Snapshot{} }}
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
-	view := ui.NewTester(func(c *ui.Context) { s.localASRSettings(c, appAppearance(false, 0), tool) }, 320, 550)
+	view := testLocalASRView(s, tool, appAppearance(false, 0))
 	if err := view.Click("选择：SenseVoiceSmall"); err != nil {
 		t.Fatal(err)
 	}
@@ -92,4 +103,56 @@ func TestLocalASRCanSelectRecommendationBeforeImport(t *testing.T) {
 		got.Source != "模型未安装，导入后请重新读取" || got.AppPath != "" {
 		t.Fatalf("uninstalled selection = %+v", got)
 	}
+}
+
+func TestLocalASRGroupsNavigateAndPersistNewModel(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
+	tool := &voiceTool{id: localASRToolID, active: true, snapshot: discoverLocalASR(context.Background(), voicetools.Locator{}),
+		discover: func(context.Context, voicetools.Locator) voicetools.Snapshot { return voicetools.Snapshot{} }}
+	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
+	view := testLocalASRView(s, tool, appAppearance(false, 1))
+	for _, entry := range []struct {
+		group string
+		model string
+	}{
+		{localasr.GroupChinese, "FireRedASR2 CTC"},
+		{localasr.GroupHighAccuracy, "Whisper large-v3"},
+		{localasr.GroupMultilingual, "Parakeet TDT 0.6B v3"},
+		{localasr.GroupLightweight, "Whisper base"},
+	} {
+		if err := view.Click("选择模型分组"); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{localasr.GroupChinese, localasr.GroupLightweight, localasr.GroupMultilingual, localasr.GroupHighAccuracy}
+		if !slices.Equal(view.Menu(), want) {
+			t.Fatalf("model groups = %v, want %v", view.Menu(), want)
+		}
+		if err := view.ChooseMenuItem(entry.group); err != nil {
+			t.Fatal(err)
+		}
+		if choice, ok := view.AccessByRole(ui.RoleButton, "选择："+entry.model); !ok || choice.Offscreen {
+			t.Fatalf("%s isn't visible in %s: %+v", entry.model, entry.group, choice)
+		}
+		if _, err := os.Stat(filepath.Join(root, "selected")); !os.IsNotExist(err) {
+			t.Fatalf("switching groups wrote selected: %v", err)
+		}
+	}
+	if err := view.Click("选择：Whisper base"); err != nil {
+		t.Fatal(err)
+	}
+	tool.snapshot = discoverLocalASR(context.Background(), voicetools.Locator{})
+	if tool.snapshot.ModelID != "whisper-base" || tool.snapshot.State != voicetools.ConfigMissing {
+		t.Fatalf("reloaded selection = %+v", tool.snapshot)
+	}
+	reopened := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
+	restored := testLocalASRView(reopened, tool, appAppearance(false, 1))
+	if choice, ok := restored.AccessByRole(ui.RoleButton, "已选：Whisper base"); !ok || choice.Offscreen {
+		t.Fatalf("reopened model choice = %+v", choice)
+	}
+}
+
+func testLocalASRView(s *shell, tool *voiceTool, a appearance) *ui.Tester {
+	s.navigationSymbols = map[symbolKey]*ui.Bitmap{{name: "chevron.up.chevron.down", dark: a.theme.Dark, size: accessoryIconSize}: nil}
+	return ui.NewTester(func(c *ui.Context) { s.localASRSettings(c, a, tool) }, 320, 550)
 }
