@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -32,13 +33,27 @@ func discoverLocalASR(ctx context.Context, _ voicetools.Locator) voicetools.Snap
 	switch {
 	case errors.Is(err, localasr.ErrNoPlugin):
 		result.State = voicetools.ConfigMissing
-		result.Source = "未找到模型清单"
+		if catalog.SelectedID == "" {
+			result.Source = fmt.Sprintf("已内置 %d 个推荐模型，尚未安装本地模型", localasr.RecommendedModelCount())
+		} else {
+			result.Source = "所选模型未安装，导入后请重新读取"
+		}
+	case errors.Is(err, localasr.ErrSetup):
+		result.State = voicetools.ConfigMissing
+		result.Source = "模型文件已校验，请导入服务清单"
 	case errors.Is(err, localasr.ErrChoose):
 		result.State = voicetools.ConfigMissing
 		result.Source = "请选择识别模型"
 	case errors.Is(err, localasr.ErrAssets):
 		result.State = voicetools.ConfigMissing
 		result.Source = "所选模型文件缺失或校验失败"
+		if _, recommended := localasr.RecommendedModel(catalog.SelectedID); recommended {
+			if errors.Is(err, localasr.ErrAssetMissing) {
+				result.Source = "模型未安装，导入后请重新读取"
+			} else {
+				result.Source = "模型文件校验失败，请核对版本后重新读取"
+			}
+		}
 	case errors.Is(err, localasr.ErrManifest):
 		result.Source = "模型清单无效"
 	case err != nil:
@@ -94,7 +109,7 @@ func localASRToolStatus(tool *voiceTool) string {
 	case tool.busy:
 		return "正在检查离线模型"
 	case tool.snapshot.State == voicetools.Ready:
-		return "模型配置已通过检查"
+		return "已就绪：" + tool.snapshot.Source
 	default:
 		return tool.snapshot.Source
 	}

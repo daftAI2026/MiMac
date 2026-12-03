@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -29,10 +30,12 @@ const (
 )
 
 var (
-	ErrManifest = errors.New("local ASR: invalid plugin manifest")
-	ErrNoPlugin = errors.New("local ASR: no plugin.json found")
-	ErrChoose   = errors.New("local ASR: set selected to a plugin ID")
-	ErrAssets   = errors.New("local ASR: model files unavailable or invalid")
+	ErrManifest     = errors.New("local ASR: invalid plugin manifest")
+	ErrNoPlugin     = errors.New("local ASR: no plugin.json found")
+	ErrChoose       = errors.New("local ASR: set selected to a plugin ID")
+	ErrAssets       = errors.New("local ASR: model files unavailable or invalid")
+	ErrAssetMissing = errors.New("local ASR: required model file is missing")
+	ErrSetup        = errors.New("local ASR: model files verified, add plugin.json to connect the service")
 
 	pluginID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 )
@@ -73,6 +76,9 @@ type Catalog struct {
 // model. The service is contacted only when a completed recording is sent.
 func Inspect(ctx context.Context, root string) (Catalog, error) {
 	var catalog Catalog
+	for _, model := range recommendations {
+		catalog.Models = append(catalog.Models, ModelChoice{ID: model.ID, DisplayName: model.Name})
+	}
 	if err := ctx.Err(); err != nil {
 		return catalog, err
 	}
@@ -80,12 +86,10 @@ func Inspect(ctx context.Context, root string) (Catalog, error) {
 		return catalog, fmt.Errorf("%w: plugin root must be absolute", ErrManifest)
 	}
 	entries, err := os.ReadDir(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return catalog, ErrNoPlugin
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return catalog, err
 	}
+	var installed []string
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return catalog, err
@@ -96,6 +100,10 @@ func Inspect(ctx context.Context, root string) (Catalog, error) {
 		}
 		candidate, err := readManifest(ctx, filepath.Join(root, id, "plugin.json"))
 		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		installed = append(installed, id)
+		if _, recommended := RecommendedModel(id); recommended {
 			continue
 		}
 		// Keep a broken installation selectable so its actual error is visible.
@@ -115,15 +123,23 @@ func Inspect(ctx context.Context, root string) (Catalog, error) {
 		}
 	case !errors.Is(err, os.ErrNotExist):
 		return catalog, err
-	case len(catalog.Models) == 0:
+	case len(installed) == 0:
 		return catalog, ErrNoPlugin
-	case len(catalog.Models) == 1:
-		catalog.SelectedID = catalog.Models[0].ID
+	case len(installed) == 1:
+		catalog.SelectedID = installed[0]
 	default:
 		return catalog, ErrChoose
 	}
-	catalog.Plugin, err = load(ctx, filepath.Join(root, catalog.SelectedID, "plugin.json"))
+	path := filepath.Join(root, catalog.SelectedID, "plugin.json")
+	catalog.Plugin, err = load(ctx, path)
 	if errors.Is(err, os.ErrNotExist) {
+		if model, recommended := RecommendedModel(catalog.SelectedID); recommended {
+			preview := Plugin{Path: path, Manifest: model.ManifestTemplate()}
+			if err := preview.checkAssets(ctx); err != nil {
+				return catalog, err
+			}
+			return catalog, ErrSetup
+		}
 		return catalog, fmt.Errorf("%w: %s/plugin.json", ErrNoPlugin, catalog.SelectedID)
 	}
 	return catalog, err
@@ -245,39 +261,64 @@ func (p *Plugin) httpConfig() (openaispeech.Config, error) {
 }
 
 func (p *Plugin) checkAssets(ctx context.Context) error {
+	files := slices.Clone(p.ModelFiles)
+	if model, recommended := RecommendedModel(p.ID); recommended {
+		for _, want := range model.Files {
+			index := slices.IndexFunc(files, func(file ModelFile) bool {
+				return filepath.Base(file.Path) == want.Path
+			})
+			if index < 0 {
+				files = append(files, want)
+				continue
+			}
+			file := files[index]
+			if file.Bytes != 0 && file.Bytes != want.Bytes ||
+				file.SHA256 != "" && !strings.EqualFold(file.SHA256, want.SHA256) {
+				return fmt.Errorf("%w: %q does not match the recommended release", ErrAssets, file.Path)
+			}
+			want.Path = file.Path
+			files[index] = want
+		}
+	}
 	var problems []string
-	for _, asset := range p.ModelFiles {
+	onlyMissing := true
+	for _, asset := range files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if problem := checkModelFile(ctx, p.resolve(asset.Path), asset); problem != "" {
-			problems = append(problems, fmt.Sprintf("%q (%s)", asset.Path, problem))
+		if err := checkModelFile(ctx, p.resolve(asset.Path), asset); err != nil {
+			onlyMissing = onlyMissing && errors.Is(err, os.ErrNotExist)
+			problems = append(problems, fmt.Sprintf("%q (%s)", asset.Path, err))
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if len(problems) > 0 {
-		return fmt.Errorf("%w: %s", ErrAssets, strings.Join(problems, ", "))
+		err := fmt.Errorf("%w: %s", ErrAssets, strings.Join(problems, ", "))
+		if onlyMissing {
+			return errors.Join(err, ErrAssetMissing)
+		}
+		return err
 	}
 	return nil
 }
 
-func checkModelFile(ctx context.Context, path string, want ModelFile) string {
+func checkModelFile(ctx context.Context, path string, want ModelFile) error {
 	info, err := os.Stat(path)
 	if err != nil {
-		return "missing or unreadable"
+		return err
 	}
 	if !info.Mode().IsRegular() || info.Size() == 0 || (want.Bytes > 0 && want.Bytes != info.Size()) {
-		return "invalid file size or type"
+		return errors.New("invalid file size or type")
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return "unreadable"
+		return err
 	}
 	defer file.Close()
 	if want.SHA256 == "" {
-		return ""
+		return nil
 	}
 	digest := sha256.New()
 	buffer := make([]byte, 256<<10)
@@ -286,13 +327,13 @@ func checkModelFile(ctx context.Context, path string, want ModelFile) string {
 		_, _ = digest.Write(buffer[:n])
 		if err == io.EOF {
 			if !strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), want.SHA256) {
-				return "SHA-256 mismatch"
+				return errors.New("SHA-256 mismatch")
 			}
-			return ""
+			return nil
 		}
 		if err != nil {
-			return "unreadable"
+			return err
 		}
 	}
-	return "cancelled"
+	return ctx.Err()
 }
