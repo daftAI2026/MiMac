@@ -61,7 +61,7 @@ func (c *Client) transcribe(ctx context.Context, pcm []byte) (string, error) {
 	}
 	defer response.Body.Close()
 	switch status := response.StatusCode; {
-	case status == http.StatusUnauthorized:
+	case status == http.StatusUnauthorized || (status == http.StatusForbidden && c.config.Protocol == ProtocolElevenLabs):
 		return "", ErrUnauthorized
 	case status == http.StatusTooManyRequests:
 		return "", ErrRateLimited
@@ -76,9 +76,12 @@ func (c *Client) transcribe(ctx context.Context, pcm []byte) (string, error) {
 		return "", transportError(ctx)
 	}
 	var text string
-	if c.config.Protocol == ProtocolDeepgram {
+	switch c.config.Protocol {
+	case ProtocolDeepgram:
 		text, err = parseDeepgramTranscript(raw)
-	} else {
+	case ProtocolElevenLabs:
+		text, err = parseTranscript("application/json", raw)
+	default:
 		text, err = parseTranscript(response.Header.Get("Content-Type"), raw)
 	}
 	// Some compatible gateways reflect request data in their responses.
@@ -92,11 +95,37 @@ func (c *Client) request(ctx context.Context, pcm []byte) (*http.Request, error)
 	if c.config.Protocol == ProtocolDeepgram {
 		return c.deepgramRequest(ctx, pcm)
 	}
+	path := "/audio/transcriptions"
+	languageField := "language"
+	if c.config.OpenAILanguageHints && c.config.Model == DefaultModel {
+		languageField = "languages[]"
+	}
+	fields := []multipartField{{"model", c.config.Model}, {languageField, c.config.Language}, {"prompt", c.config.Prompt}}
+	if c.config.Protocol == ProtocolElevenLabs {
+		path = "/speech-to-text"
+		fields = []multipartField{{"model_id", c.config.Model}, {"language_code", c.config.Language},
+			{"tag_audio_events", "false"}, {"timestamps_granularity", "none"}}
+	}
+	request, err := c.multipartRequest(ctx, path, fields, pcm)
+	if err != nil {
+		return nil, err
+	}
+	if c.config.APIKey != "" {
+		if c.config.Protocol == ProtocolElevenLabs {
+			request.Header.Set("xi-api-key", c.config.APIKey)
+		} else {
+			request.Header.Set("Authorization", "Bearer "+c.config.APIKey)
+		}
+	}
+	return request, nil
+}
+
+type multipartField struct{ name, value string }
+
+func (c *Client) multipartRequest(ctx context.Context, path string, fields []multipartField, pcm []byte) (*http.Request, error) {
 	var framing bytes.Buffer
 	writer := multipart.NewWriter(&framing)
-	for _, field := range []struct{ name, value string }{
-		{"model", c.config.Model}, {"language", c.config.Language}, {"prompt", c.config.Prompt},
-	} {
+	for _, field := range fields {
 		if field.value != "" {
 			if err := writer.WriteField(field.name, field.value); err != nil {
 				return nil, ErrRequest
@@ -117,15 +146,12 @@ func (c *Client) request(ctx context.Context, pcm []byte) (*http.Request, error)
 	wav := wavHeader(len(pcm))
 	body := io.MultiReader(bytes.NewReader(parts[:fileStart]), bytes.NewReader(wav[:]),
 		bytes.NewReader(pcm), bytes.NewReader(parts[fileStart:]))
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.config.BaseURL+"/audio/transcriptions", body)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.config.BaseURL+path, body)
 	if err != nil {
 		return nil, ErrInvalidConfig
 	}
 	request.ContentLength = int64(len(parts) + len(wav) + len(pcm))
 	request.Header.Set("Content-Type", writer.FormDataContentType())
-	if c.config.APIKey != "" {
-		request.Header.Set("Authorization", "Bearer "+c.config.APIKey)
-	}
 	return request, nil
 }
 

@@ -17,9 +17,17 @@ const (
 	MaxTokenBytes     = 3800
 )
 
+type AuthMode string
+
+const (
+	// Keep the zero value compatible with older settings and Keychain items.
+	AuthLegacy AuthMode = ""
+	AuthAPIKey AuthMode = "api_key"
+)
+
 var (
 	ErrConfig      = errors.New("streaming ASR: invalid settings")
-	ErrCredentials = errors.New("streaming ASR: App ID and Access Token are required")
+	ErrCredentials = errors.New("streaming ASR: credentials for the selected authentication mode are required")
 	ErrConnect     = errors.New("streaming ASR: WebSocket handshake failed")
 	ErrTransport   = errors.New("streaming ASR: connection closed before the final result")
 	ErrProtocol    = errors.New("streaming ASR: invalid protocol response")
@@ -29,8 +37,9 @@ var (
 
 // Config contains only non-secret settings. The host owns plugin enablement.
 type Config struct {
-	Endpoint   string `json:"endpoint"`
-	ResourceID string `json:"resource_id"`
+	Endpoint   string   `json:"endpoint"`
+	ResourceID string   `json:"resource_id"`
+	AuthMode   AuthMode `json:"auth_mode,omitempty"`
 }
 
 func (c Config) Normalize() (Config, error) {
@@ -41,6 +50,9 @@ func (c Config) Normalize() (Config, error) {
 	}
 	if c.ResourceID == "" {
 		c.ResourceID = DefaultResourceID
+	}
+	if c.AuthMode != AuthLegacy && c.AuthMode != AuthAPIKey {
+		return Config{}, ErrConfig
 	}
 	u, err := url.Parse(c.Endpoint)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
@@ -59,10 +71,18 @@ func (c Config) Normalize() (Config, error) {
 type Credentials struct {
 	AppID       string
 	AccessToken string
+	APIKey      string
 }
 
-func (c Credentials) Valid() bool {
-	return validHeader(c.AppID, MaxAppIDBytes) && validHeader(c.AccessToken, MaxTokenBytes)
+func (c Credentials) Valid(mode AuthMode) bool {
+	switch mode {
+	case AuthLegacy:
+		return c.APIKey == "" && validHeader(c.AppID, MaxAppIDBytes) && validHeader(c.AccessToken, MaxTokenBytes)
+	case AuthAPIKey:
+		return c.AppID == "" && c.AccessToken == "" && validHeader(c.APIKey, MaxTokenBytes)
+	default:
+		return false
+	}
 }
 
 func validHeader(s string, maxLen int) bool {

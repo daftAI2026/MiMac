@@ -71,9 +71,9 @@ func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			native := tc.native
 			wantFallback := (tc.receiverStopped || tc.noCommit) && !tc.incomplete
-			recognizer := appleFallbackRecognizerName
+			recognizer, recognizerPlugin := appleFallbackRecognizerName, appleSpeechToolID
 			if tc.configuredProvider {
-				recognizer = openAIFallbackRecognizerName
+				recognizer, recognizerPlugin = customProvider.name, openAISpeechToolID
 			}
 			var transcriptions int
 			posts := make(chan func(), 2)
@@ -82,12 +82,12 @@ func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 			s.preferencesState.value.KeepDictationAudio = tc.keepAudio
 			s.historyJobs = newHistoryJobQueue()
 			s.audioPost = func(f func()) { posts <- f }
-			s.relayTranscriber = func(_ context.Context, rate int, got []int16) (string, string, error) {
+			s.relayTranscriber = func(_ context.Context, rate int, got []int16) (dictationFinal, error) {
 				transcriptions++
 				if rate != 16000 || !slices.Equal(got, samples) {
 					t.Errorf("unexpected transcription rate=%d PCM=%v", rate, got)
 				}
-				return sentence, recognizer, nil
+				return dictationFinal{text: sentence, recognizer: recognizer, pluginID: recognizerPlugin}, nil
 			}
 			token := xiaomiRouteSessionToken(t, 1)
 			p := s.beginHistoryPress(token)

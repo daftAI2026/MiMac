@@ -100,29 +100,57 @@ func TestOpenAISpeechConfigurationAndCredentialAreSeparate(t *testing.T) {
 }
 
 func TestOpenAISpeechRouteDeliversFinalAndSettlesHistory(t *testing.T) {
-	for _, mode := range []string{"switched field", "no writable field"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		provider        speechProvider
+		noField, denied bool
+	}{
+		{name: "switched field", provider: openAIProvider},
+		{name: "no writable field", provider: openAIProvider, noField: true},
+		{name: "Scribe switched field", provider: elevenLabsProvider},
+		{name: "Scribe rejected credentials", provider: elevenLabsProvider, denied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			const generation = 165
 			var requests atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				requests.Add(1)
+				if tc.provider == elevenLabsProvider && (r.URL.Path != "/v1/speech-to-text" || r.Header.Get("xi-api-key") != "test-scribe-key") {
+					t.Error("route did not use the configured Scribe protocol and credential")
+				}
+				if tc.denied {
+					http.Error(w, "test-scribe-key", http.StatusForbidden)
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
 				fmt.Fprint(w, `{"text":"合成整句"}`)
 			}))
 			defer srv.Close()
+			cfg := tc.provider.batchConfig(openaispeech.Config{})
+			cfg.BaseURL = srv.URL + "/v1"
+			keys := speechTestSecrets{}
+			compatible := openaispeech.Config{BaseURL: cfg.BaseURL}
+			if err := writeOpenAISpeechCredential(keys, compatible, "test-compatible-key"); err != nil {
+				t.Fatal(err)
+			}
+			selection := cloudSpeechSelection{provider: tc.provider, batch: cfg}
+			if tc.provider == elevenLabsProvider {
+				if _, err := selection.open(t.Context(), keys); !errors.Is(err, errOpenAISpeechKeyMissing) {
+					t.Fatal("Scribe reused a compatible credential at the same endpoint")
+				}
+				if err := writeOpenAISpeechCredential(keys, cfg, "test-scribe-key"); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			initial, final := &transcriptTargetTestStub{}, &transcriptTargetTestStub{}
 			var focus transcriptTarget = initial
 			route, err := newOpenAISpeechRoute(generation,
 				func(context.Context, atvv.StreamKey) (audiosession.Source, error) { return newHostPCMSource(), nil },
 				func() error { return nil },
-				func(context.Context) (localRecognizer, error) {
-					client, err := openaispeech.NewClient(openaispeech.Config{BaseURL: srv.URL})
-					if err != nil {
-						return nil, err
-					}
-					return client.NewSink(), nil
+				func(ctx context.Context) (localRecognizer, error) {
+					return selection.open(ctx, keys)
 				}, func() (transcriptTarget, error) {
 					return &directTranscript{capture: func() (transcriptTarget, error) {
 						if focus == nil {
@@ -159,10 +187,19 @@ func TestOpenAISpeechRouteDeliversFinalAndSettlesHistory(t *testing.T) {
 				t.Fatal("route uploaded before release or failed to reserve the request budget")
 			}
 			focus = final
-			if mode == "no writable field" {
+			if tc.noField {
 				focus = nil
 			}
-			if err := r.Sink.Drain(t.Context()); err != nil {
+			err = r.Sink.Drain(t.Context())
+			if tc.denied {
+				value, _, transcriptErr := r.Sink.(audiosession.TranscriptSink).Transcript()
+				if !errors.Is(err, openaispeech.ErrUnauthorized) || !errors.Is(transcriptErr, openaispeech.ErrUnauthorized) ||
+					value != "" || requests.Load() != 1 || len(final.inserted()) != 0 {
+					t.Fatal("authorization failure produced a transcript, leaked a response, or retried")
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			value, ok, err := r.Sink.(audiosession.TranscriptSink).Transcript()
@@ -297,6 +334,12 @@ func TestOpenAISpeechSettingsUsesProtectedCredentialFieldAtEachTextSize(t *testi
 						s.openAISpeechSettings(c, a, tool)
 					})
 				}, 320, 560)
+				if err := view.Click("选择识别模型"); err != nil {
+					t.Fatal(err)
+				}
+				if err := view.ChooseMenuItem("自定义"); err != nil {
+					t.Fatal(err)
+				}
 				for _, label := range []string{"接口地址", "模型", "语言", "API 密钥"} {
 					field, ok := view.AccessByRole(ui.RoleTextField, label)
 					if !ok || field.Offscreen || field.Bounds.W <= 0 || field.Bounds.W > 320 {
@@ -355,8 +398,8 @@ func TestOpenAISpeechFallbackUsesExistingProviderProtocol(t *testing.T) {
 	if err != nil || !cfg.UseForDictationFallback {
 		t.Fatalf("saved fallback preference = %t, err=%v", cfg.UseForDictationFallback, err)
 	}
-	text, err := transcribeWithOpenAISpeech(context.Background(), speechTestSecrets{}, cfg, []int16{2, -2})
-	if err != nil || text != "允许的故障恢复" || requests.Load() != 1 {
-		t.Fatalf("fallback text=%q err=%v requests=%d", text, err, requests.Load())
+	final, err := transcribeWithOpenAISpeech(context.Background(), speechTestSecrets{}, cloudSpeechSelection{provider: customProvider, batch: cfg}, []int16{2, -2})
+	if err != nil || final.text != "允许的故障恢复" || requests.Load() != 1 {
+		t.Fatalf("fallback text=%q err=%v requests=%d", final.text, err, requests.Load())
 	}
 }

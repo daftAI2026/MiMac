@@ -2,24 +2,30 @@ package main
 
 import (
 	"errors"
+	"image"
 	"io"
-	"mimac.local/mimac/internal/adapters/volcasr"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
 	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/platform/secretstore"
 )
 
 func TestSpeechProviderPresetsUseSharedTransportAndCredentials(t *testing.T) {
 	old, _ := (openaispeech.Config{UseForDictationFallback: true}).Normalize()
+	legacy, _ := (openaispeech.Config{Model: "gpt-4o-transcribe"}).Normalize()
+	if old.Model != "gpt-transcribe" || openAIProvider.batchConfig(legacy).Model != "gpt-4o-transcribe" {
+		t.Fatal("the current default or saved OpenAI model was not preserved")
+	}
 	seen := make(map[string]bool)
 	for _, provider := range speechProviders {
 		if seen[provider.name] {
@@ -40,7 +46,7 @@ func TestSpeechProviderPresetsUseSharedTransportAndCredentials(t *testing.T) {
 			t.Fatalf("%s was allowed without credentials", provider.name)
 		}
 	}
-	if len(seen) != 6 {
+	if len(seen) != 7 {
 		t.Fatal("preset list is incomplete")
 	}
 	custom := customProvider.batchConfig(old)
@@ -74,17 +80,18 @@ func TestSpeechProviderMenuKeepsCurrentDestinationUntilSave(t *testing.T) {
 		provider speechProvider
 		fields   []string
 	}{
-		{openAIProvider, []string{"接口地址", "模型", "语言", "提示词", "API 密钥"}},
-		{groqProvider, []string{"接口地址", "模型", "语言", "提示词", "API 密钥"}},
-		{siliconProvider, []string{"接口地址", "模型", "API 密钥"}},
-		{deepgramProvider, []string{"接口地址", "模型", "语言", "API 密钥"}},
-		{seedProvider, []string{"Endpoint", "Resource ID", "App ID", "Access Token"}},
+		{openAIProvider, []string{"接口地址", "语言", "提示词", "API 密钥"}},
+		{groqProvider, []string{"接口地址", "语言", "提示词", "API 密钥"}},
+		{siliconProvider, []string{"接口地址", "API 密钥"}},
+		{deepgramProvider, []string{"接口地址", "语言", "API 密钥"}},
+		{elevenLabsProvider, []string{"接口地址", "语言", "API 密钥"}},
+		{seedProvider, []string{"Endpoint", "App ID", "Access Token"}},
 		{customProvider, []string{"接口地址", "模型", "语言", "提示词", "API 密钥"}},
 	} {
 		if err := view.Click("选择供应商"); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"OpenAI", "Groq", "硅基流动 SenseVoice", "Deepgram", volcASRToolName, "自定义 OpenAI 兼容"}
+		want := []string{"OpenAI", "Groq", "硅基流动 SenseVoice", "Deepgram", "ElevenLabs", volcASRToolName, "自定义 OpenAI 兼容"}
 		if !slices.Equal(view.Menu(), want) {
 			t.Fatalf("supplier menu = %v, want %v", view.Menu(), want)
 		}
@@ -109,7 +116,7 @@ func TestSpeechProviderMenuKeepsCurrentDestinationUntilSave(t *testing.T) {
 }
 
 func TestCloudSpeechBatchProvidersSendOnlyAfterRelease(t *testing.T) {
-	for _, provider := range []speechProvider{openAIProvider, groqProvider, siliconProvider, deepgramProvider, customProvider} {
+	for _, provider := range []speechProvider{openAIProvider, groqProvider, siliconProvider, deepgramProvider, elevenLabsProvider, customProvider} {
 		t.Run(provider.key, func(t *testing.T) {
 			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +131,25 @@ func TestCloudSpeechBatchProvidersSendOnlyAfterRelease(t *testing.T) {
 						t.Errorf("invalid Deepgram WAV body: %v", err)
 					}
 					io.WriteString(w, `{"results":{"channels":[{"alternatives":[{"transcript":"final"}]}]}}`)
+				} else if provider == elevenLabsProvider {
+					if r.URL.Path != "/v1/speech-to-text" || r.Header.Get("xi-api-key") != "test-key" || r.Header.Get("Authorization") != "" ||
+						r.FormValue("model_id") != "scribe_v2" || r.FormValue("language_code") != "zh" || r.FormValue("model") != "" ||
+						r.FormValue("language") != "" || r.FormValue("prompt") != "" || r.FormValue("tag_audio_events") != "false" ||
+						r.FormValue("timestamps_granularity") != "none" {
+						t.Errorf("unexpected ElevenLabs request: %s", r.URL.Path)
+					}
+					file, header, err := r.FormFile("file")
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer file.Close()
+					wav, err := io.ReadAll(file)
+					if err != nil || header.Header.Get("Content-Type") != "audio/wav" || len(wav) != 50 || string(wav[:4]) != "RIFF" ||
+						string(wav[8:12]) != "WAVE" || !slices.Equal(wav[44:], []byte{1, 0, 2, 0, 3, 0}) {
+						t.Errorf("invalid ElevenLabs WAV: %v", err)
+					}
+					io.WriteString(w, `{"text":"final","language_code":"zho","words":[]}`)
 				} else {
 					if r.URL.Path != "/v1/audio/transcriptions" || r.Header.Get("Authorization") != "Bearer test-key" {
 						t.Errorf("unexpected compatible request: %s", r.URL.Path)
@@ -143,6 +169,9 @@ func TestCloudSpeechBatchProvidersSendOnlyAfterRelease(t *testing.T) {
 			cfg.BaseURL = server.URL + "/v1"
 			if provider == customProvider {
 				cfg.Model = "custom-model"
+			}
+			if provider == elevenLabsProvider {
+				cfg.Language, cfg.Prompt = "zh", "not forwarded to ElevenLabs"
 			}
 			keys := speechTestSecrets{}
 			if err := writeOpenAISpeechCredential(keys, cfg, "test-key"); err != nil {
@@ -164,5 +193,172 @@ func TestCloudSpeechBatchProvidersSendOnlyAfterRelease(t *testing.T) {
 				t.Fatalf("unexpected result or request count: %q, %v, %d", final, err, requests.Load())
 			}
 		})
+	}
+}
+
+func TestCloudSpeechModelAndAuthDraftsRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, cloudSpeechSettingsFilename)
+	seed, _ := (volcasr.Config{}).Normalize()
+	selection := cloudSpeechSelection{provider: seedProvider, seed: seed}
+	draft := &openAISpeechSettingsDraft{path: path, editing: selection, original: selection}
+	host := &shell{openAISpeechDraft: draft}
+	host.navigationSymbols = map[symbolKey]*ui.Bitmap{{name: "chevron.up.chevron.down", size: accessoryIconSize}: nil}
+	tool := &voiceTool{id: openAISpeechToolID, active: true}
+	view := ui.NewTester(func(c *ui.Context) { host.openAISpeechSettings(c, appAppearance(false, 0), tool) }, 460, 700)
+	choose := func(menu, label string) {
+		t.Helper()
+		if err := view.Click(menu); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.ChooseMenuItem(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	choose("选择识别模型", "2.0 并发版")
+	if draft.editing.seed.ResourceID != "volc.seedasr.sauc.concurrent" || draft.destinationChanged() {
+		t.Fatal("resource choice changed the credential account or used the wrong resource")
+	}
+	choose("选择识别模型", "自定义")
+	if _, ok := view.AccessByRole(ui.RoleTextField, "Resource ID"); !ok {
+		t.Fatal("custom resource is not editable")
+	}
+	draft.editing.seed.ResourceID = "existing-custom-resource"
+	choose("选择鉴权方式", "新版 API Key")
+	if _, ok := view.AccessByRole(ui.RoleTextField, "App ID"); ok {
+		t.Fatal("legacy credentials can still be edited in API Key mode")
+	}
+	field, ok := view.AccessByRole(ui.RoleTextField, "API 密钥")
+	if !ok || field.Offscreen {
+		t.Fatal("API Key input is missing")
+	}
+	draft.credentials.APIKey = "synthetic-volc-key"
+	settings, selected, account, value, err := draft.prepareSave()
+	secrets := speechTestSecrets{}
+	if err != nil || value != draft.credentials.APIKey || account == volcASRAccount(seed) || !draft.destinationChanged() {
+		t.Fatal("API Key draft did not produce a distinct credential account")
+	}
+	if err := saveCloudSpeechConfiguration(path, settings, secrets, account, value); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(raw), value) {
+		t.Fatal("configuration is unreadable or contains the credential")
+	}
+	settings, err = loadCloudSpeechSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := settings.selection(dir, settings.provider())
+	if err != nil || reloaded != selected || reloaded.seed.ResourceID != "existing-custom-resource" || reloaded.seed.AuthMode != volcasr.AuthAPIKey {
+		t.Fatal("custom resource or authentication mode changed on reload")
+	}
+	seedKey, err := readVolcASRCredentials(secrets, reloaded.seed)
+	if err != nil || seedKey.APIKey != value {
+		t.Fatal("reloaded settings cannot read the corresponding credential entry")
+	}
+}
+
+func TestCloudSpeechLanguageFieldFollowsSavedProviderAndModel(t *testing.T) {
+	for _, tc := range []struct {
+		name, model, language, wantField string
+		provider                         speechProvider
+	}{
+		{name: "OpenAI current model", model: "gpt-transcribe", language: "zh", wantField: "languages[]", provider: openAIProvider},
+		{name: "OpenAI automatic detection", model: "gpt-transcribe", provider: openAIProvider},
+		{name: "OpenAI explicit legacy model", model: "gpt-4o-transcribe", language: "zh", wantField: "language", provider: openAIProvider},
+		{name: "compatible endpoint with identical model ID", model: "gpt-transcribe", language: "zh", wantField: "language", provider: customProvider},
+		{name: "Groq", model: groqProvider.model, language: "zh", wantField: "language", provider: groqProvider},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if err := r.ParseMultipartForm(1 << 20); err != nil {
+					t.Errorf("invalid form: %v", err)
+					return
+				}
+				if r.URL.Path != "/v1/audio/transcriptions" || r.FormValue("model") != tc.model || r.FormValue("prompt") != "dictation context" {
+					t.Error("wrong transcription URL, model or prompt")
+				}
+				for _, field := range []string{"language", "languages", "languages[]"} {
+					var want []string
+					if field == tc.wantField {
+						want = []string{tc.language}
+					}
+					if got := r.MultipartForm.Value[field]; !slices.Equal(got, want) {
+						t.Errorf("%s = %q, want %q", field, got, want)
+					}
+				}
+				io.WriteString(w, `{"text":"测试","languages":[{"code":"zh"}]}`)
+			}))
+			defer server.Close()
+			dir := t.TempDir()
+			path := filepath.Join(dir, cloudSpeechSettingsFilename)
+			batch := tc.provider.batchConfig(openaispeech.Config{})
+			batch.BaseURL, batch.Model, batch.Language, batch.Prompt = server.URL+"/v1", tc.model, tc.language, "dictation context"
+			draft := openAISpeechSettingsDraft{editing: cloudSpeechSelection{provider: tc.provider, batch: batch}, key: "synthetic-key"}
+			settings, _, account, value, err := draft.prepareSave()
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys := speechTestSecrets{}
+			if err := saveCloudSpeechConfiguration(path, settings, keys, account, value); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := loadCloudSpeechSettings(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selection, err := saved.selection(dir, saved.provider())
+			if err != nil {
+				t.Fatal(err)
+			}
+			sink, err := selection.open(t.Context(), keys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sink.Close()
+			if err := sink.TryWrite([]int16{1, 2, 3}); err != nil || requests.Load() != 0 {
+				t.Fatalf("invalid PCM or early cloud request: %v", err)
+			}
+			if err := sink.Drain(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if result, err := sink.FinalText(); err != nil || result != "测试" || requests.Load() != 1 {
+				t.Fatalf("unexpected transcription result: %q, %v", result, err)
+			}
+		})
+	}
+}
+
+func TestCloudSpeechModelMenuFitsAtLargeTextSize(t *testing.T) {
+	const columnWidth = 328
+	icon := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 12, 12)))
+	a := appAppearance(false, 1)
+	tool := &voiceTool{id: openAISpeechToolID, active: true}
+	for _, provider := range speechProviders {
+		for _, model := range provider.models() {
+			selection := cloudSpeechSelection{provider: provider}
+			if provider == seedProvider {
+				selection.seed = volcasr.Config{Endpoint: volcasr.DefaultEndpoint, ResourceID: model.id}
+			} else {
+				selection.batch = provider.batchConfig(openaispeech.Config{})
+				selection.batch.Model = model.id
+			}
+			host := &shell{openAISpeechDraft: &openAISpeechSettingsDraft{original: selection, editing: selection}}
+			host.navigationSymbols = map[symbolKey]*ui.Bitmap{{name: "chevron.up.chevron.down", size: accessoryIconSize}: icon}
+			view := ui.NewTester(func(c *ui.Context) {
+				c.SetTheme(&a.theme)
+				ui.Column(c).FillWidth().Children(func() { host.openAISpeechSettings(c, a, tool) })
+			}, columnWidth, 680)
+			control, ok := view.AccessByRole(ui.RoleMenuButton, "选择识别模型")
+			if !ok || control.Offscreen || control.Bounds.X+control.Bounds.W > columnWidth-settingsRowInset {
+				t.Errorf("%s model %q extends beyond the settings column: %+v", provider.name, model.label, control.Bounds)
+			}
+			if err := view.Click("选择识别模型"); err != nil || !slices.Contains(view.Menu(), model.label) {
+				t.Errorf("%s model %q is missing its full menu label", provider.name, model.label)
+			}
+		}
 	}
 }

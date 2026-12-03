@@ -22,23 +22,55 @@ var (
 		"FunAudioLLM/SenseVoiceSmall", ""}
 	deepgramProvider = speechProvider{"Deepgram", "deepgram", openaispeech.DeepgramBaseURL,
 		openaispeech.DeepgramDefaultModel, openaispeech.ProtocolDeepgram}
+	elevenLabsProvider = speechProvider{"ElevenLabs", "elevenlabs", openaispeech.ElevenLabsBaseURL,
+		openaispeech.ElevenLabsDefaultModel, openaispeech.ProtocolElevenLabs}
 	seedProvider    = speechProvider{volcASRToolName, "seed", volcasr.DefaultEndpoint, volcasr.DefaultResourceID, ""}
 	customProvider  = speechProvider{name: "自定义 OpenAI 兼容", key: "custom"}
-	speechProviders = [...]speechProvider{openAIProvider, groqProvider, siliconProvider, deepgramProvider, seedProvider, customProvider}
+	speechProviders = [...]speechProvider{openAIProvider, groqProvider, siliconProvider, deepgramProvider, elevenLabsProvider, seedProvider, customProvider}
 )
 
 func batchSpeechProvider(cfg openaispeech.Config) speechProvider {
-	if cfg.Protocol == openaispeech.ProtocolDeepgram {
-		return deepgramProvider
-	}
 	endpoint := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	for _, provider := range speechProviders {
 		if provider != seedProvider && provider.protocol == cfg.Protocol &&
-			provider.endpoint == endpoint && endpoint != "" {
+			(cfg.Protocol != "" || (provider.endpoint == endpoint && endpoint != "")) {
 			return provider
 		}
 	}
 	return customProvider
+}
+
+type speechModelOption struct {
+	label, id    string
+	compactLabel string
+}
+
+func (p speechProvider) models() []speechModelOption {
+	switch p {
+	case openAIProvider:
+		return []speechModelOption{
+			{label: "GPT-Transcribe", id: p.model},
+			{label: "GPT-4o Transcribe（旧版）", id: "gpt-4o-transcribe", compactLabel: "GPT-4o（旧版）"},
+			{label: "GPT-4o mini Transcribe（旧版）", id: "gpt-4o-mini-transcribe", compactLabel: "GPT-4o mini（旧版）"},
+			{label: "Whisper（旧版）", id: "whisper-1"},
+		}
+	case groqProvider:
+		return []speechModelOption{
+			{label: "Whisper Large v3 Turbo", id: p.model, compactLabel: "Whisper Turbo"},
+			{label: "Whisper Large v3", id: "whisper-large-v3", compactLabel: "Whisper v3"},
+		}
+	case siliconProvider:
+		return []speechModelOption{{label: "SenseVoiceSmall", id: p.model}, {label: "TeleSpeechASR", id: "TeleAI/TeleSpeechASR"}}
+	case deepgramProvider:
+		return []speechModelOption{{label: "Nova-3", id: p.model}, {label: "Nova-2", id: "nova-2"}}
+	case elevenLabsProvider:
+		return []speechModelOption{{label: "Scribe V2", id: p.model}}
+	case seedProvider:
+		return []speechModelOption{{label: "2.0 小时版", id: p.model}, {label: "2.0 并发版", id: "volc.seedasr.sauc.concurrent"},
+			{label: "1.0 小时版", id: "volc.bigasr.sauc.duration"}, {label: "1.0 并发版", id: "volc.bigasr.sauc.concurrent"}}
+	default:
+		return nil
+	}
 }
 
 func (p speechProvider) batchConfig(previous openaispeech.Config) openaispeech.Config {
@@ -54,9 +86,9 @@ func (p speechProvider) batchConfig(previous openaispeech.Config) openaispeech.C
 
 // Keep existing accounts byte-for-byte compatible. Native batch protocols
 // get their own scope even when configured to use an identical URL.
-func speechEndpointAccount(endpoint string, protocol openaispeech.Protocol) string {
-	if protocol != "" {
-		endpoint = string(protocol) + "\x00" + endpoint
+func speechEndpointAccount(endpoint, scope string) string {
+	if scope != "" {
+		endpoint = scope + "\x00" + endpoint
 	}
 	digest := sha256.Sum256([]byte(endpoint))
 	return hex.EncodeToString(digest[:])

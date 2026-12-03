@@ -84,10 +84,6 @@ func batchSpeechAudioRouteFactory(ctx context.Context, config audioRouteConfig, 
 	return route, err
 }
 
-func openOpenAISpeechRecognizer(ctx context.Context, store secretstore.Store, cfg openaispeech.Config) (*openaispeech.Sink, error) {
-	return openBatchSpeechRecognizer(ctx, store, cfg, batchSpeechProvider(cfg))
-}
-
 func openBatchSpeechRecognizer(ctx context.Context, store secretstore.Store, cfg openaispeech.Config, provider speechProvider) (*openaispeech.Sink, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -99,6 +95,7 @@ func openBatchSpeechRecognizer(ctx context.Context, store secretstore.Store, cfg
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	sessionConfig.OpenAILanguageHints = provider == openAIProvider
 	client, err := openaispeech.NewClient(sessionConfig)
 	if err != nil {
 		return nil, err
@@ -161,7 +158,7 @@ func openAISpeechToolStatus(tool *voiceTool) string {
 	case tool.snapshot.State == voicetools.Ready:
 		return "已读取转写配置"
 	case tool.snapshot.Source == volcASRKeyMissing:
-		return "请设置 App ID 和 Access Token"
+		return "请设置豆包语音凭据"
 	case tool.snapshot.Source == openAISpeechKeyMissing:
 		return "请设置 API 密钥"
 	case tool.snapshot.Source == openAISpeechKeyUnavailable || tool.snapshot.Source == volcASRKeyError:

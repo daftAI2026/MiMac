@@ -10,12 +10,9 @@ import (
 	"mimac.local/mimac/internal/voicetools"
 )
 
-const (
-	appleFallbackRecognizerName  = "Apple 本机"
-	openAIFallbackRecognizerName = "OpenAI 兼容转写"
-)
+const appleFallbackRecognizerName = "Apple 本机"
 
-type dictationFallbackRecognizer func(context.Context, int, []int16) (text, recognizer string, err error)
+type dictationFallbackRecognizer func(context.Context, int, []int16) (dictationFinal, error)
 
 // Recorded-PCM work shares one recognizer slot. Capture and its live
 // provider streams keep their own lifetimes.
@@ -37,18 +34,15 @@ func transcribeRecordedDictation(ctx context.Context, gate chan struct{}, audio 
 	if err := ctx.Err(); err != nil {
 		return dictationFinal{}, err
 	}
-	text, recognizer, err := transcribe(ctx, audio.sampleRate, audio.samples)
+	final, err := transcribe(ctx, audio.sampleRate, audio.samples)
 	if err != nil {
 		return dictationFinal{}, err
 	}
-	pluginID := "recorded-pcm"
-	switch recognizer {
-	case appleFallbackRecognizerName:
-		pluginID = appleSpeechToolID
-	case openAIFallbackRecognizerName:
-		pluginID = openAISpeechToolID
+	if final.pluginID == "" {
+		final.pluginID = "recorded-pcm"
 	}
-	return dictationFinal{text: text, source: source, recognizer: recognizer, pluginID: pluginID}, nil
+	final.source = source
+	return final, nil
 }
 
 // Take eligibility on the owner thread. Read the endpoint and credentials only
@@ -65,42 +59,41 @@ func (s *shell) dictationFallback() dictationFallbackRecognizer {
 	return transcribeAppleFallback
 }
 
-func transcribeAppleFallback(ctx context.Context, rate int, samples []int16) (string, string, error) {
+func transcribeAppleFallback(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
 	text, err := transcribeWithInstalledModel(ctx, rate, samples)
-	return text, appleFallbackRecognizerName, err
+	return dictationFinal{text: text, recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, err
 }
 
-func transcribeDictationFallback(ctx context.Context, rate int, samples []int16) (string, string, error) {
-	cfg, err := currentOpenAISpeechConfig()
-	if err != nil || !cfg.UseForDictationFallback || rate != openaispeech.SampleRate {
+func transcribeDictationFallback(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
+	selection, err := currentCloudSpeechSelection()
+	if err != nil || !selection.batch.UseForDictationFallback || rate != openaispeech.SampleRate {
 		return transcribeAppleFallback(ctx, rate, samples)
 	}
 	if err := ctx.Err(); err != nil {
-		return "", "", err
+		return dictationFinal{}, err
 	}
 	store, err := openAISpeechSecretStore()
 	if err != nil {
-		return "", "", errOpenAISpeechKeychain
+		return dictationFinal{}, errOpenAISpeechKeychain
 	}
-	text, err := transcribeWithOpenAISpeech(ctx, store, cfg, samples)
-	return text, openAIFallbackRecognizerName, err
+	return transcribeWithOpenAISpeech(ctx, store, selection, samples)
 }
 
-func transcribeWithOpenAISpeech(ctx context.Context, store secretstore.Store, cfg openaispeech.Config, samples []int16) (string, error) {
-	recognizer, err := openOpenAISpeechRecognizer(ctx, store, cfg)
+func transcribeWithOpenAISpeech(ctx context.Context, store secretstore.Store, selection cloudSpeechSelection, samples []int16) (dictationFinal, error) {
+	recognizer, err := openBatchSpeechRecognizer(ctx, store, selection.batch, selection.provider)
 	if err != nil {
-		return "", err
+		return dictationFinal{}, err
 	}
 	defer recognizer.Close()
 	if err := recognizer.TryWrite(samples); err != nil {
-		return "", err
+		return dictationFinal{}, err
 	}
 	if err := recognizer.Drain(ctx); err != nil {
-		return "", err
+		return dictationFinal{}, err
 	}
 	text, final, err := recognizer.Transcript()
 	if !final {
-		return "", errors.Join(openaispeech.ErrResponse, err)
+		return dictationFinal{}, errors.Join(openaispeech.ErrResponse, err)
 	}
-	return text, err
+	return dictationFinal{text: text, recognizer: selection.provider.name, pluginID: openAISpeechToolID}, err
 }

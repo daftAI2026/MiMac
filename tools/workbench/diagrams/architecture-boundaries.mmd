@@ -43,15 +43,15 @@ flowchart LR
     routeFactory --> contracts["Apple / Hex / 豆包 / WeType 适配器\n按工具处理身份、输入源与偏好协议"]
     contracts --> routeOwner
     routeFactory --> cloudPresets["云端语音供应商预设
-选择地址、模型与协议"]
-    cloudPresets --> provider["可选批量转写：OpenAI 兼容 / Deepgram\n松键后发送有界 16 kHz WAV；取消随会话传播"]
+选择地址、模型预设或自定义 ID"]
+    cloudPresets --> provider["可选批量转写：OpenAI 兼容 / Deepgram / ElevenLabs\n松键后发送有界 16 kHz WAV；取消随会话传播"]
     routeFactory --> offline["本机离线 ASR 插件<br/>合并内置推荐与本机导入<br/>选中后校验大小与 SHA-256<br/>OpenAI 兼容数字回环 HTTP"]
     offlineSettings["语音工具页<br/>按用途浏览内置推荐及导入模型<br/>检查选中资产并配置本机服务"]
     offlineSettings -->|切换退出旧路由| offline
     offline -->|音源 EOF 后提交，取消终止请求| routeOwner
     provider --> routeOwner
-    provider --> keychain["钥匙串：按 Bundle 与接口地址隔离密钥"]
-    cloudPresets --> volcASR["可选 Seed-ASR 2.0
+    provider --> keychain["钥匙串：按 Bundle、接口与凭据类型隔离密钥"]
+    cloudPresets --> volcASR["可选 Seed-ASR 1.0 或 2.0 · 小时版或并发版
 按键开始连接，采集中上传 16 kHz PCM，松键发送末帧
 会话取消或定稿后关闭 WebSocket"]
     volcASR --> keychain

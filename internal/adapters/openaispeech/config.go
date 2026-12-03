@@ -12,15 +12,17 @@ import (
 )
 
 const (
-	SampleRate           = 16000
-	DefaultBaseURL       = "https://api.openai.com/v1"
-	DefaultModel         = "gpt-4o-transcribe"
-	DeepgramBaseURL      = "https://api.deepgram.com/v1"
-	DeepgramDefaultModel = "nova-3"
-	DefaultTimeout       = 60 * time.Second
-	defaultMaxAudioBytes = 120 * SampleRate * 2
-	maxAudioBytes        = 24 << 20
-	maxAPIKeyBytes       = 4096
+	SampleRate             = 16000
+	DefaultBaseURL         = "https://api.openai.com/v1"
+	DefaultModel           = "gpt-transcribe"
+	DeepgramBaseURL        = "https://api.deepgram.com/v1"
+	DeepgramDefaultModel   = "nova-3"
+	ElevenLabsBaseURL      = "https://api.elevenlabs.io/v1"
+	ElevenLabsDefaultModel = "scribe_v2"
+	DefaultTimeout         = 60 * time.Second
+	defaultMaxAudioBytes   = 120 * SampleRate * 2
+	maxAudioBytes          = 24 << 20
+	maxAPIKeyBytes         = 4096
 )
 
 var (
@@ -37,7 +39,10 @@ var (
 
 type Protocol string
 
-const ProtocolDeepgram Protocol = "deepgram"
+const (
+	ProtocolDeepgram   Protocol = "deepgram"
+	ProtocolElevenLabs Protocol = "elevenlabs"
+)
 
 type Config struct {
 	Protocol                Protocol      `json:"protocol,omitempty"`
@@ -46,6 +51,7 @@ type Config struct {
 	Language                string        `json:"language,omitempty"`
 	Prompt                  string        `json:"prompt,omitempty"`
 	APIKey                  string        `json:"-"`
+	OpenAILanguageHints     bool          `json:"-"`
 	Timeout                 time.Duration `json:"timeout,omitempty"`
 	MaxAudioBytes           int           `json:"max_audio_bytes,omitempty"`
 	UseForDictationFallback bool          `json:"use_for_dictation_fallback,omitempty"`
@@ -64,6 +70,8 @@ func (c Config) Normalize() (Config, error) {
 	case "":
 	case ProtocolDeepgram:
 		baseURL, model = DeepgramBaseURL, DeepgramDefaultModel
+	case ProtocolElevenLabs:
+		baseURL, model = ElevenLabsBaseURL, ElevenLabsDefaultModel
 	default:
 		return Config{}, ErrInvalidConfig
 	}
@@ -72,10 +80,6 @@ func (c Config) Normalize() (Config, error) {
 	}
 	if c.Model == "" {
 		c.Model = model
-	}
-	// Migrate the former default model alias only for the OpenAI endpoint.
-	if c.BaseURL == DefaultBaseURL && c.Model == "gpt-transcribe" && c.Protocol == "" {
-		c.Model = DefaultModel
 	}
 	if c.Timeout == 0 {
 		c.Timeout = DefaultTimeout

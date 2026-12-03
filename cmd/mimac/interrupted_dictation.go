@@ -154,9 +154,9 @@ func (s *shell) finishInterruptedPress(host *audioSessionHost, state bridge.Snap
 func (s *shell) recoverInterruptedDictation(recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, switched func() bool,
 	transcribe func(context.Context, int, []int16) (string, error), post func(func())) {
 	s.recoverInterruptedDictationForTool("", nil, recording, origin, switched,
-		func(ctx context.Context, rate int, samples []int16) (string, string, error) {
+		func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
 			text, err := transcribe(ctx, rate, samples)
-			return text, appleFallbackRecognizerName, err
+			return dictationFinal{text: text, recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, err
 		}, post)
 }
 

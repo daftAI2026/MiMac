@@ -57,6 +57,9 @@ func volcASRSecretStore() (secretstore.Store, error) {
 }
 
 func volcASRAccount(cfg volcasr.Config) string {
+	if cfg.AuthMode == volcasr.AuthAPIKey {
+		return speechEndpointAccount(cfg.Endpoint, "volc-api-key")
+	}
 	return speechEndpointAccount(cfg.Endpoint, "")
 }
 
@@ -73,8 +76,12 @@ func readVolcASRCredentials(store secretstore.Store, cfg volcasr.Config) (volcas
 	case err != nil:
 		return creds, errVolcASRKeychain
 	}
-	creds.AppID, creds.AccessToken, _ = strings.Cut(raw, "\n")
-	if !creds.Valid() {
+	if cfg.AuthMode == volcasr.AuthAPIKey {
+		creds.APIKey = raw
+	} else {
+		creds.AppID, creds.AccessToken, _ = strings.Cut(raw, "\n")
+	}
+	if !creds.Valid(cfg.AuthMode) {
 		return volcasr.Credentials{}, errVolcASRKeychain
 	}
 	return creds, nil
@@ -89,9 +96,20 @@ func writeVolcASRCredentials(store secretstore.Store, cfg volcasr.Config, creds 
 	if creds == (volcasr.Credentials{}) {
 		return store.Delete(account)
 	}
-	if !creds.Valid() {
-		return volcasr.ErrCredentials
+	value, err := volcASRCredentialValue(cfg.AuthMode, creds)
+	if err != nil {
+		return err
+	}
+	return store.Set(account, value)
+}
+
+func volcASRCredentialValue(mode volcasr.AuthMode, creds volcasr.Credentials) (string, error) {
+	if !creds.Valid(mode) {
+		return "", volcasr.ErrCredentials
+	}
+	if mode == volcasr.AuthAPIKey {
+		return creds.APIKey, nil
 	}
 	// Store the pair as one Keychain item so replacing it never leaves mixed credentials.
-	return store.Set(account, creds.AppID+"\n"+creds.AccessToken)
+	return creds.AppID + "\n" + creds.AccessToken, nil
 }

@@ -57,7 +57,7 @@ func Open(ctx context.Context, cfg Config, credentials Credentials) (*Sink, erro
 	if err != nil {
 		return nil, err
 	}
-	if !credentials.Valid() {
+	if !credentials.Valid(cfg.AuthMode) {
 		return nil, ErrCredentials
 	}
 	wsConfig, err := websocket.NewConfig(cfg.Endpoint, "https://openspeech.bytedance.com")
@@ -70,8 +70,13 @@ func Open(ctx context.Context, cfg Config, credentials Credentials) (*Sink, erro
 	uuid[8] = uuid[8]&0x3f | 0x80
 	id := fmt.Sprintf("%x-%x-%x-%x-%x", uuid[:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:])
 	wsConfig.Header = http.Header{}
-	wsConfig.Header.Set("X-Api-App-Key", credentials.AppID)
-	wsConfig.Header.Set("X-Api-Access-Key", credentials.AccessToken)
+	if cfg.AuthMode == AuthAPIKey {
+		wsConfig.Header.Set("X-Api-Key", credentials.APIKey)
+		wsConfig.Header.Set("X-Api-Sequence", "-1")
+	} else {
+		wsConfig.Header.Set("X-Api-App-Key", credentials.AppID)
+		wsConfig.Header.Set("X-Api-Access-Key", credentials.AccessToken)
+	}
 	wsConfig.Header.Set("X-Api-Resource-Id", cfg.ResourceID)
 	wsConfig.Header.Set("X-Api-Connect-Id", id)
 	wsConfig.Header.Set("X-Api-Request-Id", id)

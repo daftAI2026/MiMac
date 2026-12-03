@@ -21,6 +21,7 @@ type openAISpeechSettingsDraft struct {
 	original, editing cloudSpeechSelection
 	key               string
 	credentials       volcasr.Credentials
+	customModel       bool
 }
 
 func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceTool) {
@@ -46,12 +47,12 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 	busy := tool.busy || s.toolLoadFailed || s.speechConfigurationBusy()
 	provider := draft.editing.provider
 	seed := provider == seedProvider
+	indicator := s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize)
 	destinationChanged := draft.destinationChanged()
 	changed := draft.editing != draft.original
 	credentialEdited := draft.key != "" || draft.credentials != (volcasr.Credentials{})
 	transcriptGroup(c, a, "供应商设置", func() {
 		transcriptRow(c, a, "供应商", func() {
-			indicator := s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize)
 			speechProviderMenu(c, a, provider, busy, indicator, func(provider speechProvider) {
 				selection, err := draft.settings.selection(filepath.Dir(draft.path), provider)
 				if err != nil {
@@ -59,20 +60,25 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 					return
 				}
 				draft.editing, draft.key, draft.credentials = selection, "", volcasr.Credentials{}
+				draft.customModel = false
 				s.toolError = ""
 			})
 		})
 		if seed {
 			transcriptField(c, a, "Endpoint", volcasr.DefaultEndpoint, &draft.editing.seed.Endpoint, 2048, false, busy)
-			transcriptField(c, a, "Resource ID", volcasr.DefaultResourceID, &draft.editing.seed.ResourceID, 256, false, busy)
+			transcriptModel(c, a, "识别模型", "Resource ID", volcasr.DefaultResourceID, &draft.editing.seed.ResourceID, draft, busy, indicator)
 		} else {
 			cfg := &draft.editing.batch
 			transcriptField(c, a, "接口地址", "输入 Base URL", &cfg.BaseURL, 2048, false, busy)
-			transcriptField(c, a, "模型", "输入模型名称", &cfg.Model, 256, false, busy)
+			transcriptModel(c, a, "识别模型", "模型", "输入模型名称", &cfg.Model, draft, busy, indicator)
 			if provider != siliconProvider {
-				transcriptField(c, a, "语言", "自动检测", &cfg.Language, 32, false, busy)
+				languageHint := "自动检测"
+				if provider == elevenLabsProvider {
+					languageHint = "自动检测，或填写 zh、en"
+				}
+				transcriptField(c, a, "语言", languageHint, &cfg.Language, 32, false, busy)
 			}
-			if provider != siliconProvider && provider != deepgramProvider {
+			if provider.protocol == "" && provider != siliconProvider {
 				transcriptField(c, a, "提示词", "可选", &cfg.Prompt, 4096, false, busy)
 			}
 			sectionLine(c, a)
@@ -88,12 +94,47 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 	}
 	transcriptGroup(c, a, "凭据", func() {
 		if seed {
-			transcriptInputRow(c, a, "App ID", "", &draft.credentials.AppID, volcasr.MaxAppIDBytes, true, busy)
-			transcriptField(c, a, "Access Token", "", &draft.credentials.AccessToken, volcasr.MaxTokenBytes, true, busy)
+			transcriptRow(c, a, "鉴权方式", func() {
+				current := draft.editing.seed.AuthMode
+				label := "旧版应用凭据"
+				if current == volcasr.AuthAPIKey {
+					label = "新版 API Key"
+				}
+				appMenuButton(c, a, label, busy, indicator, func(menu *ui.Menu) {
+					for _, choice := range []struct {
+						label string
+						mode  volcasr.AuthMode
+					}{{"新版 API Key", volcasr.AuthAPIKey}, {"旧版应用凭据", volcasr.AuthLegacy}} {
+						if menu.Item(choice.label).Checked(choice.mode == current).Chosen() && choice.mode != current && !busy {
+							draft.editing.seed.AuthMode = choice.mode
+							draft.credentials = volcasr.Credentials{}
+							s.toolError = ""
+							c.Invalidate()
+						}
+					}
+				}).Label("选择鉴权方式").FillWidth()
+			})
+			if draft.editing.seed.AuthMode == volcasr.AuthAPIKey {
+				transcriptField(c, a, "API 密钥", "豆包语音 API Key", &draft.credentials.APIKey, volcasr.MaxTokenBytes, true, busy)
+			} else {
+				transcriptField(c, a, "App ID", "", &draft.credentials.AppID, volcasr.MaxAppIDBytes, true, busy)
+				transcriptField(c, a, "Access Token", "", &draft.credentials.AccessToken, volcasr.MaxTokenBytes, true, busy)
+			}
 		} else {
-			transcriptInputRow(c, a, "API 密钥", "输入新密钥", &draft.key, 4096, true, busy)
+			hint := "输入新密钥"
+			if provider == elevenLabsProvider {
+				hint = "具备语音转文字权限的密钥"
+			}
+			transcriptInputRow(c, a, "API 密钥", hint, &draft.key, 4096, true, busy)
 		}
 	})
+	if seed {
+		hint := "在豆包语音控制台开通所选流式资源。"
+		if draft.editing.seed.AuthMode == volcasr.AuthAPIKey {
+			hint += "在 API Key 管理中获取密钥。"
+		}
+		ui.Text(c, hint).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Margin(0, settingsRowInset)
+	}
 	source := tool.snapshot.Source
 	stored := !destinationChanged && (source == openAISpeechKeySaved || source == volcASRKeySaved)
 	status := "尚未存入钥匙串"
@@ -123,6 +164,45 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 		uploadTiming = "按住语音键时实时上传音频"
 	}
 	ui.Text(c, uploadTiming).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Margin(0, settingsRowInset)
+}
+
+func transcriptModel(c *ui.Context, a appearance, title, field, placeholder string, value *string, draft *openAISpeechSettingsDraft, busy bool, indicator *ui.Bitmap) {
+	options := draft.editing.provider.models()
+	if len(options) == 0 {
+		transcriptField(c, a, field, placeholder, value, 256, false, busy)
+		return
+	}
+	current := speechModelOption{label: "自定义"}
+	if !draft.customModel {
+		for _, option := range options {
+			if option.id == *value {
+				current = option
+				break
+			}
+		}
+	}
+	buttonLabel := current.label
+	if current.compactLabel != "" {
+		buttonLabel = current.compactLabel
+	}
+	sectionLine(c, a)
+	transcriptRow(c, a, title, func() {
+		appMenuButton(c, a, buttonLabel, busy, indicator, func(menu *ui.Menu) {
+			for _, option := range options {
+				if menu.Item(option.label).Checked(current.id == option.id).Chosen() && !busy {
+					*value, draft.customModel = option.id, false
+					c.Invalidate()
+				}
+			}
+			if menu.Item("自定义").Checked(current.id == "").Chosen() && !busy {
+				draft.customModel = true
+				c.Invalidate()
+			}
+		}).Label("选择识别模型").FillWidth()
+	})
+	if current.id == "" {
+		transcriptField(c, a, field, placeholder, value, 256, false, busy)
+	}
 }
 
 func transcriptGroup(c *ui.Context, a appearance, title string, render func()) {
@@ -161,7 +241,8 @@ func transcriptInputRow(c *ui.Context, a appearance, label, placeholder string, 
 
 func (d *openAISpeechSettingsDraft) destinationChanged() bool {
 	return d.editing.provider != d.original.provider ||
-		d.editing.batch.BaseURL != d.original.batch.BaseURL || d.editing.seed.Endpoint != d.original.seed.Endpoint
+		d.editing.batch.BaseURL != d.original.batch.BaseURL || d.editing.seed.Endpoint != d.original.seed.Endpoint ||
+		d.editing.seed.AuthMode != d.original.seed.AuthMode
 }
 
 func (d *openAISpeechSettingsDraft) prepareSave() (cloudSpeechSettings, cloudSpeechSelection, string, string, error) {
@@ -172,13 +253,14 @@ func (d *openAISpeechSettingsDraft) prepareSave() (cloudSpeechSettings, cloudSpe
 		if err != nil {
 			return next, selection, "", "", err
 		}
-		credentials := volcasr.Credentials{AppID: strings.TrimSpace(d.credentials.AppID), AccessToken: strings.TrimSpace(d.credentials.AccessToken)}
 		value := ""
 		if d.credentials != (volcasr.Credentials{}) {
-			if !credentials.Valid() {
-				return next, selection, "", "", volcasr.ErrCredentials
+			credentials := volcasr.Credentials{AppID: strings.TrimSpace(d.credentials.AppID),
+				AccessToken: strings.TrimSpace(d.credentials.AccessToken), APIKey: strings.TrimSpace(d.credentials.APIKey)}
+			value, err = volcASRCredentialValue(cfg.AuthMode, credentials)
+			if err != nil {
+				return next, selection, "", "", err
 			}
-			value = credentials.AppID + "\n" + credentials.AccessToken
 		}
 		next.Seed, selection.seed = &cfg, cfg
 		return next, selection, volcASRAccount(cfg), value, nil
@@ -193,7 +275,7 @@ func (d *openAISpeechSettingsDraft) prepareSave() (cloudSpeechSettings, cloudSpe
 	if selection.provider == siliconProvider {
 		cfg.Language, cfg.Prompt = "", ""
 	}
-	if selection.provider == deepgramProvider {
+	if selection.provider.protocol != "" {
 		cfg.Prompt = ""
 	}
 	value := strings.TrimSpace(d.key)
@@ -216,7 +298,11 @@ func (s *shell) updateCloudSpeech(tool *voiceTool, draft *openAISpeechSettingsDr
 	if err != nil {
 		switch {
 		case errors.Is(err, volcasr.ErrCredentials):
-			s.toolError = "请输入有效的 App ID 和 Access Token"
+			if draft.editing.seed.AuthMode == volcasr.AuthAPIKey {
+				s.toolError = "请输入有效的豆包语音 API Key"
+			} else {
+				s.toolError = "请输入有效的 App ID 和 Access Token"
+			}
 		case errors.Is(err, errCloudSpeechCredentialWrite):
 			s.toolError = "请输入有效的 API 密钥"
 		default:

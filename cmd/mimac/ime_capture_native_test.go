@@ -130,11 +130,11 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 			}
 			p.released.Store(true)
 			s.beginIMECaptureFinish(token)(nil)
-			s.relayTranscriber = func(_ context.Context, rate int, pcm []int16) (string, string, error) {
+			s.relayTranscriber = func(_ context.Context, rate int, pcm []int16) (dictationFinal, error) {
 				if rate != 16000 || !slices.Equal(pcm, []int16{11, 22, 33}) {
-					return "", "", errors.New("fallback did not receive the complete synthetic source")
+					return dictationFinal{}, errors.New("fallback did not receive the complete synthetic source")
 				}
-				return final, appleFallbackRecognizerName, nil
+				return dictationFinal{text: final, recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, nil
 			}
 			post := make(chan func(), 1)
 			s.settleAudioRelay(p, audiosession.Completion{

@@ -21,17 +21,6 @@ var (
 	errOpenAISpeechKeychain   = errors.New("transcription: API key could not be accessed")
 )
 
-func currentOpenAISpeechConfig() (openaispeech.Config, error) {
-	selection, err := currentCloudSpeechSelection()
-	if err != nil {
-		return openaispeech.Config{}, err
-	}
-	if selection.provider == seedProvider {
-		return openaispeech.Config{}, openaispeech.ErrInvalidConfig
-	}
-	return selection.batch, nil
-}
-
 func readOpenAISpeechConfig(path string) (openaispeech.Config, error) {
 	var cfg openaispeech.Config
 	raw, err := voicetools.ReadRegularFile(context.Background(), path, 32<<10)
@@ -72,7 +61,7 @@ func openAISpeechSecretStore() (secretstore.Store, error) {
 }
 
 func openAISpeechAccount(cfg openaispeech.Config) string {
-	return speechEndpointAccount(cfg.BaseURL, cfg.Protocol)
+	return speechEndpointAccount(cfg.BaseURL, string(cfg.Protocol))
 }
 
 func withProviderCredential(store secretstore.Store, cfg openaispeech.Config, provider speechProvider) (openaispeech.Config, error) {

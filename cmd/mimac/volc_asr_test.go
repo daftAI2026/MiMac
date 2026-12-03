@@ -70,8 +70,23 @@ func TestVolcASRPluginAndCredentials(t *testing.T) {
 	if _, err := readVolcASRCredentials(secrets, other); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatal("different endpoint inherited credentials")
 	}
-	if err := writeVolcASRCredentials(secrets, cfg, volcasr.Credentials{}); err != nil || len(secrets) != 0 {
+	modern := cfg
+	modern.AuthMode = volcasr.AuthAPIKey
+	if _, err := readVolcASRCredentials(secrets, modern); !errors.Is(err, secretstore.ErrNotFound) {
+		t.Fatal("the new authentication mode inherited legacy credentials")
+	}
+	apiKey := volcasr.Credentials{APIKey: "synthetic-volc-key"}
+	if err := writeVolcASRCredentials(secrets, modern, apiKey); err != nil || len(secrets) != 2 {
+		t.Fatal("API key did not get its own entry")
+	}
+	if saved, err := readVolcASRCredentials(secrets, cfg); err != nil || saved != creds {
+		t.Fatal("saving an API key replaced the legacy pair")
+	}
+	if err := writeVolcASRCredentials(secrets, cfg, volcasr.Credentials{}); err != nil || len(secrets) != 1 {
 		t.Fatal("credential pair was not deleted")
+	}
+	if saved, err := readVolcASRCredentials(secrets, modern); err != nil || saved != apiKey {
+		t.Fatal("removing the legacy pair removed the API key")
 	}
 	if err := os.WriteFile(path, []byte(`{"access_token":"unexpected"}`), 0600); err != nil {
 		t.Fatal(err)
@@ -86,13 +101,33 @@ type volcASRTestSource struct{ *hostPCMSource }
 func (volcASRTestSource) Ready(context.Context) (int, error) { return 16000, nil }
 
 func TestVolcASRRouteStreamsDraftsAndSettlesHistory(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthLegacy) })
+	t.Run("api_key", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthAPIKey) })
+}
+
+func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode) {
 	const final = " 完整定稿。 "
+	const resource = "volc.seedasr.sauc.concurrent"
 	var upgrades atomic.Int32
 	serverDone := make(chan struct{})
 	srv := httptest.NewServer(websocket.Handler(func(ws *websocket.Conn) {
 		defer close(serverDone)
 		upgrades.Add(1)
 		_ = ws.SetDeadline(time.Now().Add(5 * time.Second))
+		headers := ws.Request().Header
+		if headers.Get("X-Api-Resource-Id") != resource || headers.Get("X-Api-Request-Id") == "" ||
+			headers.Get("X-Api-Connect-Id") != headers.Get("X-Api-Request-Id") {
+			t.Error("stream setup omitted the selected resource or tracking IDs")
+		}
+		if mode == volcasr.AuthAPIKey {
+			if headers.Get("X-Api-Key") != "test-asr-key" || headers.Get("X-Api-App-Key") != "" ||
+				headers.Get("X-Api-Access-Key") != "" || headers.Get("X-Api-Sequence") != "-1" {
+				t.Error("stream setup used incorrect API Key authentication")
+			}
+		} else if headers.Get("X-Api-App-Key") != "test-app" || headers.Get("X-Api-Access-Key") != "test-token" ||
+			headers.Get("X-Api-Key") != "" || headers.Get("X-Api-Sequence") != "" {
+			t.Error("stream setup used incorrect legacy authentication")
+		}
 		for _, want := range []byte{0x11, 0x21, 0x21, 0x23} {
 			var wire []byte
 			if err := websocket.Message.Receive(ws, &wire); err != nil || len(wire) < 12 || wire[1] != want {
@@ -156,9 +191,15 @@ func TestVolcASRRouteStreamsDraftsAndSettlesHistory(t *testing.T) {
 		t.Fatal("default direct recognition dots did not enable captions")
 	}
 	drafts := make(chan string, 2)
-	selection := cloudSpeechSelection{provider: seedProvider, seed: volcasr.Config{Endpoint: "ws" + strings.TrimPrefix(srv.URL, "http")}}
+	selection := cloudSpeechSelection{provider: seedProvider, seed: volcasr.Config{
+		Endpoint: "ws" + strings.TrimPrefix(srv.URL, "http"), ResourceID: resource, AuthMode: mode,
+	}}
 	keys := speechTestSecrets{}
-	if err := writeVolcASRCredentials(keys, selection.seed, volcasr.Credentials{AppID: "test-app", AccessToken: "test-token"}); err != nil {
+	creds := volcasr.Credentials{AppID: "test-app", AccessToken: "test-token"}
+	if mode == volcasr.AuthAPIKey {
+		creds = volcasr.Credentials{APIKey: "test-asr-key"}
+	}
+	if err := writeVolcASRCredentials(keys, selection.seed, creds); err != nil {
 		t.Fatal(err)
 	}
 	route, err := newVolcASRRoute(1,
@@ -274,7 +315,7 @@ func TestVolcASRSettingsProtectBothFields(t *testing.T) {
 					c.SetTheme(&a.theme)
 					ui.Column(c).FillWidth().Padding(spaceSM).Gap(spaceSM).Children(func() { host.selectedCloudSpeechSettings(c, a, tool) })
 				}, 300, 540, ui.TesterOptions{Dark: dark})
-				for _, label := range []string{"Endpoint", "Resource ID", "App ID", "Access Token"} {
+				for _, label := range []string{"Endpoint", "App ID", "Access Token"} {
 					field, ok := view.AccessByRole(ui.RoleTextField, label)
 					if !ok || field.Offscreen || field.Bounds.W <= 0 || field.Bounds.W > 300 {
 						t.Fatalf("field %q is clipped or inaccessible: %+v", label, field)

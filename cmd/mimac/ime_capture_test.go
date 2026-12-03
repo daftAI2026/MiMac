@@ -334,9 +334,9 @@ func TestIMECaptureReceiverStopSnapshotsPCMAndPreservesProvenance(t *testing.T) 
 			s := &shell{relayPress: p}
 			s.preferencesState.value.KeepDictationText = true
 			fallbackCalls := make(chan []int16, 1)
-			s.relayTranscriber = func(_ context.Context, _ int, pcm []int16) (string, string, error) {
+			s.relayTranscriber = func(_ context.Context, _ int, pcm []int16) (dictationFinal, error) {
 				fallbackCalls <- append([]int16(nil), pcm...)
-				return "停读转写😀", "测试识别", nil
+				return dictationFinal{text: "停读转写😀", recognizer: "测试识别"}, nil
 			}
 			post := make(chan func(), 1)
 			pcm := &audiosession.ReceiverPCM{Token: token, SampleRate: 16000, Samples: []int16{7, -9}, Status: audiosession.PCMHistoryComplete}
@@ -589,9 +589,9 @@ func testIMECaptureRecovery(t *testing.T, receiverErr error, changeFocus func(),
 	}
 	calls := make(chan []int16, 1)
 	const want = "the first spoken segment, followed by the rest"
-	s.relayTranscriber = func(_ context.Context, _ int, pcm []int16) (string, string, error) {
+	s.relayTranscriber = func(_ context.Context, _ int, pcm []int16) (dictationFinal, error) {
 		calls <- append([]int16(nil), pcm...)
-		return want, appleFallbackRecognizerName, nil
+		return dictationFinal{text: want, recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, nil
 	}
 	p.released.Store(true)
 	posts := make(chan func(), 1)
@@ -722,8 +722,8 @@ func TestIMECaptureEmptyDeadlineReplaysCompleteRecording(t *testing.T) {
 				return finalTarget, nil
 			})
 			s.preferencesState.value.KeepDictationText = true
-			s.relayTranscriber = func(_ context.Context, _ int, _ []int16) (string, string, error) {
-				return "synthetic recovered text", appleFallbackRecognizerName, nil
+			s.relayTranscriber = func(_ context.Context, _ int, _ []int16) (dictationFinal, error) {
+				return dictationFinal{text: "synthetic recovered text", recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, nil
 			}
 			post := make(chan func(), 1)
 			s.settleAudioRelay(p, audiosession.Completion{

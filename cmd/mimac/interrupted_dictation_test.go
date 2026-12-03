@@ -330,11 +330,11 @@ func TestInterruptedHistoryReceivesTextWithoutAnEditor(t *testing.T) {
 	history := &historyPress{token: token, id: "this-press", text: true}
 	posted := make(chan func(), 1)
 	host.recoverInterruptedDictationForTool("voice-doubao", history, clip, nil, func() bool { return false },
-		func(_ context.Context, _ int, pcm []int16) (string, string, error) {
+		func(_ context.Context, _ int, pcm []int16) (dictationFinal, error) {
 			if !slices.Equal(clip.Samples, pcm) {
 				t.Error("lost source PCM")
 			}
-			return "完整的句子", appleFallbackRecognizerName, nil
+			return dictationFinal{text: "完整的句子", recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, nil
 		}, func(f func()) { posted <- f })
 	select {
 	case f := <-posted:
@@ -356,8 +356,8 @@ func TestInterruptedRecoveryRespectsAnAlreadyClaimedFinal(t *testing.T) {
 	p := &historyPress{token: token, id: "this-press", text: true}
 	posts := make(chan func(), 1)
 	s.recoverInterruptedDictationForTool("voice-doubao", p, clip, nil, func() bool { return true },
-		func(context.Context, int, []int16) (string, string, error) {
-			return "同一按压的迟到识别", appleFallbackRecognizerName, nil
+		func(context.Context, int, []int16) (dictationFinal, error) {
+			return dictationFinal{text: "同一按压的迟到识别", recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, nil
 		}, func(f func()) { posts <- f })
 	s.acceptDictationFinal(token, p, "已核实的提交", dictationhistory.TranscriptSourceObservedEditor)
 	select {
@@ -393,10 +393,10 @@ func TestRecordedDictationSharesSlotAndSkipsCancelledWork(t *testing.T) {
 	finished := make(chan result, 1)
 	go func() {
 		final, err := transcribeRecordedDictation(context.Background(), gate, audio, dictationhistory.TranscriptSourceFallback,
-			func(context.Context, int, []int16) (string, string, error) {
+			func(context.Context, int, []int16) (dictationFinal, error) {
 				close(inUse)
 				<-release
-				return "兜底文字", appleFallbackRecognizerName, nil
+				return dictationFinal{text: "兜底文字", recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, nil
 			})
 		finished <- result{final, err}
 	}()
@@ -408,9 +408,9 @@ func TestRecordedDictationSharesSlotAndSkipsCancelledWork(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := transcribeRecordedDictation(ctx, gate, audio, dictationhistory.TranscriptSourceManual,
-		func(context.Context, int, []int16) (string, string, error) {
+		func(context.Context, int, []int16) (dictationFinal, error) {
 			t.Error("cancelled manual request started a recognizer")
-			return "", "", nil
+			return dictationFinal{}, nil
 		})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled request err=%v", err)
@@ -425,11 +425,11 @@ func TestRecordedDictationSharesSlotAndSkipsCancelledWork(t *testing.T) {
 		t.Fatal("fallback recognizer hung")
 	}
 	manual, err := transcribeRecordedDictation(context.Background(), gate, audio, dictationhistory.TranscriptSourceManual,
-		func(_ context.Context, rate int, samples []int16) (string, string, error) {
+		func(_ context.Context, rate int, samples []int16) (dictationFinal, error) {
 			if rate != audio.sampleRate || !slices.Equal(samples, audio.samples) {
 				t.Errorf("recognizer received unexpected PCM: %d %v", rate, samples)
 			}
-			return "主动重转写", appleFallbackRecognizerName, nil
+			return dictationFinal{text: "主动重转写", recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, nil
 		})
 	if err != nil || manual.text != "主动重转写" || manual.source != dictationhistory.TranscriptSourceManual ||
 		manual.recognizer != appleFallbackRecognizerName {

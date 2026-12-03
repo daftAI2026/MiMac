@@ -25,8 +25,21 @@ import (
 
 func TestDictationEndToEnd(t *testing.T) {
 	const sentence = "整句定稿"
-	for _, stopped := range []bool{false, true} {
-		t.Run(fmt.Sprintf("receiver_stopped=%t", stopped), func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		stopped  bool
+		provider speechProvider
+	}{
+		{"healthy receiver", false, customProvider},
+		{"stopped receiver with compatible fallback", true, customProvider},
+		{"stopped receiver with ElevenLabs fallback", true, elevenLabsProvider},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stopped := tc.stopped
+			model, field, route := "configured-model", "model", "/v1/audio/transcriptions"
+			if tc.provider == elevenLabsProvider {
+				model, field, route = openaispeech.ElevenLabsDefaultModel, "model_id", "/v1/speech-to-text"
+			}
 			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
@@ -42,19 +55,24 @@ func TestDictationEndToEnd(t *testing.T) {
 				// block comes from the source's physical-release EOF boundary.
 				want := "\x02\x00\xfe\xff\x0b\x00\x07\x00\xf9\xff\x09\x00"
 				if err != nil || len(wav) != 44+len(want) || string(wav[44:]) != want ||
-					r.Method != http.MethodPost || r.URL.Path != "/v1/audio/transcriptions" ||
-					r.FormValue("model") != "configured-model" {
+					r.Method != http.MethodPost || r.URL.Path != route || r.FormValue(field) != model {
 					t.Errorf("unexpected recovery upload: %s %s, %d WAV bytes, %v", r.Method, r.URL.Path, len(wav), err)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				fmt.Fprintf(w, `{"text":%q}`, sentence)
 			}))
 			t.Cleanup(server.Close)
-			config := filepath.Join(t.TempDir(), openAISpeechSettingsFilename)
-			if err := saveOpenAISpeechConfig(config, openaispeech.Config{
-				BaseURL: server.URL + "/v1", Model: "configured-model", UseForDictationFallback: true,
-			}); err != nil {
+			dir := t.TempDir()
+			config := filepath.Join(dir, cloudSpeechSettingsFilename)
+			batch := openaispeech.Config{BaseURL: server.URL + "/v1", Model: model, Protocol: tc.provider.protocol, UseForDictationFallback: true}
+			if err := (cloudSpeechSettings{Provider: tc.provider.key, Batch: map[string]openaispeech.Config{tc.provider.key: batch}}).save(config); err != nil {
 				t.Fatal(err)
+			}
+			keys := speechTestSecrets{}
+			if tc.provider == elevenLabsProvider {
+				if err := writeOpenAISpeechCredential(keys, batch, "synthetic-scribe-key"); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			s := &shell{}
@@ -102,17 +120,20 @@ func TestDictationEndToEnd(t *testing.T) {
 			}
 			s.currentVoiceTool, s.liveAudio.toolID, s.liveAudio.generation = wetypeVoiceToolID, wetypeVoiceToolID, 1
 			var recognitions atomic.Int32
-			s.relayTranscriber = func(ctx context.Context, rate int, pcm []int16) (string, string, error) {
+			s.relayTranscriber = func(ctx context.Context, rate int, pcm []int16) (dictationFinal, error) {
 				recognitions.Add(1)
-				cfg, err := readOpenAISpeechConfig(config)
+				settings, err := loadCloudSpeechSettings(config)
 				if err != nil {
-					return "", "", err
+					return dictationFinal{}, err
 				}
-				if !cfg.UseForDictationFallback || rate != 16000 {
-					return "", "", fmt.Errorf("unexpected fallback config or sample rate: %d", rate)
+				selection, err := settings.selection(dir, settings.provider())
+				if err != nil {
+					return dictationFinal{}, err
 				}
-				text, err := transcribeWithOpenAISpeech(ctx, speechTestSecrets{}, cfg, pcm)
-				return text, openAIFallbackRecognizerName, err
+				if !selection.batch.UseForDictationFallback || rate != 16000 {
+					return dictationFinal{}, fmt.Errorf("unexpected fallback config or sample rate: %d", rate)
+				}
+				return transcribeWithOpenAISpeech(ctx, keys, selection, pcm)
 			}
 			editor := &readyDictationRelay{done: make(chan struct{}), target: true, clipboardHandled: stopped}
 			var history *historyPress
@@ -189,7 +210,7 @@ func TestDictationEndToEnd(t *testing.T) {
 			if stopped {
 				if recognitions.Load() != 1 || requests.Load() != 1 || !slices.Equal(editor.writes, []string{sentence}) ||
 					row.Transcript != sentence || row.TranscriptSource != dictationhistory.TranscriptSourceFallback ||
-					row.TranscriptRecognizer != openAIFallbackRecognizerName || len(sink.writes) != 0 {
+					row.TranscriptRecognizer != tc.provider.name || row.TranscriptPluginID != openAISpeechToolID || len(sink.writes) != 0 {
 					t.Fatalf("fallback: calls %d, requests %d, editor %+v, row %+v",
 						recognitions.Load(), requests.Load(), editor, row)
 				}
