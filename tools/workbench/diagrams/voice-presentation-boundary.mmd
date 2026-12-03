@@ -65,12 +65,16 @@ flowchart TD
     target["未来：可靠目标思考反馈；当前未知保持false"] -.-> thinkEdge
 
     dots --> captionPref{"点阵字幕已开启，且存在有效 Core 会话？"}
-    captionPref -->|Apple / Hex / OpenAI 兼容| providerPartial["接收当前工具的会话文字"]
-    captionPref -->|豆包 / 微信音频路由| markedWatch["DictationRelay：按本次 token 观察当前可编辑字段的组字与焦点"]
+    captionPref -->|Apple / Hex / OpenAI 兼容| providerPartial["音频会话获准时绑定 token，首帧前即可接收草稿"]
+    captionPref -->|外部音频路由的普通听写| markedWatch["DictationRelay：按本次 token 观察当前可编辑字段的组字与焦点"]
     markedWatch -->|新预编辑文字| imeDraft["当前会话的临时字幕"]
     markedWatch -->|焦点离开或标记区清空| clearCaption["立即清空字幕"]
     providerPartial --> caption["屏幕内侧的非激活字幕窗：顶部点阵下方、底部点阵上方"]
     imeDraft --> caption
+    captionPref -->|已接管输入上下文| slotDraft["接收槽确认段与预编辑优先"]
+    slotDraft --> caption
+    slotDraft -->|尚无槽草稿且启用本机补充| localCaption
+    slotDraft -->|接收槽中断| clearCaption
     caption --> panelPolicy
     caption --> firstPaint
     caption --> captionPacing["不重复提交相同文本、位置与透明度；淡出到期停止刷新"]
@@ -78,7 +82,7 @@ flowchart TD
     knownField -->|是| localCaption["本机识别器逐次接手；收尾期间下一按保留有界 PCM，仅输出本次临时字幕"]
     knownField -->|资格未确认或失焦| clearCaption
     clearCaption --> freshDraft["资格恢复后使用新草稿"]
-    localCaption -->|首次读到本次组字时停止补充| imeDraft
+    localCaption -. 有组字时优先显示原生草稿 .-> imeDraft
     localCaption -->|同框或切至可验证的普通输入框，沿用本句音频| caption
     localCaption -->|密码框或资格不明| clearCaption
     clearCaption --> retireDraft["丢弃两种草稿并退役本次已启用的本机识别器；再次核实焦点后只接收新组字"]
@@ -125,7 +129,10 @@ flowchart TD
     repark -->|绑定查询后按最新会话阶段判定布局| hideAgain["将符合该阶段布局的同一录音窗再次移出"]
     hideAgain --> maintain
     maintain -.-> timing["会话收尾统一输出单调微秒分段回执"]
-    repark -->|收尾且同一窗连续离屏| wxRestore["写入前再次确认离屏与停放位置，再归还原位"]
+    repark -->|完成态约 16.7 ms 检查到同窗已知布局| hideAgain
+    repark -->|AX 撤窗通知或 CG 持续离屏| releaseParked["结束观察并释放租约"]
+    repark -->|显式取消| releaseParked
+    repark -->|使用位置恢复的适配器且连续离屏| restore["写入前再次确认离屏与停放位置，再归还原位"]
     repark -->|身份变化或不支持的布局| releaseLease["停止重停放；不覆盖外部位置"]
     imeOwnsText -->|旧框正文可核实且焦点已切换| moveVerified["按已观察组字和 UTF-16 插入范围核对；点击改光标不抹除正文证据"]
     moveVerified -->|原框可撤销且目标仍有效| ownedResult

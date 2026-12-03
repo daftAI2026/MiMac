@@ -12,10 +12,11 @@ flowchart LR
     capture -->|统一会话令牌| recognition
     capture -->|松键与源 EOF| middle
     recognition -->|文本事件| middle
-    middle -->|已确认停读或接收槽失焦| fallback
-    fallback -->|完整转写，按确认前缀对齐| middle
+    middle -->|接收槽中断、空槽或未定稿，且有同轮完整录音| fallback
+    fallback -->|完整转写，按确认前缀对齐并记录来源| middle
+    fallback -->|接收槽交付归属未知| copy
     middle -->|只读投影| hud
     middle -->|唯一终稿| history
-    middle -->|终稿与已验证的归属| delivery
+    middle -->|完整接收槽定稿或其他可证归属| delivery
     delivery -->|保护输入或目标不可写| copy
     delivery -->|文字由外部输入法写入| observer

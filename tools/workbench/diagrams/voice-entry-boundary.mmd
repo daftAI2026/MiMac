@@ -12,8 +12,10 @@ flowchart TD
     arm -->|准备失败| request
     arm -->|准备完成| receive["当前令牌接收预编辑与替换；预编辑投影到点阵字幕"]
     receive --> request
-    receive -->|失焦| seal["封存接收器并退让焦点；保留已确认文字供复制"]
-    receive -->|音频完成、结束动作已发且收到替换| close["封存接收器并销毁接收窗"]
+    receive -->|中断或等待结束仍缺定稿| seal["封存接收器并退让焦点"]
+    seal -->|同轮松键及完整 PCM| replay["补转写并保存实际识别器"]
+    replay --> copy
+    receive -->|音频完成、结束动作已发且槽内有完整定稿| close["封存接收器并销毁接收窗"]
     close -->|原字段与选区仍匹配| text
     close -->|无法确认焦点归还| copy
     close --> history["按冻结工具归属保存已确认原文"]
