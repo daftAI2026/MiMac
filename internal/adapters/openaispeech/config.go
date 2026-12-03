@@ -14,7 +14,9 @@ import (
 const (
 	SampleRate           = 16000
 	DefaultBaseURL       = "https://api.openai.com/v1"
-	DefaultModel         = "gpt-transcribe"
+	DefaultModel         = "gpt-4o-transcribe"
+	DeepgramBaseURL      = "https://api.deepgram.com/v1"
+	DeepgramDefaultModel = "nova-3"
 	DefaultTimeout       = 60 * time.Second
 	defaultMaxAudioBytes = 120 * SampleRate * 2
 	maxAudioBytes        = 24 << 20
@@ -33,7 +35,12 @@ var (
 	ErrSessionEnded  = errors.New("transcription: audio session ended")
 )
 
+type Protocol string
+
+const ProtocolDeepgram Protocol = "deepgram"
+
 type Config struct {
+	Protocol                Protocol      `json:"protocol,omitempty"`
 	BaseURL                 string        `json:"base_url,omitempty"`
 	Model                   string        `json:"model,omitempty"`
 	Language                string        `json:"language,omitempty"`
@@ -52,10 +59,22 @@ func (c Config) Normalize() (Config, error) {
 	c.Model = strings.TrimSpace(c.Model)
 	c.Language = strings.TrimSpace(c.Language)
 	c.Prompt = strings.TrimSpace(c.Prompt)
+	baseURL, model := DefaultBaseURL, DefaultModel
+	switch c.Protocol {
+	case "":
+	case ProtocolDeepgram:
+		baseURL, model = DeepgramBaseURL, DeepgramDefaultModel
+	default:
+		return Config{}, ErrInvalidConfig
+	}
 	if c.BaseURL == "" {
-		c.BaseURL = DefaultBaseURL
+		c.BaseURL = baseURL
 	}
 	if c.Model == "" {
+		c.Model = model
+	}
+	// Migrate the former default model alias only for the OpenAI endpoint.
+	if c.BaseURL == DefaultBaseURL && c.Model == "gpt-transcribe" && c.Protocol == "" {
 		c.Model = DefaultModel
 	}
 	if c.Timeout == 0 {

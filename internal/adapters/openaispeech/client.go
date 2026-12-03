@@ -75,7 +75,12 @@ func (c *Client) transcribe(ctx context.Context, pcm []byte) (string, error) {
 	if err != nil {
 		return "", transportError(ctx)
 	}
-	text, err := parseTranscript(response.Header.Get("Content-Type"), raw)
+	var text string
+	if c.config.Protocol == ProtocolDeepgram {
+		text, err = parseDeepgramTranscript(raw)
+	} else {
+		text, err = parseTranscript(response.Header.Get("Content-Type"), raw)
+	}
 	// Some compatible gateways reflect request data in their responses.
 	if c.config.APIKey != "" && strings.Contains(text, c.config.APIKey) {
 		return "", ErrResponse
@@ -84,6 +89,9 @@ func (c *Client) transcribe(ctx context.Context, pcm []byte) (string, error) {
 }
 
 func (c *Client) request(ctx context.Context, pcm []byte) (*http.Request, error) {
+	if c.config.Protocol == ProtocolDeepgram {
+		return c.deepgramRequest(ctx, pcm)
+	}
 	var framing bytes.Buffer
 	writer := multipart.NewWriter(&framing)
 	for _, field := range []struct{ name, value string }{

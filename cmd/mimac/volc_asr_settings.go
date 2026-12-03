@@ -26,6 +26,7 @@ func (s *shell) volcASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 	}
 	draft := s.volcASRDraft
 	busy := tool.busy || s.speechConfigurationBusy()
+	s.speechProviderMenu(c, a, seedProvider, busy)
 	for _, field := range []struct {
 		label, placeholder string
 		value              *string

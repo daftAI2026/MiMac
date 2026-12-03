@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -19,7 +17,7 @@ import (
 const openAISpeechSettingsFilename = "openai-speech.json"
 
 var (
-	errOpenAISpeechKeyMissing = errors.New("transcription: API key is required for the default endpoint")
+	errOpenAISpeechKeyMissing = errors.New("transcription: credential is required for this provider")
 	errOpenAISpeechKeychain   = errors.New("transcription: API key could not be accessed")
 )
 
@@ -71,8 +69,7 @@ func openAISpeechSecretStore() (secretstore.Store, error) {
 }
 
 func openAISpeechAccount(cfg openaispeech.Config) string {
-	digest := sha256.Sum256([]byte(cfg.BaseURL))
-	return hex.EncodeToString(digest[:])
+	return speechEndpointAccount(cfg.BaseURL, cfg.Protocol)
 }
 
 func withOpenAISpeechCredential(store secretstore.Store, cfg openaispeech.Config) (openaispeech.Config, error) {
@@ -89,7 +86,7 @@ func withOpenAISpeechCredential(store secretstore.Store, cfg openaispeech.Config
 	default:
 		return openaispeech.Config{}, errOpenAISpeechKeychain
 	}
-	if cfg.APIKey == "" && cfg.BaseURL == openaispeech.DefaultBaseURL {
+	if cfg.APIKey == "" && batchSpeechProvider(cfg) != customProvider {
 		return openaispeech.Config{}, errOpenAISpeechKeyMissing
 	}
 	return cfg, nil

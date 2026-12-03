@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -67,8 +65,7 @@ func volcASRSecretStore() (secretstore.Store, error) {
 }
 
 func volcASRAccount(cfg volcasr.Config) string {
-	digest := sha256.Sum256([]byte(cfg.Endpoint))
-	return hex.EncodeToString(digest[:])
+	return speechEndpointAccount(cfg.Endpoint, "")
 }
 
 func readVolcASRCredentials(store secretstore.Store, cfg volcasr.Config) (volcasr.Credentials, error) {

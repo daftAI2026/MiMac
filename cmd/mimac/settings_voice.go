@@ -8,10 +8,14 @@ import (
 	"mimac.local/mimac/internal/voicetools"
 )
 
+func (s *shell) pendingBatchSpeechProvider(tool *voiceTool) bool {
+	return tool.id == openAISpeechToolID && s.openAISpeechDraft != nil && s.openAISpeechDraft.selectOnSave
+}
+
 func (s *shell) voiceSettings(c *ui.Context, a appearance, scroll *ui.ScrollState) {
 	enabled := make([]*voiceTool, 0, len(s.tools))
 	for _, tool := range s.tools {
-		if tool.active {
+		if tool.active || s.pendingBatchSpeechProvider(tool) {
 			enabled = append(enabled, tool)
 		}
 	}
@@ -64,6 +68,8 @@ func (s *shell) voiceSettings(c *ui.Context, a appearance, scroll *ui.ScrollStat
 func (s *shell) voiceToolChoice(c *ui.Context, a appearance, tool *voiceTool, selected bool) {
 	settingsGroup(c, a, func() {
 		ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowInset, 0).Gap(spaceSM).Children(func() {
+			editingProvider := s.openAISpeechDraft != nil && s.openAISpeechDraft.selectOnSave
+			pendingProvider := s.pendingBatchSpeechProvider(tool)
 			ui.Row(c).FillWidth().MinWidth(0).MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
 				s.voiceToolArtwork(c, a, tool)
 				ui.Text(c, tool.name).FontSize(a.fonts.body).FontWeight(600).Grow(1).MinWidth(0)
@@ -81,7 +87,7 @@ func (s *shell) voiceToolChoice(c *ui.Context, a appearance, tool *voiceTool, se
 				if selected {
 					label = "当前工具"
 				}
-				button := appButton(c, a, label, (selected && tool.requiredInputSource == nil) || s.toolLoadFailed).Label(label + "：" + tool.name)
+				button := appButton(c, a, label, (selected && tool.requiredInputSource == nil) || s.toolLoadFailed || pendingProvider).Label(label + "：" + tool.name)
 				if button.Clicked() && (!selected || tool.requiredInputSource != nil) && !s.toolLoadFailed {
 					if err := s.selectVoiceTool(tool); err != nil && s.toolError == "" {
 						s.toolError = "无法切换语音工具"
@@ -92,7 +98,7 @@ func (s *shell) voiceToolChoice(c *ui.Context, a appearance, tool *voiceTool, se
 			ui.Row(c).FillWidth().MinWidth(0).MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
 				ui.Text(c, voiceToolStatus(tool)).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus).Grow(1).MinWidth(0)
 				label := "重新读取"
-				disabled := tool.busy
+				disabled := tool.busy || !tool.active
 				if tool.prepareAssets != nil {
 					label = "重新检查"
 					if tool.snapshot.State == voicetools.ConfigMissing {
@@ -129,7 +135,7 @@ func (s *shell) voiceToolChoice(c *ui.Context, a appearance, tool *voiceTool, se
 					}
 				}
 			})
-			if selected {
+			if pendingProvider || selected && !(tool.id == volcASRToolID && editingProvider) {
 				s.voiceToolDetails(c, a, tool)
 			}
 		})
