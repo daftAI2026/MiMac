@@ -24,8 +24,17 @@ func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 		}
 	}
 	sectionLine(c, a)
-	ui.Row(c).FillWidth().MinWidth(0).MinHeight(settingsRowHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
-		ui.Text(c, "识别模型").MinWidth(labelColumnWidth).Shrink(0).SingleLine().FontSize(a.fonts.body)
+	ui.Column(c).FillWidth().MinWidth(0).Gap(spaceXS).Children(func() {
+		ui.Row(c).FillWidth().MinWidth(0).MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
+			ui.Text(c, "识别模型").Grow(1).MinWidth(0).FontSize(a.fonts.body)
+			if appButton(c, a, "打开模型目录", tool.busy || !filepath.IsAbs(snapshot.SettingsPath)).Clicked() {
+				s.toolError = ""
+				if err := os.MkdirAll(snapshot.SettingsPath, 0700); err != nil || mygo.Shell.OpenPath(snapshot.SettingsPath) != nil {
+					s.toolError = "无法打开模型目录"
+				}
+				c.Invalidate()
+			}
+		})
 		disabled := len(snapshot.Models) == 0 || tool.busy || s.speechConfigurationBusy()
 		icon := s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize)
 		appMenuButton(c, a, label, disabled, icon, func(menu *ui.Menu) {
@@ -41,14 +50,7 @@ func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 					c.Invalidate()
 				}
 			}
-		}).Grow(1).MinWidth(0).Label("选择离线识别模型")
-		if appButton(c, a, "打开模型目录", tool.busy || !filepath.IsAbs(snapshot.SettingsPath)).Clicked() {
-			s.toolError = ""
-			if err := os.MkdirAll(snapshot.SettingsPath, 0700); err != nil || mygo.Shell.OpenPath(snapshot.SettingsPath) != nil {
-				s.toolError = "无法打开模型目录"
-			}
-			c.Invalidate()
-		}
+		}).FillWidth().MinWidth(0).Label("选择离线识别模型：" + label)
 	})
 }
 

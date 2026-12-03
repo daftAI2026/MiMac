@@ -35,7 +35,7 @@ func TestLocalASRSettingsChooseInstalledModelAndPreserveChoice(t *testing.T) {
 	a := appAppearance(false, 0)
 	s.navigationSymbols = map[symbolKey]*ui.Bitmap{{name: "chevron.up.chevron.down", size: accessoryIconSize}: nil}
 	view := ui.NewTester(func(c *ui.Context) { s.localASRSettings(c, a, tool) }, 485, 94)
-	if err := view.Click("选择离线识别模型"); err != nil {
+	if err := view.Click("选择离线识别模型：选择模型"); err != nil {
 		t.Fatal(err)
 	}
 	if got := view.Menu(); !slices.Equal(got, []string{"first", "second"}) {
