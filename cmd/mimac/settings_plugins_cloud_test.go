@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/volcasr"
 )
@@ -100,5 +102,50 @@ func TestCloudSpeechSaveRestoresKeychainIfSettingsWriteFails(t *testing.T) {
 	if err := saveCloudSpeechConfiguration(filepath.Join(dir, "cloud.json"), settings, keys, "existing", "replacement"); err != nil ||
 		keys["existing"] != "replacement" {
 		t.Fatalf("one save did not commit settings and credentials: %v", err)
+	}
+}
+
+func TestCloudSettingsKeepsAdjacentToolsAndAlignsLeadingHeading(t *testing.T) {
+	cloud := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", kind: voiceRecognition, active: true}
+	apple := &voiceTool{id: "fixture-apple", name: "Apple 语音识别", kind: voiceRecognition, active: true}
+	offline := &voiceTool{id: "fixture-offline", name: "本机离线语音识别", kind: voiceRecognition, active: true}
+	for _, dark := range []bool{false, true} {
+		for _, size := range []int{-1, 0, 1} {
+			t.Run(fmt.Sprintf("dark=%t/size=%d", dark, size), func(t *testing.T) {
+				cfg, _ := (volcasr.Config{}).Normalize()
+				selected := cloudSpeechSelection{provider: seedProvider, seed: cfg}
+				a := appAppearance(dark, size)
+				host := &shell{page: pageVoice,
+					voiceToolsState:   voiceToolsState{tools: []*voiceTool{apple, cloud, offline}, currentVoiceTool: cloud.id},
+					openAISpeechDraft: &openAISpeechSettingsDraft{original: selected, editing: selected}}
+				host.preferencesState.value.TextSize = size
+				host.navigationSymbols = headlessSettingsSymbols(dark, a.theme.TextMuted)
+				view := ui.NewTesterWith(host.settings, windowMinWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
+				sidebar, ok := view.AccessByRole(ui.RoleTab, string(pageHistory))
+				if !ok {
+					t.Fatal("History row missing")
+				}
+				assertSettingsHeadingCenter(t, view, "语音识别", sidebar.Bounds)
+				group := func(label string) ui.Rect {
+					t.Helper()
+					card, ok := view.AccessByRole(ui.RoleGroup, label)
+					if !ok || card.Offscreen {
+						t.Fatalf("card %q missing or offscreen", label)
+					}
+					return card.Bounds
+				}
+				left := group("Apple 语音识别选项")
+				right := group("云端语音供应商选项")
+				below := group("本机离线语音识别选项")
+				if left.Y != right.Y || left.X+left.W+sectionGap != right.X || left.W != right.W ||
+					below.X != left.X || below.Y != left.Y+left.H+sectionGap {
+					t.Fatalf("tool card positions: Apple=%v Cloud=%v Offline=%v", left, right, below)
+				}
+				endpoint, ok := view.AccessByRole(ui.RoleTextField, "Endpoint")
+				if !ok || endpoint.Offscreen || endpoint.Bounds.H <= controlHeight*2 || endpoint.Bounds.X+endpoint.Bounds.W > right.X+right.W {
+					t.Fatalf("default Seed endpoint did not wrap inside its column: %+v", endpoint)
+				}
+			})
+		}
 	}
 }

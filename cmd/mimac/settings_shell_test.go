@@ -68,8 +68,23 @@ func TestSettingsWorkspaceEdges(t *testing.T) {
 				}
 				return
 			}
-			assertSettingsCardEdge(t, view, a, int(sidebarWidth+2*settingsPaneInset), first.Bounds.Y)
+			cardTop := first.Bounds.Y
+			title := map[settingsPage]string{pageVoice: "应用语音", pagePlugins: "系统插件"}[page]
+			if title != "" {
+				assertSettingsHeadingCenter(t, view, title, first.Bounds)
+				cardTop += first.Bounds.H
+			}
+			assertSettingsCardEdge(t, view, a, int(sidebarWidth+2*settingsPaneInset), cardTop)
 		})
+	}
+}
+
+func assertSettingsHeadingCenter(t *testing.T, view *ui.Tester, title string, sidebar ui.Rect) {
+	t.Helper()
+	heading, ok := view.AccessByRole(ui.RoleHeading, title)
+	if !ok || heading.Bounds.Y+heading.Bounds.H/2 != sidebar.Y+sidebar.H/2 {
+		t.Fatalf("%q heading center = %.1f pt, sidebar text center = %.1f pt", title,
+			heading.Bounds.Y+heading.Bounds.H/2, sidebar.Y+sidebar.H/2)
 	}
 }
 
@@ -84,7 +99,7 @@ func assertSettingsCardEdge(t *testing.T, view *ui.Tester, a appearance, x int, 
 			break
 		}
 	}
-	t.Logf("first card Y = %d pt, first sidebar row Y = %.1f pt", firstCardY, want)
+	t.Logf("first card Y = %d pt, expected edge Y = %.1f pt", firstCardY, want)
 	if float32(firstCardY) != want {
 		t.Fail()
 	}
@@ -328,7 +343,7 @@ func TestSettingsScrollTransitionUsesSharedHeaderAndInsets(t *testing.T) {
 			view := ui.NewTesterWith(func(c *ui.Context) {
 				c.SetTheme(&a.theme)
 				ui.Box(c).Fill().Children(func() {
-					settingsScroll(c, pageDevice, &scroll, false, func() {
+					settingsScroll(c, pageDevice, &scroll, func() {
 						ui.Box(c).FillWidth().Height(900).Background(base).Role(ui.RoleGroup).Label("Scrolling content").
 							Draw(func(p *ui.Painter, bounds ui.Rect) {
 								for x := bounds.X + 100; x < bounds.X+200; x += 8 {

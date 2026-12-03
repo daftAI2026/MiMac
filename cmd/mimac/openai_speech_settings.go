@@ -76,10 +76,9 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 				transcriptField(c, a, "提示词", "可选", &cfg.Prompt, 4096, false, busy)
 			}
 			sectionLine(c, a)
-			transcriptRow(c, a, "输入法故障兜底", func() {
-				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-					ui.Switch(c, &cfg.UseForDictationFallback).Label("输入法故障兜底").Disabled(busy || destinationChanged)
-				})
+			ui.Row(c).FillWidth().MinHeight(settingsRowHeight).Gap(spaceSM).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "输入法故障兜底").FontSize(a.fonts.body).Grow(1)
+				ui.Switch(c, &cfg.UseForDictationFallback).Label("输入法故障兜底").Disabled(busy || destinationChanged).Shrink(0)
 			})
 		}
 	})
@@ -135,8 +134,8 @@ func transcriptGroup(c *ui.Context, a appearance, title string, render func()) {
 
 func transcriptRow(c *ui.Context, a appearance, label string, control func()) {
 	ui.Row(c).FillWidth().MinHeight(settingsRowHeight).AlignItems(ui.Center).Gap(spaceMD).Children(func() {
-		ui.Text(c, label).FontSize(a.fonts.body).Grow(1).Basis(0).MinWidth(0)
-		ui.Column(c).Grow(3).Basis(0).MinWidth(0).Padding(spaceXS, 0).Children(control)
+		ui.Text(c, label).FontSize(a.fonts.body).Width(labelColumnWidth).Shrink(0)
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(spaceXS, 0).Children(control)
 	})
 }
 
@@ -147,11 +146,16 @@ func transcriptField(c *ui.Context, a appearance, label, placeholder string, val
 
 func transcriptInputRow(c *ui.Context, a appearance, label, placeholder string, value *string, limit int, protected, disabled bool) {
 	transcriptRow(c, a, label, func() {
-		input := ui.TextInput(c.Key(label), value).Label(label).Placeholder(placeholder).MaxLength(limit).
-			FontSize(a.fonts.body).MinHeight(controlHeight).FillWidth().Disabled(disabled)
+		var input ui.Element
 		if protected {
-			input.Password()
+			input = ui.TextInput(c.Key(label), value).Password()
+		} else {
+			input = ui.TextArea(c.Key(label), value).Lines(1, 5).OnTextKey(func(key ui.TextKey) bool {
+				return key.Key == ui.KeyEnter
+			})
 		}
+		input.Label(label).Placeholder(placeholder).MaxLength(limit).
+			FontSize(a.fonts.body).MinHeight(controlHeight).FillWidth().Disabled(disabled)
 	})
 }
 

@@ -88,11 +88,11 @@ func (s *shell) settings(c *ui.Context) {
 				s.mappingSettings(c, a)
 			})
 		case pageDevice:
-			settingsScroll(c, s.page, scroll, false, func() { s.deviceSettings(c, a) })
+			settingsScroll(c, s.page, scroll, func() { s.deviceSettings(c, a) })
 		case pageVoice:
 			s.voiceSettings(c, a, scroll)
 		case pagePlugins:
-			settingsScroll(c, s.page, scroll, true, func() { s.pluginSettings(c, a) })
+			settingsScroll(c, s.page, scroll, func() { s.pluginSettings(c, a) })
 		}
 	})
 }

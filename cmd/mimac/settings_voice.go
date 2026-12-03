@@ -16,7 +16,7 @@ func (s *shell) voiceSettings(c *ui.Context, a appearance, scroll *ui.ScrollStat
 		}
 	}
 
-	settingsScroll(c, pageVoice, scroll, len(enabled) > 0, func() {
+	settingsScroll(c, pageVoice, scroll, func() {
 		showError := func() {
 			if s.toolError != "" {
 				ui.Text(c, s.toolError).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
@@ -40,7 +40,7 @@ func (s *shell) voiceSettings(c *ui.Context, a appearance, scroll *ui.ScrollStat
 		first := true
 		for _, kind := range []voiceToolKind{voiceInputMethod, voiceRecognition, voiceApplication} {
 			cards := make([]func(), 0, len(enabled))
-			var expandedCloud *voiceTool
+			expandedCloud := false
 			for _, tool := range enabled {
 				if voiceToolSettingsKind(tool) != kind {
 					continue
@@ -48,18 +48,20 @@ func (s *shell) voiceSettings(c *ui.Context, a appearance, scroll *ui.ScrollStat
 				tool := tool
 				selected := tool.id == s.currentVoiceTool
 				if selected && tool.id == openAISpeechToolID {
-					expandedCloud = tool
-					continue
+					expandedCloud = true
 				}
 				cards = append(cards, func() { s.voiceToolChoice(c, a, tool, selected) })
 			}
-			if len(cards) == 0 && expandedCloud == nil {
+			if len(cards) == 0 {
 				continue
 			}
 
-			settingsSection(c, a, string(kind), first, cards...)
-			if expandedCloud != nil {
-				s.selectedCloudSpeechSettings(c, a, expandedCloud)
+			if expandedCloud {
+				settingsSectionContent(c, a, string(kind), first, func() {
+					voiceToolColumns(c, string(kind), cards)
+				})
+			} else {
+				settingsSection(c, a, string(kind), first, cards...)
 			}
 			if first {
 				showError()
@@ -69,9 +71,27 @@ func (s *shell) voiceSettings(c *ui.Context, a appearance, scroll *ui.ScrollStat
 	})
 }
 
+// Keep the usual column assignment while the selected card grows. Each
+// column stacks independently so neighboring tools stay near the section title.
+func voiceToolColumns(c *ui.Context, title string, cards []func()) {
+	ui.Row(c).FillWidth().MinWidth(0).Gap(sectionGap).AlignItems(ui.Start).Children(func() {
+		for column := range 2 {
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(sectionGap).Children(func() {
+				for card := column; card < len(cards); card += 2 {
+					cards[card]()
+				}
+			})
+		}
+	}).Role(ui.RoleGroup).Label(title + "列表")
+}
+
 func (s *shell) voiceToolChoice(c *ui.Context, a appearance, tool *voiceTool, selected bool) {
 	if tool.id == openAISpeechToolID {
-		s.cloudSpeechChoice(c, a, tool, selected)
+		if selected {
+			s.selectedCloudSpeechSettings(c, a, tool)
+		} else {
+			s.cloudSpeechChoice(c, a, tool, false)
+		}
 		return
 	}
 	settingsGroup(c, a, func() {
