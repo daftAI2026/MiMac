@@ -3,16 +3,27 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/ebitengine/purego/cstrings"
+	"github.com/ebitengine/purego/objc"
 	"mimac.local/mimac/internal/adapters/textoutput"
+	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictationhistory"
 	"mimac.local/mimac/internal/platform/runningapp"
 )
 
@@ -77,6 +88,91 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 		return fixtureResult{}
 	}
 
+	for _, destination := range []string{"textview", "window"} {
+		t.Run("empty deadline/"+destination, func(t *testing.T) {
+			baseline := command(t, "reset", destination)
+			front, err := runningapp.FrontmostPID()
+			if err != nil || front != int32(pid) || baseline.TextView != "L|old|R" || baseline.WindowEditor != (editor{}) {
+				t.Fatalf("fixture not ready: pid=%d err=%v baseline=%+v", front, err, baseline)
+			}
+			if destination == "window" {
+				target, err := textoutput.CaptureFinalDictationTarget()
+				if target != nil {
+					_ = target.Close()
+				}
+				if !errors.Is(err, textoutput.ErrNotEditable) {
+					t.Fatalf("expected opaque AX window target: %v", err)
+				}
+			}
+			origin, err := textoutput.CaptureIMEDictationFocus(int32(pid))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer origin.Close()
+			before := nativeFixtureClipboardDigest(t)
+
+			token := xiaomiRouteSessionToken(t, 1)
+			keyboardHeld := true
+			r := newIMECaptureRelay(token, origin, func() bool {
+				front, err := runningapp.FrontmostPID()
+				return err == nil && front == int32(pid)
+			}, func(fn func()) { fn() })
+			r.panel = func() { keyboardHeld = false }
+			r.ownsKeyboard = func() bool { return keyboardHeld }
+			t.Cleanup(r.Stop)
+			const final = "合成兜底验收"
+			s := &shell{stagedIMECapture: r}
+			s.preferencesState.value.KeepDictationText = true
+			p := &historyPress{token: token, id: "empty", text: true}
+			s.beginDictationRelay(p)
+			if !r.sink.Arm() {
+				t.Fatal("could not arm empty slot")
+			}
+			p.released.Store(true)
+			s.beginIMECaptureFinish(token)(nil)
+			s.relayTranscriber = func(_ context.Context, rate int, pcm []int16) (string, string, error) {
+				if rate != 16000 || !slices.Equal(pcm, []int16{11, 22, 33}) {
+					return "", "", errors.New("fallback did not receive the complete synthetic source")
+				}
+				return final, appleFallbackRecognizerName, nil
+			}
+			post := make(chan func(), 1)
+			s.settleAudioRelay(p, audiosession.Completion{
+				Event: bridge.SourceDrained(token), SourceFinished: true, SourcePCMRead: true,
+				Recording: &audiosession.ReceiverPCM{
+					Token: token, SampleRate: 16000, Samples: []int16{11, 22, 33}, Status: audiosession.PCMHistoryComplete,
+				},
+			}, func(fn func()) { post <- fn })
+			select {
+			case fn := <-post:
+				fn()
+			case <-time.After(10 * time.Second):
+				t.Fatal("empty slot did not settle")
+			}
+			if keyboardHeld || !r.heldToDeadline || p.pendingFinal.source != dictationhistory.TranscriptSourceFallback ||
+				s.uninsertedDictation != "" {
+				t.Fatalf("deadline held=%t sealed=%t history=%s copy=%q",
+					keyboardHeld, r.heldToDeadline, p.pendingFinal.source, s.uninsertedDictation)
+			}
+			if got := s.completeAudioRelay(p, dictationFinal{text: final}, true, false); got != relaySuperseded {
+				t.Fatalf("repeat settlement: %v", got)
+			}
+			// A late producer reply cannot edit the sealed slot.
+			r.sink.ReplaceText(nil, final)
+			wantText, wantWindow := "L|"+final+"|R", (editor{})
+			if destination == "window" {
+				wantText, wantWindow = baseline.TextView, editor{Text: final, Pastes: 1, Down: 1, Up: 1}
+			}
+			if got := command(t, "snapshot", destination); got.TextView != wantText || got.WindowEditor != wantWindow {
+				t.Fatalf("expected exactly one final write: %+v", got)
+			}
+			if nativeFixtureClipboardDigest(t) != before {
+				t.Fatal("clipboard did not match its baseline")
+			}
+			t.Log("empty slot deadline, exact final once, other editor unchanged, clipboard matched baseline")
+		})
+	}
+
 	for _, destination := range []string{"window", "secure", "button"} {
 		t.Run(destination, func(t *testing.T) {
 			command(t, "reset", "window")
@@ -95,7 +191,7 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 			if err := origin.Close(); err != nil {
 				t.Fatal(err)
 			}
-			testIMECaptureRecovery(t, false, func() {
+			testIMECaptureRecovery(t, nil, func() {
 				command(t, "focus", destination)
 				if destination == "window" {
 					strict, err := textoutput.CaptureFinalDictationTarget()
@@ -114,4 +210,37 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Hash the ordered pasteboard flavors in memory. No clipboard content or
+// digest is written to the test output.
+func nativeFixtureClipboardDigest(t *testing.T) [32]byte {
+	t.Helper()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(objc.RegisterName("new"))
+	defer pool.Send(objc.RegisterName("drain"))
+	board := objc.ID(objc.GetClass("NSPasteboard")).Send(objc.RegisterName("generalPasteboard"))
+	generation := objc.Send[int](board, objc.RegisterName("changeCount"))
+	items := board.Send(objc.RegisterName("pasteboardItems"))
+	h := sha256.New()
+	for i := range objc.Send[int](items, objc.RegisterName("count")) {
+		item := items.Send(objc.RegisterName("objectAtIndex:"), i)
+		types := item.Send(objc.RegisterName("types"))
+		for j := range objc.Send[int](types, objc.RegisterName("count")) {
+			kind := types.Send(objc.RegisterName("objectAtIndex:"), j)
+			data := item.Send(objc.RegisterName("dataForType:"), kind)
+			if data == 0 {
+				t.Fatal("unreadable clipboard flavor")
+			}
+			length := objc.Send[int](data, objc.RegisterName("length"))
+			ptr := objc.Send[*byte](data, objc.RegisterName("bytes"))
+			_, _ = fmt.Fprintf(h, "%d/%d/%q/%d:", i, j, cstrings.NSStringToString(kind), length)
+			_, _ = h.Write(unsafe.Slice(ptr, length))
+		}
+	}
+	if objc.Send[int](board, objc.RegisterName("changeCount")) != generation {
+		t.Fatal("clipboard changed during snapshot")
+	}
+	return [32]byte(h.Sum(nil))
 }

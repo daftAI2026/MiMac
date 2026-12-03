@@ -75,6 +75,7 @@ func (s *shell) beginDictationRelay(p *historyPress) {
 		p.capture, p.relay = r, r
 		r.released = p.released.Load
 		r.current = func() bool { return s.relayPress == p && !s.closing }
+		r.recoverySink = s.ownedDictationDelivery(r, captureRecoveryDictationTarget)
 		r.draft = func(confirmed, tentative string) {
 			if !p.released.Load() {
 				// A slot edit has already passed the bound context guard.
@@ -130,6 +131,11 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		return
 	}
 	receiverStopped := errors.Is(c.Err, errCompatReceiverStopped)
+	if p.capture != nil {
+		// Reuse the source runtime's receiver-loss classification. It may
+		// finish a healthy recording even when the target switched input UID.
+		receiverStopped = retainSourceAfterReceiverLoss(c.Err)
+	}
 	eligible := c.SourceFinished && !c.CleanupFailed && (c.Err == nil || receiverStopped)
 	if p.capture != nil {
 		p.capture.sourceEOF = eligible && c.SourcePCMRead &&
@@ -161,7 +167,11 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		select {
 		case <-p.relay.Done():
 		case <-timer.C:
-			p.relay.Stop()
+			if p.capture != nil {
+				p.capture.stop(true)
+			} else {
+				p.relay.Stop()
+			}
 			<-p.relay.Done()
 		}
 		var final dictationFinal

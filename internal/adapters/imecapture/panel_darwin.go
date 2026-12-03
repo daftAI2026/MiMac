@@ -37,9 +37,9 @@ func activeContext(window *mygo.Window) objc.ID {
 	return context
 }
 
-// OpenPanel and the returned closer belong to the MyGo owner thread.
+// OpenPanel, the closer and the ownership check belong to the MyGo owner thread.
 // validate must confirm the expected foreground process and input source.
-func OpenPanel(sink *Sink, validate func() bool, interrupt func(string), shortcutEvent func(uintptr) bool) func() {
+func OpenPanel(sink *Sink, validate func() bool, interrupt func(string), shortcutEvent func(uintptr) bool) (closePanel func(), ownsKeyboard func() bool) {
 	window := mygo.NewWindow(mygo.WindowOptions{
 		Title: "MiMac Input Method Capture", Width: 48, Height: 24, Hidden: true,
 		Panel: true, Frameless: true, Transparent: true, Opacity: 0.01, IgnoreMouseEvents: true,
@@ -75,14 +75,14 @@ func OpenPanel(sink *Sink, validate func() bool, interrupt func(string), shortcu
 	context := activeContext(window)
 	if monitor == 0 || context == 0 || !validate() {
 		close()
-		return nil
+		return nil, nil
 	}
 	// A key panel's current context can still receive plain text on the first
 	// key. Explicitly activate the capture client before accepting IME edits.
 	send[objc.ID](context, "activate")
 	if activeContext(window) != context || !validate() || !sink.Arm() {
 		close()
-		return nil
+		return nil, nil
 	}
-	return close
+	return close, func() bool { return activeContext(window) == context }
 }

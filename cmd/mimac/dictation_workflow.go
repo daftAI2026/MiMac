@@ -35,8 +35,8 @@ func captureRecoveryDictationTarget() (finalDictationTarget, error) {
 	return textoutput.CaptureOwnedDeliveryTarget()
 }
 
-// The panel has already returned the keyboard. Sample focus here, then let
-// Layer 4 verify that same focus and selection at the actual write.
+// Bind Layer 4 after the panel has returned the keyboard to the original
+// field. Layer 4 rechecks its own focus and selection at the actual write.
 func (s *shell) ownedDictationDelivery(r *imeCaptureRelay, capture func() (finalDictationTarget, error)) dictation.DeliverySink {
 	return dictation.DeliveryFunc(func(ctx context.Context, req dictation.OwnedText) dictation.DeliveryResult {
 		press := s.relayPress
@@ -44,11 +44,21 @@ func (s *shell) ownedDictationDelivery(r *imeCaptureRelay, capture func() (final
 			press.token != req.Token || s.closing || ctx.Err() != nil {
 			return dictation.DeliveryResult{Status: dictation.BlockedBeforeSend}
 		}
+		origin, ok := req.OriginalTarget.(imeCaptureTarget)
+		if !ok || !r.valid() {
+			return deliveryResult(false, textoutput.ErrTargetChanged)
+		}
+		if err := origin.CheckFocus(); err != nil {
+			return deliveryResult(false, err)
+		}
 		target, err := capture()
 		if err != nil {
 			return deliveryResult(false, err)
 		}
 		defer target.Close()
+		if err := origin.CheckFocus(); err != nil {
+			return deliveryResult(false, err)
+		}
 		handled, err := target.InsertFinal(req.Text, s.shouldKeepFinalOnClipboard(press))
 		return deliveryResult(handled, err)
 	})
