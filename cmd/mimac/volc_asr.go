@@ -14,15 +14,16 @@ import (
 )
 
 const (
-	volcASRToolID   = "voice-volcengine-streaming"
-	volcASRToolName = "豆包 Seed-ASR"
-	volcASRKeyError = "volc-asr:keychain"
-	volcASRKeyWrite = "volc-asr:keychain-write"
+	volcASRToolID     = "voice-volcengine-streaming"
+	volcASRToolName   = "豆包 Seed-ASR"
+	volcASRKeySaved   = "volc-asr:key-saved"
+	volcASRKeyMissing = "volc-asr:key-missing"
+	volcASRKeyError   = "volc-asr:keychain"
+	volcASRKeyWrite   = "volc-asr:keychain-write"
 )
 
-func discoverVolcASR(ctx context.Context, _ voicetools.Locator) voicetools.Snapshot {
-	cfg, err := currentVolcASRConfig()
-	if err != nil || ctx.Err() != nil {
+func discoverVolcASR(ctx context.Context, cfg volcasr.Config) voicetools.Snapshot {
+	if ctx.Err() != nil {
 		return voicetools.Snapshot{State: voicetools.ReadError}
 	}
 	store, err := volcASRSecretStore()
@@ -32,19 +33,15 @@ func discoverVolcASR(ctx context.Context, _ voicetools.Locator) voicetools.Snaps
 	_, err = readVolcASRCredentials(store, cfg)
 	switch {
 	case errors.Is(err, secretstore.ErrNotFound):
-		return voicetools.Snapshot{State: voicetools.ConfigMissing}
+		return voicetools.Snapshot{State: voicetools.ConfigMissing, Source: volcASRKeyMissing}
 	case err != nil:
 		return voicetools.Snapshot{State: voicetools.ReadError, Source: volcASRKeyError}
 	default:
-		return voicetools.Snapshot{State: voicetools.Ready}
+		return voicetools.Snapshot{State: voicetools.Ready, Source: volcASRKeySaved}
 	}
 }
 
-func volcASRAudioRouteFactory(ctx context.Context, config audioRouteConfig) (liveAudioRoute, error) {
-	cfg, err := currentVolcASRConfig()
-	if err != nil {
-		return nil, err
-	}
+func volcASRAudioRouteFactory(ctx context.Context, config audioRouteConfig, selection cloudSpeechSelection) (liveAudioRoute, error) {
 	store, err := volcASRSecretStore()
 	if err != nil {
 		return nil, errVolcASRKeychain
@@ -60,18 +57,7 @@ func volcASRAudioRouteFactory(ctx context.Context, config audioRouteConfig) (liv
 		return owner.PrepareSource(ctx, key)
 	}, owner.Close,
 		func(ctx context.Context) (localRecognizer, error) {
-			creds, err := readVolcASRCredentials(store, cfg)
-			if errors.Is(err, secretstore.ErrNotFound) {
-				return nil, volcasr.ErrCredentials
-			}
-			if err != nil {
-				return nil, err
-			}
-			sink, err := volcasr.Open(ctx, cfg, creds)
-			if err != nil {
-				return nil, err
-			}
-			return sink, nil
+			return selection.open(ctx, store)
 		}, beginDirectTranscript, directRecognitionPartials{onPartial: config.OnPartial, enabled: config.PartialsEnabled})
 	if routeErr != nil {
 		return nil, errors.Join(err, routeErr, owner.Close())
@@ -91,23 +77,22 @@ func newVolcASRRoute(generation uint64, source xiaomiAudioSourceFactory, closeDe
 	return route, nil
 }
 
-func volcASRToolStatus(tool *voiceTool) string {
-	switch {
-	case !tool.active:
-		return "未启用"
-	case tool.busy:
-		return "正在读取配置"
-	case tool.snapshot.State == voicetools.Ready:
-		return "凭据已存入钥匙串"
-	case tool.snapshot.State == voicetools.ConfigMissing:
-		return "请设置 App ID 和 Access Token"
-	case tool.snapshot.Source == volcASRKeyError:
-		return "无法读取钥匙串"
-	case tool.snapshot.Source == volcASRKeyWrite:
-		return "未能更新钥匙串"
-	default:
-		return "无法读取转写配置"
+func openSeedSpeechRecognizer(ctx context.Context, store secretstore.Store, cfg volcasr.Config) (localRecognizer, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	creds, err := readVolcASRCredentials(store, cfg)
+	if errors.Is(err, secretstore.ErrNotFound) {
+		return nil, volcasr.ErrCredentials
+	}
+	if err != nil {
+		return nil, err
+	}
+	sink, err := volcasr.Open(ctx, cfg, creds)
+	if err != nil {
+		return nil, err
+	}
+	return sink, nil
 }
 
 func volcASRFailureText(err error) string {

@@ -8,14 +8,10 @@ import (
 	"mimac.local/mimac/internal/voicetools"
 )
 
-func (s *shell) pendingBatchSpeechProvider(tool *voiceTool) bool {
-	return tool.id == openAISpeechToolID && s.openAISpeechDraft != nil && s.openAISpeechDraft.selectOnSave
-}
-
 func (s *shell) voiceSettings(c *ui.Context, a appearance, scroll *ui.ScrollState) {
 	enabled := make([]*voiceTool, 0, len(s.tools))
 	for _, tool := range s.tools {
-		if tool.active || s.pendingBatchSpeechProvider(tool) {
+		if tool.active {
 			enabled = append(enabled, tool)
 		}
 	}
@@ -44,19 +40,27 @@ func (s *shell) voiceSettings(c *ui.Context, a appearance, scroll *ui.ScrollStat
 		first := true
 		for _, kind := range []voiceToolKind{voiceInputMethod, voiceRecognition, voiceApplication} {
 			cards := make([]func(), 0, len(enabled))
+			var expandedCloud *voiceTool
 			for _, tool := range enabled {
 				if voiceToolSettingsKind(tool) != kind {
 					continue
 				}
 				tool := tool
 				selected := tool.id == s.currentVoiceTool
+				if selected && tool.id == openAISpeechToolID {
+					expandedCloud = tool
+					continue
+				}
 				cards = append(cards, func() { s.voiceToolChoice(c, a, tool, selected) })
 			}
-			if len(cards) == 0 {
+			if len(cards) == 0 && expandedCloud == nil {
 				continue
 			}
 
 			settingsSection(c, a, string(kind), first, cards...)
+			if expandedCloud != nil {
+				s.selectedCloudSpeechSettings(c, a, expandedCloud)
+			}
 			if first {
 				showError()
 				first = false
@@ -66,10 +70,12 @@ func (s *shell) voiceSettings(c *ui.Context, a appearance, scroll *ui.ScrollStat
 }
 
 func (s *shell) voiceToolChoice(c *ui.Context, a appearance, tool *voiceTool, selected bool) {
+	if tool.id == openAISpeechToolID {
+		s.cloudSpeechChoice(c, a, tool, selected)
+		return
+	}
 	settingsGroup(c, a, func() {
 		ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowInset, 0).Gap(spaceSM).Children(func() {
-			editingProvider := s.openAISpeechDraft != nil && s.openAISpeechDraft.selectOnSave
-			pendingProvider := s.pendingBatchSpeechProvider(tool)
 			ui.Row(c).FillWidth().MinWidth(0).MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
 				s.voiceToolArtwork(c, a, tool)
 				ui.Text(c, tool.name).FontSize(a.fonts.body).FontWeight(600).Grow(1).MinWidth(0)
@@ -87,7 +93,7 @@ func (s *shell) voiceToolChoice(c *ui.Context, a appearance, tool *voiceTool, se
 				if selected {
 					label = "当前工具"
 				}
-				button := appButton(c, a, label, (selected && tool.requiredInputSource == nil) || s.toolLoadFailed || pendingProvider).Label(label + "：" + tool.name)
+				button := appButton(c, a, label, (selected && tool.requiredInputSource == nil) || s.toolLoadFailed).Label(label + "：" + tool.name)
 				if button.Clicked() && (!selected || tool.requiredInputSource != nil) && !s.toolLoadFailed {
 					if err := s.selectVoiceTool(tool); err != nil && s.toolError == "" {
 						s.toolError = "无法切换语音工具"
@@ -135,7 +141,7 @@ func (s *shell) voiceToolChoice(c *ui.Context, a appearance, tool *voiceTool, se
 					}
 				}
 			})
-			if pendingProvider || selected && !(tool.id == volcASRToolID && editingProvider) {
+			if selected {
 				s.voiceToolDetails(c, a, tool)
 			}
 		})
@@ -143,14 +149,6 @@ func (s *shell) voiceToolChoice(c *ui.Context, a appearance, tool *voiceTool, se
 }
 
 func (s *shell) voiceToolDetails(c *ui.Context, a appearance, tool *voiceTool) {
-	if tool.id == volcASRToolID {
-		s.volcASRSettings(c, a, tool)
-		return
-	}
-	if tool.id == openAISpeechToolID {
-		s.openAISpeechSettings(c, a, tool)
-		return
-	}
 	if tool.id == appleSpeechToolID {
 		s.appleSpeechSettings(c, a, tool)
 		return

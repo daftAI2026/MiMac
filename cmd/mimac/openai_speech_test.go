@@ -77,11 +77,11 @@ func TestOpenAISpeechConfigurationAndCredentialAreSeparate(t *testing.T) {
 	if err := writeOpenAISpeechCredential(secrets, saved, c.APIKey); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := withOpenAISpeechCredential(secrets, saved); err != nil || got.APIKey != c.APIKey {
+	if got, err := withProviderCredential(secrets, saved, customProvider); err != nil || got.APIKey != c.APIKey {
 		t.Fatal("matching endpoint did not receive the credential")
 	}
 	saved.BaseURL += "/different"
-	if got, err := withOpenAISpeechCredential(secrets, saved); err != nil || got.APIKey != "" {
+	if got, err := withProviderCredential(secrets, saved, customProvider); err != nil || got.APIKey != "" {
 		t.Fatal("different endpoint inherited the credential")
 	}
 	if err := writeOpenAISpeechCredential(secrets, c, ""); err != nil || len(secrets) != 0 {
@@ -94,7 +94,7 @@ func TestOpenAISpeechConfigurationAndCredentialAreSeparate(t *testing.T) {
 		t.Fatal("unexpected credential field was accepted or included in error")
 	}
 	defaultConfig, _ := (openaispeech.Config{}).Normalize()
-	if _, err := withOpenAISpeechCredential(secrets, defaultConfig); !errors.Is(err, errOpenAISpeechKeyMissing) {
+	if _, err := withProviderCredential(secrets, defaultConfig, openAIProvider); !errors.Is(err, errOpenAISpeechKeyMissing) {
 		t.Fatal("default remote endpoint was advertised ready with no credential")
 	}
 }
@@ -287,25 +287,26 @@ func TestOpenAISpeechSettingsUsesProtectedCredentialFieldAtEachTextSize(t *testi
 		for _, size := range []int{-1, 0, 1} {
 			t.Run(fmt.Sprintf("dark %t, size %d", dark, size), func(t *testing.T) {
 				cfg, _ := (openaispeech.Config{}).Normalize()
-				s := &shell{openAISpeechDraft: &openAISpeechSettingsDraft{saved: cfg, config: cfg}}
+				selection := cloudSpeechSelection{provider: openAIProvider, batch: cfg}
+				s := &shell{openAISpeechDraft: &openAISpeechSettingsDraft{original: selection, editing: selection}}
 				tool := &voiceTool{id: openAISpeechToolID, active: true, snapshot: voicetools.Snapshot{Source: openAISpeechKeySaved}}
 				a := appAppearance(dark, size)
+				s.navigationSymbols = map[symbolKey]*ui.Bitmap{{name: "chevron.up.chevron.down", dark: dark, size: accessoryIconSize}: nil}
 				view := ui.NewTester(func(c *ui.Context) {
 					ui.Column(c).FillWidth().Padding(spaceSM).Gap(spaceSM).Children(func() {
 						s.openAISpeechSettings(c, a, tool)
 					})
 				}, 320, 560)
-				for _, label := range []string{"接口地址", "模型", "语言", "新 API 密钥"} {
+				for _, label := range []string{"接口地址", "模型", "语言", "API 密钥"} {
 					field, ok := view.AccessByRole(ui.RoleTextField, label)
 					if !ok || field.Offscreen || field.Bounds.W <= 0 || field.Bounds.W > 320 {
 						t.Fatalf("field %q is clipped or inaccessible: %+v", label, field)
 					}
 				}
-				if err := view.Click("新 API 密钥"); err != nil {
-					t.Fatal(err)
-				}
+				field, _ := view.AccessByRole(ui.RoleTextField, "API 密钥")
+				view.ClickAt(field.Bounds.X+field.Bounds.W/2, field.Bounds.Y+field.Bounds.H/2)
 				view.Type("synthetic-ui-key")
-				key, ok := view.AccessByRole(ui.RoleTextField, "新 API 密钥")
+				key, ok := view.AccessByRole(ui.RoleTextField, "API 密钥")
 				if !ok || !key.Password || key.Value != "" || view.HasText("synthetic-ui-key") || s.openAISpeechDraft.key != "synthetic-ui-key" {
 					t.Fatal("API key field failed to edit or exposed its contents")
 				}

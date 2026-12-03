@@ -22,15 +22,22 @@ const (
 )
 
 func discoverOpenAISpeech(ctx context.Context, _ voicetools.Locator) voicetools.Snapshot {
-	cfg, err := currentOpenAISpeechConfig()
+	cfg, err := currentCloudSpeechSelection()
 	if err != nil || ctx.Err() != nil {
 		return voicetools.Snapshot{State: voicetools.ReadError}
 	}
+	if cfg.provider == seedProvider {
+		return discoverVolcASR(ctx, cfg.seed)
+	}
+	return discoverBatchSpeech(cfg)
+}
+
+func discoverBatchSpeech(selection cloudSpeechSelection) voicetools.Snapshot {
 	store, err := openAISpeechSecretStore()
 	if err != nil {
 		return voicetools.Snapshot{State: voicetools.ReadError, Source: openAISpeechKeyUnavailable}
 	}
-	cfg, err = withOpenAISpeechCredential(store, cfg)
+	cfg, err := withProviderCredential(store, selection.batch, selection.provider)
 	switch {
 	case errors.Is(err, errOpenAISpeechKeyMissing):
 		return voicetools.Snapshot{State: voicetools.ConfigMissing, Source: openAISpeechKeyMissing}
@@ -44,21 +51,22 @@ func discoverOpenAISpeech(ctx context.Context, _ voicetools.Locator) voicetools.
 }
 
 func openAISpeechAudioRouteFactory(ctx context.Context, config audioRouteConfig) (liveAudioRoute, error) {
-	cfg, err := currentOpenAISpeechConfig()
+	cfg, err := currentCloudSpeechSelection()
 	if err != nil {
 		return nil, err
 	}
+	if cfg.provider == seedProvider {
+		return volcASRAudioRouteFactory(ctx, config, cfg)
+	}
+	return batchSpeechAudioRouteFactory(ctx, config, cfg)
+}
+
+func batchSpeechAudioRouteFactory(ctx context.Context, config audioRouteConfig, selection cloudSpeechSelection) (liveAudioRoute, error) {
 	store, err := openAISpeechSecretStore()
 	if err != nil {
 		return nil, errOpenAISpeechKeychain
 	}
-	open := func(ctx context.Context) (localRecognizer, error) {
-		sink, err := openOpenAISpeechRecognizer(ctx, store, cfg)
-		if err != nil {
-			return nil, err
-		}
-		return sink, nil
-	}
+	open := func(ctx context.Context) (localRecognizer, error) { return selection.open(ctx, store) }
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -68,7 +76,7 @@ func openAISpeechAudioRouteFactory(ctx context.Context, config audioRouteConfig)
 	}
 	route, routeErr := newOpenAISpeechRoute(config.Generation, func(ctx context.Context, key atvv.StreamKey) (audiosession.Source, error) {
 		return owner.PrepareSource(ctx, key)
-	}, owner.Close, open, beginDirectTranscript, cfg.Timeout)
+	}, owner.Close, open, beginDirectTranscript, selection.batch.Timeout)
 	if routeErr != nil {
 		return nil, errors.Join(err, routeErr, owner.Close())
 	}
@@ -77,10 +85,14 @@ func openAISpeechAudioRouteFactory(ctx context.Context, config audioRouteConfig)
 }
 
 func openOpenAISpeechRecognizer(ctx context.Context, store secretstore.Store, cfg openaispeech.Config) (*openaispeech.Sink, error) {
+	return openBatchSpeechRecognizer(ctx, store, cfg, batchSpeechProvider(cfg))
+}
+
+func openBatchSpeechRecognizer(ctx context.Context, store secretstore.Store, cfg openaispeech.Config, provider speechProvider) (*openaispeech.Sink, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sessionConfig, err := withOpenAISpeechCredential(store, cfg)
+	sessionConfig, err := withProviderCredential(store, cfg, provider)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +104,17 @@ func openOpenAISpeechRecognizer(ctx context.Context, store secretstore.Store, cf
 		return nil, err
 	}
 	return client.NewSink(), nil
+}
+
+func (s cloudSpeechSelection) open(ctx context.Context, store secretstore.Store) (localRecognizer, error) {
+	if s.provider == seedProvider {
+		return openSeedSpeechRecognizer(ctx, store, s.seed)
+	}
+	sink, err := openBatchSpeechRecognizer(ctx, store, s.batch, s.provider)
+	if err != nil {
+		return nil, err
+	}
+	return sink, nil
 }
 
 func newOpenAISpeechRoute(generation uint64, source xiaomiAudioSourceFactory, closeDevice func() error,
@@ -125,7 +148,7 @@ func openAISpeechFailureText(err error) string {
 	case errors.Is(err, openaispeech.ErrResponse):
 		return "转写服务返回了无法识别的结果"
 	default:
-		return ""
+		return volcASRFailureText(err)
 	}
 }
 
@@ -137,11 +160,13 @@ func openAISpeechToolStatus(tool *voiceTool) string {
 		return "正在读取配置"
 	case tool.snapshot.State == voicetools.Ready:
 		return "已读取转写配置"
+	case tool.snapshot.Source == volcASRKeyMissing:
+		return "请设置 App ID 和 Access Token"
 	case tool.snapshot.Source == openAISpeechKeyMissing:
 		return "请设置 API 密钥"
-	case tool.snapshot.Source == openAISpeechKeyUnavailable:
+	case tool.snapshot.Source == openAISpeechKeyUnavailable || tool.snapshot.Source == volcASRKeyError:
 		return "无法读取钥匙串"
-	case tool.snapshot.Source == openAISpeechKeyWriteFailed:
+	case tool.snapshot.Source == openAISpeechKeyWriteFailed || tool.snapshot.Source == volcASRKeyWrite:
 		return "未能更新钥匙串，请检查密钥后重试"
 	default:
 		return "无法读取转写配置"
