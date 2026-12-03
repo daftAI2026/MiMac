@@ -11,6 +11,47 @@ import (
 	"mimac.local/mimac/internal/platform/dotscope"
 )
 
+type dotWindowProbe struct {
+	voiceDotWindow
+	opacity, shownOpacity float64
+	afterPaint            func()
+}
+
+func (w *dotWindowProbe) SetOpacity(opacity float64) { w.opacity = opacity }
+func (w *dotWindowProbe) ShowInactive()              { w.shownOpacity = w.opacity }
+func (w *dotWindowProbe) Update(fn func())           { w.afterPaint = fn }
+func (w *dotWindowProbe) Hide()                      {}
+
+func TestVoiceDotOrdersInTransparentUntilFirstPaint(t *testing.T) {
+	window := &dotWindowProbe{opacity: 1}
+	view := &voiceDotView{window: window, sessionVisible: true}
+	view.showPanel()
+	if window.shownOpacity != 0 {
+		t.Fatalf("panel ordered in with opacity %.1f before a frame was drawn", window.shownOpacity)
+	}
+	view.revealAfterPaint()
+	if window.afterPaint == nil || window.opacity != 0 {
+		t.Fatal("panel did not wait for the draw callback to return")
+	}
+	window.afterPaint()
+	if window.opacity != 1 {
+		t.Fatal("panel stayed transparent after its current frame drew")
+	}
+
+	view.hidePanel()
+	view.sessionVisible = true
+	view.showPanel()
+	view.revealAfterPaint()
+	stale := window.afterPaint
+	view.hidePanel()
+	view.sessionVisible = true
+	view.showPanel()
+	stale()
+	if window.opacity != 0 {
+		t.Fatal("a queued reveal exposed a later appearance before its paint")
+	}
+}
+
 func TestVoiceDotShortPressHidesWithoutAnotherPaint(t *testing.T) {
 	for _, reduce := range []bool{false, true} {
 		for _, tc := range []struct {

@@ -333,7 +333,7 @@ func assertDictationWorkspace(t *testing.T, s *shell, row dictationhistory.Recor
 	}
 
 	s.preferencesHistory.page = pageGeneral
-	settings := ui.NewTester(s.preferencesView, windowMinWidth, windowMinHeight)
+	settings := ui.NewTester(s.preferencesView, preferencesWidth, preferencesMinHeight)
 	about, ok := settings.AccessByRole(ui.RoleTab, string(pageAbout))
 	if !ok || about.Bounds.Y < settingsCardTop || about.Bounds.X+about.Bounds.W > sidebarWidth {
 		t.Fatalf("Settings About row did not stay in the sidebar: %+v", about.Bounds)

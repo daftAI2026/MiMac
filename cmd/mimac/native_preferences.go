@@ -45,7 +45,6 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page) nativeprefs.State 
 			}
 		}
 	}
-	dotDims := p.value.effectiveDotDimensions()
 	lineOpacity := float64(settingsHeaderLineLight)
 	if a.theme.Dark {
 		lineOpacity = settingsHeaderLineDark
@@ -59,13 +58,9 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page) nativeprefs.State 
 		CopyDictationToClipboard: p.value.CopyDictationToClipboard,
 		ExperimentalIMECapture:   p.value.ExperimentalIMECapture,
 		LocalCaptionFallback:     p.value.LocalCaptionFallback, CanUseLocalCaptions: canSupplement,
-		VoicePromptTools:   s.voicePromptToolNames(),
-		DotAtBottom:        p.value.DotAtBottom,
-		DotSaturation:      p.value.effectiveDotSaturation(),
-		DotRecordingWidth:  dotDims.RecordingWidth,
-		DotProcessingWidth: dotDims.ProcessingWidth,
-		DotHeight:          dotDims.Height,
-		Appearance:         string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
+		VoicePromptTools: s.voicePromptToolNames(),
+		DotAtBottom:      p.value.DotAtBottom,
+		Appearance:       string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
 		Disabled: p.loadFailed, Error: errorText, TextSize: p.value.TextSize,
 		BodySize: float64(a.fonts.body), CaptionSize: float64(a.fonts.caption), Permissions: rows,
 		ToolbarHeight:      float64(contentHeaderHeight),
@@ -163,26 +158,6 @@ func (s *shell) syncPreferencesForm() {
 		},
 		DotAtBottom: func(bottom bool) {
 			_ = s.applyDotPlacement(bottom)
-			s.syncPreferencesForm()
-		},
-		DotSaturation: func(saturation float64) {
-			_ = s.applyDotSaturation(saturation)
-			s.syncPreferencesForm()
-		},
-		DotSize: func(size int) {
-			_ = s.applyDotSize(size)
-			s.syncPreferencesForm()
-		},
-		DotRecordingWidth: func(width int) {
-			_ = s.applyDotRecordingWidth(width)
-			s.syncPreferencesForm()
-		},
-		DotProcessingWidth: func(width int) {
-			_ = s.applyDotProcessingWidth(width)
-			s.syncPreferencesForm()
-		},
-		DotHeight: func(height int) {
-			_ = s.applyDotHeight(height)
 			s.syncPreferencesForm()
 		},
 		Appearance: func(source string) {

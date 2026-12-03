@@ -288,10 +288,6 @@ func nativePreferenceChanged(token uint64, kind int32, value int32) {
 			if callback, ok := boolCallback(c.callbacks.OnlyShowMiMacVoicePrompt, value); ok {
 				callback()
 			}
-		case 10:
-			if value >= 0 && value <= 250 && c.callbacks.DotSaturation != nil {
-				c.callbacks.DotSaturation(float64(value) / 100.0)
-			}
 		case 13:
 			if callback, ok := boolCallback(c.callbacks.KeepDictationText, value); ok {
 				callback()
@@ -308,25 +304,9 @@ func nativePreferenceChanged(token uint64, kind int32, value int32) {
 			if callback, ok := boolCallback(c.callbacks.LocalCaptionFallback, value); ok {
 				callback()
 			}
-		case 11:
-			if value >= -1 && value <= 1 && c.callbacks.DotSize != nil {
-				c.callbacks.DotSize(int(value))
-			}
-		case 16:
-			if value >= 40 && value <= 280 && c.callbacks.DotRecordingWidth != nil {
-				c.callbacks.DotRecordingWidth(int(value))
-			}
-		case 17:
-			if value >= 26 && value <= 280 && c.callbacks.DotProcessingWidth != nil {
-				c.callbacks.DotProcessingWidth(int(value))
-			}
 		case 19:
 			if callback, ok := boolCallback(c.callbacks.ExperimentalIMECapture, value); ok {
 				callback()
-			}
-		case 18:
-			if value >= 14 && value <= 40 && c.callbacks.DotHeight != nil {
-				c.callbacks.DotHeight(int(value))
 			}
 		}
 	})

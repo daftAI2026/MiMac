@@ -33,34 +33,47 @@ type voiceDotDimensions struct {
 	Height          int
 }
 
+type voiceDotWindow interface {
+	IsDestroyed() bool
+	SetBounds(mygo.Rectangle)
+	SetOpacity(float64)
+	ShowInactive()
+	Update(func())
+	Invalidate()
+	Hide()
+	Close()
+}
+
 type voiceDotView struct {
-	window                    *mygo.Window
-	read                      func() voiceOverlayFrame
-	model                     *dotscope.Model
-	renderer                  *dotscope.Renderer
-	caption                   voiceCaptionView
-	newCaption                func() (voiceCaptionView, error)
-	captionErr                error // Optional subtitle failure never disables the dot HUD.
-	captionDraft              voiceInterimDraft
-	captionToken              bridge.SessionToken
-	captionFinalToken         bridge.SessionToken
-	captionFadeStarted        time.Time
-	captionPresented          voiceCaptionPresentation
-	phase                     bridge.Phase
-	saturation                float32
-	sessionVisible            bool
-	hudBounds, screenBounds   mygo.Rectangle
-	dotDims, appliedDims      voiceDotDimensions
-	token                     bridge.SessionToken
-	epoch, previousStep       time.Time
-	exitTimer                 *time.Timer
-	framePeriod               time.Duration
-	exitGeneration            uint64
-	runOnMain                 func(func())
-	started, submitted, ended bool
-	finishedSuccessfully      bool
-	visible, closed, reduce   bool
-	bottom                    bool
+	window                      voiceDotWindow
+	read                        func() voiceOverlayFrame
+	model                       *dotscope.Model
+	renderer                    *dotscope.Renderer
+	caption                     voiceCaptionView
+	newCaption                  func() (voiceCaptionView, error)
+	captionErr                  error // Optional subtitle failure never disables the dot HUD.
+	captionDraft                voiceInterimDraft
+	captionToken                bridge.SessionToken
+	captionFinalToken           bridge.SessionToken
+	captionFadeStarted          time.Time
+	captionPresented            voiceCaptionPresentation
+	phase                       bridge.Phase
+	saturation                  float32
+	sessionVisible              bool
+	hudBounds, screenBounds     mygo.Rectangle
+	dotDims, appliedDims        voiceDotDimensions
+	token                       bridge.SessionToken
+	epoch, previousStep         time.Time
+	exitTimer                   *time.Timer
+	framePeriod                 time.Duration
+	exitGeneration              uint64
+	panelGeneration             uint64
+	awaitingPaint, revealQueued bool
+	runOnMain                   func(func())
+	started, submitted, ended   bool
+	finishedSuccessfully        bool
+	visible, closed, reduce     bool
+	bottom                      bool
 }
 
 func newVoiceDotView(read func() voiceOverlayFrame) (voiceOverlayView, error) {
@@ -81,8 +94,10 @@ func openVoiceDotView(read func() voiceOverlayFrame, library string) (voiceOverl
 		return nil, err
 	}
 	v := &voiceDotView{read: read, model: model, renderer: renderer, newCaption: newVoiceCaptionView, runOnMain: mygo.RunOnMain}
-	v.window = mygo.NewWindow(voiceHUDPanel("点阵语音条", voiceDotWidth, voiceDotHeight, ui.View(v.draw)))
-	dotscope.UseModelWindowAnimation(v.window.NativeHandle())
+	window := mygo.NewWindow(voiceHUDPanel("点阵语音条", voiceDotWidth, voiceDotHeight, ui.View(v.draw)))
+	dotscope.UseModelWindowAnimation(window.NativeHandle())
+	v.window = window
+	window.SetOpacity(0)
 	return v, nil
 }
 
@@ -109,14 +124,42 @@ func (v *voiceDotView) Update(frame voiceOverlayFrame) error {
 		v.dotDims = dims
 	}
 	if !v.visible {
-		v.visible = true
-		v.window.ShowInactive()
+		v.showPanel()
 	}
 	v.syncCaption(frame, now)
 	if wake {
 		v.window.Invalidate()
 	}
 	return nil
+}
+
+func (v *voiceDotView) showPanel() {
+	v.panelGeneration++
+	v.visible, v.awaitingPaint, v.revealQueued = true, true, false
+	// The window must be ordered in to resume the surface's frame clock.
+	// Keep its backing surface invisible until this appearance has drawn.
+	v.window.SetOpacity(0)
+	v.window.ShowInactive()
+}
+
+func (v *voiceDotView) revealAfterPaint() {
+	if !v.awaitingPaint || v.revealQueued || !v.sessionVisible {
+		return
+	}
+	v.revealQueued = true
+	generation, token, bounds := v.panelGeneration, v.token, v.hudBounds
+	// MyGo queues Update on the main loop, after this frame's render.
+	v.window.Update(func() {
+		if v.closed || !v.visible || v.panelGeneration != generation {
+			return
+		}
+		v.revealQueued = false
+		if !v.sessionVisible || v.token != token || v.hudBounds != bounds {
+			return
+		}
+		v.awaitingPaint = false
+		v.window.SetOpacity(1)
+	})
 }
 
 // Apply the host's lifecycle edge before requesting any compositor work.
@@ -325,6 +368,9 @@ func (v *voiceDotView) draw(c *ui.Context) {
 		halfDrawH := max(plateCenterY, bounds.H-plateCenterY)
 		drawBounds := ui.Rect{X: bounds.X, Y: plateCenterY - halfDrawH, W: bounds.W, H: 2 * halfDrawH}
 		v.renderer.DrawWithSaturation(p, drawBounds, snapshot, true, v.saturation)
+		if snapshot.Pose.Opacity > 0.002 && snapshot.Columns > 0 && snapshot.Rows > 0 {
+			v.revealAfterPaint()
+		}
 		// Ask the display clock only while the plate is moving or listening.
 		// The software fallback and reduced motion use fewer redraws.
 		if v.sessionVisible && (v.needsFrame(frame, snapshot.Pose) || captionFading) {
@@ -353,6 +399,10 @@ func (v *voiceDotView) Hide() error {
 	now := time.Now()
 	if v.started && !v.ended {
 		v.retire(now)
+	}
+	if v.awaitingPaint {
+		v.hidePanel()
+		return nil
 	}
 	v.advanceExit(now)
 	return nil
@@ -402,6 +452,7 @@ func (v *voiceDotView) hidePanel() {
 	v.token = bridge.SessionToken{}
 	v.finishedSuccessfully = false
 	if v.window != nil {
+		v.window.SetOpacity(0)
 		v.window.Hide()
 	}
 }

@@ -274,7 +274,7 @@ func TestSettingsEntryAndSidebarAtMinimumWindow(t *testing.T) {
 				if opened != 1 {
 					t.Fatalf("settings entry opened %d times", opened)
 				}
-				view := ui.NewTesterWith(s.preferencesView, windowMinWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
+				view := ui.NewTesterWith(s.preferencesView, preferencesWidth, preferencesMinHeight, ui.TesterOptions{Dark: dark})
 				click := func(page settingsPage) {
 					t.Helper()
 					row, ok := view.AccessByRole(ui.RoleTab, string(page))
@@ -421,7 +421,7 @@ func TestSettingsPreferencesHeaderUsesWorkspaceGeometry(t *testing.T) {
 	s.historyRows = []historyPanelEntry{{ID: "example", Text: "一条听写记录"}}
 	s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
 	workspace := ui.NewTester(s.settings, windowMinWidth, windowMinHeight)
-	preferences := ui.NewTester(s.preferencesView, windowMinWidth, windowMinHeight)
+	preferences := ui.NewTester(s.preferencesView, preferencesWidth, preferencesMinHeight)
 
 	for _, test := range []struct {
 		view  *ui.Tester

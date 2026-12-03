@@ -5,6 +5,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const (
+	preferencesWidth     = 740
+	preferencesHeight    = 625
+	preferencesMinHeight = 470
+)
+
 func (s *shell) openPreferences(*mygo.MenuItem, *mygo.Window) {
 	s.showPreferences("")
 }
@@ -38,6 +44,8 @@ func (s *shell) showPreferences(page settingsPage) {
 	}
 	if s.preferencesWindow == nil {
 		options := settingsWindowOptions(mygo.App.Name()+" 设置", s.preferencesView)
+		options.Width, options.Height = preferencesWidth, preferencesHeight
+		options.MinWidth, options.MinHeight = preferencesWidth, preferencesMinHeight
 		options.Hidden, options.DisableMinimize, options.DisableMaximize = true, true, true
 		s.preferencesWindow = mygo.NewWindow(options)
 		s.preferencesNavigation = s.attachNavigation(s.preferencesWindow, s.navigatePreferencesHistory)

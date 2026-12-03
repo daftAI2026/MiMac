@@ -31,10 +31,6 @@ private struct PreferencesState: Decodable {
     var OnlyShowMiMacVoicePrompt = false
     var VoicePromptTools: String? = nil
     var DotAtBottom = false
-    var DotSaturation = 1.0
-    var DotRecordingWidth = 112
-    var DotProcessingWidth = 76
-    var DotHeight = 26
     var Appearance = "system"
     var Dark = false
     var TextSize = 0
@@ -118,66 +114,6 @@ private struct SettingsForm: View {
 
     private var liveTextToggleIdentity: String {
         "\(state.LiveTextSupported ?? true)-\(state.ShowLiveText)"
-    }
-
-    private var dotSaturationPercent: Int32 {
-        Int32((state.DotSaturation * 100.0).rounded())
-    }
-
-    private var dotSaturationBinding: Binding<Double> {
-        Binding(
-            get: { state.DotSaturation },
-            set: { value in
-                let clamped = min(max(value, 0.0), 2.5)
-                let next = Int32((clamped * 100.0).rounded())
-                if next != dotSaturationPercent {
-                    changed(10, next)
-                }
-            }
-        )
-    }
-
-    private func dotPresetButton(_ title: String, active: Bool, identifier: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.bordered)
-            .fontWeight(active ? .semibold : .regular)
-            .accessibilityIdentifier(identifier)
-            .accessibilityAddTraits(active ? .isSelected : [])
-    }
-
-    private func dotDimensionSlider(title: String, current: Int, range: ClosedRange<Int>, identifier: String, kind: Int32) -> some View {
-        let binding = Binding<Double>(
-            get: { Double(current) },
-            set: { value in
-                let next = min(max(Int(value.rounded()), range.lowerBound), range.upperBound)
-                if next != current {
-                    changed(kind, Int32(next))
-                }
-            }
-        )
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center, spacing: 8) {
-                Text(title)
-                    .font(.system(size: state.CaptionSize))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(current) pt")
-                    .font(.system(size: state.CaptionSize).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("\(identifier)-value")
-            }
-            Slider(value: binding, in: Double(range.lowerBound)...Double(range.upperBound))
-                .labelsHidden()
-                .accessibilityLabel(title)
-                .accessibilityValue("\(current) pt")
-                .accessibilityIdentifier(identifier)
-        }
-    }
-
-    private func isDotDimensions(_ recordingWidth: Int, _ processingWidth: Int, _ height: Int) -> Bool {
-        state.DotRecordingWidth == recordingWidth &&
-            state.DotProcessingWidth == processingWidth &&
-            state.DotHeight == height
     }
 
     private func experimentalLabel(_ title: String) -> some View {
@@ -317,58 +253,6 @@ private struct SettingsForm: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("voice-dot-position")
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .center, spacing: 8) {
-                        Text("点阵颜色")
-                        Spacer()
-                        Text(String(format: "%.2fx", state.DotSaturation))
-                            .font(.system(size: state.CaptionSize).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("voice-dot-color-value")
-                    }
-                    Slider(value: dotSaturationBinding, in: 0.0...2.5)
-                        .labelsHidden()
-                        .accessibilityLabel("点阵颜色饱和度")
-                        .accessibilityValue(String(format: "%.2fx", state.DotSaturation))
-                        .accessibilityIdentifier("voice-dot-color")
-                    HStack(spacing: 6) {
-                        dotPresetButton("原配色", active: dotSaturationPercent == 100, identifier: "voice-dot-color-preset-original") {
-                            if dotSaturationPercent != 100 { changed(10, 100) }
-                        }
-                        dotPresetButton("降低饱和度", active: dotSaturationPercent == 50, identifier: "voice-dot-color-preset-reduced") {
-                            if dotSaturationPercent != 50 { changed(10, 50) }
-                        }
-                        dotPresetButton("单色", active: dotSaturationPercent == 0, identifier: "voice-dot-color-preset-monochrome") {
-                            if dotSaturationPercent != 0 { changed(10, 0) }
-                        }
-                    }
-                    .controlSize(.small)
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .center, spacing: 8) {
-                        Text("点阵尺寸")
-                        Spacer()
-                        HStack(spacing: 6) {
-                            dotPresetButton("紧凑", active: isDotDimensions(95, 65, 22), identifier: "voice-dot-size-preset-compact") {
-                                if !isDotDimensions(95, 65, 22) { changed(11, -1) }
-                            }
-                            dotPresetButton("标准", active: isDotDimensions(112, 76, 26), identifier: "voice-dot-size-preset-standard") {
-                                if !isDotDimensions(112, 76, 26) { changed(11, 0) }
-                            }
-                            dotPresetButton("加大", active: isDotDimensions(129, 87, 30), identifier: "voice-dot-size-preset-large") {
-                                if !isDotDimensions(129, 87, 30) { changed(11, 1) }
-                            }
-                        }
-                        .controlSize(.small)
-                    }
-                    dotDimensionSlider(title: "录音宽度", current: state.DotRecordingWidth, range: 40...280, identifier: "voice-dot-recording-width", kind: 16)
-                    dotDimensionSlider(title: "处理宽度", current: state.DotProcessingWidth, range: 26...280, identifier: "voice-dot-processing-width", kind: 17)
-                    dotDimensionSlider(title: "高度", current: state.DotHeight, range: 14...40, identifier: "voice-dot-height", kind: 18)
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("voice-dot-size")
             }
         }
 
@@ -560,10 +444,6 @@ private final class PreferencesHost {
               state.CaptionSize.isFinite, state.CaptionSize >= 12,
               (-1...1).contains(state.TextSize),
               VoicePresentationChoice(rawValue: state.VoicePresentation) != nil,
-              state.DotSaturation.isFinite, (0.0...2.5).contains(state.DotSaturation),
-              (40...280).contains(state.DotRecordingWidth),
-              (26...280).contains(state.DotProcessingWidth),
-              (14...40).contains(state.DotHeight),
               ["system", "light", "dark"].contains(state.Appearance) else { return 1 }
         view.toolbarHeight = CGFloat(state.ToolbarHeight)
         view.rootView = SettingsForm(state: state, changed: { [weak self] kind, value in

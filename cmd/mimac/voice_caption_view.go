@@ -33,6 +33,8 @@ type mygoVoiceCaptionView struct {
 	window            *mygo.Window
 	stable, tentative string
 	visible, closed   bool
+	awaitingPaint     bool
+	appearance        uint64
 	opacity           float64
 	bounds            mygo.Rectangle
 }
@@ -40,6 +42,8 @@ type mygoVoiceCaptionView struct {
 func newVoiceCaptionView() (voiceCaptionView, error) {
 	v := &mygoVoiceCaptionView{}
 	v.window = mygo.NewWindow(voiceHUDPanel("MiMac 实时识别文字", voiceCaptionWidth, voiceCaptionHeight, ui.View(v.draw)))
+	dotscope.UseModelWindowAnimation(v.window.NativeHandle())
+	v.window.SetOpacity(0)
 	v.window.OnClose(func(event *mygo.CloseEvent) {
 		v.visible = false
 		v.closed = true
@@ -97,13 +101,17 @@ func (v *mygoVoiceCaptionView) Update(stable, tentative string, bounds mygo.Rect
 		v.stable, v.tentative = stable, tentative
 		v.window.Invalidate()
 	}
+	if !v.visible {
+		v.appearance++
+		v.visible, v.awaitingPaint = true, true
+		v.window.SetOpacity(0)
+		v.window.ShowInactive()
+	}
 	if v.opacity != opacity {
 		v.opacity = opacity
-		v.window.SetOpacity(opacity)
-	}
-	if !v.visible {
-		v.visible = true
-		v.window.ShowInactive()
+		if !v.awaitingPaint {
+			v.window.SetOpacity(opacity)
+		}
 	}
 	return nil
 }
@@ -151,6 +159,17 @@ func (v *mygoVoiceCaptionView) draw(c *ui.Context) {
 			})
 		})
 	})
+	if v.awaitingPaint && v.window != nil {
+		appearance, stable, tentative, bounds := v.appearance, v.stable, v.tentative, v.bounds
+		v.window.Update(func() {
+			if v.closed || !v.visible || v.appearance != appearance || !v.awaitingPaint ||
+				v.stable != stable || v.tentative != tentative || v.bounds != bounds {
+				return
+			}
+			v.awaitingPaint = false
+			v.window.SetOpacity(v.opacity)
+		})
+	}
 }
 
 func voiceCaptionIsRTL(stable, tentative string) bool {
@@ -181,6 +200,7 @@ func (v *mygoVoiceCaptionView) Hide() error {
 	v.stable, v.tentative = "", ""
 	v.opacity = 0
 	if v.window != nil && !v.window.IsDestroyed() {
+		v.window.SetOpacity(0)
 		v.window.Hide()
 	}
 	return nil
@@ -193,6 +213,7 @@ func (v *mygoVoiceCaptionView) Close() error {
 	v.visible = false
 	v.closed = true
 	if v.window != nil && !v.window.IsDestroyed() {
+		v.window.SetOpacity(0)
 		v.window.Hide()
 		v.window.Close()
 	}
