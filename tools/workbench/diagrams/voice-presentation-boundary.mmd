@@ -26,7 +26,8 @@ flowchart TD
     directStyle --> effectiveStyle
     effectiveStyle --> preference["听写与语音页：仅展示适用选项，修改只保存当前族"]
     effectiveStyle --> enabled{"语音提示插件已启用？"}
-    enabled -.-> status["插件页显示状态，设置入口指向听写与语音页"]
+    effectiveStyle --> status["插件页摘要读取同一能力族，入口指向听写与语音页"]
+    enabled -.-> status
     frame --> enabled
     enabled -->|否| hidden["关闭 MiMac 面板和频谱分析"]
     hidden --> toolDisplay["语音工具自行决定是否显示原生提示"]

@@ -80,6 +80,38 @@ func TestVoicePresentationFamiliesFollowDotAndSphere(t *testing.T) {
 	requireVoicePresentationFamilySelection(t, s, provider, voicePresentationMiMacSphere)
 }
 
+func TestVoicePresentationFamiliesForDirectRecognitionPlugins(t *testing.T) {
+	for _, id := range []string{appleSpeechToolID, openAISpeechToolID, volcASRToolID, localASRToolID} {
+		t.Run(id, func(t *testing.T) {
+			s, ime, _ := newVoicePresentationFamilyTest(t, defaultHostPreferences(), t.TempDir())
+			var provider *voiceTool
+			for _, tool := range builtInVoiceTools() {
+				if tool.id == id {
+					provider = tool
+					break
+				}
+			}
+			if provider == nil || !provider.directText || canFollowVoiceToolPrompt(provider) {
+				t.Fatalf("%s does not use direct recognition without a native prompt", id)
+			}
+			provider.active = true
+			s.tools = []*voiceTool{ime, provider}
+			s.toolPreferences.Enabled = []string{ime.id, provider.id}
+
+			requireVoicePresentationFamilySelection(t, s, ime, voicePresentationMiMacSphere)
+			if err := s.applyVoicePresentationPreference(voicePresentationFollowTool); err != nil {
+				t.Fatal(err)
+			}
+			requireVoicePresentationFamilySelection(t, s, provider, voicePresentationDotBar)
+			if err := s.applyVoicePresentationPreference(voicePresentationMiMacSphere); err != nil {
+				t.Fatal(err)
+			}
+			requireVoicePresentationFamilySelection(t, s, ime, voicePresentationFollowTool)
+			requireVoicePresentationFamilySelection(t, s, provider, voicePresentationMiMacSphere)
+		})
+	}
+}
+
 func TestVoicePresentationFamiliesRememberBothLocalStylesForInputMethods(t *testing.T) {
 	for _, imeMode := range []voicePresentationMode{voicePresentationDotBar, voicePresentationMiMacSphere} {
 		t.Run(string(imeMode), func(t *testing.T) {

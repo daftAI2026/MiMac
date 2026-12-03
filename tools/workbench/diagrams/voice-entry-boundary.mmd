@@ -1,7 +1,7 @@
 flowchart TD
     enabled["可启用多个插件"] --> current["Current 只选一个语音工具"]
     current --> route{"当前目标路径"}
-    route -->|Apple、Hex 或 OpenAI 兼容转写| direct["通过当前路由取得整句"]
+    route -->|Apple、云端供应商或本机离线模型| direct["通过当前路由取得整句"]
     direct --> target["整句就绪时绑定当前可写目标"]
     target --> text["仅向本次已绑定目标尝试写入一次"]
     target -->|未取得可写位置| copy["菜单可复制本次听写"]
@@ -14,7 +14,8 @@ flowchart TD
     receive --> request
     receive -->|中断或等待结束仍缺定稿| seal["封存接收器并退让焦点"]
     seal -->|同轮松键及完整 PCM| replay["补转写并保存实际识别器"]
-    replay --> copy
+    replay -->|接收槽未失焦且原目标仍匹配| text
+    replay -->|接收槽中断或无法确认原目标| copy
     receive -->|音频完成、结束动作已发且槽内有完整定稿| close["封存接收器并销毁接收窗"]
     close -->|原字段与选区仍匹配| text
     close -->|无法确认焦点归还| copy

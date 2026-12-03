@@ -316,7 +316,7 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 	}
 	displayStatus := "暂不可用"
 	if !s.preferencesState.loadFailed {
-		switch s.preferencesState.value.VoicePresentation {
+		switch s.preferencesState.value.voicePresentationForTool(s.selectedVoiceTool()) {
 		case voicePresentationMiMacSphere:
 			if s.voicePresentationActive() && s.voiceOverlay.err == nil {
 				displayStatus = "MiMac 语音球"
