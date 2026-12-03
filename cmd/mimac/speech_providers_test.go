@@ -119,6 +119,10 @@ func TestCloudSpeechBatchProvidersSendOnlyAfterRelease(t *testing.T) {
 						r.Header.Get("Authorization") != "Token test-key" || r.URL.Query().Get("model") != provider.model {
 						t.Errorf("unexpected Deepgram request: %s", r.URL.Path)
 					}
+					wav, err := io.ReadAll(r.Body)
+					if err != nil || len(wav) != 50 || string(wav[:4]) != "RIFF" || string(wav[8:12]) != "WAVE" {
+						t.Errorf("invalid Deepgram WAV body: %v", err)
+					}
 					io.WriteString(w, `{"results":{"channels":[{"alternatives":[{"transcript":"final"}]}]}}`)
 				} else {
 					if r.URL.Path != "/v1/audio/transcriptions" || r.Header.Get("Authorization") != "Bearer test-key" {
