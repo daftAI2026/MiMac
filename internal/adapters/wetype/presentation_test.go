@@ -288,13 +288,13 @@ func TestWeTypeMaintainedLeaseRequiresStableOrderOut(t *testing.T) {
 		default:
 			t.Fatal("stable order-out did not retire the lease")
 		}
-		if got := probe.window(original.ID); probe.writeCount() != 2 || got.OnScreen || got.Position != original.Position {
-			t.Fatalf("stable order-out did not restore the hidden recorder: %+v", got)
+		if got := probe.window(original.ID); probe.writeCount() != 1 || got.OnScreen || got.Position != parked.Position {
+			t.Fatalf("stable order-out disturbed the hidden recorder: %+v", got)
 		}
 	})
 }
 
-func TestWeTypeReanchorUsesSessionStateAfterBoundLookup(t *testing.T) {
+func TestWeTypeKeepsReanchorCoveredWhenSessionEndsDuringLookup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const pid = int32(4162)
 		probe := newRecordingProbe()
@@ -310,6 +310,7 @@ func TestWeTypeReanchorUsesSessionStateAfterBoundLookup(t *testing.T) {
 		probe.querySignal = make(chan struct{})
 		go func() { done <- lease.Maintain(context.Background(), end) }()
 		reopened := probe.window(initial.ID)
+		parked := reopened.Position
 		reopened.Position = windowlease.Point{X: -900, Y: 500}
 		reopened.Frame.Origin = reopened.Position
 		probe.setWindow(reopened)
@@ -318,8 +319,8 @@ func TestWeTypeReanchorUsesSessionStateAfterBoundLookup(t *testing.T) {
 		close(end)
 		<-probe.querySignal
 		synctest.Wait()
-		if got := probe.window(initial.ID).Position; got != reopened.Position || probe.writeCount() != 1 {
-			t.Errorf("previous worker moved the reanchored frame to %+v; writes = %d", got, probe.writeCount())
+		if got := probe.window(initial.ID).Position; got != parked || probe.writeCount() != 2 {
+			t.Errorf("completion reanchor escaped to %+v; writes = %d", got, probe.writeCount())
 		}
 		probe.sendEvent(windowlease.WindowEventDestroyed)
 		if err := <-done; err != nil {
@@ -819,7 +820,7 @@ func TestWeTypeClickLayoutReparks(t *testing.T) {
 	}
 }
 
-func TestWeTypeClickReparksRepeatedlyAndRestoresAfterOrderOut(t *testing.T) {
+func TestWeTypeClickReparksRepeatedlyAndReleasesAfterOrderOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const pid = int32(4162)
 		probe := newRecordingProbe()
@@ -878,8 +879,8 @@ func TestWeTypeClickReparksRepeatedlyAndRestoresAfterOrderOut(t *testing.T) {
 		default:
 			t.Fatal("maintenance did not retire after order-out")
 		}
-		if got := probe.window(initial.ID).Position; got != initial.Position || probe.writeCount() != 5 {
-			t.Fatalf("restore position=%+v writes=%d, want %+v and five writes", got, probe.writeCount(), initial.Position)
+		if got := probe.window(initial.ID).Position; got != parked || probe.writeCount() != 4 {
+			t.Fatalf("final position=%+v writes=%d, want %+v and four writes", got, probe.writeCount(), parked)
 		}
 		if got := probe.window(candidate.ID).Position; got != candidate.Position {
 			t.Fatalf("candidate moved to %+v from %+v", got, candidate.Position)
@@ -1031,11 +1032,12 @@ func TestWeTypeDoesNotReparkUserMoveAndDoesNotReenableLater(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	maintained := make(chan error, 1)
-	go func() { maintained <- lease.Maintain(ctx, nil) }()
+	go func() { maintained <- lease.Maintain(ctx, make(chan struct{})) }()
 
 	window := probe.window(52574)
 	window.Position = windowlease.Point{X: 100, Y: 200}
-	window.Frame.Origin = window.Position
+	window.Size = windowlease.Size{Width: 400, Height: 200}
+	window.Frame = windowlease.Rect{Origin: window.Position, Size: window.Size}
 	probe.setWindow(window)
 	probe.sendEvent(windowlease.WindowEventMoved)
 	waitProbeQuery(t, probe.querySignal)
@@ -1044,7 +1046,8 @@ func TestWeTypeDoesNotReparkUserMoveAndDoesNotReenableLater(t *testing.T) {
 	// unrelated geometry disabled this lease's repark policy.
 	window = probe.window(52574)
 	window.Position = windowlease.Point{X: 860, Y: 980}
-	window.Frame.Origin = window.Position
+	window.Size = compactRecordingSize
+	window.Frame = windowlease.Rect{Origin: window.Position, Size: window.Size}
 	probe.setWindow(window)
 	probe.sendEvent(windowlease.WindowEventMoved)
 	probe.sendEvent(windowlease.WindowEventDestroyed)
@@ -1059,7 +1062,7 @@ func TestWeTypeDoesNotReparkUserMoveAndDoesNotReenableLater(t *testing.T) {
 	}
 }
 
-func TestWeTypeCancelledMaintenanceRestoresAndRetiresObserver(t *testing.T) {
+func TestWeTypeCancelledMaintenanceKeepsParkedPositionAndRetiresObserver(t *testing.T) {
 	const pid = int32(4162)
 	probe := newRecordingProbe()
 	baseline, err := windowlease.CaptureBaseline(pid, func() error { return nil }, probe)
@@ -1078,8 +1081,8 @@ func TestWeTypeCancelledMaintenanceRestoresAndRetiresObserver(t *testing.T) {
 	if err := waitMaintenance(t, maintained); err != nil {
 		t.Fatalf("cancel cleanup error = %v", err)
 	}
-	if got := probe.window(52574).Position; got != (windowlease.Point{X: 860, Y: 980}) {
-		t.Fatalf("cancel restored position = %+v, want original", got)
+	if got := probe.window(52574).Position; got != (windowlease.Point{X: -1000000, Y: -1000000}) || probe.writeCount() != 1 {
+		t.Fatalf("cancel changed position to %+v, writes=%d", got, probe.writeCount())
 	}
 	if !lease.IsReleased() {
 		t.Fatal("cancel did not retire the event source")
@@ -1584,5 +1587,79 @@ func TestPromptRepairsAnExpansionDuringObserverRegistration(t *testing.T) {
 	}
 	if err := waitMaintenance(t, done); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPromptTailKeepsRecorderParkedUntilDismissal(t *testing.T) {
+	for _, scenario := range []string{"completion reanchor", "temporary order out", "cancel during tail"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				probe := newRecordingProbe()
+				baseline := captureWeTypePromptBaseline(t, probe)
+				window := testWeTypeWindow(52574, 4162, 200, 130, true, nil)
+				probe.setWindow(window)
+				lease, _, err := baseline.Suppress(context.Background())
+				if err != nil || lease == nil {
+					t.Fatalf("Suppress() = (%v, %v), want lease", lease, err)
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				ended, done := make(chan struct{}), make(chan error, 1)
+				go func() { done <- lease.Maintain(ctx, ended) }()
+				synctest.Wait()
+				parked := probe.window(window.ID)
+				close(ended)
+				synctest.Wait()
+
+				if scenario == "cancel during tail" {
+					cancel()
+					if err := <-done; err != nil {
+						t.Fatal(err)
+					}
+					if got := probe.window(window.ID); got.Position != parked.Position || probe.writeCount() != 1 {
+						t.Fatalf("cancelling disturbed the parked window: position=%+v writes=%d", got.Position, probe.writeCount())
+					}
+					return
+				}
+				if scenario == "temporary order out" {
+					hidden := parked
+					hidden.OnScreen = false
+					probe.setWindow(hidden)
+					// Multiple CG observations can occur during a transient hide.
+					time.Sleep(550 * time.Millisecond)
+					if got := probe.window(window.ID); got.Position != parked.Position || probe.writeCount() != 1 {
+						t.Fatalf("transient hide caused a visible-coordinate write: position=%+v writes=%d", got.Position, probe.writeCount())
+					}
+				}
+
+				// Simulate the same window laying out its completion prompt
+				// at a different screen anchor after session end.
+				tail := window
+				tail.Position = windowlease.Point{X: 450, Y: 760}
+				tail.Size = windowlease.Size{Width: 254, Height: 130}
+				tail.Frame = windowlease.Rect{Origin: tail.Position, Size: tail.Size}
+				probe.setWindow(tail)
+				probe.sendEvent(windowlease.WindowEventResized)
+				synctest.Wait()
+				if got := probe.window(window.ID); got.Position != parked.Position || probe.writeCount() != 2 {
+					t.Errorf("completion layout escaped the park: position=%+v writes=%d", got.Position, probe.writeCount())
+				}
+				hidden := probe.window(window.ID)
+				hidden.OnScreen = false
+				probe.setWindow(hidden)
+				time.Sleep(1500 * time.Millisecond)
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				default:
+					t.Fatal("sustained order out did not retire the worker")
+				}
+				if got := probe.window(window.ID); got.Position != parked.Position || probe.writeCount() != 2 {
+					t.Errorf("dismissal disturbed the parked window: position=%+v writes=%d", got.Position, probe.writeCount())
+				}
+			})
+		})
 	}
 }

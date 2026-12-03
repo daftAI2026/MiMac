@@ -10,12 +10,25 @@ import (
 // the fast path. A single-window CG lookup catches re-entry and dismissal
 // without enumerating windows or querying AX while the frame is still parked.
 func (s *Lease) MaintainLayout(ctx context.Context, sessionEnd <-chan struct{}, policy func(Window, Point, Point, Size, bool) ReparkDecision) error {
+	return s.maintainLayout(ctx, sessionEnd, policy, 0)
+}
+
+// MaintainLayoutThroughDismissal keeps parking the owned window until its
+// dismissal, then releases the lease without writing the original position.
+// A quiet period covers transient CG disappearance when AX sends no notice.
+func (s *Lease) MaintainLayoutThroughDismissal(ctx context.Context, sessionEnd <-chan struct{}, policy func(Window, Point, Point, Size, bool) ReparkDecision, quietPeriod time.Duration) error {
+	return s.maintainLayout(ctx, sessionEnd, policy, max(quietPeriod, orderOutConfirmationInterval))
+}
+
+func (s *Lease) maintainLayout(ctx context.Context, sessionEnd <-chan struct{}, policy func(Window, Point, Point, Size, bool) ReparkDecision, quietPeriod time.Duration) error {
 	if s == nil || s.IsReleased() {
 		return nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	releaseOnDismissal := quietPeriod > 0
+	var offscreenSince time.Time
 	active := sessionEnd != nil
 	finishEndedSession := func() {
 		select {
@@ -32,6 +45,9 @@ func (s *Lease) MaintainLayout(ctx context.Context, sessionEnd <-chan struct{}, 
 		// An AX lookup can span a session ending. Decide with the current
 		// lifecycle even if the loop woke for a move before the end.
 		finishEndedSession()
+		if releaseOnDismissal {
+			offscreenSince = time.Time{}
+		}
 		return policy(window, original, parked, size, active)
 	}
 	events := s.WindowEvents()
@@ -58,11 +74,13 @@ func (s *Lease) MaintainLayout(ctx context.Context, sessionEnd <-chan struct{}, 
 	const checkInterval = 250 * time.Millisecond
 	ticker := time.NewTicker(checkInterval)
 	defer ticker.Stop()
-	var offscreenSince time.Time
 	for {
 		finishEndedSession()
 		select {
 		case <-ctx.Done():
+			if releaseOnDismissal {
+				return s.ReleaseWithoutRestore()
+			}
 			return s.Restore(context.Background())
 		case <-sessionEnd:
 			finishEndedSession()
@@ -82,6 +100,19 @@ func (s *Lease) MaintainLayout(ctx context.Context, sessionEnd <-chan struct{}, 
 				return nil
 			}
 			observation, err := s.ObserveWindow()
+			if releaseOnDismissal {
+				switch {
+				case active || err != nil || (observation.Found && observation.Window.OnScreen):
+					offscreenSince = time.Time{}
+				case offscreenSince.IsZero():
+					offscreenSince = time.Now()
+				case time.Since(offscreenSince) >= quietPeriod:
+					return s.ReleaseWithoutRestore()
+				}
+				if err != nil || !observation.Found || !observation.Window.OnScreen {
+					continue
+				}
+			}
 			if err != nil || !observation.Found {
 				if !active {
 					return s.ReleaseWithoutRestore()

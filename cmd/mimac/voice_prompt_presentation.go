@@ -234,7 +234,7 @@ func (s *shell) prepareVoicePromptPresentation() {
 	a.finishCompletedWorkers()
 	for _, job := range a.jobs {
 		if job.explicitStop {
-			return // Wait for an explicitly requested immediate restore.
+			return // Wait for explicitly requested cleanup.
 		}
 		// Core has admitted a new press only after the previous session ended.
 		// Stop its remaining discovery window before this press posts its key.
@@ -416,7 +416,7 @@ func (s *shell) startVoicePromptDiscovery(token bridge.SessionToken, cancelOnEnd
 }
 
 // finishVoicePromptPresentation requests normal end-of-session cleanup. The
-// adapter waits for its window to disappear before restoring the old position.
+// adapter keeps ownership through dismissal and applies its cleanup policy.
 func (s *shell) finishVoicePromptPresentation(token bridge.SessionToken) {
 	if s == nil || token == (bridge.SessionToken{}) {
 		return
@@ -437,7 +437,8 @@ func (s *shell) finishVoicePromptPresentation(token bridge.SessionToken) {
 }
 
 // stopVoicePromptPresentation is reserved for an explicit preference, target,
-// style, or app-lifecycle change. Cancelling the worker restores immediately.
+// style, or app-lifecycle change. Cancelling the worker asks the adapter to
+// release its presentation resources immediately.
 func (s *shell) stopVoicePromptPresentation() {
 	if s == nil {
 		return
@@ -454,7 +455,7 @@ func (s *shell) stopVoicePromptPresentation() {
 }
 
 // waitVoicePromptPresentationRestore is reserved for app shutdown. Preference
-// changes cancel workers and let their immediate restores finish off-thread.
+// changes cancel workers and let adapter cleanup finish off-thread.
 // Shutdown joins so the host does not exit while a native window lease remains.
 func (s *shell) waitVoicePromptPresentationRestore() {
 	if s == nil {

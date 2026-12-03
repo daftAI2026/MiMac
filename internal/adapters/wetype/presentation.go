@@ -16,12 +16,13 @@ var (
 )
 
 const (
-	recordingObserveLimit   = 800 * time.Millisecond
-	recordingPollInterval   = 20 * time.Millisecond
-	recordingStableInterval = 60 * time.Millisecond
-	promptFastObserveLimit  = 600 * time.Millisecond
-	promptFastPollInterval  = 4 * time.Millisecond
-	wechatRecordingLayer    = int32(2147483629)
+	recordingObserveLimit      = 800 * time.Millisecond
+	recordingPollInterval      = 20 * time.Millisecond
+	recordingStableInterval    = 60 * time.Millisecond
+	promptFastObserveLimit     = 600 * time.Millisecond
+	promptFastPollInterval     = 4 * time.Millisecond
+	promptDismissalQuietPeriod = 650 * time.Millisecond
+	wechatRecordingLayer       = int32(2147483629)
 )
 
 var (
@@ -90,7 +91,9 @@ func (s *RecordingBarSuppression) Maintain(ctx context.Context, sessionEnd <-cha
 	if s == nil {
 		return nil
 	}
-	return s.MaintainLayout(ctx, sessionEnd, weTypeLayoutDecision)
+	// The window owner lays out each new presentation. A coordinate
+	// write during cleanup could bring a fading panel back onto a display.
+	return s.MaintainLayoutThroughDismissal(ctx, sessionEnd, weTypeLayoutDecision, promptDismissalQuietPeriod)
 }
 
 func weTypeLayoutDecision(window windowlease.Window, original, parked windowlease.Point, originalSize windowlease.Size, active bool) windowlease.ReparkDecision {
@@ -107,14 +110,15 @@ func weTypeLayoutDecision(window windowlease.Window, original, parked windowleas
 		math.Abs(window.Position.Y+size.Height-(original.Y+originalSize.Height)) <= 0.01
 	// A panel already parked outside every display cannot receive a mouse
 	// down there. During capture its known layouts may reopen at a new caret
-	// or on another display. Once capture ends, allow only centered reflow.
-	reanchored := active && knownRecordingSize(size)
+	// or on another display. The same panel can reanchor its completion
+	// layout during dismissal, including after the session has ended.
+	reanchored := knownRecordingSize(size)
 	if window.Frame.Origin == parked || (window.Frame.Origin == window.Position && window.Frame.Size == size) {
 		if centered || reanchored {
 			return windowlease.ReparkNow
 		}
 	}
-	if window.Frame.Origin != window.Position || window.Frame.Size != size {
+	if !active || window.Frame.Origin != window.Position || window.Frame.Size != size {
 		// AX and CG can publish a single frame change on adjacent turns.
 		return windowlease.ReparkWait
 	}
