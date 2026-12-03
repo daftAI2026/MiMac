@@ -179,56 +179,35 @@ func TestApplyDotPlacementPersistsAndProjectsSelectedEdge(t *testing.T) {
 	}
 }
 
-func TestDotColorAndSizePreferencesPersistAndReachTheOverlayFrame(t *testing.T) {
+func TestDotAppearancePreferencesPersistAndReachTheOverlayFrame(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
-	s := shell{preferencesState: preferencesState{value: defaultHostPreferences(), path: path}}
-	if got := s.preferencesState.value; got.effectiveDotSaturation() != 1 || got.effectiveDotDimensions() != defaultVoiceDotDimensions() {
-		t.Fatalf("default dot saturation/dimensions = %v/%+v, want 1.0 and 112/76/26", got.effectiveDotSaturation(), got.effectiveDotDimensions())
-	}
+	defaults := defaultVoiceDotDimensions()
 	for _, saturation := range []float64{0, 0.5, 1, 1.75, 2.5} {
-		if err := s.applyDotSaturation(saturation); err != nil {
-			t.Fatal(err)
-		}
-		for _, size := range []int{-1, 0, 1} {
-			if err := s.applyDotSize(size); err != nil {
+		for _, dims := range []voiceDotDimensions{
+			defaults,
+			{RecordingWidth: 95, ProcessingWidth: 65, Height: 22},
+			{RecordingWidth: 129, ProcessingWidth: 87, Height: 30},
+			{RecordingWidth: 240, ProcessingWidth: 48, Height: 38},
+		} {
+			prefs := defaultHostPreferences()
+			prefs.setDotSaturation(saturation)
+			prefs.setDotDimensions(dims)
+			if err := saveHostPreferences(path, prefs); err != nil {
 				t.Fatal(err)
 			}
-			wantDims, _ := dotSizePresetDimensions(size)
-			frame := s.voiceOverlayFrameAt(time.Now())
-			if frame.dotSaturation() != float32(saturation) || frame.dotDimensions() != wantDims {
-				t.Fatalf("frame dot saturation/dims = %v/%+v, want %v/%+v", frame.dotSaturation(), frame.dotDimensions(), saturation, wantDims)
-			}
 			got, err := readHostPreferences(path)
-			if err != nil || got.effectiveDotSaturation() != saturation || got.effectiveDotDimensions() != wantDims {
-				t.Fatalf("saved dot saturation/dims = %v/%+v, %v; want %v/%+v", got.effectiveDotSaturation(), got.effectiveDotDimensions(), err, saturation, wantDims)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := shell{preferencesState: preferencesState{value: got}}
+			frame := s.voiceOverlayFrameAt(time.Now())
+			if frame.dotSaturation() != float32(saturation) || frame.dotDimensions() != dims {
+				t.Fatalf("reloaded dot saturation/dimensions = %v/%+v, want %v/%+v", frame.dotSaturation(), frame.dotDimensions(), saturation, dims)
 			}
 		}
 	}
 
-	// Independent recording width, processing width and height persist cleanly.
-	if err := s.applyDotRecordingWidth(240); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.applyDotProcessingWidth(48); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.applyDotHeight(38); err != nil {
-		t.Fatal(err)
-	}
-	wantCustom := voiceDotDimensions{RecordingWidth: 240, ProcessingWidth: 48, Height: 38}
-	if frame := s.voiceOverlayFrameAt(time.Now()); frame.dotDimensions() != wantCustom {
-		t.Fatalf("frame custom dimensions = %+v, want %+v", frame.dotDimensions(), wantCustom)
-	}
-	got, err := readHostPreferences(path)
-	if err != nil || got.effectiveDotDimensions() != wantCustom {
-		t.Fatalf("saved custom dimensions = %+v, %v; want %+v", got.effectiveDotDimensions(), err, wantCustom)
-	}
-
-	// Defaults omit dot_saturation and dimension fields; explicit 0 saturation persists.
-	if err := s.applyDotSaturation(1); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.applyDotSize(0); err != nil {
+	if err := saveHostPreferences(path, defaultHostPreferences()); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -244,17 +223,9 @@ func TestDotColorAndSizePreferencesPersistAndReachTheOverlayFrame(t *testing.T) 
 			t.Fatalf("default %s should be omitted from JSON: %s", key, data)
 		}
 	}
-	if err := s.applyDotSaturation(0); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.applyDotSize(1); err != nil {
-		t.Fatal(err)
-	}
-	got, err = readHostPreferences(path)
-	if err != nil || got.effectiveDotSaturation() != 0 {
-		t.Fatalf("monochrome saturation round-trip = %v, %v; want 0", got.effectiveDotSaturation(), err)
-	}
+}
 
+func TestInvalidDotAppearancePreferencesAreRejected(t *testing.T) {
 	if !validDotColor(0) || !validDotColor(1) || !validDotColor(2) || validDotColor(3) {
 		t.Fatal("dot color selection validation accepted an unsupported saturation level")
 	}
@@ -270,29 +241,25 @@ func TestDotColorAndSizePreferencesPersistAndReachTheOverlayFrame(t *testing.T) 
 		!validDotHeight(14) || !validDotHeight(40) || validDotHeight(13) || validDotHeight(41) {
 		t.Fatal("dot dimension validation accepted an out-of-range value")
 	}
-
-	if err := s.applyDotColor(3); err == nil {
-		t.Fatal("accepted an unsupported dot color")
-	}
-	if err := s.applyDotSaturation(2.6); err == nil {
-		t.Fatal("accepted an unsupported dot saturation")
-	}
-	if err := s.applyDotSize(2); err == nil {
-		t.Fatal("accepted an unsupported dot size")
-	}
-	if err := s.applyDotRecordingWidth(300); err == nil {
-		t.Fatal("accepted an out-of-range recording width")
-	}
-	if err := s.applyDotProcessingWidth(10); err == nil {
-		t.Fatal("accepted an out-of-range processing width")
-	}
-	if err := s.applyDotHeight(42); err == nil {
-		t.Fatal("accepted an out-of-range height")
-	}
-	wantLarge, _ := dotSizePresetDimensions(1)
-	got, err = readHostPreferences(path)
-	if err != nil || got.effectiveDotSaturation() != 0 || got.effectiveDotDimensions() != wantLarge {
-		t.Fatalf("rejected dot selection changed persisted state: %+v, %v", got, err)
+	for field, value := range map[string]any{
+		"dot_color": 3, "dot_size": 2, "dot_saturation": 2.6,
+		"dot_recording_width": 300, "dot_processing_width": 10, "dot_height": 42,
+	} {
+		t.Run(field, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "preferences.json")
+			data, err := json.Marshal(map[string]any{
+				"version": 2, "show_in_dock": false, "voice_presentation": "dot-bar", "appearance": "system", field: value,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readHostPreferences(path); err == nil {
+				t.Fatalf("accepted out-of-range %s = %v", field, value)
+			}
+		})
 	}
 }
 
