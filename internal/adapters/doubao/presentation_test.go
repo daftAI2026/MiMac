@@ -656,3 +656,74 @@ func toSharedPresentationWindow(window presentationWindow) windowlease.Window {
 }
 
 var _ windowlease.Probe = testPresentationProbeAdapter{}
+
+func TestRecordingBarReclassifiesExactOffscreenWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const pid int32 = 42
+		bar := testRecordingWindow(11, pid, presentationPoint{x: 100, y: 200}, true)
+		bar.onScreen = false
+		fake := newFakePresentationProbe()
+		probe := &lateRecordingBarProbe{
+			testPresentationProbeAdapter: testPresentationProbeAdapter{fake},
+			bar:                          bar,
+			events:                       make(chan windowlease.ApplicationNotice, 1),
+		}
+		baseline, err := captureRecordingBarBaselineWithProbe(pid, func() error { return nil }, probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fake.add(bar)
+		probe.Retain(bar.element)
+		probe.events <- windowlease.ApplicationNotice{Event: windowlease.ApplicationEventWindowCreated, Element: bar.element}
+
+		lease, outcome, err := baseline.Suppress(context.Background())
+		if err != nil || lease == nil || outcome != OutcomeSuppressed {
+			t.Fatalf("late AXChildren: lease=%v outcome=%q err=%v exact reads=%d", lease != nil, outcome, err, probe.exactReads)
+		}
+		if probe.exactReads != 2 || fake.counts().writes != 1 {
+			t.Fatalf("exact reads=%d position writes=%d, want 2/1", probe.exactReads, fake.counts().writes)
+		}
+		if err := lease.Restore(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if fake.positionOf(bar.element) != bar.position || !probe.closed {
+			t.Fatal("restoration or observer close was missed")
+		}
+	})
+}
+
+type lateRecordingBarProbe struct {
+	testPresentationProbeAdapter
+	bar        presentationWindow
+	events     chan windowlease.ApplicationNotice
+	exactReads int
+	closed     bool
+}
+
+func (p *lateRecordingBarProbe) WatchApplication(int32) (windowlease.ApplicationEventSource, error) {
+	return p, nil
+}
+
+func (p *lateRecordingBarProbe) Events() <-chan windowlease.ApplicationNotice { return p.events }
+func (p *lateRecordingBarProbe) Close()                                       { p.closed = true }
+
+func (p *lateRecordingBarProbe) WindowForPrepaint(pid int32, element uintptr) (windowlease.Window, int, bool, error) {
+	if pid != p.bar.ownerPID || element != p.bar.element {
+		return windowlease.Window{}, 0, false, nil
+	}
+	p.exactReads++
+	window := toSharedPresentationWindow(p.bar)
+	if p.exactReads == 1 {
+		window.ChildrenKnown = false
+		window.ChildRoles = nil
+	}
+	return window, 0, true, nil
+}
+
+func (*lateRecordingBarProbe) ApplicationVisibility(int32, uintptr) (windowlease.ApplicationVisibility, error) {
+	return windowlease.ApplicationVisibility{FocusedPID: 50, ContainsElement: true}, nil
+}
+
+func (*lateRecordingBarProbe) SetApplicationHidden(int32, bool) error {
+	return errors.New("recording bar must be moved without hiding the app")
+}

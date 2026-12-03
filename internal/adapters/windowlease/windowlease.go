@@ -231,13 +231,13 @@ func (b *Baseline) CloseObservation() {
 }
 
 func (b *Baseline) Suppress(ctx context.Context, eligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration) (*Lease, Outcome, error) {
-	return b.suppress(ctx, eligible, PollSchedule{Limit: observeLimit, Interval: pollInterval}, stableInterval, false, nil)
+	return b.suppress(ctx, eligible, PollSchedule{Limit: observeLimit, Interval: pollInterval}, stableInterval, false, nil, nil)
 }
 
 // SuppressWithWindowEvents acquires a lease with an exact-element observer.
 // The lease owner consumes its event stream for the session.
 func (b *Baseline) SuppressWithWindowEvents(ctx context.Context, eligible func(Window) bool, observeLimit, pollInterval, stableInterval time.Duration) (*Lease, Outcome, error) {
-	return b.suppress(ctx, eligible, PollSchedule{Limit: observeLimit, Interval: pollInterval}, stableInterval, true, nil)
+	return b.suppress(ctx, eligible, PollSchedule{Limit: observeLimit, Interval: pollInterval}, stableInterval, true, nil, nil)
 }
 
 // PollSchedule bounds each observation burst. FastFor and FastInterval
@@ -257,19 +257,25 @@ func (b *Baseline) SuppressWithWindowCreatedPrepaint(ctx context.Context, eligib
 	if prepaintEligible == nil {
 		return nil, OutcomeUnavailable, ErrUnavailable
 	}
-	return b.suppress(ctx, eligible, schedule, stableInterval, true, prepaintEligible)
+	return b.suppress(ctx, eligible, schedule, stableInterval, true, prepaintEligible, nil)
 }
 
 // SuppressOnWindowCreated checks the exact notified element before polling.
 // A recording-bar owner can subscribe after this first position write.
 func (b *Baseline) SuppressOnWindowCreated(ctx context.Context, eligible, prepaintEligible func(Window) bool, observeLimit, pollInterval time.Duration) (*Lease, Outcome, error) {
+	return b.SuppressOnWindowCreatedWithRetry(ctx, eligible, prepaintEligible, nil, observeLimit, pollInterval)
+}
+
+// SuppressOnWindowCreatedWithRetry can recheck missing metadata on the same
+// notified AX element and matched CG row for at most one observation burst.
+func (b *Baseline) SuppressOnWindowCreatedWithRetry(ctx context.Context, eligible, prepaintEligible, retryable func(Window) bool, observeLimit, pollInterval time.Duration) (*Lease, Outcome, error) {
 	if prepaintEligible == nil {
 		return nil, OutcomeUnavailable, ErrUnavailable
 	}
-	return b.suppress(ctx, eligible, PollSchedule{Limit: observeLimit, Interval: pollInterval}, 0, false, prepaintEligible)
+	return b.suppress(ctx, eligible, PollSchedule{Limit: observeLimit, Interval: pollInterval}, 0, false, prepaintEligible, retryable)
 }
 
-func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, schedule PollSchedule, stableInterval time.Duration, watchWindowEvents bool, prepaintEligible func(Window) bool) (*Lease, Outcome, error) {
+func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, schedule PollSchedule, stableInterval time.Duration, watchWindowEvents bool, prepaintEligible, retryable func(Window) bool) (*Lease, Outcome, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -413,7 +419,7 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, sch
 				havePoll = false
 				releaseWindows(b.probe, completed.windows)
 				completed = windowPollResult{}
-				lease, outcome, done, err := b.suppressPrepaintCandidate(ctx, eligible, prepaintEligible, notice, watchWindowEvents, stableInterval == 0)
+				lease, outcome, done, err := b.suppressPrepaintCandidate(ctx, eligible, prepaintEligible, retryable, notice, watchWindowEvents, stableInterval == 0, schedule)
 				b.probe.Release(notice.Element)
 				notice.Element = 0
 				if lease != nil || err != nil || done {
@@ -551,47 +557,76 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, sch
 	}
 }
 
-func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prepaintEligible func(Window) bool, notice ApplicationNotice, watchWindowEvents, allowVisible bool) (*Lease, Outcome, bool, error) {
+func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prepaintEligible, retryable func(Window) bool, notice ApplicationNotice, watchWindowEvents, allowVisible bool, schedule PollSchedule) (*Lease, Outcome, bool, error) {
 	prepaintProbe, ok := b.probe.(prepaintWindowProbe)
 	if !ok {
 		return nil, OutcomeUnchanged, false, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, OutcomeCancelled, true, err
-	}
-	if err := b.checkIdentity(); err != nil {
-		return nil, OutcomeUnavailable, true, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 	}
 	element := notice.Element
 	detectedAt := notice.receivedAt
 	if detectedAt.IsZero() {
 		detectedAt = time.Now()
 	}
-	window, visibleCount, found, err := prepaintProbe.WindowForPrepaint(b.pid, element)
-	if err != nil {
-		if errors.Is(err, ErrAmbiguous) {
-			return nil, OutcomeAmbiguous, true, err
+	var target Window
+	var retryUntil time.Time
+	var window Window
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, OutcomeCancelled, true, err
 		}
-		return nil, OutcomeUnavailable, true, fmt.Errorf("%w: %v", ErrUnavailable, err)
-	}
-	if !found || window.ID == 0 || window.OwnerPID != b.pid || window.Element != element {
-		return nil, OutcomeUnchanged, false, nil
-	}
-	_, existed := b.prepaintExisting[window.ID]
-	_, excluded := b.existing[window.ID]
-	if existed || excluded || hasActiveWindowLease(b.pid, window.ID) {
-		return nil, OutcomeUnchanged, false, nil
-	}
-	if window.OnScreen && (!allowVisible || visibleCount != 1) {
-		return nil, OutcomeUnchanged, false, nil
-	}
-	if !window.OnScreen && !prepaintEligible(window) {
-		return nil, OutcomeUnchanged, false, nil
-	}
-	visibleWindow := window
-	visibleWindow.OnScreen = true
-	if !eligible(visibleWindow) {
-		return nil, OutcomeUnchanged, false, nil
+		if target.ID != 0 && !time.Now().Before(retryUntil) {
+			return nil, OutcomeUnchanged, false, nil
+		}
+		if err := b.checkIdentity(); err != nil {
+			return nil, OutcomeUnavailable, true, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+		}
+		current, visibleCount, found, err := prepaintProbe.WindowForPrepaint(b.pid, element)
+		window = current
+		if err := ctx.Err(); err != nil {
+			return nil, OutcomeCancelled, true, err
+		}
+		if target.ID != 0 && !time.Now().Before(retryUntil) {
+			return nil, OutcomeUnchanged, false, nil
+		}
+		if err != nil {
+			if errors.Is(err, ErrAmbiguous) {
+				return nil, OutcomeAmbiguous, true, err
+			}
+			return nil, OutcomeUnavailable, true, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		}
+		if !found || window.ID == 0 || window.OwnerPID != b.pid || window.Element != element {
+			return nil, OutcomeUnchanged, false, nil
+		}
+		if target.ID != 0 && (window.ID != target.ID || window.Layer != target.Layer || !sameRect(window.Frame, target.Frame)) {
+			return nil, OutcomeUnchanged, false, nil
+		}
+		_, existed := b.prepaintExisting[window.ID]
+		_, excluded := b.existing[window.ID]
+		if existed || excluded || hasActiveWindowLease(b.pid, window.ID) {
+			return nil, OutcomeUnchanged, false, nil
+		}
+		if window.OnScreen && (!allowVisible || visibleCount != 1) {
+			return nil, OutcomeUnchanged, false, nil
+		}
+		visibleWindow := window
+		visibleWindow.OnScreen = true
+		if (window.OnScreen || prepaintEligible(window)) && eligible(visibleWindow) {
+			break
+		}
+		if retryable == nil || !retryable(window) {
+			return nil, OutcomeUnchanged, false, nil
+		}
+		if target.ID == 0 {
+			target = window
+			retryUntil = time.Now().Add(schedule.Limit)
+		}
+		timer := time.NewTimer(min(schedule.Interval, time.Until(retryUntil)))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, OutcomeCancelled, true, ctx.Err()
+		case <-timer.C:
+		}
 	}
 	lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents, !window.OnScreen, detectedAt)
 	if lease == nil && errors.Is(err, ErrVisibilityConflict) {

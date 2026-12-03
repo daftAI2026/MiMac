@@ -418,9 +418,15 @@ func (probe darwinPresentationProbe) matchNotifiedElement(pid int32, element uin
 	if probe.api.axGetPID(element, &elementPID) != 0 || elementPID != pid {
 		return Window{}, 0, false, nil
 	}
-	values, err := probe.api.copyAttributes(element, "AXRole", "AXSubrole", "AXPosition", "AXSize", "AXIdentifier", "AXDescription", "AXChildren")
-	if err != nil {
-		return Window{}, 0, false, err
+	identityAttributes := []string{"AXRole", "AXSubrole", "AXPosition", "AXSize", "AXIdentifier", "AXDescription"}
+	values, err := probe.api.copyAttributes(element, append(identityAttributes, "AXChildren")...)
+	childrenInBatch := err == nil
+	if !childrenInBatch {
+		// Some windows cannot supply AXChildren during their creation callback.
+		values, err = probe.api.copyAttributes(element, identityAttributes...)
+		if err != nil {
+			return Window{}, 0, false, err
+		}
 	}
 	defer probe.api.cfRelease(values)
 	geometryReadAt := time.Now()
@@ -459,7 +465,9 @@ func (probe darwinPresentationProbe) matchNotifiedElement(pid int32, element uin
 	window.AXMatchCount = 1
 	window.IdentifierEmpty, window.IdentifierKnown = probe.api.optionalStringEmpty(probe.api.cfArrayValue(values, 4))
 	window.DescriptionEmpty, window.DescriptionKnown = probe.api.optionalStringEmpty(probe.api.cfArrayValue(values, 5))
-	window.ChildRoles, window.ChildrenKnown = probe.api.childRolesInArray(probe.api.cfArrayValue(values, 6))
+	if childrenInBatch {
+		window.ChildRoles, window.ChildrenKnown = probe.api.childRolesInArray(probe.api.cfArrayValue(values, 6))
+	}
 	var settable uint8
 	if probe.api.axIsSettable(element, probe.api.attributes["AXPosition"], &settable) == 0 {
 		window.PositionSettable = settable != 0

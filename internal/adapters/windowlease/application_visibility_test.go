@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -1451,4 +1452,81 @@ func TestRecorderStaysHiddenDuringCommitInNewEditor(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("recorder was not restored after dismissal")
 	}
+}
+
+func TestCreatedWindowMetadataRetryKeepsExactBindingAndLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		update    func(*Window)
+		cancelAt  time.Duration
+		wantReads int
+		wantLease bool
+	}{
+		{name: "same window", update: func(w *Window) { w.ChildrenKnown = true }, wantReads: 2, wantLease: true},
+		{name: "replacement window ID", update: func(w *Window) { w.ChildrenKnown = true; w.ID++ }, wantReads: 2},
+		{name: "replacement AX element", update: func(w *Window) { w.ChildrenKnown = true; w.Element++ }, wantReads: 2},
+		{name: "geometry changed", update: func(w *Window) { w.ChildrenKnown = true; w.Frame.Origin.X++ }, wantReads: 2},
+		{name: "permanently incomplete", update: func(*Window) {}, wantReads: 3},
+		{name: "session ended before retry", update: func(*Window) {}, cancelAt: time.Millisecond / 2, wantReads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				baseProbe := newVisibilityTestProbe()
+				probe := &metadataRetryProbe{visibilityTestProbe: baseProbe, update: tc.update}
+				baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
+				if err != nil {
+					t.Fatal(err)
+				}
+				window := visibilityTestWindowRecord(false)
+				window.ChildrenKnown = false
+				baseProbe.putWindow(window, true)
+				baseProbe.sendApplicationEvent(ApplicationEventWindowCreated)
+				ctx := context.Background()
+				if tc.cancelAt != 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.cancelAt)
+					defer cancel()
+				}
+				eligible := func(w Window) bool { return w.ChildrenKnown }
+				retryable := func(w Window) bool { return !w.ChildrenKnown }
+				lease, outcome, err := baseline.SuppressOnWindowCreatedWithRetry(ctx, eligible, eligible, retryable, 3*time.Millisecond, time.Millisecond)
+				if tc.cancelAt != 0 {
+					if !errors.Is(err, context.DeadlineExceeded) || outcome != OutcomeCancelled {
+						t.Fatalf("session cancellation: outcome=%v err=%v", outcome, err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if (lease != nil) != tc.wantLease || probe.reads != tc.wantReads {
+					t.Fatalf("lease=%t reads=%d, want %t/%d", lease != nil, probe.reads, tc.wantLease, tc.wantReads)
+				}
+				if lease != nil {
+					if err := lease.Restore(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if position, err := probe.Position(window.Element); err != nil || position != window.Position {
+					t.Fatalf("position=%+v err=%v, want %+v", position, err, window.Position)
+				}
+				if state := baseProbe.snapshot(); state.retained != 0 || state.observerCloses != 1 {
+					t.Fatalf("retained=%d observer closes=%d, want 0/1", state.retained, state.observerCloses)
+				}
+			})
+		})
+	}
+}
+
+type metadataRetryProbe struct {
+	*visibilityTestProbe
+	update func(*Window)
+	reads  int
+}
+
+func (p *metadataRetryProbe) WindowForPrepaint(pid int32, element uintptr) (Window, int, bool, error) {
+	window, count, found, err := p.visibilityTestProbe.WindowForPrepaint(pid, element)
+	p.reads++
+	if p.reads > 1 {
+		p.update(&window)
+	}
+	return window, count, found, err
 }

@@ -68,7 +68,7 @@ func (b *RecordingBarBaseline) Suppress(ctx context.Context) (*Suppression, Outc
 	if b == nil || b.inner == nil {
 		return nil, OutcomeUnavailable, ErrPresentationUnavailable
 	}
-	lease, outcome, err := b.inner.SuppressOnWindowCreated(ctx, doubaoRecordingWindow, doubaoPrepaintRecordingWindow, presentationObserveLimit, presentationPollInterval)
+	lease, outcome, err := b.inner.SuppressOnWindowCreatedWithRetry(ctx, doubaoRecordingWindow, doubaoPrepaintRecordingWindow, doubaoRecordingWindowRetryable, presentationObserveLimit, presentationPollInterval)
 	if lease == nil {
 		return nil, outcome, err
 	}
@@ -103,7 +103,15 @@ func doubaoPrepaintRecordingWindow(window windowlease.Window) bool {
 func doubaoRecordingWindowClassified(window windowlease.Window) bool {
 	childrenMatch := window.ChildrenKnown && len(window.ChildRoles) == 2 &&
 		window.ChildRoles[0] == "AXStaticText" && window.ChildRoles[1] == "AXStaticText"
+	return doubaoRecordingWindowIdentity(window) && childrenMatch
+}
+
+func doubaoRecordingWindowRetryable(window windowlease.Window) bool {
+	return !window.ChildrenKnown && doubaoRecordingWindowIdentity(window)
+}
+
+func doubaoRecordingWindowIdentity(window windowlease.Window) bool {
 	return window.Layer == 3 && window.Role == "AXWindow" && window.Subrole == "AXSystemDialog" &&
-		window.Frame.Size == (windowlease.Size{Width: 118, Height: 32}) && window.AXMatchCount == 1 && childrenMatch &&
+		window.Frame.Size == (windowlease.Size{Width: 118, Height: 32}) && window.AXMatchCount == 1 &&
 		window.Element != 0 && window.PositionSettable && window.Position == window.Frame.Origin && window.Size == window.Frame.Size
 }
