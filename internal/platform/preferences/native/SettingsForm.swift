@@ -19,6 +19,7 @@ private struct PreferencesState: Decodable {
     var Login = false
     var Dock = false
     var VoicePresentation = 0
+    var CanFollowVoiceTool: Bool? = nil
     var ShowLiveText = false
     var KeepDictationText: Bool? = nil
     var KeepDictationAudio: Bool? = nil
@@ -238,13 +239,15 @@ private struct SettingsForm: View {
     private var dictationSections: some View {
         Section {
             Picker("语音提示样式", selection: voicePresentation) {
-                ForEach(VoicePresentationChoice.allCases, id: \.rawValue) { choice in
+                ForEach(VoicePresentationChoice.allCases.filter {
+                    state.CanFollowVoiceTool != false || $0 != .followVoiceTool
+                }, id: \.rawValue) { choice in
                     Text(choice.title).tag(choice.rawValue)
                 }
             }
             .pickerStyle(.menu)
             .accessibilityIdentifier("voice-overlay-row")
-            .accessibilityHint("跟随语音工具时，由工具决定是否显示提示")
+            .accessibilityHint(state.CanFollowVoiceTool != false ? "跟随语音工具时，由工具决定是否显示提示" : "")
 
             if state.VoicePresentation == VoicePresentationChoice.dotBar.rawValue {
                 Picker("点阵位置", selection: toggle(state.DotAtBottom, kind: 8)) {

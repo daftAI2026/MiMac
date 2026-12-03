@@ -12,7 +12,7 @@ import (
 	nativeprefs "mimac.local/mimac/internal/platform/preferences"
 )
 
-func (s *shell) nativePreferencesState(page nativeprefs.Page) nativeprefs.State {
+func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativeprefs.State {
 	p := &s.preferencesState
 	if page == nativeprefs.General && !p.loginLoaded {
 		p.loginEnabled = mygo.App.OpenAtLogin()
@@ -22,8 +22,9 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page) nativeprefs.State 
 	if p.loginError != "" {
 		errorText = p.loginError
 	}
-	a := appAppearance(mygo.Theme.IsDark(), p.value.TextSize)
-	presentationIndex, _ := voicePresentationIndex(p.value.VoicePresentation)
+	a := appAppearance(dark, p.value.TextSize)
+	tool := s.selectedVoiceTool()
+	presentationIndex, _ := voicePresentationIndex(p.value.voicePresentationForTool(tool))
 	rows := []nativeprefs.PermissionRow{}
 	if page == nativeprefs.Permissions {
 		permissions := s.snapshot
@@ -32,7 +33,6 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page) nativeprefs.State 
 		}
 		rows = preferencesPermissionRows(permissions)
 	}
-	tool := s.selectedVoiceTool()
 	liveTextSupported, liveTextStatus := voiceToolLiveTextSetting(tool)
 	canSupplement := voiceToolUsesNativeMarkedText(tool)
 	if canSupplement && p.value.ShowLiveText && p.value.LocalCaptionFallback && s.audioSession != nil && s.audioSession.toolID == tool.id {
@@ -52,7 +52,8 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page) nativeprefs.State 
 	return nativeprefs.State{
 		Page:  page,
 		Login: p.loginEnabled, Dock: p.value.ShowInDock, VoicePresentation: presentationIndex,
-		ShowLiveText: p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
+		CanFollowVoiceTool: canFollowVoiceToolPrompt(tool),
+		ShowLiveText:       p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
 		OnlyShowMiMacVoicePrompt: p.value.OnlyShowMiMacVoicePrompt,
 		KeepDictationText:        p.value.KeepDictationText, KeepDictationAudio: p.value.KeepDictationAudio,
 		CopyDictationToClipboard: p.value.CopyDictationToClipboard,
@@ -60,7 +61,7 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page) nativeprefs.State 
 		LocalCaptionFallback:     p.value.LocalCaptionFallback, CanUseLocalCaptions: canSupplement,
 		VoicePromptTools: s.voicePromptToolNames(),
 		DotAtBottom:      p.value.DotAtBottom,
-		Appearance:       string(p.value.Appearance), Dark: mygo.Theme.IsDark(),
+		Appearance:       string(p.value.Appearance), Dark: dark,
 		Disabled: p.loadFailed, Error: errorText, TextSize: p.value.TextSize,
 		BodySize: float64(a.fonts.body), CaptionSize: float64(a.fonts.caption), Permissions: rows,
 		ToolbarHeight:      float64(contentHeaderHeight),
@@ -111,7 +112,7 @@ func (s *shell) syncPreferencesForm() {
 		s.closePreferencesForm()
 		return
 	}
-	state := s.nativePreferencesState(page)
+	state := s.nativePreferencesState(page, mygo.Theme.IsDark())
 	if s.preferencesForm != nil {
 		if err := s.preferencesForm.Update(state); err != nil {
 			s.report.Error = fmt.Sprintf("preferences: %v", err)

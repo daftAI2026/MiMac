@@ -67,6 +67,7 @@ type voiceOverlayState struct {
 	err           error // Optional display failure, never an audio/core failure.
 	meter         voiceSpectrumState
 	mode          voicePresentationMode
+	selectedTool  *voiceTool
 	interim       voiceInterimFeed
 	interimToken  bridge.SessionToken // Main-thread owner for Begin/End; provider calls use the feed mutex.
 	interimToolID string              // Selected tool identity bound to this session's caption draft.
@@ -105,11 +106,17 @@ func (s *shell) voicePresentationActive() bool {
 }
 
 func (s *shell) applyVoicePresentationSelection() {
+	s.updateVoicePresentationSelection(s.selectedVoiceTool())
+	s.renderVoiceOverlay()
+}
+
+func (s *shell) updateVoicePresentationSelection(tool *voiceTool) {
+	s.voiceOverlay.selectedTool = tool
 	s.configureVoiceInterim()
 	if s.plugins == nil {
 		return
 	}
-	mode := s.preferencesState.value.VoicePresentation
+	mode := s.preferencesState.value.voicePresentationForTool(tool)
 	if mode != s.voiceOverlay.mode {
 		// A healthy local-to-local swap keeps the already leased target prompt
 		// hidden for this same Core session. Other transitions retire that lease.
@@ -142,7 +149,6 @@ func (s *shell) applyVoicePresentationSelection() {
 	} else {
 		s.voiceOverlay.meter.setEnabled(s.voiceOverlay.err == nil && mode == voicePresentationMiMacSphere)
 	}
-	s.syncVoiceOverlay()
 }
 
 func isLocalVoicePresentation(mode voicePresentationMode) bool {
@@ -162,7 +168,7 @@ func (s *shell) stopVoicePresentation() {
 func (s *shell) configureVoiceInterim() {
 	state := &s.voiceOverlay
 	enabled := !s.closing && !s.preferencesState.loadFailed &&
-		s.preferencesState.value.ShowLiveText && s.preferencesState.value.VoicePresentation == voicePresentationDotBar
+		s.preferencesState.value.ShowLiveText && s.preferencesState.value.voicePresentationForTool(s.selectedVoiceTool()) == voicePresentationDotBar
 	state.interim.SetEnabled(enabled)
 	if !enabled {
 		s.endVoiceInterim()
@@ -294,8 +300,6 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		DotProcessingWidth: dims.ProcessingWidth,
 		DotHeight:          dims.Height,
 	}
-	frame.ShowLiveText = !s.closing && !s.preferencesState.loadFailed &&
-		s.preferencesState.value.ShowLiveText && s.preferencesState.value.VoicePresentation == voicePresentationDotBar
 	if !s.voicePresentationActive() || s.voiceOverlay.err != nil || s.closing ||
 		s.powerInputBlocked() || s.remoteState.stopPending || s.liveAudio.retiring || s.coordinator == nil ||
 		s.audioSession == nil || s.audioSession.runtime == nil {
@@ -304,6 +308,8 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		frame.InterimClear = true
 		return frame
 	}
+	frame.ShowLiveText = !s.preferencesState.loadFailed && s.preferencesState.value.ShowLiveText &&
+		s.preferencesState.value.voicePresentationForTool(s.selectedVoiceTool()) == voicePresentationDotBar
 	snapshot := s.coordinator.core.Snapshot()
 	if !snapshot.HasSession {
 		if p := s.relayPress; p != nil && p.capture != nil && p.awaitingCommit.Load() &&
@@ -429,6 +435,19 @@ func (s *shell) ensureVoiceOverlayView() bool {
 }
 
 func (s *shell) syncVoiceOverlay() {
+	if !s.closing {
+		tool := s.selectedVoiceTool()
+		if s.voiceOverlay.selectedTool != tool {
+			s.updateVoicePresentationSelection(tool)
+			if s.preferencesForm != nil {
+				s.syncPreferencesForm()
+			}
+		}
+	}
+	s.renderVoiceOverlay()
+}
+
+func (s *shell) renderVoiceOverlay() {
 	state := &s.voiceOverlay
 	if s.closing || !s.voicePresentationActive() || state.err != nil || state.open == nil {
 		s.stopVoicePromptPresentation()
@@ -475,7 +494,7 @@ func (s *shell) finishVoiceOverlay(token bridge.SessionToken, failed bool) {
 func (s *shell) presentDictationFinal(token bridge.SessionToken, text string) {
 	state := &s.voiceOverlay
 	if token == (bridge.SessionToken{}) || token.ID() == 0 || text == "" || s.closing || s.preferencesState.loadFailed ||
-		!s.preferencesState.value.ShowLiveText || s.preferencesState.value.VoicePresentation != voicePresentationDotBar ||
+		!s.preferencesState.value.ShowLiveText || s.preferencesState.value.voicePresentationForTool(s.selectedVoiceTool()) != voicePresentationDotBar ||
 		state.err != nil || !s.voicePresentationActive() {
 		return
 	}

@@ -5,6 +5,18 @@ import (
 	"mimac.local/mimac/internal/bridge"
 )
 
+// Keep the native-prompt settings available before the user selects a tool.
+func canFollowVoiceToolPrompt(tool *voiceTool) bool {
+	return tool == nil || tool.voicePromptBundleID != ""
+}
+
+func (p hostPreferences) voicePresentationForTool(tool *voiceTool) voicePresentationMode {
+	if canFollowVoiceToolPrompt(tool) {
+		return p.VoicePresentation
+	}
+	return p.directVoicePresentation()
+}
+
 // voiceSessionPresentation is a read-only projection, not a second state
 // machine. Capture means the local gate opened, not that speech was recognized;
 // drain means local teardown, not that another application submitted a result.

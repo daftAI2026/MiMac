@@ -25,9 +25,11 @@ const (
 )
 
 type hostPreferences struct {
-	Version                  int                   `json:"version"`
-	ShowInDock               bool                  `json:"show_in_dock"`
+	Version    int  `json:"version"`
+	ShowInDock bool `json:"show_in_dock"`
+	// VoicePresentation is the native-prompt choice and the seed for legacy files.
 	VoicePresentation        voicePresentationMode `json:"voice_presentation"`
+	DirectVoicePresentation  voicePresentationMode `json:"voice_presentation_direct,omitempty"`
 	ShowLiveText             bool                  `json:"show_live_text,omitempty"`
 	ExperimentalIMECapture   bool                  `json:"experimental_ime_capture,omitempty"`
 	LocalCaptionFallback     bool                  `json:"local_caption_fallback,omitempty"`
@@ -73,6 +75,7 @@ type preferencesDocument struct {
 	ShowInDock               *bool                  `json:"show_in_dock"`
 	ShowVoiceOverlay         *bool                  `json:"show_voice_overlay"`
 	VoicePresentation        *voicePresentationMode `json:"voice_presentation"`
+	DirectVoicePresentation  voicePresentationMode  `json:"voice_presentation_direct"`
 	ShowLiveText             *bool                  `json:"show_live_text"`
 	ExperimentalIMECapture   bool                   `json:"experimental_ime_capture,omitempty"`
 	LocalCaptionFallback     bool                   `json:"local_caption_fallback"`
@@ -93,7 +96,7 @@ type preferencesDocument struct {
 
 func defaultHostPreferences() hostPreferences {
 	return hostPreferences{
-		Version: preferencesVersion, VoicePresentation: voicePresentationMiMacSphere,
+		Version: preferencesVersion, VoicePresentation: voicePresentationMiMacSphere, DirectVoicePresentation: voicePresentationDotBar,
 		Appearance: mygo.ThemeSystem, KeepDictationText: true, KeepDictationAudio: true,
 	}
 }
@@ -156,7 +159,7 @@ func readHostPreferences(path string) (hostPreferences, error) {
 	}
 	switch doc.Version {
 	case legacyPreferencesVersion:
-		if doc.VoicePresentation != nil {
+		if doc.VoicePresentation != nil || doc.DirectVoicePresentation != "" {
 			return hostPreferences{}, errors.New("unsupported preferences file")
 		}
 		if doc.ShowVoiceOverlay != nil && !*doc.ShowVoiceOverlay {
@@ -170,7 +173,7 @@ func readHostPreferences(path string) (hostPreferences, error) {
 	default:
 		return hostPreferences{}, errors.New("unsupported preferences file")
 	}
-	if !validVoicePresentationMode(voicePresentation) {
+	if !validVoicePresentationMode(voicePresentation) || !validDirectVoicePresentation(doc.DirectVoicePresentation) {
 		return hostPreferences{}, errors.New("unsupported voice presentation preference")
 	}
 	if doc.DotColor != nil && !validDotColor(*doc.DotColor) {
@@ -192,7 +195,7 @@ func readHostPreferences(path string) (hostPreferences, error) {
 	}
 	result := hostPreferences{
 		Version: preferencesVersion, ShowInDock: *doc.ShowInDock,
-		VoicePresentation: voicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback, ExperimentalIMECapture: doc.ExperimentalIMECapture,
+		VoicePresentation: voicePresentation, DirectVoicePresentation: doc.DirectVoicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback, ExperimentalIMECapture: doc.ExperimentalIMECapture,
 		KeepDictationText: doc.KeepDictationText, KeepDictationAudio: doc.KeepDictationAudio,
 		CopyDictationToClipboard: doc.CopyDictationToClipboard,
 		DotAtBottom:              doc.DotAtBottom,
@@ -225,7 +228,7 @@ func saveHostPreferences(path string, value hostPreferences) error {
 	if value.Version != preferencesVersion {
 		return errors.New("unsupported preferences version")
 	}
-	if !validVoicePresentationMode(value.VoicePresentation) {
+	if !validVoicePresentationMode(value.VoicePresentation) || !validDirectVoicePresentation(value.DirectVoicePresentation) {
 		return errors.New("unsupported voice presentation preference")
 	}
 	if value.DotSaturationSet {
@@ -292,6 +295,22 @@ func validVoicePresentationMode(mode voicePresentationMode) bool {
 	default:
 		return false
 	}
+}
+
+// A missing direct choice inherits the legacy local style until either family
+// is explicitly changed. Follow-tool profiles start direct providers on dots.
+func (p hostPreferences) directVoicePresentation() voicePresentationMode {
+	if p.DirectVoicePresentation != "" {
+		return p.DirectVoicePresentation
+	}
+	if isLocalVoicePresentation(p.VoicePresentation) {
+		return p.VoicePresentation
+	}
+	return voicePresentationDotBar
+}
+
+func validDirectVoicePresentation(mode voicePresentationMode) bool {
+	return mode == "" || isLocalVoicePresentation(mode)
 }
 
 func validDotColor(color int) bool { return color >= 0 && color <= 2 }
@@ -488,12 +507,18 @@ func (s *shell) applyAppearancePreference(source mygo.ThemeSource) error {
 // applyVoicePresentationPreference persists before changing the display.
 // A failed save leaves both the stored preference and visible state untouched.
 func (s *shell) applyVoicePresentationPreference(mode voicePresentationMode) error {
-	if !validVoicePresentationMode(mode) {
+	canFollow := canFollowVoiceToolPrompt(s.selectedVoiceTool())
+	if !validVoicePresentationMode(mode) || (!canFollow && mode == voicePresentationFollowTool) {
 		s.preferencesState.errorText = "语音提示选项无效"
 		return errors.New("unsupported voice presentation preference")
 	}
 	next := s.preferencesState.value
-	next.VoicePresentation = mode
+	if canFollow {
+		next.DirectVoicePresentation = next.directVoicePresentation()
+		next.VoicePresentation = mode
+	} else {
+		next.DirectVoicePresentation = mode
+	}
 	if err := s.savePreferences(next); err != nil {
 		return err
 	}

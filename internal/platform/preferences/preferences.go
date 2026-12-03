@@ -25,7 +25,8 @@ type State struct {
 	Dock  bool
 	// VoicePresentation is the selection index exposed by the native Picker:
 	// 0 MiMac sphere, 1 dot bar, 2 follow the selected voice tool.
-	VoicePresentation int
+	VoicePresentation  int
+	CanFollowVoiceTool bool
 	// ShowLiveText is an independent dot-bar interim caption preference.
 	ShowLiveText             bool
 	KeepDictationText        bool

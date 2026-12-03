@@ -17,7 +17,15 @@ flowchart TD
     match --> frame
     idle --> frame
 
-    preference["设置的听写与语音页：MiMac 语音球 / 点阵语音条 / 跟随语音工具"] --> enabled{"语音提示插件已启用？"}
+    tool["当前语音工具"] --> promptCapability{"声明自带语音提示窗？"}
+    promptCapability -->|是| nativeStyle["自带窗族：语音球 / 点阵 / 跟随工具"]
+    promptCapability -->|否| directStyle["无自带窗族：点阵（默认）/ 语音球"]
+    legacyStyle["旧单字段：本地样式由两族继承；跟随工具时直连落到点阵"] --> nativeStyle
+    legacyStyle --> directStyle
+    nativeStyle --> effectiveStyle["读取当前能力族的记忆样式"]
+    directStyle --> effectiveStyle
+    effectiveStyle --> preference["听写与语音页：仅展示适用选项，修改只保存当前族"]
+    effectiveStyle --> enabled{"语音提示插件已启用？"}
     enabled -.-> status["插件页显示状态，设置入口指向听写与语音页"]
     frame --> enabled
     enabled -->|否| hidden["关闭 MiMac 面板和频谱分析"]

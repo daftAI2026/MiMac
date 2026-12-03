@@ -166,22 +166,23 @@ func TestMarkFirstRunSettingsShownPersistsWithoutChangingOtherPreferences(t *tes
 		t.Fatal(err)
 	}
 	var savedSchema struct {
-		KeepDictationText  *bool                 `json:"keep_dictation_text"`
-		KeepDictationAudio *bool                 `json:"keep_dictation_audio"`
-		Version            int                   `json:"version"`
-		ShowInDock         *bool                 `json:"show_in_dock"`
-		VoicePresentation  voicePresentationMode `json:"voice_presentation"`
-		ShowVoiceOverlay   *bool                 `json:"show_voice_overlay"`
-		Appearance         *mygo.ThemeSource     `json:"appearance"`
-		TextSize           int                   `json:"text_size,omitempty"`
+		KeepDictationText       *bool                 `json:"keep_dictation_text"`
+		KeepDictationAudio      *bool                 `json:"keep_dictation_audio"`
+		Version                 int                   `json:"version"`
+		ShowInDock              *bool                 `json:"show_in_dock"`
+		VoicePresentation       voicePresentationMode `json:"voice_presentation"`
+		DirectVoicePresentation voicePresentationMode `json:"voice_presentation_direct"`
+		ShowVoiceOverlay        *bool                 `json:"show_voice_overlay"`
+		Appearance              *mygo.ThemeSource     `json:"appearance"`
+		TextSize                int                   `json:"text_size,omitempty"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&savedSchema); err != nil {
 		t.Fatalf("saved preferences are unreadable by the current v2 schema: %v", err)
 	}
-	if savedSchema.KeepDictationText == nil || !*savedSchema.KeepDictationText || savedSchema.KeepDictationAudio == nil || !*savedSchema.KeepDictationAudio || savedSchema.Version != preferencesVersion || savedSchema.VoicePresentation != voicePresentationMiMacSphere || savedSchema.ShowVoiceOverlay != nil {
-		t.Fatalf("saved preference schema = %+v, want v2 enum with no legacy boolean", savedSchema)
+	if savedSchema.KeepDictationText == nil || !*savedSchema.KeepDictationText || savedSchema.KeepDictationAudio == nil || !*savedSchema.KeepDictationAudio || savedSchema.Version != preferencesVersion || savedSchema.VoicePresentation != voicePresentationMiMacSphere || savedSchema.DirectVoicePresentation != voicePresentationDotBar || savedSchema.ShowVoiceOverlay != nil {
+		t.Fatalf("saved preference schema = %+v, want v2 family choices with no legacy boolean", savedSchema)
 	}
 }
 
@@ -350,7 +351,9 @@ func TestSavePreferencesRetainsIndependentSettingsAcrossChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := hostPreferences{Version: preferencesVersion, ShowInDock: true, KeepDictationText: true, KeepDictationAudio: true, VoicePresentation: voicePresentationMiMacSphere, Appearance: mygo.ThemeLight}
+	want := defaultHostPreferences()
+	want.ShowInDock = true
+	want.Appearance = mygo.ThemeLight
 	if got != want || s.preferencesState.value != want {
 		t.Fatalf("preferences after independent changes = %+v, in-memory=%+v, want %+v", got, s.preferencesState.value, want)
 	}
