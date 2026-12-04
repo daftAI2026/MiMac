@@ -67,8 +67,8 @@ func drawInstruction(_ text: String, originFromTop: CGFloat) {
 }
 // Place the lines around the fixed icon and filename, with room below the
 // English line when Finder shows both its path and status bars.
-drawInstruction("双击安装 MiMac", originFromTop: 57)
-drawInstruction("Double-click to install MiMac", originFromTop: 264)
+drawInstruction("双击安装", originFromTop: 57)
+drawInstruction("Double-click to install", originFromTop: 264)
 
 NSGraphicsContext.restoreGraphicsState()
 guard let png = bitmap.representation(using: .png, properties: [:]) else {
