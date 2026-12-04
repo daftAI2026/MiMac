@@ -17,11 +17,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 RENDERER = ROOT / "Assets" / "Installer" / "render_background.swift"
 BACKGROUND_RELATIVE = Path(".background") / "background.png"
-WINDOW_BOUNDS = "{{200, 120}, {600, 360}}"
 WINDOW_WIDTH = 600
-WINDOW_HEIGHT = 360
-BACKGROUND_WIDTH = 1200
-BACKGROUND_HEIGHT = 536
+WINDOW_HEIGHT = 390
+WINDOW_BOUNDS = f"{{{{200, 120}}, {{{WINDOW_WIDTH}, {WINDOW_HEIGHT}}}}}"
+BACKGROUND_WIDTH = WINDOW_WIDTH * 2
+BACKGROUND_HEIGHT = WINDOW_HEIGHT * 2
 ICON_SIZE = 100
 TEXT_SIZE = 12
 APP_POSITION = (300, 140)

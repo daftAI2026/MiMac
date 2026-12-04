@@ -13,7 +13,7 @@ guard CommandLine.arguments.count == 2 else {
 
 let output = URL(fileURLWithPath: CommandLine.arguments[1])
 let width = 600
-let height = 268
+let height = 390
 let scale = 2
 let bitmap = NSBitmapImageRep(
     bitmapDataPlanes: nil,
@@ -53,21 +53,22 @@ guard let gradient = CGGradient(
 context.drawLinearGradient(
     gradient,
     start: CGPoint(x: 0, y: height),
-    end: CGPoint(x: 0, y: 0),
-    options: []
+    end: CGPoint(x: 0, y: height - 268),
+    options: .drawsAfterEndLocation
 )
 
 let instructionStyle: [NSAttributedString.Key: Any] = [
     .font: NSFont.systemFont(ofSize: 17, weight: .semibold),
     .foregroundColor: NSColor(srgbRed: 0.204, green: 0.204, blue: 0.204, alpha: 1),
 ]
-func drawInstruction(_ text: String, atY y: CGFloat) {
+func drawInstruction(_ text: String, originFromTop: CGFloat) {
     let line = NSAttributedString(string: text, attributes: instructionStyle)
-    line.draw(at: NSPoint(x: (CGFloat(width) - line.size().width) / 2, y: y))
+    line.draw(at: NSPoint(x: (CGFloat(width) - line.size().width) / 2, y: CGFloat(height) - originFromTop))
 }
-// Leave room for the app icon and Finder's filename between the instructions.
-drawInstruction("双击安装 MiMac", atY: 203)
-drawInstruction("Double-click MiMac to install", atY: 2)
+// Place the lines around the fixed icon and filename, with room below the
+// English line when Finder shows both its path and status bars.
+drawInstruction("双击安装 MiMac", originFromTop: 57)
+drawInstruction("Double-click to install MiMac", originFromTop: 264)
 
 NSGraphicsContext.restoreGraphicsState()
 guard let png = bitmap.representation(using: .png, properties: [:]) else {
