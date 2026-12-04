@@ -74,7 +74,7 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 			if provider != siliconProvider {
 				languageHint := "自动检测"
 				if provider == elevenLabsProvider {
-					languageHint = "自动检测，或填写 zh、en"
+					languageHint = "自动检测，如 zh、en"
 				}
 				transcriptField(c, a, "语言", languageHint, &cfg.Language, 32, false, busy)
 			}
@@ -123,7 +123,7 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 		} else {
 			hint := "输入新密钥"
 			if provider == elevenLabsProvider {
-				hint = "具备语音转文字权限的密钥"
+				hint = "需语音转文字权限"
 			}
 			transcriptInputRow(c, a, "API 密钥", hint, &draft.key, 4096, true, busy)
 		}

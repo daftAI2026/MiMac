@@ -334,6 +334,10 @@ func TestCloudSpeechLanguageFieldFollowsSavedProviderAndModel(t *testing.T) {
 
 func TestCloudSpeechModelMenuFitsAtLargeTextSize(t *testing.T) {
 	const columnWidth = 328
+	legacyOpenAIButton := map[string]string{
+		"gpt-4o-transcribe":      "GPT-4o",
+		"gpt-4o-mini-transcribe": "GPT-4o mini",
+	}
 	icon := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 12, 12)))
 	a := appAppearance(false, 1)
 	tool := &voiceTool{id: openAISpeechToolID, active: true}
@@ -355,6 +359,19 @@ func TestCloudSpeechModelMenuFitsAtLargeTextSize(t *testing.T) {
 			control, ok := view.AccessByRole(ui.RoleMenuButton, "选择识别模型")
 			if !ok || control.Offscreen || control.Bounds.X+control.Bounds.W > columnWidth-settingsRowInset {
 				t.Errorf("%s model %q extends beyond the settings column: %+v", provider.name, model.label, control.Bounds)
+			}
+			if label := legacyOpenAIButton[model.id]; provider == openAIProvider && label != "" && !slices.Contains(view.Texts(), label) {
+				t.Errorf("OpenAI model %q does not display %q in the closed menu", model.id, label)
+			}
+			if provider == elevenLabsProvider {
+				language, ok := view.AccessByRole(ui.RoleTextField, "语言")
+				if !ok || language.Placeholder != "自动检测，如 zh、en" {
+					t.Errorf("Scribe language placeholder = %q", language.Placeholder)
+				}
+				credential, ok := view.AccessByRole(ui.RoleTextField, "API 密钥")
+				if !ok || credential.Placeholder != "需语音转文字权限" {
+					t.Errorf("Scribe API key placeholder = %q", credential.Placeholder)
+				}
 			}
 			if err := view.Click("选择识别模型"); err != nil || !slices.Contains(view.Menu(), model.label) {
 				t.Errorf("%s model %q is missing its full menu label", provider.name, model.label)

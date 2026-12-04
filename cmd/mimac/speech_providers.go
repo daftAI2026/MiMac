@@ -50,8 +50,8 @@ func (p speechProvider) models() []speechModelOption {
 	case openAIProvider:
 		return []speechModelOption{
 			{label: "GPT-Transcribe", id: p.model},
-			{label: "GPT-4o Transcribe（旧版）", id: "gpt-4o-transcribe", compactLabel: "GPT-4o（旧版）"},
-			{label: "GPT-4o mini Transcribe（旧版）", id: "gpt-4o-mini-transcribe", compactLabel: "GPT-4o mini（旧版）"},
+			{label: "GPT-4o Transcribe（旧版）", id: "gpt-4o-transcribe", compactLabel: "GPT-4o"},
+			{label: "GPT-4o mini Transcribe（旧版）", id: "gpt-4o-mini-transcribe", compactLabel: "GPT-4o mini"},
 			{label: "Whisper（旧版）", id: "whisper-1"},
 		}
 	case groqProvider:
