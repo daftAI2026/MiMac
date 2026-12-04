@@ -56,25 +56,39 @@ func Image(name string, dark bool, pointSize float64) (image.Image, error) {
 // must be called while MyGo's event loop is active; AppKit work runs in one
 // main-thread callback and one autorelease pool.
 func Images(names []string, dark bool, pointSize, weight float64) ([]image.Image, error) {
-	return images(names, dark, pointSize, weight, nil)
+	return images(names, dark, rasterSize{glyph: pointSize, canvas: pointSize, fit: true}, weight, nil)
+}
+
+// ImagesAtNativeSize draws the configured glyphs at their intrinsic size in a
+// 2× canvas. Callers choose a glyph size whose painted bounds fit the canvas.
+func ImagesAtNativeSize(names []string, dark bool, glyphSize, canvasSize, weight float64) ([]image.Image, error) {
+	return images(names, dark, rasterSize{glyph: glyphSize, canvas: canvasSize}, weight, nil)
 }
 
 // ImagesInColor applies one sRGB foreground to every layer of each SF Symbol.
 func ImagesInColor(names []string, dark bool, pointSize, weight float64, foreground [4]uint8) ([]image.Image, error) {
-	return images(names, dark, pointSize, weight, &foreground)
+	return images(names, dark, rasterSize{glyph: pointSize, canvas: pointSize, fit: true}, weight, &foreground)
 }
 
-func images(names []string, dark bool, pointSize, weight float64, foreground *[4]uint8) ([]image.Image, error) {
+type rasterSize struct {
+	glyph  float64
+	canvas float64
+	fit    bool
+}
+
+func images(names []string, dark bool, size rasterSize, weight float64, foreground *[4]uint8) ([]image.Image, error) {
 	for i, name := range names {
 		if name == "" {
 			return nil, fmt.Errorf("symbols: empty SF Symbol name at index %d", i)
 		}
 	}
-	if math.IsNaN(pointSize) || math.IsInf(pointSize, 0) || pointSize <= 0 {
-		return nil, fmt.Errorf("symbols: invalid point size %v", pointSize)
-	}
-	if math.Ceil(pointSize*2) > maxRasterPixels {
-		return nil, fmt.Errorf("symbols: point size %v exceeds raster limit", pointSize)
+	for _, points := range []float64{size.glyph, size.canvas} {
+		if math.IsNaN(points) || math.IsInf(points, 0) || points <= 0 {
+			return nil, fmt.Errorf("symbols: invalid point size %v", points)
+		}
+		if math.Ceil(points*2) > maxRasterPixels {
+			return nil, fmt.Errorf("symbols: point size %v exceeds raster limit", points)
+		}
 	}
 	if math.IsNaN(weight) || math.IsInf(weight, 0) {
 		return nil, fmt.Errorf("symbols: invalid symbol weight %v", weight)
@@ -90,7 +104,7 @@ func images(names []string, dark bool, pointSize, weight float64, foreground *[4
 	var result []image.Image
 	err := errors.New("symbols: MyGo main loop is unavailable")
 	mygo.RunOnMain(func() {
-		result, err = imagesOnMain(symbolNames, dark, pointSize, weight, foreground)
+		result, err = imagesOnMain(symbolNames, dark, size, weight, foreground)
 	})
 	return result, err
 }
@@ -123,7 +137,7 @@ type configuredSymbol struct {
 	natural nsSize
 }
 
-func imagesOnMain(names []string, dark bool, pointSize, weight float64, foreground *[4]uint8) ([]image.Image, error) {
+func imagesOnMain(names []string, dark bool, size rasterSize, weight float64, foreground *[4]uint8) ([]image.Image, error) {
 	poolClass := objc.GetClass("NSAutoreleasePool")
 	if poolClass == 0 {
 		return nil, errors.New("symbols: AppKit autorelease pool unavailable")
@@ -149,7 +163,7 @@ func imagesOnMain(names []string, dark bool, pointSize, weight float64, foregrou
 		return nil, errors.New("symbols: required SF Symbol configuration is unavailable")
 	}
 
-	pointConfig := objc.ID(configClass).Send(selector("configurationWithPointSize:weight:"), pointSize, weight)
+	pointConfig := objc.ID(configClass).Send(selector("configurationWithPointSize:weight:"), size.glyph, weight)
 	if pointConfig == 0 {
 		return nil, errors.New("symbols: could not configure SF Symbol size")
 	}
@@ -241,14 +255,17 @@ func imagesOnMain(names []string, dark bool, pointSize, weight float64, foregrou
 		maxWidth = math.Max(maxWidth, natural.Width)
 		maxHeight = math.Max(maxHeight, natural.Height)
 	}
-	fitScale := math.Min(pointSize/maxWidth, pointSize/maxHeight)
-	if fitScale <= 0 || math.IsNaN(fitScale) || math.IsInf(fitScale, 0) {
-		return nil, fmt.Errorf("symbols: invalid common fit scale %v", fitScale)
+	scale := 1.0
+	if size.fit {
+		scale = math.Min(size.canvas/maxWidth, size.canvas/maxHeight)
+		if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+			return nil, fmt.Errorf("symbols: invalid common fit scale %v", scale)
+		}
 	}
-	pixels := int(math.Ceil(pointSize * 2))
+	pixels := int(math.Ceil(size.canvas * 2))
 	result := make([]image.Image, len(configured))
 	for i, symbol := range configured {
-		raster, err := rasterizeConfiguredSymbol(symbol, pointSize, fitScale, pixels,
+		raster, err := rasterizeConfiguredSymbol(symbol, size, scale, pixels,
 			objc.ID(bitmapClass), objc.ID(graphicsClass), objc.ID(colorSpaceClass))
 		if err != nil {
 			return nil, fmt.Errorf("symbols: rasterize %q: %w", symbol.name, err)
@@ -265,11 +282,16 @@ func imagesOnMain(names []string, dark bool, pointSize, weight float64, foregrou
 	return result, nil
 }
 
-func rasterizeConfiguredSymbol(symbol configuredSymbol, pointSize, fitScale float64, pixels int, bitmapClass, graphicsClass, colorSpaceClass objc.ID) (image.Image, error) {
-	drawSize := nsSize{Width: symbol.natural.Width * fitScale, Height: symbol.natural.Height * fitScale}
+func rasterizeConfiguredSymbol(symbol configuredSymbol, size rasterSize, scale float64, pixels int, bitmapClass, graphicsClass, colorSpaceClass objc.ID) (image.Image, error) {
+	drawSize := nsSize{Width: symbol.natural.Width * scale, Height: symbol.natural.Height * scale}
 	destination := nsRect{
-		Origin: nsPoint{X: (pointSize - drawSize.Width) / 2, Y: (pointSize - drawSize.Height) / 2},
+		Origin: nsPoint{X: (size.canvas - drawSize.Width) / 2, Y: (size.canvas - drawSize.Height) / 2},
 		Size:   drawSize,
+	}
+	if !size.fit {
+		backing := float64(pixels) / size.canvas
+		destination.Origin.X = math.Round(destination.Origin.X*backing) / backing
+		destination.Origin.Y = math.Round(destination.Origin.Y*backing) / backing
 	}
 
 	allocated := objc.ID(bitmapClass).Send(selector("alloc"))
@@ -291,7 +313,7 @@ func rasterizeConfiguredSymbol(symbol configuredSymbol, pointSize, fitScale floa
 	if bitmap == 0 {
 		return nil, errors.New("could not retag SF Symbol bitmap as sRGB")
 	}
-	msgSetSize(bitmap, selector("setSize:"), nsSize{Width: pointSize, Height: pointSize})
+	msgSetSize(bitmap, selector("setSize:"), nsSize{Width: size.canvas, Height: size.canvas})
 
 	context := objc.ID(graphicsClass).Send(selector("graphicsContextWithBitmapImageRep:"), uintptr(bitmap))
 	if context == 0 {

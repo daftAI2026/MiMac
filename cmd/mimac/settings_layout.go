@@ -65,12 +65,12 @@ func settingsSectionContent(c *ui.Context, a appearance, title string, first boo
 	})
 }
 
-func (s *shell) settingsSplit(c *ui.Context, a appearance, entries []navigationEntry, selected settingsPage, selectPage func(settingsPage), footer func(), content func(*ui.ScrollState)) {
+func (s *shell) settingsSplit(c *ui.Context, a appearance, entries []navigationEntry, symbolPointSize float32, selected settingsPage, selectPage func(settingsPage), footer func(), content func(*ui.ScrollState)) {
 	ui.Row(c).Fill().Children(func() {
 		ui.Column(c).Width(sidebarWidth).Shrink(0).FillHeight().Padding(0, spaceMD, spaceMD, spaceMD).Background(a.theme.Surface).Children(func() {
 			ui.Box(c).Height(contentHeaderHeight).FillWidth().Shrink(0).DragWindow()
 			ui.Box(c).Height(settingsPaneTop).Shrink(0)
-			s.navigationItems(c, a, entries, selected, selectPage)
+			s.navigationItems(c, a, entries, symbolPointSize, selected, selectPage)
 			if footer != nil {
 				ui.Box(c).Grow(1)
 				footer()

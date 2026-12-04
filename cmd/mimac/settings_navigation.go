@@ -10,13 +10,13 @@ import (
 	"mimac.local/mimac/internal/platform/symbols"
 )
 
-func (s *shell) navigationItems(c *ui.Context, a appearance, entries []navigationEntry, page settingsPage, selectPage func(settingsPage)) {
+func (s *shell) navigationItems(c *ui.Context, a appearance, entries []navigationEntry, symbolPointSize float32, page settingsPage, selectPage func(settingsPage)) {
 	list := ui.Column(c).Key("settings-navigation-list").Role(ui.RoleTabList).Label("导航").Gap(spaceXS).FillWidth()
 	var selected ui.Rect
 	list.Children(func() {
 		for _, entry := range entries {
 			active := entry.page == page
-			bounds := s.navigationItem(c, a, entries, entry, active, selectPage)
+			bounds := s.navigationItem(c, a, entries, symbolPointSize, entry, active, selectPage)
 			if active {
 				selected = bounds
 			}
@@ -25,7 +25,7 @@ func (s *shell) navigationItems(c *ui.Context, a appearance, entries []navigatio
 	movingSelectionBackground(c, list, selected, a.theme.SurfacePressed, controlRadius, "navigation-selection")
 }
 
-func (s *shell) navigationItem(c *ui.Context, a appearance, entries []navigationEntry, entry navigationEntry, selected bool, selectPage func(settingsPage)) ui.Rect {
+func (s *shell) navigationItem(c *ui.Context, a appearance, entries []navigationEntry, symbolPointSize float32, entry navigationEntry, selected bool, selectPage func(settingsPage)) ui.Rect {
 	page := entry.page
 	row := ui.ButtonBase(c).Key("navigation/"+string(page)).Role(ui.RoleTab).Label(string(page)).AccessSelected(selected).FocusRing(false).Justify(ui.Start).AlignItems(ui.Center).Gap(sidebarLabelGap).
 		Padding(spaceXS, spaceMD, spaceXS, sidebarItemInset).MinHeight(navigationHeight).FillWidth().Radius(controlRadius)
@@ -40,7 +40,7 @@ func (s *shell) navigationItem(c *ui.Context, a appearance, entries []navigation
 	}
 	row.Children(func() {
 		ui.Box(c).Width(settingsIconSize).Height(settingsIconSize).Shrink(0).Justify(ui.Center).AlignItems(ui.Start).Children(func() {
-			if icon := s.navigationSymbol(entries, entry.symbol, a.theme.Dark); icon != nil {
+			if icon := s.navigationSymbol(entries, entry.symbol, symbolPointSize, a.theme.Dark); icon != nil {
 				ui.Image(c, icon).Width(sidebarIconSize).Height(sidebarIconSize).Fit(ui.Contain).Shrink(0)
 			}
 		})
@@ -75,12 +75,12 @@ var sidebarEntries = []navigationEntry{
 var preferencesEntries = []navigationEntry{
 	{pageGeneral, "gearshape"},
 	{pageDictation, "waveform"},
-	{pagePermissions, "lock.shield"},
+	{pagePermissions, "hand.raised"},
 	{pageAbout, "info.circle"},
 }
 
-func (s *shell) navigationSymbol(entries []navigationEntry, name string, dark bool) *ui.Bitmap {
-	key := symbolKey{name: name, dark: dark, size: sidebarIconSize, sidebar: true}
+func (s *shell) navigationSymbol(entries []navigationEntry, name string, symbolPointSize float32, dark bool) *ui.Bitmap {
+	key := symbolKey{name: name, dark: dark, size: symbolPointSize, sidebar: true}
 	if bitmap, exists := s.navigationSymbols[key]; exists {
 		return bitmap
 	}
@@ -91,14 +91,19 @@ func (s *shell) navigationSymbol(entries []navigationEntry, name string, dark bo
 	for i, entry := range entries {
 		names[i] = entry.symbol
 	}
-	// A single native batch gives the set one scale and one stroke weight.
-	pixels, err := symbols.Images(names, dark, float64(sidebarIconSize), float64(sidebarSymbolWeight))
+	var pixels []image.Image
+	var err error
+	if symbolPointSize == sidebarIconSize {
+		pixels, err = symbols.Images(names, dark, float64(sidebarIconSize), float64(sidebarSymbolWeight))
+	} else {
+		pixels, err = symbols.ImagesAtNativeSize(names, dark, float64(symbolPointSize), float64(sidebarIconSize), float64(sidebarSymbolWeight))
+	}
 	var aligned []image.Image
 	if err == nil {
 		aligned = centeredSidebarSymbols(pixels)
 	}
 	for i, entry := range entries {
-		entryKey := symbolKey{name: entry.symbol, dark: dark, size: sidebarIconSize, sidebar: true}
+		entryKey := symbolKey{name: entry.symbol, dark: dark, size: symbolPointSize, sidebar: true}
 		var bitmap *ui.Bitmap
 		if i < len(aligned) {
 			bitmap = ui.NewBitmap(aligned[i])

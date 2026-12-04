@@ -238,8 +238,11 @@ func TestBatteryLayoutAtMinimumWindow(t *testing.T) {
 
 func headlessSettingsSymbols(dark bool, muted ui.Color) map[symbolKey]*ui.Bitmap {
 	cache := map[symbolKey]*ui.Bitmap{{name: "app", dark: dark, size: settingsIconSize}: nil}
-	for _, entry := range slices.Concat(sidebarEntries, preferencesEntries) {
+	for _, entry := range sidebarEntries {
 		cache[symbolKey{name: entry.symbol, dark: dark, size: sidebarIconSize, sidebar: true}] = nil
+	}
+	for _, entry := range preferencesEntries {
+		cache[symbolKey{name: entry.symbol, dark: dark, size: preferencesSymbolPointSize, sidebar: true}] = nil
 	}
 	for _, name := range []string{"ellipsis", "arrow.up.right", "chevron.up.chevron.down"} {
 		cache[symbolKey{name: name, dark: dark, size: accessoryIconSize}] = nil

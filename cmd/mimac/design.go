@@ -56,6 +56,8 @@ const (
 	sidebarSymbolWeight  float32 = 0.23
 )
 
+const preferencesSymbolPointSize float32 = 16
+
 func mappingReferenceFrameHeight(captionSize, rowHeight float32) float32 {
 	headerHeight := mappingHeaderHeight(captionSize)
 	rowsHeight := float32(mappingReferenceRows)*rowHeight + float32(mappingReferenceRows-1)*mappingRowGap
