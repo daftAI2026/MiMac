@@ -57,16 +57,17 @@ context.drawLinearGradient(
     options: []
 )
 
-func drawInstruction(_ text: String, fontSize: CGFloat, atY y: CGFloat) {
-    let line = NSAttributedString(string: text, attributes: [
-        .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
-        .foregroundColor: NSColor(srgbRed: 0.204, green: 0.204, blue: 0.204, alpha: 1),
-    ])
+let instructionStyle: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 17, weight: .semibold),
+    .foregroundColor: NSColor(srgbRed: 0.204, green: 0.204, blue: 0.204, alpha: 1),
+]
+func drawInstruction(_ text: String, atY y: CGFloat) {
+    let line = NSAttributedString(string: text, attributes: instructionStyle)
     line.draw(at: NSPoint(x: (CGFloat(width) - line.size().width) / 2, y: y))
 }
 // Leave room for the app icon and Finder's filename between the instructions.
-drawInstruction("双击安装 MiMac", fontSize: 19, atY: 211)
-drawInstruction("Double-click MiMac to install", fontSize: 17, atY: 2)
+drawInstruction("双击安装 MiMac", atY: 203)
+drawInstruction("Double-click MiMac to install", atY: 2)
 
 NSGraphicsContext.restoreGraphicsState()
 guard let png = bitmap.representation(using: .png, properties: [:]) else {
