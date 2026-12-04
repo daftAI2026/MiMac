@@ -54,9 +54,9 @@ const (
 	sidebarLabelGap      float32 = 3
 	sidebarIconSize      float32 = 18
 	sidebarSymbolWeight  float32 = 0.23
-)
 
-const preferencesSymbolPointSize float32 = 16
+	preferencesSymbolPointSize float32 = 16
+)
 
 func mappingReferenceFrameHeight(captionSize, rowHeight float32) float32 {
 	headerHeight := mappingHeaderHeight(captionSize)
