@@ -37,8 +37,9 @@ type Action struct {
 }
 
 type ModelChoice struct {
-	ID   string
-	Name string
+	ID       string
+	Name     string
+	Imported bool
 }
 
 type Snapshot struct {

@@ -23,6 +23,9 @@ type Recommendation struct {
 	Runtime        string
 	SourceURL      string
 	Files          []ModelFile
+	// A newly listed ID can already belong to a custom import. Its pinned
+	// catalog contract applies to manifests that declare the catalog files.
+	RequirePinnedManifest bool
 }
 
 var recommendations = []Recommendation{
@@ -76,6 +79,7 @@ var recommendations = []Recommendation{
 		ID: "whisper-medium", Family: FamilyWhisper, Name: "Whisper medium", Languages: "多语", Size: "539 MB", Use: "中等规模，Q5_0",
 		RecommendedFor: "常用多种语言，想在识别速度和准确度之间取个折中。",
 		Runtime:        "whisper.cpp", SourceURL: "https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium-q5_0.bin",
+		RequirePinnedManifest: true,
 		Files: []ModelFile{
 			{Path: "ggml-medium-q5_0.bin", Bytes: 539212467, SHA256: "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f"},
 		},
@@ -109,6 +113,7 @@ var recommendations = []Recommendation{
 		ID: "qwen3-asr-0-6b", Family: FamilyQwen, Name: "Qwen3-ASR 0.6B", Languages: "30 种语言，含中文、英语和粤语", Size: "842 MB", Use: "系列小档，Q8_0",
 		RecommendedFor: "常用普通话或粤语，想先试占用空间较少的千问模型。",
 		Runtime:        "speech.cpp", SourceURL: "https://huggingface.co/sakasegawa/Qwen3-ASR-0.6B-GGUF/blob/e6744a19008a6296a361d58868077101e85d210b/Qwen3-ASR-0.6B-Q8_0.gguf",
+		RequirePinnedManifest: true,
 		Files: []ModelFile{
 			{Path: "Qwen3-ASR-0.6B-Q8_0.gguf", Bytes: 841502336, SHA256: "416e10c15b4a3d9002bd337d18fc450233fdf68502b6e10d1379d2789838afd0"},
 		},

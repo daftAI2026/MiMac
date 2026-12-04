@@ -134,6 +134,31 @@ func TestLocalASRRecommendationBadgeKeepsSelectionSeparate(t *testing.T) {
 	}
 }
 
+func TestLocalASRShowsAnExistingImportWithANewCatalogID(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
+	dir := filepath.Join(root, "whisper-medium")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"id":"whisper-medium","display_name":"My pre-existing service","transport":"local_http","endpoint":"http://127.0.0.1:8123/audio/transcriptions","sample_rate":16000}`)
+	if err := os.WriteFile(filepath.Join(dir, "plugin.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := discoverLocalASR(context.Background(), voicetools.Locator{})
+	tool := &voiceTool{id: localASRToolID, active: true, snapshot: snapshot}
+	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
+	view := testLocalASRView(s, tool, appAppearance(true, 1))
+	if choice, found := view.AccessByRole(ui.RoleButton, "已选：My pre-existing service"); !found || choice.Offscreen {
+		t.Fatalf("existing import was hidden by the catalog: %+v", choice)
+	}
+	for _, label := range []string{"推荐：My pre-existing service", "模型文件"} {
+		if _, found := view.AccessByRole(ui.RoleText, label); found {
+			t.Errorf("the import shows built-in model details: %s", label)
+		}
+	}
+}
+
 func TestLocalASRGroupsNavigateAndPersistNewModel(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)

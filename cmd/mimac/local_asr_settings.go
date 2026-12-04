@@ -25,14 +25,20 @@ func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 	families := []string{localasr.FamilyQwen, localasr.FamilyWhisper, localasr.FamilyParakeet, localasr.FamilyOther, localASRImportedGroup}
 	models := make(map[string][]voicetools.ModelChoice, len(families))
 	selectedGroup := localasr.FamilyQwen
+	var selectedCatalog localasr.Recommendation
 	for _, model := range snapshot.Models {
 		group := localASRImportedGroup
-		if recommendation, builtIn := localasr.RecommendedModel(model.ID); builtIn {
-			group = recommendation.Family
+		var entry localasr.Recommendation
+		if !model.Imported {
+			entry, _ = localasr.RecommendedModel(model.ID)
+			if entry.ID != "" {
+				group = entry.Family
+			}
 		}
 		models[group] = append(models[group], model)
 		if model.ID == snapshot.ModelID {
 			selectedGroup = group
+			selectedCatalog = entry
 		}
 	}
 	group := s.localASRGroup
@@ -68,7 +74,10 @@ func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 			})
 		}
 		for _, model := range models[group] {
-			recommendation, builtIn := localasr.RecommendedModel(model.ID)
+			var recommendation localasr.Recommendation
+			if !model.Imported {
+				recommendation, _ = localasr.RecommendedModel(model.ID)
+			}
 			selected := model.ID == snapshot.ModelID
 			sectionLine(c, a)
 			localASRSettingsRow(c).Key(model.ID).Children(func() {
@@ -82,7 +91,7 @@ func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 								Radius(controlRadius).Padding(0, spaceXS).Shrink(0)
 						}
 					})
-					if builtIn {
+					if recommendation.ID != "" {
 						localASRCaption(c, a, recommendation.Languages)
 						localASRCaption(c, a, strings.Join([]string{recommendation.Size, recommendation.Use}, "  "))
 						if recommendation.RecommendedFor != "" {
@@ -102,8 +111,8 @@ func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 				}
 			})
 		}
-		if model, builtIn := localasr.RecommendedModel(snapshot.ModelID); builtIn && model.Family == group {
-			s.localASRInstallation(c, a, model, snapshot.State == voicetools.Ready && !tool.busy)
+		if selectedCatalog.ID != "" && selectedCatalog.Family == group {
+			s.localASRInstallation(c, a, selectedCatalog, snapshot.State == voicetools.Ready && !tool.busy)
 		} else if snapshot.ModelID == "" && !tool.busy && snapshot.State != voicetools.Ready {
 			sectionLine(c, a)
 			ui.Column(c).FillWidth().MinWidth(0).Padding(spaceSM, 0).Children(func() {
@@ -171,13 +180,14 @@ func (s *shell) setLocalASRModel(tool *voiceTool, id string) error {
 		return errors.New("local ASR model selection is unavailable")
 	}
 	snapshot := tool.snapshot
-	if !filepath.IsAbs(snapshot.SettingsPath) || !slices.ContainsFunc(snapshot.Models, func(model voicetools.ModelChoice) bool { return model.ID == id }) {
+	index := slices.IndexFunc(snapshot.Models, func(model voicetools.ModelChoice) bool { return model.ID == id })
+	if !filepath.IsAbs(snapshot.SettingsPath) || index < 0 {
 		return errors.New("local ASR model is outside the catalog")
 	}
 	if id == snapshot.ModelID {
 		return nil
 	}
-	if _, recommended := localasr.RecommendedModel(id); !recommended {
+	if snapshot.Models[index].Imported {
 		manifest := filepath.Join(snapshot.SettingsPath, id, "plugin.json")
 		info, err := os.Stat(manifest)
 		if err != nil || !info.Mode().IsRegular() {

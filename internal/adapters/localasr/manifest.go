@@ -64,6 +64,7 @@ type Plugin struct {
 type ModelChoice struct {
 	ID          string
 	DisplayName string
+	Imported    bool
 }
 
 type Catalog struct {
@@ -103,15 +104,20 @@ func Inspect(ctx context.Context, root string) (Catalog, error) {
 			continue
 		}
 		installed = append(installed, id)
-		if _, recommended := RecommendedModel(id); recommended {
-			continue
-		}
 		// Keep a broken installation selectable so its actual error is visible.
 		name := id
 		if err == nil {
 			name = candidate.DisplayName
 		}
-		catalog.Models = append(catalog.Models, ModelChoice{ID: id, DisplayName: name})
+		index := slices.IndexFunc(catalog.Models, func(model ModelChoice) bool { return model.ID == id })
+		choice := ModelChoice{ID: id, DisplayName: name, Imported: true}
+		if index < 0 {
+			catalog.Models = append(catalog.Models, choice)
+		} else if err == nil {
+			if _, pinned := candidate.catalogEntry(); !pinned {
+				catalog.Models[index] = choice
+			}
+		}
 	}
 	selection, err := readSmallFile(filepath.Join(root, "selected"), 256)
 	switch {
@@ -260,9 +266,24 @@ func (p *Plugin) httpConfig() (openaispeech.Config, error) {
 	return cfg, nil
 }
 
+func (p *Plugin) catalogEntry() (Recommendation, bool) {
+	entry, known := RecommendedModel(p.ID)
+	if !known || !entry.RequirePinnedManifest {
+		return entry, known
+	}
+	for _, expected := range entry.Files {
+		if !slices.ContainsFunc(p.ModelFiles, func(file ModelFile) bool {
+			return filepath.Base(file.Path) == expected.Path && strings.EqualFold(file.SHA256, expected.SHA256)
+		}) {
+			return Recommendation{}, false
+		}
+	}
+	return entry, true
+}
+
 func (p *Plugin) checkAssets(ctx context.Context) error {
 	files := slices.Clone(p.ModelFiles)
-	if model, recommended := RecommendedModel(p.ID); recommended {
+	if model, pinned := p.catalogEntry(); pinned {
 		for _, want := range model.Files {
 			index := slices.IndexFunc(files, func(file ModelFile) bool {
 				return filepath.Base(file.Path) == want.Path

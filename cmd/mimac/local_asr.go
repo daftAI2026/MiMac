@@ -27,8 +27,12 @@ func discoverLocalASR(ctx context.Context, _ voicetools.Locator) voicetools.Snap
 	}
 	catalog, err := localasr.Inspect(ctx, root)
 	result := voicetools.Snapshot{State: voicetools.ReadError, SettingsPath: root, ModelID: catalog.SelectedID}
+	selectedCatalog := false
 	for _, model := range catalog.Models {
-		result.Models = append(result.Models, voicetools.ModelChoice{ID: model.ID, Name: model.DisplayName})
+		result.Models = append(result.Models, voicetools.ModelChoice{ID: model.ID, Name: model.DisplayName, Imported: model.Imported})
+		if model.ID == catalog.SelectedID {
+			selectedCatalog = !model.Imported
+		}
 	}
 	switch {
 	case errors.Is(err, localasr.ErrNoPlugin):
@@ -47,7 +51,7 @@ func discoverLocalASR(ctx context.Context, _ voicetools.Locator) voicetools.Snap
 	case errors.Is(err, localasr.ErrAssets):
 		result.State = voicetools.ConfigMissing
 		result.Source = "所选模型文件缺失或校验失败"
-		if _, recommended := localasr.RecommendedModel(catalog.SelectedID); recommended {
+		if selectedCatalog {
 			if errors.Is(err, localasr.ErrAssetMissing) {
 				result.Source = "模型未安装，导入后请重新读取"
 			} else {

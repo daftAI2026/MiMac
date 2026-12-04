@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -345,6 +346,49 @@ func TestCatalogModelsComplete(t *testing.T) {
 	}
 	if len(groups) != 4 {
 		t.Fatalf("catalog groups = %v", groups)
+	}
+}
+
+func TestNewCatalogIDsPreserveExistingImports(t *testing.T) {
+	for _, id := range []string{"whisper-medium", "qwen3-asr-0-6b"} {
+		t.Run(id, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, id)
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			entry, ok := RecommendedModel(id)
+			if !ok {
+				t.Fatal("catalog entry missing")
+			}
+			preset := entry.ManifestTemplate()
+			file := preset.ModelFiles[0].Path
+			custom := Manifest{ID: id, DisplayName: "Previously imported", Transport: "local_http",
+				Endpoint: "http://127.0.0.1:9001/own/audio/transcriptions", SampleRate: SampleRate,
+				Model: "own-model", ModelFiles: []ModelFile{{Path: file, Bytes: 5}}}
+			if err := os.WriteFile(filepath.Join(dir, file), []byte("owned"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "selected"), []byte(id), 0600); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "plugin.json")
+			writeManifest(t, path, custom)
+			got, err := Inspect(t.Context(), root)
+			if err != nil || got.Plugin == nil || got.Plugin.Model != "own-model" ||
+				got.Plugin.Endpoint != custom.Endpoint || got.SelectedID != id || len(got.Models) != CatalogModelCount() {
+				t.Fatalf("existing import no longer resolves: %+v, %v", got, err)
+			}
+			index := slices.IndexFunc(got.Models, func(model ModelChoice) bool { return model.ID == id })
+			if index < 0 || got.Models[index] != (ModelChoice{ID: id, DisplayName: custom.DisplayName, Imported: true}) {
+				t.Fatalf("existing import presented as built-in: %+v", got.Models)
+			}
+			writeManifest(t, path, preset)
+			got, err = Inspect(t.Context(), root)
+			if !errors.Is(err, ErrAssets) || got.Plugin != nil || got.Models[index].Imported {
+				t.Fatalf("pinned preset accepted the custom weights: %+v, %v", got, err)
+			}
+		})
 	}
 }
 
