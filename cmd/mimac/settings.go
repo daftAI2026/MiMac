@@ -75,7 +75,7 @@ func (s *shell) settings(c *ui.Context) {
 	if s.page != pageMappings {
 		s.clearReadyIndicator()
 	}
-	s.settingsSplit(c, a, sidebarEntries, s.page, s.navigate, func() {
+	s.settingsSplit(c, a, sidebarEntries, sidebarIconSize, s.page, s.navigate, func() {
 		s.settingsEntry(c, a, func() { s.showPreferences("") })
 	}, func(scroll *ui.ScrollState) {
 		switch s.page {

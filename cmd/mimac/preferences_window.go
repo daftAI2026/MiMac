@@ -101,7 +101,7 @@ func (s *shell) preferencesView(c *ui.Context) {
 		return
 	}
 	page := s.preferencesHistory.page
-	s.settingsSplit(c, a, preferencesEntries, page, s.selectPreferencesPage, nil, func(scroll *ui.ScrollState) {
+	s.settingsSplit(c, a, preferencesEntries, preferencesSymbolPointSize, page, s.selectPreferencesPage, nil, func(scroll *ui.ScrollState) {
 		if s.preferencesForm != nil {
 			return
 		}
