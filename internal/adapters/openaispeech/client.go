@@ -61,7 +61,9 @@ func (c *Client) transcribe(ctx context.Context, pcm []byte) (string, error) {
 	}
 	defer response.Body.Close()
 	switch status := response.StatusCode; {
-	case status == http.StatusUnauthorized || (status == http.StatusForbidden && c.config.Protocol == ProtocolElevenLabs):
+	case status == http.StatusUnauthorized ||
+		(status == http.StatusForbidden && (c.config.Protocol == ProtocolElevenLabs ||
+			c.config.Protocol == ProtocolQwen || c.config.Protocol == ProtocolFunASR)):
 		return "", ErrUnauthorized
 	case status == http.StatusTooManyRequests:
 		return "", ErrRateLimited
@@ -81,6 +83,10 @@ func (c *Client) transcribe(ctx context.Context, pcm []byte) (string, error) {
 		text, err = parseDeepgramTranscript(raw)
 	case ProtocolElevenLabs:
 		text, err = parseTranscript("application/json", raw)
+	case ProtocolQwen:
+		text, err = parseQwenTranscript(raw)
+	case ProtocolFunASR:
+		text, err = parseFunASRTranscript(raw)
 	default:
 		text, err = parseTranscript(response.Header.Get("Content-Type"), raw)
 	}
@@ -94,6 +100,9 @@ func (c *Client) transcribe(ctx context.Context, pcm []byte) (string, error) {
 func (c *Client) request(ctx context.Context, pcm []byte) (*http.Request, error) {
 	if c.config.Protocol == ProtocolDeepgram {
 		return c.deepgramRequest(ctx, pcm)
+	}
+	if c.config.Protocol == ProtocolQwen || c.config.Protocol == ProtocolFunASR {
+		return c.dashScopeRequest(ctx, pcm)
 	}
 	path := "/audio/transcriptions"
 	languageField := "language"

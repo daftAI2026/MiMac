@@ -46,7 +46,7 @@ func TestSpeechProviderPresetsUseSharedTransportAndCredentials(t *testing.T) {
 			t.Fatalf("%s was allowed without credentials", provider.name)
 		}
 	}
-	if len(seen) != 7 {
+	if len(seen) != 9 {
 		t.Fatal("preset list is incomplete")
 	}
 	custom := customProvider.batchConfig(old)
@@ -85,17 +85,18 @@ func TestSpeechProviderMenuKeepsCurrentDestinationUntilSave(t *testing.T) {
 		{siliconProvider, []string{"接口地址", "API 密钥"}},
 		{deepgramProvider, []string{"接口地址", "语言", "API 密钥"}},
 		{elevenLabsProvider, []string{"接口地址", "语言", "API 密钥"}},
+		{qwenProvider, []string{"接口地址", "语言", "API 密钥"}},
 		{seedProvider, []string{"Endpoint", "App ID", "Access Token"}},
 		{customProvider, []string{"接口地址", "模型", "语言", "提示词", "API 密钥"}},
 	} {
 		if err := view.Click("选择供应商"); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"OpenAI", "Groq", "硅基流动 SenseVoice", "Deepgram", "ElevenLabs", volcASRToolName, "自定义 OpenAI 兼容"}
+		want := []string{"火山引擎", "-", "阿里云百炼", "硅基流动 SenseVoice", "ElevenLabs", "Deepgram", "OpenAI", "Groq", "-", "自定义 OpenAI 兼容"}
 		if !slices.Equal(view.Menu(), want) {
 			t.Fatalf("supplier menu = %v, want %v", view.Menu(), want)
 		}
-		if err := view.ChooseMenuItem(sample.provider.name); err != nil {
+		if err := view.ChooseMenuItem(sample.provider.vendorLabel()); err != nil {
 			t.Fatal(err)
 		}
 		for _, field := range []string{"接口地址", "模型", "语言", "提示词", "API 密钥", "Endpoint", "Resource ID", "App ID", "Access Token"} {
@@ -215,9 +216,13 @@ func TestCloudSpeechModelAndAuthDraftsRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	choose("选择识别模型", "2.0 并发版")
+	choose("选择计费资源", "并发版")
 	if draft.editing.seed.ResourceID != "volc.seedasr.sauc.concurrent" || draft.destinationChanged() {
 		t.Fatal("resource choice changed the credential account or used the wrong resource")
+	}
+	choose("选择识别模型", "1.0")
+	if draft.editing.seed.ResourceID != "volc.bigasr.sauc.concurrent" {
+		t.Fatal("switching versions lost the supported billing choice")
 	}
 	choose("选择识别模型", "自定义")
 	if _, ok := view.AccessByRole(ui.RoleTextField, "Resource ID"); !ok {
@@ -256,6 +261,65 @@ func TestCloudSpeechModelAndAuthDraftsRoundTrip(t *testing.T) {
 	seedKey, err := readVolcASRCredentials(secrets, reloaded.seed)
 	if err != nil || seedKey.APIKey != value {
 		t.Fatal("reloaded settings cannot read the corresponding credential entry")
+	}
+}
+
+func TestAlibabaModelsShareVendorAndKeepSeparateRegionalSettings(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, cloudSpeechSettingsFilename)
+	settings := cloudSpeechSettings{Provider: qwenProvider.key, Batch: map[string]openaispeech.Config{
+		qwenProvider.key: {BaseURL: "https://fixture.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", Language: "yue"},
+	}}
+	selected, err := settings.selection(dir, settings.provider())
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &shell{openAISpeechDraft: &openAISpeechSettingsDraft{path: path, settings: settings, original: selected, editing: selected}}
+	host.navigationSymbols = map[symbolKey]*ui.Bitmap{{name: "chevron.up.chevron.down", size: accessoryIconSize}: nil}
+	tool := &voiceTool{id: openAISpeechToolID, active: true}
+	view := ui.NewTester(func(c *ui.Context) { host.openAISpeechSettings(c, appAppearance(false, 0), tool) }, 420, 700)
+	if err := view.Click("选择识别模型"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("Fun-ASR-Flash（2026-06-15）"); err != nil {
+		t.Fatal(err)
+	}
+	draft := host.openAISpeechDraft
+	current := draft.editing.batch
+	if draft.original != selected || draft.editing.provider != funASRProvider || current.Model != openaispeech.FunASRDefaultModel ||
+		current.Protocol != openaispeech.ProtocolFunASR || current.Language != "" ||
+		current.BaseURL != "https://fixture.ap-southeast-1.maas.aliyuncs.com/api/v1" {
+		t.Fatalf("Fun-ASR selection used the wrong settings: %q, %q, %q", current.Model, current.Language, current.BaseURL)
+	}
+	for _, label := range []string{"阿里云百炼", "松键后转写", "新加坡", "多语，含中文方言和英语"} {
+		if !slices.Contains(view.Texts(), label) {
+			t.Errorf("missing %q", label)
+		}
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("model switch wrote settings before saving")
+	}
+	draft.key = "mock-dashscope-key"
+	data, _, account, value, err := draft.prepareSave()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := speechTestSecrets{openAISpeechAccount(selected.batch): "mock-qwen-key"}
+	if err := saveCloudSpeechConfiguration(path, data, keys, account, value); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := loadCloudSpeechSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fun, err := saved.selection(dir, saved.provider())
+	if err != nil {
+		t.Fatal(err)
+	}
+	qwen, err := saved.selection(dir, qwenProvider)
+	if err != nil || qwen != selected || fun.provider != funASRProvider || account == openAISpeechAccount(qwen.batch) ||
+		keys[account] != "mock-dashscope-key" || keys[openAISpeechAccount(qwen.batch)] != "mock-qwen-key" {
+		t.Fatal("reopen changed the other model, region, language or credential")
 	}
 }
 

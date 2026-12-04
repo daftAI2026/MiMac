@@ -109,6 +109,9 @@ func TestOpenAISpeechRouteDeliversFinalAndSettlesHistory(t *testing.T) {
 		{name: "no writable field", provider: openAIProvider, noField: true},
 		{name: "Scribe switched field", provider: elevenLabsProvider},
 		{name: "Scribe rejected credentials", provider: elevenLabsProvider, denied: true},
+		{name: "Qwen final and history", provider: qwenProvider},
+		{name: "Fun-ASR final and history", provider: funASRProvider},
+		{name: "Fun-ASR rejected credentials", provider: funASRProvider, denied: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const generation = 165
@@ -116,15 +119,25 @@ func TestOpenAISpeechRouteDeliversFinalAndSettlesHistory(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				requests.Add(1)
-				if tc.provider == elevenLabsProvider && (r.URL.Path != "/v1/speech-to-text" || r.Header.Get("xi-api-key") != "test-scribe-key") {
+				if tc.provider == elevenLabsProvider && (r.URL.Path != "/v1/speech-to-text" || r.Header.Get("xi-api-key") != "test-native-key") {
 					t.Error("route did not use the configured Scribe protocol and credential")
 				}
+				if tc.provider.dashScope() && r.Header.Get("Authorization") != "Bearer test-native-key" {
+					t.Error("route did not use the DashScope credential")
+				}
 				if tc.denied {
-					http.Error(w, "test-scribe-key", http.StatusForbidden)
+					http.Error(w, "test-native-key", http.StatusForbidden)
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprint(w, `{"text":"合成整句"}`)
+				switch tc.provider {
+				case qwenProvider:
+					fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"合成整句"}}]}`)
+				case funASRProvider:
+					fmt.Fprint(w, `{"output":{"text":"合成整句","sentence":{"sentence_end":true}}}`)
+				default:
+					fmt.Fprint(w, `{"text":"合成整句"}`)
+				}
 			}))
 			defer srv.Close()
 			cfg := tc.provider.batchConfig(openaispeech.Config{})
@@ -135,11 +148,11 @@ func TestOpenAISpeechRouteDeliversFinalAndSettlesHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			selection := cloudSpeechSelection{provider: tc.provider, batch: cfg}
-			if tc.provider == elevenLabsProvider {
+			if tc.provider.protocol != "" {
 				if _, err := selection.open(t.Context(), keys); !errors.Is(err, errOpenAISpeechKeyMissing) {
-					t.Fatal("Scribe reused a compatible credential at the same endpoint")
+					t.Fatal("native protocol reused a compatible credential at the same endpoint")
 				}
-				if err := writeOpenAISpeechCredential(keys, cfg, "test-scribe-key"); err != nil {
+				if err := writeOpenAISpeechCredential(keys, cfg, "test-native-key"); err != nil {
 					t.Fatal(err)
 				}
 			}

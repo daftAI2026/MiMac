@@ -43,10 +43,10 @@ flowchart LR
     routeFactory --> contracts["Apple / Hex / 豆包 / WeType 适配器\n按工具处理身份、输入源与偏好协议"]
     contracts --> routeOwner
     routeFactory --> cloudPresets["云端语音供应商预设
-选择地址、模型预设或自定义 ID"]
-    cloudPresets --> provider["可选批量转写：OpenAI 兼容 / Deepgram / ElevenLabs\n松键后发送有界 16 kHz WAV；取消随会话传播"]
-    routeFactory --> offline["本机离线 ASR 插件<br/>合并内置推荐与本机导入<br/>选中后校验大小与 SHA-256<br/>OpenAI 兼容数字回环 HTTP"]
-    offlineSettings["语音工具页<br/>按用途浏览内置推荐及导入模型<br/>检查选中资产并配置本机服务"]
+选择供应商、型号、出字时机与适用语种"]
+    cloudPresets --> provider["可选批量转写：OpenAI 兼容 / Deepgram / ElevenLabs / 阿里云百炼\n松键后发送有界 16 kHz WAV；取消随会话传播"]
+    routeFactory --> offline["本机离线 ASR 插件<br/>内置目录与本机导入<br/>选中后校验大小与 SHA-256<br/>OpenAI 兼容数字回环 HTTP"]
+    offlineSettings["语音工具页<br/>按系列比较语种、体积与用途<br/>检查选中资产并配置本机服务"]
     offlineSettings -->|切换退出旧路由| offline
     offline -->|音源 EOF 后提交，取消终止请求| routeOwner
     provider --> routeOwner

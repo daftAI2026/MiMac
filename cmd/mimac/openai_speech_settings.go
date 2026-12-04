@@ -51,29 +51,40 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 	destinationChanged := draft.destinationChanged()
 	changed := draft.editing != draft.original
 	credentialEdited := draft.key != "" || draft.credentials != (volcasr.Credentials{})
+	selectProvider := func(provider speechProvider) {
+		selection, err := draft.settings.selection(filepath.Dir(draft.path), provider)
+		if err != nil {
+			s.toolError = "无法读取供应商设置"
+			return
+		}
+		if _, saved := draft.settings.Batch[provider.key]; !saved && provider.dashScope() && draft.editing.provider.dashScope() {
+			selection.batch.BaseURL = provider.dashScopeSwitchEndpoint(draft.editing.batch.BaseURL)
+		}
+		draft.editing, draft.key, draft.credentials = selection, "", volcasr.Credentials{}
+		draft.customModel = false
+		s.toolError = ""
+	}
 	transcriptGroup(c, a, "供应商设置", func() {
 		transcriptRow(c, a, "供应商", func() {
-			speechProviderMenu(c, a, provider, busy, indicator, func(provider speechProvider) {
-				selection, err := draft.settings.selection(filepath.Dir(draft.path), provider)
-				if err != nil {
-					s.toolError = "无法读取供应商设置"
-					return
-				}
-				draft.editing, draft.key, draft.credentials = selection, "", volcasr.Credentials{}
-				draft.customModel = false
-				s.toolError = ""
-			})
+			speechProviderMenu(c, a, provider, busy, indicator, selectProvider)
 		})
 		if seed {
+			seedResourceSettings(c, a, draft, busy, indicator)
+			transcriptDescription(c, a, "出字时机", "边说边出字")
+			transcriptDescription(c, a, "适用语种", provider.languages(draft.editing.seed.ResourceID))
 			transcriptField(c, a, "Endpoint", volcasr.DefaultEndpoint, &draft.editing.seed.Endpoint, 2048, false, busy)
-			transcriptModel(c, a, "识别模型", "Resource ID", volcasr.DefaultResourceID, &draft.editing.seed.ResourceID, draft, busy, indicator)
 		} else {
 			cfg := &draft.editing.batch
+			transcriptModel(c, a, "识别模型", "模型", "输入模型名称", &cfg.Model, draft, busy, indicator, selectProvider)
+			transcriptDescription(c, a, "出字时机", "松键后转写")
+			transcriptDescription(c, a, "适用语种", provider.languages(cfg.Model))
+			if provider.dashScope() {
+				dashScopeRegionSettings(c, a, provider, &cfg.BaseURL, busy, indicator)
+			}
 			transcriptField(c, a, "接口地址", "输入 Base URL", &cfg.BaseURL, 2048, false, busy)
-			transcriptModel(c, a, "识别模型", "模型", "输入模型名称", &cfg.Model, draft, busy, indicator)
 			if provider != siliconProvider {
 				languageHint := "自动检测"
-				if provider == elevenLabsProvider {
+				if provider == elevenLabsProvider || provider.dashScope() {
 					languageHint = "自动检测，如 zh、en"
 				}
 				transcriptField(c, a, "语言", languageHint, &cfg.Language, 32, false, busy)
@@ -124,11 +135,16 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 			hint := "输入新密钥"
 			if provider == elevenLabsProvider {
 				hint = "需语音转文字权限"
+			} else if provider.dashScope() {
+				hint = "与接口地域一致"
 			}
 			transcriptInputRow(c, a, "API 密钥", hint, &draft.key, 4096, true, busy)
 		}
 	})
-	if seed {
+	if provider.dashScope() {
+		ui.Text(c, "百炼 API Key 须与接口同地域。也可填该地域的工作空间地址。").
+			FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Margin(0, settingsRowInset)
+	} else if seed {
 		hint := "在豆包语音控制台开通所选流式资源。"
 		if draft.editing.seed.AuthMode == volcasr.AuthAPIKey {
 			hint += "在 API Key 管理中获取密钥。"
@@ -159,15 +175,11 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 			c.Invalidate()
 		}
 	})
-	uploadTiming := "松开语音键后上传音频"
-	if seed {
-		uploadTiming = "按住语音键时实时上传音频"
-	}
-	ui.Text(c, uploadTiming).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Margin(0, settingsRowInset)
 }
 
-func transcriptModel(c *ui.Context, a appearance, title, field, placeholder string, value *string, draft *openAISpeechSettingsDraft, busy bool, indicator *ui.Bitmap) {
-	options := draft.editing.provider.models()
+func transcriptModel(c *ui.Context, a appearance, title, field, placeholder string, value *string, draft *openAISpeechSettingsDraft, busy bool, indicator *ui.Bitmap, selectProvider func(speechProvider)) {
+	provider := draft.editing.provider
+	options := provider.models()
 	if len(options) == 0 {
 		transcriptField(c, a, field, placeholder, value, 256, false, busy)
 		return
@@ -188,10 +200,27 @@ func transcriptModel(c *ui.Context, a appearance, title, field, placeholder stri
 	sectionLine(c, a)
 	transcriptRow(c, a, title, func() {
 		appMenuButton(c, a, buttonLabel, busy, indicator, func(menu *ui.Menu) {
-			for _, option := range options {
-				if menu.Item(option.label).Checked(current.id == option.id).Chosen() && !busy {
-					*value, draft.customModel = option.id, false
-					c.Invalidate()
+			if provider.dashScope() {
+				for _, family := range []speechProvider{qwenProvider, funASRProvider} {
+					option := family.models()[0]
+					if menu.Item(option.label).Checked(provider == family && current.id == option.id).Chosen() && !busy {
+						if provider == family {
+							*value, draft.customModel = option.id, false
+						} else {
+							selectProvider(family)
+							if draft.editing.provider == family {
+								draft.editing.batch.Model = option.id
+							}
+						}
+						c.Invalidate()
+					}
+				}
+			} else {
+				for _, option := range options {
+					if menu.Item(option.label).Checked(current.id == option.id).Chosen() && !busy {
+						*value, draft.customModel = option.id, false
+						c.Invalidate()
+					}
 				}
 			}
 			if menu.Item("自定义").Checked(current.id == "").Chosen() && !busy {
@@ -203,6 +232,32 @@ func transcriptModel(c *ui.Context, a appearance, title, field, placeholder stri
 	if current.id == "" {
 		transcriptField(c, a, field, placeholder, value, 256, false, busy)
 	}
+}
+
+func transcriptDescription(c *ui.Context, a appearance, label, value string) {
+	sectionLine(c, a)
+	transcriptRow(c, a, label, func() {
+		ui.Text(c, value).FontSize(a.fonts.body).FillWidth().MinWidth(0)
+	})
+}
+
+func dashScopeRegionSettings(c *ui.Context, a appearance, provider speechProvider, endpoint *string, busy bool, indicator *ui.Bitmap) {
+	regions := []string{dashScopeBeijing, dashScopeSingapore}
+	if provider == qwenProvider {
+		regions = append(regions, dashScopeVirginia)
+	}
+	region := dashScopeRegion(*endpoint)
+	sectionLine(c, a)
+	transcriptRow(c, a, "接口地域", func() {
+		appMenuButton(c, a, region, busy, indicator, func(menu *ui.Menu) {
+			for _, option := range regions {
+				if menu.Item(option).Checked(option == region).Chosen() && option != region && !busy {
+					*endpoint = provider.dashScopeEndpoint(option)
+					c.Invalidate()
+				}
+			}
+		}).Label("选择接口地域").FillWidth()
+	})
 }
 
 func transcriptGroup(c *ui.Context, a appearance, title string, render func()) {

@@ -19,6 +19,10 @@ const (
 	DeepgramDefaultModel   = "nova-3"
 	ElevenLabsBaseURL      = "https://api.elevenlabs.io/v1"
 	ElevenLabsDefaultModel = "scribe_v2"
+	QwenBaseURL            = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+	QwenDefaultModel       = "qwen3-asr-flash"
+	FunASRBaseURL          = "https://dashscope.aliyuncs.com/api/v1"
+	FunASRDefaultModel     = "fun-asr-flash-2026-06-15"
 	DefaultTimeout         = 60 * time.Second
 	defaultMaxAudioBytes   = 120 * SampleRate * 2
 	maxAudioBytes          = 24 << 20
@@ -42,6 +46,8 @@ type Protocol string
 const (
 	ProtocolDeepgram   Protocol = "deepgram"
 	ProtocolElevenLabs Protocol = "elevenlabs"
+	ProtocolQwen       Protocol = "qwen-asr"
+	ProtocolFunASR     Protocol = "fun-asr-flash"
 )
 
 type Config struct {
@@ -72,6 +78,10 @@ func (c Config) Normalize() (Config, error) {
 		baseURL, model = DeepgramBaseURL, DeepgramDefaultModel
 	case ProtocolElevenLabs:
 		baseURL, model = ElevenLabsBaseURL, ElevenLabsDefaultModel
+	case ProtocolQwen:
+		baseURL, model = QwenBaseURL, QwenDefaultModel
+	case ProtocolFunASR:
+		baseURL, model = FunASRBaseURL, FunASRDefaultModel
 	default:
 		return Config{}, ErrInvalidConfig
 	}
@@ -86,6 +96,12 @@ func (c Config) Normalize() (Config, error) {
 	}
 	if c.MaxAudioBytes == 0 {
 		c.MaxAudioBytes = defaultMaxAudioBytes
+	}
+	if c.Protocol == ProtocolQwen && c.MaxAudioBytes > qwenMaxPCMBytes {
+		return Config{}, ErrInvalidConfig
+	}
+	if c.Protocol == ProtocolFunASR && c.MaxAudioBytes > 300*SampleRate*2 {
+		return Config{}, ErrInvalidConfig
 	}
 	if len(c.BaseURL) > 2048 || !validText(c.Model, 256) || strings.IndexFunc(c.Model, unicode.IsSpace) >= 0 ||
 		!validText(c.Language, 32) || strings.IndexFunc(c.Language, unicode.IsSpace) >= 0 ||

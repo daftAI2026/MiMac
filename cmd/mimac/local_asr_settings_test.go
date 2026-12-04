@@ -30,7 +30,7 @@ func TestLocalASRSettingsChooseInstalledModelAndPreserveChoice(t *testing.T) {
 		}
 	}
 	snapshot := discoverLocalASR(context.Background(), voicetools.Locator{})
-	if snapshot.State != voicetools.ConfigMissing || len(snapshot.Models) != localasr.RecommendedModelCount()+2 || snapshot.ModelID != "" {
+	if snapshot.State != voicetools.ConfigMissing || len(snapshot.Models) != localasr.CatalogModelCount()+2 || snapshot.ModelID != "" {
 		t.Fatalf("ambiguous catalog = %+v", snapshot)
 	}
 	tool := &voiceTool{id: localASRToolID, active: true, snapshot: snapshot,
@@ -38,7 +38,7 @@ func TestLocalASRSettingsChooseInstalledModelAndPreserveChoice(t *testing.T) {
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
 	a := appAppearance(false, 0)
 	view := testLocalASRView(s, tool, a)
-	if err := view.Click("选择模型分组"); err != nil {
+	if err := view.Click("选择模型系列"); err != nil {
 		t.Fatal(err)
 	}
 	if err := view.ChooseMenuItem("本地导入"); err != nil {
@@ -68,7 +68,7 @@ func TestLocalASRCatalogKeepsAlternativesWhenSelectedAssetsAreMissing(t *testing
 		t.Fatal(err)
 	}
 	got := discoverLocalASR(context.Background(), voicetools.Locator{})
-	if got.State != voicetools.ConfigMissing || got.ModelID != "missing" || len(got.Models) != localasr.RecommendedModelCount()+1 ||
+	if got.State != voicetools.ConfigMissing || got.ModelID != "missing" || len(got.Models) != localasr.CatalogModelCount()+1 ||
 		got.AppPath != "" || got.Source != "所选模型文件缺失或校验失败" {
 		t.Fatalf("invalid selection advertised a ready route: %+v", got)
 	}
@@ -78,8 +78,8 @@ func TestLocalASREmptyDirectoryShowsRecommendations(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "not-created")
 	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
 	snapshot := discoverLocalASR(context.Background(), voicetools.Locator{})
-	if snapshot.State != voicetools.ConfigMissing || len(snapshot.Models) != localasr.RecommendedModelCount() ||
-		snapshot.Source != fmt.Sprintf("已内置 %d 个推荐模型，尚未安装本地模型", localasr.RecommendedModelCount()) || snapshot.AppPath != "" {
+	if snapshot.State != voicetools.ConfigMissing || len(snapshot.Models) != localasr.CatalogModelCount() ||
+		snapshot.Source != fmt.Sprintf("目录有 %d 个模型可选，尚未安装", localasr.CatalogModelCount()) || snapshot.AppPath != "" {
 		t.Fatalf("empty catalog = %+v", snapshot)
 	}
 	tool := &voiceTool{id: localASRToolID, active: true, snapshot: snapshot}
@@ -95,13 +95,42 @@ func TestLocalASRCanSelectRecommendationBeforeImport(t *testing.T) {
 		discover: func(context.Context, voicetools.Locator) voicetools.Snapshot { return voicetools.Snapshot{} }}
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
 	view := testLocalASRView(s, tool, appAppearance(false, 0))
-	if err := view.Click("选择：SenseVoiceSmall"); err != nil {
+	if err := view.Click("选择：Qwen3-ASR 0.6B"); err != nil {
 		t.Fatal(err)
 	}
 	got := discoverLocalASR(context.Background(), voicetools.Locator{})
-	if got.ModelID != "sherpa-sensevoice-small" || got.State != voicetools.ConfigMissing ||
+	if got.ModelID != "qwen3-asr-0-6b" || got.State != voicetools.ConfigMissing ||
 		got.Source != "模型未安装，导入后请重新读取" || got.AppPath != "" {
 		t.Fatalf("uninstalled selection = %+v", got)
+	}
+}
+
+func TestLocalASRRecommendationBadgeKeepsSelectionSeparate(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
+	if err := os.WriteFile(filepath.Join(root, "selected"), []byte("qwen3-asr-0-6b"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := discoverLocalASR(context.Background(), voicetools.Locator{})
+	tool := &voiceTool{id: localASRToolID, active: true, snapshot: snapshot}
+	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
+	for _, dark := range []bool{false, true} {
+		for _, size := range []int{0, 1} {
+			view := testLocalASRView(s, tool, appAppearance(dark, size))
+			name, named := view.AccessByRole(ui.RoleText, "Qwen3-ASR 0.6B")
+			badge, recommended := view.AccessByRole(ui.RoleText, "推荐：Qwen3-ASR 0.6B")
+			selected, chosen := view.AccessByRole(ui.RoleButton, "已选：Qwen3-ASR 0.6B")
+			if !named || !recommended || !chosen || name.Offscreen || badge.Offscreen || selected.Offscreen ||
+				name.Bounds.X+name.Bounds.W > badge.Bounds.X || badge.Bounds.X+badge.Bounds.W > selected.Bounds.X {
+				t.Fatalf("dark=%v size=%v: name=%+v badge=%+v selected=%+v", dark, size, name, badge, selected)
+			}
+			if _, found := view.AccessByRole(ui.RoleText, "推荐：Qwen3-ASR 1.7B"); found {
+				t.Fatal("catalog-only model has a recommendation badge")
+			}
+		}
+	}
+	if localASRToolStatus(tool) != "模型未安装，导入后请重新读取" {
+		t.Fatalf("installation status = %q", localASRToolStatus(tool))
 	}
 }
 
@@ -116,15 +145,15 @@ func TestLocalASRGroupsNavigateAndPersistNewModel(t *testing.T) {
 		group string
 		model string
 	}{
-		{localasr.GroupChinese, "FireRedASR2 CTC"},
-		{localasr.GroupHighAccuracy, "Whisper large-v3"},
-		{localasr.GroupMultilingual, "Parakeet TDT 0.6B v3"},
-		{localasr.GroupLightweight, "Whisper base"},
+		{localasr.FamilyOther, "FireRedASR2 CTC"},
+		{localasr.FamilyQwen, "Qwen3-ASR 1.7B"},
+		{localasr.FamilyParakeet, "Parakeet TDT 0.6B v3"},
+		{localasr.FamilyWhisper, "Whisper medium"},
 	} {
-		if err := view.Click("选择模型分组"); err != nil {
+		if err := view.Click("选择模型系列"); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{localasr.GroupChinese, localasr.GroupLightweight, localasr.GroupMultilingual, localasr.GroupHighAccuracy}
+		want := []string{localasr.FamilyQwen, localasr.FamilyWhisper, localasr.FamilyParakeet, localasr.FamilyOther}
 		if !slices.Equal(view.Menu(), want) {
 			t.Fatalf("model groups = %v, want %v", view.Menu(), want)
 		}

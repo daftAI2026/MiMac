@@ -62,6 +62,12 @@ func (s cloudSpeechSettings) save(path string) error {
 
 func (s cloudSpeechSettings) batchConfig(dir string, provider speechProvider) (openaispeech.Config, error) {
 	if cfg, ok := s.Batch[provider.key]; ok {
+		if provider.dashScope() {
+			if cfg.Protocol != "" && cfg.Protocol != provider.protocol {
+				return openaispeech.Config{}, openaispeech.ErrInvalidConfig
+			}
+			cfg.Protocol = provider.protocol
+		}
 		return cfg.Normalize()
 	}
 	legacy, err := readOpenAISpeechConfig(filepath.Join(dir, openAISpeechSettingsFilename))

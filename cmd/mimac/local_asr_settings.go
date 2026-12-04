@@ -22,13 +22,13 @@ const localASRImportedGroup = "本地导入"
 func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 	snapshot := tool.snapshot
 	disabled := tool.busy || s.speechConfigurationBusy() || !filepath.IsAbs(snapshot.SettingsPath)
-	groups := []string{localasr.GroupChinese, localasr.GroupLightweight, localasr.GroupMultilingual, localasr.GroupHighAccuracy, localASRImportedGroup}
-	models := make(map[string][]voicetools.ModelChoice, len(groups))
-	selectedGroup := localasr.GroupChinese
+	families := []string{localasr.FamilyQwen, localasr.FamilyWhisper, localasr.FamilyParakeet, localasr.FamilyOther, localASRImportedGroup}
+	models := make(map[string][]voicetools.ModelChoice, len(families))
+	selectedGroup := localasr.FamilyQwen
 	for _, model := range snapshot.Models {
 		group := localASRImportedGroup
 		if recommendation, builtIn := localasr.RecommendedModel(model.ID); builtIn {
-			group = recommendation.Group
+			group = recommendation.Family
 		}
 		models[group] = append(models[group], model)
 		if model.ID == snapshot.ModelID {
@@ -55,16 +55,16 @@ func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 		if len(models) > 1 {
 			sectionLine(c, a)
 			localASRSettingsRow(c).Children(func() {
-				ui.Text(c, "模型分组").FontSize(a.fonts.body).Grow(1).MinWidth(0)
+				ui.Text(c, "模型系列").FontSize(a.fonts.body).Grow(1).MinWidth(0)
 				indicator := s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize)
 				appMenuButton(c, a, group, false, indicator, func(menu *ui.Menu) {
-					for _, option := range groups {
+					for _, option := range families {
 						if len(models[option]) != 0 && menu.Item(option).Checked(option == group).Chosen() {
 							s.localASRGroup = option
 							c.Invalidate()
 						}
 					}
-				}).Shrink(0).Label("选择模型分组")
+				}).Shrink(0).Label("选择模型系列")
 			})
 		}
 		for _, model := range models[group] {
@@ -73,12 +73,22 @@ func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 			sectionLine(c, a)
 			localASRSettingsRow(c).Key(model.ID).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
-					ui.Text(c, model.Name).FontSize(a.fonts.body).FillWidth().MinWidth(0)
-					details := localASRImportedGroup
+					ui.Row(c).FillWidth().MinWidth(0).Gap(spaceXS).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, model.Name).FontSize(a.fonts.body).MinWidth(0).Shrink(1)
+						if recommendation.RecommendedFor != "" {
+							ui.Text(c, "推荐").Label("推荐："+model.Name).SingleLine().
+								FontSize(a.fonts.caption).TextColor(a.theme.Text).
+								Background(a.theme.Background).Border(lineWidth, a.theme.Border).
+								Radius(controlRadius).Padding(0, spaceXS).Shrink(0)
+						}
+					})
 					if builtIn {
-						details = strings.Join([]string{recommendation.Languages, recommendation.Size, recommendation.Label}, "  ")
+						localASRCaption(c, a, recommendation.Languages)
+						localASRCaption(c, a, strings.Join([]string{recommendation.Size, recommendation.Use}, "  "))
+						if recommendation.RecommendedFor != "" {
+							localASRCaption(c, a, recommendation.RecommendedFor)
+						}
 					}
-					localASRCaption(c, a, details)
 				})
 				label := "选择"
 				if selected {
@@ -92,7 +102,7 @@ func (s *shell) localASRSettings(c *ui.Context, a appearance, tool *voiceTool) {
 				}
 			})
 		}
-		if model, builtIn := localasr.RecommendedModel(snapshot.ModelID); builtIn && model.Group == group {
+		if model, builtIn := localasr.RecommendedModel(snapshot.ModelID); builtIn && model.Family == group {
 			s.localASRInstallation(c, a, model, snapshot.State == voicetools.Ready && !tool.busy)
 		} else if snapshot.ModelID == "" && !tool.busy && snapshot.State != voicetools.Ready {
 			sectionLine(c, a)

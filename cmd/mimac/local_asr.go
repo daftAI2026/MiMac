@@ -34,7 +34,7 @@ func discoverLocalASR(ctx context.Context, _ voicetools.Locator) voicetools.Snap
 	case errors.Is(err, localasr.ErrNoPlugin):
 		result.State = voicetools.ConfigMissing
 		if catalog.SelectedID == "" {
-			result.Source = fmt.Sprintf("已内置 %d 个推荐模型，尚未安装本地模型", localasr.RecommendedModelCount())
+			result.Source = fmt.Sprintf("目录有 %d 个模型可选，尚未安装", localasr.CatalogModelCount())
 		} else {
 			result.Source = "所选模型未安装，导入后请重新读取"
 		}
@@ -109,7 +109,7 @@ func localASRToolStatus(tool *voiceTool) string {
 	case tool.busy:
 		return "正在检查离线模型"
 	case tool.snapshot.State == voicetools.Ready:
-		return "已就绪：" + tool.snapshot.Source
+		return "已配置：" + tool.snapshot.Source
 	default:
 		return tool.snapshot.Source
 	}

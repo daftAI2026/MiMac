@@ -263,6 +263,7 @@ func main() {
 	smoke := flag.Duration("smoke-duration", 0, "quit after a bounded host smoke run (1s to 30s)")
 	capturePath := flag.String("host-capture", "", "capture this app settings content as PNG to this explicit path")
 	reportPath := flag.String("host-report", "", "write host lifecycle metadata to this explicit path")
+	hostDataDir := flag.String("host-data-dir", "", "isolated development only: use an existing configuration directory")
 	voiceReportPath := flag.String("voice-overlay-report", "", "write bounded I/O timing and frequency/display metadata on exit; excludes PCM and text")
 	sourceCheckPath := flag.String("source-check-report", "", "explicit diagnostic: mirror one source in memory and replay to local Apple ASR on exit; report text/statistics only, no PCM file")
 	appearance := flag.String("host-theme", "system", "app appearance for visual checks: system, light, or dark")
@@ -302,6 +303,17 @@ func main() {
 		os.Exit(2)
 	}
 	development := mygo.App.Name() == developmentAppName
+	if *hostDataDir != "" {
+		if !development || *deviceAccess || !filepath.IsAbs(*hostDataDir) {
+			fmt.Fprintln(os.Stderr, "host-data-dir requires an isolated development bundle and an absolute directory")
+			os.Exit(2)
+		}
+		if info, err := os.Stat(*hostDataDir); err != nil || !info.IsDir() {
+			fmt.Fprintln(os.Stderr, "host-data-dir must be an existing directory")
+			os.Exit(2)
+		}
+		mygo.App.SetPath(mygo.PathUserData, *hostDataDir)
+	}
 	if development && *deviceAccess {
 		if err := checkDevelopmentDeviceAccess(); err != nil {
 			fmt.Fprintln(os.Stderr, err)

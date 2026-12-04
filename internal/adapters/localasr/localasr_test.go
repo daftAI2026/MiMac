@@ -257,7 +257,7 @@ func TestInspectMergesRecommendationsWithLocalManifest(t *testing.T) {
 		Endpoint: "http://127.0.0.1:8764/v1/audio/transcriptions", SampleRate: SampleRate,
 	})
 	got, err := Inspect(context.Background(), root)
-	if err != nil || got.SelectedID != "custom" || len(got.Models) != RecommendedModelCount()+1 || got.Models[len(got.Models)-1].ID != "custom" {
+	if err != nil || got.SelectedID != "custom" || len(got.Models) != CatalogModelCount()+1 || got.Models[len(got.Models)-1].ID != "custom" {
 		t.Fatalf("merged catalog = %+v, %v", got, err)
 	}
 }
@@ -286,7 +286,7 @@ func TestInspectRecommendedAssetsCannotBeBypassedByManifest(t *testing.T) {
 	path := filepath.Join(dir, "plugin.json")
 	writeManifest(t, path, manifest)
 	got, err = Inspect(ctx, root)
-	if !errors.Is(err, ErrAssetMissing) || got.Plugin != nil || len(got.Models) != RecommendedModelCount() {
+	if !errors.Is(err, ErrAssetMissing) || got.Plugin != nil || len(got.Models) != CatalogModelCount() {
 		t.Fatalf("incomplete recommendation was duplicated or marked ready = %+v, %v", got, err)
 	}
 	modelPath := filepath.Join(dir, model.Files[0].Path)
@@ -306,9 +306,9 @@ func TestInspectRecommendedAssetsCannotBeBypassedByManifest(t *testing.T) {
 	}
 }
 
-func TestR14RecommendationsComplete(t *testing.T) {
-	if len(recommendations) != 10 {
-		t.Fatalf("recommendations = %d, want 10", len(recommendations))
+func TestCatalogModelsComplete(t *testing.T) {
+	if len(recommendations) != 12 {
+		t.Fatalf("recommendations = %d, want 12", len(recommendations))
 	}
 	seen := make(map[string]bool)
 	groups := make(map[string]int)
@@ -319,15 +319,15 @@ func TestR14RecommendationsComplete(t *testing.T) {
 		seen[model.ID] = true
 		source, err := url.Parse(model.SourceURL)
 		if err != nil || source.Scheme != "https" || source.Host == "" ||
-			model.Name == "" || model.Languages == "" || model.Size == "" || model.Label == "" ||
+			model.Name == "" || model.Languages == "" || model.Size == "" || model.Use == "" ||
 			model.Runtime == "" || model.ServiceHint() == "" || len(model.Files) == 0 {
 			t.Fatalf("incomplete recommendation %q", model.ID)
 		}
-		switch model.Group {
-		case GroupChinese, GroupLightweight, GroupMultilingual, GroupHighAccuracy:
-			groups[model.Group]++
+		switch model.Family {
+		case FamilyQwen, FamilyWhisper, FamilyParakeet, FamilyOther:
+			groups[model.Family]++
 		default:
-			t.Fatalf("invalid recommendation group %q", model.Group)
+			t.Fatalf("invalid recommendation group %q", model.Family)
 		}
 		files := make(map[string]bool)
 		for _, file := range model.Files {

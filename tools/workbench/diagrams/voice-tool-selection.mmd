@@ -54,12 +54,12 @@ flowchart LR
     create -->|成功完成| finalText["走共享文字投递；有原目标时尝试写入一次"]
     create -->|取消| discard["取消识别流并作废迟到结果"]
 
-    selected -->|云端语音供应商| providerConfig["同一设置页选择供应商、模型预设或自定义 ID"]
+    selected -->|云端语音供应商| providerConfig["选择供应商、识别型号、出字时机与适用语种"]
     prefs -->|旧 Seed-ASR 工具| migrateSeed["启用或选中状态迁移到云端工具；保留原配置文件和钥匙串地址"]
     migrateSeed --> providerConfig
     providerConfig --> providerKey["保存时按应用、接口和凭据类型更新对应的钥匙串条目"]
-    providerKey -->|豆包 Seed-ASR| providerStream["使用 API Key 或旧版应用凭据，按下时建立 WebSocket，流式上传并接收临时与最终文字"]
-    providerKey -->|兼容 API、Deepgram 或 ElevenLabs| providerPCM["本次按压缓冲有界 PCM，松键后发起一次转写请求"]
+    providerKey -->|豆包 Seed-ASR| providerStream["分别选择模型版本、计费资源与鉴权；按下时建立 WebSocket，流式上传并接收临时与最终文字"]
+    providerKey -->|兼容 API、Deepgram、ElevenLabs 或百炼| providerPCM["本次按压缓冲有界 PCM，松键后发起一次转写请求"]
     providerStream -->|临时结果| captions
     providerStream -->|最终结果| finalText
     providerStream -->|取消| discard
