@@ -3,6 +3,7 @@ package atvv
 import (
 	"context"
 	"errors"
+	"io"
 	"runtime"
 	"strings"
 	"sync"
@@ -854,5 +855,125 @@ func TestFirstLiveReservationReceivesCallbacksDuringOpen(t *testing.T) {
 	}
 	if err := src.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPreparedReplacementIgnoresAudioWithoutAStart(t *testing.T) {
+	transport := &fakeDeviceTransport{}
+	owner := newFakeDeviceOwner(t, 1, transport)
+	t.Cleanup(func() { _ = owner.Close() })
+	emitTestCapabilities(t, transport)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	source, err := owner.PrepareSource(ctx, StreamKey{Generation: 1, Session: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emit := func(kind NativeEventKind, data ...byte) {
+		t.Helper()
+		if err := transport.emit(NativeEvent{Kind: kind, Bytes: data}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The replacement can subscribe while an earlier, unclaimed gesture
+	// still produces data. It has no AUDIO_START on this connection.
+	emit(NativeEventAudioValue, 0x77)
+	emit(NativeEventControlValue, 0x04, 0x03, 0x02, 2)
+	emit(NativeEventAudioValue, 0x70) // A valid prefix can arrive before Core claims.
+	source.ClaimPreparedPress()
+	emit(NativeEventControlValue, 0x00)
+	if err := source.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pcm := make([]int16, 8)
+	n, err := source.Read(ctx, pcm)
+	if err != nil || n != 2 || pcm[0] != 11 || pcm[1] != 13 {
+		t.Fatalf("next complete stream read %v (%d samples), error %v", pcm, n, err)
+	}
+	if n, err := source.Read(ctx, pcm); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("next complete stream EOF = %d, %v", n, err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if stops, closes := transport.snapshot(); len(stops) != 0 || closes != 0 {
+		t.Fatalf("unleased audio caused stop attempts %v or %d transport closes", stops, closes)
+	}
+}
+
+func TestClaimedSourceStillRejectsAudioWithoutAStart(t *testing.T) {
+	transport := &fakeDeviceTransport{}
+	owner := newFakeDeviceOwner(t, 1, transport)
+	t.Cleanup(func() { _ = owner.Close() })
+	emitTestCapabilities(t, transport)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	source, err := owner.PrepareSource(ctx, StreamKey{Generation: 1, Session: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.ClaimPreparedPress()
+	err = transport.emit(NativeEvent{Kind: NativeEventAudioValue, Bytes: []byte{0x77}})
+	if !errors.Is(err, ErrAudioBeforeStart) || !errors.Is(source.Err(), ErrAudioBeforeStart) {
+		t.Fatalf("claimed source without START: callback error=%v source error=%v", err, source.Err())
+	}
+}
+
+func TestNextReservationKeepsItsValidPrefixDuringPreviousDrain(t *testing.T) {
+	transport := &fakeDeviceTransport{}
+	owner := newFakeDeviceOwner(t, 1, transport)
+	t.Cleanup(func() { _ = owner.Close() })
+	emitTestCapabilities(t, transport)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	prepare := func(session uint64) *SessionSource {
+		t.Helper()
+		src, err := owner.PrepareSource(ctx, StreamKey{Generation: 1, Session: session})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return src
+	}
+	emit := func(kind NativeEventKind, data ...byte) {
+		t.Helper()
+		if err := transport.emit(NativeEvent{Kind: kind, Bytes: data}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkPCM := func(src *SessionSource, first, last int16) {
+		t.Helper()
+		if err := src.Stop(ctx); err != nil {
+			t.Fatal(err)
+		}
+		pcm := make([]int16, 8)
+		if n, err := src.Read(ctx, pcm); err != nil || n != 2 || pcm[0] != first || pcm[1] != last {
+			t.Fatalf("stream read %v (%d samples), error %v", pcm, n, err)
+		}
+		if n, err := src.Read(ctx, pcm); n != 0 || !errors.Is(err, io.EOF) {
+			t.Fatalf("extra stream data = %d samples, error %v", n, err)
+		}
+		if err := src.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := prepare(1)
+	first.ClaimPreparedPress()
+	emit(NativeEventControlValue, 0x04, 0x03, 0x02, 1)
+	emit(NativeEventAudioValue, 0x70)
+	emit(NativeEventControlValue, 0x00)
+	// SYNC installs the next receiver but does not identify a started stream.
+	emit(NativeEventControlValue, 0x0a, 0x02, 0, 0, 0, 0, 0)
+	emit(NativeEventAudioValue, 0x77)
+	emit(NativeEventControlValue, 0x04, 0x03, 0x02, 2)
+	emit(NativeEventAudioValue, 0xf0)
+	checkPCM(first, 11, 13)
+	next := prepare(2)
+	next.ClaimPreparedPress()
+	emit(NativeEventControlValue, 0x00)
+	checkPCM(next, -11, -9)
+	if stops, closes := transport.snapshot(); len(stops) != 0 || closes != 0 {
+		t.Fatalf("two valid streams caused extra stop or reopen: %v, %d", stops, closes)
 	}
 }

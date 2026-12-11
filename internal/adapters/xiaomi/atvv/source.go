@@ -277,6 +277,10 @@ func (s *Source) HandleControl(key StreamKey, raw []byte) error {
 // notifications and accepts any nonempty notification up to 512 bytes; the
 // observed 120-byte size is not treated as a required packet boundary.
 func (s *Source) HandleAudio(key StreamKey, raw []byte) error {
+	return s.handleAudio(key, raw, false)
+}
+
+func (s *Source) handleAudio(key StreamKey, raw []byte, discardUnassignedPrefix bool) error {
 	if s == nil {
 		return ErrSourceClosed
 	}
@@ -295,6 +299,11 @@ func (s *Source) HandleAudio(key StreamKey, raw []byte) error {
 		return s.failLocked(ErrAudioAfterStop)
 	}
 	if !s.started || s.state != sourceActive {
+		// A prepared but unclaimed source may subscribe in the middle of
+		// another gesture. Its payload has no START that binds it here.
+		if discardUnassignedPrefix && s.state == sourceArmed {
+			return nil
+		}
 		return s.failLocked(ErrAudioBeforeStart)
 	}
 	if len(raw) == 0 || len(raw) > maxAudioPacket {

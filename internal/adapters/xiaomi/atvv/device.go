@@ -668,15 +668,16 @@ func (d *DeviceOwner) handleNativeEvent(event NativeEvent) error {
 		}
 		if next := d.nextLease; next != nil && next.source != nil {
 			if next.fault == nil {
-				next.fault = next.source.HandleAudio(next.key, event.Bytes)
+				next.fault = next.source.handleAudio(next.key, event.Bytes, true)
 			}
 			return nil
 		}
-		if d.lease == nil {
+		lease := d.lease
+		if lease == nil {
 			return nil
 		}
-		if err := d.lease.source.HandleAudio(d.lease.key, event.Bytes); err != nil {
-			d.lease.fault = err
+		if err := lease.source.handleAudio(lease.key, event.Bytes, lease.continuous && !lease.claimed); err != nil {
+			lease.fault = err
 			d.signalChangedLocked()
 			return err
 		}

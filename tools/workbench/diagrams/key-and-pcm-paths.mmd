@@ -25,7 +25,10 @@ flowchart LR
     controlService --> readyResources["现有 preparedOwner 发布 Ready；失败保留部分资源待清理"]
     readyResources --> prepare["用户动作后 Core 发出 PrepareSource"]
     prepare --> runtime["audio-session Runtime\n拥有本会话的 Source 和 Sink"]
-    remoteAudio["ATVV 控制/音频通知"] --> source["当前 ATVV Source\n有界 PCM 环形队列"]
+    remoteAudio["ATVV 控制/音频通知"] --> wireOwner["按 START 归属 ATVV 流"]
+    wireOwner --> source["当前 ATVV Source\n有界 PCM 环形队列"]
+    wireOwner -.->|预留未认领且尚无 START| orphan["丢弃无归属音频，继续等待有效 START"]
+    wireOwner -.->|已认领但尚无 START| invalidStart["报音频先于 START，保留故障回执"]
     runtime --> resources["取得连接期已准备的 Source/Sink 租约；校验格式与源健康"]
     resources --> reader["会话唯一 Source.Read 任务"]
     source --> reader
