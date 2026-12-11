@@ -146,7 +146,7 @@ func TestCloudProviderCatalogUsesEqualTwoColumnCardsWithoutInlineForms(t *testin
 				}
 				left := group("火山引擎")
 				right := group("阿里云百炼")
-				if left.Y != right.Y || left.X+left.W+sectionGap != right.X || left.W != right.W || left.H != right.H {
+				if left.Y != right.Y || left.X+left.W+spaceLG != right.X || left.W != right.W || left.H != right.H {
 					t.Fatalf("first provider row is not an equal two-column pair: left=%v right=%v", left, right)
 				}
 				if left.H > 84 {
@@ -158,11 +158,35 @@ func TestCloudProviderCatalogUsesEqualTwoColumnCardsWithoutInlineForms(t *testin
 				if _, ok := view.AccessByRole(ui.RoleButton, "配置火山引擎"); !ok {
 					t.Fatal("provider card has no compact configuration gear")
 				}
+				if _, ok := host.navigationSymbols[symbolKey{name: "gearshape", dark: dark, size: accessoryIconSize}]; !ok {
+					t.Fatal("provider card does not use the semantic gear symbol")
+				}
 				if view.HasText("API 密钥") || view.HasText("Endpoint") {
 					t.Fatal("provider credentials were expanded inside a catalog card")
 				}
 			})
 		}
+	}
+}
+
+func TestConfiguredCloudProviderShowsReadyMarkAndKeepsUseAction(t *testing.T) {
+	tool := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", kind: voiceRecognition}
+	host := &shell{
+		voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}},
+		settingsState:   settingsState{cloudProviderStatuses: map[string]bool{groqProvider.key: true}},
+	}
+	a := appAppearance(false, 0)
+	host.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+	view := ui.NewTester(func(c *ui.Context) { host.cloudProviderCard(c, a, groqProvider, seedProvider, "已配置") },
+		int(modalWidth), int(pluginCardHeight+settingsRowHeight))
+	if _, ok := view.AccessByRole(ui.RoleImage, "已就绪"); !ok {
+		t.Fatal("configured provider has no readiness checkmark")
+	}
+	if _, ok := view.AccessByRole(ui.RoleButton, "使用Groq"); !ok {
+		t.Fatal("ready but inactive provider has no Use action")
+	}
+	if view.HasText("当前") {
+		t.Fatal("inactive provider is labeled as the current engine")
 	}
 }
 

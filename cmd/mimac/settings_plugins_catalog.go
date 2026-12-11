@@ -17,15 +17,15 @@ import (
 type pluginCategory string
 
 const (
-	pluginCategoryAll      pluginCategory = "全部"
-	pluginCategoryDevice   pluginCategory = "设备"
-	pluginCategoryCloud    pluginCategory = "云端供应商"
-	pluginCategoryOffline  pluginCategory = "本机识别"
-	pluginCategoryExternal pluginCategory = "外部工具"
+	pluginCategoryAll              pluginCategory = "全部"
+	pluginCategoryDevice           pluginCategory = "设备"
+	pluginCategoryCloud            pluginCategory = "云端供应商"
+	pluginCategoryOffline          pluginCategory = "本机识别"
+	pluginCategoryVoiceInputMethod pluginCategory = "语音输入法"
 )
 
 var pluginCategories = []pluginCategory{
-	pluginCategoryAll, pluginCategoryDevice, pluginCategoryCloud, pluginCategoryOffline, pluginCategoryExternal,
+	pluginCategoryAll, pluginCategoryDevice, pluginCategoryCloud, pluginCategoryOffline, pluginCategoryVoiceInputMethod,
 }
 
 func cloudProviderCards() []speechProvider {
@@ -67,16 +67,33 @@ func (s *shell) cloudProviderSettings(c *ui.Context, a appearance, tool *voiceTo
 }
 
 func cloudProviderCardStatus(provider, current speechProvider, configured, fallback bool) string {
-	if provider == current || provider.vendor() == current.vendor() {
-		return "已启用"
+	if !configured {
+		return "未配置"
 	}
 	if fallback {
 		return "兜底"
 	}
-	if configured {
-		return "已配置"
+	return "已配置"
+}
+
+func (s *shell) cloudProviderModelStatus(provider speechProvider) string {
+	selected := provider
+	if key := s.cloudProviderChoices[provider.key]; key != "" {
+		if choice, ok := speechProviderByKey(key); ok {
+			selected = choice
+		}
 	}
-	return "未配置"
+	if selected == seedProvider {
+		return "豆包 2.0"
+	}
+	if path, err := hostDataPath(cloudSpeechSettingsFilename); err == nil {
+		if settings, err := loadCloudSpeechSettings(path); err == nil {
+			if selection, err := settings.selection(filepath.Dir(path), selected); err == nil && selection.batch.Model != "" {
+				return selection.batch.Model
+			}
+		}
+	}
+	return selected.model
 }
 
 type cloudProviderAction string
@@ -108,21 +125,19 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 	}
 	fallbackProvider := s.currentCloudFallbackProvider()
 
-	ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(func() {
-		ui.Row(c).FillWidth().MinWidth(0).MinHeight(navigationHeight).AlignItems(ui.Center).Gap(spaceMD).Children(func() {
-			ui.Text(c, currentEngineSummary(s)).FontSize(a.fonts.body).FontWeight(600).Grow(1).MinWidth(0).Role(ui.RoleStatus)
-			if s.pluginFilter == pluginCategoryOffline {
-				if appButton(c, a, "打开模型目录", !s.localASRSettingsPathAvailable()).Shrink(0).Clicked() {
-					s.openLocalASRModelDirectory(c)
-				}
-			}
-		})
-		ui.Row(c).FillWidth().MinWidth(0).Gap(spaceXS).Children(func() {
+	ui.Column(c).FillWidth().MinWidth(0).Gap(settingsSectionGap).Children(func() {
+		ui.Row(c).FillWidth().MinWidth(0).MinHeight(navigationHeight).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
 			for _, category := range pluginCategories {
 				pluginCategoryButton(c, a, category, s.pluginFilter, func() {
 					s.pluginFilter = category
 					c.Invalidate()
 				})
+			}
+			if s.pluginFilter == pluginCategoryOffline {
+				ui.Box(c).Grow(1).MinWidth(0)
+				if appButton(c, a, "打开模型目录", !s.localASRSettingsPathAvailable()).Shrink(0).Clicked() {
+					s.openLocalASRModelDirectory(c)
+				}
 			}
 		})
 		if s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryDevice {
@@ -136,6 +151,14 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 				configured := s.cloudProviderStatuses[provider.key]
 				isFallback := fallbackOK && provider.vendor() == fallback.vendor()
 				status := cloudProviderCardStatus(provider, currentProvider, configured, isFallback)
+				if configured {
+					model := s.cloudProviderModelStatus(provider)
+					if isFallback {
+						status = "兜底 · " + model
+					} else {
+						status = model
+					}
+				}
 				if s.cloudProviderStatusesBusy && !configured && status == "未配置" {
 					status = "正在检查"
 				}
@@ -146,7 +169,7 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 		if s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryOffline {
 			s.localASRCatalog(c, a)
 		}
-		if s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryExternal {
+		if s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryVoiceInputMethod {
 			s.externalToolCatalog(c, a)
 		}
 		s.settingsModalError(c, a, s.toolError)
@@ -175,43 +198,6 @@ func pluginCategoryButton(c *ui.Context, a appearance, category, selected plugin
 	if button.Clicked() {
 		choose()
 	}
-}
-
-func currentEngineSummary(s *shell) string {
-	tool := s.selectedVoiceTool()
-	if tool == nil || !tool.active {
-		return "尚未选择语音引擎"
-	}
-	if tool.id != openAISpeechToolID {
-		return "当前引擎：" + tool.name
-	}
-	provider := currentCloudSpeechProvider()
-	if provider == (speechProvider{}) {
-		return "尚未选择语音引擎"
-	}
-	model := ""
-	if provider == seedProvider {
-		model = "豆包 2.0"
-	} else {
-		path, err := hostDataPath(cloudSpeechSettingsFilename)
-		if err == nil {
-			settings, loadErr := loadCloudSpeechSettings(path)
-			if loadErr == nil {
-				if selection, selectionErr := settings.selection(filepath.Dir(path), provider); selectionErr == nil {
-					model = selection.batch.Model
-				}
-			}
-		}
-	}
-	status := "已就绪"
-	if tool.snapshot.State != voicetools.Ready {
-		status = voiceToolStatus(tool)
-	}
-	name := cloudProviderDisplayName(provider)
-	if model != "" {
-		name += " · " + model
-	}
-	return "当前引擎：" + name + "（" + status + "）"
 }
 
 func (s *shell) currentCloudFallbackProvider() string {
@@ -339,18 +325,16 @@ func (s *shell) localASRCatalog(c *ui.Context, a appearance) {
 	cards := make([]func(), 0)
 	models := []voicetools.ModelChoice(nil)
 	if tool != nil {
-		models = tool.snapshot.Models
+		models = slices.Clone(tool.snapshot.Models)
 	}
 	if tool == nil || len(models) == 0 {
 		for _, recommendation := range localasr.RecommendedModels() {
 			models = append(models, voicetools.ModelChoice{ID: recommendation.ID, Name: recommendation.Name})
 		}
 	}
+	sortLocalASRModels(models)
 	for _, model := range models {
 		model := model
-		if !s.localASRModelVisible(model) {
-			continue
-		}
 		cards = append(cards, func() { s.localASRModelCard(c, a, tool, model) })
 	}
 	if len(cards) == 0 {
@@ -361,45 +345,57 @@ func (s *shell) localASRCatalog(c *ui.Context, a appearance) {
 	}
 	cards = append([]func(){func() { s.appleSpeechCard(c, a) }}, cards...)
 	settingsSectionContent(c, a, "本机识别", s.pluginFilter == pluginCategoryOffline, func() {
-		localASRFilters(c, a, s)
 		settingsColumns(c, cards...).Role(ui.RoleGroup).Label("本机识别列表")
 	})
 }
 
-func localASRFilters(c *ui.Context, a appearance, s *shell) {
-	options := []string{"全部", localasr.FamilyQwen, localasr.FamilyWhisper, localasr.FamilyParakeet, localasr.FamilyOther, localASRImportedGroup}
-	ui.Row(c).FillWidth().MinWidth(0).Gap(spaceXS).Children(func() {
-		for _, option := range options {
-			selected := (option == "全部" && s.localASRGroup == "") || option == s.localASRGroup
-			button := ui.ButtonBase(c).Key("offline-filter/"+option).Role(ui.RoleButton).Label(option).
-				AccessSelected(selected).Padding(spaceXS, spaceSM).MinHeight(controlHeight).Radius(controlRadius)
-			if selected {
-				button.Background(a.theme.SurfacePressed)
-			} else if button.Hovered() {
-				button.Background(a.theme.SurfaceHover)
-			}
-			button.Children(func() { ui.Text(c, option).FontSize(a.fonts.caption) })
-			if button.Clicked() {
-				if option == "全部" {
-					s.localASRGroup = ""
-				} else {
-					s.localASRGroup = option
-				}
-				c.Invalidate()
-			}
+var featuredOfflineModelOrder = [...]string{
+	"qwen3-asr-0-6b", "sherpa-firered-asr2-ctc", "whisper-medium", "sherpa-parakeet-tdt-v3",
+}
+
+func sortLocalASRModels(models []voicetools.ModelChoice) {
+	priority := func(model voicetools.ModelChoice) (int, int) {
+		if model.Ready || model.Imported {
+			return 0, 0
 		}
+		if index := slices.Index(featuredOfflineModelOrder[:], model.ID); index >= 0 {
+			return 1, index
+		}
+		return 2, 0
+	}
+	slices.SortStableFunc(models, func(left, right voicetools.ModelChoice) int {
+		leftRank, leftOrder := priority(left)
+		rightRank, rightOrder := priority(right)
+		if leftRank != rightRank {
+			return leftRank - rightRank
+		}
+		return leftOrder - rightOrder
 	})
 }
 
-func (s *shell) localASRModelVisible(model voicetools.ModelChoice) bool {
-	if s.localASRGroup == "" || s.localASRGroup == "全部" {
-		return true
+func localASRModelStatus(model voicetools.ModelChoice) string {
+	if recommendation, ok := localasr.RecommendedModel(model.ID); ok {
+		switch {
+		case model.Ready && model.Imported:
+			return "本地导入"
+		case model.Ready:
+			return "已就绪 · " + recommendation.Size
+		case model.NeedsManifest:
+			return "需配置清单 · " + recommendation.Size
+		default:
+			return "未安装 · " + recommendation.Size
+		}
+	}
+	if model.Ready {
+		return "本地导入"
+	}
+	if model.NeedsManifest {
+		return "需配置清单"
 	}
 	if model.Imported {
-		return s.localASRGroup == localASRImportedGroup
+		return "需检查清单"
 	}
-	recommendation, ok := localasr.RecommendedModel(model.ID)
-	return ok && recommendation.Family == s.localASRGroup
+	return "未安装"
 }
 
 func (s *shell) selectLocalASRModelFromCatalog(tool *voiceTool, model voicetools.ModelChoice) error {
@@ -470,7 +466,7 @@ func isExternalVoiceTool(tool *voiceTool) bool {
 
 func (s *shell) externalToolDetails(c *ui.Context, a appearance, tool *voiceTool) {
 	if tool == nil {
-		s.settingsModalError(c, a, "外部工具不可用")
+		s.settingsModalError(c, a, "语音输入法不可用")
 		return
 	}
 	if tool.id == hexStreamToolID {

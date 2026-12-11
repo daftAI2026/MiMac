@@ -64,6 +64,26 @@ func TestSpeechProviderPresetsUseSharedTransportAndCredentials(t *testing.T) {
 	}
 }
 
+func TestSpeechProvidersExposeOfficialWebsitesAndCredentialPages(t *testing.T) {
+	want := map[string][2]string{
+		seedProvider.key:       {"https://www.volcengine.com/product/doubao-speech", "https://console.volcengine.com/speech/app"},
+		qwenProvider.key:       {"https://bailian.console.aliyun.com/", "https://bailian.console.aliyun.com/?tab=model#/api-key"},
+		funASRProvider.key:     {"https://bailian.console.aliyun.com/", "https://bailian.console.aliyun.com/?tab=model#/api-key"},
+		siliconProvider.key:    {"https://siliconflow.cn/", "https://cloud.siliconflow.cn/account/ak"},
+		elevenLabsProvider.key: {"https://elevenlabs.io/", "https://elevenlabs.io/app/settings/api-keys"},
+		deepgramProvider.key:   {"https://deepgram.com/", "https://console.deepgram.com/"},
+		openAIProvider.key:     {"https://platform.openai.com/", "https://platform.openai.com/api-keys"},
+		groqProvider.key:       {"https://groq.com/", "https://console.groq.com/keys"},
+		customProvider.key:     {"", ""},
+	}
+	for _, provider := range speechProviders {
+		got, ok := want[provider.key]
+		if !ok || provider.websiteURL != got[0] || provider.apiKeyURL != got[1] {
+			t.Errorf("%s provider links = %q / %q; want %q / %q", provider.key, provider.websiteURL, provider.apiKeyURL, got[0], got[1])
+		}
+	}
+}
+
 func TestSpeechProviderMenuKeepsCurrentDestinationUntilSave(t *testing.T) {
 	path := filepath.Join(t.TempDir(), cloudSpeechSettingsFilename)
 	cfg, _ := (volcasr.Config{}).Normalize()
@@ -96,8 +116,18 @@ func TestSpeechProviderMenuKeepsCurrentDestinationUntilSave(t *testing.T) {
 		if !slices.Equal(view.Menu(), want) {
 			t.Fatalf("supplier menu = %v, want %v", view.Menu(), want)
 		}
+		host.openAISpeechDraft.revealSecret = true
 		if err := view.ChooseMenuItem(sample.provider.vendorLabel()); err != nil {
 			t.Fatal(err)
+		}
+		if host.openAISpeechDraft.revealSecret {
+			t.Fatalf("switching to %s retained the prior secret visibility", sample.provider.name)
+		}
+		if !view.HasText("显示") {
+			t.Errorf("%s secret field has no visibility toggle", sample.provider.name)
+		}
+		if view.HasText("获取密钥") != (sample.provider.apiKeyURL != "") {
+			t.Errorf("%s credential link visibility does not match provider link", sample.provider.name)
 		}
 		for _, field := range []string{"接口地址", "模型", "语言", "提示词", "API 密钥", "Endpoint", "Resource ID", "App ID", "Access Token"} {
 			element, found := view.AccessByRole(ui.RoleTextField, field)
@@ -113,6 +143,46 @@ func TestSpeechProviderMenuKeepsCurrentDestinationUntilSave(t *testing.T) {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("provider selection persisted before save")
 		}
+	}
+}
+
+func TestCloudSecretVisibilityToggleFitsModalWidthAndClosesHidden(t *testing.T) {
+	settings := cloudSpeechSettings{Provider: openAIProvider.key,
+		Batch: map[string]openaispeech.Config{openAIProvider.key: openAIProvider.batchConfig(openaispeech.Config{})}}
+	selection, err := settings.selection(t.TempDir(), openAIProvider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := &openAISpeechSettingsDraft{settings: settings, original: selection, editing: selection, providerLocked: true}
+	tool := &voiceTool{id: openAISpeechToolID, active: true}
+	host := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}}, openAISpeechDraft: draft}
+	a := appAppearance(false, 1)
+	host.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+	view := ui.NewTester(func(c *ui.Context) {
+		host.openAISpeechProviderSettings(c, a, tool, &openAIProvider)
+	}, int(modalWidth-2*settingsPaneInset), int(windowMinHeight-settingsPaneInset*2))
+	if draft.revealSecret {
+		t.Fatal("API secrets are visible on the first render")
+	}
+	field, fieldOK := view.AccessByRole(ui.RoleTextField, "API 密钥")
+	reveal, revealOK := view.AccessByRole(ui.RoleButton, "显示 API 密钥")
+	if !fieldOK || !revealOK || field.Offscreen || reveal.Offscreen || field.Bounds.W < credentialInputMinWidth {
+		t.Fatalf("API key controls do not fit the modal: field=%+v reveal=%+v", field, reveal)
+	}
+	getKey, getKeyOK := view.AccessByRole(ui.RoleLink, "获取密钥")
+	if !getKeyOK || getKey.Offscreen || getKey.Bounds.X+getKey.Bounds.W > modalWidth-2*settingsPaneInset {
+		t.Fatalf("API key link does not fit the modal: %+v", getKey)
+	}
+	if err := view.Click("显示 API 密钥"); err != nil {
+		t.Fatal(err)
+	}
+	if !draft.revealSecret || !view.HasText("隐藏 API 密钥") {
+		t.Fatal("API key reveal button did not expose its state")
+	}
+	host.settingsModalID = "cloud/" + openAIProvider.key
+	host.closeSettingsModal()
+	if host.openAISpeechDraft != nil {
+		t.Fatal("closing the cloud modal retained the secret draft")
 	}
 }
 

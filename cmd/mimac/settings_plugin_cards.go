@@ -1,7 +1,7 @@
 package main
 
 import (
-	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	providerart "mimac.local/mimac/Assets/Providers"
 	"mimac.local/mimac/internal/adapters/localasr"
+	"mimac.local/mimac/internal/platform/statuscolor"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -50,6 +51,10 @@ func cloudProviderArtworkAsset(provider speechProvider) string {
 		return "openai.svg"
 	case groqProvider:
 		return "groq.svg"
+	case elevenLabsProvider:
+		return "elevenlabs.svg"
+	case deepgramProvider:
+		return "deepgram.svg"
 	default:
 		return ""
 	}
@@ -83,9 +88,10 @@ func (s *shell) pluginArtwork(c *ui.Context, a appearance, asset, fallback strin
 	slot := ui.Box(c).Width(settingsIconSize).Height(settingsIconSize).Shrink(0).AlignItems(ui.Center).Justify(ui.Center)
 	slot.Children(func() {
 		if icon := providerArtwork(asset); icon != nil {
-			view := ui.Icon(c, icon).Size(settingsIconSize, settingsIconSize).Fit(ui.Contain)
 			if monochrome {
-				view.TextColor(a.theme.Text)
+				ui.Icon(c, icon).FontSize(settingsIconSize).TextColor(a.theme.Text)
+			} else {
+				ui.Image(c, icon).Width(settingsIconSize).Height(settingsIconSize).Fit(ui.Contain)
 			}
 			return
 		}
@@ -104,7 +110,7 @@ func (s *shell) compactPluginCard(
 	a appearance,
 	name, status, roleLabel, configLabel, configKey string,
 	asset, fallback string,
-	monochrome, recommended, current, canUse bool,
+	monochrome, recommended, ready, current, canUse bool,
 	tool *voiceTool,
 	control func(), configure, use func(),
 ) {
@@ -115,6 +121,9 @@ func (s *shell) compactPluginCard(
 				s.pluginArtwork(c, a, asset, fallback, monochrome, tool)
 				ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
 					ui.Text(c, name).FontSize(a.fonts.body).FontWeight(600).MinWidth(0).Shrink(1).SingleLine()
+					if ready {
+						s.pluginReadyMark(c, a)
+					}
 					if recommended {
 						ui.Text(c, "推荐").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).
 							Border(lineWidth, a.theme.Border).Radius(controlRadius).Padding(0, spaceXS).Shrink(0)
@@ -140,15 +149,45 @@ func (s *shell) compactPluginCard(
 	}).Role(ui.RoleGroup).Label(roleLabel)
 }
 
+func (s *shell) pluginReadyMark(c *ui.Context, a appearance) {
+	green := a.theme.Success
+	var icon *ui.Bitmap
+	if s.window != nil {
+		if systemGreen, err := statuscolor.SystemGreen(a.theme.Dark); err == nil {
+			green = systemGreen
+		}
+		icon = s.symbolBitmap(symbolKey{name: "checkmark.circle", dark: a.theme.Dark, size: accessoryIconSize, tint: green})
+	}
+	if icon != nil {
+		ui.Image(c, icon).Width(accessoryIconSize).Height(accessoryIconSize).Fit(ui.Contain).Label("已就绪")
+		return
+	}
+	ui.Text(c, "✓").FontSize(accessoryIconSize).TextColor(green).Role(ui.RoleImage).Label("已就绪")
+}
+
 func (s *shell) pluginConfigButton(c *ui.Context, a appearance, label, key string, action func()) {
 	button := styleAppButton(ui.ButtonBase(c).Key("plugin-config/"+key).Role(ui.RoleButton).Label(label), a, false).
 		Width(controlHeight).MinWidth(controlHeight).Height(controlHeight).MinHeight(controlHeight).
 		Padding(0).Shrink(0).Justify(ui.Center).AlignItems(ui.Center)
 	button.Children(func() {
-		if symbol := s.systemSymbol("gearshape", a.theme.Dark, accessoryIconSize); symbol != nil {
+		name := "gearshape"
+		if strings.HasPrefix(label, "查看") {
+			name = "info.circle"
+		}
+		var symbol *ui.Bitmap
+		if s.window != nil {
+			symbol = s.systemSymbol(name, a.theme.Dark, accessoryIconSize)
+		} else if s.navigationSymbols != nil {
+			symbol = s.navigationSymbols[symbolKey{name: name, dark: a.theme.Dark, size: accessoryIconSize}]
+		}
+		if symbol != nil {
 			ui.Image(c, symbol).Width(accessoryIconSize).Height(accessoryIconSize).Fit(ui.Contain)
 		} else {
-			ui.Text(c, "⚙").FontSize(accessoryIconSize).TextColor(a.theme.Text)
+			fallback := "⚙"
+			if name == "info.circle" {
+				fallback = "ⓘ"
+			}
+			ui.Text(c, fallback).FontSize(accessoryIconSize).TextColor(a.theme.Text)
 		}
 	})
 	if button.Clicked() {
@@ -199,8 +238,9 @@ func (s *shell) cloudProviderCard(c *ui.Context, a appearance, provider, current
 			})
 	}
 	s.compactPluginCard(c, a, name, status, name, "配置"+name, "cloud/"+provider.key,
-		cloudProviderArtworkAsset(provider), "waveform", provider == openAIProvider || provider == groqProvider, false,
-		selected, configured && !selected && !s.toolLoadFailed && !s.speechConfigurationBusy(), nil, switchControl,
+		cloudProviderArtworkAsset(provider), "waveform", provider == openAIProvider || provider == groqProvider ||
+			provider == elevenLabsProvider || provider == deepgramProvider, false,
+		configured, selected, configured && !selected && !s.toolLoadFailed && !s.speechConfigurationBusy(), nil, switchControl,
 		func() {
 			s.cloudProviderSelectAfterSave = ""
 			s.openSettingsModal("cloud/" + provider.key)
@@ -209,29 +249,14 @@ func (s *shell) cloudProviderCard(c *ui.Context, a appearance, provider, current
 
 func (s *shell) localASRModelCard(c *ui.Context, a appearance, tool *voiceTool, model voicetools.ModelChoice) {
 	recommendation, recommended := localasr.RecommendedModel(model.ID)
-	modelLoaded := tool != nil && slices.ContainsFunc(tool.snapshot.Models, func(choice voicetools.ModelChoice) bool { return choice.ID == model.ID })
 	selected := tool != nil && tool.active && tool.snapshot.ModelID == model.ID && s.currentVoiceTool == localASRToolID
-	status := "本地导入"
-	if recommended {
-		status = "未下载 · " + recommendation.Size
-		if modelLoaded {
-			status = "已下载 · " + recommendation.Size
-		}
-		if modelLoaded && tool != nil && tool.active && tool.snapshot.State == voicetools.Ready {
-			status = "已就绪 · " + recommendation.Size
-		}
-	} else if modelLoaded {
-		status = "已下载"
-		if tool != nil && tool.active && tool.snapshot.State == voicetools.Ready {
-			status = "已就绪"
-		}
-	}
-	ready := modelLoaded && tool != nil && tool.active && !tool.busy && tool.snapshot.State == voicetools.Ready
+	status := localASRModelStatus(model)
+	ready := model.Ready
 	switchControl := func() {
 		enabled := selected
 		disabled := s.toolLoadFailed || s.speechConfigurationBusy() || tool != nil && tool.busy
 		catalogSwitch(c, "offline/"+model.ID, "启用"+model.Name, &enabled, disabled, func(next bool) {
-			if next && !modelLoaded {
+			if next && !model.Ready {
 				s.openSettingsModal("offline/" + model.ID)
 			} else if next {
 				if err := s.selectLocalASRModelFromCatalog(tool, model); err != nil {
@@ -246,7 +271,7 @@ func (s *shell) localASRModelCard(c *ui.Context, a appearance, tool *voiceTool, 
 	}
 	s.compactPluginCard(c, a, model.Name, status, model.Name, "配置"+model.Name, "offline/"+model.ID,
 		localASRModelArtworkAsset(model), "waveform", localASRModelArtworkAsset(model) == "openai.svg",
-		recommended && recommendation.RecommendedFor != "", selected,
+		recommended && recommendation.RecommendedFor != "", ready, selected,
 		ready && !selected && !s.toolLoadFailed, tool, switchControl,
 		func() { s.openSettingsModal("offline/" + model.ID) }, func() {
 			if err := s.selectLocalASRModelFromCatalog(tool, model); err != nil {
@@ -275,7 +300,7 @@ func (s *shell) appleSpeechCard(c *ui.Context, a appearance) {
 		})
 	}
 	s.compactPluginCard(c, a, tool.name, status, tool.name, "配置"+tool.name, "apple-speech",
-		"", "apple.logo", false, false, selected, ready && !selected && !s.toolLoadFailed, tool, switchControl,
+		"", "apple.logo", false, false, ready, selected, ready && !selected && !s.toolLoadFailed, tool, switchControl,
 		func() { s.openSettingsModal("apple-speech") }, func() { s.selectOrEnableVoiceTool(tool) })
 }
 
@@ -289,7 +314,7 @@ func (s *shell) externalToolCatalog(c *ui.Context, a appearance) {
 		cards = append(cards, func() { s.externalToolCard(c, a, tool) })
 	}
 	if len(cards) > 0 {
-		settingsSection(c, a, "外部工具", s.pluginFilter == pluginCategoryExternal, cards...)
+		settingsSection(c, a, string(pluginCategoryVoiceInputMethod), s.pluginFilter == pluginCategoryVoiceInputMethod, cards...)
 	}
 }
 
@@ -299,10 +324,12 @@ func (s *shell) externalToolCard(c *ui.Context, a appearance, tool *voiceTool) {
 	}
 	selected := tool.active && tool.id == s.currentVoiceTool
 	status := voiceToolStatus(tool)
+	ready := tool.active && !tool.busy && tool.snapshot.State == voicetools.Ready
 	if !tool.active {
 		status = "未启用"
+	} else if ready && (status == "已启用" || status == "") {
+		status = "已读取配置"
 	}
-	ready := tool.active && !tool.busy && tool.snapshot.State == voicetools.Ready
 	download := tool.snapshot.State == voicetools.NotFound && !tool.busy && tool.installURL != ""
 	switchControl := func() {
 		if download {
@@ -323,8 +350,8 @@ func (s *shell) externalToolCard(c *ui.Context, a appearance, tool *voiceTool) {
 			}
 		})
 	}
-	s.compactPluginCard(c, a, tool.name, status, tool.name, tool.name+"详情", "tool/"+tool.id,
-		"", "", false, false, selected, ready && !selected && !s.toolLoadFailed, tool, switchControl,
+	s.compactPluginCard(c, a, tool.name, status, tool.name, "查看"+tool.name+"详情", "tool/"+tool.id,
+		"", "", false, false, ready, selected, ready && !selected && !s.toolLoadFailed, tool, switchControl,
 		func() { s.openSettingsModal("tool/" + tool.id) }, func() { s.selectOrEnableVoiceTool(tool) })
 }
 
@@ -353,6 +380,8 @@ func (s *shell) deviceCard(c *ui.Context, a appearance, plugin devicePlugin) {
 	if selected {
 		status = s.remoteLabel()
 	}
+	ready := selected && s.remoteEnabled() && s.remoteTone() == toneActive
+	status = deviceCatalogStatus(status, ready, selected && s.battery.available, s.battery.percent)
 	control := func() {
 		action := s.remoteButtonLabel()
 		if action == toggleRecoveryLabel || action == "重试清理" {
@@ -380,10 +409,20 @@ func (s *shell) deviceCard(c *ui.Context, a appearance, plugin devicePlugin) {
 			}
 		})
 	}
-	s.compactPluginCard(c, a, name, status, name, "配置"+name, "device/"+profileID,
-		"", deviceIconSymbol, false, false, false, false, nil, control,
+	s.compactPluginCard(c, a, name, status, name, "查看"+name+"连接指引", "device/"+profileID,
+		plugin.BrandArtwork, deviceIconSymbol, false, false, ready, false, false, nil, control,
 		func() {
 			s.deviceConnectionModalProfileID = profileID
 			s.openSettingsModal(deviceConnectionModalID)
 		}, func() {})
+}
+
+func deviceCatalogStatus(status string, ready, batteryAvailable bool, batteryPercent int) string {
+	if ready && (status == "已启用" || status == "") {
+		status = "已连接"
+	}
+	if ready && batteryAvailable {
+		status += " · " + strconv.Itoa(batteryPercent) + "%"
+	}
+	return status
 }

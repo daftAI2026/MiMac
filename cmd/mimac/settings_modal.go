@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/adapters/volcasr"
@@ -16,6 +17,7 @@ type settingsModalView struct {
 	artwork    string
 	fallback   string
 	monochrome bool
+	websiteURL string
 	tool       *voiceTool
 	body       func()
 	footer     func() settingsModalFooter
@@ -46,6 +48,9 @@ func (s *shell) settingsModal(c *ui.Context, a appearance, view settingsModalVie
 				s.pluginArtwork(c, a, view.artwork, view.fallback, view.monochrome, view.tool)
 				ui.Text(c, view.title).FontSize(a.fonts.title).FontWeight(600).TextColor(a.theme.Text).
 					Grow(1).MinWidth(0).Role(ui.RoleHeading).Level(2)
+				if view.websiteURL != "" {
+					s.settingsExternalLinkButton(c, a, "settings-modal-website", "官网", view.websiteURL)
+				}
 			})
 			sectionLine(c, a)
 			ui.Scroll(c).Key("settings-modal-scroll").FillWidth().Grow(1).MinHeight(0).Children(func() {
@@ -88,6 +93,38 @@ func (s *shell) settingsModal(c *ui.Context, a appearance, view settingsModalVie
 	if dialog.Dismissed() {
 		dismiss()
 	}
+}
+
+func (s *shell) settingsExternalLinkButton(c *ui.Context, a appearance, key, label, url string) ui.Element {
+	button := ui.ButtonBase(c).Key(key).Role(ui.RoleLink).Label(label).
+		Shrink(0).MinHeight(controlHeight).Padding(0, spaceXS).Gap(spaceXS).
+		AlignItems(ui.Center).Cursor(ui.CursorPointer).FocusRing(false)
+	if button.FocusVisible() {
+		button.Border(lineWidth, a.theme.Focus)
+	}
+	color := a.theme.TextMuted
+	if button.Hovered() || button.Pressed() {
+		color = a.theme.Text
+	}
+	button.Children(func() {
+		ui.Text(c, label).SingleLine().FontSize(a.fonts.caption).TextColor(color)
+		var symbol *ui.Bitmap
+		if s.window != nil {
+			symbol = s.systemSymbol("arrow.up.right", a.theme.Dark, accessoryIconSize)
+		} else if s.navigationSymbols != nil {
+			symbol = s.navigationSymbols[symbolKey{name: "arrow.up.right", dark: a.theme.Dark, size: accessoryIconSize}]
+		}
+		if symbol != nil {
+			ui.Image(c, symbol).Width(accessoryIconSize).Height(accessoryIconSize).Fit(ui.Contain).Shrink(0)
+		} else {
+			ui.Text(c, "↗").FontSize(a.fonts.caption).TextColor(color).Shrink(0)
+		}
+	})
+	if button.Clicked() {
+		_ = mygo.Shell.OpenExternal(url)
+		c.Invalidate()
+	}
+	return button
 }
 
 func modalFooterButton(c *ui.Context, a appearance, label string, disabled bool, action func(), close bool) {
@@ -161,8 +198,15 @@ func (s *shell) settingsModalContent(c *ui.Context, a appearance, id string) set
 	switch {
 	case id == deviceConnectionModalID:
 		profileID := s.deviceConnectionModalProfileID
+		artwork := ""
+		for _, plugin := range s.deviceProfiles {
+			if plugin.Profile.ID == profileID {
+				artwork = plugin.BrandArtwork
+				break
+			}
+		}
 		return settingsModalView{
-			title: "设备连接指引", fallback: deviceIconSymbol,
+			title: "设备连接指引", artwork: artwork, fallback: "waveform",
 			body: func() { s.deviceSettingsForProfile(c, a, profileID) },
 		}
 	case strings.HasPrefix(id, "cloud/"):
@@ -172,8 +216,9 @@ func (s *shell) settingsModalContent(c *ui.Context, a appearance, id string) set
 		}
 		tool := s.cloudSpeechTool()
 		return settingsModalView{
-			title: cloudProviderDisplayName(provider) + " 设置", artwork: cloudProviderArtworkAsset(provider), fallback: "waveform",
-			monochrome: provider == openAIProvider || provider == groqProvider, body: func() {
+			title: cloudProviderDisplayName(provider), artwork: cloudProviderArtworkAsset(provider), fallback: "waveform",
+			monochrome: provider == openAIProvider || provider == groqProvider || provider == elevenLabsProvider || provider == deepgramProvider,
+			websiteURL: provider.websiteURL, body: func() {
 				s.cloudProviderSettings(c, a, tool, provider)
 			}, footer: func() settingsModalFooter {
 				return s.openAISpeechSettingsFooter(tool, &provider)

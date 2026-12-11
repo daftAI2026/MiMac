@@ -23,6 +23,7 @@ type openAISpeechSettingsDraft struct {
 	credentials       volcasr.Credentials
 	customModel       bool
 	providerLocked    bool
+	revealSecret      bool
 }
 
 func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceTool) {
@@ -68,7 +69,12 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 	busy := tool.busy || s.toolLoadFailed || s.speechConfigurationBusy()
 	provider := draft.editing.provider
 	seed := provider == seedProvider
-	indicator := s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize)
+	var indicator *ui.Bitmap
+	if s.window != nil {
+		indicator = s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize)
+	} else if s.navigationSymbols != nil {
+		indicator = s.navigationSymbols[symbolKey{name: "chevron.up.chevron.down", dark: a.theme.Dark, size: accessoryIconSize}]
+	}
 	selectProvider := func(provider speechProvider) {
 		selection, err := draft.settings.selection(filepath.Dir(draft.path), provider)
 		if err != nil {
@@ -79,6 +85,7 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 			selection.batch.BaseURL = provider.dashScopeSwitchEndpoint(draft.editing.batch.BaseURL)
 		}
 		draft.editing, draft.key, draft.credentials = selection, "", volcasr.Credentials{}
+		draft.revealSecret = false
 		draft.customModel = false
 		s.toolError = ""
 	}
@@ -130,6 +137,7 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 						if menu.Item(choice.label).Checked(choice.mode == current).Chosen() && choice.mode != current && !busy {
 							draft.editing.seed.AuthMode = choice.mode
 							draft.credentials = volcasr.Credentials{}
+							draft.revealSecret = false
 							s.toolError = ""
 							c.Invalidate()
 						}
@@ -137,10 +145,12 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 				}).Label("选择鉴权方式").FillWidth()
 			})
 			if draft.editing.seed.AuthMode == volcasr.AuthAPIKey {
-				transcriptField(c, a, "API 密钥", "豆包语音 API Key", &draft.credentials.APIKey, volcasr.MaxTokenBytes, true, busy)
+				s.transcriptCredentialRow(c, a, "API 密钥", "豆包语音 API Key", &draft.credentials.APIKey,
+					volcasr.MaxTokenBytes, draft.revealSecret, func() { draft.revealSecret = !draft.revealSecret }, seedProvider.apiKeyURL, busy)
 			} else {
 				transcriptField(c, a, "App ID", "", &draft.credentials.AppID, volcasr.MaxAppIDBytes, true, busy)
-				transcriptField(c, a, "Access Token", "", &draft.credentials.AccessToken, volcasr.MaxTokenBytes, true, busy)
+				s.transcriptCredentialRow(c, a, "Access Token", "", &draft.credentials.AccessToken,
+					volcasr.MaxTokenBytes, draft.revealSecret, func() { draft.revealSecret = !draft.revealSecret }, seedProvider.apiKeyURL, busy)
 			}
 		} else {
 			hint := "输入新密钥"
@@ -149,7 +159,8 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 			} else if provider.dashScope() {
 				hint = "与接口地域一致"
 			}
-			transcriptInputRow(c, a, "API 密钥", hint, &draft.key, 4096, true, busy)
+			s.transcriptCredentialRow(c, a, "API 密钥", hint, &draft.key, 4096,
+				draft.revealSecret, func() { draft.revealSecret = !draft.revealSecret }, provider.apiKeyURL, busy)
 		}
 	})
 	if provider.dashScope() {
@@ -301,6 +312,34 @@ func transcriptInputRow(c *ui.Context, a appearance, label, placeholder string, 
 		}
 		input.Label(label).Placeholder(placeholder).MaxLength(limit).
 			FontSize(a.fonts.body).MinHeight(controlHeight).FillWidth().Disabled(disabled)
+	})
+}
+
+func (s *shell) transcriptCredentialRow(c *ui.Context, a appearance, label, placeholder string, value *string, limit int, revealed bool, toggle func(), apiKeyURL string, disabled bool) {
+	sectionLine(c, a)
+	transcriptRow(c, a, label, func() {
+		ui.Row(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
+			input := ui.TextInput(c.Key(label), value)
+			if !revealed {
+				input = input.Password()
+			}
+			input.Label(label).Placeholder(placeholder).MaxLength(limit).FontSize(a.fonts.body).
+				MinHeight(controlHeight).MinWidth(credentialInputMinWidth).Grow(1).Basis(0).Disabled(disabled)
+
+			buttonLabel, accessibleLabel := "显示", "显示 "+label
+			if revealed {
+				buttonLabel, accessibleLabel = "隐藏", "隐藏 "+label
+			}
+			button := appButton(c, a, buttonLabel, disabled).Key(label+"/visibility").Padding(controlInset, spaceXS).
+				Shrink(0).Label(accessibleLabel)
+			if button.Clicked() && !disabled {
+				toggle()
+				c.Invalidate()
+			}
+			if apiKeyURL != "" {
+				s.settingsExternalLinkButton(c, a, label+"/get-key", "获取密钥", apiKeyURL)
+			}
+		})
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"io/fs"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -11,8 +12,9 @@ import (
 
 func TestEveryProviderMarkParsesAndRendersAsSupportedSVG(t *testing.T) {
 	want := []string{
-		"alibabacloud-color.svg", "bailian-color.svg", "groq.svg", "nvidia-color.svg",
-		"openai.svg", "qwen-color.svg", "siliconcloud-color.svg", "volcengine-color.svg",
+		"alibabacloud-color.svg", "bailian-color.svg", "deepgram.svg", "elevenlabs.svg", "groq.svg",
+		"nvidia-color.svg", "openai.svg", "qwen-color.svg", "siliconcloud-color.svg", "volcengine-color.svg",
+		"xiaomi-color.svg",
 	}
 	entries, err := fs.ReadDir(Files, ".")
 	if err != nil {
@@ -58,5 +60,27 @@ func TestEveryProviderMarkParsesAndRendersAsSupportedSVG(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("embedded provider marks = %v, want %v", got, want)
+	}
+}
+
+func TestNvidiaMarkUsesOfficialBrandGreen(t *testing.T) {
+	data, err := Files.ReadFile("nvidia-color.svg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "#76B900") {
+		t.Fatalf("NVIDIA mark does not use official green #76B900: %s", data)
+	}
+}
+
+func TestCompactMonochromeMarksFollowThemeTextColor(t *testing.T) {
+	for _, name := range []string{"elevenlabs.svg", "deepgram.svg"} {
+		data, err := Files.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "currentColor") {
+			t.Errorf("%s does not inherit the theme text color", name)
+		}
 	}
 }

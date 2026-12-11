@@ -380,13 +380,44 @@ func TestNewCatalogIDsPreserveExistingImports(t *testing.T) {
 				t.Fatalf("existing import no longer resolves: %+v, %v", got, err)
 			}
 			index := slices.IndexFunc(got.Models, func(model ModelChoice) bool { return model.ID == id })
-			if index < 0 || got.Models[index] != (ModelChoice{ID: id, DisplayName: custom.DisplayName, Imported: true}) {
+			if index < 0 || got.Models[index] != (ModelChoice{ID: id, DisplayName: custom.DisplayName, Imported: true, Installed: true, Ready: true}) {
 				t.Fatalf("existing import presented as built-in: %+v", got.Models)
 			}
 			writeManifest(t, path, preset)
 			got, err = Inspect(t.Context(), root)
 			if !errors.Is(err, ErrAssets) || got.Plugin != nil || got.Models[index].Imported {
 				t.Fatalf("pinned preset accepted the custom weights: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestRecommendedModelFilesWithoutAValidManifestNeedConfiguration(t *testing.T) {
+	recommendation := Recommendation{ID: "qwen3-asr-0-6b", Name: "Qwen3-ASR 0.6B",
+		Files: []ModelFile{{Path: "weights.onnx", Bytes: 3}}}
+	for _, manifest := range []struct {
+		name, content string
+	}{
+		{name: "missing"},
+		{name: "invalid", content: "{"},
+	} {
+		t.Run(manifest.name, func(t *testing.T) {
+			root := t.TempDir()
+			directory := filepath.Join(root, recommendation.ID)
+			if err := os.Mkdir(directory, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(directory, "weights.onnx"), []byte("abc"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if manifest.content != "" {
+				if err := os.WriteFile(filepath.Join(directory, "plugin.json"), []byte(manifest.content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			choice, err := inspectRecommendedModel(t.Context(), root, recommendation)
+			if err != nil || !choice.Installed || choice.Ready || !choice.NeedsManifest {
+				t.Fatalf("model with files and %s manifest = %+v, %v", manifest.name, choice, err)
 			}
 		})
 	}

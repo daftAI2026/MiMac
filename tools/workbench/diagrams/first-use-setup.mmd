@@ -62,7 +62,7 @@ flowchart TD
     imeEnhancement -->|是| imeFields["显示兜底 API 单选、仅显示 MiMac 提示、中转接收原文"]
     imeEnhancement -->|否| hiddenIME["隐藏整组输入法增强"]
     generalForm --> generalPermissions["系统权限按能力含蓝牙；入口复用原生权限跟随小卡"]
-    mainWindow --> pluginPage["插件页：当前语音引擎摘要、设备卡片与分类筛选"]
+    mainWindow --> pluginPage["插件页：设备卡片与顶部分类筛选；本机识别筛选行内提供模型目录入口"]
     pluginPage --> pluginCards["settingsColumns 两栏等高原子卡片"]
     pluginCards --> pluginModal["配置 / 详情打开 Magpie 居中 Modal；只编辑单项参数"]
     menuPermissions["菜单：系统权限"] --> permissionGuide
@@ -134,8 +134,8 @@ flowchart TD
     enable --> grants["按能力申请输入监控 / 控制权限 / 蓝牙；名称跟随系统版本"]
     grants --> outputPreflight["需要键输出时沿既有显式启用路径请求与预检PostEvent服务；权限卡刷新不请求"]
     outputPreflight --> returnApp["返回后只复核已请求权限，不开始收音"]
-    plugins["插件页显示当前引擎摘要与筛选"] --> discovery["按全部 / 设备 / 云端供应商 / 本机识别 / 外部工具过滤"]
-    discovery --> available["settingsColumns 两栏紧凑卡片：设备 Profile、每家供应商、每个模型、Apple、每个外部工具"]
+    plugins["插件页从分类筛选开始"] --> discovery["按全部 / 设备 / 云端供应商 / 本机识别 / 语音输入法过滤"]
+    discovery --> available["settingsColumns 两栏紧凑卡片：设备 Profile、每家供应商、每个模型、Apple、每种语音输入法"]
     available --> cardAction{"Switch / 配置齿轮 / 按需设为当前"}
     cardAction -->|启停| activateAdapter["调用卡片对应适配器生命周期"]
     cardAction -->|设为当前| current["共用唯一 Current 和既有选择入口"]

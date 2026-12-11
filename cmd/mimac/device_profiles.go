@@ -15,6 +15,7 @@ type devicePlugin struct {
 	VoiceButtonID      string
 	UsesBluetoothAudio bool
 	Profile            devices.Profile
+	BrandArtwork       string
 	ReadBattery        func(context.Context) (int, bool)
 	Discover           func() (deviceDiscovery, error)
 	Artwork            func() (image.Image, error)

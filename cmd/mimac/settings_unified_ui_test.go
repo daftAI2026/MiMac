@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -76,10 +77,10 @@ func TestCloudProviderCardsExposeAtomicProviderStateAndSelection(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("cloud provider cards = %q, want %q", got, want)
 	}
-	if got := cloudProviderCardStatus(seedProvider, seedProvider, true, false); got != "已启用" {
+	if got := cloudProviderCardStatus(seedProvider, seedProvider, true, false); got != "已配置" {
 		t.Fatalf("current provider status = %q", got)
 	}
-	if got := cloudProviderCardStatus(openAIProvider, seedProvider, false, true); got != "兜底" {
+	if got := cloudProviderCardStatus(openAIProvider, seedProvider, false, true); got != "未配置" {
 		t.Fatalf("fallback provider status = %q", got)
 	}
 	if got := cloudProviderCardStatus(groqProvider, seedProvider, true, false); got != "已配置" {
@@ -110,7 +111,7 @@ func TestPluginCatalogFilterChangesVisibleAtomicGroups(t *testing.T) {
 		{id: openAISpeechToolID, name: "云端语音供应商", kind: voiceRecognition, systemArtwork: "waveform"},
 		{id: appleSpeechToolID, name: "Apple 语音识别", kind: voiceRecognition, systemArtwork: "apple.logo", active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}},
 		{id: localASRToolID, name: "本机识别", kind: voiceRecognition, systemArtwork: "waveform", active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}},
-		{id: "fixture-external", name: "外部工具示例", kind: voiceInputMethod, systemArtwork: "app", releaseReady: true, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}},
+		{id: "fixture-external", name: "语音输入法示例", kind: voiceInputMethod, systemArtwork: "app", releaseReady: true, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}},
 	}
 	s := &shell{voiceToolsState: voiceToolsState{tools: tools}, settingsState: settingsState{
 		cloudProviderStatusesLoaded: true,
@@ -126,13 +127,21 @@ func TestPluginCatalogFilterChangesVisibleAtomicGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.Frame()
-	if !view.HasText("火山引擎") || view.HasText("外部工具示例") {
+	if !view.HasText("火山引擎") || view.HasText("语音输入法示例") {
 		t.Fatalf("cloud filter did not isolate provider cards: %v", view.Texts())
 	}
 	if err := view.Click(string(pluginCategoryOffline)); err != nil {
 		t.Fatal(err)
 	}
 	view.Frame()
+	if view.HasText("当前引擎：") || view.HasText("尚未选择语音引擎") {
+		t.Fatalf("plugin page still renders the redundant engine summary: %v", view.Texts())
+	}
+	filter, filterOK := view.Find(string(pluginCategoryOffline))
+	openDirectory, directoryOK := view.Find("打开模型目录")
+	if !filterOK || !directoryOK || math.Abs(float64(filter.Y+filter.H/2-(openDirectory.Y+openDirectory.H/2))) > float64(spaceXS) {
+		t.Fatalf("model directory action is not aligned with the category filter row: filter=%v directory=%v", filter, openDirectory)
+	}
 	if !view.HasText("Apple 语音识别") || view.HasText("火山引擎") {
 		t.Fatalf("offline filter did not isolate Apple and local ASR: %v", view.Texts())
 	}
@@ -145,17 +154,90 @@ func TestPluginCatalogFilterChangesVisibleAtomicGroups(t *testing.T) {
 	if !appleOK || !modelOK || apple.Bounds.H != model.Bounds.H {
 		t.Fatalf("offline cards are not equal height: Apple=%v model=%v", apple.Bounds, model.Bounds)
 	}
-	if err := view.Click(string(pluginCategoryExternal)); err != nil {
+	if err := view.Click(string(pluginCategoryVoiceInputMethod)); err != nil {
 		t.Fatal(err)
 	}
 	view.Frame()
-	if !view.HasText("外部工具示例") || view.HasText("Apple 语音识别") {
+	if !view.HasText("语音输入法示例") || view.HasText("Apple 语音识别") {
 		t.Fatalf("external filter did not isolate external tools: %v", view.Texts())
+	}
+	if !view.HasText(string(pluginCategoryVoiceInputMethod)) {
+		t.Fatalf("voice input methods are not grouped under %q: %v", pluginCategoryVoiceInputMethod, view.Texts())
+	}
+}
+
+func TestReadyPluginCardSeparatesReadinessFromCurrentSelection(t *testing.T) {
+	a := appAppearance(false, 0)
+	s := &shell{}
+	s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+	view := ui.NewTester(func(c *ui.Context) {
+		s.compactPluginCard(c, a, "Apple 语音识别", "已读取配置", "Apple 语音识别", "配置Apple 语音识别", "apple-speech",
+			"", "apple.logo", false, false, true, true, false, nil,
+			func() {}, func() {}, func() {})
+	}, int(modalWidth), int(pluginCardHeight+settingsRowHeight))
+	if _, ok := view.AccessByRole(ui.RoleImage, "已就绪"); !ok {
+		t.Fatal("ready card has no accessible readiness checkmark")
+	}
+	if _, ok := view.AccessByRole(ui.RoleStatus, "当前"); !ok {
+		t.Fatal("ready current card no longer identifies the active engine")
+	}
+	if _, ok := view.AccessByRole(ui.RoleButton, "使用Apple 语音识别"); ok {
+		t.Fatal("current card also exposes a redundant Use action")
+	}
+}
+
+func TestDeviceCardStatusReplacesSwitchRedundancyWithConnectionFacts(t *testing.T) {
+	if got := deviceCatalogStatus("已启用", true, true, 82); got != "已连接 · 82%" {
+		t.Fatalf("ready device status = %q, want a connection and battery fact", got)
+	}
+	if got := deviceCatalogStatus("未启用", false, true, 82); got != "未启用" {
+		t.Fatalf("disabled device status = %q, want 未启用", got)
+	}
+	if got := deviceCatalogStatus("等待遥控器", false, false, 0); got != "等待遥控器" {
+		t.Fatalf("waiting device status = %q, want actual waiting state", got)
+	}
+}
+
+func TestReadyRecognitionAndVoiceInputCardsShowReadinessCheckmark(t *testing.T) {
+	localModel := voicetools.ModelChoice{ID: "qwen3-asr-0-6b", Name: "Qwen3-ASR 0.6B", Installed: true, Ready: true}
+	apple := &voiceTool{id: appleSpeechToolID, name: "Apple 语音识别", kind: voiceRecognition, active: true,
+		snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	local := &voiceTool{id: localASRToolID, name: "本机识别", kind: voiceRecognition, active: true,
+		snapshot: voicetools.Snapshot{State: voicetools.Ready, ModelID: localModel.ID, Models: []voicetools.ModelChoice{localModel}}}
+	input := &voiceTool{id: "fixture-input", name: "语音输入法示例", kind: voiceInputMethod, active: true,
+		snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{apple, local, input}, currentVoiceTool: local.id}}
+	a := appAppearance(false, 0)
+	s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+	view := ui.NewTester(func(c *ui.Context) {
+		settingsColumns(c,
+			func() { s.appleSpeechCard(c, a) },
+			func() { s.localASRModelCard(c, a, local, localModel) },
+			func() { s.externalToolCard(c, a, input) },
+		)
+	}, int(modalWidth), int(pluginCardHeight*2+spaceLG))
+	readyMarks := 0
+	for _, text := range view.Texts() {
+		if text == "已就绪" {
+			readyMarks++
+		}
+	}
+	if readyMarks != 3 {
+		t.Fatalf("ready Apple, local model, and voice input cards expose %d readiness labels: %v", readyMarks, view.Texts())
+	}
+	if _, ok := view.AccessByRole(ui.RoleStatus, "当前"); !ok {
+		t.Fatal("ready current offline model has no separate Current label")
+	}
+	if _, ok := view.AccessByRole(ui.RoleButton, "使用Apple 语音识别"); !ok {
+		t.Fatal("ready non-current Apple recognizer has no Use action")
+	}
+	if _, ok := view.AccessByRole(ui.RoleButton, "使用"+input.name); !ok {
+		t.Fatal("ready non-current voice input method has no Use action")
 	}
 }
 
 func TestPluginCatalogCategoriesAndDeviceCards(t *testing.T) {
-	wantCategories := []pluginCategory{pluginCategoryAll, pluginCategoryDevice, pluginCategoryCloud, pluginCategoryOffline, pluginCategoryExternal}
+	wantCategories := []pluginCategory{pluginCategoryAll, pluginCategoryDevice, pluginCategoryCloud, pluginCategoryOffline, pluginCategoryVoiceInputMethod}
 	if !slices.Equal(pluginCategories, wantCategories) {
 		t.Fatalf("plugin categories = %v, want %v", pluginCategories, wantCategories)
 	}
@@ -183,21 +265,69 @@ func TestPluginCatalogCategoriesAndDeviceCards(t *testing.T) {
 	}
 	first, firstOK := view.AccessByRole(ui.RoleGroup, "遥控器甲")
 	second, secondOK := view.AccessByRole(ui.RoleGroup, "遥控器乙")
-	if !firstOK || !secondOK || first.Bounds.Y != second.Bounds.Y || first.Bounds.X+first.Bounds.W+sectionGap != second.Bounds.X || first.Bounds.H != second.Bounds.H {
+	if !firstOK || !secondOK || first.Bounds.Y != second.Bounds.Y || first.Bounds.X+first.Bounds.W+spaceLG != second.Bounds.X || first.Bounds.H != second.Bounds.H {
 		t.Fatalf("device profiles are not equal two-column cards: first=%v second=%v", first.Bounds, second.Bounds)
 	}
 	if _, ok := view.AccessByRole(ui.RoleSwitch, "启用遥控器甲"); !ok {
 		t.Fatal("device card has no remote enable switch")
 	}
-	if _, ok := view.AccessByRole(ui.RoleButton, "配置遥控器甲"); !ok {
-		t.Fatal("device card has no compact configuration action")
+	if _, ok := view.AccessByRole(ui.RoleButton, "查看遥控器甲连接指引"); !ok {
+		t.Fatal("device card has no compact connection guide action")
 	}
-	if err := view.Click("配置遥控器甲"); err != nil {
+	if _, ok := s.navigationSymbols[symbolKey{name: "info.circle", dark: a.theme.Dark, size: accessoryIconSize}]; !ok {
+		t.Fatal("device card does not use the semantic information symbol")
+	}
+	if err := view.Click("查看遥控器甲连接指引"); err != nil {
 		t.Fatal(err)
 	}
 	view.Frame()
 	if s.settingsModalID != deviceConnectionModalID || !view.HasText("首次连接") || !view.HasText("已经配对") || !view.HasText("蓝牙设置") {
 		t.Fatalf("device configuration did not open the connection guide: modal=%q text=%v", s.settingsModalID, view.Texts())
+	}
+}
+
+func TestOfflineCatalogOrdersAppleThenReadyAndRecommendedModels(t *testing.T) {
+	models := []voicetools.ModelChoice{
+		{ID: "whisper-tiny", Name: "Whisper tiny"},
+		{ID: "sherpa-parakeet-tdt-v3", Name: "Parakeet TDT 0.6B v3"},
+		{ID: "sherpa-firered-asr2-ctc", Name: "FireRedASR2 CTC"},
+		{ID: "qwen3-asr-0-6b", Name: "Qwen3-ASR 0.6B"},
+		{ID: "whisper-medium", Name: "Whisper medium"},
+		{ID: "local-import", Name: "本地模型", Imported: true, Installed: true, Ready: true},
+	}
+	sortLocalASRModels(models)
+	want := []string{"local-import", "qwen3-asr-0-6b", "sherpa-firered-asr2-ctc", "whisper-medium", "sherpa-parakeet-tdt-v3", "whisper-tiny"}
+	got := make([]string, len(models))
+	for i, model := range models {
+		got[i] = model.ID
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("offline model order = %v, want %v", got, want)
+	}
+}
+
+func TestOfflineModelStatusSeparatesInstallationManifestAndReadiness(t *testing.T) {
+	recommendation := localasr.RecommendedModels()[0]
+	for _, test := range []struct {
+		name, want string
+		model      voicetools.ModelChoice
+	}{
+		{name: "not installed", model: voicetools.ModelChoice{ID: recommendation.ID}, want: "未安装 · " + recommendation.Size},
+		{name: "manifest exists but weights are missing", model: voicetools.ModelChoice{ID: recommendation.ID, Imported: true}, want: "未安装 · " + recommendation.Size},
+		{name: "manifest required", model: voicetools.ModelChoice{ID: recommendation.ID, Installed: true, NeedsManifest: true}, want: "需配置清单 · " + recommendation.Size},
+		{name: "ready", model: voicetools.ModelChoice{ID: recommendation.ID, Installed: true, Ready: true}, want: "已就绪 · " + recommendation.Size},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := localASRModelStatus(test.model); got != test.want {
+				t.Fatalf("model status = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestPluginCatalogUsesNamedSectionAndCardSpacing(t *testing.T) {
+	if settingsSectionGap != 32 || spaceLG != 16 {
+		t.Fatalf("plugin spacing tokens = section %gpt, card %gpt; want 32pt and 16pt", settingsSectionGap, spaceLG)
 	}
 }
 
@@ -215,17 +345,22 @@ func TestBuiltInOfflineModelDetailsRenderWithoutPlugin(t *testing.T) {
 	}
 }
 
-func TestOfflineModelSeriesFilterSeparatesRecommendedAndImportedModels(t *testing.T) {
+func TestOfflineModelSeriesMenuRemainsInsideDetailedSettings(t *testing.T) {
+	tool := &voiceTool{id: localASRToolID, snapshot: voicetools.Snapshot{
+		SettingsPath: t.TempDir(), ModelID: "qwen3-asr-0-6b", State: voicetools.ConfigMissing,
+		Models: []voicetools.ModelChoice{
+			{ID: "qwen3-asr-0-6b", Name: "Qwen3-ASR 0.6B"},
+			{ID: "whisper-tiny", Name: "Whisper tiny"},
+			{ID: "imported", Name: "导入模型", Imported: true},
+		},
+	}}
 	s := &shell{voiceToolsState: voiceToolsState{localASRGroup: localasr.FamilyQwen}}
-	qwen := voicetools.ModelChoice{ID: "qwen3-asr-0-6b"}
-	whisper := voicetools.ModelChoice{ID: "whisper-tiny"}
-	imported := voicetools.ModelChoice{ID: "imported", Imported: true}
-	if !s.localASRModelVisible(qwen) || s.localASRModelVisible(whisper) || s.localASRModelVisible(imported) {
-		t.Fatal("Qwen series filter included unrelated models")
+	view := testLocalASRView(s, tool, appAppearance(false, 0))
+	if _, ok := view.AccessByRole(ui.RoleMenuButton, "选择模型系列"); !ok {
+		t.Fatal("detailed model settings lost the model series selector")
 	}
-	s.localASRGroup = localASRImportedGroup
-	if s.localASRModelVisible(qwen) || s.localASRModelVisible(whisper) || !s.localASRModelVisible(imported) {
-		t.Fatal("local-import filter did not isolate imported models")
+	if view.HasText("offline-filter/") {
+		t.Fatal("catalog subfilter pills leaked into the detailed settings body")
 	}
 }
 
@@ -379,6 +514,16 @@ func TestOfflineCatalogShowsBuiltInModelsBeforePluginActivation(t *testing.T) {
 	if view.HasText("尚未发现本机识别模型") {
 		t.Fatal("inactive local catalog rendered the empty discovery placeholder")
 	}
+	if view.HasText(localASRImportedGroup) {
+		t.Fatal("offline catalog still renders the nested family and import filter pills")
+	}
+	appleCard, appleOK := view.AccessByRole(ui.RoleGroup, "Apple 语音识别")
+	firstRecommended, firstRecommendedOK := view.AccessByRole(ui.RoleGroup, "Qwen3-ASR 0.6B")
+	appleBeforeRecommended := appleCard.Bounds.Y < firstRecommended.Bounds.Y ||
+		appleCard.Bounds.Y == firstRecommended.Bounds.Y && appleCard.Bounds.X < firstRecommended.Bounds.X
+	if !appleOK || !firstRecommendedOK || !appleBeforeRecommended {
+		t.Fatalf("Apple was not placed before recommended offline models: Apple=%v Qwen=%v", appleCard.Bounds, firstRecommended.Bounds)
+	}
 	if _, ok := view.AccessByRole(ui.RoleSwitch, "启用Qwen3-ASR 0.6B"); !ok {
 		t.Fatal("offline model card has no enable switch")
 	}
@@ -405,7 +550,7 @@ func TestOfflineCatalogShowsBuiltInModelsBeforePluginActivation(t *testing.T) {
 
 func TestCatalogCardsStayCompactAndNotFoundToolsUseDownloadAction(t *testing.T) {
 	apple := &voiceTool{id: appleSpeechToolID, name: "Apple 语音识别", kind: voiceRecognition, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
-	external := &voiceTool{id: "fixture-external", name: "外部工具示例", kind: voiceApplication, active: true,
+	external := &voiceTool{id: "fixture-external", name: "语音输入法示例", kind: voiceApplication, active: true,
 		installURL: "https://example.invalid", snapshot: voicetools.Snapshot{State: voicetools.NotFound}}
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{apple, external}}}
 	a := appAppearance(false, 0)
@@ -429,6 +574,12 @@ func TestCatalogCardsStayCompactAndNotFoundToolsUseDownloadAction(t *testing.T) 
 	}
 	if _, ok := view.AccessByRole(ui.RoleButton, "配置Apple 语音识别"); !ok {
 		t.Fatal("Apple configuration gear is missing")
+	}
+	if _, ok := view.AccessByRole(ui.RoleButton, "查看"+external.name+"详情"); !ok {
+		t.Fatal("voice input card has no read-only details action")
+	}
+	if _, ok := s.navigationSymbols[symbolKey{name: "info.circle", dark: a.theme.Dark, size: accessoryIconSize}]; !ok {
+		t.Fatal("voice input card does not use the semantic information symbol")
 	}
 	if appleCard.Bounds.H > 84 || externalCard.Bounds.H > 84 {
 		t.Fatalf("plugin card exceeds the compact two-row height: Apple=%v external=%v", appleCard.Bounds, externalCard.Bounds)

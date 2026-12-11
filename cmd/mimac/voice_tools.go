@@ -73,7 +73,7 @@ const (
 type voiceToolsState struct {
 	tools               []*voiceTool
 	currentVoiceTool    string
-	localASRGroup       string // Session-only filter for the offline model catalog.
+	localASRGroup       string // Session-only family selector inside detailed offline settings.
 	pendingInputSource  *pendingVoiceToolSelection
 	inputSource         inputSourceAccess
 	toolLocator         voicetools.Locator

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -85,6 +86,28 @@ func TestLocalASREmptyDirectoryShowsRecommendations(t *testing.T) {
 	tool := &voiceTool{id: localASRToolID, active: true, snapshot: snapshot}
 	if localASRToolStatus(tool) != snapshot.Source {
 		t.Fatalf("card status = %q", localASRToolStatus(tool))
+	}
+}
+
+func TestLocalASREmptyDirectoryMarksEveryRecommendationNotInstalled(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "empty-model-directory")
+	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
+	snapshot := discoverLocalASR(context.Background(), voicetools.Locator{})
+	if len(snapshot.Models) != localasr.CatalogModelCount() {
+		t.Fatalf("empty recommendation catalog has %d models, want %d", len(snapshot.Models), localasr.CatalogModelCount())
+	}
+	for _, recommendation := range localasr.RecommendedModels() {
+		index := slices.IndexFunc(snapshot.Models, func(candidate voicetools.ModelChoice) bool { return candidate.ID == recommendation.ID })
+		if index < 0 {
+			t.Fatalf("recommendation %q missing from empty catalog", recommendation.ID)
+		}
+		choice := snapshot.Models[index]
+		if choice.Installed || choice.Ready || choice.NeedsManifest {
+			t.Errorf("empty model directory marked %q installed: %+v", recommendation.ID, choice)
+		}
+		if got, want := localASRModelStatus(choice), "未安装 · "+recommendation.Size; got != want || strings.Contains(got, "已下载") {
+			t.Errorf("empty model %q status = %q, want %q", recommendation.ID, got, want)
+		}
 	}
 }
 

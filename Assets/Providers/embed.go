@@ -3,7 +3,7 @@ package providers
 
 import "embed"
 
-// Files contains provider and model artwork for the plugin catalog.
+// Files embeds color artwork for ui.Image and currentColor marks for ui.Icon.
 //
 //go:embed *.svg
 var Files embed.FS

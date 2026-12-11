@@ -14,22 +14,31 @@ import (
 type speechProvider struct {
 	name, key, endpoint, model string
 	protocol                   openaispeech.Protocol
+	websiteURL, apiKeyURL      string
 }
 
 var (
-	openAIProvider  = speechProvider{"OpenAI", "openai", openaispeech.DefaultBaseURL, openaispeech.DefaultModel, ""}
-	groqProvider    = speechProvider{"Groq", "groq", "https://api.groq.com/openai/v1", "whisper-large-v3-turbo", ""}
-	siliconProvider = speechProvider{"硅基流动 SenseVoice", "siliconflow", "https://api.siliconflow.cn/v1",
-		"FunAudioLLM/SenseVoiceSmall", ""}
-	deepgramProvider = speechProvider{"Deepgram", "deepgram", openaispeech.DeepgramBaseURL,
-		openaispeech.DeepgramDefaultModel, openaispeech.ProtocolDeepgram}
-	elevenLabsProvider = speechProvider{"ElevenLabs", "elevenlabs", openaispeech.ElevenLabsBaseURL,
-		openaispeech.ElevenLabsDefaultModel, openaispeech.ProtocolElevenLabs}
-	qwenProvider = speechProvider{"阿里云百炼", "aliyun-qwen", openaispeech.QwenBaseURL,
-		openaispeech.QwenDefaultModel, openaispeech.ProtocolQwen}
-	funASRProvider = speechProvider{"阿里云百炼 Fun-ASR", "aliyun-fun", openaispeech.FunASRBaseURL,
-		openaispeech.FunASRDefaultModel, openaispeech.ProtocolFunASR}
-	seedProvider    = speechProvider{volcASRToolName, "seed", volcasr.DefaultEndpoint, volcasr.DefaultResourceID, ""}
+	openAIProvider = speechProvider{name: "OpenAI", key: "openai", endpoint: openaispeech.DefaultBaseURL,
+		model: openaispeech.DefaultModel, websiteURL: "https://platform.openai.com/", apiKeyURL: "https://platform.openai.com/api-keys"}
+	groqProvider = speechProvider{name: "Groq", key: "groq", endpoint: "https://api.groq.com/openai/v1",
+		model: "whisper-large-v3-turbo", websiteURL: "https://groq.com/", apiKeyURL: "https://console.groq.com/keys"}
+	siliconProvider = speechProvider{name: "硅基流动 SenseVoice", key: "siliconflow", endpoint: "https://api.siliconflow.cn/v1",
+		model: "FunAudioLLM/SenseVoiceSmall", websiteURL: "https://siliconflow.cn/", apiKeyURL: "https://cloud.siliconflow.cn/account/ak"}
+	deepgramProvider = speechProvider{name: "Deepgram", key: "deepgram", endpoint: openaispeech.DeepgramBaseURL,
+		model: openaispeech.DeepgramDefaultModel, protocol: openaispeech.ProtocolDeepgram,
+		websiteURL: "https://deepgram.com/", apiKeyURL: "https://console.deepgram.com/"}
+	elevenLabsProvider = speechProvider{name: "ElevenLabs", key: "elevenlabs", endpoint: openaispeech.ElevenLabsBaseURL,
+		model: openaispeech.ElevenLabsDefaultModel, protocol: openaispeech.ProtocolElevenLabs,
+		websiteURL: "https://elevenlabs.io/", apiKeyURL: "https://elevenlabs.io/app/settings/api-keys"}
+	qwenProvider = speechProvider{name: "阿里云百炼", key: "aliyun-qwen", endpoint: openaispeech.QwenBaseURL,
+		model: openaispeech.QwenDefaultModel, protocol: openaispeech.ProtocolQwen,
+		websiteURL: "https://bailian.console.aliyun.com/", apiKeyURL: "https://bailian.console.aliyun.com/?tab=model#/api-key"}
+	funASRProvider = speechProvider{name: "阿里云百炼 Fun-ASR", key: "aliyun-fun", endpoint: openaispeech.FunASRBaseURL,
+		model: openaispeech.FunASRDefaultModel, protocol: openaispeech.ProtocolFunASR,
+		websiteURL: "https://bailian.console.aliyun.com/", apiKeyURL: "https://bailian.console.aliyun.com/?tab=model#/api-key"}
+	seedProvider = speechProvider{name: volcASRToolName, key: "seed", endpoint: volcasr.DefaultEndpoint,
+		model: volcasr.DefaultResourceID, websiteURL: "https://www.volcengine.com/product/doubao-speech",
+		apiKeyURL: "https://console.volcengine.com/speech/app"}
 	customProvider  = speechProvider{name: "自定义 OpenAI 兼容", key: "custom"}
 	speechProviders = [...]speechProvider{seedProvider, qwenProvider, funASRProvider, siliconProvider,
 		elevenLabsProvider, deepgramProvider, openAIProvider, groqProvider, customProvider}

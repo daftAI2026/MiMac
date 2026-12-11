@@ -62,9 +62,12 @@ type Plugin struct {
 }
 
 type ModelChoice struct {
-	ID          string
-	DisplayName string
-	Imported    bool
+	ID            string
+	DisplayName   string
+	Imported      bool
+	Installed     bool
+	Ready         bool
+	NeedsManifest bool
 }
 
 type Catalog struct {
@@ -77,14 +80,18 @@ type Catalog struct {
 // model. The service is contacted only when a completed recording is sent.
 func Inspect(ctx context.Context, root string) (Catalog, error) {
 	var catalog Catalog
-	for _, model := range recommendations {
-		catalog.Models = append(catalog.Models, ModelChoice{ID: model.ID, DisplayName: model.Name})
-	}
 	if err := ctx.Err(); err != nil {
 		return catalog, err
 	}
 	if !filepath.IsAbs(root) {
 		return catalog, fmt.Errorf("%w: plugin root must be absolute", ErrManifest)
+	}
+	for _, model := range recommendations {
+		choice, err := inspectRecommendedModel(ctx, root, model)
+		if err != nil {
+			return catalog, err
+		}
+		catalog.Models = append(catalog.Models, choice)
 	}
 	entries, err := os.ReadDir(root)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -111,6 +118,13 @@ func Inspect(ctx context.Context, root string) (Catalog, error) {
 		}
 		index := slices.IndexFunc(catalog.Models, func(model ModelChoice) bool { return model.ID == id })
 		choice := ModelChoice{ID: id, DisplayName: name, Imported: true}
+		if err == nil {
+			choice.Installed, err = modelFilesPresent(ctx, filepath.Dir(filepath.Join(root, id, "plugin.json")), candidate.ModelFiles)
+			if err != nil {
+				return catalog, err
+			}
+			choice.Ready = choice.Installed
+		}
 		if index < 0 {
 			catalog.Models = append(catalog.Models, choice)
 		} else if err == nil {
@@ -149,6 +163,59 @@ func Inspect(ctx context.Context, root string) (Catalog, error) {
 		return catalog, fmt.Errorf("%w: %s/plugin.json", ErrNoPlugin, catalog.SelectedID)
 	}
 	return catalog, err
+}
+
+func inspectRecommendedModel(ctx context.Context, root string, recommendation Recommendation) (ModelChoice, error) {
+	choice := ModelChoice{ID: recommendation.ID, DisplayName: recommendation.Name}
+	directory := filepath.Join(root, recommendation.ID)
+	manifest, err := readManifest(ctx, filepath.Join(directory, "plugin.json"))
+	if errors.Is(err, os.ErrNotExist) || err != nil {
+		choice.Installed, err = modelFilesPresent(ctx, directory, recommendation.Files)
+		if err != nil {
+			return choice, err
+		}
+		choice.NeedsManifest = choice.Installed
+		return choice, nil
+	}
+	if _, knownCatalogModel := manifest.catalogEntry(); !knownCatalogModel {
+		choice.DisplayName = manifest.DisplayName
+		choice.Imported = true
+		choice.Installed, err = modelFilesPresent(ctx, directory, manifest.ModelFiles)
+		if err != nil {
+			return choice, err
+		}
+		choice.Ready = choice.Installed
+		return choice, nil
+	}
+	files := slices.Clone(manifest.ModelFiles)
+	for _, expected := range recommendation.Files {
+		if !slices.ContainsFunc(files, func(file ModelFile) bool { return filepath.Base(file.Path) == expected.Path }) {
+			files = append(files, expected)
+		}
+	}
+	choice.Installed, err = modelFilesPresent(ctx, directory, files)
+	if err != nil {
+		return choice, err
+	}
+	choice.Ready = choice.Installed
+	return choice, nil
+}
+
+func modelFilesPresent(ctx context.Context, directory string, files []ModelFile) (bool, error) {
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		want := file
+		want.SHA256 = ""
+		if err := checkModelFile(ctx, filepath.Join(directory, file.Path), want); err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func Discover(ctx context.Context, root string) (*Plugin, error) {

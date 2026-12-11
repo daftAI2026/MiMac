@@ -29,7 +29,10 @@ func discoverLocalASR(ctx context.Context, _ voicetools.Locator) voicetools.Snap
 	result := voicetools.Snapshot{State: voicetools.ReadError, SettingsPath: root, ModelID: catalog.SelectedID}
 	selectedCatalog := false
 	for _, model := range catalog.Models {
-		result.Models = append(result.Models, voicetools.ModelChoice{ID: model.ID, Name: model.DisplayName, Imported: model.Imported})
+		result.Models = append(result.Models, voicetools.ModelChoice{
+			ID: model.ID, Name: model.DisplayName, Imported: model.Imported,
+			Installed: model.Installed, Ready: model.Ready, NeedsManifest: model.NeedsManifest,
+		})
 		if model.ID == catalog.SelectedID {
 			selectedCatalog = !model.Imported
 		}

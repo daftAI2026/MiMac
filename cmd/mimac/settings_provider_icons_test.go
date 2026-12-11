@@ -5,6 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/localasr"
+	"mimac.local/mimac/internal/devices"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -19,8 +20,8 @@ func TestCloudProviderArtworkUsesBrandMarksWhereAvailable(t *testing.T) {
 		{siliconProvider, "siliconcloud-color.svg"},
 		{openAIProvider, "openai.svg"},
 		{groqProvider, "groq.svg"},
-		{elevenLabsProvider, ""},
-		{deepgramProvider, ""},
+		{elevenLabsProvider, "elevenlabs.svg"},
+		{deepgramProvider, "deepgram.svg"},
 		{customProvider, ""},
 	} {
 		if got := cloudProviderArtworkAsset(test.provider); got != test.want {
@@ -29,23 +30,57 @@ func TestCloudProviderArtworkUsesBrandMarksWhereAvailable(t *testing.T) {
 	}
 }
 
+func TestProviderArtworkKeepsBrandColorsInPluginCard(t *testing.T) {
+	a := appAppearance(false, 0)
+	s := &shell{}
+	s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+	view := ui.NewTester(func(c *ui.Context) {
+		s.compactPluginCard(c, a, "火山引擎", "未配置", "火山引擎", "配置火山引擎", "cloud/seed",
+			"volcengine-color.svg", "waveform", false, false, false, false, false, nil,
+			func() {}, func() {}, func() {})
+	}, int(modalWidth), int(pluginCardHeight+settingsRowHeight))
+
+	coloredPixels := 0
+	for y := 0; y < view.Image().Bounds().Dy(); y++ {
+		for x := 0; x < view.Image().Bounds().Dx(); x++ {
+			pixel := view.Image().RGBAAt(x, y)
+			if pixel.A > 128 && channelSpread(pixel.R, pixel.G, pixel.B) > 32 {
+				coloredPixels++
+			}
+		}
+	}
+	if coloredPixels == 0 {
+		t.Fatal("colored provider card rendered no chromatic pixels")
+	}
+}
+
+func channelSpread(red, green, blue uint8) uint8 {
+	low := min(red, green, blue)
+	high := max(red, green, blue)
+	return high - low
+}
+
 func TestSettingsModalHeadersReusePluginBrandArtwork(t *testing.T) {
 	a := appAppearance(false, 0)
-	tool := &voiceTool{id: "fixture-external", name: "外部工具示例", systemArtwork: "app"}
-	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}}}
+	tool := &voiceTool{id: "fixture-external", name: "语音输入法示例", systemArtwork: "app"}
+	device := devicePlugin{Profile: devices.Profile{ID: "xiaomi-pro2", Name: "小米蓝牙遥控器 2 Pro"}, BrandArtwork: "xiaomi-color.svg"}
+	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}}, deviceProfiles: []devicePlugin{device},
+		selectedProfile: device.Profile.ID, deviceConnectionModalProfileID: device.Profile.ID}
 	for _, test := range []struct {
-		id, artwork, fallback string
-		monochrome            bool
+		id, artwork, fallback, title, websiteURL string
+		monochrome                               bool
 	}{
-		{"cloud/" + seedProvider.key, "volcengine-color.svg", "waveform", false},
-		{"cloud/" + qwenProvider.key, "bailian-color.svg", "waveform", false},
-		{"cloud/" + openAIProvider.key, "openai.svg", "waveform", true},
-		{"cloud/" + groqProvider.key, "groq.svg", "waveform", true},
-		{"offline/qwen3-asr-0-6b", "qwen-color.svg", "waveform", false},
-		{"offline/whisper-tiny", "openai.svg", "waveform", true},
-		{"apple-speech", "", "apple.logo", false},
-		{deviceConnectionModalID, "", deviceIconSymbol, false},
-		{"tool/fixture-external", "", "", false},
+		{"cloud/" + seedProvider.key, "volcengine-color.svg", "waveform", "火山引擎", seedProvider.websiteURL, false},
+		{"cloud/" + qwenProvider.key, "bailian-color.svg", "waveform", "阿里云百炼", qwenProvider.websiteURL, false},
+		{"cloud/" + openAIProvider.key, "openai.svg", "waveform", "OpenAI", openAIProvider.websiteURL, true},
+		{"cloud/" + groqProvider.key, "groq.svg", "waveform", "Groq", groqProvider.websiteURL, true},
+		{"cloud/" + elevenLabsProvider.key, "elevenlabs.svg", "waveform", "ElevenLabs", elevenLabsProvider.websiteURL, true},
+		{"cloud/" + deepgramProvider.key, "deepgram.svg", "waveform", "Deepgram", deepgramProvider.websiteURL, true},
+		{"offline/qwen3-asr-0-6b", "qwen-color.svg", "waveform", "Qwen3-ASR 0.6B", "", false},
+		{"offline/whisper-tiny", "openai.svg", "waveform", "Whisper tiny", "", true},
+		{"apple-speech", "", "apple.logo", "Apple 语音识别", "", false},
+		{deviceConnectionModalID, "xiaomi-color.svg", "waveform", "设备连接指引", "", false},
+		{"tool/fixture-external", "", "", "语音输入法示例 详情", "", false},
 	} {
 		var got settingsModalView
 		view := ui.NewTester(func(c *ui.Context) { got = s.settingsModalContent(c, a, test.id) }, 240, 120)
@@ -53,9 +88,25 @@ func TestSettingsModalHeadersReusePluginBrandArtwork(t *testing.T) {
 		if got.artwork != test.artwork || got.fallback != test.fallback || got.monochrome != test.monochrome {
 			t.Errorf("modal %q artwork = asset %q fallback %q monochrome %t; want %q, %q, %t", test.id, got.artwork, got.fallback, got.monochrome, test.artwork, test.fallback, test.monochrome)
 		}
+		if got.title != test.title || got.websiteURL != test.websiteURL {
+			t.Errorf("modal %q title/website = %q / %q; want %q / %q", test.id, got.title, got.websiteURL, test.title, test.websiteURL)
+		}
 		if test.id == "tool/fixture-external" && got.tool != tool {
 			t.Errorf("external modal used tool %p, want shared catalog tool %p", got.tool, tool)
 		}
+	}
+}
+
+func TestProviderModalHeaderExposesNeutralWebsiteLink(t *testing.T) {
+	a := appAppearance(false, 0)
+	s := &shell{}
+	s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+	view := ui.NewTester(func(c *ui.Context) {
+		s.settingsModal(c, a, settingsModalView{title: "OpenAI", websiteURL: openAIProvider.websiteURL, body: func() {}}, func() {})
+	}, int(modalWidth), int(pluginCardHeight*4))
+	link, ok := view.AccessByRole(ui.RoleLink, "官网")
+	if !ok || link.Offscreen || !view.HasText("官网") {
+		t.Fatalf("provider modal header has no visible official website link: %+v", link)
 	}
 }
 

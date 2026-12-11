@@ -37,9 +37,12 @@ type Action struct {
 }
 
 type ModelChoice struct {
-	ID       string
-	Name     string
-	Imported bool
+	ID            string
+	Name          string
+	Imported      bool
+	Installed     bool
+	Ready         bool
+	NeedsManifest bool
 }
 
 type Snapshot struct {
