@@ -14,7 +14,7 @@ private enum ParameterDecodeResult {
 private struct ReferenceRenderPlan {
     var compositionParameters: GlassParameters
     var referenceThinking: ReferenceThinkingScale?
-    var personalityChanged: Bool
+    var animatePersonalityChange: Bool
 }
 
 private let referenceThinkingWaveAnimation = Animation
@@ -108,7 +108,7 @@ private let referenceThinkingWaveAnimation = Animation
             return ReferenceRenderPlan(
                 compositionParameters: parameters.resolvingReferencePersonality(nil),
                 referenceThinking: nil,
-                personalityChanged: false
+                animatePersonalityChange: false
             )
         }
 
@@ -117,7 +117,7 @@ private let referenceThinkingWaveAnimation = Animation
             return ReferenceRenderPlan(
                 compositionParameters: parameters.resolvingReferencePersonality(initial.personality),
                 referenceThinking: initial,
-                personalityChanged: false
+                animatePersonalityChange: false
             )
         }
 
@@ -126,7 +126,7 @@ private let referenceThinkingWaveAnimation = Animation
         return ReferenceRenderPlan(
             compositionParameters: parameters.resolvingReferencePersonality(next.personality),
             referenceThinking: next,
-            personalityChanged: oldPersonality != next.personality
+            animatePersonalityChange: oldPersonality != next.personality && !next.ownershipGateClosed
         )
     }
 
@@ -175,12 +175,28 @@ private let referenceThinkingWaveAnimation = Animation
         state.compositionParameters = plan.compositionParameters
         referenceThinking = plan.referenceThinking
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        state.thinkingScale.update(parameters.referenceChatInput,
-                                   reduceMotion: reduceMotion)
-        if plan.personalityChanged && !reduceMotion {
-            withAnimation(referenceThinkingWaveAnimation) { state.glass = glass }
+        if plan.referenceThinking?.ownershipGateClosed == true {
+            if let animation = ChatThinkingScale.exitAnimation(for: parameters.referenceChatInput,
+                                                               reduceMotion: reduceMotion) {
+                withAnimation(animation) {
+                    state.thinkingScale.update(parameters.referenceChatInput, reduceMotion: reduceMotion)
+                    state.glass = glass
+                }
+            } else {
+                var reset = Transaction(animation: nil)
+                reset.disablesAnimations = true
+                withTransaction(reset) {
+                    state.thinkingScale.update(parameters.referenceChatInput, reduceMotion: reduceMotion)
+                    state.glass = glass
+                }
+            }
         } else {
-            state.glass = glass
+            state.thinkingScale.update(parameters.referenceChatInput, reduceMotion: reduceMotion)
+            if plan.animatePersonalityChange && !reduceMotion {
+                withAnimation(referenceThinkingWaveAnimation) { state.glass = glass }
+            } else {
+                state.glass = glass
+            }
         }
         if let window { refreshVisibility(for: window) }
     }
@@ -225,6 +241,22 @@ private func decodeParameters(_ data: Data) -> ParameterDecodeResult {
 
 @_cdecl("mimac_siri_glass_abi_version")
 public func siriGlassABIVersion() -> UInt32 { 1 }
+
+// Read-only admission check shared by packaging and the runtime adapter.
+// It resolves metadata but creates no window, renderer, audio or session.
+@_cdecl("mimac_siri_glass_check_compatibility")
+public func siriGlassCheckCompatibility() -> Int32 {
+    onMain(0) {
+        do {
+            try PrivateGlassAdapter.shared.validateCompatibility()
+            GlassRegistry.lastError = ""
+            return 1
+        } catch {
+            recordError(error.localizedDescription)
+            return 0
+        }
+    }
+}
 
 @_cdecl("mimac_siri_glass_create")
 public func siriGlassCreate(_ bytes: UnsafePointer<UInt8>?, _ count: Int32) -> UInt64 {

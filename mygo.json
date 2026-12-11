@@ -9,7 +9,7 @@
     "signingIdentity": "-",
     "infoPlist": {
       "LSUIElement": true,
-      "NSBluetoothAlwaysUsageDescription": "连接已配对的小米遥控器，并在使用语音功能时接收遥控器音频。"
+      "NSBluetoothAlwaysUsageDescription": "接收已连接遥控器的麦克风音频，用于语音输入。"
     },
     "icon": "Assets/Brand/MiMac.icon"
   },
@@ -17,6 +17,8 @@
   "resources": [
     "Assets/Social/NOTICE.md",
     "Assets/Licenses/go-plist.txt",
+    "internal/platform/dotscope/LICENSE.txt",
+    "internal/adapters/hex/assets/hex-icon-NOTICE.md",
     "internal/adapters/wetype/assets/wetype-icon-NOTICE.md",
     "internal/adapters/typeless/assets/typeless-icon-NOTICE.md"
   ]

@@ -58,7 +58,7 @@ private func rangeJSON(_ range: NSRange) -> [String: Int] {
 private final class AcceptanceTextView: NSTextView {
 }
 
-private final class HostController: NSObject, NSApplicationDelegate, NSTextViewDelegate {
+private final class HostController: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate {
     private let resultDirectory: URL
     private let pidURL: URL
     private let commandURL: URL
@@ -72,6 +72,7 @@ private final class HostController: NSObject, NSApplicationDelegate, NSTextViewD
     private var lastCommandData: Data?
     private var lastSequence: Int64 = -1
     private var isTerminating = false
+    private var lastKeyWindowLoss: TimeInterval?
 
     init(resultDirectory: URL) {
         self.resultDirectory = resultDirectory
@@ -98,6 +99,10 @@ private final class HostController: NSObject, NSApplicationDelegate, NSTextViewD
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func windowDidResignKey(_ notification: Notification) {
+        lastKeyWindowLoss = Date().timeIntervalSince1970
+    }
 
     func textDidChange(_ notification: Notification) {
         appendTextEvent()
@@ -131,6 +136,7 @@ private final class HostController: NSObject, NSApplicationDelegate, NSTextViewD
             defer: false
         )
         window.title = fixtureTitle
+        window.delegate = self
         window.minSize = NSSize(width: 520, height: 220)
         window.center()
         window.contentView = scrollView
@@ -223,6 +229,7 @@ private final class HostController: NSObject, NSApplicationDelegate, NSTextViewD
             "app_active": appActive,
             "frontmost_pid": frontmostPID as Any? ?? NSNull(),
             "window_is_key": windowIsKey,
+            "last_key_window_loss_time": lastKeyWindowLoss as Any? ?? NSNull(),
             "first_responder_is_text_view": firstResponderIsTextView,
             "input_source_id": currentInputSourceID() as Any? ?? NSNull(),
             "text": textView.string,

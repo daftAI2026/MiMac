@@ -39,10 +39,11 @@ type liveAudioConnection struct {
 	route    liveAudioRoute
 	startErr error
 
-	stateMu   sync.Mutex
-	closing   bool
-	isClosed  bool
-	closeGate chan struct{}
+	stateMu          sync.Mutex
+	closing          bool
+	isClosed         bool
+	discardUnclaimed bool
+	closeGate        chan struct{}
 }
 
 var (
@@ -73,6 +74,18 @@ func (c *liveAudioConnection) prepare(factory func(context.Context) (liveAudioRo
 		if err == nil && route == nil {
 			err = errLiveAudioRouteNil
 		}
+		if route != nil {
+			// Publish the exact route before Start so a cancelled deferred press
+			// can invalidate its unclaimed source even while Start is pending.
+			c.stateMu.Lock()
+			c.route = route
+			discard := c.discardUnclaimed
+			c.discardUnclaimed = false
+			c.stateMu.Unlock()
+			if discard {
+				discardUnclaimedPress(route)
+			}
+		}
 		if err == nil {
 			if cancelled := c.ctx.Err(); cancelled != nil {
 				err = cancelled
@@ -84,9 +97,51 @@ func (c *liveAudioConnection) prepare(factory func(context.Context) (liveAudioRo
 	if cancelled := c.ctx.Err(); cancelled != nil {
 		err = errors.Join(err, cancelled)
 	}
-	c.route = route
+	c.stateMu.Lock()
+	if c.route == nil {
+		c.route = route
+	}
 	c.startErr = err
+	discard := c.discardUnclaimed
+	c.discardUnclaimed = false
+	c.stateMu.Unlock()
+	if discard {
+		discardUnclaimedPress(route)
+	}
+	// Done is the handoff barrier for Prepare/Take. Publish it only after any
+	// construction-time cancellation has reached the route.
 	close(c.done)
+}
+
+// DiscardUnclaimedPress invalidates pre-armed data captured for a held voice
+// press that was cancelled before Runtime took ownership. A request made while
+// the route factory or Start is still running is carried to that exact route.
+func (c *liveAudioConnection) DiscardUnclaimedPress() {
+	if c == nil {
+		return
+	}
+	c.stateMu.Lock()
+	if c.closing || c.isClosed {
+		c.stateMu.Unlock()
+		return
+	}
+	route := c.route
+	if route == nil {
+		c.discardUnclaimed = true
+		c.stateMu.Unlock()
+		return
+	}
+	c.stateMu.Unlock()
+	discardUnclaimedPress(route)
+}
+
+func discardUnclaimedPress(route liveAudioRoute) {
+	if route == nil {
+		return
+	}
+	if discarder, ok := route.(interface{ DiscardUnclaimedPress() }); ok {
+		discarder.DiscardUnclaimedPress()
+	}
 }
 
 // Done closes when the factory and route Start call have completed. It does
@@ -166,6 +221,27 @@ func (c *liveAudioConnection) Err() error {
 		return errLiveAudioRouteNil
 	}
 	return route.Error()
+}
+
+// sourceFailure distinguishes an audio source fault from route setup, target,
+// or sink failures. A caller may retire and rebuild the audio owner only for
+// this explicit signal; it never restarts the HID connection.
+func (c *liveAudioConnection) sourceFailure() error {
+	if c == nil {
+		return nil
+	}
+	select {
+	case <-c.done:
+	default:
+		return nil
+	}
+	c.stateMu.Lock()
+	route := c.route
+	c.stateMu.Unlock()
+	if source, ok := route.(interface{ sourceFailure() error }); ok {
+		return source.sourceFailure()
+	}
+	return nil
 }
 
 // BeforeStart runs a target adapter's start preflight after Core has
@@ -286,32 +362,37 @@ func (c *liveAudioConnection) Close(ctx context.Context) error {
 }
 
 // Final text uses the same captured route and cleanup gate as start preflight.
-func (c *liveAudioConnection) DeliverTranscript(token bridge.SessionToken, text string) error {
+func (c *liveAudioConnection) deliverFinalTranscript(token bridge.SessionToken, text string, keep bool) (bool, error) {
 	if c == nil {
-		return errLiveAudioRouteNil
+		return false, errLiveAudioRouteNil
 	}
 	select {
 	case c.closeGate <- struct{}{}:
 	default:
-		return errLiveAudioClosed
+		return false, errLiveAudioClosed
 	}
 	defer func() { <-c.closeGate }()
 	select {
 	case <-c.done:
 	default:
-		return errLiveAudioNotReady
+		return false, errLiveAudioNotReady
 	}
 	c.stateMu.Lock()
 	closing, route := c.closing || c.isClosed, c.route
 	c.stateMu.Unlock()
 	if closing || route == nil {
-		return errLiveAudioClosed
+		return false, errLiveAudioClosed
+	}
+	if delivery, ok := route.(interface {
+		deliverFinalTranscript(bridge.SessionToken, string, bool) (bool, error)
+	}); ok {
+		return delivery.deliverFinalTranscript(token, text, keep)
 	}
 	delivery, ok := route.(interface {
 		DeliverTranscript(bridge.SessionToken, string) error
 	})
 	if !ok {
-		return errors.New("audio route does not deliver text")
+		return false, errors.New("audio route does not deliver text")
 	}
-	return delivery.DeliverTranscript(token, text)
+	return false, delivery.DeliverTranscript(token, text)
 }

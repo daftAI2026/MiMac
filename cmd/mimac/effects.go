@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"mimac.local/mimac/internal/bridge"
 )
@@ -25,10 +26,22 @@ type effectDispatchState struct {
 	failedSources      map[bridge.SessionToken]bool
 	routeUnavailable   bool
 	routeChangeApplied bool
+	originEvent        bridge.Event
+	traceShortcut      func(at time.Time, generation, press, session uint64, event string, err error)
 }
 
-func (d *deviceCoordinator) dispatchEffects(effects []bridge.Effect) error {
-	state := &effectDispatchState{}
+func (d *deviceCoordinator) dispatchEffects(
+	effects []bridge.Effect,
+	originEvent bridge.Event,
+	traceAudio func(generation, press, session uint64, event string, err error),
+) error {
+	traceShortcut := traceAudioSessionAt
+	if traceAudio != nil {
+		traceShortcut = func(_ time.Time, generation, press, session uint64, event string, err error) {
+			traceAudio(generation, press, session, event, err)
+		}
+	}
+	state := &effectDispatchState{originEvent: originEvent, traceShortcut: traceShortcut}
 	filtered, err := filterKnownEffects(effects)
 	if err != nil {
 		d.unexpected++
@@ -80,7 +93,40 @@ func (d *deviceCoordinator) dispatchSequence(effects []bridge.Effect, state *eff
 				d.unexpected += uint64(len(batch))
 				submitErr = errKeyEffectSinkUnavailable
 			} else {
+				if !cleanup && d.stageIMECapture != nil && end < len(effects) {
+					if start, ok := effects[end].(bridge.PrepareSourceEffect); ok {
+						retire, err := d.stageIMECapture(start.Token)
+						if err != nil {
+							d.abortIMECaptureStart(start.Token, batch, state, err)
+							return
+						}
+						if retire != nil {
+							defer retire()
+						}
+					}
+				}
+				originEvent := state.originEvent
+				if cleanup {
+					originEvent = nil
+				}
+				token, event := voiceShortcutReceipt(batch, effects[end:], originEvent)
+				var confirmFinish func(error)
+				if d.beginIMECaptureFinish != nil && !cleanup && (event == "shortcut_up" || event == "shortcut_tap") &&
+					(originEvent == bridge.SourceDrained(token) || originEvent == bridge.ReceiverStopped(token)) {
+					confirmFinish = d.beginIMECaptureFinish(token)
+				}
 				submitErr = d.sink.Submit(batch)
+				if confirmFinish != nil {
+					confirmFinish(submitErr)
+				}
+				if event != "" {
+					submittedAt := time.Now()
+					if !cleanup && submitErr == nil && d.afterVoiceShortcut != nil &&
+						(event == "shortcut_down" || event == "shortcut_tap") {
+						d.afterVoiceShortcut(token)
+					}
+					state.traceShortcut(submittedAt, token.Device().Generation(), 0, token.ID(), event, submitErr)
+				}
 			}
 			if submitErr != nil {
 				state.errs = errors.Join(state.errs, submitErr)
@@ -107,6 +153,23 @@ func (d *deviceCoordinator) dispatchSequence(effects []bridge.Effect, state *eff
 			return
 		}
 		state.submitted++
+	}
+}
+
+// Core had reserved this session, but the start shortcut never reached
+// the key sink. Retire its audio resources and logical leases without a key
+// up for the unsent key down or an idle lockout for the unsent toggle.
+func (d *deviceCoordinator) abortIMECaptureStart(token bridge.SessionToken, batch []bridge.Effect, state *effectDispatchState, cause error) {
+	effects, err := d.applyCoreEvent(bridge.SourceFailed(token))
+	state.errs = errors.Join(state.errs, cause, err)
+	if keys := uncertainTapKeys(batch); len(keys) != 0 {
+		_, err := d.applyCoreEvent(bridge.ConfirmToggleIdle(keys...))
+		state.errs = errors.Join(state.errs, err)
+	}
+	for _, effect := range effects {
+		if !isKeyEffect(effect) {
+			d.dispatchSequence([]bridge.Effect{effect}, state, true)
+		}
 	}
 }
 
@@ -227,6 +290,61 @@ func uncertainTapKeys(effects []bridge.Effect) []bridge.Key {
 		}
 	}
 	return keys
+}
+
+// Classify a host shortcut batch from its following session effect, or from
+// the exact ReceiverStopped event when Core emits only a KeyUp. Ordinary
+// keyboard mappings have neither form of voice-session context.
+func voiceShortcutReceipt(batch, tail []bridge.Effect, originEvent bridge.Event) (bridge.SessionToken, string) {
+	if len(batch) == 0 {
+		return bridge.SessionToken{}, ""
+	}
+	if len(tail) > 0 {
+		token, ok := effectSessionToken(tail[0])
+		if !ok || token.ID() == 0 {
+			return bridge.SessionToken{}, ""
+		}
+		kind, homogeneous := voiceShortcutBatchKind(batch)
+		if !homogeneous {
+			return bridge.SessionToken{}, ""
+		}
+		return token, kind
+	}
+
+	kind, homogeneous := voiceShortcutBatchKind(batch)
+	if !homogeneous || kind != "shortcut_up" {
+		return bridge.SessionToken{}, ""
+	}
+	name, token := bridge.AudioEventIdentity(originEvent)
+	if name != "receiver_stopped" || token.ID() == 0 {
+		return bridge.SessionToken{}, ""
+	}
+	return token, kind
+}
+
+func voiceShortcutBatchKind(batch []bridge.Effect) (string, bool) {
+	if len(batch) == 0 {
+		return "", false
+	}
+	var kind string
+	for _, effect := range batch {
+		var code string
+		switch effect.(type) {
+		case bridge.KeyDownEffect:
+			code = "shortcut_down"
+		case bridge.KeyUpEffect:
+			code = "shortcut_up"
+		case bridge.TargetTapEffect:
+			code = "shortcut_tap"
+		default:
+			return "", false
+		}
+		if kind != "" && kind != code {
+			return "", false
+		}
+		kind = code
+	}
+	return kind, true
 }
 
 func effectSessionToken(effect bridge.Effect) (bridge.SessionToken, bool) {

@@ -16,6 +16,9 @@ type fakeQueue struct {
 	slots                                                                                 []int
 	starts, checks, disposes                                                              int
 	pauses, primes                                                                        int
+	timelineResets                                                                        int
+	timelineExhausted                                                                     bool
+	timelineResetErr                                                                      error
 	stops                                                                                 []bool
 	running                                                                               bool
 	stayStopped                                                                           bool
@@ -63,6 +66,17 @@ func (q *fakeQueue) Pause() error {
 	}
 	return q.pauseError
 }
+func (q *fakeQueue) FinishPreparation() error {
+	q.events = append(q.events, "finish_preparation")
+	if q.stopError != nil {
+		return q.stopError
+	}
+	q.running = false
+	for _, slot := range q.slots {
+		q.returned(slot)
+	}
+	return nil
+}
 func (q *fakeQueue) Stop(immediate bool) error {
 	q.events = append(q.events, "stop")
 	q.stops = append(q.stops, immediate)
@@ -75,6 +89,19 @@ func (q *fakeQueue) Check() (bool, error) {
 	q.events = append(q.events, "check")
 	q.checks++
 	return q.running, q.checkError
+}
+func (q *fakeQueue) ResetIfTimelineExhausted() (bool, error) {
+	q.events = append(q.events, "timeline_reset_check")
+	if q.timelineResetErr != nil {
+		return false, q.timelineResetErr
+	}
+	if q.timelineExhausted {
+		q.timelineResets++
+		q.timelineExhausted = false
+		q.running = false
+		return true, nil
+	}
+	return false, nil
 }
 func (q *fakeQueue) Dispose() error {
 	q.events = append(q.events, "dispose")
@@ -149,6 +176,70 @@ func TestBoundedWritesAreAllOrNothingOnBackpressure(t *testing.T) {
 	}
 }
 
+func TestSinkResetsOnlyAfterAllBuffersReturnAndClockIsExhausted(t *testing.T) {
+	t.Run("clock still within submitted window", func(t *testing.T) {
+		s, q := testSink(t)
+		first := []int16{1, 2, 3}
+		if err := s.TryWrite(first); err != nil {
+			t.Fatal(err)
+		}
+		q.returned(q.slots[0])
+		if err := s.TryWrite([]int16{4, 5}); err != nil {
+			t.Fatal(err)
+		}
+		if q.timelineResets != 0 || q.starts != 1 {
+			t.Fatalf("resets=%d starts=%d, want same live timeline", q.timelineResets, q.starts)
+		}
+	})
+
+	t.Run("clock exhausted", func(t *testing.T) {
+		s, q := testSink(t)
+		first := []int16{1, 2, 3}
+		if err := s.TryWrite(first); err != nil {
+			t.Fatal(err)
+		}
+		q.returned(q.slots[0])
+		q.timelineExhausted = true
+		second := []int16{4, 5}
+		if err := s.TryWrite(second); err != nil {
+			t.Fatal(err)
+		}
+		if q.timelineResets != 1 || q.starts != 2 || len(q.pcm) != 2 ||
+			!reflect.DeepEqual(q.pcm[0], first) || !reflect.DeepEqual(q.pcm[1], second) {
+			t.Fatalf("resets=%d starts=%d PCM=%v, want one same-queue reset and both blocks", q.timelineResets, q.starts, q.pcm)
+		}
+	})
+
+	t.Run("outstanding old buffer", func(t *testing.T) {
+		s, q := testSink(t)
+		if err := s.TryWrite([]int16{1}); err != nil {
+			t.Fatal(err)
+		}
+		q.timelineExhausted = true
+		if err := s.TryWrite([]int16{2}); err != nil {
+			t.Fatal(err)
+		}
+		if q.timelineResets != 0 || !q.timelineExhausted {
+			t.Fatalf("reset with native buffers pending: resets=%d pending=%t", q.timelineResets, q.timelineExhausted)
+		}
+	})
+
+	t.Run("reset failure faults output", func(t *testing.T) {
+		s, q := testSink(t)
+		if err := s.TryWrite([]int16{1}); err != nil {
+			t.Fatal(err)
+		}
+		q.returned(q.slots[0])
+		q.timelineResetErr = errors.New("timeline reset failed")
+		if err := s.TryWrite([]int16{2}); !errors.Is(err, q.timelineResetErr) {
+			t.Fatalf("reset error=%v", err)
+		}
+		if len(q.pcm) != 1 {
+			t.Fatalf("submitted PCM after reset failure: %v", q.pcm)
+		}
+	})
+}
+
 func TestOversizeAndEmptyWritesDoNotStart(t *testing.T) {
 	s, q := testSink(t)
 	if err := s.TryWrite(nil); err != nil {
@@ -162,12 +253,12 @@ func TestOversizeAndEmptyWritesDoNotStart(t *testing.T) {
 	}
 }
 
-func TestPreparePrimesPausesAndResumesSameQueue(t *testing.T) {
+func TestPreparePrimesAndClearsSameQueue(t *testing.T) {
 	s, q := testSink(t)
 	if err := s.Prepare(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if q.primes != 1 || q.starts != 1 || q.pauses != 1 || len(q.pcm) != bufferCount {
+	if q.primes != 1 || q.starts != 1 || q.pauses != 0 || len(q.pcm) != bufferCount {
 		t.Fatalf("primes=%d starts=%d pauses=%d buffers=%d", q.primes, q.starts, q.pauses, len(q.pcm))
 	}
 	for i, silence := range q.pcm {
@@ -180,21 +271,12 @@ func TestPreparePrimesPausesAndResumesSameQueue(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"enqueue", "enqueue", "enqueue", "enqueue", "check", "prime", "check", "start", "check", "pause"}
+	want := []string{"enqueue", "enqueue", "enqueue", "enqueue", "check", "prime", "check", "start", "check", "finish_preparation", "check"}
 	if !reflect.DeepEqual(q.events, want) {
 		t.Fatalf("events=%v want=%v", q.events, want)
 	}
 
-	// The first write resumes before reporting backpressure, even while all four
-	// prepared buffers still belong to the native queue.
 	pcm := []int16{12, -34}
-	if err := s.TryWrite(pcm); !errors.Is(err, ErrBackpressure) {
-		t.Fatalf("first write=%v", err)
-	}
-	if q.starts != 2 || len(q.pcm) != bufferCount {
-		t.Fatalf("resume starts=%d buffers=%d", q.starts, len(q.pcm))
-	}
-	q.returned(q.slots[0])
 	if err := s.TryWrite(pcm); err != nil {
 		t.Fatal(err)
 	}
@@ -211,10 +293,10 @@ func TestPrepareIsIdempotentAndRequiresFreshQueue(t *testing.T) {
 	if err := s.Prepare(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if q.primes != 1 || q.starts != 1 || q.pauses != 1 {
+	if q.primes != 1 || q.starts != 1 || q.pauses != 0 {
 		t.Fatalf("repeat prepare changed native queue: primes=%d starts=%d pauses=%d", q.primes, q.starts, q.pauses)
 	}
-	if err := s.TryWrite([]int16{1}); !errors.Is(err, ErrBackpressure) {
+	if err := s.TryWrite([]int16{1}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Prepare(context.Background()); err != nil {
@@ -395,13 +477,13 @@ func TestPrepareAndCloseAreMutuallyExclusive(t *testing.T) {
 	if err := <-closeDone; err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(q.events, []string{"enqueue", "enqueue", "enqueue", "enqueue", "check", "prime", "check", "start", "check", "pause", "stop", "dispose"}) {
+	if !reflect.DeepEqual(q.events, []string{"enqueue", "enqueue", "enqueue", "enqueue", "check", "prime", "check", "start", "check", "finish_preparation", "check", "stop", "dispose"}) {
 		t.Fatalf("native operations crossed Close: %v", q.events)
 	}
 }
 
 func TestPreparePartialNativeFailuresStayOwnedAndFaulted(t *testing.T) {
-	for _, where := range []string{"enqueue", "prime", "start", "check", "pause"} {
+	for _, where := range []string{"enqueue", "prime", "start", "check", "finish_preparation", "check"} {
 		t.Run(where, func(t *testing.T) {
 			s, q := testSink(t)
 			failure := errors.New(where + " failed")
@@ -414,8 +496,8 @@ func TestPreparePartialNativeFailuresStayOwnedAndFaulted(t *testing.T) {
 				q.startError = failure
 			case "check":
 				q.checkError = failure
-			case "pause":
-				q.pauseError = failure
+			case "finish_preparation":
+				q.stopError = failure
 			}
 			if err := s.Prepare(context.Background()); !errors.Is(err, failure) {
 				t.Fatal(err)
@@ -426,6 +508,7 @@ func TestPreparePartialNativeFailuresStayOwnedAndFaulted(t *testing.T) {
 			if q.disposes != 0 {
 				t.Fatal("Prepare disposed the queue after a partial failure")
 			}
+			q.stopError = nil
 			if err := s.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -637,5 +720,19 @@ func TestEightKBufferCapacity(t *testing.T) {
 	}
 	if len(q.pcm) != 4 || len(q.pcm[0]) != 160 {
 		t.Fatal("8k buffer duration differs")
+	}
+}
+
+func TestR7PreparedQueueAcceptsFirstNonzeroBlockBeforeStart(t *testing.T) {
+	s, q := testSink(t)
+	if err := s.Prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	q.events = nil
+	if err := s.TryWrite([]int16{17, -8}); err != nil {
+		t.Fatalf("first real block could not enqueue immediately: %v", err)
+	}
+	if !reflect.DeepEqual(q.events, []string{"check", "enqueue", "start"}) {
+		t.Fatalf("first real write: %v", q.events)
 	}
 }

@@ -1,0 +1,340 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"golang.org/x/net/websocket"
+	"mimac.local/mimac/internal/adapters/volcasr"
+	"mimac.local/mimac/internal/adapters/xiaomi"
+	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
+	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictationhistory"
+	"mimac.local/mimac/internal/platform/secretstore"
+	"mimac.local/mimac/internal/voicetools"
+)
+
+func TestVolcASRPluginAndCredentials(t *testing.T) {
+	host := &shell{voiceToolsState: voiceToolsState{tools: builtInVoiceTools()}}
+	var enabled []string
+	host.restoreVoiceTools(toolPreferences{Version: 1, Current: appleSpeechToolID, Enabled: []string{appleSpeechToolID}},
+		func(id string) error { enabled = append(enabled, id); return nil })
+	if !slices.Equal(enabled, []string{appleSpeechToolID}) || host.currentVoiceTool != appleSpeechToolID {
+		t.Fatal("restoring prior preferences enabled the cloud recognizer")
+	}
+	i := slices.IndexFunc(host.tools, func(tool *voiceTool) bool { return tool.id == openAISpeechToolID })
+	if i < 0 {
+		t.Fatal("cloud plugin not registered")
+	}
+	tool := host.tools[i]
+	if tool.active || !host.voicePluginVisible(tool) || !voiceToolUsesDirectText(tool) ||
+		tool.liveText != voiceToolLiveTextUnsupported || tool.discover == nil ||
+		tool.audioRouteFactory == nil || tool.requiredInputSource != nil || tool.voicePromptSuppressor != nil {
+		t.Fatal("unexpected streaming plugin registration")
+	}
+	path := filepath.Join(t.TempDir(), volcASRSettingsFilename)
+	cfg := volcasr.Config{Endpoint: "wss://example.test/recognize", ResourceID: "test-resource"}
+	if err := saveVolcASRConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := readVolcASRConfig(path); err != nil || saved != cfg {
+		t.Fatal("settings did not round-trip")
+	}
+	secrets := speechTestSecrets{}
+	creds := volcasr.Credentials{AppID: "test-app", AccessToken: "test-access"}
+	if err := writeVolcASRCredentials(secrets, cfg, creds); err != nil || len(secrets) != 1 {
+		t.Fatal("credential pair was not stored atomically")
+	}
+	if saved, err := readVolcASRCredentials(secrets, cfg); err != nil || saved != creds {
+		t.Fatal("credential pair did not round-trip")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(raw, []byte(creds.AppID)) || bytes.Contains(raw, []byte(creds.AccessToken)) {
+		t.Fatal("settings leaked credentials")
+	}
+	other := cfg
+	other.Endpoint += "/different"
+	if _, err := readVolcASRCredentials(secrets, other); !errors.Is(err, secretstore.ErrNotFound) {
+		t.Fatal("different endpoint inherited credentials")
+	}
+	modern := cfg
+	modern.AuthMode = volcasr.AuthAPIKey
+	if _, err := readVolcASRCredentials(secrets, modern); !errors.Is(err, secretstore.ErrNotFound) {
+		t.Fatal("the new authentication mode inherited legacy credentials")
+	}
+	apiKey := volcasr.Credentials{APIKey: "synthetic-volc-key"}
+	if err := writeVolcASRCredentials(secrets, modern, apiKey); err != nil || len(secrets) != 2 {
+		t.Fatal("API key did not get its own entry")
+	}
+	if saved, err := readVolcASRCredentials(secrets, cfg); err != nil || saved != creds {
+		t.Fatal("saving an API key replaced the legacy pair")
+	}
+	if err := writeVolcASRCredentials(secrets, cfg, volcasr.Credentials{}); err != nil || len(secrets) != 1 {
+		t.Fatal("credential pair was not deleted")
+	}
+	if saved, err := readVolcASRCredentials(secrets, modern); err != nil || saved != apiKey {
+		t.Fatal("removing the legacy pair removed the API key")
+	}
+	if err := os.WriteFile(path, []byte(`{"access_token":"unexpected"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readVolcASRConfig(path); !errors.Is(err, volcasr.ErrConfig) {
+		t.Fatal("settings accepted a secret field")
+	}
+}
+
+type volcASRTestSource struct{ *hostPCMSource }
+
+func (volcASRTestSource) Ready(context.Context) (int, error) { return 16000, nil }
+
+func TestVolcASRRouteStreamsDraftsAndSettlesHistory(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthLegacy) })
+	t.Run("api_key", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthAPIKey) })
+}
+
+func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode) {
+	const final = " 完整定稿。 "
+	const resource = "volc.seedasr.sauc.concurrent"
+	var upgrades atomic.Int32
+	serverDone := make(chan struct{})
+	srv := httptest.NewServer(websocket.Handler(func(ws *websocket.Conn) {
+		defer close(serverDone)
+		upgrades.Add(1)
+		_ = ws.SetDeadline(time.Now().Add(5 * time.Second))
+		headers := ws.Request().Header
+		if headers.Get("X-Api-Resource-Id") != resource || headers.Get("X-Api-Request-Id") == "" ||
+			headers.Get("X-Api-Connect-Id") != headers.Get("X-Api-Request-Id") {
+			t.Error("stream setup omitted the selected resource or tracking IDs")
+		}
+		if mode == volcasr.AuthAPIKey {
+			if headers.Get("X-Api-Key") != "test-asr-key" || headers.Get("X-Api-App-Key") != "" ||
+				headers.Get("X-Api-Access-Key") != "" || headers.Get("X-Api-Sequence") != "-1" {
+				t.Error("stream setup used incorrect API Key authentication")
+			}
+		} else if headers.Get("X-Api-App-Key") != "test-app" || headers.Get("X-Api-Access-Key") != "test-token" ||
+			headers.Get("X-Api-Key") != "" || headers.Get("X-Api-Sequence") != "" {
+			t.Error("stream setup used incorrect legacy authentication")
+		}
+		for _, want := range []byte{0x11, 0x21, 0x21, 0x23} {
+			var wire []byte
+			if err := websocket.Message.Receive(ws, &wire); err != nil || len(wire) < 12 || wire[1] != want {
+				t.Errorf("unexpected frame type or network error: want %02x, error %v", want, err)
+				return
+			}
+			seq := int32(binary.BigEndian.Uint32(wire[4:8]))
+			if want == 0x11 {
+				ack := []byte{0x11, 0x91, 0x10, 0, 0, 0, 0, 1, 0, 0, 0, 2, '{', '}'}
+				if err := websocket.Message.Send(ws, ack); err != nil {
+					t.Error(err)
+					return
+				}
+				continue
+			}
+			draft := "第一条草稿"
+			if seq == 3 {
+				draft = "第二条草稿"
+			}
+			flag := byte(0x91)
+			if want == 0x23 {
+				flag = 0x93
+				draft = final
+			}
+			payload := fmt.Appendf(nil, `{"result":{"text":%q}}`, draft)
+			frame := []byte{0x11, flag, 0x10, 0}
+			frame = binary.BigEndian.AppendUint32(frame, uint32(seq))
+			frame = binary.BigEndian.AppendUint32(frame, uint32(len(payload)))
+			if err := websocket.Message.Send(ws, append(frame, payload...)); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	source := newHostPCMSource()
+	editor := &transcriptTargetTestStub{}
+	host := &shell{}
+	tasks := make(chan func(), 8)
+	host.audioPost = func(fn func()) { tasks <- fn }
+	if err := host.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
+		t.Fatal("synthetic test opened HID")
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prefs := defaultHostPreferences()
+	prefs.ShowLiveText = true
+	prefs.KeepDictationText, prefs.KeepDictationAudio, prefs.CopyDictationToClipboard = true, false, false
+	host.preferencesState.value = prefs
+	host.historyJobs = newHistoryJobQueue()
+	tool := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", active: true, directText: true}
+	tool.setCloudSpeechProvider(seedProvider)
+	host.tools = []*voiceTool{tool}
+	host.currentVoiceTool = tool.id
+	host.liveAudio.toolID, host.liveAudio.generation = tool.id, 1
+	host.syncVoiceOverlay()
+	interim := &host.voiceOverlay.interim
+	if !interim.PartialsEnabled() {
+		t.Fatal("default direct recognition dots did not enable captions")
+	}
+	drafts := make(chan string, 2)
+	selection := cloudSpeechSelection{provider: seedProvider, seed: volcasr.Config{
+		Endpoint: "ws" + strings.TrimPrefix(srv.URL, "http"), ResourceID: resource, AuthMode: mode,
+	}}
+	keys := speechTestSecrets{}
+	creds := volcasr.Credentials{AppID: "test-app", AccessToken: "test-token"}
+	if mode == volcasr.AuthAPIKey {
+		creds = volcasr.Credentials{APIKey: "test-asr-key"}
+	}
+	if err := writeVolcASRCredentials(keys, selection.seed, creds); err != nil {
+		t.Fatal(err)
+	}
+	route, err := newVolcASRRoute(1,
+		func(context.Context, atvv.StreamKey) (audiosession.Source, error) {
+			return volcASRTestSource{source}, nil
+		},
+		func() error { return nil },
+		func(ctx context.Context) (localRecognizer, error) { return selection.open(ctx, keys) }, func() (transcriptTarget, error) { return editor, nil },
+		directRecognitionPartials{enabled: interim.PartialsEnabled, onPartial: func(token bridge.SessionToken, stable, tentative string) bool {
+			accepted := interim.publishProvider(token, stable, tentative)
+			if accepted {
+				drafts <- interim.Snapshot(token).Tentative
+			}
+			return accepted
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := route.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := route.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitXiaomiRoute(t, route.Ready)
+	host.audioResources = route.Prepare
+	host.audioResourcesBeforeStart = route.BeforeStart
+	host.audioResourcesDeliver = host.finalTranscriptDelivery(route.deliverFinalTranscript)
+	if err := host.plugins.Enable(audioSessionPlugin); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := host.plugins.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := route.BeforeStart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if upgrades.Load() != 0 {
+		t.Fatal("prearming opened a cloud connection")
+	}
+	press, token := beginTranscriptAudioSession(t, host)
+	runHostTask(t, tasks)
+	record, ok := host.audioSession.historyPresses.Load(token)
+	if !ok {
+		t.Fatal("session did not open a history workflow")
+	}
+	history := record.(*historyPress)
+	for i, want := range []string{"第一条草稿", "第二条草稿"} {
+		// The Runtime's source-read buffer is 320 samples at this sample rate.
+		blocks := 10
+		if i == 0 {
+			blocks++ // The adapter holds 20 ms for the final packet.
+		}
+		for range blocks {
+			select {
+			case source.samples <- make([]int16, 320):
+			case <-time.After(time.Second):
+				t.Fatal("PCM was not consumed")
+			}
+		}
+		select {
+		case got := <-drafts:
+			if got != want || history.middleSession().Projection().Draft != want {
+				t.Fatal("draft did not reach the token-bound subtitle feed")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("subtitle did not arrive while the button was held")
+		}
+		if len(editor.inserted()) != 0 {
+			t.Fatal("interim recognition wrote into the input target")
+		}
+	}
+	if err := host.coordinator.step(bridge.VoiceEnded(press)); err != nil {
+		t.Fatal(err)
+	}
+	runHostTask(t, tasks)
+	waitHostSignal(t, serverDone)
+	if upgrades.Load() != 1 || !slices.Equal(editor.inserted(), []string{final}) {
+		t.Fatalf("final delivery did not occur exactly once, audio error: %s", host.report.AudioError)
+	}
+	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runHistoryJobForTest(t, host.historyJobs, store)
+	row, err := store.Get(history.id)
+	if err != nil || row.Transcript != final || row.TranscriptSource != dictationhistory.TranscriptSourceProvider ||
+		row.ToolID != openAISpeechToolID {
+		t.Fatal("history lost the exact provider transcript or provenance")
+	}
+}
+
+func TestVolcASRSettingsProtectBothFields(t *testing.T) {
+	cfg, _ := (volcasr.Config{}).Normalize()
+	for _, dark := range []bool{false, true} {
+		for _, size := range []int{-1, 0, 1} {
+			t.Run(fmt.Sprintf("dark=%t/size=%d", dark, size), func(t *testing.T) {
+				a := appAppearance(dark, size)
+				selection := cloudSpeechSelection{provider: seedProvider, seed: cfg}
+				host := &shell{openAISpeechDraft: &openAISpeechSettingsDraft{original: selection, editing: selection}}
+				tool := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", systemArtwork: "waveform",
+					active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+				host.navigationSymbols = map[symbolKey]*ui.Bitmap{
+					{name: "chevron.up.chevron.down", dark: dark, size: accessoryIconSize}: nil,
+					{name: "waveform", dark: dark, size: settingsIconSize}:                 nil,
+					{name: "app", dark: dark, size: settingsIconSize}:                      nil,
+				}
+				view := ui.NewTesterWith(func(c *ui.Context) {
+					c.SetTheme(&a.theme)
+					ui.Column(c).FillWidth().Padding(spaceSM).Gap(spaceSM).Children(func() { host.selectedCloudSpeechSettings(c, a, tool) })
+				}, 300, 540, ui.TesterOptions{Dark: dark})
+				for _, label := range []string{"Endpoint", "App ID", "Access Token"} {
+					field, ok := view.AccessByRole(ui.RoleTextField, label)
+					if !ok || field.Offscreen || field.Bounds.W <= 0 || field.Bounds.W > 300 {
+						t.Fatalf("field %q is clipped or inaccessible: %+v", label, field)
+					}
+				}
+				for _, label := range []string{"App ID", "Access Token"} {
+					field, _ := view.AccessByRole(ui.RoleTextField, label)
+					view.ClickAt(field.Bounds.X+field.Bounds.W/2, field.Bounds.Y+field.Bounds.H/2)
+					view.Type("test-value")
+					field, _ = view.AccessByRole(ui.RoleTextField, label)
+					if strings.Contains(fmt.Sprint(field), "test-value") {
+						t.Fatalf("credential appeared in accessibility snapshot for %s", label)
+					}
+				}
+				if host.openAISpeechDraft.credentials != (volcasr.Credentials{AppID: "test-value", AccessToken: "test-value"}) {
+					t.Fatal("both protected inputs must accept editing")
+				}
+				saveSettingsEvidence(t, fmt.Sprintf("volc-asr-dark-%t-size-%d", dark, size), view)
+			})
+		}
+	}
+}

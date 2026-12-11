@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -32,21 +34,24 @@ func (s *shell) voiceToolArtwork(c *ui.Context, a appearance, tool *voiceTool) {
 // Cache only view assets. Discovery owns application identity and location;
 // MyGo asks the system for its icon without launching the application.
 func (s *shell) voiceToolIcon(tool *voiceTool) *ui.Bitmap {
-	cached := s.voiceToolIcons[tool.id]
-	if tool.busy {
-		if cached != nil {
-			return cached.bitmap
-		}
-		return nil
-	}
 	if s.voiceToolIcons == nil {
 		s.voiceToolIcons = make(map[string]*voiceToolIcon)
+	}
+	cached := s.voiceToolIcons[tool.id]
+	if tool.busy {
+		if cached == nil {
+			cached = &voiceToolIcon{bitmap: loadVoiceToolIcon("", tool.fallbackIconPNG)}
+			s.voiceToolIcons[tool.id] = cached
+		}
+		return cached.bitmap
 	}
 	if !tool.active {
 		if cached == nil {
 			cached = &voiceToolIcon{bitmap: loadVoiceToolIcon("", tool.fallbackIconPNG)}
 			s.voiceToolIcons[tool.id] = cached
-			s.locateVoiceToolIcon(tool, cached)
+			if s.onboarding.window == nil || s.onboarding.step != onboardingStepVoice {
+				s.locateVoiceToolIcon(tool, cached)
+			}
 		}
 		return cached.bitmap
 	}
@@ -90,7 +95,7 @@ func (s *shell) locateVoiceToolIcon(tool *voiceTool, icon *voiceToolIcon) {
 }
 
 func loadVoiceToolIcon(path string, fallback []byte) *ui.Bitmap {
-	if path != "" {
+	if filepath.IsAbs(path) && strings.EqualFold(filepath.Ext(path), ".app") {
 		if data, err := mygo.Shell.FileIcon(path, int(settingsIconSize*2)); err == nil {
 			if bitmap, err := ui.DecodeBitmap(data); err == nil {
 				return bitmap

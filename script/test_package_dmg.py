@@ -84,7 +84,7 @@ class PackageDMGTests(unittest.TestCase):
         package_dmg.validate_background_png(image)
 
         image.write_bytes(tiny_png(width=1, height=1))
-        with self.assertRaisesRegex(package_dmg.PackageError, "expected 1200x536"):
+        with self.assertRaisesRegex(package_dmg.PackageError, f"expected {package_dmg.BACKGROUND_WIDTH}x{package_dmg.BACKGROUND_HEIGHT}"):
             package_dmg.validate_background_png(image)
 
     def test_detaches_private_mount_after_copy_failure_and_cleans_work_directory(self):

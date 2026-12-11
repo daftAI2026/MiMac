@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prepare and close a recorded live speech acceptance run; never opens a mic.
 
-prepare uses build_and_run.sh, checks this connection, opens a task-owned text
+prepare builds the source lane or verifies a fixed Dev or installed Beta, opens a task-owned text
 fixture and starts passive observations. Only READY permits asking for a remote
 test. On BLOCKED follow its stage; do not keep asking the user to press again.
 finish stops the owned run, checks full reports and reports each boundary.
@@ -23,14 +23,40 @@ import time
 from inspect_voice_report import inspect as inspect_voice_report
 from acceptance_evidence import summarize_text_evidence, assess_utterance
 from acceptance_observer import run_observer
+from build_dev import launch_development, require_device_handoff
+from verify_app_bundle import verify
+from dev_bundle_path import development_bundle_path, legacy_development_bundle_path
 
 ROOT = Path(__file__).resolve().parent.parent
 CACHE = Path.home() / "Library/Caches/MiMac/live-acceptance"
 SOURCES = ROOT / "script/fixtures"
+INSTALLED_BETA = Path("/Applications/MiMac.app")
 TOOL_INPUT_SOURCES = {
     "voice-doubao": "com.bytedance.inputmethod.doubaoime.pinyin",
     "voice-wetype": "com.tencent.inputmethod.wetype.pinyin",
 }
+
+
+def fixed_dev_bundle(arch):
+    if arch not in ("arm64", "amd64"):
+        raise RuntimeError("unsupported Dev architecture")
+    return development_bundle_path(ROOT, arch)
+
+
+def verify_fixed_dev(receipt_path):
+    receipt = read(receipt_path)
+    arch = receipt["arch"]
+    bundle = fixed_dev_bundle(arch)
+    receipt_bundle = Path(receipt["bundle"])
+    legacy_bundle = legacy_development_bundle_path(ROOT, arch)
+    # A receipt made before the protected-folder redirect still proves the
+    # migrated cache bundle when every recorded payload hash matches it.
+    if receipt_bundle not in (bundle, legacy_bundle) or bundle.resolve(strict=True) != bundle:
+        raise RuntimeError("fixed Dev receipt does not identify this checkout's canonical bundle")
+    checked = verify(bundle, arch, development=True, require_audio_installer=True)
+    if checked["sha256"] != receipt["sha256"]:
+        raise RuntimeError("fixed Dev bundle differs from the verified receipt")
+    return bundle, arch
 
 
 def read(path):
@@ -50,6 +76,34 @@ def run(*args, **kwargs):
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def verify_installed_beta(manifest_path, bundle):
+    manifest = read(manifest_path)
+    contents = bundle / "Contents"
+    hashes = manifest["sha256"]
+    expected = {str(p.relative_to(contents)) for p in (contents / "Resources").glob("*.dylib")}
+    if not expected or manifest["native_libraries"] != len(expected) or expected != {p for p in hashes if p.endswith(".dylib")}:
+        raise RuntimeError("installed Beta native libraries differ from the release manifest")
+    if not {"Info.plist", "MacOS/MiMac"} <= hashes.keys():
+        raise RuntimeError("release manifest is missing the installed Beta identity files")
+    for name, sha in hashes.items():
+        payload = contents / name
+        if not payload.resolve().is_relative_to(contents.resolve()) or digest(payload) != sha:
+            raise RuntimeError(f"installed Beta differs from the release manifest: {name}")
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    for field, expected_value in {
+        "CFBundleIdentifier": "dev.mimac.app",
+        "CFBundleExecutable": "MiMac",
+        "CFBundleShortVersionString": manifest["version"],
+        "CFBundleVersion": manifest["build_number"],
+    }.items():
+        if info.get(field) != expected_value:
+            raise RuntimeError(f"installed Beta has a different {field}")
+    if manifest["source"]["revision"] != manifest["binary"]["revision"]:
+        raise RuntimeError("release manifest has mismatched source and executable revisions")
+    run("/usr/bin/codesign", "--verify", "--deep", "--strict", bundle, stderr=subprocess.STDOUT)
+    return manifest
 
 
 def exact_pids(executable):
@@ -112,6 +166,23 @@ def route_ready(log):
     return bool(events and "ready=true error=<nil>" in events[-1])
 
 
+def prepare_fixture(field, pid, source):
+    ready = command(field, "prepare")
+    if (ready.get("pid") == pid and ready.get("window_title") == "MiMac 语音验收"
+            and not ready.get("has_marked_text") and not ready.get("focused")):
+        # AppKit can publish the new frontmost PID before the new app has a
+        # key window. Observe our own window settling before reading its receipt.
+        def settled():
+            frame = command(field, "snapshot")
+            if frame.get("pid") != pid or frame.get("window_title") != "MiMac 语音验收":
+                raise RuntimeError("fixture identity changed during activation")
+            return frame.get("focused") and frame.get("app_active") and frame.get("frontmost_pid") == pid
+        wait_for(settled, 3)
+        ready = command(field, "prepare")
+    check_fixture(ready, pid, source, prepared=True)
+    return ready
+
+
 def validate_audio_target(value, pid, bundle_id):
     if value.get("reported_pid") != pid or value.get("running_input_status") != 0:
         raise RuntimeError("target audio identity/status is unverified")
@@ -125,8 +196,10 @@ def check_permission_snapshot(snapshot):
     if snapshot.get("status") != "ok" or snapshot.get("truncated"):
         raise RuntimeError("permission state is unverified: AX snapshot is incomplete")
     for node in snapshot.get("nodes", []):
-        if node.get("role") == "AXStaticText" and node.get("value") in ("需要输入监控权限", "需要辅助功能权限"):
-            raise RuntimeError("permission blocked: " + node["value"])
+        label_key = {"AXGroup": "description", "AXStaticText": "value"}.get(node.get("role"))
+        label = node.get(label_key)
+        if label in ("需要输入监控权限", "需要辅助功能权限"):
+            raise RuntimeError("permission blocked: " + label)
 
 
 def request_quit_once(directory, pid):
@@ -137,39 +210,95 @@ def request_quit_once(directory, pid):
         os.kill(pid, signal.SIGTERM)
 
 
+def planned_text_values(value):
+    if value is None:
+        return []
+    values = [value] if isinstance(value, str) else value
+    if not isinstance(values, (list, tuple)):
+        raise ValueError("expected text must be a sentence or a list of sentences")
+    result = list(values)
+    for text in result:
+        if not isinstance(text, str):
+            raise ValueError("expected text must be a sentence")
+        assess_utterance("", "", text)
+    return result
+
+
+def expected_texts_from_state(state):
+    # schema 1 runs stored one expected_text string; newer runs may store a list.
+    return planned_text_values(state.get("expected_texts", state.get("expected_text")))
+
+
 def prepare(args):
+    expected_texts = planned_text_values(getattr(args, "expected_text", None))
     CACHE.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="run-", dir=CACHE))
     stage = "preflight"
     state = {"schema": 1, "run": str(directory), "status": "PREPARING", "source_check": args.source_check,
-             "expected_text": getattr(args, "expected_text", None)}
+             "expected_text": "".join(expected_texts) if expected_texts else None}
+    if len(expected_texts) > 1:
+        state["expected_texts"] = expected_texts
     write(directory / "state.json", state)
     try:
         # Validate the written plan before building or touching any application.
-        assess_utterance("", None, state["expected_text"])
+        for expected_text in expected_texts:
+            assess_utterance("", "", expected_text)
         if sys.platform != "darwin":
             raise RuntimeError("macOS required")
-        tools = read(Path.home() / "Library/Application Support/MiMac/tools.json")
+        dev_receipt = getattr(args, "fixed_dev_receipt", None)
+        app_name = "MiMac Dev" if dev_receipt else "MiMac"
+        user_data = Path.home() / "Library/Application Support" / app_name
+        tools = read(user_data / "tools.json")
         tool = tools.get("current")
         if tool not in tools.get("enabled", []):
             raise RuntimeError("current voice tool is not enabled")
         expected_source = TOOL_INPUT_SOURCES.get(tool)
-        if tool not in [*TOOL_INPUT_SOURCES, "voice-apple-speech"]:
+        if tool not in [*TOOL_INPUT_SOURCES, "voice-apple-speech", "voice-hex-stream"]:
             raise RuntimeError("this tool has no acceptance contract yet")
         if tool in TOOL_INPUT_SOURCES and not args.target_pid:
             raise RuntimeError("--target-pid is required for input-method receiver evidence")
         if args.target_pid is not None and args.target_pid <= 0:
             raise RuntimeError("target PID must be positive")
+        beta_manifest_path = getattr(args, "installed_beta_manifest", None)
         backend = args.audio_backend
-        if tool in TOOL_INPUT_SOURCES and backend != "mimac-compat":
+        if dev_receipt and (beta_manifest_path or args.reuse_build or args.previous_run):
+            raise RuntimeError("fixed Dev cannot be combined with an installed Beta or source-build reuse")
+        if beta_manifest_path and (backend is not None or args.reuse_build or args.previous_run):
+            raise RuntimeError("installed Beta cannot use a backend override or source-build reuse")
+        if (not beta_manifest_path and tool in TOOL_INPUT_SOURCES and backend != "mimac-compat"
+                and not (dev_receipt and backend is None)):
             raise RuntimeError("input-method route requires explicit --audio-backend mimac-compat")
-        recovery = Path.home() / "Library/Application Support/MiMac/voice-mapping-recovery.plist"
+        recovery = user_data / "voice-mapping-recovery.plist"
         if recovery.exists():
             raise RuntimeError("disable the remote and finish its cleanup before building")
-        go = args.go or os.environ.get("MIMAC_GO", "go")
-        arch = run(go, "env", "GOARCH").strip()
-        bundle = ROOT / f"dist/darwin-{arch}/MiMac.app"
-        executable = bundle / "Contents/MacOS/MiMac"
+        if tool == "voice-hex-stream":
+            if args.target_pid is not None or args.audio_backend is not None:
+                raise RuntimeError("Hex uses its local stream, omit --target-pid and --audio-backend")
+            stage = "hex_engine_readiness"
+            # Reserve and immediately cancel an empty stream before taking the device.
+            # /capabilities alone is also true when the engine has no loaded model.
+            try:
+                run(args.go or os.environ.get("MIMAC_GO", "go"), "-C", ROOT, "run", "./script/fixtures/hex-ready", timeout=30,
+                    stderr=subprocess.STDOUT, env={**os.environ, "GOWORK": "off"})
+            except subprocess.CalledProcessError as error:
+                raise RuntimeError(error.output.strip() or "Hex readiness probe failed") from error
+            write(directory / "hex-before.json", {"empty_stream_created_and_cancelled": True})
+        if beta_manifest_path:
+            stage = "installed_beta_identity"
+            bundle = INSTALLED_BETA
+            if bundle != bundle.resolve():
+                raise RuntimeError("installed Beta path is not canonical")
+            beta_manifest = verify_installed_beta(beta_manifest_path, bundle)
+            write(directory / "release-manifest.json", beta_manifest)
+        elif dev_receipt:
+            stage = "fixed_dev_identity"
+            bundle, arch = verify_fixed_dev(dev_receipt)
+            require_device_handoff()
+        else:
+            go = args.go or os.environ.get("MIMAC_GO", "go")
+            arch = run(go, "env", "GOARCH").strip()
+            bundle = ROOT / f"dist/darwin-{arch}/MiMac.app"
+        executable = bundle / "Contents/MacOS" / app_name
         if args.reuse_build:
             if not args.previous_run:
                 raise RuntimeError("--reuse-build requires --previous-run to prove the fixed bundle is unchanged")
@@ -177,16 +306,30 @@ def prepare(args):
             for name, expected in previous["bundle"].items():
                 if digest(bundle / name) != expected:
                     raise RuntimeError(f"fixed bundle changed since previous run: {name}")
-        if bundle.exists() and not args.reuse_build:
+        if bundle.exists() and not args.reuse_build and not beta_manifest_path and not dev_receipt:
             stage = "backup"
             run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", bundle, directory / "previous-app.zip")
-        stage = "build"
-        environment = dict(os.environ, MIMAC_GO=go, MIMAC_RUN_STDOUT=str(directory / "stdout.log"), MIMAC_RUN_STDERR=str(directory / "stderr.log"))
+        stage = "installed_beta_launch" if beta_manifest_path else "build"
         with (directory / "build.log").open("w") as log:
-            app_arguments = ["--show-settings", "--audio-backend", backend, "--host-report", str(directory / "host.json"), "--voice-overlay-report", str(directory / "voice.json")]
+            app_arguments = ["--show-settings", "--host-report", str(directory / "host.json"), "--voice-overlay-report", str(directory / "voice.json")]
+            if not beta_manifest_path and (not dev_receipt or backend is not None):
+                app_arguments += ["--audio-backend", backend or ""]
             if args.source_check:
                 app_arguments += ["--source-check-report", str(directory / "source-check.json")]
-            if args.reuse_build:
+            if beta_manifest_path:
+                if exact_pids(executable):
+                    raise RuntimeError("quit the installed Beta before starting its acceptance run")
+                run("open", "-n", "--stdout", directory / "stdout.log", "--stderr", directory / "stderr.log", bundle, "--args", *app_arguments)
+            elif dev_receipt:
+                stage = "fixed_dev_launch"
+                if exact_pids(executable):
+                    raise RuntimeError("quit the already running Dev before starting the device test")
+                launch_development(
+                    bundle, ROOT, arch,
+                    ["-n", "--stdout", str(directory / "stdout.log"), "--stderr", str(directory / "stderr.log")],
+                    ["--device-access", *app_arguments], device_access=True,
+                )
+            elif args.reuse_build:
                 if exact_pids(executable):
                     raise RuntimeError("finish the previous App run before reusing its fixed binary")
                 stage = "fixed_bundle_verification"
@@ -194,9 +337,14 @@ def prepare(args):
                 subprocess.run([sys.executable, str(ROOT / "script/verify_app_bundle.py"), str(bundle), "--arch", arch], stdout=log, stderr=subprocess.STDOUT, check=True)
                 run("open", "-n", "--stdout", directory / "stdout.log", "--stderr", directory / "stderr.log", bundle, "--args", *app_arguments)
             else:
+                environment = dict(os.environ, MIMAC_GO=go, MIMAC_RUN_STDOUT=str(directory / "stdout.log"), MIMAC_RUN_STDERR=str(directory / "stderr.log"))
                 subprocess.run([str(ROOT / "script/build_and_run.sh"), "run", "--", *app_arguments], env=environment, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
         app_pid = wait_for(lambda: one_pid(executable))
         state.update(app_pid=app_pid, app_executable=str(executable), app_bundle=str(bundle), tool=tool, input_source=expected_source, target_pid=args.target_pid, audio_backend=backend)
+        if beta_manifest_path:
+            state.update(lane="installed-beta", release_revision=beta_manifest["source"]["revision"])
+        elif dev_receipt:
+            state.update(lane="fixed-dev", architecture=arch)
         write(directory / "state.json", state)  # Persist process ownership before further probes.
         stage = "freeze"
         source_files = run("git", "-C", ROOT, "ls-files", "-co", "--exclude-standard").splitlines()
@@ -204,7 +352,8 @@ def prepare(args):
             "head": run("git", "-C", ROOT, "rev-parse", "HEAD").strip(),
             "dirty": run("git", "-C", ROOT, "status", "--porcelain"),
             "sources": {name: digest(ROOT / name) for name in sorted(set(source_files)) if (ROOT / name).is_file()},
-            "bundle": {str(p.relative_to(bundle)): digest(p) for p in [executable, *sorted((bundle / "Contents/Resources").glob("*.dylib"))]},
+            "bundle": ({"Contents/" + name: sha for name, sha in beta_manifest["sha256"].items()} if beta_manifest_path else
+                       {str(p.relative_to(bundle)): digest(p) for p in [executable, *sorted((bundle / "Contents/Resources").glob("*.dylib"))]}),
             "app_pid": app_pid, "executable_inode": executable.stat().st_ino,
             "system": run("sw_vers"),
         })
@@ -229,7 +378,7 @@ def prepare(args):
         state.update(probe=str(probe), fixture_executable=str(host_exe), fixture_bundle=str(fixture))
         write(directory / "diagnostics.json", {"host_sha256": digest(host_exe), "probe_sha256": digest(probe), "compiled_sources": {p.name: digest(p) for p in frozen.glob("*.swift")}})
         stage = "permission_and_connection"
-        run(probe, app_pid, "press", "AXButton", "设备", timeout=8)
+        # --show-settings starts on Key Mapping, which owns the remote toggle.
         run(probe, app_pid, "press", "AXButton", "启用遥控器", timeout=8)
         permission_snapshot = json.loads(run(probe, app_pid, "snapshot", timeout=8))
         write(directory / "permission-check.json", permission_snapshot)
@@ -258,8 +407,7 @@ def prepare(args):
         state.update(fixture_pid=fixture_pid)
         write(directory / "state.json", state)
         wait_for(lambda: (field / "pid").exists())
-        ready = command(field, "prepare")
-        check_fixture(ready, fixture_pid, expected_source, prepared=True)
+        ready = prepare_fixture(field, fixture_pid, expected_source)
         if not route_ready((directory / "stderr.log").read_text()):
             raise RuntimeError("audio route changed during fixture preparation")
         state.update(fixture_pid=fixture_pid, field=str(field), baseline_text=ready["text"])
@@ -317,7 +465,12 @@ def fresh_target(rows, now):
     return row["target"]
 
 
-def assess(host, voice, baseline, final, timeline, expected_source, fixture_pid=None, target_timeline=None, expected_text=None):
+def assess(host, voice, baseline, final, timeline, expected_source, fixture_pid=None, target_timeline=None, expected_text=None, expected_texts=None, final_field=None, focus_through=None, expected_target_pid=None):
+    planned = planned_text_values(expected_texts if expected_texts is not None else expected_text)
+    if len(planned) > 1:
+        return assess_planned_sessions(host, voice, baseline, final, timeline, expected_source,
+                                       fixture_pid, target_timeline, planned, final_field, expected_target_pid)
+    expected_text = planned[0] if planned else None
     checks = {"normal_exit": host.get("normal_exit") is True, "keys_released": host.get("core", {}).get("pressed") == 0, "new_text": isinstance(final, str) and final.startswith(baseline) and len(final) > len(baseline)}
     sessions = voice.get("io", {}).get("sessions", [])
     checks["sessions_present"] = bool(sessions)
@@ -330,10 +483,14 @@ def assess(host, voice, baseline, final, timeline, expected_source, fixture_pid=
         commits = [row.get("time", 0) for row in timeline if row.get("time", 0) >= start and isinstance(row.get("field", {}).get("text"), str) and row["field"]["text"].startswith(baseline) and len(row["field"]["text"]) > len(baseline) and row["field"].get("has_marked_text") is False]
         if commits:
             end = max(end, min(commits))
+        if focus_through is not None:
+            end = max(end, focus_through)
         samples = [x for x in timeline if start - .3 <= x.get("time", 0) <= end + .3]
         times = sorted(x["time"] for x in samples)
         covers_interval = bool(times) and times[0] <= start + .3 and times[-1] >= end - .3 and all(b - a <= .5 for a, b in zip(times, times[1:]))
-        coverage.append(covers_interval and all(x.get("field", {}).get("focused") is True and x["field"].get("app_active") is True and x["field"].get("window_title") == "MiMac 语音验收" and x["field"].get("frontmost_pid") == x["field"].get("pid") and (fixture_pid is None or x["field"].get("pid") == fixture_pid) and (not expected_source or x["field"].get("input_source_id") == expected_source) and "error" not in x for x in samples))
+        losses = (row.get("field", {}).get("last_key_window_loss_time") for row in samples)
+        lost_key_window = any(isinstance(loss, (int, float)) and start <= loss <= end for loss in losses)
+        coverage.append(covers_interval and not lost_key_window and all(x.get("field", {}).get("focused") is True and x["field"].get("app_active") is True and x["field"].get("window_title") == "MiMac 语音验收" and x["field"].get("frontmost_pid") == x["field"].get("pid") and (fixture_pid is None or x["field"].get("pid") == fixture_pid) and (not expected_source or x["field"].get("input_source_id") == expected_source) and "error" not in x for x in samples))
     checks["session_focus_evidence"] = bool(coverage) and all(coverage)
     if expected_source:
         target_rows = timeline if target_timeline is None else target_timeline
@@ -353,6 +510,181 @@ def assess(host, voice, baseline, final, timeline, expected_source, fixture_pid=
     if expected_text is not None:
         checks["planned_text_complete"] = utterance["status"] == "PASS"
     return {"status": "PASS" if all(checks.values()) else "NOT_PASSED", "checks": checks, "utterance": utterance, "scope": "one planned voice session: actual text append, local audio acceptance, bounded sampled focus and cleanup; optional exact planned utterance, not every target-consumed sample, general ASR accuracy or Siri appearance"}
+
+
+def session_bounds(session):
+    return (dt.datetime.fromisoformat(session["first_started_at"]).timestamp(),
+            dt.datetime.fromisoformat(session["last_finished_at"]).timestamp())
+
+
+def timeline_time(row):
+    value = row.get("time", row.get("field", {}).get("time", 0))
+    if type(value) not in (int, float) or not math.isfinite(value):
+        return None
+    return value
+
+
+def committed_text(row):
+    field = row.get("field", {})
+    return (isinstance(field.get("text"), str)
+            and field.get("has_marked_text") is False
+            and field.get("status", "ok") == "ok")
+
+
+def committed_field_is_focused(field, expected_source, fixture_pid):
+    return (field.get("focused") is True and field.get("app_active") is True
+            and field.get("window_title") == "MiMac 语音验收"
+            and field.get("frontmost_pid") == field.get("pid")
+            and (fixture_pid is None or field.get("pid") == fixture_pid)
+            and (not expected_source or field.get("input_source_id") == expected_source))
+
+
+def session_target_pid_evidence(rows, session, expected_target_pid):
+    if expected_target_pid is None:
+        return False
+    start, end = session_bounds(session)
+    for row in rows:
+        query_start, query_end = target_interval(row)
+        target = row.get("target", {})
+        if (start <= query_start <= query_end <= end
+                and "error" not in row and row.get("status", "ok") == "ok"
+                and target.get("reported_pid") == expected_target_pid
+                and target.get("target_pid", expected_target_pid) == expected_target_pid):
+            return True
+    return False
+
+
+def assess_planned_sessions(host, voice, baseline, final, timeline, expected_source,
+                            fixture_pid, target_timeline, planned, final_field, expected_target_pid):
+    sessions = voice.get("io", {}).get("sessions", [])
+    voice_inspection = inspect_voice_report(voice)
+    checks = {
+        "normal_exit": host.get("normal_exit") is True,
+        "keys_released": host.get("core", {}).get("pressed") == 0,
+        "new_text": isinstance(final, str) and final.startswith(baseline) and len(final) > len(baseline),
+        "sessions_present": bool(sessions),
+        "planned_session_count_matches": len(sessions) == len(planned),
+        "audio_delivery": voice_inspection["local_delivery"] == "complete",
+    }
+    if sessions:
+        identities = [(s.get("generation"), s.get("session")) for s in sessions]
+        checks["distinct_same_generation_sessions"] = (
+            len(set(identities)) == len(sessions)
+            and len({generation for generation, _ in identities}) == 1
+        )
+        bounds = [session_bounds(session) for session in sessions]
+        checks["sessions_sequential"] = all(
+            bounds[index][0] <= bounds[index][1]
+            and (index + 1 == len(bounds) or bounds[index][1] <= bounds[index + 1][0])
+            for index in range(len(bounds))
+        )
+    else:
+        checks["distinct_same_generation_sessions"] = False
+        checks["sessions_sequential"] = False
+
+    utterances = []
+    previous_text = baseline
+    for index, expected in enumerate(planned):
+        if index >= len(sessions):
+            utterances.append({"index": index + 1, "status": "NOT_PASSED",
+                               "reason": "planned session is missing", "expected": expected})
+            continue
+        session = sessions[index]
+        start, end = session_bounds(session)
+        next_start = session_bounds(sessions[index + 1])[0] if index + 1 < len(sessions) else None
+        rows = []
+        for row in timeline:
+            stamp = timeline_time(row)
+            if stamp is not None and start - .3 <= stamp and (next_start is None or stamp < next_start):
+                rows.append(row)
+
+        checkpoint = None
+        if next_start is not None:
+            candidates = [row for row in rows if start <= timeline_time(row) < next_start and committed_text(row)]
+            if candidates:
+                checkpoint = max(candidates, key=timeline_time)
+            segment_final = checkpoint.get("field", {}).get("text") if checkpoint else None
+        else:
+            segment_final = final
+            if final_field and committed_text({"field": final_field}):
+                checkpoint = {"time": final_field.get("time", final_field.get("timestamp", 0)),
+                              "field": final_field}
+
+        session_report = {**voice, "io": {**voice.get("io", {}), "sessions": [session]}}
+        session_local = inspect_voice_report(session_report)["sessions"][0]
+        checkpoint_time = timeline_time(checkpoint) if checkpoint else None
+        segment = assess(host, session_report, previous_text, segment_final, rows,
+                         expected_source, fixture_pid, target_timeline, expected_text=expected,
+                         focus_through=checkpoint_time if next_start is not None else None)
+        focus_at_commit = bool(checkpoint) and committed_field_is_focused(
+            checkpoint.get("field", {}), expected_source, fixture_pid)
+        committed_before_next = (next_start is not None and (
+            checkpoint is not None
+            and timeline_time(checkpoint) is not None
+            and timeline_time(checkpoint) < next_start
+            and committed_text(checkpoint)
+            and focus_at_commit
+            and segment["utterance"]["status"] == "PASS"
+        ))
+        session_checks = segment.get("checks", {})
+        target_rows = timeline if target_timeline is None else target_timeline
+        target_pid_evidence = (session_target_pid_evidence(target_rows, session, expected_target_pid)
+                               if expected_source else "NOT_APPLICABLE")
+        utterance = {
+            "index": index + 1,
+            "session": session.get("session"),
+            "generation": session.get("generation"),
+            "status": "PASS" if segment["status"] == "PASS" and (next_start is None or committed_before_next) else "NOT_PASSED",
+            "actual_audio": session_local,
+            "target_route_evidence": (session_checks.get("target_route_evidence")
+                                      if expected_source else "NOT_APPLICABLE"),
+            "target_pid_evidence": target_pid_evidence,
+            "focus_evidence": session_checks.get("session_focus_evidence", False) and (next_start is None or focus_at_commit),
+            "committed_before_next_session": committed_before_next if next_start is not None else None,
+            "final_text_committed": (None if next_start is not None else (
+                final_field is not None and final_field.get("text") == final
+                and committed_text({"field": final_field})
+                and committed_field_is_focused(final_field, expected_source, fixture_pid)
+            )),
+            "text": segment["utterance"],
+            "checks": session_checks,
+        }
+        utterances.append(utterance)
+        if segment["utterance"]["status"] == "PASS" and isinstance(segment_final, str):
+            previous_text = segment_final
+        else:
+            # Do not let a later correct total append hide a missed prior boundary.
+            previous_text = segment_final if isinstance(segment_final, str) else previous_text
+
+    checks["session_audio_evidence"] = len(utterances) == len(planned) and all(
+        item.get("actual_audio", {}).get("local_delivery") == "complete"
+        and item.get("actual_audio", {}).get("source_samples", 0) > 0
+        for item in utterances
+    )
+    checks["session_focus_evidence"] = len(utterances) == len(planned) and all(
+        item.get("focus_evidence") is True for item in utterances
+    )
+    if expected_source:
+        checks["target_route_evidence"] = len(utterances) == len(planned) and all(
+            item.get("target_route_evidence") is True and item.get("target_pid_evidence") is True
+            for item in utterances
+        )
+    prior_utterances = utterances[:-1]
+    checks["committed_before_next_session"] = len(utterances) == len(planned) and all(
+        item.get("committed_before_next_session") is True for item in prior_utterances
+    )
+    checks["final_text_committed"] = bool(utterances) and utterances[-1].get("final_text_committed") is True
+    checks["planned_text_complete"] = len(utterances) == len(planned) and all(
+        item.get("text", {}).get("status") == "PASS" for item in utterances
+    )
+    return {
+        "status": "PASS" if all(checks.values()) else "NOT_PASSED",
+        "checks": checks,
+        "utterance": {"status": "PASS" if checks["planned_text_complete"] else "NOT_PASSED",
+                      "expected": planned, "scope": "each planned phrase is checked against its own session boundary"},
+        "planned_utterances": utterances,
+        "scope": "predeclared voice sessions: each session's source PCM delivery, target route when applicable, sampled focus, exact committed text before the next session and final append; not every target-consumed sample, general ASR accuracy or Siri appearance",
+    }
 
 
 def assess_source_diagnostic(diagnostic, voice):
@@ -422,8 +754,18 @@ def managed_run(directory):
         raise RuntimeError("run identity mismatch")
     if state.get("app_executable"):
         executable = Path(state["app_executable"]).resolve()
-        executable.relative_to((ROOT / "dist").resolve())
-        if executable.name != "MiMac" or executable.parent.name != "MacOS":
+        expected_name = "MiMac"
+        if state.get("lane") == "installed-beta":
+            if executable != INSTALLED_BETA / "Contents/MacOS/MiMac" or Path(state["app_bundle"]) != INSTALLED_BETA:
+                raise RuntimeError("unexpected installed Beta path")
+        elif state.get("lane") == "fixed-dev":
+            bundle = fixed_dev_bundle(state.get("architecture"))
+            expected_name = "MiMac Dev"
+            if executable != bundle / "Contents/MacOS" / expected_name or Path(state["app_bundle"]) != bundle:
+                raise RuntimeError("unexpected fixed Dev path")
+        else:
+            executable.relative_to((ROOT / "dist").resolve())
+        if executable.name != expected_name or executable.parent.name != "MacOS":
             raise RuntimeError("unexpected App executable")
     return directory, state
 
@@ -541,7 +883,11 @@ def finish(directory):
         timeline = [json.loads(line) for line in timeline_path.read_text().splitlines()] if timeline_path.exists() else []
         target_path = directory / "target-timeline.jsonl"
         target_timeline = [json.loads(line) for line in target_path.read_text().splitlines()] if target_path.exists() else None
-        result = assess(host, voice, state.get("baseline_text", ""), final.get("text") if final else None, timeline, state.get("input_source"), state.get("fixture_pid"), target_timeline, state.get("expected_text"))
+        planned = expected_texts_from_state(state)
+        result = assess(host, voice, state.get("baseline_text", ""), final.get("text") if final else None,
+                        timeline, state.get("input_source"), state.get("fixture_pid"), target_timeline,
+                        state.get("expected_text"), expected_texts=planned if len(planned) > 1 else None,
+                        final_field=final, expected_target_pid=state.get("target_pid"))
         result["checks"]["final_text_settled"] = final is not None and final.get("has_marked_text") is False
         if state.get("target_pid") and state.get("probe"):
             target = json.loads(run(state["probe"], state["target_pid"], "audio", timeout=3))
@@ -587,11 +933,13 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     p = commands.add_parser("prepare", help="build, verify and prepare; no microphone/shortcut")
     p.add_argument("--go")
-    p.add_argument("--expected-text", help="planned spoken sentence; finish checks the whole new text, ignoring punctuation/spacing only")
+    p.add_argument("--expected-text", action="append", help="planned spoken sentence; repeat once per intended press for a multi-session run")
     p.add_argument("--source-check", action="store_true", help="explicit in-memory same-source local ASR diagnostic on App exit; never writes PCM")
     p.add_argument("--reuse-build", action="store_true", help="verify/relaunch the existing stopped binary after permission refresh; never rebuild")
     p.add_argument("--previous-run", type=Path, help="previous run whose bundle SHA values must match for --reuse-build")
-    p.add_argument("--audio-backend", default="", choices=["", "mimac-compat"])
+    p.add_argument("--audio-backend", choices=["", "mimac-compat"])
+    p.add_argument("--installed-beta-manifest", type=Path, help="verify the installed app against this release manifest; never build or override its audio backend")
+    p.add_argument("--fixed-dev-receipt", type=Path, help="use the same verified Dev executable and its own settings for an explicit device handoff")
     p.add_argument("--target-pid", type=int)
     for action in ["observe", "finish", "status"]:
         commands.add_parser(action).add_argument("directory", type=Path)

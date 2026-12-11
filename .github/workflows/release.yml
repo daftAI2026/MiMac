@@ -3,6 +3,16 @@ name: Release preview
 on:
   workflow_dispatch:
     inputs:
+      preview_revision:
+        description: Two-digit candidate number for this Shanghai-minute Preview train
+        type: string
+        required: true
+        default: "00"
+      release_train:
+        description: Optional frozen Shanghai minute in YYYY.MM.DD.HH.MM form
+        type: string
+        required: false
+        default: ""
       build_only:
         description: Build and verify artifacts without creating a tag or release
         type: boolean
@@ -22,31 +32,34 @@ jobs:
     timeout-minutes: 60
     env:
       CGO_ENABLED: "0"
+      GOWORK: "off"
     steps:
-      - name: Freeze release date in Asia/Shanghai
-        id: release-date
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from datetime import datetime
-          from zoneinfo import ZoneInfo
-          import os
-
-          release_date = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y.%m.%d")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"date={release_date}\n")
-          PY
-
       - name: Check out full history and tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Freeze release train in Asia/Shanghai
+        id: release-train
+        env:
+          REQUESTED_TRAIN: ${{ inputs.release_train }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED_TRAIN" ]]; then
+            export MIMAC_RELEASE_TRAIN="$REQUESTED_TRAIN"
+          fi
+          release_train="$(python3 script/release_naming.py train)"
+          printf 'train=%s\n' "$release_train" >> "$GITHUB_OUTPUT"
+
       - name: Set up Go from go.mod
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+
+      - name: Set up pinned Rust compiler and Apple targets
+        run: rustc --version
 
       - name: Install DMG metadata dependencies
         run: |
@@ -57,11 +70,14 @@ jobs:
       - name: Test release version planner and component profiles
         run: |
           python3 script/release_version_test.py
+          python3 script/test_package_preview.py
           python3 script/test_verify_release.py
           python3 script/test_build_audio_compat.py
           python3 script/test_package_audio_component.py
           python3 script/test_package_dmg.py
           python3 script/test_build_voice_overlay.py
+          python3 script/test_native_display_compatibility.py
+          python3 script/test_native_display_lifecycle.py
           python3 script/test_verify_app_bundle_frame.py
           python3 script/test_inspect_voice_report.py
           python3 script/test_acceptance_evidence.py
@@ -91,12 +107,15 @@ jobs:
       - name: Prepare release version
         id: version
         env:
-          RELEASE_DATE: ${{ steps.release-date.outputs.date }}
-          BUILD_NUMBER: ${{ github.run_number }}
+          RELEASE_TRAIN: ${{ steps.release-train.outputs.train }}
+          PREVIEW_REVISION: ${{ inputs.preview_revision }}
         run: |
+          set -euo pipefail
+          [[ "$PREVIEW_REVISION" =~ ^[0-9]{2}$ ]] || { echo "Expected a Preview revision from 00 to 99" >&2; exit 2; }
           python3 script/release_version.py \
-            --date "$RELEASE_DATE" \
-            --build-number "$BUILD_NUMBER" \
+            --train "$RELEASE_TRAIN" \
+            --source-revision "$GITHUB_SHA" \
+            --preview-revision "$PREVIEW_REVISION" \
             --existing-releases "$RUNNER_TEMP/mimac-releases.json"
 
       - name: Build native settings libraries
@@ -117,48 +136,58 @@ jobs:
       - name: Build macOS amd64 app
         run: go tool mygo build -platform darwin/amd64 -skip-dmg -skip-notarize
 
-      - name: Verify release identities and native bundle contents
-        env:
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
-          BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
-          ASSET_STEM: ${{ steps.version.outputs.asset_stem }}
+      - name: Plan artifact names
+        id: names
         run: |
           set -euo pipefail
-          release_dir="$RUNNER_TEMP/mimac-release"
+          arm64="$(python3 script/release_naming.py stem arm64)"
+          amd64="$(python3 script/release_naming.py stem amd64)"
+          printf 'arm64=%s\namd64=%s\n' "$arm64" "$amd64" >> "$GITHUB_OUTPUT"
+
+      - name: Verify release identities and native bundle contents
+        env:
+          RELEASE_IDENTITY: ${{ steps.version.outputs.release_identity }}
+          ARM64_STEM: ${{ steps.names.outputs.arm64 }}
+          AMD64_STEM: ${{ steps.names.outputs.amd64 }}
+        run: |
+          set -euo pipefail
+          release_dir="$RUNNER_TEMP/mimac-release/$RELEASE_IDENTITY"
           mkdir -p "$release_dir"
           for arch in arm64 amd64; do
-            verify_args=("dist/darwin-$arch/MiMac.app" \
+            stem="$ARM64_STEM"
+            if [[ "$arch" == amd64 ]]; then stem="$AMD64_STEM"; fi
+            python3 script/verify_release.py "dist/darwin-$arch/MiMac.app" \
               --arch "$arch" --revision "$GITHUB_SHA" \
-              --version "$RELEASE_VERSION" --build-number "$BUILD_NUMBER" \
-              --component-profile core-only \
-              --output "$release_dir/MiMac-${ASSET_STEM}-darwin-${arch}.json")
-            python3 script/verify_release.py "${verify_args[@]}"
+              --release-identity "$RELEASE_IDENTITY" \
+              --component-profile core-only --output "$release_dir/$stem.json"
           done
 
       - name: Package apps, DMGs and checksums
         env:
-          ASSET_STEM: ${{ steps.version.outputs.asset_stem }}
+          RELEASE_IDENTITY: ${{ steps.version.outputs.release_identity }}
+          ARM64_STEM: ${{ steps.names.outputs.arm64 }}
+          AMD64_STEM: ${{ steps.names.outputs.amd64 }}
         run: |
           set -euo pipefail
-          release_dir="$RUNNER_TEMP/mimac-release"
-          mkdir -p "$release_dir"
-          arm64_zip="MiMac-${ASSET_STEM}-darwin-arm64.zip"
-          amd64_zip="MiMac-${ASSET_STEM}-darwin-amd64.zip"
-          ditto -c -k --sequesterRsrc --keepParent dist/darwin-arm64/MiMac.app "$release_dir/$arm64_zip"
-          ditto -c -k --sequesterRsrc --keepParent dist/darwin-amd64/MiMac.app "$release_dir/$amd64_zip"
-          python3 script/package_dmg.py dist/darwin-arm64/MiMac.app \
-            --output "$release_dir/MiMac-${ASSET_STEM}-darwin-arm64.dmg"
-          python3 script/package_dmg.py dist/darwin-amd64/MiMac.app \
-            --output "$release_dir/MiMac-${ASSET_STEM}-darwin-amd64.dmg"
+          release_dir="$RUNNER_TEMP/mimac-release/$RELEASE_IDENTITY"
+          for arch in arm64 amd64; do
+            stem="$ARM64_STEM"
+            if [[ "$arch" == amd64 ]]; then stem="$AMD64_STEM"; fi
+            bundle="dist/darwin-$arch/MiMac.app"
+            ditto -c -k --sequesterRsrc --keepParent "$bundle" "$release_dir/$stem.zip"
+            python3 script/package_dmg.py "$bundle" --output "$release_dir/$stem.dmg"
+            hdiutil verify "$release_dir/$stem.dmg"
+          done
           cd "$release_dir"
-          shasum -a 256 "$arm64_zip" "$amd64_zip" \
-            "MiMac-${ASSET_STEM}-darwin-arm64.dmg" "MiMac-${ASSET_STEM}-darwin-amd64.dmg" \
-            "MiMac-${ASSET_STEM}-darwin-arm64.json" "MiMac-${ASSET_STEM}-darwin-amd64.json" > SHA256SUMS
+          shasum -a 256 "$ARM64_STEM.dmg" > "$ARM64_STEM.dmg.sha256"
+          shasum -a 256 "$AMD64_STEM.dmg" > "$AMD64_STEM.dmg.sha256"
+          shasum -a 256 "$ARM64_STEM.zip" "$ARM64_STEM.dmg" "$ARM64_STEM.json" \
+            "$AMD64_STEM.zip" "$AMD64_STEM.dmg" "$AMD64_STEM.json" > "MiMacPreview.sha256"
 
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: MiMac-${{ steps.version.outputs.asset_stem }}-${{ github.run_id }}
+          name: ${{ steps.version.outputs.release_identity }}
           path: ${{ runner.temp }}/mimac-release/
           if-no-files-found: error
           retention-days: 7
@@ -168,10 +197,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
-          RELEASE_TITLE: ${{ steps.version.outputs.release_title }}
+          RELEASE_IDENTITY: ${{ steps.version.outputs.release_identity }}
         run: |
           set -euo pipefail
-          release_dir="$RUNNER_TEMP/mimac-release"
+          release_dir="$RUNNER_TEMP/mimac-release/$RELEASE_IDENTITY"
           cat > "$release_dir/RELEASE-NOTES.txt" <<'EOF'
           Preview build: ad hoc signed and not notarized; this is not a Developer ID distribution.
 
@@ -179,7 +208,7 @@ jobs:
           This preview uses the core-only profile. A separate Siri glass profile requires the recorded private ABI host gate; its inclusion does not establish runtime compatibility on every Mac.
           EOF
           gh release create "$RELEASE_TAG" \
-            --title "$RELEASE_TITLE" \
+            --title "$RELEASE_IDENTITY" \
             --notes-file "$release_dir/RELEASE-NOTES.txt" \
             --draft \
             --prerelease \
@@ -187,4 +216,4 @@ jobs:
             "$release_dir"/*.zip \
             "$release_dir"/*.dmg \
             "$release_dir"/*.json \
-            "$release_dir/SHA256SUMS"
+            "$release_dir"/*.sha256

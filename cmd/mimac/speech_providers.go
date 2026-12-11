@@ -1,0 +1,221 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"net/url"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/adapters/volcasr"
+)
+
+type speechProvider struct {
+	name, key, endpoint, model string
+	protocol                   openaispeech.Protocol
+}
+
+var (
+	openAIProvider  = speechProvider{"OpenAI", "openai", openaispeech.DefaultBaseURL, openaispeech.DefaultModel, ""}
+	groqProvider    = speechProvider{"Groq", "groq", "https://api.groq.com/openai/v1", "whisper-large-v3-turbo", ""}
+	siliconProvider = speechProvider{"硅基流动 SenseVoice", "siliconflow", "https://api.siliconflow.cn/v1",
+		"FunAudioLLM/SenseVoiceSmall", ""}
+	deepgramProvider = speechProvider{"Deepgram", "deepgram", openaispeech.DeepgramBaseURL,
+		openaispeech.DeepgramDefaultModel, openaispeech.ProtocolDeepgram}
+	elevenLabsProvider = speechProvider{"ElevenLabs", "elevenlabs", openaispeech.ElevenLabsBaseURL,
+		openaispeech.ElevenLabsDefaultModel, openaispeech.ProtocolElevenLabs}
+	qwenProvider = speechProvider{"阿里云百炼", "aliyun-qwen", openaispeech.QwenBaseURL,
+		openaispeech.QwenDefaultModel, openaispeech.ProtocolQwen}
+	funASRProvider = speechProvider{"阿里云百炼 Fun-ASR", "aliyun-fun", openaispeech.FunASRBaseURL,
+		openaispeech.FunASRDefaultModel, openaispeech.ProtocolFunASR}
+	seedProvider    = speechProvider{volcASRToolName, "seed", volcasr.DefaultEndpoint, volcasr.DefaultResourceID, ""}
+	customProvider  = speechProvider{name: "自定义 OpenAI 兼容", key: "custom"}
+	speechProviders = [...]speechProvider{seedProvider, qwenProvider, funASRProvider, siliconProvider,
+		elevenLabsProvider, deepgramProvider, openAIProvider, groqProvider, customProvider}
+)
+
+func (p speechProvider) dashScope() bool { return p == qwenProvider || p == funASRProvider }
+
+func (p speechProvider) vendor() speechProvider {
+	if p.dashScope() {
+		return qwenProvider
+	}
+	return p
+}
+
+func (p speechProvider) vendorLabel() string {
+	if p == seedProvider {
+		return "火山引擎"
+	}
+	return p.vendor().name
+}
+
+func batchSpeechProvider(cfg openaispeech.Config) speechProvider {
+	endpoint := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	for _, provider := range speechProviders {
+		if provider != seedProvider && provider.protocol == cfg.Protocol &&
+			(cfg.Protocol != "" || (provider.endpoint == endpoint && endpoint != "")) {
+			return provider
+		}
+	}
+	return customProvider
+}
+
+type speechModelOption struct {
+	label, id    string
+	compactLabel string
+}
+
+func (p speechProvider) models() []speechModelOption {
+	switch p {
+	case openAIProvider:
+		return []speechModelOption{
+			{label: "GPT-Transcribe", id: p.model},
+			{label: "GPT-4o Transcribe（旧版）", id: "gpt-4o-transcribe", compactLabel: "GPT-4o"},
+			{label: "GPT-4o mini Transcribe（旧版）", id: "gpt-4o-mini-transcribe", compactLabel: "GPT-4o mini"},
+			{label: "Whisper（旧版）", id: "whisper-1"},
+		}
+	case groqProvider:
+		return []speechModelOption{
+			{label: "Whisper Large v3 Turbo", id: p.model, compactLabel: "Whisper Turbo"},
+			{label: "Whisper Large v3", id: "whisper-large-v3", compactLabel: "Whisper v3"},
+		}
+	case siliconProvider:
+		return []speechModelOption{{label: "SenseVoiceSmall", id: p.model}, {label: "TeleSpeechASR", id: "TeleAI/TeleSpeechASR"}}
+	case deepgramProvider:
+		return []speechModelOption{{label: "Nova-3", id: p.model}, {label: "Nova-2", id: "nova-2"}}
+	case elevenLabsProvider:
+		return []speechModelOption{{label: "Scribe V2", id: p.model}}
+	case qwenProvider:
+		return []speechModelOption{{label: "Qwen3-ASR-Flash", id: p.model, compactLabel: "Qwen3 Flash"}}
+	case funASRProvider:
+		return []speechModelOption{{label: "Fun-ASR-Flash（2026-06-15）", id: p.model, compactLabel: "Fun-ASR Flash"}}
+	default:
+		return nil
+	}
+}
+
+func (p speechProvider) languages(model string) string {
+	if p != customProvider && p != seedProvider {
+		known := false
+		for _, option := range p.models() {
+			known = known || option.id == model
+		}
+		if !known {
+			return "以自定义模型为准"
+		}
+	}
+	switch p {
+	case seedProvider:
+		return "中文、英语"
+	case qwenProvider:
+		return "多语，含普通话、粤语、英语"
+	case funASRProvider:
+		return "多语，含中文方言和英语"
+	case siliconProvider:
+		if model == "TeleAI/TeleSpeechASR" {
+			return "中文及方言"
+		}
+		return "普通话、粤语、英语、日语、韩语"
+	case deepgramProvider:
+		if model == "nova-2" {
+			return "多语，中文可单独指定"
+		}
+		return "多语，含普通话、粤语和英语"
+	case elevenLabsProvider, openAIProvider, groqProvider:
+		return "多语，含中文、英语"
+	default:
+		return "以接口和模型为准"
+	}
+}
+
+const (
+	dashScopeBeijing   = "中国（北京）"
+	dashScopeSingapore = "新加坡"
+	dashScopeVirginia  = "美国（弗吉尼亚）"
+	dashScopeCustom    = "自定义"
+)
+
+func dashScopeRegion(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return dashScopeCustom
+	}
+	host := strings.ToLower(u.Hostname())
+	switch {
+	case host == "dashscope.aliyuncs.com", strings.HasSuffix(host, ".cn-beijing.maas.aliyuncs.com"):
+		return dashScopeBeijing
+	case host == "dashscope-intl.aliyuncs.com", strings.HasSuffix(host, ".ap-southeast-1.maas.aliyuncs.com"):
+		return dashScopeSingapore
+	case host == "dashscope-us.aliyuncs.com", strings.HasSuffix(host, ".us-east-1.maas.aliyuncs.com"):
+		return dashScopeVirginia
+	default:
+		return dashScopeCustom
+	}
+}
+
+func (p speechProvider) dashScopeEndpoint(region string) string {
+	switch region {
+	case dashScopeSingapore:
+		return strings.Replace(p.endpoint, "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", 1)
+	case dashScopeVirginia:
+		if p == qwenProvider {
+			return strings.Replace(p.endpoint, "dashscope.aliyuncs.com", "dashscope-us.aliyuncs.com", 1)
+		}
+	}
+	return p.endpoint
+}
+
+func (p speechProvider) dashScopeSwitchEndpoint(previous string) string {
+	region := dashScopeRegion(previous)
+	if region == dashScopeCustom || (region == dashScopeVirginia && p != qwenProvider) {
+		return p.endpoint
+	}
+	old, _ := url.Parse(previous)
+	if old.Scheme != "https" {
+		return p.dashScopeEndpoint(region)
+	}
+	next, _ := url.Parse(p.endpoint)
+	next.Host = old.Host
+	return next.String()
+}
+
+func (p speechProvider) batchConfig(previous openaispeech.Config) openaispeech.Config {
+	if p == batchSpeechProvider(previous) {
+		return previous
+	}
+	// An existing fallback opt-in applies to its original endpoint only.
+	return openaispeech.Config{
+		BaseURL: p.endpoint, Model: p.model, Protocol: p.protocol, Timeout: previous.Timeout,
+		MaxAudioBytes: previous.MaxAudioBytes,
+	}
+}
+
+// Keep existing accounts byte-for-byte compatible. Native batch protocols
+// get their own scope even when configured to use an identical URL.
+func speechEndpointAccount(endpoint, scope string) string {
+	if scope != "" {
+		endpoint = scope + "\x00" + endpoint
+	}
+	digest := sha256.Sum256([]byte(endpoint))
+	return hex.EncodeToString(digest[:])
+}
+
+func speechProviderMenu(c *ui.Context, a appearance, current speechProvider, disabled bool, indicator *ui.Bitmap, choose func(speechProvider)) {
+	current = current.vendor()
+	appMenuButton(c, a, current.vendorLabel(), disabled, indicator, func(menu *ui.Menu) {
+		for _, provider := range speechProviders {
+			if provider != provider.vendor() {
+				continue
+			}
+			if provider == qwenProvider || provider == customProvider {
+				menu.Separator()
+			}
+			if menu.Item(provider.vendorLabel()).Checked(provider == current).Chosen() && provider != current && !disabled {
+				choose(provider)
+				c.Invalidate()
+			}
+		}
+	}).Label("选择供应商").FillWidth()
+}

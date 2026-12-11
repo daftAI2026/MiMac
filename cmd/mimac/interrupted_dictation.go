@@ -1,0 +1,273 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"sync"
+
+	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/textoutput"
+	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictationhistory"
+)
+
+// The menu owns the result separately from live dictation. A later successful
+// press can finish while this older, interrupted recording is being transcribed.
+type interruptedDictation struct {
+	history     *historyPress
+	cancel      context.CancelFunc
+	text        string
+	toolID      string
+	token       bridge.SessionToken
+	origin      recoverySelectionObserver
+	originClose sync.Once
+	inserted    bool
+	superseded  bool
+}
+
+func (j *interruptedDictation) closeOrigin() {
+	if j != nil {
+		j.originClose.Do(func() {
+			if j.origin != nil {
+				_ = j.origin.Close()
+			}
+		})
+	}
+}
+
+const recoveredDictationAvailable = "中断的听写已恢复，可从菜单栏复制"
+
+func interruptedRecoveryEligible(toolID string, left bool, identity editorIdentityClassification) bool {
+	if toolID == wetypeVoiceToolID {
+		// The confirmed WeType early receiver stop is enough to preserve and
+		// transcribe complete source PCM. Automatic insertion has stricter checks.
+		return true
+	}
+	return left || identity == editorIdentitySwitched
+}
+
+func (s *shell) forgetInterruptedDictation() {
+	if previous := s.interruptedDictation; previous != nil {
+		if previous.cancel != nil {
+			previous.cancel()
+		}
+		previous.closeOrigin()
+		s.interruptedDictation = nil
+		if s.voiceStartBlocked == recoveredDictationAvailable {
+			s.voiceStartBlocked = ""
+		}
+	}
+}
+
+func (s *shell) supersedeInterruptedDictation() {
+	if s != nil && s.interruptedDictation != nil && !s.interruptedDictation.inserted {
+		s.interruptedDictation.superseded = true
+	}
+}
+
+func (c *liveAudioConnection) takeInterruptedOrigin(token bridge.SessionToken) recoverySelectionObserver {
+	if c == nil {
+		return nil
+	}
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	if c.closing || c.isClosed {
+		return nil
+	}
+	if route, ok := c.route.(interface {
+		takeInterruptedOrigin(bridge.SessionToken) recoverySelectionObserver
+	}); ok {
+		return route.takeInterruptedOrigin(token)
+	}
+	return nil
+}
+
+// Audio host owns the original observer only after the receiver has stopped.
+// Normal presses keep using the route's existing editor-reconnect lifecycle.
+type interruptedFocusWatch struct {
+	token  bridge.SessionToken
+	origin recoverySelectionObserver
+	stop   func() bool
+}
+
+func (w *interruptedFocusWatch) start(token bridge.SessionToken, origin recoverySelectionObserver, observe func(int32) func() bool) {
+	if origin == nil {
+		return
+	}
+	w.close()
+	w.token, w.origin = token, origin
+	if pid := origin.CapturedProcessID(); pid > 0 && observe != nil {
+		w.stop = observe(pid)
+	}
+}
+
+func (w *interruptedFocusWatch) close() {
+	if w.stop != nil {
+		w.stop()
+	}
+	if w.origin != nil {
+		_ = w.origin.Close()
+	}
+	*w = interruptedFocusWatch{}
+}
+
+func (w *interruptedFocusWatch) take(token bridge.SessionToken) (recoverySelectionObserver, bool) {
+	if w.origin == nil || w.token != token {
+		return nil, false
+	}
+	left := w.stop != nil && w.stop()
+	origin := w.origin
+	*w = interruptedFocusWatch{}
+	return origin, left
+}
+
+func transcribeWithInstalledModel(ctx context.Context, rate int, samples []int16) (string, error) {
+	resources, err := mygo.App.Path(mygo.PathResources)
+	if err != nil {
+		return "", err
+	}
+	locale, err := selectedAppleSpeechRouteLocale()
+	if err != nil {
+		return "", err
+	}
+	return transcribeInterruptedLocally(ctx, filepath.Join(resources, "libMiMacSpeech.dylib"), locale, rate, samples)
+}
+
+func (s *shell) finishInterruptedPress(host *audioSessionHost, state bridge.Snapshot, token bridge.SessionToken,
+	history *historyPress, completion audiosession.Completion, post func(func())) {
+	origin, left := host.interruptedFocus.take(token)
+	if !s.acceptInterruptedRecording(completion, state) || (history != nil && history.relay != nil) ||
+		completion.CleanupFailed || !errors.Is(completion.Err, errCompatReceiverStopped) {
+		if origin != nil {
+			_ = origin.Close()
+		}
+		return
+	}
+	canDeliver := func() bool {
+		return origin != nil && interruptedRecoveryEligible(host.toolID, left, origin.ClassifyCurrentField())
+	}
+	s.recoverInterruptedDictationForTool(host.toolID, history, completion.ReceiverPCM, origin, canDeliver, s.dictationFallback(), post)
+}
+
+func (s *shell) recoverInterruptedDictation(recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, switched func() bool,
+	transcribe func(context.Context, int, []int16) (string, error), post func(func())) {
+	s.recoverInterruptedDictationForTool("", nil, recording, origin, switched,
+		func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
+			text, err := transcribe(ctx, rate, samples)
+			return dictationFinal{text: text, recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, err
+		}, post)
+}
+
+func (s *shell) recoverInterruptedDictationForTool(toolID string, history *historyPress, recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, canDeliver func() bool,
+	transcribe dictationFallbackRecognizer, post func(func())) {
+	// The caller has admitted a complete recording. The worker owns its copy
+	// while the menu may concurrently save or replace its original.
+	saveText := history != nil && history.token == recording.Token && history.id != "" && history.text &&
+		s.preferencesState.value.KeepDictationText && history.textEpoch == s.historyTextEpoch
+	if origin == nil && !saveText {
+		return
+	}
+	audio, _ := snapshotInterruptedRecording(recording)
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &interruptedDictation{history: history, cancel: cancel, toolID: toolID, token: recording.Token, origin: origin}
+	s.interruptedDictation = job
+	gate := s.dictationRecoveryGate()
+	token := recording.Token
+	go func() {
+		defer clear(audio.samples)
+		defer cancel()
+		deliver := canDeliver != nil && canDeliver()
+		if (!saveText && !deliver) || ctx.Err() != nil {
+			job.closeOrigin()
+			return
+		}
+		final, err := transcribeRecordedDictation(ctx, gate, audio, dictationhistory.TranscriptSourceFallback, transcribe)
+		if ctx.Err() != nil {
+			job.closeOrigin()
+			return
+		}
+		post(func() {
+			if s.closing {
+				job.closeOrigin()
+				return
+			}
+			traceAudioSession(token.Device().Generation(), 0, token.ID(), "interrupted_fallback_transcription", err)
+			if err != nil || !s.publishDictationFinal(job.token, job.history, final) {
+				job.closeOrigin()
+				return
+			}
+			defer s.keepFinalOnClipboard(job.history, final.text)
+			if s.interruptedDictation != job || !deliver {
+				job.closeOrigin()
+				return
+			}
+			if !job.superseded && s.insertInterruptedResult(job, final.text) {
+				job.inserted = true
+				job.text = ""
+				if s.voiceStartBlocked == interruptedRecordingAvailable || s.voiceStartBlocked == recoveredDictationAvailable {
+					s.voiceStartBlocked = ""
+				}
+			} else {
+				job.text = final.text
+				if s.voiceStartBlocked == interruptedRecordingAvailable {
+					s.voiceStartBlocked = recoveredDictationAvailable
+				}
+			}
+			job.closeOrigin()
+			s.invalidateDeviceView()
+		})
+	}()
+}
+
+func (s *shell) insertInterruptedResult(job *interruptedDictation, text string) bool {
+	if s == nil || job == nil || text == "" || s.coordinator == nil || s.coordinator.core == nil {
+		return false
+	}
+	state := s.coordinator.core.Snapshot()
+	if state.HasSession && state.Session.Token != job.token {
+		return false
+	}
+	if job.origin == nil {
+		return false
+	}
+	origin, ok := job.origin.(interface {
+		CapturedTarget() *textoutput.DictationTarget
+	})
+	if !ok || origin.CapturedTarget() == nil {
+		return false
+	}
+	if job.toolID == wetypeVoiceToolID {
+		if !origin.CapturedTarget().HasVerifiedEmptyField() {
+			return false
+		}
+		target, err := textoutput.CaptureFocusedDictationTargetWithEmptyFieldEvidence()
+		if err != nil {
+			if target != nil {
+				_ = target.Close()
+			}
+			return false
+		}
+		defer target.Close()
+		switch textoutput.CompareDictationTargets(origin.CapturedTarget(), target) {
+		case textoutput.DictationFieldSame:
+			return textoutput.InsertInSameVerifiedEmptyField(origin.CapturedTarget(), target, text) == nil
+		case textoutput.DictationFieldSwitched:
+			return textoutput.InsertInDifferentVerifiedEmptyField(origin.CapturedTarget(), target, text) == nil
+		default:
+			return false
+		}
+	}
+	target, err := textoutput.CaptureFocusedDictationTarget()
+	if err != nil || target == nil {
+		if target != nil {
+			_ = target.Close()
+		}
+		return false
+	}
+	defer target.Close()
+	// Compare the original and destination snapshots directly. Do not sample a
+	// third focus state between capture and write; the target checks itself again.
+	return textoutput.InsertInDifferentCapturedField(origin.CapturedTarget(), target, text) == nil
+}

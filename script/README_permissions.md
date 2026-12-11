@@ -9,7 +9,13 @@
 
 Dev remains a local `.app` bundle so macOS can identify its permissions; it is not a distributed DMG or release artifact. Only the daily/Beta lane is packaged for users.
 
-Beta uses the daily identity so its preferences and permissions carry across upgrades when macOS accepts the code identity. It is not a third testing identity. Dev permissions do not authorize the daily app, or vice versa; an ad-hoc rebuild may require revalidation even when the Bundle ID stays the same. Never rename a Dev bundle to make it a daily package.
+When a checkout is under `~/Desktop`, `~/Documents`, or `~/Downloads`, Dev output is redirected to `~/Library/Caches/MiMac/dev-builds/<sha256-of-canonical-checkout-root>/.mygo/dev`. The architecture and `MiMac Dev.app` remain below that suffix. This path is stable for the same checkout; build, Launch Services registration, stale-record inspection, and fixed-Dev voice acceptance all resolve it through `script/dev_bundle_path.py`. Other checkout locations keep the local `.mygo/dev` output.
+
+To move an existing Dev bundle into that cache path, copy the bundle without changing its contents or signature, then run `script/verify_app_bundle.py` against the cache bundle and save the resulting receipt beside it. The app bytes and SHA values remain unchanged; a pre-migration receipt whose `bundle` field exactly names this checkout's former `.mygo/dev` path remains usable after its payload hashes match the cache bundle. New builds write a receipt with the cache path. Do not re-sign solely because the bundle moved.
+
+Beta uses the daily identity so its preferences and permissions carry across upgrades when macOS accepts the code identity. It is not a third testing identity. Dev launches select the fixed checkout bundle as the Launch Services default for `dev.mimac.app.dev`, so system Quit & Reopen cannot select a retired worktree copy. The builder removes only known local duplicate Dev registrations, preserves their files and the daily identity, and verifies that only the selected URL is registered before launch. An out-of-scope duplicate stops with its exact path.
+
+Dev permissions do not authorize the daily app, or vice versa; an ad-hoc rebuild may require revalidation even when the Bundle ID stays the same. Never rename a Dev bundle to make it a daily package.
 
 ## Build, test and package
 
@@ -17,22 +23,68 @@ Beta uses the daily identity so its preferences and permissions carry across upg
 2. Inspect the Dev UI with `script/build_and_run.sh --dev run -- --show-settings`. Its permission guide identifies the Dev app and manages only that bundle’s own TCC permissions. A read-only probe, an explicit grant request or opening the matching System Settings page does not acquire a device, send keys or record audio, so those actions may coexist with daily use. Do not refresh daily permissions to make a Dev test pass.
 3. Hardware testing is a serial handoff: finish the daily session and stop the daily app, then use `script/build_and_run.sh --dev run -- --device-access`. The launcher and app check the daily process and recovery ownership. After a test, release the remote and quit Dev before returning to daily use. Separate Bundle IDs do not isolate the same Bluetooth device, global input source or audio route.
 4. For a daily source build, use `script/build_and_run.sh`. Its identity check must pass before building and its bundle verification must pass before launch. Do not bypass a same-ID duplicate warning by resetting permissions.
-5. Use a dedicated Python environment installed from `script/requirements-packaging.txt` for DMG packaging; the selected interpreter must provide both metadata dependencies before any image is created or mounted. For a Beta artifact, freeze a clean source commit, prepare the date/build version with `release_version.py`, build through MyGo, then run `verify_release.py` for the chosen component profile. Package only that verified daily `MiMac.app` with `package_dmg.py`, keeping the JSON manifest and SHA256 alongside the DMG. The single centered app is the double-click installation entry; no Applications drag target is shown. Do not package a Dev app as Beta or replace `/Applications/MiMac.app` merely to verify an archive.
-6. Before any live test, bind the actual PID, canonical bundle path, Bundle ID, executable and native-library hashes. `live_acceptance.py prepare/finish` currently supports the daily source-build lane only: it resolves daily configuration and `dist/.../MiMac.app`, and may invoke the daily builder. Do not use it to test a Dev or installed Beta binary. Dev and Beta artifact tests must explicitly bind their own paths and avoid launching another lane; a successful source-build test is not artifact acceptance. Notify a tester only after the selected lane has verified current permissions, route, target and focus. A green System Settings toggle or a different build’s earlier result is not current capability evidence.
+5. Use a dedicated Python environment installed from `script/requirements-packaging.txt` for DMG packaging; the selected interpreter must provide both metadata dependencies before any image is created or mounted. For a Beta artifact, freeze a clean source commit and verify that same commit and dependency selection in the Dev bundle first. Check affected native UI in a real Dev window, save the source and dependency identities in the evidence, and then prepare the frozen channel identity and shared numeric version with `release_version.py`, build through MyGo, then run `verify_release.py` for the chosen component profile. Package only that verified daily `MiMac.app` with `package_dmg.py`, keeping the JSON manifest and SHA256 alongside the DMG. The single centered app is the double-click installation entry; no Applications drag target is shown. Do not package a Dev app as Beta or replace `/Applications/MiMac.app` merely to verify an archive.
+6. Before any live test, bind the actual PID, canonical bundle path, Bundle ID, executable and native-library hashes. Use `live_acceptance.py prepare --installed-beta-manifest /path/to/release.json` for the installed Beta. It checks `/Applications/MiMac.app` against the release manifest and strict signature before launch, and uses the saved audio configuration. The default source-build lane can build `dist/.../MiMac.app`. For Dev, bind the exact Dev path and configuration separately. Notify a tester only after the selected lane has verified current permissions, route, target and focus. A green System Settings toggle or a different build’s earlier result is not current capability evidence. Launch GUI permission checks through Launch Services (`open -a /exact/App.app --args ...`), as the builders do. Executing the bundle’s Mach-O from a terminal can attribute TCC checks to the terminal host; a successful result from that launch is not proof that the app has its own grant. When an ad-hoc build is rejected despite a checked row, compare the row’s code requirement with the frozen app before removing and re-adding only that lane’s stale entry.
 
-Before handing off a Beta, run the native first-install query gate (`MIMAC_APPINSTALL_NATIVE_FIXTURE=1 go test ./internal/platform/appinstall -run "^TestAppinstallNative(FreshTransactionQueriesMissingTarget|MissingDestinationIsNotRunning)$" -count=1 -timeout=30s`). This read-only AppKit gate exercises the real process query with a missing destination; mocked transaction tests and a mounted-package hash check do not cover first installation. Verify an actual DMG launch through copy, installed-path startup and source exit, and check update/rollback separately. Do not remove a user’s installed app to create an empty test target.
+Keep candidate images and their manifests in the verification directory until every acceptance item in the agreed scope has passed. Record each result against the fixed image SHA, executable SHA, source revision and dependency selection. Verify affected native UI in Dev before building the candidate. Before handoff, verify actual installation and all changed permission and voice paths on the frozen candidate. Keep each pending or failed result open, including an observed product behavior when its reference remains unconfirmed. A candidate can be mounted or installed expressly for validation; moving it into Downloads or calling it a Beta handoff requires the completed acceptance record.
+
+Before handing off a Beta, run the native first-install query gate (`MIMAC_APPINSTALL_NATIVE_FIXTURE=1 go test ./internal/platform/appinstall -run "^TestAppinstallNative(FreshTransactionQueriesMissingTarget|MissingDestinationIsNotRunning)$" -count=1 -timeout=30s`). This read-only AppKit gate exercises the real process query with a missing destination; mocked transaction tests and a mounted-package hash check do not cover first installation. Verify an actual DMG launch through copy, installed-path startup, source exit and disk detach, and check update/rollback separately. For an ordinary fresh mount, require detachment on the first request. If the image stays mounted or needs a retry, save the exact eject log, source exit time and system disk events, and keep the gate open. Do not remove a user’s installed app to create an empty test target.
+
+## Preserve privacy grants across Beta updates
+
+Use the same daily Bundle ID and stable Developer ID Application signing identity across builds intended to inherit permissions. Use the MyGo build's `-sign` option with that identity, verify the nested signature, and pass the previous signed App to `verify_release.py --previous-signed-bundle`. The gate checks both designated requirements against the opposite bundle. A failed check prevents a continuity claim. Keep the ordinary ad-hoc Beta lane explicitly local. Its designated requirement is bound to the individual build hash.
+
+When moving the daily identity from an ad-hoc build to the signed lane, refresh the affected permissions once if macOS rejects the existing grant. The exact-app helper below can remove and re-add the matching stale row after the current App exits. If System Settings requests authentication, let the user enter it in the system window. Verify input monitoring and key output before and after a signed-to-signed update on macOS prior to promising permission continuity.
 
 ## Inspect first-use UI
 
-Use the isolated Dev bundle with `--show-onboarding` to reopen the three-step guide. Explicit display does not reset or create the saved first-use marker; the final action records completion. An unfinished automatic first run resumes even if tool settings were saved during the guide. Existing installations without a marker keep their normal launch behavior. `--show-settings` remains the explicit settings-only diagnostic entry.
+Use the isolated Dev bundle with `--show-onboarding` to reopen the welcome page followed by the three-step guide. Explicit display does not reset or create the saved first-use marker; the final action records completion. An unfinished automatic first run resumes even if tool settings were saved during the guide. Existing installations without a marker keep their normal launch behavior. `--show-settings` remains the explicit settings-only diagnostic entry.
 
 Opening or navigating the guide does not enable a remote or begin recording. Choosing a voice tool uses the existing plugin and Current selection action; downloading its model or opening its download page is explicit. UI verification can navigate pages without choosing a tool, changing system input sources, or acquiring shared hardware.
 
+## A single drag from the permission guide
+
+Preparing a list-permission drag starts a read-only check for this app and service. The guide waits for a narrowly filtered live `tccd` NDJSON stream to be ready, then launches one fresh process to query the actual permission. It accepts only a mismatch from an older CDHash to this bundle's current CDHash for the same Bundle ID and service during that query; the stream remains active and invalidates the proof if that service's record changes. Both Input Monitoring and Device Control can prefetch the file URL as soon as the drag begins. Once the pointer passes the native drag threshold, the guide checks the selected Settings page and consumes any matching proof before it publishes that URL. Only a fresh, denied, exact stale-registration proof can reset that app and service. System Settings handles the new grant. Canceling after a stale entry was cleared leaves that permission ungranted.
+
+For an upgrade regression, start with a known legitimately granted Dev, build the candidate once and keep its signature fixed. Record the source gesture, scoped reset, system registration and actual capability from that candidate. Check a clean registration separately. The automation uses the guide's permission buttons and never pre-opens the destination pane. A posted mouse-up records input delivery by the runner. Check AppKit’s drop result and read back the actual permission before counting a grant. If Settings reports that its privacy extension exited, record the failed attempt and preserve the extension PID for correlation with the macOS crash report.
+
+## Inspect or repair a stale Dev registration
+
+For repeated Dev tests, the permission-record repair command checks whether
+macOS recently rejected the fixed Dev bundle's code signature for one service.
+After a native drop and a permission check, run it from the checkout that
+built the bundle:
+
+```sh
+python3 script/permission_record_repair.py --permission input-monitoring
+python3 script/permission_record_repair.py --permission accessibility
+```
+
+If the result is `stale_registration`, quit the exact Dev app and rerun that
+command with `--apply`. It verifies the selected bundle, confirms it is the
+only registered Dev URL and the Launch Services default, then resets only that service. Open the same Dev bundle
+again, drag it from the guide, complete authorization in System Settings, and
+check the app's actual permission after reopening. `no_stale_evidence` leaves
+the registration alone. An explicit reset is separate from authorization.
+
+To test speech with the same Dev app after both grants, pass its existing
+`bundle-verification.json` to `live_acceptance.py prepare --fixed-dev-receipt`.
+The runner validates that bundle and its hashes, performs the usual serial
+device handoff, and uses the Dev tool selection. It leaves the verified
+executable in place.
+
 ## Refresh one exact privacy identity
 
-This refresh helper is intentionally restricted to the daily `dev.mimac.app` identity and the exact `MiMac` System Settings row; a Dev bundle is rejected before UI actions. For Dev permissions, use the Dev app’s own permission guide. Only the later hardware test requires an explicit device handoff. Never pass a daily path as a workaround for a Dev denial.
+This helper accepts only two exact app identities. It reads `CFBundleIdentifier` from the selected app’s `Info.plist` and uses that value to choose the matching Settings row:
 
-From the repository root, use the canonical daily app bundle path:
+| Lane | Bundle ID | Settings row label | AX identifiers |
+|---|---|---|---|
+| Daily / Beta | `dev.mimac.app` | `MiMac` | `MiMac_Title`, `MiMac_Toggle` |
+| Dev | `dev.mimac.app.dev` | `MiMac Dev` | `MiMac Dev_Title`, `MiMac Dev_Toggle` |
+
+Every other Bundle ID is rejected before Settings UI actions. There is no command-line override for the row identity. Only the later hardware test requires an explicit device handoff. Never pass a daily path as a workaround for a Dev denial.
+
+From the repository root, pass the canonical `.app` path for the lane being refreshed:
 
 ```sh
 script/refresh_macos_permissions.swift \
@@ -41,14 +93,108 @@ script/refresh_macos_permissions.swift \
   --apply
 ```
 
-Use `--permission input-monitoring`, `accessibility`, or `both`. `--inspect` only reads the currently visible recognized page. Applying requires MiMac to be stopped and the runner to already have Accessibility trust; its verified Return action also requires the separate Post Event preflight to pass. The helper does not terminate apps, enter credentials, request its own trust, or press system Allow.
+For Dev, use its own canonical bundle path instead (for example, `/absolute/path/to/MiMac Dev.app`). The app’s verified `CFBundleIdentifier`, rather than the path’s display name, selects the row identity.
 
-The helper discovers System Settings by bundle identity. It navigates from one ordinary Settings window to the known privacy URL, then checks the exact page title and unique MiMac row. Unknown windows or sheets stop the run before refresh actions. macOS may call the Accessibility page Device Control and Data Access.
+Use `--permission input-monitoring`, `accessibility`, or `both`. `--inspect` only reads the currently visible recognized page. Applying requires the selected target app to be stopped and the runner to already have Accessibility trust; its verified Return action also requires the separate Post Event preflight to pass. The helper does not terminate apps, enter credentials, request its own trust, or press system Allow.
+
+The helper discovers System Settings by bundle identity. It navigates from one ordinary Settings window to the known privacy URL, then checks the exact page title and unique row label and AX identifiers for the selected lane. Unknown windows or sheets stop the run before refresh actions. macOS may call the Accessibility page Device Control and Data Access.
 
 If a run is pending, inspect its journal and stage log under `~/Library/Caches/MiMac/permissions-refresh/`, then resume with `--resume /path/to/journal.json`. Resume is bound to the canonical bundle path, executable SHA256, and requested permissions. Completed pages are read again; an externally disabled or missing row stops the run instead of reporting an old grant.
 
 An existing Open panel or Go To sheet can be resumed. The helper sets and reads back the absolute path through AX, waits for the exact canonical path suggestion, then sends one unmodified Return to the verified foreground sheet. It checks that the sheet closes before pressing Open. Journaled actions are not blindly repeated.
 
-`ui_grant_requested` means the exact System Settings row read `MiMac_Toggle=1`. Verify actual input monitoring and key output using the same fixed App binary afterward; the UI result is not an independent TCC capability check.
+`ui_grant_requested` means the exact selected-lane System Settings row read its matching toggle identifier as `1` (`MiMac_Toggle` for Daily/Beta or `MiMac Dev_Toggle` for Dev). Verify actual input monitoring and key output using the same fixed App binary afterward; the UI result is not an independent TCC capability check.
 
 Keep permission refresh journals tied to the same lane, canonical bundle and executable hash. Never use a broad `tccutil reset` to switch lanes. Record actual query results and any pending system authentication in the current task evidence; do not claim a grant until the fixed target binary confirms it.
+
+## Native first-use acceptance
+
+To verify a cold re-entry from an already-granted ordinary permission title, use an isolated verification bundle whose three ordinary rows are already granted and give this run a new output directory:
+
+~~~sh
+python3 script/permission_acceptance.py \
+  --bundle "$verification_app" --sha256 "$frozen_executable_sha" \
+  --output "$cold_reattach_output" --interact --cold-settings-reattach
+~~~
+
+The QA process and System Settings must both be closed at preflight. The runner opens the app's General page and permission card, confirms Input Monitoring, Device Control and Bluetooth are all granted, presses the exact Device Control row title, and reads back the Settings process, destination page, foreground and attached-window geometry. It verifies the three row states did not change, then closes only that QA process and the System Settings process whose exact Device Control page was verified after this run's title press, and restores the recorded foreground app. If a Settings process appears before ownership is verified, the run stops, preserves Settings and the current foreground, and may close only its exact QA process. This scope performs no permission request, native drop or authentication action; it is isolated QA only.
+
+Run the first-use flow with a frozen verification bundle under `~/Library/Caches/MiMac`. Give the bundle a fresh `dev.mimac.verification.*` identity and a unique `MiMac …` display and configuration name. Use the same product source and native libraries. Only the verification identity should differ. The app must use actual system permission queries.
+
+```sh
+python3 script/permission_acceptance.py \
+  --bundle "$verification_app" --sha256 "$frozen_executable_sha" \
+  --output "$new_cache_directory" --interact
+```
+
+This first-use regression covers a system-requested restart after the first grant and completion in the resumed process after the final required grant. The runner records native drops, actual PIDs and Settings window order. Enter passwords only in the macOS dialog. A separate read-only observer records when the two tested windows expose each change in their accessibility trees, including each scan's start and end time. Compare these observations with the system grant before reporting a latency. Sampling, authentication and process launch each have distinct timing. After checking the final grant, automatic foreground handoff and saved first-use progress, the runner closes its own app. Use an exclusive foreground test period.
+
+If the run stops after recording the second drag, pass `--finish` with the same identity and output directory. It verifies the existing handoff and finishes the same onboarding session. It never repeats a recorded drag. Keep the evidence and use a fresh diagnostic identity if an earlier phase must be run again. For the canonical Dev, pass its verified bundle receipt with `--fixed-dev-receipt` and use a fresh Dev test profile. Complete this run before freezing the Dev source for a user-installed Preview. Keep Preview authorization with the user.
+
+For the frozen Dev, pass its canonical `--fixed-dev-receipt`. The full first-use and `--general-permissions` routes cover Input Monitoring, Device Control, and then Bluetooth when present. A single runner reads the first two grants and immediately starts the Bluetooth action in the same permission card. Its journal records `list_permissions_ready_for_bluetooth` and the native row press time. The full General route can resume with the first two grants already present. The Bluetooth step requires the exact request heading `Allow “<app display name>” to use Bluetooth?` as the window title or a single AX line under the Apple-signed UserNotificationCenter process. The runner presses only the unique enabled `Allow` button and verifies the grant on the same Dev. When the last first-use grant closes the card, the runner checks the transition from exactly two of three permissions to the complete onboarding summary. An already-authorized row is read back without a click. Unrecognized or localized prompt wording stops before Allow; only the English heading above is currently verified. `--two-list-permissions-only` remains limited to the two native file drops and records Bluetooth separately; `--existing-input` keeps its existing preconditions.
+
+To run only the Bluetooth stage after another scope, keep the exact Dev permission card open and pass the fixed Dev receipt. This entry reads the current full-first-use or ordinary-General card, then calls the same Bluetooth helper used by both full routes; it does not reopen or reset any permission. The default `runner` actor presses Allow only after all request checks pass. Use `--bluetooth-allow-actor user` when the user performed this turn's Allow; the journal records that declaration separately, and if the row is already authorized the stage performs readback only.
+
+For an explicit Bluetooth denial experiment, use `--bluetooth-deny` with a fresh isolated verification bundle on the default full first-use route. The runner reaches Bluetooth only after the ordinary Input Monitoring and Device Control steps, verifies the exact frontmost Apple UserNotificationCenter request and the unique enabled `Don't Allow`/localized denial control, then presses that control once. It records denial when the same app's `permission_guide` capability trace reports a `not_determined` → `denied` Bluetooth transition for the tested PID within that action's verification window, and rejects a later Bluetooth transition before readback. The first-use card can still show `授权…` with `已授权 2/3`: that row remains actionable there, and the summary counts grants rather than denied rows. A non-active ordinary General surface reports the denied status separately. The run stops before marking first-use complete. This option is isolated QA only; it cannot run against Dev/daily identities, reuse an already-authorized row, or alter TCC records. A subsequent denial run needs another unused verification identity.
+
+Add `--capture-device-control-frames` to that fresh isolated full-first-use command when measuring the Device Control grant. The runner starts a read-only ScreenCaptureKit observer on the exact QA permission-card window immediately before the automatic Device Control drop; it records no audio, microphone, or cursor, and scans only the Device Control action/status area using the row's AX bounds for geometry. `mouse_up_posted_at` marks the native release call; the first green ROI frame is detected live in the ScreenCaptureKit sample callback and paired with that same callback's wall time. Its preceding non-green sample and the saved green PNG bracket the observed change. OCR is restricted to that same row, so an earlier Input Monitoring green badge cannot satisfy the Device Control observation. The observer runs until the runner has read back the final permission state, so a delayed system authentication does not turn a capture timeout into a permission failure. It requires existing Screen Recording access and does not request or change that access.
+
+```sh
+python3 script/permission_acceptance.py \
+  --bundle "$dev_app" --sha256 "$frozen_executable_sha" \
+  --fixed-dev-receipt "$dev_receipt" --output "$bluetooth_output" \
+  --interact --bluetooth-only --bluetooth-allow-actor user
+```
+
+The Bluetooth helper refuses unrelated or ambiguous system requests, credential sheets, a changed Dev process, and unreadable or inconsistent permission rows. It never resets TCC or presses another authentication control. Use a new output directory for each invocation.
+
+If another app takes focus before a drop, the runner can reactivate the exact Settings page opened by the permission action once per visit. It checks for authentication or restart UI and verifies the page and foreground again before dragging. For a focus-only readback on an existing visible card and Settings page, use `--focus-check` with a fresh output directory.
+
+## Clean Finder first install
+
+Run this gate in a clean arm64 macOS guest or on a clean test Mac with an active Finder session. Both installation paths and the test account's MiMac preferences must be absent. Use the same frozen image and executable hashes as the release receipt.
+
+```sh
+xcrun swiftc -swift-version 5 script/first_install_acceptance.swift -o first-install-acceptance
+./first-install-acceptance --check "$dmg" "$dmg_sha256" "$executable_sha256"
+./first-install-acceptance --wait-for-double-click "$dmg" "$dmg_sha256" "$executable_sha256" "$new_output_directory"
+```
+
+The test selects the mounted App in Finder. Double-click that App. Use `--finder-open` to send the corresponding Finder open event through macOS Automation when available. The receipt distinguishes the two entry modes. A pass requires the mounted installer PID, the different installed PID with a visible first-use window, matching code and executable identity, automatic detach and the native helper's first-attempt success receipt. The test closes the verified installed process after saving the outcome.
+
+## Dev, Preview and Stable packaging
+
+| Channel | Entry | Version identity and output |
+| --- | --- | --- |
+| Dev | `script/build_and_run.sh --dev --build-only` | `v0.YYYY.MM.DD.HH.MM.dev_00` in the local `MiMac Dev.app` |
+| Preview | `script/package_preview.sh` or the single manually dispatched Preview workflow | `v0.YYYY.MM.DD.HH.MM.preview_NN/MiMacPreview-arm64.dmg` or `MiMacPreview-x86_64.dmg` |
+| Stable | Read-only release planning | `v0.YYYY.MM.DD.HH.MM.stable_NN/MiMac-arm64.dmg` or `MiMac-x86_64.dmg` |
+
+Freeze one Shanghai-local minute for the batch. The package identity is `v0.YYYY.MM.DD.HH.MM.channel_NN`. Both `CFBundleShortVersionString` and `CFBundleVersion` use the same numeric value derived from that identity: `0.YYYY.MM.DD.HH.MM.NN`. No separate build number is allocated. Reuse `MIMAC_RELEASE_TRAIN=YYYY.MM.DD.HH.MM` to reproduce a batch. Dev uses candidate `00` and creates only a local app.
+
+### Preview
+
+1. Run permission acceptance on the fixed Dev identity, including one native drop, actual capability readback and any system-requested reopen. Freeze that verified source and dependency selection. For an ad-hoc Preview upgrade, include a stale Dev signature in this check. Correlate the same gesture’s reset receipt, file submission and post-relaunch capability. A clean grant alone does not cover an upgrade.
+2. Run `script/package_preview.sh` to use the Shanghai minute and next local candidate. Use `script/package_preview.sh --output DIRECTORY` to choose the output root. Set `MIMAC_RELEASE_TRAIN` to reproduce a batch and optionally set `MIMAC_PREVIEW_REVISION=NN` to reserve a particular candidate. New candidates begin at `00`, increment from the largest existing candidate without filling gaps, and stop at `99`. Candidate directories are reserved atomically; existing candidates and package files are never replaced. The script does not accept a positional build number.
+3. Verify both matching version fields, the full commit, architecture, bundle contents and image. Keep the JSON receipt and SHA-256 alongside the image. Deliver the local Preview DMG to the user for installation. A packaging request leaves the installed daily app, configuration and macOS permission grants in place. Automated permission E2E uses Dev. Record any open acceptance gates in the handoff.
+
+The script freezes the source in a temporary checkout, uses the standard native and app build steps, and verifies bundle identity and the image before publishing it into the reserved version directory. Local and CI builds resolve MyGo from the checked-in `go.mod` and `go.sum`, unless the documented development-only `MIMAC_PREVIEW_MYGO_SOURCE` override is selected; its clean revision is recorded in the receipt. Use `MIMAC_PACKAGING_PYTHON` for the locked packaging dependencies. `MIMAC_PREVIEW_PROFILE=siri-glass` includes the optional arm64 display component and retains its private ABI host gate and native capability checks.
+
+The single GitHub Actions release workflow serializes Preview runs, checks existing tags and drafts, and uses the same identity for its bundle fields, DMGs, ZIPs, checksums, receipts and optional draft prerelease. It keeps the same private component validation. No second CI release workflow is used. Local and CI previews are ad-hoc signed; Stable remains a separate planned channel.
+
+### Stable
+
+Plan from a clean checkout of the Dev-verified commit. Refresh remote tags and list all releases, including drafts, with a token that can read them. Freeze the Shanghai minute and use a fresh output file outside the checkout.
+
+```sh
+git fetch origin --tags
+gh api --paginate --slurp 'repos/{owner}/{repo}/releases?per_page=100' > "$release_history"
+MIMAC_RELEASE_TRAIN=2026.11.21.19.45 python3 script/release_version.py \
+  --stable-revision 00 \
+  --source-revision "$(git rev-parse HEAD)" --existing-releases "$release_history" \
+  --output "$stable_plan"
+```
+
+The planner rejects duplicate or older Stable identities, including tags and drafts. Historical date-only and date-plus-counter package records remain ordered before new minute-based identities on the same date; the new numeric version therefore compares later than those legacy records. Planning is read-only: it does not change app metadata, build an artifact, create a tag or create a release.
+
+Stable distribution is pending. It must build from the planned source, sign the app and bundled installer for distribution, notarize and verify the image, then verify the actual installation and upgrade. Use the short Stable filenames and match the draft tag to the embedded identity and checksums. The first Stable release uses manual updates. Only published Stable builds belong in the formal update feed.

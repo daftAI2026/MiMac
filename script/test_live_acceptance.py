@@ -3,13 +3,104 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 import contextlib
+import copy
+from datetime import datetime, timedelta, timezone
 import io
+import json
+import plistlib
 import signal
 import tempfile
 import live_acceptance
+from dev_bundle_path import legacy_development_bundle_path
 
 from live_acceptance import assess, check_fixture, route_ready, validate_audio_target, finish, assess_source_diagnostic
 from test_inspect_voice_report import report
+
+
+class InstalledBetaTests(unittest.TestCase):
+    def test_release_manifest_binds_installed_files_and_native_libraries(self):
+        with tempfile.TemporaryDirectory() as root:
+            bundle = Path(root) / "MiMac.app"
+            contents = bundle / "Contents"
+            for directory in ["MacOS", "Resources"]:
+                (contents / directory).mkdir(parents=True)
+            (contents / "MacOS/MiMac").write_bytes(b"frozen executable")
+            (contents / "Resources/libMiMacSettings.dylib").write_bytes(b"frozen library")
+            (contents / "Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleIdentifier": "dev.mimac.app", "CFBundleExecutable": "MiMac",
+                "CFBundleShortVersionString": "2026.11.18", "CFBundleVersion": "47",
+            }))
+            path = Path(root) / "release.json"
+            manifest = {"source": {"revision": "test"}, "binary": {"revision": "test"},
+                        "version": "2026.11.18", "build_number": "47", "native_libraries": 1,
+                        "sha256": {str(p.relative_to(contents)): live_acceptance.digest(p)
+                                   for p in contents.rglob("*") if p.is_file()}}
+            path.write_text(json.dumps(manifest))
+            with patch.object(live_acceptance, "run") as run:
+                self.assertEqual(live_acceptance.verify_installed_beta(path, bundle), manifest)
+                run.assert_called_once_with("/usr/bin/codesign", "--verify", "--deep", "--strict", bundle, stderr=live_acceptance.subprocess.STDOUT)
+                (contents / "MacOS/MiMac").write_bytes(b"another build")
+                with self.assertRaisesRegex(RuntimeError, "MacOS/MiMac"):
+                    live_acceptance.verify_installed_beta(path, bundle)
+                (contents / "Resources/extra.dylib").touch()
+                with self.assertRaisesRegex(RuntimeError, "native libraries differ"):
+                    live_acceptance.verify_installed_beta(path, bundle)
+
+
+class FixedDevTests(unittest.TestCase):
+    def test_receipt_pins_checkout_and_payloads(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            with patch.object(live_acceptance, "ROOT", root):
+                bundle = live_acceptance.fixed_dev_bundle("arm64")
+                bundle.mkdir(parents=True)
+                path = root / "receipt.json"
+                receipt = {"arch": "arm64", "bundle": str(bundle), "sha256": {"MacOS/MiMac Dev": "known"}}
+                path.write_text(json.dumps(receipt))
+                with patch.object(live_acceptance, "verify", return_value=receipt) as verify:
+                    self.assertEqual(live_acceptance.verify_fixed_dev(path), (bundle, "arm64"))
+                    verify.assert_called_once_with(bundle, "arm64", development=True, require_audio_installer=True)
+                with patch.object(live_acceptance, "verify", return_value={"sha256": {}}):
+                    with self.assertRaisesRegex(RuntimeError, "differs from the verified receipt"):
+                        live_acceptance.verify_fixed_dev(path)
+                receipt["bundle"] = str(root / "other/MiMac Dev.app")
+                path.write_text(json.dumps(receipt))
+                with self.assertRaisesRegex(RuntimeError, "checkout's canonical bundle"):
+                    live_acceptance.verify_fixed_dev(path)
+
+    def test_receipt_pins_stable_cache_bundle_for_protected_checkout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            root = home / "Desktop" / "source"
+            with patch.object(live_acceptance.Path, "home", return_value=home), \
+                    patch.object(live_acceptance, "ROOT", root):
+                bundle = live_acceptance.fixed_dev_bundle("arm64")
+                bundle.mkdir(parents=True)
+                receipt = {"arch": "arm64", "bundle": str(bundle), "sha256": {"MacOS/MiMac Dev": "known"}}
+                receipt_path = home / "receipt.json"
+                receipt_path.write_text(json.dumps(receipt))
+                with patch.object(live_acceptance, "verify", return_value=receipt) as verify:
+                    self.assertEqual(live_acceptance.verify_fixed_dev(receipt_path), (bundle, "arm64"))
+                    verify.assert_called_once_with(bundle, "arm64", development=True, require_audio_installer=True)
+                with patch.object(live_acceptance, "verify", return_value={"sha256": {"MacOS/MiMac Dev": "different-bytes"}}):
+                    with self.assertRaisesRegex(RuntimeError, "differs from the verified receipt"):
+                        live_acceptance.verify_fixed_dev(receipt_path)
+
+    def test_pre_migration_receipt_can_verify_byte_identical_cache_bundle(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            root = home / "Desktop" / "source"
+            with patch.object(live_acceptance.Path, "home", return_value=home), \
+                    patch.object(live_acceptance, "ROOT", root):
+                bundle = live_acceptance.fixed_dev_bundle("arm64")
+                bundle.mkdir(parents=True)
+                old_path = legacy_development_bundle_path(root, "arm64")
+                receipt = {"arch": "arm64", "bundle": str(old_path), "sha256": {"MacOS/MiMac Dev": "same-bytes"}}
+                receipt_path = home / "receipt.json"
+                receipt_path.write_text(json.dumps(receipt))
+                with patch.object(live_acceptance, "verify", return_value=receipt) as verify:
+                    self.assertEqual(live_acceptance.verify_fixed_dev(receipt_path), (bundle, "arm64"))
+                    verify.assert_called_once_with(bundle, "arm64", development=True, require_audio_installer=True)
 
 
 class AcceptanceTests(unittest.TestCase):
@@ -27,6 +118,15 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_complete_evidence_passes(self):
         self.assertEqual(self.result()["status"], "PASS")
+
+    def test_key_window_loss_between_focused_samples_fails_the_affected_session(self):
+        start = self.timeline[0]["time"]
+        for row in self.timeline[1:]:
+            row["field"] = {**self.field, "last_key_window_loss_time": start + 0.1}
+        self.assertFalse(self.result()["checks"]["session_focus_evidence"])
+        for row in self.timeline[1:]:
+            row["field"]["last_key_window_loss_time"] = start - 1
+        self.assertTrue(self.result()["checks"]["session_focus_evidence"])
 
     def test_planned_utterance_checks_the_whole_append_not_only_new_text(self):
         expected = "声音来自遥控器，最后是测试完成。"
@@ -137,6 +237,19 @@ class AcceptanceTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 check_fixture(candidate, 42, self.source, prepared=True)
 
+    def test_newly_frontmost_fixture_waits_for_appkit_key_window(self):
+        pending = {**self.field, "focused": False, "app_active": False, "action_ready": False}
+        settled = {**self.field, "action_ready": None}
+        with patch.object(live_acceptance, "command", side_effect=[pending, settled, self.field]) as rpc:
+            self.assertEqual(live_acceptance.prepare_fixture("field", 42, self.source), self.field)
+        self.assertEqual([c.args[1] for c in rpc.call_args_list], ["prepare", "snapshot", "prepare"])
+
+    def test_fixture_settling_rejects_unrelated_process(self):
+        pending = {**self.field, "focused": False, "app_active": False, "action_ready": False}
+        with patch.object(live_acceptance, "command", side_effect=[pending, {**self.field, "pid": 43}]):
+            with self.assertRaisesRegex(RuntimeError, "identity changed"):
+                live_acceptance.prepare_fixture("field", 42, self.source)
+
     def test_target_identity_is_required_even_when_idle(self):
         idle = {**self.target, "running_input": 0, "input_devices": []}
         validate_audio_target(idle, 99, self.target["bundle_id"])
@@ -150,6 +263,14 @@ class AcceptanceTests(unittest.TestCase):
         live_acceptance.check_permission_snapshot({"status": "ok", "nodes": [{"role": "AXStaticText", "value": "已启用"}]})
         with self.assertRaisesRegex(RuntimeError, "unverified"):
             live_acceptance.check_permission_snapshot({"status": "partial"})
+
+    def test_native_permission_status_group_blocks_voice_preparation(self):
+        snapshot = {"status": "ok", "nodes": [
+            {"role": "AXGroup", "description": "需要输入监控权限"},
+            {"role": "AXButton", "title": "启用遥控器"},
+        ]}
+        with self.assertRaisesRegex(RuntimeError, "需要输入监控权限"):
+            live_acceptance.check_permission_snapshot(snapshot)
 
     def test_quit_marker_prevents_a_second_signal_after_interruption(self):
         with tempfile.TemporaryDirectory() as directory, patch("live_acceptance.os.kill") as kill:
@@ -264,6 +385,99 @@ class AcceptanceTests(unittest.TestCase):
             with self.subTest(saved_status=saved_status), patch("live_acceptance.managed_run", return_value=(Path("/owned/run"), {"status": "FINISHED"})), patch("live_acceptance.read", return_value={"status": saved_status}), patch("live_acceptance.write") as write, contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(finish("/owned/run"), expected_exit)
                 write.assert_not_called()
+
+
+class MultiplePlannedUtteranceTests(unittest.TestCase):
+    def evidence(self, merge_both_before_second=False, wrong_target_pid=False, lose_focus=False):
+        base_time = datetime.now(timezone.utc)
+        stamp = lambda offset: (base_time + timedelta(seconds=offset)).timestamp()
+        iso = lambda offset: (base_time + timedelta(seconds=offset)).isoformat()
+        voice = report()
+        first = copy.deepcopy(voice["io"]["sessions"][0])
+        first.update(session=21, generation=8, first_started_at=iso(.5), last_finished_at=iso(1.3))
+        second = copy.deepcopy(first)
+        second.update(session=22, first_started_at=iso(2.0), last_finished_at=iso(2.8))
+        voice["io"]["sessions"] = [first, second]
+        source = "com.bytedance.inputmethod.doubaoime.pinyin"
+        fixture_pid = live_acceptance.os.getpid()
+        target_pid = fixture_pid + 1
+        base_field = {"pid": fixture_pid, "window_title": "MiMac 语音验收", "focused": True,
+                      "app_active": True, "frontmost_pid": fixture_pid, "has_marked_text": False,
+                      "input_source_id": source, "status": "ok"}
+
+        def text_at(offset):
+            if merge_both_before_second and offset >= 1.6:
+                return "prefixalphabeta"
+            if offset >= 3.0:
+                return "prefixalphabeta"
+            if offset >= 1.6:
+                return "prefixalpha"
+            return "prefix"
+
+        timeline = []
+        for tick in range(1, 17):
+            offset = tick * .2
+            field = {**base_field, "time": stamp(offset), "text": text_at(offset)}
+            if lose_focus and offset == .8:
+                field["focused"] = False
+            timeline.append({"time": stamp(offset), "field": field})
+        target = {"reported_pid": target_pid + 1 if wrong_target_pid else target_pid,
+                  "bundle_id": source.removesuffix(".pinyin"),
+                  "running_input_status": 0, "running_input": 1,
+                  "input_devices": [{"uid": "dev.mimac.audio.compat.v1"}]}
+        target_timeline = [
+            {"query_start_time": stamp(offset - .01), "query_end_time": stamp(offset + .01),
+             "target": target}
+            for offset in (.7, 1.1, 2.2, 2.6)
+        ]
+        final_field = {**base_field, "time": stamp(3.2), "text": "prefixalphabeta"}
+        result = live_acceptance.assess(
+            {"normal_exit": True, "core": {"pressed": 0}}, voice, "prefix", final_field["text"],
+            timeline, source, fixture_pid, target_timeline,
+            expected_texts=["alpha", "beta"], final_field=final_field,
+            expected_target_pid=target_pid,
+        )
+        return result
+
+    def test_each_press_has_its_own_audio_route_focus_and_exact_text(self):
+        result = self.evidence()
+        self.assertEqual(result["status"], "PASS", result)
+        self.assertEqual([item["text"]["status"] for item in result["planned_utterances"]], ["PASS", "PASS"])
+        self.assertTrue(result["checks"]["session_audio_evidence"])
+        self.assertTrue(result["checks"]["target_route_evidence"])
+        self.assertTrue(result["checks"]["session_focus_evidence"])
+        self.assertTrue(result["checks"]["committed_before_next_session"])
+
+    def test_correct_total_text_cannot_hide_a_missing_per_session_boundary(self):
+        result = self.evidence(merge_both_before_second=True)
+        self.assertEqual(result["planned_utterances"][-1]["text"]["expected"], "beta")
+        self.assertFalse(result["checks"]["planned_text_complete"])
+        self.assertFalse(result["checks"]["committed_before_next_session"])
+        self.assertEqual(result["status"], "NOT_PASSED")
+
+    def test_legacy_state_and_single_cli_value_remain_one_sentence(self):
+        self.assertEqual(live_acceptance.expected_texts_from_state({"schema": 1, "expected_text": "alpha"}), ["alpha"])
+        self.assertEqual(live_acceptance.expected_texts_from_state({"schema": 1, "expected_text": None}), [])
+        self.assertEqual(live_acceptance.planned_text_values("alpha"), ["alpha"])
+        self.assertEqual(live_acceptance.expected_texts_from_state({
+            "schema": 1, "expected_text": "alphabeta", "expected_texts": ["alpha", "beta"]
+        }), ["alpha", "beta"])
+
+    def test_cli_collects_each_predeclared_sentence_in_order(self):
+        argv = ["live_acceptance.py", "prepare", "--expected-text", "alpha", "--expected-text", "beta"]
+        with patch.object(live_acceptance.sys, "argv", argv), patch.object(live_acceptance, "prepare", return_value=0) as prepare:
+            self.assertEqual(live_acceptance.main(), 0)
+            self.assertEqual(prepare.call_args.args[0].expected_text, ["alpha", "beta"])
+
+    def test_multi_session_target_pid_mismatch_fails_route_evidence(self):
+        result = self.evidence(wrong_target_pid=True)
+        self.assertFalse(result["checks"]["target_route_evidence"])
+        self.assertEqual(result["status"], "NOT_PASSED")
+
+    def test_focus_loss_in_a_planned_session_fails_the_pair(self):
+        result = self.evidence(lose_focus=True)
+        self.assertFalse(result["checks"]["session_focus_evidence"])
+        self.assertEqual(result["status"], "NOT_PASSED")
 
 
 if __name__ == "__main__":

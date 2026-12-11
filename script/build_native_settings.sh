@@ -41,8 +41,14 @@ for arch in arm64 amd64; do
 		-Xlinker -install_name -Xlinker @rpath/libMiMacATVV.dylib \
 		-framework CoreBluetooth -framework Foundation \
 		"$ROOT_DIR/internal/adapters/xiaomi/atvv/native/Transport.swift" \
+		"$ROOT_DIR/internal/adapters/xiaomi/atvv/native/Battery.swift" \
 		-o "$output_dir/libMiMacATVV.dylib"
-	for symbol in MiMacATVVTransportCreate MiMacATVVTransportRequestStop MiMacATVVTransportClose; do
+	for symbol in \
+		MiMacATVVTransportCreate \
+		MiMacATVVTransportRequestStop \
+		MiMacATVVTransportClose \
+		MiMacATVVTransportReadConnectedBattery \
+		MiMacATVVTransportCancelBatteryRead; do
 		/usr/bin/nm -gU "$output_dir/libMiMacATVV.dylib" | /usr/bin/grep -q " _$symbol$" || {
 			echo "missing ATVV transport export: $symbol" >&2
 			exit 1
@@ -82,7 +88,7 @@ for arch in arm64 amd64; do
 		-framework Speech -framework AVFoundation \
 		"$ROOT_DIR/internal/adapters/applespeech/native/AppleSpeechBridge.swift" \
 		-o "$output_dir/libMiMacSpeech.dylib"
-	for symbol in MiMacAppleSpeechIsAvailable MiMacAppleSpeechCreate MiMacAppleSpeechWaitReady MiMacAppleSpeechTryWrite MiMacAppleSpeechBeginDrain MiMacAppleSpeechWaitDone MiMacAppleSpeechRequestCancel MiMacAppleSpeechWaitTerminated MiMacAppleSpeechCopyFinalText MiMacAppleSpeechCopyErrorMessage MiMacAppleSpeechRelease; do
+	for symbol in MiMacAppleSpeechIsAvailable MiMacAppleSpeechCreate MiMacAppleSpeechCreateWithPartials MiMacAppleSpeechWaitReady MiMacAppleSpeechTryWrite MiMacAppleSpeechBeginDrain MiMacAppleSpeechWaitDone MiMacAppleSpeechWaitPartial MiMacAppleSpeechRequestCancel MiMacAppleSpeechWaitTerminated MiMacAppleSpeechCopyFinalText MiMacAppleSpeechCopyErrorMessage MiMacAppleSpeechRelease; do
 		/usr/bin/nm -gU "$output_dir/libMiMacSpeech.dylib" | /usr/bin/grep -q " _$symbol$" || {
 			echo "missing Apple Speech export: $symbol" >&2
 			exit 1
@@ -90,4 +96,6 @@ for arch in arm64 amd64; do
 	done
 done
 
-echo "Built native settings, ATVV, process tap, ready indicator and Apple Speech libraries for darwin-arm64 and darwin-amd64."
+"$ROOT_DIR/script/build_native_voice_dots.sh"
+
+echo "Built native settings, ATVV, process tap, ready indicator, Apple Speech and voice dot model libraries for darwin-arm64 and darwin-amd64."

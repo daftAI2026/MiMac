@@ -9,6 +9,7 @@ import (
 	"math"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -41,6 +42,7 @@ type audioMetersInput struct {
 }
 
 type glassParameters struct {
+	ReferenceChatInput      *InputState       `json:"referenceChatInput,omitempty"`
 	AudioMeters             *audioMetersInput `json:"audioMeters,omitempty"`
 	SchemaVersion           int               `json:"schemaVersion"`
 	Revision                uint64            `json:"revision"`
@@ -105,6 +107,7 @@ type nativeAPI struct {
 	version     func() uint32
 	create      func(unsafe.Pointer, int32) uint64
 	attach      func(uint64, uintptr, float64, float64, float64, float64, int32) int32
+	update      func(uint64, unsafe.Pointer, int32) int32
 	updateFrame func(uint64, uint64, int32, float32, unsafe.Pointer, unsafe.Pointer, int32) int32
 	destroy     func(uint64) int32
 	lastError   func(unsafe.Pointer, int32) int32
@@ -135,8 +138,9 @@ type Renderer struct {
 	closed     bool
 }
 
-// Open checks the exact supported host before loading any native image, then
-// creates and attaches the original three-layer glass renderer.
+// Open checks the public API floor before loading any native image. The native
+// adapter then validates installed symbols, value layouts and witnesses before
+// creating and attaching the three-layer renderer.
 func Open(window uintptr) (*Renderer, error) {
 	if window == 0 {
 		return nil, errors.New("siriglass: invalid MyGo window handle")
@@ -199,6 +203,51 @@ func Open(window uintptr) (*Renderer, error) {
 // hidden renderer. Identical native inputs are deduplicated.
 func (r *Renderer) Update(visible bool, db float32) error {
 	return r.UpdateMeters(visible, db, Meters{})
+}
+
+// UpdateInput sends infrequent control changes through the existing JSON API.
+// Audio frames continue through UpdateMeters' fixed-array transfer.
+func (r *Renderer) UpdateInput(input InputState) error { return r.updateInput(&input) }
+
+// ClearInput removes the old observer baseline before a new session or hide.
+func (r *Renderer) ClearInput() error { return r.updateInput(nil) }
+
+func (r *Renderer) updateInput(input *InputState) error {
+	if r == nil {
+		return errors.New("siriglass: nil renderer")
+	}
+	var ran bool
+	var resultErr error
+	mygo.RunOnMain(func() {
+		ran = true
+		resultErr = r.updateInputOnMain(input)
+	})
+	if !ran {
+		return errors.New("siriglass: MyGo main loop is unavailable")
+	}
+	return resultErr
+}
+
+func (r *Renderer) updateInputOnMain(input *InputState) error {
+	if r.closed || r.closing || r.handle == 0 || r.api == nil {
+		return errors.New("siriglass: renderer is closed or awaiting close retry")
+	}
+	if r.revision == ^uint64(0) {
+		return errors.New("siriglass: renderer revision exhausted")
+	}
+	p := rendererMeterParameters(r.revision+1, r.visible, r.db, r.meters)
+	p.ReferenceChatInput = input
+	data, err := json.Marshal(p)
+	if err != nil {
+		return fmt.Errorf("siriglass: encode input: %w", err)
+	}
+	result := r.api.update(r.handle, unsafe.Pointer(&data[0]), int32(len(data)))
+	runtime.KeepAlive(data)
+	if result != 1 {
+		return fmt.Errorf("siriglass: update input: %s", r.api.errorText())
+	}
+	r.revision = p.Revision
+	return nil
 }
 
 // UpdateMeters uses the native array branch when Count is nonzero. Arrays are
@@ -311,18 +360,21 @@ func checkSupportedSystem() error {
 			systemCheckErr = fmt.Errorf("siriglass: read macOS product version: %w", err)
 			return
 		}
-		buildVersion, err := syscall.Sysctl("kern.osversion")
-		if err != nil {
-			systemCheckErr = fmt.Errorf("siriglass: read macOS build version: %w", err)
-			return
-		}
-		productVersion = strings.TrimSpace(productVersion)
-		buildVersion = strings.TrimSpace(buildVersion)
-		if productVersion != "27.0.1" || buildVersion != "26A434" {
-			systemCheckErr = fmt.Errorf("siriglass: private renderer requires macOS 27.0.1 build 26A434 (running %s build %s)", productVersion, buildVersion)
-		}
+		systemCheckErr = checkPublicDisplayVersion(productVersion)
 	})
 	return systemCheckErr
+}
+
+// This is only the public Glass API floor. It does not assert that a private
+// renderer is compatible; that check belongs to the installed native adapter.
+func checkPublicDisplayVersion(version string) error {
+	version = strings.TrimSpace(version)
+	majorText, _, _ := strings.Cut(version, ".")
+	major, err := strconv.Atoi(majorText)
+	if err != nil || major < 26 {
+		return fmt.Errorf("siriglass: native display requires macOS 26 or later (running %s)", version)
+	}
+	return nil
 }
 
 func loadNativeAPI() (*nativeAPI, error) {
@@ -347,6 +399,7 @@ func loadNativeAPI() (*nativeAPI, error) {
 			{"mimac_siri_glass_abi_version", &api.version},
 			{"mimac_siri_glass_create", &api.create},
 			{"mimac_siri_glass_attach_rect_with_clip", &api.attach},
+			{"mimac_siri_glass_update", &api.update},
 			{"mimac_siri_glass_update_frame", &api.updateFrame},
 			{"mimac_siri_glass_destroy", &api.destroy},
 			{"mimac_siri_glass_last_error", &api.lastError},

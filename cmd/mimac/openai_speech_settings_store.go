@@ -1,0 +1,212 @@
+// Cloud speech settings persist the selected provider and its non-secret options.
+// Credentials stay in the provider-specific secret store.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"path/filepath"
+	"slices"
+
+	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/adapters/volcasr"
+	"mimac.local/mimac/internal/platform/secretstore"
+	"mimac.local/mimac/internal/voicetools"
+)
+
+const cloudSpeechSettingsFilename = "cloud-speech.json"
+
+type cloudSpeechSettings struct {
+	Provider string                         `json:"provider"`
+	Batch    map[string]openaispeech.Config `json:"batch,omitempty"`
+	Seed     *volcasr.Config                `json:"seed,omitempty"`
+}
+
+func readCloudSpeechSettings(path string) (cloudSpeechSettings, error) {
+	var settings cloudSpeechSettings
+	raw, err := voicetools.ReadRegularFile(context.Background(), path, 64<<10)
+	if errors.Is(err, voicetools.ErrFileMissing) {
+		return settings, nil
+	}
+	if err != nil {
+		return settings, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var extra any
+	if decoder.Decode(&settings) != nil || decoder.Decode(&extra) != io.EOF || settings.provider().key == "" {
+		return cloudSpeechSettings{}, openaispeech.ErrInvalidConfig
+	}
+	return settings, nil
+}
+
+func (s cloudSpeechSettings) provider() speechProvider {
+	for _, provider := range speechProviders {
+		if provider.key == s.Provider {
+			return provider
+		}
+	}
+	return speechProvider{}
+}
+
+func (s cloudSpeechSettings) save(path string) error {
+	raw, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return saveSpeechSettingsFile(path, raw)
+}
+
+func (s cloudSpeechSettings) batchConfig(dir string, provider speechProvider) (openaispeech.Config, error) {
+	if cfg, ok := s.Batch[provider.key]; ok {
+		if provider.dashScope() {
+			if cfg.Protocol != "" && cfg.Protocol != provider.protocol {
+				return openaispeech.Config{}, openaispeech.ErrInvalidConfig
+			}
+			cfg.Protocol = provider.protocol
+		}
+		return cfg.Normalize()
+	}
+	legacy, err := readOpenAISpeechConfig(filepath.Join(dir, openAISpeechSettingsFilename))
+	if err != nil {
+		return openaispeech.Config{}, err
+	}
+	if provider == batchSpeechProvider(legacy) {
+		return legacy, nil
+	}
+	return provider.batchConfig(legacy), nil
+}
+
+func (s cloudSpeechSettings) seedConfig(dir string) (volcasr.Config, error) {
+	if s.Seed != nil {
+		return s.Seed.Normalize()
+	}
+	return readVolcASRConfig(filepath.Join(dir, volcASRSettingsFilename))
+}
+
+func loadCloudSpeechSettings(path string) (cloudSpeechSettings, error) {
+	settings, err := readCloudSpeechSettings(path)
+	if err != nil || settings.Provider != "" {
+		return settings, err
+	}
+	cfg, err := readOpenAISpeechConfig(filepath.Join(filepath.Dir(path), openAISpeechSettingsFilename))
+	if err == nil {
+		settings.Provider = batchSpeechProvider(cfg).key
+	}
+	return settings, err
+}
+
+// Keep the old files and Keychain service/account readable in place. Commit the
+// Seed selection before replacing the tool ID, so interrupted migrations retry
+// safely and never resolve a former Seed selection to a batch endpoint.
+func migrateCloudSpeechToolPreferences(toolsPath string, preferences toolPreferences) (toolPreferences, error) {
+	if !slices.Contains(preferences.Enabled, volcASRToolID) {
+		return preferences, nil
+	}
+	if preferences.Current == volcASRToolID || !slices.Contains(preferences.Enabled, openAISpeechToolID) {
+		path := filepath.Join(filepath.Dir(toolsPath), cloudSpeechSettingsFilename)
+		settings, err := readCloudSpeechSettings(path)
+		if err != nil {
+			return preferences, err
+		}
+		if settings.Provider == "" {
+			settings.Provider = seedProvider.key
+			if err := settings.save(path); err != nil {
+				return preferences, err
+			}
+		}
+	}
+	next := preferences
+	next.Enabled = slices.DeleteFunc(slices.Clone(preferences.Enabled), func(id string) bool { return id == volcASRToolID })
+	if !slices.Contains(next.Enabled, openAISpeechToolID) {
+		next.Enabled = append(next.Enabled, openAISpeechToolID)
+	}
+	if next.Current == volcASRToolID {
+		next.Current = openAISpeechToolID
+	}
+	if err := saveToolPreferences(toolsPath, next); err != nil {
+		return preferences, err
+	}
+	return next, nil
+}
+
+var errCloudSpeechCredentialWrite = errors.New("cloud speech: credential could not be updated")
+
+// Leave the former credential in effect if the atomic settings write fails.
+func saveCloudSpeechConfiguration(path string, settings cloudSpeechSettings, store secretstore.Store, account, value string) error {
+	if store == nil {
+		return settings.save(path)
+	}
+	prior, err := store.Get(account)
+	missing := errors.Is(err, secretstore.ErrNotFound)
+	if err != nil && !missing {
+		return errCloudSpeechCredentialWrite
+	}
+	if err := store.Set(account, value); err != nil {
+		return errCloudSpeechCredentialWrite
+	}
+	if err := settings.save(path); err != nil {
+		if missing {
+			return errors.Join(err, store.Delete(account))
+		}
+		return errors.Join(err, store.Set(account, prior))
+	}
+	return nil
+}
+
+type cloudSpeechSelection struct {
+	provider speechProvider
+	batch    openaispeech.Config
+	seed     volcasr.Config
+}
+
+func (s cloudSpeechSettings) selection(dir string, provider speechProvider) (cloudSpeechSelection, error) {
+	selection := cloudSpeechSelection{provider: provider}
+	var err error
+	if provider == seedProvider {
+		selection.seed, err = s.seedConfig(dir)
+	} else {
+		selection.batch, err = s.batchConfig(dir, provider)
+	}
+	return selection, err
+}
+
+func currentCloudSpeechSelection() (cloudSpeechSelection, error) {
+	path, err := hostDataPath(cloudSpeechSettingsFilename)
+	if err != nil {
+		return cloudSpeechSelection{}, err
+	}
+	settings, err := loadCloudSpeechSettings(path)
+	if err != nil {
+		return cloudSpeechSelection{}, err
+	}
+	return settings.selection(filepath.Dir(path), settings.provider())
+}
+
+func currentCloudSpeechProvider() speechProvider {
+	path, err := hostDataPath(cloudSpeechSettingsFilename)
+	if err != nil {
+		return speechProvider{}
+	}
+	settings, _ := loadCloudSpeechSettings(path)
+	return settings.provider()
+}
+
+func (s *shell) cloudSpeechTool() *voiceTool {
+	for _, tool := range s.tools {
+		if tool.id == openAISpeechToolID {
+			return tool
+		}
+	}
+	return nil
+}
+
+func (t *voiceTool) setCloudSpeechProvider(provider speechProvider) {
+	t.liveText = voiceToolLiveTextUnsupported
+	if provider == seedProvider {
+		t.liveText = voiceToolLiveTextSupported
+	}
+}

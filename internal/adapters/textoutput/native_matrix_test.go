@@ -93,6 +93,20 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		t.Fatalf("fixture command %s timed out", action)
 		return matrixResult{}
 	}
+	if !expectUnsupported && os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") == "1" && os.Getenv("MIMAC_TEXT_MATRIX_FORCED_BROWSER_AX") != "1" {
+		command(t, "reset", "input")
+		started := time.Now()
+		prepared, err := captureRequestWithContext(context.Background(), defaultNative(), captureRequest{
+			pid: int32(pid), axTimeout: 250 * time.Millisecond, prepareEditor: true,
+		})
+		if err != nil {
+			t.Fatalf("default renderer AX preparation returned %v after %s", err, time.Since(started))
+		}
+		prepared.Close()
+		waitForMatrixDOMFocus(t, int32(pid), "input")
+		t.Logf("default renderer AX preparation bound the focused input after %d ms", time.Since(started).Milliseconds())
+	}
+
 	if !expectUnsupported && os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" {
 		// Focus the self-owned editor without querying AX first. The probe child
 		// calls Capture exactly once; it accepts only a successful target or the
@@ -140,6 +154,42 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			t.Fatal("captured a different process")
 		}
 		return target, err
+	}
+	if !expectUnsupported && os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" {
+		for _, dest := range []string{"textview", "field"} {
+			t.Run("deliver_to_current_"+dest, func(t *testing.T) {
+				// Start and move between two controls inside one foreground PID.
+				command(t, "reset", dest)
+				command(t, "focus", "textview")
+				command(t, "focus", "field")
+				command(t, "focus", dest)
+				// Request a fixture-owned selection so preserving its surrounding
+				// text is an observable part of the delivery contract.
+				command(t, "selection", dest)
+				target, err := CaptureFocusedDictationTarget()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer target.Close()
+				if target.CapturedProcessID() != int32(pid) {
+					t.Fatal("delivery target is not the self-owned fixture")
+				}
+				if err := target.Insert(matrixText); err != nil {
+					t.Fatal(err)
+				}
+				state := command(t, "snapshot", dest)
+				other := "field"
+				if dest == "field" {
+					other = "textview"
+				}
+				if state.value(dest) != matrixText+"L|old|R" || state.value(other) != "L|old|R" {
+					t.Fatal("sentence or preexisting text changed in the wrong field")
+				}
+				if err := target.Insert(matrixText); !errors.Is(err, ErrAlreadySubmitted) {
+					t.Fatalf("second submission = %v", err)
+				}
+			})
+		}
 	}
 	for _, kind := range kinds {
 		t.Run(kind, func(t *testing.T) {
@@ -274,6 +324,105 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				}
 			})
 		}
+		for _, kind := range kinds {
+			t.Run("final_receipt_"+kind, func(t *testing.T) {
+				command(t, "reset", kind)
+				waitForMatrixDOMFocus(t, int32(pid), kind)
+				target, err := CaptureFinalDictationTarget()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer target.Close()
+				clipboard, err := target.InsertFinal(matrixText, false)
+				if (err != nil && !errors.Is(err, ErrSentUnverified)) || clipboard {
+					t.Fatalf("final browser delivery status=%s, used clipboard=%t: %v", DictationDeliveryStatus(err), clipboard, err)
+				}
+				final := command(t, "snapshot", kind)
+				deadline := time.Now().Add(time.Second)
+				for final.value(kind) != matrixValue(kind, matrixText) && time.Now().Before(deadline) {
+					time.Sleep(20 * time.Millisecond)
+					final = command(t, "snapshot", kind)
+				}
+				if final.value(kind) != matrixValue(kind, matrixText) || final.Web["pasteCount"] != "0" ||
+					final.Web["enterCount"] != "0" || final.Other != "untouched" {
+					t.Fatal("final browser delivery did not replace the original selection exactly once")
+				}
+				t.Logf("Unicode selected-range replacement independently verified by DOM; adapter receipt=%s", DictationDeliveryStatus(err))
+			})
+		}
+
+		for _, kind := range kinds {
+			t.Run("owned_receipt_"+kind, func(t *testing.T) {
+				command(t, "reset", kind)
+				waitForMatrixDOMFocus(t, int32(pid), kind)
+				board, initial := seedMatrixPasteboard(t)
+				target, err := CaptureOwnedDeliveryTarget()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer target.Close()
+				handled, err := target.InsertFinal(matrixText, false)
+				status := DictationDeliveryStatus(err)
+				if !handled || (status != DeliveryConfirmedInserted && status != DeliverySentUnverified) {
+					t.Fatalf("owned browser final delivery=%s, clipboard=%t: %v", status, handled, err)
+				}
+				want := matrixValue(kind, matrixText)
+				final := command(t, "snapshot", kind)
+				deadline := time.Now().Add(time.Second)
+				for final.value(kind) != want && time.Now().Before(deadline) {
+					time.Sleep(20 * time.Millisecond)
+					final = command(t, "snapshot", kind)
+				}
+				if final.value(kind) != want || final.Web["pasteCount"] != "1" ||
+					final.Web["enterCount"] != "0" || final.Other != "untouched" {
+					t.Fatalf("owned browser delivery=%s, focus=%q, paste events=%s, baseline retained=%t, stale clipboard pasted=%t, final bytes=%d (want %d)",
+						status, final.Web["focused"], final.Web["pasteCount"], final.value(kind) == matrixValue(kind, "old"),
+						strings.Contains(final.value(kind), "matrix original"), len(final.value(kind)), len(want))
+				}
+				assertMatrixClipboard(t, board, initial)
+				t.Logf("exact browser replacement, 1 paste, clipboard restored, adapter receipt=%s", status)
+			})
+		}
+
+		for _, scenario := range []struct{ action, target, focused, result string }{
+			{"focus", "container", "container", "container_only"},
+			{"focus", "readonly", "readonly", "explicit_deny"},
+			{"focus_document", "input", "", "container_only"},
+		} {
+			t.Run("no_final_delivery_"+scenario.target, func(t *testing.T) {
+				command(t, "reset", "input")
+				focus := command(t, scenario.action, scenario.target)
+				if focus.Web["focused"] != scenario.focused {
+					t.Fatalf("unexpected browser focus: %q", focus.Web["focused"])
+				}
+				if scenario.focused != "" {
+					waitForMatrixDOMFocus(t, int32(pid), scenario.focused)
+				}
+				editor, _, capability, captureErr := captureRelayEditorDetailed(int32(pid), false)
+				if editor != nil {
+					editor.close()
+					t.Fatal("relay accepted a target without editing evidence")
+				}
+				if capability != scenario.result {
+					t.Fatalf("capability = %s, want %s (native error %v)", capability, scenario.result, captureErr)
+				}
+				target, err := CaptureFinalDictationTarget()
+				if target != nil {
+					target.Close()
+					t.Fatal("final capture allowed an unfocused writable descendant or read-only target")
+				}
+				if !errors.Is(err, ErrNotEditable) && !errors.Is(err, ErrNoFocusedElement) && !errors.Is(err, ErrUnsupportedTarget) {
+					t.Fatalf("final capture error = %v", err)
+				}
+				after := command(t, "snapshot", "input")
+				if after.Web["input"] != matrixValue("input", "old") || after.Web["containerChild"] != "child baseline" ||
+					after.Web["readonly"] != "readonly baseline" || after.Web["pasteCount"] != "0" || after.Web["keyCount"] != "0" {
+					t.Fatalf("rejected target received output: %+v", after.Web)
+				}
+				t.Logf("DOM focus=%q capability=%s, 0 key events and 0 paste events", scenario.focused, capability)
+			})
+		}
+
 		t.Run("focus_changes_during_dispatch", func(t *testing.T) {
 			command(t, "reset", "input")
 			target, err := capture(t, "input")
@@ -332,17 +481,25 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			}
 		})
 	}
+	if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" && !expectUnsupported {
+		t.Run("owned_window", func(t *testing.T) {
+			runOwnedWindowMatrix(t, int32(pid), func(action, kind string) matrixResult {
+				return command(t, action, kind)
+			}, matrixText)
+		})
+	}
 	command(t, "reset", kinds[0])
 }
 
 type matrixResult struct {
-	Seq      int               `json:"seq"`
-	PID      int               `json:"pid"`
-	Error    string            `json:"error"`
-	TextView string            `json:"textview"`
-	Field    string            `json:"field"`
-	Other    string            `json:"other"`
-	Web      map[string]string `json:"web"`
+	Seq          int                `json:"seq"`
+	PID          int                `json:"pid"`
+	Error        string             `json:"error"`
+	TextView     string             `json:"textview"`
+	Field        string             `json:"field"`
+	Other        string             `json:"other"`
+	Web          map[string]string  `json:"web"`
+	WindowEditor windowEditorResult `json:"windowEditor"`
 }
 
 func matrixValue(kind, text string) string {

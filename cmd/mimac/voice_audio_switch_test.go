@@ -246,3 +246,182 @@ type voiceAudioSwitchPCMRoute struct {
 func (r *voiceAudioSwitchPCMRoute) Prepare(context.Context, bridge.SessionToken) (audiosession.Resources, error) {
 	return audiosession.Resources{Source: r.source, Sink: r.sink, SampleRate: 16000}, nil
 }
+
+func TestSwitchInputMethodFinishesSelectionWhenPreviousRouteCloses(t *testing.T) {
+	s, tasks := liveHostFixture(t, nil)
+	s.tools[0].id = "voice-wetype"
+	s.currentVoiceTool = s.tools[0].id
+	target := testInputSourceTool("voice-doubao")
+	target.snapshot.AppPath = "/Applications/TestDoubao.app"
+	target.audioRouteFactory = testAudioRouteFactory
+	s.tools = append(s.tools, target)
+	s.toolPreferencesPath = filepath.Join(t.TempDir(), "tools.json")
+	s.toolPreferences = toolPreferences{Version: 1, Enabled: []string{s.currentVoiceTool, target.id}, Current: s.currentVoiceTool}
+	controller := &fakeInputSourceController{current: "com.tencent.inputmethod.wetype.pinyin"}
+	s.inputSource = controller
+	s.liveAudio.factory = func(context.Context, uint64, string) (liveAudioRoute, error) {
+		return newLiveAudioConnectionTestRoute(), nil
+	}
+	s.syncVoiceBinding()
+	s.refreshLiveAudio()
+	old := s.liveAudio.connection
+	if old == nil {
+		t.Fatal("expected an active input method audio route")
+	}
+	waitLiveAudioDone(t, old)
+	if err := s.selectVoiceTool(target); err != nil {
+		t.Fatal(err)
+	}
+	if controller.current == testDoubaoSourceID {
+		t.Fatal("input method changed before old route retired")
+	}
+	if err := s.selectVoiceTool(target); err != nil {
+		t.Fatalf("reselect during retirement: %v", err)
+	}
+	pumpLiveHost(t, tasks, func() bool { return s.liveAudio.toolID == target.id && s.liveAudio.connection != old })
+	if controller.current != testDoubaoSourceID || len(controller.selectCalls) != 1 {
+		t.Fatalf("replacement route installed with wrong input source: current=%q calls=%v", controller.current, controller.selectCalls)
+	}
+}
+
+func TestInputMethodHandoffRejectsUnrelatedOwnerAndFailedCleanup(t *testing.T) {
+	target := testInputSourceTool("voice-doubao")
+	controller := &fakeInputSourceController{current: "previous"}
+	retiring := &audioSessionHost{}
+	s := &shell{voiceToolsState: voiceToolsState{currentVoiceTool: target.id, inputSource: controller}}
+	s.pendingInputSource = &pendingVoiceToolSelection{tool: target, sequence: target.sequence, retiringHost: retiring}
+	s.finishInputSourceHandoff(&audioSessionHost{}, nil)
+	if s.pendingInputSource == nil || controller.currentCalls != 0 {
+		t.Fatal("unrelated retirement claimed the selection")
+	}
+	s.finishInputSourceHandoff(retiring, errors.New("owner close failed"))
+	s.finishInputSourceHandoff(retiring, nil)
+	if s.pendingInputSource != nil || controller.currentCalls != 0 || s.toolError != inputSourceCleanupFailedToolError {
+		t.Fatal("failed retirement revived an input source selection")
+	}
+}
+
+func TestQueuedInputSourceSelectionWaitsForBothOwners(t *testing.T) {
+	for _, routeFirst := range []bool{true, false} {
+		target := testInputSourceTool("voice-doubao")
+		target.busy = true
+		controller := &fakeInputSourceController{current: "previous"}
+		retiring := &audioSessionHost{}
+		s := &shell{voiceToolsState: voiceToolsState{currentVoiceTool: target.id, inputSource: controller}}
+		s.pendingInputSource = &pendingVoiceToolSelection{tool: target, sequence: target.sequence, retiringHost: retiring}
+		discovered := func() {
+			target.busy = false
+			s.finishPendingInputSourceSelection(target, target.sequence)
+		}
+		retired := func() { s.finishInputSourceHandoff(retiring, nil) }
+		first, second := discovered, retired
+		if routeFirst {
+			first, second = retired, discovered
+		}
+		first()
+		if controller.currentCalls != 0 {
+			t.Fatal("changed input source early")
+		}
+		second()
+		if len(controller.selectCalls) != 1 || controller.current != testDoubaoSourceID || s.pendingInputSource != nil {
+			t.Fatalf("routeFirst=%v calls=%v pending=%v", routeFirst, controller.selectCalls, s.pendingInputSource)
+		}
+	}
+}
+
+func TestPendingInputSourceSelectionSurvivesRemoteReservationQueue(t *testing.T) {
+	selectionErr := errors.New("input source selection rejected")
+	for _, tc := range []struct {
+		name        string
+		selectErr   error
+		wantFailure bool
+	}{
+		{name: "retry after reservation completes"},
+		{name: "selection failure consumes intent", selectErr: selectionErr, wantFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, tasks := liveHostFixture(t, nil)
+			target := testInputSourceTool("voice-doubao")
+			target.busy = true
+			s.tools = append(s.tools, target)
+			s.currentVoiceTool = target.id
+			controller := &fakeInputSourceController{current: "previous", selectErr: tc.selectErr}
+			s.inputSource = controller
+
+			// Model the real device reconnect path: the previous reservation has
+			// been released, while a new reservation is queued on the host thread.
+			s.remoteState.reservation = nil
+			s.remoteState.reservationGeneration = 0
+			s.remoteState.snapshotPath = filepath.Join(t.TempDir(), "voice-mapping-recovery.plist")
+			s.remoteState.reserve = func(string) (remoteVoiceReservation, error) {
+				return &remoteTestReservation{}, nil
+			}
+			if err := s.selectVoiceTool(target); err != nil {
+				t.Fatalf("select busy input method: %v", err)
+			}
+			s.queueRemoteReserve(1)
+			if s.remoteState.reserveQueued != 1 || s.pendingInputSource == nil {
+				t.Fatalf("fixture did not reach queued reservation: queued=%d pending=%v", s.remoteState.reserveQueued, s.pendingInputSource)
+			}
+
+			// Discovery completes before the queued reservation callback runs.
+			target.busy = false
+			s.finishVoiceToolDiscovery(target, target.sequence)
+			if s.pendingInputSource == nil || len(controller.selectCalls) != 0 || controller.current != "previous" {
+				t.Fatalf("legal reservation wait lost or applied selection early: pending=%v calls=%v current=%q",
+					s.pendingInputSource, controller.selectCalls, controller.current)
+			}
+
+			awaitToolCallback(t, tasks)()
+			if tc.wantFailure {
+				if s.pendingInputSource != nil || s.toolError != inputSourceFailedToolError || len(controller.selectCalls) != 1 {
+					t.Fatalf("failed TIS selection was not terminal: pending=%v error=%q calls=%v",
+						s.pendingInputSource, s.toolError, controller.selectCalls)
+				}
+				s.invalidateDeviceView()
+				if len(controller.selectCalls) != 1 {
+					t.Fatalf("terminal TIS failure retried without a new selection: calls=%v", controller.selectCalls)
+				}
+				return
+			}
+			if s.pendingInputSource != nil || controller.current != testDoubaoSourceID || len(controller.selectCalls) != 1 || s.toolError != "" {
+				t.Fatalf("reservation completion did not finish input-source selection: pending=%v current=%q calls=%v error=%q",
+					s.pendingInputSource, controller.current, controller.selectCalls, s.toolError)
+			}
+		})
+	}
+}
+
+func TestPendingInputSourceSelectionRetriesAfterRemoteDisconnectCleanup(t *testing.T) {
+	s, _ := liveHostFixture(t, nil)
+	tool := s.tools[0]
+	doubao := testInputSourceTool("voice-doubao")
+	tool.kind = voiceInputMethod
+	tool.requiredInputSource = doubao.requiredInputSource
+	tool.snapshot = doubao.snapshot
+	tool.busy = true
+	controller := &fakeInputSourceController{current: "previous"}
+	s.inputSource = controller
+	s.remoteState.cleanupInFlight = true
+	s.remoteState.cleanupSequence++
+	sequence := s.remoteState.cleanupSequence
+
+	if err := s.selectVoiceTool(tool); err != nil {
+		t.Fatalf("select busy input method: %v", err)
+	}
+	if s.pendingInputSource == nil {
+		t.Fatalf("selection did not create pending intent: current=%q tool=%q busy=%t required=%t", s.currentVoiceTool, tool.id, tool.busy, tool.requiredInputSource != nil)
+	}
+	tool.busy = false
+	s.finishVoiceToolDiscovery(tool, tool.sequence)
+	if s.pendingInputSource == nil || len(controller.selectCalls) != 0 {
+		t.Fatalf("normal cleanup wait was not retained: pending=%v calls=%v", s.pendingInputSource, controller.selectCalls)
+	}
+
+	s.finishRemoteDisconnect(sequence, 1, nil, nil)
+	if s.pendingInputSource != nil || controller.current != testDoubaoSourceID ||
+		len(controller.selectCalls) != 1 || s.toolError != "" || s.remoteState.cleanupInFlight {
+		t.Fatalf("disconnect completion did not finish source selection: pending=%v current=%q calls=%v error=%q cleanup=%t",
+			s.pendingInputSource, controller.current, controller.selectCalls, s.toolError, s.remoteState.cleanupInFlight)
+	}
+}

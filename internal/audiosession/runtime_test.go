@@ -247,6 +247,7 @@ type sourceStub struct {
 	reads       chan readResult
 	readStarted chan struct{}
 	readLengths chan int
+	stopTail    []int16
 	stopStarted chan struct{}
 	stopSignal  chan struct{}
 	closeStart  chan struct{}
@@ -256,6 +257,24 @@ type sourceStub struct {
 	stopErr     error
 	closeMu     sync.Mutex
 	closeErrs   []error
+}
+
+type sourceHealthStub struct {
+	*sourceStub
+	mu  sync.Mutex
+	err error
+}
+
+func (s *sourceHealthStub) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
+func (s *sourceHealthStub) setErr(err error) {
+	s.mu.Lock()
+	s.err = err
+	s.mu.Unlock()
 }
 
 func newSourceStub() *sourceStub {
@@ -277,15 +296,18 @@ func (s *sourceStub) Read(ctx context.Context, dst []int16) (int, error) {
 	}
 	select {
 	case <-s.stopSignal:
-		return 0, io.EOF
+		return copy(dst, s.stopTail), io.EOF
 	default:
 	}
 	select {
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	case <-s.stopSignal:
-		return 0, io.EOF
+		return copy(dst, s.stopTail), io.EOF
 	case result := <-s.reads:
+		if result.err == io.EOF {
+			return copy(dst, result.pcm), io.EOF
+		}
 		if result.err != nil {
 			return 0, result.err
 		}
@@ -551,6 +573,9 @@ func TestRuntimeWaitsForOpenGateThenForwardsBoundedPCM(t *testing.T) {
 		t.Fatal(err)
 	}
 	prepared := waitCompletion(t, runtime)
+	if prepared.SourcePCMRead {
+		t.Fatal("SourcePrepared claimed PCM before the session read any samples")
+	}
 	openEffects := applyCompletion(t, core, prepared)
 	waitSignal(t, source.readStarted)
 	select {
@@ -582,6 +607,13 @@ func TestRuntimeWaitsForOpenGateThenForwardsBoundedPCM(t *testing.T) {
 	}
 	applySourceEffects(t, runtime, ended)
 	drained := waitCompletion(t, runtime)
+	if !drained.SourcePCMRead {
+		t.Fatal("drained completion lost the source PCM read receipt")
+	}
+	if got := drained.PCMReceipt; got.SampleRate != 16000 || got.SourceSamples != 3 || !got.SourceEOF ||
+		got.SinkSamples != 3 || got.Cutoff {
+		t.Fatalf("drained PCM receipt = %#v, want exact 3-frame source and sink totals with EOF", got)
+	}
 	cleanup := applyCompletion(t, core, drained)
 	applySourceEffects(t, runtime, cleanup)
 	ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
@@ -589,6 +621,135 @@ func TestRuntimeWaitsForOpenGateThenForwardsBoundedPCM(t *testing.T) {
 	if err := runtime.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRuntimeFailureCompletionCarriesSourcePCMReadBeforeSinkError(t *testing.T) {
+	source, sink := newSourceStub(), newSinkStub()
+	sink.defaultWriteErr = errors.New("target stopped")
+	runtime := newRuntimeForTest(t, func(context.Context, bridge.SessionToken) (Resources, error) {
+		return testResources(source, sink), nil
+	})
+	core, device := newCoreForSessionTest(t, "audio-session-pcm-read-receipt")
+	_, _, prepare := beginVoiceSession(t, core, device, 1)
+	if err := runtime.Submit(prepare); err != nil {
+		t.Fatal(err)
+	}
+	prepared := waitCompletion(t, runtime)
+	if prepared.SourcePCMRead {
+		t.Fatal("prepared completion claimed PCM before read")
+	}
+	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
+	waitSignal(t, source.readStarted)
+	source.reads <- readResult{pcm: []int16{4, -7, 11}}
+	failed := waitCompletion(t, runtime)
+	if !errors.Is(failed.Err, sink.defaultWriteErr) || !failed.SourcePCMRead {
+		t.Fatalf("sink failure receipt = %#v, want source PCM read and target stopped", failed)
+	}
+	if got := failed.PCMReceipt; got.SampleRate != 16000 || got.SourceSamples != 3 || got.SourceEOF ||
+		got.SinkSamples != 0 || !got.Cutoff {
+		t.Fatalf("failed PCM receipt = %#v, want confirmed source lower bound, no accepted block, and cutoff", got)
+	}
+	applyExpectedFailure(t, core, failed)
+}
+
+func TestRuntimeFailureRetainsOptedInIncompleteSourcePCM(t *testing.T) {
+	source, sink := newSourceStub(), newSinkStub()
+	sink.defaultWriteErr = errors.New("target stopped")
+	runtime := newRuntimeForTest(t, func(context.Context, bridge.SessionToken) (Resources, error) {
+		resources := testResources(source, sink)
+		resources.RetainRecording = true
+		return resources, nil
+	})
+	core, device := newCoreForSessionTest(t, "audio-session-partial-recording")
+	_, token, prepare := beginVoiceSession(t, core, device, 1)
+	if err := runtime.Submit(prepare); err != nil {
+		t.Fatal(err)
+	}
+	prepared := waitCompletion(t, runtime)
+	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
+	waitSignal(t, source.readStarted)
+	want := []int16{4, -7, 11}
+	source.reads <- readResult{pcm: want}
+	failed := waitCompletion(t, runtime)
+	if failed.Event != bridge.SourceFailed(token) || !errors.Is(failed.Err, sink.defaultWriteErr) {
+		t.Fatalf("terminal failure = %#v", failed)
+	}
+	if !failed.PCMReceipt.Cutoff || failed.PCMReceipt.SourceEOF || failed.PCMReceipt.SourceSamples != uint64(len(want)) {
+		t.Fatalf("failure receipt lost the partial boundary: %+v", failed.PCMReceipt)
+	}
+	if rec := failed.Recording; rec == nil || rec.Token != token || rec.SampleRate != 16000 ||
+		rec.Status != PCMHistorySourceIncomplete || !reflect.DeepEqual(rec.Samples, want) {
+		t.Fatalf("opted-in partial source recording = %+v; want token-owned incomplete %v", rec, want)
+	}
+	applySourceEffects(t, runtime, applyExpectedFailure(t, core, failed))
+	ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
+	defer cancel()
+	if err := runtime.Close(ctx); err != nil {
+		t.Fatalf("close failed session: %v", err)
+	}
+}
+
+func TestRuntimeCountsPartialBlockReturnedWithEOF(t *testing.T) {
+	source, sink := newSourceStub(), newSinkStub()
+	source.stopTail = []int16{4, -7, 11}
+	sink.drainRelease = closedSignal()
+	runtime := newRuntimeForTest(t, func(context.Context, bridge.SessionToken) (Resources, error) {
+		return testResources(source, sink), nil
+	})
+	core, device := newCoreForSessionTest(t, "audio-session-eof-tail-receipt")
+	press, _, prepare := beginVoiceSession(t, core, device, 1)
+	if err := runtime.Submit(prepare); err != nil {
+		t.Fatal(err)
+	}
+	prepared := waitCompletion(t, runtime)
+	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
+	waitSignal(t, source.readStarted)
+	ended, err := core.Step(bridge.VoiceEnded(press))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applySourceEffects(t, runtime, ended)
+	select {
+	case got := <-sink.writes:
+		if !reflect.DeepEqual(got, []int16{4, -7, 11}) {
+			t.Fatalf("accepted EOF tail = %v", got)
+		}
+	case <-time.After(audioSessionTestTimeout):
+		t.Fatal("partial block returned with EOF was not delivered")
+	}
+	drained := waitCompletion(t, runtime)
+	if got := drained.PCMReceipt; got.SampleRate != 16000 || got.SourceSamples != 3 || !got.SourceEOF ||
+		got.SinkSamples != 3 || got.Cutoff {
+		t.Fatalf("EOF tail completion = %#v err=%v receipt=%#v, want drained exact tail totals and no cutoff", drained.Event, drained.Err, got)
+	}
+	cleanup := applyCompletion(t, core, drained)
+	applySourceEffects(t, runtime, cleanup)
+	ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
+	defer cancel()
+	if err := runtime.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRuntimeZeroLengthReadDoesNotClaimSourcePCM(t *testing.T) {
+	source, sink := newSourceStub(), newSinkStub()
+	runtime := newRuntimeForTest(t, func(context.Context, bridge.SessionToken) (Resources, error) {
+		return testResources(source, sink), nil
+	})
+	core, device := newCoreForSessionTest(t, "audio-session-empty-read-receipt")
+	_, _, prepare := beginVoiceSession(t, core, device, 1)
+	if err := runtime.Submit(prepare); err != nil {
+		t.Fatal(err)
+	}
+	prepared := waitCompletion(t, runtime)
+	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
+	waitSignal(t, source.readStarted)
+	source.reads <- readResult{}
+	failed := waitCompletion(t, runtime)
+	if failed.SourcePCMRead {
+		t.Fatalf("zero-length source read claimed PCM: %#v", failed)
+	}
+	applyExpectedFailure(t, core, failed)
 }
 
 func TestRuntimeReportsDrainedOnlyAfterReadEOFAndSinkDrain(t *testing.T) {

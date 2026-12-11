@@ -1,24 +1,88 @@
 import AppKit
 import SwiftUI
 
+private struct PermissionRow: Decodable {
+    let ID: Int32
+    let Title: String
+    let Status: String
+    let Granted: Bool
+}
+
 // Value snapshots come from the Go host. SwiftUI owns only the rendered form;
 // preference persistence, login items and appearance stay with MyGo.
+private enum PreferencePage: String, Decodable {
+    case general, dictation, permissions
+}
+
 private struct PreferencesState: Decodable {
+    var Page = PreferencePage.general
     var Login = false
     var Dock = false
-    var VoiceOverlay = true
+    var VoicePresentation = 0
+    var CanFollowVoiceTool: Bool? = nil
+    var ShowLiveText = false
+    var KeepDictationText: Bool? = nil
+    var KeepDictationAudio: Bool? = nil
+    var CopyDictationToClipboard = false
+    var LocalCaptionFallback: Bool? = nil
+ var ExperimentalIMECapture: Bool? = nil
+    var CanUseLocalCaptions: Bool? = nil
+    var LiveTextSupported: Bool? = nil
+    var LiveTextStatus: String? = nil
+    var OnlyShowMiMacVoicePrompt = false
+    var VoicePromptTools: String? = nil
+    var DotAtBottom = false
     var Appearance = "system"
     var Dark = false
     var TextSize = 0
+    var ToolbarHeight = 0.0
+    var ToolbarBackground: [UInt8] = [255, 255, 255]
+    var ToolbarTint = 0.66
+    var ToolbarLineWidth = 0.5
+    var ToolbarLineOpacity = 0.10
+    var ToolbarLineFade = 8.0
     var BodySize = 13.0
     var CaptionSize = 12.0
+    var Permissions: [PermissionRow] = []
     var Disabled = true
     var Error = ""
 }
 
+private enum VoicePresentationChoice: Int, CaseIterable {
+    case miMacSphere = 0
+    case dotBar = 1
+    case followVoiceTool = 2
+
+    var title: String {
+        switch self {
+        case .miMacSphere: return "MiMac 语音球"
+        case .dotBar: return "点阵语音条"
+        case .followVoiceTool: return "跟随语音工具"
+        }
+    }
+}
+
+@discardableResult
+private func emitVoicePresentationSelection(_ index: Int, changed: (Int32, Int32) -> Void) -> Bool {
+    guard VoicePresentationChoice(rawValue: index) != nil else { return false }
+    changed(5, Int32(index))
+    return true
+}
+
 private typealias PreferenceCallback = @convention(c) (UInt64, Int32, Int32) -> Void
 
+private struct ToolbarScroll: Equatable {
+    let page: PreferencePage
+    let strength: Double
+}
+
+// Use the property wrapper with the standalone Command Line Tools toolchain.
+private typealias ToolbarScrollState = State<ToolbarScroll?>
+
 private struct SettingsForm: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayScale) private var displayScale
+    @ToolbarScrollState private var toolbarScroll: ToolbarScroll?
     let state: PreferencesState
     let changed: (Int32, Int32) -> Void
 
@@ -35,50 +99,119 @@ private struct SettingsForm: View {
         Binding(get: { state.TextSize }, set: { changed(4, Int32($0)) })
     }
 
+    private var voicePresentation: Binding<Int> {
+        Binding(get: { state.VoicePresentation }, set: { emitVoicePresentationSelection($0, changed: changed) })
+    }
+
+    private var liveTextToggle: Binding<Bool> {
+        Binding(
+            get: { state.LiveTextSupported == false ? false : state.ShowLiveText },
+            set: { value in
+                guard state.LiveTextSupported != false else { return }
+                changed(7, value ? 1 : 0)
+            }
+        )
+    }
+
+    private var liveTextToggleIdentity: String {
+        "\(state.LiveTextSupported ?? true)-\(state.ShowLiveText)"
+    }
+
+    private func experimentalLabel(_ title: String) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+            Text("实验")
+                .font(.system(size: state.CaptionSize, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(.quaternary, in: Capsule())
+                .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title)，实验")
+    }
+
     var body: some View {
+        formWithToolbar.environment(\.colorScheme, state.Dark ? .dark : .light)
+    }
+
+    @ViewBuilder
+    private var formWithToolbar: some View {
+        let pageForm = form.id(state.Page)
+        let strength = toolbarScroll?.page == state.Page ? toolbarScroll?.strength ?? 0 : 0
+        if #available(macOS 26.0, *) {
+            pageForm
+                .onScrollGeometryChange(for: Double.self) { geometry in
+                    let offset = geometry.contentOffset.y + geometry.contentInsets.top
+                    return min(max(Double(offset) / state.ToolbarLineFade, 0), 1)
+                } action: { _, strength in
+                    toolbarScroll = ToolbarScroll(page: state.Page, strength: strength)
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    toolbarSpace.background {
+                        if reduceTransparency || strength == 0 {
+                            toolbarBackground
+                        } else {
+                            Rectangle().fill(.regularMaterial)
+                                .overlay(toolbarBackground.opacity(state.ToolbarTint))
+                        }
+                    }
+                }
+                // Keep the same boundary as the MyGo toolbar. The system
+                // safe-area bar draws its own appearance-dependent separator.
+                .scrollEdgeEffectHidden(true, for: .top)
+                .onChange(of: state.Page) { _, page in
+                    if toolbarScroll?.page != page { toolbarScroll = nil }
+                }
+                .overlay(alignment: .top) {
+                    if strength > 0 && !reduceTransparency {
+                        let height = max(state.ToolbarLineWidth, 1 / displayScale)
+                        let opacity = state.ToolbarLineOpacity * strength * state.ToolbarLineWidth / height
+                        (state.Dark ? Color.white : Color.black)
+                            .opacity(opacity)
+                            .frame(height: height)
+                            .offset(y: state.ToolbarHeight)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+        } else if reduceTransparency {
+            pageForm.safeAreaInset(edge: .top, spacing: 0) {
+                toolbarSpace.background(toolbarBackground)
+            }
+        } else {
+            pageForm.safeAreaInset(edge: .top, spacing: 0) {
+                toolbarSpace.background(.regularMaterial)
+            }
+        }
+    }
+
+    private var toolbarSpace: some View {
+        Color.clear
+            .frame(height: state.ToolbarHeight)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private var toolbarBackground: Color {
+        let rgb = state.ToolbarBackground
+        return Color(.sRGB, red: Double(rgb[0])/255, green: Double(rgb[1])/255, blue: Double(rgb[2])/255)
+    }
+
+    private var form: some View {
         Form {
-            Section {
-                Toggle("登录时启动", isOn: toggle(state.Login, kind: 1))
-                Toggle("在 Dock 中显示", isOn: toggle(state.Dock, kind: 2))
+            let page = state.Page
+            if page == .general {
+                startupSection
+                appearanceSection
             }
-
-            Section {
-                Toggle("显示语音状态", isOn: toggle(state.VoiceOverlay, kind: 5))
-                    .accessibilityIdentifier("voice-overlay-row")
-
-                HStack(alignment: .center) {
-                    Text("外观")
-                    Spacer()
-                    Picker("外观", selection: appearance) {
-                        Text("跟随系统").tag(0)
-                        Text("浅色").tag(1)
-                        Text("深色").tag(2)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("appearance-row")
-
-                HStack(alignment: .center) {
-                    Text("文字大小")
-                    Spacer()
-                    Picker("文字大小", selection: textSize) {
-                        Text("小").tag(-1)
-                        Text("标准").tag(0)
-                        Text("大").tag(1)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("text-size-row")
-            } header: {
-                Text("显示").font(.system(size: state.BodySize, weight: .semibold))
+            if page == .dictation {
+                dictationSections
             }
-
+            if page == .permissions {
+                permissionsSection
+            }
             if !state.Error.isEmpty {
                 Text(state.Error)
                     .font(.system(size: state.CaptionSize))
@@ -92,15 +225,188 @@ private struct SettingsForm: View {
         .font(.system(size: state.BodySize))
         .disabled(state.Disabled)
         .scrollContentBackground(.hidden)
-        // Insets, row metrics and control geometry belong to the native style.
         .environment(\.colorScheme, state.Dark ? .dark : .light)
+    }
+
+    private var startupSection: some View {
+        Section {
+            Toggle("登录时启动", isOn: toggle(state.Login, kind: 1))
+            Toggle("在 Dock 中显示", isOn: toggle(state.Dock, kind: 2))
+        }
+    }
+
+    @ViewBuilder
+    private var dictationSections: some View {
+        Section {
+            Picker("语音提示样式", selection: voicePresentation) {
+                ForEach(VoicePresentationChoice.allCases.filter {
+                    state.CanFollowVoiceTool != false || $0 != .followVoiceTool
+                }, id: \.rawValue) { choice in
+                    Text(choice.title).tag(choice.rawValue)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("voice-overlay-row")
+            .accessibilityHint(state.CanFollowVoiceTool != false ? "跟随语音工具时，由工具决定是否显示提示" : "")
+
+            if state.VoicePresentation == VoicePresentationChoice.dotBar.rawValue {
+                Picker("点阵位置", selection: toggle(state.DotAtBottom, kind: 8)) {
+                    Text("屏幕顶部").tag(false)
+                    Text("屏幕底部").tag(true)
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("voice-dot-position")
+            }
+        }
+
+        if state.VoicePresentation != VoicePresentationChoice.followVoiceTool.rawValue {
+            Section {
+                if state.VoicePresentation == VoicePresentationChoice.dotBar.rawValue {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(isOn: liveTextToggle) {
+                            experimentalLabel("点阵实时字幕")
+                        }
+                            .id(liveTextToggleIdentity)
+                            .accessibilityIdentifier("voice-live-text-row")
+                            .disabled(!(state.LiveTextSupported ?? true))
+                        if let status = state.LiveTextStatus, !status.isEmpty {
+                            Text(status)
+                                .font(.system(size: state.CaptionSize))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("voice-live-text-status")
+                        }
+                    }
+
+                    if state.ShowLiveText && state.CanUseLocalCaptions == true {
+                        Toggle(isOn: toggle(state.LocalCaptionFallback ?? false, kind: 12)) {
+                            experimentalLabel("用本机模型补充缺失的字幕")
+                        }
+                            .id(state.LocalCaptionFallback ?? false)
+                            .accessibilityIdentifier("voice-local-caption-fallback")
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: toggle(state.OnlyShowMiMacVoicePrompt, kind: 9)) {
+                        experimentalLabel("仅显示 MiMac 语音提示")
+                    }
+                        .id(state.OnlyShowMiMacVoicePrompt)
+                        .accessibilityIdentifier("voice-prompt-suppression-row")
+                    if let tools = state.VoicePromptTools, !tools.isEmpty {
+                        Text("可隐藏\(tools)的录音条")
+                            .font(.system(size: state.CaptionSize))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("voice-prompt-suppression-status")
+                    }
+                }
+            }
+        }
+
+        Section {
+            Toggle(isOn: toggle(state.ExperimentalIMECapture ?? false, kind: 19)) {
+                experimentalLabel("中转接收输入法原文")
+            }
+                .id(state.ExperimentalIMECapture ?? false)
+                .accessibilityIdentifier("dictation-ime-capture")
+                .accessibilityHint("用于豆包输入法和微信输入法。听写期间会暂时接管键盘焦点。")
+        }
+
+        Section {
+            Toggle("保存最终文字", isOn: toggle(state.KeepDictationText ?? true, kind: 13))
+            Toggle("保留录音", isOn: toggle(state.KeepDictationAudio ?? true, kind: 14))
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("将听写结果保留在剪贴板", isOn: toggle(state.CopyDictationToClipboard, kind: 15))
+                    .id(state.CopyDictationToClipboard)
+                    .accessibilityIdentifier("dictation-copy-clipboard-row")
+                    .accessibilityHint("开启后保留本次听写，供再次粘贴。关闭时保留原剪贴板内容。")
+                Text("照常输入文字，也可再次粘贴。")
+                    .font(.system(size: state.CaptionSize))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dictation-copy-clipboard-help")
+            }
+        } header: {
+            Text("听写记录").font(.system(size: state.BodySize, weight: .semibold))
+        }
+    }
+
+    private var appearanceSection: some View {
+        Section {
+            HStack(alignment: .center) {
+                Text("外观")
+                Spacer()
+                Picker("外观", selection: appearance) {
+                    Text("跟随系统").tag(0)
+                    Text("浅色").tag(1)
+                    Text("深色").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("appearance-row")
+
+            HStack(alignment: .center) {
+                Text("文字大小")
+                Spacer()
+                Picker("文字大小", selection: textSize) {
+                    Text("小").tag(-1)
+                    Text("标准").tag(0)
+                    Text("大").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("text-size-row")
+        } header: {
+            Text("显示").font(.system(size: state.BodySize, weight: .semibold))
+        }
+    }
+
+    @ViewBuilder
+    private var permissionsSection: some View {
+        if !state.Permissions.isEmpty {
+            Section {
+                ForEach(state.Permissions, id: \.ID) { permission in
+                    LabeledContent(permission.Title) {
+                        HStack(alignment: .center, spacing: 12) {
+                            if permission.Granted {
+                                Label(permission.Status, systemImage: "checkmark.circle")
+                                    .foregroundStyle(.green)
+                            } else {
+                                Text(permission.Status).foregroundStyle(.secondary)
+                            }
+                            Button("管理…") { changed(6, permission.ID) }
+                                .accessibilityLabel("管理" + permission.Title)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private final class PreferencesHostingView: NSHostingView<SettingsForm> {
+    var toolbarHeight: CGFloat = 0
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // The native scroll material covers MyGo's draggable toolbar.
+        let local = convert(point, from: superview)
+        let fromTop = isFlipped ? local.y - bounds.minY : bounds.maxY - local.y
+        if fromTop >= 0 && fromTop < toolbarHeight { return nil }
+        return super.hitTest(point)
     }
 }
 
 @MainActor
 private final class PreferencesHost {
     private let window: NSWindow
-    private let view: NSHostingView<SettingsForm>
+    private let view: PreferencesHostingView
     private var constraints: [NSLayoutConstraint] = []
     private let token: UInt64
     private let callback: PreferenceCallback
@@ -111,8 +417,11 @@ private final class PreferencesHost {
         self.window = window
         self.token = token
         self.callback = callback
-        view = NSHostingView(rootView: SettingsForm(state: PreferencesState(), changed: { _, _ in }))
+        view = PreferencesHostingView(rootView: SettingsForm(state: PreferencesState(), changed: { _, _ in }))
         view.translatesAutoresizingMaskIntoConstraints = false
+        // The Form reserves the toolbar space itself. Inheriting AppKit's
+        // title-bar safe area would count that space twice.
+        view.safeAreaRegions = []
         let content = window.contentView!
         content.addSubview(view)
         constraints = [
@@ -129,9 +438,17 @@ private final class PreferencesHost {
         let data = Data(String(cString: json).utf8)
         guard let state = try? JSONDecoder().decode(PreferencesState.self, from: data),
               state.BodySize.isFinite, state.BodySize >= 12,
+              (0...52).contains(state.ToolbarHeight),
+              state.ToolbarBackground.count == 3,
+              (0...1).contains(state.ToolbarTint),
+              (0...1).contains(state.ToolbarLineWidth),
+              (0...1).contains(state.ToolbarLineOpacity),
+              state.ToolbarLineFade.isFinite, state.ToolbarLineFade > 0,
               state.CaptionSize.isFinite, state.CaptionSize >= 12,
               (-1...1).contains(state.TextSize),
+              VoicePresentationChoice(rawValue: state.VoicePresentation) != nil,
               ["system", "light", "dark"].contains(state.Appearance) else { return 1 }
+        view.toolbarHeight = CGFloat(state.ToolbarHeight)
         view.rootView = SettingsForm(state: state, changed: { [weak self] kind, value in
             guard let self, !self.closed else { return }
             self.callback(self.token, kind, value)

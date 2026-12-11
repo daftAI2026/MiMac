@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -11,19 +12,19 @@ import (
 	"github.com/egoist/mygo"
 )
 
-func TestReadHostPreferencesMissingDefaultsToHiddenDockAndVoiceOverlay(t *testing.T) {
+func TestReadHostPreferencesMissingDefaultsToHiddenDockAndMiMacSphere(t *testing.T) {
 	got, err := readHostPreferences(filepath.Join(t.TempDir(), "missing.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Version != preferencesVersion || got.ShowInDock || !got.ShowVoiceOverlay || got.Appearance != mygo.ThemeSystem {
-		t.Fatalf("default preferences = %+v, want version %d, hidden Dock, voice overlay enabled, and system appearance", got, preferencesVersion)
+	if got.Version != preferencesVersion || got.ShowInDock || !got.KeepDictationText || !got.KeepDictationAudio || got.CopyDictationToClipboard || got.LocalCaptionFallback || got.VoicePresentation != voicePresentationMiMacSphere || got.Appearance != mygo.ThemeSystem {
+		t.Fatalf("default preferences = %+v, want version %d, hidden Dock, MiMac sphere, and system appearance", got, preferencesVersion)
 	}
 }
 
 func TestSaveAndReadHostPreferencesUsesPrivateFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "MiMac", "preferences.json")
-	want := hostPreferences{Version: preferencesVersion, ShowInDock: true, ShowVoiceOverlay: true, Appearance: mygo.ThemeDark}
+	want := hostPreferences{Version: preferencesVersion, ShowInDock: true, VoicePresentation: voicePresentationDotBar, LocalCaptionFallback: true, CopyDictationToClipboard: true, Appearance: mygo.ThemeDark}
 	if err := saveHostPreferences(path, want); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,41 @@ func TestSaveAndReadHostPreferencesUsesPrivateFile(t *testing.T) {
 	}
 }
 
-func TestReadVersionOnePreferencesWithoutAppearanceDefaultsToSystemWithoutMigrationWrite(t *testing.T) {
+func TestReadExistingVersionTwoPreferencesDefaultsClipboardPreservationOffWithoutMigrationWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	original := []byte(`{"version":2,"show_in_dock":true,"voice_presentation":"mimac-sphere","keep_dictation_text":true,"keep_dictation_audio":true}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readHostPreferences(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.KeepDictationText || !got.KeepDictationAudio || got.CopyDictationToClipboard {
+		t.Fatalf("existing preferences = %+v, want history retention preserved and clipboard option off", got)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, original) {
+		t.Fatalf("reading old settings rewrote the file: got %q, want %q", after, original)
+	}
+
+	got.Appearance = mygo.ThemeDark
+	if err := saveHostPreferences(path, got); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := readHostPreferences(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.CopyDictationToClipboard || !reloaded.KeepDictationText || !reloaded.KeepDictationAudio || reloaded.Appearance != mygo.ThemeDark {
+		t.Fatalf("unrelated setting save changed clipboard/history choices: %+v", reloaded)
+	}
+}
+
+func TestReadVersionOnePreferencesWithoutAppearanceDefaultsToSystemAndMiMacSphereWithoutMigrationWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	original := []byte("{\"version\":1,\"show_in_dock\":true}\n")
 	if err := os.WriteFile(path, original, 0600); err != nil {
@@ -53,7 +88,7 @@ func TestReadVersionOnePreferencesWithoutAppearanceDefaultsToSystemWithoutMigrat
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != (hostPreferences{Version: preferencesVersion, ShowInDock: true, ShowVoiceOverlay: true, Appearance: mygo.ThemeSystem}) {
+	if got != (hostPreferences{Version: preferencesVersion, ShowInDock: true, VoicePresentation: voicePresentationMiMacSphere, Appearance: mygo.ThemeSystem}) {
 		t.Fatalf("read legacy preferences = %+v", got)
 	}
 	after, err := os.ReadFile(path)
@@ -62,6 +97,51 @@ func TestReadVersionOnePreferencesWithoutAppearanceDefaultsToSystemWithoutMigrat
 	}
 	if string(after) != string(original) {
 		t.Fatalf("reading legacy preferences performed a migration write: got %q, want %q", after, original)
+	}
+}
+
+func TestOnlyShowMiMacVoicePromptDefaultsOffAndReadsExistingDoubaoPreference(t *testing.T) {
+	defaults := defaultHostPreferences()
+	if defaults.OnlyShowMiMacVoicePrompt {
+		t.Fatal("MiMac-only voice prompt should be opt-in")
+	}
+	data, err := json.Marshal(defaults)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := fields["hide_doubao_bar"]; exists {
+		t.Fatalf("default opt-out changed the established settings shape: %s", data)
+	}
+
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	original := []byte(`{"version":2,"show_in_dock":false,"voice_presentation":"dot-bar","hide_doubao_bar":true}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readHostPreferences(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.OnlyShowMiMacVoicePrompt {
+		t.Fatalf("existing HideDoubaoBar choice = %t, want preserved opt-in", got.OnlyShowMiMacVoicePrompt)
+	}
+	if err := saveHostPreferences(path, got); err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string]any
+	bytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(bytes, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved["hide_doubao_bar"] != true {
+		t.Fatalf("existing opt-in was not written under the compatible settings key: %s", bytes)
 	}
 }
 
@@ -85,17 +165,24 @@ func TestMarkFirstRunSettingsShownPersistsWithoutChangingOtherPreferences(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	var previousStrictSchema struct {
-		Version          int               `json:"version"`
-		ShowInDock       *bool             `json:"show_in_dock"`
-		ShowVoiceOverlay *bool             `json:"show_voice_overlay"`
-		Appearance       *mygo.ThemeSource `json:"appearance"`
-		TextSize         int               `json:"text_size,omitempty"`
+	var savedSchema struct {
+		KeepDictationText       *bool                 `json:"keep_dictation_text"`
+		KeepDictationAudio      *bool                 `json:"keep_dictation_audio"`
+		Version                 int                   `json:"version"`
+		ShowInDock              *bool                 `json:"show_in_dock"`
+		VoicePresentation       voicePresentationMode `json:"voice_presentation"`
+		DirectVoicePresentation voicePresentationMode `json:"voice_presentation_direct"`
+		ShowVoiceOverlay        *bool                 `json:"show_voice_overlay"`
+		Appearance              *mygo.ThemeSource     `json:"appearance"`
+		TextSize                int                   `json:"text_size,omitempty"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&previousStrictSchema); err != nil {
-		t.Fatalf("saved preferences are unreadable by the previous strict v1 schema: %v", err)
+	if err := decoder.Decode(&savedSchema); err != nil {
+		t.Fatalf("saved preferences are unreadable by the current v2 schema: %v", err)
+	}
+	if savedSchema.KeepDictationText == nil || !*savedSchema.KeepDictationText || savedSchema.KeepDictationAudio == nil || !*savedSchema.KeepDictationAudio || savedSchema.Version != preferencesVersion || savedSchema.VoicePresentation != voicePresentationMiMacSphere || savedSchema.DirectVoicePresentation != voicePresentationDotBar || savedSchema.ShowVoiceOverlay != nil {
+		t.Fatalf("saved preference schema = %+v, want v2 family choices with no legacy boolean", savedSchema)
 	}
 }
 
@@ -169,7 +256,7 @@ func TestSaveHostPreferencesRejectsUnknownVersionWithoutReplacingFile(t *testing
 	if err := os.WriteFile(path, original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveHostPreferences(path, hostPreferences{Version: preferencesVersion + 1, ShowInDock: true, ShowVoiceOverlay: true, Appearance: mygo.ThemeSystem}); err == nil {
+	if err := saveHostPreferences(path, hostPreferences{Version: preferencesVersion + 1, ShowInDock: true, VoicePresentation: voicePresentationMiMacSphere, Appearance: mygo.ThemeSystem}); err == nil {
 		t.Fatal("saveHostPreferences accepted an unsupported version")
 	}
 	after, err := os.ReadFile(path)
@@ -178,6 +265,26 @@ func TestSaveHostPreferencesRejectsUnknownVersionWithoutReplacingFile(t *testing
 	}
 	if string(after) != string(original) {
 		t.Fatalf("existing preferences changed: got %q, want %q", after, original)
+	}
+}
+
+func TestSaveHostPreferencesRejectsUnknownVoicePresentationWithoutReplacingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	original := []byte("keep me\n")
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	value := defaultHostPreferences()
+	value.VoicePresentation = "unknown"
+	if err := saveHostPreferences(path, value); err == nil {
+		t.Fatal("saveHostPreferences accepted an unsupported voice presentation")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(original) {
+		t.Fatalf("invalid replacement changed preferences: got %q, want %q", after, original)
 	}
 }
 
@@ -191,7 +298,7 @@ func TestSaveHostPreferencesRenameFailureLeavesDestinationUntouched(t *testing.T
 	if err := os.WriteFile(sentinel, original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveHostPreferences(path, hostPreferences{Version: preferencesVersion, ShowInDock: true, ShowVoiceOverlay: true, Appearance: mygo.ThemeSystem}); err == nil {
+	if err := saveHostPreferences(path, hostPreferences{Version: preferencesVersion, ShowInDock: true, VoicePresentation: voicePresentationMiMacSphere, Appearance: mygo.ThemeSystem}); err == nil {
 		t.Fatal("saveHostPreferences replaced a directory")
 	}
 	after, err := os.ReadFile(sentinel)
@@ -244,7 +351,9 @@ func TestSavePreferencesRetainsIndependentSettingsAcrossChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := hostPreferences{Version: preferencesVersion, ShowInDock: true, ShowVoiceOverlay: true, Appearance: mygo.ThemeLight}
+	want := defaultHostPreferences()
+	want.ShowInDock = true
+	want.Appearance = mygo.ThemeLight
 	if got != want || s.preferencesState.value != want {
 		t.Fatalf("preferences after independent changes = %+v, in-memory=%+v, want %+v", got, s.preferencesState.value, want)
 	}
@@ -259,7 +368,7 @@ func TestApplyAppearancePreferenceWriteFailureRetainsStoredValue(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(path, "sentinel"), original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	want := hostPreferences{Version: preferencesVersion, ShowInDock: true, ShowVoiceOverlay: true, Appearance: mygo.ThemeLight}
+	want := hostPreferences{Version: preferencesVersion, ShowInDock: true, VoicePresentation: voicePresentationMiMacSphere, Appearance: mygo.ThemeLight}
 	s := shell{preferencesState: preferencesState{value: want, path: path}}
 	if err := s.applyAppearancePreference(mygo.ThemeDark); err == nil {
 		t.Fatal("applyAppearancePreference succeeded while destination is a directory")
@@ -279,22 +388,118 @@ func TestApplyAppearancePreferenceWriteFailureRetainsStoredValue(t *testing.T) {
 	}
 }
 
-func TestApplyVoiceOverlayPreferenceWriteFailureRetainsStoredValue(t *testing.T) {
+func TestApplyVoicePresentationPreferenceWriteFailureRetainsStoredValue(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)
 	}
 	want := defaultHostPreferences()
-	want.ShowVoiceOverlay = true
 	s := shell{preferencesState: preferencesState{value: want, path: path}}
-	if err := s.applyVoiceOverlayPreference(false); err == nil {
-		t.Fatal("applyVoiceOverlayPreference succeeded while destination is a directory")
+	if err := s.applyVoicePresentationPreference(voicePresentationDotBar); err == nil {
+		t.Fatal("applyVoicePresentationPreference succeeded while destination is a directory")
 	}
 	if s.preferencesState.value != want {
-		t.Fatalf("failed voice overlay save changed stored value: got %+v, want %+v", s.preferencesState.value, want)
+		t.Fatalf("failed voice presentation save changed stored value: got %+v, want %+v", s.preferencesState.value, want)
 	}
 	if s.preferencesState.errorText != "保存失败，设置未更改" {
 		t.Fatalf("user error text = %q", s.preferencesState.errorText)
+	}
+}
+
+func TestApplyOnlyShowMiMacVoicePromptPersistsAcrossToolAndStylePreferences(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	want := defaultHostPreferences()
+	want.ShowLiveText = true
+	want.VoicePresentation = voicePresentationDotBar
+	s := shell{preferencesState: preferencesState{value: want, path: path}}
+	if err := s.applyOnlyShowMiMacVoicePrompt(true); err != nil {
+		t.Fatal(err)
+	}
+	if !s.preferencesState.value.OnlyShowMiMacVoicePrompt || !s.preferencesState.value.ShowLiveText ||
+		s.preferencesState.value.VoicePresentation != voicePresentationDotBar {
+		t.Fatalf("enabling the prompt preference changed unrelated values: %+v", s.preferencesState.value)
+	}
+	s.currentVoiceTool = "voice-wetype"
+	got, err := readHostPreferences(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.OnlyShowMiMacVoicePrompt || !got.ShowLiveText || got.VoicePresentation != voicePresentationDotBar {
+		t.Fatalf("global preference did not persist independently of tool selection: %+v", got)
+	}
+}
+
+func TestApplyCopyDictationToClipboardPersistsAndRetiresOnlyUnneededObserver(t *testing.T) {
+	tests := []struct {
+		name        string
+		keepText    bool
+		captions    bool
+		wantStopped bool
+	}{
+		{name: "clipboard only observer", wantStopped: true},
+		{name: "history text still uses observer", keepText: true},
+		{name: "captions still use observer", captions: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "preferences.json")
+			value := defaultHostPreferences()
+			value.CopyDictationToClipboard = true
+			value.KeepDictationText = test.keepText
+			if err := saveHostPreferences(path, value); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			press := &historyPress{text: test.keepText, cancel: cancel}
+			s := shell{
+				preferencesState:      preferencesState{value: value, path: path},
+				dictationHistoryState: dictationHistoryState{clipboardPress: press, historyObserved: press},
+			}
+			if test.captions {
+				s.voiceOverlay.interim.SetEnabled(true)
+			}
+
+			if err := s.applyCopyDictationToClipboard(false); err != nil {
+				t.Fatal(err)
+			}
+			got, err := readHostPreferences(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.CopyDictationToClipboard || s.preferencesState.value.CopyDictationToClipboard {
+				t.Fatalf("clipboard preference remained enabled: saved=%t memory=%t", got.CopyDictationToClipboard, s.preferencesState.value.CopyDictationToClipboard)
+			}
+			if s.clipboardPress != nil {
+				t.Fatal("turning the option off retained the pending clipboard press")
+			}
+			stopped := ctx.Err() != nil
+			if stopped != test.wantStopped || (stopped && s.historyObserved != nil) || (!stopped && s.historyObserved != press) {
+				t.Fatalf("observer state: stopped=%t owner=%p, want stopped=%t", stopped, s.historyObserved, test.wantStopped)
+			}
+		})
+	}
+}
+
+func TestApplyCopyDictationToClipboardWriteFailureKeepsPendingState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	value := defaultHostPreferences()
+	value.CopyDictationToClipboard = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	press := &historyPress{cancel: cancel}
+	s := shell{
+		preferencesState:      preferencesState{value: value, path: path},
+		dictationHistoryState: dictationHistoryState{clipboardPress: press, historyObserved: press},
+	}
+	if err := s.applyCopyDictationToClipboard(false); err == nil {
+		t.Fatal("clipboard opt-out succeeded while the destination was a directory")
+	}
+	if !s.preferencesState.value.CopyDictationToClipboard || s.clipboardPress != press || s.historyObserved != press || ctx.Err() != nil {
+		t.Fatalf("failed save changed active state: pref=%t clipboard=%p observer=%p context=%v", s.preferencesState.value.CopyDictationToClipboard, s.clipboardPress, s.historyObserved, ctx.Err())
 	}
 }
 

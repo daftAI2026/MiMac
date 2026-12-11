@@ -21,6 +21,7 @@ flowchart LR
     runtime -->|按逆依赖序 Close| remote
     runtime -->|清理失败则故障并保留依赖| audiosession
     runtime -->|无模块依赖| voice
+    voice --> cloud["一个云端语音插件；供应商在工具详情切换"]
     runtime --> cleanup
 
     host --> catalog["同一插件目录"]

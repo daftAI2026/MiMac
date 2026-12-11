@@ -12,7 +12,9 @@ macOS 小米遥控器桥接应用，连接现有语音输入工具，保留遥�
 
 Apple 语音识别是独立的可选插件，使用 macOS 26+ 的本机 SpeechTranscriber，当前提供简体中文。缺少模型时可在工具选项内下载。小米 PCM 直接交给识别器，不依赖音频兼容组件；文字写入前复核按下时的输入框与选区，不自动提交。两轮真实遥控器连续听写已在原生文本框通过，合成语音、取消重开及已提供辅助功能焦点的浏览器控件已验证；浏览器事件输入暂不支持多行或控制字符。默认浏览器的首次焦点发现和更多应用输入框仍待验收。
 
-开发需要 macOS、含 macOS 26+ SDK 的 Xcode Command Line Tools（含 Swift 编译器）、Python 3 和 Go 1.27.1+。App 最低系统版本仍为 macOS 14.2，Apple 识别按系统能力启用。构建脚本同时编译原生设置视图；窗口与事件循环仍由 MyGo 承担。
+Apple 和 Hex 在没有可编辑焦点时也能听写。有可用目标时，最终文字写回原选区；本轮没有写入目标时，可从菜单栏选「复制本次听写」。通用设置的「语音提示」可选择点阵语音条及其位置。点阵实时字幕取决于识别工具是否提供中间文字。Hex 的应用安装和本地听写服务就绪分别检测。
+
+开发需要 macOS、含 macOS 26+ SDK 的 Xcode Command Line Tools（含 Swift 编译器）、Python 3、Go 1.27.1+，以及 `rust-toolchain.toml` 指定的 Rust 1.98.0。Rust 构建直接使用 `rustc --crate-type cdylib`，不解析 Cargo 依赖；工具链需预先安装才能离线构建，并提供 arm64 与 x86_64 Apple targets。App 最低系统版本仍为 macOS 14.2，Apple 识别按系统能力启用。构建脚本同时编译原生设置视图与语音点阵模型；窗口与事件循环仍由 MyGo 承担。
 
 ```sh
 ./script/build_and_run.sh
@@ -20,9 +22,11 @@ Apple 语音识别是独立的可选插件，使用 macOS 26+ 的本机 SpeechTr
 go test ./...
 ```
 
-日用版本安装后，开发请运行 `./script/build_and_run.sh --dev`；Codex Run 也使用此入口。它构建独立的 `MiMac Dev.app`（`dev.mimac.app.dev`），配置位于 `~/Library/Application Support/MiMac Dev`，不会替换日用 App 或复制日用配置。开发版默认不接管遥控器、按键输出、系统输入法或音频通路，仍可调整界面、映射和插件配置。`--dev --verify` 执行后台启动与退出检查，`--dev --build-only` 只构建。需要开发版做真实设备验收时，先退出日用 MiMac，再使用 `--dev run -- --device-access --show-settings`；同一遥控器和系统输入源必须串行交接，不能同时接管。
+日用版本安装后，开发请运行 `./script/build_and_run.sh --dev`；Codex Run 也使用此入口。它构建独立的 `MiMac Dev.app`（`dev.mimac.app.dev`），配置位于 `~/Library/Application Support/MiMac Dev`，不会替换日用 App 或复制日用配置。源码位于 Desktop、Documents 或 Downloads 时，Dev App 固定输出到按 checkout 路径派生的 `~/Library/Caches/MiMac/dev-builds/.../.mygo/dev`，避开受保护源码目录；详见[构建与权限 SOP](script/README_permissions.md)。开发版默认不接管遥控器、按键输出、系统输入法或音频通路，仍可调整界面、映射和插件配置。`--dev --verify` 执行后台启动与退出检查，`--dev --build-only` 只构建。需要开发版做真实设备验收时，先退出日用 MiMac，再使用 `--dev run -- --device-access --show-settings`；同一遥控器和系统输入源必须串行交接，不能同时接管。
 
 可用 `MIMAC_GO=/path/to/go` 指定工具链，`MIMAC_SIGN_IDENTITY` 指定本机已有签名身份。`--verify` 执行有界的设置窗口启动与退出检查。
+
+Preview DMG 由干净、已提交的源码构建。运行 `script/package_preview.sh` 默认写入 Downloads；用 `script/package_preview.sh --output DIRECTORY` 指定输出根目录。批次使用上海时间的分钟值，候选目录不覆盖已有内容。`MIMAC_RELEASE_TRAIN=YYYY.MM.DD.HH.MM` 可复现批次；候选由现有目录递增。发布标识 `v0.YYYY.MM.DD.HH.MM.channel_NN` 派生两个相同的系统数字版本 `0.YYYY.MM.DD.HH.MM.NN`，没有独立构建号。权限验收、私有组件 profile 和 Stable 规划见[构建与权限 SOP](script/README_permissions.md)。
 
 现场语音验收使用 `python3 script/live_acceptance.py prepare --help` 所示入口，统一执行构建、身份冻结、当次连接检查、输入窗口准备和被动取证；只有输出 `READY` 才开始按键测试。完成后使用 `python3 script/live_acceptance.py finish <结果目录>` 核对文字、音频桥交付与清理。需要刷新权限时先结束原运行，刷新后加 `--reuse-build --previous-run <上次结果目录>` 按原 SHA 复用同一二进制，避免重新构建使刚刷新的权限失效。 定位无字时可显式加 `--source-check`：同一源音频仅在有界内存中镜像，退出后交本机 Apple 模型复核，报告次级文字、统计和源摘要；不保存 PCM 文件，不把次级结果写进输入框。该诊断默认关闭，模型未就绪时阻止准备，不自动下载。
 

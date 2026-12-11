@@ -21,15 +21,16 @@ import (
 type compatRouteTestInspector struct {
 	mu sync.Mutex
 
-	device       audioroute.DeviceCapabilities
-	processes    []audioroute.ProcessInput
-	input        audioroute.ProcessInput
-	bundleIDs    []string
-	deviceUID    string
-	waitPID      int32
-	waitUID      string
-	waitCalls    int
-	processCalls int
+	device         audioroute.DeviceCapabilities
+	processes      []audioroute.ProcessInput
+	bundleSequence [][]audioroute.ProcessInput
+	input          audioroute.ProcessInput
+	bundleIDs      []string
+	deviceUID      string
+	waitPID        int32
+	waitUID        string
+	waitCalls      int
+	processCalls   int
 }
 
 func newCompatRouteTestInspector() *compatRouteTestInspector {
@@ -51,6 +52,11 @@ func (i *compatRouteTestInspector) InputsForBundle(bundleID string) ([]audiorout
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.bundleIDs = append(i.bundleIDs, bundleID)
+	if len(i.bundleSequence) != 0 {
+		processes := i.bundleSequence[0]
+		i.bundleSequence = i.bundleSequence[1:]
+		return append([]audioroute.ProcessInput(nil), processes...), nil
+	}
 	return append([]audioroute.ProcessInput(nil), i.processes...), nil
 }
 
@@ -84,6 +90,15 @@ func (i *compatRouteTestInspector) setProcesses(processes []audioroute.ProcessIn
 	i.mu.Unlock()
 }
 
+func (i *compatRouteTestInspector) setBundleSequence(sequence ...[]audioroute.ProcessInput) {
+	i.mu.Lock()
+	i.bundleSequence = make([][]audioroute.ProcessInput, len(sequence))
+	for index, processes := range sequence {
+		i.bundleSequence[index] = append([]audioroute.ProcessInput(nil), processes...)
+	}
+	i.mu.Unlock()
+}
+
 func (i *compatRouteTestInspector) snapshot() (deviceUID string, waitPID int32, waitUID string, waitCalls, processCalls int) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -91,19 +106,31 @@ func (i *compatRouteTestInspector) snapshot() (deviceUID string, waitPID int32, 
 }
 
 type compatRouteTestIdentity struct {
-	mu  sync.Mutex
-	err error
+	mu          sync.Mutex
+	err         error
+	checkErrors []error
 }
 
 func (i *compatRouteTestIdentity) Check() error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	if len(i.checkErrors) != 0 {
+		err := i.checkErrors[0]
+		i.checkErrors = i.checkErrors[1:]
+		return err
+	}
 	return i.err
 }
 
 func (i *compatRouteTestIdentity) setError(err error) {
 	i.mu.Lock()
 	i.err = err
+	i.mu.Unlock()
+}
+
+func (i *compatRouteTestIdentity) setCheckErrors(errs []error) {
+	i.mu.Lock()
+	i.checkErrors = append([]error(nil), errs...)
 	i.mu.Unlock()
 }
 
@@ -164,6 +191,7 @@ type compatRouteTestSource struct {
 	mu         sync.Mutex
 	closeCalls int
 	readyErr   error
+	err        error
 	eventLog   *[]string
 	logMu      *sync.Mutex
 }
@@ -191,7 +219,16 @@ func (s *compatRouteTestSource) Close() error {
 func (s *compatRouteTestSource) Ready(context.Context) (int, error) {
 	return compatAudioSampleRate, s.readyErr
 }
-func (*compatRouteTestSource) Err() error { return nil }
+func (s *compatRouteTestSource) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+func (s *compatRouteTestSource) setErr(err error) {
+	s.mu.Lock()
+	s.err = err
+	s.mu.Unlock()
+}
 func (s *compatRouteTestSource) closes() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -344,6 +381,35 @@ func openCompatRouteForTest(t *testing.T, saved *string) (*compatLiveAudioRoute,
 	return compatRouteTestFixture(t, saved)
 }
 
+func TestLiveAudioConnectionReadsSourceFailureFromConstructedCompatRoute(t *testing.T) {
+	route, _, _, _, _, source, _ := openCompatRouteForTest(t, nil)
+	connection := newLiveAudioConnection(func(context.Context) (liveAudioRoute, error) {
+		return route, nil
+	})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := connection.Close(ctx); err != nil {
+			t.Errorf("close production-shaped compatibility route: %v", err)
+		}
+	})
+	select {
+	case <-connection.Done():
+	case <-time.After(time.Second):
+		t.Fatal("compatibility route did not start")
+	}
+	waitXiaomiRoute(t, connection.Ready)
+
+	fault := errors.New("constructed route source failed")
+	source.setErr(fault)
+	if connection.Ready() {
+		t.Fatal("compatibility connection remained ready after its prepared source failed")
+	}
+	if err := connection.sourceFailure(); !errors.Is(err, fault) {
+		t.Fatalf("connection source failure = %v, want %v", err, fault)
+	}
+}
+
 func TestOpenLiveXiaomiRouteDefersMiMacSelectionUntilBeforeStart(t *testing.T) {
 	saved := "com.example.previous-input"
 	route, inspector, _, owner, requests, _, sink := openCompatRouteForTest(t, &saved)
@@ -397,6 +463,9 @@ func TestOpenLiveXiaomiRouteDefersMiMacSelectionUntilBeforeStart(t *testing.T) {
 	}
 	if resources.WatchReceiver == nil {
 		t.Fatal("WatchReceiver was not transferred through prepared resources")
+	}
+	if keep := resources.RecoverableReceiverStop; keep == nil || !keep(errCompatReceiverStopped) || !keep(errCompatActiveReceiverMissing) || keep(errCompatRouteTargetMissing) || keep(context.Canceled) {
+		t.Fatal("Doubao recovery must require a verified active receiver that stopped")
 	}
 	if err := resources.WaitReceiver(ctx); err != nil {
 		t.Fatalf("WaitReceiver() error = %v", err)
@@ -771,10 +840,7 @@ func TestCompatRouteRejectsBusyOrAmbiguousTargetBeforeRequest(t *testing.T) {
 
 func TestCompatRouteTargetContractSupportsAlternateInputMethod(t *testing.T) {
 	saved := "original-device"
-	target := compatAudioRouteTarget{
-		bundleID: "com.tencent.inputmethod.wetype", bundleName: "WeType.app",
-		executableName: "WeType", name: "WeType",
-	}
+	target := wetypeAudioRouteTarget()
 	route, inspector, _, _, requests, _, _ := compatRouteTestFixtureForTarget(t, target, &saved, nil, nil, nil)
 	if route.target != target {
 		t.Fatalf("captured target = %#v, want %#v", route.target, target)
@@ -785,6 +851,18 @@ func TestCompatRouteTargetContractSupportsAlternateInputMethod(t *testing.T) {
 	if got := requests.snapshot(); len(got) != 1 || got[0] == nil || *got[0] != compatAudioDeviceUID {
 		t.Fatalf("selection requests = %v, want only the compatibility UID", got)
 	}
+	if err := route.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitXiaomiRoute(t, route.Ready)
+	resources, err := route.Prepare(context.Background(), xiaomiRouteSessionToken(t, 7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keep := resources.RecoverableReceiverStop; keep == nil || !keep(errCompatReceiverStopped) || !keep(errCompatActiveReceiverMissing) || keep(errCompatRouteTargetMissing) || keep(context.Canceled) {
+		t.Fatal("WeType must keep physical capture only on confirmed early receiver stop")
+	}
+	closeXiaomiResources(t, resources)
 	if err := route.Close(context.Background()); err != nil {
 		t.Fatalf("Close() = %v", err)
 	}

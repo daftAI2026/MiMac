@@ -33,7 +33,6 @@ const (
 	controlHeight        float32 = 24
 	controlRadius        float32 = 5
 	sidebarWidth         float32 = 184
-	sidebarHeaderHeight  float32 = 64
 	contentHeaderHeight  float32 = 52
 	navigationHeight     float32 = 36
 	navigationWidth      float32 = 76
@@ -55,6 +54,8 @@ const (
 	sidebarLabelGap      float32 = 3
 	sidebarIconSize      float32 = 18
 	sidebarSymbolWeight  float32 = 0.23
+
+	preferencesSymbolPointSize float32 = 16
 )
 
 func mappingReferenceFrameHeight(captionSize, rowHeight float32) float32 {

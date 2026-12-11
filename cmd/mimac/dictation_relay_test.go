@@ -1,0 +1,325 @@
+package main
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"mimac.local/mimac/internal/adapters/textoutput"
+	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictationhistory"
+)
+
+type readyDictationRelay struct {
+	done             chan struct{}
+	native           string
+	noCommit         bool
+	writes           []string
+	closed           bool
+	target           bool
+	calls            int
+	clipboardHandled bool
+	sawKeep          bool
+	delivery         textoutput.DeliveryStatus
+}
+
+func (*readyDictationRelay) Stop()                   {}
+func (r *readyDictationRelay) Done() <-chan struct{} { return r.done }
+func (r *readyDictationRelay) Evidence() textoutput.DictationEditorEvidence {
+	if r.native != "" {
+		return textoutput.DictationEditorCommitted
+	}
+	if r.noCommit {
+		return textoutput.DictationEditorNoCommit
+	}
+	return textoutput.DictationEditorUnobserved
+}
+func (r *readyDictationRelay) Close() { r.closed = true }
+func (r *readyDictationRelay) Settle(text string, delivery textoutput.DictationRelayDelivery) textoutput.DictationRelayResult {
+	r.calls++
+	r.sawKeep = delivery.KeepClipboard
+	if r.native != "" && (!delivery.ReceiverStopped || text == "") {
+		return textoutput.DictationRelayResult{Text: r.native, Observed: true, Delivered: true}
+	}
+	if text != "" && delivery.Allowed && r.target {
+		r.writes = append(r.writes, text)
+	}
+	return textoutput.DictationRelayResult{Text: text, Delivered: delivery.Allowed && r.target, ClipboardHandled: r.clipboardHandled, Delivery: r.delivery}
+}
+
+func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
+	const sentence = "本次听写。"
+	samples := []int16{1, -1, 4, 9, -3, 77}
+	for _, tc := range []struct {
+		name                                                                                                         string
+		native, receiverStopped, target, keepAudio, newer, noCommit, incomplete, receiverUnknown, configuredProvider bool
+	}{
+		{name: "same field observed commit", native: true},
+		{name: "recover despite a prior editor commit", receiverStopped: true, native: true},
+		{name: "recover from loss through source EOF", receiverStopped: true, target: true, keepAudio: true},
+		{name: "recover with configured provider under the IME tool", receiverStopped: true, target: true, configuredProvider: true},
+		{name: "healthy opaque editor keeps audio without replay", target: true, keepAudio: true},
+		{name: "verified readable fields without a commit", target: true, noCommit: true},
+		{name: "early stop without complete source PCM", receiverStopped: true, target: true, incomplete: true},
+		{name: "unclassified receiver failure", receiverUnknown: true, target: true},
+		{name: "no writable focus leaves a copy", receiverStopped: true},
+		{name: "older result only updates its row", receiverStopped: true, target: true, newer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			native := tc.native
+			wantFallback := (tc.receiverStopped || tc.noCommit) && !tc.incomplete
+			recognizer, recognizerPlugin := appleFallbackRecognizerName, appleSpeechToolID
+			if tc.configuredProvider {
+				recognizer, recognizerPlugin = customProvider.name, openAISpeechToolID
+			}
+			var transcriptions int
+			posts := make(chan func(), 2)
+			s := &shell{}
+			s.preferencesState.value.KeepDictationText = true
+			s.preferencesState.value.KeepDictationAudio = tc.keepAudio
+			s.historyJobs = newHistoryJobQueue()
+			s.audioPost = func(f func()) { posts <- f }
+			s.relayTranscriber = func(_ context.Context, rate int, got []int16) (dictationFinal, error) {
+				transcriptions++
+				if rate != 16000 || !slices.Equal(got, samples) {
+					t.Errorf("unexpected transcription rate=%d PCM=%v", rate, got)
+				}
+				return dictationFinal{text: sentence, recognizer: recognizer, pluginID: recognizerPlugin}, nil
+			}
+			token := xiaomiRouteSessionToken(t, 1)
+			p := s.beginHistoryPress(token)
+			p.released.Store(true)
+			p.toolID, p.toolName = "voice-doubao", "豆包输入法"
+			observer := &readyDictationRelay{done: make(chan struct{}), target: tc.target, noCommit: tc.noCommit}
+			if native {
+				observer.native = sentence
+			}
+			close(observer.done)
+			p.relay = observer
+			s.relayPress = p
+			host := &audioSessionHost{}
+			host.historyPresses.Store(token, p)
+			state := bridge.Snapshot{HasSession: true, Session: bridge.SessionSnapshot{Token: token, Phase: bridge.PhaseDraining}}
+			recording := &audiosession.ReceiverPCM{Token: token, SampleRate: 16000, Samples: slices.Clone(samples), Status: audiosession.PCMHistoryComplete}
+			c := audiosession.Completion{Event: bridge.SourceDrained(token), SourceFinished: true, SourcePCMRead: true, Recording: recording}
+			if tc.receiverStopped {
+				c.Event, c.Err, c.Recording, c.ReceiverPCM = bridge.SourceFailed(token), errCompatReceiverStopped, nil, recording
+			}
+			if tc.receiverUnknown {
+				c.Event, c.Err, c.Recording, c.ReceiverPCM = bridge.SourceFailed(token), errCompatActiveReceiverMissing, nil, recording
+			}
+			if tc.incomplete {
+				recording.Status = audiosession.PCMHistorySourceIncomplete
+				c.SourceFinished = false
+			}
+			s.finishAudioPress(host, state, token, c)
+			s.finishAudioPress(host, bridge.Snapshot{}, token, audiosession.Completion{Event: c.Event})
+			var next *historyPress
+			if tc.newer {
+				next = s.beginHistoryPress(xiaomiRouteSessionToken(t, 2))
+				s.relayPress = next
+				next.released.Store(true)
+				s.finishDictationOutput(next.token, next, audiosession.Completion{
+					Transcript: &audiosession.Transcript{Token: next.token, Text: "下一句"},
+				}, nil)
+				s.uninsertedDictation = "下一句"
+			}
+			select {
+			case apply := <-posts:
+				apply()
+			case <-time.After(time.Second):
+				t.Fatal("no audio relay completion posted")
+			}
+			wantWrites := 0
+			if wantFallback && tc.target && !tc.newer {
+				wantWrites = 1
+			}
+			wantCalls := 0
+			if wantFallback {
+				wantCalls = 1
+			}
+			if observer.calls != 1 || !observer.closed || len(observer.writes) != wantWrites || transcriptions != wantCalls {
+				t.Errorf("transcriptions=%d, observer = %+v", transcriptions, observer)
+			}
+			wantCopy := ""
+			if tc.newer {
+				wantCopy = "下一句"
+			} else if !tc.target && wantFallback {
+				wantCopy = sentence
+			}
+			if s.uninsertedDictation != wantCopy {
+				t.Fatalf("copy = %q, want %q", s.uninsertedDictation, wantCopy)
+			}
+			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The original record and its final transcript are serialized in
+			// one history queue, even when the final arrives after another press.
+			wantJobs := 1
+			if native || wantFallback {
+				wantJobs++
+			}
+			if next != nil {
+				wantJobs++
+			}
+			if jobs := historyJobCountForTest(s.historyJobs); jobs != wantJobs {
+				t.Errorf("history jobs = %d, want %d", jobs, wantJobs)
+				wantJobs = jobs
+			}
+			for range wantJobs {
+				runHistoryJobForTest(t, s.historyJobs, store)
+				apply := <-posts
+				apply()
+			}
+			if next != nil {
+				second, err := store.Get(next.id)
+				if err != nil || second.Transcript != "下一句" {
+					t.Fatalf("next history = %+v, %v", second, err)
+				}
+			}
+			row, err := store.Get(p.id)
+			wantText := sentence
+			wantState := dictationhistory.TranscriptAvailable
+			var wantSource dictationhistory.TranscriptSource
+			var wantRecognizer string
+			if native {
+				wantSource = dictationhistory.TranscriptSourceObservedEditor
+			}
+			if wantFallback {
+				wantSource = dictationhistory.TranscriptSourceFallback
+				wantRecognizer = recognizer
+			}
+			if !native && !wantFallback {
+				wantText = ""
+				wantState = dictationhistory.TranscriptUnobservedInputMethod
+				if c.Err != nil {
+					wantState = dictationhistory.TranscriptUnavailable
+				}
+			}
+			if err != nil || row.Transcript != wantText || row.TranscriptState != wantState || row.TranscriptSource != wantSource || row.TranscriptRecognizer != wantRecognizer || row.ToolName != p.toolName || row.HasAudio != tc.keepAudio {
+				t.Fatalf("history = %+v, %v", row, err)
+			}
+		})
+	}
+}
+
+func TestRelayCaptionReturnsToLocalAfterNativeDraft(t *testing.T) {
+	ctx := context.Background()
+	first, next := xiaomiRouteSessionToken(t, 1), xiaomiRouteSessionToken(t, 2)
+	var feed voiceInterimFeed
+	feed.SetEnabled(true)
+	feed.Begin(first)
+	feed.allowLocal(ctx, first, true)
+	feed.Publish(first, "本机", "")
+	feed.publishNative(ctx, first, "输入法")
+	feed.Publish(first, "本机持续更新", "")
+	if got := feed.Snapshot(first); got.Tentative != "输入法" {
+		t.Fatalf("native draft = %+v", got)
+	}
+	feed.publishNative(ctx, first, "")
+	if got := feed.Snapshot(first); got.Stable != "本机持续更新" {
+		t.Fatalf("local fallback = %+v", got)
+	}
+	feed.allowLocal(ctx, first, false)
+	if got := feed.Snapshot(first); !got.Clear {
+		t.Fatalf("unverified focus displays %+v", got)
+	}
+	feed.End(first)
+	feed.Begin(next)
+	feed.allowLocal(ctx, first, true)
+	if got := feed.Snapshot(next); got != (voiceInterimDraft{}) {
+		t.Fatalf("old caption reached next press: %+v", got)
+	}
+}
+
+func TestDictationRelayPasteOwnsClipboardRetention(t *testing.T) {
+	s := &shell{}
+	s.preferencesState.value.CopyDictationToClipboard = true
+	s.clipboardWrite = func(string) error {
+		t.Fatal("relay settlement attempted another clipboard write")
+		return nil
+	}
+	p := s.beginHistoryPress(xiaomiRouteSessionToken(t, 1))
+	p.released.Store(true)
+	observer := &readyDictationRelay{clipboardHandled: true}
+	p.relay, s.relayPress = observer, p
+	s.completeAudioRelay(p, dictationFinal{text: "保留整句", source: dictationhistory.TranscriptSourceFallback}, true, true)
+	if !observer.sawKeep || s.clipboardPress != nil || s.uninsertedDictation != "保留整句" {
+		t.Fatalf("keep=%v, pending clipboard=%v, available=%q", observer.sawKeep, s.clipboardPress != nil, s.uninsertedDictation)
+	}
+}
+
+func TestDictationRelayDeliveryTraceUsesOnlyFixedOutcome(t *testing.T) {
+	const transcript = "private dictated text\nresult=forged"
+	for _, tc := range []struct {
+		result, native, fallback, wantCopy string
+		superseded, writable               bool
+	}{
+		{result: "delivered", native: transcript},
+		{result: "delivered", fallback: transcript, writable: true},
+		{result: "available-to-copy", fallback: transcript, wantCopy: transcript},
+		{result: "superseded", fallback: transcript, superseded: true, writable: true, wantCopy: "new press"},
+		{result: "empty", fallback: " "},
+	} {
+		t.Run(tc.result, func(t *testing.T) {
+			s := &shell{}
+			token := xiaomiRouteSessionToken(t, 1)
+			relay := &readyDictationRelay{native: tc.native, target: tc.writable}
+			p := &historyPress{token: token, relay: relay}
+			p.released.Store(true)
+			if tc.superseded {
+				s.relayPress = &historyPress{token: xiaomiRouteSessionToken(t, 2)}
+				s.uninsertedDictation = "new press"
+			} else {
+				s.relayPress = p
+			}
+			final := dictationFinal{text: tc.fallback, source: dictationhistory.TranscriptSourceFallback}
+			outcome := s.completeAudioRelay(p, final, true, false)
+			line := dictationRelayDeliveryTraceRecord(time.Unix(0, 0), 42, token, outcome)
+			want := "time=1970-01-01T00:00:00Z pid=42 generation=1 press=0 session=1 event=dictation_relay_delivery stage= result=" + strings.ReplaceAll(tc.result, "-", "_")
+			if line != want || s.uninsertedDictation != tc.wantCopy || (tc.superseded && len(relay.writes) != 0) {
+				t.Fatalf("record=%q, want=%q, copy=%q, writes=%v", line, want, s.uninsertedDictation, relay.writes)
+			}
+		})
+	}
+}
+
+func TestDictationRelayClaimPrecedesEditorMutation(t *testing.T) {
+	s := &shell{}
+	p := &historyPress{token: xiaomiRouteSessionToken(t, 1)}
+	observer := &readyDictationRelay{target: true}
+	p.relay, s.relayPress = observer, p
+	p.released.Store(true)
+	s.acceptDictationFinal(p.token, p, "已认领的终稿", dictationhistory.TranscriptSourceObservedEditor)
+
+	outcome := s.completeAudioRelay(p, dictationFinal{
+		text: "迟到的兜底", source: dictationhistory.TranscriptSourceFallback,
+	}, true, true)
+	if outcome != relaySuperseded || observer.calls != 0 || len(observer.writes) != 0 {
+		t.Fatalf("second final reached editor: outcome=%s observer=%+v", outcome, observer)
+	}
+}
+
+func TestAudioRelaySentUnverifiedIsNotOfferedForReplay(t *testing.T) {
+	s := &shell{uninsertedDictation: "prior"}
+	s.preferencesState.value.CopyDictationToClipboard = true
+	token := xiaomiRouteSessionToken(t, 1)
+	p := s.beginHistoryPress(token)
+	p.released.Store(true)
+	observer := &readyDictationRelay{delivery: textoutput.DeliverySentUnverified, clipboardHandled: true}
+	p.relay = observer
+	s.relayPress = p
+	s.clipboardPress = p
+	copies := 0
+	s.clipboardWrite = func(string) error { copies++; return nil }
+	s.preferencesState.value.CopyDictationToClipboard = true
+	outcome := s.completeAudioRelay(p, dictationFinal{text: "fixture", source: dictationhistory.TranscriptSourceFallback}, true, true)
+	if outcome != relaySentUnverified || copies != 0 || s.uninsertedDictation != "" || observer.calls != 1 {
+		t.Fatalf("outcome=%s copies=%d manual remainder=%t settlements=%d",
+			outcome, copies, s.uninsertedDictation != "", observer.calls)
+	}
+}

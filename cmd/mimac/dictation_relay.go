@@ -1,0 +1,325 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/applecaptions"
+	"mimac.local/mimac/internal/adapters/textoutput"
+	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictation"
+	"mimac.local/mimac/internal/dictationhistory"
+)
+
+const dictationCommitWindow = 2 * time.Second
+
+type relayDeliveryOutcome string
+
+const (
+	relayDelivered       relayDeliveryOutcome = "delivered"
+	relayAvailableToCopy relayDeliveryOutcome = "available-to-copy"
+	relaySentUnverified  relayDeliveryOutcome = "sent-unverified"
+	relayRestoreFailed   relayDeliveryOutcome = "clipboard-restore-failed"
+	relaySuperseded      relayDeliveryOutcome = "superseded"
+	relayEmpty           relayDeliveryOutcome = "empty"
+)
+
+// The source adapter owns stop and EOF. This interface only relates that
+// press's final text to editable fields and permits one settlement.
+type dictationRelayObserver interface {
+	Stop()
+	Done() <-chan struct{}
+	Evidence() textoutput.DictationEditorEvidence
+	Settle(string, textoutput.DictationRelayDelivery) textoutput.DictationRelayResult
+	Close()
+}
+
+func (p *historyPress) retireRelay() {
+	if p == nil || p.relay == nil {
+		return
+	}
+	p.relay.Stop()
+	go func() {
+		<-p.relay.Done()
+		p.relay.Close()
+	}()
+}
+
+func (s *shell) supersedeDictationRelay() {
+	if p := s.relayPress; p != nil && p.released.Load() {
+		if p.cancel != nil {
+			p.cancel()
+		}
+		p.awaitingCommit.Store(false)
+		p.relay.Stop()
+		s.relayPress = nil
+		if s.clipboardPress == p {
+			s.clipboardPress = nil
+		}
+	}
+}
+
+func (s *shell) beginDictationRelay(p *historyPress) {
+	s.relayPress = p
+	reader := s.audioSession.localCaptionFor(p.token)
+	feed := &s.voiceOverlay.interim
+	if feed.PartialsEnabled() {
+		s.beginVoiceInterim(p.token, p.toolID)
+	}
+	if r := s.stagedIMECapture; r != nil && r.token == p.token {
+		s.stagedIMECapture = nil
+		p.capture, p.relay = r, r
+		r.released = p.released.Load
+		r.current = func() bool { return s.relayPress == p && !s.closing }
+		r.recoverySink = s.ownedDictationDelivery(r, captureRecoveryDictationTarget)
+		r.draft = func(confirmed, tentative string) {
+			if !p.released.Load() {
+				// A slot edit has already passed the bound context guard.
+				feed.allowLocal(p.observed, p.token, true)
+				feed.publishNativeDraft(p.observed, p.token, confirmed, tentative)
+			}
+		}
+		feed.allowLocal(p.observed, p.token, !r.frozen)
+		if reader != nil && !r.frozen {
+			reader.SetEligible(true)
+		}
+		r.revokeDraft = func() {
+			feed.allowLocal(p.observed, p.token, false)
+			if reader != nil {
+				reader.Stop(applecaptions.Disabled)
+			}
+		}
+		return
+	}
+	p.middleSession()
+	feed.requireRelayFocus(p.token)
+	p.relay = textoutput.ObserveDictationRelay(p.released.Load, func(draft string) {
+		if !p.released.Load() {
+			if projection, ok := p.middle.Receive(dictation.Event{Token: p.token, Kind: dictation.EventDraft, Text: draft}); ok {
+				feed.publishNative(p.observed, p.token, projection.Draft)
+			}
+		}
+	}, func(safe bool) {
+		safe = safe && !p.released.Load()
+		feed.allowLocal(p.observed, p.token, safe)
+		if reader != nil && p.observed.Err() == nil {
+			reader.SetEligible(safe)
+		}
+	})
+}
+
+func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, post func(func())) {
+	if !p.released.Load() {
+		p.middleSession().ObserveCapture(dictation.CaptureSnapshot{Token: p.token, Kind: dictation.CaptureCanceled})
+		if p.cancel != nil {
+			p.cancel()
+		}
+		if s.historyObserved == p {
+			s.historyObserved = nil
+		}
+		if s.relayPress == p {
+			s.relayPress = nil
+		}
+		if s.clipboardPress == p {
+			s.clipboardPress = nil
+		}
+		p.retireRelay()
+		return
+	}
+	receiverStopped := errors.Is(c.Err, errCompatReceiverStopped)
+	if p.capture != nil {
+		// Reuse the source runtime's receiver-loss classification. It may
+		// finish a healthy recording even when the target switched input UID.
+		receiverStopped = retainSourceAfterReceiverLoss(c.Err)
+	}
+	eligible := c.SourceFinished && !c.CleanupFailed && (c.Err == nil || receiverStopped)
+	if p.capture != nil {
+		p.capture.sourceEOF = eligible && c.SourcePCMRead &&
+			(c.Event == bridge.SourceDrained(p.token) || (receiverStopped && c.Event == bridge.SourceFailed(p.token)))
+		eligible = p.capture.sourceEOF
+	}
+	p.awaitingCommit.Store(eligible)
+	if !eligible {
+		p.relay.Stop()
+	}
+	pcm := c.Recording
+	if pcm == nil {
+		pcm = c.ReceiverPCM
+	}
+	middle := p.middleSession()
+	capture := dictation.CaptureSnapshot{Token: p.token, Kind: dictation.CaptureReleased}
+	if eligible && pcm != nil && pcm.Token == p.token && pcm.SampleRate == 16000 && hasRetainedInterruptedRecording(pcm) {
+		capture.SampleRate, capture.Complete = pcm.SampleRate, true
+		capture.PCM = append([]int16(nil), pcm.Samples...)
+	}
+	transcribe := s.dictationFallback()
+	gate := s.dictationRecoveryGate()
+	if post == nil {
+		post = mygo.RunOnMain
+	}
+	go func() {
+		timer := time.NewTimer(dictationCommitWindow)
+		defer timer.Stop()
+		select {
+		case <-p.relay.Done():
+		case <-timer.C:
+			if p.capture != nil {
+				p.capture.stop(true)
+			} else {
+				p.relay.Stop()
+			}
+			<-p.relay.Done()
+		}
+		var final dictationFinal
+		var err error
+		if receiverStopped || (eligible && p.capture != nil && p.capture.needsRecovery()) ||
+			(p.capture == nil && p.awaitingCommit.Load() && p.relay.Evidence() == textoutput.DictationEditorNoCommit) {
+			middle.Receive(dictation.Event{Token: p.token, Kind: dictation.EventStopped})
+		}
+		attempted := capture.Complete && middle.NeedsRecovery()
+		if attempted {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			recovered, recoveryErr := middle.Recover(ctx, func() dictation.CaptureSnapshot { return capture }, recordedRecognitionPlugin(gate, transcribe))
+			cancel()
+			err = recoveryErr
+			if err == nil {
+				final = dictationFinal{text: recovered.Text, source: dictationhistory.TranscriptSourceFallback,
+					recognizer: recovered.Recognizer, pluginID: recovered.PluginID, suffixAnchor: recovered.SuffixAnchor}
+			}
+		}
+		clear(capture.PCM)
+		post(func() {
+			defer p.relay.Close()
+			if p.cancel != nil {
+				p.cancel()
+			}
+			if s.historyObserved == p {
+				s.historyObserved = nil
+			}
+			if !s.closing {
+				if p.capture != nil && eligible {
+					p.capture.traceSealed()
+					if s.relayPress == p && p.capture.needsRecovery() && strings.TrimSpace(final.text) == "" {
+						if attempted {
+							s.setHistoryError("输入法接收槽未收到完整定稿，备用转写未返回文字")
+						} else {
+							s.setHistoryError("输入法接收槽未收到完整定稿，本轮没有可转写的完整录音")
+						}
+					}
+				}
+				if attempted {
+					traceAudioSession(p.token.Device().Generation(), 0, p.token.ID(), "dictation_relay_transcription", err)
+				}
+				s.completeAudioRelay(p, final, eligible, receiverStopped)
+			}
+		})
+	}()
+}
+
+func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowDelivery, receiverStopped bool) (outcome relayDeliveryOutcome) {
+	var receipt textoutput.DictationRelayResult
+	defer func() {
+		traceDictationRelayDelivery(p.token, outcome, receipt.Delivery, receipt.Diagnostic, receipt.Suffix)
+	}()
+	current := s.relayPress == p
+	defer func() {
+		p.awaitingCommit.Store(false)
+		if s.relayPress == p {
+			s.relayPress = nil
+		}
+		if s.clipboardPress == p {
+			s.clipboardPress = nil
+		}
+		if current {
+			s.invalidateDeviceView()
+		}
+	}()
+	if current && s.coordinator != nil && s.coordinator.core != nil {
+		state := s.coordinator.core.Snapshot()
+		current = state.Generation == p.token.Device().Generation() &&
+			(!state.HasSession || state.Session.Token == p.token) &&
+			s.currentVoiceTool == p.toolID && s.liveAudio.toolID == p.toolID
+	}
+	delivery := textoutput.DictationRelayDelivery{
+		Allowed: current && allowDelivery, KeepClipboard: current && s.shouldKeepFinalOnClipboard(p),
+		ReceiverStopped: receiverStopped,
+	}
+	var accepted bool
+	if p.capture != nil {
+		receipt, accepted = p.capture.settle(final.text, final.suffixAnchor, delivery)
+	} else {
+		// A compatibility observer may need to reconcile its receipt with
+		// editor evidence before the workflow can publish the text.
+		_, accepted = p.middleSession().Settle(context.Background(), dictation.OwnedText{
+			Token: p.token, Text: final.text, OwnedByMiMac: final.text != "", AllowFinalFocus: delivery.Allowed,
+		}, dictation.DeliveryFunc(func(_ context.Context, request dictation.OwnedText) dictation.DeliveryResult {
+			receipt = p.relay.Settle(request.Text, delivery)
+			return dictation.DeliveryResult{Status: dictation.DeliveryStatus(receipt.Delivery), ClipboardHandled: receipt.ClipboardHandled}
+		}))
+	}
+	if !accepted {
+		return relaySuperseded
+	}
+	if receipt.Delivery == "" {
+		receipt.Delivery = textoutput.DeliveryBlockedBeforeSend
+		if receipt.Delivered {
+			receipt.Delivery = textoutput.DeliveryConfirmedInserted
+		}
+	}
+	result := receipt
+	if result.ClipboardHandled && s.clipboardPress == p {
+		s.clipboardPress = nil
+	}
+	if strings.TrimSpace(result.Text) == "" {
+		if current && (receiverStopped || p.capture != nil) {
+			s.finishVoiceOverlay(p.token, true)
+		}
+		return relayEmpty
+	}
+	if p.capture != nil && result.Observed {
+		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceIMECapture, pluginID: "ime-capture"}
+	} else if result.Observed {
+		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceObservedEditor, pluginID: "external-ime-observer"}
+	}
+	final.text = result.Text
+	if p.capture != nil {
+		s.publishClaimedDictationFinal(p.token, p, final, current)
+	} else {
+		s.publishClaimedDictationFinal(p.token, p, final, p.toolID != "voice-doubao")
+	}
+	if !current {
+		return relaySuperseded
+	}
+	if p.capture == nil || result.Delivered {
+		s.keepFinalOnClipboard(p, final.text)
+	}
+	if result.Delivery == textoutput.DeliverySentUnverified || result.Delivery == textoutput.DeliveryClipboardRestoreFailed {
+		s.finishVoiceOverlay(p.token, false)
+		s.uninsertedDictation = ""
+		if result.Suffix == textoutput.SuffixDeliveryUnconfirmed {
+			s.uninsertedDictation = result.Text
+		}
+		if result.Delivery == textoutput.DeliveryClipboardRestoreFailed {
+			s.setHistoryError("听写后未能恢复剪贴板")
+			return relayRestoreFailed
+		}
+		return relaySentUnverified
+	}
+	if !result.Delivered {
+		if p.capture != nil {
+			s.finishVoiceOverlay(p.token, false)
+		}
+		s.uninsertedDictation = result.Text
+		return relayAvailableToCopy
+	}
+	s.finishVoiceOverlay(p.token, false)
+	s.uninsertedDictation = ""
+	if s.voiceStartBlocked == interruptedRecordingAvailable {
+		s.voiceStartBlocked = ""
+	}
+	return relayDelivered
+}

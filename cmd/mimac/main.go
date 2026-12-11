@@ -13,12 +13,12 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	brand "mimac.local/mimac/Assets/Brand"
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/audiobackendprefs"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/platform/navigation"
+	"mimac.local/mimac/internal/platform/permissionguide"
 	nativeprefs "mimac.local/mimac/internal/platform/preferences"
 	"mimac.local/mimac/internal/platform/typography"
 	"mimac.local/mimac/internal/pluginrt"
@@ -56,6 +56,7 @@ type hostReport struct {
 }
 
 type shell struct {
+	releaseVersion      string
 	isolatedDevelopment bool
 	development         bool
 
@@ -64,19 +65,29 @@ type shell struct {
 	settingsState
 	preferencesState
 	voiceToolsState
-	onboarding onboardingState
+	openAISpeechDraft *openAISpeechSettingsDraft
+	onboarding        onboardingState
 	remoteState
 	permissionGuideState
 	appInstallState
-	voiceOverlay                     voiceOverlayState
-	readyIndicator                   readyIndicatorState
-	powerState                       powerState
-	liveAudio                        liveAudioState
-	window                           *mygo.Window
-	navigation                       *navigation.Control
-	generalControls                  *nativeprefs.Control
-	tray                             *mygo.Tray
-	trayState                        trayState
+	voiceOverlay          voiceOverlayState
+	readyIndicator        readyIndicatorState
+	powerState            powerState
+	liveAudio             liveAudioState
+	window                *mygo.Window
+	preferencesWindow     *mygo.Window
+	preferencesHistory    pageHistoryStack
+	preferencesNavigation *navigation.Control
+	navigation            *navigation.Control
+	preferencesForm       *nativeprefs.Control
+	tray                  *mygo.Tray
+	trayState             trayState
+	dictationHistoryState
+	uninsertedDictation              string
+	interruptedDictation             *interruptedDictation
+	interruptedRecognizer            chan struct{}
+	interruptedRecording             *audiosession.ReceiverPCM
+	interruptedRecordingSavePending  bool
 	closing                          bool // Main-thread state, independent of framework dispatcher shutdown.
 	cancel                           context.CancelFunc
 	monitor                          hidMonitor // Main-thread device adapter, survives settings closure.
@@ -98,44 +109,47 @@ type shell struct {
 	report                           hostReport
 }
 
-func (s *shell) showSettings() {
+func (s *shell) showWorkspace() {
 	if s.closing {
 		return
 	}
-	if s.page == pageGeneral {
-		s.preferencesState.loginLoaded = false
+	if s.page == "" {
+		s.page = initialWorkspacePage
 	}
 	if s.window != nil {
-		s.syncGeneralControls()
+		s.refreshBatteryForVisiblePage()
 		s.window.Invalidate()
 		s.window.Show()
 		return
 	}
-	s.window = mygo.NewWindow(mygo.WindowOptions{
-		Title: mygo.App.Name(), Width: windowWidth, Height: windowHeight, MinWidth: windowMinWidth, MinHeight: windowMinHeight,
-		TitleBarStyle:        mygo.TitleBarHidden,
-		TrafficLightPosition: &mygo.Point{X: trafficLightInset, Y: trafficLightInset},
-		Content:              ui.View(s.settings),
-	})
-	var navigationErr error
-	s.navigation, navigationErr = navigation.New(s.window.NativeHandle(), float64(sidebarWidth), float64(toolbarInset), s.navigateHistory)
-	if navigationErr != nil {
-		s.report.Error = fmt.Sprintf("navigation: %v", navigationErr)
-	}
+	s.window = mygo.NewWindow(settingsWindowOptions(mygo.App.Name(), s.settings))
+	s.navigation = s.attachNavigation(s.window, s.navigateHistory)
 	s.syncNavigation()
-	s.syncGeneralControls()
 	s.report.WindowsCreated++
+	s.refreshBatteryForVisiblePage()
+	s.refreshHistoryPanel()
 	if !s.deviceReadBusy && s.monitor == nil && !s.deviceNeedsPermission && !s.deviceNeedsRestart {
 		s.detectDevice()
 	}
+	s.window.OnFocus(func() {
+		if s.closing || !s.showsRemoteBattery() {
+			return
+		}
+		s.refreshBatteryForVisiblePage()
+		if s.page == pageDevice && s.monitor == nil && !s.deviceReadBusy {
+			s.detectDevice()
+		}
+	})
 	s.window.OnClosed(func() {
+		s.clearOpenAISpeechDraft()
+		s.battery.cancelRead()
 		s.clearReadyIndicator()
-		s.closeGeneralControls()
 		if s.navigation != nil {
 			s.navigation.Close()
 			s.navigation = nil
 		}
 		s.releaseSettingsAssets()
+		s.closeHistoryPage()
 		s.endShortcutRecording()
 		s.window = nil
 		s.report.WindowsClosed++
@@ -151,16 +165,21 @@ func (s *shell) ready(ctx context.Context, show, showSpecified bool, smoke time.
 		return
 	}
 	s.voiceOverlay.open = func(read func() voiceOverlayFrame, failed func(error)) (voiceOverlayView, error) {
+		if s.voiceOverlay.mode == voicePresentationDotBar {
+			return newVoiceDotView(read)
+		}
 		view, err := newVoiceOverlayView(read, failed)
 		if native, ok := view.(*mygoVoiceOverlay); ok {
 			native.trace = s.voiceOverlay.meter.trace
 		}
 		return view, err
 	}
+	s.applyVoicePresentationSelection()
 	s.watchPower()
 	s.loadMappings()
 	s.loadVoiceTools()
 	s.refreshAudioComponent()
+	s.report.AudioBackend = s.effectiveAudioBackend()
 	tray, err := mygo.NewTray(mygo.TrayOptions{ID: "dev.mimac.app.status", Icon: brand.TrayPNG, IconIsTemplate: true, ToolTip: mygo.App.Name()})
 	if err != nil {
 		s.report.Error = err.Error()
@@ -169,16 +188,22 @@ func (s *shell) ready(ctx context.Context, show, showSpecified bool, smoke time.
 	}
 	s.tray = tray
 	s.report.Ready, s.report.TrayCreated = true, true
+	mygo.App.SetMenu(s.applicationMenu())
 	s.updateTrayMenu()
 	settingsPlan := planInitialSettings(showSpecified, show, false)
 	if settingsPlan.open {
-		s.showSettings()
+		s.showWorkspace()
 	}
 	if !showSpecified {
 		if s.onboarding.showOnboardingOnLaunch {
 			s.showOnboarding()
-		} else if s.shouldPresentInitialOnboarding() {
-			s.showInitialOnboarding()
+		} else {
+			continuation := readPermissionGuideResumeOnLaunch()
+			automaticFirstRun := s.shouldPresentInitialOnboarding()
+			if automaticFirstRun || continuation.onboarding {
+				s.openOnboarding(automaticFirstRun, continuation)
+			}
+			s.resumePermissionGuideOnLaunch(continuation)
 		}
 	}
 	settingsShown := s.window != nil || s.onboarding.window != nil
@@ -224,17 +249,25 @@ func (s *shell) ready(ctx context.Context, show, showSpecified bool, smoke time.
 }
 
 func main() {
-	initializeHostIdentity()
+	if len(os.Args) > 1 && os.Args[1] == permissionguide.RegistrationProbeFlag {
+		if err := runPermissionRegistrationProbe(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		return
+	}
+	releaseVersion := initializeHostIdentity()
 	deviceAccess := flag.Bool("device-access", false, "development only: explicit serial device testing; quit daily MiMac first")
 	show := flag.Bool("show-settings", false, "open the settings window on launch")
 	showSettingsSpecified := false
 	smoke := flag.Duration("smoke-duration", 0, "quit after a bounded host smoke run (1s to 30s)")
 	capturePath := flag.String("host-capture", "", "capture this app settings content as PNG to this explicit path")
 	reportPath := flag.String("host-report", "", "write host lifecycle metadata to this explicit path")
+	hostDataDir := flag.String("host-data-dir", "", "isolated development only: use an existing configuration directory")
 	voiceReportPath := flag.String("voice-overlay-report", "", "write bounded I/O timing and frequency/display metadata on exit; excludes PCM and text")
 	sourceCheckPath := flag.String("source-check-report", "", "explicit diagnostic: mirror one source in memory and replay to local Apple ASR on exit; report text/statistics only, no PCM file")
 	appearance := flag.String("host-theme", "system", "app appearance for visual checks: system, light, or dark")
-	showOnboarding := flag.Bool("show-onboarding", false, "open the three-step first-use guide without changing saved setup state")
+	showOnboarding := flag.Bool("show-onboarding", false, "open the welcome, three-step setup and completion without changing saved setup state")
 	audioBackend := flag.String("audio-backend", "", "one-run override: mimac-compat or empty; never installs a component")
 	setAudioBackend := flag.String("set-audio-backend", "", "persist mimac-compat or empty, then exit before app startup")
 	flag.Parse()
@@ -270,6 +303,17 @@ func main() {
 		os.Exit(2)
 	}
 	development := mygo.App.Name() == developmentAppName
+	if *hostDataDir != "" {
+		if !development || *deviceAccess || !filepath.IsAbs(*hostDataDir) {
+			fmt.Fprintln(os.Stderr, "host-data-dir requires an isolated development bundle and an absolute directory")
+			os.Exit(2)
+		}
+		if info, err := os.Stat(*hostDataDir); err != nil || !info.IsDir() {
+			fmt.Fprintln(os.Stderr, "host-data-dir must be an existing directory")
+			os.Exit(2)
+		}
+		mygo.App.SetPath(mygo.PathUserData, *hostDataDir)
+	}
 	if development && *deviceAccess {
 		if err := checkDevelopmentDeviceAccess(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -298,10 +342,15 @@ func main() {
 	if mygo.App.Name() == developmentAppName && !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
-	backend := startup.Backend
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s := &shell{cancel: cancel, liveAudio: liveAudioState{backend: backend}}
+	s := &shell{
+		releaseVersion:      releaseVersion,
+		cancel:              cancel,
+		development:         development,
+		isolatedDevelopment: development && !*deviceAccess,
+	}
+	s.configureAudioBackend(startup, mygo.App.IsPackaged())
 	s.onboarding.showOnboardingOnLaunch = *showOnboarding
 	sourceCheckLibrary := ""
 	if *sourceCheckPath != "" {
@@ -335,7 +384,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "source check: model_ready=true locale=zh-CN install_assets=false")
 	}
 
-	s.report.AudioBackend = backend
+	s.report.AudioBackend = s.liveAudio.backend
 	s.remoteState.reportRecovery = *reportPath != ""
 	trace, traceFile, err := openVoiceOverlayTrace(*voiceReportPath)
 	if err != nil {
@@ -343,8 +392,6 @@ func main() {
 		os.Exit(2)
 	}
 	s.voiceOverlay.meter.trace = trace
-	s.development = development
-	s.isolatedDevelopment = development && !*deviceAccess
 	s.report.ProcessID = os.Getpid()
 	s.report.Executable, _ = os.Executable()
 	s.report.AppName = mygo.App.Name()
@@ -359,23 +406,43 @@ func main() {
 	})
 	mygo.Theme.OnUpdated(func() {
 		s.syncVoiceOverlay()
-		if s.generalControls != nil {
-			s.syncGeneralControls()
+		if s.preferencesForm != nil {
+			s.syncPreferencesForm()
+		}
+	})
+	// Refresh the visible permission projection on real activation; reopening
+	// or moving windows remains an explicit user action.
+	mygo.App.OnDidBecomeActive(func() {
+		if s.guideWindow != nil && s.guideWindow.IsVisible() {
+			s.refreshPermissionGuide()
+		} else {
+			if s.preferencesForm != nil {
+				s.syncPreferencesForm()
+			}
+			if !s.closing && s.onboarding.step == onboardingStepPermissions {
+				s.refreshOnboardingProjection()
+			}
 		}
 	})
 	mygo.App.OnActivate(func(_ bool) {
 		if s.report.Ready && !s.closing {
 			if s.guideWindow != nil {
 				s.refreshSetupAfterActivation()
-				s.guideWindow.Show()
-				s.guideWindow.Focus()
+				if s.guideWindow != nil && !s.guideWindow.IsVisible() {
+					s.guideWindow.ShowInactive()
+				}
 				return
 			}
 			if s.onboarding.window != nil {
 				s.refreshOnboardingAfterActivation()
 				return
 			}
-			s.showSettings()
+			if s.preferencesWindow != nil && s.preferencesWindow.IsVisible() {
+				s.preferencesWindow.Focus()
+				s.refreshSetupAfterActivation()
+				return
+			}
+			s.showWorkspace()
 			if s.window != nil {
 				s.window.Focus()
 			}
@@ -388,7 +455,8 @@ func main() {
 		if s.deferInstallQuit(event.PreventDefault) {
 			return
 		}
-		s.closeVoiceOverlay()
+		s.stopVoicePresentation()
+		s.waitVoicePromptPresentationRestore()
 		s.cancelPowerResume()
 		s.cancelRemoteReservationRetry()
 		if s.deferAudioQuit(event.PreventDefault, mygo.RunOnMain, func() {
@@ -399,12 +467,25 @@ func main() {
 		}) {
 			return
 		}
+		s.savePendingPermissionGuide()
 		s.closing = true
+		s.battery.clear()
+		s.stopHistoryPlayback()
+		s.stopHistoryObservation()
+		if s.historyCancel != nil {
+			s.historyCancel()
+		}
+		if s.historyJobs != nil {
+			s.historyJobs.close()
+		}
+		s.forgetInterruptedDictation()
+		s.replaceInterruptedRecording(nil)
 		s.closeOnboarding()
 		s.closePermissionGuide()
 		s.clearReadyIndicator()
 		s.unwatchPower()
-		s.closeGeneralControls()
+		s.closePreferencesForm()
+		s.closePreferencesNavigation()
 		if s.navigation != nil {
 			s.navigation.Close()
 			s.navigation = nil
@@ -430,6 +511,9 @@ func main() {
 	})
 	if err := mygo.App.Run(); err != nil {
 		s.report.Error = err.Error()
+	}
+	if s.historyDone != nil && s.closing {
+		<-s.historyDone
 	}
 	if s.sourceCheck != nil {
 		if diagErr := s.sourceCheck.Finish(sourceCheckLibrary); diagErr != nil {

@@ -3,10 +3,12 @@
 package textoutput
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -14,6 +16,8 @@ const MaxTextBytes = 64 * 1024
 
 var (
 	ErrUnsupported               = errors.New("textoutput: unsupported platform")
+	ErrSentUnverified            = errors.New("textoutput: text was sent but could not be verified")
+	ErrInsertionUnconfirmed      = errors.New("textoutput: final text insertion could not be confirmed")
 	ErrUnsupportedTarget         = errors.New("textoutput: target lacks a supported text replacement operation")
 	ErrPermissionDenied          = errors.New("textoutput: accessibility permission is unavailable")
 	ErrPostEventPermissionDenied = fmt.Errorf("%w (Post Event)", ErrPermissionDenied)
@@ -32,14 +36,37 @@ var (
 	ErrAlreadySubmitted          = errors.New("textoutput: target has already been submitted")
 )
 
-// snapshot holds only target identity and selection metadata. Native
-// implementations must not read the field's text or interact with a clipboard.
+// snapshot holds target identity, selection, and optional empty-field evidence.
+// Capture must never return the field's text or touch the clipboard.
 type snapshot struct {
-	processID   int32
-	element     uintptr
-	selection   uintptr
-	marker      uintptr // optional opaque selected range
-	unicodeText bool    // marker exists, but no AXTextOperation; use one whole text event
+	processID         int32
+	element           uintptr
+	window            uintptr // focused window for paste, final delivery, or IME capture
+	processStart      float64
+	capturedAt        time.Time
+	selection         uintptr
+	marker            uintptr // optional opaque selected range
+	pasteText         bool    // use one paste transaction
+	ownedText         bool    // final transcript is exclusively owned by this adapter
+	focusOnly         bool    // observe the IME origin independently of delivery
+	verifyAX          bool    // require evidence of the final selected-text change
+	unicodeText       bool    // marker exists, but no AXTextOperation; use one whole text event
+	axTimeout         time.Duration
+	fieldEmpty        bool
+	fieldEmptyKnown   bool
+	requireEmptyField bool
+}
+
+// captureRequest carries the intent for one target lookup. Only an explicitly
+// bound dictation start may ask a platform adapter to prepare an editor.
+type captureRequest struct {
+	pid               int32
+	prepareEditor     bool
+	axTimeout         time.Duration
+	captureEmptyField bool
+	finalDelivery     bool
+	ownedText         bool
+	focusOnly         bool
 }
 
 // native keeps operating-system calls isolated from the one-shot lifecycle.
@@ -47,7 +74,9 @@ type snapshot struct {
 // before making exactly one text replacement attempt. A native adapter may
 // collapse the replacement selection afterward, but must never retry the text.
 type native interface {
-	capture() (snapshot, error)
+	capture(context.Context, captureRequest) (snapshot, error)
+	checkFocus(snapshot) error
+	sameField(snapshot, snapshot) bool
 	insert(snapshot, string) error
 	close(snapshot) error
 }
@@ -85,27 +114,40 @@ func RequestAccess() bool { return requestAccessibilityAccess() }
 func RequestPostEventAccess() bool { return requestPostEventAccess() }
 
 func captureWith(n native) (*Target, error) {
+	return captureRequestWithContext(context.Background(), n, captureRequest{})
+}
+
+func captureRequestWithContext(ctx context.Context, n native, request captureRequest) (*Target, error) {
 	if n == nil {
 		return nil, ErrUnsupported
 	}
-	captured, err := n.capture()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	captured, err := n.capture(ctx, request)
 	if err != nil {
 		return nil, err
 	}
-	if captured.processID <= 0 || captured.element == 0 || captured.selection == 0 {
+	if err := ctx.Err(); err != nil {
+		_ = n.close(captured)
+		return nil, err
+	}
+	if request.pid > 0 && captured.processID != request.pid {
+		_ = n.close(captured)
+		return nil, ErrTargetChanged
+	}
+	if request.axTimeout > 0 {
+		captured.axTimeout = request.axTimeout
+	}
+	if captured.processID <= 0 || captured.element == 0 || (captured.selection == 0 && !captured.pasteText && !request.focusOnly) {
 		_ = n.close(captured)
 		return nil, ErrInvalidTarget
 	}
 	return &Target{native: n, snapshot: captured}, nil
 }
 
-// Insert sends one final, non-empty UTF-8 transcript to the captured element.
-// Empty recognition results are accepted as no-ops and do not consume the
-// one-shot insertion. A successful return means the native text request was
-// accepted; it does not prove that the target application visibly committed it.
-// An error may also occur after text was accepted (for example, if focus changed
-// before collapsing the replacement selection). Never retry the transcript.
-func (t *Target) Insert(text string) error {
+// CheckFocus revalidates the original editor and selection without changing either.
+func (t *Target) CheckFocus() error {
 	if t == nil {
 		return ErrClosed
 	}
@@ -114,23 +156,64 @@ func (t *Target) Insert(text string) error {
 	if t.closed {
 		return ErrClosed
 	}
+	return t.native.checkFocus(t.snapshot)
+}
+
+// Insert sends one final, non-empty UTF-8 transcript to the captured element.
+// Empty recognition results are accepted as no-ops and do not consume the
+// one-shot insertion. Final AXSelectedText delivery requires readback evidence
+// of the replacement. Other successful routes acknowledge the native request.
+// An error can occur after insertion, for example when focus changes before
+// collapsing the replacement selection. Never retry the transcript.
+func (t *Target) Insert(text string) error {
+	_, err := t.insertFinal(text, false)
+	return err
+}
+
+type pasteNative interface {
+	paste(snapshot, string, bool, func() bool) error
+}
+
+func (t *Target) insertFinal(text string, keep bool) (bool, error) {
+	return t.insertFinalGuarded(text, keep, nil)
+}
+
+func (t *Target) insertFinalGuarded(text string, keep bool, allowed func() bool) (bool, error) {
+	if t == nil {
+		return false, ErrClosed
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return false, ErrClosed
+	}
 	if t.submitted {
-		return ErrAlreadySubmitted
+		return false, ErrAlreadySubmitted
 	}
 	if err := validateText(text); err != nil {
-		return err
+		return false, err
 	}
 	if text == "" {
-		return nil
+		return false, nil
 	}
 
 	// Consume the attempt even when validation or the native request fails. A
 	// delayed retry must never write into a later field or repeat partial output.
 	t.submitted = true
-	if err := t.native.insert(t.snapshot, text); err != nil {
-		return fmt.Errorf("textoutput: insert final text: %w", err)
+	if allowed != nil && !allowed() {
+		return false, ErrTargetChanged
 	}
-	return nil
+	if t.snapshot.pasteText {
+		paster, ok := t.native.(pasteNative)
+		if !ok {
+			return true, ErrUnsupportedTarget
+		}
+		return true, paster.paste(t.snapshot, text, keep, allowed)
+	}
+	if err := t.native.insert(t.snapshot, text); err != nil {
+		return false, fmt.Errorf("textoutput: insert final text: %w", err)
+	}
+	return false, nil
 }
 
 func validateText(text string) error {

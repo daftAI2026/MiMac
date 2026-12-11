@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"image"
 	"mimac.local/mimac/internal/devices"
@@ -10,16 +11,19 @@ import (
 // the immutable presentation contract. The shell knows neither a brand's
 // physical layout nor its list of buttons.
 type devicePlugin struct {
-	ModuleID      string
-	VoiceButtonID string
-	Profile       devices.Profile
-	Discover      func() (deviceDiscovery, error)
-	Artwork       func() (image.Image, error)
+	ModuleID           string
+	VoiceButtonID      string
+	UsesBluetoothAudio bool
+	Profile            devices.Profile
+	ReadBattery        func(context.Context) (int, bool)
+	Discover           func() (deviceDiscovery, error)
+	Artwork            func() (image.Image, error)
 }
 
 type deviceDiscovery struct {
-	Count     int
-	Supported bool
+	Count       int
+	Supported   bool
+	InterfaceID uint64
 }
 
 func (s *shell) activeDevicePlugin() devicePlugin {
@@ -84,6 +88,7 @@ func (s *shell) selectDeviceProfile(id string) error {
 		}
 	}
 	s.endShortcutRecording()
+	s.battery.clear()
 	s.selectedProfile = id
 	if s.coordinator != nil {
 		s.coordinator.mappings = keys
@@ -97,6 +102,7 @@ func (s *shell) selectDeviceProfile(id string) error {
 	s.deviceReadSequence++ // Ignore an in-flight discovery belonging to the old profile.
 	s.deviceReadBusy = false
 	s.outputNeedsPermission, s.outputStatus = false, ""
+	s.refreshBatteryForVisiblePage()
 	s.invalidateDeviceView()
 	return nil
 }

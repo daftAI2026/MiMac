@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Run the production text adapter against a disposable Chrome/Electron page.
 
-No audio, account, clipboard, Return or privacy prompts. Text events target only
-the captured fixture PID. Existing browser
-profiles and windows are not used. Requires already granted Accessibility access.
+Uses an isolated profile and targets text events only to the fixture PID.
+The paste cases temporarily seed the clipboard and verify its restoration.
+Requires existing Accessibility and Post Event access.
 """
 import argparse
 from dataclasses import dataclass
@@ -308,13 +308,10 @@ def run():
                         "--new-window", url]
         if args.force_renderer_accessibility:
             app_args.insert(0, "--force-renderer-accessibility")
-        if args.electron:
-            # Standalone Electron's CLI loads this test-owned JS entry point.
-            with (work / "engine.log").open("w") as log:
-                launcher = subprocess.Popen([str(executable), *app_args], stdout=log, stderr=subprocess.STDOUT)
-        else:
-            launcher = subprocess.Popen(["open", "-n", "-W", "--stdout", str(work / "engine.log"),
-                                         "--stderr", str(work / "engine.log"), str(bundle), "--args", *app_args])
+        # Launch Services supplies the application instance identity used by AX
+        # delivery. The Electron fixture still receives its local JS entry point.
+        launcher = subprocess.Popen(["open", "-n", "-W", "--stdout", str(work / "engine.log"),
+                                     "--stderr", str(work / "engine.log"), str(bundle), "--args", *app_args])
 
         pid = 0
         deadline = time.monotonic() + 20
@@ -344,6 +341,10 @@ def run():
                           "mode": "unsupported-rejection" if args.expect_unsupported
                           else "editable-support"}), flush=True)
         env = matrix_environment(os.environ, work, args.expect_unsupported)
+        if args.force_renderer_accessibility:
+            env["MIMAC_TEXT_MATRIX_FORCED_BROWSER_AX"] = "1"
+        else:
+            env.pop("MIMAC_TEXT_MATRIX_FORCED_BROWSER_AX", None)
         result = subprocess.run(
             [go, "test", "./internal/adapters/textoutput", "-run",
              "^TestNative(Editable|UnsupportedWeb)Matrix$", "-count=1", "-v"],

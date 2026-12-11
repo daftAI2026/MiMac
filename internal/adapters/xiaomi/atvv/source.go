@@ -56,18 +56,19 @@ type StreamTransport interface {
 // and overflow; they are not hardware capture timestamps. MonotonicElapsed is
 // the AUDIO_START-to-overflow interval from Go's monotonic clock.
 type SourceSnapshot struct {
-	CapacitySamples  int           `json:"capacity_samples"`
-	QueuedSamples    int           `json:"queued_samples"`
-	IncomingSamples  int           `json:"incoming_samples"`
-	HighWaterSamples int           `json:"high_water_samples"`
-	SampleRate       int           `json:"sample_rate_hz"`
-	DecodedSamples   uint64        `json:"decoded_samples"`
-	ReadSamples      uint64        `json:"read_samples"`
-	Packets          uint64        `json:"packets"`
-	StartAt          time.Time     `json:"start_at,omitempty"`
-	FirstPacketAt    time.Time     `json:"first_packet_at,omitempty"`
-	OverflowAt       time.Time     `json:"overflow_at,omitempty"`
-	MonotonicElapsed time.Duration `json:"monotonic_elapsed_ns,omitempty"`
+	CapacitySamples   int           `json:"capacity_samples"`
+	QueuedSamples     int           `json:"queued_samples"`
+	IncomingSamples   int           `json:"incoming_samples"`
+	HighWaterSamples  int           `json:"high_water_samples"`
+	SampleRate        int           `json:"sample_rate_hz"`
+	DecodedSamples    uint64        `json:"decoded_samples"`
+	ReadSamples       uint64        `json:"read_samples"`
+	Packets           uint64        `json:"packets"`
+	StartAt           time.Time     `json:"start_at,omitempty"`
+	MaxPacketInterval time.Duration `json:"max_packet_interval_ns,omitempty"`
+	FirstPacketAt     time.Time     `json:"first_packet_at,omitempty"`
+	OverflowAt        time.Time     `json:"overflow_at,omitempty"`
+	MonotonicElapsed  time.Duration `json:"monotonic_elapsed_ns,omitempty"`
 }
 
 // QueueOverflowError reports a full PCM ring while preserving the original
@@ -110,9 +111,15 @@ type Source struct {
 
 	mu          sync.Mutex
 	transportMu sync.Mutex
-	state       sourceState
-	cause       error
 	wake        chan struct{} // closed and replaced under mu to broadcast changes
+	streamData
+}
+
+// streamData is owned only by this wire stream. A withdrawn, unpublished
+// recording can be erased atomically without replacing its lease or wake channel.
+type streamData struct {
+	state sourceState
+	cause error
 
 	decoder       Decoder
 	codec         Codec
@@ -128,15 +135,17 @@ type Source struct {
 	head  int
 	count int
 
-	startAt          time.Time
-	firstPacketAt    time.Time
-	overflowAt       time.Time
-	monotonicElapsed time.Duration
-	incomingSamples  int
-	highWaterSamples int
-	decodedSamples   uint64
-	readSamples      uint64
-	packets          uint64
+	startAt           time.Time
+	firstPacketAt     time.Time
+	lastPacketAt      time.Time
+	maxPacketInterval time.Duration
+	overflowAt        time.Time
+	monotonicElapsed  time.Duration
+	incomingSamples   int
+	highWaterSamples  int
+	decodedSamples    uint64
+	readSamples       uint64
+	packets           uint64
 }
 
 // NewSource creates a source for the host's session key. The caller must arm
@@ -145,7 +154,11 @@ func NewSource(key StreamKey, transport StreamTransport) (*Source, error) {
 	if key.Generation == 0 || key.Session == 0 || transport == nil {
 		return nil, ErrInvalidSessionKey
 	}
-	return &Source{key: key, transport: transport, wake: make(chan struct{})}, nil
+	return newStreamSource(key, transport, sourceUnarmed), nil
+}
+
+func newStreamSource(key StreamKey, transport StreamTransport, state sourceState) *Source {
+	return &Source{key: key, transport: transport, wake: make(chan struct{}), streamData: streamData{state: state}}
 }
 
 // Arm validates the device's v1 CAPS payload. Calling Arm is the transport's
@@ -264,6 +277,10 @@ func (s *Source) HandleControl(key StreamKey, raw []byte) error {
 // notifications and accepts any nonempty notification up to 512 bytes; the
 // observed 120-byte size is not treated as a required packet boundary.
 func (s *Source) HandleAudio(key StreamKey, raw []byte) error {
+	return s.handleAudio(key, raw, false)
+}
+
+func (s *Source) handleAudio(key StreamKey, raw []byte, discardUnassignedPrefix bool) error {
 	if s == nil {
 		return ErrSourceClosed
 	}
@@ -282,15 +299,17 @@ func (s *Source) HandleAudio(key StreamKey, raw []byte) error {
 		return s.failLocked(ErrAudioAfterStop)
 	}
 	if !s.started || s.state != sourceActive {
+		// A prepared but unclaimed source may subscribe in the middle of
+		// another gesture. Its payload has no START that binds it here.
+		if discardUnassignedPrefix && s.state == sourceArmed {
+			return nil
+		}
 		return s.failLocked(ErrAudioBeforeStart)
 	}
 	if len(raw) == 0 || len(raw) > maxAudioPacket {
 		return s.failLocked(ErrMalformedPacket)
 	}
-	if s.firstPacketAt.IsZero() {
-		s.firstPacketAt = time.Now()
-	}
-	s.packets++
+	s.noteAudioPacket(time.Now())
 	packetSampleCount := len(raw) * 2
 	if packetSampleCount > len(s.pcm)-s.count {
 		return s.failQueueOverflowLocked(packetSampleCount)
@@ -313,6 +332,16 @@ func (s *Source) HandleAudio(key StreamKey, raw []byte) error {
 	return nil
 }
 
+func (s *Source) noteAudioPacket(now time.Time) {
+	if s.firstPacketAt.IsZero() {
+		s.firstPacketAt = now
+	} else {
+		s.maxPacketInterval = max(s.maxPacketInterval, now.Sub(s.lastPacketAt))
+	}
+	s.lastPacketAt = now
+	s.packets++
+}
+
 // Snapshot returns current queue occupancy and cumulative Source counters.
 // It copies timestamps and counters while holding the same lock as callbacks
 // and reads; later Source operations do not mutate the returned value.
@@ -331,18 +360,19 @@ func (s *Source) snapshotLocked() SourceSnapshot {
 		sampleRateHz, _ = sampleRate(s.codec)
 	}
 	return SourceSnapshot{
-		CapacitySamples:  len(s.pcm),
-		QueuedSamples:    s.count,
-		IncomingSamples:  s.incomingSamples,
-		HighWaterSamples: s.highWaterSamples,
-		SampleRate:       sampleRateHz,
-		DecodedSamples:   s.decodedSamples,
-		ReadSamples:      s.readSamples,
-		Packets:          s.packets,
-		StartAt:          s.startAt,
-		FirstPacketAt:    s.firstPacketAt,
-		OverflowAt:       s.overflowAt,
-		MonotonicElapsed: s.monotonicElapsed,
+		CapacitySamples:   len(s.pcm),
+		QueuedSamples:     s.count,
+		IncomingSamples:   s.incomingSamples,
+		HighWaterSamples:  s.highWaterSamples,
+		SampleRate:        sampleRateHz,
+		DecodedSamples:    s.decodedSamples,
+		ReadSamples:       s.readSamples,
+		Packets:           s.packets,
+		StartAt:           s.startAt,
+		FirstPacketAt:     s.firstPacketAt,
+		MaxPacketInterval: s.maxPacketInterval,
+		OverflowAt:        s.overflowAt,
+		MonotonicElapsed:  s.monotonicElapsed,
 	}
 }
 

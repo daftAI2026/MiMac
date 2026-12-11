@@ -1,0 +1,298 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
+	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/bridge"
+)
+
+func TestAudioTraceRecordRedactsTargetPayload(t *testing.T) {
+	at := time.Date(2026, 11, 24, 16, 0, 0, 0, time.FixedZone("local", 8*60*60))
+	for _, test := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("example dictated text: %w", errCompatReceiverStopped), "target_stopped"},
+		{fmt.Errorf("private packet detail: %w", atvv.ErrAudioBeforeStart), "source_audio_before_start"},
+		{fmt.Errorf("private packet detail: %w", atvv.ErrAudioAfterStop), "source_audio_after_stop"},
+		{fmt.Errorf("private packet detail: %w", atvv.ErrUnexpectedStop), "source_stop_without_active_stream"},
+		{errors.New("private external payload"), "error"},
+	} {
+		got := audioTraceRecord(at, 42, 7, 3, 2, "failed", test.err)
+		want := "time=2026-11-24T08:00:00Z pid=42 generation=7 press=3 session=2 event=failed stage= result=" + test.want
+		if got != want {
+			t.Errorf("record = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestAudioCompletionTraceAddsOnlyFixedPCMReceipt(t *testing.T) {
+	at := time.Date(2026, 11, 24, 16, 0, 0, 0, time.FixedZone("local", 8*60*60))
+	receipt := audiosession.PCMReceipt{
+		SampleRate: 16000, SourceSamples: 320, SinkSamples: 160, Cutoff: true,
+	}
+	got := audioCompletionTraceRecord(at, 42, 7, 2, "failed", errors.New("private dictated payload"), receipt)
+	want := "time=2026-11-24T08:00:00Z pid=42 generation=7 press=0 session=2 event=failed stage= result=error " +
+		"pcm_rate_hz=16000 pcm_source_samples=320 pcm_source_eof=0 pcm_sink_accepted_samples=160 pcm_cutoff=1"
+	if got != want {
+		t.Fatalf("completion receipt = %q, want %q", got, want)
+	}
+	prepared := audioCompletionTraceRecord(at, 42, 7, 2, "prepared", nil, receipt)
+	if prepared != audioTraceRecord(at, 42, 7, 0, 2, "prepared", nil) {
+		t.Fatalf("non-terminal completion unexpectedly recorded PCM receipt: %q", prepared)
+	}
+}
+
+func TestReceiverStopReceiptNamesHostStageWithoutTargetPayload(t *testing.T) {
+	for _, tc := range []struct {
+		stop bool
+		want string
+	}{{false, "source_stop_requested=0"}, {true, "source_stop_requested=1"}} {
+		r := audiosession.PCMReceipt{SourceStopRequested: tc.stop}
+		line := audioCompletionTraceRecord(time.Unix(0, 0), 1, 2, 3, "failed",
+			fmt.Errorf("private target text: %w", errCompatReceiverStopped), r)
+		if !strings.Contains(line, tc.want) || strings.Contains(line, "private") {
+			t.Fatalf("incorrect terminal receipt %q", line)
+		}
+		other := audioCompletionTraceRecord(time.Unix(0, 0), 1, 2, 3, "failed", errors.New("other"), r)
+		if strings.Contains(other, "source_stop_requested") {
+			t.Fatalf("unrelated completion changed: %q", other)
+		}
+	}
+}
+
+func TestVoiceShortcutReceiptIdentifiesHostSubmissionOnly(t *testing.T) {
+	token := preparedAudioToken(t)
+	for _, tt := range []struct {
+		batch, tail []bridge.Effect
+		origin      bridge.Event
+		event       string
+	}{
+		{[]bridge.Effect{bridge.KeyDownEffect{}, bridge.KeyDownEffect{}}, []bridge.Effect{bridge.PrepareSourceEffect{Token: token}}, nil, "shortcut_down"},
+		{[]bridge.Effect{bridge.KeyUpEffect{}}, []bridge.Effect{bridge.CloseGateEffect{Token: token}}, nil, "shortcut_up"},
+		{[]bridge.Effect{bridge.TargetTapEffect{}}, []bridge.Effect{bridge.CloseGateEffect{Token: token}}, nil, "shortcut_tap"},
+		{[]bridge.Effect{bridge.KeyUpEffect{}}, nil, nil, ""},
+		{[]bridge.Effect{bridge.KeyDownEffect{}, bridge.KeyUpEffect{}}, []bridge.Effect{bridge.StopSourceEffect{Token: token}}, nil, ""},
+		{[]bridge.Effect{bridge.KeyUpEffect{}}, nil, bridge.ReceiverStopped(token), "shortcut_up"},
+	} {
+		id, event := voiceShortcutReceipt(tt.batch, tt.tail, tt.origin)
+		if event != tt.event || (event != "" && id != token) {
+			t.Fatalf("got %v %q want %q", id, event, tt.event)
+		}
+	}
+}
+
+type capturedShortcutTrace struct {
+	generation uint64
+	press      uint64
+	session    uint64
+	event      string
+	err        error
+}
+
+func captureShortcutTrace(dst *[]capturedShortcutTrace) func(uint64, uint64, uint64, string, error) {
+	return func(generation, press, session uint64, event string, err error) {
+		*dst = append(*dst, capturedShortcutTrace{
+			generation: generation,
+			press:      press,
+			session:    session,
+			event:      event,
+			err:        err,
+		})
+	}
+}
+
+func stepWithShortcutTrace(d *deviceCoordinator, event bridge.Event, traces *[]capturedShortcutTrace) error {
+	return d.stepWithAudioTrace(event, captureShortcutTrace(traces))
+}
+
+func TestVoicePromptShortcutStartsDiscoveryBeforeSynchronousReceipt(t *testing.T) {
+	d, device := newEffectsTestCoordinator(t, bridge.PolicyAfterDrain, "RightCommand")
+	var discovered bridge.SessionToken
+	d.afterVoiceShortcut = func(token bridge.SessionToken) { discovered = token }
+	press, err := bridge.NewPressToken(device, "voice", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var traced bool
+	if err := d.stepWithAudioTrace(bridge.VoiceBegan(press), func(_, _, id uint64, event string, err error) {
+		if event != "shortcut_down" || err != nil {
+			return
+		}
+		traced = true
+		if discovered == (bridge.SessionToken{}) || discovered.ID() != id {
+			t.Errorf("shortcut receipt ran before discovery was scheduled for session %d", id)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !traced {
+		t.Fatal("missing shortcut receipt")
+	}
+}
+
+func TestReceiverStoppedShortcutReceiptUsesExactEventToken(t *testing.T) {
+	d, device := newEffectsTestCoordinator(t, bridge.PolicyAfterDrain, "RightCommand")
+	keys := d.sink.(*routedEffectsKeySink)
+	audio := d.audio.(*routedEffectsAudioSink)
+	var traces []capturedShortcutTrace
+
+	press, err := bridge.NewPressToken(device, "voice", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stepWithShortcutTrace(d, bridge.VoiceBegan(press), &traces); err != nil {
+		t.Fatal(err)
+	}
+	token := d.core.Snapshot().Session.Token
+	if err := stepWithShortcutTrace(d, bridge.SourcePrepared(token, "first-source"), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(audio.effects); got != 2 {
+		t.Fatalf("prepare/open effects = %d, want 2", got)
+	}
+
+	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys.batches) != 2 || !reflect.DeepEqual(keys.batches[1], []bridge.Effect{bridge.KeyUpEffect{Key: "RightCommand"}}) {
+		t.Fatalf("receiver stop key batches = %#v, want one KeyUp", keys.batches)
+	}
+	if got := len(audio.effects); got != 2 {
+		t.Fatalf("ReceiverStopped submitted audio tail: %d effects", got-2)
+	}
+	if got := traces[len(traces)-1]; got.event != "shortcut_up" || got.session != token.ID() || got.generation != token.Device().Generation() || got.err != nil {
+		t.Fatalf("successful receiver-stop receipt = %+v, want exact token and ok result", got)
+	}
+
+	traceCount, keyBatchCount := len(traces), len(keys.batches)
+	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if len(traces) != traceCount || len(keys.batches) != keyBatchCount {
+		t.Fatalf("duplicate ReceiverStopped produced receipt/key output: traces=%d keys=%d", len(traces), len(keys.batches))
+	}
+
+	if err := stepWithShortcutTrace(d, bridge.VoiceEnded(press), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if err := stepWithShortcutTrace(d, bridge.SourceFailed(token), &traces); err != nil {
+		t.Fatal(err)
+	}
+	secondPress, err := bridge.NewPressToken(device, "voice", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stepWithShortcutTrace(d, bridge.VoiceBegan(secondPress), &traces); err != nil {
+		t.Fatal(err)
+	}
+	secondToken := d.core.Snapshot().Session.Token
+	if err := stepWithShortcutTrace(d, bridge.SourcePrepared(secondToken, "second-source"), &traces); err != nil {
+		t.Fatal(err)
+	}
+	traceCount, keyBatchCount = len(traces), len(keys.batches)
+	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if len(traces) != traceCount || len(keys.batches) != keyBatchCount {
+		t.Fatalf("stale ReceiverStopped affected current session: traces=%d keys=%d", len(traces), len(keys.batches))
+	}
+	if state := d.core.Snapshot(); !state.HasSession || state.Session.Token != secondToken || len(state.HeldKeys) != 1 {
+		t.Fatalf("stale ReceiverStopped changed current owner: %+v", state)
+	}
+	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(secondToken), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if got := traces[len(traces)-1]; got.event != "shortcut_up" || got.session != secondToken.ID() || got.generation != secondToken.Device().Generation() {
+		t.Fatalf("current receiver-stop receipt = %+v, want current exact token", got)
+	}
+
+	ordinaryPress, err := bridge.NewPressToken(device, "ordinary", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	traceCount = len(traces)
+	if err := stepWithShortcutTrace(d, bridge.OrdinaryBegan(ordinaryPress, "A"), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if err := stepWithShortcutTrace(d, bridge.OrdinaryEnded(ordinaryPress), &traces); err != nil {
+		t.Fatal(err)
+	}
+	if len(traces) != traceCount {
+		t.Fatalf("ordinary key generated voice shortcut receipt: %+v", traces[traceCount:])
+	}
+}
+
+func TestReceiverStoppedShortcutReceiptKeepsNativeSubmitFailure(t *testing.T) {
+	d, device := newEffectsTestCoordinator(t, bridge.PolicyAfterDrain, "RightCommand")
+	keys := d.sink.(*routedEffectsKeySink)
+	var traces []capturedShortcutTrace
+
+	press, err := bridge.NewPressToken(device, "voice", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stepWithShortcutTrace(d, bridge.VoiceBegan(press), &traces); err != nil {
+		t.Fatal(err)
+	}
+	token := d.core.Snapshot().Session.Token
+	if err := stepWithShortcutTrace(d, bridge.SourcePrepared(token, "source"), &traces); err != nil {
+		t.Fatal(err)
+	}
+	nativeErr := errors.New("private keyboard submission detail")
+	keys.failAt = map[int]error{2: nativeErr}
+	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces); !errors.Is(err, nativeErr) {
+		t.Fatalf("ReceiverStopped submit error = %v, want native error", err)
+	}
+	var shortcutUps []capturedShortcutTrace
+	for _, got := range traces {
+		if got.event == "shortcut_up" {
+			shortcutUps = append(shortcutUps, got)
+		}
+	}
+	if len(shortcutUps) != 1 {
+		t.Fatalf("failed receiver-stop shortcut_up receipts = %+v, want exactly one", shortcutUps)
+	}
+	if got := shortcutUps[0]; got.session != token.ID() || got.generation != token.Device().Generation() || !errors.Is(got.err, nativeErr) {
+		t.Fatalf("failed receiver-stop receipt = %+v, want exact token and native result", got)
+	}
+	line := audioTraceRecord(time.Unix(0, 0), 1, shortcutUps[0].generation, shortcutUps[0].press, shortcutUps[0].session, shortcutUps[0].event, shortcutUps[0].err)
+	if !strings.Contains(line, "event=shortcut_up") || !strings.Contains(line, "result=error") || strings.Contains(line, "private keyboard submission detail") {
+		t.Fatalf("native failure receipt is not fixed-code/redacted: %q", line)
+	}
+}
+
+func TestR7TraceExposesSourceGapOnSuccessfulDrain(t *testing.T) {
+	at := time.Now()
+	receipt := audiosession.PCMReceipt{
+		SampleRate: 16000, SourceSamples: 48240, SourceEOF: true, SinkSamples: 48240,
+		AdmittedAt: at, HeldFor: 7250 * time.Millisecond, LongestQuietSamples: 160,
+		SourceMetrics: audiosession.SourceMetrics{
+			Known: true, DecodedSamples: 48240, StreamStartedAt: at.Add(30 * time.Millisecond),
+			FirstPacketAt: at.Add(75 * time.Millisecond), MaxPacketInterval: 53 * time.Millisecond,
+		},
+		ReceiverTimeline: audiosession.ReceiverTimeline{
+			FirstReady: at.Add(200 * time.Millisecond), FirstFalse: at.Add(time.Second),
+			TransientRecovered: at.Add(1030 * time.Millisecond), SustainedStop: at.Add(7200 * time.Millisecond),
+		},
+	}
+	trace := audioCompletionTraceRecord(at, 42, 1, 2, "drained", nil, receipt) + audioSourceTraceFields(receipt)
+	for _, want := range []string{
+		"pcm_source_samples=48240", "pcm_sink_accepted_samples=48240", "pcm_source_decoded_samples=48240",
+		"press_held_ms=7250.000", "source_duration_ms=3015.000", "source_coverage_pct=41.586", "source_gap_ms=4235.000",
+		"ble_first_packet_ms=45.000", "ble_first_packet_from_admission_ms=75.000", "ble_max_callback_interval_ms=53.000",
+		"source_longest_quiet_ms=10.000", "first_ready_ms=200.000", "first_false_ms=1000.000",
+		"transient_recovered_ms=1030.000", "sustained_stop_ms=7200.000",
+	} {
+		if !strings.Contains(trace, want) {
+			t.Errorf("trace field missing: %s", want)
+		}
+	}
+}

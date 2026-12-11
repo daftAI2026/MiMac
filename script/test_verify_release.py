@@ -10,14 +10,15 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from release_version import apply_versions
-from verify_app_bundle import REQUIRED, SIRI
+from release_version import apply_release_identity, apply_versions, bundle_version
+from verify_app_bundle import REQUIRED, REQUIRED_EXPORTS, SIRI
 from verify_release import SIRI_ABI_HOST_GATE, verify_build_info, verify_release, verify_source, verify_versions
 
 
 RELEASE_DATE = "2026.11.01"
 BUILD_NUMBER = "42"
 REVISION = "0123456789abcdef0123456789abcdef01234567"
+SUPPORTED_HOST = {"os": "Darwin", "architecture": "arm64", "product_version": "27.2.1", "build_version": "fixture-build"}
 
 
 def git(repo: Path, *args: str) -> str:
@@ -100,18 +101,23 @@ def set_build_setting(info: dict, key: str, value: str) -> None:
     info["Settings"].append({"Key": key, "Value": value})
 
 
-def make_bundle(root: Path, include_siri: bool, arch: str = "arm64") -> Path:
+def make_bundle(root: Path, include_siri: bool, arch: str = "arm64", *,
+                version: str = RELEASE_DATE, build_number: str = BUILD_NUMBER,
+                release_identity: str | None = None) -> Path:
     bundle = root / "MiMac.app"
     contents = bundle / "Contents"
     resources = contents / "Resources"
     (contents / "MacOS").mkdir(parents=True)
     resources.mkdir(parents=True)
-    (contents / "Info.plist").write_bytes(plistlib.dumps({
+    info = {
         "CFBundleIdentifier": "dev.mimac.app",
         "CFBundleExecutable": "MiMac",
-        "CFBundleShortVersionString": RELEASE_DATE,
-        "CFBundleVersion": BUILD_NUMBER,
-    }))
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": build_number,
+    }
+    if release_identity is not None:
+        info["MiMacReleaseVersion"] = release_identity
+    (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     (contents / "MacOS" / "MiMac").write_bytes(b"fixture executable")
     for name in REQUIRED:
         (resources / name).write_bytes(("fixture " + name).encode())
@@ -127,15 +133,17 @@ def make_bundle(root: Path, include_siri: bool, arch: str = "arm64") -> Path:
     return bundle
 
 
-def verify_fixture(bundle: Path, arch: str, profile: str, host: dict | None = None) -> dict:
+def verify_fixture(bundle: Path, arch: str, profile: str, host: dict | None = None, *,
+                   native_compatible: bool = True, release_identity: str | None = None) -> dict:
     def fake_check_output(command, text=None):
         if command[:3] == ["go", "version", "-m"]:
             return json.dumps(build_info(arch))
         if command[0] == "/usr/bin/nm":
             name = Path(command[-1]).name
             if name == SIRI:
-                return "_mimac_siri_glass_abi_version\n_mimac_siri_glass_update_frame\n"
-            return "_" + REQUIRED[name] + "\n"
+                return "_mimac_siri_glass_abi_version\n_mimac_siri_glass_update_frame\n_mimac_siri_glass_update\n"
+            symbols = [REQUIRED[name], *REQUIRED_EXPORTS.get(name, ())]
+            return "".join("_" + symbol + "\n" for symbol in symbols)
         raise AssertionError("unexpected command: " + " ".join(command))
 
     def fake_run(command, **kwargs):
@@ -168,20 +176,61 @@ def verify_fixture(bundle: Path, arch: str, profile: str, host: dict | None = No
             "notarized": False,
         }
 
-    with patch("verify_release.verify_source", return_value={"revision": REVISION}), \
+    def fake_inspect_library(library):
+        if not native_compatible:
+            raise ValueError("installed native display capabilities are unavailable")
+        return {"abi_version": 1, "compatible": True,
+                "library_sha256": hashlib.sha256(library.read_bytes()).hexdigest()}
+
+    with patch("verify_release.verify_source", return_value={"revision": REVISION, "embedded_source": False,
+                                                            "release_identity": release_identity}), \
          patch("verify_release.current_siri_abi_host", return_value=host), \
+         patch("verify_release.inspect_library", side_effect=fake_inspect_library), \
          patch("verify_app_bundle.verify_product_package", side_effect=fake_verify_product_package), \
          patch("verify_release.subprocess.check_output", side_effect=fake_check_output), \
          patch("verify_release.subprocess.run", side_effect=fake_run):
-        return verify_release(bundle, arch, Path(bundle.parent), REVISION, RELEASE_DATE, BUILD_NUMBER, profile)
+        if release_identity is None:
+            return verify_release(bundle, arch, Path(bundle.parent), REVISION, RELEASE_DATE, BUILD_NUMBER, profile)
+        version = bundle_version(release_identity)
+        return verify_release(bundle, arch, Path(bundle.parent), REVISION, version, version, profile,
+                              release_identity=release_identity)
 
 
 class VerifyReleaseTests(unittest.TestCase):
+    def test_new_identity_produces_equal_bundle_versions_and_manifest_fields(self):
+        identity = "v0.2026.11.01.08.17.preview_04"
+        numeric = bundle_version(identity)
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = make_bundle(Path(directory), False, version=numeric, build_number=numeric,
+                                 release_identity=identity)
+            receipt = verify_fixture(bundle, "arm64", "core-only", release_identity=identity)
+            self.assertEqual(receipt["version"], numeric)
+            self.assertEqual(receipt["build_number"], numeric)
+            self.assertEqual(receipt["release_identity"], identity)
+
+        verify_versions({"CFBundleShortVersionString": numeric, "CFBundleVersion": numeric},
+                        numeric, numeric, identity)
+        with self.assertRaisesRegex(ValueError, "CFBundleVersion"):
+            verify_versions({"CFBundleShortVersionString": numeric, "CFBundleVersion": "42"},
+                            numeric, numeric, identity)
+
+    def test_old_date_release_config_and_record_remain_accepted(self):
+        legacy_identity = "v2026.11.01.preview_04"
+        with tempfile.TemporaryDirectory() as directory:
+            repo, config_path, revision = make_repo(Path(directory) / "repo")
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            prepared = apply_versions(config, RELEASE_DATE, BUILD_NUMBER, revision, legacy_identity)
+            write_json(config_path, prepared)
+            source = verify_source(repo, revision, RELEASE_DATE, BUILD_NUMBER)
+            self.assertEqual(source["release_identity"], legacy_identity)
+            verify_versions({"CFBundleShortVersionString": RELEASE_DATE,
+                             "CFBundleVersion": BUILD_NUMBER}, RELEASE_DATE, BUILD_NUMBER)
+
     def test_manifest_records_explicit_profiles_and_component_hashes(self):
         cases = (
             ("core-only", "arm64", False, None),
             ("core-only", "amd64", False, None),
-            ("siri-glass", "arm64", True, SIRI_ABI_HOST_GATE),
+            ("siri-glass", "arm64", True, SUPPORTED_HOST),
         )
         for profile, arch, included, host in cases:
             with self.subTest(profile=profile, arch=arch), tempfile.TemporaryDirectory() as directory:
@@ -217,14 +266,23 @@ class VerifyReleaseTests(unittest.TestCase):
 
             missing_siri_bundle = make_bundle(root / "without-siri", False)
             with self.assertRaisesRegex(ValueError, "missing native libraries: libSiriGlassBridge.dylib"):
-                verify_fixture(missing_siri_bundle, "arm64", "siri-glass", SIRI_ABI_HOST_GATE)
+                verify_fixture(missing_siri_bundle, "arm64", "siri-glass", SUPPORTED_HOST)
 
             with self.assertRaisesRegex(ValueError, "only for arm64"):
-                verify_fixture(siri_bundle, "amd64", "siri-glass", SIRI_ABI_HOST_GATE)
+                verify_fixture(siri_bundle, "amd64", "siri-glass", SUPPORTED_HOST)
 
-            unsupported_host = {**SIRI_ABI_HOST_GATE, "build_version": "unsupported-build"}
+            unsupported_host = {**SUPPORTED_HOST, "product_version": "25.9"}
             with self.assertRaisesRegex(ValueError, "requires host"):
                 verify_fixture(siri_bundle, "arm64", "siri-glass", unsupported_host)
+
+    def test_newer_host_still_requires_actual_native_capabilities(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = make_bundle(Path(directory), True)
+            host = {**SUPPORTED_HOST, "product_version": "30.1", "build_version": "new-fixture-build"}
+            result = verify_fixture(bundle, "arm64", "siri-glass", host)
+            self.assertTrue(result["component_contract"]["siri_glass"]["private_abi_check"]["compatible"])
+            with self.assertRaisesRegex(ValueError, "capabilities are unavailable"):
+                verify_fixture(bundle, "arm64", "siri-glass", host, native_compatible=False)
 
     def test_release_requires_installer_for_target_architecture(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -267,6 +325,20 @@ class VerifyReleaseTests(unittest.TestCase):
                 result["prepared_config_sha256"],
                 hashlib.sha256(config_path.read_bytes()).hexdigest(),
             )
+
+    def test_source_only_accepts_matching_embedded_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, config_path, revision = make_repo(Path(directory) / "repo")
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            prepared = apply_versions(config, RELEASE_DATE, BUILD_NUMBER, revision)
+            write_json(config_path, prepared)
+            source = verify_source(repo, revision, RELEASE_DATE, BUILD_NUMBER)
+            self.assertTrue(source["embedded_source"])
+            self.assertEqual(source["product_version"], "0.1.0")
+            prepared["macos"]["infoPlist"]["MiMacBuildDirty"] = True
+            write_json(config_path, prepared)
+            with self.assertRaisesRegex(ValueError, "differs from the planned"):
+                verify_source(repo, revision, RELEASE_DATE, BUILD_NUMBER)
 
     def test_source_rejects_extra_config_change(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,17 +1,74 @@
 flowchart TD
-    press["Apple 语音按下前置检查"] --> admission["500ms 过期结果检查，不中断在途原生调用"]
-    admission --> capture["Capture 前台进程、可编辑焦点 AX 元素与选区"]
-    capture --> checks["检查辅助功能权限、安全输入与文本能力"]
-    checks --> confirm["复核进程、焦点和选区"]
-    confirm --> frozen["Target 只保留目标身份/选区，不读取输入框原文或剪贴板"]
-    frozen --> audio["准备 Apple Speech 并送入 PCM；仅请求最终结果"]
-    audio --> final["成功 drain 后为匹配 session token 取得最终文本"]
-    final --> recheck["插入前复核捕获的进程、焦点与选区"]
-    recheck --> insert["使用捕获时选定的单一传输方式尝试插入一次"]
-    insert --> cleanup["关闭 target 并释放 AX 引用"]
-    capture -->|AX 目标尚未暴露或捕获失败| blocked
-    checks -->|权限、安全输入或目标不支持| blocked["阻止本次按下并显示本地原因"]
-    recheck -->|目标已变化| noRetry["失败关闭；不重试转写文本"]
-    insert -->|原生错误可能发生在文本已接受之后| uncertain["结果可能不确定；不自动再次提交"]
-    blocked --> nextPress["保留音频连接；下次用户按下时重新捕获"]
-    nextPress -.-> press
+    press["按下听写"] --> audio["按会话开始收音与识别"]
+    press -.-> prepare["听写首轮可按原进程和窗口一次准备渲染树"]
+    prepare --> pendingTarget["共享 target handoff 暂存本次准备"]
+    pendingTarget -->|Prepare 绑定同一 SessionToken| tokenLease["按 token 保留 target lease"]
+    press -.->|新按键仅替换未绑定 pending；已绑定 token 的记录状态独立保留| pendingTarget
+    audio --> preview["按会话更新临时字幕"]
+    audio -->|TranscriptSink 返回带同一 Token 与 Text 的 Transcript| final["正常完成通路取得模型定稿"]
+    hexFinal["流式终态回执合并；首个正文与目标固定"] -->|首收或相同重报| final
+    hexFinal -->|发布前发现正文冲突| finalConflict["结束本轮并报告错误"]
+    final --> capture["直连识别器 在整句就绪时绑定前台字段与可用选区"]
+    capture --> tokenLease
+    tokenLease -->|finishAudioPress 核对 token 仍在当前 draining 会话| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
+    deliver -->|原生路由可用| insert["复核字段与选区；一次原生写入"]
+    deliver -->|自有正文且 AX 无可用写入；允许通过围栏的前台容器| paste["串行借用可完整还原的剪贴板；写入纯文本和租约"]
+    paste -->|无法完整物化或存在文件承诺| pending
+    paste -->|直接定稿复核焦点、非安全输入、Post Event 与租约| post["向同一 PID 发送一次 Cmd+V"]
+    post -->|有界等待| restore["按同代次与租约还原；逐项校验原字节，用户新复制优先"]
+    restore -->|后继已排队且仍持有租约| paste
+    paste -->|发送前未通过复核| pending
+    paste -->|发送前失败且仍持有租约| restore
+    restore --> receipt["写前阻断 / 已发未确认 / 确认落字 / 还原失败"]
+    receipt --> cleanup
+    deliver -->|无可写目标| pending["菜单栏保留一句，用户可主动复制"]
+    insert -->|写前目标已变| pending
+    insert -->|AXSelectedText 已请求| checkAX["读回同一字段的 UTF-16 长度与替换范围"]
+    checkAX -->|确认改变，含 setter 报错| cleanup
+    checkAX -->|已发送但无法确认改变| receipt
+    insert -->|其他原生路径完成| cleanup["释放目标；结束投递"]
+    imeSlot["本地输入槽完成定稿"] -->|退槽后复核原进程、窗口、元素及可用选区| deliver
+    tokenLease -->|会话关闭| release["共享 handoff 序列化关闭与投递，再退役 token"]
+    final -->|旧 token 迟到| oldHistory["只结算原 token 的记录；不写入新按键目标"]
+    audio -->|桌面输入法自己处理组字| ime["输入法向其文本客户端提交；MiMac 无 provider final"]
+    ime -.->|经该编辑器支持| marked["只读标记范围，供本次点阵字幕"]
+    ime --> commitObserver["观察本轮进程、窗口、字段和 UTF-16 选区"]
+    commitObserver -.->|同字段、选区、值与输入计数连续| gap["允许恢复暂时的 AX 空档"]
+    gap --> observedEditor
+    commitObserver -.->|存在无法归因的编辑变化| editBaseline["更新后续组字基线；无归因的改动不能作为无提交证据"]
+    editBaseline -.-> observedEditor
+    commitObserver --> observedEditor["原锚点标记或排空期无输入冲突的精确替换；回读最终改写"]
+    commitObserver -->|旧提交归属或焦点不明| pending
+    commitObserver -->|旧框有可撤回的明确提交| relay["先认领会话终态；再采样已跟踪的最终字段与选区并单次投递"]
+    commitObserver -->|明确停读或可读字段证实未提交| fallback["单槽识别完整源 PCM：Apple 或已获准识别器"]
+    commitObserver -->|正常排空且字段不可观察| opaque["保存所选工具和未回传状态；按开关留录音"]
+    fallback -->|未观察到提交| relay
+    fallback -->|已提交前缀| suffix{"同一已验证字段、紧贴光标与唯一尾锚"}
+    suffix -->|可接续| relay
+    suffix -->|焦点或原文无从核实| pending
+    fallback -->|待复制或已确认投递| settlement
+    observedEditor --> settlement["按 SessionToken 结算唯一整句及其出处"]
+    final --> settlement
+    opaque --> history["听写记录"]
+    settlement --> history
+    relay -->|原生路由可用| insert
+    relay -->|满足原编辑证据；停读且逐字段证实无提交的整句可用自有正文策略| paste
+    paste -->|Relay 同样复核焦点、权限与租约| relayGuard["旧字段未出现新提交；目标值和选区一致"]
+    relayGuard -->|全部复核通过| post
+    relayGuard -->|证据变化| pending
+    observe["Doubao ObserveDictationSelection"] --> observeWorker["后台绑定原 PID；prepareEditor=false"]
+    observeWorker --> readOnly["只读 Capture；不启用 AX"]
+    recovery["通用 Capture / CaptureCurrentSelection"] --> readOnly
+    readOnly --> fault["接收器身份故障时，只读更新同一 AX 字段与选区"]
+    fault --> pendingRecovery["保存编辑位置与本 route 的轻量退役回执"]
+    fault --> routeClose["原 route Close：复核强进程身份与 Core Audio 名单；晚退时有界重查"]
+    routeClose -->|明确确认旧进程退役| retired["确认退役回执"]
+    pendingRecovery --> replacement["准备新豆包会话：同时取得原选区与退役回执，复核新实例唯一且空闲"]
+    retired --> replacement
+    replacement --> recoveryFocus{"同一字段焦点仍有效？"}
+    recoveryFocus -->|否| preserveFocus["焦点已变；保持现场并释放恢复目标"]
+    recoveryFocus -->|是| inputSource{"用户仍选 Doubao？"}
+    inputSource -->|是| reconnect["重连输入上下文，再查询控制服务"]
+    inputSource -->|否| preserveSource["输入源已变；保持用户选择并释放恢复目标"]
+    routeClose -->|身份仍不确定| cleanupPending["清理待处理；不改编辑器或输入源"]
+    routeClose -->|进程仍存活且清理完成| dropSnapshot["释放保存的选区"]

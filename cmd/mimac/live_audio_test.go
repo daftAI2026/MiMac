@@ -3,13 +3,15 @@ package main
 import (
 	"context"
 	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"mimac.local/mimac/internal/audiobackendprefs"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
 	"mimac.local/mimac/internal/pluginrt"
 	"mimac.local/mimac/internal/voicetools"
-	"sync/atomic"
-	"testing"
-	"time"
 )
 
 func liveHostFixture(t *testing.T, outputStartErr error) (*shell, chan func()) {
@@ -277,7 +279,7 @@ func TestAudioRouteFactoryDispatchesForDifferentToolID(t *testing.T) {
 	}
 
 	generation := s.coordinator.core.Snapshot().Generation
-	factory := bindAudioRouteFactory(tool.audioRouteFactory, "/test/resources", s.toolLocator)
+	factory := bindAudioRouteFactory(tool.audioRouteFactory, "/test/resources", s.toolLocator, s.voiceOverlay.interim.Publish)
 	connection := newLiveAudioConnection(func(ctx context.Context) (liveAudioRoute, error) {
 		return factory(ctx, generation, tool.snapshot.AppPath)
 	})
@@ -320,16 +322,65 @@ func TestBuiltInAudioRouteFactoriesAreExplicit(t *testing.T) {
 		factories[tool.id] = tool.audioRouteFactory != nil
 	}
 	want := map[string]bool{
-		appleSpeechToolID: true,
-		"voice-doubao":    true,
-		"voice-wetype":    true,
-		"voice-typeless":  false,
-		"voice-shandian":  false,
-		"voice-chatgpt":   false,
+		appleSpeechToolID:  true,
+		hexStreamToolID:    true,
+		openAISpeechToolID: true,
+		"voice-doubao":     true,
+		"voice-wetype":     true,
+		"voice-typeless":   false,
+		"voice-shandian":   false,
+		"voice-chatgpt":    false,
 	}
 	for id, expected := range want {
 		if factories[id] != expected {
 			t.Fatalf("audio route factory for %q = %t, want %t (all: %+v)", id, factories[id], expected, factories)
 		}
+	}
+}
+
+func TestLiveAudioOrdinaryLaunchUsesVerifiedInstalledBackendForSelectedTool(t *testing.T) {
+	s, _ := liveHostFixture(t, nil)
+	s.liveAudio.backend = ""
+	s.liveAudio.selectInstalledBackend = true
+	s.liveAudio.componentStatus = audioComponentMissing
+	if s.audioRequested() || s.desiredLiveAudioTool() != nil {
+		t.Fatal("unavailable component changed the shortcut-only path")
+	}
+	s.liveAudio.componentStatus = audioComponentAvailable
+	if s.effectiveAudioBackend() != compatibilityAudioBackend || s.desiredLiveAudioTool() != s.tools[0] {
+		t.Fatal("ordinary launch omitted the selected tool's installed audio route")
+	}
+	s.liveAudio.selectInstalledBackend = false
+	if s.audioRequested() || s.desiredLiveAudioTool() != nil {
+		t.Fatal("an explicit disabled preference was overridden")
+	}
+}
+
+func TestPackagedAudioSelectionFollowsDeviceAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name                              string
+		dev, isolated, packaged, explicit bool
+		want                              string
+	}{
+		{"preview", false, false, true, false, compatibilityAudioBackend},
+		{"hardware-dev", true, false, true, false, compatibilityAudioBackend},
+		{"isolated-dev", true, true, true, false, ""},
+		{"explicit-shortcut-only", true, false, true, true, ""},
+		{"unpackaged", false, false, false, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &shell{development: tc.dev, isolatedDevelopment: tc.isolated}
+			s.currentVoiceTool = "voice-doubao"
+			s.tools = builtInVoiceTools()
+			s.configureAudioBackend(audiobackendprefs.Startup{Explicit: tc.explicit}, tc.packaged)
+			s.liveAudio.componentStatus = audioComponentAvailable
+			if got := s.effectiveAudioBackend(); got != tc.want {
+				t.Fatalf("backend = %q, want %q", got, tc.want)
+			}
+			s.liveAudio.componentStatus = audioComponentMissing
+			if got := s.effectiveAudioBackend(); got != "" {
+				t.Fatalf("missing component selected %q", got)
+			}
+		})
 	}
 }

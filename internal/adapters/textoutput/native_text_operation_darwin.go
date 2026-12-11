@@ -117,20 +117,20 @@ func insertTextOperation(api *nativeAPI, state snapshot, text string) error {
 		defer api.cfRelease(result)
 	}
 	if code != axErrorSuccess {
-		return nativeAXError("replace selected text", code)
+		return errors.Join(ErrInsertionUnconfirmed, nativeAXError("replace selected text", code))
 	}
 	// An empty result means that no range was handled. Never read returned
 	// strings and never retry through another path after this request.
 	if result == 0 || api.cfGetTypeID(result) != api.cfArrayGetTypeID() || api.cfArrayGetCount(result) != 1 {
-		return errors.New("textoutput: text operation returned no replacement result")
+		return ErrInsertionUnconfirmed
 	}
 	if replacement != 0 {
 		expected := snapshot{processID: state.processID, element: state.element, selection: replacement}
 		if err := confirmSnapshot(api, expected); err != nil {
-			return err
+			return errors.Join(errReplacementAccepted, err)
 		}
 		if code := api.setAttributeValue(state.element, selectionAttribute, caret); code != axErrorSuccess {
-			return nativeAXError("collapse replacement selection", code)
+			return errors.Join(errReplacementAccepted, nativeAXError("collapse replacement selection", code))
 		}
 	}
 	return nil
@@ -181,4 +181,112 @@ func textOperationParameters(api *nativeAPI, marker uintptr, text string) (uintp
 	}
 	keep = true
 	return parameters, nil
+}
+
+// Confirm a change at the replacement span, accounting for UTF-16 selection
+// length. Matching text already at the insertion point cannot confirm a write.
+func prepareSelectedTextVerification(api *nativeAPI, state snapshot, text string, expected uintptr) (func() error, error) {
+	return selectedTextVerification(api, state.selection, text, expected, func() (uintptr, error) {
+		return focusedSnapshotElement(api, state, state.axTimeout)
+	})
+}
+
+func selectedTextVerification(api *nativeAPI, selected uintptr, text string, expected uintptr, focus func() (uintptr, error)) (func() error, error) {
+	selection, ok := readNativeRange(api, selected)
+	if !ok || selection.location < 0 || selection.length < 0 {
+		return nil, ErrInvalidTarget
+	}
+	replacement := nativeRange{location: selection.location}
+	for _, r := range text {
+		replacement.length += int64(utf16.RuneLen(r))
+	}
+	if selection.location > math.MaxInt64-max(selection.length, replacement.length) {
+		return nil, ErrInvalidTarget
+	}
+
+	element, err := focus()
+	if err != nil {
+		return nil, err
+	}
+	defer api.cfRelease(element)
+	if err := api.secureState(element); err != nil {
+		return nil, err
+	}
+	before, known := api.selectedTextFieldLength(element)
+	delta := replacement.length - selection.length
+	validBaseline := known && before >= selection.location+selection.length && before-selection.length <= math.MaxInt64-replacement.length
+	// When the length stays the same, only a changed span proves delivery.
+	changedSpanPossible := false
+	if delta == 0 && validBaseline {
+		matches, err := api.selectedTextMatches(element, replacement, expected)
+		changedSpanPossible = err == nil && !matches
+	}
+
+	return func() error {
+		if !validBaseline || (delta == 0 && !changedSpanPossible) {
+			return ErrInsertionUnconfirmed
+		}
+		element, err := focus()
+		if err != nil {
+			return err
+		}
+		defer api.cfRelease(element)
+		if err := api.secureState(element); err != nil {
+			return err
+		}
+		after, known := api.selectedTextFieldLength(element)
+		if !known || after != before+delta {
+			return ErrInsertionUnconfirmed
+		}
+		matches, err := api.selectedTextMatches(element, replacement, expected)
+		if err != nil {
+			return err
+		}
+		if !matches {
+			return ErrInsertionUnconfirmed
+		}
+		return nil
+	}, nil
+}
+
+func (api *nativeAPI) selectedTextMatches(element uintptr, replacement nativeRange, expected uintptr) (bool, error) {
+	attribute, err := api.makeString("AXStringForRange")
+	if err != nil {
+		return false, err
+	}
+	defer api.cfRelease(attribute)
+	span := api.axValueCreate(axValueCFRange, unsafe.Pointer(&replacement))
+	if span == 0 {
+		return false, ErrInvalidTarget
+	}
+	defer api.cfRelease(span)
+	var actual uintptr
+	code := api.copyParameterizedValue(element, attribute, span, &actual)
+	if actual != 0 {
+		defer api.cfRelease(actual)
+	}
+	if code != axErrorSuccess {
+		return false, nativeAXError("read inserted text span", code)
+	}
+	if actual == 0 || api.cfGetTypeID(actual) != api.cfStringGetTypeID() {
+		return false, ErrInsertionUnconfirmed
+	}
+	return api.cfEqual(actual, expected) != 0, nil
+}
+
+// Some editable controls expose a string value without AXNumberOfCharacters.
+// Read its UTF-16 length without decoding or retaining the user's text.
+func (api *nativeAPI) selectedTextFieldLength(element uintptr) (int64, bool) {
+	if count, ok := api.fieldCharacterCount(element); ok {
+		return count, true
+	}
+	value, err := api.optionalAttribute(element, "AXValue")
+	if err != nil || value == 0 {
+		return 0, false
+	}
+	defer api.cfRelease(value)
+	if api.cfGetTypeID(value) != api.cfStringGetTypeID() {
+		return 0, false
+	}
+	return api.cfStringGetLength(value), true
 }

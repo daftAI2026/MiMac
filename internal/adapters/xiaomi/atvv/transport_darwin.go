@@ -14,10 +14,12 @@ import (
 )
 
 type darwinTransportAPI struct {
-	createFn      func(uint64, uintptr) uint64
-	requestStopFn func(uint64, uint32) int32
-	closeFn       func(uint64) int32
-	callback      uintptr
+	createFn            func(uint64, uintptr) uint64
+	requestStopFn       func(uint64, uint32) int32
+	closeFn             func(uint64) int32
+	readBatteryFn       func(uint64, uintptr) uint64
+	cancelBatteryReadFn func(uint64) int32
+	callback            uintptr
 }
 
 var darwinTransportLibraries = struct {
@@ -75,6 +77,14 @@ func loadDarwinTransportAPI(libraryPath string) (*darwinTransportAPI, error) {
 			return nil, fmt.Errorf("atvv transport: resolve %s: %w", binding.symbol, err)
 		}
 		purego.RegisterFunc(binding.dst, address)
+	}
+	// Battery support is optional so an older packaged native library keeps
+	// working for key and audio transport.
+	if address, err := purego.Dlsym(library, "MiMacATVVTransportReadConnectedBattery"); err == nil {
+		purego.RegisterFunc(&api.readBatteryFn, address)
+	}
+	if address, err := purego.Dlsym(library, "MiMacATVVTransportCancelBatteryRead"); err == nil {
+		purego.RegisterFunc(&api.cancelBatteryReadFn, address)
 	}
 	nativeTransportCallback.Do(func() {
 		nativeTransportCallback.address = purego.NewCallback(nativeATVVCallback)

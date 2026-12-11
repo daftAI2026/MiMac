@@ -29,7 +29,7 @@ func (s *shell) setupPlugins() error {
 	s.remoteState.postMain = mygo.RunOnMain
 	return s.setupPluginsWith(func(onEvent func(xiaomi.MonitorEvent)) (hidMonitor, error) {
 		start := xiaomi.StartMonitor
-		if s.powerState.resuming {
+		if s.remoteState.suppressInputPrompt {
 			start = xiaomi.StartMonitorWithoutPrompt
 		}
 		monitor, err := start(onEvent)
@@ -40,16 +40,25 @@ func (s *shell) setupPlugins() error {
 	})
 }
 
+// The runtime starts input dependencies synchronously on the host thread.
+func (s *shell) enableInputPlugin(id string, requestPermission bool) error {
+	previous := s.remoteState.suppressInputPrompt
+	s.remoteState.suppressInputPrompt = !requestPermission
+	defer func() { s.remoteState.suppressInputPrompt = previous }()
+	return s.plugins.Enable(id)
+}
+
 func (s *shell) setupPluginsWith(start startHIDMonitor) error {
 	profile, err := xiaomi.DeviceProfile()
 	if err != nil {
 		return err
 	}
-	s.deviceProfiles = []devicePlugin{{ModuleID: xiaomiPlugin, VoiceButtonID: xiaomi.VoiceButtonID, Profile: profile, Artwork: xiaomi.Artwork, Discover: func() (deviceDiscovery, error) {
+	s.deviceProfiles = []devicePlugin{{ModuleID: xiaomiPlugin, VoiceButtonID: xiaomi.VoiceButtonID, UsesBluetoothAudio: true, Profile: profile, Artwork: xiaomi.Artwork, ReadBattery: readXiaomiBattery, Discover: func() (deviceDiscovery, error) {
 		devices, err := xiaomi.DiscoverHID()
 		result := deviceDiscovery{Count: len(devices)}
 		if len(devices) == 1 {
 			result.Supported = devices[0].KnownReportLayout
+			result.InterfaceID = devices[0].RegistryID
 		}
 		return result, err
 	}}}
@@ -122,7 +131,7 @@ func (s *shell) setupPluginsWith(start startHIDMonitor) error {
 			return s.audioOutput.disable, err
 		}},
 	}
-	manifests = append(manifests, s.audioSessionManifest())
+	manifests = append(manifests, s.audioSessionManifest(), s.voicePresentationManifest())
 	manifests = append(manifests, s.voiceToolManifests()...)
 	runtime, err := pluginrt.New(manifests...)
 	if err != nil {

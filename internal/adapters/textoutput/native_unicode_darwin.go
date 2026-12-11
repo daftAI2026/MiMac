@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 	"slices"
+	"time"
 	"unicode"
 	"unicode/utf16"
 )
@@ -28,6 +29,11 @@ func insertUnicodeText(api *nativeAPI, state snapshot, text string) error {
 	if !api.preflightPostEvent() {
 		return ErrPostEventPermissionDenied
 	}
+	var before relayDocument
+	var readable bool
+	if state.verifyAX {
+		before, readable = pasteReadback(api, state)
+	}
 	if err := confirmSnapshot(api, state); err != nil {
 		return err
 	}
@@ -36,7 +42,25 @@ func insertUnicodeText(api *nativeAPI, state snapshot, text string) error {
 	// The matching key-up carries no text. No Return or submit action is sent.
 	api.eventPostToPID(state.processID, events[0])
 	api.eventPostToPID(state.processID, events[1])
+	if state.verifyAX {
+		if readable && awaitTextReadback(api, state, before, text) {
+			return nil
+		}
+		return errors.Join(ErrSentUnverified, ErrInsertionUnconfirmed)
+	}
 	return nil
+}
+
+func awaitTextReadback(api *nativeAPI, state snapshot, before relayDocument, text string) bool {
+	added := utf16.Encode([]rune(text))
+	for deadline := time.Now().Add(pasteReadWindow); time.Now().Before(deadline); {
+		actual, ok := pasteReadback(api, state)
+		if ok && before.value != actual.value && relayReplacementValueMatches(before, actual, added) {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
 }
 
 // Prepare the complete pair before checking focus, so allocation failure or

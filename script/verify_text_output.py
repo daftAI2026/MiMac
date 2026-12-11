@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Opt-in native text compatibility test. Opens only a synthetic fixture window.
 
-Requires existing Accessibility access for the invoking terminal. Does not
-prompt, change permissions, use the clipboard, or type into other applications.
+Requires existing Accessibility and Post Event access for the invoking terminal.
+The paste cases temporarily seed the clipboard and verify its restoration.
+Text events are restricted to the synthetic fixture.
 Set MIMAC_GO to the Go executable when the toolchain is not on PATH.
 """
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -19,6 +21,10 @@ import time
 
 
 def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--race-workflow", action="store_true",
+                        help="verify the host dictation workflow against the native fixture")
+    args = parser.parse_args()
     if sys.platform != "darwin":
         raise SystemExit("This verification requires macOS")
     root = Path(__file__).resolve().parent.parent
@@ -53,10 +59,12 @@ def run():
                 time.sleep(.05)
             pid = int((work / "pid").read_text())
             environment = dict(os.environ, MIMAC_TEXT_MATRIX_DIR=str(work))
+            test = ["./internal/adapters/textoutput", "-run", "^TestNativeEditableMatrix$"]
+            if args.race_workflow:
+                test = ["-race", "./cmd/mimac", "-run", "^TestNativeDictationWorkflowOwnedWindowDelivery$"]
             return subprocess.run([
-                go, "test", "./internal/adapters/textoutput", "-run",
-                "^TestNativeEditableMatrix$", "-count=1", "-v",
-            ], cwd=root, env=environment, timeout=90).returncode
+                go, "test", *test, "-count=1", "-v",
+            ], cwd=root, env=environment, timeout=180 if args.race_workflow else 90).returncode
         finally:
             # Graceful quit uses this fixture's private command channel.
             (work / "quit.tmp").write_text(json.dumps({"seq": 2**31-1, "action": "quit"}))

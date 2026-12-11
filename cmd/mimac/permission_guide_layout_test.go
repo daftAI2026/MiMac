@@ -38,10 +38,10 @@ func TestPermissionGuideLayoutKeepsEveryRequiredRowVisible(t *testing.T) {
 				view.Advance(2 * time.Millisecond)
 				icon := s.iconBounds
 				title, ok := view.Find("管理权限")
-				if !ok || math.Abs(float64(title.Y-144)) > 1 || title.H != 30 {
+				if !ok || math.Abs(float64(title.Y-160)) > 1 || title.H != 30 {
 					t.Fatalf("title geometry: %v %t", title, ok)
 				}
-				if icon.X != 202 || icon.Y != 36 || icon.W != 96 || icon.H != 96 {
+				if icon.X != 202 || icon.Y != 52 || icon.W != 96 || icon.H != 96 {
 					t.Fatalf("icon slot: %v", icon)
 				}
 				for _, row := range s.snapshot.rows {
@@ -85,8 +85,8 @@ func TestPermissionGuideWrappedDescriptionsKeepControlsOnTheTopIconTrack(t *test
 		s := &shell{settingsState: settingsState{navigationSymbols: make(map[symbolKey]*ui.Bitmap)}}
 		s.navigationSymbols[symbolKey{name: "xmark", dark: true, size: 11}] = nil
 		s.navigationSymbols[symbolKey{name: "arrow.up.right.circle", size: permissionGuideLinkIconSize, weight: permissionGuideLinkIconWeight}] = nil
-		s.navigationSymbols[symbolKey{name: "keyboard", size: 18}] = nil
 		row := permissionGuideRowFor(permissionGuideInput)
+		s.navigationSymbols[symbolKey{name: row.icon, size: 18}] = nil
 		row.description = description
 		row.access = permissionGuideGranted
 		s.snapshot.rows = []permissionGuideRow{row}
@@ -107,6 +107,39 @@ func TestPermissionGuideWrappedDescriptionsKeepControlsOnTheTopIconTrack(t *test
 		expectedControlCenter := title.Y - (18-title.H)/2 + permissionGuideIconBox/2
 		if math.Abs(float64(expectedControlCenter-status.Y-status.H/2)) > 1.5 {
 			t.Fatalf("misaligned description height %.1f: title=%v text=%v status=%v", text.H, title, text, status)
+		}
+	}
+}
+
+func TestPermissionGuideRepairCopyHasSpaceBelowThePermissionRows(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		s := &shell{settingsState: settingsState{navigationSymbols: make(map[symbolKey]*ui.Bitmap)}}
+		s.navigationSymbols[symbolKey{name: "xmark", dark: true, size: 11}] = nil
+		for _, palette := range []bool{false, true} {
+			s.navigationSymbols[symbolKey{name: "arrow.up.right.circle", dark: palette, size: permissionGuideLinkIconSize, weight: permissionGuideLinkIconWeight}] = nil
+		}
+		s.snapshot.actionsEnabled = true
+		for _, id := range []permissionGuideID{permissionGuideInput, permissionGuidePostEvent} {
+			row := permissionGuideRowFor(id)
+			row.access = permissionGuideDenied
+			s.snapshot.rows = append(s.snapshot.rows, row)
+			for _, palette := range []bool{false, true} {
+				s.navigationSymbols[symbolKey{name: row.icon, dark: palette, size: 18}] = nil
+			}
+		}
+		s.repairAttempt = &permissionGuideRepairAttempt{id: permissionGuidePostEvent, failed: true}
+		title, detail := s.permissionGuideRepairCopy(s.snapshot)
+		height := permissionGuideWindowHeight(s.snapshot) + 54
+		view := ui.NewTester(s.permissionGuideView, permissionGuideWidth, height)
+		view.SetDark(dark)
+		view.Advance(2 * time.Millisecond)
+		tit, titleVisible := view.Find(title)
+		msg, detailVisible := view.Find(detail)
+		row, rowVisible := view.Find(s.snapshot.rows[1].description)
+		if !titleVisible || !detailVisible || !rowVisible || tit.X != permissionGuideContentInset+permissionGuideRepairInset ||
+			tit.Y < row.Y+row.H+permissionGuideRepairTop || msg.Y < tit.Y+tit.H+permissionGuideRepairTextGap-1 ||
+			msg.Y+msg.H > float32(height)-permissionGuideContentInset {
+			t.Fatalf("dark=%t repair layout: row %v, title %v, detail %v", dark, row, tit, msg)
 		}
 	}
 }

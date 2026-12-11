@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/keyoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi"
+	"mimac.local/mimac/internal/devices"
 )
 
 // The host owns the monitor lifetime, independently of disposable settings
@@ -70,6 +71,18 @@ func (s *shell) handleDeviceEvent(event xiaomi.MonitorEvent) {
 		accepted, err = s.coordinator.accept(event)
 	}
 	s.report.Core = s.coordinator.report()
+	if accepted {
+		switch event.State {
+		case xiaomi.MonitorStateConnected:
+			if generation := event.Device.Generation(); generation != s.battery.generation {
+				s.battery.clear()
+				s.battery.generation = generation
+				s.refreshBatteryForVisiblePage()
+			}
+		case xiaomi.MonitorStateWaiting, xiaomi.MonitorStateDisconnected, xiaomi.MonitorStateAmbiguous, xiaomi.MonitorStateUnsupported:
+			s.battery.clear()
+		}
+	}
 	// Core may accept an observed physical press while rejecting its start
 	// preflight. Keep accepted-edge diagnostics even when that event has an
 	// error; stale identities still return accepted=false and stay uncounted.
@@ -87,6 +100,18 @@ func (s *shell) handleDeviceEvent(event xiaomi.MonitorEvent) {
 			}
 		}
 	}
+	if accepted {
+		for _, edge := range event.Edges {
+			if edge.Kind == devices.EdgeDown && s.coordinator.voiceButton != "" &&
+				edge.Press.PhysicalButtonID() == s.coordinator.voiceButton {
+				// A newer press owns future focus. Keep the older result available
+				// from its menu, but never write it into the newer press's target.
+				s.supersedeInterruptedDictation()
+				s.supersedeDictationRelay()
+				break
+			}
+		}
+	}
 	if err != nil {
 		if accepted && (event.State == xiaomi.MonitorStateConnected || event.State == xiaomi.MonitorStateDisconnected) {
 			s.remoteDeviceEvent(event)
@@ -100,6 +125,17 @@ func (s *shell) handleDeviceEvent(event xiaomi.MonitorEvent) {
 	}
 	if !accepted {
 		return
+	}
+	// A source fault can arrive while a physical press is active. The route
+	// watcher leaves recovery deferred until Core has observed a matching
+	// release; reconsider only then, without touching HID.
+	for _, edge := range event.Edges {
+		if edge.Kind == devices.EdgeUp {
+			if connection := s.liveAudio.connection; connection != nil {
+				s.recoverFailedLiveAudio(connection)
+			}
+			break
+		}
 	}
 	if len(event.Edges) == 0 {
 		if s.report.MonitorStates == nil {

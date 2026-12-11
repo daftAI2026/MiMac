@@ -1,0 +1,120 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"mimac.local/mimac/internal/adapters/localasr"
+	"mimac.local/mimac/internal/adapters/textoutput"
+	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
+	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/voicetools"
+)
+
+const localASRToolID = "voice-local-asr"
+
+func discoverLocalASR(ctx context.Context, _ voicetools.Locator) voicetools.Snapshot {
+	root := os.Getenv("MIMAC_LOCAL_ASR_DIR")
+	if root == "" {
+		var err error
+		root, err = hostDataPath("asr-plugins")
+		if err != nil {
+			return voicetools.Snapshot{State: voicetools.ReadError, Source: "无法定位模型目录"}
+		}
+	}
+	catalog, err := localasr.Inspect(ctx, root)
+	result := voicetools.Snapshot{State: voicetools.ReadError, SettingsPath: root, ModelID: catalog.SelectedID}
+	selectedCatalog := false
+	for _, model := range catalog.Models {
+		result.Models = append(result.Models, voicetools.ModelChoice{ID: model.ID, Name: model.DisplayName, Imported: model.Imported})
+		if model.ID == catalog.SelectedID {
+			selectedCatalog = !model.Imported
+		}
+	}
+	switch {
+	case errors.Is(err, localasr.ErrNoPlugin):
+		result.State = voicetools.ConfigMissing
+		if catalog.SelectedID == "" {
+			result.Source = fmt.Sprintf("目录有 %d 个模型可选，尚未安装", localasr.CatalogModelCount())
+		} else {
+			result.Source = "所选模型未安装，导入后请重新读取"
+		}
+	case errors.Is(err, localasr.ErrSetup):
+		result.State = voicetools.ConfigMissing
+		result.Source = "模型文件已校验，请导入服务清单"
+	case errors.Is(err, localasr.ErrChoose):
+		result.State = voicetools.ConfigMissing
+		result.Source = "请选择识别模型"
+	case errors.Is(err, localasr.ErrAssets):
+		result.State = voicetools.ConfigMissing
+		result.Source = "所选模型文件缺失或校验失败"
+		if selectedCatalog {
+			if errors.Is(err, localasr.ErrAssetMissing) {
+				result.Source = "模型未安装，导入后请重新读取"
+			} else {
+				result.Source = "模型文件校验失败，请核对版本后重新读取"
+			}
+		}
+	case errors.Is(err, localasr.ErrManifest):
+		result.Source = "模型清单无效"
+	case err != nil:
+		result.Source = "无法读取模型目录"
+	default:
+		// The manifest path identifies the route and retires the previous model
+		// through the existing voice tool lifecycle after a selection change.
+		result.State, result.AppPath, result.Source = voicetools.Ready, catalog.Plugin.Path, catalog.Plugin.DisplayName
+	}
+	return result
+}
+
+func localASRAudioRouteFactory(ctx context.Context, config audioRouteConfig) (liveAudioRoute, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	owner, err := atvv.OpenDeviceOwner(config.Generation, filepath.Join(config.ResourcesPath, "libMiMacATVV.dylib"))
+	if owner == nil {
+		return nil, err
+	}
+	route, routeErr := newLocalASRRoute(config, func(ctx context.Context, key atvv.StreamKey) (audiosession.Source, error) {
+		return owner.PrepareSource(ctx, key)
+	}, owner.Close, func() (transcriptTarget, error) {
+		return textoutput.BeginDictation(), nil
+	})
+	if routeErr != nil {
+		return nil, errors.Join(err, routeErr, owner.Close())
+	}
+	route.discardUnclaimed = owner.DiscardUnclaimedPress
+	return route, err
+}
+
+func newLocalASRRoute(config audioRouteConfig, source xiaomiAudioSourceFactory, closeDevice func() error,
+	capture func() (transcriptTarget, error)) (*directRecognitionRoute, error) {
+	route, err := newDirectRecognitionRoute(localASRToolID, config.Generation, source, closeDevice,
+		func(ctx context.Context) (localRecognizer, error) {
+			sink, err := localasr.Open(ctx, config.AppPath)
+			if err != nil {
+				return nil, err
+			}
+			return sink, nil
+		}, capture)
+	if route != nil {
+		route.drainTimeout = localasr.DrainTimeout
+	}
+	return route, err
+}
+
+func localASRToolStatus(tool *voiceTool) string {
+	switch {
+	case !tool.active:
+		return "未启用"
+	case tool.busy:
+		return "正在检查离线模型"
+	case tool.snapshot.State == voicetools.Ready:
+		return "已配置：" + tool.snapshot.Source
+	default:
+		return tool.snapshot.Source
+	}
+}

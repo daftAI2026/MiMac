@@ -269,7 +269,43 @@ func nativePreferenceChanged(token uint64, kind int32, value int32) {
 				c.callbacks.TextSize(int(value))
 			}
 		case 5:
-			if callback, ok := boolCallback(c.callbacks.VoiceOverlay, value); ok {
+			if value >= 0 && value <= 2 && c.callbacks.VoicePresentation != nil {
+				c.callbacks.VoicePresentation(int(value))
+			}
+		case 6:
+			if c.callbacks.ManagePermissions != nil {
+				c.callbacks.ManagePermissions(value)
+			}
+		case 7:
+			if callback, ok := boolCallback(c.callbacks.ShowLiveText, value); ok {
+				callback()
+			}
+		case 8:
+			if callback, ok := boolCallback(c.callbacks.DotAtBottom, value); ok {
+				callback()
+			}
+		case 9:
+			if callback, ok := boolCallback(c.callbacks.OnlyShowMiMacVoicePrompt, value); ok {
+				callback()
+			}
+		case 13:
+			if callback, ok := boolCallback(c.callbacks.KeepDictationText, value); ok {
+				callback()
+			}
+		case 14:
+			if callback, ok := boolCallback(c.callbacks.KeepDictationAudio, value); ok {
+				callback()
+			}
+		case 15:
+			if callback, ok := boolCallback(c.callbacks.CopyDictationToClipboard, value); ok {
+				callback()
+			}
+		case 12:
+			if callback, ok := boolCallback(c.callbacks.LocalCaptionFallback, value); ok {
+				callback()
+			}
+		case 19:
+			if callback, ok := boolCallback(c.callbacks.ExperimentalIMECapture, value); ok {
 				callback()
 			}
 		}

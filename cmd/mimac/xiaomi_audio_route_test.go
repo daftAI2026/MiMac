@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/devices"
 )
 
 type xiaomiRouteTestSource struct {
@@ -321,8 +323,36 @@ func TestXiaomiAudioRouteChecksFaultedPrewarmedSourceBeforeTake(t *testing.T) {
 	if err := route.Error(); !errors.Is(err, sourceFault) {
 		t.Fatalf("route Error() = %v, want source fault", err)
 	}
+	if err := route.sourceFailure(); !errors.Is(err, sourceFault) {
+		t.Fatalf("route sourceFailure() = %v, want source fault", err)
+	}
 	if _, err := route.Prepare(context.Background(), xiaomiRouteSessionToken(t, 43)); !errors.Is(err, sourceFault) {
 		t.Fatalf("Prepare with source fault = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := route.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestXiaomiAudioRouteReportsSourcePreparationFailure(t *testing.T) {
+	config := audiooutput.Config{DeviceUID: "selected-test-route", SampleRate: 16000}
+	sourceFault := errors.New("ATVV source preparation failed")
+	var sinkOpens atomic.Int32
+	route := newXiaomiRouteTest(t, 45, config,
+		func(context.Context, atvv.StreamKey) (audiosession.Source, error) { return nil, sourceFault },
+		func() error { return nil },
+		func(audiooutput.Config) (xiaomiPreparedSink, error) {
+			sinkOpens.Add(1)
+			return &xiaomiRouteTestSink{}, nil
+		})
+	waitXiaomiRoute(t, func() bool { return route.Error() != nil })
+	if err := route.sourceFailure(); !errors.Is(err, sourceFault) {
+		t.Fatalf("source preparation fault = %v, want %v", err, sourceFault)
+	}
+	if sinkOpens.Load() != 0 {
+		t.Fatalf("source preparation failure opened sink %d times", sinkOpens.Load())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -549,4 +579,103 @@ func TestXiaomiAudioRoutePreservesReceiverGateWithoutCallingItDuringPrewarm(t *t
 	if got := <-calls; got != ctx {
 		t.Fatal("receiver context changed")
 	}
+}
+
+type wireRouteTestTransport struct{}
+
+func (wireRouteTestTransport) Ready(ctx context.Context) error { return ctx.Err() }
+func (wireRouteTestTransport) RequestStop(context.Context, byte) error {
+	return errors.New("unexpected host stop on finished wire stream")
+}
+func (wireRouteTestTransport) Close() error { return nil }
+
+func TestCompatRouteClaimsOnlyAudioForTheCurrentGesture(t *testing.T) {
+	var handler atvv.NativeEventHandler
+	device, err := atvv.NewDeviceOwner(1, func(h atvv.NativeEventHandler) (atvv.DeviceTransport, error) {
+		handler = h
+		return wireRouteTestTransport{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := &nativeCompatATVVOwner{owner: device}
+	r, err := newXiaomiPCMRoute(1, native.newSource, native.close, 16000, func(context.Context) (audiosession.Sink, error) { return &xiaomiRouteTestSink{}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.discardUnclaimed = native.DiscardUnclaimedPress
+	live := &compatLiveAudioRoute{route: r}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := r.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close(ctx)
+	emit := func(kind atvv.NativeEventKind, data ...byte) {
+		t.Helper()
+		if err := handler(atvv.NativeEvent{Kind: kind, Bytes: data}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	emit(atvv.NativeEventControlValue, 0x0b, 1, 0, 0xa5, 0x5a, 0, 0x78, 0xcc)
+	waitXiaomiRoute(t, r.Ready)
+	plan := voiceAudioTestPlan(t, bridge.ActionHold, bridge.RequestStart, bridge.RequestFinish, "RightCommand")
+	coordinator, remote, _ := newVoiceAudioTestCoordinator(t, plan)
+	coordinator.voiceDeferralIdentity = func() (deferredAudioRouteIdentity, bool) {
+		return deferredAudioRouteIdentity{generation: remote.Generation(), toolID: plan.Spec().ToolID, appPath: "/test/tool.app"}, true
+	}
+	coordinator.discardDeferredVoice = func(deferredAudioRouteIdentity) { live.DiscardUnclaimedPress() }
+	first := voiceAudioTestPress(t, remote, 1)
+	acceptVoiceAudioEdge(t, coordinator, remote, first, devices.EdgeDown)
+	firstSession := coordinator.core.Snapshot().Session.Token
+	lease, err := r.Prepare(ctx, firstSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.step(bridge.SourcePrepared(firstSession, "wire-source")); err != nil {
+		t.Fatal(err)
+	}
+	emit(atvv.NativeEventControlValue, 4, 3, 2, 1)
+	emit(atvv.NativeEventAudioValue, 0x70)
+	emit(atvv.NativeEventControlValue, 0)
+	acceptVoiceAudioEdge(t, coordinator, remote, first, devices.EdgeUp)
+	second := voiceAudioTestPress(t, remote, 2)
+	acceptVoiceAudioEdge(t, coordinator, remote, second, devices.EdgeDown)
+	if pending := coordinator.core.Snapshot(); !pending.HasDeferredVoice || pending.DeferredVoice != second {
+		t.Fatal("second physical press did not wait for the old drain")
+	}
+	emit(atvv.NativeEventControlValue, 4, 3, 2, 2)
+	emit(atvv.NativeEventAudioValue, 0x77)
+	acceptVoiceAudioEdge(t, coordinator, remote, second, devices.EdgeUp)
+	emit(atvv.NativeEventControlValue, 0)
+	// The old sink still owns its source. The canceled second press cannot erase its tail.
+	samples := make([]int16, 8)
+	if n, err := lease.Source.Read(ctx, samples); err != nil || n != 2 || samples[0] != 11 {
+		t.Fatalf("first source n=%d pcm=%v err=%v", n, samples, err)
+	}
+	closeXiaomiResources(t, lease)
+	waitXiaomiRoute(t, r.Ready)
+	emit(atvv.NativeEventControlValue, 4, 3, 2, 3)
+	emit(atvv.NativeEventAudioValue, 0xf0)
+	if err := coordinator.step(bridge.SourceDrained(firstSession)); err != nil {
+		t.Fatal(err)
+	}
+	if coordinator.resumeDeferredVoice() {
+		t.Fatal("released second press started after the first drain")
+	}
+	third := voiceAudioTestPress(t, remote, 3)
+	acceptVoiceAudioEdge(t, coordinator, remote, third, devices.EdgeDown)
+	session := coordinator.core.Snapshot().Session
+	if session.Press != third {
+		t.Fatalf("next wire source assigned to %v, want third press", session.Press)
+	}
+	lease, err = r.Prepare(ctx, session.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emit(atvv.NativeEventControlValue, 0)
+	if n, err := lease.Source.Read(ctx, samples); err != nil || n != 2 || samples[0] != -11 {
+		t.Fatalf("next source n=%d pcm=%v err=%v", n, samples, err)
+	}
+	closeXiaomiResources(t, lease)
 }

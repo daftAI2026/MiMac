@@ -5,20 +5,59 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/platform/dotscope"
 )
 
-const preferencesVersion = 1
+const preferencesVersion = 2
+const legacyPreferencesVersion = 1
+
+type voicePresentationMode string
+
+const (
+	voicePresentationMiMacSphere voicePresentationMode = "mimac-sphere"
+	voicePresentationDotBar      voicePresentationMode = "dot-bar"
+	voicePresentationFollowTool  voicePresentationMode = "follow-tool"
+)
 
 type hostPreferences struct {
-	Version          int              `json:"version"`
-	ShowInDock       bool             `json:"show_in_dock"`
-	ShowVoiceOverlay bool             `json:"show_voice_overlay"`
-	Appearance       mygo.ThemeSource `json:"appearance"`
-	TextSize         int              `json:"text_size,omitempty"`
+	Version    int  `json:"version"`
+	ShowInDock bool `json:"show_in_dock"`
+	// VoicePresentation is the native-prompt choice and the seed for legacy files.
+	VoicePresentation        voicePresentationMode `json:"voice_presentation"`
+	DirectVoicePresentation  voicePresentationMode `json:"voice_presentation_direct,omitempty"`
+	ShowLiveText             bool                  `json:"show_live_text,omitempty"`
+	ExperimentalIMECapture   bool                  `json:"experimental_ime_capture,omitempty"`
+	LocalCaptionFallback     bool                  `json:"local_caption_fallback,omitempty"`
+	KeepDictationText        bool                  `json:"keep_dictation_text"`
+	KeepDictationAudio       bool                  `json:"keep_dictation_audio"`
+	CopyDictationToClipboard bool                  `json:"copy_dictation_to_clipboard,omitempty"`
+	DotAtBottom              bool                  `json:"dot_at_bottom,omitempty"`
+	DotSaturationSet         bool                  `json:"-"`
+	DotSaturation            float64               `json:"-"`
+	DotRecordingWidth        int                   `json:"dot_recording_width,omitempty"`
+	DotProcessingWidth       int                   `json:"dot_processing_width,omitempty"`
+	DotHeight                int                   `json:"dot_height,omitempty"`
+	OnlyShowMiMacVoicePrompt bool                  `json:"hide_doubao_bar,omitempty"`
+	Appearance               mygo.ThemeSource      `json:"appearance"`
+	TextSize                 int                   `json:"text_size,omitempty"`
+}
+
+func (p hostPreferences) MarshalJSON() ([]byte, error) {
+	type alias hostPreferences
+	out := struct {
+		alias
+		DotSaturation *float64 `json:"dot_saturation,omitempty"`
+	}{alias: alias(p)}
+	if p.DotSaturationSet {
+		sat := p.DotSaturation
+		out.DotSaturation = &sat
+	}
+	return json.Marshal(out)
 }
 
 type preferencesState struct {
@@ -32,15 +71,34 @@ type preferencesState struct {
 }
 
 type preferencesDocument struct {
-	Version          int               `json:"version"`
-	ShowInDock       *bool             `json:"show_in_dock"`
-	ShowVoiceOverlay *bool             `json:"show_voice_overlay"`
-	Appearance       *mygo.ThemeSource `json:"appearance"`
-	TextSize         int               `json:"text_size,omitempty"`
+	Version                  int                    `json:"version"`
+	ShowInDock               *bool                  `json:"show_in_dock"`
+	ShowVoiceOverlay         *bool                  `json:"show_voice_overlay"`
+	VoicePresentation        *voicePresentationMode `json:"voice_presentation"`
+	DirectVoicePresentation  voicePresentationMode  `json:"voice_presentation_direct"`
+	ShowLiveText             *bool                  `json:"show_live_text"`
+	ExperimentalIMECapture   bool                   `json:"experimental_ime_capture,omitempty"`
+	LocalCaptionFallback     bool                   `json:"local_caption_fallback"`
+	KeepDictationText        bool                   `json:"keep_dictation_text"`
+	KeepDictationAudio       bool                   `json:"keep_dictation_audio"`
+	CopyDictationToClipboard bool                   `json:"copy_dictation_to_clipboard"`
+	DotAtBottom              bool                   `json:"dot_at_bottom"`
+	DotColor                 *int                   `json:"dot_color"`
+	DotSaturation            *float64               `json:"dot_saturation"`
+	DotSize                  *int                   `json:"dot_size"`
+	DotRecordingWidth        *int                   `json:"dot_recording_width"`
+	DotProcessingWidth       *int                   `json:"dot_processing_width"`
+	DotHeight                *int                   `json:"dot_height"`
+	HideDoubaoBar            *bool                  `json:"hide_doubao_bar"`
+	Appearance               *mygo.ThemeSource      `json:"appearance"`
+	TextSize                 int                    `json:"text_size,omitempty"`
 }
 
 func defaultHostPreferences() hostPreferences {
-	return hostPreferences{Version: preferencesVersion, ShowVoiceOverlay: true, Appearance: mygo.ThemeSystem}
+	return hostPreferences{
+		Version: preferencesVersion, VoicePresentation: voicePresentationMiMacSphere, DirectVoicePresentation: voicePresentationDotBar,
+		Appearance: mygo.ThemeSystem, KeepDictationText: true, KeepDictationAudio: true,
+	}
 }
 
 func hostPreferencesPath() (string, error) {
@@ -74,6 +132,7 @@ func readHostPreferences(path string) (hostPreferences, error) {
 
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
+	// Earlier versions omitted false. Preserve the choices of an existing profile.
 	var doc preferencesDocument
 	if err := d.Decode(&doc); err != nil {
 		return hostPreferences{}, err
@@ -82,27 +141,110 @@ func readHostPreferences(path string) (hostPreferences, error) {
 	if err := d.Decode(&extra); err != io.EOF {
 		return hostPreferences{}, errors.New("trailing preferences data")
 	}
-	if doc.Version != preferencesVersion || doc.ShowInDock == nil {
+	if doc.ShowInDock == nil {
 		return hostPreferences{}, errors.New("unsupported preferences file")
 	}
 	appearance := mygo.ThemeSystem
 	if doc.Appearance != nil {
 		appearance = *doc.Appearance
 	}
-	showVoiceOverlay := true
-	if doc.ShowVoiceOverlay != nil {
-		showVoiceOverlay = *doc.ShowVoiceOverlay
+	voicePresentation := voicePresentationMiMacSphere
+	showLiveText := false
+	if doc.ShowLiveText != nil {
+		showLiveText = *doc.ShowLiveText
+	}
+	onlyShowMiMacVoicePrompt := false
+	if doc.HideDoubaoBar != nil {
+		onlyShowMiMacVoicePrompt = *doc.HideDoubaoBar
+	}
+	switch doc.Version {
+	case legacyPreferencesVersion:
+		if doc.VoicePresentation != nil || doc.DirectVoicePresentation != "" {
+			return hostPreferences{}, errors.New("unsupported preferences file")
+		}
+		if doc.ShowVoiceOverlay != nil && !*doc.ShowVoiceOverlay {
+			voicePresentation = voicePresentationFollowTool
+		}
+	case preferencesVersion:
+		if doc.VoicePresentation == nil || doc.ShowVoiceOverlay != nil {
+			return hostPreferences{}, errors.New("unsupported preferences file")
+		}
+		voicePresentation = *doc.VoicePresentation
+	default:
+		return hostPreferences{}, errors.New("unsupported preferences file")
+	}
+	if !validVoicePresentationMode(voicePresentation) || !validDirectVoicePresentation(doc.DirectVoicePresentation) {
+		return hostPreferences{}, errors.New("unsupported voice presentation preference")
+	}
+	if doc.DotColor != nil && !validDotColor(*doc.DotColor) {
+		return hostPreferences{}, errors.New("unsupported dot color or size preference")
+	}
+	if doc.DotSaturation != nil && !validDotSaturation(*doc.DotSaturation) {
+		return hostPreferences{}, errors.New("unsupported dot color or size preference")
+	}
+	if doc.DotSize != nil && !validDotSize(*doc.DotSize) {
+		return hostPreferences{}, errors.New("unsupported dot color or size preference")
+	}
+	if (doc.DotRecordingWidth != nil && !validDotRecordingWidth(*doc.DotRecordingWidth)) ||
+		(doc.DotProcessingWidth != nil && !validDotProcessingWidth(*doc.DotProcessingWidth)) ||
+		(doc.DotHeight != nil && !validDotHeight(*doc.DotHeight)) {
+		return hostPreferences{}, errors.New("unsupported dot color or size preference")
 	}
 	if !validAppearance(appearance) || !validTextSize(doc.TextSize) {
 		return hostPreferences{}, errors.New("unsupported appearance preference")
 	}
-	return hostPreferences{Version: preferencesVersion, ShowInDock: *doc.ShowInDock, ShowVoiceOverlay: showVoiceOverlay, Appearance: appearance, TextSize: doc.TextSize}, nil
+	result := hostPreferences{
+		Version: preferencesVersion, ShowInDock: *doc.ShowInDock,
+		VoicePresentation: voicePresentation, DirectVoicePresentation: doc.DirectVoicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback, ExperimentalIMECapture: doc.ExperimentalIMECapture,
+		KeepDictationText: doc.KeepDictationText, KeepDictationAudio: doc.KeepDictationAudio,
+		CopyDictationToClipboard: doc.CopyDictationToClipboard,
+		DotAtBottom:              doc.DotAtBottom,
+		OnlyShowMiMacVoicePrompt: onlyShowMiMacVoicePrompt,
+		Appearance:               appearance, TextSize: doc.TextSize,
+	}
+	if doc.DotSaturation != nil {
+		result.setDotSaturation(*doc.DotSaturation)
+	} else if doc.DotColor != nil {
+		result.setDotSaturation(float64(dotColorSaturation(*doc.DotColor)))
+	}
+	dims := defaultVoiceDotDimensions()
+	if doc.DotSize != nil {
+		dims, _ = dotSizePresetDimensions(*doc.DotSize)
+	}
+	if doc.DotRecordingWidth != nil {
+		dims.RecordingWidth = *doc.DotRecordingWidth
+	}
+	if doc.DotProcessingWidth != nil {
+		dims.ProcessingWidth = *doc.DotProcessingWidth
+	}
+	if doc.DotHeight != nil {
+		dims.Height = *doc.DotHeight
+	}
+	result.setDotDimensions(dims)
+	return result, nil
 }
 
 func saveHostPreferences(path string, value hostPreferences) error {
 	if value.Version != preferencesVersion {
 		return errors.New("unsupported preferences version")
 	}
+	if !validVoicePresentationMode(value.VoicePresentation) || !validDirectVoicePresentation(value.DirectVoicePresentation) {
+		return errors.New("unsupported voice presentation preference")
+	}
+	if value.DotSaturationSet {
+		if !validDotSaturation(value.DotSaturation) {
+			return errors.New("unsupported dot color or size preference")
+		}
+		value.setDotSaturation(value.DotSaturation)
+	} else if value.DotSaturation != 0 {
+		return errors.New("unsupported dot color or size preference")
+	}
+	if (value.DotRecordingWidth != 0 && !validDotRecordingWidth(value.DotRecordingWidth)) ||
+		(value.DotProcessingWidth != 0 && !validDotProcessingWidth(value.DotProcessingWidth)) ||
+		(value.DotHeight != 0 && !validDotHeight(value.DotHeight)) {
+		return errors.New("unsupported dot color or size preference")
+	}
+	value.setDotDimensions(value.effectiveDotDimensions())
 	if !validAppearance(value.Appearance) || !validTextSize(value.TextSize) {
 		return errors.New("unsupported appearance preference")
 	}
@@ -146,6 +288,123 @@ func validAppearance(source mygo.ThemeSource) bool {
 	}
 }
 
+func validVoicePresentationMode(mode voicePresentationMode) bool {
+	switch mode {
+	case voicePresentationMiMacSphere, voicePresentationDotBar, voicePresentationFollowTool:
+		return true
+	default:
+		return false
+	}
+}
+
+// A missing direct choice inherits the legacy local style until either family
+// is explicitly changed. Follow-tool profiles start direct providers on dots.
+func (p hostPreferences) directVoicePresentation() voicePresentationMode {
+	if p.DirectVoicePresentation != "" {
+		return p.DirectVoicePresentation
+	}
+	if isLocalVoicePresentation(p.VoicePresentation) {
+		return p.VoicePresentation
+	}
+	return voicePresentationDotBar
+}
+
+func validDirectVoicePresentation(mode voicePresentationMode) bool {
+	return mode == "" || isLocalVoicePresentation(mode)
+}
+
+func validDotColor(color int) bool { return color >= 0 && color <= 2 }
+func validDotSaturation(saturation float64) bool {
+	return !math.IsNaN(saturation) && !math.IsInf(saturation, 0) &&
+		saturation >= float64(dotscope.MinSaturation) && saturation <= float64(dotscope.MaxSaturation)
+}
+func validDotSize(size int) bool { return size >= -1 && size <= 1 }
+func validDotRecordingWidth(width int) bool {
+	return width >= int(dotscope.MinRecordingWidth) && width <= int(dotscope.MaxRecordingWidth)
+}
+func validDotProcessingWidth(width int) bool {
+	return width >= int(dotscope.MinProcessingWidth) && width <= int(dotscope.MaxProcessingWidth)
+}
+func validDotHeight(height int) bool {
+	return height >= int(dotscope.MinPlateHeight) && height <= int(dotscope.MaxPlateHeight)
+}
+
+func (p hostPreferences) effectiveDotDimensions() voiceDotDimensions {
+	dims := defaultVoiceDotDimensions()
+	if p.DotRecordingWidth != 0 {
+		dims.RecordingWidth = p.DotRecordingWidth
+	}
+	if p.DotProcessingWidth != 0 {
+		dims.ProcessingWidth = p.DotProcessingWidth
+	}
+	if p.DotHeight != 0 {
+		dims.Height = p.DotHeight
+	}
+	return dims
+}
+
+func (p *hostPreferences) setDotDimensions(dims voiceDotDimensions) {
+	defaults := defaultVoiceDotDimensions()
+	if dims.RecordingWidth == defaults.RecordingWidth {
+		p.DotRecordingWidth = 0
+	} else {
+		p.DotRecordingWidth = dims.RecordingWidth
+	}
+	if dims.ProcessingWidth == defaults.ProcessingWidth {
+		p.DotProcessingWidth = 0
+	} else {
+		p.DotProcessingWidth = dims.ProcessingWidth
+	}
+	if dims.Height == defaults.Height {
+		p.DotHeight = 0
+	} else {
+		p.DotHeight = dims.Height
+	}
+}
+
+func (p hostPreferences) effectiveDotSaturation() float64 {
+	if p.DotSaturationSet {
+		return p.DotSaturation
+	}
+	return float64(dotscope.DefaultSaturation)
+}
+
+func (p *hostPreferences) setDotSaturation(saturation float64) {
+	if saturation == float64(dotscope.DefaultSaturation) {
+		p.DotSaturationSet = false
+		p.DotSaturation = 0
+		return
+	}
+	p.DotSaturationSet = true
+	p.DotSaturation = saturation
+}
+
+func voicePresentationIndex(mode voicePresentationMode) (int, bool) {
+	switch mode {
+	case voicePresentationMiMacSphere:
+		return 0, true
+	case voicePresentationDotBar:
+		return 1, true
+	case voicePresentationFollowTool:
+		return 2, true
+	default:
+		return 0, false
+	}
+}
+
+func voicePresentationModeForIndex(index int) (voicePresentationMode, bool) {
+	switch index {
+	case 0:
+		return voicePresentationMiMacSphere, true
+	case 1:
+		return voicePresentationDotBar, true
+	case 2:
+		return voicePresentationFollowTool, true
+	default:
+		return "", false
+	}
+}
+
 // loadPreferences keeps a malformed or unreadable file intact and applies
 // the fail-closed default (no Dock icon) for this process.
 func (s *shell) loadPreferences() {
@@ -166,6 +425,10 @@ func (s *shell) loadPreferences() {
 		} else {
 			p.value = value
 		}
+	}
+	if p.loadFailed {
+		p.value.KeepDictationText = false
+		p.value.KeepDictationAudio = false
 	}
 	s.setDockActivationPolicy(p.value.ShowInDock)
 }
@@ -241,11 +504,81 @@ func (s *shell) applyAppearancePreference(source mygo.ThemeSource) error {
 	return nil
 }
 
-// applyVoiceOverlayPreference persists before changing the optional display.
+// applyVoicePresentationPreference persists before changing the display.
 // A failed save leaves both the stored preference and visible state untouched.
-func (s *shell) applyVoiceOverlayPreference(enabled bool) error {
+func (s *shell) applyVoicePresentationPreference(mode voicePresentationMode) error {
+	canFollow := canFollowVoiceToolPrompt(s.selectedVoiceTool())
+	if !validVoicePresentationMode(mode) || (!canFollow && mode == voicePresentationFollowTool) {
+		s.preferencesState.errorText = "语音提示选项无效"
+		return errors.New("unsupported voice presentation preference")
+	}
 	next := s.preferencesState.value
-	next.ShowVoiceOverlay = enabled
+	if canFollow {
+		next.DirectVoicePresentation = next.directVoicePresentation()
+		next.VoicePresentation = mode
+	} else {
+		next.DirectVoicePresentation = mode
+	}
+	if err := s.savePreferences(next); err != nil {
+		return err
+	}
+	s.applyVoicePresentationSelection()
+	return nil
+}
+
+// applyOnlyShowMiMacVoicePrompt persists a global opt-in. Registered voice
+// tools decide whether they can suppress their own native presentation; the
+// preference remains saved while another tool is selected.
+func (s *shell) applyOnlyShowMiMacVoicePrompt(enabled bool) error {
+	next := s.preferencesState.value
+	next.OnlyShowMiMacVoicePrompt = enabled
+	if err := s.savePreferences(next); err != nil {
+		return err
+	}
+	if !enabled {
+		s.stopVoicePromptPresentation()
+	}
+	s.syncVoiceOverlay()
+	return nil
+}
+
+// applyCopyDictationToClipboard persists whether a completed transcript should
+// remain available for another paste, independently of history retention.
+func (s *shell) applyCopyDictationToClipboard(enabled bool) error {
+	wasEnabled := s.preferencesState.value.CopyDictationToClipboard
+	next := s.preferencesState.value
+	next.CopyDictationToClipboard = enabled
+	if err := s.savePreferences(next); err != nil {
+		return err
+	}
+	if wasEnabled && !enabled {
+		// Retire this press only after the opt-out is durably saved, so a late
+		// result from it cannot repopulate the clipboard.
+		s.clipboardPress = nil
+		if p := s.historyObserved; p != nil && !p.text && !s.voiceOverlay.interim.PartialsEnabled() {
+			s.stopHistoryObservation()
+		}
+	}
+	return nil
+}
+
+// applyLiveTextPreference persists the independent display choice before
+// allowing provider callbacks to publish interim text for the HUD.
+func (s *shell) applyLiveTextPreference(enabled bool) error {
+	next := s.preferencesState.value
+	next.ShowLiveText = enabled
+	if err := s.savePreferences(next); err != nil {
+		return err
+	}
+	s.configureVoiceInterim()
+	s.syncVoiceOverlay()
+	return nil
+}
+
+// applyDotPlacement persists the selected side before repositioning the HUD.
+func (s *shell) applyDotPlacement(bottom bool) error {
+	next := s.preferencesState.value
+	next.DotAtBottom = bottom
 	if err := s.savePreferences(next); err != nil {
 		return err
 	}
@@ -295,6 +628,9 @@ func (s *shell) applyTextSizePreference(size int) error {
 		return err
 	}
 	s.syncNavigation()
+	if s.preferencesWindow != nil {
+		s.preferencesWindow.Invalidate()
+	}
 	s.invalidateDeviceView()
 	return nil
 }

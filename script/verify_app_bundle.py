@@ -16,6 +16,31 @@ REQUIRED = {
     "libMiMacProcessTap.dylib": "MiMacProcessTapCreate",
     "libMiMacReadyIndicator.dylib": "MiMacReadyIndicatorABIVersion",
     "libMiMacSpeech.dylib": "MiMacAppleSpeechIsAvailable",
+    "libMiMacVoiceDots.dylib": "mi_dot_model_abi_version",
+}
+REQUIRED_EXPORTS = {
+    "libMiMacATVV.dylib": (
+        "MiMacATVVTransportRequestStop",
+        "MiMacATVVTransportClose",
+        "MiMacATVVTransportReadConnectedBattery",
+        "MiMacATVVTransportCancelBatteryRead",
+    ),
+    "libMiMacSpeech.dylib": (
+        "MiMacAppleSpeechCreateWithPartials",
+        "MiMacAppleSpeechWaitPartial",
+    ),
+    "libMiMacVoiceDots.dylib": (
+        "mi_dot_model_create",
+        "mi_dot_model_destroy",
+        "mi_dot_model_set_dimensions",
+        "mi_dot_model_start",
+        "mi_dot_model_meter_rms",
+        "mi_dot_model_submit",
+        "mi_dot_model_done",
+        "mi_dot_model_fail",
+        "mi_dot_model_cancel",
+        "mi_dot_model_step",
+    ),
 }
 SIRI = "libSiriGlassBridge.dylib"
 
@@ -67,8 +92,13 @@ def verify(bundle, arch, require_siri=False, development=False, require_audio_in
         exports = subprocess.check_output(["/usr/bin/nm", "-gU", str(resources / name)], text=True)
         if name == SIRI and not any(line.split()[-1:] == ["_mimac_siri_glass_update_frame"] for line in exports.splitlines()):
             raise ValueError("missing typed frame export in " + name)
+        if name == SIRI and not any(line.split()[-1:] == ["_mimac_siri_glass_update"] for line in exports.splitlines()):
+            raise ValueError("missing input update export in " + name)
         if not any(line.split()[-1:] == ["_" + symbol] for line in exports.splitlines()):
             raise ValueError(f"missing export {symbol} in {name}")
+        for symbol in REQUIRED_EXPORTS.get(name, ()):
+            if not any(line.split()[-1:] == ["_" + symbol] for line in exports.splitlines()):
+                raise ValueError(f"missing export {symbol} in {name}")
     audio_installer = verify_audio_installer(resources, arch, require_audio_installer)
     if audio_installer is not None:
         installer = resources / "MiMacAudio.pkg"

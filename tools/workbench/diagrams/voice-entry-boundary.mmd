@@ -1,11 +1,25 @@
 flowchart TD
     enabled["可启用多个插件"] --> current["Current 只选一个语音工具"]
     current --> route{"当前目标路径"}
-    route -->|Apple 本机识别| apple["冻结当前文本目标"]
-    apple --> text["识别文字只尝试插入该目标一次"]
+    route -->|Apple、云端供应商或本机离线模型| direct["通过当前路由取得整句"]
+    direct --> target["整句就绪时绑定当前可写目标"]
+    target --> text["仅向本次已绑定目标尝试写入一次"]
+    target -->|未取得可写位置| copy["菜单可复制本次听写"]
     text --> noSubmit["不发送 Enter，不广播到其他入口"]
     route -->|外部工具动作| contract{"动作合同是否可执行"}
     contract -->|已验证 global 与 Control| freeze["按下冻结唯一动作和配置版本"]
+    freeze -->|启用输入法接收实验| arm["开始前绑定安全字段与选区；验证接收窗 key 与活跃输入上下文"]
+    arm -->|准备失败| request
+    arm -->|准备完成| receive["当前令牌接收预编辑与替换；预编辑投影到点阵字幕"]
+    receive --> request
+    receive -->|中断或等待结束仍缺定稿| seal["封存接收器并退让焦点"]
+    seal -->|同轮松键及完整 PCM| replay["补转写并保存实际识别器"]
+    replay -->|接收槽未失焦且原目标仍匹配| text
+    replay -->|接收槽中断或无法确认原目标| copy
+    receive -->|音频完成、结束动作已发且槽内有完整定稿| close["封存接收器并销毁接收窗"]
+    close -->|原字段与选区仍匹配| text
+    close -->|无法确认焦点归还| copy
+    close --> history["按冻结工具归属保存已确认原文"]
     freeze --> request["按冻结计划请求开始与结束"]
     request --> outcome["请求已发送不等于识别或提交成功"]
     contract -->|app 或 unknown 或缺 Control| blocked["拒绝绑定，不发送快捷键"]

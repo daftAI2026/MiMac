@@ -1,17 +1,33 @@
 # 合并语音验收
 
-一轮使用一个正式 App 身份、一个语音工具和一个输入框。准备前选定句子，准备完成且输出 `READY` 后才让用户按键。沿用 `live_acceptance.py`，不另开监听器、不预触发快捷键。
+一轮使用一个正式 App 身份、一个语音工具和一个输入框。准备前选定单句或有序句子列表，准备完成且输出 `READY` 后才让用户按键。沿用 `live_acceptance.py`，不另开监听器、不预触发快捷键。
 
 ```sh
 python3 script/live_acceptance.py prepare \
   --go /absolute/path/to/go \
   --audio-backend mimac-compat --target-pid TARGET_PID \
-  --expected-text '现在检查完整语音，声音来自小米遥控器，最后是测试完成。'
+  --expected-text 'PLANNED_SENTENCE'
 python3 script/live_acceptance.py status /absolute/path/to/run
 python3 script/live_acceptance.py finish /absolute/path/to/run
 ```
 
-Apple 本机识别不用 `--audio-backend` 或 `--target-pid`。已核验的固定包使用原有 `--reuse-build --previous-run`；这些参数不会跳过当前权限、连接、输入法和焦点检查。
+默认合同仍是一次准备、一次按压和一个语音会话。若要在同一 run 连续验收多句，在 `prepare` 前一次性为每次按压重复 `--expected-text`，顺序就是预期会话顺序：
+
+```sh
+python3 script/live_acceptance.py prepare \
+  --go /absolute/path/to/go \
+  --audio-backend mimac-compat --target-pid TARGET_PID \
+  --expected-text 'PLANNED_SENTENCE_1' \
+  --expected-text 'PLANNED_SENTENCE_2'
+```
+
+每句按压必须产生一个独立会话；下一次按压开始前，夹具中必须已有上一句的精确、已提交文本。`finish` 按会话分别核对非空源 PCM 与本地投递、适用时的目标输入路径、会话期间及前句提交时的焦点，以及该句的精确新增文本。总文本正确不能代替逐句检查。单个 `--expected-text` 的调用仍使用原单句合同；未指定时仍不作整句准确性判断。
+
+Apple 本机识别和 Hex 本机识别省略 `--audio-backend` 与 `--target-pid`。Hex 先创建并取消一条空流，确认引擎可用并释放占用后再准备遥控器。未加载模型时停在此步。已核验的固定包使用原有 `--reuse-build --previous-run`；这些参数不会跳过当前权限、连接、输入法和焦点检查。
+
+冻结 Dev 的真机验收用 `prepare --fixed-dev-receipt /path/to/bundle-verification.json`。省略 `--audio-backend` 会沿用应用的正常选路，可验证已安装的声音组件是否被自动采用。
+
+安装包专项验收用 `prepare --installed-beta-manifest /path/to/release.json`，外部输入法仍传 `--target-pid`，整句验收传 `--expected-text`；多句时重复该参数。该入口启动已安装且已退出的 `/Applications/MiMac.app`，沿用正常配置。绑定日用进程之前先结束日用会话，按准备阶段结果推进；Beta 安装、系统要求重开及球体实窗变化另行核对。
 
 同一轮分别收集以下证据，不能用其中一项替代其他项：
 
@@ -29,4 +45,92 @@ Apple 本机识别不用 `--audio-backend` 或 `--target-pid`。已核验的固�
 
 若需要区别源音频缺失与外部输入法漏字，在用户已经同意该诊断时加原有 `--source-check`。它复用本次源 PCM 的内存镜像做 Apple 对照，不额外开麦、不落盘录音；以报告的完整捕获及重放检查为准。
 
-每个 `prepare/finish` run 只允许一个会话；`finish` 会关闭 App 和自有输入窗口。一个批次若安排完整句和短句，应分别准备两个 run，不能把两次按键放进一个 run。连续输入、同窗口前缀保留和旧结果隔离使用专门的连续会话实验，不能由两次独立 run 推导。冷启动、断连或撤权也各需对应前置条件。每轮先收齐同一会话的所有证据，再决定是否还需要现场操作。
+未重复 `--expected-text` 时，每个 `prepare/finish` run 仍只允许一个会话；多句 run 只允许与预先声明句数一致的会话数。`finish` 会关闭 App 和自有输入窗口。一个批次若安排不同合同的完整句和短句，应分别准备两个 run。连续输入、同窗口前缀保留和旧结果隔离仍需按对应会话逐句核对，不能由合并后的总文本或两次独立 run 推导。冷启动、断连或撤权也各需对应前置条件。每轮先收齐同一会话的所有证据，再决定是否还需要现场操作。
+
+对于直接返回整句的工具，在松键后、最终结果返回前从 A 切到 B，确认 B 只收到一次整句。另验最终回执已生成、主线程尚未投递时再切到 C，三个框均无错写，整句可从已有输出菜单取用。桌面输入法自行提交时，按同一会话分别记录接到原生组字和最终提交的字段。
+
+### 豆包在按住期间提前停录
+
+在同一固定 Dev 上先验正常整句，再让已就绪的豆包在遥控器松键前停读。确认目标快捷键已释放，继续在原编辑器打字或切到另一个窗口。松键后通过菜单栏存储本次中断的 WAV。用已知合成音频时，读回 WAV 的采样率、声道和全部样本，并与这次按压的源逐样本比较。另验本机恢复结果交付：明确切至另一可写字段且尚未开始下一按时，只能在该字段写一次。回原字段、目的地不确定或已有新按压时，保留手动取回。核对原框已有文本、选区和剪贴板。取消存储后可以重试。正常听写、源断连、超过保留上限及过期会话分别验收。最后再做一次真实遥控器按压，检查前一按的结果不会混入新句。
+
+### Apple 和 Hex 的听写与字幕
+
+在两个自有输入框和不可编辑窗口之间切换。分别覆盖留在原框、切往另一框、切走再切回和移动光标。检查按下后持续收音，最终结果到达时在当时的可写位置只写一次，其余内容保持原样。结果就绪时没有可写目标，可从菜单取回。在「通用 → 听写记录」关闭「将听写结果保留在剪贴板」时，验原剪贴板内容保留。开启后验整句自动输入一次，剪贴板留下同一句。取消、重复回执或上一按的迟到结果均不得改写剪贴板。
+
+使用点阵时分别核对关闭字幕、Apple 实时文字、支持中间结果的 Hex 模型、只返回最终文字的模型。记录首个中间结果是否在松键前可见，以及最终文字是否重复。只点亮开关或弹出语音条不足以验证字幕。
+
+### 输入法跨框落字
+
+在自有输入框 A 开始听写，中途点击 B 后说完。另跑一次在定稿前切回 A。每种工具各测开启字幕与关闭点阵，使用相同合成句，核对以下回执。
+
+1. 用同一会话编号关联收音、识别工具交给 MiMac 的定稿，以及 MiMac 的一次投递。采集双方各自的写入次数，区分输入法直接写入与 MiMac 投递。
+2. 定稿时有焦点的框收到完整句一次，另一框保留原文。开启字幕时观察同一句的中间文字（工具支持时）和定稿。关闭点阵时，后台会话仍完成。
+3. 开启历史时，以同一条记录核对定稿。剪贴板关闭时保留原内容，开启时留下同一句。取消或下一按到来时，旧结果不得写入新目标。
+
+桌面输入法自行提交或只能从编辑器事后读到文字时，将该工具的“回交 MiMac”记为未通过，即使屏幕已出现完整句。实测只记录合成句的校验值和计数。
+
+### 输入法原生录音条
+
+使用自有空白编辑器和合成音频，分别采集当前输入法的拼音候选窗、录音条及松键后的窗口。只对本次会话新出现且匹配当前工具的录音窗做位置验证。检查启用实验时录音全程和松键后仍不可见，跟随工具及关闭实验时正常显示，编辑器全程保有焦点，合成句只落字一次。换工具、取消和退出也要释放观察与窗口引用。每款输入法单独记录结果。微信另测短按后立即开始下一句：保留上一窗的 ID，记录下一次按键、建窗、画面和松键。核对旧窗与候选词窗原位，编辑焦点和两句输出分别验收。
+
+选择语音球，在同一轮记录球的实际窗口位置、出现与收起、原编辑器焦点，并对齐本次会话的准备、收音、电平和结束记录。在第三方录音条识别成功、没有匹配和关闭隐藏时，分别验证本地球仍独立显示。
+
+记录同一窗口编号从移开、松键到自然关闭的连续坐标、可见性和采样间隔。独立观察器确认移出后才送合成音频。松键后任何一次可见回返都记为失败，即使最后一帧已消失、文字也已写入。
+
+### 日用收音故障日志
+
+在「控制台」选中当前 Mac，以类别 `remote-audio` 和应用的 Bundle ID 筛选。终端可查询最近十分钟的日用记录，独立 Dev 将子系统改为 `dev.mimac.app.dev`。
+
+```sh
+/usr/bin/log show --last 10m --style compact --predicate 'subsystem == "dev.mimac.app" AND category == "remote-audio"'
+```
+
+同一连接依次记录订阅就绪、遥控器开始发送、首个音频包和停止时收到的字节数。出现传输错误时记录数值错误码。日志只包含事件与计数；判断插件读入和整句结果仍用上面的现场流程。
+
+在遥控器已启用时，从正在使用的输入法切到另一个已启用的输入法。核对旧音频路由已释放、系统当前输入源与新工具一致，再按一次并检查新工具收到这一句。切换期间保留同一次选择，旧路由或遥控器资源仍在释放时，核对同一次选择随后自动生效。关闭失败、改选、停用或退出时核对旧选择已撤销。启动预检回执用 `input_source_read_failed` 和 `input_source_mismatch` 区分查询失败与选中项不一致。
+
+打包运行时，应用数据目录的 `audio-session.log` 记录宿主侧边界。用 UTC 时间与系统日志对时，再按 PID、设备代际、按压编号和会话编号关联。按下后若没有建立会话，查看同一按压的启动前检查。已建立的会话按 `prepared`、`drained` 或 `failed` 跟踪；失败的 `stage` 区分音源读取、等待读端、读端停读、写入、排空与获取最终文字。ATVV 源时序失败只记录固定枚举：`source_audio_before_start`（AUDIO_START 前音频）、`source_audio_after_stop`（AUDIO_STOP 后的迟到音频）、`source_stop_without_active_stream`（无活动流时收到 AUDIO_STOP；不进一步断言是重复 stop 还是缺少 start）；不记录逐包事件或内容。`source_rebuild` 和 `source_recovery_rearmed` 记录自动恢复及重新获得恢复机会的时点。
+
+遇到漏字，先找到这一次按压。支持逐句计数的版本在终态行记录音频路由采样率 `pcm_rate_hz`、音源实际读出的样本数 `pcm_source_samples`、是否读到结尾 `pcm_source_eof` 和本机音频输出确认接收的样本数 `pcm_sink_accepted_samples`。失败行的 `pcm_cutoff=1` 表示计数仅覆盖终态时已确认的部分。若有 `receiver_stopped_early` 和 `source_stop_requested`，分别核对接收端提前停读和 生成终态回执时 MiMac 是否已请求停止音源。要判断哪一方先停止，将提前停读事件与该按压的松键时间对照。旧日志缺少的字段按未知处理。要验整句，使用已知测试语句并核对编辑器提交的最终文字。
+
+复验豆包提前停读时，用同一次按压串起读端停录、MiMac 提交的 `shortcut_up`、物理松键和完整源尾段。若期间切走又切回，或松键后仍在另一个输入框，核对本机已安装模型完成后的 `interrupted_local_transcription` 回执与菜单里的完整测试句。原编辑器和新编辑器分别核对，下一按独立验收。整句恢复到菜单与整句直接落入编辑器分别记录。
+
+验收音源重建时，覆盖新按键先于主线程故障通知的次序。持续按住时只启动一个会话，核对替换路由收到本次 PCM。若就绪前已经松手，核对零次启动。
+
+虚拟麦输出改动用同一句合成语音做两轮。先连续送完，再在句中停写、原样续送剩余样本，每轮只触发输入法一次。在指定虚拟设备的独立读端分段比对停写前后的波形，并核对自有编辑器只提交一次完整句。记录源样本数、本地接收数、读端匹配结果和最终文字；前三项各自标明观测位置。
+
+按进程、连接、流编号和事件顺序对齐系统日志的 `remote-audio`。开始通知中的 `codec` 为远端 AUDIO_START 声明的编码，`1`、`2` 分别对应 8、16 kHz IMA ADPCM。停止通知中的 `received_bytes` 是收到的蓝牙字节数，`stop_reason=-1` 表示设备未给原因，`host_close_sent` 表示 MiMac 在通知之前已向该流发出关闭请求。目标停读、遥控器停发与用户松键分别取各自的时间戳。同一停止通知中的 `packets` 为该流非空音频回调次数，`max_packet_gap_us` 为相邻回调的最大到达间隔，`last_packet_to_stop_us` 为最后一次回调到停止通知的时间。缺少对应样本时为 −1。主机回调间隔不能单独证明丢包。
+
+同一语音会话的 `shortcut_down`、`shortcut_up`、`shortcut_tap` 记录 MiMac 向键盘输出层提交该动作的时间和返回结果。用它对齐物理松键与目标停读时间。目标是否接收该动作另取目标侧证据。日志只记录动作类型。
+
+该文件按当前应用配置目录隔离，只写阶段和结果代号，达到 1 MiB 后在下一次写入时截断。普通启动即可保留这些事件。每个音频块的投递计数或识别文字仍需对应的现场验收证据。
+
+离线按 press 核对可用 `script/inspect_audio_session_trace.py`。必须指定单个 `audio-session.log`、PID 和含时区的 UTC 起止时间，避免把进程重开或其他 PID 的事件拼在一起：
+
+```sh
+python3 script/inspect_audio_session_trace.py --trace "$HOME/Library/Application Support/MiMac/audio-session.log" --pid "$PID" --start "$START_UTC" --end "$END_UTC"
+```
+
+摘要只读取该日志的固定字段，不打开音频或听写正文。旧记录的八字段格式继续可读；冻结基线增加的第九字段 `end_policy` 只接受 `release_edge`、`release_after_drain`、`toggle`、`audio_only`。普通 `press` 和 `press_promoted` 中非零 session 才表示实际接纳。`press_deferred` 的 session 只引用旧会话；后续 `press_promoted`（兼容旧 `press`）才分配新 session。`press_deferred_released` 或 `press_deferred_cancelled` 表示未接纳；没有 promotion 或最终释放/取消记录则保持 `unknown`。因此临近到达的旧句 `prepared`/`drained`/`failed` 不会归给 pending press。生命周期回执按 PID、generation 和实际接纳的 session 精确关联。`failure_count` 是失败 press 数，不是错误日志行数。可选 `--voice-report PATH` 用既有 `inspect_voice_report.py` 单独摘要本地 I/O 计数；报告没有 PID，因此会明确保持未关联，不按可重复的 session 编号合并。退出码 1 表示有失败、未知终态或未匹配生命周期事件，2 表示输入无效。
+
+### Verify the ordinary-launch audio route
+
+A session driven by an explicit backend argument verifies only that diagnostic launch. Check the ordinary launch with the same packaged identity, current tool, and installed audio endpoint before a Beta handoff. With a missing backend sidecar, a verified compatibility endpoint and a supported current tool select the existing route automatically. A saved or one-run empty value preserves shortcut-only mode. The independent restart verifier needs the expected automatic route for the fixed test machine. Confirm real source, target consumption and text in the live acceptance flow.
+
+微信切框复验全程使用同一输入法和两个自有输入框。在已经收音时点入第二框，持续送入已知音频，直到遥控器松键和源 EOF。合成按键按同一设备路径投递，输入法快捷键的按下与释放跟随产品实际发出的按键事件。即使实际读端提前退出，保持测试音源并收集产品恢复回执。分开记录正常提交和恢复补写的次数，核对最终字段、另一框的原文及下一按。另覆盖松键后收尾才发现停读，以及完整正常提交后接收端回到空闲。
+
+语音工具切换另验。第一句完成后在设置里改选已启用的工具，保持遥控器启用，再按一次验证新工具收到音频和文字。
+
+### 点阵字幕
+
+在自有可编辑框开启点阵字幕与本机补充，从真实焦点观察器触发同一次按压。分别覆盖标记范围不受支持、持续为空、从空变为本句组字。用同源合成音频核对首个非空字幕、原生字幕窗、组字接手、松键后的处理态和字幕退场。分开核对两个时点：松键结束观察，收尾时保留本句可用草稿；会话结束后核对草稿退场。本机补字幕期间，按住点击第二个普通输入框，确认同一按压继续出字幕，再验切入密码框会清空。新输入框的正文与组字均不得用作这句的输入。复核只读框。把测试字段、输入法、最终落字及是否用到真人遥控器写入回执。
+
+### 听写记录与输入位置
+
+新建隔离配置，在「通用 → 听写记录」核对「保存最终文字」「保留录音」均开启。分别关闭并重开验证各自持久化。旧配置保留原有开关值。再从主窗口侧栏进入「听写记录」，核对行首右侧的复制、播放和删除操作。纯录音条目禁用复制文字，播放后可从同一处停止。用隔离配置保存至少两次听写，核对倒序、每条正文与各自的录音。播放一条后换播另一条，验证停止、离页和关窗会释放播放器。通过菜单栏快捷入口重开，仍应进入同一主窗口和同一批记录。用超过两页的合成记录往返滚动，核对跨页连续、无重复；浏览旧记录时新增一次听写，再核对当前条目和滚动位置。记录读取与录音解码分别计时。
+
+[本机存储格式](../internal/dictationhistory/store.go)按一次按键分配一个 ID。每条有独立的 `record.json`，启用保留录音且收到音频时另存同目录的 `audio.wav`。列表读取元数据，开始播放时才打开对应的 WAV。
+
+使用 Dev 专属配置、合成语句和两个自有输入框。分别验证关闭保存、仅文字、仅录音和两者开启。上一句仍占用资源时提交下一按，核对原观察器和记录仍属于上一句。释放资源后重试同一次按压，核对只创建一次新观察器和记录。连续两按应有各自的记录 ID；直接识别的最终文字只投递一次。取消、错位或迟到的回执不能进入下一条记录。覆核删除和重开后的持久状态。
+
+外部输入法另验原编辑器的预编辑区解除、已知文字逐字匹配及光标位置。移焦、修改文字或无法取得预编辑区时不采集编辑器正文。将编辑器短回执与完整转写按两种先后顺序送达同一条目，重开历史仍须能复制完整句。手动 Apple 转写只更新选中的历史条目，操作前后核对外部编辑器内容。对于声明由 MiMac 接管落字的工具，最终结果到达前 A、B 均不得出现提交；到达时只在最终字段写入一次。另验切回 A 和没有可写目标。真实键盘、麦克风和录音条首帧结果另记。

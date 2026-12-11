@@ -1,0 +1,349 @@
+package textoutput
+
+import (
+	"errors"
+	"reflect"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+)
+
+type pasteBoardFixture struct {
+	count int
+	items []pasteboardItem
+	log   []string
+	read  func()
+	err   error
+}
+
+func (b *pasteBoardFixture) changeCount() int { return b.count }
+
+func (b *pasteBoardFixture) readItems() ([]pasteboardItem, error) {
+	b.log = append(b.log, "snapshot")
+	items := b.items
+	if b.read != nil {
+		b.read()
+	}
+	return items, b.err
+}
+
+func (b *pasteBoardFixture) replace(expected int, items []pasteboardItem) (int, error) {
+	if expected != b.count {
+		return expected, errPasteboardChanged
+	}
+	b.count++
+	b.items = items
+	b.log = append(b.log, "write")
+	return b.count, nil
+}
+
+func (b *pasteBoardFixture) owns(count int, lease string) bool {
+	return count == b.count && len(b.items) == 1 &&
+		slices.ContainsFunc(b.items[0], func(f pasteboardFlavor) bool {
+			return f.kind == pasteLeaseType && string(f.data) == lease
+		})
+}
+
+func TestPasteTransaction(t *testing.T) {
+	original := []pasteboardItem{
+		{{kind: "public.utf8-plain-text", data: []byte("原文")}, {kind: "public.rtf", data: []byte{0, 1, 255}}},
+		{{kind: "public.png", data: []byte{0, 3}}, {kind: "test.empty", data: []byte{}}},
+	}
+	for _, tc := range []struct {
+		name        string
+		keep        bool
+		initialErr  error
+		focusError  error
+		postErr     error
+		snapshotErr error
+		driftOnRead bool
+		userCopy    bool
+		wantErr     error
+		wantLog     []string
+	}{
+		{name: "round trip", wantLog: []string{"check", "snapshot", "write", "check", "post", "wait", "write", "snapshot"}},
+		{name: "keep transcript", keep: true, wantLog: []string{"check", "snapshot", "write", "check", "post", "wait"}},
+		{name: "user copy during wait", userCopy: true, wantLog: []string{"check", "snapshot", "write", "check", "post", "wait"}},
+		{name: "user copy with keep", keep: true, userCopy: true, wantLog: []string{"check", "snapshot", "write", "check", "post", "wait"}},
+		{name: "focus moved after write", keep: true, focusError: ErrTargetChanged, wantErr: ErrTargetChanged, wantLog: []string{"check", "snapshot", "write", "check", "write", "snapshot"}},
+		{name: "permission denied before snapshot", initialErr: ErrPostEventPermissionDenied, wantErr: ErrPostEventPermissionDenied, wantLog: []string{"check"}},
+		{name: "password before snapshot", initialErr: ErrSecureInput, wantErr: ErrSecureInput, wantLog: []string{"check"}},
+		{name: "final PID moved before key pair", postErr: ErrTargetChanged, wantErr: ErrTargetChanged, wantLog: []string{"check", "snapshot", "write", "check", "post", "write", "snapshot"}},
+		{name: "password after write", focusError: ErrSecureInput, wantErr: ErrSecureInput, wantLog: []string{"check", "snapshot", "write", "check", "write", "snapshot"}},
+		{name: "unavailable flavor", snapshotErr: errPasteboardUnavailable, wantErr: errPasteboardUnavailable, wantLog: []string{"check", "snapshot"}},
+		{name: "user copy during snapshot", driftOnRead: true, wantErr: errPasteboardChanged, wantLog: []string{"check", "snapshot"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			board := &pasteBoardFixture{count: 4, items: original, err: tc.snapshotErr}
+			external := []pasteboardItem{{{kind: pasteTextType, data: []byte("新复制")}}}
+			copyNew := func() { board.count++; board.items = external }
+			if tc.driftOnRead {
+				board.read = copyNew
+			}
+			checks := 0
+			check := func() error {
+				board.log = append(board.log, "check")
+				checks++
+				if checks == 2 {
+					return tc.focusError
+				}
+				return tc.initialErr
+			}
+			post := func() error {
+				board.log = append(board.log, "post")
+				if len(board.items) != 1 || len(board.items[0]) != 4 {
+					t.Fatalf("paste flavors = %v", board.items)
+				}
+				got := map[string]string{}
+				for _, f := range board.items[0] {
+					got[f.kind] = string(f.data)
+				}
+				if got["public.utf8-plain-text"] != "听写" || got[pasteLeaseType] == "" {
+					t.Fatalf("paste values = %v", got)
+				}
+				for _, kind := range []string{"org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType"} {
+					if _, ok := got[kind]; !ok {
+						t.Fatalf("missing marker %q", kind)
+					}
+				}
+				return tc.postErr
+			}
+			tx := pasteTransaction{wait: func() {
+				board.log = append(board.log, "wait")
+				if tc.userCopy {
+					copyNew()
+				}
+			}}
+			if err := tx.run(board, "听写", tc.keep, check, post); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("run error = %v, want %v", err, tc.wantErr)
+			}
+			if !slices.Equal(board.log, tc.wantLog) {
+				t.Fatalf("operations = %v, want %v", board.log, tc.wantLog)
+			}
+			if tc.userCopy || tc.driftOnRead {
+				if !reflect.DeepEqual(board.items, external) {
+					t.Fatalf("external copy overwritten: %v", board.items)
+				}
+			} else if tc.keep && tc.wantErr == nil {
+				if string(board.items[0][0].data) != "听写" {
+					t.Fatalf("transcript missing: %v", board.items)
+				}
+			} else if !reflect.DeepEqual(board.items, original) {
+				t.Fatalf("original changed: %v", board.items)
+			}
+		})
+	}
+}
+
+func TestPasteTransactionSerializesRapidFinals(t *testing.T) {
+	original := []pasteboardItem{{{kind: "public.png", data: []byte{1, 3, 5}}}}
+	board := &pasteBoardFixture{count: 4, items: original}
+	board.read = func() {
+		if !reflect.DeepEqual(board.items, original) {
+			t.Error("temporary transcript was captured as user clipboard")
+		}
+	}
+	firstSent, releaseFirst := make(chan struct{}), make(chan struct{})
+	firstReturned := make(chan struct{})
+	tx := pasteTransaction{wait: func() {
+		if string(board.items[0][0].data) == "first" {
+			close(firstSent)
+			<-releaseFirst
+		}
+	}}
+	run := func(sentence string) {
+		err := tx.run(board, sentence, false, func() error { return nil }, func() error {
+			if string(board.items[0][0].data) != sentence {
+				t.Error("paste carried another transaction's text")
+			}
+			return nil
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	go func() {
+		defer close(firstReturned)
+		run("first")
+	}()
+	select {
+	case <-firstSent:
+	case <-firstReturned:
+		t.Fatal("first transaction returned without posting")
+	}
+	var wg sync.WaitGroup
+	secondStarted := make(chan struct{})
+	wg.Go(func() {
+		close(secondStarted)
+		run("second")
+	})
+	<-secondStarted
+	if tx.mu.TryLock() {
+		t.Error("first transaction released ownership before restoration")
+		tx.mu.Unlock()
+	}
+	close(releaseFirst)
+	<-firstReturned
+	wg.Wait()
+	if !reflect.DeepEqual(board.items, original) {
+		t.Fatalf("final clipboard = %v", board.items)
+	}
+}
+
+func TestPasteQueuedFinalInheritsOriginalSnapshot(t *testing.T) {
+	for _, scenario := range []string{"handoff", "user copy", "secure successor"} {
+		t.Run(scenario, func(t *testing.T) {
+			original := []pasteboardItem{{{kind: "public.png", data: []byte{1, 3, 5}}}}
+			copied := []pasteboardItem{{{kind: pasteTextType, data: []byte("user copy")}}}
+			board := &pasteBoardFixture{count: 4, items: original}
+			firstPosted, releaseFirst := make(chan struct{}), make(chan struct{})
+			tx := pasteTransaction{wait: func() {
+				if string(board.items[0][0].data) == "first" {
+					close(firstPosted)
+					<-releaseFirst
+					if scenario == "user copy" {
+						board.count++
+						board.items = copied
+					}
+				}
+			}}
+			pass := func() error { return nil }
+			var first, second error
+			firstDone, secondDone := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(firstDone)
+				first = tx.run(board, "first", false, pass, pass)
+			}()
+			<-firstPosted
+			go func() {
+				defer close(secondDone)
+				second = tx.run(board, "second", false, func() error {
+					if scenario == "secure successor" {
+						return ErrSecureInput
+					}
+					return nil
+				}, func() error {
+					if got := string(board.items[0][0].data); got != "second" {
+						t.Errorf("posted %q", got)
+					}
+					return nil
+				})
+			}()
+			deadline := time.Now().Add(time.Second)
+			for tx.queued.Load() == 0 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			queued := tx.queued.Load()
+			close(releaseFirst)
+			<-firstDone
+			<-secondDone
+			if queued != 1 {
+				t.Fatal("second transaction never queued behind first")
+			}
+			wantLog, wantItems := []string{"snapshot", "write", "write", "write", "snapshot"}, original
+			var wantErr error
+			switch scenario {
+			case "user copy":
+				wantLog, wantItems = []string{"snapshot", "write", "snapshot", "write", "write", "snapshot"}, copied
+			case "secure successor":
+				wantLog, wantErr = []string{"snapshot", "write", "write", "snapshot"}, ErrSecureInput
+			}
+			if first != nil || !errors.Is(second, wantErr) || !slices.Equal(board.log, wantLog) ||
+				!reflect.DeepEqual(board.items, wantItems) {
+				t.Fatalf("results %v / %v, operations %v (want %v), clipboard %v", first, second, board.log, wantLog, board.items)
+			}
+		})
+	}
+}
+
+type pasteTargetFixture struct {
+	native
+	axCalls    int
+	pasteCalls int
+	axErr      error
+	focusErr   error
+}
+
+func (f *pasteTargetFixture) insert(snapshot, string) error {
+	f.axCalls++
+	return f.axErr
+}
+
+func (f *pasteTargetFixture) paste(_ snapshot, _ string, _ bool, _ func() bool) error {
+	f.pasteCalls++
+	return f.focusErr
+}
+
+func TestPasteFinalTargetChoosesOneTransport(t *testing.T) {
+	uncertain := errors.New("AX write outcome unknown")
+	for _, tc := range []struct {
+		name     string
+		usePaste bool
+		axErr    error
+		pasteErr error
+	}{
+		{name: "AX success"},
+		{name: "AX write uncertain", axErr: uncertain},
+		{name: "explicitly unsupported AX", usePaste: true},
+		{name: "focus drift", usePaste: true, pasteErr: ErrTargetChanged},
+		{name: "password", usePaste: true, pasteErr: ErrSecureInput},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := &pasteTargetFixture{axErr: tc.axErr, focusErr: tc.pasteErr}
+			target := &Target{native: n, snapshot: snapshot{pasteText: tc.usePaste}}
+			want := tc.axErr
+			if tc.usePaste {
+				want = tc.pasteErr
+			}
+			pasted, err := target.insertFinal("听写", true)
+			if pasted != tc.usePaste || !errors.Is(err, want) {
+				t.Fatalf("paste=%v, error=%v", pasted, err)
+			}
+			if _, err := target.insertFinal("retry", false); !errors.Is(err, ErrAlreadySubmitted) {
+				t.Fatalf("retry = %v", err)
+			}
+			if n.axCalls+n.pasteCalls != 1 || (n.pasteCalls == 1) != tc.usePaste {
+				t.Fatalf("attempts AX=%d paste=%d", n.axCalls, n.pasteCalls)
+			}
+		})
+	}
+}
+
+func TestPasteFinalDeliveryDistinguishesFocusDriftAfterAXWrite(t *testing.T) {
+	for _, afterWrite := range []bool{false, true} {
+		var nativeErr error = ErrTargetChanged
+		if afterWrite {
+			nativeErr = errors.Join(ErrInsertionUnconfirmed, nativeErr)
+		}
+		n := &pasteTargetFixture{axErr: nativeErr}
+		d := &DictationTarget{target: &Target{native: n}}
+		handled, err := d.InsertFinal("听写", false)
+		if handled || n.axCalls != 1 || n.pasteCalls != 0 {
+			t.Fatalf("after write=%v, handled=%v, AX calls=%d, paste calls=%d", afterWrite, handled, n.axCalls, n.pasteCalls)
+		}
+		if errors.Is(err, ErrInsertionUnconfirmed) != afterWrite || errors.Is(err, ErrNoInsertionTarget) == afterWrite {
+			t.Fatalf("after write=%v, error=%v", afterWrite, err)
+		}
+	}
+}
+
+type corruptRestoreBoard struct{ pasteBoardFixture }
+
+func (b *corruptRestoreBoard) replace(expected int, items []pasteboardItem) (int, error) {
+	if expected == 2 {
+		items = []pasteboardItem{{{kind: "test.original", data: []byte{99}}}}
+	}
+	return b.pasteBoardFixture.replace(expected, items)
+}
+
+func TestPasteTransactionVerifiesActualRestoredBytes(t *testing.T) {
+	board := &corruptRestoreBoard{pasteBoardFixture{count: 1,
+		items: []pasteboardItem{{{kind: "test.original", data: []byte{42}}}},
+	}}
+	tx := pasteTransaction{wait: func() {}}
+	pass := func() error { return nil }
+	if err := tx.run(board, "synthetic", false, pass, pass); !errors.Is(err, ErrClipboardRestoreFailed) {
+		t.Fatal("corrupted restore passed without an error")
+	}
+}

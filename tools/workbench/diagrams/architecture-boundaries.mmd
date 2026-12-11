@@ -2,43 +2,83 @@ flowchart LR
     mygo["MyGo 宿主：主线程与事件循环"]
     shell["cmd/mimac 组合根"]
     backendPrefs["启动前解析音频后端偏好\n独立文件；显式当次参数优先；无选择则关闭"]
-    ui["MyGo 设置窗口与菜单栏托盘"]
+    ui["MyGo 工作区、统一设置窗口与菜单栏托盘"]
     plugins["pluginrt 固定清单生命周期\n串行调用；不另建事件循环"]
     core["bridge.Core 唯一设备动作与语音会话状态"]
     hid["Xiaomi HID 适配器"]
     keys["系统按键输出适配器"]
     audio["音频会话与路由适配器"]
     routeFactory["工具注册的 audioRouteFactory 能力"]
-    routeOwner["liveAudioConnection + audio-session Runtime\n连接 owner 与会话 source/sink owner 分层"]
+    routeOwner["liveAudioConnection + Runtime + preparedAudioOwner\n连接、预备资源与会话 source/sink owner 分层"]
+    sourceRecovery["source 故障按实际音频会话限次恢复\nCore 空闲且无按键时 retire / close / 重建音频 owner\n仅成功 SourceDrained 后重新开放一次；权限/状态拒绝不自动重试\n不重启 HID、不补发按键"]
     tools["语音工具发现与动作快照"]
-    text["辅助功能文本输出适配器"]
-    prefs["show_voice_overlay 持久偏好"]
+    settlement["dictation.MiddleLayerSession
+按 SessionToken 汇聚文本、投影字幕、结算一次"]
+    text["最终可写目标：验证字段与选区，使用 AX 或单次受控粘贴"]
+    history["按 token 更新听写记录"]
+    prefs["voice_presentation 持久偏好"]
     measurement["可选 PCM 观测\n通用 audiometer；不改变音频"]
-    projection["Host 语音呈现投影\nCore Snapshot + 当前完整 token 频谱"]
-    panel["MyGo 非激活 Panel\n可见时 30 Hz；鼠标穿透"]
-    glass["siriglass 可选材质 renderer\narm64 macOS 27.0.1 / 26A434 gate"]
+    projection["Host 语音呈现投影\nCore Snapshot + 当前 token 响度 / 球体频谱"]
+    panel["MyGo 非激活 Panel\n鼠标穿透、全 Space、全屏辅助；按阶段请求帧"]
+    glass["siriglass 可选材质 renderer\narm64 + macOS26公开API下限 / 当前原生能力检查"]
     fault["显示故障只关闭呈现\nCore 与音频会话继续"]
-    future["未来：厂商语音条接管\n完整 Siri 前景与业务语义"]
+    imeSlot["可选输入法接收槽：每按独立文本客户端
+绑定原键盘目标后发开始动作，失焦立即封存
+完整定稿复核原目标；中断或少定稿时从完整 PCM 恢复供复制"]
+    captureProbe["独立输入法接收实验：自有文本客户端\n记录预编辑、替换与失焦"]
+    future["未来：完整 Siri 前景与业务语义"]
 
     mygo --> shell
+    mygo -. 独立诊断启动 .-> captureProbe
     backendPrefs --> shell
     mygo --> ui
     shell --> plugins
     shell --> core
     shell --> hid
+    shell -->|设备名下方显示电量| battery["当前设备插件按需读取已连接遥控器的电池值"]
+    battery -->|已有授权且读到有效百分比| ui
     shell --> keys
     shell --> routeFactory
     routeFactory --> routeOwner
-    routeFactory --> contracts["Apple / 豆包 / WeType 薄适配\n按工具处理身份、输入源与偏好协议"]
+    routeFactory --> contracts["Apple / Hex / 豆包 / WeType 适配器\n按工具处理身份、输入源与偏好协议"]
     contracts --> routeOwner
+    routeFactory --> cloudPresets["云端语音供应商预设
+选择供应商、型号、出字时机与适用语种"]
+    cloudPresets --> provider["可选批量转写：OpenAI 兼容 / Deepgram / ElevenLabs / 阿里云百炼\n松键后发送有界 16 kHz WAV；取消随会话传播"]
+    routeFactory --> offline["本机离线 ASR 插件<br/>内置目录与本机导入<br/>选中后校验大小与 SHA-256<br/>OpenAI 兼容数字回环 HTTP"]
+    offlineSettings["语音工具页<br/>按系列比较语种、体积与用途<br/>检查选中资产并配置本机服务"]
+    offlineSettings -->|切换退出旧路由| offline
+    offline -->|音源 EOF 后提交，取消终止请求| routeOwner
+    provider --> routeOwner
+    provider --> keychain["钥匙串：按 Bundle、接口与凭据类型隔离密钥"]
+    cloudPresets --> volcASR["可选 Seed-ASR 1.0 或 2.0 · 小时版或并发版
+按键开始连接，采集中上传 16 kHz PCM，松键发送末帧
+会话取消或定稿后关闭 WebSocket"]
+    volcASR --> keychain
+    volcASR --> routeOwner
+    routeOwner -. source fault .-> sourceRecovery
+    sourceRecovery -->|same tool and device generation| routeFactory
     routeOwner --> audio
     shell --> tools
-    shell --> text
+    shell --> imeSlot
+    captureProbe -. 共用 UTF-16 范围缓冲 .-> imeSlot
+    audio -->|采集边沿与源 EOF，停读后继续保留 PCM| settlement
+    imeSlot -->|确认段、预编辑与失焦事件| settlement
+    shell --> settlement
+    routeOwner -->|直连草稿与定稿或外部编辑器回执| settlement
+    settlement -->|DeliverySink 单次请求| text
+    settlement --> history
+    text -->|无可写目标| recover["菜单栏可复制一条未写入的结果"]
+    settlement -->|当前令牌的确认正文和草稿| interim["会话绑定的点阵字幕"]
+    interim --> projection
+    prefs --> exclusive["仅显示 MiMac 提示的全局偏好"]
+    exclusive -->|当前工具已注册| adapterDisplay["适配器管理临时录音窗；会话 worker 观察已绑定窗口的移动、尺寸与重显"]
     core --> projection
     audio --> measurement
     measurement --> projection
     prefs --> projection
     projection --> panel
+    panel --> dots["点阵语音条：Rust 模型接收去直流的 RMS；静态等待结束过渡后停止请求帧"]
     panel --> glass
     glass --> fault
     glass -.-> future

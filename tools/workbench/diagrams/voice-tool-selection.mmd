@@ -19,12 +19,21 @@ flowchart LR
     reading -->|否| required
     required -->|否| unchanged["不改系统输入法"]
     required -->|是| busy{"旧会话或路由仍未释放？"}
-    busy -->|是| retry["保留选择；释放后需显式重选"]
+    busy -->|本次改选正在释放上一工具| handoff["绑定上一音频会话的关闭回执"]
+    handoff -->|释放成功且选择仍有效| enabledSource
+    handoff -->|释放失败或选择已撤销| dropped
+    busy -->|其他占用| retry["释放后由用户重选"]
     busy -->|否| enabledSource["TIS：仅选择已启用的精确 ID"]
     enabledSource --> verify["立即读回确认；失败保留错误"]
     verify --> preflight
     revoke["改选 / 停用 / 退出 / 新读取替代"] --> dropped
     background["登录启动 / 自动恢复 / 仅启用插件"] --> unchanged
+    selected --> language["Apple 工具的后台任务读取本机可用语言和已安装模型"]
+    language --> languageBusy{"语音会话或清理仍在进行？"}
+    languageBusy -->|是| preserve["保留本轮语言，结束后再切换"]
+    languageBusy -->|否，明确选择新语言| chooseLanguage["保存所选语言，下一次 Apple 会话使用该语言"]
+    chooseLanguage --> readiness["检查已安装模型"]
+    readiness -->|缺少模型，用户选择下载| assets
     assets["Apple 缺模型：显式下载"] --> owner["复用发现任务；持有 sequence 与 cancel"]
     owner --> preparing["正在准备；可取消"]
     preparing -->|取消或停用| cancelling["请求取消；保留任务直到回调"]
@@ -35,3 +44,31 @@ flowchart LR
     terminal -->|是| retryAsset["记录本轮结果；允许显式重试"]
     retryAsset --> assets
     preparing -->|成功| sequence
+
+    discover --> hexInstall["核对 Hex 应用身份，首启和设置显示安装状态"]
+    hexInstall -->|已安装| service["独立检查本机服务，发起听写时确认模型可用"]
+    hexInstall -->|未安装| download["保留工具图标和官网下载入口"]
+    selected -->|Hex| localStream["本机听写服务能力检查；可选文字投递与收音独立"]
+    localStream --> create["本次会话创建识别流，16 kHz 单声道 PCM"]
+    create -->|临时结果| captions["当前会话的点阵字幕"]
+    create -->|成功完成| finalText["走共享文字投递；有原目标时尝试写入一次"]
+    create -->|取消| discard["取消识别流并作废迟到结果"]
+
+    selected -->|云端语音供应商| providerConfig["选择供应商、识别型号、出字时机与适用语种"]
+    prefs -->|旧 Seed-ASR 工具| migrateSeed["启用或选中状态迁移到云端工具；保留原配置文件和钥匙串地址"]
+    migrateSeed --> providerConfig
+    providerConfig --> providerKey["保存时按应用、接口和凭据类型更新对应的钥匙串条目"]
+    providerKey -->|豆包 Seed-ASR| providerStream["分别选择模型版本、计费资源与鉴权；按下时建立 WebSocket，流式上传并接收临时与最终文字"]
+    providerKey -->|兼容 API、Deepgram、ElevenLabs 或百炼| providerPCM["本次按压缓冲有界 PCM，松键后发起一次转写请求"]
+    providerStream -->|临时结果| captions
+    providerStream -->|最终结果| finalText
+    providerStream -->|取消| discard
+    providerPCM -->|成功| finalText
+    providerPCM -->|取消或下一次有效按下| providerCancel["取消 HTTP 并丢弃本次结果"]
+    providerCancel -->|新按压仍有效且路由就绪| promote["Core 接管新按压"]
+
+    captureEditor["豆包按下时记住原编辑器"] --> receiverExit{"正在收音的进程已退出？"}
+    receiverExit -->|是| retainEditor["仅保留同一编辑器的当前选区"]
+    retainEditor --> replacement{"新进程独占且空闲，原输入源、编辑器和选区仍匹配？"}
+    replacement -->|是| reconnectEditor["重新选择输入源，随后查控制服务"]
+    replacement -->|否| preflight

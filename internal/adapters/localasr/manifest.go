@@ -1,0 +1,360 @@
+// Package localasr connects to OpenAI-compatible speech services on loopback.
+package localasr
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"mimac.local/mimac/internal/adapters/openaispeech"
+)
+
+const (
+	SampleRate   = 16000
+	DrainTimeout = 62 * time.Second
+	maxManifest  = 64 << 10
+)
+
+var (
+	ErrManifest     = errors.New("local ASR: invalid plugin manifest")
+	ErrNoPlugin     = errors.New("local ASR: no plugin.json found")
+	ErrChoose       = errors.New("local ASR: set selected to a plugin ID")
+	ErrAssets       = errors.New("local ASR: model files unavailable or invalid")
+	ErrAssetMissing = errors.New("local ASR: required model file is missing")
+	ErrSetup        = errors.New("local ASR: model files verified, add plugin.json to connect the service")
+
+	pluginID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+)
+
+type Manifest struct {
+	ID          string      `json:"id"`
+	DisplayName string      `json:"display_name"`
+	Transport   string      `json:"transport"`
+	Endpoint    string      `json:"endpoint"`
+	Model       string      `json:"model,omitempty"`
+	SampleRate  int         `json:"sample_rate"`
+	ModelFiles  []ModelFile `json:"model_files"`
+}
+
+type ModelFile struct {
+	Path   string `json:"path"`
+	Bytes  int64  `json:"bytes,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
+}
+
+type Plugin struct {
+	Path string
+	Manifest
+}
+
+type ModelChoice struct {
+	ID          string
+	DisplayName string
+	Imported    bool
+}
+
+type Catalog struct {
+	Models     []ModelChoice
+	SelectedID string
+	Plugin     *Plugin
+}
+
+// Inspect reads the available manifests and checks the assets of the selected
+// model. The service is contacted only when a completed recording is sent.
+func Inspect(ctx context.Context, root string) (Catalog, error) {
+	var catalog Catalog
+	for _, model := range recommendations {
+		catalog.Models = append(catalog.Models, ModelChoice{ID: model.ID, DisplayName: model.Name})
+	}
+	if err := ctx.Err(); err != nil {
+		return catalog, err
+	}
+	if !filepath.IsAbs(root) {
+		return catalog, fmt.Errorf("%w: plugin root must be absolute", ErrManifest)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return catalog, err
+	}
+	var installed []string
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return catalog, err
+		}
+		id := entry.Name()
+		if (!entry.IsDir() && entry.Type()&os.ModeSymlink == 0) || !pluginID.MatchString(id) {
+			continue
+		}
+		candidate, err := readManifest(ctx, filepath.Join(root, id, "plugin.json"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		installed = append(installed, id)
+		// Keep a broken installation selectable so its actual error is visible.
+		name := id
+		if err == nil {
+			name = candidate.DisplayName
+		}
+		index := slices.IndexFunc(catalog.Models, func(model ModelChoice) bool { return model.ID == id })
+		choice := ModelChoice{ID: id, DisplayName: name, Imported: true}
+		if index < 0 {
+			catalog.Models = append(catalog.Models, choice)
+		} else if err == nil {
+			if _, pinned := candidate.catalogEntry(); !pinned {
+				catalog.Models[index] = choice
+			}
+		}
+	}
+	selection, err := readSmallFile(filepath.Join(root, "selected"), 256)
+	switch {
+	case err == nil:
+		catalog.SelectedID = strings.TrimSpace(string(selection))
+		if !pluginID.MatchString(catalog.SelectedID) {
+			catalog.SelectedID = ""
+			return catalog, ErrChoose
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return catalog, err
+	case len(installed) == 0:
+		return catalog, ErrNoPlugin
+	case len(installed) == 1:
+		catalog.SelectedID = installed[0]
+	default:
+		return catalog, ErrChoose
+	}
+	path := filepath.Join(root, catalog.SelectedID, "plugin.json")
+	catalog.Plugin, err = load(ctx, path)
+	if errors.Is(err, os.ErrNotExist) {
+		if model, recommended := RecommendedModel(catalog.SelectedID); recommended {
+			preview := Plugin{Path: path, Manifest: model.ManifestTemplate()}
+			if err := preview.checkAssets(ctx); err != nil {
+				return catalog, err
+			}
+			return catalog, ErrSetup
+		}
+		return catalog, fmt.Errorf("%w: %s/plugin.json", ErrNoPlugin, catalog.SelectedID)
+	}
+	return catalog, err
+}
+
+func Discover(ctx context.Context, root string) (*Plugin, error) {
+	catalog, err := Inspect(ctx, root)
+	return catalog.Plugin, err
+}
+
+func load(ctx context.Context, path string) (*Plugin, error) {
+	p, err := readManifest(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.checkAssets(ctx); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func readManifest(ctx context.Context, path string) (*Plugin, error) {
+	if !filepath.IsAbs(path) || filepath.Base(path) != "plugin.json" {
+		return nil, fmt.Errorf("%w: expected absolute plugin.json path", ErrManifest)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := readSmallFile(path, maxManifest)
+	if err != nil {
+		return nil, err
+	}
+	var m Manifest
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&m) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		return nil, fmt.Errorf("%w: malformed JSON", ErrManifest)
+	}
+	p := &Plugin{Path: path, Manifest: m}
+	if err := p.validate(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func readSmallFile(path string, limit int64) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, fmt.Errorf("%w: expected a small regular file", ErrManifest)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if int64(len(raw)) > limit {
+		return nil, ErrManifest
+	}
+	return raw, err
+}
+
+func (p *Plugin) validate() error {
+	if !pluginID.MatchString(p.ID) || filepath.Base(filepath.Dir(p.Path)) != p.ID ||
+		strings.TrimSpace(p.DisplayName) == "" || len(p.DisplayName) > 160 ||
+		strings.IndexFunc(p.DisplayName, unicode.IsControl) >= 0 || p.SampleRate != SampleRate {
+		return fmt.Errorf("%w: check ID, display name and sample rate", ErrManifest)
+	}
+	for _, file := range p.ModelFiles {
+		if file.Path == "" || strings.ContainsRune(file.Path, 0) || file.Bytes < 0 {
+			return fmt.Errorf("%w: invalid model_files entry", ErrManifest)
+		}
+		if file.SHA256 != "" {
+			digest, err := hex.DecodeString(file.SHA256)
+			if err != nil || len(digest) != sha256.Size {
+				return fmt.Errorf("%w: invalid model SHA-256", ErrManifest)
+			}
+		}
+	}
+	if p.Transport != "local_http" {
+		return fmt.Errorf("%w: expected local_http (OpenAI-compatible transcription)", ErrManifest)
+	}
+	_, err := p.httpConfig()
+	return err
+}
+
+func (p *Plugin) resolve(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(filepath.Dir(p.Path), path)
+}
+
+func (p *Plugin) httpConfig() (openaispeech.Config, error) {
+	const suffix = "/audio/transcriptions"
+	u, err := url.Parse(p.Endpoint)
+	if err != nil || u.Scheme != "http" || !strings.HasSuffix(u.Path, suffix) || u.RawPath != "" {
+		return openaispeech.Config{}, fmt.Errorf("%w: local_http requires an HTTP /audio/transcriptions endpoint", ErrManifest)
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err != nil || ip.Zone() != "" || !ip.Unmap().IsLoopback() {
+		return openaispeech.Config{}, fmt.Errorf("%w: local_http requires a numeric loopback address", ErrManifest)
+	}
+	if !strings.HasSuffix(p.Endpoint, suffix) || u.RawQuery != "" || u.ForceQuery || strings.Contains(p.Endpoint, "#") {
+		return openaispeech.Config{}, ErrManifest
+	}
+	model := p.Model
+	if model == "" {
+		model = p.ID
+	}
+	cfg, err := (openaispeech.Config{BaseURL: strings.TrimSuffix(p.Endpoint, suffix), Model: model}).Normalize()
+	if err != nil {
+		return openaispeech.Config{}, fmt.Errorf("%w: invalid HTTP endpoint or model", ErrManifest)
+	}
+	return cfg, nil
+}
+
+func (p *Plugin) catalogEntry() (Recommendation, bool) {
+	entry, known := RecommendedModel(p.ID)
+	if !known || !entry.RequirePinnedManifest {
+		return entry, known
+	}
+	for _, expected := range entry.Files {
+		if !slices.ContainsFunc(p.ModelFiles, func(file ModelFile) bool {
+			return filepath.Base(file.Path) == expected.Path && strings.EqualFold(file.SHA256, expected.SHA256)
+		}) {
+			return Recommendation{}, false
+		}
+	}
+	return entry, true
+}
+
+func (p *Plugin) checkAssets(ctx context.Context) error {
+	files := slices.Clone(p.ModelFiles)
+	if model, pinned := p.catalogEntry(); pinned {
+		for _, want := range model.Files {
+			index := slices.IndexFunc(files, func(file ModelFile) bool {
+				return filepath.Base(file.Path) == want.Path
+			})
+			if index < 0 {
+				files = append(files, want)
+				continue
+			}
+			file := files[index]
+			if file.Bytes != 0 && file.Bytes != want.Bytes ||
+				file.SHA256 != "" && !strings.EqualFold(file.SHA256, want.SHA256) {
+				return fmt.Errorf("%w: %q does not match the recommended release", ErrAssets, file.Path)
+			}
+			want.Path = file.Path
+			files[index] = want
+		}
+	}
+	var problems []string
+	onlyMissing := true
+	for _, asset := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := checkModelFile(ctx, p.resolve(asset.Path), asset); err != nil {
+			onlyMissing = onlyMissing && errors.Is(err, os.ErrNotExist)
+			problems = append(problems, fmt.Sprintf("%q (%s)", asset.Path, err))
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(problems) > 0 {
+		err := fmt.Errorf("%w: %s", ErrAssets, strings.Join(problems, ", "))
+		if onlyMissing {
+			return errors.Join(err, ErrAssetMissing)
+		}
+		return err
+	}
+	return nil
+}
+
+func checkModelFile(ctx context.Context, path string, want ModelFile) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 || (want.Bytes > 0 && want.Bytes != info.Size()) {
+		return errors.New("invalid file size or type")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if want.SHA256 == "" {
+		return nil
+	}
+	digest := sha256.New()
+	buffer := make([]byte, 256<<10)
+	for ctx.Err() == nil {
+		n, err := file.Read(buffer)
+		_, _ = digest.Write(buffer[:n])
+		if err == io.EOF {
+			if !strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), want.SHA256) {
+				return errors.New("SHA-256 mismatch")
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}

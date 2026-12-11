@@ -12,16 +12,21 @@ import tempfile
 import time
 
 from verify_app_bundle import verify
+from dev_launch_registration import ensure_current_dev_registration
+from dev_bundle_path import development_bundle_path, development_output_root
+from release_version import apply_release_identity, build_train, channel_identity
 
 
 def development_config(config, root):
     result = json.loads(json.dumps(config))
     if result.get('identifier') != 'dev.mimac.app' or result.get('name') != 'MiMac':
         raise ValueError('expected the MiMac production build configuration')
+    train = build_train()
+    apply_release_identity(result, channel_identity(train, 'dev'))
     result['name'] += ' Dev'
     result['identifier'] += '.dev'
     result['main'] = str(root / result['main'])
-    result['out'] = str(root / '.mygo/dev')
+    result['out'] = str(development_output_root(root))
     result['icon'] = str(root / result['icon'])
     if result.get('macos', {}).get('icon'):
         result['macos']['icon'] = str(root / result['macos']['icon'])
@@ -72,6 +77,38 @@ def device_access_requested(arguments):
     return requested
 
 
+def primary_repository_root(root):
+    try:
+        common_dir = subprocess.check_output(
+            ['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+            cwd=root,
+            text=True,
+        ).strip()
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(
+            f'git rev-parse --git-common-dir failed with exit code {error.returncode}'
+        ) from error
+    common_dir = Path(common_dir)
+    if not common_dir.is_absolute():
+        raise RuntimeError(f'git rev-parse returned a non-absolute common directory: {common_dir}')
+    common_dir = common_dir.resolve(strict=False)
+    if common_dir.name != '.git':
+        raise RuntimeError(f'git common directory is not the expected .git directory: {common_dir}')
+    repository_root = common_dir.parent
+    if not (repository_root / 'mygo.json').is_file():
+        raise RuntimeError(f'Git common directory does not identify the MiMac source root: {repository_root}')
+    return repository_root
+
+
+def launch_development(bundle, root, arch, open_options, app_args, device_access=False, **run_options):
+    repository_root = primary_repository_root(root)
+    ensure_current_dev_registration(bundle, root, arch, repository_root)
+    if device_access:
+        require_device_handoff()  # Recheck after registration and immediately before Launch Services launch.
+    command = ['/usr/bin/open', *open_options, str(bundle), '--args', *app_args]
+    return subprocess.run(command, check=True, **run_options)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', nargs='?', choices=['run', 'build', 'verify'], default='run')
@@ -90,8 +127,13 @@ def main():
     arch = subprocess.check_output([go, 'env', 'GOARCH'], cwd=root, env=env, text=True).strip()
     if arch not in ('arm64', 'amd64') or os.uname().sysname != 'Darwin':
         parser.error('MiMac Dev requires macOS arm64 or amd64')
-    bundle = root / '.mygo/dev' / ('darwin-' + arch) / 'MiMac Dev.app'
+    output_root = development_output_root(root)
+    bundle = development_bundle_path(root, arch)
     executable = bundle / 'Contents/MacOS/MiMac Dev'
+    try:
+        config = development_config(json.loads((root / 'mygo.json').read_text()), root)
+    except ValueError as error:
+        parser.error(str(error))
     device_access = device_access_requested(app_args)
     if device_access:
         require_device_handoff()
@@ -99,7 +141,6 @@ def main():
     for entry in ['build_native_settings.sh', 'build_voice_overlay.sh']:
         subprocess.run([str(root / 'script' / entry)], cwd=root, env=env, check=True)
     subprocess.run([sys.executable, str(root / 'script/package_audio_component.py')], cwd=root, env=env, check=True)
-    config = development_config(json.loads((root / 'mygo.json').read_text()), root)
     (root / '.mygo').mkdir(exist_ok=True)
     # A tiny build configuration under the same module resolves Go's source
     # and VCS metadata normally. Never edit the production mygo.json or dist.
@@ -110,6 +151,7 @@ def main():
         command = [go, 'tool', 'mygo', 'build', '-platform', 'darwin/' + arch, '-skip-dmg', '-skip-notarize']
         if identity := os.environ.get('MIMAC_SIGN_IDENTITY'):
             command += ['-sign', identity]
+        output_root.mkdir(parents=True, exist_ok=True)
         subprocess.run(command + [str(staging)], cwd=root, env=env, check=True)
     receipt = verify(bundle, arch, development=True, require_audio_installer=True)
     (bundle.parent / 'bundle-verification.json').write_text(json.dumps(receipt, indent=2) + '\n')
@@ -119,8 +161,9 @@ def main():
     if args.mode == 'verify':
         with tempfile.TemporaryDirectory(prefix='mimac-dev-host-') as directory:
             report = Path(directory) / 'host.json'
-            subprocess.run(['/usr/bin/open', '-g', '-n', '-W', str(bundle), '--args',
-                            '--show-settings=false', '--smoke-duration', '1s', '--host-report', str(report)], check=True, timeout=15)
+            launch_development(bundle, root, arch, ['-g', '-n', '-W'],
+                               ['--show-settings=false', '--smoke-duration', '1s', '--host-report', str(report)],
+                               timeout=15)
             result = json.loads(report.read_text())
             assert result['host_ready'] and result['tray_created'] and result['normal_exit'], result
             assert result['app_name'] == 'MiMac Dev' and result['isolated_development'], result
@@ -130,9 +173,7 @@ def main():
             (bundle.parent / 'host-verification.json').write_text(json.dumps(result, indent=2) + '\n')
             print(json.dumps(result), flush=True)
         return
-    if device_access:
-        require_device_handoff()  # Recheck after the build, not just at entry.
-    subprocess.run(['/usr/bin/open', '-n', str(bundle), '--args', *app_args], check=True)
+    launch_development(bundle, root, arch, ['-n'], app_args, device_access=device_access)
 
 
 if __name__ == '__main__':

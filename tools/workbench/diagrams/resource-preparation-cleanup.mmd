@@ -1,6 +1,6 @@
 flowchart TD
     appIdentity["共用 application inspector 核唯一 Bundle/路径/PID；CA 成功 absent 只作准备前 idle，错误拒绝"] --> resourceWorker
-    resourceWorker["连接或资源回收后的现有准备 worker"] --> nativePrepare["预订阅 Source；定向 Sink.Prepare"]
+    resourceWorker["连接或资源回收后的现有准备 worker"] --> nativePrepare["预订阅 Source；定向 Sink 预热并清空预热静音"]
     nativePrepare --> hasController{"适配器提供 prepareControl？"}
     hasController -->|否| resourceReady["preparedOwner 发布资源 Ready"]
     hasController -->|是，仅豆包| controllerLaunch["核唯一 App 与捕获进程身份；等原生 finishedLaunching"]
@@ -22,9 +22,9 @@ flowchart TD
     receiverCheck -->|是| wait["核验活动目标输入精确 PID/UID\n两秒失败期限，不是固定延时"]
     wait -->|成功| healthAfter["准备后检查源健康"]
     healthAfter --> publish["发出 SourcePrepared"]
-    publish --> watcher["启动可选 receiver watcher"]
-    watcher --> gate["等待 Core OpenGate 后再次检查源健康"]
-    gate --> consumer["Runtime 消费 FIFO；此后才写 Sink 与观察器"]
+    publish --> gate["等待同一句的 Core OpenGate，再次检查源健康"]
+    gate --> watcher["启动接收端观察，再开放待送音频"]
+    watcher --> consumer["Runtime 消费 FIFO；此后才写 Sink 与观察器"]
     atvv["ATVV 通知与已验证的尾部"] --> sourceQueue["原 Source 环：15,360 个样本"]
     sourceQueue --> reader["唯一 Source.Read 生产者：活动会话期间持续取源"]
     readerStart --> reader

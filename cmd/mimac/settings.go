@@ -6,17 +6,15 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	brand "mimac.local/mimac/Assets/Brand"
 )
 
 // Settings state survives disposal of the settings window.
 type settingsState struct {
+	pageHistoryStack
+	battery        remoteBatteryState
 	selectedButton string
 	revealButton   string
 
-	page                  settingsPage
-	backPages             []settingsPage
-	forwardPages          []settingsPage
 	profile               mappingProfile
 	mappingPath           string
 	mappingError          string
@@ -50,19 +48,19 @@ type settingsState struct {
 type settingsPage string
 
 const (
-	pageGeneral  settingsPage = "通用"
-	pageAbout    settingsPage = "关于"
-	pageMappings settingsPage = "按键映射"
-	pageDevice   settingsPage = "设备"
-	pageVoice    settingsPage = "语音工具"
-	pagePlugins  settingsPage = "插件"
+	pageGeneral     settingsPage = "通用"
+	pageDictation   settingsPage = "听写与语音"
+	pagePermissions settingsPage = "权限"
+	pageAbout       settingsPage = "关于"
+	pageMappings    settingsPage = "按键映射"
+	pageDevice      settingsPage = "设备"
+	pageVoice       settingsPage = "语音工具"
+	pageHistory     settingsPage = "听写记录"
+	pagePlugins     settingsPage = "插件"
 )
 
 func (s *shell) settings(c *ui.Context) {
 	s.syncRecorderAccelerators()
-	if s.brandMark == nil {
-		s.brandMark = ui.MustParseSVG([]byte(brand.SVG))
-	}
 	if s.editButton == "" && (c.Shortcut(ui.Cmd, ui.KeyW) || c.Shortcut(0, ui.KeyEscape)) {
 		if s.window != nil {
 			s.window.Close()
@@ -72,58 +70,40 @@ func (s *shell) settings(c *ui.Context) {
 	a := appAppearance(c.Theme().Dark, s.preferencesState.value.TextSize)
 	c.SetTheme(&a.theme)
 	if s.page == "" {
-		s.page = pageMappings
+		s.page = initialWorkspacePage
 	}
 	if s.page != pageMappings {
 		s.clearReadyIndicator()
 	}
-	ui.Row(c).Fill().Children(func() {
-		ui.Column(c).Width(sidebarWidth).Shrink(0).FillHeight().Padding(0, spaceMD, sectionGap, spaceMD).Background(a.theme.Surface).Children(func() {
-			ui.Box(c).Height(max(c.TitleBar().Height, sidebarHeaderHeight)).FillWidth().Shrink(0).DragWindow()
-			s.navigationItems(c, a)
-			ui.Box(c).Grow(1)
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(sidebarLabelGap).Padding(0, spaceMD, 0, sidebarItemInset).Children(func() {
-				ui.Icon(c, s.brandMark).FontSize(settingsIconSize).TextColor(a.theme.Text)
-				ui.Text(c, mygo.App.Name()).FontSize(a.fonts.body).TextColor(a.theme.Text)
+	s.settingsSplit(c, a, sidebarEntries, sidebarIconSize, s.page, s.navigate, func() {
+		s.settingsEntry(c, a, func() { s.showPreferences("") })
+	}, func(scroll *ui.ScrollState) {
+		switch s.page {
+		case pageHistory:
+			s.historySettings(c, a, scroll)
+		case pageMappings:
+			// The preview and its 13-row reference frame stay anchored.
+			// Only the options list inside the mapping view can scroll.
+			settingsContentInsets(ui.Box(c).Fill().MinWidth(0).MinHeight(0)).Children(func() {
+				s.mappingSettings(c, a)
 			})
-		})
-		ui.Box(c).Width(lineWidth).FillHeight().Shrink(0).Background(a.separator)
-		ui.Column(c).Grow(1).Basis(0).FillHeight().MinWidth(0).Children(func() {
-			ui.Box(c).Height(contentHeaderHeight).FillWidth().Shrink(0).DragWindow()
-			ui.Box(c).Grow(1).Basis(0).FillWidth().MinHeight(0).MinWidth(0).Padding(settingsPaneTop, settingsPaneInset, settingsPaneInset, settingsPaneInset).Children(func() {
-				if s.page == pageGeneral {
-					s.generalSettings(c, a)
-					return
-				}
-				if s.page == pageAbout {
-					s.aboutSettings(c, a)
-					return
-				}
-				if s.page == pageMappings {
-					s.mappingSettings(c, a)
-					return
-				}
-				ui.Scroll(c).Fill().Children(func() {
-					ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(func() {
-						switch s.page {
-						case pageDevice:
-							s.deviceSettings(c, a)
-						case pageVoice:
-							s.voiceSettings(c, a)
-						case pagePlugins:
-							s.pluginSettings(c, a)
-						}
-					})
-				})
-			})
-		})
+		case pageDevice:
+			settingsScroll(c, s.page, scroll, func() { s.deviceSettings(c, a) })
+		case pageVoice:
+			s.voiceSettings(c, a, scroll)
+		case pagePlugins:
+			settingsScroll(c, s.page, scroll, func() { s.pluginSettings(c, a) })
+		}
 	})
 }
 
 func (s *shell) deviceSettings(c *ui.Context, a appearance) {
 	settingsGroup(c, a, func() {
 		ui.Row(c).AlignItems(ui.Center).FillWidth().MinHeight(settingsRowHeight).Padding(settingsRowPadding, 0).Children(func() {
-			ui.Text(c, s.activeProfile().Name).FontSize(a.fonts.body).FontWeight(600).Grow(1)
+			ui.Column(c).Grow(1).MinWidth(0).AlignItems(ui.Start).Gap(spaceXS).Children(func() {
+				ui.Text(c, s.activeProfile().Name).FontSize(a.fonts.body).FontWeight(600)
+				s.remoteBatteryIndicator(c, a)
+			})
 			if appButton(c, a, "按键映射", false).Clicked() {
 				s.navigate(pageMappings)
 			}
@@ -132,14 +112,10 @@ func (s *shell) deviceSettings(c *ui.Context, a appearance) {
 		settingsValueRow(c, &a.theme, a.fonts.body, "连接", s.deviceConnectionLabel())
 		sectionLine(c, a)
 		ui.Row(c).FillWidth().MinWidth(0).MinHeight(settingsRowHeight).AlignItems(ui.Center).Justify(ui.End).Gap(spaceSM).Children(func() {
-			if appButton(c, a, "系统权限…", false).Clicked() {
-				s.showPermissionGuide()
-			}
 			if appButton(c, a, "蓝牙设置", false).Clicked() {
 				s.performSetupAction(setupBluetoothConnection)
 			}
-			disabled := s.deviceReadBusy || s.monitor != nil
-			if appButton(c, a, "重新检测", disabled).Clicked() && !disabled {
+			if s.canRetryDeviceDetection() && appButton(c, a, "重试", false).Clicked() {
 				s.detectDevice()
 			}
 		})
@@ -160,7 +136,12 @@ func (s *shell) deviceSettings(c *ui.Context, a appearance) {
 			})
 		}
 		if s.deviceNeedsPermission {
-			ui.Text(c, "授权后，在按键映射中启用遥控器。").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(spaceSM).Children(func() {
+				ui.Text(c, "请在权限设置中授权输入监控").Grow(1).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+				if appButton(c, a, "打开权限设置", false).Clicked() {
+					s.navigate(pagePermissions)
+				}
+			})
 		}
 	})
 	if s.deviceNeedsConnection {
@@ -202,6 +183,10 @@ func (s *shell) deviceConnectionLabel() string {
 	}
 }
 
+func (s *shell) canRetryDeviceDetection() bool {
+	return s.deviceStatus == "检测失败" && !s.deviceReadBusy && s.monitor == nil
+}
+
 func (s *shell) detectDevice() {
 	discover := s.activeDevicePlugin().Discover
 	if discover == nil {
@@ -236,6 +221,12 @@ func (s *shell) detectDevice() {
 				if !result.Supported {
 					s.deviceStatus = "按键格式暂不支持"
 					s.deviceTone = toneWarning
+				}
+			}
+			if err == nil && s.monitor == nil {
+				s.battery.observeDiscovery(result)
+				if result.Count == 1 && result.Supported && !s.battery.available {
+					s.refreshBatteryForVisiblePage()
 				}
 			}
 			s.invalidateDeviceView()

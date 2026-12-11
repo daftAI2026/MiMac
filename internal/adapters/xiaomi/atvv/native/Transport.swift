@@ -1,5 +1,6 @@
 import CoreBluetooth
 import Foundation
+import OSLog
 
 // MiMacATVVTransportCreate starts an already-connected-device GATT transport.
 // It never scans, pairs, or opens the microphone. Callback byte pointers are
@@ -8,7 +9,28 @@ public typealias MiMacATVVEventCallback = @convention(c) (
     UInt64, Int32, Int32, UnsafePointer<UInt8>?, Int32
 ) -> Void
 
-private let atvvServiceUUID = CBUUID(string: "AB5E0001-5A21-4F05-BC7D-AF01F617B664")
+// Per-stream callback timing on the transport's serial queue. These are host
+// arrival times. They do not identify missing packets or audio on the remote.
+struct AudioPacketTiming {
+    private(set) var count = 0
+    private(set) var longestGapMicroseconds: Int64 = -1
+    private var lastArrival: UInt64?
+
+    mutating func received(at uptime: UInt64) {
+        if let previous = lastArrival {
+            longestGapMicroseconds = max(longestGapMicroseconds, Int64((uptime - previous) / 1_000))
+        }
+        count += 1
+        lastArrival = uptime
+    }
+
+    func lastToStopMicroseconds(at uptime: UInt64) -> Int64 {
+        guard let lastArrival else { return -1 }
+        return Int64((uptime - lastArrival) / 1_000)
+    }
+}
+
+let atvvServiceUUID = CBUUID(string: "AB5E0001-5A21-4F05-BC7D-AF01F617B664")
 private let atvvTransmitUUID = CBUUID(string: "AB5E0002-5A21-4F05-BC7D-AF01F617B664")
 private let atvvAudioUUID = CBUUID(string: "AB5E0003-5A21-4F05-BC7D-AF01F617B664")
 private let atvvControlUUID = CBUUID(string: "AB5E0004-5A21-4F05-BC7D-AF01F617B664")
@@ -110,6 +132,10 @@ private final class ATVVTransport: NSObject, CBCentralManagerDelegate, CBPeriphe
     private var capabilitiesRequested = false
     private var pendingWrite: WriteKind?
     private var queuedCloseStream: UInt8?
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.mimac.app", category: "remote-audio")
+    private var audioBytes: UInt64 = 0
+    private var packetTiming = AudioPacketTiming()
+    private var lastLoggedFailure: Int32?
     private var activeStreamID: UInt8?
     private var remoteStopObserved = false
     private var closeRequestedForStream: UInt8?
@@ -299,6 +325,7 @@ private final class ATVVTransport: NSObject, CBCentralManagerDelegate, CBPeriphe
     private func notifyReadyIfComplete() {
         guard !readySent, controlNotifying, audioNotifying, mayAcceptWork, !closing else { return }
         readySent = true
+        Self.logger.notice("Audio notifications ready connection=\(self.handle)")
         // READY means both subscriptions are confirmed. Go still parses the
         // subsequent Control CAPS value before it can arm its ATVV Source.
         emit(.ready)
@@ -323,6 +350,13 @@ private final class ATVVTransport: NSObject, CBCentralManagerDelegate, CBPeriphe
             observeControlBoundaries(data)
             emit(.controlValue, bytes: data)
         } else if characteristic === audio {
+            if let streamID = activeStreamID, !remoteStopObserved, !data.isEmpty {
+                packetTiming.received(at: DispatchTime.now().uptimeNanoseconds)
+                if audioBytes == 0 {
+                    Self.logger.notice("First audio packet connection=\(self.handle) stream_id=\(streamID)")
+                }
+                audioBytes &+= UInt64(data.count)
+            }
             emit(.audioValue, bytes: data)
         }
     }
@@ -330,6 +364,12 @@ private final class ATVVTransport: NSObject, CBCentralManagerDelegate, CBPeriphe
     private func observeControlBoundaries(_ data: Data) {
         guard let opcode = data.first else { return }
         if opcode == 0x00 {
+            if let streamID = activeStreamID, !remoteStopObserved {
+                let reason = data.dropFirst().first.map(Int.init) ?? -1
+                let hostCloseSent = closeSentForStream == streamID
+                let lastToStop = packetTiming.lastToStopMicroseconds(at: DispatchTime.now().uptimeNanoseconds)
+                Self.logger.notice("Remote audio stopped connection=\(self.handle) received_bytes=\(self.audioBytes) stop_reason=\(reason) host_close_sent=\(hostCloseSent) packets=\(self.packetTiming.count) max_packet_gap_us=\(self.packetTiming.longestGapMicroseconds) last_packet_to_stop_us=\(lastToStop) stream_id=\(streamID)")
+            }
             remoteStopObserved = true
             return
         }
@@ -337,6 +377,9 @@ private final class ATVVTransport: NSObject, CBCentralManagerDelegate, CBPeriphe
         // remains responsible for parsing and validating the full protocol.
         guard opcode == 0x04, data.count >= 4 else { return }
         activeStreamID = data[3]
+        audioBytes = 0
+        packetTiming = AudioPacketTiming()
+        Self.logger.notice("Remote audio started connection=\(self.handle) stream_id=\(data[3]) codec=\(data[2])")
         remoteStopObserved = false
         closeRequestedForStream = nil
         closeSentForStream = nil
@@ -493,6 +536,7 @@ private final class ATVVTransport: NSObject, CBCentralManagerDelegate, CBPeriphe
         }
 
         closeDoneSent = true
+        Self.logger.notice("Audio connection closed connection=\(self.handle)")
         let finalCallback = callback
         callback = nil
         let keepAlive = self
@@ -503,6 +547,10 @@ private final class ATVVTransport: NSObject, CBCentralManagerDelegate, CBPeriphe
 
     private func emit(_ event: TransportEvent, status: Int32 = TransportStatus.ok, bytes: Data? = nil) {
         guard let callback else { return }
+        if event == .failure && lastLoggedFailure != status {
+            lastLoggedFailure = status
+            Self.logger.error("Audio transport failure connection=\(self.handle) status=\(status)")
+        }
         guard let bytes, !bytes.isEmpty else {
             callback(context, event.rawValue, status, nil, 0)
             return

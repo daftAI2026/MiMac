@@ -3,6 +3,17 @@ flowchart LR
     coordinator -.-> observation["已接受的设备事件边沿计数\n包含启动前检查失败；不等于动作成功"]
     coordinator --> resolve["解析当前映射或工具动作"]
     resolve --> core["bridge.Core\n冻结唯一动作计划与会话策略"]
+    resolve -.->|按下时已发现可恢复音源故障| recovery
+    resolve -.->|新按压且当前路由因输入法占用失败| busyRetry["复用音频 owner 清理并重新准备一次\n仅等待同一仍按住的手势；不轮询，不重启 HID"]
+    busyRetry --> connection
+    core -.-> deferred["最多一个延后语音手势\n保留原 press token、冻结 Binding；只在原按键仍按住时有效"]
+    connection -.-> readiness["既有 route Changes / 会话 Completion 唤醒协调器"]
+    readiness --> promote{"同一设备代次、工具路径和动作仍有效？\n旧会话已排空且路由资源已就绪？"}
+    deferred --> promote
+    promote -->|是：按原 token 晋升一次| prepare
+    promote -->|仍按住且尚未就绪| deferred
+    deferred -->|松手、取消、设备代次或目标变化| discard["撤销 Core 候选；仅丢弃尚未交给 Runtime 的源"]
+    discard --> source
     core -->|按键效果| keyout["系统按键输出适配器"]
     keyout --> target["当前选定的外部语音工具"]
 
@@ -14,7 +25,10 @@ flowchart LR
     controlService --> readyResources["现有 preparedOwner 发布 Ready；失败保留部分资源待清理"]
     readyResources --> prepare["用户动作后 Core 发出 PrepareSource"]
     prepare --> runtime["audio-session Runtime\n拥有本会话的 Source 和 Sink"]
-    remoteAudio["ATVV 控制/音频通知"] --> source["当前 ATVV Source\n有界 PCM 环形队列"]
+    remoteAudio["ATVV 控制/音频通知"] --> wireOwner["按 START 归属 ATVV 流"]
+    wireOwner --> source["当前 ATVV Source\n有界 PCM 环形队列"]
+    wireOwner -.->|预留未认领且尚无 START| orphan["丢弃无归属音频，继续等待有效 START"]
+    wireOwner -.->|已认领但尚无 START| invalidStart["报音频先于 START，保留故障回执"]
     runtime --> resources["取得连接期已准备的 Source/Sink 租约；校验格式与源健康"]
     resources --> reader["会话唯一 Source.Read 任务"]
     source --> reader
@@ -25,11 +39,15 @@ flowchart LR
     open --> consume["Runtime 消费 FIFO；双门前零输出与观测"]
     stage --> consume
     consume --> pcm["有序 PCM 数据块"]
-    pcm --> sink["配置的 Sink：Apple Speech 或兼容音频路由"]
+    pcm --> sink["配置的 Sink：Apple Speech、Hex 本机识别或兼容音频路由"]
+    sink -.->|虚拟麦输出| epoch["写入恢复时核对队列播放时钟\n已投递音频播完且队列耗尽时，在同一设备上重新开始播放"]
+    sink -.-> startupCheck["已就绪读端暂时空闲：保留首个未接受块并短时复查同一 PID/UID"]
+    startupCheck -->|恢复| sink
+    startupCheck -->|持续停读或路由丢失| continuedCapture
+    sinkPrepare -.-> preroll["预热后同步清空静音；第一块源 PCM 入队后再启动"]
     sink --> targetInput["目标输入路由\n本地 Sink 接受不证明目标已消费"]
     consume -->|合法 EOF 且 Stop 已请求| drain["源停止与 EOF 后，按有限尾部时长排空
 本地 drain 与可选最终转写"]
-    drain --> text["Apple 路由可向按下时捕获的文本目标投递一次"]
 
     source -.-> overflow["ErrSourceQueueFull 时：typed QueueOverflowError\nSnapshot 是冻结的 SourceSnapshot 诊断"]
     wait -.-> waitTrace["可选 I/O 明细跨度：receiver.wait\n不等于收音就绪或 PCM 消费确认"]
@@ -39,14 +57,54 @@ flowchart LR
     core --> snapshot["Core Snapshot 与完整 SessionToken"]
     meter --> projection["Host 语音呈现投影\n仅 Preparing / Capturing / Draining"]
     snapshot --> projection
-    projection --> preference["show_voice_overlay 偏好"]
-    preference --> panel["MyGo 非激活 Panel\n鼠标穿透；可见时请求 30 Hz；实测节拍单列"]
-    panel --> gate{"arm64 macOS 27.0.1 build 26A434？"}
-    gate -->|是| renderer["可选 siriglass 材质\n当前频谱进入 audioMeters 数组"]
+    projection --> preference["voice_presentation 偏好"]
+    preference -->|点阵语音条| dots["当前 token 交流 RMS；Rust 点阵与 MyGo 面板；收起后停帧"]
+    preference -->|语音球| panel["MyGo 非激活 Panel\n鼠标穿透；可见时请求 30 Hz；实测节拍单列"]
+    panel --> gate{"arm64 + macOS26公开API下限？"}
+    gate -->|是| capability{"原生符号、布局与witness兼容？"}
+    capability -->|是| renderer["可选 siriglass 材质\n当前频谱进入 audioMeters 数组"]
+    capability -->|否| unsupported
     gate -->|否| unsupported["不支持：只关闭显示"]
     renderer --> operation{"原生显示调用成功？"}
     operation -->|是| material["呈现当前会话材质"]
     operation -->|否| failure["记录显示故障；音频会话继续"]
 
-    renderer -.-> vendor["后续：厂商语音条接管"]
+    prepare -.->|已开启仅显示 MiMac 提示| vendor["所选输入法录音条：发快捷键前开始观察，确认录音窗后由该会话持有，退出时恢复"]
+    projection -.-> vendor
     renderer -.-> siri["后续：完整 Siri 前景、思考状态与业务语义"]
+
+    ordinaryAudio["日用启动：缺少后端配置时，已验证的兼容端点与受支持的当前工具启用现有 PCM 路由"] --> tool
+    explicitAudio["显式关闭保留快捷键路径"] -.-> resolve
+
+    drain --> completion["同一会话的终止 Completion
+记录源解码、读出、输出接受、采样覆盖率与低能量时长"]
+    runtime -.->|失败且会话已读非空 PCM| completion
+    completion --> rearm{"会话 token、路由连接与代际仍匹配？"}
+    rearm -->|是：仅重置一次预算| recovery["后续源故障可触发一次有界音源重建"]
+    rearm -->|否：未读 PCM、过期或清理失败| spent["预算保持已用；不自动循环"]
+    wait -.-> journal["宿主日志按代际、按压及会话记录读端等待、失败阶段与恢复"]
+
+    prepare -.->|按压已接收| policy["固定本次工具、记录 ID 和保存选项"]
+    policy -.-> history["本机听写记录"]
+    sink -.->|绑定读端提前停止| continuedCapture["豆包、微信：只停向该读端投递，源端持续到物理松键及 EOF"]
+    continuedCapture -->|完整同次音频| completion
+    reader -.->|启用录音保存，完整源结束| history
+    drain -->|Apple / Hex / OpenAI 兼容返回整句| finalTarget["在完成回执入主线程队列前固定当前输入框与选区"]
+    finalTarget --> finalResult["Dispatcher 按 SessionToken 认领唯一整句"]
+    targetInput -.->|原字段在组字结束后逐字确认，只读回执| finalResult
+    completion -.->|正常排空后仍接收同一次的编辑器回执；取消及下一按结束观察| finalResult
+    continuedCapture -.->|完整源 PCM 转写| suffix["已有前缀时，仅同一验证字段、光标紧贴且尾锚唯一才补写后缀"]
+    suffix -->|原字段或锚点无法验证| explicitCopy
+    suffix -->|完整转写| history
+    suffix -.-> finalResult
+    completion -.->|可读字段证实无提交且完整源 PCM| finalResult
+    completion -.->|健康输入法不可观察，只保留真实工具与状态| history
+    completion -.->|外部输入法终端结算，包括无文本| relayReceipt["投递回执：写前阻断、已发未确认、确认落字、剪贴板还原失败"]
+    relayReceipt -.->|固定结果码、原生错误码、匿名字段序号和草稿长度| journal
+    finalResult -->|本次已开启文字保存| history
+    finalResult -->|开了点阵字幕；同一可见会话| finalCaption["本句最终字幕"]
+    finalResult -->|提供器返回整句；当前会话仍拥有投递| checkedWrite["复核已固定的目标与选区后写入一次"]
+    checkedWrite -->|已无可写目标| explicitCopy["菜单栏保留待复制的一句"]
+    history --> panelHistory["主窗口：听写记录（菜单栏快捷入口共用）"]
+    panelHistory -->|滚动接近页尾| olderHistory["按开始时间与记录 ID 读取下一页"]
+    panelHistory -->|录音未转写或只有编辑器回执| localTranscript["主动重新转写更新原条目"]

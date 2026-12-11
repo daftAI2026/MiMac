@@ -43,36 +43,49 @@ type DeviceTransportFactory func(NativeEventHandler) (DeviceTransport, error)
 type DeviceOwner struct {
 	generation uint64
 
-	mu           sync.Mutex
-	closeMu      sync.Mutex
-	transport    DeviceTransport
-	lease        *deviceLease
-	closingLease *deviceLease
-	capabilities []byte
-	capsReady    bool
-	capsChanged  chan struct{}
-	fault        error
-	orphanStream bool
-	closing      bool
-	closed       bool
+	mu                   sync.Mutex
+	closeMu              sync.Mutex
+	transport            DeviceTransport
+	lease                *deviceLease
+	closingLease         *deviceLease
+	nextLease            *deviceLease
+	capabilities         []byte
+	capsReady            bool
+	changed              chan struct{}
+	fault                error
+	orphanStream         bool
+	dropEndedBeforeClaim bool
+	closing              bool
+	closed               bool
 }
 
 type deviceLease struct {
-	key     StreamKey
-	source  *Source
-	closing bool
-	fault   error
+	key        StreamKey
+	source     *Source
+	continuous bool
+	claimed    bool
+	closing    bool
+	fault      error
 }
 
 // NewDeviceOwner creates a connected-device owner. The factory receives the
 // synchronous event callback that must be passed to the native Transport.
 func NewDeviceOwner(generation uint64, factory DeviceTransportFactory) (*DeviceOwner, error) {
+	return newDeviceOwner(generation, factory, false)
+}
+
+func newDeviceOwner(generation uint64, factory DeviceTransportFactory, prepareFirst bool) (*DeviceOwner, error) {
 	if generation == 0 || factory == nil {
 		return nil, ErrInvalidSessionKey
 	}
 	owner := &DeviceOwner{
-		generation:  generation,
-		capsChanged: make(chan struct{}),
+		generation: generation,
+		changed:    make(chan struct{}),
+	}
+	// The live route uses sequential reservations starting at one. Install
+	// the first slot before CoreBluetooth can deliver any new-stream callbacks.
+	if prepareFirst {
+		owner.nextLease = &deviceLease{key: StreamKey{Generation: generation, Session: 1}}
 	}
 	transport, err := factory(owner.handleNativeEvent)
 	if err != nil {
@@ -95,118 +108,127 @@ func NewDeviceOwner(generation uint64, factory DeviceTransportFactory) (*DeviceO
 
 // OpenDeviceOwner opens one native transport and retains it until DeviceOwner.Close.
 func OpenDeviceOwner(generation uint64, libraryPath string) (*DeviceOwner, error) {
-	return NewDeviceOwner(generation, func(handler NativeEventHandler) (DeviceTransport, error) {
+	return newDeviceOwner(generation, func(handler NativeEventHandler) (DeviceTransport, error) {
 		return OpenTransport(libraryPath, handler)
-	})
+	}, true)
 }
 
-// NewSource waits for notification readiness and a valid device CAPS value,
-// then arms one session-scoped source with the exact cached CAPS payload.
-// A pending lease reserves the device while either prerequisite is awaited.
+// NewSource reserves one stream and returns it after notification readiness and
+// valid device CAPS. A stream that began before the reservation is never adopted.
 func (d *DeviceOwner) NewSource(ctx context.Context, key StreamKey) (*SessionSource, error) {
+	return d.newSource(ctx, key, false)
+}
+
+// PrepareSource waits for an existing unleased stream to stop before reserving
+// the next one. Route preparation can therefore stay live through an orphan STOP.
+func (d *DeviceOwner) PrepareSource(ctx context.Context, key StreamKey) (*SessionSource, error) {
+	return d.newSource(ctx, key, true)
+}
+
+func (d *DeviceOwner) newSource(ctx context.Context, key StreamKey, waitForStop bool) (*SessionSource, error) {
 	if d == nil || ctx == nil || key.Generation == 0 || key.Session == 0 {
 		return nil, ErrInvalidSessionKey
 	}
 	if key.Generation != d.generation {
 		return nil, ErrStaleSession
 	}
-	lease := &deviceLease{key: key}
 	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		return nil, ErrDeviceOwnerClosed
+	// An unclaimed stream from an earlier reservation must end before a
+	// different reservation can receive callbacks from this transport.
+	conflictingStream := func() bool {
+		return d.orphanStream || (d.nextLease != nil && d.nextLease.source != nil &&
+			(!waitForStop || d.nextLease.key != key))
 	}
-	if d.closing {
+	for conflictingStream() && waitForStop && !d.closing && !d.closed && d.fault == nil {
+		changed := d.changed
 		d.mu.Unlock()
-		return nil, ErrDeviceOwnerClosing
-	}
-	if d.fault != nil {
-		err := d.fault
-		d.mu.Unlock()
-		return nil, err
-	}
-	if d.orphanStream {
-		d.mu.Unlock()
-		return nil, ErrDeviceOrphanStreamActive
-	}
-	if d.lease != nil {
-		d.mu.Unlock()
-		return nil, ErrDeviceLeaseActive
-	}
-	transport := d.transport
-	if transport == nil {
-		d.mu.Unlock()
-		return nil, ErrDeviceOwnerClosed
-	}
-	d.lease = lease
-	d.mu.Unlock()
-
-	rollback := func(err error) (*SessionSource, error) {
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		d.mu.Lock()
-		if d.lease == lease {
-			d.lease = nil
-			d.signalCapsLocked()
-		}
+	}
+	if err := d.availabilityLocked(); err != nil {
 		d.mu.Unlock()
 		return nil, err
 	}
-
-	if err := transport.Ready(ctx); err != nil {
-		return rollback(err)
-	}
-	capabilities, err := d.waitCapabilities(ctx, lease)
-	if err != nil {
-		return rollback(err)
-	}
-
-	proxy := &leasedStreamTransport{owner: d, lease: lease}
-	source, err := NewSource(key, proxy)
-	if err != nil {
-		return rollback(err)
-	}
-	if err := source.Arm(key, capabilities); err != nil {
-		_ = source.Close()
-		return rollback(err)
-	}
-	session := &SessionSource{source: source, owner: d, lease: lease}
-	d.mu.Lock()
-	if d.lease != lease || d.closing || d.closed || d.fault != nil {
-		err := d.leaseErrorLocked(lease)
-		if d.lease == lease {
-			d.lease = nil
-		}
+	if err := ctx.Err(); err != nil {
 		d.mu.Unlock()
-		_ = source.Close()
 		return nil, err
 	}
-	if d.orphanStream {
-		d.lease = nil
+	if conflictingStream() {
 		d.mu.Unlock()
-		_ = source.Close()
 		return nil, ErrDeviceOrphanStreamActive
 	}
-	lease.source = source
+	lease := &deviceLease{key: key}
+	if waitForStop && d.nextLease != nil && d.nextLease.key == key {
+		lease = d.nextLease
+	}
+	d.nextLease = nil
+	lease.continuous = waitForStop
+	// Bluetooth can deliver AUDIO_START and samples before Ready returns. The
+	// reservation owns those callbacks now. Decode into the usual bounded ring,
+	// but publish nothing until the transport and the device both confirm readiness.
+	if lease.source == nil {
+		d.attachReceiverLocked(lease)
+	}
+	source := lease.source
+	d.lease = lease
+	transport := d.transport
 	d.mu.Unlock()
-	return session, nil
+
+	err := transport.Ready(ctx)
+	if err == nil {
+		err = d.waitCapabilities(ctx, lease)
+	}
+	if err == nil {
+		return &SessionSource{source: source, owner: d, lease: lease}, nil
+	}
+	d.mu.Lock()
+	if d.lease == lease {
+		source.mu.Lock()
+		d.orphanStream = d.orphanStream || (source.started && !source.stopObserved)
+		source.mu.Unlock()
+		d.discardNextLocked()
+		d.nextLease = nil
+		d.lease = nil
+		d.signalChangedLocked()
+	}
+	d.mu.Unlock()
+	_ = source.Close()
+	return nil, err
 }
 
-func (d *DeviceOwner) leaseErrorLocked(lease *deviceLease) error {
-	if d.closed {
+// attachReceiverLocked installs an unpublished receiver for a validated, nonzero
+// reservation. Only the serial native callback writes the decoder and its ring.
+func (d *DeviceOwner) attachReceiverLocked(lease *deviceLease) {
+	lease.source = newStreamSource(lease.key, &leasedStreamTransport{owner: d, lease: lease}, sourceArmed)
+}
+
+func (d *DeviceOwner) expectFollowingLeaseLocked(lease *deviceLease) {
+	if lease.key.Session != ^uint64(0) {
+		d.nextLease = &deviceLease{key: StreamKey{Generation: lease.key.Generation, Session: lease.key.Session + 1}}
+	}
+}
+
+func (d *DeviceOwner) availabilityLocked() error {
+	switch {
+	case d.closed:
 		return ErrDeviceOwnerClosed
-	}
-	if d.closing {
+	case d.closing:
 		return ErrDeviceOwnerClosing
-	}
-	if d.fault != nil {
+	case d.fault != nil:
 		return d.fault
-	}
-	if d.orphanStream {
+	case d.orphanStream:
 		return ErrDeviceOrphanStreamActive
+	case d.lease != nil:
+		return ErrDeviceLeaseActive
+	case d.transport == nil:
+		return ErrDeviceOwnerClosed
+	default:
+		return nil
 	}
-	if d.lease != lease {
-		return ErrSessionLeaseDetached
-	}
-	return ErrDeviceLeaseActive
 }
 
 // SessionSource exposes the existing source contract while making Close a
@@ -219,6 +241,65 @@ type SessionSource struct {
 
 	closeMu sync.Mutex
 	closed  bool
+}
+
+// ClaimPreparedPress marks the transfer from route preparation to a real
+// recording session. A later canceled gesture must never erase this source.
+func (s *SessionSource) ClaimPreparedPress() {
+	if s == nil || s.owner == nil {
+		return
+	}
+	d := s.owner
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.lease == s.lease {
+		s.lease.claimed = true
+		d.dropEndedBeforeClaim = false
+	}
+}
+
+// DiscardUnclaimedPress cuts the audio boundary of a withdrawn gesture.
+// Keep the subscribed device and any source already transferred to Runtime.
+func (d *DeviceOwner) DiscardUnclaimedPress() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed || d.closing {
+		return
+	}
+	d.dropEndedBeforeClaim = true
+	d.discardNextLocked()
+	if current := d.lease; current != nil && !current.claimed && current.fault == nil {
+		d.resetUnclaimedLocked(current)
+	}
+	d.signalChangedLocked()
+}
+
+func (d *DeviceOwner) discardNextLocked() {
+	if next := d.nextLease; next != nil && next.source != nil {
+		d.orphanStream = d.orphanStream || (next.source.started && !next.source.stopObserved)
+		next.source, next.fault = nil, nil
+	}
+}
+
+func (d *DeviceOwner) resetUnclaimedLocked(lease *deviceLease) {
+	s := lease.source
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d.orphanStream = d.orphanStream || (s.started && !s.stopObserved)
+	s.streamData = streamData{state: sourceArmed}
+	s.signalLocked()
+	d.nextLease = nil
+}
+
+// Snapshot exposes the cumulative counters of this lease.
+func (s *SessionSource) Snapshot() SourceSnapshot {
+	if s == nil {
+		return SourceSnapshot{}
+	}
+	return s.source.Snapshot()
 }
 
 func (s *SessionSource) Read(ctx context.Context, dst []int16) (int, error) {
@@ -447,7 +528,7 @@ func (d *DeviceOwner) closeUnrecoverableLease(lease *deviceLease, source *Source
 		d.closing = true
 		d.closingLease = lease
 		d.lease = nil
-		d.signalCapsLocked()
+		d.signalChangedLocked()
 	}
 	transport := d.transport
 	d.mu.Unlock()
@@ -474,7 +555,7 @@ func (d *DeviceOwner) Close() error {
 		d.closingLease = d.lease
 	}
 	d.lease = nil
-	d.signalCapsLocked()
+	d.signalChangedLocked()
 	transport := d.transport
 	d.mu.Unlock()
 	return d.finishClose(transport)
@@ -500,49 +581,39 @@ func (d *DeviceOwner) finishClose(transport DeviceTransport) error {
 
 	d.mu.Lock()
 	d.closed = true
+	d.nextLease = nil
 	d.closingLease = nil
 	d.transport = nil
-	d.signalCapsLocked()
+	d.signalChangedLocked()
 	d.mu.Unlock()
 	return nil
 }
 
-func (d *DeviceOwner) waitCapabilities(ctx context.Context, lease *deviceLease) ([]byte, error) {
+func (d *DeviceOwner) waitCapabilities(ctx context.Context, lease *deviceLease) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	for {
-		d.mu.Lock()
-		if d.fault != nil {
-			err := d.fault
-			d.mu.Unlock()
-			return nil, err
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case d.closed:
+			return ErrDeviceOwnerClosed
+		case d.closing:
+			return ErrDeviceOwnerClosing
+		case lease.fault != nil:
+			return lease.fault
+		case d.lease != lease:
+			return ErrSessionLeaseDetached
+		case d.capsReady:
+			return nil
 		}
-		if d.closed {
-			d.mu.Unlock()
-			return nil, ErrDeviceOwnerClosed
-		}
-		if d.closing {
-			d.mu.Unlock()
-			return nil, ErrDeviceOwnerClosing
-		}
-		if d.lease != lease {
-			d.mu.Unlock()
-			return nil, ErrSessionLeaseDetached
-		}
-		if d.orphanStream {
-			d.mu.Unlock()
-			return nil, ErrDeviceOrphanStreamActive
-		}
-		if d.capsReady {
-			capabilities := append([]byte(nil), d.capabilities...)
-			d.mu.Unlock()
-			return capabilities, nil
-		}
-		changed := d.capsChanged
+		changed := d.changed
 		d.mu.Unlock()
 		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
 		case <-changed:
+		case <-ctx.Done():
 		}
+		d.mu.Lock()
 	}
 }
 
@@ -566,23 +637,48 @@ func (d *DeviceOwner) handleNativeEvent(event NativeEvent) error {
 			}
 			d.capabilities = capabilities.Raw
 			d.capsReady = true
-			d.signalCapsLocked()
+			d.signalChangedLocked()
 			return nil
 		}
-		if d.lease == nil || d.lease.source == nil {
+		if d.orphanStream {
+			return d.handleUnleasedControlLocked(event.Bytes)
+		}
+		if d.receiveNextControlLocked(event.Bytes) {
+			return nil
+		}
+		if d.lease == nil {
 			return d.handleUnleasedControlLocked(event.Bytes)
 		}
 		if err := d.lease.source.HandleControl(d.lease.key, event.Bytes); err != nil {
 			d.lease.fault = err
+			d.signalChangedLocked()
 			return err
+		}
+		if d.lease.source.stopObserved {
+			if d.dropEndedBeforeClaim && !d.lease.claimed {
+				d.resetUnclaimedLocked(d.lease)
+			} else if d.lease.continuous {
+				d.expectFollowingLeaseLocked(d.lease)
+			}
 		}
 		return nil
 	case NativeEventAudioValue:
-		if d.lease == nil || d.lease.source == nil {
+		if d.orphanStream {
 			return nil
 		}
-		if err := d.lease.source.HandleAudio(d.lease.key, event.Bytes); err != nil {
-			d.lease.fault = err
+		if next := d.nextLease; next != nil && next.source != nil {
+			if next.fault == nil {
+				next.fault = next.source.handleAudio(next.key, event.Bytes, true)
+			}
+			return nil
+		}
+		lease := d.lease
+		if lease == nil {
+			return nil
+		}
+		if err := lease.source.handleAudio(lease.key, event.Bytes, lease.continuous && !lease.claimed); err != nil {
+			lease.fault = err
+			d.signalChangedLocked()
 			return err
 		}
 		return nil
@@ -595,6 +691,31 @@ func (d *DeviceOwner) handleNativeEvent(event NativeEvent) error {
 	}
 }
 
+// The current lease may still be draining after its wire STOP. Deliver a
+// subsequent START to the next reservation, preserving both streams' prefixes.
+func (d *DeviceOwner) receiveNextControlLocked(raw []byte) bool {
+	next := d.nextLease
+	if next == nil {
+		return false
+	}
+	control, err := ParseControl(raw)
+	if next.source == nil {
+		if err != nil || (control.Kind != ControlAudioStart && control.Kind != ControlAudioSync) {
+			return false
+		}
+		d.attachReceiverLocked(next)
+	}
+	if err == nil && control.Kind == ControlAudioStop {
+		// A complete, still unclaimed stream cannot belong to a later press.
+		next.source = nil
+		next.fault = nil
+		d.signalChangedLocked()
+	} else if next.fault == nil {
+		next.fault = next.source.HandleControl(next.key, raw)
+	}
+	return true
+}
+
 func (d *DeviceOwner) recordFaultLocked(err error) error {
 	if d.fault == nil {
 		d.fault = err
@@ -605,7 +726,7 @@ func (d *DeviceOwner) recordFaultLocked(err error) error {
 			d.lease.source.fail(d.fault)
 		}
 	}
-	d.signalCapsLocked()
+	d.signalChangedLocked()
 	return d.fault
 }
 
@@ -623,23 +744,23 @@ func (d *DeviceOwner) handleUnleasedControlLocked(raw []byte) error {
 			return d.recordFaultLocked(ErrDeviceOrphanStreamActive)
 		}
 		d.orphanStream = true
-		d.signalCapsLocked()
+		d.signalChangedLocked()
 	case ControlAudioStop:
 		if d.orphanStream {
 			d.orphanStream = false
-			d.signalCapsLocked()
+			d.signalChangedLocked()
 		}
 	}
 	return nil
 }
 
-func (d *DeviceOwner) signalCapsLocked() {
-	if d.capsChanged == nil {
-		d.capsChanged = make(chan struct{})
+func (d *DeviceOwner) signalChangedLocked() {
+	if d.changed == nil {
+		d.changed = make(chan struct{})
 		return
 	}
-	close(d.capsChanged)
-	d.capsChanged = make(chan struct{})
+	close(d.changed)
+	d.changed = make(chan struct{})
 }
 
 type leasedStreamTransport struct {
@@ -698,7 +819,7 @@ func (t *leasedStreamTransport) Close() error {
 		}
 	}
 	t.owner.lease = nil
-	t.owner.signalCapsLocked()
+	t.owner.signalChangedLocked()
 	return nil
 }
 

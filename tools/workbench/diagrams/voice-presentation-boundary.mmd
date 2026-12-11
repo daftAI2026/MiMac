@@ -13,16 +13,42 @@ flowchart TD
     snapshot --> match["完整 SessionToken 匹配；仅取新鲜频带（≤100 ms），读取时平滑"]
     meter --> match
     spectrum --> match
-    phase --> frame["voiceOverlayFrame：phase + 当前频谱快照"]
+    phase --> frame["voiceOverlayFrame：可见性/标签/录音与所有权 + 当前频谱快照"]
     match --> frame
     idle --> frame
 
-    preference["show_voice_overlay：默认开启的持久偏好"] --> enabled{"显示偏好开启？"}
+    tool["当前语音工具"] --> promptCapability{"声明自带语音提示窗？"}
+    promptCapability -->|是| nativeStyle["自带窗族：语音球 / 点阵 / 跟随工具"]
+    promptCapability -->|否| directStyle["无自带窗族：点阵（默认）/ 语音球"]
+    legacyStyle["旧单字段：本地样式由两族继承；跟随工具时直连落到点阵"] --> nativeStyle
+    legacyStyle --> directStyle
+    nativeStyle --> effectiveStyle["读取当前能力族的记忆样式"]
+    directStyle --> effectiveStyle
+    effectiveStyle --> preference["听写与语音页：仅展示适用选项，修改只保存当前族"]
+    effectiveStyle --> enabled{"语音提示插件已启用？"}
+    effectiveStyle --> status["插件页摘要读取同一能力族，入口指向听写与语音页"]
+    enabled -.-> status
     frame --> enabled
-    enabled -->|否| hidden["隐藏并停止频谱分析；丢弃部分窗口"]
-    enabled -->|是| panel["MyGo Panel：ShowInactive、鼠标穿透、仅可见时 30 Hz"]
-    panel --> gate{"仅 arm64 macOS 27.0.1 build 26A434？"}
-    gate -->|是| renderer["siriglass：显示倍率×5一次 → 原生 audioMeters 数组入口"]
+    enabled -->|否| hidden["关闭 MiMac 面板和频谱分析"]
+    hidden --> toolDisplay["语音工具自行决定是否显示原生提示"]
+    enabled -->|语音球| panel["工作区底部语音球：收音时最多 30 Hz，等待期停止采样"]
+    enabled -->|点阵语音条| dots["读取当前会话去除直流偏置的最新 RMS"]
+    panel --> panelPolicy["语音球、点阵与字幕共用 MyGo 非激活、全 Space、全屏辅助与鼠标穿透面板"]
+    dots --> panelPolicy
+    dots --> firstPaint["透明上屏，当次首帧绘制后显现"]
+    dots --> placement["持久位置：顶部（默认）或底部；底部点阵在 Dock 上方保留 24 pt 间距"]
+    placement --> motion["收音随音量；直连识别排空进入变窄的 Processing 动效"]
+    motion -->|外部输入法松键| neutral
+    motion -->|空结果、取消或仅保留待复制文本| neutral["中性退场"]
+    motion --> rest["准备期和降低动态效果的排空在静态过渡后停帧"]
+    neutral --> exitModel["主线程同步终止点阵模型，再独立于绘制推进退场帧"]
+    exitModel --> orderOut["中性路径用短透明度过渡；模型和字幕结束后隐藏面板"]
+    orderOut --> nativeOrderOut["MyGo 负责撤窗；点阵关闭 AppKit 自动窗口动画"]
+    motion -->|确认交付或失败| outcome["下一模型帧呈现终态"]
+    panel --> gate{"arm64 + macOS26公开API下限？"}
+    gate -->|是| capability{"原生符号、布局与witness兼容？"}
+    capability -->|是| renderer["siriglass：显示倍率×5一次 → 原生 audioMeters 数组入口"]
+    capability -->|否| unsupported
     gate -->|否| unsupported["不支持：仅关闭呈现"]
     renderer --> operation{"创建 / 更新 / 关闭成功？"}
     operation -->|是| material["显示当前会话材质"]
@@ -31,5 +57,98 @@ flowchart TD
     unsupported --> audio
     failure --> audio
 
-    vendor["厂商语音条接管"] -.-> future["未来：逐工具接入业务语义与前景状态"]
+    vendor["更多输入法的独占提示"] -.-> future["后续按各工具的实窗行为接入"]
     siri["完整 Siri 前景、personality / thinking 与频带语义"] -.-> future
+
+    explicit["Core纯投影的录音与所有权；浮动适配器指定island"] --> nativeEdges["思考边与录音/控制权合取门分别观察；初始值不重放"]
+    frame --> controls["仅状态变化调用既有JSON入口；token替换/隐藏清观察基线"]
+    controls --> explicit
+    renderer --> arrays["频谱仍走固定SoA帧接口；保持控制输入"]
+    nativeEdges --> exitGate{"录音/控制权门刚关闭？"}
+    exitGate -->|是| exitScene{"显式island场景且未Reduce Motion？"}
+    exitScene -->|是| resetAnimated["人格与X/Y同退出弹簧；0.3 / 0.8；不延迟Y"]
+    exitScene -->|否| reset["清思考人格；X/Y同事务直接复位"]
+    exitGate -->|否| thinkEdge["只在新思考边采样门控；恢复控制权不补播"]
+    reset --> material
+    resetAnimated --> material
+    target["未来：可靠目标思考反馈；当前未知保持false"] -.-> thinkEdge
+
+    dots --> captionPref{"点阵字幕已开启，且存在有效 Core 会话？"}
+    captionPref -->|Apple / Hex / OpenAI 兼容| providerPartial["音频会话获准时绑定 token，首帧前即可接收草稿"]
+    captionPref -->|外部音频路由的普通听写| markedWatch["DictationRelay：按本次 token 观察当前可编辑字段的组字与焦点"]
+    markedWatch -->|新预编辑文字| imeDraft["当前会话的临时字幕"]
+    markedWatch -->|焦点离开或标记区清空| clearCaption["立即清空字幕"]
+    providerPartial --> caption["屏幕内侧的非激活字幕窗：顶部点阵下方、底部点阵上方"]
+    imeDraft --> caption
+    captionPref -->|已接管输入上下文| slotDraft["接收槽确认段与预编辑优先"]
+    slotDraft --> caption
+    slotDraft -->|尚无槽草稿且启用本机补充| localCaption
+    slotDraft -->|接收槽中断| clearCaption
+    caption --> panelPolicy
+    caption --> firstPaint
+    caption --> captionPacing["不重复提交相同文本、位置与透明度；淡出到期停止刷新"]
+    markedWatch -->|组字为空或无法读取，且启用了本机补充| knownField{"同一可编辑字段，且未进入安全输入？"}
+    knownField -->|是| localCaption["本机识别器逐次接手；收尾期间下一按保留有界 PCM，仅输出本次临时字幕"]
+    knownField -->|资格未确认或失焦| clearCaption
+    clearCaption --> freshDraft["资格恢复后使用新草稿"]
+    localCaption -. 有组字时优先显示原生草稿 .-> imeDraft
+    localCaption -->|同框或切至可验证的普通输入框，沿用本句音频| caption
+    localCaption -->|密码框或资格不明| clearCaption
+    clearCaption --> retireDraft["丢弃两种草稿并退役本次已启用的本机识别器；再次核实焦点后只接收新组字"]
+    clearCaption --> caption
+    caption --> releaseCaption["外部输入法松键清草稿、点阵退场，定稿结算不重开字幕；直连同 token 定稿更新字幕"]
+    directResult["Apple / Hex / OpenAI 兼容转写整句"] --> ownedResult["Dispatcher 接收唯一 final，分发字幕、可选历史和当前目标"]
+    ownedResult --> releaseCaption
+    markedWatch -.->|豆包 / 微信普通听写| imeOwnsText["当前由输入法提交；宿主只将可核实的编辑回执交给本句"]
+    ownedResult --> copy{"本按已松开，开启保留剪贴板且仍为最新一次？"}
+    imeOwnsText -.->|可核实的本句编辑回执| copy
+    copy -->|是且尚未复制| clipboard["最终文字留在剪贴板；正常落字和历史分别处理"]
+    imeOwnsText -->|松键后的编辑回执和转写兜底继续结算| verifiedHistory
+    markedWatch -.->|明确停读或可读字段证实无提交；有完整 PCM| faultText["兜底结果标明识别器"]
+    faultText --> ownedResult
+    faultText --> finalFocus["明确停读且原有编辑证据无歧义，可重新绑定定稿时的新焦点"]
+    finalFocus --> pasteTarget["直接写入不可用时，确认普通外部窗口、非安全编辑焦点和发键许可"]
+    pasteTarget --> pasteOnce["一次 Cmd+V；按剪贴板租约还原并核对目标实际变化"]
+    markedWatch -.->|健康黑盒编辑器| noText["未回传原文，交付观察到期结束"]
+    imeOwnsText --> verifiedHistory["按本次 token 保存已核实回执，下一按可独立开始"]
+    markedWatch -.->|已有完整组字；切回同一字段| checkOriginal["松键后仅核对已知范围、原文和光标"]
+    checkOriginal -->|一致| verifiedHistory
+    controls --> grouping["听写与语音页的语音提示区选择样式；点阵可选择位置"]
+    material --> localReady["本地提示可用"]
+    dots --> localReady
+    localReady --> exclusive["按当前偏好，由已选工具处理自己的录音条"]
+    exclusive --> nextShortcut["发键前解析回执路径并准备基线和观察器；发键成功即按 token 调度发现，再写发键回执"]
+    nextShortcut --> externalBar["已选工具：豆包输入法"] --> baseline["核对建窗通知，初始 600 ms 有界采样，回执记录实际发现耗时"]
+    baseline -->|限时到且 ctx 有会话结束信号| lateWait["暂停轮询，只等待同一输入法的 AX 通知或会话结束"]
+    lateWait -->|AXWindowCreated| lateClassify["立即复核通知携带的原 AX 元素；符合唯一离屏分类则直接建立 lease"]
+    lateClassify -->|豆包同一 AX 元素与 CG 窗号已配对，仅 AXChildren 未就绪| lateChildren["会话结束前有界复核同一窗，最多 600 ms"]
+    lateChildren -->|分类通过| park
+    lateChildren -->|超时或身份变化| baseline
+    lateChildren -->|会话结束| leave
+    lateClassify -->|未命中或仍需 CG / AX 收敛| baseline
+    lateClassify -->|首次确认唯一且布局匹配| park["暂移录音条；待原窗收起再复位，关开关时恢复"]
+    lateWait -->|会话结束或通知流关闭| leave
+    baseline -->|Background context 或无通知观察器；固定限时到期| leave
+    nextShortcut -->|微信| wx["本会话预先核对微信进程、编辑器前台和窗口"]
+    wx --> wxExisting["排除基线可见窗与活跃租约；记录已有 ID 供预绘制检查"]
+    wxExisting --> created["建窗通知优先；可见窗号差集分类只读且可过期"]
+    created --> wxPoll["前 600 ms 每 4 ms 采样；之后每 20 ms 至 800 ms 停止"]
+    wxPoll -->|当前会话仍有效| lateWait
+    created -->|唯一录音窗，仍是外部应用持有焦点| wxPark["精确 CG 与 AX 几何核对原位；写前复核窗口成员、前台与进程"]
+    park --> maintain["会话 worker：保留已绑定 AX 元素、PID、CG 窗号及层级"]
+    wxPark --> firstWrite["当前会话独占写入；位置读回确认后注册观察器并立即复核布局"]
+    firstWrite --> maintain
+    maintain --> repark["AX 移动或尺寸变化优先；250 ms 单窗 CG 复检覆盖静默重显"]
+    repark -->|绑定查询后按最新会话阶段判定布局| hideAgain["将符合该阶段布局的同一录音窗再次移出"]
+    hideAgain --> maintain
+    maintain -.-> timing["会话收尾统一输出单调微秒分段回执"]
+    repark -->|完成态约 16.7 ms 检查到同窗已知布局| hideAgain
+    repark -->|AX 撤窗通知或 CG 持续离屏| releaseParked["结束观察并释放租约"]
+    repark -->|显式取消| releaseParked
+    repark -->|使用位置恢复的适配器且连续离屏| restore["写入前再次确认离屏与停放位置，再归还原位"]
+    repark -->|身份变化或不支持的布局| releaseLease["停止重停放；不覆盖外部位置"]
+    imeOwnsText -->|旧框正文可核实且焦点已切换| moveVerified["按已观察组字和 UTF-16 插入范围核对；点击改光标不抹除正文证据"]
+    moveVerified -->|原框可撤销且目标仍有效| ownedResult
+    created -->|基线可见窗、租约被占用、输入法持有焦点或身份不明| leave
+    exclusive -->|其他工具| leave
+    baseline -->|候选窗或匹配不确定| leave["保留原窗"]

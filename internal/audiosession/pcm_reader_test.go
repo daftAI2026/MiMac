@@ -474,3 +474,13 @@ func (s *sinkStub) snapshotWrites() []int16 {
 var _ Source = (*orderedFaultSource)(nil)
 var _ Sink = (*firstWriteBarrierSink)(nil)
 var _ SessionSink = (*blockingSessionTestSink)(nil)
+
+func TestR7LongestQuietRunStraddlesReads(t *testing.T) {
+	reader := startupReader{session: &resource{}}
+	reader.measureQuietPCM([]int16{100, 0, -32})
+	reader.measureQuietPCM([]int16{32, 0, -32768, 1})
+	reader.measureQuietPCM([]int16{0, 100})
+	if got := reader.session.longestQuietSamples.Load(); got != 4 {
+		t.Fatalf("longest quiet run = %d, want 4", got)
+	}
+}

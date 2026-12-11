@@ -29,19 +29,22 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 	frameHeight := mappingReferenceFrameHeight(a.fonts.caption, rowHeight)
 	ui.Row(c).Fill().MinWidth(0).AlignItems(ui.Start).Gap(windowInset).Children(func() {
 		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Height(frameHeight).MaxHeightPercent(100).MinHeight(0).Role(ui.RoleGroup).Label("遥控器预览").Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			if len(s.deviceProfiles) > 1 {
-				appMenuButton(c, a, profile.Name, false, s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize), func(menu *ui.Menu) {
-					for _, plugin := range s.deviceProfiles {
-						if menu.Item(plugin.Profile.Name).Checked(plugin.Profile.ID == profile.ID).Chosen() {
-							if err := s.selectDeviceProfile(plugin.Profile.ID); err != nil {
-								s.mappingError = "请先松开按键并停用当前设备"
+			ui.Column(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
+				if len(s.deviceProfiles) > 1 {
+					appMenuButton(c, a, profile.Name, false, s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize), func(menu *ui.Menu) {
+						for _, plugin := range s.deviceProfiles {
+							if menu.Item(plugin.Profile.Name).Checked(plugin.Profile.ID == profile.ID).Chosen() {
+								if err := s.selectDeviceProfile(plugin.Profile.ID); err != nil {
+									s.mappingError = "请先松开按键并停用当前设备"
+								}
 							}
 						}
-					}
-				}).FillWidth().MinWidth(0)
-			} else {
-				ui.Text(c, profile.Name).FillWidth().TextAlign(ui.Center).FontSize(a.fonts.body).FontWeight(600)
-			}
+					}).FillWidth().MinWidth(0)
+				} else {
+					ui.Text(c, profile.Name).FillWidth().TextAlign(ui.Center).FontSize(a.fonts.body).FontWeight(600)
+				}
+				s.remoteBatteryIndicator(c, a)
+			})
 			ui.Column(c).Grow(1).Basis(0).FillWidth().MinHeight(0).AlignItems(ui.Center).Justify(ui.Center).Role(ui.RoleGroup).Label("遥控器展示区").Children(func() {
 				s.remoteModel(c, a, profile)
 			})
@@ -170,44 +173,23 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 }
 
 func (s *shell) mappingVoiceSelection(c *ui.Context, a appearance, active []*voiceTool, width, height float32) {
-	switch len(active) {
-	case 0:
+	if len(active) == 0 {
 		button := appButton(c, a, "选择语音工具", false).Label("选择语音工具").Width(width).MinHeight(height).Padding(controlInset, spaceSM)
 		if button.Clicked() {
 			s.endShortcutRecording()
 			s.showPage(pageVoice)
 		}
-	case 1:
-		tool := active[0]
-		if tool.id == s.currentVoiceTool {
-			if tool.requiredInputSource == nil {
-				ui.Text(c, tool.name).FontSize(a.fonts.body).Width(width).MinHeight(height)
-				return
-			}
-			button := ui.ButtonBase(c).Label("重新选择：" + tool.name).
-				Width(width).MinHeight(height).Padding(0).FocusRing(false).Justify(ui.Start).AlignItems(ui.Center)
-			button.Children(func() { ui.Text(c, tool.name).FontSize(a.fonts.body) })
-			if button.Clicked() && !s.toolLoadFailed {
+		return
+	}
+	appMenuButton(c, a, s.voiceSelectionLabel(), s.toolLoadFailed, s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize), func(menu *ui.Menu) {
+		for _, tool := range active {
+			item := menu.Item(tool.name).Checked(tool.id == s.currentVoiceTool)
+			reselectCurrent := tool.id == s.currentVoiceTool && tool.requiredInputSource != nil
+			if item.Chosen() && (tool.id != s.currentVoiceTool || reselectCurrent) && !s.toolLoadFailed {
 				s.chooseMappingVoiceTool(c, tool)
 			}
-			return
 		}
-		button := appButton(c, a, "使用", s.toolLoadFailed).Label("使用："+tool.name).
-			Width(width).MinHeight(height).Padding(controlInset, spaceSM)
-		if button.Clicked() && !s.toolLoadFailed {
-			s.chooseMappingVoiceTool(c, tool)
-		}
-	default:
-		appMenuButton(c, a, s.voiceSelectionLabel(), s.toolLoadFailed, s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize), func(menu *ui.Menu) {
-			for _, tool := range active {
-				item := menu.Item(tool.name).Checked(tool.id == s.currentVoiceTool)
-				reselectCurrent := tool.id == s.currentVoiceTool && tool.requiredInputSource != nil
-				if item.Chosen() && (tool.id != s.currentVoiceTool || reselectCurrent) && !s.toolLoadFailed {
-					s.chooseMappingVoiceTool(c, tool)
-				}
-			}
-		}).Label("选择语音工具").Width(width).MinHeight(height).Padding(controlInset, spaceSM)
-	}
+	}).Label("选择语音工具").Width(width).MinHeight(height).Padding(controlInset, spaceSM)
 }
 
 func (s *shell) chooseMappingVoiceTool(c *ui.Context, tool *voiceTool) {
@@ -323,24 +305,39 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 		}
 	}
 	pluginSection := func(title string, cards ...func()) {
-		if len(cards) == 0 {
-			return
+		if len(cards) > 0 {
+			settingsSection(c, a, title, false, cards...)
 		}
-		ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
-			ui.Text(c, title).FontSize(a.fonts.body).FontWeight(600).
-				Padding(0, settingsRowInset).Role(ui.RoleHeading).Level(2)
-			settingsColumns(c, cards...).Role(ui.RoleGroup).Label(title + "列表")
-		})
 	}
 
 	coreStatus := "未启用"
 	if s.plugins != nil && s.plugins.Active(corePlugin) {
 		coreStatus = "运行中"
 	}
-	pluginSection("系统插件",
+	displayStatus := "暂不可用"
+	if !s.preferencesState.loadFailed {
+		switch s.preferencesState.value.voicePresentationForTool(s.selectedVoiceTool()) {
+		case voicePresentationMiMacSphere:
+			if s.voicePresentationActive() && s.voiceOverlay.err == nil {
+				displayStatus = "MiMac 语音球"
+			}
+		case voicePresentationDotBar:
+			if s.voicePresentationActive() && s.voiceOverlay.err == nil {
+				displayStatus = "点阵语音条"
+			}
+		case voicePresentationFollowTool:
+			displayStatus = "跟随语音工具"
+		}
+	}
+	settingsSection(c, a, "系统插件", true,
 		pluginCard("按键核心", coreStatus, nil, func() {
 			if appButton(c, a, "按键映射", false).Clicked() {
 				s.navigate(pageMappings)
+			}
+		}),
+		pluginCard("语音提示", displayStatus, nil, func() {
+			if appButton(c, a, "听写与语音设置", false).Clicked() {
+				s.navigate(pageDictation)
 			}
 		}),
 	)
@@ -368,7 +365,7 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 	for _, kind := range []voiceToolKind{voiceInputMethod, voiceRecognition, voiceApplication} {
 		cards := make([]func(), 0, len(s.tools))
 		for _, tool := range s.tools {
-			if tool.kind != kind || !s.voicePluginVisible(tool) {
+			if voiceToolSettingsKind(tool) != kind || !s.voicePluginVisible(tool) {
 				continue
 			}
 			cards = append(cards, pluginCard(tool.name, voiceToolStatus(tool), tool, func() {
