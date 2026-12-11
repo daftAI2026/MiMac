@@ -18,6 +18,7 @@ type fakeQueue struct {
 	pauses, primes                                                                        int
 	timelineResets                                                                        int
 	timelineExhausted                                                                     bool
+	timelineResetStops                                                                    bool
 	timelineResetErr                                                                      error
 	stops                                                                                 []bool
 	running                                                                               bool
@@ -98,7 +99,9 @@ func (q *fakeQueue) ResetIfTimelineExhausted() (bool, error) {
 	if q.timelineExhausted {
 		q.timelineResets++
 		q.timelineExhausted = false
-		q.running = false
+		if q.timelineResetStops {
+			q.running = false
+		}
 		return true, nil
 	}
 	return false, nil
@@ -192,23 +195,34 @@ func TestSinkResetsOnlyAfterAllBuffersReturnAndClockIsExhausted(t *testing.T) {
 		}
 	})
 
-	t.Run("clock exhausted", func(t *testing.T) {
-		s, q := testSink(t)
-		first := []int16{1, 2, 3}
-		if err := s.TryWrite(first); err != nil {
-			t.Fatal(err)
-		}
-		q.returned(q.slots[0])
-		q.timelineExhausted = true
-		second := []int16{4, 5}
-		if err := s.TryWrite(second); err != nil {
-			t.Fatal(err)
-		}
-		if q.timelineResets != 1 || q.starts != 2 || len(q.pcm) != 2 ||
-			!reflect.DeepEqual(q.pcm[0], first) || !reflect.DeepEqual(q.pcm[1], second) {
-			t.Fatalf("resets=%d starts=%d PCM=%v, want one same-queue reset and both blocks", q.timelineResets, q.starts, q.pcm)
-		}
-	})
+	for _, test := range []struct {
+		name       string
+		stopped    bool
+		wantStarts int
+	}{
+		{name: "reset while running", wantStarts: 1},
+		{name: "reset leaves queue stopped", stopped: true, wantStarts: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, q := testSink(t)
+			first := []int16{1, 2, 3}
+			if err := s.TryWrite(first); err != nil {
+				t.Fatal(err)
+			}
+			q.returned(q.slots[0])
+			q.timelineExhausted = true
+			q.timelineResetStops = test.stopped
+			second := []int16{4, 5}
+			if err := s.TryWrite(second); err != nil {
+				t.Fatal(err)
+			}
+			if q.timelineResets != 1 || q.starts != test.wantStarts || len(q.stops) != 0 ||
+				!reflect.DeepEqual(q.pcm, [][]int16{first, second}) {
+				t.Fatalf("resets=%d starts=%d stops=%v PCM=%v, want one reset, %d starts and both blocks",
+					q.timelineResets, q.starts, q.stops, q.pcm, test.wantStarts)
+			}
+		})
+	}
 
 	t.Run("outstanding old buffer", func(t *testing.T) {
 		s, q := testSink(t)

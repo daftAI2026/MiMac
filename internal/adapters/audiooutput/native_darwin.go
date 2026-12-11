@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -18,6 +19,7 @@ import (
 const (
 	cfStringEncodingUTF8          uint32 = 0x08000100
 	audioTimeStampSampleTimeValid uint32 = 1 << 0
+	minTimelineResetEnqueueGap           = 32 * time.Millisecond
 
 	audioFormatLinearPCM             uint32 = 0x6c70636d // 'lpcm'
 	audioFormatFlagIsSignedInteger   uint32 = 1 << 2
@@ -79,6 +81,7 @@ type audioQueueAPI struct {
 	start          func(uintptr, uintptr) int32
 	pause          func(uintptr) int32
 	stop           func(uintptr, bool) int32
+	reset          func(uintptr) int32
 	getCurrentTime func(uintptr, uintptr, *audioTimeStamp, *uint8) int32
 	dispose        func(uintptr, bool) int32
 	setProperty    func(uintptr, uint32, unsafe.Pointer, uint32) int32
@@ -121,6 +124,7 @@ func loadAudioQueueAPI() (*audioQueueAPI, error) {
 			{audioToolbox, &a.start, "AudioQueueStart"},
 			{audioToolbox, &a.pause, "AudioQueuePause"},
 			{audioToolbox, &a.stop, "AudioQueueStop"},
+			{audioToolbox, &a.reset, "AudioQueueReset"},
 			{audioToolbox, &a.getCurrentTime, "AudioQueueGetCurrentTime"},
 			{audioToolbox, &a.dispose, "AudioQueueDispose"},
 			{audioToolbox, &a.setProperty, "AudioQueueSetProperty"},
@@ -229,6 +233,8 @@ type darwinNativeQueue struct {
 	framesPerBuffer int
 	timelineBase    float64
 	timelineFrames  uint64
+	lastEnqueueAt   time.Time
+	now             func() time.Time
 	buffers         [bufferCount]*audioQueueBuffer
 	queued          [bufferCount]atomic.Bool
 	returnBuffer    func(slot int)
@@ -264,6 +270,7 @@ func openNativeWithAPI(config Config, returnBuffer func(slot int), api *audioQue
 		api:             api,
 		framesPerBuffer: framesPerBuffer,
 		returnBuffer:    returnBuffer,
+		now:             time.Now,
 	}
 	token, err := registerNativeQueue(queue)
 	if err != nil {
@@ -377,13 +384,13 @@ func (d *darwinNativeQueue) Enqueue(slot int, pcm []int16) error {
 		return fmt.Errorf("audiooutput: AudioQueueEnqueueBuffer slot=%d status=%d", slot, status)
 	}
 	d.timelineFrames += uint64(len(pcm))
+	d.lastEnqueueAt = d.now()
 	return nil
 }
 
-// ResetIfTimelineExhausted starts a new sample-time epoch only after all
-// application buffers have returned and AudioQueue's playback clock has moved
-// beyond the last submitted PCM by one native buffer. The clock threshold is
-// measured from the queue itself; this method never sleeps or inserts silence.
+// ResetIfTimelineExhausted recovers playback in place after a gap in writes.
+// Require every buffer to have returned and the playback clock to be one
+// buffer past the submitted PCM before resetting the playback schedule.
 func (d *darwinNativeQueue) ResetIfTimelineExhausted() (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -392,6 +399,9 @@ func (d *darwinNativeQueue) ResetIfTimelineExhausted() (bool, error) {
 	}
 	if d.stopRequested {
 		return false, errors.New("audiooutput: queue is stopping")
+	}
+	if d.timelineFrames == 0 || d.now().Sub(d.lastEnqueueAt) < minTimelineResetEnqueueGap {
+		return false, nil
 	}
 	for slot := range d.queued {
 		if d.queued[slot].Load() {
@@ -415,7 +425,12 @@ func (d *darwinNativeQueue) ResetIfTimelineExhausted() (bool, error) {
 	if current.sampleTime < expectedEnd+float64(d.framesPerBuffer) {
 		return false, nil
 	}
-	return true, d.stopForReuseLocked()
+	if status := d.api.reset(d.queue); status != 0 {
+		return false, fmt.Errorf("audiooutput: AudioQueueReset status=%d", status)
+	}
+	d.timelineBase = current.sampleTime
+	d.timelineFrames = 0
+	return true, nil
 }
 
 // FinishPreparation discards the preflight PCM before the target can start

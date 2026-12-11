@@ -5,37 +5,39 @@ package audiooutput
 import (
 	"math"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 	"unsafe"
 )
 
 type fakeAudioQueueAPI struct {
-	api                                    *audioQueueAPI
-	queue                                  *darwinNativeQueue
-	storage                                [bufferCount][]int16
-	buffers                                [bufferCount]*audioQueueBuffer
-	allocations, failAllocation, disposals int
-	disposeStatus                          int32
-	primeStatus, pauseStatus, startStatus  int32
-	stopStatus, currentTimeStatus          int32
-	primeFrames                            uint32
-	primeCalls, pauseCalls, startCalls     int
-	stopCalls, currentTimeCalls            int
-	events                                 []string
-	returnedRefs                           []uintptr
-	format                                 audioStreamBasicDescription
-	boundUID                               uintptr
-	routeSame                              bool
-	converter                              uint32
-	running                                uint32
-	currentSampleTime                      float64
-	currentTimeFlags                       uint32
-	resetClockOnStop                       bool
+	api                                        *audioQueueAPI
+	queue                                      *darwinNativeQueue
+	storage                                    [bufferCount][]int16
+	buffers                                    [bufferCount]*audioQueueBuffer
+	allocations, failAllocation, disposals     int
+	disposeStatus                              int32
+	primeStatus, pauseStatus, startStatus      int32
+	stopStatus, resetStatus, currentTimeStatus int32
+	primeFrames                                uint32
+	primeCalls, pauseCalls, startCalls         int
+	stopCalls, resetCalls, currentTimeCalls    int
+	events                                     []string
+	returnedRefs                               []uintptr
+	format                                     audioStreamBasicDescription
+	boundUID                                   uintptr
+	routeSame                                  bool
+	converter                                  uint32
+	running                                    uint32
+	currentSampleTime                          float64
+	currentTimeFlags                           uint32
+	lastStopImmediate                          bool
 }
 
 func newFakeAudioQueueAPI(t *testing.T) *fakeAudioQueueAPI {
 	t.Helper()
-	f := &fakeAudioQueueAPI{failAllocation: -1, routeSame: true, currentTimeFlags: audioTimeStampSampleTimeValid, resetClockOnStop: true}
+	f := &fakeAudioQueueAPI{failAllocation: -1, routeSame: true, currentTimeFlags: audioTimeStampSampleTimeValid}
 	f.api = &audioQueueAPI{
 		newOutput: func(format *audioStreamBasicDescription, cb, user, runloop, mode uintptr, flags uint32, out *uintptr) int32 {
 			f.format = *format
@@ -82,16 +84,22 @@ func newFakeAudioQueueAPI(t *testing.T) *fakeAudioQueueAPI {
 		stop: func(_ uintptr, immediate bool) int32 {
 			f.events = append(f.events, "stop")
 			f.stopCalls++
+			f.lastStopImmediate = immediate
 			if f.stopStatus != 0 {
 				return f.stopStatus
 			}
 			if immediate {
 				f.running = 0
-				if f.resetClockOnStop {
-					f.currentSampleTime = 0
-				}
+				f.currentSampleTime = 0
 			}
 			return 0
+		},
+		reset: func(uintptr) int32 {
+			f.resetCalls++
+			if f.resetStatus == 0 {
+				f.currentSampleTime += 2
+			}
+			return f.resetStatus
 		},
 		getCurrentTime: func(_ uintptr, _ uintptr, timestamp *audioTimeStamp, isRunning *uint8) int32 {
 			f.events = append(f.events, "current_time")
@@ -331,59 +339,87 @@ func TestNativeTimelineResetRequiresExhaustionAndSupportsRepeatedGaps(t *testing
 	d := q.(*darwinNativeQueue)
 	defer d.Dispose()
 	queueHandle := d.queue
+	now := time.Unix(100, 0)
+	d.now = func() time.Time { return now }
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
 
 	for slot := 0; slot < bufferCount; slot++ {
 		if err := d.Enqueue(slot, make([]int16, d.framesPerBuffer)); err != nil {
 			t.Fatal(err)
 		}
+		if slot < bufferCount-1 {
+			now = now.Add(time.Millisecond)
+		}
 	}
 	if got, want := d.timelineFrames, uint64(bufferCount*d.framesPerBuffer); got != want {
 		t.Fatalf("submitted frames=%d, want %d", got, want)
 	}
-	for slot := 0; slot < bufferCount; slot++ {
+	for slot := 0; slot < bufferCount-1; slot++ {
 		nativeAudioQueueBufferCallback(d.token, d.queue, d.buffers[slot])
 	}
+	enqueuedAt := now
+	now = enqueuedAt.Add(32*time.Millisecond - time.Nanosecond)
+	f.currentSampleTime = float64(d.timelineFrames) + float64(d.framesPerBuffer)
+	nativeAudioQueueBufferCallback(d.token, d.queue, d.buffers[bufferCount-1])
 	if !reflect.DeepEqual(returned, []int{0, 1, 2, 3}) {
 		t.Fatalf("returned slots=%v", returned)
 	}
 
+	if reset, err := d.ResetIfTimelineExhausted(); err != nil || reset || f.resetCalls != 0 || f.stopCalls != 0 {
+		t.Fatalf("recent enqueue recovered the timeline: reset=%t err=%v resets=%d stops=%d", reset, err, f.resetCalls, f.stopCalls)
+	}
+
+	now = enqueuedAt.Add(32 * time.Millisecond)
+	if err := d.Enqueue(0, []int16{1}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(32 * time.Millisecond)
+	f.currentSampleTime = float64(d.timelineFrames) + float64(d.framesPerBuffer)
+	if reset, err := d.ResetIfTimelineExhausted(); err != nil || reset || f.resetCalls != 0 || f.stopCalls != 0 {
+		t.Fatalf("outstanding buffer recovered the timeline: reset=%t err=%v resets=%d stops=%d", reset, err, f.resetCalls, f.stopCalls)
+	}
+	nativeAudioQueueBufferCallback(d.token, d.queue, d.buffers[0])
+
 	// Native buffers can return before the output clock has consumed the last
 	// samples. Do not reset until the queue clock is at least one full block past
 	// the end of all accepted PCM.
-	f.currentSampleTime = float64(d.timelineFrames + uint64(d.framesPerBuffer) - 1)
+	f.currentSampleTime--
 	if reset, err := d.ResetIfTimelineExhausted(); err != nil || reset {
 		t.Fatalf("early reset=%t err=%v", reset, err)
 	}
-	if f.stopCalls != 0 {
-		t.Fatalf("early reset called AudioQueueStop %d times", f.stopCalls)
+	if f.resetCalls != 0 || f.stopCalls != 0 {
+		t.Fatalf("early recovery resets=%d stops=%d", f.resetCalls, f.stopCalls)
 	}
 
 	f.currentSampleTime++
+	wantBase := f.currentSampleTime
 	if reset, err := d.ResetIfTimelineExhausted(); err != nil || !reset {
 		t.Fatalf("first reset=%t err=%v", reset, err)
 	}
-	if d.queue != queueHandle || d.timelineFrames != 0 || d.timelineBase != 0 || f.stopCalls != 1 {
-		t.Fatalf("first reset changed queue/timeline: queue=%d frames=%d base=%g stops=%d", d.queue, d.timelineFrames, d.timelineBase, f.stopCalls)
-	}
-	if err := d.Start(); err != nil {
-		t.Fatal(err)
+	if d.queue != queueHandle || d.timelineFrames != 0 || d.timelineBase != wantBase || f.resetCalls != 1 || f.stopCalls != 0 || f.running != 1 {
+		t.Fatalf("first reset queue=%d frames=%d base=%g want=%g resets=%d stops=%d running=%d",
+			d.queue, d.timelineFrames, d.timelineBase, wantBase, f.resetCalls, f.stopCalls, f.running)
 	}
 	if err := d.Enqueue(0, make([]int16, d.framesPerBuffer)); err != nil {
 		t.Fatal(err)
 	}
 	nativeAudioQueueBufferCallback(d.token, d.queue, d.buffers[0])
+	now = now.Add(32 * time.Millisecond)
 	f.currentSampleTime = d.timelineBase + float64(d.timelineFrames) + float64(d.framesPerBuffer)
+	wantBase = f.currentSampleTime
 	if reset, err := d.ResetIfTimelineExhausted(); err != nil || !reset {
 		t.Fatalf("second reset=%t err=%v", reset, err)
 	}
-	if d.queue != queueHandle || d.timelineFrames != 0 || d.timelineBase != 0 || f.stopCalls != 2 {
-		t.Fatalf("second reset changed queue/timeline: queue=%d frames=%d base=%g stops=%d", d.queue, d.timelineFrames, d.timelineBase, f.stopCalls)
+	if d.queue != queueHandle || d.timelineFrames != 0 || d.timelineBase != wantBase || f.resetCalls != 2 || f.stopCalls != 0 || f.startCalls != 1 {
+		t.Fatalf("second reset queue=%d frames=%d base=%g want=%g resets=%d stops=%d starts=%d",
+			d.queue, d.timelineFrames, d.timelineBase, wantBase, f.resetCalls, f.stopCalls, f.startCalls)
 	}
 }
 
-func TestNativeTimelineBaseTracksNonzeroQueueClockEpochAcrossResets(t *testing.T) {
+func TestNativeTimelineResetErrorPreservesTimelineAndQueueOwnership(t *testing.T) {
 	f := newFakeAudioQueueAPI(t)
-	f.resetClockOnStop = false
 	q, err := openNativeWithAPI(Config{DeviceUID: "fake", SampleRate: 16000}, func(int) {}, f.api)
 	if err != nil {
 		t.Fatal(err)
@@ -391,25 +427,53 @@ func TestNativeTimelineBaseTracksNonzeroQueueClockEpochAcrossResets(t *testing.T
 	d := q.(*darwinNativeQueue)
 	defer d.Dispose()
 
-	for resetNumber := 1; resetNumber <= 2; resetNumber++ {
-		slot := resetNumber - 1
-		if err := d.Enqueue(slot, make([]int16, d.framesPerBuffer)); err != nil {
-			t.Fatal(err)
-		}
-		nativeAudioQueueBufferCallback(d.token, d.queue, d.buffers[slot])
-		f.currentSampleTime = d.timelineBase + float64(d.timelineFrames) + float64(d.framesPerBuffer)
-		if reset, err := d.ResetIfTimelineExhausted(); err != nil || !reset {
-			t.Fatalf("reset %d=%t err=%v", resetNumber, reset, err)
-		}
-		wantBase := float64(resetNumber * 2 * d.framesPerBuffer)
-		if d.timelineBase != wantBase {
-			t.Fatalf("reset %d base=%g, want %g", resetNumber, d.timelineBase, wantBase)
-		}
-		if resetNumber < 2 {
-			if err := d.Start(); err != nil {
-				t.Fatal(err)
-			}
-		}
+	now := time.Unix(100, 0)
+	d.now = func() time.Time { return now }
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	d.timelineBase = 77
+	if err := d.Enqueue(0, []int16{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	nativeAudioQueueBufferCallback(d.token, d.queue, d.buffers[0])
+	now = now.Add(32 * time.Millisecond)
+	f.currentSampleTime = 77 + 2 + float64(d.framesPerBuffer)
+	f.resetStatus = -37
+	handle, token := d.queue, d.token
+	reset, err := d.ResetIfTimelineExhausted()
+	if reset || err == nil || !strings.Contains(err.Error(), "AudioQueueReset status=-37") {
+		t.Fatalf("reset=%t err=%v", reset, err)
+	}
+	if d.timelineBase != 77 || d.timelineFrames != 2 || d.queue != handle || d.token != token ||
+		d.stopRequested || f.stopCalls != 0 || f.resetCalls != 1 || f.running != 1 {
+		t.Fatalf("failed reset changed state: base=%g frames=%d queue=%d token=%d stopping=%t stops=%d resets=%d running=%d",
+			d.timelineBase, d.timelineFrames, d.queue, d.token, d.stopRequested, f.stopCalls, f.resetCalls, f.running)
+	}
+}
+
+func TestNativeFinishPreparationStillStopsImmediately(t *testing.T) {
+	f := newFakeAudioQueueAPI(t)
+	q, err := openNativeWithAPI(Config{DeviceUID: "fake", SampleRate: 16000}, func(int) {}, f.api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := q.(*darwinNativeQueue)
+	defer d.Dispose()
+	handle := d.queue
+	if err := d.Enqueue(0, []int16{0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FinishPreparation(); err != nil {
+		t.Fatal(err)
+	}
+	if f.stopCalls != 1 || !f.lastStopImmediate || f.resetCalls != 0 || f.running != 0 ||
+		d.queue != handle || d.stopRequested || d.timelineFrames != 0 {
+		t.Fatalf("preparation stop=%d immediate=%t resets=%d running=%d queue=%d stopping=%t frames=%d",
+			f.stopCalls, f.lastStopImmediate, f.resetCalls, f.running, d.queue, d.stopRequested, d.timelineFrames)
 	}
 }
 
@@ -433,13 +497,16 @@ func TestNativeTimelineQueryFailuresLeaveQueuePathAvailable(t *testing.T) {
 			}
 			d := q.(*darwinNativeQueue)
 			defer d.Dispose()
+			now := time.Unix(100, 0)
+			d.now = func() time.Time { return now }
 			if err := d.Enqueue(0, make([]int16, d.framesPerBuffer)); err != nil {
 				t.Fatal(err)
 			}
 			nativeAudioQueueBufferCallback(d.token, d.queue, d.buffers[0])
+			now = now.Add(32 * time.Millisecond)
 			reset, err := d.ResetIfTimelineExhausted()
-			if err != nil || reset || f.stopCalls != 0 {
-				t.Fatalf("reset=%t err=%v stop calls=%d", reset, err, f.stopCalls)
+			if err != nil || reset || f.stopCalls != 0 || f.resetCalls != 0 || f.currentTimeCalls != 1 {
+				t.Fatalf("reset=%t err=%v stop calls=%d reset calls=%d clock queries=%d", reset, err, f.stopCalls, f.resetCalls, f.currentTimeCalls)
 			}
 			if err := d.Enqueue(1, []int16{1}); err != nil {
 				t.Fatalf("queue path unavailable after timing observation failure: %v", err)
