@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	relayAXTimeout = 100 * time.Millisecond
-	maxRelayUTF16  = 16 * 1024
+	axErrorInvalidUIElement = -25202
+	relayAXTimeout          = 100 * time.Millisecond
+	maxRelayUTF16           = 16 * 1024
 )
 
 type axRelayEditor struct {
@@ -127,6 +128,20 @@ func relayCaptureBlock(err error) string {
 	}
 }
 
+func (e *axRelayEditor) invalidated(readErr error) bool {
+	var ax *axCallError
+	if !errors.As(readErr, &ax) || ax.code != axErrorInvalidUIElement {
+		return false
+	}
+	// A secure-state read also queries ancestors. Verify the field itself
+	// is gone before retiring its reference.
+	role, err := e.api.optionalAttribute(e.element, "AXRole")
+	if role != 0 {
+		e.api.cfRelease(role)
+	}
+	return errors.As(err, &ax) && ax.code == axErrorInvalidUIElement
+}
+
 func (e *axRelayEditor) close() {
 	if e.window != 0 {
 		e.api.cfRelease(e.window)
@@ -176,7 +191,9 @@ func (e *axRelayEditor) safe() error {
 		return ErrSecureInput
 	}
 	var pid int32
-	if code := e.api.getPID(e.element, &pid); code != axErrorSuccess || pid != e.pid {
+	if code := e.api.getPID(e.element, &pid); code == axErrorInvalidUIElement {
+		return &axCallError{code: code, cause: ErrTargetChanged}
+	} else if code != axErrorSuccess || pid != e.pid {
 		return ErrTargetChanged
 	}
 	if e.processStart != 0 && runningApplicationStart(e.pid) != e.processStart {

@@ -200,3 +200,22 @@ func TestChromiumEnhancedRequestCanApplyDespiteNotImplemented(t *testing.T) {
 		}
 	}
 }
+
+func TestAXRelayExpiryRequiresInvalidFieldItself(t *testing.T) {
+	m := newMarkedMockAX("")
+	m.role = "AXTextField"
+	element := m.alloc(markedMockObject{kind: "element", pid: m.pid})
+	defer m.release(element)
+	e := &axRelayEditor{markedTextField: markedTextField{api: m.api, element: element}}
+	if e.invalidated(ErrTargetChanged) || len(m.attributeReads) != 0 {
+		t.Fatal("a focus change queried the field's lifetime")
+	}
+	invalid := nativeAXError("read", axErrorInvalidUIElement)
+	if e.invalidated(invalid) {
+		t.Fatal("invalid ancestor retired a live field")
+	}
+	m.attributeErrors["AXRole"] = axErrorInvalidUIElement
+	if !e.invalidated(invalid) {
+		t.Fatal("destroyed field stayed live")
+	}
+}

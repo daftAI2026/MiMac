@@ -47,7 +47,7 @@ type relayField struct {
 	known, readable                    bool
 	confirmed                          bool
 	unattributedEdit                   bool
-	finalOnly                          bool
+	finalOnly, invalidated             bool
 	draft, commit                      string
 	anchorInput, lastInput, draftInput relayInput
 	inferred                           bool
@@ -96,13 +96,26 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 	r.focus = nil
 	if focus != nil {
 		for _, field := range r.fields {
-			if field.editor.same(focus) {
+			if !field.invalidated && field.editor.same(focus) {
 				focus.close()
 				r.focus = field
 				break
 			}
 		}
 		if r.focus == nil {
+			if !released && len(r.fields) == maxRelayFields {
+				// Reuse capacity only for a destroyed editor with no recorded commit.
+				// It may have received text before disappearing, so never infer
+				// absence of a native write across this gap.
+				for i, field := range r.fields {
+					if field.invalidated && field.commit == "" {
+						field.editor.close()
+						r.fields = slices.Delete(r.fields, i, i+1)
+						r.incomplete = true
+						break
+					}
+				}
+			}
 			if (released && !admitFinal) || len(r.fields) == maxRelayFields {
 				focus.close()
 				r.incomplete = true
@@ -116,6 +129,9 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 		r.noteGap()
 	}
 	for _, field := range r.fields {
+		if field.invalidated {
+			continue
+		}
 		input := readRelayInput(field.editor)
 		doc, err := field.editor.read()
 		after := readRelayInput(field.editor)
@@ -128,6 +144,9 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 				r.noteGap()
 			}
 			field.readable = false
+			if editor, ok := field.editor.(interface{ invalidated(error) bool }); ok {
+				field.invalidated = editor.invalidated(err)
+			}
 			continue
 		}
 		focused := field == r.focus

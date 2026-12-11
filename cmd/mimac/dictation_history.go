@@ -479,10 +479,7 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 		row.TranscriptSource = "手动重转写（" + r.TranscriptRecognizer + "）"
 	}
 	if r.TranscriptState == dictationhistory.TranscriptUnobservedInputMethod {
-		row.DeliveryStatus = "编辑器未回传原文"
-		if r.ToolName != "" {
-			row.DeliveryStatus = r.ToolName + "处理了本次听写，编辑器未回传原文"
-		}
+		row.DeliveryStatus = "未能确认输入框中的文字"
 	}
 	if row.RecordingIncomplete && row.Text == "" {
 		row.DeliveryStatus = "收音中断，已保留录音片段"

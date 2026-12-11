@@ -217,6 +217,8 @@ func TestDictationEndToEnd(t *testing.T) {
 			} else if recognitions.Load() != 0 || requests.Load() != 0 || len(editor.writes) != 0 ||
 				row.Transcript != "" || row.TranscriptState != dictationhistory.TranscriptUnobservedInputMethod {
 				t.Fatalf("healthy opaque field replayed: calls %d, editor %+v, row %+v", recognitions.Load(), editor, row)
+			} else if got := historyRow(row).DeliveryStatus; got != "未能确认输入框中的文字" {
+				t.Fatalf("unobserved input method result shown as %q", got)
 			}
 			if sidebarEntries[0].page != pageHistory || editor.calls != 1 || !editor.closed ||
 				s.coordinator.core.Snapshot().HasSession || s.uninsertedDictation != "" {
