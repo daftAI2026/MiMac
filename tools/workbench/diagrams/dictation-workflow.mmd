@@ -8,6 +8,7 @@ flowchart LR
     hud["非激活字幕<br/>确认正文和当前草稿"]
     history["听写记录<br/>来源、识别插件、原文及按偏好保留的音频"]
     copy["可复制本次听写"]
+    retry["听写记录中的 Apple 手动重试<br/>使用已存完整录音或临时保留的完整源"]
     observer["外部直接上屏<br/>沿原观测与防重规则结算"]
 
     capture -->|统一会话令牌| recognition
@@ -18,6 +19,9 @@ flowchart LR
     middle -->|接收槽中断、空槽或未定稿，且有同轮完整录音| fallback
     fallback -->|完整转写，按确认前缀对齐并记录来源| middle
     fallback -->|接收槽交付归属未知| copy
+    fallback -->|接收端停读且备用未成稿| retry
+    retry -->|临时录音的结果由用户自行复制| copy
+    retry -->|已存录音的结果更新原记录| history
     middle -->|只读投影| hud
     middle -->|唯一终稿| history
     middle -->|完整接收槽定稿或其他可证归属| delivery

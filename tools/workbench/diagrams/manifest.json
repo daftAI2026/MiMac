@@ -78,12 +78,15 @@
   {
     "id": "dictation-workflow",
     "title": "听写文本工作流",
-    "summary": "采集与识别沿用同一 SessionToken。接收槽失焦即封存确认文字，音频继续到松键和 EOF。备选插件用完整 PCM 转写，按可证的前缀对齐。中间态统一投字幕、保存真实来源与终稿，并通过 DeliverySink 单次结算。自有定稿优先走 AX，合格前台容器可单次粘贴。外部直写沿用观测防重，受保护目标保留复制入口。 采集和识别使用同一会话令牌。接收槽中断、结束时空槽或有未完成的标记文字时，使用已验证 EOF 的完整同轮 PCM 转写，保留来源和可复制结果。录后云端兜底保留统一插件 ID 并记录实际供应商。确认定稿经原目标校验和单次结算进入编辑器。 本机模型接收 16 kHz PCM，OpenAI 兼容回环 HTTP 在 EOF 后转写。定稿记录实际模型插件 ID。",
+    "summary": "采集与识别沿用同一 SessionToken。接收槽失焦即封存确认文字，音频继续到松键和 EOF。备选插件用完整 PCM 转写，按可证的前缀对齐。中间态统一投字幕、保存真实来源与终稿，并通过 DeliverySink 单次结算。自有定稿优先走 AX，合格前台容器可单次粘贴。外部直写沿用观测防重，受保护目标保留复制入口。 采集和识别使用同一会话令牌。接收槽中断、结束时空槽或有未完成的标记文字时，使用已验证 EOF 的完整同轮 PCM 转写，保留来源和可复制结果。录后云端兜底保留统一插件 ID 并记录实际供应商。确认定稿经原目标校验和单次结算进入编辑器。 本机模型接收 16 kHz PCM，OpenAI 兼容回环 HTTP 在 EOF 后转写。定稿记录实际模型插件 ID。 接收端停读且备用失败时，听写记录可复用完整录音手动运行 Apple 转写。",
     "sourcePaths": [
       "internal/dictation/session.go",
       "internal/dictation/suffix.go",
       "cmd/mimac/dictation_workflow.go",
       "cmd/mimac/dictation_relay.go",
+      "cmd/mimac/interrupted_dictation.go",
+      "cmd/mimac/interrupted_transcription.go",
+      "cmd/mimac/history_panel.go",
       "cmd/mimac/ime_capture.go",
       "cmd/mimac/direct_recognition_route.go",
       "cmd/mimac/local_asr.go",

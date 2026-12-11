@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,7 +21,8 @@ const (
 var (
 	errInterruptedTranscriptionEmpty    = errors.New("interrupted transcription: recording is empty")
 	errInterruptedTranscriptionTooLarge = errors.New("interrupted transcription: recording exceeds retained PCM limit")
-	errInterruptedTranscriptionNoText   = errors.New("interrupted transcription: Apple Speech returned no final text")
+	errInterruptedTranscriptionNoText   = errors.New("interrupted transcription: no final text")
+	errInterruptedTranscriptionSilent   = fmt.Errorf("%w: recorded PCM is all zero", errInterruptedTranscriptionNoText)
 )
 
 type interruptedSpeechSession interface {
@@ -96,6 +98,11 @@ func validateInterruptedTranscription(ctx context.Context, cfg applespeech.Confi
 	}
 	if len(samples) > interruptedTranscriptionMaxSamples {
 		return errInterruptedTranscriptionTooLarge
+	}
+	// Apple Speech can emit a token for an all-zero buffer. Stop at the
+	// first nonzero sample so quiet speech still uses the normal recognizer.
+	if !slices.ContainsFunc(samples, func(sample int16) bool { return sample != 0 }) {
+		return errInterruptedTranscriptionSilent
 	}
 	return nil
 }

@@ -21,15 +21,21 @@ type historyPanelEntry struct {
 	CanRetranscribe     bool
 }
 
+func (entry historyPanelEntry) permitsRetranscription() bool {
+	return entry.RecordingAvailable && !entry.RecordingIncomplete &&
+		(entry.Text == "" || entry.EditorConfirmed || entry.CanRetranscribe)
+}
+
 type historyPanelSnapshot struct {
-	TextEnabled  bool
-	AudioEnabled bool
-	Loading      bool
-	Busy         bool
-	Error        string
-	Status       string
-	PlayingID    string
-	Entries      []historyPanelEntry
+	TextEnabled   bool
+	AudioEnabled  bool
+	Loading       bool
+	Busy          bool
+	Error         string
+	Status        string
+	PlayingID     string
+	RetryRetained bool
+	Entries       []historyPanelEntry
 }
 
 type historyPanelActions struct {
@@ -38,6 +44,7 @@ type historyPanelActions struct {
 	PlayRecording func(string)
 	DeleteEntry   func(string)
 	Retranscribe  func(string)
+	RetryRetained func()
 }
 
 const historyPageSize = 30
@@ -69,7 +76,7 @@ func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollSt
 		s.historyList.EndReached = func(int) { s.readHistoryPage(s.historyNext) }
 	}
 	header := 0
-	if len(snapshot.Entries) == 0 || snapshot.Error != "" || snapshot.Status != "" {
+	if len(snapshot.Entries) == 0 || snapshot.Error != "" || snapshot.Status != "" || snapshot.RetryRetained {
 		header = 1
 	}
 	settingsScrollingContent(ui.List(c, &s.historyList, header+len(snapshot.Entries)).TrackScroll(scroll)).Gap(spaceSM).ItemKey(func(i int) any {
@@ -79,7 +86,7 @@ func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollSt
 		return snapshot.Entries[i-header].ID
 	}).Rows(func(row ui.ListRow) {
 		if row.Index < header {
-			historyListHeader(row.Context, a, snapshot)
+			historyListHeader(row.Context, a, snapshot, actions.RetryRetained)
 			return
 		}
 		entry := snapshot.Entries[row.Index-header]
@@ -87,7 +94,7 @@ func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollSt
 	})
 }
 
-func historyListHeader(c *ui.Context, a appearance, snapshot historyPanelSnapshot) {
+func historyListHeader(c *ui.Context, a appearance, snapshot historyPanelSnapshot, retryRetained func()) {
 	settingsGroup(c, a, func() {
 		ui.Column(c).FillWidth().MinWidth(0).Padding(spaceMD, 0).Gap(spaceSM).Children(func() {
 			if snapshot.Error != "" {
@@ -95,6 +102,13 @@ func historyListHeader(c *ui.Context, a appearance, snapshot historyPanelSnapsho
 			}
 			if snapshot.Status != "" {
 				ui.Text(c, snapshot.Status).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+			}
+			if snapshot.RetryRetained && retryRetained != nil {
+				ui.Text(c, "上次中断的录音").FillWidth().MinWidth(0).FontSize(a.fonts.caption)
+				if appButton(c, a, "用 Apple 重新转写", snapshot.Busy).Clicked() && !snapshot.Busy {
+					retryRetained()
+					c.Invalidate()
+				}
 			}
 			if len(snapshot.Entries) == 0 {
 				message := "还没有保存的听写记录。"
@@ -159,7 +173,7 @@ func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actio
 				c.Invalidate()
 			}
 		}
-		if !entry.RecordingIncomplete && (entry.Text == "" || entry.EditorConfirmed || entry.CanRetranscribe) && actions.Retranscribe != nil {
+		if entry.permitsRetranscription() && actions.Retranscribe != nil {
 			if appButton(c, a, "用 Apple 重新转写", busy).Clicked() && !busy {
 				actions.Retranscribe(entry.ID)
 				c.Invalidate()

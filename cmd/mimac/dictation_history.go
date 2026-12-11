@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/applespeech"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -572,8 +573,13 @@ func (s *shell) historyPanelActions() historyPanelActions {
 	return historyPanelActions{
 		Snapshot: func() historyPanelSnapshot {
 			p := s.preferencesState.value
+			status := ""
+			if job := s.interruptedDictation; job != nil && job.text != "" {
+				status = recoveredDictationAvailable
+			}
 			return historyPanelSnapshot{TextEnabled: p.KeepDictationText, AudioEnabled: p.KeepDictationAudio, Loading: s.historyLoading,
-				Busy: s.historyTranscribing, Error: s.historyError, PlayingID: s.historyPlayback.playingID, Entries: s.historyRows}
+				Busy: s.historyTranscribing, Error: s.historyError, Status: status, PlayingID: s.historyPlayback.playingID, Entries: s.historyRows,
+				RetryRetained: s.canRetryRetainedDictation()}
 		},
 		CopyText: func(id string) bool {
 			for _, r := range s.historyRows {
@@ -602,7 +608,8 @@ func (s *shell) historyPanelActions() historyPanelActions {
 				s.historyMutationFinished(store, id, true, err)
 			})
 		},
-		Retranscribe: s.transcribeHistoryRecording,
+		Retranscribe:  s.transcribeHistoryRecording,
+		RetryRetained: func() { s.retryRetainedDictation(transcribeAppleFallback, mygo.RunOnMain) },
 	}
 }
 
@@ -633,7 +640,7 @@ func (s *shell) transcribeHistoryRecording(id string) {
 				}
 				s.historyTranscribing, s.historyCancel = false, nil
 				if err != nil || strings.TrimSpace(final.text) == "" {
-					s.setHistoryError("无法用已安装的 Apple 语音模型转写此录音")
+					s.setHistoryError(historyRetranscriptionError(err))
 					return
 				}
 				s.queueHistory(func(store *dictationhistory.Store, err error) {
@@ -648,6 +655,17 @@ func (s *shell) transcribeHistoryRecording(id string) {
 		cancel()
 		s.historyCancel = nil
 		s.historyTranscribing = false
+	}
+}
+
+func historyRetranscriptionError(err error) string {
+	switch {
+	case errors.Is(err, applespeech.ErrAssetsUnavailable):
+		return "当前 Apple 语音模型未安装。可在设置中选择已安装的语言后重试。"
+	case errors.Is(err, errInterruptedTranscriptionNoText):
+		return "Apple 未从本次录音识别出文字。"
+	default:
+		return "本次备用转写未完成。可用已安装的 Apple 语音模型重试。"
 	}
 }
 

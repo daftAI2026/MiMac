@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/applespeech"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -16,15 +20,17 @@ import (
 // The menu owns the result separately from live dictation. A later successful
 // press can finish while this older, interrupted recording is being transcribed.
 type interruptedDictation struct {
-	history     *historyPress
-	cancel      context.CancelFunc
-	text        string
-	toolID      string
-	token       bridge.SessionToken
-	origin      recoverySelectionObserver
-	originClose sync.Once
-	inserted    bool
-	superseded  bool
+	history        *historyPress
+	cancel         context.CancelFunc
+	text           string
+	toolID         string
+	token          bridge.SessionToken
+	origin         recoverySelectionObserver
+	originClose    sync.Once
+	inserted       bool
+	superseded     bool
+	retryAvailable bool
+	historyID      string
 }
 
 func (j *interruptedDictation) closeOrigin() {
@@ -46,6 +52,75 @@ func interruptedRecoveryEligible(toolID string, left bool, identity editorIdenti
 		return true
 	}
 	return left || identity == editorIdentitySwitched
+}
+
+// The recovery action works on the one already retained recording. When a
+// complete history row is available, its existing Apple action remains the entry.
+func (s *shell) offerInterruptedDictationRetry(p *historyPress, err error) {
+	recording := s.interruptedRecording
+	if s.interruptedDictation != nil || !hasRetainedInterruptedRecording(recording) ||
+		recording.Token != p.token || recording.SampleRate != applespeech.RequiredSampleRate ||
+		errors.Is(err, context.Canceled) {
+		return
+	}
+	s.setHistoryError(historyRetranscriptionError(err))
+	if errors.Is(err, errInterruptedTranscriptionSilent) {
+		return
+	}
+	job := &interruptedDictation{token: p.token, retryAvailable: true}
+	if p.saved && p.audio {
+		job.historyID = p.id
+	}
+	s.interruptedDictation = job
+}
+
+func (s *shell) canRetryRetainedDictation() bool {
+	job, recording := s.interruptedDictation, s.interruptedRecording
+	return job != nil && job.retryAvailable && hasRetainedInterruptedRecording(recording) && job.token == recording.Token &&
+		!slices.ContainsFunc(s.historyRows, func(row historyPanelEntry) bool {
+			return row.ID == job.historyID && row.permitsRetranscription()
+		})
+}
+
+func (s *shell) retryRetainedDictation(transcribe dictationFallbackRecognizer, post func(func())) {
+	if s.closing || s.historyTranscribing || !s.canRetryRetainedDictation() {
+		return
+	}
+	job := s.interruptedDictation
+	audio, ok := snapshotInterruptedRecording(s.interruptedRecording)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	job.cancel = cancel
+	s.historyTranscribing, s.historyCancel = true, cancel
+	s.setHistoryError("")
+	gate := s.dictationRecoveryGate()
+	go func() {
+		defer cancel()
+		defer clear(audio.samples)
+		final, err := transcribeRecordedDictation(ctx, gate, audio, dictationhistory.TranscriptSourceManual, transcribe)
+		post(func() {
+			if s.closing {
+				return
+			}
+			s.historyTranscribing, s.historyCancel = false, nil
+			if s.interruptedDictation != job {
+				s.invalidateDeviceView()
+				return
+			}
+			job.cancel = nil
+			if err != nil || strings.TrimSpace(final.text) == "" {
+				s.setHistoryError(historyRetranscriptionError(err))
+				return
+			}
+			job.retryAvailable, job.text = false, final.text
+			if s.voiceStartBlocked == interruptedRecordingAvailable {
+				s.voiceStartBlocked = recoveredDictationAvailable
+			}
+			s.invalidateDeviceView()
+		})
+	}()
 }
 
 func (s *shell) forgetInterruptedDictation() {

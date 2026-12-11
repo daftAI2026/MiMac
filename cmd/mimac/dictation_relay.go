@@ -214,7 +214,10 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 				if attempted {
 					traceAudioSession(p.token.Device().Generation(), 0, p.token.ID(), "dictation_relay_transcription", err)
 				}
-				s.completeAudioRelay(p, final, eligible, receiverStopped)
+				outcome := s.completeAudioRelay(p, final, eligible, receiverStopped)
+				if receiverStopped && outcome == relayEmpty && err != nil {
+					s.offerInterruptedDictationRetry(p, err)
+				}
 			}
 		})
 	}()

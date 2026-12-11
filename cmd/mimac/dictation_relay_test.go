@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"mimac.local/mimac/internal/adapters/applespeech"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -321,5 +322,80 @@ func TestAudioRelaySentUnverifiedIsNotOfferedForReplay(t *testing.T) {
 	if outcome != relaySentUnverified || copies != 0 || s.uninsertedDictation != "" || observer.calls != 1 {
 		t.Fatalf("outcome=%s copies=%d manual remainder=%t settlements=%d",
 			outcome, copies, s.uninsertedDictation != "", observer.calls)
+	}
+}
+
+func TestFailedRelayOffersCompleteInterruptedRecordingForRetry(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	recording := &audiosession.ReceiverPCM{
+		Token: token, SampleRate: 16000, Status: audiosession.PCMHistoryComplete,
+		Samples: []int16{1, -2, 3},
+	}
+	s := &shell{interruptedRecording: recording}
+	s.relayTranscriber = func(context.Context, int, []int16) (dictationFinal, error) {
+		return dictationFinal{}, applespeech.ErrAssetsUnavailable
+	}
+	done := make(chan struct{})
+	close(done)
+	p := &historyPress{token: token, relay: &readyDictationRelay{done: done}}
+	p.released.Store(true)
+	s.relayPress = p
+	posts := make(chan func(), 1)
+	s.settleAudioRelay(p, audiosession.Completion{
+		Event: bridge.SourceFailed(token), Err: errCompatReceiverStopped,
+		SourceFinished: true, SourcePCMRead: true, ReceiverPCM: recording,
+	}, func(f func()) { posts <- f })
+	runHostTask(t, posts)
+	if s.interruptedDictation == nil || s.interruptedDictation.token != token {
+		t.Fatal("the failed automatic recognizer left no way to retry the retained recording in MiMac")
+	}
+	if s.interruptedRecording != recording || s.uninsertedDictation != "" {
+		t.Fatal("the failed recognizer replaced the recording or offered text")
+	}
+	if !s.canRetryRetainedDictation() {
+		t.Fatal("history disabled left no retry for the complete in-memory recording")
+	}
+	if s.historyError != historyRetranscriptionError(applespeech.ErrAssetsUnavailable) {
+		t.Fatal("missing assets did not surface a recovery action")
+	}
+
+	job := s.interruptedDictation
+	job.historyID = "saved"
+	s.historyRows = []historyPanelEntry{{ID: job.historyID, RecordingAvailable: true}}
+	if s.canRetryRetainedDictation() {
+		t.Fatal("a complete history row already offers the Apple retry")
+	}
+	s.historyRows[0].RecordingIncomplete = true
+	if !s.canRetryRetainedDictation() {
+		t.Fatal("a partial history row replaced the complete in-memory retry")
+	}
+
+	post := func(f func()) { posts <- f }
+	s.retryRetainedDictation(func(_ context.Context, rate int, samples []int16) (dictationFinal, error) {
+		if rate != 16000 || !slices.Equal(samples, recording.Samples) {
+			t.Error("retry did not receive the full original capture")
+		}
+		return dictationFinal{}, applespeech.ErrAssetsUnavailable
+	}, post)
+	s.retryRetainedDictation(func(context.Context, int, []int16) (dictationFinal, error) {
+		t.Error("retry queued a second recognizer")
+		return dictationFinal{}, nil
+	}, post)
+	runHostTask(t, posts)
+	if !s.canRetryRetainedDictation() || s.historyTranscribing {
+		t.Fatal("failed retry removed the recording or remained busy")
+	}
+
+	const recovered = "恢复的普通话"
+	s.retryRetainedDictation(func(_ context.Context, rate int, samples []int16) (dictationFinal, error) {
+		if rate != 16000 || !slices.Equal(samples, recording.Samples) {
+			t.Error("successful retry did not receive the full original capture")
+		}
+		return dictationFinal{text: recovered}, nil
+	}, post)
+	runHostTask(t, posts)
+	if s.canRetryRetainedDictation() || job.text != recovered || s.uninsertedDictation != "" ||
+		len(p.relay.(*readyDictationRelay).writes) != 0 {
+		t.Fatal("retry result was not confined to explicit copy")
 	}
 }

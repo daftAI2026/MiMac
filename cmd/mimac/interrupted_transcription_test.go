@@ -60,6 +60,7 @@ func TestTranscribeInterruptedLocallyCancellationStopsReplayAndCloses(t *testing
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	samples := make([]int16, applespeech.MaxBlockSamples+1)
+	samples[0] = 1
 	session := &interruptedSpeechSessionStub{
 		queueFullOnce: true,
 		onQueueFull:   cancel,
@@ -99,6 +100,7 @@ func TestTranscribeInterruptedLocallyRejectsInvalidInputBeforeOpen(t *testing.T)
 		{name: "cancelled", ctx: cancelledInterruptedContext(), cfg: applespeech.Config{Locale: "zh-CN", SampleRate: 16000}, pcm: []int16{1}, want: context.Canceled},
 		{name: "wrong rate", ctx: context.Background(), cfg: applespeech.Config{Locale: "zh-CN", SampleRate: 8000}, pcm: []int16{1}, want: applespeech.ErrSampleRate},
 		{name: "empty", ctx: context.Background(), cfg: applespeech.Config{Locale: "zh-CN", SampleRate: 16000}, want: errInterruptedTranscriptionEmpty},
+		{name: "digital silence", ctx: context.Background(), cfg: applespeech.Config{Locale: "zh-CN", SampleRate: 16000}, pcm: make([]int16, 14640), want: errInterruptedTranscriptionNoText},
 		{name: "exceeds retained limit", ctx: context.Background(), cfg: applespeech.Config{Locale: "zh-CN", SampleRate: 16000}, pcm: make([]int16, interruptedTranscriptionMaxSamples+1), want: errInterruptedTranscriptionTooLarge},
 		{name: "unspecified locale", ctx: context.Background(), cfg: applespeech.Config{SampleRate: 16000}, pcm: []int16{1}, want: applespeech.ErrInvalidLocale},
 	}
