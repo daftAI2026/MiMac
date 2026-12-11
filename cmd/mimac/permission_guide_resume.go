@@ -132,9 +132,13 @@ func (s *shell) resumePermissionGuideOnLaunch(continuation permissionGuideContin
 		s.onboarding.permissionActionTaken = finishVisit
 		s.showOnboardingPermissionGuideFor(target)
 	} else {
-		s.showPreferences(pagePermissions)
+		s.focusWorkspacePage(permissionGuideWorkspacePage(continuation))
 		s.showPermissionGuideFor(target)
 	}
+}
+
+func permissionGuideWorkspacePage(_ permissionGuideContinuation) settingsPage {
+	return pageGeneral
 }
 
 func permissionGuideResumeTarget(continuation permissionGuideContinuation, onboardingVisible bool, step onboardingStep, snapshot permissionGuideSnapshot) permissionGuideID {

@@ -40,6 +40,7 @@ type historyPanelSnapshot struct {
 
 type historyPanelActions struct {
 	Snapshot      func() historyPanelSnapshot
+	OpenSettings  func()
 	CopyText      func(string) bool
 	PlayRecording func(string)
 	DeleteEntry   func(string)
@@ -86,7 +87,7 @@ func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollSt
 		return snapshot.Entries[i-header].ID
 	}).Rows(func(row ui.ListRow) {
 		if row.Index < header {
-			historyListHeader(row.Context, a, snapshot, actions.RetryRetained)
+			historyListHeader(row.Context, a, snapshot, actions)
 			return
 		}
 		entry := snapshot.Entries[row.Index-header]
@@ -94,7 +95,7 @@ func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollSt
 	})
 }
 
-func historyListHeader(c *ui.Context, a appearance, snapshot historyPanelSnapshot, retryRetained func()) {
+func historyListHeader(c *ui.Context, a appearance, snapshot historyPanelSnapshot, actions historyPanelActions) {
 	settingsGroup(c, a, func() {
 		ui.Column(c).FillWidth().MinWidth(0).Padding(spaceMD, 0).Gap(spaceSM).Children(func() {
 			if snapshot.Error != "" {
@@ -103,10 +104,10 @@ func historyListHeader(c *ui.Context, a appearance, snapshot historyPanelSnapsho
 			if snapshot.Status != "" {
 				ui.Text(c, snapshot.Status).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 			}
-			if snapshot.RetryRetained && retryRetained != nil {
+			if snapshot.RetryRetained && actions.RetryRetained != nil {
 				ui.Text(c, "上次中断的录音").FillWidth().MinWidth(0).FontSize(a.fonts.caption)
 				if appButton(c, a, "用 Apple 重新转写", snapshot.Busy).Clicked() && !snapshot.Busy {
-					retryRetained()
+					actions.RetryRetained()
 					c.Invalidate()
 				}
 			}
@@ -115,9 +116,13 @@ func historyListHeader(c *ui.Context, a appearance, snapshot historyPanelSnapsho
 				if snapshot.Loading {
 					message = "正在读取听写记录…"
 				} else if snapshot.Error == "" && !snapshot.TextEnabled && !snapshot.AudioEnabled {
-					message = "在「听写与语音」中开启文字或录音保存后，新记录会显示在这里。"
+					message = "在「通用」中开启文字或录音保存后，新记录会显示在这里。"
 				}
 				ui.Text(c, message).FillWidth().MinWidth(0).FontSize(a.fonts.body).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+				if !snapshot.Loading && actions.OpenSettings != nil && appButton(c, a, "打开通用设置", false).Clicked() {
+					actions.OpenSettings()
+					c.Invalidate()
+				}
 			}
 		})
 	})

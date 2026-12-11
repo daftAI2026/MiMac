@@ -23,6 +23,12 @@ type State struct {
 	Page  Page
 	Login bool
 	Dock  bool
+	// HasEnabledExternalIME gates input-method-specific enhancements.
+	HasEnabledExternalIME bool
+	// FallbackProviders are configured batch recognizers available for recorded-PCM fallback.
+	FallbackProviders []FallbackProviderOption
+	// SelectedFallbackProvider is empty when recorded-PCM cloud fallback is disabled.
+	SelectedFallbackProvider string
 	// VoicePresentation is the selection index exposed by the native Picker:
 	// 0 MiMac sphere, 1 dot bar, 2 follow the selected voice tool.
 	VoicePresentation  int
@@ -66,6 +72,13 @@ type State struct {
 	Error       string
 }
 
+// FallbackProviderOption is a configured cloud recognizer choice shown in the
+// input-method enhancement settings.
+type FallbackProviderOption struct {
+	Key   string `json:"Key"`
+	Label string `json:"Label"`
+}
+
 type PermissionRow struct {
 	ID      int32
 	Title   string
@@ -90,4 +103,9 @@ type Callbacks struct {
 	Appearance               func(string)
 	TextSize                 func(int)
 	ManagePermissions        func(int32)
+	FallbackProvider         func(index int)
+}
+
+func validFallbackProviderIndex(index, providerCount int) bool {
+	return index >= 0 && index <= providerCount
 }

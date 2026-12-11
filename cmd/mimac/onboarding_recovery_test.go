@@ -18,9 +18,9 @@ func TestOnboardingDiscoveryRecoveryControls(t *testing.T) {
 			voiceToolIcons:    map[string]*voiceToolIcon{"sample": {}},
 		}}
 		s.onboarding.step = step
-		tool := &voiceTool{id: "sample", name: "Sample Tool", releaseReady: true}
+		tool := &voiceTool{id: "voice-doubao", name: "豆包输入法", kind: voiceInputMethod, releaseReady: true}
 		s.tools = []*voiceTool{tool}
-		s.onboarding.toolLocations = map[string]voicetools.State{"sample": voicetools.Ready}
+		s.onboarding.toolLocations = map[string]voicetools.State{tool.id: voicetools.Ready}
 		s.onboarding.toolLocationErrors = make(map[string]bool)
 		primeOnboardingTestSymbols(s, nil)
 		v := ui.NewTester(s.onboardingView, windowMinWidth, windowMinHeight)
@@ -91,13 +91,13 @@ func TestOnboardingVoiceInstallationAndSelectionStates(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, tt := range cases {
 			t.Run(fmt.Sprintf("%s/dark%t", tt.name, dark), func(t *testing.T) {
-				tool := &voiceTool{id: "sample", name: "语音输入法", installURL: "https://example.com/download", releaseReady: true, active: tt.active, busy: tt.busy}
+				tool := &voiceTool{id: "voice-doubao", name: "豆包输入法", installURL: "https://example.com/download", releaseReady: true, active: tt.active, busy: tt.busy}
 				tool.snapshot.State = tt.state
 				s := &shell{settingsState: settingsState{navigationSymbols: make(map[symbolKey]*ui.Bitmap), voiceToolIcons: map[string]*voiceToolIcon{"sample": {}}}, tools: []*voiceTool{tool}}
 				s.onboarding.step = onboardingStepVoice
-				s.onboarding.toolLocations = map[string]voicetools.State{"sample": tt.state}
+				s.onboarding.toolLocations = map[string]voicetools.State{"voice-doubao": tt.state}
 				if tt.selected {
-					s.currentVoiceTool = tool.id
+					s.currentVoiceTool = "voice-doubao"
 				}
 				primeOnboardingTestSymbols(s, nil)
 				green := ui.Hex("#008a22")

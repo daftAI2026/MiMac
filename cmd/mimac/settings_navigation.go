@@ -67,16 +67,8 @@ type navigationEntry struct {
 var sidebarEntries = []navigationEntry{
 	{pageHistory, "clock.arrow.circlepath"},
 	{pageMappings, "point.topleft.down.curvedto.point.bottomright.up"},
-	{pageVoice, "mic"},
-	{pageDevice, deviceIconSymbol},
 	{pagePlugins, "puzzlepiece.extension"},
-}
-
-var preferencesEntries = []navigationEntry{
 	{pageGeneral, "gearshape"},
-	{pageDictation, "waveform"},
-	{pagePermissions, "hand.raised"},
-	{pageAbout, "info.circle"},
 }
 
 func (s *shell) navigationSymbol(entries []navigationEntry, name string, symbolPointSize float32, dark bool) *ui.Bitmap {
@@ -187,14 +179,17 @@ func centeredSidebarSymbols(sources []image.Image) []image.Image {
 }
 
 func (s *shell) settingsEntry(c *ui.Context, a appearance, open func()) {
+	selected := s.page == pageAbout
 	if s.brandMark == nil {
 		s.brandMark = ui.MustParseSVG([]byte(brand.SVG))
 	}
-	row := ui.ButtonBase(c).Label("打开设置").FocusRing(false).
+	row := ui.ButtonBase(c).Label("关于 MiMac").AccessSelected(selected).FocusRing(false).
 		Justify(ui.Start).AlignItems(ui.Center).Gap(sidebarLabelGap).
 		Padding(0, spaceMD, 0, sidebarItemInset).MinHeight(navigationHeight).
 		FillWidth().Radius(controlRadius).Cursor(ui.CursorPointer)
-	if row.Hovered() {
+	if selected {
+		row.Background(a.theme.SurfacePressed)
+	} else if row.Hovered() {
 		row.Background(a.theme.SurfaceHover)
 	}
 	if row.Pressed() {

@@ -22,7 +22,7 @@ func planInitialSettings(showSpecified, showRequested, firstRunCandidate bool) i
 
 func firstRunSettingsPage(plan initialSettingsPlan) settingsPage {
 	if plan.firstRun {
-		return pageDevice
+		return pageMappings
 	}
 	return ""
 }

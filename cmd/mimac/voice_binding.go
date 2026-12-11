@@ -132,6 +132,11 @@ func (s *shell) selectedVoiceAction() (bridge.ActionPlan, error) {
 func (s *shell) voiceSelectionLabel() string {
 	for _, tool := range s.tools {
 		if tool.id == s.currentVoiceTool && tool.active {
+			if tool.id == openAISpeechToolID {
+				if provider := currentCloudSpeechProvider(); provider != (speechProvider{}) {
+					return cloudProviderDisplayName(provider)
+				}
+			}
 			return tool.name
 		}
 	}

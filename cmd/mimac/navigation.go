@@ -11,7 +11,7 @@ import (
 // not create entries. The cap prevents unbounded history in a menu-bar app.
 const (
 	navigationHistoryLimit = 32
-	initialWorkspacePage   = pageHistory
+	initialWorkspacePage   = pageMappings
 )
 
 type pageHistoryStack struct {
@@ -21,11 +21,6 @@ type pageHistoryStack struct {
 }
 
 func (s *shell) navigate(page settingsPage) {
-	switch page {
-	case pageGeneral, pageDictation, pagePermissions, pageAbout:
-		s.showPreferences(page)
-		return
-	}
 	if s.page == "" {
 		s.page = initialWorkspacePage
 	}
@@ -77,7 +72,10 @@ func (h *pageHistoryStack) move(delta int) bool {
 }
 
 func (s *shell) navigationChanged() {
-	if s.page != pageVoice {
+	if s.settingsModalID != "" {
+		s.settingsModalID = ""
+	}
+	if s.page != pagePlugins {
 		s.clearOpenAISpeechDraft()
 	}
 	s.refreshBatteryForVisiblePage()
@@ -86,19 +84,19 @@ func (s *shell) navigationChanged() {
 	} else {
 		s.closeHistoryPage()
 	}
-	if s.page == pageDevice && s.monitor == nil && !s.deviceReadBusy {
+	if s.page == pageMappings && s.monitor == nil && !s.deviceReadBusy {
 		s.detectDevice()
 	}
 	s.mappingError = ""
 	s.endShortcutRecording()
 	s.syncNavigation()
+	s.syncPreferencesForm()
 	s.invalidateDeviceView()
 }
 
 func (s *shell) syncNavigation() {
 	titleSize := float64(textStyles(s.preferencesState.value.TextSize).title)
 	s.pageHistoryStack.sync(s.navigation, titleSize)
-	s.preferencesHistory.sync(s.preferencesNavigation, titleSize)
 }
 
 func (h *pageHistoryStack) sync(control *navigation.Control, titleSize float64) {

@@ -1,4 +1,18 @@
 flowchart LR
+    workspace["唯一 MiMac 主窗口：900×660 内容 / 原生工具栏下 900×680"] --> sidebar["四页：听写记录 / 按键映射 / 插件 / 通用"]
+    sidebar -->|点击底部品牌行| about["[M] MiMac：右栏关于；返回与前进共用同一历史"]
+    shortcuts["⌘, 与托盘「设置…」"] --> general["聚焦主窗口并进入通用"]
+    sidebar --> pluginPage["插件页：当前语音引擎摘要"]
+    pluginPage --> filters["全部 / 设备 / 云端供应商 / 本机识别 / 外部工具"]
+    filters --> cards["settingsColumns 两栏紧凑卡片\n设备 Profile、每家供应商、每个模型、Apple、每个外部工具各一张"]
+    cards --> rows["统一两行：品牌图标、名称、齿轮与 Switch；状态与按需操作"]
+    cards --> deviceGuide["设备齿轮：连接状态、电量、蓝牙设置、重试、音频重连与配对指引"]
+    cards -->|配置 / 详情| modal["当前窗口 Magpie 居中 Modal：480pt 宽、12pt 圆角、0.5pt 边框"]
+    modal --> modalRules["Logo 固定头栏、独立滚动正文与固定操作底栏；暗层、焦点隔离、Esc 关闭"]
+    modalRules --> cloudRule["云端供应商弹窗不含故障兜底开关"]
+    cards -->|启停| lifecycle["调用对应适配器启停入口"]
+    cards -->|设为当前| selected
+
     prefs["tools.json：Enabled 列表与单个 Current id"] --> loaded["可同时加载多个已启用适配器"]
     loaded --> discover["每次启用/刷新执行一次可取消发现"]
     discover --> sequence["sequence 检查丢弃过期结果"]
@@ -28,7 +42,8 @@ flowchart LR
     verify --> preflight
     revoke["改选 / 停用 / 退出 / 新读取替代"] --> dropped
     background["登录启动 / 自动恢复 / 仅启用插件"] --> unchanged
-    selected --> language["Apple 工具的后台任务读取本机可用语言和已安装模型"]
+    selected --> appleCard["Apple 语音识别独立卡片；详情与配置使用同一 Modal"]
+    appleCard --> language["后台任务读取本机可用语言和已安装模型"]
     language --> languageBusy{"语音会话或清理仍在进行？"}
     languageBusy -->|是| preserve["保留本轮语言，结束后再切换"]
     languageBusy -->|否，明确选择新语言| chooseLanguage["保存所选语言，下一次 Apple 会话使用该语言"]
@@ -48,14 +63,14 @@ flowchart LR
     discover --> hexInstall["核对 Hex 应用身份，首启和设置显示安装状态"]
     hexInstall -->|已安装| service["独立检查本机服务，发起听写时确认模型可用"]
     hexInstall -->|未安装| download["保留工具图标和官网下载入口"]
-    selected -->|Hex| localStream["本机听写服务能力检查；可选文字投递与收音独立"]
+    selected -->|Hex 外部工具卡片| localStream["本机听写服务能力检查；可选文字投递与收音独立"]
     localStream --> create["本次会话创建识别流，16 kHz 单声道 PCM"]
     create -->|临时结果| captions["当前会话的点阵字幕"]
     create -->|成功完成| finalText["走共享文字投递；有原目标时尝试写入一次"]
     create -->|取消| discard["取消识别流并作废迟到结果"]
 
-    selected -->|云端语音供应商| providerConfig["选择供应商、识别型号、出字时机与适用语种"]
-    prefs -->|旧 Seed-ASR 工具| migrateSeed["启用或选中状态迁移到云端工具；保留原配置文件和钥匙串地址"]
+    selected -->|云端供应商卡片| providerConfig["每家供应商独立成卡；弹窗编辑型号、出字时机、语种与凭据"]
+    prefs -->|旧 Seed-ASR 工具| migrateSeed["启用或选中状态迁移到对应云端供应商卡片；保留原配置文件和钥匙串地址"]
     migrateSeed --> providerConfig
     providerConfig --> providerKey["保存时按应用、接口和凭据类型更新对应的钥匙串条目"]
     providerKey -->|豆包 Seed-ASR| providerStream["分别选择模型版本、计费资源与鉴权；按下时建立 WebSocket，流式上传并接收临时与最终文字"]

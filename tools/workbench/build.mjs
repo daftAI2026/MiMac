@@ -32,7 +32,9 @@ for (const item of manifest) {
 }
 for (const page of states?.pages || []) for (const path of page.sourcePaths) sourcePaths.add(path);
 for (const path of [
-  'cmd/mimac/settings.go', 'cmd/mimac/settings_mapping.go', 'cmd/mimac/settings_voice.go',
+	'cmd/mimac/settings.go', 'cmd/mimac/settings_mapping.go', 'cmd/mimac/settings_plugins_catalog.go',
+	'cmd/mimac/settings_plugin_cards.go', 'cmd/mimac/settings_modal.go', 'cmd/mimac/settings_plugins_offline_modal.go',
+	'Assets/Providers/embed.go',
   'cmd/mimac/native_preferences.go', 'cmd/mimac/settings_about.go', 'cmd/mimac/remote.go',
   'internal/platform/readyindicator/native/ReadyIndicator.m',
 ]) sourcePaths.add(path);

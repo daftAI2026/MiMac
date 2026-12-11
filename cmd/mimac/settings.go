@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -27,41 +28,46 @@ type settingsState struct {
 	outputNeedsPermission bool
 	outputNeedsRestart    bool
 
-	deviceReadBusy        bool
-	deviceNeedsConnection bool
-	deviceReadSequence    uint64
-	deviceStatus          string
-	deviceDetail          string
-	deviceNeedsPermission bool
-	deviceNeedsRestart    bool
-	deviceLastPress       string
-	deviceTone            statusTone
-	brandMark             *ui.SVG
-	modelAssets           map[string]modelArtwork
-	navigationSymbols     map[symbolKey]*ui.Bitmap
-	appIcon               *ui.Bitmap
-	socialIcons           map[string]*ui.SVG
-	voiceToolIcons        map[string]*voiceToolIcon
-	aboutError            string
+	deviceReadBusy                 bool
+	deviceNeedsConnection          bool
+	deviceReadSequence             uint64
+	deviceStatus                   string
+	deviceDetail                   string
+	deviceNeedsPermission          bool
+	deviceNeedsRestart             bool
+	deviceLastPress                string
+	deviceTone                     statusTone
+	brandMark                      *ui.SVG
+	modelAssets                    map[string]modelArtwork
+	navigationSymbols              map[symbolKey]*ui.Bitmap
+	appIcon                        *ui.Bitmap
+	socialIcons                    map[string]*ui.SVG
+	voiceToolIcons                 map[string]*voiceToolIcon
+	aboutError                     string
+	settingsModalID                string
+	deviceConnectionModalProfileID string
+	pluginFilter                   pluginCategory
+	cloudProviderStatuses          map[string]bool
+	cloudProviderChoices           map[string]string
+	cloudProviderStatusesLoaded    bool
+	cloudProviderStatusesBusy      bool
+	cloudProviderStatusSequence    uint64
+	cloudProviderSelectAfterSave   string
 }
 
 type settingsPage string
 
 const (
-	pageGeneral     settingsPage = "通用"
-	pageDictation   settingsPage = "听写与语音"
-	pagePermissions settingsPage = "权限"
-	pageAbout       settingsPage = "关于"
-	pageMappings    settingsPage = "按键映射"
-	pageDevice      settingsPage = "设备"
-	pageVoice       settingsPage = "语音工具"
-	pageHistory     settingsPage = "听写记录"
-	pagePlugins     settingsPage = "插件"
+	pageGeneral  settingsPage = "通用"
+	pageAbout    settingsPage = "关于"
+	pageMappings settingsPage = "按键映射"
+	pageHistory  settingsPage = "听写记录"
+	pagePlugins  settingsPage = "插件"
 )
 
 func (s *shell) settings(c *ui.Context) {
 	s.syncRecorderAccelerators()
-	if s.editButton == "" && (c.Shortcut(ui.Cmd, ui.KeyW) || c.Shortcut(0, ui.KeyEscape)) {
+	if s.editButton == "" && (c.Shortcut(ui.Cmd, ui.KeyW) || (s.settingsModalID == "" && c.Shortcut(0, ui.KeyEscape))) {
 		if s.window != nil {
 			s.window.Close()
 		}
@@ -76,7 +82,7 @@ func (s *shell) settings(c *ui.Context) {
 		s.clearReadyIndicator()
 	}
 	s.settingsSplit(c, a, sidebarEntries, sidebarIconSize, s.page, s.navigate, func() {
-		s.settingsEntry(c, a, func() { s.showPreferences("") })
+		s.settingsEntry(c, a, func() { s.navigate(pageAbout) })
 	}, func(scroll *ui.ScrollState) {
 		switch s.page {
 		case pageHistory:
@@ -87,42 +93,61 @@ func (s *shell) settings(c *ui.Context) {
 			settingsContentInsets(ui.Box(c).Fill().MinWidth(0).MinHeight(0)).Children(func() {
 				s.mappingSettings(c, a)
 			})
-		case pageDevice:
-			settingsScroll(c, s.page, scroll, func() { s.deviceSettings(c, a) })
-		case pageVoice:
-			s.voiceSettings(c, a, scroll)
 		case pagePlugins:
 			settingsScroll(c, s.page, scroll, func() { s.pluginSettings(c, a) })
+		case pageGeneral:
+			settingsScroll(c, s.page, scroll, func() { s.preferencesFormFallback(c, a) })
+		case pageAbout:
+			settingsScroll(c, s.page, scroll, func() { s.aboutSettings(c, a) })
 		}
 	})
+	s.renderSettingsModal(c, a)
 }
 
 func (s *shell) deviceSettings(c *ui.Context, a appearance) {
+	s.deviceSettingsForProfile(c, a, s.activeProfile().ID)
+}
+
+func (s *shell) deviceSettingsForProfile(c *ui.Context, a appearance, profileID string) {
+	plugin := s.activeDevicePlugin()
+	for _, candidate := range s.deviceProfiles {
+		if candidate.Profile.ID == profileID {
+			plugin = candidate
+			break
+		}
+	}
+	profile := plugin.Profile
+	selected := profile.ID == s.activeProfile().ID
+	connection := "未选择"
+	if selected {
+		connection = s.deviceConnectionLabel()
+	}
 	settingsGroup(c, a, func() {
 		ui.Row(c).AlignItems(ui.Center).FillWidth().MinHeight(settingsRowHeight).Padding(settingsRowPadding, 0).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).AlignItems(ui.Start).Gap(spaceXS).Children(func() {
-				ui.Text(c, s.activeProfile().Name).FontSize(a.fonts.body).FontWeight(600)
-				s.remoteBatteryIndicator(c, a)
+				ui.Text(c, profile.Name).FontSize(a.fonts.body).FontWeight(600)
+				if selected {
+					s.remoteBatteryIndicator(c, a)
+				} else {
+					ui.Text(c, "选择此设备后检测电量").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+				}
 			})
-			if appButton(c, a, "按键映射", false).Clicked() {
-				s.navigate(pageMappings)
-			}
 		})
 		sectionLine(c, a)
-		settingsValueRow(c, &a.theme, a.fonts.body, "连接", s.deviceConnectionLabel())
+		settingsValueRow(c, &a.theme, a.fonts.body, "连接", connection)
 		sectionLine(c, a)
 		ui.Row(c).FillWidth().MinWidth(0).MinHeight(settingsRowHeight).AlignItems(ui.Center).Justify(ui.End).Gap(spaceSM).Children(func() {
 			if appButton(c, a, "蓝牙设置", false).Clicked() {
 				s.performSetupAction(setupBluetoothConnection)
 			}
-			if s.canRetryDeviceDetection() && appButton(c, a, "重试", false).Clicked() {
+			if selected && s.canRetryDeviceDetection() && appButton(c, a, "重试", false).Clicked() {
 				s.detectDevice()
 			}
 		})
-		if s.deviceDetail != "" {
+		if selected && s.deviceDetail != "" {
 			ui.Text(c, s.deviceDetail).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Padding(spaceSM, 0)
 		}
-		if action := s.nextSetupAction(); action != setupNone {
+		if action := s.nextSetupAction(); selected && action != setupNone {
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(spaceSM).Padding(spaceSM, 0).Children(func() {
 				if action != setupBluetoothConnection && appButton(c, a, action.label(), false).Clicked() {
 					s.performSetupAction(action)
@@ -135,17 +160,19 @@ func (s *shell) deviceSettings(c *ui.Context, a appearance) {
 				}
 			})
 		}
-		if s.deviceNeedsPermission {
+		if selected && s.deviceNeedsPermission {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(spaceSM).Children(func() {
 				ui.Text(c, "请在权限设置中授权输入监控").Grow(1).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 				if appButton(c, a, "打开权限设置", false).Clicked() {
-					s.navigate(pagePermissions)
+					s.closeSettingsModal()
+					s.focusWorkspacePage(pageGeneral)
+					s.showPermissionGuide()
 				}
 			})
 		}
 	})
-	if s.deviceNeedsConnection {
-		guide := s.activeProfile().ConnectionGuide
+	if !selected || s.deviceNeedsConnection || connection != "已连接" {
+		guide := profile.ConnectionGuide
 		if guide.FirstPairing == "" {
 			guide.FirstPairing = "按照设备说明进入配对模式，然后在蓝牙设置中选择设备连接。"
 		}
@@ -174,12 +201,19 @@ func (s *shell) deviceConnectionLabel() string {
 		return "正在检测"
 	}
 	switch s.deviceStatus {
-	case "", "未启用", "已停止监听", "正在监听":
-		return "尚未检测"
-	case "等待支持的遥控器":
+	case "", "未启用", "已停止监听":
 		return "未连接"
+	case "等待支持的遥控器", "未连接":
+		return "未连接"
+	case "已连接", "正在监听", "按键格式暂不支持":
+		return "已连接"
+	case "检测失败":
+		return "检测失败"
 	default:
-		return s.deviceStatus
+		if strings.HasPrefix(s.deviceStatus, "发现 ") {
+			return "未连接"
+		}
+		return "检测失败"
 	}
 }
 

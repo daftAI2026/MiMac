@@ -349,24 +349,28 @@ func assertDictationWorkspace(t *testing.T, s *shell, row dictationhistory.Recor
 		ReadBattery: func(context.Context) (int, bool) { return 0, false },
 	}}
 	s.historyRows = []historyPanelEntry{historyRow(row)}
+	s.page = pageHistory
+	s.releaseVersion = "1.0"
 	s.navigationSymbols = headlessSettingsSymbols(false, appAppearance(false, 0).theme.TextMuted)
 	workspace := ui.NewTester(s.settings, windowMinWidth, windowMinHeight)
 	if !workspace.HasText(row.Transcript) || !workspace.HasText("文字来源：兜底转写（"+row.TranscriptRecognizer+"）") {
 		t.Fatal("initial workspace did not render the saved final and actual recognizer")
 	}
 
-	s.preferencesHistory.page = pageGeneral
-	settings := ui.NewTester(s.preferencesView, preferencesWidth, preferencesMinHeight)
-	about, ok := settings.AccessByRole(ui.RoleTab, string(pageAbout))
-	if !ok || about.Bounds.Y < settingsCardTop || about.Bounds.X+about.Bounds.W > sidebarWidth {
-		t.Fatalf("Settings About row did not stay in the sidebar: %+v", about.Bounds)
+	s.navigate(pageGeneral)
+	workspace.Frame()
+	s.navigate(pageAbout)
+	workspace = ui.NewTester(s.settings, windowMinWidth, windowMinHeight)
+	if _, ok := workspace.AccessByRole(ui.RoleButton, "关于 MiMac"); !ok || s.page != pageAbout || !workspace.HasText("版本 1.0") {
+		t.Fatalf("About did not use the main workspace navigation: page=%q found=%t", s.page, ok)
 	}
-	settings.ClickAt(about.Bounds.X+about.Bounds.W/2, about.Bounds.Y+about.Bounds.H/2)
-	if s.preferencesHistory.page != pageAbout || s.page != pageHistory || len(s.backPages) != 0 {
-		t.Fatal("settings navigation changed the workspace")
+	s.navigateHistory(-1)
+	workspace.Frame()
+	if s.page != pageGeneral {
+		t.Fatal("Back did not return from About to General")
 	}
 
-	for _, page := range []settingsPage{pageMappings, pageDevice} {
+	for _, page := range []settingsPage{pageMappings} {
 		s.battery.available = false
 		s.navigate(page)
 		workspace.Frame()

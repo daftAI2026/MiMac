@@ -329,7 +329,7 @@ func (s *shell) onboardingVoiceStep(c *ui.Context, a appearance) {
 			for _, tool := range s.tools {
 				// Service-only tools are enabled in Plugins. The setup scan
 				// can offer an inactive tool only when it can locate or prepare it.
-				if tool.releaseReady && (tool.kind != voiceRecognition || tool.active || tool.locateApplication != nil || tool.prepareAssets != nil) {
+				if onboardingVoiceToolVisible(tool) && tool.releaseReady && (tool.kind != voiceRecognition || tool.active || tool.locateApplication != nil || tool.prepareAssets != nil) {
 					s.onboardingVoiceToolRow(c, a, tool)
 				}
 			}
@@ -339,6 +339,19 @@ func (s *shell) onboardingVoiceStep(c *ui.Context, a appearance) {
 		}
 	})
 }
+
+func onboardingVoiceToolVisible(tool *voiceTool) bool {
+	if tool == nil {
+		return false
+	}
+	switch tool.id {
+	case appleSpeechToolID, "voice-doubao", "voice-wetype":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *shell) onboardingVoiceToolRow(c *ui.Context, a appearance, tool *voiceTool) {
 	selected := tool.id == s.currentVoiceTool
 	status, canSelect, installState := s.onboardingVoiceToolStatus(tool)

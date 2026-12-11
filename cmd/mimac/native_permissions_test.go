@@ -2,6 +2,8 @@ package main
 
 import "testing"
 
+import nativeprefs "mimac.local/mimac/internal/platform/preferences"
+
 func TestGeneralPermissionsProjectEachAppGrantIndependently(t *testing.T) {
 	input := permissionGuideRowFor(permissionGuideInput)
 	input.access = permissionGuideGranted
@@ -23,5 +25,20 @@ func TestGeneralPermissionsProjectEachAppGrantIndependently(t *testing.T) {
 	withoutAudio := preferencesPermissionRows(permissionGuideSnapshot{rows: []permissionGuideRow{input, control}})
 	if len(withoutAudio) != 2 {
 		t.Fatalf("Bluetooth is only shown when included in the capabilities snapshot: %+v", withoutAudio)
+	}
+}
+
+func TestNativePreferencesShowsPermissionRowsOnGeneralPage(t *testing.T) {
+	snapshot := permissionGuideSnapshot{rows: []permissionGuideRow{
+		permissionGuideRowFor(permissionGuideInput),
+		permissionGuideRowFor(permissionGuidePostEvent),
+	}}
+	for _, page := range []nativeprefs.Page{nativeprefs.General, nativeprefs.Permissions} {
+		if rows := nativePreferencesPermissionRows(page, snapshot); len(rows) != 2 {
+			t.Errorf("page %q has %d permission rows, want 2", page, len(rows))
+		}
+	}
+	if rows := nativePreferencesPermissionRows(nativeprefs.Dictation, snapshot); len(rows) != 0 {
+		t.Fatalf("dictation page unexpectedly has permission rows: %+v", rows)
 	}
 }

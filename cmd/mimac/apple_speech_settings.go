@@ -162,7 +162,10 @@ func appleSpeechLocaleDisplayName(identifier string) string {
 }
 
 func (s *shell) appleSpeechSettings(c *ui.Context, a appearance, tool *voiceTool) {
-	sectionLine(c, a)
+	if tool == nil {
+		ui.Text(c, "Apple 语音识别插件不可用").FontSize(a.fonts.caption).Role(ui.RoleStatus)
+		return
+	}
 	locales, err := appleSpeechSupportedLocales()
 	selected, prefErr := currentAppleSpeechLocale()
 	if prefErr != nil {
@@ -196,6 +199,8 @@ func (s *shell) appleSpeechSettings(c *ui.Context, a appearance, tool *voiceTool
 	if !selectedSupported {
 		selectedName += "（此 Mac 不再支持）"
 	}
+	ui.Text(c, appleSpeechStatusForLocale(tool, selected)).FillWidth().FontSize(a.fonts.caption).
+		TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 	ui.Row(c).FillWidth().MinWidth(0).MinHeight(settingsRowHeight).AlignItems(ui.Center).Gap(spaceLG).Padding(settingsRowPadding, 0).Children(func() {
 		ui.Text(c, "识别语言").MinWidth(labelColumnWidth).Shrink(0).SingleLine().FontSize(a.fonts.body)
 		label := selectedName
@@ -211,6 +216,32 @@ func (s *shell) appleSpeechSettings(c *ui.Context, a appearance, tool *voiceTool
 			s.popupMenu(appleSpeechLocaleMenu(s, c, tool, locales, selected), button.Bounds())
 		}
 	})
+	if tool.preparingAssets && tool.busy {
+		label := "取消模型准备"
+		if tool.cancelRequested {
+			label = "正在取消"
+		}
+		if appButton(c, a, label, tool.cancelRequested || s.speechConfigurationBusy()).Clicked() && !tool.cancelRequested {
+			tool.requestCancel()
+			c.Invalidate()
+		}
+	} else if !tool.active {
+		ui.Text(c, "启用 Apple 语音识别后可准备此语言模型").FontSize(a.fonts.caption).
+			TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+	} else {
+		if !tool.busy && tool.snapshot.State == voicetools.ConfigMissing && tool.prepareAssets != nil {
+			if appButton(c, a, "下载并安装此语言模型", s.speechConfigurationBusy()).Clicked() && !s.speechConfigurationBusy() {
+				s.toolError = ""
+				s.refreshVoiceToolAssetsUsing(tool, tool.prepareAssets)
+				c.Invalidate()
+			}
+		}
+		if appButton(c, a, "重新检查", tool.busy || s.speechConfigurationBusy()).Clicked() && !tool.busy && !s.speechConfigurationBusy() {
+			s.toolError = ""
+			s.refreshVoiceTool(tool)
+			c.Invalidate()
+		}
+	}
 }
 
 func appleSpeechLocaleMenu(s *shell, c *ui.Context, tool *voiceTool, locales []applespeech.Locale, selected string) *mygo.Menu {
@@ -298,6 +329,9 @@ func (s *shell) speechConfigurationBusy() bool {
 }
 
 func appleSpeechStatusForLocale(tool *voiceTool, locale string) string {
+	if tool == nil {
+		return "Apple 语音识别插件不可用"
+	}
 	name := appleSpeechLocaleDisplayName(locale)
 	if !tool.active {
 		return "未启用"

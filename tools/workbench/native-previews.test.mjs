@@ -7,10 +7,9 @@ import test from 'node:test';
 import { nativePreviews } from './native-previews.mjs';
 
 const pageDefinitions = [
-  ['device', '设备', 'cmd/mimac/settings.go'],
+  ['history', '听写记录', 'cmd/mimac/history_panel.go'],
   ['mapping', '按键映射', 'cmd/mimac/settings_mapping.go'],
-  ['voice', '语音工具', 'cmd/mimac/settings_voice.go'],
-  ['plugins', '插件', 'cmd/mimac/settings_mapping.go'],
+  ['plugins', '插件', 'cmd/mimac/settings_plugins_catalog.go'],
   ['general', '通用', 'cmd/mimac/native_preferences.go'],
   ['about', '关于', 'cmd/mimac/settings_about.go'],
 ];
@@ -106,7 +105,7 @@ test('matrix absence preserves the latest gallery shape and retains previous has
 
   const result = await nativePreviews(out, root);
   assert.deepEqual(Object.keys(result).sort(), ['app', 'capturedAt', 'pages', 'window']);
-  assert.equal(result.pages.length, 6);
+  assert.equal(result.pages.length, 5);
   assert.equal(await readFile(join(out, 'previews', 'previous.png'), 'utf8'), 'keep');
   for (const page of result.pages) assert.match(page.url, /^previews\/[a-z]+-[a-f0-9]{12}\.png$/);
 });
@@ -121,15 +120,15 @@ test('six matrix configs share validated identity and reuse hashed page output',
   await writeFile(join(out, 'previews', 'previous.png'), 'keep');
 
   const result = await nativePreviews(out, root);
-  assert.equal(result.pages.length, 6);
+  assert.equal(result.pages.length, 5);
   assert.equal(result.matrix.configurations.length, 6);
   assert.deepEqual(result.matrix.configurations.map(item => item.key), matrixConfigs.map(([key]) => key));
   assert.deepEqual(result.matrix.configurations.map(item => item.label), [
     '浅色 小号', '浅色 标准字号', '浅色 大号', '深色 小号', '深色 标准字号', '深色 大号',
   ]);
-  assert.ok(result.matrix.configurations.every(item => item.capture.pages.length === 6));
+  assert.ok(result.matrix.configurations.every(item => item.capture.pages.length === 5));
   const files = await readdir(join(out, 'previews'));
-  assert.equal(files.length, 43); // 42 capture images plus the retained prior file
+  assert.equal(files.length, 36); // 35 capture images plus the retained prior file
   assert.ok(files.includes('previous.png'));
 });
 
@@ -156,7 +155,7 @@ test('matrix PNG digest mismatch is rejected', async t => {
   const { root, out } = await setup(t);
   await writeMatrixIndex(root);
   const index = JSON.parse(await readFile(join(root, 'matrix-index.json'), 'utf8'));
-  const page = join(root, index.configurations[0].captureId, 'device.png');
+  const page = join(root, index.configurations[0].captureId, 'history.png');
   const bytes = await readFile(page);
   bytes[24] ^= 0xff;
   await writeFile(page, bytes);

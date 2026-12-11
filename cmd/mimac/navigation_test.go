@@ -2,58 +2,54 @@ package main
 
 import "testing"
 
-func TestSettingsHistoryBranchesAndIgnoresRepeatedSelection(t *testing.T) {
+func TestWorkspaceHistoryIncludesGeneralAndAbout(t *testing.T) {
 	s := &shell{}
-	s.navigate(pageDevice)
-	s.navigate(pageVoice)
-	s.navigate(pageVoice)
-	if len(s.backPages) != 2 {
-		t.Fatalf("history duplicates: %v", s.backPages)
+	s.navigate(pageMappings)
+	s.navigate(pageGeneral)
+	s.navigate(pageAbout)
+	s.navigate(pageAbout)
+	if s.page != pageAbout || len(s.backPages) != 2 {
+		t.Fatalf("unified navigation = %q, back=%v", s.page, s.backPages)
 	}
 	s.navigateHistory(-1)
-	if s.page != pageDevice || len(s.forwardPages) != 1 {
-		t.Fatal("back did not restore previous page")
+	if s.page != pageGeneral || len(s.forwardPages) != 1 {
+		t.Fatalf("Back did not return from About to General: page=%q forward=%v", s.page, s.forwardPages)
+	}
+	s.navigateHistory(-1)
+	if s.page != pageMappings || len(s.forwardPages) != 2 {
+		t.Fatalf("second Back did not return to mappings: page=%q forward=%v", s.page, s.forwardPages)
 	}
 	s.navigateHistory(1)
-	if s.page != pageVoice || len(s.forwardPages) != 0 {
-		t.Fatal("forward did not restore next page")
+	if s.page != pageGeneral || len(s.backPages) != 1 {
+		t.Fatalf("Forward did not return to General: page=%q back=%v", s.page, s.backPages)
 	}
-	s.navigateHistory(-1)
 	s.navigate(pagePlugins)
 	if len(s.forwardPages) != 0 {
 		t.Fatal("new destination retained stale forward branch")
 	}
 	for i := 0; i < 40; i++ {
-		s.navigate(pageDevice)
 		s.navigate(pageMappings)
+		s.navigate(pagePlugins)
 	}
 	if len(s.backPages) != navigationHistoryLimit {
 		t.Fatal("history is not bounded")
 	}
 }
 
-func TestPreferencesHistoryIsIndependentOfWorkspace(t *testing.T) {
+func TestSettingsRoutesTargetUnifiedWorkspacePages(t *testing.T) {
 	s := &shell{}
-	s.navigate(pageVoice)
-	s.selectPreferencesPage(pageGeneral)
-	s.selectPreferencesPage(pageDictation)
-	s.selectPreferencesPage(pageDictation)
-	s.selectPreferencesPage(pagePermissions)
-	s.navigatePreferencesHistory(-1)
-	if s.preferencesHistory.page != pageDictation || len(s.preferencesHistory.backPages) != 1 || len(s.preferencesHistory.forwardPages) != 1 {
-		t.Fatalf("preferences back state = %+v", s.preferencesHistory)
+	s.navigate(settingsMenuDestination("settings"))
+	if s.page != pageGeneral {
+		t.Fatalf("Settings command routed to %q", s.page)
 	}
-	s.navigatePreferencesHistory(1)
-	if s.preferencesHistory.page != pagePermissions || len(s.preferencesHistory.forwardPages) != 0 {
-		t.Fatalf("preferences forward state = %+v", s.preferencesHistory)
+	s.navigate(settingsMenuDestination("about"))
+	if s.page != pageAbout {
+		t.Fatalf("About command routed to %q", s.page)
 	}
-	s.navigatePreferencesHistory(-1)
-	s.selectPreferencesPage(pageAbout)
-	if s.preferencesHistory.page != pageAbout || len(s.preferencesHistory.forwardPages) != 0 {
-		t.Fatalf("preferences branch state = %+v", s.preferencesHistory)
-	}
-	s.navigateHistory(-1)
-	if s.page != pageHistory || s.preferencesHistory.page != pageAbout {
-		t.Fatalf("workspace page = %q, preferences page = %q", s.page, s.preferencesHistory.page)
+}
+
+func TestPermissionResumeReturnsToGeneralInTheWorkspace(t *testing.T) {
+	if got := permissionGuideWorkspacePage(permissionGuideContinuation{id: permissionGuideInput}); got != pageGeneral {
+		t.Fatalf("permission resume page = %q, want %q", got, pageGeneral)
 	}
 }

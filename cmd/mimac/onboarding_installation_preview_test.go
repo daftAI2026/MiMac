@@ -34,6 +34,9 @@ func TestOnboardingMissingVoiceToolsRemainVisible(t *testing.T) {
 					s.onboarding.toolLocations = map[string]voicetools.State{"voice-doubao": sample.doubao, hexStreamToolID: sample.hex, "voice-wetype": sample.wetype}
 					s.tools = builtInVoiceTools()
 					for _, tool := range s.tools {
+						if tool.id == openAISpeechToolID || tool.id == localASRToolID || tool.id == hexStreamToolID {
+							tool.active = true
+						}
 						cached := &voiceToolIcon{}
 						if len(tool.fallbackIconPNG) > 0 {
 							var err error
@@ -43,7 +46,7 @@ func TestOnboardingMissingVoiceToolsRemainVisible(t *testing.T) {
 							}
 						}
 						s.voiceToolIcons[tool.id] = cached
-						if state, found := s.onboarding.toolLocations[tool.id]; found {
+						if state, found := s.onboarding.toolLocations[tool.id]; found && onboardingVoiceToolVisible(tool) {
 							status, selectable, got := s.onboardingVoiceToolStatus(tool)
 							if got != state || selectable != (state == voicetools.Ready) {
 								t.Fatalf("%s installation projection = %s, selectable=%v", tool.id, got, selectable)
@@ -89,13 +92,24 @@ func TestOnboardingMissingVoiceToolsRemainVisible(t *testing.T) {
 					if !ok {
 						t.Fatal("continue action missing")
 					}
-					for _, name := range []string{"Apple 语音识别", "Hex", "豆包输入法", "微信输入法"} {
-						r, ok := v.Find(name)
+					for _, id := range []string{appleSpeechToolID, "voice-doubao", "voice-wetype"} {
+						tool := s.voiceToolByID(id)
+						if !onboardingVoiceToolVisible(tool) {
+							t.Fatalf("setup tool %q was filtered out", id)
+						}
+						r, ok := v.Find(tool.name)
 						if !ok || r.Y+r.H > next.Y {
-							t.Fatalf("tool missing or clipped: %s %v", name, r)
+							t.Fatalf("tool missing or clipped above Continue: %s %v, continue=%v", tool.name, r, next)
 						}
 					}
-					if _, ok := v.Find("下载安装…"); !ok {
+					for _, id := range []string{openAISpeechToolID, localASRToolID, hexStreamToolID} {
+						tool := s.voiceToolByID(id)
+						if onboardingVoiceToolVisible(tool) || v.HasText(tool.name) {
+							t.Errorf("plugin-only tool %q appeared in onboarding step 2", tool.name)
+						}
+					}
+					wantDownload := sample.doubao == voicetools.NotFound || sample.wetype == voicetools.NotFound
+					if _, ok := v.Find("下载安装…"); ok != wantDownload {
 						t.Fatal("missing installation lost its download action")
 					}
 					if _, ok := v.Find("已选用"); ok {

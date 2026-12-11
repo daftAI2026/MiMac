@@ -39,12 +39,13 @@ var (
 // Control owns the SwiftUI preferences view attached to a MyGo window. All
 // native calls and mutable fields are confined to MyGo's main thread.
 type Control struct {
-	api       *nativeAPI
-	handle    uintptr
-	token     uint64
-	callbacks Callbacks
-	updating  bool
-	closed    bool
+	api                   *nativeAPI
+	handle                uintptr
+	token                 uint64
+	callbacks             Callbacks
+	fallbackProviderCount int
+	updating              bool
+	closed                bool
 }
 
 // New attaches the native SwiftUI form to the existing NSWindow. The
@@ -128,6 +129,7 @@ func (c *Control) updateOnMain(state State) error {
 	defer func() { c.updating = false }()
 	switch status := c.api.update(c.handle, string(encoded)); status {
 	case 0:
+		c.fallbackProviderCount = len(state.FallbackProviders)
 		return nil
 	case 1:
 		return errors.New("preferences: native SwiftUI form rejected state JSON")
@@ -307,6 +309,10 @@ func nativePreferenceChanged(token uint64, kind int32, value int32) {
 		case 19:
 			if callback, ok := boolCallback(c.callbacks.ExperimentalIMECapture, value); ok {
 				callback()
+			}
+		case 20:
+			if validFallbackProviderIndex(int(value), c.fallbackProviderCount) && c.callbacks.FallbackProvider != nil {
+				c.callbacks.FallbackProvider(int(value))
 			}
 		}
 	})

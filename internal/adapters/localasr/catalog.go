@@ -129,6 +129,15 @@ var recommendations = []Recommendation{
 
 func CatalogModelCount() int { return len(recommendations) }
 
+func RecommendedModels() []Recommendation {
+	models := make([]Recommendation, len(recommendations))
+	for i, model := range recommendations {
+		model.Files = slices.Clone(model.Files)
+		models[i] = model
+	}
+	return models
+}
+
 func RecommendedModel(id string) (Recommendation, bool) {
 	for _, model := range recommendations {
 		if model.ID == id {

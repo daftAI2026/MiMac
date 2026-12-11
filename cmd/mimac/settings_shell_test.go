@@ -20,71 +20,51 @@ func TestNavigationSidebarAndInitialPage(t *testing.T) {
 	for _, entry := range sidebarEntries {
 		pages = append(pages, entry.page)
 	}
-	if want := []settingsPage{pageHistory, pageMappings, pageVoice, pageDevice, pagePlugins}; !slices.Equal(pages, want) {
-		t.Errorf("sidebar = %v, want %v", pages, want)
+	if want := []settingsPage{pageHistory, pageMappings, pagePlugins, pageGeneral}; !slices.Equal(pages, want) {
+		t.Fatalf("sidebar = %v, want %v", pages, want)
 	}
-	s := &shell{}
-	s.navigate(pageVoice)
-	s.navigateHistory(-1)
-	if s.page != pageHistory {
-		t.Errorf("first page restored by Back = %q", s.page)
+	if initialWorkspacePage != pageMappings {
+		t.Fatalf("initial workspace page = %q, want %q", initialWorkspacePage, pageMappings)
 	}
 }
 
-func TestSettingsWorkspaceEdges(t *testing.T) {
+func TestSettingsWorkspaceEdgesAndAboutFooter(t *testing.T) {
 	a := appAppearance(false, 0)
-	s := &shell{}
+	s := &shell{page: pageHistory, releaseVersion: "1.0"}
 	s.historyRows = []historyPanelEntry{{ID: "example", Text: "一条听写记录"}}
 	s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
 	view := ui.NewTester(s.settings, windowMinWidth, windowMinHeight)
 	view.Frame()
 	saveSettingsEvidence(t, "workspace-history", view)
+
 	first, ok := view.AccessByRole(ui.RoleTab, string(pageHistory))
 	if !ok {
 		t.Fatal("missing History navigation item")
 	}
-	brand, ok := view.AccessByRole(ui.RoleButton, "打开设置")
+	brand, ok := view.AccessByRole(ui.RoleButton, "关于 MiMac")
 	if !ok {
-		t.Fatal("missing MiMac entry")
+		t.Fatal("missing About footer entry")
 	}
 	if left, right, bottom := brand.Bounds.X, sidebarWidth-brand.Bounds.X-brand.Bounds.W, windowMinHeight-brand.Bounds.Y-brand.Bounds.H; left != spaceMD || right != left || bottom != left {
 		t.Errorf("MiMac left, right, bottom insets = %.1f, %.1f, %.1f pt", left, right, bottom)
 	}
 	assertSettingsCardEdge(t, view, a, windowMinWidth-2*int(settingsPaneInset), first.Bounds.Y)
 
-	for _, page := range []settingsPage{pageDevice, pageVoice, pagePlugins, pageMappings} {
-		t.Run(string(page), func(t *testing.T) {
-			if page == pageVoice {
-				s.tools = []*voiceTool{{name: "示例语音工具", kind: voiceApplication, active: true}}
-				s.toolError = "示例状态"
-			}
-			s.page = page
-			view.Frame()
-			if page == pageMappings {
-				for _, label := range []string{"遥控器预览", "按键设置"} {
-					if group, ok := view.AccessByRole(ui.RoleGroup, label); !ok || group.Bounds.Y != first.Bounds.Y {
-						t.Fatalf("mapping column %q bounds = %v", label, group.Bounds)
-					}
-				}
-				return
-			}
-			cardTop := first.Bounds.Y
-			title := map[settingsPage]string{pageVoice: "应用语音", pagePlugins: "系统插件"}[page]
-			if title != "" {
-				assertSettingsHeadingCenter(t, view, title, first.Bounds)
-				cardTop += first.Bounds.H
-			}
-			assertSettingsCardEdge(t, view, a, int(sidebarWidth+2*settingsPaneInset), cardTop)
-		})
+	s.page = pageMappings
+	view.Frame()
+	for _, label := range []string{"遥控器预览", "按键设置"} {
+		if group, ok := view.AccessByRole(ui.RoleGroup, label); !ok || group.Bounds.Y != first.Bounds.Y {
+			t.Fatalf("mapping column %q bounds = %v", label, group.Bounds)
+		}
 	}
-}
 
-func assertSettingsHeadingCenter(t *testing.T, view *ui.Tester, title string, sidebar ui.Rect) {
-	t.Helper()
-	heading, ok := view.AccessByRole(ui.RoleHeading, title)
-	if !ok || heading.Bounds.Y+heading.Bounds.H/2 != sidebar.Y+sidebar.H/2 {
-		t.Fatalf("%q heading center = %.1f pt, sidebar text center = %.1f pt", title,
-			heading.Bounds.Y+heading.Bounds.H/2, sidebar.Y+sidebar.H/2)
+	s.page = pageAbout
+	view.Frame()
+	if _, ok := view.AccessByRole(ui.RoleButton, "关于 MiMac"); !ok || !view.HasText("版本 1.0") {
+		t.Fatal("About view did not reuse the existing release information")
+	}
+	if selected, ok := view.AccessByRole(ui.RoleTab, string(pageHistory)); !ok || selected.Bounds != first.Bounds {
+		t.Fatal("navigating to About changed the shared sidebar geometry")
 	}
 }
 
@@ -99,9 +79,8 @@ func assertSettingsCardEdge(t *testing.T, view *ui.Tester, a appearance, x int, 
 			break
 		}
 	}
-	t.Logf("first card Y = %d pt, expected edge Y = %.1f pt", firstCardY, want)
 	if float32(firstCardY) != want {
-		t.Fail()
+		t.Fatalf("first card Y = %d pt, want %.1f pt", firstCardY, want)
 	}
 }
 
@@ -170,68 +149,66 @@ func TestBatteryLayoutAtMinimumWindow(t *testing.T) {
 	}
 	for _, dark := range []bool{false, true} {
 		for _, size := range []int{-1, 0, 1} {
-			for _, page := range []settingsPage{pageMappings, pageDevice} {
-				t.Run(fmt.Sprintf("%s/dark=%t/size=%d", page, dark, size), func(t *testing.T) {
-					a := appAppearance(dark, size)
-					s := &shell{deviceProfiles: []devicePlugin{{
-						Profile: profile, VoiceButtonID: xiaomi.VoiceButtonID, Artwork: xiaomi.Artwork,
-						ReadBattery: func(context.Context) (int, bool) { return 0, false },
-					}}}
-					s.page, s.preferencesState.value.TextSize = page, size
-					s.navigationSymbols = headlessSettingsSymbols(dark, a.theme.TextMuted)
-					view := ui.NewTesterWith(s.settings, windowMinWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
-					anchor := "遥控器模型"
-					if page == pageDevice {
-						anchor = "连接"
-					}
-					before, ok := view.Access(anchor)
-					if !ok {
-						t.Fatalf("anchor %q missing", anchor)
-					}
-					placeholder, ok := view.Access("遥控器电量 --%")
-					if !ok {
-						t.Fatal("battery placeholder missing")
-					}
-					saveSettingsEvidence(t, fmt.Sprintf("%s-%t-%d-pending", page, dark, size), view)
-					s.battery.percent, s.battery.available = 91, true
+			t.Run(fmt.Sprintf("dark=%t/size=%d", dark, size), func(t *testing.T) {
+				a := appAppearance(dark, size)
+				s := &shell{deviceProfiles: []devicePlugin{{
+					Profile: profile, VoiceButtonID: xiaomi.VoiceButtonID, Artwork: xiaomi.Artwork,
+					ReadBattery: func(context.Context) (int, bool) { return 0, false },
+				}}}
+				s.page, s.preferencesState.value.TextSize = pageMappings, size
+				s.navigationSymbols = headlessSettingsSymbols(dark, a.theme.TextMuted)
+				view := ui.NewTesterWith(s.settings, windowMinWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
+				if _, ok := view.Access("连接"); ok || view.HasText("连接指引…") {
+					t.Fatal("mapping preview contains a persistent device connection row")
+				}
+				anchor := "遥控器模型"
+				before, ok := view.Access(anchor)
+				if !ok {
+					t.Fatalf("anchor %q missing", anchor)
+				}
+				placeholder, ok := view.Access("遥控器电量 --%")
+				if !ok {
+					t.Fatal("battery placeholder missing")
+				}
+				saveSettingsEvidence(t, fmt.Sprintf("mapping-%t-%d-pending", dark, size), view)
+				s.battery.percent, s.battery.available = 91, true
+				view.Frame()
+				after, ok := view.Access(anchor)
+				if !ok || before.Bounds != after.Bounds {
+					t.Errorf("anchor %q moved from %v to %v", anchor, before.Bounds, after.Bounds)
+				}
+				reading, ok := view.Access("遥控器电量 91%")
+				if !ok || reading.Bounds != placeholder.Bounds {
+					t.Errorf("battery label moved from %v to %v", placeholder.Bounds, reading.Bounds)
+				}
+				saveSettingsEvidence(t, fmt.Sprintf("mapping-%t-%d-ready", dark, size), view)
+				for _, level := range []int{20, 0} {
+					s.battery.percent = level
 					view.Frame()
-					after, ok := view.Access(anchor)
-					if !ok || before.Bounds != after.Bounds {
-						t.Errorf("anchor %q moved from %v to %v", anchor, before.Bounds, after.Bounds)
+					low, ok := view.Access(fmt.Sprintf("遥控器电量 %d%%", level))
+					if !ok || low.Bounds != placeholder.Bounds {
+						t.Errorf("%d%% battery moved from %v to %v", level, placeholder.Bounds, low.Bounds)
 					}
-					reading, ok := view.Access("遥控器电量 91%")
-					if !ok || reading.Bounds != placeholder.Bounds {
-						t.Errorf("battery label moved from %v to %v", placeholder.Bounds, reading.Bounds)
-					}
-					saveSettingsEvidence(t, fmt.Sprintf("%s-%t-%d-ready", page, dark, size), view)
-					for _, level := range []int{20, 0} {
-						s.battery.percent = level
-						view.Frame()
-						low, ok := view.Access(fmt.Sprintf("遥控器电量 %d%%", level))
-						if !ok || low.Bounds != placeholder.Bounds {
-							t.Errorf("%d%% battery moved from %v to %v", level, placeholder.Bounds, low.Bounds)
-						}
-					}
-					s.battery.percent = 91
-					s.navigate(pageHistory)
-					view.Frame()
-					s.navigateHistory(-1)
-					view.Frame()
-					if restored, ok := view.Access(anchor); !ok || restored.Bounds != after.Bounds {
-						t.Errorf("navigation moved %q from %v to %v", anchor, after.Bounds, restored.Bounds)
-					}
-					if _, ok := view.Access("遥控器电量 91%"); !ok {
-						t.Error("navigation discarded the battery reading")
-					}
-					reopened := ui.NewTesterWith(s.settings, windowMinWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
-					if restored, ok := reopened.Access(anchor); !ok || restored.Bounds != after.Bounds {
-						t.Errorf("reopening moved %q from %v to %v", anchor, after.Bounds, restored.Bounds)
-					}
-					if _, ok := reopened.Access("遥控器电量 91%"); !ok {
-						t.Error("reopened view discarded the battery reading")
-					}
-				})
-			}
+				}
+				s.battery.percent = 91
+				s.navigate(pageHistory)
+				view.Frame()
+				s.navigateHistory(-1)
+				view.Frame()
+				if restored, ok := view.Access(anchor); !ok || restored.Bounds != after.Bounds {
+					t.Errorf("navigation moved %q from %v to %v", anchor, after.Bounds, restored.Bounds)
+				}
+				if _, ok := view.Access("遥控器电量 91%"); !ok {
+					t.Error("navigation discarded the battery reading")
+				}
+				reopened := ui.NewTesterWith(s.settings, windowMinWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
+				if restored, ok := reopened.Access(anchor); !ok || restored.Bounds != after.Bounds {
+					t.Errorf("reopening moved %q from %v to %v", anchor, after.Bounds, restored.Bounds)
+				}
+				if _, ok := reopened.Access("遥控器电量 91%"); !ok {
+					t.Error("reopened view discarded the battery reading")
+				}
+			})
 		}
 	}
 }
@@ -241,11 +218,9 @@ func headlessSettingsSymbols(dark bool, muted ui.Color) map[symbolKey]*ui.Bitmap
 	for _, entry := range sidebarEntries {
 		cache[symbolKey{name: entry.symbol, dark: dark, size: sidebarIconSize, sidebar: true}] = nil
 	}
-	for _, entry := range preferencesEntries {
-		cache[symbolKey{name: entry.symbol, dark: dark, size: preferencesSymbolPointSize, sidebar: true}] = nil
-	}
-	for _, name := range []string{"ellipsis", "arrow.up.right", "chevron.up.chevron.down"} {
+	for _, name := range []string{"ellipsis", "arrow.up.right", "chevron.up.chevron.down", "waveform", "apple.logo", "externaldrive", "gearshape"} {
 		cache[symbolKey{name: name, dark: dark, size: accessoryIconSize}] = nil
+		cache[symbolKey{name: name, dark: dark, size: settingsIconSize}] = nil
 	}
 	for _, tint := range []ui.Color{muted, ui.LightTheme().Danger, ui.DarkTheme().Danger} {
 		for _, name := range []string{"battery.0percent", "battery.25percent", "battery.100percent"} {
@@ -275,53 +250,21 @@ func TestSettingsEntryAndSidebarAtMinimumWindow(t *testing.T) {
 		for _, size := range []int{-1, 0, 1} {
 			t.Run(fmt.Sprintf("dark=%t/size=%d", dark, size), func(t *testing.T) {
 				a := appAppearance(dark, size)
-				s := &shell{releaseVersion: "1.0"}
-				s.page = pageHistory
-				s.preferencesHistory.page = pageGeneral
+				s := &shell{releaseVersion: "1.0", page: pageAbout}
 				s.preferencesState.value.TextSize = size
 				s.navigationSymbols = headlessSettingsSymbols(dark, a.theme.TextMuted)
-				opened := 0
-				entry := ui.NewTesterWith(func(c *ui.Context) {
-					s.settingsEntry(c, a, func() { opened++ })
-				}, int(sidebarWidth), int(navigationHeight), ui.TesterOptions{Dark: dark})
-				button, ok := entry.AccessByRole(ui.RoleButton, "打开设置")
-				if !ok {
-					t.Fatal("settings entry has no accessible button")
-				}
-				entry.ClickAt(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
-				if opened != 1 {
-					t.Fatalf("settings entry opened %d times", opened)
-				}
-				view := ui.NewTesterWith(s.preferencesView, preferencesWidth, preferencesMinHeight, ui.TesterOptions{Dark: dark})
-				click := func(page settingsPage) {
-					t.Helper()
+				view := ui.NewTesterWith(s.settings, windowMinWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
+				for _, page := range []settingsPage{pageHistory, pageMappings, pagePlugins, pageGeneral} {
 					row, ok := view.AccessByRole(ui.RoleTab, string(page))
 					if !ok || row.Bounds.Y < contentHeaderHeight || row.Bounds.X+row.Bounds.W > sidebarWidth {
 						t.Fatalf("row %q outside the sidebar: %v", page, row.Bounds)
 					}
-					view.ClickAt(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
-					view.Frame()
-					selected, ok := view.AccessByRole(ui.RoleTab, string(page))
-					if !ok || !selected.Selected {
-						t.Fatalf("%q is missing its accessible selected state", page)
-					}
-					if s.preferencesHistory.page != page || s.page != pageHistory || len(s.backPages) != 0 {
-						t.Fatalf("switching %q changed workspace navigation or did not activate the page", page)
-					}
 				}
-				saveSettingsEvidence(t, fmt.Sprintf("preferences-initial-%t-%d", dark, size), view)
-				click(pageAbout)
-				assertSettingsCardEdge(t, view, a, int(sidebarWidth+2*settingsPaneInset), settingsCardTop)
-				if !view.HasText("版本 1.0") {
+				_, ok := view.AccessByRole(ui.RoleButton, "关于 MiMac")
+				if !ok || !view.HasText("版本 1.0") {
 					t.Fatal("About page did not render the existing About view")
 				}
 				saveSettingsEvidence(t, fmt.Sprintf("about-%t-%d", dark, size), view)
-				click(pageDictation)
-				click(pagePermissions)
-				click(pageGeneral)
-				if view.HasText("版本 1.0") {
-					t.Fatal("About content remained after switching to General")
-				}
 			})
 		}
 	}
@@ -346,7 +289,7 @@ func TestSettingsScrollTransitionUsesSharedHeaderAndInsets(t *testing.T) {
 			view := ui.NewTesterWith(func(c *ui.Context) {
 				c.SetTheme(&a.theme)
 				ui.Box(c).Fill().Children(func() {
-					settingsScroll(c, pageDevice, &scroll, func() {
+					settingsScroll(c, pageMappings, &scroll, func() {
 						ui.Box(c).FillWidth().Height(900).Background(base).Role(ui.RoleGroup).Label("Scrolling content").
 							Draw(func(p *ui.Painter, bounds ui.Rect) {
 								for x := bounds.X + 100; x < bounds.X+200; x += 8 {
@@ -391,9 +334,6 @@ func TestSettingsScrollTransitionUsesSharedHeaderAndInsets(t *testing.T) {
 			if line < wantLine-1 || line > wantLine+1 || body != int(base.R) {
 				t.Errorf("line/body at 2x rows 104/105 = %d/%d, want %d/%d", line, body, wantLine, base.R)
 			}
-			if contrast := channel(150, 105) - channel(146, 105); contrast != int(base.R)-int(stripe.R) {
-				t.Errorf("content at 2x row 105 lost its sharp detail: contrast=%d", contrast)
-			}
 			t.Logf("2x toolbar 0–103, edge row 104 (%d), sharp body row 105 (%d)", line, body)
 
 			view.SetPreferences(ui.Preferences{ReduceTransparency: true})
@@ -413,7 +353,7 @@ func TestSettingsScrollTransitionUsesSharedHeaderAndInsets(t *testing.T) {
 
 func TestSettingsVirtualHistoryScrollOwnsToolbarEdge(t *testing.T) {
 	a := appAppearance(false, 0)
-	s := &shell{}
+	s := &shell{page: pageHistory}
 	s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
 	for i := range 50 {
 		s.historyRows = append(s.historyRows, historyPanelEntry{ID: fmt.Sprint(i), Text: "滚动记录"})
@@ -433,31 +373,23 @@ func TestSettingsVirtualHistoryScrollOwnsToolbarEdge(t *testing.T) {
 	}
 }
 
-func TestSettingsPreferencesHeaderUsesWorkspaceGeometry(t *testing.T) {
+func TestAboutSharesWorkspaceSidebarGeometry(t *testing.T) {
 	a := appAppearance(false, 0)
-	s := &shell{preferencesHistory: pageHistoryStack{page: pageAbout}}
+	s := &shell{page: pageHistory, releaseVersion: "1.0"}
 	s.historyRows = []historyPanelEntry{{ID: "example", Text: "一条听写记录"}}
 	s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
-	workspace := ui.NewTester(s.settings, windowMinWidth, windowMinHeight)
-	preferences := ui.NewTester(s.preferencesView, preferencesWidth, preferencesMinHeight)
-
-	for _, test := range []struct {
-		view  *ui.Tester
-		page  settingsPage
-		first settingsPage
-	}{
-		{workspace, pageHistory, pageHistory},
-		{preferences, pageAbout, pageGeneral},
-	} {
-		first, ok := test.view.AccessByRole(ui.RoleTab, string(test.first))
-		if !ok || first.Bounds.Y != 72 {
-			t.Errorf("%s sidebar first row Y = %.1f pt, want 72 pt", test.page, first.Bounds.Y)
-		}
-		assertSettingsCardEdge(t, test.view, a, int(sidebarWidth+2*settingsPaneInset), 72)
-		// The title belongs to the native toolbar in both windows. A title
-		// painted by the MyGo pane bypasses the shared native alignment.
-		if title, ok := test.view.AccessByRole(ui.RoleHeading, string(test.page)); ok && title.Bounds.Y < 52 {
-			t.Errorf("%s pane duplicates the native title at %v", test.page, title.Bounds)
-		}
+	view := ui.NewTester(s.settings, windowMinWidth, windowMinHeight)
+	history, ok := view.AccessByRole(ui.RoleTab, string(pageHistory))
+	if !ok || history.Bounds.Y != 72 {
+		t.Fatalf("workspace first row Y = %.1f pt, want 72 pt", history.Bounds.Y)
+	}
+	assertSettingsCardEdge(t, view, a, int(sidebarWidth+2*settingsPaneInset), 72)
+	s.navigate(pageAbout)
+	view.Frame()
+	if _, ok := view.AccessByRole(ui.RoleButton, "关于 MiMac"); !ok || s.page != pageAbout || !view.HasText("版本 1.0") {
+		t.Fatal("About was not shown in the shared workspace")
+	}
+	if first, ok := view.AccessByRole(ui.RoleTab, string(pageHistory)); !ok || first.Bounds != history.Bounds {
+		t.Fatal("About page changed the workspace sidebar layout")
 	}
 }

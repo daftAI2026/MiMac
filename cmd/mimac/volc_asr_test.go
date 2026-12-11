@@ -313,7 +313,7 @@ func TestVolcASRSettingsProtectBothFields(t *testing.T) {
 				}
 				view := ui.NewTesterWith(func(c *ui.Context) {
 					c.SetTheme(&a.theme)
-					ui.Column(c).FillWidth().Padding(spaceSM).Gap(spaceSM).Children(func() { host.selectedCloudSpeechSettings(c, a, tool) })
+					ui.Column(c).FillWidth().Padding(spaceSM).Gap(spaceSM).Children(func() { host.openAISpeechSettings(c, a, tool) })
 				}, 300, 540, ui.TesterOptions{Dark: dark})
 				for _, label := range []string{"Endpoint", "App ID", "Access Token"} {
 					field, ok := view.AccessByRole(ui.RoleTextField, label)

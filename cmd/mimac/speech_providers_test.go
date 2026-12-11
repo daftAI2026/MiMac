@@ -443,3 +443,160 @@ func TestCloudSpeechModelMenuFitsAtLargeTextSize(t *testing.T) {
 		}
 	}
 }
+
+func TestCloudSpeechFallbackSelectionIsIndependentOfCurrentProvider(t *testing.T) {
+	dir := t.TempDir()
+	qwen := qwenProvider.batchConfig(openaispeech.Config{})
+	qwen.BaseURL = "https://configured-qwen.example/v1"
+	qwen.UseForDictationFallback = true
+	groq := groqProvider.batchConfig(openaispeech.Config{})
+	groq.BaseURL = "https://configured-groq.example/v1"
+	groq.UseForDictationFallback = true
+	settings := cloudSpeechSettings{Provider: groqProvider.key, Batch: map[string]openaispeech.Config{
+		qwenProvider.key: qwen,
+		groqProvider.key: groq,
+	}}
+	path := filepath.Join(dir, cloudSpeechSettingsFilename)
+	if err := settings.save(path); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := readCloudSpeechSettings(path)
+	if err != nil {
+		t.Fatalf("existing cloud-speech.json fallback format was not read: %v", err)
+	}
+
+	selection, ok := settings.fallbackSelection(dir)
+	if !ok || selection.provider != groqProvider || selection.batch.BaseURL != groq.BaseURL || !selection.batch.UseForDictationFallback {
+		t.Fatalf("current provider's fallback was not preferred: %+v, %t", selection, ok)
+	}
+
+	settings.Provider = seedProvider.key
+	selection, ok = settings.fallbackSelection(dir)
+	if !ok || selection.provider != qwenProvider || selection.batch.BaseURL != qwen.BaseURL || !selection.batch.UseForDictationFallback {
+		t.Fatalf("fixed provider order was not used for an independent fallback: %+v, %t", selection, ok)
+	}
+}
+
+func TestCloudSpeechFallbackRequiresSelectedProviderAndMatchingSampleRate(t *testing.T) {
+	dir := t.TempDir()
+	qwen := qwenProvider.batchConfig(openaispeech.Config{})
+	qwen.UseForDictationFallback = true
+	settings := cloudSpeechSettings{Provider: seedProvider.key, Batch: map[string]openaispeech.Config{qwenProvider.key: qwen}}
+
+	selection, ok := settings.fallbackSelectionForDictation(dir, openaispeech.SampleRate)
+	if !ok || selection.provider != qwenProvider {
+		t.Fatalf("matching-rate explicit fallback was not selected: %+v, %t", selection, ok)
+	}
+	if selection, ok := settings.fallbackSelectionForDictation(dir, openaispeech.SampleRate/2); ok {
+		t.Fatalf("mismatched sample rate selected cloud fallback: %+v", selection)
+	}
+	settings.Batch[qwenProvider.key] = qwenProvider.batchConfig(openaispeech.Config{})
+	if selection, ok := settings.fallbackSelectionForDictation(dir, openaispeech.SampleRate); ok {
+		t.Fatalf("unselected provider was used as fallback: %+v", selection)
+	}
+}
+
+func TestConfiguredCloudSpeechFallbackProvidersRequireConfigAndCredential(t *testing.T) {
+	dir := t.TempDir()
+	qwen := qwenProvider.batchConfig(openaispeech.Config{})
+	deepgram := deepgramProvider.batchConfig(openaispeech.Config{})
+	invalid := siliconProvider.batchConfig(openaispeech.Config{})
+	invalid.BaseURL = "file:///invalid"
+	groq := groqProvider.batchConfig(openaispeech.Config{})
+	settings := cloudSpeechSettings{Provider: seedProvider.key, Batch: map[string]openaispeech.Config{
+		qwenProvider.key:     qwen,
+		deepgramProvider.key: deepgram,
+		siliconProvider.key:  invalid,
+		groqProvider.key:     groq,
+		seedProvider.key:     {},
+	}}
+	secrets := speechTestSecrets{
+		openAISpeechAccount(qwen):     "qwen-key",
+		openAISpeechAccount(deepgram): "deepgram-key",
+		openAISpeechAccount(invalid):  "invalid-config-key",
+		openAISpeechAccount(groq):     "   ",
+	}
+
+	got := settings.configuredFallbackProviders(dir, secrets)
+	want := []speechProvider{qwenProvider, deepgramProvider}
+	if !slices.Equal(got, want) {
+		t.Fatalf("configured fallback providers = %v, want %v", got, want)
+	}
+}
+
+func TestSetCloudSpeechFallbackProviderNormalizesSingleSelection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), cloudSpeechSettingsFilename)
+	qwen := qwenProvider.batchConfig(openaispeech.Config{})
+	qwen.UseForDictationFallback = true
+	groq := groqProvider.batchConfig(openaispeech.Config{})
+	groq.UseForDictationFallback = true
+	custom := openaispeech.Config{BaseURL: "https://custom.example/v1", Model: "custom-model"}
+	original := cloudSpeechSettings{Provider: seedProvider.key, Batch: map[string]openaispeech.Config{
+		qwenProvider.key:   qwen,
+		groqProvider.key:   groq,
+		customProvider.key: custom,
+	}}
+	if err := original.save(path); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := setCloudSpeechFallbackProvider(path, openAIProvider.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = readCloudSpeechSettings(path)
+	if err != nil {
+		t.Fatalf("saved fallback selection did not preserve cloud-speech.json format: %v", err)
+	}
+	if got.Provider != original.Provider || got.Batch[openAIProvider.key].BaseURL != openAIProvider.endpoint ||
+		!got.Batch[openAIProvider.key].UseForDictationFallback {
+		t.Fatalf("selected fallback settings = %+v", got)
+	}
+	for _, provider := range speechProviders {
+		if provider == openAIProvider || provider == seedProvider {
+			continue
+		}
+		if got.Batch[provider.key].UseForDictationFallback {
+			t.Fatalf("selection remained enabled for %s", provider.key)
+		}
+	}
+	if got.Batch[customProvider.key].BaseURL != custom.BaseURL || got.Batch[customProvider.key].Model != custom.Model {
+		t.Fatal("changing fallback selection damaged an unselected provider's configuration")
+	}
+
+	cleared, err := setCloudSpeechFallbackProvider(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, cfg := range cleared.Batch {
+		if cfg.UseForDictationFallback {
+			t.Fatalf("fallback remained enabled for %s after clearing", key)
+		}
+	}
+	if cleared.Batch[customProvider.key].BaseURL != custom.BaseURL || cleared.Batch[customProvider.key].Model != custom.Model {
+		t.Fatal("clearing fallback changed another provider's configuration")
+	}
+
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setCloudSpeechFallbackProvider(path, "not-a-provider"); err == nil {
+		t.Fatal("unknown fallback provider was accepted")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("unknown provider changed cloud-speech.json: %v", err)
+	}
+}
+
+func TestSetCloudSpeechFallbackCanClearMissingSettingsWithoutWritingInvalidJSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), cloudSpeechSettingsFilename)
+	if _, err := setCloudSpeechFallbackProvider(path, ""); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := readCloudSpeechSettings(path)
+	if err != nil || settings.provider() == (speechProvider{}) {
+		t.Fatalf("clearing a missing setting wrote unreadable cloud-speech.json: %+v, %v", settings, err)
+	}
+}

@@ -1,0 +1,123 @@
+package main
+
+import (
+	"context"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/voicetools"
+)
+
+func TestDictationFallbackEligibilityDoesNotRequireCloudToolCurrent(t *testing.T) {
+	cloud := &voiceTool{
+		id:       openAISpeechToolID,
+		active:   true,
+		snapshot: voicetools.Snapshot{State: voicetools.Ready},
+	}
+	host := &shell{voiceToolsState: voiceToolsState{
+		tools:            []*voiceTool{cloud},
+		currentVoiceTool: "voice-doubao-ime",
+	}}
+
+	got := host.dictationFallback()
+	if reflect.ValueOf(got).Pointer() != reflect.ValueOf(dictationFallbackRecognizer(transcribeDictationFallback)).Pointer() {
+		t.Fatal("ready enabled cloud tool was excluded because it was not the current tool")
+	}
+}
+
+func TestExternalInputMethodUsesConfiguredFallbackDespiteDifferentActiveProvider(t *testing.T) {
+	userData := t.TempDir()
+	mygo.App.SetPath(mygo.PathUserData, userData)
+	t.Cleanup(func() { mygo.App.SetPath(mygo.PathUserData, "") })
+	config := qwenProvider.batchConfig(openaispeech.Config{})
+	config.UseForDictationFallback = true
+	settings := cloudSpeechSettings{
+		Provider: seedProvider.key,
+		Batch:    map[string]openaispeech.Config{qwenProvider.key: config},
+	}
+	if err := settings.save(filepath.Join(userData, cloudSpeechSettingsFilename)); err != nil {
+		t.Fatal(err)
+	}
+	for _, current := range []string{"voice-doubao", "voice-wetype"} {
+		t.Run(current, func(t *testing.T) {
+			cloud := &voiceTool{id: openAISpeechToolID, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+			host := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{cloud}, currentVoiceTool: current}}
+			if got := reflect.ValueOf(host.dictationFallback()).Pointer(); got != reflect.ValueOf(dictationFallbackRecognizer(transcribeDictationFallback)).Pointer() {
+				t.Fatal("ready cloud fallback was excluded by the current input method")
+			}
+			selection, ok := currentCloudSpeechFallbackSelection(openaispeech.SampleRate)
+			if !ok || selection.provider != qwenProvider {
+				t.Fatalf("fallback provider was blocked by active Seed provider: %+v, selected=%t", selection, ok)
+			}
+		})
+	}
+}
+
+func TestDictationFallbackEligibilityRequiresAvailableCloudTool(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tool *voiceTool
+	}{
+		{name: "missing", tool: nil},
+		{name: "disabled", tool: &voiceTool{id: openAISpeechToolID, snapshot: voicetools.Snapshot{State: voicetools.Ready}}},
+		{name: "busy", tool: &voiceTool{id: openAISpeechToolID, active: true, busy: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}},
+		{name: "not ready", tool: &voiceTool{id: openAISpeechToolID, active: true, snapshot: voicetools.Snapshot{State: voicetools.ConfigMissing}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tools []*voiceTool
+			if tc.tool != nil {
+				tools = append(tools, tc.tool)
+			}
+			host := &shell{voiceToolsState: voiceToolsState{tools: tools, currentVoiceTool: appleSpeechToolID}}
+			got := host.dictationFallback()
+			if reflect.ValueOf(got).Pointer() != reflect.ValueOf(dictationFallbackRecognizer(transcribeAppleFallback)).Pointer() {
+				t.Fatal("cloud fallback was offered without an available cloud recognizer")
+			}
+		})
+	}
+}
+
+func TestTranscribeDictationFallbackUsesSelectedCloudOrApple(t *testing.T) {
+	dir := t.TempDir()
+	config := qwenProvider.batchConfig(openaispeech.Config{})
+	config.UseForDictationFallback = true
+	settings := cloudSpeechSettings{Provider: seedProvider.key, Batch: map[string]openaispeech.Config{qwenProvider.key: config}}
+	selection, selected := settings.fallbackSelectionForDictation(dir, openaispeech.SampleRate)
+	if !selected {
+		t.Fatal("test fallback provider was not selected")
+	}
+
+	var appleCalls, cloudCalls int
+	apple := func(_ context.Context, _ int, _ []int16) (dictationFinal, error) {
+		appleCalls++
+		return dictationFinal{recognizer: appleFallbackRecognizerName}, nil
+	}
+	cloud := func(_ context.Context, selected cloudSpeechSelection, _ []int16) (dictationFinal, error) {
+		cloudCalls++
+		return dictationFinal{recognizer: selected.provider.name}, nil
+	}
+	final, err := transcribeDictationFallbackWithSelection(context.Background(), openaispeech.SampleRate, []int16{1}, selection, true, apple, cloud)
+	if err != nil || final.recognizer != qwenProvider.name || appleCalls != 0 || cloudCalls != 1 {
+		t.Fatalf("selected cloud fallback result = %+v, %v (Apple %d, cloud %d)", final, err, appleCalls, cloudCalls)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		rate     int
+		selected bool
+	}{
+		{name: "not selected", rate: openaispeech.SampleRate},
+		{name: "sample rate mismatch", rate: openaispeech.SampleRate / 2, selected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			appleCalls, cloudCalls = 0, 0
+			final, err := transcribeDictationFallbackWithSelection(context.Background(), tc.rate, []int16{1}, selection, tc.selected, apple, cloud)
+			if err != nil || final.recognizer != appleFallbackRecognizerName || appleCalls != 1 || cloudCalls != 0 {
+				t.Fatalf("safe Apple fallback result = %+v, %v (Apple %d, cloud %d)", final, err, appleCalls, cloudCalls)
+			}
+		})
+	}
+}

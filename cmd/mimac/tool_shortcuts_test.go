@@ -187,7 +187,7 @@ func TestTypelessShortcutMenuDisablesUnsupportedAndUnsetEntries(t *testing.T) {
 	requireNoToolShortcutImport(t, s, path)
 }
 
-func TestTypelessShortcutMenuUnreadConfigurationNavigatesToVoiceSettings(t *testing.T) {
+func TestTypelessShortcutMenuUnreadConfigurationNavigatesToPlugins(t *testing.T) {
 	s, _ := newToolShortcutsTestShell(t, voicetools.Snapshot{})
 	s.tools[0].active = false
 	menu := s.mappingMenu(toolShortcutsTestButton)
@@ -196,8 +196,8 @@ func TestTypelessShortcutMenuUnreadConfigurationNavigatesToVoiceSettings(t *test
 		t.Fatalf("unread configuration has no enabled read entry: %#v", read)
 	}
 	read.Click(read, nil)
-	if s.page != pageVoice {
-		t.Fatalf("read entry navigated to %q, want %q", s.page, pageVoice)
+	if s.page != pagePlugins {
+		t.Fatalf("read entry navigated to %q, want %q", s.page, pagePlugins)
 	}
 }
 

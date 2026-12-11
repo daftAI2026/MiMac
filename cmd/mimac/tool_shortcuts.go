@@ -19,7 +19,7 @@ func (s *shell) toolShortcutMenuItems(profileID, buttonID string) []*mygo.MenuIt
 	}
 	items = append(items, &mygo.MenuItem{Label: "语音工具设置…", Click: func(*mygo.MenuItem, *mygo.Window) {
 		if !s.closing {
-			s.navigate(pageVoice)
+			s.navigate(pagePlugins)
 		}
 	}})
 	return items

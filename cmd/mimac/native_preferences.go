@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -26,12 +27,12 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 	tool := s.selectedVoiceTool()
 	presentationIndex, _ := voicePresentationIndex(p.value.voicePresentationForTool(tool))
 	rows := []nativeprefs.PermissionRow{}
-	if page == nativeprefs.Permissions {
+	if nativePreferencesPageShowsPermissions(page) {
 		permissions := s.snapshot
 		if s.guideWindow == nil || !s.guideWindow.IsVisible() {
 			permissions = s.readPermissionGuideSnapshot()
 		}
-		rows = preferencesPermissionRows(permissions)
+		rows = nativePreferencesPermissionRows(page, permissions)
 	}
 	liveTextSupported, liveTextStatus := voiceToolLiveTextSetting(tool)
 	canSupplement := voiceToolUsesNativeMarkedText(tool)
@@ -52,8 +53,11 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 	return nativeprefs.State{
 		Page:  page,
 		Login: p.loginEnabled, Dock: p.value.ShowInDock, VoicePresentation: presentationIndex,
-		CanFollowVoiceTool: canFollowVoiceToolPrompt(tool),
-		ShowLiveText:       p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
+		HasEnabledExternalIME:    s.hasEnabledExternalIME(),
+		FallbackProviders:        s.configuredFallbackProviderOptions(),
+		SelectedFallbackProvider: s.selectedFallbackProvider(),
+		CanFollowVoiceTool:       canFollowVoiceToolPrompt(tool),
+		ShowLiveText:             p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
 		OnlyShowMiMacVoicePrompt: p.value.OnlyShowMiMacVoicePrompt,
 		KeepDictationText:        p.value.KeepDictationText, KeepDictationAudio: p.value.KeepDictationAudio,
 		CopyDictationToClipboard: p.value.CopyDictationToClipboard,
@@ -73,14 +77,73 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 	}
 }
 
+func (s *shell) hasEnabledExternalIME() bool {
+	for _, tool := range s.tools {
+		if tool != nil && tool.active && (tool.requiredInputSource != nil || tool.voicePromptSuppressor != nil) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *shell) configuredFallbackProviderOptions() []nativeprefs.FallbackProviderOption {
+	path, err := hostDataPath(cloudSpeechSettingsFilename)
+	if err != nil {
+		return nil
+	}
+	settings, err := loadCloudSpeechSettings(path)
+	if err != nil {
+		return nil
+	}
+	store, err := openAISpeechSecretStore()
+	if err != nil {
+		return nil
+	}
+	providers := settings.configuredFallbackProviders(filepath.Dir(path), store)
+	options := make([]nativeprefs.FallbackProviderOption, 0, len(providers))
+	for _, provider := range providers {
+		options = append(options, nativeprefs.FallbackProviderOption{
+			Key: provider.key, Label: provider.name,
+		})
+	}
+	return options
+}
+
+func (s *shell) selectedFallbackProvider() string {
+	path, err := hostDataPath(cloudSpeechSettingsFilename)
+	if err != nil {
+		return ""
+	}
+	settings, err := loadCloudSpeechSettings(path)
+	if err != nil {
+		return ""
+	}
+	selection, ok := settings.fallbackSelection(filepath.Dir(path))
+	if !ok {
+		return ""
+	}
+	return selection.provider.key
+}
+
 func (s *shell) voicePromptToolNames() string {
 	var names []string
 	for _, tool := range s.tools {
-		if tool != nil && s.voicePluginVisible(tool) && tool.voicePromptSuppressor != nil && tool.voicePromptBundleID != "" {
+		if tool != nil && tool.active && s.voicePluginVisible(tool) && tool.voicePromptSuppressor != nil && tool.voicePromptBundleID != "" {
 			names = append(names, tool.name)
 		}
 	}
 	return strings.Join(names, "、")
+}
+
+func nativePreferencesPageShowsPermissions(page nativeprefs.Page) bool {
+	return page == nativeprefs.General || page == nativeprefs.Permissions
+}
+
+func nativePreferencesPermissionRows(page nativeprefs.Page, snapshot permissionGuideSnapshot) []nativeprefs.PermissionRow {
+	if !nativePreferencesPageShowsPermissions(page) {
+		return nil
+	}
+	return preferencesPermissionRows(snapshot)
 }
 
 func preferencesPermissionRows(snapshot permissionGuideSnapshot) []nativeprefs.PermissionRow {
@@ -93,32 +156,19 @@ func preferencesPermissionRows(snapshot permissionGuideSnapshot) []nativeprefs.P
 	return rows
 }
 
-func nativePreferencesPage(page settingsPage) nativeprefs.Page {
-	switch page {
-	case pageGeneral:
-		return nativeprefs.General
-	case pageDictation:
-		return nativeprefs.Dictation
-	case pagePermissions:
-		return nativeprefs.Permissions
-	default:
-		return ""
-	}
-}
-
 func (s *shell) syncPreferencesForm() {
-	page := nativePreferencesPage(s.preferencesHistory.page)
-	if s.closing || s.preferencesWindow == nil || page == "" {
+	if s.window == nil || !nativePreferencesFormVisible(s.page, s.settingsModalID != "", s.closing) {
 		s.closePreferencesForm()
 		return
 	}
+	page := nativeprefs.General
 	state := s.nativePreferencesState(page, mygo.Theme.IsDark())
 	if s.preferencesForm != nil {
 		if err := s.preferencesForm.Update(state); err != nil {
 			s.report.Error = fmt.Sprintf("preferences: %v", err)
 			s.closePreferencesForm()
 			s.preferencesState.errorText = "设置暂不可用"
-			s.preferencesWindow.Invalidate()
+			s.window.Invalidate()
 		}
 		return
 	}
@@ -166,7 +216,7 @@ func (s *shell) syncPreferencesForm() {
 			s.syncPreferencesForm()
 		},
 		ManagePermissions: func(value int32) {
-			if s.preferencesHistory.page != pagePermissions {
+			if s.page != pageGeneral {
 				return
 			}
 			id := permissionGuideID(value)
@@ -184,15 +234,41 @@ func (s *shell) syncPreferencesForm() {
 				s.resumeID = id
 			}
 		},
+		FallbackProvider: func(index int) {
+			if index < 0 {
+				return
+			}
+			options := s.configuredFallbackProviderOptions()
+			key := ""
+			if index > 0 {
+				if index > len(options) {
+					s.syncPreferencesForm()
+					return
+				}
+				key = options[index-1].Key
+			}
+			path, err := hostDataPath(cloudSpeechSettingsFilename)
+			if err == nil {
+				_, err = setCloudSpeechFallbackProvider(path, key)
+			}
+			if err != nil {
+				s.preferencesState.errorText = "无法更新输入法增强设置"
+			}
+			s.syncPreferencesForm()
+		},
 	}
 	var err error
-	s.preferencesForm, err = nativeprefs.New(s.preferencesWindow.NativeHandle(), nativeprefs.Layout{
+	s.preferencesForm, err = nativeprefs.New(s.window.NativeHandle(), nativeprefs.Layout{
 		Left: float64(sidebarWidth + lineWidth),
 	}, state, callbacks)
 	if err != nil {
 		s.report.Error = fmt.Sprintf("preferences: %v", err)
 		s.preferencesState.errorText = "设置暂不可用"
 	}
+}
+
+func nativePreferencesFormVisible(page settingsPage, modalOpen, closing bool) bool {
+	return page == pageGeneral && !modalOpen && !closing
 }
 
 func (s *shell) closePreferencesForm() {

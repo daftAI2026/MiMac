@@ -31,8 +31,8 @@ func TestDeviceConnectionDoesNotDependOnMappedOutput(t *testing.T) {
 	}
 	s.monitor = nil
 	s.deviceStatus = "已停止监听"
-	if got := s.deviceConnectionLabel(); got != "尚未检测" {
-		t.Fatalf("stopping observation cannot prove Bluetooth disconnection: %s", got)
+	if got := s.deviceConnectionLabel(); got != "未连接" {
+		t.Fatalf("stopping observation should use a supported connection state: %s", got)
 	}
 	s.deviceReadBusy = true
 	if got := s.deviceConnectionLabel(); got != "正在检测" {

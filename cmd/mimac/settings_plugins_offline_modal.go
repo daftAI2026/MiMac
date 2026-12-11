@@ -1,0 +1,157 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/localasr"
+	"mimac.local/mimac/internal/voicetools"
+)
+
+func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTool, id string) {
+	var model voicetools.ModelChoice
+	if tool != nil {
+		modelIndex := slices.IndexFunc(tool.snapshot.Models, func(model voicetools.ModelChoice) bool { return model.ID == id })
+		if modelIndex >= 0 {
+			model = tool.snapshot.Models[modelIndex]
+		}
+	}
+	if model.ID == "" {
+		recommendation, ok := localasr.RecommendedModel(id)
+		if !ok {
+			s.settingsModalError(c, a, "没有找到此离线模型，请重新读取模型目录")
+			return
+		}
+		model = voicetools.ModelChoice{ID: recommendation.ID, Name: recommendation.Name}
+	}
+	recommendation, recommended := localasr.RecommendedModel(model.ID)
+	modelDir, manifestPath := "", ""
+	if root, err := localASRSettingsRoot(tool); err == nil && filepath.IsAbs(root) {
+		modelDir = filepath.Join(root, model.ID)
+		manifestPath = filepath.Join(modelDir, "plugin.json")
+	}
+	var manifest localasr.Manifest
+	var manifestJSON []byte
+	manifestValid := false
+	if model.Imported && manifestPath != "" {
+		manifest, manifestJSON, manifestValid = readImportedLocalASRManifest(manifestPath, model.ID)
+	}
+	settingsGroup(c, a, func() {
+		ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowInset, 0).Gap(spaceSM).Children(func() {
+			settingsValueRow(c, &a.theme, a.fonts.body, "模型", model.Name)
+			settingsValueRow(c, &a.theme, a.fonts.body, "来源", localASRModelSource(model, recommended))
+			if recommended {
+				settingsValueRow(c, &a.theme, a.fonts.body, "语种", recommendation.Languages)
+				settingsValueRow(c, &a.theme, a.fonts.body, "体积", recommendation.Size)
+				sectionLine(c, a)
+			}
+			files := recommendation.Files
+			if model.Imported {
+				files = nil
+				if manifestValid {
+					files = manifest.ModelFiles
+				}
+			}
+			if len(files) > 0 {
+				ui.Text(c, "模型文件").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+				for _, file := range files {
+					ui.Text(c, file.Path).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+				}
+			}
+			if manifestPath != "" {
+				settingsValueRow(c, &a.theme, a.fonts.body, "模型目录", modelDir)
+				settingsValueRow(c, &a.theme, a.fonts.body, "plugin.json", manifestPath)
+			}
+			if model.Imported && !manifestValid {
+				s.settingsModalError(c, a, "plugin.json 无法读取或内容与此模型不匹配")
+			}
+			if recommended && recommendation.SourceURL != "" {
+				if appButton(c, a, "打开模型来源", false).Clicked() {
+					if err := mygo.Shell.OpenExternal(recommendation.SourceURL); err != nil {
+						s.toolError = "无法打开模型来源"
+					}
+				}
+			}
+			if tool != nil && tool.snapshot.SettingsPath != "" && filepath.IsAbs(tool.snapshot.SettingsPath) {
+				if appButton(c, a, "打开模型目录", false).Clicked() {
+					if err := os.MkdirAll(modelDir, 0700); err != nil || mygo.Shell.OpenPath(modelDir) != nil {
+						s.toolError = "无法打开模型目录"
+					}
+				}
+			}
+			if recommended || model.Imported {
+				if appButton(c, a, "复制 plugin.json 清单", false).Clicked() {
+					raw := manifestJSON
+					var err error
+					if !model.Imported {
+						raw, err = json.MarshalIndent(recommendation.ManifestTemplate(), "", "  ")
+					} else if !manifestValid {
+						err = os.ErrInvalid
+					}
+					if err != nil || s.writeDictationClipboard(string(raw)+"\n") != nil {
+						s.toolError = "无法复制模型清单"
+					}
+				}
+			}
+			if tool != nil && !tool.busy && appButton(c, a, "重新检查", s.speechConfigurationBusy()).Clicked() && !s.speechConfigurationBusy() {
+				s.refreshVoiceTool(tool)
+			}
+			if s.toolError != "" {
+				s.settingsModalError(c, a, s.toolError)
+			}
+		})
+	})
+}
+
+func readImportedLocalASRManifest(path, modelID string) (localasr.Manifest, []byte, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return localasr.Manifest{}, nil, false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 64*1024 {
+		return localasr.Manifest{}, nil, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, 64*1024+1))
+	if err != nil || len(raw) > 64*1024 {
+		return localasr.Manifest{}, nil, false
+	}
+	var manifest localasr.Manifest
+	if json.Unmarshal(raw, &manifest) != nil || manifest.ID != modelID {
+		return localasr.Manifest{}, nil, false
+	}
+	return manifest, raw, true
+}
+
+func localASRModelSource(model voicetools.ModelChoice, recommended bool) string {
+	if model.Imported {
+		return localASRImportedGroup
+	}
+	if recommended {
+		return "MiMac 推荐"
+	}
+	return "本机目录"
+}
+
+func (s *shell) localASRSettingsPathAvailable() bool {
+	tool := s.voiceToolByID(localASRToolID)
+	return tool != nil && filepath.IsAbs(tool.snapshot.SettingsPath)
+}
+
+func (s *shell) openLocalASRModelDirectory(c *ui.Context) {
+	tool := s.voiceToolByID(localASRToolID)
+	if tool == nil || !filepath.IsAbs(tool.snapshot.SettingsPath) {
+		s.toolError = "模型目录暂不可用"
+		return
+	}
+	if err := os.MkdirAll(tool.snapshot.SettingsPath, 0700); err != nil || mygo.Shell.OpenPath(tool.snapshot.SettingsPath) != nil {
+		s.toolError = "无法打开模型目录"
+	}
+	c.Invalidate()
+}

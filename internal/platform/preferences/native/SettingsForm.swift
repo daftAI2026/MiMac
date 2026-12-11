@@ -8,6 +8,11 @@ private struct PermissionRow: Decodable {
     let Granted: Bool
 }
 
+private struct FallbackProviderOption: Decodable {
+    let Key: String
+    let Label: String
+}
+
 // Value snapshots come from the Go host. SwiftUI owns only the rendered form;
 // preference persistence, login items and appearance stay with MyGo.
 private enum PreferencePage: String, Decodable {
@@ -18,6 +23,9 @@ private struct PreferencesState: Decodable {
     var Page = PreferencePage.general
     var Login = false
     var Dock = false
+    var HasEnabledExternalIME: Bool? = nil
+    var FallbackProviders: [FallbackProviderOption]? = nil
+    var SelectedFallbackProvider: String? = nil
     var VoicePresentation = 0
     var CanFollowVoiceTool: Bool? = nil
     var ShowLiveText = false
@@ -101,6 +109,12 @@ private struct SettingsForm: View {
 
     private var voicePresentation: Binding<Int> {
         Binding(get: { state.VoicePresentation }, set: { emitVoicePresentationSelection($0, changed: changed) })
+    }
+
+    private var fallbackProvider: Binding<Int> {
+        let providers = state.FallbackProviders ?? []
+        let selected = providers.firstIndex { $0.Key == (state.SelectedFallbackProvider ?? "") }.map { $0 + 1 } ?? 0
+        return Binding(get: { selected }, set: { changed(20, Int32($0)) })
     }
 
     private var liveTextToggle: Binding<Bool> {
@@ -203,8 +217,13 @@ private struct SettingsForm: View {
         Form {
             let page = state.Page
             if page == .general {
-                startupSection
-                appearanceSection
+                startupDisplaySection
+                unifiedVoiceSection
+                if state.HasEnabledExternalIME == true {
+                    inputMethodEnhancementSection
+                }
+                dictationRecordSection
+                permissionsSection
             }
             if page == .dictation {
                 dictationSections
@@ -232,6 +251,168 @@ private struct SettingsForm: View {
         Section {
             Toggle("登录时启动", isOn: toggle(state.Login, kind: 1))
             Toggle("在 Dock 中显示", isOn: toggle(state.Dock, kind: 2))
+        }
+    }
+
+    private var startupDisplaySection: some View {
+        Section {
+            Toggle("登录时启动", isOn: toggle(state.Login, kind: 1))
+            Toggle("在 Dock 中显示", isOn: toggle(state.Dock, kind: 2))
+
+            HStack(alignment: .center) {
+                Text("外观")
+                Spacer()
+                Picker("外观", selection: appearance) {
+                    Text("跟随系统").tag(0)
+                    Text("浅色").tag(1)
+                    Text("深色").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("appearance-row")
+
+            HStack(alignment: .center) {
+                Text("文字大小")
+                Spacer()
+                Picker("文字大小", selection: textSize) {
+                    Text("小").tag(-1)
+                    Text("标准").tag(0)
+                    Text("大").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("text-size-row")
+        } header: {
+            Text("启动与显示").font(.system(size: state.BodySize, weight: .semibold))
+        }
+    }
+
+    @ViewBuilder
+    private var unifiedVoiceSection: some View {
+        Section {
+            Picker("语音提示样式", selection: voicePresentation) {
+                ForEach(VoicePresentationChoice.allCases.filter {
+                    state.CanFollowVoiceTool != false || $0 != .followVoiceTool
+                }, id: \.rawValue) { choice in
+                    Text(choice.title).tag(choice.rawValue)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("voice-overlay-row")
+            .accessibilityHint(state.CanFollowVoiceTool != false ? "跟随语音工具时，由工具决定是否显示提示" : "")
+
+            if state.VoicePresentation == VoicePresentationChoice.dotBar.rawValue {
+                Picker("点阵位置", selection: toggle(state.DotAtBottom, kind: 8)) {
+                    Text("屏幕顶部").tag(false)
+                    Text("屏幕底部").tag(true)
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("voice-dot-position")
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: liveTextToggle) {
+                        experimentalLabel("点阵实时字幕")
+                    }
+                        .id(liveTextToggleIdentity)
+                        .accessibilityIdentifier("voice-live-text-row")
+                        .disabled(!(state.LiveTextSupported ?? true))
+                    if let status = state.LiveTextStatus, !status.isEmpty {
+                        Text(status)
+                            .font(.system(size: state.CaptionSize))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("voice-live-text-status")
+                    }
+                }
+
+                if state.ShowLiveText && state.CanUseLocalCaptions == true {
+                    Toggle(isOn: toggle(state.LocalCaptionFallback ?? false, kind: 12)) {
+                        experimentalLabel("用本机模型补充缺失的字幕")
+                    }
+                        .id(state.LocalCaptionFallback ?? false)
+                        .accessibilityIdentifier("voice-local-caption-fallback")
+                }
+            }
+        } header: {
+            Text("语音提示").font(.system(size: state.BodySize, weight: .semibold))
+        }
+    }
+
+    @ViewBuilder
+    private var inputMethodEnhancementSection: some View {
+        let providers = state.FallbackProviders ?? []
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Picker("输入法故障兜底", selection: fallbackProvider) {
+                    Text("关闭").tag(0)
+                    ForEach(providers.indices, id: \.self) { index in
+                        Text(providers[index].Label).tag(index + 1)
+                    }
+                }
+                .pickerStyle(.menu)
+                .disabled(providers.isEmpty)
+                .accessibilityIdentifier("dictation-fallback-provider")
+
+                if providers.isEmpty {
+                    Text("先在「插件」中配置录后云端 API 后可选。")
+                        .font(.system(size: state.CaptionSize))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("dictation-fallback-provider-help")
+                }
+            }
+
+            if state.VoicePresentation != VoicePresentationChoice.followVoiceTool.rawValue {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: toggle(state.OnlyShowMiMacVoicePrompt, kind: 9)) {
+                        experimentalLabel("仅显示 MiMac 语音提示")
+                    }
+                        .id(state.OnlyShowMiMacVoicePrompt)
+                        .accessibilityIdentifier("voice-prompt-suppression-row")
+                    if let tools = state.VoicePromptTools, !tools.isEmpty {
+                        Text("可隐藏\(tools)的录音条")
+                            .font(.system(size: state.CaptionSize))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("voice-prompt-suppression-status")
+                    }
+                }
+            }
+
+            Toggle(isOn: toggle(state.ExperimentalIMECapture ?? false, kind: 19)) {
+                experimentalLabel("中转接收输入法原文")
+            }
+                .id(state.ExperimentalIMECapture ?? false)
+                .accessibilityIdentifier("dictation-ime-capture")
+                .accessibilityHint("用于豆包输入法和微信输入法。听写期间会暂时接管键盘焦点。")
+        } header: {
+            Text("输入法增强").font(.system(size: state.BodySize, weight: .semibold))
+        }
+    }
+
+    private var dictationRecordSection: some View {
+        Section {
+            Toggle("保存最终文字", isOn: toggle(state.KeepDictationText ?? true, kind: 13))
+            Toggle("保留录音", isOn: toggle(state.KeepDictationAudio ?? true, kind: 14))
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("将听写结果保留在剪贴板", isOn: toggle(state.CopyDictationToClipboard, kind: 15))
+                    .id(state.CopyDictationToClipboard)
+                    .accessibilityIdentifier("dictation-copy-clipboard-row")
+                    .accessibilityHint("开启后保留本次听写，供再次粘贴。关闭时保留原剪贴板内容。")
+                Text("照常输入文字，也可再次粘贴。")
+                    .font(.system(size: state.CaptionSize))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dictation-copy-clipboard-help")
+            }
+        } header: {
+            Text("听写记录").font(.system(size: state.BodySize, weight: .semibold))
         }
     }
 
@@ -386,6 +567,8 @@ private struct SettingsForm: View {
                         }
                     }
                 }
+            } header: {
+                Text("系统权限").font(.system(size: state.BodySize, weight: .semibold))
             }
         }
     }

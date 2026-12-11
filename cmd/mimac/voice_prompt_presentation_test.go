@@ -459,6 +459,11 @@ func TestVoicePromptSettingOffCancelsWithoutBlockingAndQuitJoinsRestore(t *testi
 
 func TestVoicePromptSuppressionIsRegisteredPerTool(t *testing.T) {
 	tools := builtInVoiceTools()
+	for _, tool := range tools {
+		if tool.voicePromptSuppressor != nil {
+			tool.active = true
+		}
+	}
 	s := &shell{voiceToolsState: voiceToolsState{tools: tools}}
 	if got := s.voicePromptToolNames(); got != "豆包输入法、微信输入法" {
 		t.Fatalf("settings recorder support list = %q", got)
@@ -480,6 +485,17 @@ func TestVoicePromptSuppressionIsRegisteredPerTool(t *testing.T) {
 	}
 	if wetypeTool.voicePromptSuppressor == nil || wetypeTool.voicePromptBundleID != compatWeTypeBundleID || !wetypeTool.voicePromptOnPrepare {
 		t.Fatal("WeType must observe its own recorder when the local indicator appears")
+	}
+}
+
+func TestVoicePromptToolNamesExcludeDisabledTools(t *testing.T) {
+	tools := builtInVoiceTools()
+	for _, tool := range tools {
+		tool.active = tool.id == "voice-doubao"
+	}
+	s := &shell{voiceToolsState: voiceToolsState{tools: tools}}
+	if got := s.voicePromptToolNames(); got != "豆包输入法" {
+		t.Fatalf("enabled recorder support list = %q, want only the active input method", got)
 	}
 }
 

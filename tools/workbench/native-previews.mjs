@@ -6,10 +6,9 @@ import { createHash } from 'node:crypto';
 // Optional development captures. App builds never import this module, and
 // fresh workbench checkouts do not depend on the private evidence repository.
 const definitions = {
-  device: ['设备', 'cmd/mimac/settings.go'],
+  history: ['听写记录', 'cmd/mimac/history_panel.go'],
   mapping: ['按键映射', 'cmd/mimac/settings_mapping.go'],
-  voice: ['语音工具', 'cmd/mimac/settings_voice.go'],
-  plugins: ['插件', 'cmd/mimac/settings_mapping.go'],
+  plugins: ['插件', 'cmd/mimac/settings_plugins_catalog.go'],
   general: ['通用', 'cmd/mimac/native_preferences.go'],
   about: ['关于', 'cmd/mimac/settings_about.go'],
 };

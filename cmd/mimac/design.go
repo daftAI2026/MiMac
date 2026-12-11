@@ -14,12 +14,15 @@ const (
 	lineWidth            float32 = 0.5
 	modelSelectionLine   float32 = 1
 	windowInset          float32 = 24
+	modalWidth           float32 = 480
+	modalBackdropOpacity float32 = 0.28
 	settingsPaneInset    float32 = 20
 	settingsPaneTop      float32 = 20
 	settingsRowInset     float32 = 10
 	settingsRowHeight    float32 = 38
 	settingsRowPadding   float32 = 7
 	settingsGroupRadius  float32 = 12
+	pluginCardHeight     float32 = 76
 	settingsIconSize     float32 = 20
 	accessoryIconSize    float32 = 12
 	toolbarInset         float32 = 8
@@ -54,8 +57,6 @@ const (
 	sidebarLabelGap      float32 = 3
 	sidebarIconSize      float32 = 18
 	sidebarSymbolWeight  float32 = 0.23
-
-	preferencesSymbolPointSize float32 = 16
 )
 
 func mappingReferenceFrameHeight(captionSize, rowHeight float32) float32 {

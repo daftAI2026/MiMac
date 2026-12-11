@@ -29,9 +29,9 @@ func TestPlanInitialSettingsKeepsDiagnosticsSeparateFromFirstRun(t *testing.T) {
 	}
 }
 
-func TestFirstRunSettingsPageUsesExistingDevicePage(t *testing.T) {
-	if got := firstRunSettingsPage(initialSettingsPlan{open: true, firstRun: true}); got != pageDevice {
-		t.Fatalf("first-run page = %q, want %q", got, pageDevice)
+func TestFirstRunSettingsPageUsesMappingsPage(t *testing.T) {
+	if got := firstRunSettingsPage(initialSettingsPlan{open: true, firstRun: true}); got != pageMappings {
+		t.Fatalf("first-run page = %q, want %q", got, pageMappings)
 	}
 	if got := firstRunSettingsPage(initialSettingsPlan{open: true}); got != "" {
 		t.Fatalf("diagnostic page override = %q, want default page", got)

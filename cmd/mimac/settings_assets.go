@@ -6,7 +6,7 @@ func (s *shell) releaseSettingsAssets() {
 	s.brandMark = nil
 	s.modelAssets = nil
 	s.navigationSymbols = nil
-	if s.preferencesWindow == nil && s.onboarding.window == nil && s.guideWindow == nil {
+	if s.onboarding.window == nil && s.guideWindow == nil {
 		s.appIcon = nil
 	}
 	for _, icon := range s.voiceToolIcons {

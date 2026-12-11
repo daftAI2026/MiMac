@@ -469,7 +469,7 @@ func (s *shell) refreshOnboardingVoiceLocations() {
 	}
 	for _, candidate := range s.tools {
 		tool := candidate
-		if !tool.releaseReady || tool.active || tool.id == appleSpeechToolID || tool.locateApplication == nil {
+		if !onboardingVoiceToolVisible(tool) || !tool.releaseReady || tool.active || tool.id == appleSpeechToolID || tool.locateApplication == nil {
 			continue
 		}
 		locate, locator := tool.locateApplication, s.toolLocator
@@ -508,7 +508,7 @@ func (s *shell) refreshOnboardingVoiceChecks() {
 		return
 	}
 	for _, tool := range s.tools {
-		if !tool.releaseReady || !tool.active || tool.busy {
+		if !onboardingVoiceToolVisible(tool) || !tool.releaseReady || !tool.active || tool.busy {
 			continue
 		}
 		s.refreshVoiceTool(tool)

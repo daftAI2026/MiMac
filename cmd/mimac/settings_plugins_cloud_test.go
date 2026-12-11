@@ -6,23 +6,26 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/volcasr"
+	"mimac.local/mimac/internal/voicetools"
 )
 
-func TestCloudRecognitionHasThreePluginCards(t *testing.T) {
-	s := &shell{}
+func TestCloudRecognitionHasOneCardPerProviderVendor(t *testing.T) {
 	var got []string
-	for _, tool := range builtInVoiceTools() {
-		if voiceToolSettingsKind(tool) == voiceRecognition && s.voicePluginVisible(tool) {
-			got = append(got, tool.name)
+	for _, provider := range cloudProviderCards() {
+		got = append(got, cloudProviderDisplayName(provider))
+		if provider != provider.vendor() {
+			t.Errorf("provider card %q is not an atomic vendor choice", provider.key)
 		}
 	}
-	want := []string{"Apple 语音识别", "云端语音供应商", "本机离线语音识别"}
+	want := []string{"火山引擎", "阿里云百炼", "硅基流动", "ElevenLabs", "Deepgram", "OpenAI", "Groq", "自定义 OpenAI 兼容"}
 	if !slices.Equal(got, want) {
-		t.Fatalf("recognition plugin cards = %q, want %q", got, want)
+		t.Fatalf("cloud provider cards = %q, want %q", got, want)
 	}
 }
 
@@ -105,27 +108,34 @@ func TestCloudSpeechSaveRestoresKeychainIfSettingsWriteFails(t *testing.T) {
 	}
 }
 
-func TestCloudSettingsKeepsAdjacentToolsAndAlignsLeadingHeading(t *testing.T) {
-	cloud := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", kind: voiceRecognition, active: true}
-	apple := &voiceTool{id: "fixture-apple", name: "Apple 语音识别", kind: voiceRecognition, active: true}
-	offline := &voiceTool{id: "fixture-offline", name: "本机离线语音识别", kind: voiceRecognition, active: true}
+func TestCloudProviderCatalogUsesEqualTwoColumnCardsWithoutInlineForms(t *testing.T) {
+	tools := builtInVoiceTools()
+	for _, tool := range tools {
+		tool.active = true
+		tool.snapshot.State = voicetools.Ready
+	}
+	host := &shell{
+		settingsState: settingsState{
+			pageHistoryStack:            pageHistoryStack{page: pagePlugins},
+			pluginFilter:                pluginCategoryCloud,
+			cloudProviderStatusesLoaded: true,
+			cloudProviderStatuses: map[string]bool{
+				seedProvider.key: false, qwenProvider.key: true, siliconProvider.key: false,
+				elevenLabsProvider.key: false, deepgramProvider.key: false, openAIProvider.key: true,
+				groqProvider.key: false, customProvider.key: false,
+			},
+		},
+		voiceToolsState: voiceToolsState{
+			tools: tools, currentVoiceTool: openAISpeechToolID,
+		},
+	}
 	for _, dark := range []bool{false, true} {
 		for _, size := range []int{-1, 0, 1} {
 			t.Run(fmt.Sprintf("dark=%t/size=%d", dark, size), func(t *testing.T) {
-				cfg, _ := (volcasr.Config{}).Normalize()
-				selected := cloudSpeechSelection{provider: seedProvider, seed: cfg}
 				a := appAppearance(dark, size)
-				host := &shell{page: pageVoice,
-					voiceToolsState:   voiceToolsState{tools: []*voiceTool{apple, cloud, offline}, currentVoiceTool: cloud.id},
-					openAISpeechDraft: &openAISpeechSettingsDraft{original: selected, editing: selected}}
 				host.preferencesState.value.TextSize = size
 				host.navigationSymbols = headlessSettingsSymbols(dark, a.theme.TextMuted)
 				view := ui.NewTesterWith(host.settings, windowMinWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
-				sidebar, ok := view.AccessByRole(ui.RoleTab, string(pageHistory))
-				if !ok {
-					t.Fatal("History row missing")
-				}
-				assertSettingsHeadingCenter(t, view, "语音识别", sidebar.Bounds)
 				group := func(label string) ui.Rect {
 					t.Helper()
 					card, ok := view.AccessByRole(ui.RoleGroup, label)
@@ -134,18 +144,158 @@ func TestCloudSettingsKeepsAdjacentToolsAndAlignsLeadingHeading(t *testing.T) {
 					}
 					return card.Bounds
 				}
-				left := group("Apple 语音识别选项")
-				right := group("云端语音供应商选项")
-				below := group("本机离线语音识别选项")
-				if left.Y != right.Y || left.X+left.W+sectionGap != right.X || left.W != right.W ||
-					below.X != left.X || below.Y != left.Y+left.H+sectionGap {
-					t.Fatalf("tool card positions: Apple=%v Cloud=%v Offline=%v", left, right, below)
+				left := group("火山引擎")
+				right := group("阿里云百炼")
+				if left.Y != right.Y || left.X+left.W+sectionGap != right.X || left.W != right.W || left.H != right.H {
+					t.Fatalf("first provider row is not an equal two-column pair: left=%v right=%v", left, right)
 				}
-				endpoint, ok := view.AccessByRole(ui.RoleTextField, "Endpoint")
-				if !ok || endpoint.Offscreen || endpoint.Bounds.H <= controlHeight*2 || endpoint.Bounds.X+endpoint.Bounds.W > right.X+right.W {
-					t.Fatalf("default Seed endpoint did not wrap inside its column: %+v", endpoint)
+				if left.H > 84 {
+					t.Fatalf("provider card exceeds the compact two-row height: %v", left)
+				}
+				if _, ok := view.AccessByRole(ui.RoleSwitch, "启用火山引擎"); !ok {
+					t.Fatal("provider card has no enable switch")
+				}
+				if _, ok := view.AccessByRole(ui.RoleButton, "配置火山引擎"); !ok {
+					t.Fatal("provider card has no compact configuration gear")
+				}
+				if view.HasText("API 密钥") || view.HasText("Endpoint") {
+					t.Fatal("provider credentials were expanded inside a catalog card")
 				}
 			})
 		}
+	}
+}
+
+func TestUnconfiguredCloudProviderSwitchOpensItsModalAndRemembersSelection(t *testing.T) {
+	tool := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", kind: voiceRecognition}
+	s := &shell{
+		voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}},
+		settingsState: settingsState{
+			pluginFilter: pluginCategoryCloud, cloudProviderStatusesLoaded: true,
+			cloudProviderStatuses: map[string]bool{seedProvider.key: false},
+		},
+	}
+	a := appAppearance(false, 0)
+	s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+	view := ui.NewTester(func(c *ui.Context) {
+		s.pluginSettings(c, a)
+		s.renderSettingsModal(c, a)
+	}, windowMinWidth, windowMinHeight)
+	if err := view.Click("启用火山引擎"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	if s.settingsModalID != "cloud/"+seedProvider.key || s.cloudProviderSelectAfterSave != seedProvider.key {
+		t.Fatalf("enable switch opened modal=%q and selected-after-save=%q", s.settingsModalID, s.cloudProviderSelectAfterSave)
+	}
+}
+
+func TestSingleProviderModalUsesItsOwnCredentialStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		configured        bool
+		changeDestination bool
+		wantStatus        string
+	}{
+		{name: "active provider snapshot does not leak into modal", wantStatus: "尚未存入钥匙串"},
+		{name: "changed endpoint is checked after save", configured: true, changeDestination: true, wantStatus: "保存后检查钥匙串"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := cloudSpeechSettings{
+				Provider: seedProvider.key,
+				Batch:    map[string]openaispeech.Config{openAIProvider.key: openAIProvider.batchConfig(openaispeech.Config{})},
+			}
+			selection, err := settings.selection(t.TempDir(), openAIProvider)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tool := &voiceTool{
+				id: openAISpeechToolID, name: "云端语音供应商", kind: voiceRecognition, active: true,
+				snapshot: voicetools.Snapshot{State: voicetools.Ready, Source: openAISpeechKeySaved},
+			}
+			draft := &openAISpeechSettingsDraft{
+				settings: settings, original: selection, editing: selection, providerLocked: true,
+			}
+			if tc.changeDestination {
+				draft.editing.batch.BaseURL = "https://changed.example.test/v1"
+			}
+			host := &shell{
+				voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}},
+				settingsState: settingsState{
+					cloudProviderStatuses: map[string]bool{openAIProvider.key: tc.configured},
+					settingsModalID:       "cloud/" + openAIProvider.key,
+				},
+				openAISpeechDraft: draft,
+			}
+			a := appAppearance(false, 0)
+			host.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+			view := ui.NewTester(func(c *ui.Context) { host.renderSettingsModal(c, a) }, 620, 640)
+			if !view.HasText(tc.wantStatus) {
+				t.Fatalf("credential status = %q; rendered text %v", tc.wantStatus, view.Texts())
+			}
+			if tc.changeDestination && view.HasText("已存入钥匙串") {
+				t.Fatal("changed endpoint reused the active vendor's keychain status")
+			}
+		})
+	}
+}
+
+func TestSingleProviderSettingsOmitTheLeadingRule(t *testing.T) {
+	if cloudSettingsShowLeadingLine(&openAISpeechSettingsDraft{providerLocked: true}) {
+		t.Fatal("single-provider modal retained the line above its first setting")
+	}
+	if !cloudSettingsShowLeadingLine(&openAISpeechSettingsDraft{}) {
+		t.Fatal("general cloud settings lost the line after its provider selector")
+	}
+}
+
+func TestInactiveCloudSavePersistsWithoutChangingTheCurrentProvider(t *testing.T) {
+	dir := t.TempDir()
+	mygo.App.SetPath(mygo.PathUserData, dir)
+	t.Cleanup(func() { mygo.App.SetPath(mygo.PathUserData, "") })
+	path := filepath.Join(dir, cloudSpeechSettingsFilename)
+	settings := cloudSpeechSettings{
+		Provider: seedProvider.key,
+		Batch:    map[string]openaispeech.Config{openAIProvider.key: openAIProvider.batchConfig(openaispeech.Config{})},
+	}
+	if err := settings.save(path); err != nil {
+		t.Fatal(err)
+	}
+	selection, err := settings.selection(dir, openAIProvider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := &openAISpeechSettingsDraft{
+		path: path, settings: settings, original: selection, editing: selection, providerLocked: true,
+	}
+	draft.editing.batch.Prompt = "fallback transcription"
+	tool := &voiceTool{id: openAISpeechToolID, active: false}
+	host := &shell{
+		voiceToolsState:   voiceToolsState{tools: []*voiceTool{tool}},
+		settingsState:     settingsState{cloudProviderStatusesLoaded: true},
+		openAISpeechDraft: draft,
+	}
+	done := make(chan struct{})
+	host.updateCloudSpeechWithDispatch(tool, draft, false, func(callback func()) {
+		callback()
+		close(done)
+	})
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("inactive cloud settings save did not complete")
+	}
+	got, err := loadCloudSpeechSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Provider != seedProvider.key {
+		t.Fatalf("saving a fallback changed the active provider from %q to %q", seedProvider.key, got.Provider)
+	}
+	if got.Batch[openAIProvider.key].Prompt != "fallback transcription" {
+		t.Fatalf("fallback settings were not persisted: %+v", got.Batch[openAIProvider.key])
+	}
+	if tool.active || host.cloudProviderStatusesLoaded || host.cloudProviderStatuses != nil {
+		t.Fatalf("inactive save unexpectedly enabled the tool or retained stale statuses: active=%t loaded=%t statuses=%v", tool.active, host.cloudProviderStatusesLoaded, host.cloudProviderStatuses)
 	}
 }

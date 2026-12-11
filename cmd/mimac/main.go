@@ -70,18 +70,15 @@ type shell struct {
 	remoteState
 	permissionGuideState
 	appInstallState
-	voiceOverlay          voiceOverlayState
-	readyIndicator        readyIndicatorState
-	powerState            powerState
-	liveAudio             liveAudioState
-	window                *mygo.Window
-	preferencesWindow     *mygo.Window
-	preferencesHistory    pageHistoryStack
-	preferencesNavigation *navigation.Control
-	navigation            *navigation.Control
-	preferencesForm       *nativeprefs.Control
-	tray                  *mygo.Tray
-	trayState             trayState
+	voiceOverlay    voiceOverlayState
+	readyIndicator  readyIndicatorState
+	powerState      powerState
+	liveAudio       liveAudioState
+	window          *mygo.Window
+	navigation      *navigation.Control
+	preferencesForm *nativeprefs.Control
+	tray            *mygo.Tray
+	trayState       trayState
 	dictationHistoryState
 	uninsertedDictation              string
 	interruptedDictation             *interruptedDictation
@@ -118,6 +115,7 @@ func (s *shell) showWorkspace() {
 	}
 	if s.window != nil {
 		s.refreshBatteryForVisiblePage()
+		s.syncPreferencesForm()
 		s.window.Invalidate()
 		s.window.Show()
 		return
@@ -125,10 +123,11 @@ func (s *shell) showWorkspace() {
 	s.window = mygo.NewWindow(settingsWindowOptions(mygo.App.Name(), s.settings))
 	s.navigation = s.attachNavigation(s.window, s.navigateHistory)
 	s.syncNavigation()
+	s.syncPreferencesForm()
 	s.report.WindowsCreated++
 	s.refreshBatteryForVisiblePage()
 	s.refreshHistoryPanel()
-	if !s.deviceReadBusy && s.monitor == nil && !s.deviceNeedsPermission && !s.deviceNeedsRestart {
+	if s.page == pageMappings && !s.deviceReadBusy && s.monitor == nil && !s.deviceNeedsPermission && !s.deviceNeedsRestart {
 		s.detectDevice()
 	}
 	s.window.OnFocus(func() {
@@ -136,12 +135,14 @@ func (s *shell) showWorkspace() {
 			return
 		}
 		s.refreshBatteryForVisiblePage()
-		if s.page == pageDevice && s.monitor == nil && !s.deviceReadBusy {
+		if s.page == pageMappings && s.monitor == nil && !s.deviceReadBusy {
 			s.detectDevice()
 		}
 	})
 	s.window.OnClosed(func() {
+		s.closePreferencesForm()
 		s.clearOpenAISpeechDraft()
+		s.settingsModalID = ""
 		s.battery.cancelRead()
 		s.clearReadyIndicator()
 		if s.navigation != nil {
@@ -437,11 +438,6 @@ func main() {
 				s.refreshOnboardingAfterActivation()
 				return
 			}
-			if s.preferencesWindow != nil && s.preferencesWindow.IsVisible() {
-				s.preferencesWindow.Focus()
-				s.refreshSetupAfterActivation()
-				return
-			}
 			s.showWorkspace()
 			if s.window != nil {
 				s.window.Focus()
@@ -485,7 +481,6 @@ func main() {
 		s.clearReadyIndicator()
 		s.unwatchPower()
 		s.closePreferencesForm()
-		s.closePreferencesNavigation()
 		if s.navigation != nil {
 			s.navigation.Close()
 			s.navigation = nil

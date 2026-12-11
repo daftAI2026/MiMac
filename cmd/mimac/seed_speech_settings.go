@@ -13,7 +13,7 @@ var seedSpeechResources = [...]seedSpeechResource{
 	{"volc.bigasr.sauc.concurrent", "1.0", "并发版"},
 }
 
-func seedResourceSettings(c *ui.Context, a appearance, draft *openAISpeechSettingsDraft, busy bool, indicator *ui.Bitmap) {
+func seedResourceSettings(c *ui.Context, a appearance, draft *openAISpeechSettingsDraft, busy bool, indicator *ui.Bitmap, showTopLine bool) {
 	id := &draft.editing.seed.ResourceID
 	var current seedSpeechResource
 	if !draft.customModel {
@@ -32,7 +32,9 @@ func seedResourceSettings(c *ui.Context, a appearance, draft *openAISpeechSettin
 	if current.id != "" {
 		label = "豆包 " + version
 	}
-	sectionLine(c, a)
+	if showTopLine {
+		sectionLine(c, a)
+	}
 	transcriptRow(c, a, "识别模型", func() {
 		appMenuButton(c, a, label, busy, indicator, func(menu *ui.Menu) {
 			for _, option := range []string{"2.0", "1.0", "自定义"} {

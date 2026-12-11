@@ -4,6 +4,7 @@ flowchart TD
     resume -->|否| known{"已有配置或已完成？"}
     known -->|是| once["仅普通启动读取消费一次"]
     known -->|否| onboarding
+    once --> mainWindow["唯一 900×660 主窗口；普通启动默认听写记录"]
     reopenJourney["菜单：使用引导"] --> onboarding
     onboarding --> entry{"新用户或显式复看？"}
     entry -->|是| welcome["欢迎页：品牌、简介、继续与稍后设置"]
@@ -20,6 +21,8 @@ flowchart TD
     toolStep --> toolReturn["进入与焦点返回自动检查应用和已有配置，不自动下载或收音"]
     toolReturn --> toolFailure["读取失败仅在对应工具行提供重试"]
     deviceStep --> toolStep["第2步：准备语音工具"]
+    toolStep --> onboardingVisible["仅显示 Apple 语音识别、豆包输入法和微信输入法"]
+    toolStep -.-> pluginOnly["云端供应商、本机识别与 Hex 在主窗口插件页配置"]
     toolStep -.-> toolStatus["未安装保留下载入口；已安装未启用保留启用入口；已选用且就绪显示成功反馈，其他状态不标成功"]
     toolStatus -->|下载安装| vendorDownload["打开适配器官网，不启动安装轮询或启用插件"]
     vendorDownload --> installOutside["用户自行下载安装，可稍后完成"]
@@ -39,24 +42,33 @@ flowchart TD
     systemReopen["系统要求退出并重开：普通启动入口"] --> resume
     grantAction -.-> pendingSettings["普通设置记住待完成的一项列表权限"]
     nativeRebind -.-> pendingSettings
-    pendingSettings -->|正常退出且小卡仍打开| oneShot["保存一次性续接、入口和首启授权动作；显式复看也恢复权限页"]
+    pendingSettings -->|正常退出且小卡仍打开| oneShot["保存一次性续接、入口和首启授权动作；显式复看恢复通用系统权限组"]
     oneShot -.-> permissionStep
     permissionStep -->|仍缺权限：恢复小卡与首启授权动作| resumeWindow["已有系统设置且可切至待授权项：首启主窗非激活呈现并让到系统设置后面"]
     resumeWindow --> permissionGuide
     permissionStep -->|续接的首启授权已齐| complete
     oneShot -.-> once
-    once -->|记录仍对应当前能力| recoverSettings["打开独立设置窗的权限页及权限小卡，重查实际状态"]
+    once -->|记录仍对应当前能力| recoverSettings["聚焦主窗口通用页的系统权限组及权限小卡，重查实际状态"]
     once -->|无适用记录| tray["保留菜单栏启动行为"]
     explicit["显式诊断窗口参数"] --> override["按参数显示或隐藏，不写首启配置"]
     device --> detected{"当前 HID 已发现可用设备？"}
-    device -.->|缺输入监控时可去权限页| preferencesPermissions["独立设置窗的权限页：各项权限分别显示状态"]
-    preferencesEntrypoints["侧栏品牌、菜单栏设置或 ⌘,"] --> preferencesWindow["同一设置窗：通用、听写与语音、权限、关于"]
-    preferencesWindow --> preferencesNavigation["与工作区共用原生标题和返回／前进控件；历史按窗口独立"]
-    preferencesWindow --> preferencesPermissions
+    device -.->|缺输入监控时可去权限组| generalPermissions
+    settingsShortcut["⌘, 或托盘「设置…」"] -->|聚焦并进入通用| mainWindow
+    mainWindow --> fourPages["侧栏四项：听写记录、按键映射、插件、通用"]
+    brandEntry["侧栏底部 [M] MiMac 品牌行"] --> aboutPane["同窗右栏关于；共用返回与前进历史"]
+    mainWindow --> generalForm["单一原生 SwiftUI Grouped Form"]
+    generalForm --> generalSections["依次：启动与显示 / 语音提示 / 输入法增强 / 听写记录 / 系统权限"]
+    generalSections --> imeEnhancement{"豆包、微信等外部输入法插件已启用？"}
+    imeEnhancement -->|是| imeFields["显示兜底 API 单选、仅显示 MiMac 提示、中转接收原文"]
+    imeEnhancement -->|否| hiddenIME["隐藏整组输入法增强"]
+    generalForm --> generalPermissions["系统权限按能力含蓝牙；入口复用原生权限跟随小卡"]
+    mainWindow --> pluginPage["插件页：当前语音引擎摘要、设备卡片与分类筛选"]
+    pluginPage --> pluginCards["settingsColumns 两栏等高原子卡片"]
+    pluginCards --> pluginModal["配置 / 详情打开 Magpie 居中 Modal；只编辑单项参数"]
     menuPermissions["菜单：系统权限"] --> permissionGuide
-    preferencesPermissions -->|设备插件支持蓝牙音频即显示蓝牙| bluetoothPermission[蓝牙管理打开同一小卡，按蓝牙授权后才请求系统权限]
+    generalPermissions -->|设备插件支持蓝牙音频即显示蓝牙| bluetoothPermission[蓝牙管理打开同一小卡，按蓝牙授权后才请求系统权限]
     bluetoothPermission --> permissionGuide
-    preferencesPermissions -->|选择输入监控或设备控制| directPlacement{"已有可见的系统设置窗口？"}
+    generalPermissions -->|选择输入监控或设备控制| directPlacement{"已有可见的系统设置窗口？"}
     directPlacement -->|有且对应权限仍缺：首帧直接贴靠| permissionGuide
     directPlacement -->|无：独立小卡靠右| permissionGuide
     permissionGuide -.-> nativeWindow["MyGo 创建可点击和拖动的小卡，小卡不取得键盘"]
@@ -100,7 +112,7 @@ flowchart TD
     grantedFeedback["读到真实已授权：以SF圆圈勾与已授权胶囊替换按钮，取消当前指向并推进到下一项缺失能力"] --> permissionGuide
     guideRefresh -->|实际状态为已授权| grantedFeedback
     guideRefresh --> sharedSetup["同一授权快照推送首启权限页，变化时才重绘，不新增轮询"]
-    guideRefresh -->|授权状态变化| preferencesPermissions
+    guideRefresh -->|授权状态变化| generalPermissions
     sharedSetup --> permissionGuide
     sharedSetup -.-> permissionSummary["首启最后一项获准：收起小卡，主卡保留继续；本进程点击过首启授权时，向系统设置发一次正常退出请求，再请求回到首启；通用小卡保持打开"]
     identity["日用权限归 MiMac；开发权限归 MiMac Dev，均只管理自身 Bundle"] -.-> inspect
@@ -108,8 +120,9 @@ flowchart TD
     detected -->|是| connected["显示已连接，无需再次配对"]
     connected --> mappings["前往按键映射，保留现有模型、键值与工具选择"]
     mappings --> enable
-    detected -->|否或断连| help["显示设备插件提供的连接指引"]
-    help --> pair["打开系统蓝牙设置"]
+    detected -->|否或断连| help["插件页设备卡片的齿轮提供「连接指引…」"]
+    help --> guideModal["当前窗口内居中弹窗：状态、电量、首次配对 / 已配对说明与蓝牙入口"]
+    guideModal --> pair["打开系统蓝牙设置"]
     pair --> saved{"系统设置中已有配对记录？"}
     saved -->|无| pairing["遥控器进入配对模式，选择对应设备连接"]
     saved -->|有| reconnect["唤醒遥控器，必要时点连接"]
@@ -117,14 +130,17 @@ flowchart TD
     reconnect --> recheck
     recheck --> detected
     evidence["HID / ATVV 未发现不等于未配对；配对记录由系统蓝牙界面确认"] -.-> saved
-    enable["在按键映射或插件页启用遥控器"]
+    enable["在按键映射页或插件页设备卡片启停遥控器"]
     enable --> grants["按能力申请输入监控 / 控制权限 / 蓝牙；名称跟随系统版本"]
     grants --> outputPreflight["需要键输出时沿既有显式启用路径请求与预检PostEvent服务；权限卡刷新不请求"]
     outputPreflight --> returnApp["返回后只复核已请求权限，不开始收音"]
-    plugins["插件页：启用 / 停用适配器"] --> discovery["自动定位应用与配置"]
-    discovery --> available["已启用工具出现在语音工具页和映射选择中"]
-    available --> choose["用户在语音工具页或按键映射中选择工具"]
-    choose --> current["共用唯一 Current 和既有选择入口"]
+    plugins["插件页显示当前引擎摘要与筛选"] --> discovery["按全部 / 设备 / 云端供应商 / 本机识别 / 外部工具过滤"]
+    discovery --> available["settingsColumns 两栏紧凑卡片：设备 Profile、每家供应商、每个模型、Apple、每个外部工具"]
+    available --> cardAction{"Switch / 配置齿轮 / 按需设为当前"}
+    cardAction -->|启停| activateAdapter["调用卡片对应适配器生命周期"]
+    cardAction -->|设为当前| current["共用唯一 Current 和既有选择入口"]
+    cardAction -->|配置 / 详情| configModal["Magpie 居中 Modal：modalWidth、settingsGroupRadius、lineWidth、暗层与焦点隔离、Esc 关闭"]
+    configModal --> configScope["只编辑当前卡片专属参数；云端供应商不含兜底开关；设备弹窗保留连接指引"]
     current --> resolve["适配器提供动作；桥接模块准备现有音频路径"]
     current --> selectSource["选择工具时，由既有插件自动选中系统输入源"]
     selectSource --> resolve
@@ -132,6 +148,6 @@ flowchart TD
     enable --> ready
     ready -->|是| action["回到输入位置，按住说话，松开完成"]
     ready -->|否| status["显示实际缺项，不提前触发快捷键或开麦"]
-    separate["启用插件不等于选为当前工具；语音页不新增麦克风选择"] -.-> current
-    failures["权限 / 蓝牙关闭 / 未连接按实际原因区分"] --> next["状态只读，设备页提供对应恢复动作"]
-    navigation["侧栏：按键映射 → 语音工具 → 听写记录 → 设备 → 插件 → 通用 → 关于"] -.-> device
+    separate["启用插件与 Current 分开；不设语音工具侧栏页，也不新增麦克风选择"] -.-> current
+    failures["权限 / 蓝牙关闭 / 未连接按实际原因区分"] --> next["状态只读，按键映射页提供对应恢复动作"]
+    navigation["单窗侧栏：听写记录 → 按键映射 → 插件 → 通用；[M] MiMac 在右栏打开关于"] -.-> mainWindow

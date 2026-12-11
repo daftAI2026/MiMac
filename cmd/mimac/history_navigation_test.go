@@ -12,11 +12,9 @@ import (
 
 func TestHistoryIsReachableFromMainSidebarAndKeepsOlderEntries(t *testing.T) {
 	s := &shell{}
-	s.page = pageVoice
-	s.navigationSymbols = make(map[symbolKey]*ui.Bitmap)
-	for _, entry := range sidebarEntries {
-		s.navigationSymbols[symbolKey{name: entry.symbol, size: sidebarIconSize, sidebar: true}] = nil
-	}
+	s.page = pagePlugins
+	s.cloudProviderStatusesLoaded = true
+	s.navigationSymbols = headlessSettingsSymbols(false, appAppearance(false, 0).theme.TextMuted)
 	view := ui.NewTester(s.settings, 900, 660)
 	if err := view.Click(string(pageHistory)); err != nil {
 		t.Fatal(err)
@@ -40,7 +38,7 @@ func TestHistoryIsReachableFromMainSidebarAndKeepsOlderEntries(t *testing.T) {
 		t.Fatal("older entry rendered before paging")
 	}
 	if view.HasText("保存最终文字") || view.HasText("保留录音") {
-		t.Fatal("retention preferences belong in Dictation & Voice")
+		t.Fatal("history retention controls leaked into the history page")
 	}
 	if slices.Contains(view.Texts(), "显示更早的记录") {
 		t.Fatal("history should continue on scroll")
@@ -76,7 +74,7 @@ func TestHistoryIsReachableFromMainSidebarAndKeepsOlderEntries(t *testing.T) {
 	}
 	scrollTo(s.historyRows[0].Text, -180)
 	s.navigateHistory(-1)
-	if s.page != pageVoice || len(s.historyRows) != 0 {
+	if s.page != pagePlugins || len(s.historyRows) != 0 {
 		t.Fatal("leaving history retained its visible records")
 	}
 	s.navigateHistory(1)
@@ -132,5 +130,20 @@ func TestHistoryShowsInterruptedRecordingAsAFragment(t *testing.T) {
 	}, 900, 400)
 	if !v.HasText("播放片段") || !v.HasText("收音中断，已保留录音片段") || v.HasText("用 Apple 转写") {
 		t.Fatalf("incomplete recording actions or status: %v", v.Texts())
+	}
+}
+
+func TestHistoryEmptyStateOpensGeneralInTheWorkspace(t *testing.T) {
+	s := &shell{page: pageHistory}
+	view := ui.NewTester(func(c *ui.Context) {
+		historyListHeader(c, appAppearance(false, 0), historyPanelSnapshot{}, historyPanelActions{
+			OpenSettings: func() { s.navigate(pageGeneral) },
+		})
+	}, 560, 180)
+	if err := view.Click("打开通用设置"); err != nil {
+		t.Fatal(err)
+	}
+	if s.page != pageGeneral {
+		t.Fatalf("empty-state settings action routed to %q", s.page)
 	}
 }

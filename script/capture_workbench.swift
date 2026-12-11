@@ -7,17 +7,16 @@ import Darwin
 import Foundation
 import ImageIO
 
-// Development-only capture of the six existing settings pages. No settings,
-// plugins, permissions, input source or remote controls are toggled.
+// Development-only capture of four workspace pages and the footer About view.
+// Settings, plugin state, permissions, input source and remote controls are not changed.
 struct CaptureFailure: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
 }
 let pages = [
-    ("device", "设备", "cmd/mimac/settings.go"),
+    ("history", "听写记录", "cmd/mimac/history_panel.go"),
     ("mapping", "按键映射", "cmd/mimac/settings_mapping.go"),
-    ("voice", "语音工具", "cmd/mimac/settings_voice.go"),
-    ("plugins", "插件", "cmd/mimac/settings_mapping.go"),
+    ("plugins", "插件", "cmd/mimac/settings_plugins_catalog.go"),
     ("general", "通用", "cmd/mimac/native_preferences.go"),
     ("about", "关于", "cmd/mimac/settings_about.go")
 ]
@@ -47,26 +46,22 @@ func wait(_ timeout: TimeInterval, _ predicate: () throws -> Bool) throws {
     }
     throw CaptureFailure("Timed out waiting for the actual MiMac page")
 }
-func press(_ label: String, in root: AXUIElement, role: String = "AXButton") throws {
-    let buttons = try matches(root, role: role, text: label)
-    guard buttons.count == 1, let button = buttons.first,
-          AXUIElementPerformAction(button, "AXPress" as CFString) == .success else {
-        throw CaptureFailure("Expected one actionable \(role): \(label)")
-    }
-}
 func selectPage(_ label: String, in window: AXUIElement) throws {
-    try press(label, in: window)
-    try wait(8) { try matches(window, role: "AXHeading", text: label).count == 1 }
-}
-func selectedTab(_ label: String, in window: AXUIElement) throws -> Bool {
-    let tabs = try matches(window, role: "AXRadioButton", text: label)
-    return tabs.count == 1 && (attribute(tabs[0], "AXValue") as? NSNumber)?.boolValue == true
-}
-func selectTab(_ label: String, in window: AXUIElement) throws {
-    if try !selectedTab(label, in: window) {
-        try press(label, in: window, role: "AXRadioButton")
-        try wait(8) { try selectedTab(label, in: window) }
+    let labels = label == "关于" ? ["关于", "关于 MiMac", "打开关于", "MiMac", "[M] MiMac"] : [label]
+    var selected = false
+    for target in labels {
+        for role in ["AXButton", "AXRadioButton"] {
+            let controls = try matches(window, role: role, text: target)
+            if controls.count == 1, let control = controls.first,
+               AXUIElementPerformAction(control, "AXPress" as CFString) == .success {
+                selected = true
+                break
+            }
+        }
+        if selected { break }
     }
+    guard selected else { throw CaptureFailure("Expected one actionable page control: \(label)") }
+    try wait(8) { try matches(window, role: "AXHeading", text: label).count == 1 }
 }
 func raiseWindow(_ window: AXUIElement) throws {
     guard AXUIElementPerformAction(window, "AXRaise" as CFString) == .success,
@@ -119,7 +114,7 @@ func writeJSON(_ object: Any, to url: URL) throws {
 do {
     let args = Array(CommandLine.arguments.dropFirst())
     if args == ["--help"] {
-        print("Usage: script/capture_workbench.swift --bundle /absolute/path/MiMac.app\nCaptures only the running App's six settings pages, then restores its original page.\nOutput: ~/Library/Caches/MiMac/workbench-captures/<run>/; latest.json is updated only after all pages succeed.")
+        print("Usage: script/capture_workbench.swift --bundle /absolute/path/MiMac.app\nCaptures the four sidebar pages and About through the MiMac footer, then restores the original page.\nOutput: ~/Library/Caches/MiMac/workbench-captures/<run>/; latest.json is updated only after all pages succeed.")
         exit(0)
     }
     guard args.count == 2, args[0] == "--bundle", args[1].hasPrefix("/") else { throw CaptureFailure("Use --bundle with the canonical absolute MiMac.app path") }
@@ -144,22 +139,9 @@ do {
     guard windows.count == 1, let window = windows.first, (attribute(window, "AXSheets") as? [AXUIElement] ?? []).isEmpty else {
         throw CaptureFailure("Expected the one MiMac workspace without a sheet")
     }
-    let settingsTitle = "MiMac 设置"
-    let initialSettingsWindows = appWindows(settingsTitle)
-    guard initialSettingsWindows.count <= 1 else { throw CaptureFailure("Expected at most one Settings window") }
-    let originalSettings = initialSettingsWindows.first
-    let originalMain = originalSettings.flatMap { settings in
-        (attribute(settings, "AXMain") as? NSNumber)?.boolValue == true ? settings : nil
-    } ?? window
-    let unified = try matches(window, role: "AXButton", text: "打开设置").count == 1
-    let original = try (pages.map { $0.1 } + ["听写记录"]).filter { try matches(window, role: "AXHeading", text: $0).count == 1 }
+    let original = try pages.map { $0.1 }.filter { try matches(window, role: "AXHeading", text: $0).count == 1 }
     guard original.count == 1 else { throw CaptureFailure("Cannot identify the original workspace page") }
-    let originalTab = try originalSettings.flatMap { settings in
-        try ["通用", "关于"].first { try selectedTab($0, in: settings) }
-    }
-    guard originalSettings == nil || originalTab != nil else { throw CaptureFailure("Cannot identify the original Settings tab") }
     let (_, bounds) = try windowInfo(for: app.processIdentifier, title: "MiMac")
-    var captureSettings = originalSettings
     let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("MiMac/workbench-captures", isDirectory: true)
     try FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let run = caches.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -168,22 +150,9 @@ do {
     var restored = false
     let previousFront = NSWorkspace.shared.frontmostApplication
     func restorePages() throws {
-        if let settings = captureSettings {
-            if let originalTab {
-                try selectTab(originalTab, in: settings)
-            } else {
-                guard let close = attribute(settings, "AXCloseButton"),
-                      CFGetTypeID(close) == AXUIElementGetTypeID(),
-                      AXUIElementPerformAction(close as! AXUIElement, "AXPress" as CFString) == .success else {
-                    throw CaptureFailure("Could not close the temporary Settings window")
-                }
-                try wait(5) { appWindows(settingsTitle).isEmpty }
-                captureSettings = nil
-            }
-        }
         try selectPage(original[0], in: window)
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier {
-            try raiseWindow(originalMain)
+            try raiseWindow(window)
         }
     }
     defer {
@@ -202,23 +171,8 @@ do {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
             throw CaptureFailure("Foreground changed during capture; stopping without taking it back")
         }
-        let isTab = unified && (id == "general" || id == "about")
-        let captureWindow: AXUIElement
-        if isTab {
-            if captureSettings == nil {
-                try press("打开设置", in: window)
-                try wait(8) { appWindows(settingsTitle).count == 1 }
-                captureSettings = appWindows(settingsTitle).first
-            }
-            guard let settings = captureSettings else { throw CaptureFailure("Settings window disappeared") }
-            captureWindow = settings
-            try raiseWindow(settings)
-            try selectTab(label, in: settings)
-        } else {
-            captureWindow = window
-            try selectPage(label, in: window)
-        }
-        let (windowID, _) = try windowInfo(for: app.processIdentifier, title: isTab ? settingsTitle : "MiMac")
+        try selectPage(label, in: window)
+        let (windowID, _) = try windowInfo(for: app.processIdentifier, title: "MiMac")
         let candidate = run.appendingPathComponent("candidate.png")
         var previous = "", stable = false, size = (0, 0)
         let deadline = Date().addingTimeInterval(8)
@@ -227,7 +181,7 @@ do {
         while Date() < deadline {
             _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.3))
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-                  (attribute(captureWindow, "AXMain") as? NSNumber)?.boolValue == true else {
+                  (attribute(window, "AXMain") as? NSNumber)?.boolValue == true else {
                 throw CaptureFailure("MiMac lost its foreground/main-window state; capture stopped")
             }
             try screenshot(windowID, to: candidate)
@@ -239,7 +193,7 @@ do {
             if digest == previous { stable = true; break }
             previous = digest
         }
-        let stillSelected = try isTab ? selectedTab(label, in: captureWindow) : matches(captureWindow, role: "AXHeading", text: label).count == 1
+        let stillSelected = try matches(window, role: "AXHeading", text: label).count == 1
         guard stable, stillSelected else { throw CaptureFailure("Page did not settle: \(label). Previous complete gallery remains unchanged") }
         let target = run.appendingPathComponent(id + ".png")
         try FileManager.default.moveItem(at: candidate, to: target)

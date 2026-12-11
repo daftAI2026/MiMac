@@ -628,9 +628,10 @@ func (s *shell) applyTextSizePreference(size int) error {
 		return err
 	}
 	s.syncNavigation()
-	if s.preferencesWindow != nil {
-		s.preferencesWindow.Invalidate()
+	if s.window != nil {
+		s.window.Invalidate()
 	}
+	s.syncPreferencesForm()
 	s.invalidateDeviceView()
 	return nil
 }

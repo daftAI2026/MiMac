@@ -88,7 +88,7 @@ func (s *shell) refreshSetupAfterActivation() {
 		s.refreshRemoteOutput(false)
 	}
 	s.refreshAudioComponent()
-	if s.page == pageDevice && s.monitor == nil && !s.deviceReadBusy {
+	if s.page == pageMappings && s.monitor == nil && !s.deviceReadBusy {
 		s.detectDevice()
 	}
 	s.invalidateDeviceView()

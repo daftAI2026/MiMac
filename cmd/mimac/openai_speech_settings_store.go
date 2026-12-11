@@ -10,6 +10,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/volcasr"
@@ -174,6 +175,125 @@ func (s cloudSpeechSettings) selection(dir string, provider speechProvider) (clo
 	return selection, err
 }
 
+// fallbackSelection returns the batch provider explicitly opted in for
+// recorded-PCM recovery, independently of the provider used for live input.
+func (s cloudSpeechSettings) fallbackSelection(dir string) (cloudSpeechSelection, bool) {
+	choose := func(provider speechProvider) (cloudSpeechSelection, bool) {
+		if provider == (speechProvider{}) || provider == seedProvider || !s.Batch[provider.key].UseForDictationFallback {
+			return cloudSpeechSelection{}, false
+		}
+		selection, err := s.selection(dir, provider)
+		if err != nil || !selection.batch.UseForDictationFallback {
+			return cloudSpeechSelection{}, false
+		}
+		return selection, true
+	}
+
+	if selection, ok := choose(s.provider()); ok {
+		return selection, true
+	}
+	for _, provider := range speechProviders {
+		if selection, ok := choose(provider); ok {
+			return selection, true
+		}
+	}
+	return cloudSpeechSelection{}, false
+}
+
+func (s cloudSpeechSettings) fallbackSelectionForDictation(dir string, sampleRate int) (cloudSpeechSelection, bool) {
+	if sampleRate != openaispeech.SampleRate {
+		return cloudSpeechSelection{}, false
+	}
+	return s.fallbackSelection(dir)
+}
+
+// configuredFallbackProviders lists only batch destinations with a valid
+// saved configuration and a non-empty credential in the secret store.
+func (s cloudSpeechSettings) configuredFallbackProviders(dir string, store secretstore.Store) []speechProvider {
+	if store == nil {
+		return nil
+	}
+	providers := make([]speechProvider, 0, len(speechProviders)-1)
+	for _, provider := range speechProviders {
+		if provider == seedProvider {
+			continue
+		}
+		if provider == customProvider {
+			if _, ok := s.Batch[provider.key]; !ok {
+				legacy, err := readOpenAISpeechConfig(filepath.Join(dir, openAISpeechSettingsFilename))
+				if err != nil || batchSpeechProvider(legacy) != customProvider {
+					continue
+				}
+			}
+		}
+		selection, err := s.selection(dir, provider)
+		if err != nil {
+			continue
+		}
+		key, err := store.Get(openAISpeechAccount(selection.batch))
+		if err != nil || strings.TrimSpace(key) == "" || !openaispeech.ValidAPIKey(key) {
+			continue
+		}
+		providers = append(providers, provider)
+	}
+	return providers
+}
+
+// setCloudSpeechFallbackProvider keeps the cloud-speech.json contract while
+// enforcing a single recorded-PCM destination. Existing provider settings are
+// left intact apart from their fallback flag.
+func setCloudSpeechFallbackProvider(path string, key string) (cloudSpeechSettings, error) {
+	settings, err := readCloudSpeechSettings(path)
+	if err != nil {
+		return cloudSpeechSettings{}, err
+	}
+	if settings.Provider == "" {
+		settings, err = loadCloudSpeechSettings(path)
+		if err != nil {
+			return cloudSpeechSettings{}, err
+		}
+	}
+	if settings.Batch == nil {
+		settings.Batch = make(map[string]openaispeech.Config)
+	}
+
+	var selected speechProvider
+	if key != "" {
+		for _, provider := range speechProviders {
+			if provider.key == key && provider != seedProvider {
+				selected = provider
+				break
+			}
+		}
+		if selected == (speechProvider{}) {
+			return cloudSpeechSettings{}, openaispeech.ErrInvalidConfig
+		}
+		config, err := settings.batchConfig(filepath.Dir(path), selected)
+		if err != nil {
+			return cloudSpeechSettings{}, err
+		}
+		config, err = config.Normalize()
+		if err != nil {
+			return cloudSpeechSettings{}, err
+		}
+		settings.Batch[selected.key] = config
+	}
+
+	for providerKey, config := range settings.Batch {
+		config.UseForDictationFallback = false
+		settings.Batch[providerKey] = config
+	}
+	if selected != (speechProvider{}) {
+		config := settings.Batch[selected.key]
+		config.UseForDictationFallback = true
+		settings.Batch[selected.key] = config
+	}
+	if err := settings.save(path); err != nil {
+		return cloudSpeechSettings{}, err
+	}
+	return settings, nil
+}
+
 func currentCloudSpeechSelection() (cloudSpeechSelection, error) {
 	path, err := hostDataPath(cloudSpeechSettingsFilename)
 	if err != nil {
@@ -184,6 +304,21 @@ func currentCloudSpeechSelection() (cloudSpeechSelection, error) {
 		return cloudSpeechSelection{}, err
 	}
 	return settings.selection(filepath.Dir(path), settings.provider())
+}
+
+func currentCloudSpeechFallbackSelection(sampleRate int) (cloudSpeechSelection, bool) {
+	if sampleRate != openaispeech.SampleRate {
+		return cloudSpeechSelection{}, false
+	}
+	path, err := hostDataPath(cloudSpeechSettingsFilename)
+	if err != nil {
+		return cloudSpeechSelection{}, false
+	}
+	settings, err := loadCloudSpeechSettings(path)
+	if err != nil {
+		return cloudSpeechSelection{}, false
+	}
+	return settings.fallbackSelectionForDictation(filepath.Dir(path), sampleRate)
 }
 
 func currentCloudSpeechProvider() speechProvider {

@@ -571,6 +571,7 @@ func (s *shell) setHistoryRetention(voice, enabled bool) {
 
 func (s *shell) historyPanelActions() historyPanelActions {
 	return historyPanelActions{
+		OpenSettings: func() { s.navigate(pageGeneral) },
 		Snapshot: func() historyPanelSnapshot {
 			p := s.preferencesState.value
 			status := ""

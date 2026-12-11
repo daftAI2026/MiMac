@@ -20,17 +20,32 @@ flowchart LR
     runtime -->|按依赖序 Enable| core
     runtime -->|按逆依赖序 Close| remote
     runtime -->|清理失败则故障并保留依赖| audiosession
-    runtime -->|无模块依赖| voice
-    voice --> cloud["一个云端语音插件；供应商在工具详情切换"]
+    runtime -->|适配器生命周期| voice
     runtime --> cleanup
 
-    host --> catalog["同一插件目录"]
+    host --> window["唯一 MiMac 主窗口\n900×660 内容；原生工具栏下 900×680"]
+    window --> navigation["侧栏：听写记录 / 按键映射 / 插件 / 通用"]
+    navigation -->|点击底部品牌行| about["[M] MiMac：同窗右栏关于；共用返回与前进历史"]
+    shortcut["⌘, 或托盘「设置…」"] --> general["聚焦主窗口并进入通用"]
+    window --> pluginPage["插件页：当前语音引擎摘要与分类筛选"]
+    mapping["按键映射页：顶部设备名与电量；遥控器居中；底部状态与启停"] -.-> window
+
+    pluginPage --> filter{"分类：全部 / 设备 / 云端供应商 / 本机识别 / 外部工具"}
+    filter --> catalog["settingsColumns 两栏等高紧凑卡片\n设备 Profile、每家供应商、每个模型、Apple、每个外部工具各一张"]
     catalog --> visibility{"开发版？"}
-    visibility -->|是| all["显示全部插件"]
-    visibility -->|否| ready["只显示适配可用插件；不按安装状态过滤"]
-    all --> controls["MyGo Switch 读取实际启用状态"]
-    ready --> controls
-    controls -->|Changed| activation["调用原启停入口；失败后继续显示实际状态"]
+    visibility -->|是| all["显示全部适配器"]
+    visibility -->|否| ready["只显示适配可用项；不按安装状态过滤"]
+    all --> actions["统一两行卡片：首行图标、名称、齿轮和开关；次行状态与按需操作"]
+    ready --> actions
+    actions -->|Toggle| activation["调用原启停入口；失败后显示实际状态"]
     activation --> runtime
-    ready --> restore["启动仅恢复可用插件；未开放Current在运行时清空"]
+    actions -->|设为当前| current["沿唯一 Current 选择入口"]
+    current --> runtime
+    actions -->|配置 / 详情| modal["当前窗口内 Magpie 居中 Modal\nmodalWidth 480pt、12pt 圆角、lineWidth 边框"]
+    modal --> editing["半透明暗层与焦点隔离；Esc 关闭\n只编辑所选卡片的专属参数"]
+    editing --> cloudRule["云端供应商弹窗不含故障兜底开关"]
+
+    deviceGear["设备卡片齿轮打开连接弹窗：状态、电量、蓝牙、重试、音频重连与配对指引"] --> modal
+    hidden["不显示按键核心或语音提示假系统卡片"] -.-> catalog
+    ready --> restore["启动仅恢复适配可用插件；未开放 Current 在运行时清空"]
     saved["筛选不改写已保存配置或注册表；启停其他项保留隐藏选择"] -.-> visibility

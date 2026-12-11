@@ -1,0 +1,531 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/localasr"
+	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/voicetools"
+)
+
+type pluginCategory string
+
+const (
+	pluginCategoryAll      pluginCategory = "全部"
+	pluginCategoryDevice   pluginCategory = "设备"
+	pluginCategoryCloud    pluginCategory = "云端供应商"
+	pluginCategoryOffline  pluginCategory = "本机识别"
+	pluginCategoryExternal pluginCategory = "外部工具"
+)
+
+var pluginCategories = []pluginCategory{
+	pluginCategoryAll, pluginCategoryDevice, pluginCategoryCloud, pluginCategoryOffline, pluginCategoryExternal,
+}
+
+func cloudProviderCards() []speechProvider {
+	providers := make([]speechProvider, 0, 8)
+	for _, provider := range speechProviders {
+		if provider == provider.vendor() {
+			providers = append(providers, provider)
+		}
+	}
+	return providers
+}
+
+func cloudProviderDisplayName(provider speechProvider) string {
+	switch provider {
+	case seedProvider:
+		return "火山引擎"
+	case qwenProvider, funASRProvider:
+		return "阿里云百炼"
+	case siliconProvider:
+		return "硅基流动"
+	case elevenLabsProvider, deepgramProvider, openAIProvider, groqProvider, customProvider:
+		return provider.name
+	default:
+		return provider.vendorLabel()
+	}
+}
+
+func speechProviderByKey(key string) (speechProvider, bool) {
+	for _, provider := range speechProviders {
+		if provider.key == key {
+			return provider, true
+		}
+	}
+	return speechProvider{}, false
+}
+
+func (s *shell) cloudProviderSettings(c *ui.Context, a appearance, tool *voiceTool, provider speechProvider) {
+	s.openAISpeechProviderSettings(c, a, tool, &provider)
+}
+
+func cloudProviderCardStatus(provider, current speechProvider, configured, fallback bool) string {
+	if provider == current || provider.vendor() == current.vendor() {
+		return "已启用"
+	}
+	if fallback {
+		return "兜底"
+	}
+	if configured {
+		return "已配置"
+	}
+	return "未配置"
+}
+
+type cloudProviderAction string
+
+const (
+	cloudProviderCurrent   cloudProviderAction = "current"
+	cloudProviderConfigure cloudProviderAction = "configure"
+	cloudProviderSelect    cloudProviderAction = "select"
+)
+
+func cloudProviderCardAction(provider, current speechProvider, configured bool) cloudProviderAction {
+	if provider.vendor() == current.vendor() {
+		return cloudProviderCurrent
+	}
+	if !configured {
+		return cloudProviderConfigure
+	}
+	return cloudProviderSelect
+}
+
+func (s *shell) pluginSettings(c *ui.Context, a appearance) {
+	if s.pluginFilter == "" {
+		s.pluginFilter = pluginCategoryAll
+	}
+	s.loadCloudProviderStatuses()
+	currentProvider := speechProvider{}
+	if selected := s.selectedVoiceTool(); selected != nil && selected.active && selected.id == openAISpeechToolID {
+		currentProvider = currentCloudSpeechProvider()
+	}
+	fallbackProvider := s.currentCloudFallbackProvider()
+
+	ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(func() {
+		ui.Row(c).FillWidth().MinWidth(0).MinHeight(navigationHeight).AlignItems(ui.Center).Gap(spaceMD).Children(func() {
+			ui.Text(c, currentEngineSummary(s)).FontSize(a.fonts.body).FontWeight(600).Grow(1).MinWidth(0).Role(ui.RoleStatus)
+			if s.pluginFilter == pluginCategoryOffline {
+				if appButton(c, a, "打开模型目录", !s.localASRSettingsPathAvailable()).Shrink(0).Clicked() {
+					s.openLocalASRModelDirectory(c)
+				}
+			}
+		})
+		ui.Row(c).FillWidth().MinWidth(0).Gap(spaceXS).Children(func() {
+			for _, category := range pluginCategories {
+				pluginCategoryButton(c, a, category, s.pluginFilter, func() {
+					s.pluginFilter = category
+					c.Invalidate()
+				})
+			}
+		})
+		if s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryDevice {
+			s.deviceCatalog(c, a)
+		}
+		if s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryCloud {
+			cards := make([]func(), 0, 8)
+			fallback, fallbackOK := speechProviderByKey(fallbackProvider)
+			for _, provider := range cloudProviderCards() {
+				provider := provider
+				configured := s.cloudProviderStatuses[provider.key]
+				isFallback := fallbackOK && provider.vendor() == fallback.vendor()
+				status := cloudProviderCardStatus(provider, currentProvider, configured, isFallback)
+				if s.cloudProviderStatusesBusy && !configured && status == "未配置" {
+					status = "正在检查"
+				}
+				cards = append(cards, func() { s.cloudProviderCard(c, a, provider, currentProvider, status) })
+			}
+			settingsSection(c, a, "云端供应商", s.pluginFilter == pluginCategoryCloud, cards...)
+		}
+		if s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryOffline {
+			s.localASRCatalog(c, a)
+		}
+		if s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryExternal {
+			s.externalToolCatalog(c, a)
+		}
+		s.settingsModalError(c, a, s.toolError)
+	})
+}
+
+func pluginCategoryButton(c *ui.Context, a appearance, category, selected pluginCategory, choose func()) {
+	button := ui.ButtonBase(c).Key("plugin-filter/"+string(category)).Role(ui.RoleButton).
+		Label(string(category)).AccessSelected(category == selected).Padding(spaceXS, spaceSM).
+		MinHeight(controlHeight).Radius(controlRadius).Cursor(ui.CursorPointer)
+	if category == selected {
+		button.Background(a.theme.SurfacePressed)
+	} else if button.Hovered() {
+		button.Background(a.theme.SurfaceHover)
+	}
+	if button.Pressed() {
+		button.Background(a.theme.SurfacePressed)
+	}
+	button.Children(func() {
+		weight := 400
+		if category == selected {
+			weight = 600
+		}
+		ui.Text(c, string(category)).FontSize(a.fonts.caption).FontWeight(weight)
+	})
+	if button.Clicked() {
+		choose()
+	}
+}
+
+func currentEngineSummary(s *shell) string {
+	tool := s.selectedVoiceTool()
+	if tool == nil || !tool.active {
+		return "尚未选择语音引擎"
+	}
+	if tool.id != openAISpeechToolID {
+		return "当前引擎：" + tool.name
+	}
+	provider := currentCloudSpeechProvider()
+	if provider == (speechProvider{}) {
+		return "尚未选择语音引擎"
+	}
+	model := ""
+	if provider == seedProvider {
+		model = "豆包 2.0"
+	} else {
+		path, err := hostDataPath(cloudSpeechSettingsFilename)
+		if err == nil {
+			settings, loadErr := loadCloudSpeechSettings(path)
+			if loadErr == nil {
+				if selection, selectionErr := settings.selection(filepath.Dir(path), provider); selectionErr == nil {
+					model = selection.batch.Model
+				}
+			}
+		}
+	}
+	status := "已就绪"
+	if tool.snapshot.State != voicetools.Ready {
+		status = voiceToolStatus(tool)
+	}
+	name := cloudProviderDisplayName(provider)
+	if model != "" {
+		name += " · " + model
+	}
+	return "当前引擎：" + name + "（" + status + "）"
+}
+
+func (s *shell) currentCloudFallbackProvider() string {
+	path, err := hostDataPath(cloudSpeechSettingsFilename)
+	if err != nil {
+		return ""
+	}
+	settings, err := loadCloudSpeechSettings(path)
+	if err != nil {
+		return ""
+	}
+	selection, ok := settings.fallbackSelection(filepath.Dir(path))
+	if !ok {
+		return ""
+	}
+	return selection.provider.key
+}
+
+func (s *shell) loadCloudProviderStatuses() {
+	if s.cloudProviderStatusesLoaded || s.cloudProviderStatusesBusy {
+		return
+	}
+	path, err := hostDataPath(cloudSpeechSettingsFilename)
+	if err != nil {
+		s.cloudProviderStatuses = map[string]bool{}
+		s.cloudProviderChoices = nil
+		s.cloudProviderStatusesLoaded = true
+		return
+	}
+	s.cloudProviderStatusesBusy = true
+	s.cloudProviderStatusSequence++
+	sequence := s.cloudProviderStatusSequence
+	go func() {
+		statuses := make(map[string]bool, len(speechProviders))
+		choices := make(map[string]string, len(speechProviders))
+		for _, provider := range cloudProviderCards() {
+			choice, configured := configuredCloudProvider(path, provider)
+			statuses[provider.key] = configured
+			if configured {
+				choices[provider.key] = choice.key
+			}
+		}
+		mygo.RunOnMain(func() {
+			if s.closing || sequence != s.cloudProviderStatusSequence {
+				return
+			}
+			s.cloudProviderStatuses = statuses
+			s.cloudProviderChoices = choices
+			s.cloudProviderStatusesBusy = false
+			s.cloudProviderStatusesLoaded = true
+			s.invalidateDeviceView()
+		})
+	}()
+}
+
+func configuredCloudProvider(path string, provider speechProvider) (speechProvider, bool) {
+	settings, err := loadCloudSpeechSettings(path)
+	if err != nil {
+		return speechProvider{}, false
+	}
+	if provider == seedProvider {
+		config, configErr := settings.seedConfig(filepath.Dir(path))
+		store, storeErr := volcASRSecretStore()
+		if configErr != nil || storeErr != nil {
+			return speechProvider{}, false
+		}
+		value, getErr := store.Get(volcASRAccount(config))
+		return provider, getErr == nil && strings.TrimSpace(value) != ""
+	}
+	providers := []speechProvider{provider}
+	if provider.dashScope() {
+		providers = []speechProvider{qwenProvider, funASRProvider}
+	}
+	store, err := openAISpeechSecretStore()
+	if err != nil {
+		return speechProvider{}, false
+	}
+	for _, candidate := range providers {
+		config, configErr := settings.batchConfig(filepath.Dir(path), candidate)
+		if configErr != nil {
+			continue
+		}
+		key, getErr := store.Get(openAISpeechAccount(config))
+		if getErr == nil && openaispeech.ValidAPIKey(strings.TrimSpace(key)) {
+			return candidate, true
+		}
+	}
+	return speechProvider{}, false
+}
+
+func (s *shell) selectCloudSpeechProvider(provider speechProvider) error {
+	tool := s.cloudSpeechTool()
+	if tool == nil || s.toolLoadFailed || s.speechConfigurationBusy() {
+		return os.ErrInvalid
+	}
+	if !tool.active {
+		if err := s.setVoiceToolEnabled(tool, true); err != nil {
+			return err
+		}
+	}
+	path, err := hostDataPath(cloudSpeechSettingsFilename)
+	if err != nil {
+		return err
+	}
+	settings, err := loadCloudSpeechSettings(path)
+	if err != nil {
+		return err
+	}
+	settings.Provider = provider.key
+	if err := settings.save(path); err != nil {
+		return err
+	}
+	tool.setCloudSpeechProvider(provider)
+	if err := s.selectVoiceTool(tool); err != nil {
+		return err
+	}
+	s.cloudProviderStatusesLoaded = false
+	s.refreshVoiceTool(tool)
+	s.toolError = ""
+	return nil
+}
+
+func (s *shell) localASRCatalog(c *ui.Context, a appearance) {
+	tool := s.voiceToolByID(localASRToolID)
+	cards := make([]func(), 0)
+	models := []voicetools.ModelChoice(nil)
+	if tool != nil {
+		models = tool.snapshot.Models
+	}
+	if tool == nil || len(models) == 0 {
+		for _, recommendation := range localasr.RecommendedModels() {
+			models = append(models, voicetools.ModelChoice{ID: recommendation.ID, Name: recommendation.Name})
+		}
+	}
+	for _, model := range models {
+		model := model
+		if !s.localASRModelVisible(model) {
+			continue
+		}
+		cards = append(cards, func() { s.localASRModelCard(c, a, tool, model) })
+	}
+	if len(cards) == 0 {
+		cards = append(cards, func() {
+			ui.Text(c, "尚未发现本机识别模型").FontSize(a.fonts.body).FontWeight(600)
+			ui.Text(c, "模型目录准备后会显示推荐模型与本地导入模型。").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+		})
+	}
+	cards = append([]func(){func() { s.appleSpeechCard(c, a) }}, cards...)
+	settingsSectionContent(c, a, "本机识别", s.pluginFilter == pluginCategoryOffline, func() {
+		localASRFilters(c, a, s)
+		settingsColumns(c, cards...).Role(ui.RoleGroup).Label("本机识别列表")
+	})
+}
+
+func localASRFilters(c *ui.Context, a appearance, s *shell) {
+	options := []string{"全部", localasr.FamilyQwen, localasr.FamilyWhisper, localasr.FamilyParakeet, localasr.FamilyOther, localASRImportedGroup}
+	ui.Row(c).FillWidth().MinWidth(0).Gap(spaceXS).Children(func() {
+		for _, option := range options {
+			selected := (option == "全部" && s.localASRGroup == "") || option == s.localASRGroup
+			button := ui.ButtonBase(c).Key("offline-filter/"+option).Role(ui.RoleButton).Label(option).
+				AccessSelected(selected).Padding(spaceXS, spaceSM).MinHeight(controlHeight).Radius(controlRadius)
+			if selected {
+				button.Background(a.theme.SurfacePressed)
+			} else if button.Hovered() {
+				button.Background(a.theme.SurfaceHover)
+			}
+			button.Children(func() { ui.Text(c, option).FontSize(a.fonts.caption) })
+			if button.Clicked() {
+				if option == "全部" {
+					s.localASRGroup = ""
+				} else {
+					s.localASRGroup = option
+				}
+				c.Invalidate()
+			}
+		}
+	})
+}
+
+func (s *shell) localASRModelVisible(model voicetools.ModelChoice) bool {
+	if s.localASRGroup == "" || s.localASRGroup == "全部" {
+		return true
+	}
+	if model.Imported {
+		return s.localASRGroup == localASRImportedGroup
+	}
+	recommendation, ok := localasr.RecommendedModel(model.ID)
+	return ok && recommendation.Family == s.localASRGroup
+}
+
+func (s *shell) selectLocalASRModelFromCatalog(tool *voiceTool, model voicetools.ModelChoice) error {
+	if s == nil || tool == nil || tool.id != localASRToolID || s.toolLoadFailed || s.speechConfigurationBusy() || tool.busy {
+		return errors.New("local ASR model selection is unavailable")
+	}
+	if _, recommended := localasr.RecommendedModel(model.ID); !recommended && !model.Imported {
+		return errors.New("local ASR model is outside the catalog")
+	}
+	if !tool.active {
+		root, err := localASRSettingsRoot(tool)
+		if err != nil {
+			return err
+		}
+		if model.Imported {
+			if _, _, ok := readImportedLocalASRManifest(filepath.Join(root, model.ID, "plugin.json"), model.ID); !ok {
+				return errors.New("local ASR model manifest is no longer available")
+			}
+		}
+		if err := saveSpeechSettingsFile(filepath.Join(root, "selected"), []byte(model.ID)); err != nil {
+			return err
+		}
+		if err := s.setVoiceToolEnabled(tool, true); err != nil {
+			return err
+		}
+		return s.selectVoiceTool(tool)
+	}
+	if !slices.ContainsFunc(tool.snapshot.Models, func(choice voicetools.ModelChoice) bool { return choice.ID == model.ID }) {
+		return errors.New("local ASR model is outside the catalog")
+	}
+	if err := s.selectVoiceTool(tool); err != nil {
+		return err
+	}
+	return s.setLocalASRModel(tool, model.ID)
+}
+
+func localASRSettingsRoot(tool *voiceTool) (string, error) {
+	if tool != nil && filepath.IsAbs(tool.snapshot.SettingsPath) {
+		return tool.snapshot.SettingsPath, nil
+	}
+	if root := os.Getenv("MIMAC_LOCAL_ASR_DIR"); root != "" {
+		return root, nil
+	}
+	return hostDataPath("asr-plugins")
+}
+
+func (s *shell) selectOrEnableVoiceTool(tool *voiceTool) {
+	if tool == nil || s.toolLoadFailed {
+		return
+	}
+	if !tool.active {
+		if err := s.setVoiceToolEnabled(tool, true); err != nil {
+			s.toolError = "无法启用语音工具"
+			return
+		}
+	}
+	if err := s.selectVoiceTool(tool); err != nil {
+		s.toolError = "无法切换语音引擎"
+	}
+}
+
+func isExternalVoiceTool(tool *voiceTool) bool {
+	if tool == nil || tool.id == appleSpeechToolID || tool.id == openAISpeechToolID || tool.id == localASRToolID {
+		return false
+	}
+	return voiceToolSettingsKind(tool) == voiceInputMethod || voiceToolSettingsKind(tool) == voiceApplication
+}
+
+func (s *shell) externalToolDetails(c *ui.Context, a appearance, tool *voiceTool) {
+	if tool == nil {
+		s.settingsModalError(c, a, "外部工具不可用")
+		return
+	}
+	if tool.id == hexStreamToolID {
+		ui.Text(c, "识别模型由 Hex 管理。").FontSize(a.fonts.body).TextColor(a.theme.TextMuted)
+	}
+	if tool.voicePromptSuppressor != nil {
+		ui.Row(c).FillWidth().MinWidth(0).Gap(spaceSM).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "输入法增强设置请在通用中选择").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Grow(1).MinWidth(0)
+			if appButton(c, a, "打开通用", false).Clicked() {
+				s.closeSettingsModal()
+				s.focusWorkspacePage(pageGeneral)
+			}
+		})
+	}
+	if !tool.active || tool.busy {
+		ui.Text(c, "启用工具后可读取其快捷键。").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+		return
+	}
+	if len(tool.snapshot.Actions) == 0 {
+		ui.Text(c, "未发现可显示的快捷键").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+	} else {
+		settingsGroup(c, a, func() {
+			for i, action := range tool.snapshot.Actions {
+				if externalToolDetailNeedsDividerBefore(i) {
+					sectionLine(c, a)
+				}
+				settingsValueRow(c, &a.theme, a.fonts.body, action.Name, toolActionLabel(action))
+			}
+		})
+	}
+	if appButton(c, a, "重新读取", tool.busy).Clicked() && !tool.busy {
+		s.refreshVoiceTool(tool)
+	}
+}
+
+func externalToolDetailNeedsDividerBefore(index int) bool { return index > 0 }
+
+func toolActionLabel(action voicetools.Action) string {
+	if action.Disabled {
+		return "已关闭快捷键"
+	}
+	if len(action.Candidates) == 0 {
+		return "未设置快捷键"
+	}
+	values := make([]string, 0, min(4, len(action.Candidates)))
+	for _, candidate := range action.Candidates[:min(4, len(action.Candidates))] {
+		if candidate.Shortcut == "" {
+			values = append(values, "暂不支持此快捷键")
+			continue
+		}
+		label := shortcutLabel(candidate.Shortcut)
+		if !candidate.Supported {
+			label += "（待验证）"
+		}
+		values = append(values, label)
+	}
+	return strings.Join(values, "\n")
+}

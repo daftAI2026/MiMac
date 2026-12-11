@@ -22,19 +22,40 @@ type openAISpeechSettingsDraft struct {
 	key               string
 	credentials       volcasr.Credentials
 	customModel       bool
+	providerLocked    bool
 }
 
 func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceTool) {
-	if s.openAISpeechDraft == nil {
+	s.openAISpeechProviderSettings(c, a, tool, nil)
+}
+
+func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *voiceTool, requested *speechProvider) {
+	if tool == nil {
+		ui.Text(c, "云端语音插件不可用").FontSize(a.fonts.caption).Role(ui.RoleStatus)
+		return
+	}
+	resetDraft := s.openAISpeechDraft == nil ||
+		(requested != nil && (!s.openAISpeechDraft.providerLocked || s.openAISpeechDraft.editing.provider.vendor() != requested.vendor())) ||
+		(requested == nil && s.openAISpeechDraft != nil && s.openAISpeechDraft.providerLocked)
+	if resetDraft {
 		path, err := hostDataPath(cloudSpeechSettingsFilename)
 		if err == nil {
 			var settings cloudSpeechSettings
 			settings, err = loadCloudSpeechSettings(path)
 			if err == nil {
 				var selection cloudSpeechSelection
-				selection, err = settings.selection(filepath.Dir(path), settings.provider())
+				provider := settings.provider()
+				if requested != nil {
+					provider = *requested
+					if current := settings.provider(); current.vendor() == requested.vendor() {
+						provider = current
+					}
+				}
+				selection, err = settings.selection(filepath.Dir(path), provider)
 				if err == nil {
-					s.openAISpeechDraft = &openAISpeechSettingsDraft{path: path, settings: settings, original: selection, editing: selection}
+					s.openAISpeechDraft = &openAISpeechSettingsDraft{
+						path: path, settings: settings, original: selection, editing: selection, providerLocked: requested != nil,
+					}
 				}
 			}
 		}
@@ -48,9 +69,6 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 	provider := draft.editing.provider
 	seed := provider == seedProvider
 	indicator := s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize)
-	destinationChanged := draft.destinationChanged()
-	changed := draft.editing != draft.original
-	credentialEdited := draft.key != "" || draft.credentials != (volcasr.Credentials{})
 	selectProvider := func(provider speechProvider) {
 		selection, err := draft.settings.selection(filepath.Dir(draft.path), provider)
 		if err != nil {
@@ -65,17 +83,19 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 		s.toolError = ""
 	}
 	transcriptGroup(c, a, "供应商设置", func() {
-		transcriptRow(c, a, "供应商", func() {
-			speechProviderMenu(c, a, provider, busy, indicator, selectProvider)
-		})
+		if requested == nil {
+			transcriptRow(c, a, "供应商", func() {
+				speechProviderMenu(c, a, provider, busy, indicator, selectProvider)
+			})
+		}
 		if seed {
-			seedResourceSettings(c, a, draft, busy, indicator)
+			seedResourceSettings(c, a, draft, busy, indicator, cloudSettingsShowLeadingLine(draft))
 			transcriptDescription(c, a, "出字时机", "边说边出字")
 			transcriptDescription(c, a, "适用语种", provider.languages(draft.editing.seed.ResourceID))
 			transcriptField(c, a, "Endpoint", volcasr.DefaultEndpoint, &draft.editing.seed.Endpoint, 2048, false, busy)
 		} else {
 			cfg := &draft.editing.batch
-			transcriptModel(c, a, "识别模型", "模型", "输入模型名称", &cfg.Model, draft, busy, indicator, selectProvider)
+			transcriptModel(c, a, "识别模型", "模型", "输入模型名称", &cfg.Model, draft, busy, indicator, selectProvider, cloudSettingsShowLeadingLine(draft))
 			transcriptDescription(c, a, "出字时机", "松键后转写")
 			transcriptDescription(c, a, "适用语种", provider.languages(cfg.Model))
 			if provider.dashScope() {
@@ -92,17 +112,8 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 			if provider.protocol == "" && provider != siliconProvider {
 				transcriptField(c, a, "提示词", "可选", &cfg.Prompt, 4096, false, busy)
 			}
-			sectionLine(c, a)
-			ui.Row(c).FillWidth().MinHeight(settingsRowHeight).Gap(spaceSM).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "输入法故障兜底").FontSize(a.fonts.body).Grow(1)
-				ui.Switch(c, &cfg.UseForDictationFallback).Label("输入法故障兜底").Disabled(busy || destinationChanged).Shrink(0)
-			})
 		}
 	})
-	if !seed && (!destinationChanged || draft.editing.batch.UseForDictationFallback) {
-		ui.Text(c, "启用兜底后，输入法异常中断或未提交时，录音将发送到此接口").
-			FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Margin(0, settingsRowInset)
-	}
 	transcriptGroup(c, a, "凭据", func() {
 		if seed {
 			transcriptRow(c, a, "鉴权方式", func() {
@@ -151,37 +162,28 @@ func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceToo
 		}
 		ui.Text(c, hint).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Margin(0, settingsRowInset)
 	}
-	source := tool.snapshot.Source
-	stored := !destinationChanged && (source == openAISpeechKeySaved || source == volcASRKeySaved)
-	status := "尚未存入钥匙串"
-	switch {
-	case tool.busy:
-		status = "正在检查钥匙串"
-	case stored:
-		status = "已存入钥匙串"
-	case destinationChanged:
-		status = "保存后检查钥匙串"
-	case source == openAISpeechKeyUnavailable || source == volcASRKeyError:
-		status = "钥匙串不可用"
-	}
-	ui.Row(c).FillWidth().MinHeight(settingsRowHeight).AlignItems(ui.Center).Gap(spaceSM).Padding(0, settingsRowInset).Children(func() {
-		ui.Text(c, status).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus).Grow(1)
-		if stored && appButton(c, a, "移除凭据", busy || changed || credentialEdited).Clicked() {
-			s.updateCloudSpeech(tool, draft, true)
-			c.Invalidate()
-		}
-		if appButton(c, a, "保存", busy || (!changed && !credentialEdited)).Clicked() {
-			s.updateCloudSpeech(tool, draft, false)
-			c.Invalidate()
-		}
-	})
 }
 
-func transcriptModel(c *ui.Context, a appearance, title, field, placeholder string, value *string, draft *openAISpeechSettingsDraft, busy bool, indicator *ui.Bitmap, selectProvider func(speechProvider)) {
+func cloudSpeechCredentialStored(tool *voiceTool, draft *openAISpeechSettingsDraft, requested bool, statuses map[string]bool) bool {
+	if tool == nil || draft == nil || draft.destinationChanged() {
+		return false
+	}
+	if requested {
+		return statuses[draft.editing.provider.key]
+	}
+	return draft.editing.provider == draft.original.provider &&
+		(tool.snapshot.Source == openAISpeechKeySaved || tool.snapshot.Source == volcASRKeySaved)
+}
+
+func cloudSettingsShowLeadingLine(draft *openAISpeechSettingsDraft) bool {
+	return draft == nil || !draft.providerLocked
+}
+
+func transcriptModel(c *ui.Context, a appearance, title, field, placeholder string, value *string, draft *openAISpeechSettingsDraft, busy bool, indicator *ui.Bitmap, selectProvider func(speechProvider), showTopLine bool) {
 	provider := draft.editing.provider
 	options := provider.models()
 	if len(options) == 0 {
-		transcriptField(c, a, field, placeholder, value, 256, false, busy)
+		transcriptFieldWithTopLine(c, a, field, placeholder, value, 256, false, busy, showTopLine)
 		return
 	}
 	current := speechModelOption{label: "自定义"}
@@ -197,7 +199,9 @@ func transcriptModel(c *ui.Context, a appearance, title, field, placeholder stri
 	if current.compactLabel != "" {
 		buttonLabel = current.compactLabel
 	}
-	sectionLine(c, a)
+	if showTopLine {
+		sectionLine(c, a)
+	}
 	transcriptRow(c, a, title, func() {
 		appMenuButton(c, a, buttonLabel, busy, indicator, func(menu *ui.Menu) {
 			if provider.dashScope() {
@@ -275,7 +279,13 @@ func transcriptRow(c *ui.Context, a appearance, label string, control func()) {
 }
 
 func transcriptField(c *ui.Context, a appearance, label, placeholder string, value *string, limit int, protected, disabled bool) {
-	sectionLine(c, a)
+	transcriptFieldWithTopLine(c, a, label, placeholder, value, limit, protected, disabled, true)
+}
+
+func transcriptFieldWithTopLine(c *ui.Context, a appearance, label, placeholder string, value *string, limit int, protected, disabled, showTopLine bool) {
+	if showTopLine {
+		sectionLine(c, a)
+	}
 	transcriptInputRow(c, a, label, placeholder, value, limit, protected, disabled)
 }
 
@@ -346,7 +356,11 @@ func (d *openAISpeechSettingsDraft) prepareSave() (cloudSpeechSettings, cloudSpe
 }
 
 func (s *shell) updateCloudSpeech(tool *voiceTool, draft *openAISpeechSettingsDraft, remove bool) {
-	if !tool.active || tool.busy || s.speechConfigurationBusy() {
+	s.updateCloudSpeechWithDispatch(tool, draft, remove, mygo.RunOnMain)
+}
+
+func (s *shell) updateCloudSpeechWithDispatch(tool *voiceTool, draft *openAISpeechSettingsDraft, remove bool, dispatch func(func())) {
+	if tool == nil || tool.busy || s.speechConfigurationBusy() {
 		return
 	}
 	settings, selection, account, value, err := draft.prepareSave()
@@ -365,49 +379,101 @@ func (s *shell) updateCloudSpeech(tool *voiceTool, draft *openAISpeechSettingsDr
 		}
 		return
 	}
+	if draft.providerLocked && s.cloudProviderSelectAfterSave == "" {
+		settings.Provider = draft.settings.Provider
+	}
 	path := draft.path
 	s.toolError = ""
 	s.cloudSpeechSaving = true
 	if s.liveAudio.connection != nil && s.liveAudio.toolID == tool.id {
 		s.retireLiveAudio()
 	}
-	var saveErr error
-	tool.refreshUsing(s.toolLocator, mygo.RunOnMain, func(sequence uint64) {
-		s.cloudSpeechSaving = false
-		if saveErr == nil {
-			tool.setCloudSpeechProvider(selection.provider)
-			if !remove && s.openAISpeechDraft == draft {
-				*draft = openAISpeechSettingsDraft{path: path, settings: settings, original: selection, editing: selection}
-			}
-		} else if errors.Is(saveErr, errCloudSpeechCredentialWrite) {
-			s.toolError = "无法更新钥匙串中的凭据"
-		} else {
-			s.toolError = "无法保存转写设置"
+	writeConfiguration := func() error {
+		if !remove && value == "" {
+			return settings.save(path)
 		}
-		s.finishVoiceToolDiscovery(tool, sequence)
-	}, func(ctx context.Context, locator voicetools.Locator) voicetools.Snapshot {
-		if remove || value != "" {
-			var store secretstore.Store
-			if selection.provider == seedProvider {
-				store, saveErr = volcASRSecretStore()
-			} else {
-				store, saveErr = openAISpeechSecretStore()
-			}
-			switch {
-			case saveErr != nil:
-				saveErr = errCloudSpeechCredentialWrite
-			case remove:
-				if store.Delete(account) != nil {
-					saveErr = errCloudSpeechCredentialWrite
-				}
-			default:
-				saveErr = saveCloudSpeechConfiguration(path, settings, store, account, value)
-			}
+		var store secretstore.Store
+		var storeErr error
+		if selection.provider == seedProvider {
+			store, storeErr = volcASRSecretStore()
 		} else {
-			saveErr = settings.save(path)
+			store, storeErr = openAISpeechSecretStore()
+		}
+		if storeErr != nil {
+			return errCloudSpeechCredentialWrite
+		}
+		if remove {
+			if err := store.Delete(account); err != nil {
+				return errCloudSpeechCredentialWrite
+			}
+			return settings.save(path)
+		}
+		return saveCloudSpeechConfiguration(path, settings, store, account, value)
+	}
+	if !tool.active {
+		go func() {
+			saveErr := writeConfiguration()
+			dispatch(func() {
+				s.cloudSpeechSaving = false
+				s.finishCloudSpeechSave(tool, draft, path, settings, selection, remove, saveErr)
+				s.maybeSelectCloudProviderAfterSave(selection, saveErr)
+				s.invalidateDeviceView()
+			})
+		}()
+		return
+	}
+	var saveErr error
+	tool.refreshUsing(s.toolLocator, dispatch, func(sequence uint64) {
+		s.cloudSpeechSaving = false
+		s.finishCloudSpeechSave(tool, draft, path, settings, selection, remove, saveErr)
+		s.finishVoiceToolDiscovery(tool, sequence)
+		s.maybeSelectCloudProviderAfterSave(selection, saveErr)
+	}, func(ctx context.Context, locator voicetools.Locator) voicetools.Snapshot {
+		saveErr = writeConfiguration()
+		if saveErr != nil {
+			return voicetools.Snapshot{State: voicetools.ReadError, Source: openAISpeechKeyUnavailable}
 		}
 		return discoverOpenAISpeech(ctx, locator)
 	})
+}
+
+func (s *shell) finishCloudSpeechSave(tool *voiceTool, draft *openAISpeechSettingsDraft, path string, settings cloudSpeechSettings, selection cloudSpeechSelection, remove bool, saveErr error) {
+	if saveErr == nil {
+		if tool != nil {
+			tool.setCloudSpeechProvider(settings.provider())
+		}
+		if !remove && s.openAISpeechDraft == draft {
+			*draft = openAISpeechSettingsDraft{
+				path: path, settings: settings, original: selection, editing: selection, providerLocked: draft.providerLocked,
+			}
+		}
+		s.cloudProviderStatusesLoaded = false
+		s.cloudProviderStatusesBusy = false
+		s.cloudProviderStatuses = nil
+		s.cloudProviderChoices = nil
+		s.cloudProviderStatusSequence++
+		return
+	}
+	if errors.Is(saveErr, errCloudSpeechCredentialWrite) {
+		s.toolError = "无法更新钥匙串中的凭据"
+	} else {
+		s.toolError = "无法保存转写设置"
+	}
+}
+
+func (s *shell) maybeSelectCloudProviderAfterSave(selection cloudSpeechSelection, saveErr error) {
+	key := s.cloudProviderSelectAfterSave
+	if key == "" || saveErr != nil {
+		return
+	}
+	wanted, ok := speechProviderByKey(key)
+	if !ok || wanted.vendor() != selection.provider.vendor() {
+		return
+	}
+	s.cloudProviderSelectAfterSave = ""
+	if err := s.selectCloudSpeechProvider(selection.provider); err != nil {
+		s.toolError = "设置已保存，但无法切换语音引擎"
+	}
 }
 
 func (s *shell) clearOpenAISpeechDraft() {
@@ -416,29 +482,4 @@ func (s *shell) clearOpenAISpeechDraft() {
 		s.openAISpeechDraft.credentials = volcasr.Credentials{}
 		s.openAISpeechDraft = nil
 	}
-}
-
-func (s *shell) selectedCloudSpeechSettings(c *ui.Context, a appearance, tool *voiceTool) {
-	ui.Column(c).FillWidth().Gap(spaceMD).Children(func() {
-		s.cloudSpeechChoice(c, a, tool, true)
-		s.openAISpeechSettings(c, a, tool)
-	}).Role(ui.RoleGroup).Label(tool.name + "选项")
-}
-
-func (s *shell) cloudSpeechChoice(c *ui.Context, a appearance, tool *voiceTool, selected bool) {
-	settingsGroup(c, a, func() {
-		ui.Row(c).FillWidth().MinWidth(0).MinHeight(settingsRowHeight).Padding(settingsRowInset, 0).
-			AlignItems(ui.Center).Gap(spaceSM).Children(func() {
-			s.voiceToolArtwork(c, a, tool)
-			ui.Text(c, tool.name).FontSize(a.fonts.body).FontWeight(600).Grow(1).MinWidth(0)
-			if selected {
-				ui.Text(c, "当前工具").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Shrink(0).Role(ui.RoleStatus)
-			} else if appButton(c, a, "使用", s.toolLoadFailed).Label("使用：" + tool.name).Clicked() {
-				if err := s.selectVoiceTool(tool); err != nil && s.toolError == "" {
-					s.toolError = "无法切换语音工具"
-				}
-				c.Invalidate()
-			}
-		})
-	}).Role(ui.RoleGroup).Label(tool.name)
 }

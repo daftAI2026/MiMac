@@ -55,7 +55,7 @@ func (b *remoteBatteryState) observeDiscovery(result deviceDiscovery) {
 }
 
 func (s *shell) showsRemoteBattery() bool {
-	return s.page == pageDevice || s.page == pageMappings
+	return s.page == pageMappings
 }
 
 func (s *shell) refreshBatteryForVisiblePage() {

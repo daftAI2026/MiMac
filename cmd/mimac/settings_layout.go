@@ -28,9 +28,9 @@ func settingsWindowOptions(title string, view func(*ui.Context)) mygo.WindowOpti
 func settingsColumns(c *ui.Context, contents ...func()) ui.Element {
 	return ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(func() {
 		for row := 0; row < len(contents); row += 2 {
-			ui.Row(c).FillWidth().MinWidth(0).Gap(sectionGap).AlignItems(ui.Start).Children(func() {
+			ui.Row(c).FillWidth().MinWidth(0).Gap(sectionGap).AlignItems(ui.Stretch).Children(func() {
 				for column := 0; column < 2; column++ {
-					cell := ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(sectionGap)
+					cell := ui.Column(c).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Gap(sectionGap).AlignItems(ui.Stretch)
 					if index := row + column; index < len(contents) {
 						cell.Children(contents[index])
 					}

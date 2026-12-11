@@ -14,10 +14,9 @@ struct CaptureFailure: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 let pages = [
-    ("device", "设备", "cmd/mimac/settings.go"),
+    ("history", "听写记录", "cmd/mimac/history_panel.go"),
     ("mapping", "按键映射", "cmd/mimac/settings_mapping.go"),
-    ("voice", "语音工具", "cmd/mimac/settings_voice.go"),
-    ("plugins", "插件", "cmd/mimac/settings_mapping.go"),
+    ("plugins", "插件", "cmd/mimac/settings_plugins_catalog.go"),
     ("general", "通用", "cmd/mimac/native_preferences.go"),
     ("about", "关于", "cmd/mimac/settings_about.go")
 ]
@@ -48,9 +47,20 @@ func wait(_ timeout: TimeInterval, _ predicate: () throws -> Bool) throws {
     throw CaptureFailure("Timed out waiting for the requested MiMac UI state")
 }
 func selectPage(_ label: String, in window: AXUIElement) throws {
-    let buttons = try matches(window, role: "AXButton", text: label)
-    guard buttons.count == 1, let button = buttons.first else { throw CaptureFailure("Expected one sidebar button: \(label)") }
-    guard AXUIElementPerformAction(button, "AXPress" as CFString) == .success else { throw CaptureFailure("Sidebar action failed: \(label)") }
+    let labels = label == "关于" ? ["关于", "关于 MiMac", "打开关于", "MiMac", "[M] MiMac"] : [label]
+    var selected = false
+    for target in labels {
+        for role in ["AXButton", "AXRadioButton"] {
+            let controls = try matches(window, role: role, text: target)
+            if controls.count == 1, let control = controls.first,
+               AXUIElementPerformAction(control, "AXPress" as CFString) == .success {
+                selected = true
+                break
+            }
+        }
+        if selected { break }
+    }
+    guard selected else { throw CaptureFailure("Expected one actionable page control: \(label)") }
     try wait(8) { try matches(window, role: "AXHeading", text: label).count == 1 }
 }
 func sha(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
