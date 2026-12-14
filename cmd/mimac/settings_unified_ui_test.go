@@ -340,7 +340,7 @@ func TestBuiltInOfflineModelDetailsRenderWithoutPlugin(t *testing.T) {
 	view := ui.NewTester(func(c *ui.Context) {
 		s.localASRModelSettings(c, a, nil, "whisper-tiny")
 	}, 620, 520)
-	if !view.HasText("Whisper tiny") || !view.HasText("模型文件") || !view.HasText("打开模型来源") {
+	if !view.HasText("Whisper tiny") || !view.HasText("手动安装与文件") || !view.HasText("打开模型来源") {
 		t.Fatalf("built-in model details unavailable without active plugin: %v", view.Texts())
 	}
 }
@@ -524,25 +524,28 @@ func TestOfflineCatalogShowsBuiltInModelsBeforePluginActivation(t *testing.T) {
 	if !appleOK || !firstRecommendedOK || !appleBeforeRecommended {
 		t.Fatalf("Apple was not placed before recommended offline models: Apple=%v Qwen=%v", appleCard.Bounds, firstRecommended.Bounds)
 	}
-	if _, ok := view.AccessByRole(ui.RoleSwitch, "启用Qwen3-ASR 0.6B"); !ok {
-		t.Fatal("offline model card has no enable switch")
+	if _, ok := view.AccessByRole(ui.RoleSwitch, "启用Qwen3-ASR 0.6B"); ok {
+		t.Fatal("a model must not expose an enable switch")
 	}
-	if err := view.Click("启用Qwen3-ASR 0.6B"); err != nil {
+	for _, label := range []string{"下载Qwen3-ASR 0.6B", "安装FireRedASR2 CTC"} {
+		if _, ok := view.AccessByRole(ui.RoleButton, label); !ok {
+			t.Errorf("missing %s", label)
+		}
+	}
+	if err := view.Click("查看Qwen3-ASR 0.6B详情"); err != nil {
 		t.Fatal(err)
 	}
 	view.Frame()
-	if s.settingsModalID != "offline/qwen3-asr-0-6b" {
-		t.Fatalf("enabling a model without local files did not open its configuration: %q", s.settingsModalID)
+	if view.HasText("plugin.json") || !view.HasText("下载") {
+		t.Fatal("direct download must not require manual configuration")
 	}
-	view.Key(0, ui.KeyEscape)
-	view.Frame()
-	if _, ok := view.AccessByRole(ui.RoleButton, "配置Qwen3-ASR 0.6B"); !ok {
-		t.Fatal("inactive catalog model has no configuration action")
-	}
-	if err := view.Click("配置Qwen3-ASR 0.6B"); err != nil {
+	if err := view.Click("手动安装与文件"); err != nil {
 		t.Fatal(err)
 	}
 	view.Frame()
+	if s.settingsModalID != "offline/qwen3-asr-0-6b" || !view.HasText("打开模型目录") || !view.HasText("重新检查") {
+		t.Fatalf("inactive model must support directory and rescan: %v", view.Texts())
+	}
 	if !view.HasText("Qwen3-ASR 0.6B") || !view.HasText("模型文件") || !view.HasText("plugin.json") {
 		t.Fatalf("inactive catalog configuration lacks installation details: %v", view.Texts())
 	}

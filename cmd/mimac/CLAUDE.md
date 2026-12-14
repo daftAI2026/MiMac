@@ -2,8 +2,11 @@
 
 The host composes application windows, voice tools, and the product route adapters. The project map and platform boundaries are described in [AGENTS.md](../../AGENTS.md).
 
+- `model_transfer.go` owns cancellable per-model tasks and offline catalog refresh. Cards and modals share progress. The host cancels transfers on quit.
+- `plugin_actions_test.go` covers single-control voice card state transitions, Apple/local download cancellation, IME enhancement visibility, and removal protection.
 - `voice_tools.go` owns tool selection and settings state. The offline model-series selector inside detailed settings lasts for the current process.
 - `settings_routes.go` routes menu/shortcut settings and about commands into the single workspace window (`pageGeneral`, `pageAbout`).
+- `host_identity.go` keeps the exact Catalog Dev name and identifier paired and denies device access in that UI-only build.
 - `settings_modal.go` provides the centered in-window `ui.DialogBase` overlay with a brand-mark header, independently scrolling body, fixed error/action footer, and design-token sizing for plugin and device modals.
 - `settings_plugins_catalog.go` and `settings_plugin_cards.go` render the two-column compact plugin catalog (devices, cloud providers, local recognition models, Apple, and voice input methods). The catalog uses 32pt between groups, 16pt between cards, and a readiness checkmark distinct from the unique Current engine label; `settings_plugins_offline_modal.go` owns per-model modal configuration.
 - `local_asr_settings.go` keeps the shared offline model selection persistence helper (`setLocalASRModel`) and catalog helpers.

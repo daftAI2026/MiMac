@@ -14,6 +14,19 @@ import (
 
 const developmentAppName = "MiMac Dev"
 
+// The catalog build is strictly UI-only. A mismatched bundle must never
+// fall through to daily mode, even if only its display name was changed.
+func developmentIdentity(name, bundleID string, deviceAccess bool) (bool, error) {
+	const catalogName, catalogID = "MiMac Dev Catalog", "dev.mimac.app.dev.catalog"
+	if name == catalogName || bundleID == catalogID {
+		if name != catalogName || bundleID != catalogID || deviceAccess {
+			return false, errors.New("MiMac Dev Catalog requires its own bundle identity and isolated device mode")
+		}
+		return true, nil
+	}
+	return name == developmentAppName, nil
+}
+
 var errDevelopmentInputDisabled = errors.New("开发版未接管设备，请在日用版测试")
 
 // MyGo supplies the packaged name, including its separate development identity.

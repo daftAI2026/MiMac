@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/chatgpt"
@@ -75,6 +74,7 @@ type voiceToolsState struct {
 	currentVoiceTool    string
 	localASRGroup       string // Session-only family selector inside detailed offline settings.
 	pendingInputSource  *pendingVoiceToolSelection
+	pendingCatalogUse   *pendingCatalogUse
 	inputSource         inputSourceAccess
 	toolLocator         voicetools.Locator
 	toolPreferences     toolPreferences
@@ -326,7 +326,11 @@ func (t *voiceTool) refreshAttempt(locator voicetools.Locator, dispatch func(fun
 	t.cancel, t.busy = cancel, true
 	t.preparingAssets = preparingAssets
 	t.cancelRequested, t.lastAttemptCancelled = false, false
-	t.snapshot = voicetools.Snapshot{}
+	if t.id != localASRToolID {
+		t.snapshot = voicetools.Snapshot{}
+	} else {
+		t.snapshot = voicetools.Snapshot{Models: t.snapshot.Models, SettingsPath: t.snapshot.SettingsPath}
+	}
 	go func() {
 		result := discover(ctx, locator)
 		cancel()
@@ -439,6 +443,7 @@ func (s *shell) finishVoiceToolDiscovery(tool *voiceTool, sequence uint64) {
 		s.pendingInputSource = nil
 		return
 	}
+	s.finishCatalogUse(tool, sequence)
 	s.finishPendingInputSourceSelection(tool, sequence)
 	s.refreshRemoteOutput(false)
 	s.invalidateDeviceView()
@@ -561,6 +566,9 @@ func (s *shell) setVoiceToolEnabled(tool *voiceTool, enabled bool) error {
 	if tool.id == openAISpeechToolID && s.cloudSpeechSaving {
 		return errors.New("cloud speech save in progress")
 	}
+	if !enabled && s.pendingCatalogUse != nil && s.pendingCatalogUse.tool == tool {
+		s.pendingCatalogUse = nil
+	}
 	if !enabled && s.pendingInputSource != nil && s.pendingInputSource.tool == tool {
 		s.pendingInputSource = nil
 	}
@@ -624,6 +632,7 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 	if s.closing || s.toolLoadFailed || !slices.Contains(s.tools, tool) || !tool.active {
 		return errors.New("voice tool selection unavailable")
 	}
+	s.pendingCatalogUse = nil
 	// Re-selecting a target must keep its existing handoff or safe wait alive.
 	if pending := s.pendingInputSource; s.currentVoiceTool == tool.id && pending != nil && pending.tool == tool && pending.sequence == tool.sequence {
 		if pending.retiringHost != nil && pending.retiringHost == s.audioSession {
@@ -716,67 +725,6 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 	s.refreshRemoteOutput(false)
 	s.invalidateDeviceView()
 	return nil
-}
-
-func voiceToolStatus(tool *voiceTool) string {
-	if tool.id == appleSpeechToolID {
-		locale, err := currentAppleSpeechLocale()
-		if err != nil {
-			return "Apple 语音语言设置读取失败"
-		}
-		return appleSpeechStatusForLocale(tool, locale)
-	}
-	if tool.id == openAISpeechToolID {
-		return openAISpeechToolStatus(tool)
-	}
-	if tool.id == localASRToolID {
-		return localASRToolStatus(tool)
-	}
-	if tool.id == hexStreamToolID {
-		if !tool.active {
-			return "未启用"
-		}
-		if tool.busy {
-			return "正在检查 Hex 本地服务"
-		}
-		switch tool.snapshot.State {
-		case voicetools.Ready:
-			return "服务已连接；模型由 Hex 管理"
-		case voicetools.NotFound:
-			return "未安装"
-		case voicetools.NotRunning:
-			return "已安装，打开 Hex 以连接听写服务"
-		case voicetools.Unsupported:
-			return "Hex 服务版本不支持"
-		default:
-			return "无法连接 Hex 本地服务"
-		}
-	}
-	if !tool.active {
-		return "未启用"
-	}
-	if tool.busy {
-		return "正在读取配置"
-	}
-	switch tool.snapshot.State {
-	case voicetools.Ready:
-		if strings.HasPrefix(tool.snapshot.Source, "defaults:") {
-			return "使用应用默认快捷键"
-		}
-		return "已读取配置"
-	case voicetools.NotFound:
-		return "未找到应用"
-	case voicetools.NotRunning:
-		return "应用未运行"
-	case voicetools.ConfigMissing:
-		return "未找到快捷键配置"
-	case voicetools.Ambiguous:
-		return "发现多个配置来源"
-	case voicetools.Unsupported:
-		return "暂不支持此配置"
-	default:
-		return "读取失败"
-	}
 }
 
 func (s *shell) resolveToolAction(ref voicetools.ActionRef) (bridge.ActionPlan, error) {

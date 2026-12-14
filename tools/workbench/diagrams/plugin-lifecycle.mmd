@@ -35,11 +35,11 @@ flowchart LR
     catalog --> visibility{"开发版？"}
     visibility -->|是| all["显示全部适配器"]
     visibility -->|否| ready["只显示适配可用项；不按安装状态过滤"]
-    all --> actions["统一两行卡片：首行图标、名称、实际就绪绿标、语义配置入口和开关；次行实际状态与按需操作"]
+    all --> actions["设备提供启停开关，语音卡首行展示操作、次行展示状态"]
     ready --> actions
-    actions -->|Toggle| activation["调用原启停入口；失败后显示实际状态"]
+    actions -->|设备启停| activation["调用原启停入口；失败后显示实际状态"]
     activation --> runtime
-    actions -->|设为当前| current["次行右侧显示唯一 Current；其他就绪项提供使用按钮"]
+    actions -->|设为当前| current["用户选择使用后更新唯一 Current，准备资源不改变选择"]
     current --> runtime
     actions -->|配置 / 详情| modal["当前窗口内 Magpie 居中 Modal\nmodalWidth 520pt、官网与密钥链接使用中性颜色"]
     modal --> editing["半透明暗层与焦点隔离；Esc 关闭\n只编辑所选卡片的专属参数"]

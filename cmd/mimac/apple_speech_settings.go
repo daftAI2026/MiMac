@@ -173,13 +173,17 @@ func (s *shell) appleSpeechSettings(c *ui.Context, a appearance, tool *voiceTool
 		return
 	}
 	if errors.Is(err, errAppleSpeechLocalesPending) {
+		if !tool.active {
+			catalogAction(c, a, "检查语言模型", "检查 Apple 语言模型", tool.busy, func() { s.checkVoicePlugin(tool) })
+			return
+		}
 		ui.Text(c, "正在读取 Apple 支持的语音语言").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 		return
 	}
 	if err != nil {
 		ui.Text(c, "无法读取此 Mac 支持的 Apple 语音语言").FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
 		if appButton(c, a, "重新获取语言", false).Clicked() {
-			s.refreshVoiceTool(tool)
+			s.checkVoicePlugin(tool)
 			c.Invalidate()
 		}
 		return
@@ -226,8 +230,7 @@ func (s *shell) appleSpeechSettings(c *ui.Context, a appearance, tool *voiceTool
 			c.Invalidate()
 		}
 	} else if !tool.active {
-		ui.Text(c, "启用 Apple 语音识别后可准备此语言模型").FontSize(a.fonts.caption).
-			TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+		catalogAction(c, a, "检查语言模型", "检查 Apple 语言模型", tool.busy, func() { s.checkVoicePlugin(tool) })
 	} else {
 		if !tool.busy && tool.snapshot.State == voicetools.ConfigMissing && tool.prepareAssets != nil {
 			if appButton(c, a, "下载并安装此语言模型", s.speechConfigurationBusy()).Clicked() && !s.speechConfigurationBusy() {

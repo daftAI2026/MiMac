@@ -303,7 +303,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "set-audio-backend cannot be combined with audio-backend")
 		os.Exit(2)
 	}
-	development := mygo.App.Name() == developmentAppName
+	bundleID, _ := permissionguide.MainBundleIdentifier()
+	development, identityErr := developmentIdentity(mygo.App.Name(), bundleID, *deviceAccess)
+	if identityErr != nil {
+		fmt.Fprintln(os.Stderr, identityErr)
+		os.Exit(2)
+	}
 	if *hostDataDir != "" {
 		if !development || *deviceAccess || !filepath.IsAbs(*hostDataDir) {
 			fmt.Fprintln(os.Stderr, "host-data-dir requires an isolated development bundle and an absolute directory")
@@ -340,7 +345,7 @@ func main() {
 	}
 	// MyGo scopes the development single-instance lock by packaged identity.
 	// The preference-only command above can still exit without starting App.
-	if mygo.App.Name() == developmentAppName && !mygo.App.RequestSingleInstanceLock() {
+	if development && !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -465,6 +470,7 @@ func main() {
 		}
 		s.savePendingPermissionGuide()
 		s.closing = true
+		s.cancelModelTransfers()
 		s.battery.clear()
 		s.stopHistoryPlayback()
 		s.stopHistoryObservation()

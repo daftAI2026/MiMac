@@ -152,13 +152,13 @@ func TestCloudProviderCatalogUsesEqualTwoColumnCardsWithoutInlineForms(t *testin
 				if left.H > 84 {
 					t.Fatalf("provider card exceeds the compact two-row height: %v", left)
 				}
-				if _, ok := view.AccessByRole(ui.RoleSwitch, "启用火山引擎"); !ok {
-					t.Fatal("provider card has no enable switch")
+				if _, ok := view.AccessByRole(ui.RoleSwitch, "启用火山引擎"); ok {
+					t.Fatal("a cloud destination must not expose an enable switch")
 				}
 				if _, ok := view.AccessByRole(ui.RoleButton, "配置火山引擎"); !ok {
 					t.Fatal("provider card has no compact configuration gear")
 				}
-				if _, ok := host.navigationSymbols[symbolKey{name: "gearshape", dark: dark, size: accessoryIconSize}]; !ok {
+				if _, ok := view.AccessByRole(ui.RoleButton, "配置阿里云百炼"); !ok || !view.HasText("配置…") {
 					t.Fatal("provider card does not use the semantic gear symbol")
 				}
 				if view.HasText("API 密钥") || view.HasText("Endpoint") {
@@ -190,7 +190,7 @@ func TestConfiguredCloudProviderShowsReadyMarkAndKeepsUseAction(t *testing.T) {
 	}
 }
 
-func TestUnconfiguredCloudProviderSwitchOpensItsModalAndRemembersSelection(t *testing.T) {
+func TestUnconfiguredCloudProviderConfiguresWithoutSelecting(t *testing.T) {
 	tool := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", kind: voiceRecognition}
 	s := &shell{
 		voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}},
@@ -205,12 +205,12 @@ func TestUnconfiguredCloudProviderSwitchOpensItsModalAndRemembersSelection(t *te
 		s.pluginSettings(c, a)
 		s.renderSettingsModal(c, a)
 	}, windowMinWidth, windowMinHeight)
-	if err := view.Click("启用火山引擎"); err != nil {
+	if err := view.Click("配置火山引擎"); err != nil {
 		t.Fatal(err)
 	}
 	view.Frame()
-	if s.settingsModalID != "cloud/"+seedProvider.key || s.cloudProviderSelectAfterSave != seedProvider.key {
-		t.Fatalf("enable switch opened modal=%q and selected-after-save=%q", s.settingsModalID, s.cloudProviderSelectAfterSave)
+	if s.settingsModalID != "cloud/"+seedProvider.key || s.currentVoiceTool != "" {
+		t.Fatalf("configuration opened modal=%q and selected=%q", s.settingsModalID, s.currentVoiceTool)
 	}
 }
 

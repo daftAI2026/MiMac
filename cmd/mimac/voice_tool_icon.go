@@ -12,6 +12,7 @@ import (
 
 type voiceToolIcon struct {
 	path, version string
+	location      voicetools.State
 	bitmap        *ui.Bitmap
 	cancel        context.CancelFunc
 }
@@ -85,6 +86,7 @@ func (s *shell) locateVoiceToolIcon(tool *voiceTool, icon *voiceToolIcon) {
 				return
 			}
 			icon.cancel = nil
+			icon.location = state
 			if err == nil && state == voicetools.Ready {
 				icon.path, icon.version = bundle.Path, bundle.Version
 				icon.bitmap = loadVoiceToolIcon(bundle.Path, fallback)

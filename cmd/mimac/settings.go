@@ -45,6 +45,7 @@ type settingsState struct {
 	voiceToolIcons                 map[string]*voiceToolIcon
 	aboutError                     string
 	settingsModalID                string
+	offlineFilesExpanded           bool
 	deviceConnectionModalProfileID string
 	pluginFilter                   pluginCategory
 	cloudProviderStatuses          map[string]bool
@@ -52,7 +53,7 @@ type settingsState struct {
 	cloudProviderStatusesLoaded    bool
 	cloudProviderStatusesBusy      bool
 	cloudProviderStatusSequence    uint64
-	cloudProviderSelectAfterSave   string
+	modelTransfers                 map[string]*modelTransfer
 }
 
 type settingsPage string
@@ -67,7 +68,7 @@ const (
 
 func (s *shell) settings(c *ui.Context) {
 	s.syncRecorderAccelerators()
-	if s.editButton == "" && (c.Shortcut(ui.Cmd, ui.KeyW) || (s.settingsModalID == "" && c.Shortcut(0, ui.KeyEscape))) {
+	if s.editButton == "" && s.settingsModalID == "" && (c.Shortcut(ui.Cmd, ui.KeyW) || c.Shortcut(0, ui.KeyEscape)) {
 		if s.window != nil {
 			s.window.Close()
 		}

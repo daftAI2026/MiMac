@@ -51,9 +51,10 @@ type Manifest struct {
 }
 
 type ModelFile struct {
-	Path   string `json:"path"`
-	Bytes  int64  `json:"bytes,omitempty"`
-	SHA256 string `json:"sha256,omitempty"`
+	Path        string `json:"path"`
+	Bytes       int64  `json:"bytes,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+	DownloadURL string `json:"download_url,omitempty"`
 }
 
 type Plugin struct {

@@ -78,12 +78,8 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 }
 
 func (s *shell) hasEnabledExternalIME() bool {
-	for _, tool := range s.tools {
-		if tool != nil && tool.active && (tool.requiredInputSource != nil || tool.voicePromptSuppressor != nil) {
-			return true
-		}
-	}
-	return false
+	tool := s.selectedVoiceTool()
+	return tool != nil && tool.active && (tool.requiredInputSource != nil || tool.voicePromptSuppressor != nil)
 }
 
 func (s *shell) configuredFallbackProviderOptions() []nativeprefs.FallbackProviderOption {

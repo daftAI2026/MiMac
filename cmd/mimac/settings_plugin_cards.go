@@ -120,21 +120,21 @@ func (s *shell) compactPluginCard(
 			ui.Row(c).FillWidth().MinWidth(0).MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
 				s.pluginArtwork(c, a, asset, fallback, monochrome, tool)
 				ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
-					ui.Text(c, name).FontSize(a.fonts.body).FontWeight(600).MinWidth(0).Shrink(1).SingleLine()
+					ui.Text(c, name).FontSize(a.fonts.body).FontWeight(600).MinWidth(0).Shrink(1).SingleLine().Tooltip(name)
 					if ready {
 						s.pluginReadyMark(c, a)
 					}
 					if recommended {
-						ui.Text(c, "推荐").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).
+						ui.Text(c, "推荐").Role(ui.RoleStatus).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).
 							Border(lineWidth, a.theme.Border).Radius(controlRadius).Padding(0, spaceXS).Shrink(0)
 					}
 				})
-				s.pluginConfigButton(c, a, configLabel, configKey, configure)
-				control()
-			})
-			ui.Row(c).FillWidth().MinWidth(0).MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
-				ui.Text(c, status).Grow(1).MinWidth(0).Shrink(1).SingleLine().FontSize(a.fonts.caption).
-					TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+				if configure != nil {
+					s.pluginConfigButton(c, a, configLabel, configKey, configure)
+				}
+				if control != nil {
+					control()
+				}
 				if current {
 					ui.Text(c, "当前").FontSize(a.fonts.caption).FontWeight(600).TextColor(a.theme.Text).Shrink(0).Role(ui.RoleStatus)
 				} else if canUse {
@@ -144,6 +144,15 @@ func (s *shell) compactPluginCard(
 						c.Invalidate()
 					}
 				}
+			})
+			ui.Row(c).FillWidth().MinWidth(0).MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
+				if id, local := strings.CutPrefix(configKey, "offline/"); local {
+					if job := s.modelTransfers[id]; job != nil && !job.failed && !job.removing {
+						ui.Progress(c, float64(job.percent)/100).Grow(1).MinWidth(0).TextColor(a.theme.Text).Label("下载进度" + name)
+					}
+				}
+				ui.Text(c, status).Grow(1).MinWidth(0).Shrink(1).SingleLine().FontSize(a.fonts.caption).
+					TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 			})
 		})
 	}).Role(ui.RoleGroup).Label(roleLabel)
@@ -166,7 +175,7 @@ func (s *shell) pluginReadyMark(c *ui.Context, a appearance) {
 }
 
 func (s *shell) pluginConfigButton(c *ui.Context, a appearance, label, key string, action func()) {
-	button := styleAppButton(ui.ButtonBase(c).Key("plugin-config/"+key).Role(ui.RoleButton).Label(label), a, false).
+	button := styleAppButton(ui.ButtonBase(c).Key("plugin-config/"+key).Role(ui.RoleButton).Label(label).Tooltip(label), a, false).
 		Width(controlHeight).MinWidth(controlHeight).Height(controlHeight).MinHeight(controlHeight).
 		Padding(0).Shrink(0).Justify(ui.Center).AlignItems(ui.Center)
 	button.Children(func() {
@@ -219,61 +228,60 @@ func (s *shell) cloudProviderCard(c *ui.Context, a appearance, provider, current
 			s.toolError = "无法切换云端语音供应商"
 		}
 	}
-	switchControl := func() {
-		enabled := configured && selected
-		catalogSwitch(c, "cloud/"+provider.key, "启用"+name, &enabled,
-			s.cloudProviderStatusesBusy || s.toolLoadFailed || s.speechConfigurationBusy(), func(next bool) {
-				if next {
-					if action == cloudProviderConfigure {
-						s.cloudProviderSelectAfterSave = provider.key
-						s.openSettingsModal("cloud/" + provider.key)
-					} else {
-						selectProvider()
-					}
-				} else if selected && tool != nil {
-					if err := s.setVoiceToolEnabled(tool, false); err != nil {
-						s.toolError = "无法停用云端语音供应商"
-					}
-				}
-			})
+	busy := s.cloudProviderStatusesBusy || s.toolLoadFailed || s.speechConfigurationBusy() || s.cloudSpeechSaving
+	configure := func() { s.openSettingsModal("cloud/" + provider.key) }
+	var control func()
+	var gear func()
+	if configured {
+		gear = configure
+	} else {
+		control = func() { catalogAction(c, a, "配置…", "配置"+name, busy, configure) }
 	}
 	s.compactPluginCard(c, a, name, status, name, "配置"+name, "cloud/"+provider.key,
 		cloudProviderArtworkAsset(provider), "waveform", provider == openAIProvider || provider == groqProvider ||
 			provider == elevenLabsProvider || provider == deepgramProvider, false,
-		configured, selected, configured && !selected && !s.toolLoadFailed && !s.speechConfigurationBusy(), nil, switchControl,
-		func() {
-			s.cloudProviderSelectAfterSave = ""
-			s.openSettingsModal("cloud/" + provider.key)
-		}, selectProvider)
+		configured, selected && configured, configured && !selected && !busy, nil, control, gear, selectProvider)
+}
+
+func catalogAction(c *ui.Context, a appearance, title, label string, disabled bool, action func()) {
+	button := appButton(c, a, title, disabled).Padding(controlInset, spaceSM).Shrink(0).Label(label)
+	if button.Clicked() && !disabled {
+		action()
+		c.Invalidate()
+	}
 }
 
 func (s *shell) localASRModelCard(c *ui.Context, a appearance, tool *voiceTool, model voicetools.ModelChoice) {
 	recommendation, recommended := localasr.RecommendedModel(model.ID)
 	selected := tool != nil && tool.active && tool.snapshot.ModelID == model.ID && s.currentVoiceTool == localASRToolID
 	status := localASRModelStatus(model)
-	ready := model.Ready
-	switchControl := func() {
-		enabled := selected
-		disabled := s.toolLoadFailed || s.speechConfigurationBusy() || tool != nil && tool.busy
-		catalogSwitch(c, "offline/"+model.ID, "启用"+model.Name, &enabled, disabled, func(next bool) {
-			if next && !model.Ready {
-				s.openSettingsModal("offline/" + model.ID)
-			} else if next {
-				if err := s.selectLocalASRModelFromCatalog(tool, model); err != nil {
-					s.toolError = "无法选择离线模型"
-				}
-			} else if selected && tool != nil {
-				if err := s.setVoiceToolEnabled(tool, false); err != nil {
-					s.toolError = "无法停用本机识别"
-				}
-			}
-		})
+	busy := s.toolLoadFailed || s.speechConfigurationBusy() || tool == nil || tool.busy
+	detail := func() { s.openSettingsModal("offline/" + model.ID) }
+	info := detail
+	job := s.transferForModel(model)
+	var control func()
+	switch {
+	case job != nil:
+		status = job.status()
+		control = func() { s.modelTransferControl(c, a, model) }
+	case model.Ready:
+		if !model.Imported {
+			status = "已安装 · 需运行 " + recommendation.Runtime
+		}
+	case model.NeedsManifest || model.Imported || !localasr.DownloadSupported(model.ID):
+		info = nil
+		title := "安装"
+		if model.NeedsManifest || model.Imported {
+			title = "配置"
+		}
+		control = func() { catalogAction(c, a, title+"…", title+model.Name, false, detail) }
+	default:
+		control = func() { s.modelTransferControl(c, a, model) }
 	}
-	s.compactPluginCard(c, a, model.Name, status, model.Name, "配置"+model.Name, "offline/"+model.ID,
-		localASRModelArtworkAsset(model), "waveform", localASRModelArtworkAsset(model) == "openai.svg",
-		recommended && recommendation.RecommendedFor != "", ready, selected,
-		ready && !selected && !s.toolLoadFailed, tool, switchControl,
-		func() { s.openSettingsModal("offline/" + model.ID) }, func() {
+	asset := localASRModelArtworkAsset(model)
+	s.compactPluginCard(c, a, model.Name, status, model.Name, "查看"+model.Name+"详情", "offline/"+model.ID,
+		asset, "waveform", asset == "openai.svg", recommended && recommendation.RecommendedFor != "", model.Ready && job == nil, selected && job == nil,
+		model.Ready && job == nil && !selected && !busy, tool, control, info, func() {
 			if err := s.selectLocalASRModelFromCatalog(tool, model); err != nil {
 				s.toolError = "无法选择离线模型"
 			}
@@ -285,23 +293,42 @@ func (s *shell) appleSpeechCard(c *ui.Context, a appearance) {
 	if tool == nil {
 		return
 	}
-	selected := tool.active && s.currentVoiceTool == tool.id
-	status := "未启用"
-	if tool.active {
-		status = voiceToolStatus(tool)
-	}
 	ready := tool.active && !tool.busy && tool.snapshot.State == voicetools.Ready
-	switchControl := func() {
-		enabled := tool.active
-		catalogSwitch(c, tool.id, "启用"+tool.name, &enabled, s.toolLoadFailed || tool.busy, func(next bool) {
-			if err := s.setVoiceToolEnabled(tool, next); err != nil {
-				s.toolError = "插件状态更改失败"
-			}
-		})
+	selected := tool.active && s.currentVoiceTool == tool.id
+	status := voiceToolStatus(tool)
+	if !tool.active {
+		status = "检查系统语言模型"
+	}
+	busy := s.toolLoadFailed || s.speechConfigurationBusy()
+	control := func() {
+		switch {
+		case tool.busy && tool.preparingAssets:
+			catalogAction(c, a, "取消", "取消下载"+tool.name, tool.cancelRequested, func() { tool.requestCancel() })
+		case !tool.busy && !tool.active:
+			catalogAction(c, a, "检查", "检查"+tool.name, busy, func() { s.checkVoicePlugin(tool) })
+		case !tool.busy && tool.snapshot.State == voicetools.ConfigMissing && tool.prepareAssets != nil:
+			catalogAction(c, a, "下载", "下载"+tool.name, busy, func() { s.toolError = ""; s.refreshVoiceToolAssetsUsing(tool, tool.prepareAssets) })
+		case !tool.busy && !ready:
+			catalogAction(c, a, "重试", "重新检查"+tool.name, busy, func() { s.checkVoicePlugin(tool) })
+		}
 	}
 	s.compactPluginCard(c, a, tool.name, status, tool.name, "配置"+tool.name, "apple-speech",
-		"", "apple.logo", false, false, ready, selected, ready && !selected && !s.toolLoadFailed, tool, switchControl,
+		"", "apple.logo", false, false, ready, selected && ready, ready && !selected && !busy, tool, control,
 		func() { s.openSettingsModal("apple-speech") }, func() { s.selectOrEnableVoiceTool(tool) })
+}
+
+func (s *shell) checkVoicePlugin(tool *voiceTool) {
+	if tool == nil || s.closing || tool.busy || s.toolLoadFailed {
+		return
+	}
+	s.toolError = ""
+	if !tool.active {
+		if err := s.setVoiceToolEnabled(tool, true); err != nil {
+			s.toolError = "无法检查语音工具"
+		}
+		return
+	}
+	s.refreshVoiceTool(tool)
 }
 
 func (s *shell) externalToolCatalog(c *ui.Context, a appearance) {
@@ -325,33 +352,33 @@ func (s *shell) externalToolCard(c *ui.Context, a appearance, tool *voiceTool) {
 	selected := tool.active && tool.id == s.currentVoiceTool
 	status := voiceToolStatus(tool)
 	ready := tool.active && !tool.busy && tool.snapshot.State == voicetools.Ready
+	missing := tool.snapshot.State == voicetools.NotFound
 	if !tool.active {
-		status = "未启用"
+		status = "使用时读取快捷键"
+		if icon := s.voiceToolIcons[tool.id]; icon != nil && icon.location == voicetools.NotFound {
+			missing = true
+		}
 	} else if ready && (status == "已启用" || status == "") {
 		status = "已读取配置"
 	}
-	download := tool.snapshot.State == voicetools.NotFound && !tool.busy && tool.installURL != ""
-	switchControl := func() {
-		if download {
-			button := appButton(c, a, "下载…", false).Padding(controlInset, spaceXS).Shrink(0).Label("下载" + tool.name)
-			if button.Clicked() {
+	if missing {
+		status = "未安装"
+	}
+	blocked := s.toolLoadFailed || s.speechConfigurationBusy() || tool.busy
+	control := func() {
+		if missing && tool.installURL != "" && !tool.busy {
+			catalogAction(c, a, "下载…", "下载"+tool.name, false, func() {
 				s.toolError = ""
 				if err := mygo.Shell.OpenExternal(tool.installURL); err != nil {
 					s.toolError = "无法打开下载页面，请重试"
 				}
-				c.Invalidate()
-			}
-			return
+			})
+		} else if !tool.busy && (missing || tool.active && !ready) {
+			catalogAction(c, a, "重新检查", "重新检查"+tool.name, blocked, func() { s.checkVoicePlugin(tool) })
 		}
-		enabled := tool.active
-		catalogSwitch(c, tool.id, "启用"+tool.name, &enabled, s.toolLoadFailed || tool.busy, func(next bool) {
-			if err := s.setVoiceToolEnabled(tool, next); err != nil {
-				s.toolError = "插件状态更改失败"
-			}
-		})
 	}
 	s.compactPluginCard(c, a, tool.name, status, tool.name, "查看"+tool.name+"详情", "tool/"+tool.id,
-		"", "", false, false, ready, selected, ready && !selected && !s.toolLoadFailed, tool, switchControl,
+		"", "", false, false, ready, selected && ready, (ready || !tool.active) && !missing && !selected && !blocked, tool, control,
 		func() { s.openSettingsModal("tool/" + tool.id) }, func() { s.selectOrEnableVoiceTool(tool) })
 }
 
@@ -425,4 +452,65 @@ func deviceCatalogStatus(status string, ready, batteryAvailable bool, batteryPer
 		status += " · " + strconv.Itoa(batteryPercent) + "%"
 	}
 	return status
+}
+
+func voiceToolStatus(tool *voiceTool) string {
+	if tool.id == appleSpeechToolID {
+		locale, err := currentAppleSpeechLocale()
+		if err != nil {
+			return "Apple 语音语言设置读取失败"
+		}
+		return appleSpeechStatusForLocale(tool, locale)
+	}
+	if tool.id == openAISpeechToolID {
+		return openAISpeechToolStatus(tool)
+	}
+	if tool.id == localASRToolID {
+		return localASRToolStatus(tool)
+	}
+	if tool.id == hexStreamToolID {
+		if !tool.active {
+			return "未启用"
+		}
+		if tool.busy {
+			return "正在检查 Hex 本地服务"
+		}
+		switch tool.snapshot.State {
+		case voicetools.Ready:
+			return "服务已连接；模型由 Hex 管理"
+		case voicetools.NotFound:
+			return "未安装"
+		case voicetools.NotRunning:
+			return "已安装，打开 Hex 以连接听写服务"
+		case voicetools.Unsupported:
+			return "Hex 服务版本不支持"
+		default:
+			return "无法连接 Hex 本地服务"
+		}
+	}
+	if !tool.active {
+		return "未启用"
+	}
+	if tool.busy {
+		return "正在读取配置"
+	}
+	switch tool.snapshot.State {
+	case voicetools.Ready:
+		if strings.HasPrefix(tool.snapshot.Source, "defaults:") {
+			return "使用应用默认快捷键"
+		}
+		return "已读取配置"
+	case voicetools.NotFound:
+		return "未找到应用"
+	case voicetools.NotRunning:
+		return "应用未运行"
+	case voicetools.ConfigMissing:
+		return "未找到快捷键配置"
+	case voicetools.Ambiguous:
+		return "发现多个配置来源"
+	case voicetools.Unsupported:
+		return "暂不支持此配置"
+	default:
+		return "读取失败"
+	}
 }

@@ -418,7 +418,7 @@ func (s *shell) updateCloudSpeechWithDispatch(tool *voiceTool, draft *openAISpee
 		}
 		return
 	}
-	if draft.providerLocked && s.cloudProviderSelectAfterSave == "" {
+	if draft.providerLocked {
 		settings.Provider = draft.settings.Provider
 	}
 	path := draft.path
@@ -455,7 +455,6 @@ func (s *shell) updateCloudSpeechWithDispatch(tool *voiceTool, draft *openAISpee
 			dispatch(func() {
 				s.cloudSpeechSaving = false
 				s.finishCloudSpeechSave(tool, draft, path, settings, selection, remove, saveErr)
-				s.maybeSelectCloudProviderAfterSave(selection, saveErr)
 				s.invalidateDeviceView()
 			})
 		}()
@@ -466,7 +465,6 @@ func (s *shell) updateCloudSpeechWithDispatch(tool *voiceTool, draft *openAISpee
 		s.cloudSpeechSaving = false
 		s.finishCloudSpeechSave(tool, draft, path, settings, selection, remove, saveErr)
 		s.finishVoiceToolDiscovery(tool, sequence)
-		s.maybeSelectCloudProviderAfterSave(selection, saveErr)
 	}, func(ctx context.Context, locator voicetools.Locator) voicetools.Snapshot {
 		saveErr = writeConfiguration()
 		if saveErr != nil {
@@ -491,27 +489,15 @@ func (s *shell) finishCloudSpeechSave(tool *voiceTool, draft *openAISpeechSettin
 		s.cloudProviderStatuses = nil
 		s.cloudProviderChoices = nil
 		s.cloudProviderStatusSequence++
+		if !remove && s.openAISpeechDraft == draft && draft.providerLocked && s.settingsModalID == "cloud/"+selection.provider.vendor().key {
+			s.closeSettingsModal()
+		}
 		return
 	}
 	if errors.Is(saveErr, errCloudSpeechCredentialWrite) {
 		s.toolError = "无法更新钥匙串中的凭据"
 	} else {
 		s.toolError = "无法保存转写设置"
-	}
-}
-
-func (s *shell) maybeSelectCloudProviderAfterSave(selection cloudSpeechSelection, saveErr error) {
-	key := s.cloudProviderSelectAfterSave
-	if key == "" || saveErr != nil {
-		return
-	}
-	wanted, ok := speechProviderByKey(key)
-	if !ok || wanted.vendor() != selection.provider.vendor() {
-		return
-	}
-	s.cloudProviderSelectAfterSave = ""
-	if err := s.selectCloudSpeechProvider(selection.provider); err != nil {
-		s.toolError = "设置已保存，但无法切换语音引擎"
 	}
 }
 

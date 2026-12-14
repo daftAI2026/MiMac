@@ -326,6 +326,9 @@ func (s *shell) localASRCatalog(c *ui.Context, a appearance) {
 	models := []voicetools.ModelChoice(nil)
 	if tool != nil {
 		models = slices.Clone(tool.snapshot.Models)
+		if !tool.active && !tool.busy && tool.sequence == 0 && s.window != nil && !s.window.IsDestroyed() {
+			s.inspectOfflineModels()
+		}
 	}
 	if tool == nil || len(models) == 0 {
 		for _, recommendation := range localasr.RecommendedModels() {
@@ -442,8 +445,28 @@ func localASRSettingsRoot(tool *voiceTool) (string, error) {
 	return hostDataPath("asr-plugins")
 }
 
+// Remember only a user-initiated read. A late discovery must not replace a
+// newer choice, and a missing app must leave the previous target intact.
+type pendingCatalogUse struct {
+	tool     *voiceTool
+	sequence uint64
+	previous string
+}
+
+func (s *shell) finishCatalogUse(tool *voiceTool, sequence uint64) {
+	pending := s.pendingCatalogUse
+	if pending == nil || pending.tool != tool || sequence < pending.sequence {
+		return
+	}
+	s.pendingCatalogUse = nil
+	if s.closing || !tool.active || sequence != pending.sequence || tool.sequence != sequence || s.currentVoiceTool != pending.previous || tool.snapshot.State != voicetools.Ready || s.speechConfigurationBusy() {
+		return
+	}
+	s.useCatalogVoice(tool)
+}
+
 func (s *shell) selectOrEnableVoiceTool(tool *voiceTool) {
-	if tool == nil || s.toolLoadFailed {
+	if tool == nil || s.toolLoadFailed || s.speechConfigurationBusy() {
 		return
 	}
 	if !tool.active {
@@ -452,7 +475,17 @@ func (s *shell) selectOrEnableVoiceTool(tool *voiceTool) {
 			return
 		}
 	}
-	if err := s.selectVoiceTool(tool); err != nil {
+	if tool.busy {
+		s.pendingCatalogUse = &pendingCatalogUse{tool: tool, sequence: tool.sequence, previous: s.currentVoiceTool}
+		return
+	}
+	if tool.snapshot.State == voicetools.Ready {
+		s.useCatalogVoice(tool)
+	}
+}
+
+func (s *shell) useCatalogVoice(tool *voiceTool) {
+	if err := s.selectVoiceTool(tool); err != nil && s.toolError == "" {
 		s.toolError = "无法切换语音引擎"
 	}
 }
@@ -472,7 +505,7 @@ func (s *shell) externalToolDetails(c *ui.Context, a appearance, tool *voiceTool
 	if tool.id == hexStreamToolID {
 		ui.Text(c, "识别模型由 Hex 管理。").FontSize(a.fonts.body).TextColor(a.theme.TextMuted)
 	}
-	if tool.voicePromptSuppressor != nil {
+	if tool.voicePromptSuppressor != nil && s.currentVoiceTool == tool.id {
 		ui.Row(c).FillWidth().MinWidth(0).Gap(spaceSM).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "输入法增强设置请在通用中选择").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Grow(1).MinWidth(0)
 			if appButton(c, a, "打开通用", false).Clicked() {
@@ -481,8 +514,17 @@ func (s *shell) externalToolDetails(c *ui.Context, a appearance, tool *voiceTool
 			}
 		})
 	}
+	if !tool.active && tool.locateApplication != nil {
+		if appButton(c, a, "重新检查安装状态", false).Clicked() {
+			if icon := s.voiceToolIcons[tool.id]; icon != nil && icon.cancel != nil {
+				icon.cancel()
+			}
+			delete(s.voiceToolIcons, tool.id)
+			c.Invalidate()
+		}
+	}
 	if !tool.active || tool.busy {
-		ui.Text(c, "启用工具后可读取其快捷键。").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+		ui.Text(c, "选择“使用”后读取快捷键。").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 		return
 	}
 	if len(tool.snapshot.Actions) == 0 {

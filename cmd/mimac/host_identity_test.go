@@ -127,3 +127,22 @@ func TestDevelopmentDoesNotPrepareAudioEvenWithSelectedReadyTool(t *testing.T) {
 		t.Fatal("development prepared shared audio")
 	}
 }
+
+func TestCatalogDevOnlyAcceptsIsolatedIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, id                   string
+		device, wantDev, wantError bool
+	}{
+		{"MiMac Dev Catalog", "dev.mimac.app.dev.catalog", false, true, false},
+		{"MiMac Dev Catalog", "dev.mimac.app.dev.catalog", true, false, true},
+		{"MiMac Dev Catalog", "dev.mimac.app", false, false, true},
+		{"MiMac", "dev.mimac.app.dev.catalog", false, false, true},
+		{"MiMac Dev", "dev.mimac.app.dev", true, true, false},
+		{"MiMac", "dev.mimac.app", false, false, false},
+	} {
+		dev, err := developmentIdentity(tc.name, tc.id, tc.device)
+		if dev != tc.wantDev || (err != nil) != tc.wantError {
+			t.Errorf("identity %q %q device=%t got development=%t err=%v", tc.name, tc.id, tc.device, dev, err)
+		}
+	}
+}

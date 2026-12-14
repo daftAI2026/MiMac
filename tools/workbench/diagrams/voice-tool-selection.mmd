@@ -5,13 +5,21 @@ flowchart LR
     sidebar --> pluginPage["插件页：顶部直接显示分类筛选"]
     pluginPage --> filters["全部 / 设备 / 云端供应商 / 本机识别 / 语音输入法"]
     filters --> cards["settingsColumns 两栏紧凑卡片\n组间32pt；卡片行列16pt"]
-    cards --> rows["首行品牌图标、名称、实际就绪绿标、语义配置入口与 Switch；次行状态和 Current/使用"]
+    cards --> rows["首行名称、徽章与操作，次行状态与下载进度。设备独立开关，语音使用按钮"]
     cards --> deviceGuide["设备 info.circle：连接状态、电量、蓝牙设置、重试、音频重连与配对指引"]
     cards -->|配置 / 详情| modal["当前窗口 Magpie 居中 Modal：520pt 宽、12pt 圆角、0.5pt 边框"]
     modal --> modalRules["Logo 固定头栏、独立滚动正文与固定操作底栏；暗层、焦点隔离、Esc 关闭"]
     modalRules --> cloudRule["云端供应商弹窗不含故障兜底开关"]
-    cards -->|启停| lifecycle["调用对应适配器启停入口"]
+    cards -->|设备启停或语音停用| lifecycle["调用对应适配器启停入口"]
     cards -->|设为当前| selected
+
+    cards -->|本机识别| source{"有固定下载源？"}
+    source -->|否| guide["安装指引、模型目录和重新检查"]
+    source -->|是| transfer["卡片与详情共用任务，离开页面继续，退出应用取消"]
+    transfer -->|失败| retry["保留已校验文件，可重试"]
+    transfer -->|校验通过| fileReady["文件和清单就绪，仍需本机服务"]
+    fileReady -->|用户选择使用| selected
+    selected -->|当前工具是受支持的输入法| enhancements["通用显示输入法增强，兜底限已配置的录后服务"]
 
     prefs["tools.json：Enabled 列表与单个 Current id"] --> loaded["可同时加载多个已启用适配器"]
     loaded --> discover["每次启用/刷新执行一次可取消发现"]

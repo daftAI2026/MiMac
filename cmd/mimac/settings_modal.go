@@ -44,6 +44,7 @@ func (s *shell) settingsModal(c *ui.Context, a appearance, view settingsModalVie
 			Gap(spaceMD).Radius(settingsGroupRadius).Background(a.theme.Background).Border(lineWidth, a.theme.Border).
 			Role(ui.RoleDialog).Label(view.title)
 		panel.Children(func() {
+			c.OnWindowShortcut(ui.Cmd, ui.KeyW, dismiss)
 			ui.Row(c).FillWidth().MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
 				s.pluginArtwork(c, a, view.artwork, view.fallback, view.monochrome, view.tool)
 				ui.Text(c, view.title).FontSize(a.fonts.title).FontWeight(600).TextColor(a.theme.Text).
@@ -145,6 +146,7 @@ func (s *shell) openSettingsModal(id string) {
 		return
 	}
 	s.closePreferencesForm()
+	s.offlineFilesExpanded = false
 	s.settingsModalID = id
 	if s.window != nil {
 		s.window.Invalidate()
@@ -160,9 +162,6 @@ func (s *shell) closeSettingsModal() {
 	s.deviceConnectionModalProfileID = ""
 	if strings.HasPrefix(modalID, "cloud/") {
 		s.clearOpenAISpeechDraft()
-		if !s.cloudSpeechSaving {
-			s.cloudProviderSelectAfterSave = ""
-		}
 	}
 	if s.window != nil {
 		s.window.Invalidate()
@@ -181,6 +180,32 @@ func (s *shell) voiceToolByID(id string) *voiceTool {
 	return nil
 }
 
+func (s *shell) modalVoiceTool(id string) *voiceTool {
+	tool := s.selectedVoiceTool()
+	if tool == nil || !tool.active {
+		return nil
+	}
+	switch tool.id {
+	case openAISpeechToolID:
+		if !strings.HasPrefix(id, "cloud/") || id != "cloud/"+currentCloudSpeechProvider().vendor().key {
+			return nil
+		}
+	case localASRToolID:
+		if tool.snapshot.ModelID == "" || id != "offline/"+tool.snapshot.ModelID {
+			return nil
+		}
+	case appleSpeechToolID:
+		if id != "apple-speech" {
+			return nil
+		}
+	default:
+		if id != "tool/"+tool.id {
+			return nil
+		}
+	}
+	return tool
+}
+
 func (s *shell) renderSettingsModal(c *ui.Context, a appearance) {
 	id := s.settingsModalID
 	if id == "" {
@@ -190,6 +215,23 @@ func (s *shell) renderSettingsModal(c *ui.Context, a appearance) {
 	if view.title == "" || view.body == nil {
 		s.settingsModalID = ""
 		return
+	}
+	if tool := s.modalVoiceTool(id); tool != nil {
+		body := view.body
+		view.body = func() {
+			body()
+			busy := s.speechConfigurationBusy() || s.cloudSpeechSaving || s.toolLoadFailed || tool.busy
+			catalogAction(c, a, "停用语音", "停用语音", busy, func() {
+				if err := s.setVoiceToolEnabled(tool, false); err != nil {
+					s.toolError = "无法停用语音"
+					return
+				}
+				s.closeSettingsModal()
+				if tool.id == localASRToolID {
+					s.inspectOfflineModels()
+				}
+			})
+		}
 	}
 	s.settingsModal(c, a, view, s.closeSettingsModal)
 }
