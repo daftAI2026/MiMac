@@ -9,6 +9,7 @@ The host composes application windows, voice tools, and the product route adapte
 - `historyRow` recovers an older aggregate cloud/local tool label only from a provider receipt with matching recognizer provenance. Fallback and manual recognizers remain secondary transcript sources and never replace the original target label.
 - `settings_routes.go` routes menu/shortcut settings and about commands into the single workspace window (`pageGeneral`, `pageAbout`).
 - `host_identity.go` keeps the exact Catalog Dev name and identifier paired and denies device access in that UI-only build.
+- `design.go` provides shared appearance tokens, `settingsGroup`, and `settingsListGroup` (automatic hairline `sectionLine` separators between non-nil grouped form rows).
 - `settings_modal.go` provides the centered in-window `ui.DialogBase` overlay with a brand-mark header, independently scrolling body, fixed error/action footer, and design-token sizing for plugin and device modals. The modal header does not add a second top separator above a settings group.
 - `settings_plugins_catalog.go` and `settings_plugin_cards.go` render the two-column compact plugin catalog (devices, cloud providers, local recognition models, Apple, and voice input methods). The catalog uses 32pt between groups, 16pt between cards, and a readiness checkmark distinct from the unique Current engine label; `settings_plugins_offline_modal.go` owns per-model modal configuration.
 - `local_asr_settings.go` keeps the shared offline model selection persistence helper (`setLocalASRModel`) and catalog helpers.

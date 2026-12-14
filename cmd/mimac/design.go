@@ -232,3 +232,21 @@ func settingsGroup(c *ui.Context, a appearance, content func()) ui.Element {
 	return ui.Column(c).FillWidth().MinWidth(0).Padding(0, settingsRowInset).
 		Background(a.theme.Surface).Radius(settingsGroupRadius).Children(content)
 }
+
+// settingsListGroup renders a macOS Grouped Form card where adjacent non-nil
+// rows are separated automatically by a hairline sectionLine.
+func settingsListGroup(c *ui.Context, a appearance, rows ...func()) ui.Element {
+	return settingsGroup(c, a, func() {
+		drawn := false
+		for _, row := range rows {
+			if row == nil {
+				continue
+			}
+			if drawn {
+				sectionLine(c, a)
+			}
+			row()
+			drawn = true
+		}
+	})
+}

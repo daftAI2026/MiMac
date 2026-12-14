@@ -655,3 +655,36 @@ func TestExternalToolDetailsSeparateRowsWithoutTrailingDivider(t *testing.T) {
 		t.Fatal("external action rows are not separated")
 	}
 }
+
+func TestSettingsListGroupSkipsNilRowsAndSeparatesAdjacentRows(t *testing.T) {
+	a := appAppearance(false, 0)
+	var rendered []string
+	view := ui.NewTester(func(c *ui.Context) {
+		rendered = rendered[:0]
+		settingsListGroup(c, a,
+			nil,
+			func() {
+				rendered = append(rendered, "模型")
+				settingsValueRow(c, &a.theme, a.fonts.body, "模型", "Qwen3-ASR 0.6B")
+			},
+			nil,
+			func() {
+				rendered = append(rendered, "来源")
+				settingsValueRow(c, &a.theme, a.fonts.body, "来源", "MiMac 推荐")
+			},
+			func() {
+				rendered = append(rendered, "体积")
+				settingsValueRow(c, &a.theme, a.fonts.body, "体积", "842 MB")
+			},
+			nil,
+		)
+	}, 480, 320)
+	for _, want := range []string{"模型", "来源", "体积", "Qwen3-ASR 0.6B", "MiMac 推荐", "842 MB"} {
+		if !view.HasText(want) {
+			t.Fatalf("missing grouped row text %q in %v", want, view.Texts())
+		}
+	}
+	if !slices.Equal(rendered, []string{"模型", "来源", "体积"}) {
+		t.Fatalf("rendered rows = %v", rendered)
+	}
+}

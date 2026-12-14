@@ -566,14 +566,14 @@ func (s *shell) externalToolDetails(c *ui.Context, a appearance, tool *voiceTool
 	if len(tool.snapshot.Actions) == 0 {
 		ui.Text(c, "未发现可显示的快捷键").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 	} else {
-		settingsGroup(c, a, func() {
-			for i, action := range tool.snapshot.Actions {
-				if externalToolDetailNeedsDividerBefore(i) {
-					sectionLine(c, a)
-				}
+		rows := make([]func(), 0, len(tool.snapshot.Actions))
+		for _, action := range tool.snapshot.Actions {
+			action := action
+			rows = append(rows, func() {
 				settingsValueRow(c, &a.theme, a.fonts.body, action.Name, toolActionLabel(action))
-			}
-		})
+			})
+		}
+		settingsListGroup(c, a, rows...)
 	}
 	if appButton(c, a, "重新读取", tool.busy).Clicked() && !tool.busy {
 		s.refreshVoiceTool(tool)

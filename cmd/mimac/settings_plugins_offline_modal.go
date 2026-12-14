@@ -44,82 +44,99 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 	if model.Imported && manifestPath != "" {
 		manifest, manifestJSON, manifestValid = readImportedLocalASRManifest(manifestPath, model.ID)
 	}
-	settingsGroup(c, a, func() {
-		ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowInset, 0).Gap(spaceSM).Children(func() {
-			settingsValueRow(c, &a.theme, a.fonts.body, "模型", model.Name)
-			settingsValueRow(c, &a.theme, a.fonts.body, "来源", localASRModelSource(model, recommended))
-			if recommended {
-				settingsValueRow(c, &a.theme, a.fonts.body, "语种", recommendation.Languages)
-				settingsValueRow(c, &a.theme, a.fonts.body, "体积", recommendation.Size)
-				if !model.Imported {
-					if job := s.transferForModel(model); job != nil {
-						ui.Text(c, job.status()).FontSize(a.fonts.caption).Role(ui.RoleStatus)
-						if !job.failed && !job.removing {
-							ui.Progress(c, float64(job.percent)/100).FillWidth().TextColor(a.theme.Text).Label("下载" + model.Name)
+	rows := []func(){
+		func() { settingsValueRow(c, &a.theme, a.fonts.body, "模型", model.Name) },
+		func() { settingsValueRow(c, &a.theme, a.fonts.body, "来源", localASRModelSource(model, recommended)) },
+	}
+	if recommended {
+		rows = append(rows,
+			func() { settingsValueRow(c, &a.theme, a.fonts.body, "语种", recommendation.Languages) },
+			func() { settingsValueRow(c, &a.theme, a.fonts.body, "体积", recommendation.Size) },
+		)
+		if !model.Imported {
+			job := s.transferForModel(model)
+			canTransfer := (job != nil && !job.removing) || (!model.Ready && !model.Imported && !model.NeedsManifest && localasr.DownloadSupported(model.ID))
+			canRemove := model.Ready && localasr.DownloadSupported(model.ID) && job == nil && s.modalVoiceTool("offline/"+model.ID) == nil
+			if job != nil || canTransfer || canRemove {
+				rows = append(rows, func() {
+					ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowPadding, 0).Gap(spaceSM).Children(func() {
+						if job != nil {
+							ui.Text(c, job.status()).FontSize(a.fonts.caption).Role(ui.RoleStatus)
+							if !job.failed && !job.removing {
+								ui.Progress(c, float64(job.percent)/100).FillWidth().TextColor(a.theme.Text).Label("下载" + model.Name)
+							}
 						}
-					}
-					s.modelTransferControl(c, a, model)
-					if model.Ready && localasr.DownloadSupported(model.ID) && s.transferForModel(model) == nil && s.modalVoiceTool("offline/"+model.ID) == nil {
-						catalogAction(c, a, "移到废纸篓", "将"+model.Name+"移到废纸篓", tool == nil || tool.busy || s.speechConfigurationBusy(), func() {
-							s.startModelRemoval(model.ID)
-						})
-					}
-				}
-				sectionLine(c, a)
+						s.modelTransferControl(c, a, model)
+						if canRemove {
+							catalogAction(c, a, "移到废纸篓", "将"+model.Name+"移到废纸篓", tool == nil || tool.busy || s.speechConfigurationBusy(), func() {
+								s.startModelRemoval(model.ID)
+							})
+						}
+					})
+				})
 			}
-			if recommended && recommendation.SourceURL != "" {
+		}
+	}
+	if recommended && recommendation.SourceURL != "" {
+		rows = append(rows, func() {
+			ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowPadding, 0).Children(func() {
 				if appButton(c, a, "打开模型来源", false).Clicked() {
 					if err := mygo.Shell.OpenExternal(recommendation.SourceURL); err != nil {
 						s.toolError = "无法打开模型来源"
 					}
 				}
+			})
+		})
+	}
+	manual := func() {
+		files := recommendation.Files
+		if model.Imported {
+			files = nil
+			if manifestValid {
+				files = manifest.ModelFiles
 			}
-			manual := func() {
-				files := recommendation.Files
-				if model.Imported {
-					files = nil
-					if manifestValid {
-						files = manifest.ModelFiles
-					}
-				}
-				if len(files) > 0 {
-					ui.Text(c, "模型文件").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
-					for _, file := range files {
-						ui.Text(c, file.Path).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
-					}
-				}
-				if manifestPath != "" {
-					settingsValueRow(c, &a.theme, a.fonts.body, "模型目录", modelDir)
-					settingsValueRow(c, &a.theme, a.fonts.body, "plugin.json", manifestPath)
-				}
-				if model.Imported && !manifestValid {
-					s.settingsModalError(c, a, "plugin.json 无法读取或内容与此模型不匹配")
-				}
-				if modelDir != "" {
-					if appButton(c, a, "打开模型目录", false).Clicked() {
-						if err := os.MkdirAll(modelDir, 0700); err != nil || mygo.Shell.OpenPath(modelDir) != nil {
-							s.toolError = "无法打开模型目录"
-						}
-					}
-				}
-				if recommended || model.Imported {
-					if appButton(c, a, "复制 plugin.json 清单", false).Clicked() {
-						raw := manifestJSON
-						var err error
-						if !model.Imported {
-							raw, err = json.MarshalIndent(recommendation.ManagedManifest(), "", "  ")
-						} else if !manifestValid {
-							err = os.ErrInvalid
-						}
-						if err != nil || s.writeDictationClipboard(string(raw)+"\n") != nil {
-							s.toolError = "无法复制模型清单"
-						}
-					}
-				}
-				if tool != nil && !tool.busy && appButton(c, a, "重新检查", s.speechConfigurationBusy()).Clicked() && !s.speechConfigurationBusy() {
-					s.inspectOfflineModels()
+		}
+		if len(files) > 0 {
+			ui.Text(c, "模型文件").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+			for _, file := range files {
+				ui.Text(c, file.Path).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+			}
+		}
+		if manifestPath != "" {
+			settingsValueRow(c, &a.theme, a.fonts.body, "模型目录", modelDir)
+			sectionLine(c, a)
+			settingsValueRow(c, &a.theme, a.fonts.body, "plugin.json", manifestPath)
+		}
+		if model.Imported && !manifestValid {
+			s.settingsModalError(c, a, "plugin.json 无法读取或内容与此模型不匹配")
+		}
+		if modelDir != "" {
+			if appButton(c, a, "打开模型目录", false).Clicked() {
+				if err := os.MkdirAll(modelDir, 0700); err != nil || mygo.Shell.OpenPath(modelDir) != nil {
+					s.toolError = "无法打开模型目录"
 				}
 			}
+		}
+		if recommended || model.Imported {
+			if appButton(c, a, "复制 plugin.json 清单", false).Clicked() {
+				raw := manifestJSON
+				var err error
+				if !model.Imported {
+					raw, err = json.MarshalIndent(recommendation.ManagedManifest(), "", "  ")
+				} else if !manifestValid {
+					err = os.ErrInvalid
+				}
+				if err != nil || s.writeDictationClipboard(string(raw)+"\n") != nil {
+					s.toolError = "无法复制模型清单"
+				}
+			}
+		}
+		if tool != nil && !tool.busy && appButton(c, a, "重新检查", s.speechConfigurationBusy()).Clicked() && !s.speechConfigurationBusy() {
+			s.inspectOfflineModels()
+		}
+	}
+	rows = append(rows, func() {
+		ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowPadding, 0).Gap(spaceSM).Children(func() {
 			if !model.Imported && !model.NeedsManifest && localasr.DownloadSupported(model.ID) {
 				ui.Collapsible(c, "手动安装与文件", &s.offlineFilesExpanded, func() {
 					ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(manual)
@@ -129,6 +146,7 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 			}
 		})
 	})
+	settingsListGroup(c, a, rows...)
 }
 
 func readImportedLocalASRManifest(path, modelID string) (localasr.Manifest, []byte, bool) {
