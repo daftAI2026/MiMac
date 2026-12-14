@@ -327,6 +327,8 @@
     "sourcePaths": [
       "cmd/mimac/model_transfer.go",
       "cmd/mimac/settings_mapping.go",
+      "cmd/mimac/settings_mapping_icons.go",
+      "cmd/mimac/voice_tool_icon.go",
       "internal/adapters/localasr/download.go",
       "cmd/mimac/openai_speech_settings.go",
       "cmd/mimac/openai_speech_settings_store.go",

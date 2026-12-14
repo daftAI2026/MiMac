@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/doubao"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -158,7 +159,8 @@ func TestMappingVoiceChoicesExposeConcreteConfiguredCloudAndReadyLocalModels(t *
 		},
 	}}
 	apple := &voiceTool{id: appleSpeechToolID, name: "Apple 语音识别", active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
-	input := &voiceTool{id: "voice-input", name: "输入法识别", kind: voiceInputMethod, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	input := &voiceTool{id: "voice-input", name: "输入法识别", kind: voiceInputMethod, active: true,
+		fallbackIconPNG: doubao.IconPNG, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
 	unready := &voiceTool{id: "voice-unready", name: "尚未就绪", active: true, snapshot: voicetools.Snapshot{State: voicetools.ConfigMissing}}
 	s := &shell{
 		voiceToolsState: voiceToolsState{
@@ -179,6 +181,16 @@ func TestMappingVoiceChoicesExposeConcreteConfiguredCloudAndReadyLocalModels(t *
 	}
 	if !reflect.DeepEqual(labels, want) {
 		t.Fatalf("mapping choices = %q, want %q", labels, want)
+	}
+	for _, index := range []int{0, 1, 2, 4} {
+		choice := choices[index]
+		icon := s.mappingVoiceMenuIcon(choice).PlatformMenuIcon()
+		if icon == nil || len(icon.PNG) == 0 || icon.Template {
+			t.Errorf("%q has no full-color menu mark", choice.label)
+		}
+	}
+	if s.mappingVoiceMenuIcon(choices[0]) != s.mappingVoiceMenuIcon(choices[1]) {
+		t.Error("the two Bailian presets did not reuse their shared provider mark")
 	}
 	if got := s.voiceSelectionLabel(); got != "Qwen3-ASR 0.6B" {
 		t.Fatalf("selected local model label = %q", got)

@@ -24,7 +24,7 @@ flowchart LR
     discover --> sequence["sequence 检查丢弃过期结果"]
     sequence --> snapshots["Ready 快照提供已验证动作"]
     snapshots --> selected["仅 Current 工具提供当前语音映射预设"]
-    snapshots --> mappingMenu["语音键下拉列出具体已配置供应商、<br/>已就绪模型、Apple 和输入法"]
+    snapshots --> mappingMenu["语音键下拉列出具体已配置供应商、<br/>已就绪模型、Apple 和输入法<br/>复用插件品牌图标和原生勾选"]
     mappingMenu -->|使用同一显式选择入口| selected
     selected --> resolve["解析唯一的 global hold-start/finish 或 toggle 动作"]
     resolve --> preflight["每次新 action 读取实际输入源；不匹配则拒绝"]

@@ -17,5 +17,6 @@ The host composes application windows, voice tools, and the product route adapte
 - `settings_provider_icons_test.go` verifies chromatic provider SVG rendering and brand reuse in catalog and modal headers; provider artwork stays in `Assets/Providers` and is embedded by `embed.go`.
 - `settings_plugins_offline_modal.go` uses managed manifests for built-in model downloads and preserves raw imported manifests for custom models; built-in model details do not ask the user to start an external service.
 - `local_asr.go` maps local discovery into tool state and gives the existing ATVV recognition route ownership of the managed worker and imported loopback fallback.
+- `settings_mapping_icons.go` reuses catalog marks and cached app icons for the native voice menu, with system symbols for targets without brand artwork.
 
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md

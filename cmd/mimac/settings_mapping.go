@@ -1,5 +1,5 @@
 // [INPUT] Active profiles, ready voice tools, configured cloud providers and verified offline models.
-// [OUTPUT] Mapping controls that select a concrete voice target through the shared plugin and route lifecycle.
+// [OUTPUT] Mapping controls that select a concrete voice target with its catalog artwork.
 // [POS] Workspace mapping page. Update CLAUDE.md with this contract.
 package main
 
@@ -20,6 +20,7 @@ type mappingVoiceChoice struct {
 	tool      *voiceTool
 	provider  speechProvider
 	offlineID string
+	artwork   string
 }
 
 func (s *shell) mappingSettings(c *ui.Context, a appearance) {
@@ -205,6 +206,7 @@ func (s *shell) mappingVoiceChoices(active []*voiceTool) []mappingVoiceChoice {
 		for _, provider := range providers {
 			choices = append(choices, mappingVoiceChoice{
 				label: s.cloudProviderSelectionLabel(provider), tool: cloud, provider: provider,
+				artwork: cloudProviderArtworkAsset(provider),
 			})
 		}
 	}
@@ -219,6 +221,7 @@ func (s *shell) mappingVoiceChoices(active []*voiceTool) []mappingVoiceChoice {
 			if model.Ready {
 				choices = append(choices, mappingVoiceChoice{
 					label: localASRModelSelectionLabel(local, model.ID, model.Name), tool: local, offlineID: model.ID,
+					artwork: localASRModelArtworkAsset(model),
 				})
 			}
 		}
@@ -260,7 +263,7 @@ func (s *shell) mappingVoiceSelection(c *ui.Context, a appearance, choices []map
 			}
 			disabled := (cloud && (configurationBusy || s.cloudSpeechSaving)) ||
 				(choice.offlineID != "" && configurationBusy)
-			item := menu.Item(choice.label).Checked(checked).Disabled(disabled)
+			item := menu.Item(choice.label).Icon(s.mappingVoiceMenuIcon(choice)).Checked(checked).Disabled(disabled)
 			reselectCurrent := choice.tool != nil && choice.tool.id == s.currentVoiceTool &&
 				!cloud && choice.offlineID == "" && choice.tool.requiredInputSource != nil
 			if item.Chosen() && (!checked || reselectCurrent) && !selectionDisabled && !disabled {
