@@ -248,6 +248,11 @@ class OrdinaryGeneralPermissionViewTests(unittest.TestCase):
             node("AXButton", "打开设置", bounds=ax_bounds(20, 620, 140, 30)),
         ]
         self.assertTrue(ordinary_general_startup_ready(10892, main, self.name))
+        single_window_tab = [
+            node("AXWindow", self.name, bounds=ax_bounds(0, 0, 900, 680)),
+            node("AXRadioButton", "通用", bounds=ax_bounds(20, 220, 140, 30)),
+        ]
+        self.assertTrue(ordinary_general_startup_ready(10892, single_window_tab, self.name))
         settings = ordinary_permission_nodes(input_pending=False, control_pending=True)
         settings[0]["title"] += " 设置"
         settings[1]["role"] = "AXRadioButton"

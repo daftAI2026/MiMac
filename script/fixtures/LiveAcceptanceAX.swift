@@ -64,8 +64,8 @@ private func axChildren(_ element: AXUIElement) -> (AXError, [AXUIElement]) {
 }
 
 private func isOutputRole(_ role: String) -> Bool {
-    role == "AXWindow" || role == "AXGroup" || role == "AXButton" || role == "AXStaticText"
-        || role == "AXTextField" || role == "AXTextArea" || role == "AXComboBox"
+    role == "AXWindow" || role == "AXGroup" || role == "AXButton" || role == "AXRadioButton"
+        || role == "AXStaticText" || role == "AXTextField" || role == "AXTextArea" || role == "AXComboBox"
 }
 
 private func record(_ element: AXUIElement, role: String) -> [String: Any] {

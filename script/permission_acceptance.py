@@ -3169,11 +3169,14 @@ def ordinary_workspace_settings_entry(nodes, name):
 
 
 def ordinary_general_settings_tab(nodes, name):
-    settings, _ = ordinary_window_nodes(nodes, name + " 设置")
-    return settings is not None and sum(
-        node.get("role") == "AXRadioButton" and "通用" in (node.get("title"), node.get("description"))
-        for node in settings
-    ) == 1
+    for title in (name + " 设置", name):
+        window, _ = ordinary_window_nodes(nodes, title)
+        if window is not None and sum(
+            node.get("role") == "AXRadioButton" and "通用" in (node.get("title"), node.get("description"))
+            for node in window
+        ) == 1:
+            return True
+    return False
 
 
 def ordinary_general_startup_ready(app_pid, nodes, name):
