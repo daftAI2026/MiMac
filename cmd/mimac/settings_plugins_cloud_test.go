@@ -1,3 +1,6 @@
+// [INPUT] Cloud provider configurations and credential fixtures.
+// [OUTPUT] Regression coverage for vendor cards and concrete configured provider choices.
+// [POS] Plugin cloud settings tests. Update CLAUDE.md with this contract.
 package main
 
 import (
@@ -26,6 +29,30 @@ func TestCloudRecognitionHasOneCardPerProviderVendor(t *testing.T) {
 	want := []string{"火山引擎", "阿里云百炼", "硅基流动", "ElevenLabs", "Deepgram", "OpenAI", "Groq", "自定义 OpenAI 兼容"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("cloud provider cards = %q, want %q", got, want)
+	}
+}
+
+func TestConfiguredCloudChoicesKeepEachConcreteDashScopeProvider(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, cloudSpeechSettingsFilename)
+	qwen := qwenProvider.batchConfig(openaispeech.Config{})
+	funASR := funASRProvider.batchConfig(openaispeech.Config{})
+	groq := groqProvider.batchConfig(openaispeech.Config{})
+	settings := cloudSpeechSettings{Provider: qwenProvider.key, Batch: map[string]openaispeech.Config{
+		qwenProvider.key: qwen, funASRProvider.key: funASR, groqProvider.key: groq,
+	}}
+	if err := settings.save(path); err != nil {
+		t.Fatal(err)
+	}
+	keys := speechTestSecrets{
+		openAISpeechAccount(qwen):   "qwen-fixture-key",
+		openAISpeechAccount(funASR): "fun-fixture-key",
+		openAISpeechAccount(groq):   "",
+	}
+	got := configuredCloudSpeechProvidersUsingStores(path, speechTestSecrets{}, keys)
+	want := []speechProvider{qwenProvider, funASRProvider}
+	if !slices.Equal(got, want) {
+		t.Fatalf("configured cloud choices = %v, want both concrete DashScope providers %v", got, want)
 	}
 }
 

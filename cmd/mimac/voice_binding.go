@@ -1,3 +1,6 @@
+// [INPUT] The selected ready voice tool and its persisted provider or model choice.
+// [OUTPUT] The selected action plan and a concrete label for menus and per-press history.
+// [POS] Voice action binding and selection labels. Update CLAUDE.md with this contract.
 package main
 
 import (
@@ -130,17 +133,49 @@ func (s *shell) selectedVoiceAction() (bridge.ActionPlan, error) {
 }
 
 func (s *shell) voiceSelectionLabel() string {
-	for _, tool := range s.tools {
-		if tool.id == s.currentVoiceTool && tool.active {
-			if tool.id == openAISpeechToolID {
-				if provider := currentCloudSpeechProvider(); provider != (speechProvider{}) {
-					return cloudProviderDisplayName(provider)
-				}
-			}
-			return tool.name
+	tool := s.selectedVoiceTool()
+	if tool != nil && tool.active {
+		if name := s.voiceToolSelectionName(tool); name != "" {
+			return name
 		}
 	}
 	return "选择语音工具"
+}
+
+func (s *shell) voiceToolSelectionName(tool *voiceTool) string {
+	if tool == nil {
+		return ""
+	}
+	switch tool.id {
+	case openAISpeechToolID:
+		if provider := currentCloudSpeechProvider(); provider != (speechProvider{}) {
+			return s.cloudProviderSelectionLabel(provider)
+		}
+		return ""
+	case localASRToolID:
+		if id := tool.snapshot.ModelID; id != "" {
+			return localASRModelSelectionLabel(tool, id, "")
+		}
+		return ""
+	}
+	return tool.name
+}
+
+func localASRModelSelectionLabel(tool *voiceTool, id, fallback string) string {
+	if tool != nil && id == tool.snapshot.ModelID && tool.snapshot.State == voicetools.Ready && tool.snapshot.Source != "" {
+		return tool.snapshot.Source
+	}
+	if tool != nil {
+		for _, model := range tool.snapshot.Models {
+			if model.ID == id && model.Name != "" {
+				return model.Name
+			}
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return id
 }
 
 func isCloudSpeechTool(id string) bool {

@@ -1,5 +1,5 @@
 // [INPUT]: Pinned HTTPS model metadata, isolated plugin roots and cancellable network reads.
-// [OUTPUT]: Verified atomically installed model assets and optional plugin manifests.
+// [OUTPUT]: Verified atomically installed model assets and a managed manifest when none exists.
 // [POS]: Secure local ASR model downloader and remover.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package localasr
@@ -120,7 +120,7 @@ func DownloadWithClient(ctx context.Context, root, modelID string, client *http.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := writeManifestIfMissing(directory, model); err != nil {
+	if err := writeManifestIfMissing(ctx, directory, model); err != nil {
 		return fmt.Errorf("local ASR download: write %s/plugin.json: %w", modelID, err)
 	}
 	return nil
@@ -159,8 +159,10 @@ func Remove(ctx context.Context, root, modelID string, trash func(string) error)
 	if err != nil {
 		return err
 	}
-	template, err := json.Marshal(model.ManifestTemplate())
-	if err != nil || !bytes.Equal(template, manifest) {
+	template, err := json.Marshal(model.ManagedManifest())
+	legacy, legacyErr := json.Marshal(model.ManifestTemplate())
+	legacyDownload := model.hadLegacyDownload() && legacyErr == nil && bytes.Equal(legacy, manifest)
+	if err != nil || (!bytes.Equal(template, manifest) && !legacyDownload) {
 		return ErrManifest
 	}
 	for _, file := range model.Files {
@@ -367,17 +369,24 @@ func downloadFileError(modelID, file string, err error) error {
 	return fmt.Errorf("local ASR download %s/%s: %w", modelID, file, err)
 }
 
-func writeManifestIfMissing(directory string, model Recommendation) error {
-	path := filepath.Join(directory, "plugin.json")
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() {
-			return errors.New("existing plugin.json is not a regular file")
-		}
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
+func checkExistingManifest(ctx context.Context, path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(model.ManifestTemplate())
+	if !info.Mode().IsRegular() {
+		return errors.New("existing plugin.json is not a regular file")
+	}
+	_, err = readManifest(ctx, path)
+	return err
+}
+
+func writeManifestIfMissing(ctx context.Context, directory string, model Recommendation) error {
+	path := filepath.Join(directory, "plugin.json")
+	if err := checkExistingManifest(ctx, path); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	raw, err := json.Marshal(model.ManagedManifest())
 	if err != nil {
 		return err
 	}
@@ -410,14 +419,7 @@ func writeManifestIfMissing(directory string, model Recommendation) error {
 		if !errors.Is(err, os.ErrExist) {
 			return err
 		}
-		info, statErr := os.Lstat(path)
-		if statErr != nil {
-			return statErr
-		}
-		if !info.Mode().IsRegular() {
-			return errors.New("existing plugin.json is not a regular file")
-		}
-		return nil
+		return checkExistingManifest(ctx, path)
 	}
 	if err := os.Remove(tempPath); err != nil {
 		return err

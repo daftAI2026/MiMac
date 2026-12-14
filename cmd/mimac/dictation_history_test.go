@@ -1,3 +1,6 @@
+// [INPUT] Synthetic press receipts and stored dictation records.
+// [OUTPUT] Regression coverage for per-press concrete tool names and history presentation.
+// [POS] Dictation history capture tests. Update CLAUDE.md with this contract.
 package main
 
 import (
@@ -7,9 +10,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictationhistory"
+	"mimac.local/mimac/internal/voicetools"
 )
 
 func popHistoryJobForTest(queue *historyJobQueue) (historyJob, bool) {
@@ -115,6 +120,133 @@ func TestHistoryPressOwnsOneRecordingAndOneFinal(t *testing.T) {
 	s.finishDictationOutput(bridge.SessionToken{}, p, audiosession.Completion{Transcript: &audiosession.Transcript{Text: "不可回填"}}, nil)
 	if historyJobCountForTest(s.historyJobs) != 0 {
 		t.Fatal("reactivation retained an earlier press")
+	}
+}
+
+func TestHistoryPressPersistsConcreteLocalRecognizerCapturedAtPressStart(t *testing.T) {
+	root := t.TempDir()
+	store, err := dictationhistory.Open(root, dictationhistory.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := &voiceTool{
+		id: localASRToolID, name: "本机离线语音识别", active: true, directText: true,
+		snapshot: voicetools.Snapshot{
+			State: voicetools.Ready, ModelID: "fixture-model", Source: "Imported Whisper Name",
+			Models: []voicetools.ModelChoice{{ID: "fixture-model", Name: "Fixture Catalog Name", Ready: true}},
+		},
+	}
+	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
+	s.audioPost = func(post func()) { post() }
+	s.historyJobs = newHistoryJobQueue()
+	s.preferencesState.value = defaultHostPreferences()
+	p := s.beginHistoryPress(bridge.SessionToken{})
+	if p == nil {
+		t.Fatal("history was not captured for the press")
+	}
+	if p.toolName != "Imported Whisper Name" {
+		t.Fatalf("press captured tool name %q, want the ready recognizer source", p.toolName)
+	}
+	tool.snapshot.ModelID, tool.snapshot.Source = "other-model", "Later selection"
+	s.finishDictationOutput(bridge.SessionToken{}, p, audiosession.Completion{
+		Transcript: &audiosession.Transcript{Text: "本次本机听写"},
+	}, nil)
+	runHistoryJobForTest(t, s.historyJobs, store)
+	record, err := store.Get(p.id)
+	if err != nil || record.ToolID != localASRToolID || record.ToolName != "Imported Whisper Name" {
+		t.Fatalf("saved history target = %q / %q, err=%v", record.ToolID, record.ToolName, err)
+	}
+}
+
+func TestHistoryPressPersistsConcreteCloudProviderCapturedAtPressStart(t *testing.T) {
+	root := t.TempDir()
+	mygo.App.SetPath(mygo.PathUserData, root)
+	t.Cleanup(func() { mygo.App.SetPath(mygo.PathUserData, "") })
+	settingsPath := filepath.Join(root, cloudSpeechSettingsFilename)
+	if err := (cloudSpeechSettings{Provider: qwenProvider.key}).save(settingsPath); err != nil {
+		t.Fatal(err)
+	}
+	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", active: true, directText: true}
+	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
+	s.audioPost = func(post func()) { post() }
+	s.historyJobs = newHistoryJobQueue()
+	s.preferencesState.value = defaultHostPreferences()
+	p := s.beginHistoryPress(bridge.SessionToken{})
+	if p == nil {
+		t.Fatal("history was not captured for the cloud press")
+	}
+	if p.toolName != "阿里云百炼 · Qwen3-ASR-Flash" {
+		t.Fatalf("press captured provider name %q, want concrete Qwen provider", p.toolName)
+	}
+	if err := (cloudSpeechSettings{Provider: funASRProvider.key}).save(settingsPath); err != nil {
+		t.Fatal(err)
+	}
+	s.finishDictationOutput(bridge.SessionToken{}, p, audiosession.Completion{
+		Transcript: &audiosession.Transcript{Text: "本次云端听写"},
+	}, nil)
+	runHistoryJobForTest(t, s.historyJobs, store)
+	record, err := store.Get(p.id)
+	if err != nil || record.ToolID != openAISpeechToolID || record.ToolName != "阿里云百炼 · Qwen3-ASR-Flash" {
+		t.Fatalf("saved history target = %q / %q, err=%v", record.ToolID, record.ToolName, err)
+	}
+}
+
+func TestHistoryRowRecoversLegacyConcreteNamesOnlyFromProviderReceipts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record dictationhistory.Record
+		want   string
+	}{
+		{
+			name: "cloud provider",
+			record: dictationhistory.Record{
+				ToolID: openAISpeechToolID, ToolName: "云端语音供应商", TranscriptSource: dictationhistory.TranscriptSourceProvider,
+				TranscriptRecognizer: "Groq", TranscriptPluginID: openAISpeechToolID,
+			}, want: "Groq",
+		},
+		{
+			name: "local model",
+			record: dictationhistory.Record{
+				ToolID: localASRToolID, ToolName: "本机离线语音识别", TranscriptSource: dictationhistory.TranscriptSourceProvider,
+				TranscriptRecognizer: "Imported Whisper Name", TranscriptPluginID: "localasr/fixture",
+			}, want: "Imported Whisper Name",
+		},
+		{
+			name: "fallback recognizer stays secondary",
+			record: dictationhistory.Record{
+				ToolID: wetypeVoiceToolID, ToolName: "微信输入法", TranscriptSource: dictationhistory.TranscriptSourceFallback,
+				TranscriptRecognizer: "Apple 语音识别", TranscriptPluginID: appleSpeechToolID,
+			}, want: "微信输入法",
+		},
+		{
+			name: "manual recognizer stays secondary",
+			record: dictationhistory.Record{
+				ToolID: openAISpeechToolID, ToolName: "云端语音供应商", TranscriptSource: dictationhistory.TranscriptSourceManual,
+				TranscriptRecognizer: "Apple 语音识别", TranscriptPluginID: appleSpeechToolID,
+			}, want: "云端语音供应商",
+		},
+		{
+			name: "unproven provider metadata",
+			record: dictationhistory.Record{
+				ToolID: openAISpeechToolID, ToolName: "云端语音供应商", TranscriptSource: dictationhistory.TranscriptSourceProvider,
+				TranscriptRecognizer: "Groq", TranscriptPluginID: appleSpeechToolID,
+			}, want: "云端语音供应商",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storedName := tc.record.ToolName
+			got := historyRow(tc.record).ToolName
+			if got != tc.want {
+				t.Fatalf("history tool display name = %q, want %q", got, tc.want)
+			}
+			if tc.record.ToolName != storedName {
+				t.Fatal("display recovery changed the stored record")
+			}
+		})
 	}
 }
 

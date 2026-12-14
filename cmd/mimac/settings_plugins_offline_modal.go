@@ -1,3 +1,6 @@
+// [INPUT] Verified local model files, import manifests and catalog metadata.
+// [OUTPUT] Model details and custom import instructions without runtime startup prompts.
+// [POS] Offline model detail modal. Update CLAUDE.md with this contract.
 package main
 
 import (
@@ -49,7 +52,6 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 				settingsValueRow(c, &a.theme, a.fonts.body, "语种", recommendation.Languages)
 				settingsValueRow(c, &a.theme, a.fonts.body, "体积", recommendation.Size)
 				if !model.Imported {
-					ui.Text(c, "模型文件需配合 "+recommendation.Runtime+" 本机服务使用，MiMac 不会自动启动该服务。").FillWidth().FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 					if job := s.transferForModel(model); job != nil {
 						ui.Text(c, job.status()).FontSize(a.fonts.caption).Role(ui.RoleStatus)
 						if !job.failed && !job.removing {
@@ -105,7 +107,7 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 						raw := manifestJSON
 						var err error
 						if !model.Imported {
-							raw, err = json.MarshalIndent(recommendation.ManifestTemplate(), "", "  ")
+							raw, err = json.MarshalIndent(recommendation.ManagedManifest(), "", "  ")
 						} else if !manifestValid {
 							err = os.ErrInvalid
 						}

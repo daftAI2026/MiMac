@@ -1,3 +1,6 @@
+// [INPUT] A captured voice press, its final text and its matching audio receipt.
+// [OUTPUT] One history record whose tool_name preserves the concrete provider or model used at press start.
+// [POS] Dictation history capture and workspace actions. Update CLAUDE.md with this contract.
 package main
 
 import (
@@ -192,7 +195,7 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 		}
 	}
 	if tool != nil {
-		press.toolID, press.toolName, press.direct = tool.id, tool.name, direct
+		press.toolID, press.toolName, press.direct = tool.id, s.voiceToolSelectionName(tool), direct
 		if tool.id == localASRToolID && tool.snapshot.AppPath != "" {
 			press.recognizer = tool.snapshot.Source
 			press.pluginID = "localasr/" + filepath.Base(filepath.Dir(tool.snapshot.AppPath))
@@ -459,18 +462,18 @@ func (s *shell) updateHistoryTranscript(p *historyPress, final dictationFinal) {
 }
 
 func historyRow(r dictationhistory.Record) historyPanelEntry {
-	row := historyPanelEntry{ID: r.ID, CreatedAt: r.StartedAt, ToolName: r.ToolName, Text: r.Transcript, RecordingAvailable: r.HasAudio, RecordingIncomplete: r.AudioIncomplete}
+	row := historyPanelEntry{ID: r.ID, CreatedAt: r.StartedAt, ToolName: historyToolDisplayName(r), Text: r.Transcript, RecordingAvailable: r.HasAudio, RecordingIncomplete: r.AudioIncomplete}
 	switch r.TranscriptSource {
 	case dictationhistory.TranscriptSourceEditorCommit:
 		row.EditorConfirmed = true
-		row.TranscriptSource = r.ToolName + "（编辑器确认）"
+		row.TranscriptSource = row.ToolName + "（编辑器确认）"
 	case dictationhistory.TranscriptSourceObservedEditor:
 		row.EditorConfirmed = true
-		row.TranscriptSource = r.ToolName + "（编辑器观察）"
+		row.TranscriptSource = row.ToolName + "（编辑器观察）"
 	case dictationhistory.TranscriptSourceIMECapture:
-		row.TranscriptSource = r.ToolName + "（接收槽）"
+		row.TranscriptSource = row.ToolName + "（接收槽）"
 	case dictationhistory.TranscriptSourceProvider:
-		row.TranscriptSource = r.ToolName + "（直接返回）"
+		row.TranscriptSource = row.ToolName + "（直接返回）"
 	case dictationhistory.TranscriptSourceUserLocal:
 		row.TranscriptSource = "Apple 本机转写（旧记录）"
 	case dictationhistory.TranscriptSourceFallback:
@@ -486,6 +489,36 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 		row.DeliveryStatus = "收音中断，已保留录音片段"
 	}
 	return row
+}
+
+func historyToolDisplayName(r dictationhistory.Record) string {
+	name := r.ToolName
+	var aggregate string
+	switch r.ToolID {
+	case openAISpeechToolID:
+		aggregate = "云端语音供应商"
+	case localASRToolID:
+		aggregate = "本机离线语音识别"
+	default:
+		return name
+	}
+	if name != "" && name != aggregate {
+		return name
+	}
+	if r.TranscriptSource != dictationhistory.TranscriptSourceProvider || strings.TrimSpace(r.TranscriptRecognizer) == "" {
+		return name
+	}
+	switch r.ToolID {
+	case openAISpeechToolID:
+		if r.TranscriptPluginID == openAISpeechToolID {
+			return r.TranscriptRecognizer
+		}
+	case localASRToolID:
+		if strings.HasPrefix(r.TranscriptPluginID, "localasr/") {
+			return r.TranscriptRecognizer
+		}
+	}
+	return name
 }
 
 func (s *shell) refreshHistoryPanel() {

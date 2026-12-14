@@ -1,3 +1,6 @@
+// [INPUT] Current plugin readiness, model catalog state and user actions.
+// [OUTPUT] Compact cards with status text tied to verified state and available actions.
+// [POS] Plugin catalog card rendering. Update CLAUDE.md with this contract.
 package main
 
 import (
@@ -265,9 +268,6 @@ func (s *shell) localASRModelCard(c *ui.Context, a appearance, tool *voiceTool, 
 		status = job.status()
 		control = func() { s.modelTransferControl(c, a, model) }
 	case model.Ready:
-		if !model.Imported {
-			status = "已安装 · 需运行 " + recommendation.Runtime
-		}
 	case model.NeedsManifest || model.Imported || !localasr.DownloadSupported(model.ID):
 		info = nil
 		title := "安装"

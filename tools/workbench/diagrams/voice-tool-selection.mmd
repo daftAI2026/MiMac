@@ -13,11 +13,9 @@ flowchart LR
     cards -->|设备启停或语音停用| lifecycle["调用对应适配器启停入口"]
     cards -->|设为当前| selected
 
-    cards -->|本机识别| source{"有固定下载源？"}
-    source -->|否| guide["安装指引、模型目录和重新检查"]
-    source -->|是| transfer["卡片与详情共用任务，离开页面继续，退出应用取消"]
+    cards -->|内置本机模型| transfer["固定 HTTPS 下载；卡片与详情共用任务<br/>离开页面继续，退出应用取消"]
     transfer -->|失败| retry["保留已校验文件，可重试"]
-    transfer -->|校验通过| fileReady["文件和清单就绪，仍需本机服务"]
+    transfer -->|校验通过| fileReady["写入托管清单，随 App 提供推理进程"]
     fileReady -->|用户选择使用| selected
     selected -->|当前工具是受支持的输入法| enhancements["通用显示输入法增强，兜底限已配置的录后服务"]
 
@@ -26,6 +24,8 @@ flowchart LR
     discover --> sequence["sequence 检查丢弃过期结果"]
     sequence --> snapshots["Ready 快照提供已验证动作"]
     snapshots --> selected["仅 Current 工具提供当前语音映射预设"]
+    snapshots --> mappingMenu["语音键下拉列出具体已配置供应商、<br/>已就绪模型、Apple 和输入法"]
+    mappingMenu -->|使用同一显式选择入口| selected
     selected --> resolve["解析唯一的 global hold-start/finish 或 toggle 动作"]
     resolve --> preflight["每次新 action 读取实际输入源；不匹配则拒绝"]
     preflight --> freeze["Core 在物理按下时冻结动作计划"]

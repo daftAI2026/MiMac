@@ -46,7 +46,7 @@ func (job *modelTransfer) status() string {
 // A successful manual installation supersedes any previous download error.
 func (s *shell) transferForModel(model voicetools.ModelChoice) *modelTransfer {
 	job := s.modelTransfers[model.ID]
-	if job != nil && job.failed && (model.Ready || model.Imported || model.NeedsManifest) {
+	if job != nil && job.failed && (model.Ready || model.Imported) {
 		delete(s.modelTransfers, model.ID)
 		return nil
 	}
@@ -62,11 +62,13 @@ func (s *shell) modelTransferControl(c *ui.Context, a appearance, model voicetoo
 		catalogAction(c, a, "取消", "取消下载"+model.Name, job.cancelling, func() { job.cancelling = true; job.cancel() })
 		return
 	}
-	if model.Ready || model.Imported || model.NeedsManifest || !localasr.DownloadSupported(model.ID) {
+	if model.Ready || model.Imported || !localasr.DownloadSupported(model.ID) {
 		return
 	}
 	title := "下载"
-	if job != nil {
+	if model.NeedsManifest {
+		title = "校验文件"
+	} else if job != nil {
 		title = "重试"
 	}
 	catalogAction(c, a, title, title+model.Name, s.toolLoadFailed || s.closing, func() {

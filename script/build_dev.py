@@ -127,6 +127,7 @@ def main():
     arch = subprocess.check_output([go, 'env', 'GOARCH'], cwd=root, env=env, text=True).strip()
     if arch not in ('arm64', 'amd64') or os.uname().sysname != 'Darwin':
         parser.error('MiMac Dev requires macOS arm64 or amd64')
+    env['MIMAC_OFFLINE_ASR_ARCH'] = arch
     output_root = development_output_root(root)
     bundle = development_bundle_path(root, arch)
     executable = bundle / 'Contents/MacOS/MiMac Dev'
@@ -153,7 +154,7 @@ def main():
             command += ['-sign', identity]
         output_root.mkdir(parents=True, exist_ok=True)
         subprocess.run(command + [str(staging)], cwd=root, env=env, check=True)
-    receipt = verify(bundle, arch, development=True, require_audio_installer=True)
+    receipt = verify(bundle, arch, development=True, require_audio_installer=True, require_offline_asr=True)
     (bundle.parent / 'bundle-verification.json').write_text(json.dumps(receipt, indent=2) + '\n')
     print(json.dumps(receipt), flush=True)
     if args.mode == 'build':

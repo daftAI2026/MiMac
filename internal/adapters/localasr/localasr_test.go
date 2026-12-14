@@ -253,12 +253,18 @@ func TestCancellationInterruptsLoopbackUpload(t *testing.T) {
 }
 
 func TestInspectMergesRecommendationsWithLocalManifest(t *testing.T) {
+	asset := filepath.Join(t.TempDir(), "custom-weights")
+	if err := os.WriteFile(asset, []byte("local model"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	root := pluginFixture(t, Manifest{
 		ID: "custom", DisplayName: "My offline model", Transport: "local_http",
 		Endpoint: "http://127.0.0.1:8764/v1/audio/transcriptions", SampleRate: SampleRate,
+		ModelFiles: []ModelFile{{Path: asset}},
 	})
 	got, err := Inspect(context.Background(), root)
-	if err != nil || got.SelectedID != "custom" || len(got.Models) != CatalogModelCount()+1 || got.Models[len(got.Models)-1].ID != "custom" {
+	if err != nil || got.SelectedID != "custom" || len(got.Models) != CatalogModelCount()+1 ||
+		got.Models[len(got.Models)-1].ID != "custom" || !got.Models[len(got.Models)-1].Ready {
 		t.Fatalf("merged catalog = %+v, %v", got, err)
 	}
 }
@@ -321,7 +327,7 @@ func TestCatalogModelsComplete(t *testing.T) {
 		source, err := url.Parse(model.SourceURL)
 		if err != nil || source.Scheme != "https" || source.Host == "" ||
 			model.Name == "" || model.Languages == "" || model.Size == "" || model.Use == "" ||
-			model.Runtime == "" || model.ServiceHint() == "" || len(model.Files) == 0 {
+			model.Runtime == "" || len(model.Files) == 0 {
 			t.Fatalf("incomplete recommendation %q", model.ID)
 		}
 		switch model.Family {

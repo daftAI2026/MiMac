@@ -1,5 +1,5 @@
-// [INPUT] Upstream model artifacts and their external service contracts.
-// [OUTPUT] Grouped recommendations, pinned files and loopback setup templates.
+// [INPUT] Upstream model artifacts and bundled runtime compatibility.
+// [OUTPUT] Grouped recommendations, pinned files and managed or legacy manifests.
 // [POS] Built-in catalog for discovery and settings. Update CLAUDE.md with the catalog contract.
 package localasr
 
@@ -33,8 +33,8 @@ var recommendations = []Recommendation{
 		ID: "sherpa-paraformer-zh", Family: FamilyOther, Name: "Paraformer 中文", Languages: "中文、英语", Size: "82 MB", Use: "小体积，中文短句",
 		Runtime: "sherpa-onnx", SourceURL: "https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-paraformer/paraformer-models.html#csukuangfj-sherpa-onnx-paraformer-zh-small-2024-03-09-chinese-english",
 		Files: []ModelFile{
-			{Path: "model.int8.onnx", Bytes: 81828675, SHA256: "3ef6c19369b912f7caf3cef8e545c5ccd1a33d9d7ec792a46668dc41c4b229ec"},
-			{Path: "tokens.txt", Bytes: 75352, SHA256: "4b2d964e18b9cf139b473003b6698fb2ed9a2a5ec55b93daa677b28f578897aa"},
+			{Path: "model.int8.onnx", Bytes: 81828675, SHA256: "3ef6c19369b912f7caf3cef8e545c5ccd1a33d9d7ec792a46668dc41c4b229ec", DownloadURL: "https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-small-2024-03-09/resolve/63ddc3cd0f2810b68289a7b3876e62ef5d53d6df/model.int8.onnx"},
+			{Path: "tokens.txt", Bytes: 75352, SHA256: "4b2d964e18b9cf139b473003b6698fb2ed9a2a5ec55b93daa677b28f578897aa", DownloadURL: "https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-small-2024-03-09/resolve/63ddc3cd0f2810b68289a7b3876e62ef5d53d6df/tokens.txt"},
 		},
 	},
 	{
@@ -50,8 +50,8 @@ var recommendations = []Recommendation{
 		RecommendedFor: "常用中文方言，或一句里会夹英文，可以先试这款。",
 		Runtime:        "sherpa-onnx", SourceURL: "https://k2-fsa.github.io/sherpa/onnx/FireRedAsr/pretrained.html#sherpa-onnx-fire-red-asr2-ctc-zh-en-int8-2026-02-25-v2-ctc-chinese-english-20",
 		Files: []ModelFile{
-			{Path: "model.int8.onnx", Bytes: 775861420, SHA256: "ca3dbabd82170110cc0b343c2890866d449984bc9cd92b9a18371ff80a81bb99"},
-			{Path: "tokens.txt", Bytes: 79172, SHA256: "1bc613de2112d257e61a349c3e72d1b1a9cf19c33d3ca954197ad2171e5ea07b"},
+			{Path: "model.int8.onnx", Bytes: 775861420, SHA256: "ca3dbabd82170110cc0b343c2890866d449984bc9cd92b9a18371ff80a81bb99", DownloadURL: "https://huggingface.co/csukuangfj2/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25/resolve/423be1acfdc5d8aaa5a485fb6263fe4ea8570b06/model.int8.onnx"},
+			{Path: "tokens.txt", Bytes: 79172, SHA256: "1bc613de2112d257e61a349c3e72d1b1a9cf19c33d3ca954197ad2171e5ea07b", DownloadURL: "https://huggingface.co/csukuangfj2/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25/resolve/423be1acfdc5d8aaa5a485fb6263fe4ea8570b06/tokens.txt"},
 		},
 	},
 	{
@@ -162,22 +162,24 @@ func (r Recommendation) ManifestTemplate() Manifest {
 	}
 }
 
+const managedTransport = "managed"
+
+func (r Recommendation) hadLegacyDownload() bool {
+	return r.ID != "sherpa-paraformer-zh" && r.ID != "sherpa-firered-asr2-ctc"
+}
+
+// ManagedManifest links pinned catalog files to the bundled runtime.
+func (r Recommendation) ManagedManifest() Manifest {
+	return Manifest{
+		ID: r.ID, DisplayName: r.Name, SampleRate: SampleRate,
+		Transport: managedTransport, ModelFiles: manifestModelFiles(r.Files),
+	}
+}
+
 func manifestModelFiles(files []ModelFile) []ModelFile {
 	manifestFiles := slices.Clone(files)
 	for i := range manifestFiles {
 		manifestFiles[i].DownloadURL = ""
 	}
 	return manifestFiles
-}
-
-// ServiceHint describes how the external server selects the installed weights.
-func (r Recommendation) ServiceHint() string {
-	switch r.Runtime {
-	case "whisper.cpp":
-		return "用 whisper.cpp 1.9.6 的 whisper-server，端口 8764，转写路径 /v1/audio/transcriptions。"
-	case "speech.cpp":
-		return "用 speech.cpp 0.8.11 的 speech serve 加载此 GGUF，端口 8764。model 填写服务中的模型名。"
-	default:
-		return "在兼容转写服务中加载此模型，model 填写服务配置的模型名"
-	}
 }

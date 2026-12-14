@@ -1,3 +1,6 @@
+// [INPUT] Unified workspace fixtures and UI-only plugin catalog state.
+// [OUTPUT] Regression coverage for model download, modal and ready-target presentation.
+// [POS] Unified settings UI tests. Update CLAUDE.md with this contract.
 package main
 
 import (
@@ -527,7 +530,7 @@ func TestOfflineCatalogShowsBuiltInModelsBeforePluginActivation(t *testing.T) {
 	if _, ok := view.AccessByRole(ui.RoleSwitch, "启用Qwen3-ASR 0.6B"); ok {
 		t.Fatal("a model must not expose an enable switch")
 	}
-	for _, label := range []string{"下载Qwen3-ASR 0.6B", "安装FireRedASR2 CTC"} {
+	for _, label := range []string{"下载Qwen3-ASR 0.6B", "下载FireRedASR2 CTC", "下载Paraformer 中文"} {
 		if _, ok := view.AccessByRole(ui.RoleButton, label); !ok {
 			t.Errorf("missing %s", label)
 		}
@@ -539,6 +542,9 @@ func TestOfflineCatalogShowsBuiltInModelsBeforePluginActivation(t *testing.T) {
 	if view.HasText("plugin.json") || !view.HasText("下载") {
 		t.Fatal("direct download must not require manual configuration")
 	}
+	if view.HasText("speech.cpp") || view.HasText("不会自动启动") || view.HasText("需运行") {
+		t.Fatal("built-in model details still assign external service startup to the user")
+	}
 	if err := view.Click("手动安装与文件"); err != nil {
 		t.Fatal(err)
 	}
@@ -548,6 +554,9 @@ func TestOfflineCatalogShowsBuiltInModelsBeforePluginActivation(t *testing.T) {
 	}
 	if !view.HasText("Qwen3-ASR 0.6B") || !view.HasText("模型文件") || !view.HasText("plugin.json") {
 		t.Fatalf("inactive catalog configuration lacks installation details: %v", view.Texts())
+	}
+	if !view.HasText("复制 plugin.json 清单") {
+		t.Fatal("built-in manual details omitted the manifest copy action")
 	}
 }
 

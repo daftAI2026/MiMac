@@ -116,7 +116,7 @@ func TestDownloadMultipleFilesReportsProgressAndCreatesReadyManifest(t *testing.
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	if manifest.ID != "sherpa-parakeet-tdt-v3" || len(manifest.ModelFiles) != len(files) {
+	if manifest.ID != "sherpa-parakeet-tdt-v3" || manifest.Transport != managedTransport || len(manifest.ModelFiles) != len(files) {
 		t.Fatalf("generated manifest = %+v", manifest)
 	}
 	got, err := Inspect(context.Background(), root)
@@ -153,6 +153,21 @@ func TestDownloadSkipsExistingValidFile(t *testing.T) {
 	}
 	if requests.Load() != 0 {
 		t.Fatalf("valid file was downloaded again: %d requests", requests.Load())
+	}
+	choice, err := Inspect(t.Context(), root)
+	if err != nil || choice.Plugin == nil || choice.Plugin.Transport != managedTransport {
+		t.Fatalf("completion with existing weights returned %+v, %v", choice.Plugin, err)
+	}
+	manifest := filepath.Join(directory, "plugin.json")
+	broken := []byte("{")
+	if err := os.WriteFile(manifest, broken, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := DownloadWithClient(t.Context(), root, "whisper-tiny", server.Client(), nil); !errors.Is(err, ErrManifest) {
+		t.Fatalf("invalid existing manifest returned %v", err)
+	}
+	if raw, err := os.ReadFile(manifest); err != nil || !bytes.Equal(raw, broken) {
+		t.Fatalf("invalid existing manifest was replaced: %q, %v", raw, err)
 	}
 }
 
@@ -482,18 +497,9 @@ func TestDownloadRejectsHTTPSRedirectToPlainHTTP(t *testing.T) {
 }
 
 func TestDownloadSupportedMatchesPinnedDirectDownloadURLs(t *testing.T) {
-	unsupported := map[string]bool{"sherpa-paraformer-zh": true, "sherpa-firered-asr2-ctc": true}
 	for _, model := range RecommendedModels() {
-		want := !unsupported[model.ID]
-		if got := DownloadSupported(model.ID); got != want {
-			t.Errorf("DownloadSupported(%q) = %v, want %v", model.ID, got, want)
-		}
-		if !want {
-			for _, file := range model.Files {
-				if file.DownloadURL != "" {
-					t.Errorf("%s %s has an unverified direct URL %q", model.ID, file.Path, file.DownloadURL)
-				}
-			}
+		if !DownloadSupported(model.ID) {
+			t.Errorf("DownloadSupported(%q) = false for a built-in model", model.ID)
 		}
 	}
 	if DownloadSupported("../../outside") || DownloadSupported("unknown-model") {
@@ -535,7 +541,7 @@ func TestRemoveUsesTrashOnlyForUnmodifiedModelDirectory(t *testing.T) {
 	if !ok {
 		t.Fatal(id)
 	}
-	if err := writeManifestIfMissing(directory, model); err != nil {
+	if err := writeManifestIfMissing(t.Context(), directory, model); err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range model.Files {
@@ -590,7 +596,7 @@ func TestRemovePreservesModifiedCatalogAsset(t *testing.T) {
 		t.Fatal(err)
 	}
 	model, _ := RecommendedModel(id)
-	if err := writeManifestIfMissing(directory, model); err != nil {
+	if err := writeManifestIfMissing(t.Context(), directory, model); err != nil {
 		t.Fatal(err)
 	}
 	modelPath := filepath.Join(directory, files[0].Path)

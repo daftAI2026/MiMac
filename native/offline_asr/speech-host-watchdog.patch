@@ -1,0 +1,52 @@
+--- a/tools/worker/worker.cpp
++++ b/tools/worker/worker.cpp
+@@ -8,6 +8,12 @@
+ #include <thread>
+ #include <vector>
+ 
++#if defined(__APPLE__)
++#include <cerrno>
++#include <sys/event.h>
++#include <unistd.h>
++#endif
++
+ #include "base64.h"
+ #include "cancellation.h"
+ #include "commands.h"
+@@ -169,7 +175,36 @@
+     }
+ }
+ 
++#if defined(__APPLE__)
++void watch_host_process() {
++    const pid_t parent = getppid();
++    if (parent <= 1) _exit(86);
++
++    std::thread([parent] {
++        const int queue = kqueue();
++        if (queue >= 0) {
++            struct kevent event;
++            EV_SET(&event, parent, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, nullptr);
++            if (kevent(queue, &event, 1, nullptr, 0, nullptr) == 0 && getppid() == parent) {
++                int result;
++                do {
++                    result = kevent(queue, nullptr, 0, &event, 1, nullptr);
++                } while (result < 0 && errno == EINTR);
++                if (result > 0) _exit(86);
++            }
++            close(queue);
++        }
++        while (getppid() == parent) std::this_thread::sleep_for(std::chrono::milliseconds(500));
++        _exit(86);
++    }).detach();
++}
++#endif
++
+ int run_worker(const CommandLine & line, FILE * out) {
++#if defined(__APPLE__)
++    // Closing stdin cannot interrupt a cold load or an inference already running.
++    watch_host_process();
++#endif
+     // The reader thread reads stdin until it closes, which can outlive this function when a failure ends the worker,
+     // so the protocol and the inbox it uses are never freed.
+     Protocol & protocol = *new Protocol(out);

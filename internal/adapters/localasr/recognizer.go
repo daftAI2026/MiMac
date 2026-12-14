@@ -1,3 +1,6 @@
+// [INPUT] A press context, the selected manifest and its route-owned runtime.
+// [OUTPUT] A bounded PCM sink and a final local or loopback transcript.
+// [POS] Per-press adapter entry point. Update CLAUDE.md when this changes.
 package localasr
 
 import (
@@ -7,11 +10,28 @@ import (
 	"mimac.local/mimac/internal/adapters/openaispeech"
 )
 
-// Open revalidates the selected manifest and model files before each press.
-// The HTTP request is deferred until Drain.
+// Open retains the standalone loopback plugin entry point.
 func Open(ctx context.Context, path string) (*Recognizer, error) {
-	plugin, err := load(ctx, path)
+	return (*Runtime)(nil).Open(ctx, path)
+}
+
+// Open freezes the manifest for one press. Imported HTTP plugins revalidate
+// files immediately. The managed worker validates files before a cold load.
+func (r *Runtime) Open(ctx context.Context, path string) (*Recognizer, error) {
+	plugin, err := readManifest(ctx, path)
 	if err != nil {
+		return nil, err
+	}
+	if model, managed := plugin.managedModel(); managed {
+		if r == nil {
+			return nil, errors.New("local ASR: managed runtime unavailable")
+		}
+		sink := openaispeech.NewBatchSink(func(ctx context.Context, pcm []byte) (string, error) {
+			return r.transcribe(ctx, plugin, model, pcm)
+		})
+		return &Recognizer{Sink: sink, session: ctx}, nil
+	}
+	if err := plugin.checkAssets(ctx); err != nil {
 		return nil, err
 	}
 	cfg, err := plugin.httpConfig()

@@ -488,6 +488,7 @@ func (s *shell) finishCloudSpeechSave(tool *voiceTool, draft *openAISpeechSettin
 		s.cloudProviderStatusesBusy = false
 		s.cloudProviderStatuses = nil
 		s.cloudProviderChoices = nil
+		s.cloudSpeechConfiguredChoices = nil
 		s.cloudProviderStatusSequence++
 		if !remove && s.openAISpeechDraft == draft && draft.providerLocked && s.settingsModalID == "cloud/"+selection.provider.vendor().key {
 			s.closeSettingsModal()

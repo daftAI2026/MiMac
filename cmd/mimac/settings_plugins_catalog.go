@@ -1,3 +1,6 @@
+// [INPUT] Plugin catalog state, cloud credential readiness and discovered offline models.
+// [OUTPUT] Atomic plugin cards plus concrete configured-provider and ready-model selection choices.
+// [POS] Plugin catalog and mapping target discovery. Update CLAUDE.md with this contract.
 package main
 
 import (
@@ -11,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/platform/secretstore"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -50,6 +54,19 @@ func cloudProviderDisplayName(provider speechProvider) string {
 		return provider.name
 	default:
 		return provider.vendorLabel()
+	}
+}
+
+func (s *shell) cloudProviderSelectionLabel(provider speechProvider) string {
+	switch provider {
+	case seedProvider:
+		return "豆包 Seed-ASR"
+	case qwenProvider:
+		return "阿里云百炼 · Qwen3-ASR-Flash"
+	case funASRProvider:
+		return "阿里云百炼 · Fun-ASR-Flash"
+	default:
+		return provider.name
 	}
 }
 
@@ -224,6 +241,7 @@ func (s *shell) loadCloudProviderStatuses() {
 	if err != nil {
 		s.cloudProviderStatuses = map[string]bool{}
 		s.cloudProviderChoices = nil
+		s.cloudSpeechConfiguredChoices = nil
 		s.cloudProviderStatusesLoaded = true
 		return
 	}
@@ -233,11 +251,12 @@ func (s *shell) loadCloudProviderStatuses() {
 	go func() {
 		statuses := make(map[string]bool, len(speechProviders))
 		choices := make(map[string]string, len(speechProviders))
-		for _, provider := range cloudProviderCards() {
-			choice, configured := configuredCloudProvider(path, provider)
-			statuses[provider.key] = configured
-			if configured {
-				choices[provider.key] = choice.key
+		configuredChoices := configuredCloudSpeechProviders(path)
+		for _, provider := range configuredChoices {
+			vendor := provider.vendor()
+			statuses[vendor.key] = true
+			if choices[vendor.key] == "" {
+				choices[vendor.key] = provider.key
 			}
 		}
 		mygo.RunOnMain(func() {
@@ -246,6 +265,7 @@ func (s *shell) loadCloudProviderStatuses() {
 			}
 			s.cloudProviderStatuses = statuses
 			s.cloudProviderChoices = choices
+			s.cloudSpeechConfiguredChoices = configuredChoices
 			s.cloudProviderStatusesBusy = false
 			s.cloudProviderStatusesLoaded = true
 			s.invalidateDeviceView()
@@ -253,39 +273,55 @@ func (s *shell) loadCloudProviderStatuses() {
 	}()
 }
 
-func configuredCloudProvider(path string, provider speechProvider) (speechProvider, bool) {
+func configuredCloudSpeechProviders(path string) []speechProvider {
 	settings, err := loadCloudSpeechSettings(path)
 	if err != nil {
-		return speechProvider{}, false
+		return nil
 	}
-	if provider == seedProvider {
-		config, configErr := settings.seedConfig(filepath.Dir(path))
-		store, storeErr := volcASRSecretStore()
-		if configErr != nil || storeErr != nil {
-			return speechProvider{}, false
-		}
-		value, getErr := store.Get(volcASRAccount(config))
-		return provider, getErr == nil && strings.TrimSpace(value) != ""
-	}
-	providers := []speechProvider{provider}
-	if provider.dashScope() {
-		providers = []speechProvider{qwenProvider, funASRProvider}
-	}
-	store, err := openAISpeechSecretStore()
+	seedStore, _ := volcASRSecretStore()
+	batchStore, _ := openAISpeechSecretStore()
+	return configuredCloudSpeechProvidersForSettings(path, settings, seedStore, batchStore)
+}
+
+func configuredCloudSpeechProvidersUsingStores(path string, seedStore, batchStore secretstore.Store) []speechProvider {
+	settings, err := loadCloudSpeechSettings(path)
 	if err != nil {
-		return speechProvider{}, false
+		return nil
 	}
-	for _, candidate := range providers {
-		config, configErr := settings.batchConfig(filepath.Dir(path), candidate)
+	return configuredCloudSpeechProvidersForSettings(path, settings, seedStore, batchStore)
+}
+
+func configuredCloudSpeechProvidersForSettings(path string, settings cloudSpeechSettings, seedStore, batchStore secretstore.Store) []speechProvider {
+	providers := make([]speechProvider, 0, len(speechProviders))
+	for _, provider := range speechProviders {
+		if provider == seedProvider {
+			if seedStore == nil {
+				continue
+			}
+			config, configErr := settings.seedConfig(filepath.Dir(path))
+			if configErr != nil {
+				continue
+			}
+			value, getErr := seedStore.Get(volcASRAccount(config))
+			if getErr == nil && strings.TrimSpace(value) != "" {
+				providers = append(providers, provider)
+			}
+			continue
+		}
+		if batchStore == nil {
+			continue
+		}
+		config, configErr := settings.batchConfig(filepath.Dir(path), provider)
 		if configErr != nil {
 			continue
 		}
-		key, getErr := store.Get(openAISpeechAccount(config))
-		if getErr == nil && openaispeech.ValidAPIKey(strings.TrimSpace(key)) {
-			return candidate, true
+		key, getErr := batchStore.Get(openAISpeechAccount(config))
+		key = strings.TrimSpace(key)
+		if getErr == nil && key != "" && openaispeech.ValidAPIKey(key) {
+			providers = append(providers, provider)
 		}
 	}
-	return speechProvider{}, false
+	return providers
 }
 
 func (s *shell) selectCloudSpeechProvider(provider speechProvider) error {

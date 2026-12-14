@@ -1,3 +1,6 @@
+// [INPUT] Headless MyGo mappings and voice target fixtures.
+// [OUTPUT] Coverage for concrete cloud/model choices and shared selection behavior.
+// [POS] Mapping voice picker tests. Update CLAUDE.md with this contract.
 package main
 
 import (
@@ -7,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/voicetools"
 )
 
 const mappingVoiceSelectionTestWidth = 220
@@ -17,14 +21,14 @@ func mappingVoiceSelectionTester(s *shell, active []*voiceTool) *ui.Tester {
 	s.navigationSymbols = map[symbolKey]*ui.Bitmap{{name: "chevron.up.chevron.down", dark: false, size: accessoryIconSize}: nil}
 	return ui.NewTester(func(c *ui.Context) {
 		ui.Row(c).Fill().AlignItems(ui.Center).Children(func() {
-			s.mappingVoiceSelection(c, a, active, mappingVoiceSelectionTestWidth, mappingVoiceSelectionTestHeight)
+			s.mappingVoiceSelection(c, a, s.mappingVoiceChoices(active), mappingVoiceSelectionTestWidth, mappingVoiceSelectionTestHeight)
 		})
 	}, 320, 64)
 }
 
 func TestMappingVoiceSelectionOneAndSeveralEnabledUseSameNativeMenuButton(t *testing.T) {
-	selected := &voiceTool{id: "voice-selected", name: "Selected Voice", active: true}
-	other := &voiceTool{id: "voice-other", name: "Other Voice", active: true}
+	selected := &voiceTool{id: "voice-selected", name: "Selected Voice", active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	other := &voiceTool{id: "voice-other", name: "Other Voice", active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
 	one := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{selected}, currentVoiceTool: selected.id}}
 	many := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{selected, other}, currentVoiceTool: selected.id}}
 	oneView := mappingVoiceSelectionTester(one, one.tools)
@@ -68,8 +72,8 @@ func TestMappingVoiceSelectionOneAndSeveralEnabledUseSameNativeMenuButton(t *tes
 }
 
 func TestMappingVoiceSelectionNativeMenuChoosesWhenNothingIsSelected(t *testing.T) {
-	first := &voiceTool{id: "voice-first", name: "First Voice", active: true}
-	second := &voiceTool{id: "voice-second", name: "Second Voice", active: true}
+	first := &voiceTool{id: "voice-first", name: "First Voice", active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	second := &voiceTool{id: "voice-second", name: "Second Voice", active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
 	path := filepath.Join(t.TempDir(), "tools.json")
 	s := &shell{voiceToolsState: voiceToolsState{
 		tools: []*voiceTool{first, second}, toolPreferencesPath: path,
@@ -141,5 +145,64 @@ func TestMappingVoiceSelectionZeroEnabledKeepsToolPageEntry(t *testing.T) {
 	}
 	if inactive.active {
 		t.Fatalf("rendering zero-tool entry activated a tool: %+v", inactive)
+	}
+}
+
+func TestMappingVoiceChoicesExposeConcreteConfiguredCloudAndReadyLocalModels(t *testing.T) {
+	cloud := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	local := &voiceTool{id: localASRToolID, name: "本机离线语音识别", active: true, snapshot: voicetools.Snapshot{
+		State: voicetools.Ready, ModelID: "qwen3-asr-0-6b",
+		Models: []voicetools.ModelChoice{
+			{ID: "qwen3-asr-0-6b", Name: "Qwen3-ASR 0.6B", Ready: true},
+			{ID: "whisper-medium", Name: "Whisper medium", Installed: true},
+		},
+	}}
+	apple := &voiceTool{id: appleSpeechToolID, name: "Apple 语音识别", active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	input := &voiceTool{id: "voice-input", name: "输入法识别", kind: voiceInputMethod, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	unready := &voiceTool{id: "voice-unready", name: "尚未就绪", active: true, snapshot: voicetools.Snapshot{State: voicetools.ConfigMissing}}
+	s := &shell{
+		voiceToolsState: voiceToolsState{
+			tools: []*voiceTool{cloud, local, apple, input, unready}, currentVoiceTool: local.id,
+		},
+		settingsState: settingsState{
+			cloudSpeechConfiguredChoices: []speechProvider{qwenProvider, funASRProvider},
+		},
+	}
+
+	choices := s.mappingVoiceChoices(s.tools)
+	labels := make([]string, 0, len(choices))
+	for _, choice := range choices {
+		labels = append(labels, choice.label)
+	}
+	want := []string{
+		"阿里云百炼 · Qwen3-ASR-Flash", "阿里云百炼 · Fun-ASR-Flash", "Qwen3-ASR 0.6B", "Apple 语音识别", "输入法识别",
+	}
+	if !reflect.DeepEqual(labels, want) {
+		t.Fatalf("mapping choices = %q, want %q", labels, want)
+	}
+	if got := s.voiceSelectionLabel(); got != "Qwen3-ASR 0.6B" {
+		t.Fatalf("selected local model label = %q", got)
+	}
+	view := mappingVoiceSelectionTester(s, s.tools)
+	if err := view.Click("选择语音工具"); err != nil {
+		t.Fatal(err)
+	}
+	if got := view.Menu(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("native mapping menu = %q, want %q", got, want)
+	}
+}
+
+func TestMappingVoicePickerKeepsReadyLocalRecognizerLabelDuringRouteRetirement(t *testing.T) {
+	local := &voiceTool{id: localASRToolID, name: "本机离线语音识别", active: true, snapshot: voicetools.Snapshot{
+		State: voicetools.Ready, ModelID: "fixture-model", Source: "Imported recognizer display name",
+		Models: []voicetools.ModelChoice{{ID: "fixture-model", Name: "Catalog model name", Ready: true}},
+	}}
+	s := &shell{voiceToolsState: voiceToolsState{
+		tools: []*voiceTool{local}, currentVoiceTool: local.id,
+	}}
+	s.liveAudio.retiring = true
+	view := mappingVoiceSelectionTester(s, s.tools)
+	if got := s.voiceSelectionLabel(); got != "Imported recognizer display name" || !view.HasText(got) {
+		t.Fatalf("route retirement hid the concrete selected target: label=%q, texts=%v", got, view.Texts())
 	}
 }

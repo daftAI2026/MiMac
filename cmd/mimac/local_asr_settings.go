@@ -1,5 +1,5 @@
 // [INPUT] Local ASR discovery snapshots and the built-in model catalog.
-// [OUTPUT] Grouped model choices, installation status and a service manifest template.
+// [OUTPUT] Grouped model choices, installation status and a managed manifest.
 // [POS] Offline recognition settings within the voice tools page. Update CLAUDE.md with this contract.
 package main
 
@@ -148,7 +148,7 @@ func (s *shell) localASRInstallation(c *ui.Context, a appearance, model localasr
 			localASRCaption(c, a, file.Path)
 		}
 		if ready {
-			localASRCaption(c, a, "文件已通过校验，请保持本机转写服务运行")
+			localASRCaption(c, a, "文件已通过校验")
 		} else {
 			localASRCaption(c, a, "下载后放入模型目录下的 "+model.ID+" 子目录")
 		}
@@ -156,12 +156,11 @@ func (s *shell) localASRInstallation(c *ui.Context, a appearance, model localasr
 	sectionLine(c, a)
 	localASRSettingsRow(c).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
-			ui.Text(c, "本机服务").FontSize(a.fonts.body).FillWidth().MinWidth(0)
-			localASRCaption(c, a, model.Runtime+"，OpenAI 兼容转写")
+			ui.Text(c, "模型清单").FontSize(a.fonts.body).FillWidth().MinWidth(0)
 		})
 		if appButton(c, a, "复制清单", false).Shrink(0).Label("复制模型清单").Clicked() {
 			s.toolError = ""
-			raw, err := json.MarshalIndent(model.ManifestTemplate(), "", "  ")
+			raw, err := json.MarshalIndent(model.ManagedManifest(), "", "  ")
 			if err != nil || s.writeDictationClipboard(string(raw)+"\n") != nil {
 				s.toolError = "无法复制模型清单"
 			}
@@ -169,8 +168,7 @@ func (s *shell) localASRInstallation(c *ui.Context, a appearance, model localasr
 		}
 	})
 	if !ready {
-		localASRCaption(c, a, model.ServiceHint())
-		localASRCaption(c, a, "将清单保存为 plugin.json，填写回环 endpoint，再点「重新读取」")
+		localASRCaption(c, a, "手动安装时，将清单保存为模型目录中的 plugin.json，再点「重新读取」")
 	}
 }
 

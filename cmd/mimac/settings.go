@@ -50,6 +50,7 @@ type settingsState struct {
 	pluginFilter                   pluginCategory
 	cloudProviderStatuses          map[string]bool
 	cloudProviderChoices           map[string]string
+	cloudSpeechConfiguredChoices   []speechProvider
 	cloudProviderStatusesLoaded    bool
 	cloudProviderStatusesBusy      bool
 	cloudProviderStatusSequence    uint64

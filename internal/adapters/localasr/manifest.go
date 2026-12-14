@@ -1,4 +1,7 @@
-// Package localasr connects to OpenAI-compatible speech services on loopback.
+// [INPUT] Catalog metadata and the selected model's plugin.json.
+// [OUTPUT] A validated pinned model or imported HTTP plugin with its files.
+// [POS] Catalog discovery and manifest compatibility. Update CLAUDE.md when this changes.
+// Package localasr runs built-in models locally and connects imported plugins to loopback services.
 package localasr
 
 import (
@@ -35,7 +38,7 @@ var (
 	ErrChoose       = errors.New("local ASR: set selected to a plugin ID")
 	ErrAssets       = errors.New("local ASR: model files unavailable or invalid")
 	ErrAssetMissing = errors.New("local ASR: required model file is missing")
-	ErrSetup        = errors.New("local ASR: model files verified, add plugin.json to connect the service")
+	ErrSetup        = errors.New("local ASR: model files verified, catalog manifest required")
 
 	pluginID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 )
@@ -58,7 +61,8 @@ type ModelFile struct {
 }
 
 type Plugin struct {
-	Path string
+	Path           string
+	legacyDownload bool
 	Manifest
 }
 
@@ -188,6 +192,10 @@ func inspectRecommendedModel(ctx context.Context, root string, recommendation Re
 		choice.Ready = choice.Installed
 		return choice, nil
 	}
+	if _, managed := manifest.managedModel(); !managed {
+		choice.DisplayName = manifest.DisplayName
+		choice.Imported = true
+	}
 	files := slices.Clone(manifest.ModelFiles)
 	for _, expected := range recommendation.Files {
 		if !slices.ContainsFunc(files, func(file ModelFile) bool { return filepath.Base(file.Path) == expected.Path }) {
@@ -209,7 +217,11 @@ func modelFilesPresent(ctx context.Context, directory string, files []ModelFile)
 		}
 		want := file
 		want.SHA256 = ""
-		if err := checkModelFile(ctx, filepath.Join(directory, file.Path), want); err != nil {
+		path := file.Path
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(directory, path)
+		}
+		if err := checkModelFile(ctx, path, want); err != nil {
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
@@ -253,6 +265,13 @@ func readManifest(ctx context.Context, path string) (*Plugin, error) {
 		return nil, fmt.Errorf("%w: malformed JSON", ErrManifest)
 	}
 	p := &Plugin{Path: path, Manifest: m}
+	if m.Transport == "local_http" {
+		model, known := RecommendedModel(m.ID)
+		if known && model.hadLegacyDownload() {
+			template, err := json.Marshal(model.ManifestTemplate())
+			p.legacyDownload = err == nil && bytes.Equal(raw, template)
+		}
+	}
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
@@ -296,11 +315,36 @@ func (p *Plugin) validate() error {
 			}
 		}
 	}
+	if p.Transport == managedTransport {
+		if _, ok := p.managedModel(); ok {
+			return nil
+		}
+		return fmt.Errorf("%w: managed models require the exact catalog manifest", ErrManifest)
+	}
 	if p.Transport != "local_http" {
 		return fmt.Errorf("%w: expected local_http (OpenAI-compatible transcription)", ErrManifest)
 	}
 	_, err := p.httpConfig()
 	return err
+}
+
+func sameManifest(a, b Manifest) bool {
+	return a.ID == b.ID && a.DisplayName == b.DisplayName && a.Transport == b.Transport &&
+		a.Endpoint == b.Endpoint && a.Model == b.Model && a.SampleRate == b.SampleRate &&
+		slices.Equal(a.ModelFiles, b.ModelFiles)
+}
+
+func (p *Plugin) managedModel() (Recommendation, bool) {
+	model, ok := RecommendedModel(p.ID)
+	if !ok || !DownloadSupported(p.ID) {
+		return Recommendation{}, false
+	}
+	// Previous Downloads wrote the unmodified HTTP template. Interpret just
+	// those templates in place, keeping any custom endpoint or assets intact.
+	if p.legacyDownload || sameManifest(p.Manifest, model.ManagedManifest()) {
+		return model, true
+	}
+	return Recommendation{}, false
 }
 
 func (p *Plugin) resolve(path string) string {

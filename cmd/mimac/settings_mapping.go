@@ -1,23 +1,42 @@
+// [INPUT] Active profiles, ready voice tools, configured cloud providers and verified offline models.
+// [OUTPUT] Mapping controls that select a concrete voice target through the shared plugin and route lifecycle.
+// [POS] Workspace mapping page. Update CLAUDE.md with this contract.
 package main
 
 import (
+	"errors"
+	"slices"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/platform/statuscolor"
+	"mimac.local/mimac/internal/voicetools"
 )
+
+var errMappingVoiceChoiceUnavailable = errors.New("mapping voice choice is no longer available")
+
+type mappingVoiceChoice struct {
+	label     string
+	tool      *voiceTool
+	provider  speechProvider
+	offlineID string
+}
 
 func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 	profile := s.activeProfile()
+	s.loadCloudProviderStatuses()
 	activeVoiceTools := make([]*voiceTool, 0, len(s.tools))
 	for _, tool := range s.tools {
-		if tool.active {
+		if tool != nil && tool.active {
 			activeVoiceTools = append(activeVoiceTools, tool)
 		}
 	}
+	voiceChoices := s.mappingVoiceChoices(activeVoiceTools)
 	// Keep one column width across selection changes and all row states.
 	actionWidth := mappingChoiceWidth + mappingMenuWidth + spaceSM
-	for _, tool := range activeVoiceTools {
-		actionWidth = max(actionWidth, appMenuButtonWidth(c, a, tool.name)+mappingMenuWidth+spaceSM)
+	actionWidth = max(actionWidth, appMenuButtonWidth(c, a, s.voiceSelectionLabel())+mappingMenuWidth+spaceSM)
+	for _, choice := range voiceChoices {
+		actionWidth = max(actionWidth, appMenuButtonWidth(c, a, choice.label)+mappingMenuWidth+spaceSM)
 	}
 	choiceWidth := actionWidth - mappingMenuWidth - spaceSM
 	if s.selectedButton == "" {
@@ -115,7 +134,7 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 								}
 								ui.Text(c, button.DefaultLabel).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Width(mappingDefaultWidth)
 								if voiceButton {
-									s.mappingVoiceSelection(c, a, activeVoiceTools, choiceWidth, buttonHeight)
+									s.mappingVoiceSelection(c, a, voiceChoices, choiceWidth, buttonHeight)
 								} else if s.editButton == id {
 									s.shortcutRecorder(c, a, choiceWidth, buttonHeight)
 								} else {
@@ -172,29 +191,110 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 	})
 }
 
-func (s *shell) mappingVoiceSelection(c *ui.Context, a appearance, active []*voiceTool, width, height float32) {
-	if len(active) == 0 {
-		button := appButton(c, a, "选择语音工具", false).Label("选择语音工具").Width(width).MinHeight(height).Padding(controlInset, spaceSM)
+func (s *shell) mappingVoiceChoices(active []*voiceTool) []mappingVoiceChoice {
+	choices := make([]mappingVoiceChoice, 0, len(active)+len(s.cloudSpeechConfiguredChoices))
+	cloud := s.cloudSpeechTool()
+	if cloud != nil && !s.toolLoadFailed {
+		providers := slices.Clone(s.cloudSpeechConfiguredChoices)
+		if cloud.active && cloud.snapshot.State == voicetools.Ready && s.currentVoiceTool == cloud.id {
+			current := currentCloudSpeechProvider()
+			if current != (speechProvider{}) && !slices.Contains(providers, current) {
+				providers = append(providers, current)
+			}
+		}
+		for _, provider := range providers {
+			choices = append(choices, mappingVoiceChoice{
+				label: s.cloudProviderSelectionLabel(provider), tool: cloud, provider: provider,
+			})
+		}
+	}
+	local := s.voiceToolByID(localASRToolID)
+	if local != nil {
+		if !local.active && local.sequence == 0 && s.window != nil && !s.window.IsDestroyed() {
+			s.inspectOfflineModels()
+		}
+		models := slices.Clone(local.snapshot.Models)
+		sortLocalASRModels(models)
+		for _, model := range models {
+			if model.Ready {
+				choices = append(choices, mappingVoiceChoice{
+					label: localASRModelSelectionLabel(local, model.ID, model.Name), tool: local, offlineID: model.ID,
+				})
+			}
+		}
+	}
+	for _, tool := range active {
+		if tool == nil || !tool.active || tool.busy || tool.snapshot.State != voicetools.Ready ||
+			tool.id == openAISpeechToolID || tool.id == localASRToolID || isCloudSpeechTool(tool.id) {
+			continue
+		}
+		choices = append(choices, mappingVoiceChoice{label: s.voiceToolSelectionName(tool), tool: tool})
+	}
+	return choices
+}
+
+func (s *shell) mappingVoiceSelection(c *ui.Context, a appearance, choices []mappingVoiceChoice, width, height float32) {
+	if len(choices) == 0 {
+		button := appButton(c, a, s.voiceSelectionLabel(), false).Label("选择语音工具").Width(width).MinHeight(height).Padding(controlInset, spaceSM)
 		if button.Clicked() {
 			s.endShortcutRecording()
 			s.showPage(pagePlugins)
 		}
 		return
 	}
-	appMenuButton(c, a, s.voiceSelectionLabel(), s.toolLoadFailed, s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize), func(menu *ui.Menu) {
-		for _, tool := range active {
-			item := menu.Item(tool.name).Checked(tool.id == s.currentVoiceTool)
-			reselectCurrent := tool.id == s.currentVoiceTool && tool.requiredInputSource != nil
-			if item.Chosen() && (tool.id != s.currentVoiceTool || reselectCurrent) && !s.toolLoadFailed {
-				s.chooseMappingVoiceTool(c, tool)
+	selectionDisabled := s.toolLoadFailed || s.closing
+	configurationBusy := s.speechConfigurationBusy()
+	appMenuButton(c, a, s.voiceSelectionLabel(), selectionDisabled, s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize), func(menu *ui.Menu) {
+		currentProvider := speechProvider{}
+		if s.currentVoiceTool == openAISpeechToolID {
+			currentProvider = currentCloudSpeechProvider()
+		}
+		for _, choice := range choices {
+			cloud := choice.provider != (speechProvider{})
+			checked := choice.tool != nil && choice.tool.id == s.currentVoiceTool
+			if cloud {
+				checked = choice.tool != nil && choice.tool.id == s.currentVoiceTool && choice.provider == currentProvider
+			}
+			if choice.offlineID != "" && choice.tool != nil && choice.tool.id == s.currentVoiceTool {
+				checked = choice.offlineID == choice.tool.snapshot.ModelID
+			}
+			disabled := (cloud && (configurationBusy || s.cloudSpeechSaving)) ||
+				(choice.offlineID != "" && configurationBusy)
+			item := menu.Item(choice.label).Checked(checked).Disabled(disabled)
+			reselectCurrent := choice.tool != nil && choice.tool.id == s.currentVoiceTool &&
+				!cloud && choice.offlineID == "" && choice.tool.requiredInputSource != nil
+			if item.Chosen() && (!checked || reselectCurrent) && !selectionDisabled && !disabled {
+				s.chooseMappingVoiceChoice(c, choice)
 			}
 		}
 	}).Label("选择语音工具").Width(width).MinHeight(height).Padding(controlInset, spaceSM)
 }
 
-func (s *shell) chooseMappingVoiceTool(c *ui.Context, tool *voiceTool) {
+func (s *shell) chooseMappingVoiceChoice(c *ui.Context, choice mappingVoiceChoice) {
 	s.endShortcutRecording()
-	if err := s.selectVoiceTool(tool); err != nil && s.toolError == "" {
+	var err error
+	switch {
+	case choice.provider != (speechProvider{}):
+		err = s.selectCloudSpeechProvider(choice.provider)
+	case choice.offlineID != "":
+		var model voicetools.ModelChoice
+		if choice.tool != nil {
+			for _, candidate := range choice.tool.snapshot.Models {
+				if candidate.ID == choice.offlineID && candidate.Ready {
+					model = candidate
+					break
+				}
+			}
+		}
+		if model.ID == "" {
+			err = errMappingVoiceChoiceUnavailable
+		} else {
+			err = s.selectLocalASRModelFromCatalog(choice.tool, model)
+		}
+	default:
+		err = s.selectVoiceTool(choice.tool)
+	}
+	if err != nil && s.toolError == "" {
 		s.toolError = "无法切换语音工具"
 	}
 	c.Invalidate()

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -43,6 +44,57 @@ REQUIRED_EXPORTS = {
     ),
 }
 SIRI = "libSiriGlassBridge.dylib"
+OFFLINE_ASR_WORKERS = ("speech", "mimac-offline-asr-worker")
+OFFLINE_ASR_LIBRARIES = ("libsherpa-onnx-c-api.dylib", "libonnxruntime.dylib")
+
+
+def verify_offline_asr(resources, arch, required=False):
+    root = resources / "OfflineASR"
+    if not root.exists() and not required:
+        return None
+    if not root.is_dir() or not root.resolve().is_relative_to(resources.resolve()):
+        raise ValueError("missing or invalid offline ASR runtime directory")
+    workers = [root / name for name in OFFLINE_ASR_WORKERS]
+    libraries = sorted((root / "lib").glob("*.dylib"))
+    licenses = sorted(file for file in (root / "licenses").rglob("*") if file.is_file())
+    for name in OFFLINE_ASR_LIBRARIES:
+        if root / "lib" / name not in libraries:
+            raise ValueError(f"missing offline ASR library {name}")
+    if not licenses:
+        raise ValueError("missing offline ASR licenses")
+    root_path = root.resolve()
+    for file in workers + libraries + licenses:
+        if not file.is_file() or not file.resolve().is_relative_to(root_path) or file.stat().st_size == 0:
+            raise ValueError(f"missing or invalid offline ASR resource {file.name}")
+    for worker in workers:
+        if not os.access(worker, os.X_OK):
+            raise ValueError(f"offline ASR worker is not executable: {worker.name}")
+    native_arch = "x86_64" if arch == "amd64" else arch
+    for file in workers + libraries:
+        subprocess.run(["/usr/bin/lipo", str(file), "-verify_arch", native_arch], check=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(file)], check=True)
+        links = subprocess.check_output(["/usr/bin/otool", "-arch", native_arch, "-L", str(file)], text=True)
+        for line in links.splitlines()[1:]:
+            dependency = line.strip().split(" (compatibility version", 1)[0]
+            if dependency.startswith(("/System/Library/", "/usr/lib/")):
+                continue
+            if dependency.startswith("@loader_path/"):
+                targets = [file.parent / dependency.removeprefix("@loader_path/")]
+            elif dependency.startswith("@executable_path/"):
+                targets = [root / dependency.removeprefix("@executable_path/")]
+            elif dependency.startswith("@rpath/"):
+                name = dependency.removeprefix("@rpath/")
+                targets = [file.parent / name, root / "lib" / name]
+            else:
+                targets = []
+            if not any(target.is_file() and target.resolve().is_relative_to(root_path) for target in targets):
+                raise ValueError(f"offline ASR resource {file.name} has an unavailable dependency {dependency}")
+    return {
+        "workers": [file.name for file in workers],
+        "libraries": [file.name for file in libraries],
+        "sha256": {str(file.relative_to(resources)): hashlib.sha256(file.read_bytes()).hexdigest()
+                   for file in sorted(root.rglob("*")) if file.is_file() and file.resolve().is_relative_to(root_path)},
+    }
 
 
 def verify_audio_installer(resources, arch, required=False):
@@ -63,7 +115,7 @@ def verify_audio_installer(resources, arch, required=False):
     return {**verified, "sha256": digest}
 
 
-def verify(bundle, arch, require_siri=False, development=False, require_audio_installer=False):
+def verify(bundle, arch, require_siri=False, development=False, require_audio_installer=False, require_offline_asr=False):
     contents = bundle / "Contents"
     with (contents / "Info.plist").open("rb") as file:
         info = plistlib.load(file)
@@ -107,8 +159,14 @@ def verify(bundle, arch, require_siri=False, development=False, require_audio_in
         if require_audio_installer:
             receipt = resources / "MiMacAudio.pkg.json"
             hashes[str(receipt.relative_to(contents))] = hashlib.sha256(receipt.read_bytes()).hexdigest()
+    offline_asr = verify_offline_asr(resources, arch, require_offline_asr)
+    if offline_asr is not None:
+        hashes.update({"Resources/" + path: sha for path, sha in offline_asr["sha256"].items()})
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(bundle)], check=True)
-    return {"bundle": str(bundle.resolve()), "arch": arch, "native_libraries": len(libraries), "sha256": hashes, "audio_installer": audio_installer}
+    result = {"bundle": str(bundle.resolve()), "arch": arch, "native_libraries": len(libraries), "sha256": hashes, "audio_installer": audio_installer}
+    if offline_asr is not None:
+        result["offline_asr"] = {key: offline_asr[key] for key in ("workers", "libraries")}
+    return result
 
 
 def main():
@@ -118,9 +176,11 @@ def main():
     parser.add_argument("--require-siri", action="store_true")
     parser.add_argument("--development", action="store_true")
     parser.add_argument("--require-audio-installer", action="store_true")
+    parser.add_argument("--require-offline-asr", action="store_true")
     args = parser.parse_args()
     try:
-        result = verify(args.bundle, args.arch, args.require_siri, args.development, args.require_audio_installer)
+        result = verify(args.bundle, args.arch, args.require_siri, args.development,
+                        args.require_audio_installer, args.require_offline_asr)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"MiMac bundle verification failed: {error}\n")
     print(json.dumps(result, indent=2))

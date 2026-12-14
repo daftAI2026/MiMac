@@ -1,3 +1,6 @@
+// [INPUT] Plugin and device configuration views backed by the current shell state.
+// [OUTPUT] One centered in-window dialog with a brand header, scrollable body and fixed actions.
+// [POS] Shared plugin and device modal shell. Update CLAUDE.md with this contract.
 package main
 
 import (
@@ -53,7 +56,6 @@ func (s *shell) settingsModal(c *ui.Context, a appearance, view settingsModalVie
 					s.settingsExternalLinkButton(c, a, "settings-modal-website", "官网", view.websiteURL)
 				}
 			})
-			sectionLine(c, a)
 			ui.Scroll(c).Key("settings-modal-scroll").FillWidth().Grow(1).MinHeight(0).Children(func() {
 				ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(view.body)
 			})

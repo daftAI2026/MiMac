@@ -1,3 +1,6 @@
+// [INPUT] Offline catalog snapshots, route identity and bundle resources.
+// [OUTPUT] ATVV recognition route with a route-owned offline runtime.
+// [POS] Wires the local ASR adapter to the existing audio lifecycle. Update CLAUDE.md when this changes.
 package main
 
 import (
@@ -47,7 +50,7 @@ func discoverLocalASR(ctx context.Context, _ voicetools.Locator) voicetools.Snap
 		}
 	case errors.Is(err, localasr.ErrSetup):
 		result.State = voicetools.ConfigMissing
-		result.Source = "模型文件已校验，请导入服务清单"
+		result.Source = "模型文件已校验，请补齐模型清单"
 	case errors.Is(err, localasr.ErrChoose):
 		result.State = voicetools.ConfigMissing
 		result.Source = "请选择识别模型"
@@ -66,8 +69,7 @@ func discoverLocalASR(ctx context.Context, _ voicetools.Locator) voicetools.Snap
 	case err != nil:
 		result.Source = "无法读取模型目录"
 	default:
-		// The manifest path identifies the route and retires the previous model
-		// through the existing voice tool lifecycle after a selection change.
+		// A different manifest path retires the route and its loaded model.
 		result.State, result.AppPath, result.Source = voicetools.Ready, catalog.Plugin.Path, catalog.Plugin.DisplayName
 	}
 	return result
@@ -95,9 +97,16 @@ func localASRAudioRouteFactory(ctx context.Context, config audioRouteConfig) (li
 
 func newLocalASRRoute(config audioRouteConfig, source xiaomiAudioSourceFactory, closeDevice func() error,
 	capture func() (transcriptTarget, error)) (*directRecognitionRoute, error) {
-	route, err := newDirectRecognitionRoute(localASRToolID, config.Generation, source, closeDevice,
+	runtime := localasr.NewRuntime(config.ResourcesPath)
+	if closeDevice == nil {
+		return nil, errors.New("local ASR: missing device owner")
+	}
+	closeRoute := func() error {
+		return errors.Join(runtime.Close(), closeDevice())
+	}
+	route, err := newDirectRecognitionRoute(localASRToolID, config.Generation, source, closeRoute,
 		func(ctx context.Context) (localRecognizer, error) {
-			sink, err := localasr.Open(ctx, config.AppPath)
+			sink, err := runtime.Open(ctx, config.AppPath)
 			if err != nil {
 				return nil, err
 			}

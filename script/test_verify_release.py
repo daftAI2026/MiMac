@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from release_version import apply_release_identity, apply_versions, bundle_version
-from verify_app_bundle import REQUIRED, REQUIRED_EXPORTS, SIRI
+from verify_app_bundle import OFFLINE_ASR_LIBRARIES, OFFLINE_ASR_WORKERS, REQUIRED, REQUIRED_EXPORTS, SIRI
 from verify_release import SIRI_ABI_HOST_GATE, verify_build_info, verify_release, verify_source, verify_versions
 
 
@@ -121,6 +121,16 @@ def make_bundle(root: Path, include_siri: bool, arch: str = "arm64", *,
     (contents / "MacOS" / "MiMac").write_bytes(b"fixture executable")
     for name in REQUIRED:
         (resources / name).write_bytes(("fixture " + name).encode())
+    offline = resources / "OfflineASR"
+    (offline / "lib").mkdir(parents=True)
+    (offline / "licenses").mkdir()
+    for name in OFFLINE_ASR_WORKERS:
+        worker = offline / name
+        worker.write_bytes(("fixture " + name).encode())
+        worker.chmod(0o755)
+    for name in OFFLINE_ASR_LIBRARIES:
+        (offline / "lib" / name).write_bytes(("fixture " + name).encode())
+    (offline / "licenses/NOTICE").write_bytes(b"dependency notices")
     if include_siri:
         (resources / SIRI).write_bytes(b"fixture Siri bridge")
     installer = resources / "MiMacAudio.pkg"
@@ -144,6 +154,8 @@ def verify_fixture(bundle: Path, arch: str, profile: str, host: dict | None = No
                 return "_mimac_siri_glass_abi_version\n_mimac_siri_glass_update_frame\n_mimac_siri_glass_update\n"
             symbols = [REQUIRED[name], *REQUIRED_EXPORTS.get(name, ())]
             return "".join("_" + symbol + "\n" for symbol in symbols)
+        if command[0] == "/usr/bin/otool":
+            return command[-1] + ":\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n"
         raise AssertionError("unexpected command: " + " ".join(command))
 
     def fake_run(command, **kwargs):
@@ -197,6 +209,20 @@ def verify_fixture(bundle: Path, arch: str, profile: str, host: dict | None = No
 
 
 class VerifyReleaseTests(unittest.TestCase):
+    def test_release_requires_both_signed_offline_workers_and_records_hashes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = make_bundle(Path(directory), False)
+            receipt = verify_fixture(bundle, "arm64", "core-only")
+            workers = receipt["offline_asr"]["workers"]
+            self.assertEqual(set(workers), set(OFFLINE_ASR_WORKERS))
+            for worker in workers:
+                relative = "Resources/OfflineASR/" + worker
+                digest = hashlib.sha256((bundle / "Contents" / relative).read_bytes()).hexdigest()
+                self.assertEqual(receipt["sha256"][relative], digest)
+            (bundle / "Contents/Resources/OfflineASR/speech").unlink()
+            with self.assertRaisesRegex(ValueError, "offline ASR resource speech"):
+                verify_fixture(bundle, "arm64", "core-only")
+
     def test_new_identity_produces_equal_bundle_versions_and_manifest_fields(self):
         identity = "v0.2026.11.01.08.17.preview_04"
         numeric = bundle_version(identity)

@@ -1,3 +1,6 @@
+// [INPUT] PCM chunks and a context-aware batch transcription function.
+// [OUTPUT] A bounded, cancellable audio sink with one final result.
+// [POS] Shared PCM buffering for cloud and local batch recognition.
 package openaispeech
 
 import (
@@ -9,15 +12,22 @@ import (
 // Sink owns the audio and result of one press. Runtime owns the session
 // lifecycle, including cancellation and joining Drain before publishing text.
 type Sink struct {
-	client *Client
-	mu     sync.Mutex
-	pcm    []byte
-	cancel context.CancelFunc
-	sealed bool
-	closed bool
-	final  bool
-	text   string
-	err    error
+	transcribe    func(context.Context, []byte) (string, error)
+	maxAudioBytes int
+	mu            sync.Mutex
+	pcm           []byte
+	cancel        context.CancelFunc
+	sealed        bool
+	closed        bool
+	final         bool
+	text          string
+	err           error
+}
+
+// NewBatchSink buffers one press as signed 16-bit little-endian PCM and gives
+// the finished recording to transcribe with the drain's cancellation context.
+func NewBatchSink(transcribe func(context.Context, []byte) (string, error)) *Sink {
+	return &Sink{transcribe: transcribe, maxAudioBytes: defaultMaxAudioBytes}
 }
 
 func (s *Sink) TryWrite(samples []int16) error {
@@ -29,7 +39,7 @@ func (s *Sink) TryWrite(samples []int16) error {
 	if s.closed || s.sealed {
 		return ErrSessionEnded
 	}
-	limit := s.client.config.MaxAudioBytes
+	limit := s.maxAudioBytes
 	if len(samples) > (limit-len(s.pcm))/2 {
 		s.pcm, s.err = nil, ErrAudioTooLong
 		return s.err
@@ -68,7 +78,7 @@ func (s *Sink) Drain(ctx context.Context) error {
 
 	text, err := "", requestCtx.Err()
 	if err == nil && len(pcm) > 0 {
-		text, err = s.client.transcribe(requestCtx, pcm)
+		text, err = s.transcribe(requestCtx, pcm)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

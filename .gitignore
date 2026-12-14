@@ -27,3 +27,4 @@ tools/workbench/node_modules/
 resources/darwin-*/MiMacAudio.pkg
 resources/darwin-*/MiMacAudio.pkg.sha256
 resources/darwin-*/MiMacAudio.pkg.json
+resources/darwin-*/OfflineASR/

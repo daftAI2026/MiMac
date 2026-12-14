@@ -82,9 +82,15 @@ def verify_installed_beta(manifest_path, bundle):
     manifest = read(manifest_path)
     contents = bundle / "Contents"
     hashes = manifest["sha256"]
-    expected = {str(p.relative_to(contents)) for p in (contents / "Resources").glob("*.dylib")}
-    if not expected or manifest["native_libraries"] != len(expected) or expected != {p for p in hashes if p.endswith(".dylib")}:
+    resources = contents / "Resources"
+    expected = {str(p.relative_to(contents)) for p in resources.glob("*.dylib")}
+    recorded_libraries = {p for p in hashes if p.endswith(".dylib") and Path(p).parent == Path("Resources")}
+    if not expected or manifest["native_libraries"] != len(expected) or expected != recorded_libraries:
         raise RuntimeError("installed Beta native libraries differ from the release manifest")
+    offline_paths = {str(p.relative_to(contents)) for p in (resources / "OfflineASR").rglob("*") if p.is_file()}
+    recorded_offline = {p for p in hashes if p.startswith("Resources/OfflineASR/")}
+    if offline_paths != recorded_offline:
+        raise RuntimeError("installed Beta offline ASR runtime differs from the release manifest")
     if not {"Info.plist", "MacOS/MiMac"} <= hashes.keys():
         raise RuntimeError("release manifest is missing the installed Beta identity files")
     for name, sha in hashes.items():
@@ -348,12 +354,14 @@ def prepare(args):
         write(directory / "state.json", state)  # Persist process ownership before further probes.
         stage = "freeze"
         source_files = run("git", "-C", ROOT, "ls-files", "-co", "--exclude-standard").splitlines()
+        resources = bundle / "Contents/Resources"
+        native_payloads = [*resources.glob("*.dylib"), *(resources / "OfflineASR").rglob("*")]
         write(directory / "identity.json", {
             "head": run("git", "-C", ROOT, "rev-parse", "HEAD").strip(),
             "dirty": run("git", "-C", ROOT, "status", "--porcelain"),
             "sources": {name: digest(ROOT / name) for name in sorted(set(source_files)) if (ROOT / name).is_file()},
             "bundle": ({"Contents/" + name: sha for name, sha in beta_manifest["sha256"].items()} if beta_manifest_path else
-                       {str(p.relative_to(bundle)): digest(p) for p in [executable, *sorted((bundle / "Contents/Resources").glob("*.dylib"))]}),
+                       {str(p.relative_to(bundle)): digest(p) for p in [executable, *sorted(native_payloads)] if p.is_file()}),
             "app_pid": app_pid, "executable_inode": executable.stat().st_ino,
             "system": run("sw_vers"),
         })

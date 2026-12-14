@@ -46,7 +46,9 @@ func NewClient(config Config) (*Client, error) {
 	}}, nil
 }
 
-func (c *Client) NewSink() *Sink { return &Sink{client: c} }
+func (c *Client) NewSink() *Sink {
+	return &Sink{transcribe: c.transcribe, maxAudioBytes: c.config.MaxAudioBytes}
+}
 
 func (c *Client) transcribe(ctx context.Context, pcm []byte) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.config.Timeout)

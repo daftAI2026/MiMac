@@ -73,7 +73,7 @@ fi
 export CGO_ENABLED=0
 
 python3 script/release_version.py --train "$train" --source-revision "$revision" --preview-revision "$preview_revision" --output "$stage/version.txt"
-script/build_native_settings.sh
+MIMAC_OFFLINE_ASR_ARCH="$arch" script/build_native_settings.sh
 if [[ "$profile" == siri-glass ]]; then
   script/build_voice_overlay.sh siri-required
 else

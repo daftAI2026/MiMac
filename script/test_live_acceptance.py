@@ -39,6 +39,14 @@ class InstalledBetaTests(unittest.TestCase):
             with patch.object(live_acceptance, "run") as run:
                 self.assertEqual(live_acceptance.verify_installed_beta(path, bundle), manifest)
                 run.assert_called_once_with("/usr/bin/codesign", "--verify", "--deep", "--strict", bundle, stderr=live_acceptance.subprocess.STDOUT)
+                offline = contents / "Resources/OfflineASR/lib/libonnxruntime.dylib"
+                offline.parent.mkdir(parents=True)
+                offline.write_bytes(b"frozen offline library")
+                with self.assertRaisesRegex(RuntimeError, "offline ASR runtime differs"):
+                    live_acceptance.verify_installed_beta(path, bundle)
+                manifest["sha256"][str(offline.relative_to(contents))] = live_acceptance.digest(offline)
+                path.write_text(json.dumps(manifest))
+                self.assertEqual(live_acceptance.verify_installed_beta(path, bundle), manifest)
                 (contents / "MacOS/MiMac").write_bytes(b"another build")
                 with self.assertRaisesRegex(RuntimeError, "MacOS/MiMac"):
                     live_acceptance.verify_installed_beta(path, bundle)

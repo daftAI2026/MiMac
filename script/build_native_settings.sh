@@ -98,4 +98,13 @@ done
 
 "$ROOT_DIR/script/build_native_voice_dots.sh"
 
-echo "Built native settings, ATVV, process tap, ready indicator, Apple Speech and voice dot model libraries for darwin-arm64 and darwin-amd64."
+if [[ -n "${MIMAC_OFFLINE_ASR_ARCH:-}" ]]; then
+	case "$MIMAC_OFFLINE_ASR_ARCH" in
+		arm64|amd64) python3 "$ROOT_DIR/script/build_offline_asr.py" --arch "$MIMAC_OFFLINE_ASR_ARCH" ;;
+		*) echo "MIMAC_OFFLINE_ASR_ARCH must be arm64 or amd64" >&2; exit 2 ;;
+	esac
+else
+	python3 "$ROOT_DIR/script/build_offline_asr.py" --arch arm64 --arch amd64
+fi
+
+echo "Built native settings, ATVV, process tap, ready indicator, Apple Speech, voice dot model and offline ASR resources."
