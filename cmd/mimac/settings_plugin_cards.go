@@ -128,8 +128,7 @@ func (s *shell) compactPluginCard(
 						s.pluginReadyMark(c, a)
 					}
 					if recommended {
-						ui.Text(c, "推荐").Role(ui.RoleStatus).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).
-							Border(lineWidth, a.theme.Border).Radius(controlRadius).Padding(0, spaceXS).Shrink(0)
+						settingsCapsuleBadge(c, a, "推荐", "推荐")
 					}
 				})
 				if configure != nil {

@@ -111,6 +111,17 @@ Keep permission refresh journals tied to the same lane, canonical bundle and exe
 
 ## Native first-use acceptance
 
+The ordinary General page lists each permission and its current status, then
+offers one `管理权限…` action. It opens the shared permission guide at the
+first permission that is not granted; when all listed permissions are granted,
+it opens the guide's default overview. The acceptance reader requires those
+status-only rows and exactly one shared action. The action itself does not
+grant access; the guide and macOS handle each authorization separately.
+General rows expose only `已授权` or `未授权`; detailed denied, restricted, and
+unavailable states remain in the guide. The ordinary General AX fixtures in
+`script/fixtures` are owned by `test_permission_acceptance.py` and follow the
+closed AX-node schema read by `permission_acceptance.py`.
+
 To verify a cold re-entry from an already-granted ordinary permission title, use an isolated verification bundle whose three ordinary rows are already granted and give this run a new output directory:
 
 ~~~sh

@@ -1,3 +1,6 @@
+// [INPUT] Workspace page requests, navigation history and current permission capability.
+// [OUTPUT] One workspace route with synchronized native content and scoped Mapping refresh.
+// [POS] Main-thread settings navigation. Update CLAUDE.md.
 package main
 
 import (
@@ -84,9 +87,13 @@ func (s *shell) navigationChanged() {
 	} else {
 		s.closeHistoryPage()
 	}
-	if s.page == pageMappings && s.monitor == nil && !s.deviceReadBusy {
-		s.detectDevice()
+	if s.page == pageMappings {
+		s.refreshMappingPermissions()
+		if s.monitor == nil && !s.deviceReadBusy && !s.deviceNeedsPermission {
+			s.detectDevice()
+		}
 	}
+	s.scheduleMappingPermissionPoll()
 	s.mappingError = ""
 	s.endShortcutRecording()
 	s.syncNavigation()

@@ -1,3 +1,6 @@
+// [INPUT] Mock Seed-ASR transport, persisted configuration and secret store.
+// [OUTPUT] Streaming route behavior and legacy authentication regressions.
+// [POS] Host Seed-ASR tests.
 package main
 
 import (
@@ -93,6 +96,47 @@ func TestVolcASRPluginAndCredentials(t *testing.T) {
 	}
 	if _, err := readVolcASRConfig(path); !errors.Is(err, volcasr.ErrConfig) {
 		t.Fatal("settings accepted a secret field")
+	}
+}
+
+func TestSeedAuthenticationDefaultsAndLegacyFile(t *testing.T) {
+	dir := t.TempDir()
+	emptyStore := func() (secretstore.Store, error) { return speechTestSecrets{}, nil }
+	settings := cloudSpeechSettings{}
+	cfg, err := settings.seedConfigWithStore(dir, emptyStore)
+	if err != nil || cfg.AuthMode != volcasr.AuthAPIKey {
+		t.Fatalf("new Seed mode = %q, error = %v", cfg.AuthMode, err)
+	}
+
+	legacy, err := (volcasr.Config{}).Normalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials := volcasr.Credentials{AppID: "fixture-app", AccessToken: "fixture-token"}
+	secrets := speechTestSecrets{}
+	if err := writeVolcASRCredentials(secrets, legacy, credentials); err != nil {
+		t.Fatal(err)
+	}
+	legacyStore := func() (secretstore.Store, error) { return secrets, nil }
+	cfg, err = settings.seedConfigWithStore(dir, legacyStore)
+	if err != nil || cfg.AuthMode != volcasr.AuthLegacy {
+		t.Fatalf("keychain-only Seed mode = %q, error = %v", cfg.AuthMode, err)
+	}
+	path := filepath.Join(dir, volcASRSettingsFilename)
+	if err := os.WriteFile(path, []byte(`{"resource_id":"legacy-resource"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = settings.seedConfigWithStore(dir, emptyStore)
+	if err != nil || cfg.AuthMode != volcasr.AuthLegacy || cfg.ResourceID != "legacy-resource" {
+		t.Fatalf("existing Seed settings = %+v, error = %v", cfg, err)
+	}
+	if got, err := readVolcASRCredentials(secrets, cfg); err != nil || got != credentials {
+		t.Fatal("historical mode lost its original credential account")
+	}
+	settings.Seed = &volcasr.Config{ResourceID: "combined-resource"}
+	cfg, err = settings.seedConfigWithStore(dir, emptyStore)
+	if err != nil || cfg.AuthMode != volcasr.AuthLegacy || cfg.ResourceID != "combined-resource" {
+		t.Fatalf("existing combined Seed settings = %+v, error = %v", cfg, err)
 	}
 }
 

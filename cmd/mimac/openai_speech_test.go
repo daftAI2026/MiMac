@@ -1,3 +1,6 @@
+// [INPUT] Batch provider configuration, fake requests and transcript targets.
+// [OUTPUT] Batch transcription and owned-delivery regressions.
+// [POS] Host batch cloud speech tests.
 package main
 
 import (
@@ -226,7 +229,9 @@ func TestOpenAISpeechRouteDeliversFinalAndSettlesHistory(t *testing.T) {
 			p := s.beginHistoryPress(token)
 			receipt := audiosession.Completion{Event: bridge.SourceDrained(token), SourceFinished: true,
 				Transcript: &audiosession.Transcript{Token: token, Text: value}}
-			delivery, err := s.finishDictationOutput(token, p, receipt, route.DeliverTranscript)
+			delivery, err := s.finishDictationOutput(token, p, receipt, func(token bridge.SessionToken, text string) (bool, error) {
+				return false, route.DeliverTranscript(token, text)
+			})
 			if err != nil || len(initial.inserted()) != 0 {
 				t.Fatalf("delivery=%v, err=%v, initial=%v", delivery, err, initial.inserted())
 			}

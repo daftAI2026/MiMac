@@ -146,7 +146,7 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 			}
 		})
 	})
-	settingsListGroup(c, a, rows...)
+	settingsListGroup(c, a, rows...).Role(ui.RoleGroup).Label("离线模型详情")
 }
 
 func readImportedLocalASRManifest(path, modelID string) (localasr.Manifest, []byte, bool) {

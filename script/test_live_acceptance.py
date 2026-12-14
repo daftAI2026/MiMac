@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [INPUT] Mock fixed bundles, permission snapshots and run reports.
+# [OUTPUT] Acceptance preflight, ownership and cleanup regressions.
+# [POS] Live voice acceptance runner tests.
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -279,6 +282,25 @@ class AcceptanceTests(unittest.TestCase):
         ]}
         with self.assertRaisesRegex(RuntimeError, "需要输入监控权限"):
             live_acceptance.check_permission_snapshot(snapshot)
+
+    def test_mapping_permission_gate_checks_before_enabling_remote(self):
+        blocked = {"status": "ok", "nodes": [
+            {"role": "AXButton", "title": "打开设置"},
+            {"role": "AXGroup", "description": "需要辅助功能权限"},
+        ]}
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            live_acceptance, "run", return_value=json.dumps(blocked)
+        ) as ax:
+            evidence = Path(directory) / "permission-check.json"
+            with self.assertRaisesRegex(RuntimeError, "需要辅助功能权限"):
+                live_acceptance.enable_mapping_remote("probe", 42, evidence)
+            ax.assert_called_once_with("probe", 42, "snapshot", timeout=8)
+            self.assertEqual(json.loads(evidence.read_text()), blocked)
+            ready = {"status": "ok", "nodes": [{"role": "AXButton", "title": "启用遥控器"}]}
+            ax.reset_mock()
+            ax.side_effect = [json.dumps(ready), "{}", json.dumps(ready)]
+            live_acceptance.enable_mapping_remote("probe", 42, evidence)
+            self.assertEqual([call.args[2] for call in ax.call_args_list], ["snapshot", "press", "snapshot"])
 
     def test_quit_marker_prevents_a_second_signal_after_interruption(self):
         with tempfile.TemporaryDirectory() as directory, patch("live_acceptance.os.kill") as kill:

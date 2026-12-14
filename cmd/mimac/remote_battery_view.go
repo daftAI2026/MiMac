@@ -1,3 +1,6 @@
+// [INPUT] Selected device battery capability and last confirmed percentage.
+// [OUTPUT] A stable-width battery indicator for Mapping or the device guide.
+// [POS] Workspace device battery rendering. Update CLAUDE.md with this contract.
 package main
 
 import (
@@ -7,7 +10,7 @@ import (
 	"mimac.local/mimac/internal/platform/statuscolor"
 )
 
-func (s *shell) remoteBatteryIndicator(c *ui.Context, a appearance) {
+func (s *shell) remoteBatteryIndicator(c *ui.Context, a appearance, valueAlignment ui.Align) {
 	if s.activeDevicePlugin().ReadBattery == nil {
 		return
 	}
@@ -33,7 +36,7 @@ func (s *shell) remoteBatteryIndicator(c *ui.Context, a appearance) {
 				ui.Image(c, icon).Fill().Fit(ui.Contain)
 			}
 		})
-		ui.Text(c, value).Width(valueWidth).SingleLine().FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Label("遥控器电量 " + value)
+		ui.Text(c, value).Width(valueWidth).TextAlign(valueAlignment).SingleLine().FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Label("遥控器电量 " + value)
 	})
 }
 

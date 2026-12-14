@@ -1,3 +1,6 @@
+// [INPUT] Fake Apple Speech streams and transcript targets.
+// [OUTPUT] Route transcript and owned-delivery assertions.
+// [POS] Host Apple Speech transcript tests.
 package main
 
 import (
@@ -33,7 +36,7 @@ func TestAudioHostReportsFinalTextFailureWithoutRetry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			host, tasks, source, sink, _ := newTranscriptAudioHost(t, nil)
 			calls := 0
-			host.audioSession.deliver = func(bridge.SessionToken, string) error { calls++; return tc.err }
+			host.audioSession.deliver = func(bridge.SessionToken, string) (bool, error) { calls++; return false, tc.err }
 			press, _ := beginTranscriptAudioSession(t, host)
 			runHostTask(t, tasks)
 			waitHostSignal(t, source.reading)
@@ -106,14 +109,14 @@ func TestDictationIndicatorReflectsFinalDelivery(t *testing.T) {
 		{"inserted", "测试", nil, []bool{false}, ""},
 		{"no_editor", "测试", textoutput.ErrNoInsertionTarget, nil, "测试"},
 		{"no_speech", "", nil, nil, ""},
-		{"insertion_failed", "测试", textoutput.ErrPermissionDenied, []bool{true}, ""},
+		{"insertion_failed", "测试", textoutput.ErrPermissionDenied, []bool{true}, "测试"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host, tasks, source, sink, _ := newTranscriptAudioHost(t, nil)
 			indicator := &transcriptIndicatorProbe{}
 			host.voiceOverlay.view = indicator
 			sink.text = tc.text
-			host.audioSession.deliver = func(bridge.SessionToken, string) error { return tc.deliveryErr }
+			host.audioSession.deliver = func(bridge.SessionToken, string) (bool, error) { return false, tc.deliveryErr }
 			press, _ := beginTranscriptAudioSession(t, host)
 			runHostTask(t, tasks)
 			waitHostSignal(t, source.reading)
@@ -129,8 +132,12 @@ func TestDictationIndicatorReflectsFinalDelivery(t *testing.T) {
 			if host.uninsertedDictation != tc.wantSaved || host.coordinator.core.Snapshot().HasSession {
 				t.Error("dictation failed to retire with the expected recoverable text")
 			}
-			if tc.wantSaved != "" && host.report.AudioError != "" {
+			if tc.name == "no_editor" && host.report.AudioError != "" {
 				t.Error("dictation without an editor reported an audio error")
+			}
+			if tc.name == "insertion_failed" && (!host.outputNeedsPermission ||
+				host.voiceStartBlocked != "请允许辅助功能权限" || host.report.AudioError == "") {
+				t.Error("blocked permission write lost its prompt or permission state")
 			}
 		})
 	}
@@ -527,7 +534,9 @@ func TestAppleRoutePartialRecognizerFailureReopensWithFreshTarget(t *testing.T) 
 	host.audioResourcesReady = route.Ready
 	host.audioResourcesBeforeStart = route.BeforeStart
 	host.audioResourcesClose = route.Close
-	host.audioResourcesDeliver = route.DeliverTranscript
+	host.audioResourcesDeliver = func(token bridge.SessionToken, text string) (bool, error) {
+		return false, route.DeliverTranscript(token, text)
+	}
 	t.Cleanup(func() {
 		releaseFirst()
 		if host.audioSession != nil {
@@ -744,11 +753,11 @@ type transcriptDeliveryRecorder struct {
 	entriesList []transcriptDelivery
 }
 
-func (r *transcriptDeliveryRecorder) deliver(token bridge.SessionToken, text string) error {
+func (r *transcriptDeliveryRecorder) deliver(token bridge.SessionToken, text string) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.entriesList = append(r.entriesList, transcriptDelivery{token: token, text: text})
-	return nil
+	return false, nil
 }
 
 func (r *transcriptDeliveryRecorder) entries() []transcriptDelivery {

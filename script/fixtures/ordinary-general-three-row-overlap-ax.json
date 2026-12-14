@@ -4,14 +4,24 @@
     "title": "MiMac Dev 系统权限",
     "root_window_index": 0,
     "root_window_title": "MiMac Dev 系统权限",
-    "bounds": {"x": 960, "y": 178, "width": 500, "height": 420}
+    "bounds": {
+      "x": 960,
+      "y": 178,
+      "width": 500,
+      "height": 420
+    }
   },
   {
     "role": "AXWindow",
     "title": "MiMac Dev",
     "root_window_index": 1,
     "root_window_title": "MiMac Dev",
-    "bounds": {"x": 510, "y": 128, "width": 900, "height": 680}
+    "bounds": {
+      "x": 510,
+      "y": 128,
+      "width": 900,
+      "height": 680
+    }
   },
   {
     "role": "AXButton",
@@ -19,7 +29,12 @@
     "root_window_index": 0,
     "root_window_title": "MiMac Dev 系统权限",
     "enabled": true,
-    "bounds": {"x": 1039.5, "y": 404.5, "width": 300, "height": 18}
+    "bounds": {
+      "x": 1039.5,
+      "y": 404.5,
+      "width": 300,
+      "height": 18
+    }
   },
   {
     "role": "AXButton",
@@ -27,7 +42,12 @@
     "root_window_index": 0,
     "root_window_title": "MiMac Dev 系统权限",
     "enabled": true,
-    "bounds": {"x": 1363.5, "y": 410, "width": 64, "height": 24}
+    "bounds": {
+      "x": 1363.5,
+      "y": 410,
+      "width": 64,
+      "height": 24
+    }
   },
   {
     "role": "AXButton",
@@ -35,7 +55,12 @@
     "root_window_index": 0,
     "root_window_title": "MiMac Dev 系统权限",
     "enabled": true,
-    "bounds": {"x": 1039.5, "y": 466.310546875, "width": 300, "height": 18}
+    "bounds": {
+      "x": 1039.5,
+      "y": 466.310546875,
+      "width": 300,
+      "height": 18
+    }
   },
   {
     "role": "AXButton",
@@ -43,7 +68,12 @@
     "root_window_index": 0,
     "root_window_title": "MiMac Dev 系统权限",
     "enabled": true,
-    "bounds": {"x": 1363.5, "y": 471.810546875, "width": 64, "height": 24}
+    "bounds": {
+      "x": 1363.5,
+      "y": 471.810546875,
+      "width": 64,
+      "height": 24
+    }
   },
   {
     "role": "AXButton",
@@ -51,7 +81,12 @@
     "root_window_index": 0,
     "root_window_title": "MiMac Dev 系统权限",
     "enabled": true,
-    "bounds": {"x": 1039.5, "y": 528.12109375, "width": 300, "height": 18}
+    "bounds": {
+      "x": 1039.5,
+      "y": 528.12109375,
+      "width": 300,
+      "height": 18
+    }
   },
   {
     "role": "AXStaticText",
@@ -60,15 +95,12 @@
     "root_window_index": 0,
     "root_window_title": "MiMac Dev 系统权限",
     "enabled": true,
-    "bounds": {"x": 1382.7451171875, "y": 538.5546875, "width": 35.75486373901367, "height": 14.1328125}
-  },
-  {
-    "role": "AXButton",
-    "description": "管理输入监控",
-    "root_window_index": 1,
-    "root_window_title": "MiMac Dev",
-    "enabled": true,
-    "bounds": {"x": 1319.5, "y": 519.5, "width": 60.5, "height": 24}
+    "bounds": {
+      "x": 1382.7451171875,
+      "y": 538.5546875,
+      "width": 35.75486373901367,
+      "height": 14.1328125
+    }
   },
   {
     "role": "AXStaticText",
@@ -76,15 +108,12 @@
     "root_window_index": 1,
     "root_window_title": "MiMac Dev",
     "enabled": true,
-    "bounds": {"x": 1268.5, "y": 523.5, "width": 39, "height": 16}
-  },
-  {
-    "role": "AXButton",
-    "description": "管理设备控制和数据访问",
-    "root_window_index": 1,
-    "root_window_title": "MiMac Dev",
-    "enabled": true,
-    "bounds": {"x": 1319.5, "y": 560.5, "width": 60.5, "height": 24}
+    "bounds": {
+      "x": 1268.5,
+      "y": 523.5,
+      "width": 39,
+      "height": 16
+    }
   },
   {
     "role": "AXStaticText",
@@ -92,15 +121,12 @@
     "root_window_index": 1,
     "root_window_title": "MiMac Dev",
     "enabled": true,
-    "bounds": {"x": 1268.5, "y": 564.5, "width": 39, "height": 16}
-  },
-  {
-    "role": "AXButton",
-    "description": "管理蓝牙",
-    "root_window_index": 1,
-    "root_window_title": "MiMac Dev",
-    "enabled": true,
-    "bounds": {"x": 1319.5, "y": 601.5, "width": 60.5, "height": 24}
+    "bounds": {
+      "x": 1268.5,
+      "y": 564.5,
+      "width": 39,
+      "height": 16
+    }
   },
   {
     "role": "AXStaticText",
@@ -108,6 +134,71 @@
     "root_window_index": 1,
     "root_window_title": "MiMac Dev",
     "enabled": true,
-    "bounds": {"x": 1244, "y": 605.375, "width": 63.5, "height": 16.125}
+    "bounds": {
+      "x": 1244,
+      "y": 605.375,
+      "width": 63.5,
+      "height": 16.125
+    }
+  },
+  {
+    "role": "AXStaticText",
+    "title": "输入监控",
+    "value": null,
+    "description": null,
+    "root_window_index": 1,
+    "root_window_title": "MiMac Dev",
+    "enabled": true,
+    "bounds": {
+      "x": 530,
+      "y": 519.5,
+      "width": 220,
+      "height": 20
+    }
+  },
+  {
+    "role": "AXStaticText",
+    "title": "设备控制和数据访问",
+    "value": null,
+    "description": null,
+    "root_window_index": 1,
+    "root_window_title": "MiMac Dev",
+    "enabled": true,
+    "bounds": {
+      "x": 530,
+      "y": 560.5,
+      "width": 220,
+      "height": 20
+    }
+  },
+  {
+    "role": "AXStaticText",
+    "title": "蓝牙",
+    "value": null,
+    "description": null,
+    "root_window_index": 1,
+    "root_window_title": "MiMac Dev",
+    "enabled": true,
+    "bounds": {
+      "x": 530,
+      "y": 601.5,
+      "width": 220,
+      "height": 20
+    }
+  },
+  {
+    "role": "AXButton",
+    "title": null,
+    "value": null,
+    "description": "管理权限…",
+    "root_window_index": 1,
+    "root_window_title": "MiMac Dev",
+    "enabled": true,
+    "bounds": {
+      "x": 1280,
+      "y": 642,
+      "width": 120,
+      "height": 24
+    }
   }
 ]

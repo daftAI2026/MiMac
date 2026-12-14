@@ -388,27 +388,9 @@ func (s *shell) localASRCatalog(c *ui.Context, a appearance) {
 	})
 }
 
-var featuredOfflineModelOrder = [...]string{
-	"qwen3-asr-0-6b", "sherpa-firered-asr2-ctc", "whisper-medium", "sherpa-parakeet-tdt-v3",
-}
-
 func sortLocalASRModels(models []voicetools.ModelChoice) {
-	priority := func(model voicetools.ModelChoice) (int, int) {
-		if model.Ready || model.Imported {
-			return 0, 0
-		}
-		if index := slices.Index(featuredOfflineModelOrder[:], model.ID); index >= 0 {
-			return 1, index
-		}
-		return 2, 0
-	}
 	slices.SortStableFunc(models, func(left, right voicetools.ModelChoice) int {
-		leftRank, leftOrder := priority(left)
-		rightRank, rightOrder := priority(right)
-		if leftRank != rightRank {
-			return leftRank - rightRank
-		}
-		return leftOrder - rightOrder
+		return strings.Compare(strings.ToLower(left.Name), strings.ToLower(right.Name))
 	})
 }
 

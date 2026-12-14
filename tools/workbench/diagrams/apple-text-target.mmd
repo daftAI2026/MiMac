@@ -5,10 +5,12 @@ flowchart TD
     pendingTarget -->|Prepare 绑定同一 SessionToken| tokenLease["按 token 保留 target lease"]
     press -.->|新按键仅替换未绑定 pending；已绑定 token 的记录状态独立保留| pendingTarget
     audio --> preview["按会话更新临时字幕"]
-    audio -->|TranscriptSink 返回带同一 Token 与 Text 的 Transcript| final["正常完成通路取得模型定稿"]
+    audio -->|TranscriptSink 返回带同一 Token 与 Text 的 Transcript| final["本机、Apple、云端等共享定稿目标绑定"]
     hexFinal["流式终态回执合并；首个正文与目标固定"] -->|首收或相同重报| final
     hexFinal -->|发布前发现正文冲突| finalConflict["结束本轮并报告错误"]
-    final --> capture["直连识别器 在整句就绪时绑定前台字段与可用选区"]
+    final --> capture["共享直连投递在整句就绪时绑定前台字段与可用选区"]
+    capture -->|未取得目标| captureReceipt["保留目标捕获失败的类型，供共享结算反馈"]
+    captureReceipt --> pending
     capture --> tokenLease
     tokenLease -->|finishAudioPress 核对 token 仍在当前 draining 会话| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
     deliver -->|原生路由可用| insert["复核字段与选区；一次原生写入"]
@@ -21,6 +23,7 @@ flowchart TD
     paste -->|发送前失败且仍持有租约| restore
     restore --> receipt["写前阻断 / 已发未确认 / 确认落字 / 还原失败"]
     receipt --> cleanup
+    receipt --> deliveryTrace["记录捕获／投递阶段与固定错误码，不写正文"]
     deliver -->|无可写目标| pending["菜单栏保留一句，用户可主动复制"]
     insert -->|写前目标已变| pending
     insert -->|AXSelectedText 已请求| checkAX["读回同一字段的 UTF-16 长度与替换范围"]

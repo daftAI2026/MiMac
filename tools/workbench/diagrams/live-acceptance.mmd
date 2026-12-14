@@ -8,9 +8,10 @@ flowchart TD
     dev --> identity
     installed --> identity
     identity --> native["冻结诊断源码，构建独立夹具"]
-    native --> route["在按键映射启用遥控器并核对当次连接"]
-    route --> permission["记录精确权限拒绝；固定身份恢复"]
-    permission --> idle["实际目标 PID、Bundle 与空闲"]
+    native --> permission["读取按键映射权限快照"]
+    permission -->|能启用| route["启用遥控器，重查权限与当次连接"]
+    permission -->|缺权限| blocked
+    route --> idle["实际目标 PID、Bundle 与空闲"]
     idle --> client["原生文本窗口 prepare 握手"]
     client --> focus["单一写者采样焦点、前台、输入法"]
     client --> targetWatch["独立目标观察：查询起止与真实结果；不复用旧值"]

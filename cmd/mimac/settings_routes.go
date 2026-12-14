@@ -1,3 +1,6 @@
+// [INPUT] Workspace menu commands and the Key Mapping permission action.
+// [OUTPUT] Settings page navigation and a new scroll request for the General permission section.
+// [POS] Main-thread workspace route entry points. Update CLAUDE.md with this contract.
 package main
 
 import "github.com/egoist/mygo"
@@ -32,6 +35,14 @@ func (s *shell) applicationMenu() *mygo.Menu {
 		}},
 		{Role: mygo.RoleFileMenu}, {Role: mygo.RoleEditMenu}, {Role: mygo.RoleViewMenu}, {Role: mygo.RoleWindowMenu},
 	})
+}
+
+func (s *shell) openWorkspacePermissions() {
+	if s.closing {
+		return
+	}
+	s.permissionScrollRequest++
+	s.navigate(pageGeneral)
 }
 
 func (s *shell) focusWorkspacePage(page settingsPage) {

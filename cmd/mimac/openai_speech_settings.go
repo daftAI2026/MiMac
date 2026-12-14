@@ -1,3 +1,6 @@
+// [INPUT] Current cloud settings, temporary credentials and connection test results.
+// [OUTPUT] Provider-specific fields and explicit save or test actions.
+// [POS] Cloud speech configuration draft shared by provider modals. Update CLAUDE.md.
 package main
 
 import (
@@ -24,6 +27,9 @@ type openAISpeechSettingsDraft struct {
 	customModel       bool
 	providerLocked    bool
 	revealSecret      bool
+	probe             *cloudSpeechProbe
+	probeStatus       string
+	probeFailed       bool
 }
 
 func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceTool) {
@@ -39,6 +45,7 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 		(requested != nil && (!s.openAISpeechDraft.providerLocked || s.openAISpeechDraft.editing.provider.vendor() != requested.vendor())) ||
 		(requested == nil && s.openAISpeechDraft != nil && s.openAISpeechDraft.providerLocked)
 	if resetDraft {
+		s.clearOpenAISpeechDraft()
 		path, err := hostDataPath(cloudSpeechSettingsFilename)
 		if err == nil {
 			var settings cloudSpeechSettings
@@ -66,7 +73,8 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 		}
 	}
 	draft := s.openAISpeechDraft
-	busy := tool.busy || s.toolLoadFailed || s.speechConfigurationBusy()
+	busy := tool.busy || s.toolLoadFailed || s.speechConfigurationBusy() || draft.probe != nil
+	prior, priorKey, priorCredentials := draft.editing, draft.key, draft.credentials
 	provider := draft.editing.provider
 	seed := provider == seedProvider
 	var indicator *ui.Bitmap
@@ -129,7 +137,7 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 				if current == volcasr.AuthAPIKey {
 					label = "新版 API Key"
 				}
-				appMenuButton(c, a, label, busy, indicator, func(menu *ui.Menu) {
+				settingsMenuAccessory(c, a, label, "选择鉴权方式", busy, indicator, func(menu *ui.Menu) {
 					for _, choice := range []struct {
 						label string
 						mode  volcasr.AuthMode
@@ -142,7 +150,7 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 							c.Invalidate()
 						}
 					}
-				}).Label("选择鉴权方式").FillWidth()
+				})
 			})
 			if draft.editing.seed.AuthMode == volcasr.AuthAPIKey {
 				s.transcriptCredentialRow(c, a, "API 密钥", "豆包语音 API Key", &draft.credentials.APIKey,
@@ -163,6 +171,9 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 				draft.revealSecret, func() { draft.revealSecret = !draft.revealSecret }, provider.apiKeyURL, busy)
 		}
 	})
+	if prior != draft.editing || priorKey != draft.key || priorCredentials != draft.credentials {
+		draft.probeStatus, draft.probeFailed = "", false
+	}
 	if provider.dashScope() {
 		ui.Text(c, "百炼 API Key 须与接口同地域。也可填该地域的工作空间地址。").
 			FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Margin(0, settingsRowInset)
@@ -214,7 +225,7 @@ func transcriptModel(c *ui.Context, a appearance, title, field, placeholder stri
 		sectionLine(c, a)
 	}
 	transcriptRow(c, a, title, func() {
-		appMenuButton(c, a, buttonLabel, busy, indicator, func(menu *ui.Menu) {
+		settingsMenuAccessory(c, a, buttonLabel, "选择识别模型", busy, indicator, func(menu *ui.Menu) {
 			if provider.dashScope() {
 				for _, family := range []speechProvider{qwenProvider, funASRProvider} {
 					option := family.models()[0]
@@ -242,7 +253,7 @@ func transcriptModel(c *ui.Context, a appearance, title, field, placeholder stri
 				draft.customModel = true
 				c.Invalidate()
 			}
-		}).Label("选择识别模型").FillWidth()
+		})
 	})
 	if current.id == "" {
 		transcriptField(c, a, field, placeholder, value, 256, false, busy)
@@ -251,9 +262,7 @@ func transcriptModel(c *ui.Context, a appearance, title, field, placeholder stri
 
 func transcriptDescription(c *ui.Context, a appearance, label, value string) {
 	sectionLine(c, a)
-	transcriptRow(c, a, label, func() {
-		ui.Text(c, value).FontSize(a.fonts.body).FillWidth().MinWidth(0)
-	})
+	settingsValueRow(c, &a.theme, a.fonts.body, label, value)
 }
 
 func dashScopeRegionSettings(c *ui.Context, a appearance, provider speechProvider, endpoint *string, busy bool, indicator *ui.Bitmap) {
@@ -264,14 +273,14 @@ func dashScopeRegionSettings(c *ui.Context, a appearance, provider speechProvide
 	region := dashScopeRegion(*endpoint)
 	sectionLine(c, a)
 	transcriptRow(c, a, "接口地域", func() {
-		appMenuButton(c, a, region, busy, indicator, func(menu *ui.Menu) {
+		settingsMenuAccessory(c, a, region, "选择接口地域", busy, indicator, func(menu *ui.Menu) {
 			for _, option := range regions {
 				if menu.Item(option).Checked(option == region).Chosen() && option != region && !busy {
 					*endpoint = provider.dashScopeEndpoint(option)
 					c.Invalidate()
 				}
 			}
-		}).Label("选择接口地域").FillWidth()
+		})
 	})
 }
 
@@ -283,10 +292,7 @@ func transcriptGroup(c *ui.Context, a appearance, title string, render func()) {
 }
 
 func transcriptRow(c *ui.Context, a appearance, label string, control func()) {
-	ui.Row(c).FillWidth().MinHeight(settingsRowHeight).AlignItems(ui.Center).Gap(spaceMD).Children(func() {
-		ui.Text(c, label).FontSize(a.fonts.body).Width(labelColumnWidth).Shrink(0)
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(spaceXS, 0).Children(control)
-	})
+	settingsFormRow(c, a, label, control)
 }
 
 func transcriptField(c *ui.Context, a appearance, label, placeholder string, value *string, limit int, protected, disabled bool) {
@@ -349,13 +355,12 @@ func (d *openAISpeechSettingsDraft) destinationChanged() bool {
 		d.editing.seed.AuthMode != d.original.seed.AuthMode
 }
 
-func (d *openAISpeechSettingsDraft) prepareSave() (cloudSpeechSettings, cloudSpeechSelection, string, string, error) {
-	next, selection := d.settings, d.editing
-	next.Provider = selection.provider.key
+func (d *openAISpeechSettingsDraft) validatedSelection() (cloudSpeechSelection, string, string, error) {
+	selection := d.editing
 	if selection.provider == seedProvider {
 		cfg, err := selection.seed.Normalize()
 		if err != nil {
-			return next, selection, "", "", err
+			return selection, "", "", err
 		}
 		value := ""
 		if d.credentials != (volcasr.Credentials{}) {
@@ -363,15 +368,15 @@ func (d *openAISpeechSettingsDraft) prepareSave() (cloudSpeechSettings, cloudSpe
 				AccessToken: strings.TrimSpace(d.credentials.AccessToken), APIKey: strings.TrimSpace(d.credentials.APIKey)}
 			value, err = volcASRCredentialValue(cfg.AuthMode, credentials)
 			if err != nil {
-				return next, selection, "", "", err
+				return selection, "", "", err
 			}
 		}
-		next.Seed, selection.seed = &cfg, cfg
-		return next, selection, volcASRAccount(cfg), value, nil
+		selection.seed = cfg
+		return selection, volcASRAccount(cfg), value, nil
 	}
 	cfg, err := selection.batch.Normalize()
 	if err != nil || strings.TrimSpace(selection.batch.BaseURL) == "" || strings.TrimSpace(selection.batch.Model) == "" {
-		return next, selection, "", "", openaispeech.ErrInvalidConfig
+		return selection, "", "", openaispeech.ErrInvalidConfig
 	}
 	if d.destinationChanged() {
 		cfg.UseForDictationFallback = false
@@ -384,14 +389,29 @@ func (d *openAISpeechSettingsDraft) prepareSave() (cloudSpeechSettings, cloudSpe
 	}
 	value := strings.TrimSpace(d.key)
 	if d.key != "" && (value == "" || !openaispeech.ValidAPIKey(value)) {
-		return next, selection, "", "", errCloudSpeechCredentialWrite
+		return selection, "", "", errCloudSpeechCredentialWrite
 	}
-	next.Batch = maps.Clone(next.Batch)
-	if next.Batch == nil {
-		next.Batch = make(map[string]openaispeech.Config)
+	selection.batch = cfg
+	return selection, openAISpeechAccount(cfg), value, nil
+}
+
+func (d *openAISpeechSettingsDraft) prepareSave() (cloudSpeechSettings, cloudSpeechSelection, string, string, error) {
+	next := d.settings
+	selection, account, value, err := d.validatedSelection()
+	if err != nil {
+		return next, selection, "", "", err
 	}
-	next.Batch[next.Provider], selection.batch = cfg, cfg
-	return next, selection, openAISpeechAccount(cfg), value, nil
+	next.Provider = selection.provider.key
+	if selection.provider == seedProvider {
+		next.Seed = &selection.seed
+	} else {
+		next.Batch = maps.Clone(next.Batch)
+		if next.Batch == nil {
+			next.Batch = make(map[string]openaispeech.Config)
+		}
+		next.Batch[next.Provider] = selection.batch
+	}
+	return next, selection, account, value, nil
 }
 
 func (s *shell) updateCloudSpeech(tool *voiceTool, draft *openAISpeechSettingsDraft, remove bool) {
@@ -504,6 +524,10 @@ func (s *shell) finishCloudSpeechSave(tool *voiceTool, draft *openAISpeechSettin
 
 func (s *shell) clearOpenAISpeechDraft() {
 	if s.openAISpeechDraft != nil {
+		if probe := s.openAISpeechDraft.probe; probe != nil {
+			probe.cancel()
+			s.openAISpeechDraft.probe = nil
+		}
 		s.openAISpeechDraft.key = ""
 		s.openAISpeechDraft.credentials = volcasr.Credentials{}
 		s.openAISpeechDraft = nil

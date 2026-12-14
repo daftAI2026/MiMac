@@ -38,6 +38,8 @@ flowchart LR
     shell -->|设备名下方显示电量| battery["当前设备插件按需读取已连接遥控器的电池值"]
     battery -->|已有授权且读到有效百分比| ui
     shell --> keys
+    ui -->|测试连接| cloudProbe["当次云端草稿，短时探测<br/>关闭弹窗取消，只返回分类结果"]
+    cloudProbe -->|复用对应协议适配器| cloudPresets
     shell --> routeFactory
     routeFactory --> routeOwner
     routeFactory --> contracts["Apple / Hex / 豆包 / WeType 适配器\n按工具处理身份、输入源与偏好协议"]
@@ -71,6 +73,7 @@ flowchart LR
     shell --> settlement
     routeOwner -->|直连草稿与定稿或外部编辑器回执| settlement
     settlement -->|DeliverySink 单次请求| text
+    text --> deliveryTrace["按 SessionToken 记录捕获与投递阶段、错误码和原生回执"]
     settlement --> history
     text -->|无可写目标| recover["菜单栏可复制一条未写入的结果"]
     settlement -->|当前令牌的确认正文和草稿| interim["会话绑定的点阵字幕"]

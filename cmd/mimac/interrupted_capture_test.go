@@ -1,3 +1,6 @@
+// [INPUT] Interrupted audio sessions and retained completions.
+// [OUTPUT] Cancellation and stale completion isolation assertions.
+// [POS] Host interrupted-capture tests.
 package main
 
 import (
@@ -31,9 +34,9 @@ func verifyInterruptedCapture(t *testing.T, fault error) {
 		}
 		r.Observer = &captureObserver{consumed: consumed}
 	})
-	host.audioSession.deliver = func(bridge.SessionToken, string) error {
+	host.audioSession.deliver = func(bridge.SessionToken, string) (bool, error) {
 		t.Fatal("interrupted press tried to write to the editor")
-		return nil
+		return false, nil
 	}
 	press, token := beginTranscriptAudioSession(t, host)
 	runHostTask(t, tasks)

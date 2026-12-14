@@ -204,6 +204,47 @@ func TestMappingVoiceChoicesExposeConcreteConfiguredCloudAndReadyLocalModels(t *
 	}
 }
 
+func TestMappingVoiceChoicesSortReadyLocalModelsByCaseInsensitiveName(t *testing.T) {
+	local := &voiceTool{id: localASRToolID, name: "本机离线语音识别", active: true, snapshot: voicetools.Snapshot{
+		State: voicetools.Ready,
+		Models: []voicetools.ModelChoice{
+			{ID: "qwen3-asr-0-6b", Name: "qwen3-ASR 0.6B", Ready: true},
+			{ID: "sherpa-parakeet-tdt-v3", Name: "Parakeet TDT 0.6B v3", Ready: true},
+			{ID: "sherpa-firered-asr2-ctc", Name: "FireRedASR2 CTC", Ready: true},
+			{ID: "qwen3-asr-1-7b", Name: "Qwen3-ASR 1.7B", Ready: true},
+			{ID: "sherpa-sensevoice-small", Name: "SenseVoiceSmall", Ready: true},
+			{ID: "whisper-tiny", Name: "whisper tiny", Ready: true},
+			{ID: "whisper-medium", Name: "Whisper medium", Ready: true},
+			{ID: "sherpa-paraformer-zh", Name: "paraformer 中文", Ready: true},
+			{ID: "not-ready", Name: "Aardvark not ready"},
+		},
+	}}
+	apple := &voiceTool{id: appleSpeechToolID, name: "Apple 语音识别", kind: voiceRecognition, active: true,
+		snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{local, apple}}}
+
+	choices := s.mappingVoiceChoices(s.tools)
+	got := make([]string, len(choices))
+	for i, choice := range choices {
+		got[i] = choice.label
+	}
+	want := []string{
+		"FireRedASR2 CTC", "paraformer 中文", "Parakeet TDT 0.6B v3", "qwen3-ASR 0.6B",
+		"Qwen3-ASR 1.7B", "SenseVoiceSmall", "Whisper medium", "whisper tiny", "Apple 语音识别",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("mapping voice choices = %q, want %q", got, want)
+	}
+
+	view := mappingVoiceSelectionTester(s, s.tools)
+	if err := view.Click("选择语音工具"); err != nil {
+		t.Fatal(err)
+	}
+	if got := view.Menu(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Key Mapping voice menu = %q, want %q", got, want)
+	}
+}
+
 func TestMappingVoicePickerKeepsReadyLocalRecognizerLabelDuringRouteRetirement(t *testing.T) {
 	local := &voiceTool{id: localASRToolID, name: "本机离线语音识别", active: true, snapshot: voicetools.Snapshot{
 		State: voicetools.Ready, ModelID: "fixture-model", Source: "Imported recognizer display name",

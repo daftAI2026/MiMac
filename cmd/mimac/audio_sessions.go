@@ -1,3 +1,6 @@
+// [INPUT] Device presses, configured routes and audio engine completions.
+// [OUTPUT] Shared audio-session state and final transcript delivery hooks.
+// [POS] Host audio controller wiring.
 package main
 
 import (
@@ -48,7 +51,7 @@ type audioSessionHost struct {
 	prepareMu           sync.Mutex
 	interruptedFocus    interruptedFocusWatch
 	runtime             *audiosession.Runtime
-	deliver             func(bridge.SessionToken, string) error
+	deliver             func(bridge.SessionToken, string) (bool, error)
 	connection          *liveAudioConnection
 	cancel              context.CancelFunc
 	closeResources      func(context.Context) error
@@ -392,6 +395,13 @@ func directTextDeliveryPrompt(err error) string {
 		return "请允许辅助功能权限"
 	case errors.Is(err, textoutput.ErrSecureInput):
 		return "请退出密码输入后重试"
+	case errors.Is(err, textoutput.ErrNoInsertionTarget), errors.Is(err, textoutput.ErrNoFrontmostApp),
+		errors.Is(err, textoutput.ErrNoFocusedElement):
+		return "请将输入焦点放在可编辑位置后重试"
+	case errors.Is(err, textoutput.ErrNotEditable):
+		return "当前输入框不可编辑"
+	case errors.Is(err, textoutput.ErrUnsupportedTarget), errors.Is(err, textoutput.ErrInvalidTarget):
+		return "当前输入位置暂不可用"
 	case errors.Is(err, textoutput.ErrUnsupportedText):
 		return "此输入框不支持多行或控制字符"
 	case errors.Is(err, textoutput.ErrTargetChanged):

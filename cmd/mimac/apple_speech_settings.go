@@ -1,3 +1,6 @@
+// [INPUT] Apple Speech capabilities and settings selections.
+// [OUTPUT] Grouped settings controls and language asset actions.
+// [POS] Host Apple Speech configuration modal.
 package main
 
 import (
@@ -205,8 +208,13 @@ func (s *shell) appleSpeechSettings(c *ui.Context, a appearance, tool *voiceTool
 	}
 	ui.Text(c, appleSpeechStatusForLocale(tool, selected)).FillWidth().FontSize(a.fonts.caption).
 		TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-	ui.Row(c).FillWidth().MinWidth(0).MinHeight(settingsRowHeight).AlignItems(ui.Center).Gap(spaceLG).Padding(settingsRowPadding, 0).Children(func() {
-		ui.Text(c, "识别语言").MinWidth(labelColumnWidth).Shrink(0).SingleLine().FontSize(a.fonts.body)
+	var indicator *ui.Bitmap
+	if s.window != nil {
+		indicator = s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize)
+	} else if s.navigationSymbols != nil {
+		indicator = s.navigationSymbols[symbolKey{name: "chevron.up.chevron.down", dark: a.theme.Dark, size: accessoryIconSize}]
+	}
+	settingsFormRow(c, a, "识别语言", func() {
 		label := selectedName
 		if selectedSupported {
 			if selectedInstalled {
@@ -215,7 +223,7 @@ func (s *shell) appleSpeechSettings(c *ui.Context, a appearance, tool *voiceTool
 				label += " · 需下载"
 			}
 		}
-		button := appButton(c, a, label, tool.busy || s.speechConfigurationBusy()).Grow(1).MinWidth(0).Label("选择 Apple 语音识别语言")
+		button := settingsAccessoryButton(c, a, label, "选择 Apple 语音识别语言", tool.busy || s.speechConfigurationBusy(), indicator)
 		if button.Clicked() {
 			s.popupMenu(appleSpeechLocaleMenu(s, c, tool, locales, selected), button.Bounds())
 		}

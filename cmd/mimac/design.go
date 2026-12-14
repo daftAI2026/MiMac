@@ -1,3 +1,6 @@
+// [INPUT] Theme, type scale and shared UI measurements.
+// [OUTPUT] Reusable settings rows, capsule badges and layout tokens.
+// [POS] Host visual design components.
 package main
 
 import (
@@ -249,4 +252,75 @@ func settingsListGroup(c *ui.Context, a appearance, rows ...func()) ui.Element {
 			drawn = true
 		}
 	})
+}
+
+// settingsFormRow keeps a grouped form's labels in a fixed column and lets
+// controls use the remaining width while aligning compact controls to the end.
+func settingsFormRow(c *ui.Context, a appearance, label string, control func()) {
+	ui.Row(c).FillWidth().MinWidth(0).MinHeight(settingsRowHeight).Padding(settingsRowPadding, 0).
+		AlignItems(ui.Center).Gap(spaceLG).Children(func() {
+		ui.Text(c, label).MinWidth(labelColumnWidth).Shrink(0).SingleLine().FontSize(a.fonts.body)
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(spaceXS, 0).
+			AlignItems(ui.End).Children(control)
+	})
+}
+
+// settingsAccessoryButton is the compact macOS grouped-form selector used by
+// native pop-up menus and MyGo menus. Its visible value stays trailing while
+// the circular system-symbol target carries hover, press and focus feedback.
+func settingsAccessoryButton(c *ui.Context, a appearance, value, label string, disabled bool, indicator *ui.Bitmap) ui.Element {
+	// Keep ordinary hit targets compact; long values may use the full trailing column.
+	valueWidth, _ := c.MeasureText(0, ui.Span{Text: value, Font: a.theme.Font, Size: a.fonts.body})
+	width := float32(math.Ceil(float64(valueWidth + controlHeight + spaceXS)))
+	button := ui.ButtonBase(c).Role(ui.RoleButton).Label(label).Tooltip(label).Disabled(disabled).
+		FocusRing(false).Width(width).MaxWidthPercent(100).MinWidth(0).MinHeight(controlHeight).
+		Padding(0).Radius(controlHeight/2).Background(ui.Transparent).Border(0, ui.Transparent)
+	hovered, pressed, focused := button.Hovered(), button.Pressed(), button.FocusVisible()
+	button.Children(func() {
+		ui.Row(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
+			textColor := a.theme.Text
+			if disabled {
+				textColor = a.disabled
+			}
+			ui.Text(c, value).FillWidth().MinWidth(0).Shrink(1).SingleLine().Tooltip(value).
+				TextAlign(ui.End).FontSize(a.fonts.body).TextColor(textColor)
+
+			fill := a.theme.SurfaceHover
+			if hovered {
+				fill = a.theme.SurfacePressed
+			}
+			if pressed {
+				fill = a.theme.Border
+			}
+			circle := ui.Box(c).Width(controlHeight).Height(controlHeight).Shrink(0).
+				Radius(controlHeight / 2).Background(fill).AlignItems(ui.Center).Justify(ui.Center)
+			if focused {
+				circle.Border(lineWidth, a.theme.Focus)
+			}
+			circle.Children(func() {
+				if indicator != nil {
+					ui.Image(c, indicator).Width(accessoryIconSize).Height(accessoryIconSize).Fit(ui.Contain)
+				} else {
+					iconColor := a.theme.TextMuted
+					if disabled {
+						iconColor = a.disabled
+					}
+					ui.Text(c, "⌃⌄").SingleLine().FontSize(accessoryIconSize).TextColor(iconColor)
+				}
+			})
+		})
+	})
+	return button
+}
+
+func settingsMenuAccessory(c *ui.Context, a appearance, value, label string, disabled bool, indicator *ui.Bitmap, build func(*ui.Menu)) ui.Element {
+	return settingsAccessoryButton(c, a, value, label, disabled, indicator).Menu(build)
+}
+
+// settingsCapsuleBadge matches the small secondary capsule used for
+// experimental labels in General while keeping the plugin-card status name.
+func settingsCapsuleBadge(c *ui.Context, a appearance, label, accessibleLabel string) ui.Element {
+	return ui.Text(c, label).Role(ui.RoleStatus).Label(accessibleLabel).SingleLine().
+		FontSize(a.fonts.caption).FontWeight(500).TextColor(a.theme.TextMuted).
+		Background(a.theme.SurfaceHover).Radius(999).Padding(2, 7).Shrink(0)
 }

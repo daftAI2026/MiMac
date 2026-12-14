@@ -1,3 +1,6 @@
+// [INPUT] Selected device capabilities, system settings and permission state.
+// [OUTPUT] Permission guide presentation, selection and main-thread teardown.
+// [POS] MyGo permission guide. Update CLAUDE.md.
 package main
 
 import (
@@ -218,6 +221,7 @@ func (s *shell) showPermissionGuideFor(preferred permissionGuideID) {
 			s.onboarding.permissionGuideOpened = false
 			s.onboarding.permissionActionTaken = false
 			s.generation++
+			s.refreshMappingPermissions()
 		}
 	})
 	// MyGo already created the native window. OnReadyToShow is for web

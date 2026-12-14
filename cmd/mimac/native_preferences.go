@@ -1,3 +1,6 @@
+// [INPUT] MyGo settings state, permission-guide snapshots, and native callbacks.
+// [OUTPUT] Native preference snapshots, permission routing, and scroll requests.
+// [POS] MyGo-to-Swift settings bridge; MyGo owns persistence and page navigation. Update CLAUDE.md.
 package main
 
 import (
@@ -27,12 +30,14 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 	tool := s.selectedVoiceTool()
 	presentationIndex, _ := voicePresentationIndex(p.value.voicePresentationForTool(tool))
 	rows := []nativeprefs.PermissionRow{}
+	managePermissionID := int32(0)
 	if nativePreferencesPageShowsPermissions(page) {
 		permissions := s.snapshot
 		if s.guideWindow == nil || !s.guideWindow.IsVisible() {
 			permissions = s.readPermissionGuideSnapshot()
 		}
 		rows = nativePreferencesPermissionRows(page, permissions)
+		managePermissionID = preferencesPermissionActionID(permissions)
 	}
 	liveTextSupported, liveTextStatus := voiceToolLiveTextSetting(tool)
 	canSupplement := voiceToolUsesNativeMarkedText(tool)
@@ -68,12 +73,14 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 		Appearance:       string(p.value.Appearance), Dark: dark,
 		Disabled: p.loadFailed, Error: errorText, TextSize: p.value.TextSize,
 		BodySize: float64(a.fonts.body), CaptionSize: float64(a.fonts.caption), Permissions: rows,
-		ToolbarHeight:      float64(contentHeaderHeight),
-		ToolbarBackground:  [3]uint8{a.theme.Background.R, a.theme.Background.G, a.theme.Background.B},
-		ToolbarTint:        settingsHeaderTint,
-		ToolbarLineWidth:   float64(lineWidth),
-		ToolbarLineOpacity: lineOpacity,
-		ToolbarLineFade:    settingsHeaderLineFade,
+		PermissionScrollRequest: nativePreferencesPermissionScrollRequest(s.permissionScrollRequest, s.permissionScrollApplied),
+		ManagePermissionID:      managePermissionID,
+		ToolbarHeight:           float64(contentHeaderHeight),
+		ToolbarBackground:       [3]uint8{a.theme.Background.R, a.theme.Background.G, a.theme.Background.B},
+		ToolbarTint:             settingsHeaderTint,
+		ToolbarLineWidth:        float64(lineWidth),
+		ToolbarLineOpacity:      lineOpacity,
+		ToolbarLineFade:         settingsHeaderLineFade,
 	}
 }
 
@@ -143,13 +150,69 @@ func nativePreferencesPermissionRows(page nativeprefs.Page, snapshot permissionG
 }
 
 func preferencesPermissionRows(snapshot permissionGuideSnapshot) []nativeprefs.PermissionRow {
+	// General shows only the binary authorization state; the guide retains the
+	// detailed denied, restricted, and unavailable states.
 	rows := make([]nativeprefs.PermissionRow, 0, len(snapshot.rows))
 	for _, row := range snapshot.rows {
+		granted := row.access == permissionGuideGranted
+		status := "未授权"
+		if granted {
+			status = "已授权"
+		}
 		rows = append(rows, nativeprefs.PermissionRow{
-			ID: int32(row.id), Title: row.title, Status: permissionGuideAccessLabel(row.access), Granted: row.access == permissionGuideGranted,
+			ID: int32(row.id), Title: row.title, Status: status, Granted: granted,
 		})
 	}
 	return rows
+}
+
+// preferencesPermissionActionID sends the General settings action to the
+// first permission that is not confirmed granted. Zero preserves the guide's
+// default overview when every available permission is granted.
+func preferencesPermissionActionID(snapshot permissionGuideSnapshot) int32 {
+	for _, row := range snapshot.rows {
+		if row.access != permissionGuideGranted {
+			return int32(row.id)
+		}
+	}
+	return 0
+}
+
+func preferencesPermissionActionTarget(value int32, snapshot permissionGuideSnapshot) (permissionGuideID, bool) {
+	if value != 0 {
+		id := permissionGuideID(value)
+		if int32(id) != value {
+			return 0, false
+		}
+		access, exists := permissionGuideAccessForID(snapshot, id)
+		if !exists {
+			return 0, false
+		}
+		if access != permissionGuideGranted {
+			return id, true
+		}
+	}
+	for _, row := range snapshot.rows {
+		if row.access != permissionGuideGranted {
+			return row.id, true
+		}
+	}
+	return 0, true
+}
+
+func nativePreferencesPermissionScrollRequest(request, applied uint64) uint64 {
+	if request > applied {
+		return request
+	}
+	return 0
+}
+
+// consumeNativePreferencesPermissionScrollRequest is called only after the
+// native view accepted a state update, so failed attachment can retry later.
+func (s *shell) consumeNativePreferencesPermissionScrollRequest(request uint64) {
+	if request > s.permissionScrollApplied && request <= s.permissionScrollRequest {
+		s.permissionScrollApplied = request
+	}
 }
 
 func (s *shell) syncPreferencesForm() {
@@ -165,7 +228,9 @@ func (s *shell) syncPreferencesForm() {
 			s.closePreferencesForm()
 			s.preferencesState.errorText = "设置暂不可用"
 			s.window.Invalidate()
+			return
 		}
+		s.consumeNativePreferencesPermissionScrollRequest(state.PermissionScrollRequest)
 		return
 	}
 	callbacks := nativeprefs.Callbacks{
@@ -215,12 +280,9 @@ func (s *shell) syncPreferencesForm() {
 			if s.page != pageGeneral {
 				return
 			}
-			id := permissionGuideID(value)
-			if int32(id) != value {
-				return
-			}
 			snapshot := s.readPermissionGuideSnapshot()
-			if _, exists := permissionGuideAccessForID(snapshot, id); !exists {
+			id, ok := preferencesPermissionActionTarget(value, snapshot)
+			if !ok {
 				s.syncPreferencesForm()
 				return
 			}
@@ -260,7 +322,9 @@ func (s *shell) syncPreferencesForm() {
 	if err != nil {
 		s.report.Error = fmt.Sprintf("preferences: %v", err)
 		s.preferencesState.errorText = "设置暂不可用"
+		return
 	}
+	s.consumeNativePreferencesPermissionScrollRequest(state.PermissionScrollRequest)
 }
 
 func nativePreferencesFormVisible(page settingsPage, modalOpen, closing bool) bool {

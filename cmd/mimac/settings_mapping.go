@@ -1,5 +1,5 @@
 // [INPUT] Active profiles, ready voice tools, configured cloud providers and verified offline models.
-// [OUTPUT] Mapping controls that select a concrete voice target with its catalog artwork.
+// [OUTPUT] Concrete voice target choices and a single remote or permission action.
 // [POS] Workspace mapping page. Update CLAUDE.md with this contract.
 package main
 
@@ -63,41 +63,12 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 				} else {
 					ui.Text(c, profile.Name).FillWidth().TextAlign(ui.Center).FontSize(a.fonts.body).FontWeight(600)
 				}
-				s.remoteBatteryIndicator(c, a)
+				s.remoteBatteryIndicator(c, a, ui.Start)
 			})
 			ui.Column(c).Grow(1).Basis(0).FillWidth().MinHeight(0).AlignItems(ui.Center).Justify(ui.Center).Role(ui.RoleGroup).Label("遥控器展示区").Children(func() {
 				s.remoteModel(c, a, profile)
 			})
-			footerMessage := ""
-			if s.editButton == "" {
-				footerMessage = s.mappingFooterError()
-			}
-			footerState := readyIndicatorFooterState{
-				permission: s.deviceNeedsPermission || s.outputNeedsPermission,
-				message:    footerMessage,
-				action:     s.remoteButtonLabel(),
-				busy:       s.remoteButtonDisabled(),
-			}
-			footer := ui.Column(c).Key("mapping-status-footer").FillWidth().Gap(spaceSM).Padding(0, 0, settingsRowPadding, 0).AlignItems(ui.Center)
-			footer.Children(func() {
-				if s.deviceNeedsPermission || s.outputNeedsPermission {
-					if appButton(c, a, "打开系统设置", false).Clicked() {
-						if s.deviceNeedsPermission {
-							s.openInputPermissionSettings()
-						} else {
-							_ = mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-						}
-					}
-				}
-				if footerMessage != "" {
-					ui.Text(c, footerMessage).FillWidth().TextAlign(ui.Center).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
-				}
-				s.mappingStatusRow(c, a, s.remoteLabel(), s.remoteTone(), s.remoteEnabled(), s.window, footer, footerState)
-				disabled := s.remoteButtonDisabled()
-				if appButton(c, a, s.remoteButtonLabel(), disabled).MinHeight(buttonHeight).Clicked() && !disabled {
-					s.toggleRemote()
-				}
-			})
+			s.mappingFooter(c, a, buttonHeight)
 		})
 		ui.Column(c).Grow(mappingListRatio).Basis(0).MinWidth(0).Height(frameHeight).MaxHeightPercent(100).MinHeight(0).Role(ui.RoleGroup).Label("按键设置").Gap(spaceSM).Children(func() {
 			ui.Row(c).FillWidth().Height(headerHeight).Padding(0, settingsRowInset).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
@@ -301,6 +272,34 @@ func (s *shell) chooseMappingVoiceChoice(c *ui.Context, choice mappingVoiceChoic
 		s.toolError = "无法切换语音工具"
 	}
 	c.Invalidate()
+}
+
+func (s *shell) mappingFooter(c *ui.Context, a appearance, buttonHeight float32) {
+	message := ""
+	if s.editButton == "" {
+		message = s.mappingFooterError()
+	}
+	permission := s.deviceNeedsPermission || s.outputNeedsPermission
+	label, disabled := s.remoteButtonLabel(), s.remoteButtonDisabled()
+	openSettings := permission && label == remoteEnableLabel
+	if openSettings {
+		label, disabled = "打开设置", false
+	}
+	state := readyIndicatorFooterState{permission: permission, message: message, action: label, busy: disabled}
+	footer := ui.Column(c).Key("mapping-status-footer").FillWidth().Gap(spaceSM).Padding(0, 0, settingsRowPadding, 0).AlignItems(ui.Center)
+	footer.Children(func() {
+		if message != "" {
+			ui.Text(c, message).FillWidth().TextAlign(ui.Center).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
+		}
+		s.mappingStatusRow(c, a, s.remoteLabel(), s.remoteTone(), s.remoteEnabled(), s.window, footer, state)
+		if appButton(c, a, label, disabled).MinHeight(buttonHeight).Clicked() && !disabled {
+			if openSettings {
+				s.openWorkspacePermissions()
+			} else {
+				s.toggleRemote()
+			}
+		}
+	})
 }
 
 func (s *shell) mappingStatusRow(c *ui.Context, a appearance, label string, tone statusTone, enabled bool, window *mygo.Window, footer ui.Element, footerState readyIndicatorFooterState) {

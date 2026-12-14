@@ -1,3 +1,6 @@
+// [INPUT] Native preference state and historical JSON snapshots.
+// [OUTPUT] Contract checks for serialization compatibility.
+// [POS] Tests for the platform preferences bridge.
 package preferences
 
 import (
@@ -12,6 +15,8 @@ func TestStateCarriesFallbackProviderContractAndReadsOlderJSON(t *testing.T) {
 		FallbackProviders:        []FallbackProviderOption{{Key: "groq", Label: "Groq"}},
 		SelectedFallbackProvider: "groq",
 		Login:                    true,
+		PermissionScrollRequest:  7,
+		ManagePermissionID:       2,
 	}
 	raw, err := json.Marshal(want)
 	if err != nil {
@@ -22,7 +27,8 @@ func TestStateCarriesFallbackProviderContractAndReadsOlderJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.HasEnabledExternalIME != want.HasEnabledExternalIME || len(got.FallbackProviders) != 1 ||
-		got.FallbackProviders[0] != want.FallbackProviders[0] || got.SelectedFallbackProvider != want.SelectedFallbackProvider {
+		got.FallbackProviders[0] != want.FallbackProviders[0] || got.SelectedFallbackProvider != want.SelectedFallbackProvider ||
+		got.PermissionScrollRequest != want.PermissionScrollRequest || got.ManagePermissionID != want.ManagePermissionID {
 		t.Fatalf("fallback state round trip = %+v", got)
 	}
 
@@ -30,7 +36,8 @@ func TestStateCarriesFallbackProviderContractAndReadsOlderJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"Page":"general","Login":true}`), &older); err != nil {
 		t.Fatalf("older state JSON was rejected: %v", err)
 	}
-	if !older.Login || older.HasEnabledExternalIME || len(older.FallbackProviders) != 0 || older.SelectedFallbackProvider != "" {
+	if !older.Login || older.HasEnabledExternalIME || len(older.FallbackProviders) != 0 || older.SelectedFallbackProvider != "" ||
+		older.PermissionScrollRequest != 0 || older.ManagePermissionID != 0 {
 		t.Fatalf("older state JSON did not retain defaults: %+v", older)
 	}
 }

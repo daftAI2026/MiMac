@@ -1,3 +1,6 @@
+// [INPUT] Seed-ASR resource and authentication options.
+// [OUTPUT] Localized labels for Seed-ASR settings controls.
+// [POS] Host streaming cloud settings catalog.
 package main
 
 import "github.com/egoist/mygo/ui"
@@ -36,7 +39,7 @@ func seedResourceSettings(c *ui.Context, a appearance, draft *openAISpeechSettin
 		sectionLine(c, a)
 	}
 	transcriptRow(c, a, "识别模型", func() {
-		appMenuButton(c, a, label, busy, indicator, func(menu *ui.Menu) {
+		settingsMenuAccessory(c, a, label, "选择识别模型", busy, indicator, func(menu *ui.Menu) {
 			for _, option := range []string{"2.0", "1.0", "自定义"} {
 				if !menu.Item(option).Checked(option == version).Chosen() || option == version || busy {
 					continue
@@ -55,7 +58,7 @@ func seedResourceSettings(c *ui.Context, a appearance, draft *openAISpeechSettin
 				}
 				c.Invalidate()
 			}
-		}).Label("选择识别模型").FillWidth()
+		})
 	})
 	if current.id == "" {
 		transcriptField(c, a, "Resource ID", "输入计费资源 ID", id, 256, false, busy)
@@ -63,13 +66,13 @@ func seedResourceSettings(c *ui.Context, a appearance, draft *openAISpeechSettin
 	}
 	sectionLine(c, a)
 	transcriptRow(c, a, "计费资源", func() {
-		appMenuButton(c, a, current.billing, busy, indicator, func(menu *ui.Menu) {
+		settingsMenuAccessory(c, a, current.billing, "选择计费资源", busy, indicator, func(menu *ui.Menu) {
 			for _, resource := range seedSpeechResources {
 				if resource.version == current.version && menu.Item(resource.billing).Checked(resource.id == current.id).Chosen() && !busy {
 					*id = resource.id
 					c.Invalidate()
 				}
 			}
-		}).Label("选择计费资源").FillWidth()
+		})
 	})
 }

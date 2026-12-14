@@ -1,5 +1,6 @@
-// Cloud speech settings persist the selected provider and its non-secret options.
-// Credentials stay in the provider-specific secret store.
+// [INPUT] Non-secret cloud settings and legacy provider configuration.
+// [OUTPUT] The active selection, with new Seed settings defaulting to API Key.
+// [POS] Cloud settings persistence and keychain compatibility. Update CLAUDE.md.
 package main
 
 import (
@@ -82,10 +83,29 @@ func (s cloudSpeechSettings) batchConfig(dir string, provider speechProvider) (o
 }
 
 func (s cloudSpeechSettings) seedConfig(dir string) (volcasr.Config, error) {
+	return s.seedConfigWithStore(dir, volcASRSecretStore)
+}
+
+func (s cloudSpeechSettings) seedConfigWithStore(dir string, openStore func() (secretstore.Store, error)) (volcasr.Config, error) {
 	if s.Seed != nil {
 		return s.Seed.Normalize()
 	}
-	return readVolcASRConfig(filepath.Join(dir, volcASRSettingsFilename))
+	cfg, err := readVolcASRConfig(filepath.Join(dir, volcASRSettingsFilename))
+	if !errors.Is(err, voicetools.ErrFileMissing) {
+		return cfg, err
+	}
+	// The former standalone plugin could save a credential pair for the
+	// default endpoint without ever writing its non-secret settings file.
+	legacy, err := (volcasr.Config{}).Normalize()
+	if err != nil {
+		return volcasr.Config{}, err
+	}
+	if store, err := openStore(); err == nil {
+		if _, err := readVolcASRCredentials(store, legacy); err == nil {
+			return legacy, nil
+		}
+	}
+	return (volcasr.Config{AuthMode: volcasr.AuthAPIKey}).Normalize()
 }
 
 func loadCloudSpeechSettings(path string) (cloudSpeechSettings, error) {

@@ -27,6 +27,11 @@ type settingsModalView struct {
 }
 
 type settingsModalFooter struct {
+	testConnection    func()
+	testingConnection bool
+	testDisabled      bool
+	testResult        string
+	testFailed        bool
 	status            string
 	auxiliaryLabel    string
 	auxiliaryDisabled bool
@@ -71,9 +76,24 @@ func (s *shell) settingsModal(c *ui.Context, a appearance, view settingsModalVie
 				ui.Text(c, s.toolError).FillWidth().MinWidth(0).FontSize(a.fonts.caption).
 					TextColor(a.theme.Danger).Role(ui.RoleStatus)
 			}
+			if footer.testResult != "" {
+				color := a.theme.TextMuted
+				if footer.testFailed {
+					color = a.theme.Danger
+				}
+				ui.Text(c, footer.testResult).FillWidth().MinWidth(0).FontSize(a.fonts.caption).
+					TextColor(color).Role(ui.RoleStatus)
+			}
 			sectionLine(c, a)
 			ui.Row(c).FillWidth().MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
 				ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
+					if footer.testConnection != nil {
+						label := "测试连接"
+						if footer.testingConnection {
+							label = "测试中…"
+						}
+						modalFooterButton(c, a, label, footer.testDisabled, footer.testConnection, false)
+					}
 					if footer.status != "" {
 						ui.Text(c, footer.status).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).
 							Grow(1).MinWidth(0).Role(ui.RoleStatus)
@@ -146,6 +166,9 @@ func modalFooterButton(c *ui.Context, a appearance, label string, disabled bool,
 func (s *shell) openSettingsModal(id string) {
 	if id == "" || s.closing {
 		return
+	}
+	if s.settingsModalID != id {
+		s.clearOpenAISpeechDraft()
 	}
 	s.closePreferencesForm()
 	s.offlineFilesExpanded = false
@@ -320,7 +343,8 @@ func (s *shell) openAISpeechSettingsFooter(tool *voiceTool, requested *speechPro
 	if tool == nil || draft == nil {
 		return settingsModalFooter{}
 	}
-	busy := tool.busy || s.toolLoadFailed || s.speechConfigurationBusy()
+	busy := tool.busy || s.toolLoadFailed || s.speechConfigurationBusy() || s.cloudSpeechSaving
+	testing := draft.probe != nil
 	changed := draft.editing != draft.original
 	credentialEdited := draft.key != "" || draft.credentials != (volcasr.Credentials{})
 	stored := cloudSpeechCredentialStored(tool, draft, requested != nil, s.cloudProviderStatuses)
@@ -336,17 +360,19 @@ func (s *shell) openAISpeechSettingsFooter(tool *voiceTool, requested *speechPro
 		status = "钥匙串不可用"
 	}
 	footer := settingsModalFooter{
-		status: status, cancelLabel: "取消", cancel: func() {
+		testingConnection: testing, testDisabled: testing || busy, testResult: draft.probeStatus, testFailed: draft.probeFailed,
+		testConnection: func() { s.testCloudSpeechConnection(draft) },
+		status:         status, cancelLabel: "取消", cancel: func() {
 			s.clearOpenAISpeechDraft()
 			s.toolError = ""
 			s.closeSettingsModal()
 		},
-		primaryLabel: "保存", primaryDisabled: busy || (!changed && !credentialEdited),
+		primaryLabel: "保存", primaryDisabled: busy || testing || (!changed && !credentialEdited),
 		primary: func() { s.updateCloudSpeech(tool, draft, false) },
 	}
 	if stored {
 		footer.auxiliaryLabel = "移除凭据"
-		footer.auxiliaryDisabled = busy || changed || credentialEdited
+		footer.auxiliaryDisabled = busy || testing || changed || credentialEdited
 		footer.auxiliary = func() { s.updateCloudSpeech(tool, draft, true) }
 	}
 	return footer

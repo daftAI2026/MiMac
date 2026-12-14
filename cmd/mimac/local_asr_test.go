@@ -1,3 +1,6 @@
+// [INPUT] Local recognition routes, synthetic PCM and fake native output.
+// [OUTPUT] Shared target capture, final delivery and model lifecycle assertions.
+// [POS] Host local recognition tests.
 package main
 
 import (
@@ -22,7 +25,7 @@ import (
 	"mimac.local/mimac/internal/voicetools"
 )
 
-func TestLocalASRRouteUsesStandardHTTPAndDeliversOneFinal(t *testing.T) {
+func TestLocalASRRouteUsesSharedOwnedFinalCaptureAndDeliversOnePaste(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -78,18 +81,36 @@ func TestLocalASRRouteUsesStandardHTTPAndDeliversOneFinal(t *testing.T) {
 	}
 
 	s.preferencesState.value.KeepDictationText = true
+	s.preferencesState.value.CopyDictationToClipboard = true
+	s.clipboardWrite = func(string) error {
+		t.Fatal("owned paste already handled the clipboard transaction")
+		return nil
+	}
 	s.historyJobs = newHistoryJobQueue()
 	s.audioPost = func(fn func()) { fn() }
 	s.voiceOverlay.interim.SetEnabled(true)
 	const generation = 1
 	token := xiaomiRouteSessionToken(t, generation)
 	history := s.beginHistoryPress(token)
-	target := &transcriptTargetTestStub{}
+	history.released.Store(true)
+	s.clipboardPress = history
+	// Exercise the same shared wrapper used by localASRAudioRouteFactory, with
+	// injected targets so this regression never opens accessibility or HID.
+	preparation := &transcriptTargetTestStub{}
+	finalTarget := &localASROwnedTargetStub{clipboardHandled: true}
+	captureCalls := 0
+	directTarget, err := newDirectTranscriptTarget(preparation, func() (transcriptTarget, error) {
+		captureCalls++
+		return finalTarget, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	route, err := newLocalASRRoute(ctx, audioRouteConfig{
 		Generation: generation, AppPath: tool.snapshot.AppPath,
 	}, func(context.Context, atvv.StreamKey) (audiosession.Source, error) {
 		return &appleRouteTestPCMSource{hostPCMSource: newHostPCMSource()}, nil
-	}, func() error { return nil }, func() (transcriptTarget, error) { return target, nil }, nil)
+	}, func() error { return nil }, func() (transcriptTarget, error) { return directTarget, nil }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +156,7 @@ func TestLocalASRRouteUsesStandardHTTPAndDeliversOneFinal(t *testing.T) {
 	if err := resources.Sink.TryWrite(pcm); err != nil {
 		t.Fatal(err)
 	}
-	if requests.Load() != 0 || len(target.inserted()) != 0 {
+	if requests.Load() != 0 || len(finalTarget.writes) != 0 {
 		t.Fatal("local service or editor used during capture")
 	}
 	if err := resources.Sink.Drain(ctx); err != nil {
@@ -145,14 +166,20 @@ func TestLocalASRRouteUsesStandardHTTPAndDeliversOneFinal(t *testing.T) {
 	if !present || err != nil || final != "离线定稿" {
 		t.Fatalf("final = %q, present=%v, err=%v", final, present, err)
 	}
+	if captureCalls != 1 || preparation.closeCalls.Load() != 1 || len(finalTarget.writes) != 0 {
+		t.Fatalf("target capture did not bind once at final: captures=%d preparation closes=%d writes=%v",
+			captureCalls, preparation.closeCalls.Load(), finalTarget.writes)
+	}
 	completion := audiosession.Completion{Event: bridge.SourceDrained(token), Transcript: &audiosession.Transcript{Token: token, Text: final}}
-	first, err := s.finishDictationOutput(token, history, completion, route.DeliverTranscript)
+	deliver := s.finalTranscriptDelivery(route.deliverFinalTranscript)
+	first, err := s.finishDictationOutput(token, history, completion, deliver)
 	if first != dictationInserted || err != nil {
 		t.Fatalf("Layer 4 receipt = %v, %v", first, err)
 	}
-	second, err := s.finishDictationOutput(token, history, completion, route.DeliverTranscript)
-	if second != dictationNoDelivery || requests.Load() != 1 || err != nil || !slices.Equal(target.inserted(), []string{final}) {
-		t.Fatalf("duplicate Layer 4 delivery: %v, %v, %v", second, err, target.inserted())
+	second, err := s.finishDictationOutput(token, history, completion, deliver)
+	if second != dictationNoDelivery || requests.Load() != 1 || err != nil ||
+		!slices.Equal(finalTarget.writes, []string{final}) || !slices.Equal(finalTarget.keep, []bool{true}) {
+		t.Fatalf("duplicate Layer 4 delivery: %v, %v, writes=%v keep=%v", second, err, finalTarget.writes, finalTarget.keep)
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
 	if err != nil {
@@ -164,6 +191,29 @@ func TestLocalASRRouteUsesStandardHTTPAndDeliversOneFinal(t *testing.T) {
 		rows[0].TranscriptPluginID != "localasr/fixture" || rows[0].TranscriptRecognizer != tool.snapshot.Source {
 		t.Fatalf("history = %+v, %v", rows, err)
 	}
+}
+
+type localASROwnedTargetStub struct {
+	writes           []string
+	keep             []bool
+	closed           int
+	clipboardHandled bool
+}
+
+func (t *localASROwnedTargetStub) Insert(text string) error {
+	_, err := t.InsertFinal(text, false)
+	return err
+}
+
+func (t *localASROwnedTargetStub) InsertFinal(text string, keep bool) (bool, error) {
+	t.writes = append(t.writes, text)
+	t.keep = append(t.keep, keep)
+	return t.clipboardHandled && keep, nil
+}
+
+func (t *localASROwnedTargetStub) Close() error {
+	t.closed++
+	return nil
 }
 
 func TestLocalASRIdleReclaimFencesQueuedWarmup(t *testing.T) {

@@ -1,3 +1,6 @@
+// [INPUT] Provider configuration, PCM input and caller context.
+// [OUTPUT] Provider-specific HTTP requests and decoded batch transcripts.
+// [POS] Batch cloud speech adapter and shared probe primitives.
 package openaispeech
 
 import (
@@ -51,33 +54,39 @@ func (c *Client) NewSink() *Sink {
 }
 
 func (c *Client) transcribe(ctx context.Context, pcm []byte) (string, error) {
+	text, _, err := c.transcribeWithStatus(ctx, pcm)
+	return text, err
+}
+
+func (c *Client) transcribeWithStatus(ctx context.Context, pcm []byte) (string, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.config.Timeout)
 	defer cancel()
 	request, err := c.request(ctx, pcm)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
-		return "", transportError(ctx)
+		return "", 0, transportError(ctx)
 	}
 	defer response.Body.Close()
-	switch status := response.StatusCode; {
+	status := response.StatusCode
+	switch {
 	case status == http.StatusUnauthorized ||
 		(status == http.StatusForbidden && (c.config.Protocol == ProtocolElevenLabs ||
 			c.config.Protocol == ProtocolQwen || c.config.Protocol == ProtocolFunASR)):
-		return "", ErrUnauthorized
+		return "", status, ErrUnauthorized
 	case status == http.StatusTooManyRequests:
-		return "", ErrRateLimited
+		return "", status, ErrRateLimited
 	case status >= 500:
-		return "", ErrServer
+		return "", status, ErrServer
 	case status < 200 || status >= 300:
-		return "", ErrRequest
+		return "", status, ErrRequest
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
-		return "", transportError(ctx)
+		return "", status, transportError(ctx)
 	}
 	var text string
 	switch c.config.Protocol {
@@ -94,9 +103,9 @@ func (c *Client) transcribe(ctx context.Context, pcm []byte) (string, error) {
 	}
 	// Some compatible gateways reflect request data in their responses.
 	if c.config.APIKey != "" && strings.Contains(text, c.config.APIKey) {
-		return "", ErrResponse
+		return "", status, ErrResponse
 	}
-	return text, err
+	return text, status, err
 }
 
 func (c *Client) request(ctx context.Context, pcm []byte) (*http.Request, error) {

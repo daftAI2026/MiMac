@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [INPUT] Fixed Dev or installed identity and live acceptance request.
+# [OUTPUT] Scoped fixture, permission preflight and per-session evidence.
+# [POS] Live voice acceptance runner.
 """Prepare and close a recorded live speech acceptance run; never opens a mic.
 
 prepare builds the source lane or verifies a fixed Dev or installed Beta, opens a task-owned text
@@ -208,6 +211,17 @@ def check_permission_snapshot(snapshot):
             raise RuntimeError("permission blocked: " + label)
 
 
+def enable_mapping_remote(probe, pid, evidence):
+    def check():
+        snapshot = json.loads(run(probe, pid, "snapshot", timeout=8))
+        write(evidence, snapshot)
+        check_permission_snapshot(snapshot)
+
+    check()
+    run(probe, pid, "press", "AXButton", "启用遥控器", timeout=8)
+    check()
+
+
 def request_quit_once(directory, pid):
     # MyGo exits immediately on a second signal, bypassing all reports.
     marker = Path(directory) / "quit-request.json"
@@ -387,10 +401,7 @@ def prepare(args):
         write(directory / "diagnostics.json", {"host_sha256": digest(host_exe), "probe_sha256": digest(probe), "compiled_sources": {p.name: digest(p) for p in frozen.glob("*.swift")}})
         stage = "permission_and_connection"
         # --show-settings starts on Key Mapping, which owns the remote toggle.
-        run(probe, app_pid, "press", "AXButton", "启用遥控器", timeout=8)
-        permission_snapshot = json.loads(run(probe, app_pid, "snapshot", timeout=8))
-        write(directory / "permission-check.json", permission_snapshot)
-        check_permission_snapshot(permission_snapshot)
+        enable_mapping_remote(probe, app_pid, directory / "permission-check.json")
         def connected():
             log = (directory / "stderr.log").read_text() if (directory / "stderr.log").exists() else ""
             # Persistent errors are recorded, never worked around by another toggle.

@@ -289,17 +289,22 @@ func TestPluginCatalogCategoriesAndDeviceCards(t *testing.T) {
 	}
 }
 
-func TestOfflineCatalogOrdersAppleThenReadyAndRecommendedModels(t *testing.T) {
+func TestOfflineCatalogSortsModelsByCaseInsensitiveName(t *testing.T) {
 	models := []voicetools.ModelChoice{
-		{ID: "whisper-tiny", Name: "Whisper tiny"},
-		{ID: "sherpa-parakeet-tdt-v3", Name: "Parakeet TDT 0.6B v3"},
+		{ID: "whisper-tiny", Name: "Whisper tiny", Imported: true, Ready: true},
+		{ID: "sherpa-parakeet-tdt-v3", Name: "Parakeet TDT 0.6B v3", Ready: true},
 		{ID: "sherpa-firered-asr2-ctc", Name: "FireRedASR2 CTC"},
-		{ID: "qwen3-asr-0-6b", Name: "Qwen3-ASR 0.6B"},
-		{ID: "whisper-medium", Name: "Whisper medium"},
-		{ID: "local-import", Name: "本地模型", Imported: true, Installed: true, Ready: true},
+		{ID: "qwen3-asr-0-6b", Name: "qwen3-ASR 0.6B"},
+		{ID: "whisper-medium", Name: "Whisper medium", Ready: true},
+		{ID: "sherpa-paraformer-zh", Name: "paraformer 中文", Imported: true, Installed: true, Ready: true},
+		{ID: "qwen3-asr-1-7b", Name: "Qwen3-ASR 1.7B"},
+		{ID: "sherpa-sensevoice-small", Name: "SenseVoiceSmall"},
 	}
 	sortLocalASRModels(models)
-	want := []string{"local-import", "qwen3-asr-0-6b", "sherpa-firered-asr2-ctc", "whisper-medium", "sherpa-parakeet-tdt-v3", "whisper-tiny"}
+	want := []string{
+		"sherpa-firered-asr2-ctc", "sherpa-paraformer-zh", "sherpa-parakeet-tdt-v3",
+		"qwen3-asr-0-6b", "qwen3-asr-1-7b", "sherpa-sensevoice-small", "whisper-medium", "whisper-tiny",
+	}
 	got := make([]string, len(models))
 	for i, model := range models {
 		got[i] = model.ID
@@ -521,11 +526,16 @@ func TestOfflineCatalogShowsBuiltInModelsBeforePluginActivation(t *testing.T) {
 		t.Fatal("offline catalog still renders the nested family and import filter pills")
 	}
 	appleCard, appleOK := view.AccessByRole(ui.RoleGroup, "Apple 语音识别")
-	firstRecommended, firstRecommendedOK := view.AccessByRole(ui.RoleGroup, "Qwen3-ASR 0.6B")
-	appleBeforeRecommended := appleCard.Bounds.Y < firstRecommended.Bounds.Y ||
-		appleCard.Bounds.Y == firstRecommended.Bounds.Y && appleCard.Bounds.X < firstRecommended.Bounds.X
-	if !appleOK || !firstRecommendedOK || !appleBeforeRecommended {
-		t.Fatalf("Apple was not placed before recommended offline models: Apple=%v Qwen=%v", appleCard.Bounds, firstRecommended.Bounds)
+	if !appleOK {
+		t.Fatal("Apple recognition card is missing")
+	}
+	for _, model := range localasr.RecommendedModels() {
+		modelCard, modelOK := view.AccessByRole(ui.RoleGroup, model.Name)
+		appleBeforeModel := appleCard.Bounds.Y < modelCard.Bounds.Y ||
+			appleCard.Bounds.Y == modelCard.Bounds.Y && appleCard.Bounds.X < modelCard.Bounds.X
+		if !modelOK || !appleBeforeModel {
+			t.Fatalf("Apple was not placed before local recognition model %q: Apple=%v model=%v", model.Name, appleCard.Bounds, modelCard.Bounds)
+		}
 	}
 	if _, ok := view.AccessByRole(ui.RoleSwitch, "启用Qwen3-ASR 0.6B"); ok {
 		t.Fatal("a model must not expose an enable switch")

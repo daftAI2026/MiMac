@@ -1,3 +1,6 @@
+// [INPUT] Synthetic session transitions and delivery errors.
+// [OUTPUT] Trace-stage, receipt and redaction regressions.
+// [POS] Host audio-session trace tests.
 package main
 
 import (
@@ -8,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictation"
 )
 
 func TestAudioTraceRecordRedactsTargetPayload(t *testing.T) {
@@ -47,6 +52,63 @@ func TestAudioCompletionTraceAddsOnlyFixedPCMReceipt(t *testing.T) {
 	prepared := audioCompletionTraceRecord(at, 42, 7, 2, "prepared", nil, receipt)
 	if prepared != audioTraceRecord(at, 42, 7, 0, 2, "prepared", nil) {
 		t.Fatalf("non-terminal completion unexpectedly recorded PCM receipt: %q", prepared)
+	}
+}
+
+func TestDictationOutputTraceRecordsOnlyFixedDeliveryReceipt(t *testing.T) {
+	at := time.Date(2026, 12, 14, 15, 25, 27, 0, time.UTC)
+	token := preparedAudioToken(t)
+	for _, tc := range []struct {
+		name    string
+		receipt dictationOutputTrace
+		want    string
+	}{
+		{
+			name: "confirmed paste",
+			receipt: dictationOutputTrace{
+				result: dictationOutputTraceInserted, status: dictation.ConfirmedInserted,
+				attempted: true, clipboardHandled: true,
+			},
+			want: "stage=delivery result=inserted delivery_status=confirmed_inserted delivery_attempted=1 clipboard_handled=1 delivery_error=none",
+		},
+		{
+			name: "blocked before write",
+			receipt: dictationOutputTrace{
+				result: dictationOutputTraceAvailableToCopy, status: dictation.BlockedBeforeSend,
+				attempted: true, errorCode: "no_insertion_target",
+			},
+			want: "stage=delivery result=available_to_copy delivery_status=blocked_before_send delivery_attempted=1 clipboard_handled=0 delivery_error=no_insertion_target",
+		},
+		{
+			name:    "no final",
+			receipt: dictationOutputTrace{result: dictationOutputTraceNoFinal},
+			want:    "stage=settlement result=no_final delivery_status=none delivery_attempted=0 clipboard_handled=0 delivery_error=none",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := dictationOutputTraceRecord(at, 42, token, tc.receipt)
+			want := "time=2026-12-14T15:25:27Z pid=42 generation=1 press=0 session=1 " +
+				"event=dictation_output_delivery " + tc.want
+			if got != want || strings.Contains(got, "private") {
+				t.Fatalf("trace = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestDictationOutputTraceRedactsUnknownDeliveryError(t *testing.T) {
+	token := preparedAudioToken(t)
+	known := fmt.Errorf("private text: %w", textoutput.ErrTargetChanged)
+	if got := dictationOutputErrorCode(known); got != "target_changed" {
+		t.Fatalf("known delivery error code = %q", got)
+	}
+	unknown := errors.New("private target text")
+	line := dictationOutputTraceRecord(time.Unix(0, 0), 42, token, dictationOutputTrace{
+		result: dictationOutputTraceFailed, status: dictation.BlockedBeforeSend,
+		attempted: true, errorCode: dictationOutputErrorCode(unknown),
+	})
+	if !strings.Contains(line, "stage=delivery") || !strings.Contains(line, "delivery_error=unknown") || strings.Contains(line, "private target text") {
+		t.Fatalf("trace exposed or lost the fixed error code: %q", line)
 	}
 }
 

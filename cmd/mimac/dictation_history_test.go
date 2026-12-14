@@ -650,9 +650,9 @@ func TestDoubaoEditorReceiptUpdatesAudioHistoryWithoutLocalCaptions(t *testing.T
 
 	audioHost := s.audioSession
 	var redeliveries int
-	audioHost.deliver = func(bridge.SessionToken, string) error {
+	audioHost.deliver = func(bridge.SessionToken, string) (bool, error) {
 		redeliveries++
-		return nil
+		return false, nil
 	}
 	audioHost.historyPresses.Store(token, press)
 	if err := audioHost.Submit(bridge.StopSourceEffect{Token: token}); err != nil {

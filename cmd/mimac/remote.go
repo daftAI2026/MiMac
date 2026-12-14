@@ -1,3 +1,6 @@
+// [INPUT] Selected device, route ownership, permissions and plugin lifecycle.
+// [OUTPUT] Remote reservation, status, cleanup and the existing remote toggle action.
+// [POS] Host remote lifecycle. Update CLAUDE.md.
 package main
 
 import (
@@ -241,6 +244,8 @@ func (s *shell) remoteNeedsRestart() bool {
 	return false
 }
 
+const remoteEnableLabel = "启用遥控器"
+
 func (s *shell) remoteButtonLabel() string {
 	if s.remoteNeedsRestart() {
 		return "恢复失败"
@@ -263,7 +268,7 @@ func (s *shell) remoteButtonLabel() string {
 	if s.toggleRecoveryNeeded() {
 		return toggleRecoveryLabel
 	}
-	return "启用遥控器"
+	return remoteEnableLabel
 }
 
 // remoteStatus projects existing owners into one UI result. A connected HID
@@ -671,6 +676,9 @@ func (s *shell) finishRemoteStop(sequence uint64, host *audioSessionHost, discon
 	s.deviceNeedsPermission = false
 	s.outputNeedsPermission = false
 	s.outputStatus = ""
+	if s.page == pageMappings {
+		s.refreshMappingPermissions()
+	}
 	if s.remoteState.err == nil {
 		s.report.AudioCleanupFailed = false
 		s.report.AudioError = ""

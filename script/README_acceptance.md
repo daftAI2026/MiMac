@@ -29,6 +29,8 @@ Apple 本机识别和 Hex 本机识别省略 `--audio-backend` 与 `--target-pid
 
 安装包专项验收用 `prepare --installed-beta-manifest /path/to/release.json`，外部输入法仍传 `--target-pid`，整句验收传 `--expected-text`；多句时重复该参数。该入口启动已安装且已退出的 `/Applications/MiMac.app`，沿用正常配置。绑定日用进程之前先结束日用会话，按准备阶段结果推进；Beta 安装、系统要求重开及球体实窗变化另行核对。
 
+启动后先读按键映射的实际权限快照。出现「打开设置」和缺权限状态时停止准备，在同一固定应用中经「通用 → 系统权限」完成授权后重跑。可启用时才点击「启用遥控器」，随后再次读回权限与本轮连接。
+
 同一轮分别收集以下证据，不能用其中一项替代其他项：
 
 | 验收范围 | 同轮证据 | 判定边界 |
@@ -79,6 +81,8 @@ Apple 本机识别和 Hex 本机识别省略 `--audio-backend` 与 `--target-pid
 
 ### 日用收音故障日志
 
+对直接识别的会话，将 `drained` 与同一会话的 `dictation_output_delivery` 回执配对。前者记录 PCM 和音源结束，后者标记定稿与共享投递的处理结果。捕获、权限、焦点、剪贴板及未确认结果按阶段和稳定错误码检查，诊断文件省去听写正文和原始 PCM。
+
 在「控制台」选中当前 Mac，以类别 `remote-audio` 和应用的 Bundle ID 筛选。终端可查询最近十分钟的日用记录，独立 Dev 将子系统改为 `dev.mimac.app.dev`。
 
 ```sh
@@ -112,6 +116,8 @@ python3 script/inspect_audio_session_trace.py --trace "$HOME/Library/Application
 ```
 
 摘要只读取该日志的固定字段，不打开音频或听写正文。旧记录的八字段格式继续可读；冻结基线增加的第九字段 `end_policy` 只接受 `release_edge`、`release_after_drain`、`toggle`、`audio_only`。普通 `press` 和 `press_promoted` 中非零 session 才表示实际接纳。`press_deferred` 的 session 只引用旧会话；后续 `press_promoted`（兼容旧 `press`）才分配新 session。`press_deferred_released` 或 `press_deferred_cancelled` 表示未接纳；没有 promotion 或最终释放/取消记录则保持 `unknown`。因此临近到达的旧句 `prepared`/`drained`/`failed` 不会归给 pending press。生命周期回执按 PID、generation 和实际接纳的 session 精确关联。`failure_count` 是失败 press 数，不是错误日志行数。可选 `--voice-report PATH` 用既有 `inspect_voice_report.py` 单独摘要本地 I/O 计数；报告没有 PID，因此会明确保持未关联，不按可重复的 session 编号合并。退出码 1 表示有失败、未知终态或未匹配生命周期事件，2 表示输入无效。
+
+新增的 `dictation_output_delivery` 在直接结果经过共享结算后记录固定码回执：`stage=settlement` 表示未派发写入器的结算结果，`stage=delivery` 表示共享写入适配器已被调用；`result` 是结算结果，`delivery_status` 是写入适配器状态，`delivery_attempted` 表示是否调用写入，`clipboard_handled` 表示适配器是否接管了本次剪贴板事务，`delivery_error` 是已知写入错误枚举；未识别的错误只记 `unknown`，绝不写原始错误字符串。回执只按 PID、generation 和实际接纳 session 附到 press，不含正文；旧日志没有该回执时显示空列表，表示未观测，不能推断投递失败。未能关联到唯一接纳 press 的回执单独列在 `unmatched_delivery_receipts`，摘要将其标为 `unknown`。历史 `available-to-copy` 枚举会规范化为 `available_to_copy`。
 
 ### Verify the ordinary-launch audio route
 

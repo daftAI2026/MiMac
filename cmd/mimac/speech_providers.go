@@ -1,3 +1,6 @@
+// [INPUT] Supported speech providers and device capabilities.
+// [OUTPUT] Canonical provider metadata and selection choices.
+// [POS] Host speech provider catalog.
 package main
 
 import (
@@ -213,7 +216,7 @@ func speechEndpointAccount(endpoint, scope string) string {
 
 func speechProviderMenu(c *ui.Context, a appearance, current speechProvider, disabled bool, indicator *ui.Bitmap, choose func(speechProvider)) {
 	current = current.vendor()
-	appMenuButton(c, a, current.vendorLabel(), disabled, indicator, func(menu *ui.Menu) {
+	settingsMenuAccessory(c, a, current.vendorLabel(), "选择供应商", disabled, indicator, func(menu *ui.Menu) {
 		for _, provider := range speechProviders {
 			if provider != provider.vendor() {
 				continue
@@ -226,5 +229,5 @@ func speechProviderMenu(c *ui.Context, a appearance, current speechProvider, dis
 				c.Invalidate()
 			}
 		}
-	}).Label("选择供应商").FillWidth()
+	})
 }

@@ -1,3 +1,6 @@
+// [INPUT] Release-bound transcript targets and final recognition text.
+// [OUTPUT] Owned final-focus capture and single-use output delivery.
+// [POS] Host handoff to the text-output adapter.
 package main
 
 import (
@@ -17,6 +20,7 @@ type directTranscript struct {
 	preparation transcriptTarget
 	destination transcriptTarget
 	capture     func() (transcriptTarget, error)
+	captureErr  error
 	consumed    bool
 }
 
@@ -222,13 +226,20 @@ func (h *transcriptTargetHandoff) ClosePending() error {
 }
 
 func beginDirectTranscript() (transcriptTarget, error) {
-	return &directTranscript{preparation: textoutput.BeginDictation(), capture: func() (transcriptTarget, error) {
+	return newDirectTranscriptTarget(textoutput.BeginDictation(), func() (transcriptTarget, error) {
 		t, err := textoutput.CaptureOwnedDeliveryTarget()
 		if err != nil {
 			return nil, err
 		}
 		return t, nil
-	}}, nil
+	})
+}
+
+func newDirectTranscriptTarget(preparation transcriptTarget, capture func() (transcriptTarget, error)) (transcriptTarget, error) {
+	if capture == nil {
+		return nil, errors.New("direct transcript target capture is unavailable")
+	}
+	return &directTranscript{preparation: preparation, capture: capture}, nil
 }
 
 // A fixed target supplied by a caller already owns its insertion point.
@@ -247,10 +258,16 @@ func bindFinalTranscriptTarget(target transcriptTarget, text string) {
 	captured, err := d.capture()
 	d.capture = nil
 	d.releasePreparation()
+	if err == nil && captured == nil {
+		err = textoutput.ErrNoInsertionTarget
+	}
 	if err == nil {
 		d.destination = captured
-	} else if captured != nil {
-		_ = captured.Close()
+	} else {
+		if captured != nil {
+			err = errors.Join(err, captured.Close())
+		}
+		d.captureErr = err
 	}
 }
 
@@ -270,6 +287,9 @@ func (d *directTranscript) InsertFinal(text string, keep bool) (bool, error) {
 	}
 	d.consumed = true
 	if d.destination == nil {
+		if d.captureErr != nil {
+			return false, d.captureErr
+		}
 		return false, textoutput.ErrNoInsertionTarget
 	}
 	if target, ok := d.destination.(interface {

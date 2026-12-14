@@ -13,7 +13,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/localasr"
-	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/platform/memorypressure"
@@ -88,9 +87,7 @@ func localASRAudioRouteFactory(ctx context.Context, config audioRouteConfig) (li
 	}
 	route, routeErr := newLocalASRRoute(ctx, config, func(ctx context.Context, key atvv.StreamKey) (audiosession.Source, error) {
 		return owner.PrepareSource(ctx, key)
-	}, owner.Close, func() (transcriptTarget, error) {
-		return textoutput.BeginDictation(), nil
-	}, mygo.Power.KeepRunning)
+	}, owner.Close, beginDirectTranscript, mygo.Power.KeepRunning)
 	if routeErr != nil {
 		return nil, errors.Join(err, routeErr, owner.Close())
 	}

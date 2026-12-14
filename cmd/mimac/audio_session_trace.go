@@ -1,3 +1,6 @@
+// [INPUT] Session tokens, stage outcomes, delivery receipts and audio counters.
+// [OUTPUT] Fixed-schema diagnostics that omit transcript and PCM.
+// [POS] Host audio-session tracing.
 package main
 
 import (
@@ -13,6 +16,7 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictation"
 	"mimac.local/mimac/internal/platform/audioroute"
 )
 
@@ -69,6 +73,158 @@ func traceDictationRelayDelivery(token bridge.SessionToken, outcome relayDeliver
 		if suffix != "" {
 			line += " suffix=" + string(suffix)
 		}
+		appendPrivateTrace(path, line)
+	}
+}
+
+type dictationOutputTraceResult uint8
+
+const (
+	dictationOutputTraceUnknown dictationOutputTraceResult = iota
+	dictationOutputTraceNoFinal
+	dictationOutputTraceNotClaimed
+	dictationOutputTraceAvailableToCopy
+	dictationOutputTraceInserted
+	dictationOutputTraceSentUnverified
+	dictationOutputTraceClipboardRestoreFailed
+	dictationOutputTraceFailed
+)
+
+type dictationOutputTrace struct {
+	result           dictationOutputTraceResult
+	status           dictation.DeliveryStatus
+	attempted        bool
+	clipboardHandled bool
+	errorCode        string
+}
+
+func dictationOutputTraceForOutcome(outcome dictationDelivery) dictationOutputTraceResult {
+	switch outcome {
+	case dictationInserted:
+		return dictationOutputTraceInserted
+	case dictationAvailableToCopy:
+		return dictationOutputTraceAvailableToCopy
+	case dictationSentUnverified:
+		return dictationOutputTraceSentUnverified
+	case dictationClipboardRestoreFailed:
+		return dictationOutputTraceClipboardRestoreFailed
+	case dictationDeliveryFailed:
+		return dictationOutputTraceFailed
+	default:
+		return dictationOutputTraceUnknown
+	}
+}
+
+func dictationOutputTraceResultCode(result dictationOutputTraceResult) string {
+	switch result {
+	case dictationOutputTraceNoFinal:
+		return "no_final"
+	case dictationOutputTraceNotClaimed:
+		return "not_claimed"
+	case dictationOutputTraceAvailableToCopy:
+		return "available_to_copy"
+	case dictationOutputTraceInserted:
+		return "inserted"
+	case dictationOutputTraceSentUnverified:
+		return "sent_unverified"
+	case dictationOutputTraceClipboardRestoreFailed:
+		return "clipboard_restore_failed"
+	case dictationOutputTraceFailed:
+		return "failed"
+	default:
+		return "unknown"
+	}
+}
+
+func dictationOutputDeliveryStatusCode(status dictation.DeliveryStatus) string {
+	switch status {
+	case "":
+		return "none"
+	case dictation.ConfirmedInserted:
+		return "confirmed_inserted"
+	case dictation.SentUnverified:
+		return "sent_unverified"
+	case dictation.BlockedBeforeSend:
+		return "blocked_before_send"
+	case dictation.ClipboardRestoreFailed:
+		return "clipboard_restore_failed"
+	case dictation.AvailableToCopy:
+		return "available_to_copy"
+	default:
+		return "unknown"
+	}
+}
+
+func dictationOutputErrorCode(err error) string {
+	switch {
+	case err == nil:
+		return "none"
+	case errors.Is(err, textoutput.ErrNoFrontmostApp):
+		return "no_frontmost_app"
+	case errors.Is(err, textoutput.ErrNoFocusedElement):
+		return "no_focused_element"
+	case errors.Is(err, textoutput.ErrSecureInput):
+		return "secure_input"
+	case errors.Is(err, textoutput.ErrPermissionDenied):
+		return "permission_denied"
+	case errors.Is(err, textoutput.ErrTargetChanged):
+		return "target_changed"
+	case errors.Is(err, textoutput.ErrNotEditable):
+		return "not_editable"
+	case errors.Is(err, textoutput.ErrUnsupportedText):
+		return "unsupported_text"
+	case errors.Is(err, textoutput.ErrEventPayload):
+		return "event_payload"
+	case errors.Is(err, textoutput.ErrNoInsertionTarget):
+		return "no_insertion_target"
+	case errors.Is(err, textoutput.ErrClipboardRestoreFailed):
+		return "clipboard_restore_failed"
+	case errors.Is(err, textoutput.ErrSentUnverified):
+		return "sent_unverified"
+	case errors.Is(err, textoutput.ErrInsertionUnconfirmed):
+		return "insertion_unconfirmed"
+	case errors.Is(err, textoutput.ErrUnsupported):
+		return "unsupported_platform"
+	case errors.Is(err, textoutput.ErrUnsupportedTarget):
+		return "unsupported_target"
+	case errors.Is(err, textoutput.ErrInvalidTarget):
+		return "invalid_target"
+	case errors.Is(err, textoutput.ErrInvalidUTF8):
+		return "invalid_utf8"
+	case errors.Is(err, textoutput.ErrNUL):
+		return "nul_text"
+	case errors.Is(err, textoutput.ErrTooLarge):
+		return "text_too_large"
+	case errors.Is(err, textoutput.ErrClosed):
+		return "target_closed"
+	case errors.Is(err, textoutput.ErrAlreadySubmitted):
+		return "already_submitted"
+	default:
+		return "unknown"
+	}
+}
+
+func dictationOutputTraceRecord(at time.Time, pid int, token bridge.SessionToken, receipt dictationOutputTrace) string {
+	stage := "settlement"
+	if receipt.attempted {
+		stage = "delivery"
+	}
+	line := audioTraceLine(at, pid, token.Device().Generation(), 0, token.ID(),
+		"dictation_output_delivery", stage, dictationOutputTraceResultCode(receipt.result))
+	errorCode := receipt.errorCode
+	if errorCode == "" {
+		errorCode = "none"
+	}
+	return fmt.Sprintf("%s delivery_status=%s delivery_attempted=%d clipboard_handled=%d delivery_error=%s", line,
+		dictationOutputDeliveryStatusCode(receipt.status), boolNumber(receipt.attempted), boolNumber(receipt.clipboardHandled), errorCode)
+}
+
+func traceDictationOutputDelivery(token bridge.SessionToken, receipt dictationOutputTrace) {
+	line := dictationOutputTraceRecord(time.Now(), os.Getpid(), token, receipt)
+	if path := audioSessionTracePath(); path != "" {
+		appendPrivateTrace(path, line)
+	}
+	if path := audioSessionMetricsPath(); path != "" {
 		appendPrivateTrace(path, line)
 	}
 }

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Run the native first-use permission flow for one frozen verification bundle."""
 
+# [INPUT] A frozen verification bundle, accessibility snapshots, and guide traces.
+# [OUTPUT] Scoped permission acceptance evidence without changing unrelated apps.
+# [POS] Permission-flow runner; System Settings owns authorization and restart behavior.
+
 import argparse
 from contextlib import contextmanager
 from datetime import datetime
@@ -40,9 +44,16 @@ PERMISSION_GUIDE_TRACE_LINE = re.compile(
 )
 SYSTEM_SETTINGS_PATH = "/System/Applications/System Settings.app"
 PERMISSION_DROP_TRACE_SERVICES = {"input-monitoring": "ListenEvent", "device-control": "Accessibility"}
-GENERAL_INPUT_MANAGE = "管理输入监控"
-GENERAL_CONTROL_MANAGE = tuple("管理" + title for title in CONTROL_PERMISSION_NAMES)
-GENERAL_BLUETOOTH_MANAGE = tuple("管理" + title for title in BLUETOOTH_PERMISSION_NAMES)
+GENERAL_PERMISSION_MANAGE = "管理权限…"
+GENERAL_PERMISSION_TITLES = {
+    "input": ("输入监控",),
+    "device_control": CONTROL_PERMISSION_NAMES + ("辅助功能",),
+    "bluetooth": BLUETOOTH_PERMISSION_NAMES,
+}
+GENERAL_PERMISSION_STATUSES = ("已授权", "未授权")
+LEGACY_GENERAL_PERMISSION_ACTIONS = (
+    "管理输入监控", "管理设备控制和数据访问", "管理辅助功能", "管理蓝牙", "管理Bluetooth",
+)
 PERMISSION_ACTION_LABEL = "授权…"
 DRAG_GEOMETRY_TIMEOUT = 12
 FOCUS_READBACK_TIMEOUT = 2
@@ -810,7 +821,7 @@ class Acceptance:
         )
         nodes = self.open_ordinary_general_settings(pid, nodes)
         if not ordinary_permission_guide_card_present(nodes, self.name):
-            self.press(pid, "管理输入监控")
+            self.press(pid, GENERAL_PERMISSION_MANAGE)
 
         initial_nodes = wait_for(
             lambda: (current if ordinary_permission_counts(current := self.view(pid), self.name) else None),
@@ -1213,7 +1224,7 @@ class Acceptance:
         )
         nodes = self.open_ordinary_general_settings(pid, nodes)
         if not ordinary_permission_guide_card_present(nodes, self.name):
-            self.press(pid, GENERAL_INPUT_MANAGE)
+            self.press(pid, GENERAL_PERMISSION_MANAGE)
 
         def readable_baseline():
             current = self.view_if_windows_available(pid)
@@ -1343,7 +1354,7 @@ class Acceptance:
             "app": pid, "input_monitoring_state": cancelled_rows["rows"]["input"],
             "permission_rows": cancelled_rows,
         })
-        self.press(pid, GENERAL_INPUT_MANAGE)
+        self.press(pid, GENERAL_PERMISSION_MANAGE)
 
         def card_reentered():
             current_nodes = self.view_waiting_for_windows(pid, "Dev AX windows after reopening the permission card")
@@ -3266,7 +3277,7 @@ def ordinary_general_nodes(nodes, name):
     if title not in names:
         title = name
     general, window = ordinary_window_nodes(nodes, title)
-    if general is None or general_manage_rows(general) is None:
+    if general is None or general_permission_rows(general) is None:
         return None
     return general, window
 
@@ -3282,7 +3293,7 @@ def ordinary_permission_surfaces(nodes, name):
     card = nodes_in_window(nodes, panel_window)
     if card is None:
         return None
-    general_rows = general_manage_rows(general)
+    general_rows = general_permission_rows(general)
     card_rows = permission_route_rows(card)
     required = {"input", "device_control"}
     if (general_rows is None or card_rows is None or
@@ -3294,20 +3305,26 @@ def ordinary_permission_surfaces(nodes, name):
     )
 
 
-def general_manage_kind(label):
-    if label == GENERAL_INPUT_MANAGE:
-        return "input"
-    if label in GENERAL_CONTROL_MANAGE:
-        return "device_control"
-    if label in GENERAL_BLUETOOTH_MANAGE:
-        return "bluetooth"
+def general_permission_kind(label):
+    for kind, titles in GENERAL_PERMISSION_TITLES.items():
+        if label in titles:
+            return kind
     return None
 
 
-def general_manage_rows(general):
+def general_permission_rows(general):
+    """Read the status-only rows and require one shared management action."""
+    if exact_button_count(general, GENERAL_PERMISSION_MANAGE) != 1:
+        return None
+    if any(
+        node.get("role") == "AXButton" and
+        any(label in LEGACY_GENERAL_PERMISSION_ACTIONS for label in (node.get("title"), node.get("description")))
+        for node in general
+    ):
+        return None
     rows = {}
-    for button in (item for item in general if item.get("role") == "AXButton"):
-        kinds = {general_manage_kind(label) for label in (button.get("title"), button.get("description"))}
+    for row in (item for item in general if item.get("role") == "AXStaticText"):
+        kinds = {general_permission_kind(label) for label in (row.get("title"), row.get("value"), row.get("description"))}
         kinds.discard(None)
         if not kinds:
             continue
@@ -3316,9 +3333,17 @@ def general_manage_rows(general):
         kind = next(iter(kinds))
         if kind in rows:
             return None
-        rows[kind] = button
+        rows[kind] = row
     required = {"input", "device_control"}
     return rows if required.issubset(rows) and set(rows).issubset(required | {"bluetooth"}) else None
+
+
+def general_permission_row_status(general, row):
+    matches = [
+        label for label in GENERAL_PERMISSION_STATUSES
+        if row_exact_label_count(general, label, row) == 1
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def permission_route_kind(label):
@@ -3370,15 +3395,17 @@ def ordinary_permission_row_states(general, card, general_rows, card_rows):
         return None
     states = {}
     for kind, card_row in card_rows.items():
-        general_granted = row_exact_label_count(general, "已授权", general_rows[kind]) == 1
+        general_status = general_permission_row_status(general, general_rows[kind])
         card_state = permission_row_state(card, card_row)
-        if card_state == "granted" and general_granted:
+        if card_state == "granted" and general_status == "已授权":
             states[kind] = "granted"
-        elif card_state == "pending" and not general_granted:
-            states[kind] = "pending"
+        elif card_state in ("pending", "denied") and general_status == "未授权":
+            # General shows only granted / not granted. Preserve the exact
+            # denied or pending state from the permission guide card.
+            states[kind] = card_state
         else:
             states[kind] = "invalid"
-    expected_actions = sum(state == "pending" for state in states.values())
+    expected_actions = sum(state in ("pending", "denied") for state in states.values())
     if exact_button_count(card, PERMISSION_ACTION_LABEL) != expected_actions:
         return None
     return states

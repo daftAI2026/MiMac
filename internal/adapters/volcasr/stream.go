@@ -1,3 +1,6 @@
+// [INPUT] Seed-ASR configuration, credentials and session audio.
+// [OUTPUT] Shared startup transport, streaming results and resource cleanup.
+// [POS] Seed-ASR WebSocket adapter.
 package volcasr
 
 import (
@@ -50,19 +53,24 @@ type Sink struct {
 }
 
 func Open(ctx context.Context, cfg Config, credentials Credentials) (*Sink, error) {
+	sink, err, _, _ := open(ctx, cfg, credentials, false)
+	return sink, err
+}
+
+func open(ctx context.Context, cfg Config, credentials Credentials, captureHandshakeStatus bool) (*Sink, error, int, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, err, 0, nil
 	}
 	cfg, err := cfg.Normalize()
 	if err != nil {
-		return nil, err
+		return nil, err, 0, nil
 	}
 	if !credentials.Valid(cfg.AuthMode) {
-		return nil, ErrCredentials
+		return nil, ErrCredentials, 0, nil
 	}
 	wsConfig, err := websocket.NewConfig(cfg.Endpoint, "https://openspeech.bytedance.com")
 	if err != nil {
-		return nil, ErrConfig
+		return nil, ErrConfig, 0, nil
 	}
 	var uuid [16]byte
 	rand.Read(uuid[:])
@@ -82,12 +90,18 @@ func Open(ctx context.Context, cfg Config, credentials Credentials) (*Sink, erro
 	wsConfig.Header.Set("X-Api-Request-Id", id)
 	start, stopStart := context.WithTimeout(ctx, startTimeout)
 	defer stopStart()
-	ws, err := wsConfig.DialContext(start)
+	var handshakeStatus int
+	var ws *websocket.Conn
+	if captureHandshakeStatus {
+		ws, handshakeStatus, err = dialProbeContext(start, wsConfig)
+	} else {
+		ws, err = wsConfig.DialContext(start)
+	}
 	if err != nil {
 		if err := start.Err(); err != nil {
-			return nil, err
+			return nil, err, 0, nil
 		}
-		return nil, ErrConnect
+		return nil, ErrConnect, handshakeStatus, err
 	}
 	// The connection caches its handshake configuration. Drop credential
 	// headers after the upgrade and keep only per-session transport state.
@@ -118,9 +132,13 @@ func Open(ctx context.Context, cfg Config, credentials Credentials) (*Sink, erro
 		_ = ws.SetDeadline(time.Now())
 		_ = ws.Close()
 		if startErr := start.Err(); startErr != nil {
-			return nil, startErr
+			return nil, startErr, handshakeStatus, nil
 		}
-		return nil, err
+		// The socket deadline can release I/O before the context timer fires.
+		if err == ErrTransport && !time.Now().Before(deadline) {
+			return nil, context.DeadlineExceeded, handshakeStatus, nil
+		}
+		return nil, err, handshakeStatus, nil
 	}
 	_ = ws.SetDeadline(time.Time{})
 	session, cancel := context.WithCancel(ctx)
@@ -137,7 +155,7 @@ func Open(ctx context.Context, cfg Config, credentials Credentials) (*Sink, erro
 	})
 	go s.readResponses()
 	go s.writeAudio()
-	return s, nil
+	return s, nil, handshakeStatus, nil
 }
 
 func (s *Sink) SetPartialHandler(fn func(stable, tentative string)) error {

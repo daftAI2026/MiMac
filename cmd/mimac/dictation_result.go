@@ -1,3 +1,6 @@
+// [INPUT] Owned ASR final results, history state and a delivery sink.
+// [OUTPUT] One shared settlement, delivery receipt and safe diagnostic outcome.
+// [POS] Host final transcript settlement.
 package main
 
 import (
@@ -99,8 +102,8 @@ func (s *shell) shouldKeepFinalOnClipboard(press *historyPress) bool {
 	return press != nil && s.clipboardPress == press && press.released.Load() && s.preferencesState.value.CopyDictationToClipboard
 }
 
-func (s *shell) finalTranscriptDelivery(deliver func(bridge.SessionToken, string, bool) (bool, error)) func(bridge.SessionToken, string) error {
-	return func(token bridge.SessionToken, text string) error {
+func (s *shell) finalTranscriptDelivery(deliver func(bridge.SessionToken, string, bool) (bool, error)) func(bridge.SessionToken, string) (bool, error) {
+	return func(token bridge.SessionToken, text string) (bool, error) {
 		press := s.clipboardPress
 		keep := s.shouldKeepFinalOnClipboard(press) && press.token == token
 		handled, err := deliver(token, text, keep)
@@ -109,13 +112,31 @@ func (s *shell) finalTranscriptDelivery(deliver func(bridge.SessionToken, string
 			// the clipboard. A separate copy could overwrite a newer owner.
 			s.clipboardPress = nil
 		}
-		return err
+		return handled, err
 	}
 }
 
 // The route bound its input target when the final text arrived. Publish that
 // result before attempting the write, even if the target has since disappeared.
-func (s *shell) finishDictationOutput(token bridge.SessionToken, history *historyPress, c audiosession.Completion, deliver func(bridge.SessionToken, string) error) (dictationDelivery, error) {
+func (s *shell) finishDictationOutput(token bridge.SessionToken, history *historyPress, c audiosession.Completion, deliver func(bridge.SessionToken, string) (bool, error)) (dictationDelivery, error) {
+	return s.finishDictationOutputWithTrace(token, history, c, deliver, traceDictationOutputDelivery)
+}
+
+func (s *shell) finishDictationOutputWithTrace(
+	token bridge.SessionToken,
+	history *historyPress,
+	c audiosession.Completion,
+	deliver func(bridge.SessionToken, string) (bool, error),
+	trace func(bridge.SessionToken, dictationOutputTrace),
+) (dictationDelivery, error) {
+	recordTrace := func(result dictationOutputTraceResult, receipt dictation.DeliveryResult, attempted bool) {
+		if trace != nil {
+			trace(token, dictationOutputTrace{
+				result: result, status: receipt.Status, attempted: attempted,
+				clipboardHandled: receipt.ClipboardHandled, errorCode: dictationOutputErrorCode(receipt.Err),
+			})
+		}
+	}
 	result := c.Transcript
 	hasFinal := c.Err == nil && !c.CleanupFailed && result != nil && result.Token == token && strings.TrimSpace(result.Text) != ""
 	if !hasFinal {
@@ -123,6 +144,7 @@ func (s *shell) finishDictationOutput(token bridge.SessionToken, history *histor
 			history.middleSession().Receive(dictation.Event{Token: token, Kind: dictation.EventFailed, Err: c.Err})
 		}
 		s.storeHistoryCompletion(history, c)
+		recordTrace(dictationOutputTraceNoFinal, dictation.DeliveryResult{}, false)
 		return dictationNoDelivery, nil
 	}
 	final := dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceProvider}
@@ -138,6 +160,7 @@ func (s *shell) finishDictationOutput(token bridge.SessionToken, history *histor
 	middle := history.middleSession()
 	event := recognitionEvent(token, final)
 	if _, accepted := middle.Receive(event); !accepted {
+		recordTrace(dictationOutputTraceNotClaimed, dictation.DeliveryResult{}, false)
 		return dictationNoDelivery, nil
 	}
 	receipt, accepted := middle.Settle(context.Background(), dictation.OwnedText{
@@ -148,38 +171,49 @@ func (s *shell) finishDictationOutput(token bridge.SessionToken, history *histor
 		if deliver == nil {
 			return dictation.DeliveryResult{Status: dictation.AvailableToCopy}
 		}
-		return deliveryResult(false, deliver(req.Token, req.Text))
+		clipboardHandled, err := deliver(req.Token, req.Text)
+		return deliveryResult(clipboardHandled, err)
 	}))
 	if !accepted {
+		recordTrace(dictationOutputTraceNotClaimed, dictation.DeliveryResult{}, false)
 		return dictationNoDelivery, nil
 	}
 	defer s.keepFinalOnClipboard(history, final.text)
 	if deliver == nil {
+		recordTrace(dictationOutputTraceAvailableToCopy, receipt, false)
 		return dictationNoDelivery, nil
 	}
 	err := receipt.Err
+	var outcome dictationDelivery
 	switch {
 	case errors.Is(err, textoutput.ErrClipboardRestoreFailed):
 		s.uninsertedDictation = ""
 		s.setHistoryError("听写后未能恢复剪贴板")
-		return dictationClipboardRestoreFailed, nil
+		outcome = dictationClipboardRestoreFailed
 	case errors.Is(err, textoutput.ErrSentUnverified):
 		s.uninsertedDictation = ""
-		return dictationSentUnverified, nil
+		outcome = dictationSentUnverified
 	case errors.Is(err, textoutput.ErrNoInsertionTarget), errors.Is(err, textoutput.ErrSecureInput):
 		s.uninsertedDictation = result.Text
-		return dictationAvailableToCopy, nil
+		s.outputNeedsPermission = errors.Is(err, textoutput.ErrPermissionDenied)
+		s.voiceStartBlocked = directTextDeliveryPrompt(err)
+		outcome = dictationAvailableToCopy
 	case err != nil:
-		if errors.Is(err, textoutput.ErrInsertionUnconfirmed) {
+		if receipt.Status == dictation.BlockedBeforeSend || errors.Is(err, textoutput.ErrInsertionUnconfirmed) {
 			s.uninsertedDictation = result.Text
 		}
 		s.outputNeedsPermission = errors.Is(err, textoutput.ErrPermissionDenied)
 		s.voiceStartBlocked = directTextDeliveryPrompt(err)
-		return dictationDeliveryFailed, err
+		outcome = dictationDeliveryFailed
 	default:
 		s.uninsertedDictation = ""
-		return dictationInserted, nil
+		outcome = dictationInserted
 	}
+	recordTrace(dictationOutputTraceForOutcome(outcome), receipt, true)
+	if outcome == dictationDeliveryFailed {
+		return outcome, err
+	}
+	return outcome, nil
 }
 
 // Only the current draining press may insert text. A terminal receipt still
@@ -203,7 +237,7 @@ func (s *shell) finishAudioPress(host *audioSessionHost, current bridge.Snapshot
 		s.storeHistoryCompletion(press, c)
 		return press, dictationNoDelivery, nil
 	}
-	var deliver func(bridge.SessionToken, string) error
+	var deliver func(bridge.SessionToken, string) (bool, error)
 	if active && current.Session.Phase == bridge.PhaseDraining && current.Session.Binding.Policy() == bridge.PolicyAudio {
 		deliver = host.deliver
 	}

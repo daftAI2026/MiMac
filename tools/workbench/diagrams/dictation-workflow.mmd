@@ -26,4 +26,5 @@ flowchart LR
     middle -->|唯一终稿| history
     middle -->|完整接收槽定稿或其他可证归属| delivery
     delivery -->|保护输入或目标不可写| copy
+    delivery --> receipt["同一会话的投递尝试与结果写入固定字段日志"]
     delivery -->|文字由外部输入法写入| observer

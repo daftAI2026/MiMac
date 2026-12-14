@@ -61,14 +61,13 @@ flowchart TD
     generalSections --> imeEnhancement{"豆包、微信等外部输入法插件已启用？"}
     imeEnhancement -->|是| imeFields["显示兜底 API 单选、仅显示 MiMac 提示、中转接收原文"]
     imeEnhancement -->|否| hiddenIME["隐藏整组输入法增强"]
-    generalForm --> generalPermissions["系统权限按能力含蓝牙；入口复用原生权限跟随小卡"]
+    generalForm --> generalPermissions["按能力显示授权状态；组末一个管理权限按钮"]
     mainWindow --> pluginPage["插件页：设备卡片与顶部分类筛选；本机识别筛选行内提供模型目录入口"]
     pluginPage --> pluginCards["settingsColumns 两栏等高原子卡片"]
     pluginCards --> pluginModal["配置 / 详情打开 Magpie 居中 Modal；只编辑单项参数"]
     menuPermissions["菜单：系统权限"] --> permissionGuide
-    generalPermissions -->|设备插件支持蓝牙音频即显示蓝牙| bluetoothPermission[蓝牙管理打开同一小卡，按蓝牙授权后才请求系统权限]
-    bluetoothPermission --> permissionGuide
-    generalPermissions -->|选择输入监控或设备控制| directPlacement{"已有可见的系统设置窗口？"}
+    generalPermissions -->|全部已授权或首缺项为蓝牙| permissionGuide
+    generalPermissions -->|首缺项为输入监控或辅助功能| directPlacement{"已有可见的系统设置窗口？"}
     directPlacement -->|有且对应权限仍缺：首帧直接贴靠| permissionGuide
     directPlacement -->|无：独立小卡靠右| permissionGuide
     permissionGuide -.-> nativeWindow["MyGo 创建可点击和拖动的小卡，小卡不取得键盘"]
@@ -119,9 +118,14 @@ flowchart TD
     permissionGuide -->|关闭| keepSettings["停止轮询与跟随，关闭示意与拖动遮罩窗口，保留设置与菜单入口"]
     detected -->|是| connected["显示已连接，无需再次配对"]
     connected --> mappings["前往按键映射，保留现有模型、键值与工具选择"]
-    mappings --> enable
+    mappings --> mappingPermission{"输入监控 / 辅助功能已就绪？"}
+    mappingPermission -->|缺权限：主按钮打开设置| generalPermissions
+    mappingPermission -->|已就绪| enable
+    guideRefresh -.-> mappingPermission
+    activeReturn -.-> mappingPermission
     detected -->|否或断连| help["插件页设备卡片的齿轮提供「连接指引…」"]
     help --> guideModal["当前窗口内居中弹窗：状态、电量、首次配对 / 已配对说明与蓝牙入口"]
+    guideModal -.-> batteryRow["设备名与电量同行，电量靠右"]
     guideModal --> pair["打开系统蓝牙设置"]
     pair --> saved{"系统设置中已有配对记录？"}
     saved -->|无| pairing["遥控器进入配对模式，选择对应设备连接"]

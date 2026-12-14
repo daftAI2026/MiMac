@@ -1,0 +1,135 @@
+// [INPUT] Current cloud modal draft, endpoint-scoped credentials and adapter probes.
+// [OUTPUT] A cancellable connection result with a localized, credential-free status.
+// [POS] Host-owned configuration check. Adapters implement the wire protocols. Update CLAUDE.md.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/adapters/volcasr"
+	"mimac.local/mimac/internal/platform/secretstore"
+	"mimac.local/mimac/internal/voicetools"
+)
+
+const cloudSpeechProbeTimeout = 8 * time.Second
+
+type cloudSpeechProbe struct {
+	cancel context.CancelFunc
+}
+
+func (s *shell) startCloudSpeechProbe(draft *openAISpeechSettingsDraft, run func(context.Context, cloudSpeechSelection, string) error, post func(func())) {
+	if s.closing || draft == nil || s.openAISpeechDraft != draft || draft.probe != nil {
+		return
+	}
+
+	selection, _, value, err := draft.validatedSelection()
+	if err != nil {
+		draft.setProbeResult(err, 0)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cloudSpeechProbeTimeout)
+	probe := &cloudSpeechProbe{cancel: cancel}
+	draft.probe, draft.probeStatus, draft.probeFailed = probe, "", false
+	go func() {
+		start := time.Now()
+		err := run(ctx, selection, value)
+		elapsed := time.Since(start)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		cancel()
+		post(func() {
+			if s.closing || s.openAISpeechDraft != draft || draft.probe != probe {
+				return
+			}
+			draft.probe = nil
+			draft.setProbeResult(err, elapsed)
+			if s.window != nil {
+				s.window.Invalidate()
+			}
+		})
+	}()
+}
+
+func (s *shell) testCloudSpeechConnection(draft *openAISpeechSettingsDraft) {
+	s.startCloudSpeechProbe(draft, runCloudSpeechProbe, mygo.RunOnMain)
+}
+
+func runCloudSpeechProbe(ctx context.Context, selection cloudSpeechSelection, value string) error {
+	if selection.provider == seedProvider {
+		cfg := selection.seed
+		var credentials volcasr.Credentials
+		if value == "" {
+			store, err := volcASRSecretStore()
+			if err != nil {
+				return err
+			}
+			credentials, err = readVolcASRCredentials(store, cfg)
+			if err != nil {
+				return err
+			}
+		} else if cfg.AuthMode == volcasr.AuthAPIKey {
+			credentials.APIKey = value
+		} else {
+			credentials.AppID, credentials.AccessToken, _ = strings.Cut(value, "\n")
+		}
+		return volcasr.TestConnection(ctx, cfg, credentials)
+	}
+
+	cfg := selection.batch
+	if value == "" {
+		store, err := openAISpeechSecretStore()
+		if err != nil {
+			return err
+		}
+		cfg, err = withProviderCredential(store, cfg, selection.provider)
+		if err != nil {
+			return err
+		}
+	} else {
+		cfg.APIKey = value
+	}
+	client, err := openaispeech.NewClient(cfg)
+	if err != nil {
+		return err
+	}
+	return client.TestConnection(ctx)
+}
+
+func (d *openAISpeechSettingsDraft) setProbeResult(err error, elapsed time.Duration) {
+	d.probeFailed = err != nil
+	switch {
+	case err == nil:
+		d.probeStatus = fmt.Sprintf("连接成功 · %d ms", max(1, elapsed.Milliseconds()))
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, voicetools.ErrProbeTimeout):
+		d.probeStatus = "连接超时，请检查网络或接口地址"
+	case errors.Is(err, voicetools.ErrProbeAuthentication):
+		d.probeStatus = "鉴权失败，请检查凭据和供应商权限"
+	case errors.Is(err, volcasr.ErrCredentials), errors.Is(err, errCloudSpeechCredentialWrite):
+		d.probeStatus = "请输入有效的 API 密钥或应用凭据"
+	case errors.Is(err, secretstore.ErrNotFound), errors.Is(err, errOpenAISpeechKeyMissing):
+		d.probeStatus = "缺少此接口的凭据"
+	case errors.Is(err, errOpenAISpeechKeychain), errors.Is(err, errVolcASRKeychain), errors.Is(err, secretstore.ErrUnsupported):
+		d.probeStatus = "无法读取钥匙串中的凭据"
+	case errors.Is(err, voicetools.ErrProbeModel):
+		d.probeStatus = "模型或计费资源不可用，请检查供应商配置"
+	case errors.Is(err, voicetools.ErrProbeEndpoint), errors.Is(err, openaispeech.ErrInvalidConfig), errors.Is(err, volcasr.ErrConfig):
+		d.probeStatus = "请检查接口地址和模型设置"
+	case errors.Is(err, voicetools.ErrProbeNetwork):
+		d.probeStatus = "无法连接供应商，请检查网络"
+	case errors.Is(err, voicetools.ErrProbeRateLimit):
+		d.probeStatus = "供应商已限流或额度不足"
+	case errors.Is(err, voicetools.ErrProbeServer):
+		d.probeStatus = "供应商暂时不可用"
+	case errors.Is(err, voicetools.ErrProbeProtocol):
+		d.probeStatus = "供应商返回了无法识别的响应"
+	default:
+		d.probeStatus = "连接测试失败，请检查供应商设置"
+	}
+}

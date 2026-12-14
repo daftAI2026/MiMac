@@ -1,3 +1,6 @@
+// [INPUT] Configured device profiles and current host ownership.
+// [OUTPUT] Validated profile selection and refresh of dependent Mapping capabilities.
+// [POS] Device profile selection on the host thread. Update CLAUDE.md.
 package main
 
 import (
@@ -103,6 +106,9 @@ func (s *shell) selectDeviceProfile(id string) error {
 	s.deviceReadSequence++ // Ignore an in-flight discovery belonging to the old profile.
 	s.deviceReadBusy = false
 	s.outputNeedsPermission, s.outputStatus = false, ""
+	if s.page == pageMappings {
+		s.refreshMappingPermissions()
+	}
 	s.refreshBatteryForVisiblePage()
 	s.invalidateDeviceView()
 	return nil

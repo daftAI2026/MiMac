@@ -1,13 +1,18 @@
+// [INPUT] Owned transcripts and simulated output outcomes.
+// [OUTPUT] Settlement, history and receipt assertions for final dispatch.
+// [POS] Host dictation result tests.
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/dictation"
 	"mimac.local/mimac/internal/dictationhistory"
 )
 
@@ -18,9 +23,9 @@ func TestLateAudioReceiptSettlesOnlyItsOriginalHistory(t *testing.T) {
 	s.audioPost = func(f func()) { f() }
 	previous, current := xiaomiRouteSessionToken(t, 1), xiaomiRouteSessionToken(t, 2)
 	p := s.beginHistoryPress(previous)
-	host := &audioSessionHost{deliver: func(bridge.SessionToken, string) error {
+	host := &audioSessionHost{deliver: func(bridge.SessionToken, string) (bool, error) {
 		t.Fatal("late press attempted to type into the current field")
-		return nil
+		return false, nil
 	}}
 	host.historyPresses.Store(previous, p)
 	state := bridge.Snapshot{HasSession: true, Session: bridge.SessionSnapshot{Token: current, Phase: bridge.PhaseDraining}}
@@ -75,7 +80,7 @@ func TestDictationKeepsClipboardOnlyWhenEnabledAndStillInsertsOnce(t *testing.T)
 		}
 		r := audiosession.Completion{Event: bridge.SourceDrained(token), SourceFinished: true,
 			Transcript: &audiosession.Transcript{Token: token, Text: "本次整句"}}
-		outcome, err := s.finishDictationOutput(token, press, r, func(tk bridge.SessionToken, text string) error {
+		outcome, err := s.finishDictationOutput(token, press, r, func(tk bridge.SessionToken, text string) (bool, error) {
 			if clipboard != "之前复制的内容" {
 				t.Fatal("clipboard changed before editor delivery")
 			}
@@ -83,7 +88,7 @@ func TestDictationKeepsClipboardOnlyWhenEnabledAndStillInsertsOnce(t *testing.T)
 				t.Fatal("wrong delivery")
 			}
 			insertions++
-			return nil
+			return false, nil
 		})
 		s.acceptDictationFinal(token, press, r.Transcript.Text, dictationhistory.TranscriptSourceProvider)
 		if err != nil || outcome != dictationInserted || insertions != 1 || s.historyJobs != nil {
@@ -104,9 +109,9 @@ func TestClipboardErrorLeavesSuccessfulInputIntact(t *testing.T) {
 	press.released.Store(true)
 	r := audiosession.Completion{SourceFinished: true, Transcript: &audiosession.Transcript{Token: token, Text: "本次整句"}}
 	var editor string
-	outcome, err := s.finishDictationOutput(token, press, r, func(_ bridge.SessionToken, text string) error {
+	outcome, err := s.finishDictationOutput(token, press, r, func(_ bridge.SessionToken, text string) (bool, error) {
 		editor += text
-		return nil
+		return false, nil
 	})
 	if err != nil || outcome != dictationInserted || editor != r.Transcript.Text || s.historyError == "" {
 		t.Fatalf("delivery=%v err=%v editor=%q clipboard error=%q", outcome, err, editor, s.historyError)
@@ -169,8 +174,8 @@ func TestDictationFailedWriteRemainsAvailableToCopy(t *testing.T) {
 	token := xiaomiRouteSessionToken(t, 1)
 	r := audiosession.Completion{SourceFinished: true, Transcript: &audiosession.Transcript{Token: token, Text: "保留整句"}}
 	uncertain := textoutput.ErrInsertionUnconfirmed
-	outcome, err := s.finishDictationOutput(token, nil, r, func(bridge.SessionToken, string) error {
-		return uncertain
+	outcome, err := s.finishDictationOutput(token, nil, r, func(bridge.SessionToken, string) (bool, error) {
+		return false, uncertain
 	})
 	if !errors.Is(err, uncertain) || outcome != dictationDeliveryFailed || s.uninsertedDictation != r.Transcript.Text {
 		t.Fatalf("outcome=%v err=%v available=%q", outcome, err, s.uninsertedDictation)
@@ -216,6 +221,72 @@ func TestDictationPasteOwnsClipboardRetention(t *testing.T) {
 	}
 }
 
+func TestFinishDictationOutputPropagatesTextoutputReceipt(t *testing.T) {
+	s := &shell{}
+	s.preferencesState.value.CopyDictationToClipboard = true
+	s.clipboardWrite = func(string) error {
+		t.Fatal("textoutput handled the clipboard transaction; a second copy would overwrite it")
+		return nil
+	}
+	token := xiaomiRouteSessionToken(t, 1)
+	press := s.beginHistoryPress(token)
+	press.released.Store(true)
+	deliver := s.finalTranscriptDelivery(func(actual bridge.SessionToken, text string, keep bool) (bool, error) {
+		if actual != token || text != "整句" || !keep {
+			t.Fatalf("token=%v text=%q keep=%v", actual, text, keep)
+		}
+		return true, nil
+	})
+	completion := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: "整句"}}
+	var traces []dictationOutputTrace
+	outcome, err := s.finishDictationOutputWithTrace(token, press, completion, deliver,
+		func(_ bridge.SessionToken, trace dictationOutputTrace) { traces = append(traces, trace) })
+	if err != nil || outcome != dictationInserted || s.clipboardPress != nil {
+		t.Fatalf("outcome=%v err=%v pending clipboard=%v", outcome, err, s.clipboardPress)
+	}
+	if len(traces) != 1 || traces[0].result != dictationOutputTraceInserted ||
+		traces[0].status != dictation.ConfirmedInserted || !traces[0].attempted ||
+		!traces[0].clipboardHandled || traces[0].errorCode != "none" {
+		t.Fatalf("settlement receipt = %+v", traces)
+	}
+}
+
+func TestBlockedDirectTargetKeepsFinalPromptsPermissionAndNeverRetries(t *testing.T) {
+	s := &shell{}
+	s.preferencesState.value.KeepDictationText = true
+	token := xiaomiRouteSessionToken(t, 1)
+	press := s.beginHistoryPress(token)
+	completion := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: "可复制整句"}}
+	captureErr := fmt.Errorf("private target detail: %w", textoutput.ErrPermissionDenied)
+	deliveries := 0
+	deliver := func(bridge.SessionToken, string) (bool, error) {
+		deliveries++
+		return false, captureErr
+	}
+	var firstTrace, duplicateTrace dictationOutputTrace
+	outcome, err := s.finishDictationOutputWithTrace(token, press, completion, deliver,
+		func(_ bridge.SessionToken, trace dictationOutputTrace) { firstTrace = trace })
+	if !errors.Is(err, textoutput.ErrPermissionDenied) || outcome != dictationDeliveryFailed {
+		t.Fatalf("blocked delivery = %v, %v", outcome, err)
+	}
+	if s.uninsertedDictation != completion.Transcript.Text || !s.outputNeedsPermission ||
+		s.voiceStartBlocked != "请允许辅助功能权限" {
+		t.Fatalf("copy=%q permission=%v prompt=%q", s.uninsertedDictation, s.outputNeedsPermission, s.voiceStartBlocked)
+	}
+	if firstTrace.status != dictation.BlockedBeforeSend || firstTrace.errorCode != "permission_denied" ||
+		!firstTrace.attempted || firstTrace.clipboardHandled {
+		t.Fatalf("blocked receipt = %+v", firstTrace)
+	}
+	duplicate, duplicateErr := s.finishDictationOutputWithTrace(token, press, completion, deliver,
+		func(_ bridge.SessionToken, trace dictationOutputTrace) { duplicateTrace = trace })
+	if duplicateErr != nil || duplicate != dictationNoDelivery || deliveries != 1 {
+		t.Fatalf("duplicate delivery = %v, %v, calls=%d", duplicate, duplicateErr, deliveries)
+	}
+	if duplicateTrace.result != dictationOutputTraceNotClaimed || s.uninsertedDictation != completion.Transcript.Text {
+		t.Fatalf("duplicate changed fallback: trace=%+v copy=%q", duplicateTrace, s.uninsertedDictation)
+	}
+}
+
 func TestDirectProvidersUseOneClaimWithTheirOwnHistorySource(t *testing.T) {
 	for _, id := range []string{appleSpeechToolID, hexStreamToolID, openAISpeechToolID} {
 		t.Run(id, func(t *testing.T) {
@@ -231,7 +302,7 @@ func TestDirectProvidersUseOneClaimWithTheirOwnHistorySource(t *testing.T) {
 			token := xiaomiRouteSessionToken(t, 1)
 			p := s.beginHistoryPress(token)
 			p.released.Store(true)
-			deliver := func(bridge.SessionToken, string) error { writes++; return nil }
+			deliver := func(bridge.SessionToken, string) (bool, error) { writes++; return false, nil }
 			c := audiosession.Completion{SourceFinished: true, Transcript: &audiosession.Transcript{Token: token, Text: "提供器返回"}}
 			s.currentVoiceTool = "voice-wetype"
 			outcome, err := s.finishDictationOutput(token, p, c, deliver)
@@ -266,9 +337,9 @@ func TestEmptyDirectResultStillRetainsRecording(t *testing.T) {
 		SourceFinished: true, Transcript: &audiosession.Transcript{Token: token, Text: " "},
 		Recording: &audiosession.ReceiverPCM{Token: token, Status: audiosession.PCMHistoryComplete, SampleRate: 16000, Samples: []int16{1, 2}},
 	}
-	s.finishDictationOutput(token, p, c, func(bridge.SessionToken, string) error {
+	s.finishDictationOutput(token, p, c, func(bridge.SessionToken, string) (bool, error) {
 		t.Fatal("empty transcript attempted an editor write")
-		return nil
+		return false, nil
 	})
 	if historyJobCountForTest(s.historyJobs) != 1 {
 		t.Fatal("empty transcript dropped history recording")
@@ -289,9 +360,9 @@ func TestDirectFinalRemainsAvailableWhenFocusEntersSecureInput(t *testing.T) {
 	token := xiaomiRouteSessionToken(t, 1)
 	c := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: "待复制的听写"}}
 	calls := 0
-	delivery, err := s.finishDictationOutput(token, nil, c, func(bridge.SessionToken, string) error {
+	delivery, err := s.finishDictationOutput(token, nil, c, func(bridge.SessionToken, string) (bool, error) {
 		calls++
-		return textoutput.ErrSecureInput
+		return false, textoutput.ErrSecureInput
 	})
 	if err != nil || delivery != dictationAvailableToCopy || s.uninsertedDictation != c.Transcript.Text || calls != 1 {
 		t.Fatalf("delivery=%v err=%v copy=%q attempts=%d", delivery, err, s.uninsertedDictation, calls)

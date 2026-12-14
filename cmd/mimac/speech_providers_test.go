@@ -1,3 +1,6 @@
+// [INPUT] Speech provider metadata and representative configurations.
+// [OUTPUT] Catalog, default Seed authentication and choice regressions.
+// [POS] Host speech provider catalog tests.
 package main
 
 import (
@@ -106,7 +109,7 @@ func TestSpeechProviderMenuKeepsCurrentDestinationUntilSave(t *testing.T) {
 		{deepgramProvider, []string{"接口地址", "语言", "API 密钥"}},
 		{elevenLabsProvider, []string{"接口地址", "语言", "API 密钥"}},
 		{qwenProvider, []string{"接口地址", "语言", "API 密钥"}},
-		{seedProvider, []string{"Endpoint", "App ID", "Access Token"}},
+		{seedProvider, []string{"Endpoint", "API 密钥"}},
 		{customProvider, []string{"接口地址", "模型", "语言", "提示词", "API 密钥"}},
 	} {
 		if err := view.Click("选择供应商"); err != nil {
@@ -299,7 +302,15 @@ func TestCloudSpeechModelAndAuthDraftsRoundTrip(t *testing.T) {
 		t.Fatal("custom resource is not editable")
 	}
 	draft.editing.seed.ResourceID = "existing-custom-resource"
-	choose("选择鉴权方式", "新版 API Key")
+	if err := view.Click("选择鉴权方式"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"新版 API Key", "旧版应用凭据"}; !slices.Equal(view.Menu(), want) {
+		t.Fatalf("authentication menu = %v, want %v", view.Menu(), want)
+	}
+	if err := view.ChooseMenuItem("新版 API Key"); err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := view.AccessByRole(ui.RoleTextField, "App ID"); ok {
 		t.Fatal("legacy credentials can still be edited in API Key mode")
 	}

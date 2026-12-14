@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [INPUT] Synthetic audio-session logs and delivery records.
+# [OUTPUT] Classification, schema and summary regressions.
+# [POS] Offline audio trace inspector tests.
 import json
 from pathlib import Path
 import subprocess
@@ -41,6 +44,57 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
         self.assertNotIn("source_stop_requested", parse_trace_line(terminal, 1)["pcm_receipt"])
         with self.assertRaises(ValueError):
             parse_trace_line(terminal + " source_stop_requested=maybe", 1)
+
+    def test_direct_delivery_receipt_joins_by_accepted_session_without_text(self):
+        result = self.inspect_rows([
+            row("2026-11-28T10:00:01Z", press=1, session=8, event="press"),
+            row("2026-11-28T10:00:02Z", session=8, event="prepared"),
+            row("2026-11-28T10:00:03Z", session=8, event="drained"),
+            row("2026-11-28T10:00:04Z", session=8, event="dictation_output_delivery", stage="delivery",
+                result="inserted") +
+            " delivery_status=confirmed_inserted delivery_attempted=1 clipboard_handled=1 delivery_error=none",
+        ])
+        receipt = result["presses"][0]["delivery_receipts"][0]
+        self.assertEqual(receipt["result"], "inserted")
+        self.assertEqual(receipt["status"], "confirmed_inserted")
+        self.assertEqual(receipt["error_code"], "none")
+        self.assertEqual(receipt["stage"], "delivery")
+        self.assertTrue(receipt["attempted"])
+        self.assertTrue(receipt["clipboard_handled"])
+        self.assertNotIn("recognized_text", receipt)
+        with self.assertRaisesRegex(ValueError, "unexpected fixed-field shape"):
+            parse_trace_line(
+                row("2026-11-28T10:00:04Z", session=8, event="dictation_output_delivery", stage="delivery",
+                    result="inserted") +
+                " delivery_status=confirmed_inserted delivery_attempted=1 clipboard_handled=1 "
+                "delivery_error=none transcript=private_words",
+                1,
+            )
+        with self.assertRaisesRegex(ValueError, "invalid output receipt"):
+            parse_trace_line(
+                row("2026-11-28T10:00:04Z", session=8, event="dictation_output_delivery", stage="delivery",
+                    result="failed") +
+                " delivery_status=blocked_before_send delivery_attempted=1 clipboard_handled=0 "
+                "delivery_error=private_words",
+                1,
+            )
+
+    def test_legacy_hyphenated_delivery_result_remains_readable(self):
+        record = parse_trace_line(
+            row("2026-11-28T10:00:04Z", session=8, event="dictation_relay_delivery",
+                result="available-to-copy"),
+            1,
+        )
+        self.assertEqual(record["result"], "available_to_copy")
+
+    def test_unrelated_legacy_schema_is_filtered_before_full_validation(self):
+        result = self.inspect_rows([
+            row("2026-12-03T08:17:36Z", pid=PID + 1, session=1,
+                event="prompt_suppressed") + " discover_us=14",
+            row("2026-11-28T10:00:01Z", press=1, session=8, event="press"),
+        ])
+        self.assertEqual(result["press_count"], 1)
+        self.assertEqual(result["presses"][0]["accepted_session_id"], 8)
 
     def test_accepted_press_owns_its_terminal_and_during_press_does_not_steal_it(self):
         result = self.inspect_rows([

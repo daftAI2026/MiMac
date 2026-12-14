@@ -1,9 +1,13 @@
+// [INPUT] Workspace settings, bound device profile, guide and Mapping state.
+// [OUTPUT] Single settings window and device status rows with trailing accessories.
+// [POS] Workspace view and persistent UI state. Update CLAUDE.md.
 package main
 
 import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -15,6 +19,10 @@ type settingsState struct {
 	battery        remoteBatteryState
 	selectedButton string
 	revealButton   string
+
+	permissionScrollRequest uint64
+	permissionScrollApplied uint64
+	mappingPermissionPoll   *time.Timer
 
 	profile               mappingProfile
 	mappingPath           string
@@ -125,15 +133,14 @@ func (s *shell) deviceSettingsForProfile(c *ui.Context, a appearance, profileID 
 		connection = s.deviceConnectionLabel()
 	}
 	settingsGroup(c, a, func() {
-		ui.Row(c).AlignItems(ui.Center).FillWidth().MinHeight(settingsRowHeight).Padding(settingsRowPadding, 0).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).AlignItems(ui.Start).Gap(spaceXS).Children(func() {
-				ui.Text(c, profile.Name).FontSize(a.fonts.body).FontWeight(600)
-				if selected {
-					s.remoteBatteryIndicator(c, a)
-				} else {
-					ui.Text(c, "选择此设备后检测电量").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
-				}
-			})
+		ui.Row(c).AlignItems(ui.Center).FillWidth().MinWidth(0).MinHeight(settingsRowHeight).
+			Gap(spaceSM).Padding(settingsRowPadding, 0).Children(func() {
+			ui.Text(c, profile.Name).Grow(1).MinWidth(0).FontSize(a.fonts.body).FontWeight(600)
+			if selected {
+				s.remoteBatteryIndicator(c, a, ui.End)
+			} else {
+				ui.Text(c, "选择此设备后检测电量").Shrink(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+			}
 		})
 		sectionLine(c, a)
 		settingsValueRow(c, &a.theme, a.fonts.body, "连接", connection)

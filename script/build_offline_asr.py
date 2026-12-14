@@ -178,8 +178,83 @@ def patched_speech_source(source_path: Path, patch_path: Path, cache: Path) -> t
 
 
 
-def configure(src: Path, build: Path, arch: str, extra: list[str]) -> None:
+def cached_cmake_source(build: Path) -> Path | None:
+    cache = build / "CMakeCache.txt"
+    if not cache.is_file():
+        return None
+
+    try:
+        lines = cache.read_text(encoding="utf-8").splitlines()
+    except UnicodeError:
+        return None
+
+    key = "CMAKE_HOME_DIRECTORY"
+    value: str | None = None
+    for line in lines:
+        entry = line.lstrip()
+        if not (entry == key or entry.startswith(f"{key}:") or entry.startswith(f"{key}=")):
+            continue
+        if value is not None:
+            return None
+        name, separator, candidate = entry.partition("=")
+        if not separator or name != f"{key}:INTERNAL" or not candidate:
+            return None
+        if not Path(candidate).is_absolute():
+            return None
+        value = candidate
+
+    if value is None:
+        return None
+    try:
+        return Path(value).resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def reset_cmake_build_directory(build: Path, src: Path, cached_source: Path | None) -> None:
+    if build.is_symlink():
+        raise RuntimeError(f"refusing to reset symlinked CMake build directory: {build}")
+
+    build_directory = build.resolve(strict=False)
+    if build_directory == build_directory.parent:
+        raise RuntimeError(f"refusing to reset filesystem root as a CMake build directory: {build}")
+    if (build / "CMakeLists.txt").is_file() or (build / ".git").exists():
+        raise RuntimeError(f"refusing to reset a directory that looks like a source checkout: {build}")
+
+    protected_sources = [("current", src.resolve(strict=False))]
+    if cached_source is not None:
+        protected_sources.append(("cached", cached_source.resolve(strict=False)))
+    for label, source_directory in protected_sources:
+        if source_directory == build_directory or source_directory.is_relative_to(build_directory):
+            raise RuntimeError(
+                f"refusing to reset CMake build directory {build}: it contains the {label} source {source_directory}"
+            )
+
+    if build.exists() and not build.is_dir():
+        raise RuntimeError(f"refusing to reset non-directory CMake build path: {build}")
+    if build.exists():
+        shutil.rmtree(build)
     build.mkdir(parents=True, exist_ok=True)
+
+
+def configure(src: Path, build: Path, arch: str, extra: list[str]) -> None:
+    if build.is_symlink():
+        raise RuntimeError(f"refusing symlinked CMake build directory: {build}")
+    if build.exists() and not build.is_dir():
+        raise RuntimeError(f"CMake build path is not a directory: {build}")
+
+    build.mkdir(parents=True, exist_ok=True)
+    source_directory = src.resolve(strict=False)
+    cache = build / "CMakeCache.txt"
+    if cache.exists() or cache.is_symlink():
+        cached_source = cached_cmake_source(build)
+        if cached_source != source_directory:
+            reason = "missing or invalid CMAKE_HOME_DIRECTORY"
+            if cached_source is not None:
+                reason = f"CMAKE_HOME_DIRECTORY points to {cached_source}"
+            print(f"Resetting CMake build directory {build}: {reason}", flush=True)
+            reset_cmake_build_directory(build, source_directory, cached_source)
+
     target_arch = "x86_64" if arch == "amd64" else "arm64"
     run(["cmake", "-S", str(src), "-B", str(build), "-G", "Ninja",
          "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_OSX_ARCHITECTURES={target_arch}",

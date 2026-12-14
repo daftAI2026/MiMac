@@ -1,3 +1,6 @@
+// [INPUT] MyGo settings snapshots and user preference actions.
+// [OUTPUT] JSON-compatible state, callbacks, and layout for the native form.
+// [POS] Platform bridge contract; MyGo owns persistence and window navigation.
 // Package preferences presents native host preferences inside a MyGo window.
 package preferences
 
@@ -64,6 +67,12 @@ type State struct {
 	ToolbarLineWidth   float64
 	ToolbarLineOpacity float64
 	ToolbarLineFade    float64
+	// PermissionScrollRequest advances when another settings page requests the
+	// General permission section. A counter makes repeated visits observable.
+	PermissionScrollRequest uint64
+	// ManagePermissionID is the first permission needing attention, or zero to
+	// open the permission guide at its default position when all are granted.
+	ManagePermissionID int32
 	// BodySize and CaptionSize are point sizes from the host appearance state.
 	BodySize    float64
 	CaptionSize float64

@@ -127,20 +127,6 @@
   },
   {
     "bounds": {
-      "height": 24,
-      "width": 60.5,
-      "x": 1319.5,
-      "y": 519.5
-    },
-    "description": "管理输入监控",
-    "enabled": true,
-    "identifier": null,
-    "role": "AXButton",
-    "title": null,
-    "value": null
-  },
-  {
-    "bounds": {
       "height": 16,
       "width": 39,
       "x": 1268.5,
@@ -155,12 +141,40 @@
   },
   {
     "bounds": {
-      "height": 24,
-      "width": 60.5,
-      "x": 1319.5,
+      "height": 20,
+      "width": 200,
+      "x": 1050,
+      "y": 519.5
+    },
+    "description": null,
+    "enabled": true,
+    "identifier": null,
+    "role": "AXStaticText",
+    "title": "输入监控",
+    "value": null
+  },
+  {
+    "bounds": {
+      "height": 20,
+      "width": 200,
+      "x": 1050,
       "y": 560.5
     },
-    "description": "管理设备控制和数据访问",
+    "description": null,
+    "enabled": true,
+    "identifier": null,
+    "role": "AXStaticText",
+    "title": "设备控制和数据访问",
+    "value": null
+  },
+  {
+    "bounds": {
+      "height": 24,
+      "width": 120,
+      "x": 1285,
+      "y": 602
+    },
+    "description": "管理权限…",
     "enabled": true,
     "identifier": null,
     "role": "AXButton",

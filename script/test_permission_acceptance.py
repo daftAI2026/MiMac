@@ -1,3 +1,9 @@
+"""Regression tests for the native permission acceptance reader."""
+
+# [INPUT] Synthetic and saved AX snapshots for ordinary and first-use flows.
+# [OUTPUT] Checks for status-only rows, shared management routing, and guide state.
+# [POS] Unit tests for permission_acceptance.py; no live UI is driven.
+
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,7 +18,7 @@ from permission_acceptance import (
     CONTROL_ROW_TITLES,
     INPUT_PAGES,
     BLUETOOTH_ROW_TITLES,
-    GENERAL_BLUETOOTH_MANAGE,
+    GENERAL_PERMISSION_MANAGE,
     INPUT_ROW_TITLE,
     existing_input_target,
     first_use_input_target,
@@ -44,6 +50,7 @@ from permission_acceptance import (
     ordinary_three_grants_ready,
     cold_settings_reattach_settings_ready,
     cold_settings_attachment_ready,
+    general_permission_rows,
     general_input_action_target,
     ordinary_general_startup_ready,
     is_transient_ax_windows_error,
@@ -89,39 +96,40 @@ def ordinary_permission_nodes(*, input_pending=False, control_pending=False,
     nodes = [
         node("AXWindow", name, bounds=ax_bounds(0, 0, 1000, 700)),
         node("AXButton", "通用", bounds=ax_bounds(20, 100)),
-        node("AXButton", description="管理输入监控", bounds=ax_bounds(600, 210)),
-        node("AXButton", description="管理辅助功能", bounds=ax_bounds(600, 270)),
+        node("AXStaticText", "输入监控", bounds=ax_bounds(120, 210)),
+        node("AXStaticText", "设备控制和数据访问", bounds=ax_bounds(120, 270)),
+        node("AXButton", description=GENERAL_PERMISSION_MANAGE, bounds=ax_bounds(780, 330, 180, 28)),
         node("AXWindow", name + " 系统权限", bounds=ax_bounds(1016, 0, 500, 430)),
         node("AXButton", description=INPUT_ROW_TITLE, bounds=ax_bounds(1040, 160, 220, 22)),
         node("AXButton", description=CONTROL_ROW_TITLES[0], bounds=ax_bounds(1040, 220, 220, 22)),
     ]
-    if not input_pending:
-        nodes.extend([
-            node("AXStaticText", value="已授权", bounds=ax_bounds(440, 210, 100, 20)),
-            node("AXStaticText", value="已授权", bounds=ax_bounds(1260, 160, 90, 22)),
-        ])
+    nodes.append(node("AXStaticText", value="未授权" if input_pending else "已授权",
+                      bounds=ax_bounds(440, 210, 100, 20)))
+    nodes.append(node("AXStaticText", value="未授权" if control_pending else "已授权",
+                      bounds=ax_bounds(440, 270, 100, 20)))
+    if input_pending:
+        nodes.append(node("AXButton", "授权…", bounds=ax_bounds(1350, 160, 110, 22)))
     else:
-        nodes.extend([
-            node("AXButton", "授权…", bounds=ax_bounds(1350, 160, 110, 22)),
-        ])
-    if not control_pending:
-        nodes.extend([
-            node("AXStaticText", value="已授权", bounds=ax_bounds(440, 270, 100, 20)),
-            node("AXStaticText", value="已授权", bounds=ax_bounds(1260, 220, 90, 22)),
-        ])
-    else:
+        nodes.append(node("AXStaticText", value="已授权", bounds=ax_bounds(1260, 160, 90, 22)))
+    if control_pending:
         nodes.append(node("AXButton", "授权…", bounds=ax_bounds(1350, 220, 110, 22)))
+    else:
+        nodes.append(node("AXStaticText", value="已授权", bounds=ax_bounds(1260, 220, 90, 22)))
     if bluetooth:
         nodes.extend([
-            node("AXButton", description=GENERAL_BLUETOOTH_MANAGE[0], bounds=ax_bounds(600, 330)),
+            node("AXStaticText", "蓝牙", bounds=ax_bounds(120, 330)),
             node("AXButton", description=BLUETOOTH_ROW_TITLES[0], bounds=ax_bounds(1040, 280, 220, 22)),
         ])
         if bluetooth_pending:
-            nodes.append(node("AXButton", "授权…", bounds=ax_bounds(1350, 280, 110, 22)))
+            nodes.extend([
+                node("AXStaticText", value="未授权", bounds=ax_bounds(1260, 280, 90, 22)),
+                node("AXStaticText", value="未授权", bounds=ax_bounds(440, 330, 100, 20)),
+                node("AXButton", "授权…", bounds=ax_bounds(1350, 280, 110, 22)),
+            ])
         else:
             nodes.extend([
-                node("AXStaticText", value="已授权", bounds=ax_bounds(440, 330, 100, 20)),
                 node("AXStaticText", value="已授权", bounds=ax_bounds(1260, 280, 90, 22)),
+                node("AXStaticText", value="已授权", bounds=ax_bounds(440, 330, 100, 20)),
             ])
     return nodes
 
@@ -268,14 +276,25 @@ class OrdinaryGeneralPermissionViewTests(unittest.TestCase):
         self.assertEqual(sum(1 for item in nodes if "已授权" in (item["title"], item["value"], item["description"])), 2)
 
 
-    def test_existing_input_target_requires_both_surfaces_and_the_general_manage_rows(self):
+    def test_existing_input_target_requires_status_rows_and_one_shared_manage_action(self):
         nodes = ordinary_permission_nodes(input_pending=False, control_pending=True)
         missing_card = [item for item in nodes if item["title"] != self.name + " 系统权限"]
         missing_settings = [item for item in nodes if item["title"] != self.name]
-        missing_manage = [item for item in nodes if item.get("description") != "管理辅助功能"]
+        missing_manage = [item for item in nodes if item.get("description") != GENERAL_PERMISSION_MANAGE]
         self.assertIsNone(existing_input_target(missing_card, self.name))
         self.assertIsNone(existing_input_target(missing_settings, self.name))
         self.assertIsNone(existing_input_target(missing_manage, self.name))
+
+        duplicate_manage = [dict(item) for item in nodes] + [
+            node("AXButton", description=GENERAL_PERMISSION_MANAGE, bounds=ax_bounds(780, 360, 180, 28))
+        ]
+        per_row_action = [dict(item) for item in nodes] + [
+            node("AXButton", description="管理输入监控", bounds=ax_bounds(780, 210, 100, 24))
+        ]
+        missing_status_row = [dict(item) for item in nodes if item.get("title") != "输入监控"]
+        self.assertIsNone(existing_input_target(duplicate_manage, self.name))
+        self.assertIsNone(existing_input_target(per_row_action, self.name))
+        self.assertIsNone(existing_input_target(missing_status_row, self.name))
 
     def test_existing_input_target_rejects_wrong_row_unmapped_or_duplicated_authorization(self):
         nodes = ordinary_permission_nodes(input_pending=False, control_pending=True)
@@ -291,6 +310,18 @@ class OrdinaryGeneralPermissionViewTests(unittest.TestCase):
         self.assertIsNone(existing_input_target(wrong_row, self.name))
         self.assertIsNone(existing_input_target(extra_action, self.name))
         self.assertIsNone(existing_input_target(duplicate_row_status, self.name))
+
+    def test_ordinary_general_permission_status_rows_keep_denied_state(self):
+        nodes = ordinary_permission_nodes(input_pending=True, control_pending=False)
+        # The ordinary row collapses all non-granted states to 未授权; the
+        # guide card retains 已拒绝 so acceptance can distinguish denial.
+        self.assertTrue(any(item.get("value") == "未授权" and item["bounds"]["y"] == 210 for item in nodes))
+        nodes.append(node("AXStaticText", value="已拒绝", bounds=ax_bounds(1260, 160, 90, 22)))
+        self.assertEqual(ordinary_permission_counts(nodes, self.name), {
+            "row_count": 2,
+            "granted_row_count": 1,
+            "rows": {"device_control": "granted", "input": "denied"},
+        })
 
     def test_saved_after_reopen_ax_targets_the_pending_device_control_row(self):
         fixture = Path(__file__).parent / "fixtures" / "ordinary-general-after-reopen-ax.json"
@@ -819,7 +850,7 @@ class ColdSettingsReattachTests(unittest.TestCase):
         nodes = ordinary_permission_nodes(
             input_pending=True, control_pending=True, bluetooth=True
         )
-        missing_general_row = [item for item in nodes if item.get("description") != GENERAL_BLUETOOTH_MANAGE[0]]
+        missing_general_row = [item for item in nodes if item.get("title") != "蓝牙"]
         missing_card_row = [item for item in nodes if item.get("description") != BLUETOOTH_ROW_TITLES[0]]
         unknown_route = nodes + [
             node("AXButton", description="在系统设置中管理未知权限", bounds=ax_bounds(1040, 340, 220, 22))

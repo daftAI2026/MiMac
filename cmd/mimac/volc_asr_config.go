@@ -1,3 +1,6 @@
+// [INPUT] Existing Seed configuration and endpoint-scoped Keychain entries.
+// [OUTPUT] Decoded settings and validated credentials for the selected authentication mode.
+// [POS] Seed configuration persistence and credential compatibility. Update CLAUDE.md.
 package main
 
 import (
@@ -21,9 +24,6 @@ var errVolcASRKeychain = errors.New("streaming ASR: credentials could not be acc
 func readVolcASRConfig(path string) (volcasr.Config, error) {
 	var cfg volcasr.Config
 	raw, err := voicetools.ReadRegularFile(context.Background(), path, 32<<10)
-	if errors.Is(err, voicetools.ErrFileMissing) {
-		return cfg.Normalize()
-	}
 	if err != nil {
 		return cfg, err
 	}

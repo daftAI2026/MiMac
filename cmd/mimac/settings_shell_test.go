@@ -1,3 +1,6 @@
+// [INPUT] Fake device and permission snapshots, workspace and settings navigation.
+// [OUTPUT] Workspace control and recovery regressions.
+// [POS] Host settings shell tests.
 package main
 
 import (
@@ -133,7 +136,7 @@ func TestBatteryWarningUsesDangerSymbol(t *testing.T) {
 		{name: "battery.25percent", size: settingsIconSize, tint: a.theme.TextMuted}: nil,
 		{name: "battery.25percent", size: settingsIconSize, tint: red}:               ui.NewBitmap(ink),
 	}
-	view := ui.NewTester(func(c *ui.Context) { s.remoteBatteryIndicator(c, a) }, 140, 32)
+	view := ui.NewTester(func(c *ui.Context) { s.remoteBatteryIndicator(c, a, ui.Start) }, 140, 32)
 	if _, ok := view.Access("遥控器电量 20%"); !ok {
 		t.Fatal("missing battery value")
 	}

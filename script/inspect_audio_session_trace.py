@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [INPUT] Fixed-schema audio-session log events and selection filters.
+# [OUTPUT] Offline summaries of capture and delivery stages.
+# [POS] Private acceptance and troubleshooting CLI.
 """Summarize fixed per-press audio-session records offline; never opens MiMac."""
 
 from __future__ import annotations
@@ -20,8 +23,25 @@ PCM_TRACE_FIELDS = {
     "pcm_sink_accepted_samples", "pcm_cutoff",
 }
 STOP_TRACE_FIELDS = {"receiver_stopped_early", "source_stop_requested"}
-OPTIONAL_TRACE_FIELDS = {"end_policy"} | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS
+OUTPUT_TRACE_FIELDS = {"delivery_status", "delivery_attempted", "clipboard_handled", "delivery_error"}
+OPTIONAL_TRACE_FIELDS = {"end_policy"} | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS
 END_POLICIES = {"release_edge", "release_after_drain", "toggle", "audio_only"}
+OUTPUT_TRACE_RESULTS = {
+    "no_final", "not_claimed", "available_to_copy", "inserted", "sent_unverified",
+    "clipboard_restore_failed", "failed", "unknown",
+}
+OUTPUT_DELIVERY_STATUSES = {
+    "none", "confirmed_inserted", "sent_unverified", "blocked_before_send",
+    "clipboard_restore_failed", "available_to_copy", "unknown",
+}
+OUTPUT_DELIVERY_ERRORS = {
+    "none", "no_frontmost_app", "no_focused_element", "secure_input", "permission_denied",
+    "target_changed", "not_editable", "unsupported_text", "event_payload", "no_insertion_target",
+    "clipboard_restore_failed", "sent_unverified", "insertion_unconfirmed", "unsupported_platform",
+    "unsupported_target", "invalid_target", "invalid_utf8", "nul_text", "text_too_large",
+    "target_closed", "already_submitted", "unknown",
+}
+OUTPUT_DELIVERY_STAGES = {"settlement", "delivery"}
 PRESS_EDGE_EVENTS = {"press", "press_during_session", "press_without_session", "press_deferred"}
 ACCEPTANCE_EVENTS = {"press", "press_promoted"}
 DEFERRED_RESOLUTION_EVENTS = {"press_deferred_released", "press_deferred_cancelled"}
@@ -45,6 +65,28 @@ def format_time(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def trace_identity(line: str, line_number: int) -> tuple[int, datetime]:
+    identity = {}
+    for token in line.split():
+        key, separator, value = token.partition("=")
+        if not separator:
+            raise ValueError(f"line {line_number}: expected fixed key=value fields")
+        if key in {"time", "pid"}:
+            if key in identity:
+                raise ValueError(f"line {line_number}: duplicate identity field")
+            identity[key] = value
+    if identity.keys() != {"time", "pid"}:
+        raise ValueError(f"line {line_number}: missing trace identity")
+    try:
+        at = parse_time(identity["time"])
+        pid = int(identity["pid"])
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"line {line_number}: invalid trace identity") from error
+    if pid <= 0:
+        raise ValueError(f"line {line_number}: invalid trace identity")
+    return pid, at
+
+
 def parse_trace_line(line: str, line_number: int) -> dict:
     fields = {}
     for token in line.split():
@@ -59,6 +101,16 @@ def parse_trace_line(line: str, line_number: int) -> dict:
     present_pcm_fields = fields.keys() & PCM_TRACE_FIELDS
     if present_pcm_fields and present_pcm_fields != PCM_TRACE_FIELDS:
         raise ValueError(f"line {line_number}: invalid PCM receipt field shape")
+    present_output_fields = fields.keys() & OUTPUT_TRACE_FIELDS
+    if present_output_fields and present_output_fields != OUTPUT_TRACE_FIELDS:
+        raise ValueError(f"line {line_number}: invalid output receipt field shape")
+    if present_output_fields and fields.get("event") != "dictation_output_delivery":
+        raise ValueError(f"line {line_number}: output receipt on non-delivery event")
+    # Older relay rows used a hyphen in this one enum. Normalize that known
+    # legacy value while continuing to reject arbitrary non-code payloads.
+    if (fields.get("event") in {"dictation_relay_delivery", "dictation_direct_delivery"}
+            and fields.get("result") == "available-to-copy"):
+        fields["result"] = "available_to_copy"
     try:
         record = {
             "at": parse_time(fields["time"]),
@@ -71,6 +123,7 @@ def parse_trace_line(line: str, line_number: int) -> dict:
             "result": fields["result"],
             "end_policy": fields.get("end_policy"),
             "pcm_receipt": None,
+            "delivery_receipt": None,
         }
     except (TypeError, ValueError) as error:
         raise ValueError(f"line {line_number}: invalid fixed-field value") from error
@@ -84,6 +137,27 @@ def parse_trace_line(line: str, line_number: int) -> dict:
     if record["end_policy"] is not None and (
             record["event"] not in ACCEPTANCE_EVENTS or record["session"] == 0):
         raise ValueError(f"line {line_number}: end policy on non-acceptance event")
+    if present_output_fields:
+        try:
+            attempted = int(fields["delivery_attempted"])
+            clipboard_handled = int(fields["clipboard_handled"])
+        except ValueError as error:
+            raise ValueError(f"line {line_number}: invalid output receipt value") from error
+        if (record["session"] == 0 or record["press"] != 0
+                or record["stage"] not in OUTPUT_DELIVERY_STAGES
+                or record["result"] not in OUTPUT_TRACE_RESULTS
+                or fields["delivery_status"] not in OUTPUT_DELIVERY_STATUSES
+                or fields["delivery_error"] not in OUTPUT_DELIVERY_ERRORS
+                or attempted not in (0, 1) or clipboard_handled not in (0, 1)):
+            raise ValueError(f"line {line_number}: invalid output receipt")
+        record["delivery_receipt"] = {
+            "result": record["result"],
+            "stage": record["stage"],
+            "status": fields["delivery_status"],
+            "error_code": fields["delivery_error"],
+            "attempted": bool(attempted),
+            "clipboard_handled": bool(clipboard_handled),
+        }
     if present_pcm_fields:
         try:
             values = {key: int(fields[key]) for key in PCM_TRACE_FIELDS}
@@ -132,9 +206,9 @@ def read_trace(path: Path, pid: int, start: datetime, end: datetime) -> list[dic
             for line_number, line in enumerate(stream, 1):
                 if not line.strip():
                     continue
-                record = parse_trace_line(line, line_number)
-                if record["pid"] == pid and start <= record["at"] <= end:
-                    records.append(record)
+                record_pid, at = trace_identity(line, line_number)
+                if record_pid == pid and start <= at <= end:
+                    records.append(parse_trace_line(line, line_number))
     except UnicodeDecodeError as error:
         raise ValueError("trace is not UTF-8 fixed-field text") from error
     return sorted(records, key=lambda row: (row["at"], row["generation"], row["press"], row["session"]))
@@ -187,6 +261,10 @@ def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
     lifecycle_by_session: dict[tuple[int, int], list[dict]] = {}
     for row in lifecycle:
         lifecycle_by_session.setdefault((row["generation"], row["session"]), []).append(row)
+    delivery_by_session: dict[tuple[int, int], list[dict]] = {}
+    for row in records:
+        if row["delivery_receipt"] is not None:
+            delivery_by_session.setdefault((row["generation"], row["session"]), []).append(row)
 
     voice_hash = None
     voice_summary = None
@@ -219,6 +297,7 @@ def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
             "terminal_event": None,
             "failure_codes": [record_code(row) for row in failures],
             "release_at": None,
+            "delivery_receipts": [],
         }
         releases = [row for row in rows if row["event"] in {"release", "press_deferred_released"}]
         if releases:
@@ -238,6 +317,10 @@ def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
                 result["failure_codes"].append({"event": "session_owner_conflict", "stage": "", "result": ""})
             else:
                 attached_sessions.add(session_key)
+                result["delivery_receipts"] = [
+                    {"at": format_time(row["at"]), **row["delivery_receipt"]}
+                    for row in delivery_by_session.get(session_key, [])
+                ]
                 session_rows = lifecycle_by_session.get(session_key, [])
                 prepared = [row for row in session_rows if row["event"] == "prepared"]
                 terminal_rows = [row for row in session_rows if row["event"] in TERMINAL_EVENTS]
@@ -294,10 +377,21 @@ def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
     unmatched = [record_code(row) | {"generation": row["generation"], "session_id": row["session"],
                                       "press_field": row["press"]}
                  for row in lifecycle if (row["generation"], row["session"]) not in attached_sessions]
+    attached_delivery_sessions = {
+        (row["generation"], row["session"])
+        for row in records
+        if row["delivery_receipt"] is not None and (row["generation"], row["session"]) in attached_sessions
+    }
+    unmatched_deliveries = [
+        {"at": format_time(row["at"]), "generation": row["generation"],
+         "session_id": row["session"], **row["delivery_receipt"]}
+        for row in records if row["delivery_receipt"] is not None
+        and (row["generation"], row["session"]) not in attached_delivery_sessions
+    ]
     failed_count = sum(row["terminal"] in {"failed", "failed_before_session"} for row in results)
     unknown_count = sum(row["terminal"] == "unknown" for row in results)
     not_accepted_count = sum(row["terminal"] == "not_accepted" for row in results)
-    diagnostic_state = "failure" if failed_count else "unknown" if unknown_count or unmatched or not records else "observed"
+    diagnostic_state = "failure" if failed_count else "unknown" if unknown_count or unmatched or unmatched_deliveries or not records else "observed"
     output = {
         "scope": "fixed_audio_session_log_fields_only",
         "diagnostic_state": diagnostic_state,
@@ -309,8 +403,10 @@ def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
         "unknown_count": unknown_count,
         "not_accepted_count": not_accepted_count,
         "unmatched_lifecycle_event_count": len(unmatched),
+        "unmatched_delivery_receipt_count": len(unmatched_deliveries),
         "presses": results,
         "unmatched_lifecycle_events": unmatched,
+        "unmatched_delivery_receipts": unmatched_deliveries,
         "not_read": ["audio", "recognized_text", "other_app_content"],
     }
     if voice_report is not None:

@@ -1,8 +1,12 @@
+// [INPUT] Fake focus captures, transcript targets and delivery results.
+// [OUTPUT] Final-focus binding, cleanup and capture error regressions.
+// [POS] Host direct-transcript tests.
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	hexapi "mimac.local/mimac/internal/adapters/hex"
@@ -30,10 +34,18 @@ func TestDirectDictationDeliversOnceAtCurrentFocus(t *testing.T) {
 	if err := d.Close(); err != nil || origin.closeCalls.Load() != 1 || dest.closeCalls.Load() != 1 {
 		t.Fatal("capture ownership leaked")
 	}
-	missing := &directTranscript{capture: func() (transcriptTarget, error) { return nil, textoutput.ErrNoFocusedElement }}
+	captureErr := fmt.Errorf("capture denied: %w", textoutput.ErrNoFocusedElement)
+	captureCalls := 0
+	missing := &directTranscript{capture: func() (transcriptTarget, error) {
+		captureCalls++
+		return nil, captureErr
+	}}
 	bindFinalTranscriptTarget(missing, "keep")
-	if err := missing.Insert("keep"); !errors.Is(err, textoutput.ErrNoInsertionTarget) {
-		t.Fatalf("no output destination: %v", err)
+	if err := missing.Insert("keep"); !errors.Is(err, textoutput.ErrNoFocusedElement) {
+		t.Fatalf("capture error was lost: %v", err)
+	}
+	if err := missing.Insert("keep"); !errors.Is(err, textoutput.ErrAlreadySubmitted) || captureCalls != 1 {
+		t.Fatalf("blocked final retried: error=%v captures=%d", err, captureCalls)
 	}
 }
 
@@ -214,7 +226,9 @@ func TestFinishAudioPressDeliversDirectFinalWithOptionalConsumersOff(t *testing.
 			state := bridge.Snapshot{HasSession: true, Session: bridge.SessionSnapshot{
 				Token: token, Phase: bridge.PhaseDraining, Binding: bridge.NewAudioBinding(),
 			}}
-			owner := &audioSessionHost{deliver: handoff.Deliver}
+			owner := &audioSessionHost{deliver: func(token bridge.SessionToken, text string) (bool, error) {
+				return false, handoff.Deliver(token, text)
+			}}
 			host := &shell{preferencesState: preferencesState{value: hostPreferences{
 				VoicePresentation: test.presentation, ShowLiveText: test.captions,
 				KeepDictationText: false, KeepDictationAudio: false, CopyDictationToClipboard: false,

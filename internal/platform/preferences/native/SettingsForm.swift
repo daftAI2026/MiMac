@@ -1,3 +1,6 @@
+// [INPUT] MyGo preference snapshots and native preference actions.
+// [OUTPUT] The grouped macOS settings form and callbacks to the Go host.
+// [POS] SwiftUI rendering only; MyGo owns persistence, navigation, and permission state.
 import AppKit
 import SwiftUI
 
@@ -15,7 +18,7 @@ private struct FallbackProviderOption: Decodable {
 
 // Value snapshots come from the Go host. SwiftUI owns only the rendered form;
 // preference persistence, login items and appearance stay with MyGo.
-private enum PreferencePage: String, Decodable {
+private enum PreferencePage: String, Decodable, Equatable {
     case general, dictation, permissions
 }
 
@@ -49,6 +52,8 @@ private struct PreferencesState: Decodable {
     var ToolbarLineWidth = 0.5
     var ToolbarLineOpacity = 0.10
     var ToolbarLineFade = 8.0
+    var PermissionScrollRequest: UInt64 = 0
+    var ManagePermissionID: Int32 = 0
     var BodySize = 13.0
     var CaptionSize = 12.0
     var Permissions: [PermissionRow] = []
@@ -79,19 +84,26 @@ private func emitVoicePresentationSelection(_ index: Int, changed: (Int32, Int32
 
 private typealias PreferenceCallback = @convention(c) (UInt64, Int32, Int32) -> Void
 
-private struct ToolbarScroll: Equatable {
-    let page: PreferencePage
-    let strength: Double
+@MainActor
+private final class ToolbarScrollModel: ObservableObject {
+    @Published var page: PreferencePage = .general
+    @Published var strength: Double = 0
+
+    func update(page: PreferencePage, strength: Double) {
+        guard self.page != page || self.strength != strength else { return }
+        self.page = page
+        self.strength = strength
+    }
 }
 
-// Use the property wrapper with the standalone Command Line Tools toolchain.
-private typealias ToolbarScrollState = State<ToolbarScroll?>
+private let systemPermissionsAnchor = "settings-system-permissions"
 
 private struct SettingsForm: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayScale) private var displayScale
-    @ToolbarScrollState private var toolbarScroll: ToolbarScroll?
+    @ObservedObject var toolbarScroll: ToolbarScrollModel
     let state: PreferencesState
+    let scrollToPermissions: Bool
     let changed: (Int32, Int32) -> Void
 
     private func toggle(_ current: Bool, kind: Int32) -> Binding<Bool> {
@@ -147,41 +159,53 @@ private struct SettingsForm: View {
     }
 
     var body: some View {
-        formWithToolbar.environment(\.colorScheme, state.Dark ? .dark : .light)
+        ScrollViewReader { proxy in
+            formWithToolbar
+                .onAppear {
+                    if scrollToPermissions { scrollToPermissionSection(using: proxy) }
+                }
+                .onChange(of: scrollToPermissions) { _, requested in
+                    if requested { scrollToPermissionSection(using: proxy) }
+                }
+        }
+        .environment(\.colorScheme, state.Dark ? .dark : .light)
+    }
+
+    private func scrollToPermissionSection(using proxy: ScrollViewProxy) {
+        guard state.Page == .general || state.Page == .permissions else { return }
+        DispatchQueue.main.async {
+            proxy.scrollTo(systemPermissionsAnchor, anchor: .top)
+        }
     }
 
     @ViewBuilder
     private var formWithToolbar: some View {
         let pageForm = form.id(state.Page)
-        let strength = toolbarScroll?.page == state.Page ? toolbarScroll?.strength ?? 0 : 0
         if #available(macOS 26.0, *) {
             pageForm
                 .onScrollGeometryChange(for: Double.self) { geometry in
                     let offset = geometry.contentOffset.y + geometry.contentInsets.top
                     return min(max(Double(offset) / state.ToolbarLineFade, 0), 1)
                 } action: { _, strength in
-                    toolbarScroll = ToolbarScroll(page: state.Page, strength: strength)
-                }
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    toolbarSpace.background {
-                        if reduceTransparency || strength == 0 {
-                            toolbarBackground
-                        } else {
-                            Rectangle().fill(.regularMaterial)
-                                .overlay(toolbarBackground.opacity(state.ToolbarTint))
-                        }
-                    }
-                }
-                // Keep the same boundary as the MyGo toolbar. The system
-                // safe-area bar draws its own appearance-dependent separator.
-                .scrollEdgeEffectHidden(true, for: .top)
-                .onChange(of: state.Page) { _, page in
-                    if toolbarScroll?.page != page { toolbarScroll = nil }
+                    toolbarScroll.update(page: state.Page, strength: strength)
                 }
                 .overlay(alignment: .top) {
-                    if strength > 0 && !reduceTransparency {
+                    if reduceTransparency || toolbarScroll.strength == 0 {
+                        toolbarSpace.background(toolbarBackground)
+                    } else {
+                        toolbarSpace
+                            .background(.ultraThinMaterial)
+                            .overlay(toolbarBackground.opacity(state.ToolbarTint))
+                    }
+                }
+                .scrollEdgeEffectHidden(true, for: .top)
+                .onChange(of: state.Page) { _, page in
+                    if toolbarScroll.page != page { toolbarScroll.update(page: page, strength: 0) }
+                }
+                .overlay(alignment: .top) {
+                    if toolbarScroll.strength > 0 && !reduceTransparency {
                         let height = max(state.ToolbarLineWidth, 1 / displayScale)
-                        let opacity = state.ToolbarLineOpacity * strength * state.ToolbarLineWidth / height
+                        let opacity = state.ToolbarLineOpacity * toolbarScroll.strength * state.ToolbarLineWidth / height
                         (state.Dark ? Color.white : Color.black)
                             .opacity(opacity)
                             .frame(height: height)
@@ -206,6 +230,11 @@ private struct SettingsForm: View {
             .frame(height: state.ToolbarHeight)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+    }
+
+    private var toolbarDocumentSpacer: CGFloat {
+        if #available(macOS 26.0, *) { return CGFloat(state.ToolbarHeight) }
+        return 0
     }
 
     private var toolbarBackground: Color {
@@ -289,7 +318,9 @@ private struct SettingsForm: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("text-size-row")
         } header: {
-            Text("启动与显示").font(.system(size: state.BodySize, weight: .semibold))
+            Text("启动与显示")
+                .font(.system(size: state.BodySize, weight: .semibold))
+                .padding(.top, toolbarDocumentSpacer)
         }
     }
 
@@ -555,27 +586,37 @@ private struct SettingsForm: View {
             Section {
                 ForEach(state.Permissions, id: \.ID) { permission in
                     LabeledContent(permission.Title) {
-                        HStack(alignment: .center, spacing: 12) {
-                            if permission.Granted {
-                                Label(permission.Status, systemImage: "checkmark.circle")
-                                    .foregroundStyle(.green)
-                            } else {
-                                Text(permission.Status).foregroundStyle(.secondary)
-                            }
-                            Button("管理…") { changed(6, permission.ID) }
-                                .accessibilityLabel("管理" + permission.Title)
+                        if permission.Granted {
+                            Label(permission.Status, systemImage: "checkmark.circle")
+                                .foregroundStyle(.green)
+                        } else {
+                            Text(permission.Status).foregroundStyle(.secondary)
                         }
                     }
                 }
+                HStack {
+                    Spacer(minLength: 0)
+                    Button("管理权限…") { changed(6, state.ManagePermissionID) }
+                        .accessibilityIdentifier("manage-system-permissions")
+                }
             } header: {
-                Text("系统权限").font(.system(size: state.BodySize, weight: .semibold))
+                Text("系统权限")
+                    .font(.system(size: state.BodySize, weight: .semibold))
+                    .id(systemPermissionsAnchor)
             }
         }
     }
 }
 
 private final class PreferencesHostingView: NSHostingView<SettingsForm> {
-    var toolbarHeight: CGFloat = 0
+    var toolbarHeight: CGFloat = 0 {
+        didSet { needsLayout = true }
+    }
+
+    override func layout() {
+        super.layout()
+        applySettingsScrollerStyle(in: self)
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         // The native scroll material covers MyGo's draggable toolbar.
@@ -583,6 +624,20 @@ private final class PreferencesHostingView: NSHostingView<SettingsForm> {
         let fromTop = isFlipped ? local.y - bounds.minY : bounds.maxY - local.y
         if fromTop >= 0 && fromTop < toolbarHeight { return nil }
         return super.hitTest(point)
+    }
+
+    private func applySettingsScrollerStyle(in view: NSView) {
+        if let scroll = view as? NSScrollView {
+            if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
+            if !scroll.autohidesScrollers { scroll.autohidesScrollers = true }
+            let insets = scroll.scrollerInsets
+            if insets.top != toolbarHeight || insets.left != 0 || insets.bottom != 0 || insets.right != 0 {
+                scroll.scrollerInsets = NSEdgeInsets(top: toolbarHeight, left: 0, bottom: 0, right: 0)
+            }
+        }
+        for child in view.subviews {
+            applySettingsScrollerStyle(in: child)
+        }
     }
 }
 
@@ -593,6 +648,7 @@ private final class PreferencesHost {
     private var constraints: [NSLayoutConstraint] = []
     private let token: UInt64
     private let callback: PreferenceCallback
+    private let toolbarScroll = ToolbarScrollModel()
     private var closed = false
 
     init(window: NSWindow, left: Double, top: Double, right: Double, bottom: Double,
@@ -600,10 +656,13 @@ private final class PreferencesHost {
         self.window = window
         self.token = token
         self.callback = callback
-        view = PreferencesHostingView(rootView: SettingsForm(state: PreferencesState(), changed: { _, _ in }))
+        view = PreferencesHostingView(rootView: SettingsForm(
+            toolbarScroll: toolbarScroll, state: PreferencesState(), scrollToPermissions: false,
+            changed: { _, _ in }
+        ))
         view.translatesAutoresizingMaskIntoConstraints = false
-        // The Form reserves the toolbar space itself. Inheriting AppKit's
-        // title-bar safe area would count that space twice.
+        // The first General section reserves the toolbar space in document
+        // content. AppKit's title-bar safe area would count that space twice.
         view.safeAreaRegions = []
         let content = window.contentView!
         content.addSubview(view)
@@ -632,17 +691,24 @@ private final class PreferencesHost {
               VoicePresentationChoice(rawValue: state.VoicePresentation) != nil,
               ["system", "light", "dark"].contains(state.Appearance) else { return 1 }
         view.toolbarHeight = CGFloat(state.ToolbarHeight)
-        view.rootView = SettingsForm(state: state, changed: { [weak self] kind, value in
-            guard let self, !self.closed else { return }
-            self.callback(self.token, kind, value)
-        })
+        let scrollToPermissions = state.PermissionScrollRequest != 0
+        view.rootView = SettingsForm(
+            toolbarScroll: toolbarScroll, state: state, scrollToPermissions: scrollToPermissions,
+            changed: { [weak self] kind, value in
+                guard let self, !self.closed else { return }
+                self.callback(self.token, kind, value)
+            }
+        )
         return 0
     }
 
     func close() {
         guard !closed else { return }
         closed = true
-        view.rootView = SettingsForm(state: PreferencesState(), changed: { _, _ in })
+        view.rootView = SettingsForm(
+            toolbarScroll: toolbarScroll, state: PreferencesState(), scrollToPermissions: false,
+            changed: { _, _ in }
+        )
         NSLayoutConstraint.deactivate(constraints)
         constraints.removeAll()
         view.removeFromSuperview()

@@ -1,3 +1,6 @@
+// [INPUT] MyGo host lifecycle, settings window callbacks and independent Dev flags.
+// [OUTPUT] Workspace and plugin lifecycle, with read-only permission refresh on activation.
+// [POS] Product entry point and composition root. Update CLAUDE.md.
 // MiMac uses MyGo as its desktop host. Device and audio adapters are activated
 // separately; starting the menu bar host does not request capture permissions.
 package main
@@ -98,7 +101,7 @@ type shell struct {
 	audioResourcesReady              func() bool
 	audioResourcesBeforeStart        func(context.Context) error
 	audioResourcesClose              func(context.Context) error
-	audioResourcesDeliver            func(bridge.SessionToken, string) error
+	audioResourcesDeliver            func(bridge.SessionToken, string) (bool, error)
 	audioPost                        func(func())
 	audioQuitPending, audioQuitReady bool
 	deviceProfiles                   []devicePlugin
@@ -127,9 +130,15 @@ func (s *shell) showWorkspace() {
 	s.report.WindowsCreated++
 	s.refreshBatteryForVisiblePage()
 	s.refreshHistoryPanel()
+	if s.page == pageMappings {
+		s.refreshMappingPermissions()
+	}
 	if s.page == pageMappings && !s.deviceReadBusy && s.monitor == nil && !s.deviceNeedsPermission && !s.deviceNeedsRestart {
 		s.detectDevice()
 	}
+	s.window.OnShow(s.scheduleMappingPermissionPoll)
+	s.window.OnHide(s.stopMappingPermissionPoll)
+	s.scheduleMappingPermissionPoll()
 	s.window.OnFocus(func() {
 		if s.closing || !s.showsRemoteBattery() {
 			return
@@ -140,6 +149,7 @@ func (s *shell) showWorkspace() {
 		}
 	})
 	s.window.OnClosed(func() {
+		s.stopMappingPermissionPoll()
 		s.closePreferencesForm()
 		s.clearOpenAISpeechDraft()
 		s.settingsModalID = ""
@@ -419,6 +429,9 @@ func main() {
 	// Refresh the visible permission projection on real activation; reopening
 	// or moving windows remains an explicit user action.
 	mygo.App.OnDidBecomeActive(func() {
+		if s.page == pageMappings {
+			s.refreshMappingPermissions()
+		}
 		if s.guideWindow != nil && s.guideWindow.IsVisible() {
 			s.refreshPermissionGuide()
 		} else {
@@ -456,6 +469,7 @@ func main() {
 		if s.deferInstallQuit(event.PreventDefault) {
 			return
 		}
+		s.clearOpenAISpeechDraft()
 		s.stopVoicePresentation()
 		s.waitVoicePromptPresentationRestore()
 		s.cancelPowerResume()
