@@ -62,6 +62,7 @@ type State struct {
 	TextSize int
 	// Toolbar metrics and opaque accessibility background are shared with MyGo.
 	ToolbarHeight      float64
+	ToolbarBlurRadius  float64
 	ToolbarBackground  [3]uint8
 	ToolbarTint        float64
 	ToolbarLineWidth   float64

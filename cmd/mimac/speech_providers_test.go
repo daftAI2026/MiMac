@@ -94,8 +94,8 @@ func TestSpeechProviderMenuKeepsCurrentDestinationUntilSave(t *testing.T) {
 	host := &shell{voiceToolsState: voiceToolsState{currentVoiceTool: openAISpeechToolID},
 		openAISpeechDraft: &openAISpeechSettingsDraft{path: path, original: selection, editing: selection}}
 	tool := &voiceTool{id: openAISpeechToolID, active: true}
-	host.navigationSymbols = map[symbolKey]*ui.Bitmap{{name: "chevron.up.chevron.down", size: accessoryIconSize}: nil}
 	a := appAppearance(false, 0)
+	host.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
 	view := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).FillWidth().Children(func() { host.openAISpeechSettings(c, a, tool) })
 	}, 660, 560)
@@ -126,11 +126,31 @@ func TestSpeechProviderMenuKeepsCurrentDestinationUntilSave(t *testing.T) {
 		if host.openAISpeechDraft.revealSecret {
 			t.Fatalf("switching to %s retained the prior secret visibility", sample.provider.name)
 		}
-		if !view.HasText("显示") {
-			t.Errorf("%s secret field has no visibility toggle", sample.provider.name)
+		secretLabel := "API 密钥"
+		if slices.Contains(sample.fields, "Access Token") {
+			secretLabel = "Access Token"
+		}
+		if slices.Contains(sample.fields, secretLabel) {
+			if _, ok := view.AccessByRole(ui.RoleButton, "显示 "+secretLabel); !ok {
+				t.Errorf("%s secret field has no accessible visibility toggle", sample.provider.name)
+			}
 		}
 		if view.HasText("获取密钥") != (sample.provider.apiKeyURL != "") {
 			t.Errorf("%s credential link visibility does not match provider link", sample.provider.name)
+		}
+		if sample.provider.apiKeyURL != "" {
+			link, linkOK := view.AccessByRole(ui.RoleLink, "获取密钥")
+			heading, headingOK := view.AccessByRole(ui.RoleHeading, "凭据")
+			secretFieldName := "API 密钥"
+			if slices.Contains(sample.fields, "Access Token") {
+				secretFieldName = "Access Token"
+			}
+			field, fieldOK := view.AccessByRole(ui.RoleTextField, secretFieldName)
+			if !linkOK || !headingOK || !fieldOK || link.Offscreen || heading.Offscreen || field.Offscreen ||
+				link.Bounds.Y > heading.Bounds.Y+heading.Bounds.H || link.Bounds.Y+link.Bounds.H > field.Bounds.Y {
+				t.Errorf("%s credential link is not in the group heading above its field: heading=%+v link=%+v field=%+v",
+					sample.provider.name, heading, link, field)
+			}
 		}
 		for _, field := range []string{"接口地址", "模型", "语言", "提示词", "API 密钥", "Endpoint", "Resource ID", "App ID", "Access Token"} {
 			element, found := view.AccessByRole(ui.RoleTextField, field)
@@ -172,20 +192,66 @@ func TestCloudSecretVisibilityToggleFitsModalWidthAndClosesHidden(t *testing.T) 
 	if !fieldOK || !revealOK || field.Offscreen || reveal.Offscreen || field.Bounds.W < credentialInputMinWidth {
 		t.Fatalf("API key controls do not fit the modal: field=%+v reveal=%+v", field, reveal)
 	}
+	if reveal.Bounds.X < field.Bounds.X || reveal.Bounds.X+reveal.Bounds.W > field.Bounds.X+field.Bounds.W {
+		t.Fatalf("visibility control is not inside the API key field: field=%+v control=%+v", field, reveal)
+	}
 	getKey, getKeyOK := view.AccessByRole(ui.RoleLink, "获取密钥")
 	if !getKeyOK || getKey.Offscreen || getKey.Bounds.X+getKey.Bounds.W > modalWidth-2*settingsPaneInset {
 		t.Fatalf("API key link does not fit the modal: %+v", getKey)
 	}
+	credentialHeading, headingOK := view.AccessByRole(ui.RoleHeading, "凭据")
+	if !headingOK || credentialHeading.Offscreen || getKey.Bounds.Y > field.Bounds.Y ||
+		getKey.Bounds.Y+getKey.Bounds.H > field.Bounds.Y ||
+		getKey.Bounds.Y+getKey.Bounds.H/2 < credentialHeading.Bounds.Y+credentialHeading.Bounds.H/2-1 ||
+		getKey.Bounds.Y+getKey.Bounds.H/2 > credentialHeading.Bounds.Y+credentialHeading.Bounds.H/2+1 {
+		t.Fatalf("API key link is not on the credential group heading: heading=%+v link=%+v field=%+v", credentialHeading, getKey, field)
+	}
 	if err := view.Click("显示 API 密钥"); err != nil {
 		t.Fatal(err)
 	}
-	if !draft.revealSecret || !view.HasText("隐藏 API 密钥") {
+	if !draft.revealSecret {
 		t.Fatal("API key reveal button did not expose its state")
+	}
+	if _, ok := view.AccessByRole(ui.RoleButton, "隐藏 API 密钥"); !ok {
+		t.Fatal("revealed API key button did not update its accessibility label")
 	}
 	host.settingsModalID = "cloud/" + openAIProvider.key
 	host.closeSettingsModal()
 	if host.openAISpeechDraft != nil {
 		t.Fatal("closing the cloud modal retained the secret draft")
+	}
+}
+
+func TestSeedAccessTokenUsesSharedInlineVisibilityControl(t *testing.T) {
+	legacy := volcasr.Config{AuthMode: volcasr.AuthLegacy}
+	settings := cloudSpeechSettings{Provider: seedProvider.key, Seed: &legacy}
+	selection, err := settings.selection(t.TempDir(), seedProvider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := &openAISpeechSettingsDraft{settings: settings, original: selection, editing: selection, providerLocked: true}
+	tool := &voiceTool{id: openAISpeechToolID, active: true}
+	host := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}}, openAISpeechDraft: draft}
+	a := appAppearance(false, 0)
+	host.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+	view := ui.NewTester(func(c *ui.Context) {
+		host.openAISpeechProviderSettings(c, a, tool, &seedProvider)
+	}, int(modalWidth-2*settingsPaneInset), 520)
+	token, tokenOK := view.AccessByRole(ui.RoleTextField, "Access Token")
+	reveal, revealOK := view.AccessByRole(ui.RoleButton, "显示 Access Token")
+	getKey, linkOK := view.AccessByRole(ui.RoleLink, "获取密钥")
+	if !tokenOK || !revealOK || !linkOK || token.Offscreen || reveal.Offscreen || getKey.Offscreen ||
+		reveal.Bounds.X < token.Bounds.X || reveal.Bounds.X+reveal.Bounds.W > token.Bounds.X+token.Bounds.W || getKey.Bounds.Y >= token.Bounds.Y {
+		t.Fatalf("Seed Access Token does not share the inline credential treatment: token=%+v reveal=%+v link=%+v", token, reveal, getKey)
+	}
+	if err := view.Click("显示 Access Token"); err != nil {
+		t.Fatal(err)
+	}
+	if !draft.revealSecret {
+		t.Fatal("Access Token visibility toggle did not reveal the draft")
+	}
+	if _, ok := view.AccessByRole(ui.RoleButton, "隐藏 Access Token"); !ok {
+		t.Fatal("revealed Access Token button did not update its accessibility label")
 	}
 }
 

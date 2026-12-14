@@ -114,8 +114,12 @@ type symbolKey struct {
 	tint    ui.Color
 }
 
-func (s *shell) systemSymbol(name string, dark bool, size float32) *ui.Bitmap {
-	return s.symbolBitmap(symbolKey{name: name, dark: dark, size: size})
+func (s *shell) systemSymbol(name string, dark bool, size float32, tint ...ui.Color) *ui.Bitmap {
+	key := symbolKey{name: name, dark: dark, size: size}
+	if len(tint) > 0 {
+		key.tint = tint[0]
+	}
+	return s.symbolBitmap(key)
 }
 
 func (s *shell) symbolBitmap(key symbolKey) *ui.Bitmap {

@@ -131,11 +131,12 @@ func TestCloudCredentialAndTextFieldsAdaptToModalWidth(t *testing.T) {
 		a := appAppearance(false, 0)
 		var endpoint, key string
 		s := &shell{}
+		s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
 		view := ui.NewTester(func(c *ui.Context) {
 			settingsListGroup(c, a,
 				func() { transcriptInputRow(c, a, "接口地址", "输入 Base URL", &endpoint, 2048, false, false) },
 				func() {
-					s.transcriptCredentialRow(c, a, "API 密钥", "输入新密钥", &key, 4096, false, func() {}, "", false)
+					s.transcriptCredentialRow(c, a, "API 密钥", "输入新密钥", &key, 4096, false, func() {}, false)
 				},
 			)
 		}, width, 160)
@@ -147,6 +148,14 @@ func TestCloudCredentialAndTextFieldsAdaptToModalWidth(t *testing.T) {
 		if !ok || keyField.Offscreen || keyField.Bounds.W < credentialInputMinWidth {
 			t.Fatalf("width %d has no usable credential field: %+v", width, keyField)
 		}
+		reveal, ok := view.AccessByRole(ui.RoleButton, "显示 API 密钥")
+		if !ok || reveal.Offscreen || reveal.Bounds.X < keyField.Bounds.X || reveal.Bounds.X+reveal.Bounds.W > keyField.Bounds.X+keyField.Bounds.W {
+			t.Fatalf("width %d visibility control is outside its credential field: field=%+v control=%+v", width, keyField, reveal)
+		}
+		keyRight, endpointRight := keyField.Bounds.X+keyField.Bounds.W, endpointField.Bounds.X+endpointField.Bounds.W
+		if keyRight < endpointRight-1 || keyRight > endpointRight+1 {
+			t.Fatalf("width %d credential field edge does not align with other fields: endpoint=%+v credential=%+v", width, endpointField, keyField)
+		}
 		label, ok := view.AccessByRole(ui.RoleText, "接口地址")
 		if !ok || endpointField.Bounds.X < label.Bounds.X+labelColumnWidth {
 			t.Fatalf("width %d moved the endpoint field into the label column: label=%+v field=%+v", width, label, endpointField)
@@ -155,6 +164,50 @@ func TestCloudCredentialAndTextFieldsAdaptToModalWidth(t *testing.T) {
 	}
 	if widths[520] <= widths[380] {
 		t.Fatalf("endpoint field did not grow with the modal: narrow=%g wide=%g", widths[380], widths[520])
+	}
+}
+
+func TestSettingsSecretInputKeepsInlineVisibilityActionForLongSecrets(t *testing.T) {
+	a := appAppearance(false, 0)
+	secret := strings.Repeat("synthetic-key-", 10)[:133]
+	revealed, currentSymbol := false, ""
+	view := ui.NewTester(func(c *ui.Context) {
+		settingsListGroup(c, a, func() {
+			settingsFormRow(c, a, "API 密钥", func() {
+				settingsSecretInput(c, a, "API 密钥", "输入新密钥", &secret, 4096, revealed,
+					func() { revealed = !revealed }, false, func(name string) *ui.Bitmap {
+						currentSymbol = name
+						return nil
+					})
+			})
+		})
+	}, 520, 90)
+	field, fieldOK := view.AccessByRole(ui.RoleTextField, "API 密钥")
+	button, buttonOK := view.AccessByRole(ui.RoleButton, "显示 API 密钥")
+	if !fieldOK || !buttonOK || field.Offscreen || button.Offscreen || field.Bounds.W < credentialInputMinWidth ||
+		button.Bounds.X < field.Bounds.X || button.Bounds.X+button.Bounds.W > field.Bounds.X+field.Bounds.W || currentSymbol != "eye.slash" {
+		t.Fatalf("long secret field is missing its in-field hidden-state control: field=%+v button=%+v symbol=%q", field, button, currentSymbol)
+	}
+	pixel := func() color.RGBA {
+		return view.Image().RGBAAt(int(button.Bounds.X+button.Bounds.W/2), int(button.Bounds.Y+button.Bounds.H/2))
+	}
+	idle := pixel()
+	view.Move(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
+	hover := pixel()
+	if idle == hover {
+		t.Fatal("credential visibility symbol has no hover feedback")
+	}
+	view.Press(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
+	pressed := pixel()
+	if hover == pressed {
+		t.Fatal("credential visibility symbol has no press feedback")
+	}
+	view.Release(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
+	if !revealed || currentSymbol != "eye" {
+		t.Fatalf("credential visibility action did not reveal the secret and switch its symbol: revealed=%t symbol=%q", revealed, currentSymbol)
+	}
+	if _, ok := view.AccessByRole(ui.RoleButton, "隐藏 API 密钥"); !ok {
+		t.Fatal("revealed credential control has no matching accessibility label")
 	}
 }
 

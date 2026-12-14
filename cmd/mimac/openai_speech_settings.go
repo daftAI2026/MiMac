@@ -129,7 +129,13 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 			}
 		}
 	})
-	transcriptGroup(c, a, "凭据", func() {
+	var credentialLink func()
+	if provider.apiKeyURL != "" {
+		credentialLink = func() {
+			s.settingsExternalLinkButton(c, a, "cloud-credentials/get-key", "获取密钥", provider.apiKeyURL)
+		}
+	}
+	transcriptGroupWithAction(c, a, "凭据", credentialLink, func() {
 		if seed {
 			transcriptRow(c, a, "鉴权方式", func() {
 				current := draft.editing.seed.AuthMode
@@ -154,11 +160,11 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 			})
 			if draft.editing.seed.AuthMode == volcasr.AuthAPIKey {
 				s.transcriptCredentialRow(c, a, "API 密钥", "豆包语音 API Key", &draft.credentials.APIKey,
-					volcasr.MaxTokenBytes, draft.revealSecret, func() { draft.revealSecret = !draft.revealSecret }, seedProvider.apiKeyURL, busy)
+					volcasr.MaxTokenBytes, draft.revealSecret, func() { draft.revealSecret = !draft.revealSecret }, busy)
 			} else {
 				transcriptField(c, a, "App ID", "", &draft.credentials.AppID, volcasr.MaxAppIDBytes, true, busy)
 				s.transcriptCredentialRow(c, a, "Access Token", "", &draft.credentials.AccessToken,
-					volcasr.MaxTokenBytes, draft.revealSecret, func() { draft.revealSecret = !draft.revealSecret }, seedProvider.apiKeyURL, busy)
+					volcasr.MaxTokenBytes, draft.revealSecret, func() { draft.revealSecret = !draft.revealSecret }, busy)
 			}
 		} else {
 			hint := "输入新密钥"
@@ -168,7 +174,7 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 				hint = "与接口地域一致"
 			}
 			s.transcriptCredentialRow(c, a, "API 密钥", hint, &draft.key, 4096,
-				draft.revealSecret, func() { draft.revealSecret = !draft.revealSecret }, provider.apiKeyURL, busy)
+				draft.revealSecret, func() { draft.revealSecret = !draft.revealSecret }, busy)
 		}
 	})
 	if prior != draft.editing || priorKey != draft.key || priorCredentials != draft.credentials {
@@ -285,8 +291,12 @@ func dashScopeRegionSettings(c *ui.Context, a appearance, provider speechProvide
 }
 
 func transcriptGroup(c *ui.Context, a appearance, title string, render func()) {
+	transcriptGroupWithAction(c, a, title, nil, render)
+}
+
+func transcriptGroupWithAction(c *ui.Context, a appearance, title string, trailing func(), render func()) {
 	ui.Column(c).FillWidth().Gap(spaceXS).Children(func() {
-		ui.Text(c, title).FontSize(a.fonts.body).FontWeight(600).Role(ui.RoleHeading).Level(3).Margin(0, settingsRowInset)
+		settingsGroupHeading(c, a, title, trailing)
 		settingsGroup(c, a, render).Role(ui.RoleGroup).Label(title)
 	})
 }
@@ -321,31 +331,19 @@ func transcriptInputRow(c *ui.Context, a appearance, label, placeholder string, 
 	})
 }
 
-func (s *shell) transcriptCredentialRow(c *ui.Context, a appearance, label, placeholder string, value *string, limit int, revealed bool, toggle func(), apiKeyURL string, disabled bool) {
+func (s *shell) transcriptCredentialRow(c *ui.Context, a appearance, label, placeholder string, value *string, limit int, revealed bool, toggle func(), disabled bool) {
 	sectionLine(c, a)
 	transcriptRow(c, a, label, func() {
-		ui.Row(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
-			input := ui.TextInput(c.Key(label), value)
-			if !revealed {
-				input = input.Password()
-			}
-			input.Label(label).Placeholder(placeholder).MaxLength(limit).FontSize(a.fonts.body).
-				MinHeight(controlHeight).MinWidth(credentialInputMinWidth).Grow(1).Basis(0).Disabled(disabled)
-
-			buttonLabel, accessibleLabel := "显示", "显示 "+label
-			if revealed {
-				buttonLabel, accessibleLabel = "隐藏", "隐藏 "+label
-			}
-			button := appButton(c, a, buttonLabel, disabled).Key(label+"/visibility").Padding(controlInset, spaceXS).
-				Shrink(0).Label(accessibleLabel)
-			if button.Clicked() && !disabled {
-				toggle()
-				c.Invalidate()
-			}
-			if apiKeyURL != "" {
-				s.settingsExternalLinkButton(c, a, label+"/get-key", "获取密钥", apiKeyURL)
-			}
-		})
+		settingsSecretInput(c, a, label, placeholder, value, limit, revealed, toggle, disabled,
+			func(name string) *ui.Bitmap {
+				if s.window != nil {
+					return s.systemSymbol(name, a.theme.Dark, credentialEyeSize, a.theme.TextMuted)
+				}
+				if s.navigationSymbols == nil {
+					return nil
+				}
+				return s.navigationSymbols[symbolKey{name: name, dark: a.theme.Dark, size: credentialEyeSize, tint: a.theme.TextMuted}]
+			})
 	})
 }
 

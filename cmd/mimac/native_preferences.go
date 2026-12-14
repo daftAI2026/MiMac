@@ -76,6 +76,7 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 		PermissionScrollRequest: nativePreferencesPermissionScrollRequest(s.permissionScrollRequest, s.permissionScrollApplied),
 		ManagePermissionID:      managePermissionID,
 		ToolbarHeight:           float64(contentHeaderHeight),
+		ToolbarBlurRadius:       settingsHeaderBlurRadius,
 		ToolbarBackground:       [3]uint8{a.theme.Background.R, a.theme.Background.G, a.theme.Background.B},
 		ToolbarTint:             settingsHeaderTint,
 		ToolbarLineWidth:        float64(lineWidth),

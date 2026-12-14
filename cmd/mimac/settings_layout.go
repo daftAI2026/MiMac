@@ -7,11 +7,12 @@ import (
 )
 
 const (
-	settingsCardTop         = contentHeaderHeight + settingsPaneTop
-	settingsHeaderTint      = .66
-	settingsHeaderLineLight = .10
-	settingsHeaderLineDark  = .07
-	settingsHeaderLineFade  = 8
+	settingsCardTop          = contentHeaderHeight + settingsPaneTop
+	settingsHeaderBlurRadius = 7.5
+	settingsHeaderTint       = .66
+	settingsHeaderLineLight  = .10
+	settingsHeaderLineDark   = .07
+	settingsHeaderLineFade   = 8
 )
 
 func settingsWindowOptions(title string, view func(*ui.Context)) mygo.WindowOptions {
@@ -115,7 +116,7 @@ func (m settingsHeaderBackdrop) PaintMaterial(p *ui.Painter, box ui.Rect, radii 
 		p.FillRadii(box, radii, bg)
 		return
 	}
-	glass.Blur{Radius: 7.5}.PaintMaterial(p, box, radii)
+	glass.Blur{Radius: settingsHeaderBlurRadius}.PaintMaterial(p, box, radii)
 	p.FillRadii(box, radii, bg.Alpha(settingsHeaderTint))
 }
 

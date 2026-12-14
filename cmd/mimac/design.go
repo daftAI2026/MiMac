@@ -29,6 +29,7 @@ const (
 	settingsIconSize        float32 = 20
 	accessoryIconSize       float32 = 12
 	credentialInputMinWidth float32 = 128
+	credentialEyeSize       float32 = 16
 	toolbarInset            float32 = 8
 	scrollGutter            float32 = 12
 	spaceXS                 float32 = 4
@@ -250,6 +251,65 @@ func settingsListGroup(c *ui.Context, a appearance, rows ...func()) ui.Element {
 			}
 			row()
 			drawn = true
+		}
+	})
+}
+
+func settingsGroupHeading(c *ui.Context, a appearance, title string, trailing func()) {
+	if trailing == nil {
+		ui.Text(c, title).FontSize(a.fonts.body).FontWeight(600).Role(ui.RoleHeading).Level(3).Margin(0, settingsRowInset)
+		return
+	}
+	ui.Row(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, title).FontSize(a.fonts.body).FontWeight(600).Role(ui.RoleHeading).Level(3).Margin(0, settingsRowInset)
+		ui.Box(c).Grow(1).MinWidth(0)
+		trailing()
+	})
+}
+
+// settingsSecretInput keeps the visibility action inside the field and leaves
+// a stable text inset so long credentials cannot pass beneath its symbol.
+func settingsSecretInput(c *ui.Context, a appearance, label, placeholder string, value *string, limit int,
+	revealed bool, toggle func(), disabled bool, symbolFor func(string) *ui.Bitmap,
+) ui.Element {
+	return ui.Box(c).FillWidth().MinWidth(0).Children(func() {
+		input := ui.TextInput(c.Key(label), value)
+		if !revealed {
+			input = input.Password()
+		}
+		input.Label(label).Placeholder(placeholder).MaxLength(limit).FontSize(a.fonts.body).
+			MinHeight(controlHeight).MinWidth(credentialInputMinWidth).FillWidth().
+			Padding(a.theme.Space(1.5), controlHeight+spaceMD, a.theme.Space(1.5), a.theme.Space(2.5)).Disabled(disabled)
+
+		accessibleLabel, symbol := "显示 "+label, "eye.slash"
+		if revealed {
+			accessibleLabel, symbol = "隐藏 "+label, "eye"
+		}
+		button := ui.ButtonBase(c).Key(label+"/visibility").Role(ui.RoleButton).Label(accessibleLabel).
+			Tooltip(accessibleLabel).Disabled(disabled).Absolute().Right(spaceXS).Top(0).Bottom(0).
+			Width(controlHeight).Padding(0).Radius(controlHeight/2).FocusRing(false).
+			Background(ui.Transparent).Border(0, ui.Transparent).Cursor(ui.CursorPointer).
+			AlignItems(ui.Center).Justify(ui.Center)
+		hovered, pressed, focused := button.Hovered(), button.Pressed(), button.FocusVisible()
+		if hovered {
+			button.Background(a.theme.SurfaceHover)
+		}
+		if pressed {
+			button.Background(a.theme.SurfacePressed)
+		}
+		if focused {
+			button.Border(lineWidth, a.theme.Focus)
+		}
+		button.Children(func() {
+			if symbolFor != nil {
+				if icon := symbolFor(symbol); icon != nil {
+					ui.Image(c, icon).Width(credentialEyeSize).Height(credentialEyeSize).Fit(ui.Contain)
+				}
+			}
+		})
+		if button.Clicked() && !disabled && toggle != nil {
+			toggle()
+			c.Invalidate()
 		}
 	})
 }

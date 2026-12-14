@@ -225,6 +225,9 @@ func headlessSettingsSymbols(dark bool, muted ui.Color) map[symbolKey]*ui.Bitmap
 		cache[symbolKey{name: name, dark: dark, size: accessoryIconSize}] = nil
 		cache[symbolKey{name: name, dark: dark, size: settingsIconSize}] = nil
 	}
+	for _, name := range []string{"eye", "eye.slash"} {
+		cache[symbolKey{name: name, dark: dark, size: credentialEyeSize, tint: muted}] = nil
+	}
 	for _, tint := range []ui.Color{muted, ui.LightTheme().Danger, ui.DarkTheme().Danger} {
 		for _, name := range []string{"battery.0percent", "battery.25percent", "battery.100percent"} {
 			cache[symbolKey{name: name, dark: dark, size: settingsIconSize, tint: tint}] = nil

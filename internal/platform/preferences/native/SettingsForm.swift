@@ -1,7 +1,8 @@
 // [INPUT] MyGo preference snapshots and native preference actions.
 // [OUTPUT] The grouped macOS settings form and callbacks to the Go host.
-// [POS] SwiftUI rendering only; MyGo owns persistence, navigation, and permission state.
+// [POS] AppKit and SwiftUI presentation; MyGo owns persistence, navigation, and permission state.
 import AppKit
+import CoreImage
 import SwiftUI
 
 private struct PermissionRow: Decodable {
@@ -47,11 +48,12 @@ private struct PreferencesState: Decodable {
     var Dark = false
     var TextSize = 0
     var ToolbarHeight = 0.0
+    var ToolbarBlurRadius = 0.0
     var ToolbarBackground: [UInt8] = [255, 255, 255]
-    var ToolbarTint = 0.66
-    var ToolbarLineWidth = 0.5
-    var ToolbarLineOpacity = 0.10
-    var ToolbarLineFade = 8.0
+    var ToolbarTint = 0.0
+    var ToolbarLineWidth = 0.0
+    var ToolbarLineOpacity = 0.0
+    var ToolbarLineFade = 1.0
     var PermissionScrollRequest: UInt64 = 0
     var ManagePermissionID: Int32 = 0
     var BodySize = 13.0
@@ -59,6 +61,11 @@ private struct PreferencesState: Decodable {
     var Permissions: [PermissionRow] = []
     var Disabled = true
     var Error = ""
+
+    var toolbarColor: NSColor {
+        let rgb = ToolbarBackground
+        return NSColor(srgbRed: CGFloat(rgb[0]) / 255, green: CGFloat(rgb[1]) / 255, blue: CGFloat(rgb[2]) / 255, alpha: 1)
+    }
 }
 
 private enum VoicePresentationChoice: Int, CaseIterable {
@@ -86,22 +93,154 @@ private typealias PreferenceCallback = @convention(c) (UInt64, Int32, Int32) -> 
 
 @MainActor
 private final class ToolbarScrollModel: ObservableObject {
-    @Published var page: PreferencePage = .general
-    @Published var strength: Double = 0
+    private(set) var page: PreferencePage = .general
+    @Published private(set) var offset: Double = 0
 
-    func update(page: PreferencePage, strength: Double) {
-        guard self.page != page || self.strength != strength else { return }
+    func update(page: PreferencePage, offset: Double) {
         self.page = page
-        self.strength = strength
+        if self.offset != offset { self.offset = offset }
     }
 }
 
 private let systemPermissionsAnchor = "settings-system-permissions"
 
-private struct SettingsForm: View {
+private struct ToolbarBlur: NSViewRepresentable {
+    let radius: Double
+    let background: NSColor
+    let scrollOffset: Double
+
+    func makeNSView(context: Context) -> ToolbarBlurView { ToolbarBlurView() }
+
+    func updateNSView(_ view: ToolbarBlurView, context: Context) {
+        view.update(radius: radius, background: background, scrollOffset: scrollOffset)
+    }
+}
+
+private final class ToolbarBlurView: NSView {
+    private static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let renderer = CIContext(options: [.workingColorSpace: colorSpace])
+    private var radius = 0.0
+    private var scrollOffset = 0.0
+    private var renderPending = false
+
+    init() {
+        super.init(frame: .zero)
+        layer = CALayer()
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func update(radius: Double, background: NSColor, scrollOffset: Double) {
+        self.radius = radius
+        self.scrollOffset = scrollOffset
+        layer?.backgroundColor = background.cgColor
+        scheduleRender()
+    }
+
+    override func layout() {
+        super.layout()
+        scheduleRender()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        scheduleRender()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        scheduleRender()
+    }
+
+    private func scheduleRender() {
+        guard !renderPending, window != nil else { return }
+        renderPending = true
+        // SwiftUI and the clip view settle their layout before reading the
+        // document. Coalesce updates to the latest geometry in this turn.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.renderPending = false
+            self.layer?.contents = self.blurredDocument()
+        }
+    }
+
+    private func blurredDocument() -> CGImage? {
+        guard window != nil, !bounds.isEmpty, scrollOffset > 0,
+              let base = layer?.backgroundColor,
+              let document = documentView else { return nil }
+
+        // The hosting compositor isolates ordinary background filters from
+        // the Form. Read only the visible document band plus the blur halo.
+        let bar = convert(bounds, to: document)
+        let sample = bar.insetBy(dx: -3 * radius, dy: -3 * radius).intersection(document.visibleRect)
+        guard !sample.isEmpty, let bitmap = document.bitmapImageRepForCachingDisplay(in: sample) else { return nil }
+        document.cacheDisplay(in: sample, to: bitmap)
+        guard let image = bitmap.cgImage else { return nil }
+
+        let scale = CGFloat(image.width) / sample.width
+        let y = document.isFlipped ? sample.maxY - bar.maxY : bar.minY - sample.minY
+        let output = CGRect(x: (bar.minX - sample.minX) * scale, y: y * scale,
+                            width: bar.width * scale, height: bar.height * scale)
+        // The Form has a transparent background. Composite it over the same
+        // background as MyGo before blurring and let the overlay apply tint.
+        let source = CIImage(cgImage: image)
+        let background = CIImage(color: CIColor(cgColor: base)).cropped(to: source.extent)
+        let blurred = source.composited(over: background).clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius * scale])
+        return Self.renderer.createCGImage(blurred, from: output, format: .RGBA8, colorSpace: Self.colorSpace)
+    }
+
+    private var documentView: NSView? {
+        var ancestor = superview
+        while let view = ancestor {
+            if let host = view as? PreferencesHostingView { return host.formScrollView?.documentView }
+            ancestor = view.superview
+        }
+        return nil
+    }
+}
+
+private struct SettingsToolbar: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayScale) private var displayScale
-    @ObservedObject var toolbarScroll: ToolbarScrollModel
+    @ObservedObject var scroll: ToolbarScrollModel
+    let state: PreferencesState
+
+    var body: some View {
+        let offset = scroll.page == state.Page ? scroll.offset : 0
+        let background = Color(nsColor: state.toolbarColor)
+        let showBlur = offset > 0 && !reduceTransparency
+        VStack(spacing: 0) {
+            Color.clear
+                .frame(height: state.ToolbarHeight)
+                .background {
+                    if showBlur {
+                        ToolbarBlur(radius: state.ToolbarBlurRadius, background: state.toolbarColor, scrollOffset: offset)
+                            .overlay(background.opacity(state.ToolbarTint))
+                    } else {
+                        background
+                    }
+                }
+            if showBlur {
+                let strength = min(offset / state.ToolbarLineFade, 1)
+                let height = max(state.ToolbarLineWidth, 1 / displayScale)
+                let opacity = state.ToolbarLineOpacity * strength * state.ToolbarLineWidth / height
+                (state.Dark ? Color.white : Color.black)
+                    .opacity(opacity)
+                    .frame(height: height)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct SettingsForm: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let toolbarScroll: ToolbarScrollModel
     let state: PreferencesState
     let scrollToPermissions: Bool
     let changed: (Int32, Int32) -> Void
@@ -185,38 +324,20 @@ private struct SettingsForm: View {
             pageForm
                 .onScrollGeometryChange(for: Double.self) { geometry in
                     let offset = geometry.contentOffset.y + geometry.contentInsets.top
-                    return min(max(Double(offset) / state.ToolbarLineFade, 0), 1)
-                } action: { _, strength in
-                    toolbarScroll.update(page: state.Page, strength: strength)
+                    return max(Double(offset), 0)
+                } action: { _, offset in
+                    toolbarScroll.update(page: state.Page, offset: offset)
                 }
                 .overlay(alignment: .top) {
-                    if reduceTransparency || toolbarScroll.strength == 0 {
-                        toolbarSpace.background(toolbarBackground)
-                    } else {
-                        toolbarSpace
-                            .background(.ultraThinMaterial)
-                            .overlay(toolbarBackground.opacity(state.ToolbarTint))
-                    }
+                    SettingsToolbar(scroll: toolbarScroll, state: state)
                 }
                 .scrollEdgeEffectHidden(true, for: .top)
                 .onChange(of: state.Page) { _, page in
-                    if toolbarScroll.page != page { toolbarScroll.update(page: page, strength: 0) }
-                }
-                .overlay(alignment: .top) {
-                    if toolbarScroll.strength > 0 && !reduceTransparency {
-                        let height = max(state.ToolbarLineWidth, 1 / displayScale)
-                        let opacity = state.ToolbarLineOpacity * toolbarScroll.strength * state.ToolbarLineWidth / height
-                        (state.Dark ? Color.white : Color.black)
-                            .opacity(opacity)
-                            .frame(height: height)
-                            .offset(y: state.ToolbarHeight)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
+                    if toolbarScroll.page != page { toolbarScroll.update(page: page, offset: 0) }
                 }
         } else if reduceTransparency {
             pageForm.safeAreaInset(edge: .top, spacing: 0) {
-                toolbarSpace.background(toolbarBackground)
+                toolbarSpace.background(Color(nsColor: state.toolbarColor))
             }
         } else {
             pageForm.safeAreaInset(edge: .top, spacing: 0) {
@@ -235,11 +356,6 @@ private struct SettingsForm: View {
     private var toolbarDocumentSpacer: CGFloat {
         if #available(macOS 26.0, *) { return CGFloat(state.ToolbarHeight) }
         return 0
-    }
-
-    private var toolbarBackground: Color {
-        let rgb = state.ToolbarBackground
-        return Color(.sRGB, red: Double(rgb[0])/255, green: Double(rgb[1])/255, blue: Double(rgb[2])/255)
     }
 
     private var form: some View {
@@ -613,13 +729,16 @@ private final class PreferencesHostingView: NSHostingView<SettingsForm> {
         didSet { needsLayout = true }
     }
 
+    private(set) weak var formScrollView: NSScrollView?
+
     override func layout() {
         super.layout()
+        formScrollView = nil
         applySettingsScrollerStyle(in: self)
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        // The native scroll material covers MyGo's draggable toolbar.
+        // The native form covers MyGo's draggable toolbar.
         let local = convert(point, from: superview)
         let fromTop = isFlipped ? local.y - bounds.minY : bounds.maxY - local.y
         if fromTop >= 0 && fromTop < toolbarHeight { return nil }
@@ -628,6 +747,7 @@ private final class PreferencesHostingView: NSHostingView<SettingsForm> {
 
     private func applySettingsScrollerStyle(in view: NSView) {
         if let scroll = view as? NSScrollView {
+            if formScrollView == nil { formScrollView = scroll }
             if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
             if !scroll.autohidesScrollers { scroll.autohidesScrollers = true }
             let insets = scroll.scrollerInsets
@@ -680,7 +800,8 @@ private final class PreferencesHost {
         let data = Data(String(cString: json).utf8)
         guard let state = try? JSONDecoder().decode(PreferencesState.self, from: data),
               state.BodySize.isFinite, state.BodySize >= 12,
-              (0...52).contains(state.ToolbarHeight),
+              state.ToolbarHeight.isFinite, state.ToolbarHeight >= 0,
+              state.ToolbarBlurRadius.isFinite, state.ToolbarBlurRadius >= 0,
               state.ToolbarBackground.count == 3,
               (0...1).contains(state.ToolbarTint),
               (0...1).contains(state.ToolbarLineWidth),
