@@ -1,19 +1,22 @@
-// [INPUT] Offline catalog snapshots, route identity and bundle resources.
-// [OUTPUT] ATVV recognition route with a route-owned offline runtime.
-// [POS] Wires the local ASR adapter to the existing audio lifecycle. Update CLAUDE.md when this changes.
+// [INPUT] Offline catalog snapshots, current device reservation and bundle resources.
+// [OUTPUT] Existing ATVV route with one warmable offline runtime and pressure cleanup.
+// [POS] Wires local ASR lifecycle and host activity to the existing audio route. Update CLAUDE.md when this changes.
 package main
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 
+	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/platform/memorypressure"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -83,11 +86,11 @@ func localASRAudioRouteFactory(ctx context.Context, config audioRouteConfig) (li
 	if owner == nil {
 		return nil, err
 	}
-	route, routeErr := newLocalASRRoute(config, func(ctx context.Context, key atvv.StreamKey) (audiosession.Source, error) {
+	route, routeErr := newLocalASRRoute(ctx, config, func(ctx context.Context, key atvv.StreamKey) (audiosession.Source, error) {
 		return owner.PrepareSource(ctx, key)
 	}, owner.Close, func() (transcriptTarget, error) {
 		return textoutput.BeginDictation(), nil
-	})
+	}, mygo.Power.KeepRunning)
 	if routeErr != nil {
 		return nil, errors.Join(err, routeErr, owner.Close())
 	}
@@ -95,13 +98,27 @@ func localASRAudioRouteFactory(ctx context.Context, config audioRouteConfig) (li
 	return route, err
 }
 
-func newLocalASRRoute(config audioRouteConfig, source xiaomiAudioSourceFactory, closeDevice func() error,
-	capture func() (transcriptTarget, error)) (*directRecognitionRoute, error) {
-	runtime := localasr.NewRuntime(config.ResourcesPath)
+func newLocalASRRoute(ctx context.Context, config audioRouteConfig, source xiaomiAudioSourceFactory, closeDevice func() error,
+	capture func() (transcriptTarget, error), keepRunning func(string) func()) (*localASRDirectRoute, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if closeDevice == nil {
 		return nil, errors.New("local ASR: missing device owner")
 	}
+	runtime := localasr.NewRuntime(config.ResourcesPath, keepRunning)
+	warmContext, cancelWarmup := context.WithCancel(ctx)
+	stopPressure, pressureErr := memorypressure.Watch(func(memorypressure.Level) {
+		cancelWarmup()
+		runtime.Reclaim()
+	})
+	if pressureErr != nil {
+		log.Printf("local ASR: memory-pressure watcher unavailable: %v", pressureErr)
+		stopPressure = func() {}
+	}
 	closeRoute := func() error {
+		cancelWarmup()
+		stopPressure()
 		return errors.Join(runtime.Close(), closeDevice())
 	}
 	route, err := newDirectRecognitionRoute(localASRToolID, config.Generation, source, closeRoute,
@@ -112,10 +129,49 @@ func newLocalASRRoute(config audioRouteConfig, source xiaomiAudioSourceFactory, 
 			}
 			return sink, nil
 		}, capture)
-	if route != nil {
-		route.drainTimeout = localasr.DrainTimeout
+	if err != nil {
+		cancelWarmup()
+		stopPressure()
+		_ = runtime.Close()
+		return nil, err
 	}
-	return route, err
+	route.drainTimeout = localasr.DrainTimeout
+	return &localASRDirectRoute{
+		directRecognitionRoute: route, runtime: runtime,
+		warmContext: warmContext, cancelWarmup: cancelWarmup, manifestPath: config.AppPath,
+	}, nil
+}
+
+// localASRDirectRoute starts its background warmup only after the existing
+// connection has created this route with device ownership. It never opens a
+// second device route or owns a second worker.
+type localASRDirectRoute struct {
+	*directRecognitionRoute
+	runtime      *localasr.Runtime
+	warmContext  context.Context
+	cancelWarmup context.CancelFunc
+	manifestPath string
+}
+
+func (r *localASRDirectRoute) Start() error {
+	if err := r.directRecognitionRoute.Start(); err != nil {
+		return err
+	}
+	go func() {
+		if err := r.runtime.Warm(r.warmContext, r.manifestPath); err != nil && !errors.Is(err, context.Canceled) {
+			log.Printf("local ASR: background warmup: %v", err)
+		}
+	}()
+	return nil
+}
+
+func (r *localASRDirectRoute) ReclaimIdle() {
+	if r != nil {
+		// An activity acquisition may still be queued on MyGo's main thread.
+		// Fence that warmup before deciding whether its worker is idle.
+		r.cancelWarmup()
+		r.runtime.ReclaimIdle()
+	}
 }
 
 func localASRToolStatus(tool *voiceTool) string {

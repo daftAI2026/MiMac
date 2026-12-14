@@ -248,7 +248,14 @@ func existingDownloadFileIsValid(ctx context.Context, path string, file ModelFil
 	if !info.Mode().IsRegular() {
 		return false, errors.New("existing model path is not a regular file")
 	}
-	if err := checkModelFile(ctx, path, file); err != nil {
+	err = checkModelFile(ctx, path, file)
+	// A concurrent verified install can change ctime while removing its
+	// temporary hard link. Retry from a fresh open so the second pass still
+	// verifies one stable file identity and the full pinned digest.
+	if errors.Is(err, errModelFileChanged) && ctx.Err() == nil {
+		err = checkModelFile(ctx, path, file)
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}

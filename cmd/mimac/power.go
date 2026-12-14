@@ -1,3 +1,6 @@
+// [INPUT] MyGo suspend, resume, lock and unlock notifications.
+// [OUTPUT] Idle model reclamation and device pause or restoration.
+// [POS] Main-thread host power lifecycle. Update CLAUDE.md when this changes.
 package main
 
 import (
@@ -50,6 +53,13 @@ func (s *shell) setPowerReason(reason *bool, value bool) {
 	}
 	wasPaused := s.powerPaused()
 	*reason = value // Close the input gate before cancelling any active session.
+	if value && !wasPaused {
+		// Reclaim a background model load before the existing power stop begins.
+		// The route checks its active press state and leaves live recognition alone.
+		if connection := s.liveAudio.connection; connection != nil {
+			connection.ReclaimIdle()
+		}
+	}
 	log.Printf("power: sleeping=%t locked=%t cleanup=%t", s.powerState.sleeping, s.powerState.locked, s.powerState.stopping)
 	if s.powerPaused() && !wasPaused && !s.powerState.stopping {
 		// A user stop already in flight must never become a request to resume.

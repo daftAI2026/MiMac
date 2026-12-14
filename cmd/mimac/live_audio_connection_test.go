@@ -31,6 +31,7 @@ type liveAudioConnectionTestRoute struct {
 	prepareCalls int
 	closeCalls   int
 	discardCalls int
+	reclaimCalls int
 }
 
 func newLiveAudioConnectionTestRoute() *liveAudioConnectionTestRoute {
@@ -114,6 +115,12 @@ func (r *liveAudioConnectionTestRoute) DiscardUnclaimedPress() {
 	}
 }
 
+func (r *liveAudioConnectionTestRoute) ReclaimIdle() {
+	r.mu.Lock()
+	r.reclaimCalls++
+	r.mu.Unlock()
+}
+
 func (r *liveAudioConnectionTestRoute) calls() (start, prepare, close int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -170,6 +177,18 @@ func TestLiveAudioConnectionWaitsForDoneAndForwardsRoute(t *testing.T) {
 		t.Fatalf("Close() error = %v", err)
 	}
 	waitLiveAudioClosed(t, connection)
+}
+
+func TestLiveAudioConnectionForwardsIdleReclaimToOwnedRoute(t *testing.T) {
+	route := newLiveAudioConnectionTestRoute()
+	connection := &liveAudioConnection{route: route}
+	connection.ReclaimIdle()
+	route.mu.Lock()
+	calls := route.reclaimCalls
+	route.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("route ReclaimIdle calls = %d, want 1", calls)
+	}
 }
 
 func TestLiveAudioConnectionCarriesUnclaimedDiscardAcrossConstruction(t *testing.T) {

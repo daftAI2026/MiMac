@@ -26,10 +26,14 @@ func (r *Runtime) Open(ctx context.Context, path string) (*Recognizer, error) {
 		if r == nil {
 			return nil, errors.New("local ASR: managed runtime unavailable")
 		}
+		load, release, err := r.beginPress(ctx, plugin, model)
+		if err != nil {
+			return nil, err
+		}
 		sink := openaispeech.NewBatchSink(func(ctx context.Context, pcm []byte) (string, error) {
-			return r.transcribe(ctx, plugin, model, pcm)
+			return r.transcribe(ctx, pcm, load)
 		})
-		return &Recognizer{Sink: sink, session: ctx}, nil
+		return &Recognizer{Sink: sink, session: ctx, release: release}, nil
 	}
 	if err := plugin.checkAssets(ctx); err != nil {
 		return nil, err
@@ -48,6 +52,7 @@ func (r *Runtime) Open(ctx context.Context, path string) (*Recognizer, error) {
 type Recognizer struct {
 	*openaispeech.Sink
 	session context.Context
+	release func()
 }
 
 func (s *Recognizer) Drain(ctx context.Context) error {
@@ -60,4 +65,12 @@ func (s *Recognizer) Drain(ctx context.Context) error {
 	defer cancel()
 	err := s.Sink.Drain(drain)
 	return errors.Join(err, s.session.Err())
+}
+
+func (s *Recognizer) Close() error {
+	err := s.Sink.Close()
+	if s.release != nil {
+		s.release()
+	}
+	return err
 }

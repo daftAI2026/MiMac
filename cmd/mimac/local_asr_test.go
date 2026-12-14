@@ -85,11 +85,11 @@ func TestLocalASRRouteUsesStandardHTTPAndDeliversOneFinal(t *testing.T) {
 	token := xiaomiRouteSessionToken(t, generation)
 	history := s.beginHistoryPress(token)
 	target := &transcriptTargetTestStub{}
-	route, err := newLocalASRRoute(audioRouteConfig{
+	route, err := newLocalASRRoute(ctx, audioRouteConfig{
 		Generation: generation, AppPath: tool.snapshot.AppPath,
 	}, func(context.Context, atvv.StreamKey) (audiosession.Source, error) {
 		return &appleRouteTestPCMSource{hostPCMSource: newHostPCMSource()}, nil
-	}, func() error { return nil }, func() (transcriptTarget, error) { return target, nil })
+	}, func() error { return nil }, func() (transcriptTarget, error) { return target, nil }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,15 @@ func TestLocalASRRouteUsesStandardHTTPAndDeliversOneFinal(t *testing.T) {
 	if err := route.Start(); err != nil {
 		t.Fatal(err)
 	}
-	waitAppleRouteReady(t, route)
+	readyDeadline := time.NewTimer(3 * time.Second)
+	defer readyDeadline.Stop()
+	for !route.Ready() {
+		select {
+		case <-route.Changes():
+		case <-readyDeadline.C:
+			t.Fatal("timed out waiting for local ASR route readiness")
+		}
+	}
 	if err := route.BeforeStart(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -155,5 +163,17 @@ func TestLocalASRRouteUsesStandardHTTPAndDeliversOneFinal(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].Transcript != final ||
 		rows[0].TranscriptPluginID != "localasr/fixture" || rows[0].TranscriptRecognizer != tool.snapshot.Source {
 		t.Fatalf("history = %+v, %v", rows, err)
+	}
+}
+
+func TestLocalASRIdleReclaimFencesQueuedWarmup(t *testing.T) {
+	warmContext, cancelWarmup := context.WithCancel(t.Context())
+	defer cancelWarmup()
+	runtime := localasr.NewRuntime(t.TempDir(), nil)
+	defer runtime.Close()
+	route := &localASRDirectRoute{runtime: runtime, warmContext: warmContext, cancelWarmup: cancelWarmup}
+	route.ReclaimIdle()
+	if warmContext.Err() != context.Canceled {
+		t.Fatal("idle reclaim left a queued warmup eligible to start")
 	}
 }

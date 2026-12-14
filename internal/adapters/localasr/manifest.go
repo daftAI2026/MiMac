@@ -1,6 +1,6 @@
 // [INPUT] Catalog metadata and the selected model's plugin.json.
 // [OUTPUT] A validated pinned model or imported HTTP plugin with its files.
-// [POS] Catalog discovery and manifest compatibility. Update CLAUDE.md when this changes.
+// [POS] Catalog discovery, manifest compatibility and verified file identity caching. Update CLAUDE.md when this changes.
 // Package localasr runs built-in models locally and connects imported plugins to loopback services.
 package localasr
 
@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -437,29 +438,111 @@ func (p *Plugin) checkAssets(ctx context.Context) error {
 	return nil
 }
 
+type verifiedModelFile struct {
+	info   os.FileInfo
+	sha256 string
+}
+
+var verifiedModelFiles = struct {
+	sync.Mutex
+	byPath map[string]verifiedModelFile
+}{byPath: make(map[string]verifiedModelFile)}
+
+var errModelFileChanged = errors.New("model file changed during verification")
+
+func sameModelFile(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) &&
+		modelFileChangeTime(a) == modelFileChangeTime(b)
+}
+
 func checkModelFile(ctx context.Context, path string, want ModelFile) error {
-	info, err := os.Stat(path)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	canonical, err = filepath.Abs(canonical)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(canonical)
 	if err != nil {
 		return err
 	}
 	if !info.Mode().IsRegular() || info.Size() == 0 || (want.Bytes > 0 && want.Bytes != info.Size()) {
 		return errors.New("invalid file size or type")
 	}
-	file, err := os.Open(path)
+	file, err := os.Open(canonical)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	if want.SHA256 == "" {
-		return nil
+	opened, err := file.Stat()
+	if err != nil {
+		return err
 	}
+	if !sameModelFile(info, opened) {
+		return errModelFileChanged
+	}
+	if want.SHA256 == "" {
+		return ctx.Err()
+	}
+
+	expected := strings.ToLower(want.SHA256)
+	verifiedModelFiles.Lock()
+	cached, ok := verifiedModelFiles.byPath[canonical]
+	hit := ok && cached.sha256 == expected && sameModelFile(cached.info, opened)
+	if ok && !hit {
+		delete(verifiedModelFiles.byPath, canonical)
+	}
+	verifiedModelFiles.Unlock()
+	if !hit {
+		if err := verifyModelDigest(ctx, file, expected); err != nil {
+			return err
+		}
+	}
+
+	// Recheck the open descriptor and the requested path before publishing.
+	// ctime also catches in-place edits that restore size and mtime.
+	finished, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !sameModelFile(opened, finished) || !sameModelFile(opened, current) {
+		return errModelFileChanged
+	}
+	if !hit && !modelFileChangeTime(opened).IsZero() {
+		verifiedModelFiles.Lock()
+		defer verifiedModelFiles.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(verifiedModelFiles.byPath) >= 128 {
+			clear(verifiedModelFiles.byPath)
+		}
+		verifiedModelFiles.byPath[canonical] = verifiedModelFile{info: opened, sha256: expected}
+		return nil // Verification succeeded when the fingerprint was published.
+	}
+	return ctx.Err()
+}
+
+func verifyModelDigest(ctx context.Context, file io.Reader, expected string) error {
 	digest := sha256.New()
 	buffer := make([]byte, 256<<10)
 	for ctx.Err() == nil {
 		n, err := file.Read(buffer)
 		_, _ = digest.Write(buffer[:n])
 		if err == io.EOF {
-			if !strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), want.SHA256) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if hex.EncodeToString(digest.Sum(nil)) != expected {
 				return errors.New("SHA-256 mismatch")
 			}
 			return nil

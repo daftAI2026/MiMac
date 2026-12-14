@@ -45,8 +45,10 @@ flowchart LR
     routeFactory --> cloudPresets["云端语音供应商预设
 选择供应商、型号、出字时机与适用语种"]
     cloudPresets --> provider["可选批量转写：OpenAI 兼容 / Deepgram / ElevenLabs / 阿里云百炼\n松键后发送有界 16 kHz WAV；取消随会话传播"]
-    routeFactory --> offline["本机识别 ASR 插件<br/>内置目录与本机导入<br/>校验大小与 SHA-256"]
-    offline -->|内置模型| worker["随 App 打包的按需推理子进程<br/>PCM 经标准输入输出；同模型热复用<br/>取消、空闲、切换和退出时回收"]
+    routeFactory --> offline["本机识别 ASR 插件<br/>内置目录与本机导入<br/>按文件身份复用 SHA-256 校验"]
+    offline -->|已接管设备且选用托管模型| worker["当前路由持有唯一原生推理进程<br/>后台预热；按下唤醒；Drain 等同一次启动<br/>16 kHz PCM 经私有管道发送"]
+    mygo -->|活跃加载和推理期间 KeepRunning| worker
+    worker --> reclaim["10 分钟空闲、路由退役、取消或失败时回收<br/>内存告警立即回收；休眠和锁屏时回收空闲模型"]
     offline -->|自定义 local_http| loopback["OpenAI 兼容数字回环 HTTP"]
     offlineSettings["语音工具页<br/>按系列比较语种、体积与用途<br/>检查选中资产并配置本机服务"]
     offlineSettings -->|切换退出旧路由| offline

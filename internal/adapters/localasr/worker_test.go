@@ -10,8 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/adapters/openaispeech"
 )
 
 func TestManagedCatalogDispatch(t *testing.T) {
@@ -25,7 +29,7 @@ func TestManagedCatalogDispatch(t *testing.T) {
 			if _, managed := plugin.managedModel(); !managed {
 				t.Fatal("downloaded model did not select a managed runtime")
 			}
-			if _, _, err := workerCommand("/app/resources", &plugin, model); err != nil {
+			if _, _, err := workerCommand("/app/resources", &plugin, model, startupForPress); err != nil {
 				t.Fatal(err)
 			}
 			if model.hadLegacyDownload() {
@@ -78,31 +82,43 @@ func TestManagedWorkerReuseCancelIdleAndClose(t *testing.T) {
 			return cmd, false, nil
 		}
 	}
-	runtime := NewRuntime(t.TempDir())
+	runtime := NewRuntime(t.TempDir(), nil)
 	installFixtureWorker(runtime)
 	t.Cleanup(func() { _ = runtime.Close() })
 	currentWorker := func() *modelWorker {
 		runtime.mu.Lock()
 		defer runtime.mu.Unlock()
-		return runtime.worker
+		return runtime.load.worker
 	}
 	plugin := &Plugin{Path: "/models/fixture/plugin.json"}
 	model := Recommendation{ID: "fixture"}
-	run := func(text byte) {
+	run := func(ctx context.Context, text byte) {
 		t.Helper()
-		if got, err := runtime.transcribe(ctx, plugin, model, []byte{text, 0}); got != string(text) || err != nil {
+		load, release, err := runtime.beginPress(ctx, plugin, model)
+		if err != nil {
+			t.Fatalf("open press %c: %v", text, err)
+		}
+		got, err := runtime.transcribe(ctx, []byte{text, 0}, load)
+		release()
+		if got != string(text) || err != nil {
 			t.Fatalf("transcribe %c = %q, %v", text, got, err)
 		}
 	}
-	run('A')
+	run(ctx, 'A')
 	first := currentWorker()
-	run('B')
+	run(ctx, 'B')
 	if currentWorker() != first {
 		t.Fatal("same model did not stay warm")
 	}
 	cancelled, stop := context.WithTimeout(ctx, 150*time.Millisecond)
 	defer stop()
-	if _, err := runtime.transcribe(cancelled, plugin, model, []byte{'!', 0}); !errors.Is(err, context.DeadlineExceeded) {
+	load, release, err := runtime.beginPress(cancelled, plugin, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runtime.transcribe(cancelled, []byte{'!', 0}, load)
+	release()
+	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("cancelled transcription returned %v", err)
 	}
 	select {
@@ -111,7 +127,7 @@ func TestManagedWorkerReuseCancelIdleAndClose(t *testing.T) {
 		t.Fatal("cancellation returned before the worker was reaped")
 	}
 	runtime.idleTimeout = 100 * time.Millisecond
-	run('C')
+	run(ctx, 'C')
 	second := currentWorker()
 	if second == first {
 		t.Fatal("cancelled process was reused")
@@ -122,20 +138,24 @@ func TestManagedWorkerReuseCancelIdleAndClose(t *testing.T) {
 		t.Fatal("idle worker did not exit")
 	}
 	runtime.idleTimeout = workerIdleTimeout
-	run('D')
+	run(ctx, 'D')
 	third := currentWorker()
 	if third == second {
 		t.Fatal("idle process was reused")
 	}
 	drained := make(chan error, 1)
 	go func() {
-		_, err := runtime.transcribe(ctx, plugin, model, []byte{'!', 0})
+		load, release, err := runtime.beginPress(ctx, plugin, model)
+		if err == nil {
+			_, err = runtime.transcribe(ctx, []byte{'!', 0}, load)
+			release()
+		}
 		drained <- err
 	}()
 	// Wait until the request owns the runtime. Close must cancel it even
 	// though its caller's context is still live.
-	for runtime.mu.TryLock() {
-		runtime.mu.Unlock()
+	for runtime.requestMu.TryLock() {
+		runtime.requestMu.Unlock()
 		if ctx.Err() != nil {
 			t.Fatal("request did not acquire the runtime")
 		}
@@ -185,9 +205,411 @@ func TestManagedWorkerHelper(t *testing.T) {
 		}
 		pcm := make([]byte, 2)
 		_, _ = io.ReadFull(reader, pcm)
+		if pcm[0] == 'X' {
+			os.Exit(6)
+		}
 		if pcm[0] == '!' {
 			time.Sleep(time.Minute)
 		}
 		emit(map[string]any{"version": 3, "type": "result", "id": request.ID, "text": string(pcm[0])})
+	}
+}
+
+func TestManagedWorkerSharedLaunchAndReclaim(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	runtime := NewRuntime(t.TempDir(), nil)
+	t.Cleanup(func() { _ = runtime.Close() })
+	started := make(chan struct{}, 2)
+	allowReady := make(chan struct{}, 2)
+	runtime.command = func(ctx context.Context, _ *Plugin, _ Recommendation) (*exec.Cmd, bool, error) {
+		started <- struct{}{}
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		case <-allowReady:
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1")
+		return cmd, false, nil
+	}
+	plugin := &Plugin{Path: "/models/fixture/plugin.json"}
+	model := Recommendation{ID: "fixture"}
+	warm := runtime.warm(ctx, plugin, model)
+	select {
+	case <-ctx.Done():
+		t.Fatal("background warmup did not launch")
+	case <-started:
+	}
+	load, release, err := runtime.beginPress(ctx, plugin, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	runtime.ReclaimIdle()
+	allowReady <- struct{}{}
+	if text, err := runtime.transcribe(ctx, []byte{'A', 0}, load); err != nil || text != "A" {
+		t.Fatalf("joined transcription: %q %v", text, err)
+	}
+	if load.reason != startupForWarmup {
+		t.Fatalf("press changed the shared startup reason to %v", load.reason)
+	}
+	select {
+	case <-started:
+		t.Fatal("drain launched a second worker")
+	default:
+	}
+	runtime.Reclaim()
+	if !warm.worker.exited() {
+		t.Fatal("memory pressure returned before reaping")
+	}
+	release()
+	_, press, err := runtime.beginPress(ctx, plugin, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+		t.Fatal("press did not relaunch the worker")
+	case <-started:
+	}
+	press()
+	if runtime.load != nil {
+		t.Fatal("cancelled press retained the unfinished launch")
+	}
+	allowReady <- struct{}{}
+	restarted := runtime.warm(ctx, plugin, model)
+	select {
+	case <-ctx.Done():
+		t.Fatal("worker did not finish warming")
+	case <-restarted.done:
+	}
+	runtime.ReclaimIdle()
+	if restarted.worker == nil || !restarted.worker.exited() {
+		t.Fatal("sleep did not reap an idle worker")
+	}
+}
+
+func TestQwenStartupReasonControlsWarmup(t *testing.T) {
+	model, ok := RecommendedModel("qwen3-asr-0-6b")
+	if !ok {
+		t.Fatal("Qwen recommendation missing")
+	}
+	plugin := &Plugin{Path: filepath.Join(t.TempDir(), model.ID, "plugin.json"), Manifest: model.ManagedManifest()}
+	warm, speechWire, err := workerCommand("/bundle", plugin, model, startupForWarmup)
+	if err != nil || !speechWire {
+		t.Fatalf("warmup command = %v, %t, %v", warm, speechWire, err)
+	}
+	press, speechWire, err := workerCommand("/bundle", plugin, model, startupForPress)
+	if err != nil || !speechWire {
+		t.Fatalf("press command = %v, %t, %v", press, speechWire, err)
+	}
+	if slices.Contains(warm.Args, "--no-warmup") {
+		t.Fatalf("background Qwen startup skipped upstream warmup: %v", warm.Args)
+	}
+	if !slices.Contains(press.Args, "--no-warmup") {
+		t.Fatalf("press fallback did not retain no-warmup: %v", press.Args)
+	}
+}
+
+func TestManagedWorkerActivityAndEmptyPCM(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var eventsMu sync.Mutex
+	var events []string
+	runtime := NewRuntime(t.TempDir(), func(reason string) func() {
+		eventsMu.Lock()
+		events = append(events, "begin:"+reason)
+		eventsMu.Unlock()
+		return func() {
+			eventsMu.Lock()
+			events = append(events, "end:"+reason)
+			eventsMu.Unlock()
+		}
+	})
+	t.Cleanup(func() { _ = runtime.Close() })
+	runtime.command = func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1")
+		return cmd, false, nil
+	}
+	plugin := &Plugin{Path: "/models/fixture/plugin.json"}
+	model := Recommendation{ID: "fixture"}
+	warm := runtime.warm(ctx, plugin, model)
+	select {
+	case <-warm.done:
+	case <-ctx.Done():
+		t.Fatal("background worker did not become ready")
+	}
+	load, release, err := runtime.beginPress(ctx, plugin, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcribeCalls := 0
+	recognizer := &Recognizer{
+		Sink: openaispeech.NewBatchSink(func(ctx context.Context, pcm []byte) (string, error) {
+			transcribeCalls++
+			return runtime.transcribe(ctx, pcm, load)
+		}),
+		session: ctx, release: release,
+	}
+	if err := recognizer.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if transcribeCalls != 0 {
+		t.Fatalf("empty PCM made %d inference calls", transcribeCalls)
+	}
+	worker := load.worker
+	runtime.ReclaimIdle()
+	if worker.exited() {
+		t.Fatal("idle sleep reclaim killed a worker while a press was active")
+	}
+	if err := recognizer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	load, release, err = runtime.beginPress(ctx, plugin, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, err := runtime.transcribe(ctx, []byte{'A', 0}, load); err != nil || text != "A" {
+		t.Fatalf("active inference = %q, %v", text, err)
+	}
+	release()
+
+	eventsMu.Lock()
+	gotEvents := slices.Clone(events)
+	eventsMu.Unlock()
+	wantEvents := []string{
+		"begin:" + activityForWarmup, "end:" + activityForWarmup,
+		"begin:" + activityForDecode, "end:" + activityForDecode,
+	}
+	if !slices.Equal(gotEvents, wantEvents) {
+		t.Fatalf("activity transitions = %v, want %v", gotEvents, wantEvents)
+	}
+}
+
+func TestManagedWorkerPressureCancelsActiveInferenceAndNextPressRecovers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	runtime := NewRuntime(t.TempDir(), nil)
+	t.Cleanup(func() { _ = runtime.Close() })
+	runtime.command = func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1")
+		return cmd, false, nil
+	}
+	plugin := &Plugin{Path: "/models/fixture/plugin.json"}
+	model := Recommendation{ID: "fixture"}
+	load, release, err := runtime.beginPress(ctx, plugin, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-load.done:
+	case <-ctx.Done():
+		t.Fatal("worker did not become ready")
+	}
+	oldLoad := load
+	worker := load.worker
+	result := make(chan error, 1)
+	go func() {
+		_, err := runtime.transcribe(ctx, []byte{'!', 0}, load)
+		result <- err
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		runtime.mu.Lock()
+		decoding := runtime.decoding
+		runtime.mu.Unlock()
+		if decoding {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("recognition did not become active")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	runtime.Reclaim() // WARN/CRITICAL synchronously kills even an active worker.
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("pressure-reclaimed inference returned success")
+		}
+	case <-ctx.Done():
+		t.Fatal("active inference did not leave after pressure reclamation")
+	}
+	select {
+	case <-worker.done:
+	default:
+		t.Fatal("pressure callback returned before reaping the worker")
+	}
+	release()
+
+	load, release, err = runtime.beginPress(ctx, plugin, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if load == nil || load == oldLoad {
+		t.Fatal("new press did not establish an owned worker load")
+	}
+	select {
+	case <-load.done:
+	case <-ctx.Done():
+		t.Fatal("press did not recover after pressure")
+	}
+	if text, err := runtime.transcribe(ctx, []byte{'B', 0}, load); err != nil || text != "B" {
+		t.Fatalf("recovered inference = %q, %v", text, err)
+	}
+	release()
+}
+
+func TestManagedWorkerCrashThenPressRecoversWithoutOrphan(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	runtime := NewRuntime(t.TempDir(), nil)
+	t.Cleanup(func() { _ = runtime.Close() })
+	runtime.command = func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1")
+		return cmd, false, nil
+	}
+	plugin := &Plugin{Path: "/models/fixture/plugin.json"}
+	model := Recommendation{ID: "fixture"}
+	first, release, err := runtime.beginPress(ctx, plugin, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.transcribe(ctx, []byte{'X', 0}, first); err == nil {
+		t.Fatal("crashed worker returned a transcript")
+	}
+	release()
+	select {
+	case <-first.worker.done:
+	case <-ctx.Done():
+		t.Fatal("crashed worker was not reaped")
+	}
+	for {
+		runtime.mu.Lock()
+		current := runtime.load
+		runtime.mu.Unlock()
+		if current == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("crashed worker load remained owned")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	second, release, err := runtime.beginPress(ctx, plugin, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second == first {
+		t.Fatal("press reused the crashed worker load")
+	}
+	if text, err := runtime.transcribe(ctx, []byte{'B', 0}, second); err != nil || text != "B" {
+		t.Fatalf("recovered transcript = %q, %v", text, err)
+	}
+	release()
+	select {
+	case <-first.worker.done:
+	default:
+		t.Fatal("old worker became an orphan after recovery")
+	}
+}
+
+func TestRouteCloseRetiresWarmupBeforeReplacementOwnerStarts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	oldRuntime := NewRuntime(t.TempDir(), nil)
+	t.Cleanup(func() { _ = oldRuntime.Close() })
+	oldStarted := make(chan struct{}, 2)
+	oldRuntime.command = func(ctx context.Context, _ *Plugin, _ Recommendation) (*exec.Cmd, bool, error) {
+		oldStarted <- struct{}{}
+		<-ctx.Done()
+		return nil, false, ctx.Err()
+	}
+	plugin := &Plugin{Path: "/models/fixture/plugin.json"}
+	model := Recommendation{ID: "fixture"}
+	oldLoad := oldRuntime.warm(ctx, plugin, model)
+	select {
+	case <-oldStarted:
+	case <-ctx.Done():
+		t.Fatal("old route warmup did not start")
+	}
+	if err := oldRuntime.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-oldLoad.done:
+	default:
+		t.Fatal("retired route returned before startup settled")
+	}
+	if oldRuntime.load != nil {
+		t.Fatal("retired route still owns a model load")
+	}
+	select {
+	case <-oldStarted:
+		t.Fatal("retired route restarted after cancellation")
+	default:
+	}
+
+	newRuntime := NewRuntime(t.TempDir(), nil)
+	t.Cleanup(func() { _ = newRuntime.Close() })
+	newRuntime.command = func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1")
+		return cmd, false, nil
+	}
+	newLoad, release, err := newRuntime.beginPress(ctx, plugin, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-newLoad.done:
+	case <-ctx.Done():
+		t.Fatal("replacement route did not load")
+	}
+	if text, err := newRuntime.transcribe(ctx, []byte{'N', 0}, newLoad); err != nil || text != "N" {
+		t.Fatalf("replacement route transcript = %q, %v", text, err)
+	}
+	release()
+}
+
+func TestManagedWarmupReleaseDoesNotBlockSynchronousReclaim(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	releaseEntered := make(chan struct{})
+	allowRelease := make(chan struct{})
+	runtime := NewRuntime(t.TempDir(), func(string) func() {
+		return func() {
+			close(releaseEntered)
+			<-allowRelease
+		}
+	})
+	t.Cleanup(func() { _ = runtime.Close() })
+	runtime.command = func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1")
+		return cmd, false, nil
+	}
+	warm := runtime.warm(ctx, &Plugin{Path: "/models/fixture/plugin.json"}, Recommendation{ID: "fixture"})
+	select {
+	case <-releaseEntered:
+	case <-ctx.Done():
+		t.Fatal("warmup activity did not reach release")
+	}
+	claimed := make(chan struct{})
+	go func() { runtime.ReclaimIdle(); close(claimed) }()
+	select {
+	case <-claimed:
+	case <-time.After(time.Second):
+		t.Fatal("synchronous idle reclaim waited for KeepRunning release")
+	}
+	close(allowRelease)
+	if warm.worker == nil || !warm.worker.exited() {
+		t.Fatal("reclaim returned before the warm worker was reaped")
 	}
 }

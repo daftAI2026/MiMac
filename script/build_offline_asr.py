@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# [INPUT] Pinned inference sources, runtime dependencies, and the Qwen worker patch.
+# [OUTPUT] Architecture-specific OfflineASR bundle resources and build checksums.
+# [POS] Offline runtime build and staging. Keep native/offline_asr/CLAUDE.md in sync.
 """Build pinned offline ASR workers and stage them as MyGo platform resources."""
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 
 
@@ -32,12 +36,12 @@ PINS = {
 }
 
 
-def run(command: list[str], *, capture: bool = False) -> str:
+def run(command: list[str], *, capture: bool = False, env: dict[str, str] | None = None) -> str:
     print("+", " ".join(map(str, command)), flush=True)
     if not capture:
-        subprocess.run(command, check=True)
+        subprocess.run(command, check=True, env=env)
         return ""
-    result = subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     return result.stdout
 
 
@@ -138,7 +142,7 @@ def download_ort_licenses(cache: Path) -> list[tuple[Path, str]]:
     return result
 
 
-def patched_speech_source(source_path: Path, patch_path: Path, cache: Path) -> tuple[Path, str]:
+def patched_speech_source(source_path: Path, patch_path: Path, cache: Path) -> tuple[Path, str, str]:
     patch_hash = sha256(patch_path)
     target = cache / "patched-sources" / f"speech.cpp-{patch_hash[:16]}"
     if not target.exists():
@@ -150,13 +154,28 @@ def patched_speech_source(source_path: Path, patch_path: Path, cache: Path) -> t
         run(["git", "-C", str(target), "apply", str(patch_path)])
     if revision(target) != PINS["speech.cpp"][1]:
         raise RuntimeError("patched speech.cpp build copy has the wrong base revision")
-    changed = run(["git", "-C", str(target), "status", "--porcelain", "--untracked-files=all"], capture=True).splitlines()
-    if [line[3:] for line in changed] != ["tools/worker/worker.cpp"]:
-        raise RuntimeError("cached speech.cpp build copy differs from its single worker watchdog patch")
-    run(["git", "-C", str(target), "apply", "--reverse", "--check", str(patch_path)])
+    git = ["git", "-C", str(target)]
+    patched_files = ["src/api/speech.cpp", "tools/worker/worker.cpp"]
+    changed = run(git + ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], capture=True).splitlines()
+    if [line[3:] for line in changed] != patched_files:
+        raise RuntimeError("cached speech.cpp build copy differs from its worker watchdog and opt-in Qwen timing patch")
     if revision(target / "ggml") != PINS["speech.cpp/ggml"][1]:
         raise RuntimeError("patched speech.cpp build copy has the wrong ggml revision")
-    return target.resolve(), patch_hash
+
+    # Reconstruct the exact patched tree in an isolated index. A reverse-patch
+    # check only verifies the patch hunks and can miss edits elsewhere.
+    with tempfile.TemporaryDirectory(prefix="mimac-speech-index-") as scratch:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(scratch) / "index"))
+        run(git + ["read-tree", "HEAD"], env=env)
+        run(git + ["apply", "--cached", str(patch_path)], env=env)
+        for name in patched_files:
+            path = target / name
+            expected = subprocess.check_output(git + ["show", f":{name}"], env=env)
+            if path.is_symlink() or path.read_bytes() != expected:
+                raise RuntimeError(f"cached speech.cpp file {name} differs from the pinned source and patch")
+        expected_tree = run(git + ["write-tree"], capture=True, env=env).strip()
+    return target.resolve(), patch_hash, expected_tree
+
 
 
 def configure(src: Path, build: Path, arch: str, extra: list[str]) -> None:
@@ -184,7 +203,7 @@ def build_arch(root: Path, arch: str, cache: Path, source_root: Path | None, job
     speech_patch = root / "native/offline_asr/speech-host-watchdog.patch"
     if not speech_patch.is_file():
         raise RuntimeError(f"missing pinned speech.cpp orphan-watchdog patch: {speech_patch}")
-    speech_build_source, speech_patch_hash = patched_speech_source(speech, speech_patch, cache)
+    speech_build_source, speech_patch_hash, speech_source_tree = patched_speech_source(speech, speech_patch, cache)
     whisper = source("whisper.cpp", cache, source_root)
     sherpa = source("sherpa-onnx", cache, source_root)
     ggml_revision = revision(speech / "ggml")
@@ -205,7 +224,9 @@ def build_arch(root: Path, arch: str, cache: Path, source_root: Path | None, job
     ])
     run(["cmake", "--build", str(worker_build), "--target", "mimac-offline-asr-worker", "--parallel", str(jobs)])
 
-    speech_build = build_root / "speech"
+    # CMake caches the source directory in CMAKE_HOME_DIRECTORY. Keep a separate cache for each patch variant
+    # so an existing build cannot silently retain or reject a different patched source tree.
+    speech_build = build_root / f"speech-{speech_patch_hash[:16]}"
     configure(speech_build_source, speech_build, arch, [
         "-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF",
         f"-DGGML_METAL={'ON' if arch == 'arm64' else 'OFF'}",
@@ -252,6 +273,7 @@ def build_arch(root: Path, arch: str, cache: Path, source_root: Path | None, job
         "workers": {"qwen": "speech", "native": "mimac-offline-asr-worker"},
         "source_revisions": {key: value[1] for key, value in PINS.items()},
         "patches": {"speech-host-watchdog.patch": speech_patch_hash},
+        "patched_source_trees": {"speech.cpp": speech_source_tree},
         "onnxruntime_version": "1.28.2", "checksum_scope": "pre-sign staged files",
         "licenses": license_index, "files": files,
     }

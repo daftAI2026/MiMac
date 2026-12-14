@@ -1,3 +1,6 @@
+// [INPUT] A selected audio route factory and its current device identity.
+// [OUTPUT] An owned, prepared audio route with a serialized retirement barrier.
+// [POS] Host audio connection lifecycle. Update CLAUDE.md when this changes.
 package main
 
 import (
@@ -310,6 +313,20 @@ func (c *liveAudioConnection) Prepare(ctx context.Context, token bridge.SessionT
 		return audiosession.Resources{}, errLiveAudioRouteNil
 	}
 	return route.Prepare(ctx, token)
+}
+
+// ReclaimIdle forwards suspend/lock cleanup to the exact route currently
+// owned by this connection. Route close keeps its existing single-owner gate.
+func (c *liveAudioConnection) ReclaimIdle() {
+	if c == nil {
+		return
+	}
+	c.stateMu.Lock()
+	route := c.route
+	c.stateMu.Unlock()
+	if reclaim, ok := route.(interface{ ReclaimIdle() }); ok {
+		reclaim.ReclaimIdle()
+	}
 }
 
 // Close cancels startup, waits until its worker has published any partial

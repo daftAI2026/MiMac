@@ -70,6 +70,37 @@ func enablePowerTestRemote(t *testing.T, s *shell) {
 	}
 }
 
+func TestPowerPauseReclaimsIdleModelThroughExistingRoute(t *testing.T) {
+	s := &shell{}
+	route := newLiveAudioConnectionTestRoute()
+	s.liveAudio.connection = &liveAudioConnection{route: route}
+
+	s.setPowerSuspended(true)
+	route.mu.Lock()
+	calls := route.reclaimCalls
+	route.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("suspend ReclaimIdle calls = %d, want 1", calls)
+	}
+	s.setPowerLocked(true)
+	s.setPowerSuspended(true)
+	route.mu.Lock()
+	calls = route.reclaimCalls
+	route.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("overlapping suspend/lock duplicated reclamation: %d", calls)
+	}
+	s.setPowerSuspended(false)
+	s.setPowerLocked(false)
+	s.setPowerLocked(true)
+	route.mu.Lock()
+	calls = route.reclaimCalls
+	route.mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("new lock transition ReclaimIdle calls = %d, want 2", calls)
+	}
+}
+
 func pumpPowerDispatches(t *testing.T, queue <-chan func(), done func() bool) {
 	t.Helper()
 	deadline := time.NewTimer(2 * time.Second)

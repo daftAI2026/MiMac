@@ -50,3 +50,66 @@
      // The reader thread reads stdin until it closes, which can outlive this function when a failure ends the worker,
      // so the protocol and the inbox it uses are never freed.
      Protocol & protocol = *new Protocol(out);
+
+--- a/src/api/speech.cpp
++++ b/src/api/speech.cpp
+@@ -1,6 +1,9 @@
+ #include "speech.h"
+ 
+ #include <cctype>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <functional>
+ #include <memory>
+@@ -45,6 +48,16 @@
+ thread_local std::string last_error;
+ thread_local std::string last_input;
+ thread_local bool has_input = false;
++
++bool qwen_stage_timing_requested() {
++    const char * enabled = std::getenv("MIMAC_ASR_TIMING");
++    return enabled && enabled[0] == '1' && enabled[1] == '\0';
++}
++
++void report_qwen_stage(const char * stage, std::chrono::steady_clock::time_point started, int count = 1) {
++    const double milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
++    std::fprintf(stderr, "MIMAC_ASR_TIMING stage=%s count=%d ms=%.3f\n", stage, count, milliseconds);
++}
+ 
+ speech_status status_of(Fault fault) {
+     switch (fault) {
+@@ -421,14 +434,31 @@
+         const speech_load_params defaults;
+         const speech_load_params & p = params ? *params : defaults;
+         auto m = std::make_unique<speech_model>();
++        const bool timing_requested = qwen_stage_timing_requested();
++        auto stage_started = timing_requested ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+         m->file = read_file_info(path);
++        const bool time_qwen = timing_requested && std::strcmp(m->file->family->layout.architecture, "qwen3-asr") == 0;
++        if (time_qwen) report_qwen_stage("gguf_info", stage_started);
++        if (time_qwen) stage_started = std::chrono::steady_clock::now();
+         ggml_backend_dev_t device = find_device(p.device);
+         const int threads = p.threads > 0 ? p.threads : default_threads();
+         m->backend.reset(start_device(device, threads));
++        if (time_qwen) {
++            const bool metal = std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device)), "MTL") == 0;
++            report_qwen_stage(metal ? "metal_backend_init" : "backend_init", stage_started);
++            stage_started = std::chrono::steady_clock::now();
++        }
+         m->engine = m->file->family->load(path, m->backend.get(), threads);
++        if (time_qwen) report_qwen_stage("gguf_weights_load", stage_started);
+         m->device = ggml_backend_dev_name(device);
+         m->threads = ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU || m->engine->computes_on_cpu() ? threads : 0;
+-        if (p.warmup) m->engine->warm_up();
++        if (p.warmup) {
++            if (time_qwen) stage_started = std::chrono::steady_clock::now();
++            m->engine->warm_up();
++            if (time_qwen) report_qwen_stage("warmup", stage_started);
++        } else if (time_qwen) {
++            std::fprintf(stderr, "MIMAC_ASR_TIMING stage=warmup count=0 ms=0.000\n");
++        }
+         *model = m.release();
+         return SPEECH_OK;
+     });
