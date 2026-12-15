@@ -40,7 +40,9 @@ PERMISSION_GUIDE_TRACE_LINE = re.compile(
     r"^permission_guide time=(?P<time>\S+) pid=(?P<pid>\d+) "
     r"event=(?P<event>[a-z_]+) service=(?P<service>[A-Za-z]+) "
     r"result=(?P<result>[a-z_]+) status=(?P<status>[a-z_]+) "
-    r"previous=(?P<previous>[a-z_]+)$"
+    r"previous=(?P<previous>[a-z_]+)"
+    r"(?: operation=(?P<operation>none|copy|move|other)"
+    r" native_error=(?P<native_error>none|error|timeout|canceled) escaped=(?P<escaped>[01]))?$"
 )
 SYSTEM_SETTINGS_PATH = "/System/Applications/System Settings.app"
 PERMISSION_DROP_TRACE_SERVICES = {"input-monitoring": "ListenEvent", "device-control": "Accessibility"}
@@ -156,6 +158,9 @@ def permission_guide_trace_event(line):
     if not match:
         return None
     values = match.groupdict()
+    if values["operation"] is not None and values["event"] != "native_drop":
+        return None
+    values = {key: value for key, value in values.items() if value is not None}
     try:
         at = datetime.fromisoformat(values["time"].replace("Z", "+00:00"))
     except ValueError:
@@ -215,12 +220,16 @@ def permission_drop_trace_evidence(lines, *, app_pid, permission, mouse_up_poste
     if len(matching) != 1:
         return None
     event = matching[0]
-    return {
+    receipt = {
         "permission": permission, "service": service, "result": event["result"],
         "status": event["status"], "previous": event["previous"],
         "event_time": event["time"], "event_epoch": event["epoch"],
         "after_mouse_up_ms": round((event["epoch"] - mouse_up_posted_at) * 1_000, 3),
     }
+    if "operation" in event:
+        receipt.update(operation=event["operation"], native_error=event["native_error"],
+                       escaped=event["escaped"] == "1")
+    return receipt
 
 
 def bluetooth_denial_trace_evidence(lines, *, action, pid, bundle_id, app_name, bundle_path,

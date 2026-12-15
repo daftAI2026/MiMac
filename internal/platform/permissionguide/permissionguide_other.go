@@ -17,4 +17,6 @@ func SystemSettingsRunning() bool { return false }
 
 func VisibleSystemSettingsWindow(id uint32) (WindowSnapshot, bool) { return WindowSnapshot{}, false }
 
-func SettingsReadyForPermissionDrag(input, routed bool) bool { return false }
+func SettingsReadyForPermissionDrag(input, routed bool) bool       { return false }
+func SettingsPageReadyForPermissionRepair(uint32, bool) bool       { return false }
+func SettingsPageReadyForPermissionRepairRouted(uint32, bool) bool { return false }

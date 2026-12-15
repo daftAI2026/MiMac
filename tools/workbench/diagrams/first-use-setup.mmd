@@ -84,25 +84,19 @@ flowchart TD
     stable --> follow["拖动时直接跟随，松开后位置调整使用250ms ease-out；手动移开面板则停止跟随"]
     follow --> illustration["位置稳定且鼠标松开后显示96pt来源图标槽中的半透明图标与原生抓手，沿二次曲线指向设置列表，3.65秒循环；拖动及减少动态效果时隐藏"]
     illustration --> drag["真实拖动交给系统；开始拖动后停止示意"]
-    drag --> oldRegistration{"已证实本项旧签名登记？"}
-    oldRegistration -->|是| resetReceipt{"系统完成本项重置？"}
-    resetReceipt -->|失败| repairError["显示本项失败提示，停止此次文件交付"]
-    resetReceipt -->|成功| publishFile["向系统提供当前 App 的文件 URL"]
-    oldRegistration -->|否| publishFile
-    publishFile --> spotlight["MyGo原生会话Started事件：每屏透明穿透层覆黑50%，设置内容区保留12pt圆角孔；180ms系统透明度动画"]
+    drag --> nativeFile["MyGo 从就绪的权限行公开原生 FileList/URLList，由系统接收"]
+    nativeFile --> spotlight["MyGo原生会话Started事件：每屏透明穿透层覆黑50%，设置内容区保留12pt圆角孔；180ms系统透明度动画"]
     spotlight --> trackDrop["固定本次设置窗口ID，每33ms更新几何；普通窗口采样遮挡率达60%则结束，不改变权限或焦点"]
     trackDrop -.-> dropRim["开孔外保留2pt间距及3pt轮廓，随鼠标进出改变透明度；真实落点仍由系统处理"]
     trackDrop -->|松开、取消、权限窗隐藏或关闭| endDrop["停止拖动跟踪，180ms淡出并隐藏本面板的遮罩窗口；关闭面板时统一释放"]
-    endDrop --> guideRefresh["有效拖放后交还键盘焦点，并重查实际授权"]
+    endDrop -->|AppKit 返回已提交| nativeRebind["系统负责登记和确认"]
+    nativeRebind --> guideRefresh["有效拖放后交还键盘焦点，并重查实际授权"]
     missing -->|否| complete["小卡与主卡显示已授权，主卡保留继续按钮"]
     settings -.-> staleProof["按本 App 与当前权限过滤 live tccd NDJSON；流就绪后用新进程只读查权，仅接受本次查询中的旧→当前 CDHash mismatch，并持续监听同服务变化以撤销凭据"]
-    drag --> publicationGate["MyGo真实拖动阈值回调（Settings可能在松开前预取URL）：输入监控和设备控制都先核对可见的对应设置页，再准备文件公开"]
-    publicationGate -->|本项仍被拒，且同一应用/服务有新鲜旧CDHash失配证明| recoverEntry["一次性定向重置本应用的这一项旧登记"]
-    publicationGate -->|页不匹配、无精确证明、已授权或证明失效| nativeFile["公开普通FileList/URLList；系统处理授权"]
-    recoverEntry --> nativeFile
-    staleProof -.-> publicationGate
-    nativeFile --> nativeRebind["系统接收原生文件 URL 并负责登记和确认"]
-    nativeRebind --> guideRefresh
+    staleProof -->|同一 App 与权限有新鲜失配证明| explicitRepair["本项可显式修复旧登记"]
+    explicitRepair -->|用户点击，且权限仍被拒| recoverEntry["工作线程定向重置这一项；修复期间暂停该项的拖放"]
+    recoverEntry -->|成功| settings
+    recoverEntry -->|失败| repairError["在原权限行报告修复失败"]
     grantAction --> nativeGrant{"首次蓝牙授权？"}
     nativeGrant -->|否：列表权限或已处理的蓝牙权限| settings
     nativeGrant -->|是| bluetoothGrant["发起系统蓝牙请求，不自动再次打开设置"]

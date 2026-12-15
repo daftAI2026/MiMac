@@ -52,7 +52,12 @@ type permissionGuideState struct {
 	settingsOpenedFor            permissionGuideID
 	resumeID                     permissionGuideID
 	repairAttempt                *permissionGuideRepairAttempt
-	dragRegistrationPreparation  *permissionGuideDragRegistrationPreparation
+	registrationRepair           *permissionGuideRegistrationRepair
+	registrationPreparations     map[permissionGuideID]*permissionGuideRegistrationPreparation
+	registrationRepairAttempted  map[permissionGuideID]uint64
+	registrationPageObservation  permissionGuideRegistrationPageObservation
+	settingsRouteSerial          uint64
+	explicitSettingsRoute        permissionGuideExplicitRouteReceipt
 	generation                   uint64
 	pollTimer                    *time.Timer
 	pollGeneration               uint64
@@ -147,11 +152,13 @@ func (s *shell) showPermissionGuideFor(preferred permissionGuideID) {
 			s.showPermissionGuideWindow(s.guideWindow, s.generation)
 		} else {
 			s.guideWindow.ShowInactive()
-			if access, exists := permissionGuideAccessForID(s.snapshot, preferred); exists && permissionGuideCanRoute(preferred, access) {
-				s.settingsOpenedFor = 0
-				s.currentID = preferred
-				if permissionguide.SystemSettingsRunning() {
-					s.openPermissionGuideSettings(preferred, true)
+			if !s.permissionGuideRegistrationRepairNeedsObservedPage() {
+				if access, exists := permissionGuideAccessForID(s.snapshot, preferred); exists && permissionGuideCanRoute(preferred, access) {
+					s.settingsOpenedFor = 0
+					s.currentID = preferred
+					if permissionguide.SystemSettingsRunning() {
+						s.openPermissionGuideSettings(preferred, true, false)
+					}
 				}
 			}
 		}
@@ -159,6 +166,9 @@ func (s *shell) showPermissionGuideFor(preferred permissionGuideID) {
 		return
 	}
 	s.generation++
+	if repair := s.registrationRepair; repair != nil && repair.phase == permissionGuideRegistrationRepairAwaitingPage {
+		repair.generation = s.generation
+	}
 	s.preparePermissionGuideGrantedStyles()
 	generation := s.generation
 	s.iconBounds = ui.Rect{}
@@ -183,7 +193,7 @@ func (s *shell) showPermissionGuideFor(preferred permissionGuideID) {
 	})
 	window.OnHide(func() {
 		if s.guideWindow == window && s.generation == generation {
-			s.cancelDragRegistrationPreparation()
+			s.clearExplicitSettingsRouteReceipt()
 			s.stopPermissionGuidePolling()
 			s.stopPermissionGuideFollowing()
 			if !s.onboardingPermissionSurfaceVisible() {
@@ -205,6 +215,7 @@ func (s *shell) showPermissionGuideFor(preferred permissionGuideID) {
 	})
 	window.OnClosed(func() {
 		if s.guideWindow == window {
+			s.clearExplicitSettingsRouteReceipt()
 			s.cancelPermissionGuideTimers()
 			s.closePermissionGuideIllustration()
 			permissionguide.CancelBluetoothRequest()
@@ -216,7 +227,7 @@ func (s *shell) showPermissionGuideFor(preferred permissionGuideID) {
 			s.settingsOpenedFor = 0
 			s.settingsExplicitJoinPending = false
 			s.resumeID = 0
-			s.cancelDragRegistrationPreparation()
+			s.cancelRegistrationPreparations()
 			s.repairAttempt = nil
 			s.onboarding.permissionGuideOpened = false
 			s.onboarding.permissionActionTaken = false
@@ -285,7 +296,15 @@ func (s *shell) showPermissionGuideWindow(window *mygo.Window, generation uint64
 	if s.advancePermissionGuide() {
 		window.Invalidate()
 	}
-	s.prepareDragRegistration(s.currentID)
+	if s.permissionGuideRegistrationRepairNeedsObservedPage() {
+		// A completed repair must not navigate or raise Settings for the user.
+		// Observe the existing window only; native dragging stays gated until
+		// the expected page is read twice in the same visible window.
+		if permissionguide.SystemSettingsRunning() {
+			s.schedulePermissionGuideFollowing(window, generation)
+		}
+		return
+	}
 	// First-use presentation observes an existing window on its current page.
 	// Explicit permission actions and relaunch can navigate to a pending list.
 	if len(s.snapshot.rows) > 0 && s.phase == permissionGuideWaiting && !s.followManual {
@@ -299,7 +318,7 @@ func (s *shell) showPermissionGuideWindow(window *mygo.Window, generation uint64
 			return
 		}
 		runPermissionGuidePresentation(s.snapshot, s.currentID, permissionguide.SystemSettingsRunning(),
-			func(id permissionGuideID) { s.openPermissionGuideSettings(id, true) },
+			func(id permissionGuideID) { s.openPermissionGuideSettings(id, true, false) },
 			func() { s.schedulePermissionGuideFollowing(window, generation) })
 	}
 }
@@ -317,7 +336,6 @@ func (s *shell) advancePermissionGuide() bool {
 		if !changed {
 			return false
 		}
-		s.cancelDragRegistrationPreparation()
 		s.phase = permissionGuideComplete
 		s.currentID = 0
 		s.settingsOpenedFor = 0
@@ -328,7 +346,7 @@ func (s *shell) advancePermissionGuide() bool {
 	changed := s.phase != permissionGuideWaiting || s.currentID != nextID
 	s.phase = permissionGuideWaiting
 	if s.currentID != nextID {
-		s.cancelDragRegistrationPreparation()
+		s.invalidateRegistrationPageObservation()
 		s.currentID = nextID
 		s.settingsOpenedFor = 0
 		s.settingsExplicitJoinPending = false
@@ -416,6 +434,7 @@ func (s *shell) followPermissionGuideSettings(window *mygo.Window, generation ui
 	now := time.Now()
 	ready, expired := s.permissionGuideSettingsJoinReady(settings, found, now)
 	if !ready {
+		s.observePermissionGuideRegistrationPage(settings, false)
 		s.hidePermissionGuideIllustration()
 		if expired {
 			s.settingsExplicitJoinPending = false
@@ -432,6 +451,7 @@ func (s *shell) followPermissionGuideSettings(window *mygo.Window, generation ui
 	target, ok := permissionGuideCompanionBounds(settingsBounds, display.WorkArea, window.Bounds())
 	if !ok {
 		s.followActive = false
+		s.observePermissionGuideRegistrationPage(settings, false)
 		s.schedulePermissionGuideFollowTick(window, generation, s.permissionGuideSettingsFollowInterval())
 		return
 	}
@@ -449,6 +469,7 @@ func (s *shell) followPermissionGuideSettings(window *mygo.Window, generation ui
 	}
 	s.followActive = true
 	s.followWindowID = settings.ID
+	s.observePermissionGuideRegistrationPage(settings, true)
 	s.settingsExplicitJoinPending = false
 	if initial {
 		s.armPermissionGuideReadback(false)
@@ -550,6 +571,7 @@ func (s *shell) stopPermissionGuideFollowing() {
 	s.settingsCandidate = permissionguide.WindowSnapshot{}
 	s.followWindowID = 0
 	s.followMoving = false
+	s.invalidateRegistrationPageObservation()
 	s.hidePermissionGuideIllustration()
 }
 
@@ -856,7 +878,8 @@ func (s *shell) permissionGuideOpenSettingsButton(c *ui.Context, a appearance, r
 		})
 	})
 	if button.Clicked() && s.snapshot.actionsEnabled {
-		s.openPermissionGuideSettings(row.id, true)
+		s.prepareDragRegistration(row.id)
+		s.openPermissionGuideSettings(row.id, true, true)
 	}
 }
 
@@ -869,12 +892,20 @@ func (s *shell) permissionGuideAccessControl(c *ui.Context, a appearance, row pe
 		permissionGuideBadge(c, a, "", permissionGuideAccessLabel(row.access))
 		return
 	}
+	repairAvailable := s.registrationRepairAvailable(row.id)
 	label := permissionGuideActionLabel(row)
+	if repairAvailable {
+		label = "修复旧登记…"
+	}
 	button := styleAppButton(ui.ButtonBase(c).Label(label), a, false).
 		MinWidth(64).Height(24).Padding(0, 10).Radius(12)
 	button.Children(func() { ui.Text(c, label).SingleLine().FontSize(permissionGuideCaption) })
 	if button.Clicked() && s.snapshot.actionsEnabled {
-		s.performPermissionGuideAction(row.id)
+		if repairAvailable {
+			s.beginPermissionGuideRegistrationRepair(row.id)
+		} else {
+			s.performPermissionGuideAction(row.id)
+		}
 	}
 }
 
@@ -936,10 +967,13 @@ func (s *shell) performPermissionGuideAction(id permissionGuideID) {
 		s.refreshPermissionGuide()
 		fresh, _ := permissionGuideAccessForID(s.snapshot, id)
 		return fresh
-	}, func(id permissionGuideID) { s.openPermissionGuideSettings(id, true) })
+	}, func(id permissionGuideID) {
+		s.prepareDragRegistration(id)
+		s.openPermissionGuideSettings(id, true, true)
+	})
 }
 
-func (s *shell) openPermissionGuideSettings(id permissionGuideID, force bool) {
+func (s *shell) openPermissionGuideSettings(id permissionGuideID, force, explicit bool) {
 	if s.closing || s.guideWindow == nil || s.guideWindow.IsDestroyed() || !s.snapshot.actionsEnabled {
 		return
 	}
@@ -952,7 +986,7 @@ func (s *shell) openPermissionGuideSettings(id permissionGuideID, force bool) {
 	// The row routes to Settings without reordering the visible guide.
 	permissionguide.YieldToSystemSettings()
 	if s.currentID != id {
-		s.cancelDragRegistrationPreparation()
+		s.invalidateRegistrationPageObservation()
 	}
 	if s.phase != permissionGuideComplete || s.currentID != 0 {
 		s.currentID = id
@@ -961,18 +995,33 @@ func (s *shell) openPermissionGuideSettings(id permissionGuideID, force bool) {
 	s.settingsOpenedFor = id
 	s.settingsExplicitJoinPending = true
 	s.followManual = false
+	var routeErr error
 	switch id {
 	case permissionGuideInput:
-		s.openInputPermissionSettings()
+		routeErr = mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
 	case permissionGuidePostEvent:
-		_ = mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+		routeErr = mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
 	case permissionGuideBluetooth:
-		_ = mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth")
+		routeErr = mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth")
+	}
+	if explicit {
+		s.settingsRouteSerial++
+		s.explicitSettingsRoute = permissionGuideExplicitRouteReceipt{
+			id: id, generation: s.generation, serial: s.settingsRouteSerial, succeeded: routeErr == nil,
+		}
+		s.invalidateRegistrationPageObservation()
+		if repair := s.registrationRepair; repair != nil && repair.id == id &&
+			(repair.phase == permissionGuideRegistrationRepairAwaitingPage || repair.phase == permissionGuideRegistrationRepairReady) &&
+			(repair.resetCompleted || repair.mutationUncertain) {
+			repair.routeSerial = s.settingsRouteSerial
+			repair.routeFailed = routeErr != nil
+		}
+	} else if s.explicitSettingsRoute.id != id {
+		s.explicitSettingsRoute = permissionGuideExplicitRouteReceipt{}
 	}
 	if !s.followActive {
 		s.schedulePermissionGuideFollowing(s.guideWindow, s.generation)
 	}
-	s.prepareDragRegistration(id)
 	s.guideWindow.Invalidate()
 }
 

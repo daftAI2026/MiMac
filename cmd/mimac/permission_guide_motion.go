@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"image"
 	"image/png"
 	"math"
@@ -49,40 +48,43 @@ func (s *shell) permissionGuideAppIcon(c *ui.Context) {
 		if data, err := transfer.FileData(s.snapshot.appBundlePath); err == nil {
 			window, generation := s.guideWindow, s.generation
 			var draggedPermission, previousResumeID permissionGuideID
+			var offered bool
 			icon.DragDataFrom(func() transfer.Data {
 				draggedPermission = s.currentID
 				previousResumeID = s.resumeID
 				status, _ := permissionGuideAccessForID(s.snapshot, draggedPermission)
-				permissionGuideTrace(permissionGuideTraceDragThreshold, draggedPermission, permissionGuideTraceStarted, status, permissionGuideUnknown)
-				s.prepareDragRegistration(draggedPermission)
-				return permissionGuideFileOffer(draggedPermission, data, func() error {
-					if s.guideWindow != window || s.generation != generation || s.currentID != draggedPermission ||
-						!permissionGuideAllowsAppDrag(draggedPermission) {
-						return context.Canceled
-					}
-					input := draggedPermission == permissionGuideInput
-					settingsReady := permissionguide.SettingsReadyForPermissionDrag(input, s.settingsOpenedFor == draggedPermission)
-					status, _ := permissionGuideAccessForID(s.snapshot, draggedPermission)
-					settingsResult := permissionGuideTraceNotReady
-					if settingsReady {
-						settingsResult = permissionGuideTraceReady
-					}
-					permissionGuideTrace(permissionGuideTraceSettingsCheck, draggedPermission, settingsResult, status, permissionGuideUnknown)
-					if settingsReady {
-						return s.repairDragRegistrationBeforeDelivery(draggedPermission)
-					}
-					return nil
-				})
+				ready := s.guideWindow == window && s.generation == generation &&
+					permissionGuideRegistrationDragStateReady(draggedPermission, s.currentID, generation,
+						s.registrationRepair, s.registrationPageObservation)
+				offer := permissionGuideFileOffer(draggedPermission, data, ready)
+				offered = len(offer.Formats()) != 0
+				result := permissionGuideTraceNotReady
+				if offered {
+					s.iconDragging = true
+					result = permissionGuideTraceStarted
+				}
+				permissionGuideTrace(permissionGuideTraceDragThreshold, draggedPermission, result, status, permissionGuideUnknown)
+				return offer
 			}, transfer.DragOptions{Started: func(image.Point) {
 				if s.guideWindow == window && s.generation == generation {
+					status, _ := permissionGuideAccessForID(s.snapshot, draggedPermission)
+					permissionGuideTrace(permissionGuideTraceNativeDragStarted, draggedPermission, permissionGuideTraceStarted, status, permissionGuideUnknown)
 					s.startPermissionGuideDrop()
+					pageResult := permissionGuideTraceNotReady
 					if d := s.dropGuide; d != nil && d.active && d.targetID != 0 {
 						s.resumeID = draggedPermission
+						if permissionguide.SettingsReadyForPermissionDrag(draggedPermission == permissionGuideInput, s.settingsOpenedFor == draggedPermission) {
+							pageResult = permissionGuideTraceReady
+						}
 					}
+					permissionGuideTrace(permissionGuideTraceSettingsCheck, draggedPermission, pageResult, status, permissionGuideUnknown)
 				}
 			}, Operations: transfer.Copy, Preview: s.iconDragPreview, Hotspot: image.Pt(96, 96), PreviewScale: 2, Done: func(result transfer.Result) {
+				if !offered {
+					return
+				}
 				if s.guideWindow != window || s.generation != generation {
-					permissionGuideTrace(permissionGuideTraceNativeDrop, draggedPermission, permissionGuideTraceStale, permissionGuideUnknown, permissionGuideUnknown)
+					permissionGuideTraceNativeDropResult(draggedPermission, permissionGuideTraceStale, permissionGuideUnknown, result)
 					return
 				}
 				d := s.dropGuide
@@ -98,7 +100,7 @@ func (s *shell) permissionGuideAppIcon(c *ui.Context) {
 				case submitted:
 					dropResult = permissionGuideTraceSubmitted
 				}
-				permissionGuideTrace(permissionGuideTraceNativeDrop, draggedPermission, dropResult, status, permissionGuideUnknown)
+				permissionGuideTraceNativeDropResult(draggedPermission, dropResult, status, result)
 				if submitted {
 					s.resumeID = draggedPermission
 				} else {
@@ -115,12 +117,11 @@ func (s *shell) permissionGuideAppIcon(c *ui.Context) {
 		}
 	}
 	hovered, pressed, dragging := icon.Hovered(), icon.Pressed(), icon.Dragging()
-	if hovered && !s.iconWasHovered && !dragging {
+	if hovered && !s.iconWasHovered && !s.iconDragging && !dragging {
 		s.prepareDragRegistration(s.currentID)
 	}
 	s.iconWasHovered = hovered
-	s.iconDragging = dragging
-	if dragging {
+	if s.iconDragging || dragging {
 		s.hidePermissionGuideIllustration()
 	}
 	if pressed || dragging {
@@ -153,14 +154,11 @@ func (s *shell) permissionGuideAppIcon(c *ui.Context) {
 	}
 }
 
-// MyGo requests drag data after the native drag threshold. macOS may prefetch
-// the file URL before mouse-up, so prepare both list permissions before the
-// ordinary file offer is returned to the native drag session.
-func permissionGuideFileOffer(id permissionGuideID, file transfer.Data, beforePublication func() error) transfer.Data {
-	if permissionGuideAllowsAppDrag(id) && beforePublication != nil {
-		if err := beforePublication(); err != nil {
-			return transfer.Data{}
-		}
+// AppKit may prefetch before mouse-up. Publish the unchanged file data
+// using the state already established by the guide and the repair worker.
+func permissionGuideFileOffer(id permissionGuideID, file transfer.Data, ready bool) transfer.Data {
+	if !ready || !permissionGuideAllowsAppDrag(id) {
+		return transfer.Data{}
 	}
 	return file
 }

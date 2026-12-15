@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"reflect"
 	"strings"
@@ -8,9 +9,18 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 )
 
 const permissionGuideTraceProbeEvent permissionGuideTraceEvent = "diagnostic_probe"
+
+func TestPermissionGuideNativeDropDetailsDoNotLogRawErrors(t *testing.T) {
+	result := transfer.Result{Operation: transfer.Copy, Escaped: true, Err: errors.New("private native detail")}
+	want := " operation=copy native_error=error escaped=1"
+	if got := permissionGuideNativeDropDetails(result); got != want {
+		t.Fatalf("native drop details = %q, want %q", got, want)
+	}
+}
 
 func TestPermissionGuideTraceRecordUsesOnlyServiceAndAccessEnums(t *testing.T) {
 	got := permissionGuideTraceRecord(

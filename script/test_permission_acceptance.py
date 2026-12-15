@@ -39,6 +39,7 @@ from permission_acceptance import (
     bluetooth_deny_action_matches,
     bluetooth_denial_trace_evidence,
     permission_guide_trace_event,
+    permission_drop_trace_evidence,
     first_use_denial_presentation_contract,
     cancel_reentry_permission_counts,
     permission_rows_unchanged,
@@ -1503,6 +1504,21 @@ class SettingsFocusRecoveryTests(unittest.TestCase):
 
 
 class NativeDragRegressionTests(unittest.TestCase):
+    def test_native_drop_receipt_binds_anonymous_operation_and_error_to_mouse_up(self):
+        base = ("permission_guide time=2026-12-15T12:39:43Z pid=42 event=native_drop "
+                "service=ListenEvent result=canceled status=denied previous=unknown")
+        released = datetime.fromisoformat("2026-12-15T12:39:42+00:00").timestamp()
+        details = " operation=none native_error=none escaped=1"
+        kwargs = dict(app_pid=42, permission="input-monitoring",
+                      mouse_up_posted_at=released, checked_at_epoch=released + 2)
+        receipt = permission_drop_trace_evidence([base + details], **kwargs)
+        self.assertEqual(receipt["operation"], "none")
+        self.assertEqual(receipt["native_error"], "none")
+        self.assertTrue(receipt["escaped"])
+        self.assertEqual(receipt["after_mouse_up_ms"], 1000)
+        self.assertNotIn("operation", permission_drop_trace_evidence([base], **kwargs))
+        self.assertIsNone(permission_drop_trace_evidence([base + details.replace("none escaped", "private escaped")], **kwargs))
+
     def test_drag_only_preflight_accepts_readable_partial_authorization_snapshot(self):
         self.assertFalse(drag_regressions_snapshot_ready({"permission_card_visible": False, "permission_summary": ["已授权 1/2"]}))
         self.assertFalse(drag_regressions_snapshot_ready({"permission_card_visible": True, "permission_summary": []}))

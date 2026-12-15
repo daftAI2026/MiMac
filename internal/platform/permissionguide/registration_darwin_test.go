@@ -99,7 +99,7 @@ func TestRepeatedIdenticalListenMismatchObservationsDoNotOverflow(t *testing.T) 
 
 	for _, count := range []int{33, 64} {
 		t.Run(fmt.Sprintf("%d observations", count), func(t *testing.T) {
-			proof := &DragRegistrationProof{}
+			proof := &RegistrationRepairProof{}
 			watcher := &registrationLogWatcher{evidence: make(chan RegistrationEvidence, 1), done: make(chan struct{})}
 			firstAt := probeStarted.Add(-time.Duration(count/2) * time.Millisecond)
 			for i := 0; i < count; i++ {
@@ -155,7 +155,7 @@ func TestListenRegistrationWatcherStillInvalidatesAmbiguousOrChangedEvidence(t *
 		{name: "current-code write", message: "Update Access Record: kTCCServiceListenEvent for " + bundle + " to Allowed (System Set) (v1)\n\tCodeReq: cdhash H\"" + current + "\"", wantWrite: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			proof := &DragRegistrationProof{}
+			proof := &RegistrationRepairProof{}
 			watcher := &registrationLogWatcher{evidence: make(chan RegistrationEvidence, 1), done: make(chan struct{})}
 			if test.seed && !watcher.observeRegistrationEvidence(proof, first) {
 				t.Fatal("initial exact mismatch was rejected")

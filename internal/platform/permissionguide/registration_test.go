@@ -159,13 +159,13 @@ func TestRegistrationNDJSONStreamKeepsMutationAndCurrentWriteEvidence(t *testing
 }
 
 func TestRegistrationStreamExitInvalidatesOnlyPendingProof(t *testing.T) {
-	pending := &DragRegistrationProof{}
+	pending := &RegistrationRepairProof{}
 	invalidateRegistrationProofIfPending(pending)
 	if !pending.invalidated.Load() {
 		t.Fatal("an ended or failed log stream left its pending proof valid")
 	}
 
-	consumed := &DragRegistrationProof{}
+	consumed := &RegistrationRepairProof{}
 	consumed.consumed.Store(true)
 	invalidateRegistrationProofIfPending(consumed)
 	if consumed.invalidated.Load() {
@@ -173,12 +173,12 @@ func TestRegistrationStreamExitInvalidatesOnlyPendingProof(t *testing.T) {
 	}
 }
 
-func TestDragRegistrationProofIsOneUseExactAndFresh(t *testing.T) {
+func TestRegistrationRepairProofIsOneUseExactAndFresh(t *testing.T) {
 	const bundle = "/Applications/MiMac Dev.app"
 	const service = ListenRegistration
 	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.Local)
-	newProof := func() *DragRegistrationProof {
-		return &DragRegistrationProof{
+	newProof := func() *RegistrationRepairProof {
+		return &RegistrationRepairProof{
 			bundlePath: bundle, bundleID: "dev.mimac.app.dev", service: service,
 			staleCodeHash: strings.Repeat("a", 40), currentCodeHash: strings.Repeat("b", 40),
 			preparedAt: now.Add(-time.Second),

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"mimac.local/mimac/internal/platform/permissionguide"
 )
 
@@ -18,10 +19,12 @@ type permissionGuideTraceEvent string
 
 const (
 	permissionGuideTraceDragThreshold     permissionGuideTraceEvent = "drag_threshold"
+	permissionGuideTraceNativeDragStarted permissionGuideTraceEvent = "native_drag_started"
 	permissionGuideTraceSettingsCheck     permissionGuideTraceEvent = "settings_check"
 	permissionGuideTracePreflight         permissionGuideTraceEvent = "registration_preflight"
 	permissionGuideTracePermissionCheck   permissionGuideTraceEvent = "permission_check"
 	permissionGuideTraceRegistrationReset permissionGuideTraceEvent = "registration_reset"
+	permissionGuideTraceRegistrationPage  permissionGuideTraceEvent = "registration_page"
 	permissionGuideTraceNativeDrop        permissionGuideTraceEvent = "native_drop"
 	permissionGuideTraceResumeSave        permissionGuideTraceEvent = "resume_save"
 	permissionGuideTraceResumeConsume     permissionGuideTraceEvent = "resume_consume"
@@ -32,30 +35,33 @@ const (
 type permissionGuideTraceResult string
 
 const (
-	permissionGuideTraceStarted     permissionGuideTraceResult = "started"
-	permissionGuideTraceReady       permissionGuideTraceResult = "ready"
-	permissionGuideTraceNotReady    permissionGuideTraceResult = "not_ready"
-	permissionGuideTraceSkipped     permissionGuideTraceResult = "skipped"
-	permissionGuideTraceProofReady  permissionGuideTraceResult = "proof_ready"
-	permissionGuideTraceNoProof     permissionGuideTraceResult = "no_proof"
-	permissionGuideTraceUnavailable permissionGuideTraceResult = "unavailable"
-	permissionGuideTraceObserved    permissionGuideTraceResult = "observed"
-	permissionGuideTraceReset       permissionGuideTraceResult = "reset"
-	permissionGuideTraceNoReset     permissionGuideTraceResult = "not_reset"
-	permissionGuideTraceTimeout     permissionGuideTraceResult = "timeout"
-	permissionGuideTraceError       permissionGuideTraceResult = "error"
-	permissionGuideTraceCanceled    permissionGuideTraceResult = "canceled"
-	permissionGuideTraceSubmitted   permissionGuideTraceResult = "submitted"
-	permissionGuideTraceRejected    permissionGuideTraceResult = "rejected"
-	permissionGuideTraceFailed      permissionGuideTraceResult = "failed"
-	permissionGuideTraceStale       permissionGuideTraceResult = "stale"
-	permissionGuideTraceSaved       permissionGuideTraceResult = "saved"
-	permissionGuideTraceConsumed    permissionGuideTraceResult = "consumed"
-	permissionGuideTraceEmpty       permissionGuideTraceResult = "empty"
-	permissionGuideTraceRestored    permissionGuideTraceResult = "restored"
-	permissionGuideTraceNotRestored permissionGuideTraceResult = "not_restored"
-	permissionGuideTraceChanged     permissionGuideTraceResult = "changed"
-	permissionGuideTraceWritten     permissionGuideTraceResult = "written"
+	permissionGuideTraceStarted         permissionGuideTraceResult = "started"
+	permissionGuideTraceReady           permissionGuideTraceResult = "ready"
+	permissionGuideTraceNotReady        permissionGuideTraceResult = "not_ready"
+	permissionGuideTracePageReady       permissionGuideTraceResult = "page_ready"
+	permissionGuideTraceRoutedPageReady permissionGuideTraceResult = "routed_page_ready"
+	permissionGuideTracePageNotReady    permissionGuideTraceResult = "page_not_ready"
+	permissionGuideTraceSkipped         permissionGuideTraceResult = "skipped"
+	permissionGuideTraceProofReady      permissionGuideTraceResult = "proof_ready"
+	permissionGuideTraceNoProof         permissionGuideTraceResult = "no_proof"
+	permissionGuideTraceUnavailable     permissionGuideTraceResult = "unavailable"
+	permissionGuideTraceObserved        permissionGuideTraceResult = "observed"
+	permissionGuideTraceReset           permissionGuideTraceResult = "reset"
+	permissionGuideTraceNoReset         permissionGuideTraceResult = "not_reset"
+	permissionGuideTraceTimeout         permissionGuideTraceResult = "timeout"
+	permissionGuideTraceError           permissionGuideTraceResult = "error"
+	permissionGuideTraceCanceled        permissionGuideTraceResult = "canceled"
+	permissionGuideTraceSubmitted       permissionGuideTraceResult = "submitted"
+	permissionGuideTraceRejected        permissionGuideTraceResult = "rejected"
+	permissionGuideTraceFailed          permissionGuideTraceResult = "failed"
+	permissionGuideTraceStale           permissionGuideTraceResult = "stale"
+	permissionGuideTraceSaved           permissionGuideTraceResult = "saved"
+	permissionGuideTraceConsumed        permissionGuideTraceResult = "consumed"
+	permissionGuideTraceEmpty           permissionGuideTraceResult = "empty"
+	permissionGuideTraceRestored        permissionGuideTraceResult = "restored"
+	permissionGuideTraceNotRestored     permissionGuideTraceResult = "not_restored"
+	permissionGuideTraceChanged         permissionGuideTraceResult = "changed"
+	permissionGuideTraceWritten         permissionGuideTraceResult = "written"
 )
 
 var permissionGuideTraceState sync.Mutex
@@ -94,7 +100,36 @@ func permissionGuideTraceRecord(at time.Time, pid int, event permissionGuideTrac
 }
 
 func permissionGuideTrace(event permissionGuideTraceEvent, id permissionGuideID, result permissionGuideTraceResult, status, previous permissionGuideAccess) {
-	message := permissionGuideTraceRecord(time.Now(), os.Getpid(), event, id, result, status, previous)
+	writePermissionGuideTrace(permissionGuideTraceRecord(time.Now(), os.Getpid(), event, id, result, status, previous))
+}
+
+func permissionGuideTraceSettingsPage(id permissionGuideID, result permissionGuideTraceResult, status, previous permissionGuideAccess) {
+	permissionGuideTrace(permissionGuideTraceRegistrationPage, id, result, status, previous)
+}
+
+func permissionGuideTraceNativeDropResult(id permissionGuideID, result permissionGuideTraceResult, status permissionGuideAccess, native transfer.Result) {
+	message := permissionGuideTraceRecord(time.Now(), os.Getpid(), permissionGuideTraceNativeDrop, id, result, status, permissionGuideUnknown)
+	writePermissionGuideTrace(message + permissionGuideNativeDropDetails(native))
+}
+
+func permissionGuideNativeDropDetails(native transfer.Result) string {
+	operation := "other"
+	switch native.Operation {
+	case transfer.None:
+		operation = "none"
+	case transfer.Copy:
+		operation = "copy"
+	case transfer.Move:
+		operation = "move"
+	}
+	errCode := permissionGuideTraceResult("none")
+	if native.Err != nil {
+		errCode = permissionGuideTraceErrorResult(native.Err)
+	}
+	return fmt.Sprintf(" operation=%s native_error=%s escaped=%d", operation, errCode, boolNumber(native.Escaped))
+}
+
+func writePermissionGuideTrace(message string) {
 	permissionGuideTraceState.Lock()
 	defer permissionGuideTraceState.Unlock()
 	path, err := permissionGuideTraceFilePath()

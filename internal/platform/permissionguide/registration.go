@@ -24,10 +24,10 @@ type RegistrationEvidence struct {
 	StaleCodeHash, CurrentCodeHash        string
 }
 
-// DragRegistrationProof is an opaque, short-lived, one-use proof that a fresh
+// RegistrationRepairProof is an opaque, short-lived, one-use proof that a fresh
 // read-only probe observed this exact signed app using an older TCC identity.
 // Its atomic state prevents concurrent reuse through the same proof pointer.
-type DragRegistrationProof struct {
+type RegistrationRepairProof struct {
 	bundlePath      string
 	bundleID        string
 	service         RegistrationService
@@ -41,14 +41,14 @@ type DragRegistrationProof struct {
 
 // Valid reports whether the proof is still pending, unexpired, and not
 // invalidated by a same-service TCC change observed by its background watcher.
-func (p *DragRegistrationProof) Valid(now time.Time) bool {
+func (p *RegistrationRepairProof) Valid(now time.Time) bool {
 	return p != nil && !p.consumed.Load() && p.validAt(now)
 }
 
-func (p *DragRegistrationProof) validAt(now time.Time) bool {
+func (p *RegistrationRepairProof) validAt(now time.Time) bool {
 	return p != nil && !p.invalidated.Load() &&
 		!p.preparedAt.IsZero() && !now.Before(p.preparedAt) && now.Sub(p.preparedAt) < 30*time.Second &&
-		validDragRegistrationService(p.service) && p.bundlePath != "" && p.bundleID != "" &&
+		validRegistrationRepairService(p.service) && p.bundlePath != "" && p.bundleID != "" &&
 		p.staleCodeHash != "" && p.currentCodeHash != "" && p.staleCodeHash != p.currentCodeHash
 }
 
@@ -60,12 +60,12 @@ const (
 
 var registrationCodeHash = regexp.MustCompile(`cdhash H"([a-fA-F0-9]{40})"`)
 
-func validDragRegistrationService(service RegistrationService) bool {
+func validRegistrationRepairService(service RegistrationService) bool {
 	return service == ListenRegistration || service == AccessibilityRegistration
 }
 
 func registrationStreamPredicate(bundleID string, service RegistrationService) (string, bool) {
-	if bundleID == "" || !validDragRegistrationService(service) {
+	if bundleID == "" || !validRegistrationRepairService(service) {
 		return "", false
 	}
 	return `process == "tccd" AND composedMessage CONTAINS "` + bundleID + `" AND composedMessage CONTAINS "kTCCService` + string(service) + `"`, true
@@ -77,14 +77,14 @@ func registrationChangeEvent(line, bundleID string, service RegistrationService)
 		(strings.Contains(line, "TCCDEvent: type=Insert,") || strings.Contains(line, "TCCDEvent: type=Modify,") || strings.Contains(line, "TCCDEvent: type=Delete,"))
 }
 
-func (p *DragRegistrationProof) consume(now time.Time, bundlePath string, service RegistrationService, access RegistrationAccess) bool {
+func (p *RegistrationRepairProof) consume(now time.Time, bundlePath string, service RegistrationService, access RegistrationAccess) bool {
 	if p == nil || !p.consumed.CompareAndSwap(false, true) {
 		return false
 	}
 	if p.watcherCancel != nil {
 		p.watcherCancel()
 	}
-	if !p.validAt(now) || access != RegistrationAccessDenied || !validDragRegistrationService(service) ||
+	if !p.validAt(now) || access != RegistrationAccessDenied || !validRegistrationRepairService(service) ||
 		service != p.service || p.bundlePath != bundlePath || p.staleCodeHash == "" || p.currentCodeHash == "" ||
 		p.staleCodeHash == p.currentCodeHash {
 		return false
@@ -92,7 +92,7 @@ func (p *DragRegistrationProof) consume(now time.Time, bundlePath string, servic
 	return true
 }
 
-func invalidateRegistrationProofIfPending(proof *DragRegistrationProof) {
+func invalidateRegistrationProofIfPending(proof *RegistrationRepairProof) {
 	if proof != nil && !proof.consumed.Load() {
 		proof.invalidated.Store(true)
 	}
@@ -125,7 +125,7 @@ func parseRegistrationStreamRecord(line string) (time.Time, string, bool) {
 // app/service message emitted by tccd. The stream predicate narrows traffic;
 // these checks keep a broader or changed predicate fail closed.
 func registrationEvidenceFromStreamEvent(message, bundleID string, service RegistrationService, currentHash string, at time.Time) RegistrationEvidence {
-	if !validDragRegistrationService(service) || bundleID == "" || at.IsZero() {
+	if !validRegistrationRepairService(service) || bundleID == "" || at.IsZero() {
 		return RegistrationEvidence{}
 	}
 	serviceName := "kTCCService" + string(service)
