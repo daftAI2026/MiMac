@@ -1,11 +1,12 @@
 // [INPUT] Speech provider metadata and representative configurations.
-// [OUTPUT] Catalog, default Seed authentication and choice regressions.
+// [OUTPUT] Catalog, authentication, provider choice and credential visibility regressions.
 // [POS] Host speech provider catalog tests.
 package main
 
 import (
 	"errors"
 	"image"
+	"image/color"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -181,6 +182,15 @@ func TestCloudSecretVisibilityToggleFitsModalWidthAndClosesHidden(t *testing.T) 
 	host := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}}, openAISpeechDraft: draft}
 	a := appAppearance(false, 1)
 	host.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+	// Distinct bitmaps verify the cloud row selects the requested tint in the symbol cache.
+	idle, hover, pressed := color.RGBA{R: 255, A: 255}, color.RGBA{G: 255, A: 255}, color.RGBA{B: 255, A: 255}
+	for tint, ink := range map[ui.Color]color.RGBA{
+		a.theme.TextMuted: idle, a.theme.Text: hover, a.theme.Text.Alpha(0.7): pressed,
+	} {
+		pixel := image.NewRGBA(image.Rect(0, 0, 1, 1))
+		pixel.SetRGBA(0, 0, ink)
+		host.navigationSymbols[symbolKey{name: "eye.slash", size: credentialEyeSize, tint: tint}] = ui.NewBitmap(pixel)
+	}
 	view := ui.NewTester(func(c *ui.Context) {
 		host.openAISpeechProviderSettings(c, a, tool, &openAIProvider)
 	}, int(modalWidth-2*settingsPaneInset), int(windowMinHeight-settingsPaneInset*2))
@@ -206,9 +216,20 @@ func TestCloudSecretVisibilityToggleFitsModalWidthAndClosesHidden(t *testing.T) 
 		getKey.Bounds.Y+getKey.Bounds.H/2 > credentialHeading.Bounds.Y+credentialHeading.Bounds.H/2+1 {
 		t.Fatalf("API key link is not on the credential group heading: heading=%+v link=%+v field=%+v", credentialHeading, getKey, field)
 	}
-	if err := view.Click("显示 API 密钥"); err != nil {
-		t.Fatal(err)
+	x, y := reveal.Bounds.X+reveal.Bounds.W/2, reveal.Bounds.Y+reveal.Bounds.H/2
+	symbolPixel := func() color.RGBA { return view.Image().RGBAAt(int(x), int(y)) }
+	if got := symbolPixel(); got != idle {
+		t.Errorf("normal visibility symbol pixel = %v, want %v", got, idle)
 	}
+	view.Move(x, y)
+	if got := symbolPixel(); got != hover {
+		t.Errorf("hovered visibility symbol pixel = %v, want %v", got, hover)
+	}
+	view.Press(x, y)
+	if got := symbolPixel(); got != pressed {
+		t.Errorf("pressed visibility symbol pixel = %v, want %v", got, pressed)
+	}
+	view.Release(x, y)
 	if !draft.revealSecret {
 		t.Fatal("API key reveal button did not expose its state")
 	}

@@ -1,5 +1,5 @@
 // [INPUT] Theme, type scale and shared UI measurements.
-// [OUTPUT] Reusable settings rows, capsule badges and layout tokens.
+// [OUTPUT] Reusable settings rows, inline credential controls, capsule badges and layout tokens.
 // [POS] Host visual design components.
 package main
 
@@ -267,11 +267,12 @@ func settingsGroupHeading(c *ui.Context, a appearance, title string, trailing fu
 	})
 }
 
-// settingsSecretInput keeps the visibility action inside the field and leaves
-// a stable text inset so long credentials cannot pass beneath its symbol.
+// settingsSecretInput reserves a text inset for the centered visibility button.
+// Pointer states tint the symbol and keyboard focus outlines the button.
 func settingsSecretInput(c *ui.Context, a appearance, label, placeholder string, value *string, limit int,
-	revealed bool, toggle func(), disabled bool, symbolFor func(string) *ui.Bitmap,
+	revealed bool, toggle func(), disabled bool, symbolFor func(string, ui.Color) *ui.Bitmap,
 ) ui.Element {
+	const buttonSize = controlHeight - 2*spaceXS
 	return ui.Box(c).FillWidth().MinWidth(0).Children(func() {
 		input := ui.TextInput(c.Key(label), value)
 		if !revealed {
@@ -286,23 +287,26 @@ func settingsSecretInput(c *ui.Context, a appearance, label, placeholder string,
 			accessibleLabel, symbol = "隐藏 "+label, "eye"
 		}
 		button := ui.ButtonBase(c).Key(label+"/visibility").Role(ui.RoleButton).Label(accessibleLabel).
-			Tooltip(accessibleLabel).Disabled(disabled).Absolute().Right(spaceXS).Top(0).Bottom(0).
-			Width(controlHeight).Padding(0).Radius(controlHeight/2).FocusRing(false).
-			Background(ui.Transparent).Border(0, ui.Transparent).Cursor(ui.CursorPointer).
+			Tooltip(accessibleLabel).Disabled(disabled).Absolute().Right(spaceXS).
+			Top(spaceXS).Bottom(spaceXS).MarginY(ui.Auto).Size(buttonSize, buttonSize).
+			Padding(0).Radius(controlRadius).FocusRing(false).
+			Background(ui.Transparent).Border(lineWidth, ui.Transparent).Cursor(ui.CursorPointer).
 			AlignItems(ui.Center).Justify(ui.Center)
-		hovered, pressed, focused := button.Hovered(), button.Pressed(), button.FocusVisible()
-		if hovered {
-			button.Background(a.theme.SurfaceHover)
+		tint := a.theme.TextMuted
+		switch {
+		case disabled:
+			tint = a.disabled
+		case button.Pressed():
+			tint = a.theme.Text.Alpha(0.7)
+		case button.Hovered():
+			tint = a.theme.Text
 		}
-		if pressed {
-			button.Background(a.theme.SurfacePressed)
-		}
-		if focused {
-			button.Border(lineWidth, a.theme.Focus)
+		if button.FocusVisible() {
+			button.BorderColor(a.theme.Focus)
 		}
 		button.Children(func() {
 			if symbolFor != nil {
-				if icon := symbolFor(symbol); icon != nil {
+				if icon := symbolFor(symbol, tint); icon != nil {
 					ui.Image(c, icon).Width(credentialEyeSize).Height(credentialEyeSize).Fit(ui.Contain)
 				}
 			}

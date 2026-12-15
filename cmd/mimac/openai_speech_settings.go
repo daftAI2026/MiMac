@@ -1,5 +1,5 @@
 // [INPUT] Current cloud settings, temporary credentials and connection test results.
-// [OUTPUT] Provider-specific fields and explicit save or test actions.
+// [OUTPUT] Provider-specific fields, tinted credential symbols and explicit save or test actions.
 // [POS] Cloud speech configuration draft shared by provider modals. Update CLAUDE.md.
 package main
 
@@ -335,14 +335,11 @@ func (s *shell) transcriptCredentialRow(c *ui.Context, a appearance, label, plac
 	sectionLine(c, a)
 	transcriptRow(c, a, label, func() {
 		settingsSecretInput(c, a, label, placeholder, value, limit, revealed, toggle, disabled,
-			func(name string) *ui.Bitmap {
+			func(name string, tint ui.Color) *ui.Bitmap {
 				if s.window != nil {
-					return s.systemSymbol(name, a.theme.Dark, credentialEyeSize, a.theme.TextMuted)
+					return s.systemSymbol(name, a.theme.Dark, credentialEyeSize, tint)
 				}
-				if s.navigationSymbols == nil {
-					return nil
-				}
-				return s.navigationSymbols[symbolKey{name: name, dark: a.theme.Dark, size: credentialEyeSize, tint: a.theme.TextMuted}]
+				return s.navigationSymbols[symbolKey{name: name, dark: a.theme.Dark, size: credentialEyeSize, tint: tint}]
 			})
 	})
 }

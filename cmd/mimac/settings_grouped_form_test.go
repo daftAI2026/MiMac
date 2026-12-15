@@ -1,10 +1,12 @@
 // [INPUT] Grouped settings rows and shared interaction tokens.
-// [OUTPUT] Geometry and control-state regressions for grouped forms and capsules.
+// [OUTPUT] Geometry and control-state regressions for grouped forms, credential controls and capsules.
 // [POS] Host UI component tests.
 package main
 
 import (
+	"bytes"
 	"image/color"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -167,16 +169,101 @@ func TestCloudCredentialAndTextFieldsAdaptToModalWidth(t *testing.T) {
 	}
 }
 
+func TestSettingsSecretInputKeepsInteractionInsideField(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		for i, sizeName := range []string{"small", "standard", "large"} {
+			themeName := map[bool]string{false: "light", true: "dark"}[dark]
+			t.Run(themeName+"/"+sizeName, func(t *testing.T) {
+				const label = "API 密钥"
+				const action = "显示 " + label
+				a := appAppearance(dark, i-1)
+				var secret string
+				var tint ui.Color
+				view := ui.NewTesterWith(func(c *ui.Context) {
+					c.SetTheme(&a.theme)
+					ui.Column(c).Padding(spaceMD).Children(func() {
+						settingsSecretInput(c, a, label, "", &secret, 4096, false, func() {}, false,
+							func(_ string, color ui.Color) *ui.Bitmap {
+								tint = color
+								return nil
+							})
+					})
+				}, 320, 80, ui.TesterOptions{Dark: dark})
+				view.SetScale(2)
+				field, fieldOK := view.AccessByRole(ui.RoleTextField, label)
+				button, buttonOK := view.AccessByRole(ui.RoleButton, action)
+				if !fieldOK || !buttonOK {
+					t.Fatal("missing credential field or visibility button")
+				}
+				f, b := field.Bounds, button.Bounds
+				top, bottom := b.Y-f.Y, f.Y+f.H-b.Y-b.H
+				if b.W != b.H || top < spaceXS || bottom < spaceXS ||
+					math.Abs(float64(top-bottom)) > 0.01 || f.X+f.W-b.X-b.W < spaceXS {
+					t.Errorf("visibility button must be square and centered inside the trailing inset: field=%+v button=%+v", f, b)
+				}
+
+				// With no symbol bitmap, pointer states must leave the entire field unchanged.
+				if tint != a.theme.TextMuted {
+					t.Errorf("normal visibility symbol tint = %v, want %v", tint, a.theme.TextMuted)
+				}
+				idle := view.Image()
+				x, y := b.X+b.W/2, b.Y+b.H/2
+				view.Move(x, y)
+				if tint != a.theme.Text {
+					t.Errorf("hovered visibility symbol tint = %v, want %v", tint, a.theme.Text)
+				}
+				if !bytes.Equal(idle.Pix, view.Image().Pix) {
+					t.Error("hover painted outside the symbol")
+				}
+				view.Press(x, y)
+				if want := a.theme.Text.Alpha(0.7); tint != want {
+					t.Errorf("pressed visibility symbol tint = %v, want %v", tint, want)
+				}
+				if !bytes.Equal(idle.Pix, view.Image().Pix) {
+					t.Error("press painted outside the symbol")
+				}
+				view.CancelPress()
+				view.Move(0, 0)
+				view.Key(0, ui.KeyTab)
+				view.Key(0, ui.KeyTab)
+				// Dismiss the keyboard tooltip so only the focus stroke is compared.
+				view.Key(0, ui.KeyEscape)
+				if !view.Focused(action) {
+					t.Fatal("Tab did not focus the visibility button")
+				}
+				focused := view.Image()
+				changed := false
+				for y := range focused.Bounds().Dy() {
+					for x := range focused.Bounds().Dx() {
+						if focused.RGBAAt(x, y) == idle.RGBAAt(x, y) {
+							continue
+						}
+						changed = true
+						if float32(x)/2 < b.X-0.5 || float32(x)/2 >= b.X+b.W+0.5 ||
+							float32(y)/2 < b.Y-0.5 || float32(y)/2 >= b.Y+b.H+0.5 {
+							t.Fatalf("focus stroke extends past the visibility button at pixel (%d, %d)", x, y)
+						}
+					}
+				}
+				if !changed {
+					t.Error("keyboard focus did not paint a stroke")
+				}
+			})
+		}
+	}
+}
+
 func TestSettingsSecretInputKeepsInlineVisibilityActionForLongSecrets(t *testing.T) {
 	a := appAppearance(false, 0)
 	secret := strings.Repeat("synthetic-key-", 10)[:133]
-	revealed, currentSymbol := false, ""
+	revealed, disabled, currentSymbol := false, false, ""
+	var tint ui.Color
 	view := ui.NewTester(func(c *ui.Context) {
 		settingsListGroup(c, a, func() {
 			settingsFormRow(c, a, "API 密钥", func() {
 				settingsSecretInput(c, a, "API 密钥", "输入新密钥", &secret, 4096, revealed,
-					func() { revealed = !revealed }, false, func(name string) *ui.Bitmap {
-						currentSymbol = name
+					func() { revealed = !revealed }, disabled, func(name string, color ui.Color) *ui.Bitmap {
+						currentSymbol, tint = name, color
 						return nil
 					})
 			})
@@ -188,26 +275,21 @@ func TestSettingsSecretInputKeepsInlineVisibilityActionForLongSecrets(t *testing
 		button.Bounds.X < field.Bounds.X || button.Bounds.X+button.Bounds.W > field.Bounds.X+field.Bounds.W || currentSymbol != "eye.slash" {
 		t.Fatalf("long secret field is missing its in-field hidden-state control: field=%+v button=%+v symbol=%q", field, button, currentSymbol)
 	}
-	pixel := func() color.RGBA {
-		return view.Image().RGBAAt(int(button.Bounds.X+button.Bounds.W/2), int(button.Bounds.Y+button.Bounds.H/2))
-	}
-	idle := pixel()
-	view.Move(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
-	hover := pixel()
-	if idle == hover {
-		t.Fatal("credential visibility symbol has no hover feedback")
-	}
-	view.Press(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
-	pressed := pixel()
-	if hover == pressed {
-		t.Fatal("credential visibility symbol has no press feedback")
-	}
-	view.Release(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
+	x, y := button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2
+	view.Press(x, y)
+	view.Release(x, y)
 	if !revealed || currentSymbol != "eye" {
 		t.Fatalf("credential visibility action did not reveal the secret and switch its symbol: revealed=%t symbol=%q", revealed, currentSymbol)
 	}
 	if _, ok := view.AccessByRole(ui.RoleButton, "隐藏 API 密钥"); !ok {
 		t.Fatal("revealed credential control has no matching accessibility label")
+	}
+	disabled = true
+	view.Frame()
+	view.Press(x, y)
+	view.Release(x, y)
+	if tint != a.disabled || !revealed {
+		t.Fatalf("disabled visibility control changed state or used the wrong tint: tint=%v revealed=%t", tint, revealed)
 	}
 }
 
