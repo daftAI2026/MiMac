@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -39,13 +40,13 @@ var (
 // Control owns the SwiftUI preferences view attached to a MyGo window. All
 // native calls and mutable fields are confined to MyGo's main thread.
 type Control struct {
-	api                   *nativeAPI
-	handle                uintptr
-	token                 uint64
-	callbacks             Callbacks
-	fallbackProviderCount int
-	updating              bool
-	closed                bool
+	api               *nativeAPI
+	handle            uintptr
+	token             uint64
+	callbacks         Callbacks
+	fallbackProviders []FallbackProviderOption
+	updating          bool
+	closed            bool
 }
 
 // New attaches the native SwiftUI form to the existing NSWindow. The
@@ -129,7 +130,7 @@ func (c *Control) updateOnMain(state State) error {
 	defer func() { c.updating = false }()
 	switch status := c.api.update(c.handle, string(encoded)); status {
 	case 0:
-		c.fallbackProviderCount = len(state.FallbackProviders)
+		c.fallbackProviders = slices.Clone(state.FallbackProviders)
 		return nil
 	case 1:
 		return errors.New("preferences: native SwiftUI form rejected state JSON")
@@ -253,69 +254,83 @@ func nativePreferenceChanged(token uint64, kind int32, value int32) {
 		if c == nil || c.closed || c.updating {
 			return
 		}
-		switch kind {
-		case 1:
-			if callback, ok := boolCallback(c.callbacks.Login, value); ok {
-				callback()
-			}
-		case 2:
-			if callback, ok := boolCallback(c.callbacks.Dock, value); ok {
-				callback()
-			}
-		case 3:
-			if value >= 0 && value <= 2 && c.callbacks.Appearance != nil {
-				c.callbacks.Appearance([]string{"system", "light", "dark"}[value])
-			}
-		case 4:
-			if value >= -1 && value <= 1 && c.callbacks.TextSize != nil {
-				c.callbacks.TextSize(int(value))
-			}
-		case 5:
-			if value >= 0 && value <= 2 && c.callbacks.VoicePresentation != nil {
-				c.callbacks.VoicePresentation(int(value))
-			}
-		case 6:
-			if c.callbacks.ManagePermissions != nil {
-				c.callbacks.ManagePermissions(value)
-			}
-		case 7:
-			if callback, ok := boolCallback(c.callbacks.ShowLiveText, value); ok {
-				callback()
-			}
-		case 8:
-			if callback, ok := boolCallback(c.callbacks.DotAtBottom, value); ok {
-				callback()
-			}
-		case 9:
-			if callback, ok := boolCallback(c.callbacks.OnlyShowMiMacVoicePrompt, value); ok {
-				callback()
-			}
-		case 13:
-			if callback, ok := boolCallback(c.callbacks.KeepDictationText, value); ok {
-				callback()
-			}
-		case 14:
-			if callback, ok := boolCallback(c.callbacks.KeepDictationAudio, value); ok {
-				callback()
-			}
-		case 15:
-			if callback, ok := boolCallback(c.callbacks.CopyDictationToClipboard, value); ok {
-				callback()
-			}
-		case 12:
-			if callback, ok := boolCallback(c.callbacks.LocalCaptionFallback, value); ok {
-				callback()
-			}
-		case 19:
-			if callback, ok := boolCallback(c.callbacks.ExperimentalIMECapture, value); ok {
-				callback()
-			}
-		case 20:
-			if validFallbackProviderIndex(int(value), c.fallbackProviderCount) && c.callbacks.FallbackProvider != nil {
-				c.callbacks.FallbackProvider(int(value))
-			}
-		}
+		c.dispatchChange(kind, value)
 	})
+}
+
+// MatchesFallbackProviders checks whether a positive index still refers to the
+// options accepted by the native form. Call on the main thread.
+func (c *Control) MatchesFallbackProviders(options []FallbackProviderOption) bool {
+	return c != nil && slices.Equal(c.fallbackProviders, options)
+}
+
+func (c *Control) dispatchChange(kind, value int32) {
+	switch kind {
+	case 1:
+		if callback, ok := boolCallback(c.callbacks.Login, value); ok {
+			callback()
+		}
+	case 2:
+		if callback, ok := boolCallback(c.callbacks.Dock, value); ok {
+			callback()
+		}
+	case 3:
+		if value >= 0 && value <= 2 && c.callbacks.Appearance != nil {
+			c.callbacks.Appearance([]string{"system", "light", "dark"}[value])
+		}
+	case 4:
+		if value >= -1 && value <= 1 && c.callbacks.TextSize != nil {
+			c.callbacks.TextSize(int(value))
+		}
+	case 5:
+		if value >= 0 && value <= 2 && c.callbacks.VoicePresentation != nil {
+			c.callbacks.VoicePresentation(int(value))
+		}
+	case 6:
+		if c.callbacks.ManagePermissions != nil {
+			c.callbacks.ManagePermissions(value)
+		}
+	case 7:
+		if callback, ok := boolCallback(c.callbacks.ShowLiveText, value); ok {
+			callback()
+		}
+	case 8:
+		if callback, ok := boolCallback(c.callbacks.DotAtBottom, value); ok {
+			callback()
+		}
+	case 9:
+		if callback, ok := boolCallback(c.callbacks.OnlyShowMiMacVoicePrompt, value); ok {
+			callback()
+		}
+	case 13:
+		if callback, ok := boolCallback(c.callbacks.KeepDictationText, value); ok {
+			callback()
+		}
+	case 14:
+		if callback, ok := boolCallback(c.callbacks.KeepDictationAudio, value); ok {
+			callback()
+		}
+	case 15:
+		if callback, ok := boolCallback(c.callbacks.CopyDictationToClipboard, value); ok {
+			callback()
+		}
+	case 12:
+		if callback, ok := boolCallback(c.callbacks.LocalCaptionFallback, value); ok {
+			callback()
+		}
+	case 19:
+		if callback, ok := boolCallback(c.callbacks.ExperimentalIMECapture, value); ok {
+			callback()
+		}
+	case 20:
+		if validFallbackProviderIndex(int(value), len(c.fallbackProviders)) && c.callbacks.FallbackProvider != nil {
+			c.callbacks.FallbackProvider(int(value))
+		}
+	case 21:
+		if callback, ok := boolCallback(c.callbacks.AutomaticDictationFallback, value); ok {
+			callback()
+		}
+	}
 }
 
 func boolCallback(callback func(bool), value int32) (func(), bool) {

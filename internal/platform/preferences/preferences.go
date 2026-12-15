@@ -37,13 +37,14 @@ type State struct {
 	VoicePresentation  int
 	CanFollowVoiceTool bool
 	// ShowLiveText is an independent dot-bar interim caption preference.
-	ShowLiveText             bool
-	KeepDictationText        bool
-	KeepDictationAudio       bool
-	CopyDictationToClipboard bool
-	ExperimentalIMECapture   bool
-	LocalCaptionFallback     bool
-	CanUseLocalCaptions      bool
+	ShowLiveText               bool
+	KeepDictationText          bool
+	KeepDictationAudio         bool
+	CopyDictationToClipboard   bool
+	ExperimentalIMECapture     bool
+	AutomaticDictationFallback bool
+	LocalCaptionFallback       bool
+	CanUseLocalCaptions        bool
 	// OnlyShowMiMacVoicePrompt is a global opt-in. Only the selected tool's
 	// registered native presentation adapter can act on it.
 	OnlyShowMiMacVoicePrompt bool
@@ -99,21 +100,22 @@ type PermissionRow struct {
 // Callbacks report user changes to the host. The host applies changes and
 // calls Update with the actual resulting state.
 type Callbacks struct {
-	KeepDictationText        func(bool)
-	KeepDictationAudio       func(bool)
-	CopyDictationToClipboard func(bool)
-	Login                    func(bool)
-	Dock                     func(bool)
-	VoicePresentation        func(int)
-	ShowLiveText             func(bool)
-	ExperimentalIMECapture   func(bool)
-	LocalCaptionFallback     func(bool)
-	OnlyShowMiMacVoicePrompt func(bool)
-	DotAtBottom              func(bool)
-	Appearance               func(string)
-	TextSize                 func(int)
-	ManagePermissions        func(int32)
-	FallbackProvider         func(index int)
+	KeepDictationText          func(bool)
+	KeepDictationAudio         func(bool)
+	CopyDictationToClipboard   func(bool)
+	Login                      func(bool)
+	Dock                       func(bool)
+	VoicePresentation          func(int)
+	ShowLiveText               func(bool)
+	ExperimentalIMECapture     func(bool)
+	AutomaticDictationFallback func(bool)
+	LocalCaptionFallback       func(bool)
+	OnlyShowMiMacVoicePrompt   func(bool)
+	DotAtBottom                func(bool)
+	Appearance                 func(string)
+	TextSize                   func(int)
+	ManagePermissions          func(int32)
+	FallbackProvider           func(index int)
 }
 
 func validFallbackProviderIndex(index, providerCount int) bool {

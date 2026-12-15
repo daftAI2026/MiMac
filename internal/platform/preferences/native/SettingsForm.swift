@@ -12,7 +12,7 @@ private struct PermissionRow: Decodable {
     let Granted: Bool
 }
 
-private struct FallbackProviderOption: Decodable {
+private struct FallbackProviderOption: Decodable, Equatable {
     let Key: String
     let Label: String
 }
@@ -36,6 +36,7 @@ private struct PreferencesState: Decodable {
     var KeepDictationText: Bool? = nil
     var KeepDictationAudio: Bool? = nil
     var CopyDictationToClipboard = false
+    var AutomaticDictationFallback: Bool? = nil
     var LocalCaptionFallback: Bool? = nil
  var ExperimentalIMECapture: Bool? = nil
     var CanUseLocalCaptions: Bool? = nil
@@ -494,7 +495,13 @@ private struct SettingsForm: View {
     @ViewBuilder
     private var inputMethodEnhancementSection: some View {
         let providers = state.FallbackProviders ?? []
+        let automatic = state.AutomaticDictationFallback ?? true
         Section {
+            Toggle("输入法失败时自动备用转写", isOn: toggle(automatic, kind: 21))
+                .id("dictation-automatic-fallback-\(automatic)")
+                .accessibilityIdentifier("dictation-automatic-fallback")
+                .accessibilityHint("只在本次输入法听写收尾失败后运行。云端服务需要另行授权。")
+
             VStack(alignment: .leading, spacing: 4) {
                 Picker("输入法故障兜底", selection: fallbackProvider) {
                     Text("关闭").tag(0)
@@ -535,7 +542,7 @@ private struct SettingsForm: View {
             Toggle(isOn: toggle(state.ExperimentalIMECapture ?? false, kind: 19)) {
                 experimentalLabel("中转接收输入法原文")
             }
-                .id(state.ExperimentalIMECapture ?? false)
+                .id("dictation-ime-capture-\(state.ExperimentalIMECapture ?? false)")
                 .accessibilityIdentifier("dictation-ime-capture")
                 .accessibilityHint("用于豆包输入法和微信输入法。听写期间会暂时接管键盘焦点。")
         } header: {
@@ -770,6 +777,7 @@ private final class PreferencesHost {
     private let callback: PreferenceCallback
     private let toolbarScroll = ToolbarScrollModel()
     private var closed = false
+    private var fallbackProviders: [FallbackProviderOption] = []
 
     init(window: NSWindow, left: Double, top: Double, right: Double, bottom: Double,
          token: UInt64, callback: @escaping PreferenceCallback) {
@@ -811,12 +819,15 @@ private final class PreferencesHost {
               (-1...1).contains(state.TextSize),
               VoicePresentationChoice(rawValue: state.VoicePresentation) != nil,
               ["system", "light", "dark"].contains(state.Appearance) else { return 1 }
+        let providers = state.FallbackProviders ?? []
+        fallbackProviders = providers
         view.toolbarHeight = CGFloat(state.ToolbarHeight)
         let scrollToPermissions = state.PermissionScrollRequest != 0
         view.rootView = SettingsForm(
             toolbarScroll: toolbarScroll, state: state, scrollToPermissions: scrollToPermissions,
             changed: { [weak self] kind, value in
                 guard let self, !self.closed else { return }
+                guard kind != 20 || value == 0 || self.fallbackProviders == providers else { return }
                 self.callback(self.token, kind, value)
             }
         )

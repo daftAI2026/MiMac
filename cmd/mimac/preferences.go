@@ -36,6 +36,7 @@ type hostPreferences struct {
 	DirectVoicePresentation  voicePresentationMode `json:"voice_presentation_direct,omitempty"`
 	ShowLiveText             bool                  `json:"show_live_text,omitempty"`
 	ExperimentalIMECapture   bool                  `json:"experimental_ime_capture,omitempty"`
+	DisableDictationFallback bool                  `json:"disable_dictation_fallback,omitempty"`
 	LocalCaptionFallback     bool                  `json:"local_caption_fallback,omitempty"`
 	KeepDictationText        bool                  `json:"keep_dictation_text"`
 	KeepDictationAudio       bool                  `json:"keep_dictation_audio"`
@@ -83,6 +84,7 @@ type preferencesDocument struct {
 	DirectVoicePresentation  voicePresentationMode  `json:"voice_presentation_direct"`
 	ShowLiveText             *bool                  `json:"show_live_text"`
 	ExperimentalIMECapture   bool                   `json:"experimental_ime_capture,omitempty"`
+	DisableDictationFallback bool                   `json:"disable_dictation_fallback"`
 	LocalCaptionFallback     bool                   `json:"local_caption_fallback"`
 	KeepDictationText        bool                   `json:"keep_dictation_text"`
 	KeepDictationAudio       bool                   `json:"keep_dictation_audio"`
@@ -200,8 +202,9 @@ func readHostPreferences(path string) (hostPreferences, error) {
 	}
 	result := hostPreferences{
 		Version: preferencesVersion, ShowInDock: *doc.ShowInDock,
-		RemoteManuallyDisabled: doc.RemoteManuallyDisabled,
-		VoicePresentation:      voicePresentation, DirectVoicePresentation: doc.DirectVoicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback, ExperimentalIMECapture: doc.ExperimentalIMECapture,
+		RemoteManuallyDisabled:   doc.RemoteManuallyDisabled,
+		DisableDictationFallback: doc.DisableDictationFallback,
+		VoicePresentation:        voicePresentation, DirectVoicePresentation: doc.DirectVoicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback, ExperimentalIMECapture: doc.ExperimentalIMECapture,
 		KeepDictationText: doc.KeepDictationText, KeepDictationAudio: doc.KeepDictationAudio,
 		CopyDictationToClipboard: doc.CopyDictationToClipboard,
 		DotAtBottom:              doc.DotAtBottom,
@@ -482,6 +485,26 @@ func (s *shell) savePreferences(next hostPreferences) error {
 	p.value = next
 	p.errorText = ""
 	return nil
+}
+
+func (s *shell) applyAutomaticDictationFallback(enabled bool) error {
+	next := s.preferencesState.value
+	next.DisableDictationFallback = !enabled
+	if err := s.savePreferences(next); err != nil {
+		return err
+	}
+	if !enabled {
+		s.stopAutomaticDictationFallback()
+	}
+	return nil
+}
+
+func (s *shell) stopAutomaticDictationFallback() {
+	if s.cancelAutomaticFallback != nil {
+		s.cancelAutomaticFallback()
+		s.cancelAutomaticFallback = nil
+		s.automaticFallbackContext = nil
+	}
 }
 
 // applyDockPreference persists before changing the live activation policy.

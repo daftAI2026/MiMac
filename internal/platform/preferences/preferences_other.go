@@ -15,3 +15,6 @@ func (*Control) Update(State) error { return nil }
 
 // Close has no effect outside macOS.
 func (*Control) Close() {}
+
+// MatchesFallbackProviders reports false because there is no native form.
+func (*Control) MatchesFallbackProviders([]FallbackProviderOption) bool { return false }

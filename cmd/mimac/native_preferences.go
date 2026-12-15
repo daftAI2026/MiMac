@@ -58,11 +58,12 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 	return nativeprefs.State{
 		Page:  page,
 		Login: p.loginEnabled, Dock: p.value.ShowInDock, VoicePresentation: presentationIndex,
-		HasEnabledExternalIME:    s.hasEnabledExternalIME(),
-		FallbackProviders:        s.configuredFallbackProviderOptions(),
-		SelectedFallbackProvider: s.selectedFallbackProvider(),
-		CanFollowVoiceTool:       canFollowVoiceToolPrompt(tool),
-		ShowLiveText:             p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
+		HasEnabledExternalIME:      s.hasEnabledExternalIME(),
+		AutomaticDictationFallback: !p.value.DisableDictationFallback,
+		FallbackProviders:          s.configuredFallbackProviderOptions(),
+		SelectedFallbackProvider:   s.selectedFallbackProvider(),
+		CanFollowVoiceTool:         canFollowVoiceToolPrompt(tool),
+		ShowLiveText:               p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
 		OnlyShowMiMacVoicePrompt: p.value.OnlyShowMiMacVoicePrompt,
 		KeepDictationText:        p.value.KeepDictationText, KeepDictationAudio: p.value.KeepDictationAudio,
 		CopyDictationToClipboard: p.value.CopyDictationToClipboard,
@@ -261,6 +262,10 @@ func (s *shell) syncPreferencesForm() {
 			_ = s.savePreferences(next)
 			s.syncPreferencesForm()
 		},
+		AutomaticDictationFallback: func(enabled bool) {
+			_ = s.applyAutomaticDictationFallback(enabled)
+			s.syncPreferencesForm()
+		},
 		LocalCaptionFallback: func(enabled bool) {
 			_ = s.applyLocalCaptionPreference(enabled)
 			s.syncPreferencesForm()
@@ -300,7 +305,7 @@ func (s *shell) syncPreferencesForm() {
 			options := s.configuredFallbackProviderOptions()
 			key := ""
 			if index > 0 {
-				if index > len(options) {
+				if index > len(options) || !s.preferencesForm.MatchesFallbackProviders(options) {
 					s.syncPreferencesForm()
 					return
 				}

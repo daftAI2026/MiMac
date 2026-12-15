@@ -85,6 +85,8 @@ type shell struct {
 	dictationHistoryState
 	uninsertedDictation              string
 	interruptedDictation             *interruptedDictation
+	automaticFallbackContext         context.Context
+	cancelAutomaticFallback          context.CancelFunc
 	interruptedRecognizer            chan struct{}
 	interruptedRecording             *audiosession.ReceiverPCM
 	interruptedRecordingSavePending  bool

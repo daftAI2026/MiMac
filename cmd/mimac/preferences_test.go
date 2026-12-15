@@ -10,7 +10,44 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	nativeprefs "mimac.local/mimac/internal/platform/preferences"
 )
+
+func TestAutomaticDictationFallbackPreferencePersistsAcrossReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	got, err := readHostPreferences(path)
+	if err != nil || got.DisableDictationFallback {
+		t.Fatalf("fresh profile should keep automatic fallback enabled: %v, %v", got.DisableDictationFallback, err)
+	}
+	const legacy = `{"version":2,"show_in_dock":false,"voice_presentation":"mimac-sphere","local_caption_fallback":true}`
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = readHostPreferences(path)
+	if err != nil || got.DisableDictationFallback || !got.LocalCaptionFallback {
+		t.Fatalf("legacy profile should keep automatic fallback and its caption setting: %+v, %v", got, err)
+	}
+	for _, enabled := range []bool{false, true} {
+		s := &shell{preferencesState: preferencesState{path: path, value: got, loginLoaded: true}, isolatedDevelopment: true}
+		ctx, cancel := context.WithCancel(context.Background())
+		s.automaticFallbackContext, s.cancelAutomaticFallback = ctx, cancel
+		t.Cleanup(cancel)
+		if err := s.applyAutomaticDictationFallback(enabled); err != nil {
+			t.Fatal(err)
+		}
+		if (ctx.Err() == nil) != enabled {
+			t.Fatalf("toggle %t left context in unexpected state: %v", enabled, ctx.Err())
+		}
+		got, err = readHostPreferences(path)
+		if err != nil || got.DisableDictationFallback == enabled || !got.LocalCaptionFallback {
+			t.Fatalf("toggle %t did not survive reopening: %+v, %v", enabled, got, err)
+		}
+		reopened := &shell{preferencesState: preferencesState{path: path, value: got, loginLoaded: true}, isolatedDevelopment: true}
+		if state := reopened.nativePreferencesState(nativeprefs.General, false); state.AutomaticDictationFallback != enabled {
+			t.Fatalf("settings reopened with automatic fallback=%t, want %t", state.AutomaticDictationFallback, enabled)
+		}
+	}
+}
 
 func TestReadHostPreferencesMissingDefaultsToHiddenDockAndMiMacSphere(t *testing.T) {
 	got, err := readHostPreferences(filepath.Join(t.TempDir(), "missing.json"))
