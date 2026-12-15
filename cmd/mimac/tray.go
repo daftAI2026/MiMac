@@ -9,6 +9,7 @@ type trayState struct {
 	status, remoteAction        string
 	remoteDisabled              bool
 	canCopyDictation            bool
+	canCopyLateDictation        bool
 	canCopyInterruptedDictation bool
 	canSaveInterruptedRecording bool
 	savingInterruptedRecording  bool
@@ -29,6 +30,7 @@ func (s *shell) updateTrayMenu() {
 	state := trayState{
 		status: s.remoteLabel(), remoteAction: s.remoteButtonLabel(), remoteDisabled: s.remoteButtonDisabled(),
 		canCopyDictation:            s.uninsertedDictation != "",
+		canCopyLateDictation:        len(s.lateDictationResults) != 0,
 		canCopyInterruptedDictation: s.interruptedDictation != nil && s.interruptedDictation.text != "",
 		canSaveInterruptedRecording: hasRetainedInterruptedRecording(s.interruptedRecording),
 		savingInterruptedRecording:  s.interruptedRecordingSavePending,
@@ -56,6 +58,11 @@ func (s *shell) updateTrayMenu() {
 				s.forgetInterruptedDictation()
 				s.updateTrayMenu()
 			}
+		}})
+	}
+	if state.canCopyLateDictation {
+		items = append(items, &mygo.MenuItem{Label: "复制此前未送达的听写", Click: func(*mygo.MenuItem, *mygo.Window) {
+			s.copyLateDictationResult()
 		}})
 	}
 	if state.canSaveInterruptedRecording {

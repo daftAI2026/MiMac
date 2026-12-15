@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/imecapture"
 	"mimac.local/mimac/internal/adapters/openaispeech"
@@ -26,13 +27,17 @@ import (
 func TestDictationEndToEnd(t *testing.T) {
 	const sentence = "整句定稿"
 	for _, tc := range []struct {
-		name     string
-		stopped  bool
-		provider speechProvider
+		name       string
+		stopped    bool
+		provider   speechProvider
+		disabled   bool
+		authorized bool
 	}{
-		{"healthy receiver", false, customProvider},
-		{"stopped receiver with compatible fallback", true, customProvider},
-		{"stopped receiver with ElevenLabs fallback", true, elevenLabsProvider},
+		{"healthy receiver", false, customProvider, false, true},
+		{"stopped receiver with compatible fallback", true, customProvider, false, true},
+		{"stopped receiver with ElevenLabs fallback", true, elevenLabsProvider, false, true},
+		{"disabled with cloud authorization", true, elevenLabsProvider, true, true},
+		{"disabled with only Apple available", true, customProvider, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stopped := tc.stopped
@@ -63,9 +68,11 @@ func TestDictationEndToEnd(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			dir := t.TempDir()
+			mygo.App.SetPath(mygo.PathUserData, dir)
+			t.Cleanup(func() { mygo.App.SetPath(mygo.PathUserData, "") })
 			config := filepath.Join(dir, cloudSpeechSettingsFilename)
-			batch := openaispeech.Config{BaseURL: server.URL + "/v1", Model: model, Protocol: tc.provider.protocol, UseForDictationFallback: true}
-			if err := (cloudSpeechSettings{Provider: tc.provider.key, Batch: map[string]openaispeech.Config{tc.provider.key: batch}}).save(config); err != nil {
+			batch := openaispeech.Config{BaseURL: server.URL + "/v1", Model: model, Protocol: tc.provider.protocol, UseForDictationFallback: tc.authorized}
+			if err := (cloudSpeechSettings{Provider: seedProvider.key, Batch: map[string]openaispeech.Config{tc.provider.key: batch}}).save(config); err != nil {
 				t.Fatal(err)
 			}
 			keys := speechTestSecrets{}
@@ -77,6 +84,8 @@ func TestDictationEndToEnd(t *testing.T) {
 
 			s := &shell{}
 			s.preferencesState.value = defaultHostPreferences()
+			s.preferencesState.value.DisableDictationFallback = tc.disabled
+			t.Cleanup(s.stopAutomaticDictationFallback)
 			s.preferencesState.value.KeepDictationText = true
 			s.preferencesState.value.KeepDictationAudio = true
 			s.preferencesState.value.VoicePresentation = voicePresentationDotBar
@@ -119,21 +128,16 @@ func TestDictationEndToEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.currentVoiceTool, s.liveAudio.toolID, s.liveAudio.generation = wetypeVoiceToolID, wetypeVoiceToolID, 1
-			var recognitions atomic.Int32
+			var recognitions, appleCalls atomic.Int32
 			s.relayTranscriber = func(ctx context.Context, rate int, pcm []int16) (dictationFinal, error) {
 				recognitions.Add(1)
-				settings, err := loadCloudSpeechSettings(config)
-				if err != nil {
-					return dictationFinal{}, err
-				}
-				selection, err := settings.selection(dir, settings.provider())
-				if err != nil {
-					return dictationFinal{}, err
-				}
-				if !selection.batch.UseForDictationFallback || rate != 16000 {
-					return dictationFinal{}, fmt.Errorf("unexpected fallback config or sample rate: %d", rate)
-				}
-				return transcribeWithOpenAISpeech(ctx, keys, selection, pcm)
+				return transcribeDictationFallbackUsing(ctx, rate, pcm,
+					func(context.Context, int, []int16) (dictationFinal, error) {
+						appleCalls.Add(1)
+						return dictationFinal{}, errors.New("unexpected Apple fallback")
+					}, func(ctx context.Context, selection cloudSpeechSelection, pcm []int16) (dictationFinal, error) {
+						return transcribeWithOpenAISpeech(ctx, keys, selection, pcm)
+					})
 			}
 			editor := &readyDictationRelay{done: make(chan struct{}), target: true, clipboardHandled: stopped}
 			var history *historyPress
@@ -207,14 +211,20 @@ func TestDictationEndToEnd(t *testing.T) {
 				t.Fatalf("history = %+v, %v", rows, err)
 			}
 			row := rows[0]
-			if stopped {
+			if stopped && !tc.disabled {
 				if recognitions.Load() != 1 || requests.Load() != 1 || !slices.Equal(editor.writes, []string{sentence}) ||
 					row.Transcript != sentence || row.TranscriptSource != dictationhistory.TranscriptSourceFallback ||
 					row.TranscriptRecognizer != tc.provider.name || row.TranscriptPluginID != openAISpeechToolID || len(sink.writes) != 0 {
 					t.Fatalf("fallback: calls %d, requests %d, editor %+v, row %+v",
 						recognitions.Load(), requests.Load(), editor, row)
 				}
-			} else if recognitions.Load() != 0 || requests.Load() != 0 || len(editor.writes) != 0 ||
+			} else if tc.disabled {
+				if recognitions.Load() != 0 || requests.Load() != 0 || appleCalls.Load() != 0 || len(editor.writes) != 0 ||
+					row.Transcript != "" || row.TranscriptState != dictationhistory.TranscriptUnavailable {
+					t.Fatalf("disabled fallback used recognition or delivery: calls=%d cloud=%d Apple=%d, editor=%+v row=%+v",
+						recognitions.Load(), requests.Load(), appleCalls.Load(), editor, row)
+				}
+			} else if recognitions.Load() != 0 || requests.Load() != 0 || appleCalls.Load() != 0 || len(editor.writes) != 0 ||
 				row.Transcript != "" || row.TranscriptState != dictationhistory.TranscriptUnobservedInputMethod {
 				t.Fatalf("healthy opaque field replayed: calls %d, editor %+v, row %+v", recognitions.Load(), editor, row)
 			} else if got := historyRow(row).DeliveryStatus; got != "未能确认输入框中的文字" {
@@ -228,7 +238,7 @@ func TestDictationEndToEnd(t *testing.T) {
 			if !panel.Hidden || !panel.PanelPointerOnly || !panel.IgnoreMouseEvents {
 				t.Fatal("dictation HUD opened an interactive surface")
 			}
-			if stopped {
+			if stopped && !tc.disabled {
 				assertDictationWorkspace(t, s, row)
 			}
 		})

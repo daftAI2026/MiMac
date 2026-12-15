@@ -326,6 +326,13 @@ func (r *relayTarget) evidence() DictationEditorEvidence {
 	if r.focus.current.value == "" || len(r.fields) > 1 {
 		return DictationEditorNoCommit
 	}
+	// Consecutive presses can start with prior text. Require the original
+	// readable caret and hardware input counters to match before recovering.
+	f := r.focus
+	if !f.finalOnly && f.before.length == 0 && !f.before.unreadableSelection && f.before == f.current &&
+		f.anchorInput.known && f.anchorInput == f.lastInput {
+		return DictationEditorNoCommit
+	}
 	return DictationEditorUnobserved
 }
 

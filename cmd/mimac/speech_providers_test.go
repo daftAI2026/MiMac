@@ -768,3 +768,28 @@ func TestSetCloudSpeechFallbackCanClearMissingSettingsWithoutWritingInvalidJSON(
 		t.Fatalf("clearing a missing setting wrote unreadable cloud-speech.json: %+v, %v", settings, err)
 	}
 }
+
+func TestCloudFallbackConsentUsesSavedChoiceAndExactDestination(t *testing.T) {
+	const endpoint = "https://example.test/v1"
+	authorized := openaispeech.Config{BaseURL: endpoint, UseForDictationFallback: true}
+	for _, tc := range []struct {
+		name            string
+		draft, saved    openaispeech.Config
+		changedProvider string
+		want            bool
+	}{
+		{name: "revoked after opening", draft: authorized, saved: openaispeech.Config{BaseURL: endpoint}},
+		{name: "selected after opening", draft: openaispeech.Config{BaseURL: endpoint}, saved: authorized, want: true},
+		{name: "endpoint changed", draft: openaispeech.Config{BaseURL: "https://new.example.test/v1"}, saved: authorized},
+		{name: "credential replaced", draft: authorized, saved: authorized, changedProvider: "custom"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			draft := cloudSpeechSettings{Batch: map[string]openaispeech.Config{"custom": tc.draft}}
+			saved := cloudSpeechSettings{Batch: map[string]openaispeech.Config{"custom": tc.saved}}
+			refreshCloudFallbackConsent(draft, saved, tc.changedProvider)
+			if got := draft.Batch["custom"].UseForDictationFallback; got != tc.want {
+				t.Fatalf("cloud fallback consent = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

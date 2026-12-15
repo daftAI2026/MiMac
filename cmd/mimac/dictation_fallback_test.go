@@ -22,7 +22,8 @@ func TestDictationFallbackEligibilityDoesNotRequireCloudToolCurrent(t *testing.T
 		currentVoiceTool: "voice-doubao-ime",
 	}}
 
-	got := host.dictationFallback()
+	_, got := host.automaticDictationFallback()
+	t.Cleanup(host.stopAutomaticDictationFallback)
 	if reflect.ValueOf(got).Pointer() != reflect.ValueOf(dictationFallbackRecognizer(transcribeDictationFallback)).Pointer() {
 		t.Fatal("ready enabled cloud tool was excluded because it was not the current tool")
 	}
@@ -45,7 +46,9 @@ func TestExternalInputMethodUsesConfiguredFallbackDespiteDifferentActiveProvider
 		t.Run(current, func(t *testing.T) {
 			cloud := &voiceTool{id: openAISpeechToolID, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
 			host := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{cloud}, currentVoiceTool: current}}
-			if got := reflect.ValueOf(host.dictationFallback()).Pointer(); got != reflect.ValueOf(dictationFallbackRecognizer(transcribeDictationFallback)).Pointer() {
+			_, recognize := host.automaticDictationFallback()
+			t.Cleanup(host.stopAutomaticDictationFallback)
+			if got := reflect.ValueOf(recognize).Pointer(); got != reflect.ValueOf(dictationFallbackRecognizer(transcribeDictationFallback)).Pointer() {
 				t.Fatal("ready cloud fallback was excluded by the current input method")
 			}
 			selection, ok := currentCloudSpeechFallbackSelection(openaispeech.SampleRate)
@@ -72,7 +75,8 @@ func TestDictationFallbackEligibilityRequiresAvailableCloudTool(t *testing.T) {
 				tools = append(tools, tc.tool)
 			}
 			host := &shell{voiceToolsState: voiceToolsState{tools: tools, currentVoiceTool: appleSpeechToolID}}
-			got := host.dictationFallback()
+			_, got := host.automaticDictationFallback()
+			t.Cleanup(host.stopAutomaticDictationFallback)
 			if reflect.ValueOf(got).Pointer() != reflect.ValueOf(dictationFallbackRecognizer(transcribeAppleFallback)).Pointer() {
 				t.Fatal("cloud fallback was offered without an available cloud recognizer")
 			}
@@ -117,6 +121,31 @@ func TestTranscribeDictationFallbackUsesSelectedCloudOrApple(t *testing.T) {
 			final, err := transcribeDictationFallbackWithSelection(context.Background(), tc.rate, []int16{1}, selection, tc.selected, apple, cloud)
 			if err != nil || final.recognizer != appleFallbackRecognizerName || appleCalls != 1 || cloudCalls != 0 {
 				t.Fatalf("safe Apple fallback result = %+v, %v (Apple %d, cloud %d)", final, err, appleCalls, cloudCalls)
+			}
+		})
+	}
+}
+
+func TestClosingDisablesAutomaticFallbackAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		beginQuit func(*shell)
+	}{
+		{name: "closing", beginQuit: func(s *shell) { s.closing = true }},
+		{name: "waiting for audio close", beginQuit: func(s *shell) { s.audioQuitPending = true }},
+		{name: "waiting for installer cancellation", beginQuit: func(s *shell) { s.installQuitPending = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &shell{}
+			t.Cleanup(s.stopAutomaticDictationFallback)
+			started, _ := s.automaticDictationFallback()
+			s.stopAutomaticDictationFallback()
+			tc.beginQuit(s)
+			if started.Err() != context.Canceled {
+				t.Fatal("quit left the active fallback context open")
+			}
+			if ctx, recognize := s.automaticDictationFallback(); ctx != nil || recognize != nil {
+				t.Fatal("quit admitted new automatic recognition")
 			}
 		})
 	}

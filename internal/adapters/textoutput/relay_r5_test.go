@@ -38,6 +38,41 @@ func TestRelayRecoversReadablyUnchangedFocusGap(t *testing.T) {
 	}
 }
 
+func TestRelayEvidenceAfterConsecutiveDictationInSameField(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*trackedRelayFixture)
+		want   DictationEditorEvidence
+	}{
+		{name: "same text and caret", want: DictationEditorNoCommit},
+		{name: "keyboard activity", change: func(f *trackedRelayFixture) { f.keys++ }},
+		{name: "pointer activity", change: func(f *trackedRelayFixture) { f.pointers++ }},
+		{name: "caret moved", change: func(f *trackedRelayFixture) { f.doc.start-- }},
+		{name: "selection appeared", change: func(f *trackedRelayFixture) { f.doc.start--; f.doc.length = 1 }},
+		{name: "opaque selection", change: func(f *trackedRelayFixture) { f.doc.unreadableSelection = true }},
+		{name: "late native commit", change: func(f *trackedRelayFixture) {
+			f.doc.value += "新增句子。"
+			f.doc.start += 5
+		}, want: DictationEditorCommitted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const existing = "已提交甲。已提交乙。"
+			f := &trackedRelayFixture{}
+			f.doc = relayDocument{value: existing, start: len([]rune(existing))}
+			var r relayTarget
+			ctx := context.Background()
+			r.observe(ctx, f, false)
+			if tc.change != nil {
+				tc.change(f)
+			}
+			r.observe(ctx, f, true)
+			if got := r.evidence(); got != tc.want {
+				t.Fatalf("editor evidence = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRelayAttributesAnchoredFinalChange(t *testing.T) {
 	for _, tc := range []struct {
 		name, draft, prior, final string

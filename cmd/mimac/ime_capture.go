@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/imecapture"
@@ -64,6 +65,11 @@ type imeCaptureRelay struct {
 	recoverySink   dictation.DeliverySink
 	heldToDeadline bool
 	ownsKeyboard   func() bool
+
+	markedUpdates   int
+	insertUpdates   int
+	finishStartedAt time.Time
+	lastInsertAt    time.Time
 }
 
 func newIMECaptureRelay(token bridge.SessionToken, target imeCaptureTarget, valid func() bool, owner func(func())) *imeCaptureRelay {
@@ -84,7 +90,12 @@ func (r *imeCaptureRelay) receive(event imecapture.Event) {
 	case "marked", "unmark", "insert":
 		input := dictation.Event{Token: r.token, Kind: dictation.EventDraft, Text: event.Text,
 			ReplaceConfirmed: true, Confirmed: r.sink.Receipt().Confirmed}
+		if event.Kind == "marked" {
+			r.markedUpdates++
+		}
 		if event.Kind == "insert" {
+			r.insertUpdates++
+			r.lastInsertAt = time.Now()
 			input.Kind = dictation.EventSegment
 		}
 		r.project(input)
@@ -188,7 +199,7 @@ func (r *imeCaptureRelay) traceSealed() {
 	case r.Evidence() == textoutput.DictationEditorCommitted:
 		event = "ime_capture_sealed_confirmed"
 	}
-	traceAudioSession(r.token.Device().Generation(), 0, r.token.ID(), event, nil)
+	traceIMECaptureSettlement(r, event)
 }
 
 func (r *imeCaptureRelay) Settle(fallback string, delivery textoutput.DictationRelayDelivery) textoutput.DictationRelayResult {
@@ -295,6 +306,7 @@ func (s *shell) beginIMECaptureFinish(token bridge.SessionToken) func(error) {
 		return nil
 	}
 	r.finishState = imeFinishInFlight
+	r.finishStartedAt = time.Now()
 	return func(err error) {
 		if err != nil {
 			r.finishState = imeFinishUncertain

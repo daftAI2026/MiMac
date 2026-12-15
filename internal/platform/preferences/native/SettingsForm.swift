@@ -513,13 +513,13 @@ private struct SettingsForm: View {
                 .disabled(providers.isEmpty)
                 .accessibilityIdentifier("dictation-fallback-provider")
 
-                if providers.isEmpty {
-                    Text("先在「插件」中配置录后云端 API 后可选。")
-                        .font(.system(size: state.CaptionSize))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("dictation-fallback-provider-help")
-                }
+                Text(providers.isEmpty
+                     ? "先在「插件」中配置录后云端 API 后可选。"
+                     : "选择服务即允许在输入法听写失败时发送本轮完整录音。")
+                    .font(.system(size: state.CaptionSize))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dictation-fallback-provider-help")
             }
 
             if state.VoicePresentation != VoicePresentationChoice.followVoiceTool.rawValue {

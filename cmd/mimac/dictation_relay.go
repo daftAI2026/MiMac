@@ -152,11 +152,11 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 	}
 	middle := p.middleSession()
 	capture := dictation.CaptureSnapshot{Token: p.token, Kind: dictation.CaptureReleased}
-	if eligible && pcm != nil && pcm.Token == p.token && pcm.SampleRate == 16000 && hasRetainedInterruptedRecording(pcm) {
+	fallbackContext, transcribe := s.automaticDictationFallback()
+	if fallbackContext != nil && eligible && pcm != nil && pcm.Token == p.token && pcm.SampleRate == 16000 && hasRetainedInterruptedRecording(pcm) {
 		capture.SampleRate, capture.Complete = pcm.SampleRate, true
 		capture.PCM = append([]int16(nil), pcm.Samples...)
 	}
-	transcribe := s.dictationFallback()
 	gate := s.dictationRecoveryGate()
 	if post == nil {
 		post = mygo.RunOnMain
@@ -177,12 +177,12 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		var final dictationFinal
 		var err error
 		if receiverStopped || (eligible && p.capture != nil && p.capture.needsRecovery()) ||
-			(p.capture == nil && p.awaitingCommit.Load() && p.relay.Evidence() == textoutput.DictationEditorNoCommit) {
+			(p.capture == nil && eligible && p.relay.Evidence() == textoutput.DictationEditorNoCommit) {
 			middle.Receive(dictation.Event{Token: p.token, Kind: dictation.EventStopped})
 		}
-		attempted := capture.Complete && middle.NeedsRecovery()
+		attempted := capture.Complete && fallbackContext.Err() == nil && middle.NeedsRecovery()
 		if attempted {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(fallbackContext, 30*time.Second)
 			recovered, recoveryErr := middle.Recover(ctx, func() dictation.CaptureSnapshot { return capture }, recordedRecognitionPlugin(gate, transcribe))
 			cancel()
 			err = recoveryErr
@@ -201,10 +201,15 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 				s.historyObserved = nil
 			}
 			if !s.closing {
+				if attempted && fallbackContext.Err() != nil {
+					final, err = dictationFinal{}, fallbackContext.Err()
+				}
 				if p.capture != nil && eligible {
 					p.capture.traceSealed()
 					if s.relayPress == p && p.capture.needsRecovery() && strings.TrimSpace(final.text) == "" {
-						if attempted {
+						if fallbackContext == nil || fallbackContext.Err() != nil {
+							s.setHistoryError("输入法接收槽未收到完整定稿，自动备用转写已关闭")
+						} else if attempted {
 							s.setHistoryError("输入法接收槽未收到完整定稿，备用转写未返回文字")
 						} else {
 							s.setHistoryError("输入法接收槽未收到完整定稿，本轮没有可转写的完整录音")
@@ -295,6 +300,13 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 		s.publishClaimedDictationFinal(p.token, p, final, p.toolID != "voice-doubao")
 	}
 	if !current {
+		// An older recovered result has no claim on the active editor or
+		// clipboard. Keep it available independently of the current result.
+		if !result.Observed && result.Delivery == textoutput.DeliveryBlockedBeforeSend &&
+			final.source == dictationhistory.TranscriptSourceFallback {
+			s.offerLateDictationResult(p.token, result.Text)
+			return relayAvailableToCopy
+		}
 		return relaySuperseded
 	}
 	if p.capture == nil || result.Delivered {

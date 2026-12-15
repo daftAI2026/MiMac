@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"mimac.local/mimac/internal/adapters/applespeech"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
@@ -34,6 +36,31 @@ func TestAudioTraceRecordRedactsTargetPayload(t *testing.T) {
 		want := "time=2026-11-24T08:00:00Z pid=42 generation=7 press=3 session=2 event=failed stage= result=" + test.want
 		if got != want {
 			t.Errorf("record = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestRecordedRecognitionTraceSeparatesUnavailableAssetsFromMissingText(t *testing.T) {
+	cfg := applespeech.Config{Locale: "zh-CN", SampleRate: 16000}
+	samples := []int16{1, -1}
+	_, missingModel := transcribeInterruptedWithSession(context.Background(), cfg, samples,
+		func(context.Context, applespeech.Config) (interruptedSpeechSession, error) {
+			return nil, fmt.Errorf("private recognition detail: %w", applespeech.ErrAssetsUnavailable)
+		})
+	_, missingText := transcribeInterruptedWithSession(context.Background(), cfg, samples,
+		func(context.Context, applespeech.Config) (interruptedSpeechSession, error) {
+			return &interruptedSpeechSessionStub{text: " "}, nil
+		})
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{missingModel, "stage=recognition_prepare result=apple_assets_unavailable"},
+		{missingText, "stage=recognition_final result=recognition_no_text"},
+	} {
+		line := audioTraceRecord(time.Unix(0, 0), 1, 2, 0, 3, "interrupted_fallback_transcription", tc.err)
+		if !strings.HasSuffix(line, tc.want) || strings.Contains(line, "private") {
+			t.Errorf("receipt = %q, want %q", line, tc.want)
 		}
 	}
 }

@@ -83,6 +83,7 @@ type shell struct {
 	tray            *mygo.Tray
 	trayState       trayState
 	dictationHistoryState
+	lateDictationResults             []string
 	uninsertedDictation              string
 	interruptedDictation             *interruptedDictation
 	automaticFallbackContext         context.Context
@@ -475,6 +476,7 @@ func main() {
 	// A settings window is disposable; closing it must leave the menu bar host running.
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
+		s.stopAutomaticDictationFallback()
 		if s.deferInstallQuit(event.PreventDefault) {
 			return
 		}

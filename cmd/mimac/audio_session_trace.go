@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/applespeech"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
@@ -49,6 +50,21 @@ func traceAudioSession(generation, press, session uint64, event string, err erro
 func traceAudioSessionAt(at time.Time, generation, press, session uint64, event string, err error) {
 	if path := audioSessionTracePath(); path != "" {
 		appendPrivateTrace(path, audioTraceRecord(at, os.Getpid(), generation, press, session, event, err))
+	}
+}
+
+// Preserve the native callback counts without recording any composed text.
+func traceIMECaptureSettlement(r *imeCaptureRelay, event string) {
+	line := audioTraceRecord(time.Now(), os.Getpid(), r.token.Device().Generation(), 0, r.token.ID(), event, nil)
+	if path := audioSessionTracePath(); path != "" {
+		appendPrivateTrace(path, line)
+	}
+	if path := audioSessionMetricsPath(); path != "" {
+		line += fmt.Sprintf(" marked_updates=%d insert_updates=%d", r.markedUpdates, r.insertUpdates)
+		if !r.lastInsertAt.IsZero() && !r.finishStartedAt.IsZero() {
+			line += fmt.Sprintf(" last_insert_from_finish_ms=%.3f", audioMilliseconds(r.lastInsertAt.Sub(r.finishStartedAt)))
+		}
+		appendPrivateTrace(path, line)
 	}
 }
 
@@ -339,7 +355,14 @@ func traceVoiceEdge(press bridge.PressToken, state bridge.Snapshot, event string
 }
 
 func audioTraceRecord(at time.Time, pid int, generation, press, session uint64, event string, err error) string {
-	return audioTraceLine(at, pid, generation, press, session, event, audiosession.FailureStage(err), audioTraceResult(err))
+	stage := audiosession.FailureStage(err)
+	if stage == "" {
+		var recognition *recordedRecognitionFailure
+		if errors.As(err, &recognition) {
+			stage = recognition.stage
+		}
+	}
+	return audioTraceLine(at, pid, generation, press, session, event, stage, audioTraceResult(err))
 }
 
 func audioTraceLine(at time.Time, pid int, generation, press, session uint64, event, stage, result string) string {
@@ -379,6 +402,18 @@ func audioTraceResult(err error) string {
 		return "source_transport"
 	case errors.Is(err, atvv.ErrSourceQueueFull):
 		return "source_overflow"
+	case errors.Is(err, applespeech.ErrAssetsUnavailable):
+		return "apple_assets_unavailable"
+	case errors.Is(err, applespeech.ErrInvalidLocale):
+		return "apple_invalid_locale"
+	case errors.Is(err, applespeech.ErrNativeFailure):
+		return "apple_native_failure"
+	case errors.Is(err, applespeech.ErrUnsupported):
+		return "apple_unsupported"
+	case errors.Is(err, errInterruptedTranscriptionSilent):
+		return "recognition_silent"
+	case errors.Is(err, errInterruptedTranscriptionNoText):
+		return "recognition_no_text"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "deadline"
 	case errors.Is(err, context.Canceled):

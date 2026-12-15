@@ -45,6 +45,26 @@ func (j *interruptedDictation) closeOrigin() {
 
 const recoveredDictationAvailable = "中断的听写已恢复，可从菜单栏复制"
 
+func (s *shell) offerLateDictationResult(token bridge.SessionToken, text string) {
+	s.lateDictationResults = append(s.lateDictationResults, text)
+	if s.interruptedRecording != nil && s.interruptedRecording.Token == token && s.voiceStartBlocked == interruptedRecordingAvailable {
+		s.voiceStartBlocked = recoveredDictationAvailable
+	}
+	s.updateTrayMenu()
+}
+
+func (s *shell) copyLateDictationResult() {
+	if len(s.lateDictationResults) == 0 || s.writeDictationClipboard(s.lateDictationResults[0]) != nil {
+		return
+	}
+	s.lateDictationResults[0] = ""
+	s.lateDictationResults = s.lateDictationResults[1:]
+	if len(s.lateDictationResults) == 0 && s.voiceStartBlocked == recoveredDictationAvailable {
+		s.voiceStartBlocked = ""
+	}
+	s.updateTrayMenu()
+}
+
 func interruptedRecoveryEligible(toolID string, left bool, identity editorIdentityClassification) bool {
 	if toolID == wetypeVoiceToolID {
 		// The confirmed WeType early receiver stop is enough to preserve and
@@ -57,21 +77,31 @@ func interruptedRecoveryEligible(toolID string, left bool, identity editorIdenti
 // The recovery action works on the one already retained recording. When a
 // complete history row is available, its existing Apple action remains the entry.
 func (s *shell) offerInterruptedDictationRetry(p *historyPress, err error) {
-	recording := s.interruptedRecording
-	if s.interruptedDictation != nil || !hasRetainedInterruptedRecording(recording) ||
-		recording.Token != p.token || recording.SampleRate != applespeech.RequiredSampleRate ||
-		errors.Is(err, context.Canceled) {
+	if s.interruptedDictation != nil {
 		return
+	}
+	job := &interruptedDictation{token: p.token, history: p}
+	if s.prepareInterruptedDictationRetry(job, err) {
+		s.interruptedDictation = job
+	}
+}
+
+func (s *shell) prepareInterruptedDictationRetry(job *interruptedDictation, err error) bool {
+	recording := s.interruptedRecording
+	if !hasRetainedInterruptedRecording(recording) ||
+		recording.Token != job.token || recording.SampleRate != applespeech.RequiredSampleRate ||
+		errors.Is(err, context.Canceled) {
+		return false
 	}
 	s.setHistoryError(historyRetranscriptionError(err))
 	if errors.Is(err, errInterruptedTranscriptionSilent) {
-		return
+		return false
 	}
-	job := &interruptedDictation{token: p.token, retryAvailable: true}
-	if p.saved && p.audio {
+	job.retryAvailable = true
+	if p := job.history; p != nil && p.saved && p.audio {
 		job.historyID = p.id
 	}
-	s.interruptedDictation = job
+	return true
 }
 
 func (s *shell) canRetryRetainedDictation() bool {
@@ -220,22 +250,27 @@ func (s *shell) finishInterruptedPress(host *audioSessionHost, state bridge.Snap
 		}
 		return
 	}
-	canDeliver := func() bool {
-		return origin != nil && interruptedRecoveryEligible(host.toolID, left, origin.ClassifyCurrentField())
+	parent, transcribe := s.automaticDictationFallback()
+	if parent == nil {
+		if origin != nil {
+			_ = origin.Close()
+		}
+		return
 	}
-	s.recoverInterruptedDictationForTool(host.toolID, history, completion.ReceiverPCM, origin, canDeliver, s.dictationFallback(), post)
+	canDeliver := origin != nil && interruptedRecoveryEligible(host.toolID, left, origin.ClassifyCurrentField())
+	s.recoverInterruptedDictationForTool(parent, host.toolID, history, completion.ReceiverPCM, origin, func() bool { return canDeliver }, transcribe, post)
 }
 
 func (s *shell) recoverInterruptedDictation(recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, switched func() bool,
 	transcribe func(context.Context, int, []int16) (string, error), post func(func())) {
-	s.recoverInterruptedDictationForTool("", nil, recording, origin, switched,
+	s.recoverInterruptedDictationForTool(context.Background(), "", nil, recording, origin, switched,
 		func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
 			text, err := transcribe(ctx, rate, samples)
 			return dictationFinal{text: text, recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, err
 		}, post)
 }
 
-func (s *shell) recoverInterruptedDictationForTool(toolID string, history *historyPress, recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, canDeliver func() bool,
+func (s *shell) recoverInterruptedDictationForTool(parent context.Context, toolID string, history *historyPress, recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, canDeliver func() bool,
 	transcribe dictationFallbackRecognizer, post func(func())) {
 	// The caller has admitted a complete recording. The worker owns its copy
 	// while the menu may concurrently save or replace its original.
@@ -245,7 +280,7 @@ func (s *shell) recoverInterruptedDictationForTool(toolID string, history *histo
 		return
 	}
 	audio, _ := snapshotInterruptedRecording(recording)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	job := &interruptedDictation{history: history, cancel: cancel, toolID: toolID, token: recording.Token, origin: origin}
 	s.interruptedDictation = job
 	gate := s.dictationRecoveryGate()
@@ -264,13 +299,26 @@ func (s *shell) recoverInterruptedDictationForTool(toolID string, history *histo
 			return
 		}
 		post(func() {
-			if s.closing {
+			if s.closing || parent.Err() != nil {
 				job.closeOrigin()
 				return
 			}
 			traceAudioSession(token.Device().Generation(), 0, token.ID(), "interrupted_fallback_transcription", err)
-			if err != nil || !s.publishDictationFinal(job.token, job.history, final) {
+			if err != nil {
 				job.closeOrigin()
+				if s.interruptedDictation == job && (job.history == nil || job.history.middleSession().Projection().Confirmed == "") {
+					s.prepareInterruptedDictationRetry(job, err)
+					s.invalidateDeviceView()
+				}
+				return
+			}
+			if !s.publishDictationFinal(job.token, job.history, final) {
+				job.closeOrigin()
+				return
+			}
+			if job.superseded {
+				job.closeOrigin()
+				s.offerLateDictationResult(job.token, final.text)
 				return
 			}
 			defer s.keepFinalOnClipboard(job.history, final.text)
@@ -278,7 +326,7 @@ func (s *shell) recoverInterruptedDictationForTool(toolID string, history *histo
 				job.closeOrigin()
 				return
 			}
-			if !job.superseded && s.insertInterruptedResult(job, final.text) {
+			if s.insertInterruptedResult(job, final.text) {
 				job.inserted = true
 				job.text = ""
 				if s.voiceStartBlocked == interruptedRecordingAvailable || s.voiceStartBlocked == recoveredDictationAvailable {

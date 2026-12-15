@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ import (
 
 type readyDictationRelay struct {
 	done             chan struct{}
+	evidenceRead     chan struct{}
 	native           string
 	noCommit         bool
 	writes           []string
@@ -30,6 +33,9 @@ type readyDictationRelay struct {
 func (*readyDictationRelay) Stop()                   {}
 func (r *readyDictationRelay) Done() <-chan struct{} { return r.done }
 func (r *readyDictationRelay) Evidence() textoutput.DictationEditorEvidence {
+	if r.evidenceRead != nil {
+		close(r.evidenceRead)
+	}
 	if r.native != "" {
 		return textoutput.DictationEditorCommitted
 	}
@@ -51,6 +57,125 @@ func (r *readyDictationRelay) Settle(text string, delivery textoutput.DictationR
 	return textoutput.DictationRelayResult{Text: text, Delivered: delivery.Allowed && r.target, ClipboardHandled: r.clipboardHandled, Delivery: r.delivery}
 }
 
+func TestLateDictationCopiesEachResultWithoutChangingCurrentText(t *testing.T) {
+	s := &shell{uninsertedDictation: "当前听写"}
+	s.offerLateDictationResult(xiaomiRouteSessionToken(t, 1), "较早的一句")
+	s.offerLateDictationResult(xiaomiRouteSessionToken(t, 2), "接下来一句")
+	s.clipboardWrite = func(string) error { return errors.New("clipboard unavailable") }
+	s.copyLateDictationResult()
+	if len(s.lateDictationResults) != 2 {
+		t.Fatal("a failed clipboard write consumed a result")
+	}
+	var copied []string
+	s.clipboardWrite = func(text string) error {
+		copied = append(copied, text)
+		return nil
+	}
+	s.copyLateDictationResult()
+	s.copyLateDictationResult()
+	s.copyLateDictationResult()
+	if !slices.Equal(copied, []string{"较早的一句", "接下来一句"}) || len(s.lateDictationResults) != 0 ||
+		s.uninsertedDictation != "当前听写" {
+		t.Fatalf("copied=%v, remaining=%v, current=%q", copied, s.lateDictationResults, s.uninsertedDictation)
+	}
+}
+
+func TestTurningOffAutomaticFallbackCancelsPendingRecognition(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		name := "waiting for the input method"
+		if queued {
+			name = "waiting for the recognizer slot"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := &shell{preferencesState: preferencesState{
+				path: filepath.Join(t.TempDir(), "preferences.json"), value: defaultHostPreferences(),
+			}}
+			gate := s.dictationRecoveryGate()
+			if queued {
+				gate <- struct{}{}
+				defer func() { <-gate }()
+			}
+			calls := make(chan struct{}, 1)
+			s.relayTranscriber = func(context.Context, int, []int16) (dictationFinal, error) {
+				calls <- struct{}{}
+				return dictationFinal{text: "已启动转写"}, nil
+			}
+			token := xiaomiRouteSessionToken(t, 1)
+			observer := &readyDictationRelay{done: make(chan struct{}), noCommit: true}
+			if queued {
+				observer.evidenceRead = make(chan struct{})
+			}
+			press := &historyPress{token: token, relay: observer}
+			press.released.Store(true)
+			s.relayPress = press
+			posts := make(chan func(), 1)
+			s.settleAudioRelay(press, audiosession.Completion{
+				Event: bridge.SourceDrained(token), SourceFinished: true, SourcePCMRead: true,
+				Recording: &audiosession.ReceiverPCM{Token: token, SampleRate: 16000, Samples: []int16{1, 2}, Status: audiosession.PCMHistoryComplete},
+			}, func(apply func()) { posts <- apply })
+			if queued {
+				close(observer.done)
+				select {
+				case <-observer.evidenceRead:
+				case <-time.After(time.Second):
+					t.Fatal("relay did not report the missing commit")
+				}
+			}
+			if err := s.applyAutomaticDictationFallback(false); err != nil {
+				t.Fatal(err)
+			}
+			if !queued {
+				if err := s.applyAutomaticDictationFallback(true); err != nil {
+					t.Fatal(err)
+				}
+				close(observer.done)
+			}
+			select {
+			case apply := <-posts:
+				apply()
+				if len(calls) != 0 || observer.calls != 1 || len(observer.writes) != 0 {
+					t.Fatalf("pending recognition ran after disable: calls=%d editor=%+v", len(calls), observer)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("disabling did not unblock queued recognition")
+			}
+		})
+	}
+}
+
+func TestTurningOffAutomaticFallbackBeforeDeliveryDiscardsRecognizedResult(t *testing.T) {
+	s := &shell{preferencesState: preferencesState{
+		path: filepath.Join(t.TempDir(), "preferences.json"), value: defaultHostPreferences(),
+	}}
+	s.relayTranscriber = func(context.Context, int, []int16) (dictationFinal, error) {
+		return dictationFinal{text: "已准备交付的备用文字"}, nil
+	}
+	token := xiaomiRouteSessionToken(t, 1)
+	done := make(chan struct{})
+	close(done)
+	observer := &readyDictationRelay{done: done, noCommit: true, target: true}
+	press := &historyPress{token: token, relay: observer}
+	press.released.Store(true)
+	s.relayPress = press
+	posts := make(chan func(), 1)
+	s.settleAudioRelay(press, audiosession.Completion{
+		Event: bridge.SourceDrained(token), SourceFinished: true, SourcePCMRead: true,
+		Recording: &audiosession.ReceiverPCM{Token: token, SampleRate: 16000, Samples: []int16{1, 2}, Status: audiosession.PCMHistoryComplete},
+	}, func(apply func()) { posts <- apply })
+	select {
+	case apply := <-posts:
+		if err := s.applyAutomaticDictationFallback(false); err != nil {
+			t.Fatal(err)
+		}
+		apply()
+	case <-time.After(time.Second):
+		t.Fatal("recognition did not reach the delivery checkpoint")
+	}
+	if len(observer.writes) != 0 || s.uninsertedDictation != "" || len(s.lateDictationResults) != 0 {
+		t.Fatal("disabled recovery still delivered automatic text")
+	}
+}
+
 func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 	const sentence = "本次听写。"
 	samples := []int16{1, -1, 4, 9, -3, 77}
@@ -67,7 +192,9 @@ func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 		{name: "early stop without complete source PCM", receiverStopped: true, target: true, incomplete: true},
 		{name: "unclassified receiver failure", receiverUnknown: true, target: true},
 		{name: "no writable focus leaves a copy", receiverStopped: true},
-		{name: "older result only updates its row", receiverStopped: true, target: true, newer: true},
+		{name: "older interrupted result remains available to copy", receiverStopped: true, target: true, newer: true},
+		{name: "older verified missing commit remains available to copy", noCommit: true, target: true, newer: true},
+		{name: "older observed native commit does not become a second copy", native: true, target: true, newer: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			native := tc.native
@@ -98,7 +225,6 @@ func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 			if native {
 				observer.native = sentence
 			}
-			close(observer.done)
 			p.relay = observer
 			s.relayPress = p
 			host := &audioSessionHost{}
@@ -128,6 +254,7 @@ func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 				}, nil)
 				s.uninsertedDictation = "下一句"
 			}
+			close(observer.done)
 			select {
 			case apply := <-posts:
 				apply()
@@ -153,6 +280,13 @@ func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 			}
 			if s.uninsertedDictation != wantCopy {
 				t.Fatalf("copy = %q, want %q", s.uninsertedDictation, wantCopy)
+			}
+			if tc.newer && wantFallback {
+				if got := s.lateDictationResults; !slices.Equal(got, []string{sentence}) {
+					t.Fatalf("the recovered prior result is unavailable: %+v", got)
+				}
+			} else if len(s.lateDictationResults) != 0 {
+				t.Fatalf("unexpected late result: %+v", s.lateDictationResults)
 			}
 			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
 			if err != nil {
@@ -263,7 +397,8 @@ func TestDictationRelayDeliveryTraceUsesOnlyFixedOutcome(t *testing.T) {
 		{result: "delivered", native: transcript},
 		{result: "delivered", fallback: transcript, writable: true},
 		{result: "available-to-copy", fallback: transcript, wantCopy: transcript},
-		{result: "superseded", fallback: transcript, superseded: true, writable: true, wantCopy: "new press"},
+		{result: "superseded", native: transcript, superseded: true, wantCopy: "new press"},
+		{result: "available-to-copy", fallback: transcript, superseded: true, writable: true, wantCopy: "new press"},
 		{result: "empty", fallback: " "},
 	} {
 		t.Run(tc.result, func(t *testing.T) {

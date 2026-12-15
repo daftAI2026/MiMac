@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/adapters/applecaptions"
+	"mimac.local/mimac/internal/adapters/applespeech"
+	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictationhistory"
@@ -21,6 +23,16 @@ type watchTestOrigin struct {
 
 func (e *watchTestOrigin) CapturedProcessID() int32 { return e.pid }
 func (e *watchTestOrigin) Close() error             { e.closed++; return nil }
+
+type interruptedTargetProbe struct {
+	recoverySelectionObserverProbe
+	targetReads int
+}
+
+func (e *interruptedTargetProbe) CapturedTarget() *textoutput.DictationTarget {
+	e.targetReads++
+	return nil
+}
 
 func TestInterruptedFocusWatchBelongsToOnePress(t *testing.T) {
 	first, next := xiaomiRouteSessionToken(t, 1), xiaomiRouteSessionToken(t, 2)
@@ -63,6 +75,31 @@ func TestInterruptedFocusRetiresOnCoreCancellation(t *testing.T) {
 	}
 	if origin.closed != 1 || stops != 1 || host.audioSession.interruptedFocus.origin != nil {
 		t.Fatal("cancelling without a final result retained the focus observer")
+	}
+}
+
+func TestInterruptedPressWithAutomaticFallbackOffRetainsRecordingAndClosesOrigin(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	pcm := &audiosession.ReceiverPCM{
+		Token: token, Status: audiosession.PCMHistoryComplete, SampleRate: 16000, Samples: []int16{1, -2},
+	}
+	s := &shell{relayTranscriber: func(context.Context, int, []int16) (dictationFinal, error) {
+		t.Error("disabled automatic fallback started a recognizer")
+		return dictationFinal{}, nil
+	}}
+	s.preferencesState.value.DisableDictationFallback = true
+	s.preferencesState.value.KeepDictationText = true
+	host := &audioSessionHost{toolID: "voice-doubao"}
+	origin := &watchTestOrigin{pid: 1}
+	host.interruptedFocus.start(token, origin, nil)
+	state := bridge.Snapshot{HasSession: true}
+	state.Session.Token, state.Session.Phase = token, bridge.PhaseDraining
+	s.finishInterruptedPress(host, state, token, &historyPress{token: token, id: "interrupted", text: true},
+		audiosession.Completion{Event: bridge.SourceFailed(token), Err: errCompatReceiverStopped, ReceiverPCM: pcm},
+		func(func()) { t.Error("disabled automatic fallback scheduled a settlement") })
+	if s.interruptedRecording != pcm || s.interruptedDictation != nil || origin.closed != 1 {
+		t.Fatalf("interrupted press lost its retained recording or focus cleanup: recording=%p job=%p closes=%d",
+			s.interruptedRecording, s.interruptedDictation, origin.closed)
 	}
 }
 
@@ -125,6 +162,81 @@ func TestNextVoicePressKeepsMenuResultAndDisablesAutomaticWriteback(t *testing.T
 	host.supersedeInterruptedDictation()
 	if !job.superseded || job.text != "旧的完整句" {
 		t.Fatalf("next press state = superseded:%t menuText:%q, want menu-only old result", job.superseded, job.text)
+	}
+}
+
+func TestInterruptedAppleFallbackFinishingAfterNextPressStaysWithOriginalHistory(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	nextToken := xiaomiRouteSessionToken(t, 2)
+	clip := &audiosession.ReceiverPCM{
+		Token: token, Status: audiosession.PCMHistoryComplete, SampleRate: 16000, Samples: []int16{1, -3, 7},
+	}
+	history := &historyPress{token: token, id: "original-press", text: true}
+	nextHistory := &historyPress{token: nextToken, id: "next-press", text: true}
+	core, err := bridge.NewCore(bridge.NewAudioBinding())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &shell{coordinator: &deviceCoordinator{core: core}}
+	s.preferencesState.value.KeepDictationText = true
+	s.relayPress = history
+	host := &audioSessionHost{toolID: "voice-doubao"}
+	origin := &interruptedTargetProbe{recoverySelectionObserverProbe: recoverySelectionObserverProbe{
+		processID: 27, classification: editorIdentitySwitched,
+	}}
+	host.interruptedFocus.start(token, origin, nil)
+	state := bridge.Snapshot{HasSession: true}
+	state.Session.Token, state.Session.Phase = token, bridge.PhaseDraining
+	recognitionStarted, finishRecognition := make(chan struct{}), make(chan struct{})
+	posted := make(chan func(), 1)
+	t.Cleanup(s.stopAutomaticDictationFallback)
+	s.relayTranscriber = func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
+		if rate != clip.SampleRate || !slices.Equal(samples, clip.Samples) {
+			t.Error("automatic fallback received an incomplete recording")
+		}
+		close(recognitionStarted)
+		select {
+		case <-finishRecognition:
+		case <-ctx.Done():
+			return dictationFinal{}, ctx.Err()
+		}
+		return dictationFinal{text: "上一句", recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, nil
+	}
+	s.finishInterruptedPress(host, state, token, history,
+		audiosession.Completion{Event: bridge.SourceFailed(token), Err: errCompatReceiverStopped, ReceiverPCM: clip},
+		func(f func()) { posted <- f })
+	select {
+	case <-recognitionStarted:
+	case <-time.After(time.Second):
+		t.Fatal("automatic Apple fallback did not start")
+	}
+	job := s.interruptedDictation
+	if s.interruptedRecording != clip || host.interruptedFocus.origin != nil || origin.classifyCalls != 1 {
+		t.Fatal("receiver stop did not transfer the recording and classify the original focus once")
+	}
+	// This is the ownership transition performed on a newly accepted voice press.
+	s.supersedeInterruptedDictation()
+	s.relayPress = nextHistory
+	s.uninsertedDictation = "下一句"
+	close(finishRecognition)
+	select {
+	case settle := <-posted:
+		settle()
+	case <-time.After(time.Second):
+		t.Fatal("automatic fallback did not settle")
+	}
+	if job == nil || !job.superseded || job.inserted || job.text != "" || !slices.Equal(s.lateDictationResults, []string{"上一句"}) {
+		t.Fatalf("old result state = %+v, want menu-only text", job)
+	}
+	if history.pendingFinal.text != "上一句" || history.pendingFinal.source != dictationhistory.TranscriptSourceFallback {
+		t.Fatalf("old history final = %+v", history.pendingFinal)
+	}
+	if nextHistory.pendingFinal.text != "" || s.uninsertedDictation != "下一句" || origin.targetReads != 0 {
+		t.Fatalf("old result reached newer output: next=%+v uninserted=%q targetReads=%d",
+			nextHistory.pendingFinal, s.uninsertedDictation, origin.targetReads)
+	}
+	if origin.closeCalls != 1 {
+		t.Fatalf("recovery target observer closed %d times, want once", origin.closeCalls)
 	}
 }
 
@@ -329,7 +441,7 @@ func TestInterruptedHistoryReceivesTextWithoutAnEditor(t *testing.T) {
 	host.preferencesState.value.KeepDictationText = true
 	history := &historyPress{token: token, id: "this-press", text: true}
 	posted := make(chan func(), 1)
-	host.recoverInterruptedDictationForTool("voice-doubao", history, clip, nil, func() bool { return false },
+	host.recoverInterruptedDictationForTool(context.Background(), "voice-doubao", history, clip, nil, func() bool { return false },
 		func(_ context.Context, _ int, pcm []int16) (dictationFinal, error) {
 			if !slices.Equal(clip.Samples, pcm) {
 				t.Error("lost source PCM")
@@ -348,6 +460,37 @@ func TestInterruptedHistoryReceivesTextWithoutAnEditor(t *testing.T) {
 	host.forgetInterruptedDictation()
 }
 
+func TestFailedDirectRecoveryOffersRetryForTheRetainedRecording(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	recording := &audiosession.ReceiverPCM{Token: token, Status: audiosession.PCMHistoryComplete,
+		SampleRate: 16000, Samples: []int16{2, -4, 8}}
+	s := &shell{interruptedRecording: recording}
+	origin := &watchTestOrigin{}
+	posts := make(chan func(), 1)
+	post := func(f func()) { posts <- f }
+	s.recoverInterruptedDictationForTool(context.Background(), "voice-doubao", nil, recording, origin, func() bool { return true },
+		func(context.Context, int, []int16) (dictationFinal, error) {
+			return dictationFinal{}, applespeech.ErrAssetsUnavailable
+		}, post)
+	runHostTask(t, posts)
+	if origin.closed != 1 || !s.canRetryRetainedDictation() || s.interruptedRecording != recording {
+		t.Fatalf("direct recovery left closed=%d retry=%t retained=%t", origin.closed, s.canRetryRetainedDictation(), s.interruptedRecording == recording)
+	}
+	if s.historyError != historyRetranscriptionError(applespeech.ErrAssetsUnavailable) {
+		t.Fatal("missing Apple assets were not shown to the user")
+	}
+	s.retryRetainedDictation(func(_ context.Context, rate int, samples []int16) (dictationFinal, error) {
+		if rate != 16000 || !slices.Equal(samples, recording.Samples) {
+			t.Error("retry lost original PCM")
+		}
+		return dictationFinal{text: "恢复的完整句"}, nil
+	}, post)
+	runHostTask(t, posts)
+	if s.canRetryRetainedDictation() || s.interruptedDictation.text != "恢复的完整句" || s.interruptedDictation.inserted {
+		t.Fatal("retried text was not reserved for explicit copy")
+	}
+}
+
 func TestInterruptedRecoveryRespectsAnAlreadyClaimedFinal(t *testing.T) {
 	token := xiaomiRouteSessionToken(t, 1)
 	clip := &audiosession.ReceiverPCM{Token: token, Status: audiosession.PCMHistoryComplete, SampleRate: 16000, Samples: []int16{2, 4}}
@@ -355,7 +498,7 @@ func TestInterruptedRecoveryRespectsAnAlreadyClaimedFinal(t *testing.T) {
 	s.preferencesState.value.KeepDictationText = true
 	p := &historyPress{token: token, id: "this-press", text: true}
 	posts := make(chan func(), 1)
-	s.recoverInterruptedDictationForTool("voice-doubao", p, clip, nil, func() bool { return true },
+	s.recoverInterruptedDictationForTool(context.Background(), "voice-doubao", p, clip, nil, func() bool { return true },
 		func(context.Context, int, []int16) (dictationFinal, error) {
 			return dictationFinal{text: "同一按压的迟到识别", recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, nil
 		}, func(f func()) { posts <- f })

@@ -299,7 +299,8 @@ func (s *shell) syncPreferencesForm() {
 			}
 		},
 		FallbackProvider: func(index int) {
-			if index < 0 {
+			if index < 0 || s.cloudSpeechSaving {
+				s.syncPreferencesForm()
 				return
 			}
 			options := s.configuredFallbackProviderOptions()
@@ -317,6 +318,8 @@ func (s *shell) syncPreferencesForm() {
 			}
 			if err != nil {
 				s.preferencesState.errorText = "无法更新输入法增强设置"
+			} else {
+				s.stopAutomaticDictationFallback()
 			}
 			s.syncPreferencesForm()
 		},

@@ -409,6 +409,17 @@ func (d *openAISpeechSettingsDraft) prepareSave() (cloudSpeechSettings, cloudSpe
 	return next, selection, account, value, nil
 }
 
+// refreshCloudFallbackConsent reads the General selection at save time.
+// A credential or endpoint change requires fresh consent for that provider.
+func refreshCloudFallbackConsent(settings, saved cloudSpeechSettings, changedProvider string) {
+	for key, cfg := range settings.Batch {
+		current := saved.Batch[key]
+		cfg.UseForDictationFallback = key != changedProvider && current.UseForDictationFallback &&
+			cfg.BaseURL == current.BaseURL && cfg.Protocol == current.Protocol
+		settings.Batch[key] = cfg
+	}
+}
+
 func (s *shell) updateCloudSpeech(tool *voiceTool, draft *openAISpeechSettingsDraft, remove bool) {
 	s.updateCloudSpeechWithDispatch(tool, draft, remove, mygo.RunOnMain)
 }
@@ -437,8 +448,22 @@ func (s *shell) updateCloudSpeechWithDispatch(tool *voiceTool, draft *openAISpee
 		settings.Provider = draft.settings.Provider
 	}
 	path := draft.path
+	saved, err := loadCloudSpeechSettings(path)
+	if err != nil {
+		s.toolError = "无法读取云端转写设置"
+		return
+	}
+	changedProvider := ""
+	if draft.destinationChanged() || remove || value != "" {
+		changedProvider = selection.provider.key
+	}
+	// A streaming-provider draft can still share the loaded batch map.
+	settings.Batch = maps.Clone(settings.Batch)
+	refreshCloudFallbackConsent(settings, saved, changedProvider)
+	selection.batch = settings.Batch[selection.provider.key]
 	s.toolError = ""
 	s.cloudSpeechSaving = true
+	s.stopAutomaticDictationFallback()
 	if s.liveAudio.connection != nil && s.liveAudio.toolID == tool.id {
 		s.retireLiveAudio()
 	}

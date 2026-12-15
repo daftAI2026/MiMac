@@ -34,6 +34,17 @@ type interruptedSpeechSession interface {
 
 type interruptedSpeechOpener func(context.Context, applespeech.Config) (interruptedSpeechSession, error)
 
+type recordedRecognitionFailure struct {
+	stage string
+	cause error
+}
+
+func (e *recordedRecognitionFailure) Error() string {
+	return fmt.Sprintf("interrupted transcription: %s: %v", e.stage, e.cause)
+}
+
+func (e *recordedRecognitionFailure) Unwrap() error { return e.cause }
+
 // transcribeInterruptedLocally replays a complete 16 kHz mono ReceiverPCM
 // snapshot through the selected, already-installed Apple Speech locale. It
 // never requests model installation, selects another locale, captures audio,
@@ -120,19 +131,19 @@ func transcribeInterruptedWithSession(ctx context.Context, cfg applespeech.Confi
 		if openErr == nil {
 			openErr = errors.New("Apple Speech returned no session")
 		}
-		return "", fmt.Errorf("interrupted transcription: open local recognizer: %w", openErr)
+		return "", &recordedRecognitionFailure{stage: "recognition_prepare", cause: openErr}
 	}
 	defer func() {
 		closeErr := closeInterruptedSpeechSession(session)
 		if closeErr != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("interrupted transcription: close local recognizer: %w", closeErr))
+			resultErr = errors.Join(resultErr, &recordedRecognitionFailure{stage: "recognition_cleanup", cause: closeErr})
 		}
 		if resultErr != nil {
 			text = ""
 		}
 	}()
 	if openErr != nil {
-		return "", fmt.Errorf("interrupted transcription: open local recognizer: %w", openErr)
+		return "", &recordedRecognitionFailure{stage: "recognition_prepare", cause: openErr}
 	}
 
 	if err := writeInterruptedSamples(ctx, session, samples); err != nil {
@@ -142,20 +153,20 @@ func transcribeInterruptedWithSession(ctx context.Context, cfg applespeech.Confi
 		return "", err
 	}
 	if err := session.Drain(ctx); err != nil {
-		return "", fmt.Errorf("interrupted transcription: finish local recognition: %w", err)
+		return "", &recordedRecognitionFailure{stage: "recognition_drain", cause: err}
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	text, err := session.FinalText()
 	if err != nil {
-		return "", fmt.Errorf("interrupted transcription: read final local result: %w", err)
+		return "", &recordedRecognitionFailure{stage: "recognition_final", cause: err}
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(text) == "" {
-		return "", errInterruptedTranscriptionNoText
+		return "", &recordedRecognitionFailure{stage: "recognition_final", cause: errInterruptedTranscriptionNoText}
 	}
 	return text, nil
 }
@@ -176,7 +187,7 @@ func writeInterruptedSamples(ctx context.Context, session interruptedSpeechSessi
 				break
 			}
 			if !errors.Is(err, applespeech.ErrQueueFull) {
-				return fmt.Errorf("interrupted transcription: submit retained PCM: %w", err)
+				return &recordedRecognitionFailure{stage: "recognition_write", cause: err}
 			}
 			select {
 			case <-ctx.Done():
