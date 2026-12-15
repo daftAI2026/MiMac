@@ -6,11 +6,14 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -18,6 +21,24 @@ import tempfile
 import urllib.request
 
 
+# Bump when changing the build recipe or the prebuilt format outside the hashed inputs.
+CACHE_SCHEMA_VERSION = 1
+DEPLOYMENT_TARGET = "14.2"
+BUILD_TYPE = "Release"
+ONNXRUNTIME_VERSION = "1.28.2"
+PROTOCOL_VERSION = 3
+PREBUILT_ENTRIES_PER_ARCH = 2
+PATCH_NAME = "speech-host-watchdog.patch"
+WORKERS = {"qwen": "speech", "native": "mimac-offline-asr-worker"}
+DYLIBS = ("libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib")
+SOURCE_LICENSES = {
+    "speech.cpp/LICENSE": "speech.cpp-MIT.txt",
+    "speech.cpp/ggml/LICENSE": "speech.cpp-ggml-MIT.txt",
+    "speech.cpp/vendor/cpp-httplib/LICENSE": "cpp-httplib-MIT.txt",
+    "speech.cpp/vendor/miniaudio/LICENSE": "miniaudio-MIT.txt",
+    "whisper.cpp/LICENSE": "whisper.cpp-MIT.txt",
+    "sherpa-onnx/LICENSE": "sherpa-onnx-Apache-2.0.txt",
+}
 SHERPA_ASSETS = {
     "arm64": ("sherpa-onnx-v2.0.1-osx-arm64-shared-no-tts-lib.tar.bz2", "ac5594ad237db56ec4a6c4b3fc48700441b33a07bb71c235f35530a52a93f2e3"),
     "amd64": ("sherpa-onnx-v2.0.1-osx-x64-shared-no-tts-lib.tar.bz2", "b0107b8166c4131245380bc9b984345c4ea8637c65807f09ca5f501c72926be5"),
@@ -96,7 +117,7 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def sherpa_libraries(arch: str, cache: Path) -> Path:
+def sherpa_libraries(arch: str, cache: Path, build_root: Path) -> Path:
     filename, expected = SHERPA_ASSETS[arch]
     root = Path(os.environ.get("MIMAC_ASR_SHERPA_ASSETS", cache / "sherpa-assets")).expanduser().resolve()
     archive = root / filename
@@ -108,31 +129,28 @@ def sherpa_libraries(arch: str, cache: Path) -> Path:
     actual = sha256(archive)
     if actual != expected:
         raise RuntimeError(f"Sherpa archive checksum mismatch: {filename} ({actual})")
-    extracted = root / filename.removesuffix(".tar.bz2")
+    extracted = build_root / filename.removesuffix(".tar.bz2")
     library_dir = extracted / "lib"
-    required = (library_dir / "libsherpa-onnx-c-api.dylib", library_dir / "libonnxruntime.dylib")
-    if not all(path.is_file() for path in required):
-        root.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(archive, "r:bz2") as package:
-            members = package.getmembers()
-            for member in members:
-                item = Path(member.name)
-                if item.is_absolute() or ".." in item.parts:
-                    raise RuntimeError("unsafe path in pinned Sherpa release archive")
-            package.extractall(root)
-    if not all(path.is_file() for path in required):
+    with tarfile.open(archive, "r:bz2") as package:
+        members = package.getmembers()
+        for member in members:
+            item = Path(member.name)
+            if item.is_absolute() or ".." in item.parts:
+                raise RuntimeError("unsafe path in pinned Sherpa release archive")
+        package.extractall(build_root)
+    if not all((library_dir / name).is_file() for name in DYLIBS):
         raise RuntimeError(f"pinned Sherpa release is missing required libraries under {library_dir}")
     return library_dir
 
 
 def download_ort_licenses(cache: Path) -> list[tuple[Path, str]]:
-    target = cache / "licenses/onnxruntime-1.28.2"
+    target = cache / "licenses" / f"onnxruntime-{ONNXRUNTIME_VERSION}"
     target.mkdir(parents=True, exist_ok=True)
     result = []
     for name, expected in ORT_LICENSES.items():
         path = target / name
         if not path.is_file():
-            url = f"https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/{name}"
+            url = f"https://raw.githubusercontent.com/microsoft/onnxruntime/v{ONNXRUNTIME_VERSION}/{name}"
             print("Downloading pinned ONNX Runtime notice:", url, flush=True)
             urllib.request.urlretrieve(url, path)
         actual = sha256(path)
@@ -144,7 +162,10 @@ def download_ort_licenses(cache: Path) -> list[tuple[Path, str]]:
 
 def patched_speech_source(source_path: Path, patch_path: Path, cache: Path) -> tuple[Path, str, str]:
     patch_hash = sha256(patch_path)
-    target = cache / "patched-sources" / f"speech.cpp-{patch_hash[:16]}"
+    patch_key = hashlib.sha256(f'{PINS["speech.cpp"][1]}:{PINS["speech.cpp/ggml"][1]}:{patch_hash}'.encode()).hexdigest()
+    target = cache / "patched-sources" / f"speech.cpp-{patch_key[:16]}"
+    if target.is_symlink():
+        raise RuntimeError(f"refusing symlinked patched source: {target}")
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
         run(["git", "clone", "--local", "--no-hardlinks", "--no-checkout", str(source_path), str(target)])
@@ -255,41 +276,209 @@ def configure(src: Path, build: Path, arch: str, extra: list[str]) -> None:
             print(f"Resetting CMake build directory {build}: {reason}", flush=True)
             reset_cmake_build_directory(build, source_directory, cached_source)
 
-    target_arch = "x86_64" if arch == "amd64" else "arm64"
+    target_arch = "x86_64" if arch == "amd64" else arch
     run(["cmake", "-S", str(src), "-B", str(build), "-G", "Ninja",
-         "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_OSX_ARCHITECTURES={target_arch}",
-         "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.2", *extra])
+         f"-DCMAKE_BUILD_TYPE={BUILD_TYPE}", f"-DCMAKE_OSX_ARCHITECTURES={target_arch}",
+         f"-DCMAKE_OSX_DEPLOYMENT_TARGET={DEPLOYMENT_TARGET}", *extra])
 
 
-def copy_licenses(destination: Path, sources: list[tuple[Path, str]]) -> list[dict[str, str]]:
+def copy_licenses(destination: Path, sources: list[tuple[Path, str]]) -> None:
     licenses = destination / "licenses"
     licenses.mkdir(parents=True, exist_ok=True)
-    index = []
     for source_path, name in sources:
         if not source_path.is_file():
             raise RuntimeError(f"required offline-ASR license or notice is missing: {source_path}")
         shutil.copy2(source_path, licenses / name)
-        index.append({"file": f"licenses/{name}", "source": source_path.name})
+
+
+def toolchain_identity() -> dict:
+    clang = subprocess.check_output(["/usr/bin/clang++", "--version"], text=True).strip()
+    sdk = subprocess.check_output(["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version"], text=True).strip()
+    return {
+        "clang": clang, "sdk": sdk,
+        "build_environment": {name: os.environ[name] for name in
+                              ("CFLAGS", "CXXFLAGS", "ASMFLAGS", "LDFLAGS", "CMAKE_TOOLCHAIN_FILE")
+                              if name in os.environ},
+    }
+
+
+def tree_entries(root: Path):
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f"expected a real directory: {root}")
+    pending = [root]
+    while pending:
+        for path in pending.pop().iterdir():
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                pending.append(path)
+            elif not stat.S_ISREG(mode):
+                raise ValueError(f"unexpected file type: {path}")
+            yield path, stat.S_ISDIR(mode)
+
+
+def build_inputs(native: Path, arch: str, toolchain: dict) -> dict:
+    files = {path.relative_to(native).as_posix(): sha256(path)
+             for path, is_dir in tree_entries(native) if not is_dir and path.suffix.lower() != ".md"}
+    if PATCH_NAME not in files:
+        raise RuntimeError(f"missing pinned speech.cpp orphan-watchdog patch: {native / PATCH_NAME}")
+    return {
+        "cache_schema_version": CACHE_SCHEMA_VERSION, "arch": arch,
+        "deployment_target": DEPLOYMENT_TARGET, "build_type": BUILD_TYPE,
+        "source_revisions": {name: pin[1] for name, pin in PINS.items()},
+        "sherpa_asset": SHERPA_ASSETS[arch], "ort_licenses": ORT_LICENSES,
+        "onnxruntime_version": ONNXRUNTIME_VERSION, "protocol_version": PROTOCOL_VERSION,
+        "files": files, "toolchain": toolchain,
+    }
+
+
+def license_index() -> list[dict[str, str]]:
+    index = [{"file": f"licenses/{name}", "source": Path(src).name} for src, name in SOURCE_LICENSES.items()]
+    index.extend({"file": f"licenses/onnxruntime-{name.lower()}", "source": name} for name in ORT_LICENSES)
     return index
 
 
-def build_arch(root: Path, arch: str, cache: Path, source_root: Path | None, jobs: int) -> None:
+def manifest_identity(inputs: dict) -> dict:
+    return {
+        "manifest_version": 1, "protocol_version": inputs["protocol_version"],
+        "architecture": inputs["arch"], "workers": WORKERS,
+        "source_revisions": inputs["source_revisions"], "patches": {PATCH_NAME: inputs["files"][PATCH_NAME]},
+        "onnxruntime_version": inputs["onnxruntime_version"], "checksum_scope": "pre-sign staged files",
+        "licenses": license_index(),
+    }
+
+
+def read_json(path: Path) -> dict:
+    def unique_object(pairs):
+        result = {}
+        for name, value in pairs:
+            if name in result:
+                raise ValueError(f"duplicate key {name!r} in {path}")
+            result[name] = value
+        return result
+
+    result = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    if not isinstance(result, dict):
+        raise ValueError(f"expected a JSON object: {path}")
+    return result
+
+
+def verify_prebuilt(entry: Path, metadata: dict, inputs: dict) -> None:
+    if entry.is_symlink() or not entry.is_dir() or {path.name for path in entry.iterdir()} != {"cache-key.json", "payload"}:
+        raise ValueError("invalid prebuilt entry layout")
+    key_path = entry / "cache-key.json"
+    if not stat.S_ISREG(key_path.lstat().st_mode) or read_json(key_path) != metadata:
+        raise ValueError("invalid prebuilt cache key")
+
+    payload = entry / "payload"
+    binaries = [*WORKERS.values(), *(f"lib/{name}" for name in DYLIBS)]
+    expected_files = set(binaries) | {license["file"] for license in license_index()}
+    manifest_name = "manifest.json"
+    sums_name = "SHA256SUMS.pre-sign"
+    expected_layout = {(name, False) for name in expected_files | {manifest_name, sums_name}}
+    expected_layout.update({("lib", True), ("licenses", True)})
+    if {(path.relative_to(payload).as_posix(), is_dir) for path, is_dir in tree_entries(payload)} != expected_layout:
+        raise ValueError("prebuilt payload has missing or unexpected files")
+
+    manifest = read_json(payload / manifest_name)
+    identity = manifest_identity(inputs)
+    if any(manifest.get(name) != value for name, value in identity.items()):
+        raise ValueError("prebuilt manifest identity mismatch")
+    trees = manifest.get("patched_source_trees")
+    if (not isinstance(trees, dict) or set(trees) != {"speech.cpp"} or
+            not isinstance(trees["speech.cpp"], str) or not re.fullmatch(r"[a-f0-9]{40}", trees["speech.cpp"])):
+        raise ValueError("invalid patched speech.cpp tree in prebuilt manifest")
+    files = manifest.get("files")
+    if not isinstance(files, dict) or set(files) != expected_files:
+        raise ValueError("prebuilt manifest file list mismatch")
+    checksums = {}
+    for line in (payload / sums_name).read_text(encoding="ascii").splitlines():
+        if line.startswith("#"):
+            continue
+        digest, separator, name = line.partition("  ")
+        if not separator or not re.fullmatch(r"[a-f0-9]{64}", digest) or name in checksums:
+            raise ValueError("invalid prebuilt checksum record")
+        checksums[name] = digest
+    if set(checksums) != expected_files | {manifest_name}:
+        raise ValueError("prebuilt checksum file list mismatch")
+    for name, expected in checksums.items():
+        actual = sha256(payload / name)
+        if actual != expected or (name != manifest_name and actual != files[name]):
+            raise ValueError(f"prebuilt checksum mismatch for {name}")
+
+    arch = inputs["arch"]
+    native_arch = "x86_64" if arch == "amd64" else arch
+    for name in binaries:
+        if name in WORKERS.values() and not os.access(payload / name, os.X_OK):
+            raise ValueError(f"prebuilt worker is not executable: {name}")
+        run(["/usr/bin/lipo", str(payload / name), "-verify_arch", native_arch])
+
+
+def remove_cache_path(path: Path) -> None:
+    if path.is_symlink() or not path.is_dir():
+        path.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(path)
+
+
+def replace_directory(new: Path, target: Path) -> None:
+    if not target.exists() and not target.is_symlink():
+        os.replace(new, target)
+        return
+    # A populated directory cannot be overwritten by rename. Keep it until the
+    # verified replacement is ready, and restore it if publication fails.
+    with tempfile.TemporaryDirectory(prefix=".previous-", dir=target.parent) as scratch:
+        backup = Path(scratch) / "previous"
+        os.replace(target, backup)
+        try:
+            os.replace(new, target)
+        except OSError:
+            os.replace(backup, target)
+            raise
+
+
+def require_directory(path: Path) -> None:
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        raise RuntimeError(f"expected a real directory: {path}")
+
+
+def prune_prebuilt(prebuilt: Path, arch: str, current: Path) -> None:
+    older = [path for path in prebuilt.iterdir()
+             if path != current and re.fullmatch(rf"{arch}-[a-f0-9]{{16}}", path.name)]
+    older.sort(key=lambda path: path.lstat().st_mtime_ns, reverse=True)
+    for path in older[PREBUILT_ENTRIES_PER_ARCH - 1:]:
+        remove_cache_path(path)
+
+
+def compile_payload(root: Path, arch: str, cache: Path, source_root: Path | None, jobs: int,
+                    destination: Path, inputs: dict) -> None:
     speech = source("speech.cpp", cache, source_root)
-    speech_patch = root / "native/offline_asr/speech-host-watchdog.patch"
-    if not speech_patch.is_file():
-        raise RuntimeError(f"missing pinned speech.cpp orphan-watchdog patch: {speech_patch}")
-    speech_build_source, speech_patch_hash, speech_source_tree = patched_speech_source(speech, speech_patch, cache)
     whisper = source("whisper.cpp", cache, source_root)
     sherpa = source("sherpa-onnx", cache, source_root)
     ggml_revision = revision(speech / "ggml")
     if ggml_revision != PINS["speech.cpp/ggml"][1]:
         raise RuntimeError(f"speech.cpp ggml submodule is {ggml_revision}; expected {PINS['speech.cpp/ggml'][1]}")
 
+    native = root / "native/offline_asr"
     build_root = cache / "build" / arch
-    sherpa_lib = sherpa_libraries(arch, cache)
+    require_directory(build_root.parent)
+    patched_root = cache / "patched-sources"
+    require_directory(patched_root)
+    for managed in (build_root, patched_root):
+        for src in (native, speech, whisper, sherpa):
+            if src.resolve().is_relative_to(managed.resolve()):
+                raise RuntimeError(f"managed build directory {managed} contains source {src}")
+    reset_cmake_build_directory(build_root, native, None)
+    speech_build_source, speech_patch_hash, speech_source_tree = patched_speech_source(speech, native / PATCH_NAME, cache)
+    if speech_patch_hash != inputs["files"][PATCH_NAME]:
+        raise RuntimeError("speech.cpp patch changed during the build")
+    sherpa_lib = sherpa_libraries(arch, cache, build_root)
+
+    compiler_options = ["-DCMAKE_C_COMPILER=/usr/bin/clang", "-DCMAKE_CXX_COMPILER=/usr/bin/clang++",
+                        "-DCMAKE_OSX_SYSROOT=macosx"]
 
     worker_build = build_root / "worker"
-    configure(root / "native/offline_asr", worker_build, arch, [
+    configure(native, worker_build, arch, [
+        *compiler_options,
         f"-DSHERPA_SOURCE_DIR={sherpa}", f"-DSHERPA_LIBRARY_DIR={sherpa_lib}",
         f"-DWHISPER_SOURCE_DIR={whisper}", "-DWHISPER_BUILD_TESTS=OFF",
         "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF",
@@ -299,68 +488,97 @@ def build_arch(root: Path, arch: str, cache: Path, source_root: Path | None, job
     ])
     run(["cmake", "--build", str(worker_build), "--target", "mimac-offline-asr-worker", "--parallel", str(jobs)])
 
-    # CMake caches the source directory in CMAKE_HOME_DIRECTORY. Keep a separate cache for each patch variant
-    # so an existing build cannot silently retain or reject a different patched source tree.
     speech_build = build_root / f"speech-{speech_patch_hash[:16]}"
     configure(speech_build_source, speech_build, arch, [
+        *compiler_options,
         "-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF",
         f"-DGGML_METAL={'ON' if arch == 'arm64' else 'OFF'}",
         f"-DGGML_METAL_EMBED_LIBRARY={'ON' if arch == 'arm64' else 'OFF'}",
     ])
     run(["cmake", "--build", str(speech_build), "--target", "speech-cli", "--parallel", str(jobs)])
 
-    destination = root / "resources" / f"darwin-{arch}" / "OfflineASR"
-    if destination.exists():
-        shutil.rmtree(destination)
     (destination / "lib").mkdir(parents=True, exist_ok=True)
     shutil.copy2(worker_build / "mimac-offline-asr-worker", destination / "mimac-offline-asr-worker")
     shutil.copy2(speech_build / "speech", destination / "speech")
 
-    dylibs = [sherpa_lib / "libsherpa-onnx-c-api.dylib", sherpa_lib / "libonnxruntime.dylib"]
-    if any(not path.is_file() for path in dylibs):
-        raise RuntimeError(f"missing required Sherpa/ONNX Runtime dylibs in {sherpa_lib}")
-    for dylib in dylibs:
-        shutil.copy2(dylib, destination / "lib" / dylib.name, follow_symlinks=True)
+    for name in DYLIBS:
+        shutil.copy2(sherpa_lib / name, destination / "lib" / name, follow_symlinks=True)
 
-    packaged_libs = sorted((destination / "lib").glob("*.dylib"))
-    worker = destination / "mimac-offline-asr-worker"
-
-    license_sources = [
-        (speech / "LICENSE", "speech.cpp-MIT.txt"),
-        (speech / "ggml/LICENSE", "speech.cpp-ggml-MIT.txt"),
-        (speech / "vendor/cpp-httplib/LICENSE", "cpp-httplib-MIT.txt"),
-        (speech / "vendor/miniaudio/LICENSE", "miniaudio-MIT.txt"),
-        (whisper / "LICENSE", "whisper.cpp-MIT.txt"),
-        (sherpa / "LICENSE", "sherpa-onnx-Apache-2.0.txt"),
-    ]
+    source_paths = {"speech.cpp": speech, "whisper.cpp": whisper, "sherpa-onnx": sherpa}
+    license_sources = []
+    for path, name in SOURCE_LICENSES.items():
+        project, relative_path = path.split("/", 1)
+        license_sources.append((source_paths[project] / relative_path, name))
     license_sources.extend(download_ort_licenses(cache))
-    license_index = copy_licenses(destination, license_sources)
-
-    native_arch = "x86_64" if arch == "amd64" else "arm64"
-    for binary in [worker, destination / "speech", *packaged_libs]:
-        run(["/usr/bin/lipo", str(binary), "-verify_arch", native_arch])
+    copy_licenses(destination, license_sources)
 
     files = {}
-    for path in sorted(p for p in destination.rglob("*") if p.is_file() and p.name not in ("manifest.json", "SHA256SUMS.pre-sign")):
-        files[path.relative_to(destination).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for path in sorted(path for path, is_dir in tree_entries(destination) if not is_dir):
+        files[path.relative_to(destination).as_posix()] = sha256(path)
     manifest = {
-        "manifest_version": 1, "protocol_version": 3, "architecture": arch,
-        "workers": {"qwen": "speech", "native": "mimac-offline-asr-worker"},
-        "source_revisions": {key: value[1] for key, value in PINS.items()},
-        "patches": {"speech-host-watchdog.patch": speech_patch_hash},
+        **manifest_identity(inputs),
         "patched_source_trees": {"speech.cpp": speech_source_tree},
-        "onnxruntime_version": "1.28.2", "checksum_scope": "pre-sign staged files",
-        "licenses": license_index, "files": files,
+        "files": files,
     }
     manifest_path = destination / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     checksums = ["# SHA-256 checksums of pre-sign staged files; MyGo may update Mach-O signatures."]
     checksums.extend(f"{value}  {name}" for name, value in files.items())
-    checksums.append(f"{hashlib.sha256(manifest_path.read_bytes()).hexdigest()}  manifest.json")
+    checksums.append(f"{sha256(manifest_path)}  manifest.json")
     (destination / "SHA256SUMS.pre-sign").write_text("\n".join(checksums) + "\n")
-    print(json.dumps({"staged": str(destination), "file_count": len(files),
-                      "dylibs": [path.name for path in packaged_libs]}, indent=2), flush=True)
 
+
+def build_arch(root: Path, arch: str, cache: Path, source_root: Path | None, jobs: int, *,
+               no_prebuilt_cache: bool = False, keep_build_intermediates: bool = False) -> None:
+    native = root / "native/offline_asr"
+    toolchain = toolchain_identity()
+    inputs = build_inputs(native, arch, toolchain)
+    input_key = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    metadata = {"input_key": input_key, "arch": arch, "cache_schema_version": CACHE_SCHEMA_VERSION}
+    prebuilt = cache / "prebuilt"
+    entry = prebuilt / f"{arch}-{input_key[:16]}"
+    destination = root / "resources" / f"darwin-{arch}" / "OfflineASR"
+    for path in (cache, prebuilt, destination.parent.parent, destination.parent, destination):
+        require_directory(path)
+    prebuilt.mkdir(parents=True, exist_ok=True)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    force_cold = no_prebuilt_cache or os.environ.get("MIMAC_ASR_NO_PREBUILT_CACHE") == "1"
+
+    # Different worktrees and architectures share the cache, including patched sources.
+    with os.fdopen(os.open(cache / ".build.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        cache_hit = False
+        if not force_cold and (entry.exists() or entry.is_symlink()):
+            try:
+                verify_prebuilt(entry, metadata, inputs)
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                print(f"warning: rejecting offline ASR prebuilt {entry.name}: {error}", file=sys.stderr)
+                remove_cache_path(entry)
+            else:
+                cache_hit = True
+                os.utime(entry, None)
+        if not cache_hit:
+            with tempfile.TemporaryDirectory(prefix=".stage-", dir=prebuilt) as scratch:
+                staged = Path(scratch)
+                compile_payload(root, arch, cache, source_root, jobs, staged / "payload", inputs)
+                if build_inputs(native, arch, toolchain) != inputs:
+                    raise RuntimeError("offline ASR build inputs changed during compilation")
+                (staged / "cache-key.json").write_text(json.dumps(metadata, sort_keys=True) + "\n")
+                verify_prebuilt(staged, metadata, inputs)
+                replace_directory(staged, entry)
+            prune_prebuilt(prebuilt, arch, entry)
+            if not keep_build_intermediates:
+                remove_cache_path(cache / "build" / arch)
+                remove_cache_path(cache / "patched-sources")
+
+        with tempfile.TemporaryDirectory(prefix=".offline-asr-", dir=destination.parent) as scratch:
+            staged = Path(scratch) / "OfflineASR"
+            shutil.copytree(entry / "payload", staged)
+            replace_directory(staged, destination)
+
+    print(json.dumps({"staged": str(destination), "file_count": len(WORKERS) + len(DYLIBS) + len(license_index()),
+                      "dylibs": list(DYLIBS), "cache_hit": cache_hit, "prebuilt_key": input_key[:16]},
+                     indent=2), flush=True)
 
 
 def main() -> None:
@@ -368,6 +586,10 @@ def main() -> None:
     parser.add_argument("--arch", choices=("arm64", "amd64"), action="append",
                         help="architecture(s) to build; default builds both")
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
+    parser.add_argument("--no-prebuilt-cache", action="store_true",
+                        help="compile from scratch and refresh the prebuilt cache")
+    parser.add_argument("--keep-build-intermediates", action="store_true",
+                        help="keep CMake outputs and patched sources after a cold build")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     cache_default = Path.home() / "Library/Caches/MiMac/offline-asr"
@@ -375,12 +597,13 @@ def main() -> None:
     source_root = Path(os.environ["MIMAC_ASR_SOURCE_ROOT"]).expanduser().resolve() if os.environ.get("MIMAC_ASR_SOURCE_ROOT") else None
     arches = args.arch or ["arm64", "amd64"]
     for arch in dict.fromkeys(arches):
-        build_arch(root, arch, cache, source_root, args.jobs)
+        build_arch(root, arch, cache, source_root, args.jobs, no_prebuilt_cache=args.no_prebuilt_cache,
+                   keep_build_intermediates=args.keep_build_intermediates)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         print(f"offline ASR build failed: {error}", file=sys.stderr)
         raise SystemExit(1)

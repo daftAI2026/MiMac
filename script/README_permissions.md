@@ -32,6 +32,8 @@ Before handing off a Beta, run the native first-install query gate (`MIMAC_APPIN
 
 The build host uses CMake and Ninja to stage the pinned offline ASR workers under the platform's `OfflineASR` resources. Dev and Preview verify the worker architectures, signatures, bundled libraries, and license files. Release receipts hash the files in the signed bundle. The plugin catalog downloads the selected weights on the user's request.
 
+Dev and Preview share the verified pre-sign ASR cache in `~/Library/Caches/MiMac/offline-asr/prebuilt/`. Changes to the native inputs, pins, architecture, or compiler/SDK select a new entry. To force a cold build for a release run, set `MIMAC_ASR_NO_PREBUILT_CACHE=1` on the enclosing build command or pass `--no-prebuilt-cache` to `script/build_offline_asr.py`. A successful cold build refreshes the cache.
+
 ## Preserve privacy grants across Beta updates
 
 Use the same daily Bundle ID and stable Developer ID Application signing identity across builds intended to inherit permissions. Use the MyGo build's `-sign` option with that identity, verify the nested signature, and pass the previous signed App to `verify_release.py --previous-signed-bundle`. The gate checks both designated requirements against the opposite bundle. A failed check prevents a continuity claim. Keep the ordinary ad-hoc Beta lane explicitly local. Its designated requirement is bound to the individual build hash.
