@@ -16,7 +16,7 @@ func requestPostEventAccess() bool {
 	return err == nil && (api.preflightPostEvent() || api.requestPostEvent())
 }
 
-func insertUnicodeText(api *nativeAPI, state snapshot, text string) error {
+func insertUnicodeText(api *nativeAPI, state snapshot, text string, check func() error) error {
 	events, err := prepareUnicodeEvents(api, text)
 	if err != nil {
 		return err
@@ -34,7 +34,7 @@ func insertUnicodeText(api *nativeAPI, state snapshot, text string) error {
 	if state.verifyAX {
 		before, readable = pasteReadback(api, state)
 	}
-	if err := confirmSnapshot(api, state); err != nil {
+	if err := check(); err != nil {
 		return err
 	}
 	// Exactly one key-down carries the entire transcript. Splitting into
@@ -83,7 +83,7 @@ func prepareUnicodeEvents(api *nativeAPI, text string) ([2]uintptr, error) {
 	}
 	source := api.eventSourceCreate(-1) // private state, not physical modifiers
 	if source == 0 {
-		return events, errors.New("textoutput: create event source failed")
+		return events, ErrEventCreation
 	}
 	defer api.cfRelease(source)
 	keep := false
@@ -99,7 +99,7 @@ func prepareUnicodeEvents(api *nativeAPI, text string) ([2]uintptr, error) {
 	for i := range events {
 		events[i] = api.eventCreate(source, 49, i == 0) // Space as in Chromium's injector
 		if events[i] == 0 {
-			return [2]uintptr{}, errors.New("textoutput: create text event failed")
+			return [2]uintptr{}, ErrEventCreation
 		}
 		api.eventSetFlags(events[i], 0)
 	}

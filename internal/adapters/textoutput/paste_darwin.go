@@ -21,10 +21,10 @@ const pasteReadWindow = 250 * time.Millisecond
 
 var finalPasteTransaction = pasteTransaction{wait: func() { time.Sleep(pasteReadWindow) }}
 
-func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func() bool) error {
+func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func() bool) (bool, error) {
 	api, err := loadNativeAPI()
 	if err != nil {
-		return err
+		return true, err
 	}
 	check := func() error {
 		if pasteAllowed != nil && !pasteAllowed() {
@@ -42,16 +42,26 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 		return nil
 	}
 
+	if state.unicodeText {
+		// Marker-only editors can consume a whole text event. Choose it
+		// before borrowing the clipboard, which the renderer may read late.
+		err := insertUnicodeText(api, state, text, check)
+		if !errors.Is(err, ErrUnsupportedText) && !errors.Is(err, ErrEventPayload) {
+			return false, err
+		}
+		// Both failures come from event preparation, before any key was sent.
+	}
+
 	source := api.eventSourceCreate(-1) // Private state independent of held keys.
 	if source == 0 {
-		return errors.New("textoutput: create paste event source failed")
+		return true, ErrEventCreation
 	}
 	defer api.cfRelease(source)
 	var events [2]uintptr
 	for i := range events {
 		events[i] = api.eventCreate(source, 0x09, i == 0) // kVK_ANSI_V
 		if events[i] == 0 {
-			return errors.New("textoutput: create paste event failed")
+			return true, ErrEventCreation
 		}
 		defer api.cfRelease(events[i])
 		api.eventSetFlags(events[i], 1<<20) // kCGEventFlagMaskCommand
@@ -61,12 +71,12 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 	defer runtime.UnlockOSThread()
 	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(objc.RegisterName("new"))
 	if pool == 0 {
-		return errPasteboardUnavailable
+		return true, ErrClipboardUnavailable
 	}
 	defer pool.Send(objc.RegisterName("drain"))
 	board := nativePasteboard(objc.ID(objc.GetClass("NSPasteboard")).Send(objc.RegisterName("generalPasteboard")))
 	if board == 0 {
-		return errPasteboardUnavailable
+		return true, ErrClipboardUnavailable
 	}
 	var before relayDocument
 	var haveBefore, sent bool
@@ -88,7 +98,7 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 			return ErrSecureInput
 		}
 		if !board.owns(finalPasteTransaction.pending.count, finalPasteTransaction.pending.lease) {
-			return errPasteboardChanged
+			return ErrClipboardChanged
 		}
 		sent = true
 		api.eventPostToPID(state.processID, events[0])
@@ -96,15 +106,25 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 		return nil
 	})
 	if !sent {
-		return err
+		if state.ownedText && !state.unicodeText && errors.Is(err, ErrClipboardSnapshotUnavailable) {
+			// The borrow stopped before replacing the clipboard. Only a field
+			// with positive editor evidence can receive a direct text event.
+			// The captured window, selection and delivery guard still apply.
+			if validatePasteElement(api, state.element) != nil {
+				return true, err
+			}
+			// The caller must skip copy-on-completion for this clipboard.
+			return true, insertUnicodeText(api, state, text, check)
+		}
+		return true, err
 	}
 	if haveBefore {
 		after, ok := pasteReadback(api, state)
 		if ok && before.value != after.value && relayReplacementValueMatches(before, after, utf16.Encode([]rune(text))) {
-			return err
+			return true, err
 		}
 	}
-	return errors.Join(ErrSentUnverified, ErrInsertionUnconfirmed, err)
+	return true, errors.Join(ErrSentUnverified, ErrInsertionUnconfirmed, err)
 }
 
 func pasteReadback(api *nativeAPI, state snapshot) (relayDocument, bool) {
@@ -148,11 +168,11 @@ func (b nativePasteboard) readItems() ([]pasteboardItem, error) {
 	// a file. Reject these types before asking any provider to materialize data.
 	promiseTypes := objc.ID(objc.GetClass("NSFilePromiseReceiver")).Send(objc.RegisterName("readableDraggedTypes"))
 	if promiseTypes != 0 && objc.ID(b).Send(objc.RegisterName("availableTypeFromArray:"), promiseTypes) != 0 {
-		return nil, errPasteboardUnavailable
+		return nil, ErrClipboardUnavailable
 	}
 	objects := objc.ID(b).Send(objc.RegisterName("pasteboardItems"))
 	if objects == 0 {
-		return nil, errPasteboardUnavailable
+		return nil, ErrClipboardUnavailable
 	}
 	count := objc.Send[int](objects, objc.RegisterName("count"))
 	items := make([]pasteboardItem, 0, count)
@@ -161,7 +181,7 @@ func (b nativePasteboard) readItems() ([]pasteboardItem, error) {
 		types := object.Send(objc.RegisterName("types"))
 		typeCount := objc.Send[int](types, objc.RegisterName("count"))
 		if typeCount == 0 {
-			return nil, errPasteboardUnavailable
+			return nil, ErrClipboardUnavailable
 		}
 		item := make(pasteboardItem, 0, typeCount)
 		for j := 0; j < typeCount; j++ {
@@ -169,7 +189,7 @@ func (b nativePasteboard) readItems() ([]pasteboardItem, error) {
 			name := cstrings.NSStringToString(kind)
 			data := object.Send(objc.RegisterName("dataForType:"), kind)
 			if name == "" || data == 0 {
-				return nil, errPasteboardUnavailable
+				return nil, ErrClipboardUnavailable
 			}
 			item = append(item, pasteboardFlavor{kind: name, data: bytes.Clone(pasteboardData(data))})
 		}
@@ -201,12 +221,12 @@ func (b nativePasteboard) replace(expected int, items []pasteboardItem) (int, er
 	// Construct every item before changing ownership, including during restore.
 	objects := objc.ID(objc.GetClass("NSMutableArray")).Send(objc.RegisterName("arrayWithCapacity:"), len(items))
 	if objects == 0 {
-		return expected, errPasteboardUnavailable
+		return expected, ErrClipboardUnavailable
 	}
 	for _, item := range items {
 		object := objc.ID(objc.GetClass("NSPasteboardItem")).Send(objc.RegisterName("new"))
 		if object == 0 {
-			return expected, errPasteboardUnavailable
+			return expected, ErrClipboardUnavailable
 		}
 		err := fillPasteboardItem(object, item)
 		if err == nil {
@@ -218,21 +238,21 @@ func (b nativePasteboard) replace(expected int, items []pasteboardItem) (int, er
 		}
 	}
 	if b.changeCount() != expected {
-		return expected, errPasteboardChanged
+		return expected, ErrClipboardChanged
 	}
 	count := objc.Send[int](objc.ID(b), objc.RegisterName("clearContents"))
 	if count != expected+1 || b.changeCount() != count {
-		return expected, errPasteboardChanged
+		return expected, ErrClipboardChanged
 	}
 	if len(items) == 0 {
 		return count, nil
 	}
 	if !objc.Send[bool](objc.ID(b), objc.RegisterName("writeObjects:"), objects) {
-		return count, errPasteboardUnavailable
+		return count, ErrClipboardUnavailable
 	}
 	after := b.changeCount()
 	if after != count && after != count+1 {
-		return expected, errPasteboardChanged
+		return expected, ErrClipboardChanged
 	}
 	return after, nil
 }
@@ -244,7 +264,7 @@ func fillPasteboardItem(object objc.ID, item pasteboardItem) error {
 		data := dataClass.Send(objc.RegisterName("dataWithBytes:length:"), unsafe.SliceData(flavor.data), len(flavor.data))
 		runtime.KeepAlive(flavor.data)
 		if kind == 0 || data == 0 || !objc.Send[bool](object, objc.RegisterName("setData:forType:"), data, kind) {
-			return errPasteboardUnavailable
+			return ErrClipboardUnavailable
 		}
 	}
 	return nil
@@ -415,11 +435,11 @@ func pasteFocusedWindow(api *nativeAPI, pid int32, element uintptr, timeout time
 	if reported != 0 {
 		defer api.cfRelease(reported)
 		if api.cfEqual(reported, window) == 0 {
-			err = ErrTargetChanged
+			err = ErrFocusedWindowChanged
 		}
 	}
 	if err == nil && reported == 0 && !hasWindowAncestor(api, element, window) {
-		err = ErrTargetChanged
+		err = ErrFocusedWindowChanged
 	}
 	if err != nil {
 		api.cfRelease(window)

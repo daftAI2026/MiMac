@@ -180,7 +180,7 @@ func TestPasteFilePromiseIsNeverReplaced(t *testing.T) {
 		posts++
 		return nil
 	})
-	if !errors.Is(err, errPasteboardUnavailable) || posts != 0 || board.changeCount() != before {
+	if !errors.Is(err, ErrClipboardSnapshotUnavailable) || posts != 0 || board.changeCount() != before {
 		t.Fatalf("promise borrow result=%v, posts=%d, generation=%d (want %d)", err, posts, board.changeCount(), before)
 	}
 }

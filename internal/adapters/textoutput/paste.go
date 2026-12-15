@@ -17,9 +17,10 @@ const (
 )
 
 var (
-	errPasteboardChanged      = errors.New("textoutput: pasteboard changed")
-	errPasteboardUnavailable  = errors.New("textoutput: pasteboard unavailable")
-	ErrClipboardRestoreFailed = errors.New("textoutput: clipboard restore failed")
+	ErrClipboardChanged             = errors.New("textoutput: pasteboard changed")
+	ErrClipboardUnavailable         = errors.New("textoutput: pasteboard unavailable")
+	ErrClipboardSnapshotUnavailable = errors.New("textoutput: cannot preserve the current pasteboard")
+	ErrClipboardRestoreFailed       = errors.New("textoutput: clipboard restore failed")
 )
 
 type pasteboardFlavor struct {
@@ -75,7 +76,7 @@ func (p *pasteTransaction) run(board pasteboard, text string, keep bool, check f
 	}}
 	owned, err := board.replace(before, payload)
 	if err != nil {
-		if owned != before && !errors.Is(err, errPasteboardChanged) {
+		if owned != before && !errors.Is(err, ErrClipboardChanged) {
 			p.pending = &pasteRestore{count: owned, items: original}
 		}
 		return errors.Join(err, p.restore(board))
@@ -85,7 +86,7 @@ func (p *pasteTransaction) run(board pasteboard, text string, keep bool, check f
 		return errors.Join(err, p.restore(board))
 	}
 	if !board.owns(owned, lease) {
-		return errors.Join(errPasteboardChanged, p.restore(board))
+		return errors.Join(ErrClipboardChanged, p.restore(board))
 	}
 
 	if err := post(); err != nil {
@@ -114,11 +115,11 @@ func (p *pasteTransaction) borrow(board pasteboard) (int, []pasteboardItem, erro
 	}
 	before := board.changeCount()
 	items, err := board.readItems()
-	if err != nil {
-		return 0, nil, err
-	}
 	if board.changeCount() != before {
-		return 0, nil, errPasteboardChanged
+		return 0, nil, ErrClipboardChanged
+	}
+	if err != nil {
+		return 0, nil, errors.Join(ErrClipboardSnapshotUnavailable, err)
 	}
 	return before, items, nil
 }
@@ -133,10 +134,10 @@ func (p *pasteTransaction) restore(board pasteboard) error {
 		return nil
 	}
 	if pending.lease != "" && !board.owns(pending.count, pending.lease) {
-		return errors.Join(ErrClipboardRestoreFailed, errPasteboardUnavailable)
+		return errors.Join(ErrClipboardRestoreFailed, ErrClipboardUnavailable)
 	}
 	count, err := board.replace(pending.count, pending.items)
-	if errors.Is(err, errPasteboardChanged) {
+	if errors.Is(err, ErrClipboardChanged) {
 		p.pending = nil
 		return nil
 	}

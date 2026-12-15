@@ -1,5 +1,5 @@
 // [INPUT] Release-bound transcript targets and final recognition text.
-// [OUTPUT] Owned final-focus capture and single-use output delivery.
+// [OUTPUT] Renderer preparation lifetime, final-focus capture, and single-use delivery.
 // [POS] Host handoff to the text-output adapter.
 package main
 
@@ -255,9 +255,11 @@ func bindFinalTranscriptTarget(target transcriptTarget, text string) {
 	if d.consumed || d.capture == nil {
 		return
 	}
+	// End key-down preparation before binding the final focus. A pending
+	// preparation must stop issuing renderer requests during delivery.
+	d.releasePreparation()
 	captured, err := d.capture()
 	d.capture = nil
-	d.releasePreparation()
 	if err == nil && captured == nil {
 		err = textoutput.ErrNoInsertionTarget
 	}

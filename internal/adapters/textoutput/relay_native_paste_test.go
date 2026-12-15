@@ -98,7 +98,7 @@ func TestDictationRelayNativePasteFixture(t *testing.T) {
 		}
 		if samePasteboardItems(items, initial) || samePasteboardItems(items, newCopy) {
 			count, err := board.replace(currentCount, before)
-			if errors.Is(err, errPasteboardChanged) {
+			if errors.Is(err, ErrClipboardChanged) {
 				return // A later owner remains in control.
 			}
 			if err != nil {

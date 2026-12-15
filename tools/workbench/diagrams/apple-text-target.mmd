@@ -1,7 +1,7 @@
 flowchart TD
     press["按下听写"] --> audio["按会话开始收音与识别"]
     press -.-> prepare["听写首轮可按原进程和窗口一次准备渲染树"]
-    prepare --> pendingTarget["共享 target handoff 暂存本次准备"]
+    prepare --> pendingTarget["共享 target handoff 暂存本次准备；定稿绑定前取消未完成的准备"]
     pendingTarget -->|Prepare 绑定同一 SessionToken| tokenLease["按 token 保留 target lease"]
     press -.->|新按键仅替换未绑定 pending；已绑定 token 的记录状态独立保留| pendingTarget
     audio --> preview["按会话更新临时字幕"]
@@ -14,8 +14,12 @@ flowchart TD
     capture --> tokenLease
     tokenLease -->|finishAudioPress 核对 token 仍在当前 draining 会话| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
     deliver -->|原生路由可用| insert["复核字段与选区；一次原生写入"]
+    deliver -->|标记范围可读、无 AX 文本替换且可用完整事件| unicode
     deliver -->|自有正文且 AX 无可用写入；允许通过围栏的前台容器| paste["串行借用可完整还原的剪贴板；写入纯文本和租约"]
-    paste -->|无法完整物化或存在文件承诺| pending
+    paste -->|借用前无法保存原剪贴板| unicode["同一可写字段可用一次完整 Unicode 事件；原剪贴板保持原所有者"]
+    unicode -->|事件准备阶段无法保留正文且剪贴板可借用| paste
+    unicode -->|缺少编辑证据、无可用传输或守卫失效| pending
+    unicode -->|已发；复核实际出字| receipt
     paste -->|直接定稿复核焦点、非安全输入、Post Event 与租约| post["向同一 PID 发送一次 Cmd+V"]
     post -->|有界等待| restore["按同代次与租约还原；逐项校验原字节，用户新复制优先"]
     restore -->|后继已排队且仍持有租约| paste

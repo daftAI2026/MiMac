@@ -22,12 +22,18 @@ var (
 	ErrPermissionDenied          = errors.New("textoutput: accessibility permission is unavailable")
 	ErrPostEventPermissionDenied = fmt.Errorf("%w (Post Event)", ErrPermissionDenied)
 	ErrUnsupportedText           = errors.New("textoutput: event input does not support control characters or line separators")
+	ErrEventCreation             = errors.New("textoutput: could not create a native keyboard event")
+	ErrNativeUnavailable         = errors.New("textoutput: native text output is unavailable")
+	ErrNativeAX                  = errors.New("textoutput: native accessibility request failed")
 	ErrEventPayload              = errors.New("textoutput: native text event did not retain the complete payload")
 	ErrNoFrontmostApp            = errors.New("textoutput: no frontmost application")
 	ErrNoFocusedElement          = errors.New("textoutput: no focused accessibility element")
 	ErrNotEditable               = errors.New("textoutput: focused element is not editable")
 	ErrSecureInput               = errors.New("textoutput: secure input is active")
 	ErrTargetChanged             = errors.New("textoutput: captured target or selection changed")
+	ErrFocusedElementChanged     = fmt.Errorf("%w: focused element changed", ErrTargetChanged)
+	ErrFocusedWindowChanged      = fmt.Errorf("%w: focused window changed", ErrTargetChanged)
+	ErrSelectionChanged          = fmt.Errorf("%w: selected range changed", ErrTargetChanged)
 	ErrInvalidTarget             = errors.New("textoutput: invalid accessibility target")
 	ErrInvalidUTF8               = errors.New("textoutput: text is not valid UTF-8")
 	ErrNUL                       = errors.New("textoutput: text contains NUL")
@@ -171,7 +177,7 @@ func (t *Target) Insert(text string) error {
 }
 
 type pasteNative interface {
-	paste(snapshot, string, bool, func() bool) error
+	paste(snapshot, string, bool, func() bool) (clipboardHandled bool, err error)
 }
 
 func (t *Target) insertFinal(text string, keep bool) (bool, error) {
@@ -208,7 +214,7 @@ func (t *Target) insertFinalGuarded(text string, keep bool, allowed func() bool)
 		if !ok {
 			return true, ErrUnsupportedTarget
 		}
-		return true, paster.paste(t.snapshot, text, keep, allowed)
+		return paster.paste(t.snapshot, text, keep, allowed)
 	}
 	if err := t.native.insert(t.snapshot, text); err != nil {
 		return false, fmt.Errorf("textoutput: insert final text: %w", err)

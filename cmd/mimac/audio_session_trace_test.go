@@ -134,8 +134,33 @@ func TestDictationOutputTraceRedactsUnknownDeliveryError(t *testing.T) {
 		result: dictationOutputTraceFailed, status: dictation.BlockedBeforeSend,
 		attempted: true, errorCode: dictationOutputErrorCode(unknown),
 	})
-	if !strings.Contains(line, "stage=delivery") || !strings.Contains(line, "delivery_error=unknown") || strings.Contains(line, "private target text") {
+	if !strings.Contains(line, "stage=delivery") || !strings.Contains(line, "delivery_error=delivery_failed") || strings.Contains(line, "private target text") {
 		t.Fatalf("trace exposed or lost the fixed error code: %q", line)
+	}
+}
+
+func TestDictationOutputErrorCodesIdentifyDeliveryFailures(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{textoutput.ErrPostEventPermissionDenied, "post_event_permission_denied"},
+		{errors.Join(textoutput.ErrNoInsertionTarget, textoutput.ErrFocusedElementChanged), "focused_element_changed"},
+		{textoutput.ErrFocusedWindowChanged, "focused_window_changed"},
+		{textoutput.ErrSelectionChanged, "selection_changed"},
+		{textoutput.ErrEventCreation, "event_creation_failed"},
+		{textoutput.ErrNativeAX, "native_ax_failed"},
+		{textoutput.ErrNativeUnavailable, "native_unavailable"},
+		{textoutput.ErrClipboardChanged, "clipboard_changed"},
+		{textoutput.ErrClipboardUnavailable, "clipboard_unavailable"},
+		{errors.Join(textoutput.ErrClipboardSnapshotUnavailable, textoutput.ErrClipboardUnavailable), "clipboard_snapshot_unavailable"},
+		{errors.Join(textoutput.ErrClipboardRestoreFailed, textoutput.ErrClipboardUnavailable), "clipboard_restore_failed"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			if got := dictationOutputErrorCode(fmt.Errorf("private data: %w", tc.err)); got != tc.code {
+				t.Fatalf("delivery error code = %q, want %q", got, tc.code)
+			}
+		})
 	}
 }
 

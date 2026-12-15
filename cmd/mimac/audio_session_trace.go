@@ -181,20 +181,36 @@ func dictationOutputErrorCode(err error) string {
 		return "no_focused_element"
 	case errors.Is(err, textoutput.ErrSecureInput):
 		return "secure_input"
+	case errors.Is(err, textoutput.ErrPostEventPermissionDenied):
+		return "post_event_permission_denied"
 	case errors.Is(err, textoutput.ErrPermissionDenied):
 		return "permission_denied"
+	case errors.Is(err, textoutput.ErrFocusedElementChanged):
+		return "focused_element_changed"
+	case errors.Is(err, textoutput.ErrFocusedWindowChanged):
+		return "focused_window_changed"
+	case errors.Is(err, textoutput.ErrSelectionChanged):
+		return "selection_changed"
 	case errors.Is(err, textoutput.ErrTargetChanged):
 		return "target_changed"
 	case errors.Is(err, textoutput.ErrNotEditable):
 		return "not_editable"
 	case errors.Is(err, textoutput.ErrUnsupportedText):
 		return "unsupported_text"
+	case errors.Is(err, textoutput.ErrEventCreation):
+		return "event_creation_failed"
 	case errors.Is(err, textoutput.ErrEventPayload):
 		return "event_payload"
 	case errors.Is(err, textoutput.ErrNoInsertionTarget):
 		return "no_insertion_target"
 	case errors.Is(err, textoutput.ErrClipboardRestoreFailed):
 		return "clipboard_restore_failed"
+	case errors.Is(err, textoutput.ErrClipboardChanged):
+		return "clipboard_changed"
+	case errors.Is(err, textoutput.ErrClipboardSnapshotUnavailable):
+		return "clipboard_snapshot_unavailable"
+	case errors.Is(err, textoutput.ErrClipboardUnavailable):
+		return "clipboard_unavailable"
 	case errors.Is(err, textoutput.ErrSentUnverified):
 		return "sent_unverified"
 	case errors.Is(err, textoutput.ErrInsertionUnconfirmed):
@@ -215,8 +231,16 @@ func dictationOutputErrorCode(err error) string {
 		return "target_closed"
 	case errors.Is(err, textoutput.ErrAlreadySubmitted):
 		return "already_submitted"
+	case errors.Is(err, textoutput.ErrNativeAX):
+		return "native_ax_failed"
+	case errors.Is(err, textoutput.ErrNativeUnavailable):
+		return "native_unavailable"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
 	default:
-		return "unknown"
+		return "delivery_failed"
 	}
 }
 

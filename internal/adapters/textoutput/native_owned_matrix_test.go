@@ -68,7 +68,7 @@ func seedMatrixPasteboard(t *testing.T) (nativePasteboard, []pasteboardItem) {
 			return // Another copy or a failed restore owns the clipboard.
 		}
 		if _, err = board.replace(count, before); err != nil {
-			if !errors.Is(err, errPasteboardChanged) {
+			if !errors.Is(err, ErrClipboardChanged) {
 				t.Errorf("restore clipboard at cleanup: %v", err)
 			}
 			return

@@ -104,8 +104,8 @@ func TestIMECaptureBindsFinalLeaseAfterLongPress(t *testing.T) {
 	}
 }
 
-func (n *imeLeaseNative) paste(s snapshot, text string, _ bool, _ func() bool) error {
-	return n.insert(s, text)
+func (n *imeLeaseNative) paste(s snapshot, text string, _ bool, _ func() bool) (bool, error) {
+	return true, n.insert(s, text)
 }
 
 func TestIMECaptureDeliversWithoutAXSelection(t *testing.T) {

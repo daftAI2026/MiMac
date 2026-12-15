@@ -30,7 +30,7 @@ func (b *pasteBoardFixture) readItems() ([]pasteboardItem, error) {
 
 func (b *pasteBoardFixture) replace(expected int, items []pasteboardItem) (int, error) {
 	if expected != b.count {
-		return expected, errPasteboardChanged
+		return expected, ErrClipboardChanged
 	}
 	b.count++
 	b.items = items
@@ -71,8 +71,9 @@ func TestPasteTransaction(t *testing.T) {
 		{name: "password before snapshot", initialErr: ErrSecureInput, wantErr: ErrSecureInput, wantLog: []string{"check"}},
 		{name: "final PID moved before key pair", postErr: ErrTargetChanged, wantErr: ErrTargetChanged, wantLog: []string{"check", "snapshot", "write", "check", "post", "write", "snapshot"}},
 		{name: "password after write", focusError: ErrSecureInput, wantErr: ErrSecureInput, wantLog: []string{"check", "snapshot", "write", "check", "write", "snapshot"}},
-		{name: "unavailable flavor", snapshotErr: errPasteboardUnavailable, wantErr: errPasteboardUnavailable, wantLog: []string{"check", "snapshot"}},
-		{name: "user copy during snapshot", driftOnRead: true, wantErr: errPasteboardChanged, wantLog: []string{"check", "snapshot"}},
+		{name: "unavailable flavor", snapshotErr: ErrClipboardUnavailable, wantErr: ErrClipboardSnapshotUnavailable, wantLog: []string{"check", "snapshot"}},
+		{name: "user copy during snapshot", driftOnRead: true, wantErr: ErrClipboardChanged, wantLog: []string{"check", "snapshot"}},
+		{name: "user copy during unavailable snapshot", driftOnRead: true, snapshotErr: ErrClipboardUnavailable, wantErr: ErrClipboardChanged, wantLog: []string{"check", "snapshot"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			board := &pasteBoardFixture{count: 4, items: original, err: tc.snapshotErr}
@@ -270,9 +271,9 @@ func (f *pasteTargetFixture) insert(snapshot, string) error {
 	return f.axErr
 }
 
-func (f *pasteTargetFixture) paste(_ snapshot, _ string, _ bool, _ func() bool) error {
+func (f *pasteTargetFixture) paste(_ snapshot, _ string, _ bool, _ func() bool) (bool, error) {
 	f.pasteCalls++
-	return f.focusErr
+	return true, f.focusErr
 }
 
 func TestPasteFinalTargetChoosesOneTransport(t *testing.T) {

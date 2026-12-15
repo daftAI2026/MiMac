@@ -17,7 +17,12 @@ import (
 
 func TestDirectDictationDeliversOnceAtCurrentFocus(t *testing.T) {
 	origin, dest := &transcriptTargetTestStub{}, &transcriptTargetTestStub{}
-	d := &directTranscript{preparation: origin, capture: func() (transcriptTarget, error) { return dest, nil }}
+	d := &directTranscript{preparation: origin, capture: func() (transcriptTarget, error) {
+		if origin.closeCalls.Load() != 1 {
+			t.Fatal("renderer preparation overlapped the final target capture")
+		}
+		return dest, nil
+	}}
 	if err := d.Insert(""); err != nil {
 		t.Fatal(err)
 	}

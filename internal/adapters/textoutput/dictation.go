@@ -438,8 +438,8 @@ func (d *DictationTarget) Insert(text string) error {
 	return err
 }
 
-// InsertFinal consumes this target once. If a paste transaction handled the
-// clipboard, the caller should skip any separate copy-on-completion write.
+// InsertFinal consumes this target once. If delivery settled the clipboard
+// decision, the caller should skip any separate copy-on-completion write.
 func (d *DictationTarget) InsertFinal(text string, keep bool) (clipboardHandled bool, err error) {
 	if text == "" {
 		return false, nil
@@ -466,7 +466,7 @@ func (d *DictationTarget) InsertFinal(text string, keep bool) (clipboardHandled 
 		return false, nil
 	}
 	if errors.Is(err, ErrTargetChanged) && !errors.Is(err, ErrInsertionUnconfirmed) && !errors.Is(err, ErrClipboardRestoreFailed) {
-		return handled, ErrNoInsertionTarget
+		return handled, errors.Join(ErrNoInsertionTarget, err)
 	}
 	return handled, err
 }

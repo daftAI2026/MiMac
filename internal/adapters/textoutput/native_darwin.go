@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -236,8 +235,9 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 			return snapshot{}, err
 		}
 		if state.ownedText && state.unicodeText {
-			// Marker-only editors have no usable AX replacement operation.
-			state.unicodeText, state.pasteText = false, true
+			// A marker-only editor can take one whole Unicode event. The
+			// owned route can also paste text the event cannot represent.
+			state.pasteText = true
 		}
 	}
 	releaseMarker := true
@@ -330,7 +330,7 @@ func prepareRendererForFrontmostWindow(ctx context.Context, api *nativeAPI, pid 
 		if !matches {
 			return ErrTargetChanged
 		}
-		return nil
+		return ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
@@ -511,7 +511,7 @@ func (systemNative) insert(state snapshot, text string) error {
 		return ErrPermissionDenied
 	}
 	if state.unicodeText {
-		return insertUnicodeText(api, state, text)
+		return insertUnicodeText(api, state, text, func() error { return confirmSnapshot(api, state) })
 	}
 	if state.marker != 0 {
 		if !state.verifyAX {
@@ -610,7 +610,7 @@ func loadNativeAPI() (*nativeAPI, error) {
 				for _, loaded := range handles {
 					_ = purego.Dlclose(loaded)
 				}
-				nativeRuntime.err = fmt.Errorf("textoutput: load framework %s: %w", path, err)
+				nativeRuntime.err = fmt.Errorf("%w: load framework %s: %w", ErrNativeUnavailable, path, err)
 				return
 			}
 			handles = append(handles, handle)
@@ -675,7 +675,7 @@ func loadNativeAPI() (*nativeAPI, error) {
 				for _, loaded := range handles {
 					_ = purego.Dlclose(loaded)
 				}
-				nativeRuntime.err = fmt.Errorf("textoutput: resolve %s: %w", binding.symbol, err)
+				nativeRuntime.err = fmt.Errorf("%w: resolve %s: %w", ErrNativeUnavailable, binding.symbol, err)
 				return
 			}
 			purego.RegisterFunc(binding.dst, address)
@@ -698,14 +698,14 @@ func loadNativeAPI() (*nativeAPI, error) {
 				for _, loaded := range handles {
 					_ = purego.Dlclose(loaded)
 				}
-				nativeRuntime.err = fmt.Errorf("textoutput: resolve %s: %w", binding.symbol, err)
+				nativeRuntime.err = fmt.Errorf("%w: resolve %s: %w", ErrNativeUnavailable, binding.symbol, err)
 				return
 			}
 			if address == 0 {
 				for _, loaded := range handles {
 					_ = purego.Dlclose(loaded)
 				}
-				nativeRuntime.err = fmt.Errorf("textoutput: resolve %s: null symbol address", binding.symbol)
+				nativeRuntime.err = fmt.Errorf("%w: resolve %s: null symbol address", ErrNativeUnavailable, binding.symbol)
 				return
 			}
 			if binding.dereference {
@@ -719,7 +719,7 @@ func loadNativeAPI() (*nativeAPI, error) {
 			for _, loaded := range handles {
 				_ = purego.Dlclose(loaded)
 			}
-			nativeRuntime.err = errors.New("textoutput: Accessibility prompt constants are unavailable")
+			nativeRuntime.err = fmt.Errorf("%w: missing accessibility prompt constants", ErrNativeUnavailable)
 			return
 		}
 		nativeRuntime.api = api
@@ -732,26 +732,29 @@ func loadNativeAPI() (*nativeAPI, error) {
 
 func (api *nativeAPI) makeString(value string) (uintptr, error) {
 	if value == "" || strings.IndexByte(value, 0) >= 0 {
-		return 0, errors.New("textoutput: invalid native attribute name")
+		return 0, fmt.Errorf("%w: invalid native attribute name", ErrInvalidTarget)
 	}
 	bytes := append([]byte(value), 0)
 	result := api.cfStringCreateCString(0, &bytes[0], cfStringEncodingUTF8)
 	runtime.KeepAlive(bytes)
 	if result == 0 {
-		return 0, errors.New("textoutput: create native attribute name failed")
+		return 0, fmt.Errorf("%w: create native attribute name", ErrNativeUnavailable)
 	}
 	return result, nil
 }
 
 func (api *nativeAPI) makeUTF8String(value string) (uintptr, error) {
-	bytes := []byte(value)
-	if len(bytes) == 0 || !utf8.ValidString(value) || strings.IndexByte(value, 0) >= 0 || len(bytes) > MaxTextBytes {
-		return 0, errors.New("textoutput: invalid native text")
+	if err := validateText(value); err != nil {
+		return 0, err
 	}
+	if value == "" {
+		return 0, ErrInvalidTarget
+	}
+	bytes := []byte(value)
 	result := api.cfStringCreateBytes(0, &bytes[0], int64(len(bytes)), cfStringEncodingUTF8, 0)
 	runtime.KeepAlive(bytes)
 	if result == 0 {
-		return 0, errors.New("textoutput: create native text failed")
+		return 0, fmt.Errorf("%w: create native text", ErrNativeUnavailable)
 	}
 	return result, nil
 }
@@ -1065,7 +1068,7 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		api.cfRelease(selection)
 	}
 	if !sameSelection {
-		return ErrTargetChanged
+		return ErrSelectionChanged
 	}
 	if expected.marker != 0 {
 		marker, err := api.requiredAttribute(element, "AXSelectedTextMarkerRange")
@@ -1075,7 +1078,7 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		sameMarker := api.cfEqual(marker, expected.marker) != 0
 		api.cfRelease(marker)
 		if !sameMarker {
-			return ErrTargetChanged
+			return ErrSelectionChanged
 		}
 	}
 	if expected.requireEmptyField {
@@ -1092,7 +1095,7 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		sameWindow := api.cfEqual(window, expected.window) != 0
 		api.cfRelease(window)
 		if !sameWindow {
-			return ErrTargetChanged
+			return ErrFocusedWindowChanged
 		}
 		if err := api.secureState(element); err != nil {
 			return err
@@ -1133,7 +1136,7 @@ func focusedSnapshotElement(api *nativeAPI, expected snapshot, timeout time.Dura
 	}
 	if pid != expected.processID || api.cfEqual(element, expected.element) == 0 {
 		api.cfRelease(element)
-		return 0, ErrTargetChanged
+		return 0, ErrFocusedElementChanged
 	}
 	if err := setElementAXTimeout(api, element, timeout); err != nil {
 		api.cfRelease(element)
@@ -1148,16 +1151,16 @@ func frontmostProcessID() (int32, error) {
 	poolClass := objc.GetClass("NSAutoreleasePool")
 	workspaceClass := objc.GetClass("NSWorkspace")
 	if poolClass == 0 || workspaceClass == 0 {
-		return 0, errors.New("textoutput: AppKit frontmost-process API unavailable")
+		return 0, fmt.Errorf("%w: AppKit frontmost-process API", ErrNativeUnavailable)
 	}
 	pool := objc.ID(poolClass).Send(objc.RegisterName("alloc")).Send(objc.RegisterName("init"))
 	if pool == 0 {
-		return 0, errors.New("textoutput: create AppKit autorelease pool failed")
+		return 0, fmt.Errorf("%w: create AppKit autorelease pool", ErrNativeUnavailable)
 	}
 	defer pool.Send(objc.RegisterName("drain"))
 	workspace := objc.ID(workspaceClass).Send(objc.RegisterName("sharedWorkspace"))
 	if workspace == 0 {
-		return 0, errors.New("textoutput: read NSWorkspace failed")
+		return 0, fmt.Errorf("%w: read NSWorkspace", ErrNativeUnavailable)
 	}
 	application := objc.ID(workspace).Send(objc.RegisterName("frontmostApplication"))
 	if application == 0 {
@@ -1171,7 +1174,7 @@ func frontmostProcessID() (int32, error) {
 }
 
 func nativeAXError(operation string, code int32) error {
-	cause := fmt.Errorf("textoutput: AX %s failed with error %d", operation, code)
+	cause := fmt.Errorf("%w: %s (%d)", ErrNativeAX, operation, code)
 	if code == axErrorAPIDisabled {
 		cause = fmt.Errorf("%w: Accessibility API disabled during %s", ErrPermissionDenied, operation)
 	}

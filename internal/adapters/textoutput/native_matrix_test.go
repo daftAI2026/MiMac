@@ -356,6 +356,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				command(t, "reset", kind)
 				waitForMatrixDOMFocus(t, int32(pid), kind)
 				board, initial := seedMatrixPasteboard(t)
+				generation := board.changeCount()
 				target, err := CaptureOwnedDeliveryTarget()
 				if err != nil {
 					t.Fatal(err)
@@ -363,7 +364,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				defer target.Close()
 				handled, err := target.InsertFinal(matrixText, false)
 				status := DictationDeliveryStatus(err)
-				if !handled || (status != DeliveryConfirmedInserted && status != DeliverySentUnverified) {
+				if handled || (status != DeliveryConfirmedInserted && status != DeliverySentUnverified) {
 					t.Fatalf("owned browser final delivery=%s, clipboard=%t: %v", status, handled, err)
 				}
 				want := matrixValue(kind, matrixText)
@@ -373,14 +374,17 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 					time.Sleep(20 * time.Millisecond)
 					final = command(t, "snapshot", kind)
 				}
-				if final.value(kind) != want || final.Web["pasteCount"] != "1" ||
+				if final.value(kind) != want || final.Web["pasteCount"] != "0" ||
 					final.Web["enterCount"] != "0" || final.Other != "untouched" {
 					t.Fatalf("owned browser delivery=%s, focus=%q, paste events=%s, baseline retained=%t, stale clipboard pasted=%t, final bytes=%d (want %d)",
 						status, final.Web["focused"], final.Web["pasteCount"], final.value(kind) == matrixValue(kind, "old"),
 						strings.Contains(final.value(kind), "matrix original"), len(final.value(kind)), len(want))
 				}
 				assertMatrixClipboard(t, board, initial)
-				t.Logf("exact browser replacement, 1 paste, clipboard restored, adapter receipt=%s", status)
+				if board.changeCount() != generation {
+					t.Fatal("whole-text delivery changed the clipboard generation")
+				}
+				t.Logf("exact browser replacement, 0 pastes, clipboard untouched, adapter receipt=%s", status)
 			})
 		}
 
