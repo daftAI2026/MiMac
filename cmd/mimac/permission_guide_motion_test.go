@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"image"
 	"image/color"
 	"math"
@@ -252,28 +253,55 @@ func TestPermissionGuideAnchorUpdatesDoNotStartAnotherFlight(t *testing.T) {
 	}
 }
 
-func TestPermissionFileOfferUsesReadyStateBeforeNativePrefetch(t *testing.T) {
+func TestPermissionFilePublicationPrecedesMacOSPrefetchOncePerGesture(t *testing.T) {
 	file, err := transfer.FileData("/Applications/Test App.app")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []permissionGuideID{permissionGuideInput, permissionGuidePostEvent} {
 		t.Run(permissionGuideIDString(id), func(t *testing.T) {
-			if offer := permissionGuideFileOffer(id, file, false); len(offer.Formats()) != 0 {
-				t.Fatalf("repair or page verification pending: published formats %v", offer.Formats())
+			calls := 0
+			mouseDown := true
+			preparedWhileDragging := false
+			offer := permissionGuideFileOffer(id, file.Snapshot(), func() error {
+				calls++
+				preparedWhileDragging = mouseDown
+				return nil
+			}).Snapshot()
+			if calls != 1 || !preparedWhileDragging {
+				t.Fatalf("native drag threshold did not prepare once before publication: calls=%d while-down=%t", calls, preparedWhileDragging)
 			}
-			offer := permissionGuideFileOffer(id, file, true).Snapshot()
-			// AppKit and Settings can ask for either representation more than once.
+
+			// System Settings may prefetch FileList while the native drag is
+			// still tracking and before the user releases the mouse button.
 			for _, format := range []transfer.Format{transfer.FileList, transfer.URIList, transfer.FileList} {
 				got, err := offer.Read(format)
 				want, wantErr := file.Read(format)
-				if err != nil || wantErr != nil || string(got) != string(want) {
-					t.Fatalf("prefetch changed the prepared URL for %v", format)
+				if err != nil || wantErr != nil || string(got) != string(want) || calls != 1 {
+					t.Fatalf("prefetch changed the URL or repeated preparation for %v (calls=%d)", format, calls)
 				}
+			}
+			mouseDown = false
+			if calls != 1 {
+				t.Fatalf("mouse-up repeated preparation (calls=%d)", calls)
 			}
 		})
 	}
-	if offer := permissionGuideFileOffer(permissionGuideBluetooth, file, true); len(offer.Formats()) != 0 {
-		t.Fatalf("Bluetooth unexpectedly offered a registration file: %v", offer.Formats())
+}
+
+func TestFailedRegistrationDoesNotPublishFileToSettings(t *testing.T) {
+	file, err := transfer.FileData("/Applications/Test App.app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []permissionGuideID{permissionGuideInput, permissionGuidePostEvent} {
+		calls := 0
+		offer := permissionGuideFileOffer(id, file, func() error {
+			calls++
+			return context.DeadlineExceeded
+		})
+		if calls != 1 || len(offer.Formats()) != 0 {
+			t.Fatalf("id %v: calls %d, published formats %v", id, calls, offer.Formats())
+		}
 	}
 }

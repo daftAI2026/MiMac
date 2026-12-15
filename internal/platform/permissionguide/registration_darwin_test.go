@@ -99,7 +99,7 @@ func TestRepeatedIdenticalListenMismatchObservationsDoNotOverflow(t *testing.T) 
 
 	for _, count := range []int{33, 64} {
 		t.Run(fmt.Sprintf("%d observations", count), func(t *testing.T) {
-			proof := &RegistrationRepairProof{}
+			proof := &DragRegistrationProof{}
 			watcher := &registrationLogWatcher{evidence: make(chan RegistrationEvidence, 1), done: make(chan struct{})}
 			firstAt := probeStarted.Add(-time.Duration(count/2) * time.Millisecond)
 			for i := 0; i < count; i++ {
@@ -155,7 +155,7 @@ func TestListenRegistrationWatcherStillInvalidatesAmbiguousOrChangedEvidence(t *
 		{name: "current-code write", message: "Update Access Record: kTCCServiceListenEvent for " + bundle + " to Allowed (System Set) (v1)\n\tCodeReq: cdhash H\"" + current + "\"", wantWrite: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			proof := &RegistrationRepairProof{}
+			proof := &DragRegistrationProof{}
 			watcher := &registrationLogWatcher{evidence: make(chan RegistrationEvidence, 1), done: make(chan struct{})}
 			if test.seed && !watcher.observeRegistrationEvidence(proof, first) {
 				t.Fatal("initial exact mismatch was rejected")
@@ -186,5 +186,32 @@ func TestRegistrationResetWaitsForCommandReceipt(t *testing.T) {
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("cancelled system command was not identified as a deadline: %v", err)
+	}
+}
+
+func TestRegistrationTargetsRunningPathWithSameBundleIDCopies(t *testing.T) {
+	root := t.TempDir()
+	running := filepath.Join(root, "Applications", "MiMac Dev.app")
+	copies := []string{running, filepath.Join(root, "Mounted", "MiMac Dev.app"), filepath.Join(root, "Archive", "MiMac Dev.app")}
+	const plist = `<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.mimac.app.dev</string></dict></plist>`
+	for _, bundle := range copies {
+		contents := filepath.Join(bundle, "Contents")
+		if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(plist), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	executable := filepath.Join(running, "Contents", "MacOS", "MiMac Dev")
+	for _, bundle := range copies {
+		got, err := registrationAppBundleAt(executable, bundle)
+		if bundle == running {
+			if err != nil || got != running {
+				t.Fatalf("running app was rejected with same-ID copies present: %q, %v", got, err)
+			}
+		} else if err == nil {
+			t.Fatalf("non-running %q was accepted for preparation", bundle)
+		}
 	}
 }

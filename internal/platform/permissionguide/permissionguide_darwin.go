@@ -412,24 +412,6 @@ func VisibleSystemSettingsWindow(id uint32) (WindowSnapshot, bool) {
 // The gesture still originates over the guide. Validate the selected system
 // pane itself before exposing the file, without testing the pointer as a drop.
 func SettingsReadyForPermissionDrag(input, routed bool) bool {
-	return settingsPageReadyForPermission(0, input, routed)
-}
-
-// SettingsPageReadyForPermissionRepair requires a stable, visible Settings
-// window whose readable title names the requested permission page. It does
-// not infer readiness from a route request or from a tccutil receipt.
-func SettingsPageReadyForPermissionRepair(windowID uint32, input bool) bool {
-	return windowID != 0 && settingsPageReadyForPermission(windowID, input, false)
-}
-
-// SettingsPageReadyForPermissionRepairRouted permits a missing window title
-// only after the caller has a fresh explicit route receipt for this exact
-// permission. Visibility and attached-sheet checks still apply here.
-func SettingsPageReadyForPermissionRepairRouted(windowID uint32, input bool) bool {
-	return windowID != 0 && settingsPageReadyForPermission(windowID, input, true)
-}
-
-func settingsPageReadyForPermission(windowID uint32, input, routed bool) bool {
 	pid, ok := systemSettingsPID()
 	if !ok || loadWindowListAPI() != nil {
 		return false
@@ -438,7 +420,7 @@ func settingsPageReadyForPermission(windowID uint32, input, routed bool) bool {
 	if !ok || settingsHasAttachedDialog(records, pid) {
 		return false
 	}
-	target, found := selectSettingsWindow(records, pid, windowID)
+	target, found := selectSettingsWindow(records, pid, 0)
 	if !found || !visibleSettingsTarget(records, target) {
 		return false
 	}

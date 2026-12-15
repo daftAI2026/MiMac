@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -101,91 +103,58 @@ func TestPermissionGuideRepairSurvivesAnUnresolvedRequest(t *testing.T) {
 	}
 }
 
-func TestPermissionGuideCachesEmptyProofForTheSameContext(t *testing.T) {
-	now := time.Now()
-	prepared := &permissionGuideRegistrationPreparation{
-		id: permissionGuideInput, generation: 7, bundle: "/Applications/Test.app", preparedAt: now, done: true,
-	}
-	later := now.Add(10 * time.Minute)
-	if !prepared.reusable(later, prepared.id, prepared.generation, prepared.bundle) {
-		t.Fatal("hover after cancellation would repeat a completed empty preflight")
-	}
-	if prepared.reusable(later, permissionGuidePostEvent, prepared.generation, prepared.bundle) ||
-		prepared.reusable(later, prepared.id, prepared.generation+1, prepared.bundle) ||
-		prepared.reusable(later, prepared.id, prepared.generation, "/Applications/Other.app") {
-		t.Fatal("preflight crossed its permission, guide generation, or bundle")
-	}
-	prepared.done = false
-	if prepared.reusable(later, prepared.id, prepared.generation, prepared.bundle) {
-		t.Fatal("an expired in-flight query was reused")
-	}
-}
-
-func TestPermissionGuideRepairActionNeedsProofAndIdleMatchingPage(t *testing.T) {
-	const generation = 3
-	id := permissionGuideInput
-	snapshot := permissionGuideSnapshot{
-		actionsEnabled: true, appBundlePath: "/Applications/Test.app",
-		rows: []permissionGuideRow{{id: id, access: permissionGuideDenied}},
-	}
-	preparation := &permissionGuideRegistrationPreparation{
-		id: id, generation: generation, bundle: snapshot.appBundlePath, done: true,
-		proof: &permissionguide.RegistrationRepairProof{},
-	}
-	for _, tc := range []struct {
-		name                              string
-		page, visible, interacting, valid bool
-		attempted                         map[permissionGuideID]uint64
-		repair                            *permissionGuideRegistrationRepair
-		want                              bool
-	}{
-		{name: "explicit idle action", page: true, visible: true, valid: true, want: true},
-		{name: "wrong page", visible: true, valid: true},
-		{name: "closed guide", page: true, valid: true},
-		{name: "drag active", page: true, visible: true, interacting: true, valid: true},
-		{name: "expired proof", page: true, visible: true},
-		{name: "same generation already attempted", page: true, visible: true, valid: true, attempted: map[permissionGuideID]uint64{id: generation}},
-		{name: "different repair in flight", page: true, visible: true, valid: true, repair: &permissionGuideRegistrationRepair{phase: permissionGuideRegistrationRepairRunning}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := permissionGuideRegistrationRepairActionEligible(snapshot, id, generation, tc.attempted, tc.repair,
-				preparation, tc.page, tc.visible, tc.interacting, tc.valid)
-			if got != tc.want {
-				t.Fatalf("repair eligibility = %t, want %t", got, tc.want)
+func TestDragRegistrationPreparationRunsOffCallerAndCachesNoProof(t *testing.T) {
+	const bundle = "/Applications/MiMac Dev.app"
+	const generation = 7
+	started, release := make(chan struct{}), make(chan struct{})
+	launched := make(chan *permissionGuideDragRegistrationPreparation, 1)
+	go func() {
+		launched <- startDragRegistrationPreparation(bundle, generation, func(ctx context.Context) (*permissionguide.DragRegistrationProof, error) {
+			close(started)
+			select {
+			case <-release:
+				return nil, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
 			}
 		})
+	}()
+	var preparation *permissionGuideDragRegistrationPreparation
+	select {
+	case preparation = <-launched:
+	case <-time.After(time.Second):
+		t.Fatal("starting preflight waited for its result")
+	}
+	defer preparation.cancel()
+	<-started
+	if !preparation.reusable(time.Now(), generation, bundle) {
+		t.Fatal("in-flight preflight was not reused")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if preparation.wait(ctx) {
+		t.Fatal("pre-open wait did not return on cancellation")
+	}
+	close(release)
+	<-preparation.done
+	if !preparation.reusable(time.Now().Add(time.Hour), generation, bundle) {
+		t.Fatal("completed no_proof was not cached for the guide generation")
+	}
+	if preparation.reusable(time.Now(), generation+1, bundle) || preparation.reusable(time.Now(), generation, "/Other/MiMac Dev.app") {
+		t.Fatal("cached result crossed generation or bundle identity")
+	}
+	if preparation.proof != nil {
+		t.Fatal("no_proof unexpectedly produced a repair candidate")
 	}
 }
 
-func TestPermissionGuideNativeDragWaitsForTwoPostResetPageObservations(t *testing.T) {
-	const generation = 5
-	id := permissionGuideInput
-	repair := &permissionGuideRegistrationRepair{id: id, generation: generation, phase: permissionGuideRegistrationRepairRunning}
-	page := permissionGuideRegistrationPageObservation{}
-	settings := permissionguide.WindowSnapshot{ID: 100, PID: 900}
-	if permissionGuideRegistrationDragStateReady(id, id, generation, repair, page) {
-		t.Fatal("native file was offered while reset was running")
-	}
-	repair.phase = permissionGuideRegistrationRepairAwaitingPage
-	page = nextPermissionGuideRegistrationPageObservation(page, id, settings, true, true, false)
-	if page.ready || permissionGuideRegistrationDragStateReady(id, id, generation, repair, page) {
-		t.Fatal("one window observation was mistaken for settled readiness")
-	}
-	page = nextPermissionGuideRegistrationPageObservation(page, id, settings, true, true, false)
-	if !page.ready {
-		t.Fatal("matching second observation did not settle the Settings window")
-	}
-	repair.phase = permissionGuideRegistrationRepairReady
-	if !permissionGuideRegistrationDragStateReady(id, id, generation, repair, page) ||
-		permissionGuideRegistrationDragStateReady(id, id, generation+1, repair, page) ||
-		permissionGuideRegistrationDragStateReady(permissionGuidePostEvent, id, generation, repair, page) {
-		t.Fatal("ready file offer was not confined to its selected permission and guide generation")
-	}
-	page = nextPermissionGuideRegistrationPageObservation(page, id, permissionguide.WindowSnapshot{ID: 101, PID: settings.PID}, true, true, false)
-	if page.ready || permissionGuideRegistrationDragStateReady(id, id, generation, repair, page) {
-		t.Fatal("a replaced window carried over old readiness")
-	}
-	if !permissionGuideRegistrationDragStateReady(id, id, generation, nil, permissionGuideRegistrationPageObservation{}) {
-		t.Fatal("ordinary drag acquired a dependency on stale-registration proof")
+func TestPreOpenPreparationErrorCanBeRetried(t *testing.T) {
+	const bundle = "/Applications/MiMac Dev.app"
+	preparation := startDragRegistrationPreparation(bundle, 7, func(context.Context) (*permissionguide.DragRegistrationProof, error) {
+		return nil, errors.New("failed")
+	})
+	<-preparation.done
+	if preparation.reusable(time.Now(), 7, bundle) {
+		t.Fatal("transient preflight error suppressed a future drag preflight")
 	}
 }

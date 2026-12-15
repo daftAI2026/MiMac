@@ -16,7 +16,7 @@ func selectSettingsWindow(records []windowRecord, owner int32, id uint32) (Windo
 			continue
 		}
 		if candidateArea := w.frame.Width * w.frame.Height; candidateArea > area {
-			selected = WindowSnapshot{ID: w.id, PID: owner, Frame: w.frame}
+			selected = WindowSnapshot{ID: w.id, Frame: w.frame}
 			area = candidateArea
 		}
 	}

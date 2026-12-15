@@ -24,7 +24,6 @@ const (
 	permissionGuideTracePreflight         permissionGuideTraceEvent = "registration_preflight"
 	permissionGuideTracePermissionCheck   permissionGuideTraceEvent = "permission_check"
 	permissionGuideTraceRegistrationReset permissionGuideTraceEvent = "registration_reset"
-	permissionGuideTraceRegistrationPage  permissionGuideTraceEvent = "registration_page"
 	permissionGuideTraceNativeDrop        permissionGuideTraceEvent = "native_drop"
 	permissionGuideTraceResumeSave        permissionGuideTraceEvent = "resume_save"
 	permissionGuideTraceResumeConsume     permissionGuideTraceEvent = "resume_consume"
@@ -35,33 +34,30 @@ const (
 type permissionGuideTraceResult string
 
 const (
-	permissionGuideTraceStarted         permissionGuideTraceResult = "started"
-	permissionGuideTraceReady           permissionGuideTraceResult = "ready"
-	permissionGuideTraceNotReady        permissionGuideTraceResult = "not_ready"
-	permissionGuideTracePageReady       permissionGuideTraceResult = "page_ready"
-	permissionGuideTraceRoutedPageReady permissionGuideTraceResult = "routed_page_ready"
-	permissionGuideTracePageNotReady    permissionGuideTraceResult = "page_not_ready"
-	permissionGuideTraceSkipped         permissionGuideTraceResult = "skipped"
-	permissionGuideTraceProofReady      permissionGuideTraceResult = "proof_ready"
-	permissionGuideTraceNoProof         permissionGuideTraceResult = "no_proof"
-	permissionGuideTraceUnavailable     permissionGuideTraceResult = "unavailable"
-	permissionGuideTraceObserved        permissionGuideTraceResult = "observed"
-	permissionGuideTraceReset           permissionGuideTraceResult = "reset"
-	permissionGuideTraceNoReset         permissionGuideTraceResult = "not_reset"
-	permissionGuideTraceTimeout         permissionGuideTraceResult = "timeout"
-	permissionGuideTraceError           permissionGuideTraceResult = "error"
-	permissionGuideTraceCanceled        permissionGuideTraceResult = "canceled"
-	permissionGuideTraceSubmitted       permissionGuideTraceResult = "submitted"
-	permissionGuideTraceRejected        permissionGuideTraceResult = "rejected"
-	permissionGuideTraceFailed          permissionGuideTraceResult = "failed"
-	permissionGuideTraceStale           permissionGuideTraceResult = "stale"
-	permissionGuideTraceSaved           permissionGuideTraceResult = "saved"
-	permissionGuideTraceConsumed        permissionGuideTraceResult = "consumed"
-	permissionGuideTraceEmpty           permissionGuideTraceResult = "empty"
-	permissionGuideTraceRestored        permissionGuideTraceResult = "restored"
-	permissionGuideTraceNotRestored     permissionGuideTraceResult = "not_restored"
-	permissionGuideTraceChanged         permissionGuideTraceResult = "changed"
-	permissionGuideTraceWritten         permissionGuideTraceResult = "written"
+	permissionGuideTraceStarted     permissionGuideTraceResult = "started"
+	permissionGuideTraceReady       permissionGuideTraceResult = "ready"
+	permissionGuideTraceNotReady    permissionGuideTraceResult = "not_ready"
+	permissionGuideTraceSkipped     permissionGuideTraceResult = "skipped"
+	permissionGuideTraceProofReady  permissionGuideTraceResult = "proof_ready"
+	permissionGuideTraceNoProof     permissionGuideTraceResult = "no_proof"
+	permissionGuideTraceUnavailable permissionGuideTraceResult = "unavailable"
+	permissionGuideTraceObserved    permissionGuideTraceResult = "observed"
+	permissionGuideTraceReset       permissionGuideTraceResult = "reset"
+	permissionGuideTraceNoReset     permissionGuideTraceResult = "not_reset"
+	permissionGuideTraceTimeout     permissionGuideTraceResult = "timeout"
+	permissionGuideTraceError       permissionGuideTraceResult = "error"
+	permissionGuideTraceCanceled    permissionGuideTraceResult = "canceled"
+	permissionGuideTraceSubmitted   permissionGuideTraceResult = "submitted"
+	permissionGuideTraceRejected    permissionGuideTraceResult = "rejected"
+	permissionGuideTraceFailed      permissionGuideTraceResult = "failed"
+	permissionGuideTraceStale       permissionGuideTraceResult = "stale"
+	permissionGuideTraceSaved       permissionGuideTraceResult = "saved"
+	permissionGuideTraceConsumed    permissionGuideTraceResult = "consumed"
+	permissionGuideTraceEmpty       permissionGuideTraceResult = "empty"
+	permissionGuideTraceRestored    permissionGuideTraceResult = "restored"
+	permissionGuideTraceNotRestored permissionGuideTraceResult = "not_restored"
+	permissionGuideTraceChanged     permissionGuideTraceResult = "changed"
+	permissionGuideTraceWritten     permissionGuideTraceResult = "written"
 )
 
 var permissionGuideTraceState sync.Mutex
@@ -101,10 +97,6 @@ func permissionGuideTraceRecord(at time.Time, pid int, event permissionGuideTrac
 
 func permissionGuideTrace(event permissionGuideTraceEvent, id permissionGuideID, result permissionGuideTraceResult, status, previous permissionGuideAccess) {
 	writePermissionGuideTrace(permissionGuideTraceRecord(time.Now(), os.Getpid(), event, id, result, status, previous))
-}
-
-func permissionGuideTraceSettingsPage(id permissionGuideID, result permissionGuideTraceResult, status, previous permissionGuideAccess) {
-	permissionGuideTrace(permissionGuideTraceRegistrationPage, id, result, status, previous)
 }
 
 func permissionGuideTraceNativeDropResult(id permissionGuideID, result permissionGuideTraceResult, status permissionGuideAccess, native transfer.Result) {

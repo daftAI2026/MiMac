@@ -22,6 +22,5 @@ type Rect struct {
 // WindowSnapshot binds a screen-point frame to the exact native window.
 type WindowSnapshot struct {
 	ID    uint32
-	PID   int32
 	Frame Rect
 }

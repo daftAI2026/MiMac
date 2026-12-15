@@ -4,14 +4,14 @@ package permissionguide
 
 import "context"
 
-func PrepareRegistrationRepair(context.Context, string, RegistrationService) (*RegistrationRepairProof, error) {
+func PrepareDragRegistration(context.Context, string, RegistrationService) (*DragRegistrationProof, error) {
 	return nil, nil
 }
 
-func RepairRegistration(context.Context, *RegistrationRepairProof, RegistrationAccess) (bool, error) {
+func RepairDragRegistrationBeforeDelivery(context.Context, *DragRegistrationProof, RegistrationAccess) (bool, error) {
 	return false, nil
 }
 
-func DiscardRegistrationRepairProof(*RegistrationRepairProof) {}
+func DiscardDragRegistrationProof(*DragRegistrationProof) {}
 
 func CanProbeOwnRegistration(RegistrationService) bool { return false }

@@ -78,27 +78,37 @@ flowchart TD
     permissionGuide --> inspect["按权限类别只读查询：分别读取输入监控、AX辅助功能和蓝牙"]
     inspect --> missing{"所需能力仍缺权限？"}
     missing -->|是| grantAction["用户显式点击授权"]
-    titleLink["用户点击权限标题链接"] --> settings["释放小卡键窗口，向运行中的系统设置交接激活，再打开对应页"]
+    titleLink["用户点击权限标题链接"] --> explicitOpen
+    settings["释放小卡键窗口，向运行中的系统设置交接激活，再打开对应页"]
     settings -->|权限已全部获准且用户点了行标题| inspectGranted["只在首轮查找期内贴靠设置窗口，保留已授权状态，省略拖放动画"]
     settings -->|仍有权限待授权| stable["面板先快速查找6秒；已点授权且窗口尚未出现时改用700ms查找。发现窗口后以100ms复核同窗同frame，稳定后350ms贴靠，顶边对齐、间距16pt"]
     stable --> follow["拖动时直接跟随，松开后位置调整使用250ms ease-out；手动移开面板则停止跟随"]
     follow --> illustration["位置稳定且鼠标松开后显示96pt来源图标槽中的半透明图标与原生抓手，沿二次曲线指向设置列表，3.65秒循环；拖动及减少动态效果时隐藏"]
     illustration --> drag["真实拖动交给系统；开始拖动后停止示意"]
-    drag --> nativeFile["MyGo 从就绪的权限行公开原生 FileList/URLList，由系统接收"]
-    nativeFile --> spotlight["MyGo原生会话Started事件：每屏透明穿透层覆黑50%，设置内容区保留12pt圆角孔；180ms系统透明度动画"]
+    drag --> publicationGate{"真实拖动阈值时对应设置页可见，且本代未清理成功？"}
+    publicationGate -->|是，且本项有有效凭据| resetReceipt{"发布文件 URL 前兜底重置本项旧登记"}
+    resetReceipt -->|失败| repairError["显示本项失败提示，停止此次文件交付"]
+    resetReceipt -->|成功| publishFile["向系统提供当前 App 的文件 URL"]
+    publicationGate -->|否或无有效凭据| publishFile
+    publishFile --> spotlight["MyGo原生会话Started事件：每屏透明穿透层覆黑50%，设置内容区保留12pt圆角孔；180ms系统透明度动画"]
     spotlight --> trackDrop["固定本次设置窗口ID，每33ms更新几何；普通窗口采样遮挡率达60%则结束，不改变权限或焦点"]
     trackDrop -.-> dropRim["开孔外保留2pt间距及3pt轮廓，随鼠标进出改变透明度；真实落点仍由系统处理"]
     trackDrop -->|松开、取消、权限窗隐藏或关闭| endDrop["停止拖动跟踪，180ms淡出并隐藏本面板的遮罩窗口；关闭面板时统一释放"]
-    endDrop -->|AppKit 返回已提交| nativeRebind["系统负责登记和确认"]
-    nativeRebind --> guideRefresh["有效拖放后交还键盘焦点，并重查实际授权"]
+    endDrop --> guideRefresh["有效拖放后交还键盘焦点，并重查实际授权"]
     missing -->|否| complete["小卡与主卡显示已授权，主卡保留继续按钮"]
-    settings -.-> staleProof["按本 App 与当前权限过滤 live tccd NDJSON；流就绪后用新进程只读查权，仅接受本次查询中的旧→当前 CDHash mismatch，并持续监听同服务变化以撤销凭据"]
-    staleProof -->|同一 App 与权限有新鲜失配证明| explicitRepair["本项可显式修复旧登记"]
-    explicitRepair -->|用户点击，且权限仍被拒| recoverEntry["工作线程定向重置这一项；修复期间暂停该项的拖放"]
-    recoverEntry -->|成功| settings
-    recoverEntry -->|失败| repairError["在原权限行报告修复失败"]
+    permissionGuide --> staleProof["显示小卡、切换待授权行或悬停图标时后台只读预检；按运行中 App 路径和权限查询"]
+    staleProof --> evidence["新进程读到拒绝，实时 tccd 匹配旧与当前 CDHash；同项变动使凭据失效，同代复用无凭据结果"]
+    evidence -.-> publicationGate
+    evidence -.-> explicitOpen
+    explicitOpen{"本代尚未尝试且 1.5 秒内取得本项凭据？"}
+    explicitOpen -->|是| preOpenReset["后台定向重置本项，回执或超时后回主线程"]
+    preOpenReset --> settings
+    explicitOpen -->|无凭据、出错、超时或已尝试| settings
+    publishFile --> nativeRebind["系统接收原生文件 URL 并负责登记和确认"]
+    nativeRebind --> guideRefresh
     grantAction --> nativeGrant{"首次蓝牙授权？"}
-    nativeGrant -->|否：列表权限或已处理的蓝牙权限| settings
+    nativeGrant -->|列表权限| explicitOpen
+    nativeGrant -->|已处理的蓝牙权限| settings
     nativeGrant -->|是| bluetoothGrant["发起系统蓝牙请求，不自动再次打开设置"]
     bluetoothGrant --> guideRefresh["重新查询实际授权状态，不把请求返回当授权完成"]
     activeReturn["App实际成为活动应用：沿MyGo事件立即重新查询，不重开或移动权限面板"] --> guideRefresh

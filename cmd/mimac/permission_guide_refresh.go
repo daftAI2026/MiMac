@@ -33,7 +33,6 @@ func (s *shell) publishPermissionGuideSnapshot(next permissionGuideSnapshot) (gu
 	}
 	guideChanged = !samePermissionGuideSnapshot(s.snapshot, next)
 	s.snapshot = next
-	s.clearFinishedPermissionGuideRegistrationRepair(next)
 	s.reconcileRemotePermissions(next)
 	if s.onboarding.step == onboardingStepPermissions {
 		s.onboarding.permissionSnapshot = next
@@ -43,22 +42,6 @@ func (s *shell) publishPermissionGuideSnapshot(next permissionGuideSnapshot) (gu
 		}
 	}
 	return guideChanged, onboardingChanged
-}
-
-func (s *shell) clearFinishedPermissionGuideRegistrationRepair(snapshot permissionGuideSnapshot) {
-	repair := s.registrationRepair
-	if repair == nil {
-		return
-	}
-	access, exists := permissionGuideAccessForID(snapshot, repair.id)
-	if exists && access != permissionGuideGranted && access != permissionGuideRestricted {
-		return
-	}
-	// The system capability is the observable completion signal. Once access
-	// is granted (or the app no longer requires the item), release the repair
-	// gate so later permission rows can use their normal independent gestures.
-	s.registrationRepair = nil
-	s.registrationPageObservation = permissionGuideRegistrationPageObservation{}
 }
 
 func (s *shell) refreshPermissionGuideSnapshot() bool {
@@ -108,6 +91,9 @@ func (s *shell) refreshPermissionGuideSnapshot() bool {
 		s.stopPermissionGuideReadback()
 	}
 	stateChanged := s.advancePermissionGuide()
+	if changed && !stateChanged {
+		s.prepareDragRegistration(s.currentID)
+	}
 	if changed || stateChanged {
 		window.Invalidate()
 	}

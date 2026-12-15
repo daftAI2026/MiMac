@@ -7,7 +7,7 @@ func TestSettingsWindowSelectionExcludesSheetsAndPreservesIdentity(t *testing.T)
 	sheet := windowRecord{id: 11, owner: 42, alpha: 1, frame: Rect{X: 440, Y: 280, Width: 260, Height: 337}}
 	other := windowRecord{id: 12, owner: 99, alpha: 1, frame: Rect{Width: 1920, Height: 1080}}
 	next := windowRecord{id: 13, owner: 42, alpha: 1, frame: Rect{Width: 900, Height: 700}}
-	if got, ok := selectSettingsWindow([]windowRecord{sheet, other, main}, 42, 0); !ok || got.ID != 10 || got.PID != 42 {
+	if got, ok := selectSettingsWindow([]windowRecord{sheet, other, main}, 42, 0); !ok || got.ID != 10 {
 		t.Fatalf("main with sheet=%+v/%v", got, ok)
 	}
 	if got, ok := selectSettingsWindow([]windowRecord{main, next}, 42, 0); !ok || got.ID != 13 {

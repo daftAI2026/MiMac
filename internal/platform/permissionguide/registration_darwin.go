@@ -11,47 +11,43 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/ebitengine/purego/cstrings"
-	"github.com/ebitengine/purego/objc"
 )
 
 var signedRegistrationHash = regexp.MustCompile(`(?m)^CDHash=([0-9a-f]{40})$`)
 
-const registrationRepairProofTTL = 30 * time.Second
+const dragRegistrationProofTTL = 30 * time.Second
 
 const registrationStreamEvidenceGrace = 100 * time.Millisecond
 
 func ownRegistrationBundle(service RegistrationService) (string, bool) {
-	if !validRegistrationRepairService(service) {
+	if !validDragRegistrationService(service) {
 		return "", false
 	}
 	bundleID, ok := MainBundleIdentifier()
 	return bundleID, ok && (bundleID == "dev.mimac.app" || bundleID == "dev.mimac.app.dev")
 }
 
-// PrepareRegistrationRepair runs a fresh, read-only preflight worker and captures
+// PrepareDragRegistration runs a fresh, read-only preflight worker and captures
 // the exact older/current code-hash mismatch for one service. It never writes
 // TCC state. No proof is returned unless the probe is freshly denied and the
 // current packaged app's signing identity matches the log evidence.
-func PrepareRegistrationRepair(ctx context.Context, bundlePath string, service RegistrationService) (*RegistrationRepairProof, error) {
+func PrepareDragRegistration(ctx context.Context, bundlePath string, service RegistrationService) (*DragRegistrationProof, error) {
 	bundleID, ok := ownRegistrationBundle(service)
 	if !ok {
 		return nil, nil
 	}
-	runningBundle, err := registrationAppBundle()
-	if err != nil || filepath.Clean(bundlePath) != runningBundle || !uniqueRunningRegistrationIdentity(bundleID, runningBundle) {
+	runningBundle, err := registrationAppBundle(bundlePath)
+	if err != nil {
 		return nil, nil
 	}
 	currentHash, err := registrationBundleHash(ctx, runningBundle)
 	if err != nil {
-		return nil, nil
+		return nil, ctx.Err()
 	}
-	proof := &RegistrationRepairProof{
+	proof := &DragRegistrationProof{
 		bundlePath:      runningBundle,
 		bundleID:        bundleID,
 		service:         service,
@@ -65,67 +61,58 @@ func PrepareRegistrationRepair(ctx context.Context, bundlePath string, service R
 	select {
 	case err := <-watcher.ready:
 		if err != nil {
-			DiscardRegistrationRepairProof(proof)
+			DiscardDragRegistrationProof(proof)
 			return nil, nil
 		}
 	case <-ctx.Done():
-		DiscardRegistrationRepairProof(proof)
+		DiscardDragRegistrationProof(proof)
 		return nil, ctx.Err()
 	}
 
 	probe, err := runRegistrationProbe(ctx, runningBundle, service)
 	if err != nil {
-		DiscardRegistrationRepairProof(proof)
+		DiscardDragRegistrationProof(proof)
 		return nil, err
 	}
 	if probe.status != "denied" {
-		DiscardRegistrationRepairProof(proof)
-		return nil, nil
-	}
-	if !uniqueRunningRegistrationIdentity(bundleID, runningBundle) {
-		DiscardRegistrationRepairProof(proof)
+		DiscardDragRegistrationProof(proof)
 		return nil, nil
 	}
 	evidence := watcher.evidenceAfterFreshProbe(ctx, probe.startedAt)
+	if err := ctx.Err(); err != nil {
+		DiscardDragRegistrationProof(proof)
+		return nil, err
+	}
 	if evidence.Mutated || evidence.CurrentWrite || !evidence.Stale ||
 		!strings.EqualFold(evidence.CurrentCodeHash, currentHash) || evidence.StaleCodeHash == "" ||
 		strings.EqualFold(evidence.StaleCodeHash, evidence.CurrentCodeHash) || proof.invalidated.Load() {
-		DiscardRegistrationRepairProof(proof)
+		DiscardDragRegistrationProof(proof)
 		return nil, nil
 	}
 	proof.staleCodeHash = evidence.StaleCodeHash
 	return proof, nil
 }
 
-// RepairRegistration consumes one proof and resets the
+// RepairDragRegistrationBeforeDelivery consumes one proof and resets the
 // matching service only while the running process still reads it as denied.
-// Keep the observation alive while verifying the installed identity again.
-// This function runs on the repair worker.
-func RepairRegistration(ctx context.Context, proof *RegistrationRepairProof, access RegistrationAccess) (bool, error) {
+// The live watcher remains active while the exact bundle's hash is rechecked.
+func RepairDragRegistrationBeforeDelivery(ctx context.Context, proof *DragRegistrationProof, access RegistrationAccess) (bool, error) {
 	if proof == nil {
 		return false, nil
 	}
-	defer DiscardRegistrationRepairProof(proof)
-	if access != RegistrationAccessDenied || !proof.Valid(time.Now()) {
-		return false, nil
-	}
-	runningBundle, err := registrationAppBundle()
+	runningBundle, err := registrationAppBundle(proof.bundlePath)
 	if err != nil {
 		return false, nil
 	}
 	bundleID, ok := ownRegistrationBundle(proof.service)
-	if !ok || bundleID != proof.bundleID {
-		return false, nil
-	}
-	if filepath.Clean(proof.bundlePath) != runningBundle {
+	if !ok || bundleID != proof.bundleID || !proof.Valid(time.Now()) || access != RegistrationAccessDenied {
 		return false, nil
 	}
 	currentHash, err := registrationBundleHash(ctx, runningBundle)
-	if err != nil || !strings.EqualFold(currentHash, proof.currentCodeHash) ||
-		!uniqueRunningRegistrationIdentity(bundleID, runningBundle) {
-		return false, nil
+	if err != nil {
+		return false, ctx.Err()
 	}
-	if !proof.consume(time.Now(), runningBundle, proof.service, access) {
+	if !strings.EqualFold(currentHash, proof.currentCodeHash) || !proof.consume(time.Now(), runningBundle, proof.service, access) {
 		return false, nil
 	}
 	if err := resetOwnRegistration(ctx, proof.service); err != nil {
@@ -134,8 +121,9 @@ func RepairRegistration(ctx context.Context, proof *RegistrationRepairProof, acc
 	return true, nil
 }
 
-// DiscardRegistrationRepairProof stops the bounded registration watcher.
-func DiscardRegistrationRepairProof(proof *RegistrationRepairProof) {
+// DiscardDragRegistrationProof stops its bounded watcher when a prepared drag
+// is replaced or the permission guide closes without consuming it.
+func DiscardDragRegistrationProof(proof *DragRegistrationProof) {
 	if proof == nil {
 		return
 	}
@@ -155,9 +143,9 @@ func resetOwnRegistration(ctx context.Context, service RegistrationService) erro
 	})
 }
 
-// Wait for the scoped system command's receipt on the repair worker. Callers
-// must keep the corresponding drag disabled until the system page is observed
-// again; command completion alone does not prove the Settings list refreshed.
+// Wait for the scoped system command's receipt before publishing the file URL.
+// A cold process can take longer than one drag frame budget. The upper bound
+// protects the drag callback if macOS stops responding; normal exit returns immediately.
 func runRegistrationReset(parent context.Context, run func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
 	defer cancel()
@@ -168,91 +156,13 @@ func runRegistrationReset(parent context.Context, run func(context.Context) erro
 	return err
 }
 
-// uniqueRunningRegistrationIdentity requires one running process and one
-// registered application URL, both for this exact bundle.
-func uniqueRunningRegistrationIdentity(bundleID, bundlePath string) bool {
-	if bundleID == "" || bundlePath == "" || loadAppKitFramework() != nil {
-		return false
-	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	poolClass, appClass, stringClass := objc.GetClass("NSAutoreleasePool"), objc.GetClass("NSRunningApplication"), objc.GetClass("NSString")
-	if poolClass == 0 || appClass == 0 || stringClass == 0 {
-		return false
-	}
-	pool := objc.ID(poolClass).Send(objc.RegisterName("alloc")).Send(objc.RegisterName("init"))
-	if pool == 0 {
-		return false
-	}
-	defer pool.Send(objc.RegisterName("drain"))
-	identifier := objc.Send[objc.ID](objc.ID(stringClass), objc.RegisterName("stringWithUTF8String:"), bundleID+"\x00")
-	selector := objc.RegisterName("runningApplicationsWithBundleIdentifier:")
-	if identifier == 0 || !objc.Send[bool](objc.ID(appClass), objc.RegisterName("respondsToSelector:"), selector) {
-		return false
-	}
-	applications := objc.Send[objc.ID](objc.ID(appClass), selector, identifier)
-	if applications == 0 || !objc.Send[bool](applications, objc.RegisterName("respondsToSelector:"), objc.RegisterName("count")) ||
-		!objc.Send[bool](applications, objc.RegisterName("respondsToSelector:"), objc.RegisterName("objectAtIndex:")) ||
-		objc.Send[uintptr](applications, objc.RegisterName("count")) != 1 {
-		return false
-	}
-	application := objc.Send[objc.ID](applications, objc.RegisterName("objectAtIndex:"), uintptr(0))
-	if application == 0 {
-		return false
-	}
-	for _, name := range []string{"isTerminated", "processIdentifier", "bundleIdentifier", "bundleURL"} {
-		if !objc.Send[bool](application, objc.RegisterName("respondsToSelector:"), objc.RegisterName(name)) {
-			return false
-		}
-	}
-	if objc.Send[bool](application, objc.RegisterName("isTerminated")) || objc.Send[int32](application, objc.RegisterName("processIdentifier")) != int32(os.Getpid()) {
-		return false
-	}
-	observedID := objc.Send[objc.ID](application, objc.RegisterName("bundleIdentifier"))
-	if observedID == 0 || objc.Send[string](observedID, objc.RegisterName("UTF8String")) != bundleID {
-		return false
-	}
-	url := objc.Send[objc.ID](application, objc.RegisterName("bundleURL"))
-	if url == 0 || !objc.Send[bool](url, objc.RegisterName("respondsToSelector:"), objc.RegisterName("path")) {
-		return false
-	}
-	path := objc.Send[objc.ID](url, objc.RegisterName("path"))
-	if path == 0 {
-		return false
-	}
-	observedPath := objc.Send[string](path, objc.RegisterName("UTF8String"))
-	canonical, err := filepath.EvalSymlinks(observedPath)
-	if err != nil {
-		return false
-	}
-	if filepath.Clean(canonical) != filepath.Clean(bundlePath) {
-		return false
-	}
-	workspace := objc.ID(objc.GetClass("NSWorkspace")).Send(objc.RegisterName("sharedWorkspace"))
-	registeredURLs := objc.RegisterName("URLsForApplicationsWithBundleIdentifier:")
-	if workspace == 0 || !objc.Send[bool](workspace, objc.RegisterName("respondsToSelector:"), registeredURLs) {
-		return false
-	}
-	urls := objc.Send[objc.ID](workspace, registeredURLs, identifier)
-	if urls == 0 || objc.Send[uintptr](urls, objc.RegisterName("count")) != 1 {
-		return false
-	}
-	registered := objc.Send[objc.ID](urls, objc.RegisterName("objectAtIndex:"), uintptr(0))
-	if registered == 0 || !objc.Send[bool](registered, objc.RegisterName("isFileURL")) {
-		return false
-	}
-	registeredPath := cstrings.NSStringToString(registered.Send(objc.RegisterName("path")))
-	resolved, err := filepath.EvalSymlinks(registeredPath)
-	return err == nil && filepath.Clean(resolved) == filepath.Clean(bundlePath)
-}
-
 type registrationProbe struct {
 	status    string
 	startedAt time.Time
 }
 
 func runRegistrationProbe(ctx context.Context, bundle string, service RegistrationService) (registrationProbe, error) {
-	if !validRegistrationRepairService(service) {
+	if !validDragRegistrationService(service) {
 		return registrationProbe{}, errors.New("unsupported permission registration service")
 	}
 	scratch, err := os.MkdirTemp("", "mimac-permission-probe-")
@@ -332,7 +242,7 @@ type registrationLogWatcher struct {
 	lastStale RegistrationEvidence
 }
 
-func (w *registrationLogWatcher) observeRegistrationEvidence(proof *RegistrationRepairProof, event RegistrationEvidence) bool {
+func (w *registrationLogWatcher) observeRegistrationEvidence(proof *DragRegistrationProof, event RegistrationEvidence) bool {
 	if event.Mutated || event.CurrentWrite {
 		proof.invalidated.Store(true)
 		return false
@@ -392,13 +302,13 @@ func (w *registrationLogWatcher) evidenceAfterFreshProbe(ctx context.Context, si
 
 // startRegistrationChangeWatcher records this service's live TCC events before
 // the fresh probe and keeps observing until the proof is consumed or expires.
-func startRegistrationChangeWatcher(proof *RegistrationRepairProof, currentHash string) *registrationLogWatcher {
+func startRegistrationChangeWatcher(proof *DragRegistrationProof, currentHash string) *registrationLogWatcher {
 	predicate, ok := registrationStreamPredicate(proof.bundleID, proof.service)
 	if !ok {
 		proof.invalidated.Store(true)
 		return nil
 	}
-	watchCtx, cancel := context.WithTimeout(context.Background(), registrationRepairProofTTL)
+	watchCtx, cancel := context.WithTimeout(context.Background(), dragRegistrationProofTTL)
 	cmd := exec.CommandContext(watchCtx, "/usr/bin/log", "stream", "--level", "info", "--style", "ndjson", "--predicate", predicate)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -458,16 +368,25 @@ func CanProbeOwnRegistration(service RegistrationService) bool {
 	return ok
 }
 
-func registrationAppBundle() (string, error) {
+func registrationAppBundle(requested string) (string, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
+	return registrationAppBundleAt(executable, requested)
+}
+
+// The fresh probe targets the exact running bundle by path. Other installed,
+// mounted or registered copies of the same ID do not select the probe.
+func registrationAppBundleAt(executable, requested string) (string, error) {
 	macOSDir := filepath.Dir(executable)
 	contentsDir := filepath.Dir(macOSDir)
 	bundle := filepath.Dir(contentsDir)
 	if filepath.Base(macOSDir) != "MacOS" || filepath.Base(contentsDir) != "Contents" || filepath.Ext(bundle) != ".app" {
 		return "", errors.New("permission registration requires a packaged app")
 	}
-	return filepath.Clean(bundle), nil
+	if filepath.Clean(requested) != bundle {
+		return "", errors.New("permission registration requires the running app path")
+	}
+	return bundle, nil
 }
