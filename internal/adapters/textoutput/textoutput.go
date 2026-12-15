@@ -52,8 +52,10 @@ type snapshot struct {
 	capturedAt        time.Time
 	selection         uintptr
 	marker            uintptr // optional opaque selected range
+	editableRoot      uintptr // retained editable ancestor for qualified static text
 	pasteText         bool    // use one paste transaction
 	ownedText         bool    // final transcript is exclusively owned by this adapter
+	directFinal       bool    // bind direct dictation to the focus at finalization
 	focusOnly         bool    // observe the IME origin independently of delivery
 	verifyAX          bool    // require evidence of the final selected-text change
 	unicodeText       bool    // marker exists, but no AXTextOperation; use one whole text event
@@ -72,6 +74,7 @@ type captureRequest struct {
 	captureEmptyField bool
 	finalDelivery     bool
 	ownedText         bool
+	directFinal       bool
 	focusOnly         bool
 }
 
@@ -145,7 +148,9 @@ func captureRequestWithContext(ctx context.Context, n native, request captureReq
 	if request.axTimeout > 0 {
 		captured.axTimeout = request.axTimeout
 	}
-	if captured.processID <= 0 || captured.element == 0 || (captured.selection == 0 && !captured.pasteText && !request.focusOnly) {
+	markerOperation := request.directFinal && captured.directFinal && captured.marker != 0 && !captured.unicodeText
+	if captured.processID <= 0 || captured.element == 0 ||
+		(captured.selection == 0 && !markerOperation && !captured.pasteText && !request.focusOnly) {
 		_ = n.close(captured)
 		return nil, ErrInvalidTarget
 	}

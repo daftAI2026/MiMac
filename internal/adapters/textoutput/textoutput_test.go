@@ -9,6 +9,39 @@ import (
 	"time"
 )
 
+func TestDeliveryRejectionCodesExcludeRawAXData(t *testing.T) {
+	err := rejectDelivery(ErrNotEditable, "capture", "container", "missing_selection")
+	if stage, role, reason := DeliveryRejectionCodes(err); stage != "capture" ||
+		role != "container" || reason != "missing_selection" || !errors.Is(err, ErrNotEditable) {
+		t.Fatalf("unexpected codes: %q %q %q, %v", stage, role, reason, err)
+	}
+	raw := rejectDelivery(errors.New("private field"), "private app", "raw element", "raw attributes")
+	if stage, role, reason := DeliveryRejectionCodes(raw); stage != "unknown" || role != "unknown" || reason != "unknown" {
+		t.Fatalf("rejection codes exposed unrecognized data: %q %q %q", stage, role, reason)
+	}
+}
+
+func TestDirectFinalCaptureAcceptsTextOperationMarkerWithoutNumericRange(t *testing.T) {
+	n := &snapshotNative{fakeNative{current: snapshot{processID: 12, element: 3, marker: 7, directFinal: true}}}
+	target, err := captureRequestWithContext(context.Background(), n, captureRequest{pid: 12, directFinal: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := target.Close(); err != nil {
+		t.Fatal(err)
+	}
+	old, err := captureRequestWithContext(context.Background(), n, captureRequest{pid: 12, ownedText: true})
+	if old != nil || !errors.Is(err, ErrInvalidTarget) {
+		t.Fatalf("owned relay target unexpectedly accepted missing range: %v, %v", old, err)
+	}
+}
+
+type snapshotNative struct{ fakeNative }
+
+func (n *snapshotNative) capture(context.Context, captureRequest) (snapshot, error) {
+	return n.current, nil
+}
+
 type fakeNative struct {
 	current         snapshot
 	secure          bool

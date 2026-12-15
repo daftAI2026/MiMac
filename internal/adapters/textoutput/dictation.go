@@ -102,24 +102,47 @@ func CaptureFocusedDictationTarget() (*DictationTarget, error) {
 // CaptureFinalDictationTarget binds one final delivery with positive AX editor
 // evidence. Use this policy when an external input method may have submitted.
 func CaptureFinalDictationTarget() (*DictationTarget, error) {
-	return captureFinalDictationTarget(false)
+	return captureFinalDictationTarget(captureRequest{})
 }
 
 // CaptureOwnedDeliveryTarget binds one final delivery of text exclusively owned
 // by the caller. A protected or explicitly non-editable focus is always rejected.
 // A valid foreground container can receive one paste when AX exposes no editor.
 func CaptureOwnedDeliveryTarget() (*DictationTarget, error) {
-	return captureFinalDictationTarget(true)
+	return captureFinalDictationTarget(captureRequest{ownedText: true})
 }
 
-func captureFinalDictationTarget(owned bool) (*DictationTarget, error) {
+// CaptureDirectFinalDeliveryTarget binds a direct recognizer's final text
+// to the current focus. It can use the direct fallback policy when the host
+// does not expose a standard AX editing surface.
+func CaptureDirectFinalDeliveryTarget() (*DictationTarget, error) {
+	target, err := captureFinalDictationTarget(captureRequest{ownedText: true, directFinal: true})
+	if stage, _, _ := DeliveryRejectionCodes(err); err == nil || stage != "" {
+		return target, err
+	}
+	reason := "lookup_failed"
+	switch {
+	case errors.Is(err, ErrSecureInput):
+		reason = "secure_input"
+	case errors.Is(err, ErrPermissionDenied):
+		reason = "permission"
+	case errors.Is(err, ErrNotEditable):
+		reason = "not_editable"
+	case errors.Is(err, ErrTargetChanged):
+		reason = "target_changed"
+	case errors.Is(err, ErrNoFrontmostApp), errors.Is(err, ErrNoFocusedElement):
+		reason = "no_focus"
+	}
+	return nil, rejectDelivery(err, "capture", "unknown", reason)
+}
+
+func captureFinalDictationTarget(request captureRequest) (*DictationTarget, error) {
 	pid, err := frontmostProcessID()
 	if err != nil {
 		return nil, err
 	}
-	return captureFocusedDictationTargetWithRequest(defaultNative(), captureRequest{
-		pid: pid, axTimeout: 250 * time.Millisecond, finalDelivery: true, ownedText: owned,
-	})
+	request.pid, request.axTimeout, request.finalDelivery = pid, 250*time.Millisecond, true
+	return captureFocusedDictationTargetWithRequest(defaultNative(), request)
 }
 
 // CaptureFocusedDictationTargetWithEmptyFieldEvidence captures a bounded

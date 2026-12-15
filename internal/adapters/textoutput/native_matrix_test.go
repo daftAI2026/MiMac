@@ -388,6 +388,187 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			})
 		}
 
+		t.Run("direct_final_custom_editor", func(t *testing.T) {
+			board, initial := seedMatrixPasteboard(t)
+			command(t, "reset", "opaque")
+			waitForMatrixDOMFocus(t, int32(pid), "opaque")
+			api, err := loadNativeAPI()
+			if err != nil {
+				t.Fatal(err)
+			}
+			element, owner, err := focusedElementWithTimeout(api, int32(pid), 250*time.Millisecond)
+			if err != nil || owner != int32(pid) {
+				t.Fatalf("could not read composite editor focus: pid=%d err=%v", owner, err)
+			}
+			role, err := api.requiredAttribute(element, "AXRole")
+			if err != nil {
+				api.cfRelease(element)
+				t.Fatal(err)
+			}
+			roleName := ""
+			for _, candidate := range []string{"AXWebArea", "AXGroup", "AXScrollArea", "AXTextArea"} {
+				if api.stringEquals(role, candidate) {
+					roleName = candidate
+					break
+				}
+			}
+			api.cfRelease(role)
+			if roleName == "" {
+				api.cfRelease(element)
+				t.Fatal("composite editor did not expose a supported AX container/text role")
+			}
+			if err := validateEditableElement(api, element); !errors.Is(err, ErrNotEditable) {
+				api.cfRelease(element)
+				t.Fatalf("fixture must lack positive AX editor evidence, got %v", err)
+			}
+			writable, _, err := api.attributeWritability(element, "AXSelectedText")
+			if err != nil || writable {
+				api.cfRelease(element)
+				t.Fatalf("fixture unexpectedly exposes writable AXSelectedText: writable=%t err=%v", writable, err)
+			}
+			marker, err := api.optionalAttribute(element, "AXSelectedTextMarkerRange")
+			hasMarker := marker != 0
+			if hasMarker {
+				api.cfRelease(marker)
+			}
+			api.cfRelease(element)
+			if err != nil {
+				t.Fatalf("could not read optional fixture marker: %v", err)
+			}
+
+			target, err := CaptureDirectFinalDeliveryTarget()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer target.Close()
+			if target.target == nil || !target.target.snapshot.pasteText || target.target.snapshot.marker != 0 {
+				t.Fatal("composite editor did not bind to the direct final paste fallback")
+			}
+			begin := time.Now()
+			handled, err := target.InsertFinal(matrixText, false)
+			end := time.Now()
+			status := DictationDeliveryStatus(err)
+			if !handled || (status != DeliverySentUnverified && status != DeliveryConfirmedInserted) {
+				t.Fatalf("owned composite delivery=%s clipboard=%t: %v", status, handled, err)
+			}
+			final := command(t, "snapshot", "opaque")
+			if event, parseErr := strconv.ParseInt(final.Web["pasteAtMs"], 10, 64); parseErr == nil && event > 0 {
+				t.Logf("synthetic paste handler at %d ms after insert began, %d ms relative to adapter return",
+					event-begin.UnixMilli(), event-end.UnixMilli())
+			}
+			if final.Web["opaque"] != matrixValue("opaque", matrixText) || final.Web["pasteCount"] != "1" ||
+				final.Web["enterCount"] != "0" || final.Other != "untouched" {
+				t.Fatalf("composite paste did not replace exactly once: role=%s result=%+v", roleName, final.Web)
+			}
+			assertMatrixClipboard(t, board, initial)
+			t.Logf("direct %s without editor evidence or a writable AX setter (marker exposed=%t): exact replacement, one paste, clipboard restored; status=%s",
+				roleName, hasMarker, status)
+
+			for _, control := range []struct{ name, text string }{
+				{"CR", "before\rafter"}, {"LF", "before\nafter"}, {"Tab", "before\tafter"},
+				{"Escape", "before\x1bafter"}, {"line separator", "before\u2028after"},
+				{"paragraph separator", "before\u2029after"},
+			} {
+				t.Run(control.name, func(t *testing.T) {
+					command(t, "reset", "opaque")
+					waitForMatrixDOMFocus(t, int32(pid), "opaque")
+					before := command(t, "snapshot", "opaque")
+					count := board.changeCount()
+					target, err := CaptureDirectFinalDeliveryTarget()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer target.Close()
+					handled, err := target.InsertFinal(control.text, false)
+					if handled || !errors.Is(err, ErrUnsupportedText) || DictationDeliveryStatus(err) != DeliveryBlockedBeforeSend {
+						t.Fatalf("control was not blocked before sending: clipboard=%t err=%v", handled, err)
+					}
+					after := command(t, "snapshot", "opaque")
+					if after.Web["pasteCount"] != "0" || after.Web["keyCount"] != "0" ||
+						after.Web["opaque"] != before.Web["opaque"] || board.changeCount() != count {
+						t.Fatalf("control dispatch changed the field or clipboard: %+v", after.Web)
+					}
+				})
+			}
+
+			for _, negative := range []struct {
+				name, target string
+				want         error
+			}{
+				{name: "read-only textarea", target: "readonly", want: ErrNotEditable},
+				{name: "password", target: "password", want: ErrSecureInput},
+				{name: "button", target: "button", want: ErrNotEditable},
+			} {
+				t.Run(negative.name, func(t *testing.T) {
+					if negative.target == "button" {
+						command(t, "reset", "input")
+						command(t, "focus", negative.target)
+					} else {
+						command(t, "reset", negative.target)
+					}
+					if negative.target != "button" {
+						waitForMatrixDOMFocus(t, int32(pid), negative.target)
+					}
+					if negative.target == "readonly" {
+						focused, owner, focusErr := focusedElementWithTimeout(api, int32(pid), 250*time.Millisecond)
+						if focusErr != nil || owner != int32(pid) {
+							t.Fatalf("could not inspect synthetic readonly target: pid=%d err=%v", owner, focusErr)
+						}
+						t.Logf("synthetic readonly AX metadata: %s", directFinalAXEvidence(api, focused))
+						api.cfRelease(focused)
+					}
+					before := board.changeCount()
+					rejected, captureErr := CaptureDirectFinalDeliveryTarget()
+					if rejected != nil {
+						rejected.Close()
+						t.Fatal("negative control acquired an owned delivery target")
+					}
+					if !errors.Is(captureErr, negative.want) {
+						t.Fatalf("negative control capture=%v, want %v", captureErr, negative.want)
+					}
+					after := command(t, "snapshot", negative.target)
+					if after.Web["pasteCount"] != "0" || after.Web["keyCount"] != "0" || board.changeCount() != before {
+						t.Fatalf("negative control emitted output or changed clipboard: %+v", after.Web)
+					}
+					if negative.target == "readonly" && after.Web["readonly"] != "readonly baseline" {
+						t.Fatal("read-only field changed")
+					}
+					if after.Web["opaque"] != matrixValue("opaque", "old") || after.Other != "untouched" {
+						t.Fatal("negative control modified another editable target")
+					}
+
+				})
+			}
+			assertMatrixClipboard(t, board, initial)
+		})
+
+		t.Run("direct_final_known_multiline_editor", func(t *testing.T) {
+			board, initial := seedMatrixPasteboard(t)
+			command(t, "reset", "textarea")
+			waitForMatrixDOMFocus(t, int32(pid), "textarea")
+			target, err := CaptureDirectFinalDeliveryTarget()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer target.Close()
+			const text = "第一行\nsecond line"
+			handled, err := target.InsertFinal(text, false)
+			status := DictationDeliveryStatus(err)
+			if status != DeliveryConfirmedInserted && status != DeliverySentUnverified {
+				t.Fatalf("multiline delivery = %s, %v", status, err)
+			}
+			after := command(t, "snapshot", "textarea")
+			wantPastes := "0"
+			if handled {
+				wantPastes = "1"
+			}
+			if after.Web["textarea"] != matrixValue("textarea", text) || after.Web["pasteCount"] != wantPastes ||
+				after.Web["enterCount"] != "0" || after.Other != "untouched" {
+				t.Fatalf("multiline text did not replace exactly once: %+v", after.Web)
+			}
+			assertMatrixClipboard(t, board, initial)
+		})
+
 		for _, scenario := range []struct{ action, target, focused, result string }{
 			{"focus", "container", "container", "container_only"},
 			{"focus", "readonly", "readonly", "explicit_deny"},
@@ -486,6 +667,37 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		})
 	}
 	if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" && !expectUnsupported {
+		t.Run("direct_final_webkit_composite", func(t *testing.T) {
+			board, initial := seedMatrixPasteboard(t)
+			focus := command(t, "reset", "composite")
+			if focus.Web["focused"] != "composite" {
+				t.Fatalf("WebKit did not focus the composite editor: %q", focus.Web["focused"])
+			}
+			waitForMatrixDOMFocus(t, int32(pid), "composite")
+			target, err := CaptureDirectFinalDeliveryTarget()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer target.Close()
+			// WebKit's native paste path can canonically compose decomposed accents.
+			fixtureText := strings.ReplaceAll(matrixText, "e\u0301", "é")
+			handled, err := target.InsertFinal(fixtureText, false)
+			if status := DictationDeliveryStatus(err); status != DeliveryConfirmedInserted && status != DeliverySentUnverified {
+				t.Fatalf("WebKit direct delivery = %s, %v", status, err)
+			}
+			after := command(t, "snapshot", "composite")
+			wantPasteCount := "0"
+			if handled {
+				wantPasteCount = "1"
+			}
+			if after.Web["composite"] != matrixValue("composite", fixtureText) ||
+				after.Web["pasteCount"] != wantPasteCount || after.Other != "untouched" {
+				t.Fatalf("WebKit value=%q want=%q; paste count=%q want=%q; other=%q",
+					after.Web["composite"], matrixValue("composite", fixtureText), after.Web["pasteCount"], wantPasteCount, after.Other)
+			}
+			assertMatrixClipboard(t, board, initial)
+			t.Logf("WebKit composite: exact replacement, paste count %s; status=%s", after.Web["pasteCount"], DictationDeliveryStatus(err))
+		})
 		t.Run("owned_window", func(t *testing.T) {
 			runOwnedWindowMatrix(t, int32(pid), func(action, kind string) matrixResult {
 				return command(t, action, kind)

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unsafe"
 
@@ -19,12 +20,19 @@ import (
 // Leave time for WebKit and other hosts to consume the queued paste.
 const pasteReadWindow = 250 * time.Millisecond
 
+// Chrome has delivered a paste to an opaque AXGroup after a 400ms clipboard
+// lease expired. Keep the borrowed payload available for the renderer handoff.
+const chromiumWeakPasteReadWindow = 600 * time.Millisecond
+
 var finalPasteTransaction = pasteTransaction{wait: func() { time.Sleep(pasteReadWindow) }}
 
 func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func() bool) (bool, error) {
 	api, err := loadNativeAPI()
 	if err != nil {
 		return true, err
+	}
+	if err := validateDirectFinalText(api, state, text, "revalidate"); err != nil {
+		return false, err
 	}
 	check := func() error {
 		if pasteAllowed != nil && !pasteAllowed() {
@@ -80,7 +88,11 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 	}
 	var before relayDocument
 	var haveBefore, sent bool
-	err = finalPasteTransaction.run(board, text, false, check, func() error {
+	wait := finalPasteTransaction.wait
+	if state.directFinal && state.marker == 0 && rendererSwitchForProcess(state.processID) != "" {
+		wait = func() { time.Sleep(chromiumWeakPasteReadWindow) }
+	}
+	err = finalPasteTransaction.runWithReadWait(board, text, false, check, func() error {
 		// Readback is optional. Final preflight still checks identity, window,
 		// protection and any available selection before the single key pair.
 		before, haveBefore = pasteReadback(api, state)
@@ -104,7 +116,7 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 		api.eventPostToPID(state.processID, events[0])
 		api.eventPostToPID(state.processID, events[1])
 		return nil
-	})
+	}, wait)
 	if !sent {
 		if state.ownedText && !state.unicodeText && errors.Is(err, ErrClipboardSnapshotUnavailable) {
 			// The borrow stopped before replacing the clipboard. Only a field
@@ -141,7 +153,14 @@ func pasteReadback(api *nativeAPI, state snapshot) (relayDocument, bool) {
 	if api.cfEqual(window, state.window) == 0 || api.secureState(element) != nil {
 		return relayDocument{}, false
 	}
-	editor := axRelayEditor{markedTextField: markedTextField{api: api, element: element, pid: state.processID}}
+	textElement := element
+	if state.editableRoot != 0 {
+		if err := validateActiveEditableRoot(api, element, state.editableRoot, state.processID, state.window, "revalidate", state.axTimeout); err != nil {
+			return relayDocument{}, false
+		}
+		textElement = state.editableRoot
+	}
+	editor := axRelayEditor{markedTextField: markedTextField{api: api, element: textElement, pid: state.processID}}
 	first, err := editor.selection()
 	if err != nil {
 		return relayDocument{}, false
@@ -272,6 +291,24 @@ func fillPasteboardItem(object objc.ID, item pasteboardItem) error {
 
 // validateDeliveryFocus applies the same policy when binding and when posting.
 func validateDeliveryFocus(api *nativeAPI, element uintptr, state snapshot) error {
+	return validateDeliveryFocusAtStage(api, element, state, "capture")
+}
+
+func validateDeliveryFocusAtStage(api *nativeAPI, element uintptr, state snapshot, stage string) error {
+	if state.directFinal && state.editableRoot != 0 {
+		return validateActiveEditableRoot(api, element, state.editableRoot, state.processID, state.window, stage, state.axTimeout)
+	}
+	if state.directFinal && !state.focusOnly && state.pasteText && state.marker == 0 {
+		return validateDirectFinalPasteElement(api, element, stage)
+	}
+	if state.directFinal && state.marker != 0 && !state.unicodeText {
+		return validateDirectFinalMarkerTarget(api, element, stage)
+	}
+	if state.directFinal && state.unicodeText {
+		if err := validateUnicodeDeliveryRole(api, element, stage); err != nil {
+			return err
+		}
+	}
 	if state.ownedText && (state.focusOnly || state.pasteText && state.marker == 0) {
 		role, err := api.requiredAttribute(element, "AXRole")
 		if err != nil {
@@ -310,9 +347,566 @@ func validateDeliveryFocus(api *nativeAPI, element uintptr, state snapshot) erro
 	}
 }
 
+func validateUnicodeDeliveryRole(api *nativeAPI, element uintptr, stage string) error {
+	role, err := api.requiredAttribute(element, "AXRole")
+	if err != nil {
+		reason := "lookup_failed"
+		if errors.Is(err, ErrNoFocusedElement) {
+			reason = "no_focus"
+		}
+		return rejectDelivery(err, stage, "unknown", reason)
+	}
+	defer api.cfRelease(role)
+	if api.cfGetTypeID(role) != api.cfStringGetTypeID() {
+		return rejectDelivery(ErrNotEditable, stage, "unknown", "invalid_attribute")
+	}
+	switch {
+	case api.stringEquals(role, "AXTextField"), api.stringEquals(role, "AXTextArea"),
+		api.stringEquals(role, "AXTextView"), api.stringEquals(role, "AXSearchField"),
+		api.stringEquals(role, "AXComboBox"), api.stringEquals(role, "AXWebArea"),
+		api.stringEquals(role, "AXGroup"), api.stringEquals(role, "AXScrollArea"),
+		api.stringEquals(role, "AXWindow"):
+		return nil
+	default:
+		return rejectDelivery(ErrNotEditable, stage, "other", "unsupported_role")
+	}
+}
+
+// validateDirectFinalPasteElement permits one direct-final paste for a focused
+// text editor or constrained text container without writable AX text attributes.
+// It is separate from the older ownedText route so focus-only IME and other
+// owned delivery requests do not inherit the added direct-final roles.
+func validateDirectFinalPasteElement(api *nativeAPI, element uintptr, stage string) error {
+	if element == 0 {
+		return rejectDelivery(ErrInvalidTarget, stage, "unknown", "no_focus")
+	}
+	if err := api.secureState(element); err != nil {
+		reason := "lookup_failed"
+		if errors.Is(err, ErrSecureInput) {
+			reason = "secure_input"
+		}
+		return rejectDelivery(err, stage, "unknown", reason)
+	}
+	role, err := api.requiredAttribute(element, "AXRole")
+	if err != nil {
+		reason := "lookup_failed"
+		if errors.Is(err, ErrNoFocusedElement) {
+			reason = "no_focus"
+		}
+		return rejectDelivery(err, stage, "unknown", reason)
+	}
+	defer api.cfRelease(role)
+	if api.cfGetTypeID(role) != api.cfStringGetTypeID() {
+		return rejectDelivery(ErrNotEditable, stage, "unknown", "invalid_attribute")
+	}
+	roleClass, roleAllowed := "other", false
+	switch {
+	case api.stringEquals(role, "AXTextField"), api.stringEquals(role, "AXTextArea"),
+		api.stringEquals(role, "AXTextView"), api.stringEquals(role, "AXSearchField"),
+		api.stringEquals(role, "AXComboBox"):
+		roleClass, roleAllowed = "editor", true
+	case api.stringEquals(role, "AXWebArea"), api.stringEquals(role, "AXGroup"),
+		api.stringEquals(role, "AXScrollArea"), api.stringEquals(role, "AXWindow"),
+		api.stringEquals(role, "AXUnknown"):
+		roleClass, roleAllowed = "container", true
+	}
+	if !roleAllowed {
+		return rejectDelivery(ErrNotEditable, stage, roleClass, "unsupported_role")
+	}
+	editable, err, reason := api.deliveryEditableAttribute(element)
+	if err != nil {
+		return rejectDelivery(err, stage, roleClass, reason)
+	}
+	readOnly, err := api.readOnlyAttribute(element)
+	if err != nil {
+		reason := "lookup_failed"
+		if errors.Is(err, ErrNotEditable) {
+			reason = "invalid_attribute"
+		}
+		return rejectDelivery(err, stage, roleClass, reason)
+	}
+	if readOnly {
+		return rejectDelivery(ErrNotEditable, stage, roleClass, "not_editable")
+	}
+	enabled, known, err := api.deliveryBooleanAttribute(element, "AXEnabled")
+	if err != nil || (known && !enabled) {
+		if err != nil {
+			return rejectDelivery(err, stage, roleClass, "invalid_attribute")
+		}
+		return rejectDelivery(ErrNotEditable, stage, roleClass, "disabled")
+	}
+	focused, known, err := api.deliveryBooleanAttribute(element, "AXFocused")
+	if err != nil || (known && !focused) {
+		if err != nil {
+			return rejectDelivery(err, stage, roleClass, "invalid_attribute")
+		}
+		return rejectDelivery(ErrNotEditable, stage, roleClass, "unfocused")
+	}
+	if roleClass == "editor" && !editable {
+		readOnlyEvidence, err := directFinalReadOnlyValueEvidence(api, element)
+		if err != nil {
+			return rejectDelivery(err, stage, roleClass, deliveryAttributeReason(err))
+		}
+		if readOnlyEvidence {
+			return rejectDelivery(ErrNotEditable, stage, roleClass, "not_editable")
+		}
+	}
+	return nil
+}
+
+// directFinalReadOnlyValueEvidence identifies a text role that exposes its
+// value while explicitly advertising both text setters as unavailable and no
+// text operation. AXEditableAncestor equal to the element itself is not enough
+// to override that evidence; a distinct ancestor must prove editability.
+func directFinalReadOnlyValueEvidence(api *nativeAPI, element uintptr) (bool, error) {
+	value, err := api.optionalAttribute(element, "AXValue")
+	if err != nil {
+		return false, err
+	}
+	if value == 0 {
+		return false, nil
+	}
+	api.cfRelease(value)
+
+	selectedSettable, selectedKnown, err := api.attributeWritability(element, "AXSelectedText")
+	if err != nil {
+		return false, err
+	}
+	valueSettable, valueKnown, err := api.attributeWritability(element, "AXValue")
+	if err != nil {
+		return false, err
+	}
+	if !selectedKnown || selectedSettable || !valueKnown || valueSettable {
+		return false, nil
+	}
+	operation, err := hasTextOperation(api, element)
+	if err != nil {
+		return false, err
+	}
+	if operation {
+		return false, nil
+	}
+	ancestor, err := api.optionalAttribute(element, "AXEditableAncestor")
+	if err != nil {
+		return false, err
+	}
+	if ancestor == 0 {
+		return true, nil
+	}
+	defer api.cfRelease(ancestor)
+	if api.cfEqual(ancestor, element) == 0 && directFinalAncestorHasEditEvidence(api, ancestor) {
+		return false, nil
+	}
+	return true, nil
+}
+
+func directFinalAncestorHasEditEvidence(api *nativeAPI, ancestor uintptr) bool {
+	if ancestor == 0 || api.secureState(ancestor) != nil {
+		return false
+	}
+	role, err := api.requiredAttribute(ancestor, "AXRole")
+	if err != nil {
+		return false
+	}
+	allowed := api.cfGetTypeID(role) == api.cfStringGetTypeID() && (api.stringEquals(role, "AXTextField") || api.stringEquals(role, "AXTextArea") ||
+		api.stringEquals(role, "AXTextView") || api.stringEquals(role, "AXSearchField") ||
+		api.stringEquals(role, "AXComboBox") || api.stringEquals(role, "AXWebArea") ||
+		api.stringEquals(role, "AXGroup") || api.stringEquals(role, "AXScrollArea"))
+	api.cfRelease(role)
+	if !allowed {
+		return false
+	}
+	readOnly, err := api.readOnlyAttribute(ancestor)
+	if err != nil || readOnly {
+		return false
+	}
+	editable, known, err := api.deliveryBooleanAttribute(ancestor, "AXIsEditable")
+	if err != nil {
+		return false
+	}
+	if known {
+		return editable
+	}
+	for _, name := range []string{"AXSelectedText", "AXValue"} {
+		settable, settableKnown, err := api.attributeWritability(ancestor, name)
+		if err != nil {
+			return false
+		}
+		if settableKnown && settable {
+			return true
+		}
+	}
+	return false
+}
+
+func hasExplicitEditableTextRole(api *nativeAPI, element uintptr) bool {
+	role, err := api.requiredAttribute(element, "AXRole")
+	if err != nil {
+		return false
+	}
+	defer api.cfRelease(role)
+	if api.cfGetTypeID(role) != api.cfStringGetTypeID() {
+		return false
+	}
+	textRole := api.stringEquals(role, "AXTextField") || api.stringEquals(role, "AXTextArea") ||
+		api.stringEquals(role, "AXTextView") || api.stringEquals(role, "AXSearchField") ||
+		api.stringEquals(role, "AXComboBox")
+	if !textRole {
+		return false
+	}
+	editable, known, err := api.deliveryBooleanAttribute(element, "AXIsEditable")
+	return err == nil && known && editable
+}
+
+// Marker operations need an explicit editor signal. When AX omits the range,
+// the marker itself is revalidated by confirmSnapshot and remains the selection
+// identity for the single native text operation.
+func validateDirectFinalMarkerTarget(api *nativeAPI, element uintptr, stage string) error {
+	if element == 0 {
+		return rejectDelivery(ErrInvalidTarget, stage, "unknown", "no_focus")
+	}
+	if err := api.secureState(element); err != nil {
+		reason := "lookup_failed"
+		if errors.Is(err, ErrSecureInput) {
+			reason = "secure_input"
+		}
+		return rejectDelivery(err, stage, "unknown", reason)
+	}
+	role, err := api.requiredAttribute(element, "AXRole")
+	if err != nil {
+		return rejectDelivery(err, stage, "unknown", "lookup_failed")
+	}
+	if api.cfGetTypeID(role) != api.cfStringGetTypeID() {
+		api.cfRelease(role)
+		return rejectDelivery(ErrNotEditable, stage, "unknown", "invalid_attribute")
+	}
+	textRole := api.stringEquals(role, "AXTextField") || api.stringEquals(role, "AXTextArea") ||
+		api.stringEquals(role, "AXTextView") || api.stringEquals(role, "AXSearchField") ||
+		api.stringEquals(role, "AXComboBox")
+	api.cfRelease(role)
+	if !textRole {
+		return rejectDelivery(ErrNotEditable, stage, "other", "unsupported_role")
+	}
+	editable, known, err := api.deliveryBooleanAttribute(element, "AXIsEditable")
+	if err != nil {
+		return rejectDelivery(err, stage, "editor", deliveryAttributeReason(err))
+	}
+	if known && !editable {
+		return rejectDelivery(ErrNotEditable, stage, "editor", "not_editable")
+	}
+	if !known {
+		settable, _, err := api.attributeWritability(element, "AXSelectedText")
+		if err != nil {
+			return rejectDelivery(err, stage, "editor", "lookup_failed")
+		}
+		if !settable {
+			return rejectDelivery(ErrNotEditable, stage, "editor", "not_editable")
+		}
+	}
+	readOnly, err := api.readOnlyAttribute(element)
+	if err != nil {
+		return rejectDelivery(err, stage, "editor", deliveryAttributeReason(err))
+	}
+	if readOnly {
+		return rejectDelivery(ErrNotEditable, stage, "editor", "not_editable")
+	}
+	enabled, known, err := api.deliveryBooleanAttribute(element, "AXEnabled")
+	if err != nil {
+		return rejectDelivery(err, stage, "editor", deliveryAttributeReason(err))
+	}
+	if known && !enabled {
+		return rejectDelivery(ErrNotEditable, stage, "editor", "disabled")
+	}
+	focused, known, err := api.deliveryBooleanAttribute(element, "AXFocused")
+	if err != nil {
+		return rejectDelivery(err, stage, "editor", deliveryAttributeReason(err))
+	}
+	if known && !focused {
+		return rejectDelivery(ErrNotEditable, stage, "editor", "unfocused")
+	}
+	operation, err := hasTextOperation(api, element)
+	if err != nil {
+		return rejectDelivery(err, stage, "editor", "lookup_failed")
+	}
+	if !operation {
+		return rejectDelivery(ErrNotEditable, stage, "editor", "missing_selection")
+	}
+	return nil
+}
+
+func axRoleIs(api *nativeAPI, element uintptr, want string) bool {
+	role, err := api.requiredAttribute(element, "AXRole")
+	if err != nil {
+		return false
+	}
+	defer api.cfRelease(role)
+	return api.cfGetTypeID(role) == api.cfStringGetTypeID() && api.stringEquals(role, want)
+}
+
+// captureActiveEditableRoot retains only the root that the focused AX element
+// itself reports as its current editable ancestor. The root must be focused,
+// enabled, unprotected, and inside the already bound window.
+func captureActiveEditableRoot(api *nativeAPI, focused uintptr, pid int32, window uintptr, timeout time.Duration) (uintptr, error) {
+	root, err := api.optionalAttribute(focused, "AXEditableAncestor")
+	if err != nil {
+		return 0, rejectDelivery(err, "capture", "other", "lookup_failed")
+	}
+	if root == 0 {
+		return 0, rejectDelivery(ErrNotEditable, "capture", "other", "not_editable")
+	}
+	if api.cfGetTypeID(root) != api.axElementGetTypeID() {
+		api.cfRelease(root)
+		return 0, rejectDelivery(ErrNotEditable, "capture", "other", "invalid_attribute")
+	}
+	if err := validateActiveEditableRoot(api, focused, root, pid, window, "capture", timeout); err != nil {
+		api.cfRelease(root)
+		return 0, err
+	}
+	return root, nil
+}
+
+// validateActiveEditableRoot proves that the exact focused static text still
+// reports the retained active editor root. The focused element remains the
+// snapshot identity; this root supplies only the editor and selection proof.
+func validateActiveEditableRoot(api *nativeAPI, focused, expectedRoot uintptr, pid int32, window uintptr, stage string, timeout time.Duration) error {
+	if focused == 0 || expectedRoot == 0 || !axRoleIs(api, focused, "AXStaticText") {
+		return rejectDelivery(ErrTargetChanged, stage, "other", "target_changed")
+	}
+	if err := api.secureState(focused); err != nil {
+		reason := "lookup_failed"
+		if errors.Is(err, ErrSecureInput) {
+			reason = "secure_input"
+		}
+		return rejectDelivery(err, stage, "other", reason)
+	}
+	focusedFlag, known, err := api.deliveryBooleanAttribute(focused, "AXFocused")
+	if err != nil {
+		return rejectDelivery(err, stage, "other", deliveryAttributeReason(err))
+	}
+	if known && !focusedFlag {
+		return rejectDelivery(ErrNotEditable, stage, "other", "unfocused")
+	}
+	ancestor, err := api.optionalAttribute(focused, "AXEditableAncestor")
+	if err != nil {
+		return rejectDelivery(err, stage, "other", "lookup_failed")
+	}
+	if ancestor == 0 {
+		return rejectDelivery(ErrTargetChanged, stage, "other", "target_changed")
+	}
+	defer api.cfRelease(ancestor)
+	if api.cfGetTypeID(ancestor) != api.axElementGetTypeID() || api.cfEqual(ancestor, expectedRoot) == 0 {
+		return rejectDelivery(ErrTargetChanged, stage, "other", "target_changed")
+	}
+	if api.cfGetTypeID(expectedRoot) != api.axElementGetTypeID() {
+		return rejectDelivery(ErrNotEditable, stage, "other", "invalid_attribute")
+	}
+	if err := setElementAXTimeout(api, expectedRoot, timeout); err != nil {
+		return rejectDelivery(err, stage, "editor", "lookup_failed")
+	}
+	var rootPID int32
+	if code := api.getPID(expectedRoot, &rootPID); code != axErrorSuccess || rootPID != pid {
+		return rejectDelivery(ErrTargetChanged, stage, "editor", "target_changed")
+	}
+	if err := api.secureState(expectedRoot); err != nil {
+		reason := "lookup_failed"
+		if errors.Is(err, ErrSecureInput) {
+			reason = "secure_input"
+		}
+		return rejectDelivery(err, stage, "editor", reason)
+	}
+	role, err := api.requiredAttribute(expectedRoot, "AXRole")
+	if err != nil {
+		return rejectDelivery(err, stage, "unknown", "lookup_failed")
+	}
+	if api.cfGetTypeID(role) != api.cfStringGetTypeID() {
+		api.cfRelease(role)
+		return rejectDelivery(ErrNotEditable, stage, "unknown", "invalid_attribute")
+	}
+	rootRoleAllowed := api.stringEquals(role, "AXTextField") || api.stringEquals(role, "AXTextArea") ||
+		api.stringEquals(role, "AXTextView") || api.stringEquals(role, "AXSearchField") ||
+		api.stringEquals(role, "AXComboBox") || api.stringEquals(role, "AXWebArea") ||
+		api.stringEquals(role, "AXGroup") || api.stringEquals(role, "AXScrollArea")
+	api.cfRelease(role)
+	if !rootRoleAllowed {
+		return rejectDelivery(ErrNotEditable, stage, "other", "unsupported_role")
+	}
+	if _, err, reason := api.deliveryEditableAttribute(expectedRoot); err != nil {
+		return rejectDelivery(err, stage, "editor", reason)
+	}
+	readOnly, err := api.readOnlyAttribute(expectedRoot)
+	if err != nil {
+		return rejectDelivery(err, stage, "editor", deliveryAttributeReason(err))
+	}
+	if readOnly {
+		return rejectDelivery(ErrNotEditable, stage, "editor", "not_editable")
+	}
+	enabled, known, err := api.deliveryBooleanAttribute(expectedRoot, "AXEnabled")
+	if err != nil || (known && !enabled) {
+		if err == nil {
+			err = ErrNotEditable
+		}
+		return rejectDelivery(err, stage, "editor", deliveryAttributeReason(err))
+	}
+	isFocused, known, err := api.deliveryBooleanAttribute(expectedRoot, "AXFocused")
+	if err != nil {
+		return rejectDelivery(err, stage, "editor", deliveryAttributeReason(err))
+	}
+	if known && !isFocused {
+		return rejectDelivery(ErrNotEditable, stage, "editor", "unfocused")
+	}
+	currentWindow, err := pasteFocusedWindow(api, pid, expectedRoot, timeout)
+	if err != nil {
+		return rejectDelivery(err, stage, "editor", "target_changed")
+	}
+	defer api.cfRelease(currentWindow)
+	if window == 0 || api.cfEqual(currentWindow, window) == 0 {
+		return rejectDelivery(ErrFocusedWindowChanged, stage, "editor", "target_changed")
+	}
+	return nil
+}
+
+func directFinalTextNeedsControlRejection(role, bundleID string) bool {
+	if isTerminalBundleIdentifier(bundleID) {
+		return true
+	}
+	switch role {
+	case "AXTextArea", "AXTextView":
+		return false
+	default:
+		return true
+	}
+}
+
+func isTerminalBundleIdentifier(bundleID string) bool {
+	switch bundleID {
+	case "com.apple.Terminal", "com.googlecode.iterm2", "com.github.wez.wezterm",
+		"com.mitchellh.ghostty", "org.alacritty":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasDirectFinalControl(text string) bool {
+	for _, r := range text {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return true
+		}
+	}
+	return false
+}
+
+// validateDirectFinalText rejects control-bearing text before either Unicode
+// events or clipboard mutation when the target is a weak container or terminal.
+// Native multiline text editors can preserve the complete transcript.
+func validateDirectFinalText(api *nativeAPI, state snapshot, text, stage string) error {
+	if !state.directFinal || !hasDirectFinalControl(text) {
+		return nil
+	}
+	roleElement := state.element
+	if state.editableRoot != 0 {
+		roleElement = state.editableRoot
+	}
+	roleValue, err := api.requiredAttribute(roleElement, "AXRole")
+	if err != nil {
+		return rejectDelivery(err, stage, "unknown", "lookup_failed")
+	}
+	if api.cfGetTypeID(roleValue) != api.cfStringGetTypeID() {
+		api.cfRelease(roleValue)
+		return rejectDelivery(ErrNotEditable, stage, "unknown", "invalid_attribute")
+	}
+	role := ""
+	for _, candidate := range []string{"AXTextArea", "AXTextView", "AXTextField", "AXSearchField", "AXComboBox", "AXWebArea", "AXGroup", "AXScrollArea", "AXWindow", "AXStaticText"} {
+		if api.stringEquals(roleValue, candidate) {
+			role = candidate
+			break
+		}
+	}
+	api.cfRelease(roleValue)
+	bundleID, ok := bundleIdentifierForProcess(state.processID)
+	if !ok {
+		return rejectDelivery(ErrTargetChanged, stage, "unknown", "target_changed")
+	}
+	if directFinalTextNeedsControlRejection(role, bundleID) {
+		return ErrUnsupportedText
+	}
+	return nil
+}
+
+func bundleIdentifierForProcess(pid int32) (string, bool) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(objc.RegisterName("new"))
+	if pool == 0 {
+		return "", false
+	}
+	defer pool.Send(objc.RegisterName("drain"))
+	app := runningApplication(pid)
+	if app == 0 {
+		return "", false
+	}
+	return cstrings.NSStringToString(app.Send(objc.RegisterName("bundleIdentifier"))), true
+}
+
+func deliveryAttributeReason(err error) string {
+	if errors.Is(err, ErrNotEditable) {
+		return "invalid_attribute"
+	}
+	return "lookup_failed"
+}
+
+func (api *nativeAPI) deliveryEditableAttribute(element uintptr) (editable bool, err error, reason string) {
+	value, err := api.optionalAttribute(element, "AXIsEditable")
+	if err != nil || value == 0 {
+		return false, err, "lookup_failed"
+	}
+	defer api.cfRelease(value)
+	if api.cfGetTypeID(value) != api.cfBooleanGetTypeID() {
+		return false, ErrNotEditable, "invalid_attribute"
+	}
+	if api.cfBooleanGetValue(value) == 0 {
+		return false, ErrNotEditable, "not_editable"
+	}
+	return true, nil, ""
+}
+
+func (api *nativeAPI) deliveryBooleanAttribute(element uintptr, name string) (value, known bool, err error) {
+	ref, err := api.optionalAttribute(element, name)
+	if err != nil || ref == 0 {
+		return false, false, err
+	}
+	defer api.cfRelease(ref)
+	if api.cfGetTypeID(ref) != api.cfBooleanGetTypeID() {
+		return false, true, ErrNotEditable
+	}
+	return api.cfBooleanGetValue(ref) != 0, true, nil
+}
+
+// Some custom editor hosts expose read-only state separately from
+// AXIsEditable. Missing state is not a read-only assertion; malformed state
+// fails closed.
+func (api *nativeAPI) readOnlyAttribute(element uintptr) (bool, error) {
+	value, err := api.optionalAttribute(element, "AXReadOnly")
+	if err != nil || value == 0 {
+		return false, err
+	}
+	defer api.cfRelease(value)
+	if api.cfGetTypeID(value) != api.cfBooleanGetTypeID() {
+		return false, ErrNotEditable
+	}
+	return api.cfBooleanGetValue(value) != 0, nil
+}
+
 func validatePasteElement(api *nativeAPI, element uintptr) error {
 	if err := api.secureState(element); err != nil {
 		return err
+	}
+	readOnly, err := api.readOnlyAttribute(element)
+	if err != nil {
+		return err
+	}
+	if readOnly {
+		return ErrNotEditable
 	}
 	textRole, err := editorRole(api, element)
 	if err != nil {

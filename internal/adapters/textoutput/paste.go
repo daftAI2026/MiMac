@@ -53,6 +53,10 @@ type pasteTransaction struct {
 }
 
 func (p *pasteTransaction) run(board pasteboard, text string, keep bool, check func() error, post func() error) error {
+	return p.runWithReadWait(board, text, keep, check, post, p.wait)
+}
+
+func (p *pasteTransaction) runWithReadWait(board pasteboard, text string, keep bool, check func() error, post func() error, wait func()) error {
 	p.queued.Add(1)
 	p.mu.Lock()
 	p.queued.Add(-1)
@@ -92,7 +96,7 @@ func (p *pasteTransaction) run(board pasteboard, text string, keep bool, check f
 	if err := post(); err != nil {
 		return errors.Join(err, p.restore(board))
 	}
-	p.wait()
+	wait()
 	if keep {
 		p.pending = nil
 		return nil

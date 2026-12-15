@@ -75,14 +75,18 @@ func insertTextOperation(api *nativeAPI, state snapshot, text string) error {
 	}
 	defer api.cfRelease(parameters)
 	var selected nativeRange
-	if api.axValueGetValue(state.selection, axValueCFRange, unsafe.Pointer(&selected)) == 0 || selected.location < 0 || selected.length < 0 {
+	if state.selection == 0 {
+		if !directFinalMarkerOperationCanSkipRange(state) {
+			return ErrInvalidTarget
+		}
+	} else if api.axValueGetValue(state.selection, axValueCFRange, unsafe.Pointer(&selected)) == 0 || selected.location < 0 || selected.length < 0 {
 		return ErrInvalidTarget
 	}
 	// ReplacePreserveCase retains a non-empty replacement selection. Prepare a
 	// guarded caret collapse so the next dictation appends instead of replacing
 	// the previous one. Empty selections already leave the caret at the end.
 	var replacement, caret, selectionAttribute uintptr
-	if selected.length > 0 {
+	if state.selection != 0 && selected.length > 0 {
 		length := int64(0)
 		for _, r := range text {
 			length += int64(utf16.RuneLen(r))
@@ -134,6 +138,10 @@ func insertTextOperation(api *nativeAPI, state snapshot, text string) error {
 		}
 	}
 	return nil
+}
+
+func directFinalMarkerOperationCanSkipRange(state snapshot) bool {
+	return state.directFinal && state.marker != 0 && !state.unicodeText
 }
 
 func textOperationParameters(api *nativeAPI, marker uintptr, text string) (uintptr, error) {

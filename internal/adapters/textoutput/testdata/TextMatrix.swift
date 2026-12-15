@@ -37,6 +37,16 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     func applicationDidFinishLaunching(_ note: Notification) {
         guard CommandLine.arguments.count == 2 else { NSApp.terminate(nil); return }
         directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let menu = NSMenu()
+        let appItem = NSMenuItem()
+        appItem.submenu = NSMenu()
+        menu.addItem(appItem)
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Paste", action: NSSelectorFromString("paste:"), keyEquivalent: "v")
+        let editItem = NSMenuItem()
+        editItem.submenu = edit
+        menu.addItem(editItem)
+        NSApp.mainMenu = menu
         window = NSWindow(contentRect: NSRect(x: 160, y: 160, width: 760, height: 480), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "MiMac 输入兼容性测试"
         windowEditor = WindowEditor(contentRect: NSRect(x: 220, y: 220, width: 480, height: 240),
@@ -47,7 +57,6 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                   event.keyCode == 9, event.modifierFlags.contains(.command) else { return event }
             if event.type == .keyDown {
                 editor.commandVDown += 1
-                editor.paste(nil)
             } else {
                 editor.commandVUp += 1
             }
@@ -136,6 +145,11 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             <span class="label">富文本</span>
             <div id="rich" contenteditable="true" role="textbox" aria-multiline="true" aria-label="matrix rich editor"><p data-node="paragraph">L|<strong>ol</strong><em>d</em>|R</p><ul data-node="list"><li><p><span contenteditable="false" data-decoration="bullet">•</span> keep item</p></li></ul><p data-node="paragraph"><span contenteditable="false" data-decoration="comment">[comment]</span>tail</p></div>
         </div>
+        <div id="composite" contenteditable="true" role="group" aria-label="matrix composite editor">L|old|R</div>
+        <script>
+        window.matrixPasteCount = 0;
+        document.getElementById('composite').addEventListener('paste', () => window.matrixPasteCount++);
+        </script>
         """, baseURL: nil)
         window.makeKeyAndOrderFront(nil); window.makeFirstResponder(text)
         NSApp.activate(ignoringOtherApps: true)
@@ -175,7 +189,7 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             }
             text.string = "L|old|R"; field.stringValue = "L|old|R"; other.stringValue = "untouched"
             secure.stringValue = "" // no password input or value recording
-            web.evaluateJavaScript("for (const id of ['input','textarea','editable']) { const e=document.getElementById(id); if(id==='editable')e.textContent='L|old|R';else e.value='L|old|R'; } document.getElementById('rich').innerHTML=`<p data-node=\"paragraph\">L|<strong>ol</strong><em>d</em>|R</p><ul data-node=\"list\"><li><p><span contenteditable=\"false\" data-decoration=\"bullet\">•</span> keep item</p></li></ul><p data-node=\"paragraph\"><span contenteditable=\"false\" data-decoration=\"comment\">[comment]</span>tail</p>`; document.getElementById('password').value='';") { [weak self] _, error in
+            web.evaluateJavaScript("for (const id of ['input','textarea','editable','composite']) { const e=document.getElementById(id); if(e.isContentEditable)e.textContent='L|old|R';else e.value='L|old|R'; } window.matrixPasteCount=0; document.getElementById('rich').innerHTML=`<p data-node=\"paragraph\">L|<strong>ol</strong><em>d</em>|R</p><ul data-node=\"list\"><li><p><span contenteditable=\"false\" data-decoration=\"bullet\">•</span> keep item</p></li></ul><p data-node=\"paragraph\"><span contenteditable=\"false\" data-decoration=\"comment\">[comment]</span>tail</p>`; document.getElementById('password').value='';") { [weak self] _, error in
                 if let error { self?.respond(seq, error: String(describing:error)); return }
                 self?.focus(target, seq: seq, reset: true)
             }
@@ -228,10 +242,10 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         case "field": window.makeFirstResponder(field); if reset { (window.firstResponder as? NSTextView)?.setSelectedRange(NSRange(location:2,length:3)) }
         case "other": window.makeFirstResponder(other)
         case "secure": window.makeFirstResponder(secure)
-        case "input", "textarea", "editable", "rich", "password":
+        case "input", "textarea", "editable", "rich", "password", "composite":
             window.makeFirstResponder(web)
             let js = """
-            (()=>{let e=document.getElementById('\(target)');e.focus();let r=document.createRange();if('\(target)'==='editable'){r.setStart(e.firstChild,2);r.setEnd(e.firstChild,5);let s=window.getSelection();s.removeAllRanges();s.addRange(r);}else if('\(target)'==='rich'){let a=e.querySelector('strong').firstChild;let b=e.querySelector('em').firstChild;r.setStart(a,0);r.setEnd(b,b.length);let s=window.getSelection();s.removeAllRanges();s.addRange(r);}else if('\(target)'!=='password'){e.setSelectionRange(2,5);}return true;})()
+            (()=>{let e=document.getElementById('\(target)');e.focus();let r=document.createRange();if('\(target)'==='editable'||'\(target)'==='composite'){r.setStart(e.firstChild,2);r.setEnd(e.firstChild,5);let s=window.getSelection();s.removeAllRanges();s.addRange(r);}else if('\(target)'==='rich'){let a=e.querySelector('strong').firstChild;let b=e.querySelector('em').firstChild;r.setStart(a,0);r.setEnd(b,b.length);let s=window.getSelection();s.removeAllRanges();s.addRange(r);}else if('\(target)'!=='password'){e.setSelectionRange(2,5);}return true;})()
             """
             web.evaluateJavaScript(js) { [weak self] _, error in
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.15) { self?.respond(seq,error:error.map{String(describing:$0)}) }
@@ -243,7 +257,7 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
     func respond(_ seq: Int, error: String? = nil) {
         // Only fixture-owned synthetic nonsecure content is inspected here.
-        web.evaluateJavaScript("(()=>{const r=document.getElementById('rich');return {input:document.getElementById('input').value,textarea:document.getElementById('textarea').value,editable:document.getElementById('editable').textContent,rich:r.querySelector(':scope > p').innerText,richList:Array.from(r.querySelectorAll('ul li')).map(e=>e.textContent).join('|'),richTail:r.querySelector(':scope > p:last-of-type').textContent,richDecorations:Array.from(r.querySelectorAll('[data-decoration]')).map(e=>e.dataset.decoration+':'+e.getAttribute('contenteditable')+':'+e.textContent).join('|'),richStructure:Array.from(r.children).map(e=>e.tagName).join(','),focused:document.activeElement.id};})()") { [weak self] value, jsError in
+        web.evaluateJavaScript("(()=>{const r=document.getElementById('rich');return {composite:document.getElementById('composite').textContent,pasteCount:String(window.matrixPasteCount),input:document.getElementById('input').value,textarea:document.getElementById('textarea').value,editable:document.getElementById('editable').textContent,rich:r.querySelector(':scope > p').innerText,richList:Array.from(r.querySelectorAll('ul li')).map(e=>e.textContent).join('|'),richTail:r.querySelector(':scope > p:last-of-type').textContent,richDecorations:Array.from(r.querySelectorAll('[data-decoration]')).map(e=>e.dataset.decoration+':'+e.getAttribute('contenteditable')+':'+e.textContent).join('|'),richStructure:Array.from(r.children).map(e=>e.tagName).join(','),focused:document.activeElement.id};})()") { [weak self] value, jsError in
             guard let self else { return }
             var state: [String: Any] = ["seq":seq,"pid":ProcessInfo.processInfo.processIdentifier,"textview":self.text.string,"field":self.field.currentEditor()?.string ?? self.field.stringValue,"other":self.other.stringValue,"web":value as? [String:Any] ?? [:]]
             state["windowEditor"] = [

@@ -409,7 +409,7 @@ func (e *axRelayEditor) insert(expected relayDocument, text string, keep bool, p
 }
 
 func (e *axRelayEditor) deliver(expected relayDocument, text string, keep bool, guard func() bool, owned bool) (DeliveryStatus, bool, error) {
-	target, err := captureFinalDictationTarget(owned)
+	target, err := captureFinalDictationTarget(captureRequest{ownedText: owned})
 	if err != nil {
 		return DeliveryBlockedBeforeSend, false, err
 	}

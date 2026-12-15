@@ -24,7 +24,16 @@ PCM_TRACE_FIELDS = {
 }
 STOP_TRACE_FIELDS = {"receiver_stopped_early", "source_stop_requested"}
 OUTPUT_TRACE_FIELDS = {"delivery_status", "delivery_attempted", "clipboard_handled", "delivery_error"}
-OPTIONAL_TRACE_FIELDS = {"end_policy"} | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS
+REJECTION_CODES = {
+    "rejection_stage": {"capture", "revalidate", "unknown"},
+    "rejection_role": {"editor", "container", "other", "unknown"},
+    "rejection_reason": {
+        "secure_input", "not_editable", "disabled", "unfocused", "missing_selection",
+        "invalid_attribute", "unsupported_role", "target_changed", "permission",
+        "no_focus", "lookup_failed", "unknown",
+    },
+}
+OPTIONAL_TRACE_FIELDS = {"end_policy"} | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS | REJECTION_CODES.keys()
 END_POLICIES = {"release_edge", "release_after_drain", "toggle", "audio_only"}
 OUTPUT_TRACE_RESULTS = {
     "no_final", "not_claimed", "available_to_copy", "inserted", "sent_unverified",
@@ -40,6 +49,10 @@ OUTPUT_DELIVERY_ERRORS = {
     "clipboard_restore_failed", "sent_unverified", "insertion_unconfirmed", "unsupported_platform",
     "unsupported_target", "invalid_target", "invalid_utf8", "nul_text", "text_too_large",
     "target_closed", "already_submitted", "unknown",
+    "post_event_permission_denied", "focused_element_changed", "focused_window_changed",
+    "selection_changed", "event_creation_failed", "clipboard_changed",
+    "clipboard_snapshot_unavailable", "clipboard_unavailable", "native_ax_failed",
+    "native_unavailable", "cancelled", "deadline_exceeded", "delivery_failed",
 }
 OUTPUT_DELIVERY_STAGES = {"settlement", "delivery"}
 PRESS_EDGE_EVENTS = {"press", "press_during_session", "press_without_session", "press_deferred"}
@@ -106,6 +119,10 @@ def parse_trace_line(line: str, line_number: int) -> dict:
         raise ValueError(f"line {line_number}: invalid output receipt field shape")
     if present_output_fields and fields.get("event") != "dictation_output_delivery":
         raise ValueError(f"line {line_number}: output receipt on non-delivery event")
+    rejection_fields = fields.keys() & REJECTION_CODES.keys()
+    if rejection_fields and (not present_output_fields or rejection_fields != REJECTION_CODES.keys()
+                             or any(fields[key] not in values for key, values in REJECTION_CODES.items())):
+        raise ValueError(f"line {line_number}: invalid output rejection codes")
     # Older relay rows used a hyphen in this one enum. Normalize that known
     # legacy value while continuing to reject arbitrary non-code payloads.
     if (fields.get("event") in {"dictation_relay_delivery", "dictation_direct_delivery"}
@@ -158,6 +175,8 @@ def parse_trace_line(line: str, line_number: int) -> dict:
             "attempted": bool(attempted),
             "clipboard_handled": bool(clipboard_handled),
         }
+        if rejection_fields:
+            record["delivery_receipt"].update({key: fields[key] for key in REJECTION_CODES})
     if present_pcm_fields:
         try:
             values = {key: int(fields[key]) for key in PCM_TRACE_FIELDS}

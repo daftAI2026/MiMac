@@ -141,7 +141,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	if request.pid > 0 && frontPID != request.pid {
 		return snapshot{}, ErrTargetChanged
 	}
-	if request.ownedText && !externalPasteApplication(frontPID) {
+	if (request.ownedText || request.directFinal) && !externalPasteApplication(frontPID) {
 		return snapshot{}, ErrNotEditable
 	}
 	element, elementPID, err := focusedElementWithTimeout(api, frontPID, request.axTimeout)
@@ -161,13 +161,19 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	}
 	state := snapshot{
 		processID: elementPID, element: element, axTimeout: request.axTimeout,
-		requireEmptyField: request.captureEmptyField, verifyAX: request.finalDelivery, focusOnly: request.focusOnly, ownedText: request.ownedText,
+		requireEmptyField: request.captureEmptyField, verifyAX: request.finalDelivery,
+		focusOnly: request.focusOnly, ownedText: request.ownedText, directFinal: request.directFinal,
 	}
+	directCapabilityProbe := false
 	releaseElement := true
+	releaseEditableRoot := true
 	defer func() {
 		if releaseElement {
 			if state.window != 0 {
 				api.cfRelease(state.window)
+			}
+			if releaseEditableRoot && state.editableRoot != 0 {
+				api.cfRelease(state.editableRoot)
 			}
 			api.cfRelease(element)
 		}
@@ -190,8 +196,29 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		if !request.finalDelivery || !errors.Is(err, ErrNotEditable) {
 			return snapshot{}, err
 		}
-		state.pasteText = true
-		if err := validateDeliveryFocus(api, element, state); err != nil {
+		if request.directFinal {
+			if axRoleIs(api, element, "AXStaticText") {
+				// A focused static label is not an editor. Direct-final delivery may
+				// bind to its current editable root only after proving that root below.
+				state.pasteText = true
+			} else {
+				if err := validateDirectFinalPasteElement(api, element, "capture"); err != nil {
+					return snapshot{}, err
+				}
+				directCapabilityProbe = hasExplicitEditableTextRole(api, element)
+				if !directCapabilityProbe {
+					state.pasteText = true
+				}
+			}
+		} else if request.ownedText {
+			// Keep the existing owned-delivery policy for its already-qualified
+			// AXWindow/AXGroup/AXWebArea targets. The additional direct-final
+			// roles are gated separately above.
+			state.pasteText = true
+			if err := validateDeliveryFocus(api, element, state); err != nil {
+				return snapshot{}, err
+			}
+		} else {
 			return snapshot{}, err
 		}
 	}
@@ -210,7 +237,52 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 			}
 		}
 	}
-	selection, err := selectedRangeIfAvailable(api, element, state.pasteText || state.focusOnly)
+	if request.directFinal && state.pasteText && axRoleIs(api, element, "AXStaticText") {
+		state.editableRoot, err = captureActiveEditableRoot(api, element, elementPID, state.window, request.axTimeout)
+		if err != nil {
+			return snapshot{}, err
+		}
+	}
+	if !state.focusOnly && !state.pasteText {
+		state.marker, state.unicodeText, err = textCapability(api, element)
+		if errors.Is(err, ErrUnsupportedTarget) && request.finalDelivery && request.directFinal {
+			// An advertised AX operation without a usable selected range cannot
+			// safely replace text. Direct-final text may use the constrained paste
+			// path after focus and role validation below.
+			state.pasteText = true
+		} else if err != nil {
+			return snapshot{}, err
+		}
+		if (state.ownedText || state.directFinal) && state.unicodeText {
+			// A marker-only editor can take one whole Unicode event. The
+			// owned route can also paste text the event cannot represent.
+			state.pasteText = true
+		}
+		if directCapabilityProbe && state.marker == 0 {
+			// No marker means there is no selected-text operation to preserve.
+			// Use the constrained paste route only after probing its capability.
+			state.pasteText = true
+		}
+	}
+	if request.directFinal && axRoleIs(api, element, "AXUnknown") {
+		if state.marker != 0 {
+			api.cfRelease(state.marker)
+			state.marker = 0
+		}
+		state.unicodeText = false
+		state.pasteText = true
+	}
+	releaseMarker := true
+	defer func() {
+		if releaseMarker && state.marker != 0 {
+			api.cfRelease(state.marker)
+		}
+	}()
+	selectionElement := element
+	if state.editableRoot != 0 {
+		selectionElement = state.editableRoot
+	}
+	selection, err := selectedRangeIfAvailable(api, selectionElement, true)
 	if err != nil {
 		return snapshot{}, err
 	}
@@ -221,6 +293,19 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 			api.cfRelease(selection)
 		}
 	}()
+	if selection == 0 && !state.pasteText && !state.focusOnly {
+		if request.finalDelivery && request.directFinal && state.marker == 0 {
+			state.pasteText = true
+			if err := validateDeliveryFocus(api, element, state); err != nil {
+				return snapshot{}, err
+			}
+		} else if request.finalDelivery && request.directFinal && state.marker != 0 && !state.unicodeText {
+			// The marker remains the authoritative replacement selection when a
+			// custom editor exposes AXTextOperation but no CFRange selection.
+		} else {
+			return snapshot{}, ErrNotEditable
+		}
+	}
 	if request.captureEmptyField {
 		state.fieldEmpty, state.fieldEmptyKnown = api.fieldIsEmpty(element)
 	}
@@ -229,23 +314,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		if err != nil {
 			return snapshot{}, err
 		}
-	} else if !state.pasteText {
-		state.marker, state.unicodeText, err = textCapability(api, element)
-		if err != nil {
-			return snapshot{}, err
-		}
-		if state.ownedText && state.unicodeText {
-			// A marker-only editor can take one whole Unicode event. The
-			// owned route can also paste text the event cannot represent.
-			state.pasteText = true
-		}
 	}
-	releaseMarker := true
-	defer func() {
-		if releaseMarker && state.marker != 0 {
-			api.cfRelease(state.marker)
-		}
-	}()
 
 	if (state.unicodeText || state.pasteText) && !api.preflightPostEvent() {
 		return snapshot{}, ErrPostEventPermissionDenied
@@ -257,6 +326,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		return snapshot{}, err
 	}
 	releaseElement = false
+	releaseEditableRoot = false
 	releaseSelection = false
 	releaseMarker = false
 	return state, nil
@@ -507,6 +577,9 @@ func (systemNative) insert(state snapshot, text string) error {
 	if err != nil {
 		return err
 	}
+	if err := validateDirectFinalText(api, state, text, "revalidate"); err != nil {
+		return err
+	}
 	if api.isProcessTrusted() == 0 {
 		return ErrPermissionDenied
 	}
@@ -578,6 +651,9 @@ func (systemNative) close(state snapshot) error {
 		}
 		if state.marker != 0 {
 			api.cfRelease(state.marker)
+		}
+		if state.editableRoot != 0 {
+			api.cfRelease(state.editableRoot)
 		}
 		if state.selection != 0 {
 			api.cfRelease(state.selection)
@@ -895,6 +971,13 @@ func validateEditableElement(api *nativeAPI, element uintptr) error {
 	if err := api.secureState(element); err != nil {
 		return err
 	}
+	readOnly, err := api.readOnlyAttribute(element)
+	if err != nil {
+		return err
+	}
+	if readOnly {
+		return ErrNotEditable
+	}
 	textRole, err := editorRole(api, element)
 	if err != nil {
 		return err
@@ -1055,10 +1138,16 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		return err
 	}
 	defer api.cfRelease(element)
-	if err := validateDeliveryFocus(api, element, expected); err != nil {
+	if err := validateDeliveryFocusAtStage(api, element, expected, "revalidate"); err != nil {
 		return err
 	}
-	selection, err := selectedRangeIfAvailable(api, element, expected.pasteText || expected.focusOnly)
+	selectionElement := element
+	if expected.editableRoot != 0 {
+		selectionElement = expected.editableRoot
+	}
+	allowMissingSelection := expected.pasteText || expected.focusOnly ||
+		expected.directFinal && expected.marker != 0 && !expected.unicodeText
+	selection, err := selectedRangeIfAvailable(api, selectionElement, allowMissingSelection)
 	if err != nil {
 		return err
 	}

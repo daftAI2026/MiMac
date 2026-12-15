@@ -332,6 +332,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		s.coordinator.stageIMECapture = s.stageIMECapture
 		s.coordinator.beginIMECaptureFinish = s.beginIMECaptureFinish
 		s.coordinator.beforeAudioStart = func() error {
+			s.clearDictationDeliveryNotice()
 			if err := checkReady(); err != nil {
 				return err
 			}
@@ -385,32 +386,6 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 			return errors.Join(routeErr, closeErr)
 		}, err
 	}}
-}
-
-// A native error can occur after accepting text. An uncertain write must
-// never be retried automatically or reported as definitely absent.
-func directTextDeliveryPrompt(err error) string {
-	switch {
-	case errors.Is(err, textoutput.ErrPermissionDenied):
-		return "请允许辅助功能权限"
-	case errors.Is(err, textoutput.ErrSecureInput):
-		return "请退出密码输入后重试"
-	case errors.Is(err, textoutput.ErrNoInsertionTarget), errors.Is(err, textoutput.ErrNoFrontmostApp),
-		errors.Is(err, textoutput.ErrNoFocusedElement):
-		return "请将输入焦点放在可编辑位置后重试"
-	case errors.Is(err, textoutput.ErrNotEditable):
-		return "当前输入框不可编辑"
-	case errors.Is(err, textoutput.ErrUnsupportedTarget), errors.Is(err, textoutput.ErrInvalidTarget):
-		return "当前输入位置暂不可用"
-	case errors.Is(err, textoutput.ErrUnsupportedText):
-		return "此输入框不支持多行或控制字符"
-	case errors.Is(err, textoutput.ErrTargetChanged):
-		return "输入位置已变化，请重试"
-	case errors.Is(err, textoutput.ErrEventPayload):
-		return "文字未写入，此输入方式暂不可用"
-	default:
-		return "请检查输入结果"
-	}
 }
 
 // A busy target can leave preparation latched even after the input method
@@ -623,6 +598,7 @@ func (s *shell) deferAudioQuit(prevent func(), post func(func()), quit func()) b
 	}
 	s.audioQuitPending = true
 	s.closing = true
+	s.clearDictationDeliveryNotice()
 	host := s.audioSession
 	host.cancel()
 	if err := s.coordinator.step(bridge.RouteAvailable(false)); err != nil {

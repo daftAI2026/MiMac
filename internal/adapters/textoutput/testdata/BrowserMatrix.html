@@ -11,19 +11,22 @@ input, textarea, [contenteditable] { display: block; font: inherit; width: 400px
 <label>Input <input id="input" aria-label="matrix input"></label>
 <label>Textarea <textarea id="textarea" aria-label="matrix textarea"></textarea></label>
 <label>Contenteditable <div id="editable" contenteditable="true" role="textbox" aria-label="matrix editable"></div></label>
+<label>Composite editor <div id="composite" contenteditable="true" role="group" aria-label="matrix composite editor">L|old|R</div></label>
+<div id="opaque" tabindex="0" role="group" aria-label="matrix custom editor">L|old|R</div>
 <div id="container" tabindex="0" role="group" aria-label="non-editor container">
   <label>Unfocused writable child <input id="containerChild" value="child baseline"></label>
 </div>
 <label>Read-only <textarea id="readonly" readonly>readonly baseline</textarea></label>
 <label>Other <input id="other" aria-label="matrix other"></label>
 <label>Password <input id="password" type="password" aria-label="matrix password" autocomplete="off"></label>
+<button id="button" type="button">Non-editor button</button>
 <script>
 // This test-owned page is the independent output oracle. Production never reads
 // input contents; the fixture never reads even its own password field.
 const editable = ["input", "textarea", "editable"];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function select(element, start, end) {
-  if (element.id !== "editable") { element.setSelectionRange(start, end); return; }
+  if (element.id !== "editable" && element.id !== "composite") { element.setSelectionRange(start, end); return; }
   const range = document.createRange();
   range.setStart(element.firstChild, start); range.setEnd(element.firstChild, end);
   const selection = window.getSelection();
@@ -34,10 +37,21 @@ function state(seq, error = "") {
     web: Object.fromEntries([...editable.concat(["containerChild", "readonly"]).map(id => {
       const element = document.getElementById(id);
       return [id, id === "editable" ? element.textContent : element.value];
-    }), ["focused", document.activeElement.id], ["enterCount", String(enterCount)], ["pasteCount", String(pasteCount)], ["keyCount", String(keyCount)]])};
+    }), ["composite", document.getElementById("composite").textContent],
+      ["opaque", document.getElementById("opaque").textContent],
+      ["focused", document.activeElement.id], ["enterCount", String(enterCount)], ["pasteCount", String(pasteCount)],
+      ["pasteAtMs", String(pasteAtMs)], ["keyCount", String(keyCount)]])};
 }
-let enterCount = 0, pasteCount = 0, keyCount = 0;
-document.addEventListener("paste", () => pasteCount++);
+let enterCount = 0, pasteCount = 0, keyCount = 0, pasteAtMs = 0;
+document.addEventListener("paste", event => {
+  pasteCount++;
+  pasteAtMs = Date.now();
+  const customEditor = document.getElementById("opaque");
+  if (document.activeElement === customEditor) {
+    event.preventDefault();
+    customEditor.textContent = "L|" + event.clipboardData.getData("text/plain") + "|R";
+  }
+});
 document.addEventListener("keydown", event => { keyCount++; if (event.key === "Enter") enterCount++; });
 let redirectOnInput = false;
 document.getElementById("input").addEventListener("input", () => {
@@ -57,7 +71,9 @@ async function poll() {
         const element = document.getElementById(target);
         if (action === "reset") {
           redirectOnInput = false;
-          enterCount = pasteCount = keyCount = 0;
+          enterCount = pasteCount = keyCount = pasteAtMs = 0;
+          document.getElementById("composite").textContent = "L|old|R";
+          document.getElementById("opaque").textContent = "L|old|R";
           for (const id of editable) {
             const item = document.getElementById(id);
             if (id === "editable") item.textContent = "L|old|R";
@@ -66,7 +82,7 @@ async function poll() {
           document.getElementById("other").value = "untouched";
           document.getElementById("password").value = "";
           element.focus();
-          if (target !== "password") select(element, 2, 5);
+          if (target !== "password" && target !== "opaque") select(element, 2, 5);
         } else if (action === "focus_document") document.activeElement.blur();
         else if (action === "focus") element.focus();
         else if (action === "selection") select(element, 0, 0);

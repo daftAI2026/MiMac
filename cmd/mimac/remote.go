@@ -167,6 +167,7 @@ func (s *shell) acquireRemoteReservation(generation uint64, starting bool) (err 
 }
 
 func (s *shell) stopRemotePlugin() error {
+	s.clearDictationDeliveryNotice()
 	s.cancelRemoteReservationRetry()
 	if s.coordinator != nil {
 		if err := s.coordinator.disconnect(); err != nil {
@@ -349,6 +350,9 @@ func (s *shell) remoteStatus() (string, statusTone) {
 	}
 	if voice := presentVoiceSession(snapshot); voice.label != "" {
 		return voice.label, toneActive
+	}
+	if notice := s.dictationDeliveryNotice; notice != nil {
+		return notice.message, toneNeutral
 	}
 	return "已启用", toneActive
 }

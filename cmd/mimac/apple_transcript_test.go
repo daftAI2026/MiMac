@@ -23,21 +23,20 @@ func TestAudioHostReportsFinalTextFailureWithoutRetry(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		err        error
-		prompt     string
 		permission bool
 	}{
-		{"access_revoked", textoutput.ErrPermissionDenied, "请允许辅助功能权限", true},
-		{"event_access_revoked", textoutput.ErrPostEventPermissionDenied, "请允许辅助功能权限", true},
-		{"control_text", textoutput.ErrUnsupportedText, "此输入框不支持多行或控制字符", false},
-		{"target_moved", textoutput.ErrTargetChanged, "输入位置已变化，请重试", false},
-		{"native_payload", textoutput.ErrEventPayload, "文字未写入，此输入方式暂不可用", false},
-		{"unknown_delivery", errors.New("uncertain native output"), "请检查输入结果", false},
+		{"access_revoked", textoutput.ErrPermissionDenied, true},
+		{"event_access_revoked", textoutput.ErrPostEventPermissionDenied, true},
+		{"control_text", textoutput.ErrUnsupportedText, false},
+		{"target_moved", textoutput.ErrTargetChanged, false},
+		{"native_payload", textoutput.ErrEventPayload, false},
+		{"unknown_delivery", errors.New("uncertain native output"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host, tasks, source, sink, _ := newTranscriptAudioHost(t, nil)
 			calls := 0
 			host.audioSession.deliver = func(bridge.SessionToken, string) (bool, error) { calls++; return false, tc.err }
-			press, _ := beginTranscriptAudioSession(t, host)
+			press, token := beginTranscriptAudioSession(t, host)
 			runHostTask(t, tasks)
 			waitHostSignal(t, source.reading)
 			if err := host.coordinator.step(bridge.VoiceEnded(press)); err != nil {
@@ -47,8 +46,10 @@ func TestAudioHostReportsFinalTextFailureWithoutRetry(t *testing.T) {
 			completion := runAndReturnHostTask(t, tasks)
 			completion()
 			waitHostSignal(t, sink.closed)
-			if host.voiceStartBlocked != tc.prompt || host.outputNeedsPermission != tc.permission {
-				t.Fatalf("prompt=%q permission=%t, want %q/%t", host.voiceStartBlocked, host.outputNeedsPermission, tc.prompt, tc.permission)
+			notice := host.dictationDeliveryNotice
+			if host.voiceStartBlocked != "" || host.outputNeedsPermission != tc.permission ||
+				notice == nil || notice.token != token || notice.message != "本次未写入，可从菜单栏复制" {
+				t.Fatalf("blocked=%q permission=%t want=%t notice=%+v", host.voiceStartBlocked, host.outputNeedsPermission, tc.permission, notice)
 			}
 			completion() // A duplicated queued completion must not deliver again.
 			if calls != 1 || host.coordinator.core.Snapshot().HasSession {
@@ -136,7 +137,7 @@ func TestDictationIndicatorReflectsFinalDelivery(t *testing.T) {
 				t.Error("dictation without an editor reported an audio error")
 			}
 			if tc.name == "insertion_failed" && (!host.outputNeedsPermission ||
-				host.voiceStartBlocked != "请允许辅助功能权限" || host.report.AudioError == "") {
+				host.voiceStartBlocked != "" || host.dictationDeliveryNotice == nil || host.report.AudioError == "") {
 				t.Error("blocked permission write lost its prompt or permission state")
 			}
 		})

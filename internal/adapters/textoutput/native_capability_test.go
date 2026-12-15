@@ -82,3 +82,22 @@ func TestTextCapabilities(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectFinalMarkerOperationMayUseMissingRange(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state snapshot
+		want  bool
+	}{
+		{name: "direct marker operation", state: snapshot{directFinal: true, marker: 1}, want: true},
+		{name: "owned only keeps range requirement", state: snapshot{ownedText: true, marker: 1}},
+		{name: "no marker keeps range requirement", state: snapshot{directFinal: true}},
+		{name: "Unicode marker uses whole text route", state: snapshot{directFinal: true, marker: 1, unicodeText: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := directFinalMarkerOperationCanSkipRange(tc.state); got != tc.want {
+				t.Fatalf("missing-range marker operation allowed = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

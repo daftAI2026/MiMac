@@ -112,6 +112,9 @@ type dictationOutputTrace struct {
 	attempted        bool
 	clipboardHandled bool
 	errorCode        string
+	rejectionStage   string
+	rejectionRole    string
+	rejectionReason  string
 }
 
 func dictationOutputTraceForOutcome(outcome dictationDelivery) dictationOutputTraceResult {
@@ -255,8 +258,13 @@ func dictationOutputTraceRecord(at time.Time, pid int, token bridge.SessionToken
 	if errorCode == "" {
 		errorCode = "none"
 	}
-	return fmt.Sprintf("%s delivery_status=%s delivery_attempted=%d clipboard_handled=%d delivery_error=%s", line,
+	line = fmt.Sprintf("%s delivery_status=%s delivery_attempted=%d clipboard_handled=%d delivery_error=%s", line,
 		dictationOutputDeliveryStatusCode(receipt.status), boolNumber(receipt.attempted), boolNumber(receipt.clipboardHandled), errorCode)
+	if receipt.rejectionStage != "" {
+		line += fmt.Sprintf(" rejection_stage=%s rejection_role=%s rejection_reason=%s",
+			receipt.rejectionStage, receipt.rejectionRole, receipt.rejectionReason)
+	}
+	return line
 }
 
 func traceDictationOutputDelivery(token bridge.SessionToken, receipt dictationOutputTrace) {

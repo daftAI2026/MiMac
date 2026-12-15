@@ -15,15 +15,23 @@ import (
 
 func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *testing.T) {
 	for _, tc := range []struct {
-		name                                       string
-		role                                       string
-		editable                                   uintptr
-		selected                                   int32
-		value                                      int32
-		readOnly                                   bool
-		unfocused, editableRoot, protectedAncestor bool
-		secure                                     bool
-		wantError                                  error
+		name                                                        string
+		role                                                        string
+		editable                                                    uintptr
+		selected                                                    int32
+		value                                                       int32
+		readOnly                                                    bool
+		readOnlyAttribute                                           bool
+		readOnlyMalformed                                           bool
+		readOnlyValueEvidence                                       bool
+		directFinal                                                 bool
+		directUnicode                                               bool
+		legacyOwned                                                 bool
+		directEditable                                              bool
+		unfocused, focusUnknown, editableRoot                       bool
+		disabled, enabledKnown, enabledMalformed, protectedAncestor bool
+		secure                                                      bool
+		wantError                                                   error
 	}{
 		{name: "editable field and unsupported selector", role: "AXTextField", editable: 1, selected: axErrorAttrUnsupported},
 		{name: "explicit editable area and unknown value", role: "AXTextArea", editable: 1, selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported},
@@ -40,6 +48,32 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 		{name: "protected ancestor", role: "AXTextArea", editable: 1, protectedAncestor: true, selected: axErrorAttrUnsupported, wantError: ErrSecureInput},
 		{name: "writable AX takes precedence", role: "AXTextField", editable: 1, wantError: ErrUnsupportedTarget},
 		{name: "password", role: "AXTextField", editable: 1, secure: true, selected: axErrorAttrUnsupported, wantError: ErrSecureInput},
+		{name: "direct final focused web area without AX editor evidence", role: "AXWebArea", selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, directFinal: true},
+		{name: "direct final web area uses focused element identity when AXFocused is unavailable", role: "AXWebArea", selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, focusUnknown: true, directFinal: true},
+		{name: "direct final focused group without AX editor evidence", role: "AXGroup", selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, directFinal: true},
+		{name: "direct final focused scroll area without AX editor evidence", role: "AXScrollArea", selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, directFinal: true},
+		{name: "direct final focused text area without AX editor evidence", role: "AXTextArea", selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, directFinal: true},
+		{name: "direct final text area with explicit AXIsEditable false", role: "AXTextArea", editable: 2, selected: axErrorAttrUnsupported, directFinal: true, wantError: ErrNotEditable},
+		{name: "direct final text area with explicit AXReadOnly true", role: "AXTextArea", selected: axErrorAttrUnsupported, readOnlyAttribute: true, directFinal: true, wantError: ErrNotEditable},
+		{name: "direct final text area with malformed AXReadOnly", role: "AXTextArea", selected: axErrorAttrUnsupported, readOnlyMalformed: true, directFinal: true, wantError: ErrNotEditable},
+		{name: "direct final text area with malformed AXIsEditable", role: "AXTextArea", editable: 3, directFinal: true, wantError: ErrNotEditable},
+		{name: "direct final text area with AXEnabled false", role: "AXTextArea", enabledKnown: true, disabled: true, directFinal: true, wantError: ErrNotEditable},
+		{name: "direct final text area with malformed AXEnabled", role: "AXTextArea", enabledKnown: true, enabledMalformed: true, directFinal: true, wantError: ErrNotEditable},
+		{name: "direct final readable AXValue with both setters explicitly unavailable", role: "AXTextArea", readOnlyValueEvidence: true, editableRoot: true, directFinal: true, wantError: ErrNotEditable},
+		{name: "explicit editable evidence preserves direct final text role", role: "AXTextArea", editable: 1, readOnlyValueEvidence: true, editableRoot: true, directFinal: true},
+		{name: "weak group remains eligible when AXValue is read-only", role: "AXGroup", readOnlyValueEvidence: true, directFinal: true},
+		{name: "direct final button remains blocked", role: "AXButton", editable: 1, selected: axErrorAttrUnsupported, directFinal: true, wantError: ErrNotEditable},
+		{name: "direct final checkbox remains blocked", role: "AXCheckBox", editable: 1, selected: axErrorAttrUnsupported, directFinal: true, wantError: ErrNotEditable},
+		{name: "direct final password role remains blocked", role: "AXSecureTextField", directFinal: true, wantError: ErrSecureInput},
+		{name: "direct final web area must be focused", role: "AXWebArea", unfocused: true, directFinal: true, wantError: ErrNotEditable},
+		{name: "caller-owned web area remains blocked", role: "AXWebArea", selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, wantError: ErrNotEditable},
+		{name: "legacy owned AXUnknown policy remains unchanged", role: "AXUnknown", legacyOwned: true},
+		{name: "direct final known AXUnknown role uses guarded paste", role: "AXUnknown", directFinal: true},
+		{name: "direct final AXUnknown cannot use a Unicode event", role: "AXUnknown", directUnicode: true, wantError: ErrNotEditable},
+		{name: "unrecognized role cannot receive direct final paste", role: "AXOtherUnclassifiedControl", directFinal: true, wantError: ErrNotEditable},
+		{name: "explicit AXReadOnly blocks a writable AX setter", role: "AXTextField", editable: 1, readOnlyAttribute: true, directEditable: true, wantError: ErrNotEditable},
+		{name: "malformed AXReadOnly blocks a writable AX setter", role: "AXTextField", editable: 1, readOnlyMalformed: true, directEditable: true, wantError: ErrNotEditable},
+		{name: "direct final target remains blocked during secure event input", role: "AXWebArea", secure: true, directFinal: true, wantError: ErrSecureInput},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			next := uintptr(10)
@@ -92,13 +126,39 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 							*value = 4
 						}
 					case "AXFocused":
+						if tc.focusUnknown {
+							return axErrorAttrUnsupported
+						}
 						*value = 1
 						if tc.unfocused {
+							*value = 2
+						}
+					case "AXEnabled":
+						if !tc.enabledKnown {
+							return axErrorAttrUnsupported
+						}
+						*value = 1
+						if tc.enabledMalformed {
+							*value = 3
+						}
+						if tc.disabled {
 							*value = 2
 						}
 					case "AXEditableAncestor":
 						if tc.editableRoot {
 							*value = 3
+						}
+					case "AXValue":
+						if tc.readOnlyValueEvidence {
+							*value = str("synthetic fixture value")
+						}
+					case "AXReadOnly":
+						if tc.readOnlyMalformed {
+							*value = 3
+						} else if tc.readOnlyAttribute {
+							*value = 1
+						} else {
+							return axErrorAttrUnsupported
 						}
 					default:
 						return axErrorAttrUnsupported
@@ -108,7 +168,15 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 				isAttributeSettable: func(_, attribute uintptr, settable *uint8) int32 {
 					*settable = 1
 					if strings[attribute] == "AXSelectedText" {
+						if tc.readOnlyValueEvidence {
+							*settable = 0
+							return axErrorSuccess
+						}
 						return tc.selected
+					}
+					if strings[attribute] == "AXValue" && tc.readOnlyValueEvidence {
+						*settable = 0
+						return axErrorSuccess
 					}
 					if tc.readOnly {
 						*settable = 0
@@ -117,10 +185,60 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 				},
 				copyParameterizedNames: func(uintptr, *uintptr) int32 { return axErrorAttrUnsupported },
 			}
-			if err := validatePasteElement(api, 3); !errors.Is(err, tc.wantError) {
+			var err error
+			if tc.directFinal {
+				err = validateDeliveryFocus(api, 3, snapshot{directFinal: true, pasteText: true})
+			} else if tc.directUnicode {
+				err = validateDeliveryFocus(api, 3, snapshot{directFinal: true, marker: 4, pasteText: true, unicodeText: true})
+			} else if tc.legacyOwned {
+				err = validateDeliveryFocus(api, 3, snapshot{ownedText: true, pasteText: true})
+			} else if tc.directEditable {
+				err = validateEditableElement(api, 3)
+			} else {
+				err = validatePasteElement(api, 3)
+			}
+			if !errors.Is(err, tc.wantError) {
 				t.Fatalf("eligibility = %v, want %v", err, tc.wantError)
 			}
 		})
+	}
+}
+
+func TestDirectFinalControlPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, bundleID string
+		wantReject           bool
+	}{
+		{name: "ordinary multiline textarea", role: "AXTextArea"},
+		{name: "ordinary multiline text view", role: "AXTextView"},
+		{name: "single line text field", role: "AXTextField", wantReject: true},
+		{name: "web content root", role: "AXWebArea", wantReject: true},
+		{name: "composite content root", role: "AXGroup", wantReject: true},
+		{name: "scroll container", role: "AXScrollArea", wantReject: true},
+		{name: "bound window", role: "AXWindow", wantReject: true},
+		{name: "static text without direct editor evidence", role: "AXStaticText", wantReject: true},
+		{name: "unknown role", role: "AXUnknown", wantReject: true},
+		{name: "unrecognized role", role: "AXButton", wantReject: true},
+		{name: "Apple Terminal override", role: "AXTextArea", bundleID: "com.apple.Terminal", wantReject: true},
+		{name: "iTerm2 override", role: "AXTextView", bundleID: "com.googlecode.iterm2", wantReject: true},
+		{name: "WezTerm override", role: "AXTextArea", bundleID: "com.github.wez.wezterm", wantReject: true},
+		{name: "Ghostty override", role: "AXTextArea", bundleID: "com.mitchellh.ghostty", wantReject: true},
+		{name: "Alacritty override", role: "AXTextView", bundleID: "org.alacritty", wantReject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := directFinalTextNeedsControlRejection(tc.role, tc.bundleID); got != tc.wantReject {
+				t.Fatalf("control policy rejection = %t, want %t", got, tc.wantReject)
+			}
+		})
+	}
+
+	for _, text := range []string{"a\rb", "a\nb", "a\tb", "a\x1bb", "a\u2028b", "a\u2029b", "a\x7fb"} {
+		if !hasDirectFinalControl(text) {
+			t.Errorf("control-bearing text %q was not recognized", text)
+		}
+	}
+	if hasDirectFinalControl("完整的单行句子 Aa🙂") {
+		t.Fatal("ordinary sentence was classified as control-bearing")
 	}
 }
 

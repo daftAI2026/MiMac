@@ -183,6 +183,9 @@ func isCloudSpeechTool(id string) bool {
 }
 
 func (s *shell) cancelDrainingCloudSpeech(token bridge.SessionToken) {
+	if notice := s.dictationDeliveryNotice; notice != nil && notice.token == token {
+		s.clearDictationDeliveryNotice()
+	}
 	if host := s.audioSession; host != nil && isCloudSpeechTool(host.toolID) {
 		host.runtime.CancelDrain(token)
 	}

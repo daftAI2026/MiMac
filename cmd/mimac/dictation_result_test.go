@@ -173,12 +173,41 @@ func TestDictationFailedWriteRemainsAvailableToCopy(t *testing.T) {
 	s := &shell{}
 	token := xiaomiRouteSessionToken(t, 1)
 	r := audiosession.Completion{SourceFinished: true, Transcript: &audiosession.Transcript{Token: token, Text: "保留整句"}}
-	uncertain := textoutput.ErrInsertionUnconfirmed
+	blocked := textoutput.ErrNotEditable
 	outcome, err := s.finishDictationOutput(token, nil, r, func(bridge.SessionToken, string) (bool, error) {
-		return false, uncertain
+		return false, blocked
 	})
-	if !errors.Is(err, uncertain) || outcome != dictationDeliveryFailed || s.uninsertedDictation != r.Transcript.Text {
+	if !errors.Is(err, blocked) || outcome != dictationDeliveryFailed || s.uninsertedDictation != r.Transcript.Text {
 		t.Fatalf("outcome=%v err=%v available=%q", outcome, err, s.uninsertedDictation)
+	}
+}
+
+func TestDictationUnverifiedDeliveryOnlyAsksToCheckTheResult(t *testing.T) {
+	for _, unverified := range []error{textoutput.ErrSentUnverified, textoutput.ErrInsertionUnconfirmed} {
+		t.Run(unverified.Error(), func(t *testing.T) {
+			s := &shell{}
+			token := xiaomiRouteSessionToken(t, 1)
+			press := &historyPress{token: token}
+			press.released.Store(true)
+			s.clipboardPress = press
+			s.preferencesState.value.CopyDictationToClipboard = true
+			s.clipboardWrite = func(string) error {
+				t.Fatal("unverified delivery attempted a second clipboard write")
+				return nil
+			}
+			completion := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: "整句"}}
+			var deliveries int
+			deliver := func(bridge.SessionToken, string) (bool, error) {
+				deliveries++
+				return false, unverified
+			}
+			outcome, err := s.finishDictationOutputWithTrace(token, press, completion, deliver, nil)
+			s.finishDictationOutputWithTrace(token, press, completion, deliver, nil)
+			if err != nil || outcome != dictationSentUnverified || deliveries != 1 || s.uninsertedDictation != completion.Transcript.Text ||
+				s.dictationDeliveryNotice == nil || s.dictationDeliveryNotice.message != "请核对本次输入结果" {
+				t.Fatalf("outcome=%v err=%v calls=%d copy=%q notice=%+v", outcome, err, deliveries, s.uninsertedDictation, s.dictationDeliveryNotice)
+			}
+		})
 	}
 }
 
@@ -270,7 +299,7 @@ func TestBlockedDirectTargetKeepsFinalPromptsPermissionAndNeverRetries(t *testin
 		t.Fatalf("blocked delivery = %v, %v", outcome, err)
 	}
 	if s.uninsertedDictation != completion.Transcript.Text || !s.outputNeedsPermission ||
-		s.voiceStartBlocked != "请允许辅助功能权限" {
+		s.voiceStartBlocked != "" || s.dictationDeliveryNotice == nil || s.dictationDeliveryNotice.token != token {
 		t.Fatalf("copy=%q permission=%v prompt=%q", s.uninsertedDictation, s.outputNeedsPermission, s.voiceStartBlocked)
 	}
 	if firstTrace.status != dictation.BlockedBeforeSend || firstTrace.errorCode != "permission_denied" ||
@@ -284,6 +313,74 @@ func TestBlockedDirectTargetKeepsFinalPromptsPermissionAndNeverRetries(t *testin
 	}
 	if duplicateTrace.result != dictationOutputTraceNotClaimed || s.uninsertedDictation != completion.Transcript.Text {
 		t.Fatalf("duplicate changed fallback: trace=%+v copy=%q", duplicateTrace, s.uninsertedDictation)
+	}
+}
+
+func TestNotEditablePromptClearsOnNextVoiceAction(t *testing.T) {
+	s := &shell{}
+	s.tools = builtInVoiceTools()
+	s.currentVoiceTool = appleSpeechToolID
+	token := xiaomiRouteSessionToken(t, 1)
+	press := s.beginHistoryPress(token)
+	completion := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: "整句"}}
+	var deliveries int
+	blocked := func(bridge.SessionToken, string) (bool, error) {
+		deliveries++
+		return false, textoutput.ErrNotEditable
+	}
+	outcome, err := s.finishDictationOutputWithTrace(token, press, completion, blocked, nil)
+	if outcome != dictationDeliveryFailed || !errors.Is(err, textoutput.ErrNotEditable) ||
+		s.voiceStartBlocked != "" || s.outputNeedsPermission || s.dictationDeliveryNotice == nil ||
+		s.dictationDeliveryNotice.token != token || s.dictationDeliveryNotice.message != "本次未写入，可从菜单栏复制" {
+		t.Fatalf("outcome=%v err=%v blocked=%q notice=%+v permission=%v", outcome, err, s.voiceStartBlocked, s.dictationDeliveryNotice, s.outputNeedsPermission)
+	}
+	next, err := bridge.NewActionPlan(bridge.ActionSpec{
+		ToolID: appleSpeechToolID, ActionID: "dictation", CandidateRaw: "verified", Revision: 1,
+		Scope: bridge.ActionGlobal, Trigger: bridge.ActionHold, Request: bridge.RequestStart, ReleaseRequest: bridge.RequestFinish,
+	}, "RightCommand")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.preflightToolAction(next); err != nil {
+		t.Fatal(err)
+	}
+	s.finishDictationOutputWithTrace(token, press, completion, blocked, nil)
+	if s.dictationDeliveryNotice != nil || deliveries != 1 || s.uninsertedDictation != completion.Transcript.Text {
+		t.Fatalf("notice=%+v old delivery attempts=%d copy=%q", s.dictationDeliveryNotice, deliveries, s.uninsertedDictation)
+	}
+}
+
+func TestDictationDeliveryNoticeClearsOnCopyCancelAndSuccess(t *testing.T) {
+	for _, action := range []string{"copy", "cancel", "success"} {
+		t.Run(action, func(t *testing.T) {
+			s := &shell{}
+			token := xiaomiRouteSessionToken(t, 1)
+			s.uninsertedDictation = "可复制整句"
+			s.clipboardWrite = func(text string) error {
+				if action != "copy" || text != "可复制整句" {
+					t.Fatalf("unexpected clipboard write: %q", text)
+				}
+				return nil
+			}
+			s.showDictationDeliveryNotice(token, "本次未写入，可从菜单栏复制")
+			switch action {
+			case "copy":
+				s.copyUninsertedDictation()
+				if s.uninsertedDictation != "" {
+					t.Fatal("copy did not consume saved text")
+				}
+			case "cancel":
+				s.finishDictationOutputWithTrace(token, nil, audiosession.Completion{Err: context.Canceled}, nil, nil)
+			case "success":
+				completion := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: "整句"}}
+				s.finishDictationOutputWithTrace(token, nil, completion, func(bridge.SessionToken, string) (bool, error) {
+					return false, nil
+				}, nil)
+			}
+			if s.dictationDeliveryNotice != nil || s.voiceStartBlocked != "" {
+				t.Fatalf("notice survived %s: %+v", action, s.dictationDeliveryNotice)
+			}
+		})
 	}
 }
 

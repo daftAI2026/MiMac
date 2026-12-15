@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
@@ -16,6 +17,48 @@ import (
 	"mimac.local/mimac/internal/dictation"
 	"mimac.local/mimac/internal/dictationhistory"
 )
+
+const dictationDeliveryNoticeDuration = 3 * time.Second
+
+type dictationDeliveryNotice struct {
+	token   bridge.SessionToken
+	message string
+	timer   *time.Timer
+}
+
+func (s *shell) clearDictationDeliveryNotice() {
+	if notice := s.dictationDeliveryNotice; notice != nil {
+		if notice.timer != nil {
+			notice.timer.Stop()
+		}
+		s.dictationDeliveryNotice = nil
+	}
+}
+
+func (s *shell) showDictationDeliveryNotice(token bridge.SessionToken, message string) {
+	s.clearDictationDeliveryNotice()
+	notice := &dictationDeliveryNotice{token: token, message: message}
+	s.dictationDeliveryNotice = notice
+	if s.window == nil && s.tray == nil {
+		return
+	}
+	notice.timer = time.AfterFunc(dictationDeliveryNoticeDuration, func() {
+		mygo.RunOnMain(func() {
+			if !s.closing && s.dictationDeliveryNotice == notice {
+				s.clearDictationDeliveryNotice()
+				s.invalidateDeviceView()
+			}
+		})
+	})
+}
+
+func (s *shell) copyUninsertedDictation() {
+	if s.uninsertedDictation != "" && s.writeDictationClipboard(s.uninsertedDictation) == nil {
+		s.uninsertedDictation = ""
+		s.clearDictationDeliveryNotice()
+		s.invalidateDeviceView()
+	}
+}
 
 // An output receipt describes the write only. The Core still owns the
 // lifetime of the press, and successful recognition can precede any write.
@@ -131,15 +174,20 @@ func (s *shell) finishDictationOutputWithTrace(
 ) (dictationDelivery, error) {
 	recordTrace := func(result dictationOutputTraceResult, receipt dictation.DeliveryResult, attempted bool) {
 		if trace != nil {
+			stage, role, reason := textoutput.DeliveryRejectionCodes(receipt.Err)
 			trace(token, dictationOutputTrace{
 				result: result, status: receipt.Status, attempted: attempted,
 				clipboardHandled: receipt.ClipboardHandled, errorCode: dictationOutputErrorCode(receipt.Err),
+				rejectionStage: stage, rejectionRole: role, rejectionReason: reason,
 			})
 		}
 	}
 	result := c.Transcript
 	hasFinal := c.Err == nil && !c.CleanupFailed && result != nil && result.Token == token && strings.TrimSpace(result.Text) != ""
 	if !hasFinal {
+		if notice := s.dictationDeliveryNotice; notice != nil && notice.token == token && errors.Is(c.Err, context.Canceled) {
+			s.clearDictationDeliveryNotice()
+		}
 		if history != nil && history.direct && (c.Err != nil || c.CleanupFailed) {
 			history.middleSession().Receive(dictation.Event{Token: token, Kind: dictation.EventFailed, Err: c.Err})
 		}
@@ -178,36 +226,46 @@ func (s *shell) finishDictationOutputWithTrace(
 		recordTrace(dictationOutputTraceNotClaimed, dictation.DeliveryResult{}, false)
 		return dictationNoDelivery, nil
 	}
-	defer s.keepFinalOnClipboard(history, final.text)
 	if deliver == nil {
+		defer s.keepFinalOnClipboard(history, final.text)
 		recordTrace(dictationOutputTraceAvailableToCopy, receipt, false)
 		return dictationNoDelivery, nil
 	}
 	err := receipt.Err
+	s.clearDictationDeliveryNotice()
+	if errors.Is(err, context.Canceled) && receipt.Status == dictation.BlockedBeforeSend {
+		if s.clipboardPress == history {
+			s.clipboardPress = nil
+		}
+		recordTrace(dictationOutputTraceFailed, receipt, true)
+		return dictationNoDelivery, nil
+	}
+	s.outputNeedsPermission = errors.Is(err, textoutput.ErrPermissionDenied)
 	var outcome dictationDelivery
 	switch {
 	case errors.Is(err, textoutput.ErrClipboardRestoreFailed):
-		s.uninsertedDictation = ""
+		s.uninsertedDictation = result.Text
 		s.setHistoryError("听写后未能恢复剪贴板")
 		outcome = dictationClipboardRestoreFailed
-	case errors.Is(err, textoutput.ErrSentUnverified):
-		s.uninsertedDictation = ""
+	case receipt.Status == dictation.SentUnverified:
+		s.uninsertedDictation = result.Text
+		s.showDictationDeliveryNotice(token, "请核对本次输入结果")
 		outcome = dictationSentUnverified
 	case errors.Is(err, textoutput.ErrNoInsertionTarget), errors.Is(err, textoutput.ErrSecureInput):
 		s.uninsertedDictation = result.Text
-		s.outputNeedsPermission = errors.Is(err, textoutput.ErrPermissionDenied)
-		s.voiceStartBlocked = directTextDeliveryPrompt(err)
+		s.showDictationDeliveryNotice(token, "本次未写入，可从菜单栏复制")
 		outcome = dictationAvailableToCopy
 	case err != nil:
-		if receipt.Status == dictation.BlockedBeforeSend || errors.Is(err, textoutput.ErrInsertionUnconfirmed) {
-			s.uninsertedDictation = result.Text
-		}
-		s.outputNeedsPermission = errors.Is(err, textoutput.ErrPermissionDenied)
-		s.voiceStartBlocked = directTextDeliveryPrompt(err)
+		s.uninsertedDictation = result.Text
+		s.showDictationDeliveryNotice(token, "本次未写入，可从菜单栏复制")
 		outcome = dictationDeliveryFailed
 	default:
 		s.uninsertedDictation = ""
 		outcome = dictationInserted
+		defer s.keepFinalOnClipboard(history, final.text)
+	}
+	if outcome != dictationInserted && s.clipboardPress == history {
+		s.clipboardPress = nil
 	}
 	recordTrace(dictationOutputTraceForOutcome(outcome), receipt, true)
 	if outcome == dictationDeliveryFailed {

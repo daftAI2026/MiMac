@@ -227,7 +227,7 @@ func (h *transcriptTargetHandoff) ClosePending() error {
 
 func beginDirectTranscript() (transcriptTarget, error) {
 	return newDirectTranscriptTarget(textoutput.BeginDictation(), func() (transcriptTarget, error) {
-		t, err := textoutput.CaptureOwnedDeliveryTarget()
+		t, err := textoutput.CaptureDirectFinalDeliveryTarget()
 		if err != nil {
 			return nil, err
 		}

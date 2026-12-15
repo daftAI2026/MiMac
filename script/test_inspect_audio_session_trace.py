@@ -79,6 +79,19 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
                 1,
             )
 
+    def test_output_rejection_uses_complete_anonymous_codes(self):
+        line = row("2026-11-28T10:00:04Z", session=8, event="dictation_output_delivery",
+                   stage="delivery", result="failed")
+        line += " delivery_status=blocked_before_send delivery_attempted=1 clipboard_handled=0 delivery_error=not_editable"
+        fields = " rejection_stage=capture rejection_role=container rejection_reason=missing_selection"
+        receipt = parse_trace_line(line + fields, 1)["delivery_receipt"]
+        self.assertEqual(receipt["rejection_stage"], "capture")
+        self.assertEqual(receipt["rejection_role"], "container")
+        self.assertEqual(receipt["rejection_reason"], "missing_selection")
+        for rejected in (fields.replace("container", "private"), " rejection_stage=capture"):
+            with self.assertRaisesRegex(ValueError, "invalid output rejection codes"):
+                parse_trace_line(line + rejected, 1)
+
     def test_legacy_hyphenated_delivery_result_remains_readable(self):
         record = parse_trace_line(
             row("2026-11-28T10:00:04Z", session=8, event="dictation_relay_delivery",

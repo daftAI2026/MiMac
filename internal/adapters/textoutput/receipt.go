@@ -11,6 +11,50 @@ const (
 	DeliveryClipboardRestoreFailed DeliveryStatus = "clipboard_restore_failed"
 )
 
+type deliveryRejection struct {
+	cause               error
+	stage, role, reason string
+}
+
+func (e *deliveryRejection) Error() string { return e.cause.Error() }
+func (e *deliveryRejection) Unwrap() error { return e.cause }
+
+func rejectDelivery(err error, stage, role, reason string) error {
+	if err == nil {
+		return nil
+	}
+	return &deliveryRejection{cause: err, stage: stage, role: role, reason: reason}
+}
+
+// DeliveryRejectionCodes returns fixed diagnostic codes without exposing AX
+// attribute values, element identity, application identity, or text.
+func DeliveryRejectionCodes(err error) (stage, role, reason string) {
+	var rejection *deliveryRejection
+	if !errors.As(err, &rejection) {
+		return "", "", ""
+	}
+	switch rejection.stage {
+	case "capture", "revalidate":
+		stage = rejection.stage
+	default:
+		stage = "unknown"
+	}
+	switch rejection.role {
+	case "editor", "container", "other":
+		role = rejection.role
+	default:
+		role = "unknown"
+	}
+	switch rejection.reason {
+	case "secure_input", "not_editable", "disabled", "unfocused", "missing_selection",
+		"invalid_attribute", "unsupported_role", "target_changed", "permission", "no_focus", "lookup_failed":
+		reason = rejection.reason
+	default:
+		reason = "unknown"
+	}
+	return stage, role, reason
+}
+
 // RelayDiagnostic contains only fixed codes, session-local ordinals and a
 // length in UTF-16. No editor identity or user text leaves the adapter.
 type RelayDiagnostic struct {

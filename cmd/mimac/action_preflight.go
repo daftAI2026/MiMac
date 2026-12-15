@@ -16,6 +16,7 @@ var (
 // This runs only at a physical action start, not while drawing settings or on
 // key-up. Discovery and readiness UI remain free of input-source polling.
 func (s *shell) preflightToolAction(plan bridge.ActionPlan) error {
+	s.clearDictationDeliveryNotice()
 	var actual string
 	err := checkActionInputSource(s.tools, plan, func() (string, error) {
 		id, readErr := inputsource.CurrentID()

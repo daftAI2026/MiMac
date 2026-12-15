@@ -85,6 +85,7 @@ type shell struct {
 	dictationHistoryState
 	lateDictationResults             []string
 	uninsertedDictation              string
+	dictationDeliveryNotice          *dictationDeliveryNotice
 	interruptedDictation             *interruptedDictation
 	automaticFallbackContext         context.Context
 	cancelAutomaticFallback          context.CancelFunc
@@ -495,6 +496,7 @@ func main() {
 		}
 		s.savePendingPermissionGuide()
 		s.closing = true
+		s.clearDictationDeliveryNotice()
 		s.stopRemotePermissionPoll()
 		s.cancelModelTransfers()
 		s.battery.clear()

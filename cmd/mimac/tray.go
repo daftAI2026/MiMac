@@ -45,10 +45,7 @@ func (s *shell) updateTrayMenu() {
 	}
 	if state.canCopyDictation {
 		items = append(items, &mygo.MenuItem{Label: "复制本次听写", Click: func(*mygo.MenuItem, *mygo.Window) {
-			if s.uninsertedDictation != "" && mygo.Clipboard.Write(transfer.TextData(s.uninsertedDictation)) == nil {
-				s.uninsertedDictation = ""
-				s.updateTrayMenu()
-			}
+			s.copyUninsertedDictation()
 		}})
 	}
 	if state.canCopyInterruptedDictation {
