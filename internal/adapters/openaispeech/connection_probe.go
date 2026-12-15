@@ -1,11 +1,13 @@
 // [INPUT] Validated batch transcription configuration and a cancelable context.
-// [OUTPUT] A bounded silent protocol check with stable error classification.
+// [OUTPUT] A bounded protocol check with a quiet synthetic tone and stable error classification.
 // [POS] HTTP ASR adapter probe, called by the host without recording a session.
 package openaispeech
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"math"
 	"net/http"
 	"time"
 
@@ -13,12 +15,12 @@ import (
 )
 
 const (
-	connectionProbeAudioSamples = SampleRate / 10
+	connectionProbeAudioSamples = SampleRate / 2
 	connectionProbeMaxTimeout   = 8 * time.Second
 )
 
 // TestConnection validates the configured transcription protocol with a short,
-// synthetic silent clip. It discards any returned transcript and never creates
+// synthetic tone. It discards any returned transcript and never creates
 // a recording sink or stores provider output.
 func (c *Client) TestConnection(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
@@ -35,10 +37,9 @@ func (c *Client) TestConnection(ctx context.Context) error {
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	pcm := make([]byte, connectionProbeAudioSamples*2)
 	probeClient := *c
 	probeClient.config.Prompt = ""
-	_, status, err := probeClient.transcribeWithStatus(probeCtx, pcm)
+	_, status, err := probeClient.transcribeWithStatus(probeCtx, connectionProbePCM())
 	if err == nil {
 		return nil
 	}
@@ -52,6 +53,20 @@ func (c *Client) TestConnection(ctx context.Context) error {
 		return classifyProbeStatus(status)
 	}
 	return classifyProbeError(err)
+}
+
+func connectionProbePCM() []byte {
+	const frequencyHz = 440
+	const peak = 512 // About -36 dBFS.
+	const fadeSamples = SampleRate / 40
+	pcm := make([]byte, connectionProbeAudioSamples*2)
+	for i := range connectionProbeAudioSamples {
+		fade := min(i, connectionProbeAudioSamples-1-i, fadeSamples)
+		envelope := float64(fade) / fadeSamples
+		sample := int16(math.Round(peak * envelope * math.Sin(2*math.Pi*frequencyHz*float64(i)/SampleRate)))
+		binary.LittleEndian.PutUint16(pcm[2*i:], uint16(sample))
+	}
+	return pcm
 }
 
 func classifyProbeStatus(status int) error {

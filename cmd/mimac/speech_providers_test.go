@@ -1,5 +1,5 @@
 // [INPUT] Speech provider metadata and representative configurations.
-// [OUTPUT] Catalog, authentication, provider choice and credential visibility regressions.
+// [OUTPUT] Catalog, authentication, provider choice and credential visibility regressions, including feedback retention.
 // [POS] Host speech provider catalog tests.
 package main
 
@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -229,9 +230,13 @@ func TestCloudSecretVisibilityToggleFitsModalWidthAndClosesHidden(t *testing.T) 
 	if got := symbolPixel(); got != pressed {
 		t.Errorf("pressed visibility symbol pixel = %v, want %v", got, pressed)
 	}
+	draft.setProbeResult(nil, time.Millisecond)
 	view.Release(x, y)
 	if !draft.revealSecret {
 		t.Fatal("API key reveal button did not expose its state")
+	}
+	if draft.probeStatus != "连接成功 · 1 ms" {
+		t.Fatal("revealing a credential reset the connection result without changing the draft")
 	}
 	if _, ok := view.AccessByRole(ui.RoleButton, "隐藏 API 密钥"); !ok {
 		t.Fatal("revealed API key button did not update its accessibility label")

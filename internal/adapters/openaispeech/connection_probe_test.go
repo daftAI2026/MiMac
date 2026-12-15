@@ -1,10 +1,9 @@
-// [INPUT] Mock HTTP transcription providers and synthetic silence.
+// [INPUT] Mock HTTP transcription providers and a quiet synthetic PCM tone.
 // [OUTPUT] Wire-contract, cancellation and credential-safe result assertions.
 // [POS] Batch cloud adapter probe tests.
 package openaispeech
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -22,7 +21,7 @@ import (
 	"mimac.local/mimac/internal/voicetools"
 )
 
-func TestConnectionProbeUsesProtocolAndSilentAudio(t *testing.T) {
+func TestConnectionProbeUsesProtocolAndQuietTone(t *testing.T) {
 	for _, tc := range []struct {
 		name, path string
 		protocol   Protocol
@@ -97,9 +96,7 @@ func TestConnectionProbeUsesProtocolAndSilentAudio(t *testing.T) {
 						}
 					}
 				}
-				if !isProbeSilenceWAV(wav) {
-					t.Errorf("probe audio was not 100ms of silent 16kHz mono PCM (%d bytes)", len(wav))
-				}
+				checkProbeWAV(t, wav)
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, tc.response)
 			}))
@@ -153,10 +150,37 @@ func findProbeAudio(value any) string {
 	return ""
 }
 
-func isProbeSilenceWAV(wav []byte) bool {
-	return len(wav) == 44+connectionProbeAudioSamples*2 && string(wav[:4]) == "RIFF" &&
-		binary.LittleEndian.Uint32(wav[40:44]) == uint32(connectionProbeAudioSamples*2) &&
-		bytes.Equal(wav[44:], make([]byte, connectionProbeAudioSamples*2))
+func checkProbeWAV(t *testing.T, wav []byte) {
+	t.Helper()
+	const samples = 8000
+	if len(wav) != 44+samples*2 || string(wav[:4]) != "RIFF" ||
+		binary.LittleEndian.Uint16(wav[20:22]) != 1 || binary.LittleEndian.Uint16(wav[22:24]) != 1 ||
+		binary.LittleEndian.Uint32(wav[24:28]) != 16000 || binary.LittleEndian.Uint16(wav[34:36]) != 16 ||
+		binary.LittleEndian.Uint32(wav[40:44]) != samples*2 {
+		t.Errorf("probe WAV is not 500 ms of 16 kHz mono PCM16 (%d bytes)", len(wav))
+		return
+	}
+	sample := func(i int) int {
+		return int(int16(binary.LittleEndian.Uint16(wav[44+i*2:])))
+	}
+	if sample(0) != 0 || sample(samples-1) != 0 {
+		t.Error("probe tone does not start and end at zero")
+	}
+	var crossings, peak, edgePeak int
+	for i := 1; i < samples; i++ {
+		value := sample(i)
+		magnitude := max(value, -value)
+		peak = max(peak, magnitude)
+		if i < 80 || i >= samples-80 {
+			edgePeak = max(edgePeak, magnitude)
+		}
+		if i >= 800 && i < 7200 && sample(i-1) <= 0 && value > 0 {
+			crossings++
+		}
+	}
+	if peak < 256 || peak > 512 || edgePeak >= peak/4 || crossings != 176 {
+		t.Errorf("probe tone peak=%d edge peak=%d crossings=%d, want quiet 440 Hz tone with fades", peak, edgePeak, crossings)
+	}
 }
 
 func TestConnectionProbeClassifiesFailuresWithoutProviderBody(t *testing.T) {

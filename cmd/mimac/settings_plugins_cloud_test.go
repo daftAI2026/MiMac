@@ -246,10 +246,11 @@ func TestSingleProviderModalUsesItsOwnCredentialStatus(t *testing.T) {
 		name              string
 		configured        bool
 		changeDestination bool
-		wantStatus        string
+		wantStored        bool
 	}{
-		{name: "active provider snapshot does not leak into modal", wantStatus: "尚未存入钥匙串"},
-		{name: "changed endpoint is checked after save", configured: true, changeDestination: true, wantStatus: "保存后检查钥匙串"},
+		{name: "active provider snapshot does not leak into modal"},
+		{name: "changed endpoint uses its own credential status", configured: true, changeDestination: true},
+		{name: "saved endpoint shows its credential status", configured: true, wantStored: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			settings := cloudSpeechSettings{
@@ -281,11 +282,11 @@ func TestSingleProviderModalUsesItsOwnCredentialStatus(t *testing.T) {
 			a := appAppearance(false, 0)
 			host.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
 			view := ui.NewTester(func(c *ui.Context) { host.renderSettingsModal(c, a) }, 620, 640)
-			if !view.HasText(tc.wantStatus) {
-				t.Fatalf("credential status = %q; rendered text %v", tc.wantStatus, view.Texts())
+			if view.HasText("已存入钥匙串") != tc.wantStored || view.HasText("尚未存入钥匙串") || view.HasText("保存后检查钥匙串") {
+				t.Fatalf("unexpected credential status for this endpoint: %v", view.Texts())
 			}
-			if tc.changeDestination && view.HasText("已存入钥匙串") {
-				t.Fatal("changed endpoint reused the active vendor's keychain status")
+			if view.HasText("移除凭据") != tc.wantStored {
+				t.Fatal("credential removal did not follow the endpoint's stored state")
 			}
 		})
 	}

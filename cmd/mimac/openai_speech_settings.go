@@ -1,5 +1,5 @@
 // [INPUT] Current cloud settings, temporary credentials and connection test results.
-// [OUTPUT] Provider-specific fields, tinted credential symbols and explicit save or test actions.
+// [OUTPUT] Provider-specific fields, tinted credential symbols and probe reset when the draft changes.
 // [POS] Cloud speech configuration draft shared by provider modals. Update CLAUDE.md.
 package main
 
@@ -73,8 +73,9 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 		}
 	}
 	draft := s.openAISpeechDraft
-	busy := tool.busy || s.toolLoadFailed || s.speechConfigurationBusy() || draft.probe != nil
+	busy := tool.busy || s.toolLoadFailed || s.speechConfigurationBusy()
 	prior, priorKey, priorCredentials := draft.editing, draft.key, draft.credentials
+	priorCustomModel := draft.customModel
 	provider := draft.editing.provider
 	seed := provider == seedProvider
 	var indicator *ui.Bitmap
@@ -177,8 +178,8 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 				draft.revealSecret, func() { draft.revealSecret = !draft.revealSecret }, busy)
 		}
 	})
-	if prior != draft.editing || priorKey != draft.key || priorCredentials != draft.credentials {
-		draft.probeStatus, draft.probeFailed = "", false
+	if prior != draft.editing || priorKey != draft.key || priorCredentials != draft.credentials || priorCustomModel != draft.customModel {
+		draft.resetProbe()
 	}
 	if provider.dashScope() {
 		ui.Text(c, "百炼 API Key 须与接口同地域。也可填该地域的工作空间地址。").
@@ -544,10 +545,7 @@ func (s *shell) finishCloudSpeechSave(tool *voiceTool, draft *openAISpeechSettin
 
 func (s *shell) clearOpenAISpeechDraft() {
 	if s.openAISpeechDraft != nil {
-		if probe := s.openAISpeechDraft.probe; probe != nil {
-			probe.cancel()
-			s.openAISpeechDraft.probe = nil
-		}
+		s.openAISpeechDraft.resetProbe()
 		s.openAISpeechDraft.key = ""
 		s.openAISpeechDraft.credentials = volcasr.Credentials{}
 		s.openAISpeechDraft = nil

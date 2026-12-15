@@ -1,5 +1,5 @@
 // [INPUT] Cloud modal drafts and controlled connection probe completions.
-// [OUTPUT] Coverage for unsaved settings, repeated clicks, cancellation and safe status.
+// [OUTPUT] Coverage for footer feedback, repeated clicks, edit cancellation and safe errors.
 // [POS] Host-only cloud probe tests. Update CLAUDE.md with this contract.
 package main
 
@@ -64,7 +64,9 @@ func TestCloudSettingsConnectionTestOwnsDraftAndCancelsOnClose(t *testing.T) {
 	if first.address != draft.editing.batch.BaseURL || first.model != "unsaved-model" || first.secret != "unsaved-secret" {
 		t.Fatal("probe used saved settings instead of the draft")
 	}
-	if _, ok := render().AccessByRole(ui.RoleButton, "测试中…"); !ok || s.openAISpeechSettingsFooter(tool, &openAIProvider).primaryDisabled == false {
+	running := render()
+	if button, ok := running.AccessByRole(ui.RoleButton, "测试连接"); !ok || !button.Disabled ||
+		!running.HasText("正在测试…") || !s.openAISpeechSettingsFooter(tool, &openAIProvider).primaryDisabled {
 		t.Fatal("active probe did not disable test and save")
 	}
 	active := draft.probe
@@ -83,9 +85,24 @@ func TestCloudSettingsConnectionTestOwnsDraftAndCancelsOnClose(t *testing.T) {
 
 	s.startCloudSpeechProbe(draft, probe, post)
 	second := <-calls
+	editing := render()
+	field, ok := editing.AccessByRole(ui.RoleTextField, "API 密钥")
+	if !ok || field.Disabled {
+		t.Fatal("credential field is unavailable during a probe")
+	}
+	editing.ClickAt(field.Bounds.X+field.Bounds.W/2, field.Bounds.Y+field.Bounds.H/2)
+	editing.Type("x")
+	(<-dispatch)()
+	if second.ctx.Err() != context.Canceled || draft.probe != nil || draft.probeStatus != "" ||
+		draft.key == "unsaved-secret" || editing.HasText("正在测试…") {
+		t.Fatal("editing the draft did not cancel and clear its in-flight result")
+	}
+
+	s.startCloudSpeechProbe(draft, probe, post)
+	third := <-calls
 	s.closeSettingsModal()
 	(<-dispatch)()
-	if second.ctx.Err() != context.Canceled || s.openAISpeechDraft != nil || draft.key != "" {
+	if third.ctx.Err() != context.Canceled || s.openAISpeechDraft != nil || draft.key != "" {
 		t.Fatal("closed modal retained an active connection test or credential")
 	}
 }

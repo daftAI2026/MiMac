@@ -1,5 +1,5 @@
 // [INPUT] Current cloud modal draft, endpoint-scoped credentials and adapter probes.
-// [OUTPUT] A cancellable connection result with a localized, credential-free status.
+// [OUTPUT] Cancellable checks and localized, credential-free footer feedback.
 // [POS] Host-owned configuration check. Adapters implement the wire protocols. Update CLAUDE.md.
 package main
 
@@ -59,6 +59,27 @@ func (s *shell) startCloudSpeechProbe(draft *openAISpeechSettingsDraft, run func
 
 func (s *shell) testCloudSpeechConnection(draft *openAISpeechSettingsDraft) {
 	s.startCloudSpeechProbe(draft, runCloudSpeechProbe, mygo.RunOnMain)
+}
+
+func (d *openAISpeechSettingsDraft) resetProbe() {
+	if d.probe != nil {
+		d.probe.cancel()
+		d.probe = nil
+	}
+	d.probeStatus, d.probeFailed = "", false
+}
+
+func (d *openAISpeechSettingsDraft) probeFeedback(stored bool) (text string, failed, succeeded bool) {
+	switch {
+	case d.probe != nil:
+		return "正在测试…", false, false
+	case d.probeStatus != "":
+		return d.probeStatus, d.probeFailed, !d.probeFailed
+	case stored:
+		return "已存入钥匙串", false, false
+	default:
+		return "", false, false
+	}
 }
 
 func runCloudSpeechProbe(ctx context.Context, selection cloudSpeechSelection, value string) error {

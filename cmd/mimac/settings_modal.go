@@ -1,5 +1,5 @@
 // [INPUT] Plugin and device configuration views backed by the current shell state.
-// [OUTPUT] One centered in-window dialog with a brand header, scrollable body and fixed actions.
+// [OUTPUT] Centered in-window dialog with a scrollable body and fixed footer actions and feedback.
 // [POS] Shared plugin and device modal shell. Update CLAUDE.md with this contract.
 package main
 
@@ -28,11 +28,10 @@ type settingsModalView struct {
 
 type settingsModalFooter struct {
 	testConnection    func()
-	testingConnection bool
 	testDisabled      bool
-	testResult        string
-	testFailed        bool
 	status            string
+	statusFailed      bool
+	statusSucceeded   bool
 	auxiliaryLabel    string
 	auxiliaryDisabled bool
 	auxiliary         func()
@@ -76,28 +75,28 @@ func (s *shell) settingsModal(c *ui.Context, a appearance, view settingsModalVie
 				ui.Text(c, s.toolError).FillWidth().MinWidth(0).FontSize(a.fonts.caption).
 					TextColor(a.theme.Danger).Role(ui.RoleStatus)
 			}
-			if footer.testResult != "" {
-				color := a.theme.TextMuted
-				if footer.testFailed {
-					color = a.theme.Danger
-				}
-				ui.Text(c, footer.testResult).FillWidth().MinWidth(0).FontSize(a.fonts.caption).
-					TextColor(color).Role(ui.RoleStatus)
-			}
 			sectionLine(c, a)
 			ui.Row(c).FillWidth().MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
-				ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
+				ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
 					if footer.testConnection != nil {
-						label := "测试连接"
-						if footer.testingConnection {
-							label = "测试中…"
+						modalFooterButton(c, a, "测试连接", footer.testDisabled, footer.testConnection, false)
+					}
+					ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
+						if footer.statusSucceeded {
+							s.settingsReadyMark(c, a, "")
 						}
-						modalFooterButton(c, a, label, footer.testDisabled, footer.testConnection, false)
-					}
-					if footer.status != "" {
-						ui.Text(c, footer.status).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).
-							Grow(1).MinWidth(0).Role(ui.RoleStatus)
-					}
+						if footer.status != "" {
+							color := a.theme.TextMuted
+							if footer.statusFailed {
+								color = a.theme.Danger
+							}
+							status := ui.Text(c, footer.status).FontSize(a.fonts.caption).TextColor(color).
+								Shrink(1).MinWidth(0).SingleLine().Role(ui.RoleStatus)
+							if footer.statusFailed {
+								status.Tooltip(footer.status)
+							}
+						}
+					})
 					if footer.auxiliaryLabel != "" {
 						modalFooterButton(c, a, footer.auxiliaryLabel, footer.auxiliaryDisabled, footer.auxiliary, false)
 					}
@@ -348,21 +347,11 @@ func (s *shell) openAISpeechSettingsFooter(tool *voiceTool, requested *speechPro
 	changed := draft.editing != draft.original
 	credentialEdited := draft.key != "" || draft.credentials != (volcasr.Credentials{})
 	stored := cloudSpeechCredentialStored(tool, draft, requested != nil, s.cloudProviderStatuses)
-	status := "尚未存入钥匙串"
-	switch {
-	case tool.busy:
-		status = "正在检查钥匙串"
-	case draft.destinationChanged():
-		status = "保存后检查钥匙串"
-	case stored:
-		status = "已存入钥匙串"
-	case tool.snapshot.Source == openAISpeechKeyUnavailable || tool.snapshot.Source == volcASRKeyError:
-		status = "钥匙串不可用"
-	}
+	status, failed, succeeded := draft.probeFeedback(stored)
 	footer := settingsModalFooter{
-		testingConnection: testing, testDisabled: testing || busy, testResult: draft.probeStatus, testFailed: draft.probeFailed,
-		testConnection: func() { s.testCloudSpeechConnection(draft) },
-		status:         status, cancelLabel: "取消", cancel: func() {
+		testDisabled: testing || busy, testConnection: func() { s.testCloudSpeechConnection(draft) },
+		status: status, statusFailed: failed, statusSucceeded: succeeded,
+		cancelLabel: "取消", cancel: func() {
 			s.clearOpenAISpeechDraft()
 			s.toolError = ""
 			s.closeSettingsModal()

@@ -82,7 +82,8 @@ flowchart LR
     selected -->|云端供应商卡片| providerConfig["每家供应商独立成卡；弹窗编辑型号、出字时机、语种与凭据"]
     prefs -->|旧 Seed-ASR 工具| migrateSeed["启用或选中状态迁移到对应云端供应商卡片；保留原配置文件和钥匙串地址"]
     migrateSeed --> providerConfig
-    providerConfig -->|测试当前草稿| connectionProbe["单次有时限探测；退出弹窗取消"]
+    providerConfig -->|测试当前草稿| connectionProbe["单次有时限探测；底栏显示进度与结果"]
+    connectionProbe -->|编辑字段或关闭弹窗| probeCancel["取消探测并清除反馈"]
     connectionProbe -->|兼容 API、Deepgram、ElevenLabs 或百炼| silentRequest["协议适配器发送短静音请求"]
     connectionProbe -->|Seed-ASR| streamProbe["WebSocket 验证认证与启动应答"]
     silentRequest --> probeStatus["分类回执只更新当前弹窗"]

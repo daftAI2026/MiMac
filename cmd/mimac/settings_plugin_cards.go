@@ -1,5 +1,5 @@
 // [INPUT] Current plugin readiness, model catalog state and user actions.
-// [OUTPUT] Compact cards with status text tied to verified state and available actions.
+// [OUTPUT] Compact cards with verified status and a native success mark shared with settings.
 // [POS] Plugin catalog card rendering. Update CLAUDE.md with this contract.
 package main
 
@@ -125,7 +125,7 @@ func (s *shell) compactPluginCard(
 				ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
 					ui.Text(c, name).FontSize(a.fonts.body).FontWeight(600).MinWidth(0).Shrink(1).SingleLine().Tooltip(name)
 					if ready {
-						s.pluginReadyMark(c, a)
+						s.settingsReadyMark(c, a, "已就绪")
 					}
 					if recommended {
 						settingsCapsuleBadge(c, a, "推荐", "推荐")
@@ -160,7 +160,7 @@ func (s *shell) compactPluginCard(
 	}).Role(ui.RoleGroup).Label(roleLabel)
 }
 
-func (s *shell) pluginReadyMark(c *ui.Context, a appearance) {
+func (s *shell) settingsReadyMark(c *ui.Context, a appearance, label string) {
 	green := a.theme.Success
 	var icon *ui.Bitmap
 	if s.window != nil {
@@ -170,10 +170,10 @@ func (s *shell) pluginReadyMark(c *ui.Context, a appearance) {
 		icon = s.symbolBitmap(symbolKey{name: "checkmark.circle", dark: a.theme.Dark, size: accessoryIconSize, tint: green})
 	}
 	if icon != nil {
-		ui.Image(c, icon).Width(accessoryIconSize).Height(accessoryIconSize).Fit(ui.Contain).Label("已就绪")
+		ui.Image(c, icon).Width(accessoryIconSize).Height(accessoryIconSize).Fit(ui.Contain).Shrink(0).Label(label)
 		return
 	}
-	ui.Text(c, "✓").FontSize(accessoryIconSize).TextColor(green).Role(ui.RoleImage).Label("已就绪")
+	ui.Text(c, "✓").FontSize(accessoryIconSize).TextColor(green).Shrink(0).Role(ui.RoleImage).Label(label)
 }
 
 func (s *shell) pluginConfigButton(c *ui.Context, a appearance, label, key string, action func()) {

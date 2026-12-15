@@ -1,21 +1,104 @@
 // [INPUT] Grouped settings rows and shared interaction tokens.
-// [OUTPUT] Geometry and control-state regressions for grouped forms, credential controls and capsules.
+// [OUTPUT] Geometry and control-state regressions for grouped forms, credential controls and cloud feedback.
 // [POS] Host UI component tests.
 package main
 
 import (
 	"bytes"
+	"fmt"
 	"image/color"
 	"math"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/voicetools"
 )
+
+func TestCloudConnectionFeedbackDoesNotMoveDialogOrActions(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		for _, size := range []int{-1, 0, 1} {
+			t.Run(fmt.Sprintf("dark=%t/size=%d", dark, size), func(t *testing.T) {
+				a := appAppearance(dark, size)
+				provider := openAIProvider
+				selection, err := (cloudSpeechSettings{}).selection(t.TempDir(), provider)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tool := &voiceTool{id: openAISpeechToolID}
+				draft := &openAISpeechSettingsDraft{original: selection, editing: selection, providerLocked: true}
+				s := &shell{
+					openAISpeechDraft: draft,
+					voiceToolsState:   voiceToolsState{tools: []*voiceTool{tool}},
+					settingsState:     settingsState{settingsModalID: "cloud/" + provider.key},
+				}
+				s.cloudProviderStatuses = map[string]bool{}
+				view := ui.NewTesterWith(func(c *ui.Context) { s.renderSettingsModal(c, a) },
+					windowMinWidth, windowMinHeight, ui.TesterOptions{Dark: dark})
+				bounds := func(role ui.Role, name string) ui.Rect {
+					t.Helper()
+					node, ok := view.AccessByRole(role, name)
+					if !ok || node.Offscreen {
+						t.Fatalf("%q missing or offscreen: %+v", name, node)
+					}
+					return node.Bounds
+				}
+				geometry := func() [5]ui.Rect {
+					return [5]ui.Rect{
+						bounds(ui.RoleDialog, cloudProviderDisplayName(provider)),
+						bounds(ui.RoleTextField, "接口地址"),
+						bounds(ui.RoleButton, "测试连接"),
+						bounds(ui.RoleButton, "取消"),
+						bounds(ui.RoleButton, "保存"),
+					}
+				}
+				base := geometry()
+				longFailure := strings.Repeat("模型或计费资源不可用，请检查供应商配置。", 5)
+				for _, state := range []struct {
+					stored bool
+					probe  *cloudSpeechProbe
+					result string
+					failed bool
+					want   string
+				}{
+					{},
+					{stored: true, want: "已存入钥匙串"},
+					{stored: true, probe: &cloudSpeechProbe{}, want: "正在测试…"},
+					{stored: true, result: "连接成功 · 235 ms", want: "连接成功 · 235 ms"},
+					{stored: true, result: longFailure, failed: true, want: longFailure},
+				} {
+					s.cloudProviderStatuses[provider.key] = state.stored
+					draft.probe, draft.probeStatus, draft.probeFailed = state.probe, state.result, state.failed
+					view.Frame()
+					if got := geometry(); got != base {
+						t.Fatalf("feedback %q moved dialog, form or actions: got %v, want %v", state.want, got, base)
+					}
+					if state.want == "" {
+						if view.HasText("尚未存入钥匙串") || view.HasText("已存入钥匙串") {
+							t.Fatal("the unsaved draft showed a credential status")
+						}
+						continue
+					}
+					status := bounds(ui.RoleStatus, state.want)
+					test, cancel := base[2], base[3]
+					if status.X < test.X+test.W || status.X > test.X+test.W+accessoryIconSize+2*spaceXS ||
+						status.Y < test.Y || status.Y+status.H > test.Y+test.H || status.X+status.W > cancel.X {
+						t.Fatalf("feedback %q is outside its footer slot: %v, test=%v cancel=%v", state.want, status, test, cancel)
+					}
+					if state.failed {
+						view.Move(status.X+status.W/2, status.Y+status.H/2)
+						view.Advance(time.Second)
+						bounds(ui.RoleTooltip, "")
+					}
+				}
+			})
+		}
+	}
+}
 
 func TestSettingsMenuAccessoryKeepsSelectionTrailingAndInteractive(t *testing.T) {
 	for _, dark := range []bool{false, true} {
