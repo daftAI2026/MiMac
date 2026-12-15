@@ -1,5 +1,5 @@
 // [INPUT] MyGo host lifecycle, settings window callbacks and independent Dev flags.
-// [OUTPUT] Workspace and plugin lifecycle, with read-only permission refresh on activation.
+// [OUTPUT] Workspace and plugin lifecycle, with remote permission reconciliation at startup and activation.
 // [POS] Product entry point and composition root. Update CLAUDE.md.
 // MiMac uses MyGo as its desktop host. Device and audio adapters are activated
 // separately; starting the menu bar host does not request capture permissions.
@@ -131,16 +131,22 @@ func (s *shell) showWorkspace() {
 	s.refreshBatteryForVisiblePage()
 	s.refreshHistoryPanel()
 	if s.page == pageMappings {
-		s.refreshMappingPermissions()
+		s.refreshRemotePermissions()
 	}
 	if s.page == pageMappings && !s.deviceReadBusy && s.monitor == nil && !s.deviceNeedsPermission && !s.deviceNeedsRestart {
 		s.detectDevice()
 	}
-	s.window.OnShow(s.scheduleMappingPermissionPoll)
-	s.window.OnHide(s.stopMappingPermissionPoll)
-	s.scheduleMappingPermissionPoll()
+	s.window.OnShow(s.scheduleRemotePermissionPoll)
+	s.window.OnHide(s.scheduleRemotePermissionPoll)
+	s.scheduleRemotePermissionPoll()
 	s.window.OnFocus(func() {
-		if s.closing || !s.showsRemoteBattery() {
+		if s.closing {
+			return
+		}
+		if !s.permissionGuideRefreshSurfaceVisible() {
+			s.refreshRemotePermissions()
+		}
+		if !s.showsRemoteBattery() {
 			return
 		}
 		s.refreshBatteryForVisiblePage()
@@ -149,7 +155,6 @@ func (s *shell) showWorkspace() {
 		}
 	})
 	s.window.OnClosed(func() {
-		s.stopMappingPermissionPoll()
 		s.closePreferencesForm()
 		s.clearOpenAISpeechDraft()
 		s.settingsModalID = ""
@@ -163,6 +168,7 @@ func (s *shell) showWorkspace() {
 		s.closeHistoryPage()
 		s.endShortcutRecording()
 		s.window = nil
+		s.scheduleRemotePermissionPoll()
 		s.report.WindowsClosed++
 		s.report.ClosedBeforeQuit = !s.closing
 	})
@@ -201,6 +207,10 @@ func (s *shell) ready(ctx context.Context, show, showSpecified bool, smoke time.
 	s.report.Ready, s.report.TrayCreated = true, true
 	mygo.App.SetMenu(s.applicationMenu())
 	s.updateTrayMenu()
+	if !s.isolatedDevelopment {
+		s.refreshRemotePermissions()
+		s.scheduleRemotePermissionPoll()
+	}
 	settingsPlan := planInitialSettings(showSpecified, show, false)
 	if settingsPlan.open {
 		s.showWorkspace()
@@ -426,20 +436,17 @@ func main() {
 			s.syncPreferencesForm()
 		}
 	})
-	// Refresh the visible permission projection on real activation; reopening
-	// or moving windows remains an explicit user action.
+	// Reconcile current capabilities on real activation, including tray-only use.
 	mygo.App.OnDidBecomeActive(func() {
-		if s.page == pageMappings {
-			s.refreshMappingPermissions()
+		if !s.report.Ready || s.closing {
+			return
 		}
-		if s.guideWindow != nil && s.guideWindow.IsVisible() {
+		if s.permissionGuideRefreshSurfaceVisible() {
 			s.refreshPermissionGuide()
 		} else {
+			s.refreshRemotePermissions()
 			if s.preferencesForm != nil {
 				s.syncPreferencesForm()
-			}
-			if !s.closing && s.onboarding.step == onboardingStepPermissions {
-				s.refreshOnboardingProjection()
 			}
 		}
 	})
@@ -484,6 +491,7 @@ func main() {
 		}
 		s.savePendingPermissionGuide()
 		s.closing = true
+		s.stopRemotePermissionPoll()
 		s.cancelModelTransfers()
 		s.battery.clear()
 		s.stopHistoryPlayback()

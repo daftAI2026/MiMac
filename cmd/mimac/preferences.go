@@ -1,3 +1,6 @@
+// [INPUT] Host preferences JSON and explicit settings changes.
+// [OUTPUT] Validated, atomically saved preferences, including remote opt-out.
+// [POS] Host preference storage. Update CLAUDE.md.
 package main
 
 import (
@@ -25,8 +28,9 @@ const (
 )
 
 type hostPreferences struct {
-	Version    int  `json:"version"`
-	ShowInDock bool `json:"show_in_dock"`
+	Version                int  `json:"version"`
+	ShowInDock             bool `json:"show_in_dock"`
+	RemoteManuallyDisabled bool `json:"remote_manually_disabled,omitempty"`
 	// VoicePresentation is the native-prompt choice and the seed for legacy files.
 	VoicePresentation        voicePresentationMode `json:"voice_presentation"`
 	DirectVoicePresentation  voicePresentationMode `json:"voice_presentation_direct,omitempty"`
@@ -73,6 +77,7 @@ type preferencesState struct {
 type preferencesDocument struct {
 	Version                  int                    `json:"version"`
 	ShowInDock               *bool                  `json:"show_in_dock"`
+	RemoteManuallyDisabled   bool                   `json:"remote_manually_disabled"`
 	ShowVoiceOverlay         *bool                  `json:"show_voice_overlay"`
 	VoicePresentation        *voicePresentationMode `json:"voice_presentation"`
 	DirectVoicePresentation  voicePresentationMode  `json:"voice_presentation_direct"`
@@ -195,7 +200,8 @@ func readHostPreferences(path string) (hostPreferences, error) {
 	}
 	result := hostPreferences{
 		Version: preferencesVersion, ShowInDock: *doc.ShowInDock,
-		VoicePresentation: voicePresentation, DirectVoicePresentation: doc.DirectVoicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback, ExperimentalIMECapture: doc.ExperimentalIMECapture,
+		RemoteManuallyDisabled: doc.RemoteManuallyDisabled,
+		VoicePresentation:      voicePresentation, DirectVoicePresentation: doc.DirectVoicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback, ExperimentalIMECapture: doc.ExperimentalIMECapture,
 		KeepDictationText: doc.KeepDictationText, KeepDictationAudio: doc.KeepDictationAudio,
 		CopyDictationToClipboard: doc.CopyDictationToClipboard,
 		DotAtBottom:              doc.DotAtBottom,

@@ -50,7 +50,10 @@ func newPowerTestShell(t *testing.T, connectAt ...int) (*shell, *powerTestMonito
 	if err := s.setupPluginsWith(factory.start); err != nil {
 		t.Fatal(err)
 	}
-	s.remoteState.snapshotPath = t.TempDir() + "/voice-mapping-recovery.plist"
+	dir := t.TempDir()
+	s.remoteState.snapshotPath = dir + "/voice-mapping-recovery.plist"
+	s.preferencesState.path = dir + "/preferences.json"
+	s.preferencesState.value = defaultHostPreferences()
 	dispatches := make(chan func(), 32)
 	s.remoteState.postMain = func(fn func()) { dispatches <- fn }
 	s.remoteState.reserve = func(string) (remoteVoiceReservation, error) {

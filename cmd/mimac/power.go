@@ -1,5 +1,5 @@
 // [INPUT] MyGo suspend, resume, lock and unlock notifications.
-// [OUTPUT] Idle model reclamation and device pause or restoration.
+// [OUTPUT] Idle model reclamation and device pause or restoration, respecting explicit opt-out.
 // [POS] Main-thread host power lifecycle. Update CLAUDE.md when this changes.
 package main
 
@@ -64,8 +64,8 @@ func (s *shell) setPowerReason(reason *bool, value bool) {
 	if s.powerPaused() && !wasPaused && !s.powerState.stopping {
 		// A user stop already in flight must never become a request to resume.
 		if !s.remoteState.stopPending {
-			s.powerState.resumeRemote = s.remoteEnabled()
-			s.powerState.resumeMonitor = s.monitor != nil && !s.powerState.resumeRemote
+			s.powerState.resumeRemote = s.remoteEnabled() && !s.preferencesState.value.RemoteManuallyDisabled
+			s.powerState.resumeMonitor = s.monitor != nil && !s.remoteEnabled()
 		}
 		s.cancelRemoteReservationRetry()
 		s.endShortcutRecording()

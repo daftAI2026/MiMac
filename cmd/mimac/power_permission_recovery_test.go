@@ -30,7 +30,10 @@ func newPowerPermissionRecoveryShell(t *testing.T, connectAt ...int) (*shell, *p
 		selectedProfile: profile.ID,
 	}
 	dispatches := make(chan func(), 32)
-	s.remoteState.snapshotPath = t.TempDir() + "/voice-mapping-recovery.plist"
+	dir := t.TempDir()
+	s.remoteState.snapshotPath = dir + "/voice-mapping-recovery.plist"
+	s.preferencesState.path = dir + "/preferences.json"
+	s.preferencesState.value = defaultHostPreferences()
 	s.remoteState.postMain = func(fn func()) { dispatches <- fn }
 	s.remoteState.reserve = func(string) (remoteVoiceReservation, error) {
 		factory.reservedFor = append(factory.reservedFor, s.coordinator.core.Snapshot().Generation)

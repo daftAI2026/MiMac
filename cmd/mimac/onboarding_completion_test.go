@@ -89,8 +89,12 @@ func TestOnboardingHandoffStartsSelectedRemote(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			s, factory, _, _ := newPowerPermissionRecoveryShell(t)
 			factory.connectAt[1] = test.connected
-			if test.denied {
-				factory.failAt[1] = xiaomi.ErrInputMonitoringRequired
+			s.remoteState.readPermissions = func() permissionGuideSnapshot {
+				input := permissionGuideGranted
+				if test.denied {
+					input = permissionGuideDenied
+				}
+				return remotePermissionSnapshot(input, permissionGuideGranted)
 			}
 			s.onboarding.step = test.step
 			s.navigationSymbols = make(map[symbolKey]*ui.Bitmap)
@@ -115,8 +119,8 @@ func TestOnboardingHandoffStartsSelectedRemote(t *testing.T) {
 				if !test.connected && s.remoteLabel() != "等待遥控器" {
 					t.Fatalf("offline remote status = %q", s.remoteLabel())
 				}
-			} else if test.step == onboardingStepWelcome && factory.starts != 0 {
-				t.Fatal("skipping setup started the remote")
+			} else if factory.starts != 0 {
+				t.Fatal("incomplete setup unexpectedly started the remote")
 			}
 		})
 	}
@@ -132,7 +136,10 @@ func TestOnboardingInputCheckKeepsExplicitPermissionRequestAvailable(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.plugins.Close() })
-	s.startOnboardingRemote()
+	s.remoteState.readPermissions = func() permissionGuideSnapshot {
+		return remotePermissionSnapshot(permissionGuideGranted, permissionGuideGranted)
+	}
+	s.refreshRemotePermissions()
 	s.toggleRemote()
 	if len(silent) != 2 || !silent[0] || silent[1] || s.remoteState.suppressInputPrompt {
 		t.Fatalf("input monitor prompt suppression on completion and explicit retry = %v", silent)

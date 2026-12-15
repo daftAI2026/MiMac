@@ -1,3 +1,6 @@
+// [INPUT] Current mappings and the first-use completion action.
+// [OUTPUT] Completion summary and permission readback before workspace handoff.
+// [POS] Onboarding completion surface. Update CLAUDE.md.
 package main
 
 import (
@@ -86,7 +89,7 @@ func (s *shell) onboardingCompletionView(c *ui.Context, a appearance) {
 				}
 				ui.Box(c).Height(onboardingActionsTop).Shrink(0)
 				if s.onboardingPrimaryButton(c, a, "开始使用 "+mygo.App.Name(), false).Clicked() {
-					s.startOnboardingRemote()
+					s.refreshRemotePermissions()
 					s.finishOnboarding()
 				}
 				ui.Box(c).Height(onboardingWelcomeActionsGap).Shrink(0)

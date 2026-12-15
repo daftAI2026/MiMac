@@ -38,7 +38,13 @@ flowchart LR
     all --> actions["设备提供启停开关，语音卡首行展示操作、次行展示状态"]
     ready --> actions
     actions -->|设备启停| activation["调用原启停入口；失败后显示实际状态"]
-    activation --> runtime
+    activation --> intent["显式停用写入偏好；显式启用清除停用记录"]
+    intent --> runtime
+    host --> permission["启动和权限读回"]
+    permission --> allowed{"允许设备访问、权限已齐且未显式停用？"}
+    allowed -->|是| automatic["每个权限周期通过同一入口静默尝试一次"]
+    automatic --> runtime
+    remote -.-> audioGrant["已允许蓝牙时才准备 ATVV 音频路由"]
     actions -->|设为当前| current["用户选择使用后更新唯一 Current，准备资源不改变选择"]
     current --> runtime
     actions -->|配置 / 详情| modal["当前窗口内 Magpie 居中 Modal\nmodalWidth 520pt、官网与密钥链接使用中性颜色"]

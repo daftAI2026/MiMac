@@ -1,3 +1,6 @@
+// [INPUT] Selected voice tool, remote reservation and Bluetooth capability.
+// [OUTPUT] Route preparation and retirement through the audio session owner.
+// [POS] Host audio composition. Update CLAUDE.md.
 package main
 
 import (
@@ -39,6 +42,7 @@ type liveAudioState struct {
 	audioFailure           error
 	componentStatus        audioComponentAvailability
 	componentInspector     func() (audioComponentInspector, error)
+	bluetoothAuthorized    func() bool
 	// Tests substitute native construction without opening hardware.
 	factory func(context.Context, uint64, string) (liveAudioRoute, error)
 }
@@ -90,6 +94,11 @@ func (s *shell) refreshLiveAudio() {
 		return
 	}
 	if tool == nil || s.audioSession != nil {
+		return
+	}
+	if s.activeDevicePlugin().UsesBluetoothAudio && s.liveAudio.bluetoothAuthorized != nil && !s.liveAudio.bluetoothAuthorized() {
+		s.liveAudio.audioFailure = atvv.ErrBluetoothPermission
+		s.scheduleRemotePermissionPoll()
 		return
 	}
 	generation := s.coordinator.core.Snapshot().Generation

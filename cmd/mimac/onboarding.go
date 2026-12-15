@@ -1,3 +1,6 @@
+// [INPUT] MyGo window events, setup progress and permission readback.
+// [OUTPUT] First-use steps and workspace handoff through the shared remote permission path.
+// [POS] Host onboarding lifecycle. Update CLAUDE.md.
 package main
 
 import (
@@ -230,6 +233,9 @@ func (s *shell) openOnboarding(automaticFirstRun bool, continuation permissionGu
 		if !s.closing && s.onboarding.window == window {
 			s.prepareOnboardingPresentation()
 			s.refreshOnboardingChecks()
+			if s.onboarding.step != onboardingStepPermissions {
+				s.refreshRemotePermissions()
+			}
 			s.refreshOnboardingProjection()
 		}
 	})
@@ -392,16 +398,6 @@ func (s *onboardingState) completePermissionVisit(previous, next permissionGuide
 	}
 	s.permissionActionTaken = false
 	return true, finishSettingsVisit
-}
-
-// The final Start Using action adopts the selected remote even if it is
-// temporarily disconnected. The welcome-page skip never calls this path.
-func (s *shell) startOnboardingRemote() {
-	if s.closing || s.plugins == nil || s.selectedProfile == "" || s.remoteEnabled() ||
-		s.powerInputBlocked() || s.remoteBusy() || s.toggleRecoveryNeeded() {
-		return
-	}
-	s.enableRemote(false)
 }
 
 func (s *shell) finishOnboarding() {

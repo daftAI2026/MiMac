@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/keyoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi"
+	"mimac.local/mimac/internal/platform/permissionguide"
 	"mimac.local/mimac/internal/pluginrt"
 )
 
@@ -27,6 +28,9 @@ type startHIDMonitor func(func(xiaomi.MonitorEvent)) (hidMonitor, error)
 // thread and loop; the plugin runtime adds no event loop or background polling.
 func (s *shell) setupPlugins() error {
 	s.remoteState.postMain = mygo.RunOnMain
+	s.liveAudio.bluetoothAuthorized = func() bool {
+		return permissionguide.ReadBluetoothAccess() == permissionguide.BluetoothAccessAuthorized
+	}
 	return s.setupPluginsWith(func(onEvent func(xiaomi.MonitorEvent)) (hidMonitor, error) {
 		start := xiaomi.StartMonitor
 		if s.remoteState.suppressInputPrompt {

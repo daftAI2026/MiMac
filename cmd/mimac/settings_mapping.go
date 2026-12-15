@@ -1,5 +1,5 @@
 // [INPUT] Active profiles, ready voice tools, configured cloud providers and verified offline models.
-// [OUTPUT] Concrete voice target choices and a single remote or permission action.
+// [OUTPUT] Concrete voice targets, remote controls and permission recovery actions.
 // [POS] Workspace mapping page. Update CLAUDE.md with this contract.
 package main
 
@@ -281,7 +281,7 @@ func (s *shell) mappingFooter(c *ui.Context, a appearance, buttonHeight float32)
 	}
 	permission := s.deviceNeedsPermission || s.outputNeedsPermission
 	label, disabled := s.remoteButtonLabel(), s.remoteButtonDisabled()
-	openSettings := permission && label == remoteEnableLabel
+	openSettings := permission && label == remoteEnableLabel && !s.preferencesState.value.RemoteManuallyDisabled
 	if openSettings {
 		label, disabled = "打开设置", false
 	}
@@ -292,6 +292,11 @@ func (s *shell) mappingFooter(c *ui.Context, a appearance, buttonHeight float32)
 			ui.Text(c, message).FillWidth().TextAlign(ui.Center).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
 		}
 		s.mappingStatusRow(c, a, s.remoteLabel(), s.remoteTone(), s.remoteEnabled(), s.window, footer, state)
+		if s.waitingForRemoteBluetooth() {
+			if appButton(c, a, "管理权限…", false).Clicked() {
+				s.openWorkspacePermissions()
+			}
+		}
 		if appButton(c, a, label, disabled).MinHeight(buttonHeight).Clicked() && !disabled {
 			if openSettings {
 				s.openWorkspacePermissions()

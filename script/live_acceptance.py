@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # [INPUT] Fixed Dev or installed identity and live acceptance request.
-# [OUTPUT] Scoped fixture, permission preflight and per-session evidence.
+# [OUTPUT] Scoped fixture, idempotent remote preflight and per-session evidence.
 # [POS] Live voice acceptance runner.
 """Prepare and close a recorded live speech acceptance run; never opens a mic.
 
@@ -207,7 +207,7 @@ def check_permission_snapshot(snapshot):
     for node in snapshot.get("nodes", []):
         label_key = {"AXGroup": "description", "AXStaticText": "value"}.get(node.get("role"))
         label = node.get(label_key)
-        if label in ("需要输入监控权限", "需要辅助功能权限"):
+        if label in ("需要输入监控权限", "需要辅助功能权限", "请允许蓝牙连接"):
             raise RuntimeError("permission blocked: " + label)
 
 
@@ -216,10 +216,30 @@ def enable_mapping_remote(probe, pid, evidence):
         snapshot = json.loads(run(probe, pid, "snapshot", timeout=8))
         write(evidence, snapshot)
         check_permission_snapshot(snapshot)
+        return {
+            label
+            for node in snapshot.get("nodes", [])
+            if node.get("role") == "AXButton"
+            for label in (node.get("title"), node.get("description"))
+            if isinstance(label, str)
+        }
 
-    check()
-    run(probe, pid, "press", "AXButton", "启用遥控器", timeout=8)
-    check()
+    def enabled(actions):
+        return bool(actions & {"停用遥控器", "准备中"})
+
+    actions = check()
+    if enabled(actions):
+        return
+    if "启用遥控器" not in actions:
+        raise RuntimeError("the Mapping remote control is unavailable")
+    try:
+        run(probe, pid, "press", "AXButton", "启用遥控器", timeout=8)
+    except subprocess.CalledProcessError:
+        # Authorization may have activated the remote between snapshot and press.
+        if enabled(check()):
+            return
+        raise
+    wait_for(lambda: enabled(check()))
 
 
 def request_quit_once(directory, pid):

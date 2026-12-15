@@ -10,6 +10,7 @@ import copy
 from datetime import datetime, timedelta, timezone
 import io
 import json
+import subprocess
 import plistlib
 import signal
 import tempfile
@@ -268,7 +269,7 @@ class AcceptanceTests(unittest.TestCase):
             validate_audio_target({**idle, "bundle_id": "another.app"}, 99, self.target["bundle_id"])
 
     def test_permission_snapshot_explains_exact_refusal(self):
-        for text in ["需要输入监控权限", "需要辅助功能权限"]:
+        for text in ["需要输入监控权限", "需要辅助功能权限", "请允许蓝牙连接"]:
             with self.subTest(text=text), self.assertRaisesRegex(RuntimeError, text):
                 live_acceptance.check_permission_snapshot({"status": "ok", "nodes": [{"role": "AXStaticText", "value": text}]})
         live_acceptance.check_permission_snapshot({"status": "ok", "nodes": [{"role": "AXStaticText", "value": "已启用"}]})
@@ -297,8 +298,17 @@ class AcceptanceTests(unittest.TestCase):
             ax.assert_called_once_with("probe", 42, "snapshot", timeout=8)
             self.assertEqual(json.loads(evidence.read_text()), blocked)
             ready = {"status": "ok", "nodes": [{"role": "AXButton", "title": "启用遥控器"}]}
+            enabled = {"status": "ok", "nodes": [{"role": "AXButton", "title": "停用遥控器"}]}
             ax.reset_mock()
-            ax.side_effect = [json.dumps(ready), "{}", json.dumps(ready)]
+            ax.side_effect = [json.dumps(ready), "{}", json.dumps(enabled)]
+            live_acceptance.enable_mapping_remote("probe", 42, evidence)
+            self.assertEqual([call.args[2] for call in ax.call_args_list], ["snapshot", "press", "snapshot"])
+            ax.reset_mock()
+            ax.side_effect = [json.dumps(enabled)]
+            live_acceptance.enable_mapping_remote("probe", 42, evidence)
+            ax.assert_called_once_with("probe", 42, "snapshot", timeout=8)
+            ax.reset_mock()
+            ax.side_effect = [json.dumps(ready), subprocess.CalledProcessError(1, "probe"), json.dumps(enabled)]
             live_acceptance.enable_mapping_remote("probe", 42, evidence)
             self.assertEqual([call.args[2] for call in ax.call_args_list], ["snapshot", "press", "snapshot"])
 

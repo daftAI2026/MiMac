@@ -9,7 +9,9 @@ flowchart TD
     installed --> identity
     identity --> native["冻结诊断源码，构建独立夹具"]
     native --> permission["读取按键映射权限快照"]
-    permission -->|能启用| route["启用遥控器，重查权限与当次连接"]
+    permission -->|遥控器已自动启用| route["核对权限与当次连接"]
+    permission -->|有可用启用按钮| enable["按一次启用并确认设备状态"]
+    enable --> route
     permission -->|缺权限| blocked
     route --> idle["实际目标 PID、Bundle 与空闲"]
     idle --> client["原生文本窗口 prepare 握手"]

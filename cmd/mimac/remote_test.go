@@ -63,7 +63,10 @@ func setupRemoteTest(t *testing.T, onStart func(func(xiaomi.MonitorEvent), *remo
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.remoteState.snapshotPath = t.TempDir() + "/voice-mapping-recovery.plist"
+	dir := t.TempDir()
+	s.remoteState.snapshotPath = dir + "/voice-mapping-recovery.plist"
+	s.preferencesState.path = dir + "/preferences.json"
+	s.preferencesState.value = defaultHostPreferences()
 	return s, monitor
 }
 

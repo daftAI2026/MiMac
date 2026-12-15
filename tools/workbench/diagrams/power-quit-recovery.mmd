@@ -7,7 +7,8 @@ flowchart TD
     paused --> resume["唤醒/解锁只尝试恢复一次，不提示权限"]
     resume --> success["恢复请求的 remote 或 monitor"]
     resume --> failure["失败时保持设备停止并报告错误"]
-    stop -->|用户显式停止或退出| suppress["清除待恢复意图"]
+    stop -->|用户显式停止或退出| suppress["清除本进程待恢复意图"]
+    suppress -->|用户明确停用遥控器| preference["保存停用选择；后续启动和权限刷新保持停用"]
     settings["关闭设置窗口"] --> host
     quit["OnBeforeQuit"] --> audio["在后台清理音频后再继续退出"]
     audio -->|清理成功| modules["逆依赖序关闭插件并销毁 tray"]

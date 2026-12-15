@@ -1,5 +1,5 @@
 // [INPUT] Current guide visibility and operating-system capability snapshots.
-// [OUTPUT] Guide, onboarding and workspace permission refresh.
+// [OUTPUT] Guide and onboarding permission projections, plus shared remote reconciliation.
 // [POS] Permission snapshot and existing guide polling. Update CLAUDE.md.
 package main
 
@@ -33,7 +33,7 @@ func (s *shell) publishPermissionGuideSnapshot(next permissionGuideSnapshot) (gu
 	}
 	guideChanged = !samePermissionGuideSnapshot(s.snapshot, next)
 	s.snapshot = next
-	s.refreshMappingPermissions()
+	s.reconcileRemotePermissions(next)
 	if s.onboarding.step == onboardingStepPermissions {
 		s.onboarding.permissionSnapshot = next
 		onboardingChanged = guideChanged

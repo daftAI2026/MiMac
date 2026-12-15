@@ -1,5 +1,5 @@
 // [INPUT] Selected device capabilities, system settings and permission state.
-// [OUTPUT] Permission guide presentation, selection and main-thread teardown.
+// [OUTPUT] Permission guide presentation, readback on close and main-thread teardown.
 // [POS] MyGo permission guide. Update CLAUDE.md.
 package main
 
@@ -221,7 +221,7 @@ func (s *shell) showPermissionGuideFor(preferred permissionGuideID) {
 			s.onboarding.permissionGuideOpened = false
 			s.onboarding.permissionActionTaken = false
 			s.generation++
-			s.refreshMappingPermissions()
+			s.refreshRemotePermissions()
 		}
 	})
 	// MyGo already created the native window. OnReadyToShow is for web
@@ -560,9 +560,8 @@ func (s *shell) cancelPermissionGuideTimers() {
 	s.stopPermissionGuideFollowing()
 }
 
-// refreshPermissionGuide derives display state from read-only permission APIs
-// and the active device/audio owners. It does not acquire a device or start
-// audio, even in a packaged Dev app.
+// refreshPermissionGuide reads capability without requesting access. The
+// host reconciles the snapshot through its shared remote permission path.
 func (s *shell) refreshPermissionGuide() {
 	if s.refreshPermissionGuideSnapshot() {
 		s.schedulePermissionGuideReadback()

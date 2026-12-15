@@ -1,5 +1,5 @@
 // [INPUT] Selected device, route ownership, permissions and plugin lifecycle.
-// [OUTPUT] Remote reservation, status, cleanup and the existing remote toggle action.
+// [OUTPUT] Remote activation, explicit enable/disable intent, reservation and cleanup.
 // [POS] Host remote lifecycle. Update CLAUDE.md.
 package main
 
@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -31,6 +32,10 @@ type remoteVoiceReservation interface {
 type remoteReserveFunc func(snapshotPath string) (remoteVoiceReservation, error)
 
 type remoteState struct {
+	enabling              bool
+	autoEnableAttempted   bool // One attempt per confirmed permission cycle.
+	readPermissions       func() permissionGuideSnapshot
+	permissionPoll        *time.Timer
 	reservation           remoteVoiceReservation
 	reservationGeneration uint64
 	reserve               remoteReserveFunc
@@ -223,7 +228,7 @@ func (s *shell) remoteEnabled() bool {
 }
 
 func (s *shell) remoteBusy() bool {
-	if s.liveAudio.retiring || s.remoteState.reserveInFlight || s.remoteState.cleanupInFlight ||
+	if s.remoteState.enabling || s.liveAudio.retiring || s.remoteState.reserveInFlight || s.remoteState.cleanupInFlight ||
 		s.remoteState.stopPending || s.remoteState.reserveQueued != 0 {
 		return true
 	}
@@ -376,6 +381,9 @@ func (s *shell) toggleRemote() {
 		return
 	}
 	if s.powerState.resumeRemote || s.powerState.resumeMonitor || s.powerState.stopping {
+		if s.powerState.resumeRemote && !s.powerState.stopping {
+			s.setRemoteManuallyDisabled(true)
+		}
 		s.cancelPowerResume()
 		s.stopForPowerWhenReady()
 		s.invalidateDeviceView()
@@ -385,6 +393,7 @@ func (s *shell) toggleRemote() {
 		return
 	}
 	if s.remoteEnabled() {
+		s.setRemoteManuallyDisabled(true)
 		s.beginRemoteStop()
 		return
 	}
@@ -392,13 +401,36 @@ func (s *shell) toggleRemote() {
 		s.requestToggleRecovery()
 		return
 	}
+	s.setRemoteManuallyDisabled(false)
 	s.enableRemote(true)
 }
 
+func (s *shell) setRemoteManuallyDisabled(disabled bool) {
+	next := s.preferencesState.value
+	if next.RemoteManuallyDisabled == disabled {
+		return
+	}
+	next.RemoteManuallyDisabled = disabled
+	if err := s.savePreferences(next); err != nil {
+		// Honor the action in this process even if the disk write fails.
+		s.preferencesState.value = next
+		log.Printf("remote preference: %v", err)
+	}
+}
+
 func (s *shell) enableRemote(requestPermission bool) {
+	if s.remoteState.enabling || s.remoteEnabled() {
+		return
+	}
+	s.remoteState.enabling = true
+	s.remoteState.autoEnableAttempted = true
+	defer func() {
+		s.remoteState.enabling = false
+		s.scheduleRemotePermissionPoll()
+		s.invalidateDeviceView()
+	}()
 	if err := s.requireDeviceAccess(); err != nil {
 		s.remoteState.err = err
-		s.invalidateDeviceView()
 		return
 	}
 	s.remoteState.err = nil
@@ -420,13 +452,11 @@ func (s *shell) enableRemote(requestPermission bool) {
 			s.deviceNeedsRestart = true
 		}
 		s.syncVoiceBinding()
-		s.invalidateDeviceView()
 		return
 	}
 	s.armRemoteReservationRetry()
 	s.syncVoiceBinding()
 	s.refreshRemoteOutput(requestPermission)
-	s.invalidateDeviceView()
 }
 
 // refreshRemoteOutput is safe to call after mapping and tool configuration
@@ -677,7 +707,7 @@ func (s *shell) finishRemoteStop(sequence uint64, host *audioSessionHost, discon
 	s.outputNeedsPermission = false
 	s.outputStatus = ""
 	if s.page == pageMappings {
-		s.refreshMappingPermissions()
+		s.refreshRemotePermissions()
 	}
 	if s.remoteState.err == nil {
 		s.report.AudioCleanupFailed = false

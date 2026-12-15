@@ -107,7 +107,7 @@ func (s *shell) selectDeviceProfile(id string) error {
 	s.deviceReadBusy = false
 	s.outputNeedsPermission, s.outputStatus = false, ""
 	if s.page == pageMappings {
-		s.refreshMappingPermissions()
+		s.refreshRemotePermissions()
 	}
 	s.refreshBatteryForVisiblePage()
 	s.invalidateDeviceView()

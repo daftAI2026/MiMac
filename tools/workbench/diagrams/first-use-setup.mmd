@@ -35,8 +35,8 @@ flowchart TD
     permissionStep -->|继续| completion["独立完成页：当前设备按键摘要，开始使用与返回权限"]
     completion -.-> completionMotion["MyGo元素单次弹簧入场与450ms角标延迟；收敛停止，减少动态效果显示最终态"]
     completion -->|返回系统权限| permissionStep
-    completion -->|开始使用| startSelected["沿既有设备入口启用所选遥控器，离线时等待连接；保留权限和收音边界"]
-    startSelected --> finish["保存首启完成并交接映射"]
+    completion -->|开始使用| finish["重查权限，保存首启完成并交接映射"]
+    finish -.-> remotePermissions
     finish --> mappings
     onboarding -->|中途关闭| pending["保留未完成标记与当前步骤，下次继续"]
     systemReopen["系统要求退出并重开：普通启动入口"] --> resume
@@ -75,7 +75,7 @@ flowchart TD
     existingSettings -->|首启首次打开且有现成设置窗口| nativeSidecar["小卡从右半侧出现；从首启让位给已有设置，沿用当前页；窗口可见后贴靠，同顶、间距16pt"]
     existingSettings -->|显式权限入口或续接，且有缺失列表权限| settings
     existingSettings -->|否：独立小卡靠右，等待用户打开设置| stable
-    permissionGuide --> inspect["按权限类别只读查询：输入监控与AX辅助功能分别读取，不开始监听或录音"]
+    permissionGuide --> inspect["按权限类别只读查询：分别读取输入监控、AX辅助功能和蓝牙"]
     inspect --> missing{"所需能力仍缺权限？"}
     missing -->|是| grantAction["用户显式点击授权"]
     titleLink["用户点击权限标题链接"] --> settings["释放小卡键窗口，向运行中的系统设置交接激活，再打开对应页"]
@@ -118,11 +118,17 @@ flowchart TD
     permissionGuide -->|关闭| keepSettings["停止轮询与跟随，关闭示意与拖动遮罩窗口，保留设置与菜单入口"]
     detected -->|是| connected["显示已连接，无需再次配对"]
     connected --> mappings["前往按键映射，保留现有模型、键值与工具选择"]
-    mappings --> mappingPermission{"输入监控 / 辅助功能已就绪？"}
-    mappingPermission -->|缺权限：主按钮打开设置| generalPermissions
-    mappingPermission -->|已就绪| enable
-    guideRefresh -.-> mappingPermission
-    activeReturn -.-> mappingPermission
+    mappings --> remotePermissions{"输入监控和设备控制已实际就绪？"}
+    remotePermissions -->|缺权限：映射入口打开设置| generalPermissions
+    launch -.->|恢复设备映射和语音选择后| remotePermissions
+    guideRefresh -.-> remotePermissions
+    activeReturn -.-> remotePermissions
+    keepSettings -.-> remotePermissions
+    remotePermissions -->|已就绪| remoteIntent{"允许接管、未主动停用且设备空闲？"}
+    remoteIntent -->|是| autoStart["复用遥控器启动入口；同一授权周期只尝试一次"]
+    autoStart --> ready
+    autoStart -.-> bluetoothAudio["蓝牙已获准才准备音频；等待读回期间仍可监听按键"]
+    enable --> optOut["显式停用写入偏好，显式启用清除该记录"]
     detected -->|否或断连| help["插件页设备卡片的齿轮提供「连接指引…」"]
     help --> guideModal["当前窗口内居中弹窗：状态、电量、首次配对 / 已配对说明与蓝牙入口"]
     guideModal -.-> batteryRow["设备名与电量同行，电量靠右"]

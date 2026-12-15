@@ -88,12 +88,12 @@ func (s *shell) navigationChanged() {
 		s.closeHistoryPage()
 	}
 	if s.page == pageMappings {
-		s.refreshMappingPermissions()
+		s.refreshRemotePermissions()
 		if s.monitor == nil && !s.deviceReadBusy && !s.deviceNeedsPermission {
 			s.detectDevice()
 		}
 	}
-	s.scheduleMappingPermissionPoll()
+	s.scheduleRemotePermissionPoll()
 	s.mappingError = ""
 	s.endShortcutRecording()
 	s.syncNavigation()

@@ -1,3 +1,6 @@
+// [INPUT] System Settings return and existing device/audio readiness.
+// [OUTPUT] Setup actions and permission reconciliation on activation.
+// [POS] Host setup entry points. Update CLAUDE.md.
 package main
 
 import (
@@ -77,13 +80,17 @@ func (s *shell) performSetupAction(action setupAction) {
 	}
 }
 
-// Activation may follow a visit to System Settings. Recheck a pending output
-// grant through its existing owner; never enable a device or start capture.
+// Activation may follow a visit to System Settings. Refresh the visible
+// guide or reconcile capability directly when there is no guide surface.
 func (s *shell) refreshSetupAfterActivation() {
 	if s.closing {
 		return
 	}
-	s.refreshPermissionGuide()
+	if s.permissionGuideRefreshSurfaceVisible() {
+		s.refreshPermissionGuide()
+	} else {
+		s.refreshRemotePermissions()
+	}
 	if s.outputNeedsPermission && s.requireDeviceAccess() == nil {
 		s.refreshRemoteOutput(false)
 	}

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -22,7 +21,6 @@ type settingsState struct {
 
 	permissionScrollRequest uint64
 	permissionScrollApplied uint64
-	mappingPermissionPoll   *time.Timer
 
 	profile               mappingProfile
 	mappingPath           string

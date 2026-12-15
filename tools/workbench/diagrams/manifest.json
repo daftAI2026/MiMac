@@ -127,7 +127,7 @@
   {
     "id": "plugin-lifecycle",
     "title": "插件依赖与生命周期",
-    "summary": "MyGo 串行调用固定 pluginrt 清单，按依赖序启动、逆序释放，启动失败回滚；清理失败保留故障模块及依赖。设置归单一 900×660 主窗口。插件页首行直接显示全部、设备、云端供应商、本机识别、语音输入法；本机识别的打开模型目录与筛选同行。卡片组间32pt、行列16pt，仅设备使用独立开关。语音卡首行显示配置、安装、下载、使用或当前状态，次行显示进度、实际状态或推荐。设备通过 info.circle 打开连接指引，配置类卡片使用 gearshape。配置弹窗使用520pt modalWidth、官网和密钥链接采用中性色；云端供应商弹窗不含故障兜底开关。正式版只显示适配可用插件，开发版显示全部；不改写注册或已保存配置。",
+    "summary": "MyGo 串行调用固定 pluginrt 清单，按依赖序启动、逆序释放，启动失败回滚；清理失败保留故障模块及依赖。设置归单一 900×660 主窗口。插件页首行直接显示全部、设备、云端供应商、本机识别、语音输入法；本机识别的打开模型目录与筛选同行。卡片组间32pt、行列16pt，仅设备使用独立开关。语音卡首行显示配置、安装、下载、使用或当前状态，次行显示进度、实际状态或推荐。设备通过 info.circle 打开连接指引，配置类卡片使用 gearshape。配置弹窗使用520pt modalWidth、官网和密钥链接采用中性色；云端供应商弹窗不含故障兜底开关。正式版只显示适配可用插件，开发版显示全部；不改写注册或已保存配置。 日用版在实际权限齐备时静默启用遥控器。显式停用写入偏好；启动和权限读回共用已有生命周期，隔离 Dev 不接管。",
     "sourcePaths": [
       "cmd/mimac/main.go",
       "cmd/mimac/plugins.go",
@@ -159,7 +159,11 @@
       "Assets/Providers/qwen-color.svg",
       "Assets/Providers/siliconcloud-color.svg",
       "Assets/Providers/volcengine-color.svg",
-      "Assets/Providers/xiaomi-color.svg"
+      "Assets/Providers/xiaomi-color.svg",
+      "cmd/mimac/remote.go",
+      "cmd/mimac/preferences.go",
+      "cmd/mimac/settings_mapping_permissions.go",
+      "cmd/mimac/live_audio.go"
     ]
   },
   {
@@ -570,7 +574,7 @@
   {
     "id": "power-quit-recovery",
     "title": "睡眠、关闭与恢复",
-    "summary": "睡眠/锁屏路径先阻止新输入，再退役设备和音频 owner；恢复只尝试一次且不触发权限提示。最新固定包正常退出已验；断连重连、睡眠唤醒、锁屏解锁与权限撤销/恢复的实机矩阵仍待验.",
+    "summary": "睡眠/锁屏路径先阻止新输入，再退役设备和音频 owner；恢复只尝试一次且不触发权限提示。显式停用写入偏好，休眠和退出只处理本次资源与恢复意图。最新固定包正常退出已验；断连重连、睡眠唤醒、锁屏解锁与权限撤销/恢复的实机矩阵仍待验.",
     "sourcePaths": [
       "cmd/mimac/power.go",
       "cmd/mimac/remote.go",
@@ -578,7 +582,8 @@
       "cmd/mimac/audio_sessions.go",
       "cmd/mimac/live_audio_connection.go",
       "cmd/mimac/voice_tools.go",
-      "internal/pluginrt/runtime.go"
+      "internal/pluginrt/runtime.go",
+      "cmd/mimac/preferences.go"
     ]
   },
   {
@@ -612,7 +617,7 @@
   {
     "id": "live-acceptance",
     "title": "现场语音验收 SOP",
-    "summary": "真机 Dev 与安装包使用相同的已安装音频组件选择规则；隔离 Dev 不占设备，显式后端选择优先。开发验收工具串起正式源码构建、固定SHA复用或核对签名与发布清单后的安装版启动、当次连接、原生输入框握手与被动取证。只有READY才通知用户测试，前置失败保存BLOCKED；结束独立核验单次会话文字、有限采样的焦点覆盖、音频桥计数与自有资源清理。不改变产品Core、插件或PCM路径。 显式诊断仅从同一个Source.Read镜像到15秒有界内存，模型准备不喂PCM，退出后本机识别复核；不改变display Clear、主目标文字或Core。 权限拒绝保存AX快照；退出仅由App生命周期负责清理，登记单次信号防止中断后误发第二次信号。 焦点单一RPC写者与目标查询分流，目标查询起止独立取证；保留清理前后文本/事件，同一fixture时钟分类，边界后文字不冒充正常提交，失败重试不改原边界。 可选 --expected-text 在准备前记录测试句，finish对清理前baseline后的完整新增文字做标点/空白归一化全等；缺字、错字及额外旧字失败，未配置不判准确率。 先读按键映射权限快照，再触发可用的启用按钮，随后重查权限。",
+    "summary": "真机 Dev 与安装包使用相同的已安装音频组件选择规则；隔离 Dev 不占设备，显式后端选择优先。开发验收工具串起正式源码构建、固定SHA复用或核对签名与发布清单后的安装版启动、当次连接、原生输入框握手与被动取证。只有READY才通知用户测试，前置失败保存BLOCKED；结束独立核验单次会话文字、有限采样的焦点覆盖、音频桥计数与自有资源清理。不改变产品Core、插件或PCM路径。 显式诊断仅从同一个Source.Read镜像到15秒有界内存，模型准备不喂PCM，退出后本机识别复核；不改变display Clear、主目标文字或Core。 权限拒绝保存AX快照；退出仅由App生命周期负责清理，登记单次信号防止中断后误发第二次信号。 焦点单一RPC写者与目标查询分流，目标查询起止独立取证；保留清理前后文本/事件，同一fixture时钟分类，边界后文字不冒充正常提交，失败重试不改原边界。 可选 --expected-text 在准备前记录测试句，finish对清理前baseline后的完整新增文字做标点/空白归一化全等；缺字、错字及额外旧字失败，未配置不判准确率。 先读按键映射权限与启停状态。默认已启用时直查本次路由；仅有启用按钮时按一次，再确认权限与启用状态。",
     "sourcePaths": [
       "script/live_acceptance.py",
       "script/build_and_run.sh",
@@ -653,7 +658,7 @@
   {
     "id": "first-use-setup",
     "title": "首次使用与设备连接",
-    "summary": "首启仍以欢迎页和连接遥控器、准备语音工具、系统权限三步完成。第2步只显示 Apple 语音识别、豆包输入法和微信输入法；云端供应商、本机识别与 Hex 在插件页配置。日常设置统一落在一个主窗口，按键映射左栏顶部仅放设备名与电量、遥控器保持居中、底部显示状态与启停。插件页分类为全部、设备、云端供应商、本机识别、语音输入法；设备卡片连接指引弹窗保留连接状态、电量、蓝牙设置、重试、音频重连和配对指引。 映射页仅在已获所需授权时提供启用入口。缺项时定位通用权限组，由统一管理动作打开引导。设备指引首行的电量靠右。",
+    "summary": "首启仍以欢迎页和连接遥控器、准备语音工具、系统权限三步完成。第2步只显示 Apple 语音识别、豆包输入法和微信输入法；云端供应商、本机识别与 Hex 在插件页配置。日常设置统一落在一个主窗口，按键映射左栏顶部仅放设备名与电量、遥控器保持居中、底部显示状态与启停。插件页分类为全部、设备、云端供应商、本机识别、语音输入法；设备卡片连接指引弹窗保留连接状态、电量、蓝牙设置、重试、音频重连和配对指引。 日用冷启动和授权读回均可静默启用，用户主动停用后尊重偏好。授权缺项时从映射页定位通用权限组，由统一管理动作打开引导。蓝牙音频在蓝牙实际获准后准备。设备指引首行的电量靠右。",
     "sourcePaths": [
       "cmd/mimac/startup.go",
       "cmd/mimac/setup.go",
@@ -724,7 +729,10 @@
       "Assets/Providers/qwen-color.svg",
       "Assets/Providers/siliconcloud-color.svg",
       "Assets/Providers/volcengine-color.svg",
-      "Assets/Providers/xiaomi-color.svg"
+      "Assets/Providers/xiaomi-color.svg",
+      "cmd/mimac/remote.go",
+      "cmd/mimac/preferences.go",
+      "cmd/mimac/remote_auto_enable_test.go"
     ]
   }
 ]
