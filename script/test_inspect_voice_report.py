@@ -50,6 +50,18 @@ class VoiceReportInspectionTests(unittest.TestCase):
         self.assertEqual(result["local_delivery"], "needs_review")
         self.assertIn("sample_counts_differ", result["sessions"][0]["reasons"])
 
+    def test_retried_receiver_transition_is_known_zero_acceptance(self):
+        value = report()
+        session = value["io"]["sessions"][0]
+        session["sink_try_write"] = operation(ok=2, backpressure=1, receiver_transition=1)
+        session.update(calls_started=11, calls_completed=11)
+        self.assertEqual(inspect(value)["local_delivery"], "complete")
+        session["sink_accepted_samples"] -= 1
+        self.assertEqual(inspect(value)["local_delivery"], "needs_review")
+        session["source_stop"] = operation(receiver_transition=1)
+        with self.assertRaisesRegex(ValueError, "operation outcomes"):
+            inspect(value)
+
     def test_unknown_acceptance_never_passes_equal_counts(self):
         for field, unknown in (("sink_accepted_samples_known", False), ("source_read_samples_complete", False),
                                ("sink_unknown_acceptance_calls", 1)):

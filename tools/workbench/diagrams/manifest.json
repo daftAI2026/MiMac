@@ -96,7 +96,7 @@
   {
     "id": "dictation-workflow",
     "title": "听写文本工作流",
-    "summary": "采集与识别沿用同一 SessionToken。接收槽失焦即封存确认文字，音频继续到松键和 EOF。备选插件用完整 PCM 转写，按可证的前缀对齐。中间态统一投字幕、保存真实来源与终稿，并通过 DeliverySink 单次结算。自有定稿优先走 AX，合格前台容器可单次粘贴。外部直写沿用观测防重，受保护目标保留复制入口。 采集和识别使用同一会话令牌。接收槽中断、结束时空槽或有未完成的标记文字时，使用已验证 EOF 的完整同轮 PCM 转写，保留来源和可复制结果。录后云端兜底保留统一插件 ID 并记录实际供应商。确认定稿经原目标校验和单次结算进入编辑器。 内置模型在 EOF 后经私有管道接收 16 kHz PCM 并本机转写。自定义清单可用 OpenAI 兼容回环 HTTP。定稿记录实际模型插件 ID，听写记录冻结本次采用的供应商或模型名称。 接收端停读且备用失败时，听写记录可复用完整录音手动运行 Apple 转写。",
+    "summary": "采集、识别和单次投递沿同一会话令牌，记录按压时选定的工具和实际识别来源。外部输入法空槽、停读或无定稿时，自动备用通过总开关准入，用完整同轮 PCM 交给已授权的云端供应商或 Apple 本机。关闭或退出取消自动任务，手动重转写继续读原录音。下一按开始后的旧结果归原记录与菜单复制。托管 ASR 经私有管道推理，自定义模型可走回环 HTTP，两者沿共享直连投递。日志保留固定阶段码、回调计数与投递回执。",
     "sourcePaths": [
       "internal/dictation/session.go",
       "internal/dictation/suffix.go",
@@ -106,6 +106,8 @@
       "cmd/mimac/interrupted_transcription.go",
       "cmd/mimac/history_panel.go",
       "cmd/mimac/dictation_history.go",
+      "cmd/mimac/dictation_fallback.go",
+      "cmd/mimac/tray.go",
       "cmd/mimac/ime_capture.go",
       "cmd/mimac/direct_recognition_route.go",
       "cmd/mimac/local_asr.go",

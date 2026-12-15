@@ -1,3 +1,6 @@
+// [INPUT] Prepared source and receiver routes with a session token.
+// [OUTPUT] A live audio route and scoped release of its selection lease.
+// [POS] Host audio routing and microphone lease ownership. Update CLAUDE.md.
 package main
 
 import (
@@ -480,8 +483,8 @@ type compatLiveAudioRoute struct {
 	leaseDone               bool
 	retired                 bool
 	selectionAttempted      bool
-	// Only a successful preparation can be retired by observing an external
-	// choice. An uncertain post must keep its original recovery obligation.
+	// A one-way request can still be in flight when the saved value is read.
+	// Only confirmed preparation establishes that value as a later choice.
 	preparedSelectionConfirmed bool
 }
 
@@ -643,8 +646,8 @@ func (r *compatLiveAudioRoute) Prepare(ctx context.Context, token bridge.Session
 
 // Close first quiesces the audio resources and ATVV owner. Only then does it
 // wait, with a bound, for the captured target process to become input-idle and
-// post the saved Optional value. A confirmed prepared preference is restored
-// only while it is still MiMac's; an external choice retires that lease.
+// post the saved Optional value. A new external choice retires the lease.
+// For an unacknowledged request the original value may still be stale.
 // A changed/exited original process retires its
 // in-memory lease; the global notification is never sent to a known new PID.
 // A nil result from RequestMicrophoneSelection confirms only local posting,
@@ -723,12 +726,15 @@ func (r *compatLiveAudioRoute) Close(ctx context.Context) error {
 					return err
 				}
 			}
-			if !r.isLeaseDone() && r.preparedSelectionConfirmed {
+			if !r.isLeaseDone() {
 				selection, err := r.readSelection(ctx, r.locator)
 				if err != nil {
-					return fmt.Errorf("mimac-compat route: inspect prepared microphone ownership before restoring: %w", err)
+					return fmt.Errorf("mimac-compat route: inspect microphone ownership before restoring: %w", err)
 				}
-				if selection.preferredUID == nil || *selection.preferredUID != compatAudioDeviceUID {
+				current := selection.preferredUID
+				ours := current != nil && *current == compatAudioDeviceUID
+				unchanged := current == r.saved || (current != nil && r.saved != nil && *current == *r.saved)
+				if !ours && (r.preparedSelectionConfirmed || !unchanged) {
 					r.mu.Lock()
 					r.retired, r.leaseDone = true, true
 					r.mu.Unlock()

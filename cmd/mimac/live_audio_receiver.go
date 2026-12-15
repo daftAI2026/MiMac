@@ -1,3 +1,6 @@
+// [INPUT] Target process input activity and the prepared microphone route.
+// [OUTPUT] Receiver readiness or a scoped route fault that can preserve source PCM.
+// [POS] Compatibility receiver observation and route validation. Update CLAUDE.md.
 package main
 
 import (
@@ -90,9 +93,11 @@ func (s *compatAudioReceiverSink) WaitReceiver(ctx context.Context) error {
 	if err := s.identity.Check(); err != nil {
 		return fmt.Errorf("mimac-compat route: verify target before receiver wait: %w", err)
 	}
-	if err := s.inspector.WaitForInput(waitCtx, s.pid, s.deviceUID); err != nil {
-		if !rechecking || !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
-			return err
+	waitErr := s.inspector.WaitForInput(waitCtx, s.pid, s.deviceUID)
+	routeChanged := rechecking && errors.Is(waitErr, audioroute.ErrInputRouteMismatch)
+	if waitErr != nil && !routeChanged {
+		if !rechecking || !errors.Is(waitErr, context.DeadlineExceeded) || ctx.Err() != nil {
+			return waitErr
 		}
 		// The watcher may have seen the replacement as the startup budget
 		// expired. Resolve against the live route before retiring this session.
@@ -109,6 +114,15 @@ func (s *compatAudioReceiverSink) WaitReceiver(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.fault != nil {
+		return s.fault
+	}
+	if routeChanged {
+		// The same previously ready receiver changed input during the startup
+		// handoff. Stop writing to it and let Runtime finish the physical press.
+		s.fault = errors.Join(errCompatActiveRouteChanged, waitErr)
+		if s.onFault != nil {
+			s.onFault(s.fault)
+		}
 		return s.fault
 	}
 	if rechecking {
@@ -262,14 +276,14 @@ func (s *compatAudioReceiverSink) observeReceiver() error {
 	if !input.Found || input.PID != s.pid {
 		return errCompatRouteTargetMissing
 	}
-	// Some graphs temporarily publish no input devices while idle. Preserve
-	// the startup replacement path and confirm other idle snapshots before
-	// writing again. A different published UID is an immediate route loss.
-	if (input.RunningInput || len(input.InputDeviceUIDs) != 0) &&
+	// Core Audio reads running state and device membership separately. A
+	// graph transition can withdraw the device list while input still reports
+	// running. Confirm an unpublished route before writing or retiring it.
+	if len(input.InputDeviceUIDs) != 0 &&
 		(len(input.InputDeviceUIDs) != 1 || input.InputDeviceUIDs[0] != s.deviceUID) {
 		return fmt.Errorf("%w: expected UID %q, got %q", audioroute.ErrInputRouteMismatch, s.deviceUID, input.InputDeviceUIDs)
 	}
-	if !input.RunningInput {
+	if !input.RunningInput || len(input.InputDeviceUIDs) == 0 {
 		return errCompatReceiverStopped
 	}
 	return nil

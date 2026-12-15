@@ -1,10 +1,12 @@
 flowchart LR
     capture["1 · CaptureSource<br/>Core 按下、松键与取消<br/>音频 Runtime 持有源 PCM 与 EOF"]
     recognition["2 · 识别插件<br/>接收槽 · 直连识别（含 Seed-ASR） · 外部编辑器观察<br/>Draft · Segment · Final · Stopped · Failed"]
-    local["本机识别 ASR<br/>松键排空后推理；自定义导入可用回环 HTTP<br/>取消终止推理或请求 · 原目标复核"]
+    local["本机识别 ASR<br/>托管 worker 由当前路由持有，经私有管道读 PCM<br/>自定义导入可用回环 HTTP<br/>取消终止推理或请求 · 原目标复核"]
     middle["3 · MiddleLayerSession<br/>按 SessionToken 合并确认段和草稿<br/>结算实际文本、来源和插件 ID"]
     delivery["4 · DeliverySink<br/>归属、目标与交付权限<br/>自有定稿走 Layer 4：AX 优先，安全目标单次粘贴"]
-    fallback["备选识别插件<br/>转写同轮完整 16 kHz PCM"]
+    admission["自动备用转写总开关<br/>关闭或退出取消排队和在途任务"]
+    fallback["备选识别插件<br/>选定并授权的云端供应商，或 Apple 本机"]
+    lateCopy["菜单栏复制此前未送达的听写<br/>旧结果归原记录"]
     hud["非激活字幕<br/>确认正文和当前草稿"]
     history["听写记录<br/>本次供应商或模型、识别来源和原文<br/>按偏好保留音频"]
     copy["可复制本次听写"]
@@ -16,8 +18,11 @@ flowchart LR
     local -->|定稿沿直连路由| middle
     capture -->|松键与源 EOF| middle
     recognition -->|文本事件| middle
-    middle -->|接收槽中断、空槽或未定稿，且有同轮完整录音| fallback
+    middle -->|接收槽中断、空槽或未定稿，且有同轮完整录音| admission
+    admission -->|同轮完整 16 kHz PCM| fallback
     fallback -->|完整转写，按确认前缀对齐并记录来源| middle
+    fallback -->|新一按已开始| lateCopy
+    lateCopy -->|按原令牌归档| history
     fallback -->|接收槽交付归属未知| copy
     fallback -->|接收端停读且备用未成稿| retry
     retry -->|临时录音的结果由用户自行复制| copy

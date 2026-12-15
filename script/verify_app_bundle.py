@@ -122,8 +122,10 @@ def verify(bundle, arch, require_siri=False, development=False, require_audio_in
     expected_id = "dev.mimac.app.dev" if development else "dev.mimac.app"
     if info.get("CFBundleIdentifier") != expected_id:
         raise ValueError("expected MiMac bundle identifier " + expected_id)
-    if development and info.get("CFBundleName") != "MiMac Dev":
-        raise ValueError("expected development bundle name MiMac Dev")
+    if development:
+        for key in ("CFBundleName", "CFBundleDisplayName", "CFBundleExecutable"):
+            if info.get(key) != "MiMac Dev":
+                raise ValueError(f"expected development {key} to be MiMac Dev")
     executable = contents / "MacOS" / info["CFBundleExecutable"]
     resources = contents / "Resources"
     libraries = dict(REQUIRED)

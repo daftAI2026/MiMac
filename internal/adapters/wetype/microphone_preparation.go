@@ -84,13 +84,15 @@ func requestMicrophoneSelectionConfirmed(
 
 	for {
 		current, err = deps.read(ctx, locator)
-		if err != nil {
+		// The notification can make WeType rewrite the store while we read it.
+		// Discard that snapshot and let the existing confirmation poll read again.
+		if err != nil && !errors.Is(err, voicetools.ErrStaleFile) {
 			return microphoneSelectionOperationError("wetype microphone preparation: read preference confirmation", err)
 		}
 		if err := ctx.Err(); err != nil {
 			return microphoneSelectionContextError(err)
 		}
-		if sameAutomaticOrUID(current, preferredDeviceUID) {
+		if err == nil && sameAutomaticOrUID(current, preferredDeviceUID) {
 			return nil
 		}
 		if err := deps.wait(ctx, microphoneSelectionPollInterval); err != nil {

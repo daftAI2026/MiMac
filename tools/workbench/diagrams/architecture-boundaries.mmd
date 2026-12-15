@@ -75,7 +75,8 @@ flowchart LR
     settlement -->|DeliverySink 单次请求| text
     text --> deliveryTrace["按 SessionToken 记录捕获与投递阶段、错误码和原生回执"]
     settlement --> history
-    text -->|无可写目标| recover["菜单栏可复制一条未写入的结果"]
+    text -->|无可写目标| recover["菜单栏可复制未写入的结果"]
+    text -->|新一按已开始| lateCopy["旧结果归原记录，菜单栏显式复制"]
     settlement -->|当前令牌的确认正文和草稿| interim["会话绑定的点阵字幕"]
     interim --> projection
     prefs --> exclusive["仅显示 MiMac 提示的全局偏好"]

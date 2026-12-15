@@ -62,6 +62,35 @@ func TestRequestMicrophoneSelectionConfirmedWaitsForAsynchronousPreference(t *te
 	}
 }
 
+func TestRequestMicrophoneSelectionConfirmedRetriesSnapshotChangedByRequest(t *testing.T) {
+	oldUID, desiredUID := "old-device", "device-uid"
+	reads, requests, waits := 0, 0, 0
+	err := requestMicrophoneSelectionConfirmed(context.Background(), voicetools.Locator{}, &desiredUID, microphonePreparationDeps{
+		read: func(context.Context, voicetools.Locator) (*string, error) {
+			reads++
+			switch reads {
+			case 1:
+				return &oldUID, nil
+			case 2:
+				return nil, voicetools.ErrStaleFile
+			default:
+				return &desiredUID, nil
+			}
+		},
+		request: func(context.Context, voicetools.Locator, *string) error {
+			requests++
+			return nil
+		},
+		wait: func(context.Context, time.Duration) error {
+			waits++
+			return nil
+		},
+	})
+	if err != nil || reads != 3 || requests != 1 || waits != 1 {
+		t.Fatalf("result/read/request/wait = %v/%d/%d/%d, want nil/3/1/1", err, reads, requests, waits)
+	}
+}
+
 func TestRequestMicrophoneSelectionConfirmedCancellationReturns(t *testing.T) {
 	oldUID, desiredUID := "old-device", "device-uid"
 	ctx, cancel := context.WithCancel(context.Background())

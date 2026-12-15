@@ -35,9 +35,10 @@ def calls(record):
     return started, completed, inflight
 
 
-def operation(record):
+def operation(record, *, sink_write=False):
     totals = calls(record)
-    if sum(count(record, key) for key in OUTCOMES) != totals[1]:
+    transitions = count(record, "receiver_transition") if "receiver_transition" in record else 0
+    if (transitions and not sink_write) or sum(count(record, key) for key in OUTCOMES) + transitions != totals[1]:
         raise ValueError("operation outcomes do not reconcile")
     return totals
 
@@ -74,7 +75,7 @@ def inspect_session(session):
         if totals != (1, 1, 0) or value["ok"] != 1:
             reasons.append(name + "_not_completed_once")
     write = session.get("sink_try_write")
-    operation(write)
+    operation(write, sink_write=True)
     operations = [read, write] + [session[name] for name in OPERATIONS]
     recorded_errors = sum(value[key] for value in operations for key in ("error", "cancelled", "deadline"))
     write_unknown = sum(write[key] for key in ("error", "cancelled", "deadline", "eof"))

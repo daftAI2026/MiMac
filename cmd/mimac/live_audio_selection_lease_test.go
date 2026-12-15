@@ -148,3 +148,46 @@ func TestConfirmedSelectionCloseRechecksTargetAfterPreferenceRead(t *testing.T) 
 		})
 	}
 }
+
+func TestUnconfirmedSelectionClose(t *testing.T) {
+	saved, headset, empty, compat := "original-input", "user-headset", "", compatAudioDeviceUID
+	for _, tc := range []struct {
+		name            string
+		before, current *string
+		restore         bool
+	}{
+		{"headset", &saved, &headset, false},
+		{"cleared", &saved, nil, false},
+		{"automatic", nil, &empty, false},
+		{"absent", &empty, nil, false},
+		{"still ours", &saved, &compat, true},
+		{"possibly pending", &saved, &saved, true},
+		{"pending unset", nil, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &preparedSelectionState{current: tc.before}
+			route, _, _, _, requests, _, _ := compatRouteTestFixtureForTarget(t, doubaoAudioRouteTarget(), tc.before, nil, nil, nil,
+				func(deps *compatAudioRouteDependencies, inspector *compatRouteTestInspector) {
+					state.configure(deps, inspector)
+					deps.prepareSelection, deps.verifySelection = nil, nil
+				})
+			if err := route.BeforeStart(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			state.current = cloneMicrophoneOptional(tc.current)
+			state.readErr = errors.New("selection unavailable")
+			if err := route.Close(context.Background()); !errors.Is(err, state.readErr) || route.isLeaseDone() || len(requests.snapshot()) != 1 {
+				t.Fatalf("lost restoration lease or wrote without readback: %v", err)
+			}
+			state.readErr = nil
+			closeCompatRouteForTest(t, route)
+			want, posts := tc.current, 1
+			if tc.restore {
+				want, posts = tc.before, 2
+			}
+			if !reflect.DeepEqual(state.current, want) || len(requests.snapshot()) != posts {
+				t.Fatalf("wrong selection after close, got %d requests, want %d", len(requests.snapshot()), posts)
+			}
+		})
+	}
+}

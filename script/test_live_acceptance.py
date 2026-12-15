@@ -285,7 +285,7 @@ class AcceptanceTests(unittest.TestCase):
             live_acceptance.check_permission_snapshot(snapshot)
 
     def test_mapping_permission_gate_checks_before_enabling_remote(self):
-        blocked = {"status": "ok", "nodes": [
+        blocked = {"status": "ok", "pid": 42, "nodes": [
             {"role": "AXButton", "title": "打开设置"},
             {"role": "AXGroup", "description": "需要辅助功能权限"},
         ]}
@@ -296,21 +296,43 @@ class AcceptanceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "需要辅助功能权限"):
                 live_acceptance.enable_mapping_remote("probe", 42, evidence)
             ax.assert_called_once_with("probe", 42, "snapshot", timeout=8)
-            self.assertEqual(json.loads(evidence.read_text()), blocked)
-            ready = {"status": "ok", "nodes": [{"role": "AXButton", "title": "启用遥控器"}]}
-            enabled = {"status": "ok", "nodes": [{"role": "AXButton", "title": "停用遥控器"}]}
+            self.assertEqual(json.loads(evidence.with_name("permission-check-before.json").read_text()), blocked)
+            ready = {"status": "ok", "pid": 42, "nodes": [{"role": "AXButton", "title": "启用遥控器", "enabled": True}]}
+            enabled = {"status": "ok", "pid": 42, "nodes": [{"role": "AXButton", "title": "停用遥控器"}]}
             ax.reset_mock()
             ax.side_effect = [json.dumps(ready), "{}", json.dumps(enabled)]
             live_acceptance.enable_mapping_remote("probe", 42, evidence)
             self.assertEqual([call.args[2] for call in ax.call_args_list], ["snapshot", "press", "snapshot"])
             ax.reset_mock()
-            ax.side_effect = [json.dumps(enabled)]
+            ax.side_effect = [json.dumps(enabled), json.dumps(enabled)]
             live_acceptance.enable_mapping_remote("probe", 42, evidence)
-            ax.assert_called_once_with("probe", 42, "snapshot", timeout=8)
+            self.assertEqual([call.args[2] for call in ax.call_args_list], ["snapshot", "snapshot"])
             ax.reset_mock()
             ax.side_effect = [json.dumps(ready), subprocess.CalledProcessError(1, "probe"), json.dumps(enabled)]
             live_acceptance.enable_mapping_remote("probe", 42, evidence)
             self.assertEqual([call.args[2] for call in ax.call_args_list], ["snapshot", "press", "snapshot"])
+
+
+    def test_mapping_remote_waits_for_unique_enabled_control_after_sidebar_navigation(self):
+        def snapshot(*nodes):
+            return json.dumps({"status": "ok", "pid": 42, "nodes": nodes})
+
+        tab = {"role": "AXRadioButton", "title": "按键映射", "enabled": True}
+        ready = {"role": "AXButton", "title": "启用遥控器", "enabled": True}
+        active = {"role": "AXButton", "title": "停用遥控器", "enabled": True}
+        with tempfile.TemporaryDirectory() as directory, patch.object(live_acceptance, "run") as ax:
+            evidence = Path(directory) / "permission-check.json"
+            ax.side_effect = [snapshot(tab), "{}", snapshot(ready), "{}", snapshot(active)]
+            live_acceptance.enable_mapping_remote("probe", 42, evidence)
+            self.assertEqual([call.args[2:] for call in ax.call_args_list if call.args[2] == "press"], [
+                ("press", "AXRadioButton", "按键映射"), ("press", "AXButton", "启用遥控器"),
+            ])
+            self.assertEqual(json.loads(evidence.read_text())["nodes"], [active])
+            ax.reset_mock()
+            ax.side_effect = [snapshot(ready, ready)]
+            with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+                live_acceptance.enable_mapping_remote("probe", 42, evidence)
+            ax.assert_called_once_with("probe", 42, "snapshot", timeout=8)
 
     def test_quit_marker_prevents_a_second_signal_after_interruption(self):
         with tempfile.TemporaryDirectory() as directory, patch("live_acceptance.os.kill") as kill:
@@ -425,6 +447,25 @@ class AcceptanceTests(unittest.TestCase):
             with self.subTest(saved_status=saved_status), patch("live_acceptance.managed_run", return_value=(Path("/owned/run"), {"status": "FINISHED"})), patch("live_acceptance.read", return_value={"status": saved_status}), patch("live_acceptance.write") as write, contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(finish("/owned/run"), expected_exit)
                 write.assert_not_called()
+
+    def test_finish_preserves_registration_failure_before_process_ownership(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            error = "another Dev registration is outside the verified worktrees"
+            state = {"status": "BLOCKED", "stage": "fixed_dev_launch", "error": error}
+            with patch("live_acceptance.managed_run", return_value=(directory, state)), \
+                 patch("live_acceptance.exact_pids") as exact_pids, \
+                 patch("live_acceptance.stop_observer") as stop_observer, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(finish(directory), 1)
+                self.assertEqual(finish(directory), 1)
+                exact_pids.assert_not_called()
+                stop_observer.assert_not_called()
+            self.assertEqual(live_acceptance.read(directory / "acceptance.json"), {
+                "status": "NOT_PASSED", "stage": "fixed_dev_launch", "error": error,
+                "remaining_app_pids": [], "remaining_fixture_pids": [],
+            })
+            self.assertEqual(live_acceptance.read(directory / "state.json")["status"], "FINISHED")
 
 
 class MultiplePlannedUtteranceTests(unittest.TestCase):

@@ -53,6 +53,7 @@ from permission_acceptance import (
     general_permission_rows,
     general_input_action_target,
     ordinary_general_startup_ready,
+    ordinary_settings_permission_tab,
     is_transient_ax_windows_error,
     drag_regressions_snapshot_ready,
     complete_permission_view,
@@ -267,6 +268,19 @@ class OrdinaryGeneralPermissionViewTests(unittest.TestCase):
         self.assertTrue(ordinary_general_startup_ready(10892, settings, self.name))
         self.assertTrue(ordinary_general_surface_ready(settings, self.name))
         self.assertEqual(existing_input_target(settings, self.name), CONTROL_ROW_TITLES[0])
+
+    def test_unified_settings_prefers_the_dedicated_permission_tab(self):
+        settings = [
+            node("AXWindow", self.name + " 设置", bounds=ax_bounds(0, 0, 740, 625)),
+            node("AXRadioButton", "通用", bounds=ax_bounds(20, 100)),
+        ]
+        self.assertEqual(ordinary_settings_permission_tab(settings, self.name), "通用")
+        permission = node("AXRadioButton", "权限", bounds=ax_bounds(20, 180))
+        self.assertEqual(ordinary_settings_permission_tab(settings + [permission], self.name), "权限")
+        self.assertIsNone(ordinary_settings_permission_tab(settings + [permission, permission], self.name))
+        unified = [dict(settings[0], title=self.name), settings[1]]
+        self.assertEqual(ordinary_settings_permission_tab(unified, self.name), "通用")
+        self.assertIsNone(ordinary_settings_permission_tab(unified + [settings[1]], self.name))
 
     def test_existing_input_target_uses_the_two_real_ordinary_surfaces(self):
         nodes = ordinary_permission_nodes(input_pending=False, control_pending=True)
@@ -1616,6 +1630,18 @@ class ResumeInputDropTests(unittest.TestCase):
         self.assertEqual(resume_input_drop_args(
             self.entries, self.identity, app_name=self.app_name,
         ), (101, 202))
+
+    def test_resumes_the_ordinary_drop_after_authentication_timeout(self):
+        ordinary = [
+            {**self.entries[0], "mode": "ordinary-general-permissions"},
+            *self.entries[1:],
+            {"stage": "AUTH_WAIT_TIMEOUT"},
+        ]
+        self.assertEqual(resume_input_drop_args(ordinary, self.identity, app_name=self.app_name), (101, 202))
+        with self.assertRaisesRegex(RuntimeError, "progressed beyond"):
+            resume_input_drop_args(
+                ordinary + [{"stage": "system_restart"}], self.identity, app_name=self.app_name,
+            )
 
     def test_accepts_legacy_row_action_when_exact_ax_press_pair_proves_pid_and_target(self):
         legacy = [dict(entry) for entry in self.entries]

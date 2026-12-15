@@ -1,5 +1,5 @@
 // [INPUT] A captured voice press, its final text and its matching audio receipt.
-// [OUTPUT] One history record whose tool_name preserves the concrete provider or model used at press start.
+// [OUTPUT] One history record whose tool_name preserves the concrete provider or model used at press start. Late fallback updates the original token and stores the actual recognizer separately.
 // [POS] Dictation history capture and workspace actions. Update CLAUDE.md with this contract.
 package main
 

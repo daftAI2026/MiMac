@@ -212,34 +212,58 @@ def check_permission_snapshot(snapshot):
 
 
 def enable_mapping_remote(probe, pid, evidence):
-    def check():
+    before = evidence.with_name(evidence.stem + "-before.json")
+    action_labels = {"启用遥控器", "停用遥控器", "准备中"}
+
+    def check(destination):
         snapshot = json.loads(run(probe, pid, "snapshot", timeout=8))
-        write(evidence, snapshot)
+        write(destination, snapshot)
+        if snapshot.get("pid") != pid:
+            raise RuntimeError("permission state is unverified: AX snapshot PID changed")
         check_permission_snapshot(snapshot)
-        return {
-            label
-            for node in snapshot.get("nodes", [])
-            if node.get("role") == "AXButton"
-            for label in (node.get("title"), node.get("description"))
-            if isinstance(label, str)
-        }
+        return snapshot.get("nodes", [])
 
-    def enabled(actions):
-        return bool(actions & {"停用遥控器", "准备中"})
+    def buttons(nodes):
+        matches = [
+            (next(iter(actions)), node.get("enabled") is True)
+            for node in nodes if node.get("role") == "AXButton"
+            if (actions := action_labels.intersection((node.get("title"), node.get("description"))))
+        ]
+        if len(matches) > 1:
+            raise RuntimeError("the Mapping remote control is ambiguous")
+        return matches[0] if matches else None
 
-    actions = check()
-    if enabled(actions):
+    nodes = check(before)
+    control = buttons(nodes)
+    if control is None:
+        tabs = [node for node in nodes if node.get("role") == "AXRadioButton" and
+                "按键映射" in (node.get("title"), node.get("description"))]
+        if len(tabs) != 1 or tabs[0].get("enabled") is not True:
+            raise RuntimeError("the Mapping tab is unavailable or ambiguous")
+        run(probe, pid, "press", "AXRadioButton", "按键映射", timeout=8)
+
+    def ready():
+        current = buttons(check(before))
+        return current if current and (current[0] != "启用遥控器" or current[1]) else None
+
+    if control is None or (control[0] == "启用遥控器" and not control[1]):
+        control = wait_for(ready, seconds=5)
+    if control[0] != "启用遥控器":
+        check(evidence)
         return
-    if "启用遥控器" not in actions:
-        raise RuntimeError("the Mapping remote control is unavailable")
+
+    def enabled():
+        current = buttons(check(evidence))
+        return current is not None and current[0] in ("停用遥控器", "准备中")
+
     try:
         run(probe, pid, "press", "AXButton", "启用遥控器", timeout=8)
     except subprocess.CalledProcessError:
         # Authorization may have activated the remote between snapshot and press.
-        if enabled(check()):
+        if enabled():
             return
         raise
-    wait_for(lambda: enabled(check()))
+    wait_for(enabled)
 
 
 def request_quit_once(directory, pid):
@@ -851,6 +875,17 @@ def finish(directory):
         result = read(directory / "acceptance.json")
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result["status"] == "PASS" else 1
+    if state.get("status") == "BLOCKED" and not any(
+            state.get(key) for key in ("app_pid", "fixture_pid", "observer_pid")):
+        result = {
+            "status": "NOT_PASSED", "stage": state.get("stage"), "error": state.get("error"),
+            "remaining_app_pids": [], "remaining_fixture_pids": [],
+        }
+        write(directory / "acceptance.json", result)
+        state.update(status="FINISHED", acceptance=result["status"])
+        write(directory / "state.json", state)
+        print(json.dumps(result, ensure_ascii=False))
+        return 1
     if state.get("app_bundle") and (directory / "identity.json").exists():
         identity = read(directory / "identity.json")
         for name, expected in identity["bundle"].items():

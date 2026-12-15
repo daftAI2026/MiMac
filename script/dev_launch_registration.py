@@ -49,6 +49,30 @@ def _project_dev_shape(path, root):
     )
 
 
+def _linked_worktree_dev(path, resolved, primary_repository_root):
+    if path != resolved or len(path.parents) < 4:
+        return False
+    checkout = path.parents[3]
+    if not _project_dev_shape(path, checkout) or not (checkout / ".git").is_file():
+        return False
+    arch = path.parent.name.removeprefix("darwin-")
+    if development_bundle_path(checkout, arch) != path:
+        return False
+    listed = subprocess.run(
+        ["git", "-C", str(primary_repository_root), "worktree", "list", "--porcelain", "-z"],
+        capture_output=True, text=True, check=False,
+    )
+    if listed.returncode != 0 or f"worktree {checkout}" not in listed.stdout.split("\x00"):
+        return False
+    common = subprocess.run(
+        ["git", "-C", str(checkout), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True, check=False,
+    )
+    common_path = Path(common.stdout.rstrip("\n"))
+    return (common.returncode == 0 and common_path.is_absolute()
+            and common_path.resolve() == (primary_repository_root / ".git").resolve())
+
+
 def _known_registration_path(path, resolved, primary_repository_root, cache_root):
     research_path = primary_repository_root.parent / "mimac-research"
     research_root = research_path.resolve(strict=False)
@@ -58,13 +82,14 @@ def _known_registration_path(path, resolved, primary_repository_root, cache_root
             continue
         if _project_dev_shape(path, root) and _project_dev_shape(resolved, root):
             return True
-    return (
+    cached = (
         cache_root.resolve(strict=False) == cache_root
         and path.name == DEV_BUNDLE_NAME
         and resolved.name == DEV_BUNDLE_NAME
         and _is_relative_to(path, cache_root)
         and _is_relative_to(resolved, cache_root)
     )
+    return cached or _linked_worktree_dev(path, resolved, primary_repository_root)
 
 
 def _bundle_identifier(bundle):
@@ -150,6 +175,22 @@ JSON.stringify(path);
         value = self._query(script, "default application")
         if value is not None and not isinstance(value, str):
             raise RuntimeError("NSWorkspace default-app query did not return a path or null")
+        return value
+
+    def running_urls(self):
+        script = f"""
+ObjC.import('AppKit');
+const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier({json.dumps(DEV_BUNDLE_IDENTIFIER)});
+const paths = [];
+for (let i = 0; i < apps.count; i++) {{
+  const app = apps.objectAtIndex(i);
+  if (!app.terminated) paths.push(ObjC.unwrap(app.bundleURL.path));
+}}
+JSON.stringify(paths);
+"""
+        value = self._query(script, "running Dev applications")
+        if not isinstance(value, list) or any(not isinstance(path, str) for path in value):
+            raise RuntimeError("NSWorkspace running-Dev query did not return a list of paths")
         return value
 
     @staticmethod
@@ -259,6 +300,11 @@ def ensure_current_dev_registration(
             )
         removals.append(path)
 
+    running = {_resolved_path(_standard_path(path)) for path in backend.running_urls()}
+    other_running = running - {selected}
+    if other_running:
+        paths = ", ".join(str(path) for path in sorted(other_running))
+        raise RuntimeError(f"Another MiMac Dev is running. Quit that exact app before registration: {paths}")
     for path in removals:
         _require_success(backend.unregister(path), "unregister", path)
     _require_success(backend.register(selected), "register", selected)

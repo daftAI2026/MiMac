@@ -413,6 +413,9 @@ class Acceptance:
                 bluetooth_deny=self.bluetooth_deny,
                 capture_device_control_frames=self.capture_device_control_frames,
             )
+            self.resume_ordinary_input = entries[0]["mode"] == "ordinary-general-permissions"
+            if self.resume_ordinary_input and not self.fixed_dev:
+                raise RuntimeError("resuming ordinary permissions requires the fixed Dev receipt")
             self.compile_fixture("PermissionAcceptance.swift", self.driver)
             self.compile_fixture("LiveAcceptanceAX.swift", self.ax)
             if self.capture_device_control_frames:
@@ -878,7 +881,9 @@ class Acceptance:
             "drag-input", permission="input-monitoring", app_pid=pid,
             settings_pid=settings_pid, pages=INPUT_PAGES,
         ))
+        return self.finish_ordinary_input_drop(pid, settings_pid)
 
+    def finish_ordinary_input_drop(self, pid, settings_pid):
         def input_granted_or_reopened(current):
             if current.get("app", 0) == pid and current.get("restart") and current.get("front") == settings_pid:
                 return current
@@ -1594,18 +1599,19 @@ class Acceptance:
     def open_ordinary_general_settings(self, pid, nodes):
         if ordinary_general_surface_ready(nodes, self.name):
             return nodes
-        if ordinary_general_settings_tab(nodes, self.name):
-            self.press(pid, "通用", role="AXRadioButton")
+        tab = ordinary_settings_permission_tab(nodes, self.name)
+        if tab:
+            self.press(pid, tab, role="AXRadioButton")
         elif ordinary_workspace_settings_entry(nodes, self.name):
             self.press(pid, "打开设置")
             nodes = wait_for(
-                lambda: (current if ordinary_general_settings_tab(
+                lambda: (current if ordinary_settings_permission_tab(
                     current := self.view_if_windows_available(pid), self.name
                 ) else None),
-                "the unified Settings window and General tab",
+                "the unified Settings window and permission settings tab",
             )
             if not ordinary_general_surface_ready(nodes, self.name):
-                self.press(pid, "通用", role="AXRadioButton")
+                self.press(pid, ordinary_settings_permission_tab(nodes, self.name), role="AXRadioButton")
         else:
             # Fixed Dev builds from before the Settings window used a sidebar item.
             self.press(pid, "通用")
@@ -3036,8 +3042,9 @@ def resume_input_drop_args(entries, identity, *, app_name, bluetooth_deny=False,
         entries[0].get(key) != value for key, value in identity.items()
     ):
         raise RuntimeError("the existing run belongs to a different frozen bundle")
-    if entries[0].get("mode") != "full-first-use":
-        raise RuntimeError("--resume-input-drop requires a full-first-use run")
+    mode = entries[0].get("mode")
+    if mode not in {"full-first-use", "ordinary-general-permissions"}:
+        raise RuntimeError("--resume-input-drop requires a full-first-use or ordinary permission run")
     if bool(entries[0].get("bluetooth_denial_requested", False)) != bool(bluetooth_deny):
         raise RuntimeError("the resumed Bluetooth denial flag must match the original run journal")
     if bool(entries[0].get("device_control_frame_capture_requested", False)) != bool(capture_device_control_frames):
@@ -3081,6 +3088,8 @@ def resume_input_drop_args(entries, identity, *, app_name, bluetooth_deny=False,
         "device_control_ready", "system_control_confirmed", "both_granted",
         "first_use_verified", "PASSED"
     }
+    if mode == "ordinary-general-permissions":
+        forbidden.update({"system_restart", "GENERAL_INPUT_PASS", "GENERAL_PERMISSIONS_PASS"})
     if any(entry.get("stage") in forbidden for entry in entries):
         raise RuntimeError("the existing run has already progressed beyond the input-monitoring grant")
     if any(entry.get("stage") == "native_drop" and entry.get("performed") == "drag-control"
@@ -3179,15 +3188,25 @@ def ordinary_workspace_settings_entry(nodes, name):
     return main is not None and exact_button_count(main, "打开设置") == 1
 
 
-def ordinary_general_settings_tab(nodes, name):
+def ordinary_settings_permission_tab(nodes, name):
+    candidates = []
+    titles = window_names(nodes)
     for title in (name + " 设置", name):
+        if titles.count(title) > 1:
+            return None
         window, _ = ordinary_window_nodes(nodes, title)
-        if window is not None and sum(
-            node.get("role") == "AXRadioButton" and "通用" in (node.get("title"), node.get("description"))
-            for node in window
-        ) == 1:
-            return True
-    return False
+        if window is None:
+            continue
+        labels = ("权限", "通用") if title.endswith(" 设置") else ("通用",)
+        for label in labels:
+            matches = [node for node in window if node.get("role") == "AXRadioButton" and
+                       label in (node.get("title"), node.get("description"))]
+            if len(matches) > 1:
+                return None
+            if matches:
+                candidates.append(label)
+                break
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def ordinary_general_startup_ready(app_pid, nodes, name):
@@ -3196,7 +3215,7 @@ def ordinary_general_startup_ready(app_pid, nodes, name):
         return False
     if name + " 首次设置" in window_names(nodes):
         return False
-    if ordinary_general_settings_tab(nodes, name) or ordinary_workspace_settings_entry(nodes, name):
+    if ordinary_settings_permission_tab(nodes, name) or ordinary_workspace_settings_entry(nodes, name):
         return True
     main, _ = ordinary_window_nodes(nodes, name)
     return main is not None and exact_button_count(main, "通用") == 1
@@ -4233,7 +4252,15 @@ def main():
             elif args.focus_check:
                 acceptance.run_focus_check()
             elif args.resume_input_drop:
-                acceptance.finish_input_drop(*acceptance.resume_input_args)
+                if acceptance.resume_ordinary_input:
+                    pid, settings_pid = acceptance.resume_input_args
+                    acceptance.record("input_drop_resume_started", {
+                        "initial_pid": pid, "settings_pid": settings_pid,
+                        "flow": "ordinary-general", "replay_drag": False,
+                    })
+                    acceptance.finish_ordinary_input_drop(pid, settings_pid)
+                else:
+                    acceptance.finish_input_drop(*acceptance.resume_input_args)
             elif args.finish:
                 acceptance.finish(*acceptance.finish_args)
             else:

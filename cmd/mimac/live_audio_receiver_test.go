@@ -333,6 +333,53 @@ func TestDoubaoStartupWatchSurvivesAnIdleSnapshotWithoutPCM(t *testing.T) {
 	}
 }
 
+func TestDoubaoReceiverRechecksRunningInputWithNoPublishedDevices(t *testing.T) {
+	for _, startup := range []bool{true, false} {
+		name := "established receiver"
+		if startup {
+			name = "startup handoff"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, inspector, _, sink := readyReceiverProbe(t)
+			r.confirmStartup = startup
+			at := time.Now()
+			r.now = func() time.Time { return at }
+			r.startupDeadline = at.Add(time.Second)
+			if err := r.TryWrite([]int16{10}); err != nil {
+				t.Fatal(err)
+			}
+			at = at.Add(compatReceiverCheckInterval)
+			// Core Audio can still report running input after withdrawing the
+			// input device list during a graph replacement.
+			inspector.input.InputDeviceUIDs = nil
+			block := []int16{17, 18}
+			if startup {
+				if err := r.TryWrite(block); !errors.Is(err, audiosession.ErrReceiverTransition) || sink.writes != 1 || r.fault != nil {
+					t.Fatalf("missing startup device: err=%v writes=%d fault=%v", err, sink.writes, r.fault)
+				}
+				inspector.input.InputDeviceUIDs = []string{compatAudioDeviceUID}
+				inspector.waitInput = func(ctx context.Context) error {
+					if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(r.startupDeadline) {
+						t.Fatal("missing device opened a new readiness budget")
+					}
+					return nil
+				}
+				if err := r.WaitReceiver(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				inspector.afterInspect = func() { inspector.input.InputDeviceUIDs = []string{compatAudioDeviceUID} }
+			}
+			if err := r.TryWrite(block); err != nil {
+				t.Fatal(err)
+			}
+			if want := [][]int16{{10}, block}; !reflect.DeepEqual(sink.blocks, want) {
+				t.Fatalf("accepted blocks=%v, want %v", sink.blocks, want)
+			}
+		})
+	}
+}
+
 func TestDoubaoRecheckRespectsOriginalBudgetAndCancellation(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
@@ -703,5 +750,53 @@ func TestR7IdleSnapshotWithDifferentUIDRetiresImmediately(t *testing.T) {
 	_, _, _, _, probes := i.snapshot()
 	if !errors.Is(err, audioroute.ErrInputRouteMismatch) || !retainSourceAfterReceiverLoss(err) || probes != 1 || sink.writes != 0 {
 		t.Fatalf("changed UID: error=%v probes=%d writes=%d", err, probes, sink.writes)
+	}
+}
+
+func TestCompatReceiverStartupRecheckRetainsSourceOnlyForSameTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		initial        bool
+		identityChange bool
+		want           error
+		retain         bool
+	}{
+		{name: "first readiness", initial: true, want: audioroute.ErrInputRouteMismatch},
+		{name: "same target after readiness", want: errCompatActiveRouteChanged, retain: true},
+		{name: "identity changes during recheck", identityChange: true, want: processidentity.ErrIdentityChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, i, id, sink := readyReceiverProbe(t)
+			if tc.initial {
+				r.ready = false
+			} else {
+				r.confirmStartup = true
+				i.setRunning(false)
+				if err := r.TryWrite([]int16{17}); !errors.Is(err, audiosession.ErrReceiverTransition) {
+					t.Fatalf("enter startup recheck: %v", err)
+				}
+			}
+			i.waitInput = func(context.Context) error {
+				if tc.identityChange {
+					id.setError(processidentity.ErrIdentityChanged)
+				}
+				return audioroute.ErrInputRouteMismatch
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			err := r.WaitReceiver(ctx)
+			if !errors.Is(err, tc.want) || retainSourceAfterReceiverLoss(err) != tc.retain || sink.writes != 0 {
+				t.Fatalf("wait error=%v retain=%t writes=%d", err, retainSourceAfterReceiverLoss(err), sink.writes)
+			}
+			if tc.retain && !errors.Is(err, audioroute.ErrInputRouteMismatch) {
+				t.Fatalf("missing observed input mismatch: %v", err)
+			}
+			if tc.retain {
+				i.setRunning(true)
+				if err := r.TryWrite([]int16{18}); !errors.Is(err, tc.want) || sink.writes != 0 {
+					t.Fatalf("receiver reopened after route change: error=%v writes=%d", err, sink.writes)
+				}
+			}
+		})
 	}
 }

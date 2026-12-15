@@ -26,6 +26,7 @@ class MockLaunchServices:
         self.unregister_calls = []
         self.register_calls = []
         self.default_queries = []
+        self.running = []
 
     def registered_urls(self, bundle_identifier):
         self.queried_ids.append(bundle_identifier)
@@ -34,6 +35,9 @@ class MockLaunchServices:
     def default_url(self, bundle_identifier):
         self.default_queries.append(bundle_identifier)
         return self.defaults.get(bundle_identifier)
+
+    def running_urls(self):
+        return self.running
 
     def unregister(self, path):
         self.unregister_calls.append(Path(path))
@@ -177,6 +181,30 @@ class DevLaunchRegistrationTests(unittest.TestCase):
         self.assertIn("out-of-scope path", str(context.exception))
         self.assertEqual(backend.unregister_calls, [])
         self.assertEqual(backend.register_calls, [])
+
+    def test_registered_git_worktree_outside_legacy_roots_requires_idle_dev(self):
+        linked = self.cache_root.parent / "delivery-source"
+        linked.mkdir(parents=True)
+        (linked / ".git").write_text("gitdir: verified by worktree list\n")
+        old = self._make_bundle(
+            development_bundle_path(linked, "arm64"), DEV_BUNDLE_IDENTIFIER,
+        )
+        backend = MockLaunchServices(registered_by_id={DEV_BUNDLE_IDENTIFIER: [str(old)]})
+        listed = subprocess.CompletedProcess([], 0, f"worktree {linked}\x00HEAD abc\x00detached\x00\x00", "")
+        common = subprocess.CompletedProcess([], 0, str(self.primary_repository_root / ".git") + "\n", "")
+        unrelated = subprocess.CompletedProcess([], 0, str(linked / "unrelated/.git") + "\n", "")
+        with patch("dev_launch_registration.subprocess.run", side_effect=[listed, unrelated]):
+            with self.assertRaisesRegex(RuntimeError, "out-of-scope path"):
+                self._select(backend)
+            self.assertEqual(backend.unregister_calls, [])
+        with patch("dev_launch_registration.subprocess.run", side_effect=[listed, common, listed, common]):
+            backend.running = [str(old)]
+            with self.assertRaisesRegex(RuntimeError, "Another MiMac Dev is running"):
+                self._select(backend)
+            self.assertEqual(backend.unregister_calls, [])
+            backend.running = []
+            self.assertEqual(self._select(backend), self.selected)
+            self.assertEqual(backend.unregister_calls, [old])
 
     def test_existing_wrong_bundle_id_refuses_before_any_mutation(self):
         wrong = self._make_bundle(

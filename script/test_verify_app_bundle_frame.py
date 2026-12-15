@@ -10,16 +10,20 @@ import verify_app_bundle as bundle_check
 
 class FrameExportContract(unittest.TestCase):
     def verify_fixture(self, with_frame, development=False, bundle_id="dev.mimac.app", with_input=True,
-                       missing_export=None):
+                       missing_export=None, overrides=None):
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory) / "MiMac.app"
             contents = app / "Contents"
             resources = contents / "Resources"
             resources.mkdir(parents=True)
             (contents / "MacOS").mkdir()
-            (contents / "MacOS/MiMac").write_bytes(b"fixture")
+            name = "MiMac Dev" if bundle_id.endswith(".dev") else "MiMac"
+            info = {"CFBundleIdentifier": bundle_id, "CFBundleName": name,
+                    "CFBundleDisplayName": name, "CFBundleExecutable": name}
+            info.update(overrides or {})
+            (contents / "MacOS" / info["CFBundleExecutable"]).write_bytes(b"fixture")
             with (contents / "Info.plist").open("wb") as file:
-                plistlib.dump({"CFBundleIdentifier": bundle_id, "CFBundleName": "MiMac Dev" if bundle_id.endswith(".dev") else "MiMac", "CFBundleExecutable": "MiMac"}, file)
+                plistlib.dump(info, file)
             for name in [*bundle_check.REQUIRED, bundle_check.SIRI]:
                 (resources / name).write_bytes(b"fixture")
 
@@ -54,6 +58,12 @@ class FrameExportContract(unittest.TestCase):
     def test_old_library_is_rejected_before_launch(self):
         with self.assertRaisesRegex(ValueError, "missing typed frame export"):
             self.verify_fixture(False)
+
+    def test_dev_cannot_use_daily_display_or_executable_name(self):
+        for key in ("CFBundleDisplayName", "CFBundleExecutable"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                self.verify_fixture(True, development=True, bundle_id="dev.mimac.app.dev",
+                                    overrides={key: "MiMac"})
 
     def test_matching_library_is_accepted(self):
         self.assertIsNotNone(self.verify_fixture(True))
