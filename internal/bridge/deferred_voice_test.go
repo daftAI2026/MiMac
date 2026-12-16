@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -117,5 +119,50 @@ func TestDeferredVoiceWaitsForRouteReadinessAndRejectsOldTokens(t *testing.T) {
 	}
 	if effects := mustStep(t, core, PromoteDeferredVoice(press)); hasEffect[PrepareSourceEffect](effects) || len(effects) != 0 {
 		t.Fatalf("duplicate promotion had effects: %#v", effects)
+	}
+}
+
+func TestNewerPhysicalEdgesRetireDeferredVoiceCandidates(t *testing.T) {
+	binding := mustBinding(t, PolicyAfterDrain, "space")
+	for pressID := uint64(3); pressID < 19; pressID++ {
+		for _, edge := range []string{"down", "up"} {
+			t.Run(fmt.Sprintf("%s-%d", edge, pressID), func(t *testing.T) {
+				core, device := setupCore(t, binding)
+				first := mustPress(t, device, "voice-old", 1)
+				firstToken := prepareToken(t, mustStep(t, core, VoiceBegan(first)))
+				mustStep(t, core, SourcePrepared(firstToken, "old-source"))
+				mustStep(t, core, VoiceEnded(first))
+
+				stale := mustPress(t, device, "voice-stale", 2)
+				mustStep(t, core, DeferredVoiceBegan(stale, binding))
+				mustStep(t, core, VoiceRouteReady(stale))
+				newer := mustPress(t, device, "other", pressID)
+				if edge == "down" {
+					mustStep(t, core, ObservedBegan(newer))
+				} else {
+					// An up edge can arrive before its down. It still advances the
+					// device replay gate and must retire the older candidate.
+					mustStep(t, core, OrdinaryEnded(newer))
+				}
+				if snapshot := core.Snapshot(); snapshot.HasDeferredVoice {
+					t.Fatalf("newer %s edge %d left stale candidate %v pending", edge, pressID, snapshot.DeferredVoice)
+				}
+				if !slices.Contains(core.Snapshot().PressedButtons, stale) {
+					t.Fatal("retiring a stale candidate released its still-held physical slot")
+				}
+
+				current := mustPress(t, device, "voice-current", pressID+1)
+				mustStep(t, core, DeferredVoiceBegan(current, binding))
+				mustStep(t, core, VoiceRouteReady(current))
+				mustStep(t, core, SourceDrained(firstToken))
+				if !core.CanPromoteDeferredVoice(current) {
+					t.Fatalf("newest held candidate %v was blocked by an older press", current)
+				}
+				started := mustStep(t, core, PromoteDeferredVoice(current))
+				if !hasEffect[PrepareSourceEffect](started) || core.Snapshot().Session.Press != current {
+					t.Fatalf("newest candidate did not promote: effects=%#v snapshot=%+v", started, core.Snapshot())
+				}
+			})
+		}
 	}
 }
