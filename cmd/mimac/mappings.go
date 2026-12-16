@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -27,17 +26,6 @@ type mappingProfile struct {
 
 func emptyProfile() mappingProfile {
 	return mappingProfile{Version: 3, Profiles: make(map[string]map[string]string)}
-}
-
-// shortcuts returns the selected profile's stored actions without exposing the
-// mapping store's mutable maps to UI code.
-func (p mappingProfile) shortcuts(profileID string) map[string]string {
-	stored := p.Profiles[profileID]
-	result := make(map[string]string, len(stored))
-	for buttonID, shortcut := range stored {
-		result[buttonID] = shortcut
-	}
-	return result
 }
 
 // actionRefs returns selected actions only for buttons owned by profile.
@@ -318,27 +306,10 @@ func saveProfile(path string, p mappingProfile) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err = os.MkdirAll(dir, 0700); err != nil {
+	return writeAtomicFile(path, ".mappings-*", func(f *os.File) error {
+		_, err := f.Write(append(data, '\n'))
 		return err
-	}
-	f, err := os.CreateTemp(dir, ".mappings-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(append(data, '\n')); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	})
 }
 
 func (s *shell) loadMappings() {
