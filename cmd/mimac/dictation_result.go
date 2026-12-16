@@ -208,6 +208,7 @@ func (s *shell) finishDictationOutputWithTrace(
 	middle := history.middleSession()
 	event := recognitionEvent(token, final)
 	if _, accepted := middle.Receive(event); !accepted {
+		discardHistoryRecording(c.Recording)
 		recordTrace(dictationOutputTraceNotClaimed, dictation.DeliveryResult{}, false)
 		return dictationNoDelivery, nil
 	}
@@ -223,6 +224,7 @@ func (s *shell) finishDictationOutputWithTrace(
 		return deliveryResult(clipboardHandled, err)
 	}))
 	if !accepted {
+		discardHistoryRecording(c.Recording)
 		recordTrace(dictationOutputTraceNotClaimed, dictation.DeliveryResult{}, false)
 		return dictationNoDelivery, nil
 	}
@@ -290,10 +292,7 @@ func (s *shell) finishAudioPress(host *audioSessionHost, current bridge.Snapshot
 	}
 	active := current.HasSession && current.Session.Token == token
 	if !active && press == nil {
-		if c.Recording != nil {
-			clear(c.Recording.Samples)
-			c.Recording.Samples = nil
-		}
+		discardHistoryRecording(c.Recording)
 		return nil, dictationNoDelivery, nil
 	}
 	if press != nil && press.relay != nil {

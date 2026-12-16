@@ -296,12 +296,17 @@ func (s *shell) ensureHistoryWorker() bool {
 	return true
 }
 
-func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Completion) {
-	// Recording is transferred to this call. The recovery buffer ReceiverPCM
-	// is only borrowed and must never be cleared by history.
-	if pcm := c.Recording; pcm != nil {
-		defer func() { clear(pcm.Samples); pcm.Samples = nil }()
+// Only Recording belongs to the history consumer. Recovery may still read
+// ReceiverPCM. A successful handoff detaches Samples before deferred cleanup.
+func discardHistoryRecording(pcm *audiosession.ReceiverPCM) {
+	if pcm != nil {
+		clear(pcm.Samples)
+		pcm.Samples = nil
 	}
+}
+
+func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Completion) {
+	defer discardHistoryRecording(c.Recording)
 	if press == nil {
 		return
 	}

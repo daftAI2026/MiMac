@@ -496,3 +496,35 @@ func TestReplayedTargetReceiptPreservesOutcome(t *testing.T) {
 		}
 	}
 }
+
+func TestUnclaimedFinalReleasesOnlyOwnedRecording(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	for _, canceled := range []bool{false, true} {
+		for _, n := range []int{1, 31, 320, 16001} {
+			press := &historyPress{token: token}
+			m := press.middleSession()
+			if canceled {
+				m.ObserveCapture(dictation.CaptureSnapshot{Token: token, Kind: dictation.CaptureCanceled})
+			} else {
+				m.Receive(dictation.Event{Token: token, Kind: dictation.EventFinal, Text: "first"})
+			}
+			samples := make([]int16, n)
+			for i := range samples {
+				samples[i] = 1
+			}
+			c := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: "late"},
+				Recording:   &audiosession.ReceiverPCM{Token: token, Samples: samples},
+				ReceiverPCM: &audiosession.ReceiverPCM{Token: token, Samples: []int16{7}}}
+			(&shell{}).finishDictationOutputWithTrace(token, press, c, nil, nil)
+			if c.Recording.Samples != nil || len(c.ReceiverPCM.Samples) != 1 || c.ReceiverPCM.Samples[0] != 7 {
+				t.Errorf("canceled=%v n=%d: ownership not released correctly", canceled, n)
+			}
+			for _, v := range samples {
+				if v != 0 {
+					t.Errorf("canceled=%v n=%d: raw samples retained", canceled, n)
+					break
+				}
+			}
+		}
+	}
+}

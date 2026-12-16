@@ -473,9 +473,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 		case completion := <-host.runtime.Completions():
 			post(func() {
 				if s.closing || s.audioSession != host || ctx.Err() != nil {
-					if pcm := completion.Recording; pcm != nil {
-						clear(pcm.Samples)
-					}
+					discardHistoryRecording(completion.Recording)
 					if pcm := completion.ReceiverPCM; pcm != nil && pcm != s.interruptedRecording {
 						clear(pcm.Samples)
 						pcm.Samples = nil
@@ -500,8 +498,8 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				if terminal {
 					history, delivery, deliveryErr = s.finishAudioPress(host, before, completionToken, completion)
 					s.finishInterruptedPress(host, before, completionToken, history, completion, post)
-				} else if completion.Recording != nil {
-					clear(completion.Recording.Samples)
+				} else {
+					discardHistoryRecording(completion.Recording)
 				}
 				if completion.Event == bridge.ReceiverStopped(completionToken) && before.HasSession && before.Session.Token == completionToken {
 					origin := host.connection.takeInterruptedOrigin(completionToken)
