@@ -17,9 +17,9 @@ flowchart LR
     audioout -->|依赖| core
     audiosession -->|依赖| core
     audiosession -->|依赖| audioout
-    runtime -->|按依赖序 Enable| core
-    runtime -->|按逆依赖序 Close| remote
-    runtime -->|清理失败则故障并保留依赖| audiosession
+    runtime -->|注册时固定拓扑序，按需启动| core
+    runtime -->|Close 与回滚共用逆序释放| remote
+    runtime -->|清理失败保留故障与直接依赖，逐级阻止释放| audiosession
     runtime -->|适配器生命周期| voice
     runtime --> cleanup
 

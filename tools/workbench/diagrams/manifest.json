@@ -173,13 +173,14 @@
   {
     "id": "plugin-lifecycle",
     "title": "插件依赖与生命周期",
-    "summary": "MyGo 串行调用固定 pluginrt 清单，按依赖序启动、逆序释放，启动失败回滚；清理失败保留故障模块及依赖。设置归单一 900×660 主窗口。插件页首行直接显示全部、设备、云端供应商、本机识别、语音输入法；本机识别的打开模型目录与筛选同行。卡片组间32pt、行列16pt，仅设备使用独立开关。语音卡首行显示配置、安装、下载、使用或当前状态，次行显示进度、实际状态或推荐。设备通过 info.circle 打开连接指引，配置类卡片使用 gearshape。配置弹窗使用520pt modalWidth、官网和密钥链接采用中性色；云端供应商弹窗不含故障兜底开关。正式版只显示适配可用插件，开发版显示全部；不改写注册或已保存配置。 日用版在实际权限齐备时静默启用遥控器。显式停用写入偏好；启动和权限读回共用已有生命周期，隔离 Dev 不接管。",
+    "summary": "MyGo 串行调用固定 pluginrt 清单，注册时固定正向和反向依赖，按拓扑序启动。关闭和失败回滚共用逆序释放，清理失败保留故障模块及依赖。设置归单一 900×660 主窗口。插件页首行直接显示全部、设备、云端供应商、本机识别、语音输入法；本机识别的打开模型目录与筛选同行。卡片组间32pt、行列16pt，仅设备使用独立开关。语音卡首行显示配置、安装、下载、使用或当前状态，次行显示进度、实际状态或推荐。设备通过 info.circle 打开连接指引，配置类卡片使用 gearshape。配置弹窗使用520pt modalWidth、官网和密钥链接采用中性色；云端供应商弹窗不含故障兜底开关。正式版只显示适配可用插件，开发版显示全部；不改写注册或已保存配置。 日用版在实际权限齐备时静默启用遥控器。显式停用写入偏好；启动和权限读回共用已有生命周期，隔离 Dev 不接管。",
     "sourcePaths": [
       "cmd/mimac/main.go",
       "cmd/mimac/plugins.go",
       "cmd/mimac/audio_sessions.go",
       "cmd/mimac/voice_tools.go",
       "internal/pluginrt/runtime.go",
+      "internal/pluginrt/graph_test.go",
       "cmd/mimac/plugin_visibility.go",
       "cmd/mimac/settings_mapping.go",
       "cmd/mimac/settings.go",
