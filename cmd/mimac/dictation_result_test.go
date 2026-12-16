@@ -461,3 +461,38 @@ func TestDirectFinalRemainsAvailableWhenFocusEntersSecureInput(t *testing.T) {
 		t.Fatalf("delivery=%v err=%v copy=%q attempts=%d", delivery, err, s.uninsertedDictation, calls)
 	}
 }
+
+// A second final can reach the host after the first press has left its map.
+// The target lease rejects it. Its error must never change a newer notice,
+// the first receipt's copy action, permission hint, or clipboard owner.
+func TestReplayedTargetReceiptPreservesOutcome(t *testing.T) {
+	token, later := xiaomiRouteSessionToken(t, 1), xiaomiRouteSessionToken(t, 2)
+	for _, first := range []error{nil, textoutput.ErrPermissionDenied, textoutput.ErrSecureInput, textoutput.ErrClipboardRestoreFailed} {
+		for _, newer := range []bool{false, true} {
+			for _, wrapped := range []bool{false, true} {
+				s := &shell{}
+				c := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: "first"}}
+				s.finishDictationOutputWithTrace(token, nil, c, func(bridge.SessionToken, string) (bool, error) { return false, first }, nil)
+				if newer {
+					s.showDictationDeliveryNotice(later, "later")
+					s.uninsertedDictation = "later"
+					s.clipboardPress = &historyPress{token: later}
+				}
+				text, notice, owner, permission := s.uninsertedDictation, s.dictationDeliveryNotice, s.clipboardPress, s.outputNeedsPermission
+				replay := textoutput.ErrAlreadySubmitted
+				if wrapped {
+					replay = fmt.Errorf("adapter: %w", replay)
+				}
+				c.Transcript.Text = "late"
+				for range 3 {
+					_, err := s.finishDictationOutputWithTrace(token, nil, c, func(bridge.SessionToken, string) (bool, error) { return false, replay }, nil)
+					if !errors.Is(err, textoutput.ErrAlreadySubmitted) || s.uninsertedDictation != text || s.dictationDeliveryNotice != notice ||
+						s.clipboardPress != owner || s.outputNeedsPermission != permission {
+						t.Errorf("first=%v newer=%t wrapped=%t changed earlier outcome: %v", first, newer, wrapped, err)
+						break
+					}
+				}
+			}
+		}
+	}
+}

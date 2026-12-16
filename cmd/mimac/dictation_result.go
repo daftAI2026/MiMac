@@ -232,6 +232,12 @@ func (s *shell) finishDictationOutputWithTrace(
 		return dictationNoDelivery, nil
 	}
 	err := receipt.Err
+	// A consumed target cannot provide a new receipt. Keep the first
+	// outcome (or a later press's prompt) intact, including permission UI.
+	if errors.Is(err, textoutput.ErrAlreadySubmitted) {
+		recordTrace(dictationOutputTraceNotClaimed, receipt, true)
+		return dictationNoDelivery, err
+	}
 	s.clearDictationDeliveryNotice()
 	if errors.Is(err, context.Canceled) && receipt.Status == dictation.BlockedBeforeSend {
 		if s.clipboardPress == history {
