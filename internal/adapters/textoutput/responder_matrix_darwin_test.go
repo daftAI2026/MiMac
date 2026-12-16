@@ -32,7 +32,7 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 			nativeRuntime.api = &api
 			defer func() { nativeRuntime.api = base }()
 			reads, posts, windows := 0, 0, 0
-			replacements := 0
+			var requested, replaced [2]bool
 			beforeRewrap := board.changeCount()
 			var copyGeneration int
 			newCopy := []pasteboardItem{{{kind: pasteTextType, data: []byte("fixture concurrent copy")}}}
@@ -54,18 +54,24 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 			api.copyAttributeValue = func(e, a uintptr, v *uintptr) int32 {
 				if base.stringEquals(a, "AXFocusedUIElement") {
 					reads++
-					if mode == "dom_rewrap" && (reads == 3 || reads == 4) {
-						if (board.changeCount() != beforeRewrap) != (reads == 4) {
-							return axErrorCannotComplete
+					if mode == "dom_rewrap" && priorFocus != nil {
+						// A real AX retry is still part of the same clipboard phase.
+						// Never inject another replacement or an AX error on that read.
+						phase := 0
+						if board.changeCount() != beforeRewrap {
+							phase = 1
 						}
-						start := time.Now()
-						if command(t, "rewrap", "opaque").Web["focused"] != "opaque" {
-							return axErrorCannotComplete
+						if !requested[phase] {
+							requested[phase] = true
+							start := time.Now()
+							if command(t, "rewrap", "opaque").Web["focused"] != "opaque" {
+								t.Error("DOM lost focus")
+							}
+							t.Logf("DOM replacement %d acknowledged after %s, remaining %s", phase+1, time.Since(start), time.Until(priorFocus.directFinalDeadline))
 						}
-						t.Logf("DOM replacement %d acknowledged after %s; remaining %s", reads-2, time.Since(start), time.Until(priorFocus.directFinalDeadline))
 						code := base.copyAttributeValue(e, a, v)
-						if code == 0 && *v != 0 && base.cfEqual(*v, priorFocus.element) == 0 {
-							replacements++
+						if code == 0 && *v != 0 {
+							replaced[phase] = base.cfEqual(*v, priorFocus.element) == 0
 						}
 						return code
 					}
@@ -225,8 +231,17 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 					t.Fatal(dg)
 				}
 			}
-			if mode == "dom_rewrap" && replacements != 2 {
-				t.Fatal("changed AX identities", replacements, err)
+			if mode == "dom_rewrap" {
+				if replaced != [2]bool{true, true} {
+					t.Fatal("changed AX identities", replaced, err, dg)
+				}
+				if dg.FocusRefetches != 0 {
+					if !dg.RefetchAdopted || dg.FirstAXCode != -25202 && dg.FirstAXCode != -25204 {
+						t.Fatal(dg)
+					}
+					wantReads++
+					t.Logf("transient focus recovery %+v", dg)
+				}
 			}
 			ok := mode == "dom_rewrap" || mode == "no_root" || mode == "wrapper_root" || mode == "after_borrow" || mode == "window_failed_once" || mode == "unicode_fallback"
 			if ok {
