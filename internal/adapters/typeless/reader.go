@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"unicode/utf8"
+
+	"mimac.local/mimac/internal/voicetools"
 )
 
 const MaxConfigBytes int64 = 1 << 20
@@ -161,20 +163,15 @@ func ReadFile(path string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, &ReadError{code: ErrorRead}
 	}
-	if !sameFileVersion(before, after) || int64(len(data)) != after.Size() {
+	if !voicetools.SameFileVersion(before, after) || int64(len(data)) != after.Size() {
 		return Snapshot{}, &ReadError{code: ErrorStale}
 	}
 	currentPath, err := os.Stat(path)
-	if err != nil || !sameFileVersion(after, currentPath) {
+	if err != nil || !voicetools.SameFileVersion(after, currentPath) {
 		return Snapshot{}, &ReadError{code: ErrorStale}
 	}
 
 	return decodeSnapshot(data)
-}
-
-func sameFileVersion(left, right os.FileInfo) bool {
-	return os.SameFile(left, right) && left.Size() == right.Size() &&
-		left.Mode() == right.Mode() && left.ModTime().Equal(right.ModTime())
 }
 
 func decodeSnapshot(data []byte) (Snapshot, error) {
