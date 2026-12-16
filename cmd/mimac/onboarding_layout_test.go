@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/xiaomi"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -42,9 +43,7 @@ func TestOnboardingPagesFitTheMinimumWindow(t *testing.T) {
 			t.Run(fmt.Sprintf("step%d-dark%t", step, dark), func(t *testing.T) {
 				s := &shell{development: true, settingsState: settingsState{navigationSymbols: map[symbolKey]*ui.Bitmap{}, voiceToolIcons: map[string]*voiceToolIcon{}}}
 				profile, err := xiaomi.DeviceProfile()
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				s.deviceProfiles = []devicePlugin{{ModuleID: xiaomiPlugin, Profile: profile}}
 				s.onboarding.step = step
 				s.onboarding.toolLocations = map[string]voicetools.State{}
@@ -108,20 +107,14 @@ func TestOnboardingPagesFitTheMinimumWindow(t *testing.T) {
 					}
 				}
 				if out := os.Getenv("MIMAC_ONBOARDING_UI_EVIDENCE"); out != "" {
-					if err := os.MkdirAll(out, 0700); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, os.MkdirAll(out, 0700))
 					f, err := os.Create(filepath.Join(out, fmt.Sprintf("step%d-dark%t.png", step, dark)))
-					if err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, err)
 					if err := png.Encode(f, v.Image()); err != nil {
 						f.Close()
 						t.Fatal(err)
 					}
-					if err := f.Close(); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, f.Close())
 				}
 			})
 		}
@@ -233,13 +226,9 @@ func TestOnboardingPermissionProgressKeepsTheCardAndNavigationStable(t *testing.
 		// calls stay outside this renderer and its missing event loop.
 		if path := os.Getenv("MIMAC_ONBOARDING_PERMISSION_ICON"); path != "" {
 			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			icon, err := ui.DecodeBitmap(data)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			s.onboarding.permissionIcon = icon
 		}
 		foreground := ui.Hex("#008a22")
@@ -276,21 +265,15 @@ func TestOnboardingPermissionProgressKeepsTheCardAndNavigationStable(t *testing.
 				}
 			}
 			if out := os.Getenv("MIMAC_ONBOARDING_UI_EVIDENCE"); out != "" {
-				if err := os.MkdirAll(out, 0700); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, os.MkdirAll(out, 0700))
 				path := filepath.Join(out, fmt.Sprintf("permission-progress-dark%t-granted%d.png", dark, granted))
 				f, err := os.Create(path)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				if err := png.Encode(f, v.Image()); err != nil {
 					f.Close()
 					t.Fatal(err)
 				}
-				if err := f.Close(); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, f.Close())
 			}
 		}
 	}

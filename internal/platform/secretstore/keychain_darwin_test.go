@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 	"unsafe"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestKeychainCRUDAndOwnership(t *testing.T) {
@@ -44,17 +46,13 @@ func TestKeychainCRUDAndOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"first", "replacement"} {
-		if err := store.Set("account", key); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, store.Set("account", key))
 		if got, err := store.Get("account"); got != key || err != nil {
 			t.Fatal("get did not return the stored credential")
 		}
 	}
 	for range 2 {
-		if err := store.Delete("account"); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, store.Delete("account"))
 	}
 	if _, err := store.Get("account"); !errors.Is(err, ErrNotFound) || frees != 2 || releases != 2 {
 		t.Fatalf("keychain release state: %v, %d frees, %d releases", err, frees, releases)

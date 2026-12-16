@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestPermissionResumeRestoresOnlyTheRequestedRowRegardlessOfGrant(t *testing.T) {
@@ -19,9 +21,7 @@ func TestPermissionResumeRestoresOnlyTheRequestedRowRegardlessOfGrant(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := permissionGuideContinuation{id: permissionGuideInput}
-			if err := savePermissionGuideResume(path, want); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, savePermissionGuideResume(path, want))
 			restored, err := takePermissionGuideResume(path)
 			if err != nil || restored != want {
 				t.Fatalf("restored permission = %v, %v", restored, err)
@@ -46,9 +46,7 @@ func TestPermissionResumeRestoresOnlyTheRequestedRowRegardlessOfGrant(t *testing
 func TestPermissionResumeRestoresOnboardingOnlyWhilePermissionsArePending(t *testing.T) {
 	path := filepath.Join(t.TempDir(), permissionGuideResumeFile)
 	want := permissionGuideContinuation{id: permissionGuideInput, onboarding: true, finishVisit: true}
-	if err := savePermissionGuideResume(path, want); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, savePermissionGuideResume(path, want))
 	restored, err := takePermissionGuideResume(path)
 	if err != nil || restored != want {
 		t.Fatalf("restored onboarding = %v, %v", restored, err)
@@ -89,15 +87,11 @@ func TestPermissionResumeRestoresOnboardingOnlyWhilePermissionsArePending(t *tes
 	if permissionGuideResumeTarget(restored, true, onboardingStepPermissions, snapshot) != 0 {
 		t.Fatal("setup should retain its summary without reopening a completed guide")
 	}
-	if err := os.WriteFile(path, []byte("onboarding:input-monitoring@1795104400"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte("onboarding:input-monitoring@1795104400"), 0600))
 	if got, err := takePermissionGuideResume(path); err != nil || !got.onboarding || got.finishVisit {
 		t.Fatalf("legacy onboarding record changed its authorization intent: %v, %v", got, err)
 	}
-	if err := os.WriteFile(path, []byte("post-event"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte("post-event"), 0600))
 	if got, err := takePermissionGuideResume(path); got != (permissionGuideContinuation{id: permissionGuidePostEvent}) || err != nil {
 		t.Fatalf("legacy ordinary settings token = %v, %v", got, err)
 	}

@@ -18,6 +18,8 @@ import (
 	"github.com/ebitengine/purego/objc"
 	"github.com/egoist/mygo"
 	"howett.net/plist"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 const fixtureBundleID = "dev.mimac.app.fixture"
@@ -103,9 +105,7 @@ func TestExecutePlanInstallsIntoEmptyApplicationsFixture(t *testing.T) {
 	hooks := fixtureHooks(fixture)
 
 	result, err := executePlan(context.Background(), fixture.plan, hooks)
-	if err != nil {
-		t.Fatalf("executePlan: %v", err)
-	}
+	testutil.NoError(t, err, "executePlan")
 	if result.Disposition != Relaunch {
 		t.Fatalf("disposition = %v, want Relaunch", result.Disposition)
 	}
@@ -146,9 +146,7 @@ func TestExecutePlanUpgradesStoppedInstalledFixture(t *testing.T) {
 	}
 
 	result, err := executePlan(context.Background(), fixture.plan, hooks)
-	if err != nil {
-		t.Fatalf("executePlan: %v", err)
-	}
+	testutil.NoError(t, err, "executePlan")
 	if result.Disposition != Relaunch {
 		t.Fatalf("disposition = %v, want Relaunch", result.Disposition)
 	}
@@ -169,9 +167,7 @@ func TestExecutePlanSameVersionAndBuildKeepsInstalledFixture(t *testing.T) {
 	hooks := fixtureHooks(fixture)
 
 	result, err := executePlan(context.Background(), fixture.plan, hooks)
-	if err != nil {
-		t.Fatalf("executePlan: %v", err)
-	}
+	testutil.NoError(t, err, "executePlan")
 	if result.Disposition != Relaunch {
 		t.Fatalf("disposition = %v, want Relaunch", result.Disposition)
 	}
@@ -221,9 +217,7 @@ func TestExecutePlanUsesBuildNumberWhenMarketingVersionMatches(t *testing.T) {
 	hooks := fixtureHooks(fixture)
 
 	result, err := executePlan(context.Background(), fixture.plan, hooks)
-	if err != nil {
-		t.Fatalf("executePlan: %v", err)
-	}
+	testutil.NoError(t, err, "executePlan")
 	if result.Disposition != Relaunch || fixture.copyCount != 1 {
 		t.Fatalf("same-version build update: disposition=%v copyCount=%d, want Relaunch and one copy", result.Disposition, fixture.copyCount)
 	}
@@ -324,9 +318,7 @@ func TestExecutePlanDoesNotReplaceAppThatRefusesNormalTermination(t *testing.T) 
 	}
 
 	result, err := executePlan(context.Background(), fixture.plan, hooks)
-	if err != nil {
-		t.Fatalf("executePlan: %v", err)
-	}
+	testutil.NoError(t, err, "executePlan")
 	if result.Disposition != NeedsUserToQuit {
 		t.Fatalf("disposition = %v, want NeedsUserToQuit", result.Disposition)
 	}
@@ -359,9 +351,7 @@ func TestExecutePlanQueriesRunningStateWithExactTargetPath(t *testing.T) {
 	}
 
 	result, err := executePlan(context.Background(), fixture.plan, hooks)
-	if err != nil {
-		t.Fatalf("executePlan: %v", err)
-	}
+	testutil.NoError(t, err, "executePlan")
 	if result.Disposition != Relaunch {
 		t.Fatalf("disposition = %v, want Relaunch", result.Disposition)
 	}
@@ -376,9 +366,7 @@ func TestAppinstallNativeFreshTransactionQueriesMissingTarget(t *testing.T) {
 	hooks := fixtureHooks(fixture)
 	hooks.running = nativeHostExactTargetRunning
 	result, err := executePlan(context.Background(), fixture.plan, hooks)
-	if err != nil {
-		t.Fatalf("fresh transaction with native process query: %v", err)
-	}
+	testutil.NoError(t, err, "fresh transaction with native process query")
 	if result.Disposition != Relaunch || readFixturePayload(t, fixture.plan.TargetPath) != "new-release" {
 		t.Fatal("fresh installation did not finish")
 	}
@@ -389,14 +377,10 @@ func TestAppinstallNativeMissingDestinationIsNotRunning(t *testing.T) {
 		t.Skipf("set %s=1 for the read-only native query", nativeFixtureOptIn)
 	}
 	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	missing := filepath.Join(root, "MiMac.app")
 	running, err := nativeHostExactTargetRunning(context.Background(), fixtureBundleID, missing)
-	if err != nil {
-		t.Fatalf("fresh install destination: %v", err)
-	}
+	testutil.NoError(t, err, "fresh install destination")
 	if running {
 		t.Fatal("nonexistent fresh destination matched a running app")
 	}
@@ -410,9 +394,7 @@ func TestAppinstallNativeExactIDAndPathQuery(t *testing.T) {
 		t.Skipf("set %s=1 to launch a self-owned temporary app fixture", nativeFixtureOptIn)
 	}
 	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	exitMarker := filepath.Join(root, "exit-helper")
 	pidMarker := filepath.Join(root, "fixture.pid")
 	stoppedMarker := filepath.Join(root, "fixture.stopped")
@@ -444,12 +426,8 @@ func TestAppinstallNativeExactIDAndPathQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open temporary app fixture: %v: %s", err, strings.TrimSpace(string(output)))
 	}
-	if err := waitForNativeFixtureFile(pidMarker, 10*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if err := waitForNativeFixtureState(fixtureBundleID, appPath, true, 10*time.Second); err != nil {
-		t.Fatalf("exactTargetRunning did not find the active AppKit fixture: %v", err)
-	}
+	testutil.NoError(t, waitForNativeFixtureFile(pidMarker, 10*time.Second))
+	testutil.NoError(t, waitForNativeFixtureState(fixtureBundleID, appPath, true, 10*time.Second), "exactTargetRunning did not find the active AppKit fixture")
 	if running, err := nativeHostExactTargetRunning(context.Background(), fixtureBundleID, otherPath); err != nil {
 		t.Fatalf("query same identity at alternate path: %v", err)
 	} else if running {
@@ -461,27 +439,19 @@ func TestAppinstallNativeExactIDAndPathQuery(t *testing.T) {
 		t.Fatal("different bundle ID at the exact path matched the query")
 	}
 	aliasPath := filepath.Join(root, "MiMac Fixture Alias.app")
-	if err := os.Symlink(appPath, aliasPath); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Symlink(appPath, aliasPath))
 	if running, err := nativeHostExactTargetRunning(context.Background(), fixtureBundleID, aliasPath); err != nil {
 		t.Fatalf("query exact fixture through symlink alias: %v", err)
 	} else if !running {
 		t.Fatal("same fixture through its symlink alias was not recognized as running")
 	}
 	terminated, err := nativeHostTerminateExactTarget(context.Background(), fixtureBundleID, appPath)
-	if err != nil {
-		t.Fatalf("terminate exact fixture through NSRunningApplication: %v", err)
-	}
+	testutil.NoError(t, err, "terminate exact fixture through NSRunningApplication")
 	if !terminated {
 		t.Fatal("NSRunningApplication.terminate returned false for the exact fixture")
 	}
-	if err := waitForNativeFixtureFile(stoppedMarker, 8*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if err := waitForNativeFixtureState(fixtureBundleID, appPath, false, 8*time.Second); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, waitForNativeFixtureFile(stoppedMarker, 8*time.Second))
+	testutil.NoError(t, waitForNativeFixtureState(fixtureBundleID, appPath, false, 8*time.Second))
 }
 
 func compileNativeFixtureExecutable(t *testing.T, root string) string {
@@ -491,13 +461,9 @@ func compileNativeFixtureExecutable(t *testing.T, root string) string {
 		t.Skipf("opt-in native fixture requires swiftc: %v", err)
 	}
 	sourcePath := filepath.Join(root, "FixtureApp.swift")
-	if err := os.WriteFile(sourcePath, []byte(nativeFixtureSwiftSource), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(sourcePath, []byte(nativeFixtureSwiftSource), 0600))
 	moduleCache := filepath.Join(root, "swift-module-cache")
-	if err := os.Mkdir(moduleCache, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(moduleCache, 0700))
 	executable := filepath.Join(root, "AppInstallFixture")
 	commandContext, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -513,17 +479,11 @@ func createNativeFixtureApp(t *testing.T, path, bundleID, sourceExecutable strin
 	t.Helper()
 	contents := filepath.Join(path, "Contents")
 	macOS := filepath.Join(contents, "MacOS")
-	if err := os.MkdirAll(macOS, 0755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(macOS, 0755))
 	data, err := os.ReadFile(sourceExecutable)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	executable := filepath.Join(macOS, "AppInstallFixture")
-	if err := os.WriteFile(executable, data, 0755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(executable, data, 0755))
 	info := map[string]interface{}{
 		"CFBundleIdentifier":  bundleID,
 		"CFBundleName":        "MiMac Installer Fixture",
@@ -533,12 +493,8 @@ func createNativeFixtureApp(t *testing.T, path, bundleID, sourceExecutable strin
 		"LSUIElement":         true,
 	}
 	plistData, err := plist.Marshal(info, plist.XMLFormat)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), plistData, 0644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(filepath.Join(contents, "Info.plist"), plistData, 0644))
 	command := exec.Command("/usr/bin/codesign", "--force", "--deep", "--sign", "-", path)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("ad-hoc sign temporary fixture: %v: %s", err, strings.TrimSpace(string(output)))
@@ -616,12 +572,8 @@ func newInstallFixture(t *testing.T, version, build, payload string) *installFix
 	root := t.TempDir()
 	mountPoint := filepath.Join(root, "Mounted Installer")
 	applications := filepath.Join(root, "Applications")
-	if err := os.MkdirAll(mountPoint, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(applications, 0755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(mountPoint, 0755))
+	testutil.NoError(t, os.MkdirAll(applications, 0755))
 	source := makeFixtureBundle(t, filepath.Join(mountPoint, "MiMac.app"), version, build, payload)
 	return &installFixture{plan: installPlan{
 		Source: source, SourcePID: int32(os.Getpid()),
@@ -638,9 +590,7 @@ func makeFixtureBundle(t *testing.T, path, version, build, payload string) bundl
 	t.Helper()
 	contents := filepath.Join(path, "Contents")
 	macOS := filepath.Join(contents, "MacOS")
-	if err := os.MkdirAll(macOS, 0755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(macOS, 0755))
 	info := map[string]interface{}{
 		"CFBundleIdentifier":         fixtureBundleID,
 		"CFBundleName":               "MiMac",
@@ -649,19 +599,11 @@ func makeFixtureBundle(t *testing.T, path, version, build, payload string) bundl
 		"CFBundleVersion":            build,
 	}
 	data, err := plist.Marshal(info, plist.XMLFormat)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), data, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(macOS, "MiMac"), []byte(payload), 0755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(filepath.Join(contents, "Info.plist"), data, 0644))
+	testutil.NoError(t, os.WriteFile(filepath.Join(macOS, "MiMac"), []byte(payload), 0755))
 	bundle, err := readBundle(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return bundle
 }
 
@@ -751,18 +693,14 @@ func assertExactTargetQuery(t *testing.T, plan installPlan, bundleID, path strin
 func readFixturePayload(t *testing.T, bundlePath string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(bundlePath, "Contents", "MacOS", "MiMac"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return string(data)
 }
 
 func assertOnlyInstalledBundle(t *testing.T, applications, target string) {
 	t.Helper()
 	entries, err := os.ReadDir(applications)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(entries) != 1 || filepath.Clean(filepath.Join(applications, entries[0].Name())) != filepath.Clean(target) {
 		t.Fatalf("unexpected Applications fixture contents: %v", entryNames(entries))
 	}

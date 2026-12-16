@@ -7,6 +7,7 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/pluginrt"
+	"mimac.local/mimac/internal/testutil"
 )
 
 // This fixture uses the production shell/Core/power/remote callbacks with a
@@ -22,9 +23,7 @@ func newPowerPermissionRecoveryShell(t *testing.T, connectAt ...int) (*shell, *p
 		factory.connectAt[start] = true
 	}
 	profile, err := xiaomi.DeviceProfile()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{
 		deviceProfiles:  []devicePlugin{{ModuleID: xiaomiPlugin, VoiceButtonID: xiaomi.VoiceButtonID, Profile: profile, Artwork: xiaomi.Artwork}},
 		selectedProfile: profile.ID,
@@ -92,13 +91,9 @@ func newPowerPermissionRecoveryShell(t *testing.T, connectAt ...int) (*shell, *p
 		}},
 	}
 	runtime, err := pluginrt.New(manifests...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.plugins = runtime
-	if err := runtime.Enable(corePlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Enable(corePlugin))
 	t.Cleanup(func() {
 		if err := runtime.Close(); err != nil {
 			t.Errorf("close fake plugin runtime: %v", err)
@@ -118,17 +113,11 @@ func TestPowerWakePermissionFailureCanRecoverAfterExplicitRetry(t *testing.T) {
 	oldCallback := oldMonitor.callback
 	oldReservation := factory.reservations[0]
 	oldDevice, err := bridge.NewDevice("power-test-remote", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	button := "hid:0007:0052"
 	oldPress, err := bridge.NewPressToken(oldDevice, button, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.plugins.Enable(outputPlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.plugins.Enable(outputPlugin))
 	oldSink := (*outputSinks)[0]
 	coordinator.mappings = map[string][]bridge.Key{button: {"Up"}}
 	s.handleDeviceEvent(xiaomi.MonitorEvent{
@@ -206,19 +195,13 @@ func TestPowerWakePermissionFailureCanRecoverAfterExplicitRetry(t *testing.T) {
 	}
 
 	coordinator.mappings[button] = []bridge.Key{"Up"}
-	if err := s.plugins.Enable(outputPlugin); err != nil {
-		t.Fatalf("enable fake output plugin: %v", err)
-	}
+	testutil.NoError(t, s.plugins.Enable(outputPlugin), "enable fake output plugin")
 	newSink := (*outputSinks)[1]
 	newMonitor := factory.monitors[1] // The denied attempt creates no monitor owner.
 	newDevice, err := bridge.NewDevice("power-test-remote", 3)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	newPress, err := bridge.NewPressToken(newDevice, button, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	newMonitor.emit(xiaomi.MonitorEvent{
 		State:  xiaomi.MonitorStateConnected,
 		Device: newDevice,
@@ -248,9 +231,7 @@ func TestPowerWakePermissionFailureCanRecoverAfterExplicitRetry(t *testing.T) {
 	// A callback retained by the retired monitor must neither replace the new
 	// Core generation nor produce another key effect after recovery.
 	stalePress, err := bridge.NewPressToken(oldDevice, button, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	oldCallback(xiaomi.MonitorEvent{
 		State:  xiaomi.MonitorStateConnected,
 		Device: oldDevice,

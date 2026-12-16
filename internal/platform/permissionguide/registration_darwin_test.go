@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestRegistrationProbeReceiptRequiresOneCompleteStatusLine(t *testing.T) {
@@ -30,9 +32,7 @@ func TestRegistrationProbeReceiptRequiresOneCompleteStatusLine(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "receipt")
-			if err := os.WriteFile(path, []byte(test.data), 0600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(path, []byte(test.data), 0600))
 			ctx := context.Background()
 			if test.wantWait {
 				canceled, cancel := context.WithCancel(ctx)
@@ -67,9 +67,7 @@ func TestRegistrationProbeReceiptWaitsForACompleteFreshResult(t *testing.T) {
 	if err != nil || got != "unknown" {
 		t.Fatalf("waited receipt = %q, %v", got, err)
 	}
-	if err := <-writeErr; err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, <-writeErr)
 	if elapsed := time.Since(startedAt); elapsed >= 500*time.Millisecond {
 		t.Fatalf("receipt wait added a fixed delay: %v", elapsed)
 	}
@@ -107,9 +105,7 @@ func TestRepeatedIdenticalListenMismatchObservationsDoNotOverflow(t *testing.T) 
 				line, err := json.Marshal(registrationStreamRecord{
 					Timestamp: at.Format("2006-01-02 15:04:05.999999999-0700"), EventMessage: message,
 				})
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				observedAt, observedMessage, ok := parseRegistrationStreamRecord(string(line))
 				if !ok {
 					t.Fatalf("observation %d did not parse as unified-log NDJSON", i)
@@ -176,9 +172,7 @@ func TestRegistrationResetWaitsForCommandReceipt(t *testing.T) {
 	err := runRegistrationReset(context.Background(), func(ctx context.Context) error {
 		return exec.CommandContext(ctx, "/bin/sleep", "0.35").Run()
 	})
-	if err != nil {
-		t.Fatalf("a slow successful command lost its receipt: %v", err)
-	}
+	testutil.NoError(t, err, "a slow successful command lost its receipt")
 	short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	err = runRegistrationReset(short, func(ctx context.Context) error {
@@ -196,12 +190,8 @@ func TestRegistrationTargetsRunningPathWithSameBundleIDCopies(t *testing.T) {
 	const plist = `<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.mimac.app.dev</string></dict></plist>`
 	for _, bundle := range copies {
 		contents := filepath.Join(bundle, "Contents")
-		if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(plist), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Join(contents, "MacOS"), 0700))
+		testutil.NoError(t, os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(plist), 0600))
 	}
 	executable := filepath.Join(running, "Contents", "MacOS", "MiMac Dev")
 	for _, bundle := range copies {

@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestPlanInitialSettingsKeepsDiagnosticsSeparateFromFirstRun(t *testing.T) {
@@ -51,15 +53,11 @@ func TestFirstRunSettingsRequiredRequiresNoSavedHostToolMappingOrAudioConfig(t *
 	}
 	for _, path := range paths {
 		t.Run(filepath.Base(path), func(t *testing.T) {
-			if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(path, []byte("{}"), 0600))
 			if firstRunSettingsRequired(false, paths...) {
 				t.Fatal("existing user configuration should suppress automatic settings")
 			}
-			if err := os.Remove(path); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.Remove(path))
 		})
 	}
 }
@@ -70,9 +68,7 @@ func TestFirstRunSettingsRequiredSuppressesRepeatAfterPreferencesAreSaved(t *tes
 		t.Fatal("missing preferences should request the initial settings window")
 	}
 	s := shell{preferencesState: preferencesState{value: defaultHostPreferences(), path: path}}
-	if err := s.markFirstRunSettingsShown(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.markFirstRunSettingsShown())
 	if firstRunSettingsRequired(false, path) {
 		t.Fatal("saved default preferences should suppress another automatic first run")
 	}

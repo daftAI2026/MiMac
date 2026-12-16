@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -137,13 +138,9 @@ func TestOnboardingRecognizesInstalledBundlesAfterReturn(t *testing.T) {
 				t.Fatalf("before installation: %s %v", state, err)
 			}
 			contents := filepath.Join(dir, tc.name, "Contents")
-			if err := os.MkdirAll(contents, 0700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(contents, 0700))
 			plist := `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>` + tc.bundleID + `</string><key>CFBundleShortVersionString</key><string>1.0</string><key>CFBundleVersion</key><string>1</string></dict></plist>`
-			if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(plist), 0600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(plist), 0600))
 			bundle, state, err := tool.locateApplication(context.Background(), locator)
 			if err != nil || state != voicetools.Ready || bundle.Path != filepath.Dir(contents) {
 				t.Fatalf("after return: %+v %s %v", bundle, state, err)

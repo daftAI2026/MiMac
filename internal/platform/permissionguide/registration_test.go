@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestRegistrationStreamPredicateUsesExactBundleAndService(t *testing.T) {
@@ -36,9 +38,7 @@ func TestListenRegistrationNDJSONUsesFreshExactCodeMismatch(t *testing.T) {
 	message := "Failed to match existing code requirement for subject " + bundle + " and service kTCCServiceListenEvent\n" +
 		"\tcdhash H\"" + old + "\"\n\tcdhash H\"" + current + "\""
 	line, err := json.Marshal(map[string]string{"timestamp": at, "messageType": "Default", "eventMessage": message})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	gotAt, gotMessage, ok := parseRegistrationStreamRecord(string(line))
 	wantAt := time.Date(2026, 11, 21, 22, 22, 40, 901_984_000, time.FixedZone("UTC+8", 8*60*60))
 	if !ok || !gotAt.Equal(wantAt) || gotMessage != message {
@@ -100,9 +100,7 @@ func TestRegistrationNDJSONStreamRecordExtractsExactFreshMismatch(t *testing.T) 
 	message := "Failed to match existing code requirement for subject " + bundle + " and service kTCCServiceAccessibility\n" +
 		"\tcdhash H\"" + old + "\"\n\tcdhash H\"" + current + "\""
 	line, err := json.Marshal(registrationStreamRecord{Timestamp: at, EventMessage: message})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	gotAt, gotMessage, ok := parseRegistrationStreamRecord(string(line))
 	wantAt := time.Date(2026, 11, 21, 4, 28, 24, 9_495_000, time.FixedZone("UTC+8", 8*60*60))
 	if !ok || !gotAt.Equal(wantAt) || gotMessage != message {

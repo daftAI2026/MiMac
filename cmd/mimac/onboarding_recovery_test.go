@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -118,20 +119,14 @@ func TestOnboardingVoiceInstallationAndSelectionStates(t *testing.T) {
 					t.Fatal("ambiguous disabled-button label remains")
 				}
 				if out := os.Getenv("MIMAC_ONBOARDING_UI_EVIDENCE"); out != "" {
-					if err := os.MkdirAll(out, 0700); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, os.MkdirAll(out, 0700))
 					f, err := os.Create(filepath.Join(out, fmt.Sprintf("voice-state-%s-dark%t.png", tt.name, dark)))
-					if err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, err)
 					if err := png.Encode(f, v.Image()); err != nil {
 						f.Close()
 						t.Fatal(err)
 					}
-					if err := f.Close(); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, f.Close())
 				}
 			})
 		}

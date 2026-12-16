@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestCaptureAndCheckStableIdentity(t *testing.T) {
@@ -95,9 +97,7 @@ func TestCaptureRequiresPositivePIDAndAbsoluteExecutable(t *testing.T) {
 func TestCaptureResolvesExpectedExecutableSymlink(t *testing.T) {
 	target := executableFixture(t, "voice-tool")
 	alias := filepath.Join(t.TempDir(), "voice-tool-alias")
-	if err := os.Symlink(target, alias); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Symlink(target, alias))
 	current := snapshot{
 		startedAt:  startTime{seconds: 120, microseconds: 456},
 		executable: target,
@@ -114,9 +114,7 @@ func TestCaptureResolvesExpectedExecutableSymlink(t *testing.T) {
 func executableFixture(t *testing.T, name string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte("fake executable"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte("fake executable"), 0o700))
 	return path
 }
 

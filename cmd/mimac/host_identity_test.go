@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/audiobackendprefs"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestDevelopmentPreferencesDoNotTouchDailyData(t *testing.T) {
@@ -21,43 +22,29 @@ func TestDevelopmentPreferencesDoNotTouchDailyData(t *testing.T) {
 	originals := map[string][]byte{}
 	mygo.App.SetName("MiMac")
 	base, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, name := range names {
 		path, err := hostDataPath(name)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if path != filepath.Join(base, "MiMac", name) {
 			t.Fatalf("daily path changed: %s", path)
 		}
 		data := []byte("daily-" + name)
-		if err := os.WriteFile(path, data, 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path, data, 0600))
 		originals[path] = data
 	}
 	mygo.App.SetName(developmentAppName)
 	for _, name := range names {
 		path, err := hostDataPath(name)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if path != filepath.Join(base, developmentAppName, name) {
 			t.Fatalf("dev path = %s", path)
 		}
-		if err := os.WriteFile(path, []byte("development"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path, []byte("development"), 0600))
 	}
 	path, err := hostDataPath("audio-backend.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := audiobackendprefs.Write(path, compatibilityAudioBackend); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, audiobackendprefs.Write(path, compatibilityAudioBackend))
 	if got, err := audiobackendprefs.Read(path); err != nil || got != compatibilityAudioBackend {
 		t.Fatalf("dev backend = %s, %v", got, err)
 	}
@@ -85,9 +72,7 @@ func TestDevelopmentCannotStartGlobalInputPlugins(t *testing.T) {
 	if starts != 0 || s.monitor != nil || s.output != nil || s.plugins.Active(remotePlugin) {
 		t.Fatal("development acquired global input")
 	}
-	if err := s.plugins.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.plugins.Close())
 }
 
 func TestDevelopmentToolSelectionDoesNotSwitchSystemInputSource(t *testing.T) {
@@ -95,17 +80,13 @@ func TestDevelopmentToolSelectionDoesNotSwitchSystemInputSource(t *testing.T) {
 	s := &shell{isolatedDevelopment: true}
 	s.inputSource = input
 	tool := testInputSourceTool("voice-doubao")
-	if err := s.ensureVoiceInputSource(tool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.ensureVoiceInputSource(tool))
 	if input.currentCalls != 0 || len(input.selectCalls) != 0 {
 		t.Fatal("development accessed global input source")
 	}
 	// The same verified action retains the established behavior in daily mode.
 	s.isolatedDevelopment = false
-	if err := s.ensureVoiceInputSource(tool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.ensureVoiceInputSource(tool))
 	if len(input.selectCalls) != 1 || input.current != testDoubaoSourceID {
 		t.Fatal("daily input selection was changed")
 	}
