@@ -1,6 +1,9 @@
 flowchart LR
     hid["Xiaomi HID monitor\n物理按键边沿"] --> coordinator["MyGo 主线程协调器"]
     coordinator -.-> observation["已接受的设备事件边沿计数\n包含启动前检查失败；不等于动作成功"]
+    coordinator -.->|连接或重新启用| request["主线程一次认领代次与排队序号"]
+    request -->|映射服务暂未就绪| retry["同代意图与退避档位共同认领定时器<br/>计划和执行均须早于两秒截止点"]
+    retry -->|停用、换代、耗尽或终止| fence["失效旧回调，清理保留的设备租约"]
     coordinator --> resolve["解析当前映射或工具动作"]
     resolve --> core["bridge.Core\n冻结唯一动作计划与会话策略"]
     resolve -.->|按下时已发现可恢复音源故障| recovery
@@ -37,9 +40,10 @@ flowchart LR
     counts -.-> journal
     windows -.-> correlate["按进程、连接、流号核对宿主收据，缺项或歧义保留未知"]
     journal -.-> correlate
-    reader --> stage["有界 PCM FIFO：两秒采样量；满时停读"]
+    reader --> stage["有界 PCM FIFO 按需分配，满两秒采样量时停读"]
     resources --> wait["可选 WaitReceiver\n核验活动接收器的精确 PID/UID"]
     wait -->|就绪| prepared["SourcePrepared"]
+    reader -.-> receipt["以同一次源样本快照生成读取回执<br/>接收端开始消费前也计入"]
     prepared --> open["Core 开启本 token 的 PCM gate"]
     open --> consume["Runtime 消费 FIFO；双门前零输出与观测"]
     stage --> consume
@@ -93,7 +97,10 @@ flowchart LR
     policy -.-> history["本机听写记录"]
     sink -.->|绑定读端提前停止| continuedCapture["豆包、微信：只停向该读端投递，源端持续到物理松键及 EOF"]
     continuedCapture -->|完整同次音频| completion
-    reader -.->|启用录音保存，完整源结束| history
+    continuedCapture -.->|持键时确认、松键后确认或排空收尾| receiptPhase["Runtime 串行确认停止阶段<br/>重复回执不再发早停事件"]
+    reader -.->|启用录音保存| historyQueue["串行历史任务，待处理音频上限 64 MiB<br/>超出预算保留条目并提示"]
+    receiptPhase -.->|源失败时只交接残段给历史任务| historyQueue
+    historyQueue -->|独占录音转移所有权，借用的完整录音按预算复制| history
     drain -->|Apple / Hex / OpenAI 兼容返回整句| finalTarget["在完成回执入主线程队列前固定当前输入框与选区"]
     finalTarget --> finalResult["Dispatcher 按 SessionToken 认领唯一整句"]
     targetInput -.->|原字段在组字结束后逐字确认，只读回执| finalResult
@@ -109,7 +116,8 @@ flowchart LR
     finalResult -->|本次已开启文字保存| history
     finalResult -->|开了点阵字幕；同一可见会话| finalCaption["本句最终字幕"]
     finalResult -->|提供器返回整句；当前会话仍拥有投递| checkedWrite["复核已固定的目标与选区后写入一次"]
+    checkedWrite -.->|AX 首次写入前| recheck["设置消息超时后复核输入计数和截止时间<br/>被阻断时跳过读回确认"]
     checkedWrite -->|已无可写目标| explicitCopy["菜单栏保留待复制的一句"]
     history --> panelHistory["主窗口：听写记录（菜单栏快捷入口共用）"]
     panelHistory -->|滚动接近页尾| olderHistory["按开始时间与记录 ID 读取下一页"]
-    panelHistory -->|录音未转写或只有编辑器回执| localTranscript["主动重新转写更新原条目"]
+    panelHistory -->|有录音并选择服务| localTranscript["主动重新转写更新原条目"]
