@@ -10,6 +10,7 @@ import (
 
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type liveAudioConnectionTestRoute struct {
@@ -470,9 +471,7 @@ func TestLiveAudioConnectionBeforeStartOnlyForReadyOpenRoute(t *testing.T) {
 	if err := connection.BeforeStart(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled preflight = %v", err)
 	}
-	if err := connection.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, connection.Close(context.Background()))
 	if err := connection.BeforeStart(context.Background()); err == nil {
 		t.Fatal("closed preflight accepted")
 	}
@@ -495,7 +494,5 @@ func TestLiveAudioConnectionBeforeStartDoesNotWaitOnClose(t *testing.T) {
 	}
 	// The channel retained below is the sole close owner.
 	close(release)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, <-done)
 }

@@ -14,6 +14,7 @@ import (
 	"mimac.local/mimac/internal/adapters/audiooutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestVoiceIOTraceDisabledPreservesResourcesWithoutAllocations(t *testing.T) {
@@ -346,13 +347,9 @@ func (*voiceIOContractObserver) Clear()                     {}
 func voiceIOContractToken(t *testing.T) bridge.SessionToken {
 	t.Helper()
 	core, err := bridge.NewCore(bridge.NewAudioBinding())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice("voice-io-contract", 41)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{
 		bridge.DeviceConnected(device), bridge.RouteAvailable(true), bridge.ScopeAvailable(true),
 	} {
@@ -361,13 +358,9 @@ func voiceIOContractToken(t *testing.T) bridge.SessionToken {
 		}
 	}
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	effects, err := core.Step(bridge.VoiceBegan(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, effect := range effects {
 		if prepared, ok := effect.(bridge.PrepareSourceEffect); ok {
 			return prepared.Token
@@ -380,9 +373,7 @@ func voiceIOContractToken(t *testing.T) bridge.SessionToken {
 func voiceIOContractReport(t *testing.T, trace *voiceOverlayTrace) []byte {
 	t.Helper()
 	var report bytes.Buffer
-	if err := trace.write(&report); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, trace.write(&report))
 	return report.Bytes()
 }
 
@@ -395,9 +386,7 @@ func assertVoiceIOContractOperations(t *testing.T, report []byte, want ...string
 			} `json:"entries"`
 		} `json:"io"`
 	}
-	if err := json.Unmarshal(report, &decoded); err != nil {
-		t.Fatalf("decode I/O trace report: %v", err)
-	}
+	testutil.NoError(t, json.Unmarshal(report, &decoded), "decode I/O trace report")
 	operations := make([]string, len(decoded.IO.Entries))
 	for i, entry := range decoded.IO.Entries {
 		operations[i] = entry.Operation

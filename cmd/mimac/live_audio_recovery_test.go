@@ -13,6 +13,7 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestLiveAudioHostRecoversFailedIdleRouteOnce(t *testing.T) {
@@ -143,26 +144,14 @@ func TestLiveAudioRecoveryRearmsAfterSessionAndBoundsNextFailure(t *testing.T) {
 	// Readiness and SourcePrepared must leave that latch in place.
 	s.liveAudio.recoveryAttempted = true
 	device, err := bridge.NewDevice("live-host", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	binding, err := bridge.NewBinding(bridge.PolicyAfterDrain, "RightCommand")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.coordinator.attachOutput(&routedEffectsKeySink{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.coordinator.step(bridge.Configure(binding)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.coordinator.attachOutput(&routedEffectsKeySink{}))
+	testutil.NoError(t, s.coordinator.step(bridge.Configure(binding)))
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.coordinator.step(bridge.VoiceBegan(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceBegan(press)))
 	pumpLiveHost(t, queue, func() bool {
 		snapshot := s.coordinator.core.Snapshot()
 		return snapshot.HasSession && snapshot.Session.Phase == bridge.PhaseCapturing
@@ -171,9 +160,7 @@ func TestLiveAudioRecoveryRearmsAfterSessionAndBoundsNextFailure(t *testing.T) {
 	if !s.liveAudio.recoveryAttempted {
 		t.Fatal("Ready or SourcePrepared rearmed the recovery latch")
 	}
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	pumpLiveHost(t, queue, func() bool {
 		return !s.coordinator.core.Snapshot().HasSession && !s.liveAudio.recoveryAttempted
 	})
@@ -208,22 +195,16 @@ func TestLiveAudioRecoveryRearmsAfterSessionAndBoundsNextFailure(t *testing.T) {
 
 func TestSourcePCMReceiptOnlyRearmsMatchingTerminalLiveSession(t *testing.T) {
 	device, err := bridge.NewDevice("live-host", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	core, err := bridge.NewCore(bridge.NewAudioBinding())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{bridge.DeviceConnected(device), bridge.RouteAvailable(true)} {
 		if _, err := core.Step(event); err != nil {
 			t.Fatal(err)
 		}
 	}
 	press, err := bridge.NewPressToken(device, toolShortcutsTestButton, 41)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := core.Step(bridge.VoiceBegan(press)); err != nil {
 		t.Fatal(err)
 	}
@@ -304,9 +285,7 @@ func runLiveAudioRecoveryAfterPCMReleaseRace(t *testing.T, releaseBeforeCompleti
 		return routes[index], nil
 	}
 	keys := &routedEffectsKeySink{}
-	if err := s.coordinator.attachOutput(keys); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.attachOutput(keys))
 	plan := voiceAudioTestPlan(t, bridge.ActionHold, bridge.RequestStart, bridge.RequestFinish, "RightCommand")
 	s.coordinator.resolveVoiceAction = func() (bridge.ActionPlan, error) { return plan, nil }
 	s.uninsertedDictation = "synthetic prior transcript"
@@ -328,13 +307,9 @@ func runLiveAudioRecoveryAfterPCMReleaseRace(t *testing.T, releaseBeforeCompleti
 	}
 
 	device, err := bridge.NewDevice("live-host", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, toolShortcutsTestButton, 51)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.handleDeviceEvent(devices.InputEvent{State: devices.InputStateConnected, Device: device, Edges: []devices.Edge{{Kind: devices.EdgeDown, Press: press}}})
 	pumpLiveHost(t, queue, func() bool {
 		snapshot := s.coordinator.core.Snapshot()
@@ -598,9 +573,7 @@ func TestLiveAudioRecoveryWaitsForUnknownToggleStateToBeConfirmed(t *testing.T) 
 	}
 
 	key, err := bridge.NewKey("Control")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := s.coordinator.core.Step(bridge.OutputFailed(1, key)); err != nil {
 		t.Fatal(err)
 	}
@@ -648,17 +621,11 @@ func TestLiveAudioRecoveryWaitsForPhysicalPressRelease(t *testing.T) {
 	}
 
 	device, err := bridge.NewDevice("live-host", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, "ordinary-test", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	key, err := bridge.NewKey("Space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := s.coordinator.core.Step(bridge.OrdinaryBegan(press, key)); err != nil {
 		t.Fatal(err)
 	}
@@ -716,9 +683,7 @@ func TestHeldPhysicalEdgeDuringRouteFactoryReachesSink(t *testing.T) {
 	plan := voiceAudioTestPlan(t, bridge.ActionHold, bridge.RequestStart, bridge.RequestFinish, "RightCommand")
 	s.coordinator.resolveVoiceAction = func() (bridge.ActionPlan, error) { return plan, nil }
 	keys := &routedEffectsKeySink{}
-	if err := s.coordinator.attachOutput(keys); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.attachOutput(keys))
 	first := newLiveAudioConnectionTestRoute()
 	next := newLiveAudioConnectionTestRoute()
 	source, sink := newHostPCMSource(), newHostPCMSink()
@@ -806,9 +771,7 @@ func TestVoiceDownBeforeSourceFaultNotification(t *testing.T) {
 				return next, nil
 			}
 			keys := &routedEffectsKeySink{}
-			if err := s.coordinator.attachOutput(keys); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.attachOutput(keys))
 			plan := voiceAudioTestPlan(t, bridge.ActionHold, bridge.RequestStart, bridge.RequestFinish, "RightCommand")
 			s.coordinator.resolveVoiceAction = func() (bridge.ActionPlan, error) { return plan, nil }
 			s.refreshLiveAudio()
@@ -921,9 +884,7 @@ func TestDeferredVoicePressDuringDrainSurvivesRecoverableSourceFault(t *testing.
 				}
 			}
 			keys := &routedEffectsKeySink{}
-			if err := s.coordinator.attachOutput(keys); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.attachOutput(keys))
 			plan := voiceAudioTestPlan(t, bridge.ActionHold, bridge.RequestStart, bridge.RequestFinish, "RightCommand")
 			s.coordinator.resolveVoiceAction = func() (bridge.ActionPlan, error) { return plan, nil }
 
@@ -1025,9 +986,7 @@ func TestPhysicalVoicePressRetriesBusyLiveAudioRoute(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, queue := liveHostFixture(t, nil)
 			keys := &routedEffectsKeySink{}
-			if err := s.coordinator.attachOutput(keys); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.attachOutput(keys))
 			route := newLiveAudioConnectionTestRoute()
 			source, sink := newHostPCMSource(), newHostPCMSink()
 			route.resources = audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}
@@ -1047,9 +1006,7 @@ func TestPhysicalVoicePressRetriesBusyLiveAudioRoute(t *testing.T) {
 			device, _ := bridge.NewDevice("live-host", 1)
 			edge := func(id uint64, kind devices.EdgeKind) bridge.PressToken {
 				press, err := bridge.NewPressToken(device, toolShortcutsTestButton, id)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				s.handleDeviceEvent(devices.InputEvent{State: devices.InputStateConnected, Device: device,
 					Edges: []devices.Edge{{Kind: kind, Press: press}}})
 				return press

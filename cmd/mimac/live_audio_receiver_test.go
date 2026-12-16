@@ -18,6 +18,7 @@ import (
 	"mimac.local/mimac/internal/devices"
 	"mimac.local/mimac/internal/platform/audioroute"
 	"mimac.local/mimac/internal/platform/processidentity"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -75,9 +76,7 @@ func readyReceiverProbe(t *testing.T) (*compatAudioReceiverSink, *receiverProbeI
 	receiver := &compatAudioReceiverSink{xiaomiPreparedSink: sink, inspector: i, identity: identity, pid: 42, deviceUID: compatAudioDeviceUID}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := receiver.WaitReceiver(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, receiver.WaitReceiver(ctx))
 	return receiver, i, identity, sink
 }
 
@@ -146,9 +145,7 @@ func TestCompatReceiverChecksBothDrainBoundaries(t *testing.T) {
 	for _, when := range []string{"before", "during"} {
 		t.Run(when, func(t *testing.T) {
 			r, i, _, s := readyReceiverProbe(t)
-			if err := r.TryWrite([]int16{11}); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, r.TryWrite([]int16{11}))
 			stop := func() { i.input.RunningInput = false }
 			if when == "before" {
 				stop()
@@ -174,25 +171,19 @@ func TestCompatReceiverHealthyWritesReuseRecentObservation(t *testing.T) {
 	now := time.Unix(100, 0)
 	r.now = func() time.Time { return now }
 	for range 20 {
-		if err := r.TryWrite([]int16{1}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, r.TryWrite([]int16{1}))
 	}
 	_, _, _, _, calls := i.snapshot()
 	if calls != 1 || s.writes != 20 {
 		t.Fatalf("queries=%d writes=%d", calls, s.writes)
 	}
 	now = now.Add(compatReceiverCheckInterval)
-	if err := r.TryWrite([]int16{2}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.TryWrite([]int16{2}))
 	_, _, _, _, calls = i.snapshot()
 	if calls != 2 {
 		t.Fatalf("expired observation not refreshed: %d", calls)
 	}
-	if err := r.Drain(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Drain(context.Background()))
 	_, _, _, _, calls = i.snapshot()
 	if calls != 4 || s.drains != 1 {
 		t.Fatalf("final checks=%d drains=%d", calls, s.drains)
@@ -226,9 +217,7 @@ func TestCompatReceiverWatchCancellationDoesNotPoisonHealthyReceiver(t *testing.
 	if err := r.WatchReceiver(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("watch cancellation=%v", err)
 	}
-	if err := r.TryWrite([]int16{1}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.TryWrite([]int16{1}))
 	if s.writes != 1 {
 		t.Fatal("cancelled observation changed sink")
 	}
@@ -251,9 +240,7 @@ func TestDoubaoStartupGraphReplacement(t *testing.T) {
 			at := time.Unix(100, 0)
 			r.now = func() time.Time { return at }
 			r.startupDeadline = at.Add(2 * time.Second)
-			if err := r.TryWrite([]int16{1}); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, r.TryWrite([]int16{1}))
 			at = at.Add(compatReceiverCheckInterval)
 			i.setRunning(false)
 			for range 2 {
@@ -345,9 +332,7 @@ func TestDoubaoReceiverRechecksRunningInputWithNoPublishedDevices(t *testing.T) 
 			at := time.Now()
 			r.now = func() time.Time { return at }
 			r.startupDeadline = at.Add(time.Second)
-			if err := r.TryWrite([]int16{10}); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, r.TryWrite([]int16{10}))
 			at = at.Add(compatReceiverCheckInterval)
 			// Core Audio can still report running input after withdrawing the
 			// input device list during a graph replacement.
@@ -364,15 +349,11 @@ func TestDoubaoReceiverRechecksRunningInputWithNoPublishedDevices(t *testing.T) 
 					}
 					return nil
 				}
-				if err := r.WaitReceiver(context.Background()); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, r.WaitReceiver(context.Background()))
 			} else {
 				inspector.afterInspect = func() { inspector.input.InputDeviceUIDs = []string{compatAudioDeviceUID} }
 			}
-			if err := r.TryWrite(block); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, r.TryWrite(block))
 			if want := [][]int16{{10}, block}; !reflect.DeepEqual(sink.blocks, want) {
 				t.Fatalf("accepted blocks=%v, want %v", sink.blocks, want)
 			}
@@ -515,21 +496,15 @@ func TestCompatOutputRouteFaultKeepsHealthyATVVSourceAndOwnerForNextPress(t *tes
 		t.Run(tc.name, func(t *testing.T) {
 			s, queue := liveHostFixture(t, nil)
 			keys := &routedEffectsKeySink{}
-			if err := s.coordinator.attachOutput(keys); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.attachOutput(keys))
 			plan := voiceAudioTestPlan(t, bridge.ActionHold, bridge.RequestStart, bridge.RequestFinish, "RightCommand")
 			s.coordinator.resolveVoiceAction = func() (bridge.ActionPlan, error) { return plan, nil }
 
 			root := t.TempDir()
 			inputMethods := filepath.Join(root, "Library", "Input Methods")
 			executable := filepath.Join(inputMethods, "DoubaoIme.app", "Contents", "MacOS", compatDoubaoExecutableName)
-			if err := os.MkdirAll(filepath.Dir(executable), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(executable, []byte("fixture"), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(filepath.Dir(executable), 0o700))
+			testutil.NoError(t, os.WriteFile(executable, []byte("fixture"), 0o700))
 			locator := voicetools.Locator{Home: root, InputMethodDirs: []string{inputMethods}}
 
 			inspector := newCompatRouteTestInspector()
@@ -544,9 +519,7 @@ func TestCompatOutputRouteFaultKeepsHealthyATVVSourceAndOwnerForNextPress(t *tes
 				transport.handler = h
 				return transport, nil
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 
 			sinks := []*outputRouteFaultSink{
 				newOutputRouteFaultSink(tc.faultAfter1, tc.drainErr),
@@ -600,15 +573,11 @@ func TestCompatOutputRouteFaultKeepsHealthyATVVSourceAndOwnerForNextPress(t *tes
 			pumpLiveHost(t, queue, func() bool { return connection.Ready() && s.audioResourcesReady() })
 
 			device, err := bridge.NewDevice("live-host", 1)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			press := func(id uint64) bridge.PressToken {
 				t.Helper()
 				p, err := bridge.NewPressToken(device, toolShortcutsTestButton, id)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				return p
 			}
 			edge := func(p bridge.PressToken, kind devices.EdgeKind) {
@@ -713,9 +682,7 @@ func TestR7ReceiverResumesSameBlockAfterTransientIdle(t *testing.T) {
 	if err := r.TryWrite([]int16{17}); err != nil || sink.writes != 1 || faults != 0 {
 		t.Fatalf("transient idle: write=%v writes=%d faults=%d", err, sink.writes, faults)
 	}
-	if err := r.TryWrite([]int16{18, 19}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.TryWrite([]int16{18, 19}))
 	if want := [][]int16{{17}, {18, 19}}; !reflect.DeepEqual(sink.blocks, want) {
 		t.Fatalf("accepted blocks=%v, want %v", sink.blocks, want)
 	}

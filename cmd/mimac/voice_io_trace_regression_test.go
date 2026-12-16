@@ -8,6 +8,7 @@ import (
 
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 // This regression intentionally uses only the existing resource wrapper and
@@ -38,15 +39,11 @@ func TestVoiceIOSummaryJSONSurvivesDetailCapAcrossSessions(t *testing.T) {
 		}
 	}
 	for range 2 {
-		if err := second.Sink.TryWrite([]int16{1, 2}); err != nil {
-			t.Fatalf("second-session sink write: %v", err)
-		}
+		testutil.NoError(t, second.Sink.TryWrite([]int16{1, 2}), "second-session sink write")
 	}
 
 	var data bytes.Buffer
-	if err := trace.write(&data); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, trace.write(&data))
 	var report struct {
 		IO struct {
 			Dropped                uint64 `json:"dropped"`
@@ -60,9 +57,7 @@ func TestVoiceIOSummaryJSONSurvivesDetailCapAcrossSessions(t *testing.T) {
 			} `json:"sessions"`
 		} `json:"io"`
 	}
-	if err := json.Unmarshal(data.Bytes(), &report); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(data.Bytes(), &report))
 	if report.IO.Dropped != 5 || report.IO.SessionSummaryCoverage != "complete" || len(report.IO.Sessions) != 2 {
 		t.Fatalf("summary or detail coverage missing after cap: dropped=%d coverage=%q sessions=%d",
 			report.IO.Dropped, report.IO.SessionSummaryCoverage, len(report.IO.Sessions))
@@ -80,13 +75,9 @@ func TestVoiceIOSummaryJSONSurvivesDetailCapAcrossSessions(t *testing.T) {
 func voiceIOSummaryRegressionToken(t *testing.T, generation uint64) bridge.SessionToken {
 	t.Helper()
 	core, err := bridge.NewCore(bridge.NewAudioBinding())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice("voice-io-summary-regression", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{
 		bridge.DeviceConnected(device), bridge.RouteAvailable(true), bridge.ScopeAvailable(true),
 	} {
@@ -95,13 +86,9 @@ func voiceIOSummaryRegressionToken(t *testing.T, generation uint64) bridge.Sessi
 		}
 	}
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	effects, err := core.Step(bridge.VoiceBegan(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, effect := range effects {
 		if prepared, ok := effect.(bridge.PrepareSourceEffect); ok {
 			return prepared.Token

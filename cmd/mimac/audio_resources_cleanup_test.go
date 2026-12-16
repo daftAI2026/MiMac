@@ -10,6 +10,7 @@ import (
 
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type cleanupTestSource struct {
@@ -58,12 +59,8 @@ func newCleanupTestRuntime(t *testing.T, source *cleanupTestSource, sink *cleanu
 	runner, err := audiosession.New(func(context.Context, bridge.SessionToken) (audiosession.Resources, error) {
 		return audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.Submit(bridge.PrepareSourceEffect{Token: preparedAudioToken(t)}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, runner.Submit(bridge.PrepareSourceEffect{Token: preparedAudioToken(t)}))
 	select {
 	case completion := <-runner.Completions():
 		if completion.Err != nil {
@@ -85,9 +82,7 @@ func TestAudioSessionHostClosesIdlePreparedConnection(t *testing.T) {
 		t.Fatal("idle runtime must not prepare a voice session")
 		return audiosession.Resources{}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var closeCalls atomic.Int32
 	host := &audioSessionHost{
 		runtime: runner,
@@ -97,9 +92,7 @@ func TestAudioSessionHostClosesIdlePreparedConnection(t *testing.T) {
 		},
 	}
 
-	if err := host.close(context.Background()); err != nil {
-		t.Fatalf("close idle host: %v", err)
-	}
+	testutil.NoError(t, host.close(context.Background()), "close idle host")
 	if got := closeCalls.Load(); got != 1 {
 		t.Fatalf("connection close calls=%d, want 1 for an idle prepared connection", got)
 	}
@@ -123,9 +116,7 @@ func TestAudioSessionHostWaitsForRuntimeCleanupBeforeClosingConnection(t *testin
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := host.close(ctx); err != nil {
-		t.Fatalf("host close: %v", err)
-	}
+	testutil.NoError(t, host.close(ctx), "host close")
 	orderMu.Lock()
 	got := append([]string(nil), order...)
 	orderMu.Unlock()
@@ -183,9 +174,7 @@ func TestAudioSessionHostRetriesConnectionCloseAndCachesSuccess(t *testing.T) {
 	if host.resourcesClosed.Load() {
 		t.Fatal("failed connection cleanup was cached as complete")
 	}
-	if err := host.close(ctx); err != nil {
-		t.Fatalf("retry host close: %v", err)
-	}
+	testutil.NoError(t, host.close(ctx), "retry host close")
 	if !host.resourcesClosed.Load() || calls.Load() != 2 {
 		t.Fatalf("successful retry state: closed=%v calls=%d", host.resourcesClosed.Load(), calls.Load())
 	}
@@ -263,9 +252,7 @@ func TestAudioSessionHostConcurrentCloseReturnsPendingWithoutDoubleClosing(t *te
 		t.Fatalf("concurrent close entered resources %d times before release, want 1", got)
 	}
 	close(release)
-	if err := <-firstDone; err != nil {
-		t.Fatalf("first close: %v", err)
-	}
+	testutil.NoError(t, <-firstDone, "first close")
 	if got := calls.Load(); got != 1 || !host.resourcesClosed.Load() {
 		t.Fatalf("concurrent cleanup result: calls=%d resourcesClosed=%v", got, host.resourcesClosed.Load())
 	}

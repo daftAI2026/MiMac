@@ -14,6 +14,7 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestReceiverChainPhysicalVoiceWaitsForReceiverBeforeCopy(t *testing.T) {
@@ -109,9 +110,7 @@ func TestReceiverChainPhysicalVoiceWaitsForReceiverBeforeCopy(t *testing.T) {
 		assertReceiverChainNoPCM(t, f)
 		assertReceiverChainCore(t, f, true, bridge.PhasePreparing)
 
-		if err := f.host.coordinator.step(bridge.DeviceDisconnected(f.device)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, f.host.coordinator.step(bridge.DeviceDisconnected(f.device)))
 		waitReceiverChainSignal(t, f.source.closed)
 		waitReceiverChainSignal(t, f.sink.closed)
 		assertReceiverChainNoPCM(t, f)
@@ -326,9 +325,7 @@ func newReceiverChainFixtureWithReadiness(t *testing.T, ready func() bool) *rece
 	}
 
 	host := &shell{}
-	if err := host.setupPluginsWith(nil); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.setupPluginsWith(nil))
 	tasks := make(chan func(), 8)
 	host.audioPost = func(fn func()) { tasks <- fn }
 	observer := &receiverChainObserver{}
@@ -342,20 +339,14 @@ func newReceiverChainFixtureWithReadiness(t *testing.T, ready func() bool) *rece
 		ready = route.Ready
 	}
 	host.audioResourcesReady = ready
-	if err := host.plugins.Enable(audioSessionPlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.plugins.Enable(audioSessionPlugin))
 	keySink := &routedEffectsKeySink{}
-	if err := host.coordinator.attachOutput(keySink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.coordinator.attachOutput(keySink))
 	plan := voiceAudioTestPlan(t, bridge.ActionHold, bridge.RequestStart, bridge.RequestFinish, "RightCommand")
 	host.coordinator.voiceButton = "voice"
 	host.coordinator.preflightAction = func(bridge.ActionPlan) error { return nil }
 	device, err := bridge.NewDevice("receiver-chain-device", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press := voiceAudioTestPress(t, device, 1)
 	f := &receiverChainFixture{
 		host: host, tasks: tasks, keySink: keySink, device: device, press: press,
@@ -388,20 +379,14 @@ func newReceiverChainFixtureWithReadiness(t *testing.T, ready func() bool) *rece
 func TestAudioSessionBindingHookRequiresFactoryAndHostOwnership(t *testing.T) {
 	t.Run("missing factory does not install hook", func(t *testing.T) {
 		host := &shell{}
-		if err := host.setupPluginsWith(nil); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, host.setupPluginsWith(nil))
 		keySink := &routedEffectsKeySink{}
-		if err := host.coordinator.attachOutput(keySink); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, host.coordinator.attachOutput(keySink))
 		plan := voiceAudioTestPlan(t, bridge.ActionHold, bridge.RequestStart, bridge.RequestFinish, "RightCommand")
 		host.coordinator.voiceButton = "voice"
 		host.coordinator.resolveVoiceAction = func() (bridge.ActionPlan, error) { return plan, nil }
 		device, err := bridge.NewDevice("no-audio-factory", 92)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		press := voiceAudioTestPress(t, device, 1)
 		t.Cleanup(func() {
 			if host.plugins != nil {
@@ -490,12 +475,8 @@ func closeReceiverChainAudioPlugin(t *testing.T, f *receiverChainFixture) {
 	host.cancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := host.close(ctx); err != nil {
-		t.Fatalf("close audio session host: %v", err)
-	}
-	if err := f.host.plugins.Disable(audioSessionPlugin); err != nil {
-		t.Fatalf("disable audio-session plugin after confirmed cleanup: %v", err)
-	}
+	testutil.NoError(t, host.close(ctx), "close audio session host")
+	testutil.NoError(t, f.host.plugins.Disable(audioSessionPlugin), "disable audio-session plugin after confirmed cleanup")
 }
 
 func assertReceiverChainCore(t *testing.T, f *receiverChainFixture, active bool, phase bridge.Phase) {

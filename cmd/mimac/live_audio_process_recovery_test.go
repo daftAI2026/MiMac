@@ -15,15 +15,14 @@ import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/audioroute"
 	"mimac.local/mimac/internal/platform/processidentity"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
 func TestLiveAudioProcessReplacementRequiresExplicitRouteRebuild(t *testing.T) {
 	oldRoute, oldInspector, oldIdentity, oldOwner, oldRequests, oldSource, oldSink := openProcessRecoveryRoute(t, 42)
 	oldConnection := processRecoveryConnection(t, oldRoute)
-	if err := oldConnection.BeforeStart(context.Background()); err != nil {
-		t.Fatalf("old target start preflight: %v", err)
-	}
+	testutil.NoError(t, oldConnection.BeforeStart(context.Background()), "old target start preflight")
 	oldInspector.setProcessInput(audioroute.ProcessInput{
 		Found: true, PID: 42, RunningInput: true, InputDeviceUIDs: []string{compatAudioDeviceUID},
 	})
@@ -31,9 +30,7 @@ func TestLiveAudioProcessReplacementRequiresExplicitRouteRebuild(t *testing.T) {
 	core, device, toggleKey := processRecoveryCore(t)
 	oldRuntime := processRecoveryRuntime(t, oldConnection)
 	oldPress, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	toggleTaps := processRecoveryApply(t, core, oldRuntime, bridge.VoiceBegan(oldPress))
 	if toggleTaps != 1 {
 		t.Fatalf("initial target toggle count = %d, want 1", toggleTaps)
@@ -71,9 +68,7 @@ func TestLiveAudioProcessReplacementRequiresExplicitRouteRebuild(t *testing.T) {
 	if taps := processRecoveryApply(t, core, oldRuntime, bridge.VoiceEnded(oldPress)); taps != 0 {
 		t.Fatalf("late release emitted %d target toggles, want none", taps)
 	}
-	if err := oldRuntime.Close(context.Background()); err != nil {
-		t.Fatalf("close old runtime: %v", err)
-	}
+	testutil.NoError(t, oldRuntime.Close(context.Background()), "close old runtime")
 	if oldSource.closeCount() != 1 || oldSink.closes() != 1 {
 		t.Fatalf("old Runtime cleanup counts source=%d sink=%d, want one each", oldSource.closeCount(), oldSink.closes())
 	}
@@ -95,9 +90,7 @@ func TestLiveAudioProcessReplacementRequiresExplicitRouteRebuild(t *testing.T) {
 	// must pass its own preflight before Core can admit another press.
 	newRoute, newInspector, newIdentity, newOwner, newRequests, newSource, newSink := openProcessRecoveryRoute(t, 43)
 	newConnection := processRecoveryConnection(t, newRoute)
-	if err := newConnection.BeforeStart(context.Background()); err != nil {
-		t.Fatalf("rebuilt target start preflight: %v", err)
-	}
+	testutil.NoError(t, newConnection.BeforeStart(context.Background()), "rebuilt target start preflight")
 	newInspector.setProcessInput(audioroute.ProcessInput{
 		Found: true, PID: 43, RunningInput: true, InputDeviceUIDs: []string{compatAudioDeviceUID},
 	})
@@ -118,9 +111,7 @@ func TestLiveAudioProcessReplacementRequiresExplicitRouteRebuild(t *testing.T) {
 	}
 	newRuntime := processRecoveryRuntime(t, newConnection)
 	newPress, err := bridge.NewPressToken(device, "voice", 2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	toggleTaps += processRecoveryApply(t, core, newRuntime, bridge.VoiceBegan(newPress))
 	prepared = processRecoveryCompletion(t, newRuntime)
 	if prepared.Err != nil {
@@ -140,9 +131,7 @@ func TestLiveAudioProcessReplacementRequiresExplicitRouteRebuild(t *testing.T) {
 	if taps := processRecoveryApply(t, core, newRuntime, bridge.RouteAvailable(false)); taps != 0 {
 		t.Fatalf("replacement route shutdown emitted %d target toggles", taps)
 	}
-	if err := newRuntime.Close(context.Background()); err != nil {
-		t.Fatalf("close replacement runtime: %v", err)
-	}
+	testutil.NoError(t, newRuntime.Close(context.Background()), "close replacement runtime")
 	if newSource.closeCount() != 1 || newSink.closes() != 1 {
 		t.Fatalf("replacement Runtime cleanup counts source=%d sink=%d, want one each", newSource.closeCount(), newSink.closes())
 	}
@@ -196,12 +185,8 @@ func openProcessRecoveryRoute(t *testing.T, pid int32) (*compatLiveAudioRoute, *
 	root := t.TempDir()
 	inputMethods := filepath.Join(root, "Library", "Input Methods")
 	executable := filepath.Join(inputMethods, "DoubaoIme.app", "Contents", "MacOS", compatDoubaoExecutableName)
-	if err := os.MkdirAll(filepath.Dir(executable), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(executable, []byte("fixture"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(executable), 0o700))
+	testutil.NoError(t, os.WriteFile(executable, []byte("fixture"), 0o700))
 	locator := voicetools.Locator{Home: root, InputMethodDirs: []string{inputMethods}}
 	deps := compatAudioRouteDependencies{
 		newInspector: func() (compatAudioInspector, error) { return inspector, nil },
@@ -246,9 +231,7 @@ func processRecoveryConnection(t *testing.T, route *compatLiveAudioRoute) *liveA
 	t.Helper()
 	connection := newLiveAudioConnection(func(context.Context) (liveAudioRoute, error) { return route, nil })
 	waitLiveAudioDone(t, connection)
-	if err := connection.Err(); err != nil {
-		t.Fatalf("start process-bound connection: %v", err)
-	}
+	testutil.NoError(t, connection.Err(), "start process-bound connection")
 	waitXiaomiRoute(t, connection.Ready)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -261,35 +244,25 @@ func processRecoveryConnection(t *testing.T, route *compatLiveAudioRoute) *liveA
 func processRecoveryCore(t *testing.T) (*bridge.Core, bridge.Device, bridge.Key) {
 	t.Helper()
 	binding, err := bridge.NewBinding(bridge.PolicyToggle, "space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	core, err := bridge.NewCore(binding)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice("process-recovery-test", 7)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{bridge.DeviceConnected(device), bridge.RouteAvailable(true), bridge.ScopeAvailable(true)} {
 		if _, err := core.Step(event); err != nil {
 			t.Fatal(err)
 		}
 	}
 	key, err := bridge.NewKey("space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return core, device, key
 }
 
 func processRecoveryRuntime(t *testing.T, connection *liveAudioConnection) *audiosession.Runtime {
 	t.Helper()
 	runtime, err := audiosession.New(connection.Prepare)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -341,9 +314,7 @@ func closeProcessRecoveryConnection(t *testing.T, connection *liveAudioConnectio
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := connection.Close(ctx); err != nil {
-		t.Fatalf("close process-bound connection: %v", err)
-	}
+	testutil.NoError(t, connection.Close(ctx), "close process-bound connection")
 	waitLiveAudioClosed(t, connection)
 }
 

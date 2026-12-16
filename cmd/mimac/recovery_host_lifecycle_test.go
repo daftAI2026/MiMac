@@ -8,6 +8,7 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 // This fixture keeps the real host/Core/plugin paths while replacing HID,
@@ -33,9 +34,7 @@ func newHostRecoveryFixture(t *testing.T) *hostRecoveryFixture {
 	s.audioPost = func(fn func()) { main <- fn }
 	s.coordinator.mappings = nil // Avoid the native output-permission path.
 	keys := &routedEffectsKeySink{}
-	if err := s.coordinator.attachOutput(keys); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.attachOutput(keys))
 
 	source, sink := newHostPCMSource(), newHostTranscriptTestSink(nil)
 	delivered := &transcriptDeliveryRecorder{}
@@ -43,9 +42,7 @@ func newHostRecoveryFixture(t *testing.T) *hostRecoveryFixture {
 		return audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}, nil
 	}
 	s.audioResourcesDeliver = delivered.deliver
-	if err := s.plugins.Enable(audioSessionPlugin); err != nil {
-		t.Fatalf("enable fake audio-session plugin: %v", err)
-	}
+	testutil.NoError(t, s.plugins.Enable(audioSessionPlugin), "enable fake audio-session plugin")
 
 	plan := voiceAudioTestPlan(t, bridge.ActionTap, bridge.RequestToggle, bridge.RequestNone, "RightOption")
 	s.coordinator.voiceButton = "voice-test"
@@ -55,13 +52,9 @@ func newHostRecoveryFixture(t *testing.T) *hostRecoveryFixture {
 	s.coordinator.resolveVoiceAction = func() (bridge.ActionPlan, error) { return plan, nil }
 	monitor := factory.monitors[0]
 	device, err := bridge.NewDevice("power-test-remote", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, s.coordinator.voiceButton, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return &hostRecoveryFixture{
 		s: s, factory: factory, main: main, monitor: monitor, keys: keys,
 		source: source, sink: sink, delivered: delivered, press: press, device: device,
@@ -166,9 +159,7 @@ func TestLockOnlyRestoresAfterActiveHostVoiceCleanup(t *testing.T) {
 			f.factory.starts, f.factory.reservedFor, f.s.audioSession != nil, f.s.coordinator.core.Snapshot(), oldOwner.closeCalls)
 	}
 	late, err := f.s.coordinator.core.Step(bridge.SourceDrained(oldToken))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if countPowerTargetTapsFromBatches([][]bridge.Effect{late}) != 0 || f.targetTapCount() != 1 || f.s.coordinator.core.Snapshot().HasSession {
 		t.Fatalf("old completion revived toggle after unlock: effects=%#v taps=%d snapshot=%+v", late, f.targetTapCount(), f.s.coordinator.core.Snapshot())
 	}

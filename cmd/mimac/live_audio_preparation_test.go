@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/adapters/audiooutput"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -36,9 +37,7 @@ func TestPreparedInputSelectionPrecedesDeviceStartupAndPressesNeverRewrite(t *te
 			}
 		})
 	for range 2 {
-		if err := route.BeforeStart(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, route.BeforeStart(context.Background()))
 	}
 	if values := requests.snapshot(); len(values) != 1 || values[0] == nil || *values[0] != compatAudioDeviceUID {
 		t.Fatalf("press rewrote selection: %v", values)
@@ -104,9 +103,7 @@ func TestPreparedInputFailureKeepsRestorationLeaseReachable(t *testing.T) {
 			if stage != "device-open" && ownerOpens != 0 {
 				t.Fatal("opened device after failed preference preparation")
 			}
-			if err := route.Close(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, route.Close(context.Background()))
 			values := requests.snapshot()
 			if len(values) != 2 || values[0] == nil || *values[0] != compatAudioDeviceUID || values[1] != nil {
 				t.Fatalf("partial preparation did not restore original auto preference: %v", values)
@@ -135,9 +132,7 @@ func TestPreparedInputWarmCaptureCannotPassThePressIdleGuard(t *testing.T) {
 		t.Fatal("verified preference before idle guard")
 	}
 	inspector.setRunning(false)
-	if err := route.BeforeStart(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.BeforeStart(context.Background()))
 	if len(requests.snapshot()) != 1 {
 		t.Fatal("press requested capture reconfiguration")
 	}

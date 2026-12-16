@@ -11,6 +11,7 @@ import (
 
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type preparedAudioTestSource struct {
@@ -108,25 +109,15 @@ func (s *preparedAudioTestSink) closes() int {
 func preparedAudioToken(t *testing.T) bridge.SessionToken {
 	t.Helper()
 	key, err := bridge.NewKey("Space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	binding, err := bridge.NewBinding(bridge.PolicyExactEdge, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	core, err := bridge.NewCore(binding)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice("prepared-audio-test", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{
 		bridge.RouteAvailable(true),
 		bridge.ScopeAvailable(true),
@@ -160,9 +151,7 @@ func closePreparedAudio(t *testing.T, owner *preparedAudioOwner) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := owner.Close(ctx); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	testutil.NoError(t, owner.Close(ctx), "Close")
 }
 
 func TestPreparedAudioOwnerReadyGateAndSingleTake(t *testing.T) {
@@ -176,12 +165,8 @@ func TestPreparedAudioOwnerReadyGateAndSingleTake(t *testing.T) {
 		<-release
 		return audiosession.Resources{Source: &preparedAudioTestSource{}, Sink: &preparedAudioTestSink{}, SampleRate: 16000}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, owner.Start())
 	<-started
 	if owner.Ready() {
 		t.Fatal("owner reported ready before preparation completed")
@@ -192,9 +177,7 @@ func TestPreparedAudioOwnerReadyGateAndSingleTake(t *testing.T) {
 	close(release)
 	waitPreparedAudio(t, owner.Ready)
 	resources, err := owner.Take(preparedAudioToken(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if resources.SampleRate != 16000 {
 		t.Fatalf("SampleRate = %d", resources.SampleRate)
 	}
@@ -204,15 +187,11 @@ func TestPreparedAudioOwnerReadyGateAndSingleTake(t *testing.T) {
 	if prepares.Load() != 1 {
 		t.Fatalf("prepares before lease cleanup = %d", prepares.Load())
 	}
-	if err := resources.Source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, resources.Source.Close())
 	if prepares.Load() != 1 {
 		t.Fatalf("prepared next resources before Sink.Close: %d", prepares.Load())
 	}
-	if err := resources.Sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, resources.Sink.Close())
 	waitPreparedAudio(t, func() bool { return prepares.Load() == 2 && owner.Ready() })
 	closePreparedAudio(t, owner)
 }
@@ -230,16 +209,12 @@ func TestPreparedAudioOwnerChangesCoalesceAndNotifyReadyAndRearm(t *testing.T) {
 		}
 		return audiosession.Resources{Source: &preparedAudioTestSource{}, Sink: &preparedAudioTestSink{}, SampleRate: 16000}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	changes := owner.Changes()
 	if cap(changes) != 1 {
 		t.Fatalf("Changes capacity = %d, want 1", cap(changes))
 	}
-	if err := owner.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, owner.Start())
 	<-started
 	waitChange(t, changes) // Preparing.
 	if owner.Ready() {
@@ -256,19 +231,13 @@ func TestPreparedAudioOwnerChangesCoalesceAndNotifyReadyAndRearm(t *testing.T) {
 	}
 
 	resources, err := owner.Take(preparedAudioToken(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	waitChange(t, changes)
-	if err := resources.Source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, resources.Source.Close())
 	if len(changes) != 0 {
 		t.Fatal("one resource close notified a completed lease")
 	}
-	if err := resources.Sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, resources.Sink.Close())
 	waitReadyChange(t, owner)
 	if !owner.Ready() || prepares.Load() != 2 {
 		t.Fatalf("rearm notification state: ready=%t prepares=%d", owner.Ready(), prepares.Load())
@@ -315,12 +284,8 @@ func TestPreparedAudioOwnerCloseDuringPrepareRetainsLateResources(t *testing.T) 
 		<-release // Simulate a native prepare call that cannot be interrupted.
 		return audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, owner.Start())
 	<-started
 	short, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	err = owner.Close(short)
@@ -334,9 +299,7 @@ func TestPreparedAudioOwnerCloseDuringPrepareRetainsLateResources(t *testing.T) 
 	close(release)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := owner.Close(ctx); err != nil {
-		t.Fatalf("retry Close: %v", err)
-	}
+	testutil.NoError(t, owner.Close(ctx), "retry Close")
 	if source.closes() != 1 || sink.closes() != 1 {
 		t.Fatalf("late resources not cleaned: source=%d sink=%d", source.closes(), sink.closes())
 	}
@@ -354,12 +317,8 @@ func TestPreparedAudioOwnerPartialFailureRetainsHandlesForRetry(t *testing.T) {
 		prepares.Add(1)
 		return audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}, errors.New("prepare failed after native allocation")
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, owner.Start())
 	waitPreparedAudio(t, func() bool { return owner.Error() != nil })
 	if owner.Ready() {
 		t.Fatal("failed preparation reported ready")
@@ -378,9 +337,7 @@ func TestPreparedAudioOwnerPartialFailureRetainsHandlesForRetry(t *testing.T) {
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := owner.Close(ctx); err != nil {
-		t.Fatalf("retry Close: %v", err)
-	}
+	testutil.NoError(t, owner.Close(ctx), "retry Close")
 	if source.closes() != 2 || sink.closes() != 1 {
 		t.Fatalf("cleanup retry lost ownership or repeated success: source=%d sink=%d", source.closes(), sink.closes())
 	}
@@ -397,29 +354,19 @@ func TestPreparedAudioOwnerDoesNotRearmUntilBothLeaseClosesSucceed(t *testing.T)
 		prepares.Add(1)
 		return audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, owner.Start())
 	waitPreparedAudio(t, owner.Ready)
 	resources, err := owner.Take(preparedAudioToken(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := resources.Source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, resources.Source.Close())
 	if err := resources.Sink.Close(); err == nil {
 		t.Fatal("expected first sink close to fail")
 	}
 	if prepares.Load() != 1 {
 		t.Fatalf("rearmed while Sink.Close failed: %d", prepares.Load())
 	}
-	if err := resources.Sink.Close(); err != nil {
-		t.Fatalf("retry Sink.Close: %v", err)
-	}
+	testutil.NoError(t, resources.Sink.Close(), "retry Sink.Close")
 	waitPreparedAudio(t, func() bool { return prepares.Load() == 2 && owner.Ready() })
 	closePreparedAudio(t, owner)
 }
@@ -435,12 +382,8 @@ func TestPreparedAudioOwnerRejectsReadySourceFault(t *testing.T) {
 			owner, err := newPreparedAudioOwner(func(context.Context) (audiosession.Resources, error) {
 				return audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}, nil
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := owner.Start(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
+			testutil.NoError(t, owner.Start())
 			waitPreparedAudio(t, owner.Ready)
 			sourceFault := errors.New("ATVV source ring overflow")
 			source.setErr(sourceFault)
@@ -466,12 +409,8 @@ func TestPreparedAudioOwnerSourceErrorQueriesAreIdempotent(t *testing.T) {
 	owner, err := newPreparedAudioOwner(func(context.Context) (audiosession.Resources, error) {
 		return audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, owner.Start())
 	waitPreparedAudio(t, owner.Ready)
 	for {
 		select {
@@ -516,17 +455,11 @@ func TestPreparedAudioOwnerCloseWaitsForRuntimeLeaseWithoutClosingIt(t *testing.
 	owner, err := newPreparedAudioOwner(func(context.Context) (audiosession.Resources, error) {
 		return audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, owner.Start())
 	waitPreparedAudio(t, owner.Ready)
 	resources, err := owner.Take(preparedAudioToken(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	short, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	err = owner.Close(short)
 	cancel()
@@ -536,17 +469,11 @@ func TestPreparedAudioOwnerCloseWaitsForRuntimeLeaseWithoutClosingIt(t *testing.
 	if source.closes() != 0 || sink.closes() != 0 {
 		t.Fatal("owner raced Runtime by closing a leased resource")
 	}
-	if err := resources.Source.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := resources.Sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, resources.Source.Close())
+	testutil.NoError(t, resources.Sink.Close())
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := owner.Close(ctx); err != nil {
-		t.Fatalf("Close after Runtime cleanup: %v", err)
-	}
+	testutil.NoError(t, owner.Close(ctx), "Close after Runtime cleanup")
 	if owner.Ready() {
 		t.Fatal("owner rearmed after Close began")
 	}
@@ -572,21 +499,15 @@ func TestPreparedAudioTakePreservesReceiverReadiness(t *testing.T) {
 			},
 		}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { closePreparedAudio(t, owner) })
-	if err := owner.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, owner.Start())
 	waitPreparedAudio(t, owner.Ready)
 	if calls.Load() != 0 {
 		t.Fatal("background preparation waited for target before session")
 	}
 	resources, err := owner.Prepare(context.Background(), preparedAudioToken(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if resources.WaitReceiver == nil {
 		t.Fatal("resource transfer dropped receiver gate")
 	}
@@ -599,12 +520,8 @@ func TestPreparedAudioTakePreservesReceiverReadiness(t *testing.T) {
 	if err := resources.WatchReceiver(context.Background()); !errors.Is(err, watchFault) || watchCalls.Load() != 1 {
 		t.Fatalf("receiver watcher changed: %v", err)
 	}
-	if err := resources.Source.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := resources.Sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, resources.Source.Close())
+	testutil.NoError(t, resources.Sink.Close())
 }
 
 func TestPreparedAudioLeasePreservesLiveSourceHealth(t *testing.T) {
@@ -612,17 +529,13 @@ func TestPreparedAudioLeasePreservesLiveSourceHealth(t *testing.T) {
 	owner, err := newPreparedAudioOwner(func(context.Context) (audiosession.Resources, error) {
 		return audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err = owner.Start(); err != nil {
 		t.Fatal(err)
 	}
 	waitPreparedAudio(t, owner.Ready)
 	resources, err := owner.Take(preparedAudioToken(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() { resources.Source.Close(); resources.Sink.Close(); closePreparedAudio(t, owner) }()
 	health, ok := resources.Source.(interface{ Err() error })
 	if !ok {
@@ -649,17 +562,11 @@ func TestPreparedAudioLeaseRecordsSourceReadFailure(t *testing.T) {
 	owner, err := newPreparedAudioOwner(func(context.Context) (audiosession.Resources, error) {
 		return audiosession.Resources{Source: source, Sink: sink, SampleRate: 16000}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, owner.Start())
 	waitPreparedAudio(t, owner.Ready)
 	resources, err := owner.Take(preparedAudioToken(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() {
 		_ = resources.Source.Close()
 		_ = resources.Sink.Close()

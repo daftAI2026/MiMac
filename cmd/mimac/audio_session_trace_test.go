@@ -18,6 +18,7 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictation"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestAudioTraceRecordRedactsTargetPayload(t *testing.T) {
@@ -232,11 +233,9 @@ func TestVoicePromptShortcutStartsDiscoveryBeforeSynchronousReceipt(t *testing.T
 	var discovered bridge.SessionToken
 	d.afterVoiceShortcut = func(token bridge.SessionToken) { discovered = token }
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var traced bool
-	if err := d.stepWithAudioTrace(bridge.VoiceBegan(press), func(_, _, id uint64, event string, err error) {
+	testutil.NoError(t, d.stepWithAudioTrace(bridge.VoiceBegan(press), func(_, _, id uint64, event string, err error) {
 		if event != "shortcut_down" || err != nil {
 			return
 		}
@@ -244,9 +243,7 @@ func TestVoicePromptShortcutStartsDiscoveryBeforeSynchronousReceipt(t *testing.T
 		if discovered == (bridge.SessionToken{}) || discovered.ID() != id {
 			t.Errorf("shortcut receipt ran before discovery was scheduled for session %d", id)
 		}
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	if !traced {
 		t.Fatal("missing shortcut receipt")
 	}
@@ -259,23 +256,15 @@ func TestReceiverStoppedShortcutReceiptUsesExactEventToken(t *testing.T) {
 	var traces []capturedShortcutTrace
 
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stepWithShortcutTrace(d, bridge.VoiceBegan(press), &traces); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.VoiceBegan(press), &traces))
 	token := d.core.Snapshot().Session.Token
-	if err := stepWithShortcutTrace(d, bridge.SourcePrepared(token, "first-source"), &traces); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.SourcePrepared(token, "first-source"), &traces))
 	if got := len(audio.effects); got != 2 {
 		t.Fatalf("prepare/open effects = %d, want 2", got)
 	}
 
-	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces))
 	if len(keys.batches) != 2 || !reflect.DeepEqual(keys.batches[1], []bridge.Effect{bridge.KeyUpEffect{Key: "RightCommand"}}) {
 		t.Fatalf("receiver stop key batches = %#v, want one KeyUp", keys.batches)
 	}
@@ -287,58 +276,36 @@ func TestReceiverStoppedShortcutReceiptUsesExactEventToken(t *testing.T) {
 	}
 
 	traceCount, keyBatchCount := len(traces), len(keys.batches)
-	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces))
 	if len(traces) != traceCount || len(keys.batches) != keyBatchCount {
 		t.Fatalf("duplicate ReceiverStopped produced receipt/key output: traces=%d keys=%d", len(traces), len(keys.batches))
 	}
 
-	if err := stepWithShortcutTrace(d, bridge.VoiceEnded(press), &traces); err != nil {
-		t.Fatal(err)
-	}
-	if err := stepWithShortcutTrace(d, bridge.SourceFailed(token), &traces); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.VoiceEnded(press), &traces))
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.SourceFailed(token), &traces))
 	secondPress, err := bridge.NewPressToken(device, "voice", 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stepWithShortcutTrace(d, bridge.VoiceBegan(secondPress), &traces); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.VoiceBegan(secondPress), &traces))
 	secondToken := d.core.Snapshot().Session.Token
-	if err := stepWithShortcutTrace(d, bridge.SourcePrepared(secondToken, "second-source"), &traces); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.SourcePrepared(secondToken, "second-source"), &traces))
 	traceCount, keyBatchCount = len(traces), len(keys.batches)
-	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces))
 	if len(traces) != traceCount || len(keys.batches) != keyBatchCount {
 		t.Fatalf("stale ReceiverStopped affected current session: traces=%d keys=%d", len(traces), len(keys.batches))
 	}
 	if state := d.core.Snapshot(); !state.HasSession || state.Session.Token != secondToken || len(state.HeldKeys) != 1 {
 		t.Fatalf("stale ReceiverStopped changed current owner: %+v", state)
 	}
-	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(secondToken), &traces); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.ReceiverStopped(secondToken), &traces))
 	if got := traces[len(traces)-1]; got.event != "shortcut_up" || got.session != secondToken.ID() || got.generation != secondToken.Device().Generation() {
 		t.Fatalf("current receiver-stop receipt = %+v, want current exact token", got)
 	}
 
 	ordinaryPress, err := bridge.NewPressToken(device, "ordinary", 3)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	traceCount = len(traces)
-	if err := stepWithShortcutTrace(d, bridge.OrdinaryBegan(ordinaryPress, "A"), &traces); err != nil {
-		t.Fatal(err)
-	}
-	if err := stepWithShortcutTrace(d, bridge.OrdinaryEnded(ordinaryPress), &traces); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.OrdinaryBegan(ordinaryPress, "A"), &traces))
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.OrdinaryEnded(ordinaryPress), &traces))
 	if len(traces) != traceCount {
 		t.Fatalf("ordinary key generated voice shortcut receipt: %+v", traces[traceCount:])
 	}
@@ -350,16 +317,10 @@ func TestReceiverStoppedShortcutReceiptKeepsNativeSubmitFailure(t *testing.T) {
 	var traces []capturedShortcutTrace
 
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stepWithShortcutTrace(d, bridge.VoiceBegan(press), &traces); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.VoiceBegan(press), &traces))
 	token := d.core.Snapshot().Session.Token
-	if err := stepWithShortcutTrace(d, bridge.SourcePrepared(token, "source"), &traces); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, stepWithShortcutTrace(d, bridge.SourcePrepared(token, "source"), &traces))
 	nativeErr := errors.New("private keyboard submission detail")
 	keys.failAt = map[int]error{2: nativeErr}
 	if err := stepWithShortcutTrace(d, bridge.ReceiverStopped(token), &traces); !errors.Is(err, nativeErr) {

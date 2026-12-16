@@ -44,14 +44,6 @@ func (e *audioSetupFailure) Error() string    { return e.message }
 func (e *audioSetupFailure) Unwrap() error    { return e.cause }
 func (e *audioSetupFailure) NextStep() string { return e.nextStep }
 
-func audioSetupNextStep(err error) string {
-	var setupErr *audioSetupFailure
-	if errors.As(err, &setupErr) {
-		return setupErr.nextStep
-	}
-	return "请稍后重试"
-}
-
 func newAudioComponentInspector() (audioComponentInspector, error) {
 	return audioroute.New()
 }
