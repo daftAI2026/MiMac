@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"runtime"
 
 	"mimac.local/mimac/internal/voicetools"
 )
@@ -38,43 +37,23 @@ var microphoneSelectionField = fieldSpec{name: "selectedMicrophoneId", plistType
 var errShortcutFieldType = errors.New("doubao config: shortcut field type unsupported")
 var errMicrophoneFieldType = errors.New("doubao config: selectedMicrophoneId must be a string or null")
 
+// LocateApplication finds the exact Doubao input method bundle without reading
+// its user configuration or starting the application.
+func LocateApplication(ctx context.Context, locator voicetools.Locator) (voicetools.Bundle, voicetools.State, error) {
+	return locator.LocateApplication(ctx, locator.InputMethodDirs, bundleIdentifier, bundleName)
+}
+
 // Discover verifies application identity and the actual MMKV schema. Release
 // versions are diagnostic metadata; unknown shortcut tuples stay non-executable.
 // It never consults plist fallbacks or bundled defaults.
 func Discover(ctx context.Context, locator voicetools.Locator) voicetools.Snapshot {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	result := voicetools.Snapshot{State: voicetools.ReadError, Source: "discovery"}
-	if err := ctx.Err(); err != nil {
-		result.Source = "cancelled"
+	ctx, result, _, ready := locator.BeginApplicationDiscovery(
+		ctx, "macOS input method bundle metadata is required", LocateApplication,
+		"Doubao bundle metadata could not be read", "DoubaoIme.app bundle identity",
+	)
+	if !ready {
 		return result
 	}
-	if runtime.GOOS != "darwin" {
-		result.State = voicetools.Unsupported
-		result.Source = "macOS input method bundle metadata is required"
-		return result
-	}
-	if locator.Home == "" {
-		result.Source = "home directory unavailable"
-		return result
-	}
-
-	bundle, state, err := LocateApplication(ctx, locator)
-	if err != nil {
-		result.State = state
-		result.AppPath = bundle.Path
-		result.Source = "Doubao bundle metadata could not be read"
-		return result
-	}
-	if state != voicetools.Ready {
-		result.State = state
-		result.AppPath = bundle.Path
-		result.Source = "DoubaoIme.app bundle identity"
-		return result
-	}
-	result.AppPath = bundle.Path
-	result.Version = formatBundleVersion(bundle.Version, bundle.Build)
 
 	settingsPath := doubaoMMKVPath(locator.Home)
 	result.SettingsPath = settingsPath
@@ -138,11 +117,4 @@ func settingsErrorState(err error) voicetools.State {
 		return voicetools.Unsupported
 	}
 	return voicetools.ReadError
-}
-
-func formatBundleVersion(version, build string) string {
-	if build == "" || build == version {
-		return version
-	}
-	return version + " (" + build + ")"
 }

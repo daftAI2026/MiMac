@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"howett.net/plist"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -38,9 +39,7 @@ func TestDecodeStoreReturnsOnlyAllowlistedRawCandidates(t *testing.T) {
 	})
 
 	candidate, err := decodeStore(metadata, data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if candidate.MMKVVersion != 3 || len(candidate.Fields) != len(allowlistedFields) {
 		t.Fatalf("candidate metadata = %#v", candidate)
 	}
@@ -58,9 +57,7 @@ func TestDecodeStoreReturnsOnlyAllowlistedRawCandidates(t *testing.T) {
 	}
 
 	encoded, err := json.Marshal(candidate)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(encoded), "PRIVATE_SENTINEL") || strings.Contains(string(encoded), "unrelated.private.setting") {
 		t.Fatalf("non-allowlisted data escaped: %s", encoded)
 	}
@@ -80,13 +77,9 @@ func TestPreferredMicrophoneUIDPreservesMissingAndPresentEmpty(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			metadata, data := makeStoreFixture(test.entries)
 			candidate, err := decodeStore(metadata, data)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			uid, err := candidate.PreferredMicrophoneUID()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if test.wantNil {
 				if uid != nil {
 					t.Fatalf("UID = %#v, want nil for missing key", *uid)
@@ -122,9 +115,7 @@ func TestDecodeStoreUsesLastValueAndHonorsTombstones(t *testing.T) {
 	})
 
 	candidate, err := decodeStore(metadata, data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	assertFieldJSON(t, candidate, "voicePTTShortcut_keyCodes", "[22]")
 	assertFieldMissing(t, candidate, "voiceToggleShortcut_tapCount")
 	assertFieldMissing(t, candidate, voiceShortcutGlobalEnabledField)
@@ -211,9 +202,7 @@ func TestDecodeStoreRejectsMalformedRecordsAndAllowlistedValues(t *testing.T) {
 	for _, value := range [][]byte{{0x03, 'u'}, {0x01, 0xff}} {
 		metadata, data = makeStoreFixture([]testEntry{{key: preferredMicrophoneUIDField, value: value}})
 		candidate, err := decodeStore(metadata, data)
-		if err != nil {
-			t.Fatalf("malformed optional microphone value interrupted shortcut decode: %v", err)
-		}
+		testutil.NoError(t, err, "malformed optional microphone value interrupted shortcut decode")
 		if _, err := candidate.PreferredMicrophoneUID(); !errors.Is(err, ErrMalformedValue) {
 			t.Fatalf("malformed optional microphone value accessor error = %v", err)
 		}
@@ -231,9 +220,7 @@ func TestMalformedPreferredMicrophoneUIDDoesNotChangeShortcutScope(t *testing.T)
 		{key: preferredMicrophoneUIDField, value: []byte{0x01, 0xff}},
 	})
 	candidate, err := decodeStore(metadata, data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if scope := shortcutScope(candidate); scope != "global" {
 		t.Fatalf("shortcut scope = %q, want observed default global despite invalid microphone preference", scope)
 	}
@@ -273,31 +260,21 @@ func TestReadStoreReadsStableSyntheticSnapshot(t *testing.T) {
 	metadata, data := makeStoreFixture([]testEntry{{key: "voicePTTShortcut_keyCodes", value: mmkvStringValue("[5]")}})
 	directory := t.TempDir()
 	dataPath := filepath.Join(directory, storeName)
-	if err := os.WriteFile(dataPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dataPath+".crc", metadata, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(dataPath, data, 0o600))
+	testutil.NoError(t, os.WriteFile(dataPath+".crc", metadata, 0o600))
 	candidate, err := readStore(context.Background(), dataPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	assertFieldJSON(t, candidate, "voicePTTShortcut_keyCodes", "[5]")
 }
 
 func TestBundleIdentityMatchesAcrossReleases(t *testing.T) {
 	bundlePath := filepath.Join(t.TempDir(), bundleName)
 	infoPath := filepath.Join(bundlePath, "Contents", "Info.plist")
-	if err := os.MkdirAll(filepath.Dir(infoPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(infoPath), 0o700))
 	writeBundleInfo(t, infoPath, bundleIdentifier, fixtureBundleShortVersion, fixtureBundleBuildVersion)
 
 	bundle, state, err := voicetools.FindBundle(context.Background(), []string{bundlePath}, bundleIdentifier)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if state != voicetools.Ready || !matchesBundleIdentity(bundle) {
 		t.Fatalf("future release with matching identity rejected: state=%q bundle=%#v", state, bundle)
 	}
@@ -392,10 +369,6 @@ func writeBundleInfo(t *testing.T, path, identifier, version, build string) {
 		"CFBundleShortVersionString": version,
 		"CFBundleVersion":            build,
 	}, plist.XMLFormat)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, encoded, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(path, encoded, 0o600))
 }

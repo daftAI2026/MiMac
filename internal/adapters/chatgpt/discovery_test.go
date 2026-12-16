@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -79,9 +80,7 @@ func TestParseKeybindingsDoesNotExposeGlobalOrUnknownCommands(t *testing.T) {
 		t.Fatalf("parse = %#v/%q/default=%t, want only two app actions and default", actions, state, usedDefault)
 	}
 	encoded, err := json.Marshal(actions)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, ignored := range []string{"realtimeVoice\"", "globalDictation", "secretAction", "DROP_ME", "account"} {
 		if strings.Contains(string(encoded), ignored) {
 			t.Fatalf("allowlist output contains ignored value %q: %s", ignored, encoded)
@@ -112,9 +111,7 @@ func TestParseKeybindingsIgnoresUnknownFieldsButValidatesRows(t *testing.T) {
 		t.Fatalf("parse state/default = %q/%t, want ready/no default", state, usedDefault)
 	}
 	encoded, err := json.Marshal(actions)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(encoded), "DROP_ME") || strings.Contains(string(encoded), "unknown") {
 		t.Fatalf("unknown row field escaped allowlist: %s", encoded)
 	}

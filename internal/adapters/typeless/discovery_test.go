@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -42,13 +43,12 @@ func TestDiscoverFindsConfigMissingForFutureReleaseApp(t *testing.T) {
 	}
 }
 
-func TestDiscoverReadsOnlyKnownActionsForFutureReleaseWithoutDefaults(t *testing.T) {
+func configuredTypelessFixture(t testing.TB) (voicetools.Locator, string) {
+	t.Helper()
 	requireDarwin(t)
 	locator, appPath := typelessFixtureLocator(t, "now.typeless.desktop")
 	settingsPath := filepath.Join(locator.Home, typelessSettingsRelative)
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(settingsPath), 0o700))
 	data := []byte("{\"featureShortcutBindings\":{" +
 		"\"dictationMode\":[\"Ctrl+K\",\"Fn\"]," +
 		"\"askAnythingMode\":[\"Ctrl+Space\"]," +
@@ -56,9 +56,24 @@ func TestDiscoverReadsOnlyKnownActionsForFutureReleaseWithoutDefaults(t *testing
 		"\"pasteLastTranscript\":[\"Ctrl+Cmd+V\"]," +
 		"\"privateFutureAction\":[\"LEAK_ME\"]}," +
 		"\"apiKey\":\"LEAK_ME\",\"history\":[\"LEAK_ME\"]}")
-	if err := os.WriteFile(settingsPath, data, 0o600); err != nil {
-		t.Fatal(err)
+	testutil.NoError(t, os.WriteFile(settingsPath, data, 0o600))
+	return locator, appPath
+}
+
+func BenchmarkDiscoverConfiguredTool(b *testing.B) {
+	locator, appPath := configuredTypelessFixture(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		got := Discover(context.Background(), locator)
+		if got.State != voicetools.Ready || got.AppPath != appPath || len(got.Actions) != 3 ||
+			got.Actions[0].ID != "dictationMode" || got.Actions[0].Candidates[0].Shortcut != "Control+K" {
+			b.Fatalf("unexpected discovery = %#v", got)
+		}
 	}
+}
+
+func TestDiscoverReadsOnlyKnownActionsForFutureReleaseWithoutDefaults(t *testing.T) {
+	locator, appPath := configuredTypelessFixture(t)
 
 	got := Discover(context.Background(), locator)
 	if got.State != voicetools.Ready || got.AppPath != appPath {
@@ -97,15 +112,13 @@ func TestDiscoverRejectsWrongBundleIdentity(t *testing.T) {
 	}
 }
 
-func typelessFixtureLocator(t *testing.T, identifier string) (voicetools.Locator, string) {
+func typelessFixtureLocator(t testing.TB, identifier string) (voicetools.Locator, string) {
 	t.Helper()
 	home := t.TempDir()
 	apps := filepath.Join(home, "Applications")
 	appPath := filepath.Join(apps, "Typeless.app")
 	infoDir := filepath.Join(appPath, "Contents")
-	if err := os.MkdirAll(infoDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(infoDir, 0o700))
 	plist := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
 		"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" +
 		"<plist version=\"1.0\"><dict>" +
@@ -113,25 +126,21 @@ func typelessFixtureLocator(t *testing.T, identifier string) (voicetools.Locator
 		"<key>CFBundleShortVersionString</key><string>" + fixtureBundleShortVersion + "</string>" +
 		"<key>CFBundleVersion</key><string>" + fixtureBundleBuildVersion + "</string>" +
 		"</dict></plist>"
-	if err := os.WriteFile(filepath.Join(infoDir, "Info.plist"), []byte(plist), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(infoDir, "Info.plist"), []byte(plist), 0o600))
 	return voicetools.Locator{Home: home, ApplicationDirs: []string{apps}}, appPath
 }
 
-func requireDarwin(t *testing.T) {
+func requireDarwin(t testing.TB) {
 	t.Helper()
 	if runtime.GOOS != "darwin" {
-		t.Skip("bundle inspection uses the macOS plutil executable")
+		t.Skip("bundle inspection requires macOS")
 	}
 }
 
 func mustJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	data, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return data
 }
 

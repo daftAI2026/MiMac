@@ -11,14 +11,14 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func writeFixture(t *testing.T, contents []byte) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "app-settings.json")
-	if err := os.WriteFile(path, contents, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, contents, 0o600))
 	return path
 }
 
@@ -39,9 +39,7 @@ func requireReadError(t *testing.T, err error, code ErrorCode, status Status) {
 func TestReadMissingAndNullDoNotSubstituteDefaults(t *testing.T) {
 	missingPath := writeFixture(t, []byte(`{}`))
 	missing, err := ReadFile(missingPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if missing.FeatureShortcutBindings.Status != StatusMissing ||
 		missing.FeatureShortcutBindings.DictationMode.Status != StatusMissing ||
 		missing.FeatureShortcutBindings.AskAnythingMode.Status != StatusMissing ||
@@ -55,9 +53,7 @@ func TestReadMissingAndNullDoNotSubstituteDefaults(t *testing.T) {
 
 	nullPath := writeFixture(t, []byte(`{"featureShortcutBindings":null,"selectedMicrophoneDevice":null}`))
 	null, err := ReadFile(nullPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if null.FeatureShortcutBindings.Status != StatusNull || null.FeatureShortcutBindings.DictationMode.Status != StatusUnknown {
 		t.Fatalf("null shortcut settings were conflated with missing/default: %#v", null.FeatureShortcutBindings)
 	}
@@ -85,15 +81,11 @@ func TestReadPreservesMultipleShortcutStringsAndOnlyKnownFields(t *testing.T) {
 	}`)
 	path := writeFixture(t, fixture)
 	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	beforeHash := sha256.Sum256(before)
 
 	snapshot, err := ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	shortcuts := snapshot.FeatureShortcutBindings
 	if shortcuts.Status != StatusPresent || shortcuts.DictationMode.Status != StatusPresent {
 		t.Fatalf("dictation shortcut status = %#v", shortcuts)
@@ -115,9 +107,7 @@ func TestReadPreservesMultipleShortcutStringsAndOnlyKnownFields(t *testing.T) {
 	}
 
 	output, err := json.Marshal(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, secret := range []string{
 		"UNKNOWN_NESTED_SECRET",
 		"UNKNOWN_DEVICE_LABEL_SECRET",
@@ -134,9 +124,7 @@ func TestReadPreservesMultipleShortcutStringsAndOnlyKnownFields(t *testing.T) {
 	}
 
 	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if afterHash := sha256.Sum256(after); afterHash != beforeHash {
 		t.Fatal("read changed the fixture file")
 	}
@@ -153,9 +141,7 @@ func TestReadKnownFieldTypeErrorsAreContained(t *testing.T) {
 		"selectedMicrophoneDevice": {"deviceId": 42, "private": "TYPE_ERROR_SECRET"}
 	}`))
 	snapshot, err := ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	shortcuts := snapshot.FeatureShortcutBindings
 	if shortcuts.Status != StatusPresent || shortcuts.DictationMode.Status != StatusMalformed || shortcuts.AskAnythingMode.Status != StatusMalformed {
 		t.Fatalf("wrong shortcut types were not marked malformed: %#v", shortcuts)
@@ -174,9 +160,7 @@ func TestReadKnownFieldTypeErrorsAreContained(t *testing.T) {
 func TestNullShortcutItemIsMalformed(t *testing.T) {
 	path := writeFixture(t, []byte(`{"featureShortcutBindings":{"dictationMode":["Fn",null]}}`))
 	snapshot, err := ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	action := snapshot.FeatureShortcutBindings.DictationMode
 	if action.Status != StatusMalformed {
 		t.Fatalf("shortcut array containing null status = %q, want malformed", action.Status)
@@ -188,9 +172,7 @@ func TestNullShortcutItemIsMalformed(t *testing.T) {
 
 func TestReadFIFOWithoutWriterReturnsUnsupported(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app-settings.fifo")
-	if err := syscall.Mkfifo(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, syscall.Mkfifo(path, 0o600))
 
 	result := make(chan error, 1)
 	go func() {

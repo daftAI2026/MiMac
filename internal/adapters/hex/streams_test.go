@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 const testOwnerToken = "hex_abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
@@ -72,15 +74,11 @@ func TestStreamSendsPCMReadsPartialsAndReturnsFinal(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := clientForServer(server)
 	stream, err := client.CreateStream(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if stream.ID() != 9 || !stream.Partials() {
 		t.Fatalf("stream id/partials = %d/%t", stream.ID(), stream.Partials())
 	}
-	if err := stream.WritePCM(context.Background(), []int16{0x1234, -2}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, stream.WritePCM(context.Background(), []int16{0x1234, -2}))
 	mu.Lock()
 	if got := string(gotAudio); got != string([]byte{0x34, 0x12, 0xfe, 0xff}) {
 		mu.Unlock()
@@ -108,9 +106,7 @@ func TestStreamSendsPCMReadsPartialsAndReturnsFinal(t *testing.T) {
 				seenFinal = event.Text == "hello there"
 			}
 		case err := <-eventErr:
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			readComplete = true
 		case <-deadline:
 			t.Fatal("timed out waiting for SSE events")
@@ -119,9 +115,7 @@ func TestStreamSendsPCMReadsPartialsAndReturnsFinal(t *testing.T) {
 	if !readComplete {
 		select {
 		case err := <-eventErr:
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 		case <-deadline:
 			t.Fatal("timed out waiting for SSE reader completion")
 		}
@@ -159,12 +153,8 @@ func TestStreamCancelSendsBothAuthenticationTokens(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	stream, err := clientForServer(server).CreateStream(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Cancel(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, stream.Cancel(context.Background()))
 	if !create || !cancel {
 		t.Fatalf("create/cancel auth flow = %t/%t", create, cancel)
 	}
@@ -188,9 +178,7 @@ func TestFinishTimeoutIsDistinguishedForSSEContinuation(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	stream, err := clientForServer(server).CreateStream(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := stream.Finish(context.Background()); !errors.Is(err, ErrFinishTimeout) {
 		t.Fatalf("finish error = %v", err)
 	}

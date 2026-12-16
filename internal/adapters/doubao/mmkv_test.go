@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"howett.net/plist"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -32,13 +33,9 @@ func TestReadDoubaoMMKVRejectsBadCRC(t *testing.T) {
 
 	metadataPath := path + ".crc"
 	metadata, err := os.ReadFile(metadataPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	metadata[0] ^= 0xff
-	if err := os.WriteFile(metadataPath, metadata, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(metadataPath, metadata, 0o600))
 
 	if _, err := readDoubaoMMKV(context.Background(), path); !errorsIsUnsupported(err) {
 		t.Fatalf("bad CRC error = %v, want unsupported file", err)
@@ -64,9 +61,7 @@ func TestReadDoubaoMMKVLastDuplicateDValueWins(t *testing.T) {
 	})
 
 	got, err := readDoubaoMMKV(context.Background(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !got.valuePresent || got.strings["asrShortcutKeyDisplay"] != "last" {
 		t.Fatalf("last d record did not win: %#v", got)
 	}
@@ -91,9 +86,7 @@ func TestReadDoubaoMMKVReadsRecordsAppendedAfterOriginalLengthPrefix(t *testing.
 	writeMMKVRawFixture(t, path, data)
 
 	got, err := readDoubaoMMKV(context.Background(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got.strings["asrShortcutKeyDisplay"] != "after" {
 		t.Fatalf("appended last record was not read: %#v", got)
 	}
@@ -107,9 +100,7 @@ func TestReadDoubaoMMKVTombstoneClearsEarlierDValue(t *testing.T) {
 	})
 
 	got, err := readDoubaoMMKV(context.Background(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got.valuePresent || len(got.values) != 0 || len(got.strings) != 0 {
 		t.Fatalf("empty last value must act as a tombstone: %#v", got)
 	}
@@ -130,9 +121,7 @@ func TestParseDoubaoShortcutArchiveDoesNotReturnUnknownFields(t *testing.T) {
 		"privateField":          "ARCHIVE_SECRET_SENTINEL",
 	})
 	values, displays, err := parseDoubaoShortcutArchive(archive)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(values) != 1 || len(displays) != 1 || values["asrShortcutKeyDisplay"] == nil {
 		t.Fatalf("parsed values = %#v, displays = %#v", values, displays)
 	}
@@ -140,9 +129,7 @@ func TestParseDoubaoShortcutArchiveDoesNotReturnUnknownFields(t *testing.T) {
 		Values   map[string]json.RawMessage
 		Displays map[string]string
 	}{Values: values, Displays: displays})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(encoded), "ARCHIVE_SECRET_SENTINEL") || strings.Contains(string(encoded), "privateField") {
 		t.Fatalf("unknown archive data escaped allowlist: %s", encoded)
 	}
@@ -175,9 +162,7 @@ func TestReadDoubaoMMKVRequiresDirectBinaryPlistValue(t *testing.T) {
 	writeMMKVFixture(t, path, []mmkvEntry{{key: []byte("d"), value: archive}})
 
 	got, err := readDoubaoMMKV(context.Background(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !got.valuePresent || got.strings["asrShortcutKeyDisplay"] != "direct" {
 		t.Fatalf("direct bplist value was not parsed: %#v", got)
 	}
@@ -188,9 +173,7 @@ func TestParseDoubaoShortcutArchiveSupportsUIDArrayContainers(t *testing.T) {
 		"asrShortcutKeyDisplay": "Control+K",
 	})
 	values, displays, err := parseDoubaoShortcutArchive(archive)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(values) != 1 || displays["asrShortcutKeyDisplay"] != "Control+K" {
 		t.Fatalf("UID array container was not parsed: values=%#v displays=%#v", values, displays)
 	}
@@ -204,15 +187,9 @@ func writeMMKVFixture(t *testing.T, path string, entries []mmkvEntry) {
 func writeMMKVRawFixture(t *testing.T, path string, payload []byte) {
 	t.Helper()
 	fixture := makeMMKVFixture(payload)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, fixture.data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path+".crc", fixture.metadata, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	testutil.NoError(t, os.WriteFile(path, fixture.data, 0o600))
+	testutil.NoError(t, os.WriteFile(path+".crc", fixture.metadata, 0o600))
 }
 
 type mmkvFixture struct {
@@ -320,9 +297,7 @@ func makeKeyedArchiveFixture(t *testing.T, fields map[string]interface{}, uidArr
 		"$objects":  objects,
 	}
 	encoded, err := plist.Marshal(archive, plist.BinaryFormat)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return encoded
 }
 

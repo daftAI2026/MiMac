@@ -7,7 +7,9 @@ import (
 	"errors"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -194,3 +196,42 @@ func appDiscoveryString(value string) objc.ID {
 func appDiscoverySel(name string) objc.SEL { return objc.RegisterName(name) }
 
 var errApplicationDiscoveryAPI = errors.New("voicetools: macOS application discovery API unavailable")
+
+// Use Foundation's property list parser for both binary and XML. Only copy
+// the three strings out of the autorelease pool. Other types use plutil.
+func bundleStrings(data []byte) (Bundle, bool) {
+	if len(data) == 0 || loadApplicationDiscoveryAPI() != nil {
+		return Bundle{}, false
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(appDiscoverySel("new"))
+	if pool == 0 {
+		return Bundle{}, false
+	}
+	defer pool.Send(appDiscoverySel("drain"))
+	raw := objc.ID(objc.GetClass("NSData")).Send(appDiscoverySel("dataWithBytes:length:"), unsafe.SliceData(data), uintptr(len(data)))
+	runtime.KeepAlive(data)
+	if raw == 0 {
+		return Bundle{}, false
+	}
+	dict := objc.ID(objc.GetClass("NSPropertyListSerialization")).Send(appDiscoverySel("propertyListWithData:options:format:error:"), raw, uintptr(0), uintptr(0), uintptr(0))
+	isKind := appDiscoverySel("isKindOfClass:")
+	if dict == 0 || !objc.Send[bool](dict, isKind, objc.GetClass("NSDictionary")) {
+		return Bundle{}, false
+	}
+	field := func(key string) string {
+		v := dict.Send(appDiscoverySel("objectForKey:"), appDiscoveryString(key))
+		if v == 0 || !objc.Send[bool](v, isKind, objc.GetClass("NSString")) {
+			return ""
+		}
+		value, ok := applicationNSString(v)
+		// plutil raw includes a trailing newline in its 256-byte output budget.
+		if !ok || len(value) >= 256 || !utf8.ValidString(value) {
+			return ""
+		}
+		return strings.TrimSpace(value)
+	}
+	b := Bundle{Identifier: field("CFBundleIdentifier"), Version: field("CFBundleShortVersionString"), Build: field("CFBundleVersion")}
+	return b, b.Identifier != "" && b.Version != "" && b.Build != ""
+}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -45,9 +46,7 @@ func TestDiscoverUsesDefaultsForFutureReleaseWhenKeymapIsMissing(t *testing.T) {
 
 func TestDiscoverForFutureReleaseReadsAllowlistedKeymapRowsOnly(t *testing.T) {
 	locator, appPath := chatGPTFixtureLocator(t, bundleIdentifier)
-	if err := os.MkdirAll(filepath.Join(locator.Home, ".codex"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(locator.Home, ".codex"), 0o700))
 	data := []byte("[" +
 		"{\"command\":\"composer.startVoiceMode\",\"key\":\"Ctrl+K\"}," +
 		"{\"command\":\"composer.startVoiceMode\",\"key\":\"Control+Shift+V\"}," +
@@ -55,9 +54,7 @@ func TestDiscoverForFutureReleaseReadsAllowlistedKeymapRowsOnly(t *testing.T) {
 		"{\"command\":\"realtimeVoice\",\"key\":\"Ctrl+G\",\"private\":\"DROP_ME\"}," +
 		"{\"command\":\"globalDictationHold\",\"key\":\"Fn\"}," +
 		"{\"command\":\"unrelatedCommand\",\"key\":\"DROP_ME\",\"token\":\"DROP_ME\"}]")
-	if err := os.WriteFile(filepath.Join(filepath.Join(locator.Home, ".codex"), "keybindings.json"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(filepath.Join(locator.Home, ".codex"), "keybindings.json"), data, 0o600))
 
 	got := discoverFixture(context.Background(), locator)
 	if got.State != voicetools.Ready || got.AppPath != appPath || len(got.Actions) != 2 {
@@ -79,12 +76,8 @@ func TestDiscoverForFutureReleaseReadsAllowlistedKeymapRowsOnly(t *testing.T) {
 
 func TestDiscoverDoesNotUseDefaultsForMalformedKeymap(t *testing.T) {
 	locator, _ := chatGPTFixtureLocator(t, bundleIdentifier)
-	if err := os.MkdirAll(filepath.Join(locator.Home, ".codex"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(filepath.Join(locator.Home, ".codex"), "keybindings.json"), []byte(`[{"command":"composer.startVoiceMode","key":42}]`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Join(locator.Home, ".codex"), 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(filepath.Join(locator.Home, ".codex"), "keybindings.json"), []byte(`[{"command":"composer.startVoiceMode","key":42}]`), 0o600))
 
 	got := discoverFixture(context.Background(), locator)
 	if got.State != voicetools.Unsupported || len(got.Actions) != 0 || got.Source == "" {
@@ -103,9 +96,7 @@ func TestDiscoverRejectsWrongBundleIdentity(t *testing.T) {
 func TestDiscoverFindsChatGPTInUserApplications(t *testing.T) {
 	locator, legacyPath := chatGPTFixtureLocator(t, bundleIdentifier)
 	appPath := filepath.Join(locator.Home, "Applications", "ChatGPT.app")
-	if err := os.Rename(legacyPath, appPath); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Rename(legacyPath, appPath))
 	got := discoverFixture(context.Background(), locator)
 	if got.State != voicetools.Ready || got.AppPath != appPath {
 		t.Fatalf("missed ChatGPT in user Applications: %+v", got)
@@ -118,9 +109,7 @@ func chatGPTFixtureLocator(t *testing.T, identifier string) (voicetools.Locator,
 	apps := filepath.Join(home, "Applications")
 	appPath := filepath.Join(apps, "Codex.app")
 	infoDir := filepath.Join(appPath, "Contents")
-	if err := os.MkdirAll(infoDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(infoDir, 0o700))
 	plist := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
 		"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" +
 		"<plist version=\"1.0\"><dict>" +
@@ -128,9 +117,7 @@ func chatGPTFixtureLocator(t *testing.T, identifier string) (voicetools.Locator,
 		"<key>CFBundleShortVersionString</key><string>" + fixtureBundleShortVersion + "</string>" +
 		"<key>CFBundleVersion</key><string>" + fixtureBundleBuildVersion + "</string>" +
 		"</dict></plist>"
-	if err := os.WriteFile(filepath.Join(infoDir, "Info.plist"), []byte(plist), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(infoDir, "Info.plist"), []byte(plist), 0o600))
 	return voicetools.Locator{
 		Home:            home,
 		ApplicationDirs: []string{apps},
@@ -178,9 +165,7 @@ func TestDiscoverUsesTargetDirectoryInsteadOfHostEnvironment(t *testing.T) {
 	t.Setenv("CODEX_HOME", host)
 	for path, shortcut := range map[string]string{host: "Ctrl+H", target: "Ctrl+T"} {
 		data := []byte(`[{"command":"composer.startVoiceMode","key":"` + shortcut + `"}]`)
-		if err := os.WriteFile(filepath.Join(path, "keybindings.json"), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(path, "keybindings.json"), data, 0o600))
 	}
 	got := discover(context.Background(), locator, func(context.Context, string) (string, voicetools.State, error) {
 		return target, voicetools.Ready, nil

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -33,9 +34,7 @@ func TestDecodeConfigRetainsOnlyShortcutAndActionAllowlist(t *testing.T) {
 	}`)
 
 	got, err := decodeConfig(data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	want := Candidate{
 		ConfigVersion:    3,
 		UnifiedHotkey:    UnifiedHotkey{Keys: []string{"RCmd"}, BlockKeys: true},
@@ -46,9 +45,7 @@ func TestDecodeConfigRetainsOnlyShortcutAndActionAllowlist(t *testing.T) {
 		t.Fatalf("candidate = %#v, want %#v", got, want)
 	}
 	encoded, err := json.Marshal(got)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, excluded := range []string{"LEAK_ME", "recording_hotkey", "freemode_hotkey", "esc_cancel_enabled", "api_key", "model_provider"} {
 		if strings.Contains(string(encoded), excluded) {
 			t.Fatalf("candidate retained excluded field %q: %s", excluded, encoded)
@@ -78,9 +75,7 @@ func TestDecodeConfigRequiresVerifiedSchema(t *testing.T) {
 func TestDecodeConfigPreservesExplicitlyEmptyHotkey(t *testing.T) {
 	data := []byte(`{"config_version":3,"unified_hotkey":{"keys":[],"block_keys":false},"short_press_action":"VoiceInput","long_press_action":"VoiceAssistant"}`)
 	got, err := decodeConfig(data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got.UnifiedHotkey.Keys == nil || len(got.UnifiedHotkey.Keys) != 0 || got.UnifiedHotkey.BlockKeys {
 		t.Fatalf("explicit empty binding = %#v", got.UnifiedHotkey)
 	}
@@ -136,9 +131,7 @@ func TestReadInstalledUsesFutureReleaseBundleAndLocatorHome(t *testing.T) {
 	writeConfig(t, configPath, []byte(validConfig))
 
 	got, err := ReadInstalled(context.Background(), locator)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got.BundleIdentifier != bundleIdentifier || got.BundleVersion != fixtureBundleShortVersion || got.BundleBuild != fixtureBundleBuildVersion {
 		t.Fatalf("bundle identity and diagnostic release = %#v", got)
 	}
@@ -164,13 +157,9 @@ func TestReadInstalledRejectsWrongBundleIdentifier(t *testing.T) {
 	locator, _, appPath := shandianFixture(t, fixtureBundleShortVersion, fixtureBundleBuildVersion)
 	infoPath := filepath.Join(appPath, "Contents", "Info.plist")
 	data, err := os.ReadFile(infoPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	wrongIdentity := strings.Replace(string(data), bundleIdentifier, "wrong.identifier", 1)
-	if err := os.WriteFile(infoPath, []byte(wrongIdentity), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(infoPath, []byte(wrongIdentity), 0o600))
 	if got, err := ReadInstalled(context.Background(), locator); !errors.Is(err, ErrBundleUnavailable) || !reflect.DeepEqual(got, Candidate{}) {
 		t.Fatalf("wrong bundle identity result = %#v, %v", got, err)
 	}
@@ -196,12 +185,8 @@ func TestReadInstalledRejectsUnstableFileTypesAndOversize(t *testing.T) {
 		locator, configPath, _ := shandianFixture(t, fixtureBundleShortVersion, fixtureBundleBuildVersion)
 		target := filepath.Join(t.TempDir(), "target.json")
 		writeConfig(t, target, []byte(validConfig))
-		if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, configPath); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(configPath), 0o700))
+		testutil.NoError(t, os.Symlink(target, configPath))
 		if got, err := ReadInstalled(context.Background(), locator); !errors.Is(err, ErrUnsupportedConfig) || !reflect.DeepEqual(got, Candidate{}) {
 			t.Fatalf("symlink result = %#v, %v", got, err)
 		}
@@ -209,12 +194,8 @@ func TestReadInstalledRejectsUnstableFileTypesAndOversize(t *testing.T) {
 
 	t.Run("oversized", func(t *testing.T) {
 		locator, configPath, _ := shandianFixture(t, fixtureBundleShortVersion, fixtureBundleBuildVersion)
-		if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(configPath, make([]byte, maxConfigBytes+1), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.MkdirAll(filepath.Dir(configPath), 0o700))
+		testutil.NoError(t, os.WriteFile(configPath, make([]byte, maxConfigBytes+1), 0o600))
 		if got, err := ReadInstalled(context.Background(), locator); !errors.Is(err, ErrUnsupportedConfig) || !reflect.DeepEqual(got, Candidate{}) {
 			t.Fatalf("oversized result = %#v, %v", got, err)
 		}
@@ -242,28 +223,20 @@ func shandianFixture(t *testing.T, version, build string) (voicetools.Locator, s
 func writeBundle(t *testing.T, appPath, version, build string) {
 	t.Helper()
 	contents := filepath.Join(appPath, "Contents")
-	if err := os.MkdirAll(contents, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(contents, 0o700))
 	plist := `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>` + bundleIdentifier + `</string>
 <key>CFBundleShortVersionString</key><string>` + version + `</string>
 <key>CFBundleVersion</key><string>` + build + `</string>
 </dict></plist>`
-	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(plist), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(plist), 0o600))
 }
 
 func writeConfig(t *testing.T, path string, data []byte) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	testutil.NoError(t, os.WriteFile(path, data, 0o600))
 }
 
 func requireDarwin(t *testing.T) {

@@ -7,20 +7,18 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestDefaultLocatorOrdersUserPathsBeforeSystemPaths(t *testing.T) {
 	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	codexHome := filepath.Join(t.TempDir(), "codex-home")
 	t.Setenv("CODEX_HOME", codexHome)
 
 	locator, err := DefaultLocator()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if locator.Home != home {
 		t.Fatalf("home = %q, want %q", locator.Home, home)
 	}
@@ -52,14 +50,10 @@ func TestApplicationCandidatesAreExactShallowPaths(t *testing.T) {
 func TestReadRegularFileHonorsCancellationAndSizeBound(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "keybindings.json")
 	data := []byte("[{\"command\":\"realtimeVoice\",\"key\":\"Ctrl+K\"}]")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, data, 0o600))
 
 	got, err := ReadRegularFile(context.Background(), path, 1024)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if string(got) != string(data) {
 		t.Fatalf("read = %q, want %q", got, data)
 	}
