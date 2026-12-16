@@ -178,3 +178,35 @@ func TestAppleAssetStopCompletionWhileInactivePreservesTerminalState(t *testing.
 		t.Fatalf("inactive completion was dropped or notified UI: %+v changed=%d", tool, changed)
 	}
 }
+
+// Attempt IDs fence older discoveries. Consumption must also fence replay
+// of the exact same callback, including reentry from the UI notification.
+func TestDiscoveryCompletionSingleUse(t *testing.T) {
+	for flags := range 16 {
+		active, busy, canceled, ready := flags&1 != 0, flags&2 != 0, flags&4 != 0, flags&8 != 0
+		result := voicetools.Snapshot{State: voicetools.ReadError, Source: "accepted"}
+		if ready {
+			result.State = voicetools.Ready
+		}
+		for _, seq := range []uint64{6, 7, 8} {
+			tool := voiceTool{active: active, busy: busy, sequence: 7, cancelRequested: canceled}
+			calls := 0
+			changed := func(id uint64) {
+				calls++
+				if tool.completeAttempt(id, voicetools.Snapshot{Source: "nested"}, nil) {
+					t.Errorf("reentrant callback accepted flags=%d", flags)
+				}
+			}
+			want := busy && seq == 7
+			if tool.completeAttempt(seq, result, changed) != want {
+				t.Errorf("flags=%d seq=%d invalid first claim", flags, seq)
+			}
+			if tool.completeAttempt(seq, voicetools.Snapshot{Source: "late"}, changed) || (calls == 1) != (want && active) || calls > 1 {
+				t.Errorf("flags=%d seq=%d repeated claim or incorrect notification count %d", flags, seq, calls)
+			}
+			if want && (tool.snapshot.Source != "accepted" || tool.busy || tool.cancelRequested || tool.lastAttemptCancelled != (canceled && !ready)) {
+				t.Errorf("flags=%d settlement changed after callback", flags)
+			}
+		}
+	}
+}

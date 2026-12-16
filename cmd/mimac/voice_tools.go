@@ -354,7 +354,7 @@ func (t *voiceTool) requestCancel() bool {
 }
 
 func (t *voiceTool) completeAttempt(sequence uint64, result voicetools.Snapshot, changed func(uint64)) bool {
-	if t.sequence != sequence {
+	if !t.busy || t.sequence != sequence {
 		return false
 	}
 	wasCancelled := t.cancelRequested
