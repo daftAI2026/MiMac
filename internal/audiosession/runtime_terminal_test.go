@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 // terminalHangDrainSink models a synchronous native Drain/Stop call that does
@@ -39,21 +40,13 @@ func (s *terminalHangDrainSink) Close() error {
 func newAfterDrainCore(t *testing.T, id string) (*bridge.Core, bridge.Device) {
 	t.Helper()
 	key, err := bridge.NewKey("space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	binding, err := bridge.NewBinding(bridge.PolicyAfterDrain, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	core, err := bridge.NewCore(binding)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice(id, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{
 		bridge.DeviceConnected(device),
 		bridge.RouteAvailable(true),
@@ -93,9 +86,7 @@ func TestRuntimeDeadlineFailsOnceWhileNativeDrainIsBlocked(t *testing.T) {
 
 	core, device := newAfterDrainCore(t, "blocked-native-drain-terminal")
 	press1, token1, prepare1 := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare1); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare1))
 	prepared1 := waitCompletion(t, runtime)
 	preparedEffects := applyCompletion(t, core, prepared1)
 	if !hasAudioEffect[bridge.OpenGateEffect](preparedEffects) {
@@ -104,9 +95,7 @@ func TestRuntimeDeadlineFailsOnceWhileNativeDrainIsBlocked(t *testing.T) {
 	applySourceEffects(t, runtime, preparedEffects)
 	waitSignal(t, firstSource.readStarted)
 	ended1, err := core.Step(bridge.VoiceEnded(press1))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if hasAudioEffect[bridge.KeyUpEffect](ended1) {
 		t.Fatalf("AfterDrain released its key before a terminal completion: %#v", ended1)
 	}
@@ -143,9 +132,7 @@ func TestRuntimeDeadlineFailsOnceWhileNativeDrainIsBlocked(t *testing.T) {
 	// A fresh Core session may be queued, but its factory cannot run while the
 	// first session's synchronous native call still owns the resources.
 	_, token2, prepare2 := beginVoiceSession(t, core, device, 2)
-	if err := runtime.Submit(prepare2); err != nil {
-		t.Fatalf("queue next session behind owned resource: %v", err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare2), "queue next session behind owned resource")
 	if got := prepareCalls.Load(); got != 1 {
 		t.Fatalf("next factory ran before blocked Drain returned: calls=%d", got)
 	}
@@ -201,23 +188,17 @@ func TestRuntimeCloseWaitsForBlockedDrainWithoutReleasingOwnership(t *testing.T)
 
 	core, device := newAfterDrainCore(t, "close-waits-native-drain")
 	press, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 	waitSignal(t, source.readStarted)
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	waitSignal(t, sink.started)
 
 	cancelEffects, err := core.Step(bridge.RouteAvailable(false))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !hasAudioEffect[bridge.KeyUpEffect](cancelEffects) {
 		t.Fatalf("Core cancellation did not release its held key: %#v", cancelEffects)
 	}
@@ -242,9 +223,7 @@ func TestRuntimeCloseWaitsForBlockedDrainWithoutReleasingOwnership(t *testing.T)
 	close(drainRelease)
 	ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer cancel()
-	if err := runtime.Close(ctx); err != nil {
-		t.Fatalf("Close after native Drain returned: %v", err)
-	}
+	testutil.NoError(t, runtime.Close(ctx), "Close after native Drain returned")
 	if got := source.closeCalls.Load(); got != 1 {
 		t.Fatalf("source owner Close calls = %d, want 1", got)
 	}
@@ -271,9 +250,7 @@ func TestDrainTerminalClaimHandlesExpiredDeadlineBeforeCallbackAndRaces(t *testi
 			runtime, err := New(func(context.Context, bridge.SessionToken) (Resources, error) {
 				return Resources{}, nil
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			t.Cleanup(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 				defer cancel()

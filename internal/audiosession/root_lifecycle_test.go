@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 // A failed receiver must release the control lease even when native Read has
@@ -36,9 +37,7 @@ func TestReceiverFailureReleasesCoreBeforeIgnoredReadCancellation(t *testing.T) 
 	t.Cleanup(releaseReceiver)
 	core, device := newCoreForSessionTest(t, "root-receiver-failure-pending-read")
 	_, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	waitSignal(t, receiverEntered)
 	waitSignal(t, source.entered)
 	if len(core.Snapshot().HeldKeys) == 0 {
@@ -71,9 +70,7 @@ func TestReceiverFailureReleasesCoreBeforeIgnoredReadCancellation(t *testing.T) 
 	source.unblock()
 	ctx, done := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer done()
-	if err := r.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Close(ctx))
 	if source.closedWhileReading.Load() || source.closeCalls.Load() != 1 || sink.closeCalls.Load() != 1 || observer.clears.Load() == 0 {
 		t.Fatalf("cleanup after join: raced=%v source=%d sink=%d observer=%d",
 			source.closedWhileReading.Load(), source.closeCalls.Load(), sink.closeCalls.Load(), observer.clears.Load())

@@ -6,9 +6,11 @@ import (
 	"io"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 const tailDeadlineTestTimeout = 6 * time.Second
@@ -19,9 +21,7 @@ func TestRuntimeEOFBeforeStopReturnGetsTailDeadline(t *testing.T) {
 	runtime, core, press := startTailDeadlineSession(t, source, sink)
 
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	stopDeadline := waitTailDeadlineValue(t, source.stopStarted, "Source.Stop start")
 
@@ -35,9 +35,7 @@ func TestRuntimeEOFBeforeStopReturnGetsTailDeadline(t *testing.T) {
 	}
 
 	source.stopRelease <- struct{}{}
-	if err := waitTailDeadlineValue(t, source.stopReturned, "Source.Stop return"); err != nil {
-		t.Fatalf("Source.Stop failed: %v", err)
-	}
+	testutil.NoError(t, waitTailDeadlineValue(t, source.stopReturned, "Source.Stop return"), "Source.Stop failed")
 	drain := waitTailDeadlineValue(t, sink.drainStarted, "Sink.Drain start")
 	if !drain.hasDeadline {
 		t.Fatal("Sink.Drain received no tail deadline")
@@ -66,13 +64,9 @@ func TestRuntimeTailDrainHonorsExplicitCoreCancellation(t *testing.T) {
 	runtime, core, press := startTailDeadlineSession(t, source, sink)
 
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
-	if err := waitTailDeadlineValue(t, source.stopReturned, "Source.Stop return"); err != nil {
-		t.Fatalf("Source.Stop failed: %v", err)
-	}
+	testutil.NoError(t, waitTailDeadlineValue(t, source.stopReturned, "Source.Stop return"), "Source.Stop failed")
 	source.readRelease <- struct{}{}
 	waitTailDeadlineSignal(t, source.eofReturned, "Source.Read EOF")
 	drain := waitTailDeadlineValue(t, sink.drainStarted, "tail Sink.Drain start")
@@ -81,9 +75,7 @@ func TestRuntimeTailDrainHonorsExplicitCoreCancellation(t *testing.T) {
 	}
 
 	effects, err := core.Step(bridge.RouteAvailable(false))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, effects)
 	if drainErr := waitTailDeadlineValue(t, sink.drainReturned, "cancelled Sink.Drain"); !errors.Is(drainErr, context.Canceled) {
 		t.Fatalf("Sink.Drain after Core cancellation = %v, want context canceled", drainErr)
@@ -102,13 +94,9 @@ func TestRuntimeStopAckWithoutReaderEOFKeepsControlDeadline(t *testing.T) {
 	runtime, core, press := startTailDeadlineSession(t, source, sink)
 
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
-	if err := waitTailDeadlineValue(t, source.stopReturned, "Source.Stop ACK"); err != nil {
-		t.Fatalf("Source.Stop ACK failed: %v", err)
-	}
+	testutil.NoError(t, waitTailDeadlineValue(t, source.stopReturned, "Source.Stop ACK"), "Source.Stop ACK failed")
 
 	completion := waitTailDeadlineCompletion(t, runtime)
 	if !errors.Is(completion.Err, context.DeadlineExceeded) {
@@ -264,9 +252,7 @@ func startTailDeadlineSession(t *testing.T, source *tailDeadlineSource, sink *ta
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-tail-deadline")
 	press, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	if prepared.Err != nil {
 		t.Fatalf("prepare source: %v", prepared.Err)
@@ -315,7 +301,62 @@ func closeTailDeadlineRuntime(t *testing.T, runtime *Runtime) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), tailDeadlineTestTimeout)
 	defer cancel()
-	if err := runtime.Close(ctx); err != nil {
-		t.Fatalf("close Runtime: %v", err)
-	}
+	testutil.NoError(t, runtime.Close(ctx), "close Runtime")
+}
+
+// A retired control timer cannot fail playout. A late successful Drain
+// cannot supersede a timeout, even at the exact deadline (217c47d, 45449b0).
+func TestDrainBudgetAndTerminalOwnershipAtEveryBoundary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, rate := range []int{8000, 16000} {
+			for _, queued := range []int{0, 1, rate - 1, 2 * rate} {
+				for _, eofFirst := range []bool{false, true} {
+					for _, offset := range []time.Duration{-1, 0, 1} {
+						r := &Runtime{ctx: context.Background(), completions: make(chan Completion, 3)}
+						ctx, cancel := context.WithCancel(context.Background())
+						s := &resource{ctx: ctx, cancel: cancel, stopStarted: true, resources: Resources{SampleRate: rate}}
+						r.mu.Lock()
+						r.armStopDeadlineLocked(s, time.Second)
+						control := s.stopCtx
+						r.mu.Unlock()
+						stop := func() {
+							r.mu.Lock()
+							defer r.mu.Unlock()
+							s.stopReturned = true
+							r.advanceStopDeadlineLocked(s)
+						}
+						eof := func() { r.sourceReachedEOF(s, queued) }
+						first, second := stop, eof
+						if eofFirst {
+							first, second = eof, stop
+						}
+						first()
+						if control != s.stopCtx {
+							t.Fatal("one source signal retired the control timer")
+						}
+						second()
+						budget := 2*time.Second + 20*time.Millisecond + time.Second*time.Duration(queued)/time.Duration(rate)
+						deadline, ok := s.stopCtx.Deadline()
+						if !ok || control.Err() != context.Canceled || time.Until(deadline) != budget {
+							t.Fatalf("rate=%d queued=%d deadline=%v", rate, queued, time.Until(deadline))
+						}
+						time.Sleep(budget + offset)
+						synctest.Wait()
+						drain := Completion{Event: bridge.SourceDrained(s.token)}
+						if won := r.claimDrain(s, s.stopCtx, drain); won != (offset < 0) {
+							t.Fatalf("offset=%v drain=%t", offset, won)
+						}
+						if r.claimDrain(s, s.stopCtx, drain) || len(r.completions) != 1 {
+							t.Fatal("missing or duplicate terminal event")
+						}
+						result := <-r.completions
+						if result.SourceFinished != (offset < 0) || errors.Is(result.Err, context.DeadlineExceeded) != (offset >= 0) {
+							t.Fatalf("offset=%v result=%+v", offset, result)
+						}
+						cancel()
+					}
+				}
+			}
+		}
+	})
 }

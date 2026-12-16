@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 	"testing"
 	"time"
 )
@@ -29,9 +30,7 @@ func TestReceiverReadyPrecedesSourcePreparedAndPCM(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "receiver-ready")
 	_, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	select {
 	case <-entered:
 	case c := <-r.Completions():
@@ -78,14 +77,10 @@ func TestReceiverWaitReleaseCancelsWithoutPCM(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "receiver-release")
 	press, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	waitSignal(t, entered)
 	effects, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, r, effects)
 	waitSignal(t, source.closeStart)
 	waitSignal(t, sink.closeStart)
@@ -109,9 +104,7 @@ func TestReceiverFailureClosesWithoutPCM(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "receiver-failed")
 	_, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	completion := waitCompletion(t, r)
 	if !errors.Is(completion.Err, fault) || FailureStage(completion.Err) != "receiver_wait" {
 		t.Fatalf("failure lost: %+v", completion)
@@ -139,9 +132,7 @@ func TestReceiverDeadlineDoesNotTreatLateNilAsReady(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "receiver-timeout")
 	_, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	select {
 	case c := <-r.Completions():
 		if !errors.Is(c.Err, context.DeadlineExceeded) || FailureStage(c.Err) != "receiver_wait" {
@@ -174,9 +165,7 @@ func TestReceiverIgnoringCancellationRetainsOwnedResources(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "receiver-late")
 	_, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	waitSignal(t, entered)
 	// Startup Read is intentionally active before the receiver wait ends. Mark
 	// that in-flight read before cancellation so this test checks that a late
@@ -229,9 +218,7 @@ func TestReceiverGateRejectsSourceFaultBeforePublishingPrepared(t *testing.T) {
 			})
 			core, device := newCoreForSessionTest(t, "receiver-health-"+stage)
 			_, _, prepare := beginVoiceSession(t, core, device, 1)
-			if err := r.Submit(prepare); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, r.Submit(prepare))
 			completion := waitCompletion(t, r)
 			if stage == "healthy" {
 				if completion.Err != nil || calls != 1 {
@@ -279,20 +266,14 @@ func TestReceiverWatchFailureCancelsBlockedReadWithoutSecondToggle(t *testing.T)
 
 	core, device := newToggleCoreForReceiverTest(t, "receiver-watch-toggle")
 	_, prepare := beginToggleSessionForReceiverTest(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	prepared := waitCompletion(t, r)
 	if prepared.Err != nil {
 		t.Fatalf("preparation failed before receiver watch: %v", prepared.Err)
 	}
 	open, err := core.Step(prepared.Event)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := submitReceiverEffects(r, open); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, submitReceiverEffects(r, open))
 	waitSignal(t, source.readStarted)
 	waitSignal(t, watchEntered)
 
@@ -302,18 +283,14 @@ func TestReceiverWatchFailureCancelsBlockedReadWithoutSecondToggle(t *testing.T)
 		t.Fatalf("receiver watch failure was lost: %+v", failed)
 	}
 	effects, err := core.Step(failed.Event)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := receiverTargetTaps(effects); got != 0 {
 		t.Fatalf("watch failure sent an end toggle: effects=%#v", effects)
 	}
 	if snapshot := core.Snapshot(); snapshot.HasSession || !reflect.DeepEqual(snapshot.RecoveryKeys, []bridge.Key{"space"}) {
 		t.Fatalf("toggle cancellation did not retain uncertainty: %+v", snapshot)
 	}
-	if err := submitReceiverEffects(r, effects); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, submitReceiverEffects(r, effects))
 	waitSignal(t, source.closeStart)
 	waitSignal(t, sink.closeStart)
 	waitSignal(t, watchExited)
@@ -345,27 +322,17 @@ func TestReceiverWatchIsJoinedBeforeNormalDrainCompletion(t *testing.T) {
 	})
 	core, device := newToggleCoreForReceiverTest(t, "receiver-watch-normal")
 	press, prepare := beginToggleSessionForReceiverTest(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	prepared := waitCompletion(t, r)
 	open, err := core.Step(prepared.Event)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := submitReceiverEffects(r, open); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, submitReceiverEffects(r, open))
 	waitSignal(t, source.readStarted)
 	waitSignal(t, watchEntered)
 
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := submitReceiverEffects(r, ended); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, submitReceiverEffects(r, ended))
 	waitSignal(t, source.stopStarted)
 	waitSignal(t, sink.drainStarted)
 	select {
@@ -383,15 +350,11 @@ func TestReceiverWatchIsJoinedBeforeNormalDrainCompletion(t *testing.T) {
 	}
 	waitSignal(t, watchExited)
 	finish, err := core.Step(drained.Event)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := receiverTargetTaps(finish); got != 1 {
 		t.Fatalf("normal toggle completion emitted %d end taps, want exactly one: %#v", got, finish)
 	}
-	if err := submitReceiverEffects(r, finish); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, submitReceiverEffects(r, finish))
 	waitSignal(t, source.closeStart)
 	waitSignal(t, sink.closeStart)
 }
@@ -420,17 +383,11 @@ func TestReceiverWatchIgnoringCancellationRetainsResourcesUntilJoined(t *testing
 	})
 	core, device := newCoreForSessionTest(t, "receiver-watch-timeout")
 	_, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	prepared := waitCompletion(t, r)
 	open, err := core.Step(prepared.Event)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := submitReceiverEffects(r, open); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, submitReceiverEffects(r, open))
 	waitSignal(t, source.readStarted)
 	waitSignal(t, watchEntered)
 
@@ -447,9 +404,7 @@ func TestReceiverWatchIgnoringCancellationRetainsResourcesUntilJoined(t *testing
 	waitSignal(t, watchExited)
 	ctx, cancel = context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer cancel()
-	if err := r.Close(ctx); err != nil {
-		t.Fatalf("Close after receiver query returned: %v", err)
-	}
+	testutil.NoError(t, r.Close(ctx), "Close after receiver query returned")
 	if source.closeCalls.Load() != 1 || sink.closeCalls.Load() != 1 {
 		t.Fatalf("resource close counts after join=(%d,%d), want (1,1)", source.closeCalls.Load(), sink.closeCalls.Load())
 	}
@@ -484,27 +439,17 @@ func TestLateReceiverWatchResultCannotFailNextSession(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "receiver-watch-generation")
 	press1, _, prepare1 := beginVoiceSession(t, core, device, 1)
-	if err := r.Submit(prepare1); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare1))
 	prepared1 := waitCompletion(t, r)
 	open1, err := core.Step(prepared1.Event)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := submitReceiverEffects(r, open1); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, submitReceiverEffects(r, open1))
 	waitSignal(t, firstSource.readStarted)
 	waitSignal(t, watchEntered)
 
 	cancelled, err := core.Step(bridge.RouteAvailable(false))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := submitReceiverEffects(r, cancelled); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, submitReceiverEffects(r, cancelled))
 	if _, err := core.Step(bridge.VoiceEnded(press1)); err != nil {
 		t.Fatal(err)
 	}
@@ -512,9 +457,7 @@ func TestLateReceiverWatchResultCannotFailNextSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, prepare2 := beginVoiceSession(t, core, device, 2)
-	if err := r.Submit(prepare2); err != nil {
-		t.Fatalf("next session rejected while canceled watcher is still owned: %v", err)
-	}
+	testutil.NoError(t, r.Submit(prepare2), "next session rejected while canceled watcher is still owned")
 	if prepares.Load() != 1 {
 		t.Fatalf("next session opened before old watcher join: prepare calls=%d", prepares.Load())
 	}
@@ -525,9 +468,7 @@ func TestLateReceiverWatchResultCannotFailNextSession(t *testing.T) {
 		t.Fatalf("late watcher error polluted next session: %+v", prepared2)
 	}
 	opened2, err := core.Step(prepared2.Event)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	openFound := false
 	for _, effect := range opened2 {
 		if open, ok := effect.(bridge.OpenGateEffect); ok && open.Token == prepare2.Token {
@@ -537,9 +478,7 @@ func TestLateReceiverWatchResultCannotFailNextSession(t *testing.T) {
 	if !openFound {
 		t.Fatalf("next session did not receive its own prepared result: %#v", opened2)
 	}
-	if err := submitReceiverEffects(r, opened2); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, submitReceiverEffects(r, opened2))
 	waitSignal(t, secondSource.readStarted)
 	if secondSink.writeCalls.Load() != 0 {
 		t.Fatalf("next session wrote unprovided PCM: %d", secondSink.writeCalls.Load())
@@ -556,33 +495,23 @@ func TestReceiverWatchReturningNilBeforeCancellationFailsClosed(t *testing.T) {
 	})
 	core, device := newToggleCoreForReceiverTest(t, "receiver-watch-nil")
 	_, prepare := beginToggleSessionForReceiverTest(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	completion := waitCompletion(t, r)
 	if completion.Err == nil {
 		open, err := core.Step(completion.Event)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := submitReceiverEffects(r, open); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, submitReceiverEffects(r, open))
 		completion = waitCompletion(t, r)
 	}
 	if !errors.Is(completion.Err, errReceiverWatchReturned) {
 		t.Fatalf("nil receiver watcher return was treated as ready: %+v", completion)
 	}
 	effects, err := core.Step(completion.Event)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := receiverTargetTaps(effects); got != 0 {
 		t.Fatalf("nil watcher return emitted a second toggle: %#v", effects)
 	}
-	if err := submitReceiverEffects(r, effects); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, submitReceiverEffects(r, effects))
 	waitSignal(t, source.closeStart)
 	waitSignal(t, sink.closeStart)
 }
@@ -590,17 +519,11 @@ func TestReceiverWatchReturningNilBeforeCancellationFailsClosed(t *testing.T) {
 func newToggleCoreForReceiverTest(t *testing.T, deviceID string) (*bridge.Core, bridge.Device) {
 	t.Helper()
 	binding, err := bridge.NewBinding(bridge.PolicyToggle, "space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	core, err := bridge.NewCore(binding)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice(deviceID, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{bridge.DeviceConnected(device), bridge.RouteAvailable(true), bridge.ScopeAvailable(true)} {
 		if _, err := core.Step(event); err != nil {
 			t.Fatal(err)
@@ -612,13 +535,9 @@ func newToggleCoreForReceiverTest(t *testing.T, deviceID string) (*bridge.Core, 
 func beginToggleSessionForReceiverTest(t *testing.T, core *bridge.Core, device bridge.Device, pressID uint64) (bridge.PressToken, bridge.PrepareSourceEffect) {
 	t.Helper()
 	press, err := bridge.NewPressToken(device, "voice", pressID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	effects, err := core.Step(bridge.VoiceBegan(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, effect := range effects {
 		if prepare, ok := effect.(bridge.PrepareSourceEffect); ok {
 			return press, prepare

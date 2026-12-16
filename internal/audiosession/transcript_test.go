@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type transcriptSinkStub struct {
@@ -37,9 +38,7 @@ func TestTranscriptOnlyAccompaniesSuccessfulDrain(t *testing.T) {
 			})
 			core, device := newCoreForSessionTest(t, "transcript")
 			press, token, prepare := beginVoiceSession(t, core, device, 1)
-			if err := r.Submit(prepare); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, r.Submit(prepare))
 			ready := waitCompletion(t, r)
 			if !sink.started.Load() || ready.Transcript != nil {
 				t.Fatal("result before prepared session")
@@ -56,9 +55,7 @@ func TestTranscriptOnlyAccompaniesSuccessfulDrain(t *testing.T) {
 				t.Fatalf("failed final delivered: %#v", finished)
 			}
 			effects, err := core.Step(finished.Event)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			applySourceEffects(t, r, effects)
 		})
 	}
@@ -75,17 +72,13 @@ func TestSinkPreparationFailureDoesNotDeliverPCMOrTranscript(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "prepare-failure")
 	_, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	completion := waitCompletion(t, r)
 	if !errors.Is(completion.Err, want) || completion.Transcript != nil || sink.resultCalls.Load() != 0 {
 		t.Fatalf("bad preparation result: %#v", completion)
 	}
 	effects, err := core.Step(completion.Event)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, r, effects)
 	if baseSink.writeCalls.Load() != 0 || observer.observations.Load() != 0 {
 		t.Fatalf("failed SessionSink startup delivered PCM: writes=%d observes=%d", baseSink.writeCalls.Load(), observer.observations.Load())
@@ -109,9 +102,7 @@ func TestOptInRetainsStoppedSourceEvenWhenFinalTextFails(t *testing.T) {
 			})
 			core, device := newCoreForSessionTest(t, "history-"+tc.name)
 			press, token, prepare := beginVoiceSession(t, core, device, 1)
-			if err := r.Submit(prepare); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, r.Submit(prepare))
 			applySourceEffects(t, r, applyCompletion(t, core, waitCompletion(t, r)))
 			ended, _ := core.Step(bridge.VoiceEnded(press))
 			applySourceEffects(t, r, ended)
@@ -128,9 +119,7 @@ func TestOptInRetainsStoppedSourceEvenWhenFinalTextFails(t *testing.T) {
 				t.Fatal("retention changed transcript or error")
 			}
 			effects, err := core.Step(fin.Event)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			applySourceEffects(t, r, effects)
 		})
 	}

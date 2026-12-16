@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 // A successful source stop and EOF retire the device-control deadline.
@@ -21,9 +22,7 @@ func TestRuntimeDrainGetsOwnDeadlineAfterSourceStops(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-stop-drain-budget")
 	press, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	if prepared.Err != nil {
 		t.Fatalf("prepare source: %v", prepared.Err)
@@ -32,15 +31,11 @@ func TestRuntimeDrainGetsOwnDeadlineAfterSourceStops(t *testing.T) {
 	waitSignal(t, source.readStarted)
 
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 
 	stopDeadline := waitStopDrainValue(t, source.stopStarted, "Source.Stop")
-	if err := waitStopDrainValue(t, source.stopReturned, "Source.Stop return"); err != nil {
-		t.Fatalf("Source.Stop returned before its reserved drain window: %v", err)
-	}
+	testutil.NoError(t, waitStopDrainValue(t, source.stopReturned, "Source.Stop return"), "Source.Stop returned before its reserved drain window")
 	drain := waitStopDrainValue(t, sink.drainStarted, "Sink.Drain")
 	if !drain.hasDeadline {
 		t.Fatal("Sink.Drain received no deadline")
@@ -73,9 +68,7 @@ func TestRuntimeDrainGetsOwnDeadlineAfterSourceStops(t *testing.T) {
 
 	closeCtx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer cancel()
-	if err := runtime.Close(closeCtx); err != nil {
-		t.Fatalf("close after playout deadline failure: %v", err)
-	}
+	testutil.NoError(t, runtime.Close(closeCtx), "close after playout deadline failure")
 	if got := source.closeCalls.Load(); got != 1 {
 		t.Fatalf("source close calls = %d, want 1", got)
 	}
@@ -96,9 +89,7 @@ func TestRuntimeUsesAdapterDrainTimeoutOverride(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "adapter-drain-timeout-override")
 	press, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	if prepared.Err != nil {
 		t.Fatalf("prepare source: %v", prepared.Err)
@@ -107,9 +98,7 @@ func TestRuntimeUsesAdapterDrainTimeoutOverride(t *testing.T) {
 	waitSignal(t, source.readStarted)
 
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	if stopErr := waitStopDrainValue(t, source.stopReturned, "Source.Stop return"); stopErr != nil {
 		t.Fatalf("Source.Stop: %v", stopErr)
@@ -130,9 +119,7 @@ func TestRuntimeUsesAdapterDrainTimeoutOverride(t *testing.T) {
 	applySourceEffects(t, runtime, effects)
 	closeCtx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer cancel()
-	if err := runtime.Close(closeCtx); err != nil {
-		t.Fatalf("close runtime after extended drain: %v", err)
-	}
+	testutil.NoError(t, runtime.Close(closeCtx), "close runtime after extended drain")
 }
 
 type stopDrainBudgetSource struct {

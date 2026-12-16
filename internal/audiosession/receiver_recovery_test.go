@@ -11,6 +11,7 @@ import (
 
 	"mimac.local/mimac/internal/adapters/audiooutput"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestStartupReceiverTransitionContinuesOriginalAudio(t *testing.T) {
@@ -38,9 +39,7 @@ func TestStartupReceiverTransitionContinuesOriginalAudio(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "receiver-graph-replacement")
 	press, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 	sourceSamples(t, source, []int16{1, 2})
 	var played []int16
@@ -61,9 +60,7 @@ func TestStartupReceiverTransitionContinuesOriginalAudio(t *testing.T) {
 	// The press can end during the handoff. Its queued audio and physical
 	// release must both survive until the same receiver is ready to drain.
 	effects, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, effects)
 	close(newGraph)
 	final := waitCompletion(t, runtime)
@@ -110,16 +107,12 @@ func TestRecoverableReceiverStopRetainsSourceUntilPhysicalStop(t *testing.T) {
 
 			core, device := newCoreForSessionTest(t, "receiver-recovery-"+mode)
 			press, token, prepare := beginVoiceSession(t, core, device, 1)
-			if err := runtime.Submit(prepare); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, runtime.Submit(prepare))
 			prepared := waitCompletion(t, runtime)
 			if prepared.Err != nil || prepared.Event != bridge.SourcePrepared(token, "audio-stream") {
 				t.Fatalf("SourcePrepared completion = %+v", prepared)
 			}
-			if err := applySourceEffectsResult(runtime, applyCompletion(t, core, prepared)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, applySourceEffectsResult(runtime, applyCompletion(t, core, prepared)))
 			waitSignal(t, source.readStarted)
 
 			source.reads <- readResult{pcm: []int16{1, 2}}
@@ -145,15 +138,11 @@ func TestRecoverableReceiverStopRetainsSourceUntilPhysicalStop(t *testing.T) {
 				t.Fatalf("early receipt did not identify a pre-release stop: %+v", early.PCMReceipt)
 			}
 			effects, err := core.Step(early.Event)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if !hasAudioEffect[bridge.KeyUpEffect](effects) {
 				t.Fatalf("receiver stop did not release the target shortcut: %#v", effects)
 			}
-			if err := applySourceEffectsResult(runtime, effects); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, applySourceEffectsResult(runtime, effects))
 
 			wantSamples := uint64(4)
 			if mode == "try-write" {
@@ -174,15 +163,11 @@ func TestRecoverableReceiverStopRetainsSourceUntilPhysicalStop(t *testing.T) {
 			}
 
 			ended, err := core.Step(bridge.VoiceEnded(press))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if !hasAudioEffect[bridge.StopSourceEffect](ended) {
 				t.Fatalf("physical release did not stop source: %#v", ended)
 			}
-			if err := applySourceEffectsResult(runtime, ended); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, applySourceEffectsResult(runtime, ended))
 
 			terminal := waitCompletion(t, runtime)
 			if terminal.Event != bridge.SourceFailed(token) || !errors.Is(terminal.Err, fault) {
@@ -201,9 +186,7 @@ func TestRecoverableReceiverStopRetainsSourceUntilPhysicalStop(t *testing.T) {
 			}
 
 			failureEffects := applyExpectedFailure(t, core, terminal)
-			if err := applySourceEffectsResult(runtime, failureEffects); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, applySourceEffectsResult(runtime, failureEffects))
 			waitSignal(t, source.closeStart)
 			waitSignal(t, sink.closeStart)
 			select {
@@ -234,9 +217,7 @@ func TestRecoverableReceiverStopDoesNotDeliverIncompleteSource(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "receiver-recovery-source-error")
 	_, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 	waitSignal(t, source.readStarted)
@@ -306,9 +287,7 @@ func TestReceiverStopTerminalAcceptsNextPressDuringOldResourceCleanup(t *testing
 
 	core, device := newCoreForSessionTest(t, "receiver-recovery-next-press")
 	press1, token1, prepare1 := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare1); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare1))
 	prepared1 := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared1))
 	source1PCM := []int16{1}
@@ -327,9 +306,7 @@ func TestReceiverStopTerminalAcceptsNextPressDuringOldResourceCleanup(t *testing
 		t.Fatal(err)
 	}
 	ended1, err := core.Step(bridge.VoiceEnded(press1))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended1)
 	terminal1 := waitCompletion(t, runtime)
 	if terminal1.ReceiverPCM == nil || terminal1.ReceiverPCM.Status != PCMHistoryComplete ||
@@ -343,9 +320,7 @@ func TestReceiverStopTerminalAcceptsNextPressDuringOldResourceCleanup(t *testing
 	// session context before emitting it. A new press may therefore queue behind
 	// the still-owned native Close without opening overlapping resources.
 	press2, token2, prepare2 := beginVoiceSession(t, core, device, 2)
-	if err := runtime.Submit(prepare2); err != nil {
-		t.Fatalf("next press rejected while prior cleanup owns resources: %v", err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare2), "next press rejected while prior cleanup owns resources")
 	if prepares.Load() != 1 {
 		t.Fatalf("next session prepared before prior Close returned: calls=%d", prepares.Load())
 	}
@@ -357,9 +332,7 @@ func TestReceiverStopTerminalAcceptsNextPressDuringOldResourceCleanup(t *testing
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared2))
 	waitSignal(t, secondSource.readStarted)
 	ended2, err := core.Step(bridge.VoiceEnded(press2))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended2)
 	completion2 := waitCompletion(t, runtime)
 	if completion2.Event != bridge.SourceDrained(token2) || completion2.Err != nil {
@@ -412,9 +385,7 @@ func TestRecoverableReceiverStopWatcherDoesNotBlockCaptureOnSinkBackpressure(t *
 	})
 	core, device := newCoreForSessionTest(t, "receiver-recovery-backpressure")
 	press, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 	waitSignal(t, source.readStarted)
@@ -428,14 +399,10 @@ func TestRecoverableReceiverStopWatcherDoesNotBlockCaptureOnSinkBackpressure(t *
 		t.Fatalf("backpressure recovery did not publish receiver stop: %+v", early)
 	}
 	effects, err := core.Step(early.Event)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, effects)
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	terminal := waitCompletion(t, runtime)
 	if terminal.ReceiverPCM == nil || terminal.ReceiverPCM.Status != PCMHistoryComplete ||
@@ -462,9 +429,7 @@ func TestRecoverableReceiverStopDiscoveredAtDrainRetainsCompleteSourceWithoutEar
 	})
 	core, device := newCoreForSessionTest(t, "receiver-recovery-detected-at-drain")
 	press, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 	waitSignal(t, source.readStarted)
@@ -479,9 +444,7 @@ func TestRecoverableReceiverStopDiscoveredAtDrainRetainsCompleteSourceWithoutEar
 	}
 
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	terminal := waitCompletion(t, runtime)
 	if terminal.Event != bridge.SourceFailed(token) || !errors.Is(terminal.Err, fault) {
@@ -518,9 +481,7 @@ func TestRecoverableReceiverStopAtDrainRejectsUnhealthySource(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "receiver-recovery-drain-source-health")
 	press, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 	waitSignal(t, baseSource.readStarted)
@@ -532,9 +493,7 @@ func TestRecoverableReceiverStopAtDrainRejectsUnhealthySource(t *testing.T) {
 	}
 	source.setErr(sourceFault)
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	terminal := waitCompletion(t, runtime)
 	if terminal.Event != bridge.SourceFailed(token) || !errors.Is(terminal.Err, sourceFault) {
@@ -570,9 +529,7 @@ func TestPostReleaseReceiverStopAfterFullSinkAcceptanceDrainsNormally(t *testing
 	})
 	core, device := newCoreForSessionTest(t, "post-release-receiver-stop-full-drain")
 	press, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 	waitSignal(t, source.readStarted)
@@ -586,9 +543,7 @@ func TestPostReleaseReceiverStopAfterFullSinkAcceptanceDrainsNormally(t *testing
 		t.Fatal("initial source PCM did not reach the sink")
 	}
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	select {
 	case tail := <-sink.writes:
@@ -605,7 +560,7 @@ func TestPostReleaseReceiverStopAfterFullSinkAcceptanceDrainsNormally(t *testing
 		runtime.mu.Lock()
 		active := runtime.active
 		runtime.mu.Unlock()
-		return active != nil && active.receiverStopAfterRelease.Load()
+		return active != nil && active.receiverStopState.Load() == receiverStopConfirmedAtDrain
 	}
 	for !lateStopObserved() && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -648,9 +603,7 @@ func TestRecoverableReceiverStopRaceKeepsEarlyEventBeforeTerminal(t *testing.T) 
 			})
 			core, device := newCoreForSessionTest(t, "receiver-recovery-race")
 			_, token, prepare := beginVoiceSession(t, core, device, 1)
-			if err := runtime.Submit(prepare); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, runtime.Submit(prepare))
 			prepared := waitCompletion(t, runtime)
 			applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 			waitSignal(t, source.readStarted)
@@ -666,9 +619,7 @@ func TestRecoverableReceiverStopRaceKeepsEarlyEventBeforeTerminal(t *testing.T) 
 				close(watchStop)
 			}()
 			close(start)
-			if err := <-stopSubmitted; err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, <-stopSubmitted)
 
 			first := waitCompletion(t, runtime)
 			early := first.Event == bridge.ReceiverStopped(token)
@@ -748,9 +699,7 @@ func TestReceiverPCMHistoryClearedAfterNormalDrainAndCancellation(t *testing.T) 
 			})
 			core, device := newCoreForSessionTest(t, "receiver-history-clear-"+mode)
 			press, token, prepare := beginVoiceSession(t, core, device, 1)
-			if err := runtime.Submit(prepare); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, runtime.Submit(prepare))
 			prepared := waitCompletion(t, runtime)
 			applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 			waitSignal(t, source.readStarted)
@@ -770,15 +719,11 @@ func TestReceiverPCMHistoryClearedAfterNormalDrainAndCancellation(t *testing.T) 
 			waitSourceSamples(t, runtime, 2)
 			if mode == "cancel" {
 				cancelled, err := core.Step(bridge.RouteAvailable(false))
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				applySourceEffects(t, runtime, cancelled)
 			} else {
 				ended, err := core.Step(bridge.VoiceEnded(press))
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				applySourceEffects(t, runtime, ended)
 				drained := waitCompletion(t, runtime)
 				if drained.Event != bridge.SourceDrained(token) || drained.Err != nil || drained.ReceiverPCM != nil || drained.Recording == nil ||
@@ -825,9 +770,7 @@ func TestRecoverableReceiverStopAfterPreparedBeforeGateOpenRetainsSource(t *test
 
 	core, device := newCoreForSessionTest(t, "receiver-watch-before-gate")
 	press, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	if prepared.Err != nil || prepared.Event != bridge.SourcePrepared(token, resourceID) {
 		t.Fatalf("SourcePrepared completion = %+v", prepared)
@@ -849,26 +792,18 @@ func TestRecoverableReceiverStopAfterPreparedBeforeGateOpenRetainsSource(t *test
 		t.Fatalf("healthy source closed before physical release: closes=%d", source.closeCalls.Load())
 	}
 	effects, err := core.Step(early.Event)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !hasAudioEffect[bridge.KeyUpEffect](effects) {
 		t.Fatalf("receiver stop did not release target shortcut: %#v", effects)
 	}
-	if err := applySourceEffectsResult(runtime, effects); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, applySourceEffectsResult(runtime, effects))
 
 	source.reads <- readResult{pcm: []int16{1, 2, 3}}
 	waitSourceSamples(t, runtime, 3)
 
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := applySourceEffectsResult(runtime, ended); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, applySourceEffectsResult(runtime, ended))
 	terminal := waitCompletion(t, runtime)
 	if terminal.Event != bridge.SourceFailed(token) || !errors.Is(terminal.Err, fault) || !terminal.SourceFinished {
 		t.Fatalf("terminal recovery completion = %+v", terminal)
@@ -907,9 +842,7 @@ func TestPostReleaseReceiverStopCancelsSinkBackpressureAndRetainsCompleteSource(
 
 	core, device := newCoreForSessionTest(t, "post-release-backpressure")
 	press, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 	waitSignal(t, source.readStarted)
 
@@ -939,9 +872,7 @@ func TestPostReleaseReceiverStopCancelsSinkBackpressureAndRetainsCompleteSource(
 	waitSourceSamples(t, runtime, 2+10*320)
 
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	waitSignal(t, source.stopStarted)
 	close(watchStop)

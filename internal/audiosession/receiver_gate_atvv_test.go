@@ -12,6 +12,7 @@ import (
 	"mimac.local/mimac/internal/adapters/audiooutput"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 // This fixture uses the actual Runtime and ATVV Source with synthetic packets
@@ -49,9 +50,7 @@ func TestRuntimeReadsATVVBeforeReceiverButHoldsPCMUntilCoreGate(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "atvv-pre-receiver-stage")
 	press, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	waitSignal(t, waitEntered)
 
 	// On the old Runtime no Source.Read is started while WaitReceiver is held.
@@ -63,9 +62,7 @@ func TestRuntimeReadsATVVBeforeReceiverButHoldsPCMUntilCoreGate(t *testing.T) {
 		readerStarted = true
 	case <-time.After(300 * time.Millisecond):
 	}
-	if err := transport.emit(atvv.NativeEventControlValue, []byte{0x04, 0x03, 0x02, 0x0B}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, transport.emit(atvv.NativeEventControlValue, []byte{0x04, 0x03, 0x02, 0x0B}))
 	packets, expected := runtimeATVVPCMFixture(134)
 	for i, packet := range packets {
 		err := transport.emit(atvv.NativeEventAudioValue, packet)
@@ -106,14 +103,10 @@ func TestRuntimeReadsATVVBeforeReceiverButHoldsPCMUntilCoreGate(t *testing.T) {
 	}
 
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, r, ended)
 	waitSignal(t, transport.stopRequested)
-	if err := transport.emit(atvv.NativeEventControlValue, []byte{0x00}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, transport.emit(atvv.NativeEventControlValue, []byte{0x00}))
 	waitSignal(t, sink.drainStarted)
 	if got := sink.drainCalls.Load(); got != 1 {
 		t.Fatalf("sink Drain calls = %d, want exactly one", got)
@@ -160,13 +153,9 @@ func TestRuntimeKeepsATVVReadMovingWhilePacedSinkFlushesStartupStage(t *testing.
 	})
 	core, device := newCoreForSessionTest(t, "atvv-paced-stage-flush")
 	press, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	waitSignal(t, waitEntered)
-	if err := transport.emit(atvv.NativeEventControlValue, []byte{0x04, 0x03, 0x02, 0x0B}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, transport.emit(atvv.NativeEventControlValue, []byte{0x04, 0x03, 0x02, 0x0B}))
 	allPackets, wantPCM := runtimeATVVPCMFixture(180)
 	initialPackets := allPackets[:100]
 	for i, packet := range initialPackets {
@@ -204,14 +193,10 @@ func TestRuntimeKeepsATVVReadMovingWhilePacedSinkFlushesStartupStage(t *testing.
 		t.Fatalf("paced sink PCM differs: got %d samples, want %d", len(got), len(wantPCM))
 	}
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, r, ended)
 	waitSignal(t, transport.stopRequested)
-	if err := transport.emit(atvv.NativeEventControlValue, []byte{0x00}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, transport.emit(atvv.NativeEventControlValue, []byte{0x00}))
 	waitSignal(t, sink.drainStarted)
 	if got := sink.drainCalls.Load(); got != 1 {
 		t.Fatalf("paced sink Drain calls = %d, want exactly one", got)
@@ -247,16 +232,12 @@ func newRuntimeATVVFixture(t *testing.T) (*atvv.DeviceOwner, *runtimeATVVTranspo
 		transport.handler = handler
 		return transport, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	// This cleanup is registered before Runtime cleanup, so the Runtime releases
 	// the session lease first.
 	t.Cleanup(func() { _ = owner.Close() })
 	source, err := owner.NewSource(context.Background(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return owner, transport, &runtimeATVVSource{
 		inner:       source,
 		readStarted: make(chan struct{}, 1),

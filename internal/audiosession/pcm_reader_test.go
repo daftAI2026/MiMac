@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestPCMStageDoneWakeRechecksLastDataBeforeEOFOrCompletion(t *testing.T) {
@@ -47,9 +48,7 @@ func TestPCMStageDoneWakeRechecksLastDataBeforeEOFOrCompletion(t *testing.T) {
 			waitSignal(t, emptyObserved)
 			wantPCM := []int16{17, -31, 255, -1024}
 			if test.terminal == io.EOF {
-				if err := stage.finishEOF(wantPCM); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, stage.finishEOF(wantPCM))
 			} else if err := stage.append(wantPCM); err != nil {
 				t.Fatal(err)
 			}
@@ -114,9 +113,7 @@ func TestRuntimeWritesQueuedPCMBeforePostGateReadError(t *testing.T) {
 	t.Cleanup(openReceiver)
 	core, device := newCoreForSessionTest(t, "post-gate-read-error-order")
 	_, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	waitSignal(t, waitEntered)
 	waitSignal(t, source.readStarted)
 	a, b, c := orderedPCMBlock(100), orderedPCMBlock(500), orderedPCMBlock(900)
@@ -175,9 +172,7 @@ func TestRuntimePreGateReadFaultDiscardsStageWithoutOutput(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "pre-gate-source-fault")
 	_, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	waitSignal(t, waitEntered)
 	waitSignal(t, source.readStarted)
 	source.reads <- readResult{pcm: make([]int16, 320)}
@@ -207,9 +202,7 @@ func TestRuntimeUnexpectedEOFWaitsForCoreGateAndDoesNotDrain(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "unexpected-eof")
 	_, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	if prepared.Err != nil {
 		t.Fatalf("unexpected EOF skipped SourcePrepared: %+v", prepared)
@@ -246,9 +239,7 @@ func TestRuntimeReadsWhileSessionSinkStartSessionIsBlocked(t *testing.T) {
 	var releaseSession = func() { releaseOnce.Do(func() { close(sink.release) }) }
 	t.Cleanup(releaseSession)
 	press, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	waitSignal(t, sink.entered)
 	waitSignal(t, source.readStarted)
 	source.reads <- readResult{pcm: []int16{1, 2, 3, 4}}
@@ -267,9 +258,7 @@ func TestRuntimeReadsWhileSessionSinkStartSessionIsBlocked(t *testing.T) {
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 	waitForSinkWrite(t, baseSink, []int16{1, 2, 3, 4})
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	waitSignal(t, source.stopStarted)
 	drained := waitCompletion(t, runtime)
@@ -306,9 +295,7 @@ func TestRuntimeInvalidStartupReadFailsWithoutOutput(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "invalid-startup-read")
 	_, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	waitSignal(t, waitEntered)
 	waitSignal(t, source.started)
 	close(source.release)
@@ -483,4 +470,41 @@ func TestR7LongestQuietRunStraddlesReads(t *testing.T) {
 	if got := reader.session.longestQuietSamples.Load(); got != 4 {
 		t.Fatalf("longest quiet run = %d, want 4", got)
 	}
+}
+
+// This turns the historical cross-read quiet-run fix (693bbe8)
+// into a chunking property: source callback boundaries cannot change the
+// maximum consecutive run at or below -60 dBFS.
+func FuzzLongestQuietRunIsIndependentOfReadBoundaries(f *testing.F) {
+	f.Add([]byte{0, 0, 0, 33, 224, 0, 0}, []byte{1, 2, 1, 3}) // -32 is quiet; -33 is not.
+	f.Add([]byte{224, 32, 0, 0, 33, 0}, []byte{5, 1})
+	f.Fuzz(func(t *testing.T, encoded, boundaries []byte) {
+		if len(encoded) > 4096 {
+			encoded = encoded[:4096]
+		}
+		reader := startupReader{session: &resource{}}
+		want, run := uint64(0), uint64(0)
+		pcm := make([]int16, len(encoded))
+		for i, sample := range encoded {
+			pcm[i] = int16(int8(sample))
+			if pcm[i] >= -32 && pcm[i] <= 32 {
+				run++
+				want = max(want, run)
+			} else {
+				run = 0
+			}
+		}
+		for offset, boundary := 0, 0; offset < len(pcm); boundary++ {
+			size := 1
+			if len(boundaries) > 0 {
+				size += int(boundaries[boundary%len(boundaries)] % 37)
+			}
+			end := min(offset+size, len(pcm))
+			reader.measureQuietPCM(pcm[offset:end])
+			offset = end
+		}
+		if reader.longestQuiet != want || reader.session.longestQuietSamples.Load() != want {
+			t.Fatalf("samples=%v boundaries=%v got quiet=%d published=%d want=%d", pcm, boundaries, reader.longestQuiet, reader.session.longestQuietSamples.Load(), want)
+		}
+	})
 }
