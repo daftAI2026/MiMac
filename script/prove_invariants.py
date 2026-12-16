@@ -61,6 +61,28 @@ def pcm_ring():
     prove("pop FIFO remainder", ok + [0 <= i, i < used - take], wrap(wrap(h + take) + i) == wrap(h + take + i))
 
 
+def pcm_growth():
+    # ensureBackingLocked under the same serialized state as pcm_ring.
+    # Logical capacity bounds admission, while physical storage may be empty.
+    cap, old, head, used, n, initial, i = Ints("cap old head used n initial i")
+    state = [0 < cap, cap < 2**62, 0 <= old, old <= cap, 0 <= used, used <= old,
+             0 <= head, If(old == 0, head == 0, head < old), 0 <= initial, initial <= cap]
+    need = used + n
+    step = If(initial > 2 * old, initial, 2 * old)
+    target = If(need > step, need, step)
+    grown = If(cap < target, cap, target)
+    grow = state + [0 < n, n <= cap - used, old < need]
+    prove("admitted growth fits the unmodified logical bound", grow,
+          And(0 < grown, old < grown, need <= grown, grown <= cap, 2 * old < 2**63))
+    first = If(used < old - head, used, old - head)
+    prove("growth copies two bounded spans into the new prefix", grow,
+          And(0 <= first, head + first <= old, 0 <= used - first, used - first <= head, used < grown))
+    source = If(i < first, head + i, i - first)
+    prove("linearized prefix preserves cyclic order when storage grows", grow + [0 <= i, i < used],
+          And(source >= 0, source < old, source == If(head + i < old, head + i, head + i - old)))
+    prove("empty backing cannot reach the pop modulo", state + [old == 0], used == 0)
+
+
 def press_ids():
     # adapters/xiaomi/reports.go. Zero means exhausted. A three-slot report
     # can add at most three unique usages. Wrapping after the last ID is legal.
@@ -293,6 +315,7 @@ if __name__ == "__main__":
     print("Z3", get_version_string())
     timestamp()
     pcm_ring()
+    pcm_growth()
     press_ids()
     retention()
     decoder()
