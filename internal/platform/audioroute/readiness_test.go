@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -145,4 +146,45 @@ func TestWaitForInputDeadlineEndsUnreadyWait(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("deadline ignored: %v", err)
 	}
+}
+
+// A known wrong route is terminal. Only an unknown route, missing process
+// or idle input may wait for the next snapshot. Late snapshots lose to cancel.
+func TestReadinessAcrossProcessRouteAndCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for mask := range 16 {
+			for _, uids := range [][]string{nil, {"want"}, {"other"}, {"want", "other"}, {"want", "want"}} {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				first := ProcessInput{Found: mask&1 != 0, PID: 42 + int32(mask>>1&1), RunningInput: mask&4 != 0, InputDeviceUIDs: uids}
+				calls := 0
+				err := waitForInput(ctx, 42, "want", func(pid int32) (ProcessInput, error) {
+					calls++
+					if pid != 42 {
+						t.Fatal("query changed process")
+					}
+					if calls == 1 {
+						if mask&8 != 0 {
+							cancel()
+						}
+						return first, nil
+					}
+					return ProcessInput{Found: true, PID: pid, RunningInput: true, InputDeviceUIDs: []string{"want"}}, nil
+				})
+				cancel()
+				var want error
+				n := 1
+				switch {
+				case mask&8 != 0:
+					want = context.Canceled
+				case mask&7 != 5 || len(uids) == 0:
+					n = 2
+				case len(uids) != 1 || uids[0] != "want":
+					want = ErrInputRouteMismatch
+				}
+				if !errors.Is(err, want) || calls != n {
+					t.Fatalf("mask=%d devices=%v calls=%d err=%v", mask, uids, calls, err)
+				}
+			}
+		}
+	})
 }

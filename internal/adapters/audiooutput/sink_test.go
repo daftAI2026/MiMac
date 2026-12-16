@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 type fakeQueue struct {
@@ -118,9 +120,7 @@ func testSink(t *testing.T) (*Sink, *fakeQueue) {
 	t.Helper()
 	q := &fakeQueue{}
 	s, err := openWith(Config{DeviceUID: "test-only", SampleRate: 16000}, func(_ Config, returned func(int)) (nativeQueue, error) { q.returned = returned; return q, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { q.disposeError = nil; _ = s.Close() })
 	return s, q
 }
@@ -151,9 +151,7 @@ func TestBoundedWritesAreAllOrNothingOnBackpressure(t *testing.T) {
 	for i := range pcm {
 		pcm[i] = int16(i - 200)
 	}
-	if err := s.TryWrite(pcm); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.TryWrite(pcm))
 	if len(q.pcm) != 3 || q.starts != 1 {
 		t.Fatalf("buffers=%d starts=%d", len(q.pcm), q.starts)
 	}
@@ -171,9 +169,7 @@ func TestBoundedWritesAreAllOrNothingOnBackpressure(t *testing.T) {
 		t.Fatal("partial enqueue on backpressure")
 	}
 	q.returned(q.slots[0])
-	if err := s.TryWrite(make([]int16, 321)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.TryWrite(make([]int16, 321)))
 	if len(q.pcm) != 5 || len(q.pcm[4]) != 1 || q.starts != 1 {
 		t.Fatal("buffer reuse/partial final buffer/start")
 	}
@@ -183,13 +179,9 @@ func TestSinkResetsOnlyAfterAllBuffersReturnAndClockIsExhausted(t *testing.T) {
 	t.Run("clock still within submitted window", func(t *testing.T) {
 		s, q := testSink(t)
 		first := []int16{1, 2, 3}
-		if err := s.TryWrite(first); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.TryWrite(first))
 		q.returned(q.slots[0])
-		if err := s.TryWrite([]int16{4, 5}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.TryWrite([]int16{4, 5}))
 		if q.timelineResets != 0 || q.starts != 1 {
 			t.Fatalf("resets=%d starts=%d, want same live timeline", q.timelineResets, q.starts)
 		}
@@ -206,16 +198,12 @@ func TestSinkResetsOnlyAfterAllBuffersReturnAndClockIsExhausted(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			s, q := testSink(t)
 			first := []int16{1, 2, 3}
-			if err := s.TryWrite(first); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.TryWrite(first))
 			q.returned(q.slots[0])
 			q.timelineExhausted = true
 			q.timelineResetStops = test.stopped
 			second := []int16{4, 5}
-			if err := s.TryWrite(second); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.TryWrite(second))
 			if q.timelineResets != 1 || q.starts != test.wantStarts || len(q.stops) != 0 ||
 				!reflect.DeepEqual(q.pcm, [][]int16{first, second}) {
 				t.Fatalf("resets=%d starts=%d stops=%v PCM=%v, want one reset, %d starts and both blocks",
@@ -226,13 +214,9 @@ func TestSinkResetsOnlyAfterAllBuffersReturnAndClockIsExhausted(t *testing.T) {
 
 	t.Run("outstanding old buffer", func(t *testing.T) {
 		s, q := testSink(t)
-		if err := s.TryWrite([]int16{1}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.TryWrite([]int16{1}))
 		q.timelineExhausted = true
-		if err := s.TryWrite([]int16{2}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.TryWrite([]int16{2}))
 		if q.timelineResets != 0 || !q.timelineExhausted {
 			t.Fatalf("reset with native buffers pending: resets=%d pending=%t", q.timelineResets, q.timelineExhausted)
 		}
@@ -240,9 +224,7 @@ func TestSinkResetsOnlyAfterAllBuffersReturnAndClockIsExhausted(t *testing.T) {
 
 	t.Run("reset failure faults output", func(t *testing.T) {
 		s, q := testSink(t)
-		if err := s.TryWrite([]int16{1}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.TryWrite([]int16{1}))
 		q.returned(q.slots[0])
 		q.timelineResetErr = errors.New("timeline reset failed")
 		if err := s.TryWrite([]int16{2}); !errors.Is(err, q.timelineResetErr) {
@@ -256,9 +238,7 @@ func TestSinkResetsOnlyAfterAllBuffersReturnAndClockIsExhausted(t *testing.T) {
 
 func TestOversizeAndEmptyWritesDoNotStart(t *testing.T) {
 	s, q := testSink(t)
-	if err := s.TryWrite(nil); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.TryWrite(nil))
 	if err := s.TryWrite(make([]int16, 1281)); !errors.Is(err, ErrBlockTooLarge) {
 		t.Fatal(err)
 	}
@@ -269,9 +249,7 @@ func TestOversizeAndEmptyWritesDoNotStart(t *testing.T) {
 
 func TestPreparePrimesAndClearsSameQueue(t *testing.T) {
 	s, q := testSink(t)
-	if err := s.Prepare(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.Prepare(context.Background()))
 	if q.primes != 1 || q.starts != 1 || q.pauses != 0 || len(q.pcm) != bufferCount {
 		t.Fatalf("primes=%d starts=%d pauses=%d buffers=%d", q.primes, q.starts, q.pauses, len(q.pcm))
 	}
@@ -291,9 +269,7 @@ func TestPreparePrimesAndClearsSameQueue(t *testing.T) {
 	}
 
 	pcm := []int16{12, -34}
-	if err := s.TryWrite(pcm); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.TryWrite(pcm))
 	if q.starts != 2 || len(q.pcm) != bufferCount+1 || !reflect.DeepEqual(q.pcm[len(q.pcm)-1], pcm) {
 		t.Fatalf("queue was rebuilt or PCM changed: starts=%d buffers=%d", q.starts, len(q.pcm))
 	}
@@ -301,26 +277,16 @@ func TestPreparePrimesAndClearsSameQueue(t *testing.T) {
 
 func TestPrepareIsIdempotentAndRequiresFreshQueue(t *testing.T) {
 	s, q := testSink(t)
-	if err := s.Prepare(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Prepare(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.Prepare(context.Background()))
+	testutil.NoError(t, s.Prepare(context.Background()))
 	if q.primes != 1 || q.starts != 1 || q.pauses != 0 {
 		t.Fatalf("repeat prepare changed native queue: primes=%d starts=%d pauses=%d", q.primes, q.starts, q.pauses)
 	}
-	if err := s.TryWrite([]int16{1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Prepare(context.Background()); err != nil {
-		t.Fatalf("idempotent prepare after use: %v", err)
-	}
+	testutil.NoError(t, s.TryWrite([]int16{1}))
+	testutil.NoError(t, s.Prepare(context.Background()), "idempotent prepare after use")
 
 	other, otherQ := testSink(t)
-	if err := other.TryWrite([]int16{1}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, other.TryWrite([]int16{1}))
 	if err := other.Prepare(context.Background()); !errors.Is(err, ErrAlreadyUsed) {
 		t.Fatalf("prepare after ordinary write=%v", err)
 	}
@@ -340,13 +306,9 @@ func TestPreparePreservesTwentyMillisecondBuffersAtBothRates(t *testing.T) {
 				q.returned = returned
 				return q, nil
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer s.Close()
-			if err := s.Prepare(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.Prepare(context.Background()))
 			if len(q.pcm) != bufferCount {
 				t.Fatalf("buffers=%d", len(q.pcm))
 			}
@@ -365,26 +327,18 @@ func TestPrepareIsOptionalForLegacyNativeQueues(t *testing.T) {
 		q.returned = returned
 		return queueWithoutPreparation{q: q}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer s.Close()
 	if err := s.Prepare(context.Background()); !errors.Is(err, ErrPrepareUnsupported) {
 		t.Fatal(err)
 	}
-	if err := s.TryWrite([]int16{7}); err != nil {
-		t.Fatalf("ordinary path changed: %v", err)
-	}
+	testutil.NoError(t, s.TryWrite([]int16{7}), "ordinary path changed")
 }
 
 func TestPreparedIdleDrainReturnsWithoutPlayingSilence(t *testing.T) {
 	s, q := testSink(t)
-	if err := s.Prepare(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Drain(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.Prepare(context.Background()))
+	testutil.NoError(t, s.Drain(context.Background()))
 	if len(q.stops) != 0 {
 		t.Fatalf("idle prepared Drain requested a non-immediate stop: %v", q.stops)
 	}
@@ -423,9 +377,7 @@ func TestPrepareCancellationWhileWaitingPausesButKeepsOwnership(t *testing.T) {
 	if err := s.TryWrite([]int16{1}); !errors.Is(err, ErrFaulted) {
 		t.Fatal(err)
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.Close())
 	if q.disposes != 1 {
 		t.Fatal("Close did not release the retained queue")
 	}
@@ -458,9 +410,7 @@ func TestPrepareCancellationCannotInterruptStartAndCloseRetainsQueue(t *testing.
 	if q.pauses != 1 || q.disposes != 0 {
 		t.Fatalf("pauses=%d disposes=%d", q.pauses, q.disposes)
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.Close())
 	<-q.disposeCalled
 }
 
@@ -485,12 +435,8 @@ func TestPrepareAndCloseAreMutuallyExclusive(t *testing.T) {
 	case <-time.After(20 * time.Millisecond):
 	}
 	close(q.primeRelease)
-	if err := <-prepareDone; err != nil {
-		t.Fatal(err)
-	}
-	if err := <-closeDone; err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, <-prepareDone)
+	testutil.NoError(t, <-closeDone)
 	if !reflect.DeepEqual(q.events, []string{"enqueue", "enqueue", "enqueue", "enqueue", "check", "prime", "check", "start", "check", "finish_preparation", "check", "stop", "dispose"}) {
 		t.Fatalf("native operations crossed Close: %v", q.events)
 	}
@@ -523,9 +469,7 @@ func TestPreparePartialNativeFailuresStayOwnedAndFaulted(t *testing.T) {
 				t.Fatal("Prepare disposed the queue after a partial failure")
 			}
 			q.stopError = nil
-			if err := s.Close(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.Close())
 			if q.disposes != 1 {
 				t.Fatal("Close did not dispose the retained queue")
 			}
@@ -535,9 +479,7 @@ func TestPreparePartialNativeFailuresStayOwnedAndFaulted(t *testing.T) {
 
 func TestDrainWaitsForBothReturnedBuffersAndStoppedQueue(t *testing.T) {
 	s, q := testSink(t)
-	if err := s.TryWrite([]int16{1, 2}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.TryWrite([]int16{1, 2}))
 	q.onStop = func(immediate bool) {
 		if immediate {
 			return
@@ -570,21 +512,13 @@ func TestNormalDrainAndIdempotentClose(t *testing.T) {
 	s, q := testSink(t)
 	_ = s.TryWrite([]int16{1})
 	q.onStop = func(bool) { q.running = false; q.returned(q.slots[0]) }
-	if err := s.Drain(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.Drain(context.Background()))
 	if err := s.TryWrite([]int16{1}); !errors.Is(err, ErrDraining) {
 		t.Fatal(err)
 	}
-	if err := s.Drain(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.Drain(context.Background()))
+	testutil.NoError(t, s.Close())
+	testutil.NoError(t, s.Close())
 	if q.disposes != 1 {
 		t.Fatal(q.disposes)
 	}
@@ -596,9 +530,7 @@ func TestNormalDrainAndIdempotentClose(t *testing.T) {
 
 func TestEmptyDrainDoesNotStartOrStop(t *testing.T) {
 	s, q := testSink(t)
-	if err := s.Drain(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.Drain(context.Background()))
 	if q.starts != 0 || len(q.stops) != 0 {
 		t.Fatal("empty queue started/stopped")
 	}
@@ -681,17 +613,11 @@ func TestUnexpectedStopRejectsFurtherPCM(t *testing.T) {
 
 func TestAsyncStartPendingAcceptsBoundedPCM(t *testing.T) {
 	s, q := testSink(t)
-	if err := s.TryWrite([]int16{1}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.TryWrite([]int16{1}))
 	q.running = false // AudioQueueStart can return before IsRunning changes.
-	if err := s.TryWrite([]int16{2}); err != nil {
-		t.Fatalf("pending start rejected: %v", err)
-	}
+	testutil.NoError(t, s.TryWrite([]int16{2}), "pending start rejected")
 	q.running = true
-	if err := s.TryWrite([]int16{3}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.TryWrite([]int16{3}))
 	q.running = false
 	if err := s.TryWrite([]int16{4}); err == nil {
 		t.Fatal("post-start stop accepted")
@@ -709,9 +635,7 @@ func TestPartialOpenRetainsFailedCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	q.disposeError = nil
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.Close())
 }
 
 func TestInvalidCallbackFaultsWithoutBlocking(t *testing.T) {
@@ -725,9 +649,7 @@ func TestInvalidCallbackFaultsWithoutBlocking(t *testing.T) {
 func TestEightKBufferCapacity(t *testing.T) {
 	q := &fakeQueue{}
 	s, err := openWith(Config{DeviceUID: "test", SampleRate: 8000}, func(_ Config, cb func(int)) (nativeQueue, error) { q.returned = cb; return q, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer s.Close()
 	if err = s.TryWrite(make([]int16, 640)); err != nil {
 		t.Fatal(err)
@@ -739,13 +661,9 @@ func TestEightKBufferCapacity(t *testing.T) {
 
 func TestR7PreparedQueueAcceptsFirstNonzeroBlockBeforeStart(t *testing.T) {
 	s, q := testSink(t)
-	if err := s.Prepare(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.Prepare(context.Background()))
 	q.events = nil
-	if err := s.TryWrite([]int16{17, -8}); err != nil {
-		t.Fatalf("first real block could not enqueue immediately: %v", err)
-	}
+	testutil.NoError(t, s.TryWrite([]int16{17, -8}), "first real block could not enqueue immediately")
 	if !reflect.DeepEqual(q.events, []string{"check", "enqueue", "start"}) {
 		t.Fatalf("first real write: %v", q.events)
 	}

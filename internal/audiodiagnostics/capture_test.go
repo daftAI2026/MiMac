@@ -7,13 +7,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestCaptureTakePreservesCompleteChunksAndStats(t *testing.T) {
 	capture, err := NewCapture(8)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	first := []int16{-32768, 0, 32767}
 	second := []int16{10, -10}
@@ -28,9 +28,7 @@ func TestCaptureTakePreservesCompleteChunksAndStats(t *testing.T) {
 	}
 
 	got, stats, err := capture.Take()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	want := []int16{-32768, 0, 32767, 10, -10}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Take samples = %v, want %v", got, want)
@@ -61,18 +59,14 @@ func TestCaptureTakePreservesCompleteChunksAndStats(t *testing.T) {
 
 func TestCaptureObserveDoesNotRetainInputSlice(t *testing.T) {
 	capture, err := NewCapture(4)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	input := []int16{12, -34, 56}
 	capture.Observe(input, time.Unix(200, 0))
 	input[0], input[1], input[2] = 1000, 1001, 1002
 
 	got, _, err := capture.Take()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if want := []int16{12, -34, 56}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("Take samples = %v, want independent copy %v", got, want)
 	}
@@ -80,9 +74,7 @@ func TestCaptureObserveDoesNotRetainInputSlice(t *testing.T) {
 
 func TestCaptureOverflowRejectsWholeBlocksAndTakeRefusesPartialPCM(t *testing.T) {
 	capture, err := NewCapture(4)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	backing := capture.buffer
 	capture.Observe([]int16{1, 2}, time.Unix(300, 0))
 	capture.Observe([]int16{3, 4, 5}, time.Unix(300, 1)) // Does not fit: reject all three.
@@ -110,9 +102,7 @@ func TestCaptureOverflowRejectsWholeBlocksAndTakeRefusesPartialPCM(t *testing.T)
 
 func TestCaptureReleaseIsIdempotentAndZerosOwnedBuffer(t *testing.T) {
 	capture, err := NewCapture(4)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	backing := capture.buffer
 	capture.Observe([]int16{7, -8, 9}, time.Unix(400, 0))
 	capture.Release()
@@ -134,9 +124,7 @@ func TestCaptureReleaseIsIdempotentAndZerosOwnedBuffer(t *testing.T) {
 
 func TestCaptureTakeAndReleaseSerializeWithObserve(t *testing.T) {
 	capture, err := NewCapture(1024)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	start := make(chan struct{})
 	var observers sync.WaitGroup
