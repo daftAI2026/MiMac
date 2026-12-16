@@ -492,11 +492,11 @@ func (s *shell) refreshRemoteOutput(requestPermission bool) {
 	}
 	if err := s.plugins.Enable(outputPlugin); err != nil {
 		s.outputNeedsPermission = errors.Is(err, keyoutput.ErrPermissionRequired)
-		s.outputStatus = "无法启用按键输出"
+
 		return
 	}
 	s.outputNeedsPermission = false
-	s.outputStatus = ""
+
 }
 
 func (s *shell) beginRemoteStop() {
@@ -709,7 +709,7 @@ func (s *shell) finishRemoteStop(sequence uint64, host *audioSessionHost, discon
 	s.remoteState.err = errors.Join(disconnectErr, stopErr)
 	s.deviceNeedsPermission = false
 	s.outputNeedsPermission = false
-	s.outputStatus = ""
+
 	if s.page == pageMappings {
 		s.refreshRemotePermissions()
 	}

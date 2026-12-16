@@ -219,12 +219,9 @@ func (s *shell) inputSourceCleanupFailed() bool {
 }
 
 func (s *shell) ensureSelectedVoiceInputSource() error {
-	var tool *voiceTool
-	for _, candidate := range s.tools {
-		if candidate.id == s.currentVoiceTool && candidate.active {
-			tool = candidate
-			break
-		}
+	tool := s.voiceToolByID(s.currentVoiceTool)
+	if tool != nil && !tool.active {
+		tool = nil
 	}
 	s.pendingInputSource = nil
 	if tool != nil && tool.busy && tool.requiredInputSource != nil {
@@ -283,12 +280,7 @@ func (s *shell) selectedVoiceTool() *voiceTool {
 	if s == nil {
 		return nil
 	}
-	for _, tool := range s.tools {
-		if tool.id == s.currentVoiceTool {
-			return tool
-		}
-	}
-	return nil
+	return s.voiceToolByID(s.currentVoiceTool)
 }
 
 func (s *shell) selectedVoiceUsesDirectText() bool {
@@ -412,9 +404,7 @@ func (s *shell) voiceToolManifests() []pluginrt.Manifest {
 				tool.stop()
 				// Discovery owns no key source. Output failure stays in the output
 				// plugin's recovery barrier and does not resurrect a stopped reader.
-				if err := s.cancelToolActions(tool.id); err != nil {
-					s.outputStatus = "输出已暂停，请松开按键后恢复"
-				}
+				_ = s.cancelToolActions(tool.id)
 				return nil
 			}, nil
 		}})
@@ -591,11 +581,9 @@ func (s *shell) setVoiceToolEnabled(tool *voiceTool, enabled bool) error {
 	runtimeCurrent := s.currentVoiceTool
 	savedCurrent := runtimeCurrent
 	if savedCurrent == "" && s.toolPreferences.Current != "" {
-		for _, candidate := range s.tools {
-			if candidate.id == s.toolPreferences.Current && !s.voicePluginVisible(candidate) {
-				savedCurrent = s.toolPreferences.Current
-				break
-			}
+		candidate := s.voiceToolByID(s.toolPreferences.Current)
+		if candidate != nil && !s.voicePluginVisible(candidate) {
+			savedCurrent = candidate.id
 		}
 	}
 	next := toolPreferences{Version: 1, Enabled: slices.Clone(s.toolPreferences.Enabled), Current: savedCurrent}

@@ -9,6 +9,7 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type profileSwitchMonitor struct {
@@ -94,9 +95,7 @@ func TestSwitchDeviceProfileUsesOnlySelectedProfileMappings(t *testing.T) {
 	profileB := profileSwitchFixture("device-b", "button-b")
 	store := profileMappingFixture(profileA, profileB)
 	keysA, err := store.keys(profileA)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{
 		settingsState:   settingsState{profile: store, selectedButton: "button-a", editButton: "button-a"},
 		coordinator:     newDeviceCoordinator(),
@@ -105,13 +104,9 @@ func TestSwitchDeviceProfileUsesOnlySelectedProfileMappings(t *testing.T) {
 	}
 	s.coordinator.mappings = keysA
 
-	if err := s.selectDeviceProfile(profileB.ID); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectDeviceProfile(profileB.ID))
 	want, err := store.keys(profileB)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if s.selectedProfile != profileB.ID || !reflect.DeepEqual(s.coordinator.mappings, want) {
 		t.Fatalf("selected=%q mappings=%v, want profile %q mappings %v", s.selectedProfile, s.coordinator.mappings, profileB.ID, want)
 	}
@@ -145,11 +140,9 @@ func TestUnknownDeviceProfileCannotReplaceSelectedIdentity(t *testing.T) {
 func TestFaultedDeviceCleanupBlocksProfileSwitch(t *testing.T) {
 	monitor := &profileSwitchMonitor{closeErr: xiaomi.ErrMonitorRestartRequired}
 	s := &shell{}
-	if err := s.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
+	testutil.NoError(t, s.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
 		return monitor, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	profileA := profileSwitchFixture("xiaomi-rc003", "hid:0007:0052")
 	profileB := profileSwitchFixture("future-remote", "button:future")
 	store := profileMappingFixture(profileA, profileB)
@@ -166,9 +159,7 @@ func TestFaultedDeviceCleanupBlocksProfileSwitch(t *testing.T) {
 		t.Fatal("fixture did not activate the selected device module")
 	}
 	wantMappings, err := store.keys(profileA)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	if err := s.selectDeviceProfile(profileB.ID); err == nil {
 		t.Fatal("selected another device while the old module remained faulted")
@@ -199,9 +190,7 @@ func TestFaultedDeviceCleanupBlocksProfileSwitch(t *testing.T) {
 func TestOutputDetachDoesNotRetainSuccessfullyClosedSink(t *testing.T) {
 	d := newDeviceCoordinator()
 	sink := &closeableProfileSink{failSubmitAt: 2}
-	if err := d.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.attachOutput(sink))
 	d.mappings = map[string][]bridge.Key{"button-a": {"Up"}}
 	device, _ := bridge.NewDevice("profile-test", 1)
 	press, _ := bridge.NewPressToken(device, "button-a", 1)
@@ -237,9 +226,7 @@ func TestOutputDetachDoesNotRetainSuccessfullyClosedSink(t *testing.T) {
 	}
 
 	newSink := &closeableProfileSink{}
-	if err := d.attachOutput(newSink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.attachOutput(newSink))
 	fresh, _ := bridge.NewPressToken(device, "button-a", 2)
 	if _, err := d.accept(xiaomi.MonitorEvent{State: xiaomi.MonitorStateConnected, Device: device, Edges: []xiaomi.Edge{{Kind: xiaomi.EdgeDown, Press: fresh}}}); err != nil {
 		t.Fatal(err)

@@ -104,15 +104,3 @@ func inspectAppleSpeechLocale(ctx context.Context, locale string, install bool) 
 	}
 	return result
 }
-
-func (s *shell) appleVoiceSelected() bool {
-	if s.currentVoiceTool != appleSpeechToolID {
-		return false
-	}
-	for _, tool := range s.tools {
-		if tool.id == appleSpeechToolID {
-			return tool.active && !tool.busy && tool.snapshot.State == voicetools.Ready
-		}
-	}
-	return false
-}

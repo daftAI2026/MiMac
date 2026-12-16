@@ -7,6 +7,7 @@ import (
 
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type fakeKeySink struct {
@@ -30,16 +31,12 @@ func (s *fakeKeySink) Held() []bridge.Key { return nil }
 func TestMappedVoiceButtonIsOrdinaryWithoutAudioAndStopsCleanly(t *testing.T) {
 	d := newDeviceCoordinator()
 	sink := &fakeKeySink{}
-	if err := d.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.attachOutput(sink))
 	d.mappings = map[string][]bridge.Key{"hid:0007:003e": {"Control", "Space"}}
 	device, _ := bridge.NewDevice("remote", 1)
 	press, _ := bridge.NewPressToken(device, "hid:0007:003e", 1)
 	_, err := d.accept(xiaomi.MonitorEvent{State: xiaomi.MonitorStateConnected, Device: device, Edges: []xiaomi.Edge{{Kind: xiaomi.EdgeDown, Press: press}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if d.core.Snapshot().HasSession {
 		t.Fatal("ordinary shortcut opened voice session")
 	}

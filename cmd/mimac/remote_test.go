@@ -10,6 +10,7 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/pluginrt"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type remoteTestMonitor struct {
@@ -60,9 +61,7 @@ func setupRemoteTest(t *testing.T, onStart func(func(xiaomi.MonitorEvent), *remo
 		}
 		return monitor, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	dir := t.TempDir()
 	s.remoteState.snapshotPath = dir + "/voice-mapping-recovery.plist"
 	s.preferencesState.path = dir + "/preferences.json"
@@ -73,18 +72,14 @@ func setupRemoteTest(t *testing.T, onStart func(func(xiaomi.MonitorEvent), *remo
 func connectedEvent(t *testing.T, generation uint64) xiaomi.MonitorEvent {
 	t.Helper()
 	device, err := bridge.NewDevice("remote-test", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return xiaomi.MonitorEvent{State: xiaomi.MonitorStateConnected, Device: device}
 }
 
 func disconnectedEvent(t *testing.T, generation uint64) xiaomi.MonitorEvent {
 	t.Helper()
 	device, err := bridge.NewDevice("remote-test", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return xiaomi.MonitorEvent{State: xiaomi.MonitorStateDisconnected, Device: device}
 }
 
@@ -146,12 +141,11 @@ func TestToggleRemoteReservesEvenWithoutVoiceTargetAndNeverStartsAudio(t *testin
 	}
 
 	s.outputNeedsPermission = true
-	s.outputStatus = "过期的权限提示"
 	s.toggleRemote()
 	if s.remoteEnabled() || s.remoteState.reservation != nil || reservation.closeCalls != 1 || !monitor.closed {
 		t.Fatalf("stop left remote state active=%v reservation=%v closes=%d monitorClosed=%v", s.remoteEnabled(), s.remoteState.reservation != nil, reservation.closeCalls, monitor.closed)
 	}
-	if s.outputNeedsPermission || s.outputStatus != "" {
+	if s.outputNeedsPermission || s.remoteLabel() != "未启用" {
 		t.Fatal("successful stop retained stale output permission state")
 	}
 }
@@ -361,9 +355,7 @@ func TestRemotePendingAudioStopIsNonblockingAndKeepsReservation(t *testing.T) {
 		<-release // Deliberately ignore cancellation while fake Prepare is pending.
 		return audiosession.Resources{}, errors.New("test preparation released")
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() {
 		select {
 		case <-release:
@@ -373,30 +365,20 @@ func TestRemotePendingAudioStopIsNonblockingAndKeepsReservation(t *testing.T) {
 	}()
 
 	binding, err := bridge.NewBinding(bridge.PolicyAfterDrain, "space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	core, err := bridge.NewCore(binding)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice("pending-audio-close", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{bridge.DeviceConnected(device), bridge.RouteAvailable(true), bridge.ScopeAvailable(true)} {
 		if _, err := core.Step(event); err != nil {
 			t.Fatal(err)
 		}
 	}
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	effects, err := core.Step(bridge.VoiceBegan(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var prepare bridge.PrepareSourceEffect
 	for _, effect := range effects {
 		if value, ok := effect.(bridge.PrepareSourceEffect); ok {
@@ -406,9 +388,7 @@ func TestRemotePendingAudioStopIsNonblockingAndKeepsReservation(t *testing.T) {
 	if prepare.Token.ID() == 0 {
 		t.Fatalf("VoiceBegan did not request audio preparation: %#v", effects)
 	}
-	if err := runner.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runner.Submit(prepare))
 	select {
 	case <-entered:
 	case <-time.After(time.Second):
@@ -439,9 +419,7 @@ func TestRemotePendingAudioStopIsNonblockingAndKeepsReservation(t *testing.T) {
 	close(release)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := runner.Close(ctx); err != nil {
-		t.Fatalf("finish fake audio cleanup: %v", err)
-	}
+	testutil.NoError(t, runner.Close(ctx), "finish fake audio cleanup")
 }
 
 func TestRemoteDisconnectRequiresConfirmedOutputCloseBeforeRestoringMapping(t *testing.T) {
@@ -461,9 +439,7 @@ func TestRemoteDisconnectRequiresConfirmedOutputCloseBeforeRestoringMapping(t *t
 		order = append(order, "output-close")
 		return outputErr
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.plugins = runtime
 	reserveCalls := 0
 	s.remoteState.reserve = func(string) (remoteVoiceReservation, error) {
@@ -499,9 +475,7 @@ func TestRemoteDisconnectClosesOutputBeforeRestoringMapping(t *testing.T) {
 		order = append(order, "output-close")
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.plugins = runtime
 	s.finishRemoteDisconnect(1, 13, nil, nil)
 	if len(order) != 2 || order[0] != "output-close" || order[1] != "reservation" {
@@ -541,15 +515,11 @@ func TestRemoteReadyIndicatorRequiresVoiceAndLiveOutput(t *testing.T) {
 	s.remoteState.reservation = &remoteTestReservation{}
 	s.remoteState.reservationGeneration = 1
 	event := connectedEvent(t, 1)
-	if err := s.coordinator.step(bridge.DeviceConnected(event.Device)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.DeviceConnected(event.Device)))
 	start := func() (pluginrt.StopFunc, error) { return func() error { return nil }, nil }
 	var err error
 	s.plugins, err = pluginrt.New(pluginrt.Manifest{ID: remotePlugin, Start: start}, pluginrt.Manifest{ID: outputPlugin, Start: start})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err = s.plugins.Enable(remotePlugin); err != nil {
 		t.Fatal(err)
 	}
