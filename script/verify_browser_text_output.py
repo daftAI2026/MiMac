@@ -235,13 +235,15 @@ def run():
     parser.add_argument("--chrome", type=Path, default=Path("/Applications/Google Chrome.app"))
     parser.add_argument("--force-renderer-accessibility", action="store_true")
     parser.add_argument("--expect-unsupported", action="store_true",
-                        help="expect the adapter to reject this browser fixture")
+                        help="disable renderer accessibility and verify that plain capture cannot acquire an editor")
     parser.add_argument("--direct-workflow", action="store_true",
                         help="exercise host voice edges, local HTTP recognition and real final delivery")
     parser.add_argument("--short-first", action="store_true", help="one second of PCM on the cold first press")
     args = parser.parse_args()
     if args.short_first and not args.direct_workflow:
         parser.error("--short-first requires --direct-workflow")
+    if args.force_renderer_accessibility and args.expect_unsupported:
+        parser.error("unsupported control requires renderer accessibility disabled")
     if args.direct_workflow and args.expect_unsupported:
         parser.error("--direct-workflow requires a supported browser")
     root = Path(__file__).resolve().parent.parent
@@ -321,6 +323,8 @@ def run():
                         "--no-default-browser-check", "--disable-background-networking",
                         "--disable-component-update", "--disable-sync", "--disable-extensions",
                         "--new-window", url]
+        if args.expect_unsupported:
+            app_args.insert(0, "--disable-renderer-accessibility")
         if args.force_renderer_accessibility:
             app_args.insert(0, "--force-renderer-accessibility")
         # Launch Services supplies the application instance identity used by AX

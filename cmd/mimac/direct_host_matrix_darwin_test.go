@@ -246,8 +246,10 @@ func TestNativeDirectHostMatrix(t *testing.T) {
 			}
 		}
 		ready := requireFocus(action, tc.end)
-		if ready.Web["keyCount"] != "0" || ready.Web["pasteCount"] != "0" || ready.Web[tc.end] != before.Web[tc.end] || currentSource() != initial {
-			t.Fatal("editor changed before final")
+		sourceSame := currentSource() == initial
+		fieldSame := ready.Web[tc.end] == before.Web[tc.end]
+		if ready.Web["keyCount"] != "0" || ready.Web["pasteCount"] != "0" || !fieldSame || !sourceSame {
+			t.Fatalf("editor changed before final press=%d field_unchanged=%v source_same=%v %s", n+1, fieldSame, sourceSame, matrixEvents(ready))
 		}
 		text := fmt.Sprintf("同句验证 %d MiMac 中文🙂", n+1)
 		start := time.Now()
@@ -269,6 +271,7 @@ func TestNativeDirectHostMatrix(t *testing.T) {
 		}
 		elapsed := time.Since(start)
 		after := requireFocus("snapshot", tc.end)
+		t.Logf("press=%d %s", n+1, matrixEvents(after))
 		for _, field := range []string{"opaque", "input", "textarea", "readonly", "editable", "composite", "containerChild"} {
 			value, exists := before.Web[field]
 			if !exists {
@@ -288,7 +291,7 @@ func TestNativeDirectHostMatrix(t *testing.T) {
 			t.Fatalf("unexpected side effect on press %d", n+1)
 		}
 		if (keys != "0" && keys != "1") || (pastes != "0" && pastes != "1") {
-			t.Fatal("repeat delivery")
+			t.Fatalf("repeat delivery press=%d attempts=%d %s", n+1, attempts, matrixEvents(after))
 		}
 		switch tc.end {
 		case "opaque":
