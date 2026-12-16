@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestManagedCatalogDispatch(t *testing.T) {
@@ -23,9 +24,7 @@ func TestManagedCatalogDispatch(t *testing.T) {
 		t.Run(model.ID, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), model.ID, "plugin.json")
 			plugin := Plugin{Path: path, Manifest: model.ManagedManifest()}
-			if err := plugin.validate(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, plugin.validate())
 			if _, managed := plugin.managedModel(); !managed {
 				t.Fatal("downloaded model did not select a managed runtime")
 			}
@@ -33,29 +32,19 @@ func TestManagedCatalogDispatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			if model.hadLegacyDownload() {
-				if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
 				legacy := model.ManifestTemplate()
 				writeManifest(t, path, legacy)
 				installed, err := readManifest(t.Context(), path)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				if !installed.IsManaged() {
 					t.Fatal("legacy download did not select a managed runtime")
 				}
 				manual, err := json.MarshalIndent(legacy, "", "  ")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, manual, 0600); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
+				testutil.NoError(t, os.WriteFile(path, manual, 0600))
 				imported, err := readManifest(t.Context(), path)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				if imported.IsManaged() {
 					t.Fatal("manually formatted HTTP import changed transport")
 				}
@@ -65,9 +54,7 @@ func TestManagedCatalogDispatch(t *testing.T) {
 			if _, managed := plugin.managedModel(); managed {
 				t.Fatal("custom endpoint replaced by a managed runtime")
 			}
-			if err := plugin.validate(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, plugin.validate())
 		})
 	}
 }
@@ -113,9 +100,7 @@ func TestManagedWorkerReuseCancelIdleAndClose(t *testing.T) {
 	cancelled, stop := context.WithTimeout(ctx, 150*time.Millisecond)
 	defer stop()
 	load, release, err := runtime.beginPress(cancelled, plugin, model)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	_, err = runtime.transcribe(cancelled, []byte{'!', 0}, load)
 	release()
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -161,9 +146,7 @@ func TestManagedWorkerReuseCancelIdleAndClose(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if err := runtime.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Close())
 	if err := <-drained; !errors.Is(err, context.Canceled) {
 		t.Fatalf("closing active route returned %v", err)
 	}
@@ -242,9 +225,7 @@ func TestManagedWorkerSharedLaunchAndReclaim(t *testing.T) {
 	case <-started:
 	}
 	load, release, err := runtime.beginPress(ctx, plugin, model)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer release()
 	runtime.ReclaimIdle()
 	allowReady <- struct{}{}
@@ -265,9 +246,7 @@ func TestManagedWorkerSharedLaunchAndReclaim(t *testing.T) {
 	}
 	release()
 	_, press, err := runtime.beginPress(ctx, plugin, model)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	select {
 	case <-ctx.Done():
 		t.Fatal("press did not relaunch the worker")
@@ -342,9 +321,7 @@ func TestManagedWorkerActivityAndEmptyPCM(t *testing.T) {
 		t.Fatal("background worker did not become ready")
 	}
 	load, release, err := runtime.beginPress(ctx, plugin, model)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	transcribeCalls := 0
 	recognizer := &Recognizer{
 		Sink: openaispeech.NewBatchSink(func(ctx context.Context, pcm []byte) (string, error) {
@@ -353,9 +330,7 @@ func TestManagedWorkerActivityAndEmptyPCM(t *testing.T) {
 		}),
 		session: ctx, release: release,
 	}
-	if err := recognizer.Drain(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, recognizer.Drain(ctx))
 	if transcribeCalls != 0 {
 		t.Fatalf("empty PCM made %d inference calls", transcribeCalls)
 	}
@@ -364,14 +339,10 @@ func TestManagedWorkerActivityAndEmptyPCM(t *testing.T) {
 	if worker.exited() {
 		t.Fatal("idle sleep reclaim killed a worker while a press was active")
 	}
-	if err := recognizer.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, recognizer.Close())
 
 	load, release, err = runtime.beginPress(ctx, plugin, model)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if text, err := runtime.transcribe(ctx, []byte{'A', 0}, load); err != nil || text != "A" {
 		t.Fatalf("active inference = %q, %v", text, err)
 	}
@@ -402,9 +373,7 @@ func TestManagedWorkerPressureCancelsActiveInferenceAndNextPressRecovers(t *test
 	plugin := &Plugin{Path: "/models/fixture/plugin.json"}
 	model := Recommendation{ID: "fixture"}
 	load, release, err := runtime.beginPress(ctx, plugin, model)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	select {
 	case <-load.done:
 	case <-ctx.Done():
@@ -447,9 +416,7 @@ func TestManagedWorkerPressureCancelsActiveInferenceAndNextPressRecovers(t *test
 	release()
 
 	load, release, err = runtime.beginPress(ctx, plugin, model)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if load == nil || load == oldLoad {
 		t.Fatal("new press did not establish an owned worker load")
 	}
@@ -477,9 +444,7 @@ func TestManagedWorkerCrashThenPressRecoversWithoutOrphan(t *testing.T) {
 	plugin := &Plugin{Path: "/models/fixture/plugin.json"}
 	model := Recommendation{ID: "fixture"}
 	first, release, err := runtime.beginPress(ctx, plugin, model)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := runtime.transcribe(ctx, []byte{'X', 0}, first); err == nil {
 		t.Fatal("crashed worker returned a transcript")
 	}
@@ -503,9 +468,7 @@ func TestManagedWorkerCrashThenPressRecoversWithoutOrphan(t *testing.T) {
 		}
 	}
 	second, release, err := runtime.beginPress(ctx, plugin, model)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if second == first {
 		t.Fatal("press reused the crashed worker load")
 	}
@@ -539,9 +502,7 @@ func TestRouteCloseRetiresWarmupBeforeReplacementOwnerStarts(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("old route warmup did not start")
 	}
-	if err := oldRuntime.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, oldRuntime.Close())
 	select {
 	case <-oldLoad.done:
 	default:
@@ -564,9 +525,7 @@ func TestRouteCloseRetiresWarmupBeforeReplacementOwnerStarts(t *testing.T) {
 		return cmd, false, nil
 	}
 	newLoad, release, err := newRuntime.beginPress(ctx, plugin, model)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	select {
 	case <-newLoad.done:
 	case <-ctx.Done():
@@ -661,9 +620,7 @@ func TestManagedReplacementNeverOverlapsPreviousProcess(t *testing.T) {
 	}
 	for _, id := range []string{"a", "a", "b", "a"} {
 		load, release, err := r.beginPress(t.Context(), &Plugin{Path: "/models/" + id + "/plugin.json"}, Recommendation{ID: "fixture"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		<-load.done
 		if load.err != nil {
 			t.Fatal(load.err)
@@ -696,9 +653,7 @@ func TestManagedWorkerChangeModelReapsBeforeLaunch(t *testing.T) {
 	for _, id := range []string{"live", "manual", "manual", "live"} {
 		plugin := &Plugin{Path: filepath.Join(r.resources, id, "plugin.json")}
 		load, release, err := r.beginPress(ctx, plugin, Recommendation{ID: "fixture"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		text, err := r.transcribe(ctx, []byte{'K', 0}, load)
 		release()
 		if err != nil || text != "K" {

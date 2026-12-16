@@ -28,6 +28,7 @@ import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictationhistory"
 	"mimac.local/mimac/internal/platform/secretstore"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -51,9 +52,7 @@ func TestVolcASRPluginAndCredentials(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), volcASRSettingsFilename)
 	cfg := volcasr.Config{Endpoint: "wss://example.test/recognize", ResourceID: "test-resource"}
-	if err := saveVolcASRConfig(path, cfg); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveVolcASRConfig(path, cfg))
 	if saved, err := readVolcASRConfig(path); err != nil || saved != cfg {
 		t.Fatal("settings did not round-trip")
 	}
@@ -92,9 +91,7 @@ func TestVolcASRPluginAndCredentials(t *testing.T) {
 	if saved, err := readVolcASRCredentials(secrets, modern); err != nil || saved != apiKey {
 		t.Fatal("removing the legacy pair removed the API key")
 	}
-	if err := os.WriteFile(path, []byte(`{"access_token":"unexpected"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"access_token":"unexpected"}`), 0600))
 	if _, err := readVolcASRConfig(path); !errors.Is(err, volcasr.ErrConfig) {
 		t.Fatal("settings accepted a secret field")
 	}
@@ -110,23 +107,17 @@ func TestSeedAuthenticationDefaultsAndLegacyFile(t *testing.T) {
 	}
 
 	legacy, err := (volcasr.Config{}).Normalize()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	credentials := volcasr.Credentials{AppID: "fixture-app", AccessToken: "fixture-token"}
 	secrets := speechTestSecrets{}
-	if err := writeVolcASRCredentials(secrets, legacy, credentials); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, writeVolcASRCredentials(secrets, legacy, credentials))
 	legacyStore := func() (secretstore.Store, error) { return secrets, nil }
 	cfg, err = settings.seedConfigWithStore(dir, legacyStore)
 	if err != nil || cfg.AuthMode != volcasr.AuthLegacy {
 		t.Fatalf("keychain-only Seed mode = %q, error = %v", cfg.AuthMode, err)
 	}
 	path := filepath.Join(dir, volcASRSettingsFilename)
-	if err := os.WriteFile(path, []byte(`{"resource_id":"legacy-resource"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"resource_id":"legacy-resource"}`), 0600))
 	cfg, err = settings.seedConfigWithStore(dir, emptyStore)
 	if err != nil || cfg.AuthMode != volcasr.AuthLegacy || cfg.ResourceID != "legacy-resource" {
 		t.Fatalf("existing Seed settings = %+v, error = %v", cfg, err)
@@ -234,12 +225,10 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode, quick bool) {
 	host := &shell{}
 	tasks := make(chan func(), 8)
 	host.audioPost = func(fn func()) { tasks <- fn }
-	if err := host.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
+	testutil.NoError(t, host.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
 		t.Fatal("synthetic test opened HID")
 		return nil, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	prefs := defaultHostPreferences()
 	prefs.ShowLiveText = true
 	prefs.KeepDictationText, prefs.KeepDictationAudio, prefs.CopyDictationToClipboard = true, false, false
@@ -264,9 +253,7 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode, quick bool) {
 	if mode == volcasr.AuthAPIKey {
 		creds = volcasr.Credentials{APIKey: "test-asr-key"}
 	}
-	if err := writeVolcASRCredentials(keys, selection.seed, creds); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, writeVolcASRCredentials(keys, selection.seed, creds))
 	route, err := newVolcASRRoute(1,
 		func(context.Context, atvv.StreamKey) (audiosession.Source, error) {
 			return volcASRTestSource{source}, nil
@@ -280,32 +267,24 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode, quick bool) {
 			}
 			return accepted
 		}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() {
 		if err := route.Close(context.Background()); err != nil {
 			t.Error(err)
 		}
 	})
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Start())
 	waitXiaomiRoute(t, route.Ready)
 	host.audioResources = route.Prepare
 	host.audioResourcesBeforeStart = route.BeforeStart
 	host.audioResourcesDeliver = host.finalTranscriptDelivery(route.deliverFinalTranscript)
-	if err := host.plugins.Enable(audioSessionPlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.plugins.Enable(audioSessionPlugin))
 	t.Cleanup(func() {
 		if err := host.plugins.Close(); err != nil {
 			t.Error(err)
 		}
 	})
-	if err := route.BeforeStart(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.BeforeStart(t.Context()))
 	if upgrades.Load() != 0 {
 		t.Fatal("prearming opened a cloud connection")
 	}
@@ -316,9 +295,7 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode, quick bool) {
 		source.samples <- []int16{1, 2, 3}
 		waitHostSignal(t, source.reading)
 		began := time.Now()
-		if err := host.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, host.coordinator.step(bridge.VoiceEnded(press)))
 		t.Logf("release with ACK held %.3f ms", float64(time.Since(began))/float64(time.Millisecond))
 		waitHostSignal(t, source.stopped)
 		close(allowAck)
@@ -359,9 +336,7 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode, quick bool) {
 		}
 	}
 	if !quick {
-		if err := host.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, host.coordinator.step(bridge.VoiceEnded(press)))
 	}
 	runHostTask(t, tasks)
 	waitHostSignal(t, serverDone)
@@ -369,9 +344,7 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode, quick bool) {
 		t.Fatalf("final delivery did not occur exactly once, audio error: %s", host.report.AudioError)
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	runHistoryJobForTest(t, host.historyJobs, store)
 	row, err := store.Get(history.id)
 	if err != nil || row.Transcript != final || row.TranscriptSource != dictationhistory.TranscriptSourceProvider ||

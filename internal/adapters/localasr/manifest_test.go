@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestModelFileVerificationInvalidatesFileIdentity(t *testing.T) {
@@ -16,9 +18,7 @@ func TestModelFileVerificationInvalidatesFileIdentity(t *testing.T) {
 	want := ModelFile{Bytes: 4, SHA256: "61be55a8e2f6b4e172338bddf184d6dbee29c98853e0a0485ecee7f27b9af0b4"} // SHA-256 of aaaa
 	write := func(path, data string) {
 		t.Helper()
-		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path, []byte(data), 0600))
 	}
 	verify := func(ctx context.Context, valid bool) {
 		t.Helper()
@@ -31,22 +31,16 @@ func TestModelFileVerificationInvalidatesFileIdentity(t *testing.T) {
 	verify(t.Context(), true)
 	verify(t.Context(), true)
 	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	mtime := info.ModTime()
 	stamp := func(path string) {
 		t.Helper()
-		if err := os.Chtimes(path, mtime, mtime); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.Chtimes(path, mtime, mtime))
 	}
 	tmp := filepath.Join(dir, "next")
 	write(tmp, "bbbb")
 	stamp(tmp)
-	if err := os.Rename(tmp, path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Rename(tmp, path))
 	verify(t.Context(), false)
 	write(path, "aaaa")
 	verify(t.Context(), true)

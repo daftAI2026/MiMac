@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/volcasr"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -41,9 +42,7 @@ func TestConfiguredCloudChoicesKeepEachConcreteDashScopeProvider(t *testing.T) {
 	settings := cloudSpeechSettings{Provider: qwenProvider.key, Batch: map[string]openaispeech.Config{
 		qwenProvider.key: qwen, funASRProvider.key: funASR, groqProvider.key: groq,
 	}}
-	if err := settings.save(path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, settings.save(path))
 	keys := speechTestSecrets{
 		openAISpeechAccount(qwen):   "qwen-fixture-key",
 		openAISpeechAccount(funASR): "fun-fixture-key",
@@ -69,22 +68,14 @@ func TestCloudSpeechMigratesLegacySelectionAndKeepsEndpointAccount(t *testing.T)
 			dir := t.TempDir()
 			toolsPath := filepath.Join(dir, "tools.json")
 			prior := toolPreferences{Version: 1, Enabled: pair.enabled, Current: pair.current}
-			if err := saveToolPreferences(toolsPath, prior); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, saveToolPreferences(toolsPath, prior))
 			cfg := volcasr.Config{Endpoint: "wss://seed.example.test/transcription", ResourceID: "legacy-resource"}
-			if err := saveVolcASRConfig(filepath.Join(dir, volcASRSettingsFilename), cfg); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, saveVolcASRConfig(filepath.Join(dir, volcASRSettingsFilename), cfg))
 			legacyBatch := groqProvider.batchConfig(openaispeech.Config{})
-			if err := saveOpenAISpeechConfig(filepath.Join(dir, openAISpeechSettingsFilename), legacyBatch); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, saveOpenAISpeechConfig(filepath.Join(dir, openAISpeechSettingsFilename), legacyBatch))
 			keys := speechTestSecrets{}
 			credentials := volcasr.Credentials{AppID: "legacy-app", AccessToken: "legacy-token"}
-			if err := writeVolcASRCredentials(keys, cfg, credentials); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, writeVolcASRCredentials(keys, cfg, credentials))
 			got, err := migrateCloudSpeechToolPreferences(toolsPath, prior)
 			if err != nil || !slices.Equal(got.Enabled, []string{openAISpeechToolID}) || got.Current != pair.expectedCurrent {
 				t.Fatalf("migration failed: %+v, %v", got, err)
@@ -116,9 +107,7 @@ func TestCloudSpeechMigratesLegacySelectionAndKeepsEndpointAccount(t *testing.T)
 func TestCloudSpeechSaveRestoresKeychainIfSettingsWriteFails(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "settings.json")
-	if err := os.Mkdir(path, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(path, 0700))
 	keys := speechTestSecrets{"existing": "original"}
 	settings := cloudSpeechSettings{Provider: openAIProvider.key}
 	for _, account := range []string{"existing", "new"} {
@@ -232,9 +221,7 @@ func TestUnconfiguredCloudProviderConfiguresWithoutSelecting(t *testing.T) {
 		s.pluginSettings(c, a)
 		s.renderSettingsModal(c, a)
 	}, windowMinWidth, windowMinHeight)
-	if err := view.Click("配置火山引擎"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("配置火山引擎"))
 	view.Frame()
 	if s.settingsModalID != "cloud/"+seedProvider.key || s.currentVoiceTool != "" {
 		t.Fatalf("configuration opened modal=%q and selected=%q", s.settingsModalID, s.currentVoiceTool)
@@ -258,9 +245,7 @@ func TestSingleProviderModalUsesItsOwnCredentialStatus(t *testing.T) {
 				Batch:    map[string]openaispeech.Config{openAIProvider.key: openAIProvider.batchConfig(openaispeech.Config{})},
 			}
 			selection, err := settings.selection(t.TempDir(), openAIProvider)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			tool := &voiceTool{
 				id: openAISpeechToolID, name: "云端语音供应商", kind: voiceRecognition, active: true,
 				snapshot: voicetools.Snapshot{State: voicetools.Ready, Source: openAISpeechKeySaved},
@@ -310,13 +295,9 @@ func TestInactiveCloudSavePersistsWithoutChangingTheCurrentProvider(t *testing.T
 		Provider: seedProvider.key,
 		Batch:    map[string]openaispeech.Config{openAIProvider.key: openAIProvider.batchConfig(openaispeech.Config{})},
 	}
-	if err := settings.save(path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, settings.save(path))
 	selection, err := settings.selection(dir, openAIProvider)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	draft := &openAISpeechSettingsDraft{
 		path: path, settings: settings, original: selection, editing: selection, providerLocked: true,
 	}
@@ -338,9 +319,7 @@ func TestInactiveCloudSavePersistsWithoutChangingTheCurrentProvider(t *testing.T
 		t.Fatal("inactive cloud settings save did not complete")
 	}
 	got, err := loadCloudSpeechSettings(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got.Provider != seedProvider.key {
 		t.Fatalf("saving a fallback changed the active provider from %q to %q", seedProvider.key, got.Provider)
 	}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/adapters/localasr"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestOfflineExecutionLivePreemptsAndJoins(t *testing.T) {
@@ -70,9 +71,7 @@ func TestOfflineExecutionWarmupAndCanceledWaiter(t *testing.T) {
 	}
 	warm.release()
 	live, err := a.acquire(t.Context(), offlineLive)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	live.release()
 }
 
@@ -83,9 +82,7 @@ func TestOfflineExecutionRetireBlocksReplacementUntilManualClose(t *testing.T) {
 		t.Fatal("attach")
 	}
 	l, err := a.acquire(t.Context(), offlineManual)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	retired := make(chan struct{})
 	go func() { a.retire(r); close(retired) }()
 	select {

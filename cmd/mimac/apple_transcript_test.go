@@ -17,6 +17,7 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestAudioHostReportsFinalTextFailureWithoutRetry(t *testing.T) {
@@ -39,9 +40,7 @@ func TestAudioHostReportsFinalTextFailureWithoutRetry(t *testing.T) {
 			press, token := beginTranscriptAudioSession(t, host)
 			runHostTask(t, tasks)
 			waitHostSignal(t, source.reading)
-			if err := host.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, host.coordinator.step(bridge.VoiceEnded(press)))
 			waitHostSignal(t, sink.drainStarted)
 			completion := runAndReturnHostTask(t, tasks)
 			completion()
@@ -65,9 +64,7 @@ func TestAudioHostDeliversFinalTranscriptOnceAfterTailDrain(t *testing.T) {
 	runHostTask(t, tasks) // SourcePrepared is applied on the Core owner.
 	waitHostSignal(t, source.reading)
 
-	if err := host.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.coordinator.step(bridge.VoiceEnded(press)))
 	waitHostSignal(t, sink.drainStarted)
 	completion := runAndReturnHostTask(t, tasks)
 	completion()
@@ -121,9 +118,7 @@ func TestDictationIndicatorReflectsFinalDelivery(t *testing.T) {
 			press, _ := beginTranscriptAudioSession(t, host)
 			runHostTask(t, tasks)
 			waitHostSignal(t, source.reading)
-			if err := host.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, host.coordinator.step(bridge.VoiceEnded(press)))
 			waitHostSignal(t, sink.drainStarted)
 			runHostTask(t, tasks)
 			waitHostSignal(t, sink.closed)
@@ -149,18 +144,14 @@ func TestAudioHostDropsQueuedTranscriptAfterCoreRetiresSession(t *testing.T) {
 	press, token := beginTranscriptAudioSession(t, host)
 	runHostTask(t, tasks) // SourcePrepared opens the read gate.
 	waitHostSignal(t, source.reading)
-	if err := host.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.coordinator.step(bridge.VoiceEnded(press)))
 	waitHostSignal(t, sink.drainStarted)
 	lateCompletion := runAndReturnHostTask(t, tasks) // Already queued, but not applied yet.
 	if sink.transcriptCalls.Load() != 1 {
 		t.Fatalf("runtime did not finish transcript before queueing: calls=%d", sink.transcriptCalls.Load())
 	}
 
-	if err := host.coordinator.step(bridge.RouteAvailable(false)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.coordinator.step(bridge.RouteAvailable(false)))
 	if snapshot := host.coordinator.core.Snapshot(); snapshot.HasSession {
 		t.Fatalf("route cancellation retained session before queued callback: %+v", snapshot)
 	}
@@ -181,9 +172,7 @@ func TestAudioHostDoesNotDeliverTranscriptWhenDrainFails(t *testing.T) {
 	press, _ := beginTranscriptAudioSession(t, host)
 	runHostTask(t, tasks)
 	waitHostSignal(t, source.reading)
-	if err := host.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.coordinator.step(bridge.VoiceEnded(press)))
 	waitHostSignal(t, sink.drainStarted)
 	runHostTask(t, tasks) // SourceFailed is applied; no Transcript is attached.
 	waitHostSignal(t, sink.closed)
@@ -215,9 +204,7 @@ func TestAppleRoutePrearmsSourceButOpensRecognizerAtSessionStart(t *testing.T) {
 		},
 		func() (transcriptTarget, error) { return target, nil },
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var resources audiosession.Resources
 	t.Cleanup(func() {
 		if resources.Source != nil {
@@ -233,20 +220,14 @@ func TestAppleRoutePrearmsSourceButOpensRecognizerAtSessionStart(t *testing.T) {
 		}
 	})
 
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Start())
 	waitXiaomiRoute(t, route.Ready)
 	if sourceCalls.Load() != 1 || openCalls.Load() != 0 {
 		t.Fatalf("idle route preparation opened recognizer: sources=%d recognizers=%d", sourceCalls.Load(), openCalls.Load())
 	}
-	if err := route.BeforeStart(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.BeforeStart(context.Background()))
 	resources, err = route.Prepare(context.Background(), xiaomiRouteSessionToken(t, generation))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if openCalls.Load() != 0 {
 		t.Fatalf("resource transfer opened recognizer before session start: %d", openCalls.Load())
 	}
@@ -254,18 +235,12 @@ func TestAppleRoutePrearmsSourceButOpensRecognizerAtSessionStart(t *testing.T) {
 	if !ok {
 		t.Fatalf("prepared Apple sink %T does not defer consumer start", resources.Sink)
 	}
-	if err := sessionSink.StartSession(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sessionSink.StartSession(context.Background()))
 	if openCalls.Load() != 1 {
 		t.Fatalf("StartSession opened recognizer %d times, want once", openCalls.Load())
 	}
-	if err := resources.Source.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := resources.Sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, resources.Source.Close())
+	testutil.NoError(t, resources.Sink.Close())
 	resources = audiosession.Resources{}
 }
 
@@ -300,9 +275,7 @@ func TestAppleRoutePublishesStableAndTentativePartialsWithoutEditorWrites(t *tes
 			},
 		},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var resources audiosession.Resources
 	t.Cleanup(func() {
 		if resources.Source != nil {
@@ -317,24 +290,16 @@ func TestAppleRoutePublishesStableAndTentativePartialsWithoutEditorWrites(t *tes
 			t.Errorf("close Apple route: %v", err)
 		}
 	})
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Start())
 	waitXiaomiRoute(t, route.Ready)
-	if err := route.BeforeStart(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.BeforeStart(context.Background()))
 	resources, err = route.Prepare(context.Background(), token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	sessionSink, ok := resources.Sink.(audiosession.SessionSink)
 	if !ok {
 		t.Fatalf("Apple sink %T does not defer StartSession", resources.Sink)
 	}
-	if err := sessionSink.StartSession(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sessionSink.StartSession(context.Background()))
 	if !openRequestedPartials.Load() {
 		t.Fatal("Apple route did not enable native volatile reporting for an active caption subscriber")
 	}
@@ -350,9 +315,7 @@ func TestAppleRoutePublishesStableAndTentativePartialsWithoutEditorWrites(t *tes
 	if got := target.inserted(); len(got) != 0 {
 		t.Fatalf("streaming partial was committed to the target: %#v", got)
 	}
-	if err := route.DeliverTranscript(token, "最终文本"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.DeliverTranscript(token, "最终文本"))
 	if got := target.inserted(); !reflect.DeepEqual(got, []string{"最终文本"}) {
 		t.Fatalf("final target writes = %#v; want one final insertion", got)
 	}
@@ -385,9 +348,7 @@ func TestAppleRouteKeepsNativePartialsDisabledWithoutCaptionSubscriber(t *testin
 			},
 		},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var resources audiosession.Resources
 	t.Cleanup(func() {
 		if resources.Source != nil {
@@ -402,24 +363,16 @@ func TestAppleRouteKeepsNativePartialsDisabledWithoutCaptionSubscriber(t *testin
 			t.Errorf("close Apple route: %v", err)
 		}
 	})
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Start())
 	waitXiaomiRoute(t, route.Ready)
-	if err := route.BeforeStart(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.BeforeStart(context.Background()))
 	resources, err = route.Prepare(context.Background(), xiaomiRouteSessionToken(t, generation))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	sessionSink, ok := resources.Sink.(audiosession.SessionSink)
 	if !ok {
 		t.Fatalf("Apple sink %T does not defer StartSession", resources.Sink)
 	}
-	if err := sessionSink.StartSession(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sessionSink.StartSession(context.Background()))
 	recognizer.mu.Lock()
 	hasHandler := recognizer.handler != nil
 	recognizer.mu.Unlock()
@@ -494,21 +447,15 @@ func TestAppleRoutePartialRecognizerFailureReopensWithFreshTarget(t *testing.T) 
 			}
 			return targets[i], nil
 		})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, route.Start())
 
 	observer := &receiverChainObserver{}
 	host := &shell{}
-	if err := host.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
+	testutil.NoError(t, host.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
 		t.Fatal("hardware opened")
 		return nil, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	tasks := make(chan func(), 8)
 	host.audioPost = func(fn func()) { tasks <- fn }
 	host.audioResources = func(ctx context.Context, token bridge.SessionToken) (audiosession.Resources, error) {
@@ -560,17 +507,11 @@ func TestAppleRoutePartialRecognizerFailureReopensWithFreshTarget(t *testing.T) 
 		}
 	})
 	waitAppleRouteReady(t, route)
-	if err := host.plugins.Enable(audioSessionPlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.plugins.Enable(audioSessionPlugin))
 
 	device, err := bridge.NewDevice("apple-route-reopen", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := host.coordinator.step(bridge.DeviceConnected(device)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, host.coordinator.step(bridge.DeviceConnected(device)))
 	firstPress, firstToken := beginAppleRouteTranscriptSession(t, host, device, 1)
 	select {
 	case <-firstOpenStarted:
@@ -615,9 +556,7 @@ func TestAppleRoutePartialRecognizerFailureReopensWithFreshTarget(t *testing.T) 
 	if retainedFirstToken {
 		t.Fatalf("failed token %v remained in Apple route", firstToken)
 	}
-	if err := host.coordinator.step(bridge.VoiceEnded(firstPress)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.coordinator.step(bridge.VoiceEnded(firstPress)))
 
 	secondPress, secondToken := beginAppleRouteTranscriptSession(t, host, device, 2)
 	select {
@@ -638,9 +577,7 @@ func TestAppleRoutePartialRecognizerFailureReopensWithFreshTarget(t *testing.T) 
 	if err := route.DeliverTranscript(firstToken, "stale first-token text"); err == nil {
 		t.Fatal("retired first token delivered a transcript during the reopened session")
 	}
-	if err := host.coordinator.step(bridge.VoiceEnded(secondPress)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.coordinator.step(bridge.VoiceEnded(secondPress)))
 
 	drainedCompletion := runAndReturnHostTask(t, tasks)
 	drainedCompletion()
@@ -670,16 +607,10 @@ func TestAppleRoutePartialRecognizerFailureReopensWithFreshTarget(t *testing.T) 
 func beginAppleRouteTranscriptSession(t *testing.T, host *shell, device bridge.Device, pressID uint64) (bridge.PressToken, bridge.SessionToken) {
 	t.Helper()
 	press, err := bridge.NewPressToken(device, "voice", pressID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	event, err := host.coordinator.audioInput(press, bridge.NewAudioBinding())
-	if err != nil {
-		t.Fatalf("Apple route BeforeStart: %v", err)
-	}
-	if err := host.coordinator.step(event); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err, "Apple route BeforeStart")
+	testutil.NoError(t, host.coordinator.step(event))
 	snapshot := host.coordinator.core.Snapshot()
 	if !snapshot.HasSession || snapshot.Session.Binding.Policy() != bridge.PolicyAudio {
 		t.Fatalf("synthetic press did not start Apple audio session: %+v", snapshot)
@@ -770,12 +701,10 @@ func (r *transcriptDeliveryRecorder) entries() []transcriptDelivery {
 func newTranscriptAudioHost(t *testing.T, drainErr error, configure ...func(*audiosession.Resources)) (*shell, chan func(), *hostPCMSource, *hostTranscriptTestSink, *transcriptDeliveryRecorder) {
 	t.Helper()
 	host := &shell{}
-	if err := host.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
+	testutil.NoError(t, host.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
 		t.Fatal("hardware opened")
 		return nil, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	tasks := make(chan func(), 8)
 	host.audioPost = func(fn func()) { tasks <- fn }
 	source, sink := newHostPCMSource(), newHostTranscriptTestSink(drainErr)
@@ -788,9 +717,7 @@ func newTranscriptAudioHost(t *testing.T, drainErr error, configure ...func(*aud
 		return resources, nil
 	}
 	host.audioResourcesDeliver = deliveries.deliver
-	if err := host.plugins.Enable(audioSessionPlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.plugins.Enable(audioSessionPlugin))
 	t.Cleanup(func() {
 		if host.audioSession != nil {
 			host.audioSession.cancel()
@@ -812,21 +739,13 @@ func newTranscriptAudioHost(t *testing.T, drainErr error, configure ...func(*aud
 func beginTranscriptAudioSession(t *testing.T, host *shell) (bridge.PressToken, bridge.SessionToken) {
 	t.Helper()
 	device, err := bridge.NewDevice("transcript-host", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{bridge.DeviceConnected(device), bridge.Configure(bridge.NewAudioBinding())} {
-		if err := host.coordinator.step(event); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, host.coordinator.step(event))
 	}
-	if err := host.coordinator.step(bridge.VoiceBegan(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.coordinator.step(bridge.VoiceBegan(press)))
 	snapshot := host.coordinator.core.Snapshot()
 	if !snapshot.HasSession || snapshot.Session.Binding.Policy() != bridge.PolicyAudio {
 		t.Fatalf("host did not start the keyless session: %+v", snapshot)

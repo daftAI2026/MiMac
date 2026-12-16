@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestDeepgramReusesBatchSink(t *testing.T) {
@@ -24,17 +26,11 @@ func TestDeepgramReusesBatchSink(t *testing.T) {
 	}))
 	defer server.Close()
 	client, err := NewClient(Config{Protocol: ProtocolDeepgram, BaseURL: server.URL + "/v1", APIKey: "synthetic-key", Language: "zh"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	sink := client.NewSink()
 	defer sink.Close()
-	if err := sink.TryWrite([]int16{-32768, 32767}); err != nil {
-		t.Fatal(err)
-	}
-	if err := sink.Drain(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.TryWrite([]int16{-32768, 32767}))
+	testutil.NoError(t, sink.Drain(t.Context()))
 	if text, err := sink.FinalText(); err != nil || text != " 深声定稿 " {
 		t.Fatal("final text did not survive the shared batch sink")
 	}

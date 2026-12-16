@@ -27,6 +27,7 @@ import (
 	"mimac.local/mimac/internal/devices"
 	"mimac.local/mimac/internal/dictationhistory"
 	"mimac.local/mimac/internal/platform/secretstore"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -66,9 +67,7 @@ func TestOpenAISpeechConfigurationAndCredentialAreSeparate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "openai-speech.json")
 	secrets := speechTestSecrets{}
 	c := openaispeech.Config{BaseURL: "http://127.0.0.1:8000/v1/", Model: "local-model", Language: "zh", Prompt: "合成词表", APIKey: "test-secret"}
-	if err := saveOpenAISpeechConfig(path, c); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveOpenAISpeechConfig(path, c))
 	saved, err := readOpenAISpeechConfig(path)
 	if err != nil || saved.APIKey != "" || saved.BaseURL != strings.TrimRight(c.BaseURL, "/") || saved.Model != c.Model || saved.Language != c.Language || saved.Prompt != c.Prompt {
 		t.Fatalf("configuration failed to round-trip: %v", err)
@@ -77,9 +76,7 @@ func TestOpenAISpeechConfigurationAndCredentialAreSeparate(t *testing.T) {
 	if err != nil || strings.Contains(string(raw), "test-secret") || strings.Contains(string(raw), "api_key") {
 		t.Fatal("configuration leaked the credential")
 	}
-	if err := writeOpenAISpeechCredential(secrets, saved, c.APIKey); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, writeOpenAISpeechCredential(secrets, saved, c.APIKey))
 	if got, err := withProviderCredential(secrets, saved, customProvider); err != nil || got.APIKey != c.APIKey {
 		t.Fatal("matching endpoint did not receive the credential")
 	}
@@ -90,9 +87,7 @@ func TestOpenAISpeechConfigurationAndCredentialAreSeparate(t *testing.T) {
 	if err := writeOpenAISpeechCredential(secrets, c, ""); err != nil || len(secrets) != 0 {
 		t.Fatal("credential was not cleared")
 	}
-	if err := os.WriteFile(path, []byte(`{"api_key":"unexpected"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"api_key":"unexpected"}`), 0600))
 	if _, err := readOpenAISpeechConfig(path); err == nil || strings.Contains(err.Error(), "api_key") {
 		t.Fatal("unexpected credential field was accepted or included in error")
 	}
@@ -147,17 +142,13 @@ func TestOpenAISpeechRouteDeliversFinalAndSettlesHistory(t *testing.T) {
 			cfg.BaseURL = srv.URL + "/v1"
 			keys := speechTestSecrets{}
 			compatible := openaispeech.Config{BaseURL: cfg.BaseURL}
-			if err := writeOpenAISpeechCredential(keys, compatible, "test-compatible-key"); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, writeOpenAISpeechCredential(keys, compatible, "test-compatible-key"))
 			selection := cloudSpeechSelection{provider: tc.provider, batch: cfg}
 			if tc.provider.protocol != "" {
 				if _, err := selection.open(t.Context(), keys); !errors.Is(err, errOpenAISpeechKeyMissing) {
 					t.Fatal("native protocol reused a compatible credential at the same endpoint")
 				}
-				if err := writeOpenAISpeechCredential(keys, cfg, "test-native-key"); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, writeOpenAISpeechCredential(keys, cfg, "test-native-key"))
 			}
 
 			initial, final := &transcriptTargetTestStub{}, &transcriptTargetTestStub{}
@@ -175,30 +166,18 @@ func TestOpenAISpeechRouteDeliversFinalAndSettlesHistory(t *testing.T) {
 						return focus, nil
 					}}, nil
 				}, openaispeech.DefaultTimeout)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			t.Cleanup(func() { _ = route.Close(context.Background()) })
-			if err := route.Start(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, route.Start())
 			waitXiaomiRoute(t, route.Ready)
-			if err := route.BeforeStart(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, route.BeforeStart(t.Context()))
 			token := xiaomiRouteSessionToken(t, generation)
 			r, err := route.Prepare(t.Context(), token)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer r.Source.Close()
 			defer r.Sink.Close()
-			if err := r.Sink.(audiosession.SessionSink).StartSession(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if err := r.Sink.TryWrite([]int16{42}); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, r.Sink.(audiosession.SessionSink).StartSession(t.Context()))
+			testutil.NoError(t, r.Sink.TryWrite([]int16{42}))
 			if requests.Load() != 0 || r.DrainTimeout <= openaispeech.DefaultTimeout {
 				t.Fatal("route uploaded before release or failed to reserve the request budget")
 			}
@@ -215,9 +194,7 @@ func TestOpenAISpeechRouteDeliversFinalAndSettlesHistory(t *testing.T) {
 				}
 				return
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			value, ok, err := r.Sink.(audiosession.TranscriptSink).Transcript()
 			if err != nil || !ok || value != "合成整句" || requests.Load() != 1 {
 				t.Fatalf("transcription = %q, %v, %v", value, ok, err)
@@ -243,9 +220,7 @@ func TestOpenAISpeechRouteDeliversFinalAndSettlesHistory(t *testing.T) {
 				t.Fatal("the final field did not receive exactly one transcript")
 			}
 			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			runHistoryJobForTest(t, s.historyJobs, store)
 			row, err := store.Get(p.id)
 			if err != nil || row.Transcript != value {
@@ -274,9 +249,7 @@ func TestOpenAISpeechNextHeldPressCancelsUploadAndPromotes(t *testing.T) {
 	}))
 	defer srv.Close()
 	client, err := openaispeech.NewClient(openaispeech.Config{BaseURL: srv.URL, Timeout: 2 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var opens atomic.Int32
 	host, tasks, source, _, delivered := newTranscriptAudioHost(t, nil, func(r *audiosession.Resources) {
 		if opens.Add(1) == 1 {
@@ -304,14 +277,10 @@ func TestOpenAISpeechNextHeldPressCancelsUploadAndPromotes(t *testing.T) {
 	d.cancelDrainingVoice = host.cancelDrainingCloudSpeech
 	runHostTask(t, tasks)
 	waitHostSignal(t, source.reading)
-	if err := d.step(bridge.VoiceEnded(first)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.VoiceEnded(first)))
 	waitHostSignal(t, requested)
 	second, err := bridge.NewPressToken(first.Device(), first.PhysicalButtonID(), 2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ready = false
 	acceptVoiceAudioEdge(t, d, first.Device(), second, devices.EdgeDown)
 	if snapshot := d.core.Snapshot(); !snapshot.HasDeferredVoice || snapshot.DeferredVoice != second || snapshot.DeferredVoiceReady {
@@ -352,12 +321,8 @@ func TestOpenAISpeechSettingsUsesProtectedCredentialFieldAtEachTextSize(t *testi
 						s.openAISpeechSettings(c, a, tool)
 					})
 				}, 320, 560)
-				if err := view.Click("选择识别模型"); err != nil {
-					t.Fatal(err)
-				}
-				if err := view.ChooseMenuItem("自定义"); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, view.Click("选择识别模型"))
+				testutil.NoError(t, view.ChooseMenuItem("自定义"))
 				for _, label := range []string{"接口地址", "模型", "语言", "API 密钥"} {
 					field, ok := view.AccessByRole(ui.RoleTextField, label)
 					if !ok || field.Offscreen || field.Bounds.W <= 0 || field.Bounds.W > 320 {
@@ -409,9 +374,7 @@ func TestOpenAISpeechFallbackUsesExistingProviderProtocol(t *testing.T) {
 	defer server.Close()
 	cfg := openaispeech.Config{BaseURL: server.URL + "/v1", Model: "configured-model", UseForDictationFallback: true}
 	path := filepath.Join(t.TempDir(), openAISpeechSettingsFilename)
-	if err := saveOpenAISpeechConfig(path, cfg); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveOpenAISpeechConfig(path, cfg))
 	cfg, err := readOpenAISpeechConfig(path)
 	if err != nil || !cfg.UseForDictationFallback {
 		t.Fatalf("saved fallback preference = %t, err=%v", cfg.UseForDictationFallback, err)

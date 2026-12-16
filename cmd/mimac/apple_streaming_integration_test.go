@@ -18,6 +18,7 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 // TestNativeAppleRoutePartialCaptionAndFinalTargetCommit is an opt-in
@@ -37,9 +38,7 @@ func TestNativeAppleRoutePartialCaptionAndFinalTargetCommit(t *testing.T) {
 		expected = "苹果语音识别测试第一句话结束第二句话继续测试自动标点"
 	}
 	pcmBytes, err := os.ReadFile(pcmPath)
-	if err != nil {
-		t.Fatalf("read fixed synthetic PCM fixture: %v", err)
-	}
+	testutil.NoError(t, err, "read fixed synthetic PCM fixture")
 	if len(pcmBytes) == 0 || len(pcmBytes)%2 != 0 {
 		t.Fatalf("PCM fixture must contain a non-empty whole number of s16le samples; got %d bytes", len(pcmBytes))
 	}
@@ -108,9 +107,7 @@ func TestNativeAppleRoutePartialCaptionAndFinalTargetCommit(t *testing.T) {
 			openWithPartials: openSpeech,
 		},
 	)
-	if err != nil {
-		t.Fatalf("create Apple route: %v", err)
-	}
+	testutil.NoError(t, err, "create Apple route")
 	var resources audiosession.Resources
 	t.Cleanup(func() {
 		feed.End(token)
@@ -130,35 +127,23 @@ func TestNativeAppleRoutePartialCaptionAndFinalTargetCommit(t *testing.T) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if err := route.Start(); err != nil {
-		t.Fatalf("start Apple route: %v", err)
-	}
+	testutil.NoError(t, route.Start(), "start Apple route")
 	waitXiaomiRoute(t, route.Ready)
-	if err := route.BeforeStart(context.Background()); err != nil {
-		t.Fatalf("capture test target: %v", err)
-	}
+	testutil.NoError(t, route.BeforeStart(context.Background()), "capture test target")
 	resources, err = route.Prepare(context.Background(), token)
-	if err != nil {
-		t.Fatalf("prepare Apple route: %v", err)
-	}
+	testutil.NoError(t, err, "prepare Apple route")
 	sessionSink, ok := resources.Sink.(audiosession.SessionSink)
 	if !ok {
 		t.Fatalf("Apple route consumer %T does not defer its recognition session", resources.Sink)
 	}
 	openStarted := time.Now()
-	if err := sessionSink.StartSession(ctx); err != nil {
-		t.Fatalf("prepare Apple Speech recognizer without asset installation: %v", err)
-	}
+	testutil.NoError(t, sessionSink.StartSession(ctx), "prepare Apple Speech recognizer without asset installation")
 	openDuration := time.Since(openStarted)
 	writeStarted := time.Now()
-	if err := writeSyntheticToAudioSinkRealtime(ctx, resources.Sink, samples, &submittedSamples); err != nil {
-		t.Fatalf("write synthetic PCM to the Apple route: %v", err)
-	}
+	testutil.NoError(t, writeSyntheticToAudioSinkRealtime(ctx, resources.Sink, samples, &submittedSamples), "write synthetic PCM to the Apple route")
 	writeDuration := time.Since(writeStarted)
 	drainStarted := time.Now()
-	if err := resources.Sink.Drain(ctx); err != nil {
-		t.Fatalf("drain Apple Speech route: %v", err)
-	}
+	testutil.NoError(t, resources.Sink.Drain(ctx), "drain Apple Speech route")
 	drainDuration := time.Since(drainStarted)
 	transcriptSink, ok := resources.Sink.(audiosession.TranscriptSink)
 	if !ok {
@@ -188,9 +173,7 @@ func TestNativeAppleRoutePartialCaptionAndFinalTargetCommit(t *testing.T) {
 	if got := target.inserted(); len(got) != 0 {
 		t.Fatalf("partial result was committed before final delivery: %d target writes", len(got))
 	}
-	if err := route.DeliverTranscript(token, finalText); err != nil {
-		t.Fatalf("deliver the final result once: %v", err)
-	}
+	testutil.NoError(t, route.DeliverTranscript(token, finalText), "deliver the final result once")
 	if got := target.inserted(); len(got) != 1 || got[0] != finalText {
 		t.Fatalf("target final commits do not match one final result: count=%d bytes=%d", len(got), len(finalText))
 	}
@@ -257,9 +240,7 @@ func TestNativeAppleRouteFinalOnlyWithoutCaptionSubscriber(t *testing.T) {
 		expected = "苹果语音识别测试第一句话结束第二句话继续测试自动标点"
 	}
 	pcmBytes, err := os.ReadFile(pcmPath)
-	if err != nil {
-		t.Fatalf("read fixed synthetic PCM fixture: %v", err)
-	}
+	testutil.NoError(t, err, "read fixed synthetic PCM fixture")
 	if len(pcmBytes) == 0 || len(pcmBytes)%2 != 0 {
 		t.Fatalf("PCM fixture must contain a non-empty whole number of s16le samples; got %d bytes", len(pcmBytes))
 	}
@@ -300,9 +281,7 @@ func TestNativeAppleRouteFinalOnlyWithoutCaptionSubscriber(t *testing.T) {
 			},
 		},
 	)
-	if err != nil {
-		t.Fatalf("create final-only Apple route: %v", err)
-	}
+	testutil.NoError(t, err, "create final-only Apple route")
 	var resources audiosession.Resources
 	t.Cleanup(func() {
 		if resources.Source != nil {
@@ -318,35 +297,23 @@ func TestNativeAppleRouteFinalOnlyWithoutCaptionSubscriber(t *testing.T) {
 		}
 	})
 	started := time.Now()
-	if err := route.Start(); err != nil {
-		t.Fatalf("start final-only Apple route: %v", err)
-	}
+	testutil.NoError(t, route.Start(), "start final-only Apple route")
 	waitXiaomiRoute(t, route.Ready)
-	if err := route.BeforeStart(context.Background()); err != nil {
-		t.Fatalf("capture test target: %v", err)
-	}
+	testutil.NoError(t, route.BeforeStart(context.Background()), "capture test target")
 	resources, err = route.Prepare(context.Background(), token)
-	if err != nil {
-		t.Fatalf("prepare final-only Apple route: %v", err)
-	}
+	testutil.NoError(t, err, "prepare final-only Apple route")
 	sessionSink, ok := resources.Sink.(audiosession.SessionSink)
 	if !ok {
 		t.Fatalf("Apple route consumer %T does not defer recognition preparation", resources.Sink)
 	}
 	openStarted := time.Now()
-	if err := sessionSink.StartSession(context.Background()); err != nil {
-		t.Fatalf("prepare final-only Apple Speech recognizer: %v", err)
-	}
+	testutil.NoError(t, sessionSink.StartSession(context.Background()), "prepare final-only Apple Speech recognizer")
 	openDuration := time.Since(openStarted)
 	writeStarted := time.Now()
-	if err := writeSyntheticToAudioSink(context.Background(), resources.Sink, samples); err != nil {
-		t.Fatalf("write synthetic PCM to final-only Apple route: %v", err)
-	}
+	testutil.NoError(t, writeSyntheticToAudioSink(context.Background(), resources.Sink, samples), "write synthetic PCM to final-only Apple route")
 	writeDuration := time.Since(writeStarted)
 	drainStarted := time.Now()
-	if err := resources.Sink.Drain(context.Background()); err != nil {
-		t.Fatalf("drain final-only Apple route: %v", err)
-	}
+	testutil.NoError(t, resources.Sink.Drain(context.Background()), "drain final-only Apple route")
 	drainDuration := time.Since(drainStarted)
 	transcriptSink, ok := resources.Sink.(audiosession.TranscriptSink)
 	if !ok {
@@ -362,9 +329,7 @@ func TestNativeAppleRouteFinalOnlyWithoutCaptionSubscriber(t *testing.T) {
 	if partialCallbacks.Load() != 0 {
 		t.Fatalf("caption-disabled route produced %d partial callbacks", partialCallbacks.Load())
 	}
-	if err := route.DeliverTranscript(token, finalText); err != nil {
-		t.Fatalf("deliver final-only result: %v", err)
-	}
+	testutil.NoError(t, route.DeliverTranscript(token, finalText), "deliver final-only result")
 	if got := target.inserted(); len(got) != 1 || got[0] != finalText {
 		t.Fatalf("final-only target commits do not match one final result: count=%d bytes=%d", len(got), len(finalText))
 	}

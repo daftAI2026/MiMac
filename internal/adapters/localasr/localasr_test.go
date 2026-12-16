@@ -22,15 +22,15 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func pluginFixture(t *testing.T, manifest Manifest) string {
 	t.Helper()
 	root := t.TempDir()
 	dir := filepath.Join(root, manifest.ID)
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(dir, 0700))
 	writeManifest(t, filepath.Join(dir, "plugin.json"), manifest)
 	return root
 }
@@ -38,12 +38,8 @@ func pluginFixture(t *testing.T, manifest Manifest) string {
 func writeManifest(t *testing.T, path string, m Manifest) {
 	t.Helper()
 	raw, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(path, raw, 0600))
 }
 
 func httpManifest(endpoint string) Manifest {
@@ -62,13 +58,9 @@ func fixtureAudio() []int16 {
 func startFixture(t *testing.T, ctx context.Context, manifest Manifest) *Recognizer {
 	t.Helper()
 	plugin, err := Discover(ctx, pluginFixture(t, manifest))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	sink, err := Open(ctx, plugin.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = sink.Close() })
 	return sink
 }
@@ -85,17 +77,11 @@ func TestPreflightListsAllMissingAndRejectsChangedModelBeforeRequest(t *testing.
 		t.Fatalf("missing files: %v", err)
 	}
 	for name, text := range map[string]string{"weights.bin": "abc", "tokens.txt": "t"} {
-		if err := os.WriteFile(filepath.Join(root, m.ID, name), []byte(text), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(root, m.ID, name), []byte(text), 0600))
 	}
 	plugin, err := Discover(ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, m.ID, "weights.bin"), []byte("bad"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(filepath.Join(root, m.ID, "weights.bin"), []byte("bad"), 0600))
 	if sink, err := Open(ctx, plugin.Path); sink != nil || !errors.Is(err, ErrAssets) {
 		t.Fatalf("invalid asset opened: %v", err)
 	}
@@ -131,12 +117,8 @@ func TestHTTPLoopbackWAVAndNoRedirect(t *testing.T) {
 	defer cancel()
 	t.Setenv("HTTP_PROXY", outside.URL)
 	sink := startFixture(t, ctx, m)
-	if err := sink.TryWrite(fixtureAudio()); err != nil {
-		t.Fatal(err)
-	}
-	if err := sink.Drain(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.TryWrite(fixtureAudio()))
+	testutil.NoError(t, sink.Drain(ctx))
 	if text, err := sink.FinalText(); err != nil || text != "本机 HTTP" {
 		t.Fatalf("HTTP final = %q, %v", text, err)
 	}
@@ -146,9 +128,7 @@ func TestHTTPLoopbackWAVAndNoRedirect(t *testing.T) {
 	defer redirect.Close()
 	m.Endpoint = redirect.URL + "/v1/audio/transcriptions"
 	blocked := startFixture(t, ctx, m)
-	if err := blocked.TryWrite(fixtureAudio()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, blocked.TryWrite(fixtureAudio()))
 	if err := blocked.Drain(ctx); err == nil || redirected.Load() {
 		t.Fatalf("redirect accepted: %v, called=%v", err, redirected.Load())
 	}
@@ -169,28 +149,20 @@ func TestDiscoveryRequiresExplicitChoiceAndPinsInFlightPlugin(t *testing.T) {
 	root := pluginFixture(t, m)
 	ctx := context.Background()
 	first, err := Discover(ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	m.ID = "alternate"
 	secondDir := filepath.Join(root, m.ID)
-	if err := os.Mkdir(secondDir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(secondDir, 0700))
 	writeManifest(t, filepath.Join(secondDir, "plugin.json"), m)
 	if _, err := Discover(ctx, root); !errors.Is(err, ErrChoose) {
 		t.Fatalf("ambiguous plugin installation: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "selected"), []byte("alternate\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(root, "selected"), []byte("alternate\n"), 0600))
 	second, err := Discover(ctx, root)
 	if err != nil || second.ID != "alternate" || first.ID != "fixture" {
 		t.Fatalf("selection changed existing plugin or failed: first=%+v second=%+v err=%v", first, second, err)
 	}
-	if err := os.Remove(first.Path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(first.Path))
 	if sink, err := Open(ctx, first.Path); sink != nil || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("removed plugin still opened: %v", err)
 	}
@@ -221,9 +193,7 @@ func TestCancellationInterruptsLoopbackUpload(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sink := startFixture(t, ctx, httpManifest(server.URL))
-	if err := sink.TryWrite(fixtureAudio()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.TryWrite(fixtureAudio()))
 	result := make(chan error, 1)
 	deadline, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
@@ -254,9 +224,7 @@ func TestCancellationInterruptsLoopbackUpload(t *testing.T) {
 
 func TestInspectMergesRecommendationsWithLocalManifest(t *testing.T) {
 	asset := filepath.Join(t.TempDir(), "custom-weights")
-	if err := os.WriteFile(asset, []byte("local model"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(asset, []byte("local model"), 0600))
 	root := pluginFixture(t, Manifest{
 		ID: "custom", DisplayName: "My offline model", Transport: "local_http",
 		Endpoint: "http://127.0.0.1:8764/v1/audio/transcriptions", SampleRate: SampleRate,
@@ -276,9 +244,7 @@ func TestInspectRecommendedAssetsCannotBeBypassedByManifest(t *testing.T) {
 		t.Fatal("Paraformer recommendation is missing")
 	}
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "selected"), []byte(model.ID+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(root, "selected"), []byte(model.ID+"\n"), 0600))
 	got, err := Inspect(ctx, root)
 	if !errors.Is(err, ErrAssetMissing) || got.Plugin != nil || got.SelectedID != model.ID {
 		t.Fatalf("missing assets = %+v, %v", got, err)
@@ -287,9 +253,7 @@ func TestInspectRecommendedAssetsCannotBeBypassedByManifest(t *testing.T) {
 	manifest := model.ManifestTemplate()
 	manifest.ModelFiles = nil
 	dir := filepath.Join(root, model.ID)
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(dir, 0700))
 	path := filepath.Join(dir, "plugin.json")
 	writeManifest(t, path, manifest)
 	got, err = Inspect(ctx, root)
@@ -297,12 +261,8 @@ func TestInspectRecommendedAssetsCannotBeBypassedByManifest(t *testing.T) {
 		t.Fatalf("incomplete recommendation was duplicated or marked ready = %+v, %v", got, err)
 	}
 	modelPath := filepath.Join(dir, model.Files[0].Path)
-	if err := os.WriteFile(modelPath, []byte{1}, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Truncate(modelPath, model.Files[0].Bytes); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(modelPath, []byte{1}, 0600))
+	testutil.NoError(t, os.Truncate(modelPath, model.Files[0].Bytes))
 	got, err = Inspect(ctx, root)
 	if !errors.Is(err, ErrAssets) || errors.Is(err, ErrAssetMissing) ||
 		!strings.Contains(err.Error(), "SHA-256 mismatch") || got.Plugin != nil {
@@ -360,9 +320,7 @@ func TestNewCatalogIDsPreserveExistingImports(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			root := t.TempDir()
 			dir := filepath.Join(root, id)
-			if err := os.Mkdir(dir, 0700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.Mkdir(dir, 0700))
 			entry, ok := RecommendedModel(id)
 			if !ok {
 				t.Fatal("catalog entry missing")
@@ -372,12 +330,8 @@ func TestNewCatalogIDsPreserveExistingImports(t *testing.T) {
 			custom := Manifest{ID: id, DisplayName: "Previously imported", Transport: "local_http",
 				Endpoint: "http://127.0.0.1:9001/own/audio/transcriptions", SampleRate: SampleRate,
 				Model: "own-model", ModelFiles: []ModelFile{{Path: file, Bytes: 5}}}
-			if err := os.WriteFile(filepath.Join(dir, file), []byte("owned"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(root, "selected"), []byte(id), 0600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte("owned"), 0600))
+			testutil.NoError(t, os.WriteFile(filepath.Join(root, "selected"), []byte(id), 0600))
 			path := filepath.Join(dir, "plugin.json")
 			writeManifest(t, path, custom)
 			got, err := Inspect(t.Context(), root)
@@ -410,16 +364,10 @@ func TestRecommendedModelFilesWithoutAValidManifestNeedConfiguration(t *testing.
 		t.Run(manifest.name, func(t *testing.T) {
 			root := t.TempDir()
 			directory := filepath.Join(root, recommendation.ID)
-			if err := os.Mkdir(directory, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(directory, "weights.onnx"), []byte("abc"), 0600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.Mkdir(directory, 0700))
+			testutil.NoError(t, os.WriteFile(filepath.Join(directory, "weights.onnx"), []byte("abc"), 0600))
 			if manifest.content != "" {
-				if err := os.WriteFile(filepath.Join(directory, "plugin.json"), []byte(manifest.content), 0600); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, os.WriteFile(filepath.Join(directory, "plugin.json"), []byte(manifest.content), 0600))
 			}
 			choice, err := inspectRecommendedModel(t.Context(), root, recommendation)
 			if err != nil || !choice.Installed || choice.Ready || !choice.NeedsManifest {
@@ -433,9 +381,7 @@ func TestR13SelectionsRemainCompatible(t *testing.T) {
 	for _, id := range []string{"sherpa-paraformer-zh", "sherpa-sensevoice-small", "whisper-large-v3-turbo", "qwen3-asr-1-7b"} {
 		t.Run(id, func(t *testing.T) {
 			root := t.TempDir()
-			if err := os.WriteFile(filepath.Join(root, "selected"), []byte(id+"\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(filepath.Join(root, "selected"), []byte(id+"\n"), 0600))
 			got, err := Inspect(context.Background(), root)
 			if !errors.Is(err, ErrAssetMissing) || got.SelectedID != id || got.Plugin != nil {
 				t.Fatalf("persisted model %q = %+v, %v", id, got, err)
