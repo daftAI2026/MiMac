@@ -536,13 +536,14 @@ func TestRuntimeWaitsForOpenGateThenForwardsBoundedPCM(t *testing.T) {
 		t.Fatal("SourcePrepared claimed PCM before the session read any samples")
 	}
 	openEffects := applyCompletion(t, core, prepared)
-	waitSignal(t, source.readStarted)
+	// Read announces entry before publishing the length. Synchronize on
+	// the value being asserted, even if the reader yields between sends.
 	select {
 	case frames := <-source.readLengths:
 		if frames != 320 {
 			t.Fatalf("Read buffer = %d frames, want 20 ms / 320 frames", frames)
 		}
-	default:
+	case <-time.After(audioSessionTestTimeout):
 		t.Fatal("pre-gate Reader did not receive a bounded read buffer")
 	}
 	select {
