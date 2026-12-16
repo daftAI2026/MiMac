@@ -14,7 +14,7 @@ import (
 // Only the synthetic opaque editor has unstable AX wrappers. The app, focused
 // window, protection, pasteboard, key pair and DOM oracle are real.
 func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string, string) matrixResult, text string) {
-	for _, mode := range []string{"dom_rewrap", "strict_unicode", "no_root", "wrapper_root", "expired", "readonly", "protected_read_failed", "copy", "focus_twice", "focus_then_deny", "no_window", "input_changed", "after_borrow", "anchor_failed", "window_failed_once", "unicode_fallback"} {
+	for _, mode := range []string{"dom_rewrap", "strict_unicode", "no_root", "wrapper_root", "expired", "readonly", "protected_read_failed", "copy", "focus_twice", "focus_then_deny", "background", "no_window", "input_changed", "after_borrow", "anchor_failed", "window_failed_once", "unicode_fallback"} {
 		t.Run("direct_responder_"+mode, func(t *testing.T) {
 			board, initial := seedMatrixPasteboard(t)
 			command(t, "reset", "opaque")
@@ -49,6 +49,29 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 					return 0
 				}
 				return base.cfEqual(a, b)
+			}
+			api.copyMultiple = func(e, attrs uintptr, opts uint32, out *uintptr) int32 {
+				if base.cfEqual(e, leaf) == 0 {
+					return base.copyMultiple(e, attrs, opts, out)
+				}
+				if reads >= 3 && mode == "protected_read_failed" {
+					return axErrorCannotComplete
+				}
+				code := base.copyMultiple(e, attrs, opts, out)
+				if code == 0 && ((reads >= 3 && mode == "readonly") || mode == "focus_then_deny") {
+					values := *out
+					defer base.cfRelease(values)
+					n := base.cfArrayGetCount(values)
+					*out = base.cfArrayCreateMutable(0, n, base.arrayCallbacks)
+					for i := int64(0); i < n; i++ {
+						value := base.cfArrayGetValueAtIndex(values, i)
+						if base.stringEquals(base.cfArrayGetValueAtIndex(attrs, i), "AXReadOnly") {
+							value = base.cfBooleanTrue
+						}
+						base.cfArrayAppendValue(*out, value)
+					}
+				}
+				return code
 			}
 			var priorFocus *snapshot
 			api.copyAttributeValue = func(e, a uintptr, v *uintptr) int32 {
@@ -100,6 +123,10 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 				}
 				if mode == "dom_rewrap" {
 					return base.copyAttributeValue(e, a, v)
+				}
+				if mode == "background" && reads >= 3 && base.stringEquals(a, "AXFrontmost") {
+					*v = base.cfBooleanFalse
+					return 0
 				}
 				if base.stringEquals(a, "AXFocusedWindow") {
 					windows++
@@ -252,6 +279,9 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 				t.Fatalf("negative: reads=%d posts=%d err=%v", reads, posts, err)
 			}
 			assertMatrixClipboard(t, board, initial)
+			if mode == "background" && !errors.Is(err, ErrTargetChanged) {
+				t.Fatal("background app not rejected", err)
+			}
 			if mode == "protected_read_failed" && (reads != 4 || dg.RefetchAdopted || dg.FocusRefetches != 1) {
 				t.Fatal(dg)
 			}
@@ -375,5 +405,98 @@ func runNativeResponderGuards(t *testing.T, command func(*testing.T, string, str
 			assertMatrixClipboard(t, board, original)
 			t.Logf("%s: unchanged text and clipboard, zero events", mode)
 		})
+	}
+}
+
+// Exercise the first real input and consecutive PID pastes in the fresh
+// browser. Delays model AX latency and a queued owner, never retry a write.
+func runDirectBudgetMatrix(t *testing.T, pid int32, command func(*testing.T, string, string) matrixResult, text string) {
+	for _, mode := range []string{"input", "opaque", "consecutive", "slow"} {
+		if !t.Run("direct_budget_"+mode, func(t *testing.T) {
+			kind := "opaque"
+			if mode == "input" {
+				kind = "input"
+			}
+			command(t, "reset", kind)
+			board, initial := seedMatrixPasteboard(t)
+			base, err := loadNativeAPI()
+			if err != nil {
+				t.Fatal(err)
+			}
+			api := *base
+			nativeRuntime.api = &api
+			defer func() { nativeRuntime.api = base }()
+			var calls, posts, singles, batches int
+			api.copyMultiple = func(e, a uintptr, opts uint32, out *uintptr) int32 {
+				batches++
+				return base.copyMultiple(e, a, opts, out)
+			}
+			api.copyAttributeValue = func(e, a uintptr, out *uintptr) int32 {
+				singles++
+				return base.copyAttributeValue(e, a, out)
+			}
+			started := time.Now()
+			phase := "capture"
+			mark := func(next string) {
+				t.Logf("%s elapsed=%s AX timeout setups=%d singles=%d batches=%d events=%d", phase, time.Since(started), calls, singles, batches, posts)
+				phase, started, calls, singles, batches = next, time.Now(), 0, 0, 0
+			}
+			api.setMessagingTimeout = func(e uintptr, s float32) int32 {
+				calls++
+				if mode == "slow" && calls%4 == 0 {
+					time.Sleep(2 * time.Millisecond)
+				}
+				return base.setMessagingTimeout(e, s)
+			}
+			api.preflightPostEvent = func() bool {
+				if kind == "opaque" && phase == "before_borrow" {
+					mark("borrow_and_before_post")
+				}
+				return base.preflightPostEvent()
+			}
+			api.eventPostToPID = func(p int32, ev uintptr) {
+				if p != pid {
+					t.Fatal("wrong PID")
+				}
+				if posts == 0 {
+					mark("consumption")
+				}
+				posts++
+				base.eventPostToPID(p, ev)
+			}
+			d, err := CaptureDirectFinalDeliveryTarget()
+			mark("owner_wait")
+			if err != nil {
+				t.Fatal(err, DeliveryDiagnostics(err))
+			}
+			defer d.Close()
+			if d.CapturedProcessID() != pid {
+				t.Fatal("wrong capture PID")
+			}
+			if mode == "slow" {
+				time.Sleep(65 * time.Millisecond)
+			}
+			if kind == "opaque" {
+				mark("before_borrow")
+			} else {
+				mark("unicode_check")
+			}
+			_, err = d.InsertFinal(text, false)
+			mark("done")
+			dg := DeliveryDiagnostics(err)
+			if err == nil {
+				dg = d.FinalDiagnostic()
+			}
+			t.Logf("status=%s diag=%+v", DictationDeliveryStatus(err), dg)
+			after := command(t, "snapshot", kind)
+			assertMatrixClipboard(t, board, initial)
+			if !dg.Sent || dg.FocusRefetches != 0 || err != nil && !errors.Is(err, ErrSentUnverified) || after.Web[kind] != matrixValue(kind, text) || after.Other != "untouched" ||
+				kind == "opaque" && (dg.FinalTransport != "pid_paste" || posts != 2 || after.Web["pasteCount"] != "1" || after.Web["keyCount"] != "1") {
+				t.Fatalf("replacement failed err=%v keys=%s pastes=%s events=%d", err, after.Web["keyCount"], after.Web["pasteCount"], posts)
+			}
+			t.Logf("exact replacement; other field unchanged; board restored; keys=%s pastes=%s", after.Web["keyCount"], after.Web["pasteCount"])
+		}) {
+			t.FailNow()
+		}
 	}
 }

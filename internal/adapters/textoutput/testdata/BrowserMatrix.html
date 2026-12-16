@@ -39,7 +39,7 @@ function state(seq, error = "") {
       return [id, id === "editable" ? element.textContent : element.value];
     }), ["composite", document.getElementById("composite").textContent],
       ["opaque", document.getElementById("opaque").textContent],
-      ["focused", document.activeElement.id], ["enterCount", String(enterCount)], ["pasteCount", String(pasteCount)],
+      ["hasFocus", String(document.hasFocus())], ["focused", document.activeElement.id], ["enterCount", String(enterCount)], ["pasteCount", String(pasteCount)],
       ["pasteAtMs", String(pasteAtMs)], ["keyCount", String(keyCount)]])};
 }
 let enterCount = 0, pasteCount = 0, keyCount = 0, pasteAtMs = 0;

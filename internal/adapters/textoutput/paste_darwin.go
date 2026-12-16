@@ -338,6 +338,7 @@ func validateDeliveryFocus(api *nativeAPI, element uintptr, state snapshot) erro
 }
 
 func validateDeliveryFocusAtStage(api *nativeAPI, element uintptr, state snapshot, stage string) error {
+	defer api.observeDirectMetadata()()
 	if state.directFinal && state.editableRoot != 0 {
 		return validateActiveEditableRoot(api, element, state.editableRoot, state.processID, state.window, stage, state.axTimeout)
 	}
@@ -440,6 +441,7 @@ func validateDirectFinalPasteElementWithReason(api *nativeAPI, element uintptr, 
 }
 
 func classifyDirectElement(api *nativeAPI, element uintptr, stage string, paste bool) (fallback, roleClass string, err error) {
+	defer api.observeDirectMetadata()()
 	if element == 0 {
 		return "", "unknown", rejectDelivery(ErrInvalidTarget, stage, "unknown", "no_focus")
 	}
@@ -510,25 +512,6 @@ func classifyDirectElement(api *nativeAPI, element uintptr, stage string, paste 
 		return "setter_unavailable", roleClass, nil
 	}
 	return "", roleClass, nil
-}
-
-func hasExplicitEditableTextRole(api *nativeAPI, element uintptr) bool {
-	role, err := api.requiredAttribute(element, "AXRole")
-	if err != nil {
-		return false
-	}
-	defer api.cfRelease(role)
-	if api.cfGetTypeID(role) != api.cfStringGetTypeID() {
-		return false
-	}
-	textRole := api.stringEquals(role, "AXTextField") || api.stringEquals(role, "AXTextArea") ||
-		api.stringEquals(role, "AXTextView") || api.stringEquals(role, "AXSearchField") ||
-		api.stringEquals(role, "AXComboBox")
-	if !textRole {
-		return false
-	}
-	editable, known, err := api.deliveryBooleanAttribute(element, "AXIsEditable")
-	return err == nil && known && editable
 }
 
 func directFinalRoleClass(api *nativeAPI, element uintptr) string {

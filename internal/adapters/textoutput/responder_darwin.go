@@ -100,6 +100,7 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	if pid != state.processID {
 		return ErrTargetChanged
 	}
+	defer api.observeDirectMetadata()()
 	if err = checkResponderWindow(api, fresh.element, state.window); err != nil {
 		return err
 	}

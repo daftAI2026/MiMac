@@ -19,6 +19,7 @@ func TestDirectFinalAXDeadlineCoversEveryReferenceAndDoesNotResetOnRetry(t *test
 			timeouts = append(timeouts, seconds)
 			return 0
 		},
+		copyMultiple:           func(uintptr, uintptr, uint32, *uintptr) int32 { calls++; return 0 },
 		copyAttributeValue:     func(uintptr, uintptr, *uintptr) int32 { calls++; return axErrorCannotComplete },
 		isAttributeSettable:    func(uintptr, uintptr, *uint8) int32 { calls++; return 0 },
 		getPID:                 func(uintptr, *int32) int32 { calls++; return 0 },
@@ -44,7 +45,7 @@ func TestDirectFinalAXDeadlineCoversEveryReferenceAndDoesNotResetOnRetry(t *test
 	if !errors.Is(checkDirectFinalBudget(limited), context.DeadlineExceeded) {
 		t.Fatal("allowed expired key preflight")
 	}
-	for _, code := range []int32{limited.setMessagingTimeout(3, 1), limited.copyAttributeValue(4, 2, nil), limited.getPID(5, nil), limited.isAttributeSettable(6, 1, nil), limited.copyParameterizedNames(7, nil), limited.copyParameterizedValue(8, 1, 2, nil), limited.setAttributeValue(9, 1, 2)} {
+	for _, code := range []int32{limited.setMessagingTimeout(3, 1), limited.copyAttributeValue(4, 2, nil), limited.copyMultiple(4, 2, 0, nil), limited.getPID(5, nil), limited.isAttributeSettable(6, 1, nil), limited.copyParameterizedNames(7, nil), limited.copyParameterizedValue(8, 1, 2, nil), limited.setAttributeValue(9, 1, 2)} {
 		if code != axBudgetExpired || !errors.Is(nativeAXError("test", code), context.DeadlineExceeded) {
 			t.Fatalf("deadline code %d", code)
 		}

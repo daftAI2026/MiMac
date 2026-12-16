@@ -30,6 +30,10 @@ const (
 )
 
 type nativeAPI struct {
+	copyMultiple       func(uintptr, uintptr, uint32, *uintptr) int32
+	cfRetain           func(uintptr) uintptr
+	cfNullGetTypeID    func() uintptr
+	metadata           *directMetadata
 	preflightPostEvent func() bool
 	requestPostEvent   func() bool
 	eventSourceCreate  func(int32) uintptr
@@ -266,7 +270,9 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 					return snapshot{}, operationErr
 				}
 				state.directFinalReason, state.directFinalRole = fallback, roleClass
-				directCapabilityProbe = hasExplicitEditableTextRole(api, element)
+				// The capture classifier only omits fallback for an editor
+				// when AXIsEditable is explicitly true.
+				directCapabilityProbe = roleClass == "editor" && fallback == ""
 				if !directCapabilityProbe {
 					state.pasteText = true
 				}
@@ -577,6 +583,7 @@ func captureDirectFinalAnchor(api *nativeAPI, pid int32, timeout time.Duration) 
 }
 
 func directFinalFocusedWindow(api *nativeAPI, pid int32, timeout time.Duration) (uintptr, error) {
+	defer api.observeDirectMetadata()()
 	root := api.createApplication(pid)
 	if root == 0 {
 		return 0, ErrNoFrontmostApp
@@ -618,6 +625,16 @@ func directFinalFocusedWindow(api *nativeAPI, pid int32, timeout time.Duration) 
 	if err := api.secureState(window); err != nil {
 		api.cfRelease(window)
 		return 0, err
+	}
+	// NSWorkspace can still expose the previous activation while the host
+	// is busy. Check the anchored application itself before accepting it.
+	front, known, err := api.deliveryBooleanAttribute(root, "AXFrontmost")
+	if err != nil || !known || !front {
+		api.cfRelease(window)
+		if err != nil {
+			return 0, err
+		}
+		return 0, ErrTargetChanged
 	}
 	return window, nil
 }
@@ -1390,6 +1407,9 @@ func loadNativeAPI() (*nativeAPI, error) {
 			{1, &api.createApplication, "AXUIElementCreateApplication"},
 			{1, &api.axElementGetTypeID, "AXUIElementGetTypeID"},
 			{1, &api.copyAttributeValue, "AXUIElementCopyAttributeValue"},
+			{1, &api.copyMultiple, "AXUIElementCopyMultipleAttributeValues"},
+			{0, &api.cfRetain, "CFRetain"},
+			{0, &api.cfNullGetTypeID, "CFNullGetTypeID"},
 			{1, &api.setMessagingTimeout, "AXUIElementSetMessagingTimeout"},
 			{0, &api.cfStringGetTypeID, "CFStringGetTypeID"},
 			{0, &api.cfStringGetLength, "CFStringGetLength"},
@@ -1524,7 +1544,7 @@ func (api *nativeAPI) makeUTF8String(value string) (uintptr, error) {
 	return result, nil
 }
 
-func (api *nativeAPI) optionalAttribute(element uintptr, name string) (uintptr, error) {
+func (api *nativeAPI) singleAttribute(element uintptr, name string) (uintptr, error) {
 	attribute, err := api.makeString(name)
 	if err != nil {
 		return 0, err
@@ -1583,6 +1603,7 @@ func (api *nativeAPI) secureState(element uintptr) error {
 }
 
 func (api *nativeAPI) checkProtectedPath(element uintptr, paste bool) error {
+	defer api.observeDirectMetadata()()
 	if secureEventInputEnabled(api) {
 		return ErrSecureInput
 	}
@@ -1661,6 +1682,7 @@ func (api *nativeAPI) boolAttribute(element uintptr, name string) (value, known 
 }
 
 func validateEditableElement(api *nativeAPI, element uintptr) error {
+	defer api.observeDirectMetadata()()
 	if element == 0 {
 		return ErrInvalidTarget
 	}

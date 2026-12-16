@@ -79,6 +79,14 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 		}
 		return base.copyAttributeValue(element, attr, value)
 	}
+	if base.copyMultiple != nil {
+		api.copyMultiple = func(element, names uintptr, options uint32, values *uintptr) int32 {
+			if code := prepare(element); code != axErrorSuccess {
+				return code
+			}
+			return base.copyMultiple(element, names, options, values)
+		}
+	}
 	api.isAttributeSettable = func(element, attr uintptr, writable *uint8) int32 {
 		if code := prepare(element); code != axErrorSuccess {
 			return code

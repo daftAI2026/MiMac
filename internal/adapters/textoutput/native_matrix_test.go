@@ -58,6 +58,9 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		rejectKinds = kinds
 		secureKinds = []string{"password"}
 	}
+	if _, err := loadNativeAPI(); err != nil {
+		t.Fatal(err)
+	}
 	seq := 0
 	if data, err := os.ReadFile(filepath.Join(dir, "result.json")); err == nil {
 		var prior struct {
@@ -68,6 +71,9 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 	}
 	command := func(t *testing.T, action, target string) matrixResult {
 		t.Helper()
+		if front, err := frontmostProcessID(); err != nil || front != int32(pid) {
+			t.Fatalf("fixture lost foreground: got %d want %d err %v", front, pid, err)
+		}
 		seq++
 		data, _ := json.Marshal(map[string]any{"seq": seq, "action": action, "target": target})
 		path := filepath.Join(dir, "command.json")
@@ -86,6 +92,9 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			if data, err := os.ReadFile(filepath.Join(dir, "result.json")); err == nil {
 				var result matrixResult
 				if json.Unmarshal(data, &result) == nil && result.Seq == seq {
+					if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") == "1" && result.Web["hasFocus"] != "true" {
+						t.Fatal("fixture document lost foreground")
+					}
 					if result.PID != pid || result.Error != "" {
 						t.Fatalf("fixture failed: %+v", result)
 					}
@@ -111,6 +120,9 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		t.Logf("default renderer AX preparation bound the focused input after %d ms", time.Since(started).Milliseconds())
 	}
 
+	if !expectUnsupported && os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") == "1" {
+		runDirectBudgetMatrix(t, int32(pid), command, matrixText)
+	}
 	if !expectUnsupported && os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" {
 		// Focus the self-owned editor without querying AX first. The probe child
 		// calls Capture exactly once; it accepts only a successful target or the
@@ -593,13 +605,13 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				}
 				defer api.cfRelease(parent)
 				injected := false
-				read := api.copyAttributeValue
-				api.copyAttributeValue = func(e, a uintptr, v *uintptr) int32 {
-					if !injected && api.cfEqual(e, parent) != 0 && api.stringEquals(a, "AXSubrole") {
+				read := api.copyMultiple
+				api.copyMultiple = func(e, a uintptr, opts uint32, v *uintptr) int32 {
+					if !injected && api.cfEqual(e, parent) != 0 {
 						injected = true
 						return -25202
 					}
-					return read(e, a, v)
+					return read(e, a, opts, v)
 				}
 				if phase == "capture" {
 					element := state.element
