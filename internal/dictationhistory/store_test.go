@@ -393,3 +393,27 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 		t.Fatalf("mode for %s = %#o, want %#o", path, mode, want)
 	}
 }
+
+func TestManualProtectsAgainstLateFinal(t *testing.T) {
+	s, err := Open(t.TempDir(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Save(Record{ID: "manual", ToolName: "原工具"}, &WAV{SampleRate: 8000, Samples: []int16{1, 2}, Incomplete: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"第一次", "第二次"} {
+		if err = s.UpdateTranscriptWithPlugin("manual", text, TranscriptSourceManual, "模型", "localasr/model"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, source := range []TranscriptSource{TranscriptSourceProvider, TranscriptSourceIMECapture, TranscriptSourceFallback, TranscriptSourceObservedEditor} {
+		if err = s.UpdateTranscript("manual", "迟到", source); err == nil {
+			t.Errorf("silent skip/overwrite %s", source)
+		}
+	}
+	r, err := s.Get("manual")
+	if err != nil || r.Transcript != "第二次" || r.TranscriptPluginID != "localasr/model" || r.ToolName != "原工具" || !r.AudioIncomplete || !r.HasAudio {
+		t.Fatalf("%+v %v", r, err)
+	}
+}

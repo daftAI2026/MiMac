@@ -1,6 +1,6 @@
 // [INPUT] A pinned catalog model, route lifecycle, host activity and bounded PCM.
 // [OUTPUT] One final transcript or error, with shared warmup and synchronous subprocess reclamation.
-// [POS] Route-owned local inference. Update CLAUDE.md when its lifecycle changes.
+// [POS] Host-leased local inference. Update CLAUDE.md when its lifecycle changes.
 package localasr
 
 import (
@@ -26,14 +26,15 @@ const (
 	workerIdleTimeout  = 10 * time.Minute
 )
 
-// Runtime belongs to one audio route. Closing that route also closes the
-// process, so no model survives retirement or application shutdown.
+// Runtime belongs to the live route or a standalone recorded task. The host
+// exclusively leases it until the recognizer has closed.
 type Runtime struct {
 	resources   string
 	idleTimeout time.Duration
 	command     func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error)
 	keepRunning func(string) func()
 
+	launches       sync.WaitGroup
 	requestMu      sync.Mutex // Only one request may use the worker protocol at a time.
 	mu             sync.Mutex
 	closed         bool
@@ -76,9 +77,12 @@ func NewRuntime(resources string, keepRunning func(string) func()) *Runtime {
 
 func (r *Runtime) Close() error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.closed = true
 	r.releaseWorker()
+	r.mu.Unlock()
+	// Startup activity releases marshal to the UI. Only the background owner
+	// joins them, after publication is fenced and with no runtime lock held.
+	r.launches.Wait()
 	return nil
 }
 
@@ -256,7 +260,7 @@ func (r *Runtime) ensureWorker(plugin *Plugin, model Recommendation, reason star
 	ctx, cancel := context.WithTimeout(context.Background(), DrainTimeout)
 	load := &workerLoad{plugin: plugin, reason: reason, cancel: cancel, done: make(chan struct{}), releaseStartup: releaseStartup}
 	r.load = load
-	go r.launch(ctx, load, model)
+	r.launches.Go(func() { r.launch(ctx, load, model) })
 	return load, true
 }
 

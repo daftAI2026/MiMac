@@ -4,6 +4,7 @@
 package dictationhistory
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
@@ -426,7 +427,7 @@ func (s *Store) applyRetentionLocked(now time.Time) error {
 			record.AudioSampleRate = 0
 			record.HasAudio = false
 			record.AudioIncomplete = false
-			if err := writeRecordAtomic(filepath.Join(s.root, record.ID), record); err != nil {
+			if err := writeRecordAtomic(context.Background(), filepath.Join(s.root, record.ID), record); err != nil {
 				return err
 			}
 			if err := syncDirectory(filepath.Join(s.root, record.ID)); err != nil {
@@ -598,7 +599,7 @@ func writeFileExclusive(path string, data []byte) error {
 	return nil
 }
 
-func writeAtomicFile(path string, data []byte) error {
+func writeAtomicFile(ctx context.Context, path string, data []byte) error {
 	dir := filepath.Dir(path)
 	root := filepath.Dir(dir)
 	name := filepath.Base(dir)
@@ -624,6 +625,9 @@ func writeAtomicFile(path string, data []byte) error {
 		return err
 	}
 	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := os.Rename(temporaryPath, path); err != nil {

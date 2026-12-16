@@ -2,6 +2,7 @@ package dictationhistory
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,10 +35,15 @@ const (
 	TranscriptSourceIMECapture     TranscriptSource = "ime_capture"
 )
 
+var ErrTranscriptConflict = errors.New("dictationhistory: transcript superseded")
+
 // CanReplace keeps a late editor observation from replacing a transcript
 // obtained from a provider or local re-transcription. The editor can confirm
 // a shorter prefix; editor observations may refine only another observation.
 func (source TranscriptSource) CanReplace(previous TranscriptSource) bool {
+	if previous == TranscriptSourceManual {
+		return source == TranscriptSourceManual
+	}
 	if source == TranscriptSourceFallback {
 		return previous == "" || previous == TranscriptSourceEditorCommit || previous == TranscriptSourceObservedEditor
 	}
@@ -83,6 +89,16 @@ func (s *Store) UpdateTranscriptWithRecognizer(id, text string, source Transcrip
 }
 
 func (s *Store) UpdateTranscriptWithPlugin(id, text string, source TranscriptSource, recognizer, pluginID string) error {
+	return s.updateTranscript(context.Background(), nil, id, text, source, recognizer, pluginID)
+}
+
+// UpdateTranscriptIfCurrent checks the snapshot under the same lock as the
+// atomic update. Cancellation remains effective until the final rename.
+func (s *Store) UpdateTranscriptIfCurrent(ctx context.Context, original Record, text string, source TranscriptSource, recognizer, pluginID string) error {
+	return s.updateTranscript(ctx, &original, original.ID, text, source, recognizer, pluginID)
+}
+
+func (s *Store) updateTranscript(ctx context.Context, original *Record, id, text string, source TranscriptSource, recognizer, pluginID string) error {
 	if s == nil {
 		return errors.New("dictationhistory: nil store")
 	}
@@ -95,15 +111,18 @@ func (s *Store) UpdateTranscriptWithPlugin(id, text string, source TranscriptSou
 	if err != nil {
 		return err
 	}
-	if !source.CanReplace(record.TranscriptSource) {
-		return nil
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if (original != nil && record != *original) || !source.CanReplace(record.TranscriptSource) {
+		return ErrTranscriptConflict
 	}
 	record.Transcript = text
 	record.TranscriptState = TranscriptAvailable
 	record.TranscriptSource = source
 	record.TranscriptRecognizer = recognizer
 	record.TranscriptPluginID = pluginID
-	return writeRecordAtomic(filepath.Join(s.root, id), record)
+	return writeRecordAtomic(ctx, filepath.Join(s.root, id), record)
 }
 
 func (s *Store) readRecordLocked(id string) (Record, error) {
@@ -271,7 +290,7 @@ func writeRecordExclusive(dir string, record Record) error {
 	return writeFileExclusive(filepath.Join(dir, "record.json"), append(data, '\n'))
 }
 
-func writeRecordAtomic(dir string, record Record) error {
+func writeRecordAtomic(ctx context.Context, dir string, record Record) error {
 	if _, err := normalizeRecord(record, record.CreatedAt); err != nil {
 		return err
 	}
@@ -283,7 +302,7 @@ func writeRecordAtomic(dir string, record Record) error {
 	if len(data) > maxRecordBytes {
 		return ErrInvalidRecord
 	}
-	if err := writeAtomicFile(filepath.Join(dir, "record.json"), append(data, '\n')); err != nil {
+	if err := writeAtomicFile(ctx, filepath.Join(dir, "record.json"), append(data, '\n')); err != nil {
 		return fmt.Errorf("dictationhistory: update record metadata: %w", err)
 	}
 	return nil

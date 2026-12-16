@@ -15,7 +15,7 @@ import (
 	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
-	"mimac.local/mimac/internal/platform/memorypressure"
+
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -105,31 +105,37 @@ func newLocalASRRoute(ctx context.Context, config audioRouteConfig, source xiaom
 	}
 	runtime := localasr.NewRuntime(config.ResourcesPath, keepRunning)
 	warmContext, cancelWarmup := context.WithCancel(ctx)
-	stopPressure, pressureErr := memorypressure.Watch(func(memorypressure.Level) {
+	if !hostOffline.attach(runtime) {
 		cancelWarmup()
-		runtime.Reclaim()
-	})
-	if pressureErr != nil {
-		log.Printf("local ASR: memory-pressure watcher unavailable: %v", pressureErr)
-		stopPressure = func() {}
+		_ = runtime.Close()
+		return nil, errOfflineBusy
 	}
 	closeRoute := func() error {
 		cancelWarmup()
-		stopPressure()
-		return errors.Join(runtime.Close(), closeDevice())
+		hostOffline.retire(runtime)
+		return closeDevice()
 	}
 	route, err := newDirectRecognitionRoute(localASRToolID, config.Generation, source, closeRoute,
 		func(ctx context.Context) (localRecognizer, error) {
-			sink, err := runtime.Open(ctx, config.AppPath)
+			cancelWarmup()
+			lease, err := hostOffline.acquire(ctx, offlineLive)
 			if err != nil {
 				return nil, err
 			}
-			return sink, nil
+			if lease.runtime != runtime {
+				lease.release()
+				return nil, context.Canceled
+			}
+			sink, err := runtime.Open(lease.ctx, config.AppPath)
+			if err != nil {
+				lease.release()
+				return nil, err
+			}
+			return &leasedRecognizer{sink, lease}, nil
 		}, capture)
 	if err != nil {
 		cancelWarmup()
-		stopPressure()
-		_ = runtime.Close()
+		hostOffline.retire(runtime)
 		return nil, err
 	}
 	route.drainTimeout = localasr.DrainTimeout
@@ -155,7 +161,15 @@ func (r *localASRDirectRoute) Start() error {
 		return err
 	}
 	go func() {
-		if err := r.runtime.Warm(r.warmContext, r.manifestPath); err != nil && !errors.Is(err, context.Canceled) {
+		lease, err := hostOffline.acquire(r.warmContext, offlineWarm)
+		if err != nil {
+			return
+		}
+		defer lease.release()
+		if lease.runtime != r.runtime {
+			return
+		}
+		if err := r.runtime.Warm(lease.ctx, r.manifestPath); err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("local ASR: background warmup: %v", err)
 		}
 	}()
@@ -167,7 +181,8 @@ func (r *localASRDirectRoute) ReclaimIdle() {
 		// An activity acquisition may still be queued on MyGo's main thread.
 		// Fence that warmup before deciding whether its worker is idle.
 		r.cancelWarmup()
-		r.runtime.ReclaimIdle()
+		hostOffline.cancelBackground()
+		go r.runtime.ReclaimIdle()
 	}
 }
 

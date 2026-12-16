@@ -613,3 +613,62 @@ func TestManagedWarmupReleaseDoesNotBlockSynchronousReclaim(t *testing.T) {
 		t.Fatal("reclaim returned before the warm worker was reaped")
 	}
 }
+
+func TestManagedCloseJoinsActivityReleaseWithoutHoldingRuntimeLock(t *testing.T) {
+	entered, resume := make(chan struct{}), make(chan struct{})
+	r := NewRuntime(t.TempDir(), func(string) func() { return func() { close(entered); <-resume } })
+	r.command = func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1")
+		return cmd, false, nil
+	}
+	load := r.warm(t.Context(), &Plugin{Path: "/models/fixture/plugin.json"}, Recommendation{ID: "fixture"})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(resume)
+		t.Fatal("missing startup")
+	}
+	joined := make(chan struct{})
+	go func() { _ = r.Close(); close(joined) }()
+	<-load.worker.done
+	r.mu.Lock()
+	r.mu.Unlock()
+	select {
+	case <-joined:
+		t.Error("Close left a pending synchronous activity release")
+	default:
+	}
+	close(resume)
+	select {
+	case <-joined:
+	case <-time.After(time.Second):
+		t.Fatal("close did not finish")
+	}
+}
+
+func TestManagedReplacementNeverOverlapsPreviousProcess(t *testing.T) {
+	r := NewRuntime(t.TempDir(), nil)
+	defer r.Close()
+	var previous *modelWorker
+	r.command = func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error) {
+		if previous != nil && !previous.exited() {
+			t.Error("old worker still alive")
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1")
+		return cmd, false, nil
+	}
+	for _, id := range []string{"a", "a", "b", "a"} {
+		load, release, err := r.beginPress(t.Context(), &Plugin{Path: "/models/" + id + "/plugin.json"}, Recommendation{ID: "fixture"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-load.done
+		if load.err != nil {
+			t.Fatal(load.err)
+		}
+		previous = load.worker
+		release()
+	}
+}

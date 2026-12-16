@@ -724,7 +724,7 @@ func TestEditorReceiptCannotReplaceRecoveredSentenceAcrossPresses(t *testing.T) 
 	if err := store.UpdateTranscriptWithRecognizer(first.id, whole, dictationhistory.TranscriptSourceManual, appleFallbackRecognizerName); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.UpdateTranscript(first.id, head, dictationhistory.TranscriptSourceEditorCommit); err != nil {
+	if err := store.UpdateTranscript(first.id, head, dictationhistory.TranscriptSourceEditorCommit); !errors.Is(err, dictationhistory.ErrTranscriptConflict) {
 		t.Fatal(err)
 	}
 	reopened, err := dictationhistory.Open(root, dictationhistory.Options{})
