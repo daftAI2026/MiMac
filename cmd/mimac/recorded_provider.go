@@ -102,8 +102,15 @@ func (c recordedCapability) checkPCM(mode recordedMode, samples []int16) error {
 
 func recordedLocalChoice(plugin *localasr.Plugin) recordedProvider {
 	data, _ := json.Marshal(plugin.Manifest)
+	name := plugin.DisplayName
+	// An imported HTTP plugin can share a catalog ID with a managed model.
+	if plugin.IsManaged() {
+		// Legacy HTTP templates and re-formatted imports can have identical fields.
+		data = append(data, 1)
+		name = localSpeechModelLabel(plugin.ID, name)
+	}
 	return recordedProvider{
-		key: "localasr/" + plugin.ID, name: plugin.DisplayName, kind: "local",
+		key: "localasr/" + plugin.ID, name: name, kind: "local",
 		generation:         fmt.Sprintf("%x", sha256.Sum256(data)),
 		recordedCapability: recordedCapability{protocol: localPCM, modes: manualMode, maxSamples: localRecordedMaxSamples},
 	}

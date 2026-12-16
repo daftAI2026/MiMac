@@ -365,6 +365,13 @@ func sameManifest(a, b Manifest) bool {
 		slices.Equal(a.ModelFiles, b.ModelFiles)
 }
 
+// IsManaged reports whether this manifest selects a bundled runtime,
+// including an unmodified template from an earlier catalog download.
+func (p *Plugin) IsManaged() bool {
+	_, managed := p.managedModel()
+	return managed
+}
+
 func (p *Plugin) managedModel() (Recommendation, bool) {
 	model, ok := RecommendedModel(p.ID)
 	if !ok || !DownloadSupported(p.ID) {

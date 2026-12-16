@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictationhistory"
@@ -132,8 +133,8 @@ func TestHistoryPressPersistsConcreteLocalRecognizerCapturedAtPressStart(t *test
 	tool := &voiceTool{
 		id: localASRToolID, name: "本机离线语音识别", active: true, directText: true,
 		snapshot: voicetools.Snapshot{
-			State: voicetools.Ready, ModelID: "fixture-model", Source: "Imported Whisper Name",
-			Models: []voicetools.ModelChoice{{ID: "fixture-model", Name: "Fixture Catalog Name", Ready: true}},
+			State: voicetools.Ready, ModelID: "whisper-large-v3", Source: "Imported Whisper Name",
+			Models: []voicetools.ModelChoice{{ID: "whisper-large-v3", Name: "Fixture Catalog Name", Ready: true, Imported: true}},
 		},
 	}
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
@@ -153,7 +154,7 @@ func TestHistoryPressPersistsConcreteLocalRecognizerCapturedAtPressStart(t *test
 	}, nil)
 	runHistoryJobForTest(t, s.historyJobs, store)
 	record, err := store.Get(p.id)
-	if err != nil || record.ToolID != localASRToolID || record.ToolName != "Imported Whisper Name" {
+	if err != nil || record.ToolID != localASRToolID || record.ToolName != "Imported Whisper Name" || record.TranscriptRecognizer != record.ToolName {
 		t.Fatalf("saved history target = %q / %q, err=%v", record.ToolID, record.ToolName, err)
 	}
 }
@@ -163,7 +164,10 @@ func TestHistoryPressPersistsConcreteCloudProviderCapturedAtPressStart(t *testin
 	mygo.App.SetPath(mygo.PathUserData, root)
 	t.Cleanup(func() { mygo.App.SetPath(mygo.PathUserData, "") })
 	settingsPath := filepath.Join(root, cloudSpeechSettingsFilename)
-	if err := (cloudSpeechSettings{Provider: qwenProvider.key}).save(settingsPath); err != nil {
+	cfg := siliconProvider.batchConfig(openaispeech.Config{})
+	cfg.Model = "TeleAI/TeleSpeechASR"
+	settings := cloudSpeechSettings{Provider: siliconProvider.key, Batch: map[string]openaispeech.Config{siliconProvider.key: cfg}}
+	if err := settings.save(settingsPath); err != nil {
 		t.Fatal(err)
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
@@ -179,18 +183,23 @@ func TestHistoryPressPersistsConcreteCloudProviderCapturedAtPressStart(t *testin
 	if p == nil {
 		t.Fatal("history was not captured for the cloud press")
 	}
-	if p.toolName != "阿里云百炼 · Qwen3-ASR-Flash" {
-		t.Fatalf("press captured provider name %q, want concrete Qwen provider", p.toolName)
+	if p.toolName != "TeleSpeechASR · 硅基流动" {
+		t.Fatalf("press captured provider name %q, want the selected model", p.toolName)
 	}
-	if err := (cloudSpeechSettings{Provider: funASRProvider.key}).save(settingsPath); err != nil {
+	settings.Batch[siliconProvider.key] = siliconProvider.batchConfig(openaispeech.Config{})
+	if err := settings.save(settingsPath); err != nil {
 		t.Fatal(err)
+	}
+	tool.sequence++
+	if got := s.voiceToolSelectionName(tool); got != "SenseVoice Small · 硅基流动" {
+		t.Fatalf("new selection = %q", got)
 	}
 	s.finishDictationOutput(bridge.SessionToken{}, p, audiosession.Completion{
 		Transcript: &audiosession.Transcript{Text: "本次云端听写"},
 	}, nil)
 	runHistoryJobForTest(t, s.historyJobs, store)
 	record, err := store.Get(p.id)
-	if err != nil || record.ToolID != openAISpeechToolID || record.ToolName != "阿里云百炼 · Qwen3-ASR-Flash" {
+	if err != nil || record.ToolID != openAISpeechToolID || record.ToolName != "TeleSpeechASR · 硅基流动" || record.TranscriptRecognizer != record.ToolName {
 		t.Fatalf("saved history target = %q / %q, err=%v", record.ToolID, record.ToolName, err)
 	}
 }
@@ -201,6 +210,13 @@ func TestHistoryRowRecoversLegacyConcreteNamesOnlyFromProviderReceipts(t *testin
 		record dictationhistory.Record
 		want   string
 	}{
+		{
+			name: "stored model survives later retranscription",
+			record: dictationhistory.Record{
+				ToolID: openAISpeechToolID, ToolName: "阿里云百炼 · Qwen3-ASR-Flash", TranscriptSource: dictationhistory.TranscriptSourceManual,
+				TranscriptRecognizer: "TeleSpeechASR · 硅基流动", TranscriptPluginID: siliconProvider.key,
+			}, want: "阿里云百炼 · Qwen3-ASR-Flash",
+		},
 		{
 			name: "cloud provider",
 			record: dictationhistory.Record{

@@ -220,9 +220,13 @@ func TestDictationEndToEnd(t *testing.T) {
 			}
 			row := rows[0]
 			if stopped && !tc.disabled {
+				wantRecognizer := "自定义 · configured-model"
+				if tc.provider == elevenLabsProvider {
+					wantRecognizer = "Scribe v2 · ElevenLabs"
+				}
 				if recognitions.Load() != 1 || requests.Load() != 1 || !slices.Equal(editor.writes, []string{sentence}) ||
 					row.Transcript != sentence || row.TranscriptSource != dictationhistory.TranscriptSourceFallback ||
-					row.TranscriptRecognizer != tc.provider.name || row.TranscriptPluginID != openAISpeechToolID || len(sink.writes) != 0 {
+					row.TranscriptRecognizer != wantRecognizer || row.TranscriptPluginID != openAISpeechToolID || len(sink.writes) != 0 {
 					t.Fatalf("fallback: calls %d, requests %d, editor %+v, row %+v",
 						recognitions.Load(), requests.Load(), editor, row)
 				}

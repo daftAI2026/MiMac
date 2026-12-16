@@ -5,17 +5,48 @@ package main
 
 import (
 	"bytes"
+	"image"
+	"math"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/doubao"
+	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/voicetools"
 )
 
 const mappingVoiceSelectionTestWidth = 220
 const mappingVoiceSelectionTestHeight = 40
+
+func voicePickerTestSettingsPath(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	mygo.App.SetPath(mygo.PathUserData, dir)
+	t.Cleanup(func() { mygo.App.SetPath(mygo.PathUserData, "") })
+	return filepath.Join(dir, cloudSpeechSettingsFilename)
+}
+
+func configureMappingBatchChoices(t *testing.T, s *shell, providers ...speechProvider) {
+	t.Helper()
+	path := voicePickerTestSettingsPath(t)
+	settings := cloudSpeechSettings{Provider: providers[0].key, Batch: make(map[string]openaispeech.Config)}
+	s.cloudProviderLabels = make(map[string]speechModelLabels)
+	for _, p := range providers {
+		cfg := openaispeech.Config{BaseURL: p.endpoint, Protocol: p.protocol, Model: p.model}
+		settings.Batch[p.key] = cfg
+		s.cloudProviderLabels[p.key] = (cloudSpeechSelection{provider: p, batch: cfg}).modelLabels()
+	}
+	if err := settings.save(path); err != nil {
+		t.Fatal(err)
+	}
+	s.cloudProviderStatusesLoaded = true
+	s.cloudSpeechConfiguredChoices = providers
+}
 
 func mappingVoiceSelectionTester(s *shell, active []*voiceTool) *ui.Tester {
 	a := appAppearance(false, 0)
@@ -166,10 +197,8 @@ func TestMappingVoiceChoicesExposeConcreteConfiguredCloudAndReadyLocalModels(t *
 		voiceToolsState: voiceToolsState{
 			tools: []*voiceTool{cloud, local, apple, input, unready}, currentVoiceTool: local.id,
 		},
-		settingsState: settingsState{
-			cloudSpeechConfiguredChoices: []speechProvider{qwenProvider, funASRProvider},
-		},
 	}
+	configureMappingBatchChoices(t, s, qwenProvider, funASRProvider)
 
 	choices := s.mappingVoiceChoices(s.tools)
 	labels := make([]string, 0, len(choices))
@@ -177,10 +206,13 @@ func TestMappingVoiceChoicesExposeConcreteConfiguredCloudAndReadyLocalModels(t *
 		labels = append(labels, choice.label)
 	}
 	want := []string{
-		"阿里云百炼 · Qwen3-ASR-Flash", "阿里云百炼 · Fun-ASR-Flash", "Qwen3-ASR 0.6B", "Apple 语音识别", "输入法识别",
+		"Qwen3-ASR-Flash · 阿里云百炼", "Fun-ASR-Flash（2026-06-15） · 阿里云百炼", "Qwen3-ASR 0.6B", "Apple 语音识别", "输入法识别",
 	}
 	if !reflect.DeepEqual(labels, want) {
 		t.Fatalf("mapping choices = %q, want %q", labels, want)
+	}
+	if choices[0].provider != qwenProvider || choices[1].provider != funASRProvider {
+		t.Fatal("choices sharing the same vendor lost their provider identities")
 	}
 	for _, index := range []int{0, 1, 2, 4} {
 		choice := choices[index]
@@ -201,6 +233,100 @@ func TestMappingVoiceChoicesExposeConcreteConfiguredCloudAndReadyLocalModels(t *
 	}
 	if got := view.Menu(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("native mapping menu = %q, want %q", got, want)
+	}
+}
+
+func TestMappingVoiceSelectionTracksSavedModelAndSource(t *testing.T) {
+	path := voicePickerTestSettingsPath(t)
+	cloud := &voiceTool{id: openAISpeechToolID, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	local := &voiceTool{id: localASRToolID, active: true, snapshot: voicetools.Snapshot{
+		State: voicetools.Ready, ModelID: "sherpa-sensevoice-small",
+		Models: []voicetools.ModelChoice{{ID: "sherpa-sensevoice-small", Name: "SenseVoiceSmall", Ready: true}},
+	}}
+	ime := &voiceTool{id: "voice-doubao", name: "豆包输入法", kind: voiceInputMethod, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{cloud, local, ime}, currentVoiceTool: cloud.id}}
+	view := mappingVoiceSelectionTester(s, s.tools)
+	for _, test := range []struct{ model, button, menu string }{
+		{"FunAudioLLM/SenseVoiceSmall", "SenseVoice Small · 硅基流动", "SenseVoice Small · 硅基流动"},
+		{"TeleAI/TeleSpeechASR", "TeleSpeechASR", "TeleSpeechASR · 硅基流动"},
+	} {
+		cfg := siliconProvider.batchConfig(openaispeech.Config{})
+		cfg.Model = test.model
+		settings := cloudSpeechSettings{Provider: siliconProvider.key, Batch: map[string]openaispeech.Config{siliconProvider.key: cfg}}
+		if err := settings.save(path); err != nil {
+			t.Fatal(err)
+		}
+		cloud.sequence++
+		view.Frame()
+		if _, ok := view.Find(test.button); !ok {
+			t.Fatalf("selected %s: want %q, got %v", test.model, test.button, view.Texts())
+		}
+		if err := view.Click("选择语音工具"); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{test.menu, "SenseVoice Small · 本机", ime.name}
+		if got := view.Menu(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("native menu = %q, want %q", got, want)
+		}
+		if err := view.ChooseMenuItem(test.menu); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMappingVoiceColumnFitsCompactChoicesAtAllTextSizes(t *testing.T) {
+	profile, err := xiaomi.DeviceProfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud := &voiceTool{id: openAISpeechToolID, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	ime := &voiceTool{id: "voice-doubao", name: "豆包输入法", kind: voiceInputMethod, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{cloud, ime}}}
+	s.deviceProfiles = []devicePlugin{{Profile: profile, VoiceButtonID: xiaomi.VoiceButtonID}}
+	s.navigationSymbols = map[symbolKey]*ui.Bitmap{
+		{name: "chevron.up.chevron.down", size: accessoryIconSize}: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 12, 12))),
+		{name: "ellipsis", size: accessoryIconSize}:                nil,
+	}
+	configureMappingBatchChoices(t, s, funASRProvider, qwenProvider, groqProvider, siliconProvider)
+	near := func(x, y float32) bool { return math.Abs(float64(x-y)) < 0.01 }
+	for _, size := range []int{-1, 0, 1} {
+		a := appAppearance(false, size)
+		var want float32
+		view := ui.NewTester(func(c *ui.Context) {
+			c.SetTheme(&a.theme)
+			want = appMenuButtonWidth(c, a, "SenseVoice Small · 硅基流动")
+			settingsContentInsets(ui.Box(c).Fill()).Children(func() { s.mappingSettings(c, a) })
+		}, windowMinWidth-int(sidebarWidth), windowMinHeight)
+		for _, test := range []struct{ id, label string }{{cloud.id, "Fun-ASR-Flash"}, {ime.id, ime.name}} {
+			s.currentVoiceTool = test.id
+			view.Frame()
+			if _, ok := view.Find(test.label); !ok {
+				t.Fatalf("size %d: missing button text %q: %v", size, test.label, view.Texts())
+			}
+			button, found := view.Find("选择语音工具")
+			field, fieldFound := view.Find("确认的快捷键")
+			header, headerFound := view.Find("自定义")
+			if !found || !fieldFound || !headerFound || !near(button.W, want) || !near(field.W, want) ||
+				!near(header.W, want+spaceSM+mappingMenuWidth) || !near(field.X, button.X) || !near(header.X, button.X) {
+				t.Fatalf("size %d, %s: want aligned fields of width %v, got button=%+v field=%+v header=%+v", size, test.label, want, button, field, header)
+			}
+			last, ok := view.Find("选择TV")
+			if !ok || !near(last.H, button.H) || last.Y+last.H > windowMinHeight-settingsPaneInset {
+				t.Fatalf("size %d, %s: model name pushed last mapping row out of view: %+v", size, test.label, last)
+			}
+		}
+		original := ime.name
+		ime.name = strings.Repeat("我的语音模型", 8)
+		view.Frame()
+		preview, hasPreview := view.Find("遥控器预览")
+		button, hasButton := view.Find("选择语音工具")
+		field, hasField := view.Find("确认的快捷键")
+		last, hasLast := view.Find("选择TV")
+		if !hasPreview || !hasButton || !hasField || !hasLast || preview.W < modelMaxWidth || !near(button.W, field.W) ||
+			!near(button.X, field.X) || !near(last.H, button.H) || last.Y+last.H > windowMinHeight-settingsPaneInset {
+			t.Fatalf("size %d: long name displaced controls, preview=%+v button=%+v field=%+v last=%+v", size, preview, button, field, last)
+		}
+		ime.name = original
 	}
 }
 
@@ -230,7 +356,7 @@ func TestMappingVoiceChoicesSortReadyLocalModelsByCaseInsensitiveName(t *testing
 	}
 	want := []string{
 		"FireRedASR2 CTC", "paraformer 中文", "Parakeet TDT 0.6B v3", "qwen3-ASR 0.6B",
-		"Qwen3-ASR 1.7B", "SenseVoiceSmall", "Whisper medium", "whisper tiny", "Apple 语音识别",
+		"Qwen3-ASR 1.7B", "SenseVoice Small · 本机", "Whisper medium", "whisper tiny", "Apple 语音识别",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("mapping voice choices = %q, want %q", got, want)

@@ -563,7 +563,7 @@ func (s *shell) loadVoiceTools() {
 		return
 	}
 	if tool := s.cloudSpeechTool(); tool != nil {
-		tool.setCloudSpeechProvider(currentCloudSpeechProvider())
+		tool.setCloudSpeechProvider(s.currentCloudProvider())
 	}
 	if startupFailed := s.restoreVoiceTools(s.toolPreferences, s.plugins.Enable); startupFailed {
 		s.toolError = "插件启动失败"

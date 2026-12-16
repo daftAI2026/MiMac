@@ -211,7 +211,7 @@ func (s *shell) modalVoiceTool(id string) *voiceTool {
 	}
 	switch tool.id {
 	case openAISpeechToolID:
-		if !strings.HasPrefix(id, "cloud/") || id != "cloud/"+currentCloudSpeechProvider().vendor().key {
+		if !strings.HasPrefix(id, "cloud/") || id != "cloud/"+s.currentCloudProvider().vendor().key {
 			return nil
 		}
 	case localASRToolID:
@@ -282,7 +282,7 @@ func (s *shell) settingsModalContent(c *ui.Context, a appearance, id string) set
 		}
 		tool := s.cloudSpeechTool()
 		return settingsModalView{
-			title: cloudProviderDisplayName(provider), artwork: cloudProviderArtworkAsset(provider), fallback: "waveform",
+			title: provider.vendorLabel(), artwork: cloudProviderArtworkAsset(provider), fallback: "waveform",
 			monochrome: provider == openAIProvider || provider == groqProvider || provider == elevenLabsProvider || provider == deepgramProvider,
 			websiteURL: provider.websiteURL, body: func() {
 				s.cloudProviderSettings(c, a, tool, provider)

@@ -199,8 +199,10 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 	}
 	if tool != nil {
 		press.toolID, press.toolName, press.direct = tool.id, s.voiceToolSelectionName(tool), direct
+		if tool.id == openAISpeechToolID || tool.id == localASRToolID {
+			press.recognizer = press.toolName
+		}
 		if tool.id == localASRToolID && tool.snapshot.AppPath != "" {
-			press.recognizer = tool.snapshot.Source
 			press.pluginID = "localasr/" + filepath.Base(filepath.Dir(tool.snapshot.AppPath))
 		}
 		if direct {

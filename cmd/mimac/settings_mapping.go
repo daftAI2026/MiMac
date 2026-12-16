@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 
@@ -17,6 +18,7 @@ var errMappingVoiceChoiceUnavailable = errors.New("mapping voice choice is no lo
 
 type mappingVoiceChoice struct {
 	label     string
+	compact   string
 	tool      *voiceTool
 	provider  speechProvider
 	offlineID string
@@ -33,13 +35,25 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 		}
 	}
 	voiceChoices := s.mappingVoiceChoices(activeVoiceTools)
-	// Keep one column width across selection changes and all row states.
-	actionWidth := mappingChoiceWidth + mappingMenuWidth + spaceSM
-	actionWidth = max(actionWidth, appMenuButtonWidth(c, a, s.voiceSelectionLabel())+mappingMenuWidth+spaceSM)
+	// Size the shared column for every button label, excluding menu-only detail.
+	choiceWidth := max(mappingChoiceWidth, appMenuButtonWidth(c, a, s.voiceSelectionLabel()))
 	for _, choice := range voiceChoices {
-		actionWidth = max(actionWidth, appMenuButtonWidth(c, a, choice.label)+mappingMenuWidth+spaceSM)
+		choiceWidth = max(choiceWidth, appMenuButtonWidth(c, a, cmp.Or(choice.compact, choice.label)))
 	}
-	choiceWidth := actionWidth - mappingMenuWidth - spaceSM
+	// Keep the usual split unless a source-qualified model would wrap a key
+	// name and push the last row out of the fixed-height list.
+	var keyWidth float32
+	for _, button := range profile.Buttons {
+		width, _ := c.MeasureText(0, ui.Span{Text: button.Label, Font: a.theme.Font, Size: a.fonts.body})
+		keyWidth = max(keyWidth, width)
+	}
+	fixedWidth := 2*settingsRowInset + keyWidth + 2*spaceSM + mappingDefaultWidth
+	// Leave room for the remote and the key names even with a long import.
+	// The native menu retains the full name when the button runs out of space.
+	const maxListWidth = windowMinWidth - sidebarWidth - 2*settingsPaneInset - windowInset - modelMaxWidth
+	choiceWidth = min(choiceWidth, max(mappingChoiceWidth, maxListWidth-fixedWidth-mappingMenuWidth-spaceSM))
+	actionWidth := choiceWidth + mappingMenuWidth + spaceSM
+	listMinWidth := min(maxListWidth, fixedWidth+actionWidth)
 	if s.selectedButton == "" {
 		s.selectedButton = profile.Model.DefaultSelectedButtonID
 	}
@@ -70,7 +84,7 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 			})
 			s.mappingFooter(c, a, buttonHeight)
 		})
-		ui.Column(c).Grow(mappingListRatio).Basis(0).MinWidth(0).Height(frameHeight).MaxHeightPercent(100).MinHeight(0).Role(ui.RoleGroup).Label("按键设置").Gap(spaceSM).Children(func() {
+		ui.Column(c).Grow(mappingListRatio).Basis(0).MinWidth(listMinWidth).Height(frameHeight).MaxHeightPercent(100).MinHeight(0).Role(ui.RoleGroup).Label("按键设置").Gap(spaceSM).Children(func() {
 			ui.Row(c).FillWidth().Height(headerHeight).Padding(0, settingsRowInset).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
 				ui.Text(c, "按键").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Grow(1).MinWidth(0)
 				ui.Text(c, "设备键值").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Width(mappingDefaultWidth)
@@ -169,14 +183,18 @@ func (s *shell) mappingVoiceChoices(active []*voiceTool) []mappingVoiceChoice {
 	if cloud != nil && !s.toolLoadFailed {
 		providers := slices.Clone(s.cloudSpeechConfiguredChoices)
 		if cloud.active && cloud.snapshot.State == voicetools.Ready && s.currentVoiceTool == cloud.id {
-			current := currentCloudSpeechProvider()
+			current := s.currentCloudProvider()
 			if current != (speechProvider{}) && !slices.Contains(providers, current) {
 				providers = append(providers, current)
 			}
 		}
 		for _, provider := range providers {
+			labels := s.cloudModelLabels(provider)
+			if labels.sourced == "" {
+				continue
+			}
 			choices = append(choices, mappingVoiceChoice{
-				label: s.cloudProviderSelectionLabel(provider), tool: cloud, provider: provider,
+				label: labels.sourced, compact: labels.compact, tool: cloud, provider: provider,
 				artwork: cloudProviderArtworkAsset(provider),
 			})
 		}
@@ -221,7 +239,7 @@ func (s *shell) mappingVoiceSelection(c *ui.Context, a appearance, choices []map
 	appMenuButton(c, a, s.voiceSelectionLabel(), selectionDisabled, s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize), func(menu *ui.Menu) {
 		currentProvider := speechProvider{}
 		if s.currentVoiceTool == openAISpeechToolID {
-			currentProvider = currentCloudSpeechProvider()
+			currentProvider = s.currentCloudProvider()
 		}
 		for _, choice := range choices {
 			cloud := choice.provider != (speechProvider{})
@@ -241,7 +259,7 @@ func (s *shell) mappingVoiceSelection(c *ui.Context, a appearance, choices []map
 				s.chooseMappingVoiceChoice(c, choice)
 			}
 		}
-	}).Label("选择语音工具").Width(width).MinHeight(height).Padding(controlInset, spaceSM)
+	}).Label("选择语音工具").Width(width).MinWidth(width).MinHeight(height).Padding(controlInset, spaceSM)
 }
 
 func (s *shell) chooseMappingVoiceChoice(c *ui.Context, choice mappingVoiceChoice) {

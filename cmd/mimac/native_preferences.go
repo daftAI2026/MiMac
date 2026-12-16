@@ -322,6 +322,7 @@ func (s *shell) syncPreferencesForm() {
 			if err != nil {
 				s.preferencesState.errorText = "无法更新输入法增强设置"
 			} else {
+				s.cloudDisplay = nil
 				s.stopAutomaticDictationFallback()
 			}
 			s.syncPreferencesForm()

@@ -26,8 +26,12 @@ flowchart LR
     discover --> sequence["sequence 检查丢弃过期结果"]
     sequence --> snapshots["Ready 快照提供已验证动作"]
     snapshots --> selected["仅 Current 工具提供当前语音映射预设"]
-    snapshots --> mappingMenu["语音键下拉列出具体已配置供应商、<br/>已就绪模型、Apple 和输入法<br/>复用插件品牌图标和原生勾选"]
+    snapshots --> mappingMenu["语音键下拉列出已配置型号与来源、<br/>已就绪模型、Apple 和输入法<br/>复用插件品牌图标和原生勾选"]
     mappingMenu -->|使用同一显式选择入口| selected
+    providerConfig -->|保存型号或资源| names["按实际型号或资源生成名称<br/>本机与云端同名时注明来源"]
+    names -.->|按钮短名与菜单全名| mappingMenu
+    names -.->|当前型号和就绪状态| summary["设置完成页"]
+    names -.->|按下时保留工具名| historyName["听写记录分别保留原工具与文字来源"]
     selected --> resolve["解析唯一的 global hold-start/finish 或 toggle 动作"]
     resolve --> admission{"路由就绪且 Core 允许新动作？"}
     admission -->|延迟按键| promoteCheck["核对原按键、动作、路由及 Core 提升准入"]

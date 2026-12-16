@@ -133,49 +133,64 @@ func (s *shell) selectedVoiceAction() (bridge.ActionPlan, error) {
 }
 
 func (s *shell) voiceSelectionLabel() string {
-	tool := s.selectedVoiceTool()
-	if tool != nil && tool.active {
-		if name := s.voiceToolSelectionName(tool); name != "" {
+	if tool := s.selectedVoiceTool(); tool != nil && tool.active {
+		if name := s.voiceToolLabels(tool).compact; name != "" {
 			return name
 		}
 	}
 	return "选择语音工具"
 }
 
+func (s *shell) voiceToolSummary(tool *voiceTool) string {
+	return s.voiceToolLabels(tool).summary
+}
+
 func (s *shell) voiceToolSelectionName(tool *voiceTool) string {
+	return s.voiceToolLabels(tool).sourced
+}
+
+func (s *shell) voiceToolLabels(tool *voiceTool) speechModelLabels {
 	if tool == nil {
-		return ""
+		return speechModelLabels{}
 	}
+	name := tool.name
 	switch tool.id {
 	case openAISpeechToolID:
-		if provider := currentCloudSpeechProvider(); provider != (speechProvider{}) {
-			return s.cloudProviderSelectionLabel(provider)
-		}
-		return ""
+		return s.cloudSpeechDisplay().labels
 	case localASRToolID:
-		if id := tool.snapshot.ModelID; id != "" {
-			return localASRModelSelectionLabel(tool, id, "")
-		}
-		return ""
+		name = localASRModelSelectionLabel(tool, tool.snapshot.ModelID, "")
 	}
-	return tool.name
+	return speechModelLabels{full: name, compact: name, summary: name, sourced: name}
 }
 
 func localASRModelSelectionLabel(tool *voiceTool, id, fallback string) string {
-	if tool != nil && id == tool.snapshot.ModelID && tool.snapshot.State == voicetools.Ready && tool.snapshot.Source != "" {
-		return tool.snapshot.Source
-	}
-	if tool != nil {
-		for _, model := range tool.snapshot.Models {
-			if model.ID == id && model.Name != "" {
-				return model.Name
-			}
-		}
-	}
-	if fallback != "" {
+	if id == "" {
 		return fallback
 	}
-	return id
+	name := fallback
+	imported := false
+	if tool != nil {
+		for _, model := range tool.snapshot.Models {
+			if model.ID != id {
+				continue
+			}
+			if model.Name != "" {
+				name = model.Name
+			}
+			imported = model.Imported
+			break
+		}
+		if id == tool.snapshot.ModelID && tool.snapshot.State == voicetools.Ready && tool.snapshot.Source != "" {
+			name = tool.snapshot.Source
+		}
+	}
+	if name == "" {
+		name = id
+	}
+	if imported {
+		return name
+	}
+	return localSpeechModelLabel(id, name)
 }
 
 func isCloudSpeechTool(id string) bool {

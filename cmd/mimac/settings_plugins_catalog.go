@@ -5,6 +5,7 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,34 +42,6 @@ func cloudProviderCards() []speechProvider {
 	return providers
 }
 
-func cloudProviderDisplayName(provider speechProvider) string {
-	switch provider {
-	case seedProvider:
-		return "火山引擎"
-	case qwenProvider, funASRProvider:
-		return "阿里云百炼"
-	case siliconProvider:
-		return "硅基流动"
-	case elevenLabsProvider, deepgramProvider, openAIProvider, groqProvider, customProvider:
-		return provider.name
-	default:
-		return provider.vendorLabel()
-	}
-}
-
-func (s *shell) cloudProviderSelectionLabel(provider speechProvider) string {
-	switch provider {
-	case seedProvider:
-		return "豆包 Seed-ASR"
-	case qwenProvider:
-		return "阿里云百炼 · Qwen3-ASR-Flash"
-	case funASRProvider:
-		return "阿里云百炼 · Fun-ASR-Flash"
-	default:
-		return provider.name
-	}
-}
-
 func speechProviderByKey(key string) (speechProvider, bool) {
 	for _, provider := range speechProviders {
 		if provider.key == key {
@@ -92,24 +65,26 @@ func cloudProviderCardStatus(provider, current speechProvider, configured, fallb
 	return "已配置"
 }
 
-func (s *shell) cloudProviderModelStatus(provider speechProvider) string {
-	selected := provider
-	if key := s.cloudProviderChoices[provider.key]; key != "" {
-		if choice, ok := speechProviderByKey(key); ok {
-			selected = choice
+// The card action and subtitle must resolve the same concrete model when
+// several protocols share one vendor. Prefer the selected family when ready.
+func (s *shell) cloudCardProvider(vendor speechProvider) speechProvider {
+	if vendor != qwenProvider {
+		return vendor
+	}
+	current := s.currentCloudProvider()
+	if current.vendor() == vendor && slices.Contains(s.cloudSpeechConfiguredChoices, current) {
+		return current
+	}
+	for _, provider := range s.cloudSpeechConfiguredChoices {
+		if provider.vendor() == vendor {
+			return provider
 		}
 	}
-	if selected == seedProvider {
-		return "豆包 2.0"
+	// Preserve the current family when editing a card with missing credentials.
+	if current.vendor() == vendor {
+		return current
 	}
-	if path, err := hostDataPath(cloudSpeechSettingsFilename); err == nil {
-		if settings, err := loadCloudSpeechSettings(path); err == nil {
-			if selection, err := settings.selection(filepath.Dir(path), selected); err == nil && selection.batch.Model != "" {
-				return selection.batch.Model
-			}
-		}
-	}
-	return selected.model
+	return vendor
 }
 
 type cloudProviderAction string
@@ -121,7 +96,7 @@ const (
 )
 
 func cloudProviderCardAction(provider, current speechProvider, configured bool) cloudProviderAction {
-	if provider.vendor() == current.vendor() {
+	if provider == current {
 		return cloudProviderCurrent
 	}
 	if !configured {
@@ -134,13 +109,6 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 	if s.pluginFilter == "" {
 		s.pluginFilter = pluginCategoryAll
 	}
-	s.loadCloudProviderStatuses()
-	currentProvider := speechProvider{}
-	if selected := s.selectedVoiceTool(); selected != nil && selected.active && selected.id == openAISpeechToolID {
-		currentProvider = currentCloudSpeechProvider()
-	}
-	fallbackProvider := s.currentCloudFallbackProvider()
-
 	ui.Column(c).FillWidth().MinWidth(0).Gap(settingsSectionGap).Children(func() {
 		ui.Row(c).FillWidth().MinWidth(0).MinHeight(navigationHeight).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
 			for _, category := range pluginCategories {
@@ -160,15 +128,19 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 			s.deviceCatalog(c, a)
 		}
 		if s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryCloud {
+			s.loadCloudProviderStatuses()
+			currentProvider := speechProvider{}
+			if selected := s.selectedVoiceTool(); selected != nil && selected.active && selected.id == openAISpeechToolID {
+				currentProvider = s.currentCloudProvider()
+			}
+			fallbackProvider := s.cloudSpeechDisplay().fallback
 			cards := make([]func(), 0, 8)
-			fallback, fallbackOK := speechProviderByKey(fallbackProvider)
-			for _, provider := range cloudProviderCards() {
-				provider := provider
-				configured := s.cloudProviderStatuses[provider.key]
-				isFallback := fallbackOK && provider.vendor() == fallback.vendor()
+			for _, vendor := range cloudProviderCards() {
+				provider := s.cloudCardProvider(vendor)
+				configured := s.cloudProviderStatuses[vendor.key]
+				isFallback := configured && fallbackProvider == provider.key
 				status := cloudProviderCardStatus(provider, currentProvider, configured, isFallback)
-				if configured {
-					model := s.cloudProviderModelStatus(provider)
+				if model := s.cloudModelLabels(provider).full; configured && model != "" {
 					if isFallback {
 						status = "兜底 · " + model
 					} else {
@@ -216,22 +188,6 @@ func pluginCategoryButton(c *ui.Context, a appearance, category, selected plugin
 	}
 }
 
-func (s *shell) currentCloudFallbackProvider() string {
-	path, err := hostDataPath(cloudSpeechSettingsFilename)
-	if err != nil {
-		return ""
-	}
-	settings, err := loadCloudSpeechSettings(path)
-	if err != nil {
-		return ""
-	}
-	selection, ok := settings.fallbackSelection(filepath.Dir(path))
-	if !ok {
-		return ""
-	}
-	return selection.provider.key
-}
-
 func (s *shell) loadCloudProviderStatuses() {
 	s.refreshCloudProviderStatuses("")
 }
@@ -243,7 +199,8 @@ func (s *shell) refreshCloudProviderStatuses(only string) {
 	path, err := hostDataPath(cloudSpeechSettingsFilename)
 	if err != nil {
 		s.cloudProviderStatuses = map[string]bool{}
-		s.cloudProviderChoices = nil
+		s.cloudProviderLabels = nil
+		s.cloudDisplay = nil
 		s.cloudSpeechConfiguredChoices = nil
 		s.recordedCloudChoices = nil
 		s.recordedCloudUnavailable = true
@@ -255,31 +212,35 @@ func (s *shell) refreshCloudProviderStatuses(only string) {
 	sequence := s.cloudProviderStatusSequence
 	var previous cloudProviderInventory
 	if only != "" {
-		previous = cloudProviderInventory{configured: slices.Clone(s.cloudSpeechConfiguredChoices), recorded: slices.Clone(s.recordedCloudChoices), unavailable: s.recordedCloudUnavailable}
+		previous = cloudProviderInventory{
+			configured: slices.Clone(s.cloudSpeechConfiguredChoices), recorded: slices.Clone(s.recordedCloudChoices),
+			unavailable: s.recordedCloudUnavailable, labels: maps.Clone(s.cloudProviderLabels),
+		}
 		s.recordedCloudChoices = replaceRecordedChoice(s.recordedCloudChoices, only, nil)
 		s.publishRecordedProviders()
 	}
 	go func() {
 		statuses := make(map[string]bool, len(speechProviders))
-		choices := make(map[string]string, len(speechProviders))
 		inventory := configuredCloudSpeechProviders(path, only)
 		if only != "" {
 			inventory = previous.replacing(only, inventory)
 		}
 		configuredChoices := inventory.configured
 		for _, provider := range configuredChoices {
-			vendor := provider.vendor()
-			statuses[vendor.key] = true
-			if choices[vendor.key] == "" {
-				choices[vendor.key] = provider.key
-			}
+			statuses[provider.vendor().key] = true
 		}
 		mygo.RunOnMain(func() {
 			if s.closing || sequence != s.cloudProviderStatusSequence {
 				return
 			}
 			s.cloudProviderStatuses = statuses
-			s.cloudProviderChoices = choices
+			if d := s.cloudDisplay; d != nil {
+				// A missing credential removes a menu item, not the saved model.
+				if label, ok := inventory.labels[d.provider.key]; only == d.provider.key || (ok && label != d.labels) {
+					s.cloudDisplay = nil
+				}
+			}
+			s.cloudProviderLabels = inventory.labels
 			s.cloudSpeechConfiguredChoices = configuredChoices
 			s.recordedCloudChoices = inventory.recorded
 			s.recordedCloudUnavailable = inventory.unavailable
@@ -296,6 +257,14 @@ func (previous cloudProviderInventory) replacing(key string, fresh cloudProvider
 	// destination in place, including providers sharing a vendor.
 	if len(fresh.configured) == 0 {
 		previous.configured = slices.DeleteFunc(previous.configured, func(p speechProvider) bool { return p.key == key })
+	}
+	if labels, ok := fresh.labels[key]; ok {
+		if previous.labels == nil {
+			previous.labels = make(map[string]speechModelLabels)
+		}
+		previous.labels[key] = labels
+	} else {
+		delete(previous.labels, key)
 	}
 	previous.recorded = replaceRecordedChoice(previous.recorded, key, fresh.recorded)
 	previous.unavailable = previous.unavailable || fresh.unavailable
@@ -350,6 +319,7 @@ func (s *shell) selectCloudSpeechProvider(provider speechProvider) error {
 	if err := settings.save(path); err != nil {
 		return err
 	}
+	s.cloudDisplay = nil
 	tool.setCloudSpeechProvider(provider)
 	if err := s.selectVoiceTool(tool); err != nil {
 		return err

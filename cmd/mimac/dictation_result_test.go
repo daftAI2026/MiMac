@@ -390,6 +390,11 @@ func TestDirectProvidersUseOneClaimWithTheirOwnHistorySource(t *testing.T) {
 			s := &shell{}
 			s.tools = builtInVoiceTools()
 			s.currentVoiceTool = id
+			wantRecognizer := ""
+			if id == openAISpeechToolID {
+				configureMappingBatchChoices(t, s, openAIProvider)
+				wantRecognizer = "GPT-Transcribe · OpenAI"
+			}
 			s.preferencesState.value.KeepDictationText = true
 			s.preferencesState.value.CopyDictationToClipboard = true
 			s.historyJobs = newHistoryJobQueue()
@@ -415,7 +420,7 @@ func TestDirectProvidersUseOneClaimWithTheirOwnHistorySource(t *testing.T) {
 			runHistoryJobForTest(t, s.historyJobs, store)
 			row, err := store.Get(p.id)
 			if err != nil || row.ToolID != id || row.ToolName != p.toolName || row.Transcript != "提供器返回" ||
-				row.TranscriptSource != dictationhistory.TranscriptSourceProvider || row.TranscriptRecognizer != "" ||
+				row.TranscriptSource != dictationhistory.TranscriptSourceProvider || row.TranscriptRecognizer != wantRecognizer ||
 				historyRow(row).TranscriptSource != p.toolName+"（直接返回）" {
 				t.Fatalf("history=%+v err=%v", row, err)
 			}

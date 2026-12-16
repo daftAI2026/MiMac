@@ -79,6 +79,7 @@ func recordedCloudCapability(sel cloudSpeechSelection) recordedCapability {
 type cloudProviderInventory struct {
 	unavailable bool
 	configured  []speechProvider
+	labels      map[string]speechModelLabels
 	recorded    []recordedProvider
 }
 
@@ -165,13 +166,18 @@ func cloudInventoryFor(dir string, settings cloudSpeechSettings, batchStore, see
 func (out *cloudProviderInventory) add(selection cloudSpeechSelection, credential string) {
 	provider := selection.provider
 	out.configured = append(out.configured, provider)
+	if out.labels == nil {
+		out.labels = make(map[string]speechModelLabels)
+	}
+	labels := selection.modelLabels()
+	out.labels[provider.key] = labels
 	capability := recordedCloudCapability(selection)
 	config, err := recordedSelectionBytes(selection)
 	if err != nil || capability.modes == 0 {
 		return
 	}
 	out.recorded = append(out.recorded, recordedProvider{
-		key: provider.key, name: provider.name, kind: recordedCloudKind,
+		key: provider.key, name: labels.sourced, kind: recordedCloudKind,
 		generation:         recordedCloudGeneration(provider.key, config, credential),
 		recordedCapability: capability,
 	})
@@ -354,7 +360,7 @@ func transcribeRecordedSeed(ctx context.Context, sampleRate int, samples []int16
 	if strings.TrimSpace(text) == "" {
 		return dictationFinal{}, errInterruptedTranscriptionNoText
 	}
-	return dictationFinal{text: text, recognizer: seedProvider.name, pluginID: seedProvider.key}, nil
+	return dictationFinal{text: text, recognizer: selection.modelLabels().sourced, pluginID: seedProvider.key}, nil
 }
 
 func recordedSeedTimeout(samples int) time.Duration {

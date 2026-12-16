@@ -21,7 +21,7 @@ import (
 func TestCloudRecognitionHasOneCardPerProviderVendor(t *testing.T) {
 	var got []string
 	for _, provider := range cloudProviderCards() {
-		got = append(got, cloudProviderDisplayName(provider))
+		got = append(got, provider.vendorLabel())
 		if provider != provider.vendor() {
 			t.Errorf("provider card %q is not an atomic vendor choice", provider.key)
 		}

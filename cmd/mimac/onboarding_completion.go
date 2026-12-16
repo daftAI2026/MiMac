@@ -31,24 +31,17 @@ func (s *shell) onboardingCompletionHints() []onboardingCompletionHint {
 			if button.Symbol != symbol {
 				continue
 			}
-			value := s.mappingLabel(profile.ID, button.ID)
-			if value == "使用默认" {
-				value = button.DefaultLabel
-			}
-			if button.ID == s.voiceButtonID() {
-				value = "未选择语音工具"
-				for _, tool := range s.tools {
-					if tool.id == s.currentVoiceTool && tool.active {
-						value = tool.name
-						if tool.busy || tool.snapshot.State != voicetools.Ready {
-							value += "（未就绪）"
-						}
-						break
-					}
-				}
-			}
-			if s.mappingLoadFailed {
+			var value string
+			switch {
+			case s.mappingLoadFailed:
 				value = "无法读取设置"
+			case button.ID == s.voiceButtonID():
+				value = s.onboardingVoiceLabel()
+			default:
+				value = s.mappingLabel(profile.ID, button.ID)
+				if value == "使用默认" {
+					value = button.DefaultLabel
+				}
 			}
 			hints[n] = onboardingCompletionHint{label: button.Label, value: value}
 			n++
@@ -56,6 +49,24 @@ func (s *shell) onboardingCompletionHints() []onboardingCompletionHint {
 		}
 	}
 	return hints[:n]
+}
+
+func (s *shell) onboardingVoiceLabel() string {
+	if s.toolLoadFailed {
+		return "无法读取设置"
+	}
+	tool := s.selectedVoiceTool()
+	if tool == nil || !tool.active {
+		return "未选择语音工具"
+	}
+	name := s.voiceToolSummary(tool)
+	if name == "" {
+		return "语音工具未就绪"
+	}
+	if tool.busy || tool.snapshot.State != voicetools.Ready {
+		return name + "（未就绪）"
+	}
+	return name
 }
 
 func (s *shell) onboardingCompletionView(c *ui.Context, a appearance) {

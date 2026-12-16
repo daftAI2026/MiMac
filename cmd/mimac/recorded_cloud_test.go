@@ -108,6 +108,26 @@ func TestConfiguredRecordedCloudProvidersUseExactCredentialsAndDigest(t *testing
 	}
 }
 
+func TestRecordedCloudLabelsUseSelectedModelBeforeCapabilityFilter(t *testing.T) {
+	var inventory cloudProviderInventory
+	tele := cloudSpeechSelection{provider: siliconProvider, batch: siliconProvider.batchConfig(openaispeech.Config{})}
+	tele.batch.Model = "TeleAI/TeleSpeechASR"
+	inventory.add(tele, "test-key")
+	unavailable := cloudSpeechSelection{provider: qwenProvider, batch: qwenProvider.batchConfig(openaispeech.Config{})}
+	unavailable.batch.Model = "qwen3-asr-realtime"
+	inventory.add(unavailable, "test-key")
+	if len(inventory.labels) != 2 || inventory.labels[siliconProvider.key] != tele.modelLabels() ||
+		inventory.labels[qwenProvider.key] != unavailable.modelLabels() {
+		t.Fatalf("configured labels = %+v", inventory.labels)
+	}
+	if len(inventory.recorded) != 1 || inventory.recorded[0].name != "TeleSpeechASR · 硅基流动" {
+		t.Fatalf("recorded choices = %+v", inventory.recorded)
+	}
+	if got := historyActionLabel(false, inventory.recorded, false); got != "发送至TeleSpeechASR · 硅基流动转写" {
+		t.Fatalf("cloud destination = %q", got)
+	}
+}
+
 func TestRecordedCloudRecognitionRejectsCredentialsChangedAfterDiscovery(t *testing.T) {
 	dir := t.TempDir()
 	config := qwenProvider.batchConfig(openaispeech.Config{})
@@ -217,7 +237,7 @@ func TestRecordedSeedLocalWebSocketPreservesLongFramesAndShortTail(t *testing.T)
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
 			final, err := transcribeRecordedSeed(ctx, openaispeech.SampleRate, pcm, selection, store)
-			if err != nil || final.text != "synthetic local result" || final.recognizer != seedProvider.name {
+			if err != nil || final.text != "synthetic local result" || final.recognizer != selection.modelLabels().sourced {
 				t.Fatalf("local Seed recognition = %+v, %v", final, err)
 			}
 		})
@@ -434,16 +454,17 @@ func TestCloudGenerationDigestDoesNotExposeCredentialMaterial(t *testing.T) {
 }
 
 func TestNativeFallbackProviderOptionsContainOnlyConcreteCloudProviders(t *testing.T) {
-	cloud := []recordedProvider{
-		{key: seedProvider.key, name: seedProvider.name, kind: "cloud", recordedCapability: recordedCapability{modes: fallbackMode, protocol: streamPCM}},
-		{key: qwenProvider.key, name: qwenProvider.name, kind: "cloud", recordedCapability: recordedCapability{modes: fallbackMode, protocol: base64WAV}},
-		{key: "ignored", name: "ignored", kind: "local"},
-		{key: "manual-only", name: "manual only", kind: "cloud", recordedCapability: recordedCapability{modes: manualMode, protocol: multipartWAV}},
-	}
+	var inventory cloudProviderInventory
+	inventory.add(cloudSpeechSelection{provider: seedProvider, seed: volcasr.Config{ResourceID: "volc.bigasr.sauc.duration"}}, "test-key")
+	inventory.add(cloudSpeechSelection{provider: qwenProvider, batch: qwenProvider.batchConfig(openaispeech.Config{})}, "test-key")
+	cloud := append(inventory.recorded,
+		recordedProvider{key: "ignored", name: "ignored", kind: "local"},
+		recordedProvider{key: "manual-only", name: "manual only", kind: "cloud", recordedCapability: recordedCapability{modes: manualMode, protocol: multipartWAV}},
+	)
 	got := nativeFallbackProviderOptions(cloud)
 	want := []nativeprefs.FallbackProviderOption{
-		{Key: seedProvider.key, Label: seedProvider.name},
-		{Key: qwenProvider.key, Label: qwenProvider.name},
+		{Key: seedProvider.key, Label: "豆包流式语音识别模型 1.0 · 火山引擎"},
+		{Key: qwenProvider.key, Label: "Qwen3-ASR-Flash · 阿里云百炼"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("fallback options = %+v, want %+v", got, want)

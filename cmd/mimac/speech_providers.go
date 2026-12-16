@@ -1,5 +1,5 @@
 // [INPUT] Supported speech providers and device capabilities.
-// [OUTPUT] Canonical provider metadata and selection choices.
+// [OUTPUT] Provider metadata, model menu labels and matching local model IDs.
 // [POS] Host speech provider catalog.
 package main
 
@@ -25,7 +25,7 @@ var (
 		model: openaispeech.DefaultModel, websiteURL: "https://platform.openai.com/", apiKeyURL: "https://platform.openai.com/api-keys"}
 	groqProvider = speechProvider{name: "Groq", key: "groq", endpoint: "https://api.groq.com/openai/v1",
 		model: "whisper-large-v3-turbo", websiteURL: "https://groq.com/", apiKeyURL: "https://console.groq.com/keys"}
-	siliconProvider = speechProvider{name: "硅基流动 SenseVoice", key: "siliconflow", endpoint: "https://api.siliconflow.cn/v1",
+	siliconProvider = speechProvider{name: "硅基流动", key: "siliconflow", endpoint: "https://api.siliconflow.cn/v1",
 		model: "FunAudioLLM/SenseVoiceSmall", websiteURL: "https://siliconflow.cn/", apiKeyURL: "https://cloud.siliconflow.cn/account/ak"}
 	deepgramProvider = speechProvider{name: "Deepgram", key: "deepgram", endpoint: openaispeech.DeepgramBaseURL,
 		model: openaispeech.DeepgramDefaultModel, protocol: openaispeech.ProtocolDeepgram,
@@ -77,6 +77,7 @@ func batchSpeechProvider(cfg openaispeech.Config) speechProvider {
 type speechModelOption struct {
 	label, id    string
 	compactLabel string
+	localID      string // Matching built-in model, when available on this Mac as well.
 }
 
 func (p speechProvider) models() []speechModelOption {
@@ -84,25 +85,28 @@ func (p speechProvider) models() []speechModelOption {
 	case openAIProvider:
 		return []speechModelOption{
 			{label: "GPT-Transcribe", id: p.model},
-			{label: "GPT-4o Transcribe（旧版）", id: "gpt-4o-transcribe", compactLabel: "GPT-4o"},
-			{label: "GPT-4o mini Transcribe（旧版）", id: "gpt-4o-mini-transcribe", compactLabel: "GPT-4o mini"},
-			{label: "Whisper（旧版）", id: "whisper-1"},
+			{label: "GPT-4o Transcribe（旧版）", id: "gpt-4o-transcribe", compactLabel: "GPT-4o Transcribe"},
+			{label: "GPT-4o Mini Transcribe（旧版）", id: "gpt-4o-mini-transcribe", compactLabel: "4o Mini Transcribe"},
+			{label: "Whisper（旧版）", id: "whisper-1", compactLabel: "Whisper"},
 		}
 	case groqProvider:
 		return []speechModelOption{
-			{label: "Whisper Large v3 Turbo", id: p.model, compactLabel: "Whisper Turbo"},
-			{label: "Whisper Large v3", id: "whisper-large-v3", compactLabel: "Whisper v3"},
+			{label: "Whisper Large V3 Turbo", id: p.model, compactLabel: "Whisper V3 Turbo", localID: p.model},
+			{label: "Whisper Large V3", id: "whisper-large-v3", localID: "whisper-large-v3"},
 		}
 	case siliconProvider:
-		return []speechModelOption{{label: "SenseVoiceSmall", id: p.model}, {label: "TeleSpeechASR", id: "TeleAI/TeleSpeechASR"}}
+		return []speechModelOption{
+			{label: "SenseVoice Small", id: p.model, localID: "sherpa-sensevoice-small"},
+			{label: "TeleSpeechASR", id: "TeleAI/TeleSpeechASR"},
+		}
 	case deepgramProvider:
 		return []speechModelOption{{label: "Nova-3", id: p.model}, {label: "Nova-2", id: "nova-2"}}
 	case elevenLabsProvider:
-		return []speechModelOption{{label: "Scribe V2", id: p.model}}
+		return []speechModelOption{{label: "Scribe v2", id: p.model}}
 	case qwenProvider:
-		return []speechModelOption{{label: "Qwen3-ASR-Flash", id: p.model, compactLabel: "Qwen3 Flash"}}
+		return []speechModelOption{{label: "Qwen3-ASR-Flash", id: p.model}}
 	case funASRProvider:
-		return []speechModelOption{{label: "Fun-ASR-Flash（2026-06-15）", id: p.model, compactLabel: "Fun-ASR Flash"}}
+		return []speechModelOption{{label: "Fun-ASR-Flash（2026-06-15）", id: p.model, compactLabel: "Fun-ASR-Flash"}}
 	default:
 		return nil
 	}

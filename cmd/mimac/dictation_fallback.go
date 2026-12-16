@@ -164,5 +164,5 @@ func transcribeWithOpenAISpeech(ctx context.Context, store secretstore.Store, se
 	if !final {
 		return dictationFinal{}, errors.Join(openaispeech.ErrResponse, err)
 	}
-	return dictationFinal{text: text, recognizer: selection.provider.name, pluginID: openAISpeechToolID}, err
+	return dictationFinal{text: text, recognizer: selection.modelLabels().sourced, pluginID: openAISpeechToolID}, err
 }

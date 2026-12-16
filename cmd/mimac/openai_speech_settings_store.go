@@ -100,6 +100,10 @@ func (s cloudSpeechSettings) seedConfigWithStore(dir string, openStore func() (s
 	if err != nil {
 		return volcasr.Config{}, err
 	}
+	// A display-only lookup needs the resource, never the authentication mode.
+	if openStore == nil {
+		return legacy, nil
+	}
 	if store, err := openStore(); err == nil {
 		if _, err := readVolcASRCredentials(store, legacy); err == nil {
 			return legacy, nil
@@ -328,15 +332,6 @@ func currentCloudSpeechFallbackSelection(sampleRate int) (cloudSpeechSelection, 
 		return cloudSpeechSelection{}, false
 	}
 	return settings.fallbackSelectionForDictation(filepath.Dir(path), sampleRate)
-}
-
-func currentCloudSpeechProvider() speechProvider {
-	path, err := hostDataPath(cloudSpeechSettingsFilename)
-	if err != nil {
-		return speechProvider{}
-	}
-	settings, _ := loadCloudSpeechSettings(path)
-	return settings.provider()
 }
 
 func (s *shell) cloudSpeechTool() *voiceTool {

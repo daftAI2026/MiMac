@@ -54,10 +54,7 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 				var selection cloudSpeechSelection
 				provider := settings.provider()
 				if requested != nil {
-					provider = *requested
-					if current := settings.provider(); current.vendor() == requested.vendor() {
-						provider = current
-					}
+					provider = s.cloudCardProvider(requested.vendor())
 				}
 				selection, err = settings.selection(filepath.Dir(path), provider)
 				if err == nil {
@@ -554,7 +551,8 @@ func (s *shell) finishCloudSpeechSave(tool *voiceTool, draft *openAISpeechSettin
 		s.cloudProviderStatusesLoaded = false
 		s.cloudProviderStatusesBusy = false
 		s.cloudProviderStatuses = nil
-		s.cloudProviderChoices = nil
+		s.cloudProviderLabels = nil
+		s.cloudDisplay = nil
 		s.cloudSpeechConfiguredChoices = nil
 		s.cloudProviderStatusSequence++
 		if !remove && s.openAISpeechDraft == draft && draft.providerLocked && s.settingsModalID == "cloud/"+selection.provider.vendor().key {

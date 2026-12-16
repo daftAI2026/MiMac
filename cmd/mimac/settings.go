@@ -55,7 +55,8 @@ type settingsState struct {
 	deviceConnectionModalProfileID string
 	pluginFilter                   pluginCategory
 	cloudProviderStatuses          map[string]bool
-	cloudProviderChoices           map[string]string
+	cloudProviderLabels            map[string]speechModelLabels
+	cloudDisplay                   *cloudSpeechDisplay
 	cloudSpeechConfiguredChoices   []speechProvider
 	cloudProviderStatusesLoaded    bool
 	cloudProviderStatusesBusy      bool

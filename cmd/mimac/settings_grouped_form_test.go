@@ -49,7 +49,7 @@ func TestCloudConnectionFeedbackDoesNotMoveDialogOrActions(t *testing.T) {
 				}
 				geometry := func() [5]ui.Rect {
 					return [5]ui.Rect{
-						bounds(ui.RoleDialog, cloudProviderDisplayName(provider)),
+						bounds(ui.RoleDialog, provider.vendorLabel()),
 						bounds(ui.RoleTextField, "接口地址"),
 						bounds(ui.RoleButton, "测试连接"),
 						bounds(ui.RoleButton, "取消"),
@@ -393,7 +393,7 @@ func TestSeedAndCloudProviderFormsUseMenuAccessory(t *testing.T) {
 			t.Errorf("missing grouped menu accessory %q", label)
 		}
 	}
-	if !view.HasText("豆包 2.0") || !view.HasText("小时版") {
+	if !view.HasText("豆包流式 2.0") || !view.HasText("小时版") {
 		t.Fatalf("Seed selection labels are missing: %v", view.Texts())
 	}
 	if err := view.Click("选择供应商"); err != nil {

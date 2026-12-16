@@ -213,20 +213,15 @@ func catalogSwitch(c *ui.Context, id, label string, enabled *bool, disabled bool
 	}
 }
 
-func (s *shell) cloudProviderCard(c *ui.Context, a appearance, provider, current speechProvider, status string) {
-	name := cloudProviderDisplayName(provider)
+func (s *shell) cloudProviderCard(c *ui.Context, a appearance, target, current speechProvider, status string) {
+	provider := target.vendor()
+	name := provider.vendorLabel()
 	configured := s.cloudProviderStatuses[provider.key]
-	action := cloudProviderCardAction(provider, current, configured)
+	action := cloudProviderCardAction(target, current, configured)
 	tool := s.cloudSpeechTool()
 	selected := tool != nil && tool.active && action == cloudProviderCurrent
 	selectProvider := func() {
-		selectedProvider := provider
-		if key := s.cloudProviderChoices[provider.key]; key != "" {
-			if resolved, ok := speechProviderByKey(key); ok {
-				selectedProvider = resolved
-			}
-		}
-		if err := s.selectCloudSpeechProvider(selectedProvider); err != nil {
+		if err := s.selectCloudSpeechProvider(target); err != nil {
 			s.toolError = "无法切换云端语音供应商"
 		}
 	}

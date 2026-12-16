@@ -72,7 +72,7 @@ func TestNativePreferencesFormIsScopedToGeneralWithoutModals(t *testing.T) {
 
 func TestCloudProviderCardsExposeAtomicProviderStateAndSelection(t *testing.T) {
 	providers := cloudProviderCards()
-	want := []string{"火山引擎", "阿里云百炼", "硅基流动 SenseVoice", "ElevenLabs", "Deepgram", "OpenAI", "Groq", "自定义 OpenAI 兼容"}
+	want := []string{"火山引擎", "阿里云百炼", "硅基流动", "ElevenLabs", "Deepgram", "OpenAI", "Groq", "自定义 OpenAI 兼容"}
 	got := make([]string, 0, len(providers))
 	for _, provider := range providers {
 		got = append(got, provider.vendorLabel())

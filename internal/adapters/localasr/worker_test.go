@@ -42,7 +42,7 @@ func TestManagedCatalogDispatch(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, managed := installed.managedModel(); !managed {
+				if !installed.IsManaged() {
 					t.Fatal("legacy download did not select a managed runtime")
 				}
 				manual, err := json.MarshalIndent(legacy, "", "  ")
@@ -56,7 +56,7 @@ func TestManagedCatalogDispatch(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, managed := imported.managedModel(); managed {
+				if imported.IsManaged() {
 					t.Fatal("manually formatted HTTP import changed transport")
 				}
 			}

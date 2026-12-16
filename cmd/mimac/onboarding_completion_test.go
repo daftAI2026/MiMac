@@ -7,6 +7,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/voicetools"
 )
@@ -70,6 +72,78 @@ func TestOnboardingCompletionUsesCurrentMappingsAndFits(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestOnboardingCompletionFollowsSelectedVoiceTarget(t *testing.T) {
+	path := voicePickerTestSettingsPath(t)
+	profile, err := xiaomi.DeviceProfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &shell{settingsState: settingsState{navigationSymbols: map[symbolKey]*ui.Bitmap{}}}
+	s.deviceProfiles = []devicePlugin{{Profile: profile, VoiceButtonID: xiaomi.VoiceButtonID}}
+	s.onboarding.step = onboardingStepCompletion
+	primeOnboardingTestSymbols(s, nil)
+	cloud := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	local := &voiceTool{id: localASRToolID, name: "本机离线语音识别", active: true, snapshot: voicetools.Snapshot{
+		State: voicetools.Ready, ModelID: "whisper-large-v3-turbo", Source: "Whisper large-v3-turbo",
+	}}
+	ime := &voiceTool{id: "voice-doubao", name: "豆包输入法", kind: voiceInputMethod, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	s.tools = []*voiceTool{cloud, local, ime}
+	view := ui.NewTester(s.onboardingView, 900, 660)
+	check := func(want string) {
+		t.Helper()
+		view.Frame()
+		if _, ok := view.Find(want); !ok || view.HasText(cloud.name) || view.HasText(local.name) {
+			t.Errorf("completion did not show %q as the concrete target: %v", want, view.Texts())
+		}
+	}
+	s.currentVoiceTool = cloud.id
+	for _, test := range []struct {
+		provider    speechProvider
+		model, want string
+	}{
+		{seedProvider, "volc.bigasr.sauc.duration", "豆包流式语音识别模型 1.0"},
+		{seedProvider, "volc.seedasr.sauc.concurrent", "豆包流式语音识别模型 2.0"},
+		{qwenProvider, "qwen3-asr-flash", "Qwen3-ASR-Flash"},
+		{funASRProvider, "fun-asr-flash-2026-06-15", "Fun-ASR-Flash（2026-06-15）"},
+		{openAIProvider, "gpt-4o-mini-transcribe", "GPT-4o Mini Transcribe"},
+		{groqProvider, "whisper-large-v3-turbo", "Whisper Large V3 Turbo · Groq"},
+	} {
+		p := test.provider
+		settings := cloudSpeechSettings{Provider: p.key}
+		if p == seedProvider {
+			settings.Seed = &volcasr.Config{Endpoint: p.endpoint, ResourceID: test.model, AuthMode: volcasr.AuthAPIKey}
+		} else {
+			settings.Batch = map[string]openaispeech.Config{p.key: {BaseURL: p.endpoint, Protocol: p.protocol, Model: test.model}}
+		}
+		if err := settings.save(path); err != nil {
+			t.Fatal(err)
+		}
+		cloud.setCloudSpeechProvider(p)
+		cloud.sequence++
+		check(test.want)
+	}
+	s.currentVoiceTool = local.id
+	check("Whisper Large V3 Turbo · 本机")
+	local.snapshot.Models = []voicetools.ModelChoice{{ID: local.snapshot.ModelID, Name: "导入模型", Imported: true, Ready: true}}
+	local.snapshot.Source = "导入模型"
+	check("导入模型")
+	local.snapshot.ModelID, local.snapshot.Source = "qwen3-asr-0-6b", "Qwen3-ASR 0.6B"
+	check("Qwen3-ASR 0.6B")
+	local.busy = true
+	check("Qwen3-ASR 0.6B（未就绪）")
+	local.snapshot = voicetools.Snapshot{State: voicetools.ConfigMissing}
+	check("语音工具未就绪")
+	s.currentVoiceTool = ime.id
+	check("豆包输入法")
+	s.toolLoadFailed = true
+	check("无法读取设置")
+	s.toolLoadFailed = false
+	ime.active = false
+	check("未选择语音工具")
+	s.mappingLoadFailed = true
+	check("无法读取设置")
 }
 
 func TestOnboardingHandoffStartsSelectedRemote(t *testing.T) {

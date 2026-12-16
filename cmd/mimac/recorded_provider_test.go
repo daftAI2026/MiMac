@@ -96,7 +96,10 @@ func TestHistoryManualCommitsOnlyCurrentJob(t *testing.T) {
 			tasks := make(chan func(), 10)
 			s.audioPost = func(f func()) { tasks <- f }
 			s.clipboardWrite = func(string) error { t.Fatal("unexpected clipboard"); return nil }
-			p := recordedProvider{recordedCapability: recordedCapability{protocol: multipartWAV, modes: manualMode}, kind: "cloud", key: "provider", name: "具体模型", generation: "v1", recognize: func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
+			var inventory cloudProviderInventory
+			inventory.add(cloudSpeechSelection{provider: openAIProvider, batch: openaispeech.Config{Model: "whisper-1"}}, "test-key")
+			p := inventory.recorded[0]
+			p.recognize = func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
 				if outcome == "silent" {
 					t.Error("sent silence")
 				}
@@ -113,7 +116,7 @@ func TestHistoryManualCommitsOnlyCurrentJob(t *testing.T) {
 					return dictationFinal{}, errors.New("failed")
 				}
 				return dictationFinal{text: "新版"}, nil
-			}}
+			}
 			s.recordedProviders = []recordedProvider{p}
 			s.resolveRecorded = func(context.Context, recordedProvider) (recordedProvider, error) {
 				q := p
@@ -159,10 +162,24 @@ func TestHistoryManualCommitsOnlyCurrentJob(t *testing.T) {
 			if err != nil || got.Transcript != want || !got.AudioIncomplete || got.ToolName != "原始" {
 				t.Fatalf("%+v %v", got, err)
 			}
-			if outcome == "success" && (got.TranscriptSource != dictationhistory.TranscriptSourceManual || got.TranscriptRecognizer != p.name || got.TranscriptPluginID != p.key) {
+			if outcome == "success" && (got.TranscriptSource != dictationhistory.TranscriptSourceManual || got.TranscriptRecognizer != "Whisper · OpenAI" || got.TranscriptPluginID != p.key) {
 				t.Fatal(got)
 			}
 		})
+	}
+}
+
+func TestRecordedLocalChoiceDistinguishesManagedAndImportedNames(t *testing.T) {
+	model, ok := localasr.RecommendedModel("whisper-large-v3-turbo")
+	if !ok {
+		t.Fatal("missing Whisper model")
+	}
+	managed := recordedLocalChoice(&localasr.Plugin{Manifest: model.ManagedManifest()})
+	imported := model.ManifestTemplate()
+	imported.DisplayName = "我的离线听写"
+	custom := recordedLocalChoice(&localasr.Plugin{Manifest: imported})
+	if managed.name != "Whisper Large V3 Turbo · 本机" || custom.name != imported.DisplayName || managed.generation == custom.generation {
+		t.Fatalf("managed = %+v, imported = %+v", managed, custom)
 	}
 }
 
@@ -253,6 +270,36 @@ func TestHistoryActionLabels(t *testing.T) {
 		}, 700, 300)
 		if !v.HasText(tc.want) {
 			t.Error(v.Texts())
+		}
+	}
+}
+
+func TestHistoryLongDestinationKeepsOriginalModelVisible(t *testing.T) {
+	var inventory cloudProviderInventory
+	inventory.add(cloudSpeechSelection{provider: funASRProvider, batch: funASRProvider.batchConfig(openaispeech.Config{})}, "test-key")
+	const original = "Whisper Large V3 Turbo · Groq"
+	const send = "发送至Fun-ASR-Flash（2026-06-15） · 阿里云百炼转写片段"
+	for _, size := range []int{-1, 0, 1} {
+		s := &shell{page: pageHistory}
+		s.recordedProviders = inventory.recorded
+		s.historyRows = []historyPanelEntry{{ID: "row", ToolName: original, Text: "正文", RecordingAvailable: true, RecordingIncomplete: true}}
+		a := appAppearance(false, size)
+		var scroll ui.ScrollState
+		var originalWidth, sendWidth float32
+		v := ui.NewTester(func(c *ui.Context) {
+			originalWidth, _ = c.MeasureText(0, ui.Span{Text: original, Font: a.theme.Font, Size: a.fonts.caption})
+			sendWidth, _ = c.MeasureText(0, ui.Span{Text: send, Font: a.theme.Font, Size: a.fonts.body})
+			s.historySettings(c, a, &scroll)
+		}, int(windowMinWidth-sidebarWidth), 400)
+		body, ok := v.Find("正文")
+		if !ok {
+			t.Fatal(v.Texts())
+		}
+		for label, width := range map[string]float32{original: originalWidth, send: sendWidth, "删除": 1} {
+			box, ok := v.Find(label)
+			if !ok || box.W+1 < width || box.X < body.X || box.X+box.W > body.X+body.W || box.Y+box.H > body.Y {
+				t.Fatalf("size %d: %q needs %.1f, got %+v above %+v", size, label, width, box, body)
+			}
 		}
 	}
 }

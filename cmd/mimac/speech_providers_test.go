@@ -1,5 +1,5 @@
 // [INPUT] Speech provider metadata and representative configurations.
-// [OUTPUT] Catalog, authentication, provider choice and credential visibility regressions, including feedback retention.
+// [OUTPUT] Catalog names, resource choices, authentication and credential visibility regressions.
 // [POS] Host speech provider catalog tests.
 package main
 
@@ -117,7 +117,7 @@ func TestSpeechProviderMenuKeepsCurrentDestinationUntilSave(t *testing.T) {
 		if err := view.Click("选择供应商"); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"火山引擎", "-", "阿里云百炼", "硅基流动 SenseVoice", "ElevenLabs", "Deepgram", "OpenAI", "Groq", "-", "自定义 OpenAI 兼容"}
+		want := []string{"火山引擎", "-", "阿里云百炼", "硅基流动", "ElevenLabs", "Deepgram", "OpenAI", "Groq", "-", "自定义 OpenAI 兼容"}
 		if !slices.Equal(view.Menu(), want) {
 			t.Fatalf("supplier menu = %v, want %v", view.Menu(), want)
 		}
@@ -385,12 +385,23 @@ func TestCloudSpeechModelAndAuthDraftsRoundTrip(t *testing.T) {
 	if draft.editing.seed.ResourceID != "volc.seedasr.sauc.concurrent" || draft.destinationChanged() {
 		t.Fatal("resource choice changed the credential account or used the wrong resource")
 	}
-	choose("选择识别模型", "1.0")
-	if draft.editing.seed.ResourceID != "volc.bigasr.sauc.concurrent" {
+	if !view.HasText("豆包流式 2.0") {
+		t.Fatalf("missing compact Seed label: %v", view.Texts())
+	}
+	if err := view.Click("选择识别模型"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"豆包流式语音识别模型 2.0", "豆包流式语音识别模型 1.0", "自定义资源"}; !slices.Equal(view.Menu(), want) {
+		t.Fatalf("model menu = %v, want %v", view.Menu(), want)
+	}
+	if err := view.ChooseMenuItem("豆包流式语音识别模型 1.0"); err != nil {
+		t.Fatal(err)
+	}
+	if draft.editing.seed.ResourceID != "volc.bigasr.sauc.concurrent" || !view.HasText("豆包流式 1.0") {
 		t.Fatal("switching versions lost the supported billing choice")
 	}
-	choose("选择识别模型", "自定义")
-	if _, ok := view.AccessByRole(ui.RoleTextField, "Resource ID"); !ok {
+	choose("选择识别模型", "自定义资源")
+	if _, ok := view.AccessByRole(ui.RoleTextField, "Resource ID"); !ok || !view.HasText("自定义资源") {
 		t.Fatal("custom resource is not editable")
 	}
 	draft.editing.seed.ResourceID = "existing-custom-resource"
@@ -571,10 +582,6 @@ func TestCloudSpeechLanguageFieldFollowsSavedProviderAndModel(t *testing.T) {
 
 func TestCloudSpeechModelMenuFitsAtLargeTextSize(t *testing.T) {
 	const columnWidth = 328
-	legacyOpenAIButton := map[string]string{
-		"gpt-4o-transcribe":      "GPT-4o",
-		"gpt-4o-mini-transcribe": "GPT-4o mini",
-	}
 	icon := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 12, 12)))
 	a := appAppearance(false, 1)
 	tool := &voiceTool{id: openAISpeechToolID, active: true}
@@ -589,16 +596,22 @@ func TestCloudSpeechModelMenuFitsAtLargeTextSize(t *testing.T) {
 			}
 			host := &shell{openAISpeechDraft: &openAISpeechSettingsDraft{original: selection, editing: selection}}
 			host.navigationSymbols = map[symbolKey]*ui.Bitmap{{name: "chevron.up.chevron.down", size: accessoryIconSize}: icon}
+			label := model.compactLabel
+			if label == "" {
+				label = model.label
+			}
+			var textWidth float32
 			view := ui.NewTester(func(c *ui.Context) {
 				c.SetTheme(&a.theme)
+				textWidth, _ = c.MeasureText(0, ui.Span{Text: label, Font: a.theme.Font, Size: a.fonts.body})
 				ui.Column(c).FillWidth().Children(func() { host.openAISpeechSettings(c, a, tool) })
 			}, columnWidth, 680)
 			control, ok := view.AccessByRole(ui.RoleMenuButton, "选择识别模型")
 			if !ok || control.Offscreen || control.Bounds.X+control.Bounds.W > columnWidth-settingsRowInset {
 				t.Errorf("%s model %q extends beyond the settings column: %+v", provider.name, model.label, control.Bounds)
 			}
-			if label := legacyOpenAIButton[model.id]; provider == openAIProvider && label != "" && !slices.Contains(view.Texts(), label) {
-				t.Errorf("OpenAI model %q does not display %q in the closed menu", model.id, label)
+			if !slices.Contains(view.Texts(), label) || control.Bounds.W < textWidth+controlHeight+spaceXS {
+				t.Errorf("%s model %q closed label %q needs %.1f pt, got %.1f", provider.name, model.id, label, textWidth+controlHeight+spaceXS, control.Bounds.W)
 			}
 			if provider == elevenLabsProvider {
 				language, ok := view.AccessByRole(ui.RoleTextField, "语言")
@@ -612,6 +625,9 @@ func TestCloudSpeechModelMenuFitsAtLargeTextSize(t *testing.T) {
 			}
 			if err := view.Click("选择识别模型"); err != nil || !slices.Contains(view.Menu(), model.label) {
 				t.Errorf("%s model %q is missing its full menu label", provider.name, model.label)
+			}
+			if provider == openAIProvider && model.id != provider.model && !slices.Contains(view.Menu(), selection.modelLabels().full+"（旧版）") {
+				t.Errorf("missing legacy marker for %q in %v", model.id, view.Menu())
 			}
 		}
 	}
