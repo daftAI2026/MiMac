@@ -147,6 +147,6 @@ def attach_arrivals(presses: list, metrics: Path, remote_audio: Path, pid: int, 
             if re.fullmatch(r"[0-9]{1,15}\.[0-9]{3}", f.get("source_gap_ms", "")):
                 result["source_gap_ms"] = float(f["source_gap_ms"])
             try:
-                _windows(streams.get((conn, stream)), result)
+                _windows(streams.get((conn, stream), ()), result)
             except (KeyError, ValueError):
                 result["state"] = "incomplete"
