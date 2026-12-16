@@ -16,6 +16,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/xiaomi"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestNavigationSidebarAndInitialPage(t *testing.T) {
@@ -147,9 +148,7 @@ func TestBatteryWarningUsesDangerSymbol(t *testing.T) {
 
 func TestBatteryLayoutAtMinimumWindow(t *testing.T) {
 	profile, err := xiaomi.DeviceProfile()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, dark := range []bool{false, true} {
 		for _, size := range []int{-1, 0, 1} {
 			t.Run(fmt.Sprintf("dark=%t/size=%d", dark, size), func(t *testing.T) {
@@ -240,9 +239,7 @@ func saveSettingsEvidence(t *testing.T, name string, view *ui.Tester) {
 	t.Helper()
 	if dir := os.Getenv("MIMAC_SETTINGS_UI_EVIDENCE"); dir != "" {
 		f, err := os.Create(filepath.Join(dir, name+".png"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		err = png.Encode(f, view.Image())
 		closeErr := f.Close()
 		if err != nil || closeErr != nil {

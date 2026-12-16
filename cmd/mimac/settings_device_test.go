@@ -12,14 +12,13 @@ import (
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestDeviceConnectionDoesNotDependOnMappedOutput(t *testing.T) {
 	s := &shell{coordinator: newDeviceCoordinator(), monitor: &testMonitor{}}
 	device, err := bridge.NewDevice("test", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := s.coordinator.accept(xiaomi.MonitorEvent{State: xiaomi.MonitorStateConnected, Device: device}); err != nil {
 		t.Fatal(err)
 	}
@@ -49,9 +48,7 @@ func TestDeviceConnectionDoesNotDependOnMappedOutput(t *testing.T) {
 
 func TestDeviceSettingsBatteryAndHintShareNameRowAndTrailConnectionStatus(t *testing.T) {
 	profile, err := xiaomi.DeviceProfile()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	other := profile
 	other.ID = profile.ID + "-other"
 	other.Name = "其他遥控器"
