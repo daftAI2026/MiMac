@@ -159,7 +159,7 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 		if errors.Is(err, ErrUnsupportedText) {
 			return false, err
 		}
-		if state.ownedText && !state.unicodeText && errors.Is(err, ErrClipboardSnapshotUnavailable) {
+		if state.ownedText && !state.unicodeText && !state.directPasteOnly && errors.Is(err, ErrClipboardSnapshotUnavailable) {
 			// The borrow stopped before replacing the clipboard. Only a field
 			// with positive editor evidence can receive a direct text event.
 			// The captured window, selection and delivery guard still apply.

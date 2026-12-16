@@ -57,6 +57,7 @@ type snapshot struct {
 	directFinalSent       bool
 	directFinalRemaining  int64
 	directFinalRootEditor bool
+	directPasteOnly       bool    // a changed responder cannot inherit Unicode eligibility
 	directFinalRoot       uintptr // optional retained root used only to prove a same-editor rebind
 	directFinalRole       string  // fixed class: editor, container, or other
 	directFinalReason     string  // fixed fallback reason; never includes AX values

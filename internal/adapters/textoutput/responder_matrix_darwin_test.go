@@ -6,12 +6,15 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/ebitengine/purego/cstrings"
+	"github.com/ebitengine/purego/objc"
 )
 
 // Only the synthetic opaque editor has unstable AX wrappers. The app, focused
 // window, protection, pasteboard, key pair and DOM oracle are real.
 func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string, string) matrixResult, text string) {
-	for _, mode := range []string{"no_root", "wrapper_root", "expired", "readonly", "protected_read_failed", "copy", "focus_twice", "focus_then_deny", "no_window", "input_changed", "after_borrow", "anchor_failed", "window_failed_once", "unicode_fallback"} {
+	for _, mode := range []string{"dom_rewrap", "strict_unicode", "no_root", "wrapper_root", "expired", "readonly", "protected_read_failed", "copy", "focus_twice", "focus_then_deny", "no_window", "input_changed", "after_borrow", "anchor_failed", "window_failed_once", "unicode_fallback"} {
 		t.Run("direct_responder_"+mode, func(t *testing.T) {
 			board, initial := seedMatrixPasteboard(t)
 			command(t, "reset", "opaque")
@@ -29,6 +32,8 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 			nativeRuntime.api = &api
 			defer func() { nativeRuntime.api = base }()
 			reads, posts, windows := 0, 0, 0
+			replacements := 0
+			beforeRewrap := board.changeCount()
 			var copyGeneration int
 			newCopy := []pasteboardItem{{{kind: pasteTextType, data: []byte("fixture concurrent copy")}}}
 			defer func() {
@@ -45,9 +50,25 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 				}
 				return base.cfEqual(a, b)
 			}
+			var priorFocus *snapshot
 			api.copyAttributeValue = func(e, a uintptr, v *uintptr) int32 {
 				if base.stringEquals(a, "AXFocusedUIElement") {
 					reads++
+					if mode == "dom_rewrap" && (reads == 3 || reads == 4) {
+						if (board.changeCount() != beforeRewrap) != (reads == 4) {
+							return axErrorCannotComplete
+						}
+						start := time.Now()
+						if command(t, "rewrap", "opaque").Web["focused"] != "opaque" {
+							return axErrorCannotComplete
+						}
+						t.Logf("DOM replacement %d acknowledged after %s; remaining %s", reads-2, time.Since(start), time.Until(priorFocus.directFinalDeadline))
+						code := base.copyAttributeValue(e, a, v)
+						if code == 0 && *v != 0 && base.cfEqual(*v, priorFocus.element) == 0 {
+							replacements++
+						}
+						return code
+					}
 					if mode == "focus_twice" {
 						if reads == 1 {
 							return axErrorInvalidUIElement
@@ -71,13 +92,22 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 						}
 					}
 				}
+				if mode == "dom_rewrap" {
+					return base.copyAttributeValue(e, a, v)
+				}
 				if base.stringEquals(a, "AXFocusedWindow") {
 					windows++
 					if mode == "anchor_failed" || mode == "window_failed_once" && windows == 2 {
 						return axErrorCannotComplete
 					}
 				}
+				if mode == "strict_unicode" && base.stringEquals(a, "AXSelectedTextMarkerRange") {
+					return axErrorAttrUnsupported
+				}
 				if base.cfEqual(e, leaf) != 0 {
+					if mode == "strict_unicode" && base.stringEquals(a, "AXSelectedTextRange") {
+						return axErrorAttrUnsupported
+					}
 					if base.stringEquals(a, "AXEditableAncestor") {
 						if mode == "wrapper_root" {
 							root, _, err := focusedElement(base, pid)
@@ -131,6 +161,32 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 				t.Fatal("capture", err)
 			}
 			defer d.Close()
+			priorFocus = &d.target.snapshot
+			if mode == "strict_unicode" {
+				// An unsnapshotable pasteboard must not turn a newly adopted
+				// responder into a target for the stricter Unicode transport.
+				api.isAttributeSettable = func(uintptr, uintptr, *uint8) int32 { return axErrorAttrUnsupported }
+				api.eventPostToPID = func(int32, uintptr) { posts++ }
+				types := objc.ID(objc.GetClass("NSFilePromiseReceiver")).Send(objc.RegisterName("readableDraggedTypes"))
+				promise := cstrings.NSStringToString(types.Send(objc.RegisterName("firstObject")))
+				gen, err := board.replace(board.changeCount(), []pasteboardItem{{{kind: promise, data: []byte("synthetic")}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if _, err := board.replace(gen, initial); err != nil {
+						t.Error(err)
+					}
+				}()
+				command(t, "same_range", "input")
+				waitForMatrixDOMFocus(t, pid, "input")
+				_, err = d.InsertFinal(text, false)
+				if !errors.Is(err, ErrClipboardSnapshotUnavailable) || posts != 0 || board.changeCount() != gen {
+					t.Fatal("unexpected Unicode fallback", posts, err)
+				}
+				t.Log("changed responder + file promise: no fallback event")
+				return
+			}
 			if mode == "expired" {
 				d.target.snapshot.directFinalDeadline = d.target.snapshot.directFinalDeadline.Add(-time.Second)
 			}
@@ -169,7 +225,10 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 					t.Fatal(dg)
 				}
 			}
-			ok := mode == "no_root" || mode == "wrapper_root" || mode == "after_borrow" || mode == "window_failed_once" || mode == "unicode_fallback"
+			if mode == "dom_rewrap" && replacements != 2 {
+				t.Fatal("changed AX identities", replacements, err)
+			}
+			ok := mode == "dom_rewrap" || mode == "no_root" || mode == "wrapper_root" || mode == "after_borrow" || mode == "window_failed_once" || mode == "unicode_fallback"
 			if ok {
 				if !errors.Is(err, ErrSentUnverified) || !dg.Sent || dg.HasRejection || dg.FinalTransport != "pid_paste" || posts != 2 || reads != wantReads || after.Web["opaque"] != matrixValue("opaque", text) || after.Web["pasteCount"] != "1" || after.Web["keyCount"] != "1" || after.Other != "untouched" {
 					t.Fatalf("reads=%d posts=%d err=%v web=%v", reads, posts, err, after.Web)
@@ -184,7 +243,7 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 			if mode == "expired" && (dg.RefetchSkip != "expired" || dg.FocusRefetches != 0) {
 				t.Fatal(dg)
 			}
-			t.Logf("focus reads=%d posted events=%d keys=%s pastes=%s result=%s", reads, posts, after.Web["keyCount"], after.Web["pasteCount"], DictationDeliveryStatus(err))
+			t.Logf("focus reads=%d posted events=%d keys=%s pastes=%s result=%s remaining_ms=%d", reads, posts, after.Web["keyCount"], after.Web["pasteCount"], DictationDeliveryStatus(err), dg.RemainingMS)
 		})
 	}
 }

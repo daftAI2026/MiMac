@@ -189,6 +189,10 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	if err = confirmDirectFinalAnchor(api, anchor, state.axTimeout); err != nil {
 		return err
 	}
+	// A responder accepted by the PID-only rule cannot become the new
+	// strict target if the clipboard later turns out to contain promises.
+	fresh.directPasteOnly = state.directPasteOnly || api.cfEqual(state.element, fresh.element) == 0 ||
+		(state.selection == 0 && fresh.selection != 0)
 	keep = true
 	releaseCFReferences(api, state.element, state.editableRoot, state.directFinalRoot, state.selection)
 	*state = fresh

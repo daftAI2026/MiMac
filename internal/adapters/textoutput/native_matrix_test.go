@@ -78,6 +78,10 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			t.Fatal(err)
 		}
 		deadline := time.Now().Add(5 * time.Second)
+		poll := 20 * time.Millisecond
+		if action == "rewrap" || action == "same_range" {
+			poll = 2 * time.Millisecond
+		}
 		for time.Now().Before(deadline) {
 			if data, err := os.ReadFile(filepath.Join(dir, "result.json")); err == nil {
 				var result matrixResult
@@ -88,7 +92,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 					return result
 				}
 			}
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(poll)
 		}
 		t.Fatalf("fixture command %s timed out", action)
 		return matrixResult{}
