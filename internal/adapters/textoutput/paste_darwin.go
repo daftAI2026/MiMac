@@ -182,18 +182,25 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 	return true, errors.Join(ErrSentUnverified, ErrInsertionUnconfirmed, err)
 }
 
+func safeReadbackWindow(api *nativeAPI, state snapshot, element uintptr) bool {
+	// Share the window and parent walk only within this check. The editor
+	// must read protection again after the first selection, before AXValue.
+	defer api.observeDirectMetadata()()
+	window, err := pasteFocusedWindow(api, state.processID, element, state.axTimeout)
+	if err != nil {
+		return false
+	}
+	defer api.cfRelease(window)
+	return api.cfEqual(window, state.window) != 0 && api.secureState(element) == nil
+}
+
 func pasteReadback(api *nativeAPI, state snapshot) (relayDocument, bool) {
 	element, err := focusedSnapshotElement(api, state, state.axTimeout)
 	if err != nil {
 		return relayDocument{}, false
 	}
 	defer api.cfRelease(element)
-	window, err := pasteFocusedWindow(api, state.processID, element, state.axTimeout)
-	if err != nil {
-		return relayDocument{}, false
-	}
-	defer api.cfRelease(window)
-	if api.cfEqual(window, state.window) == 0 || api.secureState(element) != nil {
+	if !safeReadbackWindow(api, state, element) {
 		return relayDocument{}, false
 	}
 	textElement := element
