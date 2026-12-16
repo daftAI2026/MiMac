@@ -52,29 +52,36 @@ func TestPCMStageBoundedFIFOModel(t *testing.T) {
 			explore(next, nextModel, step+1)
 		}
 	}
-	initial := &pcmStage{samples: make([]int16, capacity), dataReady: make(chan struct{}, 1), spaceAvailable: make(chan struct{}, 1)}
+	initial := &pcmStage{capacity: capacity, initialCapacity: 1, dataReady: make(chan struct{}, 1), spaceAvailable: make(chan struct{}, 1)}
 	explore(initial, nil, 0)
 }
 
 func clonePCMStage(source *pcmStage) *pcmStage {
 	return &pcmStage{
-		samples:        append([]int16(nil), source.samples...),
-		head:           source.head,
-		count:          source.count,
-		dataReady:      make(chan struct{}, 1),
-		spaceAvailable: make(chan struct{}, 1),
+		capacity:        source.capacity,
+		initialCapacity: source.initialCapacity,
+		samples:         append([]int16(nil), source.samples...),
+		head:            source.head,
+		count:           source.count,
+		dataReady:       make(chan struct{}, 1),
+		spaceAvailable:  make(chan struct{}, 1),
 	}
 }
 
 func checkPCMStageModel(t *testing.T, stage *pcmStage, model []int16) {
 	t.Helper()
-	if stage.count < 0 || stage.count > len(stage.samples) || stage.head < 0 || stage.head >= len(stage.samples) {
-		t.Fatalf("invalid ring bounds: head=%d count=%d capacity=%d", stage.head, stage.count, len(stage.samples))
+	if stage.capacity <= 0 || stage.count < 0 || stage.count > stage.capacity || stage.head < 0 ||
+		len(stage.samples) > stage.capacity || stage.count > len(stage.samples) ||
+		(len(stage.samples) == 0 && stage.head != 0) || (len(stage.samples) > 0 && stage.head >= len(stage.samples)) {
+		t.Fatalf("invalid ring bounds: head=%d count=%d backing=%d capacity=%d", stage.head, stage.count, len(stage.samples), stage.capacity)
 	}
-	logical := make([]int16, stage.count)
-	first := min(stage.count, len(stage.samples)-stage.head)
-	copy(logical, stage.samples[stage.head:stage.head+first])
-	copy(logical[first:], stage.samples[:stage.count-first])
+	var logical []int16
+	if stage.count > 0 {
+		logical = make([]int16, stage.count)
+		first := min(stage.count, len(stage.samples)-stage.head)
+		copy(logical, stage.samples[stage.head:stage.head+first])
+		copy(logical[first:], stage.samples[:stage.count-first])
+	}
 	if !slices.Equal(logical, model) {
 		t.Fatalf("ring head=%d count=%d holds %v; model=%v", stage.head, stage.count, logical, model)
 	}
