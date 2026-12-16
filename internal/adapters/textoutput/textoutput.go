@@ -70,6 +70,7 @@ type snapshot struct {
 	pasteText             bool      // use one paste transaction
 	ownedText             bool      // final transcript is exclusively owned by this adapter
 	directFinal           bool      // bind direct dictation to the focus at finalization
+	imeField              bool      // focus-only snapshot identifies an editable field
 	focusOnly             bool      // observe the IME origin independently of delivery
 	verifyAX              bool      // require evidence of the final selected-text change
 	unicodeText           bool      // marker exists, but no AXTextOperation; use one whole text event

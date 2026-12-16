@@ -3,6 +3,7 @@ package textoutput
 import (
 	"context"
 	"testing"
+	"unicode/utf16"
 )
 
 type relayFixture struct {
@@ -13,6 +14,10 @@ type relayFixture struct {
 	keepClipboard    bool
 }
 
+func (f *relayFixture) sameProcess(other relayEditor) bool {
+	_, external := other.(interface{ processID() int32 })
+	return !external
+}
 func (f *relayFixture) same(other relayEditor) bool { return f == other }
 func (f *relayFixture) read() (relayDocument, error) {
 	if f.secure {
@@ -20,7 +25,7 @@ func (f *relayFixture) read() (relayDocument, error) {
 	}
 	return f.doc, nil
 }
-func (f *relayFixture) remove(before, current relayDocument, text string, destination relayEditor, expected relayDocument) bool {
+func (f *relayFixture) remove(before, current relayDocument, text string, destination relayEditor, expected relayDocument, _ relayInput) bool {
 	if f.secure || f.doc != current || text == "" {
 		return false
 	}
@@ -71,13 +76,13 @@ func TestDictationRelay(t *testing.T) {
 		{name: "user returns to start field", commit: true, browseAway: true, wantDelivered: true, wantA: "原文" + sentence},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := &relayFixture{doc: relayDocument{value: "原文", start: 2}}
-			b := &relayFixture{}
-			var relay relayTarget
+			a, b := &trackedRelayFixture{}, &trackedRelayFixture{}
+			a.doc = relayDocument{value: "原文", start: 2}
+			relay := relayTarget{recoverAcrossEditors: true}
 			relay.observe(context.Background(), a, false)
 			if tc.commit {
 				original := a.doc
-				a.doc = relayDocument{value: "原文" + sentence, start: 2, marked: sentence, composing: true}
+				a.doc = relayDocument{value: "原文" + sentence, start: 2, length: len(utf16.Encode([]rune(sentence))), marked: sentence, composing: true}
 				relay.observe(context.Background(), a, false)
 				a.doc = original
 			}
@@ -164,9 +169,9 @@ func TestDictationRelayClickMovesCaretBeforeOldFieldCommitIsObserved(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			old := &relayFixture{doc: relayDocument{value: oldText, start: 2}}
-			destination := &relayFixture{}
-			var relay relayTarget
+			old, destination := &trackedRelayFixture{}, &trackedRelayFixture{}
+			old.doc = relayDocument{value: oldText, start: 2}
+			relay := relayTarget{recoverAcrossEditors: true}
 			relay.observe(ctx, old, false)
 			if tc.draft {
 				old.doc = relayDocument{marked: sentence, composing: true, start: 2, length: 6}

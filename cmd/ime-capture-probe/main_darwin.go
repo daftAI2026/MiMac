@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"structs"
 	"time"
 
 	"github.com/ebitengine/purego/objc"
@@ -93,7 +94,31 @@ func snapshotProbeFocus(window *mygo.Window) probeFocus {
 	return snapshot
 }
 
-func runProbe(mode string, duration time.Duration, recordText bool) error {
+// replayNativeFixture sends a known draft and final directly to this process's
+// responder. No keyboard event or system input source is used to deliver them.
+func replayNativeFixture(window *mygo.Window, sink *imecapture.Sink) error {
+	type textRange struct {
+		_                structs.HostLayout
+		Location, Length uint
+	}
+	const draft, final = "中间", "中间层"
+	responder := objc.Send[objc.ID](objc.ID(window.NativeHandle()), selector("firstResponder"))
+	stringClass := objc.ID(objc.GetClass("NSString"))
+	implicitRange := textRange{Location: 1<<63 - 1}
+	marked := objc.Send[objc.ID](stringClass, selector("stringWithUTF8String:"), draft)
+	objc.Send[objc.ID](responder, selector("setMarkedText:selectedRange:replacementRange:"), marked, textRange{Location: uint(ui.UTF16Len(draft))}, implicitRange)
+	if receipt := sink.Receipt(); receipt.Revision != 1 || receipt.Complete || receipt.Confirmed != "" {
+		return errors.New("synthetic draft did not reach the sink as marked text")
+	}
+	committed := objc.Send[objc.ID](stringClass, selector("stringWithUTF8String:"), final)
+	objc.Send[objc.ID](responder, selector("insertText:replacementRange:"), committed, implicitRange)
+	if receipt := sink.Receipt(); receipt.Revision != 2 || !receipt.Complete || receipt.Confirmed != final {
+		return errors.New("synthetic commit did not replace the draft with one confirmed result")
+	}
+	return nil
+}
+
+func runProbe(mode string, duration time.Duration, recordText, zeroAlpha bool, frontPID int, replayFixture bool) error {
 	switch mode {
 	case "hidden", "passive", "panel", "window":
 	default:
@@ -101,6 +126,9 @@ func runProbe(mode string, duration time.Duration, recordText bool) error {
 	}
 	if duration < time.Second || duration > 2*time.Minute {
 		return errors.New("duration must be between 1s and 2m")
+	}
+	if frontPID < 0 || (replayFixture && (frontPID <= 0 || mode != "panel")) {
+		return errors.New("fixture replay requires panel mode and a positive foreground fixture PID")
 	}
 	bundle := objc.Send[objc.ID](objc.ID(objc.GetClass("NSBundle")), selector("mainBundle"))
 	identity := objc.Send[objc.ID](bundle, selector("bundleIdentifier"))
@@ -113,6 +141,7 @@ func runProbe(mode string, duration time.Duration, recordText bool) error {
 
 	var window *mygo.Window
 	var traceErr error
+	var probeErr error
 	var expiry *time.Timer
 	start := time.Now()
 	encoder := json.NewEncoder(os.Stdout)
@@ -138,6 +167,21 @@ func runProbe(mode string, duration time.Duration, recordText bool) error {
 
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 	mygo.App.WhenReady(func() {
+		if frontPID > 0 {
+			baseline := snapshotProbeFocus(nil)
+			validScope := func() bool {
+				front, frontErr := runningapp.FrontmostPID()
+				source, sourceErr := inputsource.CurrentID()
+				return frontErr == nil && sourceErr == nil && front == int32(frontPID) &&
+					baseline.InputSource != "" && source == baseline.InputSource
+			}
+			if !validScope() {
+				probeErr = errors.New("foreground fixture or input source is unavailable")
+				mygo.App.Quit()
+				return
+			}
+			sink.Guard(func() bool { return validScope() && imecapture.ActiveContext(window) })
+		}
 		emit(imecapture.Event{Kind: "before-window"})
 		window = mygo.NewWindow(mygo.WindowOptions{
 			Title: "IME Capture Probe", Width: 48, Height: 24, Hidden: true,
@@ -148,6 +192,11 @@ func runProbe(mode string, duration time.Duration, recordText bool) error {
 				ui.Box(c).Size(48, 24).Key("capture").HandleTextInput(sink).AutoFocus()
 			}),
 		})
+		if zeroAlpha {
+			// MyGo treats zero in WindowOptions as an unspecified initial opacity.
+			window.SetOpacity(0)
+			emit(imecapture.Event{Kind: "zero-alpha-prepared"})
+		}
 		window.OnFocus(func() {
 			if (mode == "panel" || mode == "window") && window.IsFocused() && sink.Arm() {
 				emit(imecapture.Event{Kind: "focus"})
@@ -179,8 +228,22 @@ func runProbe(mode string, duration time.Duration, recordText bool) error {
 			window.Show()
 		}
 		go mygo.RunOnMain(func() {
-			if !finished {
-				emit(imecapture.Event{Kind: "window-presented"})
+			if finished {
+				return
+			}
+			emit(imecapture.Event{Kind: "window-presented"})
+			if replayFixture {
+				focus := snapshotProbeFocus(window)
+				if focus.FrontPID != int32(frontPID) || !focus.CurrentInputContext {
+					probeErr = errors.New("fixture replay requires the expected foreground and the probe's current input context")
+					finish("fixture-blocked")
+					return
+				}
+				if probeErr = replayNativeFixture(window, sink); probeErr != nil {
+					finish("fixture-failed")
+					return
+				}
+				finish("fixture-complete")
 			}
 		})
 		expiry = time.AfterFunc(duration, func() { mygo.RunOnMain(func() { finish("timeout") }) })
@@ -191,15 +254,18 @@ func runProbe(mode string, duration time.Duration, recordText bool) error {
 		}
 		sink.Close()
 	})
-	return errors.Join(mygo.App.Run(), traceErr)
+	return errors.Join(mygo.App.Run(), traceErr, probeErr)
 }
 
 func main() {
 	mode := flag.String("mode", "", "hidden, passive, panel (takes keyboard), or window (activates the probe)")
 	duration := flag.Duration("duration", 5*time.Second, "capture time between 1s and 2m")
 	recordText := flag.Bool("record-text", false, "include the probe's received text in local stdout JSON")
+	zeroAlpha := flag.Bool("zero-alpha", false, "set the capture window opacity to zero before showing it")
+	frontPID := flag.Int("front-pid", 0, "require this external foreground PID and an unchanged input source for capture")
+	replayFixture := flag.Bool("replay-fixture", false, "deliver a fixed synthetic draft and commit to this probe's own responder")
 	flag.Parse()
-	if err := runProbe(*mode, *duration, *recordText); err != nil {
+	if err := runProbe(*mode, *duration, *recordText, *zeroAlpha, *frontPID, *replayFixture); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

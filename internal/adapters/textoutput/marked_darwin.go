@@ -170,7 +170,7 @@ func followCaptionEligibility(ctx context.Context, field markedTextField, releas
 		if ctx == nil || ctx.Err() != nil || (released != nil && released()) {
 			return
 		}
-		sameField, status := field.inspectFocusedElement(true)
+		sameField, status, _ := field.inspectFocusedElement(true)
 		if status != MarkedTextWatchActive {
 			report(status)
 			return
@@ -437,26 +437,29 @@ func (f markedTextField) markedRange() (nativeRange, error) {
 }
 
 func (f markedTextField) focusStatus() MarkedTextWatchStatus {
-	_, status := f.inspectFocusedElement(false)
+	_, status, _ := f.inspectFocusedElement(false)
 	return status
 }
 
 // Native drafts belong exclusively to the original field. Local captions use
 // audio from the press; they need only verify that the current focus is safe
 // and editable. Neither mode reads the current field's text.
-func (f markedTextField) inspectFocusedElement(localCaption bool) (bool, MarkedTextWatchStatus) {
+func (f markedTextField) inspectFocusedElement(localCaption bool) (bool, MarkedTextWatchStatus, error) {
 	if f.api == nil || f.element == 0 || f.frontmostPID == nil || f.pid <= 0 {
-		return false, MarkedTextWatchUnavailable
+		return false, MarkedTextWatchUnavailable, ErrInvalidTarget
 	}
 	front, err := f.frontmostPID()
-	if err != nil || front <= 0 {
-		return false, MarkedTextWatchUnavailable
+	if err != nil {
+		return false, MarkedTextWatchUnavailable, err
+	}
+	if front <= 0 {
+		return false, MarkedTextWatchUnavailable, ErrNoFrontmostApp
 	}
 	if !localCaption && front != f.pid {
-		return false, MarkedTextWatchFocusChanged
+		return false, MarkedTextWatchFocusChanged, ErrTargetChanged
 	}
 	if secureEventInputEnabled(f.api) {
-		return false, MarkedTextWatchSecure
+		return false, MarkedTextWatchSecure, ErrSecureInput
 	}
 	var timeout time.Duration
 	if localCaption {
@@ -464,23 +467,23 @@ func (f markedTextField) inspectFocusedElement(localCaption bool) (bool, MarkedT
 	}
 	current, pid, err := focusedElementWithTimeout(f.api, front, timeout)
 	if err != nil {
-		return false, markedTextWatchStatusForError(err)
+		return false, markedTextWatchStatusForError(err), err
 	}
 	defer f.api.cfRelease(current)
 	same := pid == f.pid && f.api.cfEqual(current, f.element) != 0
 	if pid != front || (!same && !localCaption) {
-		return false, MarkedTextWatchFocusChanged
+		return false, MarkedTextWatchFocusChanged, ErrTargetChanged
 	}
 	if err := setElementAXTimeout(f.api, current, timeout); err != nil {
-		return same, MarkedTextWatchUnavailable
+		return same, MarkedTextWatchUnavailable, err
 	}
 	if err := f.api.secureState(current); err != nil {
-		return same, markedTextWatchStatusForError(err)
+		return same, markedTextWatchStatusForError(err), err
 	}
 	if localCaption {
-		return same, markedTextCapabilityElementStatus(f.api, current)
+		return same, markedTextCapabilityElementStatus(f.api, current), nil
 	}
-	return same, MarkedTextWatchActive
+	return same, MarkedTextWatchActive, nil
 }
 
 // capabilityFocusStatus is deliberately stricter than the default watcher:

@@ -428,6 +428,47 @@ func TestMarkedTextQueryErrorIsReclassifiedWhenFocusOrSecurityChanges(t *testing
 	}
 }
 
+func TestRelayFocusRevalidationPreservesAXError(t *testing.T) {
+	mock := newMarkedMockAX("synthetic editor")
+	field := &axRelayEditor{markedTextField: mock.newField(t, 0)}
+	mock.attributeErrors["AXFocusedUIElement"] = axErrorCannotComplete
+	var ax *axCallError
+	if err := field.checkFocus(); !errors.As(err, &ax) || ax.code != axErrorCannotComplete {
+		t.Fatalf("focus revalidation error = %v, want AXCannotComplete", err)
+	}
+	mock.secureEventInput = true
+	if err := field.checkFocus(); !errors.Is(err, ErrSecureInput) {
+		t.Fatalf("focus revalidation error = %v, want secure input", err)
+	}
+	mock.secureEventInput = false
+	field.frontmostPID = func() (int32, error) { return mock.pid + 1, nil }
+	if err := field.checkFocus(); !errors.Is(err, ErrTargetChanged) {
+		t.Fatalf("focus revalidation error = %v, want target changed", err)
+	}
+}
+
+func TestRelayRevalidationScopesTemporaryMismatchToPinnedForeground(t *testing.T) {
+	mock := newMarkedMockAX("synthetic editor")
+	field := &axRelayEditor{markedTextField: mock.newField(t, 0)}
+	mock.setFocusedKey("another-editor")
+	var unavailable *relayFocusUnavailable
+	if err := field.revalidateCaptureFocus(true); !errors.As(err, &unavailable) || unavailable.pid != mock.pid {
+		t.Fatalf("pinned focus revalidation = %v, want temporary focus for PID %d", err, mock.pid)
+	}
+	if err := field.revalidateCaptureFocus(false); !errors.Is(err, ErrTargetChanged) || errors.As(err, &unavailable) {
+		t.Fatalf("unpinned focus revalidation = %v, want hard target mismatch", err)
+	}
+	mock.secureEventInput = true
+	if err := field.revalidateCaptureFocus(true); !errors.Is(err, ErrSecureInput) || errors.As(err, &unavailable) {
+		t.Fatalf("protected focus revalidation = %v, want secure input", err)
+	}
+	mock.secureEventInput = false
+	field.frontmostPID = func() (int32, error) { return mock.pid + 1, nil }
+	if err := field.revalidateCaptureFocus(true); !errors.Is(err, ErrTargetChanged) || errors.As(err, &unavailable) {
+		t.Fatalf("focus in a third process = %v, want hard target mismatch", err)
+	}
+}
+
 func TestUnsupportedMarkedRangeDoesNotReadAnyEditorText(t *testing.T) {
 	mock := newMarkedMockAX("synthetic marked text")
 	mock.attributeErrors["AXTextInputMarkedRange"] = axErrorAttrUnsupported

@@ -1,6 +1,7 @@
 package textoutput
 
 import (
+	"strings"
 	"unicode/utf16"
 
 	"mimac.local/mimac/internal/dictation"
@@ -19,6 +20,8 @@ const (
 	SuffixDeliveryUnconfirmed SuffixStatus = "delivery_unconfirmed"
 	SuffixCaptureOnly         SuffixStatus = "capture_slot_only"
 	SuffixFallbackUnavailable SuffixStatus = "fallback_unavailable"
+	SuffixCrossEditorMoved    SuffixStatus = "cross_editor_moved"
+	SuffixSourceRetained      SuffixStatus = "cross_editor_source_retained"
 )
 
 func stitchSuffix(committedPrefix, fullTranscript string) (string, SuffixStatus) {
@@ -32,10 +35,75 @@ func stitchSuffix(committedPrefix, fullTranscript string) (string, SuffixStatus)
 func (r *relayTarget) settleStoppedPartial(fallback string, write, keep bool) (DictationRelayResult, bool) {
 	for _, field := range r.fields {
 		if field.commit != "" {
+			if r.recoverAcrossEditors && r.focus != nil && r.focus != field {
+				return r.settleStoppedAcrossEditors(field, r.focus, fallback, write, keep), true
+			}
 			return r.settleSuffix(field, fallback, write, keep), true
 		}
 	}
 	return DictationRelayResult{}, false
+}
+
+func (r *relayTarget) settleStoppedAcrossEditors(source, dest *relayField, full string, write, keep bool) DictationRelayResult {
+	result := DictationRelayResult{Text: full, Delivery: DeliveryBlockedBeforeSend, Diagnostic: r.diagnostic, Suffix: SuffixUnverified}
+	if !write {
+		result.Suffix = SuffixIneligible
+		return result
+	}
+	if !r.canMoveCommit(source, dest) || dest.current != dest.before || source.commit != source.draft || source.current.start != source.before.start+len(utf16.Encode([]rune(source.commit))) {
+		return result
+	}
+	// Require the same unique anchor used by single-field recovery. A
+	// punctuation-only change or a second occurrence cannot authorize a move.
+	if _, status := stitchSuffix(source.commit, full); status != SuffixReady || !strings.HasPrefix(full, source.commit) || validateText(full) != nil {
+		result.Suffix = SuffixNoAlignment
+		return result
+	}
+	moveRelayCommit(&result, source, dest, keep)
+	return result
+}
+
+func (r *relayTarget) canMoveCommit(source, dest *relayField) bool {
+	input := dest.lastInput
+	return len(r.fields) == 2 && !r.incomplete && r.gap == nil && !r.handoffReadOnly &&
+		source.editor.sameProcess(dest.editor) && !source.invalidated && !dest.invalidated &&
+		!source.inferred && !source.unattributedEdit && source.draftSeenFocused &&
+		source.confirmed && source.matchesCommit(source.commit) && !source.before.unreadableSelection &&
+		source.before.length == 0 && !source.current.unreadableSelection && !dest.finalOnly && dest.commit == "" &&
+		dest.unchanged(false) && !dest.before.unreadableSelection && !dest.current.unreadableSelection && dest.current.length == 0 &&
+		input.known && dest.anchorInput == input && source.anchorInput.known && source.anchorInput.keys == input.keys &&
+		source.draftInput.known && source.draftInput.keys == input.keys && source.lastInput == input
+}
+
+// Never remove the source before a single confirmed write and a separate
+// readback of the complete destination document and resulting UTF-16 caret.
+func moveRelayCommit(result *DictationRelayResult, source, dest *relayField, keep bool) {
+	expected, input := dest.current, dest.lastInput
+	guard := func() bool {
+		actual, err := source.editor.read()
+		return err == nil && actual == source.current && readRelayInput(source.editor) == input && readRelayInput(dest.editor) == input
+	}
+	if !guard() {
+		return
+	}
+	deliverRelayText(result, dest.editor, expected, result.Text, keep, guard, false)
+	if !result.Delivered {
+		if result.Delivery != DeliveryBlockedBeforeSend {
+			result.Suffix = SuffixDeliveryUnconfirmed
+		}
+		return
+	}
+	result.Suffix = SuffixSourceRetained
+	actual, err := dest.editor.read()
+	added := utf16.Encode([]rune(result.Text))
+	if err != nil || actual.composing || actual.unreadableValue || actual.unreadableSelection ||
+		actual.length != 0 || actual.start != expected.start+len(added) || !relayReplacementValueMatches(expected, actual, added) {
+		result.Delivered, result.Delivery = false, DeliverySentUnverified
+		return
+	}
+	if guard() && source.editor.remove(source.before, source.current, source.commit, dest.editor, actual, input) {
+		result.Suffix = SuffixCrossEditorMoved
+	}
 }
 
 func (r *relayTarget) settleSuffix(field *relayField, full string, write, keep bool) DictationRelayResult {
@@ -46,7 +114,7 @@ func (r *relayTarget) settleSuffix(field *relayField, full string, write, keep b
 	}
 	expected := field.current
 	input := field.lastInput
-	if len(r.fields) != 1 || r.focus != field || r.incomplete || r.gap != nil ||
+	if len(r.fields) != 1 || r.focus != field || r.incomplete || r.gap != nil || r.handoffReadOnly ||
 		field.unattributedEdit || !input.known || input != field.anchorInput ||
 		expected.unreadableSelection || !field.matchesCommit(field.commit) ||
 		expected.start != field.before.start+len(utf16.Encode([]rune(field.commit))) {

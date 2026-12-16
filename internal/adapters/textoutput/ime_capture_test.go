@@ -16,6 +16,56 @@ type imeLeaseNative struct {
 	moveAtBind func(*snapshot)
 }
 
+type imeOriginalEditorFixture struct {
+	trackedRelayFixture
+	focused bool
+}
+
+func (e *imeOriginalEditorFixture) stillFocused() bool { return e.focused }
+
+type imeOriginalNativeFixture struct {
+	imeLeaseNative
+	original *imeOriginalEditorFixture
+}
+
+func (n *imeOriginalNativeFixture) captureIMEOriginalEditor(snapshot) relayEditor { return n.original }
+
+func TestIMECaptureObservesOnlyAnchoredOriginalEditorCommits(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*imeOriginalEditorFixture)
+		want string
+	}{
+		{name: "same field inserted once", want: "整句"},
+		{name: "another field or app is focused", edit: func(e *imeOriginalEditorFixture) { e.focused = false }},
+		{name: "user typed", edit: func(e *imeOriginalEditorFixture) { e.keys++ }},
+		{name: "user clicked", edit: func(e *imeOriginalEditorFixture) { e.pointers++ }},
+		{name: "preedit remains marked", edit: func(e *imeOriginalEditorFixture) { e.doc.composing = true }},
+		{name: "unrelated editor change", edit: func(e *imeOriginalEditorFixture) { e.doc.value += "外部修改" }},
+		{name: "opaque selection", edit: func(e *imeOriginalEditorFixture) { e.doc.unreadableSelection = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			editor := &imeOriginalEditorFixture{focused: true}
+			editor.doc = relayDocument{value: "前😀换后", start: 3, length: 1}
+			n := &imeOriginalNativeFixture{original: editor, imeLeaseNative: imeLeaseNative{
+				editor: snapshot{processID: 101, processStart: 45, element: 202, window: 203, selection: 303, imeField: true},
+			}}
+			focus, err := captureIMEDictationFocus(n, 101)
+			if err != nil || !focus.CanObserveOriginalCommit() {
+				t.Fatalf("bind original: %v", err)
+			}
+			defer focus.Close()
+			editor.doc = relayDocument{value: "前😀整句后", start: 5}
+			if tc.edit != nil {
+				tc.edit(editor)
+			}
+			if text := focus.ObserveOriginalCommit(); text != tc.want || editor.writes != 0 {
+				t.Fatalf("readback=%q, writes=%d, want=%q", text, editor.writes, tc.want)
+			}
+		})
+	}
+}
+
 func (n *imeLeaseNative) capture(_ context.Context, request captureRequest) (snapshot, error) {
 	s := n.editor
 	if request.pid != s.processID || n.panelOpen {
@@ -121,5 +171,56 @@ func TestIMECaptureDeliversWithoutAXSelection(t *testing.T) {
 	handled, err := origin.InsertFinal("定稿", false, nil)
 	if err != nil || !handled || len(n.insertCalls) != 1 || n.insertCalls[0] != "定稿" {
 		t.Fatalf("window-only target: handled=%v, writes=%v, err=%v", handled, n.insertCalls, err)
+	}
+}
+
+func TestIMECaptureBindsLastNativeCommitBeforePanelCloses(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		move                func(*snapshot)
+		rejected, delivered bool
+	}{
+		{name: "field B before commit", delivered: true},
+		{name: "field C after commit", move: func(s *snapshot) { s.element++ }},
+		{name: "selection changed after commit", move: func(s *snapshot) { s.selection++ }},
+		{name: "PID reused before final segment", rejected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := &imeLeaseNative{now: time.Now(), editor: snapshot{processID: 101, processStart: 45, element: 200, window: 201, selection: 202, imeField: true}}
+			f, err := captureIMEDictationFocus(n, 101)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if err = f.BindCommitFocus(); err != nil {
+				t.Fatal(err)
+			}
+			original := n.editor
+			n.editor.element++
+			if tc.rejected {
+				n.editor.processStart++
+			}
+			err = f.BindCommitFocus()
+			if (err != nil) != tc.rejected || n.finalBinds != 0 {
+				t.Fatalf("bound transport early or invalid commit: %v", err)
+			}
+			if tc.rejected {
+				n.editor = original
+			}
+			if tc.move != nil {
+				tc.move(&n.editor)
+			}
+			_, err = f.InsertFinal("完整的原厂句子", false, nil)
+			wantWrites := 0
+			if tc.delivered {
+				wantWrites = 1
+			}
+			if (err == nil) != tc.delivered || len(n.insertCalls) != wantWrites {
+				t.Fatalf("err=%v writes=%d", err, len(n.insertCalls))
+			}
+			if _, err = f.InsertFinal("迟到", false, nil); !errors.Is(err, ErrNoInsertionTarget) {
+				t.Fatal(err)
+			}
+		})
 	}
 }

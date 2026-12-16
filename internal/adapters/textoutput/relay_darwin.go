@@ -5,9 +5,12 @@ package textoutput
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 	"unicode/utf16"
 	"unsafe"
+
+	"github.com/ebitengine/purego"
 )
 
 const (
@@ -16,10 +19,13 @@ const (
 	maxRelayUTF16           = 16 * 1024
 )
 
+var errRelayDocumentChanging = errors.New("textoutput: marked range or selection changed during the AX snapshot")
+
 type axRelayEditor struct {
 	markedTextField
 	window       uintptr
 	processStart float64
+	handoff      bool
 }
 
 func captureRelayEditor(pinnedPID int32) (relayEditor, bool) {
@@ -59,6 +65,9 @@ func captureRelayEditorDetailed(pinnedPID int32, prepare bool) (relayEditor, boo
 		}
 	}
 	if err != nil {
+		if prepareErr == nil {
+			err = relayFocusReadError(pid, err)
+		}
 		return nil, false, relayCaptureBlock(err), errors.Join(err, prepareErr)
 	}
 	field := &axRelayEditor{markedTextField: markedTextField{
@@ -96,11 +105,14 @@ func captureRelayEditorDetailed(pinnedPID int32, prepare bool) (relayEditor, boo
 	}
 	field.window, err = pasteFocusedWindow(api, pid, element, relayAXTimeout)
 	if err != nil {
-		return failure(err)
+		return failure(relayFocusReadError(pid, err))
 	}
 	field.processStart = runningApplicationStart(pid)
-	if field.processStart == 0 || !field.stillFocused() {
+	if field.processStart == 0 {
 		return failure(ErrTargetChanged)
+	}
+	if err := field.revalidateCaptureFocus(pinnedPID == pid && !prepare); err != nil {
+		return failure(err)
 	}
 	field.rangeAttribute, err = api.makeString("AXTextInputMarkedRange")
 	if err != nil {
@@ -111,6 +123,17 @@ func captureRelayEditorDetailed(pinnedPID int32, prepare bool) (relayEditor, boo
 		return failure(err)
 	}
 	return field, safe, "editable", prepareErr
+}
+
+func relayFocusReadError(pid int32, err error) error {
+	if errors.Is(err, ErrSecureInput) || errors.Is(err, ErrPermissionDenied) || errors.Is(err, ErrNotEditable) {
+		return err
+	}
+	var ax *axCallError
+	if errors.As(err, &ax) && ax.code == axErrorCannotComplete {
+		return &relayFocusUnavailable{pid: pid, cause: err}
+	}
+	return err
 }
 
 func relayCaptureBlock(err error) string {
@@ -151,7 +174,121 @@ func (e *axRelayEditor) close() {
 
 func (e *axRelayEditor) sameProcess(other relayEditor) bool {
 	next, ok := other.(*axRelayEditor)
-	return ok && e.pid == next.pid && e.processStart == next.processStart
+	return ok && e.pid > 0 && e.processStart != 0 && e.pid == next.pid && e.processStart == next.processStart
+}
+
+func (e *axRelayEditor) processID() int32 { return e.pid }
+
+// Resolve optional AX notifications only for an opted-in relay. Failure
+// leaves the ordinary observation loop and other delivery paths unaffected.
+type relayObserverAPI struct {
+	axObserverCreate      func(int32, uintptr, *uintptr) int32
+	axObserverAdd         func(uintptr, uintptr, uintptr, uintptr) int32
+	axObserverRemove      func(uintptr, uintptr, uintptr) int32
+	axObserverGetSource   func(uintptr) uintptr
+	cfRunLoopGetMain      func() uintptr
+	cfRunLoopAddSource    func(uintptr, uintptr, uintptr)
+	cfRunLoopRemoveSource func(uintptr, uintptr, uintptr)
+	cfRunLoopWakeUp       func(uintptr)
+	cfRunLoopCommonModes  uintptr
+}
+
+var loadRelayObserverAPI = sync.OnceValue(func() *relayObserverAPI {
+	native, err := loadNativeAPI()
+	if err != nil {
+		return nil
+	}
+	api := &relayObserverAPI{}
+	for _, binding := range []struct {
+		library int
+		dst     any
+		symbol  string
+	}{
+		{1, &api.axObserverCreate, "AXObserverCreate"},
+		{1, &api.axObserverAdd, "AXObserverAddNotification"},
+		{1, &api.axObserverRemove, "AXObserverRemoveNotification"},
+		{1, &api.axObserverGetSource, "AXObserverGetRunLoopSource"},
+		{0, &api.cfRunLoopGetMain, "CFRunLoopGetMain"},
+		{0, &api.cfRunLoopAddSource, "CFRunLoopAddSource"},
+		{0, &api.cfRunLoopRemoveSource, "CFRunLoopRemoveSource"},
+		{0, &api.cfRunLoopWakeUp, "CFRunLoopWakeUp"},
+	} {
+		address, err := purego.Dlsym(native.frameworks[binding.library], binding.symbol)
+		if err != nil || address == 0 {
+			return nil
+		}
+		purego.RegisterFunc(binding.dst, address)
+	}
+	modes, err := purego.Dlsym(native.frameworks[0], "kCFRunLoopCommonModes")
+	if err != nil || modes == 0 {
+		return nil
+	}
+	native.copyNativePointer(&api.cfRunLoopCommonModes, modes, unsafe.Sizeof(api.cfRunLoopCommonModes))
+	return api
+})
+
+var (
+	relayDraftObservers sync.Map // AXObserverRef -> chan struct{}
+	relayDraftCallback  = sync.OnceValue(func() uintptr {
+		return purego.NewCallback(func(observer, _, _, _ uintptr) {
+			if value, ok := relayDraftObservers.Load(observer); ok {
+				select {
+				case value.(chan struct{}) <- struct{}{}:
+				default:
+				}
+			}
+		})
+	})
+)
+
+func (e *axRelayEditor) watchDraftChanges() (<-chan struct{}, func()) {
+	api := loadRelayObserverAPI()
+	if api == nil {
+		return nil, nil
+	}
+	loop, mode := api.cfRunLoopGetMain(), api.cfRunLoopCommonModes
+	if loop == 0 || mode == 0 {
+		return nil, nil
+	}
+	var observer uintptr
+	if api.axObserverCreate(e.pid, relayDraftCallback(), &observer) != axErrorSuccess || observer == 0 {
+		return nil, nil
+	}
+	source := api.axObserverGetSource(observer)
+	if source == 0 {
+		e.api.cfRelease(observer)
+		return nil, nil
+	}
+	var notifications []uintptr
+	for _, key := range []string{"AXSelectedTextChanged", "AXValueChanged"} {
+		name, err := e.api.makeString(key)
+		if err != nil {
+			continue
+		}
+		if api.axObserverAdd(observer, e.element, name, 0) == axErrorSuccess {
+			notifications = append(notifications, name)
+		} else {
+			e.api.cfRelease(name)
+		}
+	}
+	if len(notifications) == 0 {
+		e.api.cfRelease(observer)
+		return nil, nil
+	}
+	changed := make(chan struct{}, 1)
+	relayDraftObservers.Store(observer, changed)
+	// The host owns the main run loop. The callback only wakes the relay worker.
+	api.cfRunLoopAddSource(loop, source, mode)
+	api.cfRunLoopWakeUp(loop)
+	return changed, func() {
+		relayDraftObservers.Delete(observer)
+		api.cfRunLoopRemoveSource(loop, source, mode)
+		for _, notification := range notifications {
+			api.axObserverRemove(observer, e.element, notification)
+			e.api.cfRelease(notification)
+		}
+		e.api.cfRelease(observer)
+	}
 }
 
 func (e *axRelayEditor) sameWindow(other relayEditor) bool {
@@ -223,7 +360,21 @@ func (e *axRelayEditor) relayMarkedRange() (nativeRange, error) {
 	return marked, err
 }
 
+func (e *axRelayEditor) enableHandoff() { e.handoff = true }
+
 func (e *axRelayEditor) read() (relayDocument, error) {
+	doc, err := e.readOnce()
+	var ax *axCallError
+	if e.handoff && (errors.Is(err, errRelayDocumentChanging) || (errors.As(err, &ax) && ax.code == axErrorCannotComplete)) {
+		// During an IME commit, selection and marked range are published
+		// independently. Retry once on the same retained element, with
+		// the identity and security checks repeated by readOnce.
+		return e.readOnce()
+	}
+	return doc, err
+}
+
+func (e *axRelayEditor) readOnce() (relayDocument, error) {
 	if err := e.safe(); err != nil {
 		return relayDocument{}, err
 	}
@@ -232,13 +383,19 @@ func (e *axRelayEditor) read() (relayDocument, error) {
 		return relayDocument{}, err
 	}
 	if marked.length != 0 {
-		text, err := e.readMarkedRangeText(marked)
-		if err != nil && !errors.Is(err, errMarkedTextUnsupported) {
+		text, textErr := e.readMarkedRangeText(marked)
+		again, err := e.relayMarkedRange()
+		if err != nil {
 			return relayDocument{}, err
 		}
-		again, err := e.relayMarkedRange()
-		if err != nil || marked != again || e.safe() != nil {
-			return relayDocument{}, ErrTargetChanged
+		if err := e.safe(); err != nil {
+			return relayDocument{}, err
+		}
+		if marked != again {
+			return relayDocument{}, errRelayDocumentChanging
+		}
+		if textErr != nil && !errors.Is(textErr, errMarkedTextUnsupported) {
+			return relayDocument{}, textErr
 		}
 		// Caption display can use the bounded tail. Commit attribution uses
 		// only a complete marked span with the original selection's anchor.
@@ -259,9 +416,18 @@ func (e *axRelayEditor) read() (relayDocument, error) {
 		return relayDocument{}, valueErr
 	}
 	selected, err := e.selection()
-	again, markedErr := e.relayMarkedRange()
-	if err != nil || selected != pos || markedErr != nil || again.length != 0 || e.safe() != nil {
-		return relayDocument{}, ErrTargetChanged
+	if err != nil {
+		return relayDocument{}, err
+	}
+	again, err := e.relayMarkedRange()
+	if err != nil {
+		return relayDocument{}, err
+	}
+	if err := e.safe(); err != nil {
+		return relayDocument{}, err
+	}
+	if selected != pos || again.length != 0 {
+		return relayDocument{}, errRelayDocumentChanging
 	}
 	return relayDocument{value: text, start: int(pos.location), length: int(pos.length), unreadableValue: unreadable}, nil
 }
@@ -315,12 +481,52 @@ func (e *axRelayEditor) value() (string, error) {
 	return string(utf16.Decode(units)), nil
 }
 
-func (e *axRelayEditor) remove(before, after relayDocument, text string, destination relayEditor, expected relayDocument) bool {
+func (e *axRelayEditor) remove(before, after relayDocument, text string, destination relayEditor, expected relayDocument, input relayInput) bool {
 	dest, ok := destination.(*axRelayEditor)
 	added := utf16.Encode([]rune(text))
-	if !ok || e.safe() != nil || after.composing || before.unreadableValue || after.unreadableValue ||
-		!relayReplacementValueMatches(before, after, added) ||
-		validateEditableElement(e.api, e.element) != nil {
+	if !ok || !e.handoff || !e.sameProcess(dest) || e.safe() != nil || after.composing || before.unreadableValue || after.unreadableValue ||
+		!relayReplacementValueMatches(before, after, added) || !e.standardTextSetter() {
+		return false
+	}
+	span := nativeRange{location: int64(before.start), length: int64(len(added))}
+	selection := nativeRange{location: int64(after.start), length: int64(after.length)}
+	if !e.deleteSpan(span, selection, input, func(selected nativeRange) bool {
+		guard := after
+		guard.start, guard.length = int(selected.location), int(selected.length)
+		return e.matches(guard)
+	}, func() bool { return dest.matchesFocused(expected) }) {
+		return false
+	}
+	remaining, err := e.read()
+	return err == nil && !remaining.composing && remaining.value == before.value
+}
+
+func (e *axRelayEditor) clearTrackedMark(before, marked relayDocument, destination relayEditor, expected relayDocument, input relayInput) bool {
+	dest, ok := destination.(*axRelayEditor)
+	if !ok || !e.handoff || !e.sameProcess(dest) || e.safe() != nil || !e.standardTextSetter() || e.userKeyHeld() {
+		return false
+	}
+	selection, err := e.selection()
+	if err != nil || selection.length != 0 {
+		return false
+	}
+	span := nativeRange{location: int64(marked.start), length: int64(marked.length)}
+	markedUnits := utf16.Encode([]rune(marked.marked))
+	if !e.deleteSpan(span, selection, input, func(selected nativeRange) bool {
+		currentSelection, selErr := e.selection()
+		value, valErr := e.value()
+		return selErr == nil && valErr == nil && currentSelection == selected &&
+			e.matches(marked) &&
+			relayReplacementValueMatches(before, relayDocument{value: value}, markedUnits)
+	}, func() bool { return dest.matchesFocused(expected) && !e.userKeyHeld() }) {
+		return false
+	}
+	remaining, err := e.read()
+	return err == nil && !remaining.composing && remaining.value == before.value
+}
+
+func (e *axRelayEditor) standardTextSetter() bool {
+	if validateEditableElement(e.api, e.element) != nil {
 		return false
 	}
 	// Keep this to the same native selected-text transport used for standard
@@ -329,9 +535,22 @@ func (e *axRelayEditor) remove(before, after relayDocument, text string, destina
 	if marker != 0 {
 		e.api.cfRelease(marker)
 	}
-	if err != nil || marker != 0 || unicodeText {
+	return err == nil && marker == 0 && !unicodeText
+}
+
+func (e *axRelayEditor) cleanupValid(input relayInput) bool {
+	if !input.known || e.safe() != nil || e.window == 0 || e.userKeyHeld() {
 		return false
 	}
+	window, err := e.api.requiredAttribute(e.element, "AXWindow")
+	if err != nil {
+		return false
+	}
+	defer e.api.cfRelease(window)
+	return e.api.cfEqual(window, e.window) != 0 && readRelayInput(e) == input
+}
+
+func (e *axRelayEditor) deleteSpan(span, selection nativeRange, input relayInput, matches func(nativeRange) bool, destinationValid func() bool) bool {
 	rangeAttr, err := e.api.makeString("AXSelectedTextRange")
 	if err != nil {
 		return false
@@ -342,8 +561,11 @@ func (e *axRelayEditor) remove(before, after relayDocument, text string, destina
 		return false
 	}
 	defer e.api.cfRelease(textAttr)
-	empty, err := e.api.makeString("")
-	if err != nil {
+	// AXSelectedText needs an empty value to delete the verified span. The
+	// attribute-name constructor rejects empty strings.
+	var terminator byte
+	empty := e.api.cfStringCreateCString(0, &terminator, cfStringEncodingUTF8)
+	if empty == 0 {
 		return false
 	}
 	defer e.api.cfRelease(empty)
@@ -351,35 +573,30 @@ func (e *axRelayEditor) remove(before, after relayDocument, text string, destina
 	if e.api.isAttributeSettable(e.element, rangeAttr, &writable) != axErrorSuccess || writable == 0 {
 		return false
 	}
-	span := nativeRange{location: int64(before.start), length: int64(len(added))}
 	selected := e.api.axValueCreate(axValueCFRange, unsafe.Pointer(&span))
 	if selected == 0 {
 		return false
 	}
 	defer e.api.cfRelease(selected)
-	selection := nativeRange{location: int64(after.start), length: int64(after.length)}
 	restore := e.api.axValueCreate(axValueCFRange, unsafe.Pointer(&selection))
 	if restore == 0 {
 		return false
 	}
 	defer e.api.cfRelease(restore)
-	if !dest.matchesFocused(expected) || !e.matches(after) || e.safe() != nil ||
+	if !destinationValid() || !matches(selection) || !e.cleanupValid(input) ||
 		e.api.setAttributeValue(e.element, rangeAttr, selected) != axErrorSuccess {
 		return false
 	}
-	guard := after
-	guard.start, guard.length = int(span.location), int(span.length)
 	// Recheck the entire document and exact selection after selecting the
 	// span. A rejected or ambiguous deletion never triggers a second write.
-	if !dest.matchesFocused(expected) || !e.matches(guard) || e.safe() != nil ||
-		e.api.setAttributeValue(e.element, textAttr, empty) != axErrorSuccess {
-		if e.matches(guard) {
-			e.api.setAttributeValue(e.element, rangeAttr, restore)
-		}
-		return false
+	if destinationValid() && matches(span) && e.cleanupValid(input) &&
+		e.api.setAttributeValue(e.element, textAttr, empty) == axErrorSuccess {
+		return true
 	}
-	remaining, err := e.read()
-	return err == nil && !remaining.composing && remaining.value == before.value
+	if matches(span) && e.cleanupValid(input) {
+		e.api.setAttributeValue(e.element, rangeAttr, restore)
+	}
+	return false
 }
 
 func (e *axRelayEditor) matches(expected relayDocument) bool {
@@ -392,15 +609,34 @@ func (e *axRelayEditor) matchesFocused(expected relayDocument) bool {
 }
 
 func (e *axRelayEditor) stillFocused() bool {
-	if e.focusStatus() != MarkedTextWatchActive {
-		return false
+	return e.checkFocus() == nil
+}
+
+func (e *axRelayEditor) revalidateCaptureFocus(pinned bool) error {
+	err := e.checkFocus()
+	if pinned && errors.Is(err, ErrTargetChanged) {
+		// App activation can precede the final AX window and field binding.
+		// The relay can observe this PID again before settling the result.
+		if front, frontErr := e.frontmostPID(); frontErr == nil && front == e.pid {
+			return &relayFocusUnavailable{pid: e.pid, cause: err}
+		}
+	}
+	return relayFocusReadError(e.pid, err)
+}
+
+func (e *axRelayEditor) checkFocus() error {
+	if _, _, err := e.inspectFocusedElement(false); err != nil {
+		return err
 	}
 	window, err := pasteFocusedWindow(e.api, e.pid, e.element, relayAXTimeout)
 	if err != nil {
-		return false
+		return err
 	}
 	defer e.api.cfRelease(window)
-	return e.api.cfEqual(window, e.window) != 0
+	if e.api.cfEqual(window, e.window) == 0 {
+		return ErrTargetChanged
+	}
+	return nil
 }
 
 func (e *axRelayEditor) insert(expected relayDocument, text string, keep bool, pasteAllowed func() bool) (bool, bool) {

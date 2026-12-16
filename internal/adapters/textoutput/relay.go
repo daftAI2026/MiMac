@@ -2,6 +2,7 @@ package textoutput
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -21,9 +22,10 @@ type relayDocument struct {
 
 type relayEditor interface {
 	same(relayEditor) bool
+	sameProcess(relayEditor) bool
 	read() (relayDocument, error)
 	verifyDraft(int, string) bool
-	remove(relayDocument, relayDocument, string, relayEditor, relayDocument) bool
+	remove(relayDocument, relayDocument, string, relayEditor, relayDocument, relayInput) bool
 	insert(expected relayDocument, text string, keep bool, pasteAllowed func() bool) (delivered, clipboardHandled bool)
 	close()
 }
@@ -51,17 +53,23 @@ type relayField struct {
 	draft, commit                      string
 	anchorInput, lastInput, draftInput relayInput
 	inferred                           bool
+	finalPunctuation                   bool
+	draftSeenFocused                   bool
 }
 
 type relayTarget struct {
-	fields         []*relayField
-	focus          *relayField
-	incomplete     bool
-	lastFocus, gap *relayField
-	gapDocument    relayDocument
-	gapInput       relayInput
-	frozen         bool
-	diagnostic     RelayDiagnostic
+	fields                               []*relayField
+	focus                                *relayField
+	incomplete                           bool
+	lastFocus, gap                       *relayField
+	gapDocument                          relayDocument
+	gapInput                             relayInput
+	handoffPID                           int32
+	handoffReadOnly                      bool // a recovered AX gap cannot establish authority to edit
+	handoffInput                         relayInput
+	frozen                               bool
+	clearStaleMark, recoverAcrossEditors bool
+	diagnostic                           RelayDiagnostic
 }
 
 type DictationRelayResult struct {
@@ -73,6 +81,8 @@ type DictationRelayResult struct {
 	Diagnostic       RelayDiagnostic
 	Suffix           SuffixStatus
 }
+
+func (r *relayTarget) observesHandoff() bool { return r.clearStaleMark || r.recoverAcrossEditors }
 
 func (r *relayTarget) observe(ctx context.Context, focus relayEditor, released bool) {
 	r.observeFocus(ctx, focus, released, false)
@@ -108,13 +118,19 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 				// It may have received text before disappearing, so never infer
 				// absence of a native write across this gap.
 				for i, field := range r.fields {
-					if field.invalidated && field.commit == "" {
+					if field.invalidated && field.commit == "" && !(i == 0 && r.recoverAcrossEditors) {
 						field.editor.close()
 						r.fields = slices.Delete(r.fields, i, i+1)
 						r.incomplete = true
 						break
 					}
 				}
+			}
+			// Between release and the native commit, a second field can
+			// provide a baseline for an insert while the first is composing.
+			// Settlement alone can never establish this transition.
+			if r.observesHandoff() && released && !admitFinal && !r.frozen && !r.incomplete && r.gap == nil && len(r.fields) == 1 {
+				admitFinal = previous == r.fields[0] && previous.trackedMark()
 			}
 			if (released && !admitFinal) || len(r.fields) == maxRelayFields {
 				focus.close()
@@ -125,7 +141,7 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 			}
 		}
 	}
-	if r.focus == nil {
+	if r.focus == nil && r.handoffPID == 0 {
 		r.noteGap()
 	}
 	for _, field := range r.fields {
@@ -150,6 +166,12 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 			continue
 		}
 		focused := field == r.focus
+		if focused && r.handoffPID != 0 {
+			owner, hasPID := field.editor.(interface{ processID() int32 })
+			r.incomplete = r.incomplete || !hasPID || owner.processID() != r.handoffPID ||
+				input != r.handoffInput || input != after
+			r.handoffPID = 0
+		}
 		if focused && r.gap != nil {
 			r.incomplete = r.incomplete || field != r.gap || doc != r.gapDocument || input != r.gapInput || input != after
 			r.gap = nil
@@ -176,46 +198,98 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 			}
 		}
 		if !field.known {
+			if field.finalOnly {
+				r.incomplete = true
+			}
 			continue
 		}
 		// An exact anchored marked span provides evidence even after focus
 		// moves. Inference from AXValue alone needs uninterrupted focus and
 		// matching hardware input counters bracketing the observation.
-		direct := !r.frozen && !r.incomplete && r.gap == nil && !field.finalOnly && focused &&
+		direct := !r.frozen && !r.incomplete && r.gap == nil && focused &&
 			previous == field && stableInput && input.known && input == field.anchorInput && !field.unattributedEdit
 		exactDraft := stableInput && (!input.known || (field.draftInput.known && field.draftInput.keys == input.keys))
 		insertion := ""
 		if direct && (field.commit == "" || released) {
 			insertion = field.anchoredInsertion()
 		}
+		if field.finalOnly && !r.frozen {
+			// This is observation only. Require the same source draft, no
+			// competing edit and an actual change after the new baseline.
+			source := r.fields[0]
+			if !focused || !source.trackedMark() || source.draftInput.keys != input.keys ||
+				!stableInput || input != field.anchorInput || doc.composing || field.before.length != 0 ||
+				(doc != field.before && !strings.HasPrefix(insertion, source.draft)) {
+				r.incomplete = true
+				continue
+			}
+		}
 		switch {
 		case field.commit != "":
 			if insertion != "" && insertion != field.commit {
 				field.commit, field.inferred = insertion, true
+				field.finalPunctuation = false
 			}
 			field.confirmed = field.matchesCommit(field.commit) || (exactDraft && field.commit == field.draft && field.confirmsDraft())
 		case doc.composing:
 			field.draft = ""
-			if doc.start == field.before.start && doc.length <= 256 && stableInput {
-				field.draft, field.draftInput = doc.marked, input
+			if stableInput {
+				field.recordDraft(doc, input, focused)
 			}
 		case exactDraft && field.confirmsDraft():
 			field.commit, field.confirmed = field.draft, true
 		case insertion != "":
 			field.commit, field.confirmed, field.inferred = insertion, true, true
+		case r.observesHandoff() && released && !focused && field.draftSeenFocused && exactDraft && input.known && !field.unattributedEdit &&
+			!r.incomplete && r.gap == nil && r.focus != nil:
+			// Both editors are already tracked with their own window identity.
+			// Only a complete original composition can establish this late
+			// punctuation edit while focus is in another window of that app.
+			if field.editor.sameProcess(r.focus.editor) {
+				if final := field.punctuatedDraftCommit(); final != "" {
+					field.commit, field.confirmed, field.finalPunctuation = final, true, true
+				}
+			}
 		case !released && focused:
 			switch {
 			case relayUnchanged(field.before, doc):
 				if doc.start != field.before.start || doc.length != field.before.length {
 					field.draft = ""
+					field.draftSeenFocused = false
 				}
 				field.before = doc
 			case !field.before.unreadableValue && !doc.unreadableValue:
 				// Rebase a later marked span. The earlier edit provides
 				// neither a transcript nor evidence of no commit.
 				field.before, field.draft, field.unattributedEdit = doc, "", true
+				field.draftSeenFocused = false
 			}
 		}
+	}
+}
+
+func (f *relayField) recordDraft(doc relayDocument, input relayInput, focused bool) {
+	if doc.start == f.before.start && doc.length <= 256 {
+		f.draft, f.draftInput = doc.marked, input
+		complete := doc.marked != "" && doc.length == len(utf16.Encode([]rune(doc.marked)))
+		f.draftSeenFocused = complete && (f.draftSeenFocused || focused)
+	}
+}
+
+// A text notification can arrive just before the origin commits on focus loss.
+// Read that retained editor before asking the new foreground app for its focus.
+// The normal observation and settlement still verify every editor before writing.
+func (f *relayField) refreshOriginDraft(ctx context.Context) {
+	if ctx.Err() != nil || f.invalidated || !f.draftSeenFocused || f.commit != "" || f.unattributedEdit {
+		return
+	}
+	input := readRelayInput(f.editor)
+	if !input.known || !f.draftInput.known || input.keys != f.draftInput.keys {
+		return
+	}
+	doc, err := f.editor.read()
+	if err == nil && doc.composing && doc.marked != "" && ctx.Err() == nil && input == readRelayInput(f.editor) {
+		f.recordDraft(doc, input, false)
 	}
 }
 
@@ -247,10 +321,39 @@ func (f *relayField) matchesCommit(text string) bool {
 	}
 	added := utf16.Encode([]rune(text))
 	// Without an observed composition, also require the IME's resulting caret.
-	if text != f.draft && f.current.start != f.before.start+len(added) {
+	end := f.before.start + len(added)
+	if text != f.draft && f.current.start != end &&
+		!(f.finalPunctuation && text == f.commit && f.current.start == end-1) {
 		return false
 	}
 	return relayReplacementValueMatches(f.before, f.current, added)
+}
+
+func (f *relayField) punctuatedDraftCommit() string {
+	before, after := f.before, f.current
+	if f.draft == "" || before.unreadableValue || after.unreadableValue || before.length != 0 || after.length != 0 {
+		return ""
+	}
+	units := utf16.Encode([]rune(after.value))
+	end := before.start + len(units) - len(utf16.Encode([]rune(before.value)))
+	if before.start < 0 || end <= before.start || end > len(units) ||
+		(after.start != end && after.start != end-1) || units[end-1] != '。' {
+		return ""
+	}
+	added := units[before.start:end]
+	if !relayReplacementValueMatches(before, after, added) {
+		return ""
+	}
+	text := string(utf16.Decode(added))
+	// Compare the complete observed speech, allowing a comma to move and a
+	// terminal full stop to be appended when the IME finalizes the field.
+	words := func(value string) string {
+		return strings.ReplaceAll(strings.TrimSuffix(value, "。"), "，", "")
+	}
+	if draft := words(f.draft); draft == "" || draft != words(text) {
+		return ""
+	}
+	return text
 }
 
 func (f *relayField) confirmsDraft() bool {
@@ -313,11 +416,11 @@ func (r *relayTarget) evidence() DictationEditorEvidence {
 			return DictationEditorCommitted
 		}
 	}
-	if r.incomplete || r.gap != nil || r.focus == nil {
+	if r.incomplete || r.gap != nil || r.focus == nil || r.handoffReadOnly {
 		return DictationEditorUnobserved
 	}
 	for _, field := range r.fields {
-		if !field.unchanged(false) {
+		if field.finalOnly || !field.unchanged(false) {
 			return DictationEditorUnobserved
 		}
 	}
@@ -344,6 +447,39 @@ func (f *relayField) unchanged(allowOpaque bool) bool {
 		(allowOpaque && f.before.unreadableValue && !f.before.unreadableSelection && f.current == f.before)
 }
 
+func (f *relayField) trackedMark() bool {
+	return f.known && f.readable && !f.invalidated && !f.unattributedEdit && f.commit == "" &&
+		f.before.length == 0 && !f.before.unreadableValue && !f.before.unreadableSelection && f.draftSeenFocused && f.draft != "" &&
+		f.current.composing && f.current.start == f.before.start && f.current.marked == f.draft &&
+		f.current.length == len(utf16.Encode([]rune(f.draft))) && f.anchorInput.known &&
+		f.draftInput.known && f.anchorInput.keys == f.draftInput.keys
+}
+
+func (r *relayTarget) clearOldMark(destination *relayField) {
+	if len(r.fields) != 2 || r.incomplete || r.gap != nil || r.handoffReadOnly ||
+		destination.unattributedEdit || !destination.confirmed {
+		return
+	}
+	for _, source := range r.fields {
+		if source == destination {
+			continue
+		}
+		old, ok := source.editor.(interface {
+			clearTrackedMark(relayDocument, relayDocument, relayEditor, relayDocument, relayInput) bool
+		})
+		if !ok || !source.editor.sameProcess(destination.editor) || !source.trackedMark() ||
+			!destination.anchorInput.known || destination.lastInput != destination.anchorInput ||
+			destination.lastInput != source.lastInput || destination.before.length != 0 ||
+			destination.before.unreadableSelection || destination.current.unreadableSelection ||
+			!destination.matchesCommit(destination.commit) || !strings.HasPrefix(destination.commit, source.draft) ||
+			(destination.finalOnly && !destination.inferred) ||
+			source.anchorInput.keys != destination.anchorInput.keys {
+			return
+		}
+		old.clearTrackedMark(source.before, source.current, destination.editor, destination.current, destination.lastInput)
+	}
+}
+
 func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool) DictationRelayResult {
 	result := DictationRelayResult{Text: fallback, Delivery: DeliveryBlockedBeforeSend, Diagnostic: r.diagnostic}
 	if receiverStopped && strings.TrimSpace(fallback) != "" {
@@ -353,7 +489,7 @@ func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool)
 	}
 	var committed *relayField
 	var committedText string
-	uncertain := r.incomplete || r.gap != nil
+	uncertain := r.incomplete || r.gap != nil || r.handoffReadOnly
 	// A confirmed receiver stop can recover into the same opaque field if
 	// its identity and selection still match. Any other unverified field
 	// might already own a commit, so delivery requires readable evidence.
@@ -384,6 +520,9 @@ func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool)
 			result.Delivery = DeliverySentUnverified
 			if result.Delivered {
 				result.Delivery = DeliveryConfirmedInserted
+				if write && !receiverStopped && r.clearStaleMark {
+					r.clearOldMark(committed)
+				}
 			}
 			return result
 		}
@@ -408,13 +547,12 @@ func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool)
 
 	destination := r.focus
 	if committed != nil {
-		// Chosen text in the original field may include styling. Only a
-		// verified insertion at a collapsed caret can be removed safely.
-		if committed.inferred || destination.finalOnly || committed.before.length != 0 || committed.before.unreadableValue || committed.current.unreadableValue || !committed.matchesCommit(committedText) ||
-			!committed.editor.remove(committed.before, committed.current, committedText, destination.editor, destination.current) {
+		if !r.observesHandoff() || !r.canMoveCommit(committed, destination) {
 			result.Diagnostic.block("source_commit_retained", nil)
 			return result
 		}
+		moveRelayCommit(&result, committed, destination, keep)
+		return result
 	}
 	// A native IME can settle while the paste transaction materializes the
 	// clipboard. Revalidate the observed source documents before posting.
@@ -425,9 +563,6 @@ func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool)
 				return false
 			}
 			expected := field.current
-			if field == committed {
-				expected = field.before // remove already verified the rollback
-			}
 			if field == destination {
 				if actual != expected {
 					return false
@@ -440,7 +575,7 @@ func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool)
 	}
 	// A stopped receiver's whole fallback is owned only when every tracked
 	// field proves there was no commit. Opaque reads still use relay policy.
-	owned := receiverStopped && committed == nil
+	owned := receiverStopped
 	for _, field := range r.fields {
 		owned = owned && field.readable && !field.current.unreadableValue && !field.current.unreadableSelection
 	}
@@ -476,23 +611,37 @@ type DictationRelay struct {
 	settled         bool
 }
 
-func ObserveDictationRelay(released func() bool, draft func(string), eligible func(bool)) *DictationRelay {
+type DictationRelayOptions struct {
+	ClearStaleMarkedText bool
+	RecoverAcrossEditors bool
+}
+
+func ObserveDictationRelay(released func() bool, draft func(string), eligible func(bool), options DictationRelayOptions) *DictationRelay {
 	pid, _ := frontmostProcessID()
-	return startDictationRelay(pid, captureRelayEditor, released, draft, eligible, true)
+	return startDictationRelay(pid, captureRelayEditor, released, draft, eligible, true, options)
 }
 
 func observeDictationRelay(pid int32, capture func(int32) (relayEditor, bool), released func() bool, draft func(string), eligible func(bool)) *DictationRelay {
-	return startDictationRelay(pid, capture, released, draft, eligible, false)
+	return startDictationRelay(pid, capture, released, draft, eligible, false, DictationRelayOptions{})
 }
 
-func startDictationRelay(pid int32, capture func(int32) (relayEditor, bool), released func() bool, draft func(string), eligible func(bool), detailed bool) *DictationRelay {
+func startDictationRelay(pid int32, capture func(int32) (relayEditor, bool), released func() bool, draft func(string), eligible func(bool), detailed bool, options DictationRelayOptions) *DictationRelay {
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &DictationRelay{capture: capture, stop: cancel, done: make(chan struct{}), detailedCapture: detailed}
+	r := &DictationRelay{capture: capture, stop: cancel, done: make(chan struct{}), detailedCapture: detailed,
+		target: relayTarget{clearStaleMark: options.ClearStaleMarkedText, recoverAcrossEditors: options.RecoverAcrossEditors}}
 	go func() {
 		defer close(r.done)
 		tick := time.NewTicker(80 * time.Millisecond)
 		defer tick.Stop()
 		pinned := pid
+		var origin *relayField
+		var originChanges <-chan struct{}
+		var stopOriginWatch func()
+		defer func() {
+			if stopOriginWatch != nil {
+				stopOriginWatch()
+			}
+		}()
 		if pinned <= 0 {
 			r.target.incomplete = true
 		}
@@ -505,9 +654,19 @@ func startDictationRelay(pid int32, capture func(int32) (relayEditor, bool), rel
 			if pinned != 0 && (up || editor == nil) {
 				r.target.incomplete = true
 			}
-			pinned = 0
 			up = up || released()
 			r.target.observe(ctx, editor, up)
+			if options.RecoverAcrossEditors && pinned != 0 && !up && ctx.Err() == nil {
+				if field := r.target.focus; field != nil && field.known && field.anchorInput.known {
+					if watcher, ok := field.editor.(interface {
+						watchDraftChanges() (<-chan struct{}, func())
+					}); ok {
+						origin = field
+						originChanges, stopOriginWatch = watcher.watchDraftChanges()
+					}
+				}
+			}
+			pinned = 0
 			if !up && !released() && ctx.Err() == nil && safe {
 				if field := r.target.focus; field == nil || !field.readable || !field.known {
 					safe = false
@@ -525,10 +684,18 @@ func startDictationRelay(pid int32, capture func(int32) (relayEditor, bool), rel
 					draft(text)
 				}
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
+		waitForTick:
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					break waitForTick
+				case <-originChanges:
+					if !released() {
+						origin.refreshOriginDraft(ctx)
+					}
+				}
 			}
 		}
 	}()
@@ -539,8 +706,55 @@ func (r *DictationRelay) captureAt(pid int32, prepare bool) (relayEditor, bool) 
 	if !r.detailedCapture {
 		return r.capture(pid)
 	}
-	editor, safe, code, err := captureRelayEditorDetailed(pid, prepare)
+	editor, safe := r.captureWithHandoff(pid, prepare, captureRelayEditorDetailed, frontmostProcessID)
+	if field, ok := editor.(interface{ enableHandoff() }); ok && r.target.observesHandoff() {
+		field.enableHandoff()
+	}
+	return editor, safe
+}
+
+type relayFocusUnavailable struct {
+	pid   int32
+	cause error
+}
+
+func (e *relayFocusUnavailable) Error() string { return e.cause.Error() }
+func (e *relayFocusUnavailable) Unwrap() error { return e.cause }
+
+func (r *DictationRelay) captureWithHandoff(pid int32, prepare bool,
+	capture func(int32, bool) (relayEditor, bool, string, error), foregroundPID func() (int32, error),
+) (relayEditor, bool) {
+	editor, safe, code, err := capture(pid, prepare)
+	var unavailable *relayFocusUnavailable
+	pendingPID := r.target.handoffPID
+	if r.target.observesHandoff() && !r.target.incomplete && !r.target.frozen && editor == nil && pid == 0 &&
+		(errors.As(err, &unavailable) || code == "target_changed" || code == "no_focus") {
+		// During an application handoff NSWorkspace can change before the
+		// new application's AX focus has caught up. Rebind to the verified
+		// foreground PID, preserving the tracked editors and input checks.
+		if last := r.target.lastFocus; last != nil && !last.invalidated && (last.trackedMark() || pendingPID != 0) {
+			if previous, ok := last.editor.(interface{ processID() int32 }); ok {
+				originalPID := previous.processID()
+				leftDuringRead := unavailable != nil && pendingPID == 0 && unavailable.pid == originalPID
+				if foreground, frontErr := foregroundPID(); frontErr == nil && foreground > 0 &&
+					foreground != originalPID && (pendingPID == 0 || foreground == pendingPID) && (unavailable == nil || foreground == unavailable.pid || leftDuringRead) {
+					// Only the ordinary, uninterrupted path can authorize
+					// fallback into a new editor. A retry can observe a
+					// native commit, even across applications.
+					r.target.handoffReadOnly = true
+					editor, safe, code, err = capture(foreground, false)
+					if editor == nil && r.target.noteTemporaryHandoff(last, foreground, err) {
+						r.target.diagnostic.block(code, err)
+						return nil, false
+					}
+				}
+			}
+		}
+	}
 	if editor == nil || err != nil {
+		if pendingPID != 0 {
+			r.target.handoffPID, r.target.incomplete = 0, true
+		}
 		if code == "editable" {
 			code = "renderer_prepare_failed"
 		}
@@ -551,6 +765,20 @@ func (r *DictationRelay) captureAt(pid int32, prepare bool) (relayEditor, bool) 
 		r.target.incomplete = true
 	}
 	return editor, safe
+}
+
+// A failed focused-element query from one verified destination can span the
+// next observation. Any other error or untracked input leaves the gap open.
+func (r *relayTarget) noteTemporaryHandoff(origin *relayField, pid int32, err error) bool {
+	var unavailable *relayFocusUnavailable
+	if !errors.As(err, &unavailable) || unavailable.pid != pid || len(r.fields) != 1 || r.incomplete || r.gap != nil || origin != r.fields[0] {
+		return false
+	}
+	input := readRelayInput(origin.editor)
+	if r.handoffPID == 0 && origin.draftInput.known && input.known && input.keys == origin.draftInput.keys {
+		r.handoffPID, r.handoffInput, r.handoffReadOnly = pid, input, true
+	}
+	return r.handoffPID == pid && r.handoffInput == input
 }
 
 func (r *DictationRelay) Stop() { r.stop() }
@@ -576,6 +804,11 @@ func (r *DictationRelay) Settle(fallback string, delivery DictationRelayDelivery
 		// observed earlier in the press can regain focus while recognition
 		// finishes. After a confirmed receiver stop a new destination may
 		// accept fallback text if earlier fields prove no prior commit.
+		// A field first observed during native finalization cannot
+		// authorize fallback delivery after a receiver failure.
+		if delivery.ReceiverStopped && len(r.target.fields) == 2 && r.target.fields[1].finalOnly {
+			r.target.incomplete = true
+		}
 		r.target.frozen = true
 		editor, _ := r.captureAt(0, false)
 		admitFinal := delivery.ReceiverStopped && strings.TrimSpace(fallback) != "" && len(r.target.fields) != 0

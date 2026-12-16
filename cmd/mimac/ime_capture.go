@@ -16,9 +16,16 @@ import (
 )
 
 type imeCaptureTarget interface {
+	HasFieldIdentity() bool
+	BindCommitFocus() error
 	CheckFocus() error
 	InsertFinal(string, bool, func() bool) (bool, error)
 	Close() error
+}
+
+type imeOriginalCommitObserver interface {
+	CanObserveOriginalCommit() bool
+	ObserveOriginalCommit() string
 }
 
 type imeFinishState uint8
@@ -35,6 +42,7 @@ type imeCapturePreparation string
 const (
 	imeCaptureReady           imeCapturePreparation = "armed"
 	imeCaptureNoTarget        imeCapturePreparation = "no_target"
+	imeCaptureNoField         imeCapturePreparation = "no_field"
 	imeCaptureContextMismatch imeCapturePreparation = "context_mismatch"
 	imeCaptureContextChanged  imeCapturePreparation = "front_or_source_changed"
 	imeCaptureCanceled        imeCapturePreparation = "user_canceled"
@@ -61,15 +69,18 @@ type imeCaptureRelay struct {
 	frozen         bool
 	interrupted    bool
 	complete       bool
+	originalCommit string
 	middle         *dictation.MiddleLayerSession
 	recoverySink   dictation.DeliverySink
 	heldToDeadline bool
 	ownsKeyboard   func() bool
 
-	markedUpdates   int
-	insertUpdates   int
-	finishStartedAt time.Time
-	lastInsertAt    time.Time
+	panelOpenAt, panelArmedAt, shortcutAt time.Time
+	firstMarkedAt, firstInsertAt          time.Time
+	markedUpdates                         int
+	insertUpdates                         int
+	finishStartedAt                       time.Time
+	lastInsertAt                          time.Time
 }
 
 func newIMECaptureRelay(token bridge.SessionToken, target imeCaptureTarget, valid func() bool, owner func(func())) *imeCaptureRelay {
@@ -91,12 +102,28 @@ func (r *imeCaptureRelay) receive(event imecapture.Event) {
 		input := dictation.Event{Token: r.token, Kind: dictation.EventDraft, Text: event.Text,
 			ReplaceConfirmed: true, Confirmed: r.sink.Receipt().Confirmed}
 		if event.Kind == "marked" {
+			if r.markedUpdates == 0 {
+				r.firstMarkedAt = time.Now()
+			}
 			r.markedUpdates++
 		}
 		if event.Kind == "insert" {
 			r.insertUpdates++
 			r.lastInsertAt = time.Now()
+			if r.insertUpdates == 1 {
+				r.firstInsertAt = r.lastInsertAt
+			}
 			input.Kind = dictation.EventSegment
+			// Only the still-owned slot can establish a native destination.
+			// A later segment replaces this binding. A failed lookup must
+			// never fall back to the press-time field.
+			if r.released() && (r.finishState == imeFinishInFlight || r.finishState == imeFinishSubmitted) && r.ownsKeyboard != nil {
+				if !r.ownsKeyboard() {
+					r.interrupt()
+					return
+				}
+				_ = r.target.BindCommitFocus()
+			}
 		}
 		r.project(input)
 	case "limit", "rejected-range":
@@ -192,6 +219,8 @@ func (r *imeCaptureRelay) needsRecovery() bool {
 func (r *imeCaptureRelay) traceSealed() {
 	event := "ime_capture_sealed_empty"
 	switch {
+	case r.originalCommit != "":
+		event = "ime_capture_original_editor_commit"
 	case r.interrupted:
 		event = "ime_capture_sealed_interrupted"
 	case !r.complete:
@@ -222,6 +251,11 @@ func (r *imeCaptureRelay) settle(fallback, anchor string, delivery textoutput.Di
 		recovering := r.needsRecovery() || delivery.ReceiverStopped
 		allowed := func() bool { return r.current == nil || r.current() }
 		switch {
+		case r.originalCommit != "":
+			req.Text, req.OwnedByMiMac, result.Observed = r.originalCommit, false, true
+			sink = dictation.DeliveryFunc(func(context.Context, dictation.OwnedText) dictation.DeliveryResult {
+				return dictation.DeliveryResult{Status: dictation.ConfirmedInserted}
+			})
 		case recovering:
 			if strings.TrimSpace(fallback) != "" {
 				req.Text, result.Observed = fallback, false
@@ -277,8 +311,17 @@ func (s *shell) tryIMECapture(token bridge.SessionToken, valid, requested func()
 	if err != nil {
 		return nil, imeCaptureNoTarget, nil
 	}
+	if !target.HasFieldIdentity() {
+		_ = target.Close()
+		if !requested() {
+			return nil, imeCaptureCanceled, errIMECaptureFocusNotRestored
+		}
+		return nil, imeCaptureNoField, nil
+	}
 	r := newIMECaptureRelay(token, target, valid, owner)
+	r.panelOpenAt = time.Now()
 	r.panel = open(r.sink, valid, r.interrupt)
+	r.panelArmedAt = time.Now()
 	if r.panel != nil && !r.frozen && requested() && valid() {
 		return r, imeCaptureReady, nil
 	}

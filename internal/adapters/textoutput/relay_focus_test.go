@@ -53,6 +53,8 @@ func (f *relaySelectionFixture) insert(expected relayDocument, text string, _ bo
 	}
 	f.doc.value = string(utf16.Decode(doc[:expected.start])) + text +
 		string(utf16.Decode(doc[expected.start+expected.length:]))
+	f.doc.start += len(utf16.Encode([]rune(text)))
+	f.doc.length = 0
 	f.writes++
 	return true, false
 }
@@ -134,9 +136,10 @@ func TestDictationRelayEditedDestinationKeepsFallbackAvailable(t *testing.T) {
 
 func TestDictationRelayMovesVerifiedCommitToRevisitedFieldOnce(t *testing.T) {
 	ctx := context.Background()
-	a := &relaySelectionFixture{relayFixture{doc: relayDocument{value: "旧框。", start: 2}}}
-	b := &relaySelectionFixture{relayFixture{doc: relayDocument{value: "新😀框！", start: 5}}}
-	var r DictationRelay
+	a, b := &trackedRelayFixture{}, &trackedRelayFixture{}
+	a.doc = relayDocument{value: "旧框。", start: 2}
+	b.doc = relayDocument{value: "新😀框！", start: 5}
+	r := DictationRelay{target: relayTarget{recoverAcrossEditors: true}}
 	r.target.observe(ctx, a, false)
 	r.target.observe(ctx, b, false)
 	a.doc = relayDocument{marked: "听写", composing: true, start: 2, length: 2}

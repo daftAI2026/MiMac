@@ -19,12 +19,18 @@ import (
 )
 
 type captureTestTarget struct {
-	open      *bool
-	writes    []string
-	focusErr  error
-	paste     bool
-	insertErr error
+	open       *bool
+	writes     []string
+	focusErr   error
+	paste      bool
+	insertErr  error
+	windowOnly bool
+	closed     bool
 }
+
+func (d *captureTestTarget) BindCommitFocus() error { return d.focusErr }
+
+func (d *captureTestTarget) HasFieldIdentity() bool { return !d.windowOnly }
 
 func (d *captureTestTarget) CheckFocus() error {
 	if *d.open {
@@ -42,7 +48,23 @@ func (d *captureTestTarget) InsertFinal(text string, _ bool, allowed func() bool
 	d.writes = append(d.writes, text)
 	return d.paste, d.insertErr
 }
-func (*captureTestTarget) Close() error { return nil }
+func (d *captureTestTarget) Close() error { d.closed = true; return nil }
+
+func TestIMECaptureLeavesWindowOnlyTargetOnNativeDirectPath(t *testing.T) {
+	s := &shell{}
+	open := false
+	target := &captureTestTarget{open: &open, windowOnly: true}
+	valid := func() bool { return true }
+	r, reason, err := s.tryIMECapture(xiaomiRouteSessionToken(t, 1), valid, valid,
+		func() (imeCaptureTarget, error) { return target, nil },
+		func(*imecapture.Sink, func() bool, func()) func() {
+			open = true
+			return func() { open = false }
+		}, func(f func()) { f() })
+	if r != nil || reason != imeCaptureNoField || err != nil || open || !target.closed {
+		t.Fatalf("window-only target returned lease=%t reason=%q err=%v opened=%t closed=%t", r != nil, reason, err, open, target.closed)
+	}
+}
 
 func TestIMECaptureSettlesOnceAfterCloseAndKeepsToolText(t *testing.T) {
 	for _, paste := range []bool{false, true} {
@@ -685,15 +707,83 @@ func TestIMECaptureInterruptedRecoveryDoesNotSendSecondEdit(t *testing.T) {
 	}
 }
 
+type captureTargetWithOriginalCommit struct {
+	*captureTestTarget
+	original string
+}
+
+func (t *captureTargetWithOriginalCommit) ObserveOriginalCommit() string { return t.original }
+func (*captureTargetWithOriginalCommit) CanObserveOriginalCommit() bool  { return true }
+
+func TestIMECaptureKeepsInputMethodCommitAlreadyInOriginalField(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		late, stopped bool
+	}{
+		{name: "before automatic fallback"},
+		{name: "receiver stopped with a confirmed original", stopped: true},
+		{name: "while automatic fallback runs", late: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token := xiaomiRouteSessionToken(t, 1)
+			const original = "输入法已提交的整句"
+			open := true
+			target := &captureTargetWithOriginalCommit{captureTestTarget: &captureTestTarget{open: &open}, original: original}
+			r := newIMECaptureRelay(token, target, func() bool { return true }, func(fn func()) { fn() })
+			r.panel = func() { open = false }
+			p := &historyPress{token: token, id: "capture", text: true, capture: r, relay: r}
+			p.released.Store(true)
+			r.released = p.released.Load
+			r.finishState = imeFinishSubmitted
+			r.sink.Arm()
+			s := &shell{relayPress: p}
+			s.preferencesState.value.KeepDictationText = true
+			transcriptions := 0
+			wantTranscriptions := 0
+			if tc.late {
+				target.original = ""
+				wantTranscriptions = 1
+			}
+			s.relayTranscriber = func(context.Context, int, []int16) (dictationFinal, error) {
+				transcriptions++
+				target.original = original
+				return dictationFinal{text: "备用稿"}, nil
+			}
+			posts := make(chan func(), 1)
+			completion := audiosession.Completion{
+				Event: bridge.SourceDrained(token), SourceFinished: true, SourcePCMRead: true,
+				Recording: &audiosession.ReceiverPCM{Token: token, SampleRate: 16000, Samples: []int16{1, 2}, Status: audiosession.PCMHistoryComplete},
+			}
+			if tc.stopped {
+				completion.Event, completion.Err = bridge.SourceFailed(token), errCompatReceiverStopped
+			}
+			s.settleAudioRelay(p, completion, func(apply func()) { posts <- apply })
+			r.Stop()
+			select {
+			case apply := <-posts:
+				apply()
+			case <-time.After(time.Second):
+				t.Fatal("original edit was not settled")
+			}
+			if transcriptions != wantTranscriptions || len(target.writes) != 0 || s.uninsertedDictation != "" ||
+				p.pendingFinal.text != original || p.pendingFinal.source != dictationhistory.TranscriptSourceObservedEditor {
+				t.Fatalf("existing original was not preserved: recognitions=%d, writes=%v, final=%+v, copy=%q", transcriptions, target.writes, p.pendingFinal, s.uninsertedDictation)
+			}
+		})
+	}
+}
+
 func TestIMECaptureEmptyDeadlineReplaysCompleteRecording(t *testing.T) {
 	for _, tc := range []struct {
 		name                       string
 		marked, lostContext, moved bool
+		fallbackDisabled           bool
 	}{
 		{name: "empty"},
 		{name: "marked only", marked: true},
 		{name: "silent context loss", lostContext: true},
 		{name: "original editor moved", moved: true},
+		{name: "automatic fallback off", fallbackDisabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			token := xiaomiRouteSessionToken(t, 1)
@@ -722,7 +812,11 @@ func TestIMECaptureEmptyDeadlineReplaysCompleteRecording(t *testing.T) {
 				return finalTarget, nil
 			})
 			s.preferencesState.value.KeepDictationText = true
+			s.preferencesState.value.DisableDictationFallback = tc.fallbackDisabled
 			s.relayTranscriber = func(_ context.Context, _ int, _ []int16) (dictationFinal, error) {
+				if tc.fallbackDisabled {
+					t.Error("disabled automatic fallback invoked the Apple recognizer")
+				}
 				return dictationFinal{text: "synthetic recovered text", recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, nil
 			}
 			post := make(chan func(), 1)
@@ -742,18 +836,98 @@ func TestIMECaptureEmptyDeadlineReplaysCompleteRecording(t *testing.T) {
 			}
 			var wantWrites []string
 			var wantCopy string
-			wantDelivery := !tc.lostContext && !tc.moved
-			if wantDelivery {
+			wantDelivery := !tc.lostContext && !tc.moved && !tc.fallbackDisabled
+			wantSource := dictationhistory.TranscriptSourceFallback
+			if tc.fallbackDisabled {
+				wantSource = ""
+			} else if wantDelivery {
 				wantWrites = []string{"synthetic recovered text"}
 			} else {
 				wantCopy = "synthetic recovered text"
 			}
-			if p.pendingFinal.source != dictationhistory.TranscriptSourceFallback ||
+			if p.pendingFinal.source != wantSource ||
 				s.uninsertedDictation != wantCopy || len(target.writes) != 0 || open ||
 				!slices.Equal(finalTarget.writes, wantWrites) || finalTarget.closed != wantDelivery {
 				t.Fatalf("final=%+v copy=%q origin writes=%v delivery writes=%v closed=%t open=%v",
 					p.pendingFinal, s.uninsertedDictation, target.writes, finalTarget.writes, finalTarget.closed, open)
 			}
 		})
+	}
+}
+
+type captureSegmentTarget struct {
+	*captureTestTarget
+	field, bound string
+	binds        int
+}
+
+func (d *captureSegmentTarget) BindCommitFocus() error {
+	d.bound = d.field
+	d.binds++
+	return nil
+}
+
+func (d *captureSegmentTarget) InsertFinal(text string, keep bool, allowed func() bool) (bool, error) {
+	if d.bound != d.field {
+		return false, textoutput.ErrTargetChanged
+	}
+	return d.captureTestTarget.InsertFinal(text, keep, allowed)
+}
+
+func TestIMECaptureUsesLastNativeSegmentFocus(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		move, superseded bool
+	}{
+		{name: "two post-release segments"},
+		{name: "another edit target after final", move: true},
+		{name: "superseded press", superseded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open, released := true, false
+			target := &captureSegmentTarget{captureTestTarget: &captureTestTarget{open: &open}, field: "A"}
+			r := newIMECaptureRelay(xiaomiRouteSessionToken(t, 1), target, func() bool { return true }, func(fn func()) { fn() })
+			defer r.Close()
+			r.released = func() bool { return released }
+			r.panel = func() { open = false }
+			r.ownsKeyboard = func() bool { return open }
+			r.sink.Arm()
+			r.sink.ReplaceText(nil, "前")
+			released = true
+			r.finishState = imeFinishInFlight
+			r.sink.ReplaceText(nil, "中")
+			r.finishState = imeFinishSubmitted
+			target.field = "B"
+			r.sink.ReplaceText(nil, "后")
+			if target.binds != 2 || target.bound != "B" || len(target.writes) != 0 {
+				t.Fatal("incorrect focus binding or early write")
+			}
+			r.sourceEOF = true
+			r.stop(true)
+			if tc.move {
+				target.field = "C"
+			}
+			r.current = func() bool { return !tc.superseded }
+			got := r.Settle("", textoutput.DictationRelayDelivery{Allowed: true})
+			if got.Delivered != (!tc.move && !tc.superseded) || got.Text != "前中后" || got.Delivered && !slices.Equal(target.writes, []string{"前中后"}) || !got.Delivered && len(target.writes) != 0 {
+				t.Fatalf("got=%+v writes=%v", got, target.writes)
+			}
+		})
+	}
+}
+
+func TestIMECaptureScopesRelayOptionsToExperimentAndTool(t *testing.T) {
+	s := &shell{}
+	for _, tool := range []string{wetypeVoiceToolID, "voice-doubao", appleSpeechToolID, openAISpeechToolID} {
+		for _, enabled := range []bool{false, true} {
+			for _, failed := range []bool{false, true} {
+				s.preferencesState.value.ExperimentalIMECapture = enabled
+				s.preferencesState.loadFailed = failed
+				options := s.imeRelayOptions(tool)
+				if options.ClearStaleMarkedText != (enabled && !failed && tool == wetypeVoiceToolID) || options.RecoverAcrossEditors != (enabled && !failed && tool == "voice-doubao") {
+					t.Fatalf("tool=%s enabled=%v failed=%v got=%+v", tool, enabled, failed, options)
+				}
+			}
+		}
 	}
 }

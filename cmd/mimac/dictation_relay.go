@@ -109,7 +109,15 @@ func (s *shell) beginDictationRelay(p *historyPress) {
 		if reader != nil && p.observed.Err() == nil {
 			reader.SetEligible(safe)
 		}
-	})
+	}, s.imeRelayOptions(p.toolID))
+}
+
+// Freeze the experiment and tool at the same press that starts observation.
+func (s *shell) imeRelayOptions(toolID string) textoutput.DictationRelayOptions {
+	if s.preferencesState.loadFailed || !s.preferencesState.value.ExperimentalIMECapture {
+		return textoutput.DictationRelayOptions{}
+	}
+	return textoutput.DictationRelayOptions{ClearStaleMarkedText: toolID == wetypeVoiceToolID, RecoverAcrossEditors: toolID == "voice-doubao"}
 }
 
 func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, post func(func())) {
@@ -164,9 +172,11 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 	go func() {
 		timer := time.NewTimer(dictationCommitWindow)
 		defer timer.Stop()
+		deadline := false
 		select {
 		case <-p.relay.Done():
 		case <-timer.C:
+			deadline = true
 			if p.capture != nil {
 				p.capture.stop(true)
 			} else {
@@ -174,13 +184,17 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 			}
 			<-p.relay.Done()
 		}
+		original := ""
+		if eligible && p.capture != nil {
+			original = observeIMECaptureOriginal(p, timer.C, deadline)
+		}
 		var final dictationFinal
 		var err error
-		if receiverStopped || (eligible && p.capture != nil && p.capture.needsRecovery()) ||
-			(p.capture == nil && eligible && p.relay.Evidence() == textoutput.DictationEditorNoCommit) {
+		if original == "" && (receiverStopped || (eligible && p.capture != nil && p.capture.needsRecovery()) ||
+			(p.capture == nil && eligible && p.relay.Evidence() == textoutput.DictationEditorNoCommit)) {
 			middle.Receive(dictation.Event{Token: p.token, Kind: dictation.EventStopped})
 		}
-		attempted := capture.Complete && fallbackContext.Err() == nil && middle.NeedsRecovery()
+		attempted := original == "" && fallbackContext != nil && fallbackContext.Err() == nil && capture.Complete && middle.NeedsRecovery()
 		if attempted {
 			ctx, cancel := context.WithTimeout(fallbackContext, 30*time.Second)
 			recovered, recoveryErr := middle.Recover(ctx, func() dictation.CaptureSnapshot { return capture }, recordedRecognitionPlugin(gate, transcribe))
@@ -194,6 +208,11 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		clear(capture.PCM)
 		post(func() {
 			defer p.relay.Close()
+			// A native commit can arrive while the fallback is running.
+			// Reconcile on the owner before cancellation and before delivery.
+			if attempted && p.capture != nil && !s.closing && s.relayPress == p {
+				original = readIMECaptureOriginal(p)
+			}
 			if p.cancel != nil {
 				p.cancel()
 			}
@@ -205,8 +224,9 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 					final, err = dictationFinal{}, fallbackContext.Err()
 				}
 				if p.capture != nil && eligible {
+					p.capture.originalCommit = original
 					p.capture.traceSealed()
-					if s.relayPress == p && p.capture.needsRecovery() && strings.TrimSpace(final.text) == "" {
+					if original == "" && s.relayPress == p && p.capture.needsRecovery() && strings.TrimSpace(final.text) == "" {
 						if fallbackContext == nil || fallbackContext.Err() != nil {
 							s.setHistoryError("输入法接收槽未收到完整定稿，自动备用转写已关闭")
 						} else if attempted {
@@ -226,6 +246,45 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 			}
 		})
 	}()
+}
+
+func observeIMECaptureOriginal(p *historyPress, timer <-chan time.Time, deadline bool) string {
+	r := p.capture
+	observer, ok := r.target.(imeOriginalCommitObserver)
+	if !ok || !observer.CanObserveOriginalCommit() || !p.awaitingCommit.Load() {
+		return ""
+	}
+	var canceled <-chan struct{}
+	if p.observed != nil {
+		canceled = p.observed.Done()
+	}
+	// Losing the panel can hand the original editor a pending IME commit.
+	// Keep the original observation open until the existing settlement cutoff.
+	if r.interrupted && !deadline {
+		select {
+		case <-canceled:
+			return ""
+		case <-timer:
+		}
+	}
+	result := make(chan string, 1)
+	r.owner(func() { result <- readIMECaptureOriginal(p) })
+	select {
+	case <-canceled:
+		return ""
+	case text := <-result:
+		return text
+	}
+}
+
+func readIMECaptureOriginal(p *historyPress) string {
+	r := p.capture
+	observer, ok := r.target.(imeOriginalCommitObserver)
+	if !ok || !p.awaitingCommit.Load() || (p.observed != nil && p.observed.Err() != nil) ||
+		(r.current != nil && !r.current()) || r.finishState != imeFinishSubmitted || !r.valid() {
+		return ""
+	}
+	return observer.ObserveOriginalCommit()
 }
 
 func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowDelivery, receiverStopped bool) (outcome relayDeliveryOutcome) {
@@ -288,7 +347,7 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 		}
 		return relayEmpty
 	}
-	if p.capture != nil && result.Observed {
+	if p.capture != nil && p.capture.originalCommit == "" && result.Observed {
 		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceIMECapture, pluginID: "ime-capture"}
 	} else if result.Observed {
 		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceObservedEditor, pluginID: "external-ime-observer"}

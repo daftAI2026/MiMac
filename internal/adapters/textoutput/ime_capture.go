@@ -8,7 +8,10 @@ import (
 // IMEDictationFocus retains the original input context without a delivery
 // lease. InsertFinal acquires a transport after the panel returns the keyboard.
 type IMEDictationFocus struct {
-	origin *Target
+	origin     *Target
+	observed   *relayField
+	commit     *Target
+	bindFailed bool
 }
 
 type imeFocusNative interface {
@@ -33,11 +36,107 @@ func captureIMEDictationFocus(n native, pid int32) (*IMEDictationFocus, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &IMEDictationFocus{origin: origin}, nil
+	focus := &IMEDictationFocus{origin: origin}
+	if observer, ok := n.(interface{ captureIMEOriginalEditor(snapshot) relayEditor }); ok && origin.snapshot.imeField {
+		if editor := observer.captureIMEOriginalEditor(origin.snapshot); editor != nil {
+			before, input, read := readIMEOriginalEditor(editor)
+			if read && n.checkFocus(origin.snapshot) == nil {
+				focus.observed = &relayField{editor: editor, before: before, anchorInput: input}
+			} else {
+				editor.close()
+			}
+		}
+	}
+	return focus, nil
 }
 
 func (f *IMEDictationFocus) CheckFocus() error { return f.origin.CheckFocus() }
-func (f *IMEDictationFocus) Close() error      { return f.origin.Close() }
+
+func (f *IMEDictationFocus) CanObserveOriginalCommit() bool {
+	f.origin.mu.Lock()
+	defer f.origin.mu.Unlock()
+	return f.observed != nil
+}
+
+// ObserveOriginalCommit only reads the editor bound before the slot took the
+// keyboard. A replacement at the original selection with an unchanged hardware
+// input count is evidence that the editor already received the text.
+func (f *IMEDictationFocus) ObserveOriginalCommit() string {
+	f.origin.mu.Lock()
+	defer f.origin.mu.Unlock()
+	if f.origin.closed || f.observed == nil {
+		return ""
+	}
+	field := f.observed
+	current, input, read := readIMEOriginalEditor(field.editor)
+	if !read || input != field.anchorInput {
+		return ""
+	}
+	field.current = current
+	return field.anchoredInsertion()
+}
+
+func readIMEOriginalEditor(editor relayEditor) (relayDocument, relayInput, bool) {
+	focus, ok := editor.(interface{ stillFocused() bool })
+	if !ok || !focus.stillFocused() {
+		return relayDocument{}, relayInput{}, false
+	}
+	if keys, ok := editor.(interface{ userKeyHeld() bool }); ok && keys.userKeyHeld() {
+		return relayDocument{}, relayInput{}, false
+	}
+	input := readRelayInput(editor)
+	doc, err := editor.read()
+	read := err == nil && !doc.composing && !doc.unreadableValue && !doc.unreadableSelection &&
+		focus.stillFocused() && input.known && input == readRelayInput(editor)
+	return doc, input, read
+}
+
+// BindCommitFocus snapshots only the identity and selection of the external
+// editor at a native post-release segment. Keep the original editor separately
+// for late-write detection. No delivery lease or clipboard is acquired here.
+func (f *IMEDictationFocus) BindCommitFocus() error {
+	origin := f.origin
+	origin.mu.Lock()
+	defer origin.mu.Unlock()
+	if origin.closed || origin.submitted {
+		return ErrNoInsertionTarget
+	}
+	_ = f.commit.Close()
+	f.commit, f.bindFailed = nil, true
+	saved := origin.snapshot
+	target, err := captureRequestWithContext(context.Background(), origin.native, captureRequest{
+		pid: saved.processID, axTimeout: saved.axTimeout, focusOnly: true, ownedText: true,
+	})
+	if err != nil {
+		return err
+	}
+	next := target.snapshot
+	if !next.imeField || next.processID != saved.processID || next.processStart == 0 || next.processStart != saved.processStart || next.window == 0 {
+		_ = target.Close()
+		return ErrTargetChanged
+	}
+	f.commit, f.bindFailed = target, false
+	return nil
+}
+
+func (f *IMEDictationFocus) Close() error {
+	f.origin.mu.Lock()
+	_ = f.commit.Close()
+	f.commit = nil
+	if f.observed != nil {
+		f.observed.editor.close()
+		f.observed = nil
+	}
+	f.origin.mu.Unlock()
+	return f.origin.Close()
+}
+
+// HasFieldIdentity reports whether capture identified an editable element.
+func (f *IMEDictationFocus) HasFieldIdentity() bool {
+	f.origin.mu.Lock()
+	defer f.origin.mu.Unlock()
+	return !f.origin.closed && f.origin.snapshot.imeField
+}
 
 func (f *IMEDictationFocus) InsertFinal(text string, keep bool, allowed func() bool) (bool, error) {
 	origin := f.origin
@@ -47,12 +146,18 @@ func (f *IMEDictationFocus) InsertFinal(text string, keep bool, allowed func() b
 		return false, ErrNoInsertionTarget
 	}
 	origin.submitted = true
+	if f.bindFailed {
+		return false, ErrTargetChanged
+	}
 	saved := origin.snapshot
+	if f.commit != nil {
+		saved = f.commit.snapshot
+	}
 	if err := origin.native.checkFocus(saved); err != nil {
 		return false, err
 	}
 	// Bind the short delivery lease after the slot is closed, then match the
-	// new snapshot against the process, window, field and selection at key-down.
+	// new snapshot against the last bound process, window, field and selection.
 	dest, err := captureRequestWithContext(context.Background(), origin.native, captureRequest{
 		pid: saved.processID, axTimeout: saved.axTimeout, finalDelivery: true, ownedText: true,
 	})

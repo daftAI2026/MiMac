@@ -423,6 +423,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 		if err != nil {
 			return snapshot{}, err
 		}
+		state.imeField = hasIMECaptureField(api, state)
 	}
 
 	if (state.unicodeText || state.pasteText) && !api.preflightPostEvent() {
