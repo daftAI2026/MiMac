@@ -43,7 +43,9 @@ flowchart TD
     checkAX -->|已发送但无法确认改变| receipt
     insert -->|其他原生路径完成| cleanup["释放目标；结束投递"]
     imeSlot["本地输入槽完成定稿"] -->|退槽后复核原进程、窗口、元素及可用选区| deliver
-    tokenLease -->|会话关闭| release["共享 handoff 序列化关闭与投递，再退役 token"]
+    tokenLease -->|会话关闭| release["先撤销写入权，序列化关闭与投递"]
+    release -->|释放失败| cleanupOnly["保留原目标供清理重试，不能再次写入"]
+    tokenLease -->|重复确认| previousReceipt["保留首次回执及后续按键的提示"]
     final -->|旧 token 迟到| oldHistory["只结算原 token 的记录；不写入新按键目标"]
     audio -->|桌面输入法自己处理组字| ime["输入法向其文本客户端提交；MiMac 无 provider final"]
     ime -.->|经该编辑器支持| marked["只读标记范围，供本次点阵字幕"]

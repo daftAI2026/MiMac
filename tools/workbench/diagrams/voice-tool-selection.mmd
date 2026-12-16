@@ -28,7 +28,7 @@ flowchart LR
     bundle -->|身份唯一匹配| config["适配器从配置判定能力与快捷键"]
     config --> sequence
     bundle -->|缺失、冲突或读取失败| sequence
-    discover -->|其他适配器| sequence["sequence 检查丢弃过期结果"]
+    discover -->|其他适配器| sequence["仅认领正在执行且序号匹配的发现，先结束忙碌再通知宿主"]
     sequence --> snapshots["Ready 快照提供已验证动作"]
     snapshots --> selected["仅 Current 工具提供当前语音映射预设"]
     snapshots --> mappingMenu["语音键下拉列出已配置型号与来源、<br/>已就绪模型、Apple 和输入法<br/>复用插件品牌图标和原生勾选"]
