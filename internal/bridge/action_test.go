@@ -3,6 +3,8 @@ package bridge
 import (
 	"reflect"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func actionTestPlan(t *testing.T, scope ActionScope, trigger ActionTrigger, request, release TargetRequest, keys ...Key) ActionPlan {
@@ -17,9 +19,7 @@ func actionTestPlan(t *testing.T, scope ActionScope, trigger ActionTrigger, requ
 		Request:        request,
 		ReleaseRequest: release,
 	}, keys...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return plan
 }
 
@@ -31,14 +31,10 @@ func actionTestReadyCore(t *testing.T, initial Binding) (*Core, Device) {
 	} else {
 		var err error
 		core, err = NewCore(initial)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 	}
 	device, err := NewDevice("action-remote", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := core.Step(DeviceConnected(device)); err != nil {
 		t.Fatal(err)
 	}
@@ -54,18 +50,14 @@ func actionTestReadyCore(t *testing.T, initial Binding) (*Core, Device) {
 func actionTestPress(t *testing.T, device Device, button string, id uint64) PressToken {
 	t.Helper()
 	press, err := NewPressToken(device, button, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return press
 }
 
 func actionTestStep(t *testing.T, core *Core, event Event) []Effect {
 	t.Helper()
 	effects, err := core.Step(event)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return effects
 }
 
@@ -118,9 +110,7 @@ func TestNewActionPlanFreezesSpecAndKeys(t *testing.T) {
 		Scope: ActionGlobal, Trigger: ActionTap, Request: RequestToggle, ReleaseRequest: RequestNone,
 	}
 	plan, err := NewActionPlan(spec, keys...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	keys[0] = "changed-input"
 	spec.ToolID = "changed-spec"
 	if got, want := plan.Spec(), (ActionSpec{
@@ -317,9 +307,7 @@ func TestActionHoldIsBlockedByAnyExistingKeyLease(t *testing.T) {
 
 func TestActionLeaseBlocksFollowingOrdinaryAndVoiceBegins(t *testing.T) {
 	binding, err := NewBinding(PolicyExactEdge, "voice-key")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	core, device := actionTestReadyCore(t, binding)
 	action := actionTestPress(t, device, "hold", 1)
 	begin := actionTestStep(t, core, TargetActionBegan(action, actionTestPlan(t, ActionGlobal, ActionHold, RequestStart, RequestFinish, "command")))
@@ -466,9 +454,7 @@ func TestActionDisconnectReleasesHeldKeysWithoutFinishingTarget(t *testing.T) {
 
 func TestActionRespectsActiveVoiceToggleChord(t *testing.T) {
 	binding, err := NewBinding(PolicyToggle, "ctrl", "space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	core, device := actionTestReadyCore(t, binding)
 	voice := actionTestPress(t, device, "voice", 1)
 	voiceBegin := actionTestStep(t, core, VoiceBegan(voice))

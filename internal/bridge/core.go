@@ -1250,13 +1250,25 @@ func (c *Core) matchesCurrentDevice(press PressToken) bool {
 }
 
 func intersects(left, right []Key) bool {
-	set := make(map[Key]struct{}, len(left))
-	for _, key := range left {
-		set[key] = struct{}{}
+	// Chords used for routing are normally tiny; avoid map setup on that hot
+	// path while keeping linear behavior for unusually large caller sequences.
+	if len(left) > 0 && len(right) > 64/len(left) {
+		set := make(map[Key]struct{}, len(left))
+		for _, key := range left {
+			set[key] = struct{}{}
+		}
+		for _, key := range right {
+			if _, exists := set[key]; exists {
+				return true
+			}
+		}
+		return false
 	}
-	for _, key := range right {
-		if _, exists := set[key]; exists {
-			return true
+	for _, a := range left {
+		for _, b := range right {
+			if a == b {
+				return true
+			}
 		}
 	}
 	return false
@@ -1317,7 +1329,6 @@ func (c *Core) Snapshot() Snapshot {
 		OutputFailureID: c.state.outputFailureID,
 		Adopted:         c.state.adopted.clone(),
 		HasPending:      c.state.hasPending,
-		Pending:         c.state.pending.clone(),
 		HasSession:      c.state.session != nil,
 	}
 	if c.state.hasDevice {
