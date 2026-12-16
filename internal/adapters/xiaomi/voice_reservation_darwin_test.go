@@ -9,18 +9,16 @@ import (
 	"runtime"
 	"syscall"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestVoiceReservationRefusesAnAlreadyOwnedRecoveryFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "recovery.plist")
 	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
 	// Rejection must occur before resolving this invalid native device ID.
 	owner, err := reserveVoiceKey(0, path)
 	if owner != nil || !errors.Is(err, ErrVoiceMappingSnapshotPending) {
@@ -39,30 +37,22 @@ func TestVoiceReservationNativeRoundTrip(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	devices, err := DiscoverHID()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(devices) != 1 || !devices[0].KnownReportLayout {
 		t.Fatalf("need one verified Xiaomi device, got %d", len(devices))
 	}
 	port, err := openVoiceMappingPort(devices[0].RegistryID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer port.Close()
 	original, err := port.Read()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Logf("raw_registry=%d event_service_registry=%d original_entries=%d", devices[0].RegistryID, port.RegistryID(), len(original))
 	if mode == "read" {
 		return
 	}
 	// Keep a failed restore record outside t.TempDir, which deletes evidence.
 	dir, err := os.MkdirTemp("", "mimac-voice-recovery-")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	path := filepath.Join(dir, "mapping.plist")
 	reservation, err := reserveVoiceKey(devices[0].RegistryID, path)
 	if reservation != nil {
@@ -76,9 +66,7 @@ func TestVoiceReservationNativeRoundTrip(t *testing.T) {
 		t.Fatalf("reserve, recovery path %s: %v", path, err)
 	}
 	current, err := port.Read()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	want, _, err := installVoiceMapping(original)
 	if err != nil || !voiceMappingEntriesEqual(current, want) {
 		t.Fatalf("native write readback mismatch: %v", err)
@@ -93,8 +81,6 @@ func TestVoiceReservationNativeRoundTrip(t *testing.T) {
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("recovery record not cleared: %v", err)
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.RemoveAll(dir))
 	t.Log("mapping restored and recovery snapshot cleared")
 }

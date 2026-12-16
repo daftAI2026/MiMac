@@ -4,9 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
@@ -89,9 +90,6 @@ func (l *voiceMappingLease) acquire() error {
 	}
 	baseline := cloneVoiceMappingEntries(read)
 	sources := l.managedSources()
-	if err := validateVoiceMappingSources(sources); err != nil {
-		return err
-	}
 	desired, ownedBySource, err := installVoiceMappings(baseline, sources)
 	if err != nil {
 		return err
@@ -109,8 +107,8 @@ func (l *voiceMappingLease) acquire() error {
 	// Keep the original in memory as soon as its durable snapshot exists. Any
 	// later error must be recoverable through release, never through a new read
 	// that could replace the baseline.
-	l.baseline = cloneVoiceMappingEntries(baseline)
-	l.ownedBySource = cloneVoiceMappingEntriesBySource(ownedBySource)
+	l.baseline = baseline
+	l.ownedBySource = ownedBySource
 
 	beforeWrite, err := l.port.Read()
 	if err != nil {
@@ -150,11 +148,11 @@ func (l *voiceMappingLease) rememberSnapshotAfterSaveError(registryID uint64, ba
 	}
 	snapshotSources, err := snapshot.managedSources()
 	if err != nil || snapshot.RegistryID != registryID || snapshot.BootID != reader.currentBootID() ||
-		!voiceMappingSourcesEqual(snapshotSources, sources) || !voiceMappingEntriesEqual(snapshot.Original, baseline) {
+		!slices.Equal(snapshotSources, sources) || !voiceMappingEntriesEqual(snapshot.Original, baseline) {
 		return
 	}
-	l.baseline = cloneVoiceMappingEntries(baseline)
-	l.ownedBySource = cloneVoiceMappingEntriesBySource(owned)
+	l.baseline = baseline
+	l.ownedBySource = owned
 }
 
 func saveVoiceMappingSnapshot(store voiceMappingSnapshotStore, registryID uint64, sources []uint64, original []voiceMappingEntry) error {
@@ -172,18 +170,6 @@ func (l *voiceMappingLease) managedSources() []uint64 {
 		return []uint64{voiceMappingSource}
 	}
 	return append([]uint64(nil), l.sources...)
-}
-
-func voiceMappingSourcesEqual(left, right []uint64) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
 }
 
 func (l *voiceMappingLease) release() error {
@@ -238,12 +224,6 @@ func installVoiceMapping(baseline []voiceMappingEntry) ([]voiceMappingEntry, voi
 	return desired, cloneVoiceMappingEntry(owned[voiceMappingSource]), nil
 }
 
-func restoreVoiceMapping(current, baseline []voiceMappingEntry, owned voiceMappingEntry) ([]voiceMappingEntry, error) {
-	return restoreVoiceMappings(current, baseline, []uint64{voiceMappingSource}, map[uint64]voiceMappingEntry{
-		voiceMappingSource: cloneVoiceMappingEntry(owned),
-	})
-}
-
 func installVoiceMappings(baseline []voiceMappingEntry, sources []uint64) ([]voiceMappingEntry, map[uint64]voiceMappingEntry, error) {
 	if err := validateVoiceMappingSources(sources); err != nil {
 		return nil, nil, err
@@ -265,15 +245,14 @@ func installVoiceMappings(baseline []voiceMappingEntry, sources []uint64) ([]voi
 				voiceMappingDestinationKey: voiceMappingNoEvent,
 			}
 			owned[source] = cloneVoiceMappingEntry(entry)
-			desired = append(desired, cloneVoiceMappingEntry(entry))
+			desired = append(desired, entry)
 			continue
 		}
 
 		index := matches[0]
-		entry := cloneVoiceMappingEntry(baseline[index])
+		entry := desired[index]
 		if destination, ok := voiceMappingInteger(entry[voiceMappingDestinationKey]); !ok || destination != voiceMappingNoEvent {
 			entry[voiceMappingDestinationKey] = voiceMappingNoEvent
-			desired[index] = cloneVoiceMappingEntry(entry)
 		}
 		owned[source] = cloneVoiceMappingEntry(entry)
 	}
@@ -295,12 +274,9 @@ func restoreVoiceMappings(current, baseline []voiceMappingEntry, sources []uint6
 	if err != nil {
 		return nil, err
 	}
-	type restoreOperation struct {
-		source   uint64
-		baseline voiceMappingEntry
-		remove   bool
-	}
-	operations := make([]restoreOperation, 0, len(sources))
+	// Work in the original index space. External entries keep their exact
+	// relative order even when several owned entries disappear.
+	replace := make(map[int]voiceMappingEntry, len(sources))
 	for _, source := range sources {
 		currentMatches := currentIndexes[source]
 		baselineMatches := baselineIndexes[source]
@@ -319,70 +295,40 @@ func restoreVoiceMappings(current, baseline []voiceMappingEntry, sources []uint6
 		if len(currentMatches) != 1 || !voiceMappingEntryEqual(current[currentMatches[0]], owned[source]) {
 			return nil, ErrVoiceMappingOwnership
 		}
-		operation := restoreOperation{source: source, remove: len(baselineMatches) == 0}
+		var original voiceMappingEntry // nil removes a newly inserted mapping
 		if len(baselineMatches) != 0 {
-			operation.baseline = cloneVoiceMappingEntry(baseline[baselineMatches[0]])
+			original = baseline[baselineMatches[0]]
 		}
-		operations = append(operations, operation)
+		replace[currentMatches[0]] = original
 	}
-
-	result := cloneVoiceMappingEntries(current)
-	for _, operation := range operations {
-		index := -1
-		for i, entry := range result {
-			source, present, sourceErr := voiceMappingSourceOf(entry)
-			if sourceErr != nil {
-				return nil, sourceErr
+	result := make([]voiceMappingEntry, 0, len(current))
+	for index, entry := range current {
+		if original, changed := replace[index]; changed {
+			if original == nil {
+				continue
 			}
-			if present && source == operation.source {
-				index = i
-				break
-			}
+			entry = original
 		}
-		if index < 0 {
-			return nil, ErrVoiceMappingOwnership
-		}
-		if operation.remove {
-			result = append(result[:index], result[index+1:]...)
-		} else {
-			result[index] = cloneVoiceMappingEntry(operation.baseline)
-		}
+		result = append(result, cloneVoiceMappingEntry(entry))
 	}
 	return result, nil
 }
 
 func mappingIndexesForSources(entries []voiceMappingEntry, sources []uint64) (map[uint64][]int, error) {
-	requested := make(map[uint64]struct{}, len(sources))
-	for _, source := range sources {
-		requested[source] = struct{}{}
-	}
 	indexes := make(map[uint64][]int, len(sources))
+	for _, source := range sources {
+		indexes[source] = nil
+	}
 	for i, entry := range entries {
 		source, present, err := voiceMappingSourceOf(entry)
 		if err != nil {
 			return nil, err
 		}
-		if _, ok := requested[source]; present && ok {
+		if _, ok := indexes[source]; present && ok {
 			indexes[source] = append(indexes[source], i)
 		}
 	}
 	return indexes, nil
-}
-
-func findVoiceMapping(entries []voiceMappingEntry) ([]voiceMappingEntry, int, error) {
-	indexes, err := mappingIndexesForSources(entries, []uint64{voiceMappingSource})
-	if err != nil {
-		return nil, -1, err
-	}
-	matches := indexes[voiceMappingSource]
-	found := make([]voiceMappingEntry, 0, len(matches))
-	for _, index := range matches {
-		found = append(found, cloneVoiceMappingEntry(entries[index]))
-	}
-	if len(matches) == 0 {
-		return found, -1, nil
-	}
-	return found, matches[0], nil
 }
 
 func voiceMappingSourceOf(entry voiceMappingEntry) (uint64, bool, error) {
@@ -397,40 +343,57 @@ func voiceMappingSourceOf(entry voiceMappingEntry) (uint64, bool, error) {
 	return source, true, nil
 }
 
+// Only the compiled RC003 profile is immutable. Never cache the live
+// service, its mapping properties, the chosen keys or a recovery snapshot.
+type mappingCatalog struct {
+	buttons map[string]uint64
+	sources map[uint64]bool
+}
+
+var profileMappings = sync.OnceValues(func() (mappingCatalog, error) {
+	p, err := DeviceProfile()
+	if err != nil {
+		return mappingCatalog{}, err
+	}
+	c := mappingCatalog{make(map[string]uint64, len(p.Buttons)), make(map[uint64]bool, len(p.Buttons))}
+	for _, button := range p.Buttons {
+		source, err := hidUsageSource(button.ID)
+		if err != nil {
+			return mappingCatalog{}, err
+		}
+		if c.sources[source] {
+			return mappingCatalog{}, ErrVoiceMappingDuplicateSource
+		}
+		c.buttons[button.ID], c.sources[source] = source, true
+	}
+	if c.buttons[VoiceButtonID] != voiceMappingSource {
+		return mappingCatalog{}, ErrVoiceMappingVoiceButton
+	}
+	return c, nil
+})
+
 func voiceMappingSourcesForButtonIDs(buttonIDs []string) ([]uint64, error) {
-	profile, err := DeviceProfile()
+	c, err := profileMappings()
 	if err != nil {
 		return nil, err
 	}
-	sources := map[uint64]struct{}{voiceMappingSource: {}}
-	seenButtons := make(map[string]struct{}, len(buttonIDs))
-	for _, buttonID := range buttonIDs {
-		if buttonID == VoiceButtonID {
+	sources := make([]uint64, 1, min(len(buttonIDs), len(c.buttons))+1)
+	sources[0] = voiceMappingSource
+	for _, id := range buttonIDs {
+		if id == VoiceButtonID {
 			return nil, ErrVoiceMappingVoiceButton
 		}
-		if _, exists := seenButtons[buttonID]; exists {
-			return nil, ErrVoiceMappingDuplicateSource
-		}
-		seenButtons[buttonID] = struct{}{}
-		button, ok := profile.Button(buttonID)
+		source, ok := c.buttons[id]
 		if !ok {
-			return nil, fmt.Errorf("%w: %q", ErrVoiceMappingUnknownButton, buttonID)
+			return nil, fmt.Errorf("%w: %q", ErrVoiceMappingUnknownButton, id)
 		}
-		source, err := hidUsageSource(button.ID)
-		if err != nil {
-			return nil, err
-		}
-		if _, exists := sources[source]; exists {
+		if slices.Contains(sources, source) {
 			return nil, ErrVoiceMappingDuplicateSource
 		}
-		sources[source] = struct{}{}
+		sources = append(sources, source)
 	}
-	result := make([]uint64, 0, len(sources))
-	for source := range sources {
-		result = append(result, source)
-	}
-	sort.Slice(result, func(i, j int) bool { return result[i] < result[j] })
-	return result, nil
+	slices.Sort(sources)
+	return sources, nil
 }
 
 func hidUsageSource(buttonID string) (uint64, error) {
@@ -453,22 +416,14 @@ func validateVoiceMappingSources(sources []uint64) error {
 	if len(sources) == 0 {
 		return ErrVoiceMappingInvalidEntry
 	}
-	profile, err := DeviceProfile()
+	c, err := profileMappings()
 	if err != nil {
 		return err
-	}
-	known := make(map[uint64]struct{}, len(profile.Buttons))
-	for _, button := range profile.Buttons {
-		source, err := hidUsageSource(button.ID)
-		if err != nil {
-			return err
-		}
-		known[source] = struct{}{}
 	}
 	previous := uint64(0)
 	containsVoice := false
 	for index, source := range sources {
-		if _, ok := known[source]; !ok {
+		if !c.sources[source] {
 			return fmt.Errorf("%w: source %#x", ErrVoiceMappingUnknownButton, source)
 		}
 		if index != 0 && source <= previous {
@@ -589,17 +544,6 @@ func cloneVoiceMappingEntry(entry voiceMappingEntry) voiceMappingEntry {
 		return nil
 	}
 	return cloneMappingValue(reflect.ValueOf(entry)).Interface().(voiceMappingEntry)
-}
-
-func cloneVoiceMappingEntriesBySource(entries map[uint64]voiceMappingEntry) map[uint64]voiceMappingEntry {
-	if entries == nil {
-		return nil
-	}
-	clone := make(map[uint64]voiceMappingEntry, len(entries))
-	for source, entry := range entries {
-		clone[source] = cloneVoiceMappingEntry(entry)
-	}
-	return clone
 }
 
 func cloneMappingValue(value reflect.Value) reflect.Value {

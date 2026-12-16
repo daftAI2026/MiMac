@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 const (
@@ -54,12 +56,10 @@ func TestVoiceMappingV2SnapshotRejectsInvalidSourceSets(t *testing.T) {
 			}
 			// Write a raw v2 record to exercise validation on recovery, even
 			// though the production writer rejects these source sets up front.
-			if err := store.save(voiceMappingSnapshot{
+			testutil.NoError(t, store.save(voiceMappingSnapshot{
 				Version: 2, RegistryID: 42, Sources: test.sources,
 				Original: []voiceMappingEntry{},
-			}); err != nil {
-				t.Fatalf("write invalid v2 fixture: %v", err)
-			}
+			}), "write invalid v2 fixture")
 			if _, err := store.Load(); err == nil {
 				t.Fatalf("Load accepted invalid v2 sources %#v", test.sources)
 			}
@@ -69,16 +69,12 @@ func TestVoiceMappingV2SnapshotRejectsInvalidSourceSets(t *testing.T) {
 
 func TestVoiceKeyReservationCloseWithMultiKeyConflictDoesNotPartiallyRestore(t *testing.T) {
 	reservation, port, snapshots, unlocks := newUpdateTestReservation(t, multiKeyBaseline())
-	if err := updateReservationKeys(t, reservation, multiKeyButtonIDs); err != nil {
-		t.Fatalf("UpdateKeys(Up, Down): %v", err)
-	}
+	testutil.NoError(t, updateReservationKeys(t, reservation, multiKeyButtonIDs), "UpdateKeys(Up, Down)")
 
 	// Simulate an external edit to only Down while F5 and Up are still owned.
 	for _, entry := range port.entries {
 		source, present, err := voiceMappingSourceOf(entry)
-		if err != nil {
-			t.Fatalf("read mapping source: %v", err)
-		}
+		testutil.NoError(t, err, "read mapping source")
 		if present && source == multiKeyDownSource {
 			entry[voiceMappingDestinationKey] = uint64(0x0000000700000042)
 			entry["ExternalEdit"] = true
@@ -119,19 +115,13 @@ func TestVoiceKeyReservationMultiKeyServiceGoneValidatesSnapshotSources(t *testi
 			}, gone: true}
 			snapshots := &fakeVoiceMappingSnapshots{}
 			lease := newVoiceMappingLease(port, snapshots)
-			if err := lease.acquire(); err != nil {
-				t.Fatalf("acquire F5 lease: %v", err)
-			}
+			testutil.NoError(t, lease.acquire(), "acquire F5 lease")
 			reservation := &VoiceKeyReservation{lease: lease, port: port}
 			unlocks := 0
 			reservation.unlock = func() error { unlocks++; return nil }
-			if err := reservation.UpdateKeys(multiKeyButtonIDs); err != nil {
-				t.Fatalf("UpdateKeys(Up, Down): %v", err)
-			}
+			testutil.NoError(t, reservation.UpdateKeys(multiKeyButtonIDs), "UpdateKeys(Up, Down)")
 			wantSources, err := voiceMappingSourcesForButtonIDs(multiKeyButtonIDs)
-			if err != nil {
-				t.Fatalf("resolve expected sources: %v", err)
-			}
+			testutil.NoError(t, err, "resolve expected sources")
 			if !reflect.DeepEqual(snapshots.sources, wantSources) {
 				t.Fatalf("saved sources = %#v, want %#v", snapshots.sources, wantSources)
 			}
@@ -152,9 +142,7 @@ func TestVoiceKeyReservationMultiKeyServiceGoneValidatesSnapshotSources(t *testi
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("Close() with matching source snapshot: %v", err)
-			}
+			testutil.NoError(t, err, "Close() with matching source snapshot")
 			if snapshots.pending || snapshots.clears != clearsBeforeClose+1 || port.closes != 1 || unlocks != 1 {
 				t.Fatalf("matching-source cleanup: pending=%t clears=%d closes=%d unlocks=%d",
 					snapshots.pending, snapshots.clears, port.closes, unlocks)
@@ -165,16 +153,12 @@ func TestVoiceKeyReservationMultiKeyServiceGoneValidatesSnapshotSources(t *testi
 
 func TestVoiceKeyReservationUpdateKeysSameSetDoesNotWriteAgain(t *testing.T) {
 	reservation, port, snapshots, _ := newUpdateTestReservation(t, multiKeyBaseline())
-	if err := updateReservationKeys(t, reservation, multiKeyButtonIDs); err != nil {
-		t.Fatalf("UpdateKeys(Up, Down): %v", err)
-	}
+	testutil.NoError(t, updateReservationKeys(t, reservation, multiKeyButtonIDs), "UpdateKeys(Up, Down)")
 	writes := port.writeCalls
 	saves := snapshots.saves
 	clears := snapshots.clears
 
-	if err := updateReservationKeys(t, reservation, []string{"hid:0007:0051", "hid:0007:0052"}); err != nil {
-		t.Fatalf("UpdateKeys(Down, Up): %v", err)
-	}
+	testutil.NoError(t, updateReservationKeys(t, reservation, []string{"hid:0007:0051", "hid:0007:0052"}), "UpdateKeys(Down, Up)")
 	if port.writeCalls != writes || snapshots.saves != saves || snapshots.clears != clears {
 		t.Fatalf("same-set update repeated lease work: writes %d->%d saves %d->%d clears %d->%d",
 			writes, port.writeCalls, saves, snapshots.saves, clears, snapshots.clears)
@@ -183,9 +167,7 @@ func TestVoiceKeyReservationUpdateKeysSameSetDoesNotWriteAgain(t *testing.T) {
 
 func TestVoiceKeyReservationUpdateKeysSameSetDetectsExternalChange(t *testing.T) {
 	reservation, port, snapshots, _ := newUpdateTestReservation(t, multiKeyBaseline())
-	if err := reservation.UpdateKeys(multiKeyButtonIDs); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, reservation.UpdateKeys(multiKeyButtonIDs))
 	for _, entry := range port.entries {
 		source, _, _ := voiceMappingSourceOf(entry)
 		if source == multiKeyUpSource {
@@ -238,9 +220,7 @@ func TestVoiceMappingLeaseRetainsOwnerWhenCommittedSnapshotSaveReturnsError(t *t
 
 	// An owner retained from the committed record can safely clear it on retry;
 	// without that owner release would stop at ErrVoiceMappingSnapshotPending.
-	if err := lease.release(); err != nil {
-		t.Fatalf("release retained owner: %v", err)
-	}
+	testutil.NoError(t, lease.release(), "release retained owner")
 	if snapshots.HasPending() || snapshots.clears != 1 {
 		t.Fatalf("retry did not clear committed snapshot: pending=%t clears=%d", snapshots.HasPending(), snapshots.clears)
 	}
