@@ -5,6 +5,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 type stalledPollProbe struct {
@@ -35,12 +37,8 @@ func TestCreatedNoticeCanWriteWhilePollClassificationIsInFlight(t *testing.T) {
 	p := &stalledPollProbe{newVisibilityTestProbe(), make(chan struct{}), make(chan struct{})}
 	defer close(p.resumePoll)
 	baseline, err := CaptureFocusProtectedBaseline(visibilityTestPID, func() error { return nil }, p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := baseline.PrepareObservation(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, baseline.PrepareObservation())
 	p.putWindow(visibilityTestWindowRecord(true), true)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -66,9 +64,7 @@ func TestCreatedNoticeCanWriteWhilePollClassificationIsInFlight(t *testing.T) {
 		if lease == nil {
 			t.Fatal("creation notice did not acquire the lease")
 		}
-		if err := lease.Restore(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, lease.Restore(context.Background()))
 	case <-time.After(time.Second):
 		t.Fatal("exact creation notice is waiting for the in-flight poll")
 	}
@@ -114,12 +110,8 @@ func (p *hotpathGuardProbe) WatchWindow(pid int32, element uintptr) (WindowEvent
 func TestFirstParkUsesOneVisibilityProofAndWatchesAfterReadback(t *testing.T) {
 	p := &hotpathGuardProbe{visibilityTestProbe: newVisibilityTestProbe()}
 	baseline, err := CaptureFocusProtectedBaseline(visibilityTestPID, func() error { return nil }, p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := baseline.PrepareObservation(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, baseline.PrepareObservation())
 	p.putWindow(visibilityTestWindowRecord(true), true)
 	p.sendApplicationEvent(ApplicationEventWindowCreated)
 	lease, outcome, err := baseline.SuppressWithWindowCreatedPrepaint(context.Background(), visibilityTestEligible,
@@ -171,12 +163,8 @@ func TestRecorderCanUseCreatedElementWhenItBecomesVisibleBeforeWrite(t *testing.
 		t.Run(name, func(t *testing.T) {
 			p := &showingRecorderProbe{&hotpathGuardProbe{visibilityTestProbe: newVisibilityTestProbe()}, competitor}
 			baseline, err := CaptureFocusProtectedBaseline(visibilityTestPID, func() error { return nil }, p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := baseline.PrepareObservation(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
+			testutil.NoError(t, baseline.PrepareObservation())
 			p.putWindow(visibilityTestWindowRecord(false), true)
 			p.windowOnScreenOnIDRead = true
 			p.sendApplicationEvent(ApplicationEventWindowCreated)
@@ -227,9 +215,7 @@ func (p *reanchoredRecorderProbe) WatchWindow(pid int32, element uintptr) (Windo
 func TestPositionLeaseReparksAnEarlyReanchorBeforeRegisteringObserver(t *testing.T) {
 	p := &reanchoredRecorderProbe{newVisibilityTestProbe(), make(chan Point, 1)}
 	baseline, err := CaptureFocusProtectedBaseline(visibilityTestPID, func() error { return nil }, p)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	window := visibilityTestWindowRecord(true)
 	p.putWindow(window, true)
 	lease, _, err := baseline.SuppressOnWindowCreated(context.Background(), visibilityTestEligible,
@@ -241,9 +227,7 @@ func TestPositionLeaseReparksAnEarlyReanchorBeforeRegisteringObserver(t *testing
 	if err != nil || parked == window.Position {
 		t.Fatalf("initial position = %+v, err=%v", parked, err)
 	}
-	if err := p.SetPosition(window.Element, window.Position); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, p.SetPosition(window.Element, window.Position))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -261,9 +245,7 @@ func TestPositionLeaseReparksAnEarlyReanchorBeforeRegisteringObserver(t *testing
 		t.Error("window observer was not registered")
 	}
 	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, <-done)
 }
 
 type prepaintFocusTestProbe struct {
@@ -305,9 +287,7 @@ func TestExactOffscreenNoticeCanParkBeforeApplicationWindowEnumeration(t *testin
 				front:             tc.front,
 			}
 			b, err := CaptureFocusProtectedBaseline(visibilityTestPID, func() error { return nil }, p)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			window := visibilityTestWindowRecord(tc.shown)
 			window.geometryReadAt = time.Now()
 			p.putWindow(window, true)
@@ -336,9 +316,7 @@ func TestVisibilityAndPositionClaimsExcludeEachOtherUntilRestore(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := newVisibilityTestProbe()
 			b := captureVisibilityTestBaseline(t, p)
-			if err := b.PrepareObservation(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, b.PrepareObservation())
 			w := visibilityTestWindowRecord(!prepaint)
 			p.putWindow(w, true)
 			if prepaint {
@@ -354,9 +332,7 @@ func TestVisibilityAndPositionClaimsExcludeEachOtherUntilRestore(t *testing.T) {
 				releaseWindow(w.OwnerPID, w.ID)
 				t.Fatal("position lease could claim the hidden window")
 			}
-			if err := lease.Restore(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, lease.Restore(context.Background()))
 			if !claimWindow(w.OwnerPID, w.ID) {
 				t.Fatal("visibility restore kept the recorder claimed")
 			}
@@ -373,18 +349,14 @@ func TestEmptyAppConsumesQueuedRecorderBeforeVisibleScan(t *testing.T) {
 		p := newVisibilityTestProbe()
 		p.windowReadSignal = make(chan struct{}, 4)
 		b := captureVisibilityTestBaseline(t, p)
-		if err := b.PrepareObservation(); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, b.PrepareObservation())
 		p.putWindow(visibilityTestWindowRecord(visible), true)
 		p.sendApplicationEvent(ApplicationEventWindowCreated)
 		lease, outcome, err := b.SuppressWithWindowCreatedPrepaint(context.Background(), visibilityTestEligible, visibilityTestEligible, time.Second, time.Hour)
 		if err != nil || lease == nil {
 			t.Fatalf("visible=%t: outcome=%s err=%v", visible, outcome, err)
 		}
-		if err := lease.Restore(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, lease.Restore(context.Background()))
 		if reads := len(p.windowReadSignal); reads != 0 {
 			t.Errorf("visible=%t: %d redundant scans before queued notice, outcome=%s", visible, reads, outcome)
 		}
@@ -437,12 +409,8 @@ func TestFirstWriteTimingTracksQueuedNoticeAcrossRecorderPaths(t *testing.T) {
 				if path == "position" {
 					want = "position"
 					b, err := CaptureFocusProtectedBaseline(visibilityTestPID, check, p)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := b.PrepareObservation(); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, err)
+					testutil.NoError(t, b.PrepareObservation())
 					notify()
 					lease, _, err := b.SuppressOnWindowCreatedWithRetry(ctx, visibilityTestEligible, visibilityTestEligible, func(Window) bool { return false }, time.Second, time.Hour)
 					if err != nil || lease == nil {
@@ -451,12 +419,8 @@ func TestFirstWriteTimingTracksQueuedNoticeAcrossRecorderPaths(t *testing.T) {
 					defer lease.Restore(ctx)
 				} else {
 					b, err := CaptureHiddenBaseline(visibilityTestPID, check, p)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := b.PrepareObservation(); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, err)
+					testutil.NoError(t, b.PrepareObservation())
 					notify()
 					p.showOnFirstHide = path == "hidden retry"
 					if path == "empty app position" {

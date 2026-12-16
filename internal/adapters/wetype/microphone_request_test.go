@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -24,13 +25,9 @@ func TestNewMicrophoneSelectionRequestEncodesType66Payload(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request, err := NewMicrophoneSelectionRequest(test.uid)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			decoded, err := base64.StdEncoding.DecodeString(request.NotificationObject())
-			if err != nil {
-				t.Fatalf("decode Base64 object: %v", err)
-			}
+			testutil.NoError(t, err, "decode Base64 object")
 			if string(decoded) != test.wantPayload {
 				t.Fatalf("payload = %s, want %s", decoded, test.wantPayload)
 			}
@@ -76,9 +73,7 @@ func TestRequestMicrophoneSelectionVerifiesBeforePosting(t *testing.T) {
 			return nil
 		},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Join(calls, ",") != "verify,post" {
 		t.Fatalf("call order = %v, want verify then post", calls)
 	}

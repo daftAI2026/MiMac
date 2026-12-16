@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"howett.net/plist"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 const (
@@ -19,7 +21,6 @@ const (
 
 type fakeControlSettingsTransport struct {
 	mu           sync.Mutex
-	session      *controlSettingsQuerySession
 	subscription *fakeControlSettingsSubscription
 	postIDs      []string
 	onPost       func(*controlSettingsQuerySession)
@@ -35,7 +36,6 @@ type fakeControlSettingsSubscription struct {
 func (fake *fakeControlSettingsTransport) subscribe(session *controlSettingsQuerySession) (controlSettingsSubscription, error) {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	fake.session = session
 	fake.subscription = &fakeControlSettingsSubscription{}
 	return fake.subscription, fake.subscribeErr
 }
@@ -62,12 +62,6 @@ func (subscription *fakeControlSettingsSubscription) release() {
 	subscription.mu.Lock()
 	subscription.closed = append(subscription.closed, "release")
 	subscription.mu.Unlock()
-}
-
-func (fake *fakeControlSettingsTransport) currentSession() *controlSettingsQuerySession {
-	fake.mu.Lock()
-	defer fake.mu.Unlock()
-	return fake.session
 }
 
 func (fake *fakeControlSettingsTransport) currentSubscription() *fakeControlSettingsSubscription {
@@ -100,9 +94,7 @@ func controlSettingsTestPayload(t *testing.T, status string) []byte {
 		}
 	}
 	data, err := plist.Marshal(root, plist.BinaryFormat)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return data
 }
 
@@ -132,9 +124,7 @@ func boundedControlSettingsContext(t *testing.T) context.Context {
 
 func TestDecodeControlSettingsPayloadStrictSchemaAndUnknownFields(t *testing.T) {
 	got, err := decodeControlSettingsPayload(controlSettingsTestPayload(t, "ok"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !reflect.DeepEqual(got, expectedControlSettings()) {
 		t.Fatalf("decoded settings = %#v, want %#v", got, expectedControlSettings())
 	}
@@ -194,9 +184,7 @@ func TestDecodeControlSettingsPayloadRejectsWrongTypes(t *testing.T) {
 			root := cloneControlSettingsMap(base)
 			test.mutate(root)
 			payload, err := plist.Marshal(root, plist.BinaryFormat)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if _, err := decodeControlSettingsPayload(payload); !errors.Is(err, ErrMalformedControlSettings) {
 				t.Fatalf("decode error = %v, want ErrMalformedControlSettings", err)
 			}
@@ -229,13 +217,9 @@ func cloneControlSettingsValue(value any) any {
 
 func TestNewControlSettingsRequestIDIsCanonicalUUIDv4(t *testing.T) {
 	first, err := newControlSettingsRequestID()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	second, err := newControlSettingsRequestID()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !canonicalUUID(first) || !canonicalUUID(second) || first == second {
 		t.Fatalf("UUIDs = %q and %q, want unique canonical UUIDs", first, second)
 	}
@@ -253,9 +237,7 @@ func TestQueryControlSettingsCorrelatesOneUUIDAndIgnoresUnknownFields(t *testing
 		receiveControlSettingsPayload(session, session.requestID, []byte("duplicate reply ignored"))
 	}
 	got, err := queryControlSettings(boundedControlSettingsContext(t), fake, fixedControlSettingsID(controlSettingsTestID1))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !reflect.DeepEqual(got, expectedControlSettings()) {
 		t.Fatalf("settings = %#v, want %#v", got, expectedControlSettings())
 	}
@@ -363,9 +345,7 @@ func TestQueryControlSettingsSingleFlightAndReopenIgnoreLateReply(t *testing.T) 
 		t.Fatal("late reply from the prior query entered the reopened session")
 	}
 	receiveControlSettingsPayload(secondSession, secondSession.requestID, controlSettingsTestPayload(t, "ok"))
-	if err := <-secondResult; err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, <-secondResult)
 	if !reflect.DeepEqual(fake.postIDs, []string{controlSettingsTestID1, controlSettingsTestID2}) {
 		t.Fatalf("query posts = %#v, want one per sequential query", fake.postIDs)
 	}

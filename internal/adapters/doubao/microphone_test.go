@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -71,9 +73,7 @@ func TestMicrophoneSelectionOptionalStates(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, err := test.candidate.microphoneSelection()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if got.Automatic != test.automatic || got.DeviceUID != test.deviceUID {
 				t.Fatalf("selection = %#v, want Automatic=%v DeviceUID=%q", got, test.automatic, test.deviceUID)
 			}
@@ -82,13 +82,9 @@ func TestMicrophoneSelectionOptionalStates(t *testing.T) {
 					t.Fatalf("SelectedMicrophoneID = %v, want present %q", got.SelectedMicrophoneID, test.selectedMicrophoneID)
 				}
 				encoded, err := json.Marshal(got)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				var fields map[string]json.RawMessage
-				if err := json.Unmarshal(encoded, &fields); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, json.Unmarshal(encoded, &fields))
 				want, _ := json.Marshal(test.selectedMicrophoneID)
 				if raw, ok := fields["selectedMicrophoneId"]; !ok || string(raw) != string(want) {
 					t.Fatalf("serialized selectedMicrophoneId = %s (present %v), want %s", raw, ok, want)
@@ -123,13 +119,9 @@ func TestReadMicrophoneSelectionRequiresVerifiedCRC(t *testing.T) {
 	}})
 	metadataPath := settingsPath + ".crc"
 	metadata, err := os.ReadFile(metadataPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	metadata[0] ^= 0xff
-	if err := os.WriteFile(metadataPath, metadata, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(metadataPath, metadata, 0o600))
 
 	if _, err := ReadMicrophoneSelection(context.Background(), locator); !errors.Is(err, voicetools.ErrUnsupportedFile) {
 		t.Fatalf("bad CRC error = %v, want ErrUnsupportedFile", err)
@@ -140,12 +132,8 @@ func TestReadMicrophoneSelectionRequiresLocatorPath(t *testing.T) {
 	requireDarwin(t)
 	locator, _ := doubaoFixtureLocator(t, bundleIdentifier, fixtureShortVersion, fixtureBuildVersion)
 	wrongPath := filepath.Join(locator.Home, "Library", "Application Support", "DoubaoIme", "UserSettings.plist")
-	if err := os.MkdirAll(filepath.Dir(wrongPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(wrongPath, []byte("not used"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(wrongPath), 0o700))
+	testutil.NoError(t, os.WriteFile(wrongPath, []byte("not used"), 0o600))
 	if _, err := ReadMicrophoneSelection(context.Background(), locator); !errors.Is(err, voicetools.ErrFileMissing) {
 		t.Fatalf("selection without exact MMKV locator file error = %v, want ErrFileMissing", err)
 	}
@@ -185,16 +173,12 @@ func TestReadMicrophoneSelectionDoesNotExposeShortcutFields(t *testing.T) {
 	}})
 
 	got, err := ReadMicrophoneSelection(context.Background(), locator)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got.Automatic || got.DeviceUID != "device.uid" {
 		t.Fatalf("selection = %#v", got)
 	}
 	encoded, err := json.Marshal(got)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(encoded), "SECRET_SHORTCUT_SENTINEL") || strings.Contains(string(encoded), "asrShortcutKeyDisplay") {
 		t.Fatalf("shortcut value escaped the narrow microphone API: %s", encoded)
 	}
@@ -207,4 +191,43 @@ func TestReadMicrophoneSelectionTombstoneMeansAutomatic(t *testing.T) {
 	if got, err := ReadMicrophoneSelection(context.Background(), locator); err != nil || !got.Automatic || got.DeviceUID != "" || got.SelectedMicrophoneID != nil {
 		t.Fatalf("tombstone selection = (%#v, %v), want automatic", got, err)
 	}
+}
+
+// A saved optional ID must survive decoding and restoration. Automatic input
+// has three distinct representations: absent, empty and vendor sentinel.
+func FuzzMicrophoneSelectionRestoration(f *testing.F) {
+	f.Add("", false)
+	for _, id := range []string{"", autoDetectMicrophoneID, "内置输入", " A ", "bad\x00id"} {
+		f.Add(id, true)
+	}
+	f.Fuzz(func(t *testing.T, id string, present bool) {
+		if !utf8.ValidString(id) {
+			return // JSON replaces malformed UTF-8 before the setting is read.
+		}
+		encoded, err := json.Marshal(id)
+		testutil.NoError(t, err)
+		candidate := settingsCandidate{valuePresent: present, values: map[string]json.RawMessage{microphoneSelectionField.name: encoded}}
+		got, err := candidate.microphoneSelection()
+		testutil.NoError(t, err)
+		automatic := !present || id == "" || id == autoDetectMicrophoneID
+		if got.Automatic != automatic || (got.SelectedMicrophoneID != nil) != present ||
+			(automatic && got.DeviceUID != "") || (!automatic && got.DeviceUID != id) {
+			t.Fatalf("id=%q present=%t selection=%+v", id, present, got)
+		}
+		request, err := NewMicrophoneSelectionRequest(got.SelectedMicrophoneID)
+		if present && strings.ContainsRune(id, 0) {
+			if !errors.Is(err, ErrInvalidMicrophoneSelectionRequest) {
+				t.Fatalf("embedded NUL was accepted: %v", err)
+			}
+			return
+		}
+		testutil.NoError(t, err)
+		if present {
+			*got.SelectedMicrophoneID = id + "changed"
+		}
+		value, exists := request.UserInfo()[selectedMicrophoneUserInfoKey]
+		if exists != present || (present && value != id) || (!present && request.UserInfo() != nil) {
+			t.Fatalf("id=%q present=%t restored=%v", id, present, request.UserInfo())
+		}
+	})
 }

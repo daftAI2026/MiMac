@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/adapters/windowlease"
+	"mimac.local/mimac/internal/testutil"
 )
 
 // The fake probe and its legacy-shaped records stay in this test file. Product
@@ -74,9 +75,7 @@ func TestRecordingBarPresentationSuppressesOnlyOneNewSemanticWindow(t *testing.T
 		return nil
 	}
 	baseline, err := captureRecordingBarBaseline(pid, checkIdentity, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	frame := presentationRect{
 		origin: presentationPoint{x: 1420, y: -380},
@@ -112,9 +111,7 @@ func TestRecordingBarPresentationRequiresWindowToBeOnScreen(t *testing.T) {
 	const pid = int32(42)
 	probe := newFakePresentationProbe()
 	baseline, err := captureRecordingBarBaseline(pid, func() error { return nil }, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	offscreen := testRecordingWindow(11, pid, presentationPoint{x: 12, y: 13}, true)
 	offscreen.onScreen = false
 	probe.add(offscreen)
@@ -155,9 +152,7 @@ func TestRecordingBarPresentationExcludesExistingAndAmbiguousWindows(t *testing.
 		t.Run(test.name, func(t *testing.T) {
 			probe := newFakePresentationProbe(test.before...)
 			baseline, err := captureRecordingBarBaseline(pid, func() error { return nil }, probe)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			for _, window := range test.after {
 				probe.add(window)
 			}
@@ -179,18 +174,14 @@ func TestRecordingBarCanParkOnFirstVerifiedObservation(t *testing.T) {
 	const pid = int32(42)
 	probe := newFakePresentationProbe()
 	baseline, err := captureRecordingBarBaseline(pid, func() error { return nil }, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	probe.add(testRecordingWindow(11, pid, presentationPoint{x: 12, y: 13}, true))
 	// No second poll can occur in the discovery window.
 	lease, outcome, err := suppressDoubaoForTest(baseline, context.Background(), 35*time.Millisecond, time.Hour, 0)
 	if err != nil || outcome != OutcomeSuppressed || lease == nil {
 		t.Fatalf("first verified observation: outcome=%v err=%v", outcome, err)
 	}
-	if err := lease.Restore(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, lease.Restore(context.Background()))
 }
 
 func TestRecordingBarPresentationRequiresVerifiedSemanticMarkerAndStructure(t *testing.T) {
@@ -221,9 +212,7 @@ func TestRecordingBarPresentationRequiresVerifiedSemanticMarkerAndStructure(t *t
 			test.mutate(&window)
 			probe := newFakePresentationProbe()
 			baseline, err := captureRecordingBarBaseline(pid, func() error { return nil }, probe)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			probe.add(window)
 			lease, outcome, err := suppressDoubaoForTest(baseline, context.Background(), time.Millisecond, time.Millisecond, 0)
 			if err != nil || outcome != OutcomeUnchanged || lease != nil {
@@ -285,9 +274,7 @@ func TestRecordingBarPresentationRestoreHonorsMoveIdentityAndCancellation(t *tes
 				}
 				return nil
 			}, probe)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			window := testRecordingWindow(11, pid, presentationPoint{x: 110, y: 120}, true)
 			probe.add(window)
 			lease, outcome, err := suppressDoubaoForTest(baseline, context.Background(), time.Second, time.Millisecond, 0)
@@ -317,9 +304,7 @@ func TestRecordingBarPresentationCancellationDoesNotMutateLateWindow(t *testing.
 	const pid = int32(42)
 	probe := newFakePresentationProbe()
 	baseline, err := captureRecordingBarBaseline(pid, func() error { return nil }, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	window := testRecordingWindow(11, pid, presentationPoint{x: 10, y: 20}, true)
 	probe.windowsHook = func() {
 		probe.add(window)
@@ -340,9 +325,7 @@ func TestEndedSessionRestoresOnlyAfterWindowOrdersOut(t *testing.T) {
 	window := testRecordingWindow(12, pid, presentationPoint{x: 40, y: 60}, true)
 	probe := newFakePresentationProbe()
 	baseline, err := captureRecordingBarBaseline(pid, func() error { return nil }, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	probe.add(window)
 	lease, _, err := suppressDoubaoForTest(baseline, context.Background(), time.Second, time.Millisecond, 0)
 	if err != nil || lease == nil {
@@ -374,9 +357,7 @@ func TestDoubaoReparksOnlyTheBoundRecordingBar(t *testing.T) {
 		candidate := testRecordingWindow(10, pid, presentationPoint{x: 2, y: 3}, false)
 		probe := newFakePresentationProbe(candidate)
 		baseline, err := captureRecordingBarBaseline(pid, func() error { return nil }, probe)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		bar := testRecordingWindow(11, pid, presentationPoint{x: 100, y: 200}, true)
 		probe.add(bar)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -404,9 +385,7 @@ func TestDoubaoReparksOnlyTheBoundRecordingBar(t *testing.T) {
 		close(end)
 		select {
 		case err := <-done:
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 		case <-time.After(time.Second):
 			t.Fatal("maintenance did not retire")
 		}
@@ -669,9 +648,7 @@ func TestRecordingBarReclassifiesExactOffscreenWindow(t *testing.T) {
 			events:                       make(chan windowlease.ApplicationNotice, 1),
 		}
 		baseline, err := captureRecordingBarBaselineWithProbe(pid, func() error { return nil }, probe)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		fake.add(bar)
 		probe.Retain(bar.element)
 		probe.events <- windowlease.ApplicationNotice{Event: windowlease.ApplicationEventWindowCreated, Element: bar.element}
@@ -683,9 +660,7 @@ func TestRecordingBarReclassifiesExactOffscreenWindow(t *testing.T) {
 		if probe.exactReads != 2 || fake.counts().writes != 1 {
 			t.Fatalf("exact reads=%d position writes=%d, want 2/1", probe.exactReads, fake.counts().writes)
 		}
-		if err := lease.Restore(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, lease.Restore(context.Background()))
 		if fake.positionOf(bar.element) != bar.position || !probe.closed {
 			t.Fatal("restoration or observer close was missed")
 		}

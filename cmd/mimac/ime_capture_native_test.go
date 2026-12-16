@@ -25,6 +25,7 @@ import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictationhistory"
 	"mimac.local/mimac/internal/platform/runningapp"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type matrixWindowEditor struct {
@@ -48,9 +49,7 @@ func nativeFixtureCommands(t *testing.T) (int, func(*testing.T, string, string) 
 		t.Skip("requires the explicit TextMatrix fixture")
 	}
 	pidFile, err := os.ReadFile(filepath.Join(dir, "pid"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	pid, err := strconv.Atoi(strings.TrimSpace(string(pidFile)))
 	if err != nil || pid <= 0 {
 		t.Fatalf("invalid fixture PID: %q", pidFile)
@@ -58,25 +57,17 @@ func nativeFixtureCommands(t *testing.T) (int, func(*testing.T, string, string) 
 
 	var result fixtureResult
 	if data, err := os.ReadFile(filepath.Join(dir, "result.json")); err == nil {
-		if err := json.Unmarshal(data, &result); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal(data, &result))
 	}
 	seq := result.Seq
 	command := func(t *testing.T, action, target string) fixtureResult {
 		t.Helper()
 		seq++
 		data, err := json.Marshal(map[string]any{"seq": seq, "action": action, "target": target})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		path := filepath.Join(dir, "command.json")
-		if err := os.WriteFile(path+".tmp", data, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(path+".tmp", path); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path+".tmp", data, 0600))
+		testutil.NoError(t, os.Rename(path+".tmp", path))
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 			if data, err := os.ReadFile(filepath.Join(dir, "result.json")); err == nil {
 				var reply fixtureResult
@@ -114,9 +105,7 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 				}
 			}
 			origin, err := textoutput.CaptureIMEDictationFocus(int32(pid))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer origin.Close()
 			before := nativeFixtureClipboardDigest(t)
 
@@ -194,12 +183,8 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 				t.Fatalf("fixture never acquired focus: %d, %v", front, err)
 			}
 			origin, err := textoutput.CaptureIMEDictationFocus(int32(pid))
-			if err != nil {
-				t.Fatalf("capture fixture source: %v", err)
-			}
-			if err := origin.Close(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err, "capture fixture source")
+			testutil.NoError(t, origin.Close())
 			testIMECaptureRecovery(t, nil, func() {
 				command(t, "focus", destination)
 				if destination == "window" {

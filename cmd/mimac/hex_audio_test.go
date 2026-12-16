@@ -12,6 +12,7 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type hexRouteTestSource struct{ *hostPCMSource }
@@ -150,12 +151,8 @@ func TestHexRouteKeepsPartialsOutOfEditorAndDeliversFinalOnce(t *testing.T) {
 			}
 			return targets[index], nil
 		})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, route.Start())
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -176,12 +173,8 @@ func TestHexRouteKeepsPartialsOutOfEditorAndDeliversFinalOnce(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Hex partial did not reach the interim callback")
 	}
-	if err := firstSink.TryWrite([]int16{1, -1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := firstSink.Drain(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, firstSink.TryWrite([]int16{1, -1}))
+	testutil.NoError(t, firstSink.Drain(context.Background()))
 	text, present, err := firstSink.Transcript()
 	if err != nil || !present || text != first.final {
 		t.Fatalf("first transcript = %q/%t, %v", text, present, err)
@@ -189,9 +182,7 @@ func TestHexRouteKeepsPartialsOutOfEditorAndDeliversFinalOnce(t *testing.T) {
 	if got := targets[0].inserted(); len(got) != 0 {
 		t.Fatalf("SSE partial was committed to the editor: %v", got)
 	}
-	if err := route.DeliverTranscript(firstToken, text); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.DeliverTranscript(firstToken, text))
 	if err := route.DeliverTranscript(firstToken, text); err == nil {
 		t.Fatal("re-entrant final completion delivered twice")
 	}
@@ -206,16 +197,12 @@ func TestHexRouteKeepsPartialsOutOfEditorAndDeliversFinalOnce(t *testing.T) {
 
 	secondToken := tokens[1]
 	secondResources, secondSink := startHexRouteSession(t, route, secondToken)
-	if err := secondSink.Drain(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, secondSink.Drain(context.Background()))
 	text, present, err = secondSink.Transcript()
 	if err != nil || !present || text != "" {
 		t.Fatalf("empty transcript = %q/%t, %v", text, present, err)
 	}
-	if err := route.DeliverTranscript(secondToken, text); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.DeliverTranscript(secondToken, text))
 	if got := targets[1].inserted(); len(got) != 0 {
 		t.Fatalf("empty transcript wrote to the editor: %v", got)
 	}
@@ -227,9 +214,7 @@ func TestHexRouteKeepsPartialsOutOfEditorAndDeliversFinalOnce(t *testing.T) {
 
 	thirdToken := tokens[2]
 	thirdResources, thirdSink := startHexRouteSession(t, route, thirdToken)
-	if err := thirdSink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, thirdSink.Close())
 	if third.cancels.Load() != 1 {
 		t.Fatalf("cancelled upstream stream cancel count = %d, want 1", third.cancels.Load())
 	}
@@ -258,9 +243,7 @@ func TestHexSessionEOFBeforeReadyFailsAndCloseCancelsStream(t *testing.T) {
 	go func() { closed <- sink.Close() }()
 	select {
 	case err := <-closed:
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 	case <-time.After(time.Second):
 		t.Fatal("close blocked after early SSE EOF")
 	}
@@ -281,9 +264,7 @@ func TestHexSessionLocalEventsFailureCancelsOrphanedStream(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("local SSE failure did not finish the event reader")
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.Close())
 	if stream.cancels.Load() != 1 {
 		t.Fatalf("local SSE failure cancel count = %d, want 1", stream.cancels.Load())
 	}
@@ -304,9 +285,7 @@ func TestHexSessionCloseDuringCreateCancelsLateStream(t *testing.T) {
 	go func() { closeResult <- sink.Close() }()
 	select {
 	case err := <-closeResult:
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 	case <-time.After(time.Second):
 		t.Fatal("close blocked while stream creation was pending")
 	}
@@ -326,13 +305,9 @@ func TestHexSessionCloseDuringCreateCancelsLateStream(t *testing.T) {
 
 func startHexRouteSession(t *testing.T, route *hexAudioRoute, token bridge.SessionToken) (audiosession.Resources, *hexSessionSink) {
 	t.Helper()
-	if err := route.BeforeStart(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.BeforeStart(context.Background()))
 	resources, err := route.Prepare(context.Background(), token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	prepared, ok := resources.Sink.(preparedAudioSink)
 	if !ok {
 		t.Fatalf("route sink = %T, want prepared sink", resources.Sink)
@@ -341,9 +316,7 @@ func startHexRouteSession(t *testing.T, route *hexAudioRoute, token bridge.Sessi
 	if !ok {
 		t.Fatalf("route inner sink = %T, want Hex session sink", prepared.inner)
 	}
-	if err := resources.Sink.(audiosession.SessionSink).StartSession(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, resources.Sink.(audiosession.SessionSink).StartSession(context.Background()))
 	if resources.DrainTimeout != hexStreamDrainTimeout {
 		t.Fatalf("Hex drain timeout = %s, want %s", resources.DrainTimeout, hexStreamDrainTimeout)
 	}
@@ -392,13 +365,9 @@ func equalStrings(left, right []string) bool {
 func hexRouteTestTokens(t *testing.T, count int) []bridge.SessionToken {
 	t.Helper()
 	core, err := bridge.NewCore(bridge.NewAudioBinding())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice("hex-route-test", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{bridge.RouteAvailable(true), bridge.ScopeAvailable(true), bridge.DeviceConnected(device)} {
 		if _, err := core.Step(event); err != nil {
 			t.Fatal(err)
@@ -407,9 +376,7 @@ func hexRouteTestTokens(t *testing.T, count int) []bridge.SessionToken {
 	tokens := make([]bridge.SessionToken, 0, count)
 	for index := 1; index <= count; index++ {
 		press, err := bridge.NewPressToken(device, "voice", uint64(index))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if _, err := core.Step(bridge.VoiceBegan(press)); err != nil {
 			t.Fatal(err)
 		}
@@ -458,9 +425,7 @@ func TestDirectHexFinalReceiptsKeepFirstTextAndTarget(t *testing.T) {
 			sink := &hexSessionSink{stream: stream, target: target}
 
 			if tc.httpFirst {
-				if err := sink.Drain(context.Background()); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, sink.Drain(context.Background()))
 				focus = later
 				sink.receiveEvent(hexapi.Event{Type: "final", Text: tc.second})
 			} else {
