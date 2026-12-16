@@ -7,24 +7,19 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestDeactivateRetiresBufferAndUnregistersWithOriginalContext(t *testing.T) {
 	device, err := bridge.NewDevice("xiaomi-hid:2717:32b8", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	normalizer, err := NewNormalizer(device)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	monitor := &darwinMonitor{}
 	context, err := newNativeContext(callbackTarget{
 		monitor: monitor, role: callbackRoleReport, device: 0x1234, registryID: 9,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	const reportBuffer = uintptr(0x5678)
 	var unregisterCallback, unregisterContext uintptr
 	var freed []uintptr
@@ -90,9 +85,7 @@ func TestCloseFreesRetiredBuffersAfterManagerClose(t *testing.T) {
 		unidentified:   make(map[uintptr]*monitorCandidate),
 	}
 
-	if err := monitor.close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, monitor.close())
 	if !managerClosed {
 		t.Fatal("manager was not closed")
 	}
@@ -122,9 +115,7 @@ func TestManagerCloseAttemptedAfterManagerOpenError(t *testing.T) {
 	if !monitor.openAttempted {
 		t.Fatal("failed open attempt was not recorded")
 	}
-	if err := monitor.close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, monitor.close())
 	if !managerClosed {
 		t.Fatal("IOHIDManagerClose was not attempted after a failed open")
 	}
@@ -132,13 +123,9 @@ func TestManagerCloseAttemptedAfterManagerOpenError(t *testing.T) {
 
 func TestInputReportStatsSeparateSenderOtherAndMalformed(t *testing.T) {
 	device, err := bridge.NewDevice("xiaomi-hid:2717:32b8", 13)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	normalizer, err := NewNormalizer(device)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var events []MonitorEvent
 	monitor := &darwinMonitor{
 		stats:   &monitorStats{},
@@ -153,9 +140,7 @@ func TestInputReportStatsSeparateSenderOtherAndMalformed(t *testing.T) {
 	context, err := newNativeContext(callbackTarget{
 		monitor: monitor, role: callbackRoleReport, device: 0x2222, registryID: 88,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer dropNativeContext(&context)
 
 	// A sender mismatch is counted and rejected without reading report memory.
@@ -181,9 +166,7 @@ func TestManagerCloseFailureRetainsNativeGraphAndBlocksRestart(t *testing.T) {
 	monitorSlot.claimed = false
 	monitorSlot.restartRequired = false
 	monitorSlot.Unlock()
-	if err := claimMonitorSlot(); err != nil {
-		t.Fatalf("could not claim monitor slot for test: %v", err)
-	}
+	testutil.NoError(t, claimMonitorSlot(), "could not claim monitor slot for test")
 	t.Cleanup(func() {
 		monitorSlot.Lock()
 		monitorSlot.claimed = false
@@ -192,13 +175,9 @@ func TestManagerCloseFailureRetainsNativeGraphAndBlocksRestart(t *testing.T) {
 	})
 
 	device, err := bridge.NewDevice("xiaomi-hid:2717:32b8", 11)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	normalizer, err := NewNormalizer(device)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	monitorImpl := &darwinMonitor{
 		candidates: map[uint64]*monitorCandidate{
 			77: {device: 0x3333, info: HIDDevice{RegistryID: 77}, supported: true},
@@ -214,14 +193,10 @@ func TestManagerCloseFailureRetainsNativeGraphAndBlocksRestart(t *testing.T) {
 		manager: 0x1111, matching: 0x2222, runLoop: 0x6666, scheduled: true, openAttempted: true,
 	}
 	managerContext, err := newNativeContext(callbackTarget{monitor: monitorImpl, role: callbackRoleManager})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	monitorImpl.managerCtx = managerContext
 	reportContext, err := newNativeContext(callbackTarget{monitor: monitorImpl, role: callbackRoleReport, device: 0x3333, registryID: 77})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	monitorImpl.active.context = reportContext
 	var freed, released []uintptr
 	monitorImpl.api = &monitorAPI{
