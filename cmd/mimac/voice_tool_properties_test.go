@@ -144,3 +144,40 @@ func TestVoiceToolDiscoveryIconAndInputSourceShareReadyBoundary(t *testing.T) {
 		}
 	}
 }
+
+// A source belongs to an action, even when only the last shortcut works.
+// Duplicate raw IDs are ambiguous. A different valid action may veto it.
+func TestInputSourceCandidateSets(t *testing.T) {
+	for mask := range 256 {
+		for _, conflict := range []bool{false, true} {
+			tool := testInputSourceTool("voice-doubao")
+			a := tool.snapshot.Actions[0]
+			a.Candidates = nil
+			valid := false
+			for i := range 4 {
+				state := mask >> (2 * i) & 3
+				c := voicetools.Candidate{Raw: string(rune('a' + i)), Shortcut: "Control+Space", Supported: state != 0}
+				if state == 1 {
+					c.Shortcut = ""
+				}
+				if state == 2 {
+					a.Candidates = append(a.Candidates, c)
+				}
+				if state == 3 {
+					valid = true
+				}
+				a.Candidates = append(a.Candidates, c)
+			}
+			other := tool.snapshot.Actions[0]
+			other.ID = "conflicting"
+			tool.snapshot.Actions = []voicetools.Action{a}
+			if conflict {
+				tool.snapshot.Actions = append(tool.snapshot.Actions, other)
+			}
+			source, ok := requiredInputSourceForSelection(tool)
+			if ok != (valid && !conflict) || (source == testDoubaoSourceID) != ok {
+				t.Fatalf("mask=%x conflict=%t got %q %v", mask, conflict, source, ok)
+			}
+		}
+	}
+}
