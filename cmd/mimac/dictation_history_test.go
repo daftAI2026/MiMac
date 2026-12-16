@@ -15,6 +15,7 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictationhistory"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -67,9 +68,7 @@ func TestHistoryPressOwnsOneRecordingAndOneFinal(t *testing.T) {
 		t.Fatal("fresh install must enable both history options")
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	run := func() {
 		t.Helper()
 		runHistoryJobForTest(t, s.historyJobs, store)
@@ -87,7 +86,7 @@ func TestHistoryPressOwnsOneRecordingAndOneFinal(t *testing.T) {
 	s.finishDictationOutput(bridge.SessionToken{}, first, audiosession.Completion{Recording: &audiosession.ReceiverPCM{Status: audiosession.PCMHistoryComplete, SampleRate: 16000, Samples: []int16{3, 7, 9}}}, nil)
 	run()
 	rec, err := store.Get(first.id)
-	if err != nil || rec.Transcript != "" || !rec.HasAudio || rec.ToolID != "voice-doubao" {
+	if err != nil || rec.Transcript != "" || !rec.HasAudio() || rec.ToolID != "voice-doubao" {
 		t.Fatalf("external result before commit: %+v %v", rec, err)
 	}
 	s.updateHistoryTranscript(first, dictationFinal{text: "合成一", source: dictationhistory.TranscriptSourceEditorCommit})
@@ -99,11 +98,11 @@ func TestHistoryPressOwnsOneRecordingAndOneFinal(t *testing.T) {
 		t.Fatal("two presses must remain separate", err)
 	}
 	rec, err = store.Get(first.id)
-	if err != nil || rec.Transcript != "合成一" || !rec.HasAudio || rec.TranscriptSource != dictationhistory.TranscriptSourceEditorCommit {
+	if err != nil || rec.Transcript != "合成一" || !rec.HasAudio() || rec.TranscriptSource != dictationhistory.TranscriptSourceEditorCommit {
 		t.Fatal("late commit lost or moved")
 	}
 	rec, err = store.Get(second.id)
-	if err != nil || rec.Transcript != "合成二" || rec.HasAudio {
+	if err != nil || rec.Transcript != "合成二" || rec.HasAudio() {
 		t.Fatal("prior audio attached to next press")
 	}
 	if err = store.Delete(first.id); err != nil {
@@ -127,9 +126,7 @@ func TestHistoryPressOwnsOneRecordingAndOneFinal(t *testing.T) {
 func TestHistoryPressPersistsConcreteLocalRecognizerCapturedAtPressStart(t *testing.T) {
 	root := t.TempDir()
 	store, err := dictationhistory.Open(root, dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	tool := &voiceTool{
 		id: localASRToolID, name: "本机离线语音识别", active: true, directText: true,
 		snapshot: voicetools.Snapshot{
@@ -167,13 +164,9 @@ func TestHistoryPressPersistsConcreteCloudProviderCapturedAtPressStart(t *testin
 	cfg := siliconProvider.batchConfig(openaispeech.Config{})
 	cfg.Model = "TeleAI/TeleSpeechASR"
 	settings := cloudSpeechSettings{Provider: siliconProvider.key, Batch: map[string]openaispeech.Config{siliconProvider.key: cfg}}
-	if err := settings.save(settingsPath); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, settings.save(settingsPath))
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	tool := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", active: true, directText: true}
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
 	s.audioPost = func(post func()) { post() }
@@ -187,9 +180,7 @@ func TestHistoryPressPersistsConcreteCloudProviderCapturedAtPressStart(t *testin
 		t.Fatalf("press captured provider name %q, want the selected model", p.toolName)
 	}
 	settings.Batch[siliconProvider.key] = siliconProvider.batchConfig(openaispeech.Config{})
-	if err := settings.save(settingsPath); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, settings.save(settingsPath))
 	tool.sequence++
 	if got := s.voiceToolSelectionName(tool); got != "SenseVoice Small · 硅基流动" {
 		t.Fatalf("new selection = %q", got)
@@ -293,9 +284,7 @@ func TestHistoryRetentionChoicesAreIndependent(t *testing.T) {
 			}
 			root := t.TempDir()
 			store, err := dictationhistory.Open(root, dictationhistory.Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			pcm := []int16{211, -400, 300}
 			s.finishDictationOutput(bridge.SessionToken{}, p, audiosession.Completion{
 				Transcript: &audiosession.Transcript{Text: "合成验收"},
@@ -306,12 +295,10 @@ func TestHistoryRetentionChoicesAreIndependent(t *testing.T) {
 			}
 			runHistoryJobForTest(t, s.historyJobs, store)
 			reopened, err := dictationhistory.Open(root, dictationhistory.Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			record, err := reopened.Get(p.id)
-			if err != nil || record.HasAudio != tc.audio || (record.Transcript == "合成验收") != tc.text {
-				t.Fatalf("unexpected persisted choices: text=%t audio=%t err=%v", record.Transcript != "", record.HasAudio, err)
+			if err != nil || record.HasAudio() != tc.audio || (record.Transcript == "合成验收") != tc.text {
+				t.Fatalf("unexpected persisted choices: text=%t audio=%t err=%v", record.Transcript != "", record.HasAudio(), err)
 			}
 			if !tc.text && record.Transcript != "" {
 				t.Fatal("text saved after opting out")
@@ -328,9 +315,7 @@ func TestHistoryRetentionChoicesAreIndependent(t *testing.T) {
 func TestFailedPressPersistsCapturedIncompleteAudioWithoutInventingFinal(t *testing.T) {
 	root := t.TempDir()
 	store, err := dictationhistory.Open(root, dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{}
 	s.audioPost = func(f func()) { f() }
 	s.historyJobs = newHistoryJobQueue()
@@ -351,7 +336,7 @@ func TestFailedPressPersistsCapturedIncompleteAudioWithoutInventingFinal(t *test
 	}
 	runHistoryJobForTest(t, s.historyJobs, store)
 	record, err := store.Get(p.id)
-	if err != nil || record.Transcript != "" || record.TranscriptState != dictationhistory.TranscriptUnavailable || !record.HasAudio || !record.AudioIncomplete {
+	if err != nil || record.Transcript != "" || record.TranscriptState != dictationhistory.TranscriptUnavailable || !record.HasAudio() || !record.AudioIncomplete {
 		t.Fatalf("failed press history = %+v, %v; want unavailable text and retained source audio", record, err)
 	}
 	wav, rate, err := store.ReadWAV(p.id)
@@ -371,9 +356,7 @@ func TestFailedPressPersistsCapturedIncompleteAudioWithoutInventingFinal(t *test
 func TestHistoryCopiesReceiverOwnedPCMBeforeAsyncPersistence(t *testing.T) {
 	root := t.TempDir()
 	store, err := dictationhistory.Open(root, dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{}
 	s.audioPost = func(f func()) { f() }
 	s.historyJobs = newHistoryJobQueue()
@@ -395,7 +378,7 @@ func TestHistoryCopiesReceiverOwnedPCMBeforeAsyncPersistence(t *testing.T) {
 	}
 	runHistoryJobForTest(t, s.historyJobs, store)
 	record, err := store.Get(p.id)
-	if err != nil || !record.HasAudio || !record.AudioIncomplete {
+	if err != nil || !record.HasAudio() || !record.AudioIncomplete {
 		t.Fatalf("receiver failure audio state = %+v, %v", record, err)
 	}
 	if want := []int16{55, -89, 144}; len(receiver.Samples) != len(want) || receiver.Samples[0] != want[0] || receiver.Samples[1] != want[1] || receiver.Samples[2] != want[2] {
@@ -406,9 +389,7 @@ func TestHistoryCopiesReceiverOwnedPCMBeforeAsyncPersistence(t *testing.T) {
 func TestCompletedPressIsNotDroppedBehindHistoryBacklog(t *testing.T) {
 	root := t.TempDir()
 	store, err := dictationhistory.Open(root, dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{}
 	s.historyJobs = newHistoryJobQueue()
 	s.audioPost = func(f func()) { f() }
@@ -435,9 +416,7 @@ func TestCompletedPressIsNotDroppedBehindHistoryBacklog(t *testing.T) {
 func TestTranscriptUpdateQueuesBehindHistoryBacklog(t *testing.T) {
 	root := t.TempDir()
 	store, err := dictationhistory.Open(root, dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{}
 	s.historyJobs = newHistoryJobQueue()
 	s.audioPost = func(f func()) { f() }
@@ -465,9 +444,7 @@ func TestTranscriptUpdateQueuesBehindHistoryBacklog(t *testing.T) {
 func TestHistoryAudioQueueIsBoundedAndStillPersistsThePress(t *testing.T) {
 	root := t.TempDir()
 	store, err := dictationhistory.Open(root, dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{}
 	s.historyJobs = newHistoryJobQueue()
 	s.audioPost = func(f func()) { f() }
@@ -495,7 +472,7 @@ func TestHistoryAudioQueueIsBoundedAndStillPersistsThePress(t *testing.T) {
 	runHistoryJobForTest(t, s.historyJobs, store) // Release the prior audio reservation.
 	runHistoryJobForTest(t, s.historyJobs, store) // Persist the row without the attachment.
 	record, err := store.Get(p.id)
-	if err != nil || record.Transcript != "按键记录保留" || record.HasAudio {
+	if err != nil || record.Transcript != "按键记录保留" || record.HasAudio() {
 		t.Fatalf("audio backpressure row = %+v, %v", record, err)
 	}
 }
@@ -527,16 +504,10 @@ func TestHistoryQueueCloseDrainsAcceptedJobs(t *testing.T) {
 
 func TestHistoryMutationDoesNotPostAfterQueueClose(t *testing.T) {
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	id, err := dictationhistory.NewID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Save(dictationhistory.Record{ID: id, TranscriptState: dictationhistory.TranscriptUnavailable}, nil); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, store.Save(dictationhistory.Record{ID: id, TranscriptState: dictationhistory.TranscriptUnavailable}, nil))
 	posts := 0
 	s := &shell{historyJobs: newHistoryJobQueue(), audioPost: func(func()) { posts++ }}
 	s.historyJobs.close()
@@ -586,9 +557,7 @@ func TestReleasedHistoryObserverSurvivesSuccessfulGateClose(t *testing.T) {
 	press := &historyPress{token: token, observed: observed, cancel: cancel}
 	audioHost.historyPresses.Store(token, press)
 
-	if err := audioHost.Submit(bridge.StopSourceEffect{Token: token}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, audioHost.Submit(bridge.StopSourceEffect{Token: token}))
 	if !press.released.Load() {
 		t.Fatal("stop source did not mark the press released")
 	}
@@ -596,9 +565,7 @@ func TestReleasedHistoryObserverSurvivesSuccessfulGateClose(t *testing.T) {
 	if !press.awaitingCommit.Load() {
 		t.Fatal("successful completion did not open the editor-commit settlement window")
 	}
-	if err := audioHost.Submit(bridge.CloseGateEffect{Token: token}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, audioHost.Submit(bridge.CloseGateEffect{Token: token}))
 	if observed.Err() != nil {
 		t.Fatal("successful gate close canceled the released press before its editor commit could settle")
 	}
@@ -613,12 +580,8 @@ func TestReleasedHistoryObserverIsCanceledWithoutSuccessfulCompletion(t *testing
 	press := &historyPress{token: token, observed: observed, cancel: cancel}
 	audioHost.historyPresses.Store(token, press)
 
-	if err := audioHost.Submit(bridge.StopSourceEffect{Token: token}); err != nil {
-		t.Fatal(err)
-	}
-	if err := audioHost.Submit(bridge.CloseGateEffect{Token: token}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, audioHost.Submit(bridge.StopSourceEffect{Token: token}))
+	testutil.NoError(t, audioHost.Submit(bridge.CloseGateEffect{Token: token}))
 	if observed.Err() == nil {
 		t.Fatal("gate close without a successful completion retained the observer")
 	}
@@ -654,9 +617,7 @@ func TestDoubaoEditorReceiptUpdatesAudioHistoryWithoutLocalCaptions(t *testing.T
 	}
 
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	runJobs := func() {
 		t.Helper()
 		for historyJobCountForTest(s.historyJobs) > 0 {
@@ -671,9 +632,7 @@ func TestDoubaoEditorReceiptUpdatesAudioHistoryWithoutLocalCaptions(t *testing.T
 		return false, nil
 	}
 	audioHost.historyPresses.Store(token, press)
-	if err := audioHost.Submit(bridge.StopSourceEffect{Token: token}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, audioHost.Submit(bridge.StopSourceEffect{Token: token}))
 	if !press.released.Load() {
 		t.Fatal("synthetic source release was not recorded")
 	}
@@ -682,13 +641,11 @@ func TestDoubaoEditorReceiptUpdatesAudioHistoryWithoutLocalCaptions(t *testing.T
 	}})
 	runJobs()
 	record, err := store.Get(press.id)
-	if err != nil || !record.HasAudio || record.TranscriptState != dictationhistory.TranscriptUnobservedInputMethod {
+	if err != nil || !record.HasAudio() || record.TranscriptState != dictationhistory.TranscriptUnobservedInputMethod {
 		t.Fatalf("audio-only first save = %+v, %v", record, err)
 	}
 
-	if err := audioHost.Submit(bridge.CloseGateEffect{Token: token}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, audioHost.Submit(bridge.CloseGateEffect{Token: token}))
 	if press.observed.Err() != nil {
 		t.Fatal("successful drain canceled the session observer before editor receipt")
 	}
@@ -700,7 +657,7 @@ func TestDoubaoEditorReceiptUpdatesAudioHistoryWithoutLocalCaptions(t *testing.T
 	received()
 	runJobs()
 	record, err = store.Get(press.id)
-	if err != nil || record.Transcript != "合成输入法提交结果" || record.TranscriptSource != dictationhistory.TranscriptSourceObservedEditor || !record.HasAudio {
+	if err != nil || record.Transcript != "合成输入法提交结果" || record.TranscriptSource != dictationhistory.TranscriptSourceObservedEditor || !record.HasAudio() {
 		t.Fatalf("late editor receipt not attached to its audio: %+v, %v", record, err)
 	}
 	if redeliveries != 0 {
@@ -711,9 +668,7 @@ func TestDoubaoEditorReceiptUpdatesAudioHistoryWithoutLocalCaptions(t *testing.T
 func TestEditorReceiptCannotReplaceRecoveredSentenceAcrossPresses(t *testing.T) {
 	root := t.TempDir()
 	store, err := dictationhistory.Open(root, dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{}
 	s.preferencesState.value.KeepDictationText = true
 	s.preferencesState.value.KeepDictationAudio = true
@@ -737,16 +692,12 @@ func TestEditorReceiptCannotReplaceRecoveredSentenceAcrossPresses(t *testing.T) 
 	drain()
 	// A transcription initiated in the panel may have updated the store
 	// independently of the live press before a late observation arrives.
-	if err := store.UpdateTranscriptWithRecognizer(first.id, whole, dictationhistory.TranscriptSourceManual, appleFallbackRecognizerName); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.UpdateTranscriptWithRecognizer(first.id, whole, dictationhistory.TranscriptSourceManual, appleFallbackRecognizerName))
 	if err := store.UpdateTranscript(first.id, head, dictationhistory.TranscriptSourceEditorCommit); !errors.Is(err, dictationhistory.ErrTranscriptConflict) {
 		t.Fatal(err)
 	}
 	reopened, err := dictationhistory.Open(root, dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	rows, err := reopened.List()
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("rows: %d, error: %v", len(rows), err)
@@ -760,7 +711,86 @@ func TestEditorReceiptCannotReplaceRecoveredSentenceAcrossPresses(t *testing.T) 
 		t.Fatal("source audio not preserved")
 	}
 	record, err = reopened.Get(next.id)
-	if err != nil || record.Transcript != "另一句" || record.HasAudio {
+	if err != nil || record.Transcript != "另一句" || record.HasAudio() {
 		t.Fatal("second press contaminated", err)
+	}
+}
+
+// Compare steady-state host work before the history worker sees a press.
+// The recovery owner keeps its original PCM in both the full and empty case.
+func BenchmarkHistoryReceiverHandoff(b *testing.B) {
+	for _, tc := range []struct {
+		name    string
+		pending int
+	}{
+		{"available", 0}, {"full", maxQueuedHistoryAudioBytes},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			s := &shell{historyJobs: newHistoryJobQueue()}
+			s.preferencesState.value = defaultHostPreferences()
+			token := xiaomiRouteSessionToken(b, 1)
+			pcm := &audiosession.ReceiverPCM{Token: token, SampleRate: 16000, Status: audiosession.PCMHistorySourceIncomplete, Samples: make([]int16, 16000*30)}
+			pcm.Samples[0] = 1
+			s.historyJobs.pendingAudioBytes = tc.pending
+			b.ReportAllocs()
+			for b.Loop() {
+				p := &historyPress{token: token, id: "press", audio: true, text: true}
+				s.storeHistoryCompletion(p, audiosession.Completion{ReceiverPCM: pcm, SourcePCMRead: true})
+				job, ok := s.historyJobs.next()
+				if !ok || !p.saved || (job.audioBytes == 0) != (tc.pending > 0) || pcm.Samples[0] != 1 {
+					b.Fatal("unexpected history handoff")
+				}
+				s.historyJobs.finish(job)
+			}
+		})
+	}
+}
+
+func TestHistoryAudioHandoffBudget(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		for _, room := range []int{0, 1, 5, 6, 7, maxQueuedHistoryAudioBytes} {
+			s := &shell{historyJobs: newHistoryJobQueue()}
+			s.audioPost = func(f func()) { f() }
+			s.preferencesState.value = defaultHostPreferences()
+			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+			testutil.NoError(t, err)
+			pending := maxQueuedHistoryAudioBytes - room
+			s.historyJobs.pendingAudioBytes = pending
+			p := s.beginHistoryPress(xiaomiRouteSessionToken(t, 1))
+			samples := []int16{7, -8, 9}
+			pcm := &audiosession.ReceiverPCM{Token: p.token, SampleRate: 16000, Status: audiosession.PCMHistoryComplete, Samples: samples}
+			c := audiosession.Completion{SourcePCMRead: true}
+			if owned {
+				c.Recording = pcm
+			} else {
+				c.ReceiverPCM = pcm
+			}
+			s.storeHistoryCompletion(p, c)
+			job, ok := popHistoryJobForTest(s.historyJobs)
+			want := 0
+			if room >= 6 {
+				want = 6
+			}
+			if !ok || !p.saved || job.audioBytes != want || s.historyJobs.pendingAudioBytes != pending+want || (s.historyError != "") != (want == 0) {
+				t.Fatalf("owned=%t room=%d saved=%t queued=%d error=%q", owned, room, p.saved, job.audioBytes, s.historyError)
+			}
+			if owned && pcm.Samples != nil {
+				t.Fatal("recording retained after handoff")
+			}
+			job.run(store, nil)
+			s.historyJobs.finish(job)
+			row, err := store.Get(p.id)
+			if err != nil || row.HasAudio() != (want != 0) || s.historyJobs.pendingAudioBytes != pending || historyJobCountForTest(s.historyJobs) != 0 {
+				t.Fatalf("owned=%t room=%d row=%+v err=%v", owned, room, row, err)
+			}
+			for i, v := range []int16{7, -8, 9} {
+				if owned {
+					v = 0
+				}
+				if samples[i] != v || !owned && pcm.Samples[i] != v {
+					t.Fatalf("owned=%t room=%d samples=%v", owned, room, samples)
+				}
+			}
+		}
 	}
 }

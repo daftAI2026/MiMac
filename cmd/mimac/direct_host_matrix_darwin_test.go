@@ -385,7 +385,7 @@ func checkMatrixHistory(t *testing.T, s *shell, size int, text string) {
 	})
 	records := <-rows
 	if len(records) != size || records[0].Transcript != text || records[0].ToolID != localASRToolID ||
-		records[0].TranscriptSource != dictationhistory.TranscriptSourceProvider || !records[0].HasAudio {
+		records[0].TranscriptSource != dictationhistory.TranscriptSourceProvider || !records[0].HasAudio() {
 		t.Fatalf("press %d history mismatch (%d rows)", size, len(records))
 	}
 }

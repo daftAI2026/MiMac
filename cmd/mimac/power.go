@@ -55,7 +55,7 @@ func (s *shell) setPowerReason(reason *bool, value bool) {
 	*reason = value // Close the input gate before cancelling any active session.
 	if value && !wasPaused {
 		hostOffline.cancelBackground()
-		if s.manual != nil && s.manual.local {
+		if s.manual != nil && s.manual.kind == "local" {
 			s.cancelManualHistory()
 		}
 		// Reclaim a background model load before the existing power stop begins.

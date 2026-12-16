@@ -23,6 +23,7 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictationhistory"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestDictationEndToEnd(t *testing.T) {
@@ -78,14 +79,10 @@ func TestDictationEndToEnd(t *testing.T) {
 			t.Cleanup(func() { mygo.App.SetPath(mygo.PathUserData, "") })
 			config := filepath.Join(dir, cloudSpeechSettingsFilename)
 			batch := openaispeech.Config{BaseURL: server.URL + "/v1", Model: model, Protocol: tc.provider.protocol, UseForDictationFallback: tc.authorized}
-			if err := (cloudSpeechSettings{Provider: seedProvider.key, Batch: map[string]openaispeech.Config{tc.provider.key: batch}}).save(config); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, (cloudSpeechSettings{Provider: seedProvider.key, Batch: map[string]openaispeech.Config{tc.provider.key: batch}}).save(config))
 			keys := speechTestSecrets{}
 			if tc.provider == elevenLabsProvider {
-				if err := writeOpenAISpeechCredential(keys, batch, "synthetic-scribe-key"); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, writeOpenAISpeechCredential(keys, batch, "synthetic-scribe-key"))
 			}
 
 			s := &shell{}
@@ -116,23 +113,17 @@ func TestDictationEndToEnd(t *testing.T) {
 					RecoverableReceiverStop: func(err error) bool { return errors.Is(err, errCompatReceiverStopped) },
 				}, nil
 			}
-			if err := s.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
+			testutil.NoError(t, s.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
 				t.Error("synthetic regression started a hardware monitor")
 				return nil, errors.New("hardware access in regression")
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			t.Cleanup(func() {
 				if err := s.plugins.Close(); err != nil {
 					t.Error(err)
 				}
 			})
-			if err := s.plugins.Enable(audioSessionPlugin); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.plugins.Enable(voicePresentationPlugin); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.plugins.Enable(audioSessionPlugin))
+			testutil.NoError(t, s.plugins.Enable(voicePresentationPlugin))
 			s.currentVoiceTool, s.liveAudio.toolID, s.liveAudio.generation = wetypeVoiceToolID, wetypeVoiceToolID, 1
 			var recognitions, appleCalls atomic.Int32
 			s.relayTranscriber = func(ctx context.Context, rate int, pcm []int16) (dictationFinal, error) {
@@ -189,9 +180,7 @@ func TestDictationEndToEnd(t *testing.T) {
 					waitHostSignal(t, source.reading)
 				}
 			}
-			if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 			if frame := s.voiceOverlayFrameAt(time.Now()); !frame.Visible || frame.Token != token ||
 				frame.Phase != bridge.PhaseDraining || !frame.DismissDot {
 				t.Fatalf("released IME HUD did not start retiring: %+v", frame)
@@ -207,15 +196,13 @@ func TestDictationEndToEnd(t *testing.T) {
 			}
 
 			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			for jobs := historyJobCountForTest(s.historyJobs); jobs > 0; jobs-- {
 				runHistoryJobForTest(t, s.historyJobs, store)
 				runHostTask(t, tasks)
 			}
 			rows, err := store.List()
-			if err != nil || len(rows) != 1 || rows[0].ToolID != wetypeVoiceToolID || !rows[0].HasAudio {
+			if err != nil || len(rows) != 1 || rows[0].ToolID != wetypeVoiceToolID || !rows[0].HasAudio() {
 				t.Fatalf("history = %+v, %v", rows, err)
 			}
 			row := rows[0]
@@ -277,9 +264,7 @@ func runDictationCaptureSlot(t *testing.T, hold time.Duration, insertErr error) 
 	s.preferencesState.value.ShowLiveText = true
 	s.voiceOverlay.mode = voicePresentationDotBar
 	s.configureVoiceInterim()
-	if err := s.plugins.Enable(voicePresentationPlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.plugins.Enable(voicePresentationPlugin))
 	tool := &voiceTool{id: wetypeVoiceToolID, liveText: voiceToolLiveTextMarkedRange}
 	s.tools = []*voiceTool{tool}
 	s.currentVoiceTool, s.liveAudio.toolID, s.liveAudio.generation = tool.id, tool.id, 1
@@ -341,9 +326,7 @@ func runDictationCaptureSlot(t *testing.T, hold time.Duration, insertErr error) 
 	if hold > 0 {
 		time.Sleep(hold)
 	}
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	if frame := s.voiceOverlayFrameAt(time.Now()); frame.DismissDot || frame.Phase != bridge.PhaseDraining {
 		t.Fatalf("capture-slot HUD did not wait for settlement: %+v", frame)
 	}
@@ -363,9 +346,7 @@ func runDictationCaptureSlot(t *testing.T, hold time.Duration, insertErr error) 
 func assertDictationWorkspace(t *testing.T, s *shell, row dictationhistory.Record) {
 	t.Helper()
 	profile, err := xiaomi.DeviceProfile()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.deviceProfiles = []devicePlugin{{
 		Profile: profile, VoiceButtonID: xiaomi.VoiceButtonID, Artwork: xiaomi.Artwork,
 		ReadBattery: func(context.Context) (int, bool) { return 0, false },

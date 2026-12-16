@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/dictationhistory"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestHistoryIsReachableFromMainSidebarAndKeepsOlderEntries(t *testing.T) {
@@ -19,9 +20,7 @@ func TestHistoryIsReachableFromMainSidebarAndKeepsOlderEntries(t *testing.T) {
 	s.cloudProviderStatusesLoaded = true
 	s.navigationSymbols = headlessSettingsSymbols(false, appAppearance(false, 0).theme.TextMuted)
 	view := ui.NewTester(s.settings, 900, 660)
-	if err := view.Click(string(pageHistory)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click(string(pageHistory)))
 	if s.page != pageHistory {
 		t.Fatalf("sidebar selected %q", s.page)
 	}
@@ -115,9 +114,7 @@ func TestHistoryCopyFeedbackRequiresAClipboardReceipt(t *testing.T) {
 			}}
 			historyEntryCard(c, a, nil, actions, historyPanelEntry{ID: "entry", Text: "sample"}, false, false)
 		}, 900, 400)
-		if err := v.Click("复制文字"); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, v.Click("复制文字"))
 		v.Frame()
 		if calls != 1 || v.HasText("已复制") != success {
 			t.Fatalf("clipboard success=%t, calls=%d, visible=%v", success, calls, v.Texts())
@@ -125,7 +122,7 @@ func TestHistoryCopyFeedbackRequiresAClipboardReceipt(t *testing.T) {
 	}
 }
 func TestHistoryShowsInterruptedRecordingAsAFragment(t *testing.T) {
-	entry := historyRow(dictationhistory.Record{ID: "partial", HasAudio: true, AudioIncomplete: true})
+	entry := historyRow(dictationhistory.Record{ID: "partial", AudioBytes: 48, AudioSampleRate: 16000, AudioIncomplete: true})
 	v := ui.NewTester(func(c *ui.Context) {
 		historyEntryCard(c, appAppearance(false, 0), nil, historyPanelActions{
 			PlayRecording: func(string) {}, Providers: []recordedProvider{{name: "Apple 本机", recordedCapability: recordedCapability{protocol: localPCM, modes: manualMode}}}, Retranscribe: func(string, string, string) {},
@@ -143,9 +140,7 @@ func TestHistoryEmptyStateOpensGeneralInTheWorkspace(t *testing.T) {
 			OpenSettings: func() { s.navigate(pageGeneral) },
 		})
 	}, 560, 180)
-	if err := view.Click("打开通用设置"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("打开通用设置"))
 	if s.page != pageGeneral {
 		t.Fatalf("empty-state settings action routed to %q", s.page)
 	}
@@ -192,7 +187,7 @@ func TestHistoryInlineManualAtRow34(t *testing.T) {
 	for _, result := range []error{errors.New("mock failure"), context.Canceled, nil} {
 		ctx, cancel := context.WithCancel(t.Context())
 		s.manual = &manualHistoryJob{recordID: "row-34", ctx: ctx, cancel: cancel}
-		s.historyTranscribing = true
+
 		v.Frame()
 		check()
 		if busy, ok := v.AccessByRole(ui.RoleButton, "正在转写…"); !ok || !busy.Disabled || busy.Bounds != idle.Bounds {
@@ -229,9 +224,7 @@ func TestHistorySiblingActionsWhileBusy(t *testing.T) {
 		}, historyPanelEntry{ID: "other", RecordingAvailable: true, Text: "draft"}, true, false)
 	}, 900, 300)
 	for _, label := range []string{"复制文字", "播放录音", "配置转写引擎"} {
-		if err := v.Click(label); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, v.Click(label))
 	}
 	if copied != "other" || played != "other" || started != "" {
 		t.Fatalf("copied=%q played=%q started=%q", copied, played, started)
@@ -247,9 +240,7 @@ func TestHistoryManualLongShortKeepsAnchorAndDropsSelection(t *testing.T) {
 	v := ui.NewTester(func(c *ui.Context) { s.historySettings(c, appAppearance(false, 0), &scroll) }, 900, 540)
 	before, _ := v.Find("播放片段")
 	for _, body := range []string{strings.Repeat("软换行与中文🙂", 25), "换回短稿"} {
-		if err := v.Click(row.Text); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, v.Click(row.Text))
 		v.Key(ui.Cmd, ui.KeyA)
 		v.Key(ui.Cmd, ui.KeyC)
 		if v.Clipboard() != row.Text {
@@ -257,7 +248,7 @@ func TestHistoryManualLongShortKeepsAnchorAndDropsSelection(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		s.manual = &manualHistoryJob{recordID: row.ID, ctx: ctx, cancel: cancel}
-		s.historyTranscribing = true
+
 		v.Frame()
 		if r, _ := v.Find("播放片段"); r != before || !v.HasText("正在转写…") {
 			t.Fatal(v.Texts())

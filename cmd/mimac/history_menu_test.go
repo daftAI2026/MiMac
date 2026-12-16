@@ -20,6 +20,7 @@ import (
 	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/volcasr"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -88,9 +89,7 @@ func TestHistoryMenuSlowAppleDoesNotBlockReadyActions(t *testing.T) {
 	// The same label and position cannot authorize a rotated credential.
 	s.recordedCloudChoices[0].generation = "v2"
 	s.publishRecordedProviders()
-	if err := v.ChooseMenuItem("发送至目标转写"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, v.ChooseMenuItem("发送至目标转写"))
 	if s.manual != nil {
 		t.Fatal("stale generation sent")
 	}
@@ -110,9 +109,7 @@ func TestHistoryMenuSlowAppleDoesNotBlockReadyActions(t *testing.T) {
 		t.Fatal("missing merged inventory", s.recordedProviders)
 	}
 	// Inserting Apple ahead of the cloud entry must not redirect the choice.
-	if err := v.ChooseMenuItem("发送至目标转写"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, v.ChooseMenuItem("发送至目标转写"))
 	if s.manual == nil || s.manual.kind != "cloud" || s.currentVoiceTool != "unchanged" || historyJobCountForTest(s.historyJobs) != 1 {
 		t.Fatal("wrong destination or live tool changed")
 	}
@@ -183,9 +180,7 @@ func TestHistoryCloudInventoryCountsAndSelectedOnly(t *testing.T) {
 	seed := volcasr.Config{Endpoint: "wss://example.test/asr", ResourceID: "test", AuthMode: volcasr.AuthAPIKey}
 	cfg := cloudSpeechSettings{Provider: seedProvider.key, Seed: &seed, Batch: map[string]openaispeech.Config{qwenProvider.key: q}}
 	path := filepath.Join(dir, cloudSpeechSettingsFilename)
-	if err := cfg.save(path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, cfg.save(path))
 	account := openAISpeechAccount(q)
 	batch := historyCountingStore{speechTestSecrets{account: "fixture-key"}, map[string]int{}}
 	stream := historyCountingStore{speechTestSecrets{volcASRAccount(seed): "fixture-key"}, map[string]int{}}
@@ -227,18 +222,12 @@ func TestHistoryLocalManifestDefersAssetHashAndRejectsReplacement(t *testing.T) 
 	root := t.TempDir()
 	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
 	dir := filepath.Join(root, "sample")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "model"), []byte("data"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(dir, 0700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "model"), []byte("data"), 0600))
 	m := localasr.Manifest{ID: "sample", DisplayName: "离线", Transport: "local_http", Endpoint: "http://127.0.0.1:1/v1/audio/transcriptions", Model: "first", SampleRate: 16000, ModelFiles: []localasr.ModelFile{{Path: "model", Bytes: 4, SHA256: strings.Repeat("0", 64)}}}
 	write := func() {
 		b, _ := json.Marshal(m)
-		if err := os.WriteFile(filepath.Join(dir, "plugin.json"), b, 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "plugin.json"), b, 0600))
 	}
 	write()
 	models := []voicetools.ModelChoice{{ID: "sample", Ready: true}}
@@ -247,9 +236,7 @@ func TestHistoryLocalManifestDefersAssetHashAndRejectsReplacement(t *testing.T) 
 		t.Fatal("listing hashed assets or held a recognizer", list)
 	}
 	p, err := resolveRecordedProvider(t.Context(), list[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := p.recognize(t.Context(), 16000, []int16{1}); !errors.Is(err, localasr.ErrAssets) {
 		t.Fatal("corrupt asset passed admission", err)
 	}
@@ -279,7 +266,7 @@ func TestHistoryMenuUnavailableAndLateInventory(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	s.manual = &manualHistoryJob{recordID: "row", ctx: ctx, cancel: cancel}
-	s.historyTranscribing = true
+
 	v.Frame()
 	before, ok := v.AccessByRole(ui.RoleButton, "正在转写…")
 	if !ok {
@@ -317,13 +304,9 @@ func TestHistoryLocalInventoryReuseAndInvalidation(t *testing.T) {
 	s.cloudProviderStatusesLoaded = true
 	s.tools = []*voiceTool{local}
 	dir := filepath.Join(root, model.ID)
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(dir, 0700))
 	b, _ := json.Marshal(localasr.Manifest{ID: model.ID, DisplayName: "模型", Transport: "local_http", Endpoint: "http://127.0.0.1:1/v1/audio/transcriptions", Model: "test", SampleRate: 16000})
-	if err := os.WriteFile(filepath.Join(dir, "plugin.json"), b, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "plugin.json"), b, 0600))
 	posts := make(chan func(), 4)
 	prepare := func() {
 		s.prepareRecordedChoices(func(context.Context) error { t.Error("warm Apple inventory queried"); return nil }, func(f func()) { posts <- f })
@@ -364,9 +347,7 @@ func TestHistoryCloudSelectedOnlyAndNoAnonymousCustom(t *testing.T) {
 	path := filepath.Join(dir, cloudSpeechSettingsFilename)
 	cfg := openaispeech.Config{BaseURL: srv.URL + "/v1", Model: "example"}
 	settings := cloudSpeechSettings{Provider: customProvider.key, Batch: map[string]openaispeech.Config{customProvider.key: cfg}}
-	if err := settings.save(path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, settings.save(path))
 	account := openAISpeechAccount(cfg)
 	store := historyCountingStore{speechTestSecrets{account: "fixture-key"}, map[string]int{}}
 	list := cloudInventory(dir, settings, store, nil).recorded
@@ -389,9 +370,7 @@ func TestHistoryCloudLegacySeedUsesOneFreshRead(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, cloudSpeechSettingsFilename)
 	settings := cloudSpeechSettings{Provider: seedProvider.key}
-	if err := settings.save(path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, settings.save(path))
 	cfg, _ := (volcasr.Config{}).Normalize()
 	account := volcASRAccount(cfg)
 	store := historyCountingStore{speechTestSecrets{account: "app\ntoken"}, map[string]int{}}

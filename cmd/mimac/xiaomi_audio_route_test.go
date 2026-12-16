@@ -13,6 +13,7 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type xiaomiRouteTestSource struct {
@@ -117,12 +118,8 @@ func newXiaomiRouteTest(t *testing.T, generation uint64, config audiooutput.Conf
 ) *xiaomiAudioRoute {
 	t.Helper()
 	route, err := newXiaomiAudioRouteWithFactories(generation, sourceFactory, closeDevice, config, sinkFactory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, route.Start())
 	return route
 }
 
@@ -140,36 +137,22 @@ func waitXiaomiRoute(t *testing.T, predicate func() bool) {
 
 func closeXiaomiResources(t *testing.T, resources audiosession.Resources) {
 	t.Helper()
-	if err := resources.Source.Close(); err != nil {
-		t.Fatalf("source close: %v", err)
-	}
-	if err := resources.Sink.Close(); err != nil {
-		t.Fatalf("sink close: %v", err)
-	}
+	testutil.NoError(t, resources.Source.Close(), "source close")
+	testutil.NoError(t, resources.Sink.Close(), "sink close")
 }
 
-func xiaomiRouteSessionToken(t *testing.T, generation uint64) bridge.SessionToken {
+func xiaomiRouteSessionToken(t testing.TB, generation uint64) bridge.SessionToken {
 	t.Helper()
 	key, err := bridge.NewKey("Space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	binding, err := bridge.NewBinding(bridge.PolicyExactEdge, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	core, err := bridge.NewCore(binding)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice("xiaomi-audio-route-test", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{
 		bridge.RouteAvailable(true), bridge.ScopeAvailable(true),
 		bridge.DeviceConnected(device), bridge.VoiceBegan(press),
@@ -207,9 +190,7 @@ func TestXiaomiAudioRoutePreparesOpaqueSourceAndReusesExplicitFormat(t *testing.
 	}
 
 	resources, err := route.Prepare(context.Background(), xiaomiRouteSessionToken(t, 41))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	closeXiaomiResources(t, resources)
 	waitXiaomiRoute(t, func() bool { return route.Ready() && len(keys) == 2 })
 	if keys[1] != (atvv.StreamKey{Generation: 41, Session: 2}) {
@@ -217,9 +198,7 @@ func TestXiaomiAudioRoutePreparesOpaqueSourceAndReusesExplicitFormat(t *testing.
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := route.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Close(ctx))
 }
 
 func TestXiaomiAudioRouteRejectsWrongGenerationWithoutTakingResources(t *testing.T) {
@@ -237,15 +216,11 @@ func TestXiaomiAudioRouteRejectsWrongGenerationWithoutTakingResources(t *testing
 		t.Fatal("generation rejection consumed the prepared resources")
 	}
 	resources, err := route.Prepare(context.Background(), xiaomiRouteSessionToken(t, 61))
-	if err != nil {
-		t.Fatalf("Prepare with matching generation: %v", err)
-	}
+	testutil.NoError(t, err, "Prepare with matching generation")
 	closeXiaomiResources(t, resources)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := route.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Close(ctx))
 }
 
 func newXiaomiRouteForTest(t *testing.T, generation uint64, config audiooutput.Config,
@@ -285,9 +260,7 @@ func TestXiaomiAudioRouteRejectsMismatchBeforeSourceEmitsPCM(t *testing.T) {
 		func(audiooutput.Config) (xiaomiPreparedSink, error) { return sink, nil })
 	waitXiaomiRoute(t, route.Ready)
 	resources, err := route.Prepare(context.Background(), xiaomiRouteSessionToken(t, 42))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	pcm := make([]int16, 320)
 	n, err := resources.Source.Read(context.Background(), pcm)
 	if !errors.Is(err, errXiaomiAudioRateMismatch) || n != 0 {
@@ -301,9 +274,7 @@ func TestXiaomiAudioRouteRejectsMismatchBeforeSourceEmitsPCM(t *testing.T) {
 	closeXiaomiResources(t, resources)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := route.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Close(ctx))
 }
 
 func TestXiaomiAudioRouteChecksFaultedPrewarmedSourceBeforeTake(t *testing.T) {
@@ -331,9 +302,7 @@ func TestXiaomiAudioRouteChecksFaultedPrewarmedSourceBeforeTake(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := route.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Close(ctx))
 }
 
 func TestXiaomiAudioRouteReportsSourcePreparationFailure(t *testing.T) {
@@ -356,9 +325,7 @@ func TestXiaomiAudioRouteReportsSourcePreparationFailure(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := route.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Close(ctx))
 }
 
 func TestXiaomiAudioRouteCloseWaitsForResourcesAndRetriesDeviceClose(t *testing.T) {
@@ -380,24 +347,18 @@ func TestXiaomiAudioRouteCloseWaitsForResourcesAndRetriesDeviceClose(t *testing.
 		func(audiooutput.Config) (xiaomiPreparedSink, error) { return sink, nil })
 	waitXiaomiRoute(t, route.Ready)
 	resources, err := route.Prepare(context.Background(), xiaomiRouteSessionToken(t, 44))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	short, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	err = route.Close(short)
 	cancel()
 	if !errors.Is(err, audiosession.ErrCleanupPending) || deviceCloseCalls != 0 {
 		t.Fatalf("Close with active session = %v, device close calls=%d", err, deviceCloseCalls)
 	}
-	if err := resources.Source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, resources.Source.Close())
 	if err := resources.Sink.Close(); !errors.Is(err, sinkErr) {
 		t.Fatalf("first sink Close = %v", err)
 	}
-	if err := resources.Sink.Close(); err != nil {
-		t.Fatalf("retry sink Close: %v", err)
-	}
+	testutil.NoError(t, resources.Sink.Close(), "retry sink Close")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	err = route.Close(ctx)
 	cancel()
@@ -409,9 +370,7 @@ func TestXiaomiAudioRouteCloseWaitsForResourcesAndRetriesDeviceClose(t *testing.
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := route.Close(ctx); err != nil {
-		t.Fatalf("retry route Close: %v", err)
-	}
+	testutil.NoError(t, route.Close(ctx), "retry route Close")
 	if deviceCloseCalls != 2 {
 		t.Fatalf("device close retry calls = %d", deviceCloseCalls)
 	}
@@ -431,9 +390,7 @@ func TestXiaomiAudioRouteForceClosesDeviceAndRetriesUnleasedResourceCleanup(t *t
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := route.Close(ctx); err != nil {
-		t.Fatalf("route Close after native teardown and resource retry: %v", err)
-	}
+	testutil.NoError(t, route.Close(ctx), "route Close after native teardown and resource retry")
 	_, _, sourceCloses := source.counts()
 	_, _, sinkCloses := sink.counts()
 	if sourceCloses != 2 || sinkCloses != 1 || deviceCloseCalls != 1 {
@@ -457,9 +414,7 @@ func TestXiaomiAudioRoutePrepareFailureRetainsPartialSourceForClose(t *testing.T
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := route.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Close(ctx))
 	_, _, sourceClosed := source.counts()
 	_, _, sinkClosed := sink.counts()
 	if sourceClosed != 1 || sinkClosed != 1 || deviceCloseCalls != 1 {
@@ -503,9 +458,7 @@ func TestXiaomiRateCheckedSourceHealthDoesNotWaitForStart(t *testing.T) {
 	go func() { healthDone <- source.Err() }()
 	select {
 	case err := <-healthDone:
-		if err != nil {
-			t.Fatalf("health before START: %v", err)
-		}
+		testutil.NoError(t, err, "health before START")
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("health query blocked behind remote START")
 	}
@@ -564,9 +517,7 @@ func TestXiaomiAudioRoutePreservesReceiverGateWithoutCallingItDuringPrewarm(t *t
 	default:
 	}
 	resources, err := route.Prepare(context.Background(), xiaomiRouteSessionToken(t, 81))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer closeXiaomiResources(t, resources)
 	if resources.WaitReceiver == nil {
 		t.Fatal("receiver gate lost during prepare/take")
@@ -595,27 +546,19 @@ func TestCompatRouteClaimsOnlyAudioForTheCurrentGesture(t *testing.T) {
 		handler = h
 		return wireRouteTestTransport{}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	native := &nativeCompatATVVOwner{owner: device}
 	r, err := newXiaomiPCMRoute(1, native.newSource, native.close, 16000, func(context.Context) (audiosession.Sink, error) { return &xiaomiRouteTestSink{}, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	r.discardUnclaimed = native.DiscardUnclaimedPress
 	live := &compatLiveAudioRoute{route: r}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := r.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Start())
 	defer r.Close(ctx)
 	emit := func(kind atvv.NativeEventKind, data ...byte) {
 		t.Helper()
-		if err := handler(atvv.NativeEvent{Kind: kind, Bytes: data}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, handler(atvv.NativeEvent{Kind: kind, Bytes: data}))
 	}
 	emit(atvv.NativeEventControlValue, 0x0b, 1, 0, 0xa5, 0x5a, 0, 0x78, 0xcc)
 	waitXiaomiRoute(t, r.Ready)
@@ -629,12 +572,8 @@ func TestCompatRouteClaimsOnlyAudioForTheCurrentGesture(t *testing.T) {
 	acceptVoiceAudioEdge(t, coordinator, remote, first, devices.EdgeDown)
 	firstSession := coordinator.core.Snapshot().Session.Token
 	lease, err := r.Prepare(ctx, firstSession)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := coordinator.step(bridge.SourcePrepared(firstSession, "wire-source")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, coordinator.step(bridge.SourcePrepared(firstSession, "wire-source")))
 	emit(atvv.NativeEventControlValue, 4, 3, 2, 1)
 	emit(atvv.NativeEventAudioValue, 0x70)
 	emit(atvv.NativeEventControlValue, 0)
@@ -657,9 +596,7 @@ func TestCompatRouteClaimsOnlyAudioForTheCurrentGesture(t *testing.T) {
 	waitXiaomiRoute(t, r.Ready)
 	emit(atvv.NativeEventControlValue, 4, 3, 2, 3)
 	emit(atvv.NativeEventAudioValue, 0xf0)
-	if err := coordinator.step(bridge.SourceDrained(firstSession)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, coordinator.step(bridge.SourceDrained(firstSession)))
 	if coordinator.resumeDeferredVoice() {
 		t.Fatal("released second press started after the first drain")
 	}
@@ -670,9 +607,7 @@ func TestCompatRouteClaimsOnlyAudioForTheCurrentGesture(t *testing.T) {
 		t.Fatalf("next wire source assigned to %v, want third press", session.Press)
 	}
 	lease, err = r.Prepare(ctx, session.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	emit(atvv.NativeEventControlValue, 0)
 	if n, err := lease.Source.Read(ctx, samples); err != nil || n != 2 || samples[0] != -11 {
 		t.Fatalf("next source n=%d pcm=%v err=%v", n, samples, err)

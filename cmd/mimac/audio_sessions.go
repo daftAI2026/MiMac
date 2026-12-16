@@ -339,7 +339,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		s.coordinator.beginIMECaptureFinish = s.beginIMECaptureFinish
 		s.coordinator.beforeAudioStart = func() error {
 			hostOffline.cancelBackground()
-			if s.manual != nil && s.manual.local {
+			if s.manual != nil && s.manual.kind == "local" {
 				s.cancelManualHistory()
 			}
 			s.clearDictationDeliveryNotice()

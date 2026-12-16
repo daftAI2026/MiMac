@@ -22,21 +22,18 @@ import (
 	"mimac.local/mimac/internal/adapters/volcasr"
 	nativeprefs "mimac.local/mimac/internal/platform/preferences"
 	"mimac.local/mimac/internal/platform/secretstore"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestSeedRecordedFallbackSettingsAreOptionalAndMutuallyExclusive(t *testing.T) {
 	path := t.TempDir() + "/cloud-speech.json"
 	legacy := []byte(`{"provider":"seed"}`)
-	if err := os.WriteFile(path, legacy, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, legacy, 0600))
 	settings, err := readCloudSpeechSettings(path)
 	if err != nil || settings.SeedUseForDictationFallback {
 		t.Fatalf("omitted Seed opt-in = %t, %v", settings.SeedUseForDictationFallback, err)
 	}
-	if err := os.WriteFile(path, []byte(`{"provider":"seed","seed_use_for_dictation_fallback":true,"unexpected":true}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(`{"provider":"seed","seed_use_for_dictation_fallback":true,"unexpected":true}`), 0600))
 	if _, err := readCloudSpeechSettings(path); err == nil {
 		t.Fatal("unknown cloud-speech.json fields were accepted")
 	}
@@ -44,9 +41,7 @@ func TestSeedRecordedFallbackSettingsAreOptionalAndMutuallyExclusive(t *testing.
 	seed, _ := (volcasr.Config{AuthMode: volcasr.AuthAPIKey}).Normalize()
 	settings = cloudSpeechSettings{Provider: seedProvider.key, Seed: &seed, SeedUseForDictationFallback: true,
 		Batch: map[string]openaispeech.Config{qwenProvider.key: {UseForDictationFallback: true}}}
-	if err := settings.save(path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, settings.save(path))
 	secrets := speechTestSecrets{
 		volcASRAccount(seed): "seed-key",
 		openAISpeechAccount(qwenProvider.batchConfig(openaispeech.Config{})): "qwen-key",
@@ -55,16 +50,12 @@ func TestSeedRecordedFallbackSettingsAreOptionalAndMutuallyExclusive(t *testing.
 		t.Fatalf("configured providers = %v", got)
 	}
 	cleared, err := setCloudSpeechFallbackProvider(path, qwenProvider.key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if cleared.SeedUseForDictationFallback || !cleared.Batch[qwenProvider.key].UseForDictationFallback {
 		t.Fatalf("batch selection was not exclusive: %+v", cleared)
 	}
 	seedSelected, err := setCloudSpeechFallbackProvider(path, seedProvider.key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !seedSelected.SeedUseForDictationFallback || seedSelected.Batch[qwenProvider.key].UseForDictationFallback {
 		t.Fatalf("Seed selection was not exclusive: %+v", seedSelected)
 	}
@@ -132,9 +123,7 @@ func TestRecordedCloudRecognitionRejectsCredentialsChangedAfterDiscovery(t *test
 	dir := t.TempDir()
 	config := qwenProvider.batchConfig(openaispeech.Config{})
 	settings := cloudSpeechSettings{Provider: qwenProvider.key, Batch: map[string]openaispeech.Config{qwenProvider.key: config}}
-	if err := settings.save(filepath.Join(dir, cloudSpeechSettingsFilename)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, settings.save(filepath.Join(dir, cloudSpeechSettingsFilename)))
 	account := openAISpeechAccount(config)
 	store := speechTestSecrets{account: "discovered-key"}
 	providers := cloudInventory(dir, settings, store, nil).recorded
@@ -153,10 +142,8 @@ func TestRecordedCloudRecognitionRejectsCredentialsChangedAfterDiscovery(t *test
 	recognize = recordedCloudRecognizer(filepath.Join(dir, cloudSpeechSettingsFilename), providers[0], store)
 	changed := config
 	changed.BaseURL = "https://changed.example.test/v1"
-	if err := (cloudSpeechSettings{Provider: qwenProvider.key, Batch: map[string]openaispeech.Config{qwenProvider.key: changed}}).
-		save(filepath.Join(dir, cloudSpeechSettingsFilename)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, (cloudSpeechSettings{Provider: qwenProvider.key, Batch: map[string]openaispeech.Config{qwenProvider.key: changed}}).
+		save(filepath.Join(dir, cloudSpeechSettingsFilename)))
 	if _, err := recognize(t.Context(), openaispeech.SampleRate, []int16{1, 2, 3}); err == nil {
 		t.Fatal("provider recognition used a destination changed after discovery")
 	}
@@ -517,9 +504,7 @@ func TestRecordedCloudCapabilities(t *testing.T) {
 			minimum := max(1, int(tc.minimum*16000/time.Second))
 			low := make([]int16, minimum)
 			low[minimum-1] = -1
-			if err := c.checkPCM(manualMode, low); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, c.checkPCM(manualMode, low))
 			if err := c.checkSamples(fallbackMode, minimum-1); err == nil {
 				t.Fatal("short recording accepted")
 			}

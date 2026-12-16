@@ -14,6 +14,7 @@ import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictation"
 	"mimac.local/mimac/internal/dictationhistory"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestLateAudioReceiptSettlesOnlyItsOriginalHistory(t *testing.T) {
@@ -35,9 +36,7 @@ func TestLateAudioReceiptSettlesOnlyItsOriginalHistory(t *testing.T) {
 		s.finishAudioPress(host, state, previous, r)
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if historyJobCountForTest(s.historyJobs) != 1 {
 		t.Fatal("receipt did not settle exactly once")
 	}
@@ -338,12 +337,8 @@ func TestNotEditablePromptClearsOnNextVoiceAction(t *testing.T) {
 		ToolID: appleSpeechToolID, ActionID: "dictation", CandidateRaw: "verified", Revision: 1,
 		Scope: bridge.ActionGlobal, Trigger: bridge.ActionHold, Request: bridge.RequestStart, ReleaseRequest: bridge.RequestFinish,
 	}, "RightCommand")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.preflightToolAction(next); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.preflightToolAction(next))
 	s.finishDictationOutputWithTrace(token, press, completion, blocked, nil)
 	if s.dictationDeliveryNotice != nil || deliveries != 1 || s.uninsertedDictation != completion.Transcript.Text {
 		t.Fatalf("notice=%+v old delivery attempts=%d copy=%q", s.dictationDeliveryNotice, deliveries, s.uninsertedDictation)
@@ -414,9 +409,7 @@ func TestDirectProvidersUseOneClaimWithTheirOwnHistorySource(t *testing.T) {
 				t.Fatalf("delivery=%v, err=%v, writes=%d, copies=%d", outcome, err, writes, copies)
 			}
 			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			runHistoryJobForTest(t, s.historyJobs, store)
 			row, err := store.Get(p.id)
 			if err != nil || row.ToolID != id || row.ToolName != p.toolName || row.Transcript != "提供器返回" ||
@@ -447,12 +440,10 @@ func TestEmptyDirectResultStillRetainsRecording(t *testing.T) {
 		t.Fatal("empty transcript dropped history recording")
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	runHistoryJobForTest(t, s.historyJobs, store)
 	row, err := store.Get(p.id)
-	if err != nil || !row.HasAudio || row.Transcript != "" {
+	if err != nil || !row.HasAudio() || row.Transcript != "" {
 		t.Fatalf("history=%+v err=%v", row, err)
 	}
 }
