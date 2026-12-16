@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode/utf16"
 	"unsafe"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 type markedMockObject struct {
@@ -333,13 +335,9 @@ func (m *markedMockAX) newField(t *testing.T, anchor int64) markedTextField {
 	pid := m.pid
 	element := m.alloc(markedMockObject{kind: "element", pid: pid, key: "original-editor"})
 	rangeAttribute, err := m.api.makeString("AXTextInputMarkedRange")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	stringAttribute, err := m.api.makeString("AXStringForRange")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() {
 		m.api.cfRelease(stringAttribute)
 		m.api.cfRelease(rangeAttribute)
@@ -825,9 +823,7 @@ func TestMarkedDraftTreatsEmptyCompositionAsStableAndReleasesAXValues(t *testing
 
 func TestRealCFStringGetCharactersABIWithSyntheticText(t *testing.T) {
 	api, err := loadNativeAPI()
-	if err != nil {
-		t.Fatalf("load CoreFoundation API: %v", err)
-	}
+	testutil.NoError(t, err, "load CoreFoundation API")
 	text := "context|😀\x00tail"
 	raw := []byte(text)
 	value := api.cfStringCreateBytes(0, &raw[0], int64(len(raw)), cfStringEncodingUTF8, 0)

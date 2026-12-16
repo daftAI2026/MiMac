@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 // The explicit fixture PID prevents this opt-in check from typing into an
@@ -28,17 +30,13 @@ func TestNativeTextFixture(t *testing.T) {
 		t.Fatalf("fixture must be frontmost: front=%d expected=%d err=%v", front, pid, err)
 	}
 	target, err := Capture()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer target.Close()
 	if target.snapshot.processID != int32(pid) {
 		t.Fatal("captured target is not the fixture")
 	}
 	const expected = "MiMac 本机文字测试"
-	if err := target.Insert(expected); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, target.Insert(expected))
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(resultPath)

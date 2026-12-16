@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestDeliveryRejectionCodesExcludeRawAXData(t *testing.T) {
@@ -24,12 +26,8 @@ func TestDeliveryRejectionCodesExcludeRawAXData(t *testing.T) {
 func TestDirectFinalCaptureAcceptsTextOperationMarkerWithoutNumericRange(t *testing.T) {
 	n := &snapshotNative{fakeNative{current: snapshot{processID: 12, element: 3, marker: 7, directFinal: true}}}
 	target, err := captureRequestWithContext(context.Background(), n, captureRequest{pid: 12, directFinal: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := target.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, target.Close())
 	old, err := captureRequestWithContext(context.Background(), n, captureRequest{pid: 12, ownedText: true})
 	if old != nil || !errors.Is(err, ErrInvalidTarget) {
 		t.Fatalf("owned relay target unexpectedly accepted missing range: %v, %v", old, err)
@@ -104,13 +102,9 @@ func (n *fakeNative) close(snapshot) error {
 func TestCaptureFreezesAndSubmitsOnce(t *testing.T) {
 	n := &fakeNative{}
 	target, err := captureWith(n)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
-	if err := target.Insert("hello 世界"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, target.Insert("hello 世界"))
 	if len(n.insertCalls) != 1 || n.insertCalls[0] != "hello 世界" {
 		t.Fatalf("insert calls = %#v", n.insertCalls)
 	}
@@ -254,9 +248,7 @@ func TestDictationCloseCancelsPendingBoundedCapture(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("capture worker did not start")
 	}
-	if err := d.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.Close())
 	select {
 	case <-n.canceled:
 	case <-time.After(time.Second):
@@ -295,9 +287,7 @@ func TestInsertRejectsChangedTargetAndConsumesAttempt(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			n := &fakeNative{}
 			target, err := captureWith(n)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			test.change(&n.current)
 
 			if err := target.Insert("must stay out of the new focus"); !errors.Is(err, ErrTargetChanged) {
@@ -335,15 +325,9 @@ func TestCaptureRejectsSecureAndNoneditableTargets(t *testing.T) {
 func TestCloseReleasesOnceAndPreventsInsert(t *testing.T) {
 	n := &fakeNative{}
 	target, err := captureWith(n)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := target.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := target.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, target.Close())
+	testutil.NoError(t, target.Close())
 	if n.closeCalls != 1 {
 		t.Fatalf("close calls = %d, want 1", n.closeCalls)
 	}
@@ -358,18 +342,12 @@ func TestCloseReleasesOnceAndPreventsInsert(t *testing.T) {
 func TestEmptyRecognitionDoesNotSubmit(t *testing.T) {
 	n := &fakeNative{}
 	target, err := captureWith(n)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := target.Insert(""); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, target.Insert(""))
 	if len(n.insertCalls) != 0 {
 		t.Fatalf("empty recognition reached output call: %#v", n.insertCalls)
 	}
-	if err := target.Insert("final"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, target.Insert("final"))
 	if len(n.insertCalls) != 1 {
 		t.Fatalf("non-empty final output calls = %#v", n.insertCalls)
 	}
@@ -378,9 +356,7 @@ func TestEmptyRecognitionDoesNotSubmit(t *testing.T) {
 func TestInsertValidatesTextAndNativeFailureIsOneShot(t *testing.T) {
 	n := &fakeNative{}
 	target, err := captureWith(n)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := target.Insert("bad\x00text"); !errors.Is(err, ErrNUL) {
 		t.Fatalf("NUL Insert error = %v, want ErrNUL", err)
 	}

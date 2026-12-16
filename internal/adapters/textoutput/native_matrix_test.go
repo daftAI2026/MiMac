@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 // Native compatibility uses an explicitly launched, test-owned native/browser
@@ -43,9 +45,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		t.Skip("requires explicit native TextMatrix fixture")
 	}
 	pidBytes, err := os.ReadFile(filepath.Join(dir, "pid"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	pid, err := strconv.Atoi(string(pidBytes))
 	if err != nil || pid <= 0 {
 		t.Fatal("invalid fixture PID")
@@ -77,12 +77,8 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		seq++
 		data, _ := json.Marshal(map[string]any{"seq": seq, "action": action, "target": target})
 		path := filepath.Join(dir, "command.json")
-		if err := os.WriteFile(path+".tmp", data, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(path+".tmp", path); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path+".tmp", data, 0600))
+		testutil.NoError(t, os.Rename(path+".tmp", path))
 		deadline := time.Now().Add(5 * time.Second)
 		poll := 20 * time.Millisecond
 		if action == "rewrap" || action == "same_range" {
@@ -106,7 +102,44 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		t.Fatalf("fixture command %s timed out", action)
 		return matrixResult{}
 	}
-	if !expectUnsupported && os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") == "1" && os.Getenv("MIMAC_TEXT_MATRIX_FORCED_BROWSER_AX") != "1" {
+	// A marker-only Chromium editor supports Unicode events. The negative
+	// control instead disables the renderer tree. DOM focus must be real,
+	// while plain Capture (without renderer preparation) has no editor.
+	if expectUnsupported {
+		for _, kind := range append(kinds, secureKinds...) {
+			t.Run("no_renderer_"+kind, func(t *testing.T) {
+				before := command(t, "reset", kind)
+				if before.Web["focused"] != kind || before.Other != "untouched" {
+					t.Fatal("DOM focus or adjacent field baseline missing")
+				}
+				target, err := Capture()
+				if target != nil {
+					target.Close()
+					t.Fatal("unexposed editor acquired a write target")
+				}
+				if kind == "password" {
+					if !errors.Is(err, ErrSecureInput) {
+						t.Fatalf("secure target Capture = %v", err)
+					}
+				} else if !errors.Is(err, ErrNoFocusedElement) && !errors.Is(err, errContainerOnly) {
+					t.Fatalf("expected absent AX editor, got %v", err)
+				}
+				after := command(t, "snapshot", kind)
+				if after.Web["focused"] != kind || after.Other != before.Other || after.Web["keyCount"] != "0" ||
+					after.Web["pasteCount"] != "0" || after.Web["enterCount"] != "0" {
+					t.Fatal("negative control lost focus or sent input")
+				}
+				for _, field := range kinds {
+					if before.value(field) != matrixValue(field, "old") || after.value(field) != before.value(field) {
+						t.Fatalf("unexpected value in %s", field)
+					}
+				}
+				t.Logf("DOM focused, AX capture refused (%v), no events", err)
+			})
+		}
+		return
+	}
+	if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") == "1" && os.Getenv("MIMAC_TEXT_MATRIX_FORCED_BROWSER_AX") != "1" {
 		command(t, "reset", "input")
 		started := time.Now()
 		prepared, err := captureRequestWithContext(context.Background(), defaultNative(), captureRequest{
@@ -120,10 +153,10 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		t.Logf("default renderer AX preparation bound the focused input after %d ms", time.Since(started).Milliseconds())
 	}
 
-	if !expectUnsupported && os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") == "1" {
+	if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") == "1" {
 		runDirectBudgetMatrix(t, int32(pid), command, matrixText)
 	}
-	if !expectUnsupported && os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" {
+	if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" {
 		// Focus the self-owned editor without querying AX first. The probe child
 		// calls Capture exactly once; it accepts only a successful target or the
 		// explicit not-yet-ready result. A second fresh child runs after AX settles.
@@ -147,23 +180,6 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		if kind == "input" || kind == "textarea" || kind == "editable" || kind == "rich" || kind == "password" {
 			waitForMatrixDOMFocus(t, int32(pid), kind)
 		}
-		if expectUnsupported && kind != "password" {
-			api, _ := loadNativeAPI()
-			element, _, err := focusedElement(api, int32(pid))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer api.cfRelease(element)
-			operation, opErr := hasTextOperation(api, element)
-			marker, markerErr := api.optionalAttribute(element, "AXSelectedTextMarkerRange")
-			if marker != 0 {
-				defer api.cfRelease(marker)
-			}
-			if opErr != nil || markerErr != nil || operation || marker == 0 {
-				t.Fatalf("fixture is not marker-only: operation=%t marker=%t errors=%v/%v", operation, marker != 0, opErr, markerErr)
-			}
-			t.Log("confirmed marker-only target; verifying rejection, not text support")
-		}
 		target, err := Capture()
 		if target != nil && target.snapshot.processID != int32(pid) {
 			_ = target.Close()
@@ -171,7 +187,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		}
 		return target, err
 	}
-	if !expectUnsupported && os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" {
+	if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" {
 		for _, dest := range []string{"textview", "field"} {
 			t.Run("deliver_to_current_"+dest, func(t *testing.T) {
 				// Start and move between two controls inside one foreground PID.
@@ -183,16 +199,12 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				// text is an observable part of the delivery contract.
 				command(t, "selection", dest)
 				target, err := CaptureFocusedDictationTarget()
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				defer target.Close()
 				if target.CapturedProcessID() != int32(pid) {
 					t.Fatal("delivery target is not the self-owned fixture")
 				}
-				if err := target.Insert(matrixText); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, target.Insert(matrixText))
 				state := command(t, "snapshot", dest)
 				other := "field"
 				if dest == "field" {
@@ -211,21 +223,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		t.Run(kind, func(t *testing.T) {
 			command(t, "reset", kind)
 			target, err := capture(t, kind)
-			if expectUnsupported {
-				if target != nil {
-					_ = target.Close()
-				}
-				if !errors.Is(err, ErrUnsupportedTarget) {
-					t.Fatalf("unsupported target Capture = %v, want ErrUnsupportedTarget", err)
-				}
-				if state := command(t, "snapshot", kind); state.value(kind) != matrixValue(kind, "old") || state.Other != "untouched" {
-					t.Fatal("rejected target changed fixture text")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer target.Close()
 			api, _ := loadNativeAPI()
 			marker, markerErr := api.optionalAttribute(target.snapshot.element, "AXSelectedTextMarkerRange")
@@ -259,17 +257,11 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			if kind == "rich" {
 				assertRichEditorPreserved(t, afterDuplicate)
 			}
-			if err := target.Close(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, target.Close())
 			next, err := capture(t, kind)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer next.Close()
-			if err := next.Insert("续写"); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, next.Insert("续写"))
 			deadline = time.Now().Add(2 * time.Second)
 			want = matrixValue(kind, matrixText+"续写")
 			for {
@@ -287,17 +279,12 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			}
 		})
 	}
-	if expectUnsupported {
-		rejectKinds = nil
-	} // Capture rejects before an output lease exists.
 	for _, kind := range rejectKinds {
 		for _, action := range []string{"focus", "selection"} {
 			t.Run("reject_"+kind+"_"+action, func(t *testing.T) {
 				command(t, "reset", kind)
 				target, err := capture(t, kind)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				defer target.Close()
 				changed := kind
 				if action == "focus" {
@@ -314,19 +301,15 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			})
 		}
 	}
-	if !expectUnsupported && os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") == "1" {
+	if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") == "1" {
 		for _, kind := range kinds {
 			t.Run("large_"+kind, func(t *testing.T) {
 				command(t, "reset", kind)
 				target, err := capture(t, kind)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				defer target.Close()
 				text := strings.Repeat("A中", MaxTextBytes/4)
-				if err := target.Insert(text); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, target.Insert(text))
 				deadline := time.Now().Add(3 * time.Second)
 				for {
 					state := command(t, "snapshot", kind)
@@ -345,9 +328,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				command(t, "reset", kind)
 				waitForMatrixDOMFocus(t, int32(pid), kind)
 				target, err := CaptureFinalDictationTarget()
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				defer target.Close()
 				clipboard, err := target.InsertFinal(matrixText, false)
 				if (err != nil && !errors.Is(err, ErrSentUnverified)) || clipboard {
@@ -374,9 +355,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				board, initial := seedMatrixPasteboard(t)
 				generation := board.changeCount()
 				target, err := CaptureOwnedDeliveryTarget()
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				defer target.Close()
 				handled, err := target.InsertFinal(matrixText, false)
 				status := DictationDeliveryStatus(err)
@@ -409,9 +388,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			command(t, "reset", "opaque")
 			waitForMatrixDOMFocus(t, int32(pid), "opaque")
 			api, err := loadNativeAPI()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			element, owner, err := focusedElementWithTimeout(api, int32(pid), 250*time.Millisecond)
 			if err != nil || owner != int32(pid) {
 				t.Fatalf("could not read composite editor focus: pid=%d err=%v", owner, err)
@@ -448,14 +425,10 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				api.cfRelease(marker)
 			}
 			api.cfRelease(element)
-			if err != nil {
-				t.Fatalf("could not read optional fixture marker: %v", err)
-			}
+			testutil.NoError(t, err, "could not read optional fixture marker")
 
 			target, err := CaptureDirectFinalDeliveryTarget()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer target.Close()
 			if target.target == nil || !target.target.snapshot.pasteText || target.target.snapshot.marker != 0 {
 				t.Fatal("composite editor did not bind to the direct final paste fallback")
@@ -491,9 +464,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 					before := command(t, "snapshot", "opaque")
 					count := board.changeCount()
 					target, err := CaptureDirectFinalDeliveryTarget()
-					if err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, err)
 					defer target.Close()
 					handled, err := target.InsertFinal(control.text, false)
 					if handled || !errors.Is(err, ErrUnsupportedText) || DictationDeliveryStatus(err) != DeliveryBlockedBeforeSend {
@@ -589,20 +560,14 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				command(t, "reset", "input")
 				waitForMatrixDOMFocus(t, int32(pid), "input")
 				d, err := CaptureDirectFinalDeliveryTarget()
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				defer d.Close()
 				base, err := loadNativeAPI()
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				state := &d.target.snapshot
 				api := resumeDirectFinalAX(base, *state)
 				parent, err := api.requiredAttribute(state.element, "AXParent")
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				defer api.cfRelease(parent)
 				injected := false
 				read := api.copyMultiple
@@ -623,9 +588,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				if err != nil || !injected || state.directFinalReads != 1 || state.directFinalAXCode != -25202 {
 					t.Fatalf("ancestor recovery injected=%t reads=%d err=%v", injected, state.directFinalReads, err)
 				}
-				if err := confirmSnapshot(api, *state); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, confirmSnapshot(api, *state))
 			})
 		}
 		for _, code := range []int32{-25202, -25204} {
@@ -634,14 +597,10 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				command(t, "reset", "opaque")
 				waitForMatrixDOMFocus(t, int32(pid), "opaque")
 				d, err := CaptureDirectFinalDeliveryTarget()
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				defer d.Close()
 				base, err := loadNativeAPI()
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				state := &d.target.snapshot
 				api := resumeDirectFinalAX(base, *state)
 				read := api.copyAttributeValue
@@ -679,9 +638,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				command(t, "reset", "input")
 				waitForMatrixDOMFocus(t, int32(pid), "input")
 				d, err := CaptureDirectFinalDeliveryTarget()
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				defer d.Close()
 				before := board.changeCount()
 				if state := command(t, "focus", switched); state.Web["focused"] != switched {
@@ -704,9 +661,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			command(t, "reset", "textarea")
 			waitForMatrixDOMFocus(t, int32(pid), "textarea")
 			target, err := CaptureDirectFinalDeliveryTarget()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer target.Close()
 			const text = "第一行\nsecond line"
 			handled, err := target.InsertFinal(text, false)
@@ -768,15 +723,11 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 		t.Run("focus_changes_during_dispatch", func(t *testing.T) {
 			command(t, "reset", "input")
 			target, err := capture(t, "input")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer target.Close()
 			command(t, "redirect", "input")
 			text := "首字后焦点改变，后续文字必须不进入别的输入框 Aa🙂"
-			if err := target.Insert(text); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, target.Insert(text))
 			deadline := time.Now().Add(2 * time.Second)
 			var state matrixResult
 			for {
@@ -794,9 +745,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			t.Run("reject_control_"+name, func(t *testing.T) {
 				command(t, "reset", "input")
 				target, err := capture(t, "input")
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				defer target.Close()
 				if !target.snapshot.unicodeText {
 					t.Skip("control rejection applies to event transport only")
@@ -823,7 +772,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			}
 		})
 	}
-	if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" && !expectUnsupported {
+	if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" {
 		t.Run("direct_final_webkit_composite", func(t *testing.T) {
 			board, initial := seedMatrixPasteboard(t)
 			focus := command(t, "reset", "composite")
@@ -832,9 +781,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			}
 			waitForMatrixDOMFocus(t, int32(pid), "composite")
 			target, err := CaptureDirectFinalDeliveryTarget()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer target.Close()
 			// WebKit's native paste path can canonically compose decomposed accents.
 			fixtureText := strings.ReplaceAll(matrixText, "e\u0301", "é")
@@ -899,13 +846,9 @@ func assertRichEditorPreserved(t *testing.T, state matrixResult) {
 func waitForMatrixDOMFocus(t *testing.T, pid int32, kind string) {
 	t.Helper()
 	api, err := loadNativeAPI()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	name, err := api.makeString(kind)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer api.cfRelease(name)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -929,9 +872,7 @@ func waitForMatrixDOMFocus(t *testing.T, pid int32, kind string) {
 func runNativeColdAXProbeChild(t *testing.T) {
 	t.Helper()
 	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, executable, "-test.run=^TestNativeColdAXProbeChild$", "-test.v")
@@ -955,9 +896,7 @@ func TestNativeColdAXProbeChild(t *testing.T) {
 	}
 	dir := os.Getenv("MIMAC_TEXT_MATRIX_DIR")
 	pidBytes, err := os.ReadFile(filepath.Join(dir, "pid"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	wantPID, err := strconv.Atoi(string(pidBytes))
 	if err != nil || wantPID <= 0 {
 		t.Fatal("invalid fixture PID")
@@ -971,26 +910,20 @@ func TestNativeColdAXProbeChild(t *testing.T) {
 		t.Logf("COLD_AX_PROBE=not-ready firstCaptureErr=%v testPID=%d targetPID=%d elapsed_ms=%d", err, os.Getpid(), wantPID, time.Since(started).Milliseconds())
 		return
 	}
-	if err != nil {
-		t.Fatalf("first cold AX Capture returned unexpected error: %v", err)
-	}
+	testutil.NoError(t, err, "first cold AX Capture returned unexpected error")
 	defer target.Close()
 	if target.snapshot.processID != int32(wantPID) {
 		t.Fatalf("cold AX Capture target PID = %d, want fixture PID %d", target.snapshot.processID, wantPID)
 	}
 	api, err := loadNativeAPI()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	identifier, err := api.optionalAttribute(target.snapshot.element, "AXDOMIdentifier")
 	if err != nil || identifier == 0 {
 		t.Fatalf("first Capture succeeded without a readable AXDOMIdentifier: id=%d err=%v", identifier, err)
 	}
 	defer api.cfRelease(identifier)
 	want, err := api.makeString("rich")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer api.cfRelease(want)
 	if api.cfEqual(identifier, want) == 0 {
 		t.Fatalf("first Capture DOM ID differs from rich: pid=%d", target.snapshot.processID)
@@ -1007,9 +940,7 @@ func TestNativeColdCaptureChild(t *testing.T) {
 	}
 	dir := os.Getenv("MIMAC_TEXT_MATRIX_DIR")
 	pidBytes, err := os.ReadFile(filepath.Join(dir, "pid"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	wantPID, err := strconv.Atoi(string(pidBytes))
 	if err != nil || wantPID <= 0 {
 		t.Fatal("invalid fixture PID")
@@ -1019,29 +950,21 @@ func TestNativeColdCaptureChild(t *testing.T) {
 	if target != nil {
 		defer target.Close()
 	}
-	if err != nil {
-		t.Fatalf("first cold Capture: %v", err)
-	}
+	testutil.NoError(t, err, "first cold Capture")
 	if target.snapshot.processID != int32(wantPID) {
 		t.Fatalf("cold Capture target PID = %d, want fixture PID %d", target.snapshot.processID, wantPID)
 	}
 	if kind := os.Getenv("MIMAC_TEXT_MATRIX_COLD_CAPTURE_KIND"); kind != "" {
 		api, err := loadNativeAPI()
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		identifier, err := api.optionalAttribute(target.snapshot.element, "AXDOMIdentifier")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if identifier == 0 {
 			t.Fatal("cold captured web target has no AXDOMIdentifier")
 		}
 		defer api.cfRelease(identifier)
 		want, err := api.makeString(kind)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer api.cfRelease(want)
 		if api.cfEqual(identifier, want) == 0 {
 			t.Fatalf("cold Capture DOM ID differs from %q", kind)
@@ -1053,9 +976,7 @@ func TestNativeColdCaptureChild(t *testing.T) {
 func runNativeColdCaptureChild(t *testing.T) {
 	t.Helper()
 	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, executable, "-test.run=^TestNativeColdCaptureChild$")
