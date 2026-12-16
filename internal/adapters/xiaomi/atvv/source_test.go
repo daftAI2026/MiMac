@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 type fakeStreamTransport struct {
@@ -51,35 +53,25 @@ func (t *fakeStreamTransport) snapshot() (stopRequests []byte, closeCalls int) {
 func newArmedSource(t *testing.T, key StreamKey, transport StreamTransport) *Source {
 	t.Helper()
 	source, err := NewSource(key, transport)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := source.Arm(key, []byte{0x0B, 0x01, 0x00, 0x00, 0x03, 0x00, 0x78, 0x00, 0x00}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, source.Arm(key, []byte{0x0B, 0x01, 0x00, 0x00, 0x03, 0x00, 0x78, 0x00, 0x00}))
 	return source
 }
 
 func start16k(t *testing.T, source *Source, key StreamKey) {
 	t.Helper()
-	if err := source.HandleControl(key, []byte{0x04, 0x03, 0x02, 0x0B}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleControl(key, []byte{0x04, 0x03, 0x02, 0x0B}))
 }
 
 func TestSourceRejectsUnarmedAndStaleSessionEvents(t *testing.T) {
 	key := StreamKey{Generation: 7, Session: 12}
 	transport := newFakeStreamTransport()
 	source, err := NewSource(key, transport)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := source.HandleAudio(key, []byte{0x70}); !errors.Is(err, ErrSourceUnarmed) {
 		t.Fatalf("unarmed audio error = %v, want ErrSourceUnarmed", err)
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 
 	// A retired callback has a different key and cannot alter this source.
 	key2 := StreamKey{Generation: 7, Session: 13}
@@ -91,29 +83,21 @@ func TestSourceRejectsUnarmedAndStaleSessionEvents(t *testing.T) {
 	if err := source2.HandleAudio(key, []byte{0x70}); !errors.Is(err, ErrStaleSession) {
 		t.Fatalf("stale audio error = %v, want ErrStaleSession", err)
 	}
-	if err := source2.HandleAudio(key2, []byte{0x70}); err != nil {
-		t.Fatalf("current-session audio was rejected after stale callback: %v", err)
-	}
-	if err := source2.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source2.HandleAudio(key2, []byte{0x70}), "current-session audio was rejected after stale callback")
+	testutil.NoError(t, source2.Close())
 }
 
 func TestSourceReadyUsesAudioStartCodecAndDoesNotOpenMicrophone(t *testing.T) {
 	key := StreamKey{Generation: 3, Session: 5}
 	transport := newFakeStreamTransport()
 	source := newArmedSource(t, key, transport)
-	if err := source.HandleControl(key, []byte{0x08}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleControl(key, []byte{0x08}))
 	start16k(t, source, key)
 	rate, err := source.Ready(context.Background())
 	if err != nil || rate != 16000 {
 		t.Fatalf("Ready() = (%d, %v), want (16000, nil)", rate, err)
 	}
-	if err := source.HandleAudio(key, []byte{0x70}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleAudio(key, []byte{0x70}))
 	pcm := make([]int16, 2)
 	n, err := source.Read(context.Background(), pcm)
 	if err != nil || n != 2 {
@@ -126,24 +110,16 @@ func TestSourceReadyUsesAudioStartCodecAndDoesNotOpenMicrophone(t *testing.T) {
 	if len(requests) != 0 {
 		t.Fatalf("StartSearch triggered a host stop/open transport action: %v", requests)
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 }
 
 func TestSourceAppliesPreStartSyncAndKeepsPacketOrder(t *testing.T) {
 	key := StreamKey{Generation: 1, Session: 9}
 	source := newArmedSource(t, key, newFakeStreamTransport())
-	if err := source.HandleControl(key, []byte{0x0A, 0x02, 0x00, 0x2A, 0xFF, 0xFF, 0x05}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleControl(key, []byte{0x0A, 0x02, 0x00, 0x2A, 0xFF, 0xFF, 0x05}))
 	start16k(t, source, key)
-	if err := source.HandleAudio(key, []byte{0x00}); err != nil {
-		t.Fatal(err)
-	}
-	if err := source.HandleAudio(key, []byte{0x70}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleAudio(key, []byte{0x00}))
+	testutil.NoError(t, source.HandleAudio(key, []byte{0x70}))
 
 	first := make([]int16, 1)
 	n, err := source.Read(context.Background(), first)
@@ -158,20 +134,14 @@ func TestSourceAppliesPreStartSyncAndKeepsPacketOrder(t *testing.T) {
 	if second[0] != 1 || second[1] != 19 || second[2] != 21 {
 		t.Fatalf("remaining samples = %v, want [1 19 21]", second)
 	}
-	if err := source.HandleControl(key, []byte{0x0A, 0x02, 0x00, 0x2B, 0x00, 0x0A, 0x00}); err != nil {
-		t.Fatal(err)
-	}
-	if err := source.HandleAudio(key, []byte{0x11}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleControl(key, []byte{0x0A, 0x02, 0x00, 0x2B, 0x00, 0x0A, 0x00}))
+	testutil.NoError(t, source.HandleAudio(key, []byte{0x11}))
 	postSync := make([]int16, 2)
 	n, err = source.Read(context.Background(), postSync)
 	if err != nil || n != 2 || postSync[0] != 11 || postSync[1] != 12 {
 		t.Fatalf("post-START SYNC Read() = (%d, %v, %v), want (2, nil, [11 12])", n, err, postSync)
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 }
 
 func TestSourceStopBeforeHostReleaseDrainsThenReturnsEOF(t *testing.T) {
@@ -179,12 +149,8 @@ func TestSourceStopBeforeHostReleaseDrainsThenReturnsEOF(t *testing.T) {
 	transport := newFakeStreamTransport()
 	source := newArmedSource(t, key, transport)
 	start16k(t, source, key)
-	if err := source.HandleAudio(key, []byte{0x70}); err != nil {
-		t.Fatal(err)
-	}
-	if err := source.HandleControl(key, []byte{0x00, 0x02}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleAudio(key, []byte{0x70}))
+	testutil.NoError(t, source.HandleControl(key, []byte{0x00, 0x02}))
 
 	pcm := make([]int16, 2)
 	n, err := source.Read(context.Background(), pcm)
@@ -201,9 +167,7 @@ func TestSourceStopBeforeHostReleaseDrainsThenReturnsEOF(t *testing.T) {
 		t.Fatalf("Read returned before host Stop request: %v", err)
 	case <-time.After(10 * time.Millisecond):
 	}
-	if err := source.Stop(context.Background()); err != nil {
-		t.Fatalf("Stop after remote STOP: %v", err)
-	}
+	testutil.NoError(t, source.Stop(context.Background()), "Stop after remote STOP")
 	select {
 	case err := <-readDone:
 		if !errors.Is(err, io.EOF) {
@@ -216,9 +180,7 @@ func TestSourceStopBeforeHostReleaseDrainsThenReturnsEOF(t *testing.T) {
 	if len(requests) != 0 {
 		t.Fatalf("MIC_CLOSE was sent after remote STOP: %v", requests)
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 }
 
 func TestSourceStopBroadcastWakesMultipleReadersAndStopWaiter(t *testing.T) {
@@ -241,9 +203,7 @@ func TestSourceStopBroadcastWakesMultipleReadersAndStopWaiter(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Stop did not request MIC_CLOSE")
 	}
-	if err := source.HandleControl(key, []byte{0x00, 0x02}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleControl(key, []byte{0x00, 0x02}))
 	select {
 	case err := <-stopDone:
 		if err != nil {
@@ -262,17 +222,13 @@ func TestSourceStopBroadcastWakesMultipleReadersAndStopWaiter(t *testing.T) {
 			t.Fatalf("AUDIO_STOP did not wake reader %d", i)
 		}
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 }
 
 func TestSourceCloseBroadcastWakesReadyAndReadWaiters(t *testing.T) {
 	key := StreamKey{Generation: 2, Session: 6}
 	source, err := NewSource(key, newFakeStreamTransport())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	readyDone := make(chan error, 1)
 	readDone := make(chan error, 1)
 	go func() {
@@ -283,9 +239,7 @@ func TestSourceCloseBroadcastWakesReadyAndReadWaiters(t *testing.T) {
 		_, err := source.Read(context.Background(), make([]int16, 320))
 		readDone <- err
 	}()
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 	select {
 	case err := <-readyDone:
 		if !errors.Is(err, ErrSourceClosed) {
@@ -309,9 +263,7 @@ func TestSourceStopRequestsOneCloseAndWaitsForRemoteStop(t *testing.T) {
 	transport := newFakeStreamTransport()
 	source := newArmedSource(t, key, transport)
 	start16k(t, source, key)
-	if err := source.HandleAudio(key, []byte{0x70}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleAudio(key, []byte{0x70}))
 	stopDone := make(chan error, 1)
 	go func() { stopDone <- source.Stop(context.Background()) }()
 	select {
@@ -328,27 +280,19 @@ func TestSourceStopRequestsOneCloseAndWaitsForRemoteStop(t *testing.T) {
 		t.Fatalf("Stop returned before AUDIO_STOP: %v", err)
 	case <-time.After(10 * time.Millisecond):
 	}
-	if err := source.HandleControl(key, []byte{0x00, 0x02}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleControl(key, []byte{0x00, 0x02}))
 	select {
 	case err := <-stopDone:
-		if err != nil {
-			t.Fatalf("Stop after AUDIO_STOP: %v", err)
-		}
+		testutil.NoError(t, err, "Stop after AUDIO_STOP")
 	case <-time.After(time.Second):
 		t.Fatal("Stop did not wake after AUDIO_STOP")
 	}
-	if err := source.Stop(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Stop(context.Background()))
 	requests, _ = transport.snapshot()
 	if len(requests) != 1 {
 		t.Fatalf("repeated Stop sent another close: %v", requests)
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 }
 
 func TestSourceStopCancellationDoesNotDuplicateClose(t *testing.T) {
@@ -373,19 +317,13 @@ func TestSourceStopCancellationDoesNotDuplicateClose(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Stop did not honor cancellation")
 	}
-	if err := source.HandleControl(key, []byte{0x00, 0x02}); err != nil {
-		t.Fatal(err)
-	}
-	if err := source.Stop(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleControl(key, []byte{0x00, 0x02}))
+	testutil.NoError(t, source.Stop(context.Background()))
 	requests, _ := transport.snapshot()
 	if len(requests) != 1 {
 		t.Fatalf("cancelled Stop caused duplicate MIC_CLOSE: %v", requests)
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 }
 
 func TestSourceStopWaitsForStartAndDoesNotCloseOnReadyTimeout(t *testing.T) {
@@ -433,9 +371,7 @@ func TestSourceStopWaitsForStartAndDoesNotCloseOnReadyTimeout(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Stop after AUDIO_START did not request MIC_CLOSE")
 	}
-	if err := source.HandleControl(key, []byte{0x00, 0x02}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleControl(key, []byte{0x00, 0x02}))
 	select {
 	case err := <-stopDone:
 		if err != nil {
@@ -447,36 +383,28 @@ func TestSourceStopWaitsForStartAndDoesNotCloseOnReadyTimeout(t *testing.T) {
 	if requests, _ := transport.snapshot(); len(requests) != 1 || requests[0] != 0x0B {
 		t.Fatalf("post-START MIC_CLOSE requests = %v, want exactly one", requests)
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 }
 
 func TestSourceRejectsLateAudioAndSecondStream(t *testing.T) {
 	key := StreamKey{Generation: 4, Session: 10}
 	source := newArmedSource(t, key, newFakeStreamTransport())
 	start16k(t, source, key)
-	if err := source.HandleControl(key, []byte{0x00}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleControl(key, []byte{0x00}))
 	if err := source.HandleAudio(key, []byte{0x70}); !errors.Is(err, ErrAudioAfterStop) {
 		t.Fatalf("late audio error = %v, want ErrAudioAfterStop", err)
 	}
 	if _, err := source.Read(context.Background(), make([]int16, 2)); !errors.Is(err, ErrAudioAfterStop) {
 		t.Fatalf("Read after late audio = %v, want ErrAudioAfterStop", err)
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 
 	second := newArmedSource(t, key, newFakeStreamTransport())
 	start16k(t, second, key)
 	if err := second.HandleControl(key, []byte{0x04, 0x03, 0x02, 0x0C}); !errors.Is(err, ErrUnexpectedStream) {
 		t.Fatalf("second stream error = %v, want ErrUnexpectedStream", err)
 	}
-	if err := second.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, second.Close())
 }
 
 func TestSourceQueueOverflowAtFixedSampleCapacity(t *testing.T) {
@@ -534,9 +462,7 @@ func TestSourceQueueOverflowAtFixedSampleCapacity(t *testing.T) {
 			if _, err := source.Read(context.Background(), make([]int16, 4)); !errors.Is(err, ErrSourceQueueFull) {
 				t.Fatalf("Read after overflow = %v, want ErrSourceQueueFull", err)
 			}
-			if err := source.Close(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, source.Close())
 			if got := typed.Snapshot().QueuedSamples; got != pcmQueueSamples {
 				t.Fatalf("overflow error snapshot changed after Source.Close: queued=%d", got)
 			}
@@ -551,9 +477,7 @@ func TestSourceSnapshotIsValueCopyAndCountsDecodedAndReadSamples(t *testing.T) {
 		t.Fatalf("sample rate before AUDIO_START = %d, want 0", got)
 	}
 	start16k(t, source, key)
-	if err := source.HandleAudio(key, []byte{0x70}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleAudio(key, []byte{0x70}))
 	beforeRead := source.Snapshot()
 	if beforeRead.CapacitySamples != pcmQueueSamples || beforeRead.QueuedSamples != 2 || beforeRead.SampleRate != 16000 ||
 		beforeRead.IncomingSamples != 0 || beforeRead.HighWaterSamples != 2 ||
@@ -570,9 +494,7 @@ func TestSourceSnapshotIsValueCopyAndCountsDecodedAndReadSamples(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("Read() = (%d, %v), want one sample", n, err)
 	}
-	if err := source.HandleAudio(key, []byte{0x70}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleAudio(key, []byte{0x70}))
 	afterRead := source.Snapshot()
 	if afterRead.QueuedSamples != 3 || afterRead.HighWaterSamples != 3 ||
 		afterRead.DecodedSamples != 4 || afterRead.ReadSamples != 1 || afterRead.Packets != 2 {
@@ -581,9 +503,7 @@ func TestSourceSnapshotIsValueCopyAndCountsDecodedAndReadSamples(t *testing.T) {
 	if beforeRead.QueuedSamples != 2 || beforeRead.DecodedSamples != 2 || beforeRead.ReadSamples != 0 || beforeRead.Packets != 1 {
 		t.Fatalf("earlier snapshot changed after later Source operations: %+v", beforeRead)
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 }
 
 func TestSourceDiagnosticsPreserveSteadyWakeAllocation(t *testing.T) {
@@ -593,9 +513,7 @@ func TestSourceDiagnosticsPreserveSteadyWakeAllocation(t *testing.T) {
 	packet := []byte{0x70}
 	pcm := make([]int16, 2)
 	ctx := context.Background()
-	if err := source.HandleAudio(key, packet); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleAudio(key, packet))
 	if n, err := source.Read(ctx, pcm); err != nil || n != 2 {
 		t.Fatalf("warmup Read() = (%d, %v), want two samples", n, err)
 	}
@@ -615,9 +533,7 @@ func TestSourceDiagnosticsPreserveSteadyWakeAllocation(t *testing.T) {
 	if allocs != 1 {
 		t.Fatalf("steady audio callback/read allocated %v objects, want the existing one wake channel", allocs)
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 }
 
 func TestSourcePCMQueueWrapsAcrossNotificationBoundary(t *testing.T) {
@@ -625,26 +541,20 @@ func TestSourcePCMQueueWrapsAcrossNotificationBoundary(t *testing.T) {
 	source := newArmedSource(t, key, newFakeStreamTransport())
 	start16k(t, source, key)
 	source.head = len(source.pcm) - 1
-	if err := source.HandleAudio(key, []byte{0x70}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleAudio(key, []byte{0x70}))
 	pcm := make([]int16, 2)
 	n, err := source.Read(context.Background(), pcm)
 	if err != nil || n != 2 || pcm[0] != 11 || pcm[1] != 13 {
 		t.Fatalf("wrapped Read() = (%d, %v, %v), want (2, nil, [11 13])", n, err, pcm)
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 }
 
 func TestSourceHonorsCancellationAndRetriesFailedClose(t *testing.T) {
 	key := StreamKey{Generation: 6, Session: 14}
 	transport := newFakeStreamTransport()
 	source, err := NewSource(key, transport)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := source.Read(ctx, make([]int16, 2)); !errors.Is(err, context.Canceled) {
@@ -654,21 +564,15 @@ func TestSourceHonorsCancellationAndRetriesFailedClose(t *testing.T) {
 		t.Fatalf("empty Read = %v, want io.ErrShortBuffer", err)
 	}
 
-	if err := source.Arm(key, []byte{0x0B, 0x01, 0x00, 0x00, 0x03, 0x00, 0x78, 0x00, 0x00}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Arm(key, []byte{0x0B, 0x01, 0x00, 0x00, 0x03, 0x00, 0x78, 0x00, 0x00}))
 	start16k(t, source, key)
 	transport.closeErr = errors.New("temporary callback barrier failure")
 	if err := source.Close(); err == nil {
 		t.Fatal("Close hid a failed transport barrier")
 	}
-	if err := source.HandleAudio(key, []byte{0x70}); err != nil {
-		t.Fatalf("failed Close discarded the still-live source: %v", err)
-	}
+	testutil.NoError(t, source.HandleAudio(key, []byte{0x70}), "failed Close discarded the still-live source")
 	transport.closeErr = nil
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 	if err := source.HandleAudio(key, []byte{0x70}); !errors.Is(err, ErrSourceClosed) {
 		t.Fatalf("late event after successful Close = %v, want ErrSourceClosed", err)
 	}
@@ -689,16 +593,12 @@ func TestSourceReadyCancellationAndEightKCodec(t *testing.T) {
 	if _, err := source.Ready(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled Ready = %v, want context.Canceled", err)
 	}
-	if err := source.HandleControl(key, []byte{0x04, 0x03, 0x01, 0x2A}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.HandleControl(key, []byte{0x04, 0x03, 0x01, 0x2A}))
 	rate, err := source.Ready(context.Background())
 	if err != nil || rate != 8000 {
 		t.Fatalf("8k Ready() = (%d, %v), want (8000, nil)", rate, err)
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 }
 
 func TestR7PacketTimingSnapshot(t *testing.T) {
