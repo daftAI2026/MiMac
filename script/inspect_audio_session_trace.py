@@ -25,15 +25,26 @@ PCM_TRACE_FIELDS = {
 STOP_TRACE_FIELDS = {"receiver_stopped_early", "source_stop_requested"}
 OUTPUT_TRACE_FIELDS = {"delivery_status", "delivery_attempted", "clipboard_handled", "delivery_error"}
 REJECTION_CODES = {
-    "rejection_stage": {"capture", "revalidate", "unknown"},
+    "rejection_stage": {"capture", "revalidate", "post", "unknown"},
     "rejection_role": {"editor", "container", "other", "unknown"},
     "rejection_reason": {
         "secure_input", "not_editable", "disabled", "unfocused", "missing_selection",
         "invalid_attribute", "unsupported_role", "target_changed", "permission",
-        "no_focus", "lookup_failed", "unknown",
+        "no_focus", "lookup_failed", "editable_false", "readonly_true", "setter_unavailable",
+        "expired", "unsupported_text", "clipboard_changed", "unknown",
     },
 }
-OPTIONAL_TRACE_FIELDS = {"end_policy"} | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS | REJECTION_CODES.keys()
+# Keep the three receipt versions emitted by directFinalTraceFields readable.
+# The adapter sanitizes its codes in internal/adapters/textoutput/receipt.go.
+AX_CODES = {key.replace("rejection_", "ax_"): values for key, values in REJECTION_CODES.items()}
+TRANSPORTS = {"ax_selected_text", "ax_text_operation", "unicode_event", "pid_paste", "unknown"}
+TRANSPORT_FIELDS = {"ax_operation", "ax_code", "focus_refetches", "final_transport"}
+DELIVERY_STEPS = {"anchor", "focus", "capability", "selection", "capture_check", "before_borrow",
+                  "borrow", "before_post", "prepare", "write", "readback", "unknown"}
+DETAIL_FIELDS = {"step", "first_ax_code", "last_ax_code", "remaining_ms", "refetch_attempted",
+                 "refetch_adopted", "refetch_skip", "sent", "readback"}
+DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS | DETAIL_FIELDS
+OPTIONAL_TRACE_FIELDS = {"end_policy"} | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS | DIAGNOSTIC_FIELDS
 END_POLICIES = {"release_edge", "release_after_drain", "toggle", "audio_only"}
 OUTPUT_TRACE_RESULTS = {
     "no_final", "not_claimed", "available_to_copy", "inserted", "sent_unverified",
@@ -100,6 +111,42 @@ def trace_identity(line: str, line_number: int) -> tuple[int, datetime]:
     return pid, at
 
 
+def delivery_diagnostics(fields: dict, line_number: int) -> dict:
+    present = fields.keys() & DIAGNOSTIC_FIELDS
+    if not present:
+        return {}
+    codes = REJECTION_CODES if present & REJECTION_CODES.keys() else AX_CODES
+    shape = codes.keys() | TRANSPORT_FIELDS
+    if (not OUTPUT_TRACE_FIELDS.issubset(fields)
+            or present not in (REJECTION_CODES.keys(), shape, shape | DETAIL_FIELDS)
+            or any(fields[key] not in values for key, values in codes.items())):
+        raise ValueError(f"line {line_number}: invalid output rejection codes")
+    result = {key: fields[key] for key in present}
+    if not present & TRANSPORT_FIELDS:
+        return result
+    operations = TRANSPORTS | {"capture_focus", "focus_anchor", "read_role", "read_selection", "clipboard_borrow"}
+    if fields["ax_operation"] not in operations or fields["final_transport"] not in TRANSPORTS:
+        raise ValueError(f"line {line_number}: invalid delivery transport")
+    if present & DETAIL_FIELDS:
+        if (fields["step"] not in DELIVERY_STEPS or fields["readback"] not in {"unknown", "none", "unverified", "confirmed"}
+                or fields["refetch_skip"] not in {"unknown", "none", "no_anchor", "expired", "already_retried",
+                                                  "not_transient", "sent", "input_changed"}):
+            raise ValueError(f"line {line_number}: invalid delivery step")
+    for key in present & {"ax_code", "first_ax_code", "last_ax_code", "remaining_ms"}:
+        low, high = (0, 250) if key == "remaining_ms" else (-2**31, 2**31 - 1)
+        if not re.fullmatch(r"-?[0-9]{1,10}", fields[key]) or not low <= int(fields[key]) <= high:
+            raise ValueError(f"line {line_number}: invalid delivery measurement")
+        result[key] = int(fields[key])
+    for key in present & {"focus_refetches", "refetch_attempted", "refetch_adopted", "sent"}:
+        if fields[key] not in {"0", "1"}:
+            raise ValueError(f"line {line_number}: invalid delivery flag")
+        result[key] = int(fields[key]) if key == "focus_refetches" else fields[key] == "1"
+    if present & DETAIL_FIELDS and (result["refetch_attempted"] != bool(result["focus_refetches"])
+                                    or (result["refetch_adopted"] and not result["refetch_attempted"])):
+        raise ValueError(f"line {line_number}: inconsistent refetch receipt")
+    return result
+
+
 def parse_trace_line(line: str, line_number: int) -> dict:
     fields = {}
     for token in line.split():
@@ -119,10 +166,7 @@ def parse_trace_line(line: str, line_number: int) -> dict:
         raise ValueError(f"line {line_number}: invalid output receipt field shape")
     if present_output_fields and fields.get("event") != "dictation_output_delivery":
         raise ValueError(f"line {line_number}: output receipt on non-delivery event")
-    rejection_fields = fields.keys() & REJECTION_CODES.keys()
-    if rejection_fields and (not present_output_fields or rejection_fields != REJECTION_CODES.keys()
-                             or any(fields[key] not in values for key, values in REJECTION_CODES.items())):
-        raise ValueError(f"line {line_number}: invalid output rejection codes")
+    diagnostics = delivery_diagnostics(fields, line_number)
     # Older relay rows used a hyphen in this one enum. Normalize that known
     # legacy value while continuing to reject arbitrary non-code payloads.
     if (fields.get("event") in {"dictation_relay_delivery", "dictation_direct_delivery"}
@@ -175,8 +219,7 @@ def parse_trace_line(line: str, line_number: int) -> dict:
             "attempted": bool(attempted),
             "clipboard_handled": bool(clipboard_handled),
         }
-        if rejection_fields:
-            record["delivery_receipt"].update({key: fields[key] for key in REJECTION_CODES})
+        record["delivery_receipt"].update(diagnostics)
     if present_pcm_fields:
         try:
             values = {key: int(fields[key]) for key in PCM_TRACE_FIELDS}

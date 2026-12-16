@@ -92,6 +92,39 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid output rejection codes"):
                 parse_trace_line(line + rejected, 1)
 
+    def test_direct_final_reports_expiry_and_post_without_exposing_free_text(self):
+        base = row("2026-11-28T10:00:04Z", session=8, event="dictation_output_delivery",
+                   stage="delivery", result="failed")
+        failure = (" delivery_status=blocked_before_send delivery_attempted=1 clipboard_handled=1"
+                   " delivery_error=deadline_exceeded rejection_stage=post rejection_role=container"
+                   " rejection_reason=expired")
+        transport = " ax_operation=pid_paste ax_code=0 focus_refetches=0 final_transport=pid_paste"
+        detail = (" step=before_borrow first_ax_code=0 last_ax_code=0 remaining_ms=0 refetch_attempted=0"
+                  " refetch_adopted=0 refetch_skip=expired sent=0 readback=none")
+        line = base + failure + transport + detail
+        result = self.inspect_rows([row("2026-11-28T10:00:01Z", press=1, session=8, event="press"), line])
+        receipt = result["presses"][0]["delivery_receipts"][0]
+        self.assertEqual(receipt["step"], "before_borrow")
+        self.assertEqual(receipt["remaining_ms"], 0)
+        self.assertFalse(receipt["sent"])
+        self.assertTrue(receipt["clipboard_handled"])
+        old = parse_trace_line(base + failure + transport.replace("ax_code=0", "ax_code=-25204"), 1)
+        self.assertEqual(old["delivery_receipt"]["ax_code"], -25204)
+        sent = (base.replace("result=failed", "result=sent_unverified")
+                + " delivery_status=sent_unverified delivery_attempted=1 clipboard_handled=1"
+                + " delivery_error=sent_unverified ax_stage=post ax_role=container ax_reason=unknown"
+                + transport + " step=readback first_ax_code=0 last_ax_code=0 remaining_ms=52 refetch_attempted=0"
+                + " refetch_adopted=0 refetch_skip=sent sent=1 readback=unverified")
+        self.assertTrue(parse_trace_line(sent, 1)["delivery_receipt"]["sent"])
+        for bad in (base + transport, base + failure + detail, line + " ax_stage=post",
+                    base + failure.replace("rejection_", "ax_"), line.replace("refetch_adopted=0", "refetch_adopted=1"),
+                    line.replace("refetch_attempted=0", "refetch_attempted=1"),
+                    line.replace("step=before_borrow", "step=private_words"), line.replace(" sent=0", ""),
+                    line.replace("remaining_ms=0", "remaining_ms=251"), line.replace("sent=0", "sent=2"),
+                    line.replace("ax_code=0 ", "ax_code=private "), sent.replace("ax_role=container", "ax_role=private")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_trace_line(bad, 1)
+
     def test_legacy_hyphenated_delivery_result_remains_readable(self):
         record = parse_trace_line(
             row("2026-11-28T10:00:04Z", session=8, event="dictation_relay_delivery",
