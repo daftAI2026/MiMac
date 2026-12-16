@@ -12,8 +12,8 @@ const (
 	visibilityPollInterval = 20 * time.Millisecond
 )
 
-// RecordingBarVisibilityBaseline is the existing app-wide AXHidden path.
-// The prompt adapter selects it only from a verified empty, visible baseline.
+// RecordingBarVisibilityBaseline starts from a verified empty, visible app.
+// The first recorder layout determines whether to hide or park it.
 type RecordingBarVisibilityBaseline struct{ inner *windowlease.HiddenBaseline }
 
 type RecordingBarVisibilitySuppression struct{ *windowlease.HiddenLease }
@@ -96,15 +96,20 @@ func (b *RecordingBarVisibilityBaseline) CloseObservation() {
 	}
 }
 
-func (b *RecordingBarVisibilityBaseline) Suppress(ctx context.Context) (*RecordingBarVisibilitySuppression, PresentationOutcome, error) {
+func (b *RecordingBarVisibilityBaseline) Suppress(ctx context.Context) (RecordingBarPromptSuppression, PresentationOutcome, error) {
 	if b == nil || b.inner == nil {
 		return nil, windowlease.OutcomeUnavailable, ErrPresentationUnavailable
 	}
-	lease, outcome, err := b.inner.SuppressWithWindowCreatedPrepaint(ctx, wechatRecordingWindow, wechatPrepaintRecordingWindow, visibilityObserveLimit, visibilityPollInterval)
-	if lease == nil {
-		return nil, outcome, err
+	hidden, parked, outcome, err := b.inner.SuppressWithWindowCreatedPrepaintOrPark(ctx, wechatRecordingWindow, wechatPrepaintRecordingWindow, func(window windowlease.Window) bool {
+		return window.Frame.Size != compactRecordingSize && wechatPromptLayout(window)
+	}, visibilityObserveLimit, visibilityPollInterval)
+	if parked != nil {
+		return &RecordingBarSuppression{Lease: parked}, outcome, err
 	}
-	return &RecordingBarVisibilitySuppression{HiddenLease: lease}, outcome, err
+	if hidden != nil {
+		return &RecordingBarVisibilitySuppression{HiddenLease: hidden}, outcome, err
+	}
+	return nil, outcome, err
 }
 
 // WeType expands its recording panel in place when the editor receives a
@@ -114,10 +119,14 @@ func (s *RecordingBarVisibilitySuppression) Maintain(ctx context.Context, end <-
 }
 
 func sameRecordingPanelLayout(original windowlease.Rect, current windowlease.Window) bool {
-	if !wechatRecordingWindowIdentity(current) || original.Size != (windowlease.Size{Width: 200, Height: 130}) ||
-		!finiteWindowGeometry(current) || current.Size.Width < original.Size.Width || current.Size.Height < original.Size.Height || current.Frame.Size != current.Size || current.Position != current.Frame.Origin {
+	if !wechatRecordingWindowIdentity(current) || original.Size != compactRecordingSize ||
+		(!knownRecordingSize(current.Size) && current.Size != completionRecordingSize) ||
+		current.Frame.Size != current.Size || current.Position != current.Frame.Origin {
 		return false
 	}
-	return current.Frame.Origin.X+current.Size.Width/2 == original.Origin.X+original.Size.Width/2 &&
-		current.Frame.Origin.Y+current.Size.Height == original.Origin.Y+original.Size.Height
+	if current.Position.Y+current.Size.Height != original.Origin.Y+original.Size.Height {
+		return false
+	}
+	center, previous := current.Position.X+current.Size.Width/2, original.Origin.X+original.Size.Width/2
+	return center == previous || (current.Size == completionRecordingSize && recordingCenterMatches(center, previous))
 }

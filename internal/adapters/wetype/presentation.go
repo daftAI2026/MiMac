@@ -26,8 +26,9 @@ const (
 )
 
 var (
-	compactRecordingSize  = windowlease.Size{Width: 200, Height: 130}
-	expandedRecordingSize = windowlease.Size{Width: 350, Height: 180}
+	compactRecordingSize    = windowlease.Size{Width: 200, Height: 130}
+	expandedRecordingSize   = windowlease.Size{Width: 350, Height: 180}
+	completionRecordingSize = windowlease.Size{Width: 243, Height: 130}
 )
 
 type RecordingBarBaseline struct{ inner *windowlease.Baseline }
@@ -73,7 +74,7 @@ func (b *RecordingBarBaseline) suppressWithPrepaint(ctx context.Context) (*Recor
 	if b == nil || b.inner == nil {
 		return nil, windowlease.OutcomeUnavailable, ErrPresentationUnavailable
 	}
-	lease, outcome, err := b.inner.SuppressWithWindowCreatedPrepaint(ctx, wechatVisiblePromptWindow, wechatPrepaintRecordingWindow,
+	lease, outcome, err := b.inner.SuppressWithWindowCreatedPrepaint(ctx, wechatVisiblePromptWindow, wechatPrepaintPromptWindow,
 		windowlease.PollSchedule{
 			Limit:        recordingObserveLimit,
 			Interval:     recordingPollInterval,
@@ -96,6 +97,28 @@ func (s *RecordingBarSuppression) Maintain(ctx context.Context, sessionEnd <-cha
 	return s.MaintainLayoutThroughDismissal(ctx, sessionEnd, weTypeLayoutDecision, promptDismissalQuietPeriod)
 }
 
+func recordingCenterMatches(current, original float64) bool {
+	// WeType rounds the origin of odd-width completion frames to whole points.
+	// That can shift the center of an already-bound recorder by half a point.
+	const centerRounding = 0.5
+	return math.Abs(current-original) <= centerRounding
+}
+
+func centeredRecordingLayout(pos windowlease.Point, size windowlease.Size, original windowlease.Point, originalSize windowlease.Size) bool {
+	return size.Width >= compactRecordingSize.Width && size.Width <= expandedRecordingSize.Width &&
+		size.Height >= compactRecordingSize.Height && size.Height <= expandedRecordingSize.Height &&
+		recordingCenterMatches(pos.X+size.Width/2, original.X+originalSize.Width/2) &&
+		math.Abs(pos.Y+size.Height-(original.Y+originalSize.Height)) <= 0.01
+}
+
+// The expanded recorder shrinks as it moves from the parked point toward
+// the display origin. AX and CG may report different frames on this path.
+func shrinkingCompletion(pos windowlease.Point, size windowlease.Size, parked windowlease.Point) bool {
+	return size.Height == completionRecordingSize.Height &&
+		size.Width >= completionRecordingSize.Width && size.Width <= expandedRecordingSize.Width &&
+		pos.X > parked.X && pos.Y > parked.Y && pos.Y < 0 && pos.X <= pos.Y && pos.Y-pos.X < completionRecordingSize.Width
+}
+
 func weTypeLayoutDecision(window windowlease.Window, original, parked windowlease.Point, originalSize windowlease.Size, active bool) windowlease.ReparkDecision {
 	if !wechatBoundRecordingWindow(window) || !finiteWindowGeometry(window) {
 		return windowlease.ReparkDisable
@@ -104,15 +127,33 @@ func weTypeLayoutDecision(window windowlease.Window, original, parked windowleas
 		return windowlease.ReparkWait
 	}
 	size := window.Size
-	centered := size.Width >= compactRecordingSize.Width && size.Width <= expandedRecordingSize.Width &&
-		size.Height >= compactRecordingSize.Height && size.Height <= expandedRecordingSize.Height &&
-		math.Abs(window.Position.X+size.Width/2-(original.X+originalSize.Width/2)) <= 0.01 &&
-		math.Abs(window.Position.Y+size.Height-(original.Y+originalSize.Height)) <= 0.01
+	centered := centeredRecordingLayout(window.Position, size, original, originalSize)
+	// The expanded recorder can finish with its narrower status panel
+	// straddling the top-left display origin instead of its old center.
+	// Only a retained recorder can take this path, never a new window.
+	atOrigin := originalSize == expandedRecordingSize && size == completionRecordingSize &&
+		window.Position.Y == 0 && window.Position.X < 0 && window.Position.X+size.Width > 0
+	if !window.OnScreen {
+		// The recorder can resize to 243 points to show its processing status.
+		if window.Frame.Origin == parked && (centered || atOrigin) && (knownRecordingSize(size) || size == completionRecordingSize) {
+			return windowlease.ReparkNow
+		}
+		return windowlease.ReparkWait
+	}
+	if originalSize == expandedRecordingSize && shrinkingCompletion(window.Position, size, parked) {
+		return windowlease.ReparkWait
+	}
+	// AX already has the final position, but CG can still show the same
+	// status panel centered at the bottom or finishing its animation.
+	if atOrigin && (shrinkingCompletion(window.Frame.Origin, window.Frame.Size, parked) ||
+		(window.Frame.Size == completionRecordingSize && centeredRecordingLayout(window.Frame.Origin, window.Frame.Size, original, originalSize))) {
+		return windowlease.ReparkNow
+	}
 	// A panel already parked outside every display cannot receive a mouse
 	// down there. During capture its known layouts may reopen at a new caret
 	// or on another display. The same panel can reanchor its completion
 	// layout during dismissal, including after the session has ended.
-	reanchored := knownRecordingSize(size)
+	reanchored := knownRecordingSize(size) || atOrigin
 	if window.Frame.Origin == parked || (window.Frame.Origin == window.Position && window.Frame.Size == size) {
 		if centered || reanchored {
 			return windowlease.ReparkNow
@@ -138,7 +179,7 @@ func wechatPrepaintRecordingWindow(window windowlease.Window) bool {
 }
 
 func wechatRecordingWindowClassified(window windowlease.Window) bool {
-	return window.OwnerPID > 0 && window.Layer == wechatRecordingLayer &&
+	return window.ID != 0 && window.OwnerPID > 0 && window.Layer == wechatRecordingLayer && finiteWindowGeometry(window) &&
 		window.Role == "AXWindow" && window.Subrole == "AXSystemDialog" &&
 		window.IdentifierKnown && window.IdentifierEmpty && window.DescriptionKnown && window.DescriptionEmpty &&
 		window.ChildrenKnown && len(window.ChildRoles) == 0 && window.AXMatchCount == 1 &&
@@ -149,7 +190,7 @@ func wechatRecordingWindowClassified(window windowlease.Window) bool {
 // claimed. During its lease, the exact retained AX element, owner PID, CG ID,
 // layer, and captured writable-position capability are the identity fence.
 func wechatBoundRecordingWindow(window windowlease.Window) bool {
-	return window.OnScreen && window.OwnerPID > 0 && window.Layer == wechatRecordingLayer &&
+	return window.OwnerPID > 0 && window.Layer == wechatRecordingLayer &&
 		window.AXMatchCount == 1 && window.Element != 0 && window.PositionSettable
 }
 
@@ -171,8 +212,19 @@ func knownRecordingSize(size windowlease.Size) bool {
 		size == (windowlease.Size{Width: 254, Height: 130})
 }
 
+// A newly created prompt can already use the expanded or voice-text layout.
+// Match the visible classifier before first paint without broadening the
+// separate app-wide visibility policy or claiming an existing window.
+func wechatPrepaintPromptWindow(window windowlease.Window) bool {
+	return !window.OnScreen && wechatPromptLayout(window)
+}
+
 func wechatVisiblePromptWindow(window windowlease.Window) bool {
-	return wechatRecordingWindowIdentity(window) && knownRecordingSize(window.Frame.Size) &&
+	return window.OnScreen && wechatPromptLayout(window)
+}
+
+func wechatPromptLayout(window windowlease.Window) bool {
+	return wechatRecordingWindowClassified(window) && knownRecordingSize(window.Frame.Size) &&
 		window.Position == window.Frame.Origin && window.Size == window.Frame.Size
 }
 

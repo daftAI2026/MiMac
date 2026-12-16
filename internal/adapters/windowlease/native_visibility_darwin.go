@@ -86,6 +86,28 @@ func (p darwinPresentationProbe) ApplicationVisibility(pid int32, element uintpt
 	return state, nil
 }
 
+func (p darwinPresentationProbe) PrepaintApplicationVisibility(pid int32) (ApplicationVisibility, error) {
+	var state ApplicationVisibility
+	api := p.api
+	app := api.axCreateApplication(pid)
+	if app == 0 {
+		return state, ErrUnavailable
+	}
+	defer api.cfRelease(app)
+	api.axSetTimeout(app, 0.15)
+	hidden, code := api.copyAttribute(app, "AXHidden")
+	if hidden != 0 {
+		defer api.cfRelease(hidden)
+	}
+	if code != 0 || hidden == 0 || api.cfGetTypeID(hidden) != api.cfBooleanTypeID() {
+		return state, ErrUnavailable
+	}
+	state.Hidden = api.cfBooleanValue(hidden) != 0
+	front, err := runningapp.FrontmostPID()
+	state.FocusedPID = front
+	return state, err
+}
+
 func (p darwinPresentationProbe) SetApplicationHidden(pid int32, hidden bool) error {
 	if err := p.loadVisibilityAPI(); err != nil {
 		return err

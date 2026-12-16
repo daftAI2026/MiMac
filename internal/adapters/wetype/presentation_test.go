@@ -3,6 +3,7 @@ package wetype
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -54,6 +55,87 @@ func TestWeTypePromptUsesPerWindowLeaseForEmptyApp(t *testing.T) {
 	baseline := captureWeTypePromptBaseline(t, newRecordingProbe())
 	if baseline.window == nil {
 		t.Fatal("empty-app prompt did not capture a focus-protected per-window baseline")
+	}
+}
+
+func TestWeTypeEmptyVisibleAppSelectsLeaseByInitialRecorderLayout(t *testing.T) {
+	const pid = int32(4162)
+	for _, tc := range []struct {
+		name                         string
+		size                         windowlease.Size
+		children                     []string
+		positionWrites, hiddenWrites int
+	}{
+		{name: "compact recorder", size: compactRecordingSize, hiddenWrites: 1},
+		{name: "expanded recorder", size: expandedRecordingSize, positionWrites: 1},
+		{name: "voice text", size: windowlease.Size{Width: 254, Height: 130}, positionWrites: 1},
+		{name: "candidates", size: expandedRecordingSize, children: []string{"AXTable"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := newRecordingProbe()
+			baseline, err := windowlease.CaptureHiddenBaseline(pid, func() error { return nil }, probe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			window := testWeTypeWindow(52574, pid, tc.size.Width, tc.size.Height, true, tc.children)
+			probe.setWindow(window)
+			lease, outcome, err := (&RecordingBarVisibilityBaseline{inner: baseline}).Suppress(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := probe.writeCount(); got != tc.positionWrites {
+				t.Errorf("position writes = %d, want %d", got, tc.positionWrites)
+			}
+			if got := probe.visibilityWriteCount(); got != tc.hiddenWrites {
+				t.Errorf("application visibility writes = %d, want %d", got, tc.hiddenWrites)
+			}
+			if tc.positionWrites+tc.hiddenWrites == 0 {
+				if lease != nil || outcome != windowlease.OutcomeUnchanged {
+					t.Fatalf("candidate returned lease=%T, outcome=%s", lease, outcome)
+				}
+				return
+			}
+			if lease == nil || outcome != windowlease.OutcomeSuppressed {
+				t.Fatalf("recorder returned lease=%T, outcome=%s", lease, outcome)
+			}
+			if err := lease.Restore(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if probe.window(window.ID).Position != window.Position || probe.hidden ||
+				probe.writeCount() != 2*tc.positionWrites || probe.visibilityWriteCount() != 2*tc.hiddenWrites {
+				t.Fatalf("restore: position=%v hidden=%t writes=%d/%d", probe.window(window.ID).Position, probe.hidden, probe.writeCount(), probe.visibilityWriteCount())
+			}
+		})
+	}
+}
+
+func TestWeTypeEmptyAppParksNewNonCompactPromptBeforeShow(t *testing.T) {
+	const pid = int32(4162)
+	for _, size := range []windowlease.Size{expandedRecordingSize, {Width: 254, Height: 130}} {
+		probe := newRecordingProbe()
+		baseline, err := windowlease.CaptureHiddenBaseline(pid, func() error { return nil }, probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := baseline.PrepareObservation(); err != nil {
+			t.Fatal(err)
+		}
+		window := testWeTypeWindow(52575, pid, size.Width, size.Height, true, nil)
+		window.OnScreen = false
+		probe.setWindow(window)
+		probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, window.Element)
+		lease, outcome, err := (&RecordingBarVisibilityBaseline{inner: baseline}).Suppress(context.Background())
+		if err != nil || lease == nil || outcome != windowlease.OutcomeSuppressed || probe.writeCount() != 1 || probe.visibilityWriteCount() != 0 {
+			t.Errorf("size=%v lease=%T outcome=%v err=%v position=%d hidden=%d", size, lease, outcome, err, probe.writeCount(), probe.visibilityWriteCount())
+		}
+		if lease != nil {
+			if err := lease.Restore(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if probe.window(window.ID).Position != window.Position || probe.writeCount() != 2 || probe.releaseCount(window.Element) != 2 {
+				t.Errorf("prepaint restore: position=%v writes=%d releases=%d", probe.window(window.ID).Position, probe.writeCount(), probe.releaseCount(window.Element))
+			}
+		}
 	}
 }
 
@@ -143,6 +225,19 @@ func TestWeTypePromptRestoreDoesNotOverrideUserMove(t *testing.T) {
 }
 
 func TestWeTypeFastNextPressPrepaintsOnlyNewWindowWhileOldRecorderRemains(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size windowlease.Size
+	}{
+		{"compact", compactRecordingSize},
+		{"expanded", expandedRecordingSize},
+		{"voice text", windowlease.Size{Width: 254, Height: 130}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testNewWeTypePromptBeforeDisplay(t, tc.size) })
+	}
+}
+
+func testNewWeTypePromptBeforeDisplay(t *testing.T, size windowlease.Size) {
 	const pid = int32(4162)
 	probe := newRecordingProbe()
 	old := testWeTypeWindow(52574, pid, 200, 130, true, nil)
@@ -154,7 +249,7 @@ func TestWeTypeFastNextPressPrepaintsOnlyNewWindowWhileOldRecorderRemains(t *tes
 	if err := baseline.PrepareObservation(); err != nil {
 		t.Fatalf("PrepareObservation() error = %v", err)
 	}
-	newWindow := testWeTypeWindow(52575, pid, 200, 130, true, nil)
+	newWindow := testWeTypeWindow(52575, pid, size.Width, size.Height, true, nil)
 	newWindow.OnScreen = false
 	newWindow.Position = windowlease.Point{X: -640, Y: -360}
 	newWindow.Frame.Origin = newWindow.Position
@@ -717,6 +812,11 @@ func TestWeTypeClassifierRequiresExactObservedMetadata(t *testing.T) {
 		{name: "description unavailable", mutate: func(w *windowlease.Window) { w.DescriptionKnown = false }},
 		{name: "description present", mutate: func(w *windowlease.Window) { w.DescriptionEmpty = false }},
 		{name: "different size", mutate: func(w *windowlease.Window) { w.Frame.Size.Width = 201 }},
+		{name: "missing window number", mutate: func(w *windowlease.Window) { w.ID = 0 }},
+		{name: "non-finite position", mutate: func(w *windowlease.Window) {
+			w.Position.X = math.Inf(1)
+			w.Frame.Origin = w.Position
+		}},
 		{name: "different layer", mutate: func(w *windowlease.Window) { w.Layer++ }},
 		{name: "different role", mutate: func(w *windowlease.Window) { w.Role = "AXGroup" }},
 		{name: "ambiguous AX match", mutate: func(w *windowlease.Window) { w.AXMatchCount = 2 }},
@@ -746,6 +846,18 @@ func TestWeTypePrepaintClassifierOnlyAcceptsExactOffscreenRecorder(t *testing.T)
 		want   bool
 	}{
 		{name: "exact offscreen recorder", want: true},
+		{name: "expanded candidate", mutate: func(w *windowlease.Window) {
+			w.Frame.Size = expandedRecordingSize
+			w.Size = w.Frame.Size
+			w.ChildRoles = []string{"AXTable"}
+		}},
+		{name: "inconsistent voice text geometry", mutate: func(w *windowlease.Window) {
+			w.Size = windowlease.Size{Width: 254, Height: 130}
+		}},
+		{name: "unbound completion layout", mutate: func(w *windowlease.Window) {
+			w.Frame.Size = windowlease.Size{Width: 243, Height: 130}
+			w.Size = w.Frame.Size
+		}},
 		{name: "already onscreen", mutate: func(w *windowlease.Window) { w.OnScreen = true }},
 		{name: "candidate dimensions", mutate: func(w *windowlease.Window) {
 			w.Frame.Size = windowlease.Size{Width: 510, Height: 32}
@@ -764,6 +876,9 @@ func TestWeTypePrepaintClassifierOnlyAcceptsExactOffscreenRecorder(t *testing.T)
 			window.ChildRoles = append([]string(nil), base.ChildRoles...)
 			if test.mutate != nil {
 				test.mutate(&window)
+			}
+			if got := wechatPrepaintPromptWindow(window); got != test.want {
+				t.Fatalf("wechatPrepaintPromptWindow() = %v, want %v", got, test.want)
 			}
 			if got := wechatPrepaintRecordingWindow(window); got != test.want {
 				t.Fatalf("wechatPrepaintRecordingWindow() = %v, want %v", got, test.want)
@@ -815,6 +930,31 @@ func TestWeTypeClickLayoutReparks(t *testing.T) {
 			got := weTypeLayoutDecision(window, original, parked, initialSize, true)
 			if got != windowlease.ReparkNow {
 				t.Fatalf("layout decision = %v (ReparkDisable = %v), want ReparkNow", got, windowlease.ReparkDisable)
+			}
+		})
+	}
+}
+
+func TestWeTypeOffscreenReparkWaitsForKnownCenteredLayout(t *testing.T) {
+	original := windowlease.Point{X: 860, Y: 980}
+	parked := windowlease.Point{X: -1000000, Y: -1000000}
+	initialSize := windowlease.Size{Width: 200, Height: 130}
+	for _, tc := range []struct {
+		name     string
+		position windowlease.Point
+		size     windowlease.Size
+	}{
+		{"known size at a different center", windowlease.Point{X: 800, Y: 980}, windowlease.Size{Width: 254, Height: 130}},
+		{"centered unknown size", windowlease.Point{X: 837, Y: 980}, windowlease.Size{Width: 246, Height: 130}},
+		{"already parked", parked, windowlease.Size{Width: 254, Height: 130}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			window := testWeTypeWindow(52, 4162, 200, 130, true, nil)
+			window.OnScreen = false
+			window.Frame.Origin = parked
+			window.Position, window.Size = tc.position, tc.size
+			if got := weTypeLayoutDecision(window, original, parked, initialSize, false); got != windowlease.ReparkWait {
+				t.Fatalf("offscreen layout decision = %v, want ReparkWait", got)
 			}
 		})
 	}
@@ -915,6 +1055,7 @@ func TestWeTypeReparksResizeDuringCaptureAndAfterKeyUp(t *testing.T) {
 	// and height. AX leads CG: the AX geometry is on screen while CG still has
 	// the old parked 200-point frame. A native resize event must repark now.
 	window := probe.window(52574)
+	window.OnScreen = false
 	window.Position = windowlease.Point{X: 833, Y: 980}
 	window.Size = windowlease.Size{Width: 254, Height: 130}
 	probe.setWindow(window)
@@ -927,6 +1068,7 @@ func TestWeTypeReparksResizeDuringCaptureAndAfterKeyUp(t *testing.T) {
 	// CG catches up while AX remains parked. This second resize event must not
 	// duplicate the write.
 	window = probe.window(52574)
+	window.OnScreen = true
 	window.Frame.Origin = windowlease.Point{X: 833, Y: 980}
 	window.Frame.Size = windowlease.Size{Width: 254, Height: 130}
 	probe.setWindow(window)
@@ -1543,6 +1685,45 @@ func TestExpandedRecorderAtBottomCentreAfterEditorClick(t *testing.T) {
 	}
 }
 
+func TestCompactRecorderAcceptsHalfPointCompletionReanchor(t *testing.T) {
+	original := windowlease.Rect{Origin: windowlease.Point{X: 860, Y: 980}, Size: windowlease.Size{Width: 200, Height: 130}}
+	completion := testWeTypeWindow(52574, 33, 243, 130, true, nil)
+	completion.Frame.Origin = windowlease.Point{X: 839, Y: 980}
+	completion.Position = completion.Frame.Origin // 0.5 point center drift from whole-point origin rounding.
+	if !sameRecordingPanelLayout(original, completion) {
+		t.Fatal("known completion reanchor at a rounded half-point center was rejected")
+	}
+	completion.Frame.Origin.X = 840
+	completion.Position = completion.Frame.Origin
+	if sameRecordingPanelLayout(original, completion) {
+		t.Fatal("1.5-point center drift was accepted")
+	}
+
+	completion.Frame.Origin = windowlease.Point{X: 838, Y: 980}
+	completion.Position = completion.Frame.Origin
+	if !sameRecordingPanelLayout(original, completion) {
+		t.Fatal("negative half-point drift was rejected")
+	}
+	completion.Frame.Origin.Y++
+	completion.Position = completion.Frame.Origin
+	if sameRecordingPanelLayout(original, completion) {
+		t.Fatal("shifted bottom edge was accepted")
+	}
+	even := testWeTypeWindow(52574, 33, 254, 130, true, nil)
+	even.Frame.Origin = windowlease.Point{X: 833.5, Y: 980}
+	even.Position = even.Frame.Origin
+	if sameRecordingPanelLayout(original, even) {
+		t.Fatal("rounding exception applied to an even-width frame")
+	}
+
+	candidate := testWeTypeWindow(52574, 33, 243, 130, true, []string{"AXTable"})
+	candidate.Frame.Origin = windowlease.Point{X: 839, Y: 980}
+	candidate.Position = candidate.Frame.Origin
+	if sameRecordingPanelLayout(original, candidate) {
+		t.Fatal("ordinary candidate was accepted as the bound recorder")
+	}
+}
+
 type expandingAtRegistrationProbe struct{ *recordingProbe }
 
 func (p expandingAtRegistrationProbe) WatchWindow(pid int32, element uintptr) (windowlease.WindowEventSource, error) {
@@ -1661,5 +1842,295 @@ func TestPromptTailKeepsRecorderParkedUntilDismissal(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestWeTypeBoundCompletionAllowsWholePointCenterRounding(t *testing.T) {
+	original := windowlease.Point{X: 785, Y: 930}
+	originalSize := windowlease.Size{Width: 350, Height: 180}
+	parked := windowlease.Point{X: -1000000, Y: -1000000}
+	for _, active := range []bool{true, false} {
+		window := testWeTypeWindow(52574, 4162, 243, 130, true, nil)
+		window.Position = windowlease.Point{X: 839, Y: 980}
+		window.Frame.Origin = window.Position
+		if got := weTypeLayoutDecision(window, original, parked, originalSize, active); got != windowlease.ReparkNow {
+			t.Errorf("active=%t: half-point center difference returned %v, want repark", active, got)
+		}
+		window.Position.X = 840
+		window.Frame.Origin = window.Position
+		if got := weTypeLayoutDecision(window, original, parked, originalSize, active); got == windowlease.ReparkNow {
+			t.Errorf("active=%t: 1.5-point movement should not be treated as center rounding", active)
+		}
+		// The completion text can update AX before CG leaves the old parked frame.
+		window.OnScreen = false
+		window.Frame = windowlease.Rect{Origin: parked, Size: originalSize}
+		window.Position.X = 839
+		if got := weTypeLayoutDecision(window, original, parked, originalSize, active); got != windowlease.ReparkNow {
+			t.Errorf("active=%t: centered completion ahead of CG returned %v, want repark", active, got)
+		}
+		window.Position.X = 840
+		if got := weTypeLayoutDecision(window, original, parked, originalSize, active); got != windowlease.ReparkWait {
+			t.Errorf("active=%t: off-center completion ahead of CG returned %v, want wait", active, got)
+		}
+	}
+}
+
+func TestWeTypeBoundCompletionStraddlesDisplayOrigin(t *testing.T) {
+	original := windowlease.Point{X: 785, Y: 930}
+	parked := windowlease.Point{X: -1000000, Y: -1000000}
+	for _, active := range []bool{true, false} {
+		for _, tc := range []struct {
+			name     string
+			position windowlease.Point
+			width    float64
+			want     bool
+		}{
+			{"retained completion", windowlease.Point{X: -131, Y: 0}, 243, true},
+			{"different height anchor", windowlease.Point{X: -131, Y: 1}, 243, false},
+			{"not across origin", windowlease.Point{X: -244, Y: 0}, 243, false},
+			{"unknown size", windowlease.Point{X: -131, Y: 0}, 244, false},
+		} {
+			w := testWeTypeWindow(24359, 4162, tc.width, 130, true, nil)
+			w.Position, w.Frame.Origin = tc.position, tc.position
+			decision := weTypeLayoutDecision(w, original, parked, expandedRecordingSize, active)
+			if (decision == windowlease.ReparkNow) != tc.want {
+				t.Errorf("%s active=%t decision=%v", tc.name, active, decision)
+			}
+			if wechatPromptLayout(w) {
+				t.Error("unbound completion must not start a lease")
+			}
+			w.OnScreen = false
+			w.Frame = windowlease.Rect{Origin: parked, Size: expandedRecordingSize}
+			decision = weTypeLayoutDecision(w, original, parked, expandedRecordingSize, active)
+			if (decision == windowlease.ReparkNow) != tc.want {
+				t.Errorf("%s before paint active=%t decision=%v", tc.name, active, decision)
+			}
+		}
+	}
+}
+
+// The compositor can show a newly created recorder during the queued
+// AXWindowCreated lookup, before any visible scan.
+type recorderShownAtNotice struct {
+	*recordingProbe
+	scans        int
+	secondWindow bool
+}
+
+func (p *recorderShownAtNotice) Windows(pid int32, excluded map[uint32]struct{}) ([]windowlease.Window, error) {
+	p.scans++
+	return p.recordingProbe.Windows(pid, excluded)
+}
+
+func (p *recorderShownAtNotice) WindowForPrepaint(pid int32, element uintptr) (windowlease.Window, int, bool, error) {
+	w, _, found, err := p.recordingProbe.WindowForPrepaint(pid, element)
+	if !found || err != nil {
+		return w, 0, found, err
+	}
+	w.OnScreen = true
+	p.setWindow(w)
+	if p.secondWindow {
+		p.setWindow(testWeTypeWindow(52576, pid, 510, 32, true, []string{"AXTable"}))
+	}
+	return p.recordingProbe.WindowForPrepaint(pid, element)
+}
+
+func TestWeTypeEmptyAppUsesSoleVisibleCreationWithoutRescanning(t *testing.T) {
+	const pid = int32(4162)
+	for _, tc := range []struct {
+		size         windowlease.Size
+		secondWindow bool
+	}{
+		{expandedRecordingSize, false},
+		{windowlease.Size{Width: 254, Height: 130}, false},
+		{expandedRecordingSize, true},
+	} {
+		probe := &recorderShownAtNotice{recordingProbe: newRecordingProbe(), secondWindow: tc.secondWindow}
+		baseline, err := windowlease.CaptureHiddenBaseline(pid, func() error { return nil }, probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := baseline.PrepareObservation(); err != nil {
+			t.Fatal(err)
+		}
+		window := testWeTypeWindow(52575, pid, tc.size.Width, tc.size.Height, true, nil)
+		window.OnScreen = false
+		probe.setWindow(window)
+		probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, window.Element)
+		before := probe.scans
+		lease, outcome, err := (&RecordingBarVisibilityBaseline{inner: baseline}).Suppress(context.Background())
+		if tc.secondWindow {
+			if !errors.Is(err, windowlease.ErrAmbiguous) || lease != nil || outcome != windowlease.OutcomeAmbiguous || probe.writeCount() != 0 || probe.visibilityWriteCount() != 0 {
+				t.Fatalf("second visible window: lease=%T outcome=%v err=%v writes=%d", lease, outcome, err, probe.writeCount())
+			}
+			continue
+		}
+		if err != nil || lease == nil || outcome != windowlease.OutcomeSuppressed || probe.writeCount() != 1 || probe.visibilityWriteCount() != 0 || probe.scans-before != 0 {
+			t.Errorf("size=%v lease=%T outcome=%v err=%v scans=%d writes=%d hidden=%d", tc.size, lease, outcome, err, probe.scans-before, probe.writeCount(), probe.visibilityWriteCount())
+		}
+		if lease != nil {
+			if err := lease.Restore(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestWeTypeCompletionAnimationKeepsBoundLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		probe := newRecordingProbe()
+		baseline := captureWeTypePromptBaseline(t, probe)
+		window := testWeTypeWindow(28386, 4162, 350, 180, true, nil)
+		window.Position = windowlease.Point{X: 785, Y: 930}
+		window.Frame.Origin = window.Position
+		probe.setWindow(window)
+		lease, _, err := baseline.Suppress(context.Background())
+		if err != nil || lease == nil {
+			t.Fatalf("Suppress = %v, %v", lease, err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- lease.Maintain(ctx, make(chan struct{})) }()
+		synctest.Wait()
+		parked := probe.window(window.ID).Position
+		for _, frame := range []struct{ x, y, width float64 }{
+			{-963462, -963456, 347}, {-554156, -554096, 303}, {-131, 0, 243},
+		} {
+			window.Position = windowlease.Point{X: frame.x, Y: frame.y}
+			window.Size = windowlease.Size{Width: frame.width, Height: 130}
+			window.Frame = windowlease.Rect{Origin: window.Position, Size: window.Size}
+			probe.setWindow(window)
+			probe.sendEvent(windowlease.WindowEventMoved)
+			synctest.Wait()
+			if frame.y != 0 && probe.writeCount() != 1 {
+				t.Fatal("wrote to an intermediate animation frame")
+			}
+		}
+		if got := probe.window(window.ID); got.Position != parked || probe.writeCount() != 2 {
+			t.Errorf("completion escaped at %v after %d writes", got.Position, probe.writeCount())
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestWeTypeCompletionAtOriginPrecedesCompositor(t *testing.T) {
+	original := windowlease.Point{X: 785, Y: 930}
+	parked := windowlease.Point{X: -1000000, Y: -1000000}
+	w := testWeTypeWindow(28543, 4162, 243, 130, true, nil)
+	w.Position = windowlease.Point{X: -131, Y: 0}
+	for _, tc := range []struct {
+		name        string
+		x, y, width float64
+		want        windowlease.ReparkDecision
+	}{
+		{"centered status", 839, 980, 243, windowlease.ReparkNow},
+		{"last animation frame", -1353, -1221, 244, windowlease.ReparkNow},
+		{"unrelated anchor", 840, 980, 243, windowlease.ReparkWait},
+		{"different path", -1530, -1221, 244, windowlease.ReparkWait},
+		{"unknown width", 839, 980, 242, windowlease.ReparkWait},
+	} {
+		w.Frame = windowlease.Rect{Origin: windowlease.Point{X: tc.x, Y: tc.y}, Size: windowlease.Size{Width: tc.width, Height: 130}}
+		for _, active := range []bool{true, false} {
+			if got := weTypeLayoutDecision(w, original, parked, expandedRecordingSize, active); got != tc.want {
+				t.Errorf("%s active=%t decision=%v, want %v", tc.name, active, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestWeTypeQueuedResizeReparksOnlyBoundCompletionAheadOfCompositor(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		event      windowlease.WindowEvent
+		replace    bool
+		wantWrites int
+	}{
+		{"queued resize", windowlease.WindowEventResized, false, 2},
+		{"queued move", windowlease.WindowEventMoved, false, 2},
+		{"no notification", 0, false, 1},
+		{"replaced AX element", windowlease.WindowEventResized, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				probe := newRecordingProbe()
+				baseline := captureWeTypePromptBaseline(t, probe)
+				window := testWeTypeWindow(52574, 4162, 350, 180, true, nil)
+				probe.setWindow(window)
+				lease, _, err := baseline.Suppress(context.Background())
+				if err != nil || lease == nil {
+					t.Fatalf("initial park: lease=%T err=%v", lease, err)
+				}
+				// AX has already announced the final layout when the session
+				// worker starts. CG still has the parked frame.
+				w := probe.window(window.ID)
+				w.OnScreen = false
+				w.Position, w.Size = windowlease.Point{X: -131}, completionRecordingSize
+				if tc.replace {
+					w.Element++
+				}
+				probe.setWindow(w)
+				if tc.event != 0 {
+					probe.sendEvent(tc.event)
+				}
+				end := make(chan struct{})
+				close(end)
+				ctx, cancel := context.WithCancel(context.Background())
+				done := make(chan error, 1)
+				go func() { done <- lease.Maintain(ctx, end) }()
+				synctest.Wait()
+				cancel()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if got := probe.writeCount(); got != tc.wantWrites {
+					t.Fatalf("position writes = %d, want %d", got, tc.wantWrites)
+				}
+			})
+		})
+	}
+}
+
+func TestWeTypeEmptyBaselineDoesNotHideRecorderOwnedByAnotherSession(t *testing.T) {
+	const pid = 4162
+	probe := newRecordingProbe()
+	first := captureWeTypePromptBaseline(t, probe)
+	second, err := windowlease.CaptureHiddenBaseline(pid, func() error { return nil }, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := testWeTypeWindow(52574, pid, 200, 130, true, nil)
+	probe.setWindow(window)
+	owner, _, err := first.Suppress(context.Background())
+	if err != nil || owner == nil {
+		t.Fatalf("first session: lease=%T err=%v", owner, err)
+	}
+	// A previous session can claim and re-anchor the recorder after
+	// the next press has already captured an empty baseline.
+	probe.setWindow(window)
+	lease, outcome, err := (&RecordingBarVisibilityBaseline{inner: second}).Suppress(context.Background())
+	if lease != nil {
+		_ = lease.Restore(context.Background())
+	}
+	if lease != nil || outcome != windowlease.OutcomeUnchanged || probe.visibilityWriteCount() != 0 || probe.writeCount() != 1 {
+		t.Errorf("second session: lease=%T outcome=%v err=%v position=%d hidden=%d", lease, outcome, err, probe.writeCount(), probe.visibilityWriteCount())
+	}
+	if err := owner.Restore(context.Background()); !errors.Is(err, windowlease.ErrMovedByUser) {
+		t.Fatalf("restore after reanchor = %v", err)
+	}
+}
+
+func TestWeTypeAppVisibilityRejectsUnrecognizedPanelGeometry(t *testing.T) {
+	original := testWeTypeWindow(52574, 4162, 200, 130, true, nil)
+	for _, size := range []windowlease.Size{{Width: 720, Height: 360}, {Width: 245, Height: 130}} {
+		w := testWeTypeWindow(original.ID, original.OwnerPID, size.Width, size.Height, true, nil)
+		w.Position = windowlease.Point{X: 960 - size.Width/2, Y: 1110 - size.Height}
+		w.Frame.Origin = w.Position
+		if sameRecordingPanelLayout(original.Frame, w) {
+			t.Errorf("unrecognized panel %+v could hide the whole application", size)
+		}
 	}
 }

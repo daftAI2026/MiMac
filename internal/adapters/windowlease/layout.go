@@ -16,6 +16,8 @@ func (s *Lease) MaintainLayout(ctx context.Context, sessionEnd <-chan struct{}, 
 // MaintainLayoutThroughDismissal keeps parking the owned window until its
 // dismissal, then releases the lease without writing the original position.
 // A quiet period covers transient CG disappearance when AX sends no notice.
+// The policy can also act on a move or resize notification while CG still
+// reports the retained window at its parked point.
 func (s *Lease) MaintainLayoutThroughDismissal(ctx context.Context, sessionEnd <-chan struct{}, policy func(Window, Point, Point, Size, bool) ReparkDecision, quietPeriod time.Duration) error {
 	return s.maintainLayout(ctx, sessionEnd, policy, max(quietPeriod, orderOutConfirmationInterval))
 }
@@ -45,12 +47,22 @@ func (s *Lease) maintainLayout(ctx context.Context, sessionEnd <-chan struct{}, 
 		// An AX lookup can span a session ending. Decide with the current
 		// lifecycle even if the loop woke for a move before the end.
 		finishEndedSession()
-		if releaseOnDismissal {
+		decision := policy(window, original, parked, size, active)
+		if releaseOnDismissal && (window.OnScreen || decision == ReparkNow) {
 			offscreenSince = time.Time{}
 		}
-		return policy(window, original, parked, size, active)
+		return decision
 	}
 	events := s.WindowEvents()
+	if events == nil && s.reconcileWindowEvents && !releaseOnDismissal && ctx.Err() == nil {
+		// An input method can re-anchor its recorder after the first AX
+		// readback. Fix an already-visible re-anchor before AX subscription
+		// work, which can wait on that same input method.
+		if observation, err := s.ObserveWindow(); err == nil && observation.Found &&
+			observation.Window.OnScreen && !observation.AtParked {
+			_, _ = s.ReparkIfLayout(repark)
+		}
+	}
 	if events == nil && ctx.Err() == nil {
 		if err := s.startWindowEvents(); errors.Is(err, ErrIdentityChanged) || errors.Is(err, ErrWindowChanged) {
 			return s.ReleaseWithoutRestore()
@@ -60,16 +72,19 @@ func (s *Lease) maintainLayout(ctx context.Context, sessionEnd <-chan struct{}, 
 	// Reconcile changes made between the initial readback and observer
 	// registration, including a reflow that occurred before the first event.
 	if s.reconcileWindowEvents && ctx.Err() == nil {
+		var layoutEvent bool
 		select {
 		case event, ok := <-events:
 			if !ok {
 				events = nil
 			} else if event == WindowEventDestroyed {
 				return s.ReleaseWithoutRestore()
+			} else {
+				layoutEvent = event == WindowEventMoved || event == WindowEventResized
 			}
 		default:
 		}
-		_, _ = s.ReparkIfLayout(repark)
+		_, _ = s.reparkIfLayout(repark, releaseOnDismissal && layoutEvent)
 	}
 	const checkInterval = 250 * time.Millisecond
 	ticker := time.NewTicker(checkInterval)
@@ -93,7 +108,7 @@ func (s *Lease) maintainLayout(ctx context.Context, sessionEnd <-chan struct{}, 
 			case WindowEventDestroyed:
 				return s.ReleaseWithoutRestore()
 			case WindowEventMoved, WindowEventResized:
-				_, _ = s.ReparkIfLayout(repark)
+				_, _ = s.reparkIfLayout(repark, releaseOnDismissal)
 			}
 		case <-ticker.C:
 			if s.IsReleased() {

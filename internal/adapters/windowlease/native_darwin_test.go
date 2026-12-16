@@ -34,6 +34,25 @@ func TestWeTypeExactWindowLookupUsesSingleIDDescription(t *testing.T) {
 	}
 }
 
+func TestAXWindowsCannotCompleteLeavesCandidateUnclassified(t *testing.T) {
+	code := presentationAXCannotComplete
+	api := &presentationNativeAPI{
+		axCreateApplication: func(int32) uintptr { return 1 },
+		axSetTimeout:        func(uintptr, float32) {},
+		axCopyAttribute:     func(uintptr, uintptr, *uintptr) int32 { return code },
+		cfRelease:           func(uintptr) {},
+		attributes:          map[string]uintptr{"AXWindows": 2},
+	}
+	matched, err := api.matchAXWindow(17, Rect{})
+	if err != nil || matched.Count != 0 || matched.Element != 0 {
+		t.Fatalf("busy AXWindows returned count=%d element=%d err=%v", matched.Count, matched.Element, err)
+	}
+	code = -25205 // kAXErrorAttributeUnsupported
+	if _, err := api.matchAXWindow(17, Rect{}); err == nil {
+		t.Fatal("unsupported window inspection should remain an error")
+	}
+}
+
 func TestPromptWindowDescriptionIncludesExistingOwnerForGeometryJoin(t *testing.T) {
 	got := mergeWindowIDs([]uintptr{40, 41}, []uintptr{39, 41, 42}, []uintptr{32, 39})
 	if want := []uintptr{40, 41, 39, 42, 32}; !slices.Equal(got, want) {

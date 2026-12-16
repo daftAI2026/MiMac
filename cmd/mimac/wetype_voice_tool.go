@@ -38,15 +38,22 @@ func wetypeAudioRouteFactory(ctx context.Context, config audioRouteConfig) (live
 }
 
 func newWeTypeVoicePromptSuppressor(pid int32, executable string) voicePromptSuppressor {
-	baseline := wetype.CaptureRecordingBarPromptBaseline(pid, executable)
-	if baseline == nil {
+	// An empty baseline hides a compact recorder or parks an expanded recorder.
+	// Existing WeType windows use the focus-protected per-window path.
+	var baseline interface {
+		PrepareObservation() error
+		CloseObservation()
+		Suppress(context.Context) (wetype.RecordingBarPromptSuppression, wetype.PresentationOutcome, error)
+	}
+	if visibility := wetype.CaptureRecordingBarVisibilityBaseline(pid, executable); visibility != nil {
+		baseline = visibility
+	} else if window := wetype.CaptureRecordingBarPromptBaseline(pid, executable); window != nil {
+		baseline = window
+	} else {
 		return nil
 	}
 	return newPreparedVoicePromptSuppressor(func(ctx context.Context) (voicePromptLease, string, error) {
 		lease, outcome, err := baseline.Suppress(ctx)
-		if lease == nil {
-			return nil, string(outcome), err
-		}
 		return lease, string(outcome), err
 	}, baseline.PrepareObservation, baseline.CloseObservation)
 }

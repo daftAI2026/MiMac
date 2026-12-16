@@ -16,13 +16,14 @@ import (
 )
 
 const (
-	presentationCFStringUTF8    = uint32(0x08000100)
-	presentationAXPointType     = uint32(1)
-	presentationAXSizeType      = uint32(2)
-	presentationCFNumberIntType = int64(3)
-	presentationOnScreenWindows = uint32(1)
-	presentationMaxWindowCount  = int64(8192)
-	presentationMaxAXWindows    = int64(2048)
+	presentationCFStringUTF8     = uint32(0x08000100)
+	presentationAXPointType      = uint32(1)
+	presentationAXSizeType       = uint32(2)
+	presentationAXCannotComplete = int32(-25204)
+	presentationCFNumberIntType  = int64(3)
+	presentationOnScreenWindows  = uint32(1)
+	presentationMaxWindowCount   = int64(8192)
+	presentationMaxAXWindows     = int64(2048)
 )
 
 type presentationCFRange struct{ Location, Length int64 }
@@ -524,6 +525,11 @@ func (api *presentationNativeAPI) matchAXWindow(pid int32, frame Rect) (axWindow
 	if code != 0 || windows == 0 || api.cfGetTypeID(windows) != api.cfArrayTypeID() {
 		if windows != 0 {
 			api.cfRelease(windows)
+		}
+		if code == presentationAXCannotComplete {
+			// Cold processes can publish CG geometry before AXWindows responds.
+			// Leave this sample unclassified so bounded discovery can try again.
+			return result, nil
 		}
 		return result, fmt.Errorf("%w: AXWindows query failed (%d)", ErrUnavailable, code)
 	}

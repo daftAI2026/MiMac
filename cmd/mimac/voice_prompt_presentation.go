@@ -395,8 +395,10 @@ func (s *shell) startVoicePromptDiscovery(token bridge.SessionToken, cancelOnEnd
 			defer func() {
 				timing.Finish()
 				record := audioTraceRecord(finishedAt, os.Getpid(), job.token.Device().Generation(), 0, job.token.ID(), "prompt_"+outcome, err)
-				appendPrivateTrace(tracePath, fmt.Sprintf("%s discover_us=%d detect_us=%d guard_us=%d set_begin_us=%d set_done_us=%d readback_us=%d cleanup_us=%d",
-					record, finishedAt.Sub(startedAt).Microseconds(), timing.DetectUS, timing.GuardUS, timing.SetBeginUS, timing.SetDoneUS, timing.ReadbackUS, timing.CleanupUS))
+				appendPrivateTrace(tracePath, fmt.Sprintf("%s discover_us=%d detect_us=%d guard_us=%d set_begin_us=%d set_done_us=%d readback_us=%d cleanup_us=%d verified_after_show=%t"+
+					" action=%s notice_us=%d classify_begin_us=%d classify_done_us=%d focus_begin_us=%d focus_done_us=%d notice_to_set_us=%d",
+					record, finishedAt.Sub(startedAt).Microseconds(), timing.DetectUS, timing.GuardUS, timing.SetBeginUS, timing.SetDoneUS, timing.ReadbackUS, timing.CleanupUS, timing.VerifiedAfterShow,
+					timing.Action, timing.NoticeUS, timing.ClassifyBeginUS, timing.ClassifyDoneUS, timing.FocusBeginUS, timing.FocusDoneUS, timing.NoticeToSetUS))
 			}()
 		}
 		if lease == nil {

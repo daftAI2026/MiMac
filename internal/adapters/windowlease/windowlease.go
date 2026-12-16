@@ -87,6 +87,7 @@ type windowPollResult struct {
 	windows    []Window
 	err        error
 	detectedAt time.Time
+	classifyAt time.Time
 }
 
 // completeWindowNumberProbe includes windows already present off-screen.
@@ -268,6 +269,8 @@ func (b *Baseline) SuppressOnWindowCreated(ctx context.Context, eligible, prepai
 
 // SuppressOnWindowCreatedWithRetry can recheck missing metadata on the same
 // notified AX element and matched CG row for at most one observation burst.
+// That classified element may still be used if it is the only window that
+// became visible while the initial position write was being prepared.
 func (b *Baseline) SuppressOnWindowCreatedWithRetry(ctx context.Context, eligible, prepaintEligible, retryable func(Window) bool, observeLimit, pollInterval time.Duration) (*Lease, Outcome, error) {
 	if prepaintEligible == nil {
 		return nil, OutcomeUnavailable, ErrUnavailable
@@ -341,6 +344,7 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, sch
 	splitProbe, splitPoll := b.probe.(splitWindowPollProbe)
 	pollCtx, stopPoll := context.WithCancel(ctx)
 	defer stopPoll()
+	timing := timingFromContext(ctx)
 	var inflight <-chan windowPollResult
 	var completed windowPollResult
 	defer func() { releaseWindows(b.probe, completed.windows) }()
@@ -471,8 +475,12 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, sch
 					havePoll = true
 				}
 			} else {
+				var classifyAt time.Time
+				if timing != nil {
+					classifyAt = time.Now()
+				}
 				windows, err := b.probe.Windows(b.pid, excluded)
-				completed = windowPollResult{windows: windows, err: err, detectedAt: time.Now()}
+				completed = windowPollResult{windows: windows, err: err, detectedAt: time.Now(), classifyAt: classifyAt}
 				havePoll = true
 			}
 			if havePoll && prepaintEligible != nil {
@@ -481,6 +489,13 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, sch
 		}
 		if havePoll {
 			windows, err, detectedAt := completed.windows, completed.err, completed.detectedAt
+			if timing != nil && len(windows) == 1 {
+				begin := completed.classifyAt
+				if begin.IsZero() {
+					begin = detectedAt
+				}
+				timing.classify(begin, time.Time{})
+			}
 			completed, havePoll = windowPollResult{}, false
 			if err != nil {
 				releaseWindows(b.probe, windows)
@@ -563,6 +578,9 @@ func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prep
 		return nil, OutcomeUnchanged, false, nil
 	}
 	element := notice.Element
+	if timing := timingFromContext(ctx); timing != nil {
+		timing.classify(time.Now(), notice.receivedAt)
+	}
 	detectedAt := notice.receivedAt
 	if detectedAt.IsZero() {
 		detectedAt = time.Now()
@@ -628,7 +646,7 @@ func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prep
 		case <-timer.C:
 		}
 	}
-	lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents, !window.OnScreen, detectedAt)
+	lease, outcome, err := b.moveWindow(ctx, window, watchWindowEvents, allowVisible && retryable != nil, detectedAt)
 	if lease == nil && errors.Is(err, ErrVisibilityConflict) {
 		retry, focusErr := b.visibilityMayRecover(element)
 		if retry {
@@ -658,15 +676,17 @@ func (b *Baseline) visibilityMayRecover(element uintptr) (bool, error) {
 	return state.Hidden || !state.ContainsElement, nil
 }
 
-func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEvents, prepaint bool, detectedAt time.Time) (*Lease, Outcome, error) {
+func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEvents, useExactNotice bool, detectedAt time.Time) (*Lease, Outcome, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, err
 	}
+	timing := timingFromContext(ctx)
+	timing.classified("position")
 	lease := &Lease{
 		pid: b.pid, windowID: window.ID, checkIdentity: b.checkIdentity,
 		probe: b.probe, reconcileWindowEvents: b.focusProbe != nil,
 	}
-	if !lease.claimWindow() {
+	if !claimWindow(b.pid, window.ID) {
 		return nil, OutcomeUnchanged, nil
 	}
 	parkConfirmed := false
@@ -678,10 +698,12 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 	if err := b.checkIdentity(); err != nil {
 		return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
 	}
-	timing := timingFromContext(ctx)
-	if timing != nil {
-		timing.DetectUS = detectedAt.Sub(timing.start).Microseconds()
+	if timing != nil && timing.SetBeginUS == -1 {
+		if timing.notice.IsZero() {
+			timing.DetectUS = detectedAt.Sub(timing.start).Microseconds()
+		}
 		timing.GuardUS = time.Since(timing.start).Microseconds()
+		timing.VerifiedAfterShow = false
 	}
 	current, found, err := b.probe.WindowByID(b.pid, window.ID)
 	if err != nil || !found || current.OwnerPID != b.pid || current.ID != window.ID ||
@@ -691,10 +713,28 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 		}
 		return nil, OutcomeUnchanged, fmt.Errorf("%w: %v", ErrWindowChanged, err)
 	}
-	if current.OnScreen == prepaint {
-		// Order-front may publish between the notice and the fresh CG read.
-		// Continue observation so the visible path can reclassify the window.
-		return nil, OutcomeUnchanged, nil
+	if current.OnScreen != window.OnScreen {
+		probe, ok := b.probe.(splitWindowPollProbe)
+		if !current.OnScreen || !useExactNotice || !ok {
+			return nil, OutcomeUnchanged, nil
+		}
+		// The notice already classified this AX element. Recheck CG uniqueness
+		// after order-front so it does not need another AX classification.
+		visible, err := probe.VisibleCandidates(b.pid, b.existing)
+		if err != nil || len(visible) == 0 {
+			return nil, OutcomeUnchanged, nil
+		}
+		if len(visible) != 1 {
+			return nil, OutcomeAmbiguous, ErrAmbiguous
+		}
+		row := visible[0]
+		if !row.OnScreen || row.OwnerPID != current.OwnerPID || row.ID != current.ID ||
+			row.Layer != current.Layer || !sameRect(row.Frame, current.Frame) {
+			return nil, OutcomeUnchanged, nil
+		}
+		if timing != nil {
+			timing.VerifiedAfterShow = true
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, err
@@ -741,8 +781,13 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, err
 	}
-	if err := b.validateFocus(window.Element); err != nil {
-		return nil, OutcomeUnchanged, err
+	if b.focusProbe != nil {
+		timing.beginFocus()
+		err := b.validateFocus(window.Element, useExactNotice && !window.OnScreen && !current.OnScreen)
+		timing.endFocus()
+		if err != nil {
+			return nil, OutcomeUnchanged, err
+		}
 	}
 	if err := b.checkIdentity(); err != nil {
 		return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
@@ -750,21 +795,15 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, err
 	}
-	if timing != nil {
-		timing.SetBeginUS = time.Since(timing.start).Microseconds()
-	}
+	timing.beginSet()
 	writeErr := b.probe.SetPosition(window.Element, parked)
-	if timing != nil {
-		timing.SetDoneUS = time.Since(timing.start).Microseconds()
-	}
+	timing.endSet()
 	if writeErr != nil {
 		rollbackErr := lease.rollbackUnconfirmedInitialPark()
 		return nil, OutcomeUnchanged, errors.Join(fmt.Errorf("recording window: AXPosition set failed: %w", writeErr), rollbackErr)
 	}
 	confirmed, err := b.probe.Position(window.Element)
-	if timing != nil {
-		timing.ReadbackUS = time.Since(timing.start).Microseconds()
-	}
+	timing.readback()
 	if err != nil || !samePoint(confirmed, parked) {
 		rollbackErr := lease.rollbackUnconfirmedInitialPark()
 		return nil, OutcomeUnchanged, errors.Join(errors.New("recording window: AXPosition write was not confirmed"), err, rollbackErr)
@@ -778,17 +817,32 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 	return lease, OutcomeSuppressed, nil
 }
 
-func (b *Baseline) validateFocus(element uintptr) error {
+type prepaintApplicationVisibilityProbe interface {
+	PrepaintApplicationVisibility(pid int32) (ApplicationVisibility, error)
+}
+
+func (b *Baseline) validateFocus(element uintptr, exactOffscreenNotice bool) error {
 	if b == nil || b.focusProbe == nil {
 		return nil
 	}
-	state, err := b.focusProbe.ApplicationVisibility(b.pid, element)
+	var (
+		state ApplicationVisibility
+		err   error
+	)
+	earlyProbe, supportsPrepaint := b.focusProbe.(prepaintApplicationVisibilityProbe)
+	checkMembership := !exactOffscreenNotice || !supportsPrepaint
+	if checkMembership {
+		state, err = b.focusProbe.ApplicationVisibility(b.pid, element)
+	} else {
+		// A classified creation notice and the current same-PID CG row
+		// already prove the window. AXWindows can lag those two observations.
+		state, err = earlyProbe.PrepaintApplicationVisibility(b.pid)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
 	}
-	// Window leases touch only a classified member of the input method.
-	// Switching between external editors does not change that ownership.
-	if state.Hidden || state.FocusedPID <= 0 || state.FocusedPID == b.pid || !state.ContainsElement {
+	// Switching between external editors does not change window ownership.
+	if state.Hidden || state.FocusedPID <= 0 || state.FocusedPID == b.pid || (checkMembership && !state.ContainsElement) {
 		return ErrVisibilityConflict
 	}
 	return nil
@@ -899,11 +953,12 @@ type windowLeaseKey struct {
 	id  uint32
 }
 
-// Position leases share ownership across baselines and native probe instances.
+// Both types of lease claim the same window key. An overlapping session
+// must not hide a recorder while its position is still owned, or vice versa.
 var activeWindowLeases = struct {
 	sync.Mutex
-	owners map[windowLeaseKey]*Lease
-}{owners: make(map[windowLeaseKey]*Lease)}
+	owners map[windowLeaseKey]struct{}
+}{owners: make(map[windowLeaseKey]struct{})}
 
 func excludeActiveWindowLeases(pid int32, existing map[uint32]struct{}) map[uint32]struct{} {
 	activeWindowLeases.Lock()
@@ -930,18 +985,25 @@ func excludeActiveWindowLeases(pid int32, existing map[uint32]struct{}) map[uint
 func hasActiveWindowLease(pid int32, id uint32) bool {
 	activeWindowLeases.Lock()
 	defer activeWindowLeases.Unlock()
-	return activeWindowLeases.owners[windowLeaseKey{pid: pid, id: id}] != nil
+	_, ok := activeWindowLeases.owners[windowLeaseKey{pid: pid, id: id}]
+	return ok
 }
 
-func (s *Lease) claimWindow() bool {
+func claimWindow(pid int32, id uint32) bool {
 	activeWindowLeases.Lock()
 	defer activeWindowLeases.Unlock()
-	key := windowLeaseKey{pid: s.pid, id: s.windowID}
-	if activeWindowLeases.owners[key] != nil {
+	key := windowLeaseKey{pid: pid, id: id}
+	if _, exists := activeWindowLeases.owners[key]; exists {
 		return false
 	}
-	activeWindowLeases.owners[key] = s
+	activeWindowLeases.owners[key] = struct{}{}
 	return true
+}
+
+func releaseWindow(pid int32, id uint32) {
+	activeWindowLeases.Lock()
+	defer activeWindowLeases.Unlock()
+	delete(activeWindowLeases.owners, windowLeaseKey{pid: pid, id: id})
 }
 
 // LeaseWindowObservation contains only the exact CG window's identity and
@@ -983,6 +1045,10 @@ func (s *Lease) ObserveWindow() (LeaseWindowObservation, error) {
 // exact retained AX element. The caller decides which layouts are automatic;
 // this lease supplies the PID/window fence and the captured original point.
 func (s *Lease) ReparkIfLayout(policy ReparkPolicy) (bool, error) {
+	return s.reparkIfLayout(policy, false)
+}
+
+func (s *Lease) reparkIfLayout(policy ReparkPolicy, allowParkedAXLead bool) (bool, error) {
 	if s == nil {
 		return false, ErrUnavailable
 	}
@@ -1013,7 +1079,9 @@ func (s *Lease) ReparkIfLayout(policy ReparkPolicy) (bool, error) {
 		s.reparkDisabled = true
 		return false, ErrWindowChanged
 	}
-	if !window.OnScreen {
+	// A move or resize notification can expose the next AX position while
+	// the compositor still reports the retained window at its parked point.
+	if !window.OnScreen && (!allowParkedAXLead || !samePoint(window.Frame.Origin, s.parked) || samePoint(window.Position, s.parked)) {
 		return false, nil
 	}
 	if window.Layer != s.layer {
@@ -1301,12 +1369,7 @@ func (s *Lease) detachLocked() (Probe, uintptr, WindowEventSource) {
 	s.eventSource = nil
 	s.element = 0
 	s.released = true
-	activeWindowLeases.Lock()
-	key := windowLeaseKey{pid: s.pid, id: s.windowID}
-	if activeWindowLeases.owners[key] == s {
-		delete(activeWindowLeases.owners, key)
-	}
-	activeWindowLeases.Unlock()
+	releaseWindow(s.pid, s.windowID)
 	return probe, element, source
 }
 

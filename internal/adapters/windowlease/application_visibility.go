@@ -225,7 +225,7 @@ func (b *HiddenBaseline) CloseObservation() {
 // its AXWindows entry, so incomplete matches wait for the next event or bounded
 // observation rather than being treated as the recording panel.
 func (b *HiddenBaseline) Suppress(ctx context.Context, eligible func(Window) bool, observeLimit, pollInterval time.Duration) (*HiddenLease, Outcome, error) {
-	return b.suppress(ctx, eligible, nil, observeLimit, pollInterval)
+	return b.suppress(ctx, eligible, nil, nil, observeLimit, pollInterval)
 }
 
 // SuppressWithWindowCreatedPrepaint allows a caller with an exact off-screen
@@ -235,10 +235,34 @@ func (b *HiddenBaseline) SuppressWithWindowCreatedPrepaint(ctx context.Context, 
 	if prepaintEligible == nil {
 		return nil, OutcomeUnavailable, ErrVisibilityUnavailable
 	}
-	return b.suppress(ctx, eligible, prepaintEligible, observeLimit, pollInterval)
+	return b.suppress(ctx, eligible, prepaintEligible, nil, observeLimit, pollInterval)
 }
 
-func (b *HiddenBaseline) suppress(ctx context.Context, eligible, prepaintEligible func(Window) bool, observeLimit, pollInterval time.Duration) (*HiddenLease, Outcome, error) {
+// SuppressWithWindowCreatedPrepaintOrPark selects a position lease for a sole
+// window accepted by parkEligible after the empty application baseline.
+// The same classifier may opt into an off-screen AXWindowCreated notice.
+func (b *HiddenBaseline) SuppressWithWindowCreatedPrepaintOrPark(ctx context.Context, eligible, prepaintEligible, parkEligible func(Window) bool, observeLimit, pollInterval time.Duration) (*HiddenLease, *Lease, Outcome, error) {
+	if b == nil || prepaintEligible == nil || parkEligible == nil {
+		return nil, nil, OutcomeUnavailable, ErrVisibilityUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var parked *Lease
+	position := Baseline{pid: b.pid, probe: b.probe, checkIdentity: b.checkIdentity, focusProbe: b.appProbe}
+	hidden, outcome, err := b.suppress(ctx, eligible, prepaintEligible, func(window Window) (Outcome, error) {
+		if !parkEligible(window) {
+			return OutcomeUnchanged, nil
+		}
+		var outcome Outcome
+		var err error
+		parked, outcome, err = position.moveWindow(ctx, window, true, !window.OnScreen, time.Now())
+		return outcome, err
+	}, observeLimit, pollInterval)
+	return hidden, parked, outcome, err
+}
+
+func (b *HiddenBaseline) suppress(ctx context.Context, eligible, prepaintEligible func(Window) bool, park func(Window) (Outcome, error), observeLimit, pollInterval time.Duration) (*HiddenLease, Outcome, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -290,13 +314,29 @@ func (b *HiddenBaseline) suppress(ctx context.Context, eligible, prepaintEligibl
 	tickerC := ticker.C
 	deadlineC := deadline.C
 	notices := events.Events()
+	timing := timingFromContext(ctx)
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, OutcomeCancelled, err
 		}
-		if sampling {
+		// Prefer an already delivered creation notice over a second full
+		// window scan. The notification path still verifies the sole row.
+		var notice ApplicationNotice
+		var ready, open bool
+		if prepaintEligible != nil {
+			select {
+			case notice, open = <-notices:
+				ready = true
+			default:
+			}
+		}
+		if sampling && !ready {
 			if err := b.checkIdentity(); err != nil {
 				return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrIdentityChanged, err)
+			}
+			var classifyAt time.Time
+			if timing != nil {
+				classifyAt = time.Now()
 			}
 			windows, err := b.probe.Windows(b.pid, nil)
 			if err != nil {
@@ -313,66 +353,80 @@ func (b *HiddenBaseline) suppress(ctx context.Context, eligible, prepaintEligibl
 					return nil, OutcomeAmbiguous, ErrAmbiguous
 				}
 				if window.AXMatchCount == 1 && window.Element != 0 {
+					timing.classify(classifyAt, time.Time{})
 					if !eligible(window) {
+						if park != nil {
+							outcome, err := park(window)
+							releaseWindows(b.probe, windows)
+							return nil, outcome, err
+						}
 						releaseWindows(b.probe, windows)
 						return nil, OutcomeUnchanged, nil
 					}
 					// Pass the sole retained element and observer to the lease.
+					timing.classified("hidden")
 					transferEvents = true
 					return b.hideCandidate(ctx, window, events, OutcomeSuppressed)
 				}
 				releaseWindows(b.probe, windows)
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return nil, OutcomeCancelled, ctx.Err()
-		case <-deadlineC:
-			// Stop sampling while an active session is idle. A later application
-			// event resumes the same bounded sampling window.
-			if notices == nil || ctx.Done() == nil {
-				return nil, OutcomeUnchanged, nil
+		if !ready {
+			select {
+			case <-ctx.Done():
+				return nil, OutcomeCancelled, ctx.Err()
+			case <-deadlineC:
+				// Stop sampling while an active session is idle. A later application
+				// event resumes the same bounded sampling window.
+				if notices == nil || ctx.Done() == nil {
+					return nil, OutcomeUnchanged, nil
+				}
+				ticker.Stop()
+				sampling = false
+				tickerC, deadlineC = nil, nil
+				continue
+			case <-tickerC:
+				continue
+			case notice, open = <-notices:
 			}
-			ticker.Stop()
-			sampling = false
-			tickerC, deadlineC = nil, nil
-		case <-tickerC:
-		case notice, ok := <-notices:
-			if !ok {
-				return nil, OutcomeUnavailable, ErrVisibilityUnavailable
+		}
+		if !open {
+			return nil, OutcomeUnavailable, ErrVisibilityUnavailable
+		}
+		if notice.Event == ApplicationEventWindowCreated && prepaintEligible != nil && notice.Element != 0 {
+			if timing != nil {
+				timing.classify(time.Now(), notice.receivedAt)
 			}
-			if notice.Event == ApplicationEventWindowCreated && prepaintEligible != nil && notice.Element != 0 {
-				lease, outcome, done, consumed, err := b.suppressPrepaintCandidate(ctx, eligible, prepaintEligible, events, notice.Element)
-				if consumed {
-					transferEvents = true
-				}
-				if lease != nil {
-					transferEvents = true
-					return lease, outcome, err
-				}
-				if !consumed {
-					b.probe.Release(notice.Element)
-				}
-				if err != nil {
-					return nil, outcome, err
-				}
-				if done {
-					return nil, outcome, nil
-				}
-			} else if notice.Element != 0 {
+			lease, outcome, done, consumed, err := b.suppressPrepaintCandidate(ctx, eligible, prepaintEligible, park, events, notice.Element)
+			if consumed {
+				transferEvents = true
+			}
+			if lease != nil {
+				transferEvents = true
+				return lease, outcome, err
+			}
+			if !consumed {
 				b.probe.Release(notice.Element)
 			}
-			if !sampling {
-				sampling = true
-				ticker.Reset(pollInterval)
-				deadline.Reset(observeLimit)
-				tickerC, deadlineC = ticker.C, deadline.C
+			if err != nil {
+				return nil, outcome, err
 			}
+			if done {
+				return nil, outcome, nil
+			}
+		} else if notice.Element != 0 {
+			b.probe.Release(notice.Element)
+		}
+		if !sampling {
+			sampling = true
+			ticker.Reset(pollInterval)
+			deadline.Reset(observeLimit)
+			tickerC, deadlineC = ticker.C, deadline.C
 		}
 	}
 }
 
-func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleEligible, prepaintEligible func(Window) bool, events ApplicationEventSource, element uintptr) (*HiddenLease, Outcome, bool, bool, error) {
+func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleEligible, prepaintEligible func(Window) bool, park func(Window) (Outcome, error), events ApplicationEventSource, element uintptr) (*HiddenLease, Outcome, bool, bool, error) {
 	probe, ok := b.probe.(prepaintWindowProbe)
 	if !ok {
 		return nil, OutcomeUnchanged, false, false, nil
@@ -393,14 +447,26 @@ func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleE
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, true, false, err
 	}
-	if !found || window.ID == 0 || window.Element != element {
+	if !found || window.ID == 0 || window.OwnerPID != b.pid || window.Element != element {
 		return nil, OutcomeUnchanged, false, false, nil
 	}
 	windowIsOffscreen := !window.OnScreen && onScreenCount == 0 && prepaintEligible(window)
 	windowIsOnscreen := window.OnScreen && onScreenCount == 1 && visibleEligible(window)
 	if !windowIsOffscreen && !windowIsOnscreen {
+		// A position lease retains its own element. The notification and
+		// application observer remain owned by the caller.
+		// A new recorder can become visible during the AX lookup. Reuse
+		// the exact match only if no other window is visible. The position
+		// lease still verifies identity, geometry, AX membership and focus.
+		sole := (!window.OnScreen && onScreenCount == 0) || (window.OnScreen && onScreenCount == 1)
+		if park != nil && sole {
+			outcome, err := park(window)
+			return nil, outcome, err != nil || outcome != OutcomeUnchanged, false, err
+		}
 		return nil, OutcomeUnchanged, false, false, nil
 	}
+	timing := timingFromContext(ctx)
+	timing.classified("hidden")
 	if windowIsOnscreen {
 		// The full CG snapshot and event element already match. Let the normal
 		// claim perform the fresh unique-ID, AX-membership, and focus checks.
@@ -426,7 +492,9 @@ func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleE
 		lease, outcome, err := b.hideCandidate(ctx, visibleWindow, events, OutcomeSuppressedOnShow)
 		return lease, outcome, true, true, err
 	}
+	timing.beginFocus()
 	state, err := b.appProbe.ApplicationVisibility(b.pid, element)
+	timing.endFocus()
 	if err != nil {
 		return nil, OutcomeUnavailable, true, false, fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
 	}
@@ -445,7 +513,19 @@ func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleE
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, true, false, err
 	}
-	if err := b.appProbe.SetApplicationHidden(b.pid, true); err != nil {
+	if !claimWindow(b.pid, window.ID) {
+		return nil, OutcomeUnchanged, true, false, nil
+	}
+	transferClaim := false
+	defer func() {
+		if !transferClaim {
+			releaseWindow(b.pid, window.ID)
+		}
+	}()
+	timing.beginSet()
+	err = b.appProbe.SetApplicationHidden(b.pid, true)
+	timing.endSet()
+	if err != nil {
 		return nil, OutcomeUnchanged, true, false, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -455,6 +535,7 @@ func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleE
 		return nil, OutcomeCancelled, true, false, err
 	}
 	state, err = b.appProbe.ApplicationVisibility(b.pid, element)
+	timing.readback()
 	if err != nil {
 		if b.checkIdentity() == nil {
 			_ = b.appProbe.SetApplicationHidden(b.pid, false)
@@ -470,10 +551,16 @@ func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleE
 		}
 		return nil, OutcomeUnchanged, true, false, nil
 	}
+	transferClaim = true
 	return &HiddenLease{baseline: b, element: element, windowID: window.ID, frame: window.Frame, events: events, hiddenByLease: true}, OutcomeSuppressedPrepaint, true, true, nil
 }
 
 func (b *HiddenBaseline) hideCandidate(ctx context.Context, window Window, events ApplicationEventSource, successOutcome Outcome) (result *HiddenLease, outcome Outcome, err error) {
+	if !claimWindow(b.pid, window.ID) {
+		b.probe.Release(window.Element)
+		events.Close()
+		return nil, OutcomeUnchanged, nil
+	}
 	lease := &HiddenLease{
 		baseline: b, element: window.Element, windowID: window.ID, frame: window.Frame, events: events,
 	}
@@ -482,6 +569,7 @@ func (b *HiddenBaseline) hideCandidate(ctx context.Context, window Window, event
 			err = errors.Join(err, lease.Restore(context.Background()))
 		}
 	}()
+	timing := timingFromContext(ctx)
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, OutcomeCancelled, err
@@ -496,7 +584,9 @@ func (b *HiddenBaseline) hideCandidate(ctx context.Context, window Window, event
 			return nil, OutcomeUnavailable, err
 		}
 		_, found := ids[window.ID]
+		timing.beginFocus()
 		state, err := b.appProbe.ApplicationVisibility(b.pid, window.Element)
+		timing.endFocus()
 		if err != nil {
 			return nil, OutcomeUnavailable, err
 		}
@@ -506,11 +596,15 @@ func (b *HiddenBaseline) hideCandidate(ctx context.Context, window Window, event
 		if err := ctx.Err(); err != nil {
 			return nil, OutcomeCancelled, err
 		}
-		if err := b.appProbe.SetApplicationHidden(b.pid, true); err != nil {
+		timing.beginSet()
+		err = b.appProbe.SetApplicationHidden(b.pid, true)
+		timing.endSet()
+		if err != nil {
 			return nil, OutcomeUnchanged, err
 		}
 		lease.hiddenByLease = true
 		state, err = b.appProbe.ApplicationVisibility(b.pid, window.Element)
+		timing.readback()
 		if err != nil {
 			return nil, OutcomeUnavailable, err
 		}
@@ -653,6 +747,7 @@ func (s *HiddenLease) Restore(_ context.Context) error {
 	s.released = true
 	defer s.events.Close()
 	b := s.baseline
+	defer releaseWindow(b.pid, s.windowID)
 	defer b.probe.Release(s.element)
 	if !s.hiddenByLease {
 		return nil
