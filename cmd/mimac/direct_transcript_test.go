@@ -321,3 +321,43 @@ func (f *checkedFinalField) Insert(text string) error {
 	}
 	return f.transcriptTargetTestStub.Insert(text)
 }
+
+func TestDirectTargetCloseRetryAcrossBindingStages(t *testing.T) {
+	failure := errors.New("close failed")
+	for _, stage := range []string{"preparation", "partial capture", "destination"} {
+		for failures := 1; failures <= 4; failures++ {
+			target := &retryCloseTranscriptTarget{transcriptTargetTestStub: &transcriptTargetTestStub{}}
+			for range failures {
+				target.closeErrors = append(target.closeErrors, failure)
+			}
+			d := &directTranscript{capture: func() (transcriptTarget, error) {
+				switch stage {
+				case "preparation":
+					t.Fatal("captured before preparation was released")
+				case "partial capture":
+					return target, textoutput.ErrNoInsertionTarget
+				}
+				return target, nil
+			}}
+			if stage == "preparation" {
+				d.preparation = target
+			}
+			bindFinalTranscriptTarget(d, "final")
+			if stage != "destination" {
+				if err := d.Insert("late"); !errors.Is(err, failure) {
+					t.Errorf("%s dropped cleanup failure: %v", stage, err)
+				}
+			}
+			for range failures + 2 {
+				remaining := target.closeAttempts < failures
+				if err := d.Close(); errors.Is(err, failure) != remaining {
+					t.Errorf("%s remaining=%v err=%v", stage, remaining, err)
+					break
+				}
+			}
+			if target.closeAttempts != failures+1 || len(target.inserted()) != 0 || !errors.Is(d.Insert("late"), textoutput.ErrAlreadySubmitted) {
+				t.Errorf("%s failures=%d attempts=%d", stage, failures, target.closeAttempts)
+			}
+		}
+	}
+}

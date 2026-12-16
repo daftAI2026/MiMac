@@ -178,13 +178,7 @@ func (h *transcriptTargetHandoff) CloseAndRetire(token bridge.SessionToken) (boo
 	lease.mu.Lock()
 	h.mu.Unlock()
 	lease.deliveryClosed = true
-	var err error
-	if lease.target != nil {
-		err = lease.target.Close()
-		if err == nil {
-			lease.target = nil
-		}
-	}
+	err := releaseTranscriptTarget(&lease.target)
 	lease.mu.Unlock()
 	h.mu.Lock()
 	if h.sessions[token] == lease {
@@ -209,14 +203,19 @@ func (h *transcriptTargetHandoff) CloseTarget(token bridge.SessionToken) (bool, 
 	lease.mu.Lock()
 	defer lease.mu.Unlock()
 	lease.deliveryClosed = true
-	if lease.target == nil {
-		return true, nil
+	return true, releaseTranscriptTarget(&lease.target)
+}
+
+// The caller holds the owning lease or transcript lock. Once delivery is
+// closed, a failed release retains only the right to retry cleanup.
+func releaseTranscriptTarget(slot *transcriptTarget) error {
+	if *slot != nil {
+		if err := (*slot).Close(); err != nil {
+			return err
+		}
+		*slot = nil
 	}
-	if err := lease.target.Close(); err != nil {
-		return true, err
-	}
-	lease.target = nil
-	return true, nil
+	return nil
 }
 
 func (h *transcriptTargetHandoff) ClosePending() error {
@@ -265,19 +264,17 @@ func bindFinalTranscriptTarget(target transcriptTarget, text string) {
 	}
 	// End key-down preparation before binding the final focus. A pending
 	// preparation must stop issuing renderer requests during delivery.
-	d.releasePreparation()
-	captured, err := d.capture()
+	capture := d.capture
 	d.capture = nil
-	if err == nil && captured == nil {
-		err = textoutput.ErrNoInsertionTarget
-	}
-	if err == nil {
-		d.destination = captured
-	} else {
-		if captured != nil {
-			err = errors.Join(err, captured.Close())
-		}
+	if err := releaseTranscriptTarget(&d.preparation); err != nil {
 		d.captureErr = err
+		return
+	}
+	d.destination, d.captureErr = capture()
+	if d.captureErr != nil {
+		d.captureErr = errors.Join(d.captureErr, releaseTranscriptTarget(&d.destination))
+	} else if d.destination == nil {
+		d.captureErr = textoutput.ErrNoInsertionTarget
 	}
 }
 
@@ -296,10 +293,10 @@ func (d *directTranscript) InsertFinal(text string, keep bool) (bool, error) {
 		return false, textoutput.ErrAlreadySubmitted
 	}
 	d.consumed = true
+	if d.captureErr != nil {
+		return false, d.captureErr
+	}
 	if d.destination == nil {
-		if d.captureErr != nil {
-			return false, d.captureErr
-		}
 		return false, textoutput.ErrNoInsertionTarget
 	}
 	if target, ok := d.destination.(interface {
@@ -310,22 +307,9 @@ func (d *directTranscript) InsertFinal(text string, keep bool) (bool, error) {
 	return false, d.destination.Insert(text)
 }
 
-func (d *directTranscript) releasePreparation() {
-	if d.preparation != nil {
-		_ = d.preparation.Close()
-		d.preparation = nil
-	}
-}
-
 func (d *directTranscript) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.consumed = true
-	d.releasePreparation()
-	if d.destination != nil {
-		err := d.destination.Close()
-		d.destination = nil
-		return err
-	}
-	return nil
+	return errors.Join(releaseTranscriptTarget(&d.preparation), releaseTranscriptTarget(&d.destination))
 }

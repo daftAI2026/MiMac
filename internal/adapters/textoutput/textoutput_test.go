@@ -381,3 +381,40 @@ func TestInsertValidatesTextAndNativeFailureIsOneShot(t *testing.T) {
 		t.Fatalf("native call count = %d, want 1", len(n.insertCalls))
 	}
 }
+
+type retryReleaseNative struct {
+	fakeNative
+	failures int
+}
+
+func (n *retryReleaseNative) close(state snapshot) error {
+	n.closeCalls++
+	if state.element == 0 {
+		return ErrInvalidTarget
+	}
+	if n.closeCalls <= n.failures {
+		return ErrPermissionDenied
+	}
+	return nil
+}
+
+func TestCloseFailureRetainsOnlyReleaseRights(t *testing.T) {
+	for failures := range 5 {
+		n := &retryReleaseNative{failures: failures}
+		target, err := captureWith(n)
+		testutil.NoError(t, err)
+		d := &DictationTarget{target: target}
+		for attempt := range failures + 3 {
+			if err := d.Close(); errors.Is(err, ErrPermissionDenied) != (attempt < failures) {
+				t.Fatalf("failures=%d attempt=%d err=%v", failures, attempt, err)
+			}
+			if !errors.Is(target.Insert("late"), ErrClosed) || !errors.Is(target.CheckFocus(), ErrClosed) ||
+				!errors.Is(d.Insert("late"), ErrAlreadySubmitted) {
+				t.Fatal("failed close reopened delivery")
+			}
+		}
+		if n.closeCalls != failures+1 || d.target != nil || target.snapshot.element != 0 {
+			t.Fatalf("failures=%d attempts=%d", failures, n.closeCalls)
+		}
+	}
+}

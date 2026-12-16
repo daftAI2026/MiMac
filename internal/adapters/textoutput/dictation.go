@@ -503,7 +503,9 @@ func (d *DictationTarget) Close() error {
 		d.captureCancel()
 		d.captureCancel = nil
 	}
-	err := d.target.Close()
+	if err := d.target.Close(); err != nil {
+		return err
+	}
 	d.target = nil
-	return err
+	return nil
 }
