@@ -410,11 +410,11 @@ type buttonSlot struct {
 }
 
 type activePress struct {
-	token PressToken
-	kind  ownerKind
-	keys  []Key
-	owned bool
-	plan  ActionPlan
+	token  PressToken
+	kind   ownerKind
+	keys   []Key
+	owned  bool
+	action ActionSpec
 }
 
 type sessionState struct {
@@ -905,7 +905,7 @@ func (c *Core) targetActionBegan(press PressToken, plan ActionPlan, effects *[]E
 	}
 	slot := buttonSlot{device: press.device, button: press.buttonID}
 	active := c.state.active[slot]
-	active.plan = plan.clone()
+	active.action = plan.spec
 	c.state.active[slot] = active
 
 	if allowed, reason := c.targetActionAdmission(plan); !allowed {
@@ -931,7 +931,7 @@ func (c *Core) targetActionBegan(press PressToken, plan ActionPlan, effects *[]E
 func (c *Core) cancelToolActions(toolID string, effects *[]Effect) {
 	presses := make([]activePress, 0)
 	for _, active := range c.state.active {
-		if active.kind == ownerAction && active.plan.spec.ToolID == toolID {
+		if active.kind == ownerAction && active.action.ToolID == toolID {
 			presses = append(presses, active)
 		}
 	}
@@ -1019,8 +1019,8 @@ func (c *Core) pressEnded(press PressToken, effects *[]Effect) {
 			c.releaseKeys(active.keys, leaseOwner{kind: ownerAction, press: press}, effects)
 		}
 		if last := c.state.lastAction; last != nil && last.Press == press && last.Status == actionStatusActive {
-			if active.plan.spec.Trigger == ActionHold {
-				last.Request = active.plan.spec.ReleaseRequest
+			if active.action.Trigger == ActionHold {
+				last.Request = active.action.ReleaseRequest
 			}
 			last.Status = actionStatusReleased
 		}
