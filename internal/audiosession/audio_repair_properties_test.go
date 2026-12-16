@@ -121,3 +121,62 @@ func TestPCMReceiptTransferAndStopFactsExhaustiveModel(t *testing.T) {
 		}
 	}
 }
+
+// A failed Close retains only that resource for the next attempt.
+func TestRuntimeCleanupOwnerRetryBudgetExhaustiveModel(t *testing.T) {
+	for a := range 4 {
+		for b := range 4 {
+			src, sink := &cleanupBudget{failures: a}, &cleanupBudget{failures: b}
+			s := &resource{resources: Resources{Source: src, Sink: sink}, done: make(chan struct{})}
+			r := &Runtime{ctx: t.Context(), active: s, completions: make(chan Completion, 1)}
+			for attempt := 0; attempt <= max(a, b); attempt++ {
+				if attempt == 0 {
+					r.cleanup(s)
+				} else {
+					r.mu.Lock()
+					r.retryCleanupLocked(s)
+					done := s.done
+					r.mu.Unlock()
+					select {
+					case <-done:
+					case <-time.After(audioSessionTestTimeout):
+						t.Fatalf("cleanup timeout %d/%d attempt %d", a, b, attempt)
+					}
+				}
+				failed := attempt < max(a, b)
+				if (r.active == s) != failed || (s.cleanupErr != nil) != failed ||
+					(s.resources.Source != nil) != (attempt < a) || (s.resources.Sink != nil) != (attempt < b) ||
+					src.calls != min(attempt, a)+1 || sink.calls != min(attempt, b)+1 {
+					t.Fatalf("ownership %d/%d attempt %d counts=%d/%d err=%v", a, b, attempt, src.calls, sink.calls, s.cleanupErr)
+				}
+				// cleanup closes done before it publishes an error.
+				if failed {
+					select {
+					case got := <-r.completions:
+						if !got.CleanupFailed || got.Err == nil {
+							t.Fatalf("cleanup receipt: %+v", got)
+						}
+					case <-time.After(audioSessionTestTimeout):
+						t.Fatalf("missing failure %d/%d attempt %d", a, b, attempt)
+					}
+				} else if len(r.completions) != 0 {
+					t.Fatal("stale failure after successful cleanup")
+				}
+			}
+		}
+	}
+}
+
+type cleanupBudget struct{ calls, failures int }
+
+func (*cleanupBudget) Read(context.Context, []int16) (int, error) { panic("cleanup must not read") }
+func (*cleanupBudget) Stop(context.Context) error                 { return nil }
+func (*cleanupBudget) TryWrite([]int16) error                     { panic("cleanup must not write") }
+func (*cleanupBudget) Drain(context.Context) error                { return nil }
+func (b *cleanupBudget) Close() error {
+	b.calls++
+	if b.calls <= b.failures {
+		return errors.New("fixture close failed")
+	}
+	return nil
+}
