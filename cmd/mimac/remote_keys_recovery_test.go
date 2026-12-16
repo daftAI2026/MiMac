@@ -10,6 +10,7 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 )
 
 // These fakes exercise saved mapping reconciliation and Core's release path
@@ -106,13 +107,9 @@ func newSavedMultiButtonRemoteRecovery(t *testing.T, connectAt ...int) (*shell, 
 	profile := emptyProfile()
 	profile.Profiles[s.activeProfile().ID] = map[string]string{upButton: "A", downButton: "B"}
 	s.mappingPath = filepath.Join(t.TempDir(), "mappings.json")
-	if err := saveProfile(s.mappingPath, profile); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveProfile(s.mappingPath, profile))
 	loaded, err := readProfile(s.mappingPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.profile = loaded
 
 	wantSources := []string{downButton, upButton} // customRemoteKeys sorts source IDs.
@@ -181,9 +178,7 @@ func TestSavedMultiButtonReservationSourceSetRebuildsAcrossDisconnectReconnect(t
 func remoteKeysRecoveryConnectionEvent(t *testing.T, state string, generation uint64) xiaomi.MonitorEvent {
 	t.Helper()
 	device, err := bridge.NewDevice("power-test-remote", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return xiaomi.MonitorEvent{State: state, Device: device}
 }
 
@@ -191,21 +186,15 @@ func newRemoteKeysRecoveryStop(t *testing.T, sink *remoteKeysRecoverySink, owner
 	t.Helper()
 	coordinator := newDeviceCoordinator()
 	coordinator.mappings = map[string][]bridge.Key{"button-up": {"A"}, "button-down": {"B"}}
-	if err := coordinator.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, coordinator.attachOutput(sink))
 	device, err := bridge.NewDevice("remote-keys-stop", 7)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := coordinator.accept(devices.InputEvent{State: devices.InputStateConnected, Device: device}); err != nil {
 		t.Fatal(err)
 	}
 	for index, buttonID := range []string{"button-up", "button-down"} {
 		press, err := bridge.NewPressToken(device, buttonID, uint64(index+1))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if _, err := coordinator.accept(devices.InputEvent{
 			State:  devices.InputStateConnected,
 			Device: device,
@@ -228,9 +217,7 @@ func newRemoteKeysRecoveryStop(t *testing.T, sink *remoteKeysRecoverySink, owner
 		},
 	}
 	stop, err := s.remoteStart()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(sink.Held()) != 2 {
 		t.Fatalf("fixture held keys = %v, want both mapped keys", sink.Held())
 	}
@@ -246,9 +233,7 @@ func TestRemoteStopReleasesHeldSyntheticKeysBeforeClosingReservation(t *testing.
 		t.Fatalf("stop fixture did not submit both synthetic downs first: events=%v held=%v", events, sink.Held())
 	}
 
-	if err := stop(); err != nil {
-		t.Fatalf("remote stop: %v", err)
-	}
+	testutil.NoError(t, stop(), "remote stop")
 	closeIndex := -1
 	upCount := 0
 	for index, event := range events {
