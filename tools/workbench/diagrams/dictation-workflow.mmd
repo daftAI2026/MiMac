@@ -26,7 +26,8 @@ flowchart LR
     fallback -->|接收槽交付归属未知| copy
     fallback -->|接收端停读且备用未成稿| retry
     retry -->|临时录音的结果由用户自行复制| copy
-    history -->|有 WAV，片段保留标识| manual["选择本机模型、Apple 或具体云端供应商<br/>复核配置代次，8 kHz 转为 16 kHz"]
+    history -->|有 WAV，片段保留标识| choices["从配置快照列出录后选项<br/>不加载识别器，不切换输入法"]
+    choices -->|用户选中本次服务| manual["复核该服务的配置代次与录音<br/>8 kHz 转为 16 kHz"]
     manual -->|共享录后识别入口| recognize["本机独占运行时 · 已装语言 · 批量或 Seed 流式"]
     recognize -->|非空结果，任务和原稿仍有效| history
     recognize -->|失败、取消或记录变化| keep["原稿不变，不投递"]

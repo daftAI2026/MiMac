@@ -1,5 +1,10 @@
 flowchart TD
-    down["遥控器语音键按下"] --> plan["冻结当前工具的已验证动作合同"]
+    down["遥控器语音键按下"] --> route{"本次按压获准启动后，动作是否依赖输入法？"}
+    route -->|是| source["按本次动作核对输入源<br/>不符时选择已启用的目标并读回"]
+    source -->|已确认| plan["沿用本次按压的已验证动作合同"]
+    source -->|无法确认| blocked["停止本次启动，不发快捷键"]
+    route -->|本机模型或云端 API| direct["仅交付音频，保留用户输入法"]
+    route -->|其他已验证快捷键| plan
     plan -->|目标 hold| hold["按下目标快捷键并持有"]
     plan -->|目标 toggle| toggle["发送一次点按，请求开始输入"]
     hold --> active["同一 Core 会话管理音频"]

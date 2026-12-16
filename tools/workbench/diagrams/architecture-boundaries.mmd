@@ -62,6 +62,8 @@ flowchart LR
     cloudPresets --> volcASR["可选 Seed-ASR 1.0 或 2.0 · 小时版或并发版
 按键开始连接，采集中上传 16 kHz PCM，松键发送末帧
 会话取消或定稿后关闭 WebSocket"]
+    cloudProbe -->|Seed 仅校验启动应答| seedStart["复用连接、协议升级、首包与应答<br/>升级被拒即关闭，失败按阶段记录"]
+    volcASR --> seedStart
     volcASR --> keychain
     volcASR --> routeOwner
     routeOwner -. source fault .-> sourceRecovery
