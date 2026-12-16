@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestEveryProviderMarkParsesAndRendersAsSupportedSVG(t *testing.T) {
@@ -17,9 +19,7 @@ func TestEveryProviderMarkParsesAndRendersAsSupportedSVG(t *testing.T) {
 		"xiaomi-color.svg",
 	}
 	entries, err := fs.ReadDir(Files, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() {
@@ -27,9 +27,7 @@ func TestEveryProviderMarkParsesAndRendersAsSupportedSVG(t *testing.T) {
 		}
 		got = append(got, entry.Name())
 		data, err := Files.ReadFile(entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		icon, err := ui.ParseSVG(data)
 		if err != nil {
 			t.Errorf("%s failed to parse: %v", entry.Name(), err)
@@ -65,9 +63,7 @@ func TestEveryProviderMarkParsesAndRendersAsSupportedSVG(t *testing.T) {
 
 func TestNvidiaMarkUsesOfficialBrandGreen(t *testing.T) {
 	data, err := Files.ReadFile("nvidia-color.svg")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !strings.Contains(string(data), "#76B900") {
 		t.Fatalf("NVIDIA mark does not use official green #76B900: %s", data)
 	}
@@ -76,9 +72,7 @@ func TestNvidiaMarkUsesOfficialBrandGreen(t *testing.T) {
 func TestCompactMonochromeMarksFollowThemeTextColor(t *testing.T) {
 	for _, name := range []string{"elevenlabs.svg", "deepgram.svg"} {
 		data, err := Files.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if !strings.Contains(string(data), "currentColor") {
 			t.Errorf("%s does not inherit the theme text color", name)
 		}
