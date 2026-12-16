@@ -152,26 +152,38 @@ func (s *shell) ensureVoiceInputSource(tool *voiceTool) error {
 	if s.isolatedDevelopment {
 		return nil
 	}
+	return s.ensureInputSource(tool, target, true)
+}
+
+// Both explicit selection and admitted actions use one enabled-only request
+// and immediate readback. An existing owner can never be switched away.
+func (s *shell) ensureInputSource(tool *voiceTool, target string, allowSwitch bool) error {
 	if err := s.requireDeviceAccess(); err != nil {
 		return err
 	}
 	controller := s.inputSourceController()
 	actual, err := controller.CurrentID()
 	if err != nil {
-		return fmt.Errorf("inputsource: read current ID: %w", err)
+		return errors.Join(errActionInputSourceRead, err)
 	}
 	if actual == target {
 		return nil
 	}
+	if !allowSwitch {
+		return errInputSourceChanged
+	}
+	if s.inputSourceTransitionBusy(tool) {
+		return errInputSourceBusy
+	}
 	if err := controller.SelectEnabledID(target); err != nil {
-		return err
+		return fmt.Errorf("%w: select %q: %w", errActionInputSource, target, err)
 	}
 	actual, err = controller.CurrentID()
 	if err != nil {
-		return fmt.Errorf("inputsource: verify current ID: %w", err)
+		return fmt.Errorf("%w after selecting %q: %w", errActionInputSourceRead, target, err)
 	}
 	if actual != target {
-		return fmt.Errorf("inputsource: current ID is %q after selecting %q", actual, target)
+		return fmt.Errorf("%w: current ID is %q after selecting %q", errActionInputSource, actual, target)
 	}
 	return nil
 }
@@ -678,6 +690,11 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 		return err
 	}
 	oldTool := s.currentVoiceTool
+	if previous := s.selectedVoiceTool(); previous != nil && previous.clearEditorRecovery != nil {
+		// A queued editor reconnect must lose its receipt before the old
+		// route retires, even if the plugin itself stays enabled.
+		previous.clearEditorRecovery()
+	}
 	if oldTool != tool.id {
 		s.stopVoicePromptPresentation()
 	}

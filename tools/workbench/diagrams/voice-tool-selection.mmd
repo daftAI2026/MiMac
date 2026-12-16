@@ -29,9 +29,21 @@ flowchart LR
     snapshots --> mappingMenu["语音键下拉列出具体已配置供应商、<br/>已就绪模型、Apple 和输入法<br/>复用插件品牌图标和原生勾选"]
     mappingMenu -->|使用同一显式选择入口| selected
     selected --> resolve["解析唯一的 global hold-start/finish 或 toggle 动作"]
-    resolve --> preflight["每次新 action 读取实际输入源；不匹配则拒绝"]
-    preflight --> freeze["Core 在物理按下时冻结动作计划"]
-    freeze --> release["物理松开沿用已冻结计划"]
+    resolve --> admission{"路由就绪且 Core 允许新动作？"}
+    admission -->|延迟按键| promoteCheck["核对原按键、动作、路由及 Core 提升准入"]
+    admission -->|拒绝| unchanged
+    promoteCheck -->|已松开、取消或失效| unchanged
+    snapshots -->|解析普通映射的指定动作| mappingGate{"Core 允许该按键和目标动作？"}
+    mappingGate -->|否| unchanged
+    mappingGate -->|是| preflight
+    admission -->|是| preflight{"冻结工具与动作要求的输入源已匹配？"}
+    promoteCheck -->|仍按住且获准| preflight
+    preflight -->|匹配或无需输入法| startAction["同一次按键继续执行，按需准备音频并发送快捷键"]
+    preflight -->|首次不匹配且无旧占用| enabledSource
+    preflight -->|动作未知、读取失败、旧占用或重试时改源| rejected["阻止启动并提示原因"]
+    startAction --> release["松开、停止按原计划执行，不切源"]
+    selected -->|本地模型、Apple、Hex 或云端直连| directAudio["PolicyAudio 不读写输入源"]
+    directAudio --> unchanged
     selected -->|切换工具| cancel["持久化选择并取消旧工具仍按住的动作"]
     cancel --> refresh["刷新映射/输出与音频路由"]
     explicit["显式选择 / 重选当前工具 / 手动启用遥控器"] --> reading{"配置仍在读取？"}
@@ -46,10 +58,12 @@ flowchart LR
     busy -->|本次改选正在释放上一工具| handoff["绑定上一音频会话的关闭回执"]
     handoff -->|释放成功且选择仍有效| enabledSource
     handoff -->|释放失败或选择已撤销| dropped
-    busy -->|其他占用| retry["释放后由用户重选"]
+    busy -->|其他占用| reselect["释放后由用户重选"]
     busy -->|否| enabledSource["TIS：仅选择已启用的精确 ID"]
     enabledSource --> verify["立即读回确认；失败保留错误"]
-    verify --> preflight
+    verify -->|新动作确认成功| startAction
+    verify -->|新动作确认失败| rejected
+    cancel --> revokeEditor["撤销原工具待执行的编辑器重连"]
     revoke["改选 / 停用 / 退出 / 新读取替代"] --> dropped
     background["登录启动 / 自动恢复 / 仅启用插件"] --> unchanged
     selected --> appleCard["Apple 语音识别独立卡片；详情与配置使用同一 Modal"]
@@ -102,4 +116,4 @@ flowchart LR
     receiverExit -->|是| retainEditor["仅保留同一编辑器的当前选区"]
     retainEditor --> replacement{"新进程独占且空闲，原输入源、编辑器和选区仍匹配？"}
     replacement -->|是| reconnectEditor["重新选择输入源，随后查控制服务"]
-    replacement -->|否| preflight
+    replacement -->|否| unchanged

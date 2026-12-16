@@ -187,7 +187,7 @@ func TestVoiceAudioPreflightDenialHasNoTargetOrAudioEffects(t *testing.T) {
 	press := voiceAudioTestPress(t, device, 1)
 	acceptVoiceAudioEdge(t, d, device, press, devices.EdgeDown)
 	snapshot := d.core.Snapshot()
-	if preflightCalls != 1 || bindingCalls != 0 || snapshot.Configured || snapshot.HasSession || len(snapshot.PressedButtons) != 1 {
+	if preflightCalls != 1 || bindingCalls != 1 || !snapshot.Configured || snapshot.HasSession || len(snapshot.PressedButtons) != 1 {
 		t.Fatalf("preflight denial did not remain observed: calls=%d/%d snapshot=%+v", preflightCalls, bindingCalls, snapshot)
 	}
 	if len(d.sink.(*routedEffectsKeySink).batches) != 0 || len(d.audio.(*routedEffectsAudioSink).effects) != 0 {

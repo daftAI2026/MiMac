@@ -828,11 +828,7 @@ func (c *Core) CanPromoteDeferredVoice(press PressToken) bool {
 // not reserve the press or mutate Core state; callers must serialize it with
 // Configure and the subsequent VoiceBegan on the Core owner thread.
 func (c *Core) CanBeginVoice(press PressToken) bool {
-	if c == nil || !c.initialized || !press.valid() || !c.matchesCurrentDevice(press) || press.pressID <= c.state.lastPressID {
-		return false
-	}
-	slot := buttonSlot{device: press.device, button: press.buttonID}
-	if _, exists := c.state.active[slot]; exists {
+	if !c.canBeginPress(press) {
 		return false
 	}
 	allowed, _ := c.voiceStartAdmission()
@@ -869,6 +865,43 @@ func (c *Core) ordinaryBegan(press PressToken, keys []Key, effects *[]Effect) {
 	c.state.active[slot] = active
 }
 
+// CanBeginTargetAction checks the same physical slot and output gates as
+// TargetActionBegan before the host prepares an action on the owner thread.
+func (c *Core) CanBeginTargetAction(press PressToken, plan ActionPlan) bool {
+	if !c.canBeginPress(press) || plan.validate() != nil {
+		return false
+	}
+	allowed, _ := c.targetActionAdmission(plan)
+	return allowed
+}
+
+func (c *Core) canBeginPress(press PressToken) bool {
+	if c == nil || !c.initialized || !press.valid() || !c.matchesCurrentDevice(press) || press.pressID <= c.state.lastPressID {
+		return false
+	}
+	_, held := c.state.active[buttonSlot{device: press.device, button: press.buttonID}]
+	return !held
+}
+
+func (c *Core) targetActionAdmission(plan ActionPlan) (bool, BlockReason) {
+	if plan.spec.Scope == ActionApp {
+		return false, BlockActionScopeUnsupported
+	}
+	if c.state.outputFailureID != 0 || !c.state.scopeAvailable {
+		return false, 0
+	}
+	if c.hasUncertain(plan.keys) {
+		return false, BlockToggleRecoveryRequired
+	}
+	if session := c.state.session; session != nil && session.binding.policy == PolicyToggle && intersects(plan.keys, session.binding.keys) {
+		return false, BlockActionConflictsWithToggle
+	}
+	if len(c.state.leases) != 0 {
+		return false, BlockActionConflictsWithHeldKey
+	}
+	return true, 0
+}
+
 func (c *Core) targetActionBegan(press PressToken, plan ActionPlan, effects *[]Effect) {
 	if !c.beginPress(press, ownerAction, plan.keys) {
 		return
@@ -878,29 +911,11 @@ func (c *Core) targetActionBegan(press PressToken, plan ActionPlan, effects *[]E
 	active.plan = plan.clone()
 	c.state.active[slot] = active
 
-	if plan.spec.Scope == ActionApp {
+	if allowed, reason := c.targetActionAdmission(plan); !allowed {
 		c.recordAction(press, plan, actionStatusInterrupted, RequestNone)
-		*effects = append(*effects, BlockedEffect{Reason: BlockActionScopeUnsupported})
-		return
-	}
-	if c.state.outputFailureID != 0 || !c.state.scopeAvailable {
-		c.recordAction(press, plan, actionStatusInterrupted, RequestNone)
-		return
-	}
-	if c.hasUncertain(plan.keys) {
-		c.recordAction(press, plan, actionStatusInterrupted, RequestNone)
-		*effects = append(*effects, BlockedEffect{Reason: BlockToggleRecoveryRequired})
-		return
-	}
-	if session := c.state.session; session != nil && session.binding.policy == PolicyToggle && intersects(plan.keys, session.binding.keys) {
-		c.recordAction(press, plan, actionStatusInterrupted, RequestNone)
-		*effects = append(*effects, BlockedEffect{Reason: BlockActionConflictsWithToggle})
-		return
-	}
-
-	if len(c.state.leases) != 0 {
-		c.recordAction(press, plan, actionStatusInterrupted, RequestNone)
-		*effects = append(*effects, BlockedEffect{Reason: BlockActionConflictsWithHeldKey})
+		if reason != 0 {
+			*effects = append(*effects, BlockedEffect{Reason: reason})
+		}
 		return
 	}
 

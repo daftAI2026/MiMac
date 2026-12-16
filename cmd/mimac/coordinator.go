@@ -49,6 +49,9 @@ type deferredVoicePress struct {
 	press    bridge.PressToken
 	plan     bridge.ActionPlan
 	identity deferredAudioRouteIdentity
+	// Route readiness can be lost after preflight. A later notification
+	// may recheck the source but must not select it again for this press.
+	preflightDone bool
 }
 
 // Only route identity belongs here. The frozen action plan is compared
@@ -169,8 +172,8 @@ func (d *deviceCoordinator) acceptWithRecorderIsolation(event devices.InputEvent
 		} else if ref, bound := d.actions[edge.Press.PhysicalButtonID()]; bound {
 			input = bridge.ObservedBegan(edge.Press)
 			if d.sink != nil && d.resolveAction != nil {
-				if plan, err := d.resolveAction(ref); err == nil && d.actionMayStart(plan) {
-					input = bridge.TargetActionBegan(edge.Press, plan)
+				if plan, err := d.resolveAction(ref); err == nil {
+					input = d.targetActionInput(edge.Press, plan)
 				}
 			}
 		} else if keys := d.mappings[edge.Press.PhysicalButtonID()]; len(keys) != 0 && d.sink != nil {
@@ -239,10 +242,15 @@ func (d *deviceCoordinator) report() coreReport {
 	}
 }
 
-// Preconditions govern new target requests only. Releases always use Core's
-// frozen plan, even when the external input source changes during a press.
-func (d *deviceCoordinator) actionMayStart(plan bridge.ActionPlan) bool {
-	return d.preflightAction == nil || d.preflightAction(plan) == nil
+// Let Core record rejected actions and their original block reasons without
+// preparing the target. Only an admitted new request can change input source.
+func (d *deviceCoordinator) targetActionInput(press bridge.PressToken, plan bridge.ActionPlan) bridge.Event {
+	if d.preflightAction != nil && d.core.CanBeginTargetAction(press, plan) {
+		if err := d.preflightAction(plan); err != nil {
+			return bridge.ObservedBegan(press)
+		}
+	}
+	return bridge.TargetActionBegan(press, plan)
 }
 
 // voiceAudioBindingForAction maps a verified target action onto Core's audio
@@ -309,12 +317,6 @@ func (d *deviceCoordinator) voiceInput(press bridge.PressToken) (bridge.Event, b
 			report("action_unavailable", err)
 			return observed, false, nil
 		}
-		if d.preflightAction != nil {
-			if err := d.preflightAction(plan); err != nil {
-				report("action_preflight_rejected", err)
-				return observed, false, nil
-			}
-		}
 		binding, bindingErr := d.voiceAudioBinding(plan)
 		if bindingErr != nil {
 			// A transient route rebuild may outlive a new held press. Preserve
@@ -337,16 +339,17 @@ func (d *deviceCoordinator) voiceInput(press bridge.PressToken) (bridge.Event, b
 			report("audio_unavailable", nil)
 			return observed, false, nil
 		}
-		input, err := d.audioInput(press, binding)
+		input, err := d.audioActionInput(press, binding, plan)
 		if errors.Is(err, errAudioSessionResourcesNotReady) && d.deferredVoiceEligible() {
 			if d.deferVoicePress(press, plan, binding, false) {
+				d.deferredVoice.preflightDone = true
 				return nil, true, nil
 			}
 		}
 		return input, false, err
 	} else if d.sink != nil && d.resolveVoiceAction != nil {
-		if plan, err := d.resolveVoiceAction(); err == nil && d.actionMayStart(plan) {
-			return bridge.TargetActionBegan(press, plan), false, nil
+		if plan, err := d.resolveVoiceAction(); err == nil {
+			return d.targetActionInput(press, plan), false, nil
 		}
 	}
 	return observed, false, nil
@@ -449,6 +452,9 @@ func (d *deviceCoordinator) resumeDeferredVoice() bool {
 		return false
 	}
 	direct := pending.plan.Spec().ToolID == ""
+	if d.audio == nil || (!direct && d.sink == nil) {
+		return false
+	}
 	if direct {
 		if _, _, err := d.resolveLocalVoice(); err != nil {
 			return false
@@ -475,6 +481,7 @@ func (d *deviceCoordinator) resumeDeferredVoice() bool {
 			traceAudioSession(pending.press.Device().Generation(), pending.press.PressID(), 0, "action_preflight_rejected", err)
 			return false
 		}
+		pending.preflightDone = true
 	}
 	if d.beforeAudioStart != nil {
 		if err := d.beforeAudioStart(); err != nil {
@@ -513,10 +520,23 @@ func sameActionPlan(left, right bridge.ActionPlan) bool {
 }
 
 func (d *deviceCoordinator) audioInput(press bridge.PressToken, binding bridge.Binding) (bridge.Event, error) {
+	return d.audioActionInput(press, binding, bridge.ActionPlan{})
+}
+
+func (d *deviceCoordinator) audioActionInput(press bridge.PressToken, binding bridge.Binding, plan bridge.ActionPlan) (bridge.Event, error) {
 	if err := d.step(bridge.Configure(binding)); err != nil {
 		return bridge.ObservedBegan(press), err
 	}
-	if d.beforeAudioStart != nil && d.core.CanBeginVoice(press) {
+	if !d.core.CanBeginVoice(press) {
+		return bridge.VoiceBegan(press), nil
+	}
+	if binding.Policy() != bridge.PolicyAudio && d.preflightAction != nil {
+		if err := d.preflightAction(plan); err != nil {
+			traceAudioSession(press.Device().Generation(), press.PressID(), 0, "action_preflight_rejected", err)
+			return bridge.ObservedBegan(press), nil
+		}
+	}
+	if d.beforeAudioStart != nil {
 		if err := d.beforeAudioStart(); err != nil {
 			traceAudioSession(press.Device().Generation(), press.PressID(), 0, "route_preflight_rejected", err)
 			return bridge.ObservedBegan(press), err

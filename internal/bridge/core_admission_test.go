@@ -189,3 +189,43 @@ func TestCanBeginVoiceRejectsInvalidAndUninitializedCore(t *testing.T) {
 		t.Fatal("Core admitted an invalid press")
 	}
 }
+
+func TestCanBeginTargetActionMatchesOutput(t *testing.T) {
+	for _, name := range []string{"ready", "app", "held", "scope", "output", "occupied", "replay", "toggle", "uncertain"} {
+		t.Run(name, func(t *testing.T) {
+			core, device := actionTestReadyCore(t, mustBinding(t, PolicyToggle, "space"))
+			press := mustPress(t, device, "action", 2)
+			other := mustPress(t, device, "other", 1)
+			scope := ActionGlobal
+			switch name {
+			case "app":
+				scope = ActionApp
+			case "held":
+				mustStep(t, core, OrdinaryBegan(other, "ctrl"))
+			case "scope":
+				mustStep(t, core, ScopeAvailable(false))
+			case "output":
+				mustStep(t, core, OutputFailed(1))
+			case "occupied":
+				mustStep(t, core, ObservedBegan(mustPress(t, device, "action", 1)))
+			case "replay":
+				mustStep(t, core, ObservedBegan(mustPress(t, device, "other", 3)))
+			case "toggle":
+				mustStep(t, core, VoiceBegan(other))
+			case "uncertain":
+				mustStep(t, core, OutputFailed(1, "space"))
+				mustStep(t, core, OutputRecovered(1))
+			}
+			plan := actionTestPlan(t, scope, ActionTap, RequestToggle, RequestNone, "space")
+			before := core.Snapshot()
+			allowed := core.CanBeginTargetAction(press, plan)
+			if !reflect.DeepEqual(before, core.Snapshot()) {
+				t.Fatal("admission mutated Core")
+			}
+			effects := mustStep(t, core, TargetActionBegan(press, plan))
+			if allowed != (name == "ready") || allowed != (len(actionTestTaps(effects)) == 1) {
+				t.Fatalf("admitted=%t effects=%#v", allowed, effects)
+			}
+		})
+	}
+}
