@@ -316,14 +316,20 @@ func TestCatalogModelsComplete(t *testing.T) {
 }
 
 func TestNewCatalogIDsPreserveExistingImports(t *testing.T) {
-	for _, id := range []string{"whisper-medium", "qwen3-asr-0-6b"} {
+	ids := []string{"whisper-medium", "qwen3-asr-0-6b"}
+	for _, entry := range recommendations {
+		if entry.RequirePinnedManifest && !slices.Contains(ids, entry.ID) {
+			ids = append(ids, entry.ID)
+		}
+	}
+	for _, id := range ids {
 		t.Run(id, func(t *testing.T) {
 			root := t.TempDir()
 			dir := filepath.Join(root, id)
 			testutil.NoError(t, os.Mkdir(dir, 0700))
 			entry, ok := RecommendedModel(id)
-			if !ok {
-				t.Fatal("catalog entry missing")
+			if !ok || !entry.RequirePinnedManifest {
+				t.Fatal("missing pinned catalog entry")
 			}
 			preset := entry.ManifestTemplate()
 			file := preset.ModelFiles[0].Path
