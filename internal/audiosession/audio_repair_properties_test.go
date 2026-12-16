@@ -67,3 +67,57 @@ func TestSourcePCMReadReceiptMonotonicBoundedModel(t *testing.T) {
 		}
 	}
 }
+
+// Every six-step sequence of source, sink, stop, EOF and receiver loss.
+// Compare both terminal paths to the cumulative independent receipt.
+func TestPCMReceiptTransferAndStopFactsExhaustiveModel(t *testing.T) {
+	for trace := range 15625 { // 5^6
+		s := &resource{ctx: t.Context(), pcmRate: 16000}
+		want := PCMReceipt{SampleRate: 16000, Cutoff: true}
+		steps := trace
+		for step := range 6 {
+			switch steps % 5 {
+			case 0:
+				s.sourceSamples.Add(1)
+				want.SourceSamples++
+			case 1:
+				if want.SinkSamples < want.SourceSamples {
+					s.sinkSamples.Add(1)
+					want.SinkSamples++
+				}
+			case 2:
+				s.stopStarted, want.SourceStopRequested = true, true
+			case 3:
+				s.sourceEOF, want.SourceEOF = true, true
+			case 4:
+				s.receiverStopState.Store(receiverStoppedWhileHeld)
+				want.ReceiverStoppedEarly = true
+			}
+			steps /= 5
+			if got := pcmReceiptLocked(s, true); got != want {
+				t.Fatalf("trace=%d step=%d got=%+v want=%+v", trace, step, got, want)
+			}
+		}
+		r := &Runtime{ctx: t.Context(), completions: make(chan Completion, 1)}
+		s.cause = errors.New("terminal failure")
+		failed, claimed := r.claimFailureLocked(s)
+		if !claimed || failed.PCMReceipt != want || failed.SourcePCMRead != (want.SourceSamples > 0) {
+			t.Fatalf("failure trace=%d: %+v", trace, failed)
+		}
+		if _, duplicate := r.claimFailureLocked(s); duplicate {
+			t.Fatalf("claimed failure twice: %d", trace)
+		}
+		if want.SourceStopRequested && want.SourceEOF && !want.ReceiverStoppedEarly {
+			d := &resource{ctx: t.Context(), pcmRate: 16000, stopStarted: true, sourceEOF: true}
+			d.sourceSamples.Store(want.SourceSamples)
+			d.sinkSamples.Store(want.SinkSamples)
+			want.Cutoff = false
+			if !r.claimDrain(d, t.Context(), Completion{}) || !d.terminalSent || len(r.completions) != 1 {
+				t.Fatalf("missing drain: %d", trace)
+			}
+			if got := <-r.completions; !got.SourceFinished || got.PCMReceipt != want || got.SourcePCMRead != (want.SourceSamples > 0) {
+				t.Fatalf("drain trace=%d: %+v", trace, got)
+			}
+		}
+	}
+}
