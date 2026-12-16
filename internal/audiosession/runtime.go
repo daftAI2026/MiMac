@@ -220,7 +220,6 @@ type resource struct {
 	stopReturned         bool
 	receiverStopEOFReady bool
 	tailSamples          int
-	sourcePCMRead        bool // Protected by Runtime.mu; carries one fact to Completion.
 	pcmRate              int
 	sourceSamples        atomic.Uint64
 	sinkSamples          atomic.Uint64
@@ -443,9 +442,10 @@ func (r *Runtime) confirmReceiverStopLocked(s *resource, err error) (Completion,
 	}
 	s.receiverStopErr = err
 	s.receiverStopState.Store(receiverStoppedWhileHeld)
+	receipt := pcmReceiptLocked(s, true)
 	return Completion{
 		Event: bridge.ReceiverStopped(s.token), Err: err,
-		SourcePCMRead: s.sourcePCMRead, PCMReceipt: pcmReceiptLocked(s, true),
+		SourcePCMRead: receipt.SourceSamples > 0, PCMReceipt: receipt,
 	}, true, true
 }
 
@@ -463,9 +463,10 @@ func (r *Runtime) claimFailureLocked(s *resource) (Completion, bool) {
 	}
 	s.terminalSent = true
 	r.stopDeadlineLocked(s)
+	receipt := pcmReceiptLocked(s, true)
 	completion := Completion{
 		Event: bridge.SourceFailed(s.token), Err: s.cause,
-		SourcePCMRead: s.sourcePCMRead, PCMReceipt: pcmReceiptLocked(s, true),
+		SourcePCMRead: receipt.SourceSamples > 0, PCMReceipt: receipt,
 	}
 	complete := s.stopStarted && s.stopReturned && s.sourceEOF
 	if s.receiverStopState.Load() == receiverStoppedWhileHeld {
@@ -1021,13 +1022,14 @@ func (r *Runtime) finishReceiverStopBoundary(s *resource, stopCtx context.Contex
 		s.receiverStopState.Store(receiverStopConfirmedAtDrain)
 	}
 	r.stopDeadlineLocked(s)
+	receipt := pcmReceiptLocked(s, true)
 	completion := Completion{
 		Event:          bridge.SourceFailed(s.token),
 		SourceFinished: true,
 		Err:            receiverErr,
-		PCMReceipt:     pcmReceiptLocked(s, true),
+		PCMReceipt:     receipt,
 		ReceiverPCM:    s.receiverPCM.take(s.token, s.pcmRate, true),
-		SourcePCMRead:  s.sourcePCMRead,
+		SourcePCMRead:  receipt.SourceSamples > 0,
 	}
 	// Retire the old session before notifying the host, so a next press can use
 	// Runtime's existing one-pending-session cleanup protocol immediately.
@@ -1042,7 +1044,6 @@ func (r *Runtime) finishReceiverStopBoundary(s *resource, stopCtx context.Contex
 // cannot win merely because context.AfterFunc has not run yet.
 func (r *Runtime) claimDrain(s *resource, stopCtx context.Context, completion Completion) bool {
 	r.mu.Lock()
-	completion.SourcePCMRead = s.sourcePCMRead
 	if s.finished || s.terminalSent {
 		r.mu.Unlock()
 		return false
@@ -1072,6 +1073,7 @@ func (r *Runtime) claimDrain(s *resource, stopCtx context.Context, completion Co
 	s.terminalSent = true
 	completion.SourceFinished = true
 	completion.PCMReceipt = pcmReceiptLocked(s, false)
+	completion.SourcePCMRead = completion.PCMReceipt.SourceSamples > 0
 	if s.resources.RetainRecording {
 		completion.Recording = s.receiverPCM.take(s.token, s.pcmRate, s.sourceEOF)
 	}
