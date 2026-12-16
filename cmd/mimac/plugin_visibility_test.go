@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/pluginrt"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -131,9 +132,7 @@ func newVisibilityTestRuntime(t *testing.T, tools []*voiceTool) *pluginrt.Runtim
 		}})
 	}
 	runtime, err := pluginrt.New(manifests...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return runtime
 }
 
@@ -183,13 +182,9 @@ func TestRestoreVoiceToolsUsesVisibilityGateWithoutRewritingPreferences(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			original := []byte("{\n  \"version\": 1, \"enabled\": [\"voice-doubao\", \"voice-typeless\"], \"current\": \"" + tc.current + "\"\n}\n")
 			path := filepath.Join(t.TempDir(), "tools.json")
-			if err := os.WriteFile(path, original, 0600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(path, original, 0600))
 			preferences, err := readToolPreferences(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 
 			visibleReads, hiddenReads := 0, 0
 			visible := &voiceTool{id: "voice-doubao", releaseReady: true, discover: func(context.Context, voicetools.Locator) voicetools.Snapshot {
@@ -231,9 +226,7 @@ func TestRestoreVoiceToolsUsesVisibilityGateWithoutRewritingPreferences(t *testi
 				t.Fatalf("loaded preferences were changed: got %+v, want %+v", s.toolPreferences, preferences)
 			}
 			got, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if !bytes.Equal(got, original) {
 				t.Fatalf("tools.json bytes changed: got %q, want %q", got, original)
 			}
@@ -253,13 +246,9 @@ func TestVoiceToolTogglePreservesHiddenCurrentUntilExplicitSelection(t *testing.
 			hidden := &voiceTool{id: "voice-typeless", name: "Typeless"}
 			tools := []*voiceTool{visible, hidden}
 			saved := toolPreferences{Version: 1, Enabled: []string{hidden.id}, Current: hidden.id}
-			if err := saveToolPreferences(path, saved); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, saveToolPreferences(path, saved))
 			preferences, err := readToolPreferences(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			s := &shell{development: development, voiceToolsState: voiceToolsState{
 				tools: tools, toolPreferences: preferences, toolPreferencesPath: path,
 			}}
@@ -275,9 +264,7 @@ func TestVoiceToolTogglePreservesHiddenCurrentUntilExplicitSelection(t *testing.
 			assertSaved := func(wantEnabled []string, wantCurrent string) {
 				t.Helper()
 				got, err := readToolPreferences(path)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				if !slices.Equal(got.Enabled, wantEnabled) || got.Current != wantCurrent {
 					t.Fatalf("saved preferences = %+v, want Enabled=%v Current=%q", got, wantEnabled, wantCurrent)
 				}
@@ -293,26 +280,18 @@ func TestVoiceToolTogglePreservesHiddenCurrentUntilExplicitSelection(t *testing.
 			}
 			assertRuntimeCurrent()
 
-			if err := s.setVoiceToolEnabled(visible, true); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.setVoiceToolEnabled(visible, true))
 			assertSaved([]string{hidden.id, visible.id}, hidden.id)
 			assertRuntimeCurrent()
 
-			if err := s.setVoiceToolEnabled(visible, false); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.setVoiceToolEnabled(visible, false))
 			assertSaved([]string{hidden.id}, hidden.id)
 			assertRuntimeCurrent()
 
-			if err := s.setVoiceToolEnabled(visible, true); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.setVoiceToolEnabled(visible, true))
 			assertSaved([]string{hidden.id, visible.id}, hidden.id)
 			assertRuntimeCurrent()
-			if err := s.selectVoiceTool(visible); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.selectVoiceTool(visible))
 			assertSaved([]string{hidden.id, visible.id}, visible.id)
 			if s.currentVoiceTool != visible.id || s.plugins.Active(hidden.id) != development {
 				t.Fatalf("explicit selection state: Current=%q hiddenActive=%t", s.currentVoiceTool, s.plugins.Active(hidden.id))

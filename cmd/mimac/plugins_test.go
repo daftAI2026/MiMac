@@ -6,6 +6,7 @@ import (
 
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type testMonitor struct {
@@ -20,7 +21,7 @@ func TestPluginPermissionRetryKeepsCore(t *testing.T) {
 	s := &shell{}
 	attempts := 0
 	m := &testMonitor{}
-	if err := s.setupPluginsWith(func(onEvent func(xiaomi.MonitorEvent)) (hidMonitor, error) {
+	testutil.NoError(t, s.setupPluginsWith(func(onEvent func(xiaomi.MonitorEvent)) (hidMonitor, error) {
 		attempts++
 		if attempts == 1 {
 			return nil, xiaomi.ErrInputMonitoringRequired
@@ -28,9 +29,7 @@ func TestPluginPermissionRetryKeepsCore(t *testing.T) {
 		device, _ := bridge.NewDevice("test", uint64(attempts))
 		onEvent(xiaomi.MonitorEvent{State: xiaomi.MonitorStateConnected, Device: device})
 		return m, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	core := s.coordinator
 	s.toggleDeviceMonitor()
 	if !s.deviceNeedsPermission || s.monitor != nil || s.plugins.Active(xiaomiPlugin) {
@@ -44,9 +43,7 @@ func TestPluginPermissionRetryKeepsCore(t *testing.T) {
 	if m.closes != 1 || s.coordinator.report().Connected || s.plugins.Active(xiaomiPlugin) {
 		t.Fatal("stop did not retire the connection")
 	}
-	if err := s.plugins.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.plugins.Close())
 	if m.closes != 1 {
 		t.Fatal("quit repeated listener cleanup")
 	}
@@ -56,15 +53,13 @@ func TestPluginCleanupFailurePinsCoreAndPreventsRetry(t *testing.T) {
 	s := &shell{}
 	m := &testMonitor{err: xiaomi.ErrMonitorRestartRequired}
 	attempts := 0
-	if err := s.setupPluginsWith(func(onEvent func(xiaomi.MonitorEvent)) (hidMonitor, error) {
+	testutil.NoError(t, s.setupPluginsWith(func(onEvent func(xiaomi.MonitorEvent)) (hidMonitor, error) {
 		attempts++
 		device, _ := bridge.NewDevice("test", 1)
 		press, _ := bridge.NewPressToken(device, "hid:0007:003e", 1)
 		onEvent(xiaomi.MonitorEvent{State: xiaomi.MonitorStateConnected, Device: device, Edges: []xiaomi.Edge{{Kind: xiaomi.EdgeDown, Press: press}}})
 		return m, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	s.toggleDeviceMonitor()
 	s.toggleDeviceMonitor()
 	if !s.deviceNeedsRestart || s.monitor != m || !s.plugins.Active(corePlugin) || !s.plugins.Active(xiaomiPlugin) || s.coordinator.report().Pressed != 0 {
@@ -86,23 +81,17 @@ func TestPluginCleanupFailurePinsCoreAndPreventsRetry(t *testing.T) {
 
 func TestAudioOutputPluginIsLazyAndStopsItsOwnedResource(t *testing.T) {
 	s := &shell{}
-	if err := s.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) { t.Fatal("HID opened"); return nil, nil }); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) { t.Fatal("HID opened"); return nil, nil }))
 	if s.audioOutput == nil || s.plugins.Active(audioOutputPlugin) {
 		t.Fatal("audio module absent or auto-enabled")
 	}
-	if err := s.plugins.Enable(audioOutputPlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.plugins.Enable(audioOutputPlugin))
 	if s.audioOutput.sink != nil || !s.audioOutput.enabled {
 		t.Fatal("enabling audio opened a device")
 	}
 	owned := &audioOutputOwnerTestSink{}
 	s.audioOutput.sink = owned
-	if err := s.plugins.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.plugins.Close())
 	if owned.closeCalls != 1 || s.audioOutput.sink != nil || s.audioOutput.enabled {
 		t.Fatal("plugin close lost owned resource")
 	}

@@ -7,6 +7,7 @@ import (
 
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestVoiceAudioBindingMapsVerifiedActionContracts(t *testing.T) {
@@ -45,16 +46,12 @@ func TestVoiceAudioHoldRunsThroughCoreDrainBeforeTargetKeyUp(t *testing.T) {
 	if !d.core.Snapshot().HasSession || session.Binding.Policy() != bridge.PolicyAfterDrain || !reflect.DeepEqual(session.Binding.Keys(), []bridge.Key{"RightCommand"}) {
 		t.Fatalf("session did not freeze hold binding: %+v", d.core.Snapshot())
 	}
-	if err := d.step(bridge.SourcePrepared(session.Token, "fake-source")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourcePrepared(session.Token, "fake-source")))
 	acceptVoiceAudioEdge(t, d, device, press, devices.EdgeUp)
 	if !d.core.Snapshot().HasSession || d.core.Snapshot().Session.Phase != bridge.PhaseDraining {
 		t.Fatalf("physical release did not wait for source drain: %+v", d.core.Snapshot())
 	}
-	if err := d.step(bridge.SourceDrained(session.Token)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourceDrained(session.Token)))
 	want := []string{
 		"keys:[KeyDownEffect]",
 		"audio:PrepareSourceEffect",
@@ -82,13 +79,9 @@ func TestVoiceAudioToggleStartsAndFinishesOnlyAtCoreBoundaries(t *testing.T) {
 	if !d.core.Snapshot().HasSession || session.Binding.Policy() != bridge.PolicyToggle {
 		t.Fatalf("toggle session not configured: %+v", d.core.Snapshot())
 	}
-	if err := d.step(bridge.SourcePrepared(session.Token, "fake-source")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourcePrepared(session.Token, "fake-source")))
 	acceptVoiceAudioEdge(t, d, device, press, devices.EdgeUp)
-	if err := d.step(bridge.SourceDrained(session.Token)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourceDrained(session.Token)))
 	want := []string{
 		"keys:[TargetTapEffect]",
 		"audio:PrepareSourceEffect",
@@ -113,12 +106,8 @@ func TestVoiceAudioToggleCancellationDoesNotSendASecondToggle(t *testing.T) {
 	press := voiceAudioTestPress(t, device, 1)
 	acceptVoiceAudioEdge(t, d, device, press, devices.EdgeDown)
 	session := d.core.Snapshot().Session
-	if err := d.step(bridge.SourcePrepared(session.Token, "fake-source")); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.step(bridge.SourceFailed(session.Token)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourcePrepared(session.Token, "fake-source")))
+	testutil.NoError(t, d.step(bridge.SourceFailed(session.Token)))
 	acceptVoiceAudioEdge(t, d, device, press, devices.EdgeUp)
 	taps := voiceAudioTargetTaps(d.sink.(*routedEffectsKeySink))
 	if len(taps) != 1 || !reflect.DeepEqual(taps[0], []bridge.Key{"RightOption"}) {
@@ -236,9 +225,7 @@ func TestVoiceAudioConfigureIsPendingUntilFrozenSessionDrains(t *testing.T) {
 	firstPress := voiceAudioTestPress(t, device, 1)
 	acceptVoiceAudioEdge(t, d, device, firstPress, devices.EdgeDown)
 	firstSession := d.core.Snapshot().Session
-	if err := d.step(bridge.SourcePrepared(firstSession.Token, "first-source")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourcePrepared(firstSession.Token, "first-source")))
 	acceptVoiceAudioEdge(t, d, device, firstPress, devices.EdgeUp)
 
 	current = second
@@ -254,9 +241,7 @@ func TestVoiceAudioConfigureIsPendingUntilFrozenSessionDrains(t *testing.T) {
 	if got := countEffectName(d.audio.(*routedEffectsAudioSink).effects, "PrepareSourceEffect"); got != 1 {
 		t.Fatalf("second press started another source: PrepareSource count=%d", got)
 	}
-	if err := d.step(bridge.SourceDrained(firstSession.Token)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourceDrained(firstSession.Token)))
 	snapshot = d.core.Snapshot()
 	if snapshot.HasSession || snapshot.HasPending || snapshot.Adopted.Policy() != bridge.PolicyToggle || !reflect.DeepEqual(snapshot.Adopted.Keys(), []bridge.Key{"RightOption"}) {
 		t.Fatalf("pending binding was not adopted after drain: %+v", snapshot)
@@ -290,9 +275,7 @@ func TestVoiceAudioFreshPressDuringDrainPromotesAfterOldDrainOnce(t *testing.T) 
 	firstPress := voiceAudioTestPress(t, device, 1)
 	acceptVoiceAudioEdge(t, d, device, firstPress, devices.EdgeDown)
 	firstSession := d.core.Snapshot().Session
-	if err := d.step(bridge.SourcePrepared(firstSession.Token, "first-source")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourcePrepared(firstSession.Token, "first-source")))
 	acceptVoiceAudioEdge(t, d, device, firstPress, devices.EdgeUp)
 	if snapshot := d.core.Snapshot(); !snapshot.HasSession || snapshot.Session.Phase != bridge.PhaseDraining || len(snapshot.PressedButtons) != 0 {
 		t.Fatalf("first up was not retired before the next down: %+v", snapshot)
@@ -310,9 +293,7 @@ func TestVoiceAudioFreshPressDuringDrainPromotesAfterOldDrainOnce(t *testing.T) 
 		t.Fatalf("rapid press prepared before old SourceDrained: PrepareSource=%d", got)
 	}
 
-	if err := d.step(bridge.SourceDrained(firstSession.Token)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourceDrained(firstSession.Token)))
 	preflightCalls = 0
 	if !d.resumeDeferredVoice() {
 		t.Fatalf("held next press did not promote after old drain: %+v", d.core.Snapshot())
@@ -325,13 +306,9 @@ func TestVoiceAudioFreshPressDuringDrainPromotesAfterOldDrainOnce(t *testing.T) 
 		t.Fatalf("toggle start taps after promotion = %d, want exactly one", got)
 	}
 
-	if err := d.step(bridge.SourcePrepared(secondSession.Token, "second-source")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourcePrepared(secondSession.Token, "second-source")))
 	acceptVoiceAudioEdge(t, d, device, secondPress, devices.EdgeUp)
-	if err := d.step(bridge.SourceDrained(secondSession.Token)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourceDrained(secondSession.Token)))
 	if got := len(voiceAudioTargetTaps(d.sink.(*routedEffectsKeySink))); got != 2 {
 		t.Fatalf("toggle start/finish taps = %d, want one pair", got)
 	}
@@ -353,9 +330,7 @@ func TestVoiceAudioDeferredPressReleaseBeforeRouteReadyCannotPromote(t *testing.
 	d.voiceDeferralIdentity = func() (deferredAudioRouteIdentity, bool) {
 		return deferredAudioRouteIdentity{generation: device.Generation(), toolID: "tool", appPath: "/Applications/tool.app"}, true
 	}
-	if err := d.step(bridge.RouteAvailable(false)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.RouteAvailable(false)))
 
 	firstPress := voiceAudioTestPress(t, device, 1)
 	acceptVoiceAudioEdge(t, d, device, firstPress, devices.EdgeDown)
@@ -377,9 +352,7 @@ func TestVoiceAudioDeferredPressReleaseBeforeRouteReadyCannotPromote(t *testing.
 	}
 
 	ready = true
-	if err := d.step(bridge.RouteAvailable(true)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.RouteAvailable(true)))
 	if d.resumeDeferredVoice() || d.core.Snapshot().HasSession {
 		t.Fatalf("ready callback replayed the released press: %+v", d.core.Snapshot())
 	}
@@ -408,9 +381,7 @@ func TestVoiceAudioDeferredPressIsCancelledWhenTargetIdentityChanges(t *testing.
 	d.voiceDeferralIdentity = func() (deferredAudioRouteIdentity, bool) { return identity, true }
 	discardCalls := 0
 	d.discardDeferredVoice = func(deferredAudioRouteIdentity) { discardCalls++ }
-	if err := d.step(bridge.RouteAvailable(false)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.RouteAvailable(false)))
 	press := voiceAudioTestPress(t, device, 1)
 	acceptVoiceAudioEdge(t, d, device, press, devices.EdgeDown)
 
@@ -420,9 +391,7 @@ func TestVoiceAudioDeferredPressIsCancelledWhenTargetIdentityChanges(t *testing.
 		t.Fatalf("target change did not cancel only the pending start: snapshot=%+v discard=%d", snapshot, discardCalls)
 	}
 	ready = true
-	if err := d.step(bridge.RouteAvailable(true)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.RouteAvailable(true)))
 	if d.resumeDeferredVoice() || d.core.Snapshot().HasSession {
 		t.Fatalf("changed target received the old held press: %+v", d.core.Snapshot())
 	}
@@ -459,17 +428,13 @@ func newVoiceAudioTestCoordinator(t *testing.T, plan bridge.ActionPlan) (*device
 	d.preflightAction = func(bridge.ActionPlan) error { return nil }
 	d.voiceAudioBinding = voiceAudioBindingForAction
 	device, err := bridge.NewDevice("voice-audio-test", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{
 		bridge.DeviceConnected(device),
 		bridge.ScopeAvailable(true),
 		bridge.RouteAvailable(true),
 	} {
-		if err := d.step(event); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, d.step(event))
 	}
 	return d, device, &order
 }
@@ -480,18 +445,14 @@ func voiceAudioTestPlan(t *testing.T, trigger bridge.ActionTrigger, request, rel
 		ToolID: "voice-doubao", ActionID: "asrShortcut", CandidateRaw: "verified", Revision: 1,
 		Scope: bridge.ActionGlobal, Trigger: trigger, Request: request, ReleaseRequest: release,
 	}, keys...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return plan
 }
 
 func voiceAudioTestPress(t *testing.T, device bridge.Device, id uint64) bridge.PressToken {
 	t.Helper()
 	press, err := bridge.NewPressToken(device, "voice", id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return press
 }
 

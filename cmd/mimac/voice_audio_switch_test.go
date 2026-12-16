@@ -13,6 +13,7 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestSelectVoiceToolRetiresAppleSessionBeforeNewAudioRoute(t *testing.T) {
@@ -33,9 +34,7 @@ func TestSelectVoiceToolRetiresAppleSessionBeforeNewAudioRoute(t *testing.T) {
 		Version: 1, Enabled: []string{appleSpeechToolID, newTool.id}, Current: appleSpeechToolID,
 	}
 	s.syncVoiceBinding()
-	if err := s.coordinator.attachOutput(&toolShortcutsTestSink{}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.attachOutput(&toolShortcutsTestSink{}))
 
 	audioTasks := make(chan func(), 16)
 	s.audioPost = func(fn func()) { audioTasks <- fn }
@@ -101,9 +100,7 @@ func TestSelectVoiceToolRetiresAppleSessionBeforeNewAudioRoute(t *testing.T) {
 	}
 
 	device, err := bridge.NewDevice("live-host", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	deliver := func(press bridge.PressToken, kind devices.EdgeKind) {
 		t.Helper()
 		accepted, err := s.coordinator.accept(devices.InputEvent{
@@ -115,9 +112,7 @@ func TestSelectVoiceToolRetiresAppleSessionBeforeNewAudioRoute(t *testing.T) {
 		}
 	}
 	oldPress, err := bridge.NewPressToken(device, toolShortcutsTestButton, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	deliver(oldPress, devices.EdgeDown)
 	runHostTask(t, audioTasks) // SourcePrepared opens Core’s capture gate.
 	waitHostSignal(t, oldSource.reading)
@@ -135,9 +130,7 @@ func TestSelectVoiceToolRetiresAppleSessionBeforeNewAudioRoute(t *testing.T) {
 	}
 
 	failFirstClose.Store(true)
-	if err := s.selectVoiceTool(newTool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(newTool))
 	if s.currentVoiceTool != newTool.id {
 		t.Fatalf("Current = %q, want %q", s.currentVoiceTool, newTool.id)
 	}
@@ -177,9 +170,7 @@ func TestSelectVoiceToolRetiresAppleSessionBeforeNewAudioRoute(t *testing.T) {
 	}
 
 	newPress, err := bridge.NewPressToken(device, toolShortcutsTestButton, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	deliver(newPress, devices.EdgeDown)
 	runHostTask(t, audioTasks)
 	waitHostSignal(t, newSource.reading)
@@ -230,9 +221,7 @@ func newVoiceAudioSwitchAppleRoute(
 		func(context.Context) (localRecognizer, error) { return recognizer, nil },
 		func() (transcriptTarget, error) { return target, nil },
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return route
 }
 
@@ -269,15 +258,11 @@ func TestSwitchInputMethodFinishesSelectionWhenPreviousRouteCloses(t *testing.T)
 		t.Fatal("expected an active input method audio route")
 	}
 	waitLiveAudioDone(t, old)
-	if err := s.selectVoiceTool(target); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(target))
 	if controller.current == testDoubaoSourceID {
 		t.Fatal("input method changed before old route retired")
 	}
-	if err := s.selectVoiceTool(target); err != nil {
-		t.Fatalf("reselect during retirement: %v", err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(target), "reselect during retirement")
 	pumpLiveHost(t, tasks, func() bool { return s.liveAudio.toolID == target.id && s.liveAudio.connection != old })
 	if controller.current != testDoubaoSourceID || len(controller.selectCalls) != 1 {
 		t.Fatalf("replacement route installed with wrong input source: current=%q calls=%v", controller.current, controller.selectCalls)
@@ -356,9 +341,7 @@ func TestPendingInputSourceSelectionSurvivesRemoteReservationQueue(t *testing.T)
 			s.remoteState.reserve = func(string) (remoteVoiceReservation, error) {
 				return &remoteTestReservation{}, nil
 			}
-			if err := s.selectVoiceTool(target); err != nil {
-				t.Fatalf("select busy input method: %v", err)
-			}
+			testutil.NoError(t, s.selectVoiceTool(target), "select busy input method")
 			s.queueRemoteReserve(1)
 			if s.remoteState.reserveQueued != 1 || s.pendingInputSource == nil {
 				t.Fatalf("fixture did not reach queued reservation: queued=%d pending=%v", s.remoteState.reserveQueued, s.pendingInputSource)
@@ -406,9 +389,7 @@ func TestPendingInputSourceSelectionRetriesAfterRemoteDisconnectCleanup(t *testi
 	s.remoteState.cleanupSequence++
 	sequence := s.remoteState.cleanupSequence
 
-	if err := s.selectVoiceTool(tool); err != nil {
-		t.Fatalf("select busy input method: %v", err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(tool), "select busy input method")
 	if s.pendingInputSource == nil {
 		t.Fatalf("selection did not create pending intent: current=%q tool=%q busy=%t required=%t", s.currentVoiceTool, tool.id, tool.busy, tool.requiredInputSource != nil)
 	}
