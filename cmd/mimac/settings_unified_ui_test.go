@@ -16,6 +16,7 @@ import (
 	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/devices"
 	"mimac.local/mimac/internal/pluginrt"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -126,16 +127,12 @@ func TestPluginCatalogFilterChangesVisibleAtomicGroups(t *testing.T) {
 		s.pluginSettings(c, a)
 		s.renderSettingsModal(c, a)
 	}, 900, 660)
-	if err := view.Click(string(pluginCategoryCloud)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click(string(pluginCategoryCloud)))
 	view.Frame()
 	if !view.HasText("火山引擎") || view.HasText("语音输入法示例") {
 		t.Fatalf("cloud filter did not isolate provider cards: %v", view.Texts())
 	}
-	if err := view.Click(string(pluginCategoryOffline)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click(string(pluginCategoryOffline)))
 	view.Frame()
 	if view.HasText("当前引擎：") || view.HasText("尚未选择语音引擎") {
 		t.Fatalf("plugin page still renders the redundant engine summary: %v", view.Texts())
@@ -157,9 +154,7 @@ func TestPluginCatalogFilterChangesVisibleAtomicGroups(t *testing.T) {
 	if !appleOK || !modelOK || apple.Bounds.H != model.Bounds.H {
 		t.Fatalf("offline cards are not equal height: Apple=%v model=%v", apple.Bounds, model.Bounds)
 	}
-	if err := view.Click(string(pluginCategoryVoiceInputMethod)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click(string(pluginCategoryVoiceInputMethod)))
 	view.Frame()
 	if !view.HasText("语音输入法示例") || view.HasText("Apple 语音识别") {
 		t.Fatalf("external filter did not isolate external tools: %v", view.Texts())
@@ -280,9 +275,7 @@ func TestPluginCatalogCategoriesAndDeviceCards(t *testing.T) {
 	if _, ok := s.navigationSymbols[symbolKey{name: "info.circle", dark: a.theme.Dark, size: accessoryIconSize}]; !ok {
 		t.Fatal("device card does not use the semantic information symbol")
 	}
-	if err := view.Click("查看遥控器甲连接指引"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("查看遥控器甲连接指引"))
 	view.Frame()
 	if s.settingsModalID != deviceConnectionModalID || !view.HasText("首次连接") || !view.HasText("已经配对") || !view.HasText("蓝牙设置") {
 		t.Fatalf("device configuration did not open the connection guide: modal=%q text=%v", s.settingsModalID, view.Texts())
@@ -375,13 +368,9 @@ func TestOfflineModelSeriesMenuRemainsInsideDetailedSettings(t *testing.T) {
 func TestImportedOfflineModelDetailsReadOnlyItsBoundManifest(t *testing.T) {
 	root := t.TempDir()
 	manifestPath := root + "/fixture/plugin.json"
-	if err := os.MkdirAll(root+"/fixture", 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(root+"/fixture", 0700))
 	manifest := []byte(`{"id":"fixture","display_name":"Fixture","transport":"local_http","endpoint":"http://127.0.0.1:8764/v1/audio/transcriptions","sample_rate":16000,"model_files":[{"path":"weights.bin","bytes":32}]}`)
-	if err := os.WriteFile(manifestPath, manifest, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(manifestPath, manifest, 0600))
 	got, raw, ok := readImportedLocalASRManifest(manifestPath, "fixture")
 	if !ok || got.DisplayName != "Fixture" || len(got.ModelFiles) != 1 || got.ModelFiles[0].Path != "weights.bin" || string(raw) != string(manifest) {
 		t.Fatalf("imported manifest = %+v, %q, valid=%t", got, raw, ok)
@@ -453,9 +442,7 @@ func TestSettingsModalEscapesAndClosesAfterSave(t *testing.T) {
 
 	open = true
 	view.Frame()
-	if err := view.Click("保存"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("保存"))
 	view.Frame()
 	if !saved || open {
 		t.Fatalf("save callback closed=%t, saved=%t", !open, saved)
@@ -545,9 +532,7 @@ func TestOfflineCatalogShowsBuiltInModelsBeforePluginActivation(t *testing.T) {
 			t.Errorf("missing %s", label)
 		}
 	}
-	if err := view.Click("查看Qwen3-ASR 0.6B详情"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("查看Qwen3-ASR 0.6B详情"))
 	view.Frame()
 	if view.HasText("plugin.json") || !view.HasText("下载") {
 		t.Fatal("direct download must not require manual configuration")
@@ -555,9 +540,7 @@ func TestOfflineCatalogShowsBuiltInModelsBeforePluginActivation(t *testing.T) {
 	if view.HasText("speech.cpp") || view.HasText("不会自动启动") || view.HasText("需运行") {
 		t.Fatal("built-in model details still assign external service startup to the user")
 	}
-	if err := view.Click("手动安装与文件"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("手动安装与文件"))
 	view.Frame()
 	if s.settingsModalID != "offline/qwen3-asr-0-6b" || !view.HasText("打开模型目录") || !view.HasText("重新检查") {
 		t.Fatalf("inactive model must support directory and rescan: %v", view.Texts())
@@ -626,9 +609,7 @@ func TestInactiveOfflineModelSelectionPersistsBeforePluginActivation(t *testing.
 		tool.active = true
 		return func() error { tool.stop(); return nil }, nil
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = runtime.Close() })
 	preferencesPath := filepath.Join(userData, "tools.json")
 	s := &shell{
@@ -638,9 +619,7 @@ func TestInactiveOfflineModelSelectionPersistsBeforePluginActivation(t *testing.
 			toolPreferences: toolPreferences{Version: 1},
 		},
 	}
-	if err := s.selectLocalASRModelFromCatalog(tool, model); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectLocalASRModelFromCatalog(tool, model))
 	selected, err := os.ReadFile(filepath.Join(root, "selected"))
 	if err != nil || strings.TrimSpace(string(selected)) != model.ID {
 		t.Fatalf("selected model file = %q, %v", selected, err)

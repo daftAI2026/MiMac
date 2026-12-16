@@ -330,33 +330,38 @@ func (s *shell) selectCloudSpeechProvider(provider speechProvider) error {
 	return nil
 }
 
+// Immutable names and IDs for the first frame, before discovery completes.
+var initialLocalModels = func() []voicetools.ModelChoice {
+	models := make([]voicetools.ModelChoice, 0, localasr.CatalogModelCount())
+	for _, r := range localasr.RecommendedModels() {
+		models = append(models, voicetools.ModelChoice{ID: r.ID, Name: r.Name})
+	}
+	sortLocalASRModels(models)
+	return models
+}()
+
 func (s *shell) localASRCatalog(c *ui.Context, a appearance) {
 	tool := s.voiceToolByID(localASRToolID)
-	cards := make([]func(), 0)
-	models := []voicetools.ModelChoice(nil)
+	models := initialLocalModels
 	if tool != nil {
-		models = slices.Clone(tool.snapshot.Models)
+		if len(tool.snapshot.Models) > 0 {
+			models = tool.snapshot.Models
+		}
 		if !tool.active && !tool.busy && tool.sequence == 0 && s.window != nil && !s.window.IsDestroyed() {
 			s.inspectOfflineModels()
 		}
 	}
-	if tool == nil || len(models) == 0 {
-		for _, recommendation := range localasr.RecommendedModels() {
-			models = append(models, voicetools.ModelChoice{ID: recommendation.ID, Name: recommendation.Name})
-		}
-	}
-	sortLocalASRModels(models)
+	cards := make([]func(), 1, 1+len(models))
+	cards[0] = func() { s.appleSpeechCard(c, a) }
 	for _, model := range models {
-		model := model
 		cards = append(cards, func() { s.localASRModelCard(c, a, tool, model) })
 	}
-	if len(cards) == 0 {
+	if len(models) == 0 {
 		cards = append(cards, func() {
 			ui.Text(c, "尚未发现本机识别模型").FontSize(a.fonts.body).FontWeight(600)
 			ui.Text(c, "模型目录准备后会显示推荐模型与本地导入模型。").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 		})
 	}
-	cards = append([]func(){func() { s.appleSpeechCard(c, a) }}, cards...)
 	settingsSectionContent(c, a, "本机识别", s.pluginFilter == pluginCategoryOffline, func() {
 		settingsColumns(c, cards...).Role(ui.RoleGroup).Label("本机识别列表")
 	})

@@ -17,6 +17,7 @@ import (
 	"mimac.local/mimac/internal/adapters/doubao"
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/xiaomi"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -41,9 +42,7 @@ func configureMappingBatchChoices(t *testing.T, s *shell, providers ...speechPro
 		settings.Batch[p.key] = cfg
 		s.cloudProviderLabels[p.key] = (cloudSpeechSelection{provider: p, batch: cfg}).modelLabels()
 	}
-	if err := settings.save(path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, settings.save(path))
 	s.cloudProviderStatusesLoaded = true
 	s.cloudSpeechConfiguredChoices = providers
 }
@@ -88,15 +87,11 @@ func TestMappingVoiceSelectionOneAndSeveralEnabledUseSameNativeMenuButton(t *tes
 		{oneView, []string{"Selected Voice"}},
 		{manyView, []string{"Selected Voice", "Other Voice"}},
 	} {
-		if err := test.view.Click("选择语音工具"); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, test.view.Click("选择语音工具"))
 		if got := test.view.Menu(); !reflect.DeepEqual(got, test.items) {
 			t.Fatalf("native voice menu items = %v, want %v", got, test.items)
 		}
-		if err := test.view.ChooseMenuItem(test.items[0]); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, test.view.ChooseMenuItem(test.items[0]))
 	}
 	if one.currentVoiceTool != selected.id || many.currentVoiceTool != selected.id {
 		t.Fatal("choosing the checked current tool unexpectedly changed selection")
@@ -115,15 +110,11 @@ func TestMappingVoiceSelectionNativeMenuChoosesWhenNothingIsSelected(t *testing.
 	if _, found := view.Find("选择语音工具"); !found {
 		t.Fatal("active tools with no current selection did not render the native menu button")
 	}
-	if err := view.Click("选择语音工具"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("选择语音工具"))
 	if got, want := view.Menu(), []string{first.name, second.name}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("unselected menu items = %v, want %v", got, want)
 	}
-	if err := view.ChooseMenuItem(second.name); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.ChooseMenuItem(second.name))
 	if s.currentVoiceTool != second.id {
 		t.Fatalf("menu choice selected %q, want %q", s.currentVoiceTool, second.id)
 	}
@@ -144,12 +135,8 @@ func TestMappingVoiceSelectionSoleInputSourceToolCanBeReselectedFromMenu(t *test
 		tools: []*voiceTool{tool}, currentVoiceTool: tool.id,
 	}}
 	view := mappingVoiceSelectionTester(s, s.tools)
-	if err := view.Click("选择语音工具"); err != nil {
-		t.Fatal(err)
-	}
-	if err := view.ChooseMenuItem(tool.name); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("选择语音工具"))
+	testutil.NoError(t, view.ChooseMenuItem(tool.name))
 	if selectChecks == 0 {
 		t.Fatal("choosing the current sole tool did not take the explicit reselection path")
 	}
@@ -228,9 +215,7 @@ func TestMappingVoiceChoicesExposeConcreteConfiguredCloudAndReadyLocalModels(t *
 		t.Fatalf("selected local model label = %q", got)
 	}
 	view := mappingVoiceSelectionTester(s, s.tools)
-	if err := view.Click("选择语音工具"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("选择语音工具"))
 	if got := view.Menu(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("native mapping menu = %q, want %q", got, want)
 	}
@@ -253,32 +238,24 @@ func TestMappingVoiceSelectionTracksSavedModelAndSource(t *testing.T) {
 		cfg := siliconProvider.batchConfig(openaispeech.Config{})
 		cfg.Model = test.model
 		settings := cloudSpeechSettings{Provider: siliconProvider.key, Batch: map[string]openaispeech.Config{siliconProvider.key: cfg}}
-		if err := settings.save(path); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, settings.save(path))
 		cloud.sequence++
 		view.Frame()
 		if _, ok := view.Find(test.button); !ok {
 			t.Fatalf("selected %s: want %q, got %v", test.model, test.button, view.Texts())
 		}
-		if err := view.Click("选择语音工具"); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, view.Click("选择语音工具"))
 		want := []string{test.menu, "SenseVoice Small · 本机", ime.name}
 		if got := view.Menu(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("native menu = %q, want %q", got, want)
 		}
-		if err := view.ChooseMenuItem(test.menu); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, view.ChooseMenuItem(test.menu))
 	}
 }
 
 func TestMappingVoiceColumnFitsCompactChoicesAtAllTextSizes(t *testing.T) {
 	profile, err := xiaomi.DeviceProfile()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	cloud := &voiceTool{id: openAISpeechToolID, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
 	ime := &voiceTool{id: "voice-doubao", name: "豆包输入法", kind: voiceInputMethod, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{cloud, ime}}}
@@ -363,9 +340,7 @@ func TestMappingVoiceChoicesSortReadyLocalModelsByCaseInsensitiveName(t *testing
 	}
 
 	view := mappingVoiceSelectionTester(s, s.tools)
-	if err := view.Click("选择语音工具"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("选择语音工具"))
 	if got := view.Menu(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Key Mapping voice menu = %q, want %q", got, want)
 	}

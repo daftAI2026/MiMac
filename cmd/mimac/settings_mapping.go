@@ -178,7 +178,7 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 }
 
 func (s *shell) mappingVoiceChoices(active []*voiceTool) []mappingVoiceChoice {
-	choices := make([]mappingVoiceChoice, 0, len(active)+len(s.cloudSpeechConfiguredChoices))
+	choices := make([]mappingVoiceChoice, 0, len(s.cloudSpeechConfiguredChoices))
 	cloud := s.cloudSpeechTool()
 	if cloud != nil && !s.toolLoadFailed {
 		providers := slices.Clone(s.cloudSpeechConfiguredChoices)
@@ -204,15 +204,21 @@ func (s *shell) mappingVoiceChoices(active []*voiceTool) []mappingVoiceChoice {
 		if !local.active && local.sequence == 0 && s.window != nil && !s.window.IsDestroyed() {
 			s.inspectOfflineModels()
 		}
-		models := slices.Clone(local.snapshot.Models)
-		sortLocalASRModels(models)
-		for _, model := range models {
-			if model.Ready {
-				choices = append(choices, mappingVoiceChoice{
-					label: localASRModelSelectionLabel(local, model.ID, model.Name), tool: local, offlineID: model.ID,
-					artwork: localASRModelArtworkAsset(model),
-				})
+		// Keep only ready choices before sorting. An empty installation
+		// must not copy or fold names for the entire recommendation list.
+		var ready []voicetools.ModelChoice
+		for i := range local.snapshot.Models {
+			if local.snapshot.Models[i].Ready {
+				ready = append(ready, local.snapshot.Models[i])
 			}
+		}
+		sortLocalASRModels(ready)
+		choices = slices.Grow(choices, len(ready))
+		for _, model := range ready {
+			choices = append(choices, mappingVoiceChoice{
+				label: localASRChoiceLabel(local, model), tool: local, offlineID: model.ID,
+				artwork: localASRModelArtworkAsset(model),
+			})
 		}
 	}
 	for _, tool := range active {

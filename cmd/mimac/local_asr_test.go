@@ -22,6 +22,7 @@ import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictationhistory"
 	"mimac.local/mimac/internal/pluginrt"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -30,19 +31,13 @@ func installLocalHTTPFixture(t *testing.T, url string) {
 	root := t.TempDir()
 	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
 	dir := filepath.Join(root, "fixture")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(dir, 0700))
 	data, err := json.Marshal(localasr.Manifest{
 		ID: "fixture", DisplayName: "离线模型夹具", Transport: "local_http",
 		Endpoint: url + "/v1/audio/transcriptions", SampleRate: 16000,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "plugin.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "plugin.json"), data, 0600))
 }
 
 func TestLocalASRRouteUsesSharedOwnedFinalCaptureAndDeliversOnePaste(t *testing.T) {
@@ -108,17 +103,13 @@ func TestLocalASRRouteUsesSharedOwnedFinalCaptureAndDeliversOnePaste(t *testing.
 		captureCalls++
 		return finalTarget, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	route, err := newLocalASRRoute(ctx, audioRouteConfig{
 		Generation: generation, AppPath: tool.snapshot.AppPath,
 	}, func(context.Context, atvv.StreamKey) (audiosession.Source, error) {
 		return &appleRouteTestPCMSource{hostPCMSource: newHostPCMSource()}, nil
 	}, func() error { return nil }, func() (transcriptTarget, error) { return directTarget, nil }, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() {
 		closeCtx, stop := context.WithTimeout(context.Background(), time.Second)
 		defer stop()
@@ -126,9 +117,7 @@ func TestLocalASRRouteUsesSharedOwnedFinalCaptureAndDeliversOnePaste(t *testing.
 			t.Error(err)
 		}
 	}()
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Start())
 	readyDeadline := time.NewTimer(3 * time.Second)
 	defer readyDeadline.Stop()
 	for !route.Ready() {
@@ -138,9 +127,7 @@ func TestLocalASRRouteUsesSharedOwnedFinalCaptureAndDeliversOnePaste(t *testing.
 			t.Fatal("timed out waiting for local ASR route readiness")
 		}
 	}
-	if err := route.BeforeStart(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.BeforeStart(ctx))
 	resources, err := route.Prepare(ctx, token)
 	if resources.Source != nil {
 		defer resources.Source.Close()
@@ -148,25 +135,17 @@ func TestLocalASRRouteUsesSharedOwnedFinalCaptureAndDeliversOnePaste(t *testing.
 	if resources.Sink != nil {
 		defer resources.Sink.Close()
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := resources.Sink.(audiosession.SessionSink).StartSession(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, resources.Sink.(audiosession.SessionSink).StartSession(ctx))
 	pcm := make([]int16, 16000)
 	for i := range pcm {
 		pcm[i] = int16(i - 8000)
 	}
-	if err := resources.Sink.TryWrite(pcm); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, resources.Sink.TryWrite(pcm))
 	if requests.Load() != 0 || len(finalTarget.writes) != 0 {
 		t.Fatal("local service or editor used during capture")
 	}
-	if err := resources.Sink.Drain(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, resources.Sink.Drain(ctx))
 	final, present, err := resources.Sink.(audiosession.TranscriptSink).Transcript()
 	if !present || err != nil || final != "离线定稿" {
 		t.Fatalf("final = %q, present=%v, err=%v", final, present, err)
@@ -187,9 +166,7 @@ func TestLocalASRRouteUsesSharedOwnedFinalCaptureAndDeliversOnePaste(t *testing.
 		t.Fatalf("duplicate Layer 4 delivery: %v, %v, writes=%v keep=%v", second, err, finalTarget.writes, finalTarget.keep)
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	runHistoryJobForTest(t, s.historyJobs, store)
 	rows, err := store.List()
 	if err != nil || len(rows) != 1 || rows[0].Transcript != final ||

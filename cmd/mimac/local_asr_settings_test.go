@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/localasr"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -22,13 +23,9 @@ func TestLocalASRSettingsChooseInstalledModelAndPreserveChoice(t *testing.T) {
 	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
 	for _, id := range []string{"first", "second"} {
 		dir := filepath.Join(root, id)
-		if err := os.Mkdir(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.Mkdir(dir, 0700))
 		manifest := fmt.Sprintf(`{"id":%q,"display_name":%q,"transport":"local_http","endpoint":"http://127.0.0.1:8764/v1/audio/transcriptions","sample_rate":16000}`, id, id)
-		if err := os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(manifest), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(manifest), 0600))
 	}
 	snapshot := discoverLocalASR(context.Background(), voicetools.Locator{})
 	if snapshot.State != voicetools.ConfigMissing || len(snapshot.Models) != localasr.CatalogModelCount()+2 || snapshot.ModelID != "" {
@@ -39,15 +36,9 @@ func TestLocalASRSettingsChooseInstalledModelAndPreserveChoice(t *testing.T) {
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
 	a := appAppearance(false, 0)
 	view := testLocalASRView(s, tool, a)
-	if err := view.Click("选择模型系列"); err != nil {
-		t.Fatal(err)
-	}
-	if err := view.ChooseMenuItem("本地导入"); err != nil {
-		t.Fatal(err)
-	}
-	if err := view.Click("选择：second"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("选择模型系列"))
+	testutil.NoError(t, view.ChooseMenuItem("本地导入"))
+	testutil.NoError(t, view.Click("选择：second"))
 	if got, err := os.ReadFile(filepath.Join(root, "selected")); err != nil || string(got) != "second\n" {
 		t.Fatalf("saved choice = %q, %v", got, err)
 	}
@@ -61,13 +52,9 @@ func TestLocalASRCatalogKeepsAlternativesWhenSelectedAssetsAreMissing(t *testing
 	root := t.TempDir()
 	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
 	dir := filepath.Join(root, "missing")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(dir, 0700))
 	manifest := `{"id":"missing","display_name":"缺失模型","transport":"local_http","endpoint":"http://127.0.0.1:8764/v1/audio/transcriptions","sample_rate":16000,"model_files":[{"path":"missing.onnx"}]}`
-	if err := os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(manifest), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(manifest), 0600))
 	got := discoverLocalASR(context.Background(), voicetools.Locator{})
 	if got.State != voicetools.ConfigMissing || got.ModelID != "missing" || len(got.Models) != localasr.CatalogModelCount()+1 ||
 		got.AppPath != "" || got.Source != "所选模型文件缺失或校验失败" {
@@ -118,9 +105,7 @@ func TestLocalASRCanSelectRecommendationBeforeImport(t *testing.T) {
 		discover: func(context.Context, voicetools.Locator) voicetools.Snapshot { return voicetools.Snapshot{} }}
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
 	view := testLocalASRView(s, tool, appAppearance(false, 0))
-	if err := view.Click("选择：Qwen3-ASR 0.6B"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("选择：Qwen3-ASR 0.6B"))
 	got := discoverLocalASR(context.Background(), voicetools.Locator{})
 	if got.ModelID != "qwen3-asr-0-6b" || got.State != voicetools.ConfigMissing ||
 		got.Source != "模型未安装，导入后请重新读取" || got.AppPath != "" {
@@ -131,9 +116,7 @@ func TestLocalASRCanSelectRecommendationBeforeImport(t *testing.T) {
 func TestLocalASRRecommendationBadgeKeepsSelectionSeparate(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
-	if err := os.WriteFile(filepath.Join(root, "selected"), []byte("qwen3-asr-0-6b"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(root, "selected"), []byte("qwen3-asr-0-6b"), 0600))
 	snapshot := discoverLocalASR(context.Background(), voicetools.Locator{})
 	tool := &voiceTool{id: localASRToolID, active: true, snapshot: snapshot}
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
@@ -161,13 +144,9 @@ func TestLocalASRShowsAnExistingImportWithANewCatalogID(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
 	dir := filepath.Join(root, "whisper-medium")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(dir, 0700))
 	raw := []byte(`{"id":"whisper-medium","display_name":"My pre-existing service","transport":"local_http","endpoint":"http://127.0.0.1:8123/audio/transcriptions","sample_rate":16000}`)
-	if err := os.WriteFile(filepath.Join(dir, "plugin.json"), raw, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "plugin.json"), raw, 0600))
 	snapshot := discoverLocalASR(context.Background(), voicetools.Locator{})
 	tool := &voiceTool{id: localASRToolID, active: true, snapshot: snapshot}
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id}}
@@ -198,16 +177,12 @@ func TestLocalASRGroupsNavigateAndPersistNewModel(t *testing.T) {
 		{localasr.FamilyParakeet, "Parakeet TDT 0.6B v3"},
 		{localasr.FamilyWhisper, "Whisper medium"},
 	} {
-		if err := view.Click("选择模型系列"); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, view.Click("选择模型系列"))
 		want := []string{localasr.FamilyQwen, localasr.FamilyWhisper, localasr.FamilyParakeet, localasr.FamilyOther}
 		if !slices.Equal(view.Menu(), want) {
 			t.Fatalf("model groups = %v, want %v", view.Menu(), want)
 		}
-		if err := view.ChooseMenuItem(entry.group); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, view.ChooseMenuItem(entry.group))
 		if choice, ok := view.AccessByRole(ui.RoleButton, "选择："+entry.model); !ok || choice.Offscreen {
 			t.Fatalf("%s isn't visible in %s: %+v", entry.model, entry.group, choice)
 		}
@@ -215,9 +190,7 @@ func TestLocalASRGroupsNavigateAndPersistNewModel(t *testing.T) {
 			t.Fatalf("switching groups wrote selected: %v", err)
 		}
 	}
-	if err := view.Click("选择：Whisper base"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("选择：Whisper base"))
 	tool.snapshot = discoverLocalASR(context.Background(), voicetools.Locator{})
 	if tool.snapshot.ModelID != "whisper-base" || tool.snapshot.State != voicetools.ConfigMissing {
 		t.Fatalf("reloaded selection = %+v", tool.snapshot)

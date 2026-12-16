@@ -41,6 +41,9 @@ func discoverLocalASR(ctx context.Context, _ voicetools.Locator) voicetools.Snap
 			selectedCatalog = !model.Imported
 		}
 	}
+	// This slice belongs to the host snapshot. Sort once in discovery,
+	// outside the UI loop, including partial inventories returned with errors.
+	sortLocalASRModels(result.Models)
 	switch {
 	case errors.Is(err, localasr.ErrNoPlugin):
 		result.State = voicetools.ConfigMissing
