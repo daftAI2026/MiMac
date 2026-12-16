@@ -22,7 +22,7 @@ type directMetadata struct {
 // A view lives only for the synchronous validation of one focus or anchor.
 // Never carry AX evidence across a refetch, a handoff or a pasteboard change.
 func (api *nativeAPI) observeDirectMetadata() func() {
-	if api.directDeadline.IsZero() || api.copyMultiple == nil || api.metadata != nil {
+	if !api.directMetadataEnabled || api.metadata != nil {
 		return func() {}
 	}
 	m := &directMetadata{nodes: make(map[uintptr]uintptr)}

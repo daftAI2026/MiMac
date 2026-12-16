@@ -86,6 +86,16 @@ func TestDirectMetadataDeepContainer(t *testing.T) {
 		}
 		t.Logf("depth=%d batches=%d timeouts=%d", depth, calls, setups)
 	}
+	// Post-write confirmation has no preflight deadline. Re-read every
+	// node on each pass, including a denial first seen after the write.
+	api.directDeadline = time.Time{}
+	if base.directMetadataEnabled {
+		t.Fatal("modified shared API")
+	}
+	calls = 0
+	if err := api.secureState(nodes[0]); err != nil || calls != depth {
+		t.Fatal(err, calls)
+	}
 	for _, denial = range []string{"AXReadOnly", "AXContainsProtectedContent"} {
 		calls = 0
 		_, _, err := classifyDirectElement(api, nodes[0], "revalidate", true)

@@ -88,6 +88,7 @@ type nativeAPI struct {
 	dictionaryKeyCallbacks      uintptr
 	dictionaryValueCallbacks    uintptr
 	directInput                 [2]uint32
+	directMetadataEnabled       bool
 	directDeadline              time.Time
 	directWriteRemaining        int64
 	directFocusLimit            time.Duration
@@ -982,6 +983,13 @@ func prepareRendererForFrontmostWindow(ctx context.Context, api *nativeAPI, pid 
 		return 0, 0, err
 	}
 	rendererSwitch := rendererSwitchForProcess(pid)
+	if wait && rendererSwitch != "" {
+		// A root role read can start building the renderer tree before
+		// enhanced accessibility finishes activating. Do it once on the
+		// key-down worker. Only a fresh focus at final can authorize a write.
+		role, _ := api.optionalAttribute(root, "AXRole")
+		releaseCFReferences(api, role)
+	}
 	requestErr := enableRendererAX(api, root, rendererSwitch, validateOriginalWindow)
 	if requestErr != nil && !rendererRequestMayHaveApplied(rendererSwitch, requestErr) {
 		return 0, 0, requestErr
