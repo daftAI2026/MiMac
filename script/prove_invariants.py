@@ -311,6 +311,75 @@ def direct_write():
           order + [readback, Not(sent)], Not(confirmed))
 
 
+def plugin_graph():
+    # Four topologically numbered modules. All six possible edges, every
+    # dependency-closed active subset and every set of failed stops are free.
+    n = 4
+    edge = {(i, j): Bools(f"edge_{i}_{j}")[0] for i in range(n) for j in range(i)}
+    active = Bools("active0 active1 active2 active3")
+    fail = Bools("fail0 fail1 fail2 fail3")
+    invariant = [Implies(And(active[i], edge[i, j]), active[j]) for i, j in edge]
+    # Independent path closure versus a single reverse traversal.
+    reach = dict(edge)
+    for k in range(n):
+        for i, j in edge:
+            if i > k > j:
+                reach[i, j] = Or(reach[i, j], And(reach[i, k], reach[k, j]))
+
+    retained = list(active)
+    guards, ownership, order = [], [], []
+    for j in reversed(range(n)):
+        later = range(j + 1, n)
+        direct = Or(*[And(active[i], edge[i, j]) for i in later])
+        any_path = Or(*[And(active[i], reach[i, j]) for i in later])
+        guards.append(direct == any_path)
+        for i in later:
+            order.append(Implies(And(active[i], reach[i, j]), Or(*[
+                And(active[k], edge[k, j]) for k in range(j + 1, i + 1)])))
+        pinned = Or(*[And(retained[i], edge[i, j]) for i in later])
+        retained[j] = And(active[j], Or(fail[j], pinned))
+        expected = Or(And(active[j], fail[j]), *[
+            And(active[i], fail[i], reach[i, j]) for i in later])
+        ownership.append(retained[j] == expected)
+    prove("direct pins detect every active path", invariant, And(*guards))
+    prove("earliest dependent is a direct edge", invariant, And(*order))
+    prove("reverse cleanup retains exactly the failed dependency cones",
+          invariant, And(*ownership))
+
+
+def lifecycle_claims():
+    # A newer physical edge advances the per-device gate before slot lookup.
+    last, pending, incoming = BitVecs("last pending incoming", 64)
+    valid = [pending == last, ULT(last, incoming)]
+    survives = Not(ULT(pending, incoming))
+    prove("superseded candidate cannot occupy the deferred slot", valid, Not(survives))
+    prove("unadvanced gate preserves a different held candidate",
+          [pending == last, ULT(incoming, last)], survives)
+
+    busy, active, same, canceled, ready = Bools("busy active same canceled ready")
+    accept = And(busy, same)
+    after_busy = And(busy, Not(accept))
+    after_cancel = If(accept, And(canceled, Not(ready)), canceled)
+    prove("notification reentry cannot claim a completed discovery",
+          [accept, active], Not(And(after_busy, same)))
+    prove("stale callback preserves discovery and cancellation",
+          [Not(same)], And(after_busy == busy, after_cancel == canceled))
+    prove("successful asset completion supersedes a cancellation request",
+          [accept, canceled, ready], Not(after_cancel))
+
+    # A failed native close leaves release rights, never insertion rights.
+    retained, revoked, failed = Bools("retained revoked failed")
+    def close(owned, blocked, fails):
+        return And(owned, fails), Or(blocked, owned)
+
+    owned, blocked = close(retained, revoked, failed)
+    prove("first close consumes write rights regardless of result",
+          [retained], And(blocked, owned == failed))
+    retried, still_blocked = close(owned, blocked, False)
+    prove("successful cleanup after failure cannot reopen delivery",
+          [retained, failed], And(Not(retried), still_blocked))
+
+
 if __name__ == "__main__":
     print("Z3", get_version_string())
     timestamp()
@@ -326,3 +395,5 @@ if __name__ == "__main__":
     raster_bounds()
     retry_budget()
     direct_write()
+    plugin_graph()
+    lifecycle_claims()
