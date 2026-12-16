@@ -129,7 +129,11 @@ func insertTextOperation(api *nativeAPI, state *snapshot, text string, check fun
 		defer api.cfRelease(result)
 	}
 	if code != axErrorSuccess {
-		return errors.Join(ErrInsertionUnconfirmed, nativeAXError("replace selected text", code))
+		cause := nativeAXError("replace selected text", code)
+		if state.directFinal && !api.directDeadline.IsZero() {
+			return cause
+		}
+		return errors.Join(ErrInsertionUnconfirmed, cause)
 	}
 	// An empty result means that no range was handled. Never read returned
 	// strings and never retry through another path after this request.
