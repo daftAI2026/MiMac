@@ -9,6 +9,7 @@ import (
 
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/siriglass"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func testTone(n int, frequency, amplitude float64) []int16 {
@@ -52,9 +53,7 @@ func TestVoiceSpectrumUsesRuntimePCMWithoutChangingDelivery(t *testing.T) {
 	if stale := s.voiceOverlayFrameAt(time.Now().Add(time.Second)); stale.Spectrum.Samples != 0 {
 		t.Fatal("stale spectrum remained active")
 	}
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	runHostTask(t, tasks)
 	if f := s.voiceOverlayFrameAt(time.Now()); f.Visible || f.Spectrum.Count != 0 {
 		t.Fatal("retired session retained spectrum")
@@ -98,9 +97,7 @@ func TestVoiceSpectrumDisableCancelAndNewTokenIsolation(t *testing.T) {
 	if state.value != (siriglass.Spectrum{}) {
 		t.Fatal("clear retained spectrum")
 	}
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	runHostTask(t, tasks)
 }
 
@@ -128,9 +125,7 @@ func TestVoiceSpectrumQuietKeepsEightKHzSessionShape(t *testing.T) {
 	checkQuiet(now.Add(time.Second))
 	o.Clear()
 	checkQuiet(now)
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	runHostTask(t, tasks)
 }
 

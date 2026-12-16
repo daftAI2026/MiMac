@@ -69,3 +69,41 @@ func legacyScalarEffectForTest(nativeDisplayDB float32) float32 {
 func closeFloat32(got, want, tolerance float32) bool {
 	return math.Abs(float64(got-want)) <= float64(tolerance)
 }
+
+// Legacy scalar and spectrum frames share visibility, never amplitude.
+// Sweep the public dB interval and every active band count.
+func TestDisplayProjectionSeparatesScalarSpectrumAndHiddenFrames(t *testing.T) {
+	previous := float32(-40)
+	for tick := -1600; tick <= 0; tick++ {
+		db := float32(tick) / 10
+		scalar := rendererParameters(1, true, db).AudioPowerDB
+		if scalar < previous || scalar > -20 || (tick <= -600 && scalar != -40) || (tick >= -200 && scalar != -20) {
+			t.Fatalf("non-monotone or unclamped at %v: %v", db, scalar)
+		}
+		previous = scalar
+		for count := 0; count <= MaxMeterBands; count++ {
+			source := Spectrum{Count: count}
+			for i := range count {
+				source.Magnitudes[i] = float32(i+1) / 4
+				source.StopFrequenciesHz[i] = float32(i+1) * 100
+			}
+			m := MetersFromSpectrum(source)
+			if m.validate() != nil {
+				t.Fatalf("invalid meters for %d bands", count)
+			}
+			on, off := rendererMeterParameters(1, true, db, m), rendererMeterParameters(2, false, db, m)
+			if on.AudioPowerDB != initialDB || on.AudioMeters == nil || off.AudioMeters != nil || off.AudioPowerDB != initialDB || off.Visible || !on.Visible {
+				t.Fatalf("stale energy: dB=%v count=%d", db, count)
+			}
+			amplitudes := on.AudioMeters.NormalizedPowerAmplitudes
+			if count == 0 && len(amplitudes) != 6 || count != 0 && len(amplitudes) != count {
+				t.Fatal("wrong band count")
+			}
+			for i, a := range amplitudes {
+				if a != 5*source.Magnitudes[i] || count > 0 && on.AudioMeters.StopFrequenciesHz[i] != source.StopFrequenciesHz[i] {
+					t.Fatalf("band %d scaled incorrectly", i)
+				}
+			}
+		}
+	}
+}

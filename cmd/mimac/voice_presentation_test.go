@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestVoiceInputReportUsesCurrentRuntimeWithoutCreatingAConsumer(t *testing.T) {
@@ -35,16 +36,12 @@ func TestVoiceInputReportUsesCurrentRuntimeWithoutCreatingAConsumer(t *testing.T
 			default:
 			}
 			if finish == "drain" {
-				if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 				runHostTask(t, tasks)
 			} else {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				defer cancel()
-				if err := s.audioSession.runtime.Close(ctx); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, s.audioSession.runtime.Close(ctx))
 				if s.coordinator.report().AudioPhase != "capturing" {
 					t.Fatal("test did not preserve a stale Core phase")
 				}
@@ -64,9 +61,7 @@ func TestVoicePresentationFollowsCoreSessionAndRetiresOldResults(t *testing.T) {
 	s.coordinator.audio = &routedEffectsAudioSink{}
 	step := func(event bridge.Event) {
 		t.Helper()
-		if err := s.coordinator.step(event); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.coordinator.step(event))
 	}
 	check := func(label string) {
 		t.Helper()
@@ -88,15 +83,11 @@ func TestVoicePresentationFollowsCoreSessionAndRetiresOldResults(t *testing.T) {
 		}
 	}
 	device, err := bridge.NewDevice("live-host", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press := func(id uint64) bridge.PressToken {
 		t.Helper()
 		p, err := bridge.NewPressToken(device, "voice", id)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return p
 	}
 	step(bridge.Configure(bridge.NewAudioBinding()))

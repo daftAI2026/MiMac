@@ -3,6 +3,8 @@ package siriglass
 import (
 	"math"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestMetersFromSpectrumAppliesCampoGainOnce(t *testing.T) {
@@ -11,9 +13,7 @@ func TestMetersFromSpectrumAppliesCampoGainOnce(t *testing.T) {
 	if m.Count != 2 || m.Amplitudes[0] != .625 || m.Amplitudes[1] != .3125 || m.StopFrequenciesHz != s.StopFrequenciesHz {
 		t.Fatalf("unexpected fivefold band conversion: %#v", m)
 	}
-	if err := m.validate(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, m.validate())
 
 	loudSpectrum := s
 	loudSpectrum.Magnitudes[0] = .25
@@ -21,9 +21,7 @@ func TestMetersFromSpectrumAppliesCampoGainOnce(t *testing.T) {
 	if loud.Amplitudes[0] != 1.25 {
 		t.Fatalf("Campo conversion changed magnitude 0.25 to %v, want 1.25", loud.Amplitudes[0])
 	}
-	if err := loud.validate(); err != nil {
-		t.Fatalf("rejected original Siri amplitude 1.25: %v", err)
-	}
+	testutil.NoError(t, loud.validate(), "rejected original Siri amplitude 1.25")
 
 	quiet := MetersFromSpectrum(Spectrum{})
 	wantQuietStops := [MaxMeterBands]float32{200, 500, 1200, 2400, 4800, 8000}

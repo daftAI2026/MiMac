@@ -13,6 +13,7 @@ import (
 
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/siriglass"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestVoiceTraceDisabledDoesNotCreateOutput(t *testing.T) {
@@ -27,9 +28,7 @@ func TestVoiceTraceDisabledDoesNotCreateOutput(t *testing.T) {
 func TestVoiceTraceExclusivePrivateReport(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "report.json")
 	trace, file, err := openVoiceOverlayTrace(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer file.Close()
 	if trace.Binary == "" {
 		t.Fatal("missing current binary identity")
@@ -37,9 +36,7 @@ func TestVoiceTraceExclusivePrivateReport(t *testing.T) {
 	if other, f, err := openVoiceOverlayTrace(path); !errors.Is(err, os.ErrExist) || other != nil || f != nil {
 		t.Fatal("trace overwrote an existing report")
 	}
-	if err := trace.write(file); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, trace.write(file))
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("report permissions: %v %v", info, err)
@@ -78,17 +75,11 @@ func TestVoiceTraceObservesWithoutChangingSpectrumOrSmoothing(t *testing.T) {
 		t.Fatal("stale display cannot be distinguished from silent source")
 	}
 	core, err := bridge.NewCore(bridge.NewAudioBinding())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice("test-only", 17)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{bridge.DeviceConnected(device), bridge.RouteAvailable(true), bridge.ScopeAvailable(true), bridge.VoiceBegan(press)} {
 		if _, err := core.Step(event); err != nil {
 			t.Fatal(err)
@@ -119,9 +110,7 @@ func TestVoiceTraceBoundedAndNoContentLabels(t *testing.T) {
 		t.Fatalf("full trace kept allocating: %v", allocations)
 	}
 	var report bytes.Buffer
-	if err := trace.write(&report); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, trace.write(&report))
 	if bytes.Contains(report.Bytes(), []byte(frame.Label)) || bytes.Contains(report.Bytes(), []byte(`"pcm"`)) {
 		t.Fatal("report contains private content")
 	}
@@ -129,9 +118,7 @@ func TestVoiceTraceBoundedAndNoContentLabels(t *testing.T) {
 		GPUPresent bool                     `json:"gpu_present_ack_observed"`
 		Entries    []voiceOverlayTraceEntry `json:"entries"`
 	}
-	if err := json.Unmarshal(report.Bytes(), &decoded); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(report.Bytes(), &decoded))
 	if decoded.GPUPresent || !decoded.Entries[0].Accepted || decoded.Entries[0].Sequence != 7 {
 		t.Fatal("render success lost or misrepresented as GPU acknowledgement")
 	}

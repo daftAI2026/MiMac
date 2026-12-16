@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -108,9 +109,7 @@ func TestLiveTextPreferenceSurvivesUnsupportedToolSelection(t *testing.T) {
 		t.Fatal("missing Doubao registration")
 	}
 	s.currentVoiceTool = doubao.id
-	if err := s.applyLiveTextPreference(true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyLiveTextPreference(true))
 	if supported, status := voiceToolLiveTextSetting(s.selectedVoiceTool()); !supported || !strings.Contains(status, "支持的输入框") {
 		t.Fatalf("Doubao marked-range presentation = %v, %q", supported, status)
 	}
@@ -126,9 +125,7 @@ func TestLiveTextPreferenceSurvivesUnsupportedToolSelection(t *testing.T) {
 		}
 	}
 	saved, err := readHostPreferences(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !saved.ShowLiveText {
 		t.Fatal("unsupported provider selection did not preserve the saved subtitle preference")
 	}

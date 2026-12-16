@@ -7,18 +7,16 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestSupportedSystemDefersPrivateCompatibility(t *testing.T) {
 	version, err := syscall.Sysctl("kern.osproductversion")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	majorText, _, _ := strings.Cut(strings.TrimSpace(version), ".")
 	major, err := strconv.Atoi(majorText)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if major < 26 {
 		t.Skip("public native display API is unavailable")
 	}
@@ -36,6 +34,17 @@ func TestPublicDisplayVersionFloor(t *testing.T) {
 	for _, version := range []string{"25.9", "14.2", "", "unknown", "27x.0"} {
 		if err := checkPublicDisplayVersion(version); err == nil {
 			t.Errorf("accepted %q", version)
+		}
+	}
+}
+
+func TestPublicDisplayCompatibilityDependsOnlyOnMajorForNumericReleases(t *testing.T) {
+	for major := 0; major < 100; major++ {
+		for minor := range 32 {
+			version := " " + strconv.Itoa(major) + "." + strconv.Itoa(minor) + "." + strconv.Itoa(31-minor) + "\n"
+			if (checkPublicDisplayVersion(version) == nil) != (major >= 26) {
+				t.Fatalf("wrong platform gate at %q", version)
+			}
 		}
 	}
 }

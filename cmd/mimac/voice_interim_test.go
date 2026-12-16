@@ -2,6 +2,7 @@ package main
 
 import (
 	"mimac.local/mimac/internal/dictation"
+	"mimac.local/mimac/internal/testutil"
 
 	"context"
 	"strings"
@@ -44,21 +45,13 @@ func TestVoiceInterimRelayDiscardsDraftWhenFocusBecomesIneligible(t *testing.T) 
 func voiceInterimTestToken(t *testing.T, generation uint64) bridge.SessionToken {
 	t.Helper()
 	binding, err := bridge.NewBinding(bridge.PolicyAfterDrain, "Control", "Space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	core, err := bridge.NewCore(binding)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice("voice-interim-test", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{bridge.DeviceConnected(device), bridge.RouteAvailable(true), bridge.ScopeAvailable(true), bridge.VoiceBegan(press)} {
 		if _, err := core.Step(event); err != nil {
 			t.Fatal(err)
