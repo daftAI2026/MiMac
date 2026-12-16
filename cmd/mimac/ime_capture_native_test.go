@@ -27,7 +27,22 @@ import (
 	"mimac.local/mimac/internal/platform/runningapp"
 )
 
-func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
+type matrixWindowEditor struct {
+	Text             string
+	Pastes, Down, Up int
+	PasswordLength   int
+}
+type fixtureResult struct {
+	Seq, PID     int
+	Error        string
+	TextView     string
+	WindowEditor matrixWindowEditor
+	Other        string
+	Web          map[string]string
+}
+
+func nativeFixtureCommands(t *testing.T) (int, func(*testing.T, string, string) fixtureResult) {
+	t.Helper()
 	dir := os.Getenv("MIMAC_TEXT_MATRIX_DIR")
 	if dir == "" {
 		t.Skip("requires the explicit TextMatrix fixture")
@@ -41,17 +56,6 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 		t.Fatalf("invalid fixture PID: %q", pidFile)
 	}
 
-	type editor struct {
-		Text             string
-		Pastes, Down, Up int
-		PasswordLength   int
-	}
-	type fixtureResult struct {
-		Seq, PID     int
-		Error        string
-		TextView     string
-		WindowEditor editor
-	}
 	var result fixtureResult
 	if data, err := os.ReadFile(filepath.Join(dir, "result.json")); err == nil {
 		if err := json.Unmarshal(data, &result); err != nil {
@@ -87,12 +91,17 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 		t.Fatalf("fixture command %s timed out", action)
 		return fixtureResult{}
 	}
+	return pid, command
+}
+
+func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
+	pid, command := nativeFixtureCommands(t)
 
 	for _, destination := range []string{"textview", "window"} {
 		t.Run("empty deadline/"+destination, func(t *testing.T) {
 			baseline := command(t, "reset", destination)
 			front, err := runningapp.FrontmostPID()
-			if err != nil || front != int32(pid) || baseline.TextView != "L|old|R" || baseline.WindowEditor != (editor{}) {
+			if err != nil || front != int32(pid) || baseline.TextView != "L|old|R" || baseline.WindowEditor != (matrixWindowEditor{}) {
 				t.Fatalf("fixture not ready: pid=%d err=%v baseline=%+v", front, err, baseline)
 			}
 			if destination == "window" {
@@ -159,9 +168,9 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 			}
 			// A late producer reply cannot edit the sealed slot.
 			r.sink.ReplaceText(nil, final)
-			wantText, wantWindow := "L|"+final+"|R", (editor{})
+			wantText, wantWindow := "L|"+final+"|R", (matrixWindowEditor{})
 			if destination == "window" {
-				wantText, wantWindow = baseline.TextView, editor{Text: final, Pastes: 1, Down: 1, Up: 1}
+				wantText, wantWindow = baseline.TextView, matrixWindowEditor{Text: final, Pastes: 1, Down: 1, Up: 1}
 			}
 			if got := command(t, "snapshot", destination); got.TextView != wantText || got.WindowEditor != wantWindow {
 				t.Fatalf("expected exactly one final write: %+v", got)
@@ -204,7 +213,7 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 				}
 			}, func(s *shell, want string) {
 				got := command(t, "snapshot", destination)
-				if got.TextView != sourceText || got.WindowEditor != (editor{}) || s.uninsertedDictation != want {
+				if got.TextView != sourceText || got.WindowEditor != (matrixWindowEditor{}) || s.uninsertedDictation != want {
 					t.Fatalf("source=%q destination=%+v copy=%q", got.TextView, got.WindowEditor, s.uninsertedDictation)
 				}
 			})

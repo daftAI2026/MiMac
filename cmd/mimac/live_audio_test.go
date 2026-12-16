@@ -35,7 +35,7 @@ func liveHostFixture(t *testing.T, outputStartErr error) (*shell, chan func()) {
 	s.remoteState.postMain = post
 	s.audioPost = post
 	noop := func() (pluginrt.StopFunc, error) { return func() error { return nil }, nil }
-	runtime, err := pluginrt.New(pluginrt.Manifest{ID: corePlugin, Start: noop}, pluginrt.Manifest{ID: remotePlugin, Start: noop}, pluginrt.Manifest{ID: outputPlugin, Start: noop}, pluginrt.Manifest{ID: audioOutputPlugin, Start: func() (pluginrt.StopFunc, error) { return func() error { return nil }, outputStartErr }}, s.audioSessionManifest())
+	runtime, err := pluginrt.New(pluginrt.Manifest{ID: corePlugin, Start: noop}, pluginrt.Manifest{ID: remotePlugin, Start: noop}, pluginrt.Manifest{ID: outputPlugin, Start: noop}, pluginrt.Manifest{ID: audioOutputPlugin, Start: func() (pluginrt.StopFunc, error) { return func() error { return nil }, outputStartErr }}, s.audioSessionManifest(), s.voicePresentationManifest())
 	if err != nil {
 		t.Fatal(err)
 	}

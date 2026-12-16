@@ -236,7 +236,14 @@ def run():
     parser.add_argument("--force-renderer-accessibility", action="store_true")
     parser.add_argument("--expect-unsupported", action="store_true",
                         help="expect the adapter to reject this browser fixture")
+    parser.add_argument("--direct-workflow", action="store_true",
+                        help="exercise host voice edges, local HTTP recognition and real final delivery")
+    parser.add_argument("--short-first", action="store_true", help="one second of PCM on the cold first press")
     args = parser.parse_args()
+    if args.short_first and not args.direct_workflow:
+        parser.error("--short-first requires --direct-workflow")
+    if args.direct_workflow and args.expect_unsupported:
+        parser.error("--direct-workflow requires a supported browser")
     root = Path(__file__).resolve().parent.parent
     go = shutil.which(os.environ.get("MIMAC_GO", "go"))
     if not go:
@@ -256,6 +263,14 @@ def run():
     result = 1
 
     try:
+        test = [go, "test", "./internal/adapters/textoutput", "-run",
+                "^TestNative(Editable|UnsupportedWeb)Matrix$", "-count=1", "-v"]
+        if args.direct_workflow:
+            binary = work / "direct.test"
+            subprocess.run([go, "test", "-c", "-tags", "mimac_direct_matrix", "-o", str(binary),
+                            "./cmd/mimac"], cwd=root, check=True)
+            test = [str(binary), "-test.run=^TestNativeDirectHostMatrix$", "-test.v", "-test.timeout=60s"]
+
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_):
                 pass
@@ -338,17 +353,16 @@ def run():
                         "-e", "end tell"], check=True, timeout=5)
         print(json.dumps({"engine": "electron" if args.electron else "chrome",
                           "version": info.get("CFBundleShortVersionString"), "pid": pid,
-                          "mode": "unsupported-rejection" if args.expect_unsupported
+                          "mode": "direct-workflow" if args.direct_workflow else "unsupported-rejection" if args.expect_unsupported
                           else "editable-support"}), flush=True)
         env = matrix_environment(os.environ, work, args.expect_unsupported)
+        env["MIMAC_TEXT_MATRIX_SHORT"] = "1" if args.short_first else "0"
         if args.force_renderer_accessibility:
             env["MIMAC_TEXT_MATRIX_FORCED_BROWSER_AX"] = "1"
         else:
             env.pop("MIMAC_TEXT_MATRIX_FORCED_BROWSER_AX", None)
         result = subprocess.run(
-            [go, "test", "./internal/adapters/textoutput", "-run",
-             "^TestNative(Editable|UnsupportedWeb)Matrix$", "-count=1", "-v"],
-            cwd=root, env=env, timeout=90,
+            test, cwd=root, env=env, timeout=90,
         ).returncode
     finally:
         original_error = sys.exc_info()[0] is not None

@@ -125,13 +125,28 @@ python3 script/inspect_audio_session_trace.py --trace "$HOME/Library/Application
 
 新增的 `dictation_output_delivery` 在直接结果经过共享结算后记录固定码回执：`stage=settlement` 表示未派发写入器的结算结果，`stage=delivery` 表示共享写入适配器已被调用；`result` 是结算结果，`delivery_status` 是写入适配器状态，`delivery_attempted` 表示是否调用写入，`clipboard_handled` 表示适配器是否接管了本次剪贴板事务，`delivery_error` 是已知写入错误枚举；未识别的错误只记 `unknown`，绝不写原始错误字符串。回执只按 PID、generation 和实际接纳 session 附到 press，不含正文；旧日志没有该回执时显示空列表，表示未观测，不能推断投递失败。未能关联到唯一接纳 press 的回执单独列在 `unmatched_delivery_receipts`，摘要将其标为 `unknown`。历史 `available-to-copy` 枚举会规范化为 `available_to_copy`。
 
+直连定稿回执中的 `step`、`remaining_ms`、`focus_refetches`、`sent` 和 `readback` 分别记录所在步骤、发出前剩余预算、焦点重取次数、是否已发送以及读回结果。按键已发但未确认时，核对目标字段的实际变化，不重复投递。Seed 失败另在 `audio-session-metrics.log` 按同一会话记录 `seed_phase`、HTTP 状态及连接、升级、首包写入、初始应答和等待定稿耗时。未到达的阶段没有可归因的耗时。
+
+### 直连听写与真实输入框
+
+在已具备辅助功能和事件发送权限的测试环境中，串行独占前台和剪贴板。分别为每轮启动独立的临时浏览器进程。不要预先启用渲染器辅助功能。
+
+```sh
+python3 script/verify_browser_text_output.py --direct-workflow --short-first
+python3 script/verify_browser_text_output.py --direct-workflow
+python3 script/verify_browser_text_output.py --direct-workflow --short-first --electron "$ELECTRON_APP"
+python3 script/verify_browser_text_output.py --direct-workflow --electron "$ELECTRON_APP"
+```
+
+首句分别按 1 秒和 9 秒回放。测试只在专用 Go 测试二进制中启动 MyGo 主循环。用合成设备按键、16 kHz PCM 和本机 HTTP 回环应答，经过宿主按键入口、Core、音频运行时、定稿、主线程结算、实际写入和独立历史目录。核对每个样本、每句一次识别请求、相同会话令牌、定稿时的目标与相邻字段、历史和输入源。失焦时停止。密码框必须零发送。网页未向 AX 报告只读时，最多一次未确认事件，原文不得变化，定稿应可取回。分别记录首次结果和后续独立运行。无 `--direct-workflow` 的兼容测试专验文字适配器、剪贴板还原和错误分支。另用真实遥控器与所选识别器验证现场。
+
 ### Verify the ordinary-launch audio route
 
 A session driven by an explicit backend argument verifies only that diagnostic launch. Check the ordinary launch with the same packaged identity, current tool, and installed audio endpoint before a Beta handoff. With a missing backend sidecar, a verified compatibility endpoint and a supported current tool select the existing route automatically. A saved or one-run empty value preserves shortcut-only mode. The independent restart verifier needs the expected automatic route for the fixed test machine. Confirm real source, target consumption and text in the live acceptance flow.
 
 微信切框复验全程使用同一输入法和两个自有输入框。在已经收音时点入第二框，持续送入已知音频，直到遥控器松键和源 EOF。合成按键按同一设备路径投递，输入法快捷键的按下与释放跟随产品实际发出的按键事件。即使实际读端提前退出，保持测试音源并收集产品恢复回执。分开记录正常提交和恢复补写的次数，核对最终字段、另一框的原文及下一按。另覆盖松键后收尾才发现停读，以及完整正常提交后接收端回到空闲。
 
-语音工具切换另验。第一句完成后在设置里改选已启用的工具，保持遥控器启用，再按一次验证新工具收到音频和文字。
+语音工具切换另验。第一句完成后在设置里改选已启用的工具，保持遥控器启用。选定依赖输入法的工具后先手动改回其他源，按一次验证系统选中动作要求的输入法、同一按压开始收音且整句只提交一次。另测延后期间松键、拒绝启动及取消后没有迟到切换。改为本地模型、Apple 或云端 API 后，分别在按键前、收音、松键、定稿和旧回调结束后核对当前输入源不变。
 
 ### 点阵字幕
 

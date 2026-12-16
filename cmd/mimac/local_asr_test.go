@@ -25,6 +25,26 @@ import (
 	"mimac.local/mimac/internal/voicetools"
 )
 
+func installLocalHTTPFixture(t *testing.T, url string) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
+	dir := filepath.Join(root, "fixture")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(localasr.Manifest{
+		ID: "fixture", DisplayName: "离线模型夹具", Transport: "local_http",
+		Endpoint: url + "/v1/audio/transcriptions", SampleRate: 16000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plugin.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLocalASRRouteUsesSharedOwnedFinalCaptureAndDeliversOnePaste(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,22 +69,7 @@ func TestLocalASRRouteUsesSharedOwnedFinalCaptureAndDeliversOnePaste(t *testing.
 		_, _ = io.WriteString(w, `{"text":"离线定稿"}`)
 	}))
 	defer server.Close()
-	root := t.TempDir()
-	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
-	dir := filepath.Join(root, "fixture")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.Marshal(localasr.Manifest{
-		ID: "fixture", DisplayName: "离线模型夹具", Transport: "local_http",
-		Endpoint: server.URL + "/v1/audio/transcriptions", SampleRate: 16000,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "plugin.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	installLocalHTTPFixture(t, server.URL)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	s := &shell{}
