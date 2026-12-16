@@ -128,7 +128,7 @@ func TestHistoryShowsInterruptedRecordingAsAFragment(t *testing.T) {
 	entry := historyRow(dictationhistory.Record{ID: "partial", HasAudio: true, AudioIncomplete: true})
 	v := ui.NewTester(func(c *ui.Context) {
 		historyEntryCard(c, appAppearance(false, 0), nil, historyPanelActions{
-			PlayRecording: func(string) {}, Providers: []recordedProvider{{name: "Apple 本机", recordedCapability: recordedCapability{protocol: localPCM, modes: manualMode}}}, Retranscribe: func(string, ui.Rect) {},
+			PlayRecording: func(string) {}, Providers: []recordedProvider{{name: "Apple 本机", recordedCapability: recordedCapability{protocol: localPCM, modes: manualMode}}}, Retranscribe: func(string, string, string) {},
 		}, entry, false, false)
 	}, 900, 400)
 	if !v.HasText("播放片段") || !v.HasText("收音中断，已保留录音片段") || !v.HasText("用 Apple 本机转写片段") {
@@ -176,8 +176,8 @@ func TestHistoryInlineManualAtRow34(t *testing.T) {
 	}
 	v.Frame()
 	before, neighbor, left := rect("row-34"), rect("row-35"), rect("播放录音")
-	action := rect("重新转写 ▾")
-	idle, ok := v.AccessByRole(ui.RoleButton, "重新转写 ▾")
+	action := rect("重新转写")
+	idle, ok := v.AccessByRole(ui.RoleMenuButton, "重新转写")
 	if !ok || idle.Disabled {
 		t.Fatal("missing enabled action")
 	}
@@ -209,7 +209,7 @@ func TestHistoryInlineManualAtRow34(t *testing.T) {
 		}
 		v.Frame()
 		check()
-		if v.HasText("正在转写…") || rect("重新转写 ▾") != action || ctx.Err() == nil {
+		if v.HasText("正在转写…") || rect("重新转写") != action || ctx.Err() == nil {
 			t.Fatal("manual status outlived job")
 		}
 	}
@@ -225,7 +225,7 @@ func TestHistorySiblingActionsWhileBusy(t *testing.T) {
 	v := ui.NewTester(func(c *ui.Context) {
 		historyEntryCard(c, appAppearance(false, 0), nil, historyPanelActions{
 			CopyText: func(id string) bool { copied = id; return true }, PlayRecording: func(id string) { played = id },
-			Retranscribe: func(id string, _ ui.Rect) { started = id },
+			Retranscribe: func(id string, _, _ string) { started = id },
 		}, historyPanelEntry{ID: "other", RecordingAvailable: true, Text: "draft"}, true, false)
 	}, 900, 300)
 	for _, label := range []string{"复制文字", "播放录音", "配置转写引擎"} {

@@ -3,71 +3,146 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/applespeech"
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/dictationhistory"
+	"mimac.local/mimac/internal/voicetools"
 )
 
 // Only the main thread owns this state. The store queue and recognizer receive
 // immutable snapshots and a cancelable context, never a list index or widget.
 type recordedHistoryState struct {
-	recordedProviders   []recordedProvider
-	discoverRecorded    func(context.Context) []recordedProvider
-	discoveryCancel     context.CancelFunc
-	discoveryID         uint64
-	manualID            uint64
-	manual              *manualHistoryJob
-	recordedWorkers     int
-	recordedQuitPending bool
+	recordedProviders        []recordedProvider
+	resolveRecorded          func(context.Context, recordedProvider) (recordedProvider, error)
+	recordedCloudChoices     []recordedProvider
+	recordedLocalChoices     []recordedProvider
+	recordedLocalSequence    uint64
+	recordedLocalLoaded      bool
+	recordedLocalBusy        bool
+	recordedAppleBusy        bool
+	recordedStatus           string
+	recordedCloudUnavailable bool
+	recordedDeferred         bool
+	discoveryID              uint64
+	manualID                 uint64
+	manual                   *manualHistoryJob
+	recordedWorkers          int
+	recordedQuitPending      bool
 }
 
 type manualHistoryJob struct {
-	id       uint64
-	recordID string
-	local    bool
-	ctx      context.Context
-	cancel   context.CancelFunc
+	id        uint64
+	recordID  string
+	local     bool
+	kind, key string
+	ctx       context.Context
+	cancel    context.CancelFunc
 }
 
-func (s *shell) recordedDiscovery() func(context.Context) []recordedProvider {
-	if s.discoverRecorded != nil {
-		return s.discoverRecorded
-	}
-	return discoverRecordedProviders
-}
-
+// Start missing metadata only when a recording is available. The settings
+// worker owns cloud readiness. Local manifests and Apple inventory complete
+// independently, and neither worker opens a recognizer.
 func (s *shell) refreshRecordedProviders() {
 	if s.closing || s.recordedQuitPending || s.page != pageHistory || s.window == nil {
 		return
 	}
-	if s.discoveryCancel != nil {
-		s.discoveryCancel()
+	if !slices.ContainsFunc(s.historyRows, historyPanelEntry.permitsRetranscription) {
+		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.discoveryCancel = cancel
-	s.discoveryID++
-	id, discover := s.discoveryID, s.recordedDiscovery()
-	s.recordedWorkers++
-	go func() {
-		providers := discover(ctx)
-		for i := range providers {
-			providers[i].recognize = nil
+	s.loadCloudProviderStatuses()
+	s.prepareRecordedChoices(refreshAppleSpeechLocaleInventory, mygo.RunOnMain)
+}
+
+func (s *shell) prepareRecordedChoices(refreshApple func(context.Context) error, post func(func())) {
+	var models []voicetools.ModelChoice
+	var seq uint64
+	local := s.voiceToolByID(localASRToolID)
+	if local != nil {
+		seq = local.sequence
+		models = local.snapshot.Models
+	}
+	if s.recordedLocalSequence != seq {
+		s.recordedLocalLoaded = false
+		s.recordedLocalChoices = nil
+		s.recordedLocalSequence = seq
+	}
+	if !s.recordedLocalLoaded && !s.recordedLocalBusy {
+		if models != nil && !slices.ContainsFunc(models, func(m voicetools.ModelChoice) bool { return m.Ready && !m.NeedsManifest }) {
+			s.recordedLocalLoaded = true
+		} else {
+			s.recordedLocalBusy = true
+			s.recordedWorkers++
+			models = slices.Clone(models)
+			root, _ := localASRSettingsRoot(local)
+			go func() {
+				list := recordedLocalProviders(context.Background(), root, models)
+				post(func() {
+					defer s.recordedWorkerDone()
+					s.recordedLocalBusy = false
+					if seq != s.recordedLocalSequence {
+						s.refreshRecordedProviders()
+						return
+					}
+					s.recordedLocalLoaded = true
+					s.recordedLocalChoices = list
+					s.publishRecordedProviders()
+				})
+			}()
 		}
-		mygo.RunOnMain(func() {
-			defer s.recordedWorkerDone()
-			defer cancel()
-			if ctx.Err() != nil || id != s.discoveryID {
-				return
+	}
+	if _, err := appleSpeechSupportedLocales(); errors.Is(err, errAppleSpeechLocalesPending) && !s.recordedAppleBusy {
+		s.recordedAppleBusy = true
+		s.recordedWorkers++
+		go func() {
+			_ = refreshApple(context.Background())
+			post(func() {
+				defer s.recordedWorkerDone()
+				s.recordedAppleBusy = false
+				s.publishRecordedProviders()
+			})
+		}()
+	}
+	s.publishRecordedProviders()
+}
+
+func (s *shell) publishRecordedProviders() {
+	if s.page != pageHistory || s.closing || s.recordedQuitPending {
+		return
+	}
+	// Keep the active row's button slot stable while slow sources finish.
+	if s.manual != nil {
+		s.recordedDeferred = true
+		return
+	}
+	list := slices.Clone(s.recordedLocalChoices)
+	locales, err := appleSpeechSupportedLocales()
+	if err == nil {
+		var locale string
+		if locale, err = selectedAppleSpeechRouteLocale(); err == nil {
+			if p, ok := recordedAppleChoice(locale, locales); ok {
+				list = append(list, p)
 			}
-			s.discoveryCancel = nil
-			s.recordedProviders = providers
-			if s.window != nil {
-				s.window.Invalidate()
-			}
-		})
-	}()
+		}
+	}
+	if s.cloudProviderStatusesLoaded {
+		list = append(list, s.recordedCloudChoices...)
+	}
+	s.recordedProviders = list
+	switch {
+	case s.recordedLocalBusy || s.recordedAppleBusy || !s.cloudProviderStatusesLoaded || s.cloudProviderStatusesBusy || errors.Is(err, errAppleSpeechLocalesPending):
+		s.recordedStatus = "正在检查其他引擎…"
+	case s.recordedCloudUnavailable || err != nil && !errors.Is(err, applespeech.ErrUnsupported):
+		s.recordedStatus = "部分引擎状态暂时不可用"
+	default:
+		s.recordedStatus = ""
+	}
+	if s.window != nil {
+		s.window.Invalidate()
+	}
 }
 
 func (s *shell) recordedWorkerDone() {
@@ -79,10 +154,9 @@ func (s *shell) recordedWorkerDone() {
 }
 
 func (s *shell) stopRecordedHistory() {
-	if s.discoveryCancel != nil {
-		s.discoveryCancel()
-		s.discoveryCancel = nil
-	}
+	s.discoveryID++
+	s.recordedDeferred = false
+	s.recordedStatus = ""
 	s.recordedProviders = nil
 	if s.historyCancel != nil {
 		s.historyCancel()
@@ -95,6 +169,10 @@ func (s *shell) cancelManualHistory() {
 		job.cancel()
 		s.manual = nil
 		s.historyTranscribing = false
+		if s.recordedDeferred {
+			s.recordedDeferred = false
+			s.publishRecordedProviders()
+		}
 	}
 }
 
@@ -122,11 +200,14 @@ func (s *shell) startManualHistory(id, key, generation string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), manualRecordedTimeout)
 	s.manualID++
-	job := &manualHistoryJob{id: s.manualID, recordID: id, local: selected.kind == "local", ctx: ctx, cancel: cancel}
+	job := &manualHistoryJob{id: s.manualID, recordID: id, local: selected.kind == "local", kind: selected.kind, key: selected.key, ctx: ctx, cancel: cancel}
 	s.manual = job
 	s.historyTranscribing = true
 	s.setHistoryError("")
-	gate, discover, post := s.dictationRecoveryGate(), s.recordedDiscovery(), s.audioPost
+	gate, resolve, post := s.dictationRecoveryGate(), s.resolveRecorded, s.audioPost
+	if resolve == nil {
+		resolve = resolveRecordedProvider
+	}
 	if post == nil {
 		post = mygo.RunOnMain
 	}
@@ -149,8 +230,18 @@ func (s *shell) startManualHistory(id, key, generation string) {
 		}
 		// Revalidate after waiting for the recorded-PCM gate. A menu or
 		// queued recovery may have outlived the provider's configuration.
+		choice := selected
+		var replacement []recordedProvider
 		selected.recognize = func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
-			p, err := matchRecordedProvider(discover(ctx), key, generation)
+			p, err := resolve(ctx, choice)
+			if err == nil && (p.key != key || p.generation != generation || p.recognize == nil) {
+				if choice.kind == "local" && p.key == key && p.kind == choice.kind && p.recognize != nil {
+					// The selected manifest already supplied fresh metadata.
+					p.recognize = nil
+					replacement = []recordedProvider{p}
+				}
+				err = errProviderChanged
+			}
 			if err != nil {
 				return dictationFinal{}, err
 			}
@@ -174,6 +265,9 @@ func (s *shell) startManualHistory(id, key, generation string) {
 			post(func() {
 				if s.manual != job || err != nil || ctx.Err() != nil {
 					defer s.recordedWorkerDone()
+					if s.manual == job && job.local && ctx.Err() == nil && errors.Is(err, errProviderChanged) {
+						s.recordedLocalChoices = replaceRecordedChoice(s.recordedLocalChoices, key, replacement)
+					}
 					s.finishManualHistory(job, historyPanelEntry{}, errors.Join(err, ctx.Err()))
 					return
 				}
@@ -220,6 +314,16 @@ func (s *shell) finishManualHistory(job *manualHistoryJob, row historyPanelEntry
 		s.setHistoryError("")
 	case errors.Is(err, errProviderChanged):
 		s.setHistoryError("引擎配置已更新，请重新选择。")
+		switch job.kind {
+		case "local":
+			s.publishRecordedProviders()
+			return
+		case recordedCloudKind:
+			if s.window != nil {
+				s.refreshCloudProviderStatuses(job.key)
+			}
+			return
+		}
 		s.refreshRecordedProviders()
 	case errors.Is(err, dictationhistory.ErrTranscriptConflict):
 		s.setHistoryError("记录已更改，未替换文字。")

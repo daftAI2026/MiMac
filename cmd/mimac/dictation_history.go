@@ -433,6 +433,9 @@ func (s *shell) historyMutationFinished(store *dictationhistory.Store, id string
 			}
 		} else {
 			s.mergeHistoryRow(row)
+			if row.RecordingAvailable {
+				s.refreshRecordedProviders()
+			}
 		}
 		s.window.Invalidate()
 	})
@@ -550,7 +553,6 @@ func historyToolDisplayName(r dictationhistory.Record) string {
 }
 
 func (s *shell) refreshHistoryPanel() {
-	s.refreshRecordedProviders()
 	s.readHistoryPage(nil)
 }
 
@@ -590,6 +592,7 @@ func (s *shell) readHistoryPage(before *dictationhistory.Cursor) {
 				s.historyRows = append(s.historyRows, rows...)
 			}
 			s.historyNext = next
+			s.refreshRecordedProviders()
 			if s.historyError == "暂时无法读取听写记录" {
 				s.historyError = ""
 			}
@@ -677,7 +680,14 @@ func (s *shell) historyPanelActions() historyPanelActions {
 				s.historyMutationFinished(store, id, true, err)
 			})
 		},
-		Providers: s.recordedProviders, Discovering: s.discoveryCancel != nil, Retranscribe: s.chooseHistoryProvider,
+		Providers: s.recordedProviders, ProviderStatus: s.recordedStatus, Retranscribe: s.confirmHistoryProvider,
+		Configure: func() { s.navigate(pagePlugins) },
+		MenuIndicator: func(dark bool) *ui.Bitmap {
+			if s.window == nil {
+				return nil
+			}
+			return s.systemSymbol("chevron.up.chevron.down", dark, accessoryIconSize)
+		},
 		RetryRetained: func() { s.retryRetainedDictation(transcribeAppleFallback, mygo.RunOnMain) },
 	}
 }

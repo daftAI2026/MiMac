@@ -10,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/applespeech"
 	"mimac.local/mimac/internal/adapters/localasr"
+	"mimac.local/mimac/internal/voicetools"
 )
 
 const localRecordedMaxSamples = 120 * localasr.SampleRate
@@ -98,58 +100,113 @@ func (c recordedCapability) checkPCM(mode recordedMode, samples []int16) error {
 	return nil
 }
 
-func recordedLocalProviders(ctx context.Context, root, resources string) []recordedProvider {
-	// ErrChoose and a broken selected model do not invalidate other entries.
-	catalog, _ := localasr.Inspect(ctx, root)
+func recordedLocalChoice(plugin *localasr.Plugin) recordedProvider {
+	data, _ := json.Marshal(plugin.Manifest)
+	return recordedProvider{
+		key: "localasr/" + plugin.ID, name: plugin.DisplayName, kind: "local",
+		generation:         fmt.Sprintf("%x", sha256.Sum256(data)),
+		recordedCapability: recordedCapability{protocol: localPCM, modes: manualMode, maxSamples: localRecordedMaxSamples},
+	}
+}
+
+func recordedLocalProviders(ctx context.Context, root string, models []voicetools.ModelChoice) []recordedProvider {
+	if root == "" {
+		return nil
+	}
+	// An inactive tool may have no catalog yet. Only inspect installed
+	// directories, never the selected model, recommendations or runtime.
+	if models == nil {
+		entries, _ := os.ReadDir(root)
+		for _, entry := range entries {
+			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+				models = append(models, voicetools.ModelChoice{ID: entry.Name(), Ready: true})
+			}
+		}
+	}
 	var out []recordedProvider
-	for _, model := range catalog.Models {
-		if !model.Ready || model.NeedsManifest || ctx.Err() != nil {
+	for _, model := range models {
+		if ctx.Err() != nil {
+			break
+		}
+		if !model.Ready || model.NeedsManifest {
 			continue
 		}
-		plugin, err := localasr.InspectModel(ctx, root, model.ID)
-		if err != nil {
-			continue
+		if plugin, err := localasr.ReadModelManifest(ctx, root, model.ID); err == nil {
+			out = append(out, recordedLocalChoice(plugin))
 		}
-		data, err := json.Marshal(plugin.Manifest)
-		if err != nil {
-			continue
-		}
-		out = append(out, recordedProvider{key: "localasr/" + model.ID, name: plugin.DisplayName, kind: "local", generation: fmt.Sprintf("%x", sha256.Sum256(data)), recordedCapability: recordedCapability{protocol: localPCM, modes: manualMode, maxSamples: localRecordedMaxSamples},
-			recognize: func(ctx context.Context, _ int, samples []int16) (dictationFinal, error) {
-				return hostOffline.recorded(ctx, resources, plugin, samples)
-			}})
 	}
 	return out
 }
 
-func discoverRecordedProviders(ctx context.Context) []recordedProvider {
+func recordedAppleChoice(locale string, locales []applespeech.Locale) (recordedProvider, bool) {
+	for _, candidate := range locales {
+		if candidate.Identifier == locale && candidate.Installed {
+			return recordedProvider{
+				key: appleSpeechToolID, name: appleFallbackRecognizerName + "（" + locale + "）", kind: "apple", generation: locale,
+				recordedCapability: recordedCapability{protocol: localPCM, modes: manualMode | fallbackMode, maxSamples: interruptedTranscriptionMaxSamples},
+			}, true
+		}
+	}
+	return recordedProvider{}, false
+}
+
+// Called after acquiring the PCM gate, for exactly the destination shown.
+func resolveRecordedProvider(ctx context.Context, selected recordedProvider) (recordedProvider, error) {
+	if err := ctx.Err(); err != nil {
+		return recordedProvider{}, err
+	}
+	if selected.kind == recordedCloudKind {
+		return resolveRecordedCloud(selected)
+	}
 	resources, err := mygo.App.Path(mygo.PathResources)
-	var out []recordedProvider
-	if err == nil {
-		root := os.Getenv("MIMAC_LOCAL_ASR_DIR")
-		if root == "" {
-			root, _ = hostDataPath("asr-plugins")
+	if err != nil {
+		return recordedProvider{}, err
+	}
+	switch selected.kind {
+	case "local":
+		id := strings.TrimPrefix(selected.key, "localasr/")
+		root, err := localASRSettingsRoot(nil)
+		if err != nil {
+			return recordedProvider{}, err
 		}
-		out = recordedLocalProviders(ctx, root, resources)
+		plugin, err := localasr.ReadModelManifest(ctx, root, id)
+		if err != nil {
+			return recordedProvider{}, errProviderChanged
+		}
+		p := recordedLocalChoice(plugin)
+		p.recognize = func(ctx context.Context, _ int, samples []int16) (dictationFinal, error) {
+			// OpenVerified re-reads this manifest and checks asset hashes.
+			return hostOffline.recorded(ctx, resources, plugin, samples)
+		}
+		return p, nil
+	case "apple":
+		locale, err := selectedAppleSpeechRouteLocale()
+		if err != nil || locale != selected.generation {
+			return recordedProvider{}, errProviderChanged
+		}
 		library := filepath.Join(resources, "libMiMacSpeech.dylib")
-		if locale, err := selectedAppleSpeechRouteLocale(); err == nil && ctx.Err() == nil {
-			locales, _ := applespeech.SupportedLocales(library)
-			for _, candidate := range locales {
-				if candidate.Identifier == locale && candidate.Installed {
-					out = append(out, recordedProvider{key: appleSpeechToolID, name: appleFallbackRecognizerName + "（" + locale + "）", kind: "apple", generation: locale, recordedCapability: recordedCapability{protocol: localPCM, modes: manualMode | fallbackMode, maxSamples: interruptedTranscriptionMaxSamples},
-						recognize: func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
-							text, err := transcribeInterruptedLocally(ctx, library, locale, rate, samples)
-							return dictationFinal{text: text}, err
-						}})
-					break
-				}
+		// The existing opener checks SupportedLocales and Installed just
+		// before opening this exact locale with installation disabled.
+		selected.recognize = func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
+			text, err := transcribeInterruptedLocally(ctx, library, locale, rate, samples)
+			if errors.Is(err, applespeech.ErrAssetsUnavailable) || errors.Is(err, applespeech.ErrInvalidLocale) {
+				appleSpeechLocaleCache.Delete(library)
+				return dictationFinal{}, errProviderChanged
 			}
+			return dictationFinal{text: text}, err
+		}
+		return selected, nil
+	}
+	return recordedProvider{}, errProviderChanged
+}
+
+func replaceRecordedChoice(list []recordedProvider, key string, replacement []recordedProvider) []recordedProvider {
+	for i, p := range list {
+		if p.key == key {
+			return slices.Replace(list, i, i+1, replacement...)
 		}
 	}
-	if ctx.Err() == nil {
-		out = append(out, recordedCloudProviders()...)
-	}
-	return out
+	return list
 }
 
 func matchRecordedProvider(list []recordedProvider, key, generation string) (recordedProvider, error) {

@@ -197,18 +197,23 @@ func inspectRecommendedModel(ctx context.Context, root string, recommendation Re
 		choice.DisplayName = manifest.DisplayName
 		choice.Imported = true
 	}
-	files := slices.Clone(manifest.ModelFiles)
-	for _, expected := range recommendation.Files {
-		if !slices.ContainsFunc(files, func(file ModelFile) bool { return filepath.Base(file.Path) == expected.Path }) {
-			files = append(files, expected)
-		}
-	}
+	files := manifest.catalogFiles(recommendation)
 	choice.Installed, err = modelFilesPresent(ctx, directory, files)
 	if err != nil {
 		return choice, err
 	}
 	choice.Ready = choice.Installed
 	return choice, nil
+}
+
+func (manifest *Plugin) catalogFiles(recommendation Recommendation) []ModelFile {
+	files := slices.Clone(manifest.ModelFiles)
+	for _, expected := range recommendation.Files {
+		if !slices.ContainsFunc(files, func(file ModelFile) bool { return filepath.Base(file.Path) == expected.Path }) {
+			files = append(files, expected)
+		}
+	}
+	return files
 }
 
 func modelFilesPresent(ctx context.Context, directory string, files []ModelFile) (bool, error) {
@@ -244,6 +249,31 @@ func load(ctx context.Context, path string) (*Plugin, error) {
 	}
 	if err := p.checkAssets(ctx); err != nil {
 		return nil, err
+	}
+	return p, nil
+}
+
+// ReadModelManifest checks menu metadata and file presence without hashing
+// model contents. Runtime.OpenVerified still validates assets at admission.
+func ReadModelManifest(ctx context.Context, root, id string) (*Plugin, error) {
+	if !pluginID.MatchString(id) {
+		return nil, ErrManifest
+	}
+	dir := filepath.Join(root, id)
+	p, err := readManifest(ctx, filepath.Join(dir, "plugin.json"))
+	if err != nil {
+		return nil, err
+	}
+	files := p.ModelFiles
+	if pinned, ok := p.catalogEntry(); ok {
+		files = p.catalogFiles(pinned)
+	}
+	present, err := modelFilesPresent(ctx, dir, files)
+	if err != nil {
+		return nil, err
+	}
+	if !present {
+		return nil, ErrAssets
 	}
 	return p, nil
 }

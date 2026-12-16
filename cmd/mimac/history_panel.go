@@ -83,15 +83,17 @@ type historyPanelSnapshot struct {
 }
 
 type historyPanelActions struct {
-	Snapshot      func() historyPanelSnapshot
-	OpenSettings  func()
-	CopyText      func(string) bool
-	PlayRecording func(string)
-	DeleteEntry   func(string)
-	Providers     []recordedProvider
-	Discovering   bool
-	Retranscribe  func(string, ui.Rect)
-	RetryRetained func()
+	Snapshot       func() historyPanelSnapshot
+	OpenSettings   func()
+	CopyText       func(string) bool
+	PlayRecording  func(string)
+	DeleteEntry    func(string)
+	Providers      []recordedProvider
+	ProviderStatus string
+	Retranscribe   func(string, string, string)
+	Configure      func()
+	MenuIndicator  func(bool) *ui.Bitmap
+	RetryRetained  func()
 }
 
 const historyPageSize = 30
@@ -234,26 +236,7 @@ func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actio
 			}
 		}
 		if entry.permitsRetranscription() && actions.Retranscribe != nil {
-			disabled := busy || actions.Discovering
-			providers, err := entry.providersForRecording(actions.Providers)
-			label := historyActionLabel(entry.RecordingIncomplete, providers, actions.Discovering)
-			if err != nil && !actions.Discovering {
-				label, disabled = recordingIssue(err), true
-			}
-			const progress = "正在转写…"
-			width := func(text string) float32 {
-				w, _ := c.MeasureText(0, ui.Span{Text: text, Font: a.theme.Font, Size: a.fonts.body})
-				return w + 2*(spaceMD+lineWidth)
-			}
-			slot := max(width(label), width(progress))
-			if entry.transcribing {
-				label, disabled = progress, true
-			}
-			button := appButton(c, a, label, disabled).Width(slot).Justify(ui.Center)
-			if button.Clicked() && !disabled {
-				actions.Retranscribe(entry.ID, button.Bounds())
-				c.Invalidate()
-			}
+			historyRetranscribeButton(c, a, actions, entry, busy)
 		}
 	}
 	if actions.DeleteEntry != nil {
@@ -286,67 +269,88 @@ func confirmDeleteHistoryEntry(window *mygo.Window, entry historyPanelEntry, del
 	}()
 }
 
-func historyActionLabel(fragment bool, providers []recordedProvider, loading bool) string {
-	if loading {
-		return "正在检查引擎…"
-	}
+func historyActionLabel(fragment bool, providers []recordedProvider, pending bool) string {
 	action := "重新转写"
 	if fragment {
 		action = "转写片段"
 	}
-	switch len(providers) {
-	case 0:
-		return "配置转写引擎"
-	case 1:
-		p := providers[0]
-		if p.kind == "cloud" {
-			if !fragment {
-				action = "转写"
-			}
-			return "发送至" + p.name + action
-		}
-		return "用 " + p.name + action
-	default:
-		return action + " ▾"
+	if pending || len(providers) > 1 {
+		return action
 	}
+	if len(providers) == 0 {
+		return "配置转写引擎"
+	}
+	p := providers[0]
+	if p.kind == recordedCloudKind {
+		if !fragment {
+			action = "转写"
+		}
+		return "发送至" + p.name + action
+	}
+	return "用 " + p.name + action
 }
 
-func (s *shell) chooseHistoryProvider(id string, bounds ui.Rect) {
-	if s.historyTranscribing || s.discoveryCancel != nil {
+func historyRetranscribeButton(c *ui.Context, a appearance, actions historyPanelActions, entry historyPanelEntry, busy bool) {
+	providers, err := entry.providersForRecording(actions.Providers)
+	incomplete := actions.ProviderStatus != ""
+	label := historyActionLabel(entry.RecordingIncomplete, providers, incomplete)
+	if err != nil && !incomplete {
+		label, busy = recordingIssue(err), true
+	}
+	const progress = "正在转写…"
+	width := func(text string) float32 {
+		w, _ := c.MeasureText(0, ui.Span{Text: text, Font: a.theme.Font, Size: a.fonts.body})
+		return w + 2*(spaceMD+lineWidth)
+	}
+	menu := len(providers) > 1 || incomplete
+	slot := max(width(label), width(progress))
+	if menu {
+		slot = max(slot, appMenuButtonWidth(c, a, label))
+	}
+	if entry.transcribing {
+		appButton(c, a, progress, true).Width(slot).Justify(ui.Center)
 		return
 	}
-	var row historyPanelEntry
-	for _, entry := range s.historyRows {
-		if entry.ID == id {
-			row = entry
-			break
+	// A menu can stay open while inventory or row contents change. Match
+	// the original destination and generation, never the item's position.
+	actionID := "history-action-" + entry.ID + "/" + strconv.FormatUint(entry.revision, 10)
+	if menu {
+		var indicator *ui.Bitmap
+		if actions.MenuIndicator != nil {
+			indicator = actions.MenuIndicator(a.theme.Dark)
 		}
-	}
-	if !row.permitsRetranscription() {
-		return
-	}
-	providers, err := row.providersForRecording(s.recordedProviders)
-	if err != nil {
-		s.setHistoryError(recordingIssue(err))
-		return
-	}
-	switch len(providers) {
-	case 0:
-		s.navigate(pagePlugins)
-	case 1:
-		p := providers[0]
-		s.confirmHistoryProvider(id, p.key, p.generation)
-	default:
-		var items []*mygo.MenuItem
-		for _, p := range providers {
-			key, generation := p.key, p.generation
-			label := p.name
-			if p.kind == "cloud" {
-				label = "发送至" + p.name + "转写"
+		appMenuButton(c.Key(actionID), a, label, busy, indicator, func(m *ui.Menu) {
+			for _, p := range providers {
+				title := p.name
+				if p.kind == recordedCloudKind {
+					title = historyActionLabel(entry.RecordingIncomplete, []recordedProvider{p}, false)
+				}
+				if m.Item(title).ID(p.key+"/"+p.generation).Chosen() && !busy {
+					actions.Retranscribe(entry.ID, p.key, p.generation)
+				}
 			}
-			items = append(items, &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { s.confirmHistoryProvider(id, key, generation) }})
+			if incomplete {
+				m.Item(actions.ProviderStatus).Disabled(true)
+				if len(providers) == 0 && m.Item("管理转写引擎").Chosen() && !busy && actions.Configure != nil {
+					actions.Configure()
+				}
+			}
+		}).Width(slot)
+		return
+	}
+	// Do not reinterpret a press on a menu or a different single action.
+	actionID += "/" + label
+	if len(providers) == 1 {
+		actionID += "/" + providers[0].key + "/" + providers[0].generation
+	}
+	if appButton(c.Key(actionID), a, label, busy).Width(slot).Justify(ui.Center).Clicked() && !busy {
+		if len(providers) == 1 {
+			p := providers[0]
+			actions.Retranscribe(entry.ID, p.key, p.generation)
+		} else if actions.Configure != nil {
+			actions.Configure()
 		}
-		s.popupMenu(mygo.NewMenu(items), bounds)
+		c.Invalidate()
 	}
 }
 

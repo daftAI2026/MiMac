@@ -11,7 +11,6 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/volcasr"
@@ -237,41 +236,7 @@ func (s cloudSpeechSettings) fallbackSelectionForDictation(dir string, sampleRat
 // configuredFallbackProviders lists concrete cloud destinations only when
 // both their settings and the matching credential are readable.
 func (s cloudSpeechSettings) configuredFallbackProviders(dir string, batchStore, seedStore secretstore.Store) []speechProvider {
-	providers := make([]speechProvider, 0, len(speechProviders))
-	if seedStore != nil {
-		selection, err := s.selection(dir, seedProvider)
-		if err == nil {
-			if _, err := readVolcASRCredentials(seedStore, selection.seed); err == nil {
-				providers = append(providers, seedProvider)
-			}
-		}
-	}
-	if batchStore == nil {
-		return providers
-	}
-	for _, provider := range speechProviders {
-		if provider == seedProvider {
-			continue
-		}
-		if provider == customProvider {
-			if _, ok := s.Batch[provider.key]; !ok {
-				legacy, err := readOpenAISpeechConfig(filepath.Join(dir, openAISpeechSettingsFilename))
-				if err != nil || batchSpeechProvider(legacy) != customProvider {
-					continue
-				}
-			}
-		}
-		selection, err := s.selection(dir, provider)
-		if err != nil {
-			continue
-		}
-		key, err := batchStore.Get(openAISpeechAccount(selection.batch))
-		if err != nil || strings.TrimSpace(key) == "" || !openaispeech.ValidAPIKey(key) {
-			continue
-		}
-		providers = append(providers, provider)
-	}
-	return providers
+	return cloudInventory(dir, s, batchStore, seedStore).configured
 }
 
 // setCloudSpeechFallbackProvider keeps the cloud-speech.json contract while

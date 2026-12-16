@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -73,152 +74,231 @@ func recordedCloudCapability(sel cloudSpeechSelection) recordedCapability {
 	return c
 }
 
-// recordedCloudProviders returns provider snapshots for the active profile.
-// Its closures retain only provider configuration and secret-store handles;
-// credentials are re-read immediately before recognition.
+// The settings worker publishes both views from the same credential reads.
+// Only names, capabilities and generation digests leave the worker.
+type cloudProviderInventory struct {
+	unavailable bool
+	configured  []speechProvider
+	recorded    []recordedProvider
+}
+
 func recordedCloudProviders() []recordedProvider {
 	path, err := hostDataPath(cloudSpeechSettingsFilename)
 	if err != nil {
 		return nil
 	}
-	settings, err := loadCloudSpeechSettings(path)
-	if err != nil {
-		return nil
-	}
-	batchStore, _ := openAISpeechSecretStore()
-	seedStore, _ := volcASRSecretStore()
-	return recordedCloudProvidersWithStores(filepath.Dir(path), settings, batchStore, seedStore)
+	return configuredCloudSpeechProviders(path, "").recorded
 }
 
-func recordedCloudProvidersWithStores(dir string, settings cloudSpeechSettings, batchStore, seedStore secretstore.Store) []recordedProvider {
-	configured := settings.configuredFallbackProviders(dir, batchStore, seedStore)
-	providers := make([]recordedProvider, 0, len(configured))
-	for _, provider := range configured {
+// Deduplicate endpoint and legacy Seed probes within a single operation.
+// Admission always starts fresh. Menu metadata never retains this store.
+type credentialReads struct {
+	secretstore.Store
+	values      map[string]credentialRead
+	unavailable *bool
+}
+
+type credentialRead struct {
+	value string
+	err   error
+}
+
+func (s credentialReads) Get(account string) (string, error) {
+	if result, ok := s.values[account]; ok {
+		return result.value, result.err
+	}
+	value, err := s.Store.Get(account)
+	if s.unavailable != nil && err != nil && !errors.Is(err, secretstore.ErrNotFound) {
+		*s.unavailable = true
+	}
+	s.values[account] = credentialRead{value, err}
+	return value, err
+}
+
+func cloudInventory(dir string, settings cloudSpeechSettings, batchStore, seedStore secretstore.Store) cloudProviderInventory {
+	return cloudInventoryFor(dir, settings, batchStore, seedStore, "")
+}
+
+// A generation mismatch refreshes only the affected account. An empty
+// key is the shared settings catalog's initial inventory.
+func cloudInventoryFor(dir string, settings cloudSpeechSettings, batchStore, seedStore secretstore.Store, only string) cloudProviderInventory {
+	var out cloudProviderInventory
+	if seedStore != nil && (only == "" || only == seedProvider.key) {
+		store := credentialReads{seedStore, make(map[string]credentialRead), &out.unavailable}
+		cfg, err := settings.seedConfigWithStore(dir, func() (secretstore.Store, error) { return store, nil })
+		if err == nil {
+			creds, err := readVolcASRCredentials(store, cfg)
+			if err == nil {
+				credential, _ := volcASRCredentialValue(cfg.AuthMode, creds)
+				out.add(cloudSpeechSelection{provider: seedProvider, seed: cfg}, credential)
+			}
+		}
+	}
+	if batchStore == nil {
+		return out
+	}
+	store := credentialReads{batchStore, make(map[string]credentialRead), &out.unavailable}
+	for _, provider := range speechProviders {
+		if provider == seedProvider || only != "" && provider.key != only {
+			continue
+		}
+		if provider == customProvider {
+			if _, ok := settings.Batch[provider.key]; !ok {
+				legacy, err := readOpenAISpeechConfig(filepath.Join(dir, openAISpeechSettingsFilename))
+				if err != nil || batchSpeechProvider(legacy) != customProvider {
+					continue
+				}
+			}
+		}
 		selection, err := settings.selection(dir, provider)
 		if err != nil {
 			continue
 		}
-		capability := recordedCloudCapability(selection)
-		if capability.modes == 0 {
-			continue
+		key, err := store.Get(openAISpeechAccount(selection.batch))
+		if err == nil && key != "" && openaispeech.ValidAPIKey(key) {
+			out.add(selection, key)
 		}
-		if provider == seedProvider {
-			if seedStore == nil {
-				continue
-			}
-			configBytes, err := json.Marshal(selection.seed)
-			if err != nil {
-				continue
-			}
-			credential, err := seedStore.Get(volcASRAccount(selection.seed))
-			if err != nil {
-				continue
-			}
-			if _, err := readVolcASRCredentials(seedStore, selection.seed); err != nil {
-				continue
-			}
-			generation := recordedCloudGeneration(seedProvider.key, configBytes, credential)
-			checkedStore := &recordedCloudSecretStore{
-				base: seedStore, dir: dir, providerKey: seedProvider.key,
-				account: volcASRAccount(selection.seed), generation: generation,
-			}
-			providers = append(providers, recordedProvider{
-				key: seedProvider.key, name: seedProvider.name, kind: recordedCloudKind,
-				generation:         generation,
-				recordedCapability: capability,
-				recognize: func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
-					return transcribeRecordedSeed(ctx, rate, samples, selection, checkedStore)
-				},
-			})
-			continue
-		}
-		if batchStore == nil {
-			continue
-		}
-		config := selection.batch
-		config.APIKey = ""
-		config.UseForDictationFallback = false
-		configBytes, err := json.Marshal(config)
-		if err != nil {
-			continue
-		}
-		credential, err := batchStore.Get(openAISpeechAccount(selection.batch))
-		if err != nil || strings.TrimSpace(credential) == "" || !openaispeech.ValidAPIKey(credential) {
-			continue
-		}
-
-		generation := recordedCloudGeneration(provider.key, configBytes, credential)
-		checkedStore := &recordedCloudSecretStore{
-			base: batchStore, dir: dir, providerKey: provider.key,
-			account: openAISpeechAccount(selection.batch), generation: generation,
-		}
-		providers = append(providers, recordedProvider{
-			key: provider.key, name: provider.name, kind: recordedCloudKind,
-			generation:         generation,
-			recordedCapability: capability,
-			recognize: func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
-				if rate != openaispeech.SampleRate {
-					return dictationFinal{}, openaispeech.ErrInvalidConfig
-				}
-				return transcribeWithOpenAISpeech(ctx, checkedStore, selection, samples)
-			},
-		})
 	}
-	return providers
+	return out
 }
 
-type recordedCloudSecretStore struct {
-	base        secretstore.Store
-	dir         string
-	providerKey string
-	account     string
-	generation  string
+func (out *cloudProviderInventory) add(selection cloudSpeechSelection, credential string) {
+	provider := selection.provider
+	out.configured = append(out.configured, provider)
+	capability := recordedCloudCapability(selection)
+	config, err := recordedSelectionBytes(selection)
+	if err != nil || capability.modes == 0 {
+		return
+	}
+	out.recorded = append(out.recorded, recordedProvider{
+		key: provider.key, name: provider.name, kind: recordedCloudKind,
+		generation:         recordedCloudGeneration(provider.key, config, credential),
+		recordedCapability: capability,
+	})
 }
 
-func (s *recordedCloudSecretStore) Get(account string) (string, error) {
-	if s == nil || s.base == nil || account != s.account {
-		return "", secretstore.ErrNotFound
-	}
-	credential, err := s.base.Get(account)
-	if err != nil {
-		return "", err
-	}
-	config, err := recordedCloudConfigBytes(s.dir, s.providerKey)
-	if err != nil || recordedCloudGeneration(s.providerKey, config, credential) != s.generation {
-		return "", errRecordedCloudDestinationChanged
-	}
-	return credential, nil
-}
-
-func (*recordedCloudSecretStore) Set(string, string) error { return errRecordedCloudDestinationChanged }
-func (*recordedCloudSecretStore) Delete(string) error      { return errRecordedCloudDestinationChanged }
-
-func recordedCloudConfigBytes(dir, key string) ([]byte, error) {
-	settings, err := loadCloudSpeechSettings(filepath.Join(dir, cloudSpeechSettingsFilename))
-	if err != nil {
-		return nil, err
-	}
-	var provider speechProvider
-	for _, candidate := range speechProviders {
-		if candidate.key == key {
-			provider = candidate
-			break
-		}
-	}
-	if provider == (speechProvider{}) {
-		return nil, openaispeech.ErrInvalidConfig
-	}
-	selection, err := settings.selection(dir, provider)
-	if err != nil {
-		return nil, err
-	}
-	if provider == seedProvider {
+func recordedSelectionBytes(selection cloudSpeechSelection) ([]byte, error) {
+	if selection.provider == seedProvider {
 		return json.Marshal(selection.seed)
 	}
 	selection.batch.APIKey = ""
 	selection.batch.UseForDictationFallback = false
 	return json.Marshal(selection.batch)
 }
+
+func resolveRecordedCloud(selected recordedProvider) (recordedProvider, error) {
+	path, err := hostDataPath(cloudSpeechSettingsFilename)
+	if err != nil {
+		return recordedProvider{}, err
+	}
+	var store secretstore.Store
+	if selected.key == seedProvider.key {
+		store, err = volcASRSecretStore()
+	} else {
+		store, err = openAISpeechSecretStore()
+	}
+	if err != nil {
+		return recordedProvider{}, err
+	}
+	selected.recognize = recordedCloudRecognizer(path, selected, store)
+	return selected, nil
+}
+
+func recordedCloudRecognizer(path string, selected recordedProvider, store secretstore.Store) dictationFallbackRecognizer {
+	return func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
+		if rate != openaispeech.SampleRate {
+			return dictationFinal{}, openaispeech.ErrInvalidConfig
+		}
+		if err := ctx.Err(); err != nil {
+			return dictationFinal{}, err
+		}
+		// A keychain-only legacy Seed configuration selects its auth mode
+		// by reading the same account the recognizer will request.
+		fresh := store
+		if selected.key == seedProvider.key {
+			fresh = credentialReads{Store: store, values: make(map[string]credentialRead)}
+		}
+		selection, err := recordedCloudSelection(path, selected.key, fresh)
+		if err != nil || recordedCloudCapability(selection) != selected.recordedCapability {
+			return dictationFinal{}, errProviderChanged
+		}
+		checked := &recordedCloudSecretStore{base: fresh, path: path, selection: selection, generation: selected.generation}
+		var final dictationFinal
+		if selection.provider == seedProvider {
+			final, err = transcribeRecordedSeed(ctx, rate, samples, selection, checked)
+		} else {
+			final, err = transcribeWithOpenAISpeech(ctx, checked, selection, samples)
+		}
+		if checked.changed {
+			return dictationFinal{}, errProviderChanged
+		}
+		return final, err
+	}
+}
+
+func recordedCloudSelection(path, key string, store secretstore.Store) (cloudSpeechSelection, error) {
+	settings, err := loadCloudSpeechSettings(path)
+	if err != nil {
+		return cloudSpeechSelection{}, err
+	}
+	dir := filepath.Dir(path)
+	if key == seedProvider.key {
+		cfg, err := settings.seedConfigWithStore(dir, func() (secretstore.Store, error) { return store, nil })
+		return cloudSpeechSelection{provider: seedProvider, seed: cfg}, err
+	}
+	provider, ok := speechProviderByKey(key)
+	if !ok {
+		return cloudSpeechSelection{}, openaispeech.ErrInvalidConfig
+	}
+	return settings.selection(dir, provider)
+}
+
+type recordedCloudSecretStore struct {
+	base       secretstore.Store
+	path       string
+	selection  cloudSpeechSelection
+	generation string
+	changed    bool
+}
+
+// Bind the recognizer's one credential read to both the configuration it
+// will use and the current destination. Missing custom keys must also fail
+// closed, even though live custom endpoints allow anonymous requests.
+func (s *recordedCloudSecretStore) Get(account string) (string, error) {
+	if s == nil || s.base == nil {
+		return "", errRecordedCloudDestinationChanged
+	}
+	s.changed = true
+	want := openAISpeechAccount(s.selection.batch)
+	if s.selection.provider == seedProvider {
+		want = volcASRAccount(s.selection.seed)
+	}
+	if account != want {
+		return "", errRecordedCloudDestinationChanged
+	}
+	credential, err := s.base.Get(account)
+	if err != nil || credential == "" {
+		return "", errRecordedCloudDestinationChanged
+	}
+	key := s.selection.provider.key
+	config, err := recordedSelectionBytes(s.selection)
+	if err != nil || recordedCloudGeneration(key, config, credential) != s.generation {
+		return "", errRecordedCloudDestinationChanged
+	}
+	current, err := recordedCloudSelection(s.path, key, s.base)
+	if err != nil {
+		return "", errRecordedCloudDestinationChanged
+	}
+	latest, err := recordedSelectionBytes(current)
+	if err != nil || !bytes.Equal(config, latest) {
+		return "", errRecordedCloudDestinationChanged
+	}
+	s.changed = false
+	return credential, nil
+}
+
+func (*recordedCloudSecretStore) Set(string, string) error { return errRecordedCloudDestinationChanged }
+func (*recordedCloudSecretStore) Delete(string) error      { return errRecordedCloudDestinationChanged }
 
 func recordedCloudGeneration(key string, config []byte, credential string) string {
 	digest := sha256.New()

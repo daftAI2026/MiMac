@@ -79,30 +79,30 @@ func TestConfiguredRecordedCloudProvidersUseExactCredentialsAndDigest(t *testing
 	}}
 	batchStore := speechTestSecrets{openAISpeechAccount(qwen): "qwen-secret"}
 	seedStore := speechTestSecrets{volcASRAccount(seed): "seed-secret"}
-	providers := recordedCloudProvidersWithStores(dir, settings, batchStore, seedStore)
+	providers := cloudInventory(dir, settings, batchStore, seedStore).recorded
 	if len(providers) != 2 || providers[0].key != seedProvider.key || providers[1].key != qwenProvider.key {
 		t.Fatalf("recorded providers = %+v", providers)
 	}
 	for _, provider := range providers {
-		if provider.kind != "cloud" || provider.generation == "" || strings.Contains(provider.generation, "secret") || provider.recognize == nil {
+		if provider.kind != "cloud" || provider.generation == "" || strings.Contains(provider.generation, "secret") || provider.recognize != nil {
 			t.Fatalf("provider exposed or omitted its metadata: %+v", provider)
 		}
 	}
 	changedBatch := speechTestSecrets{openAISpeechAccount(qwen): "rotated-secret"}
-	rotated := recordedCloudProvidersWithStores(dir, settings, changedBatch, seedStore)
+	rotated := cloudInventory(dir, settings, changedBatch, seedStore).recorded
 	if providers[1].generation == rotated[1].generation {
 		t.Fatal("batch credential rotation did not change its generation digest")
 	}
 	changedSeed := speechTestSecrets{volcASRAccount(seed): "rotated-secret"}
-	rotated = recordedCloudProvidersWithStores(dir, settings, batchStore, changedSeed)
+	rotated = cloudInventory(dir, settings, batchStore, changedSeed).recorded
 	if providers[0].generation == rotated[0].generation {
 		t.Fatal("Seed credential rotation did not change its generation digest")
 	}
-	withoutSeed := recordedCloudProvidersWithStores(dir, settings, batchStore, speechTestSecrets{})
+	withoutSeed := cloudInventory(dir, settings, batchStore, speechTestSecrets{}).recorded
 	if len(withoutSeed) != 1 || withoutSeed[0].key != qwenProvider.key {
 		t.Fatalf("provider without Seed credentials remained listed: %+v", withoutSeed)
 	}
-	withoutBatch := recordedCloudProvidersWithStores(dir, settings, speechTestSecrets{}, seedStore)
+	withoutBatch := cloudInventory(dir, settings, speechTestSecrets{}, seedStore).recorded
 	if len(withoutBatch) != 1 || withoutBatch[0].key != seedProvider.key {
 		t.Fatalf("provider without batch credentials remained listed: %+v", withoutBatch)
 	}
@@ -117,25 +117,27 @@ func TestRecordedCloudRecognitionRejectsCredentialsChangedAfterDiscovery(t *test
 	}
 	account := openAISpeechAccount(config)
 	store := speechTestSecrets{account: "discovered-key"}
-	providers := recordedCloudProvidersWithStores(dir, settings, store, nil)
+	providers := cloudInventory(dir, settings, store, nil).recorded
 	if len(providers) != 1 {
 		t.Fatalf("configured providers = %+v", providers)
 	}
+	recognize := recordedCloudRecognizer(filepath.Join(dir, cloudSpeechSettingsFilename), providers[0], store)
 	store[account] = "rotated-after-discovery"
-	_, err := providers[0].recognize(t.Context(), openaispeech.SampleRate, []int16{1, 2, 3})
+	_, err := recognize(t.Context(), openaispeech.SampleRate, []int16{1, 2, 3})
 	if err == nil || strings.Contains(err.Error(), "rotated-after-discovery") {
 		t.Fatalf("stale provider recognition = %v", err)
 	}
 
 	store[account] = "discovered-key"
-	providers = recordedCloudProvidersWithStores(dir, settings, store, nil)
+	providers = cloudInventory(dir, settings, store, nil).recorded
+	recognize = recordedCloudRecognizer(filepath.Join(dir, cloudSpeechSettingsFilename), providers[0], store)
 	changed := config
 	changed.BaseURL = "https://changed.example.test/v1"
 	if err := (cloudSpeechSettings{Provider: qwenProvider.key, Batch: map[string]openaispeech.Config{qwenProvider.key: changed}}).
 		save(filepath.Join(dir, cloudSpeechSettingsFilename)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := providers[0].recognize(t.Context(), openaispeech.SampleRate, []int16{1, 2, 3}); err == nil {
+	if _, err := recognize(t.Context(), openaispeech.SampleRate, []int16{1, 2, 3}); err == nil {
 		t.Fatal("provider recognition used a destination changed after discovery")
 	}
 }

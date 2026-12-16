@@ -115,12 +115,12 @@ func TestHistoryManualCommitsOnlyCurrentJob(t *testing.T) {
 				return dictationFinal{text: "新版"}, nil
 			}}
 			s.recordedProviders = []recordedProvider{p}
-			s.discoverRecorded = func(context.Context) []recordedProvider {
+			s.resolveRecorded = func(context.Context, recordedProvider) (recordedProvider, error) {
 				q := p
 				if outcome == "generation" {
 					q.generation = "v2"
 				}
-				return []recordedProvider{q}
+				return q, nil
 			}
 			s.startManualHistory("one", p.key, p.generation)
 			runHistoryJobForTest(t, s.historyJobs, store)
@@ -189,11 +189,15 @@ func TestHistoryRecordedLocalNoRouteAndMultipleModels(t *testing.T) {
 	if err := os.WriteFile(path, []byte("first"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	providers := recordedLocalProviders(t.Context(), root, t.TempDir())
+	t.Setenv("MIMAC_LOCAL_ASR_DIR", root)
+	providers := recordedLocalProviders(t.Context(), root, nil)
 	if len(providers) != 2 || providers[1].key != "localasr/second" || providers[1].maxSamples != 120*16000 {
 		t.Fatalf("providers %+v", providers)
 	}
-	p := providers[1]
+	p, err := resolveRecordedProvider(t.Context(), providers[1])
+	if err != nil {
+		t.Fatal(err)
+	}
 	final, err := p.recognize(t.Context(), 16000, []int16{1, 2})
 	if err != nil || final.text != "回环结果" {
 		t.Fatal(err, final.text)
@@ -242,10 +246,10 @@ func TestHistoryActionLabels(t *testing.T) {
 		providers []recordedProvider
 		want      string
 	}{
-		{nil, "配置转写引擎"}, {[]recordedProvider{local}, "用 模型一重新转写"}, {[]recordedProvider{cloud}, "发送至云端二转写"}, {[]recordedProvider{local, cloud}, "重新转写 ▾"},
+		{nil, "配置转写引擎"}, {[]recordedProvider{local}, "用 模型一重新转写"}, {[]recordedProvider{cloud}, "发送至云端二转写"}, {[]recordedProvider{local, cloud}, "重新转写"},
 	} {
 		v := ui.NewTester(func(c *ui.Context) {
-			historyEntryCard(c, appAppearance(false, 0), nil, historyPanelActions{Providers: tc.providers, Retranscribe: func(string, ui.Rect) {}}, historyPanelEntry{ID: "test", RecordingAvailable: true, Text: "已识别"}, false, false)
+			historyEntryCard(c, appAppearance(false, 0), nil, historyPanelActions{Providers: tc.providers, Retranscribe: func(string, string, string) {}}, historyPanelEntry{ID: "test", RecordingAvailable: true, Text: "已识别"}, false, false)
 		}, 700, 300)
 		if !v.HasText(tc.want) {
 			t.Error(v.Texts())
@@ -274,7 +278,7 @@ func TestHistoryCanceledResultCannotClearNewBusy(t *testing.T) {
 		return dictationFinal{text: "迟到"}, nil
 	}}
 	s.recordedProviders = []recordedProvider{p}
-	s.discoverRecorded = func(context.Context) []recordedProvider { return []recordedProvider{p} }
+	s.resolveRecorded = func(context.Context, recordedProvider) (recordedProvider, error) { return p, nil }
 	s.startManualHistory(r.ID, p.key, p.generation)
 	runHistoryJobForTest(t, s.historyJobs, store)
 	<-entered
@@ -374,14 +378,14 @@ func TestHistoryMenuChecksOnlySnapshotThenChecksGateAgain(t *testing.T) {
 	}
 	posts := make(chan func(), 1)
 	s.audioPost = func(f func()) { posts <- f }
-	s.discoverRecorded = func(context.Context) []recordedProvider {
+	s.resolveRecorded = func(context.Context, recordedProvider) (recordedProvider, error) {
 		p := providers[0]
 		p.maxSamples = 159
 		p.recognize = func(context.Context, int, []int16) (dictationFinal, error) {
 			t.Error("sent after gate")
 			return dictationFinal{}, nil
 		}
-		return []recordedProvider{p}
+		return p, nil
 	}
 	if err := v.Click("发送至Groq转写"); err != nil {
 		t.Fatal(err)

@@ -13,7 +13,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/localasr"
-	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/platform/secretstore"
 	"mimac.local/mimac/internal/voicetools"
 )
@@ -234,7 +233,11 @@ func (s *shell) currentCloudFallbackProvider() string {
 }
 
 func (s *shell) loadCloudProviderStatuses() {
-	if s.cloudProviderStatusesLoaded || s.cloudProviderStatusesBusy {
+	s.refreshCloudProviderStatuses("")
+}
+
+func (s *shell) refreshCloudProviderStatuses(only string) {
+	if s.cloudProviderStatusesBusy || only == "" && s.cloudProviderStatusesLoaded {
 		return
 	}
 	path, err := hostDataPath(cloudSpeechSettingsFilename)
@@ -242,16 +245,28 @@ func (s *shell) loadCloudProviderStatuses() {
 		s.cloudProviderStatuses = map[string]bool{}
 		s.cloudProviderChoices = nil
 		s.cloudSpeechConfiguredChoices = nil
+		s.recordedCloudChoices = nil
+		s.recordedCloudUnavailable = true
 		s.cloudProviderStatusesLoaded = true
 		return
 	}
 	s.cloudProviderStatusesBusy = true
 	s.cloudProviderStatusSequence++
 	sequence := s.cloudProviderStatusSequence
+	var previous cloudProviderInventory
+	if only != "" {
+		previous = cloudProviderInventory{configured: slices.Clone(s.cloudSpeechConfiguredChoices), recorded: slices.Clone(s.recordedCloudChoices), unavailable: s.recordedCloudUnavailable}
+		s.recordedCloudChoices = replaceRecordedChoice(s.recordedCloudChoices, only, nil)
+		s.publishRecordedProviders()
+	}
 	go func() {
 		statuses := make(map[string]bool, len(speechProviders))
 		choices := make(map[string]string, len(speechProviders))
-		configuredChoices := configuredCloudSpeechProviders(path)
+		inventory := configuredCloudSpeechProviders(path, only)
+		if only != "" {
+			inventory = previous.replacing(only, inventory)
+		}
+		configuredChoices := inventory.configured
 		for _, provider := range configuredChoices {
 			vendor := provider.vendor()
 			statuses[vendor.key] = true
@@ -266,21 +281,43 @@ func (s *shell) loadCloudProviderStatuses() {
 			s.cloudProviderStatuses = statuses
 			s.cloudProviderChoices = choices
 			s.cloudSpeechConfiguredChoices = configuredChoices
+			s.recordedCloudChoices = inventory.recorded
+			s.recordedCloudUnavailable = inventory.unavailable
 			s.cloudProviderStatusesBusy = false
 			s.cloudProviderStatusesLoaded = true
+			s.publishRecordedProviders()
 			s.invalidateDeviceView()
 		})
 	}()
 }
 
-func configuredCloudSpeechProviders(path string) []speechProvider {
+func (previous cloudProviderInventory) replacing(key string, fresh cloudProviderInventory) cloudProviderInventory {
+	// Only previously listed services can be chosen. Keep every other
+	// destination in place, including providers sharing a vendor.
+	if len(fresh.configured) == 0 {
+		previous.configured = slices.DeleteFunc(previous.configured, func(p speechProvider) bool { return p.key == key })
+	}
+	previous.recorded = replaceRecordedChoice(previous.recorded, key, fresh.recorded)
+	previous.unavailable = previous.unavailable || fresh.unavailable
+	return previous
+}
+
+func configuredCloudSpeechProviders(path, only string) cloudProviderInventory {
 	settings, err := loadCloudSpeechSettings(path)
 	if err != nil {
-		return nil
+		return cloudProviderInventory{unavailable: true}
 	}
-	seedStore, _ := volcASRSecretStore()
-	batchStore, _ := openAISpeechSecretStore()
-	return configuredCloudSpeechProvidersForSettings(path, settings, seedStore, batchStore)
+	var seedStore, batchStore secretstore.Store
+	var seedErr, batchErr error
+	if only == "" || only == seedProvider.key {
+		seedStore, seedErr = volcASRSecretStore()
+	}
+	if only != seedProvider.key {
+		batchStore, batchErr = openAISpeechSecretStore()
+	}
+	inventory := cloudInventoryFor(filepath.Dir(path), settings, batchStore, seedStore, only)
+	inventory.unavailable = inventory.unavailable || seedErr != nil || batchErr != nil
+	return inventory
 }
 
 func configuredCloudSpeechProvidersUsingStores(path string, seedStore, batchStore secretstore.Store) []speechProvider {
@@ -288,40 +325,7 @@ func configuredCloudSpeechProvidersUsingStores(path string, seedStore, batchStor
 	if err != nil {
 		return nil
 	}
-	return configuredCloudSpeechProvidersForSettings(path, settings, seedStore, batchStore)
-}
-
-func configuredCloudSpeechProvidersForSettings(path string, settings cloudSpeechSettings, seedStore, batchStore secretstore.Store) []speechProvider {
-	providers := make([]speechProvider, 0, len(speechProviders))
-	for _, provider := range speechProviders {
-		if provider == seedProvider {
-			if seedStore == nil {
-				continue
-			}
-			config, configErr := settings.seedConfig(filepath.Dir(path))
-			if configErr != nil {
-				continue
-			}
-			value, getErr := seedStore.Get(volcASRAccount(config))
-			if getErr == nil && strings.TrimSpace(value) != "" {
-				providers = append(providers, provider)
-			}
-			continue
-		}
-		if batchStore == nil {
-			continue
-		}
-		config, configErr := settings.batchConfig(filepath.Dir(path), provider)
-		if configErr != nil {
-			continue
-		}
-		key, getErr := batchStore.Get(openAISpeechAccount(config))
-		key = strings.TrimSpace(key)
-		if getErr == nil && key != "" && openaispeech.ValidAPIKey(key) {
-			providers = append(providers, provider)
-		}
-	}
-	return providers
+	return settings.configuredFallbackProviders(filepath.Dir(path), batchStore, seedStore)
 }
 
 func (s *shell) selectCloudSpeechProvider(provider speechProvider) error {
