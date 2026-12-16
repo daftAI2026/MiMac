@@ -10,7 +10,7 @@ import verify_app_bundle as bundle_check
 
 class FrameExportContract(unittest.TestCase):
     def verify_fixture(self, with_frame, development=False, bundle_id="dev.mimac.app", with_input=True,
-                       missing_export=None, overrides=None):
+                       missing_export=None, overrides=None, arch="arm64"):
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory) / "MiMac.app"
             contents = app / "Contents"
@@ -40,16 +40,26 @@ class FrameExportContract(unittest.TestCase):
                     result += "00000008 T _mimac_siri_glass_update\n"
                 return result
 
+            inspected = []
+
             def command(arguments, **_):
                 if arguments[0] == "/usr/bin/lipo":
                     self.assertTrue(Path(arguments[1]).is_file())
-                    self.assertEqual(arguments[2:], ["-verify_arch", "arm64"])
+                    inspected.append(str(Path(arguments[1]).relative_to(contents)))
+                    native = {"arm64": "arm64", "amd64": "x86_64"}[arch]
+                    self.assertEqual(arguments[2:], ["-verify_arch", native])
 
             with patch.object(bundle_check.subprocess, "run", side_effect=command), patch.object(bundle_check.subprocess, "check_output", side_effect=exports):
-                return bundle_check.verify(app, "arm64", require_siri=True, development=development)
+                result = bundle_check.verify(app, arch, require_siri=True, development=development)
+            self.assertCountEqual(inspected, list(result["sha256"]))
+            return result
 
     def test_identity_must_match_requested_lane(self):
-        self.assertIsNotNone(self.verify_fixture(True, development=True, bundle_id="dev.mimac.app.dev"))
+        for arch in ("arm64", "amd64"):
+            for dev in (False, True):
+                bundle_id = "dev.mimac.app.dev" if dev else "dev.mimac.app"
+                with self.subTest(arch=arch, development=dev):
+                    self.verify_fixture(True, development=dev, bundle_id=bundle_id, arch=arch)
         with self.assertRaisesRegex(ValueError, "expected MiMac bundle identifier"):
             self.verify_fixture(True, development=False, bundle_id="dev.mimac.app.dev")
         with self.assertRaisesRegex(ValueError, "expected MiMac bundle identifier"):
