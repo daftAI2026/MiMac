@@ -153,9 +153,18 @@ python3 script/verify_browser_text_output.py --direct-workflow --electron "$ELEC
 
 首句分别按 1 秒和 9 秒回放。测试只在专用 Go 测试二进制中启动 MyGo 主循环。用合成设备按键、16 kHz PCM 和本机 HTTP 回环应答，经过宿主按键入口、Core、音频运行时、定稿、主线程结算、实际写入和独立历史目录。核对每个样本、每句一次识别请求、相同会话令牌、定稿时的目标与相邻字段、历史和输入源。失焦时停止。密码框必须零发送。网页未向 AX 报告只读时，最多一次未确认事件，原文不得变化，定稿应可取回。分别记录首次结果和后续独立运行。无 `--direct-workflow` 的兼容测试专验文字适配器、剪贴板还原和错误分支。另用真实遥控器与所选识别器验证现场。
 
+用 `python3 script/verify_browser_text_output.py --expect-unsupported` 单独验证浏览器关闭渲染器辅助功能时的拒绝路径。先从网页确认焦点和原值，再核对普通输入框、多行框、可编辑区域及密码框都没有发送事件，目标和相邻字段保持原值。可用的 AX 文本标记仍需在正常矩阵中验证。
+
 ### Verify the ordinary-launch audio route
 
 A session driven by an explicit backend argument verifies only that diagnostic launch. Check the ordinary launch with the same packaged identity, current tool, and installed audio endpoint before a Beta handoff. With a missing backend sidecar, a verified compatibility endpoint and a supported current tool select the existing route automatically. A saved or one-run empty value preserves shortcut-only mode. The independent restart verifier needs the expected automatic route for the fixed test machine. Confirm real source, target consumption and text in the live acceptance flow.
+
+固定 Dev 用单独的回执和全新目录验证五次启动。脚本按当前工作树校验 App、原生库和回执，在结果目录下创建独立配置，逐次核对实际配置路径、后端、宿主退出及映射监听状态。Dev 隔离启动时缺省后端为空。日用配置和安装包的自动选路另验。
+
+```sh
+python3 script/verify_audio_backend_restart.py --bundle "$DEV_APP" \
+  --fixed-dev-receipt "$DEV_RECEIPT" --result-dir "$NEW_RESULT_DIR"
+```
 
 微信切框复验全程使用同一输入法和两个自有输入框。在已经收音时点入第二框，持续送入已知音频，直到遥控器松键和源 EOF。合成按键按同一设备路径投递，输入法快捷键的按下与释放跟随产品实际发出的按键事件。即使实际读端提前退出，保持测试音源并收集产品恢复回执。分开记录正常提交和恢复补写的次数，核对最终字段、另一框的原文及下一按。另覆盖松键后收尾才发现停读，以及完整正常提交后接收端回到空闲。
 

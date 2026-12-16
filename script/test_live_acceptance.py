@@ -335,11 +335,23 @@ class AcceptanceTests(unittest.TestCase):
             ax.assert_called_once_with("probe", 42, "snapshot", timeout=8)
 
     def test_quit_marker_prevents_a_second_signal_after_interruption(self):
-        with tempfile.TemporaryDirectory() as directory, patch("live_acceptance.os.kill") as kill:
-            live_acceptance.request_quit_once(directory, 11)
-            self.assertEqual(live_acceptance.read(Path(directory) / "quit-request.json")["pid"], 11)
-            live_acceptance.request_quit_once(directory, 11)
-            kill.assert_called_once_with(11, signal.SIGTERM)
+        # The signal may have been consumed even if the caller never saw a return.
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted), tempfile.TemporaryDirectory() as directory:
+                marker = Path(directory) / "quit-request.json"
+
+                def signal_after_marker(pid, sig):
+                    self.assertEqual(live_acceptance.read(marker)["pid"], pid)
+                    if interrupted:
+                        raise InterruptedError
+
+                with patch("live_acceptance.os.kill", side_effect=signal_after_marker) as kill:
+                    with self.assertRaises(InterruptedError) if interrupted else contextlib.nullcontext():
+                        live_acceptance.request_quit_once(directory, 11)
+                    for retry in (11, 12, 11):
+                        live_acceptance.request_quit_once(directory, retry)
+                    kill.assert_called_once_with(11, signal.SIGTERM)
+                    self.assertEqual(live_acceptance.read(marker)["pid"], 11)
 
     def test_finish_uses_one_cleanup_owner(self):
         state = {"run": "/owned/run", "status": "READY", "app_pid": 11, "app_executable": "/app/MiMac", "probe": "/probe"}
