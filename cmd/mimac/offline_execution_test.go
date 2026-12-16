@@ -75,3 +75,46 @@ func TestOfflineExecutionWarmupAndCanceledWaiter(t *testing.T) {
 	}
 	live.release()
 }
+
+func TestOfflineExecutionRetireBlocksReplacementUntilManualClose(t *testing.T) {
+	var a offlineExecution
+	r := localasr.NewRuntime(t.TempDir(), nil)
+	if !a.attach(r) {
+		t.Fatal("attach")
+	}
+	l, err := a.acquire(t.Context(), offlineManual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired := make(chan struct{})
+	go func() { a.retire(r); close(retired) }()
+	select {
+	case <-l.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("manual not canceled")
+	}
+	if _, err := a.acquire(t.Context(), offlineLive); !errors.Is(err, errOfflineBusy) {
+		t.Fatalf("retiring runtime reused: %v", err)
+	}
+	select {
+	case <-retired:
+		t.Fatal("retired before manual closed")
+	default:
+	}
+	l.release()
+	select {
+	case <-retired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("did not join manual")
+	}
+	next := localasr.NewRuntime(t.TempDir(), nil)
+	if !a.attach(next) {
+		t.Fatal("route not retired")
+	}
+	defer a.retire(next)
+	live, err := a.acquire(t.Context(), offlineLive)
+	if err != nil || live.runtime != next {
+		t.Fatal(err)
+	}
+	live.release()
+}

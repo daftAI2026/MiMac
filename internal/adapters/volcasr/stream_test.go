@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
+	"mimac.local/mimac/internal/adapters/audiooutput"
 )
 
 func serverFrame(header byte, prefix int32, payload []byte, compressed bool) []byte {
@@ -342,4 +343,87 @@ func TestStreamCancelsWhileWaitingForAcknowledgement(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("initialization connection remained open")
 	}
+}
+
+func TestStreamBackpressureCanBeCancelledAgainstLocalWebSocket(t *testing.T) {
+	started := make(chan struct{})
+	serverClosed := make(chan struct{})
+	cfg := mockStream(t, func(ws *websocket.Conn) {
+		defer close(serverClosed)
+		if _, ok := readClientFrame(t, ws, 0x11, 1); !ok {
+			return
+		}
+		if err := websocket.Message.Send(ws, serverFrame(0x91, 1, []byte(`{}`), true)); err != nil {
+			t.Error(err)
+			return
+		}
+		close(started)
+		var ignored []byte
+		_ = websocket.Message.Receive(ws, &ignored)
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sink, err := Open(ctx, cfg, Credentials{AppID: "test-app", AccessToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("mock WebSocket did not acknowledge startup")
+	}
+	block := make([]int16, samplesPerFrame)
+	backpressured := false
+	for range 5000 {
+		err := sink.TryWrite(block)
+		if errors.Is(err, audiooutput.ErrBackpressure) {
+			backpressured = true
+			break
+		}
+		if err != nil {
+			t.Fatalf("write before queue saturation: %v", err)
+		}
+	}
+	if !backpressured {
+		t.Fatal("local WebSocket did not fill the bounded audio queue")
+	}
+	cancel()
+	if err := sink.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-serverClosed:
+	case <-time.After(time.Second):
+		t.Fatal("cancelled queue left the local WebSocket active")
+	}
+}
+
+func TestCloseZerosQueuedRecordedPCM(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	audio := make(chan []int16, 1)
+	queued := []int16{17, -21, 325}
+	audio <- queued
+	close(audio)
+	done, writerDone, socketDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	close(done)
+	close(writerDone)
+	close(socketDone)
+	sink := &Sink{
+		ctx: ctx, cancel: cancel, audio: audio, done: done,
+		writerDone: writerDone, socketDone: socketDone, sealed: true,
+	}
+	if err := sink.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(int16Bytes(queued), make([]byte, len(queued)*2)) {
+		t.Fatalf("queued PCM remained in memory after close: %v", queued)
+	}
+}
+
+func int16Bytes(samples []int16) []byte {
+	data := make([]byte, len(samples)*2)
+	for i, sample := range samples {
+		binary.LittleEndian.PutUint16(data[i*2:], uint16(sample))
+	}
+	return data
 }

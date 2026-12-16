@@ -55,13 +55,14 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 	if a.theme.Dark {
 		lineOpacity = settingsHeaderLineDark
 	}
+	fallbackProviders, selectedFallbackProvider := s.nativeFallbackProviderState()
 	return nativeprefs.State{
 		Page:  page,
 		Login: p.loginEnabled, Dock: p.value.ShowInDock, VoicePresentation: presentationIndex,
 		HasEnabledExternalIME:      s.hasEnabledExternalIME(),
 		AutomaticDictationFallback: !p.value.DisableDictationFallback,
-		FallbackProviders:          s.configuredFallbackProviderOptions(),
-		SelectedFallbackProvider:   s.selectedFallbackProvider(),
+		FallbackProviders:          fallbackProviders,
+		SelectedFallbackProvider:   selectedFallbackProvider,
 		CanFollowVoiceTool:         canFollowVoiceToolPrompt(tool),
 		ShowLiveText:               p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
 		OnlyShowMiMacVoicePrompt: p.value.OnlyShowMiMacVoicePrompt,
@@ -92,29 +93,27 @@ func (s *shell) hasEnabledExternalIME() bool {
 }
 
 func (s *shell) configuredFallbackProviderOptions() []nativeprefs.FallbackProviderOption {
-	path, err := hostDataPath(cloudSpeechSettingsFilename)
-	if err != nil {
-		return nil
-	}
-	settings, err := loadCloudSpeechSettings(path)
-	if err != nil {
-		return nil
-	}
-	store, err := openAISpeechSecretStore()
-	if err != nil {
-		return nil
-	}
-	providers := settings.configuredFallbackProviders(filepath.Dir(path), store)
+	providers := recordedCloudProviders()
+	return nativeFallbackProviderOptions(providers)
+}
+
+func (s *shell) nativeFallbackProviderState() ([]nativeprefs.FallbackProviderOption, string) {
+	providers := recordedCloudProviders()
+	return nativeFallbackProviderOptions(providers), s.selectedFallbackProviderFrom(providers)
+}
+
+func nativeFallbackProviderOptions(providers []recordedProvider) []nativeprefs.FallbackProviderOption {
 	options := make([]nativeprefs.FallbackProviderOption, 0, len(providers))
 	for _, provider := range providers {
-		options = append(options, nativeprefs.FallbackProviderOption{
-			Key: provider.key, Label: provider.name,
-		})
+		if provider.kind != recordedCloudKind || provider.key == "" || provider.name == "" {
+			continue
+		}
+		options = append(options, nativeprefs.FallbackProviderOption{Key: provider.key, Label: provider.name})
 	}
 	return options
 }
 
-func (s *shell) selectedFallbackProvider() string {
+func (s *shell) selectedFallbackProviderFrom(providers []recordedProvider) string {
 	path, err := hostDataPath(cloudSpeechSettingsFilename)
 	if err != nil {
 		return ""
@@ -124,10 +123,14 @@ func (s *shell) selectedFallbackProvider() string {
 		return ""
 	}
 	selection, ok := settings.fallbackSelection(filepath.Dir(path))
-	if !ok {
-		return ""
+	if ok {
+		for _, provider := range providers {
+			if provider.key == selection.provider.key {
+				return provider.key
+			}
+		}
 	}
-	return selection.provider.key
+	return appleSpeechToolID
 }
 
 func (s *shell) voicePromptToolNames() string {
@@ -304,12 +307,12 @@ func (s *shell) syncPreferencesForm() {
 				return
 			}
 			options := s.configuredFallbackProviderOptions()
-			key := ""
+			if index > len(options) || !s.preferencesForm.MatchesFallbackProviders(options) {
+				s.syncPreferencesForm()
+				return
+			}
+			key := appleSpeechToolID
 			if index > 0 {
-				if index > len(options) || !s.preferencesForm.MatchesFallbackProviders(options) {
-					s.syncPreferencesForm()
-					return
-				}
 				key = options[index-1].Key
 			}
 			path, err := hostDataPath(cloudSpeechSettingsFilename)

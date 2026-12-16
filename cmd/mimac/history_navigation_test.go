@@ -125,10 +125,10 @@ func TestHistoryShowsInterruptedRecordingAsAFragment(t *testing.T) {
 	entry := historyRow(dictationhistory.Record{ID: "partial", HasAudio: true, AudioIncomplete: true})
 	v := ui.NewTester(func(c *ui.Context) {
 		historyEntryCard(c, appAppearance(false, 0), nil, historyPanelActions{
-			PlayRecording: func(string) {}, Retranscribe: func(string) {},
+			PlayRecording: func(string) {}, Providers: []recordedProvider{{name: "Apple 本机"}}, Retranscribe: func(string, ui.Rect) {},
 		}, entry, false, false)
 	}, 900, 400)
-	if !v.HasText("播放片段") || !v.HasText("收音中断，已保留录音片段") || v.HasText("用 Apple 转写") {
+	if !v.HasText("播放片段") || !v.HasText("收音中断，已保留录音片段") || !v.HasText("用 Apple 本机转写片段") {
 		t.Fatalf("incomplete recording actions or status: %v", v.Texts())
 	}
 }

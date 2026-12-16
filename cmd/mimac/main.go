@@ -476,8 +476,17 @@ func main() {
 	})
 	// A settings window is disposable; closing it must leave the menu bar host running.
 	mygo.App.OnWindowAllClosed(func() {})
+	stopPressure := hostOffline.watchPressure()
+	defer stopPressure()
 	mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
 		s.stopAutomaticDictationFallback()
+		hostOffline.cancelBackground()
+		s.stopRecordedHistory()
+		if s.recordedWorkers > 0 {
+			event.PreventDefault()
+			s.recordedQuitPending = true
+			return
+		}
 		if s.deferInstallQuit(event.PreventDefault) {
 			return
 		}
@@ -502,9 +511,6 @@ func main() {
 		s.battery.clear()
 		s.stopHistoryPlayback()
 		s.stopHistoryObservation()
-		if s.historyCancel != nil {
-			s.historyCancel()
-		}
 		if s.historyJobs != nil {
 			s.historyJobs.close()
 		}

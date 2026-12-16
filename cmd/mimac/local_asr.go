@@ -15,7 +15,6 @@ import (
 	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
-
 	"mimac.local/mimac/internal/voicetools"
 )
 

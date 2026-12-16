@@ -690,7 +690,7 @@ func TestConfiguredCloudSpeechFallbackProvidersRequireConfigAndCredential(t *tes
 		openAISpeechAccount(groq):     "   ",
 	}
 
-	got := settings.configuredFallbackProviders(dir, secrets)
+	got := settings.configuredFallbackProviders(dir, secrets, nil)
 	want := []speechProvider{qwenProvider, deepgramProvider}
 	if !slices.Equal(got, want) {
 		t.Fatalf("configured fallback providers = %v, want %v", got, want)
@@ -791,7 +791,7 @@ func TestCloudFallbackConsentUsesSavedChoiceAndExactDestination(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			draft := cloudSpeechSettings{Batch: map[string]openaispeech.Config{"custom": tc.draft}}
 			saved := cloudSpeechSettings{Batch: map[string]openaispeech.Config{"custom": tc.saved}}
-			refreshCloudFallbackConsent(draft, saved, tc.changedProvider)
+			refreshCloudFallbackConsent(&draft, saved, tc.changedProvider)
 			if got := draft.Batch["custom"].UseForDictationFallback; got != tc.want {
 				t.Fatalf("cloud fallback consent = %t, want %t", got, tc.want)
 			}

@@ -75,7 +75,7 @@ func interruptedRecoveryEligible(toolID string, left bool, identity editorIdenti
 }
 
 // The recovery action works on the one already retained recording. When a
-// complete history row is available, its existing Apple action remains the entry.
+// complete history row is available, the row offers its own choice of engines.
 func (s *shell) offerInterruptedDictationRetry(p *historyPress, err error) {
 	if s.interruptedDictation != nil {
 		return
@@ -108,12 +108,12 @@ func (s *shell) canRetryRetainedDictation() bool {
 	job, recording := s.interruptedDictation, s.interruptedRecording
 	return job != nil && job.retryAvailable && hasRetainedInterruptedRecording(recording) && job.token == recording.Token &&
 		!slices.ContainsFunc(s.historyRows, func(row historyPanelEntry) bool {
-			return row.ID == job.historyID && row.permitsRetranscription()
+			return row.ID == job.historyID && row.RecordingAvailable && !row.RecordingIncomplete
 		})
 }
 
 func (s *shell) retryRetainedDictation(transcribe dictationFallbackRecognizer, post func(func())) {
-	if s.closing || s.historyTranscribing || !s.canRetryRetainedDictation() {
+	if s.closing || s.recordedQuitPending || s.historyTranscribing || !s.canRetryRetainedDictation() {
 		return
 	}
 	job := s.interruptedDictation
@@ -126,11 +126,13 @@ func (s *shell) retryRetainedDictation(transcribe dictationFallbackRecognizer, p
 	s.historyTranscribing, s.historyCancel = true, cancel
 	s.setHistoryError("")
 	gate := s.dictationRecoveryGate()
+	s.recordedWorkers++
 	go func() {
-		defer cancel()
 		defer clear(audio.samples)
 		final, err := transcribeRecordedDictation(ctx, gate, audio, dictationhistory.TranscriptSourceManual, transcribe)
 		post(func() {
+			defer s.recordedWorkerDone()
+			defer cancel()
 			if s.closing {
 				return
 			}
@@ -140,6 +142,10 @@ func (s *shell) retryRetainedDictation(transcribe dictationFallbackRecognizer, p
 				return
 			}
 			job.cancel = nil
+			if errors.Is(ctx.Err(), context.Canceled) {
+				s.invalidateDeviceView()
+				return
+			}
 			if err != nil || strings.TrimSpace(final.text) == "" {
 				s.setHistoryError(historyRetranscriptionError(err))
 				return

@@ -504,18 +504,17 @@ private struct SettingsForm: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Picker("输入法故障兜底", selection: fallbackProvider) {
-                    Text("关闭").tag(0)
+                    Text("Apple 本机（可用时）").tag(0)
                     ForEach(providers.indices, id: \.self) { index in
                         Text(providers[index].Label).tag(index + 1)
                     }
                 }
                 .pickerStyle(.menu)
-                .disabled(providers.isEmpty)
                 .accessibilityIdentifier("dictation-fallback-provider")
 
                 Text(providers.isEmpty
-                     ? "先在「插件」中配置录后云端 API 后可选。"
-                     : "选择服务即允许在输入法听写失败时发送本轮完整录音。")
+                     ? "Apple 本机在系统语音模型可用时使用。配置并选择云端服务后，输入法失败时会发送本轮完整录音。"
+                     : "另选云端服务后，输入法听写失败时会发送本轮完整录音。")
                     .font(.system(size: state.CaptionSize))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -827,7 +826,7 @@ private final class PreferencesHost {
             toolbarScroll: toolbarScroll, state: state, scrollToPermissions: scrollToPermissions,
             changed: { [weak self] kind, value in
                 guard let self, !self.closed else { return }
-                guard kind != 20 || value == 0 || self.fallbackProviders == providers else { return }
+                guard kind != 20 || self.fallbackProviders == providers else { return }
                 self.callback(self.token, kind, value)
             }
         )

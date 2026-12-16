@@ -1,0 +1,313 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/localasr"
+	"mimac.local/mimac/internal/dictationhistory"
+)
+
+func TestHistoryAllRecordingsPermitManualRetry(t *testing.T) {
+	for _, fragment := range []bool{false, true} {
+		row := historyPanelEntry{Text: "已有正文", RecordingAvailable: true, RecordingIncomplete: fragment}
+		if !row.permitsRetranscription() {
+			t.Errorf("blocked recording fragment=%v", fragment)
+		}
+		row.RecordingAvailable = false
+		if row.permitsRetranscription() {
+			t.Fatal("missing WAV")
+		}
+	}
+}
+
+func TestHistoryRecordedPCMRateAndLimit(t *testing.T) {
+	p := recordedProvider{maxSamples: 4, recognize: func(_ context.Context, rate int, s []int16) (dictationFinal, error) {
+		if rate != 16000 || !slices.Equal(s, []int16{-2, 0, 2, 2}) {
+			t.Errorf("pcm %d %v", rate, s)
+		}
+		return dictationFinal{text: "识别"}, nil
+	}}
+	b := append(make([]byte, pcmWAVHeaderSize), 254, 255, 2, 0)
+	gate := make(chan struct{}, 1)
+	if _, err := transcribeHistoryWAV(t.Context(), gate, 8000, b, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transcribeHistoryWAV(t.Context(), gate, 8000, append(b, 0, 0), p); !errors.Is(err, errRecordingTooLong) {
+		t.Fatal(err)
+	}
+}
+
+func TestHistoryBodySelectionRevision(t *testing.T) {
+	s := &shell{page: pageHistory}
+	body := "中文🙂跨行正文" + " 软换行中文🙂软换行中文🙂软换行中文🙂软换行中文🙂软换行中文🙂软换行中文🙂软换行中文🙂软换行中文🙂"
+	row := historyPanelEntry{ID: "a", Text: body}
+	s.mergeHistoryRow(row)
+	var scroll ui.ScrollState
+	v := ui.NewTester(func(c *ui.Context) { s.historySettings(c, appAppearance(false, 0), &scroll) }, 500, 500)
+	box, ok := v.Find(body)
+	if !ok {
+		t.Fatal(v.Texts())
+	}
+	v.Press(box.X+1, box.Y+5)
+	v.Move(box.X+box.W, box.Y+box.H+40)
+	v.Release(box.X+box.W, box.Y+box.H+40)
+	v.Key(ui.Cmd, ui.KeyC)
+	if v.Clipboard() != body {
+		t.Fatalf("selection %q", v.Clipboard())
+	}
+	v.SetClipboard("untouched")
+	row.Text += "新稿"
+	s.mergeHistoryRow(row)
+	v.Frame()
+	v.Key(ui.Cmd, ui.KeyC)
+	if v.Clipboard() != "untouched" {
+		t.Fatal("stale selection")
+	}
+}
+
+func TestHistoryManualCommitsOnlyCurrentJob(t *testing.T) {
+	for _, outcome := range []string{"success", "cancel", "stale", "generation", "empty", "delete", "failure"} {
+		t.Run(outcome, func(t *testing.T) {
+			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = store.Save(dictationhistory.Record{ID: "one", ToolName: "原始", Transcript: "原稿"}, &dictationhistory.WAV{SampleRate: 8000, Samples: []int16{1, 2}, Incomplete: true}); err != nil {
+				t.Fatal(err)
+			}
+			r, _ := store.Get("one")
+			s := &shell{page: pageHistory}
+			s.historyRows = []historyPanelEntry{historyRow(r)}
+			s.historyJobs = newHistoryJobQueue()
+			tasks := make(chan func(), 10)
+			s.audioPost = func(f func()) { tasks <- f }
+			s.clipboardWrite = func(string) error { t.Fatal("unexpected clipboard"); return nil }
+			p := recordedProvider{kind: "cloud", key: "provider", name: "具体模型", generation: "v1", recognize: func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
+				if outcome == "generation" {
+					t.Error("stale configuration sent audio")
+				}
+				if outcome == "empty" {
+					return dictationFinal{text: "  "}, nil
+				}
+				if outcome == "failure" {
+					return dictationFinal{}, errors.New("failed")
+				}
+				return dictationFinal{text: "新版"}, nil
+			}}
+			s.recordedProviders = []recordedProvider{p}
+			s.discoverRecorded = func(context.Context) []recordedProvider {
+				q := p
+				if outcome == "generation" {
+					q.generation = "v2"
+				}
+				return []recordedProvider{q}
+			}
+			s.startManualHistory("one", p.key, p.generation)
+			runHistoryJobForTest(t, s.historyJobs, store)
+			runHostTask(t, tasks)
+			want := "原稿"
+			if outcome != "generation" && outcome != "empty" && outcome != "failure" {
+				if !s.historyTranscribing {
+					t.Fatal("became idle before store ack")
+				}
+				switch outcome {
+				case "cancel":
+					s.closeHistoryPage()
+				case "delete":
+					s.historyPanelActions().DeleteEntry("one")
+				case "stale":
+					if err = store.UpdateTranscript("one", "更新", dictationhistory.TranscriptSourceProvider); err != nil {
+						t.Fatal(err)
+					}
+					want = "更新"
+				case "success":
+					want = "新版"
+				}
+				runHistoryJobForTest(t, s.historyJobs, store)
+				runHostTask(t, tasks)
+			}
+			if s.historyTranscribing {
+				t.Fatal("stuck busy")
+			}
+			got, err := store.Get("one")
+			if err != nil || got.Transcript != want || !got.AudioIncomplete || got.ToolName != "原始" {
+				t.Fatalf("%+v %v", got, err)
+			}
+			if outcome == "success" && (got.TranscriptSource != dictationhistory.TranscriptSourceManual || got.TranscriptRecognizer != p.name || got.TranscriptPluginID != p.key) {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestHistoryRecordedLocalNoRouteAndMultipleModels(t *testing.T) {
+	root := t.TempDir()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("model") != "second" {
+			t.Error("wrong model")
+		}
+		_, _ = w.Write([]byte(`{"text":"回环结果"}`))
+	}))
+	defer server.Close()
+	for _, id := range []string{"first", "second"} {
+		dir := filepath.Join(root, id)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(localasr.Manifest{ID: id, DisplayName: id, Transport: "local_http", Endpoint: server.URL + "/v1/audio/transcriptions", Model: id, SampleRate: 16000})
+		if err := os.WriteFile(filepath.Join(dir, "plugin.json"), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(root, "selected")
+	if err := os.WriteFile(path, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	providers := recordedLocalProviders(t.Context(), root, t.TempDir())
+	if len(providers) != 2 || providers[1].key != "localasr/second" || providers[1].maxSamples != 120*16000 {
+		t.Fatalf("providers %+v", providers)
+	}
+	p := providers[1]
+	final, err := p.recognize(t.Context(), 16000, []int16{1, 2})
+	if err != nil || final.text != "回环结果" {
+		t.Fatal(err, final.text)
+	}
+	if selected, err := os.ReadFile(path); err != nil || string(selected) != "first" {
+		t.Fatal("changed global model")
+	}
+	if err := os.Remove(filepath.Join(root, "second", "plugin.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = p.recognize(t.Context(), 16000, []int16{1}); err == nil {
+		t.Fatal("accepted missing manifest")
+	}
+}
+
+func TestHistorySelectionTracksRecordOnHeaderAndInsertion(t *testing.T) {
+	s := &shell{page: pageHistory}
+	row := historyPanelEntry{ID: "b", Text: "选择这一行🙂"}
+	s.mergeHistoryRow(row)
+	var scroll ui.ScrollState
+	v := ui.NewTester(func(c *ui.Context) { s.historySettings(c, appAppearance(false, 0), &scroll) }, 720, 600)
+	if err := v.Click(row.Text); err != nil {
+		t.Fatal(err)
+	}
+	v.Key(ui.Cmd, ui.KeyA)
+	s.historyError = "提示"
+	s.mergeHistoryRow(historyPanelEntry{ID: "z", Text: "新记录"})
+	v.Frame()
+	v.Key(ui.Cmd, ui.KeyC)
+	if v.Clipboard() != row.Text {
+		t.Fatalf("changed selection after insertion %q", v.Clipboard())
+	}
+	s.historyRows = s.historyRows[:1]
+	v.SetClipboard("unchanged")
+	v.Frame()
+	v.Key(ui.Cmd, ui.KeyC)
+	if v.Clipboard() != "unchanged" {
+		t.Fatal("selection moved to another row")
+	}
+}
+
+func TestHistoryActionLabels(t *testing.T) {
+	local := recordedProvider{kind: "local", name: "模型一"}
+	cloud := recordedProvider{kind: "cloud", name: "云端二"}
+	for _, tc := range []struct {
+		providers []recordedProvider
+		want      string
+	}{
+		{nil, "配置转写引擎"}, {[]recordedProvider{local}, "用 模型一重新转写"}, {[]recordedProvider{cloud}, "发送至云端二转写"}, {[]recordedProvider{local, cloud}, "重新转写 ▾"},
+	} {
+		v := ui.NewTester(func(c *ui.Context) {
+			historyEntryCard(c, appAppearance(false, 0), nil, historyPanelActions{Providers: tc.providers, Retranscribe: func(string, ui.Rect) {}}, historyPanelEntry{ID: "test", RecordingAvailable: true, Text: "已识别"}, false, false)
+		}, 700, 300)
+		if !v.HasText(tc.want) {
+			t.Error(v.Texts())
+		}
+	}
+}
+
+func TestHistoryCanceledResultCannotClearNewBusy(t *testing.T) {
+	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Save(dictationhistory.Record{ID: "entry", Transcript: "旧稿"}, &dictationhistory.WAV{SampleRate: 16000, Samples: []int16{2}}); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := store.Get("entry")
+	s := &shell{page: pageHistory}
+	tasks := make(chan func(), 4)
+	s.audioPost = func(f func()) { tasks <- f }
+	s.historyRows = []historyPanelEntry{historyRow(r)}
+	s.historyJobs = newHistoryJobQueue()
+	entered, release := make(chan struct{}), make(chan struct{})
+	p := recordedProvider{key: "local", generation: "1", name: "测试", kind: "local", recognize: func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
+		close(entered)
+		<-release
+		return dictationFinal{text: "迟到"}, nil
+	}}
+	s.recordedProviders = []recordedProvider{p}
+	s.discoverRecorded = func(context.Context) []recordedProvider { return []recordedProvider{p} }
+	s.startManualHistory(r.ID, p.key, p.generation)
+	runHistoryJobForTest(t, s.historyJobs, store)
+	<-entered
+	s.stopAutomaticDictationFallback()
+	if s.manual == nil || s.manual.ctx.Err() != nil {
+		t.Fatal("automatic toggle canceled a manual job")
+	}
+	s.cancelManualHistory()
+	s.startManualHistory(r.ID, p.key, p.generation)
+	current := s.manual
+	close(release)
+	runHostTask(t, tasks)
+	if !s.historyTranscribing || current == nil || s.manual != current || historyJobCountForTest(s.historyJobs) != 1 {
+		t.Fatal("old completion affected new job")
+	}
+	s.closeHistoryPage()
+	runHistoryJobForTest(t, s.historyJobs, store)
+	runHostTask(t, tasks)
+	if s.recordedWorkers != 0 || s.historyTranscribing || historyJobCountForTest(s.historyJobs) != 0 {
+		t.Fatal("unjoined canceled job")
+	}
+}
+
+func TestHistoryBodyNativeMultiClickAndOffscreenDrag(t *testing.T) {
+	body := "Hello 中文🙂\n第二行听写正文"
+	for _, clicks := range []int{0, 2, 3} {
+		v := ui.NewTester(func(c *ui.Context) {
+			historyEntryCard(c, appAppearance(false, 0), nil, historyPanelActions{}, historyPanelEntry{ID: "a", Text: body}, false, false)
+		}, 400, 240)
+		b, ok := v.Find(body)
+		if !ok {
+			t.Fatal(v.Texts())
+		}
+		want := body
+		if clicks == 0 {
+			v.Press(b.X+1, b.Y+6)
+			v.Move(440, 345)
+			v.Release(440, 345)
+		} else {
+			for range clicks {
+				v.ClickAt(b.X+9, b.Y+7)
+			}
+			want = "Hello"
+			if clicks == 3 {
+				want = "Hello 中文🙂\n"
+			}
+		}
+		v.Key(ui.Cmd, ui.KeyC)
+		if v.Clipboard() != want {
+			t.Errorf("clicks %d copied %q", clicks, v.Clipboard())
+		}
+	}
+}

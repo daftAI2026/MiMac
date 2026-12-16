@@ -48,6 +48,7 @@ type historyPress struct {
 type dictationCommitWatcher func(context.Context, func() bool, func(string), func(string), func(bool))
 
 type dictationHistoryState struct {
+	recordedHistoryState
 	relayPress                          *historyPress
 	stagedIMECapture                    *imeCaptureRelay
 	relayTranscriber                    dictationFallbackRecognizer
@@ -437,11 +438,20 @@ func (s *shell) historyMutationFinished(store *dictationhistory.Store, id string
 // A change older than the loaded range will appear as soon as the user
 // scrolls to its page. Rows are ordered by the same key as the store cursor.
 func (s *shell) mergeHistoryRow(row historyPanelEntry) {
+	s.mergeHistoryRowWithRevision(row, false)
+}
+
+func (s *shell) mergeHistoryRowWithRevision(row historyPanelEntry, replaced bool) {
 	at := sort.Search(len(s.historyRows), func(i int) bool {
 		e := s.historyRows[i]
 		return e.CreatedAt.Before(row.CreatedAt) || e.CreatedAt.Equal(row.CreatedAt) && e.ID <= row.ID
 	})
 	if at < len(s.historyRows) && s.historyRows[at].ID == row.ID {
+		old := s.historyRows[at]
+		row.revision = old.revision
+		if replaced || old.Text != row.Text || old.TranscriptSource != row.TranscriptSource {
+			row.revision++
+		}
 		s.historyRows[at] = row
 	} else if cursor := s.historyNext; cursor == nil || row.CreatedAt.After(cursor.StartedAt) ||
 		row.CreatedAt.Equal(cursor.StartedAt) && row.ID >= cursor.ID {
@@ -456,6 +466,9 @@ func (s *shell) updateHistoryTranscript(p *historyPress, final dictationFinal) {
 	s.queueHistory(func(store *dictationhistory.Store, err error) {
 		if err == nil {
 			err = store.UpdateTranscriptWithPlugin(p.id, final.text, final.source, final.recognizer, final.pluginID)
+			if errors.Is(err, dictationhistory.ErrTranscriptConflict) {
+				return
+			}
 		}
 		s.historyMutationFinished(store, p.id, false, err)
 	})
@@ -465,10 +478,8 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 	row := historyPanelEntry{ID: r.ID, CreatedAt: r.StartedAt, ToolName: historyToolDisplayName(r), Text: r.Transcript, RecordingAvailable: r.HasAudio, RecordingIncomplete: r.AudioIncomplete}
 	switch r.TranscriptSource {
 	case dictationhistory.TranscriptSourceEditorCommit:
-		row.EditorConfirmed = true
 		row.TranscriptSource = row.ToolName + "（编辑器确认）"
 	case dictationhistory.TranscriptSourceObservedEditor:
-		row.EditorConfirmed = true
 		row.TranscriptSource = row.ToolName + "（编辑器观察）"
 	case dictationhistory.TranscriptSourceIMECapture:
 		row.TranscriptSource = row.ToolName + "（接收槽）"
@@ -477,15 +488,14 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 	case dictationhistory.TranscriptSourceUserLocal:
 		row.TranscriptSource = "Apple 本机转写（旧记录）"
 	case dictationhistory.TranscriptSourceFallback:
-		row.CanRetranscribe = true
 		row.TranscriptSource = "兜底转写（" + r.TranscriptRecognizer + "）"
 	case dictationhistory.TranscriptSourceManual:
 		row.TranscriptSource = "手动重转写（" + r.TranscriptRecognizer + "）"
 	}
 	if r.TranscriptState == dictationhistory.TranscriptUnobservedInputMethod {
-		row.DeliveryStatus = "未能确认输入框中的文字"
+		row.DeliveryStatus = "输入法可能已写入，请核对原窗口"
 	}
-	if row.RecordingIncomplete && row.Text == "" {
+	if row.RecordingIncomplete && row.Text == "" && row.DeliveryStatus == "" {
 		row.DeliveryStatus = "收音中断，已保留录音片段"
 	}
 	return row
@@ -522,6 +532,7 @@ func historyToolDisplayName(r dictationhistory.Record) string {
 }
 
 func (s *shell) refreshHistoryPanel() {
+	s.refreshRecordedProviders()
 	s.readHistoryPage(nil)
 }
 
@@ -608,7 +619,9 @@ func (s *shell) historyPanelActions() historyPanelActions {
 		Snapshot: func() historyPanelSnapshot {
 			p := s.preferencesState.value
 			status := ""
-			if job := s.interruptedDictation; job != nil && job.text != "" {
+			if s.manual != nil {
+				status = "正在重新转写…"
+			} else if job := s.interruptedDictation; job != nil && job.text != "" {
 				status = recoveredDictationAvailable
 			}
 			return historyPanelSnapshot{TextEnabled: p.KeepDictationText, AudioEnabled: p.KeepDictationAudio, Loading: s.historyLoading,
@@ -632,6 +645,9 @@ func (s *shell) historyPanelActions() historyPanelActions {
 		},
 		PlayRecording: s.playHistoryRecording,
 		DeleteEntry: func(id string) {
+			if s.manual != nil && s.manual.recordID == id {
+				s.cancelManualHistory()
+			}
 			if s.historyPlayback.playingID == id {
 				s.stopHistoryPlayback()
 			}
@@ -642,53 +658,8 @@ func (s *shell) historyPanelActions() historyPanelActions {
 				s.historyMutationFinished(store, id, true, err)
 			})
 		},
-		Retranscribe:  s.transcribeHistoryRecording,
+		Providers: s.recordedProviders, Discovering: s.discoveryCancel != nil, Retranscribe: s.chooseHistoryProvider,
 		RetryRetained: func() { s.retryRetainedDictation(transcribeAppleFallback, mygo.RunOnMain) },
-	}
-}
-
-func (s *shell) transcribeHistoryRecording(id string) {
-	if s.historyTranscribing {
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.historyTranscribing, s.historyCancel = true, cancel
-	gate := s.dictationRecoveryGate()
-	s.setHistoryError("")
-	if !s.queueHistory(func(store *dictationhistory.Store, err error) {
-		var data []byte
-		var rate int
-		if err == nil {
-			data, rate, err = store.ReadWAV(id)
-		}
-		go func() {
-			defer cancel()
-			var final dictationFinal
-			if err == nil {
-				final, err = transcribeHistoryWAV(ctx, gate, rate, data)
-			}
-			clear(data)
-			mygo.RunOnMain(func() {
-				if s.closing {
-					return
-				}
-				s.historyTranscribing, s.historyCancel = false, nil
-				if err != nil || strings.TrimSpace(final.text) == "" {
-					s.setHistoryError(historyRetranscriptionError(err))
-					return
-				}
-				s.queueHistory(func(store *dictationhistory.Store, err error) {
-					if err == nil {
-						err = store.UpdateTranscriptWithRecognizer(id, final.text, final.source, final.recognizer)
-					}
-					s.historyMutationFinished(store, id, false, err)
-				})
-			})
-		}()
-	}) {
-		cancel()
-		s.historyCancel = nil
-		s.historyTranscribing = false
 	}
 }
 
@@ -704,17 +675,31 @@ func historyRetranscriptionError(err error) string {
 }
 
 // ReadWAV returns the store's validated, canonical PCM16 mono file.
-func transcribeHistoryWAV(ctx context.Context, gate chan struct{}, rate int, b []byte) (dictationFinal, error) {
+func transcribeHistoryWAV(ctx context.Context, gate chan struct{}, rate int, b []byte, p recordedProvider) (dictationFinal, error) {
 	if len(b) <= pcmWAVHeaderSize || (len(b)-pcmWAVHeaderSize)%2 != 0 {
 		return dictationFinal{}, errors.New("invalid recording")
 	}
-	pcm := make([]int16, (len(b)-pcmWAVHeaderSize)/2)
-	defer clear(pcm)
-	for i := range pcm {
-		pcm[i] = int16(binary.LittleEndian.Uint16(b[pcmWAVHeaderSize+i*2:]))
+	if rate != 8000 && rate != 16000 {
+		return dictationFinal{}, dictationhistory.ErrInvalidWAV
 	}
-	return transcribeRecordedDictation(ctx, gate, &interruptedRecordingSnapshot{sampleRate: rate, samples: pcm},
-		dictationhistory.TranscriptSourceManual, transcribeAppleFallback)
+	step := 16000 / rate
+	count := (len(b) - pcmWAVHeaderSize) / 2 * step
+	if p.maxSamples > 0 && count > p.maxSamples {
+		return dictationFinal{}, errRecordingTooLong
+	}
+	pcm := make([]int16, count)
+	defer clear(pcm)
+	for i := 0; i < count; i += step {
+		value := int16(binary.LittleEndian.Uint16(b[pcmWAVHeaderSize+i/step*2:]))
+		pcm[i] = value
+		if step == 2 {
+			if i > 0 {
+				pcm[i-1] = int16((int32(pcm[i-2]) + int32(value)) / 2)
+			}
+			pcm[i+1] = value
+		}
+	}
+	return transcribeRecordedDictation(ctx, gate, &interruptedRecordingSnapshot{sampleRate: 16000, samples: pcm}, dictationhistory.TranscriptSourceManual, p.recognize)
 }
 
 func (s *shell) stopHistoryObservation() {

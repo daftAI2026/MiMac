@@ -54,6 +54,10 @@ func (s *shell) setPowerReason(reason *bool, value bool) {
 	wasPaused := s.powerPaused()
 	*reason = value // Close the input gate before cancelling any active session.
 	if value && !wasPaused {
+		hostOffline.cancelBackground()
+		if s.manual != nil && s.manual.local {
+			s.cancelManualHistory()
+		}
 		// Reclaim a background model load before the existing power stop begins.
 		// The route checks its active press state and leaves live recognition alone.
 		if connection := s.liveAudio.connection; connection != nil {

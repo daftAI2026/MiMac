@@ -22,9 +22,10 @@ import (
 const cloudSpeechSettingsFilename = "cloud-speech.json"
 
 type cloudSpeechSettings struct {
-	Provider string                         `json:"provider"`
-	Batch    map[string]openaispeech.Config `json:"batch,omitempty"`
-	Seed     *volcasr.Config                `json:"seed,omitempty"`
+	Provider                    string                         `json:"provider"`
+	Batch                       map[string]openaispeech.Config `json:"batch,omitempty"`
+	Seed                        *volcasr.Config                `json:"seed,omitempty"`
+	SeedUseForDictationFallback bool                           `json:"seed_use_for_dictation_fallback,omitempty"`
 }
 
 func readCloudSpeechSettings(path string) (cloudSpeechSettings, error) {
@@ -195,9 +196,15 @@ func (s cloudSpeechSettings) selection(dir string, provider speechProvider) (clo
 	return selection, err
 }
 
-// fallbackSelection returns the batch provider explicitly opted in for
+// fallbackSelection returns the cloud provider explicitly opted in for
 // recorded-PCM recovery, independently of the provider used for live input.
 func (s cloudSpeechSettings) fallbackSelection(dir string) (cloudSpeechSelection, bool) {
+	if s.SeedUseForDictationFallback {
+		selection, err := s.selection(dir, seedProvider)
+		if err == nil {
+			return selection, true
+		}
+	}
 	choose := func(provider speechProvider) (cloudSpeechSelection, bool) {
 		if provider == (speechProvider{}) || provider == seedProvider || !s.Batch[provider.key].UseForDictationFallback {
 			return cloudSpeechSelection{}, false
@@ -227,13 +234,21 @@ func (s cloudSpeechSettings) fallbackSelectionForDictation(dir string, sampleRat
 	return s.fallbackSelection(dir)
 }
 
-// configuredFallbackProviders lists only batch destinations with a valid
-// saved configuration and a non-empty credential in the secret store.
-func (s cloudSpeechSettings) configuredFallbackProviders(dir string, store secretstore.Store) []speechProvider {
-	if store == nil {
-		return nil
+// configuredFallbackProviders lists concrete cloud destinations only when
+// both their settings and the matching credential are readable.
+func (s cloudSpeechSettings) configuredFallbackProviders(dir string, batchStore, seedStore secretstore.Store) []speechProvider {
+	providers := make([]speechProvider, 0, len(speechProviders))
+	if seedStore != nil {
+		selection, err := s.selection(dir, seedProvider)
+		if err == nil {
+			if _, err := readVolcASRCredentials(seedStore, selection.seed); err == nil {
+				providers = append(providers, seedProvider)
+			}
+		}
 	}
-	providers := make([]speechProvider, 0, len(speechProviders)-1)
+	if batchStore == nil {
+		return providers
+	}
 	for _, provider := range speechProviders {
 		if provider == seedProvider {
 			continue
@@ -250,7 +265,7 @@ func (s cloudSpeechSettings) configuredFallbackProviders(dir string, store secre
 		if err != nil {
 			continue
 		}
-		key, err := store.Get(openAISpeechAccount(selection.batch))
+		key, err := batchStore.Get(openAISpeechAccount(selection.batch))
 		if err != nil || strings.TrimSpace(key) == "" || !openaispeech.ValidAPIKey(key) {
 			continue
 		}
@@ -280,30 +295,39 @@ func setCloudSpeechFallbackProvider(path string, key string) (cloudSpeechSetting
 	var selected speechProvider
 	if key != "" {
 		for _, provider := range speechProviders {
-			if provider.key == key && provider != seedProvider {
+			if provider.key == key {
 				selected = provider
 				break
 			}
 		}
-		if selected == (speechProvider{}) {
+		if key != appleSpeechToolID && selected == (speechProvider{}) {
 			return cloudSpeechSettings{}, openaispeech.ErrInvalidConfig
 		}
-		config, err := settings.batchConfig(filepath.Dir(path), selected)
-		if err != nil {
-			return cloudSpeechSettings{}, err
+		if selected == seedProvider {
+			config, err := settings.seedConfig(filepath.Dir(path))
+			if err != nil {
+				return cloudSpeechSettings{}, err
+			}
+			settings.Seed = &config
+		} else if selected != (speechProvider{}) {
+			config, err := settings.batchConfig(filepath.Dir(path), selected)
+			if err != nil {
+				return cloudSpeechSettings{}, err
+			}
+			config, err = config.Normalize()
+			if err != nil {
+				return cloudSpeechSettings{}, err
+			}
+			settings.Batch[selected.key] = config
 		}
-		config, err = config.Normalize()
-		if err != nil {
-			return cloudSpeechSettings{}, err
-		}
-		settings.Batch[selected.key] = config
 	}
 
+	settings.SeedUseForDictationFallback = selected == seedProvider
 	for providerKey, config := range settings.Batch {
 		config.UseForDictationFallback = false
 		settings.Batch[providerKey] = config
 	}
-	if selected != (speechProvider{}) {
+	if selected != (speechProvider{}) && selected != seedProvider {
 		config := settings.Batch[selected.key]
 		config.UseForDictationFallback = true
 		settings.Batch[selected.key] = config

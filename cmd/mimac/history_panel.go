@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 )
 
 type historyPanelEntry struct {
+	revision            uint64
 	ID                  string
 	CreatedAt           time.Time
 	ToolName            string
@@ -17,13 +19,10 @@ type historyPanelEntry struct {
 	DeliveryStatus      string
 	RecordingAvailable  bool
 	RecordingIncomplete bool
-	EditorConfirmed     bool
-	CanRetranscribe     bool
 }
 
 func (entry historyPanelEntry) permitsRetranscription() bool {
-	return entry.RecordingAvailable && !entry.RecordingIncomplete &&
-		(entry.Text == "" || entry.EditorConfirmed || entry.CanRetranscribe)
+	return entry.RecordingAvailable
 }
 
 type historyPanelSnapshot struct {
@@ -44,7 +43,9 @@ type historyPanelActions struct {
 	CopyText      func(string) bool
 	PlayRecording func(string)
 	DeleteEntry   func(string)
-	Retranscribe  func(string)
+	Providers     []recordedProvider
+	Discovering   bool
+	Retranscribe  func(string, ui.Rect)
 	RetryRetained func()
 }
 
@@ -60,6 +61,7 @@ func (s *shell) showHistoryPanel() {
 }
 
 func (s *shell) closeHistoryPage() {
+	s.stopRecordedHistory()
 	s.stopHistoryPlayback()
 	s.historyList = ui.ListState{}
 	s.historyNext = nil
@@ -140,13 +142,16 @@ func historyEntryCard(c *ui.Context, a appearance, window *mygo.Window, actions 
 				historyEntryActions(c, a, window, actions, entry, busy, playing)
 			})
 			if strings.TrimSpace(entry.Text) != "" {
-				ui.Text(c, entry.Text).FillWidth().MinWidth(0).FontSize(a.fonts.body)
+				ui.Text(c.Key("history-body-"+strconv.FormatUint(entry.revision, 10)), entry.Text).Selectable().FillWidth().MinWidth(0).FontSize(a.fonts.body)
 			} else if entry.DeliveryStatus != "" {
 				ui.Text(c, entry.DeliveryStatus).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 			} else if entry.RecordingAvailable {
 				ui.Text(c, "仅录音").FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 			} else {
 				ui.Text(c, "此记录没有可显示的正文或录音。").FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+			}
+			if entry.RecordingIncomplete && entry.DeliveryStatus != "收音中断，已保留录音片段" {
+				ui.Text(c, "录音片段 · 收音中断").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 			}
 			if entry.TranscriptSource != "" && entry.TranscriptSource != entry.ToolName {
 				ui.Text(c, "文字来源："+entry.TranscriptSource).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
@@ -179,14 +184,16 @@ func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actio
 			}
 		}
 		if entry.permitsRetranscription() && actions.Retranscribe != nil {
-			if appButton(c, a, "用 Apple 重新转写", busy).Clicked() && !busy {
-				actions.Retranscribe(entry.ID)
+			disabled := busy || actions.Discovering
+			button := appButton(c, a, historyActionLabel(entry.RecordingIncomplete, actions.Providers, actions.Discovering), disabled)
+			if button.Clicked() && !disabled {
+				actions.Retranscribe(entry.ID, button.Bounds())
 				c.Invalidate()
 			}
 		}
 	}
 	if actions.DeleteEntry != nil {
-		if appButton(c, a, "删除", busy).Clicked() && !busy {
+		if appButton(c, a, "删除", false).Clicked() {
 			confirmDeleteHistoryEntry(window, entry, actions.DeleteEntry)
 		}
 	}
@@ -213,4 +220,81 @@ func confirmDeleteHistoryEntry(window *mygo.Window, entry historyPanelEntry, del
 			}
 		})
 	}()
+}
+
+func historyActionLabel(fragment bool, providers []recordedProvider, loading bool) string {
+	if loading {
+		return "正在检查引擎…"
+	}
+	action := "重新转写"
+	if fragment {
+		action = "转写片段"
+	}
+	switch len(providers) {
+	case 0:
+		return "配置转写引擎"
+	case 1:
+		p := providers[0]
+		if p.kind == "cloud" {
+			if !fragment {
+				action = "转写"
+			}
+			return "发送至" + p.name + action
+		}
+		return "用 " + p.name + action
+	default:
+		return action + " ▾"
+	}
+}
+
+func (s *shell) chooseHistoryProvider(id string, bounds ui.Rect) {
+	switch len(s.recordedProviders) {
+	case 0:
+		s.navigate(pagePlugins)
+	case 1:
+		p := s.recordedProviders[0]
+		s.confirmHistoryProvider(id, p.key, p.generation)
+	default:
+		var items []*mygo.MenuItem
+		for _, p := range s.recordedProviders {
+			key, generation := p.key, p.generation
+			label := p.name
+			if p.kind == "cloud" {
+				label = "发送至" + p.name + "转写"
+			}
+			items = append(items, &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { s.confirmHistoryProvider(id, key, generation) }})
+		}
+		s.popupMenu(mygo.NewMenu(items), bounds)
+	}
+}
+
+func (s *shell) confirmHistoryProvider(id, key, generation string) {
+	for _, row := range s.historyRows {
+		if row.ID != id {
+			continue
+		}
+		if !row.RecordingIncomplete || row.Text == "" {
+			s.startManualHistory(id, key, generation)
+			return
+		}
+		opts := mygo.MessageOptions{Parent: s.window, Type: mygo.MessageWarning, Title: "转写片段", Message: "用录音片段替换当前显示的文字？", Detail: "录音不完整。转写成功后，当前文字将被片段的转写结果替换。", Buttons: []string{"取消", "转写片段"}, CancelButton: 0, DefaultButton: 0}
+		revision, epoch := row.revision, s.discoveryID
+		go func() {
+			result, err := mygo.Dialog.Message(opts)
+			if err == nil && result.Button == 1 {
+				mygo.RunOnMain(func() {
+					if s.discoveryID != epoch {
+						return
+					}
+					for _, current := range s.historyRows {
+						if current.ID == id && current.revision == revision {
+							s.startManualHistory(id, key, generation)
+							return
+						}
+					}
+				})
+			}
+		}()
+		return
+	}
 }

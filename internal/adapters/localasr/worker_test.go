@@ -672,3 +672,38 @@ func TestManagedReplacementNeverOverlapsPreviousProcess(t *testing.T) {
 		release()
 	}
 }
+
+// Observe the previous child at the next launch, including a switch back to
+// the live model after a recorded job loaded a different manifest.
+func TestManagedWorkerChangeModelReapsBeforeLaunch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	r := NewRuntime(t.TempDir(), nil)
+	defer r.Close()
+	var previous *modelWorker
+	r.command = func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error) {
+		if previous != nil {
+			select {
+			case <-previous.done:
+			default:
+				return nil, false, errors.New("previous model still running")
+			}
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1")
+		return cmd, false, nil
+	}
+	for _, id := range []string{"live", "manual", "manual", "live"} {
+		plugin := &Plugin{Path: filepath.Join(r.resources, id, "plugin.json")}
+		load, release, err := r.beginPress(ctx, plugin, Recommendation{ID: "fixture"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := r.transcribe(ctx, []byte{'K', 0}, load)
+		release()
+		if err != nil || text != "K" {
+			t.Fatalf("%s: %q %v", id, text, err)
+		}
+		previous = load.worker
+	}
+}

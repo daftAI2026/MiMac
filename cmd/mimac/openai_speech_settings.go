@@ -347,8 +347,13 @@ func (s *shell) transcriptCredentialRow(c *ui.Context, a appearance, label, plac
 
 func (d *openAISpeechSettingsDraft) destinationChanged() bool {
 	return d.editing.provider != d.original.provider ||
-		d.editing.batch.BaseURL != d.original.batch.BaseURL || d.editing.seed.Endpoint != d.original.seed.Endpoint ||
-		d.editing.seed.AuthMode != d.original.seed.AuthMode
+		d.editing.batch.BaseURL != d.original.batch.BaseURL || d.editing.batch.Protocol != d.original.batch.Protocol ||
+		d.editing.seed.Endpoint != d.original.seed.Endpoint || d.editing.seed.AuthMode != d.original.seed.AuthMode
+}
+
+func (d *openAISpeechSettingsDraft) fallbackConsentDestinationChanged() bool {
+	return d.destinationChanged() ||
+		(d.editing.provider == seedProvider && d.editing.seed.ResourceID != d.original.seed.ResourceID)
 }
 
 func (d *openAISpeechSettingsDraft) validatedSelection() (cloudSpeechSelection, string, string, error) {
@@ -412,13 +417,34 @@ func (d *openAISpeechSettingsDraft) prepareSave() (cloudSpeechSettings, cloudSpe
 
 // refreshCloudFallbackConsent reads the General selection at save time.
 // A credential or endpoint change requires fresh consent for that provider.
-func refreshCloudFallbackConsent(settings, saved cloudSpeechSettings, changedProvider string) {
+func refreshCloudFallbackConsent(settings *cloudSpeechSettings, saved cloudSpeechSettings, changedProvider string) {
+	if settings == nil {
+		return
+	}
 	for key, cfg := range settings.Batch {
 		current := saved.Batch[key]
 		cfg.UseForDictationFallback = key != changedProvider && current.UseForDictationFallback &&
 			cfg.BaseURL == current.BaseURL && cfg.Protocol == current.Protocol
 		settings.Batch[key] = cfg
 	}
+	settings.SeedUseForDictationFallback = changedProvider != seedProvider.key && saved.SeedUseForDictationFallback &&
+		matchingSeedFallbackDestination(settings.Seed, saved.Seed)
+	if settings.SeedUseForDictationFallback {
+		for key, cfg := range settings.Batch {
+			cfg.UseForDictationFallback = false
+			settings.Batch[key] = cfg
+		}
+	}
+}
+
+func matchingSeedFallbackDestination(left, right *volcasr.Config) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	leftConfig, leftErr := left.Normalize()
+	rightConfig, rightErr := right.Normalize()
+	return leftErr == nil && rightErr == nil && leftConfig.Endpoint == rightConfig.Endpoint &&
+		leftConfig.ResourceID == rightConfig.ResourceID && leftConfig.AuthMode == rightConfig.AuthMode
 }
 
 func (s *shell) updateCloudSpeech(tool *voiceTool, draft *openAISpeechSettingsDraft, remove bool) {
@@ -455,12 +481,12 @@ func (s *shell) updateCloudSpeechWithDispatch(tool *voiceTool, draft *openAISpee
 		return
 	}
 	changedProvider := ""
-	if draft.destinationChanged() || remove || value != "" {
+	if draft.fallbackConsentDestinationChanged() || remove || value != "" {
 		changedProvider = selection.provider.key
 	}
 	// A streaming-provider draft can still share the loaded batch map.
 	settings.Batch = maps.Clone(settings.Batch)
-	refreshCloudFallbackConsent(settings, saved, changedProvider)
+	refreshCloudFallbackConsent(&settings, saved, changedProvider)
 	selection.batch = settings.Batch[selection.provider.key]
 	s.toolError = ""
 	s.cloudSpeechSaving = true

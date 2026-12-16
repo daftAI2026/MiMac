@@ -12,10 +12,19 @@ import (
 )
 
 func TestDictationFallbackEligibilityDoesNotRequireCloudToolCurrent(t *testing.T) {
+	userData := t.TempDir()
+	mygo.App.SetPath(mygo.PathUserData, userData)
+	t.Cleanup(func() { mygo.App.SetPath(mygo.PathUserData, "") })
+	config := qwenProvider.batchConfig(openaispeech.Config{})
+	config.UseForDictationFallback = true
+	if err := (cloudSpeechSettings{Provider: seedProvider.key, Batch: map[string]openaispeech.Config{qwenProvider.key: config}}).
+		save(filepath.Join(userData, cloudSpeechSettingsFilename)); err != nil {
+		t.Fatal(err)
+	}
 	cloud := &voiceTool{
 		id:       openAISpeechToolID,
 		active:   true,
-		snapshot: voicetools.Snapshot{State: voicetools.Ready},
+		snapshot: voicetools.Snapshot{State: voicetools.ConfigMissing},
 	}
 	host := &shell{voiceToolsState: voiceToolsState{
 		tools:            []*voiceTool{cloud},
@@ -44,7 +53,7 @@ func TestExternalInputMethodUsesConfiguredFallbackDespiteDifferentActiveProvider
 	}
 	for _, current := range []string{"voice-doubao", "voice-wetype"} {
 		t.Run(current, func(t *testing.T) {
-			cloud := &voiceTool{id: openAISpeechToolID, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+			cloud := &voiceTool{id: openAISpeechToolID, active: true, snapshot: voicetools.Snapshot{State: voicetools.ConfigMissing}}
 			host := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{cloud}, currentVoiceTool: current}}
 			_, recognize := host.automaticDictationFallback()
 			t.Cleanup(host.stopAutomaticDictationFallback)

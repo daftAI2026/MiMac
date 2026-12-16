@@ -12,6 +12,7 @@ import (
 const (
 	DefaultEndpoint   = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
 	DefaultResourceID = "volc.seedasr.sauc.duration"
+	OpenTimeout       = 5 * time.Second
 	FinalTimeout      = 8 * time.Second
 	MaxAppIDBytes     = 256
 	MaxTokenBytes     = 3800

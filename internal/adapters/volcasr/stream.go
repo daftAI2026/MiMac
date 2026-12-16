@@ -19,7 +19,7 @@ import (
 const (
 	samplesPerFrame = 3200 // 200 ms at 16 kHz
 	tailSamples     = 320  // Keep 20 ms for the final audio packet.
-	startTimeout    = 5 * time.Second
+	startTimeout    = OpenTimeout
 )
 
 var binaryFrame = websocket.Codec{
@@ -208,8 +208,17 @@ func (s *Sink) Drain(ctx context.Context) error {
 		s.finish("", false, err)
 		return err
 	}
-	_, err := s.FinalText()
-	return err
+	s.mu.Lock()
+	err := s.err
+	final := s.final
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if !final {
+		return ErrTransport
+	}
+	return nil
 }
 
 func (s *Sink) FinalText() (string, error) {
@@ -239,7 +248,8 @@ func (s *Sink) Close() error {
 		s.sealed = true
 		close(s.audio)
 	}
-	for range s.audio {
+	for samples := range s.audio {
+		clear(samples)
 	}
 	s.mu.Unlock()
 	return nil
@@ -277,6 +287,7 @@ func (s *Sink) connectionError() error {
 func (s *Sink) writeAudio() {
 	defer close(s.writerDone)
 	var pcm [(samplesPerFrame + tailSamples) * 2]byte
+	defer clear(pcm[:])
 	used, seq := 0, int32(2)
 	for s.ctx.Err() == nil {
 		select {
@@ -295,12 +306,14 @@ func (s *Sink) writeAudio() {
 				used += 2
 				if used == len(pcm) {
 					if !s.sendAudio(seq, pcm[:samplesPerFrame*2]) {
+						clear(samples)
 						return
 					}
 					used = copy(pcm[:], pcm[samplesPerFrame*2:])
 					seq++
 				}
 			}
+			clear(samples)
 		}
 	}
 }

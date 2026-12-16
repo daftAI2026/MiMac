@@ -7,7 +7,6 @@ import (
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/dictationhistory"
 	"mimac.local/mimac/internal/platform/secretstore"
-	"mimac.local/mimac/internal/voicetools"
 )
 
 const appleFallbackRecognizerName = "Apple 本机"
@@ -59,8 +58,10 @@ func (s *shell) automaticDictationFallback() (context.Context, dictationFallback
 		return s.automaticFallbackContext, transcribe
 	}
 	for _, tool := range s.tools {
-		if tool.id == openAISpeechToolID && tool.active && !tool.busy && !s.cloudSpeechSaving && tool.snapshot.State == voicetools.Ready {
-			return s.automaticFallbackContext, transcribeDictationFallback
+		if tool.id == openAISpeechToolID && tool.active && !tool.busy && !s.cloudSpeechSaving {
+			if _, selected := currentCloudSpeechFallbackSelection(openaispeech.SampleRate); selected {
+				return s.automaticFallbackContext, transcribeDictationFallback
+			}
 		}
 	}
 	return s.automaticFallbackContext, transcribeAppleFallback
@@ -74,6 +75,13 @@ func transcribeAppleFallback(ctx context.Context, rate int, samples []int16) (di
 func transcribeDictationFallback(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
 	return transcribeDictationFallbackUsing(ctx, rate, samples, transcribeAppleFallback,
 		func(ctx context.Context, selection cloudSpeechSelection, samples []int16) (dictationFinal, error) {
+			if selection.provider == seedProvider {
+				store, err := volcASRSecretStore()
+				if err != nil {
+					return dictationFinal{}, errVolcASRKeychain
+				}
+				return transcribeRecordedSeed(ctx, openaispeech.SampleRate, samples, selection, store)
+			}
 			store, err := openAISpeechSecretStore()
 			if err != nil {
 				return dictationFinal{}, errOpenAISpeechKeychain
