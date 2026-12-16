@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/applespeech"
 	"mimac.local/mimac/internal/adapters/textoutput"
+	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -323,8 +324,20 @@ func traceAudioCompletion(generation, session uint64, event string, err error, r
 	line := audioCompletionTraceRecord(time.Now(), os.Getpid(), generation, session, event, err, receipt)
 	appendPrivateTrace(path, line)
 	if metricsPath := audioSessionMetricsPath(); metricsPath != "" {
-		appendPrivateTrace(metricsPath, line+audioSourceTraceFields(receipt))
+		appendPrivateTrace(metricsPath, line+audioSourceTraceFields(receipt)+seedTraceFields(err))
 	}
+}
+
+// Keep the session log schema stable. Only the companion metrics log gets
+// adapter stages and timings, never the raw transport or provider response.
+func seedTraceFields(err error) string {
+	info, ok := volcasr.FailureInfo(err)
+	if !ok {
+		return ""
+	}
+	ms := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+	return fmt.Sprintf(" seed_phase=%s seed_http_status=%d seed_dial_ms=%.3f seed_upgrade_ms=%.3f seed_init_write_ms=%.3f seed_ack_ms=%.3f seed_final_wait_ms=%.3f",
+		info.Phase, info.HTTPStatus, ms(info.Dial), ms(info.Upgrade), ms(info.InitWrite), ms(info.Ack), ms(info.FinalWait))
 }
 
 func audioCompletionTraceRecord(at time.Time, pid int, generation, session uint64, event string, err error, receipt audiosession.PCMReceipt) string {
@@ -484,6 +497,14 @@ func audioTraceResult(err error) string {
 		return "deadline"
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
+	case errors.Is(err, volcasr.ErrServer):
+		return "seed_server"
+	case errors.Is(err, volcasr.ErrConnect):
+		return "seed_connect"
+	case errors.Is(err, volcasr.ErrTransport):
+		return "seed_transport"
+	case errors.Is(err, volcasr.ErrProtocol):
+		return "seed_protocol"
 	default:
 		return "error"
 	}

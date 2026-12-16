@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -464,5 +465,77 @@ func TestRecordedStopsDuringPacing(t *testing.T) {
 				t.Fatalf("got %q %v", text, err)
 			}
 		})
+	}
+}
+
+// Model a final received just before waitFinal observes cancellation.
+// A cancelled caller must not be able to retrieve that text afterwards.
+func TestCancelledWaitDiscardsRacingFinal(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := &Sink{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	s.finish("late", true, nil)
+	close(s.done)
+	wait, stop := context.WithCancel(t.Context())
+	stop()
+	if err := s.waitFinal(wait); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait result = %v", err)
+	}
+	if text, err := s.FinalText(); text != "" || !errors.Is(err, context.Canceled) {
+		t.Error("cancelled drain exposed a racing final")
+	}
+}
+
+func TestStreamCancelFinalAndExplicitRetry(t *testing.T) {
+	wait, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls atomic.Int32
+	closed := make(chan struct{}, 2)
+	cfg := mockStream(t, func(ws *websocket.Conn) {
+		defer func() { closed <- struct{}{} }()
+		n := calls.Add(1)
+		if _, ok := readClientFrame(t, ws, 0x11, 1); !ok {
+			return
+		}
+		_ = websocket.Message.Send(ws, serverFrame(0x91, 1, nil, false))
+		if audio, ok := readClientFrame(t, ws, 0x23, -2); !ok || !bytes.Equal(audio, []byte{byte(n), 0}) {
+			t.Error("wrong short tail")
+			return
+		}
+		if n == 1 {
+			cancel()
+		} else {
+			_ = websocket.Message.Send(ws, serverFrame(0x93, -2, []byte(`{"result":{"text":"retry"}}`), false))
+		}
+		var extra []byte
+		if websocket.Message.Receive(ws, &extra) == nil {
+			t.Error("unexpected frame after tail")
+		}
+	})
+	for i := 1; i <= 2; i++ {
+		ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+		defer stop()
+		s := connectTest(t, ctx, cfg)
+		if err := s.TryWrite([]int16{int16(i)}); err != nil {
+			t.Fatal(err)
+		}
+		drain := ctx
+		if i == 1 {
+			drain = wait
+		}
+		err := s.Drain(drain)
+		text, finalErr := s.FinalText()
+		if i == 1 {
+			if !errors.Is(err, context.Canceled) || text != "" || !errors.Is(finalErr, context.Canceled) {
+				t.Fatal("lost cancellation")
+			}
+		} else if err != nil || finalErr != nil || text != "retry" {
+			t.Fatal("explicit retry did not return its final")
+		}
+		_ = s.Close()
+		waitConnectionProbeSignal(t, closed)
+		if calls.Load() != int32(i) {
+			t.Fatal("unexpected automatic retry")
+		}
 	}
 }

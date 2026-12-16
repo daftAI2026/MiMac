@@ -96,14 +96,35 @@ func openSeedSpeechRecognizer(ctx context.Context, store secretstore.Store, cfg 
 }
 
 func volcASRFailureText(err error) string {
+	info, _ := volcasr.FailureInfo(err)
 	switch {
+	case errors.Is(err, context.Canceled):
+		return ""
 	case errors.Is(err, context.DeadlineExceeded):
+		switch info.Phase {
+		case "dial", "upgrade":
+			return "连接流式转写服务超时，请稍后重试"
+		case "init_write", "init_ack":
+			return "流式转写初始化超时，请稍后重试"
+		case "drain":
+			return "发送末段音频超时，请稍后重试"
+		case "final":
+			return "等待转写定稿超时，请稍后重试"
+		}
 		return "流式转写超时，请稍后重试"
-	case errors.Is(err, volcasr.ErrCredentials), errors.Is(err, volcasr.ErrServer):
-		return "流式转写请求被拒绝，请检查凭据、资源 ID 和额度"
+	case errors.Is(err, volcasr.ErrCredentials), info.HandshakeError == voicetools.ErrProbeAuthentication:
+		return "流式转写未授权，请检查凭据和资源权限"
+	case info.HandshakeError == voicetools.ErrProbeRateLimit:
+		return "流式转写请求过多，请稍后重试"
+	case info.HandshakeError == voicetools.ErrProbeTimeout:
+		return "连接流式转写服务超时，请稍后重试"
+	case errors.Is(err, volcasr.ErrServer), info.HandshakeError == voicetools.ErrProbeServer:
+		return "流式转写服务返回错误，请稍后重试"
+	case errors.Is(err, volcasr.ErrConnect):
+		return "无法连接流式转写服务，请检查网络和接口地址"
 	case errors.Is(err, errVolcASRKeychain):
 		return "无法读取流式转写凭据，请检查钥匙串"
-	case errors.Is(err, volcasr.ErrConnect), errors.Is(err, volcasr.ErrTransport):
+	case errors.Is(err, volcasr.ErrTransport):
 		return "流式转写连接中断，请检查网络和接口地址"
 	case errors.Is(err, volcasr.ErrProtocol):
 		return "流式转写服务返回了无法识别的结果"

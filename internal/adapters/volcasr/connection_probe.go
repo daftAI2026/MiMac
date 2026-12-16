@@ -12,36 +12,28 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/net/websocket"
 	"mimac.local/mimac/internal/voicetools"
 )
 
-const maxProbeHandshakeBytes = 64 << 10
+const maxHandshakeBytes = 64 << 10
 
-var errProbeHandshakeReadLimit = errors.New("seed ASR: handshake read limit reached")
+var errHandshakeReadLimit = errors.New("seed ASR: handshake read limit reached")
 
 // TestConnection checks the Seed-ASR WebSocket handshake and start request.
 // It does not send audio or expose provider response data.
 func TestConnection(ctx context.Context, cfg Config, credentials Credentials) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, startTimeout)
-	defer cancel()
-
-	sink, err, status, dialErr := open(probeCtx, cfg, credentials, true)
+	ws, _, err := startWebSocket(ctx, cfg, credentials)
 	if err != nil {
-		return classifyConnectionProbeError(err, dialErr, status)
+		return classifyConnectionProbeError(err)
 	}
-	if err := sink.Close(); err != nil {
-		return classifyConnectionProbeError(err, nil, 0)
-	}
+	// No audio, session goroutines or queue are needed for a probe.
+	closeSocket(ws)
 	return nil
 }
 
-func classifyConnectionProbeError(err, dialErr error, status int) error {
+func classifyConnectionProbeError(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return context.Canceled
@@ -52,10 +44,10 @@ func classifyConnectionProbeError(err, dialErr error, status int) error {
 	case errors.Is(err, ErrConfig):
 		return voicetools.ErrProbeEndpoint
 	case errors.Is(err, ErrConnect):
-		if status != 0 {
-			return classifyProbeHandshakeStatus(status)
+		if info, ok := FailureInfo(err); ok && info.HandshakeError != nil {
+			return info.HandshakeError
 		}
-		return classifyDialProbeError(dialErr)
+		return voicetools.ErrProbeNetwork
 	case errors.Is(err, ErrTransport):
 		return voicetools.ErrProbeNetwork
 	case errors.Is(err, ErrServer):
@@ -87,16 +79,8 @@ func classifyProbeHandshakeStatus(status int) error {
 }
 
 func classifyDialProbeError(err error) error {
-	var dialErr *websocket.DialError
-	if !errors.As(err, &dialErr) {
-		return voicetools.ErrProbeEndpoint
-	}
-	if errors.Is(dialErr.Err, websocket.ErrBadStatus) {
-		// A malformed or absent status line cannot be safely classified further.
-		return voicetools.ErrProbeEndpoint
-	}
 	var networkErr net.Error
-	if errors.As(dialErr.Err, &networkErr) {
+	if errors.As(err, &networkErr) {
 		if networkErr.Timeout() {
 			return voicetools.ErrProbeTimeout
 		}
@@ -105,65 +89,25 @@ func classifyDialProbeError(err error) error {
 	return voicetools.ErrProbeEndpoint
 }
 
-// dialProbeContext mirrors x/net/websocket's ws/wss dial path, then uses its
-// exported NewClient handshake while capturing only the HTTP status line. The
-// wrapper retains no headers, body, or credential data.
-func dialProbeContext(ctx context.Context, config *websocket.Config) (*websocket.Conn, int, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, 0, &websocket.DialError{Config: config, Err: err}
-	}
+// Mirror x/net/websocket's ws/wss dial path. The same connection and
+// startup deadline cover the upgrade, start request and acknowledgement.
+func dialContext(ctx context.Context, config *websocket.Config) (net.Conn, error) {
 	address, err := websocketAddress(config.Location)
 	if err != nil {
-		return nil, 0, &websocket.DialError{Config: config, Err: err}
+		return nil, err
 	}
 	dialer := config.Dialer
 	if dialer == nil {
 		dialer = &net.Dialer{}
 	}
-	var conn net.Conn
 	switch config.Location.Scheme {
 	case "ws":
-		conn, err = dialer.DialContext(ctx, "tcp", address)
+		return dialer.DialContext(ctx, "tcp", address)
 	case "wss":
-		conn, err = (&tls.Dialer{NetDialer: dialer, Config: config.TlsConfig}).DialContext(ctx, "tcp", address)
+		return (&tls.Dialer{NetDialer: dialer, Config: config.TlsConfig}).DialContext(ctx, "tcp", address)
 	default:
-		err = websocket.ErrBadScheme
+		return nil, websocket.ErrBadScheme
 	}
-	if err != nil {
-		return nil, 0, &websocket.DialError{Config: config, Err: err}
-	}
-
-	statusConn := &probeStatusConn{Conn: conn}
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := statusConn.SetDeadline(deadline); err != nil {
-			_ = statusConn.Close()
-			return nil, 0, &websocket.DialError{Config: config, Err: err}
-		}
-	}
-	cancelDone := make(chan struct{})
-	stopCancel := context.AfterFunc(ctx, func() {
-		_ = statusConn.SetDeadline(time.Now())
-		close(cancelDone)
-	})
-	ws, handshakeErr := websocket.NewClient(config, statusConn)
-	if !stopCancel() {
-		<-cancelDone
-	}
-	status := statusConn.status
-	if handshakeErr != nil {
-		_ = statusConn.Close()
-		return nil, status, &websocket.DialError{Config: config, Err: handshakeErr}
-	}
-	if err := ctx.Err(); err != nil {
-		_ = statusConn.Close()
-		return nil, status, &websocket.DialError{Config: config, Err: err}
-	}
-	if err := statusConn.SetDeadline(time.Time{}); err != nil {
-		_ = statusConn.Close()
-		return nil, status, &websocket.DialError{Config: config, Err: err}
-	}
-	statusConn.unlimited = true
-	return ws, status, nil
 }
 
 func websocketAddress(location *url.URL) (string, error) {
@@ -185,7 +129,7 @@ func websocketAddress(location *url.URL) (string, error) {
 	return net.JoinHostPort(location.Hostname(), port), nil
 }
 
-type probeStatusConn struct {
+type handshakeConn struct {
 	net.Conn
 	line           []byte
 	status         int
@@ -194,33 +138,30 @@ type probeStatusConn struct {
 	unlimited      bool
 }
 
-func (c *probeStatusConn) Read(p []byte) (int, error) {
-	if !c.unlimited {
-		remaining := maxProbeHandshakeBytes - c.handshakeBytes
-		if remaining <= 0 {
-			return 0, errProbeHandshakeReadLimit
-		}
-		if len(p) > remaining {
-			p = p[:remaining]
-		}
+func (c *handshakeConn) Read(p []byte) (int, error) {
+	if c.unlimited {
+		return c.Conn.Read(p)
 	}
-	n, err := c.Conn.Read(p)
-	if !c.unlimited {
-		c.handshakeBytes += n
+	remaining := maxHandshakeBytes - c.handshakeBytes
+	if remaining <= 0 {
+		return 0, errHandshakeReadLimit
 	}
+	n, err := c.Conn.Read(p[:min(len(p), remaining)])
+	c.handshakeBytes += n
 	if c.lineParsed || n == 0 {
 		return n, err
 	}
 	for _, b := range p[:n] {
-		if b == '\n' {
+		if b == '\n' || len(c.line) == 256 {
 			c.parseStatusLine()
 			c.lineParsed = true
 			c.line = nil
-			break
-		}
-		if len(c.line) == 256 {
-			c.lineParsed = true
-			c.line = nil
+			// NewClient defers resp.Body.Close, which can drain a stalled
+			// rejection body. This socket will never be reused. Stop at the
+			// status line and leave all successful upgrades to NewClient.
+			if c.status != 0 && c.status != http.StatusSwitchingProtocols {
+				return 0, websocket.ErrBadStatus
+			}
 			break
 		}
 		c.line = append(c.line, b)
@@ -228,7 +169,7 @@ func (c *probeStatusConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (c *probeStatusConn) parseStatusLine() {
+func (c *handshakeConn) parseStatusLine() {
 	line := strings.TrimSuffix(string(c.line), "\r")
 	fields := strings.Fields(line)
 	if len(fields) < 2 {

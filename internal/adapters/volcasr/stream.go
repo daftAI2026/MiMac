@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -19,8 +20,13 @@ import (
 const (
 	samplesPerFrame = 3200 // 200 ms at 16 kHz
 	tailSamples     = 320  // Keep 20 ms for the final audio packet.
-	startTimeout    = OpenTimeout
 )
+
+// Only the constant, credential-free initialization payload is reusable.
+// x/net/websocket masks a separate copy for each connection.
+var startFrame = sync.OnceValue(func() []byte {
+	return encodeRequest(fullClient, 1, []byte(startRequest))
+})
 
 var binaryFrame = websocket.Codec{
 	Unmarshal: func(data []byte, kind byte, dst any) error {
@@ -32,8 +38,35 @@ var binaryFrame = websocket.Codec{
 	},
 }
 
+// Diagnostics contains only fixed stages, locally measured intervals and
+// sanitized handshake results. Dial includes DNS, TCP and (for wss) TLS.
+type Diagnostics struct {
+	Phase                                    string
+	Dial, Upgrade, InitWrite, Ack, FinalWait time.Duration
+	HTTPStatus                               int
+	HandshakeError                           error
+}
+
+type streamFailure struct {
+	info  Diagnostics
+	cause error
+}
+
+func (f *streamFailure) Error() string { return "seed " + f.info.Phase + ": " + f.cause.Error() }
+func (f *streamFailure) Unwrap() error { return f.cause }
+
+// FailureInfo extracts the Seed failure from a wrapped session error.
+func FailureInfo(err error) (Diagnostics, bool) {
+	if f, ok := errors.AsType[*streamFailure](err); ok {
+		return f.info, true
+	}
+	return Diagnostics{}, false
+}
+
 // Sink owns one WebSocket and its reader and writer for one live press or recording.
 type Sink struct {
+	startup     Diagnostics
+	lastSent    time.Time
 	ctx         context.Context
 	cancel      context.CancelFunc
 	ws          *websocket.Conn
@@ -53,16 +86,11 @@ type Sink struct {
 }
 
 func Open(ctx context.Context, cfg Config, credentials Credentials) (*Sink, error) {
-	sink, err, _, _ := open(ctx, cfg, credentials, false)
-	return sink, err
-}
-
-func open(ctx context.Context, cfg Config, credentials Credentials, captureHandshakeStatus bool) (*Sink, error, int, error) {
-	s, err, status, dialErr := connect(ctx, cfg, credentials, captureHandshakeStatus)
+	s, err := connect(ctx, cfg, credentials)
 	if err == nil {
 		go s.writeAudio()
 	}
-	return s, err, status, dialErr
+	return s, err
 }
 
 // TranscribeRecorded owns an independent socket and sends one PCM16 frame at
@@ -71,7 +99,7 @@ func TranscribeRecorded(ctx context.Context, cfg Config, credentials Credentials
 	if len(samples) == 0 {
 		return "", ErrConfig
 	}
-	s, err, _, _ := connect(ctx, cfg, credentials, false)
+	s, err := connect(ctx, cfg, credentials)
 	if err != nil {
 		return "", err
 	}
@@ -96,9 +124,6 @@ func (s *Sink) writeRecording(samples []int16) {
 		}
 		samples = samples[n:]
 		if len(samples) == 0 {
-			s.mu.Lock()
-			s.lastSending = true
-			s.mu.Unlock()
 			s.sendAudio(-seq, pcm[:2*n])
 			return
 		}
@@ -120,22 +145,21 @@ func (s *Sink) writeRecording(samples []int16) {
 	}
 }
 
-// connect starts the response reader. The caller owns the sole writer and
-// must finish it before Close returns.
-func connect(ctx context.Context, cfg Config, credentials Credentials, captureHandshakeStatus bool) (*Sink, error, int, error) {
+func startWebSocket(ctx context.Context, cfg Config, credentials Credentials) (*websocket.Conn, Diagnostics, error) {
+	var info Diagnostics
 	if err := ctx.Err(); err != nil {
-		return nil, err, 0, nil
+		return nil, info, err
 	}
 	cfg, err := cfg.Normalize()
 	if err != nil {
-		return nil, err, 0, nil
+		return nil, info, err
 	}
 	if !credentials.Valid(cfg.AuthMode) {
-		return nil, ErrCredentials, 0, nil
+		return nil, info, ErrCredentials
 	}
 	wsConfig, err := websocket.NewConfig(cfg.Endpoint, "https://openspeech.bytedance.com")
 	if err != nil {
-		return nil, ErrConfig, 0, nil
+		return nil, info, ErrConfig
 	}
 	var uuid [16]byte
 	rand.Read(uuid[:])
@@ -153,73 +177,110 @@ func connect(ctx context.Context, cfg Config, credentials Credentials, captureHa
 	wsConfig.Header.Set("X-Api-Resource-Id", cfg.ResourceID)
 	wsConfig.Header.Set("X-Api-Connect-Id", id)
 	wsConfig.Header.Set("X-Api-Request-Id", id)
-	start, stopStart := context.WithTimeout(ctx, startTimeout)
-	defer stopStart()
-	var handshakeStatus int
-	var ws *websocket.Conn
-	if captureHandshakeStatus {
-		ws, handshakeStatus, err = dialProbeContext(start, wsConfig)
-	} else {
-		ws, err = wsConfig.DialContext(start)
-	}
-	if err != nil {
-		if err := start.Err(); err != nil {
-			return nil, err, 0, nil
-		}
-		return nil, ErrConnect, handshakeStatus, err
-	}
-	// The connection caches its handshake configuration. Drop credential
-	// headers after the upgrade and keep only per-session transport state.
-	wsConfig.Header = nil
-	ws.MaxPayloadBytes = maxResponseBytes
-	// Abort initial I/O if either the startup budget or the press expires.
+	start, cancel := context.WithTimeout(ctx, OpenTimeout)
+	defer cancel()
 	deadline, _ := start.Deadline()
-	_ = ws.SetDeadline(deadline)
-	initialStopped := make(chan struct{})
-	stopInitial := context.AfterFunc(start, func() {
-		_ = ws.SetDeadline(time.Now())
-		close(initialStopped)
-	})
-	err = websocket.Message.Send(ws, encodeRequest(fullClient, 1, []byte(startRequest)))
+	info.Phase = "dial"
+	began := time.Now()
+	conn, err := dialContext(start, wsConfig)
+	info.Dial = time.Since(began)
 	if err != nil {
-		err = ErrTransport
+		info.HandshakeError = classifyDialProbeError(err)
+		err = ErrConnect
 	} else {
-		var ack response
-		ack, err = receiveResponse(ws)
-		if err == nil && ack.Final {
-			err = ErrProtocol
+		var ws *websocket.Conn
+		ws, err = initialize(start, deadline, wsConfig, &handshakeConn{Conn: conn}, &info)
+		if err == nil && start.Err() == nil {
+			return ws, info, nil
 		}
+		_ = conn.Close()
 	}
-	if !stopInitial() {
-		<-initialStopped
-	}
-	if err != nil || start.Err() != nil {
-		_ = ws.SetDeadline(time.Now())
-		_ = ws.Close()
-		if startErr := start.Err(); startErr != nil {
-			return nil, startErr, handshakeStatus, nil
-		}
+	if start.Err() != nil {
+		err = start.Err()
+	} else if (err == ErrTransport || err == ErrConnect) && !time.Now().Before(deadline) {
 		// The socket deadline can release I/O before the context timer fires.
-		if err == ErrTransport && !time.Now().Before(deadline) {
-			return nil, context.DeadlineExceeded, handshakeStatus, nil
-		}
-		return nil, err, handshakeStatus, nil
+		err = context.DeadlineExceeded
 	}
-	_ = ws.SetDeadline(time.Time{})
+	return nil, info, &streamFailure{info, err}
+}
+
+func initialize(ctx context.Context, deadline time.Time, cfg *websocket.Config, conn *handshakeConn, info *Diagnostics) (*websocket.Conn, error) {
+	if err := conn.SetDeadline(deadline); err != nil {
+		return nil, ErrConnect
+	}
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+		close(stopped)
+	})
+	defer func() {
+		if !stop() {
+			<-stopped
+		}
+	}()
+
+	info.Phase = "upgrade"
+	began := time.Now()
+	ws, err := websocket.NewClient(cfg, conn)
+	info.Upgrade, info.HTTPStatus = time.Since(began), conn.status
+	cfg.Header = nil // The connection caches its handshake configuration.
+	if err != nil {
+		if conn.status != 0 {
+			info.HandshakeError = classifyProbeHandshakeStatus(conn.status)
+		} else {
+			info.HandshakeError = classifyDialProbeError(err)
+		}
+		return nil, ErrConnect
+	}
+	conn.unlimited = true
+	ws.MaxPayloadBytes = maxResponseBytes
+	info.Phase = "init_write"
+	began = time.Now()
+	err = websocket.Message.Send(ws, startFrame())
+	info.InitWrite = time.Since(began)
+	if err != nil {
+		return nil, ErrTransport
+	}
+	info.Phase = "init_ack"
+	began = time.Now()
+	ack, err := receiveResponse(ws)
+	info.Ack = time.Since(began)
+	if err != nil {
+		return nil, err
+	}
+	if ack.Final {
+		return nil, ErrProtocol
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		return nil, ErrTransport
+	}
+	return ws, nil
+}
+
+func closeSocket(ws *websocket.Conn) {
+	// Bound the Close frame and release blocked readers and writers.
+	_ = ws.SetDeadline(time.Now().Add(50 * time.Millisecond))
+	_ = ws.Close()
+}
+
+// connect starts the response reader. The caller owns the sole writer and
+// must finish it before Close returns.
+func connect(ctx context.Context, cfg Config, credentials Credentials) (*Sink, error) {
+	ws, info, err := startWebSocket(ctx, cfg, credentials)
+	if err != nil {
+		return nil, err
+	}
 	session, cancel := context.WithCancel(ctx)
 	s := &Sink{
-		ctx: session, cancel: cancel, ws: ws, audio: make(chan []int16, 8),
+		startup: info, ctx: session, cancel: cancel, ws: ws, audio: make(chan []int16, 8),
 		done: make(chan struct{}), writerDone: make(chan struct{}), socketDone: make(chan struct{}),
 	}
 	context.AfterFunc(session, func() {
-		// Close sends a WebSocket Close frame. The deadline also releases
-		// a blocked read or write if the peer has stopped responding.
-		_ = ws.SetDeadline(time.Now().Add(50 * time.Millisecond))
-		_ = ws.Close()
+		closeSocket(ws)
 		close(s.socketDone)
 	})
 	go s.readResponses()
-	return s, nil, handshakeStatus, nil
+	return s, nil
 }
 
 func (s *Sink) SetPartialHandler(fn func(stable, tentative string)) error {
@@ -258,6 +319,13 @@ func (s *Sink) Drain(ctx context.Context) error {
 		s.mu.Unlock()
 		return errEnded
 	}
+	if err := ctx.Err(); err != nil {
+		info := s.startup
+		info.Phase = "drain"
+		s.mu.Unlock()
+		s.finish("", false, err)
+		return &streamFailure{info, err}
+	}
 	s.sealed = true
 	close(s.audio)
 	s.mu.Unlock()
@@ -272,21 +340,35 @@ func (s *Sink) waitFinal(ctx context.Context) error {
 	case <-wait.Done():
 	case <-s.done:
 	}
-	if err := wait.Err(); err != nil {
-		s.finish("", false, err)
-		return err
+	waitErr := wait.Err()
+	if waitErr != nil {
+		s.finish("", false, waitErr)
 	}
 	s.mu.Lock()
-	err := s.err
-	final := s.final
-	s.mu.Unlock()
-	if err != nil {
-		return err
+	defer s.mu.Unlock()
+	if waitErr != nil {
+		// A racing final must not become readable after a cancelled drain.
+		s.text, s.final, s.err = "", false, waitErr
 	}
-	if !final {
-		return ErrTransport
+	if s.err != nil {
+		return s.failureLocked(s.err)
+	}
+	if !s.final {
+		return s.failureLocked(ErrTransport)
 	}
 	return nil
+}
+
+func (s *Sink) failureLocked(err error) error {
+	info := s.startup
+	info.Phase = "stream"
+	if !s.lastSent.IsZero() {
+		info.Phase = "final"
+		info.FinalWait = time.Since(s.lastSent)
+	} else if s.sealed || s.lastSending {
+		info.Phase = "drain"
+	}
+	return &streamFailure{info, err}
 }
 
 func (s *Sink) FinalText() (string, error) {
@@ -326,18 +408,24 @@ func (s *Sink) Close() error {
 // sessionError is called while holding mu.
 func (s *Sink) sessionError() error {
 	if s.err != nil {
-		return s.err
+		return s.failureLocked(s.err)
 	}
 	if s.closed || s.final {
 		return errEnded
 	}
-	return s.ctx.Err()
+	if err := s.ctx.Err(); err != nil {
+		return s.failureLocked(err)
+	}
+	return nil
 }
 
 func (s *Sink) finish(text string, final bool, err error) {
 	s.finishOnce.Do(func() {
 		s.mu.Lock()
 		if !s.closed {
+			if final && s.ctx.Err() != nil {
+				text, final, err = "", false, s.ctx.Err()
+			}
 			s.text, s.final, s.err = text, final, err
 		}
 		s.mu.Unlock()
@@ -363,9 +451,6 @@ func (s *Sink) writeAudio() {
 			return
 		case samples, ok := <-s.audio:
 			if !ok {
-				s.mu.Lock()
-				s.lastSending = true
-				s.mu.Unlock()
 				s.sendAudio(-seq, pcm[:used])
 				return
 			}
@@ -387,9 +472,24 @@ func (s *Sink) writeAudio() {
 }
 
 func (s *Sink) sendAudio(seq int32, pcm []byte) bool {
-	if err := websocket.Message.Send(s.ws, encodeRequest(audioOnly, seq, pcm)); err != nil {
+	frame := encodeRequest(audioOnly, seq, pcm)
+	if s.ctx.Err() != nil {
+		return false
+	}
+	if seq < 0 {
+		// A final can arrive before Send returns, but not while encoding PCM.
+		s.mu.Lock()
+		s.lastSending = true
+		s.mu.Unlock()
+	}
+	if err := websocket.Message.Send(s.ws, frame); err != nil {
 		s.finish("", false, s.connectionError())
 		return false
+	}
+	if seq < 0 {
+		s.mu.Lock()
+		s.lastSent = time.Now()
+		s.mu.Unlock()
 	}
 	return true
 }

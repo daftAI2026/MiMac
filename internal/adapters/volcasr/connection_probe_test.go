@@ -224,3 +224,41 @@ func waitConnectionProbeSignal(t *testing.T, ch <-chan struct{}) {
 		t.Fatal("probe did not complete the mocked handshake step")
 	}
 }
+
+func TestRejectedUpgradeDoesNotWaitForBody(t *testing.T) {
+	for _, mode := range []string{"live", "recorded", "probe"} {
+		t.Run(mode, func(t *testing.T) {
+			closed := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(closed)
+				w.Header().Set("Content-Length", "4096")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte("private response"))
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			}))
+			defer srv.Close()
+			cfg := Config{Endpoint: "ws" + strings.TrimPrefix(srv.URL, "http") + "/private-path"}
+			creds := Credentials{AppID: "test-app", AccessToken: "private-token"}
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			var err error
+			want := ErrConnect
+			switch mode {
+			case "live":
+				_, err = Open(ctx, cfg, creds)
+			case "recorded":
+				_, err = TranscribeRecorded(ctx, cfg, creds, []int16{1})
+			case "probe":
+				want = voicetools.ErrProbeAuthentication
+				err = TestConnection(ctx, cfg, creds)
+			}
+			t.Logf("upgrade rejected to return %.3f ms (includes dial)", float64(time.Since(start))/float64(time.Millisecond))
+			if !errors.Is(err, want) || strings.Contains(err.Error(), "private") || ctx.Err() != nil {
+				t.Errorf("expected prompt, sanitized rejection, got %v", err)
+			}
+			waitConnectionProbeSignal(t, closed)
+		})
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -145,11 +146,13 @@ type volcASRTestSource struct{ *hostPCMSource }
 func (volcASRTestSource) Ready(context.Context) (int, error) { return 16000, nil }
 
 func TestVolcASRRouteStreamsDraftsAndSettlesHistory(t *testing.T) {
-	t.Run("legacy", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthLegacy) })
-	t.Run("api_key", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthAPIKey) })
+	t.Run("legacy", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthLegacy, false) })
+	t.Run("api_key", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthAPIKey, false) })
+	t.Run("release_before_ack", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthAPIKey, true) })
 }
 
-func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode) {
+func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode, quick bool) {
+	startReceived, allowAck := make(chan struct{}), make(chan struct{})
 	const final = " 完整定稿。 "
 	const resource = "volc.seedasr.sauc.concurrent"
 	var upgrades atomic.Int32
@@ -172,7 +175,11 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode) {
 			headers.Get("X-Api-Key") != "" || headers.Get("X-Api-Sequence") != "" {
 			t.Error("stream setup used incorrect legacy authentication")
 		}
-		for _, want := range []byte{0x11, 0x21, 0x21, 0x23} {
+		frames := []byte{0x11, 0x21, 0x21, 0x23}
+		if quick {
+			frames = []byte{0x11, 0x23}
+		}
+		for _, want := range frames {
 			var wire []byte
 			if err := websocket.Message.Receive(ws, &wire); err != nil || len(wire) < 12 || wire[1] != want {
 				t.Errorf("unexpected frame type or network error: want %02x, error %v", want, err)
@@ -180,12 +187,26 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode) {
 			}
 			seq := int32(binary.BigEndian.Uint32(wire[4:8]))
 			if want == 0x11 {
+				if quick {
+					close(startReceived)
+					select {
+					case <-allowAck:
+					case <-t.Context().Done():
+						return
+					case <-time.After(3 * time.Second):
+						t.Error("release blocked on network")
+						return
+					}
+				}
 				ack := []byte{0x11, 0x91, 0x10, 0, 0, 0, 0, 1, 0, 0, 0, 2, '{', '}'}
 				if err := websocket.Message.Send(ws, ack); err != nil {
 					t.Error(err)
 					return
 				}
 				continue
+			}
+			if quick && seq != -2 {
+				t.Error("short press lost the negative final sequence")
 			}
 			draft := "第一条草稿"
 			if seq == 3 {
@@ -289,13 +310,30 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode) {
 		t.Fatal("prearming opened a cloud connection")
 	}
 	press, token := beginTranscriptAudioSession(t, host)
+	if quick {
+		waitHostSignal(t, startReceived)
+		waitHostSignal(t, source.reading)
+		source.samples <- []int16{1, 2, 3}
+		waitHostSignal(t, source.reading)
+		began := time.Now()
+		if err := host.coordinator.step(bridge.VoiceEnded(press)); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("release with ACK held %.3f ms", float64(time.Since(began))/float64(time.Millisecond))
+		waitHostSignal(t, source.stopped)
+		close(allowAck)
+	}
 	runHostTask(t, tasks)
 	record, ok := host.audioSession.historyPresses.Load(token)
 	if !ok {
 		t.Fatal("session did not open a history workflow")
 	}
 	history := record.(*historyPress)
-	for i, want := range []string{"第一条草稿", "第二条草稿"} {
+	wants := []string{"第一条草稿", "第二条草稿"}
+	if quick {
+		wants = nil
+	}
+	for i, want := range wants {
 		// The Runtime's source-read buffer is 320 samples at this sample rate.
 		blocks := 10
 		if i == 0 {
@@ -320,8 +358,10 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode) {
 			t.Fatal("interim recognition wrote into the input target")
 		}
 	}
-	if err := host.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
+	if !quick {
+		if err := host.coordinator.step(bridge.VoiceEnded(press)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	runHostTask(t, tasks)
 	waitHostSignal(t, serverDone)
@@ -380,5 +420,92 @@ func TestVolcASRSettingsProtectBothFields(t *testing.T) {
 				saveSettingsEvidence(t, fmt.Sprintf("volc-asr-dark-%t-size-%d", dark, size), view)
 			})
 		}
+	}
+}
+
+func TestCloudSeedFailureMessages(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{context.Canceled, ""},
+		{errors.Join(context.Canceled, volcasr.ErrTransport), ""},
+		{volcasr.ErrServer, "流式转写服务返回错误，请稍后重试"},
+		{context.DeadlineExceeded, "转写超时，请稍后重试"},
+	} {
+		if got := openAISpeechFailureText(tc.err); got != tc.want {
+			t.Errorf("%v: got %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestCloudSeedFailureStages(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase, message, result string
+		status                       int
+	}{
+		{"blocked upgrade", "upgrade", "连接流式转写服务超时", "deadline", 0},
+		{"authentication", "upgrade", "流式转写未授权", "seed_connect", 401},
+		{"provider", "upgrade", "流式转写服务返回错误", "seed_connect", 503},
+		{"blocked ACK", "init_ack", "流式转写初始化超时", "deadline", 101},
+		{"blocked final", "final", "等待转写定稿超时", "deadline", 101},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done := make(chan struct{})
+			var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(done)
+				if tc.status == 0 {
+					<-r.Context().Done()
+					return
+				}
+				http.Error(w, "private response", tc.status)
+			})
+			if tc.status == 101 {
+				handler = websocket.Handler(func(ws *websocket.Conn) {
+					defer close(done)
+					_ = ws.SetDeadline(time.Now().Add(3 * time.Second))
+					var frame []byte
+					if err := websocket.Message.Receive(ws, &frame); err != nil {
+						t.Error(err)
+						return
+					}
+					if tc.phase == "final" {
+						_ = websocket.Message.Send(ws, []byte{0x11, 0x91, 0x10, 0, 0, 0, 0, 1, 0, 0, 0, 0})
+						if err := websocket.Message.Receive(ws, &frame); err != nil || len(frame) < 12 || frame[1] != 0x23 {
+							t.Error("missing final audio")
+							return
+						}
+					}
+					if websocket.Message.Receive(ws, &frame) == nil {
+						t.Error("unexpected audio")
+					}
+				})
+			}
+			srv := httptest.NewServer(handler)
+			defer srv.Close()
+			cfg := volcasr.Config{Endpoint: "ws" + strings.TrimPrefix(srv.URL, "http") + "/private-path", AuthMode: volcasr.AuthAPIKey}
+			ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+			defer cancel()
+			sink, err := volcasr.Open(ctx, cfg, volcasr.Credentials{APIKey: "private-token"})
+			if sink != nil {
+				defer sink.Close()
+				if err = sink.TryWrite([]int16{1}); err == nil {
+					err = sink.Drain(ctx)
+				}
+			}
+			waitHostSignal(t, done)
+			if err == nil {
+				t.Fatal("expected failure")
+			}
+			wrapped := fmt.Errorf("private wrapper: %w", err)
+			fields := seedTraceFields(wrapped)
+			t.Log(fields)
+			if !strings.Contains(fields, " seed_phase="+tc.phase+" ") ||
+				!strings.Contains(fields, fmt.Sprintf(" seed_http_status=%d ", tc.status)) ||
+				audioTraceResult(wrapped) != tc.result || strings.Contains(fields+err.Error(), "private") ||
+				!strings.Contains(openAISpeechFailureText(wrapped), tc.message) {
+				t.Fatalf("wrong failure classification: %v %s %s", err, audioTraceResult(wrapped), openAISpeechFailureText(wrapped))
+			}
+		})
 	}
 }

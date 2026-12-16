@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/platform/secretstore"
@@ -125,6 +126,14 @@ func newOpenAISpeechRoute(generation uint64, source xiaomiAudioSourceFactory, cl
 }
 
 func openAISpeechFailureText(err error) string {
+	if errors.Is(err, context.Canceled) {
+		return ""
+	}
+	// A shared cloud tool may be running Seed. Preserve its stage before
+	// matching generic deadlines from batch requests.
+	if _, ok := volcasr.FailureInfo(err); ok {
+		return volcASRFailureText(err)
+	}
 	switch {
 	case errors.Is(err, openaispeech.ErrAudioTooLong):
 		return "录音超过转写长度上限，请缩短后重试"
