@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/ebitengine/purego/cstrings"
 	"github.com/ebitengine/purego/objc"
@@ -50,6 +51,16 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 				}
 				return base.cfEqual(a, b)
 			}
+			var priorFocus *snapshot
+			var absentParent uintptr
+			if mode == "no_window" {
+				missing := axErrorAttrUnsupported
+				absentParent = base.axValueCreate(5, unsafe.Pointer(&missing))
+				if absentParent == 0 {
+					t.Fatal("missing AX error fixture")
+				}
+				defer base.cfRelease(absentParent)
+			}
 			api.copyMultiple = func(e, attrs uintptr, opts uint32, out *uintptr) int32 {
 				if base.cfEqual(e, leaf) == 0 {
 					return base.copyMultiple(e, attrs, opts, out)
@@ -58,14 +69,18 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 					return axErrorCannotComplete
 				}
 				code := base.copyMultiple(e, attrs, opts, out)
-				if code == 0 && ((reads >= 3 && mode == "readonly") || mode == "focus_then_deny") {
+				hideParent := mode == "no_window" && priorFocus != nil
+				if code == 0 && (hideParent || (reads >= 3 && mode == "readonly") || mode == "focus_then_deny") {
 					values := *out
 					defer base.cfRelease(values)
 					n := base.cfArrayGetCount(values)
 					*out = base.cfArrayCreateMutable(0, n, base.arrayCallbacks)
 					for i := int64(0); i < n; i++ {
 						value := base.cfArrayGetValueAtIndex(values, i)
-						if base.stringEquals(base.cfArrayGetValueAtIndex(attrs, i), "AXReadOnly") {
+						attr := base.cfArrayGetValueAtIndex(attrs, i)
+						if hideParent && base.stringEquals(attr, "AXParent") {
+							value = absentParent
+						} else if !hideParent && base.stringEquals(attr, "AXReadOnly") {
 							value = base.cfBooleanTrue
 						}
 						base.cfArrayAppendValue(*out, value)
@@ -73,7 +88,6 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 				}
 				return code
 			}
-			var priorFocus *snapshot
 			api.copyAttributeValue = func(e, a uintptr, v *uintptr) int32 {
 				if base.stringEquals(a, "AXFocusedUIElement") {
 					reads++
@@ -279,6 +293,9 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 				t.Fatalf("negative: reads=%d posts=%d err=%v", reads, posts, err)
 			}
 			assertMatrixClipboard(t, board, initial)
+			if mode == "no_window" && !errors.Is(err, ErrFocusedWindowChanged) {
+				t.Fatal("missing window evidence", err)
+			}
 			if mode == "background" && !errors.Is(err, ErrTargetChanged) {
 				t.Fatal("background app not rejected", err)
 			}
