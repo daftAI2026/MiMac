@@ -3,6 +3,7 @@ package main
 import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 	"os"
 	"reflect"
@@ -18,9 +19,7 @@ func TestToolSelectionPersistsIdentityRatherThanOnlyShortcut(t *testing.T) {
 	}
 	item.Click(item, nil)
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, field := range []string{`"tool_actions"`, `"tool_id": "voice-typeless"`, `"action_id": "dictationMode"`, `"candidate_raw": "Ctrl+Space"`} {
 		if !strings.Contains(string(data), field) {
 			t.Fatalf("selected tool identity lost: missing %s in %s", field, data)
@@ -34,9 +33,7 @@ func TestActionReleaseUsesFrozenCandidateAfterRefresh(t *testing.T) {
 	ref := voicetools.ActionRef{ToolID: "voice-typeless", ActionID: "dictationMode", CandidateRaw: "Ctrl+K"}
 	s.saveToolAction(toolShortcutsTestButton, ref)
 	sink := &toolShortcutsTestSink{}
-	if err := s.coordinator.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.attachOutput(sink))
 	device, _ := bridge.NewDevice("test", 1)
 	press, _ := bridge.NewPressToken(device, toolShortcutsTestButton, 1)
 	if _, err := s.coordinator.accept(devices.InputEvent{State: devices.InputStateConnected, Device: device, Edges: []devices.Edge{{Kind: devices.EdgeDown, Press: press}}}); err != nil {
@@ -79,13 +76,9 @@ func TestSwitchingVoiceToolCancelsHeldActionUntilExplicitRebind(t *testing.T) {
 	s.saveToolAction(toolShortcutsTestButton, oldRef)
 
 	sink := &toolShortcutsTestSink{}
-	if err := s.coordinator.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.attachOutput(sink))
 	device, err := bridge.NewDevice("tool-switch-test", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	deliver := func(edges ...devices.Edge) {
 		t.Helper()
 		accepted, err := s.coordinator.accept(devices.InputEvent{State: devices.InputStateConnected, Device: device, Edges: edges})
@@ -94,17 +87,13 @@ func TestSwitchingVoiceToolCancelsHeldActionUntilExplicitRebind(t *testing.T) {
 		}
 	}
 	press, err := bridge.NewPressToken(device, toolShortcutsTestButton, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	deliver(devices.Edge{Kind: devices.EdgeDown, Press: press})
 	if want := []bridge.Effect{bridge.KeyDownEffect{Key: "Control"}, bridge.KeyDownEffect{Key: "K"}}; !reflect.DeepEqual(sink.effects, want) {
 		t.Fatalf("old tool hold did not start: %#v", sink.effects)
 	}
 
-	if err := s.selectVoiceTool(newTool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(newTool))
 	if s.currentVoiceTool != newTool.id {
 		t.Fatalf("current tool = %q, want %q", s.currentVoiceTool, newTool.id)
 	}
@@ -121,9 +110,7 @@ func TestSwitchingVoiceToolCancelsHeldActionUntilExplicitRebind(t *testing.T) {
 	}
 
 	stalePress, err := bridge.NewPressToken(device, toolShortcutsTestButton, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	deliver(devices.Edge{Kind: devices.EdgeDown, Press: stalePress}, devices.Edge{Kind: devices.EdgeUp, Press: stalePress})
 	if !reflect.DeepEqual(sink.effects, cancelled) {
 		t.Fatalf("old button binding started after tool switch: %#v", sink.effects)
@@ -131,9 +118,7 @@ func TestSwitchingVoiceToolCancelsHeldActionUntilExplicitRebind(t *testing.T) {
 
 	s.saveToolAction(toolShortcutsTestButton, newRef)
 	newPress, err := bridge.NewPressToken(device, toolShortcutsTestButton, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	deliver(devices.Edge{Kind: devices.EdgeDown, Press: newPress}, devices.Edge{Kind: devices.EdgeUp, Press: newPress})
 	want := []bridge.Effect{
 		bridge.KeyDownEffect{Key: "Control"}, bridge.KeyDownEffect{Key: "K"},
@@ -166,9 +151,7 @@ func TestToolActionUnavailableDoesNotFallBackToOrdinaryKeys(t *testing.T) {
 			// Even accidental stale ordinary keys must not shadow an action binding.
 			s.coordinator.mappings = map[string][]bridge.Key{toolShortcutsTestButton: {"Return"}}
 			sink := &toolShortcutsTestSink{}
-			if err := s.coordinator.attachOutput(sink); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.attachOutput(sink))
 			device, _ := bridge.NewDevice("test", 1)
 			press, _ := bridge.NewPressToken(device, toolShortcutsTestButton, 1)
 			if _, err := s.coordinator.accept(devices.InputEvent{State: devices.InputStateConnected, Device: device, Edges: []devices.Edge{{Kind: devices.EdgeDown, Press: press}, {Kind: devices.EdgeUp, Press: press}}}); err != nil {
@@ -184,22 +167,14 @@ func TestToolActionUnavailableDoesNotFallBackToOrdinaryKeys(t *testing.T) {
 func TestCoreBlockedActionIsNotSentToKeySink(t *testing.T) {
 	d := newDeviceCoordinator()
 	sink := &toolShortcutsTestSink{}
-	if err := d.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.attachOutput(sink))
 	device, _ := bridge.NewDevice("test", 1)
-	if err := d.step(bridge.DeviceConnected(device)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.DeviceConnected(device)))
 	p1, _ := bridge.NewPressToken(device, "one", 1)
 	p2, _ := bridge.NewPressToken(device, "two", 2)
-	if err := d.step(bridge.OrdinaryBegan(p1, "Control", "K")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.OrdinaryBegan(p1, "Control", "K")))
 	plan, err := bridge.NewActionPlan(bridge.ActionSpec{ToolID: "tool", ActionID: "action", CandidateRaw: "Control+K", Revision: 1, Scope: bridge.ActionGlobal, Trigger: bridge.ActionTap, Request: bridge.RequestToggle, ReleaseRequest: bridge.RequestNone}, "Control", "K")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err = d.step(bridge.TargetActionBegan(p2, plan)); err != nil {
 		t.Fatal(err)
 	}

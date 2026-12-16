@@ -5,6 +5,7 @@ package keyoutput
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -144,34 +145,15 @@ func ParseShortcutWithOptions(text string, options ParseOptions) ([]bridge.Key, 
 		return nil, fmt.Errorf("%w: empty or padded shortcut", ErrInvalidShortcut)
 	}
 	parts := strings.Split(text, "+")
-	keys := make([]bridge.Key, 0, len(parts))
-	seen := make(map[bridge.Key]struct{}, len(parts))
-	mainSeen := false
+	keys := make([]bridge.Key, len(parts))
 	for i, part := range parts {
 		if part == "" || strings.TrimSpace(part) != part {
 			return nil, fmt.Errorf("%w: empty or padded key", ErrInvalidShortcut)
 		}
-		key := bridge.Key(part)
-		if key == "Fn" && !options.AllowFnKey {
-			return nil, fmt.Errorf("%w: unsupported key %q", ErrInvalidShortcut, key)
-		}
-		spec, err := specFor(key)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidShortcut, err)
-		}
-		if _, exists := seen[key]; exists {
-			return nil, fmt.Errorf("%w: repeated key %q", ErrInvalidShortcut, key)
-		}
-		seen[key] = struct{}{}
-		if spec.flag == 0 {
-			if mainSeen || i != len(parts)-1 {
-				return nil, fmt.Errorf("%w: modifiers must precede one main key", ErrInvalidShortcut)
-			}
-			mainSeen = true
-		} else if mainSeen {
-			return nil, fmt.Errorf("%w: modifier follows main key", ErrInvalidShortcut)
-		}
-		keys = append(keys, key)
+		keys[i] = bridge.Key(part)
+	}
+	if err := validateShortcut(keys, options); err != nil {
+		return nil, err
 	}
 	return keys, nil
 }
@@ -179,35 +161,38 @@ func ParseShortcutWithOptions(text string, options ParseOptions) ([]bridge.Key, 
 // FormatShortcut validates a shortcut and returns its canonical '+'-joined
 // spelling, preserving its declared key order.
 func FormatShortcut(keys []bridge.Key) (string, error) {
-	if len(keys) == 0 {
-		return "", fmt.Errorf("%w: no keys", ErrInvalidShortcut)
+	if err := validateShortcut(keys, ParseOptions{}); err != nil {
+		return "", err
 	}
-	seen := make(map[bridge.Key]struct{}, len(keys))
-	mainSeen := false
-	parts := make([]string, 0, len(keys))
+	parts := make([]string, len(keys))
 	for i, key := range keys {
-		if key == "Fn" {
-			return "", fmt.Errorf("%w: unsupported key %q", ErrInvalidShortcut, key)
+		parts[i] = string(key)
+	}
+	return strings.Join(parts, "+"), nil
+}
+
+func validateShortcut(keys []bridge.Key, options ParseOptions) error {
+	if len(keys) == 0 {
+		return fmt.Errorf("%w: no keys", ErrInvalidShortcut)
+	}
+	for i, key := range keys {
+		if key == "Fn" && !options.AllowFnKey {
+			return fmt.Errorf("%w: unsupported key %q", ErrInvalidShortcut, key)
 		}
 		spec, err := specFor(key)
 		if err != nil {
-			return "", fmt.Errorf("%w: %v", ErrInvalidShortcut, err)
+			return fmt.Errorf("%w: %v", ErrInvalidShortcut, err)
 		}
-		if _, exists := seen[key]; exists {
-			return "", fmt.Errorf("%w: repeated key %q", ErrInvalidShortcut, key)
+		if slices.Contains(keys[:i], key) {
+			return fmt.Errorf("%w: repeated key %q", ErrInvalidShortcut, key)
 		}
-		seen[key] = struct{}{}
-		if spec.flag == 0 {
-			if mainSeen || i != len(keys)-1 {
-				return "", fmt.Errorf("%w: modifiers must precede one main key", ErrInvalidShortcut)
-			}
-			mainSeen = true
-		} else if mainSeen {
-			return "", fmt.Errorf("%w: modifier follows main key", ErrInvalidShortcut)
+		// Earlier keys must be distinct modifiers, so this scan is bounded
+		// by the modifier vocabulary even for very long invalid inputs.
+		if spec.flag == 0 && i != len(keys)-1 {
+			return fmt.Errorf("%w: modifiers must precede one main key", ErrInvalidShortcut)
 		}
-		parts = append(parts, string(key))
 	}
-	return strings.Join(parts, "+"), nil
+	return nil
 }
 
 // PlanKeys validates the complete effect batch before a native sink allocates
@@ -218,7 +203,7 @@ func PlanKeys(held []bridge.Key, effects []bridge.Effect) (strokes []Stroke, nex
 		if _, err := specFor(key); err != nil {
 			return nil, nil, fmt.Errorf("%w: invalid held key: %v", ErrInvalidPlan, err)
 		}
-		if containsKey(nextHeld[:i], key) {
+		if slices.Contains(nextHeld[:i], key) {
 			return nil, nil, fmt.Errorf("%w: duplicate held key %q", ErrInvalidPlan, key)
 		}
 	}
@@ -229,7 +214,7 @@ func PlanKeys(held []bridge.Key, effects []bridge.Effect) (strokes []Stroke, nex
 		if err != nil {
 			return err
 		}
-		if containsKey(nextHeld, key) {
+		if slices.Contains(nextHeld, key) {
 			return fmt.Errorf("key %q is already held", key)
 		}
 		nextHeld = append(nextHeld, key)
@@ -241,7 +226,7 @@ func PlanKeys(held []bridge.Key, effects []bridge.Effect) (strokes []Stroke, nex
 		if err != nil {
 			return err
 		}
-		index := indexOfKey(nextHeld, key)
+		index := slices.Index(nextHeld, key)
 		if index < 0 {
 			return fmt.Errorf("key %q is not held", key)
 		}
@@ -324,15 +309,4 @@ func flagsFor(held []bridge.Key) uint64 {
 		flags |= spec.flag
 	}
 	return flags
-}
-
-func containsKey(keys []bridge.Key, key bridge.Key) bool { return indexOfKey(keys, key) >= 0 }
-
-func indexOfKey(keys []bridge.Key, key bridge.Key) int {
-	for i, candidate := range keys {
-		if candidate == key {
-			return i
-		}
-	}
-	return -1
 }

@@ -6,6 +6,7 @@ import (
 
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func deviceEdgeCountTestShell(t *testing.T, beforeStart func() error) (*shell, bridge.Device, *toolShortcutsTestSink) {
@@ -21,9 +22,7 @@ func deviceEdgeCountTestShell(t *testing.T, beforeStart func() error) (*shell, b
 	d.voiceAudioBinding = voiceAudioBindingForAction
 	d.beforeAudioStart = beforeStart
 	for _, event := range []bridge.Event{bridge.ScopeAvailable(true), bridge.RouteAvailable(true)} {
-		if err := d.step(event); err != nil {
-			t.Fatalf("configure test voice route: %v", err)
-		}
+		testutil.NoError(t, d.step(event), "configure test voice route")
 	}
 	return s, device, keySink
 }
@@ -32,9 +31,7 @@ func TestHandleDeviceEventCountsRejectedStartDown(t *testing.T) {
 	preflightErr := errors.New("textoutput: focused element is not editable")
 	s, device, keySink := deviceEdgeCountTestShell(t, func() error { return preflightErr })
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	s.handleDeviceEvent(devices.InputEvent{
 		State: devices.InputStateConnected, Device: device,
@@ -58,9 +55,7 @@ func TestHandleDeviceEventCountsRejectedStartDown(t *testing.T) {
 func TestHandleDeviceEventCountsAcceptedDownUpOnce(t *testing.T) {
 	s, device, _ := deviceEdgeCountTestShell(t, func() error { return nil })
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	for _, kind := range []devices.EdgeKind{devices.EdgeDown, devices.EdgeUp} {
 		s.handleDeviceEvent(devices.InputEvent{
@@ -85,16 +80,10 @@ func TestHandleDeviceEventCountsAcceptedDownUpOnce(t *testing.T) {
 func TestHandleDeviceEventDoesNotCountStaleGenerationEdge(t *testing.T) {
 	s, retiredDevice, _ := deviceEdgeCountTestShell(t, func() error { return nil })
 	currentDevice, err := bridge.NewDevice("key-lease-test", retiredDevice.Generation()+1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.coordinator.step(bridge.DeviceConnected(currentDevice)); err != nil {
-		t.Fatalf("advance Core generation: %v", err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.coordinator.step(bridge.DeviceConnected(currentDevice)), "advance Core generation")
 	press, err := bridge.NewPressToken(retiredDevice, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	s.handleDeviceEvent(devices.InputEvent{
 		State: devices.InputStateConnected, Device: retiredDevice,

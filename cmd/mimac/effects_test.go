@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type routedEffectsKeySink struct {
@@ -84,22 +85,16 @@ func newEffectsTestCoordinator(t *testing.T, policy bridge.EndPolicy, keys ...br
 	d.sink = &routedEffectsKeySink{}
 	d.audio = &routedEffectsAudioSink{}
 	binding, err := bridge.NewBinding(policy, keys...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice("effects-test", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{
 		bridge.Configure(binding),
 		bridge.RouteAvailable(true),
 		bridge.ScopeAvailable(true),
 		bridge.DeviceConnected(device),
 	} {
-		if err := d.step(event); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, d.step(event))
 	}
 	return d, device
 }
@@ -113,22 +108,12 @@ func TestEffectDispatcherPreservesMixedOrderAndBatchesAdjacentKeys(t *testing.T)
 	audio.order = &order
 
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.step(bridge.VoiceBegan(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, d.step(bridge.VoiceBegan(press)))
 	token := d.core.Snapshot().Session.Token
-	if err := d.step(bridge.SourcePrepared(token, "source-1")); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.step(bridge.SourceDrained(token)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourcePrepared(token, "source-1")))
+	testutil.NoError(t, d.step(bridge.VoiceEnded(press)))
+	testutil.NoError(t, d.step(bridge.SourceDrained(token)))
 
 	wantOrder := []string{
 		"keys:[KeyDownEffect KeyDownEffect]",
@@ -152,13 +137,9 @@ func TestEffectDispatcherKeyFailureRunsCoreAndOriginalCleanup(t *testing.T) {
 	keys := d.sink.(*routedEffectsKeySink)
 	audio := d.audio.(*routedEffectsAudioSink)
 	press, _ := bridge.NewPressToken(device, "voice", 1)
-	if err := d.step(bridge.VoiceBegan(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.VoiceBegan(press)))
 	token := d.core.Snapshot().Session.Token
-	if err := d.step(bridge.SourcePrepared(token, "source-1")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourcePrepared(token, "source-1")))
 	keys.failAt = map[int]error{2: errors.New("keyup failed")}
 
 	if err := d.step(bridge.VoiceEnded(press)); err == nil {
@@ -187,9 +168,7 @@ func TestEffectDispatcherTapFailureMarksWholeChordUncertain(t *testing.T) {
 		Scope: bridge.ActionGlobal, Trigger: bridge.ActionTap, Request: bridge.RequestToggle,
 		ReleaseRequest: bridge.RequestNone,
 	}, "Control", "Space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	if err := d.step(bridge.TargetActionBegan(press, plan)); err == nil {
 		t.Fatal("failed target tap was hidden")
