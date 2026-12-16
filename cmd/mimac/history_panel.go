@@ -11,6 +11,9 @@ import (
 
 type historyPanelEntry struct {
 	revision            uint64
+	wavBytes            int64
+	sampleRate          int
+	transcribing        bool // Set only on the rendered copy.
 	ID                  string
 	CreatedAt           time.Time
 	ToolName            string
@@ -25,16 +28,58 @@ func (entry historyPanelEntry) permitsRetranscription() bool {
 	return entry.RecordingAvailable
 }
 
+func (entry historyPanelEntry) checkProvider(p recordedProvider) error {
+	if p.modes&manualMode == 0 || p.protocol == 0 {
+		return errRecordingUnsupported
+	}
+	// Without an estimate, defer length validation to ReadWAV.
+	if entry.wavBytes == 0 && entry.sampleRate == 0 {
+		return nil
+	}
+	n, err := recordedWAVSamples(entry.wavBytes, entry.sampleRate)
+	if err != nil {
+		return err
+	}
+	return p.checkSamples(manualMode, n)
+}
+
+// Filtering never consults the store, credentials or the network.
+func (entry historyPanelEntry) providersForRecording(all []recordedProvider) ([]recordedProvider, error) {
+	var eligible []recordedProvider
+	var reason error
+	for i, p := range all {
+		if err := entry.checkProvider(p); err != nil {
+			if eligible == nil {
+				eligible = make([]recordedProvider, 0, len(all))
+				eligible = append(eligible, all[:i]...)
+			}
+			if reason == nil || reason == errRecordingUnsupported {
+				reason = err
+			}
+		} else if eligible != nil {
+			eligible = append(eligible, p)
+		}
+	}
+	if eligible == nil {
+		return all, nil
+	}
+	if len(eligible) > 0 {
+		return eligible, nil
+	}
+	return nil, reason
+}
+
 type historyPanelSnapshot struct {
-	TextEnabled   bool
-	AudioEnabled  bool
-	Loading       bool
-	Busy          bool
-	Error         string
-	Status        string
-	PlayingID     string
-	RetryRetained bool
-	Entries       []historyPanelEntry
+	TextEnabled    bool
+	AudioEnabled   bool
+	Loading        bool
+	Busy           bool
+	ActiveRecordID string
+	Error          string
+	Status         string
+	PlayingID      string
+	RetryRetained  bool
+	Entries        []historyPanelEntry
 }
 
 type historyPanelActions struct {
@@ -78,8 +123,12 @@ func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollSt
 	if s.historyNext != nil {
 		s.historyList.EndReached = func(int) { s.readHistoryPage(s.historyNext) }
 	}
+	if len(snapshot.Entries) != 0 && snapshot.Error != "" {
+		c.Toast(snapshot.Error)
+		s.historyError, snapshot.Error = "", ""
+	}
 	header := 0
-	if len(snapshot.Entries) == 0 || snapshot.Error != "" || snapshot.Status != "" || snapshot.RetryRetained {
+	if len(snapshot.Entries) == 0 || snapshot.Status != "" || snapshot.RetryRetained {
 		header = 1
 	}
 	settingsScrollingContent(ui.List(c, &s.historyList, header+len(snapshot.Entries)).TrackScroll(scroll)).Gap(spaceSM).ItemKey(func(i int) any {
@@ -93,6 +142,7 @@ func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollSt
 			return
 		}
 		entry := snapshot.Entries[row.Index-header]
+		entry.transcribing = snapshot.ActiveRecordID != "" && snapshot.ActiveRecordID == entry.ID
 		historyEntryCard(row.Context, a, s.window, actions, entry, snapshot.Busy, snapshot.PlayingID == entry.ID)
 	})
 }
@@ -163,7 +213,7 @@ func historyEntryCard(c *ui.Context, a appearance, window *mygo.Window, actions 
 func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actions historyPanelActions, entry historyPanelEntry, busy, playing bool) {
 	if actions.CopyText != nil {
 		canCopy := strings.TrimSpace(entry.Text) != ""
-		if appButton(c, a, "复制文字", !canCopy || busy).Clicked() && canCopy && !busy {
+		if appButton(c, a, "复制文字", !canCopy).Clicked() && canCopy {
 			if actions.CopyText(entry.ID) {
 				c.Toast("已复制")
 			}
@@ -185,7 +235,21 @@ func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actio
 		}
 		if entry.permitsRetranscription() && actions.Retranscribe != nil {
 			disabled := busy || actions.Discovering
-			button := appButton(c, a, historyActionLabel(entry.RecordingIncomplete, actions.Providers, actions.Discovering), disabled)
+			providers, err := entry.providersForRecording(actions.Providers)
+			label := historyActionLabel(entry.RecordingIncomplete, providers, actions.Discovering)
+			if err != nil && !actions.Discovering {
+				label, disabled = recordingIssue(err), true
+			}
+			const progress = "正在转写…"
+			width := func(text string) float32 {
+				w, _ := c.MeasureText(0, ui.Span{Text: text, Font: a.theme.Font, Size: a.fonts.body})
+				return w + 2*(spaceMD+lineWidth)
+			}
+			slot := max(width(label), width(progress))
+			if entry.transcribing {
+				label, disabled = progress, true
+			}
+			button := appButton(c, a, label, disabled).Width(slot).Justify(ui.Center)
 			if button.Clicked() && !disabled {
 				actions.Retranscribe(entry.ID, button.Bounds())
 				c.Invalidate()
@@ -248,15 +312,33 @@ func historyActionLabel(fragment bool, providers []recordedProvider, loading boo
 }
 
 func (s *shell) chooseHistoryProvider(id string, bounds ui.Rect) {
-	switch len(s.recordedProviders) {
+	if s.historyTranscribing || s.discoveryCancel != nil {
+		return
+	}
+	var row historyPanelEntry
+	for _, entry := range s.historyRows {
+		if entry.ID == id {
+			row = entry
+			break
+		}
+	}
+	if !row.permitsRetranscription() {
+		return
+	}
+	providers, err := row.providersForRecording(s.recordedProviders)
+	if err != nil {
+		s.setHistoryError(recordingIssue(err))
+		return
+	}
+	switch len(providers) {
 	case 0:
 		s.navigate(pagePlugins)
 	case 1:
-		p := s.recordedProviders[0]
+		p := providers[0]
 		s.confirmHistoryProvider(id, p.key, p.generation)
 	default:
 		var items []*mygo.MenuItem
-		for _, p := range s.recordedProviders {
+		for _, p := range providers {
 			key, generation := p.key, p.generation
 			label := p.name
 			if p.kind == "cloud" {

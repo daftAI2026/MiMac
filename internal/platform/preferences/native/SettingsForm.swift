@@ -502,24 +502,14 @@ private struct SettingsForm: View {
                 .accessibilityIdentifier("dictation-automatic-fallback")
                 .accessibilityHint("只在本次输入法听写收尾失败后运行。云端服务需要另行授权。")
 
-            VStack(alignment: .leading, spacing: 4) {
-                Picker("输入法故障兜底", selection: fallbackProvider) {
-                    Text("Apple 本机（可用时）").tag(0)
-                    ForEach(providers.indices, id: \.self) { index in
-                        Text(providers[index].Label).tag(index + 1)
-                    }
+            Picker("输入法故障兜底", selection: fallbackProvider) {
+                Text("Apple 语音识别").tag(0)
+                ForEach(providers.indices, id: \.self) { index in
+                    Text(providers[index].Label).tag(index + 1)
                 }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("dictation-fallback-provider")
-
-                Text(providers.isEmpty
-                     ? "Apple 本机在系统语音模型可用时使用。配置并选择云端服务后，输入法失败时会发送本轮完整录音。"
-                     : "另选云端服务后，输入法听写失败时会发送本轮完整录音。")
-                    .font(.system(size: state.CaptionSize))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("dictation-fallback-provider-help")
             }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("dictation-fallback-provider")
 
             if state.VoicePresentation != VoicePresentationChoice.followVoiceTool.rawValue {
                 VStack(alignment: .leading, spacing: 4) {

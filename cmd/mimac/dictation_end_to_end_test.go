@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,6 +42,11 @@ func TestDictationEndToEnd(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stopped := tc.stopped
+			middleSamples := 1
+			if tc.provider == elevenLabsProvider {
+				// Exactly 100 ms including two initial samples and the three-sample EOF.
+				middleSamples = 1600 - 2 - 3
+			}
 			model, field, route := "configured-model", "model", "/v1/audio/transcriptions"
 			if tc.provider == elevenLabsProvider {
 				model, field, route = openaispeech.ElevenLabsDefaultModel, "model_id", "/v1/speech-to-text"
@@ -56,9 +62,9 @@ func TestDictationEndToEnd(t *testing.T) {
 				}
 				defer file.Close()
 				wav, err := io.ReadAll(file)
-				// The second block arrived after the receiver stopped. The last
+				// The middle samples arrived after the receiver stopped. The last
 				// block comes from the source's physical-release EOF boundary.
-				want := "\x02\x00\xfe\xff\x0b\x00\x07\x00\xf9\xff\x09\x00"
+				want := "\x02\x00\xfe\xff" + strings.Repeat("\x0b\x00", middleSamples) + "\x07\x00\xf9\xff\x09\x00"
 				if err != nil || len(wav) != 44+len(want) || string(wav[44:]) != want ||
 					r.Method != http.MethodPost || r.URL.Path != route || r.FormValue(field) != model {
 					t.Errorf("unexpected recovery upload: %s %s, %d WAV bytes, %v", r.Method, r.URL.Path, len(wav), err)
@@ -176,7 +182,9 @@ func TestDictationEndToEnd(t *testing.T) {
 				t.Fatal("recognized before physical release")
 			}
 			if stopped {
-				source.samples <- []int16{11}
+				for block := range slices.Chunk(slices.Repeat([]int16{11}, middleSamples), 320) {
+					source.samples <- block
+				}
 				for len(source.samples) != 0 {
 					waitHostSignal(t, source.reading)
 				}

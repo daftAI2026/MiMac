@@ -32,7 +32,7 @@ var binaryFrame = websocket.Codec{
 	},
 }
 
-// Sink owns one WebSocket and its reader and writer for one physical press.
+// Sink owns one WebSocket and its reader and writer for one live press or recording.
 type Sink struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -58,6 +58,71 @@ func Open(ctx context.Context, cfg Config, credentials Credentials) (*Sink, erro
 }
 
 func open(ctx context.Context, cfg Config, credentials Credentials, captureHandshakeStatus bool) (*Sink, error, int, error) {
+	s, err, status, dialErr := connect(ctx, cfg, credentials, captureHandshakeStatus)
+	if err == nil {
+		go s.writeAudio()
+	}
+	return s, err, status, dialErr
+}
+
+// TranscribeRecorded owns an independent socket and sends one PCM16 frame at
+// a time. A blocked write applies backpressure directly to this caller.
+func TranscribeRecorded(ctx context.Context, cfg Config, credentials Credentials, samples []int16) (string, error) {
+	if len(samples) == 0 {
+		return "", ErrConfig
+	}
+	s, err, _, _ := connect(ctx, cfg, credentials, false)
+	if err != nil {
+		return "", err
+	}
+	defer s.Close()
+	s.writeRecording(samples)
+	if err := s.waitFinal(ctx); err != nil {
+		return "", err
+	}
+	return s.FinalText()
+}
+
+func (s *Sink) writeRecording(samples []int16) {
+	defer close(s.writerDone)
+	const recordedFrameSamples = 2560 // 160 ms at 16 kHz, independent of live capture.
+	var pcm [recordedFrameSamples * 2]byte
+	defer clear(pcm[:])
+	next := time.Now()
+	for seq := int32(2); len(samples) > 0 && s.ctx.Err() == nil; seq++ {
+		n := min(recordedFrameSamples, len(samples))
+		for i, v := range samples[:n] {
+			binary.LittleEndian.PutUint16(pcm[2*i:], uint16(v))
+		}
+		samples = samples[n:]
+		if len(samples) == 0 {
+			s.mu.Lock()
+			s.lastSending = true
+			s.mu.Unlock()
+			s.sendAudio(-seq, pcm[:2*n])
+			return
+		}
+		if !s.sendAudio(seq, pcm[:2*n]) {
+			return
+		}
+		// Never catch up with a burst after a slow network write.
+		next = next.Add(time.Duration(n) * time.Second / 16000)
+		if earliest := time.Now().Add(100 * time.Millisecond); next.Before(earliest) {
+			next = earliest
+		}
+		timer := time.NewTimer(time.Until(next))
+		select {
+		case <-s.ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// connect starts the response reader. The caller owns the sole writer and
+// must finish it before Close returns.
+func connect(ctx context.Context, cfg Config, credentials Credentials, captureHandshakeStatus bool) (*Sink, error, int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err, 0, nil
 	}
@@ -154,7 +219,6 @@ func open(ctx context.Context, cfg Config, credentials Credentials, captureHands
 		close(s.socketDone)
 	})
 	go s.readResponses()
-	go s.writeAudio()
 	return s, nil, handshakeStatus, nil
 }
 
@@ -198,6 +262,10 @@ func (s *Sink) Drain(ctx context.Context) error {
 	close(s.audio)
 	s.mu.Unlock()
 
+	return s.waitFinal(ctx)
+}
+
+func (s *Sink) waitFinal(ctx context.Context) error {
 	wait, cancel := context.WithTimeout(ctx, FinalTimeout)
 	defer cancel()
 	select {

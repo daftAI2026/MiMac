@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -79,6 +80,7 @@ type historyJob struct {
 // worker can run them. It has no fixed channel capacity that can silently
 // reject a completed press behind unrelated page reads.
 type historyJobQueue struct {
+	root              string // Immutable once the store worker starts.
 	mu                sync.Mutex
 	jobs              []historyJob
 	pendingAudioBytes int
@@ -275,6 +277,7 @@ func (s *shell) ensureHistoryWorker() bool {
 			return false
 		}
 		s.historyJobs = newHistoryJobQueue()
+		s.historyJobs.root = path
 		s.historyDone = make(chan struct{})
 		go func(jobs *historyJobQueue, done chan<- struct{}) {
 			defer close(done)
@@ -401,7 +404,7 @@ func (s *shell) historyMutationFinished(store *dictationhistory.Store, id string
 	if err == nil && !removed {
 		var record dictationhistory.Record
 		record, err = store.Get(id)
-		row = historyRow(record)
+		row = s.historyJobs.panelRow(record)
 	}
 	if s.historyJobs != nil && s.historyJobs.isClosed() {
 		return
@@ -472,6 +475,21 @@ func (s *shell) updateHistoryTranscript(p *historyPress, final dictationFinal) {
 		}
 		s.historyMutationFinished(store, p.id, false, err)
 	})
+}
+
+// Record exposes the rate but not the size from the store's Lstat. Snapshot
+// just that metadata on the same worker. Only ReadWAV authorizes actual use.
+func (q *historyJobQueue) panelRow(r dictationhistory.Record) historyPanelEntry {
+	row := historyRow(r)
+	if r.HasAudio && q != nil && q.root != "" {
+		info, err := os.Lstat(filepath.Join(q.root, r.ID, "audio.wav"))
+		if err != nil || !info.Mode().IsRegular() {
+			row.RecordingAvailable = false
+		} else {
+			row.wavBytes, row.sampleRate = info.Size(), r.AudioSampleRate
+		}
+	}
+	return row
 }
 
 func historyRow(r dictationhistory.Record) historyPanelEntry {
@@ -551,7 +569,7 @@ func (s *shell) readHistoryPage(before *dictationhistory.Cursor) {
 			var records []dictationhistory.Record
 			records, next, err = store.ListPage(before, historyPageSize)
 			for _, record := range records {
-				rows = append(rows, historyRow(record))
+				rows = append(rows, s.historyJobs.panelRow(record))
 			}
 		}
 		if s.historyJobs != nil && s.historyJobs.isClosed() {
@@ -618,14 +636,15 @@ func (s *shell) historyPanelActions() historyPanelActions {
 		OpenSettings: func() { s.navigate(pageGeneral) },
 		Snapshot: func() historyPanelSnapshot {
 			p := s.preferencesState.value
-			status := ""
+			var status, activeID string
 			if s.manual != nil {
-				status = "正在重新转写…"
-			} else if job := s.interruptedDictation; job != nil && job.text != "" {
+				activeID = s.manual.recordID
+			}
+			if job := s.interruptedDictation; job != nil && job.text != "" {
 				status = recoveredDictationAvailable
 			}
 			return historyPanelSnapshot{TextEnabled: p.KeepDictationText, AudioEnabled: p.KeepDictationAudio, Loading: s.historyLoading,
-				Busy: s.historyTranscribing, Error: s.historyError, Status: status, PlayingID: s.historyPlayback.playingID, Entries: s.historyRows,
+				Busy: s.historyTranscribing, ActiveRecordID: activeID, Error: s.historyError, Status: status, PlayingID: s.historyPlayback.playingID, Entries: s.historyRows,
 				RetryRetained: s.canRetryRetainedDictation()}
 		},
 		CopyText: func(id string) bool {
@@ -674,19 +693,26 @@ func historyRetranscriptionError(err error) string {
 	}
 }
 
+func recordedWAVSamples(size int64, rate int) (int, error) {
+	if size == pcmWAVHeaderSize || size == 0 {
+		return 0, errInterruptedTranscriptionEmpty
+	}
+	if size < pcmWAVHeaderSize || size > dictationhistory.MaxPCMBytes+pcmWAVHeaderSize || size%2 != 0 || (rate != 8000 && rate != 16000) {
+		return 0, dictationhistory.ErrInvalidWAV
+	}
+	return (int(size) - pcmWAVHeaderSize) / 2 * (16000 / rate), nil
+}
+
 // ReadWAV returns the store's validated, canonical PCM16 mono file.
 func transcribeHistoryWAV(ctx context.Context, gate chan struct{}, rate int, b []byte, p recordedProvider) (dictationFinal, error) {
-	if len(b) <= pcmWAVHeaderSize || (len(b)-pcmWAVHeaderSize)%2 != 0 {
-		return dictationFinal{}, errors.New("invalid recording")
+	count, err := recordedWAVSamples(int64(len(b)), rate)
+	if err != nil {
+		return dictationFinal{}, err
 	}
-	if rate != 8000 && rate != 16000 {
-		return dictationFinal{}, dictationhistory.ErrInvalidWAV
+	if err := p.checkSamples(manualMode, count); err != nil {
+		return dictationFinal{}, err
 	}
 	step := 16000 / rate
-	count := (len(b) - pcmWAVHeaderSize) / 2 * step
-	if p.maxSamples > 0 && count > p.maxSamples {
-		return dictationFinal{}, errRecordingTooLong
-	}
 	pcm := make([]int16, count)
 	defer clear(pcm)
 	for i := 0; i < count; i += step {
@@ -698,6 +724,9 @@ func transcribeHistoryWAV(ctx context.Context, gate chan struct{}, rate int, b [
 			}
 			pcm[i+1] = value
 		}
+	}
+	if err := p.checkPCM(manualMode, pcm); err != nil {
+		return dictationFinal{}, err
 	}
 	return transcribeRecordedDictation(ctx, gate, &interruptedRecordingSnapshot{sampleRate: 16000, samples: pcm}, dictationhistory.TranscriptSourceManual, p.recognize)
 }

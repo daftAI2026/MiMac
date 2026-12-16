@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -33,7 +34,7 @@ func TestDictationFallbackEligibilityDoesNotRequireCloudToolCurrent(t *testing.T
 
 	_, got := host.automaticDictationFallback()
 	t.Cleanup(host.stopAutomaticDictationFallback)
-	if reflect.ValueOf(got).Pointer() != reflect.ValueOf(dictationFallbackRecognizer(transcribeDictationFallback)).Pointer() {
+	if _, err := got(t.Context(), 16000, []int16{0}); !errors.Is(err, errInterruptedTranscriptionSilent) {
 		t.Fatal("ready enabled cloud tool was excluded because it was not the current tool")
 	}
 }
@@ -57,7 +58,7 @@ func TestExternalInputMethodUsesConfiguredFallbackDespiteDifferentActiveProvider
 			host := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{cloud}, currentVoiceTool: current}}
 			_, recognize := host.automaticDictationFallback()
 			t.Cleanup(host.stopAutomaticDictationFallback)
-			if got := reflect.ValueOf(recognize).Pointer(); got != reflect.ValueOf(dictationFallbackRecognizer(transcribeDictationFallback)).Pointer() {
+			if _, err := recognize(t.Context(), 16000, []int16{0}); !errors.Is(err, errInterruptedTranscriptionSilent) {
 				t.Fatal("ready cloud fallback was excluded by the current input method")
 			}
 			selection, ok := currentCloudSpeechFallbackSelection(openaispeech.SampleRate)
@@ -110,7 +111,7 @@ func TestTranscribeDictationFallbackUsesSelectedCloudOrApple(t *testing.T) {
 	}
 	cloud := func(_ context.Context, selected cloudSpeechSelection, _ []int16) (dictationFinal, error) {
 		cloudCalls++
-		return dictationFinal{recognizer: selected.provider.name}, nil
+		return dictationFinal{text: "cloud", recognizer: selected.provider.name}, nil
 	}
 	final, err := transcribeDictationFallbackWithSelection(context.Background(), openaispeech.SampleRate, []int16{1}, selection, true, apple, cloud)
 	if err != nil || final.recognizer != qwenProvider.name || appleCalls != 0 || cloudCalls != 1 {
@@ -157,5 +158,27 @@ func TestClosingDisablesAutomaticFallbackAdmission(t *testing.T) {
 				t.Fatal("quit admitted new automatic recognition")
 			}
 		})
+	}
+}
+
+func TestAutomaticFallbackPinsAdmittedDestination(t *testing.T) {
+	dir := t.TempDir()
+	mygo.App.SetPath(mygo.PathUserData, dir)
+	t.Cleanup(func() { mygo.App.SetPath(mygo.PathUserData, "") })
+	save := func(endpoint string) {
+		t.Helper()
+		c := openaispeech.Config{BaseURL: endpoint, Model: "test", UseForDictationFallback: true}
+		if err := (cloudSpeechSettings{Provider: customProvider.key, Batch: map[string]openaispeech.Config{customProvider.key: c}}).save(filepath.Join(dir, cloudSpeechSettingsFilename)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("http://127.0.0.1:9876/v1")
+	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{{id: openAISpeechToolID, active: true}}}}
+	defer s.stopAutomaticDictationFallback()
+	ctx, recognize := s.automaticDictationFallback()
+	save("http://127.0.0.1:9877/v1")
+	_, err := recognize(ctx, 16000, []int16{0})
+	if !errors.Is(err, errProviderChanged) {
+		t.Fatalf("destination change %v", err)
 	}
 }

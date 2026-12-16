@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
-	"mimac.local/mimac/internal/adapters/audiooutput"
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/volcasr"
 	nativeprefs "mimac.local/mimac/internal/platform/preferences"
@@ -190,110 +189,11 @@ func TestCloudFallbackConsentRevokesChangedSeedAndBatchDrafts(t *testing.T) {
 	}
 }
 
-func TestRecordedSeedRetriesSameBlockAndStopsOnCancellation(t *testing.T) {
-	samples := make([]int16, 6500)
-	for i := range samples {
-		samples[i] = int16(i - 3000)
+func TestRecordedSeedRejectsEmptyBeforeCredentials(t *testing.T) {
+	_, err := transcribeRecordedSeed(t.Context(), 16000, nil, cloudSpeechSelection{provider: seedProvider}, nil)
+	if !errors.Is(err, errInterruptedTranscriptionEmpty) {
+		t.Fatal(err)
 	}
-	sink := &recordedSeedSinkProbe{backpressureOnce: true, final: "mock final"}
-	final, err := transcribeRecordedSeedInto(context.Background(), openaispeech.SampleRate, samples, seedProvider, sink)
-	if err != nil || final.text != "mock final" || final.pluginID != seedProvider.key {
-		t.Fatalf("recorded Seed result = %+v, %v", final, err)
-	}
-	if len(sink.attempts) != 4 || !slices.Equal(sink.attempts[0], sink.attempts[1]) ||
-		len(sink.attempts[0]) != 3200 || len(sink.attempts[2]) != 3200 || len(sink.attempts[3]) != 100 {
-		t.Fatalf("write attempts did not retry the original bounded block: %v", sampleLengths(sink.attempts))
-	}
-	if sink.drains != 1 || sink.finalReads != 1 || sink.closes != 1 {
-		t.Fatalf("Seed session lifecycle = drain:%d final:%d close:%d", sink.drains, sink.finalReads, sink.closes)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancelSink := &recordedSeedSinkProbe{cancelOnBackpressure: cancel}
-	_, err = transcribeRecordedSeedInto(ctx, openaispeech.SampleRate, samples, seedProvider, cancelSink)
-	if !errors.Is(err, context.Canceled) || cancelSink.drains != 0 || cancelSink.finalReads != 0 || cancelSink.closes != 1 {
-		t.Fatalf("cancelled queue retry = %v, lifecycle drain:%d final:%d close:%d", err, cancelSink.drains, cancelSink.finalReads, cancelSink.closes)
-	}
-}
-
-func TestRecordedSeedDoesNotPublishLateFinalAfterCancellation(t *testing.T) {
-	for _, stage := range []string{"drain", "final"} {
-		t.Run(stage, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			sink := &recordedSeedSinkProbe{final: "late result"}
-			if stage == "drain" {
-				sink.cancelOnDrain = cancel
-			} else {
-				sink.cancelOnFinal = cancel
-			}
-			final, err := transcribeRecordedSeedInto(ctx, openaispeech.SampleRate, []int16{1}, seedProvider, sink)
-			if !errors.Is(err, context.Canceled) || final.text != "" {
-				t.Fatalf("cancelled final = %+v, %v", final, err)
-			}
-			if stage == "drain" && sink.finalReads != 0 {
-				t.Fatal("read final after drain cancelled")
-			}
-			if sink.closes != 1 {
-				t.Fatalf("cancelled session closed %d times", sink.closes)
-			}
-		})
-	}
-}
-
-func TestRecordedSeedRejectsEmptyPCMAndClosesOpenedSink(t *testing.T) {
-	sink := &recordedSeedSinkProbe{}
-	if _, err := transcribeRecordedSeedInto(context.Background(), openaispeech.SampleRate, nil, seedProvider, sink); !errors.Is(err, errInterruptedTranscriptionEmpty) {
-		t.Fatalf("empty PCM error = %v", err)
-	}
-	if sink.drains != 0 || sink.finalReads != 0 || sink.closes != 1 {
-		t.Fatalf("empty input lifecycle = drain:%d final:%d close:%d", sink.drains, sink.finalReads, sink.closes)
-	}
-}
-
-type recordedSeedSinkProbe struct {
-	attempts                   [][]int16
-	backpressureOnce           bool
-	cancelOnBackpressure       context.CancelFunc
-	cancelOnDrain              context.CancelFunc
-	cancelOnFinal              context.CancelFunc
-	final                      string
-	drains, finalReads, closes int
-}
-
-func (s *recordedSeedSinkProbe) TryWrite(samples []int16) error {
-	s.attempts = append(s.attempts, append([]int16(nil), samples...))
-	if s.backpressureOnce {
-		s.backpressureOnce = false
-		return audiooutput.ErrBackpressure
-	}
-	if s.cancelOnBackpressure != nil {
-		s.cancelOnBackpressure()
-		return audiooutput.ErrBackpressure
-	}
-	return nil
-}
-func (s *recordedSeedSinkProbe) Drain(context.Context) error {
-	s.drains++
-	if s.cancelOnDrain != nil {
-		s.cancelOnDrain()
-	}
-	return nil
-}
-func (s *recordedSeedSinkProbe) FinalText() (string, error) {
-	s.finalReads++
-	if s.cancelOnFinal != nil {
-		s.cancelOnFinal()
-	}
-	return s.final, nil
-}
-func (s *recordedSeedSinkProbe) Close() error { s.closes++; return nil }
-
-func sampleLengths(chunks [][]int16) []int {
-	lengths := make([]int, len(chunks))
-	for i := range chunks {
-		lengths[i] = len(chunks[i])
-	}
-	return lengths
 }
 
 func TestRecordedSeedLocalWebSocketPreservesLongFramesAndShortTail(t *testing.T) {
@@ -420,24 +320,45 @@ func recordedSeedMockServer(t *testing.T, mode volcasr.AuthMode, want []int16) s
 			t.Error("Seed mock did not receive the configured resource ID")
 		}
 		if mode == volcasr.AuthAPIKey {
-			if headers.Get("X-Api-Key") != "seed-api-key" {
+			if headers.Get("X-Api-Key") != "seed-api-key" || headers.Get("X-Api-Sequence") != "-1" || headers.Get("X-Api-App-Key") != "" || headers.Get("X-Api-Access-Key") != "" {
 				t.Error("Seed API Key authentication header was not used")
 			}
-		} else if headers.Get("X-Api-App-Key") != "app-id" || headers.Get("X-Api-Access-Key") != "access-token" {
+		} else if headers.Get("X-Api-Key") != "" || headers.Get("X-Api-App-Key") != "app-id" || headers.Get("X-Api-Access-Key") != "access-token" {
 			t.Error("Seed legacy credential pair was not used")
 		}
 		_ = ws.SetDeadline(time.Now().Add(4 * time.Second))
-		if _, _, ok := readRecordedSeedClientFrame(t, ws); !ok {
+		seq, request, ok := readRecordedSeedClientFrame(t, ws)
+		if !ok {
 			return
+		}
+		if seq != 1 || !bytes.Contains(request, []byte(`"format":"pcm","codec":"raw","rate":16000,"bits":16,"channel":1`)) {
+			t.Error("invalid startup PCM contract")
 		}
 		_ = websocket.Message.Send(ws, recordedSeedFrame(0x91, 1, []byte(`{}`)))
 		var got []int16
+		next := int32(2)
 		finalFrames := 0
+		var last time.Time
 		for {
 			seq, audio, ok := readRecordedSeedClientFrame(t, ws)
 			if !ok {
 				return
 			}
+			if !last.IsZero() {
+				gap := time.Since(last)
+				t.Logf("frame interval %v", gap)
+				if gap < 100*time.Millisecond || gap > 500*time.Millisecond {
+					t.Errorf("unexpected frame interval %v", gap)
+				}
+			}
+			if seq < 0 {
+				next = -next
+			}
+			if seq != next || len(audio) > 5120 || (seq > 0 && len(audio) != 5120) {
+				t.Errorf("frame seq=%d expected=%d size=%d", seq, next, len(audio))
+			}
+			next++
+			last = time.Now()
 			if len(audio)%2 != 0 {
 				t.Error("Seed sent an odd PCM payload")
 				return
@@ -512,9 +433,10 @@ func TestCloudGenerationDigestDoesNotExposeCredentialMaterial(t *testing.T) {
 
 func TestNativeFallbackProviderOptionsContainOnlyConcreteCloudProviders(t *testing.T) {
 	cloud := []recordedProvider{
-		{key: seedProvider.key, name: seedProvider.name, kind: "cloud"},
-		{key: qwenProvider.key, name: qwenProvider.name, kind: "cloud"},
+		{key: seedProvider.key, name: seedProvider.name, kind: "cloud", recordedCapability: recordedCapability{modes: fallbackMode, protocol: streamPCM}},
+		{key: qwenProvider.key, name: qwenProvider.name, kind: "cloud", recordedCapability: recordedCapability{modes: fallbackMode, protocol: base64WAV}},
 		{key: "ignored", name: "ignored", kind: "local"},
+		{key: "manual-only", name: "manual only", kind: "cloud", recordedCapability: recordedCapability{modes: manualMode, protocol: multipartWAV}},
 	}
 	got := nativeFallbackProviderOptions(cloud)
 	want := []nativeprefs.FallbackProviderOption{
@@ -527,3 +449,92 @@ func TestNativeFallbackProviderOptionsContainOnlyConcreteCloudProviders(t *testi
 }
 
 var _ secretstore.Store = speechTestSecrets{}
+
+func TestRecordedFallbackRejectsSilentAndShortAudio(t *testing.T) {
+	for _, tc := range []struct {
+		provider speechProvider
+		pcm      []int16
+	}{
+		{openAIProvider, nil}, {openAIProvider, make([]int16, 16000)}, {groqProvider, []int16{1}}, {elevenLabsProvider, []int16{1}}, {seedProvider, []int16{0}},
+	} {
+		selection := cloudSpeechSelection{provider: tc.provider, batch: tc.provider.batchConfig(openaispeech.Config{})}
+		calls := 0
+		_, err := transcribeDictationFallbackWithSelection(t.Context(), 16000, tc.pcm, selection, true, nil, func(context.Context, cloudSpeechSelection, []int16) (dictationFinal, error) {
+			calls++
+			return dictationFinal{}, nil
+		})
+		if err == nil || calls != 0 {
+			t.Errorf("%s sent %d samples, err %v", tc.provider.key, len(tc.pcm), err)
+		}
+	}
+}
+
+func TestRecordedCloudCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		p                speechProvider
+		wire             recordedProtocol
+		bytes            int64
+		minimum, maximum time.Duration
+	}{
+		{openAIProvider, multipartWAV, 25_000_000, 0, 0},
+		{groqProvider, multipartWAV, 25_000_000, 10 * time.Millisecond, 0},
+		{siliconProvider, multipartWAV, 50_000_000, 0, time.Hour},
+		{elevenLabsProvider, multipartWAV, 5_000_000_000, 100 * time.Millisecond, 0},
+		{deepgramProvider, binaryWAV, 2_000_000_000, 0, 0},
+		{qwenProvider, base64WAV, 10_000_000, 0, 5 * time.Minute},
+		{funASRProvider, base64WAV, 2_000_000_000, 0, 5 * time.Minute},
+		{customProvider, multipartWAV, 0, 0, 0},
+		{seedProvider, streamPCM, 0, 0, 5 * time.Minute},
+	} {
+		t.Run(tc.p.key, func(t *testing.T) {
+			c := recordedCloudCapability(cloudSpeechSelection{provider: tc.p, batch: tc.p.batchConfig(openaispeech.Config{})})
+			if c.protocol != tc.wire || c.maxBytes != tc.bytes || c.minDuration != tc.minimum || c.maxDuration != tc.maximum || c.modes != manualMode|fallbackMode {
+				t.Fatalf("capability %+v", c)
+			}
+			minimum := max(1, int(tc.minimum*16000/time.Second))
+			low := make([]int16, minimum)
+			low[minimum-1] = -1
+			if err := c.checkPCM(manualMode, low); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.checkSamples(fallbackMode, minimum-1); err == nil {
+				t.Fatal("short recording accepted")
+			}
+			maximum := 120 * 16000
+			if tc.p == seedProvider {
+				maximum = 300 * 16000
+				if err := c.checkSamples(fallbackMode, 30*16000+1); err == nil {
+					t.Error("unfinishable automatic recording")
+				}
+			}
+			if c.checkSamples(manualMode, maximum) != nil || !errors.Is(c.checkSamples(manualMode, maximum+1), errRecordingTooLong) {
+				t.Fatalf("local recording limit %+v", c)
+			}
+			if c.protocol != streamPCM {
+				c.maxSamples = 0
+				c.maxBytes = 46
+				if tc.wire == base64WAV {
+					c.maxBytes = int64(len("data:audio/wav;base64,") + 64)
+				}
+				c.minDuration = 0
+				if c.checkSamples(manualMode, 1) != nil || c.checkSamples(manualMode, 3) == nil {
+					t.Errorf("encoded size %+v", c)
+				}
+			}
+		})
+	}
+	for _, sel := range []cloudSpeechSelection{
+		{}, {provider: deepgramProvider}, {provider: customProvider, batch: openaispeech.Config{Protocol: "other"}},
+		{provider: qwenProvider, batch: openaispeech.Config{Protocol: openaispeech.ProtocolQwen, Model: "qwen3-asr-realtime"}},
+	} {
+		if recordedCloudCapability(sel).modes != 0 {
+			t.Errorf("unsupported recording %+v", sel.provider)
+		}
+	}
+}
+
+func TestRecordedSeedBudget(t *testing.T) {
+	if d := recordedSeedTimeout(16000 * 60); d <= volcasr.OpenTimeout+60*time.Second+volcasr.FinalTimeout {
+		t.Errorf("no network margin %v", d)
+	}
+}

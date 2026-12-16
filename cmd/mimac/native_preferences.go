@@ -105,7 +105,7 @@ func (s *shell) nativeFallbackProviderState() ([]nativeprefs.FallbackProviderOpt
 func nativeFallbackProviderOptions(providers []recordedProvider) []nativeprefs.FallbackProviderOption {
 	options := make([]nativeprefs.FallbackProviderOption, 0, len(providers))
 	for _, provider := range providers {
-		if provider.kind != recordedCloudKind || provider.key == "" || provider.name == "" {
+		if provider.kind != recordedCloudKind || provider.modes&fallbackMode == 0 || provider.key == "" || provider.name == "" {
 			continue
 		}
 		options = append(options, nativeprefs.FallbackProviderOption{Key: provider.key, Label: provider.name})
@@ -125,7 +125,7 @@ func (s *shell) selectedFallbackProviderFrom(providers []recordedProvider) strin
 	selection, ok := settings.fallbackSelection(filepath.Dir(path))
 	if ok {
 		for _, provider := range providers {
-			if provider.key == selection.provider.key {
+			if provider.key == selection.provider.key && provider.modes&fallbackMode != 0 {
 				return provider.key
 			}
 		}

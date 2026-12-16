@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/dictationhistory"
 )
 
@@ -116,7 +116,11 @@ func (s *shell) startManualHistory(id, key, generation string) {
 	if !row.permitsRetranscription() {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	if err := row.checkProvider(selected); err != nil {
+		s.setHistoryError(recordingIssue(err))
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), manualRecordedTimeout)
 	s.manualID++
 	job := &manualHistoryJob{id: s.manualID, recordID: id, local: selected.kind == "local", ctx: ctx, cancel: cancel}
 	s.manual = job
@@ -151,6 +155,9 @@ func (s *shell) startManualHistory(id, key, generation string) {
 				return dictationFinal{}, err
 			}
 			if err := ctx.Err(); err != nil {
+				return dictationFinal{}, err
+			}
+			if err := p.checkPCM(manualMode, samples); err != nil {
 				return dictationFinal{}, err
 			}
 			return p.recognize(ctx, rate, samples)
@@ -188,9 +195,10 @@ func (s *shell) commitManualHistory(job *manualHistoryJob, original dictationhis
 		if err == nil {
 			updated, err = store.Get(job.recordID)
 		}
+		row := s.historyJobs.panelRow(updated)
 		post(func() {
 			defer s.recordedWorkerDone()
-			s.finishManualHistory(job, historyRow(updated), err)
+			s.finishManualHistory(job, row, err)
 		})
 	}) {
 		s.recordedWorkerDone()
@@ -215,8 +223,10 @@ func (s *shell) finishManualHistory(job *manualHistoryJob, row historyPanelEntry
 		s.refreshRecordedProviders()
 	case errors.Is(err, dictationhistory.ErrTranscriptConflict):
 		s.setHistoryError("记录已更改，未替换文字。")
-	case errors.Is(err, errRecordingTooLong):
-		s.setHistoryError("录音超出此引擎的时长上限，请选择其他引擎。")
+	case recordingIssue(err) != "":
+		s.setHistoryError(recordingIssue(err))
+	case errors.Is(err, openaispeech.ErrRateLimited):
+		s.setHistoryError("服务请求过于频繁，已保留原稿。")
 	case errors.Is(err, errOfflineBusy):
 		s.setHistoryError("离线识别正在使用中，请稍后重试。")
 	case errors.Is(err, context.Canceled):
@@ -224,4 +234,24 @@ func (s *shell) finishManualHistory(job *manualHistoryJob, row historyPanelEntry
 	default:
 		s.setHistoryError("重新转写未完成，已保留原稿。")
 	}
+}
+
+func recordingIssue(err error) string {
+	switch {
+	case errors.Is(err, errRecordingTooShort):
+		return "录音过短"
+	case errors.Is(err, errRecordingTooLong):
+		return "录音超出时长上限"
+	case errors.Is(err, errRecordingTooLarge):
+		return "录音超出文件大小上限"
+	case errors.Is(err, errInterruptedTranscriptionEmpty):
+		return "录音为空"
+	case errors.Is(err, errInterruptedTranscriptionSilent):
+		return "录音为静音，未发送"
+	case errors.Is(err, errRecordingUnsupported):
+		return "不支持录后转写"
+	case errors.Is(err, dictationhistory.ErrInvalidWAV):
+		return "录音为空或格式不支持"
+	}
+	return ""
 }

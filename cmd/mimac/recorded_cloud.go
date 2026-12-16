@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"mimac.local/mimac/internal/adapters/audiooutput"
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/platform/secretstore"
@@ -21,11 +20,58 @@ import (
 var errRecordedCloudDestinationChanged = errors.New("recorded cloud destination changed; review it again")
 
 const (
-	recordedCloudKind                = "cloud"
-	recordedSeedWriteBlockSamples    = 3200
-	recordedSeedBackpressureInterval = time.Millisecond
-	recordedSeedRecognitionTimeout   = volcasr.OpenTimeout + volcasr.FinalTimeout
+	recordedCloudKind        = "cloud"
+	manualRecordedTimeout    = 5 * time.Minute
+	automaticRecordedTimeout = 30 * time.Second
 )
+
+// File limits use decimal bytes. The local PCM budget is independent of
+// the provider's maximum encoded file size and duration.
+func recordedCloudCapability(sel cloudSpeechSelection) recordedCapability {
+	c := recordedCapability{modes: manualMode | fallbackMode}
+	p := sel.provider
+	if p == seedProvider {
+		c.protocol, c.maxSamples, c.maxDuration = streamPCM, interruptedTranscriptionMaxSamples, manualRecordedTimeout
+		return c
+	}
+	cfg := sel.batch
+	if p == customProvider {
+		p = batchSpeechProvider(cfg)
+	}
+	if cfg.Protocol != p.protocol {
+		return recordedCapability{}
+	}
+	c.maxSamples = localRecordedMaxSamples
+	if cfg.MaxAudioBytes > 0 {
+		c.maxSamples = min(c.maxSamples, cfg.MaxAudioBytes/2)
+	}
+	switch p {
+	case openAIProvider:
+		c.protocol, c.maxBytes = multipartWAV, 25_000_000
+	case groqProvider:
+		c.protocol, c.maxBytes, c.minDuration = multipartWAV, 25_000_000, 10*time.Millisecond
+	case siliconProvider:
+		c.protocol, c.maxBytes, c.maxDuration = multipartWAV, 50_000_000, time.Hour
+	case elevenLabsProvider:
+		c.protocol, c.maxBytes, c.minDuration = multipartWAV, 5_000_000_000, 100*time.Millisecond
+	case deepgramProvider:
+		c.protocol, c.maxBytes = binaryWAV, 2_000_000_000
+	case qwenProvider, funASRProvider:
+		model := "qwen3-asr-flash"
+		c.protocol, c.maxBytes, c.maxDuration = base64WAV, 10_000_000, 5*time.Minute
+		if p == funASRProvider {
+			model, c.maxBytes = "fun-asr-flash", 2_000_000_000
+		}
+		if cfg.Model != "" && cfg.Model != model && !strings.HasPrefix(cfg.Model, model+"-") {
+			return recordedCapability{}
+		}
+	case customProvider:
+		c.protocol = multipartWAV
+	default:
+		return recordedCapability{}
+	}
+	return c
+}
 
 // recordedCloudProviders returns provider snapshots for the active profile.
 // Its closures retain only provider configuration and secret-store handles;
@@ -52,6 +98,10 @@ func recordedCloudProvidersWithStores(dir string, settings cloudSpeechSettings, 
 		if err != nil {
 			continue
 		}
+		capability := recordedCloudCapability(selection)
+		if capability.modes == 0 {
+			continue
+		}
 		if provider == seedProvider {
 			if seedStore == nil {
 				continue
@@ -74,8 +124,8 @@ func recordedCloudProvidersWithStores(dir string, settings cloudSpeechSettings, 
 			}
 			providers = append(providers, recordedProvider{
 				key: seedProvider.key, name: seedProvider.name, kind: recordedCloudKind,
-				generation: generation,
-				maxSamples: interruptedTranscriptionMaxSamples,
+				generation:         generation,
+				recordedCapability: capability,
 				recognize: func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
 					return transcribeRecordedSeed(ctx, rate, samples, selection, checkedStore)
 				},
@@ -96,7 +146,7 @@ func recordedCloudProvidersWithStores(dir string, settings cloudSpeechSettings, 
 		if err != nil || strings.TrimSpace(credential) == "" || !openaispeech.ValidAPIKey(credential) {
 			continue
 		}
-		maxSamples := selection.batch.MaxAudioBytes / 2
+
 		generation := recordedCloudGeneration(provider.key, configBytes, credential)
 		checkedStore := &recordedCloudSecretStore{
 			base: batchStore, dir: dir, providerKey: provider.key,
@@ -104,14 +154,11 @@ func recordedCloudProvidersWithStores(dir string, settings cloudSpeechSettings, 
 		}
 		providers = append(providers, recordedProvider{
 			key: provider.key, name: provider.name, kind: recordedCloudKind,
-			generation: generation,
-			maxSamples: maxSamples,
+			generation:         generation,
+			recordedCapability: capability,
 			recognize: func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
 				if rate != openaispeech.SampleRate {
 					return dictationFinal{}, openaispeech.ErrInvalidConfig
-				}
-				if len(samples) > maxSamples {
-					return dictationFinal{}, openaispeech.ErrAudioTooLong
 				}
 				return transcribeWithOpenAISpeech(ctx, checkedStore, selection, samples)
 			},
@@ -199,90 +246,38 @@ func transcribeRecordedSeed(ctx context.Context, sampleRate int, samples []int16
 	if sampleRate != openaispeech.SampleRate {
 		return dictationFinal{}, volcasr.ErrConfig
 	}
-	if len(samples) == 0 {
-		return dictationFinal{}, errInterruptedTranscriptionEmpty
+	if err := ctx.Err(); err != nil {
+		return dictationFinal{}, err
 	}
-	if len(samples) > interruptedTranscriptionMaxSamples {
-		return dictationFinal{}, errInterruptedTranscriptionTooLarge
+	if err := recordedCloudCapability(selection).checkPCM(manualMode, samples); err != nil {
+		return dictationFinal{}, err
 	}
 	if store == nil {
 		return dictationFinal{}, errVolcASRKeychain
 	}
-	sessionCtx, cancel := context.WithTimeout(ctx, recordedSeedRecognitionTimeout)
+	sessionCtx, cancel := context.WithTimeout(ctx, recordedSeedTimeout(len(samples)))
 	defer cancel()
-	sink, err := selection.open(sessionCtx, store)
+	creds, err := readVolcASRCredentials(store, selection.seed)
+	if errors.Is(err, secretstore.ErrNotFound) {
+		return dictationFinal{}, volcasr.ErrCredentials
+	}
 	if err != nil {
 		return dictationFinal{}, err
 	}
-	if sink == nil {
-		return dictationFinal{}, volcasr.ErrConnect
+	text, err := volcasr.TranscribeRecorded(sessionCtx, selection.seed, creds, samples)
+	if sessionCtx.Err() != nil {
+		return dictationFinal{}, sessionCtx.Err()
 	}
-	return transcribeRecordedSeedInto(sessionCtx, sampleRate, samples, seedProvider, sink)
-}
-
-func transcribeRecordedSeedInto(ctx context.Context, sampleRate int, samples []int16, provider speechProvider, sink interruptedSpeechSession) (final dictationFinal, resultErr error) {
-	if sink == nil {
-		return dictationFinal{}, volcasr.ErrConnect
-	}
-	defer func() { resultErr = errors.Join(resultErr, sink.Close()) }()
-	if ctx == nil {
-		return dictationFinal{}, errors.New("recorded Seed recognition requires a context")
-	}
-	if err := ctx.Err(); err != nil {
-		return dictationFinal{}, err
-	}
-	if sampleRate != openaispeech.SampleRate {
-		return dictationFinal{}, volcasr.ErrConfig
-	}
-	if len(samples) == 0 {
-		return dictationFinal{}, errInterruptedTranscriptionEmpty
-	}
-	if len(samples) > interruptedTranscriptionMaxSamples {
-		return dictationFinal{}, errInterruptedTranscriptionTooLarge
-	}
-	for start := 0; start < len(samples); {
-		end := min(start+recordedSeedWriteBlockSamples, len(samples))
-		block := samples[start:end]
-		for {
-			if err := ctx.Err(); err != nil {
-				return dictationFinal{}, err
-			}
-			err := sink.TryWrite(block)
-			if errors.Is(err, audiooutput.ErrBackpressure) {
-				timer := time.NewTimer(recordedSeedBackpressureInterval)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return dictationFinal{}, ctx.Err()
-				case <-timer.C:
-				}
-				continue
-			}
-			if err != nil {
-				return dictationFinal{}, err
-			}
-			start = end
-			break
-		}
-	}
-	drainCtx, stopDrain := context.WithTimeout(ctx, volcasr.FinalTimeout)
-	err := sink.Drain(drainCtx)
-	if ctxErr := drainCtx.Err(); ctxErr != nil {
-		err = errors.Join(err, ctxErr)
-	}
-	stopDrain()
 	if err != nil {
-		return dictationFinal{}, err
-	}
-	text, err := sink.FinalText()
-	if err != nil {
-		return dictationFinal{}, err
-	}
-	if err := ctx.Err(); err != nil {
 		return dictationFinal{}, err
 	}
 	if strings.TrimSpace(text) == "" {
 		return dictationFinal{}, errInterruptedTranscriptionNoText
 	}
-	return dictationFinal{text: text, recognizer: provider.name, pluginID: provider.key}, nil
+	return dictationFinal{text: text, recognizer: seedProvider.name, pluginID: seedProvider.key}, nil
+}
+
+func recordedSeedTimeout(samples int) time.Duration {
+	const networkMargin = 5 * time.Second
+	return volcasr.OpenTimeout + time.Duration(samples)*time.Second/openaispeech.SampleRate + networkMargin + volcasr.FinalTimeout
 }

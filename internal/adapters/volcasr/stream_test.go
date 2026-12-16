@@ -427,3 +427,42 @@ func int16Bytes(samples []int16) []byte {
 	}
 	return data
 }
+
+func TestRecordedStopsDuringPacing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"early final", ErrProtocol}, {"disconnect", ErrTransport}, {"cancel", context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			cfg := mockStream(t, func(ws *websocket.Conn) {
+				if _, ok := readClientFrame(t, ws, 0x11, 1); !ok {
+					return
+				}
+				_ = websocket.Message.Send(ws, serverFrame(0x91, 1, []byte("{}"), false))
+				if _, ok := readClientFrame(t, ws, 0x21, 2); !ok {
+					return
+				}
+				switch tc.name {
+				case "early final":
+					_ = websocket.Message.Send(ws, serverFrame(0x93, -2, []byte(`{"result":{"text":"early"}}`), false))
+				case "cancel":
+					cancel()
+				default:
+					return
+				}
+				var next []byte
+				if websocket.Message.Receive(ws, &next) == nil {
+					t.Error("sent another audio frame after stop")
+				}
+			})
+			text, err := TranscribeRecorded(ctx, cfg, Credentials{AppID: "test-app", AccessToken: "test-token"}, make([]int16, 16000))
+			if !errors.Is(err, tc.want) || text != "" {
+				t.Fatalf("got %q %v", text, err)
+			}
+		})
+	}
+}

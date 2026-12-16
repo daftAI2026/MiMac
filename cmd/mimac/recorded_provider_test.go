@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/localasr"
+	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/dictationhistory"
 )
 
@@ -30,7 +31,7 @@ func TestHistoryAllRecordingsPermitManualRetry(t *testing.T) {
 }
 
 func TestHistoryRecordedPCMRateAndLimit(t *testing.T) {
-	p := recordedProvider{maxSamples: 4, recognize: func(_ context.Context, rate int, s []int16) (dictationFinal, error) {
+	p := recordedProvider{recordedCapability: recordedCapability{protocol: localPCM, modes: manualMode, maxSamples: 4}, recognize: func(_ context.Context, rate int, s []int16) (dictationFinal, error) {
 		if rate != 16000 || !slices.Equal(s, []int16{-2, 0, 2, 2}) {
 			t.Errorf("pcm %d %v", rate, s)
 		}
@@ -75,13 +76,17 @@ func TestHistoryBodySelectionRevision(t *testing.T) {
 }
 
 func TestHistoryManualCommitsOnlyCurrentJob(t *testing.T) {
-	for _, outcome := range []string{"success", "cancel", "stale", "generation", "empty", "delete", "failure"} {
+	for _, outcome := range []string{"success", "cancel", "stale", "generation", "empty", "delete", "failure", "limited", "silent"} {
 		t.Run(outcome, func(t *testing.T) {
 			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = store.Save(dictationhistory.Record{ID: "one", ToolName: "原始", Transcript: "原稿"}, &dictationhistory.WAV{SampleRate: 8000, Samples: []int16{1, 2}, Incomplete: true}); err != nil {
+			pcm := []int16{1, 2}
+			if outcome == "silent" {
+				clear(pcm)
+			}
+			if err = store.Save(dictationhistory.Record{ID: "one", ToolName: "原始", Transcript: "原稿"}, &dictationhistory.WAV{SampleRate: 8000, Samples: pcm, Incomplete: true}); err != nil {
 				t.Fatal(err)
 			}
 			r, _ := store.Get("one")
@@ -91,7 +96,13 @@ func TestHistoryManualCommitsOnlyCurrentJob(t *testing.T) {
 			tasks := make(chan func(), 10)
 			s.audioPost = func(f func()) { tasks <- f }
 			s.clipboardWrite = func(string) error { t.Fatal("unexpected clipboard"); return nil }
-			p := recordedProvider{kind: "cloud", key: "provider", name: "具体模型", generation: "v1", recognize: func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
+			p := recordedProvider{recordedCapability: recordedCapability{protocol: multipartWAV, modes: manualMode}, kind: "cloud", key: "provider", name: "具体模型", generation: "v1", recognize: func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
+				if outcome == "silent" {
+					t.Error("sent silence")
+				}
+				if outcome == "limited" {
+					return dictationFinal{}, openaispeech.ErrRateLimited
+				}
 				if outcome == "generation" {
 					t.Error("stale configuration sent audio")
 				}
@@ -115,7 +126,13 @@ func TestHistoryManualCommitsOnlyCurrentJob(t *testing.T) {
 			runHistoryJobForTest(t, s.historyJobs, store)
 			runHostTask(t, tasks)
 			want := "原稿"
-			if outcome != "generation" && outcome != "empty" && outcome != "failure" {
+			if outcome == "silent" && s.historyError != "录音为静音，未发送" {
+				t.Fatal(s.historyError)
+			}
+			if outcome == "limited" && s.historyError != "服务请求过于频繁，已保留原稿。" {
+				t.Fatal(s.historyError)
+			}
+			if !slices.Contains([]string{"generation", "empty", "failure", "limited", "silent"}, outcome) {
 				if !s.historyTranscribing {
 					t.Fatal("became idle before store ack")
 				}
@@ -219,8 +236,8 @@ func TestHistorySelectionTracksRecordOnHeaderAndInsertion(t *testing.T) {
 }
 
 func TestHistoryActionLabels(t *testing.T) {
-	local := recordedProvider{kind: "local", name: "模型一"}
-	cloud := recordedProvider{kind: "cloud", name: "云端二"}
+	local := recordedProvider{recordedCapability: recordedCapability{protocol: localPCM, modes: manualMode}, kind: "local", name: "模型一"}
+	cloud := recordedProvider{recordedCapability: recordedCapability{protocol: multipartWAV, modes: manualMode}, kind: "cloud", name: "云端二"}
 	for _, tc := range []struct {
 		providers []recordedProvider
 		want      string
@@ -251,7 +268,7 @@ func TestHistoryCanceledResultCannotClearNewBusy(t *testing.T) {
 	s.historyRows = []historyPanelEntry{historyRow(r)}
 	s.historyJobs = newHistoryJobQueue()
 	entered, release := make(chan struct{}), make(chan struct{})
-	p := recordedProvider{key: "local", generation: "1", name: "测试", kind: "local", recognize: func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
+	p := recordedProvider{recordedCapability: recordedCapability{protocol: localPCM, modes: manualMode}, key: "local", generation: "1", name: "测试", kind: "local", recognize: func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
 		close(entered)
 		<-release
 		return dictationFinal{text: "迟到"}, nil
@@ -309,5 +326,69 @@ func TestHistoryBodyNativeMultiClickAndOffscreenDrag(t *testing.T) {
 		if v.Clipboard() != want {
 			t.Errorf("clicks %d copied %q", clicks, v.Clipboard())
 		}
+	}
+}
+
+func TestHistoryMenuChecksOnlySnapshotThenChecksGateAgain(t *testing.T) {
+	root := t.TempDir()
+	store, err := dictationhistory.Open(root, dictationhistory.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcm := make([]int16, 80)
+	pcm[79] = 1
+	if err := store.Save(dictationhistory.Record{ID: "one", Transcript: "old"}, &dictationhistory.WAV{SampleRate: 8000, Samples: pcm}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := store.Get("one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &shell{page: pageHistory}
+	s.historyJobs = newHistoryJobQueue()
+	s.historyJobs.root = root
+	row := s.historyJobs.panelRow(r)
+	s.historyRows = []historyPanelEntry{row}
+	for _, p := range []speechProvider{{}, elevenLabsProvider, groqProvider} {
+		s.recordedProviders = append(s.recordedProviders, recordedProvider{kind: "cloud", key: p.key, name: p.name, recordedCapability: recordedCloudCapability(cloudSpeechSelection{provider: p, batch: p.batchConfig(openaispeech.Config{})})})
+	}
+	// An unsupported entry and a 100 ms minimum must both be excluded.
+	providers, err := row.providersForRecording(s.recordedProviders)
+	if err != nil || len(providers) != 1 || providers[0].key != groqProvider.key {
+		t.Fatalf("providers %+v %v", providers, err)
+	}
+	s.startManualHistory("one", elevenLabsProvider.key, "")
+	if s.manual != nil || historyJobCountForTest(s.historyJobs) != 0 {
+		t.Fatal("rejected choice queued")
+	}
+	if err := os.Rename(filepath.Join(root, "one"), filepath.Join(root, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	var scroll ui.ScrollState
+	v := ui.NewTester(func(c *ui.Context) { s.historySettings(c, appAppearance(false, 0), &scroll) }, 900, 400)
+	if !v.HasText("发送至Groq转写") {
+		t.Fatal(v.Texts())
+	}
+	if err := os.Rename(filepath.Join(root, "moved"), filepath.Join(root, "one")); err != nil {
+		t.Fatal(err)
+	}
+	posts := make(chan func(), 1)
+	s.audioPost = func(f func()) { posts <- f }
+	s.discoverRecorded = func(context.Context) []recordedProvider {
+		p := providers[0]
+		p.maxSamples = 159
+		p.recognize = func(context.Context, int, []int16) (dictationFinal, error) {
+			t.Error("sent after gate")
+			return dictationFinal{}, nil
+		}
+		return []recordedProvider{p}
+	}
+	if err := v.Click("发送至Groq转写"); err != nil {
+		t.Fatal(err)
+	}
+	runHistoryJobForTest(t, s.historyJobs, store)
+	runHostTask(t, posts)
+	if s.manual != nil || s.historyError == "" || historyJobCountForTest(s.historyJobs) != 0 {
+		t.Fatal("gate failure was lost")
 	}
 }

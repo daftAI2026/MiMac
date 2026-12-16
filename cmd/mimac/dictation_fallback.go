@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/dictationhistory"
@@ -24,6 +25,11 @@ func (s *shell) dictationRecoveryGate() chan struct{} {
 
 func transcribeRecordedDictation(ctx context.Context, gate chan struct{}, audio *interruptedRecordingSnapshot,
 	source dictationhistory.TranscriptSource, transcribe dictationFallbackRecognizer) (dictationFinal, error) {
+	if source == dictationhistory.TranscriptSourceFallback {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, automaticRecordedTimeout)
+		defer cancel()
+	}
 	select {
 	case gate <- struct{}{}:
 		defer func() { <-gate }()
@@ -35,6 +41,9 @@ func transcribeRecordedDictation(ctx context.Context, gate chan struct{}, audio 
 	}
 	final, err := transcribe(ctx, audio.sampleRate, audio.samples)
 	if err != nil {
+		return dictationFinal{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return dictationFinal{}, err
 	}
 	if final.pluginID == "" {
@@ -59,8 +68,18 @@ func (s *shell) automaticDictationFallback() (context.Context, dictationFallback
 	}
 	for _, tool := range s.tools {
 		if tool.id == openAISpeechToolID && tool.active && !tool.busy && !s.cloudSpeechSaving {
-			if _, selected := currentCloudSpeechFallbackSelection(openaispeech.SampleRate); selected {
-				return s.automaticFallbackContext, transcribeDictationFallback
+			if admitted, selected := currentCloudSpeechFallbackSelection(openaispeech.SampleRate); selected {
+				// Waiting for the gate must never redirect this recording.
+				return s.automaticFallbackContext, func(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
+					if err := ctx.Err(); err != nil {
+						return dictationFinal{}, err
+					}
+					current, ok := currentCloudSpeechFallbackSelection(openaispeech.SampleRate)
+					if !ok || current != admitted {
+						return dictationFinal{}, errProviderChanged
+					}
+					return transcribeDictationFallbackWithSelection(ctx, rate, samples, current, true, transcribeAppleFallback, transcribeCloudFallback)
+				}
 			}
 		}
 	}
@@ -72,22 +91,19 @@ func transcribeAppleFallback(ctx context.Context, rate int, samples []int16) (di
 	return dictationFinal{text: text, recognizer: appleFallbackRecognizerName, pluginID: appleSpeechToolID}, err
 }
 
-func transcribeDictationFallback(ctx context.Context, rate int, samples []int16) (dictationFinal, error) {
-	return transcribeDictationFallbackUsing(ctx, rate, samples, transcribeAppleFallback,
-		func(ctx context.Context, selection cloudSpeechSelection, samples []int16) (dictationFinal, error) {
-			if selection.provider == seedProvider {
-				store, err := volcASRSecretStore()
-				if err != nil {
-					return dictationFinal{}, errVolcASRKeychain
-				}
-				return transcribeRecordedSeed(ctx, openaispeech.SampleRate, samples, selection, store)
-			}
-			store, err := openAISpeechSecretStore()
-			if err != nil {
-				return dictationFinal{}, errOpenAISpeechKeychain
-			}
-			return transcribeWithOpenAISpeech(ctx, store, selection, samples)
-		})
+func transcribeCloudFallback(ctx context.Context, selection cloudSpeechSelection, samples []int16) (dictationFinal, error) {
+	if selection.provider == seedProvider {
+		store, err := volcASRSecretStore()
+		if err != nil {
+			return dictationFinal{}, errVolcASRKeychain
+		}
+		return transcribeRecordedSeed(ctx, openaispeech.SampleRate, samples, selection, store)
+	}
+	store, err := openAISpeechSecretStore()
+	if err != nil {
+		return dictationFinal{}, errOpenAISpeechKeychain
+	}
+	return transcribeWithOpenAISpeech(ctx, store, selection, samples)
 }
 
 func transcribeDictationFallbackUsing(ctx context.Context, rate int, samples []int16,
@@ -113,10 +129,26 @@ func transcribeDictationFallbackWithSelection(
 	if rate != openaispeech.SampleRate || !selected {
 		return appleFallback(ctx, rate, samples)
 	}
-	return cloudFallback(ctx, selection, samples)
+	if err := recordedCloudCapability(selection).checkPCM(fallbackMode, samples); err != nil {
+		return dictationFinal{}, err
+	}
+	final, err := cloudFallback(ctx, selection, samples)
+	if ctx.Err() != nil {
+		return dictationFinal{}, ctx.Err()
+	}
+	if err != nil {
+		return dictationFinal{}, err
+	}
+	if strings.TrimSpace(final.text) == "" {
+		return dictationFinal{}, errInterruptedTranscriptionNoText
+	}
+	return final, nil
 }
 
 func transcribeWithOpenAISpeech(ctx context.Context, store secretstore.Store, selection cloudSpeechSelection, samples []int16) (dictationFinal, error) {
+	if err := recordedCloudCapability(selection).checkPCM(manualMode, samples); err != nil {
+		return dictationFinal{}, err
+	}
 	recognizer, err := openBatchSpeechRecognizer(ctx, store, selection.batch, selection.provider)
 	if err != nil {
 		return dictationFinal{}, err
