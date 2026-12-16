@@ -290,7 +290,14 @@ func TestConnectionProbeCancellationTimeoutAndBoundedResponse(t *testing.T) {
 	})
 
 	t.Run("bounded response", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Finish the upload before sending a large response on a connection
+			// that closes after one request. This test exercises the read limit.
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Error(err)
+				http.Error(w, "fixture could not read request", http.StatusBadRequest)
+				return
+			}
 			_, _ = io.WriteString(w, strings.Repeat("x", maxResponseBytes+128))
 		}))
 		defer server.Close()
