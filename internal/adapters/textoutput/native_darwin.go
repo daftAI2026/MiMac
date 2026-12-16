@@ -243,51 +243,24 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 		if err != nil {
 			return snapshot{}, err
 		}
-	} else if editableErr := validateEditableElement(api, element); editableErr != nil {
-		if request.directFinal {
-			editableErr = retryDirectFinalCaptureOperation(api, &state, &element, editableErr, func() error {
-				return validateEditableElement(api, element)
-			})
+	} else if request.directFinal {
+		probe := func() error {
+			var probeErr error
+			directCapabilityProbe, probeErr = captureDirectCapability(api, &state)
+			return probeErr
 		}
-		if editableErr == nil {
-			// A transient AX failure was recovered against the same focused element.
-		} else if !request.finalDelivery || !errors.Is(editableErr, ErrNotEditable) {
-			return snapshot{}, editableErr
-		} else if request.directFinal {
-			if axRoleIs(api, element, "AXStaticText") {
-				// A focused static label is not an editor. Direct-final delivery may
-				// bind to its current editable root only after proving that root below.
-				state.pasteText = true
-			} else {
-				fallback, roleClass, operationErr := validateDirectFinalPasteElementWithReason(api, element, "capture")
-				if operationErr != nil {
-					operationErr = retryDirectFinalCaptureOperation(api, &state, &element, operationErr, func() error {
-						var retryErr error
-						fallback, roleClass, retryErr = validateDirectFinalPasteElementWithReason(api, element, "capture")
-						return retryErr
-					})
-				}
-				if operationErr != nil {
-					return snapshot{}, operationErr
-				}
-				state.directFinalReason, state.directFinalRole = fallback, roleClass
-				// The capture classifier only omits fallback for an editor
-				// when AXIsEditable is explicitly true.
-				directCapabilityProbe = roleClass == "editor" && fallback == ""
-				if !directCapabilityProbe {
-					state.pasteText = true
-				}
-			}
-		} else if request.ownedText {
-			// Keep the existing owned-delivery policy for its already-qualified
-			// AXWindow/AXGroup/AXWebArea targets. The additional direct-final
-			// roles are gated separately above.
-			state.pasteText = true
-			if err := validateDeliveryFocus(api, element, state); err != nil {
+		if err := probe(); err != nil {
+			if err := retryDirectFinalCaptureOperation(api, &state, &element, err, probe); err != nil {
 				return snapshot{}, err
 			}
-		} else {
+		}
+	} else if editableErr := validateEditableElement(api, element); editableErr != nil {
+		if !request.finalDelivery || !request.ownedText || !errors.Is(editableErr, ErrNotEditable) {
 			return snapshot{}, editableErr
+		}
+		state.pasteText = true
+		if err := validateDeliveryFocus(api, element, state); err != nil {
+			return snapshot{}, err
 		}
 	}
 	if (request.finalDelivery && !request.directFinal) || request.focusOnly {
@@ -1687,6 +1660,30 @@ func (api *nativeAPI) boolAttribute(element uintptr, name string) (value, known 
 		return false, false, ErrSecureInput
 	}
 	return api.cfBooleanGetValue(ref) != 0, true, nil
+}
+
+// A missing setter and its fallback are one capability decision on the same
+// focus. Release the metadata before any refetch, selection or focus recheck.
+func captureDirectCapability(api *nativeAPI, state *snapshot) (probeMarker bool, err error) {
+	defer api.observeDirectMetadata()()
+	element := state.element
+	if err := validateEditableElement(api, element); !errors.Is(err, ErrNotEditable) || !state.verifyAX {
+		return false, err
+	}
+	if axRoleIs(api, element, "AXStaticText") {
+		// The caller must still prove an active editable root.
+		state.pasteText = true
+		return false, nil
+	}
+	reason, role, err := validateDirectFinalPasteElementWithReason(api, element, "capture")
+	if err != nil {
+		return false, err
+	}
+	state.directFinalReason, state.directFinalRole = reason, role
+	// Only an explicitly editable control can still have a marker operation.
+	probeMarker = role == "editor" && reason == ""
+	state.pasteText = !probeMarker
+	return probeMarker, nil
 }
 
 func validateEditableElement(api *nativeAPI, element uintptr) error {

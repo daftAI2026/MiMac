@@ -86,6 +86,20 @@ func TestDirectMetadataDeepContainer(t *testing.T) {
 		}
 		t.Logf("depth=%d batches=%d timeouts=%d", depth, calls, setups)
 	}
+	// A container has no setter. Falling back to paste must not traverse
+	// the same tree twice, and the next check must observe a new denial.
+	calls, setups = 0, 0
+	state := snapshot{directFinal: true, verifyAX: true, element: nodes[0]}
+	probe, err := captureDirectCapability(api, &state)
+	if err != nil || probe || !state.pasteText || state.directFinalRole != "container" ||
+		calls != depth || setups != depth || api.metadata != nil {
+		t.Fatal(probe, err, state.directFinalRole, calls, setups)
+	}
+	calls, denial = 0, "AXContainsProtectedContent"
+	if _, _, err := classifyDirectElement(api, nodes[0], "revalidate", true); DeliveryDiagnostics(err).AXCode != axErrorCannotComplete || calls != depth || api.metadata != nil {
+		t.Fatal("missed changed protection after capability check", err, calls)
+	}
+	denial = ""
 	// Post-write confirmation has no preflight deadline. Re-read every
 	// node on each pass, including a denial first seen after the write.
 	api.directDeadline = time.Time{}
