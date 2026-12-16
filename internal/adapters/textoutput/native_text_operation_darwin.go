@@ -63,7 +63,10 @@ func hasTextOperation(api *nativeAPI, element uintptr) (bool, error) {
 
 type nativeRange struct{ location, length int64 }
 
-func insertTextOperation(api *nativeAPI, state snapshot, text string) error {
+func insertTextOperation(api *nativeAPI, state *snapshot, text string, check func() error) error {
+	if state == nil || check == nil {
+		return ErrInvalidTarget
+	}
 	attribute, err := api.makeString("AXTextOperation")
 	if err != nil {
 		return err
@@ -76,7 +79,7 @@ func insertTextOperation(api *nativeAPI, state snapshot, text string) error {
 	defer api.cfRelease(parameters)
 	var selected nativeRange
 	if state.selection == 0 {
-		if !directFinalMarkerOperationCanSkipRange(state) {
+		if !directFinalMarkerOperationCanSkipRange(*state) {
 			return ErrInvalidTarget
 		}
 	} else if api.axValueGetValue(state.selection, axValueCFRange, unsafe.Pointer(&selected)) == 0 || selected.location < 0 || selected.length < 0 {
@@ -112,10 +115,15 @@ func insertTextOperation(api *nativeAPI, state snapshot, text string) error {
 		}
 		defer api.cfRelease(selectionAttribute)
 	}
-	if err := confirmSnapshot(api, state); err != nil {
+	if err := check(); err != nil {
 		return err
 	}
 	var result uintptr
+	if state.directFinal {
+		if err := checkDirectFinalBudget(api); err != nil {
+			return err
+		}
+	}
 	code := api.copyParameterizedValue(state.element, attribute, parameters, &result)
 	if result != 0 {
 		defer api.cfRelease(result)

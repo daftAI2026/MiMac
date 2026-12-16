@@ -25,14 +25,19 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 		readOnlyMalformed                                           bool
 		readOnlyValueEvidence                                       bool
 		directFinal                                                 bool
-		directUnicode                                               bool
+		directUnicode, directMarker, directStrong                   bool
 		legacyOwned                                                 bool
 		directEditable                                              bool
 		unfocused, focusUnknown, editableRoot                       bool
 		disabled, enabledKnown, enabledMalformed, protectedAncestor bool
 		secure                                                      bool
 		wantError                                                   error
+		wantReason                                                  string
 	}{
+		{name: "strong setter lost focus", role: "AXTextArea", editable: 1, unfocused: true, directStrong: true, wantError: ErrNotEditable, wantReason: "unfocused"},
+		{name: "strong setter explicitly readonly", role: "AXTextField", editable: 1, readOnlyAttribute: true, directStrong: true, wantError: ErrNotEditable, wantReason: "readonly_true"},
+		{name: "marker explicitly uneditable", role: "AXTextField", editable: 2, directMarker: true, wantError: ErrNotEditable, wantReason: "editable_false"},
+		{name: "marker explicitly readonly", role: "AXTextField", editable: 1, readOnlyAttribute: true, directMarker: true, wantError: ErrNotEditable, wantReason: "readonly_true"},
 		{name: "editable field and unsupported selector", role: "AXTextField", editable: 1, selected: axErrorAttrUnsupported},
 		{name: "explicit editable area and unknown value", role: "AXTextArea", editable: 1, selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported},
 		{name: "editable web area with read-only AX value", role: "AXWebArea", editable: 1, selected: axErrorAttrUnsupported, readOnly: true},
@@ -53,13 +58,13 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 		{name: "direct final focused group without AX editor evidence", role: "AXGroup", selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, directFinal: true},
 		{name: "direct final focused scroll area without AX editor evidence", role: "AXScrollArea", selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, directFinal: true},
 		{name: "direct final focused text area without AX editor evidence", role: "AXTextArea", selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, directFinal: true},
-		{name: "direct final text area with explicit AXIsEditable false", role: "AXTextArea", editable: 2, selected: axErrorAttrUnsupported, directFinal: true, wantError: ErrNotEditable},
-		{name: "direct final text area with explicit AXReadOnly true", role: "AXTextArea", selected: axErrorAttrUnsupported, readOnlyAttribute: true, directFinal: true, wantError: ErrNotEditable},
+		{name: "direct final text area with explicit AXIsEditable false", role: "AXTextArea", editable: 2, selected: axErrorAttrUnsupported, directFinal: true, wantError: ErrNotEditable, wantReason: "editable_false"},
+		{name: "direct final text area with explicit AXReadOnly true", role: "AXTextArea", selected: axErrorAttrUnsupported, readOnlyAttribute: true, directFinal: true, wantError: ErrNotEditable, wantReason: "readonly_true"},
 		{name: "direct final text area with malformed AXReadOnly", role: "AXTextArea", selected: axErrorAttrUnsupported, readOnlyMalformed: true, directFinal: true, wantError: ErrNotEditable},
 		{name: "direct final text area with malformed AXIsEditable", role: "AXTextArea", editable: 3, directFinal: true, wantError: ErrNotEditable},
 		{name: "direct final text area with AXEnabled false", role: "AXTextArea", enabledKnown: true, disabled: true, directFinal: true, wantError: ErrNotEditable},
 		{name: "direct final text area with malformed AXEnabled", role: "AXTextArea", enabledKnown: true, enabledMalformed: true, directFinal: true, wantError: ErrNotEditable},
-		{name: "direct final readable AXValue with both setters explicitly unavailable", role: "AXTextArea", readOnlyValueEvidence: true, editableRoot: true, directFinal: true, wantError: ErrNotEditable},
+		{name: "direct final setter-unavailable text is a paste candidate without reading AXValue", role: "AXTextArea", readOnlyValueEvidence: true, editableRoot: true, directFinal: true},
 		{name: "explicit editable evidence preserves direct final text role", role: "AXTextArea", editable: 1, readOnlyValueEvidence: true, editableRoot: true, directFinal: true},
 		{name: "weak group remains eligible when AXValue is read-only", role: "AXGroup", readOnlyValueEvidence: true, directFinal: true},
 		{name: "direct final button remains blocked", role: "AXButton", editable: 1, selected: axErrorAttrUnsupported, directFinal: true, wantError: ErrNotEditable},
@@ -78,6 +83,7 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			next := uintptr(10)
 			strings := map[uintptr]string{}
+			axValueReads := 0
 			str := func(value string) uintptr {
 				next++
 				strings[next] = value
@@ -149,6 +155,7 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 							*value = 3
 						}
 					case "AXValue":
+						axValueReads++
 						if tc.readOnlyValueEvidence {
 							*value = str("synthetic fixture value")
 						}
@@ -188,6 +195,10 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 			var err error
 			if tc.directFinal {
 				err = validateDeliveryFocus(api, 3, snapshot{directFinal: true, pasteText: true})
+			} else if tc.directStrong {
+				err = validateDeliveryFocus(api, 3, snapshot{directFinal: true})
+			} else if tc.directMarker {
+				err = validateDeliveryFocus(api, 3, snapshot{directFinal: true, marker: 4})
 			} else if tc.directUnicode {
 				err = validateDeliveryFocus(api, 3, snapshot{directFinal: true, marker: 4, pasteText: true, unicodeText: true})
 			} else if tc.legacyOwned {
@@ -199,6 +210,15 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 			}
 			if !errors.Is(err, tc.wantError) {
 				t.Fatalf("eligibility = %v, want %v", err, tc.wantError)
+			}
+			if tc.wantReason != "" {
+				_, _, reason := DeliveryRejectionCodes(err)
+				if reason != tc.wantReason {
+					t.Fatalf("rejection reason = %q, want %q", reason, tc.wantReason)
+				}
+			}
+			if tc.name == "direct final setter-unavailable text is a paste candidate without reading AXValue" && axValueReads != 0 {
+				t.Fatalf("direct-final eligibility read AXValue %d times", axValueReads)
 			}
 		})
 	}

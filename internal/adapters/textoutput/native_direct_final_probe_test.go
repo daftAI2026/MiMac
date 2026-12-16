@@ -3,6 +3,11 @@
 package textoutput
 
 import "fmt"
+import (
+	"errors"
+	"testing"
+	"time"
+)
 
 // directFinalAXEvidence reports only synthetic fixture attribute presence,
 // primitive flags, AX role names, and setter capability. It never formats AXValue.
@@ -15,7 +20,6 @@ func directFinalAXEvidence(api *nativeAPI, element uintptr) string {
 		probeAXAttribute(api, element, "AXFocused"),
 		probeAXAttribute(api, element, "AXSelectedTextRange"),
 		probeAXAttribute(api, element, "AXSelectedTextMarkerRange"),
-		"AXValue:" + probeAXAttribute(api, element, "AXValue"),
 		"AXValueSetter:" + probeAXSettable(api, element, "AXValue"),
 		"AXSelectedTextSetter:" + probeAXSettable(api, element, "AXSelectedText"),
 		"editableAncestor=" + probeAXEditableAncestor(api, element),
@@ -88,4 +92,58 @@ func probeAXEditableAncestor(api *nativeAPI, element uintptr) string {
 	}
 	defer api.cfRelease(root)
 	return probeAXRole(api, root)
+}
+
+func TestFocusedDirectFinalElementWithRetriesTransientAXOnce(t *testing.T) {
+	for _, code := range []int32{axErrorInvalidUIElement, axErrorCannotComplete} {
+		t.Run(fmt.Sprintf("code_%d", code), func(t *testing.T) {
+			calls := 0
+			var limits []time.Duration
+			element, pid, reads, triggerCode, err := focusedDirectFinalElementWith(300*time.Millisecond, func(remaining time.Duration) (uintptr, int32, error) {
+				calls++
+				limits = append(limits, remaining)
+				if calls == 1 {
+					return 0, 0, &axCallError{code: code, cause: ErrNativeAX}
+				}
+				return 41, 73, nil
+			})
+			if err != nil || element != 41 || pid != 73 || reads != 1 || triggerCode != code {
+				t.Fatalf("retry result = (%d, %d, %d, %d, %v)", element, pid, reads, triggerCode, err)
+			}
+			if calls != 2 || len(limits) != 2 || limits[1] <= 0 || limits[1] > limits[0] {
+				t.Fatalf("retry calls/limits = %d / %v", calls, limits)
+			}
+		})
+	}
+}
+
+func TestFocusedDirectFinalElementWithStopsAfterOneRetry(t *testing.T) {
+	const triggerCode = axErrorCannotComplete
+	calls := 0
+	element, pid, reads, code, err := focusedDirectFinalElementWith(300*time.Millisecond, func(time.Duration) (uintptr, int32, error) {
+		calls++
+		return 0, 0, &axCallError{code: triggerCode, cause: ErrNativeAX}
+	})
+	if err == nil || element != 0 || pid != 0 || reads != 1 || code != triggerCode || calls != 2 {
+		t.Fatalf("failed retry result = (%d, %d, %d, %d, %v), calls=%d", element, pid, reads, code, err, calls)
+	}
+	var counted deliveryFocusRefetchCount
+	if !errors.As(err, &counted) || counted.DeliveryFocusRefetches() != 1 {
+		t.Fatalf("retry count missing: %v", err)
+	}
+	var coded interface{ DeliveryAXCode() int32 }
+	if !errors.As(err, &coded) || coded.DeliveryAXCode() != triggerCode {
+		t.Fatalf("trigger AX code missing: %v", err)
+	}
+}
+
+func TestFocusedDirectFinalElementWithDoesNotRetryOtherAXCodes(t *testing.T) {
+	calls := 0
+	_, _, reads, code, err := focusedDirectFinalElementWith(300*time.Millisecond, func(time.Duration) (uintptr, int32, error) {
+		calls++
+		return 0, 0, &axCallError{code: axErrorAttrUnsupported, cause: ErrNativeAX}
+	})
+	if err == nil || calls != 1 || reads != 0 || code != 0 {
+		t.Fatalf("non-retryable AX result = (%d, %d, %v), calls=%d", reads, code, err, calls)
+	}
 }

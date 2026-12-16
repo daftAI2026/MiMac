@@ -45,24 +45,33 @@ var (
 // snapshot holds target identity, selection, and optional empty-field evidence.
 // Capture must never return the field's text or touch the clipboard.
 type snapshot struct {
-	processID         int32
-	element           uintptr
-	window            uintptr // focused window for paste, final delivery, or IME capture
-	processStart      float64
-	capturedAt        time.Time
-	selection         uintptr
-	marker            uintptr // optional opaque selected range
-	editableRoot      uintptr // retained editable ancestor for qualified static text
-	pasteText         bool    // use one paste transaction
-	ownedText         bool    // final transcript is exclusively owned by this adapter
-	directFinal       bool    // bind direct dictation to the focus at finalization
-	focusOnly         bool    // observe the IME origin independently of delivery
-	verifyAX          bool    // require evidence of the final selected-text change
-	unicodeText       bool    // marker exists, but no AXTextOperation; use one whole text event
-	axTimeout         time.Duration
-	fieldEmpty        bool
-	fieldEmptyKnown   bool
-	requireEmptyField bool
+	processID           int32
+	element             uintptr
+	window              uintptr // focused window for paste, final delivery, or IME capture
+	processStart        float64
+	capturedAt          time.Time
+	selection           uintptr
+	marker              uintptr // optional opaque selected range
+	editableRoot        uintptr // retained editable ancestor for qualified static text
+	directFinalRoot     uintptr // optional retained root used only to prove a same-editor rebind
+	directFinalRole     string  // fixed class: editor, container, or other
+	directFinalReason   string  // fixed fallback reason; never includes AX values
+	directFinalRoute    string  // fixed route selected for this direct-final target
+	directFinalReads    int     // bounded AX focus re-reads before any output event
+	directFinalAXCode   int32   // native AX code that triggered the one direct-final re-read
+	directInput         [2]uint32
+	directFinalDeadline time.Time // shared final-focus/capture/post AX budget deadline
+	directFinalLive     *snapshot // points to Target.snapshot for in-transaction direct-final rebinding
+	pasteText           bool      // use one paste transaction
+	ownedText           bool      // final transcript is exclusively owned by this adapter
+	directFinal         bool      // bind direct dictation to the focus at finalization
+	focusOnly           bool      // observe the IME origin independently of delivery
+	verifyAX            bool      // require evidence of the final selected-text change
+	unicodeText         bool      // marker exists, but no AXTextOperation; use one whole text event
+	axTimeout           time.Duration
+	fieldEmpty          bool
+	fieldEmptyKnown     bool
+	requireEmptyField   bool
 }
 
 // captureRequest carries the intent for one target lookup. Only an explicitly
@@ -154,7 +163,11 @@ func captureRequestWithContext(ctx context.Context, n native, request captureReq
 		_ = n.close(captured)
 		return nil, ErrInvalidTarget
 	}
-	return &Target{native: n, snapshot: captured}, nil
+	target := &Target{native: n, snapshot: captured}
+	if request.directFinal && captured.directFinal {
+		target.snapshot.directFinalLive = &target.snapshot
+	}
+	return target, nil
 }
 
 // CheckFocus revalidates the original editor and selection without changing either.

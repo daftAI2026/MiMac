@@ -1,0 +1,18 @@
+package textoutput
+
+// FinalDiagnostic reports a submitted direct target while the caller still
+// owns it. A successful submission has no error to carry this information.
+func (d *DictationTarget) FinalDiagnostic() DeliveryDiagnostic {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.target == nil {
+		return DeliveryDiagnostic{}
+	}
+	d.target.mu.Lock()
+	defer d.target.mu.Unlock()
+	s := d.target.snapshot
+	if !s.directFinal || !d.target.submitted {
+		return DeliveryDiagnostic{}
+	}
+	return DeliveryDiagnostic{Stage: "post", Operation: s.directFinalRoute, Role: s.directFinalRole, Reason: s.directFinalReason, AXCode: s.directFinalAXCode, FocusRefetches: s.directFinalReads, FinalTransport: s.directFinalRoute}.Sanitized()
+}

@@ -112,9 +112,7 @@ type dictationOutputTrace struct {
 	attempted        bool
 	clipboardHandled bool
 	errorCode        string
-	rejectionStage   string
-	rejectionRole    string
-	rejectionReason  string
+	diagnostic       textoutput.DeliveryDiagnostic
 }
 
 func dictationOutputTraceForOutcome(outcome dictationDelivery) dictationOutputTraceResult {
@@ -260,11 +258,39 @@ func dictationOutputTraceRecord(at time.Time, pid int, token bridge.SessionToken
 	}
 	line = fmt.Sprintf("%s delivery_status=%s delivery_attempted=%d clipboard_handled=%d delivery_error=%s", line,
 		dictationOutputDeliveryStatusCode(receipt.status), boolNumber(receipt.attempted), boolNumber(receipt.clipboardHandled), errorCode)
-	if receipt.rejectionStage != "" {
-		line += fmt.Sprintf(" rejection_stage=%s rejection_role=%s rejection_reason=%s",
-			receipt.rejectionStage, receipt.rejectionRole, receipt.rejectionReason)
+	return line + directFinalTraceFields(receipt.diagnostic)
+}
+
+func directFinalTraceFields(raw textoutput.DeliveryDiagnostic) string {
+	d := raw.Sanitized()
+	if d == (textoutput.DeliveryDiagnostic{}) {
+		return ""
 	}
-	return line
+	code := func(value string) string {
+		if value == "" {
+			return "unknown"
+		}
+		return value
+	}
+	var fields string
+	if d.HasRejection {
+		fields = fmt.Sprintf(" rejection_stage=%s rejection_role=%s rejection_reason=%s", code(d.Stage), code(d.Role), code(d.Reason))
+	} else {
+		fields = fmt.Sprintf(" ax_stage=%s ax_role=%s ax_reason=%s", code(d.Stage), code(d.Role), code(d.Reason))
+	}
+	return fields + fmt.Sprintf(" ax_operation=%s ax_code=%d focus_refetches=%d final_transport=%s", code(d.Operation), d.AXCode, d.FocusRefetches, code(d.FinalTransport))
+}
+
+// Confirmed writes have no error to carry the adapter receipt to settlement.
+// Record the same generation and session while their target is still leased.
+func traceDirectFinalSuccess(token bridge.SessionToken, diagnostic textoutput.DeliveryDiagnostic) {
+	if diagnostic.FinalTransport == "" {
+		return
+	}
+	if path := audioSessionMetricsPath(); path != "" {
+		line := audioTraceLine(time.Now(), os.Getpid(), token.Device().Generation(), 0, token.ID(), "direct_final", "delivery", "inserted")
+		appendPrivateTrace(path, line+directFinalTraceFields(diagnostic))
+	}
 }
 
 func traceDictationOutputDelivery(token bridge.SessionToken, receipt dictationOutputTrace) {

@@ -1,0 +1,118 @@
+//go:build darwin
+
+package textoutput
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestDirectFinalAXDeadlineCoversEveryReferenceAndDoesNotResetOnRetry(t *testing.T) {
+	var timeouts []float32
+	var targets []uintptr
+	var calls int
+	api := &nativeAPI{
+		setMessagingTimeout: func(e uintptr, seconds float32) int32 {
+			targets = append(targets, e)
+			timeouts = append(timeouts, seconds)
+			return 0
+		},
+		copyAttributeValue:     func(uintptr, uintptr, *uintptr) int32 { calls++; return axErrorCannotComplete },
+		isAttributeSettable:    func(uintptr, uintptr, *uint8) int32 { calls++; return 0 },
+		getPID:                 func(uintptr, *int32) int32 { calls++; return 0 },
+		setAttributeValue:      func(uintptr, uintptr, uintptr) int32 { calls++; return 0 },
+		copyParameterizedNames: func(uintptr, *uintptr) int32 { calls++; return 0 },
+		copyParameterizedValue: func(uintptr, uintptr, uintptr, *uintptr) int32 { calls++; return 0 },
+	}
+	limited := budgetDirectFinalAX(api, 250*time.Millisecond)
+	if limited == api || !api.directDeadline.IsZero() {
+		t.Fatal("changed shared AX API")
+	}
+	if code := limited.copyAttributeValue(1, 2, nil); code != axErrorCannotComplete {
+		t.Fatal("lost original AX code")
+	}
+	limited.directDeadline = time.Now().Add(100 * time.Millisecond)
+	limited.getPID(4, nil)
+	limited.copyParameterizedNames(5, nil)
+	limited.isAttributeSettable(6, 1, nil)
+	if calls != 4 || len(targets) != 4 || targets[1] != 4 || targets[2] != 5 || targets[3] != 6 || timeouts[0] > 0.25 || timeouts[1] > 0.1 || timeouts[1] >= timeouts[0] {
+		t.Fatal(targets, timeouts)
+	}
+	limited.directDeadline = time.Now().Add(-time.Second)
+	if !errors.Is(checkDirectFinalBudget(limited), context.DeadlineExceeded) {
+		t.Fatal("allowed expired key preflight")
+	}
+	for _, code := range []int32{limited.setMessagingTimeout(3, 1), limited.copyAttributeValue(4, 2, nil), limited.getPID(5, nil), limited.isAttributeSettable(6, 1, nil), limited.copyParameterizedNames(7, nil), limited.copyParameterizedValue(8, 1, 2, nil), limited.setAttributeValue(9, 1, 2)} {
+		if code != axBudgetExpired || !errors.Is(nativeAXError("test", code), context.DeadlineExceeded) {
+			t.Fatalf("deadline code %d", code)
+		}
+	}
+	if calls != 4 {
+		t.Fatal("expired AX dispatch")
+	}
+	api.getPID(1, nil)
+	if calls != 5 {
+		t.Fatal("non-direct API unexpectedly limited")
+	}
+}
+
+func TestDirectFinalPostDoesNotExpireDelayedReadback(t *testing.T) {
+	var keys int
+	base := &nativeAPI{eventPostToPID: func(int32, uintptr) { keys++ }, setMessagingTimeout: func(uintptr, float32) int32 { return 0 }, getPID: func(uintptr, *int32) int32 { return 0 }}
+	limited := budgetDirectFinalAX(base, 250*time.Millisecond)
+	limited.eventPostToPID(1, 2)
+	limited.eventPostToPID(1, 3)
+	if keys != 2 || !limited.directDeadline.IsZero() || limited.getPID(1, nil) != 0 {
+		t.Fatal("post suppressed key-up or delayed readback")
+	}
+}
+
+func TestDirectFinalInputChangePersistsAcrossPreflights(t *testing.T) {
+	for _, event := range []uint32{1, 3, 25, 10, 11} {
+		var count uint32
+		api := &nativeAPI{eventCounter: func(_ int32, typ uint32) uint32 {
+			if typ == event {
+				return count
+			}
+			return 0
+		}}
+		capture := budgetDirectFinalAX(api, 250*time.Millisecond)
+		state := snapshot{directFinal: true, axTimeout: 250 * time.Millisecond, directFinalDeadline: capture.directDeadline, directInput: capture.directInput}
+		count++
+		post := resumeDirectFinalAX(api, state)
+		if post.directDeadline != capture.directDeadline || !errors.Is(checkDirectFinalBudget(post), ErrTargetChanged) {
+			t.Fatalf("event %d was ignored", event)
+		}
+	}
+}
+
+func TestDirectFinalRefetchTraceRetainsTriggerWhenNoLaterAXError(t *testing.T) {
+	for _, err := range []error{
+		&directFinalFocusReadError{cause: ErrTargetChanged, refetches: 1, axCode: -25202},
+		annotateDirectFinalError(ErrSentUnverified, snapshot{directFinal: true, directFinalAXCode: -25202, directFinalReads: 1}, "post", "pid_paste", "pid_paste"),
+	} {
+		d := DeliveryDiagnostics(err)
+		if d.AXCode != -25202 || d.FocusRefetches != 1 {
+			t.Errorf("lost refetch cause: %+v", d)
+		}
+	}
+}
+
+func TestDirectFinalPreflightNeverRebindsAfterFocusLossOrAnotherRetry(t *testing.T) {
+	for _, tc := range []struct {
+		state snapshot
+		cause error
+	}{
+		{snapshot{directFinal: true}, ErrFocusedElementChanged},
+		{snapshot{directFinal: true}, ErrFocusedWindowChanged},
+		{snapshot{directFinal: true}, context.Canceled},
+		{snapshot{directFinal: true, directFinalReads: 1}, nativeAXError("dead leaf", -25202)},
+		{snapshot{ownedText: true}, nativeAXError("slow editor", -25204)},
+	} {
+		if got := directFinalRecoverBeforeSend(nil, &tc.state, "synthetic", tc.cause); got != tc.cause {
+			t.Errorf("unexpected rebind: %v", got)
+		}
+	}
+}

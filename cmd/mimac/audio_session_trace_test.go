@@ -410,3 +410,17 @@ func TestR7TraceExposesSourceGapOnSuccessfulDrain(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectFinalDiagnosticSharesDeliveryTraceAndRedactsValues(t *testing.T) {
+	for _, reason := range []string{"editable_false", "readonly_true", "setter_unavailable"} {
+		d := textoutput.DeliveryDiagnostic{Stage: "revalidate", Role: "editor", Operation: "read_selection", Reason: reason, AXCode: -25202, FocusRefetches: 1, FinalTransport: "pid_paste", HasRejection: true}
+		line := dictationOutputTraceRecord(time.Unix(0, 0), 42, preparedAudioToken(t), dictationOutputTrace{attempted: true, diagnostic: d})
+		if !strings.Contains(line, "rejection_stage=revalidate rejection_role=editor rejection_reason="+reason+" ax_operation=read_selection ax_code=-25202 focus_refetches=1 final_transport=pid_paste") {
+			t.Fatal(line)
+		}
+	}
+	d := textoutput.DeliveryDiagnostic{Stage: "private", Role: "private", Operation: "private", Reason: "private", FocusRefetches: 25, FinalTransport: "private", HasRejection: true}
+	if line := directFinalTraceFields(d); strings.Contains(line, "private") || !strings.Contains(line, "focus_refetches=1") {
+		t.Fatal(line)
+	}
+}

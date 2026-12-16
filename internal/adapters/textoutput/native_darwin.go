@@ -19,6 +19,7 @@ import (
 const (
 	cfStringEncodingUTF8    = uint32(0x08000100)
 	axErrorSuccess          = int32(0)
+	axErrorCannotComplete   = int32(-25204)
 	axErrorAttrUnsupported  = int32(-25205)
 	axErrorNotImplemented   = int32(-25208)
 	axErrorAPIDisabled      = int32(-25211)
@@ -82,6 +83,8 @@ type nativeAPI struct {
 	arrayCallbacks              uintptr
 	dictionaryKeyCallbacks      uintptr
 	dictionaryValueCallbacks    uintptr
+	directInput                 [2]uint32
+	directDeadline              time.Time
 
 	// Framework handles must outlive every registered function pointer.
 	frameworks []uintptr
@@ -127,6 +130,9 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	if err != nil {
 		return snapshot{}, err
 	}
+	if request.directFinal {
+		api = budgetDirectFinalAX(api, request.axTimeout)
+	}
 	if api.isProcessTrusted() == 0 {
 		return snapshot{}, ErrPermissionDenied
 	}
@@ -144,17 +150,43 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	if (request.ownedText || request.directFinal) && !externalPasteApplication(frontPID) {
 		return snapshot{}, ErrNotEditable
 	}
-	element, elementPID, err := focusedElementWithTimeout(api, frontPID, request.axTimeout)
-	if request.pid > 0 && request.prepareEditor &&
-		(errors.Is(err, ErrNoFocusedElement) || (err == nil && focusIsContainer(api, element))) {
-		if element != 0 {
-			api.cfRelease(element)
+	var anchor directFinalAnchor
+	var element uintptr
+	var elementPID int32
+	var directFinalReads int
+	var directFinalAXCode int32
+	if request.directFinal {
+		anchor, err = captureDirectFinalAnchor(api, frontPID, request.axTimeout)
+		if err != nil {
+			return snapshot{}, err
 		}
-		// Electron keeps renderer accessibility off until an assistive
-		// technology requests it. Only try its documented per-process switch
-		// from the Apple/Hex dictation start and only for that exact process/window.
-		// Failure is best-effort: recognition does not depend on an AX text target.
-		element, elementPID, err = prepareRendererForFrontmostWindow(ctx, api, request.pid, true)
+		if err = confirmDirectFinalAnchor(api, anchor, request.axTimeout); err != nil {
+			api.cfRelease(anchor.window)
+			return snapshot{}, err
+		}
+		element, elementPID, directFinalReads, directFinalAXCode, err = focusedDirectFinalElement(api, frontPID, request.axTimeout)
+		if err != nil {
+			api.cfRelease(anchor.window)
+			return snapshot{}, err
+		}
+		if err = confirmDirectFinalAnchor(api, anchor, request.axTimeout); err != nil {
+			api.cfRelease(element)
+			api.cfRelease(anchor.window)
+			return snapshot{}, err
+		}
+	} else {
+		element, elementPID, err = focusedElementWithTimeout(api, frontPID, request.axTimeout)
+		if request.pid > 0 && request.prepareEditor &&
+			(errors.Is(err, ErrNoFocusedElement) || (err == nil && focusIsContainer(api, element))) {
+			if element != 0 {
+				api.cfRelease(element)
+			}
+			// Electron keeps renderer accessibility off until an assistive
+			// technology requests it. Only try its documented per-process switch
+			// from the Apple/Hex dictation start and only for that exact process/window.
+			// Failure is best-effort: recognition does not depend on an AX text target.
+			element, elementPID, err = prepareRendererForFrontmostWindow(ctx, api, request.pid, true)
+		}
 	}
 	if err != nil {
 		return snapshot{}, err
@@ -163,26 +195,37 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		processID: elementPID, element: element, axTimeout: request.axTimeout,
 		requireEmptyField: request.captureEmptyField, verifyAX: request.finalDelivery,
 		focusOnly: request.focusOnly, ownedText: request.ownedText, directFinal: request.directFinal,
+		directFinalReads: directFinalReads, directFinalAXCode: directFinalAXCode,
+		directFinalDeadline: api.directDeadline, directInput: api.directInput,
+	}
+	if request.directFinal {
+		state.processStart, state.window = anchor.processStart, anchor.window
+		anchor.window = 0 // The snapshot now owns the retained window.
 	}
 	directCapabilityProbe := false
 	releaseElement := true
 	releaseEditableRoot := true
 	defer func() {
 		if releaseElement {
-			if state.window != 0 {
-				api.cfRelease(state.window)
+			var editableRoot uintptr
+			if releaseEditableRoot {
+				editableRoot = state.editableRoot
 			}
-			if releaseEditableRoot && state.editableRoot != 0 {
-				api.cfRelease(state.editableRoot)
-			}
-			api.cfRelease(element)
+			releaseCFReferences(api, state.window, editableRoot, state.directFinalRoot, element)
 		}
 	}()
 	if frontPID != elementPID {
 		return snapshot{}, ErrTargetChanged
 	}
 	if err := setElementAXTimeout(api, element, request.axTimeout); err != nil {
-		return snapshot{}, err
+		if request.directFinal {
+			err = retryDirectFinalCaptureOperation(api, &state, &element, err, func() error {
+				return setElementAXTimeout(api, element, request.axTimeout)
+			})
+		}
+		if err != nil {
+			return snapshot{}, err
+		}
 	}
 	if request.focusOnly {
 		if err := validateDeliveryFocus(api, element, state); err != nil {
@@ -192,19 +235,34 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		if err != nil {
 			return snapshot{}, err
 		}
-	} else if err := validateEditableElement(api, element); err != nil {
-		if !request.finalDelivery || !errors.Is(err, ErrNotEditable) {
-			return snapshot{}, err
-		}
+	} else if editableErr := validateEditableElement(api, element); editableErr != nil {
 		if request.directFinal {
+			editableErr = retryDirectFinalCaptureOperation(api, &state, &element, editableErr, func() error {
+				return validateEditableElement(api, element)
+			})
+		}
+		if editableErr == nil {
+			// A transient AX failure was recovered against the same focused element.
+		} else if !request.finalDelivery || !errors.Is(editableErr, ErrNotEditable) {
+			return snapshot{}, editableErr
+		} else if request.directFinal {
 			if axRoleIs(api, element, "AXStaticText") {
 				// A focused static label is not an editor. Direct-final delivery may
 				// bind to its current editable root only after proving that root below.
 				state.pasteText = true
 			} else {
-				if err := validateDirectFinalPasteElement(api, element, "capture"); err != nil {
-					return snapshot{}, err
+				fallback, roleClass, operationErr := validateDirectFinalPasteElementWithReason(api, element, "capture")
+				if operationErr != nil {
+					operationErr = retryDirectFinalCaptureOperation(api, &state, &element, operationErr, func() error {
+						var retryErr error
+						fallback, roleClass, retryErr = validateDirectFinalPasteElementWithReason(api, element, "capture")
+						return retryErr
+					})
 				}
+				if operationErr != nil {
+					return snapshot{}, operationErr
+				}
+				state.directFinalReason, state.directFinalRole = fallback, roleClass
 				directCapabilityProbe = hasExplicitEditableTextRole(api, element)
 				if !directCapabilityProbe {
 					state.pasteText = true
@@ -219,10 +277,10 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 				return snapshot{}, err
 			}
 		} else {
-			return snapshot{}, err
+			return snapshot{}, editableErr
 		}
 	}
-	if request.finalDelivery || request.focusOnly {
+	if (request.finalDelivery && !request.directFinal) || request.focusOnly {
 		state.processStart = runningApplicationStart(elementPID)
 		if state.processStart == 0 {
 			return snapshot{}, ErrTargetChanged
@@ -240,11 +298,62 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	if request.directFinal && state.pasteText && axRoleIs(api, element, "AXStaticText") {
 		state.editableRoot, err = captureActiveEditableRoot(api, element, elementPID, state.window, request.axTimeout)
 		if err != nil {
+			capturedRoot := uintptr(0)
+			err = retryDirectFinalCaptureOperation(api, &state, &element, err, func() error {
+				capturedRoot, err = captureActiveEditableRoot(api, element, elementPID, state.window, request.axTimeout)
+				return err
+			})
+			if err == nil {
+				state.editableRoot = capturedRoot
+			} else if capturedRoot != 0 {
+				api.cfRelease(capturedRoot)
+			}
+		}
+		if err != nil {
 			return snapshot{}, err
+		}
+	}
+	if request.directFinal {
+		if state.directFinalRole == "" {
+			state.directFinalRole = directFinalRoleClass(api, element)
+			if state.editableRoot != 0 {
+				state.directFinalRole = "editor"
+			}
+		}
+		if state.directFinalRoot == 0 && state.editableRoot == 0 {
+			state.directFinalRoot, err = directFinalEditableRootReference(api, element, elementPID, request.axTimeout)
+			if err != nil {
+				root := uintptr(0)
+				err = retryDirectFinalCaptureOperation(api, &state, &element, err, func() error {
+					root, err = directFinalEditableRootReference(api, element, elementPID, request.axTimeout)
+					return err
+				})
+				if err == nil {
+					state.directFinalRoot = root
+				} else if root != 0 {
+					api.cfRelease(root)
+				}
+			}
+			if err != nil {
+				return snapshot{}, err
+			}
 		}
 	}
 	if !state.focusOnly && !state.pasteText {
 		state.marker, state.unicodeText, err = textCapability(api, element)
+		if err != nil && request.directFinal {
+			marker := uintptr(0)
+			unicodeText := false
+			err = retryDirectFinalCaptureOperation(api, &state, &element, err, func() error {
+				marker, unicodeText, err = textCapability(api, element)
+				return err
+			})
+			if err == nil {
+				state.marker, state.unicodeText = marker, unicodeText
+			} else if marker != 0 {
+				api.cfRelease(marker)
+			}
+		}
 		if errors.Is(err, ErrUnsupportedTarget) && request.finalDelivery && request.directFinal {
 			// An advertised AX operation without a usable selected range cannot
 			// safely replace text. Direct-final text may use the constrained paste
@@ -283,6 +392,22 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 		selectionElement = state.editableRoot
 	}
 	selection, err := selectedRangeIfAvailable(api, selectionElement, true)
+	if err != nil && request.directFinal {
+		var retriedSelection uintptr
+		err = retryDirectFinalCaptureOperation(api, &state, &element, err, func() error {
+			selectionElement = element
+			if state.editableRoot != 0 {
+				selectionElement = state.editableRoot
+			}
+			retriedSelection, err = selectedRangeIfAvailable(api, selectionElement, true)
+			return err
+		})
+		if err == nil {
+			selection = retriedSelection
+		} else if retriedSelection != 0 {
+			api.cfRelease(retriedSelection)
+		}
+	}
 	if err != nil {
 		return snapshot{}, err
 	}
@@ -319,17 +444,417 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	if (state.unicodeText || state.pasteText) && !api.preflightPostEvent() {
 		return snapshot{}, ErrPostEventPermissionDenied
 	}
+	if request.directFinal {
+		state.directFinalRoute = directFinalTransport(state)
+	}
 
 	// Fail closed if the foreground process, focused element, or selection moved
 	// while the initial snapshot was being assembled.
 	if err := confirmSnapshot(api, state); err != nil {
-		return snapshot{}, err
+		if !request.directFinal || (!directFinalRefetchableAXError(err) && !errors.Is(err, errDirectFinalRebindRequired)) || state.directFinalReads >= 1 {
+			return snapshot{}, err
+		}
+		triggerAXCode := DeliveryDiagnostics(err).AXCode
+		updated, refetchErr := rebindDirectFinalSnapshot(api, state, "", state.axTimeout, triggerAXCode)
+		if refetchErr != nil {
+			return snapshot{}, &directFinalFocusReadError{cause: refetchErr, refetches: 1, axCode: triggerAXCode}
+		}
+		releaseCFReferences(api, state.window, state.marker, state.editableRoot, state.directFinalRoot, state.selection, state.element)
+		state, element, selection = updated, updated.element, updated.selection
 	}
 	releaseElement = false
 	releaseEditableRoot = false
 	releaseSelection = false
 	releaseMarker = false
 	return state, nil
+}
+
+type directFinalAnchor struct {
+	processID    int32
+	processStart float64
+	window       uintptr
+}
+
+var errDirectFinalRebindRequired = errors.New("textoutput: direct-final target requires a validated rebind")
+
+type directFinalFocusReadError struct {
+	cause     error
+	refetches int
+	axCode    int32
+}
+
+func (e *directFinalFocusReadError) Error() string               { return e.cause.Error() }
+func (e *directFinalFocusReadError) Unwrap() error               { return e.cause }
+func (e *directFinalFocusReadError) DeliveryFocusRefetches() int { return e.refetches }
+func (e *directFinalFocusReadError) DeliveryAXCode() int32       { return e.axCode }
+
+// Retry one capture read only after a transient AX failure and only when the
+// application root still reports the exact same focused element. Capture has
+// not yet frozen selection identity at this point, so a sibling leaf in the
+// same window or editor root is not sufficient proof.
+func retryDirectFinalCaptureOperation(api *nativeAPI, state *snapshot, element *uintptr, cause error, operation func() error) error {
+	if cause == nil || operation == nil || state == nil || element == nil || !state.directFinal || state.directFinalReads >= 1 ||
+		!directFinalRefetchableAXError(cause) {
+		return cause
+	}
+	var trigger *axCallError
+	if !errors.As(cause, &trigger) {
+		return cause
+	}
+	triggerCode := trigger.code
+	if err := checkDirectFinalBudget(api); err != nil {
+		return &directFinalFocusReadError{cause: err, axCode: triggerCode}
+	}
+	remaining := state.axTimeout
+	if !api.directDeadline.IsZero() {
+		remaining = min(remaining, time.Until(api.directDeadline))
+	}
+	if remaining <= 0 {
+		return &directFinalFocusReadError{cause: context.DeadlineExceeded, axCode: triggerCode}
+	}
+	anchor := directFinalAnchor{processID: state.processID, processStart: state.processStart, window: state.window}
+	if err := confirmDirectFinalAnchor(api, anchor, remaining); err != nil {
+		return &directFinalFocusReadError{cause: err, axCode: triggerCode}
+	}
+	fresh, pid, err := focusedElementWithTimeout(api, state.processID, remaining)
+	if err != nil {
+		return &directFinalFocusReadError{cause: err, refetches: 1, axCode: triggerCode}
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			api.cfRelease(fresh)
+		}
+	}()
+	if pid != state.processID || api.cfEqual(fresh, *element) == 0 {
+		return &directFinalFocusReadError{cause: ErrFocusedElementChanged, refetches: 1, axCode: triggerCode}
+	}
+	if err := api.secureState(fresh); err != nil {
+		return &directFinalFocusReadError{cause: err, refetches: 1, axCode: triggerCode}
+	}
+	if err := confirmDirectFinalAnchor(api, anchor, remaining); err != nil {
+		return &directFinalFocusReadError{cause: err, refetches: 1, axCode: triggerCode}
+	}
+	old := *element
+	*element, state.element = fresh, fresh
+	state.directFinalReads, state.directFinalAXCode = 1, triggerCode
+	keep = true
+	if old != 0 {
+		api.cfRelease(old)
+	}
+	if err := operation(); err != nil {
+		return &directFinalFocusReadError{cause: err, refetches: 1, axCode: triggerCode}
+	}
+	if err := confirmDirectFinalAnchor(api, anchor, remaining); err != nil {
+		return &directFinalFocusReadError{cause: err, refetches: 1, axCode: triggerCode}
+	}
+	return checkDirectFinalBudget(api)
+}
+
+func captureDirectFinalAnchor(api *nativeAPI, pid int32, timeout time.Duration) (directFinalAnchor, error) {
+	if pid <= 0 {
+		return directFinalAnchor{}, ErrNoFrontmostApp
+	}
+	frontPID, err := frontmostProcessID()
+	if err != nil {
+		return directFinalAnchor{}, err
+	}
+	if frontPID != pid {
+		return directFinalAnchor{}, ErrTargetChanged
+	}
+	started := runningApplicationStart(pid)
+	if started == 0 {
+		return directFinalAnchor{}, ErrTargetChanged
+	}
+	window, err := directFinalFocusedWindow(api, pid, timeout)
+	if err != nil {
+		return directFinalAnchor{}, err
+	}
+	return directFinalAnchor{processID: pid, processStart: started, window: window}, nil
+}
+
+func directFinalFocusedWindow(api *nativeAPI, pid int32, timeout time.Duration) (uintptr, error) {
+	root := api.createApplication(pid)
+	if root == 0 {
+		return 0, ErrNoFrontmostApp
+	}
+	defer api.cfRelease(root)
+	if err := setElementAXTimeout(api, root, timeout); err != nil {
+		return 0, err
+	}
+	if err := api.secureState(root); err != nil {
+		return 0, err
+	}
+	window, err := api.requiredAttribute(root, "AXFocusedWindow")
+	if err != nil {
+		return 0, err
+	}
+	if api.cfGetTypeID(window) != api.axElementGetTypeID() {
+		api.cfRelease(window)
+		return 0, ErrInvalidTarget
+	}
+	var windowPID int32
+	if code := api.getPID(window, &windowPID); code != axErrorSuccess || windowPID != pid {
+		api.cfRelease(window)
+		if code != axErrorSuccess {
+			return 0, nativeAXError("get focused window PID", code)
+		}
+		return 0, ErrTargetChanged
+	}
+	if err := api.secureState(window); err != nil {
+		api.cfRelease(window)
+		return 0, err
+	}
+	return window, nil
+}
+
+func confirmDirectFinalAnchor(api *nativeAPI, expected directFinalAnchor, timeout time.Duration) error {
+	if expected.processID <= 0 || expected.processStart == 0 || expected.window == 0 {
+		return ErrInvalidTarget
+	}
+	if secureEventInputEnabled(api) {
+		return ErrSecureInput
+	}
+	frontPID, err := frontmostProcessID()
+	if err != nil {
+		return err
+	}
+	if frontPID != expected.processID || runningApplicationStart(expected.processID) != expected.processStart {
+		return ErrTargetChanged
+	}
+	window, err := directFinalFocusedWindow(api, expected.processID, timeout)
+	if err != nil {
+		return err
+	}
+	sameWindow := api.cfEqual(window, expected.window) != 0
+	api.cfRelease(window)
+	if !sameWindow {
+		return ErrFocusedWindowChanged
+	}
+	frontPID, err = frontmostProcessID()
+	if err != nil {
+		return err
+	}
+	if frontPID != expected.processID || runningApplicationStart(expected.processID) != expected.processStart {
+		return ErrTargetChanged
+	}
+	return checkDirectFinalBudget(api)
+}
+
+func focusedDirectFinalElement(api *nativeAPI, pid int32, timeout time.Duration) (uintptr, int32, int, int32, error) {
+	return focusedDirectFinalElementWith(timeout, func(remaining time.Duration) (uintptr, int32, error) {
+		return focusedElementWithTimeout(api, pid, remaining)
+	})
+}
+
+func focusedDirectFinalElementWith(timeout time.Duration, read func(time.Duration) (uintptr, int32, error)) (uintptr, int32, int, int32, error) {
+	if timeout <= 0 || read == nil {
+		return 0, 0, 0, 0, &directFinalFocusReadError{cause: ErrInvalidTarget}
+	}
+	started := time.Now()
+	element, pid, err := read(timeout)
+	if err == nil {
+		return element, pid, 0, 0, nil
+	}
+	var ax *axCallError
+	if !errors.As(err, &ax) || (ax.code != axErrorInvalidUIElement && ax.code != axErrorCannotComplete) {
+		return 0, 0, 0, 0, &directFinalFocusReadError{cause: err}
+	}
+	triggerAXCode := ax.code
+	remaining := timeout - time.Since(started)
+	if remaining <= 0 {
+		return 0, 0, 0, triggerAXCode, &directFinalFocusReadError{cause: err, axCode: triggerAXCode}
+	}
+	element, pid, retryErr := read(remaining)
+	if retryErr != nil {
+		return 0, 0, 1, triggerAXCode, &directFinalFocusReadError{cause: retryErr, refetches: 1, axCode: triggerAXCode}
+	}
+	return element, pid, 1, triggerAXCode, nil
+}
+
+func directFinalTransport(state snapshot) string {
+	switch {
+	case state.unicodeText:
+		return "unicode_event"
+	case state.pasteText:
+		return "pid_paste"
+	case state.marker != 0:
+		return "ax_text_operation"
+	default:
+		return "ax_selected_text"
+	}
+}
+
+func directFinalConfirmOrRefetch(api *nativeAPI, state *snapshot, text string) error {
+	return directFinalRecoverBeforeSend(api, state, text, confirmSnapshot(api, *state))
+}
+
+// Call only from checks that cannot have changed the document. A fresh
+// snapshot consumes the sole retry even if a later preflight fails.
+func directFinalRecoverBeforeSend(api *nativeAPI, state *snapshot, text string, err error) error {
+	if err == nil || !state.directFinal || state.directFinalReads >= 1 || (!directFinalRefetchableAXError(err) && !errors.Is(err, errDirectFinalRebindRequired)) {
+		return err
+	}
+	trigger := DeliveryDiagnostics(err).AXCode
+	updated, refetchErr := rebindDirectFinalSnapshot(api, *state, text, state.axTimeout, trigger)
+	if refetchErr != nil {
+		return &directFinalFocusReadError{cause: refetchErr, refetches: 1, axCode: trigger}
+	}
+	adoptDirectFinalSnapshot(api, state, updated)
+	return nil
+}
+
+func rebindDirectFinalSnapshot(api *nativeAPI, expected snapshot, text string, timeout time.Duration, triggerAXCode int32) (snapshot, error) {
+	if !expected.directFinal || expected.directFinalReads >= 1 || expected.processID <= 0 ||
+		expected.processStart == 0 || expected.window == 0 || expected.capturedAt.IsZero() ||
+		time.Since(expected.capturedAt) > finalTargetLifetime {
+		return snapshot{}, ErrTargetChanged
+	}
+	if timeout <= 0 {
+		return snapshot{}, ErrTargetChanged
+	}
+	if api.isProcessTrusted() == 0 {
+		return snapshot{}, ErrPermissionDenied
+	}
+	if secureEventInputEnabled(api) {
+		return snapshot{}, ErrSecureInput
+	}
+	anchor := directFinalAnchor{processID: expected.processID, processStart: expected.processStart, window: expected.window}
+	if err := confirmDirectFinalAnchor(api, anchor, timeout); err != nil {
+		return snapshot{}, err
+	}
+	element, pid, err := focusedElementWithTimeout(api, expected.processID, timeout)
+	if err != nil {
+		return snapshot{}, err
+	}
+	window, selection, marker, editableRoot, directRoot := uintptr(0), uintptr(0), uintptr(0), uintptr(0), uintptr(0)
+	keep := false
+	defer func() {
+		if !keep {
+			releaseCFReferences(api, window, selection, marker, editableRoot, directRoot, element)
+		}
+	}()
+	if pid != expected.processID {
+		return snapshot{}, ErrTargetChanged
+	}
+	if err := setElementAXTimeout(api, element, timeout); err != nil {
+		return snapshot{}, err
+	}
+	elementSame := api.cfEqual(element, expected.element) != 0
+	if !elementSame {
+		if !directFinalSameEditorRoot(api, expected, element) {
+			return snapshot{}, ErrFocusedElementChanged
+		}
+		if expected.directFinalRole == "editor" && expected.selection == 0 && expected.marker == 0 {
+			return snapshot{}, ErrSelectionChanged
+		}
+	}
+	roleClass, fallback := "", ""
+	if expected.editableRoot != 0 && axRoleIs(api, element, "AXStaticText") {
+		if err := validateActiveEditableRoot(api, element, expected.editableRoot, expected.processID, expected.window, "revalidate", timeout); err != nil {
+			return snapshot{}, err
+		}
+		roleClass, fallback = "editor", "setter_unavailable"
+		editableRoot, err = captureActiveEditableRoot(api, element, expected.processID, expected.window, timeout)
+		if err != nil {
+			return snapshot{}, err
+		}
+		if api.cfEqual(editableRoot, expected.editableRoot) == 0 {
+			return snapshot{}, ErrTargetChanged
+		}
+	} else {
+		fallback, roleClass, err = validateDirectFinalPasteElementWithReason(api, element, "revalidate")
+		if err != nil {
+			return snapshot{}, err
+		}
+		if expected.editableRoot != 0 {
+			editableRoot, err = captureActiveEditableRoot(api, element, expected.processID, expected.window, timeout)
+			if err != nil {
+				return snapshot{}, err
+			}
+			if api.cfEqual(editableRoot, expected.editableRoot) == 0 {
+				return snapshot{}, ErrTargetChanged
+			}
+		}
+	}
+	if expected.directFinalRoot != 0 || api.cfEqual(element, expected.element) != 0 {
+		directRoot, err = directFinalEditableRootReference(api, element, expected.processID, timeout)
+		if err != nil {
+			return snapshot{}, err
+		}
+		if expected.directFinalRoot != 0 && (directRoot == 0 || api.cfEqual(directRoot, expected.directFinalRoot) == 0) {
+			return snapshot{}, ErrTargetChanged
+		}
+	}
+	window, err = directFinalFocusedWindow(api, expected.processID, timeout)
+	if err != nil {
+		return snapshot{}, err
+	}
+	if api.cfEqual(window, expected.window) == 0 {
+		return snapshot{}, ErrFocusedWindowChanged
+	}
+	selectionElement := element
+	if editableRoot != 0 {
+		selectionElement = editableRoot
+	}
+	selection, err = selectedRangeIfAvailable(api, selectionElement, true)
+	if err != nil {
+		return snapshot{}, err
+	}
+	if expected.selection == 0 {
+		if selection != 0 {
+			return snapshot{}, ErrSelectionChanged
+		}
+	} else if selection == 0 || api.cfEqual(selection, expected.selection) == 0 {
+		return snapshot{}, ErrSelectionChanged
+	}
+	if expected.marker != 0 {
+		marker, err = api.requiredAttribute(element, "AXSelectedTextMarkerRange")
+		if err != nil {
+			return snapshot{}, err
+		}
+		if api.cfEqual(marker, expected.marker) == 0 {
+			return snapshot{}, ErrSelectionChanged
+		}
+	}
+	if expected.requireEmptyField {
+		empty, known := api.fieldIsEmpty(element)
+		if !known || !empty {
+			return snapshot{}, ErrTargetChanged
+		}
+	}
+	updated := expected
+	updated.element, updated.window, updated.selection = element, window, selection
+	updated.marker, updated.editableRoot, updated.directFinalRoot = marker, editableRoot, directRoot
+	updated.directFinalRole, updated.directFinalReason = roleClass, fallback
+	updated.directFinalReads = 1
+	if triggerAXCode != 0 {
+		updated.directFinalAXCode = triggerAXCode
+	}
+	if text != "" {
+		if err := validateDirectFinalText(api, updated, text, "revalidate"); err != nil {
+			return snapshot{}, err
+		}
+	}
+	if err := confirmSnapshot(api, updated); err != nil {
+		return snapshot{}, err
+	}
+	if (updated.unicodeText || updated.pasteText) && !api.preflightPostEvent() {
+		return snapshot{}, ErrPostEventPermissionDenied
+	}
+	keep = true
+	return updated, nil
+}
+
+func adoptDirectFinalSnapshot(api *nativeAPI, state *snapshot, updated snapshot) {
+	owner := state.directFinalLive
+	if owner != nil {
+		old := *owner
+		updated.directFinalLive = owner
+		*owner = updated
+		releaseCFReferences(api, old.window, old.marker, old.editableRoot, old.directFinalRoot, old.selection, old.element)
+	}
+	*state = updated
 }
 
 const (
@@ -572,26 +1097,48 @@ func (systemNative) classifyField(expected snapshot) DictationFieldIdentity {
 	return DictationFieldUnknown
 }
 
-func (systemNative) insert(state snapshot, text string) error {
+func (systemNative) insert(state snapshot, text string) (err error) {
+	transport := directFinalTransport(state)
+	defer func() {
+		err = annotateDirectFinalError(err, state, "post", directFinalOperation(transport), transport)
+	}()
 	api, err := loadNativeAPI()
 	if err != nil {
 		return err
 	}
-	if err := validateDirectFinalText(api, state, text, "revalidate"); err != nil {
+	if state.directFinal {
+		api = resumeDirectFinalAX(api, state)
+	}
+	if err := directFinalRecoverBeforeSend(api, &state, text, validateDirectFinalText(api, state, text, "revalidate")); err != nil {
 		return err
 	}
 	if api.isProcessTrusted() == 0 {
 		return ErrPermissionDenied
 	}
 	if state.unicodeText {
-		return insertUnicodeText(api, state, text, func() error { return confirmSnapshot(api, state) })
+		return insertUnicodeText(api, &state, text, func() error {
+			if state.directFinal {
+				return directFinalConfirmOrRefetch(api, &state, text)
+			}
+			return confirmSnapshot(api, state)
+		})
 	}
 	if state.marker != 0 {
 		if !state.verifyAX {
-			return insertTextOperation(api, state, text)
+			return insertTextOperation(api, &state, text, func() error {
+				if state.directFinal {
+					return directFinalConfirmOrRefetch(api, &state, text)
+				}
+				return confirmSnapshot(api, state)
+			})
 		}
 		before, readable := pasteReadback(api, state)
-		err := insertTextOperation(api, state, text)
+		err := insertTextOperation(api, &state, text, func() error {
+			if state.directFinal {
+				return directFinalConfirmOrRefetch(api, &state, text)
+			}
+			return confirmSnapshot(api, state)
+		})
 		if err != nil && !errors.Is(err, ErrInsertionUnconfirmed) && !errors.Is(err, errReplacementAccepted) {
 			return err
 		}
@@ -613,16 +1160,28 @@ func (systemNative) insert(state snapshot, text string) error {
 	}
 	defer api.cfRelease(value)
 	var verify func() error
-	if state.verifyAX {
-		verify, err = prepareSelectedTextVerification(api, state, text, value)
-		if err != nil {
+	// The verification closure retains the selected range and element. Build
+	// a new closure after a rebind, before making the sole setter request.
+	for {
+		if state.verifyAX {
+			verify, err = prepareSelectedTextVerification(api, state, text, value)
+		}
+		if err == nil {
+			err = confirmSnapshot(api, state)
+		}
+		if err == nil {
+			break
+		}
+		if err = directFinalRecoverBeforeSend(api, &state, text, err); err != nil {
 			return err
 		}
 	}
 	// Do all allocation before the final foreground/focus/selection check. Once
 	// it passes, the next native operation is the single set request.
-	if err := confirmSnapshot(api, state); err != nil {
-		return err
+	if state.directFinal {
+		if err := checkDirectFinalBudget(api); err != nil {
+			return err
+		}
 	}
 	return completeSelectedTextWrite(func() error {
 		code := api.setAttributeValue(state.element, attribute, value)
@@ -631,6 +1190,68 @@ func (systemNative) insert(state snapshot, text string) error {
 		}
 		return nil
 	}, verify)
+}
+
+func directFinalOperation(transport string) string {
+	switch transport {
+	case "ax_selected_text", "ax_text_operation", "unicode_event", "pid_paste":
+		return transport
+	default:
+		return "capture_focus"
+	}
+}
+
+func annotateDirectFinalError(err error, state snapshot, stage, operation, transport string) error {
+	if err == nil || !state.directFinal {
+		return err
+	}
+	inner := DeliveryDiagnostics(err)
+	if inner.HasRejection {
+		if inner.Stage != "" {
+			stage = inner.Stage
+		}
+		if inner.Operation != "" {
+			operation = inner.Operation
+		}
+	}
+	role := inner.Role
+	if role == "" {
+		role = state.directFinalRole
+	}
+	if role == "" {
+		role = "unknown"
+	}
+	reason := inner.Reason
+	if reason == "" {
+		switch {
+		case errors.Is(err, ErrSecureInput):
+			reason = "secure_input"
+		case errors.Is(err, ErrPermissionDenied):
+			reason = "permission"
+		case errors.Is(err, ErrTargetChanged), errors.Is(err, ErrFocusedElementChanged), errors.Is(err, ErrFocusedWindowChanged):
+			reason = "target_changed"
+		case errors.Is(err, ErrNoFocusedElement), errors.Is(err, ErrNoFrontmostApp):
+			reason = "no_focus"
+		case errors.Is(err, ErrNotEditable):
+			reason = "not_editable"
+		default:
+			reason = state.directFinalReason
+			if reason == "" {
+				reason = "lookup_failed"
+			}
+		}
+	}
+	if operation == "" {
+		operation = directFinalOperation(transport)
+	}
+	if transport == "" {
+		transport = directFinalTransport(state)
+	}
+	refetches := max(inner.FocusRefetches, state.directFinalReads)
+	if inner.AXCode == 0 && state.directFinalAXCode != 0 {
+		err = &directFinalFocusReadError{cause: err, refetches: refetches, axCode: state.directFinalAXCode}
+	}
+	return rejectDeliveryDetails(err, stage, operation, role, reason, refetches, transport)
 }
 
 func completeSelectedTextWrite(set, verify func() error) error {
@@ -646,26 +1267,20 @@ func completeSelectedTextWrite(set, verify func() error) error {
 
 func (systemNative) close(state snapshot) error {
 	if api, err := loadNativeAPI(); err == nil {
-		if state.window != 0 {
-			api.cfRelease(state.window)
-		}
-		if state.marker != 0 {
-			api.cfRelease(state.marker)
-		}
-		if state.editableRoot != 0 {
-			api.cfRelease(state.editableRoot)
-		}
-		if state.selection != 0 {
-			api.cfRelease(state.selection)
-		}
-		if state.element != 0 {
-			api.cfRelease(state.element)
-		}
+		releaseCFReferences(api, state.window, state.marker, state.editableRoot, state.directFinalRoot, state.selection, state.element)
 		return nil
 	} else {
 		// A snapshot cannot exist until the native API was loaded. Keep an
 		// explicit error if a future implementation changes that invariant.
 		return err
+	}
+}
+
+func releaseCFReferences(api *nativeAPI, refs ...uintptr) {
+	for _, ref := range refs {
+		if ref != 0 {
+			api.cfRelease(ref)
+		}
 	}
 }
 
@@ -1127,7 +1742,12 @@ func confirmSnapshot(api *nativeAPI, expected snapshot) error {
 }
 
 func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.Duration) error {
-	if expected.processStart != 0 && runningApplicationStart(expected.processID) != expected.processStart {
+	if expected.directFinal {
+		anchor := directFinalAnchor{processID: expected.processID, processStart: expected.processStart, window: expected.window}
+		if err := confirmDirectFinalAnchor(api, anchor, timeout); err != nil {
+			return err
+		}
+	} else if expected.processStart != 0 && runningApplicationStart(expected.processID) != expected.processStart {
 		return ErrTargetChanged
 	}
 	if expected.verifyAX && time.Since(expected.capturedAt) > finalTargetLifetime {
@@ -1177,14 +1797,21 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		}
 	}
 	if expected.window != 0 {
-		window, err := pasteFocusedWindow(api, expected.processID, element, timeout)
-		if err != nil {
-			return err
-		}
-		sameWindow := api.cfEqual(window, expected.window) != 0
-		api.cfRelease(window)
-		if !sameWindow {
-			return ErrFocusedWindowChanged
+		if expected.directFinal {
+			anchor := directFinalAnchor{processID: expected.processID, processStart: expected.processStart, window: expected.window}
+			if err := confirmDirectFinalAnchor(api, anchor, timeout); err != nil {
+				return err
+			}
+		} else {
+			window, err := pasteFocusedWindow(api, expected.processID, element, timeout)
+			if err != nil {
+				return err
+			}
+			sameWindow := api.cfEqual(window, expected.window) != 0
+			api.cfRelease(window)
+			if !sameWindow {
+				return ErrFocusedWindowChanged
+			}
 		}
 		if err := api.secureState(element); err != nil {
 			return err
@@ -1193,13 +1820,20 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 	// Process identity is checked again after the final AX element and selection
 	// reads, immediately before the caller asks this same captured element to
 	// accept the requested text or selection change.
-	finalPID, err := frontmostProcessID()
-	if err != nil {
-		return err
-	}
-	if finalPID != expected.processID ||
-		(expected.processStart != 0 && runningApplicationStart(expected.processID) != expected.processStart) {
-		return ErrTargetChanged
+	if expected.directFinal {
+		anchor := directFinalAnchor{processID: expected.processID, processStart: expected.processStart, window: expected.window}
+		if err := confirmDirectFinalAnchor(api, anchor, timeout); err != nil {
+			return err
+		}
+	} else {
+		finalPID, err := frontmostProcessID()
+		if err != nil {
+			return err
+		}
+		if finalPID != expected.processID ||
+			(expected.processStart != 0 && runningApplicationStart(expected.processID) != expected.processStart) {
+			return ErrTargetChanged
+		}
 	}
 	return nil
 }
@@ -1223,15 +1857,79 @@ func focusedSnapshotElement(api *nativeAPI, expected snapshot, timeout time.Dura
 	if err != nil {
 		return 0, err
 	}
-	if pid != expected.processID || api.cfEqual(element, expected.element) == 0 {
+	if pid != expected.processID {
 		api.cfRelease(element)
-		return 0, ErrFocusedElementChanged
+		return 0, ErrTargetChanged
 	}
 	if err := setElementAXTimeout(api, element, timeout); err != nil {
 		api.cfRelease(element)
 		return 0, err
 	}
+	if api.cfEqual(element, expected.element) == 0 {
+		if !expected.directFinal || !directFinalSameEditorRoot(api, expected, element) {
+			api.cfRelease(element)
+			return 0, ErrFocusedElementChanged
+		}
+		api.cfRelease(element)
+		return 0, errDirectFinalRebindRequired
+	}
 	return element, nil
+}
+
+func directFinalSameEditorRoot(api *nativeAPI, expected snapshot, current uintptr) bool {
+	if expected.directFinalRole != "editor" && expected.directFinalRole != "container" {
+		return false
+	}
+	root := expected.directFinalRoot
+	if root == 0 {
+		root = expected.editableRoot
+	}
+	if root == 0 || api.secureState(current) != nil || api.secureState(root) != nil {
+		return false
+	}
+	rootRole := directFinalRoleClass(api, root)
+	if rootRole != "editor" && rootRole != "container" {
+		return false
+	}
+	readOnly, err := api.readOnlyAttribute(root)
+	if err != nil || readOnly {
+		return false
+	}
+	if _, err, _ := api.deliveryEditableAttribute(root); err != nil {
+		return false
+	}
+	enabled, known, err := api.deliveryBooleanAttribute(root, "AXEnabled")
+	if err != nil || (known && !enabled) {
+		return false
+	}
+	var currentRoot uintptr
+	if api.cfEqual(current, root) != 0 {
+		currentRoot = root
+	} else {
+		var err error
+		currentRoot, err = api.optionalAttribute(current, "AXEditableAncestor")
+		if err != nil || currentRoot == 0 {
+			if currentRoot != 0 {
+				api.cfRelease(currentRoot)
+			}
+			return false
+		}
+		defer api.cfRelease(currentRoot)
+	}
+	if api.cfEqual(currentRoot, root) == 0 {
+		return false
+	}
+	currentRole := directFinalRoleClass(api, current)
+	if expected.directFinalRole == "editor" && currentRole != "editor" {
+		return false
+	}
+	// A changed exact field must keep a known selected range or marker. A
+	// weak container may have neither; its verified editable root is the only
+	// permitted identity bridge within the frozen process/window anchor.
+	if expected.directFinalRole == "editor" && expected.selection == 0 && expected.marker == 0 {
+		return false
+	}
+	return true
 }
 
 func frontmostProcessID() (int32, error) {
@@ -1263,6 +1961,9 @@ func frontmostProcessID() (int32, error) {
 }
 
 func nativeAXError(operation string, code int32) error {
+	if code == axBudgetExpired {
+		return context.DeadlineExceeded
+	}
 	cause := fmt.Errorf("%w: %s (%d)", ErrNativeAX, operation, code)
 	if code == axErrorAPIDisabled {
 		cause = fmt.Errorf("%w: Accessibility API disabled during %s", ErrPermissionDenied, operation)

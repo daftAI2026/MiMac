@@ -117,9 +117,10 @@ func CaptureOwnedDeliveryTarget() (*DictationTarget, error) {
 // does not expose a standard AX editing surface.
 func CaptureDirectFinalDeliveryTarget() (*DictationTarget, error) {
 	target, err := captureFinalDictationTarget(captureRequest{ownedText: true, directFinal: true})
-	if stage, _, _ := DeliveryRejectionCodes(err); err == nil || stage != "" {
+	if err == nil {
 		return target, err
 	}
+	diagnostic := DeliveryDiagnostics(err)
 	reason := "lookup_failed"
 	switch {
 	case errors.Is(err, ErrSecureInput):
@@ -133,7 +134,19 @@ func CaptureDirectFinalDeliveryTarget() (*DictationTarget, error) {
 	case errors.Is(err, ErrNoFrontmostApp), errors.Is(err, ErrNoFocusedElement):
 		reason = "no_focus"
 	}
-	return nil, rejectDelivery(err, "capture", "unknown", reason)
+	if diagnostic.Reason != "" {
+		reason = diagnostic.Reason
+	}
+	role := diagnostic.Role
+	if role == "" {
+		role = "unknown"
+	}
+	operation := diagnostic.Operation
+	if operation == "" {
+		operation = "capture_focus"
+	}
+	return nil, rejectDeliveryDetails(err, "capture", operation, role, reason,
+		diagnostic.FocusRefetches, diagnostic.FinalTransport)
 }
 
 func captureFinalDictationTarget(request captureRequest) (*DictationTarget, error) {

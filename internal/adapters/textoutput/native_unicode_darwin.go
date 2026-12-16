@@ -16,7 +16,10 @@ func requestPostEventAccess() bool {
 	return err == nil && (api.preflightPostEvent() || api.requestPostEvent())
 }
 
-func insertUnicodeText(api *nativeAPI, state snapshot, text string, check func() error) error {
+func insertUnicodeText(api *nativeAPI, state *snapshot, text string, check func() error) error {
+	if state == nil || check == nil {
+		return ErrInvalidTarget
+	}
 	events, err := prepareUnicodeEvents(api, text)
 	if err != nil {
 		return err
@@ -32,10 +35,15 @@ func insertUnicodeText(api *nativeAPI, state snapshot, text string, check func()
 	var before relayDocument
 	var readable bool
 	if state.verifyAX {
-		before, readable = pasteReadback(api, state)
+		before, readable = pasteReadback(api, *state)
 	}
 	if err := check(); err != nil {
 		return err
+	}
+	if state.directFinal {
+		if err := checkDirectFinalBudget(api); err != nil {
+			return err
+		}
 	}
 	// Exactly one key-down carries the entire transcript. Splitting into
 	// characters lets an input handler move the remaining text to another field.
@@ -43,7 +51,7 @@ func insertUnicodeText(api *nativeAPI, state snapshot, text string, check func()
 	api.eventPostToPID(state.processID, events[0])
 	api.eventPostToPID(state.processID, events[1])
 	if state.verifyAX {
-		if readable && awaitTextReadback(api, state, before, text) {
+		if readable && awaitTextReadback(api, *state, before, text) {
 			return nil
 		}
 		return errors.Join(ErrSentUnverified, ErrInsertionUnconfirmed)

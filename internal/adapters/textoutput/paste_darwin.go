@@ -26,19 +26,35 @@ const chromiumWeakPasteReadWindow = 600 * time.Millisecond
 
 var finalPasteTransaction = pasteTransaction{wait: func() { time.Sleep(pasteReadWindow) }}
 
-func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func() bool) (bool, error) {
+func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func() bool) (clipboardHandled bool, err error) {
+	transport := directFinalTransport(state)
+	defer func() {
+		if state.directFinalLive != nil {
+			state.directFinalLive.directFinalRoute = transport
+		}
+		err = annotateDirectFinalError(err, state, "post", directFinalOperation(transport), transport)
+	}()
 	api, err := loadNativeAPI()
 	if err != nil {
 		return true, err
 	}
-	if err := validateDirectFinalText(api, state, text, "revalidate"); err != nil {
+	if state.directFinal {
+		api = resumeDirectFinalAX(api, state)
+	}
+	if err := directFinalRecoverBeforeSend(api, &state, text, validateDirectFinalText(api, state, text, "revalidate")); err != nil {
 		return false, err
 	}
 	check := func() error {
 		if pasteAllowed != nil && !pasteAllowed() {
 			return ErrTargetChanged
 		}
-		if err := confirmSnapshot(api, state); err != nil {
+		var err error
+		if state.directFinal {
+			err = directFinalConfirmOrRefetch(api, &state, text)
+		} else {
+			err = confirmSnapshot(api, state)
+		}
+		if err != nil {
 			return err
 		}
 		if !api.preflightPostEvent() {
@@ -53,11 +69,13 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 	if state.unicodeText {
 		// Marker-only editors can consume a whole text event. Choose it
 		// before borrowing the clipboard, which the renderer may read late.
-		err := insertUnicodeText(api, state, text, check)
+		transport = "unicode_event"
+		err := insertUnicodeText(api, &state, text, check)
 		if !errors.Is(err, ErrUnsupportedText) && !errors.Is(err, ErrEventPayload) {
 			return false, err
 		}
 		// Both failures come from event preparation, before any key was sent.
+		transport = "pid_paste"
 	}
 
 	source := api.eventSourceCreate(-1) // Private state independent of held keys.
@@ -112,6 +130,11 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 		if !board.owns(finalPasteTransaction.pending.count, finalPasteTransaction.pending.lease) {
 			return ErrClipboardChanged
 		}
+		if state.directFinal {
+			if err := checkDirectFinalBudget(api); err != nil {
+				return err
+			}
+		}
 		sent = true
 		api.eventPostToPID(state.processID, events[0])
 		api.eventPostToPID(state.processID, events[1])
@@ -126,7 +149,8 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 				return true, err
 			}
 			// The caller must skip copy-on-completion for this clipboard.
-			return true, insertUnicodeText(api, state, text, check)
+			transport = "unicode_event"
+			return true, insertUnicodeText(api, &state, text, check)
 		}
 		return true, err
 	}
@@ -304,6 +328,13 @@ func validateDeliveryFocusAtStage(api *nativeAPI, element uintptr, state snapsho
 	if state.directFinal && state.marker != 0 && !state.unicodeText {
 		return validateDirectFinalMarkerTarget(api, element, stage)
 	}
+	if state.directFinal {
+		// A valid replacement primitive does not override an explicit focus,
+		// protection or editability denial. Keep the stronger checks below too.
+		if err := validateDirectFinalPasteElement(api, element, stage); err != nil {
+			return err
+		}
+	}
 	if state.directFinal && state.unicodeText {
 		if err := validateUnicodeDeliveryRole(api, element, stage); err != nil {
 			return err
@@ -377,15 +408,24 @@ func validateUnicodeDeliveryRole(api *nativeAPI, element uintptr, stage string) 
 // It is separate from the older ownedText route so focus-only IME and other
 // owned delivery requests do not inherit the added direct-final roles.
 func validateDirectFinalPasteElement(api *nativeAPI, element uintptr, stage string) error {
+	_, _, err := validateDirectFinalPasteElementWithReason(api, element, stage)
+	return err
+}
+
+// validateDirectFinalPasteElementWithReason returns a fixed fallback reason
+// when a focused text editor has no AX replacement setter or text operation.
+// That is a paste candidate for direct-final delivery, not proof that the
+// editor is read-only.
+func validateDirectFinalPasteElementWithReason(api *nativeAPI, element uintptr, stage string) (fallback, roleClass string, err error) {
 	if element == 0 {
-		return rejectDelivery(ErrInvalidTarget, stage, "unknown", "no_focus")
+		return "", "unknown", rejectDelivery(ErrInvalidTarget, stage, "unknown", "no_focus")
 	}
 	if err := api.secureState(element); err != nil {
 		reason := "lookup_failed"
 		if errors.Is(err, ErrSecureInput) {
 			reason = "secure_input"
 		}
-		return rejectDelivery(err, stage, "unknown", reason)
+		return "", "unknown", rejectDelivery(err, stage, "unknown", reason)
 	}
 	role, err := api.requiredAttribute(element, "AXRole")
 	if err != nil {
@@ -393,11 +433,11 @@ func validateDirectFinalPasteElement(api *nativeAPI, element uintptr, stage stri
 		if errors.Is(err, ErrNoFocusedElement) {
 			reason = "no_focus"
 		}
-		return rejectDelivery(err, stage, "unknown", reason)
+		return "", "unknown", rejectDelivery(err, stage, "unknown", reason)
 	}
 	defer api.cfRelease(role)
 	if api.cfGetTypeID(role) != api.cfStringGetTypeID() {
-		return rejectDelivery(ErrNotEditable, stage, "unknown", "invalid_attribute")
+		return "", "unknown", rejectDelivery(ErrNotEditable, stage, "unknown", "invalid_attribute")
 	}
 	roleClass, roleAllowed := "other", false
 	switch {
@@ -411,11 +451,11 @@ func validateDirectFinalPasteElement(api *nativeAPI, element uintptr, stage stri
 		roleClass, roleAllowed = "container", true
 	}
 	if !roleAllowed {
-		return rejectDelivery(ErrNotEditable, stage, roleClass, "unsupported_role")
+		return "", roleClass, rejectDelivery(ErrNotEditable, stage, roleClass, "unsupported_role")
 	}
 	editable, err, reason := api.deliveryEditableAttribute(element)
 	if err != nil {
-		return rejectDelivery(err, stage, roleClass, reason)
+		return "", roleClass, rejectDelivery(err, stage, roleClass, reason)
 	}
 	readOnly, err := api.readOnlyAttribute(element)
 	if err != nil {
@@ -423,120 +463,43 @@ func validateDirectFinalPasteElement(api *nativeAPI, element uintptr, stage stri
 		if errors.Is(err, ErrNotEditable) {
 			reason = "invalid_attribute"
 		}
-		return rejectDelivery(err, stage, roleClass, reason)
+		return "", roleClass, rejectDelivery(err, stage, roleClass, reason)
 	}
 	if readOnly {
-		return rejectDelivery(ErrNotEditable, stage, roleClass, "not_editable")
+		return "", roleClass, rejectDelivery(ErrNotEditable, stage, roleClass, "readonly_true")
 	}
 	enabled, known, err := api.deliveryBooleanAttribute(element, "AXEnabled")
 	if err != nil || (known && !enabled) {
 		if err != nil {
-			return rejectDelivery(err, stage, roleClass, "invalid_attribute")
+			return "", roleClass, rejectDelivery(err, stage, roleClass, "invalid_attribute")
 		}
-		return rejectDelivery(ErrNotEditable, stage, roleClass, "disabled")
+		return "", roleClass, rejectDelivery(ErrNotEditable, stage, roleClass, "disabled")
 	}
 	focused, known, err := api.deliveryBooleanAttribute(element, "AXFocused")
 	if err != nil || (known && !focused) {
 		if err != nil {
-			return rejectDelivery(err, stage, roleClass, "invalid_attribute")
+			return "", roleClass, rejectDelivery(err, stage, roleClass, "invalid_attribute")
 		}
-		return rejectDelivery(ErrNotEditable, stage, roleClass, "unfocused")
+		return "", roleClass, rejectDelivery(ErrNotEditable, stage, roleClass, "unfocused")
 	}
 	if roleClass == "editor" && !editable {
-		readOnlyEvidence, err := directFinalReadOnlyValueEvidence(api, element)
+		selectedSettable, _, err := api.attributeWritability(element, "AXSelectedText")
 		if err != nil {
-			return rejectDelivery(err, stage, roleClass, deliveryAttributeReason(err))
+			return "", roleClass, rejectDelivery(err, stage, roleClass, deliveryAttributeReason(err))
 		}
-		if readOnlyEvidence {
-			return rejectDelivery(ErrNotEditable, stage, roleClass, "not_editable")
-		}
-	}
-	return nil
-}
-
-// directFinalReadOnlyValueEvidence identifies a text role that exposes its
-// value while explicitly advertising both text setters as unavailable and no
-// text operation. AXEditableAncestor equal to the element itself is not enough
-// to override that evidence; a distinct ancestor must prove editability.
-func directFinalReadOnlyValueEvidence(api *nativeAPI, element uintptr) (bool, error) {
-	value, err := api.optionalAttribute(element, "AXValue")
-	if err != nil {
-		return false, err
-	}
-	if value == 0 {
-		return false, nil
-	}
-	api.cfRelease(value)
-
-	selectedSettable, selectedKnown, err := api.attributeWritability(element, "AXSelectedText")
-	if err != nil {
-		return false, err
-	}
-	valueSettable, valueKnown, err := api.attributeWritability(element, "AXValue")
-	if err != nil {
-		return false, err
-	}
-	if !selectedKnown || selectedSettable || !valueKnown || valueSettable {
-		return false, nil
-	}
-	operation, err := hasTextOperation(api, element)
-	if err != nil {
-		return false, err
-	}
-	if operation {
-		return false, nil
-	}
-	ancestor, err := api.optionalAttribute(element, "AXEditableAncestor")
-	if err != nil {
-		return false, err
-	}
-	if ancestor == 0 {
-		return true, nil
-	}
-	defer api.cfRelease(ancestor)
-	if api.cfEqual(ancestor, element) == 0 && directFinalAncestorHasEditEvidence(api, ancestor) {
-		return false, nil
-	}
-	return true, nil
-}
-
-func directFinalAncestorHasEditEvidence(api *nativeAPI, ancestor uintptr) bool {
-	if ancestor == 0 || api.secureState(ancestor) != nil {
-		return false
-	}
-	role, err := api.requiredAttribute(ancestor, "AXRole")
-	if err != nil {
-		return false
-	}
-	allowed := api.cfGetTypeID(role) == api.cfStringGetTypeID() && (api.stringEquals(role, "AXTextField") || api.stringEquals(role, "AXTextArea") ||
-		api.stringEquals(role, "AXTextView") || api.stringEquals(role, "AXSearchField") ||
-		api.stringEquals(role, "AXComboBox") || api.stringEquals(role, "AXWebArea") ||
-		api.stringEquals(role, "AXGroup") || api.stringEquals(role, "AXScrollArea"))
-	api.cfRelease(role)
-	if !allowed {
-		return false
-	}
-	readOnly, err := api.readOnlyAttribute(ancestor)
-	if err != nil || readOnly {
-		return false
-	}
-	editable, known, err := api.deliveryBooleanAttribute(ancestor, "AXIsEditable")
-	if err != nil {
-		return false
-	}
-	if known {
-		return editable
-	}
-	for _, name := range []string{"AXSelectedText", "AXValue"} {
-		settable, settableKnown, err := api.attributeWritability(ancestor, name)
+		valueSettable, _, err := api.attributeWritability(element, "AXValue")
 		if err != nil {
-			return false
+			return "", roleClass, rejectDelivery(err, stage, roleClass, deliveryAttributeReason(err))
 		}
-		if settableKnown && settable {
-			return true
+		operation, err := hasTextOperation(api, element)
+		if err != nil {
+			return "", roleClass, rejectDelivery(err, stage, roleClass, deliveryAttributeReason(err))
+		}
+		if !selectedSettable && !valueSettable && !operation {
+			return "setter_unavailable", roleClass, nil
 		}
 	}
-	return false
+	return "", roleClass, nil
 }
 
 func hasExplicitEditableTextRole(api *nativeAPI, element uintptr) bool {
@@ -556,6 +519,54 @@ func hasExplicitEditableTextRole(api *nativeAPI, element uintptr) bool {
 	}
 	editable, known, err := api.deliveryBooleanAttribute(element, "AXIsEditable")
 	return err == nil && known && editable
+}
+
+func directFinalRoleClass(api *nativeAPI, element uintptr) string {
+	role, err := api.requiredAttribute(element, "AXRole")
+	if err != nil {
+		return "other"
+	}
+	defer api.cfRelease(role)
+	if api.cfGetTypeID(role) != api.cfStringGetTypeID() {
+		return "other"
+	}
+	switch {
+	case api.stringEquals(role, "AXTextField"), api.stringEquals(role, "AXTextArea"),
+		api.stringEquals(role, "AXTextView"), api.stringEquals(role, "AXSearchField"),
+		api.stringEquals(role, "AXComboBox"), api.stringEquals(role, "AXStaticText"):
+		return "editor"
+	case api.stringEquals(role, "AXWebArea"), api.stringEquals(role, "AXGroup"),
+		api.stringEquals(role, "AXScrollArea"), api.stringEquals(role, "AXWindow"),
+		api.stringEquals(role, "AXUnknown"):
+		return "container"
+	default:
+		return "other"
+	}
+}
+
+func directFinalEditableRootReference(api *nativeAPI, element uintptr, pid int32, timeout time.Duration) (uintptr, error) {
+	root, err := api.optionalAttribute(element, "AXEditableAncestor")
+	if err != nil || root == 0 {
+		return 0, err
+	}
+	if api.cfGetTypeID(root) != api.axElementGetTypeID() {
+		api.cfRelease(root)
+		return 0, nil
+	}
+	if err := setElementAXTimeout(api, root, timeout); err != nil {
+		api.cfRelease(root)
+		return 0, err
+	}
+	var rootPID int32
+	if code := api.getPID(root, &rootPID); code != axErrorSuccess {
+		api.cfRelease(root)
+		return 0, nativeAXError("get editable root PID", code)
+	}
+	if rootPID != pid {
+		api.cfRelease(root)
+		return 0, ErrTargetChanged
+	}
+	return root, nil
 }
 
 // Marker operations need an explicit editor signal. When AX omits the range,
@@ -592,7 +603,7 @@ func validateDirectFinalMarkerTarget(api *nativeAPI, element uintptr, stage stri
 		return rejectDelivery(err, stage, "editor", deliveryAttributeReason(err))
 	}
 	if known && !editable {
-		return rejectDelivery(ErrNotEditable, stage, "editor", "not_editable")
+		return rejectDelivery(ErrNotEditable, stage, "editor", "editable_false")
 	}
 	if !known {
 		settable, _, err := api.attributeWritability(element, "AXSelectedText")
@@ -600,7 +611,7 @@ func validateDirectFinalMarkerTarget(api *nativeAPI, element uintptr, stage stri
 			return rejectDelivery(err, stage, "editor", "lookup_failed")
 		}
 		if !settable {
-			return rejectDelivery(ErrNotEditable, stage, "editor", "not_editable")
+			return rejectDelivery(ErrNotEditable, stage, "editor", "setter_unavailable")
 		}
 	}
 	readOnly, err := api.readOnlyAttribute(element)
@@ -608,7 +619,7 @@ func validateDirectFinalMarkerTarget(api *nativeAPI, element uintptr, stage stri
 		return rejectDelivery(err, stage, "editor", deliveryAttributeReason(err))
 	}
 	if readOnly {
-		return rejectDelivery(ErrNotEditable, stage, "editor", "not_editable")
+		return rejectDelivery(ErrNotEditable, stage, "editor", "readonly_true")
 	}
 	enabled, known, err := api.deliveryBooleanAttribute(element, "AXEnabled")
 	if err != nil {
@@ -738,7 +749,7 @@ func validateActiveEditableRoot(api *nativeAPI, focused, expectedRoot uintptr, p
 		return rejectDelivery(err, stage, "editor", deliveryAttributeReason(err))
 	}
 	if readOnly {
-		return rejectDelivery(ErrNotEditable, stage, "editor", "not_editable")
+		return rejectDelivery(ErrNotEditable, stage, "editor", "readonly_true")
 	}
 	enabled, known, err := api.deliveryBooleanAttribute(expectedRoot, "AXEnabled")
 	if err != nil || (known && !enabled) {
@@ -865,7 +876,7 @@ func (api *nativeAPI) deliveryEditableAttribute(element uintptr) (editable bool,
 		return false, ErrNotEditable, "invalid_attribute"
 	}
 	if api.cfBooleanGetValue(value) == 0 {
-		return false, ErrNotEditable, "not_editable"
+		return false, ErrNotEditable, "editable_false"
 	}
 	return true, nil, ""
 }

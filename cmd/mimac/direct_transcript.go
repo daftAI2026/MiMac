@@ -135,7 +135,15 @@ func (h *transcriptTargetHandoff) deliverFinal(token bridge.SessionToken, text s
 	if target, ok := lease.target.(interface {
 		InsertFinal(string, bool) (bool, error)
 	}); ok {
-		return target.InsertFinal(text, keep)
+		handled, err := target.InsertFinal(text, keep)
+		if d, ok := lease.target.(*directTranscript); ok && err == nil {
+			d.mu.Lock()
+			if native, ok := d.destination.(*textoutput.DictationTarget); ok {
+				traceDirectFinalSuccess(token, native.FinalDiagnostic())
+			}
+			d.mu.Unlock()
+		}
+		return handled, err
 	}
 	return false, lease.target.Insert(text)
 }

@@ -509,26 +509,50 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 					if negative.target != "button" {
 						waitForMatrixDOMFocus(t, int32(pid), negative.target)
 					}
+					implicitReadonly := false
 					if negative.target == "readonly" {
 						focused, owner, focusErr := focusedElementWithTimeout(api, int32(pid), 250*time.Millisecond)
 						if focusErr != nil || owner != int32(pid) {
 							t.Fatalf("could not inspect synthetic readonly target: pid=%d err=%v", owner, focusErr)
 						}
 						t.Logf("synthetic readonly AX metadata: %s", directFinalAXEvidence(api, focused))
+						editable, known, editErr := api.deliveryBooleanAttribute(focused, "AXIsEditable")
+						readonly, readErr := api.readOnlyAttribute(focused)
+						implicitReadonly = editErr == nil && readErr == nil && (!known || editable) && !readonly
 						api.cfRelease(focused)
 					}
 					before := board.changeCount()
 					rejected, captureErr := CaptureDirectFinalDeliveryTarget()
 					if rejected != nil {
-						rejected.Close()
-						t.Fatal("negative control acquired an owned delivery target")
+						defer rejected.Close()
 					}
-					if !errors.Is(captureErr, negative.want) {
-						t.Fatalf("negative control capture=%v, want %v", captureErr, negative.want)
+					if implicitReadonly {
+						// Chromium exposes no explicit denial for this real readonly
+						// textarea. A candidate may receive one event, never a retry.
+						if captureErr != nil || rejected == nil {
+							t.Fatalf("implicit readonly capture: %v", captureErr)
+						}
+						_, insertErr := rejected.InsertFinal(matrixText, false)
+						if DictationDeliveryStatus(insertErr) != DeliverySentUnverified {
+							t.Fatalf("implicit readonly incorrectly settled: %v", insertErr)
+						}
+						if _, retryErr := rejected.InsertFinal(matrixText, false); !errors.Is(retryErr, ErrAlreadySubmitted) {
+							t.Fatalf("second attempt: %v", retryErr)
+						}
+					} else if rejected != nil || !errors.Is(captureErr, negative.want) {
+						t.Fatalf("explicit rejection target=%t capture=%v, want %v", rejected != nil, captureErr, negative.want)
 					}
 					after := command(t, "snapshot", negative.target)
-					if after.Web["pasteCount"] != "0" || after.Web["keyCount"] != "0" || board.changeCount() != before {
-						t.Fatalf("negative control emitted output or changed clipboard: %+v", after.Web)
+					if implicitReadonly {
+						keys, keyErr := strconv.Atoi(after.Web["keyCount"])
+						pastes, pasteErr := strconv.Atoi(after.Web["pasteCount"])
+						if keyErr != nil || pasteErr != nil || keys < 0 || keys > 1 || pastes < 0 || pastes > 1 || after.Web["enterCount"] != "0" {
+							t.Fatalf("unexpected implicit readonly events: keys=%d pastes=%d", keys, pastes)
+						}
+						assertMatrixClipboard(t, board, initial)
+						t.Logf("implicit readonly unchanged, keys=%d pastes=%d, sent_unverified", keys, pastes)
+					} else if after.Web["pasteCount"] != "0" || after.Web["keyCount"] != "0" || board.changeCount() != before {
+						t.Fatalf("explicit negative emitted output or changed clipboard: %+v", after.Web)
 					}
 					if negative.target == "readonly" && after.Web["readonly"] != "readonly baseline" {
 						t.Fatal("read-only field changed")
@@ -541,6 +565,121 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			}
 			assertMatrixClipboard(t, board, initial)
 		})
+
+		for _, phase := range []string{"capture", "revalidate"} {
+			t.Run("direct_final_transient_ancestor_"+phase, func(t *testing.T) {
+				command(t, "reset", "input")
+				waitForMatrixDOMFocus(t, int32(pid), "input")
+				d, err := CaptureDirectFinalDeliveryTarget()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.Close()
+				base, err := loadNativeAPI()
+				if err != nil {
+					t.Fatal(err)
+				}
+				state := &d.target.snapshot
+				api := resumeDirectFinalAX(base, *state)
+				parent, err := api.requiredAttribute(state.element, "AXParent")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer api.cfRelease(parent)
+				injected := false
+				read := api.copyAttributeValue
+				api.copyAttributeValue = func(e, a uintptr, v *uintptr) int32 {
+					if !injected && api.cfEqual(e, parent) != 0 && api.stringEquals(a, "AXSubrole") {
+						injected = true
+						return -25202
+					}
+					return read(e, a, v)
+				}
+				if phase == "capture" {
+					element := state.element
+					verify := func() error { return api.secureState(element) }
+					err = retryDirectFinalCaptureOperation(api, state, &element, verify(), verify)
+				} else {
+					err = directFinalConfirmOrRefetch(api, state, matrixText)
+				}
+				if err != nil || !injected || state.directFinalReads != 1 || state.directFinalAXCode != -25202 {
+					t.Fatalf("ancestor recovery injected=%t reads=%d err=%v", injected, state.directFinalReads, err)
+				}
+				if err := confirmSnapshot(api, *state); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+		for _, code := range []int32{-25202, -25204} {
+			t.Run("direct_final_borrowed_refetch_"+strconv.Itoa(int(-code)), func(t *testing.T) {
+				board, initial := seedMatrixPasteboard(t)
+				command(t, "reset", "opaque")
+				waitForMatrixDOMFocus(t, int32(pid), "opaque")
+				d, err := CaptureDirectFinalDeliveryTarget()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.Close()
+				base, err := loadNativeAPI()
+				if err != nil {
+					t.Fatal(err)
+				}
+				state := &d.target.snapshot
+				api := resumeDirectFinalAX(base, *state)
+				read := api.copyAttributeValue
+				inject := false
+				api.copyAttributeValue = func(e, a uintptr, v *uintptr) int32 {
+					if inject && api.stringEquals(a, "AXFocusedUIElement") {
+						inject = false
+						return code
+					}
+					return read(e, a, v)
+				}
+				// Inject the transient only after the clipboard is borrowed.
+				// Both preflights use the actual app, window and AX hierarchy.
+				tx := &pasteTransaction{wait: func() {}}
+				checked, admitted := 0, 0
+				err = tx.run(board, matrixText, false, func() error {
+					checked++
+					inject = checked == 2
+					return directFinalConfirmOrRefetch(api, state, matrixText)
+				}, func() error { admitted++; return nil })
+				if err != nil || checked != 2 || admitted != 1 || state.directFinalReads != 1 || state.directFinalAXCode != code {
+					t.Fatalf("borrowed validation checks=%d admitted=%d reads=%d code=%d err=%v", checked, admitted, state.directFinalReads, state.directFinalAXCode, err)
+				}
+				assertMatrixClipboard(t, board, initial)
+				inject = true
+				if err := directFinalConfirmOrRefetch(api, state, matrixText); err == nil || inject {
+					t.Fatalf("second transient retried: %v", err)
+				}
+			})
+		}
+
+		for _, switched := range []string{"other", "password"} {
+			t.Run("direct_final_switch_to_"+switched, func(t *testing.T) {
+				board, initial := seedMatrixPasteboard(t)
+				command(t, "reset", "input")
+				waitForMatrixDOMFocus(t, int32(pid), "input")
+				d, err := CaptureDirectFinalDeliveryTarget()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.Close()
+				before := board.changeCount()
+				if state := command(t, "focus", switched); state.Web["focused"] != switched {
+					t.Fatal("fixture failed to switch")
+				}
+				_, err = d.InsertFinal(matrixText, false)
+				if !errors.Is(err, ErrTargetChanged) && !errors.Is(err, ErrSecureInput) {
+					t.Fatalf("switch was not rejected by focus or protection: %v", err)
+				}
+				state := command(t, "snapshot", switched)
+				if state.Other != "untouched" || state.Web["input"] != matrixValue("input", "old") || state.Web["keyCount"] != "0" || state.Web["pasteCount"] != "0" || board.changeCount() != before {
+					t.Fatal("switch emitted output")
+				}
+				assertMatrixClipboard(t, board, initial)
+			})
+		}
 
 		t.Run("direct_final_known_multiline_editor", func(t *testing.T) {
 			board, initial := seedMatrixPasteboard(t)

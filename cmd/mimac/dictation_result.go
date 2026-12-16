@@ -174,11 +174,11 @@ func (s *shell) finishDictationOutputWithTrace(
 ) (dictationDelivery, error) {
 	recordTrace := func(result dictationOutputTraceResult, receipt dictation.DeliveryResult, attempted bool) {
 		if trace != nil {
-			stage, role, reason := textoutput.DeliveryRejectionCodes(receipt.Err)
+			diagnostic := textoutput.DeliveryDiagnostics(receipt.Err)
 			trace(token, dictationOutputTrace{
 				result: result, status: receipt.Status, attempted: attempted,
 				clipboardHandled: receipt.ClipboardHandled, errorCode: dictationOutputErrorCode(receipt.Err),
-				rejectionStage: stage, rejectionRole: role, rejectionReason: reason,
+				diagnostic: diagnostic,
 			})
 		}
 	}

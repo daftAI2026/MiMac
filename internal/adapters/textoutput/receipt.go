@@ -12,44 +12,119 @@ const (
 )
 
 type deliveryRejection struct {
-	cause               error
-	stage, role, reason string
+	cause                                          error
+	stage, operation, role, reason, finalTransport string
+	focusRefetches                                 int
 }
 
 func (e *deliveryRejection) Error() string { return e.cause.Error() }
 func (e *deliveryRejection) Unwrap() error { return e.cause }
 
 func rejectDelivery(err error, stage, role, reason string) error {
+	return rejectDeliveryDetails(err, stage, "", role, reason, 0, "")
+}
+
+func rejectDeliveryDetails(err error, stage, operation, role, reason string, focusRefetches int, finalTransport string) error {
 	if err == nil {
 		return nil
 	}
-	return &deliveryRejection{cause: err, stage: stage, role: role, reason: reason}
+	if focusRefetches < 0 {
+		focusRefetches = 0
+	}
+	if focusRefetches > 1 {
+		focusRefetches = 1
+	}
+	return &deliveryRejection{
+		cause: err, stage: stage, operation: operation, role: role, reason: reason,
+		focusRefetches: focusRefetches, finalTransport: finalTransport,
+	}
+}
+
+// DeliveryDiagnostic returns only fixed diagnostic codes and a native AX
+// result code. It never includes an application name, AX value, element, or
+// transcript.
+type DeliveryDiagnostic struct {
+	Stage, Operation, Role, Reason string
+	AXCode                         int32
+	FocusRefetches                 int
+	FinalTransport                 string
+	HasRejection                   bool
+}
+
+type deliveryFocusRefetchCount interface {
+	DeliveryFocusRefetches() int
+}
+
+// Sanitized restricts all diagnostic strings to the adapter's fixed vocabulary.
+func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
+	diagnostic := DeliveryDiagnostic{HasRejection: d.HasRejection, AXCode: d.AXCode}
+	switch d.Stage {
+	case "capture", "revalidate", "post":
+		diagnostic.Stage = d.Stage
+	}
+	switch d.Operation {
+	case "capture_focus", "focus_anchor", "read_role", "read_selection",
+		"ax_selected_text", "ax_text_operation", "unicode_event", "pid_paste", "clipboard_borrow":
+		diagnostic.Operation = d.Operation
+	}
+	switch d.Role {
+	case "editor", "container", "other":
+		diagnostic.Role = d.Role
+	}
+	switch d.Reason {
+	case "secure_input", "not_editable", "editable_false", "readonly_true", "setter_unavailable",
+		"disabled", "unfocused", "missing_selection", "invalid_attribute", "unsupported_role",
+		"target_changed", "permission", "no_focus", "lookup_failed":
+		diagnostic.Reason = d.Reason
+	}
+	diagnostic.FocusRefetches = min(max(0, d.FocusRefetches), 1)
+	switch d.FinalTransport {
+	case "ax_selected_text", "ax_text_operation", "unicode_event", "pid_paste", "unknown":
+		diagnostic.FinalTransport = d.FinalTransport
+	}
+
+	return diagnostic
+}
+
+func DeliveryDiagnostics(err error) DeliveryDiagnostic {
+	var diagnostic DeliveryDiagnostic
+	var rejection *deliveryRejection
+	if errors.As(err, &rejection) {
+		diagnostic.HasRejection = true
+		diagnostic.Stage, diagnostic.Role, diagnostic.Reason = rejection.stage, rejection.role, rejection.reason
+		diagnostic.Operation, diagnostic.FocusRefetches, diagnostic.FinalTransport = rejection.operation, rejection.focusRefetches, rejection.finalTransport
+	}
+	var ax *axCallError
+	if errors.As(err, &ax) {
+		diagnostic.AXCode = ax.code
+	} else {
+		var retry interface{ DeliveryAXCode() int32 }
+		if errors.As(err, &retry) {
+			diagnostic.AXCode = retry.DeliveryAXCode()
+		}
+	}
+	var refetches deliveryFocusRefetchCount
+	if errors.As(err, &refetches) && refetches.DeliveryFocusRefetches() > diagnostic.FocusRefetches {
+		diagnostic.FocusRefetches = min(refetches.DeliveryFocusRefetches(), 1)
+	}
+	return diagnostic.Sanitized()
 }
 
 // DeliveryRejectionCodes returns fixed diagnostic codes without exposing AX
 // attribute values, element identity, application identity, or text.
 func DeliveryRejectionCodes(err error) (stage, role, reason string) {
-	var rejection *deliveryRejection
-	if !errors.As(err, &rejection) {
+	diagnostic := DeliveryDiagnostics(err)
+	if !diagnostic.HasRejection {
 		return "", "", ""
 	}
-	switch rejection.stage {
-	case "capture", "revalidate":
-		stage = rejection.stage
-	default:
+	stage, role, reason = diagnostic.Stage, diagnostic.Role, diagnostic.Reason
+	if stage == "" {
 		stage = "unknown"
 	}
-	switch rejection.role {
-	case "editor", "container", "other":
-		role = rejection.role
-	default:
+	if role == "" {
 		role = "unknown"
 	}
-	switch rejection.reason {
-	case "secure_input", "not_editable", "disabled", "unfocused", "missing_selection",
-		"invalid_attribute", "unsupported_role", "target_changed", "permission", "no_focus", "lookup_failed":
-		reason = rejection.reason
-	default:
+	if reason == "" {
 		reason = "unknown"
 	}
 	return stage, role, reason
@@ -72,6 +147,14 @@ type axCallError struct {
 
 func (e *axCallError) Error() string { return e.cause.Error() }
 func (e *axCallError) Unwrap() error { return e.cause }
+
+func directFinalRefetchableAXError(err error) bool {
+	var ax *axCallError
+	if !errors.As(err, &ax) {
+		return false
+	}
+	return ax.code == -25202 || ax.code == -25204
+}
 
 func (d *RelayDiagnostic) block(code string, err error) {
 	if d.FirstBlock == "" {

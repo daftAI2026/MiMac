@@ -8,10 +8,13 @@ flowchart TD
     audio -->|TranscriptSink 返回带同一 Token 与 Text 的 Transcript| final["本机、Apple、云端等共享定稿目标绑定"]
     hexFinal["流式终态回执合并；首个正文与目标固定"] -->|首收或相同重报| final
     hexFinal -->|发布前发现正文冲突| finalConflict["结束本轮并报告错误"]
-    final --> capture["共享直连投递在整句就绪时绑定前台进程、窗口、焦点元素与可用选区"]
+    final --> capture["直连定稿先锁定 PID、启动时间和窗口，再取焦点与选区"]
     capture -->|未取得目标| captureReceipt["保留目标捕获失败的类型，供共享结算反馈"]
     captureReceipt --> pending
     capture --> tokenLease
+    capture -.->|尚未发送，瞬态 AX 错误| refetch["共享短预算内从应用根重取一次<br/>复核同窗、编辑根、选区、安全状态及已借租约"]
+    refetch -->|不满足| pending
+    refetch -->|通过| tokenLease
     tokenLease -->|finishAudioPress 核对 token 仍在当前 draining 会话| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
     deliver -->|原生路由可用| insert["复核字段与选区；一次原生写入"]
     deliver -->|标记范围可读、无 AX 文本替换且可用完整事件| unicode
