@@ -334,7 +334,7 @@ func openLiveXiaomiRouteForTargetWithDependencies(
 						if err := deps.prepareControl(ctx, locator, process.PID); err != nil {
 							return fmt.Errorf("mimac-compat route: prepare control service: %w", err)
 						}
-						return requireCompatTargetIdle(ctx, inspector, identity, process.PID)
+						return lease.checkControlIdle(ctx)
 					},
 				}
 			}

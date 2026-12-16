@@ -203,3 +203,126 @@ func TestColdDoubaoApplicationPreparesControlBeforeFirstAudioClient(t *testing.T
 		t.Fatal("cold partial resources were not released once")
 	}
 }
+
+func TestCompatControlFirstPreparationRejectsBusyWithoutPolling(t *testing.T) {
+	route, inspector, _, owner, requests, _, _ := compatRouteTestFixtureForTarget(t,
+		doubaoAudioRouteTarget(), nil, nil, nil, nil, func(deps *compatAudioRouteDependencies, i *compatRouteTestInspector) {
+			deps.prepareControl = func(context.Context, voicetools.Locator, int32) error {
+				i.setRunning(true)
+				return nil
+			}
+		})
+	defer func() {
+		inspector.setRunning(false)
+		closeCompatRouteForTest(t, route)
+	}()
+	_, _, _, _, before := inspector.snapshot()
+	if err := route.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitXiaomiRoute(t, func() bool { return route.Ready() || route.Error() != nil })
+	_, _, _, _, after := inspector.snapshot()
+	if route.Ready() || !errors.Is(route.Error(), errCompatRouteTargetBusy) || after-before != 1 {
+		t.Fatalf("first check: ready=%t err=%v probes=%d", route.Ready(), route.Error(), after-before)
+	}
+	if opened, closed := owner.counts(); opened != 1 || closed != 0 || len(requests.snapshot()) != 0 {
+		t.Fatalf("sources=%d owner closes=%d selection requests=%d", opened, closed, len(requests.snapshot()))
+	}
+}
+
+func TestCompatControlRearmsWhilePreviousReceiverReleasesInput(t *testing.T) {
+	for _, tc := range []struct {
+		name                            string
+		persistent, changed, cancelWait bool
+	}{
+		{name: "idle after first busy snapshot"},
+		{name: "persistent busy", persistent: true},
+		{name: "identity changed", changed: true},
+		{name: "cancel during recheck", cancelWait: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			route, inspector, identity, owner, requests, source, sink := compatRouteTestFixtureForTarget(t,
+				doubaoAudioRouteTarget(), nil, nil, nil, nil, func(deps *compatAudioRouteDependencies, _ *compatRouteTestInspector) {
+					if tc.cancelWait {
+						deps.idleTimeout, deps.idlePoll = 5*time.Second, time.Second
+					}
+					deps.prepareControl = func(context.Context, voicetools.Locator, int32) error { return nil }
+				})
+			defer func() {
+				inspector.setRunning(false)
+				identity.setError(nil)
+				closeCompatRouteForTest(t, route)
+			}()
+			if err := route.Start(); err != nil {
+				t.Fatal(err)
+			}
+			waitXiaomiRoute(t, route.Ready)
+			if err := route.BeforeStart(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			first, err := route.Prepare(context.Background(), xiaomiRouteSessionToken(t, 7))
+			if err != nil {
+				t.Fatal(err)
+			}
+			inspector.setRunning(true)
+			_, _, _, _, start := inspector.snapshot()
+			closeXiaomiResources(t, first)
+			waitXiaomiRoute(t, func() bool {
+				_, _, _, _, n := inspector.snapshot()
+				if tc.cancelWait {
+					return n >= start+2 || route.Error() != nil
+				}
+				return n > start
+			})
+			if route.Ready() {
+				t.Fatal("published resources while previous input still active")
+			}
+			if tc.cancelWait {
+				if err := route.Error(); err != nil {
+					t.Fatalf("failed before recheck cancellation: %v", err)
+				}
+				// Cancel preparation while the receiver is still busy. The
+				// selection lease is restored separately by the outer Close.
+				ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+				defer cancel()
+				if err := route.route.Close(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if opened, closed := owner.counts(); opened != 2 || closed != 1 || source.closes() != 2 || sink.closes() != 2 || route.Ready() || len(requests.snapshot()) != 1 {
+					t.Fatalf("cancel: sources=%d owner closes=%d source/sink closes=%d/%d ready=%t requests=%d",
+						opened, closed, source.closes(), sink.closes(), route.Ready(), len(requests.snapshot()))
+				}
+				return
+			}
+			changed := errors.New("changed receiver identity")
+			if tc.changed {
+				identity.setError(changed)
+			}
+			if !tc.persistent {
+				inspector.setRunning(false)
+			}
+			waitXiaomiRoute(t, func() bool { return route.Ready() || route.Error() != nil })
+			var want error
+			if tc.persistent {
+				want = errCompatRouteTargetBusy
+			}
+			if tc.changed {
+				want = changed
+			}
+			if !errors.Is(route.Error(), want) || route.Ready() != (want == nil) {
+				t.Fatalf("ready=%t err=%v want=%v", route.Ready(), route.Error(), want)
+			}
+			if opened, closed := owner.counts(); opened != 2 || closed != 0 || len(requests.snapshot()) != 1 {
+				t.Fatalf("sources=%d owner closes=%d selection requests=%d", opened, closed, len(requests.snapshot()))
+			}
+			if route.Ready() {
+				if err := route.BeforeStart(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if len(requests.snapshot()) != 2 {
+					t.Fatal("next press did not use the same route")
+				}
+			}
+		})
+	}
+}

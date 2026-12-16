@@ -553,7 +553,7 @@ func TestVoiceIOSinkFailureDoesNotClaimZeroAcceptance(t *testing.T) {
 		name  string
 		err   error
 		known bool
-	}{{"accepted", nil, true}, {"backpressure", audiooutput.ErrBackpressure, true}, {"failed after partial enqueue", errors.New("native enqueue failed after prefix"), false}} {
+	}{{"accepted", nil, true}, {"backpressure", audiooutput.ErrBackpressure, true}, {"receiver transition", audiosession.ErrReceiverTransition, true}, {"failed after partial enqueue", errors.New("native enqueue failed after prefix"), false}} {
 		t.Run(c.name, func(t *testing.T) {
 			trace := &voiceOverlayTrace{}
 			sink := &voiceIOTestSink{write: func([]int16) error { return c.err }}
@@ -567,7 +567,7 @@ func TestVoiceIOSinkFailureDoesNotClaimZeroAcceptance(t *testing.T) {
 					t.Fatalf("known sink result marked unknown: %+v", summary)
 				}
 				wantAccepted := int64(3)
-				if c.err == audiooutput.ErrBackpressure {
+				if c.err != nil {
 					wantAccepted = 0
 				}
 				if summary.SinkAcceptedSamples != wantAccepted {
@@ -575,6 +575,10 @@ func TestVoiceIOSinkFailureDoesNotClaimZeroAcceptance(t *testing.T) {
 				}
 			} else if summary.SinkAcceptedSamplesKnown || summary.SinkAcceptedSamples != 0 || summary.SinkUnknownAcceptanceCalls != 1 {
 				t.Fatalf("unknown acceptance was represented as zero: %+v", summary)
+			}
+			if c.err == audiosession.ErrReceiverTransition &&
+				(summary.SinkTryWrite.ReceiverTransition != 1 || summary.SinkBackpressureCalls != 0 || summary.ErrorCalls != 0) {
+				t.Fatalf("receiver transition lost its distinct accounting: %+v", summary)
 			}
 			var out bytes.Buffer
 			if err := trace.write(&out); err != nil {

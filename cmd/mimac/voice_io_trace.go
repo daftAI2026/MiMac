@@ -86,8 +86,8 @@ type voiceIOAggregateSummary struct {
 	// it excludes retry sleeps and time between calls.
 	SinkBackpressureDurationNS    int64 `json:"sink_backpressure_call_duration_ns"`
 	SinkBackpressureMaxDurationNS int64 `json:"sink_backpressure_call_max_duration_ns"`
-	// ErrorCalls counts non-EOF/non-backpressure unsuccessful calls, including
-	// cancellation and deadline results.
+	// ErrorCalls includes cancellation and deadlines. Known retryable write
+	// refusals have their own operation counters.
 	ErrorCalls      uint64                  `json:"error_calls"`
 	FirstStartedAt  time.Time               `json:"first_started_at,omitzero"`
 	LastStartedAt   time.Time               `json:"last_started_at,omitzero"`
@@ -130,20 +130,21 @@ type voiceIOOverflowSummary struct {
 }
 
 type voiceIOOperationSummary struct {
-	CallsStarted    uint64    `json:"calls_started"`
-	CallsCompleted  uint64    `json:"calls_completed"`
-	CallsInFlight   uint64    `json:"calls_inflight"`
-	OK              uint64    `json:"ok"`
-	EOF             uint64    `json:"eof"`
-	Cancelled       uint64    `json:"cancelled"`
-	Deadline        uint64    `json:"deadline"`
-	Backpressure    uint64    `json:"backpressure"`
-	Error           uint64    `json:"error"`
-	FirstStartedAt  time.Time `json:"first_started_at,omitzero"`
-	LastStartedAt   time.Time `json:"last_started_at,omitzero"`
-	FirstFinishedAt time.Time `json:"first_finished_at,omitzero"`
-	LastFinishedAt  time.Time `json:"last_finished_at,omitzero"`
-	MaxDurationNS   int64     `json:"max_duration_ns"`
+	CallsStarted       uint64    `json:"calls_started"`
+	CallsCompleted     uint64    `json:"calls_completed"`
+	CallsInFlight      uint64    `json:"calls_inflight"`
+	OK                 uint64    `json:"ok"`
+	EOF                uint64    `json:"eof"`
+	Cancelled          uint64    `json:"cancelled"`
+	Deadline           uint64    `json:"deadline"`
+	Backpressure       uint64    `json:"backpressure"`
+	ReceiverTransition uint64    `json:"receiver_transition,omitempty"`
+	Error              uint64    `json:"error"`
+	FirstStartedAt     time.Time `json:"first_started_at,omitzero"`
+	LastStartedAt      time.Time `json:"last_started_at,omitzero"`
+	FirstFinishedAt    time.Time `json:"first_finished_at,omitzero"`
+	LastFinishedAt     time.Time `json:"last_finished_at,omitzero"`
+	MaxDurationNS      int64     `json:"max_duration_ns"`
 }
 
 type voiceIOCall struct {
@@ -267,6 +268,8 @@ func (s *voiceIOAggregateSummary) end(operationID int, samples int, err error, r
 			stats.Deadline++
 		case "backpressure":
 			stats.Backpressure++
+		case "receiver_transition":
+			stats.ReceiverTransition++
 		case "error":
 			stats.Error++
 		}
@@ -291,6 +294,8 @@ func (s *voiceIOAggregateSummary) end(operationID int, samples int, err error, r
 			if duration > s.SinkBackpressureMaxDurationNS {
 				s.SinkBackpressureMaxDurationNS = duration
 			}
+		case "receiver_transition":
+			// The route declined the block before writing it. Runtime retries it.
 		default:
 			if err != nil {
 				s.SinkUnknownAcceptanceCalls++
@@ -387,6 +392,9 @@ func (t *voiceIOTrace) begin(token bridge.SessionToken, operation string, sample
 func (t *voiceIOTrace) end(call voiceIOCall, samples int, err error) {
 	at := time.Now()
 	result := voiceIOResult(err)
+	if call.operationID == voiceIOOpSinkTryWrite && errors.Is(err, audiosession.ErrReceiverTransition) {
+		result = "receiver_transition"
+	}
 	duration := at.Sub(call.startedAt).Nanoseconds()
 	if duration < 0 {
 		duration = 0
@@ -399,7 +407,7 @@ func (t *voiceIOTrace) end(call voiceIOCall, samples int, err error) {
 		span.DurationNS = duration
 		span.Samples = samples
 		span.SamplesKnown = span.Operation == "source.read" ||
-			(span.Operation == "sink.try_write" && (result == "ok" || result == "backpressure"))
+			(span.Operation == "sink.try_write" && (result == "ok" || result == "backpressure" || result == "receiver_transition"))
 		span.Result = result
 	}
 	var aggregate *voiceIOAggregateSummary
@@ -507,9 +515,8 @@ type voiceTracedSink struct {
 func (s *voiceTracedSink) TryWrite(pcm []int16) error {
 	call := s.calls.trace.begin(s.calls.token, "sink.try_write", len(pcm))
 	err := s.Sink.TryWrite(pcm)
-	// Success accepts the block; backpressure accepts none. Other failures
-	// may follow a partial enqueue, so their acceptance count stays unknown.
-	// None of these counts acknowledges consumption by the target recorder.
+	// Success accepts the block. Backpressure and receiver transition accept
+	// zero samples. Other failures may follow a partial enqueue.
 	n := 0
 	if err == nil {
 		n = len(pcm)
