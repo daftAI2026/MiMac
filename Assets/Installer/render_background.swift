@@ -65,10 +65,11 @@ func drawInstruction(_ text: String, originFromTop: CGFloat) {
     let line = NSAttributedString(string: text, attributes: instructionStyle)
     line.draw(at: NSPoint(x: (CGFloat(width) - line.size().width) / 2, y: CGFloat(height) - originFromTop))
 }
-// Place the lines around the fixed icon and filename, with room below the
-// English line when Finder shows both its path and status bars.
-drawInstruction("双击安装", originFromTop: 57)
-drawInstruction("Double-click to install", originFromTop: 264)
+// Finder shows 330 pt below the title bar and above the path bar. The draw
+// origin is the bottom of each line box. Balance the ink in that viewport
+// and leave room for the optional status bar below the English line.
+drawInstruction("双击安装", originFromTop: 72)
+drawInstruction("Double-click to install", originFromTop: 279)
 
 NSGraphicsContext.restoreGraphicsState()
 guard let png = bitmap.representation(using: .png, properties: [:]) else {

@@ -24,7 +24,8 @@ BACKGROUND_WIDTH = WINDOW_WIDTH * 2
 BACKGROUND_HEIGHT = WINDOW_HEIGHT * 2
 ICON_SIZE = 100
 TEXT_SIZE = 12
-APP_POSITION = (300, 140)
+# Center the icon and its Finder filename together between the instructions.
+APP_POSITION = (WINDOW_WIDTH // 2, 150)
 MIB = 1024 * 1024
 
 

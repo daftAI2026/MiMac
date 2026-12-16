@@ -3,6 +3,7 @@
 
 import plistlib
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -86,6 +87,35 @@ class PackageDMGTests(unittest.TestCase):
         image.write_bytes(tiny_png(width=1, height=1))
         with self.assertRaisesRegex(package_dmg.PackageError, f"expected {package_dmg.BACKGROUND_WIDTH}x{package_dmg.BACKGROUND_HEIGHT}"):
             package_dmg.validate_background_png(image)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires the AppKit background renderer")
+    def test_instructions_balance_in_finder_content_area(self):
+        image = self.root / "background.png"
+        package_dmg.render_background(image)
+        # Measure the visible glyphs, not the font's line box or the full PNG.
+        probe = """
+        import AppKit
+        let b = NSBitmapImageRep(data: FileHandle.standardInput.readDataToEndOfFile())!
+        let ink = (0..<b.pixelsHigh).filter { y in
+            stride(from: b.pixelsWide / 3, to: 2 * b.pixelsWide / 3, by: 2).contains { x in
+                b.colorAt(x: x, y: y)!.brightnessComponent < 0.78
+            }
+        }
+        let mid = b.pixelsHigh / 2
+        for line in [ink.filter { $0 < mid }, ink.filter { $0 >= mid }] {
+            print(line.first!, line.last! + 1)
+        }
+        """
+        edges = subprocess.check_output(["swift", "-e", probe], input=image.read_bytes())
+        top, chinese_end, english_start, bottom = (int(edge) / 2 for edge in edges.split())
+        # Finder with a 32 pt title bar and a 28 pt path bar. The separator
+        # and glyph antialiasing can shift the measured edges by a pixel.
+        visible = package_dmg.WINDOW_HEIGHT - 32 - 28
+        self.assertAlmostEqual(top, visible - bottom, delta=2)
+        self.assertGreaterEqual(visible - 28 - bottom, 24)  # Optional status bar.
+        # The 100 pt icon starts 40.5 pt above Iloc. The filename ends 71 pt below it.
+        icon_y = package_dmg.APP_POSITION[1]
+        self.assertAlmostEqual(icon_y - 40.5 - chinese_end, english_start - (icon_y + 71), delta=3)
 
     def test_detaches_private_mount_after_copy_failure_and_cleans_work_directory(self):
         output = self.root / "failed.dmg"
