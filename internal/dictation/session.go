@@ -70,15 +70,23 @@ type Recovery struct {
 	SuffixAnchor string
 }
 
+// Both a plugin final and a claimed recovery close the input side. Only
+// settlement may then admit publication. A physical cancel skips both gates.
+type sessionPhase uint8
+
+const (
+	receiving sessionPhase = iota
+	awaitingRecovery
+	inputClosed
+	awaitingPublication
+	closed
+)
+
 type MiddleLayerSession struct {
-	token           bridge.SessionToken
-	mu              sync.Mutex
-	projection      Projection
-	stopped         bool
-	finalReceived   bool
-	recoveryStarted bool
-	settled         bool
-	published       bool
+	token      bridge.SessionToken
+	mu         sync.Mutex
+	projection Projection
+	phase      sessionPhase
 }
 
 func NewSession(token bridge.SessionToken) *MiddleLayerSession {
@@ -93,22 +101,25 @@ func (s *MiddleLayerSession) ObserveCapture(capture CaptureSnapshot) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.settled = true
-	s.published = true
+	s.phase = closed
 	s.projection = Projection{}
 }
 
 func (s *MiddleLayerSession) Receive(e Event) (Projection, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e.Token != s.token || s.settled || s.stopped || s.finalReceived {
+	if e.Token != s.token || s.phase != receiving {
 		return s.projection, false
 	}
 	if !s.projection.apply(e) {
 		return s.projection, false
 	}
-	s.finalReceived = e.Kind == EventFinal
-	s.stopped = e.Kind == EventStopped || e.Kind == EventFailed
+	switch e.Kind {
+	case EventFinal:
+		s.phase = inputClosed
+	case EventStopped, EventFailed:
+		s.phase = awaitingRecovery
+	}
 	return s.projection, true
 }
 
@@ -148,7 +159,7 @@ func (s *MiddleLayerSession) Projection() Projection {
 func (s *MiddleLayerSession) NeedsRecovery() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.stopped && !s.settled && !s.recoveryStarted
+	return s.phase == awaitingRecovery
 }
 
 // Recover runs after release and verified source EOF. Failed alignment keeps
@@ -166,11 +177,11 @@ func (s *MiddleLayerSession) Recover(ctx context.Context, source CaptureSource, 
 		return Recovery{}, err
 	}
 	s.mu.Lock()
-	if !s.stopped || s.settled || s.recoveryStarted {
+	if s.phase != awaitingRecovery {
 		s.mu.Unlock()
 		return Recovery{}, nil
 	}
-	s.recoveryStarted = true
+	s.phase = inputClosed
 	prefix := s.projection.Confirmed
 	s.mu.Unlock()
 
@@ -195,6 +206,15 @@ func (s *MiddleLayerSession) Recover(ctx context.Context, source CaptureSource, 
 	mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return Recovery{}, err
+	}
+	// Cancellation may arrive while the recognizer is running. Its callback
+	// output is still token-matched, but the session no longer owns the right
+	// to publish a recovered result after that physical cancel edge.
+	s.mu.Lock()
+	superseded := s.phase != inputClosed
+	s.mu.Unlock()
+	if superseded {
+		return Recovery{}, nil
 	}
 	if terminal.Kind != EventFinal {
 		return Recovery{}, terminal.Err
@@ -253,11 +273,11 @@ func (f DeliveryFunc) Deliver(ctx context.Context, req OwnedText) DeliveryResult
 // A sink can report an existing editor receipt without making a second write.
 func (s *MiddleLayerSession) Settle(ctx context.Context, req OwnedText, sink DeliverySink) (DeliveryResult, bool) {
 	s.mu.Lock()
-	if req.Token != s.token || s.settled {
+	if req.Token != s.token || s.phase == awaitingPublication || s.phase == closed {
 		s.mu.Unlock()
 		return DeliveryResult{}, false
 	}
-	s.settled = true
+	s.phase = awaitingPublication
 	s.projection = Projection{Confirmed: req.Text}
 	s.mu.Unlock()
 	if sink == nil {
@@ -273,12 +293,12 @@ func (s *MiddleLayerSession) Settle(ctx context.Context, req OwnedText, sink Del
 // observer may have resolved its actual editor text during Settle.
 func (s *MiddleLayerSession) PublishFinal(final Event, publish func(Event)) bool {
 	s.mu.Lock()
-	if final.Token != s.token || !s.settled || s.published || final.Kind != EventFinal ||
+	if final.Token != s.token || s.phase != awaitingPublication || final.Kind != EventFinal ||
 		strings.TrimSpace(final.Text) == "" || final.Source == "" {
 		s.mu.Unlock()
 		return false
 	}
-	s.published = true
+	s.phase = closed
 	s.projection = Projection{Confirmed: final.Text}
 	s.mu.Unlock()
 	publish(final)
