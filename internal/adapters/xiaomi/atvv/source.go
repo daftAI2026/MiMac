@@ -56,6 +56,9 @@ type StreamTransport interface {
 // and overflow; they are not hardware capture timestamps. MonotonicElapsed is
 // the AUDIO_START-to-overflow interval from Go's monotonic clock.
 type SourceSnapshot struct {
+	// A zero connection means no native identity. Zero is a valid wire stream.
+	ConnectionID      uint64        `json:"-"`
+	StreamID          byte          `json:"-"`
 	CapacitySamples   int           `json:"capacity_samples"`
 	QueuedSamples     int           `json:"queued_samples"`
 	IncomingSamples   int           `json:"incoming_samples"`
@@ -360,6 +363,7 @@ func (s *Source) snapshotLocked() SourceSnapshot {
 		sampleRateHz, _ = sampleRate(s.codec)
 	}
 	return SourceSnapshot{
+		StreamID:          s.streamID,
 		CapacitySamples:   len(s.pcm),
 		QueuedSamples:     s.count,
 		IncomingSamples:   s.incomingSamples,

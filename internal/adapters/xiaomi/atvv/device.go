@@ -183,7 +183,13 @@ func (d *DeviceOwner) newSource(ctx context.Context, key StreamKey, waitForStop 
 		err = d.waitCapabilities(ctx, lease)
 	}
 	if err == nil {
-		return &SessionSource{source: source, owner: d, lease: lease}, nil
+		session := &SessionSource{source: source, owner: d, lease: lease}
+		// The native handle is local to this process. Capture it once, before
+		// the owner can detach the transport or advance to another lease.
+		if native, ok := transport.(*Transport); ok {
+			session.connectionID = native.handle
+		}
+		return session, nil
 	}
 	d.mu.Lock()
 	if d.lease == lease {
@@ -235,9 +241,10 @@ func (d *DeviceOwner) availabilityLocked() error {
 // bounded stream-stop followed by a Source detach. The underlying Source is
 // intentionally private so callers cannot bypass that lease close policy.
 type SessionSource struct {
-	source *Source
-	owner  *DeviceOwner
-	lease  *deviceLease
+	source       *Source
+	owner        *DeviceOwner
+	lease        *deviceLease
+	connectionID uint64
 
 	closeMu sync.Mutex
 	closed  bool
@@ -299,7 +306,11 @@ func (s *SessionSource) Snapshot() SourceSnapshot {
 	if s == nil {
 		return SourceSnapshot{}
 	}
-	return s.source.Snapshot()
+	snapshot := s.source.Snapshot()
+	if !snapshot.StartAt.IsZero() {
+		snapshot.ConnectionID = s.connectionID
+	}
+	return snapshot
 }
 
 func (s *SessionSource) Read(ctx context.Context, dst []int16) (int, error) {

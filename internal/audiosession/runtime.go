@@ -156,6 +156,9 @@ type PCMReceipt struct {
 // can distinguish those from frames read through the source interface.
 type SourceMetrics struct {
 	Known             bool
+	ConnectionID      uint64
+	StreamID          uint64
+	Packets           uint64
 	DecodedSamples    uint64
 	FirstPacketAt     time.Time
 	StreamStartedAt   time.Time

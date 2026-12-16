@@ -12,16 +12,74 @@ public typealias MiMacATVVEventCallback = @convention(c) (
 // Per-stream callback timing on the transport's serial queue. These are host
 // arrival times. They do not identify missing packets or audio on the remote.
 struct AudioPacketTiming {
+    enum Boundary: String {
+        case window, stop, restart, disconnect, close
+    }
+
+    // One open second per stream. Keep sub-microsecond dispatches until the
+    // sum is reported. A dispatch belongs to the window where it arrived.
+    struct Window {
+        let startUS: Int64
+        var packets = 0
+        var bytes: UInt64 = 0
+        var firstUS: Int64 = -1
+        var lastUS: Int64 = -1
+        var maxGapUS: Int64 = -1
+        var goTotalNS: UInt64 = 0
+        var goMaxNS: UInt64 = 0
+    }
+
+    typealias Report = (Window, Int64, Boundary) -> Void
+    private static let secondUS: Int64 = 1_000_000
+    private var startedAt: UInt64?
+    private var window = Window(startUS: 0)
     private(set) var count = 0
     private(set) var longestGapMicroseconds: Int64 = -1
     private var lastArrival: UInt64?
 
-    mutating func received(at uptime: UInt64) {
+    init(startedAt: UInt64? = nil) {
+        self.startedAt = startedAt
+    }
+
+    mutating func received(at uptime: UInt64, bytes: Int, goNanoseconds: UInt64, report: Report) {
+        guard let startedAt, bytes > 0 else { return }
+        let offset = Int64((uptime - startedAt) / 1_000)
+        if offset >= window.startUS + Self.secondUS {
+            let next = offset - offset % Self.secondUS
+            flushBefore(next, report: report)
+            window = Window(startUS: next)
+        }
         if let previous = lastArrival {
-            longestGapMicroseconds = max(longestGapMicroseconds, Int64((uptime - previous) / 1_000))
+            let gap = Int64((uptime - previous) / 1_000)
+            longestGapMicroseconds = max(longestGapMicroseconds, gap)
+            window.maxGapUS = max(window.maxGapUS, gap)
         }
         count += 1
         lastArrival = uptime
+        if window.packets == 0 { window.firstUS = offset }
+        window.lastUS = offset
+        window.packets += 1
+        window.bytes += UInt64(bytes)
+        window.goTotalNS += goNanoseconds
+        window.goMaxNS = max(window.goMaxNS, goNanoseconds)
+    }
+
+    // No timer or catch-up loop. The next packet or boundary closes the
+    // occupied second and coalesces any following silence into one report.
+    private func flushBefore(_ end: Int64, boundary: Boundary = .window, report: Report) {
+        let split = window.startUS + Self.secondUS
+        if window.packets > 0 && end > split {
+            report(window, split, .window)
+            report(Window(startUS: split), end, boundary)
+        } else {
+            report(window, end, boundary)
+        }
+    }
+
+    mutating func finish(at uptime: UInt64, boundary: Boundary, report: Report) {
+        guard let startedAt else { return }
+        self.startedAt = nil
+        flushBefore(Int64((uptime - startedAt) / 1_000), boundary: boundary, report: report)
     }
 
     func lastToStopMicroseconds(at uptime: UInt64) -> Int64 {
@@ -253,6 +311,7 @@ private final class ATVVTransport: NSObject, CBCentralManagerDelegate, CBPeriphe
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard self.central === central, self.peripheral === peripheral else { return }
+        packetTiming.finish(at: DispatchTime.now().uptimeNanoseconds, boundary: .disconnect, report: logAudioWindow)
         connecting = false
         if let pendingWrite {
             reportUnconfirmedWrite(pendingWrite)
@@ -347,27 +406,43 @@ private final class ATVVTransport: NSObject, CBCentralManagerDelegate, CBPeriphe
             return
         }
         if characteristic === control {
-            observeControlBoundaries(data)
+            let arrival = DispatchTime.now().uptimeNanoseconds
+            observeControlBoundaries(data, at: arrival)
             emit(.controlValue, bytes: data)
-        } else if characteristic === audio {
-            if let streamID = activeStreamID, !remoteStopObserved, !data.isEmpty {
-                packetTiming.received(at: DispatchTime.now().uptimeNanoseconds)
-                if audioBytes == 0 {
-                    Self.logger.notice("First audio packet connection=\(self.handle) stream_id=\(streamID)")
-                }
-                audioBytes &+= UInt64(data.count)
+            if remoteStopObserved {
+                packetTiming.finish(at: arrival, boundary: .stop, report: logAudioWindow)
             }
+        } else if characteristic === audio {
+            guard let streamID = activeStreamID, !remoteStopObserved, !data.isEmpty else {
+                emit(.audioValue, bytes: data)
+                return
+            }
+            let arrival = DispatchTime.now().uptimeNanoseconds
+            if audioBytes == 0 {
+                Self.logger.notice("First audio packet connection=\(self.handle) stream_id=\(streamID)")
+            }
+            audioBytes &+= UInt64(data.count)
+            // Time only synchronous delivery, excluding first-packet and
+            // window logging. Keep reporting off the path to the Go callback.
+            let before = DispatchTime.now().uptimeNanoseconds
             emit(.audioValue, bytes: data)
+            let elapsed = DispatchTime.now().uptimeNanoseconds - before
+            packetTiming.received(at: arrival, bytes: data.count, goNanoseconds: elapsed, report: logAudioWindow)
         }
     }
 
-    private func observeControlBoundaries(_ data: Data) {
+    private func logAudioWindow(_ window: AudioPacketTiming.Window, endUS: Int64, boundary: AudioPacketTiming.Boundary) {
+        guard let streamID = activeStreamID else { return }
+        Self.logger.notice("Audio arrival window connection=\(self.handle) stream_id=\(streamID) start_us=\(window.startUS) end_us=\(endUS) packets=\(window.packets) received_bytes=\(window.bytes) first_us=\(window.firstUS) last_us=\(window.lastUS) max_packet_gap_us=\(window.maxGapUS) go_total_us=\(window.goTotalNS / 1_000) go_max_us=\(window.goMaxNS / 1_000) boundary=\(boundary.rawValue, privacy: .public)")
+    }
+
+    private func observeControlBoundaries(_ data: Data, at arrival: UInt64) {
         guard let opcode = data.first else { return }
         if opcode == 0x00 {
             if let streamID = activeStreamID, !remoteStopObserved {
                 let reason = data.dropFirst().first.map(Int.init) ?? -1
                 let hostCloseSent = closeSentForStream == streamID
-                let lastToStop = packetTiming.lastToStopMicroseconds(at: DispatchTime.now().uptimeNanoseconds)
+                let lastToStop = packetTiming.lastToStopMicroseconds(at: arrival)
                 Self.logger.notice("Remote audio stopped connection=\(self.handle) received_bytes=\(self.audioBytes) stop_reason=\(reason) host_close_sent=\(hostCloseSent) packets=\(self.packetTiming.count) max_packet_gap_us=\(self.packetTiming.longestGapMicroseconds) last_packet_to_stop_us=\(lastToStop) stream_id=\(streamID)")
             }
             remoteStopObserved = true
@@ -376,9 +451,10 @@ private final class ATVVTransport: NSObject, CBCentralManagerDelegate, CBPeriphe
         // The shim only tracks stream boundaries to serialize MIC_CLOSE. Go
         // remains responsible for parsing and validating the full protocol.
         guard opcode == 0x04, data.count >= 4 else { return }
+        packetTiming.finish(at: arrival, boundary: .restart, report: logAudioWindow)
         activeStreamID = data[3]
         audioBytes = 0
-        packetTiming = AudioPacketTiming()
+        packetTiming = AudioPacketTiming(startedAt: arrival)
         Self.logger.notice("Remote audio started connection=\(self.handle) stream_id=\(data[3]) codec=\(data[2])")
         remoteStopObserved = false
         closeRequestedForStream = nil
@@ -461,6 +537,7 @@ private final class ATVVTransport: NSObject, CBCentralManagerDelegate, CBPeriphe
 
     private func beginClose(retry: Bool = false) {
         guard !closeDoneSent else { return }
+        packetTiming.finish(at: DispatchTime.now().uptimeNanoseconds, boundary: .close, report: logAudioWindow)
         closing = true
         advanceClose(retry: retry)
     }

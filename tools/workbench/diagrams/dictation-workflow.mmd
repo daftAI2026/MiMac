@@ -18,7 +18,14 @@ flowchart LR
     local -->|定稿沿直连路由| middle
     capture -->|松键与源 EOF| middle
     recognition -->|文本事件| middle
-    middle -->|接收槽中断、空槽或未定稿，且有同轮完整录音| admission
+    capture -->|实验中转| anchor["确认原框及键盘归属，只有窗口时保留原生直写"]
+    anchor -->|松键后仍由接收槽持有键盘| lastSegment["按最后一次定稿绑定输入框"]
+    lastSegment --> middle
+    middle -->|中断、空槽或未定稿| originalCheck{"原框有可核实的本句提交？"}
+    originalCheck -->|有| existing["记录原文，禁止重复写入"]
+    existing --> history
+    originalCheck -->|未确认且满足恢复条件、有完整录音| admission
+    fallback -.->|投递前再核实原框已提交| existing
     admission -->|同轮完整 16 kHz PCM| fallback
     fallback -->|完整转写，按确认前缀对齐并记录来源| middle
     fallback -->|新一按已开始| lateCopy

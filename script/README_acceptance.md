@@ -121,6 +121,19 @@ Apple 本机识别和 Hex 本机识别省略 `--audio-backend` 与 `--target-pid
 python3 script/inspect_audio_session_trace.py --trace "$HOME/Library/Application Support/MiMac/audio-session.log" --pid "$PID" --start "$START_UTC" --end "$END_UTC"
 ```
 
+查短句或连按时，冻结本轮的两份宿主日志和同一进程的系统日志。`DATA` 指向该构建的日志副本目录，`OUT` 指向本轮缓存目录。时间范围须含最早的 AUDIO_START 和最后的终态回执。以下示例用于固定 Dev。
+
+```sh
+/usr/bin/log show --last 10m --style ndjson --predicate 'subsystem == "dev.mimac.app.dev" AND category == "remote-audio"' > "$OUT/remote-audio.ndjson"
+python3 script/inspect_audio_session_trace.py --trace "$DATA/audio-session.log" \
+  --metrics "$DATA/audio-session-metrics.log" --remote-audio "$OUT/remote-audio.ndjson" \
+  --pid "$PID" --start "$START_UTC" --end "$END_UTC"
+```
+
+先按 PID、代际、会话、终态事件和时间核对两份宿主日志，再按连接号、流编号核对原生回调。流编号 0 有效。重复编号、截断或缺失时不按时间远近猜测。每次 `Audio arrival window` 记录相对 AUDIO_START 的到达区间、包数、字节数和同步派发到 Go 的耗时。相邻秒之间的间隔计入后包所在段。连续空段在下次到包或流结束时合并。没有后续事件时，尾段可能尚未输出。分别核对原生计数、解码、音源读出、接收队列和目标实际读入。`source_gap_ms` 为按住时长减去音源时长的非负差，最长回调间隔见 `max_packet_gap_us`。两者都不能独立证明蓝牙断开。
+
+快速连按时另验首按已忙、上次收尾后转空闲、持续忙、等待中松键及目标换进程。核对原连接是否保留、是否误触发快捷键、设备和输出是否各自只释放一次。实验中转开启时，在同一会话核对 `panel_open_ms`、`armed_to_shortcut_ms`、`first_marked_from_shortcut_ms` 和 `first_insert_from_shortcut_ms`。接收槽就绪、原厂首次组字和实际定稿分开计，缺少的回调记为未知。核对原框和新框的新增文字，另记本机备用结果。检查首帧时将创建通知、分类、焦点核对、首次写入和回读与逐帧画面对齐。`notice_to_set_us=-1` 表示没有可配对的通知和写入。
+
 摘要只读取该日志的固定字段，不打开音频或听写正文。旧记录的八字段格式继续可读；冻结基线增加的第九字段 `end_policy` 只接受 `release_edge`、`release_after_drain`、`toggle`、`audio_only`。普通 `press` 和 `press_promoted` 中非零 session 才表示实际接纳。`press_deferred` 的 session 只引用旧会话；后续 `press_promoted`（兼容旧 `press`）才分配新 session。`press_deferred_released` 或 `press_deferred_cancelled` 表示未接纳；没有 promotion 或最终释放/取消记录则保持 `unknown`。因此临近到达的旧句 `prepared`/`drained`/`failed` 不会归给 pending press。生命周期回执按 PID、generation 和实际接纳的 session 精确关联。`failure_count` 是失败 press 数，不是错误日志行数。可选 `--voice-report PATH` 用既有 `inspect_voice_report.py` 单独摘要本地 I/O 计数；报告没有 PID，因此会明确保持未关联，不按可重复的 session 编号合并。退出码 1 表示有失败、未知终态或未匹配生命周期事件，2 表示输入无效。
 
 新增的 `dictation_output_delivery` 在直接结果经过共享结算后记录固定码回执：`stage=settlement` 表示未派发写入器的结算结果，`stage=delivery` 表示共享写入适配器已被调用；`result` 是结算结果，`delivery_status` 是写入适配器状态，`delivery_attempted` 表示是否调用写入，`clipboard_handled` 表示适配器是否接管了本次剪贴板事务，`delivery_error` 是已知写入错误枚举；未识别的错误只记 `unknown`，绝不写原始错误字符串。回执只按 PID、generation 和实际接纳 session 附到 press，不含正文；旧日志没有该回执时显示空列表，表示未观测，不能推断投递失败。未能关联到唯一接纳 press 的回执单独列在 `unmatched_delivery_receipts`，摘要将其标为 `unknown`。历史 `available-to-copy` 枚举会规范化为 `available_to_copy`。

@@ -132,23 +132,28 @@ flowchart TD
     nextShortcut -->|微信| wx["本会话预先核对微信进程、编辑器前台和窗口"]
     wx --> wxExisting["排除基线可见窗与活跃租约；记录已有 ID 供预绘制检查"]
     wxExisting --> created["建窗通知优先；可见窗号差集分类只读且可过期"]
-    created --> wxPoll["前 600 ms 每 4 ms 采样；之后每 20 ms 至 800 ms 停止"]
+    created -->|先处理排队通知，不命中再扫描| wxPoll["前 600 ms 每 4 ms 采样；之后每 20 ms 至 800 ms 停止"]
     wxPoll -->|当前会话仍有效| lateWait
     created -->|唯一录音窗，仍是外部应用持有焦点| wxPark["精确 CG 与 AX 几何核对原位；写前复核窗口成员、前台与进程"]
     park --> maintain["会话 worker：保留已绑定 AX 元素、PID、CG 窗号及层级"]
-    wxPark --> firstWrite["当前会话独占写入；位置读回确认后注册观察器并立即复核布局"]
+    wxPark --> leaseKind{"进程与窗号共用唯一租约"}
+    leaseKind -->|紧凑录音条| compactHide["仅在布局与归属已确认时临时隐藏"]
+    leaseKind -->|展开条或文字条| firstWrite["当前会话独占写入；位置读回确认后注册观察器并立即复核布局"]
     firstWrite --> maintain
     maintain --> repark["AX 移动或尺寸变化优先；250 ms 单窗 CG 复检覆盖静默重显"]
     repark -->|绑定查询后按最新会话阶段判定布局| hideAgain["将符合该阶段布局的同一录音窗再次移出"]
     hideAgain --> maintain
-    maintain -.-> timing["会话收尾统一输出单调微秒分段回执"]
+    compactHide -.-> timing
+    maintain -.-> timing["记录创建通知、分类、焦点核验、首次写入及读回的单调时间"]
     repark -->|完成态约 16.7 ms 检查到同窗已知布局| hideAgain
     repark -->|AX 撤窗通知或 CG 持续离屏| releaseParked["结束观察并释放租约"]
     repark -->|显式取消| releaseParked
     repark -->|使用位置恢复的适配器且连续离屏| restore["写入前再次确认离屏与停放位置，再归还原位"]
     repark -->|身份变化或不支持的布局| releaseLease["停止重停放；不覆盖外部位置"]
     imeOwnsText -->|旧框正文可核实且焦点已切换| moveVerified["按已观察组字和 UTF-16 插入范围核对；点击改光标不抹除正文证据"]
-    moveVerified -->|原框可撤销且目标仍有效| ownedResult
+    moveVerified -->|新框整句已核实| ownedResult
+    moveVerified -.->|同进程实例、输入计数和两框锚点均未变| exactCleanup["仅清理已确认的原片段，跨进程不删除"]
+    imeOwnsText -.-> relayWatch["接力任务注册编辑通知，失败沿用采样，完成前撤销"]
     created -->|基线可见窗、租约被占用、输入法持有焦点或身份不明| leave
     exclusive -->|其他工具| leave
     baseline -->|候选窗或匹配不确定| leave["保留原窗"]

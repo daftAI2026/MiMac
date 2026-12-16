@@ -977,3 +977,40 @@ func TestNextReservationKeepsItsValidPrefixDuringPreviousDrain(t *testing.T) {
 		t.Fatalf("two valid streams caused extra stop or reopen: %v, %d", stops, closes)
 	}
 }
+
+func TestReceiptBindsNativeConnectionToItsOwnWireStream(t *testing.T) {
+	api := &fakeNativeTransportAPI{}
+	owner, err := NewDeviceOwner(3, func(handle NativeEventHandler) (DeviceTransport, error) {
+		return newFakeTransport(t, api, time.Second, handle), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = owner.Close() })
+	token, _, _ := api.snapshot()
+	sendReady(t, api)
+	emitFakeNativeEvent(token, NativeEventControlValue, 0, []byte{0x0b, 1, 0, 0, 3, 0, 0x78, 0, 0})
+
+	var first *SessionSource
+	for i, stream := range []byte{255, 0} {
+		s := newDeviceSession(t, owner, StreamKey{Generation: 3, Session: uint64(i + 1)})
+		if got := s.Snapshot(); !got.StartAt.IsZero() || got.ConnectionID != 0 {
+			t.Fatalf("unstarted lease published a stream: %+v", got)
+		}
+		emitFakeNativeEvent(token, NativeEventControlValue, 0, []byte{4, 3, 2, stream})
+		emitFakeNativeEvent(token, NativeEventAudioValue, 0, []byte{0x70})
+		emitFakeNativeEvent(token, NativeEventControlValue, 0, []byte{0, 2})
+		if got := s.Snapshot(); got.ConnectionID != api.handle || got.StreamID != stream || got.Packets != 1 {
+			t.Fatalf("wrong native receipt for stream %d: %+v", stream, got)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = s
+		}
+	}
+	if got := first.Snapshot(); got.ConnectionID != api.handle || got.StreamID != 255 {
+		t.Fatalf("retired source was reassigned: %+v", got)
+	}
+}

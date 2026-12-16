@@ -61,12 +61,29 @@ func traceIMECaptureSettlement(r *imeCaptureRelay, event string) {
 		appendPrivateTrace(path, line)
 	}
 	if path := audioSessionMetricsPath(); path != "" {
-		line += fmt.Sprintf(" marked_updates=%d insert_updates=%d", r.markedUpdates, r.insertUpdates)
-		if !r.lastInsertAt.IsZero() && !r.finishStartedAt.IsZero() {
-			line += fmt.Sprintf(" last_insert_from_finish_ms=%.3f", audioMilliseconds(r.lastInsertAt.Sub(r.finishStartedAt)))
-		}
-		appendPrivateTrace(path, line)
+		appendPrivateTrace(path, line+imeCaptureTraceFields(r))
 	}
+}
+
+// A current AppKit input context is only local readiness. The first actual
+// marked or inserted text is measured separately and may never arrive.
+func imeCaptureTraceFields(r *imeCaptureRelay) string {
+	fields := fmt.Sprintf(" marked_updates=%d insert_updates=%d", r.markedUpdates, r.insertUpdates)
+	for _, step := range []struct {
+		name       string
+		start, end time.Time
+	}{
+		{"panel_open_ms", r.panelOpenAt, r.panelArmedAt},
+		{"armed_to_shortcut_ms", r.panelArmedAt, r.shortcutAt},
+		{"first_marked_from_shortcut_ms", r.shortcutAt, r.firstMarkedAt},
+		{"first_insert_from_shortcut_ms", r.shortcutAt, r.firstInsertAt},
+		{"last_insert_from_finish_ms", r.finishStartedAt, r.lastInsertAt},
+	} {
+		if !step.start.IsZero() && !step.end.IsZero() {
+			fields += fmt.Sprintf(" %s=%.3f", step.name, audioMilliseconds(step.end.Sub(step.start)))
+		}
+	}
+	return fields
 }
 
 // The editor settlement has its own receipt, even when no recognizer ran.
@@ -375,6 +392,10 @@ func audioSourceTraceFields(receipt audiosession.PCMReceipt) string {
 		}
 	}
 	source := receipt.SourceMetrics
+	if source.Known && source.ConnectionID != 0 && !source.StreamStartedAt.IsZero() {
+		fields += fmt.Sprintf(" ble_connection=%d ble_stream_id=%d ble_packets=%d",
+			source.ConnectionID, source.StreamID, source.Packets)
+	}
 	if !source.FirstPacketAt.IsZero() && !source.StreamStartedAt.IsZero() {
 		fields += fmt.Sprintf(" ble_first_packet_ms=%.3f ble_max_callback_interval_ms=%.3f",
 			audioMilliseconds(source.FirstPacketAt.Sub(source.StreamStartedAt)), audioMilliseconds(source.MaxPacketInterval))

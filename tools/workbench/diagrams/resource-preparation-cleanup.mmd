@@ -6,7 +6,10 @@ flowchart TD
     hasController -->|是，仅豆包| controllerLaunch["核唯一 App 与捕获进程身份；等原生 finishedLaunching"]
     controllerLaunch --> controllerReply["一次有界 UUID 设置查询；支持元组与当前配置一致"]
     controllerReply --> controllerCheck["同代进程与目标 idle 复核；不是音频或选路 ACK"]
-    controllerCheck --> resourceReady
+    controllerCheck -->|同一进程已空闲| resourceReady
+    controllerCheck -->|再次准备时目标仍忙| releaseCheck["保留本轮已准备的音源，复用原有空闲复核期限"]
+    releaseCheck -->|同一进程释放输入且身份复核通过| resourceReady
+    releaseCheck -->|超时、身份变化或取消| resourceFailure
     controllerLaunch -->|错误或取消| resourceFailure["preparedOwner 持有部分 Source/Sink，关闭后才释放设备 owner"]
     controllerReply -->|错误或取消| resourceFailure
     controllerCheck -->|错误或取消| resourceFailure

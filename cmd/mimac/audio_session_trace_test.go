@@ -442,3 +442,45 @@ func TestDirectFinalTraceOnlyBlockedHasRejection(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceMetricsIdentifyOnlyStartedNativeStreams(t *testing.T) {
+	receipt := audiosession.PCMReceipt{SourceMetrics: audiosession.SourceMetrics{
+		Known: true, ConnectionID: 7, StreamID: 0, Packets: 2,
+	}}
+	if line := audioSourceTraceFields(receipt); strings.Contains(line, "ble_connection=") {
+		t.Fatal(line)
+	}
+	receipt.SourceMetrics.StreamStartedAt = time.Unix(123, 0)
+	line := audioSourceTraceFields(receipt)
+	if !strings.Contains(line, " ble_connection=7 ble_stream_id=0 ble_packets=2") {
+		t.Fatal(line)
+	}
+	if strings.Contains(audioCompletionTraceRecord(time.Now(), 11, 2, 3, "drained", nil, receipt), "ble_") {
+		t.Fatal("native diagnostics changed the main trace schema")
+	}
+	receipt.SourceMetrics.ConnectionID = 0
+	if strings.Contains(audioSourceTraceFields(receipt), "ble_connection=") {
+		t.Fatal("no connection ID available")
+	}
+}
+
+func TestIMECaptureTraceDistinguishesLocalReadinessFromNativeEdits(t *testing.T) {
+	start := time.Unix(1234, 0)
+	r := &imeCaptureRelay{panelOpenAt: start, panelArmedAt: start.Add(51 * time.Millisecond),
+		shortcutAt: start.Add(53 * time.Millisecond)}
+	empty := imeCaptureTraceFields(r)
+	if empty != " marked_updates=0 insert_updates=0 panel_open_ms=51.000 armed_to_shortcut_ms=2.000" {
+		t.Fatal(empty)
+	}
+	r.markedUpdates, r.insertUpdates = 36, 2
+	r.firstMarkedAt = r.shortcutAt.Add(104 * time.Millisecond)
+	r.firstInsertAt = r.shortcutAt.Add(703 * time.Millisecond)
+	r.finishStartedAt = r.shortcutAt.Add(time.Second)
+	r.lastInsertAt = r.finishStartedAt.Add(677 * time.Millisecond)
+	got := imeCaptureTraceFields(r)
+	for _, field := range []string{"first_marked_from_shortcut_ms=104.000", "first_insert_from_shortcut_ms=703.000", "last_insert_from_finish_ms=677.000"} {
+		if !strings.Contains(got, field) {
+			t.Fatal(got)
+		}
+	}
+}

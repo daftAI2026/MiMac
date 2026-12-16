@@ -32,6 +32,11 @@ flowchart LR
     runtime --> resources["取得连接期已准备的 Source/Sink 租约；校验格式与源健康"]
     resources --> reader["会话唯一 Source.Read 任务"]
     source --> reader
+    wireOwner -.-> windows["按流汇总每秒到达包量和同步派发耗时，合并无包时段"]
+    source -.-> counts["同一音源快照保留连接、流号、包数与解码量"]
+    counts -.-> journal
+    windows -.-> correlate["按进程、连接、流号核对宿主收据，缺项或歧义保留未知"]
+    journal -.-> correlate
     reader --> stage["有界 PCM FIFO：两秒采样量；满时停读"]
     resources --> wait["可选 WaitReceiver\n核验活动接收器的精确 PID/UID"]
     wait -->|就绪| prepared["SourcePrepared"]

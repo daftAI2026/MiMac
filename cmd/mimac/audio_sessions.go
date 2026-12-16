@@ -146,6 +146,7 @@ func bindAudioReceiptMetrics(resources *audiosession.Resources) {
 		resources.SourceMetrics = func() audiosession.SourceMetrics {
 			s := source.Snapshot()
 			return audiosession.SourceMetrics{
+				ConnectionID: s.ConnectionID, StreamID: uint64(s.StreamID), Packets: s.Packets,
 				Known: true, DecodedSamples: s.DecodedSamples, FirstPacketAt: s.FirstPacketAt,
 				StreamStartedAt: s.StartAt, MaxPacketInterval: s.MaxPacketInterval,
 			}
@@ -328,7 +329,12 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 			return voiceAudioBindingForAction(plan)
 		}
 		beforeStart := s.audioResourcesBeforeStart
-		s.coordinator.afterVoiceShortcut = s.startVoicePromptAfterShortcut
+		s.coordinator.afterVoiceShortcut = func(token bridge.SessionToken) {
+			if r := s.stagedIMECapture; r != nil && r.token == token && r.shortcutAt.IsZero() {
+				r.shortcutAt = time.Now()
+			}
+			s.startVoicePromptAfterShortcut(token)
+		}
 		s.coordinator.stageIMECapture = s.stageIMECapture
 		s.coordinator.beginIMECaptureFinish = s.beginIMECaptureFinish
 		s.coordinator.beforeAudioStart = func() error {

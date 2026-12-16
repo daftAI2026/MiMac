@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import sys
 
+from inspect_atvv_arrivals import attach_arrivals
 from inspect_voice_report import inspect as inspect_voice_report
 
 
@@ -485,13 +486,19 @@ def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
 
 
 def inspect(path: Path, *, pid: int, start: str, end: str,
-            voice_report_path: Path | None = None) -> dict:
+            voice_report_path: Path | None = None, metrics_path: Path | None = None,
+            remote_audio_path: Path | None = None) -> dict:
+    if (metrics_path is None) != (remote_audio_path is None):
+        raise ValueError("--metrics and --remote-audio must be supplied together")
     start_time, end_time = parse_time(start), parse_time(end)
     records = read_trace(path, pid, start_time, end_time)
     voice_report = load_voice_report(voice_report_path) if voice_report_path else None
     raw_hash = hashlib.sha256(path.read_bytes()).hexdigest()
-    return summarize(records, pid=pid, start=start_time, end=end_time,
-                     trace_sha256=raw_hash, voice_report=voice_report)
+    result = summarize(records, pid=pid, start=start_time, end=end_time,
+                       trace_sha256=raw_hash, voice_report=voice_report)
+    if metrics_path is not None:
+        attach_arrivals(result["presses"], metrics_path, remote_audio_path, pid, start_time, end_time)
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -500,12 +507,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pid", required=True, type=int, help="exact process ID from the trace")
     parser.add_argument("--start", required=True, help="inclusive RFC3339 timestamp with UTC offset")
     parser.add_argument("--end", required=True, help="inclusive RFC3339 timestamp with UTC offset")
+    parser.add_argument("--metrics", type=Path, help="matching audio-session-metrics.log")
+    parser.add_argument("--remote-audio", type=Path, help="matching remote-audio log show --style ndjson export")
     parser.add_argument("--voice-report", type=Path,
                         help="optional schema 2 report; parsed independently by inspect_voice_report.py (never joined by session number)")
     args = parser.parse_args(argv)
     try:
         result = inspect(args.trace, pid=args.pid, start=args.start, end=args.end,
-                         voice_report_path=args.voice_report)
+                         voice_report_path=args.voice_report, metrics_path=args.metrics,
+                         remote_audio_path=args.remote_audio)
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
         print(json.dumps({"error": str(error)}, ensure_ascii=False), file=sys.stderr)
         return 2
