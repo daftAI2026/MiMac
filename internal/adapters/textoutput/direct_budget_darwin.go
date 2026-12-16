@@ -4,6 +4,7 @@ package textoutput
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -24,12 +25,14 @@ func resumeDirectFinalAX(base *nativeAPI, state snapshot) *nativeAPI {
 	return api
 }
 
+var errDirectInputChanged = fmt.Errorf("%w: intervening input", ErrTargetChanged)
+
 func checkDirectFinalBudget(api *nativeAPI) error {
 	if !api.directDeadline.IsZero() && !time.Now().Before(api.directDeadline) {
 		return context.DeadlineExceeded
 	}
 	if !api.directDeadline.IsZero() && api.directInput != directInputCounts(api) {
-		return ErrTargetChanged
+		return errDirectInputChanged
 	}
 	return nil
 }
@@ -46,6 +49,9 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 			remaining := time.Until(api.directDeadline)
 			if remaining <= 0 {
 				return axBudgetExpired
+			}
+			if api.directFocusLimit > 0 {
+				remaining = min(remaining, api.directFocusLimit)
 			}
 			seconds = min(seconds, float32(remaining.Seconds()))
 		}
@@ -85,6 +91,12 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 		}
 		return base.copyParameterizedNames(element, names)
 	}
+	markWrite := func() {
+		if !api.directDeadline.IsZero() {
+			api.directWriteRemaining = time.Until(api.directDeadline).Milliseconds()
+			api.directDeadline = time.Time{}
+		}
+	}
 	// Once the first write is requested the only work left is completion and
 	// readback, which have separate bounds. In particular never suppress key-up.
 	api.copyParameterizedValue = func(element, attr, arg uintptr, value *uintptr) int32 {
@@ -96,7 +108,7 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 			return code
 		}
 		if write {
-			api.directDeadline = time.Time{}
+			markWrite()
 		}
 		return base.copyParameterizedValue(element, attr, arg, value)
 	}
@@ -104,12 +116,24 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 		if code := prepare(element); code != axErrorSuccess {
 			return code
 		}
-		api.directDeadline = time.Time{}
+		markWrite()
 		return base.setAttributeValue(element, attr, value)
 	}
 	api.eventPostToPID = func(pid int32, event uintptr) {
-		api.directDeadline = time.Time{}
+		markWrite()
 		base.eventPostToPID(pid, event)
 	}
 	return &api
+}
+
+func (s *snapshot) recordDirectWrite(api *nativeAPI, transport string) {
+	if api != nil && !s.directFinalDeadline.IsZero() && api.directDeadline.IsZero() {
+		s.directFinalSent = true
+		s.directFinalRemaining = api.directWriteRemaining
+	}
+	if live := s.directFinalLive; live != nil {
+		live.directFinalRoute = transport
+		live.directFinalRemaining = s.directFinalRemaining
+		live.directFinalSent = s.directFinalSent
+	}
 }

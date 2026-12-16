@@ -28,21 +28,20 @@ var finalPasteTransaction = pasteTransaction{wait: func() { time.Sleep(pasteRead
 
 func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func() bool) (clipboardHandled bool, err error) {
 	transport := directFinalTransport(state)
+	state.directFinalStep = "prepare"
+	var api *nativeAPI
 	defer func() {
-		if state.directFinalLive != nil {
-			state.directFinalLive.directFinalRoute = transport
+		if state.directFinal {
+			state.recordDirectWrite(api, transport)
 		}
 		err = annotateDirectFinalError(err, state, "post", directFinalOperation(transport), transport)
 	}()
-	api, err := loadNativeAPI()
+	api, err = loadNativeAPI()
 	if err != nil {
 		return true, err
 	}
 	if state.directFinal {
 		api = resumeDirectFinalAX(api, state)
-	}
-	if err := directFinalRecoverBeforeSend(api, &state, text, validateDirectFinalText(api, state, text, "revalidate")); err != nil {
-		return false, err
 	}
 	check := func() error {
 		if pasteAllowed != nil && !pasteAllowed() {
@@ -78,6 +77,10 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 		transport = "pid_paste"
 	}
 
+	if state.directFinal {
+		state.directFinalStep = "before_borrow"
+		state.directFinalRoute = transport
+	}
 	source := api.eventSourceCreate(-1) // Private state independent of held keys.
 	if source == 0 {
 		return true, ErrEventCreation
@@ -107,15 +110,27 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 	var before relayDocument
 	var haveBefore, sent bool
 	wait := finalPasteTransaction.wait
-	if state.directFinal && state.marker == 0 && rendererSwitchForProcess(state.processID) != "" {
+	if state.directFinal && transport == "pid_paste" && rendererSwitchForProcess(state.processID) != "" {
 		wait = func() { time.Sleep(chromiumWeakPasteReadWindow) }
 	}
-	err = finalPasteTransaction.runWithReadWait(board, text, false, check, func() error {
-		// Readback is optional. Final preflight still checks identity, window,
-		// protection and any available selection before the single key pair.
-		before, haveBefore = pasteReadback(api, state)
-		if err := check(); err != nil {
-			return err
+	err = finalPasteTransaction.runWithReadWait(board, text, false, func() error {
+		if state.directFinal && state.directFinalStep == "borrow" {
+			state.directFinalStep = "before_post"
+		}
+		err := check()
+		if err == nil && state.directFinal && state.directFinalStep == "before_borrow" {
+			state.directFinalStep = "borrow"
+		}
+		return err
+	}, func() error {
+		// The second transaction check already runs after replacement and
+		// immediately before the lease check. Weak responders have no stable
+		// document to read back, so do not fetch the focus a third time.
+		if !state.directFinal {
+			before, haveBefore = pasteReadback(api, state)
+			if err := check(); err != nil {
+				return err
+			}
 		}
 		pid, err := frontmostProcessID()
 		if err != nil {
@@ -141,6 +156,9 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 		return nil
 	}, wait)
 	if !sent {
+		if errors.Is(err, ErrUnsupportedText) {
+			return false, err
+		}
 		if state.ownedText && !state.unicodeText && errors.Is(err, ErrClipboardSnapshotUnavailable) {
 			// The borrow stopped before replacing the clipboard. Only a field
 			// with positive editor evidence can receive a direct text event.
@@ -150,6 +168,7 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 			}
 			// The caller must skip copy-on-completion for this clipboard.
 			transport = "unicode_event"
+			state.directFinalRoute = transport
 			return true, insertUnicodeText(api, &state, text, check)
 		}
 		return true, err
@@ -417,10 +436,14 @@ func validateDirectFinalPasteElement(api *nativeAPI, element uintptr, stage stri
 // That is a paste candidate for direct-final delivery, not proof that the
 // editor is read-only.
 func validateDirectFinalPasteElementWithReason(api *nativeAPI, element uintptr, stage string) (fallback, roleClass string, err error) {
+	return classifyDirectElement(api, element, stage, false)
+}
+
+func classifyDirectElement(api *nativeAPI, element uintptr, stage string, paste bool) (fallback, roleClass string, err error) {
 	if element == 0 {
 		return "", "unknown", rejectDelivery(ErrInvalidTarget, stage, "unknown", "no_focus")
 	}
-	if err := api.secureState(element); err != nil {
+	if err := api.checkProtectedPath(element, paste); err != nil {
 		reason := "lookup_failed"
 		if errors.Is(err, ErrSecureInput) {
 			reason = "secure_input"
@@ -482,22 +505,9 @@ func validateDirectFinalPasteElementWithReason(api *nativeAPI, element uintptr, 
 		}
 		return "", roleClass, rejectDelivery(ErrNotEditable, stage, roleClass, "unfocused")
 	}
-	if roleClass == "editor" && !editable {
-		selectedSettable, _, err := api.attributeWritability(element, "AXSelectedText")
-		if err != nil {
-			return "", roleClass, rejectDelivery(err, stage, roleClass, deliveryAttributeReason(err))
-		}
-		valueSettable, _, err := api.attributeWritability(element, "AXValue")
-		if err != nil {
-			return "", roleClass, rejectDelivery(err, stage, roleClass, deliveryAttributeReason(err))
-		}
-		operation, err := hasTextOperation(api, element)
-		if err != nil {
-			return "", roleClass, rejectDelivery(err, stage, roleClass, deliveryAttributeReason(err))
-		}
-		if !selectedSettable && !valueSettable && !operation {
-			return "setter_unavailable", roleClass, nil
-		}
+	if roleClass == "editor" && !editable && stage == "capture" {
+		// The caller has already ruled out a usable selected-text setter.
+		return "setter_unavailable", roleClass, nil
 	}
 	return "", roleClass, nil
 }
@@ -834,7 +844,7 @@ func validateDirectFinalText(api *nativeAPI, state snapshot, text, stage string)
 		}
 	}
 	api.cfRelease(roleValue)
-	bundleID, ok := bundleIdentifierForProcess(state.processID)
+	bundleID, ok := api.bundleID(state.processID)
 	if !ok {
 		return rejectDelivery(ErrTargetChanged, stage, "unknown", "target_changed")
 	}
@@ -1043,8 +1053,8 @@ func pasteFocusedWindow(api *nativeAPI, pid int32, element uintptr, timeout time
 			err = ErrFocusedWindowChanged
 		}
 	}
-	if err == nil && reported == 0 && !hasWindowAncestor(api, element, window) {
-		err = ErrFocusedWindowChanged
+	if err == nil && reported == 0 {
+		err = verifyWindowAncestor(api, element, window)
 	}
 	if err != nil {
 		api.cfRelease(window)
@@ -1053,7 +1063,7 @@ func pasteFocusedWindow(api *nativeAPI, pid int32, element uintptr, timeout time
 	return window, nil
 }
 
-func hasWindowAncestor(api *nativeAPI, element, window uintptr) bool {
+func verifyWindowAncestor(api *nativeAPI, element, window uintptr) error {
 	current := element
 	defer func() {
 		if current != element {
@@ -1062,22 +1072,25 @@ func hasWindowAncestor(api *nativeAPI, element, window uintptr) bool {
 	}()
 	for depth := 0; depth < 32; depth++ {
 		if api.cfEqual(current, window) != 0 {
-			return true
+			return nil
 		}
 		parent, err := api.optionalAttribute(current, "AXParent")
-		if err != nil || parent == 0 {
-			return false
+		if err != nil {
+			return err
+		}
+		if parent == 0 {
+			return ErrFocusedWindowChanged
 		}
 		if api.cfGetTypeID(parent) != api.axElementGetTypeID() || api.cfEqual(parent, element) != 0 {
 			api.cfRelease(parent)
-			return false
+			return ErrFocusedWindowChanged
 		}
 		if current != element {
 			api.cfRelease(current)
 		}
 		current = parent
 	}
-	return false
+	return ErrFocusedWindowChanged
 }
 
 func externalPasteApplication(pid int32) bool {

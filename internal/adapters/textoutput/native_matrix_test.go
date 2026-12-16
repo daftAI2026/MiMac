@@ -566,6 +566,8 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			assertMatrixClipboard(t, board, initial)
 		})
 
+		runResponderMatrix(t, int32(pid), command, matrixText)
+		t.Run("direct_same_range_switch", func(t *testing.T) { runSameRangeMatrix(t, int32(pid), command, matrixText) })
 		for _, phase := range []string{"capture", "revalidate"} {
 			t.Run("direct_final_transient_ancestor_"+phase, func(t *testing.T) {
 				command(t, "reset", "input")
@@ -837,6 +839,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 			assertMatrixClipboard(t, board, initial)
 			t.Logf("WebKit composite: exact replacement, paste count %s; status=%s", after.Web["pasteCount"], DictationDeliveryStatus(err))
 		})
+		runNativeResponderGuards(t, command)
 		t.Run("owned_window", func(t *testing.T) {
 			runOwnedWindowMatrix(t, int32(pid), func(action, kind string) matrixResult {
 				return command(t, action, kind)

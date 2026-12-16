@@ -414,7 +414,7 @@ func TestR7TraceExposesSourceGapOnSuccessfulDrain(t *testing.T) {
 func TestDirectFinalDiagnosticSharesDeliveryTraceAndRedactsValues(t *testing.T) {
 	for _, reason := range []string{"editable_false", "readonly_true", "setter_unavailable"} {
 		d := textoutput.DeliveryDiagnostic{Stage: "revalidate", Role: "editor", Operation: "read_selection", Reason: reason, AXCode: -25202, FocusRefetches: 1, FinalTransport: "pid_paste", HasRejection: true}
-		line := dictationOutputTraceRecord(time.Unix(0, 0), 42, preparedAudioToken(t), dictationOutputTrace{attempted: true, diagnostic: d})
+		line := dictationOutputTraceRecord(time.Unix(0, 0), 42, preparedAudioToken(t), dictationOutputTrace{attempted: true, status: dictation.BlockedBeforeSend, diagnostic: d})
 		if !strings.Contains(line, "rejection_stage=revalidate rejection_role=editor rejection_reason="+reason+" ax_operation=read_selection ax_code=-25202 focus_refetches=1 final_transport=pid_paste") {
 			t.Fatal(line)
 		}
@@ -422,5 +422,23 @@ func TestDirectFinalDiagnosticSharesDeliveryTraceAndRedactsValues(t *testing.T) 
 	d := textoutput.DeliveryDiagnostic{Stage: "private", Role: "private", Operation: "private", Reason: "private", FocusRefetches: 25, FinalTransport: "private", HasRejection: true}
 	if line := directFinalTraceFields(d); strings.Contains(line, "private") || !strings.Contains(line, "focus_refetches=1") {
 		t.Fatal(line)
+	}
+}
+
+func TestDirectFinalSentTraceDoesNotReportARejection(t *testing.T) {
+	d := textoutput.DeliveryDiagnostic{HasRejection: true, Reason: "lookup_failed", Operation: "pid_paste", FinalTransport: "pid_paste"}
+	line := dictationOutputTraceRecord(time.Unix(0, 0), 42, preparedAudioToken(t), dictationOutputTrace{attempted: true, status: dictation.SentUnverified, diagnostic: d})
+	if strings.Contains(line, "rejection_") || !strings.Contains(line, "sent=1") || !strings.Contains(line, "readback=unverified") {
+		t.Fatal(line)
+	}
+}
+
+func TestDirectFinalTraceOnlyBlockedHasRejection(t *testing.T) {
+	for _, status := range []dictation.DeliveryStatus{dictation.ConfirmedInserted, dictation.ClipboardRestoreFailed, dictation.SentUnverified, dictation.BlockedBeforeSend} {
+		d := textoutput.DeliveryDiagnostic{HasRejection: true, Reason: "lookup_failed", Step: "before_post", FirstAXCode: -25202, LastAXCode: -25204, FocusRefetches: 1, RemainingMS: 87, RefetchSkip: "private", Readback: "private"}
+		line := dictationOutputTraceRecord(time.Unix(0, 0), 42, preparedAudioToken(t), dictationOutputTrace{attempted: true, status: status, diagnostic: d})
+		if strings.Contains(line, "rejection_") != (status == dictation.BlockedBeforeSend) || strings.Contains(line, "private") || !strings.Contains(line, "step=before_post first_ax_code=-25202 last_ax_code=-25204 remaining_ms=87 refetch_attempted=1 refetch_adopted=0") {
+			t.Fatal(line)
+		}
 	}
 }

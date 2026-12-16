@@ -14,5 +14,9 @@ func (d *DictationTarget) FinalDiagnostic() DeliveryDiagnostic {
 	if !s.directFinal || !d.target.submitted {
 		return DeliveryDiagnostic{}
 	}
-	return DeliveryDiagnostic{Stage: "post", Operation: s.directFinalRoute, Role: s.directFinalRole, Reason: s.directFinalReason, AXCode: s.directFinalAXCode, FocusRefetches: s.directFinalReads, FinalTransport: s.directFinalRoute}.Sanitized()
+	dgn := DeliveryDiagnostic{Stage: "post", Operation: s.directFinalRoute, Role: s.directFinalRole, Reason: s.directFinalReason, AXCode: s.directFinalAXCode, FocusRefetches: s.directFinalReads, FinalTransport: s.directFinalRoute}
+	dgn.Step, dgn.Sent, dgn.Readback = "readback", true, "confirmed"
+	dgn.FirstAXCode, dgn.LastAXCode = s.directFinalAXCode, s.directFinalAXCode
+	dgn.RemainingMS, dgn.RefetchAdopted, dgn.RefetchSkip = s.directFinalRemaining, s.directFinalReads == 1, "none"
+	return dgn.Sanitized()
 }

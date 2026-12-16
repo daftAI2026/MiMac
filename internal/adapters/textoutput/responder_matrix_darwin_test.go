@@ -1,0 +1,305 @@
+//go:build darwin
+
+package textoutput
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+// Only the synthetic opaque editor has unstable AX wrappers. The app, focused
+// window, protection, pasteboard, key pair and DOM oracle are real.
+func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string, string) matrixResult, text string) {
+	for _, mode := range []string{"no_root", "wrapper_root", "expired", "readonly", "protected_read_failed", "copy", "focus_twice", "focus_then_deny", "no_window", "input_changed", "after_borrow", "anchor_failed", "window_failed_once", "unicode_fallback"} {
+		t.Run("direct_responder_"+mode, func(t *testing.T) {
+			board, initial := seedMatrixPasteboard(t)
+			command(t, "reset", "opaque")
+			waitForMatrixDOMFocus(t, pid, "opaque")
+			base, err := loadNativeAPI()
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaf, owner, err := focusedElement(base, pid)
+			if err != nil || owner != pid {
+				t.Fatal(err)
+			}
+			defer base.cfRelease(leaf)
+			api := *base
+			nativeRuntime.api = &api
+			defer func() { nativeRuntime.api = base }()
+			reads, posts, windows := 0, 0, 0
+			var copyGeneration int
+			newCopy := []pasteboardItem{{{kind: pasteTextType, data: []byte("fixture concurrent copy")}}}
+			defer func() {
+				if copyGeneration != 0 && board.changeCount() == copyGeneration {
+					if _, err := board.replace(copyGeneration, initial); err != nil {
+						t.Error(err)
+					}
+				}
+			}()
+			api.eventPostToPID = func(p int32, event uintptr) { posts++; base.eventPostToPID(p, event) }
+			api.cfEqual = func(a, b uintptr) uint8 {
+				if (mode == "no_root" || mode == "wrapper_root" || mode == "unicode_fallback") && base.cfEqual(a, leaf) != 0 && base.cfEqual(b, leaf) != 0 {
+					return 0
+				}
+				return base.cfEqual(a, b)
+			}
+			api.copyAttributeValue = func(e, a uintptr, v *uintptr) int32 {
+				if base.stringEquals(a, "AXFocusedUIElement") {
+					reads++
+					if mode == "focus_twice" {
+						if reads == 1 {
+							return axErrorInvalidUIElement
+						}
+						return axErrorCannotComplete
+					}
+					if mode == "focus_then_deny" && reads == 1 {
+						return axErrorCannotComplete
+					}
+					if mode == "after_borrow" && reads == 4 {
+						return axErrorInvalidUIElement
+					}
+					if mode == "copy" && reads == 4 {
+						pending := finalPasteTransaction.pending
+						if pending == nil || !board.owns(pending.count, pending.lease) {
+							t.Fatal("missing borrowed lease")
+						}
+						copyGeneration, err = board.replace(pending.count, newCopy)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				if base.stringEquals(a, "AXFocusedWindow") {
+					windows++
+					if mode == "anchor_failed" || mode == "window_failed_once" && windows == 2 {
+						return axErrorCannotComplete
+					}
+				}
+				if base.cfEqual(e, leaf) != 0 {
+					if base.stringEquals(a, "AXEditableAncestor") {
+						if mode == "wrapper_root" {
+							root, _, err := focusedElement(base, pid)
+							if err != nil {
+								return axErrorCannotComplete
+							}
+							*v = root
+							return 0
+						}
+						return axErrorAttrUnsupported
+					}
+					if reads >= 3 && mode == "protected_read_failed" && base.stringEquals(a, "AXContainsProtectedContent") {
+						return axErrorCannotComplete
+					}
+					if (reads >= 3 && mode == "readonly" || mode == "focus_then_deny") && base.stringEquals(a, "AXReadOnly") {
+						*v = base.cfBooleanTrue
+						return 0
+					}
+				}
+				return base.copyAttributeValue(e, a, v)
+			}
+			d, err := CaptureDirectFinalDeliveryTarget()
+			if mode == "focus_twice" || mode == "focus_then_deny" || mode == "anchor_failed" {
+				if d != nil {
+					d.Close()
+					t.Fatal("accepted unsafe capture")
+				}
+				dg := DeliveryDiagnostics(err)
+				if err == nil || !dg.HasRejection || posts != 0 || dg.Sent {
+					t.Fatal(err, dg)
+				}
+				switch mode {
+				case "focus_twice":
+					if reads != 2 || dg.FocusRefetches != 1 || dg.RefetchAdopted || dg.FirstAXCode != -25202 || dg.LastAXCode != -25204 {
+						t.Fatal(dg)
+					}
+				case "focus_then_deny":
+					if reads != 2 || dg.FocusRefetches != 1 || !dg.RefetchAdopted || dg.FirstAXCode != -25204 || dg.Reason != "readonly_true" {
+						t.Fatal(dg)
+					}
+				case "anchor_failed":
+					if reads != 0 || windows != 1 || dg.RefetchSkip != "no_anchor" || dg.FocusRefetches != 0 {
+						t.Fatal(dg)
+					}
+				}
+				assertMatrixClipboard(t, board, initial)
+				t.Logf("capture blocked, reads=%d posts=%d diagnostic=%+v", reads, posts, dg)
+				return
+			}
+			if err != nil {
+				t.Fatal("capture", err)
+			}
+			defer d.Close()
+			if mode == "expired" {
+				d.target.snapshot.directFinalDeadline = d.target.snapshot.directFinalDeadline.Add(-time.Second)
+			}
+			if mode == "input_changed" {
+				d.target.snapshot.directInput[0]++
+			}
+			if mode == "no_window" {
+				api.copyAttributeValue = func(e, a uintptr, v *uintptr) int32 {
+					if base.cfEqual(e, leaf) != 0 && (base.stringEquals(a, "AXWindow") || base.stringEquals(a, "AXParent")) {
+						return axErrorAttrUnsupported
+					}
+					return base.copyAttributeValue(e, a, v)
+				}
+			}
+			if mode == "unicode_fallback" {
+				d.target.snapshot.unicodeText = true
+				d.target.snapshot.directFinalRoute = "unicode_event"
+				api.eventGetUnicode = func(_ uintptr, _ uint64, count *uint64, _ *uint16) { *count = 0 }
+			}
+			before := board.changeCount()
+			_, err = d.InsertFinal(text, false)
+			after := command(t, "snapshot", "opaque")
+			dg := DeliveryDiagnostics(err)
+			if mode == "copy" {
+				if copyGeneration == 0 || !errors.Is(err, ErrClipboardChanged) || posts != 0 || after.Web["keyCount"] != "0" || after.Web["pasteCount"] != "0" || after.Web["opaque"] != matrixValue("opaque", "old") {
+					t.Fatal("copy not respected", err)
+				}
+				assertMatrixClipboard(t, board, newCopy)
+				t.Log("concurrent copy preserved; 0 keys and 0 pastes")
+				return
+			}
+			wantReads := 4
+			if mode == "after_borrow" || mode == "window_failed_once" {
+				wantReads++
+				if dg.FocusRefetches != 1 || !dg.RefetchAdopted {
+					t.Fatal(dg)
+				}
+			}
+			ok := mode == "no_root" || mode == "wrapper_root" || mode == "after_borrow" || mode == "window_failed_once" || mode == "unicode_fallback"
+			if ok {
+				if !errors.Is(err, ErrSentUnverified) || !dg.Sent || dg.HasRejection || dg.FinalTransport != "pid_paste" || posts != 2 || reads != wantReads || after.Web["opaque"] != matrixValue("opaque", text) || after.Web["pasteCount"] != "1" || after.Web["keyCount"] != "1" || after.Other != "untouched" {
+					t.Fatalf("reads=%d posts=%d err=%v web=%v", reads, posts, err, after.Web)
+				}
+			} else if err == nil || posts != 0 || after.Web["keyCount"] != "0" || after.Web["pasteCount"] != "0" || after.Web["opaque"] != matrixValue("opaque", "old") || board.changeCount() != before {
+				t.Fatalf("negative: reads=%d posts=%d err=%v", reads, posts, err)
+			}
+			assertMatrixClipboard(t, board, initial)
+			if mode == "protected_read_failed" && (reads != 4 || dg.RefetchAdopted || dg.FocusRefetches != 1) {
+				t.Fatal(dg)
+			}
+			if mode == "expired" && (dg.RefetchSkip != "expired" || dg.FocusRefetches != 0) {
+				t.Fatal(dg)
+			}
+			t.Logf("focus reads=%d posted events=%d keys=%s pastes=%s result=%s", reads, posts, after.Web["keyCount"], after.Web["pasteCount"], DictationDeliveryStatus(err))
+		})
+	}
+}
+
+// Force the synthetic input to advertise no selected-text setter. The second
+// real input uses the identical range so only field identity can stop paste.
+func runSameRangeMatrix(t *testing.T, pid int32, command func(*testing.T, string, string) matrixResult, text string) {
+	board, initial := seedMatrixPasteboard(t)
+	command(t, "reset", "input")
+	waitForMatrixDOMFocus(t, pid, "input")
+	base, err := loadNativeAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := *base
+	api.isAttributeSettable = func(e, a uintptr, v *uint8) int32 {
+		if base.stringEquals(a, "AXSelectedText") {
+			return axErrorAttrUnsupported
+		}
+		return base.isAttributeSettable(e, a, v)
+	}
+	posts := 0
+	api.eventPostToPID = func(int32, uintptr) { posts++ }
+	nativeRuntime.api = &api
+	defer func() { nativeRuntime.api = base }()
+	d, err := CaptureDirectFinalDeliveryTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	state := d.target.snapshot
+	if state.directFinalRoute != "pid_paste" || state.selection == 0 {
+		t.Fatal("missing paste range")
+	}
+	command(t, "same_range", "other")
+	waitForMatrixDOMFocus(t, pid, "other")
+	other, owner, err := focusedElement(base, pid)
+	if err != nil || owner != pid {
+		t.Fatal(err)
+	}
+	defer base.cfRelease(other)
+	r, err := selectedRangeIfAvailable(base, other, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.cfRelease(r)
+	if base.cfEqual(r, state.selection) == 0 || base.cfEqual(other, state.element) != 0 {
+		t.Fatal("need different field with same range")
+	}
+	count := board.changeCount()
+	_, err = d.InsertFinal(text, false)
+	after := command(t, "snapshot", "other")
+	if !errors.Is(err, ErrFocusedElementChanged) || posts != 0 || after.Other != "untouched" || after.Web["input"] != matrixValue("input", "old") || after.Web["pasteCount"] != "0" || after.Web["keyCount"] != "0" || board.changeCount() != count {
+		t.Fatal("same-range switch", posts, err)
+	}
+	assertMatrixClipboard(t, board, initial)
+	t.Log("different live field with equal range, zero events and unchanged clipboard")
+}
+
+func runNativeResponderGuards(t *testing.T, command func(*testing.T, string, string) matrixResult) {
+	for _, mode := range []string{"cross_window", "terminal_control", "selection_changed"} {
+		t.Run(mode, func(t *testing.T) {
+			board, original := seedMatrixPasteboard(t)
+			fixture := "textview"
+			if mode == "cross_window" {
+				fixture = "window"
+			}
+			command(t, "reset", fixture)
+			base, err := loadNativeAPI()
+			if err != nil {
+				t.Fatal(err)
+			}
+			api := *base
+			if mode == "terminal_control" {
+				// Exercise a real multiline responder without ever targeting a shell.
+				api.bundleID = func(int32) (string, bool) { return "com.apple.Terminal", true }
+			}
+			api.isAttributeSettable = func(e, a uintptr, v *uint8) int32 {
+				if base.stringEquals(a, "AXSelectedText") {
+					return axErrorAttrUnsupported
+				}
+				return base.isAttributeSettable(e, a, v)
+			}
+			posts := 0
+			api.eventPostToPID = func(int32, uintptr) { posts++ }
+			nativeRuntime.api = &api
+			defer func() { nativeRuntime.api = base }()
+			d, err := CaptureDirectFinalDeliveryTarget()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			if d.target.snapshot.directFinalRoute != "pid_paste" {
+				t.Fatalf("route %s", d.target.snapshot.directFinalRoute)
+			}
+			count := board.changeCount()
+			text := "fixture"
+			want := ErrFocusedWindowChanged
+			switch mode {
+			case "cross_window":
+				command(t, "focus", "textview")
+			case "terminal_control":
+				text += "\n"
+				want = ErrUnsupportedText
+			case "selection_changed":
+				command(t, "selection", "textview")
+				want = ErrSelectionChanged
+			}
+			_, err = d.InsertFinal(text, false)
+			after := command(t, "snapshot", "textview")
+			if !errors.Is(err, want) || posts != 0 || after.WindowEditor != (windowEditorResult{}) || after.value("textview") != "L|old|R" || board.changeCount() != count {
+				t.Fatalf("guard %s posts=%d err=%v", mode, posts, err)
+			}
+			assertMatrixClipboard(t, board, original)
+			t.Logf("%s: unchanged text and clipboard, zero events", mode)
+		})
+	}
+}

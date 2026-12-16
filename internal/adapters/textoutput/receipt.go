@@ -40,10 +40,20 @@ func rejectDeliveryDetails(err error, stage, operation, role, reason string, foc
 	}
 }
 
-// DeliveryDiagnostic returns only fixed diagnostic codes and a native AX
-// result code. It never includes an application name, AX value, element, or
-// transcript.
+type directFinalReceipt struct {
+	cause  error
+	detail DeliveryDiagnostic
+}
+
+func (e *directFinalReceipt) Error() string { return e.cause.Error() }
+func (e *directFinalReceipt) Unwrap() error { return e.cause }
+
+// DeliveryDiagnostic contains only fixed codes, counters and timings.
 type DeliveryDiagnostic struct {
+	Step, RefetchSkip, Readback    string
+	FirstAXCode, LastAXCode        int32
+	RemainingMS                    int64
+	RefetchAdopted, Sent           bool
 	Stage, Operation, Role, Reason string
 	AXCode                         int32
 	FocusRefetches                 int
@@ -58,6 +68,21 @@ type deliveryFocusRefetchCount interface {
 // Sanitized restricts all diagnostic strings to the adapter's fixed vocabulary.
 func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 	diagnostic := DeliveryDiagnostic{HasRejection: d.HasRejection, AXCode: d.AXCode}
+	diagnostic.FirstAXCode, diagnostic.LastAXCode = d.FirstAXCode, d.LastAXCode
+	diagnostic.RemainingMS = min(max(d.RemainingMS, 0), 250)
+	diagnostic.RefetchAdopted, diagnostic.Sent = d.RefetchAdopted, d.Sent
+	switch d.Step {
+	case "anchor", "focus", "capability", "selection", "capture_check", "before_borrow", "borrow", "before_post", "prepare", "write", "readback":
+		diagnostic.Step = d.Step
+	}
+	switch d.RefetchSkip {
+	case "none", "no_anchor", "expired", "already_retried", "not_transient", "sent", "input_changed":
+		diagnostic.RefetchSkip = d.RefetchSkip
+	}
+	switch d.Readback {
+	case "none", "unverified", "confirmed":
+		diagnostic.Readback = d.Readback
+	}
 	switch d.Stage {
 	case "capture", "revalidate", "post":
 		diagnostic.Stage = d.Stage
@@ -74,7 +99,7 @@ func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 	switch d.Reason {
 	case "secure_input", "not_editable", "editable_false", "readonly_true", "setter_unavailable",
 		"disabled", "unfocused", "missing_selection", "invalid_attribute", "unsupported_role",
-		"target_changed", "permission", "no_focus", "lookup_failed":
+		"target_changed", "permission", "no_focus", "lookup_failed", "expired", "unsupported_text", "clipboard_changed":
 		diagnostic.Reason = d.Reason
 	}
 	diagnostic.FocusRefetches = min(max(0, d.FocusRefetches), 1)
@@ -87,6 +112,10 @@ func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 }
 
 func DeliveryDiagnostics(err error) DeliveryDiagnostic {
+	var receipt *directFinalReceipt
+	if errors.As(err, &receipt) {
+		return receipt.detail.Sanitized()
+	}
 	var diagnostic DeliveryDiagnostic
 	var rejection *deliveryRejection
 	if errors.As(err, &rejection) {

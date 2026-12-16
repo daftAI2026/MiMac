@@ -116,3 +116,42 @@ func TestDirectFinalPreflightNeverRebindsAfterFocusLossOrAnotherRetry(t *testing
 		}
 	}
 }
+
+func TestDirectFinalSentUnverifiedIsNotARejection(t *testing.T) {
+	err := annotateDirectFinalError(errors.Join(ErrSentUnverified, ErrInsertionUnconfirmed), snapshot{directFinal: true, directFinalAXCode: -25204, directFinalReads: 1}, "post", "pid_paste", "pid_paste")
+	d := DeliveryDiagnostics(err)
+	if d.HasRejection || d.Reason == "lookup_failed" || d.FocusRefetches != 1 || d.AXCode != -25204 || d.FinalTransport != "pid_paste" {
+		t.Fatal(d)
+	}
+}
+
+func TestDirectFinalReceiptTracksFailedAndAdoptedRetries(t *testing.T) {
+	for _, adopted := range []bool{false, true} {
+		s := snapshot{directFinal: true, directFinalStep: "focus", directFinalDeadline: time.Now().Add(250 * time.Millisecond)}
+		err := error(&directFinalFocusReadError{cause: nativeAXError("retry", -25204), refetches: 1, axCode: -25202})
+		if adopted {
+			s.directFinalReads, s.directFinalAXCode = 1, -25202
+			err = nativeAXError("later capture failure", -25204)
+		}
+		d := DeliveryDiagnostics(annotateDirectFinalError(err, s, "capture", "capture_focus", ""))
+		if !d.HasRejection || d.Sent || d.FocusRefetches != 1 || d.RefetchAdopted != adopted || d.FirstAXCode != -25202 || d.LastAXCode != -25204 || d.RemainingMS <= 0 || d.RemainingMS > 250 || d.Step != "focus" {
+			t.Fatal(d)
+		}
+	}
+}
+
+func TestDirectFinalFirstFocusReadReservesRetryBudget(t *testing.T) {
+	var limits []float32
+	calls := 0
+	api := budgetDirectFinalAX(&nativeAPI{
+		createApplication: func(int32) uintptr { return 1 }, cfRelease: func(uintptr) {},
+		setMessagingTimeout:   func(_ uintptr, s float32) int32 { limits = append(limits, s); return 0 },
+		cfStringCreateCString: func(uintptr, *byte, uint32) uintptr { return 2 },
+		copyAttributeValue:    func(uintptr, uintptr, *uintptr) int32 { calls++; return axErrorCannotComplete },
+	}, 250*time.Millisecond)
+	deadline := api.directDeadline
+	_, _, reads, _, err := focusedDirectFinalElement(api, 42, 250*time.Millisecond)
+	if err == nil || calls != 2 || reads != 1 || len(limits) != 4 || limits[1] > .125 || limits[3] <= limits[1] || limits[3] > .25 || api.directDeadline != deadline || api.directFocusLimit != 0 {
+		t.Fatal(err, limits)
+	}
+}

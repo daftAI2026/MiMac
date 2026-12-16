@@ -173,6 +173,9 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 					return axErrorSuccess
 				},
 				isAttributeSettable: func(_, attribute uintptr, settable *uint8) int32 {
+					if tc.directFinal {
+						t.Fatal("paste policy probed an optional setter")
+					}
 					*settable = 1
 					if strings[attribute] == "AXSelectedText" {
 						if tc.readOnlyValueEvidence {

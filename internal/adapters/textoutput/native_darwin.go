@@ -85,6 +85,9 @@ type nativeAPI struct {
 	dictionaryValueCallbacks    uintptr
 	directInput                 [2]uint32
 	directDeadline              time.Time
+	directWriteRemaining        int64
+	directFocusLimit            time.Duration
+	bundleID                    func(int32) (string, bool)
 
 	// Framework handles must outlive every registered function pointer.
 	frameworks []uintptr
@@ -122,7 +125,13 @@ func requestAccessibilityAccess() bool {
 	return api.isProcessTrustedWithOptions(options) != 0
 }
 
-func (systemNative) capture(ctx context.Context, request captureRequest) (snapshot, error) {
+func (systemNative) capture(ctx context.Context, request captureRequest) (_ snapshot, resultErr error) {
+	state := snapshot{directFinal: request.directFinal, directFinalStep: "anchor"}
+	if request.directFinal {
+		defer func() {
+			resultErr = annotateDirectFinalError(resultErr, state, "capture", "capture_focus", state.directFinalRoute)
+		}()
+	}
 	if err := ctx.Err(); err != nil {
 		return snapshot{}, err
 	}
@@ -132,6 +141,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	}
 	if request.directFinal {
 		api = budgetDirectFinalAX(api, request.axTimeout)
+		state.directFinalDeadline = api.directDeadline
 	}
 	if api.isProcessTrusted() == 0 {
 		return snapshot{}, ErrPermissionDenied
@@ -153,27 +163,19 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	var anchor directFinalAnchor
 	var element uintptr
 	var elementPID int32
-	var directFinalReads int
-	var directFinalAXCode int32
 	if request.directFinal {
 		anchor, err = captureDirectFinalAnchor(api, frontPID, request.axTimeout)
 		if err != nil {
 			return snapshot{}, err
 		}
-		if err = confirmDirectFinalAnchor(api, anchor, request.axTimeout); err != nil {
-			api.cfRelease(anchor.window)
-			return snapshot{}, err
-		}
-		element, elementPID, directFinalReads, directFinalAXCode, err = focusedDirectFinalElement(api, frontPID, request.axTimeout)
+		state.directFinalStep = "focus"
+		var reads int
+		element, elementPID, reads, state.directFinalAXCode, err = focusedDirectFinalElement(api, frontPID, request.axTimeout)
 		if err != nil {
 			api.cfRelease(anchor.window)
 			return snapshot{}, err
 		}
-		if err = confirmDirectFinalAnchor(api, anchor, request.axTimeout); err != nil {
-			api.cfRelease(element)
-			api.cfRelease(anchor.window)
-			return snapshot{}, err
-		}
+		state.directFinalReads = reads
 	} else {
 		element, elementPID, err = focusedElementWithTimeout(api, frontPID, request.axTimeout)
 		if request.pid > 0 && request.prepareEditor &&
@@ -191,11 +193,12 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 	if err != nil {
 		return snapshot{}, err
 	}
-	state := snapshot{
-		processID: elementPID, element: element, axTimeout: request.axTimeout,
+	state = snapshot{
+		directFinalStep: "capability",
+		processID:       elementPID, element: element, axTimeout: request.axTimeout,
 		requireEmptyField: request.captureEmptyField, verifyAX: request.finalDelivery,
 		focusOnly: request.focusOnly, ownedText: request.ownedText, directFinal: request.directFinal,
-		directFinalReads: directFinalReads, directFinalAXCode: directFinalAXCode,
+		directFinalReads: state.directFinalReads, directFinalAXCode: state.directFinalAXCode,
 		directFinalDeadline: api.directDeadline, directInput: api.directInput,
 	}
 	if request.directFinal {
@@ -387,6 +390,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 			api.cfRelease(state.marker)
 		}
 	}()
+	state.directFinalStep = "selection"
 	selectionElement := element
 	if state.editableRoot != 0 {
 		selectionElement = state.editableRoot
@@ -450,17 +454,22 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (snapsh
 
 	// Fail closed if the foreground process, focused element, or selection moved
 	// while the initial snapshot was being assembled.
-	if err := confirmSnapshot(api, state); err != nil {
-		if !request.directFinal || (!directFinalRefetchableAXError(err) && !errors.Is(err, errDirectFinalRebindRequired)) || state.directFinalReads >= 1 {
-			return snapshot{}, err
+	if state.directFinal {
+		state.directFinalStep = "capture_check"
+		if state.directFinalRoute == "pid_paste" {
+			err = pinPasteEditor(api, &state)
 		}
-		triggerAXCode := DeliveryDiagnostics(err).AXCode
-		updated, refetchErr := rebindDirectFinalSnapshot(api, state, "", state.axTimeout, triggerAXCode)
-		if refetchErr != nil {
-			return snapshot{}, &directFinalFocusReadError{cause: refetchErr, refetches: 1, axCode: triggerAXCode}
+		if err != nil {
+			err = retryPasteResponder(api, &state, "", err)
+		} else {
+			err = directFinalConfirmOrRefetch(api, &state, "")
 		}
-		releaseCFReferences(api, state.window, state.marker, state.editableRoot, state.directFinalRoot, state.selection, state.element)
-		state, element, selection = updated, updated.element, updated.selection
+		element, selection = state.element, state.selection
+	} else {
+		err = confirmSnapshot(api, state)
+	}
+	if err != nil {
+		return snapshot{}, err
 	}
 	releaseElement = false
 	releaseEditableRoot = false
@@ -513,9 +522,6 @@ func retryDirectFinalCaptureOperation(api *nativeAPI, state *snapshot, element *
 		return &directFinalFocusReadError{cause: context.DeadlineExceeded, axCode: triggerCode}
 	}
 	anchor := directFinalAnchor{processID: state.processID, processStart: state.processStart, window: state.window}
-	if err := confirmDirectFinalAnchor(api, anchor, remaining); err != nil {
-		return &directFinalFocusReadError{cause: err, axCode: triggerCode}
-	}
 	fresh, pid, err := focusedElementWithTimeout(api, state.processID, remaining)
 	if err != nil {
 		return &directFinalFocusReadError{cause: err, refetches: 1, axCode: triggerCode}
@@ -530,9 +536,6 @@ func retryDirectFinalCaptureOperation(api *nativeAPI, state *snapshot, element *
 		return &directFinalFocusReadError{cause: ErrFocusedElementChanged, refetches: 1, axCode: triggerCode}
 	}
 	if err := api.secureState(fresh); err != nil {
-		return &directFinalFocusReadError{cause: err, refetches: 1, axCode: triggerCode}
-	}
-	if err := confirmDirectFinalAnchor(api, anchor, remaining); err != nil {
 		return &directFinalFocusReadError{cause: err, refetches: 1, axCode: triggerCode}
 	}
 	old := *element
@@ -601,6 +604,17 @@ func directFinalFocusedWindow(api *nativeAPI, pid int32, timeout time.Duration) 
 		}
 		return 0, ErrTargetChanged
 	}
+	role, err := api.requiredAttribute(window, "AXRole")
+	if err != nil {
+		api.cfRelease(window)
+		return 0, err
+	}
+	valid := api.cfGetTypeID(role) == api.cfStringGetTypeID() && api.stringEquals(role, "AXWindow")
+	api.cfRelease(role)
+	if !valid {
+		api.cfRelease(window)
+		return 0, ErrInvalidTarget
+	}
 	if err := api.secureState(window); err != nil {
 		api.cfRelease(window)
 		return 0, err
@@ -642,7 +656,18 @@ func confirmDirectFinalAnchor(api *nativeAPI, expected directFinalAnchor, timeou
 }
 
 func focusedDirectFinalElement(api *nativeAPI, pid int32, timeout time.Duration) (uintptr, int32, int, int32, error) {
+	if err := checkDirectFinalBudget(api); err != nil {
+		return 0, 0, 0, 0, err
+	}
+	timeout = min(timeout, time.Until(api.directDeadline))
+	// Reserve part of the original lease for a single CannotComplete retry.
+	// The bridge reapplies timeouts per attribute, including the app root.
+	api.directFocusLimit = timeout / 2
 	return focusedDirectFinalElementWith(timeout, func(remaining time.Duration) (uintptr, int32, error) {
+		if err := checkDirectFinalBudget(api); err != nil {
+			return 0, 0, err
+		}
+		defer func() { api.directFocusLimit = 0 }()
 		return focusedElementWithTimeout(api, pid, remaining)
 	})
 }
@@ -686,6 +711,9 @@ func directFinalTransport(state snapshot) string {
 }
 
 func directFinalConfirmOrRefetch(api *nativeAPI, state *snapshot, text string) error {
+	if state.directFinal && state.directFinalRoute == "pid_paste" {
+		return confirmPasteResponder(api, state, text)
+	}
 	return directFinalRecoverBeforeSend(api, state, text, confirmSnapshot(api, *state))
 }
 
@@ -694,6 +722,9 @@ func directFinalConfirmOrRefetch(api *nativeAPI, state *snapshot, text string) e
 func directFinalRecoverBeforeSend(api *nativeAPI, state *snapshot, text string, err error) error {
 	if err == nil || !state.directFinal || state.directFinalReads >= 1 || (!directFinalRefetchableAXError(err) && !errors.Is(err, errDirectFinalRebindRequired)) {
 		return err
+	}
+	if budgetErr := checkDirectFinalBudget(api); budgetErr != nil {
+		return &directFinalFocusReadError{cause: budgetErr, axCode: DeliveryDiagnostics(err).AXCode}
 	}
 	trigger := DeliveryDiagnostics(err).AXCode
 	updated, refetchErr := rebindDirectFinalSnapshot(api, *state, text, state.axTimeout, trigger)
@@ -848,12 +879,12 @@ func rebindDirectFinalSnapshot(api *nativeAPI, expected snapshot, text string, t
 
 func adoptDirectFinalSnapshot(api *nativeAPI, state *snapshot, updated snapshot) {
 	owner := state.directFinalLive
+	old := *state
 	if owner != nil {
-		old := *owner
 		updated.directFinalLive = owner
 		*owner = updated
-		releaseCFReferences(api, old.window, old.marker, old.editableRoot, old.directFinalRoot, old.selection, old.element)
 	}
+	releaseCFReferences(api, old.window, old.marker, old.editableRoot, old.directFinalRoot, old.selection, old.element)
 	*state = updated
 }
 
@@ -1099,10 +1130,15 @@ func (systemNative) classifyField(expected snapshot) DictationFieldIdentity {
 
 func (systemNative) insert(state snapshot, text string) (err error) {
 	transport := directFinalTransport(state)
+	state.directFinalStep = "write"
+	var api *nativeAPI
 	defer func() {
+		if state.directFinal {
+			state.recordDirectWrite(api, transport)
+		}
 		err = annotateDirectFinalError(err, state, "post", directFinalOperation(transport), transport)
 	}()
-	api, err := loadNativeAPI()
+	api, err = loadNativeAPI()
 	if err != nil {
 		return err
 	}
@@ -1226,7 +1262,13 @@ func annotateDirectFinalError(err error, state snapshot, stage, operation, trans
 		switch {
 		case errors.Is(err, ErrSecureInput):
 			reason = "secure_input"
-		case errors.Is(err, ErrPermissionDenied):
+		case errors.Is(err, context.DeadlineExceeded):
+			reason = "expired"
+		case errors.Is(err, ErrUnsupportedText):
+			reason = "unsupported_text"
+		case errors.Is(err, ErrClipboardChanged):
+			reason = "clipboard_changed"
+		case errors.Is(err, ErrPermissionDenied), errors.Is(err, ErrPostEventPermissionDenied):
 			reason = "permission"
 		case errors.Is(err, ErrTargetChanged), errors.Is(err, ErrFocusedElementChanged), errors.Is(err, ErrFocusedWindowChanged):
 			reason = "target_changed"
@@ -1235,23 +1277,55 @@ func annotateDirectFinalError(err error, state snapshot, stage, operation, trans
 		case errors.Is(err, ErrNotEditable):
 			reason = "not_editable"
 		default:
-			reason = state.directFinalReason
-			if reason == "" {
-				reason = "lookup_failed"
-			}
+			reason = "lookup_failed"
 		}
 	}
 	if operation == "" {
 		operation = directFinalOperation(transport)
 	}
 	if transport == "" {
-		transport = directFinalTransport(state)
+		transport = "unknown"
 	}
-	refetches := max(inner.FocusRefetches, state.directFinalReads)
-	if inner.AXCode == 0 && state.directFinalAXCode != 0 {
-		err = &directFinalFocusReadError{cause: err, refetches: refetches, axCode: state.directFinalAXCode}
+	d := DeliveryDiagnostic{Stage: stage, Operation: operation, Role: role, FinalTransport: transport, Step: state.directFinalStep,
+		HasRejection: DictationDeliveryStatus(err) == DeliveryBlockedBeforeSend, Sent: state.directFinalSent, Readback: "none",
+		FocusRefetches: max(inner.FocusRefetches, state.directFinalReads), RefetchAdopted: state.directFinalReads > 0,
+		FirstAXCode: state.directFinalAXCode, LastAXCode: inner.AXCode, RefetchSkip: "none"}
+	var retry *directFinalFocusReadError
+	if d.FirstAXCode == 0 && errors.As(err, &retry) {
+		d.FirstAXCode = retry.axCode
 	}
-	return rejectDeliveryDetails(err, stage, operation, role, reason, refetches, transport)
+	if d.FirstAXCode == 0 {
+		d.FirstAXCode = inner.AXCode
+	}
+	if d.LastAXCode == 0 {
+		d.LastAXCode = d.FirstAXCode
+	}
+	d.AXCode = d.LastAXCode
+	d.RemainingMS = time.Until(state.directFinalDeadline).Milliseconds()
+	if d.HasRejection {
+		d.Reason = reason
+		switch {
+		case errors.Is(err, context.DeadlineExceeded) || !state.directFinalDeadline.IsZero() && !time.Now().Before(state.directFinalDeadline):
+			d.RefetchSkip = "expired"
+		case d.Step == "anchor":
+			d.RefetchSkip = "no_anchor"
+		case d.FocusRefetches > 0:
+			d.RefetchSkip = "already_retried"
+		case errors.Is(err, errDirectInputChanged):
+			d.RefetchSkip = "input_changed"
+		default:
+			d.RefetchSkip = "not_transient"
+		}
+	} else if errors.Is(err, ErrSentUnverified) || errors.Is(err, ErrInsertionUnconfirmed) {
+		d.Sent = true
+		d.Readback = "unverified"
+	}
+	if d.Sent {
+		d.RemainingMS = state.directFinalRemaining
+		d.Step = "readback"
+		d.RefetchSkip = "sent"
+	}
+	return &directFinalReceipt{cause: err, detail: d.Sanitized()}
 }
 
 func completeSelectedTextWrite(set, verify func() error) error {
@@ -1307,7 +1381,7 @@ func loadNativeAPI() (*nativeAPI, error) {
 			handles = append(handles, handle)
 		}
 
-		api := &nativeAPI{frameworks: handles}
+		api := &nativeAPI{frameworks: handles, bundleID: bundleIdentifierForProcess}
 		bindings := []struct {
 			library int
 			dst     any
@@ -1505,12 +1579,19 @@ func (api *nativeAPI) requiredAttribute(element uintptr, name string) (uintptr, 
 }
 
 func (api *nativeAPI) secureState(element uintptr) error {
+	return api.checkProtectedPath(element, false)
+}
+
+func (api *nativeAPI) checkProtectedPath(element uintptr, paste bool) error {
 	if secureEventInputEnabled(api) {
 		return ErrSecureInput
 	}
 	node := element
 	for depth := 0; depth < 32; depth++ {
 		protected, err := api.nodeProtection(node)
+		if paste && depth > 0 && err == nil && !protected {
+			err = checkPasteAncestor(api, node)
+		}
 		var parent uintptr
 		if err == nil && !protected {
 			parent, err = api.optionalAttribute(node, "AXParent")
@@ -1742,12 +1823,7 @@ func confirmSnapshot(api *nativeAPI, expected snapshot) error {
 }
 
 func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.Duration) error {
-	if expected.directFinal {
-		anchor := directFinalAnchor{processID: expected.processID, processStart: expected.processStart, window: expected.window}
-		if err := confirmDirectFinalAnchor(api, anchor, timeout); err != nil {
-			return err
-		}
-	} else if expected.processStart != 0 && runningApplicationStart(expected.processID) != expected.processStart {
+	if expected.processStart != 0 && runningApplicationStart(expected.processID) != expected.processStart {
 		return ErrTargetChanged
 	}
 	if expected.verifyAX && time.Since(expected.capturedAt) > finalTargetLifetime {
@@ -1796,22 +1872,15 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 			return ErrTargetChanged
 		}
 	}
-	if expected.window != 0 {
-		if expected.directFinal {
-			anchor := directFinalAnchor{processID: expected.processID, processStart: expected.processStart, window: expected.window}
-			if err := confirmDirectFinalAnchor(api, anchor, timeout); err != nil {
-				return err
-			}
-		} else {
-			window, err := pasteFocusedWindow(api, expected.processID, element, timeout)
-			if err != nil {
-				return err
-			}
-			sameWindow := api.cfEqual(window, expected.window) != 0
-			api.cfRelease(window)
-			if !sameWindow {
-				return ErrFocusedWindowChanged
-			}
+	if expected.window != 0 && !expected.directFinal {
+		window, err := pasteFocusedWindow(api, expected.processID, element, timeout)
+		if err != nil {
+			return err
+		}
+		sameWindow := api.cfEqual(window, expected.window) != 0
+		api.cfRelease(window)
+		if !sameWindow {
+			return ErrFocusedWindowChanged
 		}
 		if err := api.secureState(element); err != nil {
 			return err

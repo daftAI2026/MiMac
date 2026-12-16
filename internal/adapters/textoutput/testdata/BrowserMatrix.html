@@ -85,11 +85,12 @@ async function poll() {
           if (target !== "password" && target !== "opaque") select(element, 2, 5);
         } else if (action === "focus_document") document.activeElement.blur();
         else if (action === "focus") element.focus();
+        else if (action === "same_range") { element.focus(); select(element, 2, 5); }
         else if (action === "selection") select(element, 0, 0);
         else if (action === "redirect") redirectOnInput = true;
         else if (action !== "snapshot") throw new Error("unknown command");
         // Settle DOM/AX focus only, never repeat an output request.
-        if (action !== "snapshot") await sleep(150);
+        if (action !== "snapshot" && action !== "same_range") await sleep(150);
       } catch (failure) { error = String(failure); }
       await fetch("result", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify(state(previous, error))});

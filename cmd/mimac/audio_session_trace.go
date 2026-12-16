@@ -258,7 +258,14 @@ func dictationOutputTraceRecord(at time.Time, pid int, token bridge.SessionToken
 	}
 	line = fmt.Sprintf("%s delivery_status=%s delivery_attempted=%d clipboard_handled=%d delivery_error=%s", line,
 		dictationOutputDeliveryStatusCode(receipt.status), boolNumber(receipt.attempted), boolNumber(receipt.clipboardHandled), errorCode)
-	return line + directFinalTraceFields(receipt.diagnostic)
+	d := receipt.diagnostic
+	if receipt.status != dictation.BlockedBeforeSend && d.HasRejection {
+		d.HasRejection, d.Reason = false, ""
+	}
+	if receipt.status == dictation.SentUnverified && d != (textoutput.DeliveryDiagnostic{}) {
+		d.Sent, d.Readback = true, "unverified"
+	}
+	return line + directFinalTraceFields(d)
 }
 
 func directFinalTraceFields(raw textoutput.DeliveryDiagnostic) string {
@@ -278,7 +285,8 @@ func directFinalTraceFields(raw textoutput.DeliveryDiagnostic) string {
 	} else {
 		fields = fmt.Sprintf(" ax_stage=%s ax_role=%s ax_reason=%s", code(d.Stage), code(d.Role), code(d.Reason))
 	}
-	return fields + fmt.Sprintf(" ax_operation=%s ax_code=%d focus_refetches=%d final_transport=%s", code(d.Operation), d.AXCode, d.FocusRefetches, code(d.FinalTransport))
+	return fields + fmt.Sprintf(" ax_operation=%s ax_code=%d focus_refetches=%d final_transport=%s", code(d.Operation), d.AXCode, d.FocusRefetches, code(d.FinalTransport)) +
+		fmt.Sprintf(" step=%s first_ax_code=%d last_ax_code=%d remaining_ms=%d refetch_attempted=%d refetch_adopted=%d refetch_skip=%s sent=%d readback=%s", code(d.Step), d.FirstAXCode, d.LastAXCode, d.RemainingMS, d.FocusRefetches, boolNumber(d.RefetchAdopted), code(d.RefetchSkip), boolNumber(d.Sent), code(d.Readback))
 }
 
 // Confirmed writes have no error to carry the adapter receipt to settlement.

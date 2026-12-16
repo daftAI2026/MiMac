@@ -120,33 +120,21 @@ func CaptureDirectFinalDeliveryTarget() (*DictationTarget, error) {
 	if err == nil {
 		return target, err
 	}
-	diagnostic := DeliveryDiagnostics(err)
+	// Native capture already recorded the exact step and retry disposition.
+	if DeliveryDiagnostics(err).Step != "" {
+		return nil, err
+	}
 	reason := "lookup_failed"
 	switch {
-	case errors.Is(err, ErrSecureInput):
-		reason = "secure_input"
-	case errors.Is(err, ErrPermissionDenied):
-		reason = "permission"
-	case errors.Is(err, ErrNotEditable):
-		reason = "not_editable"
-	case errors.Is(err, ErrTargetChanged):
-		reason = "target_changed"
 	case errors.Is(err, ErrNoFrontmostApp), errors.Is(err, ErrNoFocusedElement):
 		reason = "no_focus"
+	case errors.Is(err, ErrTargetChanged):
+		reason = "target_changed"
 	}
-	if diagnostic.Reason != "" {
-		reason = diagnostic.Reason
-	}
-	role := diagnostic.Role
-	if role == "" {
-		role = "unknown"
-	}
-	operation := diagnostic.Operation
-	if operation == "" {
-		operation = "capture_focus"
-	}
-	return nil, rejectDeliveryDetails(err, "capture", operation, role, reason,
-		diagnostic.FocusRefetches, diagnostic.FinalTransport)
+	return nil, &directFinalReceipt{cause: err, detail: DeliveryDiagnostic{
+		Stage: "capture", Step: "anchor", Operation: "capture_focus", FinalTransport: "unknown",
+		HasRejection: true, Reason: reason, RefetchSkip: "no_anchor", Readback: "none",
+	}}
 }
 
 func captureFinalDictationTarget(request captureRequest) (*DictationTarget, error) {
