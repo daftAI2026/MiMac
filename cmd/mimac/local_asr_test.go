@@ -88,7 +88,11 @@ func TestLocalASRRouteUsesSharedOwnedFinalCaptureAndDeliversOnePaste(t *testing.
 	}
 	s.historyJobs = newHistoryJobQueue()
 	s.audioPost = func(fn func()) { fn() }
-	s.voiceOverlay.interim.SetEnabled(true)
+	s.preferencesState.value.ShowLiveText = true
+	s.configureVoiceInterim()
+	if s.voiceOverlay.interim.PartialsEnabled() {
+		t.Fatal("offline route requested live text")
+	}
 	const generation = 1
 	token := xiaomiRouteSessionToken(t, generation)
 	history := s.beginHistoryPress(token)

@@ -263,3 +263,33 @@ func TestHistoryManualLongShortKeepsAnchorAndDropsSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryLongModelKeepsActionsTogether(t *testing.T) {
+	const model = "豆包流式语音识别模型 2.0 · 火山引擎"
+	width := windowMinWidth - sidebarWidth - lineWidth - 2*settingsPaneInset
+	entry := historyPanelEntry{ID: "entry", ToolName: model, Text: "正文", RecordingAvailable: true}
+	actions := historyPanelActions{
+		CopyText: func(string) bool { return true }, PlayRecording: func(string) {}, DeleteEntry: func(string) {},
+		Retranscribe: func(string, string, string) {}, ProviderStatus: "正在检查",
+	}
+	for _, busy := range []bool{false, true} {
+		entry.transcribing = busy
+		action := "重新转写"
+		if busy {
+			action = "正在转写…"
+		}
+		for _, size := range []int{-1, 0, 1} {
+			v := ui.NewTester(func(c *ui.Context) {
+				historyEntryCard(c, appAppearance(false, size), nil, actions, entry, busy, false)
+			}, int(width), 240)
+			var prev ui.Rect
+			for _, label := range []string{entry.CreatedAt.Local().Format("2006-01-02 15:04"), model, "复制文字", "播放录音", action, "删除"} {
+				r, ok := v.Find(label)
+				if !ok || r.W <= 0 || r.X < prev.X+prev.W || r.X+r.W > width-settingsRowInset || (prev.W > 0 && (r.Y >= prev.Y+prev.H || prev.Y >= r.Y+r.H)) {
+					t.Fatalf("size %d %q missing or out of line: %+v after %+v", size, label, r, prev)
+				}
+				prev = r
+			}
+		}
+	}
+}

@@ -151,6 +151,8 @@ func TestVoiceDotDrawRendersCustomDimensionsWithoutBorderClipping(t *testing.T) 
 		{name: "min-top-recording", dims: voiceDotDimensions{RecordingWidth: 40, ProcessingWidth: 26, Height: 14}, bottom: false, phase: bridge.PhaseCapturing, wantW: 40},
 		{name: "wide-top-recording", dims: voiceDotDimensions{RecordingWidth: 280, ProcessingWidth: 80, Height: 26}, bottom: false, phase: bridge.PhaseCapturing, wantW: 280},
 		{name: "wide-top-processing", dims: voiceDotDimensions{RecordingWidth: 280, ProcessingWidth: 80, Height: 26}, bottom: false, phase: bridge.PhaseDraining, wantW: 80},
+		{name: "bottom-recording", dims: voiceDotDimensions{RecordingWidth: 129, ProcessingWidth: 87, Height: 30}, bottom: true, phase: bridge.PhaseCapturing, wantW: 129},
+		{name: "bottom-processing", dims: voiceDotDimensions{RecordingWidth: 129, ProcessingWidth: 87, Height: 30}, bottom: true, phase: bridge.PhaseDraining, wantW: 87},
 		{name: "max-bottom-recording", dims: voiceDotDimensions{RecordingWidth: 280, ProcessingWidth: 280, Height: 40}, bottom: true, phase: bridge.PhaseCapturing, wantW: 280},
 	}
 	for idx, tc := range cases {
@@ -506,5 +508,23 @@ func TestVoiceCaptionFadeStopsSubmittingAtDeadline(t *testing.T) {
 	}
 	if caption.hides != 1 || len(caption.updates) != 1 {
 		t.Fatalf("post-fade submissions: %d updates, %d hides", len(caption.updates), caption.hides)
+	}
+}
+
+func TestVoiceCaptionNewPressDuringFade(t *testing.T) {
+	v := testDotView(t)
+	v.visible = true
+	v.caption = &fakeVoiceCaption{}
+	old, next := voiceInterimTestToken(t, 1), voiceInterimTestToken(t, 2)
+	now := time.Now()
+	v.selectToken(old, now)
+	v.presentFinal(old, "old")
+	v.syncCaption(voiceOverlayFrame{ShowLiveText: true}, now)
+	v.selectToken(next, now.Add(time.Millisecond))
+	frame := voiceOverlayFrame{Visible: true, Token: next, ShowLiveText: true, InterimStable: "next"}
+	v.syncCaption(frame, now.Add(time.Millisecond))
+	v.finish(old, true, now.Add(voiceCaptionFade))
+	if v.presentFinal(old, "late") || v.captionToken != next || v.captionPresented.draft.Stable != "next" || !v.captionFadeStarted.IsZero() {
+		t.Fatal("old fade changed next caption")
 	}
 }

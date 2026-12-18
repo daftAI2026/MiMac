@@ -187,14 +187,18 @@ func historyListHeader(c *ui.Context, a appearance, snapshot historyPanelSnapsho
 func historyEntryCard(c *ui.Context, a appearance, window *mygo.Window, actions historyPanelActions, entry historyPanelEntry, busy, playing bool) {
 	settingsGroup(c, a, func() {
 		ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Padding(settingsRowPadding, 0).Children(func() {
-			// Wrap long send actions before they squeeze out the original target.
+			// Reserve the action group first. Only the model name may truncate.
 			ui.Row(c).FillWidth().MinWidth(0).Wrap().Justify(ui.End).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
 				ui.Text(c, entry.CreatedAt.Local().Format("2006-01-02 15:04")).SingleLine().FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 				if entry.ToolName != "" {
-					ui.Text(c, entry.ToolName).SingleLine().Shrink(1).MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+					ui.Text(c, entry.ToolName).SingleLine().Grow(1).Basis(0).MinWidth(4 * a.fonts.caption).Tooltip(entry.ToolName).
+						FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+				} else {
+					ui.Box(c).Grow(1)
 				}
-				ui.Box(c).Grow(1)
-				historyEntryActions(c, a, window, actions, entry, busy, playing)
+				ui.Row(c).Shrink(1).MinWidth(0).Wrap().Justify(ui.End).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
+					historyEntryActions(c, a, window, actions, entry, busy, playing)
+				})
 			})
 			if strings.TrimSpace(entry.Text) != "" {
 				ui.Text(c.Key("history-body-"+strconv.FormatUint(entry.revision, 10)), entry.Text).Selectable().FillWidth().MinWidth(0).FontSize(a.fonts.body)

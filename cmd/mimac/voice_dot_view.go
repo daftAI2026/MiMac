@@ -254,6 +254,10 @@ func (v *voiceDotView) finish(token bridge.SessionToken, failed bool, now time.T
 	v.invalidate()
 }
 
+func (v *voiceDotView) previewShown(token bridge.SessionToken) bool {
+	return v.visible && v.token == token && v.captionToken == token && v.captionErr == nil && v.captionPresented.opacity > 0 && v.captionPresented.draft != (voiceInterimDraft{})
+}
+
 // presentFinal replaces an interim only for the token currently shown by this
 // dot view. A final arriving after a neutral retirement or cancellation cannot
 // resurrect that caption.

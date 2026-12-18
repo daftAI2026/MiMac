@@ -263,11 +263,11 @@ func runDictationCaptureSlot(t *testing.T, hold time.Duration, insertErr error) 
 	s.preferencesState.value.VoicePresentation = voicePresentationDotBar
 	s.preferencesState.value.ShowLiveText = true
 	s.voiceOverlay.mode = voicePresentationDotBar
-	s.configureVoiceInterim()
 	testutil.NoError(t, s.plugins.Enable(voicePresentationPlugin))
 	tool := &voiceTool{id: wetypeVoiceToolID, liveText: voiceToolLiveTextMarkedRange}
 	s.tools = []*voiceTool{tool}
 	s.currentVoiceTool, s.liveAudio.toolID, s.liveAudio.generation = tool.id, tool.id, 1
+	s.configureVoiceInterim()
 
 	open := false
 	target := &captureTestTarget{open: &open, insertErr: insertErr}

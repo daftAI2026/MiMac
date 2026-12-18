@@ -62,22 +62,24 @@ type voiceOverlayView interface {
 }
 
 type voiceOverlayState struct {
-	open          func(func() voiceOverlayFrame, func(error)) (voiceOverlayView, error)
-	view          voiceOverlayView
-	err           error // Optional display failure, never an audio/core failure.
-	meter         voiceSpectrumState
-	mode          voicePresentationMode
-	selectedTool  *voiceTool
-	interim       voiceInterimFeed
-	interimToken  bridge.SessionToken // Main-thread owner for Begin/End; provider calls use the feed mutex.
-	interimToolID string              // Selected tool identity bound to this session's caption draft.
-	captionToken  bridge.SessionToken // One Core session owns the cached drain projection.
-	captionDraft  voiceInterimDraft
-	captionClear  bool
-	captionSealed bool // The release snapshot was captured and draft sources stopped.
-	markedText    *voiceMarkedTextWatch
-	watchMarked   func(context.Context, func(string), func(textoutput.MarkedTextWatchStatus)) // Test seam.
-	voicePrompt   voicePromptPresentation
+	open               func(func() voiceOverlayFrame, func(error)) (voiceOverlayView, error)
+	view               voiceOverlayView
+	err                error // Optional display failure, never an audio/core failure.
+	meter              voiceSpectrumState
+	mode               voicePresentationMode
+	selectedTool       *voiceTool
+	providerToken      bridge.SessionToken
+	providerCapability voiceToolLiveTextCapability
+	interim            voiceInterimFeed
+	interimToken       bridge.SessionToken // Main-thread owner for Begin/End; provider calls use the feed mutex.
+	interimToolID      string              // Selected tool identity bound to this session's caption draft.
+	captionToken       bridge.SessionToken // One Core session owns the cached drain projection.
+	captionDraft       voiceInterimDraft
+	captionClear       bool
+	captionSealed      bool // The release snapshot was captured and draft sources stopped.
+	markedText         *voiceMarkedTextWatch
+	watchMarked        func(context.Context, func(string), func(textoutput.MarkedTextWatchStatus)) // Test seam.
+	voicePrompt        voicePromptPresentation
 }
 
 type voiceMarkedTextWatch struct {
@@ -165,10 +167,27 @@ func (s *shell) stopVoicePresentation() {
 	}
 }
 
+// Subscriptions, frame updates and final receipts must agree even when the
+// global preference stays on across a change of recognizer.
+func (s *shell) voiceLiveTextEnabled(tool *voiceTool) bool {
+	p := &s.preferencesState
+	if s.closing || p.loadFailed || !p.value.ShowLiveText || p.value.voicePresentationForTool(tool) != voicePresentationDotBar {
+		return false
+	}
+	// A provider can change in place while the previous stream drains.
+	if tool != nil && tool.id == openAISpeechToolID && s.coordinator != nil && s.coordinator.core != nil {
+		snap := s.coordinator.core.Snapshot()
+		if snap.HasSession && snap.Session.Token == s.voiceOverlay.providerToken {
+			return s.voiceOverlay.providerCapability == voiceToolLiveTextSupported
+		}
+	}
+	supported, _ := voiceToolLiveTextSetting(tool)
+	return supported
+}
+
 func (s *shell) configureVoiceInterim() {
 	state := &s.voiceOverlay
-	enabled := !s.closing && !s.preferencesState.loadFailed &&
-		s.preferencesState.value.ShowLiveText && s.preferencesState.value.voicePresentationForTool(s.selectedVoiceTool()) == voicePresentationDotBar
+	enabled := s.voiceLiveTextEnabled(s.selectedVoiceTool())
 	state.interim.SetEnabled(enabled)
 	if !enabled {
 		s.endVoiceInterim()
@@ -308,8 +327,8 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		frame.InterimClear = true
 		return frame
 	}
-	frame.ShowLiveText = !s.preferencesState.loadFailed && s.preferencesState.value.ShowLiveText &&
-		s.preferencesState.value.voicePresentationForTool(s.selectedVoiceTool()) == voicePresentationDotBar
+	tool := s.selectedVoiceTool()
+	frame.ShowLiveText = s.voiceLiveTextEnabled(tool)
 	snapshot := s.coordinator.core.Snapshot()
 	if !snapshot.HasSession {
 		if p := s.relayPress; p != nil && p.capture != nil && p.awaitingCommit.Load() &&
@@ -336,7 +355,6 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 	token := snapshot.Session.Token
 	frame.Visible, frame.Token, frame.Label = true, token, phase.label
 	frame.Phase = snapshot.Session.Phase
-	tool := s.selectedVoiceTool()
 	routeMatches := s.liveAudio.toolID == "" || (s.currentVoiceTool == s.liveAudio.toolID && snapshot.Generation == s.liveAudio.generation)
 	if state.mode == voicePresentationDotBar && frame.Phase == bridge.PhaseDraining &&
 		routeMatches && s.liveAudio.toolID != "" && voiceToolUsesNativeMarkedText(tool) &&
@@ -352,6 +370,14 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 	}
 	if frame.ShowLiveText && routeMatches {
 		if snapshot.Session.Phase == bridge.PhaseDraining {
+			if tool.liveText == voiceToolLiveTextNeedsModel {
+				view, ok := state.view.(*voiceDotView)
+				if !ok || !view.previewShown(token) {
+					s.endVoiceInterim()
+					frame.InterimClear = true
+					return frame
+				}
+			}
 			if !state.captionSealed {
 				draft := state.interim.Snapshot(token)
 				cacheVoiceCaptionDraft(state, draft)
@@ -437,7 +463,8 @@ func (s *shell) ensureVoiceOverlayView() bool {
 func (s *shell) syncVoiceOverlay() {
 	if !s.closing {
 		tool := s.selectedVoiceTool()
-		if s.voiceOverlay.selectedTool != tool {
+		// A cloud provider change can update capabilities on the same tool.
+		if s.voiceOverlay.selectedTool != tool || s.voiceOverlay.interim.PartialsEnabled() != s.voiceLiveTextEnabled(tool) {
 			s.updateVoicePresentationSelection(tool)
 			if s.preferencesForm != nil {
 				s.syncPreferencesForm()
@@ -493,10 +520,18 @@ func (s *shell) finishVoiceOverlay(token bridge.SessionToken, failed bool) {
 // finishing the corresponding overlay.
 func (s *shell) presentDictationFinal(token bridge.SessionToken, text string) {
 	state := &s.voiceOverlay
-	if token == (bridge.SessionToken{}) || token.ID() == 0 || text == "" || s.closing || s.preferencesState.loadFailed ||
-		!s.preferencesState.value.ShowLiveText || s.preferencesState.value.voicePresentationForTool(s.selectedVoiceTool()) != voicePresentationDotBar ||
+	tool := s.selectedVoiceTool()
+	if token == (bridge.SessionToken{}) || token.ID() == 0 || text == "" || !s.voiceLiveTextEnabled(tool) ||
 		state.err != nil || !s.voicePresentationActive() {
 		return
+	}
+	// A model-dependent stream may provide only a final. In that case
+	// there is no live preview for the final to replace.
+	if tool.liveText == voiceToolLiveTextNeedsModel {
+		view, ok := state.view.(*voiceDotView)
+		if !ok || !view.previewShown(token) {
+			return
+		}
 	}
 	draft, valid := boundVoiceInterim(text, "")
 	if !valid || draft.Clear || draft.Stable == "" {
@@ -510,7 +545,7 @@ func (s *shell) presentDictationFinal(token bridge.SessionToken, text string) {
 	captureFinal := p != nil && p.capture != nil && p.token == token && p.awaitingCommit.Load() &&
 		(!snapshot.HasSession || (snapshot.Session.Token == token && snapshot.Session.Phase == bridge.PhaseDraining))
 	if !captureFinal && (!snapshot.HasSession || snapshot.Session.Token != token || snapshot.Session.Phase != bridge.PhaseDraining ||
-		voiceToolUsesNativeMarkedText(s.selectedVoiceTool())) {
+		voiceToolUsesNativeMarkedText(tool)) {
 		return
 	}
 	routeMatches := s.liveAudio.toolID == "" ||

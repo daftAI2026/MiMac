@@ -172,6 +172,10 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 	s.clipboardPress = nil
 	prefs := s.preferencesState.value
 	tool := s.selectedVoiceTool()
+	if tool != nil && tool.id == openAISpeechToolID {
+		s.voiceOverlay.providerToken, s.voiceOverlay.providerCapability = token, tool.liveText
+		s.configureVoiceInterim()
+	}
 	native := voiceToolUsesNativeMarkedText(tool) && tool.id == s.liveAudio.toolID && token.Device().Generation() == s.liveAudio.generation
 	captions := s.voiceOverlay.interim.PartialsEnabled()
 	relay := native && watch == nil && s.audioSession != nil

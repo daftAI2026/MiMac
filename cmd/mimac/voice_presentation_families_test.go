@@ -14,7 +14,7 @@ import (
 func newVoicePresentationFamilyTest(t *testing.T, value hostPreferences, dir string) (*shell, *voiceTool, *voiceTool) {
 	t.Helper()
 	inputMethod := &voiceTool{id: "external-input-method", kind: voiceInputMethod, voicePromptBundleID: "test.input-method", active: true, releaseReady: true}
-	provider := &voiceTool{id: "registered-provider", kind: voiceRecognition, directText: true, active: true, releaseReady: true}
+	provider := &voiceTool{id: "registered-provider", kind: voiceRecognition, liveText: voiceToolLiveTextSupported, directText: true, active: true, releaseReady: true}
 	s := &shell{
 		preferencesState: preferencesState{path: filepath.Join(dir, "preferences.json"), value: value},
 		voiceToolsState: voiceToolsState{

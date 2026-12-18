@@ -518,6 +518,7 @@ func TestVoiceOverlayPreferenceOnlyChangesDisplay(t *testing.T) {
 
 func TestLiveTextPreferencePublishesOnlyForTheCurrentDotSession(t *testing.T) {
 	s, _, _, _ := newSessionHostTest(t)
+	s.tools, s.currentVoiceTool = builtInVoiceTools(), appleSpeechToolID
 	s.preferencesState.value = defaultHostPreferences()
 	s.preferencesState.value.VoicePresentation = voicePresentationDotBar
 	s.preferencesState.path = filepath.Join(t.TempDir(), "preferences.json")
@@ -677,6 +678,7 @@ func TestNativeMarkedTextWatchStopsOnPreferenceOrToolChange(t *testing.T) {
 
 func TestVoiceOverlayRetainsDraftThroughDrainingAndPresentsSameTokenFinal(t *testing.T) {
 	s, tasks, _, _ := newSessionHostTest(t)
+	s.tools, s.currentVoiceTool = builtInVoiceTools(), appleSpeechToolID
 	s.preferencesState.value = defaultHostPreferences()
 	s.preferencesState.value.VoicePresentation = voicePresentationDotBar
 	s.preferencesState.value.ShowLiveText = true
@@ -954,6 +956,131 @@ func TestDoubaoRelayKeepsCaptionClearAfterRelease(t *testing.T) {
 		}
 		if !delivered && s.uninsertedDictation != "本轮最终文字" {
 			t.Fatal("uninserted text no longer available to copy")
+		}
+	}
+}
+
+func TestVoiceOverlayNoCaptionsForOfflineOrDisabledTool(t *testing.T) {
+	for _, tc := range []struct {
+		name, id string
+		enabled  bool
+	}{
+		{"offline", localASRToolID, true},
+		{"offline disabled", localASRToolID, false},
+		{"cloud without streaming", openAISpeechToolID, true},
+		{"streaming disabled", appleSpeechToolID, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, tasks, _, _ := newSessionHostTest(t)
+			s.tools, s.currentVoiceTool = builtInVoiceTools(), tc.id
+			p := defaultHostPreferences()
+			p.VoicePresentation, p.DirectVoicePresentation = voicePresentationFollowTool, voicePresentationDotBar
+			p.ShowLiveText, p.DotAtBottom = tc.enabled, true
+			p.DotRecordingWidth, p.DotProcessingWidth, p.DotHeight = 129, 87, 30
+			s.preferencesState.value = p
+			s.applyVoicePresentationSelection()
+			press := beginHostVoice(t, s)
+			runHostTask(t, tasks)
+			token := s.coordinator.core.Snapshot().Session.Token
+			view := &voiceDotView{visible: true, token: token, newCaption: func() (voiceCaptionView, error) {
+				t.Error("opened a caption panel")
+				return &fakeVoiceCaption{}, nil
+			}}
+			s.voiceOverlay.view = view
+			defer func() { s.voiceOverlay.view = nil }()
+			check := func(phase bridge.Phase) {
+				t.Helper()
+				frame := s.voiceOverlayFrameAt(time.Now())
+				if !frame.Visible || frame.Phase != phase || frame.DismissDot || !frame.DotAtBottom ||
+					frame.DotRecordingWidth != 129 || frame.DotProcessingWidth != 87 || frame.DotHeight != 30 {
+					t.Fatalf("unexpected dot frame: %+v", frame)
+				}
+				if frame.ShowLiveText || s.voiceOverlay.interim.PartialsEnabled() {
+					t.Errorf("captions enabled in %v", phase)
+				}
+				view.syncCaption(frame, time.Now())
+			}
+			check(bridge.PhaseCapturing)
+			testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
+			s.presentDictationFinal(token, "整句定稿")
+			check(bridge.PhaseDraining)
+			if view.captionFinalToken == token || s.voiceOverlay.captionDraft != (voiceInterimDraft{}) || s.preferencesState.value.ShowLiveText != tc.enabled {
+				t.Fatal("final acquired a caption or changed the saved preference")
+			}
+		})
+	}
+}
+
+func TestLiveTextFollowsCloudProviderWithinOneTool(t *testing.T) {
+	s, _, _, _ := newSessionHostTest(t)
+	s.tools, s.currentVoiceTool = builtInVoiceTools(), openAISpeechToolID
+	s.preferencesState.value = defaultHostPreferences()
+	s.preferencesState.value.ShowLiveText = true
+	tool := s.selectedVoiceTool()
+	for _, provider := range []speechProvider{seedProvider, openAIProvider, seedProvider} {
+		tool.setCloudSpeechProvider(provider)
+		s.syncVoiceOverlay()
+		if s.voiceOverlay.interim.PartialsEnabled() != (provider == seedProvider) || !s.preferencesState.value.ShowLiveText {
+			t.Fatalf("provider %q did not restore the correct caption subscription", provider.key)
+		}
+	}
+}
+
+func TestModelDependentFinalRequiresLivePreview(t *testing.T) {
+	for _, preview := range []string{"none", "cached", "shown"} {
+		s, tasks, _, _ := newSessionHostTest(t)
+		tool := &voiceTool{id: "conditional", liveText: voiceToolLiveTextNeedsModel, directText: true}
+		s.tools, s.currentVoiceTool = []*voiceTool{tool}, tool.id
+		s.preferencesState.value = defaultHostPreferences()
+		s.preferencesState.value.ShowLiveText = true
+		s.applyVoicePresentationSelection()
+		press := beginHostVoice(t, s)
+		runHostTask(t, tasks)
+		token := s.voiceOverlayFrameAt(time.Now()).Token
+		view := &voiceDotView{visible: true, token: token, caption: &fakeVoiceCaption{}}
+		s.voiceOverlay.view = view
+		if preview != "none" {
+			s.voiceOverlay.interim.Publish(token, "", "草稿")
+			f := s.voiceOverlayFrameAt(time.Now())
+			if preview == "shown" {
+				view.syncCaption(f, time.Now())
+			}
+		}
+		testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
+		s.presentDictationFinal(token, "定稿")
+		s.voiceOverlay.view = nil
+		if (view.captionFinalToken == token) != (preview == "shown") {
+			t.Fatalf("preview=%v: unexpected final caption owner %v", preview, view.captionFinalToken)
+		}
+	}
+}
+
+func TestLiveTextProviderFrozenAtPress(t *testing.T) {
+	for _, streaming := range []bool{true, false} {
+		s, tasks, _, _ := newSessionHostTest(t)
+		s.tools, s.currentVoiceTool = builtInVoiceTools(), openAISpeechToolID
+		s.preferencesState.value = defaultHostPreferences()
+		s.preferencesState.value.ShowLiveText = true
+		tool := s.selectedVoiceTool()
+		if streaming {
+			tool.setCloudSpeechProvider(seedProvider)
+		}
+		s.applyVoicePresentationSelection()
+		beginHostVoice(t, s)
+		runHostTask(t, tasks)
+		if streaming {
+			tool.setCloudSpeechProvider(openAIProvider)
+		} else {
+			tool.setCloudSpeechProvider(seedProvider)
+		}
+		s.syncVoiceOverlay()
+		if s.voiceOverlayFrameAt(time.Now()).ShowLiveText != streaming || s.voiceOverlay.interim.PartialsEnabled() != streaming {
+			t.Fatalf("provider switch changed active token streaming=%v", streaming)
+		}
+		s.preferencesState.value.ShowLiveText = false
+		s.syncVoiceOverlay()
+		if s.voiceOverlayFrameAt(time.Now()).ShowLiveText || s.voiceOverlay.interim.PartialsEnabled() {
+			t.Fatal("ignored live preference")
 		}
 	}
 }
