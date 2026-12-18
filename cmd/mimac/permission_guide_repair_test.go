@@ -163,7 +163,7 @@ func TestPreOpenPreparationErrorCanBeRetried(t *testing.T) {
 	}
 }
 
-func TestRegistrationNoProofRetriesOncePerUserAction(t *testing.T) {
+func TestRegistrationNoProofRetriesOnExplicitNavigationWithoutBlockingDrag(t *testing.T) {
 	const bundle = "/Applications/MiMac Dev.app"
 	var row permissionGuideRegistration
 	calls := 0
@@ -184,16 +184,12 @@ func TestRegistrationNoProofRetriesOncePerUserAction(t *testing.T) {
 	for range 100 {
 		check(registrationRequest{}, 1)
 	}
-	action := registrationRequest{userAction: true}
-	check(action, 2) // Click after passive no_proof.
-	check(action, 3) // Repeat click.
-	drag := check(action, 4)
-	if check(registrationRequest{userAction: true, dragStart: drag}, 4) != drag {
-		t.Fatal("delivery replaced its completed threshold probe")
+	explicit := registrationRequest{retryNoProof: true}
+	checked := check(explicit, 2) // Explicit button/title click retries passive no_proof off the main thread.
+	if check(registrationRequest{}, 2) != checked {
+		t.Fatal("drag delivery discarded completed no_proof and would block the main thread")
 	}
-	check(registrationRequest{}, 4)
-	check(registrationRequest{userAction: true, dragStart: nil}, 5)  // Direct delivery.
-	check(registrationRequest{userAction: true, dragStart: drag}, 6) // Earlier gesture.
+	check(explicit, 3) // Repeat explicit click can retry again off the main thread.
 }
 
 func TestPreOpenDeadlineLeavesProbeForDragDelivery(t *testing.T) {
@@ -212,8 +208,8 @@ func TestPreOpenDeadlineLeavesProbeForDragDelivery(t *testing.T) {
 			return row.prepare("/Applications/MiMac Dev.app", 7, request, probe)
 		}
 		p := prepare(registrationRequest{})
-		action := registrationRequest{userAction: true}
-		if prepare(action) != p {
+		explicit := registrationRequest{retryNoProof: true}
+		if prepare(explicit) != p {
 			t.Fatal("click started a second probe")
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), permissionGuidePreOpenWait)
@@ -221,17 +217,16 @@ func TestPreOpenDeadlineLeavesProbeForDragDelivery(t *testing.T) {
 		if p.wait(ctx) || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			t.Fatal("slow probe did not time out at pre-open")
 		}
-		drag := prepare(action)
-		delivery := prepare(registrationRequest{userAction: true, dragStart: drag})
-		if drag != p || delivery != p || row.cleared || row.repairing {
+		delivery := prepare(registrationRequest{})
+		if delivery != p || row.cleared || row.repairing {
 			t.Fatal("timeout lost the running probe or started a repair")
 		}
 		close(release)
 		if !delivery.wait(t.Context()) || delivery.err != nil {
 			t.Fatalf("pre-open deadline canceled delivery: %v", delivery.err)
 		}
-		if prepare(action) == p {
-			t.Fatal("inconclusive delivery suppressed the next user action")
+		if prepare(explicit) == p {
+			t.Fatal("inconclusive delivery suppressed the next explicit click")
 		}
 		<-row.preparation.done
 	})
@@ -240,7 +235,7 @@ func TestPreOpenDeadlineLeavesProbeForDragDelivery(t *testing.T) {
 func TestRegistrationDoesNotRepeatAnActiveOrSuccessfulReset(t *testing.T) {
 	probe := func(context.Context) (*permissionguide.DragRegistrationProof, error) { return nil, nil }
 	for _, row := range []permissionGuideRegistration{{repairing: true}, {cleared: true}} {
-		for _, request := range []registrationRequest{{}, {userAction: true}, {userAction: true, dragStart: &permissionGuideDragRegistrationPreparation{}}} {
+		for _, request := range []registrationRequest{{}, {retryNoProof: true}} {
 			if row.prepare("/Applications/MiMac Dev.app", 7, request, probe) != nil || row.preparation != nil {
 				t.Fatal("active or cleared row started another probe")
 			}

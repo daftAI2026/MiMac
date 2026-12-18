@@ -106,24 +106,20 @@ func startDragRegistrationPreparation(bundle string, generation uint64, prepare 
 	return p
 }
 
-// A user action needs fresh evidence. Delivery continues the same gesture,
-// even if its threshold probe finished before the Settings check returned.
+// Explicit navigation actions wait off the main thread and may retry a
+// completed no_proof. Passive checks and synchronous drag delivery reuse it
+// so a clean install never blocks AppKit's drag start.
 type registrationRequest struct {
-	userAction bool
-	dragStart  *permissionGuideDragRegistrationPreparation
+	retryNoProof bool
 }
 
 func (p *permissionGuideDragRegistrationPreparation) reusable(now time.Time, generation uint64, bundle string, request registrationRequest) bool {
 	if p == nil || p.generation != generation || p.bundle != bundle {
 		return false
 	}
-	if p == request.dragStart {
-		return true
-	}
 	select {
 	case <-p.done:
-		// Only passive checks can reuse a completed, inconclusive probe.
-		return p.err == nil && (p.proof.Valid(now) || (p.proof == nil && !request.userAction))
+		return p.err == nil && (p.proof.Valid(now) || (p.proof == nil && !request.retryNoProof))
 	default:
 		return true
 	}
@@ -235,7 +231,7 @@ func (s *shell) openPermissionGuideSettingsExplicit(id permissionGuideID) {
 		return
 	}
 	s.cancelPermissionGuidePreOpen()
-	preparation := s.prepareRegistration(id, registrationRequest{userAction: true})
+	preparation := s.prepareRegistration(id, registrationRequest{retryNoProof: true})
 	if preparation == nil {
 		s.openPermissionGuideSettings(id, true)
 		return
@@ -295,8 +291,8 @@ func (s *shell) openPermissionGuideSettingsExplicit(id permissionGuideID) {
 // Gestures that start with Settings already open still check for a proven old
 // registration before publishing the file. An in-flight pre-open repair owns
 // its proof, so the native drag can proceed without a second reset.
-func (s *shell) repairDragRegistrationBeforeDelivery(id permissionGuideID, dragStart *permissionGuideDragRegistrationPreparation) error {
-	preparation := s.prepareRegistration(id, registrationRequest{userAction: true, dragStart: dragStart})
+func (s *shell) repairDragRegistrationBeforeDelivery(id permissionGuideID) error {
+	preparation := s.prepareRegistration(id, registrationRequest{})
 	status, _ := permissionGuideAccessForID(s.snapshot, id)
 	if preparation == nil {
 		permissionGuideTrace(permissionGuideTracePermissionCheck, id, permissionGuideTraceSkipped, status, permissionGuideUnknown)
