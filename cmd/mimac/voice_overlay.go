@@ -371,16 +371,12 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		s.resetVoiceCaptionState()
 		state.captionToken = token
 	}
+	if frame.ShowLiveText && frame.Phase == bridge.PhaseDraining && tool.liveText == voiceToolLiveTextNeedsModel {
+		view, ok := state.view.(*voiceDotView)
+		frame.ShowLiveText = ok && view.previewShown(token)
+	}
 	if frame.ShowLiveText && routeMatches {
 		if snapshot.Session.Phase == bridge.PhaseDraining {
-			if tool.liveText == voiceToolLiveTextNeedsModel {
-				view, ok := state.view.(*voiceDotView)
-				if !ok || !view.previewShown(token) {
-					s.endVoiceInterim()
-					frame.InterimClear = true
-					return frame
-				}
-			}
 			if !state.captionSealed {
 				draft := state.interim.Snapshot(token)
 				cacheVoiceCaptionDraft(state, draft)

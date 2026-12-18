@@ -1047,6 +1047,10 @@ func TestModelDependentFinalRequiresLivePreview(t *testing.T) {
 			}
 		}
 		testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
+		drain := s.voiceOverlayFrameAt(time.Now())
+		if !drain.Input.HasVoiceInputOwnership || preview != "shown" && (!drain.InterimClear || drain.InterimTentative != "") {
+			t.Fatalf("drain preview %s lost ownership or opened caption", preview)
+		}
 		s.presentDictationFinal(token, "定稿")
 		s.voiceOverlay.view = nil
 		if (view.captionFinalToken == token) != (preview == "shown") {
