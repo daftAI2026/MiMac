@@ -1,3 +1,6 @@
+// [INPUT] Guide icon gestures, current permission row and Settings geometry.
+// [OUTPUT] Native file offer bound to one drag preparation and visual feedback.
+// [POS] MyGo permission guide interaction and motion. Update CLAUDE.md.
 package main
 
 import (
@@ -54,7 +57,7 @@ func (s *shell) permissionGuideAppIcon(c *ui.Context) {
 				previousResumeID = s.resumeID
 				status, _ := permissionGuideAccessForID(s.snapshot, draggedPermission)
 				permissionGuideTrace(permissionGuideTraceDragThreshold, draggedPermission, permissionGuideTraceStarted, status, permissionGuideUnknown)
-				s.prepareDragRegistration(draggedPermission)
+				preparation := s.prepareRegistration(draggedPermission, registrationRequest{userAction: true})
 				return permissionGuideFileOffer(draggedPermission, data, func() error {
 					if s.guideWindow != window || s.generation != generation || s.currentID != draggedPermission ||
 						!permissionGuideAllowsAppDrag(draggedPermission) {
@@ -69,7 +72,7 @@ func (s *shell) permissionGuideAppIcon(c *ui.Context) {
 					}
 					permissionGuideTrace(permissionGuideTraceSettingsCheck, draggedPermission, settingsResult, status, permissionGuideUnknown)
 					if settingsReady {
-						return s.repairDragRegistrationBeforeDelivery(draggedPermission)
+						return s.repairDragRegistrationBeforeDelivery(draggedPermission, preparation)
 					}
 					return nil
 				})

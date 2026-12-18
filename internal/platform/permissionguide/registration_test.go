@@ -1,3 +1,6 @@
+// [INPUT] Synthetic service events and signed app identities.
+// [OUTPUT] Evidence matching, proof reuse and one-time consumption checks.
+// [POS] Platform-independent permission registration tests.
 package permissionguide
 
 import (
@@ -183,6 +186,14 @@ func TestDragRegistrationProofIsOneUseExactAndFresh(t *testing.T) {
 		}
 	}
 	proof := newProof()
+	for _, age := range []time.Duration{0, time.Second, 30*time.Second - time.Nanosecond} {
+		if !proof.Valid(proof.preparedAt.Add(age)) {
+			t.Fatalf("unconsumed proof unavailable after %v", age)
+		}
+	}
+	if proof.Valid(proof.preparedAt.Add(30 * time.Second)) {
+		t.Fatal("expired proof remained reusable")
+	}
 	if !proof.consume(now, bundle, service, RegistrationAccessDenied) {
 		t.Fatal("fresh, matching denial proof was rejected")
 	}

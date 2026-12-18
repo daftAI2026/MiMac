@@ -1,9 +1,13 @@
+// [INPUT] Synthetic probe results, cancellation and guide row state.
+// [OUTPUT] Regression coverage for action retries and per-gesture sharing.
+// [POS] Offline permission repair tests. Update CLAUDE.md.
 package main
 
 import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"mimac.local/mimac/internal/platform/permissionguide"
@@ -127,7 +131,7 @@ func TestDragRegistrationPreparationRunsOffCallerAndCachesNoProof(t *testing.T) 
 	}
 	defer preparation.cancel()
 	<-started
-	if !preparation.reusable(time.Now(), generation, bundle) {
+	if !preparation.reusable(time.Now(), generation, bundle, registrationRequest{}) {
 		t.Fatal("in-flight preflight was not reused")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -137,10 +141,10 @@ func TestDragRegistrationPreparationRunsOffCallerAndCachesNoProof(t *testing.T) 
 	}
 	close(release)
 	<-preparation.done
-	if !preparation.reusable(time.Now().Add(time.Hour), generation, bundle) {
+	if !preparation.reusable(time.Now().Add(time.Hour), generation, bundle, registrationRequest{}) {
 		t.Fatal("completed no_proof was not cached for the guide generation")
 	}
-	if preparation.reusable(time.Now(), generation+1, bundle) || preparation.reusable(time.Now(), generation, "/Other/MiMac Dev.app") {
+	if preparation.reusable(time.Now(), generation+1, bundle, registrationRequest{}) || preparation.reusable(time.Now(), generation, "/Other/MiMac Dev.app", registrationRequest{}) {
 		t.Fatal("cached result crossed generation or bundle identity")
 	}
 	if preparation.proof != nil {
@@ -154,7 +158,92 @@ func TestPreOpenPreparationErrorCanBeRetried(t *testing.T) {
 		return nil, errors.New("failed")
 	})
 	<-preparation.done
-	if preparation.reusable(time.Now(), 7, bundle) {
+	if preparation.reusable(time.Now(), 7, bundle, registrationRequest{}) {
 		t.Fatal("transient preflight error suppressed a future drag preflight")
+	}
+}
+
+func TestRegistrationNoProofRetriesOncePerUserAction(t *testing.T) {
+	const bundle = "/Applications/MiMac Dev.app"
+	var row permissionGuideRegistration
+	calls := 0
+	probe := func(context.Context) (*permissionguide.DragRegistrationProof, error) {
+		calls++
+		return nil, nil
+	}
+	check := func(request registrationRequest, want int) *permissionGuideDragRegistrationPreparation {
+		t.Helper()
+		p := row.prepare(bundle, 7, request, probe)
+		<-p.done
+		if calls != want || row.takeProof(p) != nil {
+			t.Fatalf("got %d probes, want %d and no reset candidate", calls, want)
+		}
+		return p
+	}
+	check(registrationRequest{}, 1)
+	for range 100 {
+		check(registrationRequest{}, 1)
+	}
+	action := registrationRequest{userAction: true}
+	check(action, 2) // Click after passive no_proof.
+	check(action, 3) // Repeat click.
+	drag := check(action, 4)
+	if check(registrationRequest{userAction: true, dragStart: drag}, 4) != drag {
+		t.Fatal("delivery replaced its completed threshold probe")
+	}
+	check(registrationRequest{}, 4)
+	check(registrationRequest{userAction: true, dragStart: nil}, 5)  // Direct delivery.
+	check(registrationRequest{userAction: true, dragStart: drag}, 6) // Earlier gesture.
+}
+
+func TestPreOpenDeadlineLeavesProbeForDragDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var row permissionGuideRegistration
+		release := make(chan struct{})
+		probe := func(ctx context.Context) (*permissionguide.DragRegistrationProof, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-release:
+				return nil, nil
+			}
+		}
+		prepare := func(request registrationRequest) *permissionGuideDragRegistrationPreparation {
+			return row.prepare("/Applications/MiMac Dev.app", 7, request, probe)
+		}
+		p := prepare(registrationRequest{})
+		action := registrationRequest{userAction: true}
+		if prepare(action) != p {
+			t.Fatal("click started a second probe")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), permissionGuidePreOpenWait)
+		defer cancel()
+		if p.wait(ctx) || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			t.Fatal("slow probe did not time out at pre-open")
+		}
+		drag := prepare(action)
+		delivery := prepare(registrationRequest{userAction: true, dragStart: drag})
+		if drag != p || delivery != p || row.cleared || row.repairing {
+			t.Fatal("timeout lost the running probe or started a repair")
+		}
+		close(release)
+		if !delivery.wait(t.Context()) || delivery.err != nil {
+			t.Fatalf("pre-open deadline canceled delivery: %v", delivery.err)
+		}
+		if prepare(action) == p {
+			t.Fatal("inconclusive delivery suppressed the next user action")
+		}
+		<-row.preparation.done
+	})
+}
+
+func TestRegistrationDoesNotRepeatAnActiveOrSuccessfulReset(t *testing.T) {
+	probe := func(context.Context) (*permissionguide.DragRegistrationProof, error) { return nil, nil }
+	for _, row := range []permissionGuideRegistration{{repairing: true}, {cleared: true}} {
+		for _, request := range []registrationRequest{{}, {userAction: true}, {userAction: true, dragStart: &permissionGuideDragRegistrationPreparation{}}} {
+			if row.prepare("/Applications/MiMac Dev.app", 7, request, probe) != nil || row.preparation != nil {
+				t.Fatal("active or cleared row started another probe")
+			}
+		}
 	}
 }

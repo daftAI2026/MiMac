@@ -1,3 +1,6 @@
+// [INPUT] Visible row, bundle identity, user action and fresh registration proof.
+// [OUTPUT] Shared read-only preparation and scoped repair before navigation or file delivery.
+// [POS] Main-thread permission registration ownership. Update CLAUDE.md.
 package main
 
 import (
@@ -30,10 +33,9 @@ type permissionGuideRepairAttempt struct {
 
 // The main thread owns one registration state per row in the current guide.
 type permissionGuideRegistration struct {
-	preparation      *permissionGuideDragRegistrationPreparation
-	preOpenAttempted bool
-	repairing        bool
-	cleared          bool
+	preparation *permissionGuideDragRegistrationPreparation
+	repairing   bool
+	cleared     bool
 }
 
 type permissionGuideDragRegistrationPreparation struct {
@@ -104,13 +106,24 @@ func startDragRegistrationPreparation(bundle string, generation uint64, prepare 
 	return p
 }
 
-func (p *permissionGuideDragRegistrationPreparation) reusable(now time.Time, generation uint64, bundle string) bool {
+// A user action needs fresh evidence. Delivery continues the same gesture,
+// even if its threshold probe finished before the Settings check returned.
+type registrationRequest struct {
+	userAction bool
+	dragStart  *permissionGuideDragRegistrationPreparation
+}
+
+func (p *permissionGuideDragRegistrationPreparation) reusable(now time.Time, generation uint64, bundle string, request registrationRequest) bool {
 	if p == nil || p.generation != generation || p.bundle != bundle {
 		return false
 	}
+	if p == request.dragStart {
+		return true
+	}
 	select {
 	case <-p.done:
-		return p.err == nil && (p.proof == nil || p.proof.Valid(now))
+		// Only passive checks can reuse a completed, inconclusive probe.
+		return p.err == nil && (p.proof.Valid(now) || (p.proof == nil && !request.userAction))
 	default:
 		return true
 	}
@@ -161,7 +174,11 @@ func (s *shell) canPrepareDragRegistration(id permissionGuideID) bool {
 }
 
 // Preflight captures identity and live TCC evidence without writing permissions.
-func (s *shell) prepareDragRegistration(id permissionGuideID) *permissionGuideRegistration {
+func (s *shell) prepareDragRegistration(id permissionGuideID) {
+	s.prepareRegistration(id, registrationRequest{})
+}
+
+func (s *shell) prepareRegistration(id permissionGuideID, request registrationRequest) *permissionGuideDragRegistrationPreparation {
 	service, supported := permissionGuideRegistrationService(id)
 	if !supported || !s.canPrepareDragRegistration(id) {
 		return nil
@@ -175,13 +192,7 @@ func (s *shell) prepareDragRegistration(id permissionGuideID) *permissionGuideRe
 		s.registrations[id] = row
 	}
 	bundle := s.snapshot.appBundlePath
-	if row.cleared || row.repairing || row.preparation.reusable(time.Now(), s.generation, bundle) {
-		return row
-	}
-	if row.preparation != nil {
-		row.preparation.discard()
-	}
-	row.preparation = startDragRegistrationPreparation(bundle, s.generation, func(ctx context.Context) (*permissionguide.DragRegistrationProof, error) {
+	return row.prepare(bundle, s.generation, request, func(ctx context.Context) (*permissionguide.DragRegistrationProof, error) {
 		proof, err := permissionguide.PrepareDragRegistration(ctx, bundle, service)
 		result := permissionGuideTraceNoProof
 		if err != nil {
@@ -193,7 +204,20 @@ func (s *shell) prepareDragRegistration(id permissionGuideID) *permissionGuideRe
 		permissionGuideTrace(permissionGuideTracePreflight, id, result, permissionGuideUnknown, permissionGuideUnknown)
 		return proof, err
 	})
-	return row
+}
+
+func (row *permissionGuideRegistration) prepare(bundle string, generation uint64, request registrationRequest, probe func(context.Context) (*permissionguide.DragRegistrationProof, error)) *permissionGuideDragRegistrationPreparation {
+	if row.cleared || row.repairing {
+		return nil
+	}
+	if row.preparation.reusable(time.Now(), generation, bundle, request) {
+		return row.preparation
+	}
+	if row.preparation != nil {
+		row.preparation.discard()
+	}
+	row.preparation = startDragRegistrationPreparation(bundle, generation, probe)
+	return row.preparation
 }
 
 func (row *permissionGuideRegistration) takeProof(p *permissionGuideDragRegistrationPreparation) *permissionguide.DragRegistrationProof {
@@ -211,27 +235,12 @@ func (s *shell) openPermissionGuideSettingsExplicit(id permissionGuideID) {
 		return
 	}
 	s.cancelPermissionGuidePreOpen()
+	preparation := s.prepareRegistration(id, registrationRequest{userAction: true})
+	if preparation == nil {
+		s.openPermissionGuideSettings(id, true)
+		return
+	}
 	row := s.registrations[id]
-	if row != nil && (row.cleared || row.repairing || row.preOpenAttempted) {
-		s.openPermissionGuideSettings(id, true)
-		return
-	}
-	if row != nil && row.preparation != nil {
-		select {
-		case <-row.preparation.done:
-			if row.preparation.err != nil {
-				s.openPermissionGuideSettings(id, true)
-				return
-			}
-		default:
-		}
-	}
-	row = s.prepareDragRegistration(id)
-	if row == nil {
-		s.openPermissionGuideSettings(id, true)
-		return
-	}
-	preparation := row.preparation
 	select {
 	case <-preparation.done:
 		if preparation.err != nil || !preparation.proof.Valid(time.Now()) {
@@ -271,7 +280,7 @@ func (s *shell) openPermissionGuideSettingsExplicit(id permissionGuideID) {
 				open()
 				return
 			}
-			row.preOpenAttempted, row.repairing = true, true
+			row.repairing = true
 			go func() {
 				reset, _ := repairPermissionRegistration(ctx, id, proof)
 				mygo.RunOnMain(func() {
@@ -286,29 +295,27 @@ func (s *shell) openPermissionGuideSettingsExplicit(id permissionGuideID) {
 // Gestures that start with Settings already open still check for a proven old
 // registration before publishing the file. An in-flight pre-open repair owns
 // its proof, so the native drag can proceed without a second reset.
-func (s *shell) repairDragRegistrationBeforeDelivery(id permissionGuideID) error {
-	row := s.registrations[id]
+func (s *shell) repairDragRegistrationBeforeDelivery(id permissionGuideID, dragStart *permissionGuideDragRegistrationPreparation) error {
+	preparation := s.prepareRegistration(id, registrationRequest{userAction: true, dragStart: dragStart})
 	status, _ := permissionGuideAccessForID(s.snapshot, id)
-	if row == nil || row.cleared || row.repairing || !s.canPrepareDragRegistration(id) {
+	if preparation == nil {
 		permissionGuideTrace(permissionGuideTracePermissionCheck, id, permissionGuideTraceSkipped, status, permissionGuideUnknown)
 		return nil
 	}
-	preparation := row.preparation
 	if pending := s.preOpen; pending != nil && pending.id == id {
 		// Settings is already ready for this gesture, so it owns delivery.
 		s.cancelPermissionGuidePreOpen()
 	}
-	if preparation != nil && preparation.bundle == s.snapshot.appBundlePath && preparation.generation == s.generation {
-		<-preparation.done
-		if proof := row.takeProof(preparation); proof != nil {
-			reset, err := repairPermissionRegistration(context.Background(), id, proof)
-			row.cleared = reset
-			if err != nil {
-				s.repairAttempt = &permissionGuideRepairAttempt{id: id, failed: true}
-				s.guideWindow.Invalidate()
-			}
-			return err
+	<-preparation.done
+	row := s.registrations[id]
+	if proof := row.takeProof(preparation); proof != nil {
+		reset, err := repairPermissionRegistration(context.Background(), id, proof)
+		row.cleared = reset
+		if err != nil {
+			s.repairAttempt = &permissionGuideRepairAttempt{id: id, failed: true}
+			s.guideWindow.Invalidate()
 		}
+		return err
 	}
 	permissionGuideTrace(permissionGuideTracePermissionCheck, id, permissionGuideTraceUnavailable, status, permissionGuideUnknown)
 	return nil
