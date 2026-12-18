@@ -66,15 +66,12 @@ flowchart TD
     pluginPage --> pluginCards["settingsColumns 两栏等高原子卡片"]
     pluginCards --> pluginModal["配置 / 详情打开 Magpie 居中 Modal；只编辑单项参数"]
     menuPermissions["菜单：系统权限"] --> permissionGuide
-    generalPermissions -->|全部已授权或首缺项为蓝牙| permissionGuide
-    generalPermissions -->|首缺项为输入监控或辅助功能| directPlacement{"已有可见的系统设置窗口？"}
-    directPlacement -->|有且对应权限仍缺：首帧直接贴靠| permissionGuide
-    directPlacement -->|无：独立小卡靠右| permissionGuide
-    permissionGuide -.-> nativeWindow["MyGo 创建可点击和拖动的小卡，小卡不取得键盘"]
-    permissionGuide --> existingSettings{"系统设置已经运行？"}
-    existingSettings -->|首启首次打开且有现成设置窗口| nativeSidecar["小卡从右半侧出现；从首启让位给已有设置，沿用当前页；窗口可见后贴靠，同顶、间距16pt"]
-    existingSettings -->|显式权限入口或续接，且有缺失列表权限| settings
-    existingSettings -->|否：独立小卡靠右，等待用户打开设置| stable
+    generalPermissions -->|管理权限| permissionGuide
+    permissionGuide -.-> nativeWindow["MyGo 在首帧前为可路由的可见设置窗口留出位置，小卡不取得键盘"]
+    permissionGuide --> existingSettings{"系统设置已运行且有可路由的列表权限？"}
+    existingSettings -->|首启授权或通用管理权限| explicitOpen
+    existingSettings -->|系统重开恢复或菜单概览，仅导航| settings
+    existingSettings -->|否或指定蓝牙| standalone["独立显示小卡，等待行内操作，不跟随也不显示飞标"]
     permissionGuide --> inspect["按权限类别只读查询：分别读取输入监控、AX辅助功能和蓝牙"]
     inspect --> missing{"所需能力仍缺权限？"}
     missing -->|是| grantAction["用户显式点击授权"]
@@ -85,7 +82,8 @@ flowchart TD
     stable --> follow["拖动时直接跟随，松开后位置调整使用250ms ease-out；手动移开面板则停止跟随"]
     follow --> illustration["位置稳定且鼠标松开后显示96pt来源图标槽中的半透明图标与原生抓手，沿二次曲线指向设置列表，3.65秒循环；拖动及减少动态效果时隐藏"]
     illustration --> drag["真实拖动交给系统；开始拖动后停止示意"]
-    drag --> publicationGate{"真实拖动阈值时对应设置页可见，且本代未清理成功？"}
+    drag --> dragProbe["新拖放重查无凭据结果，文件交付复用本次探针"]
+    dragProbe --> publicationGate{"真实拖动阈值时对应设置页可见，且本代未清理成功？"}
     publicationGate -->|是，且本项有有效凭据| resetReceipt{"发布文件 URL 前兜底重置本项旧登记"}
     resetReceipt -->|失败| repairError["显示本项失败提示，停止此次文件交付"]
     resetReceipt -->|成功| publishFile["向系统提供当前 App 的文件 URL"]
@@ -97,13 +95,14 @@ flowchart TD
     endDrop --> guideRefresh["有效拖放后交还键盘焦点，并重查实际授权"]
     missing -->|否| complete["小卡与主卡显示已授权，主卡保留继续按钮"]
     permissionGuide --> staleProof["显示小卡、切换待授权行或悬停图标时后台只读预检；按运行中 App 路径和权限查询"]
-    staleProof --> evidence["新进程读到拒绝，实时 tccd 匹配旧与当前 CDHash；同项变动使凭据失效，同代复用无凭据结果"]
-    evidence -.-> publicationGate
-    evidence -.-> explicitOpen
-    explicitOpen{"本代尚未尝试且 1.5 秒内取得本项凭据？"}
+    staleProof --> registrationEvidence["新进程拒绝且实时 tccd 匹配旧与当前 CDHash。凭据有效期 30 秒，同项变动即失效"]
+    registrationEvidence -.-> dragProbe
+    registrationEvidence -.-> explicitOpen
+    staleProof -.-> passive["同代同项共享进行中的探针，仅被动检查复用无凭据结果"]
+    explicitOpen{"显式操作重查无凭据结果，本代未清理且 1.5 秒内取得本项凭据？"}
     explicitOpen -->|是| preOpenReset["后台定向重置本项，回执或超时后回主线程"]
     preOpenReset --> settings
-    explicitOpen -->|无凭据、出错、超时或已尝试| settings
+    explicitOpen -->|无凭据、出错、超时或已清理| settings
     publishFile --> nativeRebind["系统接收原生文件 URL 并负责登记和确认"]
     nativeRebind --> guideRefresh
     grantAction --> nativeGrant{"首次蓝牙授权？"}

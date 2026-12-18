@@ -1,3 +1,6 @@
+// [INPUT] One-shot permission continuation and current capability snapshot.
+// [OUTPUT] Restore the original surface without authorizing a registration reset.
+// [POS] Permission guide relaunch handling. Update CLAUDE.md.
 package main
 
 import (
@@ -130,10 +133,10 @@ func (s *shell) resumePermissionGuideOnLaunch(continuation permissionGuideContin
 	}
 	if continuation.onboarding {
 		s.onboarding.permissionActionTaken = finishVisit
-		s.showOnboardingPermissionGuideFor(target)
+		s.showOnboardingPermissionGuideFor(target, permissionGuideRelaunch)
 	} else {
 		s.focusWorkspacePage(permissionGuideWorkspacePage(continuation))
-		s.showPermissionGuideFor(target)
+		s.showPermissionGuideFor(target, permissionGuideRelaunch)
 	}
 }
 
@@ -165,6 +168,5 @@ func permissionGuideResumesOnboardingVisit(continuation permissionGuideContinuat
 // the resumed guide is about to route an existing Settings session.
 func permissionGuideResumesWithSettings(continuation permissionGuideContinuation, step onboardingStep, snapshot permissionGuideSnapshot, settingsRunning func() bool) bool {
 	target := permissionGuideResumeTarget(continuation, true, step, snapshot)
-	access, exists := permissionGuideAccessForID(snapshot, target)
-	return snapshot.actionsEnabled && exists && permissionGuideCanRoute(target, access) && settingsRunning()
+	return target != 0 && permissionGuidePresentationTarget(snapshot, target) != 0 && settingsRunning()
 }

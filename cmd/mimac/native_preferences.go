@@ -1,5 +1,5 @@
 // [INPUT] MyGo settings state, permission-guide snapshots, and native callbacks.
-// [OUTPUT] Native preference snapshots, permission routing, and scroll requests.
+// [OUTPUT] Native preference snapshots, explicit permission management, and scroll requests.
 // [POS] MyGo-to-Swift settings bridge; MyGo owns persistence and page navigation. Update CLAUDE.md.
 package main
 
@@ -296,10 +296,7 @@ func (s *shell) syncPreferencesForm() {
 				return
 			}
 			s.onboarding.permissionGuideOpened = false
-			s.showPermissionGuideFor(id)
-			if permissionGuideCanRestore(id, s.snapshot) {
-				s.resumeID = id
-			}
+			s.showPermissionGuideFor(id, permissionGuideAuthorization)
 		},
 		FallbackProvider: func(index int) {
 			if index < 0 || s.cloudSpeechSaving {

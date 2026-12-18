@@ -1,5 +1,5 @@
-// [INPUT] Selected device capabilities, system settings and permission state.
-// [OUTPUT] Permission guide presentation, readback on close and main-thread teardown.
+// [INPUT] Entry intent, selected capabilities, Settings visibility and permission state.
+// [OUTPUT] Shared guide placement and routing, readback on close and main-thread teardown.
 // [POS] MyGo permission guide. Update CLAUDE.md.
 package main
 
@@ -126,14 +126,22 @@ type permissionGuideRow struct {
 	access      permissionGuideAccess
 }
 
+type permissionGuideEntry uint8
+
+const (
+	permissionGuideOverview permissionGuideEntry = iota
+	permissionGuideAuthorization
+	permissionGuideRelaunch
+)
+
 // showPermissionGuide presents the one native permission panel. The
 // snapshot queries active capability owners and read-only OS authorization APIs.
 func (s *shell) showPermissionGuide() {
 	s.onboarding.permissionGuideOpened = false
-	s.showPermissionGuideFor(0)
+	s.showPermissionGuideFor(0, permissionGuideOverview)
 }
 
-func (s *shell) showPermissionGuideFor(preferred permissionGuideID) {
+func (s *shell) showPermissionGuideFor(preferred permissionGuideID, entry permissionGuideEntry) {
 	if s.closing {
 		return
 	}
@@ -145,19 +153,25 @@ func (s *shell) showPermissionGuideFor(preferred permissionGuideID) {
 			s.currentID = preferred
 			s.guideWindow.SetSize(permissionGuideWidth, permissionGuideWindowHeight(s.snapshot))
 			s.positionPermissionGuideForPresentation(s.guideWindow, preferred)
-			s.showPermissionGuideWindow(s.guideWindow, s.generation)
+			s.showPermissionGuideWindow(s.guideWindow, s.generation, entry)
 		} else {
 			s.guideWindow.ShowInactive()
-			if access, exists := permissionGuideAccessForID(s.snapshot, preferred); exists && permissionGuideCanRoute(preferred, access) {
+			if entry == permissionGuideAuthorization {
+				// An earlier page must not drive guidance during the new
+				// pre-open wait, even if the panel was already visible.
+				s.stopPermissionGuideFollowing()
 				s.settingsOpenedFor = 0
+				s.settingsExplicitJoinPending = false
 				s.currentID = preferred
-				if permissionguide.SystemSettingsRunning() {
-					s.openPermissionGuideSettings(preferred, true)
-				}
 			}
+			s.refreshPermissionGuide()
+			if entry != permissionGuideOverview && s.guideWindow != nil && s.guideWindow.IsVisible() {
+				s.presentPermissionGuideSettings(preferred, entry)
+			}
+			s.prepareDragRegistration(s.currentID)
+			return
 		}
 		s.refreshPermissionGuide()
-		s.prepareDragRegistration(s.currentID)
 		return
 	}
 	s.generation++
@@ -229,15 +243,15 @@ func (s *shell) showPermissionGuideFor(preferred permissionGuideID) {
 	// MyGo already created the native window. OnReadyToShow is for web
 	// content and will not present this hidden native panel.
 	s.positionPermissionGuideForPresentation(window, preferred)
-	s.showPermissionGuideWindow(window, generation)
+	s.showPermissionGuideWindow(window, generation, entry)
 }
 
-// A direct General action can already see its destination. Place the hidden
-// guide before showing it so it never covers that Settings window initially.
+// Reserve space beside a visible window before the first frame. Following
+// and drag guidance only start after routing to the selected list page.
 func (s *shell) positionPermissionGuideForPresentation(window *mygo.Window, preferred permissionGuideID) {
 	settings, found := permissionguide.VisibleSystemSettingsWindow(0)
 	onboarding := s.onboarding.permissionGuideOpened && preferred == 0
-	if found && permissionGuideStartsAttached(s.snapshot, preferred, s.onboarding.permissionGuideOpened) {
+	if found && permissionGuidePresentationTarget(s.snapshot, preferred) != 0 {
 		display := permissionGuideSettingsDisplay(settings.Frame)
 		if target, ok := permissionGuideCompanionBounds(settings.Frame, display.WorkArea, window.Bounds()); ok {
 			window.SetPosition(target.X, target.Y)
@@ -259,11 +273,6 @@ func permissionGuideStandaloneX(area, panel mygo.Rectangle) int {
 	return min(area.X+area.Width/2, area.X+area.Width-panel.Width)
 }
 
-func permissionGuideStartsAttached(snapshot permissionGuideSnapshot, preferred permissionGuideID, onboarding bool) bool {
-	access, exists := permissionGuideAccessForID(snapshot, preferred)
-	return snapshot.actionsEnabled && !onboarding && exists && permissionGuideCanRoute(preferred, access)
-}
-
 // closePermissionGuide releases the panel through MyGo's normal window close
 // path so a later explicit request can create a fresh panel.
 func (s *shell) closePermissionGuide() {
@@ -276,7 +285,7 @@ func (s *shell) closePermissionGuide() {
 	s.guideWindow.Close()
 }
 
-func (s *shell) showPermissionGuideWindow(window *mygo.Window, generation uint64) {
+func (s *shell) showPermissionGuideWindow(window *mygo.Window, generation uint64, entry permissionGuideEntry) {
 	if window == nil || window.IsDestroyed() || s.guideWindow != window || s.generation != generation {
 		return
 	}
@@ -284,27 +293,20 @@ func (s *shell) showPermissionGuideWindow(window *mygo.Window, generation uint64
 	if !window.IsVisible() {
 		return
 	}
-	freshOnboarding := s.onboarding.permissionGuideOpened && s.currentID == 0
+	preferred := s.currentID
 	if s.advancePermissionGuide() {
 		window.Invalidate()
 	}
 	s.prepareDragRegistration(s.currentID)
-	// First-use presentation observes an existing window on its current page.
-	// Explicit permission actions and relaunch can navigate to a pending list.
-	if len(s.snapshot.rows) > 0 && s.phase == permissionGuideWaiting && !s.followManual {
-		if freshOnboarding {
-			if permissionguide.SystemSettingsRunning() {
-				if _, exists := permissionguide.SystemSettingsWindowSnapshot(); exists {
-					permissionguide.RevealExistingSystemSettings()
-				}
-				s.schedulePermissionGuideFollowing(window, generation)
-			}
-			return
-		}
-		runPermissionGuidePresentation(s.snapshot, s.currentID, permissionguide.SystemSettingsRunning(),
-			func(id permissionGuideID) { s.openPermissionGuideSettings(id, true) },
-			func() { s.schedulePermissionGuideFollowing(window, generation) })
+	s.presentPermissionGuideSettings(preferred, entry)
+}
+
+func (s *shell) presentPermissionGuideSettings(preferred permissionGuideID, entry permissionGuideEntry) {
+	if s.phase != permissionGuideWaiting || (s.followManual && entry != permissionGuideAuthorization) {
+		return
 	}
+	s.runPermissionGuidePresentation(preferred, entry, permissionguide.SystemSettingsRunning(),
+		s.openPermissionGuideSettingsExplicit, func(id permissionGuideID) { s.openPermissionGuideSettings(id, true) })
 }
 
 func (s *shell) advancePermissionGuide() bool {
@@ -1052,25 +1054,42 @@ func permissionGuideCanRoute(id permissionGuideID, access permissionGuideAccess)
 	return permissionGuideAllowsAppDrag(id) && access != permissionGuideGranted && access != permissionGuideRestricted
 }
 
-func runPermissionGuidePresentation(snapshot permissionGuideSnapshot, preferred permissionGuideID, settingsRunning bool, open func(permissionGuideID), join func()) {
-	if preferred == permissionGuideBluetooth {
-		// Bluetooth has its own explicit request in the companion card.
-		// Opening it from General should not jump to another permissions list.
+// Placement and navigation must agree even before the first-use guide has
+// selected a row. Bluetooth always waits for its own explicit action.
+func permissionGuidePresentationTarget(snapshot permissionGuideSnapshot, preferred permissionGuideID) permissionGuideID {
+	if !snapshot.actionsEnabled || preferred == permissionGuideBluetooth {
+		return 0
+	}
+	if access, exists := permissionGuideAccessForID(snapshot, preferred); exists && permissionGuideCanRoute(preferred, access) {
+		return preferred
+	}
+	for _, row := range snapshot.rows {
+		if permissionGuideCanRoute(row.id, row.access) {
+			return row.id
+		}
+	}
+	return 0
+}
+
+func (s *permissionGuideState) runPermissionGuidePresentation(preferred permissionGuideID, entry permissionGuideEntry, settingsRunning bool, explicit, open func(permissionGuideID)) {
+	id := permissionGuidePresentationTarget(s.snapshot, preferred)
+	if id == 0 {
 		return
 	}
-	if settingsRunning && snapshot.actionsEnabled {
-		if access, exists := permissionGuideAccessForID(snapshot, preferred); exists && permissionGuideCanRoute(preferred, access) {
-			open(preferred)
-			return
-		}
-		for _, row := range snapshot.rows {
-			if permissionGuideCanRoute(row.id, row.access) {
-				open(row.id)
-				return
-			}
-		}
+	// General can select a list even when Settings is closed. First use
+	// records its target only when routing or when the user acts on a row.
+	if entry == permissionGuideAuthorization && (settingsRunning || preferred != 0) {
+		s.resumeID = id
 	}
-	join()
+	if !settingsRunning {
+		return
+	}
+	s.currentID = id
+	if entry == permissionGuideAuthorization {
+		explicit(id)
+		return
+	}
+	open(id)
 }
 
 type permissionGuideGrantedStyle struct {

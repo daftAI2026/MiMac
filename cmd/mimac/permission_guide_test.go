@@ -1,3 +1,6 @@
+// [INPUT] Synthetic permission snapshots, entry intent and window geometry.
+// [OUTPUT] Offline checks for first use, General, relaunch and explicit reattachment.
+// [POS] Permission guide presentation tests. Update CLAUDE.md.
 package main
 
 import (
@@ -390,32 +393,52 @@ func TestPermissionGuideListPermissionsOpenSettingsWithoutAnExtraPrompt(t *testi
 }
 
 func TestPermissionGuidePresentationOnlyRoutesAnExistingSettingsApp(t *testing.T) {
+	input := permissionGuideRow{id: permissionGuideInput, access: permissionGuideDenied}
+	control := permissionGuideRow{id: permissionGuidePostEvent, access: permissionGuideNotGranted}
+	bluetooth := permissionGuideRow{id: permissionGuideBluetooth, access: permissionGuideNotDetermined}
+	grantedInput := permissionGuideRow{id: permissionGuideInput, access: permissionGuideGranted}
+	grantedControl := permissionGuideRow{id: permissionGuidePostEvent, access: permissionGuideGranted}
+	restricted := permissionGuideRow{id: permissionGuideInput, access: permissionGuideRestricted}
+	both := []permissionGuideRow{input, control}
 	for _, test := range []struct {
-		name             string
-		running, enabled bool
-		rows             []permissionGuideRow
-		preferred        permissionGuideID
-		want             permissionGuideID
-		standalone       bool
+		name                                   string
+		entry                                  permissionGuideEntry
+		running                                bool
+		rows                                   []permissionGuideRow
+		preferred                              permissionGuideID
+		wantExplicit, wantOrdinary, wantResume permissionGuideID
 	}{
-		{name: "closed", enabled: true, rows: []permissionGuideRow{{id: permissionGuideInput, access: permissionGuideDenied}}},
-		{name: "existing", running: true, enabled: true, rows: []permissionGuideRow{{id: permissionGuideInput, access: permissionGuideDenied}}, want: permissionGuideInput},
-		{name: "explicit device control", running: true, enabled: true, preferred: permissionGuidePostEvent, rows: []permissionGuideRow{{id: permissionGuideInput, access: permissionGuideDenied}, {id: permissionGuidePostEvent, access: permissionGuideNotGranted}}, want: permissionGuidePostEvent},
-		{name: "skip granted", running: true, enabled: true, rows: []permissionGuideRow{{id: permissionGuideInput, access: permissionGuideGranted}, {id: permissionGuidePostEvent, access: permissionGuideNotGranted}}, want: permissionGuidePostEvent},
-		{name: "explicit Bluetooth keeps the permissions card standalone", running: true, enabled: true, preferred: permissionGuideBluetooth, rows: []permissionGuideRow{{id: permissionGuideInput, access: permissionGuideDenied}, {id: permissionGuideBluetooth, access: permissionGuideNotDetermined}}, standalone: true},
-		{name: "no bluetooth prompt", running: true, enabled: true, rows: []permissionGuideRow{{id: permissionGuideBluetooth, access: permissionGuideNotDetermined}}},
-		{name: "restricted", running: true, enabled: true, rows: []permissionGuideRow{{id: permissionGuideInput, access: permissionGuideRestricted}}},
-		{name: "disabled", running: true, rows: []permissionGuideRow{{id: permissionGuideInput, access: permissionGuideDenied}}},
+		{"first use cold", permissionGuideAuthorization, false, both, 0, 0, 0, 0},
+		{"first use running", permissionGuideAuthorization, true, both, 0, permissionGuideInput, 0, permissionGuideInput},
+		{"first use skip granted", permissionGuideAuthorization, true, []permissionGuideRow{grantedInput, control}, 0, permissionGuidePostEvent, 0, permissionGuidePostEvent},
+		{"first use skip restricted", permissionGuideAuthorization, true, []permissionGuideRow{restricted, control}, 0, permissionGuidePostEvent, 0, permissionGuidePostEvent},
+		{"first use Bluetooth only", permissionGuideAuthorization, true, []permissionGuideRow{grantedInput, grantedControl, bluetooth}, 0, 0, 0, 0},
+		{"restricted", permissionGuideAuthorization, true, []permissionGuideRow{restricted}, 0, 0, 0, 0},
+		{"all granted", permissionGuideAuthorization, true, []permissionGuideRow{grantedInput, grantedControl}, 0, 0, 0, 0},
+		{"General cold", permissionGuideAuthorization, false, both, permissionGuideInput, 0, 0, permissionGuideInput},
+		{"General running", permissionGuideAuthorization, true, both, permissionGuidePostEvent, permissionGuidePostEvent, 0, permissionGuidePostEvent},
+		{"General Bluetooth", permissionGuideAuthorization, true, []permissionGuideRow{input, bluetooth}, permissionGuideBluetooth, 0, 0, 0},
+		{"overview", permissionGuideOverview, true, both, 0, 0, permissionGuideInput, 0},
+		{"relaunch pending", permissionGuideRelaunch, true, both, permissionGuideInput, 0, permissionGuideInput, 0},
+		{"relaunch next list", permissionGuideRelaunch, true, []permissionGuideRow{grantedInput, control}, permissionGuideInput, 0, permissionGuidePostEvent, 0},
+		{"relaunch closed", permissionGuideRelaunch, false, both, permissionGuideInput, 0, 0, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			var opened permissionGuideID
-			joins := 0
-			runPermissionGuidePresentation(permissionGuideSnapshot{actionsEnabled: test.enabled, rows: test.rows}, test.preferred, test.running, func(id permissionGuideID) { opened = id }, func() { joins++ })
-			if opened != test.want {
-				t.Errorf("opened=%v, want%v", opened, test.want)
-			}
-			if shouldJoin := test.want == 0 && !test.standalone; (shouldJoin && joins != 1) || (!shouldJoin && joins != 0) {
-				t.Errorf("duplicate or missing join: %d", joins)
+			s := permissionGuideState{snapshot: permissionGuideSnapshot{actionsEnabled: true, rows: test.rows}}
+			var explicit, ordinary permissionGuideID
+			calls := 0
+			s.runPermissionGuidePresentation(test.preferred, test.entry, test.running, func(id permissionGuideID) {
+				calls++
+				explicit = id
+				if s.resumeID != id {
+					t.Fatal("explicit route did not bind resume target before waiting")
+				}
+			}, func(id permissionGuideID) {
+				calls++
+				ordinary = id
+			})
+			if calls > 1 || explicit != test.wantExplicit || ordinary != test.wantOrdinary || s.resumeID != test.wantResume {
+				t.Fatalf("calls=%d explicit=%v ordinary=%v resume=%v", calls, explicit, ordinary, s.resumeID)
 			}
 		})
 	}
@@ -445,20 +468,23 @@ func TestPermissionGuideAdvancesOnlyAfterObservedGrant(t *testing.T) {
 	check(permissionGuideInput)
 }
 
-func TestPermissionGuideInitialPlacementUsesVisibleDestinationOnlyForGeneralRow(t *testing.T) {
+func TestPermissionGuideInitialPlacementUsesThePendingListDestination(t *testing.T) {
 	snapshot := permissionGuideSnapshot{
 		actionsEnabled: true,
 		rows:           []permissionGuideRow{{id: permissionGuideInput, access: permissionGuideDenied}},
 	}
-	if !permissionGuideStartsAttached(snapshot, permissionGuideInput, false) {
-		t.Fatal("direct General row cannot start next to an existing Settings window")
+	for _, preferred := range []permissionGuideID{0, permissionGuideInput} {
+		if permissionGuidePresentationTarget(snapshot, preferred) != permissionGuideInput {
+			t.Fatal("first use and General must reserve space beside visible Settings")
+		}
 	}
-	if permissionGuideStartsAttached(snapshot, permissionGuideInput, true) ||
-		permissionGuideStartsAttached(snapshot, 0, false) {
-		t.Fatal("first-use or generic entry lost its standalone presentation")
+	snapshot.actionsEnabled = false
+	if permissionGuidePresentationTarget(snapshot, permissionGuideInput) != 0 {
+		t.Fatal("disabled actions reserved a destination")
 	}
+	snapshot.actionsEnabled = true
 	snapshot.rows[0].access = permissionGuideGranted
-	if permissionGuideStartsAttached(snapshot, permissionGuideInput, false) {
+	if permissionGuidePresentationTarget(snapshot, permissionGuideInput) != 0 {
 		t.Fatal("already-granted row unexpectedly attaches a standalone guide")
 	}
 }

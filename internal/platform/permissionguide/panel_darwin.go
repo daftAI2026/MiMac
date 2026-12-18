@@ -1,17 +1,14 @@
 //go:build darwin
 
+// [INPUT] Application activation and the running Settings identity.
+// [OUTPUT] Yield activation before navigation and finish a completed first-use visit.
+// [POS] AppKit permission panel handoff.
 package permissionguide
 
 import "github.com/ebitengine/purego/objc"
 
 // YieldToSystemSettings cooperates with native drag and authentication.
-func YieldToSystemSettings() { handOffToSystemSettings(false) }
-
-// RevealExistingSystemSettings raises the current page once on an explicit
-// first-use visit. It never launches Settings or selects a new page.
-func RevealExistingSystemSettings() { handOffToSystemSettings(true) }
-
-func handOffToSystemSettings(reveal bool) {
+func YieldToSystemSettings() {
 	app := objc.Send[objc.ID](objc.ID(objc.GetClass("NSApplication")), objc.RegisterName("sharedApplication"))
 	if app == 0 || !objc.Send[bool](app, objc.RegisterName("isActive")) {
 		return
@@ -27,9 +24,6 @@ func handOffToSystemSettings(reveal bool) {
 	yield := objc.RegisterName("yieldActivationToApplication:")
 	if objc.Send[bool](app, objc.RegisterName("respondsToSelector:"), yield) {
 		app.Send(yield, target)
-	}
-	if reveal {
-		_ = objc.Send[bool](target, objc.RegisterName("activateWithOptions:"), uintptr(0))
 	}
 }
 

@@ -1,4 +1,4 @@
-// [INPUT] MyGo window events, setup progress and permission readback.
+// [INPUT] MyGo window events, setup progress, permission entry intent and readback.
 // [OUTPUT] First-use steps and workspace handoff through the shared remote permission path.
 // [POS] Host onboarding lifecycle. Update CLAUDE.md.
 package main
@@ -351,15 +351,15 @@ func (s *shell) refreshOnboardingAfterActivation() {
 
 func (s *shell) showOnboardingPermissionGuide() {
 	s.onboarding.permissionActionTaken = true
-	s.showOnboardingPermissionGuideFor(0)
+	s.showOnboardingPermissionGuideFor(0, permissionGuideAuthorization)
 }
 
-func (s *shell) showOnboardingPermissionGuideFor(preferred permissionGuideID) {
+func (s *shell) showOnboardingPermissionGuideFor(preferred permissionGuideID, entry permissionGuideEntry) {
 	if s.onboarding.window == nil || s.onboarding.window.IsDestroyed() {
 		return
 	}
 	s.onboarding.permissionGuideOpened = true
-	s.showPermissionGuideFor(preferred)
+	s.showPermissionGuideFor(preferred, entry)
 }
 
 func (s *onboardingState) completePermissionVisit(previous, next permissionGuideSnapshot) (closeGuide, finishSettingsVisit bool) {

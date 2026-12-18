@@ -228,8 +228,8 @@ func (row *permissionGuideRegistration) takeProof(p *permissionGuideDragRegistra
 	return p.proof
 }
 
-// Only the guide's row actions can clear an old registration before Settings
-// opens. Presentation and relaunch use the ordinary route directly.
+// Explicit permission management and row actions may repair before navigation.
+// An overview or automatic relaunch must use the ordinary route directly.
 func (s *shell) openPermissionGuideSettingsExplicit(id permissionGuideID) {
 	if s.preOpen != nil && s.preOpen.id == id {
 		return
