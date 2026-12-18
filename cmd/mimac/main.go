@@ -195,10 +195,10 @@ func (s *shell) ready(ctx context.Context, show, showSpecified bool, smoke time.
 		}
 		return view, err
 	}
-	s.applyVoicePresentationSelection()
 	s.watchPower()
 	s.loadMappings()
 	s.loadVoiceTools()
+	s.applyVoicePresentationSelection()
 	s.refreshAudioComponent()
 	s.report.AudioBackend = s.effectiveAudioBackend()
 	tray, err := mygo.NewTray(mygo.TrayOptions{ID: "dev.mimac.app.status", Icon: brand.TrayPNG, IconIsTemplate: true, ToolTip: mygo.App.Name()})

@@ -147,6 +147,7 @@ func (v *voiceDotView) revealAfterPaint() {
 		return
 	}
 	v.revealQueued = true
+	log.Printf("voice overlay token=%d paint", v.token.ID())
 	generation, token, bounds := v.panelGeneration, v.token, v.hudBounds
 	// MyGo queues Update on the main loop, after this frame's render.
 	v.window.Update(func() {
@@ -159,6 +160,7 @@ func (v *voiceDotView) revealAfterPaint() {
 		}
 		v.awaitingPaint = false
 		v.window.SetOpacity(1)
+		log.Printf("voice overlay token=%d reveal", v.token.ID())
 	})
 }
 
@@ -449,6 +451,9 @@ func (v *voiceDotView) cancelExit() {
 }
 
 func (v *voiceDotView) hidePanel() {
+	if v.visible {
+		log.Printf("voice overlay token=%d exit", v.token.ID())
+	}
 	v.cancelExit()
 	v.clearCaption()
 	v.visible, v.sessionVisible = false, false

@@ -625,6 +625,7 @@ func (s *shell) setVoiceToolEnabled(tool *voiceTool, enabled bool) error {
 		s.stopVoicePromptPresentation()
 	}
 	s.currentVoiceTool = runtimeCurrent
+	defer s.applyVoicePresentationSelection()
 	if runtimeCurrent != openAISpeechToolID {
 		s.clearOpenAISpeechDraft()
 	}
@@ -687,6 +688,7 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 	}
 	s.stopVoicePromptPresentation()
 	s.toolPreferences, s.currentVoiceTool = next, tool.id
+	defer s.applyVoicePresentationSelection()
 	if tool.id != openAISpeechToolID {
 		s.clearOpenAISpeechDraft()
 	}

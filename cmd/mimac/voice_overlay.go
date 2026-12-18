@@ -62,6 +62,8 @@ type voiceOverlayView interface {
 }
 
 type voiceOverlayState struct {
+	pendingSelection   bool
+	updated            bridge.SessionToken
 	open               func(func() voiceOverlayFrame, func(error)) (voiceOverlayView, error)
 	view               voiceOverlayView
 	err                error // Optional display failure, never an audio/core failure.
@@ -108,6 +110,20 @@ func (s *shell) voicePresentationActive() bool {
 }
 
 func (s *shell) applyVoicePresentationSelection() {
+	if s.closing || s.installQuitPending || s.recordedQuitPending || s.audioQuitPending || s.audioQuitReady || s.voiceOverlay.pendingSelection {
+		return
+	}
+	if s.plugins.AfterLifecycle(func() {
+		s.voiceOverlay.pendingSelection = false
+		s.applyVoicePresentationSelection()
+	}) {
+		s.voiceOverlay.pendingSelection = true
+		return
+	}
+	if err := s.plugins.Failure(voicePresentationPlugin); err != nil {
+		s.recordVoiceOverlayError(err)
+		return
+	}
 	s.updateVoicePresentationSelection(s.selectedVoiceTool())
 	s.renderVoiceOverlay()
 }
@@ -147,7 +163,13 @@ func (s *shell) updateVoicePresentationSelection(tool *voiceTool) {
 		return
 	}
 	if !s.voicePresentationActive() {
-		s.recordVoiceOverlayError(s.plugins.Enable(voicePresentationPlugin))
+		err := s.plugins.Enable(voicePresentationPlugin)
+		code := "ok"
+		if err != nil {
+			code = "failed"
+		}
+		log.Printf("voice overlay mode=%s active=%t enable=%s", mode, s.voicePresentationActive(), code)
+		s.recordVoiceOverlayError(err)
 	} else {
 		s.voiceOverlay.meter.setEnabled(s.voiceOverlay.err == nil && mode == voicePresentationMiMacSphere)
 	}
@@ -158,6 +180,9 @@ func isLocalVoicePresentation(mode voicePresentationMode) bool {
 }
 
 func (s *shell) stopVoicePresentation() {
+	if s.plugins.AfterLifecycle(s.stopVoicePresentation) {
+		return
+	}
 	s.stopVoicePromptPresentation()
 	s.endVoiceInterim()
 	s.voiceOverlay.interim.SetEnabled(false)
@@ -446,6 +471,7 @@ func (s *shell) ensureVoiceOverlayView() bool {
 		if state.open == nil {
 			return false
 		}
+		log.Printf("voice overlay mode=%s open", state.mode)
 		view, err := state.open(func() voiceOverlayFrame { return s.voiceOverlayFrameAt(time.Now()) }, s.failVoiceOverlay)
 		state.view = view // A failing constructor can still own a native handle.
 		if err == nil && view == nil {
@@ -463,8 +489,8 @@ func (s *shell) syncVoiceOverlay() {
 	if !s.closing {
 		tool := s.selectedVoiceTool()
 		// A cloud provider change can update capabilities on the same tool.
-		if s.voiceOverlay.selectedTool != tool || s.voiceOverlay.interim.PartialsEnabled() != s.voiceLiveTextEnabled(tool) {
-			s.updateVoicePresentationSelection(tool)
+		if s.voiceOverlay.interim.PartialsEnabled() != s.voiceLiveTextEnabled(tool) {
+			s.configureVoiceInterim()
 			if s.preferencesForm != nil {
 				s.syncPreferencesForm()
 			}
@@ -496,6 +522,10 @@ func (s *shell) renderVoiceOverlay() {
 	if err := state.view.Update(frame); err != nil {
 		s.failVoiceOverlay(err)
 		return
+	}
+	if state.updated != frame.Token {
+		state.updated = frame.Token
+		log.Printf("voice overlay mode=%s token=%d update", state.mode, frame.Token.ID())
 	}
 	// Keep the target's recognition-window discovery independent from input
 	// delivery, and don't suppress its prompt unless the local surface for
@@ -590,7 +620,7 @@ func (s *shell) recordVoiceOverlayError(err error) {
 		return
 	}
 	if s.voiceOverlay.err == nil {
-		log.Printf("voice overlay unavailable: %v", err)
+		log.Printf("voice overlay mode=%s unavailable", s.voiceOverlay.mode)
 	}
 	s.voiceOverlay.err = err
 	s.voiceOverlay.meter.setEnabled(false)

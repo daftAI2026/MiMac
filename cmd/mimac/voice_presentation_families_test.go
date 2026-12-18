@@ -136,7 +136,7 @@ func TestVoicePresentationFamiliesSurviveRestart(t *testing.T) {
 	restarted, ime, provider := newVoicePresentationFamilyTest(t, reloaded, dir)
 	restarted.toolPreferences = tools
 	restarted.restoreVoiceTools(tools, func(string) error { return nil })
-	restarted.syncVoiceOverlay()
+	restarted.applyVoicePresentationSelection()
 	checkVoicePresentationFamily(t, restarted, voicePresentationMiMacSphere)
 	requireVoicePresentationFamilySelection(t, restarted, ime, voicePresentationFollowTool)
 	requireVoicePresentationFamilySelection(t, restarted, provider, voicePresentationMiMacSphere)

@@ -63,6 +63,7 @@ type Runtime struct {
 	order         []*module // dependency-first, stable relative to manifest order
 	closed        bool
 	busy          bool
+	after         []func()
 	cleanupErrors []error
 }
 
@@ -161,6 +162,28 @@ func (r *Runtime) Failure(id string) error {
 	return m.faultErr
 }
 
+// AfterLifecycle queues work only inside a lifecycle transaction. Callbacks
+// run on the owner thread after rollback and before returning to the host.
+// Close discards pending configuration.
+func (r *Runtime) AfterLifecycle(fn func()) bool {
+	if r == nil || !r.busy {
+		return false
+	}
+	if !r.closed {
+		r.after = append(r.after, fn)
+	}
+	return true
+}
+
+func (r *Runtime) finishLifecycle() {
+	callbacks := r.after
+	r.after = nil
+	r.busy = false
+	for _, fn := range callbacks {
+		fn()
+	}
+}
+
 func (r *Runtime) lookup(id string) (*module, error) {
 	if r.busy {
 		return nil, ErrRuntimeBusy
@@ -187,7 +210,7 @@ func (r *Runtime) Enable(id string) error {
 		return err
 	}
 	r.busy = true
-	defer func() { r.busy = false }()
+	defer r.finishLifecycle()
 
 	// One reverse pass marks each required vertex at most once, even when
 	// many branches share a dependency. Preflight all faults before Start.
@@ -249,7 +272,7 @@ func (r *Runtime) Disable(id string) error {
 		return fmt.Errorf("cannot disable module %q while active module %q depends on it", id, dependent.id)
 	}
 	r.busy = true
-	defer func() { r.busy = false }()
+	defer r.finishLifecycle()
 	return r.stopModule(m, "stop")
 }
 
@@ -261,7 +284,7 @@ func (r *Runtime) Close() error {
 	}
 	if !r.closed {
 		r.busy, r.closed = true, true
-		defer func() { r.busy = false }()
+		defer r.finishLifecycle()
 		r.stopReverse(r.order)
 	}
 	return errors.Join(r.cleanupErrors...)
