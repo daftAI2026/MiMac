@@ -187,8 +187,8 @@ func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 		{name: "early stop without complete source PCM", receiverStopped: true, target: true, incomplete: true},
 		{name: "unclassified receiver failure", receiverUnknown: true, target: true},
 		{name: "no writable focus leaves a copy", receiverStopped: true},
-		{name: "older interrupted result remains available to copy", receiverStopped: true, target: true, newer: true},
-		{name: "older verified missing commit remains available to copy", noCommit: true, target: true, newer: true},
+		{name: "older interrupted result updates history only", receiverStopped: true, target: true, newer: true},
+		{name: "older verified missing commit updates history only", noCommit: true, target: true, newer: true},
 		{name: "older observed native commit does not become a second copy", native: true, target: true, newer: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -276,11 +276,7 @@ func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 			if s.uninsertedDictation != wantCopy {
 				t.Fatalf("copy = %q, want %q", s.uninsertedDictation, wantCopy)
 			}
-			if tc.newer && wantFallback {
-				if got := s.lateDictationResults; !slices.Equal(got, []string{sentence}) {
-					t.Fatalf("the recovered prior result is unavailable: %+v", got)
-				}
-			} else if len(s.lateDictationResults) != 0 {
+			if len(s.lateDictationResults) != 0 {
 				t.Fatalf("unexpected late result: %+v", s.lateDictationResults)
 			}
 			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})

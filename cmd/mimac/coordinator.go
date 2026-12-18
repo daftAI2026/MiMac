@@ -27,6 +27,7 @@ type deviceCoordinator struct {
 	voiceDeferralIdentity func() (deferredAudioRouteIdentity, bool)
 	discardDeferredVoice  func(deferredAudioRouteIdentity)
 	cancelDrainingVoice   func(bridge.SessionToken)
+	voiceAdmitted         func()
 	resolveLocalVoice     func() (bridge.Binding, bool, error)
 	beforeAudioStart      func() error
 	afterVoiceShortcut    func(bridge.SessionToken)
@@ -386,6 +387,9 @@ func (d *deviceCoordinator) deferVoicePress(press bridge.PressToken, plan bridge
 	snapshot := d.core.Snapshot()
 	if !snapshot.HasDeferredVoice || snapshot.DeferredVoice != press {
 		return false
+	}
+	if d.voiceAdmitted != nil {
+		d.voiceAdmitted()
 	}
 	d.deferredVoice = &deferredVoicePress{press: press, plan: plan, identity: identity}
 	if ready {

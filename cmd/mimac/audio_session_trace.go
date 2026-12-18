@@ -129,6 +129,7 @@ const (
 	dictationOutputTraceSentUnverified
 	dictationOutputTraceClipboardRestoreFailed
 	dictationOutputTraceFailed
+	dictationOutputTraceSuperseded
 )
 
 type dictationOutputTrace struct {
@@ -160,6 +161,8 @@ func dictationOutputTraceForOutcome(outcome dictationDelivery) dictationOutputTr
 
 func dictationOutputTraceResultCode(result dictationOutputTraceResult) string {
 	switch result {
+	case dictationOutputTraceSuperseded:
+		return "superseded"
 	case dictationOutputTraceNoFinal:
 		return "no_final"
 	case dictationOutputTraceNotClaimed:

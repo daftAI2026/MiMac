@@ -41,7 +41,7 @@ func (s *shell) ownedDictationDelivery(r *imeCaptureRelay, capture func() (final
 	return dictation.DeliveryFunc(func(ctx context.Context, req dictation.OwnedText) dictation.DeliveryResult {
 		press := s.relayPress
 		if !req.OwnedByMiMac || !req.AllowFinalFocus || press == nil || press.capture != r ||
-			press.token != req.Token || s.closing || ctx.Err() != nil {
+			press.token != req.Token || !s.desktopAllowed(press) || ctx.Err() != nil {
 			return dictation.DeliveryResult{Status: dictation.BlockedBeforeSend}
 		}
 		origin, ok := req.OriginalTarget.(imeCaptureTarget)
@@ -58,6 +58,9 @@ func (s *shell) ownedDictationDelivery(r *imeCaptureRelay, capture func() (final
 		defer target.Close()
 		if err := origin.CheckFocus(); err != nil {
 			return deliveryResult(false, err)
+		}
+		if !s.desktopAllowed(press) {
+			return deliveryResult(false, context.Canceled)
 		}
 		handled, err := target.InsertFinal(req.Text, s.shouldKeepFinalOnClipboard(press))
 		return deliveryResult(handled, err)

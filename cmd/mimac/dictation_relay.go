@@ -74,7 +74,7 @@ func (s *shell) beginDictationRelay(p *historyPress) {
 		s.stagedIMECapture = nil
 		p.capture, p.relay = r, r
 		r.released = p.released.Load
-		r.current = func() bool { return s.relayPress == p && !s.closing }
+		r.current = func() bool { return s.relayPress == p && s.desktopAllowed(p) }
 		r.recoverySink = s.ownedDictationDelivery(r, captureRecoveryDictationTarget)
 		r.draft = func(confirmed, tentative string) {
 			if !p.released.Load() {
@@ -226,7 +226,7 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 				if p.capture != nil && eligible {
 					p.capture.originalCommit = original
 					p.capture.traceSealed()
-					if original == "" && s.relayPress == p && p.capture.needsRecovery() && strings.TrimSpace(final.text) == "" {
+					if original == "" && s.relayPress == p && s.desktopAllowed(p) && p.capture.needsRecovery() && strings.TrimSpace(final.text) == "" {
 						if fallbackContext == nil || fallbackContext.Err() != nil {
 							s.setHistoryError("输入法接收槽未收到完整定稿，自动备用转写已关闭")
 						} else if attempted {
@@ -240,7 +240,7 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 					traceAudioSession(p.token.Device().Generation(), 0, p.token.ID(), "dictation_relay_transcription", err)
 				}
 				outcome := s.completeAudioRelay(p, final, eligible, receiverStopped)
-				if receiverStopped && outcome == relayEmpty && err != nil {
+				if s.desktopAllowed(p) && receiverStopped && outcome == relayEmpty && err != nil {
 					s.offerInterruptedDictationRetry(p, err)
 				}
 			}
@@ -292,7 +292,7 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 	defer func() {
 		traceDictationRelayDelivery(p.token, outcome, receipt.Delivery, receipt.Diagnostic, receipt.Suffix)
 	}()
-	current := s.relayPress == p
+	current := s.relayPress == p && s.desktopAllowed(p)
 	defer func() {
 		p.awaitingCommit.Store(false)
 		if s.relayPress == p {
@@ -357,6 +357,9 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 		s.publishClaimedDictationFinal(p.token, p, final, current)
 	} else {
 		s.publishClaimedDictationFinal(p.token, p, final, p.toolID != "voice-doubao")
+	}
+	if !s.desktopAllowed(p) {
+		return relaySuperseded
 	}
 	if !current {
 		// An older recovered result has no claim on the active editor or

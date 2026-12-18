@@ -30,6 +30,8 @@ import (
 type historyPress struct {
 	token                 bridge.SessionToken
 	copyOnCaptureFailure  func(string) error
+	host                  *audioSessionHost
+	revoked               atomic.Bool
 	released              atomic.Bool
 	awaitingCommit        atomic.Bool
 	relay                 dictationRelayObserver
@@ -50,6 +52,7 @@ type dictationCommitWatcher func(context.Context, func() bool, func(string), fun
 
 type dictationHistoryState struct {
 	recordedHistoryState
+	desktopPress                        *historyPress
 	relayPress                          *historyPress
 	stagedIMECapture                    *imeCaptureRelay
 	relayTranscriber                    dictationFallbackRecognizer
@@ -168,6 +171,8 @@ func (s *shell) beginHistoryPress(token bridge.SessionToken) *historyPress {
 }
 
 func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch dictationCommitWatcher) *historyPress {
+	s.revokeVoiceDesktop()
+	s.desktopPress = nil
 	s.supersedeDictationRelay()
 	s.stopHistoryObservation()
 	s.clipboardPress = nil
@@ -186,6 +191,8 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 	}
 	press := &historyPress{token: token, start: time.Now(), text: prefs.KeepDictationText, audio: prefs.KeepDictationAudio,
 		textEpoch: s.historyTextEpoch, audioEpoch: s.historyAudioEpoch}
+	press.host = s.audioSession
+	s.desktopPress = press
 	if prefs.CopyDictationToClipboard {
 		s.clipboardPress = press
 		if direct {

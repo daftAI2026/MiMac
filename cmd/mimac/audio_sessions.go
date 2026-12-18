@@ -79,6 +79,7 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 		h.prepareMu.Lock()
 		if val, ok := h.historyPresses.LoadAndDelete(e.Token); ok {
 			p := val.(*historyPress)
+			p.revoked.Store(true)
 			p.retireRelay()
 			if !p.awaitingCommit.Load() {
 				p.middleSession().ObserveCapture(dictation.CaptureSnapshot{Token: e.Token, Kind: dictation.CaptureCanceled})
@@ -291,6 +292,10 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		}
 		host.runtime = runner
 		host.cancel = func() {
+			if s.desktopPress != nil && s.desktopPress.host == host {
+				s.revokeVoiceDesktop()
+				s.desktopPress = nil
+			}
 			if p := s.relayPress; p != nil && p.capture != nil {
 				p.relay.Stop()
 			}
@@ -526,10 +531,11 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 					err = errors.Join(err, s.coordinator.step(bridge.RouteAvailable(false)))
 					s.report.AudioCleanupFailed = true
 				}
-				if errors.Is(completion.Err, hexapi.ErrModelUnavailable) && s.currentVoiceTool == hexStreamToolID {
+				desktop := s.desktopAllowed(history)
+				if desktop && errors.Is(completion.Err, hexapi.ErrModelUnavailable) && s.currentVoiceTool == hexStreamToolID {
 					s.voiceStartBlocked = hexModelUnavailableText
 				}
-				if before.HasSession && before.Session.Token == completionToken && s.currentVoiceTool == host.toolID {
+				if desktop && before.HasSession && before.Session.Token == completionToken && s.currentVoiceTool == host.toolID {
 					var message string
 					switch host.toolID {
 					case openAISpeechToolID:
@@ -549,7 +555,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 					s.report.AudioError = err.Error()
 				}
 				after := s.coordinator.core.Snapshot()
-				if before.HasSession && !after.HasSession {
+				if desktop && before.HasSession && !after.HasSession {
 					token := before.Session.Token
 					switch {
 					case !cancelled && completion.Event == bridge.SourceFailed(token) && (history == nil || history.relay == nil || !history.awaitingCommit.Load()):

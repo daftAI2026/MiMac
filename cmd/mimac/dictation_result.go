@@ -26,6 +26,45 @@ type dictationDeliveryNotice struct {
 	timer   *time.Timer
 }
 
+// Core admission, including deferred admission, ends the previous press's
+// authority even if the new gesture ends before promotion. The original
+// middle session and history epochs remain valid for a queued final.
+func (s *shell) revokeVoiceDesktop() {
+	s.supersedeInterruptedDictation()
+	if p := s.desktopPress; p != nil && !p.revoked.Swap(true) {
+		if s.clipboardPress == p {
+			s.clipboardPress = nil
+		}
+		if n := s.dictationDeliveryNotice; n != nil && n.token == p.token {
+			s.clearDictationDeliveryNotice()
+		}
+		if s.voiceOverlay.captionToken == p.token {
+			s.endVoiceInterim()
+			s.clearVoiceCaptionState()
+		}
+	}
+}
+
+// Called on the host thread. The native writer repeats this check at the
+// clipboard and event boundaries. Losing a route never authorizes a retry.
+func (s *shell) desktopAllowed(p *historyPress) bool {
+	if s.closing {
+		return false
+	}
+	if p == nil {
+		return true
+	}
+	if p.revoked.Load() || s.desktopPress != nil && s.desktopPress != p {
+		return false
+	}
+	if p.host != nil && (s.audioSession != p.host || p.host.connection != nil &&
+		(s.liveAudio.connection != p.host.connection || s.liveAudio.generation != p.token.Device().Generation() || s.liveAudio.retiring || p.toolID != s.currentVoiceTool || s.liveAudio.toolID != p.toolID)) {
+		p.revoked.Store(true)
+		return false
+	}
+	return true
+}
+
 func (s *shell) clearDictationDeliveryNotice() {
 	if notice := s.dictationDeliveryNotice; notice != nil {
 		if notice.timer != nil {
@@ -116,7 +155,7 @@ func (s *shell) publishDictationFinal(token bridge.SessionToken, press *historyP
 
 func (s *shell) publishClaimedDictationFinal(token bridge.SessionToken, press *historyPress, final dictationFinal, showCaption bool) {
 	press.middleSession().PublishFinal(recognitionEvent(token, final), func(event dictation.Event) {
-		if showCaption {
+		if showCaption && s.desktopAllowed(press) {
 			s.presentDictationFinal(event.Token, event.Text)
 		}
 		if press.id == "" || !press.text || !s.preferencesState.value.KeepDictationText || s.historyTextEpoch != press.textEpoch {
@@ -142,7 +181,7 @@ func (s *shell) keepFinalOnClipboard(press *historyPress, text string) {
 }
 
 func (s *shell) shouldKeepFinalOnClipboard(press *historyPress) bool {
-	return press != nil && s.clipboardPress == press && press.released.Load() && s.preferencesState.value.CopyDictationToClipboard
+	return press != nil && s.desktopAllowed(press) && s.clipboardPress == press && press.released.Load() && s.preferencesState.value.CopyDictationToClipboard
 }
 
 func (s *shell) finalTranscriptDelivery(deliver func(bridge.SessionToken, string, bool) (bool, error)) func(bridge.SessionToken, string) (bool, error) {
@@ -186,7 +225,7 @@ func (s *shell) finishDictationOutputWithTrace(
 	result := c.Transcript
 	hasFinal := c.Err == nil && !c.CleanupFailed && result != nil && result.Token == token && strings.TrimSpace(result.Text) != ""
 	if !hasFinal {
-		if notice := s.dictationDeliveryNotice; notice != nil && notice.token == token && errors.Is(c.Err, context.Canceled) {
+		if notice := s.dictationDeliveryNotice; notice != nil && notice.token == token && s.desktopAllowed(history) && errors.Is(c.Err, context.Canceled) {
 			s.clearDictationDeliveryNotice()
 		}
 		if history != nil && history.direct && (c.Err != nil || c.CleanupFailed) {
@@ -213,20 +252,29 @@ func (s *shell) finishDictationOutputWithTrace(
 		recordTrace(dictationOutputTraceNotClaimed, dictation.DeliveryResult{}, false)
 		return dictationNoDelivery, nil
 	}
+	if !s.desktopAllowed(history) {
+		deliver = nil
+	}
+	attempted := false
 	receipt, accepted := middle.Settle(context.Background(), dictation.OwnedText{
 		Token: event.Token, Text: event.Text, OwnedByMiMac: true, AllowFinalFocus: deliver != nil,
 	}, dictation.DeliveryFunc(func(_ context.Context, req dictation.OwnedText) dictation.DeliveryResult {
 		s.publishClaimedDictationFinal(req.Token, history, final, true)
 		s.storeHistoryCompletion(history, c)
-		if deliver == nil {
+		if deliver == nil || !s.desktopAllowed(history) {
 			return dictation.DeliveryResult{Status: dictation.AvailableToCopy}
 		}
+		attempted = true
 		clipboardHandled, err := deliver(req.Token, req.Text)
 		return deliveryResult(clipboardHandled, err)
 	}))
 	if !accepted {
 		discardHistoryRecording(c.Recording)
 		recordTrace(dictationOutputTraceNotClaimed, dictation.DeliveryResult{}, false)
+		return dictationNoDelivery, nil
+	}
+	if !s.desktopAllowed(history) {
+		recordTrace(dictationOutputTraceSuperseded, receipt, attempted)
 		return dictationNoDelivery, nil
 	}
 	if deliver == nil {
@@ -312,6 +360,9 @@ func (s *shell) finishAudioPress(host *audioSessionHost, current bridge.Snapshot
 	if !active && press == nil {
 		discardHistoryRecording(c.Recording)
 		return nil, dictationNoDelivery, nil
+	}
+	if press != nil && !active {
+		press.revoked.Store(true)
 	}
 	if press != nil && press.relay != nil {
 		s.settleAudioRelay(press, c, s.audioPost)

@@ -59,7 +59,7 @@ DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS 
 OPTIONAL_TRACE_FIELDS = OUTPUT_FACTS.keys() | {"end_policy"} | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS | DIAGNOSTIC_FIELDS
 END_POLICIES = {"release_edge", "release_after_drain", "toggle", "audio_only"}
 OUTPUT_TRACE_RESULTS = {
-    "no_final", "not_claimed", "available_to_copy", "inserted", "sent_unverified",
+    "no_final", "not_claimed", "superseded", "available_to_copy", "inserted", "sent_unverified",
     "clipboard_restore_failed", "failed", "unknown",
 }
 OUTPUT_DELIVERY_STATUSES = {

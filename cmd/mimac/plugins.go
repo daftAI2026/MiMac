@@ -71,6 +71,7 @@ func (s *shell) setupPluginsWith(start startHIDMonitor) error {
 	manifests := []pluginrt.Manifest{
 		pluginrt.Manifest{ID: corePlugin, Start: func() (pluginrt.StopFunc, error) {
 			s.coordinator = newDeviceCoordinator()
+			s.coordinator.voiceAdmitted = s.revokeVoiceDesktop
 			return func() error {
 				err := s.coordinator.disconnect()
 				s.report.Core = s.coordinator.report()

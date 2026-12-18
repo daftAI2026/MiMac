@@ -331,7 +331,7 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 	frame.ShowLiveText = s.voiceLiveTextEnabled(tool)
 	snapshot := s.coordinator.core.Snapshot()
 	if !snapshot.HasSession {
-		if p := s.relayPress; p != nil && p.capture != nil && p.awaitingCommit.Load() &&
+		if p := s.relayPress; p != nil && s.desktopAllowed(p) && p.capture != nil && p.awaitingCommit.Load() &&
 			snapshot.Generation == p.token.Device().Generation() && s.voiceOverlay.mode == voicePresentationDotBar {
 			frame.Visible, frame.Token, frame.Phase = true, p.token, bridge.PhaseDraining
 			frame.InterimClear = true
@@ -342,6 +342,9 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		// animation. No session means the host releases its cached draft now.
 		s.resetVoiceCaptionState()
 		frame.InterimClear = true
+		return frame
+	}
+	if p := s.desktopPress; p != nil && p.token == snapshot.Session.Token && !s.desktopAllowed(p) {
 		return frame
 	}
 	phase := presentVoiceSession(snapshot)
@@ -506,6 +509,9 @@ func (s *shell) renderVoiceOverlay() {
 
 // Report an explicit outcome only to renderers that can present it.
 func (s *shell) finishVoiceOverlay(token bridge.SessionToken, failed bool) {
+	if p := s.desktopPress; p != nil && (p.token != token || !s.desktopAllowed(p)) {
+		return
+	}
 	s.finishVoicePromptPresentation(token)
 	if view, ok := s.voiceOverlay.view.(interface {
 		finish(bridge.SessionToken, bool, time.Time)
@@ -519,6 +525,9 @@ func (s *shell) finishVoiceOverlay(token bridge.SessionToken, failed bool) {
 // existing delivery and retention paths. Call this on the UI thread before
 // finishing the corresponding overlay.
 func (s *shell) presentDictationFinal(token bridge.SessionToken, text string) {
+	if p := s.desktopPress; p != nil && (p.token != token || !s.desktopAllowed(p)) {
+		return
+	}
 	state := &s.voiceOverlay
 	tool := s.selectedVoiceTool()
 	if token == (bridge.SessionToken{}) || token.ID() == 0 || text == "" || !s.voiceLiveTextEnabled(tool) ||

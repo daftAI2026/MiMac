@@ -100,18 +100,6 @@ func (s *shell) handleDeviceEvent(event xiaomi.MonitorEvent) {
 			}
 		}
 	}
-	if accepted {
-		for _, edge := range event.Edges {
-			if edge.Kind == devices.EdgeDown && s.coordinator.voiceButton != "" &&
-				edge.Press.PhysicalButtonID() == s.coordinator.voiceButton {
-				// A newer press owns future focus. Keep the older result available
-				// from its menu, but never write it into the newer press's target.
-				s.supersedeInterruptedDictation()
-				s.supersedeDictationRelay()
-				break
-			}
-		}
-	}
 	if err != nil {
 		if accepted && (event.State == xiaomi.MonitorStateConnected || event.State == xiaomi.MonitorStateDisconnected) {
 			s.remoteDeviceEvent(event)

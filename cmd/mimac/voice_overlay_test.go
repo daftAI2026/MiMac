@@ -879,7 +879,7 @@ func TestReleasedIMERelaySettlesWithoutPresentingFinalAfterCoreDrain(t *testing.
 	p.awaitingCommit.Store(true)
 	editor := &readyDictationRelay{native: "已核实的输入法提交"}
 	p.relay = editor
-	s.relayPress = p
+	s.relayPress, s.desktopPress = p, p
 	view.retire(time.Now())
 	testutil.NoError(t, s.coordinator.step(bridge.SourceDrained(token)))
 	if s.coordinator.core.Snapshot().HasSession {
@@ -948,7 +948,7 @@ func TestDoubaoRelayKeepsCaptionClearAfterRelease(t *testing.T) {
 		p.released.Store(true)
 		p.awaitingCommit.Store(true)
 		p.relay = &readyDictationRelay{target: delivered}
-		s.relayPress = p
+		s.relayPress, s.desktopPress = p, p
 		s.completeAudioRelay(p, dictationFinal{text: "本轮最终文字"}, true, true)
 		s.voiceOverlay.view = nil
 		if view.captionFinalToken == token || view.captionDraft != (voiceInterimDraft{}) {

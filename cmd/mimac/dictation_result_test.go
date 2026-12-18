@@ -584,6 +584,12 @@ func TestDirectCaptureRecovery(t *testing.T) {
 			var trace dictationOutputTrace
 			outcome, err := s.finishDictationOutputWithTrace(token, press, c, deliver, func(_ bridge.SessionToken, got dictationOutputTrace) { trace = got })
 			_, _ = s.finishDictationOutputWithTrace(token, press, c, deliver, nil)
+			if tc.superseded {
+				if err != nil || outcome != dictationNoDelivery || trace.result != dictationOutputTraceSuperseded || trace.attempted || copies != 0 || s.dictationDeliveryNotice != nil || s.uninsertedDictation != "" || s.clipboardPress != later {
+					t.Fatal("retired capture changed the next press")
+				}
+				return
+			}
 			if err != nil || outcome != dictationAvailableToCopy || trace.status != dictation.BlockedBeforeSend || trace.errorCode != tc.code ||
 				trace.clipboardHandled || s.uninsertedDictation != sentence || captures != 1 || trace.recoveryCopy != tc.recovery || copies != boolNumber(tc.recovery != "") || s.clipboardPress != later {
 				t.Fatalf("outcome=%v err=%v trace=%+v captures=%d copies=%d retained=%v", outcome, err, trace, captures, copies, s.uninsertedDictation == sentence)
@@ -597,5 +603,48 @@ func TestDirectCaptureRecovery(t *testing.T) {
 				t.Fatal("manual recovery failed")
 			}
 		})
+	}
+}
+
+func TestRevokedAfterSendCannotPublishDesktopFeedbackOrRetry(t *testing.T) {
+	s := &shell{}
+	s.preferencesState.value.CopyDictationToClipboard = true
+	s.clipboardWrite = func(string) error { t.Fatal("second write"); return nil }
+	token := xiaomiRouteSessionToken(t, 1)
+	p := s.beginHistoryPress(token)
+	p.released.Store(true)
+	c := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: "old"}}
+	calls := 0
+	deliver := func(bridge.SessionToken, string) (bool, error) {
+		calls++
+		s.revokeVoiceDesktop()
+		s.uninsertedDictation = "next"
+		return true, textoutput.ErrSentUnverified
+	}
+	var trace dictationOutputTrace
+	s.finishDictationOutputWithTrace(token, p, c, deliver, func(_ bridge.SessionToken, got dictationOutputTrace) { trace = got })
+	s.finishDictationOutput(token, p, c, deliver)
+	if calls != 1 || trace.result != dictationOutputTraceSuperseded || !trace.attempted || trace.status != dictation.SentUnverified || s.uninsertedDictation != "next" || s.dictationDeliveryNotice != nil {
+		t.Fatalf("calls=%d receipt=%+v", calls, trace)
+	}
+}
+
+func TestRevokedVoiceRouteCannotRegainDesktop(t *testing.T) {
+	s := &shell{}
+	s.audioSession = &audioSessionHost{connection: &liveAudioConnection{}}
+	s.tools, s.currentVoiceTool = builtInVoiceTools(), appleSpeechToolID
+	tok := xiaomiRouteSessionToken(t, 1)
+	s.liveAudio.connection, s.liveAudio.toolID, s.liveAudio.generation = s.audioSession.connection, s.currentVoiceTool, tok.Device().Generation()
+	p := s.beginHistoryPress(tok)
+	if !s.desktopAllowed(p) {
+		t.Fatal("current route denied")
+	}
+	s.liveAudio.generation++
+	if s.desktopAllowed(p) {
+		t.Fatal("stale route retained desktop")
+	}
+	s.liveAudio.generation--
+	if s.desktopAllowed(p) {
+		t.Fatal("route restored revoked desktop")
 	}
 }

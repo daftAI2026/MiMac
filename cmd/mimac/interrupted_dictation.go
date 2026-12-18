@@ -249,6 +249,16 @@ func transcribeWithInstalledModel(ctx context.Context, rate int, samples []int16
 func (s *shell) finishInterruptedPress(host *audioSessionHost, state bridge.Snapshot, token bridge.SessionToken,
 	history *historyPress, completion audiosession.Completion, post func(func())) {
 	origin, left := host.interruptedFocus.take(token)
+	if !s.desktopAllowed(history) {
+		if origin != nil {
+			_ = origin.Close()
+		}
+		if pcm := completion.ReceiverPCM; pcm != nil && pcm != s.interruptedRecording {
+			clear(pcm.Samples)
+			pcm.Samples = nil
+		}
+		return
+	}
 	if !s.acceptInterruptedRecording(completion, state) || (history != nil && history.relay != nil) ||
 		completion.CleanupFailed || !errors.Is(completion.Err, errCompatReceiverStopped) {
 		if origin != nil {
@@ -312,13 +322,17 @@ func (s *shell) recoverInterruptedDictationForTool(parent context.Context, toolI
 			traceAudioSession(token.Device().Generation(), 0, token.ID(), "interrupted_fallback_transcription", err)
 			if err != nil {
 				job.closeOrigin()
-				if s.interruptedDictation == job && (job.history == nil || job.history.middleSession().Projection().Confirmed == "") {
+				if !job.superseded && s.desktopAllowed(job.history) && s.interruptedDictation == job && (job.history == nil || job.history.middleSession().Projection().Confirmed == "") {
 					s.prepareInterruptedDictationRetry(job, err)
 					s.invalidateDeviceView()
 				}
 				return
 			}
 			if !s.publishDictationFinal(job.token, job.history, final) {
+				job.closeOrigin()
+				return
+			}
+			if !s.desktopAllowed(job.history) {
 				job.closeOrigin()
 				return
 			}

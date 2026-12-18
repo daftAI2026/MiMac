@@ -47,6 +47,15 @@ func (d *deviceCoordinator) dispatchEffects(
 		d.unexpected++
 		return err
 	}
+	// Revoke the old desktop destination before any new shortcut or panel.
+	if d.voiceAdmitted != nil {
+		for _, effect := range filtered {
+			if _, ok := effect.(bridge.PrepareSourceEffect); ok {
+				d.voiceAdmitted()
+				break
+			}
+		}
+	}
 	d.dispatchSequence(filtered, state, false)
 	if state.routeUnavailable && !state.routeChangeApplied {
 		d.setRouteUnavailable(state)
