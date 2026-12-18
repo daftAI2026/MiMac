@@ -9,7 +9,10 @@ import (
 	"unicode/utf16"
 )
 
-const maxRelayFields = 4
+const (
+	maxRelayFields          = 4
+	axErrorInvalidUIElement = -25202
+)
 
 // relayDocument pairs a bounded editor value with a UTF-16 selection.
 // Marked text is volatile and cannot be treated as an editor commit.
@@ -50,6 +53,7 @@ type relayField struct {
 	confirmed                          bool
 	unattributedEdit                   bool
 	finalOnly, invalidated             bool
+	stableBaseline                     bool
 	draft, commit                      string
 	anchorInput, lastInput, draftInput relayInput
 	inferred                           bool
@@ -65,6 +69,7 @@ type relayTarget struct {
 	gapDocument                          relayDocument
 	gapInput                             relayInput
 	handoffPID                           int32
+	observationPID                       int32
 	handoffReadOnly                      bool // a recovered AX gap cannot establish authority to edit
 	handoffInput                         relayInput
 	frozen                               bool
@@ -101,6 +106,29 @@ func (r *relayTarget) noteGap() {
 	r.gap, r.gapDocument, r.gapInput = last, last.current, last.lastInput
 }
 
+// A delayed first editor or a replacement for a destroyed control may
+// establish a fresh observation. Never carry a document across references,
+// infer absence of an earlier write, or use this to move text.
+func (r *relayTarget) canReanchor(f *relayField) bool {
+	if !r.incomplete || r.observationPID == 0 || r.observesHandoff() || r.gap != nil {
+		return false
+	}
+	owner, ok := f.editor.(interface{ processID() int32 })
+	if !ok || owner.processID() != r.observationPID {
+		return false
+	}
+	scope, ok := f.editor.(relayEditorScope)
+	if !ok {
+		return false
+	}
+	for _, old := range r.fields {
+		if old != f && (!old.invalidated || old.commit != "" || !scope.sameWindow(old.editor)) {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, released, admitFinal bool) {
 	previous := r.lastFocus
 	r.focus = nil
@@ -113,12 +141,23 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 			}
 		}
 		if r.focus == nil {
+			// Check before retiring a reference, even when the oldest
+			// destroyed field is about to leave the bounded set.
+			if r.observationPID != 0 && previous != nil {
+				if scope, ok := previous.editor.(relayEditorScope); !ok || !scope.sameWindow(focus) {
+					r.observationPID = 0
+				}
+			}
 			if !released && len(r.fields) == maxRelayFields {
 				// Reuse capacity only for a destroyed editor with no recorded commit.
 				// It may have received text before disappearing, so never infer
 				// absence of a native write across this gap.
 				for i, field := range r.fields {
 					if field.invalidated && field.commit == "" && !(i == 0 && r.recoverAcrossEditors) {
+						if field == r.lastFocus {
+							r.lastFocus = nil
+							r.observationPID = 0
+						}
 						field.editor.close()
 						r.fields = slices.Delete(r.fields, i, i+1)
 						r.incomplete = true
@@ -141,6 +180,9 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 			}
 		}
 	}
+	if previous != nil && previous != r.focus {
+		previous.stableBaseline = false
+	}
 	if r.focus == nil && r.handoffPID == 0 {
 		r.noteGap()
 	}
@@ -159,9 +201,12 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 			if field == r.focus {
 				r.noteGap()
 			}
-			field.readable = false
+			field.readable, field.stableBaseline = false, false
 			if editor, ok := field.editor.(interface{ invalidated(error) bool }); ok {
 				field.invalidated = editor.invalidated(err)
+				if field.invalidated {
+					r.diagnostic.Invalidated++
+				}
 			}
 			continue
 		}
@@ -176,6 +221,7 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 			r.incomplete = r.incomplete || field != r.gap || doc != r.gapDocument || input != r.gapInput || input != after
 			r.gap = nil
 		}
+		prior, readable := field.current, field.readable
 		field.readable, field.current, field.lastInput = true, doc, after
 		if focused {
 			r.lastFocus = field
@@ -206,12 +252,21 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 		// An exact anchored marked span provides evidence even after focus
 		// moves. Inference from AXValue alone needs uninterrupted focus and
 		// matching hardware input counters bracketing the observation.
-		direct := !r.frozen && !r.incomplete && r.gap == nil && focused &&
+		continuous := !r.frozen && r.gap == nil && focused &&
 			previous == field && stableInput && input.known && input == field.anchorInput && !field.unattributedEdit
+		if !released {
+			field.stableBaseline = continuous && readable && prior == field.before && doc == field.before &&
+				!doc.unreadableValue && !doc.unreadableSelection && !doc.composing
+		}
+		reanchored := continuous && released && field.stableBaseline && !doc.unreadableSelection && r.canReanchor(field)
+		direct := continuous && (!r.incomplete || reanchored)
 		exactDraft := stableInput && (!input.known || (field.draftInput.known && field.draftInput.keys == input.keys))
 		insertion := ""
 		if direct && (field.commit == "" || released) {
 			insertion = field.anchoredInsertion()
+			if reanchored && insertion != "" {
+				r.diagnostic.Reanchored = true
+			}
 		}
 		if field.finalOnly && !r.frozen {
 			// This is observation only. Require the same source draft, no
@@ -721,6 +776,16 @@ func (r *DictationRelay) captureWithHandoff(pid int32, prepare bool,
 	capture func(int32, bool) (relayEditor, bool, string, error), foregroundPID func() (int32, error),
 ) (relayEditor, bool) {
 	editor, safe, code, err := capture(pid, prepare)
+	// Pin the original process even if the first AX query sees only its
+	// container. A refusal or unrelated lookup failure revokes this option.
+	var ax *axCallError
+	if editor != nil || code == "container_only" || (code == "read_failed" && errors.As(err, &ax) && ax.code == axErrorInvalidUIElement) {
+		if prepare && pid > 0 && !r.target.observesHandoff() {
+			r.target.observationPID = pid
+		}
+	} else {
+		r.target.observationPID = 0
+	}
 	var unavailable *relayFocusUnavailable
 	pendingPID := r.target.handoffPID
 	if r.target.observesHandoff() && !r.target.incomplete && !r.target.frozen && editor == nil && pid == 0 &&

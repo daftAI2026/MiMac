@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	axErrorInvalidUIElement = -25202
-	relayAXTimeout          = 100 * time.Millisecond
-	maxRelayUTF16           = 16 * 1024
+	relayAXTimeout = 100 * time.Millisecond
+	maxRelayUTF16  = 16 * 1024
 )
 
 var errRelayDocumentChanging = errors.New("textoutput: marked range or selection changed during the AX snapshot")

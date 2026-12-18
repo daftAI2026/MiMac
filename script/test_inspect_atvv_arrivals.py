@@ -61,6 +61,10 @@ class ArrivalTests(unittest.TestCase):
             self.assertEqual(a["windows"][1]["packets"], 0)
             self.assertEqual(a["windows"][0]["go_max_us"], 20)
             self.assertEqual(a["source_gap_ms"], 2070)
+            self.assertEqual(a["packet_span_us"], 76000)
+            self.assertEqual(a["span_shortfall_us"], 46000)
+            self.assertEqual(a["last_to_stop_us"], 2022000)
+            self.assertEqual([w["audio_us"] for w in a["windows"]], [30000, 0])
             self.assertEqual(a["max_packet_gap_us"], 76000)
             self.assertTrue(a["sample_counts_match"])
             self.assertFalse(a["host_close_sent"])
@@ -74,6 +78,22 @@ class ArrivalTests(unittest.TestCase):
                         self.assertEqual(result["state"], "incomplete")
                         self.assertNotIn("sample_counts_match", result)
                         self.assertNotIn("packet_counts_match", result)
+
+    def test_slow_arrivals_accumulate_without_a_long_pause(self):
+        windows = []
+        for i in range(5):
+            start = i * 1000000
+            windows.append(f"Audio arrival window{KEY} start_us={start} end_us={start+1000000}"
+                           f" packets=40 received_bytes=4800 first_us={start+10000} last_us={start+985000}"
+                           " max_packet_gap_us=25000 go_total_us=500 go_max_us=30 boundary=" +
+                           ("stop" if i == 4 else "window"))
+        stop = ("Remote audio stopped connection=3 received_bytes=24000 stop_reason=2 host_close_sent=false"
+                " packets=200 max_packet_gap_us=25000 last_packet_to_stop_us=15000 stream_id=0")
+        a = self.check([OPEN, *windows, stop], identity=IDENTITY.replace("packets=2", "packets=200"), decoded=48000)
+        self.assertEqual(a["span_shortfall_us"], 1975000)
+        self.assertEqual(a["max_packet_gap_us"], 25000)
+        self.assertEqual([w["audio_us"] for w in a["windows"]], [600000] * 5)
+        self.assertFalse(a["sample_counts_match"])
 
     def test_disagreement_is_visible(self):
         a = self.check([OPEN, WINDOW, STOP, TAIL], decoded=400)

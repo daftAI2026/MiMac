@@ -9,6 +9,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/openaispeech"
@@ -792,5 +793,35 @@ func TestHistoryAudioHandoffBudget(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestSparseIMEHistoryPreservesAllAudioAndRequiresFragmentConfirmation(t *testing.T) {
+	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+	testutil.NoError(t, err)
+	s := &shell{historyJobs: newHistoryJobQueue(), audioPost: func(f func()) { f() }}
+	s.preferencesState.value = defaultHostPreferences()
+	p := s.beginHistoryPress(xiaomiRouteSessionToken(t, 1))
+	p.direct = false
+	p.pendingFinal = dictationFinal{text: "已观察", source: dictationhistory.TranscriptSourceObservedEditor}
+	const n = 56640
+	pcm := &audiosession.ReceiverPCM{Token: p.token, SampleRate: 16000, Status: audiosession.PCMHistoryComplete, Samples: make([]int16, n)}
+	pcm.Samples[n-1] = 1234
+	at := time.Now()
+	s.storeHistoryCompletion(p, audiosession.Completion{Recording: pcm, SourceFinished: true, PCMReceipt: audiosession.PCMReceipt{
+		SourceEOF: true, SourceSamples: n, SinkSamples: n, SampleRate: 16000, HeldFor: 5750 * time.Millisecond,
+		SourceMetrics: audiosession.SourceMetrics{Known: true, ConnectionID: 1, Packets: 236, DecodedSamples: n, StreamStartedAt: at, FirstPacketAt: at, LastPacketAt: at.Add(5592 * time.Millisecond)},
+	}})
+	runHistoryJobForTest(t, s.historyJobs, store)
+	record, err := store.Get(p.id)
+	testutil.NoError(t, err)
+	row := historyRow(record)
+	if !row.RecordingIncomplete || !row.RecordingAvailable || row.Text != "已观察" {
+		t.Fatalf("fragment receipt=%+v", row)
+	}
+	wav, rate, err := store.ReadWAV(p.id)
+	testutil.NoError(t, err)
+	if len(wav) != pcmWAVHeaderSize+2*n || rate != 16000 || binary.LittleEndian.Uint16(wav[len(wav)-2:]) != 1234 {
+		t.Fatal("truncated sparse PCM")
 	}
 }

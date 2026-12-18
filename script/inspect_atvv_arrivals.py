@@ -109,7 +109,18 @@ def _windows(events, result):
     result.update(state="complete", packets=packets, received_bytes=size,
                   host_close_sent=stop["host_close_sent"] == "true",
                   max_packet_gap_us=max_gap)
-    if events[0][1].get("codec") in {"1", "2"}:
+    rate = {"1": 8000, "2": 16000}.get(events[0][1].get("codec"))
+    if rate:
+        # Use byte totals, even for variable-length notifications. Compare
+        # complete windows separately from the partial tail and idle edges.
+        for w in windows:
+            w["audio_us"] = w["received_bytes"] * 2_000_000 // rate
+        active = [w for w in windows if w["packets"]]
+        if active:
+            span = active[-1]["last_us"] - active[0]["first_us"]
+            result["packet_span_us"] = span
+            result["span_shortfall_us"] = max(0, span - size * 2_000_000 // rate)
+            result["last_to_stop_us"] = end - active[-1]["last_us"]
         result["sample_counts_match"] = (size * 2 == result["decoded_samples"]
                                          == result["source_read_samples"] == result["sink_accepted_samples"])
     result["packet_counts_match"] = packets == result["source_packets"]

@@ -371,6 +371,11 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 			}
 		}
 	}
+	// Preserve every sample. Use the existing fragment warning and
+	// replacement confirmation even when the source drained normally.
+	if wav != nil && !press.direct && sparseAudioSource(c.PCMReceipt) {
+		wav.Incomplete = true
+	}
 	save := func(payload *dictationhistory.WAV) func(*dictationhistory.Store, error) {
 		return func(store *dictationhistory.Store, err error) {
 			if payload != nil {
@@ -391,6 +396,20 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 		s.setHistoryError(historyAudioFull)
 	}
 	press.saved = s.queueHistory(save(nil))
+}
+
+// A burst at either edge can bias hold coverage. Require a shortfall of
+// at least one second and 10% against both clocks. This is
+// a history safeguard, never a transport failure or a reason to replay.
+func sparseAudioSource(r audiosession.PCMReceipt) bool {
+	s := r.SourceMetrics
+	if !s.Known || s.ConnectionID == 0 || s.Packets < 2 || s.FirstPacketAt.IsZero() ||
+		!r.SourceEOF || r.Cutoff || r.SampleRate <= 0 || s.DecodedSamples == 0 || s.DecodedSamples != r.SourceSamples {
+		return false
+	}
+	span := min(r.HeldFor, s.LastPacketAt.Sub(s.FirstPacketAt))
+	duration := float64(s.DecodedSamples) / float64(r.SampleRate)
+	return span.Seconds()-duration >= 1 && duration <= 0.9*span.Seconds()
 }
 
 func hasHistoryRecordingPCM(pcm *audiosession.ReceiverPCM) bool {

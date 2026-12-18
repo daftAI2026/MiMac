@@ -52,8 +52,8 @@ type StreamTransport interface {
 // upper-bound sample request of the packet that overflowed, or zero when no
 // overflow has occurred. Packets counts nonempty, size-valid audio
 // notifications, including the overflowing notification. The timestamps are
-// host-side Go times captured while handling AUDIO_START, the first packet,
-// and overflow; they are not hardware capture timestamps. MonotonicElapsed is
+// host-side Go times captured while handling AUDIO_START, packet arrivals,
+// remote stop and overflow; they are not hardware capture timestamps. MonotonicElapsed is
 // the AUDIO_START-to-overflow interval from Go's monotonic clock.
 type SourceSnapshot struct {
 	// A zero connection means no native identity. Zero is a valid wire stream.
@@ -70,6 +70,11 @@ type SourceSnapshot struct {
 	StartAt           time.Time     `json:"start_at,omitempty"`
 	MaxPacketInterval time.Duration `json:"max_packet_interval_ns,omitempty"`
 	FirstPacketAt     time.Time     `json:"first_packet_at,omitempty"`
+	LastPacketAt      time.Time     `json:"-"`
+	StopAt            time.Time     `json:"-"`
+	SyncCount         uint64        `json:"-"`
+	FirstSyncSequence uint16        `json:"-"`
+	LastSyncSequence  uint16        `json:"-"`
 	OverflowAt        time.Time     `json:"overflow_at,omitempty"`
 	MonotonicElapsed  time.Duration `json:"monotonic_elapsed_ns,omitempty"`
 }
@@ -141,6 +146,10 @@ type streamData struct {
 	startAt           time.Time
 	firstPacketAt     time.Time
 	lastPacketAt      time.Time
+	stopAt            time.Time
+	syncCount         uint64
+	firstSyncSequence uint16
+	lastSyncSequence  uint16
 	maxPacketInterval time.Duration
 	overflowAt        time.Time
 	monotonicElapsed  time.Duration
@@ -249,6 +258,13 @@ func (s *Source) HandleControl(key StreamKey, raw []byte) error {
 		if s.stopObserved {
 			return s.failLocked(ErrUnexpectedStream)
 		}
+		// SYNC sequence numbers belong to control messages, not audio
+		// notifications. Preserve the endpoints without inferring losses.
+		if s.syncCount == 0 {
+			s.firstSyncSequence = message.Sequence
+		}
+		s.syncCount++
+		s.lastSyncSequence = message.Sequence
 		if !s.started {
 			s.pendingSync = message
 			s.hasSync = true
@@ -265,6 +281,7 @@ func (s *Source) HandleControl(key StreamKey, raw []byte) error {
 		if !s.started || s.stopObserved {
 			return s.failLocked(ErrUnexpectedStop)
 		}
+		s.stopAt = time.Now()
 		s.stopObserved = true
 		s.state = sourceStopped
 		s.signalLocked()
@@ -374,6 +391,11 @@ func (s *Source) snapshotLocked() SourceSnapshot {
 		Packets:           s.packets,
 		StartAt:           s.startAt,
 		FirstPacketAt:     s.firstPacketAt,
+		LastPacketAt:      s.lastPacketAt,
+		StopAt:            s.stopAt,
+		SyncCount:         s.syncCount,
+		FirstSyncSequence: s.firstSyncSequence,
+		LastSyncSequence:  s.lastSyncSequence,
 		MaxPacketInterval: s.maxPacketInterval,
 		OverflowAt:        s.overflowAt,
 		MonotonicElapsed:  s.monotonicElapsed,

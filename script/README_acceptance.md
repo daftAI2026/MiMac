@@ -132,6 +132,10 @@ python3 script/inspect_audio_session_trace.py --trace "$DATA/audio-session.log" 
 
 先按 PID、代际、会话、终态事件和时间核对两份宿主日志，再按连接号、流编号核对原生回调。流编号 0 有效。重复编号、截断或缺失时不按时间远近猜测。每次 `Audio arrival window` 记录相对 AUDIO_START 的到达区间、包数、字节数和同步派发到 Go 的耗时。相邻秒之间的间隔计入后包所在段。连续空段在下次到包或流结束时合并。没有后续事件时，尾段可能尚未输出。分别核对原生计数、解码、音源读出、接收队列和目标实际读入。`source_gap_ms` 为按住时长减去音源时长的非负差，最长回调间隔见 `max_packet_gap_us`。两者都不能独立证明蓝牙断开。
 
+若最长间隔短但总时长不足，用每段 `audio_us` 对照时间窗，按有效载荷字节和采样率换算。对照首末包跨度 `packet_span_us`、跨度减去全部音频时长的非负差 `span_shortfall_us` 和末包至停止 `last_to_stop_us`。宿主侧对应 `ble_packet_span_ms`、`ble_span_shortfall_ms` 和 `ble_last_to_stop_ms`，时钟采样位置不同。仅控制消息有同步序号，`ble_sync_count` 和首末同步序号不能推算逐包丢失。读到 EOF 且未截断时，若解码与读源相符，音频比持键和首末包跨度都短至少 1 秒且至少 10%，检查 `ble_sparse=1` 和输入法历史录音片段提示。核对末样本保留、重新转写覆盖已有文字需要确认。
+
+输入法观察回执的 `first_block`、首个 AX 错误对应的 `ax_block`、`last_block` 可来自不同阶段。`ax_invalidated` 只计已复核失效的字段。普通观察路径重新取得稳定编辑器时，核对 `ax_reanchored`、松键后光标处新增原文及实际落字次数。切窗、用户编辑、基线不明时不得用观察空档授权补写。
+
 快速连按时另验首按已忙、上次收尾后转空闲、持续忙、等待中松键及目标换进程。核对原连接是否保留、是否误触发快捷键、设备和输出是否各自只释放一次。实验中转开启时，在同一会话核对 `panel_open_ms`、`armed_to_shortcut_ms`、`first_marked_from_shortcut_ms` 和 `first_insert_from_shortcut_ms`。接收槽就绪、原厂首次组字和实际定稿分开计，缺少的回调记为未知。核对原框和新框的新增文字，另记本机备用结果。检查首帧时将创建通知、分类、焦点核对、首次写入和回读与逐帧画面对齐。`notice_to_set_us=-1` 表示没有可配对的通知和写入。
 
 摘要只读取该日志的固定字段，不打开音频或听写正文。旧记录的八字段格式继续可读；冻结基线增加的第九字段 `end_policy` 只接受 `release_edge`、`release_after_drain`、`toggle`、`audio_only`。普通 `press` 和 `press_promoted` 中非零 session 才表示实际接纳。`press_deferred` 的 session 只引用旧会话；后续 `press_promoted`（兼容旧 `press`）才分配新 session。`press_deferred_released` 或 `press_deferred_cancelled` 表示未接纳；没有 promotion 或最终释放/取消记录则保持 `unknown`。因此临近到达的旧句 `prepared`/`drained`/`failed` 不会归给 pending press。生命周期回执按 PID、generation 和实际接纳的 session 精确关联。`failure_count` 是失败 press 数，不是错误日志行数。可选 `--voice-report PATH` 用既有 `inspect_voice_report.py` 单独摘要本地 I/O 计数；报告没有 PID，因此会明确保持未关联，不按可重复的 session 编号合并。退出码 1 表示有失败、未知终态或未匹配生命周期事件，2 表示输入无效。

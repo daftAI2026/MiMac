@@ -445,3 +445,54 @@ func TestIMECaptureTraceDistinguishesLocalReadinessFromNativeEdits(t *testing.T)
 		}
 	}
 }
+
+func TestSparseSourceRequiresSustainedShortfallInsidePacketSpan(t *testing.T) {
+	at := time.Now()
+	for _, tc := range []struct {
+		name           string
+		heldMS, spanMS int
+		packets        uint64
+		want           bool
+	}{
+		{"slow tail", 14270, 14309, 801, true},
+		{"near nominal", 5003, 5017, 323, false},
+		{"slow throughout", 5750, 5592, 236, true},
+		{"late start or early stop only", 5750, 3530, 236, false},
+		{"short hold inside a longer stream", 3550, 5750, 236, false},
+		{"near boundary", 10000, 10000, 600, true},
+		{"long low drift", 120000, 120000, 7900, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := tc.packets * 240
+			last := at.Add(time.Duration(tc.spanMS) * time.Millisecond)
+			r := audiosession.PCMReceipt{
+				SourceEOF: true, SourceSamples: n, SinkSamples: n, SampleRate: 16000,
+				HeldFor: time.Duration(tc.heldMS) * time.Millisecond,
+				SourceMetrics: audiosession.SourceMetrics{
+					Known: true, ConnectionID: 1, StreamStartedAt: at, FirstPacketAt: at, LastPacketAt: last,
+					StreamStoppedAt: last.Add(20 * time.Millisecond), DecodedSamples: n, Packets: tc.packets,
+					SyncCount: 2, FirstSyncSequence: 65535, LastSyncSequence: 0,
+				},
+			}
+			line := audioSourceTraceFields(r)
+			for _, want := range []string{
+				fmt.Sprintf("ble_packet_span_ms=%d.000", tc.spanMS),
+				fmt.Sprintf("ble_sparse=%d", boolNumber(tc.want)),
+				"ble_last_to_stop_ms=20.000", "ble_sync_count=2 ble_first_sync_seq=65535 ble_last_sync_seq=0",
+			} {
+				if !strings.Contains(line, want) {
+					t.Fatalf("missing %s in %s", want, line)
+				}
+			}
+			r.Cutoff = true
+			if sparseAudioSource(r) {
+				t.Fatal("classified a cutoff")
+			}
+			r.Cutoff = false
+			r.SourceSamples--
+			if sparseAudioSource(r) {
+				t.Fatal("classified inconsistent receipts")
+			}
+		})
+	}
+}

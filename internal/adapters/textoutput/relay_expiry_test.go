@@ -91,3 +91,106 @@ func TestRelayKeepsCommitFromDestroyedField(t *testing.T) {
 		t.Fatalf("previously observed commit after replacement: %+v", result)
 	}
 }
+
+type rebuiltRelayEditor struct {
+	replaceableRelayEditor
+	pid          int32
+	window, keys uint32
+}
+
+func (e *rebuiltRelayEditor) processID() int32            { return e.pid }
+func (e *rebuiltRelayEditor) same(other relayEditor) bool { return e == other }
+func (e *rebuiltRelayEditor) sameProcess(other relayEditor) bool {
+	o, ok := other.(*rebuiltRelayEditor)
+	return ok && o.pid == e.pid
+}
+func (e *rebuiltRelayEditor) sameWindow(other relayEditor) bool {
+	return e.sameProcess(other) && other.(*rebuiltRelayEditor).window == e.window
+}
+func (e *rebuiltRelayEditor) inputCounters() (uint32, uint32) { return e.keys, 0 }
+
+func TestRelayRebuildAnchorsOnlyNewObservedText(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		first  string
+		change string
+		want   bool
+	}{
+		{"initial container", "container_only", "", true},
+		{"initial invalid reference", "read_failed", "", true},
+		{"repeated destruction", "container_only", "rebuild", true},
+		{"selection unavailable at commit", "container_only", "opaque", false},
+		{"unrelated edit before release", "container_only", "earlier", false},
+		{"keyboard edit", "container_only", "key", false},
+		{"different app", "container_only", "pid", false},
+		{"different window after invalidation", "container_only", "window", false},
+		{"lost focus before insert", "container_only", "gap", false},
+		{"late baseline", "container_only", "late", false},
+		{"unstable baseline", "container_only", "once", false},
+		{"protected", "protected_input", "", false},
+		{"ambiguous read error", "read_failed", "busy", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r DictationRelay
+			ctx := t.Context()
+			invalid := &axCallError{code: -25202, cause: ErrInvalidTarget}
+			capture := func(int32, bool) (relayEditor, bool, string, error) {
+				var err error
+				if tc.first == "read_failed" {
+					err = invalid
+				}
+				if tc.change == "busy" {
+					err = &axCallError{code: -25204, cause: ErrInvalidTarget}
+				}
+				return nil, false, tc.first, err
+			}
+			editor, _ := r.captureWithHandoff(41, true, capture, nil)
+			r.target.incomplete = true
+			r.target.observe(ctx, editor, false)
+			f := &rebuiltRelayEditor{pid: 41, window: 1}
+			if tc.change == "rebuild" || tc.change == "window" {
+				for range maxRelayFields + 1 {
+					prev := &rebuiltRelayEditor{pid: 41, window: 1}
+					r.target.observe(ctx, prev, false)
+					prev.readErr, prev.invalid = invalid, true
+				}
+				if tc.change == "window" {
+					f.window++
+				}
+			}
+			if tc.change == "pid" {
+				f.pid++
+			}
+			f.doc = relayDocument{value: "前😀后", start: 3}
+			r.target.observe(ctx, f, tc.change == "late")
+			if tc.change != "once" {
+				r.target.observe(ctx, f, tc.change == "late")
+			}
+			if r.Evidence() != DictationEditorUnobserved {
+				t.Fatal("recovery granted negative evidence")
+			}
+			if tc.change == "gap" {
+				r.target.observe(ctx, nil, true)
+			}
+			if tc.change == "key" {
+				f.keys++
+			}
+			if tc.change == "earlier" {
+				f.doc = relayDocument{value: "前😀编辑后", start: 5}
+				r.target.observe(ctx, f, false)
+			}
+			f.doc = relayDocument{value: "前😀原文。后", start: 6, unreadableSelection: tc.change == "opaque"}
+			r.target.observe(ctx, f, true)
+			got := r.target.settle("", true, false, false)
+			if tc.change == "rebuild" && (got.Diagnostic.FirstBlock != "container_only" || got.Diagnostic.AXBlock != "read_failed" || got.Diagnostic.AXCode != -25202 || got.Diagnostic.Invalidated != maxRelayFields+1) {
+				t.Fatalf("mixed AX receipts: %+v", got.Diagnostic)
+			}
+			if got.Diagnostic.Reanchored != tc.want || got.Observed != tc.want || got.Delivered != tc.want || tc.want && got.Text != "原文。" || f.writes != 0 || f.removals != 0 {
+				t.Fatalf("receipt=%+v writes=%d removals=%d", got, f.writes, f.removals)
+			}
+			if got := r.target.settle("备用", true, false, true); got.Delivered || f.writes != 0 {
+				t.Fatal("uncertain origin allowed fallback")
+			}
+		})
+	}
+}

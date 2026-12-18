@@ -136,6 +136,12 @@ func TestSourceAppliesPreStartSyncAndKeepsPacketOrder(t *testing.T) {
 	}
 	testutil.NoError(t, source.HandleControl(key, []byte{0x0A, 0x02, 0x00, 0x2B, 0x00, 0x0A, 0x00}))
 	testutil.NoError(t, source.HandleAudio(key, []byte{0x11}))
+	testutil.NoError(t, source.HandleControl(key, []byte{0x00, 0x02}))
+	snapshot := source.Snapshot()
+	if snapshot.SyncCount != 2 || snapshot.FirstSyncSequence != 42 || snapshot.LastSyncSequence != 43 ||
+		snapshot.LastPacketAt.Before(snapshot.FirstPacketAt) || snapshot.StopAt.Before(snapshot.LastPacketAt) {
+		t.Fatalf("stream boundaries = %+v", snapshot)
+	}
 	postSync := make([]int16, 2)
 	n, err = source.Read(context.Background(), postSync)
 	if err != nil || n != 2 || postSync[0] != 11 || postSync[1] != 12 {

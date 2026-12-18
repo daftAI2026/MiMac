@@ -162,11 +162,13 @@ func DeliveryRejectionCodes(err error) (stage, role, reason string) {
 // RelayDiagnostic contains only fixed codes, session-local ordinals and a
 // length in UTF-16. No editor identity or user text leaves the adapter.
 type RelayDiagnostic struct {
-	FirstBlock             string
-	AXCode                 int32
-	Process, Window, Field int
-	DraftPhase             string
-	DraftUTF16             int
+	FirstBlock, LastBlock, AXBlock string
+	Invalidated                    int
+	Reanchored                     bool
+	AXCode                         int32
+	Process, Window, Field         int
+	DraftPhase                     string
+	DraftUTF16                     int
 }
 
 type axCallError struct {
@@ -186,12 +188,13 @@ func directFinalRefetchableAXError(err error) bool {
 }
 
 func (d *RelayDiagnostic) block(code string, err error) {
+	d.LastBlock = code
 	if d.FirstBlock == "" {
 		d.FirstBlock = code
 	}
 	var ax *axCallError
 	if d.AXCode == 0 && errors.As(err, &ax) {
-		d.AXCode = ax.code
+		d.AXCode, d.AXBlock = ax.code, code
 	}
 }
 

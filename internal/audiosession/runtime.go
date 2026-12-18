@@ -162,6 +162,11 @@ type SourceMetrics struct {
 	Packets           uint64
 	DecodedSamples    uint64
 	FirstPacketAt     time.Time
+	LastPacketAt      time.Time
+	StreamStoppedAt   time.Time
+	SyncCount         uint64
+	FirstSyncSequence uint16
+	LastSyncSequence  uint16
 	StreamStartedAt   time.Time
 	MaxPacketInterval time.Duration
 }

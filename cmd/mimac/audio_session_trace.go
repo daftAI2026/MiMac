@@ -104,6 +104,13 @@ func traceDictationRelayDelivery(token bridge.SessionToken, outcome relayDeliver
 		}
 		line += fmt.Sprintf(" delivery=%s first_block=%s ax_code=%d editor_process=%d editor_window=%d editor_field=%d draft_phase=%s draft_utf16=%d",
 			status, d.FirstBlock, d.AXCode, d.Process, d.Window, d.Field, d.DraftPhase, d.DraftUTF16)
+		if d.AXBlock != "" {
+			line += " ax_block=" + d.AXBlock
+		}
+		if d.LastBlock != "" {
+			line += " last_block=" + d.LastBlock
+		}
+		line += fmt.Sprintf(" ax_invalidated=%d ax_reanchored=%d", d.Invalidated, boolNumber(d.Reanchored))
 		if suffix != "" {
 			line += " suffix=" + string(suffix)
 		}
@@ -395,10 +402,26 @@ func audioSourceTraceFields(receipt audiosession.PCMReceipt) string {
 	if source.Known && source.ConnectionID != 0 && !source.StreamStartedAt.IsZero() {
 		fields += fmt.Sprintf(" ble_connection=%d ble_stream_id=%d ble_packets=%d",
 			source.ConnectionID, source.StreamID, source.Packets)
+		fields += fmt.Sprintf(" ble_sync_count=%d", source.SyncCount)
+		if source.SyncCount > 0 {
+			fields += fmt.Sprintf(" ble_first_sync_seq=%d ble_last_sync_seq=%d", source.FirstSyncSequence, source.LastSyncSequence)
+		}
 	}
 	if !source.FirstPacketAt.IsZero() && !source.StreamStartedAt.IsZero() {
 		fields += fmt.Sprintf(" ble_first_packet_ms=%.3f ble_max_callback_interval_ms=%.3f",
 			audioMilliseconds(source.FirstPacketAt.Sub(source.StreamStartedAt)), audioMilliseconds(source.MaxPacketInterval))
+		if !source.LastPacketAt.Before(source.FirstPacketAt) {
+			span := source.LastPacketAt.Sub(source.FirstPacketAt)
+			fields += fmt.Sprintf(" ble_packet_span_ms=%.3f", audioMilliseconds(span))
+			if !source.StreamStoppedAt.Before(source.LastPacketAt) {
+				fields += fmt.Sprintf(" ble_last_to_stop_ms=%.3f", audioMilliseconds(source.StreamStoppedAt.Sub(source.LastPacketAt)))
+			}
+			if source.Known && receipt.SampleRate > 0 && receipt.SourceEOF && !receipt.Cutoff {
+				decodedMS := float64(source.DecodedSamples) * 1000 / float64(receipt.SampleRate)
+				fields += fmt.Sprintf(" ble_span_shortfall_ms=%.3f ble_sparse=%d",
+					max(0, audioMilliseconds(span)-decodedMS), boolNumber(sparseAudioSource(receipt)))
+			}
+		}
 		if !receipt.AdmittedAt.IsZero() {
 			fields += fmt.Sprintf(" ble_first_packet_from_admission_ms=%.3f", audioMilliseconds(source.FirstPacketAt.Sub(receipt.AdmittedAt)))
 		}

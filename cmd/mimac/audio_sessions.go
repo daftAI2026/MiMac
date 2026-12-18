@@ -149,6 +149,8 @@ func bindAudioReceiptMetrics(resources *audiosession.Resources) {
 				ConnectionID: s.ConnectionID, StreamID: uint64(s.StreamID), Packets: s.Packets,
 				Known: true, DecodedSamples: s.DecodedSamples, FirstPacketAt: s.FirstPacketAt,
 				StreamStartedAt: s.StartAt, MaxPacketInterval: s.MaxPacketInterval,
+				LastPacketAt: s.LastPacketAt, StreamStoppedAt: s.StopAt,
+				SyncCount: s.SyncCount, FirstSyncSequence: s.FirstSyncSequence, LastSyncSequence: s.LastSyncSequence,
 			}
 		}
 	}

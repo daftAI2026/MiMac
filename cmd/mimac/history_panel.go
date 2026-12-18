@@ -210,7 +210,7 @@ func historyEntryCard(c *ui.Context, a appearance, window *mygo.Window, actions 
 				ui.Text(c, "此记录没有可显示的正文或录音。").FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 			}
 			if entry.RecordingIncomplete && entry.DeliveryStatus != "收音中断，已保留录音片段" {
-				ui.Text(c, "录音片段 · 收音中断").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+				ui.Text(c, "录音片段 · 收音可能不完整").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 			}
 			if entry.TranscriptSource != "" && entry.TranscriptSource != entry.ToolName {
 				ui.Text(c, "文字来源："+entry.TranscriptSource).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
