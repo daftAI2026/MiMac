@@ -38,6 +38,18 @@ type relayInput struct {
 	known          bool
 }
 
+// relayPressAnchor freezes the process launch, focused window, and input
+// counters from the first capture of one physical press. A later field may
+// only replace an invalid reference when it still matches that origin.
+type relayPressAnchor interface {
+	sameProcess(relayEditor) bool
+	sameWindow(relayEditor) bool
+	startInput() relayInput
+	currentInput() relayInput
+	currentWindowMatches() bool
+	close()
+}
+
 func readRelayInput(editor relayEditor) relayInput {
 	if counter, ok := editor.(interface{ inputCounters() (uint32, uint32) }); ok {
 		keys, pointers := counter.inputCounters()
@@ -53,7 +65,7 @@ type relayField struct {
 	confirmed                          bool
 	unattributedEdit                   bool
 	finalOnly, invalidated             bool
-	stableBaseline                     bool
+	stableBaselineSamples              uint8
 	draft, commit                      string
 	anchorInput, lastInput, draftInput relayInput
 	inferred                           bool
@@ -72,6 +84,8 @@ type relayTarget struct {
 	observationPID                       int32
 	handoffReadOnly                      bool // a recovered AX gap cannot establish authority to edit
 	handoffInput                         relayInput
+	pressAnchor                          relayPressAnchor
+	pressAnchorUntrusted                 bool
 	frozen                               bool
 	clearStaleMark, recoverAcrossEditors bool
 	diagnostic                           RelayDiagnostic
@@ -88,6 +102,27 @@ type DictationRelayResult struct {
 }
 
 func (r *relayTarget) observesHandoff() bool { return r.clearStaleMark || r.recoverAcrossEditors }
+
+func (r *relayTarget) verifyPressAnchor(editor relayEditor) {
+	if r.pressAnchor == nil || r.pressAnchorUntrusted {
+		return
+	}
+	start, current := r.pressAnchor.startInput(), r.pressAnchor.currentInput()
+	if !start.known || !current.known || current != start {
+		r.pressAnchorUntrusted = true
+		return
+	}
+	if editor == nil {
+		if !r.pressAnchor.currentWindowMatches() {
+			r.pressAnchorUntrusted = true
+		}
+		return
+	}
+	input := readRelayInput(editor)
+	if !input.known || input != start || !r.pressAnchor.sameProcess(editor) || !r.pressAnchor.sameWindow(editor) {
+		r.pressAnchorUntrusted = true
+	}
+}
 
 func (r *relayTarget) observe(ctx context.Context, focus relayEditor, released bool) {
 	r.observeFocus(ctx, focus, released, false)
@@ -110,7 +145,13 @@ func (r *relayTarget) noteGap() {
 // establish a fresh observation. Never carry a document across references,
 // infer absence of an earlier write, or use this to move text.
 func (r *relayTarget) canReanchor(f *relayField) bool {
-	if !r.incomplete || r.observationPID == 0 || r.observesHandoff() || r.gap != nil {
+	if !r.incomplete || r.observationPID == 0 || r.observesHandoff() || r.gap != nil ||
+		r.pressAnchor == nil || r.pressAnchorUntrusted || !r.pressAnchor.sameProcess(f.editor) ||
+		!r.pressAnchor.sameWindow(f.editor) || f.stableBaselineSamples < 2 {
+		return false
+	}
+	startInput := r.pressAnchor.startInput()
+	if !startInput.known || readRelayInput(f.editor) != startInput || f.anchorInput != startInput || f.lastInput != startInput {
 		return false
 	}
 	owner, ok := f.editor.(interface{ processID() int32 })
@@ -122,7 +163,8 @@ func (r *relayTarget) canReanchor(f *relayField) bool {
 		return false
 	}
 	for _, old := range r.fields {
-		if old != f && (!old.invalidated || old.commit != "" || !scope.sameWindow(old.editor)) {
+		if old != f && (!old.invalidated || old.commit != "" || !scope.sameWindow(old.editor) ||
+			!r.pressAnchor.sameProcess(old.editor) || !r.pressAnchor.sameWindow(old.editor)) {
 			return false
 		}
 	}
@@ -130,6 +172,7 @@ func (r *relayTarget) canReanchor(f *relayField) bool {
 }
 
 func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, released, admitFinal bool) {
+	r.verifyPressAnchor(focus)
 	previous := r.lastFocus
 	r.focus = nil
 	if focus != nil {
@@ -181,7 +224,7 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 		}
 	}
 	if previous != nil && previous != r.focus {
-		previous.stableBaseline = false
+		previous.stableBaselineSamples = 0
 	}
 	if r.focus == nil && r.handoffPID == 0 {
 		r.noteGap()
@@ -201,7 +244,8 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 			if field == r.focus {
 				r.noteGap()
 			}
-			field.readable, field.stableBaseline = false, false
+			field.readable = false
+			field.stableBaselineSamples = 0
 			if editor, ok := field.editor.(interface{ invalidated(error) bool }); ok {
 				field.invalidated = editor.invalidated(err)
 				if field.invalidated {
@@ -249,16 +293,25 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 			}
 			continue
 		}
+		baselineSample := focused && field.known && stableInput && input.known && input == field.anchorInput &&
+			!field.unattributedEdit && !doc.composing && !doc.unreadableValue && !doc.unreadableSelection &&
+			doc == field.before && (!readable || prior == field.before)
+		if !released {
+			if baselineSample {
+				if field.stableBaselineSamples < 2 {
+					field.stableBaselineSamples++
+				}
+			} else {
+				field.stableBaselineSamples = 0
+			}
+
+		}
 		// An exact anchored marked span provides evidence even after focus
 		// moves. Inference from AXValue alone needs uninterrupted focus and
 		// matching hardware input counters bracketing the observation.
 		continuous := !r.frozen && r.gap == nil && focused &&
 			previous == field && stableInput && input.known && input == field.anchorInput && !field.unattributedEdit
-		if !released {
-			field.stableBaseline = continuous && readable && prior == field.before && doc == field.before &&
-				!doc.unreadableValue && !doc.unreadableSelection && !doc.composing
-		}
-		reanchored := continuous && released && field.stableBaseline && !doc.unreadableSelection && r.canReanchor(field)
+		reanchored := continuous && released && !doc.unreadableSelection && r.canReanchor(field)
 		direct := continuous && (!r.incomplete || reanchored)
 		exactDraft := stableInput && (!input.known || (field.draftInput.known && field.draftInput.keys == input.keys))
 		insertion := ""
@@ -680,6 +733,11 @@ func startDictationRelay(pid int32, capture func(int32) (relayEditor, bool), rel
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &DictationRelay{capture: capture, stop: cancel, done: make(chan struct{}), detailedCapture: detailed,
 		target: relayTarget{clearStaleMark: options.ClearStaleMarkedText, recoverAcrossEditors: options.RecoverAcrossEditors}}
+	// Freeze the origin before the observation worker can see a different
+	// window. No later observation may fill in a missing press anchor.
+	if detailed && pid > 0 && !r.target.observesHandoff() {
+		r.target.pressAnchor = captureRelayPressAnchor(pid)
+	}
 	go func() {
 		defer close(r.done)
 		tick := time.NewTicker(80 * time.Millisecond)
@@ -881,6 +939,9 @@ func (r *DictationRelay) Settle(fallback string, delivery DictationRelayDelivery
 func (r *DictationRelay) Close() {
 	for _, field := range r.target.fields {
 		field.editor.close()
+	}
+	if r.target.pressAnchor != nil {
+		r.target.pressAnchor.close()
 	}
 	r.target = relayTarget{}
 }

@@ -96,18 +96,59 @@ type rebuiltRelayEditor struct {
 	replaceableRelayEditor
 	pid          int32
 	window, keys uint32
+	processStart float64
 }
 
 func (e *rebuiltRelayEditor) processID() int32            { return e.pid }
 func (e *rebuiltRelayEditor) same(other relayEditor) bool { return e == other }
+func (e *rebuiltRelayEditor) launchIdentity() float64 {
+	if e.processStart == 0 {
+		return 1
+	}
+	return e.processStart
+}
 func (e *rebuiltRelayEditor) sameProcess(other relayEditor) bool {
 	o, ok := other.(*rebuiltRelayEditor)
-	return ok && o.pid == e.pid
+	return ok && o.pid == e.pid && o.launchIdentity() == e.launchIdentity()
 }
 func (e *rebuiltRelayEditor) sameWindow(other relayEditor) bool {
 	return e.sameProcess(other) && other.(*rebuiltRelayEditor).window == e.window
 }
 func (e *rebuiltRelayEditor) inputCounters() (uint32, uint32) { return e.keys, 0 }
+
+type rebuiltRelayPressAnchor struct {
+	pid          int32
+	processStart float64
+	window       uint32
+	input        relayInput
+	current      relayInput
+	windowOK     bool
+}
+
+func (a *rebuiltRelayPressAnchor) sameProcess(editor relayEditor) bool {
+	next, ok := editor.(*rebuiltRelayEditor)
+	return ok && next.pid == a.pid && next.launchIdentity() == a.processStart
+}
+func (a *rebuiltRelayPressAnchor) sameWindow(editor relayEditor) bool {
+	next, ok := editor.(*rebuiltRelayEditor)
+	return ok && a.sameProcess(editor) && next.window == a.window
+}
+func (a *rebuiltRelayPressAnchor) startInput() relayInput { return a.input }
+func (a *rebuiltRelayPressAnchor) currentInput() relayInput {
+	if a.current.known {
+		return a.current
+	}
+	return a.input
+}
+func (a *rebuiltRelayPressAnchor) currentWindowMatches() bool { return a.windowOK }
+func (*rebuiltRelayPressAnchor) close()                       {}
+
+func newRebuiltRelayAnchor(pid int32, window uint32) *rebuiltRelayPressAnchor {
+	return &rebuiltRelayPressAnchor{
+		pid: pid, processStart: 1, window: window,
+		input: relayInput{known: true}, windowOK: true,
+	}
+}
 
 func TestRelayRebuildAnchorsOnlyNewObservedText(t *testing.T) {
 	for _, tc := range []struct {
@@ -116,6 +157,12 @@ func TestRelayRebuildAnchorsOnlyNewObservedText(t *testing.T) {
 		change string
 		want   bool
 	}{
+		{"missing original window", "container_only", "unknown", false},
+		{"new launch with same PID", "read_failed", "launch", false},
+		{"input before first baseline", "container_only", "early_input", false},
+		{"invalid leaf then sibling window", "read_failed", "sibling", false},
+		{"container then sibling window", "container_only", "sibling", false},
+		{"window changed during gap", "container_only", "gap_window", false},
 		{"initial container", "container_only", "", true},
 		{"initial invalid reference", "read_failed", "", true},
 		{"repeated destruction", "container_only", "rebuild", true},
@@ -144,8 +191,15 @@ func TestRelayRebuildAnchorsOnlyNewObservedText(t *testing.T) {
 				}
 				return nil, false, tc.first, err
 			}
+			anchor := newRebuiltRelayAnchor(41, 1)
+			if tc.change != "unknown" {
+				r.target.pressAnchor = anchor
+			}
 			editor, _ := r.captureWithHandoff(41, true, capture, nil)
 			r.target.incomplete = true
+			if tc.change == "gap_window" {
+				anchor.windowOK = false
+			}
 			r.target.observe(ctx, editor, false)
 			f := &rebuiltRelayEditor{pid: 41, window: 1}
 			if tc.change == "rebuild" || tc.change == "window" {
@@ -157,6 +211,14 @@ func TestRelayRebuildAnchorsOnlyNewObservedText(t *testing.T) {
 				if tc.change == "window" {
 					f.window++
 				}
+			}
+			switch tc.change {
+			case "launch":
+				f.processStart = 2
+			case "early_input":
+				f.keys++
+			case "sibling":
+				f.window++
 			}
 			if tc.change == "pid" {
 				f.pid++

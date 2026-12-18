@@ -27,6 +27,86 @@ type axRelayEditor struct {
 	handoff      bool
 }
 
+type axRelayPressAnchor struct {
+	api    *nativeAPI
+	native directFinalAnchor
+	input  relayInput
+}
+
+func captureRelayInput(api *nativeAPI) relayInput {
+	if api == nil || api.eventCounter == nil {
+		return relayInput{}
+	}
+	const hidSystem = 1
+	const keyDown, keyUp = 10, 11
+	const leftDown, rightDown, otherDown = 1, 3, 25
+	return relayInput{
+		keys:     api.eventCounter(hidSystem, keyDown) + api.eventCounter(hidSystem, keyUp),
+		pointers: api.eventCounter(hidSystem, leftDown) + api.eventCounter(hidSystem, rightDown) + api.eventCounter(hidSystem, otherDown),
+		known:    true,
+	}
+}
+
+func (a *axRelayPressAnchor) sameProcess(editor relayEditor) bool {
+	next, ok := editor.(*axRelayEditor)
+	return ok && a != nil && a.native.processID > 0 && a.native.processStart != 0 &&
+		next.pid == a.native.processID && next.processStart == a.native.processStart
+}
+
+func (a *axRelayPressAnchor) sameWindow(editor relayEditor) bool {
+	next, ok := editor.(*axRelayEditor)
+	return ok && a != nil && a.native.window != 0 && next.window != 0 &&
+		a.api.cfEqual(a.native.window, next.window) != 0
+}
+
+func (a *axRelayPressAnchor) startInput() relayInput {
+	if a == nil {
+		return relayInput{}
+	}
+	return a.input
+}
+
+func (a *axRelayPressAnchor) currentInput() relayInput {
+	if a == nil {
+		return relayInput{}
+	}
+	return captureRelayInput(a.api)
+}
+
+func (a *axRelayPressAnchor) currentWindowMatches() bool {
+	if a == nil || a.native.processID <= 0 || a.native.processStart == 0 || a.native.window == 0 ||
+		runningApplicationStart(a.native.processID) != a.native.processStart {
+		return false
+	}
+	current, err := captureDirectFinalAnchor(a.api, a.native.processID, relayAXTimeout)
+	if err != nil {
+		return false
+	}
+	same := current.processStart == a.native.processStart && a.api.cfEqual(current.window, a.native.window) != 0
+	a.api.cfRelease(current.window)
+	return same
+}
+
+func (a *axRelayPressAnchor) close() {
+	if a != nil && a.native.window != 0 {
+		a.api.cfRelease(a.native.window)
+		a.native.window = 0
+	}
+}
+
+func captureRelayPressAnchor(pid int32) relayPressAnchor {
+	api, err := loadNativeAPI()
+	if err != nil || api.isProcessTrusted() == 0 || secureEventInputEnabled(api) || api.eventCounter == nil {
+		return nil
+	}
+	input := captureRelayInput(api)
+	native, err := captureDirectFinalAnchor(api, pid, relayAXTimeout)
+	if err != nil {
+		return nil
+	}
+	return &axRelayPressAnchor{api: api, native: native, input: input}
+}
+
 func captureRelayEditor(pinnedPID int32) (relayEditor, bool) {
 	editor, safe, _, _ := captureRelayEditorDetailed(pinnedPID, false)
 	return editor, safe
@@ -301,11 +381,8 @@ func (e *axRelayEditor) same(other relayEditor) bool {
 }
 
 func (e *axRelayEditor) inputCounters() (uint32, uint32) {
-	const hidSystem = 1
-	const keyDown, keyUp = 10, 11
-	const leftDown, rightDown, otherDown = 1, 3, 25
-	return e.api.eventCounter(hidSystem, keyDown) + e.api.eventCounter(hidSystem, keyUp),
-		e.api.eventCounter(hidSystem, leftDown) + e.api.eventCounter(hidSystem, rightDown) + e.api.eventCounter(hidSystem, otherDown)
+	input := captureRelayInput(e.api)
+	return input.keys, input.pointers
 }
 
 func (e *axRelayEditor) userKeyHeld() bool {
