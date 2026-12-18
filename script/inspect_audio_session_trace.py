@@ -79,6 +79,71 @@ TERMINAL_EVENTS = {"drained", "failed", "cleanup_failed"}
 CODE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
+SOURCE_COUNTS = {"pcm_source_decoded_samples", "ble_connection", "ble_stream_id", "ble_packets",
+                 "ble_sync_count", "ble_first_sync_seq", "ble_last_sync_seq"}
+SOURCE_TIMES = {"source_duration_ms", "source_longest_quiet_ms", "press_held_ms", "source_coverage_pct",
+                "source_gap_ms", "ble_first_packet_ms", "ble_max_callback_interval_ms", "ble_packet_span_ms",
+                "ble_last_to_stop_ms", "ble_span_shortfall_ms", "ble_first_packet_from_admission_ms",
+                "first_ready_ms", "first_false_ms", "transient_recovered_ms", "sustained_stop_ms"}
+SOURCE_FIELDS = SOURCE_COUNTS | SOURCE_TIMES | {"ble_sparse"}
+RELAY_BLOCKS = {"none", "read_failed", "protected_input", "permission", "target_changed", "explicit_deny",
+                "no_focus", "delivery_failed", "session_ineligible", "unverified_origin", "no_attributable_text",
+                "invalid_text", "source_commit_retained", "container_only", "renderer_prepare_failed"}
+RELAY_CODES = {
+    "delivery": {"blocked_before_send", "sent_unverified", "confirmed_inserted", "clipboard_restore_failed"},
+    "first_block": RELAY_BLOCKS, "last_block": RELAY_BLOCKS, "ax_block": RELAY_BLOCKS,
+    "draft_phase": {"none", "baseline", "marked", "committed", "anchored_change"},
+    "suffix": {"inserted", "ready", "already_complete", "no_alignment", "ambiguous_anchor",
+               "unverified_editor", "session_ineligible", "delivery_unconfirmed", "capture_slot_only",
+               "fallback_unavailable", "cross_editor_moved", "cross_editor_source_retained"},
+}
+RELAY_REQUIRED = {"delivery", "first_block", "ax_code", "editor_process", "editor_window", "editor_field",
+                  "draft_phase", "draft_utf16"}
+RELAY_FIELDS = RELAY_REQUIRED | RELAY_CODES.keys() | {"ax_invalidated", "ax_reanchored"}
+OPTIONAL_TRACE_FIELDS |= SOURCE_FIELDS | RELAY_FIELDS
+
+
+def metric_integer(value, line_number, low=0, high=2**64 - 1):
+    if not re.fullmatch(r"-?[0-9]{1,20}", value) or not low <= int(value) <= high:
+        raise ValueError(f"line {line_number}: invalid metric count")
+    return int(value)
+
+
+def parse_metrics(fields, record, line_number):
+    source = fields.keys() & SOURCE_FIELDS
+    if source:
+        receipt = record["pcm_receipt"]
+        if receipt is None:
+            raise ValueError(f"line {line_number}: misplaced source metrics")
+        for key in source & SOURCE_TIMES:
+            if not re.fullmatch(r"[0-9]{1,20}([.][0-9]{1,3})?", fields[key]):
+                raise ValueError(f"line {line_number}: invalid source measurement")
+            receipt[key] = float(fields[key])
+        for key in source & SOURCE_COUNTS:
+            limit = 65535 if key.endswith("_seq") else 2**64 - 1
+            receipt[key] = metric_integer(fields[key], line_number, high=limit)
+        if "ble_sparse" in source:
+            receipt["ble_sparse"] = bool(metric_integer(fields["ble_sparse"], line_number, high=1))
+    relay = fields.keys() & RELAY_FIELDS
+    if relay - {"ax_code"}:
+        if (record["event"] != "dictation_relay_delivery" or not RELAY_REQUIRED <= relay
+                or ("ax_reanchored" in relay) != ("ax_invalidated" in relay)):
+            raise ValueError(f"line {line_number}: invalid relay metrics")
+        receipt = {}
+        for key in relay & RELAY_CODES.keys():
+            if fields[key] not in RELAY_CODES[key]:
+                raise ValueError(f"line {line_number}: invalid relay code")
+            receipt[key] = fields[key]
+        for key in relay - RELAY_CODES.keys():
+            if key == "ax_code":
+                receipt[key] = metric_integer(fields[key], line_number, -2**31, 2**31 - 1)
+            elif key == "ax_reanchored":
+                receipt[key] = bool(metric_integer(fields[key], line_number, high=1))
+            else:
+                receipt[key] = metric_integer(fields[key], line_number)
+        record["relay_receipt"] = receipt
+
+
 def parse_time(value: str) -> datetime:
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.tzinfo is None or parsed.utcoffset() is None:
@@ -114,7 +179,7 @@ def trace_identity(line: str, line_number: int) -> tuple[int, datetime]:
 
 def delivery_diagnostics(fields: dict, line_number: int) -> dict:
     present = fields.keys() & DIAGNOSTIC_FIELDS
-    if not present:
+    if not present or (fields.get("event") == "dictation_relay_delivery" and present == {"ax_code"} and "delivery" in fields):
         return {}
     codes = REJECTION_CODES if present & REJECTION_CODES.keys() else AX_CODES
     shape = codes.keys() | TRANSPORT_FIELDS
@@ -255,6 +320,7 @@ def parse_trace_line(line: str, line_number: int) -> dict:
                 or (key == "source_stop_requested" and record["event"] != "failed")):
             raise ValueError(f"line {line_number}: invalid stop receipt")
         record["pcm_receipt"][key] = fields[key] == "1"
+    parse_metrics(fields, record, line_number)
     return record
 
 

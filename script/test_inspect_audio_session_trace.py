@@ -35,6 +35,26 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
             path.write_text("\n".join(rows) + "\n")
             return inspect(path, pid=pid, start=start, end=end, voice_report_path=voice_report_path)
 
+    def test_atvv_and_relay_metrics_are_scoped_and_typed(self):
+        base = row("2026-11-28T10:00:04Z", session=8, event="drained") + pcm_fields()
+        metrics = (" ble_connection=1 ble_stream_id=2 ble_packets=12 ble_sync_count=2"
+                   " ble_first_sync_seq=255 ble_last_sync_seq=0 ble_packet_span_ms=2240.100"
+                   " ble_last_to_stop_ms=3.000 ble_span_shortfall_ms=1222.000 ble_sparse=1")
+        audio = parse_trace_line(base + metrics, 1)["pcm_receipt"]
+        self.assertEqual(audio["ble_packet_span_ms"], 2240.1)
+        self.assertTrue(audio["ble_sparse"])
+        relay = row("2026-11-28T10:00:04Z", session=8, event="dictation_relay_delivery")
+        old = (" delivery=confirmed_inserted first_block=container_only ax_code=-25202"
+               " editor_process=1 editor_window=1 editor_field=2 draft_phase=anchored_change draft_utf16=3")
+        extra = " ax_block=read_failed last_block=read_failed ax_invalidated=1 ax_reanchored=1"
+        self.assertFalse("ax_reanchored" in parse_trace_line(relay + old, 1)["relay_receipt"])
+        self.assertTrue(parse_trace_line(relay + old + extra, 1)["relay_receipt"]["ax_reanchored"])
+        for bad in (base + extra, relay + metrics, relay + old + extra.replace("read_failed", "other"),
+                    relay + old + extra.replace("reanchored=1", "reanchored=2"),
+                    base + metrics.replace("2240.100", "nan"), base + metrics.replace("sparse=1", "sparse=2")):
+            with self.assertRaises(ValueError):
+                parse_trace_line(bad, 1)
+
     def test_early_stop_preserves_explicit_false_and_older_receipts(self):
         failed = row("2026-12-01T14:28:40Z", session=21, event="failed", result="target_stopped")
         terminal = failed + pcm_fields(source=122880, sink=38160, cutoff=1)
