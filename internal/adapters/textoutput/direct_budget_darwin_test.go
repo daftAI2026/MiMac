@@ -235,31 +235,34 @@ func TestDirectCaptureCheckS9DiagnosticIsFixedAndBounded(t *testing.T) {
 }
 
 func TestDirectCaptureCheckRetryReceiptCountsInjectedCannotComplete(t *testing.T) {
-	var calls int
-	base := &nativeAPI{
-		setMessagingTimeout: func(uintptr, float32) int32 { return axErrorSuccess },
-		copyAttributeValue: func(uintptr, uintptr, *uintptr) int32 {
-			calls++
-			time.Sleep(2 * time.Millisecond)
-			return axErrorCannotComplete
-		},
-	}
-	api := budgetDirectFinalAX(base, 250*time.Millisecond)
-	state := snapshot{directFinal: true, directFinalStep: "capture_check", axTimeout: 250 * time.Millisecond,
-		directFinalDeadline: api.directDeadline}
-	finish := beginDirectCaptureCheck(api, &state)
-	directCaptureCheckStep(api, "focus")
-	initial := nativeAXError("synthetic initial read", axErrorCannotComplete)
-	err := retryPasteResponderRead(api, &state, initial, func() error {
-		return nativeAXError("synthetic refetch read", api.copyAttributeValue(1, 2, nil))
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		base := &nativeAPI{
+			setMessagingTimeout: func(uintptr, float32) int32 { return axErrorSuccess },
+			copyAttributeValue: func(uintptr, uintptr, *uintptr) int32 {
+				calls++
+				time.Sleep(2 * time.Millisecond)
+				return axErrorCannotComplete
+			},
+		}
+		api := budgetDirectFinalAX(base, 250*time.Millisecond)
+		state := snapshot{directFinal: true, directFinalStep: "capture_check", axTimeout: 250 * time.Millisecond,
+			directFinalDeadline: api.directDeadline}
+		finish := beginDirectCaptureCheck(api, &state)
+		directCaptureCheckStep(api, "focus")
+		initial := nativeAXError("synthetic initial read", axErrorCannotComplete)
+		time.Sleep(40 * time.Millisecond)
+		err := retryPasteResponderRead(api, &state, initial, func() error {
+			return nativeAXError("synthetic refetch read", api.copyAttributeValue(1, 2, nil))
+		})
+		err = finish(err)
+		receipt := DeliveryDiagnostics(annotateDirectFinalError(err, state, "capture", "capture_focus", "pid_paste"))
+		if calls != 1 || !receipt.HasRejection || receipt.Step != "capture_check" || receipt.FocusRefetches != 1 ||
+			receipt.FirstAXCode != axErrorCannotComplete || receipt.LastAXCode != axErrorCannotComplete ||
+			receipt.CaptureCheckStep != "focus" || receipt.CaptureCheckReject != "lookup_failed" ||
+			receipt.CaptureCheckAXCalls != 2 || receipt.CaptureCheckSlowestMS < 1 ||
+			receipt.CaptureCheckStartRemainingMS != 210 {
+			t.Fatalf("injected -25204 receipt: calls=%d %+v err=%v", calls, receipt, err)
+		}
 	})
-	err = finish(err)
-	receipt := DeliveryDiagnostics(annotateDirectFinalError(err, state, "capture", "capture_focus", "pid_paste"))
-	if calls != 1 || !receipt.HasRejection || receipt.Step != "capture_check" || receipt.FocusRefetches != 1 ||
-		receipt.FirstAXCode != axErrorCannotComplete || receipt.LastAXCode != axErrorCannotComplete ||
-		receipt.CaptureCheckStep != "focus" || receipt.CaptureCheckReject != "lookup_failed" ||
-		receipt.CaptureCheckAXCalls != 2 || receipt.CaptureCheckSlowestMS < 1 ||
-		receipt.CaptureCheckStartRemainingMS <= 0 || receipt.CaptureCheckStartRemainingMS > 250 {
-		t.Fatalf("injected -25204 receipt: calls=%d %+v err=%v", calls, receipt, err)
-	}
 }
