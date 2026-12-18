@@ -121,6 +121,7 @@ func (s *pcmStage) ensureBackingLocked(required int) {
 		copy(grown, s.samples[s.head:s.head+first])
 		copy(grown[first:], s.samples[:s.count-first])
 	}
+	clear(s.samples)
 	s.samples = grown
 	s.head = 0
 }

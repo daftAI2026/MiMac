@@ -3,6 +3,8 @@ package audiosession
 import (
 	"errors"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 var pcmStageBenchmarkSink *pcmStage
@@ -62,5 +64,24 @@ func TestPCMStageBackingGrowsWithoutChangingTwoSecondBudget(t *testing.T) {
 	}
 	if err := stage.append([]int16{1}); !errors.Is(err, errPCMStageFull) || stage.count != stage.capacity {
 		t.Fatalf("over-budget append error=%v count=%d capacity=%d", err, stage.count, stage.capacity)
+	}
+}
+
+func TestPCMStageGrowthClearsRetiredBacking(t *testing.T) {
+	stage := newPCMStage(16000)
+	block := make([]int16, 320)
+	for i := range block {
+		block[i] = int16(i + 1)
+	}
+	testutil.NoError(t, stage.append(block))
+	retired := stage.samples
+	testutil.NoError(t, stage.append(block))
+	if len(stage.samples) <= len(retired) {
+		t.Fatal("second block did not grow the PCM stage")
+	}
+	for i, sample := range retired {
+		if sample != 0 {
+			t.Fatalf("retired PCM backing still contains a sample at offset %d", i)
+		}
 	}
 }
