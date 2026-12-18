@@ -478,6 +478,8 @@
       "internal/adapters/hex/streams.go",
       "cmd/mimac/hex_audio.go",
       "internal/adapters/hex/application.go",
+      "internal/adapters/shandian/discovery.go",
+      "internal/adapters/typeless/discovery.go",
       "cmd/mimac/settings.go",
       "cmd/mimac/settings_navigation.go",
       "cmd/mimac/settings_layout.go",
