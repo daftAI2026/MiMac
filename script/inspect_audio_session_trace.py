@@ -29,7 +29,7 @@ REJECTION_CODES = {
     "rejection_stage": {"capture", "revalidate", "post", "unknown"},
     "rejection_role": {"editor", "container", "other", "unknown"},
     "rejection_reason": {
-        "secure_input", "not_editable", "disabled", "unfocused", "missing_selection",
+        "secure_input", "not_editable", "disabled", "unfocused", "missing_selection", "range_changed", "marker_changed",
         "invalid_attribute", "unsupported_role", "target_changed", "permission",
         "no_focus", "lookup_failed", "editable_false", "readonly_true", "setter_unavailable",
         "expired", "unsupported_text", "clipboard_changed", "unknown",
@@ -44,8 +44,19 @@ DELIVERY_STEPS = {"anchor", "focus", "capability", "selection", "capture_check",
                   "borrow", "before_post", "prepare", "write", "readback", "unknown"}
 DETAIL_FIELDS = {"step", "first_ax_code", "last_ax_code", "remaining_ms", "refetch_attempted",
                  "refetch_adopted", "refetch_skip", "sent", "readback"}
-DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS | DETAIL_FIELDS
-OPTIONAL_TRACE_FIELDS = {"end_policy"} | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS | DIAGNOSTIC_FIELDS
+CHECK_STEPS = {"identity", "permission", "secure_input", "foreground", "focus", "window", "role",
+               "protection", "editable_root", "selection", "marker", "empty_field", "text", "anchor",
+               "input", "unknown"}
+CHECK_REJECTIONS = {"identity_unknown", "cross_window", "old_control_live", "second_field", "protected",
+                    "input_changed", "permission", "role_denied", "selection_changed", "marker_changed",
+                    "timeout", "lookup_failed", "none", "unknown"}
+CHECK_FIELDS = {"capture_check_step", "capture_check_ax_calls", "capture_check_slowest_ms",
+                "refetch_start_remaining_ms", "capture_check_reject"}
+OUTPUT_FACTS = {"recovery_copy": {"copied", "changed", "blocked", "failed"},
+                "menu_available": {"0", "1"},
+                "clipboard_disposition": {"none", "retained", "restored", "changed", "blocked", "failed"}}
+DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS | DETAIL_FIELDS | CHECK_FIELDS
+OPTIONAL_TRACE_FIELDS = OUTPUT_FACTS.keys() | {"end_policy"} | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS | DIAGNOSTIC_FIELDS
 END_POLICIES = {"release_edge", "release_after_drain", "toggle", "audio_only"}
 OUTPUT_TRACE_RESULTS = {
     "no_final", "not_claimed", "available_to_copy", "inserted", "sent_unverified",
@@ -183,11 +194,18 @@ def delivery_diagnostics(fields: dict, line_number: int) -> dict:
         return {}
     codes = REJECTION_CODES if present & REJECTION_CODES.keys() else AX_CODES
     shape = codes.keys() | TRANSPORT_FIELDS
-    if (not OUTPUT_TRACE_FIELDS.issubset(fields)
-            or present not in (REJECTION_CODES.keys(), shape, shape | DETAIL_FIELDS)
+    success = fields.get("event") == "direct_final" and fields.get("result") == "inserted"
+    if ((not success and not OUTPUT_TRACE_FIELDS.issubset(fields))
+            or present not in (REJECTION_CODES.keys(), shape, shape | DETAIL_FIELDS, shape | DETAIL_FIELDS | CHECK_FIELDS)
             or any(fields[key] not in values for key, values in codes.items())):
         raise ValueError(f"line {line_number}: invalid output rejection codes")
     result = {key: fields[key] for key in present}
+    if present & CHECK_FIELDS:
+        if fields["capture_check_step"] not in CHECK_STEPS or fields["capture_check_reject"] not in CHECK_REJECTIONS:
+            raise ValueError(f"line {line_number}: invalid capture check")
+        for key in ("capture_check_ax_calls", "capture_check_slowest_ms", "refetch_start_remaining_ms"):
+            high = 250 if key == "refetch_start_remaining_ms" else 2**31 - 1
+            result[key] = metric_integer(fields[key], line_number, high=high)
     if not present & TRANSPORT_FIELDS:
         return result
     operations = TRANSPORTS | {"capture_focus", "focus_anchor", "read_role", "read_selection", "clipboard_borrow"}
@@ -232,6 +250,10 @@ def parse_trace_line(line: str, line_number: int) -> dict:
         raise ValueError(f"line {line_number}: invalid output receipt field shape")
     if present_output_fields and fields.get("event") != "dictation_output_delivery":
         raise ValueError(f"line {line_number}: output receipt on non-delivery event")
+    facts = fields.keys() & OUTPUT_FACTS.keys()
+    if facts and (not present_output_fields or any(fields[key] not in OUTPUT_FACTS[key] for key in facts)
+                  or ("menu_available" in facts) != ("clipboard_disposition" in facts)):
+        raise ValueError(f"line {line_number}: invalid clipboard receipt")
     diagnostics = delivery_diagnostics(fields, line_number)
     # Older relay rows used a hyphen in this one enum. Normalize that known
     # legacy value while continuing to reject arbitrary non-code payloads.
@@ -286,6 +308,10 @@ def parse_trace_line(line: str, line_number: int) -> dict:
             "clipboard_handled": bool(clipboard_handled),
         }
         record["delivery_receipt"].update(diagnostics)
+        for key in facts:
+            record["delivery_receipt"][key] = fields[key] == "1" if key == "menu_available" else fields[key]
+    elif diagnostics:
+        record["direct_final"] = diagnostics
     if present_pcm_fields:
         try:
             values = {key: int(fields[key]) for key in PCM_TRACE_FIELDS}

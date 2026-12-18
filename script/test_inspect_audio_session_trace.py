@@ -55,6 +55,38 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_trace_line(bad, 1)
 
+    def test_delivery_facts_and_capture_check_round_trip(self):
+        base = row("2026-11-28T10:00:04Z", session=8, event="dictation_output_delivery",
+                   stage="delivery", result="available_to_copy")
+        old = (" delivery_status=blocked_before_send delivery_attempted=1 clipboard_handled=1"
+               " delivery_error=selection_changed rejection_stage=capture rejection_role=editor"
+               " rejection_reason=range_changed ax_operation=read_selection ax_code=-25204"
+               " focus_refetches=1 final_transport=pid_paste step=capture_check first_ax_code=-25204"
+               " last_ax_code=-25204 remaining_ms=9 refetch_attempted=1 refetch_adopted=0"
+               " refetch_skip=none sent=0 readback=none")
+        facts = " menu_available=1 clipboard_disposition=restored"
+        timing = (" capture_check_step=selection capture_check_ax_calls=6 capture_check_slowest_ms=122"
+                  " refetch_start_remaining_ms=97 capture_check_reject=timeout")
+        for reason in ("range_changed", "marker_changed"):
+            line = base + old.replace("range_changed", reason)
+            self.assertNotIn("menu_available", parse_trace_line(line, 1)["delivery_receipt"])
+            receipt = parse_trace_line(line + facts + timing, 1)["delivery_receipt"]
+            self.assertEqual(receipt["capture_check_ax_calls"], 6)
+            self.assertEqual(receipt["refetch_start_remaining_ms"], 97)
+            self.assertTrue(receipt["menu_available"])
+            self.assertFalse(receipt["sent"])
+            self.assertEqual(receipt["clipboard_disposition"], "restored")
+        for disposition in ("retained", "restored", "changed", "none", "blocked", "failed"):
+            parse_trace_line(base + old + facts.replace("restored", disposition), 1)
+        for recovery in ("copied", "changed", "failed", "blocked"):
+            parse_trace_line(base + old + " recovery_copy=" + recovery, 1)
+        for bad in (" recovery_copy=private", " clipboard_disposition=private", " menu_available=2",
+                    " clipboard_owner=private", " capture_check_step=selection", timing.replace("=6", "=-1"),
+                    timing.replace("=97", "=251"), timing.replace("=selection", "=private"),
+                    timing.replace("=timeout", "=private"), timing.replace("=122", "=nan")):
+            with self.assertRaises(ValueError):
+                parse_trace_line(base + old + bad, 1)
+
     def test_early_stop_preserves_explicit_false_and_older_receipts(self):
         failed = row("2026-12-01T14:28:40Z", session=21, event="failed", result="target_stopped")
         terminal = failed + pcm_fields(source=122880, sink=38160, cutoff=1)
