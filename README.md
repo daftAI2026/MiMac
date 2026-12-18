@@ -14,7 +14,7 @@ Apple 语音识别是独立的可选插件，使用 macOS 26+ 的本机 SpeechTr
 
 Apple 和 Hex 在没有可编辑焦点时也能听写。有可用目标时，最终文字写回原选区；本轮没有写入目标时，可从菜单栏选「复制本次听写」。通用设置的「语音提示」可选择点阵语音条及其位置。点阵实时字幕取决于识别工具是否提供中间文字。Hex 的应用安装和本地听写服务就绪分别检测。
 
-开发需要 macOS、含 macOS 26+ SDK 的 Xcode Command Line Tools（含 Swift 编译器）、Python 3、Go 1.27.1+，以及 `rust-toolchain.toml` 指定的 Rust 1.98.0。Rust 构建直接使用 `rustc --crate-type cdylib`，不解析 Cargo 依赖；工具链需预先安装才能离线构建，并提供 arm64 与 x86_64 Apple targets。App 最低系统版本仍为 macOS 14.2，Apple 识别按系统能力启用。构建脚本同时编译原生设置视图与语音点阵模型；窗口与事件循环仍由 MyGo 承担。
+开发需要 macOS、含 macOS 26+ SDK 的 Xcode Command Line Tools（含 Swift 编译器）、Python 3、Go 1.27.1+，以及 `rust-toolchain.toml` 指定的 Rust 1.100.1。Rust 构建直接使用 `rustc --crate-type cdylib`，不解析 Cargo 依赖；工具链需预先安装才能离线构建，并提供 arm64 与 x86_64 Apple targets。App 最低系统版本仍为 macOS 14.2，Apple 识别按系统能力启用。构建脚本同时编译原生设置视图与语音点阵模型；窗口与事件循环仍由 MyGo 承担。
 
 ```sh
 ./script/build_and_run.sh
