@@ -10,6 +10,7 @@ import (
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/adapters/xiaomi"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -20,9 +21,7 @@ func TestOnboardingCompletionResumesWithoutMarkingSetupFinished(t *testing.T) {
 		t.Fatalf("entering completion skipped its explicit finish action: %+v", next)
 	}
 	path := filepath.Join(t.TempDir(), onboardingRecordFile)
-	if err := writeOnboardingRecord(path, next); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, writeOnboardingRecord(path, next))
 	loaded, exists, err := readOnboardingRecord(path)
 	if err != nil || !exists || onboardingInitialStep(loaded, true, permissionGuideContinuation{}) != onboardingStepCompletion || !shouldPresentOnboarding(loaded, true, true, nil) {
 		t.Fatalf("closing on completion lost the unfinished step: %+v %v", loaded, err)
@@ -34,9 +33,7 @@ func TestOnboardingCompletionResumesWithoutMarkingSetupFinished(t *testing.T) {
 
 func TestOnboardingCompletionUsesCurrentMappingsAndFits(t *testing.T) {
 	profile, err := xiaomi.DeviceProfile()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, size := range [][2]int{{900, 660}, {1304, 840}} {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%dx%d-dark%t", size[0], size[1], dark), func(t *testing.T) {
@@ -77,9 +74,7 @@ func TestOnboardingCompletionUsesCurrentMappingsAndFits(t *testing.T) {
 func TestOnboardingCompletionFollowsSelectedVoiceTarget(t *testing.T) {
 	path := voicePickerTestSettingsPath(t)
 	profile, err := xiaomi.DeviceProfile()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{settingsState: settingsState{navigationSymbols: map[symbolKey]*ui.Bitmap{}}}
 	s.deviceProfiles = []devicePlugin{{Profile: profile, VoiceButtonID: xiaomi.VoiceButtonID}}
 	s.onboarding.step = onboardingStepCompletion
@@ -117,9 +112,7 @@ func TestOnboardingCompletionFollowsSelectedVoiceTarget(t *testing.T) {
 		} else {
 			settings.Batch = map[string]openaispeech.Config{p.key: {BaseURL: p.endpoint, Protocol: p.protocol, Model: test.model}}
 		}
-		if err := settings.save(path); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, settings.save(path))
 		cloud.setCloudSpeechProvider(p)
 		cloud.sequence++
 		check(test.want)
@@ -177,16 +170,12 @@ func TestOnboardingHandoffStartsSelectedRemote(t *testing.T) {
 			if factory.starts != 0 {
 				t.Fatal("showing the page started the remote")
 			}
-			if err := view.Click(test.button); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, view.Click(test.button))
 			if s.remoteEnabled() != test.wantActive || s.deviceNeedsPermission != test.denied {
 				t.Fatalf("active=%t needs input access=%t error=%v", s.remoteEnabled(), s.deviceNeedsPermission, s.remoteState.err)
 			}
 			if test.wantActive {
-				if err := view.Click(test.button); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, view.Click(test.button))
 				if !s.remoteEnabled() || factory.starts != 1 || s.remoteHasReservation() != test.connected {
 					t.Fatalf("repeated completion: active=%t starts=%d reserved=%t", s.remoteEnabled(), factory.starts, s.remoteHasReservation())
 				}
@@ -203,12 +192,10 @@ func TestOnboardingHandoffStartsSelectedRemote(t *testing.T) {
 func TestOnboardingInputCheckKeepsExplicitPermissionRequestAvailable(t *testing.T) {
 	s := &shell{}
 	var silent []bool
-	if err := s.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
+	testutil.NoError(t, s.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
 		silent = append(silent, s.remoteState.suppressInputPrompt)
 		return nil, xiaomi.ErrInputMonitoringRequired
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	t.Cleanup(func() { _ = s.plugins.Close() })
 	s.remoteState.readPermissions = func() permissionGuideSnapshot {
 		return remotePermissionSnapshot(permissionGuideGranted, permissionGuideGranted)

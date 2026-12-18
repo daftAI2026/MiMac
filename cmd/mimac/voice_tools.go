@@ -137,19 +137,23 @@ func requiredInputSourceForSelection(tool *voiceTool) (string, bool) {
 				return "", false
 			}
 			target = sourceID
+			// Input-source identity belongs to the action. Other shortcuts
+			// cannot change it, but a different action may still conflict.
+			break
 		}
 	}
 	return target, target != ""
 }
 
 func (s *shell) ensureVoiceInputSource(tool *voiceTool) error {
-	target, required := requiredInputSourceForSelection(tool)
-	if !required {
-		return nil
-	}
+	target, _ := requiredInputSourceForSelection(tool)
+	return s.selectResolvedSource(tool, target)
+}
+
+func (s *shell) selectResolvedSource(tool *voiceTool, target string) error {
 	// Selecting a tool still saves Dev preferences, without changing the
 	// system input source used by the daily app.
-	if s.isolatedDevelopment {
+	if s.isolatedDevelopment || target == "" {
 		return nil
 	}
 	return s.ensureInputSource(tool, target, true)
@@ -219,35 +223,46 @@ func (s *shell) inputSourceCleanupFailed() bool {
 }
 
 func (s *shell) ensureSelectedVoiceInputSource() error {
-	var tool *voiceTool
-	for _, candidate := range s.tools {
-		if candidate.id == s.currentVoiceTool && candidate.active {
-			tool = candidate
-			break
-		}
-	}
+	_, err := s.applyCurrentInputSource(s.selectedVoiceTool())
+	return err
+}
+
+// Startup and explicit reselection share admission. Only an executable
+// selection refreshes remote output. A busy discovery keeps its intent.
+func (s *shell) applyCurrentInputSource(tool *voiceTool) (bool, error) {
 	s.pendingInputSource = nil
-	if tool != nil && tool.busy && tool.requiredInputSource != nil {
+	if tool == nil || !tool.active || tool.requiredInputSource == nil {
+		return false, nil
+	}
+	if tool.busy {
 		s.pendingInputSource = &pendingVoiceToolSelection{tool: tool, sequence: tool.sequence}
-		return nil
+		return false, nil
 	}
-	if _, required := requiredInputSourceForSelection(tool); !required {
-		return nil
+	target, required := requiredInputSourceForSelection(tool)
+	if !required {
+		return false, nil
 	}
+	if err := s.applyInputSourceChoice(tool, target, s.inputSourceTransitionBusy(tool)); err != nil {
+		return false, err
+	}
+	if s.toolError == inputSourceDeferredToolError || s.toolError == inputSourceFailedToolError || s.toolError == inputSourceCleanupFailedToolError {
+		s.toolError = ""
+	}
+	return true, nil
+}
+
+func (s *shell) applyInputSourceChoice(tool *voiceTool, target string, busy bool) error {
 	if s.inputSourceCleanupFailed() {
 		s.toolError = inputSourceCleanupFailedToolError
 		return errInputSourceCleanupFailed
 	}
-	if s.inputSourceTransitionBusy(tool) {
+	if busy {
 		s.toolError = inputSourceDeferredToolError
 		return errors.New("inputsource: selection deferred until voice action and route cleanup finish")
 	}
-	if err := s.ensureVoiceInputSource(tool); err != nil {
+	if err := s.selectResolvedSource(tool, target); err != nil {
 		s.toolError = inputSourceFailedToolError
 		return err
-	}
-	if s.toolError == inputSourceDeferredToolError || s.toolError == inputSourceFailedToolError || s.toolError == inputSourceCleanupFailedToolError {
-		s.toolError = ""
 	}
 	return nil
 }
@@ -283,12 +298,7 @@ func (s *shell) selectedVoiceTool() *voiceTool {
 	if s == nil {
 		return nil
 	}
-	for _, tool := range s.tools {
-		if tool.id == s.currentVoiceTool {
-			return tool
-		}
-	}
-	return nil
+	return s.voiceToolByID(s.currentVoiceTool)
 }
 
 func (s *shell) selectedVoiceUsesDirectText() bool {
@@ -362,7 +372,7 @@ func (t *voiceTool) requestCancel() bool {
 }
 
 func (t *voiceTool) completeAttempt(sequence uint64, result voicetools.Snapshot, changed func(uint64)) bool {
-	if t.sequence != sequence {
+	if !t.busy || t.sequence != sequence {
 		return false
 	}
 	wasCancelled := t.cancelRequested
@@ -412,9 +422,7 @@ func (s *shell) voiceToolManifests() []pluginrt.Manifest {
 				tool.stop()
 				// Discovery owns no key source. Output failure stays in the output
 				// plugin's recovery barrier and does not resurrect a stopped reader.
-				if err := s.cancelToolActions(tool.id); err != nil {
-					s.outputStatus = "输出已暂停，请松开按键后恢复"
-				}
+				_ = s.cancelToolActions(tool.id)
 				return nil
 			}, nil
 		}})
@@ -591,11 +599,9 @@ func (s *shell) setVoiceToolEnabled(tool *voiceTool, enabled bool) error {
 	runtimeCurrent := s.currentVoiceTool
 	savedCurrent := runtimeCurrent
 	if savedCurrent == "" && s.toolPreferences.Current != "" {
-		for _, candidate := range s.tools {
-			if candidate.id == s.toolPreferences.Current && !s.voicePluginVisible(candidate) {
-				savedCurrent = s.toolPreferences.Current
-				break
-			}
+		candidate := s.voiceToolByID(s.toolPreferences.Current)
+		if candidate != nil && !s.voicePluginVisible(candidate) {
+			savedCurrent = candidate.id
 		}
 	}
 	next := toolPreferences{Version: 1, Enabled: slices.Clone(s.toolPreferences.Enabled), Current: savedCurrent}
@@ -654,32 +660,16 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 			return nil // Keep the explicit choice queued until the current owner settles.
 		}
 	}
-	s.pendingInputSource = nil
 	if s.currentVoiceTool == tool.id {
-		if tool.busy && tool.requiredInputSource != nil {
-			s.pendingInputSource = &pendingVoiceToolSelection{tool: tool, sequence: tool.sequence}
-			return nil
+		applied, err := s.applyCurrentInputSource(tool)
+		if applied {
+			s.toolError = ""
+			s.refreshRemoteOutput(false)
+			s.invalidateDeviceView()
 		}
-		if _, required := requiredInputSourceForSelection(tool); !required {
-			return nil
-		}
-		if s.inputSourceCleanupFailed() {
-			s.toolError = inputSourceCleanupFailedToolError
-			return errInputSourceCleanupFailed
-		}
-		if s.inputSourceTransitionBusy(tool) {
-			s.toolError = inputSourceDeferredToolError
-			return errors.New("inputsource: selection deferred until voice action and route cleanup finish")
-		}
-		if err := s.ensureVoiceInputSource(tool); err != nil {
-			s.toolError = inputSourceFailedToolError
-			return err
-		}
-		s.toolError = ""
-		s.refreshRemoteOutput(false)
-		s.invalidateDeviceView()
-		return nil
+		return err
 	}
+	s.pendingInputSource = nil
 	deferInputSourceSelection := tool.busy && tool.requiredInputSource != nil
 	_, needsInputSource := requiredInputSourceForSelection(tool)
 	inputSourceBusy := needsInputSource && s.inputSourceTransitionBusy(tool)
@@ -695,9 +685,7 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 		// route retires, even if the plugin itself stays enabled.
 		previous.clearEditorRecovery()
 	}
-	if oldTool != tool.id {
-		s.stopVoicePromptPresentation()
-	}
+	s.stopVoicePromptPresentation()
 	s.toolPreferences, s.currentVoiceTool = next, tool.id
 	if tool.id != openAISpeechToolID {
 		s.clearOpenAISpeechDraft()
@@ -706,41 +694,23 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 		s.toolError = "原工具按键未能释放"
 		return err
 	}
+	defer s.invalidateDeviceView()
+	defer s.refreshRemoteOutput(false)
+	s.toolError = ""
 	if (needsInputSource || deferInputSourceSelection) && s.audioSession != nil && s.liveAudio.toolID != tool.id && !s.inputSourceCleanupFailed() {
-		// The user's selection starts retirement below. Complete the same
-		// request when that exact owner exits, before opening the new route.
+		// Complete the switch only after this exact owner exits.
 		s.pendingInputSource = &pendingVoiceToolSelection{tool: tool, sequence: tool.sequence, retiringHost: s.audioSession}
-		s.toolError = ""
-		s.refreshRemoteOutput(false)
-		s.invalidateDeviceView()
 		return nil
 	}
 	if deferInputSourceSelection {
 		s.pendingInputSource = &pendingVoiceToolSelection{tool: tool, sequence: tool.sequence}
 	}
 	if needsInputSource {
-		if s.inputSourceCleanupFailed() {
-			s.toolError = inputSourceCleanupFailedToolError
-			s.refreshRemoteOutput(false)
-			s.invalidateDeviceView()
-			return errInputSourceCleanupFailed
-		}
-		if inputSourceBusy {
-			s.toolError = inputSourceDeferredToolError
-			s.refreshRemoteOutput(false)
-			s.invalidateDeviceView()
-			return errors.New("inputsource: selection deferred until voice action and route cleanup finish")
-		}
-		if err := s.ensureVoiceInputSource(tool); err != nil {
-			s.toolError = inputSourceFailedToolError
-			s.refreshRemoteOutput(false)
-			s.invalidateDeviceView()
-			return err
-		}
+		// Cancellation can invoke host callbacks. Resolve again using the
+		// live selection while preserving the pre-cancellation busy barrier.
+		target, _ := requiredInputSourceForSelection(tool)
+		return s.applyInputSourceChoice(tool, target, inputSourceBusy)
 	}
-	s.toolError = ""
-	s.refreshRemoteOutput(false)
-	s.invalidateDeviceView()
 	return nil
 }
 

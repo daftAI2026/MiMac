@@ -7,11 +7,13 @@ import (
 	"reflect"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"mimac.local/mimac/internal/adapters/audiooutput"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestInputLevelUsesFullScaleAndActualSampleCount(t *testing.T) {
@@ -58,9 +60,7 @@ func TestRuntimeInputLevelFollowsPCMAndClearsBeforeDrain(t *testing.T) {
 			})
 			core, device := newCoreForSessionTest(t, "input-level")
 			press, token, prepare := beginVoiceSession(t, core, device, 1)
-			if err := r.Submit(prepare); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, r.Submit(prepare))
 			ready := waitCompletion(t, r)
 			if _, ok := r.InputLevel(token); ok {
 				t.Fatal("preparation invented PCM")
@@ -81,6 +81,9 @@ func TestRuntimeInputLevelFollowsPCMAndClearsBeforeDrain(t *testing.T) {
 			if !ok || math.Abs(float64(level.RMS)-math.Sqrt(.125)) > .00004 || level.Peak != .5 || level.Samples != len(pcm) || level.ObservedAt.IsZero() {
 				t.Fatalf("source PCM missing or mismeasured: ok=%v level=%+v", ok, level)
 			}
+			if observer.observedAt() != level.ObservedAt {
+				t.Fatalf("observer timestamp %s differs from input-level timestamp %s", observer.observedAt(), level.ObservedAt)
+			}
 			if _, ok := r.InputLevel(bridge.SessionToken{}); ok {
 				t.Fatal("unrelated token exposed a level")
 			}
@@ -93,9 +96,7 @@ func TestRuntimeInputLevelFollowsPCMAndClearsBeforeDrain(t *testing.T) {
 				t.Fatalf("silence = %+v, %v", level, ok)
 			}
 			ended, err := core.Step(bridge.VoiceEnded(press))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			applySourceEffects(t, r, ended)
 			waitSignal(t, sink.drainStarted)
 			if observer.samples() != nil {
@@ -118,13 +119,15 @@ func TestRuntimeInputLevelFollowsPCMAndClearsBeforeDrain(t *testing.T) {
 type levelObserverStub struct {
 	mu     sync.Mutex
 	pcm    []int16
+	at     time.Time
 	clears int
 }
 
-func (o *levelObserverStub) Observe(pcm []int16, _ time.Time) {
+func (o *levelObserverStub) Observe(pcm []int16, at time.Time) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.pcm = append([]int16(nil), pcm...)
+	o.at = at
 }
 func (o *levelObserverStub) Clear() {
 	o.mu.Lock()
@@ -146,24 +149,18 @@ func TestObserverClearsWhenSessionNeverOpensPCMGate(t *testing.T) {
 			})
 			core, device := newCoreForSessionTest(t, "observer-preflight")
 			_, token, prepare := beginVoiceSession(t, core, device, 1)
-			if err := r.Submit(prepare); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, r.Submit(prepare))
 			completion := waitCompletion(t, r)
 			if mode == "gate-cancel" {
 				if completion.Err != nil {
 					t.Fatal(completion.Err)
 				}
 				waitSignal(t, source.readStarted)
-				if err := r.Submit(bridge.CloseGateEffect{Token: token}); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, r.Submit(bridge.CloseGateEffect{Token: token}))
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			if err := r.Close(ctx); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, r.Close(ctx))
 			observer.mu.Lock()
 			clears, n := observer.clears, len(observer.pcm)
 			observer.mu.Unlock()
@@ -180,6 +177,12 @@ func (o *levelObserverStub) samples() []int16 {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return append([]int16(nil), o.pcm...)
+}
+
+func (o *levelObserverStub) observedAt() time.Time {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.at
 }
 
 func waitLevelWrite(t *testing.T, sink *sinkStub) []int16 {
@@ -232,9 +235,7 @@ func TestRuntimeInputLevelRejectsCancelledReadAndRetiredToken(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "level-cancel")
 	press, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	applySourceEffects(t, r, applyCompletion(t, core, waitCompletion(t, r)))
 	first.reads <- readResult{pcm: []int16{16384}}
 	waitLevelWrite(t, firstSink)
@@ -260,15 +261,11 @@ func TestRuntimeInputLevelRejectsCancelledReadAndRetiredToken(t *testing.T) {
 	}
 	for _, event := range []bridge.Event{bridge.VoiceEnded(press), bridge.RouteAvailable(true)} {
 		effects, err := core.Step(event)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		applySourceEffects(t, r, effects)
 	}
 	_, nextToken, next := beginVoiceSession(t, core, device, 2)
-	if err := r.Submit(next); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(next))
 	applySourceEffects(t, r, applyCompletion(t, core, waitCompletion(t, r)))
 	if _, ok := r.InputLevel(nextToken); ok {
 		t.Fatal("new session inherited the old peak")
@@ -310,9 +307,7 @@ func TestRuntimeInputLevelDescribesSourceWhileSinkHasBackpressure(t *testing.T) 
 	})
 	core, device := newCoreForSessionTest(t, "input-with-backpressure")
 	_, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := r.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(prepare))
 	applySourceEffects(t, r, applyCompletion(t, core, waitCompletion(t, r)))
 	source.reads <- readResult{pcm: []int16{16384, -16384}}
 	waitSignal(t, sink.attempted)
@@ -324,9 +319,7 @@ func TestRuntimeInputLevelDescribesSourceWhileSinkHasBackpressure(t *testing.T) 
 		t.Fatal("fixture unexpectedly accepted PCM")
 	default:
 	}
-	if err := r.Submit(bridge.CloseGateEffect{Token: token}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Submit(bridge.CloseGateEffect{Token: token}))
 	if _, ok := r.InputLevel(token); ok {
 		t.Fatal("cancelled backpressure retained a level")
 	}
@@ -344,6 +337,43 @@ func BenchmarkRecordInputLevel(b *testing.B) {
 	b.ReportAllocs()
 	b.SetBytes(int64(len(pcm) * 2))
 	for b.Loop() {
-		r.recordInputLevel(s, pcm)
+		r.recordInputLevel(s, pcm, time.Now())
 	}
 }
+
+func BenchmarkInputLevelAndObserverTimestamp(b *testing.B) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &resource{ctx: ctx}
+	r := &Runtime{active: s}
+	pcm := make([]int16, 320)
+	for i := range pcm {
+		pcm[i] = int16(i*101 - 16000)
+	}
+	observer := &benchmarkPCMObserver{}
+	for _, test := range []struct {
+		name   string
+		shared bool
+	}{
+		{name: "two_clock_reads"},
+		{name: "shared_clock_read", shared: true},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if test.shared {
+					at := time.Now()
+					r.recordInputLevel(s, pcm, at)
+					observer.Observe(pcm, at)
+				} else {
+					r.recordInputLevel(s, pcm, time.Now())
+					observer.Observe(pcm, time.Now())
+				}
+			}
+		})
+	}
+}
+
+type benchmarkPCMObserver struct{ observations atomic.Uint64 }
+
+func (o *benchmarkPCMObserver) Observe([]int16, time.Time) { o.observations.Add(1) }

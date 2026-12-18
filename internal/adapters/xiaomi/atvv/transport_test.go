@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 type fakeNativeTransportAPI struct {
@@ -81,9 +83,7 @@ func newFakeTransport(t *testing.T, api *fakeNativeTransportAPI, timeout time.Du
 	}
 	api.mu.Unlock()
 	transport, err := newTransportWithAPI(api, handler, timeout)
-	if err != nil {
-		t.Fatalf("new transport: %v", err)
-	}
+	testutil.NoError(t, err, "new transport")
 	return transport
 }
 
@@ -119,9 +119,7 @@ func TestTransportReadyIsOnlyNotificationAckAndCAPSIsSeparate(t *testing.T) {
 		t.Fatalf("Ready after CAPS but before notify ack = %v, want deadline", err)
 	}
 	emitFakeNativeEvent(token, NativeEventReady, 0, nil)
-	if err := transport.Ready(context.Background()); err != nil {
-		t.Fatalf("Ready after native notify ack: %v", err)
-	}
+	testutil.NoError(t, transport.Ready(context.Background()), "Ready after native notify ack")
 	if got := <-events; got != NativeEventReady {
 		t.Fatalf("second event kind=%v, want ready", got)
 	}
@@ -203,9 +201,7 @@ func TestTransportStopRequiresMatchingStreamAck(t *testing.T) {
 	emitFakeNativeEvent(token, NativeEventStopWriteAck, nativeStatusStopAlreadyObserved, []byte{0x2a})
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatalf("matching already-observed ack: %v", err)
-		}
+		testutil.NoError(t, err, "matching already-observed ack")
 	case <-time.After(time.Second):
 		t.Fatal("matching stop ack did not complete request")
 	}
@@ -246,9 +242,7 @@ func TestTransportAllowsOnlyOneInflightStop(t *testing.T) {
 	}
 	token, _, _ := api.snapshot()
 	emitFakeNativeEvent(token, NativeEventStopWriteAck, nativeStatusOK, []byte{4})
-	if err := <-done; err != nil {
-		t.Fatalf("first stop: %v", err)
-	}
+	testutil.NoError(t, <-done, "first stop")
 }
 
 func TestTransportCloseTimeoutRetainsRegistryAndRetryWaitsForCloseDone(t *testing.T) {
@@ -268,9 +262,7 @@ func TestTransportCloseTimeoutRetainsRegistryAndRetryWaitsForCloseDone(t *testin
 		}
 	}
 	api.mu.Unlock()
-	if err := transport.Close(); err != nil {
-		t.Fatalf("retry Close: %v", err)
-	}
+	testutil.NoError(t, transport.Close(), "retry Close")
 	if lookupTransportCallback(token) != nil {
 		t.Fatal("callback owner remains after CloseDone and quiescence")
 	}
@@ -278,9 +270,7 @@ func TestTransportCloseTimeoutRetainsRegistryAndRetryWaitsForCloseDone(t *testin
 	if closeCalls != 2 {
 		t.Fatalf("native close calls=%d, want retry count 2", closeCalls)
 	}
-	if err := transport.Close(); err != nil {
-		t.Fatalf("idempotent Close: %v", err)
-	}
+	testutil.NoError(t, transport.Close(), "idempotent Close")
 }
 
 func TestTransportConcurrentCloseIsIdempotent(t *testing.T) {
@@ -302,9 +292,7 @@ func TestTransportConcurrentCloseIsIdempotent(t *testing.T) {
 	group.Wait()
 	close(results)
 	for err := range results {
-		if err != nil {
-			t.Fatalf("concurrent Close: %v", err)
-		}
+		testutil.NoError(t, err, "concurrent Close")
 	}
 	_, _, closeCalls := api.snapshot()
 	if closeCalls != 1 {
@@ -325,9 +313,7 @@ func TestTransportNativeCloseErrorRetainsCallbackOwner(t *testing.T) {
 	api.mu.Lock()
 	api.closeStatus = 0
 	api.mu.Unlock()
-	if err := transport.Close(); err != nil {
-		t.Fatalf("Close retry: %v", err)
-	}
+	testutil.NoError(t, transport.Close(), "Close retry")
 }
 
 func TestTransportCloseWaitsUntilCloseDoneCallbackReturns(t *testing.T) {
@@ -361,9 +347,7 @@ func TestTransportCloseWaitsUntilCloseDoneCallbackReturns(t *testing.T) {
 	close(release)
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatalf("Close after callback returned: %v", err)
-		}
+		testutil.NoError(t, err, "Close after callback returned")
 	case <-time.After(time.Second):
 		t.Fatal("Close did not finish after callback quiescence")
 	}

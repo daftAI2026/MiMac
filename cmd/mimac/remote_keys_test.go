@@ -10,6 +10,7 @@ import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
 	"mimac.local/mimac/internal/pluginrt"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -38,9 +39,7 @@ func TestRemoteAcquisitionIncludesOnlyCustomProfileKeys(t *testing.T) {
 	}}
 	owner := &remoteKeysTestReservation{}
 	s.remoteState.reserve = func(string) (remoteVoiceReservation, error) { return owner, nil }
-	if err := s.plugins.Enable(remotePlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.plugins.Enable(remotePlugin))
 	want := []string{"hid:0007:0050", "hid:0007:0052"}
 	if len(owner.updates) != 1 || !reflect.DeepEqual(owner.updates[0], want) {
 		t.Fatalf("reserved sources = %v, want only custom known keys %v", owner.updates, want)
@@ -55,30 +54,20 @@ func remoteKeysTestShell(t *testing.T) (*shell, *remoteKeysTestReservation, *too
 		pluginrt.Manifest{ID: remotePlugin, Start: func() (pluginrt.StopFunc, error) { return func() error { return nil }, nil }},
 		pluginrt.Manifest{ID: outputPlugin, Start: func() (pluginrt.StopFunc, error) { return func() error { return nil }, nil }},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.plugins = runtime
-	if err := runtime.Enable(remotePlugin); err != nil {
-		t.Fatal(err)
-	}
-	if err := runtime.Enable(outputPlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Enable(remotePlugin))
+	testutil.NoError(t, runtime.Enable(outputPlugin))
 	owner := &remoteKeysTestReservation{}
 	s.remoteState.reservation = owner
 	s.remoteState.reservationGeneration = 1
 	device, err := bridge.NewDevice("key-lease-test", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := s.coordinator.accept(devices.InputEvent{State: devices.InputStateConnected, Device: device}); err != nil {
 		t.Fatal(err)
 	}
 	sink := &toolShortcutsTestSink{}
-	if err := s.coordinator.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.attachOutput(sink))
 	return s, owner, sink, device
 }
 

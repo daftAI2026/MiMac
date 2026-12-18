@@ -14,6 +14,7 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictationhistory"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type readyDictationRelay struct {
@@ -121,13 +122,9 @@ func TestTurningOffAutomaticFallbackCancelsPendingRecognition(t *testing.T) {
 					t.Fatal("relay did not report the missing commit")
 				}
 			}
-			if err := s.applyAutomaticDictationFallback(false); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.applyAutomaticDictationFallback(false))
 			if !queued {
-				if err := s.applyAutomaticDictationFallback(true); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, s.applyAutomaticDictationFallback(true))
 				close(observer.done)
 			}
 			select {
@@ -164,9 +161,7 @@ func TestTurningOffAutomaticFallbackBeforeDeliveryDiscardsRecognizedResult(t *te
 	}, func(apply func()) { posts <- apply })
 	select {
 	case apply := <-posts:
-		if err := s.applyAutomaticDictationFallback(false); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.applyAutomaticDictationFallback(false))
 		apply()
 	case <-time.After(time.Second):
 		t.Fatal("recognition did not reach the delivery checkpoint")
@@ -289,9 +284,7 @@ func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 				t.Fatalf("unexpected late result: %+v", s.lateDictationResults)
 			}
 			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			// The original record and its final transcript are serialized in
 			// one history queue, even when the final arrives after another press.
 			wantJobs := 1
@@ -335,7 +328,7 @@ func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 					wantState = dictationhistory.TranscriptUnavailable
 				}
 			}
-			if err != nil || row.Transcript != wantText || row.TranscriptState != wantState || row.TranscriptSource != wantSource || row.TranscriptRecognizer != wantRecognizer || row.ToolName != p.toolName || row.HasAudio != tc.keepAudio {
+			if err != nil || row.Transcript != wantText || row.TranscriptState != wantState || row.TranscriptSource != wantSource || row.TranscriptRecognizer != wantRecognizer || row.ToolName != p.toolName || row.HasAudio() != tc.keepAudio {
 				t.Fatalf("history = %+v, %v", row, err)
 			}
 		})
@@ -517,7 +510,7 @@ func TestFailedRelayOffersCompleteInterruptedRecordingForRetry(t *testing.T) {
 		return dictationFinal{}, nil
 	}, post)
 	runHostTask(t, posts)
-	if !s.canRetryRetainedDictation() || s.historyTranscribing {
+	if !s.canRetryRetainedDictation() || s.historyTranscribing() {
 		t.Fatal("failed retry removed the recording or remained busy")
 	}
 

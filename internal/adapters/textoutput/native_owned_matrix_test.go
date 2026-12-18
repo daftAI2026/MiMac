@@ -11,6 +11,8 @@ import (
 
 	"github.com/ebitengine/purego/cstrings"
 	"github.com/ebitengine/purego/objc"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 type windowEditorResult struct {
@@ -82,9 +84,7 @@ func seedMatrixPasteboard(t *testing.T) (nativePasteboard, []pasteboardItem) {
 
 func runOwnedWindowMatrix(t *testing.T, pid int32, command func(string, string) matrixResult, sentence string) {
 	api, err := loadNativeAPI()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	board, seed := seedMatrixPasteboard(t)
 
 	focusRole := func(want string) {
@@ -99,9 +99,7 @@ func runOwnedWindowMatrix(t *testing.T, pid int32, command func(string, string) 
 		}
 		defer api.cfRelease(element)
 		role, err := api.requiredAttribute(element, "AXRole")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		defer api.cfRelease(role)
 		if !api.stringEquals(role, want) {
 			t.Fatalf("fixture focus did not expose %s", want)
@@ -140,9 +138,7 @@ func runOwnedWindowMatrix(t *testing.T, pid int32, command func(string, string) 
 	t.Log("RED legacy capture: blocked_before_send (available-to-copy in direct completion), 0 pastes, 0/0 key events, clipboard generation unchanged")
 
 	target, err := CaptureOwnedDeliveryTarget()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer target.Close()
 	handled, err := target.InsertFinal(sentence, false)
 	if !handled || DictationDeliveryStatus(err) != DeliverySentUnverified {
@@ -160,9 +156,7 @@ func runOwnedWindowMatrix(t *testing.T, pid int32, command func(string, string) 
 
 	// Exercise the same target through the IME origin and rebind path.
 	origin, err := CaptureIMEDictationFocus(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer origin.Close()
 	handled, err = origin.InsertFinal(sentence, false, func() bool { return true })
 	if !handled || DictationDeliveryStatus(err) != DeliverySentUnverified {
@@ -219,9 +213,7 @@ func TestNativeFinderBlocksOwnedDelivery(t *testing.T) {
 	}
 	board := matrixPasteboard(t)
 	pid, err := frontmostProcessID()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	app := runningApplication(pid)
 	bundle := cstrings.NSStringToString(app.Send(objc.RegisterName("bundleIdentifier")))
 	if bundle != "com.apple.finder" {

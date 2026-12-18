@@ -13,6 +13,7 @@ import (
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestDirectDictationDeliversOnceAtCurrentFocus(t *testing.T) {
@@ -23,13 +24,9 @@ func TestDirectDictationDeliversOnceAtCurrentFocus(t *testing.T) {
 		}
 		return dest, nil
 	}}
-	if err := d.Insert(""); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.Insert(""))
 	bindFinalTranscriptTarget(d, "complete")
-	if err := d.Insert("complete"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.Insert("complete"))
 	if err := d.Insert("complete"); !errors.Is(err, textoutput.ErrAlreadySubmitted) {
 		t.Fatal("final written twice")
 	}
@@ -65,26 +62,18 @@ func TestTranscriptTargetHandoffPreservesBoundTokenAcrossNextPress(t *testing.T)
 	})
 	firstToken, secondToken := xiaomiRouteSessionToken(t, 401), xiaomiRouteSessionToken(t, 402)
 
-	if err := handoff.BeforeStart(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, handoff.BeforeStart(context.Background()))
 	if _, err := handoff.Bind(firstToken); err != nil {
 		t.Fatal(err)
 	}
 	// The next press occupies the pending slot; the earlier token must stay
 	// available for its own final and history.
-	if err := handoff.BeforeStart(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, handoff.BeforeStart(context.Background()))
 	if _, err := handoff.Bind(secondToken); err != nil {
 		t.Fatal(err)
 	}
-	if err := handoff.Deliver(firstToken, "上一句定稿"); err != nil {
-		t.Fatal(err)
-	}
-	if err := handoff.Deliver(secondToken, "下一句定稿"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, handoff.Deliver(firstToken, "上一句定稿"))
+	testutil.NoError(t, handoff.Deliver(secondToken, "下一句定稿"))
 	if !equalStrings(first.inserted(), []string{"上一句定稿"}) || !equalStrings(second.inserted(), []string{"下一句定稿"}) {
 		t.Fatalf("token handoff crossed sessions: first=%v second=%v", first.inserted(), second.inserted())
 	}
@@ -125,9 +114,7 @@ func TestTranscriptTargetHandoffSerializesTargetCloseAndDelivery(t *testing.T) {
 	target := &transcriptTargetTestStub{}
 	token := xiaomiRouteSessionToken(t, 403)
 	handoff := newTranscriptTargetHandoff("fixture", func() (transcriptTarget, error) { return target, nil })
-	if err := handoff.BeforeStart(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, handoff.BeforeStart(context.Background()))
 	if _, err := handoff.Bind(token); err != nil {
 		t.Fatal(err)
 	}
@@ -150,9 +137,7 @@ func TestTranscriptTargetHandoffBlocksDeliveryAndRetriesFailedClose(t *testing.T
 	target := &retryCloseTranscriptTarget{transcriptTargetTestStub: &transcriptTargetTestStub{}, closeErrors: []error{closeErr, nil}}
 	token := xiaomiRouteSessionToken(t, 404)
 	handoff := newTranscriptTargetHandoff("fixture", func() (transcriptTarget, error) { return target, nil })
-	if err := handoff.BeforeStart(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, handoff.BeforeStart(context.Background()))
 	if _, err := handoff.Bind(token); err != nil {
 		t.Fatal(err)
 	}
@@ -201,9 +186,7 @@ func TestFinishAudioPressDeliversDirectFinalWithOptionalConsumersOff(t *testing.
 				_ = handoff.ClosePending()
 				_ = direct.Close()
 			})
-			if err := handoff.BeforeStart(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, handoff.BeforeStart(context.Background()))
 			if _, err := handoff.Bind(token); err != nil {
 				t.Fatal(err)
 			}
@@ -289,9 +272,7 @@ func TestDirectRecognitionBindsAtFinalBeforeQueuedDelivery(t *testing.T) {
 				}
 				focus = afterFinal
 				// Finish and the event stream can return the same result.
-				if err := hex.setFinal("final"); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, hex.setFinal("final"))
 				result = hex
 			}
 			text, present, err := result.Transcript()
@@ -339,4 +320,44 @@ func (f *checkedFinalField) Insert(text string) error {
 		return textoutput.ErrNoInsertionTarget
 	}
 	return f.transcriptTargetTestStub.Insert(text)
+}
+
+func TestDirectTargetCloseRetryAcrossBindingStages(t *testing.T) {
+	failure := errors.New("close failed")
+	for _, stage := range []string{"preparation", "partial capture", "destination"} {
+		for failures := 1; failures <= 4; failures++ {
+			target := &retryCloseTranscriptTarget{transcriptTargetTestStub: &transcriptTargetTestStub{}}
+			for range failures {
+				target.closeErrors = append(target.closeErrors, failure)
+			}
+			d := &directTranscript{capture: func() (transcriptTarget, error) {
+				switch stage {
+				case "preparation":
+					t.Fatal("captured before preparation was released")
+				case "partial capture":
+					return target, textoutput.ErrNoInsertionTarget
+				}
+				return target, nil
+			}}
+			if stage == "preparation" {
+				d.preparation = target
+			}
+			bindFinalTranscriptTarget(d, "final")
+			if stage != "destination" {
+				if err := d.Insert("late"); !errors.Is(err, failure) {
+					t.Errorf("%s dropped cleanup failure: %v", stage, err)
+				}
+			}
+			for range failures + 2 {
+				remaining := target.closeAttempts < failures
+				if err := d.Close(); errors.Is(err, failure) != remaining {
+					t.Errorf("%s remaining=%v err=%v", stage, remaining, err)
+					break
+				}
+			}
+			if target.closeAttempts != failures+1 || len(target.inserted()) != 0 || !errors.Is(d.Insert("late"), textoutput.ErrAlreadySubmitted) {
+				t.Errorf("%s failures=%d attempts=%d", stage, failures, target.closeAttempts)
+			}
+		}
+	}
 }

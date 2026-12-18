@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestNewValidatesManifestGraph(t *testing.T) {
@@ -56,15 +58,9 @@ func TestEnableOrderIdempotenceAndDisableGuard(t *testing.T) {
 		manifest("feature", []string{"base"}, &starts, &stops),
 		manifest("base", nil, &starts, &stops),
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Enable("feature"); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Enable("feature"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, r.Enable("feature"))
+	testutil.NoError(t, r.Enable("feature"))
 	if !reflect.DeepEqual(starts, []string{"base", "feature"}) {
 		t.Fatalf("start order = %v", starts)
 	}
@@ -74,12 +70,8 @@ func TestEnableOrderIdempotenceAndDisableGuard(t *testing.T) {
 	if len(stops) != 0 {
 		t.Fatalf("dependent guard stopped modules: %v", stops)
 	}
-	if err := r.Disable("feature"); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Disable("base"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Disable("feature"))
+	testutil.NoError(t, r.Disable("base"))
 	if !reflect.DeepEqual(stops, []string{"feature", "base"}) {
 		t.Fatalf("stop order = %v", stops)
 	}
@@ -103,12 +95,8 @@ func TestFailedEnableRollsBackOnlyNewModulesInReverse(t *testing.T) {
 			},
 		},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Enable("kept"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, r.Enable("kept"))
 	if err := r.Enable("feature"); !errors.Is(err, startErr) {
 		t.Fatalf("Enable(feature) error = %v, want start error", err)
 	}
@@ -140,9 +128,7 @@ func TestFailedCleanupFaultsModuleAndPinsDependencies(t *testing.T) {
 			},
 		},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := r.Enable("feature"); !errors.Is(err, cleanupErr) {
 		t.Fatalf("Enable(feature) error = %v, want cleanup error", err)
 	}
@@ -181,15 +167,9 @@ func TestCloseContinuesIndependentModulesAndIsIdempotent(t *testing.T) {
 		},
 		manifest("independent", nil, &starts, &stops),
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Enable("feature"); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Enable("independent"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, r.Enable("feature"))
+	testutil.NoError(t, r.Enable("independent"))
 	if err := r.Close(); !errors.Is(err, cleanupErr) {
 		t.Fatalf("Close() error = %v, want cleanup error", err)
 	}
@@ -215,9 +195,7 @@ func TestFailedStartWithoutStopIsFaulted(t *testing.T) {
 			return nil, startErr
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := r.Enable("unclean"); !errors.Is(err, startErr) {
 		t.Fatalf("Enable() error = %v, want start error", err)
 	}
@@ -242,9 +220,7 @@ func TestSuccessfulStartWithoutStopIsFaultedAndPinsDependencies(t *testing.T) {
 			},
 		},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := r.Enable("feature"); !errors.Is(err, ErrNilStopFunc) {
 		t.Fatalf("Enable(feature) error = %v, want ErrNilStopFunc", err)
 	}
@@ -282,18 +258,12 @@ func TestLifecycleCallbacksCannotReenterMutatingMethods(t *testing.T) {
 			}, nil
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Enable("module"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, r.Enable("module"))
 	if !errors.Is(reentryErr, ErrRuntimeBusy) {
 		t.Fatalf("reentrant Close() error = %v, want ErrRuntimeBusy", reentryErr)
 	}
-	if err := r.Disable("module"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Disable("module"))
 	if !errors.Is(reentryErr, ErrRuntimeBusy) {
 		t.Fatalf("reentrant Disable() error = %v, want ErrRuntimeBusy", reentryErr)
 	}
@@ -307,15 +277,11 @@ func TestFailureRetainsCauseWithoutRetryingCleanup(t *testing.T) {
 	r, err := New(Manifest{ID: "device", Start: func() (StopFunc, error) {
 		return func() error { stops++; return want }, nil
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if r.Failure("device") != nil || r.Failure("unknown") != nil || (*Runtime)(nil).Failure("device") != nil {
 		t.Fatal("reported a failure without a recorded fault")
 	}
-	if err := r.Enable("device"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.Enable("device"))
 	if r.Failure("device") != nil {
 		t.Fatal("healthy active module reported failure")
 	}

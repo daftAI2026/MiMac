@@ -102,6 +102,7 @@ type native interface {
 	checkFocus(snapshot) error
 	sameField(snapshot, snapshot) bool
 	insert(snapshot, string) error
+	// A failed close retains all references and permits a cleanup retry.
 	close(snapshot) error
 }
 
@@ -267,11 +268,15 @@ func (t *Target) Close() error {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.closed {
+	// All admitted captures have a nonzero element. Revoke writes on the
+	// first attempt but retain the snapshot until native release succeeds.
+	if t.closed && t.snapshot.element == 0 {
 		return nil
 	}
 	t.closed = true
-	err := t.native.close(t.snapshot)
+	if err := t.native.close(t.snapshot); err != nil {
+		return err
+	}
 	t.snapshot = snapshot{}
-	return err
+	return nil
 }

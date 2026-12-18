@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"testing"
 	"unsafe"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 type fakeMicrophoneRequestCF struct {
@@ -106,13 +108,9 @@ func TestPostSelectedMicrophoneIDNotificationWithNativeFake(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request, err := NewMicrophoneSelectionRequest(test.selectedID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			fake := newFakeMicrophoneRequestCF()
-			if err := postSelectedMicrophoneIDNotificationWithAPI(context.Background(), request, &fake.api); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, postSelectedMicrophoneIDNotificationWithAPI(context.Background(), request, &fake.api))
 			if !fake.posted || fake.postCenter != fake.center || fake.postName != selectedMicrophoneNotificationName || fake.postObject != 0 || fake.postDeliver != 1 {
 				t.Fatalf("post = %#v, want distributed center, object nil, deliverImmediately=true", fake)
 			}
@@ -138,9 +136,7 @@ func TestPostSelectedMicrophoneIDNotificationWithNativeFake(t *testing.T) {
 func TestPostSelectedMicrophoneIDNotificationWithNativeFakePropagatesCreateFailure(t *testing.T) {
 	uid := "dev.mimac.audio.compat.v1"
 	request, err := NewMicrophoneSelectionRequest(&uid)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	fake := newFakeMicrophoneRequestCF()
 	fake.failString = true
 	fake.failedString = uid

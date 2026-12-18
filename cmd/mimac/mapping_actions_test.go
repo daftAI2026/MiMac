@@ -6,20 +6,17 @@ import (
 	"reflect"
 	"testing"
 
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
 func TestMappingV2ReadMigratesInMemoryWithoutWriting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mappings.json")
 	legacy := `{"version":2,"profiles":{"xiaomi-rc003":{"hid:0007:0052":"Control+Space"}}}`
-	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(legacy), 0600))
 
 	got, err := readProfile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got.Version != 3 || got.ToolActions != nil || got.Profiles[legacyXiaomiProfileID]["hid:0007:0052"] != "Control+Space" {
 		t.Fatalf("version 2 migration = %+v", got)
 	}
@@ -43,9 +40,7 @@ func TestToolActionMappingV3RoundTripAndUnknownRetention(t *testing.T) {
 			"button:future": {ToolID: "future-tool", ActionID: "future-action", CandidateRaw: "raw:future"},
 		},
 	}
-	if err := saveProfile(path, p); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveProfile(path, p))
 	got, err := readProfile(path)
 	if err != nil || !reflect.DeepEqual(got, p) {
 		t.Fatalf("v3 action round trip: %+v, %v", got, err)
@@ -84,9 +79,7 @@ func TestToolActionAndShortcutMappingsAreMutuallyExclusive(t *testing.T) {
 	p = emptyProfile()
 	p.Profiles[profile.ID] = map[string]string{"hid:0007:0052": "Control+Space"}
 	actionMapped, err := p.withToolAction(profile, "hid:0007:0052", ref)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, exists := actionMapped.Profiles[profile.ID]["hid:0007:0052"]; exists {
 		t.Fatal("tool-action override retained the ordinary mapping")
 	}
@@ -104,9 +97,7 @@ func TestToolActionAndShortcutMappingsAreMutuallyExclusive(t *testing.T) {
 	}
 
 	shortcutMapped, _, err := actionMapped.withShortcut(profile, "hid:0007:0052", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, exists := shortcutMapped.ToolActions[profile.ID]["hid:0007:0052"]; exists {
 		t.Fatal("ordinary mapping override retained the action reference")
 	}
@@ -123,13 +114,9 @@ func TestInvalidToolActionSavePreservesExistingFile(t *testing.T) {
 			"hid:0007:0052": {ToolID: "voice-typeless", ActionID: "dictationMode", CandidateRaw: "Ctrl+Space"},
 		},
 	}
-	if err := saveProfile(path, p); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveProfile(path, p))
 	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	invalid := cloneMappingProfile(p)
 	invalid.ToolActions[legacyXiaomiProfileID]["hid:0007:0052"] = voicetools.ActionRef{ToolID: "voice-typeless", ActionID: "dictationMode"}
 	if err := saveProfile(path, invalid); err == nil {

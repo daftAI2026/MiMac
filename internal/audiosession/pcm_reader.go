@@ -14,23 +14,26 @@ var errPCMStageFull = errors.New("audiosession: startup PCM stage is full")
 // existing copyPCM consumer. Its data/space notifications are fixed one-slot
 // channels, so the 20 ms PCM loop does not allocate channels.
 type pcmStage struct {
-	mu             sync.Mutex
-	samples        []int16
-	head           int
-	count          int
-	deliveryOpen   bool
-	terminal       error
-	terminalSet    bool
-	dataReady      chan struct{}
-	spaceAvailable chan struct{}
+	mu              sync.Mutex
+	capacity        int // Fixed logical capacity; the backing buffer grows only with queued PCM.
+	initialCapacity int // One 20 ms source block, allocated on the first append.
+	samples         []int16
+	head            int
+	count           int
+	deliveryOpen    bool
+	terminal        error
+	terminalSet     bool
+	dataReady       chan struct{}
+	spaceAvailable  chan struct{}
 }
 
 func newPCMStage(sampleRate int) *pcmStage {
 	seconds := int(receiverWaitBudget / time.Second)
 	return &pcmStage{
-		samples:        make([]int16, sampleRate*seconds),
-		dataReady:      make(chan struct{}, 1),
-		spaceAvailable: make(chan struct{}, 1),
+		capacity:        sampleRate * seconds,
+		initialCapacity: sampleRate / 50,
+		dataReady:       make(chan struct{}, 1),
+		spaceAvailable:  make(chan struct{}, 1),
 	}
 }
 
@@ -48,7 +51,7 @@ func (s *pcmStage) signalData() {
 	}
 }
 
-func (s *pcmStage) freeLocked() int { return len(s.samples) - s.count }
+func (s *pcmStage) freeLocked() int { return s.capacity - s.count }
 
 func (s *pcmStage) readCapacity(max int) (free int, terminalSet bool) {
 	s.mu.Lock()
@@ -98,11 +101,29 @@ func (s *pcmStage) appendLocked(pcm []int16) error {
 	if len(pcm) == 0 {
 		return nil
 	}
+	s.ensureBackingLocked(s.count + len(pcm))
 	tail := (s.head + s.count) % len(s.samples)
 	first := copy(s.samples[tail:], pcm)
 	copy(s.samples, pcm[first:])
 	s.count += len(pcm)
 	return nil
+}
+
+func (s *pcmStage) ensureBackingLocked(required int) {
+	if required <= len(s.samples) {
+		return
+	}
+	capacity := max(required, max(s.initialCapacity, len(s.samples)*2))
+	capacity = min(capacity, s.capacity)
+	grown := make([]int16, capacity)
+	if s.count > 0 {
+		first := min(s.count, len(s.samples)-s.head)
+		copy(grown, s.samples[s.head:s.head+first])
+		copy(grown[first:], s.samples[:s.count-first])
+	}
+	clear(s.samples)
+	s.samples = grown
+	s.head = 0
 }
 
 func (s *pcmStage) finishEOF(pcm []int16) error {
@@ -211,6 +232,9 @@ func (s *pcmStage) readWithEmptyHook(ctx context.Context, done <-chan struct{}, 
 }
 
 func (s *pcmStage) popLocked(dst []int16) int {
+	if len(dst) == 0 || s.count == 0 {
+		return 0
+	}
 	first := min(s.count, len(dst), len(s.samples)-s.head)
 	n := copy(dst[:first], s.samples[s.head:s.head+first])
 	remaining := min(len(dst)-n, s.count-n)

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"testing"
 	"unsafe"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestInputUpdatePreservesLiveMetersAndCommitsOnlyOnSuccess(t *testing.T) {
@@ -21,16 +23,12 @@ func TestInputUpdatePreservesLiveMetersAndCommitsOnlyOnSuccess(t *testing.T) {
 			if handle != 17 {
 				t.Fatal("wrong handle")
 			}
-			if err := json.Unmarshal(unsafe.Slice((*byte)(data), int(count)), &received); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, json.Unmarshal(unsafe.Slice((*byte)(data), int(count)), &received))
 			return accept
 		},
 		lastError: func(unsafe.Pointer, int32) int32 { return 0 },
 	}
-	if err := r.updateInputOnMain(&input); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.updateInputOnMain(&input))
 	if received.Revision != 20 || received.ReferenceChatInput == nil || *received.ReferenceChatInput != input || !received.Visible || received.AudioMeters == nil || received.AudioMeters.NormalizedPowerAmplitudes[0] != 1.25 || received.AudioMeters.StopFrequenciesHz[1] != 8000 {
 		t.Fatalf("lost parameters: %+v", received)
 	}
@@ -39,9 +37,7 @@ func TestInputUpdatePreservesLiveMetersAndCommitsOnlyOnSuccess(t *testing.T) {
 	}
 	// nil must be omitted on the wire, not retain the previous decode target.
 	received = glassParameters{}
-	if err := r.updateInputOnMain(nil); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.updateInputOnMain(nil))
 	if received.ReferenceChatInput != nil || received.Revision != 21 {
 		t.Fatal("old observer baseline retained")
 	}
@@ -63,15 +59,11 @@ func TestInputUpdatePreservesLiveMetersAndCommitsOnlyOnSuccess(t *testing.T) {
 func TestHiddenInputUpdateKeepsLegacyFloor(t *testing.T) {
 	r := &Renderer{handle: 1, revision: 1, db: initialDB, api: &nativeAPI{update: func(_ uint64, data unsafe.Pointer, count int32) int32 {
 		var p glassParameters
-		if err := json.Unmarshal(unsafe.Slice((*byte)(data), int(count)), &p); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, json.Unmarshal(unsafe.Slice((*byte)(data), int(count)), &p))
 		if p.Visible || p.AudioPowerDB != initialDB || p.AudioMeters != nil || p.ReferenceChatInput == nil {
 			t.Fatalf("hidden parameters changed: %+v", p)
 		}
 		return 1
 	}}}
-	if err := r.updateInputOnMain(&InputState{}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, r.updateInputOnMain(&InputState{}))
 }

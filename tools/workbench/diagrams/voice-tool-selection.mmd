@@ -5,6 +5,7 @@ flowchart LR
     sidebar --> pluginPage["插件页：顶部直接显示分类筛选"]
     pluginPage --> filters["全部 / 设备 / 云端供应商 / 本机识别 / 语音输入法"]
     filters --> cards["settingsColumns 两栏紧凑卡片\n组间32pt；卡片行列16pt"]
+    cards -.-> localInventory["工作线程生成有序的本地模型快照<br/>映射菜单仅列出已就绪模型"]
     cards --> rows["首行名称、徽章与操作，次行状态与下载进度。设备独立开关，语音使用按钮"]
     cards --> deviceGuide["设备 info.circle：连接状态、电量、蓝牙设置、重试、音频重连与配对指引"]
     cards -->|配置 / 详情| modal["当前窗口 Magpie 居中 Modal：520pt 宽、12pt 圆角、0.5pt 边框"]
@@ -23,7 +24,11 @@ flowchart LR
 
     prefs["tools.json：Enabled 列表与单个 Current id"] --> loaded["可同时加载多个已启用适配器"]
     loaded --> discover["每次启用/刷新执行一次可取消发现"]
-    discover --> sequence["sequence 检查丢弃过期结果"]
+    discover -->|外部应用| bundle["按适配器指定的路径和标识查找应用<br/>从同一份 Info.plist 读取身份和版本<br/>特殊格式沿用 plutil"]
+    bundle -->|身份唯一匹配| config["适配器从配置判定能力与快捷键"]
+    config --> sequence
+    bundle -->|缺失、冲突或读取失败| sequence
+    discover -->|其他适配器| sequence["仅认领正在执行且序号匹配的发现，先结束忙碌再通知宿主"]
     sequence --> snapshots["Ready 快照提供已验证动作"]
     snapshots --> selected["仅 Current 工具提供当前语音映射预设"]
     snapshots --> mappingMenu["语音键下拉列出已配置型号与来源、<br/>已就绪模型、Apple 和输入法<br/>复用插件品牌图标和原生勾选"]

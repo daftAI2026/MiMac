@@ -16,6 +16,7 @@ import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictation"
 	"mimac.local/mimac/internal/dictationhistory"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type captureTestTarget struct {
@@ -74,9 +75,7 @@ func TestIMECaptureSettlesOnceAfterCloseAndKeepsToolText(t *testing.T) {
 		target := &captureTestTarget{open: &open, paste: paste}
 		s.preferencesState.value.KeepDictationText = true
 		id, err := dictationhistory.NewID()
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		p := &historyPress{token: token, id: id, text: true, toolID: wetypeVoiceToolID, toolName: "微信输入法", start: time.Now()}
 		p.observed, p.cancel = context.WithCancel(context.Background())
 		defer p.cancel()
@@ -112,9 +111,7 @@ func TestIMECaptureSettlesOnceAfterCloseAndKeepsToolText(t *testing.T) {
 		s.audioPost = func(f func()) { f() }
 		s.storeHistoryCompletion(p, audiosession.Completion{})
 		store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		runHistoryJobForTest(t, s.historyJobs, store)
 		record, err := store.Get(id)
 		if err != nil || record.ToolID != wetypeVoiceToolID || record.TranscriptState != dictationhistory.TranscriptAvailable {
@@ -225,12 +222,8 @@ func TestIMECaptureDispatchPreparesBeforeStartAndReceiptsOnlyRealFinish(t *testi
 				}
 			}
 			press, err := bridge.NewPressToken(device, "voice", 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := d.step(bridge.VoiceBegan(press)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
+			testutil.NoError(t, d.step(bridge.VoiceBegan(press)))
 			token := d.core.Snapshot().Session.Token
 			if staged != token || len(order) != 4 || order[0] != "stage" || order[3] != "retire-unadopted" ||
 				finished.ID() != 0 || len(keys.batches) != 1 {
@@ -241,9 +234,7 @@ func TestIMECaptureDispatchPreparesBeforeStartAndReceiptsOnlyRealFinish(t *testi
 				bridge.VoiceEnded(press),
 				bridge.SourceDrained(token),
 			} {
-				if err := d.step(event); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, d.step(event))
 			}
 			if finished != token || len(keys.batches) != 2 || order[len(order)-5] != "finish-in-flight" || order[len(order)-3] != "finish-submitted" {
 				t.Fatalf("finished=%v keys=%v order=%v", finished, keys.batches, order)
@@ -293,9 +284,7 @@ func TestIMECapturePreferencePersistsWithoutChangingDefault(t *testing.T) {
 		t.Fatal("capture defaults to on")
 	}
 	pref.ExperimentalIMECapture = true
-	if err := saveHostPreferences(path, pref); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveHostPreferences(path, pref))
 	reopened, err := readHostPreferences(path)
 	if err != nil || !reopened.ExperimentalIMECapture {
 		t.Fatalf("preference=%+v err=%v", reopened, err)
@@ -458,22 +447,16 @@ func TestIMECaptureAbortedPreparationSubmitsNoKeyAndAllowsNextPress(t *testing.T
 			return nil, errIMECaptureFocusNotRestored
 		}
 		press, err := bridge.NewPressToken(device, "voice", 1)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if err := d.step(bridge.VoiceBegan(press)); !errors.Is(err, errIMECaptureFocusNotRestored) {
 			t.Fatal(err)
 		}
 		if d.core.Snapshot().HasSession || len(keys.batches) != 0 || keys.releases != 0 {
 			t.Fatalf("unsafe preparation left a session or sent keys: %v", keys.batches)
 		}
-		if err := d.step(bridge.VoiceEnded(press)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, d.step(bridge.VoiceEnded(press)))
 		next, err := bridge.NewPressToken(device, "voice", 2)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		d.stageIMECapture = nil
 		if err := d.step(bridge.VoiceBegan(next)); err != nil || !d.core.Snapshot().HasSession || len(keys.batches) != 1 {
 			t.Fatalf("next press blocked: %v, batches = %v", err, keys.batches)
@@ -486,23 +469,17 @@ func TestIMECaptureHistoryDoesNotReportAnEditorObservationFailure(t *testing.T) 
 	s.preferencesState.value.KeepDictationText = true
 	token := xiaomiRouteSessionToken(t, 1)
 	id, err := dictationhistory.NewID()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	p := &historyPress{token: token, id: id, text: true, start: time.Now()}
 	open := true
 	r := newIMECaptureRelay(token, &captureTestTarget{open: &open}, func() bool { return true }, func(f func()) { f() })
 	p.capture, p.relay = r, r
 	s.storeHistoryCompletion(p, audiosession.Completion{Event: bridge.SourceDrained(token), SourceFinished: true, SourcePCMRead: true})
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	runHistoryJobForTest(t, s.historyJobs, store)
 	record, err := store.Get(id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if record.TranscriptState != dictationhistory.TranscriptUnavailable || historyRow(record).DeliveryStatus != "" {
 		t.Fatalf("capture waiting for settlement was recorded as an editor observation failure: %+v", record)
 	}
@@ -651,15 +628,13 @@ func testIMECaptureRecovery(t *testing.T, receiverErr error, changeFocus func(),
 		verify(s, want)
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for range 2 {
 		runHistoryJobForTest(t, s.historyJobs, store)
 	}
 	record, err := store.Get(p.id)
 	if err != nil || record.Transcript != want || record.TranscriptSource != dictationhistory.TranscriptSourceFallback ||
-		record.TranscriptPluginID != appleSpeechToolID || !record.HasAudio {
+		record.TranscriptPluginID != appleSpeechToolID || !record.HasAudio() {
 		t.Fatalf("history=%+v err=%v", record, err)
 	}
 	wav, rate, wavErr := store.ReadWAV(p.id)

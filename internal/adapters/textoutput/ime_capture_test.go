@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 type imeLeaseNative struct {
@@ -122,9 +124,7 @@ func TestIMECaptureBindsFinalLeaseAfterLongPress(t *testing.T) {
 				editor: snapshot{processID: 101, processStart: 45, element: 202, window: 203, selection: 303},
 			}
 			origin, err := captureIMEDictationFocus(n, 101)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer origin.Close()
 			n.panelOpen = true
 			n.now = n.now.Add(6 * time.Second)
@@ -164,9 +164,7 @@ func TestIMECaptureDeliversWithoutAXSelection(t *testing.T) {
 		editor: snapshot{processID: 101, processStart: 45, element: 202, window: 203, pasteText: true},
 	}
 	origin, err := captureIMEDictationFocus(n, 101)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer origin.Close()
 	handled, err := origin.InsertFinal("定稿", false, nil)
 	if err != nil || !handled || len(n.insertCalls) != 1 || n.insertCalls[0] != "定稿" {
@@ -188,9 +186,7 @@ func TestIMECaptureBindsLastNativeCommitBeforePanelCloses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n := &imeLeaseNative{now: time.Now(), editor: snapshot{processID: 101, processStart: 45, element: 200, window: 201, selection: 202, imeField: true}}
 			f, err := captureIMEDictationFocus(n, 101)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer f.Close()
 			if err = f.BindCommitFocus(); err != nil {
 				t.Fatal(err)

@@ -11,9 +11,15 @@ import (
 
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestSelectVoiceToolDuringCaptureCancelsOldSessionBeforeReplacement(t *testing.T) {
+	t.Run("release while closing", func(t *testing.T) { checkSelectionRetiresCapture(t, true) })
+	t.Run("release after close failure", func(t *testing.T) { checkSelectionRetiresCapture(t, false) })
+}
+
+func checkSelectionRetiresCapture(t *testing.T, releaseWhileClosing bool) {
 	s, mainTasks := liveHostFixture(t, nil)
 	oldTool := s.tools[0]
 	oldTool.id, oldTool.name, oldTool.kind = appleSpeechToolID, "Apple speech", voiceRecognition
@@ -26,9 +32,7 @@ func TestSelectVoiceToolDuringCaptureCancelsOldSessionBeforeReplacement(t *testi
 	s.toolPreferencesPath = filepath.Join(t.TempDir(), "tools.json")
 	s.toolPreferences = toolPreferences{Version: 1, Enabled: []string{oldTool.id, newTool.id}, Current: oldTool.id}
 	s.syncVoiceBinding()
-	if err := s.coordinator.attachOutput(&toolShortcutsTestSink{}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.attachOutput(&toolShortcutsTestSink{}))
 
 	audioTasks := make(chan func(), 16)
 	s.audioPost = func(fn func()) { audioTasks <- fn }
@@ -77,9 +81,7 @@ func TestSelectVoiceToolDuringCaptureCancelsOldSessionBeforeReplacement(t *testi
 	}
 
 	device, err := bridge.NewDevice("live-host", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	deliver := func(press bridge.PressToken, kind devices.EdgeKind) {
 		t.Helper()
 		accepted, err := s.coordinator.accept(devices.InputEvent{
@@ -91,9 +93,7 @@ func TestSelectVoiceToolDuringCaptureCancelsOldSessionBeforeReplacement(t *testi
 		}
 	}
 	oldPress, err := bridge.NewPressToken(device, toolShortcutsTestButton, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	deliver(oldPress, devices.EdgeDown)
 	runHostTask(t, audioTasks)
 	waitHostSignal(t, oldSource.reading)
@@ -103,9 +103,7 @@ func TestSelectVoiceToolDuringCaptureCancelsOldSessionBeforeReplacement(t *testi
 	}
 
 	// This is the same shared selector used by the mappings menu and tools page.
-	if err := s.selectVoiceTool(newTool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(newTool))
 	stored, err := readToolPreferences(s.toolPreferencesPath)
 	if err != nil || stored.Current != newTool.id || s.currentVoiceTool != newTool.id {
 		t.Fatalf("selected target was not committed once: stored=%+v current=%q err=%v", stored, s.currentVoiceTool, err)
@@ -117,8 +115,13 @@ func TestSelectVoiceToolDuringCaptureCancelsOldSessionBeforeReplacement(t *testi
 	if s.audioSession != oldHost || s.liveAudio.connection != oldConnection || channelIsClosed(oldConnection.Closed()) || factoryCalls.Load() != 1 {
 		t.Fatal("replacement became available before old owner cleanup completed")
 	}
-	if err := oldRoute.DeliverTranscript(oldSession.Token, "late old transcript"); err == nil {
-		t.Fatal("retired Apple session accepted a late transcript")
+	if releaseWhileClosing {
+		deliver(oldPress, devices.EdgeUp)
+	}
+	for _, text := range []string{"late old transcript", "迟到的修订", "late old transcript"} {
+		if err := oldRoute.DeliverTranscript(oldSession.Token, text); err == nil {
+			t.Fatal("retired Apple session accepted a late transcript")
+		}
 	}
 	if got := oldTarget.inserted(); len(got) != 0 {
 		t.Fatalf("late old transcript reached its captured target: %v", got)
@@ -134,7 +137,9 @@ func TestSelectVoiceToolDuringCaptureCancelsOldSessionBeforeReplacement(t *testi
 		t.Fatal("failed old cleanup was not reported")
 	}
 
-	deliver(oldPress, devices.EdgeUp)
+	if !releaseWhileClosing {
+		deliver(oldPress, devices.EdgeUp)
+	}
 	s.refreshLiveAudio() // Retry the retained close after its injected one-time failure.
 	pumpLiveHost(t, mainTasks, func() bool {
 		return closeCalls.Load() == 2 && s.audioSession != nil && s.audioSession != oldHost &&
@@ -150,9 +155,7 @@ func TestSelectVoiceToolDuringCaptureCancelsOldSessionBeforeReplacement(t *testi
 	}
 
 	newPress, err := bridge.NewPressToken(device, toolShortcutsTestButton, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	deliver(newPress, devices.EdgeDown)
 	runHostTask(t, audioTasks)
 	waitHostSignal(t, newSource.reading)

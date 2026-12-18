@@ -128,25 +128,25 @@ func (s *Store) ensureIndexLocked() error {
 		if len(keys) == 1 {
 			continue
 		}
-		if err := s.cleanupLegacyRecordStagingLocked(id); err != nil {
+		if err := cleanupStaging(filepath.Join(s.root, id), true); err != nil {
 			return err
 		}
 		record, err := s.readRecordLocked(id)
-		if errors.Is(err, ErrRecordNotFound) || errors.Is(err, os.ErrNotExist) {
-			if err := removeIndexKeysForID(s.root, id); err != nil {
-				return err
-			}
-			changed = true
-			continue
-		}
-		if err != nil {
+		missing := errors.Is(err, ErrRecordNotFound) || errors.Is(err, os.ErrNotExist)
+		if err != nil && !missing {
 			return fmt.Errorf("dictationhistory: backfill history index for %s: %w", id, err)
 		}
+		// Reuse this pass's snapshot, even when record.json disappeared.
+		// Rescanning per partial row was quadratic and could unlink keys
+		// published by a different Store after we observed the missing row.
 		for _, name := range keys {
 			if err := os.Remove(filepath.Join(indexRoot, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("dictationhistory: remove duplicate history index key: %w", err)
+				return fmt.Errorf("dictationhistory: remove stale history index key: %w", err)
 			}
 			changed = true
+		}
+		if missing {
+			continue
 		}
 		if err := createIndexKey(indexRoot, record.StartedAt, id, false); err != nil {
 			return fmt.Errorf("dictationhistory: backfill history index key: %w", err)
@@ -164,11 +164,11 @@ func (s *Store) ensureIndexLocked() error {
 
 func (s *Store) invalidateIndexNames() {
 	s.indexNames = nil
-	s.indexModTime = time.Time{}
+	s.indexVersion = nil
 }
 
 // orderedIndexNamesLocked reuses the sorted filename list while the index
-// directory is unchanged. The before/after mtime check avoids caching a list
+// directory is unchanged. The before/after identity check avoids caching a list
 // that raced another Store's atomic index update.
 func (s *Store) orderedIndexNamesLocked() ([]string, error) {
 	indexRoot := filepath.Join(s.root, historyIndexDirectory)
@@ -180,7 +180,7 @@ func (s *Store) orderedIndexNamesLocked() ([]string, error) {
 		if !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
 			return nil, errors.New("dictationhistory: history index is not a directory")
 		}
-		if s.indexNames != nil && before.ModTime().Equal(s.indexModTime) {
+		if s.indexNames != nil && sameFileVersion(before, s.indexVersion) {
 			return s.indexNames, nil
 		}
 		entries, err := os.ReadDir(indexRoot)
@@ -194,7 +194,7 @@ func (s *Store) orderedIndexNamesLocked() ([]string, error) {
 		if !after.IsDir() || after.Mode()&os.ModeSymlink != 0 {
 			return nil, errors.New("dictationhistory: history index is not a directory")
 		}
-		if !before.ModTime().Equal(after.ModTime()) {
+		if !sameFileVersion(before, after) {
 			continue
 		}
 		names := make([]string, len(entries))
@@ -202,51 +202,10 @@ func (s *Store) orderedIndexNamesLocked() ([]string, error) {
 			names[i] = entries[i].Name()
 		}
 		s.indexNames = names
-		s.indexModTime = after.ModTime()
+		s.indexVersion = after
 		return s.indexNames, nil
 	}
 	return nil, errors.New("dictationhistory: history index changed while listing")
-}
-
-// cleanupLegacyRecordStagingLocked handles temp metadata files left by the
-// former per-record writer during one-time index backfill. New updates stage
-// at the store root, so normal opens never enumerate every record directory.
-func (s *Store) cleanupLegacyRecordStagingLocked(id string) error {
-	dir := filepath.Join(s.root, id)
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("dictationhistory: scan legacy record staging: %w", err)
-	}
-	now := time.Now()
-	removed := false
-	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), ".record-") || !strings.HasSuffix(entry.Name(), ".tmp") {
-			continue
-		}
-		info, err := entry.Info()
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("dictationhistory: inspect legacy record staging: %w", err)
-		}
-		if !info.Mode().IsRegular() || !stale(info.ModTime(), now) {
-			continue
-		}
-		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("dictationhistory: remove legacy record staging: %w", err)
-		}
-		removed = true
-	}
-	if removed {
-		if err := syncDirectory(dir); err != nil {
-			return fmt.Errorf("dictationhistory: sync legacy record cleanup: %w", err)
-		}
-	}
-	return nil
 }
 
 func createIndexKey(indexRoot string, startedAt time.Time, id string, syncDirectoryNow bool) error {

@@ -4,22 +4,20 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestOnboardingRecordRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "onboarding.json")
 	started := onboardingRecord{Version: onboardingRecordVersion, Started: true}
-	if err := writeOnboardingRecord(path, started); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, writeOnboardingRecord(path, started))
 	got, exists, err := readOnboardingRecord(path)
 	if err != nil || !exists || got != started {
 		t.Fatalf("read started record = %+v, exists=%t, err=%v", got, exists, err)
 	}
 	completed := onboardingRecord{Version: onboardingRecordVersion, Started: true, Completed: true}
-	if err := writeOnboardingRecord(path, completed); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, writeOnboardingRecord(path, completed))
 	got, exists, err = readOnboardingRecord(path)
 	if err != nil || !exists || got != completed {
 		t.Fatalf("read completed record = %+v, exists=%t, err=%v", got, exists, err)
@@ -36,9 +34,7 @@ func TestReadOnboardingRecordRejectsCorruptAndUnknownFields(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "onboarding.json")
-			if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(path, []byte(contents), 0600))
 			_, exists, err := readOnboardingRecord(path)
 			if err == nil || !exists {
 				t.Fatalf("read corrupt record: exists=%t err=%v", exists, err)

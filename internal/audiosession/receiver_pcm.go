@@ -92,13 +92,12 @@ func (h *pcmHistory) takeWithIncomplete(token bridge.SessionToken, sampleRate in
 	var samples []int16
 	if h.overflow {
 		status = PCMHistoryOverflow
-	} else if complete {
-		status = PCMHistoryComplete
+	} else if complete || retainIncomplete {
+		if complete {
+			status = PCMHistoryComplete
+		}
 		samples = h.samples
-		h.samples = nil // Ownership of the backing array transfers to Completion.
-	} else if retainIncomplete {
-		samples = h.samples
-		h.samples = nil // A failed history recording transfers its bounded prefix.
+		h.samples = nil // Transfer the backing array to the terminal completion.
 	} else {
 		clear(h.samples)
 		h.samples = nil

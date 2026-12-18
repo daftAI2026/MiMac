@@ -13,6 +13,7 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictationhistory"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type watchTestOrigin struct {
@@ -70,9 +71,7 @@ func TestInterruptedFocusRetiresOnCoreCancellation(t *testing.T) {
 	host.audioSession.interruptedFocus.start(token, origin, func(int32) func() bool {
 		return func() bool { stops++; return false }
 	})
-	if err := host.coordinator.step(bridge.RouteAvailable(false)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, host.coordinator.step(bridge.RouteAvailable(false)))
 	if origin.closed != 1 || stops != 1 || host.audioSession.interruptedFocus.origin != nil {
 		t.Fatal("cancelling without a final result retained the focus observer")
 	}
@@ -174,9 +173,7 @@ func TestInterruptedAppleFallbackFinishingAfterNextPressStaysWithOriginalHistory
 	history := &historyPress{token: token, id: "original-press", text: true}
 	nextHistory := &historyPress{token: nextToken, id: "next-press", text: true}
 	core, err := bridge.NewCore(bridge.NewAudioBinding())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{coordinator: &deviceCoordinator{core: core}}
 	s.preferencesState.value.KeepDictationText = true
 	s.relayPress = history
@@ -324,9 +321,7 @@ func TestRejectedRepeatedPrepareKeepsFirstPressObservers(t *testing.T) {
 
 	ctx, stop := context.WithTimeout(context.Background(), time.Second)
 	defer stop()
-	if err := audioHost.runtime.Close(ctx); err != nil {
-		t.Fatalf("close runtime before duplicate prepare: %v", err)
-	}
+	testutil.NoError(t, audioHost.runtime.Close(ctx), "close runtime before duplicate prepare")
 	if err := audioHost.Submit(bridge.PrepareSourceEffect{Token: token}); !errors.Is(err, audiosession.ErrClosed) {
 		t.Fatalf("repeated prepare error = %v, want ErrClosed", err)
 	}
@@ -343,9 +338,7 @@ func TestRejectedRepeatedPrepareKeepsFirstPressObservers(t *testing.T) {
 		t.Fatal("rejected duplicate prepare removed the first history entry")
 	}
 
-	if err := audioHost.Submit(bridge.CloseGateEffect{Token: token}); err != nil {
-		t.Fatalf("close gate after shutdown: %v", err)
-	}
+	testutil.NoError(t, audioHost.Submit(bridge.CloseGateEffect{Token: token}), "close gate after shutdown")
 	if err := audioHost.Submit(bridge.PrepareSourceEffect{Token: token}); !errors.Is(err, audiosession.ErrClosed) {
 		t.Fatalf("stale prepare after gate close = %v, want ErrClosed", err)
 	}
@@ -393,9 +386,7 @@ func TestRejectedNewPrepareDoesNotReplaceTheCurrentPressObservers(t *testing.T) 
 		t.Fatal(err)
 	}
 	second, err := bridge.NewPressToken(first.Device(), toolShortcutsTestButton, first.PressID()+1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err = core.Step(bridge.VoiceBegan(second)); err != nil {
 		t.Fatal(err)
 	}

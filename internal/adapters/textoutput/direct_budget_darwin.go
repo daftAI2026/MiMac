@@ -3,13 +3,16 @@
 package textoutput
 
 import (
-	"context"
 	"fmt"
 	"time"
 )
 
 // Private bridge result, never emitted as a macOS AX error or retried.
-const axBudgetExpired int32 = -1
+const (
+	axBudgetExpired        int32 = -1
+	axInputChanged         int32 = -2
+	axMissingOperationName int32 = -3
+)
 
 func directInputCounts(api *nativeAPI) [2]uint32 {
 	if api.eventCounter == nil {
@@ -27,12 +30,25 @@ func resumeDirectFinalAX(base *nativeAPI, state snapshot) *nativeAPI {
 
 var errDirectInputChanged = fmt.Errorf("%w: intervening input", ErrTargetChanged)
 
-func checkDirectFinalBudget(api *nativeAPI) error {
-	if !api.directDeadline.IsZero() && !time.Now().Before(api.directDeadline) {
-		return context.DeadlineExceeded
+func directPreflightCode(api *nativeAPI) int32 {
+	if api.directDeadline.IsZero() {
+		return axErrorSuccess
 	}
-	if !api.directDeadline.IsZero() && api.directInput != directInputCounts(api) {
-		return errDirectInputChanged
+	if !time.Now().Before(api.directDeadline) {
+		return axBudgetExpired
+	}
+	if api.directInput != directInputCounts(api) {
+		return axInputChanged
+	}
+	if !time.Now().Before(api.directDeadline) {
+		return axBudgetExpired
+	}
+	return axErrorSuccess
+}
+
+func checkDirectFinalBudget(api *nativeAPI) error {
+	if code := directPreflightCode(api); code != axErrorSuccess {
+		return nativeAXError("direct preflight", code)
 	}
 	return nil
 }
@@ -111,11 +127,21 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 	// Once the first write is requested the only work left is completion and
 	// readback, which have separate bounds. In particular never suppress key-up.
 	api.copyParameterizedValue = func(element, attr, arg uintptr, value *uintptr) int32 {
-		if checkDirectFinalBudget(&api) != nil {
-			return axBudgetExpired
-		}
-		write := base.stringEquals(attr, "AXTextOperation")
 		if code := prepare(element); code != axErrorSuccess {
+			return code
+		}
+		write := false
+		if !api.directDeadline.IsZero() {
+			name, err := base.makeString("AXTextOperation")
+			if err != nil {
+				return axMissingOperationName
+			}
+			write = base.cfEqual(attr, name) != 0
+			base.cfRelease(name)
+		}
+		// Timeout setup and attribute lookup can cross an input edge. Take
+		// the final sample after both, before marking any request as sent.
+		if code := directPreflightCode(&api); code != axErrorSuccess {
 			return code
 		}
 		if write {
@@ -125,6 +151,9 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 	}
 	api.setAttributeValue = func(element, attr, value uintptr) int32 {
 		if code := prepare(element); code != axErrorSuccess {
+			return code
+		}
+		if code := directPreflightCode(&api); code != axErrorSuccess {
 			return code
 		}
 		markWrite()

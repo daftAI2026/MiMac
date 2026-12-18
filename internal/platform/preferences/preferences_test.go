@@ -6,6 +6,8 @@ package preferences
 import (
 	"encoding/json"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestStateCarriesFallbackProviderContractAndReadsOlderJSON(t *testing.T) {
@@ -19,13 +21,9 @@ func TestStateCarriesFallbackProviderContractAndReadsOlderJSON(t *testing.T) {
 		ManagePermissionID:       2,
 	}
 	raw, err := json.Marshal(want)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var got State
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(raw, &got))
 	if got.HasEnabledExternalIME != want.HasEnabledExternalIME || len(got.FallbackProviders) != 1 ||
 		got.FallbackProviders[0] != want.FallbackProviders[0] || got.SelectedFallbackProvider != want.SelectedFallbackProvider ||
 		got.PermissionScrollRequest != want.PermissionScrollRequest || got.ManagePermissionID != want.ManagePermissionID {
@@ -33,9 +31,7 @@ func TestStateCarriesFallbackProviderContractAndReadsOlderJSON(t *testing.T) {
 	}
 
 	var older State
-	if err := json.Unmarshal([]byte(`{"Page":"general","Login":true}`), &older); err != nil {
-		t.Fatalf("older state JSON was rejected: %v", err)
-	}
+	testutil.NoError(t, json.Unmarshal([]byte(`{"Page":"general","Login":true}`), &older), "older state JSON was rejected")
 	if !older.Login || older.HasEnabledExternalIME || len(older.FallbackProviders) != 0 || older.SelectedFallbackProvider != "" ||
 		older.PermissionScrollRequest != 0 || older.ManagePermissionID != 0 {
 		t.Fatalf("older state JSON did not retain defaults: %+v", older)

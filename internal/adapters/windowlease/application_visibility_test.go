@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 const (
@@ -53,9 +55,7 @@ func TestCaptureHiddenBaselineRequiresVisibleEmptyAppAndFocusedEditor(t *testing
 func TestPositionLeaseWakesForFullyClassifiedRecorder(t *testing.T) {
 	probe := newVisibilityTestProbe()
 	baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := baseline.PrepareObservation(); err != nil {
 		t.Fatalf("PrepareObservation() error = %v", err)
 	}
@@ -69,9 +69,7 @@ func TestPositionLeaseWakesForFullyClassifiedRecorder(t *testing.T) {
 	if err != nil || outcome != OutcomeSuppressed || lease == nil {
 		t.Fatalf("notification replay: outcome=%v err=%v", outcome, err)
 	}
-	if err := lease.Restore(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, lease.Restore(context.Background()))
 	if probe.events.closeCount != 1 || probe.hideWrites != 0 {
 		t.Fatalf("discovery observer closed %d times; app hidden %d times", probe.events.closeCount, probe.hideWrites)
 	}
@@ -82,12 +80,8 @@ func TestPositionLeaseChecksQueuedRecorderBeforeVisiblePolling(t *testing.T) {
 	windowReads := make(chan struct{}, 10)
 	probe.windowReadSignal = windowReads
 	baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := baseline.PrepareObservation(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, baseline.PrepareObservation())
 	probe.putWindow(visibilityTestWindowRecord(true), true)
 	probe.sendApplicationEvent(ApplicationEventWindowCreated)
 	lease, outcome, err := baseline.SuppressWithWindowCreatedPrepaint(context.Background(),
@@ -106,12 +100,8 @@ func TestPositionLeaseStopsPollingAfterBurstUntilSessionEnds(t *testing.T) {
 	reads := make(chan struct{}, 32)
 	probe.windowReadSignal = reads
 	baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := baseline.PrepareObservation(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, baseline.PrepareObservation())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -151,12 +141,8 @@ func TestPreparedObservationClosesWhenNoSessionStarts(t *testing.T) {
 	t.Run("position lease", func(t *testing.T) {
 		probe := newVisibilityTestProbe()
 		baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := baseline.PrepareObservation(); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, baseline.PrepareObservation())
 		baseline.CloseObservation()
 		if state := probe.snapshot(); state.observerStarts != 1 || state.observerCloses != 1 {
 			t.Fatalf("unclaimed observer state = starts %d closes %d, want 1/1", state.observerStarts, state.observerCloses)
@@ -165,9 +151,7 @@ func TestPreparedObservationClosesWhenNoSessionStarts(t *testing.T) {
 	t.Run("application visibility lease", func(t *testing.T) {
 		probe := newVisibilityTestProbe()
 		baseline := captureVisibilityTestBaseline(t, probe)
-		if err := baseline.PrepareObservation(); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, baseline.PrepareObservation())
 		baseline.CloseObservation()
 		if state := probe.snapshot(); state.observerStarts != 1 || state.observerCloses != 1 {
 			t.Fatalf("unclaimed observer state = starts %d closes %d, want 1/1", state.observerStarts, state.observerCloses)
@@ -178,12 +162,8 @@ func TestPreparedObservationClosesWhenNoSessionStarts(t *testing.T) {
 func TestPreparedPositionObservationClosesIfSessionIsAlreadyCancelled(t *testing.T) {
 	probe := newVisibilityTestProbe()
 	baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := baseline.PrepareObservation(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, baseline.PrepareObservation())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	lease, outcome, err := baseline.Suppress(ctx, visibilityTestEligible, time.Second, time.Millisecond, 0)
@@ -216,9 +196,7 @@ func TestWindowCreatedPrepaintClaimsExactOffscreenWindowAndRestoresOnWeTypeShow(
 	}
 	probe.setWindowOnScreen(visibilityTestWindow, true)
 	probe.setHiddenExternally(false) // WeType takes display ownership after the lease.
-	if err := lease.Maintain(context.Background(), nil); err != nil {
-		t.Fatalf("Maintain() after WeType show: %v", err)
-	}
+	testutil.NoError(t, lease.Maintain(context.Background(), nil), "Maintain() after WeType show")
 	if state := probe.snapshot(); state.hideWrites != 1 || state.hidden || state.retained != 0 || state.observerCloses != 1 {
 		t.Fatalf("after WeType show: writes=%d hidden=%v refs=%d closes=%d", state.hideWrites, state.hidden, state.retained, state.observerCloses)
 	}
@@ -534,9 +512,7 @@ func TestWindowCreatedPrepaintOnscreenRaceUsesExistingPath(t *testing.T) {
 	if probe.snapshot().hideWrites != 1 {
 		t.Fatalf("fallback hide writes=%d, want one ordinary hide", probe.snapshot().hideWrites)
 	}
-	if err := lease.Restore(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, lease.Restore(context.Background()))
 }
 
 func TestWindowCreatedAlreadyOnscreenUsesOriginalElement(t *testing.T) {
@@ -572,9 +548,7 @@ func TestWindowCreatedAlreadyOnscreenUsesOriginalElement(t *testing.T) {
 	if state := probe.snapshot(); state.hideWrites != 1 || !state.hidden {
 		t.Fatalf("handoff writes=%d hidden=%v", state.hideWrites, state.hidden)
 	}
-	if err := got.lease.Restore(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, got.lease.Restore(context.Background()))
 	if state := probe.snapshot(); state.retained != 0 || state.observerCloses != 1 {
 		t.Fatalf("handoff cleanup refs=%d closes=%d", state.retained, state.observerCloses)
 	}
@@ -628,9 +602,7 @@ func TestWindowCreatedPrepaintYieldToWeTypeShowUsesExistingPath(t *testing.T) {
 	if probe.snapshot().hideWrites != 2 {
 		t.Fatalf("hide writes=%d, want one prepaint attempt and one on-screen claim", probe.snapshot().hideWrites)
 	}
-	if err := lease.Restore(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, lease.Restore(context.Background()))
 }
 
 func TestDelayedRecorderDuringActiveSession(t *testing.T) {
@@ -642,9 +614,7 @@ func TestDelayedRecorderDuringActiveSession(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			probe := newVisibilityTestProbe()
 			baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			type result struct {
@@ -681,9 +651,7 @@ func TestDelayedRecorderDuringActiveSession(t *testing.T) {
 			if got.lease == nil || got.outcome != OutcomeSuppressed || got.err != nil {
 				t.Fatalf("late recorder: %+v", got)
 			}
-			if err := got.lease.Restore(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, got.lease.Restore(context.Background()))
 		})
 	}
 }
@@ -761,9 +729,7 @@ func TestHiddenLeaseRetriesOnlyDuringInitialSamePanelClaim(t *testing.T) {
 	// Once returned to the session worker, an externally visible app releases
 	// this lease without another hide attempt.
 	probe.setHiddenExternally(false)
-	if err := lease.Maintain(context.Background(), nil); err != nil {
-		t.Fatalf("Maintain() after external unhide: %v", err)
-	}
+	testutil.NoError(t, lease.Maintain(context.Background(), nil), "Maintain() after external unhide")
 	state = probe.snapshot()
 	if state.hideWrites != 2 || state.hidden {
 		t.Fatalf("post-interaction writes=%d hidden=%v; want no re-hide", state.hideWrites, state.hidden)
@@ -801,9 +767,7 @@ func TestHiddenLeaseRestoresOnCancellationAndIdentityLossNeverTouchesReusedPID(t
 			return nil
 		}
 		baseline, err := CaptureHiddenBaseline(visibilityTestPID, check, probe)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		probe.putWindow(visibilityTestWindowRecord(true), true)
 		lease, _, err := baseline.Suppress(context.Background(), visibilityTestEligible, 200*time.Millisecond, time.Millisecond)
 		if err != nil || lease == nil {
@@ -875,9 +839,7 @@ func TestHiddenLeaseFailsOpenOnIdentityFocusOrForeignWindowBeforeMutation(t *tes
 				return nil
 			}
 			baseline, err := CaptureHiddenBaseline(visibilityTestPID, check, probe)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			probe.putWindow(visibilityTestWindowRecord(true), true)
 			test.setup(probe, &identityValid)
 			lease, outcome, err := baseline.Suppress(context.Background(), visibilityTestEligible, 100*time.Millisecond, time.Millisecond)
@@ -959,9 +921,7 @@ func latePrepaintTestSuppressor(t *testing.T, probe *visibilityTestProbe, mode s
 	prepaintEligible := func(window Window) bool { return visibilityTestEligible(window) && !window.OnScreen }
 	if mode == "position lease" {
 		baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return func(ctx context.Context) (visibilityTestRestorer, Outcome, error) {
 			lease, outcome, err := baseline.SuppressWithWindowCreatedPrepaint(ctx, visibilityTestEligible, prepaintEligible, PollSchedule{Limit: observeLimit, Interval: pollInterval}, 0)
 			if lease == nil {
@@ -1398,9 +1358,7 @@ func TestRecordingLeaseSurvivesEditorChangeButRequiresSameExpandedPanel(t *testi
 			}
 			select {
 			case err := <-done:
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 			case <-time.After(time.Second):
 				t.Fatal("lease did not retire")
 			}
@@ -1446,9 +1404,7 @@ func TestRecorderStaysHiddenDuringCommitInNewEditor(t *testing.T) {
 	p.sendApplicationEvent(ApplicationEventWindowCreated)
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 	case <-time.After(time.Second):
 		t.Fatal("recorder was not restored after dismissal")
 	}
@@ -1474,9 +1430,7 @@ func TestCreatedWindowMetadataRetryKeepsExactBindingAndLifetime(t *testing.T) {
 				baseProbe := newVisibilityTestProbe()
 				probe := &metadataRetryProbe{visibilityTestProbe: baseProbe, update: tc.update}
 				baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				window := visibilityTestWindowRecord(false)
 				window.ChildrenKnown = false
 				baseProbe.putWindow(window, true)
@@ -1501,9 +1455,7 @@ func TestCreatedWindowMetadataRetryKeepsExactBindingAndLifetime(t *testing.T) {
 					t.Fatalf("lease=%t reads=%d, want %t/%d", lease != nil, probe.reads, tc.wantLease, tc.wantReads)
 				}
 				if lease != nil {
-					if err := lease.Restore(context.Background()); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, lease.Restore(context.Background()))
 				}
 				if position, err := probe.Position(window.Element); err != nil || position != window.Position {
 					t.Fatalf("position=%+v err=%v, want %+v", position, err, window.Position)

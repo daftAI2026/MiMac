@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/dictationhistory"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type testHistoryPlaybackPlayer struct {
@@ -100,21 +101,15 @@ type historyPlaybackHarness struct {
 func newHistoryPlaybackHarness(t *testing.T) *historyPlaybackHarness {
 	t.Helper()
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	h := &historyPlaybackHarness{store: store}
 	for i := 0; i < 2; i++ {
 		id, err := dictationhistory.NewID()
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		h.ids = append(h.ids, id)
 		started := time.Now().Add(time.Duration(i) * time.Second)
-		if err := store.Save(dictationhistory.Record{ID: id, StartedAt: started, EndedAt: started.Add(time.Second)},
-			&dictationhistory.WAV{SampleRate: 16000, Samples: []int16{0, 0, 0, 0}}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, store.Save(dictationhistory.Record{ID: id, StartedAt: started, EndedAt: started.Add(time.Second)},
+			&dictationhistory.WAV{SampleRate: 16000, Samples: []int16{0, 0, 0, 0}}))
 	}
 	state := historyPlaybackState{
 		queue: func(job func(*dictationhistory.Store, error)) bool {

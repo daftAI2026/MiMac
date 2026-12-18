@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestConfigNormalizationAndSecret(t *testing.T) {
@@ -85,15 +87,11 @@ func TestTranscriptionMultipart(t *testing.T) {
 			}))
 			defer srv.Close()
 			sink := testSink(t, Config{BaseURL: srv.URL + "/v1", Model: "test-model", Language: "zh", Prompt: "词表", APIKey: tc.key})
-			if err := sink.TryWrite([]int16{-32768, 32767}); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, sink.TryWrite([]int16{-32768, 32767}))
 			if _, present, _ := sink.Transcript(); present {
 				t.Fatal("transcript before drain")
 			}
-			if err := sink.Drain(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, sink.Drain(t.Context()))
 			if got, present, err := sink.Transcript(); got != "你好" || !present || err != nil {
 				t.Fatalf("transcript = %q, %v, %v", got, present, err)
 			}
@@ -158,9 +156,7 @@ func TestDrainCancellationAndTimeout(t *testing.T) {
 			case "caller":
 				cancel()
 			case "close":
-				if err := sink.Close(); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, sink.Close())
 			case "timeout":
 				expected = context.DeadlineExceeded
 			}
@@ -193,9 +189,7 @@ func TestBoundedAudioAndRedirect(t *testing.T) {
 	}))
 	defer srv.Close()
 	sink := testSink(t, Config{BaseURL: srv.URL + "/overflow", MaxAudioBytes: 4})
-	if err := sink.TryWrite([]int16{1, 2}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.TryWrite([]int16{1, 2}))
 	if err := sink.TryWrite([]int16{3}); !errors.Is(err, ErrAudioTooLong) {
 		t.Fatal(err)
 	}
@@ -212,9 +206,7 @@ func TestBoundedAudioAndRedirect(t *testing.T) {
 func testSink(t *testing.T, config Config) *Sink {
 	t.Helper()
 	client, err := NewClient(config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	sink := client.NewSink()
 	t.Cleanup(func() { _ = sink.Close() })
 	return sink

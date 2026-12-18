@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/volcasr"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -26,9 +27,7 @@ func TestCloudConnectionFeedbackDoesNotMoveDialogOrActions(t *testing.T) {
 				a := appAppearance(dark, size)
 				provider := openAIProvider
 				selection, err := (cloudSpeechSettings{}).selection(t.TempDir(), provider)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				tool := &voiceTool{id: openAISpeechToolID}
 				draft := &openAISpeechSettingsDraft{original: selection, editing: selection, providerLocked: true}
 				s := &shell{
@@ -139,15 +138,11 @@ func TestSettingsMenuAccessoryKeepsSelectionTrailingAndInteractive(t *testing.T)
 				t.Fatalf("menu accessory did not align to the trailing edge: %+v", button.Bounds)
 			}
 
-			if err := view.Click("选择识别模型"); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, view.Click("选择识别模型"))
 			if got := view.Menu(); len(got) != 2 || got[0] != "豆包 2.0" || got[1] != "自定义" {
 				t.Fatalf("accessory menu = %v", got)
 			}
-			if err := view.ChooseMenuItem("自定义"); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, view.ChooseMenuItem("自定义"))
 			if selection != "自定义" || !view.HasText("自定义") {
 				t.Fatalf("menu selection did not update the accessory: %q, %v", selection, view.Texts())
 			}
@@ -396,12 +391,8 @@ func TestSeedAndCloudProviderFormsUseMenuAccessory(t *testing.T) {
 	if !view.HasText("豆包流式 2.0") || !view.HasText("小时版") {
 		t.Fatalf("Seed selection labels are missing: %v", view.Texts())
 	}
-	if err := view.Click("选择供应商"); err != nil {
-		t.Fatal(err)
-	}
-	if err := view.ChooseMenuItem("火山引擎"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("选择供应商"))
+	testutil.NoError(t, view.ChooseMenuItem("火山引擎"))
 	if selected != seedProvider {
 		t.Fatalf("provider accessory selected %q, want Seed", selected.key)
 	}

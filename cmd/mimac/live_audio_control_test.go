@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/platform/audioroute"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -72,9 +73,7 @@ func TestCompatRouteWaitsForControlBeforePublishingResources(t *testing.T) {
 			}
 		}
 	})
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Start())
 	select {
 	case <-entered:
 	case <-time.After(time.Second):
@@ -85,9 +84,7 @@ func TestCompatRouteWaitsForControlBeforePublishingResources(t *testing.T) {
 	}
 	close(release)
 	waitXiaomiRoute(t, route.Ready)
-	if err := route.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Close(context.Background()))
 }
 
 func TestOnlyDoubaoOptsIntoControlServicePreparation(t *testing.T) {
@@ -127,9 +124,7 @@ func TestCompatControlPreparationFailureOwnsAndClosesPartialResources(t *testing
 					}
 				}
 			})
-			if err := route.Start(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, route.Start())
 			select {
 			case <-entered:
 			case <-time.After(time.Second):
@@ -146,9 +141,7 @@ func TestCompatControlPreparationFailureOwnsAndClosesPartialResources(t *testing
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			if err := route.Close(ctx); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, route.Close(ctx))
 			if mode == "cancel" {
 				select {
 				case <-cancelObserved:
@@ -184,9 +177,7 @@ func TestColdDoubaoApplicationPreparesControlBeforeFirstAudioClient(t *testing.T
 		}
 		deps.prepareControl = func(context.Context, voicetools.Locator, int32) error { called <- struct{}{}; return nil }
 	})
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Start())
 	waitXiaomiRoute(t, route.Ready)
 	select {
 	case <-called:
@@ -196,9 +187,7 @@ func TestColdDoubaoApplicationPreparesControlBeforeFirstAudioClient(t *testing.T
 	if len(requests.snapshot()) != 0 {
 		t.Fatal("preparation changed target selection")
 	}
-	if err := route.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Close(context.Background()))
 	if source.closes() != 1 || sink.closes() != 1 {
 		t.Fatal("cold partial resources were not released once")
 	}
@@ -217,9 +206,7 @@ func TestCompatControlFirstPreparationRejectsBusyWithoutPolling(t *testing.T) {
 		closeCompatRouteForTest(t, route)
 	}()
 	_, _, _, _, before := inspector.snapshot()
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Start())
 	waitXiaomiRoute(t, func() bool { return route.Ready() || route.Error() != nil })
 	_, _, _, _, after := inspector.snapshot()
 	if route.Ready() || !errors.Is(route.Error(), errCompatRouteTargetBusy) || after-before != 1 {
@@ -253,17 +240,11 @@ func TestCompatControlRearmsWhilePreviousReceiverReleasesInput(t *testing.T) {
 				identity.setError(nil)
 				closeCompatRouteForTest(t, route)
 			}()
-			if err := route.Start(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, route.Start())
 			waitXiaomiRoute(t, route.Ready)
-			if err := route.BeforeStart(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, route.BeforeStart(context.Background()))
 			first, err := route.Prepare(context.Background(), xiaomiRouteSessionToken(t, 7))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			inspector.setRunning(true)
 			_, _, _, _, start := inspector.snapshot()
 			closeXiaomiResources(t, first)
@@ -278,16 +259,12 @@ func TestCompatControlRearmsWhilePreviousReceiverReleasesInput(t *testing.T) {
 				t.Fatal("published resources while previous input still active")
 			}
 			if tc.cancelWait {
-				if err := route.Error(); err != nil {
-					t.Fatalf("failed before recheck cancellation: %v", err)
-				}
+				testutil.NoError(t, route.Error(), "failed before recheck cancellation")
 				// Cancel preparation while the receiver is still busy. The
 				// selection lease is restored separately by the outer Close.
 				ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 				defer cancel()
-				if err := route.route.Close(ctx); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, route.route.Close(ctx))
 				if opened, closed := owner.counts(); opened != 2 || closed != 1 || source.closes() != 2 || sink.closes() != 2 || route.Ready() || len(requests.snapshot()) != 1 {
 					t.Fatalf("cancel: sources=%d owner closes=%d source/sink closes=%d/%d ready=%t requests=%d",
 						opened, closed, source.closes(), sink.closes(), route.Ready(), len(requests.snapshot()))
@@ -316,9 +293,7 @@ func TestCompatControlRearmsWhilePreviousReceiverReleasesInput(t *testing.T) {
 				t.Fatalf("sources=%d owner closes=%d selection requests=%d", opened, closed, len(requests.snapshot()))
 			}
 			if route.Ready() {
-				if err := route.BeforeStart(context.Background()); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, route.BeforeStart(context.Background()))
 				if len(requests.snapshot()) != 2 {
 					t.Fatal("next press did not use the same route")
 				}

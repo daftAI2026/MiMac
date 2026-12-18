@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/dotscope"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type dotWindowProbe struct {
@@ -96,9 +97,7 @@ func TestVoiceDotShortPressHidesWithoutAnotherPaint(t *testing.T) {
 							t.Fatal("drain did not submit before paint")
 						}
 					}
-					if err := v.Hide(); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, v.Hide())
 					if !tc.paint && v.visible {
 						t.Error("unpainted panel stayed visible after Hide")
 					}
@@ -140,9 +139,7 @@ func TestVoiceDotNewPressSupersedesQueuedExit(t *testing.T) {
 		v.project(first, time.Now(), false)
 		v.advance(time.Now(), first, false)
 		time.Sleep(10 * time.Millisecond)
-		if err := v.Hide(); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, v.Hide())
 		time.Sleep(50 * time.Millisecond)
 		synctest.Wait()
 		var stale func()
@@ -220,9 +217,7 @@ func TestVoiceDotStopsSchedulingInWaitAndWakesForCapture(t *testing.T) {
 			}
 			v := testDotView(t)
 			renderer, err := dotscope.NewRenderer()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			v.renderer = renderer
 			frame := voiceOverlayFrame{Visible: true, Phase: phase, Token: voiceInterimTestToken(t, 1)}
 			reads := 0

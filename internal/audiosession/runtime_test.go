@@ -12,6 +12,7 @@ import (
 
 	"mimac.local/mimac/internal/adapters/audiooutput"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 const audioSessionTestTimeout = 2 * time.Second
@@ -51,18 +52,14 @@ func TestRuntimeQueuesOneNextSessionDuringSuccessfulDisposal(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "successive-sessions")
 	press, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 	ended, _ := core.Step(bridge.VoiceEnded(press))
 	applySourceEffects(t, runtime, ended)
 	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 	waitSignal(t, firstSink.started)
 	_, _, next := beginVoiceSession(t, core, device, 2)
-	if err := runtime.Submit(next); err != nil {
-		t.Fatalf("normal cleanup rejected next session: %v", err)
-	}
+	testutil.NoError(t, runtime.Submit(next), "normal cleanup rejected next session")
 	if calls.Load() != 1 {
 		t.Fatal("opened two simultaneous resource groups")
 	}
@@ -95,22 +92,16 @@ func TestRuntimeDoesNotPreparePendingSessionReleasedBeforeOldDispose(t *testing.
 	})
 	core, device := newCoreForSessionTest(t, "pending-release-before-dispose")
 	press1, _, prepare1 := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare1); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare1))
 	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 	ended1, err := core.Step(bridge.VoiceEnded(press1))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended1)
 	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 	waitSignal(t, firstSink.started)
 
 	press2, _, prepare2 := beginVoiceSession(t, core, device, 2)
-	if err := runtime.Submit(prepare2); err != nil {
-		t.Fatalf("pending preparation rejected during clean disposal: %v", err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare2), "pending preparation rejected during clean disposal")
 	if got := prepareCalls.Load(); got != 1 {
 		t.Fatalf("pending resource opened before old Dispose completed: calls=%d", got)
 	}
@@ -121,9 +112,7 @@ func TestRuntimeDoesNotPreparePendingSessionReleasedBeforeOldDispose(t *testing.
 		t.Fatal("old resource disappeared before Dispose completed")
 	}
 	ended2, err := core.Step(bridge.VoiceEnded(press2))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended2)
 	close(firstSink.release)
 	waitSignal(t, oldResource.done)
@@ -169,22 +158,16 @@ func TestRuntimeDisposeFailureRejectsPendingAndReopen(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "pending-dispose-failure")
 	press1, token1, prepare1 := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare1); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare1))
 	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 	ended1, err := core.Step(bridge.VoiceEnded(press1))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended1)
 	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 	waitSignal(t, firstSink.started)
 
 	press2, token2, prepare2 := beginVoiceSession(t, core, device, 2)
-	if err := runtime.Submit(prepare2); err != nil {
-		t.Fatalf("pending preparation rejected before cleanup outcome: %v", err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare2), "pending preparation rejected before cleanup outcome")
 	runtime.mu.Lock()
 	oldResource := runtime.active
 	runtime.mu.Unlock()
@@ -233,9 +216,7 @@ func TestRuntimeDisposeFailureRejectsPendingAndReopen(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer cancel()
-	if err := runtime.Close(ctx); err != nil {
-		t.Fatalf("retry old disposal: %v", err)
-	}
+	testutil.NoError(t, runtime.Close(ctx), "retry old disposal")
 }
 
 type readResult struct {
@@ -432,9 +413,7 @@ func waitCompletion(t *testing.T, runtime *Runtime) Completion {
 func newRuntimeForTest(t *testing.T, prepare Prepare) *Runtime {
 	t.Helper()
 	runtime, err := New(prepare)
-	if err != nil {
-		t.Fatalf("New runtime: %v", err)
-	}
+	testutil.NoError(t, err, "New runtime")
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 		defer cancel()
@@ -448,21 +427,13 @@ func newRuntimeForTest(t *testing.T, prepare Prepare) *Runtime {
 func newCoreForSessionTest(t *testing.T, deviceID string) (*bridge.Core, bridge.Device) {
 	t.Helper()
 	key, err := bridge.NewKey("space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	binding, err := bridge.NewBinding(bridge.PolicyExactEdge, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	core, err := bridge.NewCore(binding)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice(deviceID, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{
 		bridge.DeviceConnected(device),
 		bridge.RouteAvailable(true),
@@ -478,13 +449,9 @@ func newCoreForSessionTest(t *testing.T, deviceID string) (*bridge.Core, bridge.
 func beginVoiceSession(t *testing.T, core *bridge.Core, device bridge.Device, pressID uint64) (bridge.PressToken, bridge.SessionToken, bridge.PrepareSourceEffect) {
 	t.Helper()
 	press, err := bridge.NewPressToken(device, "voice", pressID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	effects, err := core.Step(bridge.VoiceBegan(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, effect := range effects {
 		if prepared, ok := effect.(bridge.PrepareSourceEffect); ok {
 			return press, prepared.Token, prepared
@@ -512,9 +479,7 @@ func applyCompletion(t *testing.T, core *bridge.Core, completion Completion) []b
 		t.Fatalf("unexpected completion error: %v", completion.Err)
 	}
 	effects, err := core.Step(completion.Event)
-	if err != nil {
-		t.Fatalf("apply completion: %v", err)
-	}
+	testutil.NoError(t, err, "apply completion")
 	return effects
 }
 
@@ -524,9 +489,7 @@ func applyExpectedFailure(t *testing.T, core *bridge.Core, completion Completion
 		t.Fatal("expected failed source completion without an error")
 	}
 	effects, err := core.Step(completion.Event)
-	if err != nil {
-		t.Fatalf("apply failed completion: %v", err)
-	}
+	testutil.NoError(t, err, "apply failed completion")
 	return effects
 }
 
@@ -546,9 +509,7 @@ func TestRuntimeIsLazyUntilCoreRequestsPreparation(t *testing.T) {
 	}
 	core, device := newCoreForSessionTest(t, "audio-session-remote")
 	_, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	completion := waitCompletion(t, runtime)
 	if got := prepareCalls.Load(); got != 1 {
 		t.Fatalf("PrepareSourceEffect called Prepare %d times", got)
@@ -569,21 +530,20 @@ func TestRuntimeWaitsForOpenGateThenForwardsBoundedPCM(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-gate")
 	press, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	if prepared.SourcePCMRead {
 		t.Fatal("SourcePrepared claimed PCM before the session read any samples")
 	}
 	openEffects := applyCompletion(t, core, prepared)
-	waitSignal(t, source.readStarted)
+	// Read announces entry before publishing the length. Synchronize on
+	// the value being asserted, even if the reader yields between sends.
 	select {
 	case frames := <-source.readLengths:
 		if frames != 320 {
 			t.Fatalf("Read buffer = %d frames, want 20 ms / 320 frames", frames)
 		}
-	default:
+	case <-time.After(audioSessionTestTimeout):
 		t.Fatal("pre-gate Reader did not receive a bounded read buffer")
 	}
 	select {
@@ -602,9 +562,7 @@ func TestRuntimeWaitsForOpenGateThenForwardsBoundedPCM(t *testing.T) {
 		t.Fatal("PCM was not forwarded to the sink")
 	}
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	drained := waitCompletion(t, runtime)
 	if !drained.SourcePCMRead {
@@ -618,9 +576,7 @@ func TestRuntimeWaitsForOpenGateThenForwardsBoundedPCM(t *testing.T) {
 	applySourceEffects(t, runtime, cleanup)
 	ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer cancel()
-	if err := runtime.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Close(ctx))
 }
 
 func TestRuntimeFailureCompletionCarriesSourcePCMReadBeforeSinkError(t *testing.T) {
@@ -631,9 +587,7 @@ func TestRuntimeFailureCompletionCarriesSourcePCMReadBeforeSinkError(t *testing.
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-pcm-read-receipt")
 	_, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	if prepared.SourcePCMRead {
 		t.Fatal("prepared completion claimed PCM before read")
@@ -662,9 +616,7 @@ func TestRuntimeFailureRetainsOptedInIncompleteSourcePCM(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-partial-recording")
 	_, token, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 	waitSignal(t, source.readStarted)
@@ -684,9 +636,7 @@ func TestRuntimeFailureRetainsOptedInIncompleteSourcePCM(t *testing.T) {
 	applySourceEffects(t, runtime, applyExpectedFailure(t, core, failed))
 	ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer cancel()
-	if err := runtime.Close(ctx); err != nil {
-		t.Fatalf("close failed session: %v", err)
-	}
+	testutil.NoError(t, runtime.Close(ctx), "close failed session")
 }
 
 func TestRuntimeCountsPartialBlockReturnedWithEOF(t *testing.T) {
@@ -698,16 +648,12 @@ func TestRuntimeCountsPartialBlockReturnedWithEOF(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-eof-tail-receipt")
 	press, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 	waitSignal(t, source.readStarted)
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	select {
 	case got := <-sink.writes:
@@ -726,9 +672,7 @@ func TestRuntimeCountsPartialBlockReturnedWithEOF(t *testing.T) {
 	applySourceEffects(t, runtime, cleanup)
 	ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer cancel()
-	if err := runtime.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Close(ctx))
 }
 
 func TestRuntimeZeroLengthReadDoesNotClaimSourcePCM(t *testing.T) {
@@ -738,9 +682,7 @@ func TestRuntimeZeroLengthReadDoesNotClaimSourcePCM(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-empty-read-receipt")
 	_, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 	waitSignal(t, source.readStarted)
@@ -761,15 +703,11 @@ func TestRuntimeReportsDrainedOnlyAfterReadEOFAndSinkDrain(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-drain")
 	press, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 	waitSignal(t, source.readStarted)
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	waitSignal(t, source.stopStarted)
 	waitSignal(t, sink.drainStarted)
@@ -795,9 +733,7 @@ func TestRuntimeCleansPartialPreparationAndReportsFailure(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-partial")
 	_, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	completion := waitCompletion(t, runtime)
 	if !errors.Is(completion.Err, openErr) || completion.CleanupFailed {
 		t.Fatalf("partial open completion = %#v", completion)
@@ -826,9 +762,7 @@ func TestRuntimeRetainsPartialResourcesWhenCleanupFails(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-cleanup-fail")
 	_, _, firstPrepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(firstPrepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(firstPrepare))
 	failed := waitCompletion(t, runtime)
 	if failed.CleanupFailed || !errors.Is(failed.Err, errTestRead) {
 		t.Fatalf("partial preparation failure completion = %#v", failed)
@@ -848,9 +782,7 @@ func TestRuntimeRetainsPartialResourcesWhenCleanupFails(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer cancel()
-	if err := runtime.Close(ctx); err != nil {
-		t.Fatalf("retry retained cleanup: %v", err)
-	}
+	testutil.NoError(t, runtime.Close(ctx), "retry retained cleanup")
 	if got := sink.closeCalls.Load(); got != 2 {
 		t.Fatalf("sink cleanup retry count = %d, want 2 (token2=%d)", got, token2.ID())
 	}
@@ -869,21 +801,15 @@ func TestRuntimeCancelsLateNoninterruptibleOpenAndClosesItsOwnResources(t *testi
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-late-open")
 	press, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	waitSignal(t, openStarted)
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	close(allowOpen)
 	ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer cancel()
-	if err := runtime.Close(ctx); err != nil {
-		t.Fatalf("close after late open: %v", err)
-	}
+	testutil.NoError(t, runtime.Close(ctx), "close after late open")
 	if got := source.closeCalls.Load(); got != 1 {
 		t.Fatalf("late source close calls = %d", got)
 	}
@@ -914,9 +840,7 @@ func TestRuntimeCloseTimeoutDoesNotReleasePendingPreparation(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-close-timeout")
 	press1, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	waitSignal(t, openStarted)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -935,9 +859,7 @@ func TestRuntimeCloseTimeoutDoesNotReleasePendingPreparation(t *testing.T) {
 	close(allowOpen)
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer cleanupCancel()
-	if err := runtime.Close(cleanupCtx); err != nil {
-		t.Fatalf("Close retry after blocked Open returned: %v", err)
-	}
+	testutil.NoError(t, runtime.Close(cleanupCtx), "Close retry after blocked Open returned")
 	if got := source.closeCalls.Load(); got != 1 {
 		t.Fatalf("late resource was not closed after Open returned: %d", got)
 	}
@@ -952,9 +874,7 @@ func TestRuntimeCloseFailureRetainsHandleForRetry(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-close-retry")
 	_, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	if got := waitCompletion(t, runtime); got.Err != nil {
 		t.Fatal(got.Err)
 	}
@@ -968,9 +888,7 @@ func TestRuntimeCloseFailureRetainsHandleForRetry(t *testing.T) {
 	if err := runtime.Submit(newPrepare); err == nil {
 		t.Fatal("runtime accepted a new session after failed cleanup")
 	}
-	if err := runtime.Close(ctx); err != nil {
-		t.Fatalf("Close retry: %v", err)
-	}
+	testutil.NoError(t, runtime.Close(ctx), "Close retry")
 	if got := sink.closeCalls.Load(); got != 2 {
 		t.Fatalf("sink close attempts = %d, want failed close plus retry", got)
 	}
@@ -985,9 +903,7 @@ func TestRuntimeRetriesBackpressureWithoutLosingPCM(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-backpressure")
 	press, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 	waitSignal(t, source.readStarted)
 	pcm := []int16{13, -21, 34}
@@ -1004,9 +920,7 @@ func TestRuntimeRetriesBackpressureWithoutLosingPCM(t *testing.T) {
 		t.Fatalf("TryWrite calls = %d, want one backpressure retry", got)
 	}
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 }
@@ -1019,9 +933,7 @@ func TestRuntimeReadAndDrainErrorsReportSourceFailure(t *testing.T) {
 		})
 		core, device := newCoreForSessionTest(t, "audio-session-read-error")
 		_, _, prepare := beginVoiceSession(t, core, device, 1)
-		if err := runtime.Submit(prepare); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, runtime.Submit(prepare))
 		applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 		waitSignal(t, source.readStarted)
 		source.reads <- readResult{err: errTestRead}
@@ -1044,15 +956,11 @@ func TestRuntimeReadAndDrainErrorsReportSourceFailure(t *testing.T) {
 		})
 		core, device := newCoreForSessionTest(t, "audio-session-drain-error")
 		press, _, prepare := beginVoiceSession(t, core, device, 1)
-		if err := runtime.Submit(prepare); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, runtime.Submit(prepare))
 		applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 		waitSignal(t, source.readStarted)
 		ended, err := core.Step(bridge.VoiceEnded(press))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		applySourceEffects(t, runtime, ended)
 		completion := waitCompletion(t, runtime)
 		if !errors.Is(completion.Err, drainErr) {
@@ -1072,9 +980,7 @@ func TestRuntimeBackpressureHasABoundedRetryWindow(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-backpressure-timeout")
 	_, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	applySourceEffects(t, runtime, applyCompletion(t, core, waitCompletion(t, runtime)))
 	waitSignal(t, source.readStarted)
 	source.reads <- readResult{pcm: []int16{1, 2, 3}}
@@ -1104,15 +1010,11 @@ func TestRuntimeCancelDoesNotDrainAndIgnoresOldTokenEffects(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-old-token")
 	press1, token1, prepare1 := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare1); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare1))
 	prepared1 := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared1))
 	cancelEffects, err := core.Step(bridge.RouteAvailable(false))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var staleDispose bridge.DisposeResourceEffect
 	for _, effect := range cancelEffects {
 		if dispose, ok := effect.(bridge.DisposeResourceEffect); ok {
@@ -1134,20 +1036,14 @@ func TestRuntimeCancelDoesNotDrainAndIgnoresOldTokenEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, token2, prepare2 := beginVoiceSession(t, core, device, 2)
-	if err := runtime.Submit(prepare2); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare2))
 	prepared2 := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared2))
-	if err := runtime.Submit(bridge.StopSourceEffect{Token: token1}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(bridge.StopSourceEffect{Token: token1}))
 	if staleDispose.ResourceID == "" {
 		t.Fatal("cancel effects did not carry the first resource identity")
 	}
-	if err := runtime.Submit(staleDispose); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(staleDispose))
 	if got := sources[1].stopCalls.Load(); got != 0 {
 		t.Fatalf("old StopSource reached current session: calls=%d", got)
 	}
@@ -1177,8 +1073,6 @@ func closedSignal() <-chan struct{} {
 func mustPressToken(t *testing.T, device bridge.Device, button string, pressID uint64) bridge.PressToken {
 	t.Helper()
 	press, err := bridge.NewPressToken(device, button, pressID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return press
 }

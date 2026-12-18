@@ -9,6 +9,7 @@ import (
 
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 // powerTestMonitorFactory supplies a new fake HID owner for each start. The
@@ -47,9 +48,7 @@ func newPowerTestShell(t *testing.T, connectAt ...int) (*shell, *powerTestMonito
 		factory.connectAt[start] = true
 	}
 	s := &shell{}
-	if err := s.setupPluginsWith(factory.start); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.setupPluginsWith(factory.start))
 	dir := t.TempDir()
 	s.remoteState.snapshotPath = dir + "/voice-mapping-recovery.plist"
 	s.preferencesState.path = dir + "/preferences.json"
@@ -252,9 +251,7 @@ func TestPowerWakeRestoresOnlyPreviouslyEnabledMonitorIntent(t *testing.T) {
 
 	t.Run("monitor only", func(t *testing.T) {
 		s, factory, queue := newPowerTestShell(t, 1, 2)
-		if err := s.plugins.Enable(xiaomiPlugin); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.plugins.Enable(xiaomiPlugin))
 		if s.remoteEnabled() || s.remoteState.reservation != nil {
 			t.Fatal("test setup unexpectedly enabled takeover")
 		}
@@ -326,12 +323,8 @@ func TestPowerWakeUsesNewGenerationAndCannotReviveOldVoiceToken(t *testing.T) {
 	enablePowerTestRemote(t, s)
 	d := s.coordinator
 	keySink := &fakeKeySink{}
-	if err := d.attachOutput(keySink); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.step(bridge.RouteAvailable(true)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.attachOutput(keySink))
+	testutil.NoError(t, d.step(bridge.RouteAvailable(true)))
 	d.audio = &routedEffectsAudioSink{}
 	d.voiceButton = "voice-button"
 	plan := voiceAudioTestPlan(t, bridge.ActionTap, bridge.RequestToggle, bridge.RequestNone, "Option")
@@ -340,13 +333,9 @@ func TestPowerWakeUsesNewGenerationAndCannotReviveOldVoiceToken(t *testing.T) {
 	d.voiceAudioBinding = voiceAudioBindingForAction
 	deviceSnapshot := d.core.Snapshot()
 	device, err := bridge.NewDevice(deviceSnapshot.DeviceID, deviceSnapshot.Generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, d.voiceButton, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.audioSession = &audioSessionHost{cancel: func() {}}
 	s.remoteState.closeAudio = func(context.Context, *audioSessionHost) error { return nil }
 	s.handleDeviceEvent(xiaomi.MonitorEvent{
@@ -358,9 +347,7 @@ func TestPowerWakeUsesNewGenerationAndCannotReviveOldVoiceToken(t *testing.T) {
 	if !d.core.Snapshot().HasSession || oldSession.Token.ID() == 0 {
 		t.Fatal("test setup did not start the generation-1 voice session")
 	}
-	if err := d.step(bridge.SourcePrepared(oldSession.Token, "generation-1-source")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourcePrepared(oldSession.Token, "generation-1-source")))
 	if got := countPowerTargetTaps(keySink.effects); got != 1 {
 		t.Fatalf("toggle start taps=%d, want exactly one", got)
 	}
@@ -376,9 +363,7 @@ func TestPowerWakeUsesNewGenerationAndCannotReviveOldVoiceToken(t *testing.T) {
 	}
 
 	late, err := d.core.Step(bridge.SourcePrepared(oldSession.Token, "late-generation-1-source"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, effect := range late {
 		if _, ok := effect.(bridge.OpenGateEffect); ok {
 			t.Fatal("late old token reopened audio after wake")

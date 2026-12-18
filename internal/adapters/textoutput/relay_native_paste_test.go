@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/ebitengine/purego/objc"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestDictationRelayNativePasteFixture(t *testing.T) {
@@ -55,18 +57,12 @@ func TestDictationRelayNativePasteFixture(t *testing.T) {
 	focus := func(where string) {
 		t.Helper()
 		command := filepath.Join(dir, "focus")
-		if err := os.WriteFile(command+".next", []byte(where), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(command+".next", command); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(command+".next", []byte(where), 0600))
+		testutil.NoError(t, os.Rename(command+".next", command))
 		state(where, nil)
 	}
 	api, err := loadNativeAPI()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if api.isProcessTrusted() == 0 || !api.preflightPostEvent() {
 		t.Fatal("fixture runner requires existing Accessibility and PostEvent grants")
 	}
@@ -126,9 +122,17 @@ func TestDictationRelayNativePasteFixture(t *testing.T) {
 	focus("target")
 	const sentence = "换焦点原生粘贴🎙"
 	target, err := CaptureFinalDictationTarget()
-	if err != nil {
-		t.Fatalf("final capture: %v", err)
+	// The strict IME policy must not borrow the clipboard when the
+	// receiver might still commit. Only owned text may use this route.
+	if target != nil {
+		target.Close()
+		t.Fatal("strict capture accepted a paste-only target")
 	}
+	if !errors.Is(err, ErrNotEditable) {
+		t.Fatalf("strict capture: %v", err)
+	}
+	target, err = CaptureOwnedDeliveryTarget()
+	testutil.NoError(t, err, "owned final capture")
 	if !target.target.snapshot.pasteText {
 		target.Close()
 		t.Fatal("fixture unexpectedly exposes a direct setter")
@@ -192,10 +196,8 @@ func TestDictationRelayNativePasteFixture(t *testing.T) {
 
 	for _, stale := range []string{"second window", "expired target"} {
 		focus("target")
-		target, err := CaptureFinalDictationTarget()
-		if err != nil {
-			t.Fatal(err)
-		}
+		target, err := CaptureOwnedDeliveryTarget()
+		testutil.NoError(t, err)
 		if stale == "second window" {
 			focus("second")
 		} else {
@@ -213,10 +215,8 @@ func TestDictationRelayNativePasteFixture(t *testing.T) {
 	}
 
 	focus("opaque")
-	target, err = CaptureFinalDictationTarget()
-	if err != nil {
-		t.Fatal(err)
-	}
+	target, err = CaptureOwnedDeliveryTarget()
+	testutil.NoError(t, err)
 	_, err = target.InsertFinal(sentence, false)
 	target.Close()
 	final = state("opaque", func(s fixtureState) bool { return s.CommandVUp >= 2 })
@@ -228,17 +228,11 @@ func TestDictationRelayNativePasteFixture(t *testing.T) {
 
 	focus("target")
 	copyCommand := filepath.Join(dir, "focus")
-	if err := os.WriteFile(copyCommand+".next", []byte("copy-on-paste"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(copyCommand+".next", copyCommand); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(copyCommand+".next", []byte("copy-on-paste"), 0600))
+	testutil.NoError(t, os.Rename(copyCommand+".next", copyCommand))
 	state("target", func(s fixtureState) bool { return s.CopyOnPaste })
-	target, err = CaptureFinalDictationTarget()
-	if err != nil {
-		t.Fatal(err)
-	}
+	target, err = CaptureOwnedDeliveryTarget()
+	testutil.NoError(t, err)
 	_, err = target.InsertFinal("续写", true)
 	target.Close()
 	final = state("target", func(s fixtureState) bool { return s.CommandVUp >= 3 })

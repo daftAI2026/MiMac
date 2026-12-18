@@ -621,10 +621,6 @@ func ObserveDictationRelay(released func() bool, draft func(string), eligible fu
 	return startDictationRelay(pid, captureRelayEditor, released, draft, eligible, true, options)
 }
 
-func observeDictationRelay(pid int32, capture func(int32) (relayEditor, bool), released func() bool, draft func(string), eligible func(bool)) *DictationRelay {
-	return startDictationRelay(pid, capture, released, draft, eligible, false, DictationRelayOptions{})
-}
-
 func startDictationRelay(pid int32, capture func(int32) (relayEditor, bool), released func() bool, draft func(string), eligible func(bool), detailed bool, options DictationRelayOptions) *DictationRelay {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &DictationRelay{capture: capture, stop: cancel, done: make(chan struct{}), detailedCapture: detailed,

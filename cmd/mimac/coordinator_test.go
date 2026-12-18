@@ -8,6 +8,7 @@ import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
 	"mimac.local/mimac/internal/pluginrt"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -52,9 +53,7 @@ func TestCoordinatorShortcutRecordingIsolatesBindingsAndTracksRelease(t *testing
 		Revision: 1, Scope: bridge.ActionGlobal, Trigger: bridge.ActionTap,
 		Request: bridge.RequestToggle, ReleaseRequest: bridge.RequestNone,
 	}, "Control", "K")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	resolveCalls := 0
 	d.resolveAction = func(got voicetools.ActionRef) (bridge.ActionPlan, error) {
 		resolveCalls++
@@ -64,9 +63,7 @@ func TestCoordinatorShortcutRecordingIsolatesBindingsAndTracksRelease(t *testing
 		return plan, nil
 	}
 	sink := &coordinatorTestSink{}
-	if err := d.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.attachOutput(sink))
 	profile := devices.Profile{
 		ID: "shortcut-recording-test", Name: "Test remote",
 		Buttons: []devices.Button{{ID: ordinaryButton, Label: "ordinary"}, {ID: toolButton, Label: "tool"}},
@@ -82,12 +79,8 @@ func TestCoordinatorShortcutRecordingIsolatesBindingsAndTracksRelease(t *testing
 	s.plugins, err = pluginrt.New(pluginrt.Manifest{ID: remotePlugin, Start: func() (pluginrt.StopFunc, error) {
 		return func() error { return nil }, nil
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.plugins.Enable(remotePlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.plugins.Enable(remotePlugin))
 	s.remoteState.reservation = &remoteTestReservation{}
 	s.remoteState.reservationGeneration = 1
 	device, _ := bridge.NewDevice("recording-test", 1)
@@ -188,9 +181,7 @@ func TestCoordinatorRejectsMismatchedEnvelope(t *testing.T) {
 func TestCoordinatorLeavesUnmappedVoiceUsageObservedWithVoiceBinding(t *testing.T) {
 	d := newDeviceCoordinator()
 	binding, err := bridge.NewBinding(bridge.PolicyExactEdge, "Space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{
 		bridge.Configure(binding),
 		bridge.RouteAvailable(true),
@@ -252,9 +243,7 @@ func TestCoordinatorReportErrorProcessesReleaseAfterOutputFailure(t *testing.T) 
 	d := newDeviceCoordinator()
 	d.mappings = map[string][]bridge.Key{"hid:0007:003e": {"Space"}}
 	sink := &coordinatorTestSink{failFirst: true}
-	if err := d.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.attachOutput(sink))
 	device, _ := bridge.NewDevice("remote", 1)
 	if accepted, err := d.accept(xiaomi.MonitorEvent{State: xiaomi.MonitorStateConnected, Device: device}); err != nil || !accepted {
 		t.Fatalf("connect: accepted=%v err=%v", accepted, err)

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/platform/audioroute"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestApplicationAudioInspectorColdClientIsIdleButNotReceiverReady(t *testing.T) {
@@ -272,12 +273,8 @@ func TestCompatApplicationRouteCanPrepareAndRestoreBeforeFirstAudioClient(t *tes
 			return &compatApplicationInspector{base, target.bundleID, func(context.Context) (int32, error) { return 42, nil }}, nil
 		}
 	})
-	if err := route.BeforeStart(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := route.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.BeforeStart(context.Background()))
+	testutil.NoError(t, route.Close(context.Background()))
 	values := requests.snapshot()
 	if len(values) != 2 || values[0] == nil || *values[0] != compatAudioDeviceUID || values[1] == nil || *values[1] != saved {
 		t.Fatalf("cold lifecycle selection/restore = %v", values)
@@ -293,9 +290,7 @@ func TestApplicationInspectorFactoryRetainsColdIdentityAndErrors(t *testing.T) {
 			deps.newInspector = func() (compatAudioInspector, error) { return base, nil }
 			deps = withCompatApplicationInspector(deps, bundleID, "/Applications/Test.app", "/Applications/Test.app/Contents/MacOS/Test")
 			raw, err := deps.newInspector()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			wrapper, ok := raw.(*compatApplicationInspector)
 			if !ok {
 				t.Fatal("missing application identity wrapper")

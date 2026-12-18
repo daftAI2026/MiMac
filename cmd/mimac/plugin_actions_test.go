@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/localasr"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -37,9 +38,7 @@ func TestPluginActionsAppleDownloadAndCancel(t *testing.T) {
 	defer cancel()
 	apple.cancel = cancel
 	view.Frame()
-	if err := view.Click("取消下载" + apple.name); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("取消下载"+apple.name))
 	if ctx.Err() == nil || !apple.busy || !apple.cancelRequested {
 		t.Fatal("must await cancellation callback")
 	}
@@ -60,9 +59,7 @@ func TestLocalTransferProgressDoesNotSelectOrBlockOtherCards(t *testing.T) {
 	if view.HasText("使用") || download || !view.HasText("正在下载 · 34%") {
 		t.Fatalf("transfer actions: %v", view.Texts())
 	}
-	if err := view.Click("取消下载" + model.Name); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("取消下载"+model.Name))
 	if ctx.Err() == nil || host.currentVoiceTool != "prior" || !job.cancelling {
 		t.Fatal("cancel request lost or changed selection")
 	}

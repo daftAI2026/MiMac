@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 type fakeNativeHandle struct {
@@ -69,24 +71,18 @@ func (h *fakeNativeHandle) closes() int {
 func TestOpenWithExposesUIDOnlyAfterSuccessfulPreparation(t *testing.T) {
 	handle := &fakeNativeHandle{uid: "dev.mimac.input.test"}
 	owner, err := openWith(func() (nativeHandle, error) { return handle, nil })
-	if err != nil {
-		t.Fatalf("openWith: %v", err)
-	}
+	testutil.NoError(t, err, "openWith")
 	if owner == nil {
 		t.Fatal("openWith returned a nil owner")
 	}
 	if got := owner.InputUID(); got != handle.uid {
 		t.Fatalf("InputUID() = %q, want %q", got, handle.uid)
 	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	testutil.NoError(t, owner.Close(), "Close")
 	if got := owner.InputUID(); got != "" {
 		t.Fatalf("InputUID() after Close = %q, want empty", got)
 	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("idempotent Close: %v", err)
-	}
+	testutil.NoError(t, owner.Close(), "idempotent Close")
 	if got := handle.closes(); got != 1 {
 		t.Fatalf("native Close calls = %d, want 1", got)
 	}
@@ -115,15 +111,11 @@ func TestOpenWithRetainsPartialHandleForCleanup(t *testing.T) {
 	if got := handle.closes(); got != 1 {
 		t.Fatalf("native Close calls after failure = %d, want 1", got)
 	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("Close retry: %v", err)
-	}
+	testutil.NoError(t, owner.Close(), "Close retry")
 	if got := handle.closes(); got != 2 {
 		t.Fatalf("native Close calls after retry = %d, want 2", got)
 	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("Close after successful retry: %v", err)
-	}
+	testutil.NoError(t, owner.Close(), "Close after successful retry")
 	if got := handle.closes(); got != 2 {
 		t.Fatalf("native Close calls after idempotent retry = %d, want 2", got)
 	}
@@ -145,9 +137,7 @@ func TestOpenWithRejectsMissingFactoryHandleAndUID(t *testing.T) {
 	if got := owner.InputUID(); got != "" {
 		t.Fatalf("InputUID() for missing UID = %q, want empty", got)
 	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("cleanup handle with missing UID: %v", err)
-	}
+	testutil.NoError(t, owner.Close(), "cleanup handle with missing UID")
 }
 
 func TestCloseSupportsNonComparableNativeHandle(t *testing.T) {
@@ -158,12 +148,8 @@ func TestCloseSupportsNonComparableNativeHandle(t *testing.T) {
 		nonCompare: []byte{1},
 	}
 	owner, err := openWith(func() (nativeHandle, error) { return handle, nil })
-	if err != nil {
-		t.Fatalf("openWith: %v", err)
-	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	testutil.NoError(t, err, "openWith")
+	testutil.NoError(t, owner.Close(), "Close")
 	if closeCalls != 1 {
 		t.Fatalf("native Close calls = %d, want 1", closeCalls)
 	}
@@ -178,9 +164,7 @@ func TestInputUIDDoesNotBlockDuringNativeClose(t *testing.T) {
 		closeWait:  release,
 	}
 	owner, err := openWith(func() (nativeHandle, error) { return handle, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- owner.Close() }()
@@ -204,9 +188,7 @@ func TestInputUIDDoesNotBlockDuringNativeClose(t *testing.T) {
 	close(release)
 	select {
 	case err := <-closeDone:
-		if err != nil {
-			t.Fatalf("Close: %v", err)
-		}
+		testutil.NoError(t, err, "Close")
 	case <-time.After(time.Second):
 		t.Fatal("Close did not finish after native call was released")
 	}

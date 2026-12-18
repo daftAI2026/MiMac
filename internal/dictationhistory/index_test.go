@@ -1,6 +1,7 @@
 package dictationhistory
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -8,61 +9,62 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
-func TestIndexKeyPreservesIDLexicalOrderWhenOneIDPrefixesAnother(t *testing.T) {
-	started := time.Date(2026, 12, 1, 1, 2, 3, 4, time.UTC)
+// d0adaef: the paging key must embed (UTC instant, ID) in byte order.
+// Include prefix collisions, the Unix epoch and nanosecond ties.
+func FuzzHistoryIndexOrder(f *testing.F) {
 	ids := []string{"A", "a", "a-1", "a0", "a_1"}
-	keys := make([]string, len(ids))
-	for i, id := range ids {
-		keys[i] = indexKeyName(started, id)
-	}
 	for i := 1; i < len(ids); i++ {
-		if !(keys[i-1] < keys[i]) {
-			t.Fatalf("index keys do not preserve ID order: %q should sort before %q", ids[i-1], ids[i])
-		}
-		parsed, ok := parseIndexKey(keys[i])
-		if !ok || parsed.ID != ids[i] || !parsed.StartedAt.Equal(started) {
-			t.Fatalf("parseIndexKey(%q) = %+v, %t", keys[i], parsed, ok)
-		}
+		f.Add(int64(0), int64(0), ids[i-1], ids[i])
 	}
+	f.Add(int64(-1), int64(0), "Z", "A")
+	f.Add(int64(1), int64(2), "Z", "A")
+	f.Fuzz(func(t *testing.T, x, y int64, a, b string) {
+		if !validID(a) || !validID(b) {
+			t.Skip()
+		}
+		ta, tb := time.Unix(0, x), time.Unix(0, y)
+		left, right := indexKeyName(ta, a), indexKeyName(tb, b)
+		if cmp.Compare(left, right) != cmp.Or(ta.Compare(tb), cmp.Compare(a, b)) {
+			t.Fatalf("order: %q vs %q", left, right)
+		}
+		for _, c := range []Cursor{{ta, a}, {tb, b}} {
+			got, ok := parseIndexKey(indexKeyName(c.StartedAt, c.ID))
+			if !ok || got.ID != c.ID || !got.StartedAt.Equal(c.StartedAt) {
+				t.Fatalf("round trip: %+v -> %+v", c, got)
+			}
+		}
+	})
 }
 
 func TestListPageUsesStableDescendingStartedAtAndIDCursor(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "history")
 	store, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	started := time.Date(2026, 12, 1, 4, 5, 6, 7, time.UTC)
 	for _, record := range []Record{
 		{ID: "a", StartedAt: started, Transcript: "a", TranscriptState: TranscriptAvailable},
 		{ID: "a-1", StartedAt: started, Transcript: "a-1", TranscriptState: TranscriptAvailable},
 		{ID: "older", StartedAt: started.Add(-time.Second), Transcript: "older", TranscriptState: TranscriptAvailable},
 	} {
-		if err := store.Save(record, nil); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, store.Save(record, nil))
 	}
 
 	first, cursor, err := store.ListPage(nil, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(first) != 1 || first[0].ID != "a-1" || cursor == nil || cursor.ID != "a-1" {
 		t.Fatalf("first page/cursor = %+v / %+v", first, cursor)
 	}
 	second, cursor, err := store.ListPage(cursor, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(second) != 1 || second[0].ID != "a" || cursor == nil || cursor.ID != "a" {
 		t.Fatalf("second page/cursor = %+v / %+v", second, cursor)
 	}
 	third, cursor, err := store.ListPage(cursor, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(third) != 1 || third[0].ID != "older" || cursor != nil {
 		t.Fatalf("third page/cursor = %+v / %+v", third, cursor)
 	}
@@ -71,19 +73,13 @@ func TestListPageUsesStableDescendingStartedAtAndIDCursor(t *testing.T) {
 func TestOpenBackfillsOnlyMissingIndexAndKeepsRecordJSONUntouched(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "history")
 	store, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for i := 0; i < 5; i++ {
 		id := fmt.Sprintf("backfill-%d", i)
-		if err := store.Save(Record{ID: id, StartedAt: time.Unix(int64(i), 0).UTC(), Transcript: "保留正文", TranscriptState: TranscriptAvailable}, nil); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, store.Save(Record{ID: id, StartedAt: time.Unix(int64(i), 0).UTC(), Transcript: "保留正文", TranscriptState: TranscriptAvailable}, nil))
 	}
 	paths, err := filepath.Glob(filepath.Join(root, historyIndexDirectory, "*"+historyIndexSuffix))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(paths) != 5 {
 		t.Fatalf("index key count = %d, want 5", len(paths))
 	}
@@ -92,14 +88,10 @@ func TestOpenBackfillsOnlyMissingIndexAndKeepsRecordJSONUntouched(t *testing.T) 
 		id := fmt.Sprintf("backfill-%d", i)
 		path := filepath.Join(root, id, "record.json")
 		wantJSON[id], err = os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 	}
 	for _, path := range paths {
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.Remove(path))
 	}
 	if _, err := Open(root, Options{}); err != nil {
 		t.Fatal(err)
@@ -110,9 +102,7 @@ func TestOpenBackfillsOnlyMissingIndexAndKeepsRecordJSONUntouched(t *testing.T) 
 	}
 	for id, want := range wantJSON {
 		got, err := os.ReadFile(filepath.Join(root, id, "record.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if string(got) != string(want) {
 			t.Fatalf("Open rewrote source record JSON for %s", id)
 		}
@@ -122,25 +112,15 @@ func TestOpenBackfillsOnlyMissingIndexAndKeepsRecordJSONUntouched(t *testing.T) 
 func TestLegacyIndexBackfillCleansStalePerRecordMetadataTemp(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "history")
 	store, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	started := time.Date(2026, 12, 1, 7, 8, 9, 0, time.UTC)
-	if err := store.Save(Record{ID: "legacy-row", StartedAt: started, Transcript: "text", TranscriptState: TranscriptAvailable}, nil); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Save(Record{ID: "legacy-row", StartedAt: started, Transcript: "text", TranscriptState: TranscriptAvailable}, nil))
 	indexPath := filepath.Join(root, historyIndexDirectory, indexKeyName(started, "legacy-row"))
-	if err := os.Remove(indexPath); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(indexPath))
 	stale := filepath.Join(root, "legacy-row", ".record-interrupted.tmp")
-	if err := os.WriteFile(stale, []byte("partial old update"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(stale, []byte("partial old update"), 0o600))
 	old := time.Now().Add(-2 * staleStageAge)
-	if err := os.Chtimes(stale, old, old); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Chtimes(stale, old, old))
 	if _, err := Open(root, Options{}); err != nil {
 		t.Fatal(err)
 	}
@@ -155,27 +135,17 @@ func TestLegacyIndexBackfillCleansStalePerRecordMetadataTemp(t *testing.T) {
 func TestOpenAndFirstPageDoNotReadUnrequestedRecordBodies(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "history")
 	store, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	for i := 0; i < 6; i++ {
 		id := fmt.Sprintf("row-%d", i)
-		if err := store.Save(Record{ID: id, StartedAt: base.Add(time.Duration(-i) * time.Second), Transcript: "text", TranscriptState: TranscriptAvailable}, nil); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, store.Save(Record{ID: id, StartedAt: base.Add(time.Duration(-i) * time.Second), Transcript: "text", TranscriptState: TranscriptAvailable}, nil))
 	}
-	if err := os.WriteFile(filepath.Join(root, "row-5", "record.json"), []byte("corrupt but outside first page"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(root, "row-5", "record.json"), []byte("corrupt but outside first page"), 0o600))
 	store, err = Open(root, Options{})
-	if err != nil {
-		t.Fatalf("Open read an indexed record body: %v", err)
-	}
+	testutil.NoError(t, err, "Open read an indexed record body")
 	page, cursor, err := store.ListPage(nil, 2)
-	if err != nil {
-		t.Fatalf("first page read an unrequested record body: %v", err)
-	}
+	testutil.NoError(t, err, "first page read an unrequested record body")
 	if len(page) != 2 || page[0].ID != "row-0" || page[1].ID != "row-1" || cursor == nil {
 		t.Fatalf("first page/cursor = %+v / %+v", page, cursor)
 	}
@@ -184,23 +154,15 @@ func TestOpenAndFirstPageDoNotReadUnrequestedRecordBodies(t *testing.T) {
 func TestListPageReflectsOtherStoreSavesAndDeletes(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "history")
 	first, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	second, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := first.Save(Record{ID: "newer", StartedAt: time.Now().UTC(), Transcript: "new", TranscriptState: TranscriptAvailable}, nil); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, first.Save(Record{ID: "newer", StartedAt: time.Now().UTC(), Transcript: "new", TranscriptState: TranscriptAvailable}, nil))
 	page, _, err := second.ListPage(nil, 5)
 	if err != nil || len(page) != 1 || page[0].ID != "newer" {
 		t.Fatalf("second store after save = %+v, %v", page, err)
 	}
-	if err := first.Delete("newer"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, first.Delete("newer"))
 	page, cursor, err := second.ListPage(nil, 5)
 	if err != nil || len(page) != 0 || cursor != nil {
 		t.Fatalf("second store after delete = %+v, %+v, %v", page, cursor, err)
@@ -209,9 +171,7 @@ func TestListPageReflectsOtherStoreSavesAndDeletes(t *testing.T) {
 
 func TestListPageRejectsInvalidCursorAndOversizedLimit(t *testing.T) {
 	store, err := Open(filepath.Join(t.TempDir(), "history"), Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, _, err := store.ListPage(&Cursor{StartedAt: time.Now(), ID: "../bad"}, 1); !errors.Is(err, ErrInvalidCursor) {
 		t.Fatalf("invalid cursor error = %v", err)
 	}
@@ -228,9 +188,7 @@ func TestListPageHandlesMoreThanOneThousandSyntheticRows(t *testing.T) {
 	started := time.Now()
 	store, err := Open(root, Options{})
 	openElapsed := time.Since(started)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	started = time.Now()
 	first, cursor, err := store.ListPage(nil, 31)
@@ -245,9 +203,7 @@ func TestListPageHandlesMoreThanOneThousandSyntheticRows(t *testing.T) {
 		t.Fatalf("second page = %d rows, cursor=%+v, err=%v", len(second), cursor, err)
 	}
 	started = time.Now()
-	if err := store.UpdateTranscript("synthetic-0000", "更新后的最终文本", TranscriptSourceProvider); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.UpdateTranscript("synthetic-0000", "更新后的最终文本", TranscriptSourceProvider))
 	updateElapsed := time.Since(started)
 	if got, err := store.Get("synthetic-0000"); err != nil || got.Transcript != "更新后的最终文本" {
 		t.Fatalf("updated synthetic row = %q, %v", got.Transcript, err)
@@ -307,9 +263,7 @@ func BenchmarkHistoryStore1000(b *testing.B) {
 
 func seedSyntheticRows(t testing.TB, root, prefix string, count int, base time.Time, transcript string) {
 	t.Helper()
-	if err := ensurePrivateDirectory(root); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, ensurePrivateDirectory(root))
 	for i := 0; i < count; i++ {
 		id := fmt.Sprintf("%s-%04d", prefix, i)
 		dir := filepath.Join(root, id)

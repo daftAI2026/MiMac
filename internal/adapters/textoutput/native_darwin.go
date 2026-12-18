@@ -1218,13 +1218,7 @@ func (systemNative) insert(state snapshot, text string) (err error) {
 			return err
 		}
 	}
-	return completeSelectedTextWrite(func() error {
-		code := api.setAttributeValue(state.element, attribute, value)
-		if code != axErrorSuccess {
-			return nativeAXError("set AXSelectedText", code)
-		}
-		return nil
-	}, verify)
+	return completeSelectedTextWrite(api, state.element, attribute, value, verify)
 }
 
 func directFinalOperation(transport string) string {
@@ -1327,9 +1321,14 @@ func annotateDirectFinalError(err error, state snapshot, stage, operation, trans
 	return &directFinalReceipt{cause: err, detail: d.Sanitized()}
 }
 
-func completeSelectedTextWrite(set, verify func() error) error {
-	setErr := set()
-	if verify == nil {
+func completeSelectedTextWrite(api *nativeAPI, element, attribute, value uintptr, verify func() error) error {
+	var setErr error
+	if code := api.setAttributeValue(element, attribute, value); code != axErrorSuccess {
+		setErr = nativeAXError("set AXSelectedText", code)
+	}
+	// A live deadline means the direct wrapper rejected the request before
+	// dispatch. A matching value can only confirm a setter we actually called.
+	if verify == nil || !api.directDeadline.IsZero() {
 		return setErr
 	}
 	if readErr := verify(); readErr != nil {
@@ -2058,8 +2057,13 @@ func frontmostProcessID() (int32, error) {
 }
 
 func nativeAXError(operation string, code int32) error {
-	if code == axBudgetExpired {
+	switch code {
+	case axBudgetExpired:
 		return context.DeadlineExceeded
+	case axInputChanged:
+		return errDirectInputChanged
+	case axMissingOperationName:
+		return ErrNativeUnavailable
 	}
 	cause := fmt.Errorf("%w: %s (%d)", ErrNativeAX, operation, code)
 	if code == axErrorAPIDisabled {

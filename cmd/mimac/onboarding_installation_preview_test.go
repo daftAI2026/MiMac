@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -41,9 +42,7 @@ func TestOnboardingMissingVoiceToolsRemainVisible(t *testing.T) {
 						if len(tool.fallbackIconPNG) > 0 {
 							var err error
 							cached.bitmap, err = ui.DecodeBitmap(tool.fallbackIconPNG)
-							if err != nil {
-								t.Fatal(err)
-							}
+							testutil.NoError(t, err)
 						}
 						s.voiceToolIcons[tool.id] = cached
 						if state, found := s.onboarding.toolLocations[tool.id]; found && onboardingVoiceToolVisible(tool) {
@@ -66,13 +65,9 @@ func TestOnboardingMissingVoiceToolsRemainVisible(t *testing.T) {
 							}
 							for _, name := range []string{"apple.logo", "app", "arrow.left", "arrow.right"} {
 								raw, err := os.ReadFile(filepath.Join(dir, name+"-"+suffix+".png"))
-								if err != nil {
-									t.Fatal(err)
-								}
+								testutil.NoError(t, err)
 								bitmap, err := ui.DecodeBitmap(raw)
-								if err != nil {
-									t.Fatal(err)
-								}
+								testutil.NoError(t, err)
 								key := symbolKey{name: name, dark: d, size: settingsIconSize}
 								if name == "arrow.left" {
 									key.tint = a.theme.Text
@@ -116,25 +111,19 @@ func TestOnboardingMissingVoiceToolsRemainVisible(t *testing.T) {
 						t.Fatal("a missing or inactive tool was shown as selected")
 					}
 					if out := os.Getenv("MIMAC_ONBOARDING_UI_EVIDENCE"); out != "" {
-						if err := os.MkdirAll(out, 0700); err != nil {
-							t.Fatal(err)
-						}
+						testutil.NoError(t, os.MkdirAll(out, 0700))
 						theme := "light"
 						if dark {
 							theme = "dark"
 						}
 						file := filepath.Join(out, fmt.Sprintf("voice-tools-%s-%s-%d.png", sample.name, theme, size[0]))
 						f, err := os.Create(file)
-						if err != nil {
-							t.Fatal(err)
-						}
+						testutil.NoError(t, err)
 						if err := png.Encode(f, v.Image()); err != nil {
 							f.Close()
 							t.Fatal(err)
 						}
-						if err := f.Close(); err != nil {
-							t.Fatal(err)
-						}
+						testutil.NoError(t, f.Close())
 					}
 				})
 			}

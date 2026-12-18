@@ -2,6 +2,7 @@ package voicetools
 
 import (
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 	"reflect"
 	"testing"
 )
@@ -57,9 +58,7 @@ func TestResolveActionRequiresExplicitFnOptIn(t *testing.T) {
 	}
 	snapshot.Actions[0].Control.AllowFnKey = true
 	plan, err := ResolveAction(ref, 7, snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !reflect.DeepEqual(plan.Keys(), []bridge.Key{"Fn"}) || plan.Spec().Trigger != bridge.ActionHold ||
 		plan.Spec().Request != bridge.RequestStart || plan.Spec().ReleaseRequest != bridge.RequestFinish {
 		t.Fatalf("Fn PTT plan = %#v keys=%v", plan.Spec(), plan.Keys())
@@ -69,9 +68,7 @@ func TestResolveActionRequiresExplicitFnOptIn(t *testing.T) {
 func TestResolvedActionDoesNotAliasDiscoverySnapshot(t *testing.T) {
 	r, s := actionFixture()
 	plan, err := ResolveAction(r, 7, s)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.Actions[0].Control.Request = bridge.RequestCancel
 	s.Actions[0].Candidates[0].Shortcut = "Control+L"
 	s.Actions[0].Scope = "app"

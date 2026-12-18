@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type fakePosted struct {
@@ -131,9 +132,7 @@ func TestOpenChecksPermissionWithoutRequestingIt(t *testing.T) {
 func TestInvalidEffectBatchDoesNotAllocateOrPost(t *testing.T) {
 	f := newFakeEventAPI()
 	s, err := openWithAPI(SelfTarget, f.api)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	err = s.Submit([]bridge.Effect{
 		bridge.KeyDownEffect{Key: "Control"},
 		bridge.BlockedEffect{},
@@ -144,26 +143,18 @@ func TestInvalidEffectBatchDoesNotAllocateOrPost(t *testing.T) {
 	if err := s.Submit([]bridge.Effect{bridge.KeyDownEffect{Key: "F12"}}); !errors.Is(err, ErrSinkFaulted) {
 		t.Fatalf("sink did not lock after invalid batch: %v", err)
 	}
-	if err := s.ReleaseAll(); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.ReleaseAll())
+	testutil.NoError(t, s.Close())
 }
 
 func TestGlobalTargetAllocatesWholeBatchBeforeHIDPosts(t *testing.T) {
 	f := newFakeEventAPI()
 	s, err := openWithAPI(GlobalTarget, f.api)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Submit([]bridge.Effect{
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.Submit([]bridge.Effect{
 		bridge.KeyDownEffect{Key: "Control"},
 		bridge.KeyDownEffect{Key: "F18"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	firstPost := indexOfOp(f.ops, "global-post")
 	lastCreate := lastIndexOfOp(f.ops, "create")
 	if firstPost < lastCreate || len(f.globalPosts) != 2 || len(f.pidPosts) != 0 {
@@ -183,9 +174,7 @@ func TestGlobalTargetAllocatesWholeBatchBeforeHIDPosts(t *testing.T) {
 	if !reflect.DeepEqual(s.Held(), []bridge.Key{"Control", "F18"}) {
 		t.Fatalf("Held() exposed mutable internal state: %v", s.Held())
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.Close())
 	if len(f.globalPosts) != 4 || s.source != 0 || len(s.Held()) != 0 || !f.sourceReleased {
 		t.Fatalf("close did not release through HID target: posts=%d source=%d held=%v released=%v", len(f.globalPosts), s.source, s.Held(), f.released)
 	}
@@ -202,15 +191,9 @@ func TestGlobalTargetAllocatesWholeBatchBeforeHIDPosts(t *testing.T) {
 func TestFakeSinkPostsFnPressAndRelease(t *testing.T) {
 	f := newFakeEventAPI()
 	s, err := openWithAPI(GlobalTarget, f.api)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Submit([]bridge.Effect{bridge.KeyDownEffect{Key: "Fn"}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.Submit([]bridge.Effect{bridge.KeyDownEffect{Key: "Fn"}}))
+	testutil.NoError(t, s.Close())
 	wantCreated := []struct {
 		code uint16
 		down bool
@@ -226,15 +209,9 @@ func TestFakeSinkPostsFnPressAndRelease(t *testing.T) {
 func TestSelfTargetPostsOnlyToCurrentProcess(t *testing.T) {
 	f := newFakeEventAPI()
 	s, err := openWithAPI(SelfTarget, f.api)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Submit([]bridge.Effect{bridge.KeyDownEffect{Key: "F12"}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.Submit([]bridge.Effect{bridge.KeyDownEffect{Key: "F12"}}))
+	testutil.NoError(t, s.Close())
 	if len(f.globalPosts) != 0 || len(f.pidPosts) != 2 {
 		t.Fatalf("unexpected target selection: global=%v pid=%v", f.globalPosts, f.pidPosts)
 	}
@@ -248,12 +225,8 @@ func TestSelfTargetPostsOnlyToCurrentProcess(t *testing.T) {
 func TestAllocationFailurePostsNothingAndLocksUntilReleaseAll(t *testing.T) {
 	f := newFakeEventAPI()
 	s, err := openWithAPI(GlobalTarget, f.api)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Submit([]bridge.Effect{bridge.KeyDownEffect{Key: "Command"}}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.Submit([]bridge.Effect{bridge.KeyDownEffect{Key: "Command"}}))
 	postsBefore := len(f.globalPosts)
 	releaseBefore := len(f.released)
 	f.failCreateAt = f.createCalls + 2
@@ -275,29 +248,21 @@ func TestAllocationFailurePostsNothingAndLocksUntilReleaseAll(t *testing.T) {
 		t.Fatalf("faulted Submit acted or forgot held: creates=%d held=%v", f.createCalls, s.Held())
 	}
 	f.failCreateAt = 0
-	if err := s.ReleaseAll(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.ReleaseAll())
 	if len(s.Held()) != 0 {
 		t.Fatalf("ReleaseAll retained held keys: %v", s.Held())
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.Close())
 }
 
 func TestReleaseAllFailureKeepsHeldAndSourceUntilRetry(t *testing.T) {
 	f := newFakeEventAPI()
 	s, err := openWithAPI(SelfTarget, f.api)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Submit([]bridge.Effect{
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.Submit([]bridge.Effect{
 		bridge.KeyDownEffect{Key: "Command"},
 		bridge.KeyDownEffect{Key: "C"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	known := []bridge.Key{"Command", "C"}
 	f.access = false
 	if err := s.Close(); !errors.Is(err, ErrPermissionRequired) {
@@ -323,18 +288,12 @@ func TestReleaseAllFailureKeepsHeldAndSourceUntilRetry(t *testing.T) {
 		t.Fatalf("failed cleanup allocation discarded state: held=%v source=%d released=%v", s.Held(), s.source, f.sourceReleased)
 	}
 	f.failCreateAt = 0
-	if err := s.ReleaseAll(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.ReleaseAll())
 	if len(s.Held()) != 0 {
 		t.Fatalf("successful recovery retained held: %v", s.Held())
 	}
-	if err := s.Submit([]bridge.Effect{bridge.KeyDownEffect{Key: "F12"}}); err != nil {
-		t.Fatalf("sink did not resume after cleanup recovery: %v", err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.Submit([]bridge.Effect{bridge.KeyDownEffect{Key: "F12"}}), "sink did not resume after cleanup recovery")
+	testutil.NoError(t, s.Close())
 	if s.source != 0 || len(s.Held()) != 0 || !f.sourceReleased {
 		t.Fatalf("successful close did not release source: source=%d held=%v", s.source, s.Held())
 	}

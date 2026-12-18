@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -18,10 +19,8 @@ func TestDictationFallbackEligibilityDoesNotRequireCloudToolCurrent(t *testing.T
 	t.Cleanup(func() { mygo.App.SetPath(mygo.PathUserData, "") })
 	config := qwenProvider.batchConfig(openaispeech.Config{})
 	config.UseForDictationFallback = true
-	if err := (cloudSpeechSettings{Provider: seedProvider.key, Batch: map[string]openaispeech.Config{qwenProvider.key: config}}).
-		save(filepath.Join(userData, cloudSpeechSettingsFilename)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, (cloudSpeechSettings{Provider: seedProvider.key, Batch: map[string]openaispeech.Config{qwenProvider.key: config}}).
+		save(filepath.Join(userData, cloudSpeechSettingsFilename)))
 	cloud := &voiceTool{
 		id:       openAISpeechToolID,
 		active:   true,
@@ -49,9 +48,7 @@ func TestExternalInputMethodUsesConfiguredFallbackDespiteDifferentActiveProvider
 		Provider: seedProvider.key,
 		Batch:    map[string]openaispeech.Config{qwenProvider.key: config},
 	}
-	if err := settings.save(filepath.Join(userData, cloudSpeechSettingsFilename)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, settings.save(filepath.Join(userData, cloudSpeechSettingsFilename)))
 	for _, current := range []string{"voice-doubao", "voice-wetype"} {
 		t.Run(current, func(t *testing.T) {
 			cloud := &voiceTool{id: openAISpeechToolID, active: true, snapshot: voicetools.Snapshot{State: voicetools.ConfigMissing}}
@@ -168,9 +165,7 @@ func TestAutomaticFallbackPinsAdmittedDestination(t *testing.T) {
 	save := func(endpoint string) {
 		t.Helper()
 		c := openaispeech.Config{BaseURL: endpoint, Model: "test", UseForDictationFallback: true}
-		if err := (cloudSpeechSettings{Provider: customProvider.key, Batch: map[string]openaispeech.Config{customProvider.key: c}}).save(filepath.Join(dir, cloudSpeechSettingsFilename)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, (cloudSpeechSettings{Provider: customProvider.key, Batch: map[string]openaispeech.Config{customProvider.key: c}}).save(filepath.Join(dir, cloudSpeechSettingsFilename)))
 	}
 	save("http://127.0.0.1:9876/v1")
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{{id: openAISpeechToolID, active: true}}}}

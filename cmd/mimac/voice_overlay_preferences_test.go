@@ -9,18 +9,16 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func readVoicePresentationJSON(t *testing.T, value hostPreferences) voicePresentationMode {
 	t.Helper()
 	data, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var fields map[string]any
-	if err := json.Unmarshal(data, &fields); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(data, &fields))
 	mode, ok := fields["voice_presentation"].(string)
 	if !ok {
 		t.Fatalf("voice presentation preference is missing from saved settings: %s", data)
@@ -49,20 +47,14 @@ func TestVoicePresentationPreferenceDefaultAndLegacyMigration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "preferences.json")
 			original := []byte(tc.json)
-			if err := os.WriteFile(path, original, 0600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(path, original, 0600))
 			got, err := readHostPreferences(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if got.Version != preferencesVersion || got.VoicePresentation != tc.want {
 				t.Fatalf("migrated preference = %+v, want version %d mode %q", got, preferencesVersion, tc.want)
 			}
 			after, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if string(after) != string(original) {
 				t.Fatalf("reading legacy settings wrote a migration: got %q, want %q", after, original)
 			}
@@ -82,16 +74,12 @@ func TestVoicePresentationPreferenceThreeModeRoundTrip(t *testing.T) {
 			value := defaultHostPreferences()
 			value.ShowInDock = true
 			value.VoicePresentation = mode
-			if err := saveHostPreferences(path, value); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, saveHostPreferences(path, value))
 			if got := readVoicePresentationJSON(t, value); got != mode {
 				t.Fatalf("serialized presentation = %q, want %q", got, mode)
 			}
 			got, err := readHostPreferences(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if got != value {
 				t.Fatalf("round-trip preferences = %+v, want %+v", got, value)
 			}
@@ -109,13 +97,9 @@ func TestLiveTextPreferenceDefaultsOffAndRemainsIndependent(t *testing.T) {
 			value := defaultHostPreferences()
 			value.VoicePresentation = mode
 			value.ShowLiveText = true
-			if err := saveHostPreferences(path, value); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, saveHostPreferences(path, value))
 			got, err := readHostPreferences(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if got != value {
 				t.Fatalf("live text preference was coupled to presentation mode: got %+v, want %+v", got, value)
 			}
@@ -129,13 +113,9 @@ func TestDotAtBottomPreferenceDefaultsToTopAndPersistsIndependently(t *testing.T
 		t.Fatal("dot position should default to the screen top")
 	}
 	data, err := json.Marshal(defaults)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var saved map[string]any
-	if err := json.Unmarshal(data, &saved); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(data, &saved))
 	if _, exists := saved["dot_at_bottom"]; exists {
 		t.Fatalf("default top position changed the established settings shape: %s", data)
 	}
@@ -145,13 +125,9 @@ func TestDotAtBottomPreferenceDefaultsToTopAndPersistsIndependently(t *testing.T
 	want.VoicePresentation = voicePresentationDotBar
 	want.ShowLiveText = true
 	want.DotAtBottom = true
-	if err := saveHostPreferences(path, want); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveHostPreferences(path, want))
 	got, err := readHostPreferences(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got != want {
 		t.Fatalf("top/bottom preference round-trip = %+v, want %+v", got, want)
 	}
@@ -160,9 +136,7 @@ func TestDotAtBottomPreferenceDefaultsToTopAndPersistsIndependently(t *testing.T
 func TestApplyDotPlacementPersistsAndProjectsSelectedEdge(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	s := shell{preferencesState: preferencesState{value: defaultHostPreferences(), path: path}}
-	if err := s.applyDotPlacement(true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyDotPlacement(true))
 	if frame := s.voiceOverlayFrameAt(time.Now()); !frame.DotAtBottom {
 		t.Fatalf("overlay frame lost the saved bottom position: %+v", frame)
 	}
@@ -170,9 +144,7 @@ func TestApplyDotPlacementPersistsAndProjectsSelectedEdge(t *testing.T) {
 	if err != nil || !got.DotAtBottom {
 		t.Fatalf("saved bottom position = %+v, %v", got, err)
 	}
-	if err := s.applyDotPlacement(false); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyDotPlacement(false))
 	got, err = readHostPreferences(path)
 	if err != nil || got.DotAtBottom {
 		t.Fatalf("saved top position = %+v, %v", got, err)
@@ -192,13 +164,9 @@ func TestDotAppearancePreferencesPersistAndReachTheOverlayFrame(t *testing.T) {
 			prefs := defaultHostPreferences()
 			prefs.setDotSaturation(saturation)
 			prefs.setDotDimensions(dims)
-			if err := saveHostPreferences(path, prefs); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, saveHostPreferences(path, prefs))
 			got, err := readHostPreferences(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			s := shell{preferencesState: preferencesState{value: got}}
 			frame := s.voiceOverlayFrameAt(time.Now())
 			if frame.dotSaturation() != float32(saturation) || frame.dotDimensions() != dims {
@@ -207,17 +175,11 @@ func TestDotAppearancePreferencesPersistAndReachTheOverlayFrame(t *testing.T) {
 		}
 	}
 
-	if err := saveHostPreferences(path, defaultHostPreferences()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveHostPreferences(path, defaultHostPreferences()))
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var fields map[string]any
-	if err := json.Unmarshal(data, &fields); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(data, &fields))
 	for _, key := range []string{"dot_saturation", "dot_recording_width", "dot_processing_width", "dot_height", "dot_color", "dot_size"} {
 		if _, exists := fields[key]; exists {
 			t.Fatalf("default %s should be omitted from JSON: %s", key, data)
@@ -250,12 +212,8 @@ func TestInvalidDotAppearancePreferencesAreRejected(t *testing.T) {
 			data, err := json.Marshal(map[string]any{
 				"version": 2, "show_in_dock": false, "voice_presentation": "dot-bar", "appearance": "system", field: value,
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, data, 0600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
+			testutil.NoError(t, os.WriteFile(path, data, 0600))
 			if _, err := readHostPreferences(path); err == nil {
 				t.Fatalf("accepted out-of-range %s = %v", field, value)
 			}
@@ -274,12 +232,8 @@ func TestLegacyDotSizePresetMapsToDimensionsWithoutMigrationWrite(t *testing.T) 
 			"dot_size":           preset,
 			"appearance":         "system",
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, raw, 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, os.WriteFile(path, raw, 0600))
 		got, err := readHostPreferences(path)
 		if err != nil || got.effectiveDotDimensions() != want {
 			t.Fatalf("legacy dot_size %d mapped to %+v, %v; want %+v", preset, got.effectiveDotDimensions(), err, want)
@@ -309,12 +263,8 @@ func TestLegacyDotColorPresetMapsToContinuousSaturationWithoutMigrationWrite(t *
 			"dot_color":          tc.preset,
 			"appearance":         "system",
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, raw, 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, os.WriteFile(path, raw, 0600))
 		got, err := readHostPreferences(path)
 		if err != nil || got.effectiveDotSaturation() != tc.want {
 			t.Fatalf("legacy dot_color %d mapped to saturation %v, %v; want %v", tc.preset, got.effectiveDotSaturation(), err, tc.want)
@@ -357,9 +307,7 @@ func TestChangingVoicePresentationKeepsExperimentalAndDotPreferences(t *testing.
 	want.setDotDimensions(voiceDotDimensions{RecordingWidth: 160, ProcessingWidth: 96, Height: 30})
 	s := shell{preferencesState: preferencesState{value: want, path: path}}
 
-	if err := s.applyVoicePresentationPreference(voicePresentationFollowTool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyVoicePresentationPreference(voicePresentationFollowTool))
 	want.VoicePresentation = voicePresentationFollowTool
 	if got := s.preferencesState.value; got != want {
 		t.Fatalf("switching to the tool's presentation changed hidden preferences: got %+v, want %+v", got, want)
@@ -368,9 +316,7 @@ func TestChangingVoicePresentationKeepsExperimentalAndDotPreferences(t *testing.
 		t.Fatalf("saved settings after switching presentation = %+v, %v; want %+v", got, err, want)
 	}
 
-	if err := s.applyVoicePresentationPreference(voicePresentationDotBar); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyVoicePresentationPreference(voicePresentationDotBar))
 	want.VoicePresentation = voicePresentationDotBar
 	if got := s.preferencesState.value; got != want {
 		t.Fatalf("switching back to the dot bar changed hidden preferences: got %+v, want %+v", got, want)
@@ -380,9 +326,7 @@ func TestChangingVoicePresentationKeepsExperimentalAndDotPreferences(t *testing.
 func TestLegacyPreferencesDefaultDotAppearanceWithoutMigrationWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	original := []byte(`{"version":2,"show_in_dock":false,"voice_presentation":"dot-bar","appearance":"system"}`)
-	if err := os.WriteFile(path, original, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, original, 0600))
 	got, err := readHostPreferences(path)
 	if err != nil || got.effectiveDotSaturation() != 1 || got.effectiveDotDimensions() != defaultVoiceDotDimensions() {
 		t.Fatalf("legacy dot appearance defaults = saturation %v dims %+v, %v", got.effectiveDotSaturation(), got.effectiveDotDimensions(), err)
@@ -423,16 +367,12 @@ func TestVoicePresentationNativeSelectionMapsThreeModesAndRejectsInvalidValues(t
 func TestVoicePresentationPreferenceRejectsInvalidV2ModeWithoutChangingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	original := []byte(`{"version":2,"show_in_dock":false,"voice_presentation":"unknown","appearance":"system"}`)
-	if err := os.WriteFile(path, original, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, original, 0600))
 	if _, err := readHostPreferences(path); err == nil {
 		t.Fatal("readHostPreferences accepted an unknown voice presentation mode")
 	}
 	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if string(after) != string(original) {
 		t.Fatalf("invalid settings changed: got %q, want %q", after, original)
 	}
@@ -441,9 +381,7 @@ func TestVoicePresentationPreferenceRejectsInvalidV2ModeWithoutChangingFile(t *t
 func TestVoicePresentationPreferenceRejectsMixedV1AndV2Fields(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	contents := []byte(`{"version":2,"show_in_dock":false,"voice_presentation":"mimac-sphere","show_voice_overlay":false}`)
-	if err := os.WriteFile(path, contents, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, contents, 0600))
 	if _, err := readHostPreferences(path); err == nil {
 		t.Fatal("readHostPreferences accepted both new and legacy preference fields")
 	}
@@ -455,18 +393,12 @@ func TestVoicePresentationPreferenceKeepsAppearanceAndDockWhileChangingMode(t *t
 		Version: preferencesVersion, ShowInDock: true,
 		VoicePresentation: voicePresentationMiMacSphere, Appearance: mygo.ThemeDark, TextSize: 1,
 	}
-	if err := saveHostPreferences(path, want); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveHostPreferences(path, want))
 	next := want
 	next.VoicePresentation = voicePresentationDotBar
-	if err := saveHostPreferences(path, next); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveHostPreferences(path, next))
 	got, err := readHostPreferences(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got != next {
 		t.Fatalf("settings after presentation change = %+v, want %+v", got, next)
 	}

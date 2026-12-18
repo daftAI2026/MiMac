@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+from itertools import permutations
 import json
 from pathlib import Path
 import plistlib
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 from release_version import apply_release_identity, apply_versions, bundle_version
 from verify_app_bundle import OFFLINE_ASR_LIBRARIES, OFFLINE_ASR_WORKERS, REQUIRED, REQUIRED_EXPORTS, SIRI
-from verify_release import SIRI_ABI_HOST_GATE, verify_build_info, verify_release, verify_source, verify_versions
+from verify_release import SIRI_ABI_HOST_GATE, verify_build_info, verify_release, verify_source, verify_upgrade_identity, verify_versions
 
 
 RELEASE_DATE = "2026.11.01"
@@ -209,6 +210,33 @@ def verify_fixture(bundle: Path, arch: str, profile: str, host: dict | None = No
 
 
 class VerifyReleaseTests(unittest.TestCase):
+    def test_upgrade_checks_both_inline_requirements_on_either_output_stream(self):
+        with tempfile.TemporaryDirectory() as directory:
+            apps = [Path(directory).resolve() / name for name in ("old.app", "new app.app")]
+            for app in apps:
+                app.mkdir()
+            rules = {str(app): f'identifier "{app.stem}" and anchor apple' for app in apps}
+            for old, new in permutations(rules):
+                for stream in ("stdout", "stderr"):
+                    checks = []
+
+                    def codesign(argv, **options):
+                        self.assertTrue(options["check"])
+                        output = subprocess.CompletedProcess(argv, 0, "", "")
+                        if "--display" in argv:
+                            setattr(output, stream, "designated => " + rules[argv[-1]])
+                        if "-R" in argv:
+                            checks.append((argv[-1], argv[argv.index("-R") + 1]))
+                        return output
+
+                    with self.subTest(old=old, stream=stream), patch("verify_release.subprocess.run", codesign):
+                        verify_upgrade_identity(Path(old), Path(new))
+                        self.assertEqual(len(checks), 4)
+                        for app, other in ((old, new), (new, old)):
+                            self.assertIn((app, "=" + rules[other]), checks)
+                            self.assertTrue(any(path == app and rule.startswith("=anchor apple ")
+                                                for path, rule in checks))
+
     def test_release_requires_both_signed_offline_workers_and_records_hashes(self):
         with tempfile.TemporaryDirectory() as directory:
             bundle = make_bundle(Path(directory), False)
@@ -453,12 +481,18 @@ class VerifyReleaseTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify_build_info(info, "arm64", REVISION)
 
-        for key in ("vcs", "vcs.revision", "vcs.modified"):
-            with self.subTest(missing=key):
-                info = copy.deepcopy(build_info())
-                info["Settings"] = [setting for setting in info["Settings"] if setting["Key"] != key]
-                with self.assertRaises(ValueError):
-                    verify_build_info(info, "arm64", REVISION)
+    def test_release_identity_is_order_independent_and_requires_one_of_each_setting(self):
+        for arch in ("arm64", "amd64"):
+            for modified in ("true", "false"):
+                info = build_info(arch=arch, modified=modified)
+                expected = {"go_version": info["GoVersion"], "revision": REVISION, "modified": modified == "true"}
+                for order in permutations(info["Settings"]):
+                    settings = list(order)
+                    self.assertEqual(verify_build_info({**info, "Settings": settings}, arch, REVISION), expected)
+                    # Permutations place every required key in the first slot.
+                    for invalid in (settings[1:], settings + settings[:1]):
+                        with self.assertRaises(ValueError, msg=(arch, modified, invalid)):
+                            verify_build_info({**info, "Settings": invalid}, arch, REVISION)
 
 
 if __name__ == "__main__":

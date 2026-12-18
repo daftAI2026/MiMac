@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/adapters/audiooutput"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type audioOutputOwnerTestSink struct {
@@ -66,19 +67,15 @@ func TestAudioOutputOwnerEnableIsLazyAndUsesExplicitConfig(t *testing.T) {
 		t.Fatalf("default owner open = %v", err)
 	}
 
-	if err := owner.enable(func(got audiooutput.Config) (audioOutputSink, error) {
+	testutil.NoError(t, owner.enable(func(got audiooutput.Config) (audioOutputSink, error) {
 		factoryCalls++
 		gotConfig = got
 		return sink, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	if factoryCalls != 0 || owner.sink != nil {
 		t.Fatal("enabling the owner opened a device")
 	}
-	if err := owner.open(config); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, owner.open(config))
 	if factoryCalls != 1 || gotConfig != config || owner.sink != sink {
 		t.Fatalf("explicit open: calls=%d config=%+v sink=%p", factoryCalls, gotConfig, owner.sink)
 	}
@@ -87,30 +84,22 @@ func TestAudioOutputOwnerEnableIsLazyAndUsesExplicitConfig(t *testing.T) {
 	}
 
 	pcm := []int16{1, -2, 3}
-	if err := owner.tryWrite(pcm); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, owner.tryWrite(pcm))
 	pcm[0] = 99
 	if !reflect.DeepEqual(sink.writes, [][]int16{{1, -2, 3}}) {
 		t.Fatalf("write was not delegated as one unchanged frame: %v", sink.writes)
 	}
 
 	ctx := context.WithValue(context.Background(), audioOutputTestContextKey{}, "drain")
-	if err := owner.drain(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, owner.drain(ctx))
 	if sink.drainCalls != 1 || sink.lastContext != ctx {
 		t.Fatal("Drain did not receive the caller context")
 	}
-	if err := owner.disable(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, owner.disable())
 	if owner.sink != nil || owner.enabled || owner.factory != nil || sink.closeCalls != 1 {
 		t.Fatalf("disable did not close and clear owner: %+v closeCalls=%d", owner, sink.closeCalls)
 	}
-	if err := owner.disable(); err != nil {
-		t.Fatalf("idempotent disable: %v", err)
-	}
+	testutil.NoError(t, owner.disable(), "idempotent disable")
 	if err := owner.open(config); !errors.Is(err, errAudioOutputOwnerInactive) {
 		t.Fatalf("open after disable = %v", err)
 	}
@@ -124,7 +113,7 @@ func TestAudioOutputOwnerRetainsPartialOpenAndFailedClose(t *testing.T) {
 	ready := &audioOutputOwnerTestSink{}
 	factoryCalls := 0
 	owner := newAudioOutputOwner()
-	if err := owner.enable(func(got audiooutput.Config) (audioOutputSink, error) {
+	testutil.NoError(t, owner.enable(func(got audiooutput.Config) (audioOutputSink, error) {
 		factoryCalls++
 		if got != config {
 			t.Fatalf("factory config = %+v, want %+v", got, config)
@@ -133,9 +122,7 @@ func TestAudioOutputOwnerRetainsPartialOpenAndFailedClose(t *testing.T) {
 			return partial, partialErr
 		}
 		return ready, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	if err := owner.open(config); !errors.Is(err, partialErr) {
 		t.Fatalf("partial open = %v", err)
 	}
@@ -163,9 +150,7 @@ func TestAudioOutputOwnerRetainsPartialOpenAndFailedClose(t *testing.T) {
 	if owner.sink != nil {
 		t.Fatal("successful cleanup retry did not clear the handle")
 	}
-	if err := owner.open(config); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, owner.open(config))
 	if owner.sink != ready || factoryCalls != 2 {
 		t.Fatal("owner did not permit a new sink after cleanup succeeded")
 	}
@@ -176,12 +161,8 @@ func TestAudioOutputOwnerStopFailureRetainsFactoryAndSink(t *testing.T) {
 	sink := &audioOutputOwnerTestSink{closeErrors: []error{closeErr, nil}}
 	config := audiooutput.Config{DeviceUID: "test-output", SampleRate: 16000}
 	owner := newAudioOutputOwner()
-	if err := owner.enable(func(audiooutput.Config) (audioOutputSink, error) { return sink, nil }); err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.open(config); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, owner.enable(func(audiooutput.Config) (audioOutputSink, error) { return sink, nil }))
+	testutil.NoError(t, owner.open(config))
 	if err := owner.disable(); !errors.Is(err, closeErr) {
 		t.Fatalf("first stop = %v", err)
 	}
@@ -207,18 +188,14 @@ func TestAudioOutputOwnerDrainAndWriteFailuresRequireClose(t *testing.T) {
 	factoryCalls := 0
 	config := audiooutput.Config{DeviceUID: "test-output", SampleRate: 8000}
 	owner := newAudioOutputOwner()
-	if err := owner.enable(func(audiooutput.Config) (audioOutputSink, error) {
+	testutil.NoError(t, owner.enable(func(audiooutput.Config) (audioOutputSink, error) {
 		factoryCalls++
 		if factoryCalls == 1 {
 			return sink, nil
 		}
 		return second, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.open(config); err != nil {
-		t.Fatal(err)
-	}
+	}))
+	testutil.NoError(t, owner.open(config))
 
 	sink.writeErr = audiooutput.ErrBackpressure
 	if err := owner.tryWrite([]int16{1}); !errors.Is(err, audiooutput.ErrBackpressure) {
@@ -238,13 +215,9 @@ func TestAudioOutputOwnerDrainAndWriteFailuresRequireClose(t *testing.T) {
 	if owner.sink != sink {
 		t.Fatal("write failure discarded the sink handle")
 	}
-	if err := owner.close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, owner.close())
 
-	if err := owner.open(config); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, owner.open(config))
 	if owner.sink != second {
 		t.Fatal("second session did not receive a fresh sink")
 	}
@@ -257,9 +230,7 @@ func TestAudioOutputOwnerDrainAndWriteFailuresRequireClose(t *testing.T) {
 	if owner.sink != second {
 		t.Fatal("drain failure discarded the sink handle")
 	}
-	if err := owner.close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, owner.close())
 }
 
 func TestAudioOutputOwnerRejectsNilFactoryAndNilSink(t *testing.T) {
@@ -267,9 +238,7 @@ func TestAudioOutputOwnerRejectsNilFactoryAndNilSink(t *testing.T) {
 	if err := owner.enable(nil); !errors.Is(err, errAudioOutputFactoryNil) {
 		t.Fatalf("nil factory = %v", err)
 	}
-	if err := owner.enable(func(audiooutput.Config) (audioOutputSink, error) { return nil, nil }); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, owner.enable(func(audiooutput.Config) (audioOutputSink, error) { return nil, nil }))
 	if err := owner.open(audiooutput.Config{DeviceUID: "test-output", SampleRate: 16000}); !errors.Is(err, errAudioOutputSinkNil) {
 		t.Fatalf("nil sink = %v", err)
 	}
@@ -296,18 +265,14 @@ func TestAudioOutputOwnerCloseAndReopenDoNotAcceptLateDrainFault(t *testing.T) {
 	newSink := &audioOutputOwnerTestSink{}
 	factoryCalls := 0
 	owner := newAudioOutputOwner()
-	if err := owner.enable(func(audiooutput.Config) (audioOutputSink, error) {
+	testutil.NoError(t, owner.enable(func(audiooutput.Config) (audioOutputSink, error) {
 		factoryCalls++
 		if factoryCalls == 1 {
 			return oldSink, nil
 		}
 		return newSink, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.open(config); err != nil {
-		t.Fatal(err)
-	}
+	}))
+	testutil.NoError(t, owner.open(config))
 
 	drainCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -319,12 +284,8 @@ func TestAudioOutputOwnerCloseAndReopenDoNotAcceptLateDrainFault(t *testing.T) {
 		t.Fatal("Drain did not start")
 	}
 
-	if err := owner.close(); err != nil {
-		t.Fatalf("Close blocked or failed during Drain: %v", err)
-	}
-	if err := owner.open(audiooutput.Config{DeviceUID: "second", SampleRate: 16000}); err != nil {
-		t.Fatalf("open after close: %v", err)
-	}
+	testutil.NoError(t, owner.close(), "Close blocked or failed during Drain")
+	testutil.NoError(t, owner.open(audiooutput.Config{DeviceUID: "second", SampleRate: 16000}), "open after close")
 	if owner.sink != newSink || factoryCalls != 2 {
 		t.Fatal("new session did not own the second sink")
 	}
@@ -341,7 +302,5 @@ func TestAudioOutputOwnerCloseAndReopenDoNotAcceptLateDrainFault(t *testing.T) {
 	if owner.fault != nil || owner.sink != newSink {
 		t.Fatal("late Drain faulted or replaced the new sink")
 	}
-	if err := owner.tryWrite([]int16{7}); err != nil {
-		t.Fatalf("new sink was faulted by stale Drain: %v", err)
-	}
+	testutil.NoError(t, owner.tryWrite([]int16{7}), "new sink was faulted by stale Drain")
 }

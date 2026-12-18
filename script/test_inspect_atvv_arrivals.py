@@ -1,5 +1,6 @@
 """Offline cross-checks of the existing per-press inspector. No system log access."""
 
+from itertools import combinations
 import json
 import subprocess
 import sys
@@ -63,6 +64,16 @@ class ArrivalTests(unittest.TestCase):
             self.assertEqual(a["max_packet_gap_us"], 76000)
             self.assertTrue(a["sample_counts_match"])
             self.assertFalse(a["host_close_sent"])
+
+    def test_every_proper_subsequence_lacks_complete_evidence(self):
+        for events in ((OPEN, WINDOW, TAIL, STOP), (OPEN, WINDOW, STOP, TAIL)):
+            for n in range(len(events)):
+                for subset in combinations(events, n):
+                    with self.subTest(subset=subset):
+                        result = self.check(subset)
+                        self.assertEqual(result["state"], "incomplete")
+                        self.assertNotIn("sample_counts_match", result)
+                        self.assertNotIn("packet_counts_match", result)
 
     def test_disagreement_is_visible(self):
         a = self.check([OPEN, WINDOW, STOP, TAIL], decoded=400)

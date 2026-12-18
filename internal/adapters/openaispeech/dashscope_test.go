@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestDashScopeBatchContracts(t *testing.T) {
@@ -84,17 +86,13 @@ func TestDashScopeBatchContracts(t *testing.T) {
 			}))
 			defer server.Close()
 			client, err := NewClient(Config{Protocol: test.protocol, BaseURL: server.URL + "/fixture", Language: test.language, APIKey: "mock-token"})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			sink := client.NewSink()
 			defer sink.Close()
 			if err := sink.TryWrite([]int16{42, -1}); err != nil || requests.Load() != 0 {
 				t.Fatalf("unexpected upload while recording: %v", err)
 			}
-			if err := sink.Drain(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, sink.Drain(t.Context()))
 			if transcript, err := sink.FinalText(); err != nil || transcript != "开始 the review" || requests.Load() != 1 {
 				t.Fatalf("transcript = %q, requests = %d, error = %v", transcript, requests.Load(), err)
 			}

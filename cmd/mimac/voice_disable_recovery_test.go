@@ -11,6 +11,7 @@ import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
 	"mimac.local/mimac/internal/pluginrt"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -29,9 +30,7 @@ func TestDisableCurrentVoiceToolKeepsSelectionAndAudioOwnerConsistent(t *testing
 	preferencesPath := filepath.Join(t.TempDir(), "tools.json")
 	s.toolPreferencesPath = preferencesPath
 	s.toolPreferences = toolPreferences{Version: 1, Enabled: []string{tool.id, other.id}, Current: tool.id}
-	if err := saveToolPreferences(preferencesPath, s.toolPreferences); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveToolPreferences(preferencesPath, s.toolPreferences))
 
 	// This fixed test runtime models the voice-tool lifecycle without running
 	// discovery or opening any external app. Audio-session still uses the real
@@ -50,23 +49,17 @@ func TestDisableCurrentVoiceToolKeepsSelectionAndAudioOwnerConsistent(t *testing
 			candidate.active = true
 			return func() error {
 				candidate.stop()
-				if err := s.cancelToolActions(candidate.id); err != nil {
-					s.outputStatus = "输出已暂停，请松开按键后恢复"
-				}
+				_ = s.cancelToolActions(candidate.id)
 				return nil
 			}, nil
 		}})
 	}
 	runtime, err := pluginrt.New(manifests...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.plugins = runtime
 	s.audioOutput = newAudioOutputOwner()
 	for _, id := range []string{corePlugin, remotePlugin, outputPlugin, tool.id, other.id} {
-		if err := runtime.Enable(id); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, runtime.Enable(id))
 	}
 	s.syncVoiceBinding()
 
@@ -102,13 +95,9 @@ func TestDisableCurrentVoiceToolKeepsSelectionAndAudioOwnerConsistent(t *testing
 	}
 
 	device, err := bridge.NewDevice("live-host", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, toolShortcutsTestButton, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	accepted, err := s.coordinator.accept(devices.InputEvent{
 		State: devices.InputStateConnected, Device: device,
 		Edges: []devices.Edge{{Kind: devices.EdgeDown, Press: press}},
@@ -126,9 +115,7 @@ func TestDisableCurrentVoiceToolKeepsSelectionAndAudioOwnerConsistent(t *testing
 	// and usable route intact. An existing directory makes rename fail without
 	// adding a save-error injection seam to production.
 	storedBefore, err := readToolPreferences(preferencesPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	readyBeforeSaveFailure := ready()
 	s.toolPreferencesPath = t.TempDir()
 	if err := s.setVoiceToolEnabled(tool, false); err == nil {
@@ -144,9 +131,7 @@ func TestDisableCurrentVoiceToolKeepsSelectionAndAudioOwnerConsistent(t *testing
 	}
 
 	s.toolPreferencesPath = preferencesPath
-	if err := s.setVoiceToolEnabled(tool, false); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.setVoiceToolEnabled(tool, false))
 	storedAfter, err = readToolPreferences(preferencesPath)
 	if err != nil || storedAfter.Current != "" || s.toolPreferences.Current != "" || s.currentVoiceTool != "" ||
 		!reflectVoiceEnabled(storedAfter.Enabled, other.id) || tool.active || runtime.Active(tool.id) || !other.active || !runtime.Active(other.id) {

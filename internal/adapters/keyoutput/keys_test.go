@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestParseAndFormatShortcut(t *testing.T) {
@@ -17,13 +18,9 @@ func TestParseAndFormatShortcut(t *testing.T) {
 	} {
 		t.Run(text, func(t *testing.T) {
 			keys, err := ParseShortcut(text)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			formatted, err := FormatShortcut(keys)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if formatted != text {
 				t.Fatalf("FormatShortcut() = %q, want %q", formatted, text)
 			}
@@ -95,9 +92,7 @@ func TestPlanKeysFnPressReleaseFlags(t *testing.T) {
 		bridge.KeyDownEffect{Key: "Fn"},
 		bridge.KeyUpEffect{Key: "Fn"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(strokes) != 2 || strokes[0].Code != 0x3F || strokes[1].Code != 0x3F ||
 		!strokes[0].Down || strokes[1].Down || strokes[0].Flags != 1<<23 || strokes[1].Flags != 0 || len(held) != 0 {
 		t.Fatalf("Fn press/release plan = %#v held=%v", strokes, held)
@@ -144,9 +139,7 @@ func TestPlanKeysSetsAllHeldModifierFlags(t *testing.T) {
 		bridge.KeyDownEffect{Key: "Shift"},
 		bridge.KeyDownEffect{Key: "Space"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	want := []uint64{flagControl, flagControl | flagShift, flagControl | flagShift}
 	if len(strokes) != len(want) {
 		t.Fatalf("strokes = %#v", strokes)
@@ -171,9 +164,7 @@ func TestRightModifiersKeepSideAndReleaseAggregateFlags(t *testing.T) {
 	} {
 		t.Run(string(tc.key), func(t *testing.T) {
 			keys, err := ParseShortcut(string(tc.key))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if value, err := FormatShortcut(keys); err != nil || value != string(tc.key) {
 				t.Fatalf("roundtrip = %q, %v", value, err)
 			}
@@ -181,9 +172,7 @@ func TestRightModifiersKeepSideAndReleaseAggregateFlags(t *testing.T) {
 				bridge.KeyDownEffect{Key: tc.left}, bridge.KeyDownEffect{Key: tc.key},
 				bridge.KeyUpEffect{Key: tc.key}, bridge.KeyUpEffect{Key: tc.left},
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if len(held) != 0 || len(strokes) != 4 || strokes[1].Code != tc.code || strokes[2].Code != tc.code {
 				t.Fatalf("wrong transitions: %+v, %v", strokes, held)
 			}
@@ -195,4 +184,33 @@ func TestRightModifiersKeepSideAndReleaseAggregateFlags(t *testing.T) {
 			}
 		})
 	}
+}
+
+func FuzzShortcutRoundTrip(f *testing.F) {
+	for _, s := range []string{"Control+Shift+Space", "RightOption+F20", "Fn", "F01", "Command+Command", "A+B", "A++B", "A+Shift", ""} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, text string) {
+		keys, err := ParseShortcut(text)
+		if err != nil {
+			if keys != nil || !errors.Is(err, ErrInvalidShortcut) {
+				t.Fatalf("partial parse %q: %v %v", text, keys, err)
+			}
+			return
+		}
+		if got, err := FormatShortcut(keys); err != nil || got != text {
+			t.Fatalf("roundtrip %q: %q %v", text, got, err)
+		}
+		var batch []bridge.Effect
+		for _, k := range keys {
+			batch = append(batch, bridge.KeyDownEffect{Key: k})
+		}
+		for i := len(keys) - 1; i >= 0; i-- {
+			batch = append(batch, bridge.KeyUpEffect{Key: keys[i]})
+		}
+		strokes, held, err := PlanKeys(nil, batch)
+		if err != nil || len(strokes) != 2*len(keys) || len(held) > 0 || strokes[len(strokes)-1].Flags != 0 {
+			t.Fatalf("unbalanced shortcut %q: %v %v %v", text, strokes, held, err)
+		}
+	})
 }

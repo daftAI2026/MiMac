@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestPermissionGuideLayoutKeepsEveryRequiredRowVisible(t *testing.T) {
@@ -57,23 +59,13 @@ func TestPermissionGuideLayoutKeepsEveryRequiredRowVisible(t *testing.T) {
 					if dark {
 						name = "dark"
 					}
-					if err := os.MkdirAll(out, 0700); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, os.MkdirAll(out, 0700))
 					f, err := os.Create(filepath.Join(out, "permission-"+name+".png"))
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := png.Encode(f, view.Image()); err != nil {
-						t.Fatal(err)
-					}
-					if err := f.Close(); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, err)
+					testutil.NoError(t, png.Encode(f, view.Image()))
+					testutil.NoError(t, f.Close())
 					data, _ := json.MarshalIndent(map[string]any{"icon": icon, "title": title, "height": height}, "", "  ")
-					if err := os.WriteFile(filepath.Join(out, "permission-"+name+".json"), data, 0600); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, os.WriteFile(filepath.Join(out, "permission-"+name+".json"), data, 0600))
 				}
 			}
 		}

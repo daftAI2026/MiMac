@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/adapters/windowlease"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestWeTypeSuppressesOnlyTheSessionNewVoiceWindowAndRestoresIt(t *testing.T) {
@@ -28,9 +29,7 @@ func TestWeTypeSuppressesOnlyTheSessionNewVoiceWindowAndRestoresIt(t *testing.T)
 		return nil
 	}
 	baseline, err := windowlease.CaptureBaseline(pid, identityCheck, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	probe.windows[52574] = testWeTypeWindow(52574, pid, 200, 130, true, nil)
 	wrapped := &RecordingBarBaseline{inner: baseline}
 	lease, outcome, err := wrapped.Suppress(context.Background())
@@ -74,15 +73,11 @@ func TestWeTypeEmptyVisibleAppSelectsLeaseByInitialRecorderLayout(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			probe := newRecordingProbe()
 			baseline, err := windowlease.CaptureHiddenBaseline(pid, func() error { return nil }, probe)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			window := testWeTypeWindow(52574, pid, tc.size.Width, tc.size.Height, true, tc.children)
 			probe.setWindow(window)
 			lease, outcome, err := (&RecordingBarVisibilityBaseline{inner: baseline}).Suppress(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if got := probe.writeCount(); got != tc.positionWrites {
 				t.Errorf("position writes = %d, want %d", got, tc.positionWrites)
 			}
@@ -98,9 +93,7 @@ func TestWeTypeEmptyVisibleAppSelectsLeaseByInitialRecorderLayout(t *testing.T) 
 			if lease == nil || outcome != windowlease.OutcomeSuppressed {
 				t.Fatalf("recorder returned lease=%T, outcome=%s", lease, outcome)
 			}
-			if err := lease.Restore(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, lease.Restore(context.Background()))
 			if probe.window(window.ID).Position != window.Position || probe.hidden ||
 				probe.writeCount() != 2*tc.positionWrites || probe.visibilityWriteCount() != 2*tc.hiddenWrites {
 				t.Fatalf("restore: position=%v hidden=%t writes=%d/%d", probe.window(window.ID).Position, probe.hidden, probe.writeCount(), probe.visibilityWriteCount())
@@ -114,12 +107,8 @@ func TestWeTypeEmptyAppParksNewNonCompactPromptBeforeShow(t *testing.T) {
 	for _, size := range []windowlease.Size{expandedRecordingSize, {Width: 254, Height: 130}} {
 		probe := newRecordingProbe()
 		baseline, err := windowlease.CaptureHiddenBaseline(pid, func() error { return nil }, probe)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := baseline.PrepareObservation(); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, baseline.PrepareObservation())
 		window := testWeTypeWindow(52575, pid, size.Width, size.Height, true, nil)
 		window.OnScreen = false
 		probe.setWindow(window)
@@ -129,9 +118,7 @@ func TestWeTypeEmptyAppParksNewNonCompactPromptBeforeShow(t *testing.T) {
 			t.Errorf("size=%v lease=%T outcome=%v err=%v position=%d hidden=%d", size, lease, outcome, err, probe.writeCount(), probe.visibilityWriteCount())
 		}
 		if lease != nil {
-			if err := lease.Restore(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, lease.Restore(context.Background()))
 			if probe.window(window.ID).Position != window.Position || probe.writeCount() != 2 || probe.releaseCount(window.Element) != 2 {
 				t.Errorf("prepaint restore: position=%v writes=%d releases=%d", probe.window(window.ID).Position, probe.writeCount(), probe.releaseCount(window.Element))
 			}
@@ -150,6 +137,13 @@ func TestWeTypePromptReturnsNoLeaseWhenDiscoveryIsCancelled(t *testing.T) {
 }
 
 func TestWeTypePromptParksOnlyTheNewRecorderAndRestoresIt(t *testing.T) {
+	for _, origin := range []windowlease.Point{{X: -640, Y: -360}, {}, {X: 676, Y: 321}, {X: 2400.5, Y: -950.25}} {
+		checkWeTypeRecorderOrigin(t, origin)
+	}
+}
+
+func checkWeTypeRecorderOrigin(t *testing.T, origin windowlease.Point) {
+	t.Helper()
 	const pid = int32(4162)
 	probe := newRecordingProbe()
 	candidate := testWeTypeWindow(34554, pid, 510, 32, true, []string{"AXButton", "AXImage", "AXStaticText"})
@@ -163,7 +157,7 @@ func TestWeTypePromptParksOnlyTheNewRecorderAndRestoresIt(t *testing.T) {
 	}
 	recorder := testWeTypeWindow(52574, pid, 200, 130, true, nil)
 	recorder.OnScreen = false
-	recorder.Position = windowlease.Point{X: -640, Y: -360}
+	recorder.Position = origin
 	recorder.Frame.Origin = recorder.Position
 	probe.setWindow(recorder)
 	probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, recorder.Element)
@@ -377,9 +371,7 @@ func TestWeTypeMaintainedLeaseRequiresStableOrderOut(t *testing.T) {
 		time.Sleep(time.Second)
 		select {
 		case err := <-done:
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 		default:
 			t.Fatal("stable order-out did not retire the lease")
 		}
@@ -418,9 +410,7 @@ func TestWeTypeKeepsReanchorCoveredWhenSessionEndsDuringLookup(t *testing.T) {
 			t.Errorf("completion reanchor escaped to %+v; writes = %d", got, probe.writeCount())
 		}
 		probe.sendEvent(windowlease.WindowEventDestroyed)
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, <-done)
 	})
 }
 
@@ -428,9 +418,7 @@ func TestWeTypeDismissalRevalidatesAtPositionWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		probe := &reopeningRecordingProbe{recordingProbe: newRecordingProbe()}
 		baseline, err := captureRecordingBarPromptBaselineWithProbe(4162, func() error { return nil }, probe)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		recorder := testWeTypeWindow(52574, 4162, 200, 130, true, nil)
 		probe.setWindow(recorder)
 		lease, _, err := baseline.window.suppressWithPrepaint(context.Background())
@@ -451,9 +439,7 @@ func TestWeTypeDismissalRevalidatesAtPositionWrite(t *testing.T) {
 			t.Errorf("order-front lost the parked lease: onscreen=%t writes=%d released=%t", got.OnScreen, probe.writeCount(), lease.IsReleased())
 		}
 		probe.setWindow(parked)
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, <-done)
 		if got := probe.window(recorder.ID).Position; got != recorder.Position {
 			t.Fatalf("restore after later dismissal = %+v, want %+v", got, recorder.Position)
 		}
@@ -489,12 +475,8 @@ func TestWeTypePromptDiscoversLateReusedRecorderWithoutCreationNotice(t *testing
 				}
 				probe.setWindow(window)
 				baseline, err := captureRecordingBarPromptBaselineWithProbe(pid, func() error { return nil }, probe)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := baseline.PrepareObservation(); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
+				testutil.NoError(t, baseline.PrepareObservation())
 				defer baseline.CloseObservation()
 				window.OnScreen = true
 				time.AfterFunc(650*time.Millisecond, func() { probe.setWindow(window) })
@@ -515,9 +497,7 @@ func TestWeTypePromptDiscoversLateReusedRecorderWithoutCreationNotice(t *testing
 						t.Fatalf("650ms reused recorder: lease=%t outcome=%q err=%v writes=%d", lease != nil, outcome, err, probe.writeCount())
 					}
 					t.Logf("650ms reused recorder parked at %v", time.Since(start))
-					if err := lease.Restore(context.Background()); err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, lease.Restore(context.Background()))
 				}
 				var fast, fallback int
 				for index, sample := range probe.samples {
@@ -572,9 +552,7 @@ func TestWeTypePromptParkOnFirstExactVisibleSample(t *testing.T) {
 			window.OnScreen = false
 			probe.setWindow(window)
 			baseline, err := captureRecordingBarPromptBaselineWithProbe(pid, func() error { return nil }, probe)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			window.OnScreen = true
 			probe.setWindow(window)
 			lease, outcome, err := baseline.Suppress(context.Background())
@@ -587,9 +565,7 @@ func TestWeTypePromptParkOnFirstExactVisibleSample(t *testing.T) {
 			if lease == nil || outcome != windowlease.OutcomeSuppressed || err != nil || probe.samples != 1 {
 				t.Fatalf("first exact visible sample: lease=%t outcome=%q err=%v samples=%d", lease != nil, outcome, err, probe.samples)
 			}
-			if err := lease.Restore(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, lease.Restore(context.Background()))
 		})
 	}
 }
@@ -643,9 +619,7 @@ func TestWeTypePromptExcludesActiveLeaseAcquiredBeforeOrAfterBaseline(t *testing
 			// geometry before its owning lease handles the layout event.
 			recorder := testWeTypeWindow(52575, pid, 200, 130, true, nil)
 			if test.prepaint {
-				if err := next.PrepareObservation(); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, next.PrepareObservation())
 				old.OnScreen = false
 				recorder.OnScreen = false
 				recorder.Position = windowlease.Point{X: -640, Y: -360}
@@ -755,9 +729,7 @@ func TestWeTypePromptAcquiresAfterExternalFocusSwitch(t *testing.T) {
 			const pid = int32(4162)
 			probe := newRecordingProbe()
 			baseline := captureWeTypePromptBaseline(t, probe)
-			if err := baseline.PrepareObservation(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, baseline.PrepareObservation())
 			// No lease could have been obtained before the focus switched.
 			probe.setFocusedPID(9002)
 			window := testWeTypeWindow(52575, pid, tc.size.Width, tc.size.Height, true, nil)
@@ -771,9 +743,7 @@ func TestWeTypePromptAcquiresAfterExternalFocusSwitch(t *testing.T) {
 			if probe.writeCount() != 1 || probe.visibilityWriteCount() != 0 {
 				t.Fatalf("position writes=%d, application visibility writes=%d", probe.writeCount(), probe.visibilityWriteCount())
 			}
-			if err := suppression.Restore(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, suppression.Restore(context.Background()))
 		})
 	}
 }
@@ -898,9 +868,7 @@ func TestWeTypeIdentityChangePreventsAnyWindowWrite(t *testing.T) {
 		return nil
 	}
 	baseline, err := windowlease.CaptureBaseline(pid, check, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	probe.windows[52574] = testWeTypeWindow(52574, pid, 200, 130, true, nil)
 	identityValid = false
 	_, outcome, err := (&RecordingBarBaseline{inner: baseline}).Suppress(context.Background())
@@ -1013,9 +981,7 @@ func TestWeTypeClickReparksRepeatedlyAndReleasesAfterOrderOut(t *testing.T) {
 		synctest.Wait()
 		select {
 		case err := <-done:
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 		default:
 			t.Fatal("maintenance did not retire after order-out")
 		}
@@ -1032,9 +998,7 @@ func TestWeTypeReparksResizeDuringCaptureAndAfterKeyUp(t *testing.T) {
 	const pid = int32(4162)
 	probe := newRecordingProbe()
 	baseline, err := windowlease.CaptureBaseline(pid, func() error { return nil }, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	probe.setWindow(testWeTypeWindow(52574, pid, 200, 130, true, nil))
 	probe.writeSignal = make(chan int, 4)
 	probe.querySignal = make(chan struct{}, 8)
@@ -1090,9 +1054,7 @@ func TestWeTypeReparksResizeDuringCaptureAndAfterKeyUp(t *testing.T) {
 		t.Fatalf("return-to-original writes = %d, want one repark after key-up", got)
 	}
 	probe.sendEvent(windowlease.WindowEventDestroyed)
-	if err := waitMaintenance(t, maintained); err != nil {
-		t.Fatalf("maintained lease returned error: %v", err)
-	}
+	testutil.NoError(t, waitMaintenance(t, maintained), "maintained lease returned error")
 	if got := probe.writeCount(); got != 3 {
 		t.Fatalf("AX writes = %d, want initial park plus two geometry re-parks", got)
 	}
@@ -1109,9 +1071,7 @@ func TestWeTypeReparkUsesOneBoundSnapshotWithoutRepeatedIdentityChecks(t *testin
 		identityChecks.Add(1)
 		return nil
 	}, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	probe.setWindow(testWeTypeWindow(52574, pid, 200, 130, true, nil))
 	probe.writeSignal = make(chan int, 2)
 	probe.querySignal = make(chan struct{}, 2)
@@ -1139,9 +1099,7 @@ func TestWeTypeReparkUsesOneBoundSnapshotWithoutRepeatedIdentityChecks(t *testin
 		t.Fatalf("repark AX write = %d, want one repark", got)
 	}
 	probe.sendEvent(windowlease.WindowEventDestroyed)
-	if err := waitMaintenance(t, maintained); err != nil {
-		t.Fatalf("maintained lease returned error: %v", err)
-	}
+	testutil.NoError(t, waitMaintenance(t, maintained), "maintained lease returned error")
 	metricsAfter := probe.metrics()
 	if got := metricsAfter.boundSnapshots - metricsBefore.boundSnapshots; got != 1 {
 		t.Fatalf("bound AX/CG snapshots = %d, want one", got)
@@ -1193,9 +1151,7 @@ func TestWeTypeDoesNotReparkUserMoveAndDoesNotReenableLater(t *testing.T) {
 	probe.setWindow(window)
 	probe.sendEvent(windowlease.WindowEventMoved)
 	probe.sendEvent(windowlease.WindowEventDestroyed)
-	if err := waitMaintenance(t, maintained); err != nil {
-		t.Fatalf("maintained lease returned error: %v", err)
-	}
+	testutil.NoError(t, waitMaintenance(t, maintained), "maintained lease returned error")
 	if got := probe.writeCount(); got != 1 {
 		t.Fatalf("AX writes = %d, want only the initial park after an unrecognized move", got)
 	}
@@ -1208,9 +1164,7 @@ func TestWeTypeCancelledMaintenanceKeepsParkedPositionAndRetiresObserver(t *test
 	const pid = int32(4162)
 	probe := newRecordingProbe()
 	baseline, err := windowlease.CaptureBaseline(pid, func() error { return nil }, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	probe.setWindow(testWeTypeWindow(52574, pid, 200, 130, true, nil))
 	lease, _, err := (&RecordingBarBaseline{inner: baseline}).Suppress(context.Background())
 	if err != nil || lease == nil {
@@ -1236,9 +1190,7 @@ func TestWeTypeNextSessionCanCaptureReusedWindowNumberAndExplicitRestore(t *test
 	probe := newRecordingProbe()
 	identity := func() error { return nil }
 	firstBaseline, err := windowlease.CaptureBaseline(pid, identity, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	probe.windows[52574] = testWeTypeWindow(52574, pid, 200, 130, true, nil)
 	firstLease, _, err := (&RecordingBarBaseline{inner: firstBaseline}).Suppress(context.Background())
 	if err != nil || firstLease == nil {
@@ -1254,9 +1206,7 @@ func TestWeTypeNextSessionCanCaptureReusedWindowNumberAndExplicitRestore(t *test
 	// The old window is no longer in the visible baseline. A later session may
 	// legitimately receive the same CGWindowID and must get an independent lease.
 	secondBaseline, err := windowlease.CaptureBaseline(pid, identity, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	window = testWeTypeWindow(52574, pid, 200, 130, true, nil)
 	probe.windows[52574] = window
 	secondLease, outcome, err := (&RecordingBarBaseline{inner: secondBaseline}).Suppress(context.Background())
@@ -1740,12 +1690,8 @@ func TestPromptRepairsAnExpansionDuringObserverRegistration(t *testing.T) {
 	const pid, id = int32(4162), uint32(52574)
 	probe := expandingAtRegistrationProbe{newRecordingProbe()}
 	baseline, err := captureRecordingBarPromptBaselineWithProbe(pid, func() error { return nil }, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := baseline.PrepareObservation(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, baseline.PrepareObservation())
 	window := testWeTypeWindow(id, pid, 200, 130, true, nil)
 	probe.setWindow(window)
 	probe.sendApplicationEvent(windowlease.ApplicationEventWindowCreated, window.Element)
@@ -1766,9 +1712,7 @@ func TestPromptRepairsAnExpansionDuringObserverRegistration(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("maintenance waited for a resize event or a CG poll")
 	}
-	if err := waitMaintenance(t, done); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, waitMaintenance(t, done))
 }
 
 func TestPromptTailKeepsRecorderParkedUntilDismissal(t *testing.T) {
@@ -1794,9 +1738,7 @@ func TestPromptTailKeepsRecorderParkedUntilDismissal(t *testing.T) {
 
 				if scenario == "cancel during tail" {
 					cancel()
-					if err := <-done; err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, <-done)
 					if got := probe.window(window.ID); got.Position != parked.Position || probe.writeCount() != 1 {
 						t.Fatalf("cancelling disturbed the parked window: position=%+v writes=%d", got.Position, probe.writeCount())
 					}
@@ -1831,9 +1773,7 @@ func TestPromptTailKeepsRecorderParkedUntilDismissal(t *testing.T) {
 				time.Sleep(1500 * time.Millisecond)
 				select {
 				case err := <-done:
-					if err != nil {
-						t.Fatal(err)
-					}
+					testutil.NoError(t, err)
 				default:
 					t.Fatal("sustained order out did not retire the worker")
 				}
@@ -1947,12 +1887,8 @@ func TestWeTypeEmptyAppUsesSoleVisibleCreationWithoutRescanning(t *testing.T) {
 	} {
 		probe := &recorderShownAtNotice{recordingProbe: newRecordingProbe(), secondWindow: tc.secondWindow}
 		baseline, err := windowlease.CaptureHiddenBaseline(pid, func() error { return nil }, probe)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := baseline.PrepareObservation(); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
+		testutil.NoError(t, baseline.PrepareObservation())
 		window := testWeTypeWindow(52575, pid, tc.size.Width, tc.size.Height, true, nil)
 		window.OnScreen = false
 		probe.setWindow(window)
@@ -1969,9 +1905,7 @@ func TestWeTypeEmptyAppUsesSoleVisibleCreationWithoutRescanning(t *testing.T) {
 			t.Errorf("size=%v lease=%T outcome=%v err=%v scans=%d writes=%d hidden=%d", tc.size, lease, outcome, err, probe.scans-before, probe.writeCount(), probe.visibilityWriteCount())
 		}
 		if lease != nil {
-			if err := lease.Restore(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, lease.Restore(context.Background()))
 		}
 	}
 }
@@ -2011,9 +1945,7 @@ func TestWeTypeCompletionAnimationKeepsBoundLease(t *testing.T) {
 			t.Errorf("completion escaped at %v after %d writes", got.Position, probe.writeCount())
 		}
 		cancel()
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, <-done)
 	})
 }
 
@@ -2083,9 +2015,7 @@ func TestWeTypeQueuedResizeReparksOnlyBoundCompletionAheadOfCompositor(t *testin
 				go func() { done <- lease.Maintain(ctx, end) }()
 				synctest.Wait()
 				cancel()
-				if err := <-done; err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, <-done)
 				if got := probe.writeCount(); got != tc.wantWrites {
 					t.Fatalf("position writes = %d, want %d", got, tc.wantWrites)
 				}
@@ -2099,9 +2029,7 @@ func TestWeTypeEmptyBaselineDoesNotHideRecorderOwnedByAnotherSession(t *testing.
 	probe := newRecordingProbe()
 	first := captureWeTypePromptBaseline(t, probe)
 	second, err := windowlease.CaptureHiddenBaseline(pid, func() error { return nil }, probe)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	window := testWeTypeWindow(52574, pid, 200, 130, true, nil)
 	probe.setWindow(window)
 	owner, _, err := first.Suppress(context.Background())

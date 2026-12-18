@@ -4,39 +4,28 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"runtime"
 
 	"mimac.local/mimac/internal/voicetools"
 )
+
+// LocateApplication finds the exact Shandianshuo bundle without reading its
+// user configuration or starting the application.
+func LocateApplication(ctx context.Context, locator voicetools.Locator) (voicetools.Bundle, voicetools.State, error) {
+	return locator.LocateApplication(ctx, locator.ApplicationDirs, bundleIdentifier, bundleName)
+}
 
 // Discover reads only the supported Shandianshuo config fields exposed by the
 // typed reader. The stored actions can be named, but their press timing and
 // execution contract remain unknown until independently verified.
 func Discover(ctx context.Context, locator voicetools.Locator) voicetools.Snapshot {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	result := voicetools.Snapshot{State: voicetools.ReadError, Source: "discovery"}
-	if err := ctx.Err(); err != nil {
-		result.Source = "cancelled"
-		return result
-	}
-	if runtime.GOOS != "darwin" {
-		result.State = voicetools.Unsupported
-		result.Source = "macOS bundle metadata is required"
-		return result
-	}
-	if locator.Home == "" {
-		result.Source = "home directory unavailable"
+	ctx, result, ok := locator.BeginDiscovery(ctx, "macOS bundle metadata is required")
+	if !ok {
 		return result
 	}
 
 	candidate, bundle, bundleState, err := readInstalled(ctx, locator)
 	result.AppPath = bundle.Path
-	result.Version = formatBundleVersion(bundle.Version, bundle.Build)
-	if bundle.Version == "" {
-		result.Version = ""
-	}
+	result.Version = bundle.DisplayVersion()
 	if bundleState == voicetools.Ready && bundle.Identifier == bundleIdentifier {
 		result.SettingsPath = configPath(locator)
 	}
@@ -115,14 +104,4 @@ func actionName(raw string) string {
 	default:
 		return "未识别的语音动作"
 	}
-}
-
-func formatBundleVersion(version, build string) string {
-	if version == "" {
-		return ""
-	}
-	if build == "" || build == version {
-		return version
-	}
-	return version + " (" + build + ")"
 }

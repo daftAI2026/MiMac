@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"mimac.local/mimac/internal/adapters/applespeech"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestTranscribeInterruptedLocallyReplaysWholePCMAndCloses(t *testing.T) {
@@ -33,9 +34,7 @@ func TestTranscribeInterruptedLocallyReplaysWholePCMAndCloses(t *testing.T) {
 		}
 		return session, nil
 	})
-	if err != nil {
-		t.Fatalf("transcribe complete PCM: %v", err)
-	}
+	testutil.NoError(t, err, "transcribe complete PCM")
 	if text != session.text {
 		t.Fatalf("final text mismatch: got_bytes=%d expected_bytes=%d", len(text), len(session.text))
 	}
@@ -149,9 +148,7 @@ func TestNativeInterruptedTranscriptionSyntheticPhrase(t *testing.T) {
 		t.Skip("set MIMAC_INTERRUPTED_SPEECH_LIBRARY, _PCM, _LOCALE, and _EXPECTED for local synthetic replay")
 	}
 	pcmBytes, err := os.ReadFile(pcmPath)
-	if err != nil {
-		t.Fatalf("read task-owned synthetic PCM: %v", err)
-	}
+	testutil.NoError(t, err, "read task-owned synthetic PCM")
 	if len(pcmBytes) == 0 || len(pcmBytes)%2 != 0 {
 		t.Fatalf("synthetic PCM must be non-empty s16le; byte_count=%d", len(pcmBytes))
 	}
@@ -162,9 +159,7 @@ func TestNativeInterruptedTranscriptionSyntheticPhrase(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	text, err := transcribeInterruptedLocally(ctx, libraryPath, locale, applespeech.RequiredSampleRate, samples)
-	if err != nil {
-		t.Fatalf("native interrupted transcription failed: %v", err)
-	}
+	testutil.NoError(t, err, "native interrupted transcription failed")
 	if normalizeInterruptedSyntheticText(text) != normalizeInterruptedSyntheticText(expected) {
 		t.Fatalf("native result did not match the whole synthetic phrase: got_bytes=%d expected_bytes=%d", len(text), len(expected))
 	}

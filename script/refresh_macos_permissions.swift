@@ -128,55 +128,38 @@ private func runOfflineStabilityTest() -> Int32 {
     let englishInput = StablePageIdentity(permission: .inputMonitoring, title: "Input Monitoring")
     let simplifiedChineseInput = StablePageIdentity(permission: .inputMonitoring, title: "输入监控")
 
-    var state = StablePageGateState(identity: nil, firstSeenAt: nil)
-    var step = advanceStablePageGate(state, observation: .exact(englishInput), now: 10.0, confirmationDuration: 0.20)
-    state = step.state
-    require(step.decision == .waiting, "first exact sample must not pass")
-    step = advanceStablePageGate(state, observation: .exact(englishInput), now: 10.10, confirmationDuration: 0.20)
-    state = step.state
-    require(step.decision == .waiting, "short exact sequence must remain pending")
-    step = advanceStablePageGate(state, observation: .exact(englishInput), now: 10.21, confirmationDuration: 0.20)
-    state = step.state
-    require(step.decision == .ready(englishInput), "stable exact sequence must pass")
-
-    state = StablePageGateState(identity: nil, firstSeenAt: nil)
-    step = advanceStablePageGate(state, observation: .exact(englishInput), now: 20.0, confirmationDuration: 0.20)
-    state = step.state
-    step = advanceStablePageGate(state, observation: .waiting, now: 20.10, confirmationDuration: 0.20)
-    state = step.state
-    require(step.decision == .waiting && state.identity == nil, "transient title loss must reset stability")
-    step = advanceStablePageGate(state, observation: .exact(englishInput), now: 20.20, confirmationDuration: 0.20)
-    state = step.state
-    require(step.decision == .waiting, "title must settle again after transient loss")
-    step = advanceStablePageGate(state, observation: .exact(englishInput), now: 20.41, confirmationDuration: 0.20)
-    state = step.state
-    require(step.decision == .ready(englishInput), "new stable run after title loss must pass")
-
-    state = StablePageGateState(identity: nil, firstSeenAt: nil)
-    step = advanceStablePageGate(state, observation: .exact(englishInput), now: 30.0, confirmationDuration: 0.20)
-    state = step.state
-    step = advanceStablePageGate(state, observation: .unknownModal, now: 30.10, confirmationDuration: 0.20)
-    state = step.state
-    require(step.decision == .pending && state.identity == nil, "unknown modal must stop and reset the gate")
-    step = advanceStablePageGate(state, observation: .exact(englishInput), now: 30.20, confirmationDuration: 0.20)
-    state = step.state
-    require(step.decision == .waiting, "page after unknown modal must start a fresh interval")
-    step = advanceStablePageGate(state, observation: .exact(englishInput), now: 30.41, confirmationDuration: 0.20)
-    state = step.state
-    require(step.decision == .ready(englishInput), "fresh stable page after modal dismissal must pass")
-
-    state = StablePageGateState(identity: nil, firstSeenAt: nil)
-    step = advanceStablePageGate(state, observation: .exact(englishInput), now: 40.0, confirmationDuration: 0.20)
-    state = step.state
-    step = advanceStablePageGate(state, observation: .exact(simplifiedChineseInput), now: 40.10, confirmationDuration: 0.20)
-    state = step.state
-    require(step.decision == .waiting && state.identity == simplifiedChineseInput, "localized title change must restart stability")
-    step = advanceStablePageGate(state, observation: .exact(simplifiedChineseInput), now: 40.31, confirmationDuration: 0.20)
-    state = step.state
-    require(step.decision == .ready(simplifiedChineseInput), "known Simplified Chinese title must settle")
-
-    step = advanceStablePageGate(state, observation: .ambiguous, now: 41.0, confirmationDuration: 0.20)
-    require(step.decision == .refused && step.state.identity == nil, "duplicate page observation must refuse and reset")
+    // At 125 ms intervals the 200 ms gate needs three consecutive matches.
+    // Compare each prefix with its uninterrupted suffix, independent of gate state.
+    let events: [PageReadinessObservation] = [
+        .exact(englishInput), .exact(simplifiedChineseInput), .waiting, .ambiguous, .unknownModal
+    ]
+    for sequence in 0..<3125 {
+        var code = sequence
+        var history: [PageReadinessObservation] = []
+        var state = StablePageGateState()
+        for tick in 0..<5 {
+            let event = events[code % events.count]
+            code /= events.count
+            history.append(event)
+            let step = advanceStablePageGate(state, observation: event, now: Double(tick) / 8,
+                                             confirmationDuration: stablePageConfirmationDuration)
+            state = step.state
+            let expected: StablePageGateDecision
+            switch event {
+            case .exact(let page):
+                let matches = history.reversed().prefix { $0 == event }.count
+                expected = matches >= 3 ? .ready(page) : .waiting
+                require(state.identity == page && state.firstSeenAt == Double(tick + 1 - matches) / 8,
+                        "wrong page interval at sequence \(sequence), tick \(tick)")
+            case .waiting: expected = .waiting
+            case .ambiguous: expected = .refused
+            case .unknownModal: expected = .pending
+            }
+            require(step.decision == expected, "wrong decision at sequence \(sequence), tick \(tick)")
+            if case .exact = event { continue }
+            require(state == StablePageGateState(), "interruption retained a stale identity")
+        }
+    }
 
     require(permissionTitles(matching: "Input Monitoring") == [.inputMonitoring], "known English page title must map uniquely")
     require(permissionTitles(matching: "辅助功能") == [.accessibility], "known Simplified Chinese page title must map uniquely")

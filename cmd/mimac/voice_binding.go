@@ -167,27 +167,31 @@ func localASRModelSelectionLabel(tool *voiceTool, id, fallback string) string {
 	if id == "" {
 		return fallback
 	}
-	name := fallback
-	imported := false
 	if tool != nil {
 		for _, model := range tool.snapshot.Models {
-			if model.ID != id {
-				continue
+			if model.ID == id {
+				if model.Name == "" {
+					model.Name = fallback
+				}
+				return localASRChoiceLabel(tool, model)
 			}
-			if model.Name != "" {
-				name = model.Name
-			}
-			imported = model.Imported
-			break
 		}
-		if id == tool.snapshot.ModelID && tool.snapshot.State == voicetools.Ready && tool.snapshot.Source != "" {
-			name = tool.snapshot.Source
-		}
+	}
+	return localASRChoiceLabel(tool, voicetools.ModelChoice{ID: id, Name: fallback})
+}
+
+func localASRChoiceLabel(tool *voiceTool, model voicetools.ModelChoice) string {
+	id, name := model.ID, model.Name
+	if id == "" {
+		return name
+	}
+	if tool != nil && id == tool.snapshot.ModelID && tool.snapshot.State == voicetools.Ready && tool.snapshot.Source != "" {
+		name = tool.snapshot.Source
 	}
 	if name == "" {
 		name = id
 	}
-	if imported {
+	if model.Imported {
 		return name
 	}
 	return localSpeechModelLabel(id, name)

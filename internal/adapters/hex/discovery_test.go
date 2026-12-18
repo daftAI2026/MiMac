@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -109,9 +110,7 @@ func TestTestBuildUsesSeparateDiscoveryPathAndServiceFingerprint(t *testing.T) {
 		t.Fatalf("test build snapshot = %+v, want service identity %q", snapshot, wantIdentity)
 	}
 	client, err := NewClientForAppPath(context.Background(), home, snapshot.AppPath)
-	if err != nil {
-		t.Fatalf("client for test build service: %v", err)
-	}
+	testutil.NoError(t, err, "client for test build service")
 	if _, err := client.Capabilities(context.Background()); err != nil {
 		t.Fatalf("test build client did not use the test discovery file: %v", err)
 	}
@@ -123,9 +122,7 @@ func TestTestBuildUsesSeparateDiscoveryPathAndServiceFingerprint(t *testing.T) {
 func TestLoadDiscoveryRejectsInvalidOrUnsupportedDocuments(t *testing.T) {
 	home := t.TempDir()
 	path := DiscoveryPath(home)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	for _, raw := range []string{
 		`{"port":0,"token":"` + testToken + `","apiVersion":"2","pid":1}`,
 		`{"port":1234,"token":"bad","apiVersion":"2","pid":1}`,
@@ -133,9 +130,7 @@ func TestLoadDiscoveryRejectsInvalidOrUnsupportedDocuments(t *testing.T) {
 		`{"port":1234,"token":"` + testToken + `","apiVersion":"2","pid":0}`,
 		`{"port":1234,"token":"` + testToken + `","apiVersion":"2","pid":1} {}`,
 	} {
-		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path, []byte(raw), 0o600))
 		if _, _, err := LoadDiscovery(context.Background(), home); err == nil {
 			t.Fatalf("accepted discovery document %s", raw)
 		}
@@ -148,22 +143,14 @@ func TestLoadDiscoveryRejectsUnsafeModeAndSymlink(t *testing.T) {
 	defer server.Close()
 	writeDiscovery(t, home, server)
 	path := DiscoveryPath(home)
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Chmod(path, 0o644))
 	if _, _, err := LoadDiscovery(context.Background(), home); err == nil {
 		t.Fatal("accepted group/world-readable discovery token")
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Chmod(path, 0o600))
 	target := path + ".target"
-	if err := os.Rename(path, target); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Rename(path, target))
+	testutil.NoError(t, os.Symlink(target, path))
 	if _, _, err := LoadDiscovery(context.Background(), home); err == nil {
 		t.Fatal("followed a symlink discovery document")
 	}
@@ -175,9 +162,7 @@ func TestClientSetupFencesDiscoveredHexProcess(t *testing.T) {
 	home := t.TempDir()
 	writeDiscovery(t, home, server)
 	document, _, err := LoadDiscovery(context.Background(), home)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	appPath := discoveryAppPath(document)
 	if _, err := NewClientForAppPath(context.Background(), home, appPath); err != nil {
 		t.Fatalf("client for current Hex service: %v", err)
@@ -195,16 +180,10 @@ func writeDiscoveryForBundle(t *testing.T, home, identifier string, server *http
 	t.Helper()
 	port := server.Listener.Addr().(*net.TCPAddr).Port
 	path := DiscoveryPathForBundleIdentifier(home, identifier)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	document, err := json.Marshal(Discovery{Port: uint16(port), Token: testToken, APIVersion: apiVersion, PID: 123})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, document, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(path, document, 0o600))
 }
 
 func TestDiscoveryPathUsesHexApplicationSupportFolder(t *testing.T) {

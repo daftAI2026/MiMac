@@ -55,26 +55,6 @@ type xiaomiAudioRoute struct {
 	deviceClosing *xiaomiAudioCloseAttempt
 }
 
-func newXiaomiAudioRoute(generation uint64, device *atvv.DeviceOwner, config audiooutput.Config) (*xiaomiAudioRoute, error) {
-	if device == nil {
-		return nil, errors.New("xiaomi audio route: device owner is required")
-	}
-	route, err := newXiaomiAudioRouteWithFactories(
-		generation,
-		func(ctx context.Context, key atvv.StreamKey) (audiosession.Source, error) {
-			source, err := device.PrepareSource(ctx, key)
-			return source, err
-		},
-		device.Close,
-		config,
-		openXiaomiAudioSink,
-	)
-	if route != nil {
-		route.discardUnclaimed = device.DiscardUnclaimedPress
-	}
-	return route, err
-}
-
 // newXiaomiAudioRouteWithFactories is the fakeable composition seam for tests
 // and host assembly. Production callers should pass the selected DeviceOwner,
 // an explicit Config, and the system sink factory.

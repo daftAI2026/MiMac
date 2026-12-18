@@ -8,36 +8,30 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestOpenWriteDrainAndClose(t *testing.T) {
 	owner := newFakeOwner(nativeReady)
 	bridge := &fakeBridge{owner: owner}
 	sink, err := openWith(context.Background(), testConfig(false), func(string) (nativeBridge, error) { return bridge, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if bridge.installAssets {
 		t.Fatal("default Open unexpectedly enabled asset installation")
 	}
 	if _, err := sink.FinalText(); !errors.Is(err, ErrNotDrained) {
 		t.Fatalf("FinalText before Drain error = %v, want ErrNotDrained", err)
 	}
-	if err := sink.TryWrite(make([]int16, MaxBlockSamples)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.TryWrite(make([]int16, MaxBlockSamples)))
 	if got := owner.writtenSamples(); got != MaxBlockSamples {
 		t.Fatalf("native received %d samples, want %d", got, MaxBlockSamples)
 	}
-	if err := sink.Drain(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.Drain(context.Background()))
 	if got, err := sink.FinalText(); err != nil || got != owner.text {
 		t.Fatalf("FinalText() = %q, %v; want %q", got, err, owner.text)
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.Close())
 	if !owner.wasReleased() {
 		t.Fatal("native owner was not released after a completed drain")
 	}
@@ -52,31 +46,23 @@ func TestPartialHandlerKeepsStableAndTentativeSeparateAndStopsBeforeDrainReturns
 	cfg := testConfig(false)
 	cfg.EnablePartials = true
 	sink, err := openWith(context.Background(), cfg, func(string) (nativeBridge, error) { return bridge, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !bridge.partials {
 		t.Fatal("partial-enabled Open did not select the partial native constructor")
 	}
 	updates := make(chan partialSnapshot, 2)
-	if err := sink.SetPartialHandler(func(stable, tentative string) {
+	testutil.NoError(t, sink.SetPartialHandler(func(stable, tentative string) {
 		updates <- partialSnapshot{stable: stable, tentative: tentative}
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	owner.publishPartial("已经确认 ", "还在说")
 	waitPartialUpdate(t, updates, partialSnapshot{stable: "已经确认 ", tentative: "还在说"})
 	owner.publishPartial("已经确认完成", "")
 	waitPartialUpdate(t, updates, partialSnapshot{stable: "已经确认完成"})
-	if err := sink.Drain(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.Drain(context.Background()))
 	if got, err := sink.FinalText(); err != nil || got != owner.text {
 		t.Fatalf("final text after partial updates = %q, %v; want the single native final %q", got, err, owner.text)
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.Close())
 }
 
 func TestCloseJoinsInFlightPartialCallbackAndPreventsLateUpdates(t *testing.T) {
@@ -86,18 +72,14 @@ func TestCloseJoinsInFlightPartialCallbackAndPreventsLateUpdates(t *testing.T) {
 	sink, err := openWith(context.Background(), cfg, func(string) (nativeBridge, error) {
 		return &fakeBridge{owner: owner}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	entered, release := make(chan struct{}), make(chan struct{})
 	var callbacks atomic.Int32
-	if err := sink.SetPartialHandler(func(string, string) {
+	testutil.NoError(t, sink.SetPartialHandler(func(string, string) {
 		callbacks.Add(1)
 		close(entered)
 		<-release
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	owner.publishPartial("tentative", "")
 	select {
 	case <-entered:
@@ -114,9 +96,7 @@ func TestCloseJoinsInFlightPartialCallbackAndPreventsLateUpdates(t *testing.T) {
 	close(release)
 	select {
 	case err := <-closeResult:
-		if err != nil {
-			t.Fatalf("Close after callback joined: %v", err)
-		}
+		testutil.NoError(t, err, "Close after callback joined")
 	case <-time.After(time.Second):
 		t.Fatal("Close did not finish after the partial callback returned")
 	}
@@ -134,16 +114,10 @@ func TestCancelWithoutPartialResultsStopsNativeWaiter(t *testing.T) {
 	sink, err := openWith(context.Background(), cfg, func(string) (nativeBridge, error) {
 		return &fakeBridge{owner: owner}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var callbacks atomic.Int32
-	if err := sink.SetPartialHandler(func(string, string) { callbacks.Add(1) }); err != nil {
-		t.Fatal(err)
-	}
-	if err := sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.SetPartialHandler(func(string, string) { callbacks.Add(1) }))
+	testutil.NoError(t, sink.Close())
 	owner.publishPartial("late after cancel", "")
 	time.Sleep(10 * time.Millisecond)
 	if got := callbacks.Load(); got != 0 {
@@ -168,9 +142,7 @@ func TestTryWriteRejectsInvalidBlocksAndPropagatesFullQueue(t *testing.T) {
 	sink, err := openWith(context.Background(), testConfig(false), func(string) (nativeBridge, error) {
 		return &fakeBridge{owner: owner}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := sink.TryWrite(nil); !errors.Is(err, ErrEmptyBlock) {
 		t.Fatalf("empty block error = %v, want ErrEmptyBlock", err)
 	}
@@ -181,9 +153,7 @@ func TestTryWriteRejectsInvalidBlocksAndPropagatesFullQueue(t *testing.T) {
 	if err := sink.TryWrite([]int16{1}); !errors.Is(err, ErrQueueFull) {
 		t.Fatalf("full queue error = %v, want ErrQueueFull", err)
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.Close())
 }
 
 func TestInstallAssetsIsExplicit(t *testing.T) {
@@ -191,15 +161,11 @@ func TestInstallAssetsIsExplicit(t *testing.T) {
 	bridge := &fakeBridge{owner: owner}
 	cfg := testConfig(true)
 	sink, err := openWith(context.Background(), cfg, func(string) (nativeBridge, error) { return bridge, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if !bridge.installAssets {
 		t.Fatal("explicit asset installation request was not passed to the native bridge")
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.Close())
 }
 
 func TestOpenCancellationKeepsUnjoinedOwnerForRetry(t *testing.T) {
@@ -230,9 +196,7 @@ func TestOpenCancellationKeepsUnjoinedOwnerForRetry(t *testing.T) {
 		t.Fatal("Open released an owner before its task joined")
 	}
 	owner.markTerminated()
-	if err := opened.sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, opened.sink.Close())
 	if !owner.wasReleased() {
 		t.Fatal("retry Close did not release the joined native owner")
 	}
@@ -244,9 +208,7 @@ func TestCloseCancelsConcurrentDrainAndJoins(t *testing.T) {
 	sink, err := openWith(context.Background(), testConfig(false), func(string) (nativeBridge, error) {
 		return &fakeBridge{owner: owner}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	drainResult := make(chan error, 1)
 	go func() { drainResult <- sink.Drain(context.Background()) }()
 	select {
@@ -254,9 +216,7 @@ func TestCloseCancelsConcurrentDrainAndJoins(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Drain did not reach native finish")
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.Close())
 	if err := <-drainResult; !errors.Is(err, context.Canceled) {
 		t.Fatalf("concurrent Drain error = %v, want context.Canceled", err)
 	}
@@ -274,18 +234,14 @@ func TestFinalTextOverflowIsExplicitAndNotPublished(t *testing.T) {
 	sink, err := openWith(context.Background(), testConfig(false), func(string) (nativeBridge, error) {
 		return &fakeBridge{owner: owner}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := sink.Drain(context.Background()); !errors.Is(err, ErrFinalTextOverflow) {
 		t.Fatalf("Drain overflow error = %v, want ErrFinalTextOverflow", err)
 	}
 	if _, err := sink.FinalText(); !errors.Is(err, ErrNotDrained) {
 		t.Fatalf("overflow FinalText error = %v, want ErrNotDrained", err)
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.Close())
 }
 
 func TestMissingAssetsIsClassifiable(t *testing.T) {

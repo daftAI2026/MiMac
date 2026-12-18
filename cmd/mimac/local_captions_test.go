@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/applespeech"
+	"mimac.local/mimac/internal/testutil"
 
 	"context"
 	"slices"
@@ -47,16 +48,12 @@ func TestLocalCaptionConsumerIsCreatedOnlyForAdmittedToken(t *testing.T) {
 		t.Fatal("caption consumer was returned for a different token")
 	}
 
-	if err := s.audioSession.Submit(bridge.PrepareSourceEffect{Token: token}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.audioSession.Submit(bridge.PrepareSourceEffect{Token: token}))
 	if len(policyTokens) != 1 {
 		t.Fatalf("duplicate PrepareSourceEffect created %d consumers, want 1", len(policyTokens))
 	}
 
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	if reader.Reason() != applecaptions.KeyReleased {
 		t.Fatalf("caption reader after physical release = %v", reader.Reason())
 	}

@@ -2,7 +2,6 @@ package hex
 
 import (
 	"context"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -22,20 +21,11 @@ const (
 // builds are installed; FindBundle still reports duplicate copies of either
 // identity as ambiguous.
 func LocateApplication(ctx context.Context, locator voicetools.Locator) (voicetools.Bundle, voicetools.State, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return voicetools.Bundle{}, voicetools.ReadError, err
-	}
-	if runtime.GOOS != "darwin" {
-		return voicetools.Bundle{}, voicetools.Unsupported, nil
-	}
-	stable, stableState, err := findHexBundle(ctx, locator, bundleName, bundleIdentifier)
+	stable, stableState, err := locator.LocateApplication(ctx, locator.ApplicationDirs, bundleIdentifier, bundleName)
 	if err != nil || stableState == voicetools.Ready || stableState == voicetools.Ambiguous || stableState == voicetools.ReadError {
 		return stable, stableState, err
 	}
-	test, testState, err := findHexBundle(ctx, locator, testBundleName, testBundleIdentifier)
+	test, testState, err := locator.LocateApplication(ctx, locator.ApplicationDirs, testBundleIdentifier, testBundleName)
 	if err != nil || testState == voicetools.Ready || testState == voicetools.Ambiguous || testState == voicetools.ReadError {
 		return test, testState, err
 	}
@@ -43,11 +33,6 @@ func LocateApplication(ctx context.Context, locator voicetools.Locator) (voiceto
 		return voicetools.Bundle{}, voicetools.Unsupported, nil
 	}
 	return voicetools.Bundle{}, voicetools.NotFound, nil
-}
-
-func findHexBundle(ctx context.Context, locator voicetools.Locator, name, identifier string) (voicetools.Bundle, voicetools.State, error) {
-	candidates := voicetools.ApplicationCandidates(locator.ApplicationDirs, name)
-	return voicetools.FindBundleInLocator(ctx, locator, candidates, identifier)
 }
 
 func discoveryDataBundle(identifier string) (string, bool) {

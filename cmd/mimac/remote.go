@@ -45,7 +45,6 @@ type remoteState struct {
 	cleanedAudio          *audiosession.Runtime
 	reserveQueued         uint64
 	reserveQueueSequence  uint64
-	reserveQueuedSequence uint64
 	cleanupSequence       uint64
 	reservationRetry      remoteReservationRetry
 	retryAfter            remoteReservationRetryAfterFunc
@@ -262,7 +261,7 @@ func (s *shell) remoteButtonLabel() string {
 	if s.powerState.resumeRemote && !s.remoteBusy() {
 		return "停用遥控器"
 	}
-	if s.remoteEnabled() && s.remoteState.reservationRetry.pending {
+	if s.remoteEnabled() && s.remoteState.reservationRetry.phase == reservationWaiting {
 		return "停用遥控器"
 	}
 	if s.remoteBusy() {
@@ -304,7 +303,7 @@ func (s *shell) remoteStatus() (string, statusTone) {
 	if s.remoteState.stopPending {
 		return "正在停用", toneNeutral
 	}
-	if s.remoteState.reservationRetry.pending {
+	if s.remoteState.reservationRetry.phase == reservationWaiting {
 		return "正在连接", toneNeutral
 	}
 	if s.remoteBusy() {
@@ -492,11 +491,11 @@ func (s *shell) refreshRemoteOutput(requestPermission bool) {
 	}
 	if err := s.plugins.Enable(outputPlugin); err != nil {
 		s.outputNeedsPermission = errors.Is(err, keyoutput.ErrPermissionRequired)
-		s.outputStatus = "无法启用按键输出"
+
 		return
 	}
 	s.outputNeedsPermission = false
-	s.outputStatus = ""
+
 }
 
 func (s *shell) beginRemoteStop() {
@@ -575,31 +574,18 @@ func (s *shell) queueRemoteReserve(generation uint64) {
 	queueSequence := s.remoteState.reserveQueueSequence
 	retryEpoch := s.remoteState.reservationRetry.epoch
 	s.remoteState.reserveQueued = generation
-	s.remoteState.reserveQueuedSequence = queueSequence
 	s.postRemoteMain(func() {
-		if s.remoteState.reserveQueued == generation && s.remoteState.reserveQueuedSequence == queueSequence {
-			s.remoteState.reserveQueued = 0
-			s.remoteState.reserveQueuedSequence = 0
+		if s.remoteState.reserveQueueSequence != queueSequence || s.remoteState.reserveQueued != generation {
+			return
 		}
-		if s.remoteState.reserveQueueSequence != queueSequence || s.remoteState.reservationRetry.epoch != retryEpoch {
+		s.remoteState.reserveQueued = 0
+		if s.remoteState.reservationRetry.epoch != retryEpoch || s.closing || s.powerInputBlocked() ||
+			!s.remoteEnabled() || s.remoteState.cleanupInFlight || s.remoteState.stopPending ||
+			s.remoteState.reservationRetry.blocks(generation) {
 			s.retryPendingInputSourceSelection()
 			return
 		}
-		if s.closing || s.powerInputBlocked() || !s.remoteEnabled() || s.remoteState.cleanupInFlight || s.remoteState.stopPending {
-			s.retryPendingInputSourceSelection()
-			return
-		}
-		if s.remoteState.reservationRetry.blocks(generation) {
-			s.retryPendingInputSourceSelection()
-			return
-		}
-		if err := s.acquireRemoteReservation(generation, false); err != nil {
-			if !s.beginRemoteReservationRetry(generation, err, false) {
-				s.cancelRemoteReservationRetry()
-				s.remoteState.reservationRetry.fail(generation, err)
-				s.remoteState.err = err
-			}
-		}
+		s.reserveConnectedRemote(generation)
 		// The queued reservation is no longer a barrier. Complete an explicit
 		// input-source choice before the refreshed route starts using the target.
 		s.retryPendingInputSourceSelection()
@@ -709,7 +695,7 @@ func (s *shell) finishRemoteStop(sequence uint64, host *audioSessionHost, discon
 	s.remoteState.err = errors.Join(disconnectErr, stopErr)
 	s.deviceNeedsPermission = false
 	s.outputNeedsPermission = false
-	s.outputStatus = ""
+
 	if s.page == pageMappings {
 		s.refreshRemotePermissions()
 	}
@@ -783,13 +769,7 @@ func (s *shell) finishRemoteDisconnect(sequence uint64, generation uint64, host 
 	if !s.powerInputBlocked() && s.remoteEnabled() && s.plugins.Failure(remotePlugin) == nil && s.coordinator != nil {
 		snapshot := s.coordinator.core.Snapshot()
 		if snapshot.Connected {
-			if err := s.acquireRemoteReservation(snapshot.Generation, false); err != nil {
-				if !s.beginRemoteReservationRetry(snapshot.Generation, err, false) {
-					s.cancelRemoteReservationRetry()
-					s.remoteState.reservationRetry.fail(snapshot.Generation, err)
-					s.remoteState.err = err
-				}
-			}
+			s.reserveConnectedRemote(snapshot.Generation)
 		}
 	}
 	// A pending explicit source choice may have waited for this cleanup even

@@ -19,6 +19,7 @@ import (
 	"mimac.local/mimac/internal/adapters/applespeech"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type sourceCheckReadResult struct {
@@ -58,9 +59,7 @@ func newSourceCheckTest(t *testing.T) (*sourceCheck, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "source-check.json")
 	check, err := newSourceCheck(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return check, path
 }
 
@@ -75,17 +74,11 @@ func installSourceCheckTestReplay(check *sourceCheck, replay func(context.Contex
 func readSourceCheckReport(t *testing.T, path string) (sourceCheckReport, map[string]json.RawMessage) {
 	t.Helper()
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var report sourceCheckReport
-	if err := json.Unmarshal(data, &report); err != nil {
-		t.Fatalf("decode source-check report: %v", err)
-	}
+	testutil.NoError(t, json.Unmarshal(data, &report), "decode source-check report")
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		t.Fatalf("decode source-check fields: %v", err)
-	}
+	testutil.NoError(t, json.Unmarshal(data, &fields), "decode source-check fields")
 	return report, fields
 }
 
@@ -101,9 +94,7 @@ func TestNewSourceCheckRequiresExplicitSafeReportPath(t *testing.T) {
 	}
 
 	existing := filepath.Join(t.TempDir(), "existing.json")
-	if err := os.WriteFile(existing, []byte("existing"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(existing, []byte("existing"), 0o600))
 	if _, err := newSourceCheck(existing); err == nil {
 		t.Fatal("existing report path was accepted")
 	}
@@ -146,9 +137,7 @@ func TestSourceCheckWrapPreservesReadAndMirrorsSameSamples(t *testing.T) {
 		replayed = samples
 		return "本机次级识别", nil
 	})
-	if err := check.Finish("/local/libMiMacSpeech.dylib"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, check.Finish("/local/libMiMacSpeech.dylib"))
 	if !reflect.DeepEqual(replayed, make([]int16, len(pcm))) {
 		t.Fatalf("source samples retained after Finish = %v, want cleared buffer", replayed)
 	}
@@ -220,9 +209,7 @@ func TestSourceCheckUnsupportedSampleRateDoesNotAllocateOrChangeRead(t *testing.
 			if !reflect.DeepEqual(dst, pcm) {
 				t.Fatalf("unsupported-rate wrapper changed source PCM: %v", dst)
 			}
-			if err := wrapped.Close(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, wrapped.Close())
 			if err := check.Finish("unused"); err == nil {
 				t.Fatal("Finish succeeded without a supported-rate capture")
 			}
@@ -242,16 +229,12 @@ func TestSourceCheckIncompleteReadIsReportedAndNeverReplayed(t *testing.T) {
 	readErr := errors.New("truncated source")
 	base := &sourceCheckTestSource{reads: []sourceCheckReadResult{{pcm: []int16{1, 2, 3}, n: 3, err: readErr}}}
 	wrapped := wrapSourceCheckTestSource(check, base)
-	if err := wrapped.Stop(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, wrapped.Stop(context.Background()))
 	dst := make([]int16, 3)
 	if n, err := wrapped.Read(context.Background(), dst); n != 3 || err != readErr {
 		t.Fatalf("Read() = (%d, %v), want original (3, readErr)", n, err)
 	}
-	if err := wrapped.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, wrapped.Close())
 	replayed := false
 	installSourceCheckTestReplay(check, func(context.Context, string, []int16) (string, error) {
 		replayed = true
@@ -289,9 +272,7 @@ func TestSourceCheckStopErrorPreventsReplay(t *testing.T) {
 	if err := wrapped.Stop(context.Background()); err != stopErr {
 		t.Fatalf("Stop() = %v, want original error", err)
 	}
-	if err := wrapped.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, wrapped.Close())
 	replayed := false
 	installSourceCheckTestReplay(check, func(context.Context, string, []int16) (string, error) {
 		replayed = true
@@ -353,12 +334,8 @@ func TestSourceCheckOverflowIsReportedAndNeverReplayed(t *testing.T) {
 	if _, err := wrapped.Read(context.Background(), make([]int16, 1)); err != io.EOF {
 		t.Fatalf("EOF read error = %v", err)
 	}
-	if err := wrapped.Stop(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := wrapped.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, wrapped.Stop(context.Background()))
+	testutil.NoError(t, wrapped.Close())
 	replayed := false
 	installSourceCheckTestReplay(check, func(context.Context, string, []int16) (string, error) {
 		replayed = true
@@ -427,15 +404,11 @@ func TestSourceCheckCompletedReplayCanHaveEmptyText(t *testing.T) {
 	if _, err := wrapped.Read(context.Background(), make([]int16, 2)); err != io.EOF {
 		t.Fatal(err)
 	}
-	if err := wrapped.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, wrapped.Close())
 	installSourceCheckTestReplay(check, func(context.Context, string, []int16) (string, error) {
 		return "", nil
 	})
-	if err := check.Finish("unused"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, check.Finish("unused"))
 	report, fields := readSourceCheckReport(t, reportPath)
 	if !report.ReplayStarted || !report.ReplayCompleted || report.ReplaySampleCount != 2 || report.SecondaryText != "" {
 		t.Fatalf("empty-text replay status = %+v", report)
@@ -466,12 +439,8 @@ func TestSourceCheckAsyncHealthFaultRefusesReplayWithoutChangingSourceError(t *t
 	if _, err := wrapped.Read(context.Background(), make([]int16, 2)); err != io.EOF {
 		t.Fatal(err)
 	}
-	if err := wrapped.Stop(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := wrapped.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, wrapped.Stop(context.Background()))
+	testutil.NoError(t, wrapped.Close())
 	installSourceCheckTestReplay(check, func(context.Context, string, []int16) (string, error) {
 		t.Fatal("faulted source was replayed")
 		return "", nil

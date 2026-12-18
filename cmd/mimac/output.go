@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 
-	"mimac.local/mimac/internal/adapters/keyoutput"
 	"mimac.local/mimac/internal/bridge"
 )
 
@@ -16,78 +15,6 @@ type keySink interface {
 
 func (s *shell) outputFaulted() bool {
 	return s.coordinator != nil && s.coordinator.core.Snapshot().OutputFailureID != 0
-}
-
-func (s *shell) outputLabel() string {
-	if s.outputNeedsRestart {
-		return "输出未能清理，请重启 MiMac"
-	}
-	if s.outputNeedsPermission {
-		return "需要辅助功能权限"
-	}
-	if s.outputFaulted() {
-		return "输出已暂停，请松开按键后恢复"
-	}
-	if s.outputStatus != "" {
-		return s.outputStatus
-	}
-	if s.output == nil {
-		return "未启用"
-	}
-	return "已启用"
-}
-
-func (s *shell) toggleOutput() {
-	if s.closing || s.outputNeedsRestart || s.mappingLoadFailed {
-		return
-	}
-	s.outputStatus = ""
-	defer s.invalidateDeviceView()
-	if s.outputFaulted() && s.output != nil {
-		if !keyoutput.HasAccess() {
-			s.outputNeedsPermission = true
-			keyoutput.RequestAccess()
-			return
-		}
-		if err := s.output.ReleaseAll(); err != nil {
-			s.outputNeedsPermission = errors.Is(err, keyoutput.ErrPermissionRequired)
-			return
-		}
-		failure := s.coordinator.core.Snapshot().OutputFailureID
-		if err := s.coordinator.step(bridge.OutputRecovered(failure)); err != nil {
-			s.outputStatus = "恢复失败"
-			return
-		}
-		s.outputNeedsPermission = false
-		return
-	}
-	if s.output != nil {
-		if s.liveAudio.connection != nil {
-			s.beginRemoteStop()
-			return
-		}
-		if err := s.plugins.Disable(outputPlugin); err != nil {
-			s.outputNeedsRestart = true
-		}
-		return
-	}
-	if !s.coordinator.hasExecutableMapping() {
-		s.outputStatus = "请先设置按键映射"
-		s.showPage(pageMappings)
-		return
-	}
-	if !keyoutput.HasAccess() {
-		s.outputNeedsPermission = true
-		keyoutput.RequestAccess()
-		return
-	}
-	if err := s.plugins.Enable(outputPlugin); err != nil {
-		s.outputNeedsPermission = errors.Is(err, keyoutput.ErrPermissionRequired)
-		s.outputStatus = "无法启用按键输出"
-		return
-	}
-	s.outputNeedsPermission = false
-	s.refreshLiveAudio()
 }
 
 func (d *deviceCoordinator) attachOutput(sink keySink) error {

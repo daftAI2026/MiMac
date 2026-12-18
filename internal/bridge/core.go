@@ -410,11 +410,11 @@ type buttonSlot struct {
 }
 
 type activePress struct {
-	token PressToken
-	kind  ownerKind
-	keys  []Key
-	owned bool
-	plan  ActionPlan
+	token  PressToken
+	kind   ownerKind
+	keys   []Key
+	owned  bool
+	action ActionSpec
 }
 
 type sessionState struct {
@@ -734,9 +734,6 @@ func (c *Core) deferredVoiceBegan(press PressToken, binding Binding, effects *[]
 	if !c.beginPress(press, ownerVoice, nil) {
 		return
 	}
-	if c.state.deferredVoice != nil {
-		return
-	}
 	if session := c.state.session; session != nil && session.phase != PhaseDraining {
 		// A deferred start is only meaningful after the previous physical press
 		// has ended. During capture/preparation, keep this edge observed only.
@@ -908,7 +905,7 @@ func (c *Core) targetActionBegan(press PressToken, plan ActionPlan, effects *[]E
 	}
 	slot := buttonSlot{device: press.device, button: press.buttonID}
 	active := c.state.active[slot]
-	active.plan = plan.clone()
+	active.action = plan.spec
 	c.state.active[slot] = active
 
 	if allowed, reason := c.targetActionAdmission(plan); !allowed {
@@ -934,7 +931,7 @@ func (c *Core) targetActionBegan(press PressToken, plan ActionPlan, effects *[]E
 func (c *Core) cancelToolActions(toolID string, effects *[]Effect) {
 	presses := make([]activePress, 0)
 	for _, active := range c.state.active {
-		if active.kind == ownerAction && active.plan.spec.ToolID == toolID {
+		if active.kind == ownerAction && active.action.ToolID == toolID {
 			presses = append(presses, active)
 		}
 	}
@@ -975,7 +972,7 @@ func (c *Core) beginPress(press PressToken, kind ownerKind, keys []Key) bool {
 	if !c.matchesCurrentDevice(press) || press.pressID <= c.state.lastPressID {
 		return false
 	}
-	c.state.lastPressID = press.pressID
+	c.advancePressID(press.pressID)
 	slot := buttonSlot{device: press.device, button: press.buttonID}
 	if _, exists := c.state.active[slot]; exists {
 		return false
@@ -984,15 +981,26 @@ func (c *Core) beginPress(press PressToken, kind ownerKind, keys []Key) bool {
 	return true
 }
 
+// advancePressID makes every newer physical edge supersede an older deferred
+// voice candidate. The active press itself remains recorded until its matching
+// release, but an obsolete candidate must not block the next deferred gesture.
+func (c *Core) advancePressID(pressID uint64) {
+	if pressID <= c.state.lastPressID {
+		return
+	}
+	c.state.lastPressID = pressID
+	if pending := c.state.deferredVoice; pending != nil && pending.press.pressID < pressID {
+		c.state.deferredVoice = nil
+	}
+}
+
 func (c *Core) pressEnded(press PressToken, effects *[]Effect) {
 	if !c.matchesCurrentDevice(press) {
 		return
 	}
 	// Reserve an observed press sequence even when its matching down event
 	// was lost or reordered. A later stale began must not open a session.
-	if press.pressID > c.state.lastPressID {
-		c.state.lastPressID = press.pressID
-	}
+	c.advancePressID(press.pressID)
 	slot := buttonSlot{device: press.device, button: press.buttonID}
 	active, exists := c.state.active[slot]
 	if !exists || active.token != press {
@@ -1011,8 +1019,8 @@ func (c *Core) pressEnded(press PressToken, effects *[]Effect) {
 			c.releaseKeys(active.keys, leaseOwner{kind: ownerAction, press: press}, effects)
 		}
 		if last := c.state.lastAction; last != nil && last.Press == press && last.Status == actionStatusActive {
-			if active.plan.spec.Trigger == ActionHold {
-				last.Request = active.plan.spec.ReleaseRequest
+			if active.action.Trigger == ActionHold {
+				last.Request = active.action.ReleaseRequest
 			}
 			last.Status = actionStatusReleased
 		}
@@ -1250,13 +1258,25 @@ func (c *Core) matchesCurrentDevice(press PressToken) bool {
 }
 
 func intersects(left, right []Key) bool {
-	set := make(map[Key]struct{}, len(left))
-	for _, key := range left {
-		set[key] = struct{}{}
+	// Chords used for routing are normally tiny; avoid map setup on that hot
+	// path while keeping linear behavior for unusually large caller sequences.
+	if len(left) > 0 && len(right) > 64/len(left) {
+		set := make(map[Key]struct{}, len(left))
+		for _, key := range left {
+			set[key] = struct{}{}
+		}
+		for _, key := range right {
+			if _, exists := set[key]; exists {
+				return true
+			}
+		}
+		return false
 	}
-	for _, key := range right {
-		if _, exists := set[key]; exists {
-			return true
+	for _, a := range left {
+		for _, b := range right {
+			if a == b {
+				return true
+			}
 		}
 	}
 	return false
@@ -1317,7 +1337,6 @@ func (c *Core) Snapshot() Snapshot {
 		OutputFailureID: c.state.outputFailureID,
 		Adopted:         c.state.adopted.clone(),
 		HasPending:      c.state.hasPending,
-		Pending:         c.state.pending.clone(),
 		HasSession:      c.state.session != nil,
 	}
 	if c.state.hasDevice {

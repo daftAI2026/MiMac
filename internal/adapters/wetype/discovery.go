@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"runtime"
 
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/voicetools"
@@ -25,34 +24,24 @@ const (
 	voiceToggleActionName = "启动语音输入（任意键结束）"
 )
 
+// LocateApplication finds the exact WeType bundle without reading its user
+// MMKV configuration or starting the application.
+func LocateApplication(ctx context.Context, locator voicetools.Locator) (voicetools.Bundle, voicetools.State, error) {
+	return locator.LocateApplication(ctx, locator.InputMethodDirs, bundleIdentifier, bundleName)
+}
+
 // Discover reads only the installed WeType reader's allowlisted MMKV fields.
 // It exposes Fn PTT only for the confirmed [63]/0/1 tuple and uses the
 // observed schema default only when every shortcut field is present.
 func Discover(ctx context.Context, locator voicetools.Locator) voicetools.Snapshot {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	result := voicetools.Snapshot{State: voicetools.ReadError, Source: "discovery"}
-	if err := ctx.Err(); err != nil {
-		result.Source = "cancelled"
-		return result
-	}
-	if runtime.GOOS != "darwin" {
-		result.State = voicetools.Unsupported
-		result.Source = "macOS bundle metadata is required"
-		return result
-	}
-	if locator.Home == "" {
-		result.Source = "home directory unavailable"
+	ctx, result, ok := locator.BeginDiscovery(ctx, "macOS bundle metadata is required")
+	if !ok {
 		return result
 	}
 
 	candidate, bundle, bundleState, err := readInstalled(ctx, locator)
 	result.AppPath = bundle.Path
-	result.Version = formatBundleVersion(bundle.Version, bundle.Build)
-	if bundle.Version == "" {
-		result.Version = ""
-	}
+	result.Version = bundle.DisplayVersion()
 	if bundleState == voicetools.Ready && matchesBundleIdentity(bundle) {
 		result.SettingsPath = settingsPath(locator)
 	}
@@ -206,14 +195,4 @@ func isFnPTT(candidate Candidate, keyCodesKey, modifiersKey, tapCountKey string)
 	return json.Unmarshal(codesField.Value, &codes) == nil && len(codes) == 1 && codes[0] == 63 &&
 		json.Unmarshal(modifiersField.Value, &modifiers) == nil && modifiers == 0 &&
 		json.Unmarshal(tapCountField.Value, &tapCount) == nil && tapCount == 1
-}
-
-func formatBundleVersion(version, build string) string {
-	if version == "" {
-		return ""
-	}
-	if build == "" || build == version {
-		return version
-	}
-	return version + " (" + build + ")"
 }

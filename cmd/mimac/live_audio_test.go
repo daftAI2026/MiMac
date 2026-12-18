@@ -11,6 +11,7 @@ import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
 	"mimac.local/mimac/internal/pluginrt"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -36,9 +37,7 @@ func liveHostFixture(t *testing.T, outputStartErr error) (*shell, chan func()) {
 	s.audioPost = post
 	noop := func() (pluginrt.StopFunc, error) { return func() error { return nil }, nil }
 	runtime, err := pluginrt.New(pluginrt.Manifest{ID: corePlugin, Start: noop}, pluginrt.Manifest{ID: remotePlugin, Start: noop}, pluginrt.Manifest{ID: outputPlugin, Start: noop}, pluginrt.Manifest{ID: audioOutputPlugin, Start: func() (pluginrt.StopFunc, error) { return func() error { return nil }, outputStartErr }}, s.audioSessionManifest(), s.voicePresentationManifest())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.plugins = runtime
 	for _, id := range []string{corePlugin, remotePlugin, outputPlugin} {
 		if err = runtime.Enable(id); err != nil {
@@ -311,9 +310,7 @@ func TestAudioRouteFactoryDispatchesForDifferentToolID(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := connection.Close(ctx); err != nil {
-		t.Fatalf("close factory-backed test route: %v", err)
-	}
+	testutil.NoError(t, connection.Close(ctx), "close factory-backed test route")
 }
 
 func TestBuiltInAudioRouteFactoriesAreExplicit(t *testing.T) {

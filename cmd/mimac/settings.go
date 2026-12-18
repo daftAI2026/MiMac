@@ -5,7 +5,6 @@ package main
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -30,7 +29,6 @@ type settingsState struct {
 	editButton            string
 	recorderAccelerators  map[*mygo.MenuItem]string
 	recorderFocus         ui.Handle
-	outputStatus          string
 	outputNeedsPermission bool
 	outputNeedsRestart    bool
 
@@ -281,17 +279,4 @@ func settingsValueRow(c *ui.Context, t *ui.Theme, size float32, label, value str
 		ui.Text(c, label).MinWidth(labelColumnWidth).Shrink(0).SingleLine().FontSize(size)
 		ui.Text(c, value).Grow(1).Shrink(1).MinWidth(0).FontSize(size).TextColor(t.TextMuted).TextAlign(ui.End)
 	})
-}
-
-func settingsQuotedPreview(value string, maxRunes int) string {
-	runes := []rune(value)
-	if len(runes) > maxRunes {
-		return shortcutPreview(string(runes[:maxRunes])) + "…"
-	}
-	return shortcutPreview(value)
-}
-
-func shortcutPreview(value string) string {
-	quoted := strconv.Quote(value)
-	return quoted[1 : len(quoted)-1]
 }

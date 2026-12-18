@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"mimac.local/mimac/internal/platform/siriglass"
+	"mimac.local/mimac/internal/testutil"
 	"testing"
 )
 
@@ -27,15 +28,11 @@ func TestVoiceOverlayFirstFrameFailureStillClearsNativeInput(t *testing.T) {
 	if err := v.updateNative(f); err == nil || v.visible || !v.inputAttached {
 		t.Fatal("first-frame refusal lost native input ownership")
 	}
-	if err := v.Hide(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, v.Hide())
 	if n.clears != 1 || n.hides != 1 || v.inputAttached {
 		t.Fatal("invisible first frame skipped native clear")
 	}
-	if err := v.Hide(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, v.Hide())
 	if n.clears != 1 || n.hides != 1 {
 		t.Fatal("idle hide repeatedly called native input or rendering")
 	}
@@ -48,9 +45,7 @@ func TestVoiceOverlayClearRefusalRetriesWithoutRevivingWindow(t *testing.T) {
 		t.Fatal("failed clear lost its retry or skipped hide")
 	}
 	n.clearErr = nil
-	if err := v.Hide(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, v.Hide())
 	if n.clears != 2 || v.inputAttached || n.hides != 2 {
 		t.Fatal("second hide did not clear retained native input")
 	}
@@ -59,9 +54,7 @@ func TestVoiceOverlayClearRefusalRetriesWithoutRevivingWindow(t *testing.T) {
 		t.Fatal("destroy refusal discarded owner")
 	}
 	n.closeErr = nil
-	if err := v.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, v.Close())
 	if !v.closed || n.closes != 2 {
 		t.Fatal("destroy retry did not complete")
 	}
@@ -72,9 +65,7 @@ func TestVoiceOverlayUnchangedFramesKeepControlOffMeterHotPath(t *testing.T) {
 	v := &mygoVoiceOverlay{renderer: n}
 	f := voiceOverlayFrame{Visible: true, Input: siriglass.InputState{IsRecording: true, HasVoiceInputOwnership: true, SceneMode: "island"}}
 	for i := 0; i < 240; i++ {
-		if err := v.updateNative(f); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, v.updateNative(f))
 		v.visible = true
 		v.frame = f // Same successful-frame commit performed by render.
 	}
@@ -82,18 +73,14 @@ func TestVoiceOverlayUnchangedFramesKeepControlOffMeterHotPath(t *testing.T) {
 		t.Fatalf("hot path controls=%d meters=%d clears=%d", n.inputs, n.meters, n.clears)
 	}
 	f.Input.IsRecording = false
-	if err := v.updateNative(f); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, v.updateNative(f))
 	if n.inputs != 2 {
 		t.Fatal("capture exit not forwarded")
 	}
 	v.frame = f
 	before := n.meters
 	f.DB = -20
-	if err := v.updateNative(f); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, v.updateNative(f))
 	if n.meters != before {
 		t.Fatal("static wait submitted a late meter frame")
 	}

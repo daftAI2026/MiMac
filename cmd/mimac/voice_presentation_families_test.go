@@ -8,6 +8,7 @@ import (
 
 	nativeprefs "mimac.local/mimac/internal/platform/preferences"
 	"mimac.local/mimac/internal/pluginrt"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func newVoicePresentationFamilyTest(t *testing.T, value hostPreferences, dir string) (*shell, *voiceTool, *voiceTool) {
@@ -23,9 +24,7 @@ func newVoicePresentationFamilyTest(t *testing.T, value hostPreferences, dir str
 	}
 	var err error
 	s.plugins, err = pluginrt.New(s.voicePresentationManifest())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() {
 		if err := s.plugins.Close(); err != nil {
 			t.Error(err)
@@ -36,9 +35,7 @@ func newVoicePresentationFamilyTest(t *testing.T, value hostPreferences, dir str
 
 func requireVoicePresentationFamilySelection(t *testing.T, s *shell, tool *voiceTool, want voicePresentationMode) {
 	t.Helper()
-	if err := s.selectVoiceTool(tool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(tool))
 	checkVoicePresentationFamily(t, s, want)
 }
 
@@ -59,9 +56,7 @@ func checkVoicePresentationFamily(t *testing.T, s *shell, want voicePresentation
 func TestVoicePresentationFamiliesFollowDotAndSphere(t *testing.T) {
 	s, ime, provider := newVoicePresentationFamilyTest(t, defaultHostPreferences(), t.TempDir())
 	requireVoicePresentationFamilySelection(t, s, ime, voicePresentationMiMacSphere)
-	if err := s.applyVoicePresentationPreference(voicePresentationFollowTool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyVoicePresentationPreference(voicePresentationFollowTool))
 	checkVoicePresentationFamily(t, s, voicePresentationFollowTool)
 
 	s.preferencesState.value.ShowLiveText = true
@@ -73,9 +68,7 @@ func TestVoicePresentationFamiliesFollowDotAndSphere(t *testing.T) {
 		t.Error("provider accepted follow-tool")
 	}
 	checkVoicePresentationFamily(t, s, voicePresentationDotBar)
-	if err := s.applyVoicePresentationPreference(voicePresentationMiMacSphere); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyVoicePresentationPreference(voicePresentationMiMacSphere))
 	requireVoicePresentationFamilySelection(t, s, ime, voicePresentationFollowTool)
 	requireVoicePresentationFamilySelection(t, s, provider, voicePresentationMiMacSphere)
 }
@@ -99,13 +92,9 @@ func TestVoicePresentationFamiliesForDirectRecognitionPlugins(t *testing.T) {
 			s.toolPreferences.Enabled = []string{ime.id, provider.id}
 
 			requireVoicePresentationFamilySelection(t, s, ime, voicePresentationMiMacSphere)
-			if err := s.applyVoicePresentationPreference(voicePresentationFollowTool); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.applyVoicePresentationPreference(voicePresentationFollowTool))
 			requireVoicePresentationFamilySelection(t, s, provider, voicePresentationDotBar)
-			if err := s.applyVoicePresentationPreference(voicePresentationMiMacSphere); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.applyVoicePresentationPreference(voicePresentationMiMacSphere))
 			requireVoicePresentationFamilySelection(t, s, ime, voicePresentationFollowTool)
 			requireVoicePresentationFamilySelection(t, s, provider, voicePresentationMiMacSphere)
 		})
@@ -121,13 +110,9 @@ func TestVoicePresentationFamiliesRememberBothLocalStylesForInputMethods(t *test
 			}
 			s, ime, provider := newVoicePresentationFamilyTest(t, defaultHostPreferences(), t.TempDir())
 			requireVoicePresentationFamilySelection(t, s, ime, voicePresentationMiMacSphere)
-			if err := s.applyVoicePresentationPreference(imeMode); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.applyVoicePresentationPreference(imeMode))
 			requireVoicePresentationFamilySelection(t, s, provider, voicePresentationDotBar)
-			if err := s.applyVoicePresentationPreference(providerMode); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.applyVoicePresentationPreference(providerMode))
 			requireVoicePresentationFamilySelection(t, s, ime, imeMode)
 			requireVoicePresentationFamilySelection(t, s, provider, providerMode)
 		})
@@ -141,21 +126,13 @@ func TestVoicePresentationFamiliesSurviveRestart(t *testing.T) {
 		tool *voiceTool
 		mode voicePresentationMode
 	}{{ime, voicePresentationFollowTool}, {provider, voicePresentationMiMacSphere}} {
-		if err := s.selectVoiceTool(selection.tool); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.applyVoicePresentationPreference(selection.mode); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.selectVoiceTool(selection.tool))
+		testutil.NoError(t, s.applyVoicePresentationPreference(selection.mode))
 	}
 	reloaded, err := readHostPreferences(s.preferencesState.path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	tools, err := readToolPreferences(s.toolPreferencesPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	restarted, ime, provider := newVoicePresentationFamilyTest(t, reloaded, dir)
 	restarted.toolPreferences = tools
 	restarted.restoreVoiceTools(tools, func(string) error { return nil })
@@ -177,13 +154,9 @@ func TestVoicePresentationFamiliesMigrateLegacySingleField(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "preferences.json")
 			raw := fmt.Sprintf(`{"version":2,"show_in_dock":false,"voice_presentation":%q}`, tc.legacy)
-			if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.WriteFile(path, []byte(raw), 0600))
 			loaded, err := readHostPreferences(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			s, ime, provider := newVoicePresentationFamilyTest(t, loaded, dir)
 			requireVoicePresentationFamilySelection(t, s, ime, tc.legacy)
 			requireVoicePresentationFamilySelection(t, s, provider, tc.provider)
@@ -196,9 +169,7 @@ func TestVoicePresentationFamiliesMigrateLegacySingleField(t *testing.T) {
 			if tc.legacy == newIME {
 				newIME = voicePresentationMiMacSphere
 			}
-			if err := s.applyVoicePresentationPreference(newIME); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.applyVoicePresentationPreference(newIME))
 			requireVoicePresentationFamilySelection(t, s, provider, tc.provider)
 		})
 	}

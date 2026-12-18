@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/audiosession"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestHasRetainedInterruptedRecordingOnlyCompleteNonempty(t *testing.T) {
@@ -70,9 +71,7 @@ func TestSnapshotInterruptedRecordingOwnsSamples(t *testing.T) {
 
 func TestPCM16WAVHeaderDescribesMonoLittleEndianPCM(t *testing.T) {
 	header, err := pcm16WAVHeader(16000, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if string(header[0:4]) != "RIFF" || string(header[8:12]) != "WAVE" || string(header[12:16]) != "fmt " || string(header[36:40]) != "data" {
 		t.Fatalf("WAV chunk identifiers are invalid: %q %q %q %q", header[0:4], header[8:12], header[12:16], header[36:40])
 	}
@@ -120,13 +119,9 @@ func TestPCM16WAVHeaderRejectsInvalidFormatSizes(t *testing.T) {
 
 func TestWritePCM16WAVEncodesSignedSamplesLittleEndian(t *testing.T) {
 	header, err := pcm16WAVHeader(16000, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var output bytes.Buffer
-	if err := writePCM16WAV(&output, header, []int16{-1, 0, 0x1234}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, writePCM16WAV(&output, header, []int16{-1, 0, 0x1234}))
 	data := output.Bytes()
 	if !bytes.Equal(data[:pcmWAVHeaderSize], header[:]) {
 		t.Fatal("writer changed the WAV header")
@@ -139,18 +134,12 @@ func TestWritePCM16WAVEncodesSignedSamplesLittleEndian(t *testing.T) {
 
 func TestWritePCM16WAVFileUsesPrivateAtomicTemporary(t *testing.T) {
 	header, err := pcm16WAVHeader(16000, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	directory := t.TempDir()
 	path := filepath.Join(directory, "interrupted.wav")
-	if err := writePCM16WAVFile(path, header, []int16{7, -8}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, writePCM16WAVFile(path, header, []int16{7, -8}))
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(data) != pcmWAVHeaderSize+4 || !bytes.Equal(data[:pcmWAVHeaderSize], header[:]) {
 		t.Fatalf("written WAV length/header = %d/%x", len(data), data[:min(len(data), pcmWAVHeaderSize)])
 	}
@@ -158,16 +147,12 @@ func TestWritePCM16WAVFileUsesPrivateAtomicTemporary(t *testing.T) {
 		t.Fatalf("written sample bytes = %x", data[pcmWAVHeaderSize:])
 	}
 	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got := info.Mode().Perm(); got != 0o600 {
 		t.Errorf("WAV mode = %o, want 600", got)
 	}
 	entries, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(entries) != 1 || entries[0].Name() != "interrupted.wav" {
 		t.Fatalf("temporary file was not removed: %v", entries)
 	}

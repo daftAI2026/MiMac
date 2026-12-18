@@ -9,6 +9,7 @@ import (
 
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func mappingTestProfile() devices.Profile {
@@ -30,9 +31,7 @@ func TestMappingRoundTripAndExplicitDisabled(t *testing.T) {
 		"hid:0007:0051": "",
 	}
 	p.Profiles["future.device.v2"] = map[string]string{"button:future": "Command+3"}
-	if err := saveProfile(path, p); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveProfile(path, p))
 	got, err := readProfile(path)
 	if err != nil || !reflect.DeepEqual(got, p) {
 		t.Fatalf("round trip: %+v %v", got, err)
@@ -52,13 +51,9 @@ func TestMappingRoundTripAndExplicitDisabled(t *testing.T) {
 func TestMappingV1ReadMigratesInMemoryAndWritesV3OnlyOnSave(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mappings.json")
 	legacy := `{"version":1,"buttons":{"hid:0007:0052":"Up","hid:0007:0051":""}}`
-	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte(legacy), 0600))
 	got, err := readProfile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got.Version != 3 || !reflect.DeepEqual(got.Profiles[legacyXiaomiProfileID], map[string]string{
 		"hid:0007:0052": "Up", "hid:0007:0051": "",
 	}) {
@@ -68,9 +63,7 @@ func TestMappingV1ReadMigratesInMemoryAndWritesV3OnlyOnSave(t *testing.T) {
 	if err != nil || string(unchanged) != legacy {
 		t.Fatalf("read migrated the on-disk file: %s, %v", unchanged, err)
 	}
-	if err := saveProfile(path, got); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveProfile(path, got))
 	written, err := os.ReadFile(path)
 	if err != nil || !strings.Contains(string(written), `"profiles"`) || strings.Contains(string(written), `"buttons"`) || !strings.Contains(string(written), `"version": 3`) {
 		t.Fatalf("save did not write v3: %s (%v)", written, err)
@@ -87,18 +80,14 @@ func TestMappingProfileIsolationAndUnknownProfilePreservation(t *testing.T) {
 	active := mappingTestProfile()
 
 	keys, err := p.keys(active)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	gotKeys, exists := keys["hid:0007:0052"]
 	if len(keys) != 1 || !exists || len(gotKeys) != 1 || string(gotKeys[0]) != "Up" {
 		t.Fatalf("active mapping included unknown buttons or profiles: %v", keys)
 	}
 
 	next, nextKeys, err := p.withShortcut(active, "hid:0007:0051", "Command+1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if p.Profiles[legacyXiaomiProfileID]["hid:0007:0051"] != "" {
 		t.Fatal("withShortcut mutated the original store")
 	}
@@ -114,9 +103,7 @@ func TestMappingInvalidSavePreservesExistingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mappings.json")
 	p := emptyProfile()
 	p.Profiles[legacyXiaomiProfileID] = map[string]string{"hid:0007:0052": "Up"}
-	if err := saveProfile(path, p); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveProfile(path, p))
 	before, _ := os.ReadFile(path)
 	p.Profiles[legacyXiaomiProfileID]["hid:0007:0051"] = "Fn"
 	if err := saveProfile(path, p); err == nil {
@@ -142,9 +129,7 @@ func TestMappingUnknownSchemaAndTrailingDataFailClosed(t *testing.T) {
 		`{"version":1,"buttons":null}`,
 		`{"version":1,"buttons":{},"profiles":{}}`,
 	} {
-		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path, []byte(data), 0600))
 		if _, err := readProfile(path); err == nil {
 			t.Fatalf("accepted %s", data)
 		}
@@ -157,18 +142,14 @@ func TestMappingUnknownSchemaAndTrailingDataFailClosed(t *testing.T) {
 
 func TestDeviceDefaultsRemainPassthroughAfterRestoringMapping(t *testing.T) {
 	profile, err := xiaomi.DeviceProfile()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	store := emptyProfile()
 	keys, err := store.keys(profile)
 	if err != nil || len(keys) != 0 {
 		t.Fatal("device default labels created synthetic output", keys, err)
 	}
 	custom, _, err := store.withShortcut(profile, "hid:0007:0052", "Command+C")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	restored, keys, err := custom.withShortcut(profile, "hid:0007:0052", "")
 	if err != nil || len(keys) != 0 {
 		t.Fatal("restore default retained synthetic output", keys, err)

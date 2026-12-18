@@ -105,7 +105,7 @@ func (s *shell) selectDeviceProfile(id string) error {
 	s.deviceNeedsConnection = false
 	s.deviceReadSequence++ // Ignore an in-flight discovery belonging to the old profile.
 	s.deviceReadBusy = false
-	s.outputNeedsPermission, s.outputStatus = false, ""
+	s.outputNeedsPermission = false
 	if s.page == pageMappings {
 		s.refreshRemotePermissions()
 	}

@@ -14,6 +14,7 @@ import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/dictation"
 	"mimac.local/mimac/internal/dictationhistory"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestLateAudioReceiptSettlesOnlyItsOriginalHistory(t *testing.T) {
@@ -35,9 +36,7 @@ func TestLateAudioReceiptSettlesOnlyItsOriginalHistory(t *testing.T) {
 		s.finishAudioPress(host, state, previous, r)
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if historyJobCountForTest(s.historyJobs) != 1 {
 		t.Fatal("receipt did not settle exactly once")
 	}
@@ -338,12 +337,8 @@ func TestNotEditablePromptClearsOnNextVoiceAction(t *testing.T) {
 		ToolID: appleSpeechToolID, ActionID: "dictation", CandidateRaw: "verified", Revision: 1,
 		Scope: bridge.ActionGlobal, Trigger: bridge.ActionHold, Request: bridge.RequestStart, ReleaseRequest: bridge.RequestFinish,
 	}, "RightCommand")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.preflightToolAction(next); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.preflightToolAction(next))
 	s.finishDictationOutputWithTrace(token, press, completion, blocked, nil)
 	if s.dictationDeliveryNotice != nil || deliveries != 1 || s.uninsertedDictation != completion.Transcript.Text {
 		t.Fatalf("notice=%+v old delivery attempts=%d copy=%q", s.dictationDeliveryNotice, deliveries, s.uninsertedDictation)
@@ -414,9 +409,7 @@ func TestDirectProvidersUseOneClaimWithTheirOwnHistorySource(t *testing.T) {
 				t.Fatalf("delivery=%v, err=%v, writes=%d, copies=%d", outcome, err, writes, copies)
 			}
 			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			runHistoryJobForTest(t, s.historyJobs, store)
 			row, err := store.Get(p.id)
 			if err != nil || row.ToolID != id || row.ToolName != p.toolName || row.Transcript != "提供器返回" ||
@@ -447,12 +440,10 @@ func TestEmptyDirectResultStillRetainsRecording(t *testing.T) {
 		t.Fatal("empty transcript dropped history recording")
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	runHistoryJobForTest(t, s.historyJobs, store)
 	row, err := store.Get(p.id)
-	if err != nil || !row.HasAudio || row.Transcript != "" {
+	if err != nil || !row.HasAudio() || row.Transcript != "" {
 		t.Fatalf("history=%+v err=%v", row, err)
 	}
 }
@@ -468,5 +459,72 @@ func TestDirectFinalRemainsAvailableWhenFocusEntersSecureInput(t *testing.T) {
 	})
 	if err != nil || delivery != dictationAvailableToCopy || s.uninsertedDictation != c.Transcript.Text || calls != 1 {
 		t.Fatalf("delivery=%v err=%v copy=%q attempts=%d", delivery, err, s.uninsertedDictation, calls)
+	}
+}
+
+// A second final can reach the host after the first press has left its map.
+// The target lease rejects it. Its error must never change a newer notice,
+// the first receipt's copy action, permission hint, or clipboard owner.
+func TestReplayedTargetReceiptPreservesOutcome(t *testing.T) {
+	token, later := xiaomiRouteSessionToken(t, 1), xiaomiRouteSessionToken(t, 2)
+	for _, first := range []error{nil, textoutput.ErrPermissionDenied, textoutput.ErrSecureInput, textoutput.ErrClipboardRestoreFailed} {
+		for _, newer := range []bool{false, true} {
+			for _, wrapped := range []bool{false, true} {
+				s := &shell{}
+				c := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: "first"}}
+				s.finishDictationOutputWithTrace(token, nil, c, func(bridge.SessionToken, string) (bool, error) { return false, first }, nil)
+				if newer {
+					s.showDictationDeliveryNotice(later, "later")
+					s.uninsertedDictation = "later"
+					s.clipboardPress = &historyPress{token: later}
+				}
+				text, notice, owner, permission := s.uninsertedDictation, s.dictationDeliveryNotice, s.clipboardPress, s.outputNeedsPermission
+				replay := textoutput.ErrAlreadySubmitted
+				if wrapped {
+					replay = fmt.Errorf("adapter: %w", replay)
+				}
+				c.Transcript.Text = "late"
+				for range 3 {
+					_, err := s.finishDictationOutputWithTrace(token, nil, c, func(bridge.SessionToken, string) (bool, error) { return false, replay }, nil)
+					if !errors.Is(err, textoutput.ErrAlreadySubmitted) || s.uninsertedDictation != text || s.dictationDeliveryNotice != notice ||
+						s.clipboardPress != owner || s.outputNeedsPermission != permission {
+						t.Errorf("first=%v newer=%t wrapped=%t changed earlier outcome: %v", first, newer, wrapped, err)
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestUnclaimedFinalReleasesOnlyOwnedRecording(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	for _, canceled := range []bool{false, true} {
+		for _, n := range []int{1, 31, 320, 16001} {
+			press := &historyPress{token: token}
+			m := press.middleSession()
+			if canceled {
+				m.ObserveCapture(dictation.CaptureSnapshot{Token: token, Kind: dictation.CaptureCanceled})
+			} else {
+				m.Receive(dictation.Event{Token: token, Kind: dictation.EventFinal, Text: "first"})
+			}
+			samples := make([]int16, n)
+			for i := range samples {
+				samples[i] = 1
+			}
+			c := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: "late"},
+				Recording:   &audiosession.ReceiverPCM{Token: token, Samples: samples},
+				ReceiverPCM: &audiosession.ReceiverPCM{Token: token, Samples: []int16{7}}}
+			(&shell{}).finishDictationOutputWithTrace(token, press, c, nil, nil)
+			if c.Recording.Samples != nil || len(c.ReceiverPCM.Samples) != 1 || c.ReceiverPCM.Samples[0] != 7 {
+				t.Errorf("canceled=%v n=%d: ownership not released correctly", canceled, n)
+			}
+			for _, v := range samples {
+				if v != 0 {
+					t.Errorf("canceled=%v n=%d: raw samples retained", canceled, n)
+					break
+				}
+			}
+		}
 	}
 }

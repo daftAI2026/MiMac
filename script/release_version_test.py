@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -197,18 +198,17 @@ class ReleaseVersionTests(unittest.TestCase):
 
     def test_draft_release_tags_advance_the_same_day_sequence(self):
         date = "2026.10.23"
-        draft_base = release_tags_from_pages([[{"tag_name": f"v{date}", "draft": True}]])
-        self.assertEqual(next_release_tag(date, draft_base), f"v{date}.2")
-        draft_two = release_tags_from_pages([[{"tag_name": f"v{date}.2", "draft": True}]])
-        self.assertEqual(next_release_tag(date, draft_two), f"v{date}.3")
-
-        draft_two_and_three = release_tags_from_pages(
-            [
-                [{"tag_name": f"v{date}.2", "draft": True}],
-                [{"tag_name": f"v{date}.3", "draft": True}],
-            ]
-        )
-        self.assertEqual(next_release_tag(date, draft_two_and_three), f"v{date}.4")
+        counters = (1, 2, 3, 9, 10)
+        # A missing base or a gap never makes a reserved tag reusable.
+        for states in product((None, False, True), repeat=len(counters)):
+            reserved = {n: draft for n, draft in zip(counters, states) if draft is not None}
+            entries = [{"tag_name": f"v{date}" if n == 1 else f"v{date}.{n}", "draft": draft}
+                       for n, draft in reserved.items()]
+            expected = f"v{date}.{max(reserved) + 1}" if reserved else f"v{date}"
+            for order in (entries, entries[::-1]):
+                for cut in range(len(order) + 1):
+                    pages = [order[:cut], order[cut:]]
+                    self.assertEqual(next_release_tag(date, release_tags_from_pages(pages)), expected, pages)
 
     def test_release_pages_cover_all_pages_and_ignore_other_dates(self):
         date = "2026.10.23"

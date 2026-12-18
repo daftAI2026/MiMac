@@ -7,28 +7,27 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestSavePersistsPrivateRecordAndWAVAcrossOpen(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "history")
 	store, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	id := mustNewID(t)
 	started := time.Date(2026, 11, 30, 2, 3, 4, 0, time.UTC)
 	wantSamples := []int16{1, -2, 32767, -32768}
-	if err := store.Save(Record{
+	testutil.NoError(t, store.Save(Record{
 		ID: id, StartedAt: started, EndedAt: started.Add(time.Second),
 		ToolID: "apple-speech", ToolName: "Apple Speech",
 		Transcript: "测试句子", TranscriptState: TranscriptAvailable,
 		TranscriptSource: TranscriptSourceProvider,
-	}, &WAV{SampleRate: 16000, Samples: wantSamples}); err != nil {
-		t.Fatal(err)
-	}
+	}, &WAV{SampleRate: 16000, Samples: wantSamples}))
 
 	assertMode(t, root, 0o700)
 	assertMode(t, filepath.Join(root, id), 0o700)
@@ -36,26 +35,20 @@ func TestSavePersistsPrivateRecordAndWAVAcrossOpen(t *testing.T) {
 	assertMode(t, filepath.Join(root, id, "audio.wav"), 0o600)
 
 	reopened, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	record, err := reopened.Get(id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if record.Transcript != "测试句子" || record.TranscriptState != TranscriptAvailable || record.TranscriptSource != TranscriptSourceProvider {
 		t.Fatalf("reopened transcript = %+v", record)
 	}
-	if record.ToolID != "apple-speech" || record.ToolName != "Apple Speech" || !record.HasAudio || record.AudioSampleRate != 16000 {
+	if record.ToolID != "apple-speech" || record.ToolName != "Apple Speech" || !record.HasAudio() || record.AudioSampleRate != 16000 {
 		t.Fatalf("reopened metadata = %+v", record)
 	}
 	if record.AudioIncomplete {
 		t.Fatal("complete WAV was marked incomplete")
 	}
 	data, sampleRate, err := reopened.ReadWAV(id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if sampleRate != 16000 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
 		t.Fatalf("WAV header/sample rate = %q/%d", data[:12], sampleRate)
 	}
@@ -75,40 +68,30 @@ func TestSavePersistsPrivateRecordAndWAVAcrossOpen(t *testing.T) {
 func TestIncompleteWAVMarkerSurvivesUpdatesAndRetention(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "history")
 	store, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	id := mustNewID(t)
-	if err := store.Save(Record{ID: id, TranscriptState: TranscriptUnavailable}, &WAV{
+	testutil.NoError(t, store.Save(Record{ID: id, TranscriptState: TranscriptUnavailable}, &WAV{
 		SampleRate: 16000,
 		Samples:    []int16{14, -28, 56},
 		Incomplete: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	marker := filepath.Join(root, id, incompleteWAVName)
 	assertMode(t, marker, 0o600)
 	reopened, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	record, err := reopened.Get(id)
-	if err != nil || !record.HasAudio || !record.AudioIncomplete {
+	if err != nil || !record.HasAudio() || !record.AudioIncomplete {
 		t.Fatalf("incomplete audio state after reopen = %+v, %v", record, err)
 	}
-	if err := reopened.UpdateTranscript(id, "局部输入", TranscriptSourceUserLocal); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, reopened.UpdateTranscript(id, "局部输入", TranscriptSourceUserLocal))
 	record, err = reopened.Get(id)
 	if err != nil || !record.AudioIncomplete || record.Transcript != "局部输入" {
 		t.Fatalf("transcript update erased incomplete audio state: %+v, %v", record, err)
 	}
 	trimmed, err := Open(root, Options{MaxAudioBytes: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	record, err = trimmed.Get(id)
-	if err != nil || record.HasAudio || record.AudioIncomplete {
+	if err != nil || record.HasAudio() || record.AudioIncomplete {
 		t.Fatalf("audio retention trim left stale incomplete state: %+v, %v", record, err)
 	}
 	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
@@ -119,21 +102,15 @@ func TestIncompleteWAVMarkerSurvivesUpdatesAndRetention(t *testing.T) {
 func TestOpenAudioWAVReturnsOwnedStreamAtBeginning(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "history")
 	store, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	id := mustNewID(t)
-	if err := store.Save(Record{ID: id, TranscriptState: TranscriptUnavailable}, &WAV{
+	testutil.NoError(t, store.Save(Record{ID: id, TranscriptState: TranscriptUnavailable}, &WAV{
 		SampleRate: 16000,
 		Samples:    []int16{0, 0, 0, 0},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	stream, err := store.OpenAudioWAV(id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer stream.Close()
 	position, err := stream.Seek(0, io.SeekCurrent)
 	if err != nil || position != 0 {
@@ -153,9 +130,7 @@ func TestOpenAudioWAVReturnsOwnedStreamAtBeginning(t *testing.T) {
 
 func TestTranscriptStatesRemainDistinctWithoutAudio(t *testing.T) {
 	store, err := Open(filepath.Join(t.TempDir(), "history"), Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, test := range []struct {
 		name  string
 		state TranscriptState
@@ -165,14 +140,10 @@ func TestTranscriptStatesRemainDistinctWithoutAudio(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			id := mustNewID(t)
-			if err := store.Save(Record{ID: id, TranscriptState: test.state}, nil); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, store.Save(Record{ID: id, TranscriptState: test.state}, nil))
 			got, err := store.Get(id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.TranscriptState != test.state || got.Transcript != "" || got.HasAudio {
+			testutil.NoError(t, err)
+			if got.TranscriptState != test.state || got.Transcript != "" || got.HasAudio() {
 				t.Fatalf("state was not retained distinctly: %+v", got)
 			}
 			if _, _, err := store.ReadWAV(id); !errors.Is(err, ErrAudioNotFound) {
@@ -185,26 +156,16 @@ func TestTranscriptStatesRemainDistinctWithoutAudio(t *testing.T) {
 func TestUpdateTranscriptOnlyUpdatesExistingRecord(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "history")
 	store, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	id := mustNewID(t)
-	if err := store.Save(Record{ID: id, TranscriptState: TranscriptUnobservedInputMethod}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.UpdateTranscript(id, "回读文本", TranscriptSourceEditorCommit); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Save(Record{ID: id, TranscriptState: TranscriptUnobservedInputMethod}, nil))
+	testutil.NoError(t, store.UpdateTranscript(id, "回读文本", TranscriptSourceEditorCommit))
 	got, err := store.Get(id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got.Transcript != "回读文本" || got.TranscriptState != TranscriptAvailable || got.TranscriptSource != TranscriptSourceEditorCommit {
 		t.Fatalf("updated transcript = %+v", got)
 	}
-	if err := store.Delete(id); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Delete(id))
 	if err := store.UpdateTranscript(id, "迟到回执", TranscriptSourceUserLocal); !errors.Is(err, ErrRecordNotFound) {
 		t.Fatalf("update after deletion = %v, want ErrRecordNotFound", err)
 	}
@@ -213,20 +174,26 @@ func TestUpdateTranscriptOnlyUpdatesExistingRecord(t *testing.T) {
 	}
 }
 
-func TestObservedEditorSourceDoesNotMasqueradeAsProviderFinal(t *testing.T) {
-	if !TranscriptSourceObservedEditor.CanReplace("") ||
-		TranscriptSourceObservedEditor.CanReplace(TranscriptSourceProvider) ||
-		!TranscriptSourceProvider.CanReplace(TranscriptSourceObservedEditor) {
-		t.Fatal("observed editor text must remain distinct from provider finals and allow a later provider final to replace it")
+// d87e929, 087e618, 18db789: a manual edit survives every later
+// automatic result. Observations and fallback may replace only observations.
+func TestTranscriptReplacementMatrix(t *testing.T) {
+	observed := []TranscriptSource{TranscriptSourceEditorCommit, TranscriptSourceObservedEditor}
+	trusted := []TranscriptSource{TranscriptSourceProvider, TranscriptSourceUserLocal, TranscriptSourceIMECapture, "named_provider"}
+	sources := slices.Concat(observed, trusted, []TranscriptSource{TranscriptSourceFallback, TranscriptSourceManual})
+	for _, next := range sources {
+		for _, old := range append(sources, "") {
+			want := next == TranscriptSourceManual || old == "" || slices.Contains(observed, old) || (old != TranscriptSourceManual && slices.Contains(trusted, next))
+			if next.CanReplace(old) != want {
+				t.Errorf("%q after %q: want replace=%t", next, old, want)
+			}
+		}
 	}
 }
 
 func TestMaximumTranscriptFitsMetadataReadLimit(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "history")
 	store, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	id := mustNewID(t)
 	// JSON escapes ampersands as six-byte sequences; this expands beyond the
 	// old 64 KiB file cap while staying within the documented text limit.
@@ -234,24 +201,16 @@ func TestMaximumTranscriptFitsMetadataReadLimit(t *testing.T) {
 	if len(transcript) > maxTranscriptBytes {
 		t.Fatal("test transcript exceeded the public transcript limit")
 	}
-	if err := store.Save(Record{ID: id, Transcript: transcript, TranscriptState: TranscriptAvailable}, nil); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Save(Record{ID: id, Transcript: transcript, TranscriptState: TranscriptAvailable}, nil))
 	info, err := os.Stat(filepath.Join(root, id, "record.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if info.Size() <= 64<<10 || info.Size() > maxRecordBytes {
 		t.Fatalf("encoded metadata size = %d; expected (64 KiB, %d]", info.Size(), maxRecordBytes)
 	}
 	reopened, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	got, err := reopened.Get(id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got.Transcript != transcript {
 		t.Fatalf("reopened transcript length = %d, want %d", len(got.Transcript), len(transcript))
 	}
@@ -260,39 +219,29 @@ func TestMaximumTranscriptFitsMetadataReadLimit(t *testing.T) {
 func TestRetentionDeletesOldRowsAndTrimsAudioFirst(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "history")
 	store, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	base := time.Now().UTC().Add(-time.Hour)
 	ids := []string{mustNewID(t), mustNewID(t), mustNewID(t)}
 	for index, id := range ids {
 		started := base.Add(time.Duration(index) * time.Minute)
-		if err := store.Save(Record{ID: id, StartedAt: started, EndedAt: started.Add(time.Second), Transcript: "文字", TranscriptState: TranscriptAvailable}, &WAV{SampleRate: 16000, Samples: []int16{int16(index + 1)}}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, store.Save(Record{ID: id, StartedAt: started, EndedAt: started.Add(time.Second), Transcript: "文字", TranscriptState: TranscriptAvailable}, &WAV{SampleRate: 16000, Samples: []int16{int16(index + 1)}}))
 	}
 
 	// Opening with a policy applies it to existing records. The oldest row is
 	// removed by MaxEntries; then the next oldest WAV is trimmed to the byte cap.
 	trimmed, err := Open(root, Options{MaxEntries: 2, MaxAudioBytes: wavHeaderBytes + 2})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := trimmed.Get(ids[0]); !errors.Is(err, ErrRecordNotFound) {
 		t.Fatalf("oldest row survived MaxEntries: %v", err)
 	}
 	oldestKept, err := trimmed.Get(ids[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if oldestKept.Transcript != "文字" || oldestKept.HasAudio {
+	testutil.NoError(t, err)
+	if oldestKept.Transcript != "文字" || oldestKept.HasAudio() {
 		t.Fatalf("audio cap should retain transcript and remove oldest WAV: %+v", oldestKept)
 	}
 	newest, err := trimmed.Get(ids[2])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !newest.HasAudio {
+	testutil.NoError(t, err)
+	if !newest.HasAudio() {
 		t.Fatalf("newest WAV should remain within cap: %+v", newest)
 	}
 	if _, err := trimmed.AudioPath(ids[1]); !errors.Is(err, ErrAudioNotFound) {
@@ -303,39 +252,21 @@ func TestRetentionDeletesOldRowsAndTrimsAudioFirst(t *testing.T) {
 func TestOpenCleansOnlyIncompleteStagingDirectories(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "history")
 	store, err := Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	id := mustNewID(t)
-	if err := store.Save(Record{ID: id, TranscriptState: TranscriptUnavailable}, nil); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, store.Save(Record{ID: id, TranscriptState: TranscriptUnavailable}, nil))
 	stale := filepath.Join(root, ".pending-old")
-	if err := os.Mkdir(stale, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(stale, "audio.wav"), []byte("partial"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(stale, 0o700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(stale, "audio.wav"), []byte("partial"), 0o600))
 	old := time.Now().Add(-2 * staleStageAge)
-	if err := os.Chtimes(stale, old, old); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Chtimes(stale, old, old))
 	live := filepath.Join(root, ".pending-live")
-	if err := os.Mkdir(live, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(live, 0o700))
 	staleMetadata := filepath.Join(root, ".record-"+id+"-crash.tmp")
-	if err := os.WriteFile(staleMetadata, []byte("partial metadata"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(staleMetadata, old, old); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(staleMetadata, []byte("partial metadata"), 0o600))
+	testutil.NoError(t, os.Chtimes(staleMetadata, old, old))
 	store, err = Open(root, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stale staging directory remains: %v", err)
 	}
@@ -352,9 +283,7 @@ func TestOpenCleansOnlyIncompleteStagingDirectories(t *testing.T) {
 
 func TestRejectsInvalidIDsAndOversizedPCM(t *testing.T) {
 	store, err := Open(filepath.Join(t.TempDir(), "history"), Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err := store.Save(Record{ID: "../outside", TranscriptState: TranscriptUnavailable}, nil); !errors.Is(err, ErrInvalidRecord) {
 		t.Fatalf("path traversal ID error = %v", err)
 	}
@@ -377,18 +306,14 @@ func TestNewIDProducesUniqueSafeIDs(t *testing.T) {
 func mustNewID(t *testing.T) string {
 	t.Helper()
 	id, err := NewID()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return id
 }
 
 func assertMode(t *testing.T, path string, want os.FileMode) {
 	t.Helper()
 	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if mode := info.Mode().Perm(); mode != want {
 		t.Fatalf("mode for %s = %#o, want %#o", path, mode, want)
 	}
@@ -396,9 +321,7 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 
 func TestManualProtectsAgainstLateFinal(t *testing.T) {
 	s, err := Open(t.TempDir(), Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err = s.Save(Record{ID: "manual", ToolName: "原工具"}, &WAV{SampleRate: 8000, Samples: []int16{1, 2}, Incomplete: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +336,7 @@ func TestManualProtectsAgainstLateFinal(t *testing.T) {
 		}
 	}
 	r, err := s.Get("manual")
-	if err != nil || r.Transcript != "第二次" || r.TranscriptPluginID != "localasr/model" || r.ToolName != "原工具" || !r.AudioIncomplete || !r.HasAudio {
+	if err != nil || r.Transcript != "第二次" || r.TranscriptPluginID != "localasr/model" || r.ToolName != "原工具" || !r.AudioIncomplete || !r.HasAudio() {
 		t.Fatalf("%+v %v", r, err)
 	}
 }

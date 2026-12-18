@@ -10,6 +10,7 @@ import (
 
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type backlogMeasuredSink struct {
@@ -67,18 +68,12 @@ func TestRuntimeDrainsAcceptedBacklogAfterSourceStops(t *testing.T) {
 			})
 			core, device := newCoreForSessionTest(t, "backlog-probe")
 			press, _, prepare := beginVoiceSession(t, core, device, 1)
-			if err := r.Submit(prepare); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, r.Submit(prepare))
 			waitSignal(t, entered)
-			if err := transport.emit(atvv.NativeEventControlValue, []byte{4, 3, 2, 11}); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, transport.emit(atvv.NativeEventControlValue, []byte{4, 3, 2, 11}))
 			packets, want := runtimeATVVPCMFixture(packetsN)
 			for i, p := range packets {
-				if err := transport.emit(atvv.NativeEventAudioValue, p); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, transport.emit(atvv.NativeEventAudioValue, p))
 				waitATVVReadSamples(t, source, min((i+1)*240, 32000))
 			}
 			staged := source.samples.Load()
@@ -90,14 +85,10 @@ func TestRuntimeDrainsAcceptedBacklogAfterSourceStops(t *testing.T) {
 			applySourceEffects(t, r, applyCompletion(t, core, prepared))
 			started := time.Now()
 			ended, err := core.Step(bridge.VoiceEnded(press))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			applySourceEffects(t, r, ended)
 			waitSignal(t, transport.stopRequested)
-			if err := transport.emit(atvv.NativeEventControlValue, []byte{0}); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, transport.emit(atvv.NativeEventControlValue, []byte{0}))
 			var result Completion
 			select {
 			case result = <-r.Completions():

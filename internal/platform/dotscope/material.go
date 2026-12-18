@@ -226,12 +226,33 @@ func (r *Renderer) DrawWithSaturation(p *ui.Painter, bounds ui.Rect, snapshot Sn
 		return
 	}
 
-	columns := min(snapshot.Columns, MaxDots)
-	rows := min(snapshot.Rows, MaxDots/columns)
+	snapshot.Columns = min(snapshot.Columns, MaxDots)
+	snapshot.Rows = min(snapshot.Rows, MaxDots/snapshot.Columns)
+	snapshot.Pitch = positive(snapshot.Pitch, 2.6)
+	pose := &snapshot.Pose
+	pose.Width = positive(pose.Width, DefaultRecordingWidth)
+	pose.Height = positive(pose.Height, PlateHeight)
+	pose.Scale = positive(pose.Scale, 0.001)
+	pose.Opacity = finiteClamp(pose.Opacity, 0, 1)
+	pose.Softness = finiteClamp(pose.Softness, 0, 64)
+	pose.Glow = finiteClamp(pose.Glow, 0, 3)
+	pose.Grid = finiteClamp(pose.Grid, 0, 1)
+	pose.Live = finiteClamp(pose.Live, 0, 1)
+	pose.Cool = finiteClamp(pose.Cool, 0, 1)
+	pose.Shift = finiteClamp(pose.Shift, -pose.Width, pose.Width)
+	palette := materialPaletteWithSaturation(dark, pose.Cool, pose.Fail, saturation)
+	if !p.Accelerated() && drawSoftwarePlate(p, bounds, snapshot, palette, dark) {
+		return
+	}
+	r.drawShader(p, bounds, snapshot, palette, dark)
+}
+
+func (r *Renderer) drawShader(p *ui.Painter, bounds ui.Rect, snapshot Snapshot, palette materialColors, dark bool) {
+	columns, rows, pose := snapshot.Columns, snapshot.Rows, snapshot.Pose
 	count := min(columns*rows, min(len(snapshot.Dots), MaxDots))
 	for i, dot := range snapshot.Dots[:count] {
-		storeDotComponent(r.pixels.Pix, 2*i, finiteClamp(dot[0], 0, 1))
-		storeDotComponent(r.pixels.Pix, 2*i+1, finiteClamp(dot[1], 0, 1))
+		storeDotComponent(r.pixels.Pix, 2*i, dot[0])
+		storeDotComponent(r.pixels.Pix, 2*i+1, dot[1])
 	}
 	for i := count; i < MaxDots; i++ {
 		storeDotComponent(r.pixels.Pix, 2*i, 0)
@@ -239,28 +260,22 @@ func (r *Renderer) DrawWithSaturation(p *ui.Painter, bounds ui.Rect, snapshot Sn
 	}
 	r.bitmap.Update(r.pixels)
 
-	pose := snapshot.Pose
-	width := positive(pose.Width, 112)
-	height := positive(pose.Height, PlateHeight)
-	pitch := positive(snapshot.Pitch, 2.6)
-	palette := materialPaletteWithSaturation(dark, pose.Cool, pose.Fail, saturation)
-
 	u := r.program.uniforms
 	r.values.
-		Float(u.width, width).
-		Float(u.height, height).
-		Float(u.opacity, finiteClamp(pose.Opacity, 0, 1)).
-		Float(u.scale, positive(pose.Scale, 0.001)).
-		Float(u.softness, finiteClamp(pose.Softness, 0, 64)).
-		Float(u.pitch, pitch).
+		Float(u.width, pose.Width).
+		Float(u.height, pose.Height).
+		Float(u.opacity, pose.Opacity).
+		Float(u.scale, pose.Scale).
+		Float(u.softness, pose.Softness).
+		Float(u.pitch, snapshot.Pitch).
 		Float(u.columns, float32(columns)).
 		Float(u.rows, float32(rows)).
-		Float(u.glow, finiteClamp(pose.Glow, 0, 3)).
-		Float(u.grid, finiteClamp(pose.Grid, 0, 1)).
-		Float(u.live, finiteClamp(pose.Live, 0, 1)).
-		Float(u.cool, finiteClamp(pose.Cool, 0, 1)).
+		Float(u.glow, pose.Glow).
+		Float(u.grid, pose.Grid).
+		Float(u.live, pose.Live).
+		Float(u.cool, pose.Cool).
 		Float(u.dark, boolFloat(dark)).
-		Float(u.shift, finiteClamp(pose.Shift, -width, width)).
+		Float(u.shift, pose.Shift).
 		Vec4(u.base, palette.base[0], palette.base[1], palette.base[2], 1).
 		Vec4(u.core, palette.core[0], palette.core[1], palette.core[2], 1).
 		Vec4(u.plate, palette.plate[0], palette.plate[1], palette.plate[2], palette.plate[3]).
@@ -271,7 +286,7 @@ func (r *Renderer) DrawWithSaturation(p *ui.Painter, bounds ui.Rect, snapshot Sn
 }
 
 func storeDotComponent(pix []byte, index int, value float32) {
-	value16 := uint16(math.Round(float64(finiteClamp(value, 0, 1) * 65535)))
+	value16 := dotCode(value)
 	offset := index * 4
 	pix[offset] = byte(value16 >> 8)
 	pix[offset+1] = byte(value16)

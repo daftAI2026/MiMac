@@ -74,17 +74,21 @@ func ReadRegularFile(ctx context.Context, path string, maxBytes int64) ([]byte, 
 	if err != nil {
 		return nil, ErrFileRead
 	}
-	if !sameFileVersion(before, after) || int64(len(data)) != after.Size() {
+	if !SameFileVersion(before, after) || int64(len(data)) != after.Size() {
 		return nil, ErrStaleFile
 	}
 	currentPath, err := os.Stat(path)
-	if err != nil || !sameFileVersion(after, currentPath) {
+	if err != nil || !SameFileVersion(after, currentPath) {
 		return nil, ErrStaleFile
 	}
 	return data, nil
 }
 
-func sameFileVersion(left, right os.FileInfo) bool {
+// SameFileVersion reports whether two observations still refer to the same
+// file contents version for readers that validate path stability. It checks
+// identity and the metadata fields exposed consistently by the supported
+// filesystems; it is not a cryptographic content check.
+func SameFileVersion(left, right os.FileInfo) bool {
 	return os.SameFile(left, right) &&
 		left.Size() == right.Size() &&
 		left.Mode() == right.Mode() &&

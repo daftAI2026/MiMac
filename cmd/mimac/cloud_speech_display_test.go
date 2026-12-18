@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -19,9 +20,7 @@ func TestCloudSpeechDisplayRevisionAndSavedSelection(t *testing.T) {
 		cfg := siliconProvider.batchConfig(openaispeech.Config{})
 		cfg.Model = model
 		st := cloudSpeechSettings{Provider: siliconProvider.key, Batch: map[string]openaispeech.Config{siliconProvider.key: cfg}}
-		if err := st.save(path); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, st.save(path))
 		return st
 	}
 	save("TeleAI/TeleSpeechASR")
@@ -37,9 +36,7 @@ func TestCloudSpeechDisplayRevisionAndSavedSelection(t *testing.T) {
 	if s.onboardingVoiceLabel() != want || s.voiceSelectionLabel() != want || s.voiceToolSelectionName(tool) != want {
 		t.Fatalf("saved selection not shared: %+v", s.cloudSpeechDisplay())
 	}
-	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte("{"), 0600))
 	tool.sequence++
 	if got := s.onboardingVoiceLabel(); got != "语音工具未就绪" {
 		t.Fatalf("invalid settings reused a model label: %s", got)
@@ -79,12 +76,8 @@ func TestCloudSpeechDisplayCardFollowsConfiguredFamily(t *testing.T) {
 func TestCloudSpeechDisplayLegacySeedResourceFailure(t *testing.T) {
 	path := voicePickerTestSettingsPath(t)
 	st := cloudSpeechSettings{Provider: seedProvider.key, SeedUseForDictationFallback: true}
-	if err := st.save(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(filepath.Dir(path), volcASRSettingsFilename), []byte("{"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, st.save(path))
+	testutil.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(path), volcASRSettingsFilename), []byte("{"), 0600))
 	s := &shell{}
 	if d := s.cloudSpeechDisplay(); d.labels != (speechModelLabels{}) || d.fallback != "" {
 		t.Fatal("invalid legacy settings invented a version or a fallback")

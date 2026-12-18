@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestNativeSourceCheckSyntheticReplay(t *testing.T) {
@@ -30,16 +32,12 @@ func TestNativeSourceCheckSyntheticReplay(t *testing.T) {
 		Text     string `json:"text"`
 	}
 	raw, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err = json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(fixture.PCM)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if fixture.Rate != 16000 || fixture.Channels != 1 || len(data) != fixture.Frames*2 || fmt.Sprintf("%x", sha256.Sum256(data)) != fixture.SHA {
 		t.Fatal("fixture identity/format mismatch")
 	}
@@ -52,14 +50,10 @@ func TestNativeSourceCheckSyntheticReplay(t *testing.T) {
 		block := samples[offset:min(offset+320, len(samples))]
 		base.reads = append(base.reads, sourceCheckReadResult{pcm: block, n: len(block)})
 	}
-	if err := sourceCheckModelReady(libraryPath); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sourceCheckModelReady(libraryPath))
 	reportPath := filepath.Join(reportDirectory, "native-source-check.json")
 	check, err := newSourceCheck(reportPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	source := wrapSourceCheckTestSource(check, base)
 	destination := make([]int16, 320)
 	for {
@@ -67,9 +61,7 @@ func TestNativeSourceCheckSyntheticReplay(t *testing.T) {
 		if err == io.EOF {
 			break
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 	}
 	if err = source.Stop(context.Background()); err != nil {
 		t.Fatal(err)

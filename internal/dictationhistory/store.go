@@ -64,7 +64,7 @@ type Store struct {
 	opts         Options
 	mu           sync.Mutex
 	indexNames   []string
-	indexModTime time.Time
+	indexVersion os.FileInfo
 }
 
 // NewID returns a random UUIDv4 suitable for allocating when a physical press
@@ -99,7 +99,7 @@ func Open(root string, opts Options) (*Store, error) {
 		return nil, fmt.Errorf("dictationhistory: prepare store: %w", err)
 	}
 	s := &Store{root: abs, opts: opts}
-	if err := s.cleanupStagingLocked(); err != nil {
+	if err := cleanupStaging(s.root, false); err != nil {
 		return nil, err
 	}
 	if err := s.ensureIndexLocked(); err != nil {
@@ -134,11 +134,11 @@ func (s *Store) Save(record Record, wav *WAV) error {
 			return err
 		}
 		record.AudioSampleRate = wav.SampleRate
-		record.HasAudio = true
+		record.AudioBytes = int64(wavHeaderBytes + 2*len(wav.Samples))
 		record.AudioIncomplete = wav.Incomplete
 	} else {
 		record.AudioSampleRate = 0
-		record.HasAudio = false
+		record.AudioBytes = 0
 		record.AudioIncomplete = false
 	}
 
@@ -215,41 +215,72 @@ func (s *Store) Get(id string) (Record, error) {
 	return s.readRecordLocked(id)
 }
 
-// ReadWAV returns a validated WAV byte slice and its sample rate. It is meant
-// for background playback/transcription work, not an audio callback.
-func (s *Store) ReadWAV(id string) (data []byte, sampleRate int, err error) {
+// Recording pairs a validated file with the same metadata used to open it.
+// The caller owns File and may read it off the serial store worker.
+type Recording struct {
+	Record
+	File *os.File
+}
+
+func (s *Store) OpenRecording(id string) (*Recording, error) {
 	if s == nil {
-		return nil, 0, errors.New("dictationhistory: nil store")
+		return nil, errors.New("dictationhistory: nil store")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.readRecordLocked(id); err != nil {
-		return nil, 0, err
+	record, err := s.readRecordLocked(id)
+	if err != nil {
+		return nil, err
 	}
-	path := filepath.Join(s.root, id, "audio.wav")
-	f, info, err := openPrivateRegular(path)
+	if !record.HasAudio() {
+		return nil, ErrAudioNotFound
+	}
+	f, info, err := openPrivateRegular(filepath.Join(s.root, id, "audio.wav"))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, 0, ErrAudioNotFound
+		return nil, ErrAudioNotFound
 	}
 	if err != nil {
-		return nil, 0, fmt.Errorf("dictationhistory: open WAV: %w", err)
+		return nil, fmt.Errorf("dictationhistory: open WAV stream: %w", err)
 	}
-	defer f.Close()
-	if info.Size() < wavHeaderBytes || info.Size() > MaxPCMBytes+wavHeaderBytes {
-		return nil, 0, ErrInvalidWAV
+	var header [wavHeaderBytes]byte
+	_, readErr := f.ReadAt(header[:], 0)
+	if rate, err := validateWAVHeader(header[:], info.Size()); readErr != nil || err != nil ||
+		rate != record.AudioSampleRate || !sameFileVersion(info, record.Revision.audio) {
+		_ = f.Close()
+		return nil, ErrInvalidWAV
 	}
-	data, err = io.ReadAll(io.LimitReader(f, MaxPCMBytes+wavHeaderBytes+1))
-	if err != nil {
-		return nil, 0, fmt.Errorf("dictationhistory: read WAV: %w", err)
+	return &Recording{record, f}, nil
+}
+
+// ReadWAV checks the bytes again because the file may have changed since open.
+func (r *Recording) ReadWAV() ([]byte, error) {
+	if r.AudioBytes < wavHeaderBytes || r.AudioBytes > MaxPCMBytes+wavHeaderBytes {
+		return nil, ErrInvalidWAV
 	}
-	if int64(len(data)) != info.Size() {
-		return nil, 0, ErrInvalidWAV
+	data := make([]byte, r.AudioBytes)
+	if _, err := r.File.ReadAt(data, 0); err != nil {
+		return nil, fmt.Errorf("dictationhistory: read WAV: %w", err)
 	}
-	sampleRate, err = validateWAV(data)
+	if info, err := r.File.Stat(); err != nil || !sameFileVersion(info, r.Revision.audio) || info.Size() != r.AudioBytes {
+		return nil, ErrInvalidWAV
+	}
+	if rate, err := validateWAVHeader(data, r.AudioBytes); err != nil || rate != r.AudioSampleRate {
+		return nil, ErrInvalidWAV
+	}
+	return data, nil
+}
+
+func (s *Store) ReadWAV(id string) ([]byte, int, error) {
+	r, err := s.OpenRecording(id)
 	if err != nil {
 		return nil, 0, err
 	}
-	return data, sampleRate, nil
+	defer r.File.Close()
+	data, err := r.ReadWAV()
+	if err != nil {
+		return nil, 0, err
+	}
+	return data, r.AudioSampleRate, nil
 }
 
 // AudioPath returns the private WAV path for use by a controlled local
@@ -274,45 +305,11 @@ func (s *Store) AudioPath(id string) (string, error) {
 // player can close it when playback stops. Keeping the handle open also makes
 // deletion safe while a player is retiring on the same private record.
 func (s *Store) OpenAudioWAV(id string) (*os.File, error) {
-	if s == nil {
-		return nil, errors.New("dictationhistory: nil store")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	record, err := s.readRecordLocked(id)
+	r, err := s.OpenRecording(id)
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(s.root, id, "audio.wav")
-	f, info, err := openPrivateRegular(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrAudioNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("dictationhistory: open WAV stream: %w", err)
-	}
-	closeOnError := true
-	defer func() {
-		if closeOnError {
-			_ = f.Close()
-		}
-	}()
-	if info.Size() < wavHeaderBytes || info.Size() > MaxPCMBytes+wavHeaderBytes {
-		return nil, ErrInvalidWAV
-	}
-	var header [wavHeaderBytes]byte
-	if _, err := io.ReadFull(f, header[:]); err != nil {
-		return nil, ErrInvalidWAV
-	}
-	rate, err := validateWAVHeader(header[:], info.Size())
-	if err != nil || rate != record.AudioSampleRate {
-		return nil, ErrInvalidWAV
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("dictationhistory: rewind WAV stream: %w", err)
-	}
-	closeOnError = false
-	return f, nil
+	return r.File, nil
 }
 
 // Delete removes a complete record, including its optional audio attachment.
@@ -357,56 +354,26 @@ func (s *Store) applyRetentionLocked(now time.Time) error {
 	if err != nil {
 		return err
 	}
-	oldestFirst := append([]Record(nil), records...)
-	sort.Slice(oldestFirst, func(i, j int) bool {
-		if oldestFirst[i].StartedAt.Equal(oldestFirst[j].StartedAt) {
-			return oldestFirst[i].ID < oldestFirst[j].ID
-		}
-		return oldestFirst[i].StartedAt.Before(oldestFirst[j].StartedAt)
-	})
-	kept := make([]Record, 0, len(oldestFirst))
+	// listLocked is newest first with a stable ID tie-breaker. Both
+	// retention limits remove a suffix in that same order.
+	keep := len(records)
 	cutoff := now.Add(-s.opts.MaxAge)
-	removedRecords := false
-	for _, record := range oldestFirst {
-		if s.opts.MaxAge > 0 && record.StartedAt.Before(cutoff) {
-			if err := s.deleteRecordLocked(record); err != nil {
-				return err
-			}
-			removedRecords = true
-			continue
+	for keep > 0 && ((s.opts.MaxEntries > 0 && keep > s.opts.MaxEntries) ||
+		(s.opts.MaxAge > 0 && records[keep-1].StartedAt.Before(cutoff))) {
+		keep--
+		if err := s.deleteRecordLocked(records[keep]); err != nil {
+			return err
 		}
-		kept = append(kept, record)
-	}
-	if s.opts.MaxEntries > 0 && len(kept) > s.opts.MaxEntries {
-		remove := len(kept) - s.opts.MaxEntries
-		for _, record := range kept[:remove] {
-			if err := s.deleteRecordLocked(record); err != nil {
-				return err
-			}
-			removedRecords = true
-		}
-		kept = kept[remove:]
 	}
 	if s.opts.MaxAudioBytes > 0 {
+		kept := records[:keep]
 		var total int64
 		for _, record := range kept {
-			if !record.HasAudio {
-				continue
-			}
-			info, err := os.Lstat(filepath.Join(s.root, record.ID, "audio.wav"))
-			if err != nil {
-				return fmt.Errorf("dictationhistory: stat WAV for retention: %w", err)
-			}
-			if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-				return ErrInvalidWAV
-			}
-			total += info.Size()
+			total += record.AudioBytes
 		}
-		for _, record := range kept {
-			if total <= s.opts.MaxAudioBytes {
-				break
-			}
-			if !record.HasAudio {
+		for i := len(kept) - 1; i >= 0 && total > s.opts.MaxAudioBytes; i-- {
+			record := kept[i]
+			if !record.HasAudio() {
 				continue
 			}
 			path := filepath.Join(s.root, record.ID, "audio.wav")
@@ -417,6 +384,9 @@ func (s *Store) applyRetentionLocked(now time.Time) error {
 			if err != nil {
 				return fmt.Errorf("dictationhistory: inspect WAV for retention: %w", err)
 			}
+			if !info.Mode().IsRegular() || !sameFileVersion(info, record.Revision.audio) {
+				return ErrInvalidWAV
+			}
 			if err := os.Remove(path); err != nil {
 				return fmt.Errorf("dictationhistory: remove expired WAV: %w", err)
 			}
@@ -425,7 +395,7 @@ func (s *Store) applyRetentionLocked(now time.Time) error {
 			}
 			total -= info.Size()
 			record.AudioSampleRate = 0
-			record.HasAudio = false
+			record.AudioBytes = 0
 			record.AudioIncomplete = false
 			if err := writeRecordAtomic(context.Background(), filepath.Join(s.root, record.ID), record); err != nil {
 				return err
@@ -435,7 +405,7 @@ func (s *Store) applyRetentionLocked(now time.Time) error {
 			}
 		}
 	}
-	if removedRecords {
+	if keep < len(records) {
 		if err := syncDirectory(s.root); err != nil {
 			return err
 		}
@@ -505,43 +475,47 @@ func (s *Store) deleteRecordLocked(record Record) error {
 	return nil
 }
 
-func (s *Store) cleanupStagingLocked() error {
-	entries, err := os.ReadDir(s.root)
+// Current staging lives at the store root. During backfill, remove only
+// old regular metadata temp files from legacy record directories.
+func cleanupStaging(dir string, legacy bool) error {
+	entries, err := os.ReadDir(dir)
+	if legacy && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("dictationhistory: scan staging directory: %w", err)
 	}
-	removed := false
 	now := time.Now()
+	removed := false
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasPrefix(name, ".pending-") || (strings.HasPrefix(name, ".record-") && strings.HasSuffix(name, ".tmp")) {
-			info, err := entry.Info()
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return fmt.Errorf("dictationhistory: inspect staging entry: %w", err)
-			}
-			if !stale(info.ModTime(), now) {
-				continue
-			}
-			path := filepath.Join(s.root, name)
-			if info.Mode()&os.ModeSymlink != 0 {
-				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return fmt.Errorf("dictationhistory: remove stale staging link: %w", err)
-				}
-			} else if info.IsDir() {
-				if err := os.RemoveAll(path); err != nil {
-					return fmt.Errorf("dictationhistory: remove stale staging directory: %w", err)
-				}
-			} else if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("dictationhistory: remove stale staging file: %w", err)
-			}
-			removed = true
+		metadata := strings.HasPrefix(name, ".record-") && strings.HasSuffix(name, ".tmp")
+		if !metadata && (legacy || !strings.HasPrefix(name, ".pending-")) {
+			continue
 		}
+		info, err := entry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("dictationhistory: inspect staging entry: %w", err)
+		}
+		if (legacy && !info.Mode().IsRegular()) || !stale(info.ModTime(), now) {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		if info.IsDir() {
+			err = os.RemoveAll(path)
+		} else {
+			err = os.Remove(path)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("dictationhistory: remove stale staging entry: %w", err)
+		}
+		removed = true
 	}
 	if removed {
-		return syncDirectory(s.root)
+		return syncDirectory(dir)
 	}
 	return nil
 }
@@ -697,13 +671,6 @@ func wavHeader(sampleRate, sampleCount int) ([wavHeaderBytes]byte, error) {
 	copy(header[36:40], "data")
 	binary.LittleEndian.PutUint32(header[40:44], uint32(dataBytes))
 	return header, nil
-}
-
-func validateWAV(data []byte) (int, error) {
-	if len(data) < wavHeaderBytes || len(data) > MaxPCMBytes+wavHeaderBytes {
-		return 0, ErrInvalidWAV
-	}
-	return validateWAVHeader(data[:wavHeaderBytes], int64(len(data)))
 }
 
 func validateWAVHeader(header []byte, totalSize int64) (int, error) {

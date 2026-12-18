@@ -28,19 +28,22 @@ type recordedHistoryState struct {
 	recordedCloudUnavailable bool
 	recordedDeferred         bool
 	discoveryID              uint64
-	manualID                 uint64
 	manual                   *manualHistoryJob
 	recordedWorkers          int
 	recordedQuitPending      bool
 }
 
 type manualHistoryJob struct {
-	id        uint64
 	recordID  string
-	local     bool
 	kind, key string
 	ctx       context.Context
 	cancel    context.CancelFunc
+}
+
+// A canceled retry owns the slot until its worker acknowledges cancellation.
+// Manual work is identified by its job pointer, including when a row is retried.
+func (s *shell) historyTranscribing() bool {
+	return s.manual != nil || s.historyCancel != nil
 }
 
 // Start missing metadata only when a recording is available. The settings
@@ -168,7 +171,7 @@ func (s *shell) cancelManualHistory() {
 	if job := s.manual; job != nil {
 		job.cancel()
 		s.manual = nil
-		s.historyTranscribing = false
+
 		if s.recordedDeferred {
 			s.recordedDeferred = false
 			s.publishRecordedProviders()
@@ -177,7 +180,7 @@ func (s *shell) cancelManualHistory() {
 }
 
 func (s *shell) startManualHistory(id, key, generation string) {
-	if s.closing || s.recordedQuitPending || s.page != pageHistory || s.historyTranscribing || s.powerPaused() {
+	if s.closing || s.recordedQuitPending || s.page != pageHistory || s.historyTranscribing() || s.powerPaused() {
 		return
 	}
 	selected, err := matchRecordedProvider(s.recordedProviders, key, generation)
@@ -199,10 +202,9 @@ func (s *shell) startManualHistory(id, key, generation string) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), manualRecordedTimeout)
-	s.manualID++
-	job := &manualHistoryJob{id: s.manualID, recordID: id, local: selected.kind == "local", kind: selected.kind, key: selected.key, ctx: ctx, cancel: cancel}
+	job := &manualHistoryJob{recordID: id, kind: selected.kind, key: selected.key, ctx: ctx, cancel: cancel}
 	s.manual = job
-	s.historyTranscribing = true
+
 	s.setHistoryError("")
 	gate, resolve, post := s.dictationRecoveryGate(), s.resolveRecorded, s.audioPost
 	if resolve == nil {
@@ -213,20 +215,16 @@ func (s *shell) startManualHistory(id, key, generation string) {
 	}
 	s.recordedWorkers++
 	if !s.queueHistory(func(store *dictationhistory.Store, err error) {
-		var original dictationhistory.Record
-		var data []byte
-		var rate int
+		var recording *dictationhistory.Recording
 		if err == nil {
 			err = ctx.Err()
 		}
 		if err == nil {
-			original, err = store.Get(id)
+			recording, err = store.OpenRecording(id)
 		}
-		if err == nil && (!original.HasAudio || original.Transcript != row.Text || original.AudioIncomplete != row.RecordingIncomplete) {
+		if errors.Is(err, dictationhistory.ErrAudioNotFound) || err == nil &&
+			(!recording.Revision.Matches(row.storeRevision) || recording.Transcript != row.Text || recording.AudioIncomplete != row.RecordingIncomplete) {
 			err = dictationhistory.ErrTranscriptConflict
-		}
-		if err == nil {
-			data, rate, err = store.ReadWAV(id)
 		}
 		// Revalidate after waiting for the recorded-PCM gate. A menu or
 		// queued recovery may have outlived the provider's configuration.
@@ -255,23 +253,33 @@ func (s *shell) startManualHistory(id, key, generation string) {
 		}
 		go func() {
 			var final dictationFinal
-			if err == nil {
-				final, err = transcribeHistoryWAV(ctx, gate, rate, data, selected)
+			if recording != nil {
+				if err == nil {
+					err = ctx.Err()
+				}
+				var data []byte
+				if err == nil {
+					data, err = recording.ReadWAV()
+				}
+				_ = recording.File.Close()
+				if err == nil {
+					final, err = transcribeHistoryWAV(ctx, gate, recording.AudioSampleRate, data, selected)
+				}
+				clear(data)
 			}
-			clear(data)
 			if err == nil && strings.TrimSpace(final.text) == "" {
 				err = errInterruptedTranscriptionNoText
 			}
 			post(func() {
 				if s.manual != job || err != nil || ctx.Err() != nil {
 					defer s.recordedWorkerDone()
-					if s.manual == job && job.local && ctx.Err() == nil && errors.Is(err, errProviderChanged) {
+					if s.manual == job && job.kind == "local" && ctx.Err() == nil && errors.Is(err, errProviderChanged) {
 						s.recordedLocalChoices = replaceRecordedChoice(s.recordedLocalChoices, key, replacement)
 					}
 					s.finishManualHistory(job, historyPanelEntry{}, errors.Join(err, ctx.Err()))
 					return
 				}
-				s.commitManualHistory(job, original, selected, final.text, post)
+				s.commitManualHistory(job, recording.Record, selected, final.text, post)
 			})
 		}()
 	}) {
@@ -289,7 +297,7 @@ func (s *shell) commitManualHistory(job *manualHistoryJob, original dictationhis
 		if err == nil {
 			updated, err = store.Get(job.recordID)
 		}
-		row := s.historyJobs.panelRow(updated)
+		row := historyRow(updated)
 		post(func() {
 			defer s.recordedWorkerDone()
 			s.finishManualHistory(job, row, err)
@@ -301,7 +309,7 @@ func (s *shell) commitManualHistory(job *manualHistoryJob, original dictationhis
 }
 
 func (s *shell) finishManualHistory(job *manualHistoryJob, row historyPanelEntry, err error) {
-	if s.manual != job || s.manualID != job.id {
+	if s.manual != job {
 		return
 	}
 	s.cancelManualHistory()

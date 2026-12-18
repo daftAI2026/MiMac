@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -73,21 +74,15 @@ func TestConnectionProbeUsesProtocolAndQuietTone(t *testing.T) {
 					wav, _ = base64.StdEncoding.DecodeString(strings.TrimPrefix(data, "data:audio/wav;base64,"))
 				default:
 					reader, err := r.MultipartReader()
-					if err != nil {
-						t.Fatalf("multipart request: %v", err)
-					}
+					testutil.NoError(t, err, "multipart request")
 					for {
 						part, err := reader.NextPart()
 						if err == io.EOF {
 							break
 						}
-						if err != nil {
-							t.Fatalf("multipart part: %v", err)
-						}
+						testutil.NoError(t, err, "multipart part")
 						data, err := io.ReadAll(part)
-						if err != nil {
-							t.Fatalf("multipart content: %v", err)
-						}
+						testutil.NoError(t, err, "multipart content")
 						if part.FormName() == "file" {
 							wav = data
 						}
@@ -114,9 +109,7 @@ func TestConnectionProbeUsesProtocolAndQuietTone(t *testing.T) {
 				}[tc.protocol])
 			}
 			client, err := NewClient(Config{Protocol: tc.protocol, BaseURL: baseURL, Model: "probe-model", Prompt: "private prompt", APIKey: "synthetic-secret", Timeout: time.Second})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if err := client.TestConnection(t.Context()); err != nil {
 				t.Fatalf("TestConnection() = %v", err)
 			}
@@ -210,6 +203,12 @@ func TestConnectionProbeClassifiesFailuresWithoutProviderBody(t *testing.T) {
 			}))
 			defer target.Close()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// Finish the upload before responding so the client observes the
+				// chosen status, not a peer closing mid-write.
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					t.Errorf("read synthetic probe: %v", err)
+					return
+				}
 				if tc.status == http.StatusTemporaryRedirect {
 					w.Header().Set("Location", target.URL)
 				}
@@ -219,9 +218,7 @@ func TestConnectionProbeClassifiesFailuresWithoutProviderBody(t *testing.T) {
 			defer server.Close()
 
 			client, err := NewClient(Config{BaseURL: server.URL, APIKey: "synthetic-secret", Timeout: time.Second})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			err = client.TestConnection(t.Context())
 			if !errors.Is(err, tc.want) || strings.Contains(fmt.Sprint(err), "synthetic-secret") {
 				t.Fatalf("TestConnection() = %v, want %v without provider details", err, tc.want)
@@ -249,9 +246,7 @@ func TestConnectionProbeCancellationTimeoutAndBoundedResponse(t *testing.T) {
 		defer server.Close()
 		defer close(release)
 		client, err := NewClient(Config{BaseURL: server.URL, Timeout: 5 * time.Second})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		result := make(chan error, 1)
@@ -280,9 +275,7 @@ func TestConnectionProbeCancellationTimeoutAndBoundedResponse(t *testing.T) {
 		}))
 		defer server.Close()
 		client, err := NewClient(Config{BaseURL: server.URL, Timeout: 60 * time.Millisecond})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if err := client.TestConnection(t.Context()); !errors.Is(err, voicetools.ErrProbeTimeout) {
 			t.Fatalf("TestConnection() = %v, want timeout classification", err)
 		}
@@ -302,9 +295,7 @@ func TestConnectionProbeCancellationTimeoutAndBoundedResponse(t *testing.T) {
 		}))
 		defer server.Close()
 		client, err := NewClient(Config{BaseURL: server.URL})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if err := client.TestConnection(t.Context()); !errors.Is(err, voicetools.ErrProbeProtocol) {
 			t.Fatalf("TestConnection() = %v, want protocol classification", err)
 		}

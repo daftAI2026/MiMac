@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"howett.net/plist"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 const updateTestUpSource uint64 = 0x0000000700000052
@@ -53,9 +55,7 @@ func newUpdateTestReservation(t *testing.T, baseline []voiceMappingEntry) (*Voic
 	}}
 	snapshots := &fakeVoiceMappingSnapshots{}
 	lease := newVoiceMappingLease(port, snapshots)
-	if err := lease.acquire(); err != nil {
-		t.Fatalf("initial voice lease acquire: %v", err)
-	}
+	testutil.NoError(t, lease.acquire(), "initial voice lease acquire")
 	unlocks := 0
 	reservation := &VoiceKeyReservation{
 		lease:  lease,
@@ -106,9 +106,7 @@ func TestVoiceKeyReservationUpdateKeysReplacesSetAndPreservesUnrelatedEntries(t 
 	baseline := []voiceMappingEntry{voiceOriginal, upOriginal, otherOriginal}
 	reservation, port, snapshots, unlocks := newUpdateTestReservation(t, baseline)
 
-	if err := updateReservationKeys(t, reservation, []string{"hid:0007:0052"}); err != nil {
-		t.Fatalf("UpdateKeys(Up): %v", err)
-	}
+	testutil.NoError(t, updateReservationKeys(t, reservation, []string{"hid:0007:0052"}), "UpdateKeys(Up)")
 	requireMappingDestination(t, port.entries, voiceMappingSource, voiceMappingNoEvent)
 	requireMappingDestination(t, port.entries, updateTestUpSource, voiceMappingNoEvent)
 	if !snapshots.pending || port.closes != 0 || *unlocks != 0 {
@@ -131,9 +129,7 @@ func TestVoiceKeyReservationUpdateKeysReplacesSetAndPreservesUnrelatedEntries(t 
 	voiceOwned[voiceMappingDestinationKey] = voiceMappingNoEvent
 	port.entries = []voiceMappingEntry{externalAdded, otherChanged, upOwned, voiceOwned}
 
-	if err := reservation.Close(); err != nil {
-		t.Fatalf("Close after UpdateKeys: %v", err)
-	}
+	testutil.NoError(t, reservation.Close(), "Close after UpdateKeys")
 	want := []voiceMappingEntry{externalAdded, otherChanged, upOriginal, voiceOriginal}
 	if !voiceMappingEntriesEqual(port.entries, want) {
 		t.Fatalf("restored mappings = %#v, want %#v", port.entries, want)
@@ -154,20 +150,14 @@ func TestVoiceKeyReservationUpdateKeysEmptyKeepsOnlyVoiceSuppressed(t *testing.T
 	}
 	reservation, port, snapshots, unlocks := newUpdateTestReservation(t, []voiceMappingEntry{voiceOriginal, upOriginal})
 
-	if err := updateReservationKeys(t, reservation, []string{"hid:0007:0052"}); err != nil {
-		t.Fatalf("UpdateKeys(Up): %v", err)
-	}
-	if err := updateReservationKeys(t, reservation, nil); err != nil {
-		t.Fatalf("UpdateKeys(empty): %v", err)
-	}
+	testutil.NoError(t, updateReservationKeys(t, reservation, []string{"hid:0007:0052"}), "UpdateKeys(Up)")
+	testutil.NoError(t, updateReservationKeys(t, reservation, nil), "UpdateKeys(empty)")
 	requireMappingDestination(t, port.entries, voiceMappingSource, voiceMappingNoEvent)
 	requireMappingDestination(t, port.entries, updateTestUpSource, 0x0000000700000051)
 	if !snapshots.pending || port.closes != 0 || *unlocks != 0 {
 		t.Fatalf("empty update released the reservation: pending=%t closes=%d unlocks=%d", snapshots.pending, port.closes, *unlocks)
 	}
-	if err := reservation.Close(); err != nil {
-		t.Fatalf("Close after empty update: %v", err)
-	}
+	testutil.NoError(t, reservation.Close(), "Close after empty update")
 	if !voiceMappingEntriesEqual(port.entries, []voiceMappingEntry{voiceOriginal, upOriginal}) || snapshots.pending {
 		t.Fatalf("final release did not restore baseline: entries=%#v pending=%t", port.entries, snapshots.pending)
 	}
@@ -242,9 +232,7 @@ func TestVoiceKeyReservationUpdateKeysRetainsNewOwnerAfterAcquireWriteFailure(t 
 	// The host can keep output disabled and close/retry the still-owned lease.
 	port.failWriteAt = 0
 	port.failWriteErr = nil
-	if err := reservation.Close(); err != nil {
-		t.Fatalf("Close after failed update: %v", err)
-	}
+	testutil.NoError(t, reservation.Close(), "Close after failed update")
 	if snapshots.pending || port.closes != 1 || *unlocks != 1 {
 		t.Fatalf("failed-update cleanup: pending=%t closes=%d unlocks=%d", snapshots.pending, port.closes, *unlocks)
 	}
@@ -272,18 +260,12 @@ func TestVoiceKeyReservationUpdateKeysPersistsV2SourcesAndRecoversOnlyThoseSourc
 		fakeVoiceMappingPort: fakeVoiceMappingPort{registryID: 42, entries: cloneVoiceMappingEntries(baseline)},
 	}}
 	lease := newVoiceMappingLease(port, store)
-	if err := lease.acquire(); err != nil {
-		t.Fatalf("initial F5 lease: %v", err)
-	}
+	testutil.NoError(t, lease.acquire(), "initial F5 lease")
 	reservation := &VoiceKeyReservation{lease: lease, port: port}
-	if err := updateReservationKeys(t, reservation, []string{"hid:0007:0052"}); err != nil {
-		t.Fatalf("UpdateKeys(Up): %v", err)
-	}
+	testutil.NoError(t, updateReservationKeys(t, reservation, []string{"hid:0007:0052"}), "UpdateKeys(Up)")
 
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read v2 recovery snapshot: %v", err)
-	}
+	testutil.NoError(t, err, "read v2 recovery snapshot")
 	var record map[string]any
 	if _, err := plist.Unmarshal(data, &record); err != nil {
 		t.Fatalf("decode recovery snapshot: %v", err)
@@ -324,9 +306,7 @@ func TestVoiceKeyReservationUpdateKeysPersistsV2SourcesAndRecoversOnlyThoseSourc
 	}
 	recoveredEntries = append([]voiceMappingEntry{externalAdded}, recoveredEntries...)
 	recoveryPort := &fakeVoiceMappingPort{registryID: 42, entries: recoveredEntries}
-	if err := recoverVoiceMapping(recoveryPort, store); err != nil {
-		t.Fatalf("recover v2 mapping lease: %v", err)
-	}
+	testutil.NoError(t, recoverVoiceMapping(recoveryPort, store), "recover v2 mapping lease")
 	wantRecovered := []voiceMappingEntry{externalAdded, voiceOriginal, upOriginal, otherCurrent}
 	if !voiceMappingEntriesEqual(recoveryPort.entries, wantRecovered) {
 		t.Fatalf("v2 recovery mappings = %#v, want %#v", recoveryPort.entries, wantRecovered)
@@ -348,15 +328,11 @@ func TestVoiceMappingRecoveryV1StillRestoresOnlyF5(t *testing.T) {
 	baseline := []voiceMappingEntry{voiceOriginal, upOriginal}
 	path := filepath.Join(t.TempDir(), "legacy-recovery.plist")
 	store := &fileVoiceMappingSnapshots{path: path, bootID: "boot-a"}
-	if err := store.Save(42, baseline); err != nil {
-		t.Fatalf("save legacy v1 snapshot: %v", err)
-	}
+	testutil.NoError(t, store.Save(42, baseline), "save legacy v1 snapshot")
 	current := cloneVoiceMappingEntries(baseline)
 	current[0][voiceMappingDestinationKey] = voiceMappingNoEvent
 	port := &fakeVoiceMappingPort{registryID: 42, entries: current}
-	if err := recoverVoiceMapping(port, store); err != nil {
-		t.Fatalf("recover v1 snapshot: %v", err)
-	}
+	testutil.NoError(t, recoverVoiceMapping(port, store), "recover v1 snapshot")
 	if !voiceMappingEntriesEqual(port.entries, baseline) || store.HasPending() {
 		t.Fatalf("legacy v1 recovery = entries %#v pending=%t, want original entries and cleared snapshot", port.entries, store.HasPending())
 	}

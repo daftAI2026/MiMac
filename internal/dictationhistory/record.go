@@ -44,18 +44,34 @@ func (source TranscriptSource) CanReplace(previous TranscriptSource) bool {
 	if previous == TranscriptSourceManual {
 		return source == TranscriptSourceManual
 	}
-	if source == TranscriptSourceFallback {
+	switch source {
+	case TranscriptSourceFallback, TranscriptSourceEditorCommit, TranscriptSourceObservedEditor:
 		return previous == "" || previous == TranscriptSourceEditorCommit || previous == TranscriptSourceObservedEditor
-	}
-	if source != TranscriptSourceEditorCommit && source != TranscriptSourceObservedEditor {
+	default:
 		return true
 	}
-	return previous == "" || previous == TranscriptSourceEditorCommit || previous == TranscriptSourceObservedEditor
+}
+
+// Revision identifies a snapshot without exposing the history directory to
+// callers. Store writes replace files atomically. Keep both identities so an
+// equal-length recording or a same-text edit cannot inherit a pending job.
+type Revision struct{ metadata, audio os.FileInfo }
+
+func sameFileVersion(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+func (v Revision) Matches(other Revision) bool {
+	return sameFileVersion(v.metadata, other.metadata) && sameFileVersion(v.audio, other.audio)
 }
 
 // Record is keyed by a persistent ID allocated for one accepted press. A
 // record's ID remains the join key for its transcript and optional WAV.
 type Record struct {
+	Revision             Revision         `json:"-"`
 	ID                   string           `json:"id"`
 	StartedAt            time.Time        `json:"started_at"`
 	EndedAt              time.Time        `json:"ended_at"`
@@ -68,9 +84,19 @@ type Record struct {
 	TranscriptRecognizer string           `json:"transcript_recognizer,omitempty"`
 	TranscriptPluginID   string           `json:"transcript_plugin_id,omitempty"`
 	AudioSampleRate      int              `json:"audio_sample_rate,omitempty"`
-	HasAudio             bool             `json:"-"`
+	AudioBytes           int64            `json:"-"` // Non-persisted size of the validated regular file, including the header.
 	AudioIncomplete      bool             `json:"-"`
 }
+
+func (r Record) sameOriginal(other Record) bool {
+	if !r.Revision.Matches(other.Revision) {
+		return false
+	}
+	r.Revision, other.Revision = Revision{}, Revision{}
+	return r == other
+}
+
+func (r Record) HasAudio() bool { return r.AudioBytes != 0 }
 
 type recordFile struct {
 	Version int    `json:"version"`
@@ -114,7 +140,7 @@ func (s *Store) updateTranscript(ctx context.Context, original *Record, id, text
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if (original != nil && record != *original) || !source.CanReplace(record.TranscriptSource) {
+	if (original != nil && !record.sameOriginal(*original)) || !source.CanReplace(record.TranscriptSource) {
 		return ErrTranscriptConflict
 	}
 	record.Transcript = text
@@ -176,9 +202,9 @@ func (s *Store) readRecordLocked(id string) (Record, error) {
 	if err != nil || record.ID != id {
 		return Record{}, ErrInvalidRecord
 	}
+	record.Revision.metadata = info
 	audioInfo, audioErr := os.Lstat(filepath.Join(dir, "audio.wav"))
 	if errors.Is(audioErr, os.ErrNotExist) {
-		record.HasAudio = false
 		record.AudioSampleRate = 0
 		record.AudioIncomplete = false
 	} else if audioErr != nil {
@@ -201,7 +227,8 @@ func (s *Store) readRecordLocked(id string) (Record, error) {
 			}
 			record.AudioIncomplete = true
 		}
-		record.HasAudio = true
+		record.Revision.audio = audioInfo
+		record.AudioBytes = audioInfo.Size()
 	}
 	return record, nil
 }
@@ -259,7 +286,7 @@ func validID(id string) bool {
 			return false
 		}
 	}
-	return id != "." && id != ".."
+	return true
 }
 
 func validLabel(value string) bool {
@@ -278,31 +305,34 @@ func validSource(source TranscriptSource) bool {
 	return len(source) <= maxSourceBytes && validLabel(string(source))
 }
 
-func writeRecordExclusive(dir string, record Record) error {
-	document := recordFile{Version: storeVersion, Record: record}
-	data, err := json.MarshalIndent(document, "", "  ")
+func encodeRecord(record Record) ([]byte, error) {
+	data, err := json.MarshalIndent(recordFile{Version: storeVersion, Record: record}, "", "  ")
 	if err != nil {
-		return fmt.Errorf("dictationhistory: encode record: %w", err)
+		return nil, fmt.Errorf("dictationhistory: encode record: %w", err)
 	}
-	if len(data) > maxRecordBytes {
-		return ErrInvalidRecord
+	if len(data) >= maxRecordBytes {
+		return nil, ErrInvalidRecord
 	}
-	return writeFileExclusive(filepath.Join(dir, "record.json"), append(data, '\n'))
+	return append(data, '\n'), nil
+}
+
+func writeRecordExclusive(dir string, record Record) error {
+	data, err := encodeRecord(record)
+	if err != nil {
+		return err
+	}
+	return writeFileExclusive(filepath.Join(dir, "record.json"), data)
 }
 
 func writeRecordAtomic(ctx context.Context, dir string, record Record) error {
 	if _, err := normalizeRecord(record, record.CreatedAt); err != nil {
 		return err
 	}
-	document := recordFile{Version: storeVersion, Record: record}
-	data, err := json.MarshalIndent(document, "", "  ")
+	data, err := encodeRecord(record)
 	if err != nil {
-		return fmt.Errorf("dictationhistory: encode updated record: %w", err)
+		return err
 	}
-	if len(data) > maxRecordBytes {
-		return ErrInvalidRecord
-	}
-	if err := writeAtomicFile(ctx, filepath.Join(dir, "record.json"), append(data, '\n')); err != nil {
+	if err := writeAtomicFile(ctx, filepath.Join(dir, "record.json"), data); err != nil {
 		return fmt.Errorf("dictationhistory: update record metadata: %w", err)
 	}
 	return nil

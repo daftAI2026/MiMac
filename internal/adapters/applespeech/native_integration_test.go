@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 	"unicode"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 // This integration path is opt-in. The caller supplies a synthesized 16 kHz
@@ -25,9 +27,7 @@ func TestNativeLifecycleNormalCancelNormal(t *testing.T) {
 	}
 
 	pcmBytes, err := os.ReadFile(pcmPath)
-	if err != nil {
-		t.Fatalf("read synthesized PCM fixture: %v", err)
-	}
+	testutil.NoError(t, err, "read synthesized PCM fixture")
 	if len(pcmBytes) == 0 || len(pcmBytes)%2 != 0 {
 		t.Fatalf("PCM fixture must contain a non-empty whole number of s16le samples; got %d bytes", len(pcmBytes))
 	}
@@ -45,16 +45,12 @@ func TestNativeLifecycleNormalCancelNormal(t *testing.T) {
 	assertFixtureTranscript(t, firstText)
 
 	cancelled, err := Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("open session to cancel: %v", err)
-	}
+	testutil.NoError(t, err, "open session to cancel")
 	if err := writeFixture(ctx, cancelled, samples[:min(len(samples), RequiredSampleRate/2)]); err != nil {
 		_ = cancelled.Close()
 		t.Fatalf("feed cancellation prefix: %v", err)
 	}
-	if err := cancelled.Close(); err != nil {
-		t.Fatalf("cancel and join session: %v", err)
-	}
+	testutil.NoError(t, cancelled.Close(), "cancel and join session")
 	if text, err := cancelled.FinalText(); text != "" || !errors.Is(err, ErrNotDrained) {
 		t.Fatalf("cancelled FinalText() = %q, %v; want no published text", text, err)
 	}
@@ -78,9 +74,7 @@ func TestNativeColdFirstTTSInput(t *testing.T) {
 	}
 
 	pcmBytes, err := os.ReadFile(pcmPath)
-	if err != nil {
-		t.Fatalf("read synthesized TTS fixture: %v", err)
-	}
+	testutil.NoError(t, err, "read synthesized TTS fixture")
 	if len(pcmBytes) == 0 || len(pcmBytes)%2 != 0 {
 		t.Fatalf("PCM fixture must contain a non-empty whole number of s16le samples; got %d bytes", len(pcmBytes))
 	}
@@ -134,9 +128,7 @@ func TestNativeColdFirstTTSInput(t *testing.T) {
 	}
 	assertFixtureTranscript(t, text)
 	closeStarted := time.Now()
-	if err := closeSession(); err != nil {
-		t.Fatalf("close first Apple Speech TTS session: %v", err)
-	}
+	testutil.NoError(t, closeSession(), "close first Apple Speech TTS session")
 	t.Logf("cold first TTS session pid=%d started=%s locale=zh-CN installAssets=false pcm_samples=%d open_ms=%d write_ms=%d drain_ms=%d close_ms=%d total_ms=%d final_utf8_bytes=%d expected_phrase_match=true",
 		os.Getpid(), started.Format(time.RFC3339Nano), len(samples), openDuration.Milliseconds(), writeDuration.Milliseconds(), drainDuration.Milliseconds(), time.Since(closeStarted).Milliseconds(), time.Since(started).Milliseconds(), len(text))
 }
@@ -153,9 +145,7 @@ func TestNativeStreamingPartialAndFinal(t *testing.T) {
 		t.Skip("set MIMAC_SPEECH_LIBRARY and MIMAC_SPEECH_PCM to opt into native integration")
 	}
 	pcmBytes, err := os.ReadFile(pcmPath)
-	if err != nil {
-		t.Fatalf("read synthesized PCM fixture: %v", err)
-	}
+	testutil.NoError(t, err, "read synthesized PCM fixture")
 	if len(pcmBytes) == 0 || len(pcmBytes)%2 != 0 {
 		t.Fatalf("PCM fixture must contain a non-empty whole number of s16le samples; got %d bytes", len(pcmBytes))
 	}
@@ -183,29 +173,21 @@ func TestNativeStreamingPartialAndFinal(t *testing.T) {
 		stable, tentative string
 	}
 	updates := make(chan observedUpdate, 256)
-	if err := sink.SetPartialHandler(func(stable, tentative string) {
+	testutil.NoError(t, sink.SetPartialHandler(func(stable, tentative string) {
 		select {
 		case updates <- observedUpdate{at: time.Now(), stable: stable, tentative: tentative}:
 		default:
 		}
-	}); err != nil {
-		t.Fatalf("subscribe to native partials: %v", err)
-	}
+	}), "subscribe to native partials")
 	writeStarted := time.Now()
-	if err := writeFixture(ctx, sink, samples); err != nil {
-		t.Fatalf("write synthesized PCM fixture: %v", err)
-	}
+	testutil.NoError(t, writeFixture(ctx, sink, samples), "write synthesized PCM fixture")
 	writeDuration := time.Since(writeStarted)
 	drainStarted := time.Now()
-	if err := sink.Drain(ctx); err != nil {
-		t.Fatalf("drain streaming Apple Speech session: %v", err)
-	}
+	testutil.NoError(t, sink.Drain(ctx), "drain streaming Apple Speech session")
 	drainDuration := time.Since(drainStarted)
 	drainCompleted := time.Now()
 	text, err := sink.FinalText()
-	if err != nil {
-		t.Fatalf("read streaming final transcription: %v", err)
-	}
+	testutil.NoError(t, err, "read streaming final transcription")
 	assertFixtureTranscript(t, text)
 	var updateCount, nonemptyCount int
 	var firstAt, lastAt time.Time
@@ -238,24 +220,16 @@ observed:
 func transcribeFixture(t *testing.T, ctx context.Context, cfg Config, samples []int16) string {
 	t.Helper()
 	sink, err := Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("open Apple Speech session: %v", err)
-	}
+	testutil.NoError(t, err, "open Apple Speech session")
 	defer func() {
 		if err := sink.Close(); err != nil {
 			t.Errorf("close Apple Speech session: %v", err)
 		}
 	}()
-	if err := writeFixture(ctx, sink, samples); err != nil {
-		t.Fatalf("write synthesized PCM fixture: %v", err)
-	}
-	if err := sink.Drain(ctx); err != nil {
-		t.Fatalf("drain Apple Speech session: %v", err)
-	}
+	testutil.NoError(t, writeFixture(ctx, sink, samples), "write synthesized PCM fixture")
+	testutil.NoError(t, sink.Drain(ctx), "drain Apple Speech session")
 	text, err := sink.FinalText()
-	if err != nil {
-		t.Fatalf("read final transcription: %v", err)
-	}
+	testutil.NoError(t, err, "read final transcription")
 	if strings.TrimSpace(text) == "" {
 		t.Fatal("Apple Speech returned empty final text")
 	}

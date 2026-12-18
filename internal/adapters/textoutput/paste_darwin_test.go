@@ -11,6 +11,8 @@ import (
 
 	"github.com/ebitengine/purego/cstrings"
 	"github.com/ebitengine/purego/objc"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *testing.T) {
@@ -266,11 +268,12 @@ func TestDirectFinalControlPolicy(t *testing.T) {
 }
 
 func TestPasteAXSetterOutcomeUsesReadback(t *testing.T) {
-	setterError := errors.New("setter reported failure")
+	setterError := axErrorCannotComplete
 	readbackError := errors.New("readback unavailable")
 	for _, tc := range []struct {
-		name      string
-		set, read error
+		name string
+		set  int32
+		read error
 	}{
 		{name: "success and verified"},
 		{name: "reported failure with confirmed insertion", set: setterError},
@@ -279,10 +282,11 @@ func TestPasteAXSetterOutcomeUsesReadback(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sets, reads := 0, 0
-			err := completeSelectedTextWrite(func() error {
+			api := &nativeAPI{setAttributeValue: func(uintptr, uintptr, uintptr) int32 {
 				sets++
 				return tc.set
-			}, func() error {
+			}}
+			err := completeSelectedTextWrite(api, 1, 2, 3, func() error {
 				reads++
 				return tc.read
 			})
@@ -312,9 +316,7 @@ func TestPasteFilePromiseIsNeverReplaced(t *testing.T) {
 	}
 	snapshot := []pasteboardItem{{{kind: "public.utf8-plain-text", data: []byte("user text")}, {kind: promise, data: []byte("metadata")}}}
 	before, err := board.replace(board.changeCount(), snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	posts := 0
 	tx := pasteTransaction{wait: func() {}}
 	err = tx.run(board, "dictation", false, func() error { return nil }, func() error {
@@ -402,9 +404,7 @@ func TestPasteAXReadbackRequiresAChangeAtTheSelection(t *testing.T) {
 				},
 			}
 			verify, err := selectedTextVerification(api, selected, "🎙", expected, func() (uintptr, error) { return element, nil })
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			field = tc.after
 			if err := verify(); (err == nil) != tc.want {
 				t.Fatalf("readback=%v, want confirmation=%t", err, tc.want)

@@ -9,6 +9,7 @@ import (
 	"mimac.local/mimac/internal/adapters/audiooutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 	"reflect"
 	"testing"
 	"time"
@@ -32,15 +33,11 @@ func TestVoiceReportIncludesRuntimeIOWithoutChangingDelivery(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("missing delivery")
 	}
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	runHostTask(t, tasks)
 	waitHostSignal(t, sink.closed)
 	var buffer bytes.Buffer
-	if err := trace.write(&buffer); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, trace.write(&buffer))
 	var report struct {
 		Schema int `json:"schema"`
 		IO     struct {
@@ -54,9 +51,7 @@ func TestVoiceReportIncludesRuntimeIOWithoutChangingDelivery(t *testing.T) {
 			} `json:"entries"`
 		} `json:"io"`
 	}
-	if err := json.Unmarshal(buffer.Bytes(), &report); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(buffer.Bytes(), &report))
 	if report.Schema != 2 || len(report.IO.Entries) == 0 {
 		t.Fatalf("report lacks source/sink timing: schema=%d entries=%d", report.Schema, len(report.IO.Entries))
 	}
@@ -142,9 +137,7 @@ func TestVoiceIOSpansExposeBlockedCalls(t *testing.T) {
 				t.Fatal("in-flight write presented as a known acceptance total")
 			}
 			var report bytes.Buffer
-			if err := trace.write(&report); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, trace.write(&report))
 			if bytes.Contains(report.Bytes(), []byte(`"finished_at"`)) {
 				t.Fatal("unfinished I/O fabricated an end timestamp")
 			}
@@ -225,9 +218,7 @@ func TestVoiceIOTraceExposesBlockedReceiverWaitWithoutChangingResult(t *testing.
 	}
 
 	var inFlightReport bytes.Buffer
-	if err := trace.write(&inFlightReport); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, trace.write(&inFlightReport))
 	if bytes.Contains(inFlightReport.Bytes(), []byte(waitErr.Error())) {
 		t.Fatal("in-flight report retained a receiver error")
 	}
@@ -252,9 +243,7 @@ func TestVoiceIOTraceExposesBlockedReceiverWaitWithoutChangingResult(t *testing.
 	}
 
 	var report bytes.Buffer
-	if err := trace.write(&report); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, trace.write(&report))
 	if !bytes.Contains(report.Bytes(), []byte("receiver.wait")) ||
 		!bytes.Contains(report.Bytes(), []byte(`"result":"error"`)) ||
 		bytes.Contains(report.Bytes(), []byte(waitErr.Error())) {
@@ -305,13 +294,9 @@ func (*voiceIOTestSink) Close() error                { return nil }
 func voiceIOTraceTestToken(t *testing.T, generation uint64) bridge.SessionToken {
 	t.Helper()
 	core, err := bridge.NewCore(bridge.NewAudioBinding())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice("voice-io-trace-test", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{
 		bridge.DeviceConnected(device), bridge.RouteAvailable(true), bridge.ScopeAvailable(true),
 	} {
@@ -320,13 +305,9 @@ func voiceIOTraceTestToken(t *testing.T, generation uint64) bridge.SessionToken 
 		}
 	}
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	effects, err := core.Step(bridge.VoiceBegan(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, effect := range effects {
 		if prepared, ok := effect.(bridge.PrepareSourceEffect); ok {
 			return prepared.Token
@@ -493,18 +474,10 @@ func TestVoiceIOTerminalSpansSurvivePCMBudget(t *testing.T) {
 	resources := trace.traceResources(bridge.SessionToken{}, audiosession.Resources{
 		Source: &voiceIOTestSource{}, Sink: &voiceIOTestSink{},
 	})
-	if err := resources.Source.Stop(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := resources.Sink.Drain(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := resources.Source.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := resources.Sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, resources.Source.Stop(context.Background()))
+	testutil.NoError(t, resources.Sink.Drain(context.Background()))
+	testutil.NoError(t, resources.Source.Close())
+	testutil.NoError(t, resources.Sink.Close())
 	snap := trace.io.snapshot()
 	if snap.Dropped == 0 || len(snap.Entries) > voiceIOTraceLimit {
 		t.Fatal("unbounded PCM history")
@@ -581,17 +554,13 @@ func TestVoiceIOSinkFailureDoesNotClaimZeroAcceptance(t *testing.T) {
 				t.Fatalf("receiver transition lost its distinct accounting: %+v", summary)
 			}
 			var out bytes.Buffer
-			if err := trace.write(&out); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, trace.write(&out))
 			var report struct {
 				IO struct {
 					Entries []map[string]any `json:"entries"`
 				} `json:"io"`
 			}
-			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, json.Unmarshal(out.Bytes(), &report))
 			got, present := report.IO.Entries[0]["samples_known"]
 			if !present || got != c.known {
 				t.Fatalf("acceptance certainty: got %v present=%v want %v", got, present, c.known)
@@ -660,9 +629,7 @@ func TestVoiceIOLifecycleCallsRemainObservable(t *testing.T) {
 				t.Fatal("completion mutated old snapshot")
 			}
 			var out bytes.Buffer
-			if err := trace.write(&out); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, trace.write(&out))
 			if bytes.Contains(out.Bytes(), []byte(wantErr.Error())) {
 				t.Fatal("raw private error was retained")
 			}
@@ -694,19 +661,54 @@ func TestVoiceIOReportNamesItsSharedEntryThreshold(t *testing.T) {
 	call := trace.io.begin(bridge.SessionToken{}, "source.stop", 0)
 	trace.io.end(call, 0, nil)
 	var out bytes.Buffer
-	if err := trace.write(&out); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, trace.write(&out))
 	var report struct {
 		IO struct {
 			Limit     int `json:"limit"`
 			Threshold int `json:"pcm_entry_threshold"`
 		} `json:"io"`
 	}
-	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(out.Bytes(), &report))
 	if report.IO.Limit != 4096 || report.IO.Threshold != 4064 {
 		t.Fatalf("misreported shared budget: %+v", report.IO)
+	}
+}
+
+// The detail budget may suppress a span, never its samples or outcome.
+// Exercise both sides of the PCM reserve and the final lifecycle slot.
+func TestVoiceIODetailBudgetConservesCallsAndSamples(t *testing.T) {
+	const pcmLimit = voiceIOTraceLimit - voiceIOTraceLifecycleReserve
+	token := voiceIOTraceTestToken(t, 83)
+	for _, pcm := range []int{pcmLimit - 1, pcmLimit, pcmLimit + 1, 2*voiceIOTraceLimit + 1} {
+		for _, terminal := range []int{1, voiceIOTraceLifecycleReserve - 1, voiceIOTraceLifecycleReserve, voiceIOTraceLifecycleReserve + 1} {
+			var trace voiceIOTrace
+			for i := range pcm {
+				if i%2 == 0 {
+					trace.end(trace.begin(token, "source.read", 3), 3, nil)
+				} else {
+					trace.end(trace.begin(token, "sink.try_write", 2), 2, nil)
+				}
+			}
+			for range terminal {
+				trace.end(trace.begin(token, "sink.drain", 0), 0, context.DeadlineExceeded)
+			}
+			snapshot := trace.snapshot()
+			s := snapshot.Sessions[0]
+			keptPCM := min(pcm, pcmLimit)
+			kept := min(voiceIOTraceLimit, keptPCM+terminal)
+			total := uint64(pcm + terminal)
+			if len(snapshot.Entries) != kept || s.DetailSpansRecorded != uint64(kept) ||
+				s.DetailSpansDropped != total-uint64(kept) || snapshot.Dropped != s.DetailSpansDropped ||
+				s.CallsStarted != total || s.CallsCompleted != total || s.CallsInFlight != 0 ||
+				s.SourceReadSamples != int64((pcm+1)/2*3) || s.SinkAcceptedSamples != int64(pcm/2*2) ||
+				s.SinkDrain.Deadline != uint64(terminal) || s.ErrorCalls != uint64(terminal) {
+				t.Fatalf("pcm=%d terminal=%d recorded=%d summary=%+v", pcm, terminal, len(snapshot.Entries), s)
+			}
+			for _, entry := range snapshot.Entries[keptPCM:] {
+				if entry.Operation != "sink.drain" || entry.Result != "deadline" {
+					t.Fatalf("missing terminal boundary: %+v", entry)
+				}
+			}
+		}
 	}
 }

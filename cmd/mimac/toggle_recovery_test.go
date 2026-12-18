@@ -4,18 +4,15 @@ import (
 	"errors"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 	"reflect"
 	"testing"
 )
 
 func TestToggleRecoveryWarningSurvivesRemoteStop(t *testing.T) {
 	d := newDeviceCoordinator()
-	if err := d.step(bridge.OutputFailed(1, "RightOption")); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.step(bridge.OutputRecovered(1)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.OutputFailed(1, "RightOption")))
+	testutil.NoError(t, d.step(bridge.OutputRecovered(1)))
 	s := &shell{coordinator: d}
 	label, tone := s.remoteStatus()
 	if label != "请确认语音工具已结束" || tone != toneWarning {
@@ -26,12 +23,8 @@ func TestToggleRecoveryWarningSurvivesRemoteStop(t *testing.T) {
 func uncertainToggleShell(t *testing.T) *shell {
 	t.Helper()
 	d := newDeviceCoordinator()
-	if err := d.step(bridge.OutputFailed(1, "RightOption")); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.step(bridge.OutputRecovered(1)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.OutputFailed(1, "RightOption")))
+	testutil.NoError(t, d.step(bridge.OutputRecovered(1)))
 	return &shell{coordinator: d}
 }
 
@@ -72,40 +65,26 @@ func TestToggleRecoveryRejectsChangedState(t *testing.T) {
 		{"new core", func(s *shell) { s.coordinator.core = uncertainToggleShell(t).coordinator.core }},
 		{"new coordinator", func(s *shell) { s.coordinator = uncertainToggleShell(t).coordinator }},
 		{"new event", func(s *shell) {
-			if err := s.coordinator.step(bridge.ScopeAvailable(false)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.step(bridge.ScopeAvailable(false)))
 		}},
 		{"new uncertainty", func(s *shell) {
-			if err := s.coordinator.step(bridge.OutputFailed(2, "RightCommand")); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.coordinator.step(bridge.OutputRecovered(2)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.step(bridge.OutputFailed(2, "RightCommand")))
+			testutil.NoError(t, s.coordinator.step(bridge.OutputRecovered(2)))
 		}},
 		{"output failure", func(s *shell) {
-			if err := s.coordinator.step(bridge.OutputFailed(2)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.step(bridge.OutputFailed(2)))
 		}},
 		{"native held", func(s *shell) { s.coordinator.sink = &heldCoordinatorTestSink{held: []bridge.Key{"RightCommand"}} }},
 		{"remote enabled", func(s *shell) {
 			var err error
 			s.plugins, err = remoteTestPluginRuntime(func() error { return nil })
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 		}},
 		{"pressed button", func(s *shell) {
 			d, _ := bridge.NewDevice("test", 1)
 			p, _ := bridge.NewPressToken(d, "button", 1)
-			if err := s.coordinator.step(bridge.DeviceConnected(d)); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.coordinator.step(bridge.ObservedBegan(p)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.step(bridge.DeviceConnected(d)))
+			testutil.NoError(t, s.coordinator.step(bridge.ObservedBegan(p)))
 		}},
 	}
 	for _, tt := range cases {
@@ -130,20 +109,14 @@ func TestToggleRecoveryRestartsOnlyOnNextPhysicalPress(t *testing.T) {
 	press := voiceAudioTestPress(t, device, 1)
 	acceptVoiceAudioEdge(t, d, device, press, devices.EdgeDown)
 	token := d.core.Snapshot().Session.Token
-	if err := d.step(bridge.SourcePrepared(token, "fake-source")); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.step(bridge.SourceFailed(token)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.SourcePrepared(token, "fake-source")))
+	testutil.NoError(t, d.step(bridge.SourceFailed(token)))
 	s := &shell{coordinator: d}
 	if _, ok := s.captureToggleRecovery(); ok {
 		t.Fatal("unreleased button offered confirmation")
 	}
 	acceptVoiceAudioEdge(t, d, device, press, devices.EdgeUp)
-	if err := d.disconnect(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.disconnect())
 	if !s.toggleRecoveryNeeded() {
 		t.Fatal("disconnect cleared uncertain target")
 	}
@@ -162,9 +135,7 @@ func TestToggleRecoveryRestartsOnlyOnNextPhysicalPress(t *testing.T) {
 		t.Fatalf("unexpected taps after confirmation: %d", got)
 	}
 	device2, _ := bridge.NewDevice(device.ID(), device.Generation()+1)
-	if err := d.step(bridge.DeviceConnected(device2)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.DeviceConnected(device2)))
 	press2 := voiceAudioTestPress(t, device2, 1)
 	acceptVoiceAudioEdge(t, d, device2, press2, devices.EdgeDown)
 	if !d.core.Snapshot().HasSession || len(voiceAudioTargetTaps(d.sink.(*routedEffectsKeySink))) != 2 {
@@ -196,15 +167,9 @@ func TestToggleRecoveryAfterPartialNonAudioTap(t *testing.T) {
 	if _, ok := s.captureToggleRecovery(); ok {
 		t.Fatal("output failure not yet released")
 	}
-	if err := d.step(bridge.OrdinaryEnded(press)); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.step(bridge.OutputRecovered(d.core.Snapshot().OutputFailureID)); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.disconnect(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.OrdinaryEnded(press)))
+	testutil.NoError(t, d.step(bridge.OutputRecovered(d.core.Snapshot().OutputFailureID)))
+	testutil.NoError(t, d.disconnect())
 	receipt, ok := s.captureToggleRecovery()
 	if !ok {
 		t.Fatal("non-PCM action cannot be manually recovered")
@@ -222,13 +187,30 @@ func TestToggleRecoveryUsesExistingRemoteAction(t *testing.T) {
 	}
 	var err error
 	s.plugins, err = remoteTestPluginRuntime(func() error { return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if s.remoteButtonLabel() != "停用遥控器" || s.remoteButtonDisabled() {
 		t.Fatal("uncertainty blocked the existing cleanup action")
 	}
 	if got := s.remoteLabel(); got != "请先停用遥控器并结束语音" {
 		t.Fatalf("missing next step: %q", got)
+	}
+}
+
+func TestToggleRecoveryRepeatedCancelCannotAcknowledge(t *testing.T) {
+	opts := toggleRecoveryMessage(nil)
+	for count := 1; count <= 16; count++ {
+		s := uncertainToggleShell(t)
+		start := s.coordinator.steps
+		for i := 0; i < count; i++ {
+			receipt, ok := s.captureToggleRecovery()
+			if !ok || s.confirmToggleRecovery(receipt, opts.CancelButton == 1) ||
+				!s.toggleRecoveryNeeded() || s.coordinator.steps != start {
+				t.Fatalf("cancel %d/%d changed the uncertain shortcut", i+1, count)
+			}
+		}
+		receipt, ok := s.captureToggleRecovery()
+		if !ok || !s.confirmToggleRecovery(receipt, true) || s.confirmToggleRecovery(receipt, true) {
+			t.Fatal("explicit recovery must complete exactly once", count)
+		}
 	}
 }

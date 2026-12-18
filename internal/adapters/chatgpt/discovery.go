@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"mimac.local/mimac/internal/adapters/keyoutput"
@@ -34,6 +33,12 @@ const (
 	keybindingsSource    = "keybindings.json#allowlisted-command-rows; verified running application environment"
 )
 
+// LocateApplication finds the ChatGPT/Codex bundle without reading its user
+// keybindings or starting the application.
+func LocateApplication(ctx context.Context, locator voicetools.Locator) (voicetools.Bundle, voicetools.State, error) {
+	return locator.LocateApplication(ctx, locator.ApplicationDirs, bundleIdentifier, "ChatGPT.app", "Codex.app")
+}
+
 // Discover reads only allowlisted command rows from keybindings.json. It never
 // invokes ChatGPT IPC or reads adjacent configuration fields.
 func Discover(ctx context.Context, locator voicetools.Locator) voicetools.Snapshot {
@@ -43,39 +48,13 @@ func Discover(ctx context.Context, locator voicetools.Locator) voicetools.Snapsh
 type configHomeResolver func(context.Context, string) (string, voicetools.State, error)
 
 func discover(ctx context.Context, locator voicetools.Locator, resolveHome configHomeResolver) voicetools.Snapshot {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	result := voicetools.Snapshot{State: voicetools.ReadError, Source: "discovery"}
-	if err := ctx.Err(); err != nil {
-		result.Source = "cancelled"
+	ctx, result, bundle, ready := locator.BeginApplicationDiscovery(
+		ctx, "macOS bundle metadata is required", LocateApplication,
+		"ChatGPT bundle metadata could not be read", "ChatGPT app bundle identity",
+	)
+	if !ready {
 		return result
 	}
-	if runtime.GOOS != "darwin" {
-		result.State = voicetools.Unsupported
-		result.Source = "macOS bundle metadata is required"
-		return result
-	}
-	if locator.Home == "" {
-		result.Source = "home directory unavailable"
-		return result
-	}
-
-	bundle, state, err := LocateApplication(ctx, locator)
-	if err != nil {
-		result.State = state
-		result.AppPath = bundle.Path
-		result.Source = "ChatGPT bundle metadata could not be read"
-		return result
-	}
-	if state != voicetools.Ready {
-		result.State = state
-		result.AppPath = bundle.Path
-		result.Source = "ChatGPT app bundle identity"
-		return result
-	}
-	result.AppPath = bundle.Path
-	result.Version = formatBundleVersion(bundle.Version, bundle.Build)
 
 	codexHome, state, err := resolveHome(ctx, bundle.Path)
 	if err != nil || state != voicetools.Ready {
@@ -136,10 +115,6 @@ func discover(ctx context.Context, locator voicetools.Locator, resolveHome confi
 		result.Source = "defaults:verified composer.startVoiceMode platform default; " + keybindingsSource
 	}
 	return result
-}
-
-func appCandidatePaths(locator voicetools.Locator) []string {
-	return voicetools.ApplicationCandidates(locator.ApplicationDirs, "ChatGPT.app", "Codex.app")
 }
 
 func parseKeybindings(data []byte) ([]voicetools.Action, voicetools.State, bool) {
@@ -245,11 +220,4 @@ func normalizeCandidate(raw string) voicetools.Candidate {
 	}
 	candidate.Shortcut = shortcut
 	return candidate
-}
-
-func formatBundleVersion(version, build string) string {
-	if build == "" || build == version {
-		return version
-	}
-	return version + " (" + build + ")"
 }

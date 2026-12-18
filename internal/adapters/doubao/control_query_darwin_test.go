@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 type fakeControlSettingsCFObject struct {
@@ -247,9 +249,7 @@ func TestDarwinControlSettingsNativeQueryUsesCorrelatedObserverAndReleasesRefs(t
 	activateControlSettingsTestSession(t, session)
 
 	subscription, err := subscribeControlSettingsWithAPI(fake.api, session)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	nativeSub := subscription.(*darwinControlSettingsSubscription)
 	if fake.addCenter != fake.center || fake.addObserver != nativeSub.observer || fake.addCallback == 0 ||
 		fake.objectText(fake.addName) != voiceStateResponseNotificationName || fake.objectText(fake.addObjectRef) != controlSettingsTestID1 ||
@@ -257,9 +257,7 @@ func TestDarwinControlSettingsNativeQueryUsesCorrelatedObserverAndReleasesRefs(t
 		t.Fatalf("observer registration = %#v, does not match the exact correlated response", fake)
 	}
 
-	if err := (darwinControlSettingsTransport{}).postRequest(session); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, (darwinControlSettingsTransport{}).postRequest(session))
 	if fake.postCenter != fake.center || fake.objectText(fake.postName) != voiceStateRequestNotificationName ||
 		fake.objectText(fake.postObject) != controlSettingsTestID1 || fake.postUserInfo != 0 || fake.postDeliver != 1 {
 		t.Fatalf("request post = %#v, want UUID object, nil userInfo, deliverImmediately=true", fake)
@@ -347,9 +345,7 @@ func TestDarwinControlSettingsTeardownWaitsForCallbackCFDataRelease(t *testing.T
 	}
 	activateControlSettingsTestSession(t, session)
 	subscription, err := subscribeControlSettingsWithAPI(fake.api, session)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	nativeSub := subscription.(*darwinControlSettingsSubscription)
 
 	enteredDataRead := make(chan struct{})
@@ -437,9 +433,7 @@ func TestDarwinControlSettingsCanceledSessionDoesNotPost(t *testing.T) {
 	session := &controlSettingsQuerySession{ctx: ctx, requestID: controlSettingsTestID1, result: make(chan controlSettingsResult, 1), accepting: true}
 	activateControlSettingsTestSession(t, session)
 	sub, err := subscribeControlSettingsWithAPI(fake.api, session)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer func() {
 		deactivateControlSettingsSession(session)
 		sub.removeObserver()

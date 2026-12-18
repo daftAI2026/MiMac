@@ -10,7 +10,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"path/filepath"
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/platform/dotscope"
@@ -261,31 +260,10 @@ func saveHostPreferences(path string, value hostPreferences) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	return writeAtomicFile(path, ".preferences-*", func(f *os.File) error {
+		_, err := f.Write(append(data, '\n'))
 		return err
-	}
-	f, err := os.CreateTemp(dir, ".preferences-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if err := f.Chmod(0600); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.Write(append(data, '\n')); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	})
 }
 
 func validAppearance(source mygo.ThemeSource) bool {

@@ -5,7 +5,8 @@ flowchart LR
     ui["MyGo 工作区、统一设置窗口与菜单栏托盘"]
     plugins["pluginrt 固定清单生命周期\n串行调用；不另建事件循环"]
     core["bridge.Core 唯一设备动作与语音会话状态"]
-    hid["Xiaomi HID 适配器"]
+    hid["Xiaomi HID 适配器<br/>按静态 Profile 编译按键表"]
+    hid --> lease["每次租约复核活动设备与映射<br/>只恢复仍属本租约的来源，冲突时不写入"]
     keys["系统按键输出适配器"]
     audio["音频会话与路由适配器"]
     routeFactory["工具注册的 audioRouteFactory 能力"]
@@ -13,7 +14,7 @@ flowchart LR
     sourceRecovery["source 故障按实际音频会话限次恢复\nCore 空闲且无按键时 retire / close / 重建音频 owner\n仅成功 SourceDrained 后重新开放一次；权限/状态拒绝不自动重试\n不重启 HID、不补发按键"]
     tools["语音工具发现与动作快照"]
     settlement["dictation.MiddleLayerSession
-按 SessionToken 汇聚文本、投影字幕、结算一次"]
+按 SessionToken 汇聚文本、投影字幕、结算一次<br/>取消阻止迟到恢复和发布"]
     text["共享 textoutput：复核窗口、字段及选区<br/>AX 替换、完整 Unicode 事件或受控粘贴单次写入"]
     history["按 token 更新听写记录"]
     prefs["voice_presentation 持久偏好"]

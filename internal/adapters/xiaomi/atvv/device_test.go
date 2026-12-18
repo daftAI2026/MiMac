@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 type fakeDeviceTransport struct {
@@ -85,27 +87,21 @@ func newFakeDeviceOwner(t *testing.T, generation uint64, transport *fakeDeviceTr
 		transport.handler = handler
 		return transport, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return owner
 }
 
 func emitTestCapabilities(t *testing.T, transport *fakeDeviceTransport) []byte {
 	t.Helper()
 	capabilities := []byte{0x0B, 0x01, 0x00, 0xA5, 0x5A, 0x00, 0x78, 0xCC}
-	if err := transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: capabilities}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: capabilities}))
 	return capabilities
 }
 
 func newDeviceSession(t *testing.T, owner *DeviceOwner, key StreamKey) *SessionSource {
 	t.Helper()
 	session, err := owner.NewSource(context.Background(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return session
 }
 
@@ -136,12 +132,8 @@ func TestDeviceOwnerWaitsForAndCachesActualCapabilities(t *testing.T) {
 	}
 
 	session := newDeviceSession(t, owner, StreamKey{Generation: 11, Session: 2})
-	if err := transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x04, 0x03, 0x02, 0x09}}); err != nil {
-		t.Fatalf("AUDIO_START after cached CAPS: %v", err)
-	}
-	if err := session.Close(); err != nil {
-		t.Fatalf("close armed but inactive session: %v", err)
-	}
+	testutil.NoError(t, transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x04, 0x03, 0x02, 0x09}}), "AUDIO_START after cached CAPS")
+	testutil.NoError(t, session.Close(), "close armed but inactive session")
 }
 
 func TestDeviceOwnerDoesNotAdoptAnUnleasedStartIntoTheNextSession(t *testing.T) {
@@ -150,25 +142,19 @@ func TestDeviceOwnerDoesNotAdoptAnUnleasedStartIntoTheNextSession(t *testing.T) 
 	t.Cleanup(func() { _ = owner.Close() })
 	emitTestCapabilities(t, transport)
 
-	if err := transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x04, 0x03, 0x02, 0x17}}); err != nil {
-		t.Fatalf("unleased AUDIO_START: %v", err)
-	}
+	testutil.NoError(t, transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x04, 0x03, 0x02, 0x17}}), "unleased AUDIO_START")
 	if _, err := owner.NewSource(context.Background(), StreamKey{Generation: 12, Session: 1}); !errors.Is(err, ErrDeviceOrphanStreamActive) {
 		t.Fatalf("NewSource during an unleased stream = %v, want ErrDeviceOrphanStreamActive", err)
 	}
 
-	if err := transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x00}}); err != nil {
-		t.Fatalf("unleased AUDIO_STOP: %v", err)
-	}
+	testutil.NoError(t, transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x00}}), "unleased AUDIO_STOP")
 	session := newDeviceSession(t, owner, StreamKey{Generation: 12, Session: 2})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
 	defer cancel()
 	if _, err := session.Ready(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("next session Ready without its own AUDIO_START = %v, want deadline", err)
 	}
-	if err := session.Close(); err != nil {
-		t.Fatalf("close session that never started: %v", err)
-	}
+	testutil.NoError(t, session.Close(), "close session that never started")
 }
 
 func TestDeviceOwnerReusesTransportAndClosesOnlyAtDeviceBoundary(t *testing.T) {
@@ -178,38 +164,26 @@ func TestDeviceOwnerReusesTransportAndClosesOnlyAtDeviceBoundary(t *testing.T) {
 	emitTestCapabilities(t, transport)
 
 	first := newDeviceSession(t, owner, StreamKey{Generation: 3, Session: 1})
-	if err := first.Close(); err != nil {
-		t.Fatalf("close first session: %v", err)
-	}
+	testutil.NoError(t, first.Close(), "close first session")
 	if stops, closes := transport.snapshot(); len(stops) != 0 || closes != 0 {
 		t.Fatalf("inactive session close caused stops=%v transport closes=%d, want no device action", stops, closes)
 	}
 
 	second := newDeviceSession(t, owner, StreamKey{Generation: 3, Session: 2})
-	if err := transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x04, 0x03, 0x02, 0x07}}); err != nil {
-		t.Fatalf("forward AUDIO_START: %v", err)
-	}
-	if err := transport.emit(NativeEvent{Kind: NativeEventAudioValue, Bytes: []byte{0x70}}); err != nil {
-		t.Fatalf("forward audio packet: %v", err)
-	}
+	testutil.NoError(t, transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x04, 0x03, 0x02, 0x07}}), "forward AUDIO_START")
+	testutil.NoError(t, transport.emit(NativeEvent{Kind: NativeEventAudioValue, Bytes: []byte{0x70}}), "forward audio packet")
 	pcm := make([]int16, 2)
 	if n, err := second.Read(context.Background(), pcm); err != nil || n != 2 || pcm[0] != 11 || pcm[1] != 13 {
 		t.Fatalf("read forwarded audio = (%d, %v, %v), want (2, nil, [11 13])", n, err, pcm)
 	}
-	if err := second.Close(); err != nil {
-		t.Fatalf("close active session: %v", err)
-	}
+	testutil.NoError(t, second.Close(), "close active session")
 	if stops, closes := transport.snapshot(); len(stops) != 1 || stops[0] != 7 || closes != 0 {
 		t.Fatalf("active session close caused stops=%v transport closes=%d, want one MIC_CLOSE for stream 7 and no device close", stops, closes)
 	}
 
 	third := newDeviceSession(t, owner, StreamKey{Generation: 3, Session: 3})
-	if err := third.Close(); err != nil {
-		t.Fatalf("close third session: %v", err)
-	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("close device owner: %v", err)
-	}
+	testutil.NoError(t, third.Close(), "close third session")
+	testutil.NoError(t, owner.Close(), "close device owner")
 	if _, closes := transport.snapshot(); closes != 1 {
 		t.Fatalf("device Close calls=%d, want exactly 1", closes)
 	}
@@ -233,14 +207,10 @@ func TestSessionSourceStopTimeoutBeforeStartDoesNotLeakOwnerLease(t *testing.T) 
 	if stops, _ := transport.snapshot(); len(stops) != 0 {
 		t.Fatalf("armed Stop sent MIC_CLOSE without AUDIO_START: %v", stops)
 	}
-	if err := first.Close(); err != nil {
-		t.Fatalf("close timed-out inactive session: %v", err)
-	}
+	testutil.NoError(t, first.Close(), "close timed-out inactive session")
 
 	second := newDeviceSession(t, owner, StreamKey{Generation: 18, Session: 2})
-	if err := second.Close(); err != nil {
-		t.Fatalf("new session could not use released owner lease: %v", err)
-	}
+	testutil.NoError(t, second.Close(), "new session could not use released owner lease")
 	if stops, _ := transport.snapshot(); len(stops) != 0 {
 		t.Fatalf("inactive session cleanup sent unexpected MIC_CLOSE: %v", stops)
 	}
@@ -260,16 +230,12 @@ func TestDeviceOwnerRejectsConcurrentAndStaleSessionLeases(t *testing.T) {
 	if _, err := owner.NewSource(context.Background(), StreamKey{Generation: 20, Session: 5}); !errors.Is(err, ErrStaleSession) {
 		t.Fatalf("wrong generation error = %v, want ErrStaleSession", err)
 	}
-	if err := first.Close(); err != nil {
-		t.Fatalf("close first lease: %v", err)
-	}
+	testutil.NoError(t, first.Close(), "close first lease")
 	second := newDeviceSession(t, owner, StreamKey{Generation: 21, Session: 5})
 	if err := firstProxy.RequestStop(context.Background(), 1); !errors.Is(err, ErrSessionLeaseDetached) {
 		t.Fatalf("stale first proxy request error = %v, want ErrSessionLeaseDetached", err)
 	}
-	if err := second.Close(); err != nil {
-		t.Fatalf("close second lease: %v", err)
-	}
+	testutil.NoError(t, second.Close(), "close second lease")
 }
 
 func TestDeviceOwnerKeepsLeaseWhenStopFailsAndRetriesDeviceClose(t *testing.T) {
@@ -279,18 +245,14 @@ func TestDeviceOwnerKeepsLeaseWhenStopFailsAndRetriesDeviceClose(t *testing.T) {
 	owner := newFakeDeviceOwner(t, 31, transport)
 	emitTestCapabilities(t, transport)
 	session := newDeviceSession(t, owner, StreamKey{Generation: 31, Session: 1})
-	if err := transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x04, 0x03, 0x02, 0x09}}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x04, 0x03, 0x02, 0x09}}))
 	if err := session.Close(); !errors.Is(err, stopErr) || !errors.Is(err, closeErr) {
 		t.Fatalf("session Close error = %v, want retained stop and device-close failures", err)
 	}
 	if _, err := owner.NewSource(context.Background(), StreamKey{Generation: 31, Session: 2}); !errors.Is(err, ErrDeviceOwnerClosing) {
 		t.Fatalf("new lease after failed device teardown = %v, want ErrDeviceOwnerClosing", err)
 	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("retry device Close: %v", err)
-	}
+	testutil.NoError(t, owner.Close(), "retry device Close")
 	if _, closes := transport.snapshot(); closes != 2 {
 		t.Fatalf("native close calls=%d, want 2 attempts", closes)
 	}
@@ -333,9 +295,7 @@ func TestSessionSourceReadyAndErrReflectTerminalNativeFailure(t *testing.T) {
 		t.Cleanup(func() { _ = owner.Close() })
 		emitTestCapabilities(t, transport)
 		session := newDeviceSession(t, owner, StreamKey{Generation: 52, Session: 1})
-		if err := transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x04, 0x03, 0x02, 0x21}}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x04, 0x03, 0x02, 0x21}}))
 		if rate, err := session.Ready(context.Background()); err != nil || rate != 16000 {
 			t.Fatalf("Ready before Read = (%d, %v), want (16000, nil)", rate, err)
 		}
@@ -372,18 +332,12 @@ func TestSessionSourceCloseTearsDownAndRetriesTerminalFault(t *testing.T) {
 	if _, err := owner.NewSource(context.Background(), StreamKey{Generation: 71, Session: 2}); !errors.Is(err, ErrDeviceOwnerClosing) {
 		t.Fatalf("new lease after failed fault cleanup = %v, want closing owner", err)
 	}
-	if err := session.Close(); err != nil {
-		t.Fatalf("retry faulted session Close: %v", err)
-	}
-	if err := session.Close(); err != nil {
-		t.Fatalf("idempotent session Close after teardown: %v", err)
-	}
+	testutil.NoError(t, session.Close(), "retry faulted session Close")
+	testutil.NoError(t, session.Close(), "idempotent session Close after teardown")
 	if _, closes := transport.snapshot(); closes != 2 {
 		t.Fatalf("native close calls=%d, want failed attempt plus retry", closes)
 	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("idempotent owner Close after fault teardown: %v", err)
-	}
+	testutil.NoError(t, owner.Close(), "idempotent owner Close after fault teardown")
 }
 
 func TestSessionSourceCloseTearsDownWhenStopAckHasNoAudioStop(t *testing.T) {
@@ -391,13 +345,9 @@ func TestSessionSourceCloseTearsDownWhenStopAckHasNoAudioStop(t *testing.T) {
 	owner := newFakeDeviceOwner(t, 72, transport)
 	emitTestCapabilities(t, transport)
 	session := newDeviceSession(t, owner, StreamKey{Generation: 72, Session: 1})
-	if err := transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x04, 0x03, 0x02, 0x27}}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, transport.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0x04, 0x03, 0x02, 0x27}}))
 
-	if err := session.Close(); err != nil {
-		t.Fatalf("Close after bounded wait and native teardown: %v", err)
-	}
+	testutil.NoError(t, session.Close(), "Close after bounded wait and native teardown")
 	stops, closes := transport.snapshot()
 	if len(stops) != 1 || stops[0] != 0x27 || closes != 1 {
 		t.Fatalf("stop IDs=%v native closes=%d, want one close request and connection teardown", stops, closes)
@@ -417,9 +367,7 @@ func TestNewDeviceOwnerRetainsPartialTransportForCleanup(t *testing.T) {
 	if !errors.Is(err, factoryErr) || owner == nil {
 		t.Fatalf("NewDeviceOwner(partial factory result) = (%v, %v), want owner plus factory error", owner, err)
 	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("close retained partial transport: %v", err)
-	}
+	testutil.NoError(t, owner.Close(), "close retained partial transport")
 	if _, closes := transport.snapshot(); closes != 1 {
 		t.Fatalf("partial transport close calls=%d, want 1", closes)
 	}
@@ -455,12 +403,8 @@ func TestDeviceOwnerCallbackAndSessionCloseAreMutuallyExclusive(t *testing.T) {
 	case <-time.After(10 * time.Millisecond):
 	}
 	session.source.mu.Unlock()
-	if err := <-eventDone; err != nil {
-		t.Fatalf("in-flight AUDIO_START callback: %v", err)
-	}
-	if err := <-closeDone; err != nil {
-		t.Fatalf("session Close after callback drain: %v", err)
-	}
+	testutil.NoError(t, <-eventDone, "in-flight AUDIO_START callback")
+	testutil.NoError(t, <-closeDone, "session Close after callback drain")
 	stops, _ := transport.snapshot()
 	if len(stops) != 1 {
 		t.Fatalf("close did not stop callback-observed stream: stop IDs=%v", stops)
@@ -493,9 +437,7 @@ func TestReservedSourceReceivesStreamBeforeNotificationReadiness(t *testing.T) {
 		tr.handler = h
 		return tr, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = owner.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -519,9 +461,7 @@ func TestReservedSourceReceivesStreamBeforeNotificationReadiness(t *testing.T) {
 		{Kind: NativeEventAudioValue, Bytes: []byte{0x00}},
 		{Kind: NativeEventControlValue, Bytes: []byte{0x00}},
 	} {
-		if err := tr.emit(event); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, tr.emit(event))
 	}
 	emitTestCapabilities(t, tr.fakeDeviceTransport)
 	select {
@@ -539,9 +479,7 @@ func TestReservedSourceReceivesStreamBeforeNotificationReadiness(t *testing.T) {
 	if err != nil || n != 4 || buf[0] != 11 || buf[1] != 13 || buf[2] != 14 || buf[3] != 15 {
 		t.Fatalf("early prefix n=%d pcm=%v err=%v", n, buf, err)
 	}
-	if err := res.src.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, res.src.Close())
 }
 
 func TestCanceledReservationQuarantinesOnlyItsUnfinishedStream(t *testing.T) {
@@ -550,9 +488,7 @@ func TestCanceledReservationQuarantinesOnlyItsUnfinishedStream(t *testing.T) {
 		tr.handler = h
 		return tr, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = owner.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -567,9 +503,7 @@ func TestCanceledReservationQuarantinesOnlyItsUnfinishedStream(t *testing.T) {
 	}
 	emit := func(kind NativeEventKind, data ...byte) {
 		t.Helper()
-		if err := tr.emit(NativeEvent{Kind: kind, Bytes: data}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, tr.emit(NativeEvent{Kind: kind, Bytes: data}))
 	}
 	emit(NativeEventControlValue, 0x04, 0x03, 0x02, 1)
 	emit(NativeEventAudioValue, 0x77)
@@ -617,9 +551,7 @@ func TestCanceledReservationQuarantinesOnlyItsUnfinishedStream(t *testing.T) {
 	if n != 2 || err != nil || buf[0] != 11 || buf[1] != 13 {
 		t.Fatalf("next stream n=%d pcm=%v err=%v", n, buf, err)
 	}
-	if err := res.src.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, res.src.Close())
 	if stops, closes := tr.snapshot(); len(stops) != 0 || closes != 0 {
 		t.Fatalf("unnecessary reconnect or stop: %v, %d", stops, closes)
 	}
@@ -647,16 +579,12 @@ func TestPreparedSourceSeparatesBackToBackWireStreams(t *testing.T) {
 			prepare := func(seq uint64) *SessionSource {
 				t.Helper()
 				src, err := owner.PrepareSource(ctx, StreamKey{Generation: 3, Session: seq})
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				return src
 			}
 			emit := func(kind NativeEventKind, data ...byte) {
 				t.Helper()
-				if err := tr.emit(NativeEvent{Kind: kind, Bytes: data}); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, tr.emit(NativeEvent{Kind: kind, Bytes: data}))
 			}
 			compare := func(source *SessionSource, want int16) {
 				t.Helper()
@@ -672,9 +600,7 @@ func TestPreparedSourceSeparatesBackToBackWireStreams(t *testing.T) {
 			emit(NativeEventControlValue, 0x00)
 			if tt.firstClosed {
 				compare(first, 11)
-				if err := first.Close(); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, first.Close())
 			}
 			emit(NativeEventControlValue, 0x04, 0x03, 0x02, 0x03)
 			emit(NativeEventAudioValue, 0xf0)
@@ -683,9 +609,7 @@ func TestPreparedSourceSeparatesBackToBackWireStreams(t *testing.T) {
 			}
 			if !tt.firstClosed {
 				compare(first, 11)
-				if err := first.Close(); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, first.Close())
 			}
 			next := prepare(2)
 			if tt.secondReleased {
@@ -698,9 +622,7 @@ func TestPreparedSourceSeparatesBackToBackWireStreams(t *testing.T) {
 			} else {
 				compare(next, -11)
 			}
-			if err := next.Close(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, next.Close())
 			if stops, closes := tr.snapshot(); len(stops) != 0 || closes != 0 {
 				t.Fatalf("unexpected device stop / reopen: %v %d", stops, closes)
 			}
@@ -718,14 +640,10 @@ func TestWithdrawnPressCannotDonatePCMToNextClaim(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			src, err := d.PrepareSource(ctx, StreamKey{Generation: 1, Session: 1})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			emit := func(kind NativeEventKind, data ...byte) {
 				t.Helper()
-				if err := tr.emit(NativeEvent{Kind: kind, Bytes: data}); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, tr.emit(NativeEvent{Kind: kind, Bytes: data}))
 			}
 			if when == "before delayed stream" {
 				d.DiscardUnclaimedPress()
@@ -750,9 +668,7 @@ func TestWithdrawnPressCannotDonatePCMToNextClaim(t *testing.T) {
 			if err != nil || n != 2 || samples[0] != 11 || samples[1] != 13 {
 				t.Fatalf("got %v n=%d err=%v", samples, n, err)
 			}
-			if err := src.Close(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, src.Close())
 			if stops, closes := tr.snapshot(); len(stops) != 0 || closes != 0 {
 				t.Fatalf("unexpected device stop / reopen: %v %d", stops, closes)
 			}
@@ -763,9 +679,7 @@ func TestWithdrawnPressCannotDonatePCMToNextClaim(t *testing.T) {
 func TestConsecutiveWireStartsBeforeSubscriptionReady(t *testing.T) {
 	tr := &gatedReadyTransport{&fakeDeviceTransport{}, make(chan struct{}, 2), make(chan struct{})}
 	d, err := NewDeviceOwner(1, func(h NativeEventHandler) (DeviceTransport, error) { tr.handler = h; return tr, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -786,9 +700,7 @@ func TestConsecutiveWireStartsBeforeSubscriptionReady(t *testing.T) {
 	emitTestCapabilities(t, tr.fakeDeviceTransport)
 	emit := func(kind NativeEventKind, body ...byte) {
 		t.Helper()
-		if err := tr.emit(NativeEvent{Kind: kind, Bytes: body}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, tr.emit(NativeEvent{Kind: kind, Bytes: body}))
 	}
 	emit(NativeEventControlValue, 0x04, 0x03, 0x02, 1)
 	emit(NativeEventAudioValue, 0x70)
@@ -804,20 +716,14 @@ func TestConsecutiveWireStartsBeforeSubscriptionReady(t *testing.T) {
 	if n, err := first.source.Read(ctx, buf); err != nil || n != 2 || buf[0] != 11 {
 		t.Fatalf("first n=%d pcm=%v err=%v", n, buf, err)
 	}
-	if err := first.source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, first.source.Close())
 	next, err := d.PrepareSource(ctx, StreamKey{Generation: 1, Session: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	emit(NativeEventControlValue, 0)
 	if n, err := next.Read(ctx, buf); err != nil || n != 2 || buf[0] != -11 {
 		t.Fatalf("second n=%d pcm=%v err=%v", n, buf, err)
 	}
-	if err := next.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, next.Close())
 }
 
 func TestFirstLiveReservationReceivesCallbacksDuringOpen(t *testing.T) {
@@ -834,28 +740,20 @@ func TestFirstLiveReservationReceivesCallbacksDuringOpen(t *testing.T) {
 		}
 		return tr, nil
 	}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	emitTestCapabilities(t, tr)
 	src, err := d.PrepareSource(ctx, StreamKey{Generation: 1, Session: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	src.ClaimPreparedPress()
-	if err := tr.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0}}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, tr.emit(NativeEvent{Kind: NativeEventControlValue, Bytes: []byte{0}}))
 	buf := make([]int16, 4)
 	if n, err := src.Read(ctx, buf); err != nil || n != 2 || buf[0] != 11 || buf[1] != 13 {
 		t.Fatalf("first wire prefix n=%d pcm=%v err=%v", n, buf, err)
 	}
-	if err := src.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, src.Close())
 }
 
 func TestPreparedReplacementIgnoresAudioWithoutAStart(t *testing.T) {
@@ -867,14 +765,10 @@ func TestPreparedReplacementIgnoresAudioWithoutAStart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	source, err := owner.PrepareSource(ctx, StreamKey{Generation: 1, Session: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	emit := func(kind NativeEventKind, data ...byte) {
 		t.Helper()
-		if err := transport.emit(NativeEvent{Kind: kind, Bytes: data}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, transport.emit(NativeEvent{Kind: kind, Bytes: data}))
 	}
 	// The replacement can subscribe while an earlier, unclaimed gesture
 	// still produces data. It has no AUDIO_START on this connection.
@@ -883,9 +777,7 @@ func TestPreparedReplacementIgnoresAudioWithoutAStart(t *testing.T) {
 	emit(NativeEventAudioValue, 0x70) // A valid prefix can arrive before Core claims.
 	source.ClaimPreparedPress()
 	emit(NativeEventControlValue, 0x00)
-	if err := source.Stop(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Stop(ctx))
 	pcm := make([]int16, 8)
 	n, err := source.Read(ctx, pcm)
 	if err != nil || n != 2 || pcm[0] != 11 || pcm[1] != 13 {
@@ -894,9 +786,7 @@ func TestPreparedReplacementIgnoresAudioWithoutAStart(t *testing.T) {
 	if n, err := source.Read(ctx, pcm); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("next complete stream EOF = %d, %v", n, err)
 	}
-	if err := source.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, source.Close())
 	if stops, closes := transport.snapshot(); len(stops) != 0 || closes != 0 {
 		t.Fatalf("unleased audio caused stop attempts %v or %d transport closes", stops, closes)
 	}
@@ -911,9 +801,7 @@ func TestClaimedSourceStillRejectsAudioWithoutAStart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	source, err := owner.PrepareSource(ctx, StreamKey{Generation: 1, Session: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	source.ClaimPreparedPress()
 	err = transport.emit(NativeEvent{Kind: NativeEventAudioValue, Bytes: []byte{0x77}})
 	if !errors.Is(err, ErrAudioBeforeStart) || !errors.Is(source.Err(), ErrAudioBeforeStart) {
@@ -931,22 +819,16 @@ func TestNextReservationKeepsItsValidPrefixDuringPreviousDrain(t *testing.T) {
 	prepare := func(session uint64) *SessionSource {
 		t.Helper()
 		src, err := owner.PrepareSource(ctx, StreamKey{Generation: 1, Session: session})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return src
 	}
 	emit := func(kind NativeEventKind, data ...byte) {
 		t.Helper()
-		if err := transport.emit(NativeEvent{Kind: kind, Bytes: data}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, transport.emit(NativeEvent{Kind: kind, Bytes: data}))
 	}
 	checkPCM := func(src *SessionSource, first, last int16) {
 		t.Helper()
-		if err := src.Stop(ctx); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, src.Stop(ctx))
 		pcm := make([]int16, 8)
 		if n, err := src.Read(ctx, pcm); err != nil || n != 2 || pcm[0] != first || pcm[1] != last {
 			t.Fatalf("stream read %v (%d samples), error %v", pcm, n, err)
@@ -954,9 +836,7 @@ func TestNextReservationKeepsItsValidPrefixDuringPreviousDrain(t *testing.T) {
 		if n, err := src.Read(ctx, pcm); n != 0 || !errors.Is(err, io.EOF) {
 			t.Fatalf("extra stream data = %d samples, error %v", n, err)
 		}
-		if err := src.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, src.Close())
 	}
 	first := prepare(1)
 	first.ClaimPreparedPress()
@@ -983,9 +863,7 @@ func TestReceiptBindsNativeConnectionToItsOwnWireStream(t *testing.T) {
 	owner, err := NewDeviceOwner(3, func(handle NativeEventHandler) (DeviceTransport, error) {
 		return newFakeTransport(t, api, time.Second, handle), nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = owner.Close() })
 	token, _, _ := api.snapshot()
 	sendReady(t, api)
@@ -1003,9 +881,7 @@ func TestReceiptBindsNativeConnectionToItsOwnWireStream(t *testing.T) {
 		if got := s.Snapshot(); got.ConnectionID != api.handle || got.StreamID != stream || got.Packets != 1 {
 			t.Fatalf("wrong native receipt for stream %d: %+v", stream, got)
 		}
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.Close())
 		if i == 0 {
 			first = s
 		}

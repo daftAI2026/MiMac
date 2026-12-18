@@ -7,6 +7,7 @@ import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/dotscope"
 	"mimac.local/mimac/internal/platform/siriglass"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/testutil/dotfixture"
 	"os"
 	"path/filepath"
@@ -17,9 +18,7 @@ import (
 func testDotView(t *testing.T) *voiceDotView {
 	t.Helper()
 	model, err := dotscope.Open(dotfixture.Library(t, "../.."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(model.Close)
 	return &voiceDotView{model: model, visible: true}
 }
@@ -75,9 +74,7 @@ func TestVoiceOverlayTracksRealSessionWithoutOwningAudio(t *testing.T) {
 	if view.closes != 1 {
 		t.Fatal("display did not release renderer")
 	}
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	runHostTask(t, tasks)
 	s.syncVoiceOverlay()
 	if opened != 1 || s.voiceOverlayFrameAt(time.Now()).Visible {
@@ -103,17 +100,11 @@ func TestVoiceOverlayShortPressCoreProjection(t *testing.T) {
 			s.applyVoicePresentationSelection()
 			core := s.coordinator.core
 			binding, err := bridge.NewBinding(tc.policy, "Space")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			device, err := bridge.NewDevice("short-press-test", 1)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			press, err := bridge.NewPressToken(device, "voice", 1)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			step := func(events ...bridge.Event) {
 				t.Helper()
 				for _, event := range events {
@@ -173,9 +164,7 @@ func TestVoiceOverlayFailureDoesNotFailAudioOrRetry(t *testing.T) {
 		t.Fatal("display failure contaminated business result")
 	}
 	runHostTask(t, tasks)
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	runHostTask(t, tasks)
 }
 
@@ -207,9 +196,7 @@ func TestVoiceOverlayRenderFailureDoesNotStartTargetSuppression(t *testing.T) {
 				t.Fatal("target suppressor was called for a failed local surface")
 			default:
 			}
-			if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 			runHostTask(t, tasks)
 		})
 	}
@@ -247,9 +234,7 @@ func TestVoiceOverlayRenderDoesNotWaitForTargetWindowDiscovery(t *testing.T) {
 			if !s.coordinator.core.Snapshot().HasSession {
 				t.Fatal("closing the local display ended the audio session")
 			}
-			if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 			runHostTask(t, tasks)
 		})
 	}
@@ -273,9 +258,7 @@ func TestFollowToolKeepsNativePromptAndDoesNotCaptureBaseline(t *testing.T) {
 	if !s.coordinator.core.Snapshot().HasSession {
 		t.Fatal("follow-tool display mode changed the voice session")
 	}
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	runHostTask(t, tasks)
 }
 
@@ -308,9 +291,7 @@ func TestLocalPresentationStyleSwapKeepsTheSessionPromptLease(t *testing.T) {
 				t.Fatal("capturing session did not own its target lease")
 			}
 
-			if err := s.applyVoicePresentationPreference(transition[1]); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.applyVoicePresentationPreference(transition[1]))
 			if !s.voicePresentationActive() || s.voiceOverlay.mode != transition[1] || len(views) != 2 || views[0].closes != 1 {
 				t.Fatal("local style replacement did not install the next display")
 			}
@@ -329,9 +310,7 @@ func TestLocalPresentationStyleSwapKeepsTheSessionPromptLease(t *testing.T) {
 				t.Fatal("natural end did not preserve the lease's dismissal path")
 			}
 			s.closeVoiceOverlay()
-			if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 			runHostTask(t, tasks)
 		})
 	}
@@ -358,9 +337,7 @@ func TestFailedLocalStyleReplacementRestoresTargetPrompt(t *testing.T) {
 	s.syncVoiceOverlay()
 	waitForVoicePromptSignal(t, suppressor.called)
 	token := s.coordinator.core.Snapshot().Session.Token
-	if err := s.applyVoicePresentationPreference(voicePresentationDotBar); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyVoicePresentationPreference(voicePresentationDotBar))
 	waitForVoicePromptSignal(t, lease.restoreStarted)
 	if s.voiceOverlay.err == nil || s.voiceOverlay.view != nil || !s.voiceOverlay.voicePrompt.jobs[token].explicitStop {
 		t.Fatal("failed replacement did not retire the local view and restore the target prompt")
@@ -369,9 +346,7 @@ func TestFailedLocalStyleReplacementRestoresTargetPrompt(t *testing.T) {
 		t.Fatal("local renderer failure changed the audio session")
 	}
 	s.closeVoiceOverlay()
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	runHostTask(t, tasks)
 }
 
@@ -390,9 +365,7 @@ func TestSwitchingToFollowToolImmediatelyRestoresTargetPrompt(t *testing.T) {
 	s.syncVoiceOverlay()
 	waitForVoicePromptSignal(t, suppressor.called)
 	token := s.coordinator.core.Snapshot().Session.Token
-	if err := s.applyVoicePresentationPreference(voicePresentationFollowTool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyVoicePresentationPreference(voicePresentationFollowTool))
 	waitForVoicePromptSignal(t, lease.restoreStarted)
 	if s.voicePresentationActive() || !s.voiceOverlay.voicePrompt.jobs[token].explicitStop {
 		t.Fatal("follow-tool mode did not immediately retire local presentation ownership")
@@ -401,9 +374,7 @@ func TestSwitchingToFollowToolImmediatelyRestoresTargetPrompt(t *testing.T) {
 		t.Fatal("follow-tool mode started a new native-prompt suppression")
 	}
 	s.closeVoiceOverlay()
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	runHostTask(t, tasks)
 }
 
@@ -449,9 +420,7 @@ func TestVoiceOverlayCancelHidesAndCloseFailureRetainsOwner(t *testing.T) {
 	beginHostVoice(t, s)
 	s.syncVoiceOverlay()
 	runHostTask(t, tasks)
-	if err := s.coordinator.step(bridge.RouteAvailable(false)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.RouteAvailable(false)))
 	s.syncVoiceOverlay()
 	if view.hides == 0 || s.voiceOverlayFrameAt(time.Now()).Visible {
 		t.Fatal("cancelled session stayed visible")
@@ -486,9 +455,7 @@ func TestVoiceOverlayPreferenceOnlyChangesDisplay(t *testing.T) {
 	s.syncVoiceOverlay()
 	runHostTask(t, tasks)
 	token := s.coordinator.core.Snapshot().Session.Token
-	if err := s.applyVoicePresentationPreference(voicePresentationFollowTool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyVoicePresentationPreference(voicePresentationFollowTool))
 	if s.voicePresentationActive() || !s.plugins.Active(audioSessionPlugin) ||
 		views[0].closes != 1 || s.voiceOverlayFrameAt(time.Now()).Visible {
 		t.Fatal("off preference did not retire the visible resources")
@@ -502,15 +469,11 @@ func TestVoiceOverlayPreferenceOnlyChangesDisplay(t *testing.T) {
 	if !s.coordinator.core.Snapshot().HasSession || s.coordinator.core.Snapshot().Session.Token != token {
 		t.Fatal("preference replaced the audio session")
 	}
-	if err := s.applyVoicePresentationPreference(voicePresentationMiMacSphere); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyVoicePresentationPreference(voicePresentationMiMacSphere))
 	if !s.voicePresentationActive() || opens != 2 || len(views[1].frames) != 1 || views[1].frames[0].Token != token {
 		t.Fatal("re-enable did not render the same live session")
 	}
-	if err := s.applyVoicePresentationPreference(voicePresentationDotBar); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyVoicePresentationPreference(voicePresentationDotBar))
 	if opens != 3 || views[1].closes != 1 || views[2].frames[0].Token != token || s.voiceOverlay.meter.enabled {
 		t.Fatal("dot selection must replace the sphere on the same token without its spectrum analysis")
 	}
@@ -540,9 +503,7 @@ func TestVoiceOverlayPreferenceOnlyChangesDisplay(t *testing.T) {
 		t.Fatal("dot field did not react to the captured PCM")
 	}
 	badPath := filepath.Join(t.TempDir(), "directory")
-	if err := os.Mkdir(badPath, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(badPath, 0700))
 	s.preferencesState.path = badPath
 	if err := s.applyVoicePresentationPreference(voicePresentationFollowTool); err == nil {
 		t.Fatal("write failure was ignored")
@@ -550,9 +511,7 @@ func TestVoiceOverlayPreferenceOnlyChangesDisplay(t *testing.T) {
 	if s.preferencesState.value.VoicePresentation != voicePresentationDotBar || views[2].closes != 0 {
 		t.Fatal("failed save changed visible state")
 	}
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	runHostTask(t, tasks)
 	s.closeVoiceOverlay()
 }
@@ -562,9 +521,7 @@ func TestLiveTextPreferencePublishesOnlyForTheCurrentDotSession(t *testing.T) {
 	s.preferencesState.value = defaultHostPreferences()
 	s.preferencesState.value.VoicePresentation = voicePresentationDotBar
 	s.preferencesState.path = filepath.Join(t.TempDir(), "preferences.json")
-	if err := s.applyLiveTextPreference(true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyLiveTextPreference(true))
 	s.applyVoicePresentationSelection()
 	press := beginHostVoice(t, s)
 	first := s.coordinator.core.Snapshot().Session.Token
@@ -577,32 +534,20 @@ func TestLiveTextPreferencePublishesOnlyForTheCurrentDotSession(t *testing.T) {
 	if frame := s.voiceOverlayFrameAt(time.Now()); frame.InterimStable != "first stable" || frame.InterimTentative != " tentative" {
 		t.Fatalf("live text frame = %+v, want current draft", frame)
 	}
-	if err := s.coordinator.step(bridge.RouteAvailable(false)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.RouteAvailable(false)))
 	if frame := s.voiceOverlayFrameAt(time.Now()); frame.InterimStable != "" || frame.InterimTentative != "" {
 		t.Fatalf("cancelled session retained text: %+v", frame)
 	}
 	if s.voiceOverlay.interim.Publish(first, "late canceled draft", "") {
 		t.Fatal("cancelled session publication was accepted")
 	}
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.coordinator.step(bridge.RouteAvailable(true)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
+	testutil.NoError(t, s.coordinator.step(bridge.RouteAvailable(true)))
 	device, err := bridge.NewDevice("synthetic-source", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	secondPress, err := bridge.NewPressToken(device, "voice", 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.coordinator.step(bridge.VoiceBegan(secondPress)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceBegan(secondPress)))
 	second := s.coordinator.core.Snapshot().Session.Token
 	if second == first || second.ID() == first.ID() {
 		t.Fatal("Core reused the retired session ID")
@@ -614,9 +559,7 @@ func TestLiveTextPreferencePublishesOnlyForTheCurrentDotSession(t *testing.T) {
 	if s.voiceOverlay.interim.Publish(first, "late old draft", "") || s.voiceOverlay.interim.Snapshot(second) != (voiceInterimDraft{}) {
 		t.Fatal("late old-session text crossed into the new session")
 	}
-	if err := s.coordinator.step(bridge.RouteAvailable(false)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.RouteAvailable(false)))
 }
 
 type capturedMarkedTextWatch struct {
@@ -660,9 +603,7 @@ func TestNativeMarkedTextWatchIsScopedToDoubaoAndWeTypeDotSessions(t *testing.T)
 				t.Fatalf("empty marked range did not clear the caption: %+v", frame)
 			}
 
-			if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 			frame := s.voiceOverlayFrameAt(time.Now())
 			if !frame.InterimClear || len(watches) != 1 {
 				t.Fatalf("physical key release did not clear the caption: %+v watches=%d", frame, len(watches))
@@ -722,9 +663,7 @@ func TestNativeMarkedTextWatchStopsOnPreferenceOrToolChange(t *testing.T) {
 	if len(watches) != 2 {
 		t.Fatalf("watch count after returning to Doubao = %d, want 2", len(watches))
 	}
-	if err := s.applyLiveTextPreference(false); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyLiveTextPreference(false))
 	select {
 	case <-watches[1].ctx.Done():
 	default:
@@ -760,9 +699,7 @@ func TestVoiceOverlayRetainsDraftThroughDrainingAndPresentsSameTokenFinal(t *tes
 	if frame := s.voiceOverlayFrameAt(time.Now()); frame.InterimStable != "同一句草稿" || frame.InterimClear {
 		t.Fatalf("capture frame lost interim: %+v", frame)
 	}
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	drain := s.voiceOverlayFrameAt(time.Now())
 	if drain.Phase != bridge.PhaseDraining || drain.InterimStable != "同一句草稿" || drain.InterimClear {
 		t.Fatalf("draining frame did not retain the released sentence: %+v", drain)
@@ -825,9 +762,7 @@ func TestVoiceOverlayRenderErrorHidesWithoutEndingCapture(t *testing.T) {
 		t.Fatal("render failure cancelled real capture")
 	}
 	runHostTask(t, tasks)
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	runHostTask(t, tasks)
 }
 
@@ -838,23 +773,17 @@ func TestVoiceOverlayRejectsKeysAndMissingAudioOwner(t *testing.T) {
 	device, _ := bridge.NewDevice("ordinary", 1)
 	s.coordinator.sink = &routedEffectsKeySink{}
 	for _, event := range []bridge.Event{bridge.DeviceConnected(device), bridge.ScopeAvailable(true), bridge.Configure(bridge.NewAudioBinding())} {
-		if err := s.coordinator.step(event); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.coordinator.step(event))
 	}
 	press, _ := bridge.NewPressToken(device, "up", 1)
-	if err := s.coordinator.step(bridge.OrdinaryBegan(press, "Space")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.OrdinaryBegan(press, "Space")))
 	if len(s.coordinator.core.Snapshot().HeldKeys) == 0 {
 		t.Fatal("test did not create ordinary output")
 	}
 	if s.voiceOverlayFrameAt(time.Now()).Visible {
 		t.Fatal("ordinary output pretended to be voice capture")
 	}
-	if err := s.coordinator.step(bridge.OrdinaryEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.OrdinaryEnded(press)))
 }
 
 func TestVoiceOverlayProjectsCaptureOwnershipWithoutGuessingThinking(t *testing.T) {
@@ -874,9 +803,7 @@ func TestVoiceOverlayProjectsCaptureOwnershipWithoutGuessingThinking(t *testing.
 	check(true, false, true)
 	runHostTask(t, tasks)
 	check(true, true, true)
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	// Draining closes capture; it does not establish target thinking.
 	check(true, false, true)
 	runHostTask(t, tasks)
@@ -919,9 +846,7 @@ func TestDotViewFinishesOnlyTheSessionThatReported(t *testing.T) {
 			if view.model.Snapshot().Pose.Done != 0 || view.model.Snapshot().Pose.Fail > 0 {
 				t.Fatal("an ordinary drain reported a transcription result")
 			}
-			if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 			runHostTask(t, tasks)
 			return
 		}
@@ -946,9 +871,7 @@ func TestReleasedIMERelaySettlesWithoutPresentingFinalAfterCoreDrain(t *testing.
 	view.visible, view.token = true, token
 	s.currentVoiceTool, s.liveAudio.toolID = "voice-wetype", "voice-wetype"
 	s.liveAudio.generation = token.Device().Generation()
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	p := &historyPress{token: token, toolID: s.currentVoiceTool}
 	p.released.Store(true)
 	p.awaitingCommit.Store(true)
@@ -956,9 +879,7 @@ func TestReleasedIMERelaySettlesWithoutPresentingFinalAfterCoreDrain(t *testing.
 	p.relay = editor
 	s.relayPress = p
 	view.retire(time.Now())
-	if err := s.coordinator.step(bridge.SourceDrained(token)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.SourceDrained(token)))
 	if s.coordinator.core.Snapshot().HasSession {
 		t.Fatal("Core retained an audio session while awaiting an IME receipt")
 	}
@@ -1020,9 +941,7 @@ func TestDoubaoRelayKeepsCaptionClearAfterRelease(t *testing.T) {
 		view.visible, view.token = true, token
 		s.currentVoiceTool, s.liveAudio.toolID = "voice-doubao", "voice-doubao"
 		s.liveAudio.generation = token.Device().Generation()
-		if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 		p := &historyPress{token: token, toolID: s.currentVoiceTool}
 		p.released.Store(true)
 		p.awaitingCommit.Store(true)

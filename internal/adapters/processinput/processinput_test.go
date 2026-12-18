@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/adapters/audiooutput"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type fakeOutput struct {
@@ -89,9 +90,7 @@ func openTestSink(t *testing.T, queue *fakeOutput, input *fakeEndpoint, wait fun
 			return input, endpointErr
 		},
 	)
-	if err != nil {
-		t.Fatalf("openWith: %v", err)
-	}
+	testutil.NoError(t, err, "openWith")
 	return sink, &events
 }
 
@@ -117,35 +116,21 @@ func TestSeparateSinkGenerationsReproduceChangingEndpointUID(t *testing.T) {
 				return &fakeEndpoint{events: &events, uid: "input." + strconv.Itoa(endpointOpens)}, nil
 			},
 		)
-		if err != nil {
-			t.Fatalf("openWith: %v", err)
-		}
+		testutil.NoError(t, err, "openWith")
 		return sink
 	}
 
 	first := newSink()
-	if err := first.Prepare(context.Background()); err != nil {
-		t.Fatalf("first Prepare: %v", err)
-	}
+	testutil.NoError(t, first.Prepare(context.Background()), "first Prepare")
 	firstUID := first.InputUID()
-	if err := first.WaitReceiver(context.Background()); err != nil {
-		t.Fatalf("first WaitReceiver: %v", err)
-	}
-	if err := first.Close(); err != nil {
-		t.Fatalf("first Close: %v", err)
-	}
+	testutil.NoError(t, first.WaitReceiver(context.Background()), "first WaitReceiver")
+	testutil.NoError(t, first.Close(), "first Close")
 
 	second := newSink()
-	if err := second.Prepare(context.Background()); err != nil {
-		t.Fatalf("second Prepare: %v", err)
-	}
+	testutil.NoError(t, second.Prepare(context.Background()), "second Prepare")
 	secondUID := second.InputUID()
-	if err := second.WaitReceiver(context.Background()); err != nil {
-		t.Fatalf("second WaitReceiver: %v", err)
-	}
-	if err := second.Close(); err != nil {
-		t.Fatalf("second Close: %v", err)
-	}
+	testutil.NoError(t, second.WaitReceiver(context.Background()), "second WaitReceiver")
+	testutil.NoError(t, second.Close(), "second Close")
 
 	if endpointOpens != 2 {
 		t.Fatalf("separate Sink endpoint opens = %d, want 2", endpointOpens)
@@ -170,9 +155,7 @@ func TestEndpointOwnerReusesOneUIDAcrossSequentialSinkGenerations(t *testing.T) 
 		events = append(events, "endpoint.open")
 		return input, nil
 	})
-	if err != nil {
-		t.Fatalf("newEndpointOwner: %v", err)
-	}
+	testutil.NoError(t, err, "newEndpointOwner")
 
 	var receivedUIDs []string
 	for generation := 0; generation < 2; generation++ {
@@ -204,9 +187,7 @@ func TestEndpointOwnerReusesOneUIDAcrossSequentialSinkGenerations(t *testing.T) 
 	if !reflect.DeepEqual(receivedUIDs, []string{input.uid, input.uid}) {
 		t.Fatalf("receiver UIDs = %v, want the one stable UID", receivedUIDs)
 	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("route owner Close: %v", err)
-	}
+	testutil.NoError(t, owner.Close(), "route owner Close")
 	if input.closes != 1 {
 		t.Fatalf("endpoint closes = %d, want one route-scope close", input.closes)
 	}
@@ -219,13 +200,9 @@ func TestEndpointOwnerRejectsParallelSinkLeaseAndCloseWhileLeased(t *testing.T) 
 	var events []string
 	input := &fakeEndpoint{events: &events, uid: "input.single-lease.uid"}
 	owner, err := newEndpointOwner("/tmp/process-tap.dylib", func(string) (endpoint, error) { return input, nil })
-	if err != nil {
-		t.Fatalf("newEndpointOwner: %v", err)
-	}
+	testutil.NoError(t, err, "newEndpointOwner")
 	first := openSharedTestSink(t, owner, &fakeOutput{events: &events}, func(context.Context, string) error { return nil })
-	if err := first.Prepare(context.Background()); err != nil {
-		t.Fatalf("first Prepare: %v", err)
-	}
+	testutil.NoError(t, first.Prepare(context.Background()), "first Prepare")
 
 	second := openSharedTestSink(t, owner, &fakeOutput{events: &events}, func(context.Context, string) error { return nil })
 	if err := second.Prepare(context.Background()); !errors.Is(err, ErrEndpointLeased) {
@@ -242,18 +219,10 @@ func TestEndpointOwnerRejectsParallelSinkLeaseAndCloseWhileLeased(t *testing.T) 
 	if err := third.Prepare(context.Background()); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Prepare after owner Close began = %v, want ErrClosed", err)
 	}
-	if err := third.Close(); err != nil {
-		t.Fatalf("third Close: %v", err)
-	}
-	if err := second.Close(); err != nil {
-		t.Fatalf("second Close: %v", err)
-	}
-	if err := first.Close(); err != nil {
-		t.Fatalf("first Close: %v", err)
-	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("route owner Close after lease release: %v", err)
-	}
+	testutil.NoError(t, third.Close(), "third Close")
+	testutil.NoError(t, second.Close(), "second Close")
+	testutil.NoError(t, first.Close(), "first Close")
+	testutil.NoError(t, owner.Close(), "route owner Close after lease release")
 	if input.closes != 1 {
 		t.Fatalf("native endpoint closes = %d, want 1", input.closes)
 	}
@@ -265,13 +234,9 @@ func TestQueueCloseFailureRetainsSharedEndpointLease(t *testing.T) {
 	queue := &fakeOutput{events: &events, closeErrs: []error{firstQueueCloseErr}}
 	input := &fakeEndpoint{events: &events, uid: "input.retry.uid"}
 	owner, err := newEndpointOwner("/tmp/process-tap.dylib", func(string) (endpoint, error) { return input, nil })
-	if err != nil {
-		t.Fatalf("newEndpointOwner: %v", err)
-	}
+	testutil.NoError(t, err, "newEndpointOwner")
 	sink := openSharedTestSink(t, owner, queue, func(context.Context, string) error { return nil })
-	if err := sink.Prepare(context.Background()); err != nil {
-		t.Fatalf("Prepare: %v", err)
-	}
+	testutil.NoError(t, sink.Prepare(context.Background()), "Prepare")
 	if err := sink.Close(); !errors.Is(err, firstQueueCloseErr) {
 		t.Fatalf("first Sink.Close = %v, want queue close error", err)
 	}
@@ -281,12 +246,8 @@ func TestQueueCloseFailureRetainsSharedEndpointLease(t *testing.T) {
 	if input.closes != 0 {
 		t.Fatalf("endpoint closed before queue cleanup succeeded: %d calls", input.closes)
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatalf("Sink.Close retry: %v", err)
-	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("owner Close after queue cleanup: %v", err)
-	}
+	testutil.NoError(t, sink.Close(), "Sink.Close retry")
+	testutil.NoError(t, owner.Close(), "owner Close after queue cleanup")
 	if input.closes != 1 {
 		t.Fatalf("endpoint closes = %d, want 1", input.closes)
 	}
@@ -306,16 +267,12 @@ func TestEndpointOwnerRetainsPartialOpenAndNativeCloseFailureForRetry(t *testing
 		events = append(events, "endpoint.open")
 		return input, openErr
 	})
-	if err != nil {
-		t.Fatalf("newEndpointOwner: %v", err)
-	}
+	testutil.NoError(t, err, "newEndpointOwner")
 	sink := openSharedTestSink(t, owner, &fakeOutput{events: &events}, func(context.Context, string) error { return nil })
 	if err := sink.Prepare(context.Background()); !errors.Is(err, openErr) {
 		t.Fatalf("Prepare = %v, want partial open error", err)
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatalf("Sink.Close: %v", err)
-	}
+	testutil.NoError(t, sink.Close(), "Sink.Close")
 	if err := owner.Close(); !errors.Is(err, closeErr) {
 		t.Fatalf("first owner Close = %v, want native close error", err)
 	}
@@ -325,9 +282,7 @@ func TestEndpointOwnerRetainsPartialOpenAndNativeCloseFailureForRetry(t *testing
 	if _, err := owner.acquire(); !errors.Is(err, ErrClosed) {
 		t.Fatalf("acquire after Close began = %v, want ErrClosed", err)
 	}
-	if err := owner.Close(); err != nil {
-		t.Fatalf("owner Close retry: %v", err)
-	}
+	testutil.NoError(t, owner.Close(), "owner Close retry")
 	if endpointOpens != 1 || input.closes != 2 {
 		t.Fatalf("after retry: opens=%d closes=%d, want 1/2", endpointOpens, input.closes)
 	}
@@ -339,9 +294,7 @@ func openSharedTestSink(t *testing.T, owner *EndpointOwner, queue *fakeOutput, w
 		audiooutput.Config{DeviceUID: "test-output", SampleRate: 16000}, owner, wait,
 		func(audiooutput.Config) (output, error) { return queue, nil },
 	)
-	if err != nil {
-		t.Fatalf("openWithEndpoint: %v", err)
-	}
+	testutil.NoError(t, err, "openWithEndpoint")
 	return sink
 }
 
@@ -359,9 +312,7 @@ func TestPrepareParksQueueBeforeOpeningEndpointWithoutWritingPCM(t *testing.T) {
 	if sink.InputUID() != "" {
 		t.Fatal("unprepared UID exposed")
 	}
-	if err := sink.Prepare(ctx); err != nil {
-		t.Fatalf("Prepare: %v", err)
-	}
+	testutil.NoError(t, sink.Prepare(ctx), "Prepare")
 	if sink.InputUID() != "input.exact.uid" {
 		t.Fatal("prepared UID missing")
 	}
@@ -383,24 +334,16 @@ func TestPrepareParksQueueBeforeOpeningEndpointWithoutWritingPCM(t *testing.T) {
 
 	receiverContext, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := sink.WaitReceiver(receiverContext); err != nil {
-		t.Fatalf("WaitReceiver: %v", err)
-	}
+	testutil.NoError(t, sink.WaitReceiver(receiverContext), "WaitReceiver")
 	if gotContext != receiverContext || gotUID != "input.exact.uid" {
 		t.Fatalf("receiver got context=%v uid=%q", gotContext == receiverContext, gotUID)
 	}
-	if err := sink.TryWrite([]int16{7, -9}); err != nil {
-		t.Fatalf("TryWrite after receiver acceptance: %v", err)
-	}
-	if err := sink.Drain(ctx); err != nil {
-		t.Fatalf("Drain after receiver acceptance: %v", err)
-	}
+	testutil.NoError(t, sink.TryWrite([]int16{7, -9}), "TryWrite after receiver acceptance")
+	testutil.NoError(t, sink.Drain(ctx), "Drain after receiver acceptance")
 	if queue.writes != 1 || queue.drains != 1 {
 		t.Fatalf("accepted write/drain counts = %d/%d", queue.writes, queue.drains)
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	testutil.NoError(t, sink.Close(), "Close")
 	if sink.InputUID() != "" {
 		t.Fatal("closed UID exposed")
 	}
@@ -431,9 +374,7 @@ func TestOpenRetainsPartialOutputForCloseRetry(t *testing.T) {
 	if len(events) != 1 || events[0] != "queue.close" {
 		t.Fatalf("events after failed output close = %v", events)
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatalf("Close retry: %v", err)
-	}
+	testutil.NoError(t, sink.Close(), "Close retry")
 	if queue.closes != 2 {
 		t.Fatalf("output close calls = %d, want 2", queue.closes)
 	}
@@ -464,9 +405,7 @@ func TestPartialEndpointCleanupRetriesAfterQueueClose(t *testing.T) {
 	if input.closes != 1 {
 		t.Fatalf("endpoint close calls = %d, want 1", input.closes)
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatalf("endpoint Close retry: %v", err)
-	}
+	testutil.NoError(t, sink.Close(), "endpoint Close retry")
 	if input.closes != 2 || queue.closes != 2 {
 		t.Fatalf("close calls after retry: queue=%d endpoint=%d", queue.closes, input.closes)
 	}
@@ -483,9 +422,7 @@ func TestCloseDuringReceiverWaitRetainsResourcesAndRejectsLateSuccess(t *testing
 		<-releaseWait
 		return nil
 	}, nil)
-	if err := sink.Prepare(context.Background()); err != nil {
-		t.Fatalf("Prepare: %v", err)
-	}
+	testutil.NoError(t, sink.Prepare(context.Background()), "Prepare")
 
 	waitDone := make(chan error, 1)
 	go func() { waitDone <- sink.WaitReceiver(context.Background()) }()
@@ -505,9 +442,7 @@ func TestCloseDuringReceiverWaitRetainsResourcesAndRejectsLateSuccess(t *testing
 	if err := sink.TryWrite([]int16{1}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("late receiver was allowed to write: %v", err)
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatalf("Close retry: %v", err)
-	}
+	testutil.NoError(t, sink.Close(), "Close retry")
 	if queue.closes != 1 || input.closes != 1 {
 		t.Fatalf("final close calls: queue=%d endpoint=%d", queue.closes, input.closes)
 	}
@@ -546,9 +481,7 @@ func TestCanceledReceiverWaitDoesNotOpenWriting(t *testing.T) {
 		cancel()
 		return nil
 	}, nil)
-	if err := sink.Prepare(context.Background()); err != nil {
-		t.Fatalf("Prepare: %v", err)
-	}
+	testutil.NoError(t, sink.Prepare(context.Background()), "Prepare")
 	if err := sink.WaitReceiver(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("WaitReceiver after cancellation = %v", err)
 	}
@@ -558,9 +491,7 @@ func TestCanceledReceiverWaitDoesNotOpenWriting(t *testing.T) {
 	if queue.writes != 0 {
 		t.Fatalf("canceled wait submitted %d writes", queue.writes)
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	testutil.NoError(t, sink.Close(), "Close")
 }
 
 func TestReceiverFailureDoesNotEnableOutput(t *testing.T) {
@@ -569,9 +500,7 @@ func TestReceiverFailureDoesNotEnableOutput(t *testing.T) {
 	input := &fakeEndpoint{events: &events, uid: "input.failed.uid"}
 	waitErr := errors.New("receiver rejected endpoint")
 	sink, _ := openTestSink(t, queue, input, func(context.Context, string) error { return waitErr }, nil)
-	if err := sink.Prepare(context.Background()); err != nil {
-		t.Fatalf("Prepare: %v", err)
-	}
+	testutil.NoError(t, sink.Prepare(context.Background()), "Prepare")
 	if err := sink.WaitReceiver(context.Background()); !errors.Is(err, waitErr) {
 		t.Fatalf("WaitReceiver error = %v", err)
 	}
@@ -584,7 +513,5 @@ func TestReceiverFailureDoesNotEnableOutput(t *testing.T) {
 	if queue.writes != 0 || queue.drains != 0 {
 		t.Fatalf("rejected receiver reached output: writes=%d drains=%d", queue.writes, queue.drains)
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
+	testutil.NoError(t, sink.Close(), "Close")
 }

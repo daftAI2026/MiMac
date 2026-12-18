@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/platform/runningapp"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func readyControlFixture(t *testing.T) (settingsCandidate, ControlSettings) {
@@ -23,9 +24,7 @@ func readyControlFixture(t *testing.T) (settingsCandidate, ControlSettings) {
 
 func TestLiveControlSettingsMustMatchSupportedStoredShortcuts(t *testing.T) {
 	candidate, settings := readyControlFixture(t)
-	if err := matchLiveControlSettings(candidate, settings); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, matchLiveControlSettings(candidate, settings))
 	settings.LongPress.KeyCode = 53
 	if err := matchLiveControlSettings(candidate, settings); !errors.Is(err, ErrControlSettingsChanged) {
 		t.Fatalf("changed live shortcut accepted: %v", err)
@@ -113,9 +112,7 @@ func TestControlReadinessSupportsTheExistingRequiredIMEContract(t *testing.T) {
 		query:         func(context.Context) (ControlSettings, error) { return settings, nil },
 		shortcuts:     func(context.Context) (settingsCandidate, error) { return candidate, nil },
 	})
-	if err != nil {
-		t.Fatalf("globalVoiceEnabled=false incorrectly blocked current IME: %v", err)
-	}
+	testutil.NoError(t, err, "globalVoiceEnabled=false incorrectly blocked current IME")
 }
 
 func TestControlReadinessCannotCompleteAfterCancellationDuringConfigRead(t *testing.T) {

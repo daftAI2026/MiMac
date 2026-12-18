@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/voicetools"
@@ -17,42 +16,22 @@ const (
 	typelessSettingsRelative = "Library/Application Support/Typeless/app-settings.json"
 )
 
+// LocateApplication finds the exact Typeless bundle without reading its user
+// settings or starting the application.
+func LocateApplication(ctx context.Context, locator voicetools.Locator) (voicetools.Bundle, voicetools.State, error) {
+	return locator.LocateApplication(ctx, locator.ApplicationDirs, bundleIdentifier, bundleName)
+}
+
 // Discover reads only Typeless shortcut bindings from the known app-settings
 // file. It never loads Typeless code, uses compiled defaults, or writes files.
 func Discover(ctx context.Context, locator voicetools.Locator) voicetools.Snapshot {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	result := voicetools.Snapshot{State: voicetools.ReadError, Source: "discovery"}
-	if err := ctx.Err(); err != nil {
-		result.Source = "cancelled"
+	ctx, result, _, ready := locator.BeginApplicationDiscovery(
+		ctx, "macOS bundle metadata is required", LocateApplication,
+		"bundle metadata could not be read", "Typeless.app bundle identity",
+	)
+	if !ready {
 		return result
 	}
-	if runtime.GOOS != "darwin" {
-		result.State = voicetools.Unsupported
-		result.Source = "macOS bundle metadata is required"
-		return result
-	}
-	if locator.Home == "" {
-		result.Source = "home directory unavailable"
-		return result
-	}
-
-	bundle, state, err := LocateApplication(ctx, locator)
-	if err != nil {
-		result.State = state
-		result.AppPath = bundle.Path
-		result.Source = "bundle metadata could not be read"
-		return result
-	}
-	if state != voicetools.Ready {
-		result.State = state
-		result.AppPath = bundle.Path
-		result.Source = "Typeless.app bundle identity"
-		return result
-	}
-	result.AppPath = bundle.Path
-	result.Version = formatBundleVersion(bundle.Version, bundle.Build)
 
 	settingsPath := filepath.Join(locator.Home, typelessSettingsRelative)
 	result.SettingsPath = settingsPath
@@ -125,13 +104,6 @@ func Discover(ctx context.Context, locator voicetools.Locator) voicetools.Snapsh
 	result.State = voicetools.Ready
 	result.Actions = actions
 	return result
-}
-
-func formatBundleVersion(version, build string) string {
-	if build == "" || build == version {
-		return version
-	}
-	return version + " (" + build + ")"
 }
 
 func typelessGesture(id ActionID) string {

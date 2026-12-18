@@ -13,6 +13,7 @@ import (
 	"mimac.local/mimac/internal/adapters/wetype"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/pluginrt"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -127,9 +128,7 @@ func TestExplicitBusyToolSelectionEnsuresInputSourceAfterItsDiscovery(t *testing
 			if !tool.busy {
 				t.Fatal("controlled discovery did not enter busy state")
 			}
-			if err := s.selectVoiceTool(tool); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.selectVoiceTool(tool))
 			if s.currentVoiceTool != tool.id || controller.current != "com.apple.keylayout.ABC" || len(controller.selectCalls) != 0 {
 				t.Fatalf("busy selection changed TIS before discovery completed: current=%q source=%q calls=%v", s.currentVoiceTool, controller.current, controller.selectCalls)
 			}
@@ -170,16 +169,12 @@ func TestSwitchingAwayDropsIntentAndExplicitReselectionQueuesNewOne(t *testing.T
 		toolPreferences:     toolPreferences{Version: 1, Enabled: []string{tool.id, other.id}, Current: other.id},
 	}}
 	release, queue := beginQueuedVoiceToolDiscovery(t, s, tool, tool.snapshot)
-	if err := s.selectVoiceTool(tool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(tool))
 	firstPending := s.pendingInputSource
 	if firstPending == nil {
 		t.Fatal("explicit selection did not retain its in-flight intent")
 	}
-	if err := s.selectVoiceTool(other); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(other))
 	if s.pendingInputSource != nil {
 		t.Fatal("switching tools retained the older input-source intent")
 	}
@@ -190,9 +185,7 @@ func TestSwitchingAwayDropsIntentAndExplicitReselectionQueuesNewOne(t *testing.T
 	}
 
 	secondRelease, secondQueue := beginQueuedVoiceToolDiscovery(t, s, tool, tool.snapshot)
-	if err := s.selectVoiceTool(tool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(tool))
 	if s.pendingInputSource == nil || s.pendingInputSource == firstPending || s.pendingInputSource.sequence != tool.sequence {
 		t.Fatalf("switching back did not create a fresh tool+sequence intent: first=%+v next=%+v sequence=%d", firstPending, s.pendingInputSource, tool.sequence)
 	}
@@ -229,9 +222,7 @@ func TestDiscoveryRestartAndStopCannotRevivePendingSelection(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("first discovery did not start")
 	}
-	if err := s.selectVoiceTool(tool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(tool))
 
 	secondStarted := make(chan struct{})
 	secondRelease := make(chan struct{})
@@ -258,9 +249,7 @@ func TestDiscoveryRestartAndStopCannotRevivePendingSelection(t *testing.T) {
 	}
 
 	thirdRelease, thirdQueue := beginQueuedVoiceToolDiscovery(t, s, tool, firstResult)
-	if err := s.selectVoiceTool(tool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(tool))
 	tool.stop()
 	close(thirdRelease)
 	awaitToolCallback(t, thirdQueue)()
@@ -296,9 +285,7 @@ func TestBusyCleanupRetainsAndQuitDiscardsPendingInputSourceSelection(t *testing
 				toolPreferences:     toolPreferences{Version: 1, Enabled: []string{tool.id, "another-tool"}, Current: "another-tool"},
 			}}
 			release, queue := beginQueuedVoiceToolDiscovery(t, s, tool, tool.snapshot)
-			if err := s.selectVoiceTool(tool); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.selectVoiceTool(tool))
 			test.prepare(s)
 			close(release)
 			awaitToolCallback(t, queue)()
@@ -375,20 +362,14 @@ func TestToolPreferencesPersistActivationWithoutStartingOutput(t *testing.T) {
 		tool.active = true
 		return func() error { tool.stop(); return nil }, nil
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{plugins: runtime, voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, toolPreferencesPath: path, toolPreferences: toolPreferences{Version: 1, Enabled: []string{"future-plugin"}}}}
-	if err := s.setVoiceToolEnabled(tool, true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.setVoiceToolEnabled(tool, true))
 	stored, err := readToolPreferences(path)
 	if err != nil || !reflect.DeepEqual(stored.Enabled, []string{"future-plugin", "test-tool"}) || !tool.active || s.output != nil {
 		t.Fatalf("activation = %+v %v", stored, err)
 	}
-	if err := s.setVoiceToolEnabled(tool, false); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.setVoiceToolEnabled(tool, false))
 	stored, err = readToolPreferences(path)
 	if err != nil || !reflect.DeepEqual(stored.Enabled, []string{"future-plugin"}) || tool.active {
 		t.Fatalf("deactivation = %+v %v", stored, err)
@@ -399,9 +380,7 @@ func TestFailedToolPreferenceSaveDoesNotEnableTool(t *testing.T) {
 	path := t.TempDir() // An existing directory cannot be replaced by rename.
 	tool := &voiceTool{id: "test-tool"}
 	runtime, err := pluginrt.New(pluginrt.Manifest{ID: tool.id, Start: func() (pluginrt.StopFunc, error) { t.Fatal("started after failed save"); return nil, nil }})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{plugins: runtime, voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, toolPreferencesPath: path}}
 	if s.setVoiceToolEnabled(tool, true) == nil || tool.active || runtime.Active(tool.id) {
 		t.Fatal("failed save activated tool")
@@ -411,9 +390,7 @@ func TestFailedToolPreferenceSaveDoesNotEnableTool(t *testing.T) {
 func TestToolPreferencesRejectMalformedWithoutRewriting(t *testing.T) {
 	for _, contents := range []string{`{"version":2,"enabled":[]}`, `{"version":1,"enabled":["a","a"]}`, `{"version":1,"enabled":[]} {}`, `{"version":1,"extra":true}`} {
 		path := filepath.Join(t.TempDir(), "tools.json")
-		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(path, []byte(contents), 0600))
 		if _, err := readToolPreferences(path); err == nil {
 			t.Fatalf("accepted %s", contents)
 		}
@@ -431,9 +408,7 @@ func TestCurrentVoiceToolIsExclusiveAndRequiresEnabledAdapter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tools.json")
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{first, second, disabled}, toolPreferencesPath: path, toolPreferences: toolPreferences{Version: 1, Enabled: []string{first.id, second.id}}}}
 	for _, tool := range []*voiceTool{first, second} {
-		if err := s.selectVoiceTool(tool); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.selectVoiceTool(tool))
 		stored, err := readToolPreferences(path)
 		if err != nil || stored.Current != tool.id || s.currentVoiceTool != tool.id {
 			t.Fatalf("selected state: %+v %v", stored, err)
@@ -451,16 +426,12 @@ func TestDisablingCurrentAdapterClearsSelectionWithoutSelectingAnother(t *testin
 	tool := &voiceTool{id: "first", active: true}
 	other := &voiceTool{id: "second", active: true}
 	runtime, err := pluginrt.New(pluginrt.Manifest{ID: tool.id, Start: func() (pluginrt.StopFunc, error) { return func() error { tool.stop(); return nil }, nil }})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if err = runtime.Enable(tool.id); err != nil {
 		t.Fatal(err)
 	}
 	s := &shell{plugins: runtime, voiceToolsState: voiceToolsState{tools: []*voiceTool{tool, other}, currentVoiceTool: tool.id, toolPreferencesPath: filepath.Join(t.TempDir(), "tools.json"), toolPreferences: toolPreferences{Version: 1, Enabled: []string{tool.id, other.id}, Current: tool.id}}}
-	if err := s.setVoiceToolEnabled(tool, false); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.setVoiceToolEnabled(tool, false))
 	stored, err := readToolPreferences(s.toolPreferencesPath)
 	if err != nil || stored.Current != "" || s.currentVoiceTool != "" || tool.active || !other.active {
 		t.Fatalf("disable did not clear only current target: %+v %v", stored, err)
@@ -546,9 +517,7 @@ func TestUnresolvedWeTypePTTDoesNotSelectInputSource(t *testing.T) {
 			toolPreferencesPath: filepath.Join(t.TempDir(), "tools.json"),
 			toolPreferences:     toolPreferences{Version: 1, Enabled: []string{tool.id, "another-tool"}, Current: "another-tool"},
 		}}
-		if err := s.selectVoiceTool(tool); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.selectVoiceTool(tool))
 		if controller.current != "com.apple.keylayout.ABC" || len(controller.selectCalls) != 0 {
 			t.Fatalf("unresolved WeType PTT changed TIS: source=%q calls=%v", controller.current, controller.selectCalls)
 		}
@@ -564,9 +533,7 @@ func TestUnresolvedWeTypePTTDoesNotSelectInputSource(t *testing.T) {
 			toolPreferences:     toolPreferences{Version: 1, Enabled: []string{busyTool.id, "another-tool"}, Current: "another-tool"},
 		}}
 		release, queue := beginQueuedVoiceToolDiscovery(t, s, busyTool, snapshot)
-		if err := s.selectVoiceTool(busyTool); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.selectVoiceTool(busyTool))
 		close(release)
 		awaitToolCallback(t, queue)()
 		if controller.current != "com.apple.keylayout.ABC" || len(controller.selectCalls) != 0 {
@@ -581,9 +548,7 @@ func TestExplicitRemoteEnableDefersInputSourceEnsureForBusyTool(t *testing.T) {
 	runtime, err := pluginrt.New(pluginrt.Manifest{ID: remotePlugin, Start: func() (pluginrt.StopFunc, error) {
 		return func() error { return nil }, nil
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{plugins: runtime, voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id, inputSource: controller}}
 	release, queue := beginQueuedVoiceToolDiscovery(t, s, tool, tool.snapshot)
 	s.enableRemote(true)
@@ -602,9 +567,7 @@ func TestPendingExplicitInputSourceEnsureDoesNotRequireRemoteEnabled(t *testing.
 	controller := &fakeInputSourceController{current: "com.apple.keylayout.ABC"}
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}, currentVoiceTool: tool.id, inputSource: controller}}
 	release, queue := beginQueuedVoiceToolDiscovery(t, s, tool, tool.snapshot)
-	if err := s.ensureSelectedVoiceInputSource(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.ensureSelectedVoiceInputSource())
 	if s.remoteEnabled() || s.pendingInputSource == nil {
 		t.Fatalf("explicit ensure setup: remote=%t pending=%+v", s.remoteEnabled(), s.pendingInputSource)
 	}
@@ -621,9 +584,7 @@ func TestRemoteStopClearsPendingInputSourceBeforeDiscoveryCompletes(t *testing.T
 	runtime, err := pluginrt.New(pluginrt.Manifest{ID: remotePlugin, Start: func() (pluginrt.StopFunc, error) {
 		return func() error { return nil }, nil
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	stopQueue := make(chan func(), 1)
 	s := &shell{plugins: runtime, remoteState: remoteState{postMain: func(callback func()) { stopQueue <- callback }}, voiceToolsState: voiceToolsState{
 		tools: []*voiceTool{tool}, currentVoiceTool: tool.id, inputSource: controller,
@@ -656,26 +617,20 @@ func TestSelectingAndReselectingCurrentToolEnsuresInputSource(t *testing.T) {
 		toolPreferencesPath: filepath.Join(t.TempDir(), "tools.json"),
 		toolPreferences:     toolPreferences{Version: 1, Enabled: []string{tool.id, "another-tool"}, Current: "another-tool"},
 	}}
-	if err := s.selectVoiceTool(tool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(tool))
 	if s.currentVoiceTool != tool.id || controller.current != testDoubaoSourceID || !reflect.DeepEqual(controller.selectCalls, []string{testDoubaoSourceID}) {
 		t.Fatalf("explicit selection did not ensure TIS: current=%q source=%q calls=%v", s.currentVoiceTool, controller.current, controller.selectCalls)
 	}
 	if controller.currentCalls != 2 {
 		t.Fatalf("selection performed %d current-ID reads, want pre-check and one readback", controller.currentCalls)
 	}
-	if err := s.selectVoiceTool(tool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(tool))
 	if controller.currentCalls != 3 || len(controller.selectCalls) != 1 {
 		t.Fatalf("already-current reselect did not only verify once: currentReads=%d selectCalls=%v", controller.currentCalls, controller.selectCalls)
 	}
 
 	controller.current = "com.apple.keylayout.ABC" // Model a user switching input sources externally.
-	if err := s.selectVoiceTool(tool); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.selectVoiceTool(tool))
 	if controller.current != testDoubaoSourceID || !reflect.DeepEqual(controller.selectCalls, []string{testDoubaoSourceID, testDoubaoSourceID}) || controller.currentCalls != 5 {
 		t.Fatalf("same-tool reselect did not restore TIS once: source=%q reads=%d calls=%v", controller.current, controller.currentCalls, controller.selectCalls)
 	}
@@ -756,9 +711,7 @@ func TestSuccessfulInputSourceEnsureClearsPriorCleanupError(t *testing.T) {
 	// Existing owner recovery has completed; a later explicit ensure is safe.
 	s.liveAudio.connection = nil
 	s.report.AudioCleanupFailed = false
-	if err := s.ensureSelectedVoiceInputSource(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.ensureSelectedVoiceInputSource())
 	if controller.current != testDoubaoSourceID || s.toolError != "" {
 		t.Fatalf("successful ensure did not clear its prior error: source=%q status=%q", controller.current, s.toolError)
 	}
@@ -785,30 +738,18 @@ func TestDifferentToolReleaseFailureTakesPriorityOverInputSourceHint(t *testing.
 	newTool := testInputSourceTool("voice-doubao")
 	d := newDeviceCoordinator()
 	sink := &inputSourceReleaseFailureSink{}
-	if err := d.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.attachOutput(sink))
 	device, err := bridge.NewDevice("input-source-release-test", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.step(bridge.DeviceConnected(device)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, d.step(bridge.DeviceConnected(device)))
 	plan, err := bridge.NewActionPlan(bridge.ActionSpec{
 		ToolID: oldTool.id, ActionID: "dictation", CandidateRaw: "Control+Space", Revision: 1,
 		Scope: bridge.ActionGlobal, Trigger: bridge.ActionHold, Request: bridge.RequestStart, ReleaseRequest: bridge.RequestFinish,
 	}, "Control", "Space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, "hid:0007:0052", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.step(bridge.TargetActionBegan(press, plan)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, d.step(bridge.TargetActionBegan(press, plan)))
 	sink.failKeyUp = true
 	controller := &fakeInputSourceController{current: "com.apple.keylayout.ABC"}
 	path := filepath.Join(t.TempDir(), "tools.json")
@@ -829,30 +770,18 @@ func TestCurrentToolHeldActionDefersReselectWithoutCancelling(t *testing.T) {
 	tool := testInputSourceTool("voice-doubao")
 	d := newDeviceCoordinator()
 	sink := &inputSourceReleaseFailureSink{}
-	if err := d.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.attachOutput(sink))
 	device, err := bridge.NewDevice("input-source-held-test", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.step(bridge.DeviceConnected(device)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, d.step(bridge.DeviceConnected(device)))
 	plan, err := bridge.NewActionPlan(bridge.ActionSpec{
 		ToolID: tool.id, ActionID: "dictation", CandidateRaw: "Control+Space", Revision: 1,
 		Scope: bridge.ActionGlobal, Trigger: bridge.ActionHold, Request: bridge.RequestStart, ReleaseRequest: bridge.RequestFinish,
 	}, "Control", "Space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, "hid:0007:0052", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.step(bridge.TargetActionBegan(press, plan)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, d.step(bridge.TargetActionBegan(press, plan)))
 	controller := &fakeInputSourceController{current: "com.apple.keylayout.ABC"}
 	s := &shell{coordinator: d, voiceToolsState: voiceToolsState{
 		tools: []*voiceTool{tool}, currentVoiceTool: tool.id, inputSource: controller,
@@ -873,22 +802,16 @@ func TestCurrentToolHeldActionDefersReselectWithoutCancelling(t *testing.T) {
 func TestCurrentToolCoreSessionDefersReselectWithoutSelecting(t *testing.T) {
 	tool := testInputSourceTool("voice-doubao")
 	core, err := bridge.NewCore(bridge.NewAudioBinding())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice("input-source-session-test", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{bridge.DeviceConnected(device), bridge.RouteAvailable(true), bridge.ScopeAvailable(false)} {
 		if _, err := core.Step(event); err != nil {
 			t.Fatal(err)
 		}
 	}
 	press, err := bridge.NewPressToken(device, "hid:0007:003e", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if _, err := core.Step(bridge.VoiceBegan(press)); err != nil {
 		t.Fatal(err)
 	}
@@ -915,17 +838,13 @@ func TestToolActivationDoesNotSelectInputSource(t *testing.T) {
 		tool.active = true
 		return func() error { tool.stop(); return nil }, nil
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{plugins: runtime, voiceToolsState: voiceToolsState{
 		tools: []*voiceTool{tool}, inputSource: controller,
 		toolPreferencesPath: filepath.Join(t.TempDir(), "tools.json"),
 		toolPreferences:     toolPreferences{Version: 1},
 	}}
-	if err := s.setVoiceToolEnabled(tool, true); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.setVoiceToolEnabled(tool, true))
 	if len(controller.selectCalls) != 0 || controller.current != "com.apple.keylayout.ABC" {
 		t.Fatalf("plugin activation changed system input source: current=%q calls=%v", controller.current, controller.selectCalls)
 	}
@@ -943,9 +862,7 @@ func TestApplicationAndAppleVoiceSelectionDoNotTouchInputSource(t *testing.T) {
 				toolPreferencesPath: filepath.Join(t.TempDir(), "tools.json"),
 				toolPreferences:     toolPreferences{Version: 1, Enabled: []string{tool.id}, Current: "another-tool"},
 			}}
-			if err := s.selectVoiceTool(tool); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.selectVoiceTool(tool))
 			if controller.currentCalls != 0 || len(controller.selectCalls) != 0 || controller.current != "com.apple.keylayout.ABC" {
 				t.Fatalf("non-TIS tool selection touched source: source=%q reads=%d calls=%v", controller.current, controller.currentCalls, controller.selectCalls)
 			}
@@ -963,9 +880,7 @@ func TestExplicitRemoteEnableEnsuresInputSourceButResumeDoesNot(t *testing.T) {
 				events = append(events, "remote-start")
 				return func() error { return nil }, nil
 			}})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			s := &shell{plugins: runtime, voiceToolsState: voiceToolsState{
 				tools: []*voiceTool{tool}, currentVoiceTool: tool.id, inputSource: controller,
 			}}
@@ -995,9 +910,7 @@ func TestExplicitRemoteEnableKeepsRunningWhenInputSourceEnsureFails(t *testing.T
 	runtime, err := pluginrt.New(pluginrt.Manifest{ID: remotePlugin, Start: func() (pluginrt.StopFunc, error) {
 		return func() error { return nil }, nil
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s := &shell{plugins: runtime, voiceToolsState: voiceToolsState{
 		tools: []*voiceTool{tool}, currentVoiceTool: tool.id, inputSource: controller,
 	}}

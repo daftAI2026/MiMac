@@ -224,18 +224,6 @@ func receiveControlSettingsPayload(session *controlSettingsQuerySession, object 
 	sendControlSettingsResultLocked(session, settings, err)
 }
 
-func receiveControlSettingsError(session *controlSettingsQuerySession, object string, err error) {
-	controlSettingsSessionMu.Lock()
-	defer controlSettingsSessionMu.Unlock()
-	if !controlSettingsReplyIsActiveLocked(session, object) {
-		return
-	}
-	if err == nil {
-		err = ErrMalformedControlSettings
-	}
-	sendControlSettingsResultLocked(session, ControlSettings{}, err)
-}
-
 func controlSettingsReplyIsActiveLocked(session *controlSettingsQuerySession, object string) bool {
 	return session != nil && activeControlSettingsSession == session && session.accepting &&
 		session.ctx.Err() == nil && object == session.requestID

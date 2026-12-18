@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 type fieldIdentityFakeNative struct {
@@ -36,9 +38,7 @@ func TestDictationTargetExposesCapturedPIDAndFieldIdentityWithoutMutation(t *tes
 			if len(n.insertCalls) != 0 || n.closeCalls != 0 {
 				t.Fatalf("classification wrote/closed editor: inserts=%d closes=%d", len(n.insertCalls), n.closeCalls)
 			}
-			if err := d.Close(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, d.Close())
 			if got := d.ClassifyCurrentField(); got != DictationFieldUnknown {
 				t.Fatalf("identity after Close = %d, want unknown", got)
 			}
@@ -61,9 +61,7 @@ func TestDictationDoesNotWaitForOrRetargetAnEditor(t *testing.T) {
 			d := &DictationTarget{}
 			n := &fakeNative{}
 			target, err := captureWith(n)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if test.cancelled {
 				_ = d.Close()
 			}
@@ -92,13 +90,9 @@ func TestDictationWritesOnceWhenOriginalEditorIsReady(t *testing.T) {
 	d := &DictationTarget{}
 	n := &fakeNative{}
 	target, err := captureWith(n)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	d.attach(101, target)
-	if err := d.Insert("合成短句"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.Insert("合成短句"))
 	if err := d.Insert("合成短句"); !errors.Is(err, ErrAlreadySubmitted) {
 		t.Fatal(err)
 	}
@@ -112,9 +106,7 @@ func TestDictationKeepsFinalWhenOriginalSelectionMoves(t *testing.T) {
 	d := &DictationTarget{}
 	n := &fakeNative{}
 	target, err := captureWith(n)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	d.attach(101, target)
 	n.current.selection++
 	if err := d.Insert("合成短句"); !errors.Is(err, ErrNoInsertionTarget) {
@@ -130,9 +122,7 @@ func TestFocusChangeAfterReplacementDoesNotOfferDuplicateText(t *testing.T) {
 	d := &DictationTarget{}
 	n := &fakeNative{insertErr: errors.Join(errReplacementAccepted, ErrTargetChanged)}
 	target, err := captureWith(n)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	d.attach(101, target)
 	defer d.Close()
 	if err := d.Insert("合成短句"); err != nil || len(n.insertCalls) != 1 {
@@ -143,22 +133,16 @@ func TestFocusChangeAfterReplacementDoesNotOfferDuplicateText(t *testing.T) {
 func TestInterruptedCompositionKeepsEditorAndRechecksSelection(t *testing.T) {
 	n := &fakeNative{}
 	initial, err := captureWith(n)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	d := &DictationTarget{target: initial}
 	defer d.Close()
 	current, err := d.CaptureCurrentSelection()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(n.captureRequests) != 2 || n.captureRequests[1] != (captureRequest{}) {
 		t.Fatalf("CaptureCurrentSelection request = %#v, want read-only zero request", n.captureRequests)
 	}
 	defer current.Close()
-	if err := current.CheckFocus(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, current.CheckFocus())
 	n.current.selection++
 	if err := current.CheckFocus(); !errors.Is(err, ErrTargetChanged) {
 		t.Fatalf("selection changed: %v", err)
@@ -186,9 +170,7 @@ func TestInsertInDifferentCapturedFieldUsesSavedElementNotAThirdFocusRead(t *tes
 		t.Run(test.name, func(t *testing.T) {
 			originNative := &fakeNative{}
 			originTarget, err := captureWith(originNative)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			originTarget.snapshot.processID = 731
 			originNative.current = originTarget.snapshot
 			defer originTarget.Close()
@@ -196,9 +178,7 @@ func TestInsertInDifferentCapturedFieldUsesSavedElementNotAThirdFocusRead(t *tes
 
 			candidateNative := &fakeNative{}
 			candidateTarget, err := captureWith(candidateNative)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer candidateTarget.Close()
 			candidateTarget.snapshot.processID = test.candidatePID
 			candidateTarget.snapshot.element = test.candidateElem
@@ -236,9 +216,7 @@ func TestInsertInSameFieldRequiresVerifiedEmptyValueAndOriginalSelection(t *test
 	newTarget := func(t *testing.T, n *fakeNative) *DictationTarget {
 		t.Helper()
 		target, err := captureFocusedDictationTargetWithEmptyFieldEvidence(n, 101, 250*time.Millisecond)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return target
 	}
 
@@ -248,9 +226,7 @@ func TestInsertInSameFieldRequiresVerifiedEmptyValueAndOriginalSelection(t *test
 		origin, candidate := newTarget(t, originNative), newTarget(t, candidateNative)
 		defer origin.Close()
 		defer candidate.Close()
-		if err := InsertInSameVerifiedEmptyField(origin, candidate, "整句恢复"); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, InsertInSameVerifiedEmptyField(origin, candidate, "整句恢复"))
 		if len(candidateNative.insertCalls) != 1 || candidateNative.insertCalls[0] != "整句恢复" {
 			t.Fatalf("same-field insert calls = %#v", candidateNative.insertCalls)
 		}
@@ -315,9 +291,7 @@ func TestInsertInDifferentEmptyFieldRequiresOriginStillEmpty(t *testing.T) {
 	newTarget := func(t *testing.T, n *fakeNative, pid int32, element uintptr) *DictationTarget {
 		t.Helper()
 		target, err := captureFocusedDictationTargetWithEmptyFieldEvidence(n, 101, 250*time.Millisecond)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		target.target.snapshot.processID = pid
 		target.target.snapshot.element = element
 		n.current = target.target.snapshot
@@ -331,9 +305,7 @@ func TestInsertInDifferentEmptyFieldRequiresOriginStillEmpty(t *testing.T) {
 		candidate := newTarget(t, candidateNative, 731, 903)
 		defer origin.Close()
 		defer candidate.Close()
-		if err := InsertInDifferentVerifiedEmptyField(origin, candidate, "整句恢复"); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, InsertInDifferentVerifiedEmptyField(origin, candidate, "整句恢复"))
 		if len(candidateNative.insertCalls) != 1 || candidateNative.insertCalls[0] != "整句恢复" {
 			t.Fatalf("different-field insert calls = %#v", candidateNative.insertCalls)
 		}
@@ -346,9 +318,7 @@ func TestInsertInDifferentEmptyFieldRequiresOriginStillEmpty(t *testing.T) {
 		candidate := newTarget(t, candidateNative, 732, 903)
 		defer origin.Close()
 		defer candidate.Close()
-		if err := InsertInDifferentVerifiedEmptyField(origin, candidate, "整句恢复"); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, InsertInDifferentVerifiedEmptyField(origin, candidate, "整句恢复"))
 		if len(candidateNative.insertCalls) != 1 || candidateNative.insertCalls[0] != "整句恢复" {
 			t.Fatalf("different-app insert calls = %#v", candidateNative.insertCalls)
 		}
@@ -415,9 +385,7 @@ func TestLateWeTypeRecoveryDoesNotDuplicateNormalFinalCommitAfterFieldSwitch(t *
 	newTarget := func(t *testing.T, n *fakeNative, element uintptr) *DictationTarget {
 		t.Helper()
 		target, err := captureFocusedDictationTargetWithEmptyFieldEvidence(n, 101, 250*time.Millisecond)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		target.target.snapshot.element = element
 		n.current.element = element
 		return target

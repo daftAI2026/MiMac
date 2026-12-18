@@ -208,6 +208,7 @@ func (s *shell) finishDictationOutputWithTrace(
 	middle := history.middleSession()
 	event := recognitionEvent(token, final)
 	if _, accepted := middle.Receive(event); !accepted {
+		discardHistoryRecording(c.Recording)
 		recordTrace(dictationOutputTraceNotClaimed, dictation.DeliveryResult{}, false)
 		return dictationNoDelivery, nil
 	}
@@ -223,6 +224,7 @@ func (s *shell) finishDictationOutputWithTrace(
 		return deliveryResult(clipboardHandled, err)
 	}))
 	if !accepted {
+		discardHistoryRecording(c.Recording)
 		recordTrace(dictationOutputTraceNotClaimed, dictation.DeliveryResult{}, false)
 		return dictationNoDelivery, nil
 	}
@@ -232,6 +234,12 @@ func (s *shell) finishDictationOutputWithTrace(
 		return dictationNoDelivery, nil
 	}
 	err := receipt.Err
+	// A consumed target cannot provide a new receipt. Keep the first
+	// outcome (or a later press's prompt) intact, including permission UI.
+	if errors.Is(err, textoutput.ErrAlreadySubmitted) {
+		recordTrace(dictationOutputTraceNotClaimed, receipt, true)
+		return dictationNoDelivery, err
+	}
 	s.clearDictationDeliveryNotice()
 	if errors.Is(err, context.Canceled) && receipt.Status == dictation.BlockedBeforeSend {
 		if s.clipboardPress == history {
@@ -284,10 +292,7 @@ func (s *shell) finishAudioPress(host *audioSessionHost, current bridge.Snapshot
 	}
 	active := current.HasSession && current.Session.Token == token
 	if !active && press == nil {
-		if c.Recording != nil {
-			clear(c.Recording.Samples)
-			c.Recording.Samples = nil
-		}
+		discardHistoryRecording(c.Recording)
 		return nil, dictationNoDelivery, nil
 	}
 	if press != nil && press.relay != nil {

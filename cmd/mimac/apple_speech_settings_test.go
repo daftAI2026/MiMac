@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/applespeech"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -20,9 +21,7 @@ func prepareAppleSpeechSettingsTest(t *testing.T, locale string) (string, string
 	mygo.App.SetPath(mygo.PathUserData, dataDir)
 	mygo.App.SetPath(mygo.PathResources, resourcesDir)
 	path := filepath.Join(dataDir, appleSpeechPreferencesFile)
-	if err := saveAppleSpeechPreferences(path, appleSpeechPreferences{Version: 1, Locale: locale}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveAppleSpeechPreferences(path, appleSpeechPreferences{Version: 1, Locale: locale}))
 	appleSpeechPreferenceCache.Delete(path)
 	library := filepath.Join(resourcesDir, "libMiMacSpeech.dylib")
 	appleSpeechLocaleCache.Store(library, appleSpeechLocaleCacheEntry{locales: []applespeech.Locale{
@@ -41,28 +40,20 @@ func prepareAppleSpeechSettingsTest(t *testing.T, locale string) (string, string
 func TestAppleSpeechPreferencesDefaultAndRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), appleSpeechPreferencesFile)
 	value, err := readAppleSpeechPreferences(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if value != (appleSpeechPreferences{Version: 1, Locale: defaultAppleSpeechLocale}) {
 		t.Fatalf("missing preferences = %+v", value)
 	}
 
 	want := appleSpeechPreferences{Version: 1, Locale: "en-US"}
-	if err := saveAppleSpeechPreferences(path, want); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, saveAppleSpeechPreferences(path, want))
 	got, err := readAppleSpeechPreferences(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got != want {
 		t.Fatalf("saved preferences = %+v, want %+v", got, want)
 	}
 	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if info.Mode().Perm() != 0600 {
 		t.Fatalf("preferences mode = %04o, want 0600", info.Mode().Perm())
 	}
@@ -71,16 +62,12 @@ func TestAppleSpeechPreferencesDefaultAndRoundTrip(t *testing.T) {
 func TestAppleSpeechPreferencesRejectMalformedWithoutRewriting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), appleSpeechPreferencesFile)
 	original := []byte("{\"version\":1,\"locale\":\"en-US\",\"other\":true}")
-	if err := os.WriteFile(path, original, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, original, 0600))
 	if _, err := readAppleSpeechPreferences(path); err == nil {
 		t.Fatal("unknown preference field was accepted")
 	}
 	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if string(got) != string(original) {
 		t.Fatal("invalid preferences were rewritten")
 	}
@@ -96,16 +83,10 @@ func TestSetAppleSpeechLocaleSameLocaleIsNoOpEvenDuringSessionTransition(t *test
 	s.liveAudio.toolID = appleSpeechToolID
 	s.liveAudio.retiring = true
 	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.setAppleSpeechLocale(tool, "en-US"); err != nil {
-		t.Fatalf("reselecting current locale returned an error: %v", err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.setAppleSpeechLocale(tool, "en-US"), "reselecting current locale returned an error")
 	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if string(after) != string(before) {
 		t.Fatal("reselecting current locale rewrote its preferences")
 	}
@@ -129,9 +110,7 @@ func TestSetAppleSpeechLocalePreservesNonAppleLiveRoute(t *testing.T) {
 	s.liveAudio.retiring = false
 	postMain := make(chan func(), 1)
 	s.remoteState.postMain = func(fn func()) { postMain <- fn }
-	if err := s.setAppleSpeechLocale(tool, "de-DE"); err != nil {
-		t.Fatalf("selecting a supported locale: %v", err)
-	}
+	testutil.NoError(t, s.setAppleSpeechLocale(tool, "de-DE"), "selecting a supported locale")
 	if got, err := readAppleSpeechPreferences(path); err != nil || got.Locale != "de-DE" {
 		t.Fatalf("selected Apple locale preferences=%+v err=%v", got, err)
 	}
@@ -170,9 +149,7 @@ func TestAppleSpeechModalRestoresModelActions(t *testing.T) {
 	if _, ok := view.AccessByRole(ui.RoleButton, "重新检查"); !ok {
 		t.Fatal("missing Apple model recheck action")
 	}
-	if err := view.Click("下载并安装此语言模型"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("下载并安装此语言模型"))
 	select {
 	case <-started:
 	case <-time.After(time.Second):
@@ -182,9 +159,7 @@ func TestAppleSpeechModalRestoresModelActions(t *testing.T) {
 	if _, ok := view.AccessByRole(ui.RoleButton, "取消模型准备"); !ok {
 		t.Fatal("active Apple model preparation has no cancel action")
 	}
-	if err := view.Click("取消模型准备"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, view.Click("取消模型准备"))
 	if !tool.cancelRequested {
 		t.Fatal("cancel action did not request model preparation cancellation")
 	}

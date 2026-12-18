@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestShortcutLabelPreservesRightModifierNames(t *testing.T) {
@@ -50,9 +51,7 @@ func TestShortcutRecorderWaitsForExistingRemotePressToRelease(t *testing.T) {
 	button := "hid:0007:0052"
 	d.mappings = map[string][]bridge.Key{button: {"Control", "K"}}
 	sink := &coordinatorTestSink{}
-	if err := d.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.attachOutput(sink))
 	device, _ := bridge.NewDevice("recorder-entry-test", 1)
 	press, _ := bridge.NewPressToken(device, button, 1)
 	if accepted, err := d.accept(devices.InputEvent{State: devices.InputStateConnected, Device: device, Edges: []devices.Edge{{Kind: devices.EdgeDown, Press: press}}}); err != nil || !accepted {
@@ -79,9 +78,7 @@ func TestShortcutRecorderWaitsForExistingRemotePressToRelease(t *testing.T) {
 func TestShortcutRecorderRequiresCoreOutputLeaseToBeCleared(t *testing.T) {
 	d := newDeviceCoordinator()
 	binding, err := bridge.NewBinding(bridge.PolicyAfterDrain, "Space")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, _ := bridge.NewDevice("core-output-lease-test", 1)
 	for _, event := range []bridge.Event{
 		bridge.Configure(binding),
@@ -95,9 +92,7 @@ func TestShortcutRecorderRequiresCoreOutputLeaseToBeCleared(t *testing.T) {
 	}
 	press, _ := bridge.NewPressToken(device, "voice", 1)
 	effects, err := d.core.Step(bridge.VoiceBegan(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	var token bridge.SessionToken
 	for _, effect := range effects {
 		if prepared, ok := effect.(bridge.PrepareSourceEffect); ok {
@@ -137,9 +132,7 @@ func (s *heldCoordinatorTestSink) Held() []bridge.Key {
 func TestShortcutRecorderRequiresSinkOutputLeaseToBeCleared(t *testing.T) {
 	d := newDeviceCoordinator()
 	sink := &heldCoordinatorTestSink{held: []bridge.Key{"Control"}}
-	if err := d.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.attachOutput(sink))
 	if snapshot := d.core.Snapshot(); len(snapshot.PressedButtons) != 0 || len(snapshot.HeldKeys) != 0 {
 		t.Fatalf("fixture unexpectedly has a Core lease: %+v", snapshot)
 	}
@@ -155,9 +148,7 @@ func TestRemotePressReleasedAfterRecorderExitDoesNotEmitMapping(t *testing.T) {
 	button := "hid:0007:0052"
 	d.mappings = map[string][]bridge.Key{button: {"Control", "K"}}
 	sink := &coordinatorTestSink{}
-	if err := d.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.attachOutput(sink))
 	profile := devices.Profile{
 		ID: "late-release-test", Name: "Test remote",
 		Buttons: []devices.Button{{ID: button, Label: "up"}},

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,6 +21,45 @@ type Bundle struct {
 	Identifier string
 	Version    string
 	Build      string
+}
+
+// DisplayVersion is diagnostic only. Capabilities come from tool settings.
+func (b Bundle) DisplayVersion() string {
+	if b.Version == "" || b.Build == "" || b.Build == b.Version {
+		return b.Version
+	}
+	return b.Version + " (" + b.Build + ")"
+}
+
+// LocateApplication verifies only the names and identity supplied by an adapter.
+func (l Locator) LocateApplication(ctx context.Context, dirs []string, identifier string, names ...string) (Bundle, State, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return Bundle{}, ReadError, ctx.Err()
+	}
+	if runtime.GOOS != "darwin" {
+		return Bundle{}, Unsupported, nil
+	}
+	return FindBundleInLocator(ctx, l, ApplicationCandidates(dirs, names...), identifier)
+}
+
+// BeginDiscovery normalizes the caller's context and checks prerequisites
+// before an adapter reads its own user configuration.
+func (l Locator) BeginDiscovery(ctx context.Context, platformRequirement string) (context.Context, Snapshot, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	result := Snapshot{State: ReadError, Source: "discovery"}
+	switch {
+	case ctx.Err() != nil:
+		result.Source = "cancelled"
+	case runtime.GOOS != "darwin":
+		result.State, result.Source = Unsupported, platformRequirement
+	case l.Home == "":
+		result.Source = "home directory unavailable"
+	default:
+		return ctx, result, true
+	}
+	return ctx, result, false
 }
 
 // FindBundleInLocator checks exact paths and, for a DefaultLocator, also asks
@@ -61,6 +101,26 @@ func InspectBundle(ctx context.Context, appPath string) (Bundle, error) {
 		return Bundle{}, err
 	}
 	plistPath := filepath.Join(appPath, "Contents", "Info.plist")
+	// Decode ordinary string fields together from one bounded snapshot.
+	// Preserve plutil's scalar coercions, large files and linked plists.
+	data, err := ReadRegularFile(ctx, plistPath, 4<<20)
+	if err == nil {
+		if b, ok := bundleStrings(data); ok {
+			if err := ctx.Err(); err != nil {
+				return Bundle{}, err
+			}
+			b.Path = appPath
+			return b, nil
+		}
+	} else if errors.Is(err, ErrStaleFile) {
+		return Bundle{}, ErrFileRead
+	} else if ctx.Err() != nil {
+		return Bundle{}, ctx.Err()
+	}
+	return inspectBundleWithPlutil(ctx, appPath, plistPath)
+}
+
+func inspectBundleWithPlutil(ctx context.Context, appPath, plistPath string) (Bundle, error) {
 	info, err := os.Stat(plistPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return Bundle{}, ErrBundleMetadata

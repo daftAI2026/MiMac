@@ -3,6 +3,7 @@ package xiaomi
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 type closableVoiceMappingPort interface {
@@ -46,7 +47,7 @@ func (r *VoiceKeyReservation) UpdateKeys(buttonIDs []string) error {
 	if err != nil {
 		return err
 	}
-	if r.lease.active && voiceMappingSourcesEqual(r.lease.managedSources(), sources) {
+	if r.lease.active && slices.Equal(r.lease.managedSources(), sources) {
 		// A new chord can keep the same physical source set. Confirm that
 		// another mapper has not changed those entries before accepting it.
 		current, err := r.port.Read()
@@ -131,7 +132,7 @@ func (r *VoiceKeyReservation) clearSnapshotAfterServiceGone() error {
 		}
 		sources, sourceErr := snapshot.managedSources()
 		if sourceErr != nil || snapshot.BootID == "" || snapshot.BootID != reader.currentBootID() || snapshot.RegistryID != r.port.RegistryID() ||
-			!voiceMappingSourcesEqual(sources, r.lease.managedSources()) || !voiceMappingEntriesEqual(snapshot.Original, r.lease.baseline) {
+			!slices.Equal(sources, r.lease.managedSources()) || !voiceMappingEntriesEqual(snapshot.Original, r.lease.baseline) {
 			return ErrVoiceMappingOwnership
 		}
 		r.goneSnapshotValidated = true
@@ -172,11 +173,8 @@ func recoverVoiceMapping(port voiceMappingPort, store *fileVoiceMappingSnapshots
 		return err
 	}
 	baseline := cloneVoiceMappingEntries(snapshot.Original)
-	if baseline == nil {
-		baseline = []voiceMappingEntry{}
-	}
 	lease := newVoiceMappingLeaseWithSources(port, store, sources)
 	lease.baseline = baseline
-	lease.ownedBySource = cloneVoiceMappingEntriesBySource(ownedBySource)
+	lease.ownedBySource = ownedBySource
 	return lease.release()
 }

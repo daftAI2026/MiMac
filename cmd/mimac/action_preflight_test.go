@@ -9,15 +9,14 @@ import (
 	"mimac.local/mimac/internal/adapters/doubao"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
 func preflightTestPlan(t *testing.T, action string) bridge.ActionPlan {
 	t.Helper()
 	p, err := bridge.NewActionPlan(bridge.ActionSpec{ToolID: "voice-doubao", ActionID: action, CandidateRaw: "verified", Revision: 1, Scope: bridge.ActionGlobal, Trigger: bridge.ActionHold, Request: bridge.RequestStart, ReleaseRequest: bridge.RequestFinish}, "RightCommand")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return p
 }
 
@@ -49,9 +48,7 @@ func TestPreflightBlocksStartButNeverFrozenRelease(t *testing.T) {
 		t.Run(map[bool]string{false: "mapped action", true: "reserved voice"}[voice], func(t *testing.T) {
 			d := newDeviceCoordinator()
 			sink := &toolShortcutsTestSink{}
-			if err := d.attachOutput(sink); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, d.attachOutput(sink))
 			plan := preflightTestPlan(t, "asrLongPressShortcut")
 			d.voiceButton = "voice"
 			button := "voice"
@@ -75,9 +72,7 @@ func TestPreflightBlocksStartButNeverFrozenRelease(t *testing.T) {
 			edge := func(id uint64, kind devices.EdgeKind) {
 				press, _ := bridge.NewPressToken(device, button, id)
 				_, err := d.accept(devices.InputEvent{State: devices.InputStateConnected, Device: device, Edges: []devices.Edge{{Kind: kind, Press: press}}})
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 			}
 			edge(1, devices.EdgeDown)
 			edge(1, devices.EdgeUp)
@@ -105,9 +100,7 @@ func TestPreflightBlocksStartButNeverFrozenRelease(t *testing.T) {
 // is unavailable, the observed vendor version traps before audio delivery.
 func TestWeTypeRegistrationRequiresSelectedInputSource(t *testing.T) {
 	plan, err := bridge.NewActionPlan(bridge.ActionSpec{ToolID: "voice-wetype", ActionID: "voicePTTShortcut", CandidateRaw: "verified", Revision: 1, Scope: bridge.ActionGlobal, Trigger: bridge.ActionHold, Request: bridge.RequestStart, ReleaseRequest: bridge.RequestFinish}, "Fn")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	tools := builtInVoiceTools()
 	for _, tc := range []struct {
 		id      string
@@ -141,9 +134,7 @@ func TestAdmittedIMEActionSwitchesOnce(t *testing.T) {
 				spec.Trigger, spec.Request, spec.ReleaseRequest = bridge.ActionTap, bridge.RequestToggle, bridge.RequestNone
 			}
 			plan, err := bridge.NewActionPlan(spec, bridge.Key(tc.key))
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			d, device, order := newVoiceAudioTestCoordinator(t, plan)
 			ctrl := &fakeInputSourceController{current: "other", events: order}
 			s := &shell{coordinator: d}
@@ -165,15 +156,11 @@ func TestAdmittedIMEActionSwitchesOnce(t *testing.T) {
 					len(*order) < 3 || (*order)[0] != "select:"+tc.source || (*order)[1] != "before" {
 					t.Fatal("admitted press did not verify the expected source before starting")
 				}
-				if err := d.step(bridge.SourcePrepared(state.Session.Token, "fake")); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, d.step(bridge.SourcePrepared(state.Session.Token, "fake")))
 				ctrl.current = "user"
 				acceptVoiceAudioEdge(t, d, device, press, devices.EdgeDown)
 				acceptVoiceAudioEdge(t, d, device, press, devices.EdgeUp)
-				if err := d.step(bridge.SourceDrained(state.Session.Token)); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, d.step(bridge.SourceDrained(state.Session.Token)))
 				if ctrl.current != "user" || len(ctrl.selectCalls) != 1 || ctrl.currentCalls != int(id)+1 || d.core.Snapshot().HasSession {
 					t.Fatal("duplicate or end touched input source or failed to drain")
 				}
@@ -206,16 +193,12 @@ func TestDirectSelectionRevokesQueuedIMERecovery(t *testing.T) {
 	})
 	defer closeCompatRouteForTest(t, route)
 	recovery.dispatch = func(callback func()) {
-		if err := s.selectVoiceTool(next); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.selectVoiceTool(next))
 		s.finishInputSourceHandoff(retiring, nil)
 		s.finishPendingInputSourceSelection(old, old.sequence)
 		callback()
 	}
-	if err := recovery.prepareReplacement(context.Background(), route); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, recovery.prepareReplacement(context.Background(), route))
 	if !editor.closed || editor.focusChecks != 0 || s.pendingInputSource != nil || ctrl.currentCalls != 0 || len(ctrl.selectCalls) != 0 {
 		t.Fatalf("late recovery: closed=%t focus=%d pending=%v reads=%d selects=%v", editor.closed, editor.focusChecks, s.pendingInputSource, ctrl.currentCalls, ctrl.selectCalls)
 	}
@@ -270,13 +253,9 @@ func TestMappedIMEActionRequiresAvailablePressAndOutput(t *testing.T) {
 		p, _ := bridge.NewPressToken(device, "up", id)
 		acceptVoiceAudioEdge(t, d, device, p, kind)
 	}
-	if err := d.step(bridge.ScopeAvailable(false)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.ScopeAvailable(false)))
 	edge(1, devices.EdgeDown)
-	if err := d.step(bridge.ScopeAvailable(true)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.ScopeAvailable(true)))
 	edge(2, devices.EdgeDown) // still occupied
 	edge(1, devices.EdgeUp)
 	edge(2, devices.EdgeDown) // replay
@@ -306,9 +285,7 @@ func TestIMEActionWaitsForDeferredAdmission(t *testing.T) {
 			first := voiceAudioTestPress(t, device, 1)
 			acceptVoiceAudioEdge(t, d, device, first, devices.EdgeDown)
 			token := d.core.Snapshot().Session.Token
-			if err := d.step(bridge.SourcePrepared(token, "fake")); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, d.step(bridge.SourcePrepared(token, "fake")))
 			acceptVoiceAudioEdge(t, d, device, first, devices.EdgeUp)
 			ctrl.current = "user"
 			second := voiceAudioTestPress(t, device, 2)
@@ -322,9 +299,7 @@ func TestIMEActionWaitsForDeferredAdmission(t *testing.T) {
 			if outcome == "changed plan" {
 				d.resolveVoiceAction = func() (bridge.ActionPlan, error) { return preflightTestPlan(t, "future"), nil }
 			}
-			if err := d.step(bridge.SourceDrained(token)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, d.step(bridge.SourceDrained(token)))
 			var selects int
 			switch outcome {
 			case "selection failed":
@@ -375,9 +350,7 @@ func TestDirectAudioNeverTouchesInputSource(t *testing.T) {
 			d := s.coordinator
 			d.audio = &routedEffectsAudioSink{}
 			d.preflightAction = func(bridge.ActionPlan) error { t.Fatal("direct path reached preflight"); return nil }
-			if err := d.step(bridge.RouteAvailable(true)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, d.step(bridge.RouteAvailable(true)))
 			device, _ := bridge.NewDevice("live-host", 1)
 			press := func(id uint64) bridge.PressToken { p, _ := bridge.NewPressToken(device, d.voiceButton, id); return p }
 			if _, _, err := d.voiceInput(press(1)); err == nil {
@@ -389,14 +362,10 @@ func TestDirectAudioNeverTouchesInputSource(t *testing.T) {
 			if !first.HasSession || first.Session.Binding.Policy() != bridge.PolicyAudio {
 				t.Fatal("direct session not started")
 			}
-			if err := d.step(bridge.SourceFailed(first.Session.Token)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, d.step(bridge.SourceFailed(first.Session.Token)))
 			acceptVoiceAudioEdge(t, d, device, press(2), devices.EdgeUp)
 			acceptVoiceAudioEdge(t, d, device, press(3), devices.EdgeDown)
-			if err := d.step(bridge.SourceDrained(first.Session.Token)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, d.step(bridge.SourceDrained(first.Session.Token)))
 			if !d.core.Snapshot().HasSession || d.core.Snapshot().Session.Press != press(3) || ctrl.currentCalls != 0 || len(ctrl.selectCalls) != 0 || ctrl.current != "user" {
 				t.Fatal("direct failure/retry or late callback changed source or session")
 			}
@@ -417,9 +386,7 @@ func TestAdmittedIMESupersedesMatchingPendingSelection(t *testing.T) {
 			pendingInputSource: &pendingVoiceToolSelection{tool: tool, sequence: tool.sequence},
 		}}
 		plan, err := s.resolveToolAction(voicetools.ActionRef{ToolID: tool.id, ActionID: "dictation", CandidateRaw: "Control+Space"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if err := s.preflightToolAction(plan); (err != nil) != fail {
 			t.Fatalf("failure=%t error=%v", fail, err)
 		}

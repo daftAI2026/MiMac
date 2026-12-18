@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -86,9 +87,7 @@ func TestDiscoverPreservesOnlyWhitelistedShortcutValues(t *testing.T) {
 	}
 
 	encoded, err := json.Marshal(got)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(encoded), "UNRELATED_SECRET_SENTINEL") ||
 		strings.Contains(string(encoded), "OTHER_MMKV_VALUE_SENTINEL") ||
 		strings.Contains(string(encoded), "privateField") {
@@ -159,9 +158,7 @@ func TestDiscoverDoesNotInferShortcutFieldsWhenMMKVValueDiffers(t *testing.T) {
 		t.Fatalf("unverified storage layout = %#v", got)
 	}
 	encoded, err := json.Marshal(got)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(encoded), "UNRELATED_SECRET_SENTINEL") || strings.Contains(string(encoded), "unrelatedSetting") {
 		t.Fatalf("snapshot included a non-whitelisted setting: %s", encoded)
 	}
@@ -231,9 +228,7 @@ func doubaoFixtureLocator(t *testing.T, identifier, version, build string) (voic
 func writeBundle(t *testing.T, appPath, identifier, version, build string) {
 	t.Helper()
 	infoDir := filepath.Join(appPath, "Contents")
-	if err := os.MkdirAll(infoDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(infoDir, 0o700))
 	plist := `<?xml version="1.0" encoding="UTF-8"?>` +
 		`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">` +
 		`<plist version="1.0"><dict>` +
@@ -241,19 +236,13 @@ func writeBundle(t *testing.T, appPath, identifier, version, build string) {
 		`<key>CFBundleShortVersionString</key><string>` + version + `</string>` +
 		`<key>CFBundleVersion</key><string>` + build + `</string>` +
 		`</dict></plist>`
-	if err := os.WriteFile(filepath.Join(infoDir, "Info.plist"), []byte(plist), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(infoDir, "Info.plist"), []byte(plist), 0o600))
 }
 
 func writeBundleTestFile(t *testing.T, path string, data []byte) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	testutil.NoError(t, os.WriteFile(path, data, 0o600))
 }
 
 func requireDarwin(t *testing.T) {

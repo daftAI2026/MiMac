@@ -8,6 +8,7 @@ import (
 
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type remoteRetryFakeTimer struct {
@@ -102,9 +103,7 @@ func newRemoteReservationRetryFixture(t *testing.T, connectAt ...int) (
 	t.Helper()
 	s, factory, queue, wantSources, owners := newSavedMultiButtonRemoteRecovery(t, connectAt...)
 	keys, err := s.profile.keys(s.activeProfile())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.coordinator.mappings = keys
 	clock := newRemoteRetryFakeClock()
 	s.remoteState.retryAfter = clock.after
@@ -123,13 +122,9 @@ func enableRemoteRetryTestPlugin(t *testing.T, s *shell) {
 func emitRemoteRetryKeyEdge(t *testing.T, factory *powerTestMonitorFactory, generation uint64, sequence uint64, kind xiaomi.EdgeKind) {
 	t.Helper()
 	device, err := bridge.NewDevice("power-test-remote", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, "hid:0007:0052", sequence)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	factory.monitors[0].emit(xiaomi.MonitorEvent{
 		State:  xiaomi.MonitorStateConnected,
 		Device: device,
@@ -139,9 +134,7 @@ func emitRemoteRetryKeyEdge(t *testing.T, factory *powerTestMonitorFactory, gene
 
 func TestRemoteStartKeepsPluginActiveAndRetriesNotReadyWithoutOutput(t *testing.T) {
 	s, factory, queue, clock, wantSources, owners := newRemoteReservationRetryFixture(t, 1)
-	if err := s.plugins.Enable(outputPlugin); err != nil {
-		t.Fatalf("enable fake output plugin: %v", err)
-	}
+	testutil.NoError(t, s.plugins.Enable(outputPlugin), "enable fake output plugin")
 	sink, ok := s.output.(*fakeKeySink)
 	if !ok || sink == nil {
 		t.Fatalf("output sink = %T, want fake sink", s.output)
@@ -159,10 +152,10 @@ func TestRemoteStartKeepsPluginActiveAndRetriesNotReadyWithoutOutput(t *testing.
 	}
 
 	enableRemoteRetryTestPlugin(t, s)
-	if reserveCalls != 1 || s.remoteState.reservation != nil || !s.remoteState.reservationRetry.pending ||
+	if reserveCalls != 1 || s.remoteState.reservation != nil || s.remoteState.reservationRetry.phase != reservationWaiting ||
 		s.remoteBusy() || s.remoteLabel() != "正在连接" || s.remoteButtonLabel() != "停用遥控器" {
 		t.Fatalf("startup retry state: calls=%d owner=%v pending=%v busy=%v status=%q button=%q",
-			reserveCalls, s.remoteState.reservation != nil, s.remoteState.reservationRetry.pending,
+			reserveCalls, s.remoteState.reservation != nil, s.remoteState.reservationRetry.phase == reservationWaiting,
 			s.remoteBusy(), s.remoteLabel(), s.remoteButtonLabel())
 	}
 	if timers := clock.pendingTimers(); len(timers) != 1 || timers[0].delay != 50*time.Millisecond {
@@ -229,7 +222,7 @@ func TestRemoteReservationRetryIsBoundedAndEdgesDoNotRestartBudget(t *testing.T)
 			t.Fatalf("attempts after retry %d = %d, want %d", index+1, reserveCalls, index+2)
 		}
 	}
-	if s.remoteState.reservationRetry.pending || !s.remoteState.reservationRetry.exhausted ||
+	if s.remoteState.reservationRetry.phase == reservationWaiting || s.remoteState.reservationRetry.phase != reservationExhausted ||
 		!errors.Is(s.remoteState.err, xiaomi.ErrVoiceMappingServiceNotReady) || len(clock.pendingTimers()) != 0 {
 		t.Fatalf("budget did not end in a visible terminal state: retry=%+v err=%v timers=%d",
 			s.remoteState.reservationRetry, s.remoteState.err, len(clock.pendingTimers()))
@@ -245,7 +238,7 @@ func TestRemoteReservationRetryIsBoundedAndEdgesDoNotRestartBudget(t *testing.T)
 
 	factory.monitors[0].emit(remoteKeysRecoveryConnectionEvent(t, xiaomi.MonitorStateConnected, 2))
 	remoteDispatch(t, queue)()
-	if reserveCalls != 7 || !s.remoteState.reservationRetry.pending ||
+	if reserveCalls != 7 || s.remoteState.reservationRetry.phase != reservationWaiting ||
 		s.remoteState.reservationRetry.generation != 2 || len(clock.pendingTimers()) != 1 ||
 		clock.pendingTimers()[0].delay != 50*time.Millisecond {
 		t.Fatalf("new generation did not receive one fresh bounded attempt: calls=%d retry=%+v timers=%#v",
@@ -269,7 +262,7 @@ func TestRemoteReservationRetryDoesNotReserveAfterPostedAttemptMissesBudget(t *t
 	queuedRetry := remoteDispatch(t, queue)
 	clock.advance(remoteReservationRetryBudget + time.Millisecond)
 	queuedRetry()
-	if reserveCalls != 1 || s.remoteState.reservationRetry.pending || !s.remoteState.reservationRetry.exhausted ||
+	if reserveCalls != 1 || s.remoteState.reservationRetry.phase == reservationWaiting || s.remoteState.reservationRetry.phase != reservationExhausted ||
 		!errors.Is(s.remoteState.err, xiaomi.ErrVoiceMappingServiceNotReady) || len(clock.pendingTimers()) != 0 {
 		t.Fatalf("late main-thread retry exceeded its scheduling budget: calls=%d retry=%+v err=%v timers=%d",
 			reserveCalls, s.remoteState.reservationRetry, s.remoteState.err, len(clock.pendingTimers()))
@@ -301,7 +294,7 @@ func TestRemoteReservationRetryDoesNotRepeatTerminalFailuresForSameGeneration(t 
 			factory.monitors[0].emit(remoteKeysRecoveryConnectionEvent(t, xiaomi.MonitorStateConnected, 1))
 			remoteDispatch(t, queue)()
 			if reserveCalls != 1 || len(clock.pendingTimers()) != 0 ||
-				s.remoteState.reservationRetry.pending || !s.remoteState.reservationRetry.terminal ||
+				s.remoteState.reservationRetry.phase == reservationWaiting || s.remoteState.reservationRetry.phase != reservationFailed ||
 				!errors.Is(s.remoteState.err, testCase.failure) {
 				t.Fatalf("terminal reserve failure was retried or hidden: calls=%d retry=%+v err=%v timers=%d",
 					reserveCalls, s.remoteState.reservationRetry, s.remoteState.err, len(clock.pendingTimers()))
@@ -339,7 +332,7 @@ func TestRemoteReservationRetryCanBeStoppedWhilePending(t *testing.T) {
 	s.toggleRemote()
 	queuedRetry()
 	remoteDispatch(t, queue)()
-	if s.remoteEnabled() || reserveCalls != 1 || s.remoteState.reservationRetry.pending || len(clock.pendingTimers()) != 0 {
+	if s.remoteEnabled() || reserveCalls != 1 || s.remoteState.reservationRetry.phase == reservationWaiting || len(clock.pendingTimers()) != 0 {
 		t.Fatalf("stop did not cancel/fence a posted retry: enabled=%v calls=%d retry=%+v timers=%d",
 			s.remoteEnabled(), reserveCalls, s.remoteState.reservationRetry, len(clock.pendingTimers()))
 	}
@@ -360,7 +353,7 @@ func TestRemoteReservationRetryIsCanceledOnPowerPause(t *testing.T) {
 	queuedRetry()
 	remoteDispatch(t, queue)()
 	if !s.powerInputBlocked() || s.remoteEnabled() || reserveCalls != 1 ||
-		s.remoteState.reservationRetry.pending || len(clock.pendingTimers()) != 0 {
+		s.remoteState.reservationRetry.phase == reservationWaiting || len(clock.pendingTimers()) != 0 {
 		t.Fatalf("power pause failed to cancel/fence retry: blocked=%v enabled=%v calls=%d retry=%+v timers=%d",
 			s.powerInputBlocked(), s.remoteEnabled(), reserveCalls, s.remoteState.reservationRetry, len(clock.pendingTimers()))
 	}
@@ -385,7 +378,7 @@ func TestRemoteReservationRetryIsCanceledOnDeferredQuit(t *testing.T) {
 	}
 	queuedRetry()
 	remoteDispatch(t, queue)()
-	if !quitCalled || !s.closing || reserveCalls != 1 || s.remoteState.reservationRetry.pending || len(clock.pendingTimers()) != 0 {
+	if !quitCalled || !s.closing || reserveCalls != 1 || s.remoteState.reservationRetry.phase == reservationWaiting || len(clock.pendingTimers()) != 0 {
 		t.Fatalf("quit did not cancel/fence retry: quit=%v closing=%v calls=%d retry=%+v timers=%d",
 			quitCalled, s.closing, reserveCalls, s.remoteState.reservationRetry, len(clock.pendingTimers()))
 	}

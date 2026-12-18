@@ -23,90 +23,75 @@ type remoteReservationRetryTimer interface {
 
 type remoteReservationRetryAfterFunc func(time.Duration, func()) remoteReservationRetryTimer
 
+type reservationPhase uint8
+
+const (
+	reservationIdle reservationPhase = iota
+	reservationWaiting
+	reservationExhausted
+	reservationFailed
+)
+
 // remoteReservationRetry owns one bounded attempt sequence for one device
 // generation. Its epoch is independent of the device generation so an old
 // timer callback cannot revive a later enable intent for the same generation.
 type remoteReservationRetry struct {
 	generation uint64
 	epoch      uint64
-	timerToken uint64
-	timerCount uint64
+	phase      reservationPhase
 	startedAt  time.Time
 	lastErr    error
 	nextDelay  int
 	timer      remoteReservationRetryTimer
-	pending    bool
-	exhausted  bool
-	terminal   bool
 }
 
-func (r *remoteReservationRetry) begin(generation uint64, now time.Time, err error) uint64 {
-	r.cancel()
-	r.generation = generation
-	r.startedAt = now
-	r.lastErr = err
-	r.pending = generation != 0
-	return r.epoch
-}
-
-func (r *remoteReservationRetry) cancel() {
+func (r *remoteReservationRetry) reset(phase reservationPhase, generation uint64, err error) {
 	if r.timer != nil {
 		r.timer.Stop()
 	}
-	r.timer = nil
-	r.timerToken = 0
-	r.timerCount++
-	r.generation = 0
-	r.startedAt = time.Time{}
-	r.lastErr = nil
-	r.nextDelay = 0
-	r.pending = false
-	r.exhausted = false
-	r.terminal = false
-	r.epoch++
+	*r = remoteReservationRetry{epoch: r.epoch + 1}
+	if generation != 0 {
+		r.phase, r.generation, r.lastErr = phase, generation, err
+	}
 }
 
+func (r *remoteReservationRetry) begin(generation uint64, now time.Time, err error) uint64 {
+	r.reset(reservationWaiting, generation, err)
+	r.startedAt = now
+	return r.epoch
+}
+
+func (r *remoteReservationRetry) cancel() { r.reset(reservationIdle, 0, nil) }
+
 func (r *remoteReservationRetry) current(generation, epoch uint64) bool {
-	return r.pending && r.generation == generation && r.epoch == epoch
+	return r.phase == reservationWaiting && r.generation == generation && r.epoch == epoch
 }
 
 func (r *remoteReservationRetry) blocks(generation uint64) bool {
-	return r.generation == generation && (r.pending || r.exhausted || r.terminal)
+	return generation != 0 && r.generation == generation
 }
 
-func (r *remoteReservationRetry) fail(generation uint64, err error) {
-	r.cancel()
-	r.generation = generation
-	r.lastErr = err
-	r.terminal = generation != 0
-}
-
-func (r *remoteReservationRetry) nextTimerToken() uint64 {
-	r.timerCount++
-	r.timerToken = r.timerCount
-	return r.timerToken
-}
-
-func (r *remoteReservationRetry) timerFired(generation, epoch, timerToken uint64) bool {
-	if !r.current(generation, epoch) || r.timerToken != timerToken || r.timer == nil {
+// Within an epoch each backoff slot is issued once. Claim it before any
+// host work so repeated posts cannot run or consume a replacement timer.
+func (r *remoteReservationRetry) timerFired(generation, epoch uint64, attempt int) bool {
+	if !r.current(generation, epoch) || attempt != r.nextDelay || r.timer == nil {
 		return false
 	}
 	r.timer = nil
-	r.timerToken = 0
 	return true
 }
 
 func (r *remoteReservationRetry) nextDelayAt(now time.Time) (time.Duration, bool) {
-	if !r.pending || r.timer != nil {
+	if r.phase != reservationWaiting || r.timer != nil {
 		return 0, false
 	}
 	deadline := r.startedAt.Add(remoteReservationRetryBudget)
-	if !now.Before(deadline) || r.nextDelay >= len(remoteReservationRetryBackoff) {
+	if r.nextDelay >= len(remoteReservationRetryBackoff) {
 		r.exhaust()
 		return 0, false
 	}
 	delay := remoteReservationRetryBackoff[r.nextDelay]
-	if now.Add(delay).After(deadline) {
+	if !now.Add(delay).Before(deadline) {
 		r.exhaust()
 		return 0, false
 	}
@@ -115,16 +100,7 @@ func (r *remoteReservationRetry) nextDelayAt(now time.Time) (time.Duration, bool
 }
 
 func (r *remoteReservationRetry) exhaust() {
-	if r.timer != nil {
-		r.timer.Stop()
-	}
-	r.timer = nil
-	r.timerToken = 0
-	r.timerCount++
-	r.pending = false
-	r.exhausted = true
-	r.terminal = false
-	r.epoch++
+	r.reset(reservationExhausted, r.generation, r.lastErr)
 }
 
 var errRemoteReservationRetryDispatcherUnavailable = errors.New("remote control: retry dispatcher is unavailable")
@@ -141,24 +117,16 @@ func (s *shell) beginRemoteReservationRetry(generation uint64, err error, deferA
 		return false
 	}
 	retry := &s.remoteState.reservationRetry
-	if retry.blocks(generation) {
-		if retry.pending {
-			s.remoteState.err = nil
-			if !deferArm && retry.timer == nil {
-				s.scheduleRemoteReservationRetry(generation, retry.epoch)
-			}
-		} else {
-			s.remoteState.err = retry.lastErr
-		}
-		s.syncVoiceBinding()
-		s.invalidateDeviceView()
-		return true
+	if !retry.blocks(generation) {
+		retry.begin(generation, s.remoteReservationRetryNow(), err)
 	}
-	epoch := retry.begin(generation, s.remoteReservationRetryNow(), err)
-	s.remoteState.err = nil
+	s.remoteState.err = retry.lastErr
+	if retry.phase == reservationWaiting {
+		s.remoteState.err = nil
+	}
 	s.syncVoiceBinding()
 	if !deferArm {
-		s.scheduleRemoteReservationRetry(generation, epoch)
+		s.armRemoteReservationRetry()
 	}
 	s.invalidateDeviceView()
 	return true
@@ -166,7 +134,7 @@ func (s *shell) beginRemoteReservationRetry(generation uint64, err error, deferA
 
 func (s *shell) armRemoteReservationRetry() {
 	retry := &s.remoteState.reservationRetry
-	if retry.pending && retry.timer == nil {
+	if retry.phase == reservationWaiting && retry.timer == nil {
 		s.scheduleRemoteReservationRetry(retry.generation, retry.epoch)
 	}
 }
@@ -191,70 +159,70 @@ func (s *shell) scheduleRemoteReservationRetry(generation, epoch uint64) bool {
 	}
 	post := s.remoteState.postMain
 	if post == nil {
+		retry.lastErr = errors.Join(retry.lastErr, errRemoteReservationRetryDispatcherUnavailable)
 		retry.exhaust()
-		s.remoteState.err = errors.Join(retry.lastErr, errRemoteReservationRetryDispatcherUnavailable)
+		s.remoteState.err = retry.lastErr
 		s.syncVoiceBinding()
 		s.invalidateDeviceView()
 		return false
 	}
-	timerToken := retry.nextTimerToken()
+	attempt := retry.nextDelay
 	retry.timer = after(delay, func() {
-		go post(func() { s.fireRemoteReservationRetry(generation, epoch, timerToken) })
+		go post(func() { s.fireRemoteReservationRetry(generation, epoch, attempt) })
 	})
 	return true
 }
 
-func (s *shell) fireRemoteReservationRetry(generation, epoch, timerToken uint64) {
+func (s *shell) fireRemoteReservationRetry(generation, epoch uint64, attempt int) {
 	retry := &s.remoteState.reservationRetry
-	if !retry.timerFired(generation, epoch, timerToken) {
+	if !retry.timerFired(generation, epoch, attempt) {
 		return
 	}
 	if !s.remoteReservationRetryEligible(generation) {
 		s.cancelRemoteReservationRetry()
-		s.syncVoiceBinding()
-		s.invalidateDeviceView()
-		return
-	}
-	if !s.remoteReservationRetryNow().Before(retry.startedAt.Add(remoteReservationRetryBudget)) {
-		lastErr := retry.lastErr
+	} else if !s.remoteReservationRetryNow().Before(retry.startedAt.Add(remoteReservationRetryBudget)) {
 		retry.exhaust()
-		s.remoteState.err = lastErr
-		s.syncVoiceBinding()
-		s.invalidateDeviceView()
-		return
-	}
-
-	err := s.acquireRemoteReservation(generation, false)
-	if err == nil && s.remoteState.reservation != nil && s.remoteState.reservationGeneration == generation {
-		s.cancelRemoteReservationRetry()
-		s.remoteState.err = nil
-		s.syncVoiceBinding()
-		s.refreshRemoteOutput(false)
-		s.invalidateDeviceView()
-		return
-	}
-	if err != nil && s.remoteState.reservation == nil && errors.Is(err, xiaomi.ErrVoiceMappingServiceNotReady) {
-		retry.lastErr = err
-		if s.scheduleRemoteReservationRetry(generation, epoch) {
+		s.remoteState.err = retry.lastErr
+	} else {
+		err := s.acquireRemoteReservation(generation, false)
+		switch {
+		case err == nil && s.remoteState.reservation != nil && s.remoteState.reservationGeneration == generation:
+			s.cancelRemoteReservationRetry()
 			s.remoteState.err = nil
-		} else {
-			s.remoteState.err = err
+			s.syncVoiceBinding()
+			s.refreshRemoteOutput(false)
+			s.invalidateDeviceView()
+			return
+		case s.remoteState.reservation == nil && errors.Is(err, xiaomi.ErrVoiceMappingServiceNotReady):
+			retry.lastErr = err
+			s.remoteState.err = nil
+			if !s.scheduleRemoteReservationRetry(generation, epoch) {
+				return
+			}
+		case err != nil:
+			s.failRemoteReservation(generation, err)
+		case s.remoteState.reservation == nil:
+			s.failRemoteReservation(generation, errRemoteNoReservation)
+		default:
+			s.cancelRemoteReservationRetry()
 		}
-		s.syncVoiceBinding()
-		s.invalidateDeviceView()
-		return
-	}
-
-	s.cancelRemoteReservationRetry()
-	if err != nil {
-		retry.fail(generation, err)
-		s.remoteState.err = err
-	} else if s.remoteState.reservation == nil {
-		retry.fail(generation, errRemoteNoReservation)
-		s.remoteState.err = errRemoteNoReservation
 	}
 	s.syncVoiceBinding()
 	s.invalidateDeviceView()
+}
+
+func (s *shell) failRemoteReservation(generation uint64, err error) {
+	s.invalidateQueuedRemoteReserve()
+	s.remoteState.reservationRetry.reset(reservationFailed, generation, err)
+	s.remoteState.err = err
+}
+
+// Used after both reconnect and cleanup. Startup defers arming the timer
+// until the plugin is enabled.
+func (s *shell) reserveConnectedRemote(generation uint64) {
+	if err := s.acquireRemoteReservation(generation, false); err != nil && !s.beginRemoteReservationRetry(generation, err, false) {
+		s.failRemoteReservation(generation, err)
+	}
 }
 
 func (s *shell) remoteReservationRetryEligible(generation uint64) bool {
@@ -277,5 +245,4 @@ func (s *shell) cancelRemoteReservationRetry() {
 func (s *shell) invalidateQueuedRemoteReserve() {
 	s.remoteState.reserveQueueSequence++
 	s.remoteState.reserveQueued = 0
-	s.remoteState.reserveQueuedSequence = 0
 }

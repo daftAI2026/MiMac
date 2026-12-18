@@ -14,6 +14,7 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type hostPCMSource struct {
@@ -64,18 +65,14 @@ func (s *hostPCMSink) Close() error                { s.closeOnce.Do(func() { clo
 func newSessionHostTest(t *testing.T) (*shell, chan func(), *hostPCMSource, *hostPCMSink) {
 	t.Helper()
 	s := &shell{}
-	if err := s.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) { t.Fatal("hardware opened"); return nil, nil }); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) { t.Fatal("hardware opened"); return nil, nil }))
 	tasks := make(chan func(), 8)
 	s.audioPost = func(fn func()) { tasks <- fn }
 	source, sink := newHostPCMSource(), newHostPCMSink()
 	s.audioSource = func(context.Context, bridge.SessionToken) (audiosession.Source, audiooutput.Config, error) {
 		return source, audiooutput.Config{DeviceUID: "explicit-test-route", SampleRate: 16000}, nil
 	}
-	if err := s.plugins.Enable(audioSessionPlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.plugins.Enable(audioSessionPlugin))
 	s.audioOutput.factory = func(cfg audiooutput.Config) (audioOutputSink, error) {
 		if cfg.DeviceUID != "explicit-test-route" || cfg.SampleRate != 16000 {
 			t.Errorf("lost explicit source format/route: %+v", cfg)
@@ -104,18 +101,12 @@ func beginHostVoice(t *testing.T, s *shell) bridge.PressToken {
 	t.Helper()
 	b, _ := bridge.NewBinding(bridge.PolicyAfterDrain, "Control", "Space")
 	d, _ := bridge.NewDevice("synthetic-source", 1)
-	if err := s.coordinator.attachOutput(&routedEffectsKeySink{}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.attachOutput(&routedEffectsKeySink{}))
 	for _, event := range []bridge.Event{bridge.Configure(b), bridge.DeviceConnected(d)} {
-		if err := s.coordinator.step(event); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.coordinator.step(event))
 	}
 	p, _ := bridge.NewPressToken(d, "voice", 1)
-	if err := s.coordinator.step(bridge.VoiceBegan(p)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceBegan(p)))
 	return p
 }
 func runHostTask(t *testing.T, tasks <-chan func()) {
@@ -153,9 +144,7 @@ func TestAudioSessionHostCombinesCorePluginsAndPCM(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("PCM not forwarded")
 	}
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	runHostTask(t, tasks) // Source EOF + local drain -> end keys + resource disposal.
 	waitHostSignal(t, sink.closed)
 	if pcm := <-sink.writes; !reflect.DeepEqual(pcm, []int16{7, -7, 9}) {
@@ -195,45 +184,27 @@ func TestLiveAudioRecoveryLatchRearmsOnlyAfterSuccessfulAudioDrain(t *testing.T)
 			s.liveAudio.recoveryAttempted = true
 
 			device, err := bridge.NewDevice("synthetic-source", 7)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			binding := bridge.NewAudioBinding()
 			if policy != bridge.PolicyAudio {
-				if err := s.coordinator.attachOutput(&routedEffectsKeySink{}); err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, s.coordinator.attachOutput(&routedEffectsKeySink{}))
 				binding, err = bridge.NewBinding(policy, "RightCommand")
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 			}
-			if err := s.coordinator.step(bridge.Configure(binding)); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.coordinator.step(bridge.DeviceConnected(device)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.step(bridge.Configure(binding)))
+			testutil.NoError(t, s.coordinator.step(bridge.DeviceConnected(device)))
 			s.liveAudio.generation = s.coordinator.core.Snapshot().Generation
-			if err := s.coordinator.step(bridge.RouteAvailable(true)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.step(bridge.RouteAvailable(true)))
 			press, err := bridge.NewPressToken(device, "voice", 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := s.coordinator.step(bridge.VoiceBegan(press)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
+			testutil.NoError(t, s.coordinator.step(bridge.VoiceBegan(press)))
 			runHostTask(t, tasks) // Prepared opens the Core gate, but is not a completed session.
 			waitHostSignal(t, source.reading)
 			source.samples <- []int16{3, -3, 9}
 			if !s.liveAudio.recoveryAttempted {
 				t.Fatal("route readiness or SourcePrepared prematurely rearmed recovery")
 			}
-			if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 			runHostTask(t, tasks) // Source EOF + local drain completes the actual audio session.
 			if snapshot := s.coordinator.core.Snapshot(); snapshot.HasSession {
 				t.Fatalf("audio session did not finish: %+v", snapshot)
@@ -247,18 +218,14 @@ func TestLiveAudioRecoveryLatchRearmsOnlyAfterSuccessfulAudioDrain(t *testing.T)
 
 func TestAudioSessionPluginRejectsUnverifiedSourceAndRollsBackOutput(t *testing.T) {
 	s := &shell{}
-	if err := s.setupPluginsWith(nil); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.setupPluginsWith(nil))
 	if err := s.plugins.Enable(audioSessionPlugin); err == nil {
 		t.Fatal("unverified source enabled")
 	}
 	if s.plugins.Active(audioSessionPlugin) || s.plugins.Active(audioOutputPlugin) || s.audioOutput.enabled || s.audioSession != nil {
 		t.Fatal("failed activation retained output module")
 	}
-	if err := s.plugins.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.plugins.Close())
 }
 
 func TestAudioQuitDoesNotWaitOnNativeOpenOrMainCompletion(t *testing.T) {
@@ -435,9 +402,7 @@ func TestSynchronousUnloadWithPendingOpenFailsWithoutTakingOutputLock(t *testing
 	close(release)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := runner.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runner.Close(ctx))
 	waitHostSignal(t, sink.closed)
 	// This test deliberately faults pluginrt; its permanent error is expected.
 	s.plugins = nil

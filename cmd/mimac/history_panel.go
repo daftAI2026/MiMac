@@ -7,9 +7,11 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/dictationhistory"
 )
 
 type historyPanelEntry struct {
+	storeRevision       dictationhistory.Revision
 	revision            uint64
 	wavBytes            int64
 	sampleRate          int

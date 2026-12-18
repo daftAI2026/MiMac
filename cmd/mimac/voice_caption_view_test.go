@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/dotscope"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/testutil/dotfixture"
 )
 
@@ -137,9 +138,7 @@ func TestVoiceDotDrawRendersCustomDimensionsWithoutBorderClipping(t *testing.T) 
 		t.Fatalf("NewRenderer() error = %v", err)
 	}
 	model, err := dotscope.Open(dotfixture.Library(t, "../.."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(model.Close)
 
 	cases := []struct {
@@ -444,9 +443,7 @@ func TestVoiceDotHideDropsCaptionWhenCoreSessionEnds(t *testing.T) {
 func TestVoiceCaptionFailureDoesNotFailDotAndCloseRetries(t *testing.T) {
 	caption := &fakeVoiceCaption{updateErr: errors.New("caption draw rejected"), closeErr: errors.New("caption close rejected")}
 	model, err := dotscope.Open(dotfixture.Library(t, "../.."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	model.Start(0, false)
 	before := model.Snapshot().Pose
 	v := &voiceDotView{model: model, caption: caption, captionDraft: voiceInterimDraft{Stable: "draft"}}

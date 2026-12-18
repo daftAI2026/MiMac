@@ -40,10 +40,13 @@ func TestProviderArtworkKeepsBrandColorsInPluginCard(t *testing.T) {
 			func() {}, func() {}, func() {})
 	}, int(modalWidth), int(pluginCardHeight+settingsRowHeight))
 
+	// The frame is immutable during the scan. Image converts the entire
+	// backing surface to RGBA, so take just one snapshot.
+	frame := view.Image()
 	coloredPixels := 0
-	for y := 0; y < view.Image().Bounds().Dy(); y++ {
-		for x := 0; x < view.Image().Bounds().Dx(); x++ {
-			pixel := view.Image().RGBAAt(x, y)
+	for y := 0; y < frame.Bounds().Dy(); y++ {
+		for x := 0; x < frame.Bounds().Dx(); x++ {
+			pixel := frame.RGBAAt(x, y)
 			if pixel.A > 128 && channelSpread(pixel.R, pixel.G, pixel.B) > 32 {
 				coloredPixels++
 			}

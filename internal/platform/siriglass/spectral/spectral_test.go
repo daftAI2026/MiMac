@@ -4,6 +4,8 @@ import (
 	"math"
 	"reflect"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func BenchmarkDisplayPCM320(b *testing.B) {
@@ -43,9 +45,7 @@ func TestReferenceSpectrumFixtureAndRawDoesNotAdvanceSmoothing(t *testing.T) {
 
 	frame := fixtureCosine(128, 8, 0.25)
 	original := append([]float32(nil), frame...)
-	if err := a.Process(frame); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Process(frame))
 	if !reflect.DeepEqual(frame, original) {
 		t.Fatal("Process modified caller samples")
 	}
@@ -57,28 +57,20 @@ func TestReferenceSpectrumFixtureAndRawDoesNotAdvanceSmoothing(t *testing.T) {
 
 	raw := make([]float32, a.BandCount())
 	out := make([]float32, a.BandCount())
-	if err := a.Raw(raw); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Raw(raw))
 	if !allZero(a.outBands) {
 		t.Fatalf("Raw advanced smoothed state: %v", a.outBands)
 	}
 	assertNear(t, "raw bands", raw, []float32{5.36494404e-9, 0.0575000197, 0.19250071}, 3e-8)
 
-	if err := a.Get(raw, out); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Get(raw, out))
 	assertNear(t, "first getter", out, []float32{2.68247202e-9, 0.0287500098, 0.0962503552}, 2e-8)
 	first := append([]float32(nil), out...)
-	if err := a.Raw(raw); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Raw(raw))
 	if !reflect.DeepEqual(a.outBands, first) {
 		t.Fatalf("Raw changed prior smoothed state: previous=%v after=%v", first, a.outBands)
 	}
-	if err := a.Get(raw, out); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Get(raw, out))
 	assertNear(t, "repeated getter", out, []float32{4.023708e-9, 0.043125, 0.14437553}, 3e-8)
 }
 
@@ -108,9 +100,7 @@ func TestSmoothingUsesPreviousOutputWeight(t *testing.T) {
 	previousBefore := append([]float32(nil), previous...)
 	for _, weight := range []float32{0.25, 0.8} {
 		out := make([]float32, len(current))
-		if err := SmoothInto(current, previous, out, weight); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, SmoothInto(current, previous, out, weight))
 		for i := range out {
 			want := (1-weight)*current[i] + weight*previous[i]
 			if math.Abs(float64(out[i]-want)) > 1e-7 {
@@ -123,14 +113,10 @@ func TestSmoothingUsesPreviousOutputWeight(t *testing.T) {
 			FrameLength: 128, SampleRateHz: 16000,
 			StopsHz: []float32{250, 1000, 8000}, SmoothingPreviousWeight: weight,
 		})
-		if err := a.Process(fixtureCosine(128, 8, 0.25)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, a.Process(fixtureCosine(128, 8, 0.25)))
 		raw := make([]float32, a.BandCount())
 		out := make([]float32, a.BandCount())
-		if err := a.Get(raw, out); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, a.Get(raw, out))
 		first := append([]float32(nil), out...)
 		for i := range raw {
 			want := (1 - weight) * raw[i]
@@ -138,9 +124,7 @@ func TestSmoothingUsesPreviousOutputWeight(t *testing.T) {
 				t.Errorf("Get s=%g first[%d]=%g want=%g", weight, i, first[i], want)
 			}
 		}
-		if err := a.Get(raw, out); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, a.Get(raw, out))
 		for i := range raw {
 			want := (1-weight)*raw[i] + weight*first[i]
 			if math.Abs(float64(out[i]-want)) > 1e-7 {
@@ -156,13 +140,9 @@ func TestSmoothingUsesPreviousOutputWeight(t *testing.T) {
 func TestProcessShortAndLongBuffersAndReset(t *testing.T) {
 	a := fixtureAnalyzer(t)
 	frame := fixtureCosine(128, 8, 0.25)
-	if err := a.Process(frame); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Process(frame))
 	before := append([]float32(nil), a.magnitudes...)
-	if err := a.Process(make([]float32, 127)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Process(make([]float32, 127)))
 	if !reflect.DeepEqual(a.magnitudes, before) {
 		t.Fatal("short Process changed previous magnitudes")
 	}
@@ -171,18 +151,14 @@ func TestProcessShortAndLongBuffersAndReset(t *testing.T) {
 		long[i] = float32(math.Sin(float64(i) * 0.91))
 	}
 	copy(long[128:], frame)
-	if err := a.Process(long); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Process(long))
 	if !reflect.DeepEqual(a.magnitudes, before) {
 		t.Fatal("long Process did not use the final N samples")
 	}
 
 	raw := make([]float32, a.BandCount())
 	out := make([]float32, a.BandCount())
-	if err := a.Get(raw, out); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Get(raw, out))
 	previousOut := append([]float32(nil), out...)
 	a.Reset()
 	if !reflect.DeepEqual(a.magnitudes, before) {
@@ -191,16 +167,12 @@ func TestProcessShortAndLongBuffersAndReset(t *testing.T) {
 	if !allZero(a.rawBands) || !allZero(a.outBands) {
 		t.Fatalf("Reset left band vectors: raw=%v smooth=%v", a.rawBands, a.outBands)
 	}
-	if err := a.Raw(raw); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Raw(raw))
 	assertNear(t, "raw after reset", raw, []float32{5.36494404e-9, 0.0575000197, 0.19250071}, 3e-8)
 	if !allZero(a.outBands) {
 		t.Fatalf("Raw after Reset advanced smoothing: %v (before reset %v)", a.outBands, previousOut)
 	}
-	if err := a.Get(raw, out); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Get(raw, out))
 	assertNear(t, "getter after reset", out, []float32{2.68247202e-9, 0.0287500098, 0.0962503552}, 2e-8)
 }
 
@@ -210,14 +182,10 @@ func TestSilenceAndInt16NormalizationDoNotMutateInput(t *testing.T) {
 		StopsHz: []float32{200, 800, 4000}, SmoothingPreviousWeight: 0.5,
 	})
 	pcm := make([]int16, a.FrameLength())
-	if err := a.ProcessInt16(pcm); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.ProcessInt16(pcm))
 	raw := make([]float32, a.BandCount())
 	out := make([]float32, a.BandCount())
-	if err := a.Get(raw, out); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Get(raw, out))
 	if !allZero(raw) || !allZero(out) {
 		t.Fatalf("silence raw=%v output=%v", raw, out)
 	}
@@ -226,15 +194,11 @@ func TestSilenceAndInt16NormalizationDoNotMutateInput(t *testing.T) {
 		pcm[i] = int16(8192 * math.Sin(2*math.Pi*8*float64(i)/float64(len(pcm))))
 	}
 	pcmBefore := append([]int16(nil), pcm...)
-	if err := a.ProcessInt16(pcm); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.ProcessInt16(pcm))
 	if !reflect.DeepEqual(pcm, pcmBefore) {
 		t.Fatal("ProcessInt16 modified caller PCM")
 	}
-	if err := a.Raw(raw); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Raw(raw))
 	if allZero(raw) {
 		t.Fatal("nonzero int16 PCM produced no band energy")
 	}
@@ -247,13 +211,9 @@ func TestSilenceAndInt16NormalizationDoNotMutateInput(t *testing.T) {
 		FrameLength: 256, SampleRateHz: 8000,
 		StopsHz: []float32{200, 800, 4000}, SmoothingPreviousWeight: 0.5,
 	})
-	if err := other.Process(floatFrame); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, other.Process(floatFrame))
 	floatRaw := make([]float32, len(raw))
-	if err := other.Raw(floatRaw); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, other.Raw(floatRaw))
 	if !reflect.DeepEqual(raw, floatRaw) {
 		t.Fatalf("int16/32768 raw bands differ from normalized float: %v vs %v", raw, floatRaw)
 	}
@@ -270,16 +230,12 @@ func TestOffBinMultitoneDCAndNyquistCases(t *testing.T) {
 		x := float64(i)
 		frame[i] = float32(0.08*math.Cos(2*math.Pi*4*x/n) + 0.16*math.Sin(2*math.Pi*20*x/n) + 0.04*math.Cos(2*math.Pi*8.5*x/n))
 	}
-	if err := a.Process(frame); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Process(frame))
 	if a.magnitudes[8] == 0 || a.magnitudes[9] == 0 {
 		t.Fatalf("off-bin tone did not spread to adjacent bins: %v", a.magnitudes[6:11])
 	}
 	raw := make([]float32, a.BandCount())
-	if err := a.Raw(raw); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Raw(raw))
 	if !allPositive(raw) {
 		t.Fatalf("multi-tone bands are not all positive: %v", raw)
 	}
@@ -288,9 +244,7 @@ func TestOffBinMultitoneDCAndNyquistCases(t *testing.T) {
 	for i := range constant {
 		constant[i] = 0.25
 	}
-	if err := a.Process(constant); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Process(constant))
 	if a.magnitudes[0] != 0 || a.magnitudes[1] == 0 {
 		t.Fatalf("DC packed bin/sidelobe: bin0=%g bin1=%g", a.magnitudes[0], a.magnitudes[1])
 	}
@@ -301,9 +255,7 @@ func TestOffBinMultitoneDCAndNyquistCases(t *testing.T) {
 			constant[i] = -0.25
 		}
 	}
-	if err := a.Process(constant); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, a.Process(constant))
 	if a.magnitudes[0] != 0 || a.magnitudes[n/2-1] == 0 {
 		t.Fatalf("Nyquist packed bin/edge: bin0=%g binN/2-1=%g", a.magnitudes[0], a.magnitudes[n/2-1])
 	}
@@ -411,9 +363,7 @@ func fixtureAnalyzer(t *testing.T) *Analyzer {
 func mustNew(t *testing.T, config Config) *Analyzer {
 	t.Helper()
 	a, err := New(config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return a
 }
 

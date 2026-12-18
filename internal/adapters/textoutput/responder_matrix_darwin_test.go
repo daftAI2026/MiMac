@@ -10,6 +10,8 @@ import (
 
 	"github.com/ebitengine/purego/cstrings"
 	"github.com/ebitengine/purego/objc"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 // Only the synthetic opaque editor has unstable AX wrappers. The app, focused
@@ -21,9 +23,7 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 			command(t, "reset", "opaque")
 			waitForMatrixDOMFocus(t, pid, "opaque")
 			base, err := loadNativeAPI()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			leaf, owner, err := focusedElement(base, pid)
 			if err != nil || owner != pid {
 				t.Fatal(err)
@@ -130,9 +130,7 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 							t.Fatal("missing borrowed lease")
 						}
 						copyGeneration, err = board.replace(pending.count, newCopy)
-						if err != nil {
-							t.Fatal(err)
-						}
+						testutil.NoError(t, err)
 					}
 				}
 				if mode == "dom_rewrap" {
@@ -217,9 +215,7 @@ func runResponderMatrix(t *testing.T, pid int32, command func(*testing.T, string
 				types := objc.ID(objc.GetClass("NSFilePromiseReceiver")).Send(objc.RegisterName("readableDraggedTypes"))
 				promise := cstrings.NSStringToString(types.Send(objc.RegisterName("firstObject")))
 				gen, err := board.replace(board.changeCount(), []pasteboardItem{{{kind: promise, data: []byte("synthetic")}}})
-				if err != nil {
-					t.Fatal(err)
-				}
+				testutil.NoError(t, err)
 				defer func() {
 					if _, err := board.replace(gen, initial); err != nil {
 						t.Error(err)
@@ -317,9 +313,7 @@ func runSameRangeMatrix(t *testing.T, pid int32, command func(*testing.T, string
 	command(t, "reset", "input")
 	waitForMatrixDOMFocus(t, pid, "input")
 	base, err := loadNativeAPI()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	api := *base
 	api.isAttributeSettable = func(e, a uintptr, v *uint8) int32 {
 		if base.stringEquals(a, "AXSelectedText") {
@@ -332,9 +326,7 @@ func runSameRangeMatrix(t *testing.T, pid int32, command func(*testing.T, string
 	nativeRuntime.api = &api
 	defer func() { nativeRuntime.api = base }()
 	d, err := CaptureDirectFinalDeliveryTarget()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer d.Close()
 	state := d.target.snapshot
 	if state.directFinalRoute != "pid_paste" || state.selection == 0 {
@@ -348,9 +340,7 @@ func runSameRangeMatrix(t *testing.T, pid int32, command func(*testing.T, string
 	}
 	defer base.cfRelease(other)
 	r, err := selectedRangeIfAvailable(base, other, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer base.cfRelease(r)
 	if base.cfEqual(r, state.selection) == 0 || base.cfEqual(other, state.element) != 0 {
 		t.Fatal("need different field with same range")
@@ -375,9 +365,7 @@ func runNativeResponderGuards(t *testing.T, command func(*testing.T, string, str
 			}
 			command(t, "reset", fixture)
 			base, err := loadNativeAPI()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			api := *base
 			if mode == "terminal_control" {
 				// Exercise a real multiline responder without ever targeting a shell.
@@ -394,9 +382,7 @@ func runNativeResponderGuards(t *testing.T, command func(*testing.T, string, str
 			nativeRuntime.api = &api
 			defer func() { nativeRuntime.api = base }()
 			d, err := CaptureDirectFinalDeliveryTarget()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer d.Close()
 			if d.target.snapshot.directFinalRoute != "pid_paste" {
 				t.Fatalf("route %s", d.target.snapshot.directFinalRoute)
@@ -437,9 +423,7 @@ func runDirectBudgetMatrix(t *testing.T, pid int32, command func(*testing.T, str
 			command(t, "reset", kind)
 			board, initial := seedMatrixPasteboard(t)
 			base, err := loadNativeAPI()
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			api := *base
 			nativeRuntime.api = &api
 			defer func() { nativeRuntime.api = base }()

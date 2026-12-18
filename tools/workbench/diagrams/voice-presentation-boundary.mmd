@@ -36,6 +36,9 @@ flowchart TD
     panel --> panelPolicy["语音球、点阵与字幕共用 MyGo 非激活、全 Space、全屏辅助与鼠标穿透面板"]
     dots --> panelPolicy
     dots --> firstPaint["透明上屏，当次首帧绘制后显现"]
+    dots --> dotFrame["Rust 模型给出同一帧的点阵和姿态"]
+    dotFrame -->|硬件加速或非整像素边界| dotGPU["MyGo 着色器"]
+    dotFrame -->|常规整像素软件绘制| dotCPU["每帧计算每颗点的亮度和半径，交给 MyGo 绘制位图"]
     dots --> placement["持久位置：顶部（默认）或底部；底部点阵在 Dock 上方保留 24 pt 间距"]
     placement --> motion["收音随音量；直连识别排空进入变窄的 Processing 动效"]
     motion -->|外部输入法松键| neutral

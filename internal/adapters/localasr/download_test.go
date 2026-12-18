@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func replaceRecommendedFiles(t *testing.T, id string, files []ModelFile) {
@@ -68,11 +70,9 @@ func TestDownloadMultipleFilesReportsProgressAndCreatesReadyManifest(t *testing.
 	replaceRecommendedFiles(t, "sherpa-parakeet-tdt-v3", files)
 	root := t.TempDir()
 	var progress []DownloadProgress
-	if err := DownloadWithClient(context.Background(), root, "sherpa-parakeet-tdt-v3", server.Client(), func(value DownloadProgress) {
+	testutil.NoError(t, DownloadWithClient(context.Background(), root, "sherpa-parakeet-tdt-v3", server.Client(), func(value DownloadProgress) {
 		progress = append(progress, value)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	var total int64
 	for _, file := range files {
@@ -106,23 +106,17 @@ func TestDownloadMultipleFilesReportsProgressAndCreatesReadyManifest(t *testing.
 
 	manifestPath := filepath.Join(root, "sherpa-parakeet-tdt-v3", "plugin.json")
 	raw, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if strings.Contains(string(raw), "download_url") {
 		t.Fatalf("download-only URLs leaked into plugin.json: %s", raw)
 	}
 	var manifest Manifest
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, json.Unmarshal(raw, &manifest))
 	if manifest.ID != "sherpa-parakeet-tdt-v3" || manifest.Transport != managedTransport || len(manifest.ModelFiles) != len(files) {
 		t.Fatalf("generated manifest = %+v", manifest)
 	}
 	got, err := Inspect(context.Background(), root)
-	if err != nil {
-		t.Fatalf("Inspect after download: %v", err)
-	}
+	testutil.NoError(t, err, "Inspect after download")
 	index := slices.IndexFunc(got.Models, func(model ModelChoice) bool { return model.ID == manifest.ID })
 	if index < 0 || !got.Models[index].Installed || !got.Models[index].Ready || got.Plugin == nil || got.Plugin.ID != manifest.ID {
 		t.Fatalf("downloaded recommendation is not ready: %+v", got)
@@ -141,16 +135,10 @@ func TestDownloadSkipsExistingValidFile(t *testing.T) {
 	replaceRecommendedFiles(t, "whisper-tiny", files)
 	root := t.TempDir()
 	directory := filepath.Join(root, "whisper-tiny")
-	if err := os.Mkdir(directory, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(directory, 0700))
 	path := filepath.Join(directory, files[0].Path)
-	if err := os.WriteFile(path, contents, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := DownloadWithClient(context.Background(), root, "whisper-tiny", server.Client(), nil); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, contents, 0600))
+	testutil.NoError(t, DownloadWithClient(context.Background(), root, "whisper-tiny", server.Client(), nil))
 	if requests.Load() != 0 {
 		t.Fatalf("valid file was downloaded again: %d requests", requests.Load())
 	}
@@ -160,9 +148,7 @@ func TestDownloadSkipsExistingValidFile(t *testing.T) {
 	}
 	manifest := filepath.Join(directory, "plugin.json")
 	broken := []byte("{")
-	if err := os.WriteFile(manifest, broken, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(manifest, broken, 0600))
 	if err := DownloadWithClient(t.Context(), root, "whisper-tiny", server.Client(), nil); !errors.Is(err, ErrManifest) {
 		t.Fatalf("invalid existing manifest returned %v", err)
 	}
@@ -184,13 +170,9 @@ func TestDownloadPreservesExistingImportedFilesAndManifest(t *testing.T) {
 	replaceRecommendedFiles(t, "whisper-tiny", files)
 	root := t.TempDir()
 	directory := filepath.Join(root, "whisper-tiny")
-	if err := os.Mkdir(directory, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(directory, 0700))
 	modelFile := filepath.Join(directory, files[0].Path)
-	if err := os.WriteFile(modelFile, importedContents, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(modelFile, importedContents, 0600))
 	custom := Manifest{
 		ID: "whisper-tiny", DisplayName: "My imported model", Transport: "local_http",
 		Endpoint: "http://127.0.0.1:9001/custom/audio/transcriptions", Model: "custom-model",
@@ -198,16 +180,10 @@ func TestDownloadPreservesExistingImportedFilesAndManifest(t *testing.T) {
 	}
 	manifestPath := filepath.Join(directory, "plugin.json")
 	manifestBytes, err := json.Marshal(custom)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(manifestPath, manifestBytes, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(manifestPath, manifestBytes, 0600))
 	manifestBefore, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	if err := DownloadWithClient(context.Background(), root, "whisper-tiny", server.Client(), nil); err == nil {
 		t.Fatal("download replaced a manually imported model file")
@@ -292,21 +268,15 @@ func TestDownloadCancellationRemovesTemporaryFile(t *testing.T) {
 	if !started.Load() || !stopped.Load() {
 		t.Fatal("cancellation fixture did not complete its request lifecycle")
 	}
-	if err := assertNoDownloadTemporaryFiles(t, root, "whisper-tiny"); err != nil {
-		t.Fatalf("temporary files remain after cancellation: %v", err)
-	}
+	testutil.NoError(t, assertNoDownloadTemporaryFiles(t, root, "whisper-tiny"), "temporary files remain after cancellation")
 	if _, err := os.Stat(filepath.Join(root, "whisper-tiny", files[0].Path)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cancelled download polluted target file: %v", err)
 	}
-	if err := DownloadWithClient(context.Background(), root, "whisper-tiny", server.Client(), nil); err != nil {
-		t.Fatalf("retry after cancellation: %v", err)
-	}
+	testutil.NoError(t, DownloadWithClient(context.Background(), root, "whisper-tiny", server.Client(), nil), "retry after cancellation")
 	if got, err := os.ReadFile(filepath.Join(root, "whisper-tiny", files[0].Path)); err != nil || !bytes.Equal(got, bytesOf('x', 1024)) {
 		t.Fatalf("retried model = %d bytes, %v", len(got), err)
 	}
-	if err := assertNoDownloadTemporaryFiles(t, root, "whisper-tiny"); err != nil {
-		t.Fatalf("temporary files remain after retry: %v", err)
-	}
+	testutil.NoError(t, assertNoDownloadTemporaryFiles(t, root, "whisper-tiny"), "temporary files remain after retry")
 }
 
 func TestConcurrentDownloadsUseIndependentTemporaryFiles(t *testing.T) {
@@ -355,9 +325,7 @@ func TestConcurrentDownloadsUseIndependentTemporaryFiles(t *testing.T) {
 	if err != nil || installed.Plugin == nil || installed.Plugin.ID != "whisper-tiny" {
 		t.Fatalf("concurrent downloads did not leave a ready manifest: %+v, %v", installed, err)
 	}
-	if err := assertNoDownloadTemporaryFiles(t, root, "whisper-tiny"); err != nil {
-		t.Fatalf("temporary files remain after concurrent downloads: %v", err)
-	}
+	testutil.NoError(t, assertNoDownloadTemporaryFiles(t, root, "whisper-tiny"), "temporary files remain after concurrent downloads")
 }
 
 func TestDownloadFailureCleansTemporaryFileAndCanRetry(t *testing.T) {
@@ -377,12 +345,8 @@ func TestDownloadFailureCleansTemporaryFileAndCanRetry(t *testing.T) {
 	if err := DownloadWithClient(context.Background(), root, "whisper-tiny", server.Client(), nil); err == nil {
 		t.Fatal("first failed download unexpectedly succeeded")
 	}
-	if err := assertNoDownloadTemporaryFiles(t, root, "whisper-tiny"); err != nil {
-		t.Fatalf("temporary files remain after failed download: %v", err)
-	}
-	if err := DownloadWithClient(context.Background(), root, "whisper-tiny", server.Client(), nil); err != nil {
-		t.Fatalf("retry after HTTP failure: %v", err)
-	}
+	testutil.NoError(t, assertNoDownloadTemporaryFiles(t, root, "whisper-tiny"), "temporary files remain after failed download")
+	testutil.NoError(t, DownloadWithClient(context.Background(), root, "whisper-tiny", server.Client(), nil), "retry after HTTP failure")
 	if got, err := os.ReadFile(filepath.Join(root, "whisper-tiny", files[0].Path)); err != nil || !bytes.Equal(got, contents) {
 		t.Fatalf("retried model = %q, %v", got, err)
 	}
@@ -463,9 +427,7 @@ func TestDownloadFollowsHTTPSRedirect(t *testing.T) {
 	files := downloadFiles(server.URL+"/redirect", map[string][]byte{"ggml-tiny-q5_1.bin": contents})
 	replaceRecommendedFiles(t, "whisper-tiny", files)
 	root := t.TempDir()
-	if err := DownloadWithClient(context.Background(), root, "whisper-tiny", server.Client(), nil); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, DownloadWithClient(context.Background(), root, "whisper-tiny", server.Client(), nil))
 	if requests.Load() != 2 {
 		t.Fatalf("request count after HTTPS redirect = %d, want 2", requests.Load())
 	}
@@ -534,28 +496,18 @@ func TestRemoveUsesTrashOnlyForUnmodifiedModelDirectory(t *testing.T) {
 	files := downloadFiles("https://models.example", map[string][]byte{"ggml-tiny-q5_1.bin": contents})
 	replaceRecommendedFiles(t, id, files)
 	directory := filepath.Join(root, id)
-	if err := os.Mkdir(directory, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(directory, 0700))
 	model, ok := RecommendedModel(id)
 	if !ok {
 		t.Fatal(id)
 	}
-	if err := writeManifestIfMissing(t.Context(), directory, model); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, writeManifestIfMissing(t.Context(), directory, model))
 	for _, file := range model.Files {
-		if err := os.WriteFile(filepath.Join(directory, file.Path), contents, 0600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(filepath.Join(directory, file.Path), contents, 0600))
 	}
-	if err := os.WriteFile(filepath.Join(root, "selected"), []byte(id), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(root, "selected"), []byte(id), 0600))
 	extra := filepath.Join(directory, "personal.txt")
-	if err := os.WriteFile(extra, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(extra, nil, 0600))
 	trash := func(path string) error {
 		if path != directory {
 			t.Fatalf("unexpected trash path %q", path)
@@ -565,18 +517,14 @@ func TestRemoveUsesTrashOnlyForUnmodifiedModelDirectory(t *testing.T) {
 	if err := Remove(context.Background(), root, id, trash); err == nil {
 		t.Fatal("moved extra user files")
 	}
-	if err := os.Remove(extra); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Remove(extra))
 	if err := Remove(context.Background(), root, id, func(string) error { return os.ErrPermission }); err == nil {
 		t.Fatal("ignored trash failure")
 	}
 	if _, err := os.Stat(filepath.Join(root, "selected")); err != nil {
 		t.Fatal("trash failure cleared selection")
 	}
-	if err := Remove(context.Background(), root, id, trash); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, Remove(context.Background(), root, id, trash))
 	if _, err := os.Stat(filepath.Join(root, "selected")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("stale selection")
 	}
@@ -592,21 +540,13 @@ func TestRemovePreservesModifiedCatalogAsset(t *testing.T) {
 	files := downloadFiles("https://models.example", map[string][]byte{"ggml-tiny-q5_1.bin": contents})
 	replaceRecommendedFiles(t, id, files)
 	directory := filepath.Join(root, id)
-	if err := os.Mkdir(directory, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(directory, 0700))
 	model, _ := RecommendedModel(id)
-	if err := writeManifestIfMissing(t.Context(), directory, model); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, writeManifestIfMissing(t.Context(), directory, model))
 	modelPath := filepath.Join(directory, files[0].Path)
 	modified := []byte("user modified this file")
-	if err := os.WriteFile(modelPath, modified, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "selected"), []byte(id), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(modelPath, modified, 0600))
+	testutil.NoError(t, os.WriteFile(filepath.Join(root, "selected"), []byte(id), 0600))
 	trashCalled := false
 	err := Remove(context.Background(), root, id, func(string) error {
 		trashCalled = true
@@ -626,9 +566,7 @@ func TestRemovePreservesModifiedCatalogAsset(t *testing.T) {
 func TestRemoveRejectsPathTraversal(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(filepath.Dir(root), "outside-model")
-	if err := os.Mkdir(outside, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.Mkdir(outside, 0700))
 	t.Cleanup(func() { _ = os.RemoveAll(outside) })
 	if err := Remove(context.Background(), root, "../outside-model", os.Remove); err == nil {
 		t.Fatal("path traversal model ID was accepted")

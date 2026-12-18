@@ -2,7 +2,7 @@ flowchart LR
     capture["1 · CaptureSource<br/>Core 按下、松键与取消<br/>音频 Runtime 持有源 PCM 与 EOF"]
     recognition["2 · 识别插件<br/>接收槽 · 直连识别（含 Seed-ASR） · 外部编辑器观察<br/>Draft · Segment · Final · Stopped · Failed"]
     local["本机识别 ASR<br/>托管 worker 由宿主统一仲裁，经私有管道读 PCM<br/>自定义导入可用回环 HTTP<br/>取消终止推理或请求 · 原目标复核"]
-    middle["3 · MiddleLayerSession<br/>按 SessionToken 合并确认段和草稿<br/>结算实际文本、来源和插件 ID"]
+    middle["3 · MiddleLayerSession<br/>按 SessionToken 合并确认段和草稿<br/>输入关闭后禁止迟到草稿，取消后禁止恢复与发布<br/>结算实际文本、来源和插件 ID"]
     delivery["4 · DeliverySink<br/>归属、目标与交付权限<br/>自有定稿走 Layer 4：AX 优先，安全目标单次粘贴"]
     admission["自动备用转写总开关<br/>关闭或退出取消排队和在途任务"]
     fallback["备选识别插件<br/>选定并授权的云端供应商，或 Apple 本机"]
@@ -34,9 +34,11 @@ flowchart LR
     fallback -->|接收端停读且备用未成稿| retry
     retry -->|临时录音的结果由用户自行复制| copy
     history -->|有 WAV，片段保留标识| choices["从配置快照列出录后选项<br/>不加载识别器，不切换输入法"]
-    choices -->|用户选中本次服务| manual["复核该服务的配置代次与录音<br/>8 kHz 转为 16 kHz"]
+    choices -->|用户选中本次服务| snapshot["串行仓库打开录音并核对所选记录版本"]
+    snapshot -->|版本一致| manual["工作线程读取并关闭录音，8 kHz 转为 16 kHz<br/>获得识别权后复核服务配置代次"]
+    snapshot -->|记录或录音已更换| keep
     manual -->|共享录后识别入口| recognize["本机独占运行时 · 已装语言 · 批量或 Seed 流式"]
-    recognize -->|非空结果，任务和原稿仍有效| history
+    recognize -->|非空结果，写回前复核任务和原稿版本| history
     recognize -->|失败、取消或记录变化| keep["原稿不变，不投递"]
     middle -->|只读投影| hud
     middle -->|唯一终稿| history

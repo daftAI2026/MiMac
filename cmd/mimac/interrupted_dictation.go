@@ -113,7 +113,7 @@ func (s *shell) canRetryRetainedDictation() bool {
 }
 
 func (s *shell) retryRetainedDictation(transcribe dictationFallbackRecognizer, post func(func())) {
-	if s.closing || s.recordedQuitPending || s.historyTranscribing || !s.canRetryRetainedDictation() {
+	if s.closing || s.recordedQuitPending || s.historyTranscribing() || !s.canRetryRetainedDictation() {
 		return
 	}
 	job := s.interruptedDictation
@@ -123,7 +123,7 @@ func (s *shell) retryRetainedDictation(transcribe dictationFallbackRecognizer, p
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	job.cancel = cancel
-	s.historyTranscribing, s.historyCancel = true, cancel
+	s.historyCancel = cancel
 	s.setHistoryError("")
 	gate := s.dictationRecoveryGate()
 	s.recordedWorkers++
@@ -136,7 +136,7 @@ func (s *shell) retryRetainedDictation(transcribe dictationFallbackRecognizer, p
 			if s.closing {
 				return
 			}
-			s.historyTranscribing, s.historyCancel = false, nil
+			s.historyCancel = nil
 			if s.interruptedDictation != job {
 				s.invalidateDeviceView()
 				return

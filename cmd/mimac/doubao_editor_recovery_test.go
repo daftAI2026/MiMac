@@ -10,6 +10,7 @@ import (
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/audioroute"
 	"mimac.local/mimac/internal/platform/processidentity"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -180,26 +181,18 @@ func TestDoubaoEditorIdentityAnchorClosesOnNormalOrCancelledRoute(t *testing.T) 
 func doubaoEditorIdentityTestToken(t *testing.T, generation uint64) bridge.SessionToken {
 	t.Helper()
 	core, err := bridge.NewCore(bridge.NewAudioBinding())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device, err := bridge.NewDevice("doubao-editor-identity", generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, event := range []bridge.Event{bridge.DeviceConnected(device), bridge.RouteAvailable(true), bridge.ScopeAvailable(true)} {
 		if _, err := core.Step(event); err != nil {
 			t.Fatal(err)
 		}
 	}
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	effects, err := core.Step(bridge.VoiceBegan(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, effect := range effects {
 		if prepared, ok := effect.(bridge.PrepareSourceEffect); ok {
 			return prepared.Token
@@ -232,13 +225,9 @@ func TestReplacementReconnectsSameEditorBeforeQueryingControl(t *testing.T) {
 				deps.editorRecovery = recovery
 				deps.prepareControl = func(context.Context, voicetools.Locator, int32) error { order = append(order, "query"); return nil }
 			})
-			if err := route.Start(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, route.Start())
 			waitXiaomiRoute(t, route.Ready)
-			if err := route.Close(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, route.Close(context.Background()))
 			if !slices.Equal(order, tc.want) || !editor.closed || recovery.interrupted != nil {
 				t.Fatalf("order %v, editor closed %v", order, editor.closed)
 			}
@@ -276,9 +265,7 @@ func TestDoubaoExitSnapshotWaitsForRouteRetirementProof(t *testing.T) {
 		deps.editorRecovery = recovery
 	})
 	defer closeCompatRouteForTest(t, newRoute)
-	if err := recovery.prepareReplacement(context.Background(), newRoute); err != nil {
-		t.Fatalf("prepare before retirement confirmation: %v", err)
-	}
+	testutil.NoError(t, recovery.prepareReplacement(context.Background(), newRoute), "prepare before retirement confirmation")
 	if editor.focusChecks != 0 || reconnects != 0 || editor.closed {
 		t.Fatalf("unconfirmed target was used: focus checks %d, reconnects %d, closed %v", editor.focusChecks, reconnects, editor.closed)
 	}
@@ -286,15 +273,11 @@ func TestDoubaoExitSnapshotWaitsForRouteRetirementProof(t *testing.T) {
 	// Route Close's existing identity and bundle-client checks establish the
 	// retirement receipt. The recovery code only consumes that receipt.
 	identity.setError(processidentity.ErrIdentityChanged)
-	if err := oldRoute.Close(context.Background()); err != nil {
-		t.Fatalf("close retired input-method route: %v", err)
-	}
+	testutil.NoError(t, oldRoute.Close(context.Background()), "close retired input-method route")
 	if !receipt.confirmed.Load() {
 		t.Fatal("successful retired route close did not confirm the saved editor target")
 	}
-	if err := recovery.prepareReplacement(context.Background(), newRoute); err != nil {
-		t.Fatalf("prepare after retirement confirmation: %v", err)
-	}
+	testutil.NoError(t, recovery.prepareReplacement(context.Background(), newRoute), "prepare after retirement confirmation")
 	if editor.focusChecks != 1 || reconnects != 1 || !editor.closed || recovery.interrupted != nil {
 		t.Fatalf("confirmed recovery = focus checks %d, reconnects %d, closed %v, pending %v", editor.focusChecks, reconnects, editor.closed, recovery.interrupted)
 	}
@@ -316,9 +299,7 @@ func TestDoubaoExitSnapshotIsDiscardedWhenOriginalRouteDoesNotRetire(t *testing.
 	recovery.mu.Unlock()
 	oldRoute.recordEditorOnExit(processidentity.ErrReadFailed)
 
-	if err := oldRoute.Close(context.Background()); err != nil {
-		t.Fatalf("close still-live input-method route: %v", err)
-	}
+	testutil.NoError(t, oldRoute.Close(context.Background()), "close still-live input-method route")
 	if recovery.interrupted != nil || !editor.closed {
 		t.Fatalf("non-retired route retained editor snapshot: pending %v, closed %v", recovery.interrupted, editor.closed)
 	}
@@ -348,9 +329,7 @@ func TestDoubaoEditorRecoveryUsesRouteRetirementNotLeaseRetiredState(t *testing.
 		return compatAudioSelection{preferredUID: &userChoice}, nil
 	}
 
-	if err := route.Close(context.Background()); err != nil {
-		t.Fatalf("close route after user changed microphone: %v", err)
-	}
+	testutil.NoError(t, route.Close(context.Background()), "close route after user changed microphone")
 	if route.retired != true || receipt.confirmed.Load() {
 		t.Fatalf("lease state retired=%v, process receipt=%v; user choice must not prove process exit", route.retired, receipt.confirmed.Load())
 	}
@@ -379,9 +358,7 @@ func TestDoubaoEditorRecoveryWaitsForHALClientListToDropRetiredPID(t *testing.T)
 		nil,
 	)
 
-	if err := route.Close(context.Background()); err != nil {
-		t.Fatalf("close after delayed Core Audio client removal: %v", err)
-	}
+	testutil.NoError(t, route.Close(context.Background()), "close after delayed Core Audio client removal")
 	if !route.editorRetirementReceipt.confirmed.Load() || recovery.interrupted != editor {
 		t.Fatalf("late HAL retirement was not confirmed: receipt=%v target=%v", route.editorRetirementReceipt.confirmed.Load(), recovery.interrupted)
 	}
@@ -412,9 +389,7 @@ func TestDoubaoEditorRecoveryDoesNothingWhileProcessIdentityIsUncertain(t *testi
 	}
 	newRoute, _, _, _, _, _, _ := compatRouteTestFixtureForTarget(t, doubaoAudioRouteTarget(), nil, nil, nil, nil)
 	defer closeCompatRouteForTest(t, newRoute)
-	if err := recovery.prepareReplacement(context.Background(), newRoute); err != nil {
-		t.Fatalf("prepare with indeterminate old identity: %v", err)
-	}
+	testutil.NoError(t, recovery.prepareReplacement(context.Background(), newRoute), "prepare with indeterminate old identity")
 	if editor.focusChecks != 0 || reconnects != 0 || editor.closed {
 		t.Fatalf("indeterminate target was used: focus checks %d, reconnects %d, closed %v", editor.focusChecks, reconnects, editor.closed)
 	}
@@ -422,9 +397,7 @@ func TestDoubaoEditorRecoveryDoesNothingWhileProcessIdentityIsUncertain(t *testi
 	// Once the original process identity can be read again, normal close cleanup
 	// retires the unconfirmed editor snapshot without using it.
 	identity.setError(nil)
-	if err := route.Close(context.Background()); err != nil {
-		t.Fatalf("retry close after identity becomes readable: %v", err)
-	}
+	testutil.NoError(t, route.Close(context.Background()), "retry close after identity becomes readable")
 	if recovery.interrupted != nil || !editor.closed {
 		t.Fatalf("unconfirmed editor snapshot was retained: pending %v, closed %v", recovery.interrupted, editor.closed)
 	}

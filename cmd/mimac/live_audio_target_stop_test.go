@@ -15,14 +15,13 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestTargetStopKeepsHealthyBluetoothOwnerForNextPress(t *testing.T) {
 	s, queue := liveHostFixture(t, nil)
 	keys := &routedEffectsKeySink{}
-	if err := s.coordinator.attachOutput(keys); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.attachOutput(keys))
 	plan := voiceAudioTestPlan(t, bridge.ActionHold, bridge.RequestStart, bridge.RequestFinish, "RightCommand")
 	s.coordinator.resolveVoiceAction = func() (bridge.ActionPlan, error) { return plan, nil }
 
@@ -57,9 +56,7 @@ func TestTargetStopKeepsHealthyBluetoothOwnerForNextPress(t *testing.T) {
 			return sinks[call], nil
 		},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.liveAudio.factory = func(context.Context, uint64, string) (liveAudioRoute, error) {
 		routeFactoryCalls.Add(1)
 		return route, nil
@@ -73,15 +70,11 @@ func TestTargetStopKeepsHealthyBluetoothOwnerForNextPress(t *testing.T) {
 	pumpLiveHost(t, queue, func() bool { return connection.Ready() && s.audioResourcesReady() })
 
 	device, err := bridge.NewDevice("live-host", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press := func(id uint64) bridge.PressToken {
 		t.Helper()
 		result, err := bridge.NewPressToken(device, toolShortcutsTestButton, id)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		return result
 	}
 	edge := func(token bridge.PressToken, kind devices.EdgeKind) {

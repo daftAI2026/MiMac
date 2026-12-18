@@ -3,29 +3,33 @@
 package textoutput
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unsafe"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 // Use local CF objects for the result arrays, including the AX errors carried
 // in individual slots. No AX application, user data or permission is involved.
 func TestDirectMetadataDeepContainer(t *testing.T) {
+	synctest.Test(t, checkDirectMetadataDeepContainer)
+}
+
+func checkDirectMetadataDeepContainer(t *testing.T) {
 	native, err := loadNativeAPI()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	base := *native
 	base.isSecureEventInputOn = func() uint8 { return 0 }
 	base.eventCounter = nil
 	base.axElementGetTypeID = base.cfStringGetTypeID
 	str := func(s string) uintptr {
 		v, err := base.makeString(s)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		t.Cleanup(func() { base.cfRelease(v) })
 		return v
 	}
@@ -51,6 +55,9 @@ func TestDirectMetadataDeepContainer(t *testing.T) {
 		if opts != 0 || calls >= depth || nodes[calls] != e {
 			t.Fatal("unexpected node", calls, depth)
 		}
+		// Charge the same synthetic latency to every AX batch. Wall time in
+		// the race detector and local CF conversions is not AX latency.
+		time.Sleep(time.Millisecond)
 		calls++
 		count := base.cfArrayGetCount(attrs)
 		*values = base.cfArrayCreateMutable(0, count, base.arrayCallbacks)
@@ -77,8 +84,10 @@ func TestDirectMetadataDeepContainer(t *testing.T) {
 		}
 		return 0
 	}
-	api := budgetDirectFinalAX(&base, 250*time.Millisecond)
+	// Each independent target gets its own preflight. Capability capture and
+	// its revalidation below still share one deadline.
 	for _, depth = range []int{1, 6, 12, 20, 30} {
+		api := budgetDirectFinalAX(&base, 250*time.Millisecond)
 		calls, setups = 0, 0
 		_, class, err := classifyDirectElement(api, nodes[0], "revalidate", true)
 		if err != nil || class != "container" || calls != depth || setups != depth || api.metadata != nil {
@@ -89,6 +98,7 @@ func TestDirectMetadataDeepContainer(t *testing.T) {
 	// A container has no setter. Falling back to paste must not traverse
 	// the same tree twice, and the next check must observe a new denial.
 	calls, setups = 0, 0
+	api := budgetDirectFinalAX(&base, 250*time.Millisecond)
 	state := snapshot{directFinal: true, verifyAX: true, element: nodes[0]}
 	probe, err := captureDirectCapability(api, &state)
 	if err != nil || probe || !state.pasteText || state.directFinalRole != "container" ||
@@ -100,6 +110,18 @@ func TestDirectMetadataDeepContainer(t *testing.T) {
 		t.Fatal("missed changed protection after capability check", err, calls)
 	}
 	denial = ""
+	// Both traversals used the original deadline. A third one at the
+	// boundary must fail before touching even the first node.
+	if left := time.Until(api.directDeadline); left != 250*time.Millisecond-2*time.Duration(depth)*time.Millisecond {
+		t.Fatal("unexpected preflight budget", left)
+	}
+	time.Sleep(time.Until(api.directDeadline) - time.Nanosecond)
+	testutil.NoError(t, checkDirectFinalBudget(api))
+	time.Sleep(time.Nanosecond)
+	calls = 0
+	if _, _, err := classifyDirectElement(api, nodes[0], "revalidate", true); !errors.Is(err, context.DeadlineExceeded) || calls != 0 {
+		t.Fatal("expired traversal", err, calls)
+	}
 	// Post-write confirmation has no preflight deadline. Re-read every
 	// node on each pass, including a denial first seen after the write.
 	api.directDeadline = time.Time{}

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -129,13 +130,9 @@ func TestPermissionGuideAllowsOnlyIsolatedVerificationBundle(t *testing.T) {
 	testHome := t.TempDir()
 	t.Setenv("HOME", testHome)
 	cache := filepath.Join(testHome, "Library", "Caches", "MiMac")
-	if err := os.MkdirAll(cache, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(cache, 0700))
 	cache, err := filepath.EvalSymlinks(cache)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	fixture := filepath.Join(cache, "MiMac First Use.app")
 	const id = "dev.mimac.verification.first-use"
 	if runtime.GOOS != "darwin" {
@@ -186,9 +183,7 @@ func TestPermissionGuideSelectedDeviceIncludesCaptureAndKeyOutputBeforeMappings(
 
 func TestBluetoothVoiceDeviceOffersPermissionBeforeAudioStarts(t *testing.T) {
 	s := &shell{}
-	if err := s.setupPlugins(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.setupPlugins())
 	if s.audioRequested() || s.currentVoiceTool != "" {
 		t.Fatal("expected a shell with no active audio route")
 	}
@@ -495,5 +490,52 @@ func TestPermissionGuideSidecarJoinsExistingSettingsWithoutMovingIt(t *testing.T
 	settings.X = 781
 	if got, ok := permissionGuideCompanionBounds(settings, area, panel); !ok || got.X != 265 || got.Y != 145 {
 		t.Fatalf("room to the left: guide = %v, found = %t", got, ok)
+	}
+}
+
+// An unrequested capability must never become a target. No combination
+// of stale selections can advance past an unconfirmed permission.
+func TestPermissionTargetsForEveryCapabilityAndReceipt(t *testing.T) {
+	ids := []permissionGuideID{permissionGuideInput, permissionGuidePostEvent, permissionGuideBluetooth}
+	for mask := range 8 {
+		enabled := permissionGuideCapabilityIDs(mask&1 != 0, mask&2 != 0, mask&4 != 0)
+		for receipts := range 6 * 6 * 6 {
+			var snapshot permissionGuideSnapshot
+			missing := map[permissionGuideID]bool{}
+			var first permissionGuideID
+			for i, id := range ids {
+				if mask&(1<<i) == 0 {
+					continue
+				}
+				if j := len(snapshot.rows); j >= len(enabled) || enabled[j] != id {
+					t.Fatalf("mask=%d ids=%v", mask, enabled)
+				}
+				access := permissionGuideAccess(receipts / []int{1, 6, 36}[i] % 6)
+				snapshot.rows = append(snapshot.rows, permissionGuideRow{id: id, access: access})
+				if access != permissionGuideGranted {
+					missing[id] = true
+					if first == 0 {
+						first = id
+					}
+				}
+			}
+			if len(enabled) != len(snapshot.rows) {
+				t.Fatal("unexpected capability")
+			}
+			for opened := permissionGuideID(0); opened <= permissionGuideBluetooth; opened++ {
+				for current := permissionGuideID(0); current <= permissionGuideBluetooth; current++ {
+					want := first
+					if missing[current] {
+						want = current
+					}
+					if missing[opened] {
+						want = opened
+					}
+					if got := nextPermissionGuideTarget(snapshot, opened, current); got != want {
+						t.Fatalf("mask=%d receipts=%d opened=%d current=%d target=%d want=%d", mask, receipts, opened, current, got, want)
+					}
+				}
+			}
+		}
 	}
 }

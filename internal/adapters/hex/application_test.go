@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"testing"
 
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -25,9 +26,7 @@ func TestLocateApplicationAcceptsStableAndTestIdentitiesWithoutVersionGate(t *te
 			locator := voicetools.Locator{ApplicationDirs: []string{root}}
 
 			bundle, state, err := LocateApplication(context.Background(), locator)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if state != voicetools.Ready || bundle.Path != app || bundle.Identifier != sample.identifier || bundle.Version != sample.version {
 				t.Fatalf("bundle/state = %#v/%q, want exact official identity", bundle, state)
 			}
@@ -44,9 +43,7 @@ func TestLocateApplicationPrefersStableWhenTestBuildIsAlsoInstalled(t *testing.T
 	writeHexTestBundle(t, testBuild, testBundleIdentifier, "0.0.0-dev-742")
 
 	bundle, state, err := LocateApplication(context.Background(), voicetools.Locator{ApplicationDirs: []string{root}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if state != voicetools.Ready || bundle.Path != stable || bundle.Identifier != bundleIdentifier {
 		t.Fatalf("bundle/state = %#v/%q, want stable Hex when both identities are present", bundle, state)
 	}
@@ -61,9 +58,7 @@ func TestLocateApplicationReportsDuplicateStableCopiesAsAmbiguous(t *testing.T) 
 	writeHexTestBundle(t, system, bundleIdentifier, "2.4.0")
 
 	bundle, state, err := LocateApplication(context.Background(), voicetools.Locator{ApplicationDirs: []string{userApps, systemApps}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if state != voicetools.Ambiguous || bundle.Path != "" {
 		t.Fatalf("bundle/state = %#v/%q, want ambiguous", bundle, state)
 	}
@@ -92,9 +87,7 @@ func requireDarwinBundleTests(t *testing.T) {
 func writeHexTestBundle(t *testing.T, path, identifier, version string) {
 	t.Helper()
 	info := filepath.Join(path, "Contents")
-	if err := os.MkdirAll(info, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(info, 0o700))
 	plist := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
 		"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" +
 		"<plist version=\"1.0\"><dict>" +
@@ -102,7 +95,5 @@ func writeHexTestBundle(t *testing.T, path, identifier, version string) {
 		"<key>CFBundleShortVersionString</key><string>" + version + "</string>" +
 		"<key>CFBundleVersion</key><string>build-1</string>" +
 		"</dict></plist>"
-	if err := os.WriteFile(filepath.Join(info, "Info.plist"), []byte(plist), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(info, "Info.plist"), []byte(plist), 0o600))
 }

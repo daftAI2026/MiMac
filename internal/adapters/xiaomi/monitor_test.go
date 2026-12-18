@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestMonitorCloseIsSynchronousAndIdempotent(t *testing.T) {
@@ -31,9 +32,7 @@ func TestMonitorStatsRemainReadableAfterClose(t *testing.T) {
 	stats.otherReports.Store(1)
 	stats.reportErrors.Store(3)
 	monitor := &Monitor{stats: stats, closeFn: func() error { return nil }}
-	if err := monitor.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, monitor.Close())
 	want := MonitorStats{NativeReports: 4, RejectedSender: 2, OtherReports: 1, ReportErrors: 3}
 	if got := monitor.Stats(); got != want {
 		t.Fatalf("Stats() after Close() = %#v, want %#v", got, want)
@@ -42,17 +41,11 @@ func TestMonitorStatsRemainReadableAfterClose(t *testing.T) {
 
 func TestDisconnectEdgesReleaseHeldPressesInStableOrder(t *testing.T) {
 	device, err := bridge.NewDevice("xiaomi-hid:2717:32b8", 42)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	late, err := bridge.NewPressToken(device, "hid:0007:0065", 9)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	early, err := bridge.NewPressToken(device, "hid:0007:003e", 4)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	held := map[bridge.PressToken]struct{}{
 		late:  {},
 		early: {},
@@ -69,13 +62,9 @@ func TestDisconnectEdgesReleaseHeldPressesInStableOrder(t *testing.T) {
 
 func TestDispatchMonitorEventCopiesEdges(t *testing.T) {
 	device, err := bridge.NewDevice("xiaomi-hid:2717:32b8", 7)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, "hid:0007:0052", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	input := []Edge{{Kind: EdgeDown, Press: press}}
 	dispatchMonitorEvent(func(event MonitorEvent) {
 		event.Edges[0] = Edge{}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestRuntimeStopErrorCancelsBlockedReadAndPreservesCause(t *testing.T) {
@@ -19,17 +20,13 @@ func TestRuntimeStopErrorCancelsBlockedReadAndPreservesCause(t *testing.T) {
 	})
 	core, device := newCoreForSessionTest(t, "audio-session-stop-error")
 	press, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 	waitSignal(t, source.readStarted)
 
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	waitSignal(t, source.stopStarted)
 
@@ -48,9 +45,7 @@ func TestRuntimeStopErrorCancelsBlockedReadAndPreservesCause(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer cancel()
-	if err := runtime.Close(ctx); err != nil {
-		t.Fatalf("close after Stop failure: %v", err)
-	}
+	testutil.NoError(t, runtime.Close(ctx), "close after Stop failure")
 	if got := source.closeCalls.Load(); got != 1 {
 		t.Fatalf("source close calls = %d, want 1", got)
 	}
@@ -88,9 +83,7 @@ func TestRuntimeStopDeadlineRetainsResourcesUntilStopReturns(t *testing.T) {
 	runtime, err := New(func(context.Context, bridge.SessionToken) (Resources, error) {
 		return Resources{Source: source, Sink: transcript, SampleRate: 16000}, nil
 	})
-	if err != nil {
-		t.Fatalf("New runtime: %v", err)
-	}
+	testutil.NoError(t, err, "New runtime")
 	t.Cleanup(func() {
 		signal(source.release)
 		ctx, cancel := context.WithTimeout(context.Background(), audioSessionTestTimeout)
@@ -102,17 +95,13 @@ func TestRuntimeStopDeadlineRetainsResourcesUntilStopReturns(t *testing.T) {
 
 	core, device := newCoreForSessionTest(t, "audio-session-stop-timeout")
 	press, _, prepare := beginVoiceSession(t, core, device, 1)
-	if err := runtime.Submit(prepare); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Submit(prepare))
 	prepared := waitCompletion(t, runtime)
 	applySourceEffects(t, runtime, applyCompletion(t, core, prepared))
 	waitSignal(t, source.readStarted)
 
 	ended, err := core.Step(bridge.VoiceEnded(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	applySourceEffects(t, runtime, ended)
 	waitSignal(t, source.entered)
 
@@ -152,9 +141,7 @@ func TestRuntimeStopDeadlineRetainsResourcesUntilStopReturns(t *testing.T) {
 	signal(source.release)
 	retryCtx, cancelRetry := context.WithTimeout(context.Background(), audioSessionTestTimeout)
 	defer cancelRetry()
-	if err := runtime.Close(retryCtx); err != nil {
-		t.Fatalf("Close retry after Stop returned: %v", err)
-	}
+	testutil.NoError(t, runtime.Close(retryCtx), "Close retry after Stop returned")
 	if got := source.closeCalls.Load(); got != 1 {
 		t.Fatalf("source close calls after retry = %d, want 1", got)
 	}

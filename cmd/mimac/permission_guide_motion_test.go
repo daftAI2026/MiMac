@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/platform/permissionguide"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestPermissionGuideFlightStaysInsideItsTransparentWindow(t *testing.T) {
@@ -255,9 +256,7 @@ func TestPermissionGuideAnchorUpdatesDoNotStartAnotherFlight(t *testing.T) {
 
 func TestPermissionFilePublicationPrecedesMacOSPrefetchOncePerGesture(t *testing.T) {
 	file, err := transfer.FileData("/Applications/Test App.app")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, id := range []permissionGuideID{permissionGuideInput, permissionGuidePostEvent} {
 		t.Run(permissionGuideIDString(id), func(t *testing.T) {
 			calls := 0
@@ -291,9 +290,7 @@ func TestPermissionFilePublicationPrecedesMacOSPrefetchOncePerGesture(t *testing
 
 func TestFailedRegistrationDoesNotPublishFileToSettings(t *testing.T) {
 	file, err := transfer.FileData("/Applications/Test App.app")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, id := range []permissionGuideID{permissionGuideInput, permissionGuidePostEvent} {
 		calls := 0
 		offer := permissionGuideFileOffer(id, file, func() error {

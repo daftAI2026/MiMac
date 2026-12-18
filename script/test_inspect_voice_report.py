@@ -96,14 +96,20 @@ class VoiceReportInspectionTests(unittest.TestCase):
         self.assertEqual(inspect(value)["local_delivery"], "needs_review")
 
     def test_operation_failure_cannot_be_hidden_by_aggregate(self):
-        for failure in ("error", "cancelled", "deadline", "eof"):
-            with self.subTest(failure=failure):
-                value = report()
-                session = value["io"]["sessions"][0]
-                session["sink_try_write"] = operation(ok=2, backpressure=1, **{failure: 1})
-                session.update(calls_started=11, calls_completed=11)
-                with self.assertRaises(ValueError):
-                    inspect(value)
+        for op in ("source_read", "sink_try_write", "source_stop", "source_close", "sink_drain", "sink_close"):
+            failures = ("error", "cancelled", "deadline")
+            if op == "sink_try_write":
+                failures += ("eof",)
+            for failure in failures:
+                with self.subTest(op=op, failure=failure):
+                    value = report()
+                    session = value["io"]["sessions"][0]
+                    session[op][failure] += 1
+                    for key in ("calls_started", "calls_completed"):
+                        session[op][key] += 1
+                        session[key] += 1
+                    with self.assertRaisesRegex(ValueError, "aggregate|understate"):
+                        inspect(value)
 
     def test_mixed_overflow_does_not_pass_from_retained_sessions(self):
         value = report()

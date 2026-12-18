@@ -3,6 +3,7 @@ package xiaomi
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -414,4 +415,92 @@ func TestVoiceMappingValueEqualityIgnoresMapOrderButComparesArrays(t *testing.T)
 	if got := clone["a"].(map[string]any)["second"].([]any)[1]; got != [2]uint8{2, 3} {
 		t.Fatalf("cloned array changed after original mutation: %v", got)
 	}
+}
+
+// Every subset of the profile's ordinary buttons must round-trip in the
+// presence of unrelated edits. A conflict must reject the entire restore.
+func TestEveryProfileLeaseRestoresOnlyItsSources(t *testing.T) {
+	profile, err := DeviceProfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, button := range profile.Buttons {
+		if button.ID != VoiceButtonID {
+			ids = append(ids, button.ID)
+		}
+	}
+	for mask := range 1 << len(ids) {
+		var selected []string
+		for i, id := range ids {
+			if mask&(1<<i) != 0 {
+				selected = append(selected, id)
+			}
+		}
+		sources, err := voiceMappingSourcesForButtonIDs(selected)
+		if err != nil || len(sources) != len(selected)+1 {
+			t.Fatalf("mask=%x: sources=%v err=%v", mask, sources, err)
+		}
+		baseline := multiKeyBaseline()
+		current, owned, err := installVoiceMappings(baseline, sources)
+		if err != nil {
+			t.Fatalf("install %x: %v", mask, err)
+		}
+		other := voiceMappingEntry{voiceMappingSourceKey: uint64(0x7000000aa), "external": []any{1, "left"}}
+		current = append([]voiceMappingEntry{other}, current...)
+		want := append([]voiceMappingEntry{other}, baseline...)
+		for round := range 2 {
+			got, err := restoreVoiceMappings(current, baseline, sources, owned)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("mask=%x round=%d: restore=%v %v", mask, round, got, err)
+			}
+			if round == 0 {
+				conflict := cloneVoiceMappingEntries(current)
+				conflict[len(conflict)-1]["external"] = true
+				// Always conflict on the mandatory voice source, regardless of the last entry.
+				conflict[1][voiceMappingDestinationKey] = uint64(0xdead)
+				if partial, err := restoreVoiceMappings(conflict, baseline, sources, owned); !errors.Is(err, ErrVoiceMappingOwnership) || partial != nil {
+					t.Fatalf("conflict %x: %v %v", mask, partial, err)
+				}
+			}
+			current = got
+		}
+	}
+}
+
+func BenchmarkVoiceMappingLease(b *testing.B) {
+	sources, err := voiceMappingSourcesForButtonIDs(multiKeyButtonIDs)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Run("validate", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := validateVoiceMappingSources(sources); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("select", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if got, err := voiceMappingSourcesForButtonIDs(multiKeyButtonIDs); err != nil || !slices.Equal(got, sources) {
+				b.Fatal(got, err)
+			}
+		}
+	})
+	b.Run("install_restore", func(b *testing.B) {
+		base := multiKeyBaseline()
+		b.ReportAllocs()
+		for b.Loop() {
+			installed, owned, err := installVoiceMappings(base, sources)
+			if err != nil {
+				b.Fatal(err)
+			}
+			got, err := restoreVoiceMappings(installed, base, sources, owned)
+			if err != nil || !voiceMappingEntriesEqual(got, base) {
+				b.Fatal(got, err)
+			}
+		}
+	})
 }

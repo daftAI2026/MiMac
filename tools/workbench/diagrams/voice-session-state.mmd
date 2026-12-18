@@ -6,6 +6,7 @@ flowchart TD
     rebuild -->|重建期间松键或目标失效| withdraw
     rebuild -->|原路由重新就绪| pending
     pending -->|上一句结束、路由就绪、同一按仍按住且目标复核通过| preparing
+    pending -->|同设备更高按压序号的按下或松开| newer["撤销旧候选，保留其物理占位直到匹配松开"]
     pending -->|先松键、换设备或换动作| withdraw["撤销本按，丢弃尚未交付的声音"]
     withdraw --> idle
     admission -->|其他不满足条件的按压| idle

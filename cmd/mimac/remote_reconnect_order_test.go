@@ -8,26 +8,21 @@ import (
 
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func TestSavedMultiButtonReconnectDuringAudioCleanupUsesOnlyNewGeneration(t *testing.T) {
 	s, factory, queue, wantSources, owners := newSavedMultiButtonRemoteRecovery(t, 1)
 	keys, err := s.profile.keys(s.activeProfile())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.coordinator.mappings = keys
-	if err := s.plugins.Enable(remotePlugin); err != nil {
-		t.Fatalf("enable remote plugin: %v", err)
-	}
+	testutil.NoError(t, s.plugins.Enable(remotePlugin), "enable remote plugin")
 	if len(*owners) != 1 || !reflect.DeepEqual((*owners)[0].updates, [][]string{wantSources}) {
 		t.Fatalf("initial saved source set = %#v, want %#v", *owners, [][]string{wantSources})
 	}
 	oldOwner := (*owners)[0]
 
-	if err := s.plugins.Enable(outputPlugin); err != nil {
-		t.Fatalf("enable fake output plugin: %v", err)
-	}
+	testutil.NoError(t, s.plugins.Enable(outputPlugin), "enable fake output plugin")
 	oldSink, ok := s.output.(*fakeKeySink)
 	if !ok || oldSink == nil {
 		t.Fatalf("output sink = %T, want the fake key sink", s.output)
@@ -36,9 +31,7 @@ func TestSavedMultiButtonReconnectDuringAudioCleanupUsesOnlyNewGeneration(t *tes
 	oldDeviceEvent := remoteKeysRecoveryConnectionEvent(t, xiaomi.MonitorStateConnected, 1)
 	oldDevice := oldDeviceEvent.Device
 	oldPress, err := bridge.NewPressToken(oldDevice, "hid:0007:0052", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	emitEdge := func(device bridge.Device, press bridge.PressToken, kind xiaomi.EdgeKind) {
 		t.Helper()
 		factory.monitors[0].emit(xiaomi.MonitorEvent{
@@ -110,9 +103,7 @@ func TestSavedMultiButtonReconnectDuringAudioCleanupUsesOnlyNewGeneration(t *tes
 	}
 
 	newPress, err := bridge.NewPressToken(newDevice, "hid:0007:0052", 2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	emitEdge(newDevice, newPress, xiaomi.EdgeDown)
 	emitEdge(newDevice, newPress, xiaomi.EdgeUp)
 	if len(oldSink.effects) != baselineOutputEffects {
@@ -157,9 +148,7 @@ func TestSavedMultiButtonReconnectDuringAudioCleanupUsesOnlyNewGeneration(t *tes
 
 	// A late generation-1 callback must not retire or replace the new owner.
 	stalePress, err := bridge.NewPressToken(oldDevice, "hid:0007:0052", 3)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	emitEdge(oldDevice, stalePress, xiaomi.EdgeDown)
 	factory.monitors[0].emit(remoteKeysRecoveryConnectionEvent(t, xiaomi.MonitorStateDisconnected, 1))
 	if s.remoteState.reservation != newOwner || s.remoteState.reservationGeneration != 2 ||

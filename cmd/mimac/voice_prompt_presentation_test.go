@@ -12,6 +12,7 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/pluginrt"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type voicePromptTestRoute struct {
@@ -182,9 +183,7 @@ func TestVoicePromptDiscoveryStartsFromShortcutBeforeLocalUpdateOrPrepared(t *te
 		t.Fatal("discovery must own the posted shortcut's token before local update or prepared")
 	}
 	runHostTask(t, tasks)
-	if err := s.coordinator.step(bridge.VoiceEnded(press)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	runHostTask(t, tasks)
 	if suppressor.calls.Load() != 1 {
 		t.Fatal("audio completion started a duplicate suppressor")
@@ -296,9 +295,7 @@ func TestVoicePromptPendingObservationExpiresWithoutSuccessorSession(t *testing.
 		},
 	).(*preparedVoicePromptSuppressor)
 	suppressor.pendingLimit = 15 * time.Millisecond
-	if err := suppressor.PrepareObservation(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, suppressor.PrepareObservation())
 	waitForVoicePromptSignal(t, closed)
 	lease, outcome, err := suppressor.Suppress(context.Background())
 	if lease != nil || outcome != "unavailable" || !errors.Is(err, errVoicePromptObservationUnavailable) {
@@ -432,9 +429,7 @@ func TestVoicePromptSettingOffCancelsWithoutBlockingAndQuitJoinsRestore(t *testi
 	s.syncVoicePromptPresentation(voiceOverlayFrame{Visible: true, Token: token, Phase: bridge.PhaseCapturing})
 	waitForVoicePromptSignal(t, suppressor.called)
 
-	if err := s.applyOnlyShowMiMacVoicePrompt(false); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.applyOnlyShowMiMacVoicePrompt(false))
 	waitForVoicePromptSignal(t, lease.restoreStarted)
 	select {
 	case <-s.voiceOverlay.voicePrompt.jobs[token].done:
@@ -515,13 +510,9 @@ func newVoicePromptTestShell(t *testing.T, factory func(int32, string) voiceProm
 		liveAudio:       liveAudioState{toolID: tool.id, appPath: "/Applications/DoubaoIme.app"},
 	}
 	runtime, err := pluginrt.New(s.voicePresentationManifest())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	s.plugins = runtime
-	if err := runtime.Enable(voicePresentationPlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, runtime.Enable(voicePresentationPlugin))
 	connection := newLiveAudioConnection(func(context.Context) (liveAudioRoute, error) {
 		return &voicePromptTestRoute{bundleID: tool.voicePromptBundleID, pid: 42, executable: "DoubaoIme"}, nil
 	})
@@ -545,9 +536,7 @@ func newVoicePromptTestShell(t *testing.T, factory func(int32, string) voiceProm
 func voicePromptTestToken(t *testing.T, deviceID string, generation uint64) bridge.SessionToken {
 	t.Helper()
 	device, err := bridge.NewDevice(deviceID, generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	core := bridge.NewUnconfiguredCore()
 	for _, event := range []bridge.Event{
 		bridge.DeviceConnected(device),
@@ -559,13 +548,9 @@ func voicePromptTestToken(t *testing.T, deviceID string, generation uint64) brid
 		}
 	}
 	press, err := bridge.NewPressToken(device, "voice", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	effects, err := core.Step(bridge.VoiceBegan(press))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	for _, effect := range effects {
 		if prepared, ok := effect.(bridge.PrepareSourceEffect); ok {
 			return prepared.Token

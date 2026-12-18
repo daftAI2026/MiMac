@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func v1Capabilities(field3, field4 byte, tail ...byte) []byte {
@@ -37,9 +39,7 @@ func TestParseV1CapabilitiesKeepsRawFieldsAndCandidateProvenance(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			input := v1Capabilities(test.field3, test.field4, test.tail...)
 			got, err := ParseCapabilities(input)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			if got.Version != 0x0100 {
 				t.Fatalf("version = %#04x, want 0x0100", got.Version)
 			}
@@ -66,9 +66,7 @@ func TestParseV1CapabilitiesKeepsRawFieldsAndCandidateProvenance(t *testing.T) {
 func TestParseObservedRC003CapabilitiesAsNineRawBytes(t *testing.T) {
 	input := []byte{0x0B, 0x01, 0x00, 0x00, 0x03, 0x00, 0x78, 0x00, 0x00}
 	got, err := ParseCapabilities(input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if len(got.Raw) != 9 || !bytes.Equal(got.Raw, input) {
 		t.Fatalf("observed capability raw = %x (%d bytes), want %x (9 bytes)", got.Raw, len(got.Raw), input)
 	}
@@ -86,9 +84,7 @@ func TestParseObservedRC003CapabilitiesAsNineRawBytes(t *testing.T) {
 func TestCapabilitiesWithNoCodecCandidatePreserveUnknownHighBits(t *testing.T) {
 	input := []byte{0x0B, 0x01, 0x00, 0x80, 0x40, 0x00, 0x78, 0xA5}
 	got, err := ParseCapabilities(input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got.CodecCandidate.Mask != 0 {
 		t.Fatalf("candidate mask = %#02x, want no known codec candidate", got.CodecCandidate.Mask)
 	}
@@ -103,9 +99,7 @@ func TestCapabilitiesWithNoCodecCandidatePreserveUnknownHighBits(t *testing.T) {
 func TestCodecCandidateMasksKnownBitsWithoutChangingRawFields(t *testing.T) {
 	input := []byte{0x0B, 0x01, 0x00, 0x82, 0xC0, 0x00, 0x78}
 	got, err := ParseCapabilities(input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got.CodecCandidate != (CodecCandidate{Mask: 0x02, FieldOffset: 3}) {
 		t.Fatalf("codec candidate = %#v, want known low bits 0x02 from byte 3", got.CodecCandidate)
 	}
@@ -117,9 +111,7 @@ func TestCodecCandidateMasksKnownBitsWithoutChangingRawFields(t *testing.T) {
 func TestCapabilitiesDoNotAliasInputAndDoNotDefaultZeroFrameSize(t *testing.T) {
 	input := []byte{0x0B, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0xA5}
 	got, err := ParseCapabilities(input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	input[3] = 0x02
 	input[7] = 0x00
 	if got.RawField3 != 0x00 || got.RawField4 != 0x03 {
@@ -160,18 +152,14 @@ func TestParseCapabilitiesRejectsMalformedAndNonV1Packets(t *testing.T) {
 
 func TestParseControlSearchStartAndAudioStartFields(t *testing.T) {
 	search, err := ParseControl([]byte{0x08})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if search.Kind != ControlStartSearch {
 		t.Fatalf("search kind = %v, want ControlStartSearch", search.Kind)
 	}
 
 	startInput := []byte{0x04, 0x7A, byte(CodecADPCM16k), 0x5C, 0xA5}
 	start, err := ParseControl(startInput)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if start.Kind != ControlAudioStart || !start.HasReason || start.Reason != 0x7A || start.Codec != CodecADPCM16k || start.StreamID != 0x5C {
 		t.Fatalf("audio start = %#v, want reason=0x7a codec=ADPCM16k streamID=0x5c", start)
 	}
@@ -200,9 +188,7 @@ func TestParseControlRejectsTruncatedAndUnknownCodecAudioStart(t *testing.T) {
 func TestParseAudioSyncUsesBigEndianSequenceSignedPredictorAndBoundedStep(t *testing.T) {
 	for _, step := range []byte{0, 88} {
 		got, err := ParseControl([]byte{0x0A, byte(CodecADPCM8k), 0x12, 0x34, 0xFF, 0xFE, step})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		if got.Kind != ControlAudioSync || got.Codec != CodecADPCM8k || got.Sequence != 0x1234 || got.Predictor != -2 || got.StepIndex != step {
 			t.Fatalf("sync = %#v, want codec=ADPCM8k sequence=0x1234 predictor=-2 step=%d", got, step)
 		}
@@ -223,9 +209,7 @@ func TestParseAudioSyncRejectsTruncationUnknownCodecAndInvalidStep(t *testing.T)
 
 func TestParseMicrophoneOpenErrorResponse(t *testing.T) {
 	got, err := ParseControl([]byte{0x0C, 0x12, 0x34})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if got.Kind != ControlMicrophoneOpenError || got.ErrorCode != 0x1234 {
 		t.Fatalf("MIC_OPEN error response = %#v, want code 0x1234", got)
 	}
@@ -242,9 +226,7 @@ func TestParseMicrophoneOpenErrorResponse(t *testing.T) {
 
 func TestParseAudioStopIsDistinctFromHostMicrophoneClose(t *testing.T) {
 	stop, err := ParseControl([]byte{0x00, 0xA5})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if stop.Kind != ControlAudioStop || !stop.HasReason || stop.Reason != 0xA5 {
 		t.Fatalf("stop = %#v, want remote AudioStop reason 0xa5", stop)
 	}
@@ -253,9 +235,7 @@ func TestParseAudioStopIsDistinctFromHostMicrophoneClose(t *testing.T) {
 		t.Fatalf("host MIC_CLOSE parsed as remote control: err=%v, want ErrUnknownOpcode", err)
 	}
 	stopWithoutReason, err := ParseControl([]byte{0x00})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if stopWithoutReason.Kind != ControlAudioStop || stopWithoutReason.HasReason {
 		t.Fatalf("reasonless stop = %#v, want ControlAudioStop without reason", stopWithoutReason)
 	}

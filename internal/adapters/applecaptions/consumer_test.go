@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/adapters/applespeech"
+	"mimac.local/mimac/internal/testutil"
 )
 
 type fakeSink struct {
@@ -103,9 +104,7 @@ func TestNewAndEligibilityDoNotStartRecognizerBeforeFirstEligiblePCM(t *testing.
 		t.Fatalf("first PCM block = %v", got)
 	}
 	c.Stop(KeyReleased)
-	if err := c.Wait(waitContext(t)); err != nil {
-		t.Fatalf("Wait: %v", err)
-	}
+	testutil.NoError(t, c.Wait(waitContext(t)), "Wait")
 	if probes.Load() != 1 || opens.Load() != 1 {
 		t.Fatalf("probe/open calls = %d/%d, want 1/1", probes.Load(), opens.Load())
 	}
@@ -130,9 +129,7 @@ func TestObserveCopiesPCMAndNeverEnablesAssetInstallation(t *testing.T) {
 		t.Fatalf("source mutation changed copied PCM: %v", got)
 	}
 	c.Stop(Disabled)
-	if err := c.Wait(waitContext(t)); err != nil {
-		t.Fatalf("Wait: %v", err)
-	}
+	testutil.NoError(t, c.Wait(waitContext(t)), "Wait")
 	if gotConfig.SampleRate != applespeech.RequiredSampleRate || !gotConfig.EnablePartials || gotConfig.InstallAssets {
 		t.Fatalf("unsafe recognizer config: %+v", gotConfig)
 	}
@@ -233,9 +230,7 @@ func TestKeyReleaseKeepsLastPublishedCaptionForSessionDrain(t *testing.T) {
 	}
 
 	c.Stop(KeyReleased)
-	if err := c.Wait(waitContext(t)); err != nil {
-		t.Fatalf("Wait: %v", err)
-	}
+	testutil.NoError(t, c.Wait(waitContext(t)), "Wait")
 	if got := c.Reason(); got != KeyReleased {
 		t.Fatalf("Stop reason = %v, want KeyReleased", got)
 	}
@@ -331,12 +326,8 @@ func TestReleaseCancellationDoesNotBecomeRecognizerFailure(t *testing.T) {
 	waitForState(t, c, stateStopping)
 	close(writeGate)
 	<-stopDone
-	if err := c.Wait(waitContext(t)); err != nil {
-		t.Fatalf("normal release returned error: %v", err)
-	}
-	if err := c.Err(); err != nil {
-		t.Fatalf("normal release polluted session error: %v", err)
-	}
+	testutil.NoError(t, c.Wait(waitContext(t)), "normal release returned error")
+	testutil.NoError(t, c.Err(), "normal release polluted session error")
 	if got := c.Reason(); got != KeyReleased {
 		t.Fatalf("reason = %v, want KeyReleased", got)
 	}
@@ -371,9 +362,7 @@ func TestParentCancellationStopsActiveConsumerWithoutFailure(t *testing.T) {
 	c.Observe([]int16{1}, time.Now())
 	<-sink.writes
 	cancel()
-	if err := c.Wait(waitContext(t)); err != nil {
-		t.Fatalf("canceled session returned error: %v", err)
-	}
+	testutil.NoError(t, c.Wait(waitContext(t)), "canceled session returned error")
 	if c.Err() != nil {
 		t.Fatalf("canceled session recorded error: %v", c.Err())
 	}
@@ -392,9 +381,7 @@ func TestCleanupPendingRetriesButTerminalCloseErrorDoesNotLoop(t *testing.T) {
 		c.Observe([]int16{1}, time.Now())
 		<-sink.writes
 		c.Stop(KeyReleased)
-		if err := c.Wait(waitContext(t)); err != nil {
-			t.Fatalf("Wait: %v", err)
-		}
+		testutil.NoError(t, c.Wait(waitContext(t)), "Wait")
 		if got := sink.closeCalls.Load(); got != 2 {
 			t.Fatalf("Close calls = %d, want 2", got)
 		}
@@ -433,9 +420,7 @@ func TestNativeCaptionConsumer(t *testing.T) {
 		t.Skip("set MIMAC_CAPTION_LIBRARY and MIMAC_CAPTION_PCM for offline native integration")
 	}
 	locales, err := applespeech.SupportedLocales(libraryPath)
-	if err != nil {
-		t.Fatalf("read installed Apple Speech locales: %v", err)
-	}
+	testutil.NoError(t, err, "read installed Apple Speech locales")
 	installed := false
 	for _, locale := range locales {
 		if locale.Identifier == "zh-CN" && locale.Installed {
@@ -447,9 +432,7 @@ func TestNativeCaptionConsumer(t *testing.T) {
 	}
 
 	pcmBytes, err := os.ReadFile(pcmPath)
-	if err != nil {
-		t.Fatalf("read synthetic PCM fixture: %v", err)
-	}
+	testutil.NoError(t, err, "read synthetic PCM fixture")
 	if len(pcmBytes) == 0 || len(pcmBytes)%2 != 0 {
 		t.Fatalf("PCM fixture must contain whole s16le samples, got %d bytes", len(pcmBytes))
 	}
@@ -488,9 +471,7 @@ func TestNativeCaptionConsumer(t *testing.T) {
 		t.Logf("native quick press %d: %d source samples, %d partial callbacks (%d nonempty)", round, len(samples), updates.Load(), nonempty.Load())
 	}
 	for _, c := range retired {
-		if err := c.Wait(ctx); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, c.Wait(ctx))
 	}
 }
 
@@ -574,10 +555,6 @@ func TestRapidPressKeepsFirstSamplesWhilePreviousRecognizerCloses(t *testing.T) 
 		}
 	}
 	next.Stop(KeyReleased)
-	if err := next.Wait(waitContext(t)); err != nil {
-		t.Fatal(err)
-	}
-	if err := slot.WaitIdle(waitContext(t)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, next.Wait(waitContext(t)))
+	testutil.NoError(t, slot.WaitIdle(waitContext(t)))
 }

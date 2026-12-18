@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 type fakeAudioQueueAPI struct {
@@ -161,9 +163,7 @@ func TestNativeFormatCopiesShortBuffersAndRetiresCallbackToken(t *testing.T) {
 	f := newFakeAudioQueueAPI(t)
 	var slots []int
 	q, err := openNativeWithAPI(Config{DeviceUID: "fake", SampleRate: 8000}, func(slot int) { slots = append(slots, slot) }, f.api)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	d := q.(*darwinNativeQueue)
 	defer d.Dispose()
 	if f.boundUID != 1 || f.format.sampleRate != 8000 || f.format.channelsPerFrame != 1 || f.format.bitsPerChannel != 16 || f.format.formatFlags != 12 {
@@ -202,9 +202,7 @@ func TestNativePrimePausePreserveSameQueue(t *testing.T) {
 	f := newFakeAudioQueueAPI(t)
 	f.primeFrames = 1280
 	q, err := openNativeWithAPI(Config{DeviceUID: "fake", SampleRate: 16000}, func(int) {}, f.api)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	d := q.(*darwinNativeQueue)
 	defer d.Dispose()
 	if err = d.Prime(); err != nil {
@@ -249,9 +247,7 @@ func TestNativePrimeAndPauseFailures(t *testing.T) {
 			f := newFakeAudioQueueAPI(t)
 			f.primeFrames, f.primeStatus, f.pauseStatus = test.primeFrames, test.primeStatus, test.pauseStatus
 			q, err := openNativeWithAPI(Config{DeviceUID: "fake", SampleRate: 16000}, func(int) {}, f.api)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			defer q.Dispose()
 			d := q.(*darwinNativeQueue)
 			if test.startBefore {
@@ -309,9 +305,7 @@ func TestNativePartialAllocationCleanupAndRetry(t *testing.T) {
 func TestNativeRouteAndConverterErrors(t *testing.T) {
 	f := newFakeAudioQueueAPI(t)
 	q, err := openNativeWithAPI(Config{DeviceUID: "fake", SampleRate: 16000}, func(int) {}, f.api)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	defer q.Dispose()
 	f.routeSame = false
 	if _, err = q.Check(); err == nil {
@@ -333,22 +327,16 @@ func TestNativeTimelineResetRequiresExhaustionAndSupportsRepeatedGaps(t *testing
 	f := newFakeAudioQueueAPI(t)
 	var returned []int
 	q, err := openNativeWithAPI(Config{DeviceUID: "fake", SampleRate: 16000}, func(slot int) { returned = append(returned, slot) }, f.api)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	d := q.(*darwinNativeQueue)
 	defer d.Dispose()
 	queueHandle := d.queue
 	now := time.Unix(100, 0)
 	d.now = func() time.Time { return now }
-	if err := d.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.Start())
 
 	for slot := 0; slot < bufferCount; slot++ {
-		if err := d.Enqueue(slot, make([]int16, d.framesPerBuffer)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, d.Enqueue(slot, make([]int16, d.framesPerBuffer)))
 		if slot < bufferCount-1 {
 			now = now.Add(time.Millisecond)
 		}
@@ -372,9 +360,7 @@ func TestNativeTimelineResetRequiresExhaustionAndSupportsRepeatedGaps(t *testing
 	}
 
 	now = enqueuedAt.Add(32 * time.Millisecond)
-	if err := d.Enqueue(0, []int16{1}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.Enqueue(0, []int16{1}))
 	now = now.Add(32 * time.Millisecond)
 	f.currentSampleTime = float64(d.timelineFrames) + float64(d.framesPerBuffer)
 	if reset, err := d.ResetIfTimelineExhausted(); err != nil || reset || f.resetCalls != 0 || f.stopCalls != 0 {
@@ -402,9 +388,7 @@ func TestNativeTimelineResetRequiresExhaustionAndSupportsRepeatedGaps(t *testing
 		t.Fatalf("first reset queue=%d frames=%d base=%g want=%g resets=%d stops=%d running=%d",
 			d.queue, d.timelineFrames, d.timelineBase, wantBase, f.resetCalls, f.stopCalls, f.running)
 	}
-	if err := d.Enqueue(0, make([]int16, d.framesPerBuffer)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.Enqueue(0, make([]int16, d.framesPerBuffer)))
 	nativeAudioQueueBufferCallback(d.token, d.queue, d.buffers[0])
 	now = now.Add(32 * time.Millisecond)
 	f.currentSampleTime = d.timelineBase + float64(d.timelineFrames) + float64(d.framesPerBuffer)
@@ -421,21 +405,15 @@ func TestNativeTimelineResetRequiresExhaustionAndSupportsRepeatedGaps(t *testing
 func TestNativeTimelineResetErrorPreservesTimelineAndQueueOwnership(t *testing.T) {
 	f := newFakeAudioQueueAPI(t)
 	q, err := openNativeWithAPI(Config{DeviceUID: "fake", SampleRate: 16000}, func(int) {}, f.api)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	d := q.(*darwinNativeQueue)
 	defer d.Dispose()
 
 	now := time.Unix(100, 0)
 	d.now = func() time.Time { return now }
-	if err := d.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.Start())
 	d.timelineBase = 77
-	if err := d.Enqueue(0, []int16{1, 2}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.Enqueue(0, []int16{1, 2}))
 	nativeAudioQueueBufferCallback(d.token, d.queue, d.buffers[0])
 	now = now.Add(32 * time.Millisecond)
 	f.currentSampleTime = 77 + 2 + float64(d.framesPerBuffer)
@@ -455,21 +433,13 @@ func TestNativeTimelineResetErrorPreservesTimelineAndQueueOwnership(t *testing.T
 func TestNativeFinishPreparationStillStopsImmediately(t *testing.T) {
 	f := newFakeAudioQueueAPI(t)
 	q, err := openNativeWithAPI(Config{DeviceUID: "fake", SampleRate: 16000}, func(int) {}, f.api)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	d := q.(*darwinNativeQueue)
 	defer d.Dispose()
 	handle := d.queue
-	if err := d.Enqueue(0, []int16{0}); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Start(); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.FinishPreparation(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.Enqueue(0, []int16{0}))
+	testutil.NoError(t, d.Start())
+	testutil.NoError(t, d.FinishPreparation())
 	if f.stopCalls != 1 || !f.lastStopImmediate || f.resetCalls != 0 || f.running != 0 ||
 		d.queue != handle || d.stopRequested || d.timelineFrames != 0 {
 		t.Fatalf("preparation stop=%d immediate=%t resets=%d running=%d queue=%d stopping=%t frames=%d",
@@ -492,25 +462,19 @@ func TestNativeTimelineQueryFailuresLeaveQueuePathAvailable(t *testing.T) {
 			f := newFakeAudioQueueAPI(t)
 			f.currentTimeStatus, f.currentTimeFlags, f.currentSampleTime = test.status, test.flags, test.time
 			q, err := openNativeWithAPI(Config{DeviceUID: "fake", SampleRate: 16000}, func(int) {}, f.api)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, err)
 			d := q.(*darwinNativeQueue)
 			defer d.Dispose()
 			now := time.Unix(100, 0)
 			d.now = func() time.Time { return now }
-			if err := d.Enqueue(0, make([]int16, d.framesPerBuffer)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, d.Enqueue(0, make([]int16, d.framesPerBuffer)))
 			nativeAudioQueueBufferCallback(d.token, d.queue, d.buffers[0])
 			now = now.Add(32 * time.Millisecond)
 			reset, err := d.ResetIfTimelineExhausted()
 			if err != nil || reset || f.stopCalls != 0 || f.resetCalls != 0 || f.currentTimeCalls != 1 {
 				t.Fatalf("reset=%t err=%v stop calls=%d reset calls=%d clock queries=%d", reset, err, f.stopCalls, f.resetCalls, f.currentTimeCalls)
 			}
-			if err := d.Enqueue(1, []int16{1}); err != nil {
-				t.Fatalf("queue path unavailable after timing observation failure: %v", err)
-			}
+			testutil.NoError(t, d.Enqueue(1, []int16{1}), "queue path unavailable after timing observation failure")
 		})
 	}
 }

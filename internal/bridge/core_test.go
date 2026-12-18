@@ -4,50 +4,42 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+
+	"mimac.local/mimac/internal/testutil"
 )
 
 func mustBinding(t *testing.T, policy EndPolicy, keys ...Key) Binding {
 	t.Helper()
 	b, err := NewBinding(policy, keys...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return b
 }
 
 func mustDevice(t *testing.T, id string, generation uint64) Device {
 	t.Helper()
 	d, err := NewDevice(id, generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return d
 }
 
 func mustPress(t *testing.T, device Device, button string, id uint64) PressToken {
 	t.Helper()
 	p, err := NewPressToken(device, button, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return p
 }
 
 func mustStep(t *testing.T, core *Core, event Event) []Effect {
 	t.Helper()
 	effects, err := core.Step(event)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	return effects
 }
 
 func setupCore(t *testing.T, binding Binding) (*Core, Device) {
 	t.Helper()
 	core, err := NewCore(binding)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	device := mustDevice(t, "remote-1", 1)
 	mustStep(t, core, DeviceConnected(device))
 	mustStep(t, core, RouteAvailable(true))
@@ -101,9 +93,7 @@ func blockedReason(effects []Effect) (BlockReason, bool) {
 
 func TestCoreRequiresExplicitDeviceRouteAndScope(t *testing.T) {
 	core, err := NewCore(mustBinding(t, PolicyExactEdge, "space"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if snapshot := core.Snapshot(); snapshot.HasDevice || snapshot.RouteKnown || snapshot.ScopeKnown {
 		t.Fatalf("new core should preserve unknown readiness explicitly: %#v", snapshot)
 	}
@@ -289,9 +279,7 @@ func TestObservedPressDisconnectAndOldGenerationAreHarmless(t *testing.T) {
 func TestExactEdgeFreezesBindingAndReleasesInReverseChordOrder(t *testing.T) {
 	inputKeys := []Key{"ctrl", "shift", "space"}
 	initial, err := NewBinding(PolicyExactEdge, inputKeys...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	inputKeys[0] = "mutated"
 	core, device := setupCore(t, initial)
 	press := mustPress(t, device, "voice", 1)
@@ -306,9 +294,7 @@ func TestExactEdgeFreezesBindingAndReleasesInReverseChordOrder(t *testing.T) {
 	}
 	newKeys := []Key{"option", "enter"}
 	newBinding, err := NewBinding(PolicyAfterDrain, newKeys...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	newKeys[0] = "mutated-again"
 	mustStep(t, core, Configure(newBinding))
 	if got := core.Snapshot().Session.Binding.Keys(); !reflect.DeepEqual(got, []Key{"ctrl", "shift", "space"}) {

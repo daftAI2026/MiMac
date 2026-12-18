@@ -35,27 +35,49 @@ def process_identity(pid):
     return field("command"), field("lstart")
 
 
+def checked_app_name(bundle, receipt):
+    if receipt is None:
+        return "MiMac"
+    from live_acceptance import verify_fixed_dev
+    verified, _ = verify_fixed_dev(receipt)
+    if verified != bundle:
+        raise RuntimeError("Dev receipt and requested App must identify the same bundle")
+    return "MiMac Dev"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--fixed-dev-receipt", type=Path,
+                        help="verify this checkout's Dev and use a fresh profile in the result directory")
     parser.add_argument("--result-dir", type=Path, required=True)
     parser.add_argument("--expect-automatic-backend", choices=["", "mimac-compat"], default="",
                         help="expected backend with no sidecar, based on the fixed tool and installed endpoint")
     args = parser.parse_args()
     bundle = args.bundle.resolve(strict=True)
-    executable = bundle / "Contents/MacOS/MiMac"
+    name = checked_app_name(bundle, args.fixed_dev_receipt)
+    development = args.fixed_dev_receipt is not None
+    executable = bundle / "Contents/MacOS" / name
     if running(executable):
         raise RuntimeError("stop the fixed MiMac App before this verification")
-    if (Path.home() / "Library/Application Support/MiMac/voice-mapping-recovery.plist").exists():
+    if not development and (Path.home() / "Library/Application Support/MiMac/voice-mapping-recovery.plist").exists():
         raise RuntimeError("remote recovery is still pending; do not start the restart matrix")
     verify = ["python3", str(Path(__file__).with_name("verify_app_bundle.py")),
               str(bundle), "--arch", {"arm64": "arm64", "x86_64": "amd64"}[platform.machine()]]
+    if development:
+        verify.append("--development")
     if (bundle / "Contents/Resources/libSiriGlassBridge.dylib").exists():
         verify.append("--require-siri")
     subprocess.run(verify, check=True, capture_output=True)
     args.result_dir.mkdir(parents=True, exist_ok=False)
     result_dir = args.result_dir.resolve()
-    config_dir = Path.home() / "Library/Application Support/MiMac"
+    profile_args = []
+    if development:
+        config_dir = result_dir / "dev-profile"
+        config_dir.mkdir(mode=0o700)
+        profile_args = ["--host-data-dir", str(config_dir)]
+    else:
+        config_dir = Path.home() / "Library/Application Support/MiMac"
     sidecar = config_dir / "audio-backend.json"
     if sidecar.is_symlink():
         raise RuntimeError("refuse a symlinked backend preference")
@@ -79,7 +101,7 @@ def main():
     def save(value):
         nonlocal last_owned
         assert_owned_sidecar()
-        subprocess.run([str(executable), "--set-audio-backend", value],
+        subprocess.run([str(executable), *profile_args, "--set-audio-backend", value],
                        check=True, capture_output=True, timeout=10)
         last_owned = sidecar.read_bytes()
         assert json.loads(last_owned).get("backend", "") == value
@@ -92,10 +114,9 @@ def main():
         assert digest(executable) == identity
         assert not running(executable)
         report = result_dir / (name + ".json")
-        command = ["/usr/bin/open", "-n", "-W", str(bundle), "--args",
-                   "--smoke-duration", "3s", "--host-report", str(report), *extra]
-        expected_command = " ".join([str(executable), "--smoke-duration", "3s",
-                                     "--host-report", str(report), *extra])
+        launch_args = [*profile_args, "--smoke-duration", "3s", "--host-report", str(report), *extra]
+        command = ["/usr/bin/open", "-n", "-W", str(bundle), "--args", *launch_args]
+        expected_command = " ".join([str(executable), *launch_args])
         current_launcher = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         deadline = time.monotonic() + 15
         observed = None
@@ -124,6 +145,8 @@ def main():
         owned_identity = None
         value = json.loads(report.read_text())
         assert value["host_ready"] and value["tray_created"] and value["normal_exit"], value
+        if development:
+            assert value["isolated_development"] and Path(value["config_directory"]) == config_dir, value
         assert value["audio_backend"] == expected, value
         assert not value.get("monitor_starts", 0), "remote monitoring unexpectedly started"
         assert not value["core"].get("audio_session_id", 0), "audio capture unexpectedly started"

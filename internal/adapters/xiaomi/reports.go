@@ -8,8 +8,7 @@ package xiaomi
 import (
 	"errors"
 	"fmt"
-	"sort"
-	"strings"
+	"slices"
 
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
@@ -50,20 +49,21 @@ const (
 type Normalizer struct {
 	device      bridge.Device
 	nextPressID uint64
-	held        map[uint16]bridge.PressToken
+	held        [3]uint16 // unique nonzero usages in ascending order, then zeros
+	tokens      [3]bridge.PressToken
+	last        [keyPayloadLen]byte // last accepted key report, copied from the callback
 	retired     bool
 }
 
 // NewNormalizer binds state and press IDs to the supplied bridge connection
 // generation. Create a fresh instance for each reconnect.
 func NewNormalizer(device bridge.Device) (*Normalizer, error) {
-	if strings.TrimSpace(device.ID()) == "" || device.Generation() == 0 {
+	if device.Generation() == 0 {
 		return nil, ErrInvalidDevice
 	}
 	return &Normalizer{
 		device:      device,
 		nextPressID: 1,
-		held:        make(map[uint16]bridge.PressToken),
 	}, nil
 }
 
@@ -72,10 +72,8 @@ func NewNormalizer(device bridge.Device) (*Normalizer, error) {
 // are length-checked and ignored; their opaque contents are never decoded.
 // Unknown IDs and malformed input leave the current held set unchanged.
 func (n *Normalizer) HandleReport(reportID byte, payload []byte) ([]Edge, error) {
-	if n == nil {
-		return nil, ErrInvalidNormalizer
-	}
-	if strings.TrimSpace(n.device.ID()) == "" || n.device.Generation() == 0 {
+	// Only bridge.NewDevice can issue a nonzero generation.
+	if n == nil || n.device.Generation() == 0 {
 		return nil, ErrInvalidNormalizer
 	}
 	if n.retired {
@@ -85,6 +83,9 @@ func (n *Normalizer) HandleReport(reportID byte, payload []byte) ([]Edge, error)
 	case reportIDKeys:
 		if len(payload) != keyPayloadLen {
 			return nil, fmt.Errorf("%w: report 1 has %d payload bytes, want %d", ErrMalformedReport, len(payload), keyPayloadLen)
+		}
+		if n.last == [keyPayloadLen]byte(payload) {
+			return []Edge{}, nil
 		}
 		return n.handleKeys(payload)
 	case reportID6, reportID7, reportID8:
@@ -115,81 +116,56 @@ func (n *Normalizer) Retire() {
 		return
 	}
 	n.retired = true
-	n.held = nil
+	n.tokens = [3]bridge.PressToken{}
+	n.held = [3]uint16{}
+	n.last = [keyPayloadLen]byte{}
 }
 
 func (n *Normalizer) handleKeys(payload []byte) ([]Edge, error) {
-	current := make(map[uint16]struct{}, 3)
-	for slot := 0; slot < 3; slot++ {
-		at := slot * 2
-		usage := uint16(payload[at]) | uint16(payload[at+1])<<8
-		if usage == 0 {
+	var slots [3]uint16
+	current := slots[:0]
+	for i := range slots {
+		usage := uint16(payload[2*i]) | uint16(payload[2*i+1])<<8
+		switch {
+		case usage == 0:
 			continue
-		}
-		if usage >= 1 && usage <= 3 {
+		case usage <= 3:
 			return nil, fmt.Errorf("%w: keyboard rollover usage 0x%04x", ErrMalformedReport, usage)
-		}
-		if usage > maxUsage {
+		case usage > maxUsage:
 			return nil, fmt.Errorf("%w: usage 0x%04x exceeds descriptor logical maximum 0x%04x", ErrMalformedReport, usage, maxUsage)
 		}
-		current[usage] = struct{}{}
-	}
-
-	var released, pressed []uint16
-	for usage := range n.held {
-		if _, stillHeld := current[usage]; !stillHeld {
-			released = append(released, usage)
+		if !slices.Contains(current, usage) {
+			current = append(current, usage)
 		}
 	}
-	for usage := range current {
-		if _, wasHeld := n.held[usage]; !wasHeld {
-			pressed = append(pressed, usage)
+	slices.Sort(current)
+	// Stage the whole diff before committing. Releases and presses each
+	// follow usage order. A wrapped press ID rejects even the releases.
+	var tokens [3]bridge.PressToken
+	edges := []Edge{}
+	for i, usage := range n.held {
+		if usage != 0 && !slices.Contains(current, usage) {
+			edges = append(edges, Edge{Kind: EdgeUp, Press: n.tokens[i]})
 		}
 	}
-	sort.Slice(released, func(i, j int) bool { return released[i] < released[j] })
-	sort.Slice(pressed, func(i, j int) bool { return pressed[i] < pressed[j] })
-
-	if len(pressed) > 0 {
-		maxUint64 := ^uint64(0)
-		if n.nextPressID == 0 || uint64(len(pressed)-1) > maxUint64-n.nextPressID {
+	next := n.nextPressID
+	for i, usage := range current {
+		if old := slices.Index(n.held[:], usage); old >= 0 {
+			tokens[i] = n.tokens[old]
+			continue
+		}
+		if next == 0 {
 			return nil, ErrPressIDExhausted
 		}
-	}
-
-	// Build the whole next state before committing it so any construction
-	// failure remains atomic with respect to both held usages and press IDs.
-	nextHeld := make(map[uint16]bridge.PressToken, len(current))
-	for usage := range current {
-		if token, wasHeld := n.held[usage]; wasHeld {
-			nextHeld[usage] = token
-		}
-	}
-	candidateNextPressID := n.nextPressID
-	for _, usage := range pressed {
-		physicalID := fmt.Sprintf("hid:0007:%04x", usage)
-		token, err := bridge.NewPressToken(n.device, physicalID, candidateNextPressID)
+		token, err := bridge.NewPressToken(n.device, fmt.Sprintf("hid:0007:%04x", usage), next)
 		if err != nil {
 			return nil, fmt.Errorf("xiaomi HID: create press token: %w", err)
 		}
-		nextHeld[usage] = token
-		if candidateNextPressID == ^uint64(0) {
-			candidateNextPressID = 0
-		} else {
-			candidateNextPressID++
-		}
+		tokens[i] = token
+		edges = append(edges, Edge{Kind: EdgeDown, Press: token})
+		next++
 	}
-
-	edges := make([]Edge, 0, len(released)+len(pressed))
-	// A report is a simultaneous snapshot. Emit releases before presses, and
-	// sort usages within each group so consumers see a stable event sequence.
-	for _, usage := range released {
-		edges = append(edges, Edge{Kind: EdgeUp, Press: n.held[usage]})
-	}
-	for _, usage := range pressed {
-		edges = append(edges, Edge{Kind: EdgeDown, Press: nextHeld[usage]})
-	}
-
-	n.held = nextHeld
-	n.nextPressID = candidateNextPressID
+	n.held, n.tokens, n.nextPressID = slots, tokens, next
+	n.last = [keyPayloadLen]byte(payload)
 	return edges, nil
 }

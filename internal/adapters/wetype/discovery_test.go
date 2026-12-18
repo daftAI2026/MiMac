@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -180,9 +181,7 @@ func TestDiscoverReportsMissingBundleStoreFieldsAndConfiguration(t *testing.T) {
 	})
 	t.Run("MMKV store absent", func(t *testing.T) {
 		locator, appPath, settingsPath := wetypeDiscoveryFixture(t, nil)
-		if err := os.Remove(settingsPath); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.Remove(settingsPath))
 		got := Discover(context.Background(), locator)
 		if got.State != voicetools.ConfigMissing || got.AppPath != appPath || got.SettingsPath != settingsPath {
 			t.Fatalf("missing store result = %#v", got)
@@ -214,13 +213,9 @@ func TestDiscoverAcceptsFutureReleaseAndMapsReadErrors(t *testing.T) {
 			key: "voicePTTShortcut_keyCodes", value: mmkvStringValue("[63]"),
 		}})
 		metadata, err := os.ReadFile(settingsPath + ".crc")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, err)
 		metadata[0] ^= 0xff
-		if err := os.WriteFile(settingsPath+".crc", metadata, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, os.WriteFile(settingsPath+".crc", metadata, 0o600))
 		got := Discover(context.Background(), locator)
 		if got.State != voicetools.ReadError || len(got.Actions) != 0 {
 			t.Fatalf("integrity error result = %#v", got)
@@ -258,21 +253,13 @@ func wetypeDiscoveryFixture(t *testing.T, entries []testEntry) (voicetools.Locat
 	applications := filepath.Join(home, "Applications")
 	appPath := filepath.Join(applications, bundleName)
 	infoPath := filepath.Join(appPath, "Contents", "Info.plist")
-	if err := os.MkdirAll(filepath.Dir(infoPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(infoPath), 0o700))
 	writeBundleInfo(t, infoPath, bundleIdentifier, fixtureBundleShortVersion, fixtureBundleBuildVersion)
 	settingsPath := filepath.Join(home, "Library", "Application Support", storeDirectory, storeName)
 	metadata, data := makeStoreFixture(entries)
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(settingsPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(settingsPath+".crc", metadata, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(settingsPath), 0o700))
+	testutil.NoError(t, os.WriteFile(settingsPath, data, 0o600))
+	testutil.NoError(t, os.WriteFile(settingsPath+".crc", metadata, 0o600))
 	return voicetools.Locator{Home: home, InputMethodDirs: []string{applications}}, appPath, settingsPath
 }
 

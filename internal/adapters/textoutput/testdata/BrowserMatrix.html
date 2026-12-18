@@ -40,7 +40,8 @@ function state(seq, error = "") {
     }), ["composite", document.getElementById("composite").textContent],
       ["opaque", document.getElementById("opaque").textContent],
       ["hasFocus", String(document.hasFocus())], ["focused", document.activeElement.id], ["enterCount", String(enterCount)], ["pasteCount", String(pasteCount)],
-      ["pasteAtMs", String(pasteAtMs)], ["keyCount", String(keyCount)]])};
+      ["pasteAtMs", String(pasteAtMs)], ["keyCount", String(keyCount)],
+      ...Object.entries(events).map(([name, n]) => [name, String(n)])])};
 }
 let enterCount = 0, pasteCount = 0, keyCount = 0, pasteAtMs = 0;
 document.addEventListener("paste", event => {
@@ -52,7 +53,18 @@ document.addEventListener("paste", event => {
     customEditor.textContent = "L|" + event.clipboardData.getData("text/plain") + "|R";
   }
 });
-document.addEventListener("keydown", event => { keyCount++; if (event.key === "Enter") enterCount++; });
+// Only aggregate counts leave the disposable editor. Never retain keys or input data.
+const events = {modifiers: 0, repeats: 0, pasteShortcuts: 0, composing: 0, beforeInputs: 0, inputs: 0};
+document.addEventListener("keydown", event => {
+  keyCount++;
+  if (event.key === "Enter") enterCount++;
+  if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) events.modifiers++;
+  if (event.repeat) events.repeats++;
+  if (event.isComposing) events.composing++;
+  if (event.metaKey && event.code === "KeyV") events.pasteShortcuts++;
+});
+document.addEventListener("beforeinput", () => events.beforeInputs++);
+document.addEventListener("input", () => events.inputs++);
 let redirectOnInput = false;
 document.getElementById("input").addEventListener("input", () => {
   if (redirectOnInput) { redirectOnInput = false; document.getElementById("other").focus(); }
@@ -72,6 +84,7 @@ async function poll() {
         if (action === "reset") {
           redirectOnInput = false;
           enterCount = pasteCount = keyCount = pasteAtMs = 0;
+          for (const key of Object.keys(events)) events[key] = 0;
           document.getElementById("composite").textContent = "L|old|R";
           document.getElementById("opaque").textContent = "L|old|R";
           for (const id of editable) {

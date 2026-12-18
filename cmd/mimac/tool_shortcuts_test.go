@@ -13,6 +13,7 @@ import (
 	"mimac.local/mimac/internal/adapters/typeless"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -127,18 +128,12 @@ func TestTypelessMenuBindsIdentityAndTapsOnce(t *testing.T) {
 		t.Fatal("action downgraded to ordinary mapping")
 	}
 
-	if err := s.coordinator.attachOutput(sink); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.coordinator.attachOutput(sink))
 
 	device, err := bridge.NewDevice("test-remote", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, toolShortcutsTestButton, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	accepted, err := s.coordinator.accept(devices.InputEvent{
 		State:  devices.InputStateConnected,
 		Device: device,

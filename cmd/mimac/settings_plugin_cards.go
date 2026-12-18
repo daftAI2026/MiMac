@@ -289,9 +289,9 @@ func (s *shell) appleSpeechCard(c *ui.Context, a appearance) {
 	}
 	ready := tool.active && !tool.busy && tool.snapshot.State == voicetools.Ready
 	selected := tool.active && s.currentVoiceTool == tool.id
-	status := voiceToolStatus(tool)
-	if !tool.active {
-		status = "检查系统语言模型"
+	status := "检查系统语言模型"
+	if tool.active {
+		status = voiceToolStatus(tool)
 	}
 	busy := s.toolLoadFailed || s.speechConfigurationBusy()
 	control := func() {

@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/net/websocket"
 	"mimac.local/mimac/internal/adapters/audiooutput"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func serverFrame(header byte, prefix int32, payload []byte, compressed bool) []byte {
@@ -82,9 +83,7 @@ func mockStream(t *testing.T, handle func(*websocket.Conn)) Config {
 func connectTest(t *testing.T, ctx context.Context, cfg Config) *Sink {
 	t.Helper()
 	sink, err := Open(ctx, cfg, Credentials{AppID: "test-app", AccessToken: "test-token"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	t.Cleanup(func() { _ = sink.Close() })
 	return sink
 }
@@ -157,17 +156,13 @@ func TestStreamPartialAndFinal(t *testing.T) {
 	defer cancel()
 	sink := connectTest(t, ctx, cfg)
 	drafts := make(chan string, 2)
-	if err := sink.SetPartialHandler(func(stable, tentative string) { drafts <- stable + tentative }); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.SetPartialHandler(func(stable, tentative string) { drafts <- stable + tentative }))
 	first := append(append([]int16(nil), pcm...), pcm[:320]...)
 	second := append(append([]int16(nil), pcm[320:]...), make([]int16, 320)...)
 	second[len(second)-1] = 7
 	packets := [][]int16{first, second}
 	for i, want := range []string{"one", "one two"} {
-		if err := sink.TryWrite(packets[i]); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, sink.TryWrite(packets[i]))
 		select {
 		case draft := <-drafts:
 			if draft != want {
@@ -177,9 +172,7 @@ func TestStreamPartialAndFinal(t *testing.T) {
 			t.Fatal("draft did not arrive during capture")
 		}
 	}
-	if err := sink.Drain(ctx); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.Drain(ctx))
 	if final, err := sink.FinalText(); err != nil || final != " one two three " {
 		t.Fatal("full final transcript was not preserved")
 	}
@@ -236,9 +229,7 @@ func TestStreamFailureAndCancellation(t *testing.T) {
 					t.Fatalf("drain without a final result: %v", err)
 				}
 			}
-			if err := sink.Close(); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, sink.Close())
 			select {
 			case <-closed:
 			case <-time.After(time.Second):
@@ -365,9 +356,7 @@ func TestStreamBackpressureCanBeCancelledAgainstLocalWebSocket(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	sink, err := Open(ctx, cfg, Credentials{AppID: "test-app", AccessToken: "test-token"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	select {
 	case <-started:
 	case <-time.After(time.Second):
@@ -381,17 +370,13 @@ func TestStreamBackpressureCanBeCancelledAgainstLocalWebSocket(t *testing.T) {
 			backpressured = true
 			break
 		}
-		if err != nil {
-			t.Fatalf("write before queue saturation: %v", err)
-		}
+		testutil.NoError(t, err, "write before queue saturation")
 	}
 	if !backpressured {
 		t.Fatal("local WebSocket did not fill the bounded audio queue")
 	}
 	cancel()
-	if err := sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.Close())
 	select {
 	case <-serverClosed:
 	case <-time.After(time.Second):
@@ -413,9 +398,7 @@ func TestCloseZerosQueuedRecordedPCM(t *testing.T) {
 		ctx: ctx, cancel: cancel, audio: audio, done: done,
 		writerDone: writerDone, socketDone: socketDone, sealed: true,
 	}
-	if err := sink.Close(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, sink.Close())
 	if !bytes.Equal(int16Bytes(queued), make([]byte, len(queued)*2)) {
 		t.Fatalf("queued PCM remained in memory after close: %v", queued)
 	}
@@ -516,9 +499,7 @@ func TestStreamCancelFinalAndExplicitRetry(t *testing.T) {
 		ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
 		defer stop()
 		s := connectTest(t, ctx, cfg)
-		if err := s.TryWrite([]int16{int16(i)}); err != nil {
-			t.Fatal(err)
-		}
+		testutil.NoError(t, s.TryWrite([]int16{int16(i)}))
 		drain := ctx
 		if i == 1 {
 			drain = wait

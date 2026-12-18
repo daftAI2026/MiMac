@@ -298,19 +298,14 @@ func readOwnerDiscovery(ctx context.Context, path string, maxBytes int64) ([]byt
 		return nil, err
 	}
 	after, err := file.Stat()
-	if err != nil || !sameDiscoveryFile(before, after) || int64(len(data)) != after.Size() {
+	if err != nil || !voicetools.SameFileVersion(before, after) || int64(len(data)) != after.Size() {
 		return nil, ErrInvalidDiscovery
 	}
 	pathInfo, err := os.Lstat(path)
-	if err != nil || pathInfo.Mode()&os.ModeSymlink != 0 || !sameDiscoveryFile(after, pathInfo) {
+	if err != nil || pathInfo.Mode()&os.ModeSymlink != 0 || !voicetools.SameFileVersion(after, pathInfo) {
 		return nil, ErrInvalidDiscovery
 	}
 	return data, nil
-}
-
-func sameDiscoveryFile(left, right os.FileInfo) bool {
-	return os.SameFile(left, right) && left.Size() == right.Size() &&
-		left.Mode() == right.Mode() && left.ModTime().Equal(right.ModTime())
 }
 
 func apiError(response *http.Response) error {

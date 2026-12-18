@@ -15,6 +15,7 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/platform/audioroute"
 	"mimac.local/mimac/internal/platform/processidentity"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -324,12 +325,8 @@ func compatRouteTestFixtureForTarget(t *testing.T, target compatAudioRouteTarget
 	inputMethods := filepath.Join(root, "Library", "Input Methods")
 	bundle := filepath.Join(inputMethods, target.bundleName)
 	executable := filepath.Join(bundle, "Contents", "MacOS", target.executableName)
-	if err := os.MkdirAll(filepath.Dir(executable), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(executable, []byte("fixture"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(executable), 0o700))
+	testutil.NoError(t, os.WriteFile(executable, []byte("fixture"), 0o700))
 	locator := voicetools.Locator{Home: root, InputMethodDirs: []string{inputMethods}}
 	deps := compatAudioRouteDependencies{
 		newInspector: func() (compatAudioInspector, error) { return inspector, nil },
@@ -428,9 +425,7 @@ func TestOpenLiveXiaomiRouteDefersMiMacSelectionUntilBeforeStart(t *testing.T) {
 		t.Fatalf("owner counts before Start = (%d,%d), want (0,0)", newSourceCalls, closeCalls)
 	}
 
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Start())
 	waitXiaomiRoute(t, route.Ready)
 	for range 3 {
 		if !route.Ready() || route.Error() != nil {
@@ -572,12 +567,8 @@ func TestCompatRoutePartialDeviceOwnerOnOpenErrorRemainsClosable(t *testing.T) {
 	inputMethods := filepath.Join(root, "Input Methods")
 	bundle := filepath.Join(inputMethods, "DoubaoIme.app")
 	executable := filepath.Join(bundle, "Contents", "MacOS", compatDoubaoExecutableName)
-	if err := os.MkdirAll(filepath.Dir(executable), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(executable, []byte("fixture"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(executable), 0o700))
+	testutil.NoError(t, os.WriteFile(executable, []byte("fixture"), 0o700))
 	saved := "original-device"
 	locator := voicetools.Locator{Home: root, InputMethodDirs: []string{inputMethods}}
 	deps := compatAudioRouteDependencies{
@@ -596,9 +587,7 @@ func TestCompatRoutePartialDeviceOwnerOnOpenErrorRemainsClosable(t *testing.T) {
 	if got == nil || !errors.Is(err, setupErr) {
 		t.Fatalf("open result=(%T,%v), want nonnil closable owner and setup error", got, err)
 	}
-	if err := got.Close(context.Background()); err != nil {
-		t.Fatalf("Close() partial owner: %v", err)
-	}
+	testutil.NoError(t, got.Close(context.Background()), "Close() partial owner")
 	if _, closeCalls := owner.counts(); closeCalls != 1 {
 		t.Fatalf("partial device owner Close calls = %d, want 1", closeCalls)
 	}
@@ -676,9 +665,7 @@ func TestCompatRouteRestoresNilAndExplicitEmptyOptionalValues(t *testing.T) {
 			if err := route.BeforeStart(context.Background()); err != nil {
 				t.Fatalf("BeforeStart() error = %v", err)
 			}
-			if err := route.Close(context.Background()); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, route.Close(context.Background()))
 			got := requests.snapshot()
 			if len(got) != 2 || got[0] == nil || *got[0] != compatAudioDeviceUID {
 				t.Fatalf("selection requests = %v, want start MiMac request and saved Optional", got)
@@ -757,12 +744,8 @@ func TestCompatRouteRequestFailureStillReturnsRestoreOwner(t *testing.T) {
 	inputMethods := filepath.Join(root, "Input Methods")
 	bundle := filepath.Join(inputMethods, "DoubaoIme.app")
 	executable := filepath.Join(bundle, "Contents", "MacOS", compatDoubaoExecutableName)
-	if err := os.MkdirAll(filepath.Dir(executable), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(executable, []byte("fixture"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.MkdirAll(filepath.Dir(executable), 0o700))
+	testutil.NoError(t, os.WriteFile(executable, []byte("fixture"), 0o700))
 	locator := voicetools.Locator{Home: root, InputMethodDirs: []string{inputMethods}}
 	deps := compatAudioRouteDependencies{
 		newInspector: func() (compatAudioInspector, error) { return inspector, nil },
@@ -810,12 +793,8 @@ func TestCompatRouteRejectsBusyOrAmbiguousTargetBeforeRequest(t *testing.T) {
 			inputMethods := filepath.Join(root, "Input Methods")
 			bundle := filepath.Join(inputMethods, "DoubaoIme.app")
 			executable := filepath.Join(bundle, "Contents", "MacOS", compatDoubaoExecutableName)
-			if err := os.MkdirAll(filepath.Dir(executable), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(executable, []byte("fixture"), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.NoError(t, os.MkdirAll(filepath.Dir(executable), 0o700))
+			testutil.NoError(t, os.WriteFile(executable, []byte("fixture"), 0o700))
 			locator := voicetools.Locator{Home: root, InputMethodDirs: []string{inputMethods}}
 			deps := compatAudioRouteDependencies{
 				newInspector: func() (compatAudioInspector, error) { return inspector, nil },
@@ -851,14 +830,10 @@ func TestCompatRouteTargetContractSupportsAlternateInputMethod(t *testing.T) {
 	if got := requests.snapshot(); len(got) != 1 || got[0] == nil || *got[0] != compatAudioDeviceUID {
 		t.Fatalf("selection requests = %v, want only the compatibility UID", got)
 	}
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Start())
 	waitXiaomiRoute(t, route.Ready)
 	resources, err := route.Prepare(context.Background(), xiaomiRouteSessionToken(t, 7))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	if keep := resources.RecoverableReceiverStop; keep == nil || !keep(errCompatReceiverStopped) || !keep(errCompatActiveReceiverMissing) || keep(errCompatRouteTargetMissing) || keep(context.Canceled) {
 		t.Fatal("WeType must keep physical capture only on confirmed early receiver stop")
 	}
@@ -894,13 +869,9 @@ func TestCompatRouteCloseOrdersDeviceBeforeSavedSelectionRequest(t *testing.T) {
 	if err := route.BeforeStart(context.Background()); err != nil {
 		t.Fatalf("BeforeStart() error = %v", err)
 	}
-	if err := route.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Start())
 	waitXiaomiRoute(t, route.Ready)
-	if err := route.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, route.Close(context.Background()))
 	if got, want := eventSnapshot(&events, &eventsMu), []string{"selection-request", "source-close", "sink-close", "device-close", "selection-request"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("close event order = %v, want %v", got, want)
 	}

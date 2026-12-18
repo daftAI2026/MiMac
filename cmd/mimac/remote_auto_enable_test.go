@@ -13,6 +13,7 @@ import (
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/testutil"
 )
 
 func remotePermissionSnapshot(input, output permissionGuideAccess) permissionGuideSnapshot {
@@ -80,14 +81,10 @@ func TestRemoteManualStopSurvivesPermissionRefreshAndRelaunch(t *testing.T) {
 	s, factory, queue, _ := newPowerPermissionRecoveryShell(t)
 	path := s.preferencesState.path
 	legacy := []byte(`{"version":1,"show_in_dock":false}`)
-	if err := os.WriteFile(path, legacy, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, legacy, 0600))
 	var err error
 	s.preferencesState.value, err = readHostPreferences(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 
 	ready := remotePermissionSnapshot(permissionGuideGranted, permissionGuideGranted)
 	s.applyRemotePermissionSnapshot(ready)
@@ -142,13 +139,9 @@ func TestRemotePermissionRefreshPreservesActiveVoiceSession(t *testing.T) {
 	s, factory, _, _ := newPowerPermissionRecoveryShell(t, 1)
 	ready := remotePermissionSnapshot(permissionGuideGranted, permissionGuideGranted)
 	s.applyRemotePermissionSnapshot(ready)
-	if err := s.plugins.Enable(outputPlugin); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, s.plugins.Enable(outputPlugin))
 	d := s.coordinator
-	if err := d.step(bridge.RouteAvailable(true)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, d.step(bridge.RouteAvailable(true)))
 	d.audio = &routedEffectsAudioSink{}
 	d.voiceButton = "voice-button"
 	plan := voiceAudioTestPlan(t, bridge.ActionTap, bridge.RequestToggle, bridge.RequestNone, "Option")
@@ -158,13 +151,9 @@ func TestRemotePermissionRefreshPreservesActiveVoiceSession(t *testing.T) {
 	event := connectedEvent(t, 1)
 	state := d.core.Snapshot()
 	device, err := bridge.NewDevice(state.DeviceID, state.Generation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	press, err := bridge.NewPressToken(device, d.voiceButton, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, err)
 	event.Device = device
 	event.Edges = []xiaomi.Edge{{Kind: xiaomi.EdgeDown, Press: press}}
 	s.handleDeviceEvent(event)
