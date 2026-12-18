@@ -101,3 +101,9 @@ flowchart TD
     inputSource -->|否| preserveSource["输入源已变；保持用户选择并释放恢复目标"]
     routeClose -->|身份仍不确定| cleanupPending["清理待处理；不改编辑器或输入源"]
     routeClose -->|进程仍存活且清理完成| dropSnapshot["释放保存的选区"]
+    metadata --> path["逐层检查至父链末端，按 CFEqual 防环<br/>仅本轮复用同等或更严格的已核尾链"]
+    path --> budget["发送前共用原期限与撤销检查<br/>无期限时单独限制工作量，截断拒绝"]
+    path --> wrapper{"可编辑容器明确不支持或无保护值？"}
+    wrapper -->|是| proof["每次核实原进程和窗口内独立聚焦的编辑祖先<br/>明确非保护，整条路径无否决"]
+    proof -->|通过| restricted["只允许 PID 粘贴，禁止自动复制和留板"]
+    proof -->|证据不足| pending

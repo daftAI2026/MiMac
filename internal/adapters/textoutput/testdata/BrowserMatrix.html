@@ -9,6 +9,7 @@ input, textarea, [contenteditable] { display: block; font: inherit; width: 400px
 </style>
 <h1>MiMac 输入兼容性测试</h1>
 <label>Input <input id="input" aria-label="matrix input"></label>
+<label>Second <input id="field2" aria-label="matrix second input"></label>
 <label>Textarea <textarea id="textarea" aria-label="matrix textarea"></textarea></label>
 <label>Contenteditable <div id="editable" contenteditable="true" role="textbox" aria-label="matrix editable"></div></label>
 <label>Composite editor <div id="composite" contenteditable="true" role="group" aria-label="matrix composite editor">L|old|R</div></label>
@@ -23,9 +24,55 @@ input, textarea, [contenteditable] { display: block; font: inherit; width: 400px
 <script>
 // This test-owned page is the independent output oracle. Production never reads
 // input contents; the fixture never reads even its own password field.
-const editable = ["input", "textarea", "editable"];
+// Keep the nested documents same-origin so the fixture can independently
+// check focus, the actual replacement and unchanged surrounding content.
+const outer = document.createElement("iframe");
+outer.title = "matrix outer";
+outer.width = 550;
+outer.height = 175;
+document.body.append(outer);
+const inner = outer.contentDocument.createElement("iframe");
+inner.title = "matrix inner";
+inner.width = 510;
+inner.height = 140;
+outer.contentDocument.body.append(inner);
+const nested = inner.contentDocument;
+let parentGroup = nested.body;
+for (let n = 0; n < 36; n++) {
+  const group = nested.createElement("div");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "matrix level " + n);
+  parentGroup.append(group);
+  parentGroup = group;
+}
+const deep = nested.createElement("div");
+deep.id = "deep";
+deep.contentEditable = "true";
+deep.setAttribute("role", "textbox");
+deep.setAttribute("aria-multiline", "true");
+deep.setAttribute("aria-label", "matrix rich editor");
+parentGroup.append(deep);
+function resetRich() {
+  deep.innerHTML = '<p>L|<span contenteditable="false">🧩</span><strong>🙂old</strong><em>world</em><span contenteditable="false">📌</span>|R</p><p>second 🙂 paragraph</p>';
+}
+resetRich();
+function focusedField() {
+  if (document.activeElement !== outer) return document.activeElement.id;
+  return outer.contentDocument.activeElement === inner ? nested.activeElement.id : "";
+}
+const editable = ["field2", "input", "textarea", "editable"];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function select(element, start, end) {
+  if (element === deep) {
+    const range = nested.createRange();
+    range.setStart(deep.querySelector("strong").firstChild, 0);
+    range.setEnd(deep.querySelector("em").firstChild, 5);
+    const selection = nested.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    if (selection.toString() !== "🙂oldworld") throw new Error("rich selection mismatch");
+    return;
+  }
   if (element.id !== "editable" && element.id !== "composite") { element.setSelectionRange(start, end); return; }
   const range = document.createRange();
   range.setStart(element.firstChild, start); range.setEnd(element.firstChild, end);
@@ -39,14 +86,18 @@ function state(seq, error = "") {
       return [id, id === "editable" ? element.textContent : element.value];
     }), ["composite", document.getElementById("composite").textContent],
       ["opaque", document.getElementById("opaque").textContent],
-      ["hasFocus", String(document.hasFocus())], ["focused", document.activeElement.id], ["enterCount", String(enterCount)], ["pasteCount", String(pasteCount)],
+      ["hasFocus", String(document.hasFocus())], ["focused", focusedField()], ["deep", deep.textContent], ["enterCount", String(enterCount)], ["pasteCount", String(pasteCount)],
       ["inputRange", ["selectionStart", "selectionEnd"].map(key => document.getElementById("input")[key]).join("-")],
       ["rewrapped", String(!!document.getElementById("opaque").closest("[data-wrapper]"))],
       ["pasteAtMs", String(pasteAtMs)], ["keyCount", String(keyCount)],
       ...Object.entries(events).map(([name, n]) => [name, String(n)])])};
 }
 let enterCount = 0, pasteCount = 0, keyCount = 0, pasteAtMs = 0;
-document.addEventListener("paste", event => {
+function observeEditors(type, listener) {
+  document.addEventListener(type, listener);
+  nested.addEventListener(type, listener);
+}
+observeEditors("paste", event => {
   pasteCount++;
   pasteAtMs = Date.now();
   const customEditor = document.getElementById("opaque");
@@ -57,7 +108,7 @@ document.addEventListener("paste", event => {
 });
 // Only aggregate counts leave the disposable editor. Never retain keys or input data.
 const events = {modifiers: 0, repeats: 0, pasteShortcuts: 0, composing: 0, beforeInputs: 0, inputs: 0};
-document.addEventListener("keydown", event => {
+observeEditors("keydown", event => {
   keyCount++;
   if (event.key === "Enter") enterCount++;
   if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) events.modifiers++;
@@ -65,8 +116,8 @@ document.addEventListener("keydown", event => {
   if (event.isComposing) events.composing++;
   if (event.metaKey && event.code === "KeyV") events.pasteShortcuts++;
 });
-document.addEventListener("beforeinput", () => events.beforeInputs++);
-document.addEventListener("input", () => events.inputs++);
+observeEditors("beforeinput", () => events.beforeInputs++);
+observeEditors("input", () => events.inputs++);
 let redirectOnInput = false;
 document.getElementById("input").addEventListener("input", () => {
   if (redirectOnInput) { redirectOnInput = false; document.getElementById("other").focus(); }
@@ -82,8 +133,9 @@ async function poll() {
       let error = "";
       try {
         const {action, target} = command;
-        const element = document.getElementById(target);
+        const element = target === "deep" ? deep : document.getElementById(target);
         if (action === "reset") {
+          resetRich();
           redirectOnInput = false;
           enterCount = pasteCount = keyCount = pasteAtMs = 0;
           for (const key of Object.keys(events)) events[key] = 0;
@@ -115,7 +167,7 @@ async function poll() {
         else if (action === "redirect") redirectOnInput = true;
         else if (action !== "snapshot") throw new Error("unknown command");
         // Settle DOM/AX focus only, never repeat an output request.
-        if (action !== "snapshot" && action !== "same_range" && action !== "rewrap" && action !== "move_caret") await sleep(150);
+        if (action !== "snapshot" && !(action === "focus" && target === "password") && action !== "same_range" && action !== "rewrap" && action !== "move_caret") await sleep(150);
       } catch (failure) { error = String(failure); }
       await fetch("result", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify(state(previous, error))});

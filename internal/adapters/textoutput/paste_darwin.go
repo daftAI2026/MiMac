@@ -296,6 +296,9 @@ func verifyRecoveryCopySafety() error {
 }
 
 func safePasteboardRetention(api *nativeAPI, state snapshot, sentToWeb bool) error {
+	if state.directRequiresRoot {
+		return ErrProtectionUnknown
+	}
 	if api == nil || api.isProcessTrusted() == 0 {
 		return ErrPermissionDenied
 	}
@@ -617,20 +620,29 @@ func validateDirectFinalPasteElementWithReason(api *nativeAPI, element uintptr, 
 	return classifyDirectElement(api, element, stage, false)
 }
 
+func protectionFailureReason(err error) string {
+	if reason := DeliveryDiagnostics(err).Reason; reason != "" {
+		return reason
+	}
+	switch {
+	case errors.Is(err, ErrSecureInput):
+		return "secure_input"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "expired"
+	case errors.Is(err, ErrNotEditable):
+		return "not_editable"
+	default:
+		return "lookup_failed"
+	}
+}
+
 func classifyDirectElement(api *nativeAPI, element uintptr, stage string, paste bool) (fallback, roleClass string, err error) {
 	defer api.observeDirectMetadata()()
 	if element == 0 {
 		return "", "unknown", rejectDelivery(ErrInvalidTarget, stage, "unknown", "no_focus")
 	}
 	if err := api.checkProtectedPath(element, paste); err != nil {
-		reason := "lookup_failed"
-		if specific := DeliveryDiagnostics(err).Reason; specific != "" {
-			reason = specific
-		} else if errors.Is(err, ErrSecureInput) {
-			reason = "secure_input"
-		} else if errors.Is(err, context.DeadlineExceeded) {
-			reason = "expired"
-		}
+		reason := protectionFailureReason(err)
 		return "", "unknown", rejectDelivery(err, stage, "unknown", reason)
 	}
 	role, err := api.requiredAttribute(element, "AXRole")
@@ -751,14 +763,7 @@ func validateDirectFinalMarkerTarget(api *nativeAPI, element uintptr, stage stri
 		return rejectDelivery(ErrInvalidTarget, stage, "unknown", "no_focus")
 	}
 	if err := api.secureState(element); err != nil {
-		reason := "lookup_failed"
-		if specific := DeliveryDiagnostics(err).Reason; specific != "" {
-			reason = specific
-		} else if errors.Is(err, ErrSecureInput) {
-			reason = "secure_input"
-		} else if errors.Is(err, context.DeadlineExceeded) {
-			reason = "expired"
-		}
+		reason := protectionFailureReason(err)
 		return rejectDelivery(err, stage, "unknown", reason)
 	}
 	role, err := api.requiredAttribute(element, "AXRole")
@@ -862,14 +867,7 @@ func validateActiveEditableRoot(api *nativeAPI, focused, expectedRoot uintptr, p
 		return rejectDelivery(ErrTargetChanged, stage, "other", "target_changed")
 	}
 	if err := api.secureState(focused); err != nil {
-		reason := "lookup_failed"
-		if specific := DeliveryDiagnostics(err).Reason; specific != "" {
-			reason = specific
-		} else if errors.Is(err, ErrSecureInput) {
-			reason = "secure_input"
-		} else if errors.Is(err, context.DeadlineExceeded) {
-			reason = "expired"
-		}
+		reason := protectionFailureReason(err)
 		return rejectDelivery(err, stage, "other", reason)
 	}
 	focusedFlag, known, err := api.deliveryBooleanAttribute(focused, "AXFocused")
@@ -901,14 +899,7 @@ func validateActiveEditableRoot(api *nativeAPI, focused, expectedRoot uintptr, p
 		return rejectDelivery(ErrTargetChanged, stage, "editor", "target_changed")
 	}
 	if err := api.secureState(expectedRoot); err != nil {
-		reason := "lookup_failed"
-		if specific := DeliveryDiagnostics(err).Reason; specific != "" {
-			reason = specific
-		} else if errors.Is(err, ErrSecureInput) {
-			reason = "secure_input"
-		} else if errors.Is(err, context.DeadlineExceeded) {
-			reason = "expired"
-		}
+		reason := protectionFailureReason(err)
 		return rejectDelivery(err, stage, "editor", reason)
 	}
 	role, err := api.requiredAttribute(expectedRoot, "AXRole")
@@ -1046,6 +1037,9 @@ func bundleIdentifierForProcess(pid int32) (string, bool) {
 }
 
 func deliveryAttributeReason(err error) string {
+	if reason := DeliveryDiagnostics(err).Reason; reason != "" {
+		return reason
+	}
 	if errors.Is(err, ErrNotEditable) {
 		return "invalid_attribute"
 	}

@@ -105,3 +105,28 @@ func (m *MatrixClipboard) Check(t *testing.T, want string) {
 	}
 	t.Logf("clipboard=%s exact=true changeCount=%d->%d", want, m.generation, count)
 }
+
+// OnBorrow runs on the delivery thread at the first guard after the lease
+// was installed. Do not move focus until this fixture owns that exact lease.
+func (m *MatrixClipboard) OnBorrow(g *ClipboardGuard, transition func() bool) {
+	allowed := g.allowed
+	var triggered, ok bool
+	g.allowed = func() bool {
+		if !allowed() {
+			return false
+		}
+		if triggered {
+			return ok
+		}
+		pending := finalPasteTransaction.pending
+		if pending == nil || pending.count <= m.generation {
+			return true
+		}
+		if !m.board.owns(pending.count, pending.lease) {
+			return false
+		}
+		triggered = true
+		ok = transition()
+		return ok && allowed()
+	}
+}

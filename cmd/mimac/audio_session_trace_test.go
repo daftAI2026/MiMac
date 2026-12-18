@@ -374,7 +374,7 @@ func TestR7TraceExposesSourceGapOnSuccessfulDrain(t *testing.T) {
 }
 
 func TestDirectFinalDiagnosticSharesDeliveryTraceAndRedactsValues(t *testing.T) {
-	for _, reason := range []string{"editable_false", "readonly_true", "setter_unavailable", "secure_event", "secure_field",
+	for _, reason := range []string{"secure_input", "editable_false", "readonly_true", "setter_unavailable", "secure_event", "secure_field",
 		"protected_content", "protection_missing", "protection_invalid", "path_cycle", "path_invalid", "path_limit"} {
 		d := textoutput.DeliveryDiagnostic{Stage: "revalidate", Role: "editor", Operation: "read_selection", Reason: reason, AXCode: -25202, AXDepth: 12, FocusRefetches: 1, FinalTransport: "pid_paste", HasRejection: true}
 		line := dictationOutputTraceRecord(time.Unix(0, 0), 42, preparedAudioToken(t), dictationOutputTrace{attempted: true, status: dictation.BlockedBeforeSend, diagnostic: d})

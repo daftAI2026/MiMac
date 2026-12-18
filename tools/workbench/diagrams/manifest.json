@@ -153,6 +153,7 @@
       "cmd/mimac/openai_speech_settings_store.go",
       "internal/testutil/dotfixture/library.go",
       "internal/adapters/textoutput/matrix_clipboard_darwin.go",
+      "cmd/mimac/direct_host_cases_darwin_test.go",
       "cmd/mimac/direct_host_matrix_darwin_test.go",
       "script/verify_browser_text_output.py",
       "script/test_inspect_audio_session_trace.py",
@@ -218,7 +219,9 @@
       "cmd/mimac/remote.go",
       "cmd/mimac/preferences.go",
       "cmd/mimac/settings_mapping_permissions.go",
-      "cmd/mimac/live_audio.go"
+      "cmd/mimac/live_audio.go",
+      "cmd/mimac/voice_overlay_cold_test.go",
+      "cmd/mimac/voice_dot_view.go"
     ]
   },
   {
@@ -432,6 +435,7 @@
       "internal/adapters/textoutput/direct_metadata_darwin_test.go",
       "internal/testutil/dotfixture/library.go",
       "internal/adapters/textoutput/matrix_clipboard_darwin.go",
+      "cmd/mimac/direct_host_cases_darwin_test.go",
       "cmd/mimac/direct_host_matrix_darwin_test.go",
       "script/verify_browser_text_output.py",
       "internal/adapters/textoutput/testdata/BrowserMatrix.html",
@@ -444,7 +448,13 @@
       "script/test_inspect_audio_session_trace.py",
       "internal/adapters/textoutput/direct_rebuild_darwin.go",
       "internal/adapters/textoutput/direct_rebuild_darwin_test.go",
-      "internal/adapters/textoutput/clipboard_guard_darwin_test.go"
+      "internal/adapters/textoutput/clipboard_guard_darwin_test.go",
+      "internal/adapters/textoutput/ax_path_darwin.go",
+      "internal/adapters/textoutput/ax_path_darwin_test.go",
+      "internal/adapters/textoutput/constrained_paste_darwin.go",
+      "internal/adapters/textoutput/constrained_paste_darwin_test.go",
+      "internal/adapters/textoutput/matrix_stats_darwin.go",
+      "internal/adapters/textoutput/matrix_stats_enabled_darwin.go"
     ]
   },
   {
@@ -678,7 +688,10 @@
       "internal/adapters/windowlease/hotpath_test.go",
       "cmd/mimac/voice_overlay_test.go",
       "cmd/mimac/voice_caption_view_test.go",
-      "cmd/mimac/local_asr_test.go"
+      "cmd/mimac/local_asr_test.go",
+      "cmd/mimac/voice_overlay_cold_test.go",
+      "internal/pluginrt/runtime.go",
+      "cmd/mimac/main.go"
     ]
   },
   {
@@ -778,7 +791,11 @@
       "cmd/mimac/matrix_events_darwin_test.go",
       "internal/testutil/dotfixture/library.go",
       "internal/adapters/textoutput/matrix_clipboard_darwin.go",
-      "cmd/mimac/direct_host_matrix_darwin_test.go"
+      "cmd/mimac/direct_host_cases_darwin_test.go",
+      "cmd/mimac/direct_host_matrix_darwin_test.go",
+      "script/verify_text_output.py",
+      "internal/adapters/textoutput/testdata/TextMatrix.swift",
+      "internal/adapters/textoutput/testdata/BrowserMatrix.html"
     ]
   },
   {

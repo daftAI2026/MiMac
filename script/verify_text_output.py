@@ -24,7 +24,15 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--race-workflow", action="store_true",
                         help="verify the host dictation workflow against the native fixture")
+    parser.add_argument("--direct-workflow", action="store_true",
+                        help="exercise the complete host voice path against the Cocoa fixture")
+    parser.add_argument("--short-first", action="store_true",
+                        help="use one second of PCM on the cold first utterance")
     args = parser.parse_args()
+    if args.race_workflow and args.direct_workflow:
+        parser.error("--race-workflow and --direct-workflow are separate workflows")
+    if args.short_first and not args.direct_workflow:
+        parser.error("--short-first requires --direct-workflow")
     if sys.platform != "darwin":
         raise SystemExit("This verification requires macOS")
     root = Path(__file__).resolve().parent.parent
@@ -49,7 +57,26 @@ def run():
             "swiftc", str(root / "internal/adapters/textoutput/testdata/TextMatrix.swift"),
             "-o", str(executable),
         ], check=True)
-        launcher = subprocess.Popen(["open", "-n", "-W", str(app), "--args", str(work)])
+        environment = dict(os.environ, MIMAC_TEXT_MATRIX_DIR=str(work))
+        test = ["./internal/adapters/textoutput", "-run", "^TestNativeEditableMatrix$"]
+        if args.race_workflow:
+            test = ["-race", "./cmd/mimac", "-run", "^TestNativeDictationWorkflowOwnedWindowDelivery$"]
+        elif args.direct_workflow:
+            binary = work / "direct.test"
+            subprocess.run([
+                go, "test", "-c", "-tags", "mimac_direct_matrix",
+                "-o", str(binary), "./cmd/mimac",
+            ], cwd=root, check=True)
+            test = [str(binary), "-test.run=^TestNativeDirectHostMatrix$",
+                    "-test.v", "-test.timeout=180s"]
+            environment["MIMAC_TEXT_MATRIX_WEB_ONLY"] = "1"
+            environment["MIMAC_TEXT_MATRIX_FIXTURE"] = "cocoa"
+            environment["MIMAC_TEXT_MATRIX_SHORT"] = "1" if args.short_first else "0"
+            environment.pop("MIMAC_TEXT_MATRIX_EXPECT_UNSUPPORTED", None)
+        if not args.direct_workflow:
+            test = [go, "test", *test, "-count=1", "-v"]
+        app_args = ["--direct-workflow", str(work)] if args.direct_workflow else [str(work)]
+        launcher = subprocess.Popen(["open", "-n", "-W", str(app), "--args", *app_args])
         pid = None
         try:
             deadline = time.monotonic() + 15
@@ -58,13 +85,8 @@ def run():
                     raise RuntimeError("TextMatrix did not become ready")
                 time.sleep(.05)
             pid = int((work / "pid").read_text())
-            environment = dict(os.environ, MIMAC_TEXT_MATRIX_DIR=str(work))
-            test = ["./internal/adapters/textoutput", "-run", "^TestNativeEditableMatrix$"]
-            if args.race_workflow:
-                test = ["-race", "./cmd/mimac", "-run", "^TestNativeDictationWorkflowOwnedWindowDelivery$"]
-            return subprocess.run([
-                go, "test", *test, "-count=1", "-v",
-            ], cwd=root, env=environment, timeout=180 if args.race_workflow else 90).returncode
+            return subprocess.run(test, cwd=root, env=environment,
+                                  timeout=240 if args.direct_workflow or args.race_workflow else 90).returncode
         finally:
             # Graceful quit uses this fixture's private command channel.
             (work / "quit.tmp").write_text(json.dumps({"seq": 2**31-1, "action": "quit"}))

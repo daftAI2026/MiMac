@@ -164,3 +164,9 @@ flowchart TD
     created -->|基线可见窗、租约被占用、输入法持有焦点或身份不明| leave
     exclusive -->|其他工具| leave
     baseline -->|候选窗或匹配不确定| leave["保留原窗"]
+    restore["恢复 Current，再选样式"] --> tool
+    preference --> commit["工具或偏好提交后协调插件，生命周期回滚完成后重读"]
+    commit --> enabled
+    input -.-> refresh["连接与主题变化只刷新帧及当前令牌的字幕资格"]
+    refresh --> frame
+    enabled -->|首个有效会话| lazy["按需建窗，渲染失败释放原生提示抑制"]

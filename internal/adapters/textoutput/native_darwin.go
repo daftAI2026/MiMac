@@ -369,6 +369,9 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 	}()
 	state.directFinalStep = "selection"
 	selectionElement := element
+	if state.directRequiresRoot {
+		selectionElement = state.directFinalRoot
+	}
 	if state.editableRoot != 0 {
 		selectionElement = state.editableRoot
 	}
@@ -377,6 +380,9 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 		var retriedSelection uintptr
 		err = retryDirectFinalCaptureOperation(api, &state, &element, err, func() error {
 			selectionElement = element
+			if state.directRequiresRoot {
+				selectionElement = state.directFinalRoot
+			}
 			if state.editableRoot != 0 {
 				selectionElement = state.editableRoot
 			}
@@ -1280,6 +1286,11 @@ func annotateDirectFinalError(err error, state snapshot, stage, operation, trans
 	if err == nil || !state.directFinal {
 		return err
 	}
+	// Losing focus after a constrained capture must not turn an unknown
+	// protection bit into permission for an automatic recovery copy.
+	if state.directRequiresRoot && !state.directFinalSent && !errors.Is(err, ErrSecureInput) && !errors.Is(err, ErrProtectionUnknown) {
+		err = errors.Join(err, ErrProtectionUnknown)
+	}
 	inner := DeliveryDiagnostics(err)
 	if inner.HasRejection {
 		if inner.Stage != "" {
@@ -1674,6 +1685,9 @@ func (api *nativeAPI) readNodeProtection(element uintptr, evidence protectionEvi
 		}
 	}
 	protected, known, err := api.boolAttribute(element, "AXContainsProtectedContent")
+	if err != nil && !errors.Is(err, ErrProtectionUnknown) {
+		return false, errors.Join(ErrProtectionUnknown, err)
+	}
 	if protected && err == nil {
 		return true, rejectDelivery(ErrSecureInput, "", "", "protected_content")
 	}
@@ -1692,7 +1706,11 @@ func (api *nativeAPI) boolAttribute(element uintptr, name string) (bool, bool, e
 func captureDirectCapability(api *nativeAPI, state *snapshot) (probeMarker bool, err error) {
 	defer api.observeDirectMetadata()()
 	element := state.element
-	if err := validateEditableElement(api, element); !errors.Is(err, ErrNotEditable) || DeliveryDiagnostics(err).Reason == "invalid_attribute" || !state.verifyAX {
+	err = validateEditableElement(api, element)
+	if state.directFinal && state.verifyAX && errors.Is(err, ErrProtectionUnknown) && DeliveryDiagnostics(err).Reason == "protection_missing" {
+		return false, constrainContainerPaste(api, state, 0, "capture")
+	}
+	if !errors.Is(err, ErrNotEditable) || DeliveryDiagnostics(err).Reason == "invalid_attribute" || !state.verifyAX {
 		return false, err
 	}
 	if axRoleIs(api, element, "AXStaticText") {

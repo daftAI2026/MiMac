@@ -3,6 +3,7 @@ import Carbon
 
 final class WindowEditor: NSWindow {
     var text = ""
+    var lastPasteMS: Int64 = 0
     var pastes = 0
     var commandVDown = 0
     var commandVUp = 0
@@ -11,6 +12,7 @@ final class WindowEditor: NSWindow {
     override var accessibilityFocusedUIElement: Any? { self }
 
     @objc func paste(_ sender: Any?) {
+        lastPasteMS = Int64(Date().timeIntervalSince1970 * 1000)
         pastes += 1
         if let content = NSPasteboard.general.string(forType: .string) {
             text += content
@@ -26,6 +28,7 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     let button = NSButton(title: "验收按钮", target: nil, action: nil)
     let text = NSTextView(frame: .zero)
     let field = NSTextField(frame: .zero)
+    let field2 = NSTextField(frame: .zero)
     let other = NSTextField(frame: .zero)
     let secure = NSSecureTextField(frame: .zero)
     var web: WKWebView!
@@ -34,9 +37,18 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var busy = false
     var webReady = false
     var directory: URL!
+    var directWorkflow = false
+    var richMarkup = ""
+    var keyDowns = 0
+    var commandVDown = 0
+    var enterDowns = 0
+    var modifierDowns = 0
+    var repeatDowns = 0
     func applicationDidFinishLaunching(_ note: Notification) {
-        guard CommandLine.arguments.count == 2 else { NSApp.terminate(nil); return }
-        directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        directWorkflow = arguments.first == "--direct-workflow"
+        guard arguments.count == (directWorkflow ? 2 : 1) else { NSApp.terminate(nil); return }
+        directory = URL(fileURLWithPath: arguments.last!, isDirectory: true)
         let menu = NSMenu()
         let appItem = NSMenuItem()
         appItem.submenu = NSMenu()
@@ -53,10 +65,18 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                                     styleMask: [.titled, .closable], backing: .buffered, defer: false)
         windowEditor.title = "MiMac 自定义编辑窗口"
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
-            guard let editor = self?.windowEditor, editor.isKeyWindow,
+            guard let self else { return event }
+            if event.type == .keyDown && (self.window.isKeyWindow || self.windowEditor.isKeyWindow) {
+                self.keyDowns += 1
+                if event.keyCode == 36 { self.enterDowns += 1 }
+                if !event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty { self.modifierDowns += 1 }
+                if event.isARepeat { self.repeatDowns += 1 }
+            }
+            guard let editor = self.windowEditor, editor.isKeyWindow,
                   event.keyCode == 9, event.modifierFlags.contains(.command) else { return event }
             if event.type == .keyDown {
                 editor.commandVDown += 1
+                self.commandVDown += 1
             } else {
                 editor.commandVUp += 1
             }
@@ -70,9 +90,10 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         text.layer?.borderWidth = 0.5
         text.setAccessibilityIdentifier("matrix.textview")
         field.setAccessibilityIdentifier("matrix.field")
+        field2.setAccessibilityIdentifier("matrix.field2")
         other.setAccessibilityIdentifier("matrix.other")
         secure.setAccessibilityIdentifier("matrix.secure")
-        for control in [field as NSTextField, other] { control.font = .systemFont(ofSize: 16) }
+        for control in [field as NSTextField, field2, other] { control.font = .systemFont(ofSize: 16) }
         secure.font = .systemFont(ofSize: 16)
 
         let content = verticalStack(spacing: 14)
@@ -91,8 +112,9 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         addFullWidth(labeledControl("多行", control: text, height: 76), to: native)
         let nativeRow = NSStackView(views: [
             labeledControl("文本框", control: field, height: 30),
-            labeledControl("另一文本框", control: other, height: 30),
+            labeledControl("第二文本框", control: field2, height: 30),
             labeledControl("安全输入", control: secure, height: 30),
+            labeledControl("其他字段", control: other, height: 30),
         ])
         nativeRow.orientation = .horizontal
         nativeRow.alignment = .top
@@ -112,6 +134,9 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         addFullWidth(sectionTitle("网页控件"), to: webSection)
         addFullWidth(web, to: webSection)
         addFullWidth(webSection, to: content)
+        richMarkup = directWorkflow
+            ? #"<p data-node="paragraph">L|<span contenteditable="false" data-decoration="puzzle">🧩</span><strong>🙂old</strong><em>world</em><span contenteditable="false" data-decoration="pin">📌</span>|R</p><p data-node="paragraph">second 🙂 paragraph</p>"#
+            : #"<p data-node="paragraph">L|<strong>ol</strong><em>d</em>|R</p><ul data-node="list"><li><p><span contenteditable="false" data-decoration="bullet">•</span> keep item</p></li></ul><p data-node="paragraph"><span contenteditable="false" data-decoration="comment">[comment]</span>tail</p>"#
         web.loadHTMLString("""
         <!doctype html>
         <html lang="zh-CN">
@@ -120,7 +145,7 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         :root { color-scheme: light dark; }
         * { box-sizing: border-box; }
         body { margin: 0; color: CanvasText; background: Canvas; font: 16px system-ui, -apple-system, sans-serif; }
-        .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: start; }
+        .grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; align-items: start; }
         .control { min-width: 0; }
         .rich-control { margin-top: 12px; }
         .label { display: block; margin-bottom: 4px; color: CanvasText; font-size: 12px; line-height: 1.2; }
@@ -139,16 +164,36 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             <div class="control"><label class="label" for="input">单行</label><input id="input" aria-label="matrix input"></div>
             <div class="control"><label class="label" for="textarea">多行</label><textarea id="textarea" aria-label="matrix textarea"></textarea></div>
             <div class="control"><span class="label">可编辑</span><div id="editable" contenteditable="true" role="textbox" aria-label="matrix editable"></div></div>
+            <div class="control"><label class="label" for="readonly">只读</label><textarea id="readonly" readonly aria-label="matrix readonly">readonly baseline</textarea></div>
             <div class="control"><label class="label" for="password">密码</label><input id="password" type="password" aria-label="matrix password"></div>
         </div>
         <div class="rich-control">
             <span class="label">富文本</span>
-            <div id="rich" contenteditable="true" role="textbox" aria-multiline="true" aria-label="matrix rich editor"><p data-node="paragraph">L|<strong>ol</strong><em>d</em>|R</p><ul data-node="list"><li><p><span contenteditable="false" data-decoration="bullet">•</span> keep item</p></li></ul><p data-node="paragraph"><span contenteditable="false" data-decoration="comment">[comment]</span>tail</p></div>
+            <div id="rich" contenteditable="true" role="textbox" aria-multiline="true" aria-label="matrix rich editor">\(richMarkup)</div>
         </div>
         <div id="composite" contenteditable="true" role="group" aria-label="matrix composite editor">L|old|R</div>
         <script>
         window.matrixPasteCount = 0;
-        document.getElementById('composite').addEventListener('paste', () => window.matrixPasteCount++);
+        window.matrixKeyCount = 0;
+        window.matrixEnterCount = 0;
+        window.matrixModifiers = 0;
+        window.matrixRepeats = 0;
+        window.matrixComposing = 0;
+        window.matrixInputs = 0;
+        window.matrixBeforeInputs = 0;
+        window.matrixPasteAtMs = 0;
+        window.matrixPasteShortcuts = 0;
+        document.addEventListener('keydown', event => {
+            window.matrixKeyCount++;
+            if (event.key === 'Enter') window.matrixEnterCount++;
+            if (['Shift','Control','Alt','Meta'].includes(event.key)) window.matrixModifiers++;
+            if (event.repeat) window.matrixRepeats++;
+            if (event.isComposing) window.matrixComposing++;
+            if (event.metaKey && event.code === 'KeyV') window.matrixPasteShortcuts++;
+        });
+        document.addEventListener('beforeinput', () => window.matrixBeforeInputs++);
+        document.addEventListener('input', () => window.matrixInputs++);
+        document.addEventListener('paste', () => { window.matrixPasteCount++; window.matrixPasteAtMs = Date.now(); });
         </script>
         """, baseURL: nil)
         window.makeKeyAndOrderFront(nil); window.makeFirstResponder(text)
@@ -181,21 +226,42 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         }
         if action == "snapshot" { respond(seq); return }
         if action == "reset" {
-            if target == "window" {
+            if directWorkflow || target == "window" {
                 windowEditor.text = ""
+                windowEditor.lastPasteMS = 0
                 windowEditor.pastes = 0
                 windowEditor.commandVDown = 0
                 windowEditor.commandVUp = 0
             }
-            text.string = "L|old|R"; field.stringValue = "L|old|R"; other.stringValue = "untouched"
+            keyDowns = 0; commandVDown = 0; enterDowns = 0
+            modifierDowns = 0; repeatDowns = 0
+            text.string = "L|old|R"
+            field.stringValue = "L|old|R"
+            field2.stringValue = "L|old|R"
+            other.stringValue = "untouched"
             secure.stringValue = "" // no password input or value recording
-            web.evaluateJavaScript("for (const id of ['input','textarea','editable','composite']) { const e=document.getElementById(id); if(e.isContentEditable)e.textContent='L|old|R';else e.value='L|old|R'; } window.matrixPasteCount=0; document.getElementById('rich').innerHTML=`<p data-node=\"paragraph\">L|<strong>ol</strong><em>d</em>|R</p><ul data-node=\"list\"><li><p><span contenteditable=\"false\" data-decoration=\"bullet\">•</span> keep item</p></li></ul><p data-node=\"paragraph\"><span contenteditable=\"false\" data-decoration=\"comment\">[comment]</span>tail</p>`; document.getElementById('password').value='';") { [weak self] _, error in
+            let resetScript = """
+            for (const id of ['input','textarea','editable','composite']) {
+                const element = document.getElementById(id);
+                if (element.isContentEditable) element.textContent = 'L|old|R';
+                else element.value = 'L|old|R';
+            }
+            window.matrixPasteCount=0; window.matrixKeyCount=0; window.matrixEnterCount=0;
+            window.matrixModifiers=0; window.matrixRepeats=0; window.matrixComposing=0;
+            window.matrixInputs=0; window.matrixBeforeInputs=0;
+            window.matrixPasteAtMs=0; window.matrixPasteShortcuts=0;
+            document.getElementById('rich').innerHTML = `\(richMarkup)`;
+            document.getElementById('password').value='';
+            """
+            web.evaluateJavaScript(resetScript) { [weak self] _, error in
                 if let error { self?.respond(seq, error: String(describing:error)); return }
                 self?.focus(target, seq: seq, reset: true)
             }
             return
         }
         if action == "focus" { focus(target, seq: seq, reset: false); return }
+        if action == "same_range" { focus(target, seq: seq, reset: false, selection: "same_range"); return }
+        if action == "move_caret" { focus(target, seq: seq, reset: false, selection: "move_caret"); return }
         if action == "focus_cold" { focusCold(target, seq: seq); return }
         if action == "selection" {
             if target == "textview" { text.setSelectedRange(NSRange(location: 0, length: 0)) }
@@ -226,7 +292,7 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             self?.respond(seq, error: error.map { String(describing: $0) })
         }
     }
-    func focus(_ target: String, seq: Int, reset: Bool) {
+    func focus(_ target: String, seq: Int, reset: Bool, selection: String = "") {
         if target == "window" {
             windowEditor.makeKeyAndOrderFront(nil)
             windowEditor.makeFirstResponder(windowEditor)
@@ -236,16 +302,44 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         }
         windowEditor.orderOut(nil)
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        let selectionMode = selection.isEmpty ? (reset ? "same_range" : "keep") : selection
         switch target {
         case "button": window.makeFirstResponder(button)
-        case "textview": window.makeFirstResponder(text); if reset { text.setSelectedRange(NSRange(location:2,length:3)) }
-        case "field": window.makeFirstResponder(field); if reset { (window.firstResponder as? NSTextView)?.setSelectedRange(NSRange(location:2,length:3)) }
+        case "textview":
+            window.makeFirstResponder(text)
+            if selectionMode == "same_range" { text.setSelectedRange(NSRange(location:2,length:3)) }
+            if selectionMode == "move_caret" { text.setSelectedRange(NSRange(location:0,length:0)) }
+        case "field":
+            window.makeFirstResponder(field)
+            setFieldSelection(selectionMode)
+        case "field2":
+            window.makeFirstResponder(field2)
+            setFieldSelection(selectionMode)
         case "other": window.makeFirstResponder(other)
         case "secure": window.makeFirstResponder(secure)
-        case "input", "textarea", "editable", "rich", "password", "composite":
+        case "input", "textarea", "editable", "rich", "password", "composite", "readonly":
             window.makeFirstResponder(web)
             let js = """
-            (()=>{let e=document.getElementById('\(target)');e.focus();let r=document.createRange();if('\(target)'==='editable'||'\(target)'==='composite'){r.setStart(e.firstChild,2);r.setEnd(e.firstChild,5);let s=window.getSelection();s.removeAllRanges();s.addRange(r);}else if('\(target)'==='rich'){let a=e.querySelector('strong').firstChild;let b=e.querySelector('em').firstChild;r.setStart(a,0);r.setEnd(b,b.length);let s=window.getSelection();s.removeAllRanges();s.addRange(r);}else if('\(target)'!=='password'){e.setSelectionRange(2,5);}return true;})()
+            (()=>{
+                const target='\(target)', mode='\(selectionMode)';
+                const element=document.getElementById(target); element.focus();
+                const selected=window.getSelection();
+                if (target==='editable' || target==='composite') {
+                    const range=document.createRange();
+                    const start=mode==='move_caret' ? 0 : 2, end=mode==='move_caret' ? 0 : 5;
+                    range.setStart(element.firstChild,start); range.setEnd(element.firstChild,end);
+                    selected.removeAllRanges(); selected.addRange(range);
+                } else if (target==='rich') {
+                    const range=document.createRange(), start=element.querySelector('strong').firstChild;
+                    if (mode==='move_caret') { range.setStart(start,0); range.collapse(true); }
+                    else { const end=element.querySelector('em').firstChild; range.setStart(start,0); range.setEnd(end,end.length); }
+                    selected.removeAllRanges(); selected.addRange(range);
+                } else if (target!=='password') {
+                    if (mode==='move_caret') element.setSelectionRange(0,0);
+                    else if (mode==='same_range') element.setSelectionRange(2,5);
+                }
+                return true;
+            })()
             """
             web.evaluateJavaScript(js) { [weak self] _, error in
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.15) { self?.respond(seq,error:error.map{String(describing:$0)}) }
@@ -255,11 +349,95 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         }
         DispatchQueue.main.asyncAfter(deadline:.now()+0.05) { [weak self] in self?.respond(seq) }
     }
+
+    func setFieldSelection(_ mode: String) {
+        guard let editor = window.firstResponder as? NSTextView else { return }
+        if mode == "same_range" { editor.setSelectedRange(NSRange(location:2,length:3)) }
+        if mode == "move_caret" { editor.setSelectedRange(NSRange(location:0,length:0)) }
+    }
     func respond(_ seq: Int, error: String? = nil) {
         // Only fixture-owned synthetic nonsecure content is inspected here.
-        web.evaluateJavaScript("(()=>{const r=document.getElementById('rich');return {composite:document.getElementById('composite').textContent,pasteCount:String(window.matrixPasteCount),input:document.getElementById('input').value,textarea:document.getElementById('textarea').value,editable:document.getElementById('editable').textContent,rich:r.querySelector(':scope > p').innerText,richList:Array.from(r.querySelectorAll('ul li')).map(e=>e.textContent).join('|'),richTail:r.querySelector(':scope > p:last-of-type').textContent,richDecorations:Array.from(r.querySelectorAll('[data-decoration]')).map(e=>e.dataset.decoration+':'+e.getAttribute('contenteditable')+':'+e.textContent).join('|'),richStructure:Array.from(r.children).map(e=>e.tagName).join(','),focused:document.activeElement.id};})()") { [weak self] value, jsError in
+        let richProjection = directWorkflow ? "r.innerText" : "r.querySelector(':scope > p').innerText"
+        let js = """
+        (()=>{
+            const r=document.getElementById('rich'), active=document.activeElement;
+            const inputRange=active && typeof active.selectionStart==='number'
+                ? String(active.selectionStart)+'-'+String(active.selectionEnd) : '0-0';
+            return {
+                composite:document.getElementById('composite').textContent,
+                pasteCount:String(window.matrixPasteCount),
+                pasteAtMs:String(window.matrixPasteAtMs),
+                pasteShortcuts:String(window.matrixPasteShortcuts),
+                keyCount:String(window.matrixKeyCount), enterCount:String(window.matrixEnterCount),
+                modifiers:String(window.matrixModifiers), repeats:String(window.matrixRepeats),
+                composing:String(window.matrixComposing), inputs:String(window.matrixInputs),
+                beforeInputs:String(window.matrixBeforeInputs), inputRange,
+                input:document.getElementById('input').value,
+                textarea:document.getElementById('textarea').value,
+                readonly:document.getElementById('readonly').value,
+                editable:document.getElementById('editable').textContent,
+                rich:\(richProjection),
+                richList:Array.from(r.querySelectorAll('ul li')).map(e=>e.textContent).join('|'),
+                richTail:r.querySelector(':scope > p:last-of-type').textContent,
+                richDecorations:Array.from(r.querySelectorAll('[data-decoration]')).map(e=>e.dataset.decoration+':'+e.getAttribute('contenteditable')+':'+e.textContent).join('|'),
+                richStructure:Array.from(r.children).map(e=>e.tagName).join(','),
+                focused:active.id, rewrapped:'false', hasFocus:String(document.hasFocus())
+            };
+        })()
+        """
+        web.evaluateJavaScript(js) { [weak self] value, jsError in
             guard let self else { return }
-            var state: [String: Any] = ["seq":seq,"pid":ProcessInfo.processInfo.processIdentifier,"textview":self.text.string,"field":self.field.currentEditor()?.string ?? self.field.stringValue,"other":self.other.stringValue,"web":value as? [String:Any] ?? [:]]
+            var webState = value as? [String: Any] ?? [:]
+            if self.directWorkflow {
+                let jsKeys = Int(webState["keyCount"] as? String ?? "0") ?? 0
+                let jsPasteCount = Int(webState["pasteCount"] as? String ?? "0") ?? 0
+                let jsEnterCount = Int(webState["enterCount"] as? String ?? "0") ?? 0
+                let jsModifiers = Int(webState["modifiers"] as? String ?? "0") ?? 0
+                let jsRepeats = Int(webState["repeats"] as? String ?? "0") ?? 0
+                webState["textview"] = self.text.string
+                webState["field"] = self.field.currentEditor()?.string ?? self.field.stringValue
+                webState["field2"] = self.field2.currentEditor()?.string ?? self.field2.stringValue
+                webState["window"] = self.windowEditor.text
+                // Observe the actual responder independently of the command.
+                let responder = self.window.firstResponder
+                var nativeFocus: String?
+                if self.windowEditor.isKeyWindow && self.windowEditor.firstResponder === self.windowEditor {
+                    nativeFocus = "window"
+                    webState["pasteAtMs"] = String(self.windowEditor.lastPasteMS)
+                } else if self.window.isKeyWindow, let responder {
+                    if responder === self.text { nativeFocus = "textview" }
+                    else if responder === self.button { nativeFocus = "button" }
+                    else if responder === self.field.currentEditor() { nativeFocus = "field" }
+                    else if responder === self.field2.currentEditor() { nativeFocus = "field2" }
+                    else if responder === self.secure.currentEditor() { nativeFocus = "secure" }
+                }
+                if let nativeFocus {
+                    webState["focused"] = nativeFocus
+                    webState["hasFocus"] = "true"
+                } else if !self.window.isKeyWindow {
+                    webState["hasFocus"] = "false"
+                }
+                // WebKit can redispatch a handled shortcut through AppKit.
+                // Count DOM keydowns for web edits and AppKit for native ones.
+                webState["keyCount"] = String(nativeFocus == nil ? jsKeys : self.keyDowns)
+                webState["appKitDowns"] = String(self.keyDowns)
+                webState["pasteCount"] = String(max(self.windowEditor.pastes, jsPasteCount))
+                webState["enterCount"] = String(max(self.enterDowns, jsEnterCount))
+                webState["modifiers"] = String(nativeFocus == nil ? jsModifiers : self.modifierDowns)
+                webState["repeats"] = String(max(self.repeatDowns, jsRepeats))
+                webState["pasteShortcuts"] = String(max(self.commandVDown, Int(webState["pasteShortcuts"] as? String ?? "0") ?? 0))
+                if let editor = self.window.firstResponder as? NSTextView,
+                   ["textview", "field", "field2"].contains(nativeFocus ?? "") {
+                    let range = editor.selectedRange()
+                    webState["inputRange"] = "\(range.location)-\(range.location + range.length)"
+                }
+            }
+            var state: [String: Any] = [
+                "seq":seq, "pid":ProcessInfo.processInfo.processIdentifier,
+                "textview":self.text.string, "field":self.field.currentEditor()?.string ?? self.field.stringValue,
+                "field2":self.field2.currentEditor()?.string ?? self.field2.stringValue,
+                "other":self.other.stringValue, "web":webState,
+            ]
             state["windowEditor"] = [
                 "text": self.windowEditor.text, "pastes": self.windowEditor.pastes,
                 "down": self.windowEditor.commandVDown, "up": self.windowEditor.commandVUp,

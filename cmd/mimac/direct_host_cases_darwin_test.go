@@ -1,0 +1,158 @@
+//go:build darwin && mimac_direct_matrix
+
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"mimac.local/mimac/internal/adapters/textoutput"
+)
+
+func browserDirectMatrixCases() []matrixCase {
+	return []matrixCase{
+		// The first utterance starts from the saved cold-start dot preference.
+		{"offline_dot", "opaque", "opaque", "", false, nil},
+		{"opaque", "opaque", "opaque", "", false, nil},
+		{"input", "input", "input", "", false, nil},
+		{"textarea", "input", "textarea", "", false, nil},
+		{"readonly", "opaque", "readonly", "", false, nil},
+		{"password", "input", "password", "", false, textoutput.ErrSecureInput},
+		{"password_switch", "input", "input", "", false, nil},
+		{"password_before_borrow", "opaque", "password", "focus", true, textoutput.ErrSecureInput},
+		{"password_after_borrow", "opaque", "password", "borrow", true, textoutput.ErrSecureInput},
+		{"keep", "opaque", "opaque", "", true, nil},
+		{"new_copy", "opaque", "opaque", "", true, nil},
+		{"secure_keep", "password", "password", "", true, textoutput.ErrSecureInput},
+		{"dom_rewrap", "opaque", "opaque", "rewrap", false, nil},
+		{"focus_drift", "input", "textarea", "same_range", false, textoutput.ErrFocusedElementChanged},
+		{"second_field_same_range", "input", "field2", "same_range", false, textoutput.ErrFocusedElementChanged},
+		{"selection_drift", "input", "input", "move_caret", false, textoutput.ErrSelectionChanged},
+		{"deep_ax_rich", "deep", "deep", "", false, nil},
+	}
+}
+
+func cocoaDirectMatrixCases() []matrixCase {
+	return []matrixCase{
+		{"offline_dot", "textview", "textview", "", false, nil},
+		{"textview", "textview", "textview", "", false, nil},
+		{"field", "field", "field", "", false, nil},
+		{"input", "input", "input", "", false, nil},
+		{"textarea", "input", "textarea", "", false, nil},
+		{"readonly", "input", "readonly", "", false, nil},
+		{"button", "button", "button", "", false, textoutput.ErrNotEditable},
+		{"secure_field", "field", "secure", "", false, textoutput.ErrSecureInput},
+		{"password", "input", "password", "", false, textoutput.ErrSecureInput},
+		{"web_to_native_drift", "input", "field", "same_range", false, textoutput.ErrFocusedElementChanged},
+		{"password_recovery", "field", "field", "", false, nil},
+		{"window", "window", "window", "", false, nil},
+		{"rich", "rich", "rich", "", false, nil},
+		{"composite", "composite", "composite", "", false, nil},
+		{"focus_drift", "field", "textarea", "same_range", false, textoutput.ErrFocusedElementChanged},
+		{"second_field_same_range", "field", "field2", "same_range", false, textoutput.ErrFocusedElementChanged},
+		{"selection_drift", "field", "field", "move_caret", false, textoutput.ErrSelectionChanged},
+	}
+}
+
+type matrixCase struct {
+	name, start, end string
+	action           string // after the final focus is bound
+	keep             bool
+	reject           error
+}
+
+func checkMatrixFields(t *testing.T, before, after fixtureResult, written, text string) {
+	t.Helper()
+	fields := []string{"opaque", "input", "field2", "textarea", "readonly", "editable", "composite", "containerChild", "deep"}
+	if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") == "cocoa" {
+		if after.WindowEditor.PasswordLength != 0 {
+			t.Fatal("secure control changed")
+		}
+		for _, key := range []string{"richStructure", "richDecorations", "richTail"} {
+			if before.Web[key] == "" || before.Web[key] != after.Web[key] {
+				t.Fatalf("WKWebView rich structure changed: %s", key)
+			}
+		}
+		fields = []string{"textview", "field", "field2", "input", "textarea", "readonly", "editable", "composite", "rich", "window"}
+	}
+	for _, field := range fields {
+		value, exists := before.Web[field]
+		if !exists {
+			t.Fatalf("no baseline for field %s", field)
+		}
+		if field == written {
+			switch field {
+			case "deep", "rich":
+				if strings.Count(value, "🙂oldworld") != 1 {
+					t.Fatal("invalid rich selection baseline")
+				}
+				value = strings.Replace(value, "🙂oldworld", text, 1)
+			case "window":
+				value += text
+			default:
+				value = "L|" + text + "|R"
+			}
+		}
+		if after.Web[field] != value {
+			t.Fatalf("field=%s failed exact result, keys=%s pastes=%s", field, after.Web["keyCount"], after.Web["pasteCount"])
+		}
+	}
+}
+
+func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.Time, deliveryErr error) {
+	t.Helper()
+	keys, pastes := after.Web["keyCount"], after.Web["pasteCount"]
+	status := textoutput.DictationDeliveryStatus(deliveryErr)
+	diagnostic := textoutput.DeliveryDiagnostics(deliveryErr)
+	switch {
+	case tc.reject != nil:
+		if tc.name == "password_after_borrow" && diagnostic.Step != "before_post" || tc.name == "password_before_borrow" && diagnostic.Step != "before_borrow" {
+			t.Fatalf("wrong lease phase %s", diagnostic.Step)
+		}
+		if !errors.Is(deliveryErr, tc.reject) {
+			t.Fatalf("unexpected rejection: %v", deliveryErr)
+		}
+		if keys != "0" || pastes != "0" || after.Web["appKitDowns"] != "" && after.Web["appKitDowns"] != "0" || after.Web["inputs"] != "0" || status != textoutput.DeliveryBlockedBeforeSend ||
+			diagnostic.Sent || errors.Is(deliveryErr, context.DeadlineExceeded) {
+			t.Fatalf("not safely blocked: %v %+v", deliveryErr, diagnostic)
+		}
+	case matrixUsesPaste(tc.end):
+		if pastes != "1" || keys != "1" || after.Web["pasteShortcuts"] != "1" {
+			t.Fatal("expected one paste")
+		}
+		stamp, err := strconv.ParseInt(after.Web["pasteAtMs"], 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.end == "window" {
+			if stamp < start.UnixMilli() || after.WindowEditor.Down != 1 || after.WindowEditor.Up != 1 {
+				t.Fatal("incomplete native paste")
+			}
+			t.Logf("final_reply_to_window_paste_ms=%d", stamp-start.UnixMilli())
+		} else {
+			t.Logf("final_reply_to_DOM_paste_ms=%d", stamp-start.UnixMilli())
+		}
+		if status != textoutput.DeliverySentUnverified || !diagnostic.Sent || diagnostic.FinalTransport != "pid_paste" || diagnostic.HasRejection {
+			t.Fatalf("invalid paste receipt: %s %+v", status, diagnostic)
+		}
+	case tc.end == "readonly":
+		// A renderer can omit the AX read-only denial. A single
+		// unverified event must leave both the DOM and recovery intact.
+		if status != textoutput.DeliverySentUnverified && (status != textoutput.DeliveryBlockedBeforeSend || keys != "0" || pastes != "0") {
+			t.Fatalf("invalid read-only receipt: %s", status)
+		}
+	}
+}
+
+func matrixSecureField(field string) bool {
+	return field == "password" || field == "secure"
+}
+
+func matrixUsesPaste(field string) bool {
+	return field == "opaque" || field == "window" || field == "composite"
+}

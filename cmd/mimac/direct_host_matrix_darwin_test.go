@@ -1,21 +1,20 @@
 //go:build darwin && mimac_direct_matrix
 
 // Opt in via script/verify_browser_text_output.py --direct-workflow.
-// The only editor is the disposable, PID-checked browser fixture.
+// Editors are disposable browser or Cocoa fixtures checked by PID.
 package main
 
 import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -59,21 +58,11 @@ func TestMain(m *testing.M) {
 
 func TestNativeDirectHostMatrix(t *testing.T) {
 	if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" {
-		t.Skip("requires browser fixture")
+		t.Skip("requires the disposable native fixture")
 	}
-	local := []matrixCase{
-		{"opaque", "opaque", "opaque", "", false, nil},
-		{"input", "input", "input", "", false, nil},
-		{"textarea", "input", "textarea", "", false, nil},
-		{"readonly", "opaque", "readonly", "", false, nil},
-		{"password", "input", "password", "", false, textoutput.ErrSecureInput},
-		{"offline_dot", "opaque", "opaque", "", false, nil},
-		{"keep", "opaque", "opaque", "", true, nil},
-		{"new_copy", "opaque", "opaque", "", true, nil},
-		{"secure_keep", "password", "password", "", true, textoutput.ErrSecureInput},
-		{"dom_rewrap", "opaque", "opaque", "rewrap", false, nil},
-		{"focus_drift", "input", "textarea", "same_range", false, textoutput.ErrFocusedElementChanged},
-		{"selection_drift", "input", "input", "move_caret", false, textoutput.ErrSelectionChanged},
+	local := browserDirectMatrixCases()
+	if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") == "cocoa" {
+		local = cocoaDirectMatrixCases()
 	}
 
 	if !t.Run("local", func(t *testing.T) { runMatrixRoute(t, localASRToolID, local) }) {
@@ -82,15 +71,12 @@ func TestNativeDirectHostMatrix(t *testing.T) {
 	// Of these two routes, only batch recognition admits a new press during drain. Verify it
 	// with the real batch sink pointed at the same loopback HTTP protocol.
 	t.Run("batch", func(t *testing.T) {
-		runMatrixRoute(t, openAISpeechToolID, []matrixCase{{"preempt", "opaque", "textarea", "same_range", true, nil}})
+		from := "opaque"
+		if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") == "cocoa" {
+			from = "input"
+		}
+		runMatrixRoute(t, openAISpeechToolID, []matrixCase{{"preempt", from, "textarea", "same_range", true, nil}})
 	})
-}
-
-type matrixCase struct {
-	name, start, end string
-	action           string // after the final focus is bound
-	keep             bool
-	reject           error
 }
 
 func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
@@ -127,7 +113,22 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 	}
 	s.selectedProfile = profile.ID
 	s.deviceProfiles = []devicePlugin{{Profile: profile, VoiceButtonID: xiaomi.VoiceButtonID}}
-	s.preferencesState.value = defaultHostPreferences()
+	initialPreferences := defaultHostPreferences()
+	initialPreferences.VoicePresentation = voicePresentationFollowTool
+	initialPreferences.DirectVoicePresentation = voicePresentationDotBar
+	initialPreferences.ShowLiveText = len(cases) > 0 && cases[0].name == "offline_dot"
+	if err := saveHostPreferences(filepath.Join(dir, "preferences.json"), initialPreferences); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveToolPreferences(filepath.Join(dir, "tools.json"), toolPreferences{
+		Version: 1, Enabled: []string{toolID}, Current: toolID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mygo.RunOnMain(s.loadPreferences)
+	if s.preferencesState.path != filepath.Join(dir, "preferences.json") || s.preferencesState.value.ShowLiveText != initialPreferences.ShowLiveText || s.preferencesState.value.VoicePresentation != voicePresentationFollowTool || s.preferencesState.value.DirectVoicePresentation != voicePresentationDotBar {
+		t.Fatalf("cold preferences were not restored: path=%q live_text=%t", s.preferencesState.path, s.preferencesState.value.ShowLiveText)
+	}
 	// Intercept only the next audio completion after the HTTP request.
 	// The worker binds the final focus before posting. Never stall the UI thread.
 	var hold atomic.Bool
@@ -142,9 +143,26 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 	s.remoteState.postMain = mygo.RunOnMain
 	s.liveAudio.backend = ""
 	s.tools = builtInVoiceTools()
-	s.currentVoiceTool = toolID
+	s.toolPreferencesPath = filepath.Join(dir, "tools.json")
+	loadedTools, err := readToolPreferences(s.toolPreferencesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.toolPreferences = loadedTools
+	if failed := s.restoreVoiceTools(loadedTools, func(id string) error {
+		tool := s.voiceToolByID(id)
+		if tool == nil {
+			return fmt.Errorf("saved voice tool %q is unavailable", id)
+		}
+		tool.active = true
+		return nil
+	}); failed {
+		t.Fatal("saved voice tools did not restore")
+	}
+	if s.currentVoiceTool != toolID {
+		t.Fatalf("tools.json current was not restored: got %q want %q", s.currentVoiceTool, toolID)
+	}
 	tool := s.selectedVoiceTool()
-	tool.active = true
 	if toolID == localASRToolID {
 		tool.snapshot = tool.discover(t.Context(), voicetools.Locator{})
 	} else {
@@ -189,8 +207,10 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if err := s.audioSession.close(ctx); err != nil {
-			t.Error(err)
+		if s.audioSession != nil {
+			if err := s.audioSession.close(ctx); err != nil {
+				t.Error(err)
+			}
 		}
 		mygo.RunOnMain(func() {
 			if err := s.plugins.Close(); err != nil {
@@ -198,6 +218,10 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			}
 		})
 	})
+	var coldDots matrixDots
+	if len(cases) > 0 && cases[0].name == "offline_dot" {
+		coldDots.library = dotfixture.Library(t, ".")
+	}
 	attempts := 0
 	var delivered bridge.SessionToken
 
@@ -206,6 +230,10 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 	mygo.RunOnMain(func() {
 		s.coordinator.voiceAdmitted = s.revokeVoiceDesktop
 		s.coordinator.preflightAction = s.preflightToolAction
+		if coldDots.library != "" {
+			s.voiceOverlay.open = coldDots.open
+		}
+		s.applyVoicePresentationSelection()
 		s.syncVoiceBinding()
 		s.refreshLiveAudio()
 		// The completion receiver captured its dispatcher above. In this direct
@@ -239,20 +267,19 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 	input := s.inputSource.(*fakeInputSourceController)
 	for n, tc := range cases {
 		if !t.Run(tc.name, func(t *testing.T) {
+			textoutput.ResetMatrixAXStats()
 			for deadline := time.Now().Add(3 * time.Second); !s.liveAudio.connection.Ready(); time.Sleep(time.Millisecond) {
 				if err := s.liveAudio.connection.Err(); err != nil || time.Now().After(deadline) {
 					t.Fatalf("route not ready: %v", err)
 				}
 			}
-			// Chrome can keep secure input enabled when moving directly
-			// from a password field to a non-text group.
-			if n > 0 && cases[n-1].end == "password" {
+			// Return through an ordinary field when secure input was the prior
+			// target; then focus the requested field for this press.
+			if n > 0 && matrixSecureField(cases[n-1].end) && tc.start != "input" {
 				requireFocus(t, "reset", "input")
 			}
-			var dots matrixDots
-			if tc.name == "offline_dot" {
-				dots.library = dotfixture.Library(t, ".")
-			}
+			dots := &coldDots
+
 			before := requireFocus(t, "reset", tc.start)
 			initial := currentSource(t)
 			text := fmt.Sprintf("同句验证 %d MiMac 中文🙂", n+1)
@@ -260,16 +287,21 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				text = "上一句排队 MiMac 中文🙂"
 			}
 			var board *textoutput.MatrixClipboard
-			if tc.keep || tc.action != "" || tc.name == "offline_dot" {
+			if tc.keep || tc.action != "" || matrixUsesPaste(tc.end) {
 				board = textoutput.SeedMatrixClipboard(t, text)
 			}
 			mygo.RunOnMain(func() {
 				s.preferencesState.value.CopyDictationToClipboard = tc.keep
-				s.preferencesState.value.ShowLiveText = tc.name == "offline_dot"
-				if tc.name == "offline_dot" {
-					s.voiceOverlay.open = dots.open
+				if n > 0 {
+					s.preferencesState.value.ShowLiveText = false
+					s.syncVoiceOverlay()
 				}
-				s.syncVoiceOverlay()
+				if tc.name == "offline_dot" {
+					if !s.voicePresentationActive() || s.voiceOverlay.err != nil || s.voiceOverlay.mode != voicePresentationDotBar || s.voiceOverlay.view != nil || s.window != nil || !s.preferencesState.value.ShowLiveText {
+						t.Errorf("invalid cold state: active=%t mode=%q err=%v", s.voicePresentationActive(), s.voiceOverlay.mode, s.voiceOverlay.err)
+					}
+					t.Logf("cold active=%t mode=%s opened=%t", s.voicePresentationActive(), s.voiceOverlay.mode, s.voiceOverlay.view != nil)
+				}
 			})
 			priorAttempts := attempts
 			preempt := tc.name == "preempt"
@@ -296,6 +328,15 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				t.Fatal("missing press identity or clipboard guard")
 			}
 			src, pcm := feedMatrixPCM(t, sources, n == 0 && toolID == localASRToolID)
+			if tc.name == "offline_dot" {
+				var revealed bool
+				mygo.RunOnMain(func() {
+					revealed = dots.voiceDotView != nil && dots.visible && !dots.awaitingPaint && dots.token == active.Token && dots.draws > 0
+				})
+				if !revealed {
+					t.Fatal("first utterance never painted and revealed")
+				}
+			}
 			if count.Load() != int32(n) || currentSource(t) != initial {
 				t.Fatal("request or input switch before release")
 			}
@@ -314,7 +355,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			}
 			if tc.start != bound {
 				action = "same_range"
-				if tc.end == "password" {
+				if matrixSecureField(tc.end) {
 					action = "focus"
 				}
 			}
@@ -339,13 +380,26 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				case <-time.After(3 * time.Second):
 					t.Fatal("no queued final")
 				}
-				changed := requireFocus(t, tc.action, tc.end)
-				if changed.Web["keyCount"] != "0" || changed.Web["pasteCount"] != "0" ||
-					tc.action == "rewrap" && (ready.Web["rewrapped"] != "false" || changed.Web["rewrapped"] != "true") ||
-					tc.action == "move_caret" && (ready.Web["inputRange"] != "2-5" || changed.Web["inputRange"] != "0-0") {
-					t.Fatal("invalid pre-send DOM transition")
+				if tc.action == "borrow" {
+					mygo.RunOnMain(func() {
+						board.OnBorrow(history.clipboardGuard, func() bool {
+							// The page answers independently of the MyGo main loop. Check its
+							// own focus receipt before permitting the next AX observation.
+							changed := command(t, "focus", tc.end)
+							ok := changed.Web["hasFocus"] == "true" && changed.Web["focused"] == tc.end && changed.Web["keyCount"] == "0" && changed.Web["pasteCount"] == "0"
+							t.Logf("borrowed lease password transition=%t", ok)
+							return ok
+						})
+					})
+				} else {
+					changed := requireFocus(t, tc.action, tc.end)
+					if changed.Web["keyCount"] != "0" || changed.Web["pasteCount"] != "0" ||
+						tc.action == "rewrap" && (ready.Web["rewrapped"] != "false" || changed.Web["rewrapped"] != "true") ||
+						tc.action == "move_caret" && (ready.Web["inputRange"] != "2-5" || changed.Web["inputRange"] != "0-0") {
+						t.Fatal("invalid pre-send DOM transition")
+					}
+					t.Logf("bound=%s action=%s focused=%s final_to_change=%v", bound, tc.action, tc.end, time.Since(start))
 				}
-				t.Logf("bound=%s action=%s focused=%s final_to_change=%v", bound, tc.action, tc.end, time.Since(start))
 				if preempt {
 					notice = matrixPreempt(t, s, device, uint64(n+2), history)
 				}
@@ -402,7 +456,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				if tc.name == "keep" {
 					want = "retained"
 				}
-				if blocked || preempt {
+				if (blocked || preempt) && tc.action != "borrow" {
 					want = "unchanged"
 				}
 				board.Check(t, want)
@@ -420,6 +474,18 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			receipt := string(textoutput.DictationDeliveryStatus(deliveryErr))
 			if preempt {
 				receipt = "superseded"
+			}
+			depth, batch, single, pidCalls, timeouts, hits := textoutput.MatrixAXStats()
+			t.Logf("ax_depth=%d ax_batch=%d ax_single=%d ax_pid=%d ax_timeout=%d ax_hits=%d", depth, batch, single, pidCalls, timeouts, hits)
+			diagnostic := textoutput.DeliveryDiagnostics(deliveryErr)
+			if deliveryErr == nil {
+				diagnostic = history.finalDiagnostic
+			}
+			if !preempt {
+				t.Logf("receipt_depth=%d transport=%s", diagnostic.AXDepth, diagnostic.FinalTransport)
+			}
+			if tc.name == "deep_ax_rich" && (depth <= 32 || diagnostic.AXDepth <= 32 || !diagnostic.Sent) {
+				t.Fatalf("deep editable path was not observed by final delivery: AXDepth=%d stats=%d/%d/%d/%d/%d", depth, batch, single, pidCalls, timeouts, hits)
 			}
 			t.Logf("receipt=%s clipboard_disposition=%s original_record=%s mutations=1", receipt, disposition, history.id)
 			t.Logf("press=%d session=%d %s->%s samples=%d keys=%s pastes=%s exact=true history=%d source_unchanged=true final_reply_to_idle=%v", n+1, active.Token.ID(), tc.start, tc.end, samples, keys, pastes, n+1, elapsed)
@@ -473,57 +539,6 @@ func checkMatrixWAV(t *testing.T, requests <-chan []byte, pcm []int16) int {
 		}
 	}
 	return len(want)
-}
-
-func checkMatrixFields(t *testing.T, before, after fixtureResult, written, text string) {
-	t.Helper()
-	for _, field := range []string{"opaque", "input", "textarea", "readonly", "editable", "composite", "containerChild"} {
-		value, exists := before.Web[field]
-		if !exists {
-			t.Fatalf("no baseline for field %s", field)
-		}
-		if field == written {
-			value = "L|" + text + "|R"
-		}
-		if after.Web[field] != value {
-			t.Fatalf("field=%s failed exact result, keys=%s pastes=%s", field, after.Web["keyCount"], after.Web["pasteCount"])
-		}
-	}
-}
-
-func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.Time, deliveryErr error) {
-	t.Helper()
-	keys, pastes := after.Web["keyCount"], after.Web["pasteCount"]
-	status := textoutput.DictationDeliveryStatus(deliveryErr)
-	diagnostic := textoutput.DeliveryDiagnostics(deliveryErr)
-	switch {
-	case tc.reject != nil:
-		if !errors.Is(deliveryErr, tc.reject) {
-			t.Fatalf("unexpected rejection: %v", deliveryErr)
-		}
-		if keys != "0" || pastes != "0" || after.Web["inputs"] != "0" || status != textoutput.DeliveryBlockedBeforeSend ||
-			diagnostic.Sent || errors.Is(deliveryErr, context.DeadlineExceeded) {
-			t.Fatalf("not safely blocked: %v %+v", deliveryErr, diagnostic)
-		}
-	case tc.end == "opaque":
-		if pastes != "1" || keys != "1" {
-			t.Fatal("expected one paste")
-		}
-		stamp, err := strconv.ParseInt(after.Web["pasteAtMs"], 10, 64)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("final_reply_to_DOM_paste_ms=%d", stamp-start.UnixMilli())
-		if status != textoutput.DeliverySentUnverified || !diagnostic.Sent || diagnostic.FinalTransport != "pid_paste" || diagnostic.HasRejection {
-			t.Fatalf("invalid paste receipt: %s %+v", status, diagnostic)
-		}
-	case tc.end == "readonly":
-		// A renderer can omit the AX read-only denial. A single
-		// unverified event must leave both the DOM and recovery intact.
-		if status != textoutput.DeliverySentUnverified && (status != textoutput.DeliveryBlockedBeforeSend || keys != "0" || pastes != "0") {
-			t.Fatalf("invalid read-only receipt: %s", status)
-		}
-	}
 }
 
 // directMatrixServer replaces the external recognizer at its network boundary.

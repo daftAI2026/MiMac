@@ -104,7 +104,19 @@ func (api *nativeAPI) optionalAttribute(element uintptr, name string) (value uin
 const axNullSlot int32 = -5
 
 func (api *nativeAPI) attributeSource(element uintptr, name string) (value uintptr, source int32, err error) {
-	defer func() { err = directNodeError(element, err) }()
+	defer func() {
+		err = directNodeError(element, err)
+		if err == ErrInvalidTarget {
+			switch name {
+			case "AXParent":
+				err = rejectDelivery(ErrProtectionUnknown, "", "", "path_invalid")
+			case "AXRole", "AXSubrole", "AXContainsProtectedContent":
+				err = rejectDelivery(ErrProtectionUnknown, "", "", "protection_invalid")
+			case "AXEnabled", "AXIsEditable", "AXReadOnly", "AXFocused":
+				err = rejectDelivery(ErrInvalidTarget, "", "", "invalid_attribute")
+			}
+		}
+	}()
 	if api.metadata != nil {
 		if index := slices.Index(directNodeNames[:], name); index >= 0 {
 			return api.metadata.attribute(api, element, index)

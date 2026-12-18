@@ -55,3 +55,7 @@ flowchart LR
     hidden["不显示按键核心或语音提示假系统卡片"] -.-> catalog
     ready --> restore["启动仅恢复适配可用插件；未开放 Current 在运行时清空"]
     saved["筛选不改写已保存配置或注册表；启停其他项保留隐藏选择"] -.-> visibility
+    restore --> selection["恢复当前工具后启停呈现插件"] --> automatic
+    hid --> sync["同步连接交给 Core，遥控器启动按代次预留按键"]
+    sync -.-> projection["只投影会话，不重入插件启停"]
+    runtime -.-> flush["事务结束后重读挂起配置，退出或清理故障时停用"]

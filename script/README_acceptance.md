@@ -155,13 +155,17 @@ python3 script/inspect_audio_session_trace.py --trace "$DATA/audio-session.log" 
 在已具备辅助功能和事件发送权限的测试环境中，串行独占前台和剪贴板。分别为每轮启动独立的临时浏览器进程。不要预先启用渲染器辅助功能。
 
 ```sh
+python3 script/verify_text_output.py --direct-workflow
+python3 script/verify_text_output.py --race-workflow
 python3 script/verify_browser_text_output.py --direct-workflow --short-first
 python3 script/verify_browser_text_output.py --direct-workflow
 python3 script/verify_browser_text_output.py --direct-workflow --short-first --electron "$ELECTRON_APP"
 python3 script/verify_browser_text_output.py --direct-workflow --electron "$ELECTRON_APP"
 ```
 
-首句分别按 1 秒和 9 秒回放。测试只在专用 Go 测试二进制中启动 MyGo 主循环。用合成设备按键、16 kHz PCM 和本机 HTTP 回环应答，经过宿主按键入口、Core、音频运行时、定稿、主线程结算、实际写入和独立历史目录。核对每个样本、每句一次识别请求、相同会话令牌、定稿时的目标与相邻字段、历史和输入源。失焦时停止。密码框必须零发送。网页未向 AX 报告只读时，最多一次未确认事件，原文不得变化，定稿应可取回。分别记录首次结果和后续独立运行。离线回环核对点阵条收音至退场无字幕、留板与新复制保护、锁靶后换壳及移焦和选区负控。点阵库由仓内 Rust 源码在临时目录构建。批量识别回环核对排队期间快按快松后旧句仅回填原历史。
+Cocoa 直连入口覆盖原生编辑器、密码框、窗口、按钮与内嵌网页。另跑原有输入法宿主回归及不带参数的组件矩阵。浏览器和 Cocoa 直连首句从磁盘恢复当前工具和点阵偏好，核对按下前已激活且未建窗、首帧绘制与显现、离线字幕构造次数为零及退场。浏览器深层富文本须实测 `ax_depth > 32`，核对多段文本、表情选区和邻框。仅测试程序统计批读、单读、PID 查询、超时设置与已核尾链命中。异常属性和父链环用受控注入单列。
+
+浏览器首句分别按 1 秒和 9 秒回放。测试只在专用 Go 测试二进制中启动 MyGo 主循环。用合成设备按键、16 kHz PCM 和本机 HTTP 回环应答，经过宿主按键入口、Core、音频运行时、定稿、主线程结算、实际写入和独立历史目录。核对每个样本、每句一次识别请求、相同会话令牌、定稿时的目标与相邻字段、历史和输入源。失焦时停止。密码框必须零发送。网页未向 AX 报告只读时，最多一次未确认事件，原文不得变化，定稿应可取回。分别记录首次结果和后续独立运行。离线回环核对点阵条收音至退场无字幕、留板与新复制保护、锁靶后换壳及移焦和选区负控。点阵库由仓内 Rust 源码在临时目录构建。批量识别回环核对排队期间快按快松后旧句仅回填原历史。
 
 用 `python3 script/verify_browser_text_output.py --expect-unsupported` 单独验证浏览器关闭渲染器辅助功能时的拒绝路径。先从网页确认焦点和原值，再核对普通输入框、多行框、可编辑区域及密码框都没有发送事件，目标和相邻字段保持原值。可用的 AX 文本标记仍需在正常矩阵中验证。
 
