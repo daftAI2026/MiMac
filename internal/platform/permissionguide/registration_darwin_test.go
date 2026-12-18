@@ -1,3 +1,6 @@
+// [INPUT] Temporary unsigned paths, synthetic watcher events and probe receipts.
+// [OUTPUT] Regression checks for signing errors, evidence timing and scoped validation.
+// [POS] Offline Darwin registration tests.
 package permissionguide
 
 import (
@@ -10,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"mimac.local/mimac/internal/testutil"
@@ -203,5 +207,46 @@ func TestRegistrationTargetsRunningPathWithSameBundleIDCopies(t *testing.T) {
 		} else if err == nil {
 			t.Fatalf("non-running %q was accepted for preparation", bundle)
 		}
+	}
+}
+
+func TestRegistrationSigningFailureSurvivesPreparationAndRecheck(t *testing.T) {
+	bundle := filepath.Join(t.TempDir(), "Missing.app")
+	ctx := context.Background()
+	var exit *exec.ExitError
+	proof, err := prepareRegistrationProof(ctx, bundle, "dev.mimac.app.dev", ListenRegistration)
+	if proof != nil || !errors.As(err, &exit) {
+		t.Fatalf("missing bundle preparation = %v, %v, want codesign failure", proof, err)
+	}
+	pending := &DragRegistrationProof{
+		bundlePath: bundle, bundleID: "dev.mimac.app.dev", service: ListenRegistration,
+		staleCodeHash: "old", currentCodeHash: "current", preparedAt: time.Now(),
+	}
+	consumed, err := pending.consumeForBundle(ctx, bundle, RegistrationAccessDenied)
+	if consumed || !errors.As(err, &exit) || !pending.Valid(time.Now()) {
+		t.Fatalf("failed signing recheck consumed proof or lost error: %v, %v", consumed, err)
+	}
+}
+
+func TestRegistrationEvidenceGrace(t *testing.T) {
+	for _, delay := range []time.Duration{0, 350 * time.Millisecond, -1} {
+		t.Run(delay.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := &registrationLogWatcher{evidence: make(chan RegistrationEvidence, 1), done: make(chan struct{})}
+				start := time.Now()
+				want := delay
+				if delay >= 0 {
+					time.AfterFunc(delay, func() {
+						w.evidence <- RegistrationEvidence{Stale: true, StaleAt: start}
+					})
+				} else {
+					want = 450 * time.Millisecond
+				}
+				got := w.evidenceAfterFreshProbe(t.Context(), start.Add(-time.Millisecond))
+				if elapsed := time.Since(start); elapsed != want || got.Stale != (delay >= 0) {
+					t.Fatalf("stale=%t after %v, delivery delay %v, want wait %v", got.Stale, elapsed, delay, want)
+				}
+			})
+		})
 	}
 }

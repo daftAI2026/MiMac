@@ -1,5 +1,8 @@
 //go:build darwin
 
+// [INPUT] Running bundle, service, fresh denial and live signing evidence.
+// [OUTPUT] Bounded mismatch proof or signing error, and one scoped reset receipt.
+// [POS] Darwin registration checks for the host permission guide.
 package permissionguide
 
 import (
@@ -7,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +24,7 @@ var signedRegistrationHash = regexp.MustCompile(`(?m)^CDHash=([0-9a-f]{40})$`)
 
 const dragRegistrationProofTTL = 30 * time.Second
 
-const registrationStreamEvidenceGrace = 100 * time.Millisecond
+const registrationStreamEvidenceGrace = 450 * time.Millisecond
 
 func ownRegistrationBundle(service RegistrationService) (string, bool) {
 	if !validDragRegistrationService(service) {
@@ -43,9 +47,13 @@ func PrepareDragRegistration(ctx context.Context, bundlePath string, service Reg
 	if err != nil {
 		return nil, nil
 	}
+	return prepareRegistrationProof(ctx, runningBundle, bundleID, service)
+}
+
+func prepareRegistrationProof(ctx context.Context, runningBundle, bundleID string, service RegistrationService) (*DragRegistrationProof, error) {
 	currentHash, err := registrationBundleHash(ctx, runningBundle)
 	if err != nil {
-		return nil, ctx.Err()
+		return nil, err
 	}
 	proof := &DragRegistrationProof{
 		bundlePath:      runningBundle,
@@ -108,17 +116,22 @@ func RepairDragRegistrationBeforeDelivery(ctx context.Context, proof *DragRegist
 	if !ok || bundleID != proof.bundleID || !proof.Valid(time.Now()) || access != RegistrationAccessDenied {
 		return false, nil
 	}
-	currentHash, err := registrationBundleHash(ctx, runningBundle)
-	if err != nil {
-		return false, ctx.Err()
-	}
-	if !strings.EqualFold(currentHash, proof.currentCodeHash) || !proof.consume(time.Now(), runningBundle, proof.service, access) {
-		return false, nil
+	consumed, err := proof.consumeForBundle(ctx, runningBundle, access)
+	if err != nil || !consumed {
+		return false, err
 	}
 	if err := resetOwnRegistration(ctx, proof.service); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func (proof *DragRegistrationProof) consumeForBundle(ctx context.Context, runningBundle string, access RegistrationAccess) (bool, error) {
+	currentHash, err := registrationBundleHash(ctx, runningBundle)
+	if err != nil {
+		return false, err
+	}
+	return strings.EqualFold(currentHash, proof.currentCodeHash) && proof.consume(time.Now(), runningBundle, proof.service, access), nil
 }
 
 // DiscardDragRegistrationProof stops its bounded watcher when a prepared drag
@@ -225,7 +238,10 @@ func completeRegistrationProbeReceipt(data []byte) (string, bool) {
 func registrationBundleHash(ctx context.Context, bundle string) (string, error) {
 	signed, err := exec.CommandContext(ctx, "/usr/bin/codesign", "-d", "--verbose=4", bundle).CombinedOutput()
 	if err != nil {
-		return "", err
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("codesign registration bundle: %w", err)
 	}
 	hash := signedRegistrationHash.FindSubmatch(signed)
 	if len(hash) != 2 {
