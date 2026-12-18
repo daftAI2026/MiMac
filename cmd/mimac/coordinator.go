@@ -287,7 +287,7 @@ func (d *deviceCoordinator) voiceInput(press bridge.PressToken) (bridge.Event, b
 			// The network recognizer can cancel its old upload. Core still
 			// owns admission and promotes only the same still-held press.
 			prior := d.core.Snapshot()
-			if d.cancelDrainingVoice != nil && prior.HasSession && prior.Session.Phase == bridge.PhaseDraining &&
+			if (err == nil || errors.Is(err, errAudioSessionResourcesNotReady)) && d.cancelDrainingVoice != nil && prior.HasSession && prior.Session.Phase == bridge.PhaseDraining &&
 				d.deferVoicePress(press, bridge.ActionPlan{}, bridge.NewAudioBinding(), err == nil) {
 				d.cancelDrainingVoice(prior.Session.Token)
 				return nil, true, nil

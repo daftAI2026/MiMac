@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"testing"
 
 	"mimac.local/mimac/internal/bridge"
@@ -12,7 +13,7 @@ import (
 // Hold the actual runtime completion after claimDrain but before MyGo runs it.
 // CancelDrain can no longer cancel the old result at this point.
 func TestDeferredPressRevokesQueuedDelivery(t *testing.T) {
-	for _, mode := range []string{"deferred", "released", "ignored_local", "invalid_identity"} {
+	for _, mode := range []string{"deferred", "released", "ignored_local", "invalid_identity", "invalid_binding"} {
 		t.Run(mode, func(t *testing.T) {
 			s, tasks, source, sink, delivered := newTranscriptAudioHost(t, nil)
 			s.tools, s.currentVoiceTool = builtInVoiceTools(), openAISpeechToolID
@@ -44,7 +45,15 @@ func TestDeferredPressRevokesQueuedDelivery(t *testing.T) {
 			}
 			next, err := bridge.NewPressToken(first.Device(), "voice", 2)
 			testutil.NoError(t, err)
-			acceptVoiceAudioEdge(t, d, first.Device(), next, devices.EdgeDown)
+			if mode == "invalid_binding" {
+				rejected := errors.New("invalid binding")
+				d.resolveLocalVoice = func() (bridge.Binding, bool, error) { return bridge.Binding{}, true, rejected }
+				if _, deferred, err := d.voiceInput(next); deferred || !errors.Is(err, rejected) {
+					t.Error("rejected press displaced the active result")
+				}
+			} else {
+				acceptVoiceAudioEdge(t, d, first.Device(), next, devices.EdgeDown)
+			}
 			snap := d.core.Snapshot()
 			preempted := mode == "deferred" || mode == "released"
 			if snap.HasDeferredVoice != preempted || snap.Session.Token != token || snap.Session.Phase != bridge.PhaseDraining {

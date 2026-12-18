@@ -27,8 +27,11 @@ func (s *shell) syncVoiceBinding() {
 		if !s.directTextVoiceSelected() {
 			return bridge.Binding{}, false, nil
 		}
-		if !s.remoteHasReservation() || s.audioSession == nil || s.audioResourcesReady == nil || !s.audioResourcesReady() || s.closing {
+		if !s.remoteHasReservation() || s.closing {
 			return bridge.Binding{}, true, errors.New("local speech audio is not ready")
+		}
+		if s.audioSession == nil || s.audioResourcesReady == nil || !s.audioResourcesReady() {
+			return bridge.Binding{}, true, errAudioSessionResourcesNotReady
 		}
 		return bridge.NewAudioBinding(), true, nil
 	}
