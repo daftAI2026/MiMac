@@ -27,6 +27,7 @@ const chromiumWeakPasteReadWindow = 600 * time.Millisecond
 var finalPasteTransaction = pasteTransaction{wait: func() { time.Sleep(pasteReadWindow) }}
 
 func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed func() bool) (clipboardHandled bool, err error) {
+	guard := state.directGuard
 	transport := directFinalTransport(state)
 	state.directFinalStep = "prepare"
 	var api *nativeAPI
@@ -113,7 +114,7 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 	if state.directFinal && transport == "pid_paste" && rendererSwitchForProcess(state.processID) != "" {
 		wait = func() { time.Sleep(chromiumWeakPasteReadWindow) }
 	}
-	err = finalPasteTransaction.runWithReadWait(board, text, state.directFinal && keep, func() error {
+	err = finalPasteTransaction.runWithReadWaitGuarded(board, text, state.directFinal && keep, func() error {
 		if state.directFinal && state.directFinalStep == "borrow" {
 			state.directFinalStep = "before_post"
 		}
@@ -150,11 +151,14 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 				return err
 			}
 		}
+		if pasteAllowed != nil && !pasteAllowed() {
+			return ErrTargetChanged
+		}
 		sent = true
 		api.eventPostToPID(state.processID, events[0])
 		api.eventPostToPID(state.processID, events[1])
 		return nil
-	}, wait)
+	}, wait, guard, func() error { return safePasteboardRetention(api, state) })
 	if !sent {
 		if errors.Is(err, ErrUnsupportedText) {
 			return false, err
@@ -228,25 +232,105 @@ func pasteReadback(api *nativeAPI, state snapshot) (relayDocument, bool) {
 
 type nativePasteboard objc.ID
 
-// PrepareDirectCopy samples only the pasteboard generation on the host
-// thread. A direct press that never obtained an insertion target may use
-// the returned function on that thread if retention is still enabled.
-func PrepareDirectCopy() func(string) error {
-	if _, err := loadNativeAPI(); err != nil {
-		return nil
+// NewClipboardGuard records the pasteboard generation on the caller's press
+// thread. Safety is rechecked at the eventual copy or retention decision.
+func NewClipboardGuard(allowed, keep func() bool) *ClipboardGuard {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(objc.RegisterName("new"))
+	if pool == 0 {
+		return newClipboardGuard(nil, allowed, keep, nil, ErrClipboardUnavailable)
 	}
+	defer pool.Send(objc.RegisterName("drain"))
 	board := nativePasteboard(objc.ID(objc.GetClass("NSPasteboard")).Send(objc.RegisterName("generalPasteboard")))
 	if board == 0 {
-		return nil
+		return newClipboardGuard(nil, allowed, keep, nil, ErrClipboardUnavailable)
 	}
-	count := board.changeCount()
-	return func(text string) error {
-		current := nativePasteboard(objc.ID(objc.GetClass("NSPasteboard")).Send(objc.RegisterName("generalPasteboard")))
-		if current == 0 {
-			return ErrClipboardUnavailable
-		}
-		return finalPasteTransaction.copyIfUnchanged(current, count, text)
+	return newClipboardGuard(board, allowed, keep, verifyRecoveryCopySafety, nil)
+}
+
+func copyClipboardGuard(guard *ClipboardGuard, text string) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(objc.RegisterName("new"))
+	if pool == 0 {
+		return ErrClipboardUnavailable
 	}
+	defer pool.Send(objc.RegisterName("drain"))
+	return guard.copyUsingTransaction(&finalPasteTransaction, text)
+}
+
+func verifyRecoveryCopySafety() error {
+	api, err := loadNativeAPI()
+	if err != nil {
+		return errors.Join(ErrSecureInput, err)
+	}
+	if api.isProcessTrusted() == 0 {
+		return ErrPermissionDenied
+	}
+	if secureEventInputEnabled(api) {
+		return ErrSecureInput
+	}
+	pid, err := frontmostProcessID()
+	if err != nil {
+		return errors.Join(ErrSecureInput, err)
+	}
+	api = budgetDirectFinalAX(api, 250*time.Millisecond)
+	element, observedPID, err := focusedElementWithTimeout(api, pid, 250*time.Millisecond)
+	if err != nil {
+		return errors.Join(ErrSecureInput, err)
+	}
+	defer api.cfRelease(element)
+	if observedPID != pid {
+		return ErrTargetChanged
+	}
+	if err := requireExplicitlyUnprotectedPath(api, element); err != nil {
+		return err
+	}
+	if current, err := frontmostProcessID(); err != nil || current != pid || checkDirectFinalBudget(api) != nil {
+		return ErrTargetChanged
+	}
+	return nil
+}
+
+func safePasteboardRetention(api *nativeAPI, state snapshot) error {
+	if api == nil || api.isProcessTrusted() == 0 {
+		return ErrPermissionDenied
+	}
+	if secureEventInputEnabled(api) {
+		return ErrSecureInput
+	}
+	pid, err := frontmostProcessID()
+	if err != nil {
+		return errors.Join(ErrSecureInput, err)
+	}
+	if pid != state.processID || state.processStart == 0 || runningApplicationStart(pid) != state.processStart {
+		return ErrTargetChanged
+	}
+	element, err := focusedSnapshotElement(api, state, state.axTimeout)
+	if err != nil {
+		return errors.Join(ErrSecureInput, err)
+	}
+	defer api.cfRelease(element)
+	window, err := pasteFocusedWindow(api, state.processID, element, state.axTimeout)
+	if err != nil {
+		return errors.Join(ErrSecureInput, err)
+	}
+	defer api.cfRelease(window)
+	if state.window == 0 || api.cfEqual(window, state.window) == 0 {
+		return ErrTargetChanged
+	}
+	if err := validateDeliveryFocusAtStage(api, element, state, "revalidate"); err != nil {
+		return err
+	}
+	return requireExplicitlyUnprotectedPath(api, element)
+}
+
+func requireExplicitlyUnprotectedPath(api *nativeAPI, element uintptr) error {
+	if api == nil || element == 0 || api.isSecureEventInputOn == nil || api.validateProtectionPath(element, false, true) != nil || secureEventInputEnabled(api) {
+		return ErrSecureInput
+	}
+	return nil
 }
 
 func (b nativePasteboard) changeCount() int {

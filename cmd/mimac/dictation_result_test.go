@@ -229,7 +229,8 @@ func TestDictationPasteOwnsClipboardRetention(t *testing.T) {
 			press := s.beginHistoryPress(token)
 			press.released.Store(true)
 			r := audiosession.Completion{SourceFinished: true, Transcript: &audiosession.Transcript{Token: token, Text: "整句"}}
-			deliver := s.finalTranscriptDelivery(func(actual bridge.SessionToken, text string, keep bool) (bool, error) {
+			deliver := s.finalTranscriptDelivery(func(actual bridge.SessionToken, text string, options directFinalOptions) (bool, error) {
+				keep := options.keep
 				if actual != token || text != r.Transcript.Text || !keep {
 					t.Fatalf("token=%v text=%q keep=%v", actual, text, keep)
 				}
@@ -259,7 +260,8 @@ func TestFinishDictationOutputPropagatesTextoutputReceipt(t *testing.T) {
 	token := xiaomiRouteSessionToken(t, 1)
 	press := s.beginHistoryPress(token)
 	press.released.Store(true)
-	deliver := s.finalTranscriptDelivery(func(actual bridge.SessionToken, text string, keep bool) (bool, error) {
+	deliver := s.finalTranscriptDelivery(func(actual bridge.SessionToken, text string, options directFinalOptions) (bool, error) {
+		keep := options.keep
 		if actual != token || text != "整句" || !keep {
 			t.Fatalf("token=%v text=%q keep=%v", actual, text, keep)
 		}
@@ -646,5 +648,22 @@ func TestRevokedVoiceRouteCannotRegainDesktop(t *testing.T) {
 	s.liveAudio.generation--
 	if s.desktopAllowed(p) {
 		t.Fatal("route restored revoked desktop")
+	}
+}
+
+func TestDirectRecoveryProtectionUnknownLeavesMenuOnly(t *testing.T) {
+	s := &shell{tools: builtInVoiceTools(), currentVoiceTool: openAISpeechToolID}
+	s.preferencesState.value.CopyDictationToClipboard = true
+	s.clipboardWrite = func(string) error { return textoutput.ErrSecureInput }
+	token := xiaomiRouteSessionToken(t, 1)
+	p := s.beginHistoryPress(token)
+	p.released.Store(true)
+	c := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: "only in memory"}}
+	var trace dictationOutputTrace
+	s.finishDictationOutputWithTrace(token, p, c, func(bridge.SessionToken, string) (bool, error) {
+		return false, errors.Join(errDirectFocusUnavailable, context.DeadlineExceeded)
+	}, func(_ bridge.SessionToken, r dictationOutputTrace) { trace = r })
+	if trace.recoveryCopy != "blocked" || s.dictationDeliveryNotice == nil || s.dictationDeliveryNotice.message != "本次未写入，可从菜单栏复制" || s.uninsertedDictation != c.Transcript.Text {
+		t.Fatalf("unsafe copy receipt: %+v", trace)
 	}
 }

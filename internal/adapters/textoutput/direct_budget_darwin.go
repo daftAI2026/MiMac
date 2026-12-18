@@ -11,6 +11,7 @@ import (
 
 // Private bridge result, never emitted as a macOS AX error or retried.
 const (
+	axPressRevoked         int32 = -4
 	axBudgetExpired        int32 = -1
 	axInputChanged         int32 = -2
 	axMissingOperationName int32 = -3
@@ -27,6 +28,7 @@ func directInputCounts(api *nativeAPI) [2]uint32 {
 func resumeDirectFinalAX(base *nativeAPI, state snapshot) *nativeAPI {
 	api := budgetDirectFinalAX(base, state.axTimeout)
 	api.directDeadline, api.directInput = state.directFinalDeadline, state.directInput
+	api.directGuard = state.directGuard
 	return api
 }
 
@@ -38,6 +40,9 @@ func directPreflightCode(api *nativeAPI) int32 {
 	}
 	if !time.Now().Before(api.directDeadline) {
 		return axBudgetExpired
+	}
+	if api.directGuard != nil && !api.directGuard.allowedNow() {
+		return axPressRevoked
 	}
 	if api.directInput != directInputCounts(api) {
 		return axInputChanged

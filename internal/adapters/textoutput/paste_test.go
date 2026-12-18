@@ -80,6 +80,10 @@ func TestPasteTransaction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			board := &pasteBoardFixture{count: 4, items: original, err: tc.snapshotErr}
+			var guard *ClipboardGuard
+			if tc.keep {
+				guard = newClipboardGuard(board, func() bool { return true }, func() bool { return true }, func() error { return nil }, nil)
+			}
 			external := []pasteboardItem{{{kind: pasteTextType, data: []byte("新复制")}}}
 			copyNew := func() { board.count++; board.items = external }
 			if tc.driftOnRead {
@@ -119,7 +123,7 @@ func TestPasteTransaction(t *testing.T) {
 					copyNew()
 				}
 			}}
-			if err := tx.run(board, "听写", tc.keep, check, post); !errors.Is(err, tc.wantErr) {
+			if err := tx.runWithReadWaitGuarded(board, "听写", tc.keep, check, post, tx.wait, guard, func() error { return nil }); !errors.Is(err, tc.wantErr) {
 				t.Fatalf("run error = %v, want %v", err, tc.wantErr)
 			}
 			if !slices.Equal(board.log, tc.wantLog) {
@@ -137,6 +141,152 @@ func TestPasteTransaction(t *testing.T) {
 				t.Fatalf("original changed: %v", board.items)
 			}
 		})
+	}
+}
+
+func TestPasteKeepRequiresPressGenerationAndCurrentAuthorization(t *testing.T) {
+	original := []pasteboardItem{{{kind: "public.rtf", data: []byte("copied before final")}}}
+	for _, tc := range []struct {
+		name            string
+		external        bool
+		allowed         bool
+		keep            bool
+		revokeAfterSend string
+		wantStatus      string
+	}{
+		{name: "current opt in retains", allowed: true, keep: true, wantStatus: "retained"},
+		{name: "preference revoked restores", allowed: true, keep: false, wantStatus: "restored"},
+
+		{name: "new copy after press restores newer source", external: true, allowed: true, keep: true, wantStatus: "restored"},
+		{name: "preference revoked after dispatch", allowed: true, keep: true, revokeAfterSend: "keep", wantStatus: "restored"},
+		{name: "press revoked after dispatch", allowed: true, keep: true, revokeAfterSend: "allowed", wantStatus: "restored"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			board := &pasteBoardFixture{count: 20, items: original}
+			allowed, keep := tc.allowed, tc.keep
+			guard := newClipboardGuard(board, func() bool { return allowed }, func() bool { return keep }, func() error { return nil }, nil)
+			if tc.external {
+				board.count++
+				board.items = []pasteboardItem{{{kind: pasteTextType, data: []byte("new user copy")}}}
+			}
+			tx := pasteTransaction{wait: func() {
+				switch tc.revokeAfterSend {
+				case "keep":
+					keep = false
+				case "allowed":
+					allowed = false
+				}
+			}}
+			err := tx.runWithReadWaitGuarded(board, "synthetic final", true, func() error { return nil }, func() error { return nil }, tx.wait, guard, func() error { return nil })
+			if err != nil {
+				t.Fatalf("transaction = %v", err)
+			}
+			if got := guard.Disposition(); got != tc.wantStatus {
+				t.Fatalf("disposition = %q, want %q", got, tc.wantStatus)
+			}
+			if tc.wantStatus == "retained" {
+				if got := string(board.items[0][0].data); got != "synthetic final" {
+					t.Fatalf("clipboard = %q", got)
+				}
+			} else {
+				want := original
+				if tc.external {
+					want = []pasteboardItem{{{kind: pasteTextType, data: []byte("new user copy")}}}
+				}
+				if !samePasteboardItems(want, board.items) {
+					t.Fatalf("clipboard = %v, want %v", board.items, want)
+				}
+			}
+		})
+	}
+}
+
+func TestPasteSafetyRefusalAfterDispatchOnlyRestores(t *testing.T) {
+	original := []pasteboardItem{{{kind: "public.rtf", data: []byte("source")}}}
+	board := &pasteBoardFixture{count: 41, items: original}
+	guard := newClipboardGuard(board, func() bool { return true }, func() bool { return true }, nil, nil)
+	posts := 0
+	tx := pasteTransaction{wait: func() {}}
+	err := tx.runWithReadWaitGuarded(board, "already posted", true, func() error { return nil }, func() error {
+		posts++
+		return nil
+	}, tx.wait, guard, func() error { return ErrSecureInput })
+	if err != nil || posts != 1 {
+		t.Fatalf("result=%v, post count=%d, want successful cleanup after one post", err, posts)
+	}
+	if !samePasteboardItems(board.items, original) || guard.Disposition() != "restored" {
+		t.Fatalf("cleanup left %v with disposition %q", board.items, guard.Disposition())
+	}
+}
+
+func TestClipboardGuardCopyUsesPressGenerationAndDynamicGuards(t *testing.T) {
+	original := []pasteboardItem{{{kind: "public.rtf", data: []byte("source")}}}
+	for _, tc := range []struct {
+		name       string
+		changed    bool
+		allowed    bool
+		keep       bool
+		safeErr    error
+		wantErr    error
+		wantStatus string
+	}{
+		{name: "copy with live opt in", allowed: true, keep: true, wantStatus: "retained"},
+		{name: "new copy after press", changed: true, allowed: true, keep: true, wantErr: ErrClipboardChanged, wantStatus: "changed"},
+		{name: "press revoked", allowed: false, keep: true, wantErr: ErrTargetChanged, wantStatus: "blocked"},
+		{name: "preference revoked", allowed: true, keep: false, wantErr: ErrTargetChanged, wantStatus: "blocked"},
+		{name: "secure input unknown or active", allowed: true, keep: true, safeErr: ErrSecureInput, wantErr: ErrSecureInput, wantStatus: "blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			board := &pasteBoardFixture{count: 31, items: original}
+			allowed, keep := tc.allowed, tc.keep
+			tx := pasteTransaction{wait: func() {}}
+			guard := newClipboardGuard(board, func() bool { return allowed }, func() bool { return keep }, func() error { return tc.safeErr }, nil)
+
+			if tc.changed {
+				board.count++
+				board.items = []pasteboardItem{{{kind: pasteTextType, data: []byte("external")}}}
+			}
+			// Exercise the same generation, lease and revalidation rules without
+			// touching a system clipboard.
+			err := guard.copyUsingTransaction(&tx, "recovery")
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("copy error = %v, want %v", err, tc.wantErr)
+			}
+			if status := guard.Disposition(); status != tc.wantStatus {
+				t.Fatalf("disposition = %q, want %q", status, tc.wantStatus)
+			}
+			if tc.changed {
+				if got := string(board.items[0][0].data); got != "external" {
+					t.Fatalf("new external copy was overwritten: %q", got)
+				}
+			} else if tc.wantErr == nil {
+				if got := string(board.items[0][0].data); got != "recovery" {
+					t.Fatalf("recovery copy = %q", got)
+				}
+			} else if !samePasteboardItems(original, board.items) {
+				t.Fatalf("blocked recovery changed clipboard: %v", board.items)
+			}
+		})
+	}
+}
+
+func TestPasteKeepSelectionConflictRejectsUnsafeRetention(t *testing.T) {
+	original := []pasteboardItem{{{kind: "public.rtf", data: []byte("original")}}}
+	board := &pasteBoardFixture{count: 12, items: original}
+	tx := pasteTransaction{wait: func() {}}
+	guard := newClipboardGuard(board, func() bool { return true }, func() bool { return true }, nil, nil)
+	err := tx.runWithReadWaitGuarded(board, "synthetic final", true, func() error {
+		if tx.pending != nil {
+			// Simulate a selected-range conflict after the payload was acquired.
+			return ErrSelectionChanged
+		}
+		return nil
+	}, func() error { return nil }, tx.wait, guard, func() error { return ErrSecureInput })
+	if !errors.Is(err, ErrSelectionChanged) || !errors.Is(err, ErrSecureInput) {
+		t.Fatalf("paste result = %v, want selection conflict and unsafe protection", err)
+	}
+	if !samePasteboardItems(board.items, original) {
+		t.Fatalf("unsafe retention left the transcript on the pasteboard: %v", board.items)
 	}
 }
 
@@ -355,14 +505,14 @@ func TestPasteTransactionVerifiesActualRestoredBytes(t *testing.T) {
 func TestDirectCopyProtectsNewGenerationAndPendingLease(t *testing.T) {
 	board := &pasteBoardFixture{count: 23}
 	var tx pasteTransaction
-	if err := tx.copyIfUnchanged(board, 23, "final"); err != nil || len(board.items) != 1 || len(board.items[0]) != 1 || string(board.items[0][0].data) != "final" {
+	if err := tx.copyIfUnchangedGuarded(board, 23, "final", func() bool { return true }, func() bool { return true }, func() error { return nil }); err != nil || len(board.items) != 1 || len(board.items[0]) != 1 || string(board.items[0][0].data) != "final" {
 		t.Fatal(err)
 	}
-	if err := tx.copyIfUnchanged(board, 23, "late"); !errors.Is(err, ErrClipboardChanged) {
+	if err := tx.copyIfUnchangedGuarded(board, 23, "late", func() bool { return true }, func() bool { return true }, func() error { return nil }); !errors.Is(err, ErrClipboardChanged) {
 		t.Fatal(err)
 	}
 	tx.pending = &pasteRestore{count: 24, lease: "active"}
-	if err := tx.copyIfUnchanged(board, 24, "next"); !errors.Is(err, ErrClipboardChanged) {
+	if err := tx.copyIfUnchangedGuarded(board, 24, "next", func() bool { return true }, func() bool { return true }, func() error { return nil }); !errors.Is(err, ErrClipboardChanged) {
 		t.Fatal(err)
 	}
 	if board.count != 24 || tx.pending == nil || !slices.Equal(board.log, []string{"snapshot", "write"}) {
@@ -385,7 +535,64 @@ func TestDirectCopyRestoresPartialWrite(t *testing.T) {
 	original := []pasteboardItem{{{kind: "original", data: []byte("original")}}}
 	board := &partialCopyBoard{pasteBoardFixture{count: 1, items: original}}
 	var tx pasteTransaction
-	if err := tx.copyIfUnchanged(board, 1, "new"); !errors.Is(err, ErrClipboardUnavailable) || tx.pending != nil || !samePasteboardItems(board.items, original) {
+	if err := tx.copyIfUnchangedGuarded(board, 1, "new", func() bool { return true }, func() bool { return true }, func() error { return nil }); !errors.Is(err, ErrClipboardUnavailable) || tx.pending != nil || !samePasteboardItems(board.items, original) {
 		t.Fatalf("copy failed to restore original: %v", err)
+	}
+}
+
+func TestDirectRevokedDuringBorrowOrRecoveryNeverPosts(t *testing.T) {
+	for _, phase := range []string{"read", "post", "recovery"} {
+		t.Run(phase, func(t *testing.T) {
+			board := &pasteBoardFixture{count: 3, items: []pasteboardItem{{{kind: pasteTextType, data: []byte("user")}}}}
+			allowed := true
+			guard := newClipboardGuard(board, func() bool { return allowed }, func() bool { return true }, func() error { allowed = false; return nil }, nil)
+			tx := pasteTransaction{wait: func() {}}
+			if phase == "read" {
+				board.read = func() { allowed = false }
+			}
+			var err error
+			if phase == "recovery" {
+				err = guard.copyUsingTransaction(&tx, "new")
+			} else {
+				err = tx.runWithReadWaitGuarded(board, "new", true, func() error {
+					if phase == "post" && tx.pending != nil {
+						allowed = false
+					}
+					return nil
+				}, func() error { t.Error("posted after revocation"); return nil }, tx.wait, guard, func() error { return nil })
+			}
+			if !errors.Is(err, ErrTargetChanged) || phase != "post" && board.count != 3 || string(board.items[0][0].data) != "user" {
+				t.Fatalf("unsafe operation: %v count=%d", err, board.count)
+			}
+		})
+	}
+}
+
+func TestDirectPasteConflictPreservesNewUserCopy(t *testing.T) {
+	for _, during := range []bool{false, true} {
+		board := &pasteBoardFixture{count: 3}
+		tx := pasteTransaction{}
+		guard := newClipboardGuard(board, func() bool { return true }, func() bool { return true }, nil, nil)
+		user := []pasteboardItem{{{kind: "public.rtf", data: []byte("user")}}}
+		copyUser := func() { board.items = user; board.count++ }
+		if !during {
+			copyUser()
+		}
+		err := tx.runWithReadWaitGuarded(board, "final", true, func() error {
+			if tx.pending == nil {
+				return nil
+			}
+			if during {
+				copyUser()
+			}
+			return ErrSelectionChanged
+		}, func() error { t.Fatal("conflict posted"); return nil }, nil, guard, func() error { return nil })
+		want := "restored"
+		if during {
+			want = "changed"
+		}
+		if !errors.Is(err, ErrSelectionChanged) || guard.Disposition() != want || !samePasteboardItems(board.items, user) || tx.pending != nil {
+			t.Fatalf("during=%v err=%v disposition=%s", during, err, guard.Disposition())
+		}
 	}
 }

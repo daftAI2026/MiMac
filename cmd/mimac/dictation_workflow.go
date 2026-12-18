@@ -62,6 +62,10 @@ func (s *shell) ownedDictationDelivery(r *imeCaptureRelay, capture func() (final
 		if !s.desktopAllowed(press) {
 			return deliveryResult(false, context.Canceled)
 		}
+		if native, ok := target.(*textoutput.DictationTarget); ok {
+			handled, err := native.InsertFinalWithClipboardGuard(req.Text, s.shouldKeepFinalOnClipboard(press), press.clipboardGuard)
+			return deliveryResult(handled, err)
+		}
 		handled, err := target.InsertFinal(req.Text, s.shouldKeepFinalOnClipboard(press))
 		return deliveryResult(handled, err)
 	})

@@ -89,6 +89,7 @@ type nativeAPI struct {
 	dictionaryKeyCallbacks      uintptr
 	dictionaryValueCallbacks    uintptr
 	directInput                 [2]uint32
+	directGuard                 *ClipboardGuard
 	directMetadataEnabled       bool
 	directDeadline              time.Time
 	directWriteRemaining        int64
@@ -1631,13 +1632,17 @@ func (api *nativeAPI) secureState(element uintptr) error {
 }
 
 func (api *nativeAPI) checkProtectedPath(element uintptr, paste bool) error {
+	return api.validateProtectionPath(element, paste, false)
+}
+
+func (api *nativeAPI) validateProtectionPath(element uintptr, paste, requireKnown bool) error {
 	defer api.observeDirectMetadata()()
 	if secureEventInputEnabled(api) {
 		return ErrSecureInput
 	}
 	node := element
 	for depth := 0; depth < 32; depth++ {
-		protected, err := api.nodeProtection(node)
+		protected, err := api.readNodeProtection(node, requireKnown)
 		if paste && depth > 0 && err == nil && !protected {
 			err = checkPasteAncestor(api, node)
 		}
@@ -1673,6 +1678,9 @@ func (api *nativeAPI) checkProtectedPath(element uintptr, paste bool) error {
 }
 
 func (api *nativeAPI) nodeProtection(element uintptr) (bool, error) {
+	return api.readNodeProtection(element, false)
+}
+func (api *nativeAPI) readNodeProtection(element uintptr, requireKnown bool) (bool, error) {
 	subrole, err := api.optionalAttribute(element, "AXSubrole")
 	if err != nil {
 		return false, err
@@ -1693,8 +1701,8 @@ func (api *nativeAPI) nodeProtection(element uintptr) (bool, error) {
 			return true, nil
 		}
 	}
-	protected, _, err := api.boolAttribute(element, "AXContainsProtectedContent")
-	return protected, err
+	protected, known, err := api.boolAttribute(element, "AXContainsProtectedContent")
+	return protected || requireKnown && !known, err
 }
 
 func (api *nativeAPI) boolAttribute(element uintptr, name string) (value, known bool, err error) {
@@ -2121,6 +2129,8 @@ func nativeAXError(operation string, code int32) error {
 	switch code {
 	case axBudgetExpired:
 		return context.DeadlineExceeded
+	case axPressRevoked:
+		return ErrTargetChanged
 	case axInputChanged:
 		return errDirectInputChanged
 	case axMissingOperationName:

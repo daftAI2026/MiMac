@@ -465,6 +465,13 @@ func (d *DictationTarget) Insert(text string) error {
 // InsertFinal consumes this target once. If delivery settled the clipboard
 // decision, the caller should skip any separate copy-on-completion write.
 func (d *DictationTarget) InsertFinal(text string, keep bool) (clipboardHandled bool, err error) {
+	return d.InsertFinalWithClipboardGuard(text, keep, nil)
+}
+
+// InsertFinalWithClipboardGuard preserves the one-shot target lifecycle while
+// passing the press-time clipboard generation and live host guards into the
+// native PID paste transaction.
+func (d *DictationTarget) InsertFinalWithClipboardGuard(text string, keep bool, guard *ClipboardGuard) (clipboardHandled bool, err error) {
 	if text == "" {
 		return false, nil
 	}
@@ -485,7 +492,7 @@ func (d *DictationTarget) InsertFinal(text string, keep bool) (clipboardHandled 
 		return false, ErrNoInsertionTarget
 	}
 	// Target rechecks the app, field and selection immediately before writing.
-	handled, err := d.target.insertFinal(text, keep)
+	handled, err := d.target.InsertFinalWithClipboardGuard(text, keep, guard)
 	if errors.Is(err, errReplacementAccepted) && !errors.Is(err, ErrSentUnverified) {
 		return false, nil
 	}

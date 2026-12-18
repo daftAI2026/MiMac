@@ -52,16 +52,140 @@ type pasteTransaction struct {
 	wait    func()
 }
 
-func (p *pasteTransaction) copyIfUnchanged(board pasteboard, expected int, text string) error {
+// ClipboardGuard freezes the pasteboard generation at key-down and keeps the
+// host's live press and preference checks available through final delivery.
+// The generation is used only to decide whether automatic retention may
+// replace the clipboard; normal temporary paste transactions may borrow and
+// restore a newer clipboard value.
+type ClipboardGuard struct {
+	mu          sync.Mutex
+	board       pasteboard
+	generation  int
+	captured    bool
+	allowed     func() bool
+	keep        func() bool
+	safe        func() error
+	sourceErr   error
+	disposition string
+}
+
+func newClipboardGuard(board pasteboard, allowed, keep func() bool, safe func() error, sourceErr error) *ClipboardGuard {
+	g := &ClipboardGuard{
+		board: board, allowed: allowed, keep: keep, safe: safe,
+		sourceErr: sourceErr, disposition: "none",
+	}
+	if board != nil && sourceErr == nil {
+		g.generation = board.changeCount()
+		g.captured = true
+	}
+	return g
+}
+
+// Copy uses the press-time pasteboard generation. A later user copy is never
+// replaced by automatic recovery text.
+func (g *ClipboardGuard) Copy(text string) error {
+	if err := validateText(text); err != nil {
+		g.setDisposition("failed")
+		return err
+	}
+	if g == nil {
+		return ErrClipboardUnavailable
+	}
+	if g.sourceErr != nil {
+		g.setDisposition(dispositionForClipboardError(g.sourceErr))
+		return g.sourceErr
+	}
+	if !g.captured || g.board == nil {
+		g.setDisposition("blocked")
+		return ErrClipboardUnavailable
+	}
+	err := copyClipboardGuard(g, text)
+	if err == nil {
+		g.setDisposition("retained")
+	} else {
+		g.setDisposition(dispositionForClipboardError(err))
+	}
+	return err
+}
+
+func (g *ClipboardGuard) copyUsingTransaction(tx *pasteTransaction, text string) error {
+	if g == nil || !g.captured || g.board == nil {
+		if g != nil {
+			g.setDisposition("blocked")
+		}
+		return ErrClipboardUnavailable
+	}
+	if tx == nil {
+		g.setDisposition("blocked")
+		return ErrClipboardUnavailable
+	}
+	err := tx.copyIfUnchangedGuarded(g.board, g.generation, text, g.allowed, g.keep, g.safe)
+	if err == nil {
+		g.setDisposition("retained")
+	} else {
+		g.setDisposition(dispositionForClipboardError(err))
+	}
+	return err
+}
+
+// Disposition reports the last clipboard outcome for this physical press.
+func (g *ClipboardGuard) Disposition() string {
+	if g == nil {
+		return "none"
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.disposition == "" {
+		return "none"
+	}
+	return g.disposition
+}
+
+func (g *ClipboardGuard) setDisposition(value string) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.disposition = value
+	g.mu.Unlock()
+}
+
+func (g *ClipboardGuard) allowedNow() bool { return g != nil && g.allowed != nil && g.allowed() }
+func (g *ClipboardGuard) keepNow() bool    { return g != nil && g.keep != nil && g.keep() }
+func (g *ClipboardGuard) mayRetain() bool  { return g.allowedNow() && g.keepNow() }
+
+func dispositionForClipboardError(err error) string {
+	switch {
+	case errors.Is(err, ErrClipboardRestoreFailed):
+		return "failed"
+	case errors.Is(err, ErrClipboardChanged):
+		return "changed"
+	case errors.Is(err, ErrTargetChanged), errors.Is(err, ErrSecureInput), errors.Is(err, ErrPermissionDenied):
+		return "blocked"
+	default:
+		return "failed"
+	}
+}
+
+func (p *pasteTransaction) copyIfUnchangedGuarded(board pasteboard, expected int, text string, allowed, keep func() bool, safe func() error) error {
 	if err := validateText(text); err != nil {
 		return err
+	}
+	if allowed == nil || keep == nil || !allowed() || !keep() {
+		return ErrTargetChanged
 	}
 	if !p.mu.TryLock() {
 		return ErrClipboardUnavailable
 	}
 	defer p.mu.Unlock()
+	if !allowed() || !keep() {
+		return ErrTargetChanged
+	}
 	if p.pending != nil || board.changeCount() != expected {
 		return ErrClipboardChanged
+	}
+	if safe == nil {
+		return ErrSecureInput
 	}
 	before, original, err := p.borrow(board)
 	if err != nil {
@@ -70,8 +194,26 @@ func (p *pasteTransaction) copyIfUnchanged(board pasteboard, expected int, text 
 	if before != expected {
 		return ErrClipboardChanged
 	}
-	_, err = p.replace(board, before, original, []pasteboardItem{{{kind: pasteTextType, data: []byte(text)}}})
-	return err
+	if !allowed() || !keep() {
+		return ErrTargetChanged
+	}
+	if err := safe(); err != nil {
+		return err
+	}
+	if !allowed() || !keep() {
+		return ErrTargetChanged
+	}
+	if board.changeCount() != expected {
+		return ErrClipboardChanged
+	}
+	owned, err := p.replace(board, before, original, []pasteboardItem{{{kind: pasteTextType, data: []byte(text)}}})
+	if err != nil {
+		return err
+	}
+	if board.changeCount() != owned {
+		return ErrClipboardChanged
+	}
+	return nil
 }
 
 func (p *pasteTransaction) run(board pasteboard, text string, keep bool, check func() error, post func() error) error {
@@ -79,6 +221,10 @@ func (p *pasteTransaction) run(board pasteboard, text string, keep bool, check f
 }
 
 func (p *pasteTransaction) runWithReadWait(board pasteboard, text string, keep bool, check func() error, post func() error, wait func()) error {
+	return p.runWithReadWaitGuarded(board, text, keep, check, post, wait, nil, nil)
+}
+
+func (p *pasteTransaction) runWithReadWaitGuarded(board pasteboard, text string, keep bool, check func() error, post func() error, wait func(), guard *ClipboardGuard, safeToRetain func() error) error {
 	p.queued.Add(1)
 	p.mu.Lock()
 	p.queued.Add(-1)
@@ -87,10 +233,19 @@ func (p *pasteTransaction) runWithReadWait(board pasteboard, text string, keep b
 	if err := check(); err != nil {
 		return errors.Join(err, p.restore(board))
 	}
+	if guard != nil && !guard.allowedNow() {
+		guard.setDisposition("blocked")
+		return errors.Join(ErrTargetChanged, p.restore(board))
+	}
+	retentionWanted := keep && guard != nil && guard.captured && guard.mayRetain() && p.pending == nil
 	before, original, err := p.borrow(board)
 	if err != nil {
 		return err
 	}
+	// The captured source generation must be the generation this transaction
+	// actually borrowed. An owned lease from an older transaction is not proof
+	// that the original clipboard has not changed since this press.
+	retentionEligible := retentionWanted && before == guard.generation
 
 	p.serial++
 	lease := strconv.Itoa(os.Getpid()) + ":" + strconv.FormatUint(p.serial, 10)
@@ -100,39 +255,78 @@ func (p *pasteTransaction) runWithReadWait(board pasteboard, text string, keep b
 		{kind: pasteConcealedType},
 		{kind: pasteLeaseType, data: []byte(lease)},
 	}}
+	if guard != nil && !guard.allowedNow() {
+		guard.setDisposition("blocked")
+		return errors.Join(ErrTargetChanged, p.restore(board))
+	}
 	owned, err := p.replace(board, before, original, payload)
 	if err != nil {
 		return err
 	}
 	p.pending = &pasteRestore{count: owned, lease: lease, items: original}
 	if err := check(); err != nil {
-		// A selection conflict blocks the key pair. With explicit retention
-		// the payload already on our lease is the user's requested copy.
-		// Never issue a second write or reclaim another owner's clipboard.
-		if keep && errors.Is(err, ErrSelectionChanged) && board.owns(owned, lease) {
+		// A selection conflict blocks the key pair. Retain the already-pasted
+		// text only when a live host guard, a fresh safe-focus readback, the
+		// press-time generation and this exact lease all still match.
+		var retentionErr error
+		canRetain := false
+		if retentionEligible && errors.Is(err, ErrSelectionChanged) {
+			canRetain, retentionErr = p.canRetain(board, owned, lease, guard, safeToRetain)
+		}
+		if canRetain {
 			p.pending = nil
+			guard.setDisposition("retained")
 			return err
 		}
-		return errors.Join(err, p.restore(board))
+		restoreErr := p.restoreForGuard(board, guard)
+		return errors.Join(err, retentionErr, restoreErr)
 	}
 	if !board.owns(owned, lease) {
-		return errors.Join(ErrClipboardChanged, p.restore(board))
+		return errors.Join(ErrClipboardChanged, p.restoreForGuard(board, guard))
 	}
 
+	if guard != nil && !guard.allowedNow() {
+		return errors.Join(ErrTargetChanged, p.restoreForGuard(board, guard))
+	}
 	if err := post(); err != nil {
-		return errors.Join(err, p.restore(board))
+		return errors.Join(err, p.restoreForGuard(board, guard))
 	}
 	wait()
-	if keep {
-		p.pending = nil
-		return nil
-	}
 	// Leave the original snapshot with a queued successor. Once this target's
 	// read window ends, the next payload may replace ours directly.
 	if p.queued.Load() != 0 {
 		return nil
 	}
-	return p.restore(board)
+	if retentionEligible {
+		if ok, _ := p.canRetain(board, owned, lease, guard, safeToRetain); ok {
+			p.pending = nil
+			guard.setDisposition("retained")
+			return nil
+		}
+	}
+	return p.restoreForGuard(board, guard)
+}
+
+func (p *pasteTransaction) canRetain(board pasteboard, count int, lease string, guard *ClipboardGuard, safe func() error) (bool, error) {
+	if guard == nil || !guard.mayRetain() || !board.owns(count, lease) || safe == nil {
+		if safe == nil {
+			return false, ErrSecureInput
+		}
+		if !board.owns(count, lease) {
+			return false, ErrClipboardChanged
+		}
+		return false, ErrTargetChanged
+	}
+	if err := safe(); err != nil {
+		return false, err
+	}
+	if !guard.mayRetain() {
+		return false, ErrTargetChanged
+	}
+	if !board.owns(count, lease) {
+		return false, ErrClipboardChanged
+	}
+	return true, nil
 }
 
 // A native replacement can fail after clearing the board. Both explicit
@@ -168,10 +362,23 @@ func (p *pasteTransaction) borrow(board pasteboard) (int, []pasteboardItem, erro
 }
 
 func (p *pasteTransaction) restore(board pasteboard) error {
+	return p.restoreForGuard(board, nil)
+}
+
+func (p *pasteTransaction) restoreForGuard(board pasteboard, guard *ClipboardGuard) (result error) {
 	pending := p.pending
 	if pending == nil {
 		return nil
 	}
+	// Only verified byte-for-byte readback constitutes restoration. A user
+	// copy can win between the ownership check and native replacement.
+	disposition := "changed"
+	defer func() {
+		if result != nil {
+			disposition = "failed"
+		}
+		guard.setDisposition(disposition)
+	}()
 	if board.changeCount() != pending.count {
 		p.pending = nil
 		return nil
@@ -196,6 +403,7 @@ func (p *pasteTransaction) restore(board pasteboard) error {
 		if readErr != nil || !samePasteboardItems(pending.items, actual) {
 			return errors.Join(ErrClipboardRestoreFailed, readErr)
 		}
+		disposition = "restored"
 		return nil
 	}
 	// Keep the original snapshot available if a failed restore took ownership

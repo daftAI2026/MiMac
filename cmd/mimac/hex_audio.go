@@ -130,8 +130,8 @@ func (r *hexAudioRoute) DeliverTranscript(token bridge.SessionToken, text string
 	return r.targets.Deliver(token, text)
 }
 
-func (r *hexAudioRoute) deliverFinalTranscript(token bridge.SessionToken, text string, keep bool) (bool, error) {
-	return r.targets.deliverFinal(token, text, keep)
+func (r *hexAudioRoute) deliverFinalTranscript(token bridge.SessionToken, text string, options directFinalOptions) (bool, error) {
+	return r.targets.deliverFinal(token, text, options)
 }
 
 func (r *hexAudioRoute) Close(ctx context.Context) error {

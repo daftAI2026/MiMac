@@ -28,7 +28,11 @@ func WatchMarkedTextWithStatus(_ context.Context, _ func(string), onStatus func(
 	}
 }
 
-func PrepareDirectCopy() func(string) error { return nil }
+func NewClipboardGuard(allowed, keep func() bool) *ClipboardGuard {
+	return newClipboardGuard(nil, allowed, keep, nil, ErrClipboardUnavailable)
+}
+
+func copyClipboardGuard(*ClipboardGuard, string) error { return ErrClipboardUnavailable }
 
 func defaultNative() native { return unsupportedNative{} }
 

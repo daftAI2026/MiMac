@@ -29,7 +29,8 @@ import (
 // Switching tools or toggling retention cannot reattribute an older result.
 type historyPress struct {
 	token                 bridge.SessionToken
-	copyOnCaptureFailure  func(string) error
+	clipboardGuard        *textoutput.ClipboardGuard
+	finalDiagnostic       textoutput.DeliveryDiagnostic
 	host                  *audioSessionHost
 	revoked               atomic.Bool
 	released              atomic.Bool
@@ -195,12 +196,9 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 	s.desktopPress = press
 	if prefs.CopyDictationToClipboard {
 		s.clipboardPress = press
-		if direct {
-			press.copyOnCaptureFailure = s.clipboardWrite
-			if press.copyOnCaptureFailure == nil {
-				press.copyOnCaptureFailure = textoutput.PrepareDirectCopy()
-			}
-		}
+	}
+	if s.clipboardWrite == nil && (direct || prefs.CopyDictationToClipboard) {
+		press.clipboardGuard = textoutput.NewClipboardGuard(func() bool { return s.desktopAllowed(press) }, func() bool { return s.shouldKeepFinalOnClipboard(press) })
 	}
 	if press.audio || press.text {
 		id, err := dictationhistory.NewID()

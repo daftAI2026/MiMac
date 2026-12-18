@@ -30,8 +30,8 @@ type dictationDeliveryNotice struct {
 // authority even if the new gesture ends before promotion. The original
 // middle session and history epochs remain valid for a queued final.
 func (s *shell) revokeVoiceDesktop() {
-	s.supersedeInterruptedDictation()
-	if p := s.desktopPress; p != nil && !p.revoked.Swap(true) {
+	if p := s.desktopPress; p != nil {
+		p.revoked.Store(true)
 		if s.clipboardPress == p {
 			s.clipboardPress = nil
 		}
@@ -43,6 +43,7 @@ func (s *shell) revokeVoiceDesktop() {
 			s.clearVoiceCaptionState()
 		}
 	}
+	s.supersedeInterruptedDictation()
 }
 
 // Called on the host thread. The native writer repeats this check at the
@@ -171,12 +172,36 @@ func (s *shell) publishClaimedDictationFinal(token bridge.SessionToken, press *h
 	})
 }
 
-func (s *shell) keepFinalOnClipboard(press *historyPress, text string) {
-	if s.shouldKeepFinalOnClipboard(press) {
+// Automatic copies share the press-time pasteboard generation. Explicit
+// menu copies are user actions and do not reuse the automatic grant.
+func (s *shell) keepFinalOnClipboard(press *historyPress, text string) string {
+	if !s.shouldKeepFinalOnClipboard(press) {
+		return "none"
+	}
+	var err error
+	switch {
+	case s.clipboardWrite != nil:
+		err = s.clipboardWrite(text)
+	case press.clipboardGuard != nil:
+		err = press.clipboardGuard.Copy(text)
+	default:
+		err = textoutput.ErrSecureInput
+	}
+	if s.clipboardPress == press {
 		s.clipboardPress = nil
-		if err := s.writeDictationClipboard(text); err != nil {
+	}
+	switch {
+	case err == nil:
+		return "retained"
+	case errors.Is(err, textoutput.ErrClipboardChanged):
+		return "changed"
+	case errors.Is(err, textoutput.ErrSecureInput), errors.Is(err, textoutput.ErrPermissionDenied), errors.Is(err, textoutput.ErrTargetChanged):
+		return "blocked"
+	default:
+		if s.desktopAllowed(press) {
 			s.setHistoryError("听写文字未能复制到剪贴板")
 		}
+		return "failed"
 	}
 }
 
@@ -184,11 +209,17 @@ func (s *shell) shouldKeepFinalOnClipboard(press *historyPress) bool {
 	return press != nil && s.desktopAllowed(press) && s.clipboardPress == press && press.released.Load() && s.preferencesState.value.CopyDictationToClipboard
 }
 
-func (s *shell) finalTranscriptDelivery(deliver func(bridge.SessionToken, string, bool) (bool, error)) func(bridge.SessionToken, string) (bool, error) {
+func (s *shell) finalTranscriptDelivery(deliver func(bridge.SessionToken, string, directFinalOptions) (bool, error)) func(bridge.SessionToken, string) (bool, error) {
 	return func(token bridge.SessionToken, text string) (bool, error) {
-		press := s.clipboardPress
-		keep := s.shouldKeepFinalOnClipboard(press) && press.token == token
-		handled, err := deliver(token, text, keep)
+		press := s.desktopPress
+		var options directFinalOptions
+		if press != nil {
+			if press.token != token || !s.desktopAllowed(press) {
+				return false, context.Canceled
+			}
+			options = directFinalOptions{keep: s.shouldKeepFinalOnClipboard(press), guard: press.clipboardGuard, diagnostic: &press.finalDiagnostic}
+		}
+		handled, err := deliver(token, text, options)
 		if handled && press != nil && s.clipboardPress == press && press.token == token {
 			// The paste transaction already decided whether it still owned
 			// the clipboard. A separate copy could overwrite a newer owner.
@@ -212,13 +243,23 @@ func (s *shell) finishDictationOutputWithTrace(
 	trace func(bridge.SessionToken, dictationOutputTrace),
 ) (dictationDelivery, error) {
 	var recoveryCopy string
+	disposition := "none"
+	menu := false
 	recordTrace := func(result dictationOutputTraceResult, receipt dictation.DeliveryResult, attempted bool) {
 		if trace != nil {
 			diagnostic := textoutput.DeliveryDiagnostics(receipt.Err)
+			if history != nil && attempted {
+				if receipt.Err == nil {
+					diagnostic = history.finalDiagnostic
+				}
+				if history.clipboardGuard != nil && disposition == "none" {
+					disposition = history.clipboardGuard.Disposition()
+				}
+			}
 			trace(token, dictationOutputTrace{
 				result: result, status: receipt.Status, attempted: attempted,
 				clipboardHandled: receipt.ClipboardHandled, errorCode: dictationOutputErrorCode(receipt.Err),
-				diagnostic: diagnostic, recoveryCopy: recoveryCopy,
+				diagnostic: diagnostic, recoveryCopy: recoveryCopy, menuAvailable: menu, clipboardDisposition: disposition,
 			})
 		}
 	}
@@ -278,7 +319,7 @@ func (s *shell) finishDictationOutputWithTrace(
 		return dictationNoDelivery, nil
 	}
 	if deliver == nil {
-		defer s.keepFinalOnClipboard(history, final.text)
+		disposition = s.keepFinalOnClipboard(history, final.text)
 		recordTrace(dictationOutputTraceAvailableToCopy, receipt, false)
 		return dictationNoDelivery, nil
 	}
@@ -297,6 +338,14 @@ func (s *shell) finishDictationOutputWithTrace(
 		recordTrace(dictationOutputTraceFailed, receipt, true)
 		return dictationNoDelivery, nil
 	}
+	if receipt.ClipboardHandled {
+		if s.clipboardPress == history {
+			s.clipboardPress = nil
+		}
+		if history.clipboardGuard != nil {
+			disposition = history.clipboardGuard.Disposition()
+		}
+	}
 	s.outputNeedsPermission = errors.Is(err, textoutput.ErrPermissionDenied)
 	var outcome dictationDelivery
 	switch {
@@ -308,24 +357,22 @@ func (s *shell) finishDictationOutputWithTrace(
 		s.uninsertedDictation = result.Text
 		s.showDictationDeliveryNotice(token, "请核对本次输入结果")
 		outcome = dictationSentUnverified
-	case errors.Is(err, errDirectFocusUnavailable), errors.Is(err, textoutput.ErrNoInsertionTarget), errors.Is(err, textoutput.ErrSecureInput):
+	case errors.Is(err, errDirectFocusUnavailable), errors.Is(err, textoutput.ErrSelectionChanged), errors.Is(err, textoutput.ErrNoInsertionTarget), errors.Is(err, textoutput.ErrSecureInput):
 		s.uninsertedDictation = result.Text
 		message := "本次未写入，可从菜单栏复制"
 		// A failed capture has no paste lease. Honor an opt-in for this
 		// released press only, without replacing any subsequent user copy.
 		if errors.Is(err, errDirectFocusUnavailable) && !receipt.ClipboardHandled && !s.outputNeedsPermission &&
 			!errors.Is(err, textoutput.ErrSecureInput) &&
-			history.token == token && s.shouldKeepFinalOnClipboard(history) && history.copyOnCaptureFailure != nil {
-			s.clipboardPress = nil
-			switch copyErr := history.copyOnCaptureFailure(result.Text); {
-			case copyErr == nil:
+			history.token == token && s.shouldKeepFinalOnClipboard(history) {
+			disposition = s.keepFinalOnClipboard(history, result.Text)
+			recoveryCopy = disposition
+			if disposition == "retained" {
 				recoveryCopy = "copied"
-				message = "本次未写入，已复制到剪贴板"
-			case errors.Is(copyErr, textoutput.ErrClipboardChanged):
-				recoveryCopy = "changed"
-			default:
-				recoveryCopy = "failed"
 			}
+		}
+		if disposition == "retained" {
+			message = "本次未写入，已复制到剪贴板"
 		}
 		s.showDictationDeliveryNotice(token, message)
 		outcome = dictationAvailableToCopy
@@ -336,11 +383,14 @@ func (s *shell) finishDictationOutputWithTrace(
 	default:
 		s.uninsertedDictation = ""
 		outcome = dictationInserted
-		defer s.keepFinalOnClipboard(history, final.text)
+		if !receipt.ClipboardHandled {
+			disposition = s.keepFinalOnClipboard(history, final.text)
+		}
 	}
 	if outcome != dictationInserted && s.clipboardPress == history {
 		s.clipboardPress = nil
 	}
+	menu = outcome != dictationInserted
 	recordTrace(dictationOutputTraceForOutcome(outcome), receipt, true)
 	if outcome == dictationDeliveryFailed {
 		return outcome, err

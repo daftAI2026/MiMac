@@ -105,11 +105,17 @@ func (h *transcriptTargetHandoff) Bind(token bridge.SessionToken) (transcriptTar
 }
 
 func (h *transcriptTargetHandoff) Deliver(token bridge.SessionToken, text string) error {
-	_, err := h.deliverFinal(token, text, false)
+	_, err := h.deliverFinal(token, text, directFinalOptions{})
 	return err
 }
 
-func (h *transcriptTargetHandoff) deliverFinal(token bridge.SessionToken, text string, keep bool) (bool, error) {
+type directFinalOptions struct {
+	keep       bool
+	guard      *textoutput.ClipboardGuard
+	diagnostic *textoutput.DeliveryDiagnostic
+}
+
+func (h *transcriptTargetHandoff) deliverFinal(token bridge.SessionToken, text string, options directFinalOptions) (bool, error) {
 	if h == nil {
 		return false, errors.New("transcript target handoff is unavailable")
 	}
@@ -136,18 +142,15 @@ func (h *transcriptTargetHandoff) deliverFinal(token bridge.SessionToken, text s
 	// Consume before attempting the target write. An uncertain native error
 	// must not permit a late result to write into the next focused field.
 	lease.delivered = true
-	if target, ok := lease.target.(interface {
-		InsertFinal(string, bool) (bool, error)
-	}); ok {
-		handled, err := target.InsertFinal(text, keep)
-		if d, ok := lease.target.(*directTranscript); ok && err == nil {
-			d.mu.Lock()
-			if native, ok := d.destination.(*textoutput.DictationTarget); ok {
-				traceDirectFinalSuccess(token, native.FinalDiagnostic())
-			}
-			d.mu.Unlock()
+	if d, ok := lease.target.(*directTranscript); ok {
+		handled, err := d.insertFinal(text, options)
+		if err == nil && options.diagnostic != nil {
+			traceDirectFinalSuccess(token, *options.diagnostic)
 		}
 		return handled, err
+	}
+	if target, ok := lease.target.(finalDictationTarget); ok {
+		return target.InsertFinal(text, options.keep)
 	}
 	return false, lease.target.Insert(text)
 }
@@ -293,6 +296,10 @@ func (d *directTranscript) Insert(text string) error {
 }
 
 func (d *directTranscript) InsertFinal(text string, keep bool) (bool, error) {
+	return d.insertFinal(text, directFinalOptions{keep: keep})
+}
+
+func (d *directTranscript) insertFinal(text string, options directFinalOptions) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if text == "" {
@@ -308,10 +315,15 @@ func (d *directTranscript) InsertFinal(text string, keep bool) (bool, error) {
 	if d.destination == nil {
 		return false, textoutput.ErrNoInsertionTarget
 	}
-	if target, ok := d.destination.(interface {
-		InsertFinal(string, bool) (bool, error)
-	}); ok {
-		return target.InsertFinal(text, keep)
+	if target, ok := d.destination.(*textoutput.DictationTarget); ok {
+		handled, err := target.InsertFinalWithClipboardGuard(text, options.keep, options.guard)
+		if err == nil && options.diagnostic != nil {
+			*options.diagnostic = target.FinalDiagnostic()
+		}
+		return handled, err
+	}
+	if target, ok := d.destination.(finalDictationTarget); ok {
+		return target.InsertFinal(text, options.keep)
 	}
 	return false, d.destination.Insert(text)
 }

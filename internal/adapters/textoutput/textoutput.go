@@ -65,6 +65,7 @@ type snapshot struct {
 	directFinalReads      int     // bounded AX focus re-reads before any output event
 	directFinalAXCode     int32   // native AX code that triggered the one direct-final re-read
 	captureCheck          DeliveryDiagnostic
+	directGuard           *ClipboardGuard
 	directInput           [2]uint32
 	directFinalDeadline   time.Time // shared final-focus/capture/post AX budget deadline
 	directFinalLive       *snapshot // points to Target.snapshot for in-transaction direct-final rebinding
@@ -211,6 +212,21 @@ func (t *Target) insertFinal(text string, keep bool) (bool, error) {
 }
 
 func (t *Target) insertFinalGuarded(text string, keep bool, allowed func() bool) (bool, error) {
+	return t.insertFinalWithClipboardGuard(text, keep, allowed, nil)
+}
+
+// InsertFinalWithClipboardGuard delivers once and lets the platform adapter
+// retain text only while the guard's live preference and pasteboard lease
+// remain valid.
+func (t *Target) InsertFinalWithClipboardGuard(text string, keep bool, guard *ClipboardGuard) (bool, error) {
+	var allowed func() bool
+	if guard != nil {
+		allowed = guard.allowed
+	}
+	return t.insertFinalWithClipboardGuard(text, keep, allowed, guard)
+}
+
+func (t *Target) insertFinalWithClipboardGuard(text string, keep bool, allowed func() bool, guard *ClipboardGuard) (bool, error) {
 	if t == nil {
 		return false, ErrClosed
 	}
@@ -232,6 +248,7 @@ func (t *Target) insertFinalGuarded(text string, keep bool, allowed func() bool)
 	// Consume the attempt even when validation or the native request fails. A
 	// delayed retry must never write into a later field or repeat partial output.
 	t.submitted = true
+	t.snapshot.directGuard = guard
 	if allowed != nil && !allowed() {
 		return false, ErrTargetChanged
 	}
