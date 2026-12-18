@@ -195,7 +195,7 @@ func (s *shell) keepFinalOnClipboard(press *historyPress, text string) string {
 		return "retained"
 	case errors.Is(err, textoutput.ErrClipboardChanged):
 		return "changed"
-	case errors.Is(err, textoutput.ErrSecureInput), errors.Is(err, textoutput.ErrPermissionDenied), errors.Is(err, textoutput.ErrTargetChanged):
+	case errors.Is(err, textoutput.ErrProtectionUnknown), errors.Is(err, textoutput.ErrSecureInput), errors.Is(err, textoutput.ErrPermissionDenied), errors.Is(err, textoutput.ErrTargetChanged):
 		return "blocked"
 	default:
 		if s.desktopAllowed(press) {
@@ -363,7 +363,7 @@ func (s *shell) finishDictationOutputWithTrace(
 		// A failed capture has no paste lease. Honor an opt-in for this
 		// released press only, without replacing any subsequent user copy.
 		if errors.Is(err, errDirectFocusUnavailable) && !receipt.ClipboardHandled && !s.outputNeedsPermission &&
-			!errors.Is(err, textoutput.ErrSecureInput) &&
+			!errors.Is(err, textoutput.ErrSecureInput) && !errors.Is(err, textoutput.ErrProtectionUnknown) &&
 			history.token == token && s.shouldKeepFinalOnClipboard(history) {
 			disposition = s.keepFinalOnClipboard(history, result.Text)
 			recoveryCopy = disposition

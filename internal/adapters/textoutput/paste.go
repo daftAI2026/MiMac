@@ -160,7 +160,7 @@ func dispositionForClipboardError(err error) string {
 		return "failed"
 	case errors.Is(err, ErrClipboardChanged):
 		return "changed"
-	case errors.Is(err, ErrTargetChanged), errors.Is(err, ErrSecureInput), errors.Is(err, ErrPermissionDenied):
+	case errors.Is(err, ErrTargetChanged), errors.Is(err, ErrSecureInput), errors.Is(err, ErrProtectionUnknown), errors.Is(err, ErrPermissionDenied):
 		return "blocked"
 	default:
 		return "failed"

@@ -39,7 +39,7 @@ func rebuildDirectCapability(api *nativeAPI, old snapshot, fresh uintptr, cause 
 		return snapshot{}, ErrPermissionDenied
 	}
 	if secureEventInputEnabled(api) {
-		return snapshot{}, ErrSecureInput
+		return snapshot{}, rejectDelivery(ErrSecureInput, "", "", "secure_event")
 	}
 	role, err := api.requiredAttribute(old.element, "AXRole")
 	releaseCFReferences(api, role)

@@ -91,6 +91,7 @@ type nativeAPI struct {
 	directInput                 [2]uint32
 	directGuard                 *ClipboardGuard
 	directMetadataEnabled       bool
+	directAXDepth               int
 	directDeadline              time.Time
 	directWriteRemaining        int64
 	directReserveRetry          bool
@@ -149,12 +150,13 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 	if request.directFinal {
 		api = budgetDirectFinalAX(api, request.axTimeout)
 		state.directFinalDeadline = api.directDeadline
+		defer func() { state.directFinalAXDepth = api.directAXDepth }()
 	}
 	if api.isProcessTrusted() == 0 {
 		return snapshot{}, ErrPermissionDenied
 	}
 	if secureEventInputEnabled(api) {
-		return snapshot{}, ErrSecureInput
+		return snapshot{}, rejectDelivery(ErrSecureInput, "", "", "secure_event")
 	}
 
 	frontPID, err := frontmostProcessID()
@@ -452,6 +454,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 	if err != nil {
 		return snapshot{}, err
 	}
+	state.directFinalAXDepth = api.directAXDepth
 	releaseElement = false
 	releaseEditableRoot = false
 	releaseSelection = false
@@ -646,7 +649,7 @@ func confirmDirectFinalAnchor(api *nativeAPI, expected directFinalAnchor, timeou
 		return ErrInvalidTarget
 	}
 	if secureEventInputEnabled(api) {
-		return ErrSecureInput
+		return rejectDelivery(ErrSecureInput, "", "", "secure_event")
 	}
 	frontPID, err := frontmostProcessID()
 	if err != nil {
@@ -771,7 +774,7 @@ func rebindDirectFinalSnapshot(api *nativeAPI, expected snapshot, text string, t
 	}
 	directCaptureCheckStep(api, "secure_input")
 	if secureEventInputEnabled(api) {
-		return snapshot{}, ErrSecureInput
+		return snapshot{}, rejectDelivery(ErrSecureInput, "", "", "secure_event")
 	}
 	anchor := directFinalAnchor{processID: expected.processID, processStart: expected.processStart, window: expected.window}
 	directCaptureCheckStep(api, "anchor")
@@ -945,7 +948,7 @@ func prepareRendererForFrontmostWindow(ctx context.Context, api *nativeAPI, pid 
 		return 0, 0, ErrTargetChanged
 	}
 	if secureEventInputEnabled(api) {
-		return 0, 0, ErrSecureInput
+		return 0, 0, rejectDelivery(ErrSecureInput, "", "", "secure_event")
 	}
 	root := api.createApplication(pid)
 	if root == 0 {
@@ -970,7 +973,7 @@ func prepareRendererForFrontmostWindow(ctx context.Context, api *nativeAPI, pid 
 	}
 	validateOriginalWindow := func() error {
 		if secureEventInputEnabled(api) {
-			return ErrSecureInput
+			return rejectDelivery(ErrSecureInput, "", "", "secure_event")
 		}
 		currentPID, pidErr := frontmostProcessID()
 		if pidErr != nil {
@@ -1324,7 +1327,7 @@ func annotateDirectFinalError(err error, state snapshot, stage, operation, trans
 	}
 	d := DeliveryDiagnostic{Stage: stage, Operation: operation, Role: role, FinalTransport: transport, Step: state.directFinalStep,
 		HasRejection: DictationDeliveryStatus(err) == DeliveryBlockedBeforeSend, Sent: state.directFinalSent, Readback: "none",
-		FocusRefetches: max(inner.FocusRefetches, state.directFinalReads), RefetchAdopted: state.directFinalReads > 0,
+		FocusRefetches: max(inner.FocusRefetches, state.directFinalReads), AXDepth: state.directFinalAXDepth, RefetchAdopted: state.directFinalReads > 0,
 		FirstAXCode: state.directFinalAXCode, LastAXCode: inner.AXCode, RefetchSkip: "none"}
 	d.CaptureCheckStep = state.captureCheck.CaptureCheckStep
 	d.CaptureCheckReject = state.captureCheck.CaptureCheckReject
@@ -1638,10 +1641,11 @@ func (api *nativeAPI) checkProtectedPath(element uintptr, paste bool) error {
 func (api *nativeAPI) validateProtectionPath(element uintptr, paste bool, evidence protectionEvidence) error {
 	defer api.observeDirectMetadata()()
 	if secureEventInputEnabled(api) {
-		return ErrSecureInput
+		return rejectDelivery(ErrSecureInput, "", "", "secure_event")
 	}
 	node := element
 	for depth := 0; depth < 32; depth++ {
+		api.observeAXDepth(depth + 1)
 		protected, err := api.readNodeProtection(node, evidence)
 		if paste && depth > 0 && err == nil && !protected {
 			err = checkPasteAncestor(api, node)
@@ -1652,7 +1656,7 @@ func (api *nativeAPI) validateProtectionPath(element uintptr, paste bool, eviden
 			if parent != 0 && (api.axElementGetTypeID != nil &&
 				api.cfGetTypeID(parent) != api.axElementGetTypeID()) {
 				api.cfRelease(parent)
-				parent, err = 0, ErrSecureInput
+				parent, err = 0, rejectDelivery(ErrProtectionUnknown, "", "", "path_invalid")
 			}
 		}
 		if node != element {
@@ -1669,12 +1673,12 @@ func (api *nativeAPI) validateProtectionPath(element uintptr, paste bool, eviden
 		}
 		if api.cfEqual(parent, element) != 0 {
 			api.cfRelease(parent)
-			return ErrSecureInput
+			return rejectDelivery(ErrProtectionUnknown, "", "", "path_cycle")
 		}
 		node = parent
 	}
 	api.cfRelease(node)
-	return ErrSecureInput
+	return rejectDelivery(ErrProtectionUnknown, "", "", "path_limit")
 }
 
 func (api *nativeAPI) nodeProtection(element uintptr) (bool, error) {
@@ -1692,8 +1696,11 @@ func (api *nativeAPI) readNodeProtection(element uintptr, evidence protectionEvi
 	}
 	if subrole != 0 {
 		defer api.cfRelease(subrole)
-		if api.cfGetTypeID(subrole) != api.cfStringGetTypeID() || api.stringEquals(subrole, "AXSecureTextField") {
-			return true, nil
+		if api.cfGetTypeID(subrole) != api.cfStringGetTypeID() {
+			return false, rejectDelivery(ErrProtectionUnknown, "", "", "protection_invalid")
+		}
+		if api.stringEquals(subrole, "AXSecureTextField") {
+			return true, rejectDelivery(ErrSecureInput, "", "", "secure_field")
 		}
 	}
 	role, err := api.optionalAttribute(element, "AXRole")
@@ -1702,12 +1709,18 @@ func (api *nativeAPI) readNodeProtection(element uintptr, evidence protectionEvi
 	}
 	if role != 0 {
 		defer api.cfRelease(role)
-		if api.cfGetTypeID(role) != api.cfStringGetTypeID() || api.stringEquals(role, "AXSecureTextField") {
-			return true, nil
+		if api.cfGetTypeID(role) != api.cfStringGetTypeID() {
+			return false, rejectDelivery(ErrProtectionUnknown, "", "", "protection_invalid")
+		}
+		if api.stringEquals(role, "AXSecureTextField") {
+			return true, rejectDelivery(ErrSecureInput, "", "", "secure_field")
 		}
 	}
 	protected, known, err := api.boolAttribute(element, "AXContainsProtectedContent")
-	if err != nil || protected || evidence == nil {
+	if protected && err == nil {
+		return true, rejectDelivery(ErrSecureInput, "", "", "protected_content")
+	}
+	if err != nil || evidence == nil {
 		return protected, err
 	}
 	return !evidence(api, element, role, known), nil
@@ -1720,7 +1733,10 @@ func (api *nativeAPI) boolAttribute(element uintptr, name string) (value, known 
 	}
 	defer api.cfRelease(ref)
 	if api.cfGetTypeID(ref) != api.cfBooleanGetTypeID() {
-		return false, false, ErrSecureInput
+		if name == "AXContainsProtectedContent" {
+			return false, false, rejectDelivery(ErrProtectionUnknown, "", "", "protection_invalid")
+		}
+		return false, false, rejectDelivery(ErrInvalidTarget, "", "", "invalid_attribute")
 	}
 	return api.cfBooleanGetValue(ref) != 0, true, nil
 }
@@ -1787,8 +1803,11 @@ func validateEditableElement(api *nativeAPI, element uintptr) error {
 		if err != nil {
 			return err
 		}
-		if !known || protected {
-			return ErrSecureInput
+		if !known {
+			return rejectDelivery(ErrProtectionUnknown, "", "", "protection_missing")
+		}
+		if protected {
+			return rejectDelivery(ErrSecureInput, "", "", "protected_content")
 		}
 	}
 	settable, _, err := api.attributeWritability(element, "AXSelectedText")
@@ -2015,7 +2034,7 @@ func focusedSnapshotElement(api *nativeAPI, expected snapshot, timeout time.Dura
 	}
 	directCaptureCheckStep(api, "secure_input")
 	if secureEventInputEnabled(api) {
-		return 0, ErrSecureInput
+		return 0, rejectDelivery(ErrSecureInput, "", "", "secure_event")
 	}
 	directCaptureCheckStep(api, "foreground")
 	frontPID, err := frontmostProcessID()

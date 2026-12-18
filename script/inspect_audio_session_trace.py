@@ -32,7 +32,9 @@ REJECTION_CODES = {
         "secure_input", "not_editable", "disabled", "unfocused", "missing_selection", "range_changed", "marker_changed",
         "invalid_attribute", "unsupported_role", "target_changed", "permission",
         "no_focus", "lookup_failed", "editable_false", "readonly_true", "setter_unavailable",
-        "expired", "unsupported_text", "clipboard_changed", "unknown",
+        "expired", "unsupported_text", "clipboard_changed", "secure_event", "secure_field",
+        "protected_content", "protection_missing", "protection_invalid", "path_cycle", "path_invalid",
+        "path_limit", "unknown",
     },
 }
 # Keep the three receipt versions emitted by directFinalTraceFields readable.
@@ -52,10 +54,11 @@ CHECK_REJECTIONS = {"identity_unknown", "cross_window", "old_control_live", "sec
                     "timeout", "lookup_failed", "none", "unknown"}
 CHECK_FIELDS = {"capture_check_step", "capture_check_ax_calls", "capture_check_slowest_ms",
                 "refetch_start_remaining_ms", "capture_check_reject"}
+AX_DEPTH_FIELDS = {"ax_depth"}
 OUTPUT_FACTS = {"recovery_copy": {"copied", "changed", "blocked", "failed"},
                 "menu_available": {"0", "1"},
                 "clipboard_disposition": {"none", "retained", "restored", "changed", "blocked", "failed"}}
-DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS | DETAIL_FIELDS | CHECK_FIELDS
+DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS | DETAIL_FIELDS | CHECK_FIELDS | AX_DEPTH_FIELDS
 OPTIONAL_TRACE_FIELDS = OUTPUT_FACTS.keys() | {"end_policy"} | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS | DIAGNOSTIC_FIELDS
 END_POLICIES = {"release_edge", "release_after_drain", "toggle", "audio_only"}
 OUTPUT_TRACE_RESULTS = {
@@ -75,7 +78,7 @@ OUTPUT_DELIVERY_ERRORS = {
     "post_event_permission_denied", "focused_element_changed", "focused_window_changed",
     "selection_changed", "event_creation_failed", "clipboard_changed",
     "clipboard_snapshot_unavailable", "clipboard_unavailable", "native_ax_failed",
-    "native_unavailable", "cancelled", "deadline_exceeded", "delivery_failed",
+    "native_unavailable", "cancelled", "deadline_exceeded", "protection_unknown", "delivery_failed",
 }
 OUTPUT_DELIVERY_STAGES = {"settlement", "delivery"}
 PRESS_EDGE_EVENTS = {"press", "press_during_session", "press_without_session", "press_deferred"}
@@ -197,11 +200,14 @@ def delivery_diagnostics(fields: dict, line_number: int) -> dict:
     codes = REJECTION_CODES if present & REJECTION_CODES.keys() else AX_CODES
     shape = codes.keys() | TRANSPORT_FIELDS
     success = fields.get("event") == "direct_final" and fields.get("result") == "inserted"
+    allowed_shapes = (REJECTION_CODES.keys(), shape, shape | DETAIL_FIELDS, shape | DETAIL_FIELDS | CHECK_FIELDS)
     if ((not success and not OUTPUT_TRACE_FIELDS.issubset(fields))
-            or present not in (REJECTION_CODES.keys(), shape, shape | DETAIL_FIELDS, shape | DETAIL_FIELDS | CHECK_FIELDS)
+            or present - AX_DEPTH_FIELDS not in allowed_shapes
             or any(fields[key] not in values for key, values in codes.items())):
         raise ValueError(f"line {line_number}: invalid output rejection codes")
     result = {key: fields[key] for key in present}
+    if "ax_depth" in present:
+        result["ax_depth"] = metric_integer(fields["ax_depth"], line_number, high=512)
     if present & CHECK_FIELDS:
         if fields["capture_check_step"] not in CHECK_STEPS or fields["capture_check_reject"] not in CHECK_REJECTIONS:
             raise ValueError(f"line {line_number}: invalid capture check")

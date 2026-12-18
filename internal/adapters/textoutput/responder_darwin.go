@@ -102,7 +102,7 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	}
 	directCaptureCheckStep(api, "secure_input")
 	if secureEventInputEnabled(api) {
-		return ErrSecureInput
+		return rejectDelivery(ErrSecureInput, "", "", "secure_event")
 	}
 	directCaptureCheckStep(api, "foreground")
 	pid, err := frontmostProcessID()

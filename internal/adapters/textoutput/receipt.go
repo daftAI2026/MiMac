@@ -2,6 +2,11 @@ package textoutput
 
 import "errors"
 
+// ErrProtectionUnknown reports that the adapter could not establish whether
+// the target or one of its ancestors is protected. It must remain distinct
+// from ordinary secure-input detection.
+var ErrProtectionUnknown = errors.New("textoutput: target protection is unknown")
+
 type DeliveryStatus string
 
 const (
@@ -56,6 +61,7 @@ type DeliveryDiagnostic struct {
 	RefetchAdopted, Sent                 bool
 	Stage, Operation, Role, Reason       string
 	AXCode                               int32
+	AXDepth                              int
 	FocusRefetches                       int
 	FinalTransport                       string
 	HasRejection                         bool
@@ -71,7 +77,7 @@ type deliveryFocusRefetchCount interface {
 
 // Sanitized restricts all diagnostic strings to the adapter's fixed vocabulary.
 func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
-	diagnostic := DeliveryDiagnostic{HasRejection: d.HasRejection, AXCode: d.AXCode}
+	diagnostic := DeliveryDiagnostic{HasRejection: d.HasRejection, AXCode: d.AXCode, AXDepth: min(max(d.AXDepth, 0), 512)}
 	diagnostic.FirstAXCode, diagnostic.LastAXCode = d.FirstAXCode, d.LastAXCode
 	diagnostic.RemainingMS = min(max(d.RemainingMS, 0), 250)
 	diagnostic.RefetchAdopted, diagnostic.Sent = d.RefetchAdopted, d.Sent
@@ -106,7 +112,9 @@ func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 	switch d.Reason {
 	case "secure_input", "not_editable", "editable_false", "readonly_true", "setter_unavailable",
 		"disabled", "unfocused", "missing_selection", "range_changed", "marker_changed", "invalid_attribute", "unsupported_role",
-		"target_changed", "permission", "no_focus", "lookup_failed", "expired", "unsupported_text", "clipboard_changed":
+		"target_changed", "permission", "no_focus", "lookup_failed", "expired", "unsupported_text", "clipboard_changed",
+		"secure_event", "secure_field", "protected_content", "protection_missing", "protection_invalid",
+		"path_cycle", "path_invalid", "path_limit":
 		diagnostic.Reason = d.Reason
 	}
 	diagnostic.FocusRefetches = min(max(0, d.FocusRefetches), 1)

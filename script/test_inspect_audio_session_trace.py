@@ -148,6 +148,36 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid output rejection codes"):
                 parse_trace_line(line + rejected, 1)
 
+    def test_ax_depth_is_optional_bounded_and_keeps_legacy_receipts_readable(self):
+        base = row("2026-11-28T10:00:04Z", session=8, event="dictation_output_delivery",
+                   stage="delivery", result="failed")
+        failure = (" delivery_status=blocked_before_send delivery_attempted=1 clipboard_handled=0"
+                   " delivery_error=protection_unknown rejection_stage=capture rejection_role=editor"
+                   " rejection_reason=protection_missing ax_operation=capture_focus ax_code=-25204"
+                   " focus_refetches=0 final_transport=unknown")
+        legacy = failure.replace("protection_unknown", "secure_input").replace("protection_missing", "secure_input")
+        old = parse_trace_line(base + legacy, 1)["delivery_receipt"]
+        self.assertEqual(old["rejection_reason"], "secure_input")
+        self.assertNotIn("ax_depth", old)
+        new = parse_trace_line(base + failure + " ax_depth=512", 1)["delivery_receipt"]
+        self.assertEqual(new["ax_depth"], 512)
+        for value in ("-1", "513", "private"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_trace_line(base + failure + " ax_depth=" + value, 1)
+
+    def test_new_rejection_reasons_are_allowed_and_private_codes_rejected(self):
+        base = row("2026-11-28T10:00:04Z", session=8, event="dictation_output_delivery",
+                   stage="delivery", result="failed")
+        prefix = (" delivery_status=blocked_before_send delivery_attempted=1 clipboard_handled=0"
+                  " delivery_error=protection_unknown rejection_stage=revalidate rejection_role=editor")
+        reasons = ("secure_event", "secure_field", "protected_content", "protection_missing", "protection_invalid",
+                   "path_cycle", "path_invalid", "path_limit")
+        for reason in reasons:
+            line = base + prefix + " rejection_reason=" + reason
+            self.assertEqual(parse_trace_line(line, 1)["delivery_receipt"]["rejection_reason"], reason)
+        with self.assertRaisesRegex(ValueError, "invalid output rejection codes"):
+            parse_trace_line(base + prefix + " rejection_reason=private_text", 1)
+
     def test_direct_final_reports_expiry_and_post_without_exposing_free_text(self):
         base = row("2026-11-28T10:00:04Z", session=8, event="dictation_output_delivery",
                    stage="delivery", result="failed")

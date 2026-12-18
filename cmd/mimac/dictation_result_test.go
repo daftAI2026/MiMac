@@ -549,6 +549,7 @@ func TestDirectCaptureRecovery(t *testing.T) {
 		{name: "new copy", cause: context.DeadlineExceeded, code: "deadline_exceeded", enabled: true, copyErr: textoutput.ErrClipboardChanged, recovery: "changed"},
 		{name: "unavailable", cause: context.DeadlineExceeded, code: "deadline_exceeded", enabled: true, copyErr: textoutput.ErrClipboardUnavailable, recovery: "failed"},
 		{name: "secure", cause: textoutput.ErrSecureInput, code: "secure_input", enabled: true},
+		{name: "missing protection during drift", cause: errors.Join(textoutput.ErrProtectionUnknown, textoutput.ErrTargetChanged), code: "protection_unknown", enabled: true},
 		{name: "secure during drift", cause: errors.Join(textoutput.ErrSecureInput, textoutput.ErrTargetChanged), code: "secure_input", enabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

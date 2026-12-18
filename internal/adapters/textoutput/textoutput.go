@@ -63,7 +63,8 @@ type snapshot struct {
 	directFinalReason     string  // fixed fallback reason; never includes AX values
 	directFinalRoute      string  // fixed route selected for this direct-final target
 	directFinalReads      int     // bounded AX focus re-reads before any output event
-	directFinalAXCode     int32   // native AX code that triggered the one direct-final re-read
+	directFinalAXDepth    int
+	directFinalAXCode     int32 // native AX code that triggered the one direct-final re-read
 	captureCheck          DeliveryDiagnostic
 	directGuard           *ClipboardGuard
 	directInput           [2]uint32

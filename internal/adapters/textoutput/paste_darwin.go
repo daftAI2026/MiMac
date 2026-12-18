@@ -4,6 +4,7 @@ package textoutput
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"runtime"
@@ -61,7 +62,7 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 			return ErrPostEventPermissionDenied
 		}
 		if secureEventInputEnabled(api) {
-			return ErrSecureInput
+			return rejectDelivery(ErrSecureInput, "", "", "secure_event")
 		}
 		return nil
 	}
@@ -142,7 +143,7 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 			return ErrTargetChanged
 		}
 		if secureEventInputEnabled(api) {
-			return ErrSecureInput
+			return rejectDelivery(ErrSecureInput, "", "", "secure_event")
 		}
 		if !board.owns(finalPasteTransaction.pending.count, finalPasteTransaction.pending.lease) {
 			return ErrClipboardChanged
@@ -270,7 +271,7 @@ func verifyRecoveryCopySafety() error {
 		return ErrPermissionDenied
 	}
 	if secureEventInputEnabled(api) {
-		return ErrSecureInput
+		return rejectDelivery(ErrSecureInput, "", "", "secure_event")
 	}
 	pid, err := frontmostProcessID()
 	if err != nil {
@@ -299,7 +300,7 @@ func safePasteboardRetention(api *nativeAPI, state snapshot, sentToWeb bool) err
 		return ErrPermissionDenied
 	}
 	if secureEventInputEnabled(api) {
-		return ErrSecureInput
+		return rejectDelivery(ErrSecureInput, "", "", "secure_event")
 	}
 	pid, err := frontmostProcessID()
 	if err != nil {
@@ -624,8 +625,12 @@ func classifyDirectElement(api *nativeAPI, element uintptr, stage string, paste 
 	}
 	if err := api.checkProtectedPath(element, paste); err != nil {
 		reason := "lookup_failed"
-		if errors.Is(err, ErrSecureInput) {
+		if specific := DeliveryDiagnostics(err).Reason; specific != "" {
+			reason = specific
+		} else if errors.Is(err, ErrSecureInput) {
 			reason = "secure_input"
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			reason = "expired"
 		}
 		return "", "unknown", rejectDelivery(err, stage, "unknown", reason)
 	}
@@ -748,8 +753,12 @@ func validateDirectFinalMarkerTarget(api *nativeAPI, element uintptr, stage stri
 	}
 	if err := api.secureState(element); err != nil {
 		reason := "lookup_failed"
-		if errors.Is(err, ErrSecureInput) {
+		if specific := DeliveryDiagnostics(err).Reason; specific != "" {
+			reason = specific
+		} else if errors.Is(err, ErrSecureInput) {
 			reason = "secure_input"
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			reason = "expired"
 		}
 		return rejectDelivery(err, stage, "unknown", reason)
 	}
@@ -855,8 +864,12 @@ func validateActiveEditableRoot(api *nativeAPI, focused, expectedRoot uintptr, p
 	}
 	if err := api.secureState(focused); err != nil {
 		reason := "lookup_failed"
-		if errors.Is(err, ErrSecureInput) {
+		if specific := DeliveryDiagnostics(err).Reason; specific != "" {
+			reason = specific
+		} else if errors.Is(err, ErrSecureInput) {
 			reason = "secure_input"
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			reason = "expired"
 		}
 		return rejectDelivery(err, stage, "other", reason)
 	}
@@ -890,8 +903,12 @@ func validateActiveEditableRoot(api *nativeAPI, focused, expectedRoot uintptr, p
 	}
 	if err := api.secureState(expectedRoot); err != nil {
 		reason := "lookup_failed"
-		if errors.Is(err, ErrSecureInput) {
+		if specific := DeliveryDiagnostics(err).Reason; specific != "" {
+			reason = specific
+		} else if errors.Is(err, ErrSecureInput) {
 			reason = "secure_input"
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			reason = "expired"
 		}
 		return rejectDelivery(err, stage, "editor", reason)
 	}

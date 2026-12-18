@@ -207,6 +207,8 @@ func dictationOutputErrorCode(err error) string {
 	switch {
 	case err == nil:
 		return "none"
+	case errors.Is(err, textoutput.ErrProtectionUnknown):
+		return "protection_unknown"
 	case errors.Is(err, textoutput.ErrNoFrontmostApp):
 		return "no_frontmost_app"
 	case errors.Is(err, textoutput.ErrNoFocusedElement):
@@ -335,6 +337,9 @@ func directFinalTraceFields(raw textoutput.DeliveryDiagnostic) string {
 			reject = "none"
 		}
 		fields += fmt.Sprintf(" capture_check_step=%s capture_check_ax_calls=%d capture_check_slowest_ms=%d refetch_start_remaining_ms=%d capture_check_reject=%s", code(d.CaptureCheckStep), d.CaptureCheckAXCalls, d.CaptureCheckSlowestMS, d.CaptureCheckStartRemainingMS, code(reject))
+	}
+	if d.AXDepth > 0 {
+		fields += fmt.Sprintf(" ax_depth=%d", d.AXDepth)
 	}
 	return fields
 }

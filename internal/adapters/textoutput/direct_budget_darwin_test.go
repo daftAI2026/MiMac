@@ -234,6 +234,28 @@ func TestDirectCaptureCheckS9DiagnosticIsFixedAndBounded(t *testing.T) {
 	}
 }
 
+func TestDirectFinalAXDepthIsSanitizedAndAttachedToFailure(t *testing.T) {
+	for _, tc := range []struct {
+		depth int
+		want  int
+	}{{-1, 0}, {0, 0}, {37, 37}, {513, 512}} {
+		if got := (DeliveryDiagnostic{AXDepth: tc.depth}).Sanitized().AXDepth; got != tc.want {
+			t.Errorf("Sanitized AXDepth(%d) = %d, want %d", tc.depth, got, tc.want)
+		}
+	}
+	for _, reason := range []string{"secure_event", "secure_field", "protected_content", "protection_missing",
+		"protection_invalid", "path_cycle", "path_invalid", "path_limit", "secure_input"} {
+		if got := (DeliveryDiagnostic{Reason: reason}).Sanitized().Reason; got != reason {
+			t.Errorf("Sanitized reason %q = %q", reason, got)
+		}
+	}
+	state := snapshot{directFinal: true, directFinalAXDepth: 43}
+	diagnostic := DeliveryDiagnostics(annotateDirectFinalError(ErrProtectionUnknown, state, "capture", "capture_focus", ""))
+	if diagnostic.AXDepth != 43 {
+		t.Fatalf("failure receipt lost observed AX depth: %+v", diagnostic)
+	}
+}
+
 func TestDirectCaptureCheckRetryReceiptCountsInjectedCannotComplete(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls int

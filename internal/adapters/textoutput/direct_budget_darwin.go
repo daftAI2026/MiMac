@@ -153,7 +153,7 @@ func directCaptureCheckRejectFor(err error) string {
 		return ""
 	case errors.Is(err, errDirectInputChanged):
 		return "input_changed"
-	case errors.Is(err, ErrSecureInput):
+	case errors.Is(err, ErrSecureInput), errors.Is(err, ErrProtectionUnknown):
 		return "protected"
 	case errors.Is(err, ErrPermissionDenied), errors.Is(err, ErrPostEventPermissionDenied):
 		return "permission"
@@ -300,12 +300,22 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 	return &api
 }
 
+func (api *nativeAPI) observeAXDepth(depth int) {
+	if api.directMetadataEnabled || !api.directDeadline.IsZero() {
+		api.directAXDepth = min(512, max(api.directAXDepth, depth))
+	}
+}
+
 func (s *snapshot) recordDirectWrite(api *nativeAPI, transport string) {
+	if api != nil {
+		s.directFinalAXDepth = max(s.directFinalAXDepth, api.directAXDepth)
+	}
 	if api != nil && !s.directFinalDeadline.IsZero() && api.directDeadline.IsZero() {
 		s.directFinalSent = true
 		s.directFinalRemaining = api.directWriteRemaining
 	}
 	if live := s.directFinalLive; live != nil {
+		live.directFinalAXDepth = s.directFinalAXDepth
 		live.directFinalRoute = transport
 		live.directFinalRemaining = s.directFinalRemaining
 		live.directFinalSent = s.directFinalSent

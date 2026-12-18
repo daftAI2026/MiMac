@@ -146,6 +146,7 @@ func TestDictationOutputErrorCodesIdentifyDeliveryFailures(t *testing.T) {
 		code string
 	}{
 		{textoutput.ErrPostEventPermissionDenied, "post_event_permission_denied"},
+		{errors.Join(textoutput.ErrProtectionUnknown, textoutput.ErrSecureInput), "protection_unknown"},
 		{errors.Join(textoutput.ErrNoInsertionTarget, textoutput.ErrFocusedElementChanged), "focused_element_changed"},
 		{textoutput.ErrFocusedWindowChanged, "focused_window_changed"},
 		{textoutput.ErrSelectionChanged, "selection_changed"},
@@ -373,15 +374,16 @@ func TestR7TraceExposesSourceGapOnSuccessfulDrain(t *testing.T) {
 }
 
 func TestDirectFinalDiagnosticSharesDeliveryTraceAndRedactsValues(t *testing.T) {
-	for _, reason := range []string{"editable_false", "readonly_true", "setter_unavailable"} {
-		d := textoutput.DeliveryDiagnostic{Stage: "revalidate", Role: "editor", Operation: "read_selection", Reason: reason, AXCode: -25202, FocusRefetches: 1, FinalTransport: "pid_paste", HasRejection: true}
+	for _, reason := range []string{"editable_false", "readonly_true", "setter_unavailable", "secure_event", "secure_field",
+		"protected_content", "protection_missing", "protection_invalid", "path_cycle", "path_invalid", "path_limit"} {
+		d := textoutput.DeliveryDiagnostic{Stage: "revalidate", Role: "editor", Operation: "read_selection", Reason: reason, AXCode: -25202, AXDepth: 12, FocusRefetches: 1, FinalTransport: "pid_paste", HasRejection: true}
 		line := dictationOutputTraceRecord(time.Unix(0, 0), 42, preparedAudioToken(t), dictationOutputTrace{attempted: true, status: dictation.BlockedBeforeSend, diagnostic: d})
-		if !strings.Contains(line, "rejection_stage=revalidate rejection_role=editor rejection_reason="+reason+" ax_operation=read_selection ax_code=-25202 focus_refetches=1 final_transport=pid_paste") {
+		if !strings.Contains(line, "rejection_stage=revalidate rejection_role=editor rejection_reason="+reason+" ax_operation=read_selection ax_code=-25202 focus_refetches=1 final_transport=pid_paste") || !strings.Contains(line, "ax_depth=12") {
 			t.Fatal(line)
 		}
 	}
 	d := textoutput.DeliveryDiagnostic{Stage: "private", Role: "private", Operation: "private", Reason: "private", FocusRefetches: 25, FinalTransport: "private", HasRejection: true}
-	if line := directFinalTraceFields(d); strings.Contains(line, "private") || !strings.Contains(line, "focus_refetches=1") {
+	if line := directFinalTraceFields(d); strings.Contains(line, "private") || strings.Contains(line, "ax_depth=") || !strings.Contains(line, "focus_refetches=1") {
 		t.Fatal(line)
 	}
 }

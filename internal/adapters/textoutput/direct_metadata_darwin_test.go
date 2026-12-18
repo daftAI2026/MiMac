@@ -34,7 +34,7 @@ func checkDirectMetadataDeepContainer(t *testing.T) {
 		return v
 	}
 	role := str("AXGroup")
-	nodes := make([]uintptr, 33)
+	nodes := make([]uintptr, 65)
 	for i := range nodes {
 		nodes[i] = str(strconv.Itoa(i))
 	}
@@ -86,7 +86,7 @@ func checkDirectMetadataDeepContainer(t *testing.T) {
 	}
 	// Each independent target gets its own preflight. Capability capture and
 	// its revalidation below still share one deadline.
-	for _, depth = range []int{1, 6, 12, 20, 30} {
+	for _, depth = range []int{1, 6, 12, 20, 30, 31, 32} {
 		api := budgetDirectFinalAX(&base, 250*time.Millisecond)
 		calls, setups = 0, 0
 		_, class, err := classifyDirectElement(api, nodes[0], "revalidate", true)
@@ -140,7 +140,7 @@ func checkDirectMetadataDeepContainer(t *testing.T) {
 		}
 	}
 	calls, depth, denial = 0, 33, ""
-	if _, _, err := classifyDirectElement(api, nodes[0], "revalidate", true); !errors.Is(err, ErrSecureInput) || calls != 32 {
+	if _, _, err := classifyDirectElement(api, nodes[0], "revalidate", true); !errors.Is(err, ErrProtectionUnknown) || DeliveryDiagnostics(err).Reason != "path_limit" || calls != 32 {
 		t.Fatal(err, calls)
 	}
 }
