@@ -93,7 +93,8 @@ func (m *directMetadata) attribute(api *nativeAPI, element uintptr, index int) (
 	return api.cfRetain(value), nil
 }
 
-func (api *nativeAPI) optionalAttribute(element uintptr, name string) (uintptr, error) {
+func (api *nativeAPI) optionalAttribute(element uintptr, name string) (value uintptr, err error) {
+	defer func() { err = directNodeError(element, err) }()
 	if api.metadata != nil {
 		if index := slices.Index(directNodeNames[:], name); index >= 0 {
 			return api.metadata.attribute(api, element, index)

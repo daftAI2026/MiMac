@@ -249,6 +249,14 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 			// decision. Do not query a potentially discarded leaf again.
 			defer api.observeDirectMetadata()()
 			var probeErr error
+			// Acquire the existing root reference before the leaf can disappear.
+			// It remains part of this first read and shares its reserved timeout.
+			if state.directFinalRoot == 0 {
+				state.directFinalRoot, probeErr = directFinalEditableRootReference(api, element, elementPID, request.axTimeout)
+				if probeErr != nil {
+					return probeErr
+				}
+			}
 			directCapabilityProbe, probeErr = captureDirectCapability(api, &state)
 			if probeErr != nil {
 				return probeErr
@@ -261,7 +269,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 			return nil
 		}
 		if err := firstDirectRead(api, &state, probe); err != nil {
-			if err := retryDirectFinalCaptureOperation(api, &state, &element, err, probe); err != nil {
+			if err := retryDirectFinalRead(api, &state, &element, err, probe, confirmDirectFinalAnchor); err != nil {
 				return snapshot{}, err
 			}
 		}
@@ -305,26 +313,6 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 		}
 		if err != nil {
 			return snapshot{}, err
-		}
-	}
-	if request.directFinal {
-		if state.directFinalRoot == 0 && state.editableRoot == 0 {
-			state.directFinalRoot, err = directFinalEditableRootReference(api, element, elementPID, request.axTimeout)
-			if err != nil {
-				root := uintptr(0)
-				err = retryDirectFinalCaptureOperation(api, &state, &element, err, func() error {
-					root, err = directFinalEditableRootReference(api, element, elementPID, request.axTimeout)
-					return err
-				})
-				if err == nil {
-					state.directFinalRoot = root
-				} else if root != 0 {
-					api.cfRelease(root)
-				}
-			}
-			if err != nil {
-				return snapshot{}, err
-			}
 		}
 	}
 	if !state.focusOnly && !state.pasteText {
@@ -483,11 +471,13 @@ func (e *directFinalFocusReadError) Unwrap() error               { return e.caus
 func (e *directFinalFocusReadError) DeliveryFocusRefetches() int { return e.refetches }
 func (e *directFinalFocusReadError) DeliveryAXCode() int32       { return e.axCode }
 
-// Retry one capture read only after a transient AX failure and only when the
-// application root still reports the exact same focused element. Capture has
-// not yet frozen selection identity at this point, so a sibling leaf in the
-// same window or editor root is not sufficient proof.
+// Generic reads can only retry on the original field. Only the initial
+// capability read supplies a verifier for a destroyed leaf.
 func retryDirectFinalCaptureOperation(api *nativeAPI, state *snapshot, element *uintptr, cause error, operation func() error) error {
+	return retryDirectFinalRead(api, state, element, cause, operation, nil)
+}
+
+func retryDirectFinalRead(api *nativeAPI, state *snapshot, element *uintptr, cause error, operation func() error, confirm confirmCaptureAnchor) error {
 	if cause == nil || operation == nil || state == nil || element == nil || !state.directFinal || state.directFinalReads >= 1 ||
 		!IsTransientFocusError(cause) {
 		return cause
@@ -497,6 +487,12 @@ func retryDirectFinalCaptureOperation(api *nativeAPI, state *snapshot, element *
 		return cause
 	}
 	triggerCode := trigger.code
+	if confirm != nil && triggerCode == axErrorInvalidUIElement {
+		var failed *invalidDirectNode
+		if !errors.As(cause, &failed) || failed.element != *element {
+			return cause
+		}
+	}
 	if err := checkDirectFinalBudget(api); err != nil {
 		return &directFinalFocusReadError{cause: err, axCode: triggerCode}
 	}
@@ -518,6 +514,18 @@ func retryDirectFinalCaptureOperation(api *nativeAPI, state *snapshot, element *
 			api.cfRelease(fresh)
 		}
 	}()
+	if confirm != nil && triggerCode == axErrorInvalidUIElement {
+		if pid != state.processID || api.cfEqual(fresh, *element) != 0 {
+			return &directFinalFocusReadError{cause: ErrFocusedElementChanged, refetches: 1, axCode: triggerCode}
+		}
+		candidate, err := rebuildDirectCapability(api, *state, fresh, cause, confirm)
+		if err != nil {
+			return &directFinalFocusReadError{cause: err, refetches: 1, axCode: triggerCode}
+		}
+		api.cfRelease(*element)
+		*element, *state, keep = fresh, candidate, true
+		return nil
+	}
 	if pid != state.processID || api.cfEqual(fresh, *element) == 0 {
 		return &directFinalFocusReadError{cause: ErrFocusedElementChanged, refetches: 1, axCode: triggerCode}
 	}
@@ -1775,7 +1783,7 @@ func (api *nativeAPI) attributeWritability(element uintptr, name string) (settab
 	case axErrorAttrUnsupported, axErrorNoValue:
 		return false, false, nil
 	default:
-		return false, false, nativeAXError("check "+name+" writability", code)
+		return false, false, directNodeError(element, nativeAXError("check "+name+" writability", code))
 	}
 }
 
