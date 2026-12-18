@@ -76,11 +76,12 @@ flowchart TD
     resetAnimated --> material
     target["未来：可靠目标思考反馈；当前未知保持false"] -.-> thinkEdge
 
-    dots --> captionPref{"点阵字幕已开启，且存在有效 Core 会话？"}
+    dots --> captionPref{"本句供应商支持字幕、偏好开启且本按未撤销？"}
     captionPref -->|Apple / Hex / OpenAI 兼容| providerPartial["音频会话获准时绑定 token，首帧前即可接收草稿"]
     captionPref -->|外部音频路由的普通听写| markedWatch["DictationRelay：按本次 token 观察当前可编辑字段的组字与焦点"]
     markedWatch -->|新预编辑文字| imeDraft["当前会话的临时字幕"]
     markedWatch -->|焦点离开或标记区清空| clearCaption["立即清空字幕"]
+    captionPref -->|不支持| dotOnly["仅收窄点阵，收尾不首开字幕"]
     providerPartial --> caption["屏幕内侧的非激活字幕窗：顶部点阵下方、底部点阵上方"]
     imeDraft --> caption
     captionPref -->|已接管输入上下文| slotDraft["接收槽确认段与预编辑优先"]
@@ -101,9 +102,12 @@ flowchart TD
     clearCaption --> caption
     caption --> releaseCaption["外部输入法松键清草稿、点阵退场，定稿结算不重开字幕；直连同 token 定稿更新字幕"]
     directResult["Apple / Hex / OpenAI 兼容转写整句"] --> ownedResult["Dispatcher 接收唯一 final，分发字幕、可选历史和当前目标"]
-    ownedResult --> releaseCaption
+    ownedResult -->|当前 token 且有桌面资格| previewGate{"模型决定型工具已实际显示同句预览，或工具直接支持？"}
+    previewGate -->|是| releaseCaption
+    previewGate -->|否| dotOnly
+    releaseCaption --> exitGuard["新按压取消旧淡出，按退出代次检查回调"]
     markedWatch -.->|豆包 / 微信普通听写| imeOwnsText["当前由输入法提交；宿主只将可核实的编辑回执交给本句"]
-    ownedResult --> copy{"本按已松开，开启保留剪贴板且仍为最新一次？"}
+    ownedResult --> copy{"本按已松开、未撤销、启用保留，且安全输入、代次和租约复核通过？"}
     imeOwnsText -.->|可核实的本句编辑回执| copy
     copy -->|是且尚未复制| clipboard["最终文字留在剪贴板；正常落字和历史分别处理"]
     imeOwnsText -->|松键后的编辑回执和转写兜底继续结算| verifiedHistory

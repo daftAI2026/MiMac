@@ -6,7 +6,7 @@ flowchart LR
     delivery["4 · DeliverySink<br/>归属、目标与交付权限<br/>自有定稿走 Layer 4：AX 优先，安全目标单次粘贴"]
     admission["自动备用转写总开关<br/>关闭或退出取消排队和在途任务"]
     fallback["备选识别插件<br/>选定并授权的云端供应商，或 Apple 本机"]
-    lateCopy["菜单栏复制此前未送达的听写<br/>旧结果归原记录"]
+    lateCopy["旧结果只回填原历史行<br/>核对 token、记录 ID 和留存代次"]
     hud["非激活字幕<br/>确认正文和当前草稿"]
     history["听写记录<br/>本次供应商或模型、识别来源和原文<br/>按偏好保留音频"]
     copy["可复制本次听写"]
@@ -28,7 +28,7 @@ flowchart LR
     fallback -.->|投递前再核实原框已提交| existing
     admission -->|同轮完整 16 kHz PCM| fallback
     fallback -->|完整转写，按确认前缀对齐并记录来源| middle
-    fallback -->|新一按已开始| lateCopy
+    fallback -->|已接纳新按压或延后按压| lateCopy
     lateCopy -->|按原令牌归档| history
     fallback -->|接收槽交付归属未知| copy
     fallback -->|接收端停读且备用未成稿| retry
@@ -40,9 +40,11 @@ flowchart LR
     manual -->|共享录后识别入口| recognize["本机独占运行时 · 已装语言 · 批量或 Seed 流式"]
     recognize -->|非空结果，写回前复核任务和原稿版本| history
     recognize -->|失败、取消或记录变化| keep["原稿不变，不投递"]
-    middle -->|只读投影| hud
+    middle -->|核对 token、宿主、路由和本按撤销位| current{"仍有桌面操作资格？"}
+    current -->|无| lateCopy
+    current -->|有且允许实时字幕| hud
     middle -->|唯一终稿| history
-    middle -->|完整接收槽定稿或其他可证归属| delivery
+    current -->|有且定稿归属可证| delivery
     delivery -->|保护输入或目标不可写| copy
-    delivery --> receipt["同一会话的投递尝试与结果写入固定字段日志"]
+    delivery --> receipt["分别记录菜单可取、剪贴板处置与实际发送"]
     delivery -->|文字由外部输入法写入| observer

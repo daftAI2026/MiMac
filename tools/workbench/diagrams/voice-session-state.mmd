@@ -2,6 +2,11 @@ flowchart TD
     idle["Idle"] -->|合法物理按下| admission["admission：configured、route 可用、无冲突且无活动会话"]
     admission -->|通过：冻结 binding 与 session token| preparing["Preparing"]
     admission -->|选定输入法的路由正在准备，或上一按已松开且仍在排空| pending["保留当前实体按压与选定动作"]
+    pending -.-> revoke["接纳时单向撤销上一按的桌面操作<br/>延后按压提前松键也不恢复"]
+    preparing -.-> revoke
+    revoke -->|已发| cleanupLease["只按原租约和代次收尾"]
+    revoke -->|终态已排队| archive["按原 token 结算并核对记录与留存代次"]
+    archive --> store
     pending -->|上一句排空时音源发生可恢复故障| rebuild["保留同一按压，待上一句释放后重建原路由"]
     rebuild -->|重建期间松键或目标失效| withdraw
     rebuild -->|原路由重新就绪| pending
@@ -29,6 +34,9 @@ flowchart TD
     keepSource -->|物理松开并收到完整尾段| retained["保留一份中断录音，结束会话"]
     draining -->|源正常到达 EOF，且收尾确认接收端停读并返回错误或有音频未接收| retained
     retained --> idle
+    draining -.-> timing["同一 ATVV 会话的首末包、停止时间与同步序号"]
+    timing -->|输入法解码时长相对持键与包跨度均短至少一秒且至少 10%| fragment["保留全部样本并标记片段"]
+    fragment --> store
     observers -.->|输入法音频路由| editor["跟踪本按的起始字段、当前焦点和可核实文本基线"]
     retained -.-> settle["松键与源 EOF 后核对本按提交"]
     finish -.-> settle

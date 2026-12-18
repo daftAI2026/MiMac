@@ -11,12 +11,16 @@ flowchart TD
     final --> capture["直连定稿锁定前台 PID、启动时间和窗口<br/>验证 AXFrontmost，读取当前焦点与选区"]
     capture -->|未取得目标| captureReceipt["保留目标捕获失败的类型，供共享结算反馈"]
     captureReceipt --> pending
-    captureReceipt -->|直连焦点丢失或超期且启用保留| recoverCopy["仅本轮已松键且剪贴板代次未变时复制一次<br/>不补发按键，单独记录复制结果"]
+    captureReceipt -->|直连焦点丢失或超期且启用保留| recoverCopy["仅未撤销、已松键、保护明确安全且剪贴板代次未变时复制一次<br/>不补发按键，单独记录复制结果"]
     capture --> tokenLease
     capture -.->|尚未发送，瞬态 AX 错误| refetch["首次能力和响应者读取为重取预留时间<br/>窗口已锁定且 250 ms 总预算有余时重取一次<br/>沿用原进程、启动时间、窗口、键鼠计数与租约"]
     refetch -->|不满足| pending
-    refetch -->|通过| tokenLease
-    tokenLease -->|finishAudioPress 核对 token 仍在当前 draining 会话| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
+    refetch -->|同一控件复核通过| tokenLease
+    refetch -->|首读能力时旧控件失效| rebuild{"已证明同一可编辑根，旧字段确实失效？"}
+    rebuild -->|无法证明| pending
+    rebuild -->|原身份、窗口和输入不变| fresh["从头读取保护和角色能力，核对已有选区与标记<br/>只允许 PID 粘贴"]
+    fresh --> responder
+    tokenLease -->|排空中的本按仍有桌面资格| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
     deliver -->|原生路由可用| insert["复核字段与选区；一次原生写入"]
     deliver -->|标记范围可读、无 AX 文本替换且可用完整事件| unicode
     deliver -->|直连定稿且 AX 无可用写入，焦点符合编辑角色或容器策略| payload{"可用粘贴负载？"}
@@ -24,13 +28,13 @@ flowchart TD
     payload -->|仅直连 PID 粘贴| responder["捕获末尾、借板前和发键前分别核对当前响应者<br/>发送前同一编辑器缺失选区可再读一次<br/>明确换框、选区冲突或安全检查失败即停"]
     responder -.-> metadata["单次复核按节点批读角色、保护及父级等元数据<br/>下次复核重新读取，窗口和选区独立确认"]
     responder -->|借板前通过| paste["串行借用可完整还原的剪贴板；写入纯文本和租约"]
-    paste -->|借用前无法保存原剪贴板| unicode["同一可写字段可用一次完整 Unicode 事件；原剪贴板保持原所有者"]
+    paste -->|借用前无法保存原剪贴板| unicode["仅原可写字段且未锁定粘贴时可用完整 Unicode 事件，原剪贴板保持原所有者"]
     unicode -->|直连事件准备失败且尚未发键| responder
     unicode -->|缺少编辑证据、无可用传输或守卫失效| pending
     unicode -->|已发；复核实际出字| receipt
     paste -->|复核当前响应者安全、Post Event 与租约| post["向同一 PID 发送一次 Cmd+V"]
-    post -->|直连启用保留，仍持有租约| keepCopy["保留本次文字，不另写剪贴板"]
-    paste -->|直连选区冲突且启用保留，仍持有租约| keepCopy
+    post -->|保留已开启、资格与保护复核通过、无新复制且租约有效| keepCopy["保留本次文字，不另写剪贴板"]
+    paste -->|选区冲突时同样核验保留条件| keepCopy
     keepCopy --> receipt
     post -->|有界等待后需要还原| restore["按同代次与租约还原；逐项校验原字节，用户新复制优先"]
     restore -->|后继已排队且仍持有租约| paste
@@ -38,7 +42,7 @@ flowchart TD
     paste -->|发送前失败且需要还原| restore
     restore --> receipt["写前阻断 / 已发未确认 / 确认落字 / 还原失败"]
     receipt --> cleanup
-    receipt --> deliveryTrace["记录步骤、首末 AX 码、预算、重取与发送、读回状态<br/>仅写前阻断记录拒绝原因"]
+    receipt --> deliveryTrace["记录复核子步骤、调用次数、最慢耗时、重取余量及拒因<br/>菜单、剪贴板、发送、读回分别记账<br/>仅写前阻断记录拒绝原因"]
     receipt -->|写前阻断或已发未确认| deliveryNotice["本次短时提示取回或核对；复制、新句、取消、成功时清除"]
     deliver -->|无可写目标| pending["菜单栏保留一句，用户可主动复制"]
     insert -->|写前目标已变| pending
@@ -50,12 +54,14 @@ flowchart TD
     tokenLease -->|会话关闭| release["先撤销写入权，序列化关闭与投递"]
     release -->|释放失败| cleanupOnly["保留原目标供清理重试，不能再次写入"]
     tokenLease -->|重复确认| previousReceipt["保留首次回执及后续按键的提示"]
-    final -->|旧 token 迟到| oldHistory["只结算原 token 的记录；不写入新按键目标"]
+    final -->|旧 token 迟到| oldHistory["只更新原 token、记录 ID 和留存代次对应的历史行"]
     audio -->|桌面输入法自己处理组字| ime["输入法向其文本客户端提交；MiMac 无 provider final"]
     ime -.->|经该编辑器支持| marked["只读标记范围，供本次点阵字幕"]
     ime --> commitObserver["观察本轮进程、窗口、字段和 UTF-16 选区"]
     commitObserver -.->|同字段、选区、值与输入计数连续| gap["允许恢复暂时的 AX 空档"]
     gap --> observedEditor
+    commitObserver -.->|首次不可读或旧控件确已失效| reanchor["起点进程启动身份、窗口、输入计数均匹配<br/>无旧提交且松键前两次基线相同"]
+    reanchor -->|松键后精确 UTF-16 增量，仅作只读正证据| observedEditor
     commitObserver -.->|存在无法归因的编辑变化| editBaseline["更新后续组字基线；无归因的改动不能作为无提交证据"]
     editBaseline -.-> observedEditor
     commitObserver --> observedEditor["原锚点标记或排空期无输入冲突的精确替换；回读最终改写"]

@@ -136,6 +136,10 @@ python3 script/inspect_audio_session_trace.py --trace "$DATA/audio-session.log" 
 
 输入法观察回执的 `first_block`、首个 AX 错误对应的 `ax_block`、`last_block` 可来自不同阶段。`ax_invalidated` 只计已复核失效的字段。普通观察路径重新取得稳定编辑器时，核对 `ax_reanchored`、松键后光标处新增原文及实际落字次数。切窗、用户编辑、基线不明时不得用观察空档授权补写。
 
+直连写入按同一令牌对照 `menu_available`、`clipboard_disposition` 和 `sent`。`clipboard_handled` 仅表示适配器接管处置。核对关闭保留、保护不明、按下后用户另行复制、借板后选区改变和已发送未确认。用户的新复制应在临时借板后原样恢复。捕获失败时单列 `recovery_copy`。重取限一次，核对 `capture_check_step`、`capture_check_ax_calls`、`capture_check_slowest_ms`、`refetch_start_remaining_ms` 与 `capture_check_reject`，确认未重置 250 ms 总预算。
+
+旧句完成回调排队时接纳下一次有效按压，再立即松开。旧句可按原记录和留存代次回填历史，不得更新当前菜单、提示或字幕，也不得再借板或投递。已发送的事件只核对租约收尾。无效按键和被忽略的本地按压不撤销旧句。
+
 快速连按时另验首按已忙、上次收尾后转空闲、持续忙、等待中松键及目标换进程。核对原连接是否保留、是否误触发快捷键、设备和输出是否各自只释放一次。实验中转开启时，在同一会话核对 `panel_open_ms`、`armed_to_shortcut_ms`、`first_marked_from_shortcut_ms` 和 `first_insert_from_shortcut_ms`。接收槽就绪、原厂首次组字和实际定稿分开计，缺少的回调记为未知。核对原框和新框的新增文字，另记本机备用结果。检查首帧时将创建通知、分类、焦点核对、首次写入和回读与逐帧画面对齐。`notice_to_set_us=-1` 表示没有可配对的通知和写入。
 
 摘要只读取该日志的固定字段，不打开音频或听写正文。旧记录的八字段格式继续可读；冻结基线增加的第九字段 `end_policy` 只接受 `release_edge`、`release_after_drain`、`toggle`、`audio_only`。普通 `press` 和 `press_promoted` 中非零 session 才表示实际接纳。`press_deferred` 的 session 只引用旧会话；后续 `press_promoted`（兼容旧 `press`）才分配新 session。`press_deferred_released` 或 `press_deferred_cancelled` 表示未接纳；没有 promotion 或最终释放/取消记录则保持 `unknown`。因此临近到达的旧句 `prepared`/`drained`/`failed` 不会归给 pending press。生命周期回执按 PID、generation 和实际接纳的 session 精确关联。`failure_count` 是失败 press 数，不是错误日志行数。可选 `--voice-report PATH` 用既有 `inspect_voice_report.py` 单独摘要本地 I/O 计数；报告没有 PID，因此会明确保持未关联，不按可重复的 session 编号合并。退出码 1 表示有失败、未知终态或未匹配生命周期事件，2 表示输入无效。
