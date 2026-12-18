@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
+	"mimac.local/mimac/internal/dictationhistory"
 	"mimac.local/mimac/internal/testutil"
 )
 
@@ -190,6 +192,95 @@ func TestLiveAudioRecoveryRearmsAfterSessionAndBoundsNextFailure(t *testing.T) {
 	if s.liveAudio.connection != recovered || s.liveAudio.retiring || factoryCalls.Load() != 2 {
 		t.Fatalf("persistent failure looped after one recovery: same=%t retiring=%t factories=%d",
 			s.liveAudio.connection == recovered, s.liveAudio.retiring, factoryCalls.Load())
+	}
+}
+
+func TestPreGatePCMFailureStoresUnavailableHistoryAndRearmsRecovery(t *testing.T) {
+	s, queue := liveHostFixture(t, nil)
+	s.historyJobs = newHistoryJobQueue()
+	s.preferencesState.value.KeepDictationText = true
+	s.preferencesState.value.KeepDictationAudio = false
+	source, sink := newHostPCMSource(), newHostPCMSink()
+	receiverFault := errors.New("synthetic receiver preparation failure")
+	failReceiver := make(chan struct{})
+	route := newLiveAudioConnectionTestRoute()
+	route.resources = audiosession.Resources{
+		Source: source, Sink: sink, SampleRate: 16000,
+		WaitReceiver: func(ctx context.Context) error {
+			select {
+			case <-failReceiver:
+				return receiverFault
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+	replacement := newLiveAudioConnectionTestRoute()
+	var calls atomic.Int32
+	s.liveAudio.factory = func(context.Context, uint64, string) (liveAudioRoute, error) {
+		if calls.Add(1) == 1 {
+			return route, nil
+		}
+		return replacement, nil
+	}
+	s.refreshLiveAudio()
+	connection := s.liveAudio.connection
+	waitLiveAudioDone(t, connection)
+	runHostTask(t, queue)
+	s.liveAudio.recoveryAttempted = true
+	// Keep the real per-press history policy without watching a native editor.
+	var history *historyPress
+	s.audioSession.historyPolicy = func(token bridge.SessionToken) *historyPress {
+		history = s.beginHistoryPressWithObserver(token, func(context.Context, func() bool, func(string), func(string), func(bool)) {})
+		return history
+	}
+	device, err := bridge.NewDevice("live-host", 1)
+	testutil.NoError(t, err)
+	press, err := bridge.NewPressToken(device, "voice", 1)
+	testutil.NoError(t, err)
+	binding, err := bridge.NewBinding(bridge.PolicyAfterDrain, "RightCommand")
+	testutil.NoError(t, err)
+	testutil.NoError(t, s.coordinator.attachOutput(&routedEffectsKeySink{}))
+	testutil.NoError(t, s.coordinator.step(bridge.Configure(binding)))
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceBegan(press)))
+	waitHostSignal(t, source.reading)
+	source.samples <- []int16{31, -32, 33}
+	// The second read starts only after the first block has been counted and staged.
+	waitHostSignal(t, source.reading)
+	if !s.liveAudio.recoveryAttempted || history == nil || history.id == "" {
+		t.Fatal("expected a tracked press with recovery still spent before receiver failure")
+	}
+	close(failReceiver)
+	pumpLiveHost(t, queue, func() bool { return !s.coordinator.core.Snapshot().HasSession })
+	waitHostSignal(t, sink.closed)
+	if !strings.Contains(s.report.AudioError, receiverFault.Error()) || len(sink.writes) != 0 {
+		t.Fatalf("pre-gate failure = %q, sink writes = %d", s.report.AudioError, len(sink.writes))
+	}
+	if s.liveAudio.recoveryAttempted || s.liveAudio.connection != connection {
+		t.Fatal("matching pre-gate failure did not rearm recovery on the current connection")
+	}
+	if got := historyJobCountForTest(s.historyJobs); got != 1 {
+		t.Fatalf("history jobs = %d, want one", got)
+	}
+	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+	testutil.NoError(t, err)
+	runHistoryJobForTest(t, s.historyJobs, store)
+	record, err := store.Get(history.id)
+	testutil.NoError(t, err)
+	if record.TranscriptState != dictationhistory.TranscriptUnavailable || record.Transcript != "" || record.HasAudio() {
+		t.Fatalf("unexpected history for failed press: %+v", record)
+	}
+
+	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
+	failTestRouteSource(route, errors.New("source failed after release"))
+	pumpLiveHost(t, queue, func() bool { return s.liveAudio.connection != connection && calls.Load() == 2 })
+	recovered := s.liveAudio.connection
+	waitLiveAudioDone(t, recovered)
+	persistent := errors.New("replacement source still failed")
+	failTestRouteSource(replacement, persistent)
+	pumpLiveHost(t, queue, func() bool { return s.report.AudioError == persistent.Error() })
+	if !s.liveAudio.recoveryAttempted || s.liveAudio.retiring || s.liveAudio.connection != recovered || calls.Load() != 2 {
+		t.Fatal("pre-gate PCM permitted more than one automatic rebuild")
 	}
 }
 
