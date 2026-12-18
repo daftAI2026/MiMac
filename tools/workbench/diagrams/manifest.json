@@ -172,7 +172,8 @@
       "cmd/mimac/dictation_result_test.go",
       "cmd/mimac/dictation_history_test.go",
       "cmd/mimac/dictation_end_to_end_test.go",
-      "cmd/mimac/CLAUDE.md"
+      "cmd/mimac/CLAUDE.md",
+      "cmd/mimac/interrupted_dictation_test.go"
     ]
   },
   {
