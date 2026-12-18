@@ -136,6 +136,7 @@ type dictationOutputTrace struct {
 	status           dictation.DeliveryStatus
 	attempted        bool
 	clipboardHandled bool
+	recoveryCopy     string
 	errorCode        string
 	diagnostic       textoutput.DeliveryDiagnostic
 }
@@ -283,6 +284,10 @@ func dictationOutputTraceRecord(at time.Time, pid int, token bridge.SessionToken
 	}
 	line = fmt.Sprintf("%s delivery_status=%s delivery_attempted=%d clipboard_handled=%d delivery_error=%s", line,
 		dictationOutputDeliveryStatusCode(receipt.status), boolNumber(receipt.attempted), boolNumber(receipt.clipboardHandled), errorCode)
+	switch receipt.recoveryCopy {
+	case "copied", "changed", "failed":
+		line += " recovery_copy=" + receipt.recoveryCopy
+	}
 	d := receipt.diagnostic
 	if receipt.status != dictation.BlockedBeforeSend && d.HasRejection {
 		d.HasRejection, d.Reason = false, ""

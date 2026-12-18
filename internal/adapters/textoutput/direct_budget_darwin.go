@@ -53,6 +53,14 @@ func checkDirectFinalBudget(api *nativeAPI) error {
 	return nil
 }
 
+// Only the first, retryable validation reserves time. The retry itself and
+// the write can use the remaining original deadline.
+func firstDirectRead(api *nativeAPI, state *snapshot, read func() error) error {
+	api.directReserveRetry = state.directFinalReads == 0
+	defer func() { api.directReserveRetry = false }()
+	return read()
+}
+
 // Scope the timeout to this direct-final preflight. AX messaging timeouts are
 // per reference. A new application root or an ancestor must not start a fresh
 // waiting period. The shared API and other delivery policies stay untouched.
@@ -66,8 +74,13 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 			if remaining <= 0 {
 				return axBudgetExpired
 			}
-			if api.directFocusLimit > 0 {
-				remaining = min(remaining, api.directFocusLimit)
+			// Recompute the reserve for every node. A slow ancestor can
+			// otherwise consume the entire lease before the sole refetch.
+			if api.directReserveRetry {
+				remaining /= 2
+				if remaining <= 0 {
+					return axBudgetExpired
+				}
 			}
 			seconds = min(seconds, float32(remaining.Seconds()))
 		}

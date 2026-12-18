@@ -66,6 +66,9 @@ func TestPasteTransaction(t *testing.T) {
 		{name: "keep transcript", keep: true, wantLog: []string{"check", "snapshot", "write", "check", "post", "wait"}},
 		{name: "user copy during wait", userCopy: true, wantLog: []string{"check", "snapshot", "write", "check", "post", "wait"}},
 		{name: "user copy with keep", keep: true, userCopy: true, wantLog: []string{"check", "snapshot", "write", "check", "post", "wait"}},
+		{name: "selection moved with retention", keep: true, focusError: ErrSelectionChanged, wantErr: ErrSelectionChanged, wantLog: []string{"check", "snapshot", "write", "check"}},
+		{name: "selection moved without retention", focusError: ErrSelectionChanged, wantErr: ErrSelectionChanged, wantLog: []string{"check", "snapshot", "write", "check", "write", "snapshot"}},
+		{name: "secure input with retention", keep: true, focusError: ErrSecureInput, wantErr: ErrSecureInput, wantLog: []string{"check", "snapshot", "write", "check", "write", "snapshot"}},
 		{name: "focus moved after write", keep: true, focusError: ErrTargetChanged, wantErr: ErrTargetChanged, wantLog: []string{"check", "snapshot", "write", "check", "write", "snapshot"}},
 		{name: "permission denied before snapshot", initialErr: ErrPostEventPermissionDenied, wantErr: ErrPostEventPermissionDenied, wantLog: []string{"check"}},
 		{name: "password before snapshot", initialErr: ErrSecureInput, wantErr: ErrSecureInput, wantLog: []string{"check"}},
@@ -126,7 +129,7 @@ func TestPasteTransaction(t *testing.T) {
 				if !reflect.DeepEqual(board.items, external) {
 					t.Fatalf("external copy overwritten: %v", board.items)
 				}
-			} else if tc.keep && tc.wantErr == nil {
+			} else if tc.keep && (tc.wantErr == nil || tc.wantErr == ErrSelectionChanged) {
 				if string(board.items[0][0].data) != "听写" {
 					t.Fatalf("transcript missing: %v", board.items)
 				}
@@ -346,5 +349,43 @@ func TestPasteTransactionVerifiesActualRestoredBytes(t *testing.T) {
 	pass := func() error { return nil }
 	if err := tx.run(board, "synthetic", false, pass, pass); !errors.Is(err, ErrClipboardRestoreFailed) {
 		t.Fatal("corrupted restore passed without an error")
+	}
+}
+
+func TestDirectCopyProtectsNewGenerationAndPendingLease(t *testing.T) {
+	board := &pasteBoardFixture{count: 23}
+	var tx pasteTransaction
+	if err := tx.copyIfUnchanged(board, 23, "final"); err != nil || len(board.items) != 1 || len(board.items[0]) != 1 || string(board.items[0][0].data) != "final" {
+		t.Fatal(err)
+	}
+	if err := tx.copyIfUnchanged(board, 23, "late"); !errors.Is(err, ErrClipboardChanged) {
+		t.Fatal(err)
+	}
+	tx.pending = &pasteRestore{count: 24, lease: "active"}
+	if err := tx.copyIfUnchanged(board, 24, "next"); !errors.Is(err, ErrClipboardChanged) {
+		t.Fatal(err)
+	}
+	if board.count != 24 || tx.pending == nil || !slices.Equal(board.log, []string{"snapshot", "write"}) {
+		t.Fatal("replaced newer copy or pending lease")
+	}
+}
+
+type partialCopyBoard struct{ pasteBoardFixture }
+
+func (b *partialCopyBoard) replace(expected int, items []pasteboardItem) (int, error) {
+	if expected == 1 {
+		b.count++
+		b.items = nil
+		return b.count, ErrClipboardUnavailable
+	}
+	return b.pasteBoardFixture.replace(expected, items)
+}
+
+func TestDirectCopyRestoresPartialWrite(t *testing.T) {
+	original := []pasteboardItem{{{kind: "original", data: []byte("original")}}}
+	board := &partialCopyBoard{pasteBoardFixture{count: 1, items: original}}
+	var tx pasteTransaction
+	if err := tx.copyIfUnchanged(board, 1, "new"); !errors.Is(err, ErrClipboardUnavailable) || tx.pending != nil || !samePasteboardItems(board.items, original) {
+		t.Fatalf("copy failed to restore original: %v", err)
 	}
 }

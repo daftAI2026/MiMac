@@ -172,13 +172,14 @@ func (s *shell) finishDictationOutputWithTrace(
 	deliver func(bridge.SessionToken, string) (bool, error),
 	trace func(bridge.SessionToken, dictationOutputTrace),
 ) (dictationDelivery, error) {
+	var recoveryCopy string
 	recordTrace := func(result dictationOutputTraceResult, receipt dictation.DeliveryResult, attempted bool) {
 		if trace != nil {
 			diagnostic := textoutput.DeliveryDiagnostics(receipt.Err)
 			trace(token, dictationOutputTrace{
 				result: result, status: receipt.Status, attempted: attempted,
 				clipboardHandled: receipt.ClipboardHandled, errorCode: dictationOutputErrorCode(receipt.Err),
-				diagnostic: diagnostic,
+				diagnostic: diagnostic, recoveryCopy: recoveryCopy,
 			})
 		}
 	}
@@ -259,9 +260,26 @@ func (s *shell) finishDictationOutputWithTrace(
 		s.uninsertedDictation = result.Text
 		s.showDictationDeliveryNotice(token, "请核对本次输入结果")
 		outcome = dictationSentUnverified
-	case errors.Is(err, textoutput.ErrNoInsertionTarget), errors.Is(err, textoutput.ErrSecureInput):
+	case errors.Is(err, errDirectFocusUnavailable), errors.Is(err, textoutput.ErrNoInsertionTarget), errors.Is(err, textoutput.ErrSecureInput):
 		s.uninsertedDictation = result.Text
-		s.showDictationDeliveryNotice(token, "本次未写入，可从菜单栏复制")
+		message := "本次未写入，可从菜单栏复制"
+		// A failed capture has no paste lease. Honor an opt-in for this
+		// released press only, without replacing any subsequent user copy.
+		if errors.Is(err, errDirectFocusUnavailable) && !receipt.ClipboardHandled && !s.outputNeedsPermission &&
+			!errors.Is(err, textoutput.ErrSecureInput) &&
+			history.token == token && s.shouldKeepFinalOnClipboard(history) && history.copyOnCaptureFailure != nil {
+			s.clipboardPress = nil
+			switch copyErr := history.copyOnCaptureFailure(result.Text); {
+			case copyErr == nil:
+				recoveryCopy = "copied"
+				message = "本次未写入，已复制到剪贴板"
+			case errors.Is(copyErr, textoutput.ErrClipboardChanged):
+				recoveryCopy = "changed"
+			default:
+				recoveryCopy = "failed"
+			}
+		}
+		s.showDictationDeliveryNotice(token, message)
 		outcome = dictationAvailableToCopy
 	case err != nil:
 		s.uninsertedDictation = result.Text

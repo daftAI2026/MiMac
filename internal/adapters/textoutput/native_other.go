@@ -28,6 +28,8 @@ func WatchMarkedTextWithStatus(_ context.Context, _ func(string), onStatus func(
 	}
 }
 
+func PrepareDirectCopy() func(string) error { return nil }
+
 func defaultNative() native { return unsupportedNative{} }
 
 func hasAccessibilityAccess() bool       { return false }

@@ -26,7 +26,7 @@ const chromiumWeakPasteReadWindow = 600 * time.Millisecond
 
 var finalPasteTransaction = pasteTransaction{wait: func() { time.Sleep(pasteReadWindow) }}
 
-func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func() bool) (clipboardHandled bool, err error) {
+func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed func() bool) (clipboardHandled bool, err error) {
 	transport := directFinalTransport(state)
 	state.directFinalStep = "prepare"
 	var api *nativeAPI
@@ -113,7 +113,7 @@ func (systemNative) paste(state snapshot, text string, _ bool, pasteAllowed func
 	if state.directFinal && transport == "pid_paste" && rendererSwitchForProcess(state.processID) != "" {
 		wait = func() { time.Sleep(chromiumWeakPasteReadWindow) }
 	}
-	err = finalPasteTransaction.runWithReadWait(board, text, false, func() error {
+	err = finalPasteTransaction.runWithReadWait(board, text, state.directFinal && keep, func() error {
 		if state.directFinal && state.directFinalStep == "borrow" {
 			state.directFinalStep = "before_post"
 		}
@@ -227,6 +227,27 @@ func pasteReadback(api *nativeAPI, state snapshot) (relayDocument, bool) {
 }
 
 type nativePasteboard objc.ID
+
+// PrepareDirectCopy samples only the pasteboard generation on the host
+// thread. A direct press that never obtained an insertion target may use
+// the returned function on that thread if retention is still enabled.
+func PrepareDirectCopy() func(string) error {
+	if _, err := loadNativeAPI(); err != nil {
+		return nil
+	}
+	board := nativePasteboard(objc.ID(objc.GetClass("NSPasteboard")).Send(objc.RegisterName("generalPasteboard")))
+	if board == 0 {
+		return nil
+	}
+	count := board.changeCount()
+	return func(text string) error {
+		current := nativePasteboard(objc.ID(objc.GetClass("NSPasteboard")).Send(objc.RegisterName("generalPasteboard")))
+		if current == 0 {
+			return ErrClipboardUnavailable
+		}
+		return finalPasteTransaction.copyIfUnchanged(current, count, text)
+	}
+}
 
 func (b nativePasteboard) changeCount() int {
 	return objc.Send[int](objc.ID(b), objc.RegisterName("changeCount"))

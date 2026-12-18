@@ -412,3 +412,64 @@ func TestPasteAXReadbackRequiresAChangeAtTheSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectPasteFrozenSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		gaps           int
+		offset, length int64
+		other, retried bool
+		reads          int
+		reason         string
+	}{
+		{name: "fresh AX object", offset: 3, reads: 1},
+		{name: "missing once", gaps: 1, offset: 3, reads: 2},
+		{name: "missing twice", gaps: 2, reads: 2, reason: "missing_selection"},
+		{name: "different field", gaps: 1, other: true, reads: 1, reason: "missing_selection"},
+		{name: "refetch already used", gaps: 1, retried: true, reads: 1, reason: "missing_selection"},
+		{name: "caret moved", offset: 4, reads: 1, reason: "range_changed"},
+		{name: "new highlight", offset: 3, length: 1, reads: 1, reason: "range_changed"},
+		{name: "moved after gap", gaps: 1, offset: 2, reads: 2, reason: "range_changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMarkedMockAX("")
+			field := m.newField(t, 0)
+			before := m.alloc(markedMockObject{kind: "axvalue", rangeValue: nativeRange{location: 3}})
+			defer m.release(before)
+			state := snapshot{element: field.element, selection: before, directFinal: true, directFinalStep: "before_post", directFinalRole: "editor"}
+			if tc.retried {
+				state.directFinalReads = 1
+			}
+			element := field.element
+			if tc.other {
+				element = m.alloc(markedMockObject{kind: "element", pid: m.pid, key: "different"})
+				defer m.release(element)
+			}
+			reads := 0
+			m.selectedRange = nativeRange{location: tc.offset, length: tc.length}
+			m.api.copyAttributeValue = func(e, a uintptr, v *uintptr) int32 {
+				reads++
+				if e != element || m.objects[a].text != "AXSelectedTextRange" {
+					t.Fatal("unexpected lookup")
+				}
+				if reads <= tc.gaps {
+					return axErrorNoValue
+				}
+				return m.copyAttributeValue(e, a, v)
+			}
+			var got uintptr
+			err := firstDirectRead(m.api, &state, func() error {
+				var readErr error
+				got, readErr = pasteSelection(m.api, state, element)
+				return readErr
+			})
+			if got != 0 {
+				defer m.release(got)
+			}
+			if reads != tc.reads || (got == 0) != (tc.reason != "") || (err != nil) != (tc.reason != "") ||
+				(err != nil && !errors.Is(err, ErrSelectionChanged)) || DeliveryDiagnostics(err).Reason != tc.reason {
+				t.Fatalf("reads=%d selection=%v err=%v diagnostic=%+v", reads, got, err, DeliveryDiagnostics(err))
+			}
+		})
+	}
+}

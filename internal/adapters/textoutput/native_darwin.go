@@ -91,7 +91,7 @@ type nativeAPI struct {
 	directMetadataEnabled       bool
 	directDeadline              time.Time
 	directWriteRemaining        int64
-	directFocusLimit            time.Duration
+	directReserveRetry          bool
 	bundleID                    func(int32) (string, bool)
 
 	// Framework handles must outlive every registered function pointer.
@@ -210,7 +210,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 		state.processStart, state.window = anchor.processStart, anchor.window
 		anchor.window = 0 // The snapshot now owns the retained window.
 	}
-	directCapabilityProbe := false
+	var directCapabilityProbe, staticText, unknownRole bool
 	releaseElement := true
 	releaseEditableRoot := true
 	defer func() {
@@ -245,11 +245,22 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 		}
 	} else if request.directFinal {
 		probe := func() error {
+			// Resolve routing flags from the same metadata as the capability
+			// decision. Do not query a potentially discarded leaf again.
+			defer api.observeDirectMetadata()()
 			var probeErr error
 			directCapabilityProbe, probeErr = captureDirectCapability(api, &state)
-			return probeErr
+			if probeErr != nil {
+				return probeErr
+			}
+			staticText = state.pasteText && axRoleIs(api, element, "AXStaticText")
+			unknownRole = axRoleIs(api, element, "AXUnknown")
+			if state.directFinalRole == "" {
+				state.directFinalRole = directFinalRoleClass(api, element)
+			}
+			return nil
 		}
-		if err := probe(); err != nil {
+		if err := firstDirectRead(api, &state, probe); err != nil {
 			if err := retryDirectFinalCaptureOperation(api, &state, &element, err, probe); err != nil {
 				return snapshot{}, err
 			}
@@ -278,7 +289,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 			}
 		}
 	}
-	if request.directFinal && state.pasteText && axRoleIs(api, element, "AXStaticText") {
+	if staticText {
 		state.editableRoot, err = captureActiveEditableRoot(api, element, elementPID, state.window, request.axTimeout)
 		if err != nil {
 			capturedRoot := uintptr(0)
@@ -297,12 +308,6 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 		}
 	}
 	if request.directFinal {
-		if state.directFinalRole == "" {
-			state.directFinalRole = directFinalRoleClass(api, element)
-			if state.editableRoot != 0 {
-				state.directFinalRole = "editor"
-			}
-		}
 		if state.directFinalRoot == 0 && state.editableRoot == 0 {
 			state.directFinalRoot, err = directFinalEditableRootReference(api, element, elementPID, request.axTimeout)
 			if err != nil {
@@ -356,7 +361,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 			state.pasteText = true
 		}
 	}
-	if request.directFinal && axRoleIs(api, element, "AXUnknown") {
+	if unknownRole {
 		if state.marker != 0 {
 			api.cfRelease(state.marker)
 			state.marker = 0
@@ -484,7 +489,7 @@ func (e *directFinalFocusReadError) DeliveryAXCode() int32       { return e.axCo
 // same window or editor root is not sufficient proof.
 func retryDirectFinalCaptureOperation(api *nativeAPI, state *snapshot, element *uintptr, cause error, operation func() error) error {
 	if cause == nil || operation == nil || state == nil || element == nil || !state.directFinal || state.directFinalReads >= 1 ||
-		!directFinalRefetchableAXError(cause) {
+		!IsTransientFocusError(cause) {
 		return cause
 	}
 	var trigger *axCallError
@@ -516,7 +521,12 @@ func retryDirectFinalCaptureOperation(api *nativeAPI, state *snapshot, element *
 	if pid != state.processID || api.cfEqual(fresh, *element) == 0 {
 		return &directFinalFocusReadError{cause: ErrFocusedElementChanged, refetches: 1, axCode: triggerCode}
 	}
+	// This observation starts after the identity check. The retried
+	// capability probe can share the fresh protection walk, never the
+	// failed one. Release it before confirming the foreground anchor.
+	end := api.observeDirectMetadata()
 	if err := api.secureState(fresh); err != nil {
+		end()
 		return &directFinalFocusReadError{cause: err, refetches: 1, axCode: triggerCode}
 	}
 	old := *element
@@ -526,7 +536,9 @@ func retryDirectFinalCaptureOperation(api *nativeAPI, state *snapshot, element *
 	if old != 0 {
 		api.cfRelease(old)
 	}
-	if err := operation(); err != nil {
+	err = operation()
+	end()
+	if err != nil {
 		return &directFinalFocusReadError{cause: err, refetches: 1, axCode: triggerCode}
 	}
 	if err := confirmDirectFinalAnchor(api, anchor, remaining); err != nil {
@@ -654,12 +666,12 @@ func focusedDirectFinalElement(api *nativeAPI, pid int32, timeout time.Duration)
 	timeout = min(timeout, time.Until(api.directDeadline))
 	// Reserve part of the original lease for a single CannotComplete retry.
 	// The bridge reapplies timeouts per attribute, including the app root.
-	api.directFocusLimit = timeout / 2
+	api.directReserveRetry = true
 	return focusedDirectFinalElementWith(timeout, func(remaining time.Duration) (uintptr, int32, error) {
 		if err := checkDirectFinalBudget(api); err != nil {
 			return 0, 0, err
 		}
-		defer func() { api.directFocusLimit = 0 }()
+		defer func() { api.directReserveRetry = false }()
 		return focusedElementWithTimeout(api, pid, remaining)
 	})
 }
@@ -712,7 +724,7 @@ func directFinalConfirmOrRefetch(api *nativeAPI, state *snapshot, text string) e
 // Call only from checks that cannot have changed the document. A fresh
 // snapshot consumes the sole retry even if a later preflight fails.
 func directFinalRecoverBeforeSend(api *nativeAPI, state *snapshot, text string, err error) error {
-	if err == nil || !state.directFinal || state.directFinalReads >= 1 || (!directFinalRefetchableAXError(err) && !errors.Is(err, errDirectFinalRebindRequired)) {
+	if err == nil || !state.directFinal || state.directFinalReads >= 1 || (!IsTransientFocusError(err) && !errors.Is(err, errDirectFinalRebindRequired)) {
 		return err
 	}
 	if budgetErr := checkDirectFinalBudget(api); budgetErr != nil {

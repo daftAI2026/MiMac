@@ -11,8 +11,9 @@ flowchart TD
     final --> capture["直连定稿锁定前台 PID、启动时间和窗口<br/>验证 AXFrontmost，读取当前焦点与选区"]
     capture -->|未取得目标| captureReceipt["保留目标捕获失败的类型，供共享结算反馈"]
     captureReceipt --> pending
+    captureReceipt -->|直连焦点丢失或超期且启用保留| recoverCopy["仅本轮已松键且剪贴板代次未变时复制一次<br/>不补发按键，单独记录复制结果"]
     capture --> tokenLease
-    capture -.->|尚未发送，瞬态 AX 错误| refetch["仅在窗口已锁定且 250 ms 总预算有余时重读一次<br/>沿用原进程、启动时间、窗口、键鼠计数与租约"]
+    capture -.->|尚未发送，瞬态 AX 错误| refetch["首次能力和响应者读取为重取预留时间<br/>窗口已锁定且 250 ms 总预算有余时重取一次<br/>沿用原进程、启动时间、窗口、键鼠计数与租约"]
     refetch -->|不满足| pending
     refetch -->|通过| tokenLease
     tokenLease -->|finishAudioPress 核对 token 仍在当前 draining 会话| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
@@ -20,7 +21,7 @@ flowchart TD
     deliver -->|标记范围可读、无 AX 文本替换且可用完整事件| unicode
     deliver -->|直连定稿且 AX 无可用写入，焦点符合编辑角色或容器策略| payload{"可用粘贴负载？"}
     payload -->|弱目标及终端含控制符或换行| pending
-    payload -->|仅直连 PID 粘贴| responder["捕获末尾、借板前和发键前分别核对当前响应者<br/>同窗弱包装可变，明确换框、选区冲突或安全检查失败即停"]
+    payload -->|仅直连 PID 粘贴| responder["捕获末尾、借板前和发键前分别核对当前响应者<br/>发送前同一编辑器缺失选区可再读一次<br/>明确换框、选区冲突或安全检查失败即停"]
     responder -.-> metadata["单次复核按节点批读角色、保护及父级等元数据<br/>下次复核重新读取，窗口和选区独立确认"]
     responder -->|借板前通过| paste["串行借用可完整还原的剪贴板；写入纯文本和租约"]
     paste -->|借用前无法保存原剪贴板| unicode["同一可写字段可用一次完整 Unicode 事件；原剪贴板保持原所有者"]
@@ -28,10 +29,13 @@ flowchart TD
     unicode -->|缺少编辑证据、无可用传输或守卫失效| pending
     unicode -->|已发；复核实际出字| receipt
     paste -->|复核当前响应者安全、Post Event 与租约| post["向同一 PID 发送一次 Cmd+V"]
-    post -->|有界等待| restore["按同代次与租约还原；逐项校验原字节，用户新复制优先"]
+    post -->|直连启用保留，仍持有租约| keepCopy["保留本次文字，不另写剪贴板"]
+    paste -->|直连选区冲突且启用保留，仍持有租约| keepCopy
+    keepCopy --> receipt
+    post -->|有界等待后需要还原| restore["按同代次与租约还原；逐项校验原字节，用户新复制优先"]
     restore -->|后继已排队且仍持有租约| paste
     paste -->|发送前未通过复核| pending
-    paste -->|发送前失败且仍持有租约| restore
+    paste -->|发送前失败且需要还原| restore
     restore --> receipt["写前阻断 / 已发未确认 / 确认落字 / 还原失败"]
     receipt --> cleanup
     receipt --> deliveryTrace["记录步骤、首末 AX 码、预算、重取与发送、读回状态<br/>仅写前阻断记录拒绝原因"]

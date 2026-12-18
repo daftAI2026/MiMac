@@ -29,6 +29,7 @@ import (
 // Switching tools or toggling retention cannot reattribute an older result.
 type historyPress struct {
 	token                 bridge.SessionToken
+	copyOnCaptureFailure  func(string) error
 	released              atomic.Bool
 	awaitingCommit        atomic.Bool
 	relay                 dictationRelayObserver
@@ -187,6 +188,12 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 		textEpoch: s.historyTextEpoch, audioEpoch: s.historyAudioEpoch}
 	if prefs.CopyDictationToClipboard {
 		s.clipboardPress = press
+		if direct {
+			press.copyOnCaptureFailure = s.clipboardWrite
+			if press.copyOnCaptureFailure == nil {
+				press.copyOnCaptureFailure = textoutput.PrepareDirectCopy()
+			}
+		}
 	}
 	if press.audio || press.text {
 		id, err := dictationhistory.NewID()

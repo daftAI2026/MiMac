@@ -13,6 +13,10 @@ import (
 	"mimac.local/mimac/internal/bridge"
 )
 
+// The final was valid but no output transaction could start. Keep the
+// concrete cause alongside this distinction for the delivery trace.
+var errDirectFocusUnavailable = errors.New("direct final focus unavailable")
+
 // Direct recognizers return text to MiMac. Prepare accessibility while the user
 // speaks, then resolve the actual insertion point when the final result arrives.
 type directTranscript struct {
@@ -272,6 +276,11 @@ func bindFinalTranscriptTarget(target transcriptTarget, text string) {
 	}
 	d.destination, d.captureErr = capture()
 	if d.captureErr != nil {
+		if errors.Is(d.captureErr, textoutput.ErrTargetChanged) || errors.Is(d.captureErr, context.DeadlineExceeded) ||
+			errors.Is(d.captureErr, textoutput.ErrNoFocusedElement) || errors.Is(d.captureErr, textoutput.ErrNoFrontmostApp) ||
+			textoutput.IsTransientFocusError(d.captureErr) {
+			d.captureErr = errors.Join(errDirectFocusUnavailable, d.captureErr)
+		}
 		d.captureErr = errors.Join(d.captureErr, releaseTranscriptTarget(&d.destination))
 	} else if d.destination == nil {
 		d.captureErr = textoutput.ErrNoInsertionTarget

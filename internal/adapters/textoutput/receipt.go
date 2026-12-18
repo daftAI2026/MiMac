@@ -98,7 +98,7 @@ func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 	}
 	switch d.Reason {
 	case "secure_input", "not_editable", "editable_false", "readonly_true", "setter_unavailable",
-		"disabled", "unfocused", "missing_selection", "invalid_attribute", "unsupported_role",
+		"disabled", "unfocused", "missing_selection", "range_changed", "marker_changed", "invalid_attribute", "unsupported_role",
 		"target_changed", "permission", "no_focus", "lookup_failed", "expired", "unsupported_text", "clipboard_changed":
 		diagnostic.Reason = d.Reason
 	}
@@ -179,7 +179,9 @@ type axCallError struct {
 func (e *axCallError) Error() string { return e.cause.Error() }
 func (e *axCallError) Unwrap() error { return e.cause }
 
-func directFinalRefetchableAXError(err error) bool {
+// IsTransientFocusError reports an invalid AX reference or an incomplete
+// AX read. Only the adapter can decide if a pre-send refetch is still safe.
+func IsTransientFocusError(err error) bool {
 	var ax *axCallError
 	if !errors.As(err, &ax) {
 		return false

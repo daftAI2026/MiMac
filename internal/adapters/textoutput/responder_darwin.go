@@ -42,11 +42,14 @@ func confirmPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	if err := checkDirectFinalBudget(api); err != nil {
 		return err
 	}
-	return retryPasteResponder(api, state, text, checkPasteResponder(api, state, text))
+	err := firstDirectRead(api, state, func() error {
+		return checkPasteResponder(api, state, text)
+	})
+	return retryPasteResponder(api, state, text, err)
 }
 
 func retryPasteResponder(api *nativeAPI, state *snapshot, text string, err error) error {
-	if !directFinalRefetchableAXError(err) || state.directFinalReads != 0 {
+	if !IsTransientFocusError(err) || state.directFinalReads != 0 {
 		return err
 	}
 	code := DeliveryDiagnostics(err).AXCode
@@ -160,12 +163,9 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 			}
 		}
 	}
-	fresh.selection, err = selectedRangeIfAvailable(api, selectionElement, true)
+	fresh.selection, err = pasteSelection(api, *state, selectionElement)
 	if err != nil {
 		return err
-	}
-	if state.selection != 0 && (fresh.selection == 0 || api.cfEqual(fresh.selection, state.selection) == 0) {
-		return ErrSelectionChanged
 	}
 	if state.marker != 0 {
 		marker, err := api.requiredAttribute(fresh.element, "AXSelectedTextMarkerRange")
@@ -175,7 +175,7 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		same := api.cfEqual(marker, state.marker) != 0
 		api.cfRelease(marker)
 		if !same {
-			return ErrSelectionChanged
+			return rejectDelivery(ErrSelectionChanged, "", fresh.directFinalRole, "marker_changed")
 		}
 	}
 	if state.requireEmptyField {
@@ -201,6 +201,36 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		*state.directFinalLive = fresh
 	}
 	return nil
+}
+
+// A missing AX range on the same concrete editor can be a temporary gap.
+// Read that attribute once more without waiting or adopting another caret.
+// A reported change, an opaque responder or a changed editor is conclusive.
+func pasteSelection(api *nativeAPI, state snapshot, element uintptr) (uintptr, error) {
+	current, err := selectedRangeIfAvailable(api, element, true)
+	if err != nil || state.selection == 0 {
+		return current, err
+	}
+	if current == 0 && state.directFinalStep == "before_post" && api.directReserveRetry &&
+		state.pasteEditor() != 0 && api.cfEqual(state.pasteEditor(), element) != 0 {
+		if err := checkDirectFinalBudget(api); err != nil {
+			return 0, err
+		}
+		current, err = selectedRangeIfAvailable(api, element, true)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if current == 0 {
+		return 0, rejectDelivery(ErrSelectionChanged, "", state.directFinalRole, "missing_selection")
+	}
+	before, beforeOK := readNativeRange(api, state.selection)
+	after, afterOK := readNativeRange(api, current)
+	if !beforeOK || !afterOK || before.location < 0 || before.length < 0 || before != after {
+		api.cfRelease(current)
+		return 0, rejectDelivery(ErrSelectionChanged, "", state.directFinalRole, "range_changed")
+	}
+	return current, nil
 }
 
 func checkResponderWindow(api *nativeAPI, element, window uintptr) error {

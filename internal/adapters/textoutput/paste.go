@@ -52,6 +52,28 @@ type pasteTransaction struct {
 	wait    func()
 }
 
+func (p *pasteTransaction) copyIfUnchanged(board pasteboard, expected int, text string) error {
+	if err := validateText(text); err != nil {
+		return err
+	}
+	if !p.mu.TryLock() {
+		return ErrClipboardUnavailable
+	}
+	defer p.mu.Unlock()
+	if p.pending != nil || board.changeCount() != expected {
+		return ErrClipboardChanged
+	}
+	before, original, err := p.borrow(board)
+	if err != nil {
+		return err
+	}
+	if before != expected {
+		return ErrClipboardChanged
+	}
+	_, err = p.replace(board, before, original, []pasteboardItem{{{kind: pasteTextType, data: []byte(text)}}})
+	return err
+}
+
 func (p *pasteTransaction) run(board pasteboard, text string, keep bool, check func() error, post func() error) error {
 	return p.runWithReadWait(board, text, keep, check, post, p.wait)
 }
@@ -78,15 +100,19 @@ func (p *pasteTransaction) runWithReadWait(board pasteboard, text string, keep b
 		{kind: pasteConcealedType},
 		{kind: pasteLeaseType, data: []byte(lease)},
 	}}
-	owned, err := board.replace(before, payload)
+	owned, err := p.replace(board, before, original, payload)
 	if err != nil {
-		if owned != before && !errors.Is(err, ErrClipboardChanged) {
-			p.pending = &pasteRestore{count: owned, items: original}
-		}
-		return errors.Join(err, p.restore(board))
+		return err
 	}
 	p.pending = &pasteRestore{count: owned, lease: lease, items: original}
 	if err := check(); err != nil {
+		// A selection conflict blocks the key pair. With explicit retention
+		// the payload already on our lease is the user's requested copy.
+		// Never issue a second write or reclaim another owner's clipboard.
+		if keep && errors.Is(err, ErrSelectionChanged) && board.owns(owned, lease) {
+			p.pending = nil
+			return err
+		}
 		return errors.Join(err, p.restore(board))
 	}
 	if !board.owns(owned, lease) {
@@ -107,6 +133,19 @@ func (p *pasteTransaction) runWithReadWait(board pasteboard, text string, keep b
 		return nil
 	}
 	return p.restore(board)
+}
+
+// A native replacement can fail after clearing the board. Both explicit
+// retention and temporary pastes must restore that partial acquisition.
+func (p *pasteTransaction) replace(board pasteboard, before int, original, payload []pasteboardItem) (int, error) {
+	owned, err := board.replace(before, payload)
+	if err != nil {
+		if owned != before && !errors.Is(err, ErrClipboardChanged) {
+			p.pending = &pasteRestore{count: owned, items: original}
+		}
+		return owned, errors.Join(err, p.restore(board))
+	}
+	return owned, nil
 }
 
 func (p *pasteTransaction) borrow(board pasteboard) (int, []pasteboardItem, error) {

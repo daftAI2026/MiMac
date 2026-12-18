@@ -528,3 +528,74 @@ func TestUnclaimedFinalReleasesOnlyOwnedRecording(t *testing.T) {
 		}
 	}
 }
+
+// A final can fail before a target exists. Exercise the actual binding,
+// one-shot lease and settlement without contacting an editor or pasteboard.
+func TestDirectCaptureRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		cause               error
+		code                string
+		enabled, superseded bool
+		copyErr             error
+		recovery            string
+	}{
+		{name: "replaced", cause: textoutput.ErrFocusedElementChanged, code: "focused_element_changed", enabled: true, recovery: "copied"},
+		{name: "expired", cause: context.DeadlineExceeded, code: "deadline_exceeded", enabled: true, recovery: "copied"},
+		{name: "opt out", cause: context.DeadlineExceeded, code: "deadline_exceeded"},
+		{name: "new press", cause: textoutput.ErrFocusedElementChanged, code: "focused_element_changed", enabled: true, superseded: true},
+		{name: "new copy", cause: context.DeadlineExceeded, code: "deadline_exceeded", enabled: true, copyErr: textoutput.ErrClipboardChanged, recovery: "changed"},
+		{name: "unavailable", cause: context.DeadlineExceeded, code: "deadline_exceeded", enabled: true, copyErr: textoutput.ErrClipboardUnavailable, recovery: "failed"},
+		{name: "secure", cause: textoutput.ErrSecureInput, code: "secure_input", enabled: true},
+		{name: "secure during drift", cause: errors.Join(textoutput.ErrSecureInput, textoutput.ErrTargetChanged), code: "secure_input", enabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &shell{tools: builtInVoiceTools(), currentVoiceTool: openAISpeechToolID}
+			s.preferencesState.value.CopyDictationToClipboard = tc.enabled
+			token := xiaomiRouteSessionToken(t, 1)
+			const sentence = "本次定稿"
+			copies, captures := 0, 0
+			s.clipboardWrite = func(text string) error {
+				copies++
+				if text != sentence {
+					t.Fatal("wrong final")
+				}
+				return tc.copyErr
+			}
+			press := s.beginHistoryPress(token)
+			press.released.Store(true)
+			var later *historyPress
+			if tc.superseded {
+				later = s.beginHistoryPress(xiaomiRouteSessionToken(t, 2))
+			}
+			h := newTranscriptTargetHandoff("test", func() (transcriptTarget, error) {
+				return newDirectTranscriptTarget(nil, func() (transcriptTarget, error) {
+					captures++
+					return nil, fmt.Errorf("capture: %w", tc.cause)
+				})
+			})
+			testutil.NoError(t, h.BeforeStart(context.Background()))
+			target, err := h.Bind(token)
+			testutil.NoError(t, err)
+			defer h.CloseAndRetire(token)
+			bindFinalTranscriptTarget(target, sentence)
+			c := audiosession.Completion{Transcript: &audiosession.Transcript{Token: token, Text: sentence}}
+			deliver := s.finalTranscriptDelivery(h.deliverFinal)
+			var trace dictationOutputTrace
+			outcome, err := s.finishDictationOutputWithTrace(token, press, c, deliver, func(_ bridge.SessionToken, got dictationOutputTrace) { trace = got })
+			_, _ = s.finishDictationOutputWithTrace(token, press, c, deliver, nil)
+			if err != nil || outcome != dictationAvailableToCopy || trace.status != dictation.BlockedBeforeSend || trace.errorCode != tc.code ||
+				trace.clipboardHandled || s.uninsertedDictation != sentence || captures != 1 || trace.recoveryCopy != tc.recovery || copies != boolNumber(tc.recovery != "") || s.clipboardPress != later {
+				t.Fatalf("outcome=%v err=%v trace=%+v captures=%d copies=%d retained=%v", outcome, err, trace, captures, copies, s.uninsertedDictation == sentence)
+			}
+			if s.dictationDeliveryNotice == nil || (s.dictationDeliveryNotice.message == "本次未写入，已复制到剪贴板") != (tc.recovery == "copied") {
+				t.Fatalf("notice=%+v", s.dictationDeliveryNotice)
+			}
+			s.clipboardWrite = func(string) error { copies++; return nil }
+			s.copyUninsertedDictation()
+			if s.uninsertedDictation != "" || copies != 1+boolNumber(tc.recovery != "") {
+				t.Fatal("manual recovery failed")
+			}
+		})
+	}
+}

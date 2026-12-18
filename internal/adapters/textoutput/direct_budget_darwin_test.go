@@ -5,7 +5,9 @@ package textoutput
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -152,7 +154,58 @@ func TestDirectFinalFirstFocusReadReservesRetryBudget(t *testing.T) {
 	}, 250*time.Millisecond)
 	deadline := api.directDeadline
 	_, _, reads, _, err := focusedDirectFinalElement(api, 42, 250*time.Millisecond)
-	if err == nil || calls != 2 || reads != 1 || len(limits) != 4 || limits[1] > .125 || limits[3] <= limits[1] || limits[3] > .25 || api.directDeadline != deadline || api.directFocusLimit != 0 {
+	if err == nil || calls != 2 || reads != 1 || len(limits) != 4 || limits[1] > .125 || limits[3] <= limits[1] || limits[3] > .25 || api.directDeadline != deadline || api.directReserveRetry {
 		t.Fatal(err, limits)
+	}
+}
+
+func TestDirectRetryReservesTimeAtSlowAncestor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var limits []float32
+		api := budgetDirectFinalAX(&nativeAPI{
+			setMessagingTimeout: func(_ uintptr, seconds float32) int32 { limits = append(limits, seconds); return 0 },
+			copyMultiple:        func(uintptr, uintptr, uint32, *uintptr) int32 { return axErrorCannotComplete },
+		}, 250*time.Millisecond)
+		deadline := api.directDeadline
+		time.Sleep(150 * time.Millisecond)
+		state := snapshot{directFinal: true}
+		read := func() error { return nativeAXError("ancestor", api.copyMultiple(1, 2, 0, nil)) }
+		err := firstDirectRead(api, &state, func() error {
+			_ = read()
+			time.Sleep(40 * time.Millisecond)
+			return read()
+		})
+		if !IsTransientFocusError(err) || api.directReserveRetry {
+			t.Fatal(err)
+		}
+		time.Sleep(30 * time.Millisecond)
+		_ = read()
+		state.directFinalReads = 1
+		_ = firstDirectRead(api, &state, read)
+		if !slices.Equal(limits, []float32{.05, .03, .03, .03}) || api.directDeadline != deadline {
+			t.Fatalf("timeouts %v", limits)
+		}
+		time.Sleep(30 * time.Millisecond)
+		if !errors.Is(firstDirectRead(api, &state, read), context.DeadlineExceeded) || len(limits) != 4 {
+			t.Fatal("expired call reached AX")
+		}
+	})
+}
+
+func TestDirectCapabilityRetryRejectsDifferentElement(t *testing.T) {
+	m := newMarkedMockAX("")
+	field := m.newField(t, 0)
+	m.focusedKey = "another-editor"
+	api := budgetDirectFinalAX(m.api, 250*time.Millisecond)
+	state := snapshot{directFinal: true, directFinalDeadline: api.directDeadline, axTimeout: 250 * time.Millisecond, processID: m.pid,
+		processStart: 1, window: 2, element: field.element, directFinalStep: "capability"}
+	element := field.element
+	err := retryDirectFinalCaptureOperation(api, &state, &element, nativeAXError("metadata", axErrorInvalidUIElement), func() error {
+		t.Fatal("adopted another field")
+		return nil
+	})
+	d := DeliveryDiagnostics(annotateDirectFinalError(err, state, "capture", "capture_focus", ""))
+	if !errors.Is(err, ErrFocusedElementChanged) || state.element != field.element || d.Sent || d.RefetchAdopted || d.FocusRefetches != 1 || d.FirstAXCode != axErrorInvalidUIElement || d.Step != "capability" {
+		t.Fatalf("err=%v trace=%+v", err, d)
 	}
 }

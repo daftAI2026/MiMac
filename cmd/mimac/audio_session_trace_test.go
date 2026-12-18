@@ -133,7 +133,7 @@ func TestDictationOutputTraceRedactsUnknownDeliveryError(t *testing.T) {
 	unknown := errors.New("private target text")
 	line := dictationOutputTraceRecord(time.Unix(0, 0), 42, token, dictationOutputTrace{
 		result: dictationOutputTraceFailed, status: dictation.BlockedBeforeSend,
-		attempted: true, errorCode: dictationOutputErrorCode(unknown),
+		attempted: true, errorCode: dictationOutputErrorCode(unknown), recoveryCopy: "private target text",
 	})
 	if !strings.Contains(line, "stage=delivery") || !strings.Contains(line, "delivery_error=delivery_failed") || strings.Contains(line, "private target text") {
 		t.Fatalf("trace exposed or lost the fixed error code: %q", line)
