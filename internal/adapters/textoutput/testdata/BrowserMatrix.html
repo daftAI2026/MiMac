@@ -40,6 +40,8 @@ function state(seq, error = "") {
     }), ["composite", document.getElementById("composite").textContent],
       ["opaque", document.getElementById("opaque").textContent],
       ["hasFocus", String(document.hasFocus())], ["focused", document.activeElement.id], ["enterCount", String(enterCount)], ["pasteCount", String(pasteCount)],
+      ["inputRange", ["selectionStart", "selectionEnd"].map(key => document.getElementById("input")[key]).join("-")],
+      ["rewrapped", String(!!document.getElementById("opaque").closest("[data-wrapper]"))],
       ["pasteAtMs", String(pasteAtMs)], ["keyCount", String(keyCount)],
       ...Object.entries(events).map(([name, n]) => [name, String(n)])])};
 }
@@ -109,11 +111,11 @@ async function poll() {
           replacement.focus();
         }
         else if (action === "same_range") { element.focus(); select(element, 2, 5); }
-        else if (action === "selection") select(element, 0, 0);
+        else if (action === "selection" || action === "move_caret") select(element, 0, 0);
         else if (action === "redirect") redirectOnInput = true;
         else if (action !== "snapshot") throw new Error("unknown command");
         // Settle DOM/AX focus only, never repeat an output request.
-        if (action !== "snapshot" && action !== "same_range" && action !== "rewrap") await sleep(150);
+        if (action !== "snapshot" && action !== "same_range" && action !== "rewrap" && action !== "move_caret") await sleep(150);
       } catch (failure) { error = String(failure); }
       await fetch("result", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify(state(previous, error))});

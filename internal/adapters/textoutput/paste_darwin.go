@@ -111,7 +111,8 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 	var before relayDocument
 	var haveBefore, sent bool
 	wait := finalPasteTransaction.wait
-	if state.directFinal && transport == "pid_paste" && rendererSwitchForProcess(state.processID) != "" {
+	webPaste := state.directFinal && transport == "pid_paste" && rendererSwitchForProcess(state.processID) != ""
+	if webPaste {
 		wait = func() { time.Sleep(chromiumWeakPasteReadWindow) }
 	}
 	err = finalPasteTransaction.runWithReadWaitGuarded(board, text, state.directFinal && keep, func() error {
@@ -158,7 +159,7 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 		api.eventPostToPID(state.processID, events[0])
 		api.eventPostToPID(state.processID, events[1])
 		return nil
-	}, wait, guard, func() error { return safePasteboardRetention(api, state) })
+	}, wait, guard, func() error { return safePasteboardRetention(api, state, sent && webPaste) })
 	if !sent {
 		if errors.Is(err, ErrUnsupportedText) {
 			return false, err
@@ -293,7 +294,7 @@ func verifyRecoveryCopySafety() error {
 	return nil
 }
 
-func safePasteboardRetention(api *nativeAPI, state snapshot) error {
+func safePasteboardRetention(api *nativeAPI, state snapshot, sentToWeb bool) error {
 	if api == nil || api.isProcessTrusted() == 0 {
 		return ErrPermissionDenied
 	}
@@ -323,11 +324,75 @@ func safePasteboardRetention(api *nativeAPI, state snapshot) error {
 	if err := validateDeliveryFocusAtStage(api, element, state, "revalidate"); err != nil {
 		return err
 	}
+	if sentToWeb {
+		return requireUnprotectedWebPaste(api, element, pid, window)
+	}
 	return requireExplicitlyUnprotectedPath(api, element)
 }
 
+// Chromium exposes protection on web content but can report unsupported
+// on the native scroll area, window and application above it. Only a sent
+// paste may use this evidence. No-value, read errors and unknown content
+// nodes still deny retention, as do missing or different window anchors.
+type webPastePath struct {
+	pid                                 int32
+	window                              uintptr
+	webArea, matchedWindow, application bool
+}
+
+func requireUnprotectedWebPaste(api *nativeAPI, element uintptr, pid int32, window uintptr) error {
+	path := webPastePath{pid: pid, window: window}
+	if api.isSecureEventInputOn == nil || api.validateProtectionPath(element, false, path.accept) != nil || !path.application || secureEventInputEnabled(api) {
+		return ErrSecureInput
+	}
+	return nil
+}
+
+func (p *webPastePath) accept(api *nativeAPI, node, role uintptr, known bool) bool {
+	var pid int32
+	if role == 0 || p.application || api.getPID(node, &pid) != axErrorSuccess || pid != p.pid {
+		return false
+	}
+	switch {
+	case api.stringEquals(role, "AXWebArea"):
+		p.webArea = known
+		return known && !p.matchedWindow
+	case api.stringEquals(role, "AXScrollArea"):
+		if !p.webArea || p.matchedWindow {
+			return known && !p.matchedWindow
+		}
+	case api.stringEquals(role, "AXWindow"):
+		p.matchedWindow = p.webArea && !p.matchedWindow && api.cfEqual(node, p.window) != 0
+		if !p.matchedWindow {
+			return false
+		}
+	case api.stringEquals(role, "AXApplication"):
+		p.application = p.matchedWindow
+		if !p.application {
+			return false
+		}
+	default:
+		return known && !p.matchedWindow
+	}
+	if known {
+		return true
+	}
+	// Batched metadata collapses unsupported and no-value. Require the
+	// exact unsupported status before accepting a structural node.
+	attr, err := api.makeString("AXContainsProtectedContent")
+	if err != nil {
+		return false
+	}
+	defer api.cfRelease(attr)
+	var value uintptr
+	code := api.copyAttributeValue(node, attr, &value)
+	releaseCFReferences(api, value)
+	return code == axErrorAttrUnsupported && value == 0
+}
+
 func requireExplicitlyUnprotectedPath(api *nativeAPI, element uintptr) error {
-	if api == nil || element == 0 || api.isSecureEventInputOn == nil || api.validateProtectionPath(element, false, true) != nil || secureEventInputEnabled(api) {
+	knownOnly := func(_ *nativeAPI, _, _ uintptr, known bool) bool { return known }
+	if api == nil || element == 0 || api.isSecureEventInputOn == nil || api.validateProtectionPath(element, false, knownOnly) != nil || secureEventInputEnabled(api) {
 		return ErrSecureInput
 	}
 	return nil

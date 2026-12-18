@@ -1632,17 +1632,17 @@ func (api *nativeAPI) secureState(element uintptr) error {
 }
 
 func (api *nativeAPI) checkProtectedPath(element uintptr, paste bool) error {
-	return api.validateProtectionPath(element, paste, false)
+	return api.validateProtectionPath(element, paste, nil)
 }
 
-func (api *nativeAPI) validateProtectionPath(element uintptr, paste, requireKnown bool) error {
+func (api *nativeAPI) validateProtectionPath(element uintptr, paste bool, evidence protectionEvidence) error {
 	defer api.observeDirectMetadata()()
 	if secureEventInputEnabled(api) {
 		return ErrSecureInput
 	}
 	node := element
 	for depth := 0; depth < 32; depth++ {
-		protected, err := api.readNodeProtection(node, requireKnown)
+		protected, err := api.readNodeProtection(node, evidence)
 		if paste && depth > 0 && err == nil && !protected {
 			err = checkPasteAncestor(api, node)
 		}
@@ -1678,9 +1678,14 @@ func (api *nativeAPI) validateProtectionPath(element uintptr, paste, requireKnow
 }
 
 func (api *nativeAPI) nodeProtection(element uintptr) (bool, error) {
-	return api.readNodeProtection(element, false)
+	return api.readNodeProtection(element, nil)
 }
-func (api *nativeAPI) readNodeProtection(element uintptr, requireKnown bool) (bool, error) {
+
+// Optional additional evidence for retaining a transcript. A protected
+// node or a read failure always vetoes retention before this check.
+type protectionEvidence func(api *nativeAPI, node, role uintptr, known bool) bool
+
+func (api *nativeAPI) readNodeProtection(element uintptr, evidence protectionEvidence) (bool, error) {
 	subrole, err := api.optionalAttribute(element, "AXSubrole")
 	if err != nil {
 		return false, err
@@ -1702,7 +1707,10 @@ func (api *nativeAPI) readNodeProtection(element uintptr, requireKnown bool) (bo
 		}
 	}
 	protected, known, err := api.boolAttribute(element, "AXContainsProtectedContent")
-	return protected || requireKnown && !known, err
+	if err != nil || protected || evidence == nil {
+		return protected, err
+	}
+	return !evidence(api, element, role, known), nil
 }
 
 func (api *nativeAPI) boolAttribute(element uintptr, name string) (value, known bool, err error) {

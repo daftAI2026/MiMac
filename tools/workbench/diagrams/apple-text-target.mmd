@@ -33,10 +33,12 @@ flowchart TD
     unicode -->|缺少编辑证据、无可用传输或守卫失效| pending
     unicode -->|已发；复核实际出字| receipt
     paste -->|复核当前响应者安全、Post Event 与租约| post["向同一 PID 发送一次 Cmd+V"]
-    post -->|保留已开启、资格与保护复核通过、无新复制且租约有效| keepCopy["保留本次文字，不另写剪贴板"]
+    post -->|已发送且开启保留| retention["复核原进程、窗口、焦点与保护状态<br/>网页内容须明确未受保护，仅外层滚动区、原窗口与应用可明确不支持该属性"]
+    retention -->|资格与保护复核通过、无新复制且租约有效| keepCopy["保留本次文字，不另写剪贴板"]
     paste -->|选区冲突时同样核验保留条件| keepCopy
     keepCopy --> receipt
     post -->|有界等待后需要还原| restore["按同代次与租约还原；逐项校验原字节，用户新复制优先"]
+    retention -->|保护不明或资格变化| restore
     restore -->|后继已排队且仍持有租约| paste
     paste -->|发送前未通过复核| pending
     paste -->|发送前失败且需要还原| restore

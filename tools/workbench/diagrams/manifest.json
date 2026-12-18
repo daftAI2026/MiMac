@@ -151,6 +151,8 @@
       "internal/dictationhistory/store.go",
       "cmd/mimac/history_menu_test.go",
       "cmd/mimac/openai_speech_settings_store.go",
+      "internal/testutil/dotfixture/library.go",
+      "internal/adapters/textoutput/matrix_clipboard_darwin.go",
       "cmd/mimac/direct_host_matrix_darwin_test.go",
       "script/verify_browser_text_output.py",
       "script/test_inspect_audio_session_trace.py",
@@ -428,6 +430,8 @@
       "cmd/mimac/audio_session_trace_test.go",
       "internal/adapters/textoutput/direct_metadata_darwin.go",
       "internal/adapters/textoutput/direct_metadata_darwin_test.go",
+      "internal/testutil/dotfixture/library.go",
+      "internal/adapters/textoutput/matrix_clipboard_darwin.go",
       "cmd/mimac/direct_host_matrix_darwin_test.go",
       "script/verify_browser_text_output.py",
       "internal/adapters/textoutput/testdata/BrowserMatrix.html",
@@ -772,6 +776,8 @@
       "script/inspect_audio_session_trace.py",
       "script/inspect_atvv_arrivals.py",
       "cmd/mimac/matrix_events_darwin_test.go",
+      "internal/testutil/dotfixture/library.go",
+      "internal/adapters/textoutput/matrix_clipboard_darwin.go",
       "cmd/mimac/direct_host_matrix_darwin_test.go"
     ]
   },

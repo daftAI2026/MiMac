@@ -1,0 +1,107 @@
+//go:build darwin && mimac_direct_matrix
+
+// Test-only access to the same byte-preserving native pasteboard operations
+// used by the adapter. Never expose the original clipboard to the host test.
+package textoutput
+
+import (
+	"fmt"
+	"os"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/ebitengine/purego/objc"
+)
+
+type MatrixClipboard struct {
+	board      nativePasteboard
+	expected   []pasteboardItem
+	generation int
+	sentence   string
+}
+
+func SeedMatrixClipboard(t *testing.T, sentence string) *MatrixClipboard {
+	t.Helper()
+	runtime.LockOSThread()
+	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(objc.RegisterName("new"))
+	t.Cleanup(func() { pool.Send(objc.RegisterName("drain")); runtime.UnlockOSThread() })
+	b := nativePasteboard(objc.ID(objc.GetClass("NSPasteboard")).Send(objc.RegisterName("generalPasteboard")))
+	if b == 0 || pool == 0 {
+		t.Fatal("pasteboard unavailable")
+	}
+	generation := b.changeCount()
+	original, err := b.readItems()
+	if err != nil {
+		t.Fatal("cannot snapshot clipboard", err)
+	}
+	m := &MatrixClipboard{board: b, generation: generation, sentence: sentence}
+	t.Cleanup(func() {
+		if m.expected == nil {
+			return
+		}
+		count := b.changeCount()
+		items, err := b.readItems()
+		if err != nil || (!samePasteboardItems(m.expected, items) && !m.retained(items)) {
+			t.Error("clipboard no longer owned by fixture, leaving it untouched")
+			return
+		}
+		if _, err := b.replace(count, original); err != nil {
+			t.Error("restore clipboard", err)
+			return
+		}
+		restored, err := b.readItems()
+		if err != nil || !samePasteboardItems(original, restored) {
+			t.Error("original clipboard not restored", err)
+		}
+	})
+	m.Copy(t, "baseline")
+	return m
+}
+
+func (m *MatrixClipboard) Copy(t *testing.T, label string) {
+	t.Helper()
+	items := []pasteboardItem{
+		{{kind: pasteTextType, data: []byte(fmt.Sprintf("matrix %d %s", os.Getpid(), label))}, {kind: "test.matrix.binary", data: []byte{0, 42, 255}}},
+		{{kind: "test.matrix.secondary", data: []byte{1, 3, 5}}, {kind: "test.matrix.empty"}},
+	}
+	count, err := m.board.replace(m.generation, items)
+	if err != nil || count <= m.generation {
+		t.Fatal("fixture copy failed", err)
+	}
+	m.expected, m.generation = items, count
+	m.Check(t, "unchanged")
+}
+
+func (m *MatrixClipboard) retained(items []pasteboardItem) bool {
+	if len(items) != 1 {
+		return false
+	}
+	text, lease := false, false
+	for _, flavor := range items[0] {
+		switch flavor.kind {
+		case pasteTextType:
+			text = string(flavor.data) == m.sentence
+		case pasteLeaseType:
+			lease = strings.HasPrefix(string(flavor.data), fmt.Sprintf("%d:", os.Getpid()))
+		}
+	}
+	return text && lease
+}
+
+func (m *MatrixClipboard) Check(t *testing.T, want string) {
+	t.Helper()
+	count := m.board.changeCount()
+	items, err := m.board.readItems()
+	if err != nil || count != m.board.changeCount() {
+		t.Fatal("unstable clipboard", err)
+	}
+	exact := samePasteboardItems(m.expected, items)
+	if want == "retained" {
+		exact = m.retained(items)
+	}
+	if !exact || (want == "unchanged") != (count == m.generation) {
+		t.Fatalf("clipboard want=%s exact=%t changeCount=%d->%d", want, exact, m.generation, count)
+	}
+	t.Logf("clipboard=%s exact=true changeCount=%d->%d", want, m.generation, count)
+}
