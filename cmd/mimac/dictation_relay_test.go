@@ -387,7 +387,7 @@ func TestDictationRelayDeliveryTraceUsesOnlyFixedOutcome(t *testing.T) {
 		{result: "delivered", fallback: transcript, writable: true},
 		{result: "available-to-copy", fallback: transcript, wantCopy: transcript},
 		{result: "superseded", native: transcript, superseded: true, wantCopy: "new press"},
-		{result: "available-to-copy", fallback: transcript, superseded: true, writable: true, wantCopy: "new press"},
+		{result: "superseded", fallback: transcript, superseded: true, writable: true, wantCopy: "new press"},
 		{result: "empty", fallback: " "},
 	} {
 		t.Run(tc.result, func(t *testing.T) {
@@ -406,7 +406,7 @@ func TestDictationRelayDeliveryTraceUsesOnlyFixedOutcome(t *testing.T) {
 			outcome := s.completeAudioRelay(p, final, true, false)
 			line := dictationRelayDeliveryTraceRecord(time.Unix(0, 0), 42, token, outcome)
 			want := "time=1970-01-01T00:00:00Z pid=42 generation=1 press=0 session=1 event=dictation_relay_delivery stage= result=" + strings.ReplaceAll(tc.result, "-", "_")
-			if line != want || s.uninsertedDictation != tc.wantCopy || (tc.superseded && len(relay.writes) != 0) {
+			if line != want || s.uninsertedDictation != tc.wantCopy || (tc.superseded && (len(relay.writes) != 0 || len(s.lateDictationResults) != 0)) {
 				t.Fatalf("record=%q, want=%q, copy=%q, writes=%v", line, want, s.uninsertedDictation, relay.writes)
 			}
 		})

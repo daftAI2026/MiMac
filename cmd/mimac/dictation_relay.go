@@ -356,19 +356,9 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 	if p.capture != nil {
 		s.publishClaimedDictationFinal(p.token, p, final, current)
 	} else {
-		s.publishClaimedDictationFinal(p.token, p, final, p.toolID != "voice-doubao")
+		s.publishClaimedDictationFinal(p.token, p, final, current && p.toolID != "voice-doubao")
 	}
-	if !s.desktopAllowed(p) {
-		return relaySuperseded
-	}
-	if !current {
-		// An older recovered result has no claim on the active editor or
-		// clipboard. Keep it available independently of the current result.
-		if !result.Observed && result.Delivery == textoutput.DeliveryBlockedBeforeSend &&
-			final.source == dictationhistory.TranscriptSourceFallback {
-			s.offerLateDictationResult(p.token, result.Text)
-			return relayAvailableToCopy
-		}
+	if !current || !s.desktopAllowed(p) {
 		return relaySuperseded
 	}
 	if p.capture == nil || result.Delivered {

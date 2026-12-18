@@ -175,6 +175,9 @@ func (s *shell) forgetInterruptedDictation() {
 func (s *shell) supersedeInterruptedDictation() {
 	if s != nil && s.interruptedDictation != nil && !s.interruptedDictation.inserted {
 		s.interruptedDictation.superseded = true
+		if p := s.interruptedDictation.history; p != nil {
+			p.revoked.Store(true)
+		}
 	}
 }
 
@@ -332,13 +335,8 @@ func (s *shell) recoverInterruptedDictationForTool(parent context.Context, toolI
 				job.closeOrigin()
 				return
 			}
-			if !s.desktopAllowed(job.history) {
+			if job.superseded || !s.desktopAllowed(job.history) {
 				job.closeOrigin()
-				return
-			}
-			if job.superseded {
-				job.closeOrigin()
-				s.offerLateDictationResult(job.token, final.text)
 				return
 			}
 			defer s.keepFinalOnClipboard(job.history, final.text)

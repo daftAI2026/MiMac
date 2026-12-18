@@ -293,7 +293,7 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 			}
 			continue
 		}
-		baselineSample := focused && field.known && stableInput && input.known && input == field.anchorInput &&
+		baselineSample := focused && stableInput && input.known && input == field.anchorInput &&
 			!field.unattributedEdit && !doc.composing && !doc.unreadableValue && !doc.unreadableSelection &&
 			doc == field.before && (!readable || prior == field.before)
 		if !released {
@@ -304,7 +304,6 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 			} else {
 				field.stableBaselineSamples = 0
 			}
-
 		}
 		// An exact anchored marked span provides evidence even after focus
 		// moves. Inference from AXValue alone needs uninterrupted focus and

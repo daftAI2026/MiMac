@@ -222,8 +222,8 @@ func TestInterruptedAppleFallbackFinishingAfterNextPressStaysWithOriginalHistory
 	case <-time.After(time.Second):
 		t.Fatal("automatic fallback did not settle")
 	}
-	if job == nil || !job.superseded || job.inserted || job.text != "" || !slices.Equal(s.lateDictationResults, []string{"上一句"}) {
-		t.Fatalf("old result state = %+v, want menu-only text", job)
+	if job == nil || !job.superseded || job.inserted || job.text != "" || len(s.lateDictationResults) != 0 {
+		t.Fatalf("old result state = %+v, want history only", job)
 	}
 	if history.pendingFinal.text != "上一句" || history.pendingFinal.source != dictationhistory.TranscriptSourceFallback {
 		t.Fatalf("old history final = %+v", history.pendingFinal)
