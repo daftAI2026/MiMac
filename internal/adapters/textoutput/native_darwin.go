@@ -278,7 +278,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 			}
 		}
 	} else if editableErr := validateEditableElement(api, element); editableErr != nil {
-		if !request.finalDelivery || !request.ownedText || !errors.Is(editableErr, ErrNotEditable) {
+		if !request.finalDelivery || !request.ownedText || !errors.Is(editableErr, ErrNotEditable) || DeliveryDiagnostics(editableErr).Reason == "invalid_attribute" {
 			return snapshot{}, editableErr
 		}
 		state.pasteText = true
@@ -1576,24 +1576,24 @@ func (api *nativeAPI) makeUTF8String(value string) (uintptr, error) {
 	return result, nil
 }
 
-func (api *nativeAPI) singleAttribute(element uintptr, name string) (uintptr, error) {
+func (api *nativeAPI) singleAttribute(element uintptr, name string) (uintptr, int32, error) {
 	attribute, err := api.makeString(name)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer api.cfRelease(attribute)
 	var value uintptr
 	code := api.copyAttributeValue(element, attribute, &value)
 	if code == axErrorAttrUnsupported || code == axErrorNoValue {
-		return 0, nil
+		return 0, code, nil
 	}
 	if code != axErrorSuccess {
-		return 0, nativeAXError("copy "+name, code)
+		return 0, code, nativeAXError("copy "+name, code)
 	}
 	if value == 0 {
-		return 0, nil
+		return 0, code, nil
 	}
-	return value, nil
+	return value, code, nil
 }
 
 // fieldIsEmpty reads only the numeric AXNumberOfCharacters attribute. It
@@ -1636,49 +1636,6 @@ func (api *nativeAPI) secureState(element uintptr) error {
 
 func (api *nativeAPI) checkProtectedPath(element uintptr, paste bool) error {
 	return api.validateProtectionPath(element, paste, nil)
-}
-
-func (api *nativeAPI) validateProtectionPath(element uintptr, paste bool, evidence protectionEvidence) error {
-	defer api.observeDirectMetadata()()
-	if secureEventInputEnabled(api) {
-		return rejectDelivery(ErrSecureInput, "", "", "secure_event")
-	}
-	node := element
-	for depth := 0; depth < 32; depth++ {
-		api.observeAXDepth(depth + 1)
-		protected, err := api.readNodeProtection(node, evidence)
-		if paste && depth > 0 && err == nil && !protected {
-			err = checkPasteAncestor(api, node)
-		}
-		var parent uintptr
-		if err == nil && !protected {
-			parent, err = api.optionalAttribute(node, "AXParent")
-			if parent != 0 && (api.axElementGetTypeID != nil &&
-				api.cfGetTypeID(parent) != api.axElementGetTypeID()) {
-				api.cfRelease(parent)
-				parent, err = 0, rejectDelivery(ErrProtectionUnknown, "", "", "path_invalid")
-			}
-		}
-		if node != element {
-			api.cfRelease(node)
-		}
-		if err != nil {
-			return err
-		}
-		if protected {
-			return ErrSecureInput
-		}
-		if parent == 0 {
-			return nil
-		}
-		if api.cfEqual(parent, element) != 0 {
-			api.cfRelease(parent)
-			return rejectDelivery(ErrProtectionUnknown, "", "", "path_cycle")
-		}
-		node = parent
-	}
-	api.cfRelease(node)
-	return rejectDelivery(ErrProtectionUnknown, "", "", "path_limit")
 }
 
 func (api *nativeAPI) nodeProtection(element uintptr) (bool, error) {
@@ -1726,19 +1683,8 @@ func (api *nativeAPI) readNodeProtection(element uintptr, evidence protectionEvi
 	return !evidence(api, element, role, known), nil
 }
 
-func (api *nativeAPI) boolAttribute(element uintptr, name string) (value, known bool, err error) {
-	ref, err := api.optionalAttribute(element, name)
-	if err != nil || ref == 0 {
-		return false, false, err
-	}
-	defer api.cfRelease(ref)
-	if api.cfGetTypeID(ref) != api.cfBooleanGetTypeID() {
-		if name == "AXContainsProtectedContent" {
-			return false, false, rejectDelivery(ErrProtectionUnknown, "", "", "protection_invalid")
-		}
-		return false, false, rejectDelivery(ErrInvalidTarget, "", "", "invalid_attribute")
-	}
-	return api.cfBooleanGetValue(ref) != 0, true, nil
+func (api *nativeAPI) boolAttribute(element uintptr, name string) (bool, bool, error) {
+	return api.deliveryBooleanAttribute(element, name)
 }
 
 // A missing setter and its fallback are one capability decision on the same
@@ -1746,7 +1692,7 @@ func (api *nativeAPI) boolAttribute(element uintptr, name string) (value, known 
 func captureDirectCapability(api *nativeAPI, state *snapshot) (probeMarker bool, err error) {
 	defer api.observeDirectMetadata()()
 	element := state.element
-	if err := validateEditableElement(api, element); !errors.Is(err, ErrNotEditable) || !state.verifyAX {
+	if err := validateEditableElement(api, element); !errors.Is(err, ErrNotEditable) || DeliveryDiagnostics(err).Reason == "invalid_attribute" || !state.verifyAX {
 		return false, err
 	}
 	if axRoleIs(api, element, "AXStaticText") {
@@ -1821,15 +1767,11 @@ func validateEditableElement(api *nativeAPI, element uintptr) error {
 }
 
 func (api *nativeAPI) editableAttribute(element uintptr) (bool, error) {
-	editable, err := api.optionalAttribute(element, "AXIsEditable")
-	if err != nil || editable == 0 {
-		return false, err
-	}
-	defer api.cfRelease(editable)
-	if api.cfGetTypeID(editable) != api.cfBooleanGetTypeID() || api.cfBooleanGetValue(editable) == 0 {
+	v, known, err := api.deliveryBooleanAttribute(element, "AXIsEditable")
+	if err == nil && known && !v {
 		return false, ErrNotEditable
 	}
-	return true, nil
+	return v, err
 }
 
 func (api *nativeAPI) attributeWritability(element uintptr, name string) (settable, known bool, err error) {

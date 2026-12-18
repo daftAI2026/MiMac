@@ -36,7 +36,7 @@ func checkDirectMetadataDeepContainer(t *testing.T) {
 	role := str("AXGroup")
 	nodes := make([]uintptr, 65)
 	for i := range nodes {
-		nodes[i] = str(strconv.Itoa(i))
+		nodes[i] = str("distinct-heap-reference-" + strconv.Itoa(i))
 	}
 	axErr := func(code int32) uintptr {
 		v := base.axValueCreate(5, unsafe.Pointer(&code))
@@ -86,7 +86,7 @@ func checkDirectMetadataDeepContainer(t *testing.T) {
 	}
 	// Each independent target gets its own preflight. Capability capture and
 	// its revalidation below still share one deadline.
-	for _, depth = range []int{1, 6, 12, 20, 30, 31, 32} {
+	for _, depth = range []int{1, 6, 12, 20, 30, 31, 32, 33, 48, 64} {
 		api := budgetDirectFinalAX(&base, 250*time.Millisecond)
 		calls, setups = 0, 0
 		_, class, err := classifyDirectElement(api, nodes[0], "revalidate", true)
@@ -95,6 +95,25 @@ func checkDirectMetadataDeepContainer(t *testing.T) {
 		}
 		t.Logf("depth=%d batches=%d timeouts=%d", depth, calls, setups)
 	}
+	// A different reference for the same parent can share a validated tail.
+	// A weaker validation cannot substitute for paste ancestor checks.
+	apiAlias := budgetDirectFinalAX(&base, 250*time.Millisecond)
+	calls, setups = 0, 0
+	end := apiAlias.observeDirectMetadata()
+	testutil.NoError(t, apiAlias.checkProtectedPath(nodes[0], false))
+	alias := str("distinct-heap-reference-" + strconv.Itoa(depth/2))
+	if alias == nodes[depth/2] || apiAlias.cfEqual(alias, nodes[depth/2]) == 0 {
+		t.Fatal("missing distinct equivalent node")
+	}
+	if apiAlias.verifiedTail(alias, true, false) != nil {
+		t.Fatal("reused weaker check")
+	}
+	testutil.NoError(t, apiAlias.checkProtectedPath(nodes[0], true))
+	testutil.NoError(t, apiAlias.checkProtectedPath(alias, true))
+	if calls != depth || setups != depth+1 || apiAlias.directAXDepth != depth {
+		t.Fatal(calls, setups, apiAlias.directAXDepth)
+	}
+	end()
 	// A container has no setter. Falling back to paste must not traverse
 	// the same tree twice, and the next check must observe a new denial.
 	calls, setups = 0, 0
@@ -139,8 +158,29 @@ func checkDirectMetadataDeepContainer(t *testing.T) {
 			t.Fatal(denial, err)
 		}
 	}
-	calls, depth, denial = 0, 33, ""
-	if _, _, err := classifyDirectElement(api, nodes[0], "revalidate", true); !errors.Is(err, ErrProtectionUnknown) || DeliveryDiagnostics(err).Reason != "path_limit" || calls != 32 {
-		t.Fatal(err, calls)
+}
+
+func TestDirectMetadataMixedSources(t *testing.T) {
+	native, err := loadNativeAPI()
+	testutil.NoError(t, err)
+	api := *native
+	values := api.cfArrayCreateMutable(0, 8, api.arrayCallbacks)
+	defer api.cfRelease(values)
+	sources := []int32{axNullSlot, -25205, -25202, -25204, -25212}
+	// Use a local sentinel for the array's null slot, without a real application.
+	api.cfNullGetTypeID = api.cfBooleanGetTypeID
+	api.cfArrayAppendValue(values, api.cfBooleanFalse)
+	for _, code := range sources[1:] {
+		v := api.axValueCreate(5, unsafe.Pointer(&code))
+		api.cfArrayAppendValue(values, v)
+		api.cfRelease(v)
+	}
+	api.metadata = &directMetadata{names: 1, nodes: map[uintptr]uintptr{1: values}}
+	for i, want := range sources {
+		v, got, err := api.attributeSource(1, directNodeNames[i])
+		transient := want == -25202 || want == -25204
+		if v != 0 || got != want || IsTransientFocusError(err) != transient || transient && DeliveryDiagnostics(err).AXCode != want || !transient && err != nil {
+			t.Fatalf("slot=%d source=%d error=%v", i, got, err)
+		}
 	}
 }

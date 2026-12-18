@@ -9,6 +9,15 @@ import (
 	"time"
 )
 
+const (
+	axObservedDepth = iota
+	axBatchRead
+	axSingleRead
+	axPIDRead
+	axTimeoutSet
+	axTailHit
+)
+
 // Private bridge result, never emitted as a macOS AX error or retried.
 const (
 	axPressRevoked         int32 = -4
@@ -205,7 +214,7 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 			}
 			seconds = min(seconds, float32(remaining.Seconds()))
 		}
-		return recordDirectCaptureAXCall(&api, func() int32 { return base.setMessagingTimeout(element, seconds) })
+		return recordDirectCaptureAXCall(&api, func() int32 { matrixAXEvent(axTimeoutSet, 1); return base.setMessagingTimeout(element, seconds) })
 	}
 	prepare := func(element uintptr) int32 {
 		if api.directDeadline.IsZero() {
@@ -221,13 +230,13 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 		if code := prepare(element); code != axErrorSuccess {
 			return code
 		}
-		return recordDirectCaptureAXCall(&api, func() int32 { return base.getPID(element, pid) })
+		return recordDirectCaptureAXCall(&api, func() int32 { matrixAXEvent(axPIDRead, 1); return base.getPID(element, pid) })
 	}
 	api.copyAttributeValue = func(element, attr uintptr, value *uintptr) int32 {
 		if code := prepare(element); code != axErrorSuccess {
 			return code
 		}
-		return recordDirectCaptureAXCall(&api, func() int32 { return base.copyAttributeValue(element, attr, value) })
+		return recordDirectCaptureAXCall(&api, func() int32 { matrixAXEvent(axSingleRead, 1); return base.copyAttributeValue(element, attr, value) })
 	}
 	if base.copyMultiple != nil {
 		// Readback uses fresh batches too, even after markWrite ends
@@ -237,7 +246,7 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 			if code := prepare(element); code != axErrorSuccess {
 				return code
 			}
-			return recordDirectCaptureAXCall(&api, func() int32 { return base.copyMultiple(element, names, options, values) })
+			return recordDirectCaptureAXCall(&api, func() int32 { matrixAXEvent(axBatchRead, 1); return base.copyMultiple(element, names, options, values) })
 		}
 	}
 	api.isAttributeSettable = func(element, attr uintptr, writable *uint8) int32 {
@@ -302,6 +311,7 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 
 func (api *nativeAPI) observeAXDepth(depth int) {
 	if api.directMetadataEnabled || !api.directDeadline.IsZero() {
+		matrixAXEvent(axObservedDepth, depth)
 		api.directAXDepth = min(512, max(api.directAXDepth, depth))
 	}
 }

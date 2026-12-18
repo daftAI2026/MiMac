@@ -378,8 +378,7 @@ func (p *webPastePath) accept(api *nativeAPI, node, role uintptr, known bool) bo
 	if known {
 		return true
 	}
-	// Batched metadata collapses unsupported and no-value. Require the
-	// exact unsupported status before accepting a structural node.
+	// Retention requires an independent, explicit unsupported response.
 	attr, err := api.makeString("AXContainsProtectedContent")
 	if err != nil {
 		return false
@@ -678,14 +677,14 @@ func classifyDirectElement(api *nativeAPI, element uintptr, stage string, paste 
 	enabled, known, err := api.deliveryBooleanAttribute(element, "AXEnabled")
 	if err != nil || (known && !enabled) {
 		if err != nil {
-			return "", roleClass, rejectDelivery(err, stage, roleClass, "invalid_attribute")
+			return "", roleClass, rejectDelivery(err, stage, roleClass, deliveryAttributeReason(err))
 		}
 		return "", roleClass, rejectDelivery(ErrNotEditable, stage, roleClass, "disabled")
 	}
 	focused, known, err := api.deliveryBooleanAttribute(element, "AXFocused")
 	if err != nil || (known && !focused) {
 		if err != nil {
-			return "", roleClass, rejectDelivery(err, stage, roleClass, "invalid_attribute")
+			return "", roleClass, rejectDelivery(err, stage, roleClass, deliveryAttributeReason(err))
 		}
 		return "", roleClass, rejectDelivery(ErrNotEditable, stage, roleClass, "unfocused")
 	}
@@ -1053,19 +1052,15 @@ func deliveryAttributeReason(err error) string {
 	return "lookup_failed"
 }
 
-func (api *nativeAPI) deliveryEditableAttribute(element uintptr) (editable bool, err error, reason string) {
-	value, err := api.optionalAttribute(element, "AXIsEditable")
-	if err != nil || value == 0 {
-		return false, err, "lookup_failed"
+func (api *nativeAPI) deliveryEditableAttribute(element uintptr) (bool, error, string) {
+	v, known, err := api.deliveryBooleanAttribute(element, "AXIsEditable")
+	if err != nil {
+		return false, err, deliveryAttributeReason(err)
 	}
-	defer api.cfRelease(value)
-	if api.cfGetTypeID(value) != api.cfBooleanGetTypeID() {
-		return false, ErrNotEditable, "invalid_attribute"
-	}
-	if api.cfBooleanGetValue(value) == 0 {
+	if known && !v {
 		return false, ErrNotEditable, "editable_false"
 	}
-	return true, nil, ""
+	return v, nil, ""
 }
 
 func (api *nativeAPI) deliveryBooleanAttribute(element uintptr, name string) (value, known bool, err error) {
@@ -1075,7 +1070,10 @@ func (api *nativeAPI) deliveryBooleanAttribute(element uintptr, name string) (va
 	}
 	defer api.cfRelease(ref)
 	if api.cfGetTypeID(ref) != api.cfBooleanGetTypeID() {
-		return false, true, ErrNotEditable
+		if name == "AXContainsProtectedContent" {
+			return false, true, rejectDelivery(ErrProtectionUnknown, "", "", "protection_invalid")
+		}
+		return false, true, rejectDelivery(ErrNotEditable, "", "", "invalid_attribute")
 	}
 	return api.cfBooleanGetValue(ref) != 0, true, nil
 }
@@ -1084,15 +1082,8 @@ func (api *nativeAPI) deliveryBooleanAttribute(element uintptr, name string) (va
 // AXIsEditable. Missing state is not a read-only assertion; malformed state
 // fails closed.
 func (api *nativeAPI) readOnlyAttribute(element uintptr) (bool, error) {
-	value, err := api.optionalAttribute(element, "AXReadOnly")
-	if err != nil || value == 0 {
-		return false, err
-	}
-	defer api.cfRelease(value)
-	if api.cfGetTypeID(value) != api.cfBooleanGetTypeID() {
-		return false, ErrNotEditable
-	}
-	return api.cfBooleanGetValue(value) != 0, nil
+	value, _, err := api.deliveryBooleanAttribute(element, "AXReadOnly")
+	return value, err
 }
 
 func validatePasteElement(api *nativeAPI, element uintptr) error {
@@ -1223,51 +1214,12 @@ func pasteFocusedWindow(api *nativeAPI, pid int32, element uintptr, timeout time
 		api.cfRelease(window)
 		return 0, ErrTargetChanged
 	}
-	reported, err := api.optionalAttribute(element, "AXWindow")
-	if reported != 0 {
-		defer api.cfRelease(reported)
-		if api.cfEqual(reported, window) == 0 {
-			err = ErrFocusedWindowChanged
-		}
-	}
-	if err == nil && reported == 0 {
-		err = verifyWindowAncestor(api, element, window)
-	}
+	err = checkResponderWindow(api, element, window)
 	if err != nil {
 		api.cfRelease(window)
 		return 0, err
 	}
 	return window, nil
-}
-
-func verifyWindowAncestor(api *nativeAPI, element, window uintptr) error {
-	current := element
-	defer func() {
-		if current != element {
-			api.cfRelease(current)
-		}
-	}()
-	for depth := 0; depth < 32; depth++ {
-		if api.cfEqual(current, window) != 0 {
-			return nil
-		}
-		parent, err := api.optionalAttribute(current, "AXParent")
-		if err != nil {
-			return err
-		}
-		if parent == 0 {
-			return ErrFocusedWindowChanged
-		}
-		if api.cfGetTypeID(parent) != api.axElementGetTypeID() || api.cfEqual(parent, element) != 0 {
-			api.cfRelease(parent)
-			return ErrFocusedWindowChanged
-		}
-		if current != element {
-			api.cfRelease(current)
-		}
-		current = parent
-	}
-	return ErrFocusedWindowChanged
 }
 
 func externalPasteApplication(pid int32) bool {

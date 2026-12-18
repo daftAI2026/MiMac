@@ -15,6 +15,7 @@ var directNodeNames = [...]string{
 }
 
 type directMetadata struct {
+	paths []verifiedAXPath
 	names uintptr
 	nodes map[uintptr]uintptr
 }
@@ -36,18 +37,18 @@ func (api *nativeAPI) observeDirectMetadata() func() {
 	}
 }
 
-func (m *directMetadata) attribute(api *nativeAPI, element uintptr, index int) (uintptr, error) {
+func (m *directMetadata) attribute(api *nativeAPI, element uintptr, index int) (uintptr, int32, error) {
 	if m.names == 0 {
 		m.names = api.cfArrayCreateMutable(0, int64(len(directNodeNames)), api.arrayCallbacks)
 		if m.names == 0 {
-			return 0, ErrNativeUnavailable
+			return 0, 0, ErrNativeUnavailable
 		}
 		for _, name := range directNodeNames {
 			attr, err := api.makeString(name)
 			if err != nil {
 				api.cfRelease(m.names)
 				m.names = 0
-				return 0, err
+				return 0, 0, err
 			}
 			api.cfArrayAppendValue(m.names, attr)
 			api.cfRelease(attr)
@@ -59,12 +60,12 @@ func (m *directMetadata) attribute(api *nativeAPI, element uintptr, index int) (
 		if code != axErrorSuccess {
 			releaseCFReferences(api, values)
 			if code != axErrorNotImplemented {
-				return 0, nativeAXError("copy node metadata", code)
+				return 0, code, nativeAXError("copy node metadata", code)
 			}
 			values = 0
 		} else if values == 0 || api.cfGetTypeID(values) != api.cfArrayGetTypeID() || api.cfArrayGetCount(values) != int64(len(directNodeNames)) {
 			releaseCFReferences(api, values)
-			return 0, ErrInvalidTarget
+			return 0, 0, ErrInvalidTarget
 		}
 		m.nodes[api.cfRetain(element)] = values
 	}
@@ -73,27 +74,36 @@ func (m *directMetadata) attribute(api *nativeAPI, element uintptr, index int) (
 	}
 	value := api.cfArrayGetValueAtIndex(values, int64(index))
 	if value == 0 {
-		return 0, ErrInvalidTarget
+		return 0, 0, ErrInvalidTarget
 	}
 	kind := api.cfGetTypeID(value)
 	if kind == api.cfNullGetTypeID() {
-		return 0, nil
+		return 0, axNullSlot, nil
 	}
 	if kind == api.axValueGetTypeID() {
 		const axErrorType = 5
 		var code int32
 		if api.axValueGetType(value) != axErrorType || api.axValueGetValue(value, axErrorType, unsafe.Pointer(&code)) == 0 || code == axErrorSuccess {
-			return 0, ErrInvalidTarget
+			return 0, 0, ErrInvalidTarget
 		}
 		if code == axErrorAttrUnsupported || code == axErrorNoValue {
-			return 0, nil
+			return 0, code, nil
 		}
-		return 0, nativeAXError("copy "+directNodeNames[index], code)
+		return 0, code, nativeAXError("copy "+directNodeNames[index], code)
 	}
-	return api.cfRetain(value), nil
+	return api.cfRetain(value), 0, nil
 }
 
 func (api *nativeAPI) optionalAttribute(element uintptr, name string) (value uintptr, err error) {
+	value, _, err = api.attributeSource(element, name)
+	return value, err
+}
+
+// axNullSlot is a local sentinel, never a public native error. Neither it
+// nor a successful read with a null reference proves unsupported/no-value.
+const axNullSlot int32 = -5
+
+func (api *nativeAPI) attributeSource(element uintptr, name string) (value uintptr, source int32, err error) {
 	defer func() { err = directNodeError(element, err) }()
 	if api.metadata != nil {
 		if index := slices.Index(directNodeNames[:], name); index >= 0 {

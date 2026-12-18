@@ -184,7 +184,10 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		if current == 0 || api.cfEqual(old, current) == 0 {
 			// A live second field is a conflict even at the same offset. Only
 			// AXInvalidUIElement positively identifies a destroyed wrapper.
-			role, probeErr := api.requiredAttribute(old, "AXRole")
+			role, _, probeErr := api.singleAttribute(old, "AXRole")
+			if probeErr == nil && role == 0 {
+				probeErr = ErrNoFocusedElement
+			}
 			releaseCFReferences(api, role)
 			if DeliveryDiagnostics(probeErr).AXCode == axErrorCannotComplete {
 				directCaptureCheckReject(api, "identity_unknown")
