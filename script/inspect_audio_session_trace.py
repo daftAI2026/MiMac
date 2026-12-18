@@ -192,6 +192,8 @@ def delivery_diagnostics(fields: dict, line_number: int) -> dict:
     present = fields.keys() & DIAGNOSTIC_FIELDS
     if not present or (fields.get("event") == "dictation_relay_delivery" and present == {"ax_code"} and "delivery" in fields):
         return {}
+    if present == {"sent"} and "menu_available" in fields and fields["sent"] in {"0", "1"}:
+        return {"sent": fields["sent"] == "1"}
     codes = REJECTION_CODES if present & REJECTION_CODES.keys() else AX_CODES
     shape = codes.keys() | TRANSPORT_FIELDS
     success = fields.get("event") == "direct_final" and fields.get("result") == "inserted"
@@ -204,7 +206,7 @@ def delivery_diagnostics(fields: dict, line_number: int) -> dict:
         if fields["capture_check_step"] not in CHECK_STEPS or fields["capture_check_reject"] not in CHECK_REJECTIONS:
             raise ValueError(f"line {line_number}: invalid capture check")
         for key in ("capture_check_ax_calls", "capture_check_slowest_ms", "refetch_start_remaining_ms"):
-            high = 250 if key == "refetch_start_remaining_ms" else 2**31 - 1
+            high = 512 if key == "capture_check_ax_calls" else 250
             result[key] = metric_integer(fields[key], line_number, high=high)
     if not present & TRANSPORT_FIELDS:
         return result

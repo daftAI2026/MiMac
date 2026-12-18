@@ -18,5 +18,10 @@ func (d *DictationTarget) FinalDiagnostic() DeliveryDiagnostic {
 	dgn.Step, dgn.Sent, dgn.Readback = "readback", true, "confirmed"
 	dgn.FirstAXCode, dgn.LastAXCode = s.directFinalAXCode, s.directFinalAXCode
 	dgn.RemainingMS, dgn.RefetchAdopted, dgn.RefetchSkip = s.directFinalRemaining, s.directFinalReads == 1, "none"
+	dgn.CaptureCheckStep = s.captureCheck.CaptureCheckStep
+	dgn.CaptureCheckReject = s.captureCheck.CaptureCheckReject
+	dgn.CaptureCheckAXCalls = s.captureCheck.CaptureCheckAXCalls
+	dgn.CaptureCheckSlowestMS = s.captureCheck.CaptureCheckSlowestMS
+	dgn.CaptureCheckStartRemainingMS = s.captureCheck.CaptureCheckStartRemainingMS
 	return dgn.Sanitized()
 }

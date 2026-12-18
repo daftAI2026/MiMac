@@ -133,13 +133,15 @@ const (
 )
 
 type dictationOutputTrace struct {
-	result           dictationOutputTraceResult
-	status           dictation.DeliveryStatus
-	attempted        bool
-	clipboardHandled bool
-	recoveryCopy     string
-	errorCode        string
-	diagnostic       textoutput.DeliveryDiagnostic
+	result               dictationOutputTraceResult
+	status               dictation.DeliveryStatus
+	attempted            bool
+	clipboardHandled     bool
+	menuAvailable        bool
+	clipboardDisposition string
+	recoveryCopy         string
+	errorCode            string
+	diagnostic           textoutput.DeliveryDiagnostic
 }
 
 func dictationOutputTraceForOutcome(outcome dictationDelivery) dictationOutputTraceResult {
@@ -287,13 +289,20 @@ func dictationOutputTraceRecord(at time.Time, pid int, token bridge.SessionToken
 	}
 	line = fmt.Sprintf("%s delivery_status=%s delivery_attempted=%d clipboard_handled=%d delivery_error=%s", line,
 		dictationOutputDeliveryStatusCode(receipt.status), boolNumber(receipt.attempted), boolNumber(receipt.clipboardHandled), errorCode)
+	switch receipt.clipboardDisposition {
+	case "none", "retained", "restored", "changed", "blocked", "failed":
+		line += fmt.Sprintf(" menu_available=%d clipboard_disposition=%s", boolNumber(receipt.menuAvailable), receipt.clipboardDisposition)
+	}
 	switch receipt.recoveryCopy {
-	case "copied", "changed", "failed":
+	case "copied", "changed", "failed", "blocked":
 		line += " recovery_copy=" + receipt.recoveryCopy
 	}
 	d := receipt.diagnostic
 	if receipt.status != dictation.BlockedBeforeSend && d.HasRejection {
 		d.HasRejection, d.Reason = false, ""
+	}
+	if receipt.clipboardDisposition != "" && d == (textoutput.DeliveryDiagnostic{}) && receipt.status != dictation.ClipboardRestoreFailed {
+		line += fmt.Sprintf(" sent=%d", boolNumber(receipt.status == dictation.SentUnverified || receipt.status == dictation.ConfirmedInserted))
 	}
 	if receipt.status == dictation.SentUnverified && d != (textoutput.DeliveryDiagnostic{}) {
 		d.Sent, d.Readback = true, "unverified"
@@ -318,8 +327,16 @@ func directFinalTraceFields(raw textoutput.DeliveryDiagnostic) string {
 	} else {
 		fields = fmt.Sprintf(" ax_stage=%s ax_role=%s ax_reason=%s", code(d.Stage), code(d.Role), code(d.Reason))
 	}
-	return fields + fmt.Sprintf(" ax_operation=%s ax_code=%d focus_refetches=%d final_transport=%s", code(d.Operation), d.AXCode, d.FocusRefetches, code(d.FinalTransport)) +
+	fields += fmt.Sprintf(" ax_operation=%s ax_code=%d focus_refetches=%d final_transport=%s", code(d.Operation), d.AXCode, d.FocusRefetches, code(d.FinalTransport)) +
 		fmt.Sprintf(" step=%s first_ax_code=%d last_ax_code=%d remaining_ms=%d refetch_attempted=%d refetch_adopted=%d refetch_skip=%s sent=%d readback=%s", code(d.Step), d.FirstAXCode, d.LastAXCode, d.RemainingMS, d.FocusRefetches, boolNumber(d.RefetchAdopted), code(d.RefetchSkip), boolNumber(d.Sent), code(d.Readback))
+	if d.CaptureCheckStep != "" || d.CaptureCheckAXCalls != 0 || d.CaptureCheckReject != "" || d.CaptureCheckStartRemainingMS != 0 {
+		reject := d.CaptureCheckReject
+		if reject == "" && !d.HasRejection {
+			reject = "none"
+		}
+		fields += fmt.Sprintf(" capture_check_step=%s capture_check_ax_calls=%d capture_check_slowest_ms=%d refetch_start_remaining_ms=%d capture_check_reject=%s", code(d.CaptureCheckStep), d.CaptureCheckAXCalls, d.CaptureCheckSlowestMS, d.CaptureCheckStartRemainingMS, code(reject))
+	}
+	return fields
 }
 
 // Confirmed writes have no error to carry the adapter receipt to settlement.

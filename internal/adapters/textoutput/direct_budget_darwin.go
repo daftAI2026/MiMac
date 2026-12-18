@@ -3,6 +3,8 @@
 package textoutput
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -53,6 +55,120 @@ func checkDirectFinalBudget(api *nativeAPI) error {
 	return nil
 }
 
+type directCaptureCheckTrace struct {
+	step             string
+	reject           string
+	axCalls          int
+	slowest          time.Duration
+	startRemainingMS int64
+	startRecorded    bool
+}
+
+func beginDirectCaptureCheck(api *nativeAPI, state *snapshot) func(error) error {
+	if api == nil || state == nil || state.directFinalStep != "capture_check" || api.directCaptureCheck != nil {
+		return nil
+	}
+	trace := &directCaptureCheckTrace{}
+	previous := api.directCaptureCheck
+	api.directCaptureCheck = trace
+	return func(err error) error {
+		api.directCaptureCheck = previous
+		if trace.reject == "" && err != nil {
+			trace.reject = directCaptureCheckRejectFor(err)
+		}
+		d := trace.diagnostic()
+		state.captureCheck = d
+		if state.directFinalLive != nil {
+			state.directFinalLive.captureCheck = d
+		}
+		return err
+	}
+}
+
+func startDirectRefetch(api *nativeAPI) {
+	if trace := api.directCaptureCheck; trace != nil && !trace.startRecorded {
+		remaining := time.Until(api.directDeadline)
+		if remaining < 0 {
+			remaining = 0
+		}
+		trace.startRemainingMS = min(remaining.Milliseconds(), int64(250))
+		trace.startRecorded = true
+		trace.reject = ""
+	}
+	directCaptureCheckStep(api, "focus")
+}
+
+func directCaptureCheckStep(api *nativeAPI, step string) {
+	if api != nil && api.directCaptureCheck != nil {
+		api.directCaptureCheck.step = step
+	}
+}
+
+func directCaptureCheckReject(api *nativeAPI, reject string) {
+	if api != nil && api.directCaptureCheck != nil {
+		api.directCaptureCheck.reject = reject
+	}
+}
+
+func recordDirectCaptureAXCall(api *nativeAPI, call func() int32) int32 {
+	if call == nil {
+		return axErrorCannotComplete
+	}
+	if api == nil || api.directCaptureCheck == nil {
+		return call()
+	}
+	started := time.Now()
+	code := call()
+	trace := api.directCaptureCheck
+	trace.axCalls++
+	if elapsed := time.Since(started); elapsed > trace.slowest {
+		trace.slowest = elapsed
+	}
+	return code
+}
+
+func (trace *directCaptureCheckTrace) diagnostic() DeliveryDiagnostic {
+	if trace == nil {
+		return DeliveryDiagnostic{}
+	}
+	slowestMS := int64(0)
+	if trace.slowest > 0 {
+		slowestMS = max(1, int64((trace.slowest+time.Millisecond-1)/time.Millisecond))
+	}
+	return (DeliveryDiagnostic{
+		CaptureCheckStep: trace.step, CaptureCheckReject: trace.reject,
+		CaptureCheckAXCalls: trace.axCalls, CaptureCheckSlowestMS: slowestMS,
+		CaptureCheckStartRemainingMS: trace.startRemainingMS,
+	}).Sanitized()
+}
+
+func directCaptureCheckRejectFor(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, errDirectInputChanged):
+		return "input_changed"
+	case errors.Is(err, ErrSecureInput):
+		return "protected"
+	case errors.Is(err, ErrPermissionDenied), errors.Is(err, ErrPostEventPermissionDenied):
+		return "permission"
+	case errors.Is(err, ErrFocusedWindowChanged):
+		return "cross_window"
+	case errors.Is(err, ErrFocusedElementChanged):
+		return "second_field"
+	case errors.Is(err, ErrSelectionChanged):
+		return "selection_changed"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, ErrNotEditable):
+		return "role_denied"
+	case errors.Is(err, ErrTargetChanged), errors.Is(err, ErrInvalidTarget), errors.Is(err, ErrNoFocusedElement):
+		return "identity_unknown"
+	default:
+		return "lookup_failed"
+	}
+}
+
 // Only the first, retryable validation reserves time. The retry itself and
 // the write can use the remaining original deadline.
 func firstDirectRead(api *nativeAPI, state *snapshot, read func() error) error {
@@ -84,7 +200,7 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 			}
 			seconds = min(seconds, float32(remaining.Seconds()))
 		}
-		return base.setMessagingTimeout(element, seconds)
+		return recordDirectCaptureAXCall(&api, func() int32 { return base.setMessagingTimeout(element, seconds) })
 	}
 	prepare := func(element uintptr) int32 {
 		if api.directDeadline.IsZero() {
@@ -100,13 +216,13 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 		if code := prepare(element); code != axErrorSuccess {
 			return code
 		}
-		return base.getPID(element, pid)
+		return recordDirectCaptureAXCall(&api, func() int32 { return base.getPID(element, pid) })
 	}
 	api.copyAttributeValue = func(element, attr uintptr, value *uintptr) int32 {
 		if code := prepare(element); code != axErrorSuccess {
 			return code
 		}
-		return base.copyAttributeValue(element, attr, value)
+		return recordDirectCaptureAXCall(&api, func() int32 { return base.copyAttributeValue(element, attr, value) })
 	}
 	if base.copyMultiple != nil {
 		// Readback uses fresh batches too, even after markWrite ends
@@ -116,20 +232,20 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 			if code := prepare(element); code != axErrorSuccess {
 				return code
 			}
-			return base.copyMultiple(element, names, options, values)
+			return recordDirectCaptureAXCall(&api, func() int32 { return base.copyMultiple(element, names, options, values) })
 		}
 	}
 	api.isAttributeSettable = func(element, attr uintptr, writable *uint8) int32 {
 		if code := prepare(element); code != axErrorSuccess {
 			return code
 		}
-		return base.isAttributeSettable(element, attr, writable)
+		return recordDirectCaptureAXCall(&api, func() int32 { return base.isAttributeSettable(element, attr, writable) })
 	}
 	api.copyParameterizedNames = func(element uintptr, names *uintptr) int32 {
 		if code := prepare(element); code != axErrorSuccess {
 			return code
 		}
-		return base.copyParameterizedNames(element, names)
+		return recordDirectCaptureAXCall(&api, func() int32 { return base.copyParameterizedNames(element, names) })
 	}
 	markWrite := func() {
 		if !api.directDeadline.IsZero() {
@@ -160,7 +276,7 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 		if write {
 			markWrite()
 		}
-		return base.copyParameterizedValue(element, attr, arg, value)
+		return recordDirectCaptureAXCall(&api, func() int32 { return base.copyParameterizedValue(element, attr, arg, value) })
 	}
 	api.setAttributeValue = func(element, attr, value uintptr) int32 {
 		if code := prepare(element); code != axErrorSuccess {
@@ -170,7 +286,7 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 			return code
 		}
 		markWrite()
-		return base.setAttributeValue(element, attr, value)
+		return recordDirectCaptureAXCall(&api, func() int32 { return base.setAttributeValue(element, attr, value) })
 	}
 	api.eventPostToPID = func(pid int32, event uintptr) {
 		markWrite()

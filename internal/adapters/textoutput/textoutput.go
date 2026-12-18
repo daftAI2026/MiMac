@@ -64,6 +64,7 @@ type snapshot struct {
 	directFinalRoute      string  // fixed route selected for this direct-final target
 	directFinalReads      int     // bounded AX focus re-reads before any output event
 	directFinalAXCode     int32   // native AX code that triggered the one direct-final re-read
+	captureCheck          DeliveryDiagnostic
 	directInput           [2]uint32
 	directFinalDeadline   time.Time // shared final-focus/capture/post AX budget deadline
 	directFinalLive       *snapshot // points to Target.snapshot for in-transaction direct-final rebinding

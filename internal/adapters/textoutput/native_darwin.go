@@ -34,6 +34,7 @@ type nativeAPI struct {
 	cfRetain           func(uintptr) uintptr
 	cfNullGetTypeID    func() uintptr
 	metadata           *directMetadata
+	directCaptureCheck *directCaptureCheckTrace
 	preflightPostEvent func() bool
 	requestPostEvent   func() bool
 	eventSourceCreate  func(int32) uintptr
@@ -430,13 +431,18 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 	// while the initial snapshot was being assembled.
 	if state.directFinal {
 		state.directFinalStep = "capture_check"
+		finishCaptureCheck := beginDirectCaptureCheck(api, &state)
 		if state.directFinalRoute == "pid_paste" {
-			err = pinPasteEditor(api, &state)
+			directCaptureCheckStep(api, "role")
+			err = firstDirectRead(api, &state, func() error { return pinPasteEditor(api, &state) })
 		}
 		if err != nil {
 			err = retryPasteResponder(api, &state, "", err)
 		} else {
 			err = directFinalConfirmOrRefetch(api, &state, "")
+		}
+		if finishCaptureCheck != nil {
+			err = finishCaptureCheck(err)
 		}
 		element, selection = state.element, state.selection
 	} else {
@@ -726,7 +732,8 @@ func directFinalConfirmOrRefetch(api *nativeAPI, state *snapshot, text string) e
 	if state.directFinal && state.directFinalRoute == "pid_paste" {
 		return confirmPasteResponder(api, state, text)
 	}
-	return directFinalRecoverBeforeSend(api, state, text, confirmSnapshot(api, *state))
+	err := firstDirectRead(api, state, func() error { return confirmSnapshot(api, *state) })
+	return directFinalRecoverBeforeSend(api, state, text, err)
 }
 
 // Call only from checks that cannot have changed the document. A fresh
@@ -738,6 +745,7 @@ func directFinalRecoverBeforeSend(api *nativeAPI, state *snapshot, text string, 
 	if budgetErr := checkDirectFinalBudget(api); budgetErr != nil {
 		return &directFinalFocusReadError{cause: budgetErr, axCode: DeliveryDiagnostics(err).AXCode}
 	}
+	startDirectRefetch(api)
 	trigger := DeliveryDiagnostics(err).AXCode
 	updated, refetchErr := rebindDirectFinalSnapshot(api, *state, text, state.axTimeout, trigger)
 	if refetchErr != nil {
@@ -756,16 +764,20 @@ func rebindDirectFinalSnapshot(api *nativeAPI, expected snapshot, text string, t
 	if timeout <= 0 {
 		return snapshot{}, ErrTargetChanged
 	}
+	directCaptureCheckStep(api, "permission")
 	if api.isProcessTrusted() == 0 {
 		return snapshot{}, ErrPermissionDenied
 	}
+	directCaptureCheckStep(api, "secure_input")
 	if secureEventInputEnabled(api) {
 		return snapshot{}, ErrSecureInput
 	}
 	anchor := directFinalAnchor{processID: expected.processID, processStart: expected.processStart, window: expected.window}
+	directCaptureCheckStep(api, "anchor")
 	if err := confirmDirectFinalAnchor(api, anchor, timeout); err != nil {
 		return snapshot{}, err
 	}
+	directCaptureCheckStep(api, "focus")
 	element, pid, err := focusedElementWithTimeout(api, expected.processID, timeout)
 	if err != nil {
 		return snapshot{}, err
@@ -783,6 +795,8 @@ func rebindDirectFinalSnapshot(api *nativeAPI, expected snapshot, text string, t
 	if err := setElementAXTimeout(api, element, timeout); err != nil {
 		return snapshot{}, err
 	}
+	directCaptureCheckStep(api, "editable_root")
+	defer api.observeDirectMetadata()()
 	elementSame := api.cfEqual(element, expected.element) != 0
 	if !elementSame {
 		if !directFinalSameEditorRoot(api, expected, element) {
@@ -792,6 +806,7 @@ func rebindDirectFinalSnapshot(api *nativeAPI, expected snapshot, text string, t
 			return snapshot{}, ErrSelectionChanged
 		}
 	}
+	directCaptureCheckStep(api, "protection")
 	roleClass, fallback := "", ""
 	if expected.editableRoot != 0 && axRoleIs(api, element, "AXStaticText") {
 		if err := validateActiveEditableRoot(api, element, expected.editableRoot, expected.processID, expected.window, "revalidate", timeout); err != nil {
@@ -821,6 +836,7 @@ func rebindDirectFinalSnapshot(api *nativeAPI, expected snapshot, text string, t
 		}
 	}
 	if expected.directFinalRoot != 0 || api.cfEqual(element, expected.element) != 0 {
+		directCaptureCheckStep(api, "editable_root")
 		directRoot, err = directFinalEditableRootReference(api, element, expected.processID, timeout)
 		if err != nil {
 			return snapshot{}, err
@@ -829,6 +845,7 @@ func rebindDirectFinalSnapshot(api *nativeAPI, expected snapshot, text string, t
 			return snapshot{}, ErrTargetChanged
 		}
 	}
+	directCaptureCheckStep(api, "window")
 	window, err = directFinalFocusedWindow(api, expected.processID, timeout)
 	if err != nil {
 		return snapshot{}, err
@@ -840,6 +857,7 @@ func rebindDirectFinalSnapshot(api *nativeAPI, expected snapshot, text string, t
 	if editableRoot != 0 {
 		selectionElement = editableRoot
 	}
+	directCaptureCheckStep(api, "selection")
 	selection, err = selectedRangeIfAvailable(api, selectionElement, true)
 	if err != nil {
 		return snapshot{}, err
@@ -852,15 +870,18 @@ func rebindDirectFinalSnapshot(api *nativeAPI, expected snapshot, text string, t
 		return snapshot{}, ErrSelectionChanged
 	}
 	if expected.marker != 0 {
+		directCaptureCheckStep(api, "marker")
 		marker, err = api.requiredAttribute(element, "AXSelectedTextMarkerRange")
 		if err != nil {
 			return snapshot{}, err
 		}
 		if api.cfEqual(marker, expected.marker) == 0 {
+			directCaptureCheckReject(api, "marker_changed")
 			return snapshot{}, ErrSelectionChanged
 		}
 	}
 	if expected.requireEmptyField {
+		directCaptureCheckStep(api, "empty_field")
 		empty, known := api.fieldIsEmpty(element)
 		if !known || !empty {
 			return snapshot{}, ErrTargetChanged
@@ -875,6 +896,7 @@ func rebindDirectFinalSnapshot(api *nativeAPI, expected snapshot, text string, t
 		updated.directFinalAXCode = triggerAXCode
 	}
 	if text != "" {
+		directCaptureCheckStep(api, "text")
 		if err := validateDirectFinalText(api, updated, text, "revalidate"); err != nil {
 			return snapshot{}, err
 		}
@@ -1303,6 +1325,11 @@ func annotateDirectFinalError(err error, state snapshot, stage, operation, trans
 		HasRejection: DictationDeliveryStatus(err) == DeliveryBlockedBeforeSend, Sent: state.directFinalSent, Readback: "none",
 		FocusRefetches: max(inner.FocusRefetches, state.directFinalReads), RefetchAdopted: state.directFinalReads > 0,
 		FirstAXCode: state.directFinalAXCode, LastAXCode: inner.AXCode, RefetchSkip: "none"}
+	d.CaptureCheckStep = state.captureCheck.CaptureCheckStep
+	d.CaptureCheckReject = state.captureCheck.CaptureCheckReject
+	d.CaptureCheckAXCalls = state.captureCheck.CaptureCheckAXCalls
+	d.CaptureCheckSlowestMS = state.captureCheck.CaptureCheckSlowestMS
+	d.CaptureCheckStartRemainingMS = state.captureCheck.CaptureCheckStartRemainingMS
 	var retry *directFinalFocusReadError
 	if d.FirstAXCode == 0 && errors.As(err, &retry) {
 		d.FirstAXCode = retry.axCode
@@ -1870,17 +1897,21 @@ func confirmSnapshot(api *nativeAPI, expected snapshot) error {
 }
 
 func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.Duration) error {
+	directCaptureCheckStep(api, "identity")
 	if expected.processStart != 0 && runningApplicationStart(expected.processID) != expected.processStart {
 		return ErrTargetChanged
 	}
 	if expected.verifyAX && time.Since(expected.capturedAt) > finalTargetLifetime {
 		return ErrTargetChanged
 	}
+	directCaptureCheckStep(api, "focus")
 	element, err := focusedSnapshotElement(api, expected, timeout)
 	if err != nil {
 		return err
 	}
 	defer api.cfRelease(element)
+	defer api.observeDirectMetadata()()
+	directCaptureCheckStep(api, "protection")
 	if err := validateDeliveryFocusAtStage(api, element, expected, "revalidate"); err != nil {
 		return err
 	}
@@ -1890,6 +1921,7 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 	}
 	allowMissingSelection := expected.pasteText || expected.focusOnly ||
 		expected.directFinal && expected.marker != 0 && !expected.unicodeText
+	directCaptureCheckStep(api, "selection")
 	selection, err := selectedRangeIfAvailable(api, selectionElement, allowMissingSelection)
 	if err != nil {
 		return err
@@ -1903,6 +1935,7 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		return ErrSelectionChanged
 	}
 	if expected.marker != 0 {
+		directCaptureCheckStep(api, "marker")
 		marker, err := api.requiredAttribute(element, "AXSelectedTextMarkerRange")
 		if err != nil {
 			return err
@@ -1910,16 +1943,19 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		sameMarker := api.cfEqual(marker, expected.marker) != 0
 		api.cfRelease(marker)
 		if !sameMarker {
+			directCaptureCheckReject(api, "marker_changed")
 			return ErrSelectionChanged
 		}
 	}
 	if expected.requireEmptyField {
+		directCaptureCheckStep(api, "empty_field")
 		empty, known := api.fieldIsEmpty(element)
 		if !known || !empty {
 			return ErrTargetChanged
 		}
 	}
 	if expected.window != 0 && !expected.directFinal {
+		directCaptureCheckStep(api, "window")
 		window, err := pasteFocusedWindow(api, expected.processID, element, timeout)
 		if err != nil {
 			return err
@@ -1937,6 +1973,7 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 	// reads, immediately before the caller asks this same captured element to
 	// accept the requested text or selection change.
 	if expected.directFinal {
+		directCaptureCheckStep(api, "anchor")
 		anchor := directFinalAnchor{processID: expected.processID, processStart: expected.processStart, window: expected.window}
 		if err := confirmDirectFinalAnchor(api, anchor, timeout); err != nil {
 			return err
@@ -1956,12 +1993,15 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 
 // focusedSnapshotElement returns a retained reference to the same focused field.
 func focusedSnapshotElement(api *nativeAPI, expected snapshot, timeout time.Duration) (uintptr, error) {
+	directCaptureCheckStep(api, "permission")
 	if api.isProcessTrusted() == 0 {
 		return 0, ErrPermissionDenied
 	}
+	directCaptureCheckStep(api, "secure_input")
 	if secureEventInputEnabled(api) {
 		return 0, ErrSecureInput
 	}
+	directCaptureCheckStep(api, "foreground")
 	frontPID, err := frontmostProcessID()
 	if err != nil {
 		return 0, err
@@ -1969,6 +2009,7 @@ func focusedSnapshotElement(api *nativeAPI, expected snapshot, timeout time.Dura
 	if frontPID != expected.processID {
 		return 0, ErrTargetChanged
 	}
+	directCaptureCheckStep(api, "focus")
 	element, pid, err := focusedElementWithTimeout(api, frontPID, timeout)
 	if err != nil {
 		return 0, err

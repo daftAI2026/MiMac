@@ -50,15 +50,19 @@ func (e *directFinalReceipt) Unwrap() error { return e.cause }
 
 // DeliveryDiagnostic contains only fixed codes, counters and timings.
 type DeliveryDiagnostic struct {
-	Step, RefetchSkip, Readback    string
-	FirstAXCode, LastAXCode        int32
-	RemainingMS                    int64
-	RefetchAdopted, Sent           bool
-	Stage, Operation, Role, Reason string
-	AXCode                         int32
-	FocusRefetches                 int
-	FinalTransport                 string
-	HasRejection                   bool
+	Step, RefetchSkip, Readback          string
+	FirstAXCode, LastAXCode              int32
+	RemainingMS                          int64
+	RefetchAdopted, Sent                 bool
+	Stage, Operation, Role, Reason       string
+	AXCode                               int32
+	FocusRefetches                       int
+	FinalTransport                       string
+	HasRejection                         bool
+	CaptureCheckStep, CaptureCheckReject string
+	CaptureCheckAXCalls                  int
+	CaptureCheckSlowestMS                int64
+	CaptureCheckStartRemainingMS         int64
 }
 
 type deliveryFocusRefetchCount interface {
@@ -71,6 +75,9 @@ func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 	diagnostic.FirstAXCode, diagnostic.LastAXCode = d.FirstAXCode, d.LastAXCode
 	diagnostic.RemainingMS = min(max(d.RemainingMS, 0), 250)
 	diagnostic.RefetchAdopted, diagnostic.Sent = d.RefetchAdopted, d.Sent
+	diagnostic.CaptureCheckAXCalls = min(max(d.CaptureCheckAXCalls, 0), 512)
+	diagnostic.CaptureCheckSlowestMS = min(max(d.CaptureCheckSlowestMS, 0), 250)
+	diagnostic.CaptureCheckStartRemainingMS = min(max(d.CaptureCheckStartRemainingMS, 0), 250)
 	switch d.Step {
 	case "anchor", "focus", "capability", "selection", "capture_check", "before_borrow", "borrow", "before_post", "prepare", "write", "readback":
 		diagnostic.Step = d.Step
@@ -106,6 +113,16 @@ func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 	switch d.FinalTransport {
 	case "ax_selected_text", "ax_text_operation", "unicode_event", "pid_paste", "unknown":
 		diagnostic.FinalTransport = d.FinalTransport
+	}
+	switch d.CaptureCheckStep {
+	case "identity", "permission", "secure_input", "foreground", "focus", "window", "role", "protection",
+		"editable_root", "selection", "marker", "empty_field", "text", "anchor", "input":
+		diagnostic.CaptureCheckStep = d.CaptureCheckStep
+	}
+	switch d.CaptureCheckReject {
+	case "identity_unknown", "cross_window", "old_control_live", "second_field", "protected", "input_changed",
+		"permission", "role_denied", "selection_changed", "marker_changed", "timeout", "lookup_failed":
+		diagnostic.CaptureCheckReject = d.CaptureCheckReject
 	}
 
 	return diagnostic

@@ -39,25 +39,45 @@ func (s snapshot) pasteEditor() uintptr {
 }
 
 func confirmPasteResponder(api *nativeAPI, state *snapshot, text string) error {
-	if err := checkDirectFinalBudget(api); err != nil {
+	finishCaptureCheck := beginDirectCaptureCheck(api, state)
+	finish := func(err error) error {
+		if finishCaptureCheck != nil {
+			return finishCaptureCheck(err)
+		}
 		return err
+	}
+	directCaptureCheckStep(api, "input")
+	if err := checkDirectFinalBudget(api); err != nil {
+		return finish(err)
 	}
 	err := firstDirectRead(api, state, func() error {
 		return checkPasteResponder(api, state, text)
 	})
-	return retryPasteResponder(api, state, text, err)
+	err = retryPasteResponder(api, state, text, err)
+	return finish(err)
 }
 
 func retryPasteResponder(api *nativeAPI, state *snapshot, text string, err error) error {
 	if !IsTransientFocusError(err) || state.directFinalReads != 0 {
 		return err
 	}
+	return retryPasteResponderRead(api, state, err, func() error {
+		return checkPasteResponder(api, state, text)
+	})
+}
+
+func retryPasteResponderRead(api *nativeAPI, state *snapshot, err error, read func() error) error {
+	if !IsTransientFocusError(err) || state.directFinalReads != 0 || read == nil {
+		return err
+	}
 	code := DeliveryDiagnostics(err).AXCode
+	directCaptureCheckStep(api, "input")
 	if budgetErr := checkDirectFinalBudget(api); budgetErr != nil {
 		return &directFinalFocusReadError{cause: budgetErr, axCode: code}
 	}
+	startDirectRefetch(api)
 	// A changed wrapper costs no retry. Only a failed AX read can come here.
-	if err = checkPasteResponder(api, state, text); err != nil {
+	if err = read(); err != nil {
 		return &directFinalFocusReadError{cause: err, refetches: 1, axCode: code}
 	}
 	state.directFinalReads, state.directFinalAXCode = 1, code
@@ -71,16 +91,20 @@ func retryPasteResponder(api *nativeAPI, state *snapshot, text string, err error
 // for permissions, protection or current selection. The process, window,
 // marker, deadline and input counters belong to the original transaction.
 func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
+	directCaptureCheckStep(api, "identity")
 	if !state.directFinal || state.directFinalRoute != "pid_paste" || state.window == 0 || state.processStart == 0 ||
 		state.capturedAt.IsZero() || time.Since(state.capturedAt) > finalTargetLifetime {
 		return ErrInvalidTarget
 	}
+	directCaptureCheckStep(api, "permission")
 	if api.isProcessTrusted() == 0 {
 		return ErrPermissionDenied
 	}
+	directCaptureCheckStep(api, "secure_input")
 	if secureEventInputEnabled(api) {
 		return ErrSecureInput
 	}
+	directCaptureCheckStep(api, "foreground")
 	pid, err := frontmostProcessID()
 	if err != nil {
 		return err
@@ -88,6 +112,7 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	if pid != state.processID || runningApplicationStart(pid) != state.processStart {
 		return ErrTargetChanged
 	}
+	directCaptureCheckStep(api, "focus")
 	fresh := *state
 	fresh.element, fresh.editableRoot, fresh.directFinalRoot, fresh.selection = 0, 0, 0, 0
 	fresh.element, pid, err = focusedElementWithTimeout(api, pid, state.axTimeout)
@@ -103,10 +128,12 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	if pid != state.processID {
 		return ErrTargetChanged
 	}
+	directCaptureCheckStep(api, "window")
 	defer api.observeDirectMetadata()()
 	if err = checkResponderWindow(api, fresh.element, state.window); err != nil {
 		return err
 	}
+	directCaptureCheckStep(api, "role")
 	role, err := api.requiredAttribute(fresh.element, "AXRole")
 	if err != nil {
 		return err
@@ -115,12 +142,14 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	api.cfRelease(role)
 	selectionElement := fresh.element
 	if static {
+		directCaptureCheckStep(api, "protection")
 		if err := api.checkProtectedPath(fresh.element, true); err != nil {
 			return err
 		}
 		if err := checkPasteAncestor(api, fresh.element); err != nil {
 			return err
 		}
+		directCaptureCheckStep(api, "editable_root")
 		fresh.editableRoot, err = captureActiveEditableRoot(api, fresh.element, pid, state.window, state.axTimeout)
 		if err != nil {
 			return err
@@ -128,10 +157,12 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		fresh.directFinalRole = "editor"
 		selectionElement = fresh.editableRoot
 	} else {
+		directCaptureCheckStep(api, "protection")
 		_, fresh.directFinalRole, err = classifyDirectElement(api, fresh.element, "revalidate", true)
 		if err != nil {
 			return err
 		}
+		directCaptureCheckStep(api, "editable_root")
 		fresh.directFinalRoot, err = directFinalEditableRootReference(api, fresh.element, pid, state.axTimeout)
 		if err != nil {
 			return err
@@ -156,18 +187,26 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 			role, probeErr := api.requiredAttribute(old, "AXRole")
 			releaseCFReferences(api, role)
 			if DeliveryDiagnostics(probeErr).AXCode == axErrorCannotComplete {
+				directCaptureCheckReject(api, "identity_unknown")
 				return probeErr
 			}
 			if DeliveryDiagnostics(probeErr).AXCode != axErrorInvalidUIElement {
+				if probeErr == nil {
+					directCaptureCheckReject(api, "old_control_live")
+				} else {
+					directCaptureCheckReject(api, "identity_unknown")
+				}
 				return ErrFocusedElementChanged
 			}
 		}
 	}
+	directCaptureCheckStep(api, "selection")
 	fresh.selection, err = pasteSelection(api, *state, selectionElement)
 	if err != nil {
 		return err
 	}
 	if state.marker != 0 {
+		directCaptureCheckStep(api, "marker")
 		marker, err := api.requiredAttribute(fresh.element, "AXSelectedTextMarkerRange")
 		if err != nil {
 			return err
@@ -175,17 +214,21 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		same := api.cfEqual(marker, state.marker) != 0
 		api.cfRelease(marker)
 		if !same {
+			directCaptureCheckReject(api, "marker_changed")
 			return rejectDelivery(ErrSelectionChanged, "", fresh.directFinalRole, "marker_changed")
 		}
 	}
 	if state.requireEmptyField {
+		directCaptureCheckStep(api, "empty_field")
 		if empty, known := api.fieldIsEmpty(fresh.element); !known || !empty {
 			return ErrTargetChanged
 		}
 	}
+	directCaptureCheckStep(api, "text")
 	if err = validateDirectFinalText(api, fresh, text, "revalidate"); err != nil {
 		return err
 	}
+	directCaptureCheckStep(api, "anchor")
 	anchor := directFinalAnchor{processID: pid, processStart: state.processStart, window: state.window}
 	if err = confirmDirectFinalAnchor(api, anchor, state.axTimeout); err != nil {
 		return err

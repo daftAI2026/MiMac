@@ -496,3 +496,18 @@ func TestSparseSourceRequiresSustainedShortfallInsidePacketSpan(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectDeliveryTraceSeparatesMenuRetentionAndSend(t *testing.T) {
+	for _, tc := range []struct {
+		disposition string
+		sent        bool
+	}{{"retained", false}, {"restored", true}, {"changed", true}, {"blocked", false}} {
+		d := textoutput.DeliveryDiagnostic{Step: "capture_check", CaptureCheckStep: "selection", CaptureCheckAXCalls: 6, CaptureCheckSlowestMS: 122, CaptureCheckStartRemainingMS: 97, CaptureCheckReject: "timeout", Sent: tc.sent}
+		line := dictationOutputTraceRecord(time.Unix(0, 0), 42, preparedAudioToken(t), dictationOutputTrace{clipboardHandled: true, menuAvailable: true, clipboardDisposition: tc.disposition, diagnostic: d})
+		for _, want := range []string{"menu_available=1 clipboard_disposition=" + tc.disposition, fmt.Sprintf("sent=%d", boolNumber(tc.sent)), "capture_check_step=selection capture_check_ax_calls=6 capture_check_slowest_ms=122 refetch_start_remaining_ms=97 capture_check_reject=timeout"} {
+			if !strings.Contains(line, want) {
+				t.Fatalf("missing %q: %s", want, line)
+			}
+		}
+	}
+}

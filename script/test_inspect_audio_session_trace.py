@@ -67,6 +67,10 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
         facts = " menu_available=1 clipboard_disposition=restored"
         timing = (" capture_check_step=selection capture_check_ax_calls=6 capture_check_slowest_ms=122"
                   " refetch_start_remaining_ms=97 capture_check_reject=timeout")
+        compact = base + old.split(" rejection_stage=")[0] + facts + " sent=0"
+        self.assertFalse(parse_trace_line(compact, 1)["delivery_receipt"]["sent"])
+        with self.assertRaises(ValueError):
+            parse_trace_line(compact.replace("sent=0", "sent=2"), 1)
         for reason in ("range_changed", "marker_changed"):
             line = base + old.replace("range_changed", reason)
             self.assertNotIn("menu_available", parse_trace_line(line, 1)["delivery_receipt"])
