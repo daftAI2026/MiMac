@@ -287,7 +287,8 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				text = "上一句排队 MiMac 中文🙂"
 			}
 			var board *textoutput.MatrixClipboard
-			if tc.keep || tc.action != "" || matrixUsesPaste(tc.end) {
+			selectionGap := tc.name == "missing_before_post" || tc.name == "drift_after_gap"
+			if tc.keep || tc.action != "" || matrixUsesPaste(tc.end) || selectionGap {
 				board = textoutput.SeedMatrixClipboard(t, text)
 			}
 			mygo.RunOnMain(func() {
@@ -365,6 +366,14 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if ready.Web["keyCount"] != "0" || ready.Web["pasteCount"] != "0" || !fieldSame || !sourceSame {
 				t.Fatalf("editor changed before final press=%d field_unchanged=%v source_same=%v %s", n+1, fieldSame, sourceSame, matrixEvents(ready))
 			}
+			var gapReads func() int32
+			if selectionGap {
+				if ready.Web["inputRange"] != "2-5" {
+					t.Fatal("missing selection baseline")
+				}
+				gapReads = textoutput.ArmMatrixSelectionGap(!blocked)
+				defer gapReads()
+			}
 			var fault func() bool
 			var transition string
 			var atFault chan struct{}
@@ -429,6 +438,10 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 						board.OnBorrow(history.clipboardGuard, func() bool {
 							// The page answers independently of the MyGo main loop. Check its
 							// own focus receipt before permitting the next AX observation.
+							if tc.name == "drift_after_gap" {
+								changed := command(t, "move_caret", tc.end)
+								return changed.Web["hasFocus"] == "true" && changed.Web["focused"] == tc.end && changed.Web["inputRange"] == "0-0" && changed.Web["keyCount"] == "0" && changed.Web["pasteCount"] == "0"
+							}
 							changed := command(t, "focus", tc.end)
 							ok := changed.Web["hasFocus"] == "true" && changed.Web["focused"] == tc.end && changed.Web["keyCount"] == "0" && changed.Web["pasteCount"] == "0"
 							t.Logf("borrowed lease password transition=%t", ok)
@@ -528,6 +541,14 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			}
 			if !preempt {
 				t.Logf("receipt_depth=%d transport=%s", diagnostic.AXDepth, diagnostic.FinalTransport)
+			}
+			if selectionGap {
+				reads := gapReads()
+				t.Logf("missing selection reads=%d step=%s reason=%s", reads, diagnostic.Step, diagnostic.Reason)
+				if reads != 2 || diagnostic.FinalTransport != "pid_paste" || blocked && (diagnostic.Step != "before_post" || diagnostic.Reason != "range_changed") ||
+					!blocked && diagnostic.Step != "readback" {
+					t.Fatalf("unexpected selection gate: %+v", diagnostic)
+				}
 			}
 			if fault != nil {
 				if !fault() || diagnostic.FirstAXCode != -25202 || diagnostic.FocusRefetches != 1 ||

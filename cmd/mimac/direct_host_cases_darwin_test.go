@@ -35,6 +35,8 @@ func browserDirectMatrixCases() []matrixCase {
 		{"secure_keep", "password", "password", "", true, textoutput.ErrSecureInput},
 		{"focus_drift", "input", "textarea", "same_range", false, textoutput.ErrFocusedElementChanged},
 		{"second_field_same_range", "input", "field2", "same_range", false, textoutput.ErrFocusedElementChanged},
+		{"missing_before_post", "input", "input", "", false, nil},
+		{"drift_after_gap", "input", "input", "borrow", false, textoutput.ErrSelectionChanged},
 		{"selection_drift", "input", "input", "move_caret", false, textoutput.ErrSelectionChanged},
 		{"deep_ax_rich", "deep", "deep", "", false, nil},
 	}
@@ -61,6 +63,8 @@ func cocoaDirectMatrixCases() []matrixCase {
 		{"composite", "composite", "composite", "", false, nil},
 		{"focus_drift", "field", "textarea", "same_range", false, textoutput.ErrFocusedElementChanged},
 		{"second_field_same_range", "field", "field2", "same_range", false, textoutput.ErrFocusedElementChanged},
+		{"missing_before_post", "field", "field", "", false, nil},
+		{"drift_after_gap", "field", "field", "borrow", false, textoutput.ErrSelectionChanged},
 		{"selection_drift", "field", "field", "move_caret", false, textoutput.ErrSelectionChanged},
 	}
 }
@@ -127,7 +131,12 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 			diagnostic.Sent || errors.Is(deliveryErr, context.DeadlineExceeded) {
 			t.Fatalf("not safely blocked: %v %+v", deliveryErr, diagnostic)
 		}
-	case matrixUsesPaste(tc.end):
+	case tc.name == "missing_before_post" && tc.end == "field":
+		// The Cocoa field editor reports Cmd+V through AppKit, outside the DOM paste counter.
+		if keys != "1" || after.Web["pasteShortcuts"] != "1" || !diagnostic.Sent || diagnostic.FinalTransport != "pid_paste" || status != textoutput.DeliverySentUnverified {
+			t.Fatalf("invalid field paste: %+v", diagnostic)
+		}
+	case matrixUsesPaste(tc.end) || tc.name == "missing_before_post":
 		if pastes != "1" || keys != "1" || after.Web["pasteShortcuts"] != "1" {
 			t.Fatal("expected one paste")
 		}

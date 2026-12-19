@@ -52,6 +52,21 @@ func ArmMatrixCaptureFault(depth int, transition func() bool) func() bool {
 }
 
 func matrixCaptureFault(api *nativeAPI) {
+	if matrixSelection.Load() != nil {
+		setter, single := api.isAttributeSettable, api.copyAttributeValue
+		api.isAttributeSettable = func(e, name uintptr, out *uint8) int32 {
+			if api.stringEquals(name, "AXSelectedText") {
+				return axErrorAttrUnsupported
+			}
+			return setter(e, name, out)
+		}
+		api.copyAttributeValue = func(e, name uintptr, out *uintptr) int32 {
+			if api.stringEquals(name, "AXSelectedTextMarkerRange") {
+				return axErrorAttrUnsupported
+			}
+			return single(e, name, out)
+		}
+	}
 	plan := matrixNextCapture.Swap(nil)
 	if plan == nil {
 		return
@@ -76,5 +91,39 @@ func matrixCaptureFault(api *nativeAPI) {
 			return axErrorInvalidUIElement
 		}
 		return batch(e, names, options, out)
+	}
+}
+
+// Model a concrete editor without a writable setter or marker operation.
+// The selection, focus and all safety attributes stay native until the
+// specified paste gate. The opposite gate always reads the real range.
+type matrixSelectionPlan struct {
+	afterBorrow bool
+	reads       atomic.Int32
+}
+
+var matrixSelection atomic.Pointer[matrixSelectionPlan]
+
+func ArmMatrixSelectionGap(afterBorrow bool) func() int32 {
+	plan := &matrixSelectionPlan{afterBorrow: afterBorrow}
+	matrixSelection.Store(plan)
+	return func() int32 {
+		matrixSelection.CompareAndSwap(plan, nil)
+		return plan.reads.Load()
+	}
+}
+
+func matrixPasteFault(api *nativeAPI) {
+	plan := matrixSelection.Load()
+	if plan == nil {
+		return
+	}
+	single := api.copyAttributeValue
+	api.copyAttributeValue = func(e, name uintptr, out *uintptr) int32 {
+		if api.stringEquals(name, "AXSelectedTextRange") && (finalPasteTransaction.pending != nil) == plan.afterBorrow {
+			plan.reads.Add(1)
+			return axErrorNoValue
+		}
+		return single(e, name, out)
 	}
 }

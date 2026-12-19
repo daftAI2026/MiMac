@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 	"testing"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -415,16 +416,18 @@ func TestPasteAXReadbackRequiresAChangeAtTheSelection(t *testing.T) {
 
 func TestDirectPasteFrozenSelection(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		gaps           int
-		offset, length int64
-		other, retried bool
-		reads          int
-		reason         string
+		name                   string
+		gaps                   int
+		offset, length         int64
+		other, retried, borrow bool
+		reads                  int
+		reason                 string
 	}{
 		{name: "fresh AX object", offset: 3, reads: 1},
 		{name: "missing once", gaps: 1, offset: 3, reads: 2},
-		{name: "missing twice", gaps: 2, reads: 2, reason: "missing_selection"},
+		{name: "missing twice before post", gaps: 2, reads: 2},
+		{name: "missing twice before borrow", gaps: 2, borrow: true, reads: 2},
+		{name: "moved on borrow reread", gaps: 1, borrow: true, offset: 2, reads: 2, reason: "range_changed"},
 		{name: "different field", gaps: 1, other: true, reads: 1, reason: "missing_selection"},
 		{name: "refetch already used", gaps: 1, retried: true, reads: 1, reason: "missing_selection"},
 		{name: "caret moved", offset: 4, reads: 1, reason: "range_changed"},
@@ -436,7 +439,17 @@ func TestDirectPasteFrozenSelection(t *testing.T) {
 			field := m.newField(t, 0)
 			before := m.alloc(markedMockObject{kind: "axvalue", rangeValue: nativeRange{location: 3}})
 			defer m.release(before)
-			state := snapshot{element: field.element, selection: before, directFinal: true, directFinalStep: "before_post", directFinalRole: "editor"}
+			m.api.eventCounter = func(int32, uint32) uint32 { return 0 }
+			m.api.cfRetain = func(v uintptr) uintptr { m.refs[v]++; return v }
+			m.api.directDeadline = time.Now().Add(time.Second)
+			state := snapshot{
+				element: field.element, selection: before, directFinal: true, pasteText: true,
+				directFinalStep: "before_post", directFinalRole: "editor", directFinalRoute: "pid_paste",
+				directFinalDeadline: m.api.directDeadline,
+			}
+			if tc.borrow {
+				state.directFinalStep = "before_borrow"
+			}
 			if tc.retried {
 				state.directFinalReads = 1
 			}
@@ -457,18 +470,165 @@ func TestDirectPasteFrozenSelection(t *testing.T) {
 				}
 				return m.copyAttributeValue(e, a, v)
 			}
-			var got uintptr
+			fresh := state
+			fresh.element, fresh.selection = element, 0
 			err := firstDirectRead(m.api, &state, func() error {
-				var readErr error
-				got, readErr = pasteSelection(m.api, state, element)
-				return readErr
+				return pasteSelection(m.api, state, &fresh, element)
 			})
+			got := fresh.selection
 			if got != 0 {
 				defer m.release(got)
 			}
 			if reads != tc.reads || (got == 0) != (tc.reason != "") || (err != nil) != (tc.reason != "") ||
 				(err != nil && !errors.Is(err, ErrSelectionChanged)) || DeliveryDiagnostics(err).Reason != tc.reason {
 				t.Fatalf("reads=%d selection=%v err=%v diagnostic=%+v", reads, got, err, DeliveryDiagnostics(err))
+			}
+		})
+	}
+}
+
+func TestDirectPasteSelectionGapBoundaries(t *testing.T) {
+	for _, mode := range []string{
+		"both_missing", "unsupported", "null", "marker_recovers", "marker_only_gap", "marker_changed", "marker_changed_on_retry",
+		"key", "click", "no_counter", "expired", "capture_check", "empty_field", "strict_ax", "non_direct",
+		"opaque", "password", "other_after_gap", "prior_adoption", "invalid_element", "permission", "bad_range",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			m := newMarkedMockAX("")
+			m.role = "AXTextField"
+			field := m.newField(t, 0)
+			m.api.cfRetain = func(v uintptr) uintptr { m.refs[v]++; return v }
+			m.api.directDeadline = time.Now().Add(time.Second)
+			state := snapshot{
+				element: field.element, directFinal: true, directFinalRoute: "pid_paste", pasteText: true,
+				directFinalRole: "editor", directFinalStep: "before_post", directFinalDeadline: m.api.directDeadline,
+				selection: m.alloc(markedMockObject{kind: "axvalue", rangeValue: nativeRange{location: 3}}),
+				marker:    m.alloc(markedMockObject{kind: "string", text: "frozen"}),
+			}
+			defer releaseCFReferences(m.api, state.marker, state.selection)
+			var ranges, markers int
+			m.api.eventCounter = func(_ int32, kind uint32) uint32 {
+				if ranges >= 2 && (mode == "key" && kind == 10 || mode == "click" && kind == 1) {
+					return 1
+				}
+				return 0
+			}
+			switch mode {
+			case "marker_only_gap":
+				state.directFinalStep = "before_borrow"
+				m.selectedRange = nativeRange{location: 3}
+			case "prior_adoption":
+				state.directPasteOnly = true
+			case "no_counter":
+				m.api.eventCounter = nil
+			case "expired":
+				m.api.directDeadline = time.Now().Add(-time.Second)
+				state.directFinalDeadline = m.api.directDeadline
+			case "capture_check":
+				state.directFinalStep = mode
+			case "empty_field":
+				state.requireEmptyField = true
+			case "strict_ax":
+				state.directFinalRoute = "ax_selected_text"
+			case "non_direct":
+				state.directFinal = false
+			case "password":
+				m.secureSubrole = true
+			case "opaque":
+				m.role = "AXGroup"
+			case "other_after_gap":
+				state.directSelectionGap = true
+			}
+			fresh := state
+			fresh.selection = 0
+			key := "original-editor"
+			if mode == "other_after_gap" {
+				key = "other"
+			}
+			fresh.element = m.alloc(markedMockObject{kind: "element", pid: m.pid, key: key})
+			defer m.release(fresh.element)
+			m.api.copyAttributeValue = func(e, a uintptr, v *uintptr) int32 {
+				switch m.objects[a].text {
+				case "AXSelectedTextRange":
+					ranges++
+					if mode == "marker_only_gap" {
+						return m.copyAttributeValue(e, a, v)
+					}
+					if ranges == 2 {
+						switch mode {
+						case "invalid_element":
+							return axErrorInvalidUIElement
+						case "permission":
+							return axErrorAPIDisabled
+						case "bad_range":
+							*v = m.alloc(markedMockObject{kind: "string"})
+							return 0
+						}
+					}
+				case "AXSelectedTextMarkerRange":
+					markers++
+					if mode == "marker_changed" || markers == 2 && mode == "marker_changed_on_retry" {
+						*v = m.alloc(markedMockObject{kind: "string", text: "different"})
+						return 0
+					}
+					if mode == "marker_recovers" && markers == 2 {
+						*v = m.api.cfRetain(state.marker)
+						return 0
+					}
+				default:
+					return m.copyAttributeValue(e, a, v)
+				}
+				if mode == "unsupported" {
+					return axErrorAttrUnsupported
+				}
+				if mode == "null" {
+					return axErrorSuccess
+				}
+				return axErrorNoValue
+			}
+			err := firstDirectRead(m.api, &state, func() error {
+				_, role, err := classifyDirectElement(m.api, fresh.element, "revalidate", true)
+				if err != nil {
+					return err
+				}
+				fresh.directFinalRole = role
+				return pasteSelection(m.api, state, &fresh, fresh.element)
+			})
+			defer releaseCFReferences(m.api, fresh.selection)
+			switch mode {
+			case "marker_only_gap":
+				if err != nil || markers != 2 || ranges != 1 || !fresh.directSelectionGap {
+					t.Fatal(ranges, markers, err)
+				}
+				return
+			case "both_missing", "unsupported", "null", "marker_recovers":
+				if err != nil || ranges != 2 || markers != 2 || !fresh.directSelectionGap || fresh.selection != state.selection || fresh.marker != state.marker {
+					t.Fatalf("lost frozen evidence: ranges=%d markers=%d err=%v", ranges, markers, err)
+				}
+				return
+			case "marker_changed", "marker_changed_on_retry":
+				if !errors.Is(err, ErrSelectionChanged) || DeliveryDiagnostics(err).Reason != "marker_changed" {
+					t.Fatal(err)
+				}
+			case "key", "click":
+				if !errors.Is(err, errDirectInputChanged) {
+					t.Fatal(err)
+				}
+			case "password":
+				if !errors.Is(err, ErrSecureInput) || ranges != 0 {
+					t.Fatal(err)
+				}
+			case "bad_range":
+				if !errors.Is(err, ErrNotEditable) {
+					t.Fatal(err)
+				}
+			case "invalid_element", "permission":
+				if DeliveryDiagnostics(err).AXCode == 0 {
+					t.Fatal(err)
+				}
+			}
+			if err == nil {
+				t.Fatal("accepted an unsafe selection gap")
 			}
 		})
 	}

@@ -58,6 +58,7 @@ type snapshot struct {
 	directFinalRemaining  int64
 	directFinalRootEditor bool
 	directRequiresRoot    bool    // explicit editor proof required at every paste gate
+	directSelectionGap    bool    // keep the original concrete editor through post
 	directPasteOnly       bool    // a changed responder cannot inherit Unicode eligibility
 	directFinalRoot       uintptr // optional retained root used only to prove a same-editor rebind
 	directFinalRole       string  // fixed class: editor, container, or other

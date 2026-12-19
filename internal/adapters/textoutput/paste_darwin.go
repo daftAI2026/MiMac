@@ -44,6 +44,7 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 	}
 	if state.directFinal {
 		api = resumeDirectFinalAX(api, state)
+		matrixPasteFault(api)
 	}
 	check := func() error {
 		if pasteAllowed != nil && !pasteAllowed() {

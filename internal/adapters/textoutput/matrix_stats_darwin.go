@@ -5,3 +5,5 @@ package textoutput
 func matrixAXEvent(int, int) {}
 
 func matrixCaptureFault(*nativeAPI) {}
+
+func matrixPasteFault(*nativeAPI) {}

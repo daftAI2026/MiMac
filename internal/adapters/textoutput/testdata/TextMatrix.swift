@@ -68,6 +68,11 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             guard let self else { return event }
             if event.type == .keyDown && (self.window.isKeyWindow || self.windowEditor.isKeyWindow) {
                 self.keyDowns += 1
+                // WebKit can redispatch a shortcut. Its DOM counter is authoritative.
+                if self.window.isKeyWindow, event.keyCode == 9, event.modifierFlags.contains(.command),
+                   let editor = self.field.currentEditor(), self.window.firstResponder === editor {
+                    self.commandVDown += 1
+                }
                 if event.keyCode == 36 { self.enterDowns += 1 }
                 if !event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty { self.modifierDowns += 1 }
                 if event.isARepeat { self.repeatDowns += 1 }

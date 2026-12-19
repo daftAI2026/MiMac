@@ -209,23 +209,8 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 			}
 		}
 	}
-	directCaptureCheckStep(api, "selection")
-	fresh.selection, err = pasteSelection(api, *state, selectionElement)
-	if err != nil {
+	if err = pasteSelection(api, *state, &fresh, selectionElement); err != nil {
 		return err
-	}
-	if state.marker != 0 {
-		directCaptureCheckStep(api, "marker")
-		marker, err := api.requiredAttribute(fresh.element, "AXSelectedTextMarkerRange")
-		if err != nil {
-			return err
-		}
-		same := api.cfEqual(marker, state.marker) != 0
-		api.cfRelease(marker)
-		if !same {
-			directCaptureCheckReject(api, "marker_changed")
-			return rejectDelivery(ErrSelectionChanged, "", fresh.directFinalRole, "marker_changed")
-		}
 	}
 	if state.requireEmptyField {
 		directCaptureCheckStep(api, "empty_field")
@@ -244,7 +229,7 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	}
 	// A responder accepted by the PID-only rule cannot become the new
 	// strict target if the clipboard later turns out to contain promises.
-	fresh.directPasteOnly = fresh.directRequiresRoot || state.directPasteOnly || api.cfEqual(state.element, fresh.element) == 0 ||
+	fresh.directPasteOnly = fresh.directSelectionGap || fresh.directRequiresRoot || state.directPasteOnly || api.cfEqual(state.element, fresh.element) == 0 ||
 		(state.selection == 0 && fresh.selection != 0)
 	keep = true
 	releaseCFReferences(api, state.element, state.editableRoot, state.directFinalRoot, state.selection)
@@ -255,34 +240,87 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	return nil
 }
 
-// A missing AX range on the same concrete editor can be a temporary gap.
-// Read that attribute once more without waiting or adopting another caret.
-// A reported change, an opaque responder or a changed editor is conclusive.
-func pasteSelection(api *nativeAPI, state snapshot, element uintptr) (uintptr, error) {
-	current, err := selectedRangeIfAvailable(api, element, true)
-	if err != nil || state.selection == 0 {
-		return current, err
+// The caller has checked the process, window, focus and protection path.
+// Only a concrete focused editor can bridge an absent attribute. A matching
+// ancestor alone cannot prove that the focused control stayed the same.
+func samePasteEditor(api *nativeAPI, state, fresh *snapshot, element uintptr) bool {
+	// A previous PID-only adoption may have replaced the locked editor.
+	if state.directPasteOnly && !state.directSelectionGap {
+		return false
 	}
-	if current == 0 && state.directFinalStep == "before_post" && api.directReserveRetry &&
-		state.pasteEditor() != 0 && api.cfEqual(state.pasteEditor(), element) != 0 {
+	return state.directFinalRole == "editor" && fresh.directFinalRole == "editor" &&
+		state.editableRoot == 0 && fresh.editableRoot == 0 && element == fresh.element &&
+		element != 0 && api.cfEqual(state.element, element) != 0
+}
+
+// Keep the frozen evidence across a gap so the next gate can still detect
+// drift. Each successful read owns one reference, including a retained copy.
+func pasteSelection(api *nativeAPI, state snapshot, fresh *snapshot, element uintptr) error {
+	if state.directSelectionGap && !samePasteEditor(api, &state, fresh, element) {
+		return ErrFocusedElementChanged
+	}
+	read := func(frozen uintptr, lookup func() (uintptr, error)) (uintptr, error) {
+		current, err := lookup()
+		if err != nil || current != 0 || frozen == 0 {
+			return current, err
+		}
+		if !state.directFinal || state.directFinalRoute != "pid_paste" || state.requireEmptyField ||
+			(state.directFinalStep != "before_borrow" && state.directFinalStep != "before_post") ||
+			!api.directReserveRetry || !samePasteEditor(api, &state, fresh, element) ||
+			api.eventCounter == nil || api.directDeadline.IsZero() || state.directFinalDeadline != api.directDeadline || state.directInput != api.directInput {
+			return 0, nil
+		}
 		if err := checkDirectFinalBudget(api); err != nil {
 			return 0, err
 		}
-		current, err = selectedRangeIfAvailable(api, element, true)
-		if err != nil {
+		current, err = lookup()
+		if err != nil || current != 0 {
+			return current, err
+		}
+		if err := checkDirectFinalBudget(api); err != nil {
 			return 0, err
 		}
+		fresh.directSelectionGap = true
+		return api.cfRetain(frozen), nil
 	}
-	if current == 0 {
-		return 0, rejectDelivery(ErrSelectionChanged, "", state.directFinalRole, "missing_selection")
+	directCaptureCheckStep(api, "selection")
+	current, err := read(state.selection, func() (uintptr, error) {
+		return selectedRangeIfAvailable(api, element, true)
+	})
+	if err != nil {
+		return err
 	}
-	before, beforeOK := readNativeRange(api, state.selection)
-	after, afterOK := readNativeRange(api, current)
-	if !beforeOK || !afterOK || before.location < 0 || before.length < 0 || before != after {
-		api.cfRelease(current)
-		return 0, rejectDelivery(ErrSelectionChanged, "", state.directFinalRole, "range_changed")
+	if state.selection != 0 {
+		if current == 0 {
+			return rejectDelivery(ErrSelectionChanged, "", state.directFinalRole, "missing_selection")
+		}
+		before, beforeOK := readNativeRange(api, state.selection)
+		after, afterOK := readNativeRange(api, current)
+		if !beforeOK || !afterOK || before.location < 0 || before.length < 0 || before != after {
+			api.cfRelease(current)
+			return rejectDelivery(ErrSelectionChanged, "", state.directFinalRole, "range_changed")
+		}
 	}
-	return current, nil
+	fresh.selection = current
+	if state.marker != 0 {
+		directCaptureCheckStep(api, "marker")
+		marker, err := read(state.marker, func() (uintptr, error) {
+			return api.optionalAttribute(element, "AXSelectedTextMarkerRange")
+		})
+		if err != nil {
+			return err
+		}
+		if marker == 0 {
+			return ErrNoFocusedElement
+		}
+		same := api.cfEqual(marker, state.marker) != 0
+		api.cfRelease(marker)
+		if !same {
+			directCaptureCheckReject(api, "marker_changed")
+			return rejectDelivery(ErrSelectionChanged, "", fresh.directFinalRole, "marker_changed")
+		}
+	}
+	return nil
 }
 
 func checkResponderWindow(api *nativeAPI, element, window uintptr) error {
