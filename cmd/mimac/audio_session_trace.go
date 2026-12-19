@@ -370,7 +370,33 @@ func dictationRelayDeliveryTraceRecord(at time.Time, pid int, token bridge.Sessi
 	return audioTraceLine(at, pid, token.Device().Generation(), 0, token.ID(), "dictation_relay_delivery", "", strings.ReplaceAll(string(outcome), "-", "_"))
 }
 
-func traceAudioCompletion(generation, session uint64, event string, err error, receipt audiosession.PCMReceipt) {
+type seedFinalReceipt struct {
+	metrics  volcasr.FinalMetrics
+	accepted int64
+}
+
+// Called on the session worker before Runtime publishes a successful drain.
+// The host only reads this snapshot after receiving that same completion.
+func (p *historyPress) recordRecognitionTrace(recognizer localRecognizer, accepted int64) {
+	seed, ok := recognizer.(*volcasr.Sink)
+	if !ok {
+		return
+	}
+	p.recognitionTrace = &seedFinalReceipt{metrics: seed.FinalMetrics(), accepted: accepted}
+}
+
+func (r *seedFinalReceipt) fields() string {
+	if r == nil {
+		return ""
+	}
+	m := r.metrics
+	return fmt.Sprintf(" seed_frames=%d seed_samples=%d seed_tail_samples=%d seed_reported_audio_ms=%d seed_gap_min_ms=%.3f seed_gap_max_ms=%.3f seed_tail_to_final_ms=%.3f"+
+		" seed_subscribed=%d seed_partials=%d seed_partials_accepted=%d seed_final_kind=%s seed_final_bytes=%d pcm_peak=%d pcm_rms=%.1f",
+		m.Frames, m.Samples, m.TailSamples, m.ReportedAudioMillis, audioMilliseconds(m.MinGap), audioMilliseconds(m.MaxGap), audioMilliseconds(m.FinalLatency),
+		boolNumber(m.Subscribed), m.Partials, r.accepted, m.FinalKind(), m.FinalBytes, m.Peak, m.RMS)
+}
+
+func traceAudioCompletion(generation, session uint64, event string, err error, receipt audiosession.PCMReceipt, recognition *seedFinalReceipt) {
 	path := audioSessionTracePath()
 	if path == "" {
 		return
@@ -378,7 +404,7 @@ func traceAudioCompletion(generation, session uint64, event string, err error, r
 	line := audioCompletionTraceRecord(time.Now(), os.Getpid(), generation, session, event, err, receipt)
 	appendPrivateTrace(path, line)
 	if metricsPath := audioSessionMetricsPath(); metricsPath != "" {
-		appendPrivateTrace(metricsPath, line+audioSourceTraceFields(receipt)+seedTraceFields(err))
+		appendPrivateTrace(metricsPath, line+audioSourceTraceFields(receipt)+seedTraceFields(err)+recognition.fields())
 	}
 }
 

@@ -9,7 +9,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -63,9 +65,35 @@ func FailureInfo(err error) (Diagnostics, bool) {
 	return Diagnostics{}, false
 }
 
+// FinalMetrics describes local audio send attempts and the decoded final.
+// It contains no transcript, PCM, headers or provider-controlled labels.
+type FinalMetrics struct {
+	Frames, Samples, TailSamples int
+	ReportedAudioMillis          int64 // -1 if absent or invalid in the final response.
+	Peak                         int
+	RMS                          float64
+	Partials, FinalBytes         int
+	Subscribed                   bool
+	MinGap, MaxGap, FinalLatency time.Duration
+	kind                         string
+}
+
+func (m FinalMetrics) FinalKind() string { return m.kind }
+
+func (s *Sink) FinalMetrics() FinalMetrics {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.final {
+		return FinalMetrics{}
+	}
+	return s.metrics
+}
+
 // Sink owns one WebSocket and its reader and writer for one live press or recording.
 type Sink struct {
 	startup     Diagnostics
+	metrics     FinalMetrics
+	sendStarted time.Time
 	lastSent    time.Time
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -445,16 +473,27 @@ func (s *Sink) writeAudio() {
 	var pcm [(samplesPerFrame + tailSamples) * 2]byte
 	defer clear(pcm[:])
 	used, seq := 0, int32(2)
+	var squares uint64
+	var peak int
 	for s.ctx.Err() == nil {
 		select {
 		case <-s.ctx.Done():
 			return
 		case samples, ok := <-s.audio:
 			if !ok {
+				s.mu.Lock()
+				s.metrics.Peak = peak
+				if n := s.metrics.Samples + used/2; n > 0 {
+					s.metrics.RMS = math.Sqrt(float64(squares) / float64(n))
+				}
+				s.mu.Unlock()
 				s.sendAudio(-seq, pcm[:used])
 				return
 			}
 			for _, sample := range samples {
+				v := int(sample)
+				peak = max(peak, v, -v)
+				squares += uint64(v * v)
 				binary.LittleEndian.PutUint16(pcm[used:], uint16(sample))
 				used += 2
 				if used == len(pcm) {
@@ -476,12 +515,26 @@ func (s *Sink) sendAudio(seq int32, pcm []byte) bool {
 	if s.ctx.Err() != nil {
 		return false
 	}
-	if seq < 0 {
-		// A final can arrive before Send returns, but not while encoding PCM.
-		s.mu.Lock()
-		s.lastSending = true
-		s.mu.Unlock()
+	// A final can arrive before Send returns. Count attempts at the same
+	// boundary as lastSending, never as a remote acknowledgement.
+	s.mu.Lock()
+	now := time.Now()
+	m := &s.metrics
+	if m.Frames > 0 {
+		gap := now.Sub(s.sendStarted)
+		if m.Frames == 1 || gap < m.MinGap {
+			m.MinGap = gap
+		}
+		m.MaxGap = max(m.MaxGap, gap)
 	}
+	s.sendStarted = now
+	m.Frames++
+	m.Samples += len(pcm) / 2
+	if seq < 0 {
+		s.lastSending = true
+		m.TailSamples = len(pcm) / 2
+	}
+	s.mu.Unlock()
 	if err := websocket.Message.Send(s.ws, frame); err != nil {
 		s.finish("", false, s.connectionError())
 		return false
@@ -507,6 +560,25 @@ func (s *Sink) readResponses() {
 		}
 		s.mu.Lock()
 		handler, stopping := s.partial, s.lastSending
+		if result.Final && stopping {
+			m := &s.metrics
+			m.FinalLatency = time.Since(s.sendStarted)
+			m.Subscribed = handler != nil
+			m.FinalBytes = len(result.Text)
+			m.ReportedAudioMillis = result.audioMillis
+			switch {
+			case !result.hasPayload:
+				m.kind = "no_payload"
+			case !result.hasText:
+				m.kind = "missing_text"
+			case strings.TrimSpace(result.Text) == "":
+				m.kind = "blank"
+			default:
+				m.kind = "text"
+			}
+		} else if !result.Final && result.Text != "" {
+			s.metrics.Partials++
+		}
 		s.mu.Unlock()
 		if result.Final {
 			if !stopping {

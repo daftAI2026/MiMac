@@ -135,7 +135,7 @@ func (h *audioSessionHost) prepareSource(effect bridge.PrepareSourceEffect) erro
 
 // Bind snapshots to the admitted source and receiver before optional host
 // checkers wrap the resources.
-func bindAudioReceiptMetrics(resources *audiosession.Resources) {
+func bindAudioReceiptMetrics(resources *audiosession.Resources) *directRecognitionSink {
 	source := resources.Source
 	if prepared, ok := source.(preparedAudioSource); ok {
 		source = prepared.inner
@@ -162,6 +162,8 @@ func bindAudioReceiptMetrics(resources *audiosession.Resources) {
 	if receiver, ok := sink.(*compatAudioReceiverSink); ok {
 		resources.ReceiverTimeline = receiver.receiverTimeline
 	}
+	direct, _ := sink.(*directRecognitionSink)
+	return direct
 }
 
 func (h *audioSessionHost) InputLevel(token bridge.SessionToken) (audiosession.InputLevel, bool) {
@@ -259,13 +261,16 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		prepareAudio := prepare
 		prepare = func(ctx context.Context, token bridge.SessionToken) (audiosession.Resources, error) {
 			resources, err := prepareAudio(ctx, token)
-			bindAudioReceiptMetrics(&resources)
+			direct := bindAudioReceiptMetrics(&resources)
 			if err == nil && ctx.Err() == nil {
 				// The factory may start as soon as Runtime admits the token. Read
 				// its retention policy after the host publishes that same admission.
 				host.prepareMu.Lock()
 				if record, ok := host.historyPresses.Load(token); ok {
 					press := record.(*historyPress)
+					if direct != nil {
+						direct.onTranscript = press.recordRecognitionTrace
+					}
 					resources.RetainRecording = press.audio || (press.relay != nil && resources.SampleRate == 16000)
 				}
 				host.prepareMu.Unlock()
@@ -494,7 +499,13 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 					event = "cleanup_failed"
 				}
 				if event == "drained" || event == "failed" {
-					traceAudioCompletion(completionToken.Device().Generation(), completionToken.ID(), event, completion.Err, completion.PCMReceipt)
+					var recognition *seedFinalReceipt
+					if event == "drained" {
+						if p, ok := host.historyPresses.Load(completionToken); ok {
+							recognition = p.(*historyPress).recognitionTrace
+						}
+					}
+					traceAudioCompletion(completionToken.Device().Generation(), completionToken.ID(), event, completion.Err, completion.PCMReceipt, recognition)
 				} else {
 					traceAudioSession(completionToken.Device().Generation(), 0, completionToken.ID(), event, completion.Err)
 				}

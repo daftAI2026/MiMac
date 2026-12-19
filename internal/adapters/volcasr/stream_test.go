@@ -520,3 +520,65 @@ func TestStreamCancelFinalAndExplicitRetry(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveTailAndFinalReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		samples, frames, tail int
+		payload, text         string
+	}{
+		{"no_payload", 27600, 9, 2000, "", ""},
+		{"missing_text", 46320, 15, 1520, `{"audio_info":{"duration":2895},"result":{}}`, ""},
+		{"blank", 36240, 12, 1040, `{"result":{"text":" "}}`, " "},
+		{"text", 63120, 20, 2320, `{"audio_info":{"duration":"private"},"result":{"text":"测试"}}`, "测试"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pcm := make([]int16, tc.samples)
+			var expected bytes.Buffer
+			for i := range pcm {
+				pcm[i] = int16(i)
+			}
+			testutil.NoError(t, binary.Write(&expected, binary.LittleEndian, pcm))
+			cfg := mockStream(t, func(ws *websocket.Conn) {
+				if _, ok := readClientFrame(t, ws, 0x11, 1); !ok {
+					return
+				}
+				if err := websocket.Message.Send(ws, serverFrame(0x91, 1, []byte("{}"), false)); err != nil {
+					t.Error(err)
+					return
+				}
+				for i := range tc.frames {
+					kind, seq, n := byte(0x21), int32(i+2), 3200
+					if i == tc.frames-1 {
+						kind, seq, n = 0x23, -seq, tc.tail
+					}
+					got, ok := readClientFrame(t, ws, kind, seq)
+					if !ok || !bytes.Equal(got, expected.Next(n*2)) {
+						t.Error("audio changed on wire")
+						return
+					}
+				}
+				if err := websocket.Message.Send(ws, serverFrame(0x93, -2, []byte(tc.payload), false)); err != nil {
+					t.Error(err)
+				}
+			})
+			s := connectTest(t, t.Context(), cfg)
+			testutil.NoError(t, s.TryWrite(pcm))
+			testutil.NoError(t, s.Drain(t.Context()))
+			if got, err := s.FinalText(); err != nil || got != tc.text {
+				t.Fatal("unexpected final")
+			}
+			m := s.FinalMetrics()
+			wantDuration := int64(-1)
+			if tc.name == "missing_text" {
+				wantDuration = 2895
+			}
+			if m.ReportedAudioMillis != wantDuration || m.Peak != min(tc.samples-1, 32768) || m.RMS <= 0 || m.MaxGap < m.MinGap || m.Subscribed {
+				t.Fatalf("bad counters %+v", m)
+			}
+			if m.FinalKind() != tc.name || m.Frames != tc.frames || m.TailSamples != tc.tail || m.Samples != tc.samples || m.Partials != 0 || m.FinalBytes != len(tc.text) || m.FinalLatency <= 0 {
+				t.Fatalf("unexpected final receipt %+v", m)
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"mimac.local/mimac/internal/audiosession"
@@ -110,13 +111,15 @@ func (r *directRecognitionRoute) Close(ctx context.Context) error {
 }
 
 type directRecognitionSink struct {
-	mu         sync.Mutex
-	route      *directRecognitionRoute
-	token      bridge.SessionToken
-	target     transcriptTarget
-	open       func(context.Context) (localRecognizer, error)
-	recognizer localRecognizer
-	closed     bool
+	mu               sync.Mutex
+	route            *directRecognitionRoute
+	token            bridge.SessionToken
+	target           transcriptTarget
+	open             func(context.Context) (localRecognizer, error)
+	recognizer       localRecognizer
+	closed           bool
+	acceptedPartials atomic.Int64
+	onTranscript     func(localRecognizer, int64)
 }
 
 func (s *directRecognitionSink) StartSession(ctx context.Context) error {
@@ -150,7 +153,9 @@ func (s *directRecognitionSink) StartSession(ctx context.Context) error {
 				activeToken := s.token
 				s.mu.Unlock()
 				if !closed && (s.route.partialsEnabled == nil || s.route.partialsEnabled()) {
-					s.route.onPartial(activeToken, stable, tentative)
+					if s.route.onPartial(activeToken, stable, tentative) {
+						s.acceptedPartials.Add(1)
+					}
 				}
 			})
 		}
@@ -163,6 +168,9 @@ func (s *directRecognitionSink) Drain(ctx context.Context) error { return s.reco
 func (s *directRecognitionSink) Transcript() (string, bool, error) {
 	text, err := s.recognizer.FinalText()
 	if err == nil {
+		if s.onTranscript != nil {
+			s.onTranscript(s.recognizer, s.acceptedPartials.Load())
+		}
 		s.mu.Lock()
 		if !s.closed {
 			bindFinalTranscriptTarget(s.target, text)

@@ -137,14 +137,18 @@ type volcASRTestSource struct{ *hostPCMSource }
 func (volcASRTestSource) Ready(context.Context) (int, error) { return 16000, nil }
 
 func TestVolcASRRouteStreamsDraftsAndSettlesHistory(t *testing.T) {
-	t.Run("legacy", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthLegacy, false) })
-	t.Run("api_key", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthAPIKey, false) })
-	t.Run("release_before_ack", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthAPIKey, true) })
+	t.Run("legacy", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthLegacy, false, false) })
+	t.Run("api_key", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthAPIKey, false, false) })
+	t.Run("release_before_ack", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthAPIKey, true, false) })
+	t.Run("empty_after_drafts", func(t *testing.T) { testVolcASRRoute(t, volcasr.AuthAPIKey, false, true) })
 }
 
-func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode, quick bool) {
+func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode, quick, empty bool) {
 	startReceived, allowAck := make(chan struct{}), make(chan struct{})
-	const final = " 完整定稿。 "
+	final := " 完整定稿。 "
+	if empty {
+		final = ""
+	}
 	const resource = "volc.seedasr.sauc.concurrent"
 	var upgrades atomic.Int32
 	serverDone := make(chan struct{})
@@ -340,13 +344,32 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode, quick bool) {
 	}
 	runHostTask(t, tasks)
 	waitHostSignal(t, serverDone)
-	if upgrades.Load() != 1 || !slices.Equal(editor.inserted(), []string{final}) {
-		t.Fatalf("final delivery did not occur exactly once, audio error: %s", host.report.AudioError)
+	waitXiaomiRoute(t, route.Ready)
+	partials := 2
+	if quick {
+		partials = 0
+	}
+	kind := "text"
+	if empty {
+		kind = "blank"
+	}
+	want := fmt.Sprintf("seed_subscribed=1 seed_partials=%d seed_partials_accepted=%d seed_final_kind=%s seed_final_bytes=%d", partials, partials, kind, len(final))
+	if fields := history.recognitionTrace.fields(); !strings.Contains(fields, want) || strings.ContainsAny(fields, "草稿完整定") || strings.Contains(fields, "test-asr-key") {
+		t.Fatal("missing or unsafe Seed metrics")
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
 	testutil.NoError(t, err)
 	runHistoryJobForTest(t, host.historyJobs, store)
 	row, err := store.Get(history.id)
+	if empty {
+		if upgrades.Load() != 1 || len(editor.inserted()) != 0 || err != nil || row.Transcript != "" || row.TranscriptState != dictationhistory.TranscriptUnavailable {
+			t.Fatal("an empty final promoted a draft or retried")
+		}
+		return
+	}
+	if upgrades.Load() != 1 || !slices.Equal(editor.inserted(), []string{final}) {
+		t.Fatalf("final delivery did not occur exactly once, audio error: %s", host.report.AudioError)
+	}
 	if err != nil || row.Transcript != final || row.TranscriptSource != dictationhistory.TranscriptSourceProvider ||
 		row.ToolID != openAISpeechToolID {
 		t.Fatal("history lost the exact provider transcript or provenance")

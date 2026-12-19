@@ -45,8 +45,10 @@ func encodeRequest(kind byte, sequence int32, payload []byte) []byte {
 }
 
 type response struct {
-	Text  string
-	Final bool
+	Text                string
+	Final               bool
+	hasPayload, hasText bool
+	audioMillis         int64
 }
 
 func decodeResponse(frame []byte) (response, error) {
@@ -80,7 +82,7 @@ func decodeResponse(frame []byte) (response, error) {
 	if kind != fullServer {
 		return response{}, ErrProtocol
 	}
-	result := response{Final: flags&lastPacket != 0}
+	result := response{Final: flags&lastPacket != 0, audioMillis: -1}
 	payload := frame[offset+4:]
 	if len(payload) == 0 {
 		return result, nil
@@ -101,8 +103,9 @@ func decodeResponse(frame []byte) (response, error) {
 		return response{}, ErrProtocol
 	}
 	var body struct {
-		Result struct {
-			Text string `json:"text"`
+		AudioInfo json.RawMessage `json:"audio_info"`
+		Result    struct {
+			Text *string `json:"text"`
 		} `json:"result"`
 		Error string `json:"error"`
 	}
@@ -112,6 +115,19 @@ func decodeResponse(frame []byte) (response, error) {
 	if body.Error != "" {
 		return response{}, ErrServer
 	}
-	result.Text = body.Result.Text
+	result.hasPayload = true
+	if result.Final && len(body.AudioInfo) != 0 {
+		// Optional diagnostics must never invalidate a valid transcript.
+		var info struct {
+			Duration *int64 `json:"duration"`
+		}
+		if json.Unmarshal(body.AudioInfo, &info) == nil && info.Duration != nil && *info.Duration >= 0 {
+			result.audioMillis = *info.Duration
+		}
+	}
+	if body.Result.Text != nil {
+		result.hasText = true
+		result.Text = *body.Result.Text
+	}
 	return result, nil
 }
