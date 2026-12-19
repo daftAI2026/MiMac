@@ -528,9 +528,12 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 		row.TranscriptSource = row.ToolName + "（直接返回）"
 	case dictationhistory.TranscriptSourceUserLocal:
 		row.TranscriptSource = "Apple 本机转写（旧记录）"
+		row.retranscribedBy = "Apple 本机转写"
 	case dictationhistory.TranscriptSourceFallback:
+		row.retranscribedBy = r.TranscriptRecognizer
 		row.TranscriptSource = "兜底转写（" + r.TranscriptRecognizer + "）"
 	case dictationhistory.TranscriptSourceManual:
+		row.retranscribedBy = r.TranscriptRecognizer
 		row.TranscriptSource = "手动重转写（" + r.TranscriptRecognizer + "）"
 	}
 	if r.TranscriptState == dictationhistory.TranscriptUnobservedInputMethod {
@@ -702,11 +705,11 @@ func (s *shell) historyPanelActions() historyPanelActions {
 		},
 		Providers: s.recordedProviders, ProviderStatus: s.recordedStatus, Retranscribe: s.confirmHistoryProvider,
 		Configure: func() { s.navigate(pagePlugins) },
-		MenuIndicator: func(dark bool) *ui.Bitmap {
+		Symbol: func(name string, dark bool, size float32, tint ui.Color) *ui.Bitmap {
 			if s.window == nil {
 				return nil
 			}
-			return s.systemSymbol("chevron.up.chevron.down", dark, accessoryIconSize)
+			return s.systemSymbol(name, dark, size, tint)
 		},
 		RetryRetained: func() { s.retryRetainedDictation(transcribeAppleFallback, mygo.RunOnMain) },
 	}

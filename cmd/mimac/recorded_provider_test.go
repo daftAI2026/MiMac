@@ -250,7 +250,7 @@ func TestHistoryActionLabels(t *testing.T) {
 		providers []recordedProvider
 		want      string
 	}{
-		{nil, "配置转写引擎"}, {[]recordedProvider{local}, "用 模型一重新转写"}, {[]recordedProvider{cloud}, "发送至云端二转写"}, {[]recordedProvider{local, cloud}, "重新转写"},
+		{nil, "配置转写引擎"}, {[]recordedProvider{local}, "重新转写"}, {[]recordedProvider{cloud}, "重新转写"}, {[]recordedProvider{local, cloud}, "重新转写"},
 	} {
 		v := ui.NewTester(func(c *ui.Context) {
 			historyEntryCard(c, appAppearance(false, 0), nil, historyPanelActions{Providers: tc.providers, Retranscribe: func(string, string, string) {}}, historyPanelEntry{ID: "test", RecordingAvailable: true, Text: "已识别"}, false, false)
@@ -272,20 +272,23 @@ func TestHistoryLongDestinationKeepsOriginalModelVisible(t *testing.T) {
 		s.historyRows = []historyPanelEntry{{ID: "row", ToolName: original, Text: "正文", RecordingAvailable: true, RecordingIncomplete: true}}
 		a := appAppearance(false, size)
 		var scroll ui.ScrollState
-		var originalWidth, sendWidth float32
+		var originalWidth float32
+		compact := historyModelName(original)
 		v := ui.NewTester(func(c *ui.Context) {
-			originalWidth, _ = c.MeasureText(0, ui.Span{Text: original, Font: a.theme.Font, Size: a.fonts.caption})
-			sendWidth, _ = c.MeasureText(0, ui.Span{Text: send, Font: a.theme.Font, Size: a.fonts.body})
+			originalWidth, _ = c.MeasureText(0, ui.Span{Text: compact, Font: a.theme.Font, Size: a.fonts.caption})
 			s.historySettings(c, a, &scroll)
 		}, int(windowMinWidth-sidebarWidth), 400)
 		body, ok := v.Find("正文")
 		if !ok {
 			t.Fatal(v.Texts())
 		}
-		for label, width := range map[string]float32{original: originalWidth, send: sendWidth, "删除": 1} {
+		if err := v.Click("转写片段"); err != nil || len(v.Menu()) != 1 || v.Menu()[0] != send {
+			t.Fatal(err, v.Menu())
+		}
+		for label, width := range map[string]float32{compact: originalWidth, "转写片段": 26, "更多操作": 26} {
 			box, ok := v.Find(label)
-			if !ok || box.W+1 < width || box.X < body.X || box.X+box.W > body.X+body.W || box.Y+box.H > body.Y {
-				t.Fatalf("size %d: %q needs %.1f, got %+v above %+v", size, label, width, box, body)
+			if !ok || box.W+1 < width || box.X < body.X || box.X+box.W > body.X+body.W || box.Y < body.Y+body.H {
+				t.Fatalf("size %d: %q needs %.1f, got %+v below %+v", size, label, width, box, body)
 			}
 		}
 	}
@@ -393,7 +396,7 @@ func TestHistoryMenuChecksOnlySnapshotThenChecksGateAgain(t *testing.T) {
 	testutil.NoError(t, os.Rename(filepath.Join(root, "one"), filepath.Join(root, "moved")))
 	var scroll ui.ScrollState
 	v := ui.NewTester(func(c *ui.Context) { s.historySettings(c, appAppearance(false, 0), &scroll) }, 900, 400)
-	if !v.HasText("发送至Groq转写") {
+	if err := v.Click("重新转写"); err != nil || len(v.Menu()) != 1 || v.Menu()[0] != "发送至Groq转写" {
 		t.Fatal(v.Texts())
 	}
 	testutil.NoError(t, os.Rename(filepath.Join(root, "moved"), filepath.Join(root, "one")))
@@ -408,7 +411,7 @@ func TestHistoryMenuChecksOnlySnapshotThenChecksGateAgain(t *testing.T) {
 		}
 		return p, nil
 	}
-	testutil.NoError(t, v.Click("发送至Groq转写"))
+	testutil.NoError(t, v.ChooseMenuItem("发送至Groq转写"))
 	runHistoryJobForTest(t, s.historyJobs, store)
 	runHostTask(t, posts)
 	if s.manual != nil || s.historyError == "" || historyJobCountForTest(s.historyJobs) != 0 {

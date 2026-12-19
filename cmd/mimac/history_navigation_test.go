@@ -128,7 +128,7 @@ func TestHistoryShowsInterruptedRecordingAsAFragment(t *testing.T) {
 			PlayRecording: func(string) {}, Providers: []recordedProvider{{name: "Apple 本机", recordedCapability: recordedCapability{protocol: localPCM, modes: manualMode}}}, Retranscribe: func(string, string, string) {},
 		}, entry, false, false)
 	}, 900, 400)
-	if !v.HasText("播放片段") || !v.HasText("收音中断，已保留录音片段") || !v.HasText("用 Apple 本机转写片段") {
+	if !v.HasText("播放片段") || !v.HasText("收音中断，已保留录音片段") || !v.HasText("转写片段") || !v.HasText("录音不完整") {
 		t.Fatalf("incomplete recording actions or status: %v", v.Texts())
 	}
 }
@@ -172,7 +172,7 @@ func TestHistoryInlineManualAtRow34(t *testing.T) {
 	v.Frame()
 	before, neighbor, left := rect("row-34"), rect("row-35"), rect("播放录音")
 	action := rect("重新转写")
-	idle, ok := v.AccessByRole(ui.RoleMenuButton, "重新转写")
+	idle, ok := v.AccessByRole(ui.RoleButton, "重新转写")
 	if !ok || idle.Disabled {
 		t.Fatal("missing enabled action")
 	}
@@ -190,10 +190,10 @@ func TestHistoryInlineManualAtRow34(t *testing.T) {
 
 		v.Frame()
 		check()
-		if busy, ok := v.AccessByRole(ui.RoleButton, "正在转写…"); !ok || !busy.Disabled || busy.Bounds != idle.Bounds {
+		if busy, ok := v.AccessByRole(ui.RoleButton, "转写中…"); !ok || !busy.Disabled || busy.Bounds != idle.Bounds {
 			t.Fatalf("busy %v, idle %v", busy, idle)
 		}
-		if r := rect("正在转写…"); r.Y != action.Y || r.H != action.H {
+		if r := rect("转写中…"); r.Y != action.Y || r.H != action.H {
 			t.Fatalf("progress moved %v %v", r, action)
 		}
 		if result == nil {
@@ -204,13 +204,13 @@ func TestHistoryInlineManualAtRow34(t *testing.T) {
 		}
 		v.Frame()
 		check()
-		if v.HasText("正在转写…") || rect("重新转写") != action || ctx.Err() == nil {
+		if v.HasText("转写中…") || rect("重新转写") != action || ctx.Err() == nil {
 			t.Fatal("manual status outlived job")
 		}
 	}
 	s.closeHistoryPage()
 	v.Frame()
-	if v.HasText("正在转写…") || v.HasText("row-34") {
+	if v.HasText("转写中…") || v.HasText("row-34") {
 		t.Fatal("stale page")
 	}
 }
@@ -238,8 +238,9 @@ func TestHistoryManualLongShortKeepsAnchorAndDropsSelection(t *testing.T) {
 	s.recordedProviders = []recordedProvider{{name: "A", recordedCapability: recordedCapability{protocol: localPCM, modes: manualMode}}}
 	var scroll ui.ScrollState
 	v := ui.NewTester(func(c *ui.Context) { s.historySettings(c, appAppearance(false, 0), &scroll) }, 900, 540)
-	before, _ := v.Find("播放片段")
+	anchor, _ := v.Find(row.Text)
 	for _, body := range []string{strings.Repeat("软换行与中文🙂", 25), "换回短稿"} {
+		before, _ := v.Find("播放片段")
 		testutil.NoError(t, v.Click(row.Text))
 		v.Key(ui.Cmd, ui.KeyA)
 		v.Key(ui.Cmd, ui.KeyC)
@@ -250,7 +251,7 @@ func TestHistoryManualLongShortKeepsAnchorAndDropsSelection(t *testing.T) {
 		s.manual = &manualHistoryJob{recordID: row.ID, ctx: ctx, cancel: cancel}
 
 		v.Frame()
-		if r, _ := v.Find("播放片段"); r != before || !v.HasText("正在转写…") {
+		if r, _ := v.Find("播放片段"); r != before || !v.HasText("转写中…") {
 			t.Fatal(v.Texts())
 		}
 		row.Text = body
@@ -258,7 +259,8 @@ func TestHistoryManualLongShortKeepsAnchorAndDropsSelection(t *testing.T) {
 		v.Frame()
 		v.SetClipboard("untouched")
 		v.Key(ui.Cmd, ui.KeyC)
-		if r, _ := v.Find("播放片段"); r != before || v.Clipboard() != "untouched" || !v.HasText(body) || !v.HasText("邻行") {
+		r, _ := v.Find("播放片段")
+		if text, ok := v.Find(body); !ok || text.X != anchor.X || text.Y != anchor.Y || r.X != before.X || r.Y < text.Y+text.H || v.Clipboard() != "untouched" || !v.HasText(body) || !v.HasText("邻行") {
 			t.Fatal("manual result moved anchor or leaked selection")
 		}
 	}
@@ -276,14 +278,14 @@ func TestHistoryLongModelKeepsActionsTogether(t *testing.T) {
 		entry.transcribing = busy
 		action := "重新转写"
 		if busy {
-			action = "正在转写…"
+			action = "转写中…"
 		}
 		for _, size := range []int{-1, 0, 1} {
 			v := ui.NewTester(func(c *ui.Context) {
 				historyEntryCard(c, appAppearance(false, size), nil, actions, entry, busy, false)
 			}, int(width), 240)
 			var prev ui.Rect
-			for _, label := range []string{entry.CreatedAt.Local().Format("2006-01-02 15:04"), model, "复制文字", "播放录音", action, "删除"} {
+			for _, label := range []string{entry.CreatedAt.Local().Format("15:04"), "豆包流式 2.0", "复制文字", "播放录音", action, "更多操作"} {
 				r, ok := v.Find(label)
 				if !ok || r.W <= 0 || r.X < prev.X+prev.W || r.X+r.W > width-settingsRowInset || (prev.W > 0 && (r.Y >= prev.Y+prev.H || prev.Y >= r.Y+r.H)) {
 					t.Fatalf("size %d %q missing or out of line: %+v after %+v", size, label, r, prev)
@@ -291,5 +293,162 @@ func TestHistoryLongModelKeepsActionsTogether(t *testing.T) {
 				prev = r
 			}
 		}
+	}
+}
+
+func TestHistoryLocalDateGroups(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 10, 0, 0, time.Local)
+	for at, want := range map[time.Time]string{
+		now.UTC(): "今天", now.Add(-time.Hour).UTC(): "昨天", now.AddDate(0, 0, -2): "2025年12月30日",
+	} {
+		if got := historyDateLabel(at, now); got != want {
+			t.Errorf("%v: %q", at, got)
+		}
+	}
+	if got := historyDateLabel(now, now.AddDate(0, 1, 0)); got != "01月01日" {
+		t.Fatal(got)
+	}
+	s := &shell{page: pageHistory}
+	s.historyRows = []historyPanelEntry{{ID: "a", CreatedAt: now, Text: "first"}, {ID: "b", CreatedAt: now.UTC(), Text: "second"}, {ID: "c", CreatedAt: now.Add(-time.Hour), Text: "third"}}
+	var scroll ui.ScrollState
+	v := ui.NewTester(func(c *ui.Context) { s.historySettings(c, appAppearance(false, 0), &scroll) }, 716, 550)
+	for _, at := range []time.Time{now, now.Add(-time.Hour)} {
+		count := 0
+		for _, label := range v.Texts() {
+			if label == historyDateLabel(at, v.Now()) {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatal(v.Texts())
+		}
+	}
+}
+
+func TestHistorySpeechModelAndAudioSnapshot(t *testing.T) {
+	for name, want := range map[string]string{
+		"豆包流式语音识别模型 2.0 · 火山引擎":             "豆包流式 2.0",
+		"阿里云百炼 · Qwen3-ASR-Flash":           "Qwen3-ASR-Flash",
+		"Fun-ASR-Flash（2026-06-15） · 阿里云百炼": "Fun-ASR-Flash",
+		"Whisper Large V3 Turbo · Groq":     "Whisper V3 Turbo Groq",
+		"Whisper Large V3 Turbo":            "Whisper Large V3 Turbo",
+		"Qwen3-ASR 0.6B":                    "Qwen3-ASR 0.6B", "豆包输入法": "豆包输入法", "旧模型 · 自定义": "旧模型 自定义",
+	} {
+		if got := historyModelName(name); got != want {
+			t.Errorf("%q: %q", name, got)
+		}
+	}
+	for _, rate := range []int{8000, 16000} {
+		r := historyRow(dictationhistory.Record{AudioBytes: int64(44 + rate*82/10), AudioSampleRate: rate})
+		if got := r.durationLabel(); got != "4.1s" {
+			t.Error(got)
+		}
+		r.wavBytes--
+		if got := r.durationLabel(); got != "" {
+			t.Error(got)
+		}
+	}
+}
+
+func TestHistoryBadgesAndFullWidth(t *testing.T) {
+	const tool = "豆包流式语音识别模型 2.0 · 火山引擎"
+	rec := dictationhistory.Record{ID: "id", ToolName: tool, Transcript: "一条听写正文", TranscriptSource: dictationhistory.TranscriptSourceProvider, AudioBytes: 131244, AudioSampleRate: 16000}
+	if historyRow(rec).transcriptionTip() != "" {
+		t.Fatal("direct result has a badge")
+	}
+	rec.TranscriptSource = dictationhistory.TranscriptSourceManual
+	rec.TranscriptRecognizer = "豆包流式 2.0"
+	if historyRow(rec).transcriptionTip() != "" {
+		t.Fatal("same model has a badge")
+	}
+	rec.TranscriptRecognizer = "Qwen3-ASR 0.6B"
+	rec.AudioIncomplete = true
+	entry := historyRow(rec)
+	for _, dark := range []bool{false, true} {
+		for _, size := range []int{-1, 0, 1} {
+			a := appAppearance(dark, size)
+			icons := map[string]ui.Color{}
+			actions := historyPanelActions{CopyText: func(string) bool { return true }, PlayRecording: func(string) {}, Retranscribe: func(string, string, string) {}, DeleteEntry: func(string) {}, ProviderStatus: "正在检查", Symbol: func(name string, _ bool, _ float32, tint ui.Color) *ui.Bitmap { icons[name] = tint; return nil }}
+			v := ui.NewTester(func(c *ui.Context) {
+				c.SetTheme(&a.theme)
+				historyEntryCard(c, a, nil, actions, entry, false, false)
+			}, 675, 300)
+			if strings.Contains(strings.Join(v.Texts(), ""), "·") || v.HasText("文字来源："+entry.TranscriptSource) {
+				t.Fatal(v.Texts())
+			}
+			body, _ := v.Find(entry.Text)
+			more, _ := v.Find("更多操作")
+			if body.W < 650 || more.X+more.W != body.X+body.W || more.Y < body.Y+body.H {
+				t.Fatal(body, more)
+			}
+			for _, label := range []string{"豆包流式 2.0", "4.1s", "已转写", "录音不完整", "播放片段", "转写片段"} {
+				r, ok := v.Find(label)
+				if !ok || r.Y < more.Y || r.Y+r.H > more.Y+more.H {
+					t.Fatal(size, label, r, more)
+				}
+			}
+			red := icons["exclamationmark.circle.fill"]
+			if red.R <= red.G || red.R <= red.B || icons["info.circle"] != a.theme.TextMuted {
+				t.Fatal(icons)
+			}
+			for label, tip := range map[string]string{"已转写": "原录音工具：" + tool + "\n当前转写模型：Qwen3-ASR 0.6B", "录音不完整": "收音中断或录音时长短于按键时长，可能存在片段缺失。", "豆包流式 2.0": tool} {
+				r, _ := v.Find(label)
+				v.Move(r.X+1, r.Y+r.H/2)
+				v.Advance(time.Second)
+				if !v.HasText(tip) {
+					t.Fatalf("missing %q in %v", tip, v.Texts())
+				}
+			}
+		}
+	}
+}
+
+func TestHistoryActionIconStates(t *testing.T) {
+	a := appAppearance(false, 0)
+	entry := historyPanelEntry{ID: "test", Text: "短句", RecordingAvailable: true}
+	playing := false
+	icons := map[string]ui.Color{}
+	actions := historyPanelActions{Symbol: func(name string, _ bool, _ float32, tint ui.Color) *ui.Bitmap { icons[name] = tint; return nil }, CopyText: func(string) bool { return true }, PlayRecording: func(string) { playing = !playing }, DeleteEntry: func(string) { t.Fatal("menu opened without confirmation") }}
+	v := ui.NewTester(func(c *ui.Context) {
+		clear(icons)
+		historyEntryCard(c, a, nil, actions, entry, false, playing)
+	}, 675, 240)
+	v.Move(50, 200)
+	if icons["doc.on.doc"] != a.theme.TextMuted {
+		t.Fatal(icons)
+	}
+	v.Move(50, 16)
+	if icons["ellipsis"] != a.theme.Text {
+		t.Fatal("body hover", icons)
+	}
+	testutil.NoError(t, v.Click("复制文字"))
+	v.Advance(time.Second)
+	if check := icons["checkmark"]; check.G <= check.R {
+		t.Fatal(icons)
+	}
+	v.Advance(600 * time.Millisecond)
+	if _, ok := icons["doc.on.doc"]; !ok {
+		t.Fatal("feedback did not expire", icons)
+	}
+	testutil.NoError(t, v.Click("播放录音"))
+	v.Move(50, 200)
+	if icons["stop.fill"] != a.theme.Text {
+		t.Fatal(icons)
+	}
+	testutil.NoError(t, v.Click("停止播放"))
+	testutil.NoError(t, v.Click("更多操作"))
+	if !slices.Equal(v.Menu(), []string{"删除此记录…"}) {
+		t.Fatal(v.Menu())
+	}
+	v.CloseMenu()
+	entry.Text = ""
+	v.Frame()
+	if b, ok := v.AccessByRole(ui.RoleButton, "复制文字"); !ok || !b.Disabled {
+		t.Fatal(b)
+	}
+	entry.RecordingAvailable = false
+	v.Frame()
+	if v.HasText("播放录音") || v.HasText("重新转写") {
+		t.Fatal(v.Texts())
 	}
 }

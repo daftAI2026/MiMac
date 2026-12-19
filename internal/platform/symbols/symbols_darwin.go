@@ -233,7 +233,13 @@ func imagesOnMain(names []string, dark bool, size rasterSize, weight float64, fo
 			base.Send(selector("release"))
 			return nil, errors.New("symbols: SF Symbol rendering configuration is unavailable")
 		}
-		image := base.Send(selector("imageWithSymbolConfiguration:"), combined)
+		config := combined
+		// A uniform palette paints both the disk and its punctuation solid.
+		// Preserve AppKit's cutout and tint the alpha mask after rasterization.
+		if name == "exclamationmark.circle.fill" {
+			config = pointConfig
+		}
+		image := base.Send(selector("imageWithSymbolConfiguration:"), config)
 		if image == 0 {
 			base.Send(selector("release"))
 			return nil, fmt.Errorf("symbols: AppKit could not render SF Symbol %q", name)
@@ -270,7 +276,7 @@ func imagesOnMain(names []string, dark bool, size rasterSize, weight float64, fo
 		if err != nil {
 			return nil, fmt.Errorf("symbols: rasterize %q: %w", symbol.name, err)
 		}
-		if symbol.name == BluetoothTemplate {
+		if symbol.name == BluetoothTemplate || symbol.name == "exclamationmark.circle.fill" {
 			bounds := raster.Bounds()
 			tinted := image.NewNRGBA(bounds)
 			ink := image.NewUniform(color.NRGBA{R: uint8(math.Round(red * 255)), G: uint8(math.Round(green * 255)), B: uint8(math.Round(blue * 255)), A: uint8(math.Round(alpha * 255))})

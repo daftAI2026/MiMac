@@ -356,7 +356,7 @@ func assertDictationWorkspace(t *testing.T, s *shell, row dictationhistory.Recor
 	s.releaseVersion = "1.0"
 	s.navigationSymbols = headlessSettingsSymbols(false, appAppearance(false, 0).theme.TextMuted)
 	workspace := ui.NewTester(s.settings, windowMinWidth, windowMinHeight)
-	if !workspace.HasText(row.Transcript) || !workspace.HasText("文字来源：兜底转写（"+row.TranscriptRecognizer+"）") {
+	if !workspace.HasText(row.Transcript) || !workspace.HasText("已转写") || !strings.Contains(s.historyRows[0].transcriptionTip(), row.TranscriptRecognizer) {
 		t.Fatal("initial workspace did not render the saved final and actual recognizer")
 	}
 

@@ -106,3 +106,36 @@ func localSpeechModelLabel(id, name string) string {
 	}
 	return name
 }
+
+// Match the frozen name, never today's selected resource or credentials.
+// Older builds also stored vendor-first labels.
+var historyModelNames = func() map[string]string {
+	names := make(map[string]string)
+	add := func(labels speechModelLabels, vendor string) {
+		for _, name := range []string{labels.sourced, vendor + " · " + labels.full} {
+			names[name] = labels.compact
+		}
+		// An unqualified name shared with a local model cannot prove its vendor.
+		if !strings.Contains(labels.compact, "·") {
+			names[labels.full] = labels.compact
+		}
+	}
+	for _, r := range seedSpeechResources {
+		add(r.modelLabels(), seedProvider.vendorLabel())
+	}
+	for _, p := range speechProviders {
+		for _, option := range p.models() {
+			sel := cloudSpeechSelection{provider: p}
+			sel.batch.Model = option.id
+			add(sel.modelLabels(), p.vendorLabel())
+		}
+	}
+	return names
+}()
+
+func historyModelName(name string) string {
+	if compact := historyModelNames[name]; compact != "" {
+		name = compact
+	}
+	return strings.Join(strings.Fields(strings.ReplaceAll(name, "·", " ")), " ")
+}

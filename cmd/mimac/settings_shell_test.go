@@ -9,10 +9,12 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -53,7 +55,7 @@ func TestSettingsWorkspaceEdgesAndAboutFooter(t *testing.T) {
 	if left, right, bottom := brand.Bounds.X, sidebarWidth-brand.Bounds.X-brand.Bounds.W, windowMinHeight-brand.Bounds.Y-brand.Bounds.H; left != spaceMD || right != left || bottom != left {
 		t.Errorf("MiMac left, right, bottom insets = %.1f, %.1f, %.1f pt", left, right, bottom)
 	}
-	assertSettingsCardEdge(t, view, a, windowMinWidth-2*int(settingsPaneInset), first.Bounds.Y)
+	assertHistoryGroupEdge(t, view, a, windowMinWidth-2*int(settingsPaneInset), first.Bounds.Y)
 
 	s.page = pageMappings
 	view.Frame()
@@ -73,8 +75,13 @@ func TestSettingsWorkspaceEdgesAndAboutFooter(t *testing.T) {
 	}
 }
 
-func assertSettingsCardEdge(t *testing.T, view *ui.Tester, a appearance, x int, want float32) {
+func assertHistoryGroupEdge(t *testing.T, view *ui.Tester, a appearance, x int, want float32) {
 	t.Helper()
+	heading, ok := view.Find(historyDateLabel(time.Time{}, view.Now()))
+	if !ok || heading.Y != want {
+		t.Fatalf("first history heading = %+v, want Y %.1f", heading, want)
+	}
+	want = float32(math.Round(float64(heading.Y + heading.H + spaceSM)))
 	im := view.Image()
 	cardColor := color.RGBA{R: a.theme.Surface.R, G: a.theme.Surface.G, B: a.theme.Surface.B, A: 255}
 	firstCardY := -1
@@ -387,7 +394,7 @@ func TestAboutSharesWorkspaceSidebarGeometry(t *testing.T) {
 	if !ok || history.Bounds.Y != 72 {
 		t.Fatalf("workspace first row Y = %.1f pt, want 72 pt", history.Bounds.Y)
 	}
-	assertSettingsCardEdge(t, view, a, int(sidebarWidth+2*settingsPaneInset), 72)
+	assertHistoryGroupEdge(t, view, a, int(sidebarWidth+2*settingsPaneInset), 72)
 	s.navigate(pageAbout)
 	view.Frame()
 	if _, ok := view.AccessByRole(ui.RoleButton, "关于 MiMac"); !ok || s.page != pageAbout || !view.HasText("版本 1.0") {

@@ -138,8 +138,10 @@ func TestHistoryMenuFragmentAndPendingEmpty(t *testing.T) {
 			t.Error("wrong row")
 		}
 		picked, gen = key, generation
-	}, MenuIndicator: func(bool) *ui.Bitmap { return icon }}
-	v := ui.NewTester(func(c *ui.Context) { historyEntryCard(c, appAppearance(false, 0), nil, actions, entry, false, false) }, 900, 300)
+	}, Symbol: func(string, bool, float32, ui.Color) *ui.Bitmap { return icon }}
+	v := ui.NewTester(func(c *ui.Context) {
+		historyEntryCard(c, appAppearance(false, 0), nil, actions, entry, false, false)
+	}, 900, 300)
 	if err := v.Click("转写片段"); err != nil || v.HasText("配置转写引擎") || picked != "" || settings != 0 {
 		t.Fatal(err, v.Texts())
 	}
@@ -268,14 +270,14 @@ func TestHistoryMenuUnavailableAndLateInventory(t *testing.T) {
 	s.manual = &manualHistoryJob{recordID: "row", ctx: ctx, cancel: cancel}
 
 	v.Frame()
-	before, ok := v.AccessByRole(ui.RoleButton, "正在转写…")
+	before, ok := v.AccessByRole(ui.RoleButton, "转写中…")
 	if !ok {
 		t.Fatal(v.Texts())
 	}
 	appleSpeechLocaleCache.Store(library, appleSpeechLocaleCacheEntry{locales: []applespeech.Locale{{Identifier: "en-US", Installed: true}}})
 	s.publishRecordedProviders()
 	v.Frame()
-	if after, ok := v.AccessByRole(ui.RoleButton, "正在转写…"); !ok || after.Bounds != before.Bounds {
+	if after, ok := v.AccessByRole(ui.RoleButton, "转写中…"); !ok || after.Bounds != before.Bounds {
 		t.Fatal("late inventory moved progress")
 	}
 	s.cancelManualHistory()
