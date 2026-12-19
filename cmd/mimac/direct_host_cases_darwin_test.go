@@ -18,6 +18,10 @@ func browserDirectMatrixCases() []matrixCase {
 	return []matrixCase{
 		// The first utterance starts from the saved cold-start dot preference.
 		{"offline_dot", "opaque", "opaque", "", false, nil},
+		{"dom_rewrap", "opaque", "opaque", "rewrap", false, nil},
+		{"capture_leaf", "opaque", "opaque", "", false, nil},
+		{"capture_parent", "opaque", "opaque", "", false, nil},
+		{"capture_live_switch", "input", "field2", "", false, textoutput.ErrFocusedElementChanged},
 		{"opaque", "opaque", "opaque", "", false, nil},
 		{"input", "input", "input", "", false, nil},
 		{"textarea", "input", "textarea", "", false, nil},
@@ -29,7 +33,6 @@ func browserDirectMatrixCases() []matrixCase {
 		{"keep", "opaque", "opaque", "", true, nil},
 		{"new_copy", "opaque", "opaque", "", true, nil},
 		{"secure_keep", "password", "password", "", true, textoutput.ErrSecureInput},
-		{"dom_rewrap", "opaque", "opaque", "rewrap", false, nil},
 		{"focus_drift", "input", "textarea", "same_range", false, textoutput.ErrFocusedElementChanged},
 		{"second_field_same_range", "input", "field2", "same_range", false, textoutput.ErrFocusedElementChanged},
 		{"selection_drift", "input", "input", "move_caret", false, textoutput.ErrSelectionChanged},
@@ -41,6 +44,9 @@ func cocoaDirectMatrixCases() []matrixCase {
 	return []matrixCase{
 		{"offline_dot", "textview", "textview", "", false, nil},
 		{"textview", "textview", "textview", "", false, nil},
+		{"capture_leaf", "field", "field", "", false, nil},
+		{"capture_parent", "field", "field", "", false, nil},
+		{"capture_live_switch", "field", "field2", "", false, textoutput.ErrFocusedElementChanged},
 		{"field", "field", "field", "", false, nil},
 		{"input", "input", "input", "", false, nil},
 		{"textarea", "input", "textarea", "", false, nil},

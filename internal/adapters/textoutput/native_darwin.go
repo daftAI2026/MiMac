@@ -211,10 +211,10 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 		directFinalDeadline: api.directDeadline, directInput: api.directInput,
 	}
 	if request.directFinal {
+		matrixCaptureFault(api)
 		state.processStart, state.window = anchor.processStart, anchor.window
 		anchor.window = 0 // The snapshot now owns the retained window.
 	}
-	var directCapabilityProbe, staticText, unknownRole bool
 	releaseElement := true
 	releaseEditableRoot := true
 	defer func() {
@@ -229,13 +229,8 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 	if frontPID != elementPID {
 		return snapshot{}, ErrTargetChanged
 	}
-	if err := setElementAXTimeout(api, element, request.axTimeout); err != nil {
-		if request.directFinal {
-			err = retryDirectFinalCaptureOperation(api, &state, &element, err, func() error {
-				return setElementAXTimeout(api, element, request.axTimeout)
-			})
-		}
-		if err != nil {
+	if !request.directFinal {
+		if err := setElementAXTimeout(api, element, request.axTimeout); err != nil {
 			return snapshot{}, err
 		}
 	}
@@ -248,30 +243,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 			return snapshot{}, err
 		}
 	} else if request.directFinal {
-		probe := func() error {
-			// Resolve routing flags from the same metadata as the capability
-			// decision. Do not query a potentially discarded leaf again.
-			defer api.observeDirectMetadata()()
-			var probeErr error
-			// Acquire the existing root reference before the leaf can disappear.
-			// It remains part of this first read and shares its reserved timeout.
-			if state.directFinalRoot == 0 {
-				state.directFinalRoot, probeErr = directFinalEditableRootReference(api, element, elementPID, request.axTimeout)
-				if probeErr != nil {
-					return probeErr
-				}
-			}
-			directCapabilityProbe, probeErr = captureDirectCapability(api, &state)
-			if probeErr != nil {
-				return probeErr
-			}
-			staticText = state.pasteText && axRoleIs(api, element, "AXStaticText")
-			unknownRole = axRoleIs(api, element, "AXUnknown")
-			if state.directFinalRole == "" {
-				state.directFinalRole = directFinalRoleClass(api, element)
-			}
-			return nil
-		}
+		probe := func() error { return readDirectCapability(api, &state) }
 		if err := firstDirectRead(api, &state, probe); err != nil {
 			if err := retryDirectFinalRead(api, &state, &element, err, probe, confirmDirectFinalAnchor); err != nil {
 				return snapshot{}, err
@@ -301,65 +273,14 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 			}
 		}
 	}
-	if staticText {
-		state.editableRoot, err = captureActiveEditableRoot(api, element, elementPID, state.window, request.axTimeout)
-		if err != nil {
-			capturedRoot := uintptr(0)
-			err = retryDirectFinalCaptureOperation(api, &state, &element, err, func() error {
-				capturedRoot, err = captureActiveEditableRoot(api, element, elementPID, state.window, request.axTimeout)
-				return err
-			})
-			if err == nil {
-				state.editableRoot = capturedRoot
-			} else if capturedRoot != 0 {
-				api.cfRelease(capturedRoot)
-			}
-		}
-		if err != nil {
-			return snapshot{}, err
-		}
-	}
-	if !state.focusOnly && !state.pasteText {
+	if !request.directFinal && !state.focusOnly && !state.pasteText {
 		state.marker, state.unicodeText, err = textCapability(api, element)
-		if err != nil && request.directFinal {
-			marker := uintptr(0)
-			unicodeText := false
-			err = retryDirectFinalCaptureOperation(api, &state, &element, err, func() error {
-				marker, unicodeText, err = textCapability(api, element)
-				return err
-			})
-			if err == nil {
-				state.marker, state.unicodeText = marker, unicodeText
-			} else if marker != 0 {
-				api.cfRelease(marker)
-			}
-		}
-		if errors.Is(err, ErrUnsupportedTarget) && request.finalDelivery && request.directFinal {
-			// An advertised AX operation without a usable selected range cannot
-			// safely replace text. Direct-final text may use the constrained paste
-			// path after focus and role validation below.
-			state.pasteText = true
-		} else if err != nil {
+		if err != nil {
 			return snapshot{}, err
 		}
-		if (state.ownedText || state.directFinal) && state.unicodeText {
-			// A marker-only editor can take one whole Unicode event. The
-			// owned route can also paste text the event cannot represent.
+		if state.ownedText && state.unicodeText {
 			state.pasteText = true
 		}
-		if directCapabilityProbe && state.marker == 0 {
-			// No marker means there is no selected-text operation to preserve.
-			// Use the constrained paste route only after probing its capability.
-			state.pasteText = true
-		}
-	}
-	if unknownRole {
-		if state.marker != 0 {
-			api.cfRelease(state.marker)
-			state.marker = 0
-		}
-		state.unicodeText = false
-		state.pasteText = true
 	}
 	releaseMarker := true
 	defer func() {
@@ -487,8 +408,8 @@ func (e *directFinalFocusReadError) Unwrap() error               { return e.caus
 func (e *directFinalFocusReadError) DeliveryFocusRefetches() int { return e.refetches }
 func (e *directFinalFocusReadError) DeliveryAXCode() int32       { return e.axCode }
 
-// Generic reads can only retry on the original field. Only the initial
-// capability read supplies a verifier for a destroyed leaf.
+// Only the initial capability read supplies an anchor verifier. Once we
+// start binding selection evidence, a retry must match the original field.
 func retryDirectFinalCaptureOperation(api *nativeAPI, state *snapshot, element *uintptr, cause error, operation func() error) error {
 	return retryDirectFinalRead(api, state, element, cause, operation, nil)
 }
@@ -503,12 +424,6 @@ func retryDirectFinalRead(api *nativeAPI, state *snapshot, element *uintptr, cau
 		return cause
 	}
 	triggerCode := trigger.code
-	if confirm != nil && triggerCode == axErrorInvalidUIElement {
-		var failed *invalidDirectNode
-		if !errors.As(cause, &failed) || failed.element != *element {
-			return cause
-		}
-	}
 	if err := checkDirectFinalBudget(api); err != nil {
 		return &directFinalFocusReadError{cause: err, axCode: triggerCode}
 	}
@@ -530,24 +445,22 @@ func retryDirectFinalRead(api *nativeAPI, state *snapshot, element *uintptr, cau
 			api.cfRelease(fresh)
 		}
 	}()
-	if confirm != nil && triggerCode == axErrorInvalidUIElement {
-		if pid != state.processID || api.cfEqual(fresh, *element) != 0 {
+	if confirm != nil {
+		if pid != state.processID {
 			return &directFinalFocusReadError{cause: ErrFocusedElementChanged, refetches: 1, axCode: triggerCode}
 		}
-		candidate, err := rebuildDirectCapability(api, *state, fresh, cause, confirm)
+		candidate, err := rebuildDirectCapability(api, *state, fresh, triggerCode, confirm)
 		if err != nil {
 			return &directFinalFocusReadError{cause: err, refetches: 1, axCode: triggerCode}
 		}
-		api.cfRelease(*element)
+		releaseCFReferences(api, state.directFinalRoot, *element)
 		*element, *state, keep = fresh, candidate, true
 		return nil
 	}
 	if pid != state.processID || api.cfEqual(fresh, *element) == 0 {
 		return &directFinalFocusReadError{cause: ErrFocusedElementChanged, refetches: 1, axCode: triggerCode}
 	}
-	// This observation starts after the identity check. The retried
-	// capability probe can share the fresh protection walk, never the
-	// failed one. Release it before confirming the foreground anchor.
+	// Release this observation before confirming the foreground anchor.
 	end := api.observeDirectMetadata()
 	if err := api.secureState(fresh); err != nil {
 		end()
@@ -1805,7 +1718,7 @@ func (api *nativeAPI) attributeWritability(element uintptr, name string) (settab
 	case axErrorAttrUnsupported, axErrorNoValue:
 		return false, false, nil
 	default:
-		return false, false, directNodeError(element, nativeAXError("check "+name+" writability", code))
+		return false, false, nativeAXError("check "+name+" writability", code)
 	}
 }
 

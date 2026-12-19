@@ -350,7 +350,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			samples := checkMatrixWAV(t, requests, pcm)
 			action := "snapshot"
 			bound := tc.end
-			if tc.action != "" {
+			if tc.action != "" || tc.name == "capture_live_switch" {
 				bound = tc.start
 			}
 			if tc.start != bound {
@@ -365,12 +365,56 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if ready.Web["keyCount"] != "0" || ready.Web["pasteCount"] != "0" || !fieldSame || !sourceSame {
 				t.Fatalf("editor changed before final press=%d field_unchanged=%v source_same=%v %s", n+1, fieldSame, sourceSame, matrixEvents(ready))
 			}
+			var fault func() bool
+			var transition string
+			var atFault chan struct{}
+			var resumeFault chan bool
+			switch tc.name {
+			case "capture_leaf", "capture_parent", "capture_live_switch":
+				depth := 1
+				if tc.name == "capture_parent" {
+					depth = 2
+				}
+				if tc.name == "capture_live_switch" {
+					transition = "same_range"
+				} else if tc.name == "capture_leaf" && tc.end == "opaque" {
+					transition = "rewrap"
+				}
+				var pause func() bool
+				if transition != "" {
+					atFault, resumeFault = make(chan struct{}), make(chan bool, 1)
+					pause = func() bool {
+						close(atFault)
+						select {
+						case ok := <-resumeFault:
+							return ok
+						case <-time.After(time.Second):
+							return false
+						}
+					}
+				}
+				fault = textoutput.ArmMatrixCaptureFault(depth, pause)
+				defer fault()
+			}
 			hold.Store(tc.action != "")
 			start := time.Now()
 			select {
 			case finals <- text:
 			case <-time.After(time.Second):
 				t.Fatal("request abandoned before final")
+			}
+			if transition != "" {
+				select {
+				case <-atFault:
+					changed := command(t, transition, tc.end)
+					ok := changed.Web["hasFocus"] == "true" && changed.Web["focused"] == tc.end && changed.Web["keyCount"] == "0" && changed.Web["pasteCount"] == "0" && (transition != "rewrap" || changed.Web["rewrapped"] == "true")
+					resumeFault <- ok
+					if !ok {
+						t.Fatal("invalid capture transition")
+					}
+				case <-time.After(time.Second):
+					t.Fatal("missing capture fault")
+				}
 			}
 			var notice *dictationDeliveryNotice
 			if tc.action != "" {
@@ -432,10 +476,11 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			} else if delivered != active.Token || attempts != priorAttempts+1 || textoutput.DictationDeliveryStatus(deliveryErr) == textoutput.DeliveryClipboardRestoreFailed {
 				t.Fatal("missing or repeated delivery")
 			}
+			sourceUnchanged := currentSource(t) == initial
 			if after.Other != "untouched" || after.Web["enterCount"] != "0" ||
-				count.Load() != int32(n+1) || currentSource(t) != initial || input.currentCalls != 0 || len(input.selectCalls) != 0 ||
+				count.Load() != int32(n+1) || !sourceUnchanged || input.currentCalls != 0 || len(input.selectCalls) != 0 ||
 				src.closed.Load() != 1 {
-				t.Fatalf("unexpected side effect on press %d", n+1)
+				t.Fatalf("unexpected side effect on press %d: other_unchanged=%t enter=%s requests=%d source_unchanged=%t source_calls=%d selects=%d closes=%d", n+1, after.Other == "untouched", after.Web["enterCount"], count.Load(), sourceUnchanged, input.currentCalls, len(input.selectCalls), src.closed.Load())
 			}
 			if (keys != "0" && keys != "1") || (pastes != "0" && pastes != "1") {
 				t.Fatalf("repeat delivery press=%d attempts=%d %s", n+1, attempts, matrixEvents(after))
@@ -483,6 +528,12 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			}
 			if !preempt {
 				t.Logf("receipt_depth=%d transport=%s", diagnostic.AXDepth, diagnostic.FinalTransport)
+			}
+			if fault != nil {
+				if !fault() || diagnostic.FirstAXCode != -25202 || diagnostic.FocusRefetches != 1 ||
+					diagnostic.RefetchAdopted == blocked || diagnostic.Sent == blocked || blocked && diagnostic.Step != "capability" {
+					t.Fatalf("unexpected capture retry: %+v", diagnostic)
+				}
 			}
 			if tc.name == "deep_ax_rich" && (depth <= 32 || diagnostic.AXDepth <= 32 || !diagnostic.Sent) {
 				t.Fatalf("deep editable path was not observed by final delivery: AXDepth=%d stats=%d/%d/%d/%d/%d", depth, batch, single, pidCalls, timeouts, hits)

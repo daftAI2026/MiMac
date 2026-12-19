@@ -16,10 +16,11 @@ flowchart TD
     capture -.->|尚未发送，瞬态 AX 错误| refetch["首次能力和响应者读取为重取预留时间<br/>窗口已锁定且 250 ms 总预算有余时重取一次<br/>沿用原进程、启动时间、窗口、键鼠计数与租约"]
     refetch -->|不满足| pending
     refetch -->|同一控件复核通过| tokenLease
-    refetch -->|首读能力时旧控件失效| rebuild{"已证明同一可编辑根，旧字段确实失效？"}
-    rebuild -->|无法证明| pending
-    rebuild -->|原身份、窗口和输入不变| fresh["从头读取保护和角色能力，核对已有选区与标记<br/>只允许 PID 粘贴"]
-    fresh --> responder
+    refetch -->|初次能力读取时叶节点或祖先失效| rebuild{"焦点仍是同一控件，或已单独确认旧叶失效？"}
+    rebuild -->|旧控件仍活且焦点不同，或身份不明| pending
+    rebuild -->|原进程、启动时间、窗口及输入计数不变| fresh["丢弃本次读取的状态，重新检查保护、角色和写入能力<br/>可选编辑祖先缺失不代表换框"]
+    fresh -->|活编辑器冲突或校验失败| pending
+    fresh -->|按新能力选路，锁定并复核选区和标记| tokenLease
     tokenLease -->|排空中的本按仍有桌面资格| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
     deliver -->|原生路由可用| insert["复核字段与选区；一次原生写入"]
     deliver -->|标记范围可读、无 AX 文本替换且可用完整事件| unicode

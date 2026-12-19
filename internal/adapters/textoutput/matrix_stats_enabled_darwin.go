@@ -31,3 +31,50 @@ func MatrixAXStats() (depth, batch, single, pid, timeout, hits int) {
 	}
 	return v[0], v[1], v[2], v[3], v[4], v[5]
 }
+
+// Scope the fault to one capture's private AX table. The refetched focus,
+// all safety reads and the eventual write still go through the native APIs.
+type matrixCapturePlan struct {
+	depth      int
+	transition func() bool
+	fired      atomic.Bool
+}
+
+var matrixNextCapture atomic.Pointer[matrixCapturePlan]
+
+func ArmMatrixCaptureFault(depth int, transition func() bool) func() bool {
+	plan := &matrixCapturePlan{depth: depth, transition: transition}
+	matrixNextCapture.Store(plan)
+	return func() bool {
+		matrixNextCapture.CompareAndSwap(plan, nil)
+		return plan.fired.Load()
+	}
+}
+
+func matrixCaptureFault(api *nativeAPI) {
+	plan := matrixNextCapture.Swap(nil)
+	if plan == nil {
+		return
+	}
+	single, batch := api.copyAttributeValue, api.copyMultiple
+	api.copyAttributeValue = func(e, name uintptr, out *uintptr) int32 {
+		if api.stringEquals(name, "AXEditableAncestor") {
+			return axErrorAttrUnsupported
+		}
+		return single(e, name, out)
+	}
+	// The first protection walk reads one metadata batch per node.
+	depth := 0
+	api.copyMultiple = func(e, names uintptr, options uint32, out *uintptr) int32 {
+		depth++
+		if depth == plan.depth && api.directCaptureCheck == nil {
+			api.copyMultiple = batch
+			if plan.transition != nil && !plan.transition() {
+				return axErrorAPIDisabled
+			}
+			plan.fired.Store(true)
+			return axErrorInvalidUIElement
+		}
+		return batch(e, names, options, out)
+	}
+}

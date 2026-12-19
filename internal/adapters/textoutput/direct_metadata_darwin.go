@@ -105,7 +105,6 @@ const axNullSlot int32 = -5
 
 func (api *nativeAPI) attributeSource(element uintptr, name string) (value uintptr, source int32, err error) {
 	defer func() {
-		err = directNodeError(element, err)
 		if err == ErrInvalidTarget {
 			switch name {
 			case "AXParent":
