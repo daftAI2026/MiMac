@@ -182,7 +182,11 @@ def parse_metrics(fields, record, line_number):
         if receipt is None:
             raise ValueError(f"line {line_number}: misplaced source metrics")
         for key in source & SOURCE_TIMES:
-            if not re.fullmatch(r"[0-9]{1,20}([.][0-9]{1,3})?", fields[key]):
+            # The BLE stream may deliver its first packet before host admission.
+            value = fields[key]
+            if key == "ble_first_packet_from_admission_ms":
+                value = value.removeprefix("-")
+            if not re.fullmatch(r"[0-9]{1,20}([.][0-9]{1,3})?", value):
                 raise ValueError(f"line {line_number}: invalid source measurement")
             receipt[key] = float(fields[key])
         for key in source & SOURCE_COUNTS:

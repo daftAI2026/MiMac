@@ -80,6 +80,15 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
                                metrics_path=companion)["presses"][0]["pcm_receipt"]
 
             self.assertEqual(read(metrics)["seed_final_kind"], "blank")
+            offset = " ble_first_packet_from_admission_ms="
+            joined = read(metrics + offset + "-4.125")
+            self.assertEqual(joined["ble_first_packet_from_admission_ms"], -4.125)
+            self.assertEqual(joined["seed_final_kind"], "blank")
+            for invalid in ("--1", "-1.1234", "-nan", "-1e2", "+1"):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    read(metrics + offset + invalid)
+            with self.assertRaises(ValueError):
+                read(metrics + " ble_packet_span_ms=-1.000")
             for wrong in ("session=8", "generation=4", "pid=41001", "10:00:04"):
                 self.assertNotIn("seed_final_kind", read(metrics.replace(wrong, wrong[:-1] + "9")))
             for bad in (metrics + "\n" + metrics, metrics + " seed_other=1", metrics.replace("source_samples=12", "source_samples=8")):
