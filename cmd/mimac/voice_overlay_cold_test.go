@@ -27,7 +27,7 @@ func TestVoiceOverlayColdStartConnected(t *testing.T) {
 				}
 				return nil
 			})
-			s.development = true
+			// The release-ready local tool and fake HID monitor need no Dev handoff.
 			prefs := defaultHostPreferences()
 			prefs.VoicePresentation = voicePresentationFollowTool
 			prefs.DirectVoicePresentation = voicePresentationDotBar
