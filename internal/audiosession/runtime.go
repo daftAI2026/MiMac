@@ -1,3 +1,7 @@
+// [INPUT] Token-scoped resources and Core gate effects.
+// [OUTPUT] Parallel capture and sink initialization with separate stop and drain budgets.
+// [POS] Cancellable session I/O and resource cleanup.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 // Package audiosession executes the bridge's audio effects. Core remains the
 // only voice state machine; this package owns cancellable I/O and its resources.
 package audiosession
@@ -58,10 +62,17 @@ type PCMObserver interface {
 }
 
 type Resources struct {
-	Source     Source
-	Sink       Sink
-	SampleRate int
-	Observer   PCMObserver
+	// Direct capture publishes readiness on first source PCM. Delivery still
+	// waits for both the token gate and successful sink initialization.
+	ReadyOnPCM bool
+	// Optional first source fault while the startup FIFO is full.
+	SourceFault <-chan error
+	// Bounded sink handshake that can stall the FIFO after Stop has returned.
+	OpenTimeout time.Duration
+	Source      Source
+	Sink        Sink
+	SampleRate  int
+	Observer    PCMObserver
 	// RetainRecording transfers source PCM to the host at normal completion.
 	// The reader shares its bounded buffer with early receiver-stop recovery.
 	RetainRecording bool
@@ -223,6 +234,7 @@ type resource struct {
 	stopWatch            func() bool
 	sourceEOF            bool
 	stopReturned         bool
+	sinkOpeningUntil     time.Time
 	receiverStopEOFReady bool
 	tailSamples          int
 	pcmRate              int
@@ -592,6 +604,11 @@ func (r *Runtime) stop(s *resource) {
 	}
 	r.mu.Lock()
 	s.stopReturned = true
+	if !s.sourceEOF && s.stopCtx.Err() == nil && time.Until(s.sinkOpeningUntil) > 0 {
+		// Stop has completed. A full startup FIFO cannot read EOF until the
+		// sink is open. Preserve the native Stop budget and the separate Drain budget.
+		r.armStopDeadlineLocked(s, time.Until(s.sinkOpeningUntil)+2*time.Second)
+	}
 	var completion Completion
 	var claimed bool
 	if s.receiverStopState.Load() == receiverStoppedWhileHeld {
@@ -704,6 +721,11 @@ func (r *Runtime) run(s *resource) {
 			s.sinkWriteCtx, s.sinkWriteCancel = context.WithCancel(s.ctx)
 		}
 	}
+	if validPCM && resources.OpenTimeout > 0 {
+		r.mu.Lock()
+		s.sinkOpeningUntil = time.Now().Add(resources.OpenTimeout)
+		r.mu.Unlock()
+	}
 	close(s.ready)
 	if err == nil && !validPCM {
 		err = errors.New("audiosession: incomplete resources or unsupported PCM format")
@@ -723,6 +745,14 @@ func (r *Runtime) run(s *resource) {
 	if s.ctx.Err() == nil && err == nil {
 		if sink, ok := resources.Sink.(SessionSink); ok {
 			err = atStage("sink_start", sink.StartSession(s.ctx))
+			if resources.OpenTimeout > 0 {
+				r.mu.Lock()
+				s.sinkOpeningUntil = time.Time{}
+				if s.stopReturned && !s.sourceEOF && s.ctx.Err() == nil && s.stopCtx.Err() == nil {
+					r.armStopDeadlineLocked(s, 2*time.Second)
+				}
+				r.mu.Unlock()
+			}
 		}
 	}
 	if s.ctx.Err() == nil && err == nil && resources.WaitReceiver != nil {
@@ -741,7 +771,9 @@ func (r *Runtime) run(s *resource) {
 	}
 	var watcher *receiverWatch
 	if s.ctx.Err() == nil && err == nil {
-		r.emit(Completion{Event: bridge.SourcePrepared(s.token, resourceID)})
+		if !resources.ReadyOnPCM {
+			r.emit(Completion{Event: bridge.SourcePrepared(s.token, resourceID)})
+		}
 		select {
 		case <-s.gate:
 			if s.ctx.Err() == nil {

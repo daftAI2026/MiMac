@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# [INPUT] Current checkout and fixed Dev bundle identity.
+# [OUTPUT] Build the isolated development app with the native microphone bridge.
+# [POS] Development bundle verification.
+# [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 """Build an isolated development bundle through MyGo, then verify before launch."""
 import argparse
 import json
@@ -95,7 +99,7 @@ def primary_repository_root(root):
     if common_dir.name != '.git':
         raise RuntimeError(f'git common directory is not the expected .git directory: {common_dir}')
     repository_root = common_dir.parent
-    if not (repository_root / 'mygo.json').is_file():
+    if not (root / '.git').is_file() and not (repository_root / 'mygo.json').is_file():
         raise RuntimeError(f'Git common directory does not identify the MiMac source root: {repository_root}')
     return repository_root
 
@@ -123,7 +127,7 @@ def main():
     go = shutil.which(os.environ.get('MIMAC_GO', 'go'))
     if not go:
         parser.error('Go is not available')
-    env = dict(os.environ, CGO_ENABLED='0', PATH=str(Path(go).parent) + os.pathsep + os.environ['PATH'])
+    env = dict(os.environ, CGO_ENABLED='1', PATH=str(Path(go).parent) + os.pathsep + os.environ['PATH'])
     arch = subprocess.check_output([go, 'env', 'GOARCH'], cwd=root, env=env, text=True).strip()
     if arch not in ('arm64', 'amd64') or os.uname().sysname != 'Darwin':
         parser.error('MiMac Dev requires macOS arm64 or amd64')

@@ -1,6 +1,7 @@
 // [INPUT] MyGo suspend, resume, lock and unlock notifications.
 // [OUTPUT] Idle model reclamation and device pause or restoration, respecting explicit opt-out.
 // [POS] Main-thread host power lifecycle. Update CLAUDE.md when this changes.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -9,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/xiaomi"
+	"mimac.local/mimac/internal/bridge"
 )
 
 // MyGo owns the native notifications and main thread. Only the host combines
@@ -55,6 +57,14 @@ func (s *shell) setPowerReason(reason *bool, value bool) {
 	*reason = value // Close the input gate before cancelling any active session.
 	if value && !wasPaused {
 		hostOffline.cancelBackground()
+		if h := s.audioSession; h != nil && h.system != nil && s.coordinator != nil {
+			state := s.coordinator.core.Snapshot()
+			if state.HasSession && state.Session.Token.Device() == h.system.device {
+				if err := s.coordinator.step(bridge.PressCancelled(state.Session.Press)); err != nil {
+					s.report.AudioError = err.Error()
+				}
+			}
+		}
 		if s.manual != nil && s.manual.kind == "local" {
 			s.cancelManualHistory()
 		}
@@ -62,6 +72,13 @@ func (s *shell) setPowerReason(reason *bool, value bool) {
 		// The route checks its active press state and leaves live recognition alone.
 		if connection := s.liveAudio.connection; connection != nil {
 			connection.ReclaimIdle()
+		} else {
+			hostOffline.mu.Lock()
+			r := hostOffline.route
+			hostOffline.mu.Unlock()
+			if r != nil {
+				go r.ReclaimIdle()
+			}
 		}
 	}
 	log.Printf("power: sleeping=%t locked=%t cleanup=%t", s.powerState.sleeping, s.powerState.locked, s.powerState.stopping)

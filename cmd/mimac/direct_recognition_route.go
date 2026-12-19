@@ -1,3 +1,7 @@
+// [INPUT] Recognition factories and session targets.
+// [OUTPUT] Source-independent sink, drain policy and delivery.
+// [POS] Direct recognition destination.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -26,8 +30,10 @@ type localPartialRecognizer interface {
 }
 
 type directRecognitionRoute struct {
-	drainTimeout time.Duration
-	*xiaomiAudioRoute
+	readyOnPCM       bool
+	drainTimeout     time.Duration
+	open             func(context.Context) (localRecognizer, error)
+	openTimeout      time.Duration
 	targets          *transcriptTargetHandoff
 	onPartial        func(bridge.SessionToken, string, string) bool
 	partialsEnabled  func() bool
@@ -40,26 +46,18 @@ type directRecognitionPartials struct {
 	openWithPartials func(context.Context, bool) (localRecognizer, error)
 }
 
-func newDirectRecognitionRoute(name string, generation uint64, source xiaomiAudioSourceFactory, closeDevice func() error,
+func newDirectRecognitionRoute(name string,
 	open func(context.Context) (localRecognizer, error), capture func() (transcriptTarget, error),
 	partials ...directRecognitionPartials) (*directRecognitionRoute, error) {
 	if open == nil || capture == nil {
 		return nil, errors.New("local speech factories missing")
 	}
-	route := &directRecognitionRoute{targets: newTranscriptTargetHandoff(name, capture)}
+	route := &directRecognitionRoute{open: open, targets: newTranscriptTargetHandoff(name, capture)}
 	if len(partials) > 0 {
 		route.onPartial = partials[0].onPartial
 		route.partialsEnabled = partials[0].enabled
 		route.openWithPartials = partials[0].openWithPartials
 	}
-	base, err := newXiaomiPCMRoute(generation, source, closeDevice, 16000, func(context.Context) (audiosession.Sink, error) {
-		// Only the device is prearmed. No speech task or input target exists yet.
-		return &directRecognitionSink{route: route, open: open}, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	route.xiaomiAudioRoute = base
 	return route, nil
 }
 
@@ -70,19 +68,11 @@ func (r *directRecognitionRoute) BeforeStart(ctx context.Context) error {
 	return r.targets.BeforeStart(ctx)
 }
 
-func (r *directRecognitionRoute) Prepare(ctx context.Context, token bridge.SessionToken) (audiosession.Resources, error) {
-	resources, err := r.xiaomiAudioRoute.Prepare(ctx, token)
-	if err != nil {
-		return resources, err
-	}
-	lease, ok := resources.Sink.(preparedAudioSink)
-	if !ok {
-		return resources, errors.New("local speech resource lease missing")
-	}
-	sink, ok := lease.inner.(*directRecognitionSink)
-	if !ok {
-		return resources, errors.New("local speech consumer missing")
-	}
+func (r *directRecognitionRoute) newSink() *directRecognitionSink {
+	return &directRecognitionSink{route: r, open: r.open}
+}
+
+func (r *directRecognitionRoute) attach(resources audiosession.Resources, sink *directRecognitionSink, token bridge.SessionToken) (audiosession.Resources, error) {
 	target, err := r.targets.Bind(token)
 	if err != nil {
 		return resources, err
@@ -91,6 +81,7 @@ func (r *directRecognitionRoute) Prepare(ctx context.Context, token bridge.Sessi
 	sink.target, sink.token = target, token
 	sink.mu.Unlock()
 	resources.DrainTimeout = r.drainTimeout
+	resources.OpenTimeout = r.openTimeout
 	return resources, nil
 }
 
@@ -100,14 +91,6 @@ func (r *directRecognitionRoute) DeliverTranscript(token bridge.SessionToken, te
 
 func (r *directRecognitionRoute) deliverFinalTranscript(token bridge.SessionToken, text string, options directFinalOptions) (bool, error) {
 	return r.targets.deliverFinal(token, text, options)
-}
-
-func (r *directRecognitionRoute) Close(ctx context.Context) error {
-	if r == nil {
-		return nil
-	}
-	_ = r.targets.ClosePending()
-	return r.xiaomiAudioRoute.Close(ctx)
 }
 
 type directRecognitionSink struct {
@@ -179,6 +162,7 @@ func (s *directRecognitionSink) Transcript() (string, bool, error) {
 	}
 	return text, true, err
 }
+
 func (s *directRecognitionSink) Close() error {
 	s.mu.Lock()
 	s.closed = true

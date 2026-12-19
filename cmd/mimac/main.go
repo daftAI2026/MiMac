@@ -1,6 +1,7 @@
 // [INPUT] MyGo host lifecycle, settings window callbacks and independent Dev flags.
 // [OUTPUT] Workspace and plugin lifecycle, with remote permission reconciliation at startup and activation.
 // [POS] Product entry point and composition root. Update CLAUDE.md.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 // MiMac uses MyGo as its desktop host. Device and audio adapters are activated
 // separately; starting the menu bar host does not request capture permissions.
 package main
@@ -486,6 +487,7 @@ func main() {
 	// A settings window is disposable; closing it must leave the menu bar host running.
 	mygo.App.OnWindowAllClosed(func() {})
 	stopPressure := hostOffline.watchPressure()
+	defer hostOffline.shutdown()
 	defer stopPressure()
 	mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
 		s.stopAutomaticDictationFallback()

@@ -1,6 +1,7 @@
 // [INPUT] Current cloud settings, temporary credentials and connection test results.
 // [OUTPUT] Provider-specific fields, tinted credential symbols and probe reset when the draft changes.
 // [POS] Cloud speech configuration draft shared by provider modals. Update CLAUDE.md.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -525,8 +526,10 @@ func (s *shell) updateCloudSpeechWithDispatch(tool *voiceTool, draft *openAISpee
 		return
 	}
 	var saveErr error
+	var selected cloudSpeechSelection
 	tool.refreshUsing(s.toolLocator, dispatch, func(sequence uint64) {
 		s.cloudSpeechSaving = false
+		tool.cloud = selected
 		s.finishCloudSpeechSave(tool, draft, path, settings, selection, remove, saveErr)
 		s.finishVoiceToolDiscovery(tool, sequence)
 	}, func(ctx context.Context, locator voicetools.Locator) voicetools.Snapshot {
@@ -534,7 +537,7 @@ func (s *shell) updateCloudSpeechWithDispatch(tool *voiceTool, draft *openAISpee
 		if saveErr != nil {
 			return voicetools.Snapshot{State: voicetools.ReadError, Source: openAISpeechKeyUnavailable}
 		}
-		return discoverOpenAISpeech(ctx, locator)
+		return discoverCloudSelection(ctx, &selected)
 	})
 }
 

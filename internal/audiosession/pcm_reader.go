@@ -1,3 +1,7 @@
+// [INPUT] Source PCM and bounded FIFO capacity.
+// [OUTPUT] First-block readiness and ordered staging through EOF.
+// [POS] Single session reader.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package audiosession
 
 import (
@@ -6,6 +10,8 @@ import (
 	"io"
 	"sync"
 	"time"
+
+	"mimac.local/mimac/internal/bridge"
 )
 
 var errPCMStageFull = errors.New("audiosession: startup PCM stage is full")
@@ -59,7 +65,7 @@ func (s *pcmStage) readCapacity(max int) (free int, terminalSet bool) {
 	return min(max, s.freeLocked()), s.terminalSet
 }
 
-func (s *pcmStage) waitForSpace(ctx context.Context) error {
+func (s *pcmStage) waitForSpace(ctx context.Context, fault <-chan error) error {
 	for {
 		s.mu.Lock()
 		if s.terminalSet || s.freeLocked() > 0 {
@@ -71,6 +77,8 @@ func (s *pcmStage) waitForSpace(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case err := <-fault:
+			return err
 		case <-wake:
 		}
 	}
@@ -329,8 +337,12 @@ func (r *startupReader) run() {
 			return
 		}
 		if free == 0 {
-			if err := r.stage.waitForSpace(r.session.ctx); err != nil {
-				r.result = err
+			if err := r.stage.waitForSpace(r.session.ctx, r.session.resources.SourceFault); err != nil {
+				if r.session.ctx.Err() == nil {
+					r.finishFault(err)
+				} else {
+					r.result = err
+				}
 				return
 			}
 			continue
@@ -341,7 +353,15 @@ func (r *startupReader) run() {
 			n = 0
 		}
 		if n > 0 {
-			r.session.sourceSamples.Add(uint64(n))
+			total := r.session.sourceSamples.Add(uint64(n))
+			if total == uint64(n) && r.session.resources.ReadyOnPCM {
+				s := r.session
+				s.completionMu.Lock()
+				if s.ctx.Err() == nil {
+					r.runtime.emit(Completion{Event: bridge.SourcePrepared(s.token, resourceID)})
+				}
+				s.completionMu.Unlock()
+			}
 			r.measureQuietPCM(pcm[:n])
 		}
 		if err := r.session.ctx.Err(); err != nil {
@@ -350,6 +370,10 @@ func (r *startupReader) run() {
 		}
 		if r.session.receiverPCM != nil && n > 0 {
 			r.session.receiverPCM.append(pcm[:n])
+		}
+		if readErr == io.EOF && r.session.resources.ReadyOnPCM && r.session.sourceSamples.Load() == 0 {
+			r.finishFault(io.ErrUnexpectedEOF)
+			return
 		}
 		if readErr == io.EOF {
 			// Publish the source barrier before EOF can wake the copy worker.

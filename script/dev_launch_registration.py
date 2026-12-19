@@ -1,3 +1,7 @@
+# [INPUT] Current checkout and fixed Dev bundle identity.
+# [OUTPUT] Validate the committed primary identity from a linked checkout.
+# [POS] Development bundle verification.
+# [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 """Select the current MiMac Dev bundle as the Launch Services default."""
 
 import json
@@ -255,8 +259,17 @@ def ensure_current_dev_registration(
     primary_repository_root = Path(primary_repository_root).resolve(strict=False)
     config_path = primary_repository_root / "mygo.json"
     try:
-        primary_config = json.loads(config_path.read_text())
-    except (OSError, json.JSONDecodeError) as error:
+        # A linked checkout only needs the primary commit's identity. It
+        # must not open files in the primary working tree.
+        if project_root != primary_repository_root and (project_root / ".git").is_file():
+            raw = subprocess.check_output(
+                ["git", "--git-dir", str(primary_repository_root / ".git"), "show", "HEAD:mygo.json"],
+                cwd=project_root, text=True,
+            )
+        else:
+            raw = config_path.read_text()
+        primary_config = json.loads(raw)
+    except (OSError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
         raise RuntimeError(f"Could not verify Git primary repository root at {config_path}: {error}") from error
     if not isinstance(primary_config, dict) or primary_config.get("identifier") != "dev.mimac.app" or primary_config.get("name") != "MiMac":
         raise RuntimeError(f"Git common directory does not identify the MiMac primary repository root: {primary_repository_root}")

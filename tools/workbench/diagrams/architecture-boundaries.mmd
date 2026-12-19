@@ -52,10 +52,13 @@ flowchart LR
     cloudPresets --> provider["可选批量转写：OpenAI 兼容 / Deepgram / ElevenLabs / 阿里云百炼\n松键后发送有界 16 kHz WAV；取消随会话传播"]
     routeFactory --> offline["本机识别 ASR 插件<br/>内置目录与本机导入<br/>按文件身份复用 SHA-256 校验"]
     offline -->|预热或实时按键| arbiter["宿主唯一离线执行仲裁<br/>实时优先，后台等待手动识别关闭"]
+    mic["系统实麦 UID 与输入格式校验"] --> directPlan["按令牌固定路由代次、工具版本和模型配置"]
+    directPlan --> arbiter
+    directPlan --> cloudPresets
     manual["历史录音手动转写"] -->|空闲时独占| arbiter
-    arbiter --> worker["唯一托管进程，经私有管道读取 16 kHz PCM<br/>有路由时复用其运行时，无路由时任务结束即关闭"]
+    arbiter --> worker["唯一托管进程，经私有管道读取 16 kHz PCM<br/>识别配置持有运行时，小米断连只释放自己的音源"]
     mygo -->|活跃加载和推理期间 KeepRunning| worker
-    worker --> reclaim["10 分钟空闲、路由退役、取消或失败时回收<br/>内存告警立即回收；休眠和锁屏时回收空闲模型"]
+    worker --> reclaim["10 分钟空闲、配置退役、取消或失败时回收<br/>内存告警立即回收；休眠和锁屏时回收空闲模型"]
     offline -->|自定义 local_http| loopback["OpenAI 兼容数字回环 HTTP"]
     offlineSettings["语音工具页<br/>按系列比较语种、体积与用途<br/>检查选中资产并配置本机服务"]
     offlineSettings -->|切换退出旧路由| offline

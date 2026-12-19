@@ -1,3 +1,7 @@
+# [INPUT] Synthetic Dev registrations and linked repository identity.
+# [OUTPUT] Launch selection and isolation assertions.
+# [POS] Dev registration regression tests.
+# [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 import json
 import plistlib
 import subprocess
@@ -95,6 +99,15 @@ class DevLaunchRegistrationTests(unittest.TestCase):
             backend=backend,
             cache_root=self.cache_root,
         )
+
+    def test_linked_checkout_verifies_committed_identity(self):
+        (self.project_root / ".git").write_text("linked")
+        (self.primary_repository_root / "mygo.json").unlink()
+        identity = json.dumps({"identifier": "dev.mimac.app", "name": "MiMac"})
+        with patch("subprocess.check_output", return_value=identity) as read:
+            self.assertEqual(self._select(MockLaunchServices()), self.selected)
+        self.assertEqual(read.call_args.args[0][-2:], ["show", "HEAD:mygo.json"])
+        self.assertEqual(read.call_args.kwargs["cwd"], self.project_root)
 
     def test_old_default_is_removed_before_current_dev_becomes_reopen_target(self):
         old = self._make_bundle(

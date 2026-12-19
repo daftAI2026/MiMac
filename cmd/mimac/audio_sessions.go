@@ -1,6 +1,7 @@
-// [INPUT] Device presses, configured routes and audio engine completions.
-// [OUTPUT] Shared audio-session state and final transcript delivery hooks.
-// [POS] Host audio controller wiring.
+// [INPUT] Core effects and frozen source, tool and destination identities.
+// [OUTPUT] Token-scoped preparation, release fencing and final delivery.
+// [POS] Shared audio host.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -44,6 +45,9 @@ type audioSourceFactory func(context.Context, bridge.SessionToken) (audiosession
 // The worker can start capture immediately. Only observer attachment waits
 // for the admitted press's editor and history policy.
 type sessionPlan struct {
+	identity       recognitionIdentity
+	micUID         string
+	releaseSource  func()
 	press          bridge.PressToken
 	binding        bridge.Binding
 	toolID         string
@@ -55,6 +59,9 @@ type sessionPlan struct {
 }
 
 type audioSessionHost struct {
+	identity            recognitionIdentity
+	system              *systemMicRoute
+	selected            func() *voiceTool
 	core                *bridge.Core
 	owner               bridge.Device
 	prepare             audiosession.Prepare
@@ -83,6 +90,7 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 	case bridge.PrepareSourceEffect:
 		return h.prepareSource(e)
 	case bridge.StopSourceEffect:
+		h.releaseMic(e.Token)
 		if val, ok := h.historyPresses.Load(e.Token); ok {
 			val.(*historyPress).released.Store(true)
 		}
@@ -90,6 +98,7 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 			c.Stop(applecaptions.KeyReleased)
 		}
 	case bridge.CloseGateEffect:
+		h.releaseMic(e.Token)
 		if c := h.localCaptionFor(e.Token); c != nil {
 			c.Stop(applecaptions.Canceled)
 		}
@@ -115,6 +124,12 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 	return h.runtime.Submit(effect)
 }
 
+func (h *audioSessionHost) releaseMic(t bridge.SessionToken) {
+	if p, ok := h.planFor(t); ok && p.releaseSource != nil {
+		p.releaseSource()
+	}
+}
+
 func (h *audioSessionHost) planFor(token bridge.SessionToken) (sessionPlan, bool) {
 	v, ok := h.plans.Load(token)
 	if ok {
@@ -125,7 +140,8 @@ func (h *audioSessionHost) planFor(token bridge.SessionToken) (sessionPlan, bool
 
 func (h *audioSessionHost) prepareSource(effect bridge.PrepareSourceEffect) error {
 	token := effect.Token
-	if h.owner.Generation() != 0 && token.Device() != h.owner {
+	system := h.system != nil && h.system.device == token.Device()
+	if !system && (h.system != nil && h.prepare == nil || h.owner.Generation() != 0 && token.Device() != h.owner) {
 		return errAudioSessionResourcesNotReady
 	}
 	state := h.core.Snapshot().Session
@@ -134,8 +150,14 @@ func (h *audioSessionHost) prepareSource(effect bridge.PrepareSourceEffect) erro
 	}
 	ready := make(chan struct{})
 	defer close(ready)
-	plan := sessionPlan{press: state.Press, binding: state.Binding, toolID: h.toolID,
+	plan := sessionPlan{identity: h.identity, press: state.Press, binding: state.Binding, toolID: h.toolID,
 		connection: h.connection, generation: token.Device().Generation(), prepare: h.prepare, deliver: h.deliver, observersReady: ready}
+	if system {
+		h.system.bind(&plan)
+	}
+	if h.selected != nil && plan.identity.changed(h.selected()) {
+		return errAudioSessionResourcesNotReady
+	}
 	_, existing := h.plans.LoadOrStore(token, plan)
 	admitted, err := h.runtime.Prepare(token)
 	if !admitted {
@@ -235,6 +257,11 @@ func (h *audioSessionHost) close(ctx context.Context) error {
 	if err := h.captionSlot.WaitIdle(ctx); err != nil {
 		return errors.Join(audiosession.ErrCleanupPending, err)
 	}
+	if h.system != nil {
+		if err := h.system.destination.targets.ClosePending(); err != nil {
+			return err
+		}
+	}
 	if h.closeResources == nil || h.resourcesClosed.Load() {
 		return nil
 	}
@@ -268,14 +295,14 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 	return pluginrt.Manifest{ID: audioSessionPlugin, Requires: []string{corePlugin, audioOutputPlugin}, Start: func() (pluginrt.StopFunc, error) {
 		prepareSource := s.audioSource
 		prepare := s.audioResources
-		if prepareSource == nil && prepare == nil {
+		if prepareSource == nil && prepare == nil && s.liveAudio.system == nil {
 			return func() error { return nil }, errors.New("audio source has not been verified")
 		}
 		owner := s.audioOutput
 		// A device may transfer already-prepared resources. Runtime remains
 		// their sole session owner, including partial preparation failures.
 		// The source-only path retains lazy output for other device adapters.
-		if prepare == nil {
+		if prepare == nil && prepareSource != nil {
 			prepare = func(ctx context.Context, token bridge.SessionToken) (audiosession.Resources, error) {
 				source, config, err := prepareSource(ctx, token)
 				resources := audiosession.Resources{Source: source, SampleRate: config.SampleRate}
@@ -290,7 +317,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		// Presentation observes this same source stream. It does not own a
 		// capture device, alter PCM, or introduce another session state machine.
 		host := &audioSessionHost{
-			core: s.coordinator.core, owner: s.liveAudio.owner, prepare: prepare,
+			system: s.liveAudio.system, selected: s.selectedVoiceTool, identity: s.liveAudio.identity, core: s.coordinator.core, owner: s.liveAudio.owner, prepare: prepare,
 			captionSlot:    applecaptions.NewRecognizerSlot(),
 			toolID:         s.liveAudio.toolID,
 			closeResources: s.audioResourcesClose, deliver: s.audioResourcesDeliver,
@@ -361,7 +388,6 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		s.coordinator.audio = host
 		// Activating a verified audio factory must also select Core's audio
 		// path for physical voice edges. Otherwise they remain shortcut-only.
-		ready := s.audioResourcesReady
 		checkReady := func() error {
 			if s.closing {
 				return errAudioSessionUnavailable
@@ -369,7 +395,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 			if s.audioSession != host {
 				return errAudioSessionResourcesNotReady
 			}
-			if ready != nil && !ready() {
+			if ready := s.audioResourcesReady; ready != nil && !ready() {
 				// A press can reach the main thread before the source's change
 				// notification. Start eligible recovery before Core records it as
 				// held, so the existing deferred press can follow the replacement.
@@ -385,7 +411,6 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 			}
 			return voiceAudioBindingForAction(plan)
 		}
-		beforeStart := s.audioResourcesBeforeStart
 		s.coordinator.afterVoiceShortcut = func(token bridge.SessionToken) {
 			if r := s.stagedIMECapture; r != nil && r.token == token && r.shortcutAt.IsZero() {
 				r.shortcutAt = time.Now()
@@ -394,6 +419,14 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		}
 		s.coordinator.stageIMECapture = s.stageIMECapture
 		s.coordinator.beginIMECaptureFinish = s.beginIMECaptureFinish
+		s.coordinator.beforeSystemMic = func(m *systemMicRoute) error {
+			if s.closing || s.powerInputBlocked() || s.report.AudioCleanupFailed || s.audioSession != host || host.system != m || m.identity.changed(s.selectedVoiceTool()) || !s.directTextVoiceSelected() {
+				return errAudioSessionResourcesNotReady
+			}
+			hostOffline.cancelBackground()
+			s.clearDictationDeliveryNotice()
+			return m.destination.BeforeStart(ctx)
+		}
 		s.coordinator.beforeAudioStart = func() error {
 			hostOffline.cancelBackground()
 			if s.manual != nil && s.manual.kind == "local" {
@@ -403,6 +436,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 			if err := checkReady(); err != nil {
 				return err
 			}
+			beforeStart := s.audioResourcesBeforeStart
 			if beforeStart == nil {
 				return nil
 			}
@@ -741,6 +775,8 @@ func (s *shell) detachAudioSession(host *audioSessionHost) {
 	}
 	s.liveAudio.retiring = false
 	s.audioSession = nil
+	s.liveAudio.system = nil
+	s.liveAudio.identity = recognitionIdentity{}
 	s.report.AudioCleanupFailed = false
 	if s.liveAudio.connection != nil && s.liveAudio.connection == host.connection {
 		s.liveAudio.owner = bridge.Device{}
@@ -754,6 +790,7 @@ func (s *shell) detachAudioSession(host *audioSessionHost) {
 		s.coordinator.audio = nil
 		s.coordinator.voiceAudioBinding = nil
 		s.coordinator.beforeAudioStart = nil
+		s.coordinator.beforeSystemMic = nil
 		s.coordinator.afterVoiceShortcut = nil
 		s.coordinator.stageIMECapture = nil
 		s.coordinator.beginIMECaptureFinish = nil

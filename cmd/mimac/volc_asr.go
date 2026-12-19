@@ -1,14 +1,15 @@
+// [INPUT] Selected streaming configuration and credentials.
+// [OUTPUT] Streaming destination with bounded opening and finalization.
+// [POS] Host streaming speech adapter.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"time"
 
 	"mimac.local/mimac/internal/adapters/volcasr"
-	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
-	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/platform/secretstore"
 	"mimac.local/mimac/internal/voicetools"
 )
@@ -41,38 +42,13 @@ func discoverVolcASR(ctx context.Context, cfg volcasr.Config) voicetools.Snapsho
 	}
 }
 
-func volcASRAudioRouteFactory(ctx context.Context, config audioRouteConfig, selection cloudSpeechSelection) (liveAudioRoute, error) {
-	store, err := volcASRSecretStore()
-	if err != nil {
-		return nil, errVolcASRKeychain
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	owner, err := atvv.OpenDeviceOwner(config.Generation, filepath.Join(config.ResourcesPath, "libMiMacATVV.dylib"))
-	if owner == nil {
-		return nil, err
-	}
-	route, routeErr := newVolcASRRoute(config.Generation, func(ctx context.Context, key atvv.StreamKey) (audiosession.Source, error) {
-		return owner.PrepareSource(ctx, key)
-	}, owner.Close,
-		func(ctx context.Context) (localRecognizer, error) {
-			return selection.open(ctx, store)
-		}, beginDirectTranscript, directRecognitionPartials{onPartial: config.OnPartial, enabled: config.PartialsEnabled})
-	if routeErr != nil {
-		return nil, errors.Join(err, routeErr, owner.Close())
-	}
-	route.discardUnclaimed = owner.DiscardUnclaimedPress
-	return route, err
-}
-
-func newVolcASRRoute(generation uint64, source xiaomiAudioSourceFactory, closeDevice func() error,
-	open func(context.Context) (localRecognizer, error), capture func() (transcriptTarget, error),
-	partials directRecognitionPartials) (*directRecognitionRoute, error) {
-	route, err := newDirectRecognitionRoute("volcengine-streaming", generation, source, closeDevice, open, capture, partials)
+func seedRecognition(open func(context.Context) (localRecognizer, error), capture func() (transcriptTarget, error), partials directRecognitionPartials) (*directRecognitionRoute, error) {
+	route, err := newDirectRecognitionRoute("volcengine-streaming", open, capture, partials)
 	if err != nil {
 		return nil, err
 	}
+	route.openTimeout = volcasr.OpenTimeout
+	route.readyOnPCM = true
 	route.drainTimeout = volcasr.FinalTimeout + 2*time.Second
 	return route, nil
 }

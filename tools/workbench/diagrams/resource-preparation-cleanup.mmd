@@ -18,6 +18,11 @@ flowchart TD
     admission -->|否| userStart["用户按键；既有 BeforeStart 与选路请求"]
     userStart --> plan["主线程先发布不可变会话计划"]
     plan --> owner
+    owner -->|系统麦| pin["冻结 UID，检查授权与输入格式，分配空队列"]
+    pin -->|启动前复核通过| mic["启动并按令牌收音，最多暂存三秒"]
+    pin -->|已释放或取消| fail
+    mic --> readerStart
+    mic -->|超限| fail
     owner["Runtime 登记本次会话 owner"] --> prepare["取得 Source/Sink 租约并校验 PCM 格式与源健康"]
     prepare --> readerStart["启动本会话唯一 Source.Read 任务"]
     readerStart --> sessionSink{"Sink 实现 StartSession？"}
@@ -27,7 +32,9 @@ flowchart TD
     receiverCheck -->|否| healthAfter
     receiverCheck -->|是| wait["核验活动目标输入精确 PID/UID\n两秒失败期限，不是固定延时"]
     wait -->|成功| healthAfter["准备后检查源健康"]
-    healthAfter --> publish["发出 SourcePrepared"]
+    healthAfter -->|依赖接收器的路由| publish["发出 SourcePrepared"]
+    reader -->|直连首个非空 PCM| publish
+    healthAfter -->|直连识别器就绪| gate
     publish --> gate["等待同一句的 Core OpenGate，再次检查源健康"]
     gate --> watcher["启动接收端观察，再开放待送音频"]
     watcher --> consumer["Runtime 消费 FIFO；此后才写 Sink 与观察器"]
@@ -37,10 +44,13 @@ flowchart TD
     reader --> fifo["最多两秒 PCM FIFO；满时等待，不丢样本"]
     fifo --> consumer
     stop["Core StopSourceEffect"] --> sourceStop["请求 Source.Stop；两秒设备停止守卫"]
+    sourceStop -->|系统麦| cutoff["同步停队，按松键时刻截尾，已收样本读完后 EOF"]
+    cutoff -->|握手阻挡满队列| resume["等待剩余握手期限，恢复读取后独立排空"]
+    resume --> reader
     sourceStop --> sourceQueue
     sourceStop -->|成功返回| sourceEnd
     reader -->|观察 EOF| sourceEnd["停止返回与 Reader EOF 双屏障"]
-    sourceEnd --> playout["退役设备守卫；剩余 PCM 时长加两秒 I/O 余量
+    sourceEnd --> playout["退役设备守卫；剩余 PCM 时长加识别器排空预算
 旧 deadline 回调按 context 身份失效"]
     playout -.-> consumer
     consumer -->|合法 EOF 且已 Stop| drain["清电平与观察器；等待 Stop 完成，再使用排空截止调用 Sink.Drain"]

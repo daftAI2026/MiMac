@@ -1,3 +1,7 @@
+// [INPUT] Apple recognition configuration and ATVV leases.
+// [OUTPUT] Remote speech recognition through the common destination.
+// [POS] Apple route assembly.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -10,7 +14,7 @@ import (
 	"mimac.local/mimac/internal/bridge"
 )
 
-type appleAudioRoute = directRecognitionRoute
+type appleAudioRoute = xiaomiDirectRoute
 type appleRoutePartialConfig = directRecognitionPartials
 
 func openAppleAudioRoute(generation uint64, deviceLibrary, speechLibrary, locale string, onPartial func(bridge.SessionToken, string, string) bool, partialsEnabled func() bool) (liveAudioRoute, error) {
@@ -39,5 +43,9 @@ func openAppleAudioRoute(generation uint64, deviceLibrary, speechLibrary, locale
 func newAppleAudioRoute(generation uint64, source xiaomiAudioSourceFactory, closeDevice func() error,
 	open func(context.Context) (localRecognizer, error), capture func() (transcriptTarget, error),
 	partials ...appleRoutePartialConfig) (*appleAudioRoute, error) {
-	return newDirectRecognitionRoute("apple", generation, source, closeDevice, open, capture, partials...)
+	r, err := newDirectRecognitionRoute("apple", open, capture, partials...)
+	if err != nil {
+		return nil, err
+	}
+	return r.withXiaomi(generation, source, closeDevice)
 }

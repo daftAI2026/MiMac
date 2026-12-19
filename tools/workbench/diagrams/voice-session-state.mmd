@@ -16,7 +16,8 @@ flowchart TD
     withdraw --> idle
     admission -->|其他不满足条件的按压| idle
     preparing -.->|Runtime 首次接纳本 token| observers["绑定本按的编辑器观察器与保存选项"]
-    preparing -->|准备回调到达| prepared["SourcePrepared(token, resourceID)"]
+    preparing -->|系统麦首个 PCM 块或原接收端就绪| prepared["SourcePrepared(token, resourceID)"]
+    preparing -->|系统麦启动前松键| abortOpen["阻止启动，迟到资源由原令牌关闭"]
     draining -->|允许尾段时准备回调到达| prepared
     cancel -->|取消后的迟到回调| prepared
     prepared -->|token 匹配且仍在 Preparing| capturing["Capturing：打开 PCM gate"]

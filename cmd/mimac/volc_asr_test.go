@@ -1,6 +1,7 @@
 // [INPUT] Mock Seed-ASR transport, persisted configuration and secret store.
 // [OUTPUT] Streaming route behavior and legacy authentication regressions.
 // [POS] Host Seed-ASR tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -304,13 +305,19 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode, quick, empty bool) {
 		waitHostSignal(t, source.reading)
 		source.samples <- []int16{1, 2, 3}
 		waitHostSignal(t, source.reading)
+		runHostTask(t, tasks)
+		if host.coordinator.core.Snapshot().Session.Phase != bridge.PhaseCapturing {
+			t.Fatal("first PCM still waiting for ACK")
+		}
 		began := time.Now()
 		testutil.NoError(t, host.coordinator.step(bridge.VoiceEnded(press)))
 		t.Logf("release with ACK held %.3f ms", float64(time.Since(began))/float64(time.Millisecond))
 		waitHostSignal(t, source.stopped)
 		close(allowAck)
+	} else {
+		source.samples <- make([]int16, 320)
+		runHostTask(t, tasks)
 	}
-	runHostTask(t, tasks)
 	record, ok := host.audioSession.historyPresses.Load(token)
 	if !ok {
 		t.Fatal("session did not open a history workflow")
@@ -320,12 +327,10 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode, quick, empty bool) {
 	if quick {
 		wants = nil
 	}
-	for i, want := range wants {
+	for _, want := range wants {
 		// The Runtime's source-read buffer is 320 samples at this sample rate.
 		blocks := 10
-		if i == 0 {
-			blocks++ // The adapter holds 20 ms for the final packet.
-		}
+
 		for range blocks {
 			select {
 			case source.samples <- make([]int16, 320):

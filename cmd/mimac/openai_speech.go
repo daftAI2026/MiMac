@@ -1,15 +1,16 @@
+// [INPUT] Frozen cloud selection and session credentials.
+// [OUTPUT] One streaming or batch recognizer with no engine fallback.
+// [POS] Direct cloud recognition.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"time"
 
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/volcasr"
-	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
-	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/platform/secretstore"
 	"mimac.local/mimac/internal/voicetools"
 )
@@ -23,10 +24,16 @@ const (
 )
 
 func discoverOpenAISpeech(ctx context.Context, _ voicetools.Locator) voicetools.Snapshot {
+	var selected cloudSpeechSelection
+	return discoverCloudSelection(ctx, &selected)
+}
+
+func discoverCloudSelection(ctx context.Context, selected *cloudSpeechSelection) voicetools.Snapshot {
 	cfg, err := currentCloudSpeechSelection()
 	if err != nil || ctx.Err() != nil {
 		return voicetools.Snapshot{State: voicetools.ReadError}
 	}
+	*selected = cfg
 	if cfg.provider == seedProvider {
 		return discoverVolcASR(ctx, cfg.seed)
 	}
@@ -51,38 +58,31 @@ func discoverBatchSpeech(selection cloudSpeechSelection) voicetools.Snapshot {
 	}
 }
 
-func openAISpeechAudioRouteFactory(ctx context.Context, config audioRouteConfig) (liveAudioRoute, error) {
-	cfg, err := currentCloudSpeechSelection()
-	if err != nil {
-		return nil, err
+func cloudRecognition(config audioRouteConfig, selection cloudSpeechSelection, capture func() (transcriptTarget, error)) (*directRecognitionRoute, error) {
+	open := func(ctx context.Context) (localRecognizer, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if selection.provider == seedProvider {
+			store, err := volcASRSecretStore()
+			if err != nil {
+				return nil, errVolcASRKeychain
+			}
+			return selection.open(ctx, store)
+		}
+		store, err := openAISpeechSecretStore()
+		if err != nil {
+			return nil, errOpenAISpeechKeychain
+		}
+		return selection.open(ctx, store)
 	}
-	if cfg.provider == seedProvider {
-		return volcASRAudioRouteFactory(ctx, config, cfg)
+	if selection.provider == seedProvider {
+		return seedRecognition(open, capture, directRecognitionPartials{enabled: config.PartialsEnabled, onPartial: config.OnPartial})
 	}
-	return batchSpeechAudioRouteFactory(ctx, config, cfg)
-}
-
-func batchSpeechAudioRouteFactory(ctx context.Context, config audioRouteConfig, selection cloudSpeechSelection) (liveAudioRoute, error) {
-	store, err := openAISpeechSecretStore()
-	if err != nil {
-		return nil, errOpenAISpeechKeychain
+	if selection.provider == (speechProvider{}) {
+		return nil, errAudioSessionResourcesNotReady
 	}
-	open := func(ctx context.Context) (localRecognizer, error) { return selection.open(ctx, store) }
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	owner, err := atvv.OpenDeviceOwner(config.Generation, filepath.Join(config.ResourcesPath, "libMiMacATVV.dylib"))
-	if owner == nil {
-		return nil, err
-	}
-	route, routeErr := newOpenAISpeechRoute(config.Generation, func(ctx context.Context, key atvv.StreamKey) (audiosession.Source, error) {
-		return owner.PrepareSource(ctx, key)
-	}, owner.Close, open, beginDirectTranscript, selection.batch.Timeout)
-	if routeErr != nil {
-		return nil, errors.Join(err, routeErr, owner.Close())
-	}
-	route.discardUnclaimed = owner.DiscardUnclaimedPress
-	return route, err
+	return batchRecognition(open, capture, selection.batch.Timeout)
 }
 
 func openBatchSpeechRecognizer(ctx context.Context, store secretstore.Store, cfg openaispeech.Config, provider speechProvider) (*openaispeech.Sink, error) {
@@ -115,12 +115,12 @@ func (s cloudSpeechSelection) open(ctx context.Context, store secretstore.Store)
 	return sink, nil
 }
 
-func newOpenAISpeechRoute(generation uint64, source xiaomiAudioSourceFactory, closeDevice func() error,
-	open func(context.Context) (localRecognizer, error), capture func() (transcriptTarget, error), timeout time.Duration) (*directRecognitionRoute, error) {
-	route, err := newDirectRecognitionRoute("openai-speech", generation, source, closeDevice, open, capture)
+func batchRecognition(open func(context.Context) (localRecognizer, error), capture func() (transcriptTarget, error), timeout time.Duration) (*directRecognitionRoute, error) {
+	route, err := newDirectRecognitionRoute("openai-speech", open, capture)
 	if err != nil {
 		return nil, err
 	}
+	route.readyOnPCM = true
 	route.drainTimeout = timeout + 2*time.Second
 	return route, nil
 }

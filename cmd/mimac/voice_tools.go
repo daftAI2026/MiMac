@@ -1,6 +1,7 @@
-// [INPUT] Plugin registrations, discovered tool capabilities and saved preferences.
-// [OUTPUT] Voice tool lifecycle, selection and settings state.
-// [POS] Host voice tool ownership. Update CLAUDE.md with changes to this contract.
+// [INPUT] Tool discovery, provider configuration and model manifests.
+// [OUTPUT] Revision-bound recognition settings and tool lifecycle.
+// [POS] Main-thread tool selection.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -23,6 +24,7 @@ import (
 )
 
 type voiceTool struct {
+	recognitionConfig
 	id, name              string
 	installURL            string
 	kind                  voiceToolKind
@@ -420,6 +422,9 @@ func (s *shell) voiceToolManifests() []pluginrt.Manifest {
 			s.refreshVoiceTool(tool)
 			return func() error {
 				tool.stop()
+				if tool.id == localASRToolID {
+					hostOffline.disable()
+				}
 				// Discovery owns no key source. Output failure stays in the output
 				// plugin's recovery barrier and does not resurrect a stopped reader.
 				_ = s.cancelToolActions(tool.id)
@@ -430,7 +435,28 @@ func (s *shell) voiceToolManifests() []pluginrt.Manifest {
 	return manifests
 }
 
-func (s *shell) refreshVoiceTool(tool *voiceTool) { s.refreshVoiceToolUsing(tool, tool.discover) }
+func (s *shell) refreshVoiceTool(tool *voiceTool) {
+	if s.closing {
+		return
+	}
+	if tool.id != openAISpeechToolID && tool.id != localASRToolID {
+		s.refreshVoiceToolUsing(tool, tool.discover)
+		return
+	}
+	var selected recognitionConfig
+	tool.refreshUsing(s.toolLocator, mygo.RunOnMain, func(sequence uint64) {
+		tool.recognitionConfig = selected
+		if tool.id == openAISpeechToolID {
+			tool.setCloudSpeechProvider(selected.cloud.provider)
+		}
+		s.finishVoiceToolDiscovery(tool, sequence)
+	}, func(ctx context.Context, _ voicetools.Locator) voicetools.Snapshot {
+		if tool.id == localASRToolID {
+			return discoverLocalSelection(ctx, &selected)
+		}
+		return discoverCloudSelection(ctx, &selected.cloud)
+	})
+}
 
 func (s *shell) refreshVoiceToolUsing(tool *voiceTool, discover func(context.Context, voicetools.Locator) voicetools.Snapshot) {
 	s.refreshVoiceToolAttemptUsingWithDispatch(tool, discover, mygo.RunOnMain, false)

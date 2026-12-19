@@ -7,6 +7,8 @@ flowchart TD
     active -->|是| phase["Host 纯投影：正在准备语音 / 正在收音 / 正在结束语音"]
 
     runtime["audio-session Runtime：现有 PCM worker"] --> source["当前会话 Source 输入块"]
+    source -->|系统麦首个有效块| firstPCM["同令牌推进收音态，识别握手独立完成"]
+    firstPCM --> core
     source --> meter["当前 token latest RMS / peak / ObservedAt；不留样本"]
     source --> observer["可选 PCMObserver：同一 worker 只读观测"]
     observer --> spectrum["Siri适配器：128样本 Hamming / 频点幅值求和；不改PCM"]

@@ -1,3 +1,7 @@
+// [INPUT] Injected speech targets and remote sources.
+// [OUTPUT] Capture and release assertions.
+// [POS] Apple route regression tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -133,7 +137,7 @@ func TestAppleRouteRetiresWhenSelectingOtherToolWithEmptyBackend(t *testing.T) {
 func TestAppleBeforeStartRejectsExpiredCaptureAndClosesTarget(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	target := &appleRouteTestTarget{}
-	route := &appleAudioRoute{
+	route := &directRecognitionRoute{
 		targets: newTranscriptTargetHandoff("apple", func() (transcriptTarget, error) {
 			cancel() // Deterministically model capture returning after its admission budget expired.
 			return target, nil

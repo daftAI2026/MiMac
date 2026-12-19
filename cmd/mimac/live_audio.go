@@ -1,6 +1,7 @@
-// [INPUT] Selected voice tool, remote reservation and Bluetooth capability.
-// [OUTPUT] Route preparation and retirement through the audio session owner.
-// [POS] Host audio composition. Update CLAUDE.md.
+// [INPUT] Selected tool revision, remote generation and shared audio host.
+// [OUTPUT] ATVV connection ownership alongside an optional system microphone.
+// [POS] Host route composition.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -21,6 +22,7 @@ const compatibilityAudioBackend = audiobackendprefs.CompatibilityBackend
 // audioRouteConfig carries host-verified identity and resources into one
 // voice tool's route adapter. It deliberately contains no device or Core state.
 type audioRouteConfig struct {
+	recognitionConfig
 	Generation      uint64
 	AppPath         string
 	Locator         voicetools.Locator
@@ -32,6 +34,9 @@ type audioRouteConfig struct {
 type audioRouteFactory func(context.Context, audioRouteConfig) (liveAudioRoute, error)
 
 type liveAudioState struct {
+	epoch                  uint64
+	identity               recognitionIdentity
+	system                 *systemMicRoute
 	owner                  bridge.Device
 	backend                string
 	selectInstalledBackend bool
@@ -86,7 +91,7 @@ func (s *shell) refreshLiveAudio() {
 	}
 	tool := s.desiredLiveAudioTool()
 	if connection := s.liveAudio.connection; connection != nil {
-		if tool == nil || tool.id != s.liveAudio.toolID || tool.snapshot.AppPath != s.liveAudio.appPath ||
+		if tool == nil || tool.id != s.liveAudio.toolID || tool.snapshot.AppPath != s.liveAudio.appPath || s.liveAudio.identity.changed(tool) ||
 			s.remoteSnapshot().Generation != s.liveAudio.generation {
 			s.retireLiveAudio()
 		} else {
@@ -94,7 +99,7 @@ func (s *shell) refreshLiveAudio() {
 		}
 		return
 	}
-	if tool == nil || s.audioSession != nil {
+	if tool == nil || s.audioSession != nil && (s.audioSession.system == nil || s.audioSession.toolID != tool.id) {
 		return
 	}
 	if s.activeDevicePlugin().UsesBluetoothAudio && s.liveAudio.bluetoothAuthorized != nil && !s.liveAudio.bluetoothAuthorized() {
@@ -117,7 +122,11 @@ func (s *shell) refreshLiveAudio() {
 			s.liveAudio.audioFailure = err
 			return
 		}
-		factory = bindAudioRouteFactory(tool.audioRouteFactory, resourcesPath, locator, s.voiceOverlay.interim.publishProvider, s.voiceOverlay.interim.PartialsEnabled)
+		routeFactory, selection := tool.audioRouteFactory, tool.recognitionConfig
+		factory = bindAudioRouteFactory(func(ctx context.Context, cfg audioRouteConfig) (liveAudioRoute, error) {
+			cfg.recognitionConfig = selection
+			return routeFactory(ctx, cfg)
+		}, resourcesPath, locator, s.voiceOverlay.interim.publishProvider, s.voiceOverlay.interim.PartialsEnabled)
 		if factory == nil {
 			err := errors.New("selected voice tool has no audio route factory")
 			s.report.AudioError = err.Error()
@@ -141,18 +150,23 @@ func (s *shell) refreshLiveAudio() {
 	})
 	s.remoteState.deviceID = owner.ID()
 	s.liveAudio.owner = owner
+	s.liveAudio.epoch++
+	s.liveAudio.identity = recognitionFor(tool, s.liveAudio.epoch)
 	s.liveAudio.connection, s.liveAudio.toolID, s.liveAudio.appPath, s.liveAudio.generation = connection, tool.id, appPath, generation
 	s.liveAudio.audioFailure = nil
 	s.report.AudioError = ""
 	s.audioResources = connection.Prepare
 	s.audioResourcesReady = func() bool {
-		return !s.liveAudio.retiring && s.liveAudio.connection == connection && s.currentVoiceTool == tool.id && tool.active &&
+		return !s.liveAudio.retiring && s.liveAudio.connection == connection && s.currentVoiceTool == tool.id && tool.active && !s.liveAudio.identity.changed(tool) &&
 			s.remoteHasReservation() && s.remoteSnapshot().Generation == generation && connection.Ready() && connection.Err() == nil
 	}
 	s.audioResourcesClose = connection.Close
 	s.audioResourcesBeforeStart = connection.BeforeStart
 	s.audioResourcesDeliver = s.finalTranscriptDelivery(connection.deliverFinalTranscript)
-	if err := s.plugins.Enable(audioSessionPlugin); err != nil {
+	if h := s.audioSession; h != nil {
+		h.owner, h.connection, h.identity = owner, connection, s.liveAudio.identity
+		h.prepare, h.deliver, h.closeResources = connection.Prepare, s.audioResourcesDeliver, connection.Close
+	} else if err := s.plugins.Enable(audioSessionPlugin); err != nil {
 		connection.cancel() // The closed startup gate proves no native owner exists.
 		s.liveAudio.owner = bridge.Device{}
 		s.liveAudio.connection = nil
@@ -315,6 +329,24 @@ func (s *shell) retireLiveAudioWithDeferral(preserveDeferredPress bool) {
 	}
 	s.liveAudio.retiring = true
 	host := s.audioSession
+	if host.system != nil && host.connection != nil && host.system.identity.tool == s.currentVoiceTool {
+		s.closeRemoteInput(host, func(err error) {
+			if s.closing || !s.ownsAudioHost(host) {
+				return
+			}
+			s.liveAudio.retiring = false
+			if err == nil {
+				err = s.releaseRemoteAudio(host)
+			}
+			if err != nil {
+				s.report.AudioError = err.Error()
+				s.report.AudioCleanupFailed = true
+				return
+			}
+			s.refreshLiveAudio()
+		})
+		return
+	}
 	stepErr := s.coordinator.step(bridge.RouteAvailable(false))
 	s.closeRemoteAudio(host, func(err error) {
 		if s.closing || !s.ownsAudioHost(host) {

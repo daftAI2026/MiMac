@@ -1,3 +1,7 @@
+// [INPUT] Device-scoped edges and selected speech route.
+// [OUTPUT] Admission, rejection and owner-specific source discard.
+// [POS] Main-thread Core coordinator.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -30,6 +34,7 @@ type deviceCoordinator struct {
 	voiceAdmitted         func()
 	resolveLocalVoice     func() (bridge.Binding, bool, error)
 	beforeAudioStart      func() error
+	beforeSystemMic       func(*systemMicRoute) error
 	afterVoiceShortcut    func(bridge.SessionToken)
 	deferredVoice         *deferredVoicePress
 	failureID             uint64
@@ -284,11 +289,27 @@ func (d *deviceCoordinator) voiceInput(press bridge.PressToken) (bridge.Event, b
 	state := d.core.Snapshot()
 	if state.HasSession && state.Session.Token.Device() != press.Device() ||
 		state.HasDeferredVoice && state.DeferredVoice.Device() != press.Device() {
+		if h, ok := d.audio.(*audioSessionHost); ok && h.system != nil && press.Device() == h.owner && h.connection != nil {
+			h.connection.DiscardUnclaimedPress()
+		}
 		return observed, false, nil
 	}
 	if host, ok := d.audio.(*audioSessionHost); ok {
 		if host.runtime != nil && host.runtime.OwnedByOther(press.Device()) {
+			if host.system != nil && host.connection != nil && press.Device() == host.owner {
+				host.connection.DiscardUnclaimedPress()
+			}
 			return observed, false, audiosession.ErrResourceBusy
+		}
+		if m := host.system; m != nil && m.device == press.Device() {
+			b := bridge.NewAudioBinding()
+			if !d.core.CanBeginVoiceWithBinding(press, b) || d.beforeSystemMic == nil {
+				return observed, false, nil
+			}
+			if err := d.beforeSystemMic(m); err != nil {
+				return observed, false, err
+			}
+			return bridge.VoiceBeganWithBinding(press, b), false, nil
 		}
 		if host.owner.Generation() != 0 && host.owner != press.Device() {
 			return observed, false, nil

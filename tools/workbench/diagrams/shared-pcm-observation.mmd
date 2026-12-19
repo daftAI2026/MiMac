@@ -1,5 +1,5 @@
 flowchart TD
-    device["设备插件 Source：小米 ATVV / 后续设备"] --> read["audiosession：会话唯一 Source.Read 任务"]
+    device["设备插件 Source：小米 ATVV / 系统实麦"] --> read["audiosession：会话唯一 Source.Read 任务"]
     read --> fifo["两秒有界 PCM FIFO"]
     fifo --> consume["Runtime 消费：receiver 与 Core gate 都已开启"]
     consume --> sink["Sink：原样 PCM / 原采样率"]

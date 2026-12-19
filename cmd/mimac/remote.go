@@ -1,6 +1,7 @@
-// [INPUT] Selected device, route ownership, permissions and plugin lifecycle.
-// [OUTPUT] Remote activation, explicit enable/disable intent, reservation and cleanup.
-// [POS] Host remote lifecycle. Update CLAUDE.md.
+// [INPUT] Remote generation, reservation and shared audio host.
+// [OUTPUT] Connection-only teardown when a system microphone shares the host.
+// [POS] Remote lifecycle.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -100,6 +101,9 @@ func (s *shell) otherInputOnline() bool {
 func (s *shell) remoteAudioOwner(generation uint64) *audioSessionHost {
 	h := s.audioSession
 	if h == nil {
+		return nil
+	}
+	if h.system != nil && h.connection == nil {
 		return nil
 	}
 	if h.owner.Generation() != 0 {
@@ -580,7 +584,7 @@ func (s *shell) beginRemoteStop() {
 		s.report.Core = s.coordinator.report()
 	}
 	host := s.remoteAudioOwner(s.remoteState.reservationGeneration)
-	s.closeRemoteAudio(host, func(audioErr error) {
+	s.closeRemoteInput(host, func(audioErr error) {
 		s.finishRemoteStop(sequence, host, disconnectErr, audioErr)
 	})
 }
@@ -676,9 +680,31 @@ func (s *shell) beginRemoteDisconnectCleanup(generation uint64) {
 		})
 		return
 	}
-	s.closeRemoteAudio(host, func(audioErr error) {
+	s.closeRemoteInput(host, func(audioErr error) {
 		s.finishRemoteDisconnect(sequence, generation, host, audioErr)
 	})
+}
+
+// A shared host retains its Runtime and desktop lease. Only the exact
+// remote connection can be retired by a monitor stop or disconnect.
+func (s *shell) closeRemoteInput(h *audioSessionHost, done func(error)) {
+	if h == nil || h.system == nil || h.connection == nil {
+		s.closeRemoteAudio(h, done)
+		return
+	}
+	connection, post := h.connection, s.remoteState.postMain
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		err := connection.Close(ctx)
+		postRemoteMainWith(post, func() {
+			if h.connection != connection {
+				done(errLiveAudioClosed)
+				return
+			}
+			done(err)
+		})
+	}()
 }
 
 func (s *shell) closeRemoteAudio(host *audioSessionHost, done func(error)) {
@@ -708,6 +734,14 @@ func (s *shell) closeRemoteAudio(host *audioSessionHost, done func(error)) {
 // has no authority to disable a replacement plugin or detach its route.
 func (s *shell) releaseRemoteAudio(host *audioSessionHost) error {
 	if !s.ownsAudioHost(host) {
+		return nil
+	}
+	if host.system != nil {
+		host.owner, host.connection, host.prepare, host.deliver, host.closeResources = bridge.Device{}, nil, nil, nil, nil
+		host.identity = recognitionIdentity{}
+		s.liveAudio.owner, s.liveAudio.connection, s.liveAudio.generation = bridge.Device{}, nil, 0
+		s.liveAudio.identity = recognitionIdentity{}
+		s.audioResources, s.audioResourcesReady, s.audioResourcesBeforeStart, s.audioResourcesDeliver, s.audioResourcesClose = nil, nil, nil, nil, nil
 		return nil
 	}
 	s.remoteState.cleanedAudio = host.runtime
