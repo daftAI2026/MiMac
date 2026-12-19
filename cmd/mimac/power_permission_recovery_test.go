@@ -33,6 +33,8 @@ func newPowerPermissionRecoveryShell(t *testing.T, connectAt ...int) (*shell, *p
 	s.remoteState.snapshotPath = dir + "/voice-mapping-recovery.plist"
 	s.preferencesState.path = dir + "/preferences.json"
 	s.preferencesState.value = defaultHostPreferences()
+	s.inputBindingsPath = dir + "/input-bindings.json"
+	s.bindings, _ = projectInputBindings(emptyProfile(), false, true, nil)
 	s.remoteState.postMain = func(fn func()) { dispatches <- fn }
 	s.remoteState.reserve = func(string) (remoteVoiceReservation, error) {
 		factory.reservedFor = append(factory.reservedFor, s.coordinator.core.Snapshot().Generation)
@@ -74,7 +76,7 @@ func newPowerPermissionRecoveryShell(t *testing.T, connectAt ...int) (*shell, *p
 			s.monitor = monitor
 			s.report.MonitorStarts++
 			return func() error {
-				coreErr := s.coordinator.disconnect()
+				coreErr := s.disconnectRemote()
 				s.report.Core = s.coordinator.report()
 				nativeErr := monitor.Close()
 				s.report.MonitorSamples = append(s.report.MonitorSamples, monitor.Stats())

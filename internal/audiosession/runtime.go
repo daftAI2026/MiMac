@@ -276,6 +276,21 @@ func New(prepare Prepare) (*Runtime, error) {
 
 func (r *Runtime) Completions() <-chan Completion { return r.completions }
 
+// Owns checks that a delayed cleanup failure still belongs to this runtime.
+func (r *Runtime) Owns(token bridge.SessionToken) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.active != nil && r.active.token == token
+}
+
+// OwnedByOther includes cancelled resources until Close actually succeeds.
+// The host checks before desktop preflight. Prepare repeats the check under mu.
+func (r *Runtime) OwnedByOther(device bridge.Device) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.active != nil && r.active.token.Device() != device
+}
+
 // Prepare reports whether this call admitted a new session. Hosts can bind
 // per-press resources to that decision without duplicating Runtime's token state.
 func (r *Runtime) Prepare(token bridge.SessionToken) (bool, error) {
@@ -290,7 +305,7 @@ func (r *Runtime) Prepare(token bridge.SessionToken) (bool, error) {
 	if token.ID() <= r.lastSession {
 		return false, nil // A repeated/retired Core effect cannot reopen resources.
 	}
-	if r.active != nil && (r.active.ctx.Err() == nil || r.active.cleanupErr != nil || r.pending != nil) {
+	if r.active != nil && (r.active.token.Device() != token.Device() || r.active.ctx.Err() == nil || r.active.cleanupErr != nil || r.pending != nil) {
 		return false, errors.Join(ErrResourceBusy, r.active.cleanupErr)
 	}
 	ctx, cancel := context.WithCancel(r.ctx)

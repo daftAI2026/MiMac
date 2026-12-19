@@ -20,6 +20,7 @@ func TestMappingFooterPermissionActionAndRecovery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &shell{settingsState: settingsState{pageHistoryStack: pageHistoryStack{page: pageMappings}}}
+			s.bindings, _ = projectInputBindings(emptyProfile(), false, true, nil)
 			snapshot := permissionGuideSnapshot{rows: []permissionGuideRow{
 				{id: permissionGuideInput, access: tc.input},
 				{id: permissionGuidePostEvent, access: tc.output},

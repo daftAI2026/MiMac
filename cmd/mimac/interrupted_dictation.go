@@ -276,8 +276,12 @@ func (s *shell) finishInterruptedPress(host *audioSessionHost, state bridge.Snap
 		}
 		return
 	}
-	canDeliver := origin != nil && interruptedRecoveryEligible(host.toolID, left, origin.ClassifyCurrentField())
-	s.recoverInterruptedDictationForTool(parent, host.toolID, history, completion.ReceiverPCM, origin, func() bool { return canDeliver }, transcribe, post)
+	toolID := host.toolID
+	if plan, ok := host.planFor(token); ok {
+		toolID = plan.toolID
+	}
+	canDeliver := origin != nil && interruptedRecoveryEligible(toolID, left, origin.ClassifyCurrentField())
+	s.recoverInterruptedDictationForTool(parent, toolID, history, completion.ReceiverPCM, origin, func() bool { return canDeliver }, transcribe, post)
 }
 
 func (s *shell) recoverInterruptedDictation(recording *audiosession.ReceiverPCM, origin recoverySelectionObserver, switched func() bool,

@@ -58,7 +58,7 @@ func (s *shell) desktopAllowed(p *historyPress) bool {
 	if p.revoked.Load() || s.desktopPress != nil && s.desktopPress != p {
 		return false
 	}
-	if p.host != nil && (s.audioSession != p.host || p.host.connection != nil &&
+	if p.host != nil && (s.audioSession != p.host || p.host.owner.Generation() != 0 && p.host.owner != p.token.Device() || p.host.connection != nil &&
 		(s.liveAudio.connection != p.host.connection || s.liveAudio.generation != p.token.Device().Generation() || s.liveAudio.retiring || p.toolID != s.currentVoiceTool || s.liveAudio.toolID != p.toolID)) {
 		p.revoked.Store(true)
 		return false
@@ -421,7 +421,13 @@ func (s *shell) finishAudioPress(host *audioSessionHost, current bridge.Snapshot
 	}
 	var deliver func(bridge.SessionToken, string) (bool, error)
 	if active && current.Session.Phase == bridge.PhaseDraining && current.Session.Binding.Policy() == bridge.PolicyAudio {
-		deliver = host.deliver
+		if plan, ok := host.planFor(token); ok {
+			if plan.press == current.Session.Press && plan.binding.Policy() == bridge.PolicyAudio {
+				deliver = plan.deliver
+			}
+		} else if host.runtime == nil {
+			deliver = host.deliver
+		}
 	}
 	outcome, err := s.finishDictationOutput(token, press, c, deliver)
 	return press, outcome, err

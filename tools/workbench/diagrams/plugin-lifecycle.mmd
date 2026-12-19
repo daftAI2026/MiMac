@@ -22,6 +22,8 @@ flowchart LR
     runtime -->|清理失败保留故障与直接依赖，逐级阻止释放| audiosession
     runtime -->|适配器生命周期| voice
     runtime --> cleanup
+    remote -->|单设备退场| localStop["仅撤本设备按压、会话与租约<br/>异步返回核对原连接与宿主"]
+    localStop -->|最后一位使用者退出| sharedStop["关闭共享输出与会话服务"]
 
     host --> window["唯一 MiMac 主窗口\n900×660 内容；原生工具栏下 900×680"]
     window --> navigation["侧栏：听写记录 / 按键映射 / 插件 / 通用"]
@@ -38,10 +40,10 @@ flowchart LR
     all --> actions["设备提供启停开关，语音卡首行展示操作、次行展示状态"]
     ready --> actions
     actions -->|设备启停| activation["调用原启停入口；失败后显示实际状态"]
-    activation --> intent["显式停用写入偏好；显式启用清除停用记录"]
+    activation --> intent["显式启停写入 input-bindings.json 的 off 或 on"]
     intent --> runtime
     host --> permission["启动和权限读回"]
-    permission --> allowed{"允许设备访问、权限已齐且未显式停用？"}
+    permission --> allowed{"允许设备访问、权限已齐且意图为 auto 或 on？"}
     allowed -->|是| automatic["每个权限周期通过同一入口静默尝试一次"]
     automatic --> runtime
     remote -.-> audioGrant["已允许蓝牙时才准备 ATVV 音频路由"]

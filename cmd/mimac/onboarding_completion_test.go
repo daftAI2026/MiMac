@@ -191,6 +191,11 @@ func TestOnboardingHandoffStartsSelectedRemote(t *testing.T) {
 
 func TestOnboardingInputCheckKeepsExplicitPermissionRequestAvailable(t *testing.T) {
 	s := &shell{}
+	dir := t.TempDir()
+	s.preferencesState.path = filepath.Join(dir, "preferences.json")
+	s.preferencesState.value = defaultHostPreferences()
+	s.bindings, _ = projectInputBindings(emptyProfile(), false, true, nil)
+	s.inputBindingsPath = filepath.Join(dir, "input-bindings.json")
 	var silent []bool
 	testutil.NoError(t, s.setupPluginsWith(func(func(xiaomi.MonitorEvent)) (hidMonitor, error) {
 		silent = append(silent, s.remoteState.suppressInputPrompt)

@@ -67,6 +67,9 @@ func TestDispatchMonitorEventCopiesEdges(t *testing.T) {
 	testutil.NoError(t, err)
 	input := []Edge{{Kind: EdgeDown, Press: press}}
 	dispatchMonitorEvent(func(event MonitorEvent) {
+		if event.Edges[0].At.IsZero() {
+			t.Error("missing physical dispatch time")
+		}
 		event.Edges[0] = Edge{}
 	}, MonitorEvent{State: MonitorStateConnected, Edges: input})
 	if input[0].Kind != EdgeDown || input[0].Press != press {

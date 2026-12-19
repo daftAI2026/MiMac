@@ -40,7 +40,25 @@ var (
 // real start/stop/tail contract is verified.
 type audioSourceFactory func(context.Context, bridge.SessionToken) (audiosession.Source, audiooutput.Config, error)
 
+// Published by the main thread before Runtime can dispatch the source.
+// The worker can start capture immediately. Only observer attachment waits
+// for the admitted press's editor and history policy.
+type sessionPlan struct {
+	press          bridge.PressToken
+	binding        bridge.Binding
+	toolID         string
+	connection     *liveAudioConnection
+	generation     uint64
+	prepare        audiosession.Prepare
+	deliver        func(bridge.SessionToken, string) (bool, error)
+	observersReady <-chan struct{}
+}
+
 type audioSessionHost struct {
+	core                *bridge.Core
+	owner               bridge.Device
+	prepare             audiosession.Prepare
+	plans               sync.Map // bridge.SessionToken -> sessionPlan
 	toolID              string
 	observeWeTypeEditor func() recoverySelectionObserver
 	localCaption        atomic.Pointer[localCaptionPress]
@@ -48,7 +66,6 @@ type audioSessionHost struct {
 	captionPolicy       func(bridge.SessionToken) *localCaptionPress
 	historyPolicy       func(bridge.SessionToken) *historyPress
 	historyPresses      sync.Map // bridge.SessionToken -> *historyPress, removed on terminal/cancel.
-	prepareMu           sync.Mutex
 	interruptedFocus    interruptedFocusWatch
 	runtime             *audiosession.Runtime
 	deliver             func(bridge.SessionToken, string) (bool, error)
@@ -76,7 +93,7 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 		if c := h.localCaptionFor(e.Token); c != nil {
 			c.Stop(applecaptions.Canceled)
 		}
-		h.prepareMu.Lock()
+		h.plans.Delete(e.Token)
 		if val, ok := h.historyPresses.LoadAndDelete(e.Token); ok {
 			p := val.(*historyPress)
 			p.revoked.Store(true)
@@ -94,17 +111,37 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 		if h.interruptedFocus.token == e.Token {
 			h.interruptedFocus.close()
 		}
-		h.prepareMu.Unlock()
 	}
 	return h.runtime.Submit(effect)
 }
 
+func (h *audioSessionHost) planFor(token bridge.SessionToken) (sessionPlan, bool) {
+	v, ok := h.plans.Load(token)
+	if ok {
+		return v.(sessionPlan), true
+	}
+	return sessionPlan{}, false
+}
+
 func (h *audioSessionHost) prepareSource(effect bridge.PrepareSourceEffect) error {
 	token := effect.Token
-	h.prepareMu.Lock()
-	defer h.prepareMu.Unlock()
+	if h.owner.Generation() != 0 && token.Device() != h.owner {
+		return errAudioSessionResourcesNotReady
+	}
+	state := h.core.Snapshot().Session
+	if state.Token != token {
+		return errAudioSessionResourcesNotReady
+	}
+	ready := make(chan struct{})
+	defer close(ready)
+	plan := sessionPlan{press: state.Press, binding: state.Binding, toolID: h.toolID,
+		connection: h.connection, generation: token.Device().Generation(), prepare: h.prepare, deliver: h.deliver, observersReady: ready}
+	_, existing := h.plans.LoadOrStore(token, plan)
 	admitted, err := h.runtime.Prepare(token)
 	if !admitted {
+		if !existing {
+			h.plans.Delete(token)
+		}
 		return err
 	}
 	if h.captionPolicy != nil {
@@ -118,7 +155,7 @@ func (h *audioSessionHost) prepareSource(effect bridge.PrepareSourceEffect) erro
 			h.historyPresses.Store(token, press)
 		}
 	}
-	if h.toolID == wetypeVoiceToolID {
+	if plan.toolID == wetypeVoiceToolID {
 		if value, ok := h.historyPresses.Load(token); ok && value.(*historyPress).capture != nil {
 			return nil
 		}
@@ -253,19 +290,23 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		// Presentation observes this same source stream. It does not own a
 		// capture device, alter PCM, or introduce another session state machine.
 		host := &audioSessionHost{
+			core: s.coordinator.core, owner: s.liveAudio.owner, prepare: prepare,
 			captionSlot:    applecaptions.NewRecognizerSlot(),
 			toolID:         s.liveAudio.toolID,
 			closeResources: s.audioResourcesClose, deliver: s.audioResourcesDeliver,
 			connection: s.liveAudio.connection, historyPolicy: s.beginHistoryPress,
 		}
-		prepareAudio := prepare
 		prepare = func(ctx context.Context, token bridge.SessionToken) (audiosession.Resources, error) {
-			resources, err := prepareAudio(ctx, token)
+			plan, ok := host.planFor(token)
+			if !ok || plan.press.Device() != token.Device() {
+				return audiosession.Resources{}, context.Canceled
+			}
+			resources, err := plan.prepare(ctx, token)
 			direct := bindAudioReceiptMetrics(&resources)
 			if err == nil && ctx.Err() == nil {
 				// The factory may start as soon as Runtime admits the token. Read
 				// its retention policy after the host publishes that same admission.
-				host.prepareMu.Lock()
+				<-plan.observersReady
 				if record, ok := host.historyPresses.Load(token); ok {
 					press := record.(*historyPress)
 					if direct != nil {
@@ -273,7 +314,6 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 					}
 					resources.RetainRecording = press.audio || (press.relay != nil && resources.SampleRate == 16000)
 				}
-				host.prepareMu.Unlock()
 				if s.sourceCheck != nil {
 					resources = s.sourceCheck.Wrap(token, resources)
 				}
@@ -297,18 +337,23 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		}
 		host.runtime = runner
 		host.cancel = func() {
+			host.plans.Clear()
 			if s.desktopPress != nil && s.desktopPress.host == host {
 				s.revokeVoiceDesktop()
 				s.desktopPress = nil
 			}
-			if p := s.relayPress; p != nil && p.capture != nil {
+			if p := s.relayPress; p != nil && p.host == host && p.capture != nil {
 				p.relay.Stop()
 			}
 			if old := host.localCaption.Load(); old != nil {
 				old.reader.Stop(applecaptions.Canceled)
 			}
-			s.stopHistoryObservation()
-			s.clipboardPress = nil
+			if p := s.historyObserved; p != nil && p.host == host {
+				s.stopHistoryObservation()
+			}
+			if p := s.clipboardPress; p != nil && p.host == host {
+				s.clipboardPress = nil
+			}
 			host.interruptedFocus.close()
 			cancel()
 		}
@@ -429,7 +474,7 @@ func (s *shell) retryBusyLiveAudioOnPress(host *audioSessionHost) {
 		s.plugins.Failure(audioSessionPlugin) != nil {
 		return
 	}
-	snapshot := s.coordinator.core.Snapshot()
+	snapshot := s.remoteSnapshot()
 	if snapshot.Generation != s.liveAudio.generation || snapshot.HasSession || len(snapshot.PressedButtons) != 0 ||
 		len(snapshot.HeldKeys) != 0 || len(snapshot.RecoveryKeys) != 0 {
 		return
@@ -484,7 +529,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 			return
 		case completion := <-host.runtime.Completions():
 			post(func() {
-				if s.closing || s.audioSession != host || ctx.Err() != nil {
+				if s.closing || !s.ownsAudioHost(host) || ctx.Err() != nil {
 					discardHistoryRecording(completion.Recording)
 					if pcm := completion.ReceiverPCM; pcm != nil && pcm != s.interruptedRecording {
 						clear(pcm.Samples)
@@ -495,6 +540,14 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				s.logAudioCompletion(completion.Event, completion.CleanupFailed, completion.Err)
 				event, completionToken := bridge.AudioEventIdentity(completion.Event)
 				terminal := event == "drained" || event == "failed"
+				plan, planned := host.planFor(completionToken)
+				if terminal {
+					defer host.plans.Delete(completionToken)
+				}
+				if completion.CleanupFailed && !host.runtime.Owns(completionToken) {
+					discardHistoryRecording(completion.Recording)
+					return
+				}
 				if completion.CleanupFailed {
 					event = "cleanup_failed"
 				}
@@ -509,7 +562,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				} else {
 					traceAudioSession(completionToken.Device().Generation(), 0, completionToken.ID(), event, completion.Err)
 				}
-				before := s.coordinator.core.Snapshot()
+				before := s.coordinator.core.SnapshotForDevice(completionToken.Device().ID())
 				var history *historyPress
 				var delivery dictationDelivery
 				var deliveryErr error
@@ -520,7 +573,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 					discardHistoryRecording(completion.Recording)
 				}
 				if completion.Event == bridge.ReceiverStopped(completionToken) && before.HasSession && before.Session.Token == completionToken {
-					origin := host.connection.takeInterruptedOrigin(completionToken)
+					origin := plan.connection.takeInterruptedOrigin(completionToken)
 					record, _ := host.historyPresses.Load(completionToken)
 					if press, _ := record.(*historyPress); press == nil || press.capture == nil {
 						host.interruptedFocus.start(completionToken, origin, runningapp.WatchDeparture)
@@ -542,13 +595,13 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 					err = errors.Join(err, s.coordinator.step(bridge.RouteAvailable(false)))
 					s.report.AudioCleanupFailed = true
 				}
-				desktop := s.desktopAllowed(history)
+				desktop := planned && s.desktopAllowed(history)
 				if desktop && errors.Is(completion.Err, hexapi.ErrModelUnavailable) && s.currentVoiceTool == hexStreamToolID {
 					s.voiceStartBlocked = hexModelUnavailableText
 				}
-				if desktop && before.HasSession && before.Session.Token == completionToken && s.currentVoiceTool == host.toolID {
+				if desktop && before.HasSession && before.Session.Token == completionToken && s.currentVoiceTool == plan.toolID {
 					var message string
-					switch host.toolID {
+					switch plan.toolID {
 					case openAISpeechToolID:
 						message = openAISpeechFailureText(completion.Err)
 					case volcASRToolID:
@@ -558,14 +611,14 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 						s.voiceStartBlocked = message
 					}
 				}
-				cancelled := isCloudSpeechTool(host.toolID) && errors.Is(completion.Err, context.Canceled) && !completion.CleanupFailed
+				cancelled := isCloudSpeechTool(plan.toolID) && errors.Is(completion.Err, context.Canceled) && !completion.CleanupFailed
 				if !cancelled {
 					err = errors.Join(completion.Err, err)
 				}
 				if err != nil {
 					s.report.AudioError = err.Error()
 				}
-				after := s.coordinator.core.Snapshot()
+				after := s.coordinator.core.SnapshotForDevice(completionToken.Device().ID())
 				if desktop && before.HasSession && !after.HasSession {
 					token := before.Session.Token
 					switch {
@@ -576,20 +629,22 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 						s.finishVoiceOverlay(token, err != nil)
 					}
 				}
-				if connection := s.liveAudio.connection; connection != nil {
+				if connection := s.liveAudio.connection; connection != nil && connection == plan.connection && plan.generation == s.liveAudio.generation {
 					// A ready route does not rearm recovery. Only a matching,
 					// source PCM block proves that the rebuilt source has worked.
 					// This is not a sink or target acceptance acknowledgement. A
 					// route that fails before producing PCM keeps its allowance spent.
 					if s.liveAudio.recoveryAttempted && sourcePCMReceiptMatchesCurrentLiveSession(
-						completion, before, after, host.connection, connection, s.liveAudio.generation,
+						completion, before, after, plan.connection, connection, s.liveAudio.generation,
 					) {
 						s.liveAudio.recoveryAttempted = false
 						traceAudioSession(before.Generation, 0, before.Session.Token.ID(), "source_recovery_rearmed", completion.Err)
 					}
 					s.recoverFailedLiveAudio(connection)
 				}
-				s.coordinator.resumeDeferredVoice()
+				if pending := s.coordinator.deferredVoice; pending != nil && pending.press.Device() == completionToken.Device() {
+					s.coordinator.resumeDeferredVoice()
+				}
 				s.report.Core = s.coordinator.report()
 				s.invalidateDeviceView()
 			})
@@ -672,6 +727,11 @@ func (s *shell) deferAudioQuit(prevent func(), post func(func()), quit func()) b
 	return true
 }
 
+func (s *shell) ownsAudioHost(host *audioSessionHost) bool {
+	return host != nil && s.audioSession == host && s.liveAudio.connection == host.connection &&
+		s.liveAudio.owner == host.owner && (host.owner.Generation() == 0 || host.owner.Generation() == s.liveAudio.generation)
+}
+
 // Only a confirmed cleanup may remove the audio routing hook. A failed close
 // retains the hook, so another press cannot silently fall back to tool-only
 // control while this session still owns audio resources.
@@ -682,7 +742,8 @@ func (s *shell) detachAudioSession(host *audioSessionHost) {
 	s.liveAudio.retiring = false
 	s.audioSession = nil
 	s.report.AudioCleanupFailed = false
-	if s.liveAudio.connection != nil {
+	if s.liveAudio.connection != nil && s.liveAudio.connection == host.connection {
+		s.liveAudio.owner = bridge.Device{}
 		s.liveAudio.connection = nil
 		s.audioResources, s.audioResourcesReady, s.audioResourcesClose = nil, nil, nil
 		s.audioResourcesBeforeStart = nil

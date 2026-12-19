@@ -875,7 +875,7 @@ func (d *darwinMonitor) activate(candidate *monitorCandidate) error {
 	if err != nil {
 		return err
 	}
-	device, err := bridge.NewDevice("xiaomi-hid:2717:32b8", generation)
+	device, err := bridge.NewDevice(DeviceID, generation)
 	if err != nil {
 		return err
 	}

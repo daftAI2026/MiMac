@@ -305,7 +305,7 @@ func (s *shell) mappingFooter(c *ui.Context, a appearance, buttonHeight float32)
 	}
 	permission := s.deviceNeedsPermission || s.outputNeedsPermission
 	label, disabled := s.remoteButtonLabel(), s.remoteButtonDisabled()
-	openSettings := permission && label == remoteEnableLabel && !s.preferencesState.value.RemoteManuallyDisabled
+	openSettings := permission && label == remoteEnableLabel && s.remoteIntentAllowsStart()
 	if openSettings {
 		label, disabled = "打开设置", false
 	}

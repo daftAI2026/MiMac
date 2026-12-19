@@ -1,18 +1,18 @@
 flowchart TD
-    host["MyGo suspend/resume 与锁屏/解锁通知"] --> pause["首次暂停先关闭输入 gate，再取消会话"]
+    host["MyGo suspend/resume 与锁屏/解锁通知"] --> pause["首次暂停先关闭遥控器输入，再取消该设备的会话"]
     pause --> intent["符合条件时记住 remote 或 monitor 意图"]
-    intent --> stop["断开 Core 并停止/关闭活动路由 owner"]
+    intent --> stop["按完整设备身份断开遥控器，只关闭所属路由"]
     stop --> waiting["等待进行中的清理，避免重复关闭同一 owner"]
     waiting --> paused["睡眠/锁屏期间维持暂停"]
     paused --> resume["唤醒/解锁只尝试恢复一次，不提示权限"]
     resume --> success["恢复请求的 remote 或 monitor"]
     resume --> failure["失败时保持设备停止并报告错误"]
     stop -->|用户显式停止或退出| suppress["清除本进程待恢复意图"]
-    suppress -->|用户明确停用遥控器| preference["保存停用选择；后续启动和权限刷新保持停用"]
+    suppress -->|用户明确停用遥控器| preference["input-bindings.json 保存 off，权限刷新后仍停用"]
     settings["关闭设置窗口"] --> host
     quit["OnBeforeQuit"] --> recorded["先取消录后任务，保留主循环等待后台识别与写盘回执"]
     recorded --> audio["在后台清理音频后再继续退出"]
-    audio -->|清理成功| modules["逆依赖序关闭插件并销毁 tray"]
+    audio -->|清理成功| modules["逆依赖序关闭插件，断开其余设备并销毁 tray"]
     audio -->|清理失败| retry["保留宿主并允许稍后重试关闭"]
     live["最新固定包正常退出已验；\n断连重连、睡眠/唤醒、锁屏/解锁及撤销/恢复权限的现场矩阵仍待验"]
     modules -.-> live

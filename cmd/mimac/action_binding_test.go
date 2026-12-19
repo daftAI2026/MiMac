@@ -20,7 +20,7 @@ func TestToolSelectionPersistsIdentityRatherThanOnlyShortcut(t *testing.T) {
 	item.Click(item, nil)
 	data, err := os.ReadFile(path)
 	testutil.NoError(t, err)
-	for _, field := range []string{`"tool_actions"`, `"tool_id": "voice-typeless"`, `"action_id": "dictationMode"`, `"candidate_raw": "Ctrl+Space"`} {
+	for _, field := range []string{`"rules"`, `"kind": "tool.invoke"`, `"tool_id": "voice-typeless"`, `"action_id": "dictationMode"`, `"candidate_raw": "Ctrl+Space"`} {
 		if !strings.Contains(string(data), field) {
 			t.Fatalf("selected tool identity lost: missing %s in %s", field, data)
 		}

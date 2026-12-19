@@ -306,8 +306,8 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 		}
 	}()
 	if current && s.coordinator != nil && s.coordinator.core != nil {
-		state := s.coordinator.core.Snapshot()
-		current = state.Generation == p.token.Device().Generation() &&
+		state := s.coordinator.core.SnapshotForDevice(p.token.Device().ID())
+		current = state.Connected && state.Generation == p.token.Device().Generation() &&
 			(!state.HasSession || state.Session.Token == p.token) &&
 			s.currentVoiceTool == p.toolID && s.liveAudio.toolID == p.toolID
 	}

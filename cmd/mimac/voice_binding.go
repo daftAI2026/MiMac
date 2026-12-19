@@ -41,7 +41,9 @@ func (s *shell) syncVoiceBinding() {
 		}
 		return s.selectedVoiceAction()
 	}
-	s.coordinator.validateDeferredVoice()
+	if pending := s.coordinator.deferredVoice; pending != nil && (s.remoteState.deviceID == "" || pending.press.Device().ID() == s.remoteState.deviceID) {
+		s.coordinator.validateDeferredVoice()
+	}
 }
 
 func (s *shell) discardDeferredVoiceSource(identity deferredAudioRouteIdentity) {
@@ -52,7 +54,7 @@ func (s *shell) discardDeferredVoiceSource(identity deferredAudioRouteIdentity) 
 	if connection == nil {
 		return
 	}
-	snapshot := s.coordinator.core.Snapshot()
+	snapshot := s.remoteSnapshot()
 	tool := s.desiredLiveAudioTool()
 	if !snapshot.Connected || snapshot.Generation != s.liveAudio.generation || snapshot.Generation != s.remoteState.reservationGeneration ||
 		tool == nil || tool.id != identity.toolID || tool.id != s.liveAudio.toolID ||
@@ -70,7 +72,7 @@ func (s *shell) voiceDeferralIdentity() (deferredAudioRouteIdentity, bool) {
 	if s == nil || s.closing || s.coordinator == nil || s.coordinator.core == nil || !s.remoteHasReservation() {
 		return deferredAudioRouteIdentity{}, false
 	}
-	snapshot := s.coordinator.core.Snapshot()
+	snapshot := s.remoteSnapshot()
 	tool := s.desiredLiveAudioTool()
 	if !snapshot.Connected || snapshot.Generation == 0 || snapshot.Generation != s.remoteState.reservationGeneration || tool == nil ||
 		(!isCloudSpeechTool(tool.id) && tool.snapshot.AppPath == "") {
@@ -208,7 +210,9 @@ func (s *shell) cancelDrainingCloudSpeech(token bridge.SessionToken) {
 	if notice := s.dictationDeliveryNotice; notice != nil && notice.token == token {
 		s.clearDictationDeliveryNotice()
 	}
-	if host := s.audioSession; host != nil && isCloudSpeechTool(host.toolID) {
-		host.runtime.CancelDrain(token)
+	if host := s.audioSession; host != nil {
+		if plan, ok := host.planFor(token); ok && isCloudSpeechTool(plan.toolID) {
+			host.runtime.CancelDrain(token)
+		}
 	}
 }

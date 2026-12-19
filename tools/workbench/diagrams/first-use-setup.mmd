@@ -4,6 +4,9 @@ flowchart TD
     resume -->|否| known{"已有配置或已完成？"}
     known -->|是| once["仅普通启动读取消费一次"]
     known -->|否| onboarding
+    once --> intent{"权限就绪且设备意图允许自动启用？"}
+    intent -->|auto 或 on| activate["按当前能力启用设备"]
+    intent -->|off、首次安装或配置不可信| quiet["保持停用，保留原文件"]
     once --> mainWindow["唯一 900×660 主窗口；普通启动默认听写记录"]
     reopenJourney["菜单：使用引导"] --> onboarding
     onboarding --> entry{"新用户或显式复看？"}
@@ -134,11 +137,11 @@ flowchart TD
     guideRefresh -.-> remotePermissions
     activeReturn -.-> remotePermissions
     keepSettings -.-> remotePermissions
-    remotePermissions -->|已就绪| remoteIntent{"允许接管、未主动停用且设备空闲？"}
+    remotePermissions -->|已就绪| remoteIntent{"意图为 auto 或 on 且允许接管、设备空闲？"}
     remoteIntent -->|是| autoStart["复用遥控器启动入口；同一授权周期只尝试一次"]
     autoStart --> ready
     autoStart -.-> bluetoothAudio["蓝牙已获准才准备音频；等待读回期间仍可监听按键"]
-    enable --> optOut["显式停用写入偏好，显式启用清除该记录"]
+    enable --> optOut["显式启停写入 input-bindings.json 的 on 或 off"]
     detected -->|否或断连| help["插件页设备卡片的齿轮提供「连接指引…」"]
     help --> guideModal["当前窗口内居中弹窗：状态、电量、首次配对 / 已配对说明与蓝牙入口"]
     guideModal -.-> batteryRow["设备名与电量同行，电量靠右"]

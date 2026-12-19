@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -80,6 +82,7 @@ func TestRemoteAutoEnableSkipsIsolatedDevelopment(t *testing.T) {
 func TestRemoteManualStopSurvivesPermissionRefreshAndRelaunch(t *testing.T) {
 	s, factory, queue, _ := newPowerPermissionRecoveryShell(t)
 	path := s.preferencesState.path
+	bindingsPath := filepath.Join(filepath.Dir(path), "input-bindings.json")
 	legacy := []byte(`{"version":1,"show_in_dock":false}`)
 	testutil.NoError(t, os.WriteFile(path, legacy, 0600))
 	var err error
@@ -99,13 +102,19 @@ func TestRemoteManualStopSurvivesPermissionRefreshAndRelaunch(t *testing.T) {
 	if s.remoteEnabled() || factory.starts != 1 {
 		t.Fatal("permission refresh revived a manually stopped remote")
 	}
+	bindings, err := readInputBindings(bindingsPath)
+	if err != nil || bindings.Devices[legacyXiaomiProfileID].Intent != inputIntentOff {
+		t.Fatalf("manual stop did not persist off intent: %+v err=%v", bindings.Devices[legacyXiaomiProfileID], err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !reflect.DeepEqual(got, legacy) {
+		t.Fatalf("manual stop rewrote legacy preferences: %q err=%v", got, err)
+	}
 
 	reopened, reopenedFactory, _, _ := newPowerPermissionRecoveryShell(t)
 	reopened.preferencesState.path = path
 	reopened.preferencesState.value, err = readHostPreferences(path)
-	if err != nil || !reopened.preferencesState.value.RemoteManuallyDisabled {
-		t.Fatalf("load opt-out: disabled=%t error=%v", reopened.preferencesState.value.RemoteManuallyDisabled, err)
-	}
+	testutil.NoError(t, err)
+	reopened.loadMappings()
 	reopened.applyRemotePermissionSnapshot(ready)
 	if reopened.remoteEnabled() || reopenedFactory.starts != 0 {
 		t.Fatal("relaunch ignored saved opt-out")
@@ -114,9 +123,12 @@ func TestRemoteManualStopSurvivesPermissionRefreshAndRelaunch(t *testing.T) {
 	if !reopened.remoteEnabled() || reopenedFactory.starts != 1 {
 		t.Fatal("explicit enable did not immediately start the remote")
 	}
-	saved, err := readHostPreferences(path)
-	if err != nil || saved.RemoteManuallyDisabled {
-		t.Fatalf("explicit enable did not clear saved opt-out: disabled=%t error=%v", saved.RemoteManuallyDisabled, err)
+	saved, err := readInputBindings(bindingsPath)
+	if err != nil || saved.Devices[legacyXiaomiProfileID].Intent != inputIntentOn {
+		t.Fatalf("explicit enable did not persist on intent: %+v error=%v", saved.Devices[legacyXiaomiProfileID], err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !reflect.DeepEqual(got, legacy) {
+		t.Fatalf("explicit enable rewrote legacy preferences: %q err=%v", got, err)
 	}
 }
 

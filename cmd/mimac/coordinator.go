@@ -108,48 +108,48 @@ func (d *deviceCoordinator) stepWithAudioTrace(
 // cannot overwrite the current UI either. Native generations increase across
 // monitor restarts, not only across connections inside one monitor.
 func (d *deviceCoordinator) accept(event devices.InputEvent) (bool, error) {
-	return d.acceptWithRecorderIsolation(event, false)
+	return d.acceptEdges(event, false, false)
 }
 
 // acceptWhileShortcutRecording keeps physical press ownership in Core while
 // preventing an existing mapping or tool-action binding from producing input.
 func (d *deviceCoordinator) acceptWhileShortcutRecording(event devices.InputEvent) (bool, error) {
-	return d.acceptWithRecorderIsolation(event, true)
+	return d.acceptEdges(event, true, true)
 }
 
-func (d *deviceCoordinator) acceptWithRecorderIsolation(event devices.InputEvent, recording bool) (bool, error) {
+func (d *deviceCoordinator) acceptEdges(event devices.InputEvent, observeOnly, recording bool) (bool, error) {
 	for _, edge := range event.Edges {
-		if edge.Press.Device() != event.Device || (edge.Kind != devices.EdgeDown && edge.Kind != devices.EdgeUp) {
+		if edge.Press.Device() != event.Device || (edge.Kind != devices.EdgeDown && edge.Kind != devices.EdgeUp && edge.Kind != devices.EdgeCancel) {
 			return false, fmt.Errorf("invalid device edge envelope")
 		}
-	}
-	if d.deferredVoice != nil && d.deferredVoice.press.Device() != event.Device && event.State == devices.InputStateConnected {
-		d.clearDeferredVoice(true)
 	}
 	var eventErr error
 	if event.State == devices.InputStateConnected {
 		eventErr = d.step(bridge.DeviceConnected(event.Device))
 	}
-	snapshot := d.core.Snapshot()
+	snapshot := d.core.SnapshotForDevice(event.Device.ID())
 	if event.Device.Generation() != 0 &&
 		(!snapshot.Connected || snapshot.DeviceID != event.Device.ID() || snapshot.Generation != event.Device.Generation()) {
 		return false, nil
 	}
+	if pending := d.deferredVoice; pending != nil {
+		owner := pending.press.Device()
+		replaced := event.State == devices.InputStateConnected && owner.ID() == event.Device.ID() && owner != event.Device
+		if replaced || recording || (event.State == devices.InputStateDisconnected && owner == event.Device) {
+			d.clearDeferredVoice(true)
+		}
+	}
 	d.edges += uint64(len(event.Edges))
 	if event.State == devices.InputStateDisconnected {
-		d.clearDeferredVoice(true)
 		// A disconnect retires local leases. Key-up may end a target action;
 		// it does not prove that the target cancelled or discarded its result.
 		return true, d.step(bridge.DeviceDisconnected(event.Device))
-	}
-	if recording {
-		d.clearDeferredVoice(true)
 	}
 	for _, edge := range event.Edges {
 		var input bridge.Event
 		deferred := false
 		deferredRelease := false
-		if pending := d.deferredVoice; pending != nil && edge.Press == pending.press && edge.Kind == devices.EdgeUp {
+		if pending := d.deferredVoice; pending != nil && edge.Press == pending.press && edge.Kind != devices.EdgeDown {
 			// Core owns the held deferred press and clears it on this release.
 			d.clearDeferredVoice(false)
 			deferredRelease = true
@@ -160,11 +160,13 @@ func (d *deviceCoordinator) acceptWithRecorderIsolation(event devices.InputEvent
 			// monotonic press gate. Retire it as observed before processing the edge.
 			d.clearDeferredVoice(true)
 		}
-		if input != nil {
+		if edge.Kind == devices.EdgeCancel {
+			input = bridge.PressCancelled(edge.Press)
+		} else if input != nil {
 			// Matched release of a deferred voice press.
 		} else if edge.Kind == devices.EdgeUp {
 			input = bridge.OrdinaryEnded(edge.Press)
-		} else if recording {
+		} else if observeOnly {
 			input = bridge.ObservedBegan(edge.Press)
 		} else if d.voiceButton != "" && edge.Press.PhysicalButtonID() == d.voiceButton {
 			var err error
@@ -194,10 +196,12 @@ func (d *deviceCoordinator) acceptWithRecorderIsolation(event devices.InputEvent
 		if input != nil {
 			stepErr = d.step(input)
 		}
-		if !recording && edge.Press.PhysicalButtonID() == d.voiceButton {
+		if !observeOnly && edge.Press.PhysicalButtonID() == d.voiceButton {
 			state := d.core.Snapshot()
 			eventName := "press"
 			switch {
+			case edge.Kind == devices.EdgeCancel:
+				eventName = "press_cancelled"
 			case edge.Kind == devices.EdgeUp:
 				if deferredRelease {
 					eventName = "press_deferred_released"
@@ -217,15 +221,12 @@ func (d *deviceCoordinator) acceptWithRecorderIsolation(event devices.InputEvent
 }
 
 func (d *deviceCoordinator) disconnect() error {
-	snapshot := d.core.Snapshot()
-	if !snapshot.Connected {
-		return nil
+	var err error
+	for _, device := range d.core.ConnectedDevices() {
+		_, stepErr := d.accept(devices.InputEvent{State: devices.InputStateDisconnected, Device: device})
+		err = errors.Join(err, stepErr)
 	}
-	device, err := bridge.NewDevice(snapshot.DeviceID, snapshot.Generation)
-	if err != nil {
-		return err
-	}
-	return d.step(bridge.DeviceDisconnected(device))
+	return err
 }
 
 func (d *deviceCoordinator) report() coreReport {
@@ -278,6 +279,21 @@ func voiceAudioBindingForAction(plan bridge.ActionPlan) (bridge.Binding, error) 
 // keyboard ActionPlan. External tools keep their verified shortcut contract.
 func (d *deviceCoordinator) voiceInput(press bridge.PressToken) (bridge.Event, bool, error) {
 	observed := bridge.ObservedBegan(press)
+	// Only the owning device may preempt a draining sentence or replace
+	// a held candidate. Check before route resolution can start recovery.
+	state := d.core.Snapshot()
+	if state.HasSession && state.Session.Token.Device() != press.Device() ||
+		state.HasDeferredVoice && state.DeferredVoice.Device() != press.Device() {
+		return observed, false, nil
+	}
+	if host, ok := d.audio.(*audioSessionHost); ok {
+		if host.runtime != nil && host.runtime.OwnedByOther(press.Device()) {
+			return observed, false, audiosession.ErrResourceBusy
+		}
+		if host.owner.Generation() != 0 && host.owner != press.Device() {
+			return observed, false, nil
+		}
+	}
 	report := func(event string, err error) {
 		traceAudioSession(press.Device().Generation(), press.PressID(), 0, event, err)
 	}
@@ -373,13 +389,13 @@ func (d *deviceCoordinator) deferVoicePress(press bridge.PressToken, plan bridge
 		return false
 	}
 	if existing := d.deferredVoice; existing != nil {
+		if existing.press.Device() != press.Device() {
+			return false
+		}
 		if existing.press == press {
 			return true
 		}
 		d.clearDeferredVoice(true)
-	}
-	if err := d.step(bridge.Configure(binding)); err != nil {
-		return false
 	}
 	if err := d.step(bridge.DeferredVoiceBegan(press, binding)); err != nil {
 		return false
@@ -528,11 +544,8 @@ func (d *deviceCoordinator) audioInput(press bridge.PressToken, binding bridge.B
 }
 
 func (d *deviceCoordinator) audioActionInput(press bridge.PressToken, binding bridge.Binding, plan bridge.ActionPlan) (bridge.Event, error) {
-	if err := d.step(bridge.Configure(binding)); err != nil {
-		return bridge.ObservedBegan(press), err
-	}
-	if !d.core.CanBeginVoice(press) {
-		return bridge.VoiceBegan(press), nil
+	if !d.core.CanBeginVoiceWithBinding(press, binding) {
+		return bridge.VoiceBeganWithBinding(press, binding), nil
 	}
 	if binding.Policy() != bridge.PolicyAudio && d.preflightAction != nil {
 		if err := d.preflightAction(plan); err != nil {
@@ -546,5 +559,5 @@ func (d *deviceCoordinator) audioActionInput(press bridge.PressToken, binding br
 			return bridge.ObservedBegan(press), err
 		}
 	}
-	return bridge.VoiceBegan(press), nil
+	return bridge.VoiceBeganWithBinding(press, binding), nil
 }

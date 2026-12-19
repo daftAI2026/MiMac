@@ -176,7 +176,7 @@ func TestVoiceAudioPreflightDenialHasNoTargetOrAudioEffects(t *testing.T) {
 	press := voiceAudioTestPress(t, device, 1)
 	acceptVoiceAudioEdge(t, d, device, press, devices.EdgeDown)
 	snapshot := d.core.Snapshot()
-	if preflightCalls != 1 || bindingCalls != 1 || !snapshot.Configured || snapshot.HasSession || len(snapshot.PressedButtons) != 1 {
+	if preflightCalls != 1 || bindingCalls != 1 || snapshot.Configured || snapshot.HasPending || snapshot.HasSession || len(snapshot.PressedButtons) != 1 {
 		t.Fatalf("preflight denial did not remain observed: calls=%d/%d snapshot=%+v", preflightCalls, bindingCalls, snapshot)
 	}
 	if len(d.sink.(*routedEffectsKeySink).batches) != 0 || len(d.audio.(*routedEffectsAudioSink).effects) != 0 {
@@ -218,7 +218,7 @@ func TestVoiceAudioRecordingDoesNotResolveOrStartAction(t *testing.T) {
 
 func TestVoiceAudioConfigureIsPendingUntilFrozenSessionDrains(t *testing.T) {
 	first := voiceAudioTestPlan(t, bridge.ActionHold, bridge.RequestStart, bridge.RequestFinish, "RightCommand")
-	second := voiceAudioTestPlan(t, bridge.ActionTap, bridge.RequestToggle, bridge.RequestNone, "RightOption")
+	second := voiceAudioTestPlan(t, bridge.ActionTap, bridge.RequestToggle, bridge.RequestNone, "F8")
 	d, device, _ := newVoiceAudioTestCoordinator(t, first)
 	current := first
 	d.resolveVoiceAction = func() (bridge.ActionPlan, error) { return current, nil }
@@ -228,6 +228,11 @@ func TestVoiceAudioConfigureIsPendingUntilFrozenSessionDrains(t *testing.T) {
 	testutil.NoError(t, d.step(bridge.SourcePrepared(firstSession.Token, "first-source")))
 	acceptVoiceAudioEdge(t, d, device, firstPress, devices.EdgeUp)
 
+	// Only an explicit configuration change may create a pending default.
+	// Probing a different physical binding while draining must not replace it.
+	pending, err := bridge.NewBinding(bridge.PolicyToggle, "RightOption")
+	testutil.NoError(t, err)
+	testutil.NoError(t, d.step(bridge.Configure(pending)))
 	current = second
 	secondPress := voiceAudioTestPress(t, device, 2)
 	acceptVoiceAudioEdge(t, d, device, secondPress, devices.EdgeDown)

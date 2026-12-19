@@ -32,6 +32,7 @@ type audioRouteConfig struct {
 type audioRouteFactory func(context.Context, audioRouteConfig) (liveAudioRoute, error)
 
 type liveAudioState struct {
+	owner                  bridge.Device
 	backend                string
 	selectInstalledBackend bool
 	connection             *liveAudioConnection
@@ -86,7 +87,7 @@ func (s *shell) refreshLiveAudio() {
 	tool := s.desiredLiveAudioTool()
 	if connection := s.liveAudio.connection; connection != nil {
 		if tool == nil || tool.id != s.liveAudio.toolID || tool.snapshot.AppPath != s.liveAudio.appPath ||
-			s.coordinator.core.Snapshot().Generation != s.liveAudio.generation {
+			s.remoteSnapshot().Generation != s.liveAudio.generation {
 			s.retireLiveAudio()
 		} else {
 			s.recoverFailedLiveAudio(connection)
@@ -101,7 +102,12 @@ func (s *shell) refreshLiveAudio() {
 		s.scheduleRemotePermissionPoll()
 		return
 	}
-	generation := s.coordinator.core.Snapshot().Generation
+	snapshot := s.remoteSnapshot()
+	generation := snapshot.Generation
+	owner, err := bridge.NewDevice(snapshot.DeviceID, generation)
+	if err != nil {
+		return
+	}
 	appPath, locator := tool.snapshot.AppPath, s.toolLocator
 	factory := s.liveAudio.factory
 	if factory == nil {
@@ -133,19 +139,22 @@ func (s *shell) refreshLiveAudio() {
 		}
 		return factory(ctx, generation, appPath)
 	})
+	s.remoteState.deviceID = owner.ID()
+	s.liveAudio.owner = owner
 	s.liveAudio.connection, s.liveAudio.toolID, s.liveAudio.appPath, s.liveAudio.generation = connection, tool.id, appPath, generation
 	s.liveAudio.audioFailure = nil
 	s.report.AudioError = ""
 	s.audioResources = connection.Prepare
 	s.audioResourcesReady = func() bool {
 		return !s.liveAudio.retiring && s.liveAudio.connection == connection && s.currentVoiceTool == tool.id && tool.active &&
-			s.remoteHasReservation() && s.coordinator.core.Snapshot().Generation == generation && connection.Ready() && connection.Err() == nil
+			s.remoteHasReservation() && s.remoteSnapshot().Generation == generation && connection.Ready() && connection.Err() == nil
 	}
 	s.audioResourcesClose = connection.Close
 	s.audioResourcesBeforeStart = connection.BeforeStart
 	s.audioResourcesDeliver = s.finalTranscriptDelivery(connection.deliverFinalTranscript)
 	if err := s.plugins.Enable(audioSessionPlugin); err != nil {
 		connection.cancel() // The closed startup gate proves no native owner exists.
+		s.liveAudio.owner = bridge.Device{}
 		s.liveAudio.connection = nil
 		s.audioResources, s.audioResourcesReady, s.audioResourcesClose = nil, nil, nil
 		s.audioResourcesBeforeStart = nil
@@ -181,7 +190,8 @@ func (s *shell) watchLiveAudio(connection *liveAudioConnection) {
 			}
 			log.Printf("audio route: ready=%t error=%v", ready, err)
 			s.recoverFailedLiveAudio(connection)
-			if s.coordinator != nil {
+			if s.coordinator != nil && s.coordinator.deferredVoice != nil &&
+				(s.liveAudio.owner.Generation() == 0 || s.coordinator.deferredVoice.press.Device() == s.liveAudio.owner) {
 				s.coordinator.validateDeferredVoice()
 				if s.audioResourcesReady != nil && s.audioResourcesReady() {
 					s.coordinator.resumeDeferredVoice()
@@ -242,7 +252,7 @@ func (s *shell) liveAudioRecoveryEligible(connection *liveAudioConnection) (brid
 	if s.remoteState.stopPending || s.remoteState.cleanupInFlight || s.remoteState.reserveInFlight || s.remoteState.reserveQueued != 0 {
 		return bridge.Snapshot{}, false
 	}
-	snapshot := s.coordinator.core.Snapshot()
+	snapshot := s.remoteSnapshot()
 	if snapshot.Generation == 0 || snapshot.Generation != s.liveAudio.generation ||
 		s.remoteState.reservationGeneration != snapshot.Generation || len(snapshot.RecoveryKeys) != 0 {
 		return bridge.Snapshot{}, false
@@ -294,7 +304,10 @@ func (s *shell) retireLiveAudioForRecovery() {
 }
 
 func (s *shell) retireLiveAudioWithDeferral(preserveDeferredPress bool) {
-	if !preserveDeferredPress && s.coordinator != nil {
+	if s.audioSession != nil && s.remoteAudioOwner(s.liveAudio.generation) != s.audioSession {
+		return
+	}
+	if !preserveDeferredPress && s.coordinator != nil && s.coordinator.deferredVoice != nil && (s.liveAudio.owner.Generation() == 0 || s.coordinator.deferredVoice.press.Device() == s.liveAudio.owner) {
 		s.coordinator.clearDeferredVoice(true)
 	}
 	if s.liveAudio.retiring || s.audioSession == nil {
@@ -304,7 +317,7 @@ func (s *shell) retireLiveAudioWithDeferral(preserveDeferredPress bool) {
 	host := s.audioSession
 	stepErr := s.coordinator.step(bridge.RouteAvailable(false))
 	s.closeRemoteAudio(host, func(err error) {
-		if s.closing || s.audioSession != host {
+		if s.closing || !s.ownsAudioHost(host) {
 			return
 		}
 		s.liveAudio.retiring = false

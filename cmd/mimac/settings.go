@@ -23,6 +23,8 @@ type settingsState struct {
 
 	profile               mappingProfile
 	mappingPath           string
+	inputBindingsPath     string
+	bindings              inputBindings
 	mappingError          string
 	mappingLoadFailed     bool
 	menuOpen              bool

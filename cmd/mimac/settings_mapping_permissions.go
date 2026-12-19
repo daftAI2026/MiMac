@@ -39,7 +39,7 @@ func (s *shell) applyRemotePermissionSnapshot(snapshot permissionGuideSnapshot) 
 
 func (s *shell) wantsAutomaticRemote() bool {
 	return !s.closing && !s.isolatedDevelopment && s.plugins != nil && s.selectedProfile != "" &&
-		!s.preferencesState.loadFailed && !s.preferencesState.value.RemoteManuallyDisabled && !s.remoteEnabled()
+		s.remoteIntentAllowsStart() && !s.remoteEnabled()
 }
 
 func (s *shell) maybeAutoEnableRemote(snapshot permissionGuideSnapshot) {

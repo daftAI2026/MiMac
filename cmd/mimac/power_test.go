@@ -53,6 +53,8 @@ func newPowerTestShell(t *testing.T, connectAt ...int) (*shell, *powerTestMonito
 	s.remoteState.snapshotPath = dir + "/voice-mapping-recovery.plist"
 	s.preferencesState.path = dir + "/preferences.json"
 	s.preferencesState.value = defaultHostPreferences()
+	s.inputBindingsPath = dir + "/input-bindings.json"
+	s.bindings, _ = projectInputBindings(emptyProfile(), false, true, nil)
 	dispatches := make(chan func(), 32)
 	s.remoteState.postMain = func(fn func()) { dispatches <- fn }
 	s.remoteState.reserve = func(string) (remoteVoiceReservation, error) {
@@ -169,13 +171,13 @@ func TestPowerWakeFencesOldMonitorCallbackAndQueuedReservation(t *testing.T) {
 	enablePowerTestRemote(t, s)
 	oldMonitor := factory.monitors[0]
 	oldCallback := oldMonitor.callback
-	oldMonitor.emit(connectedEvent(t, 1))
+	oldMonitor.emit(remoteKeysRecoveryConnectionEvent(t, xiaomi.MonitorStateConnected, 1))
 	queuedReserve := remoteDispatch(t, queue)
 	if s.remoteState.reserveQueued != 1 {
 		t.Fatal("test did not capture a queued generation-1 reservation")
 	}
 
-	oldDevice, _ := bridge.NewDevice("remote-test", 1)
+	oldDevice, _ := bridge.NewDevice("power-test-remote", 1)
 	oldPress, _ := bridge.NewPressToken(oldDevice, "hid:0007:003e", 1)
 	s.setPowerSuspended(true)
 	if !s.powerInputBlocked() {

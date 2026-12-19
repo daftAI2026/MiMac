@@ -68,14 +68,14 @@ func (s *shell) setPowerReason(reason *bool, value bool) {
 	if s.powerPaused() && !wasPaused && !s.powerState.stopping {
 		// A user stop already in flight must never become a request to resume.
 		if !s.remoteState.stopPending {
-			s.powerState.resumeRemote = s.remoteEnabled() && !s.preferencesState.value.RemoteManuallyDisabled
+			s.powerState.resumeRemote = s.remoteEnabled() && s.remoteIntentAllowsStart()
 			s.powerState.resumeMonitor = s.monitor != nil && !s.remoteEnabled()
 		}
 		s.cancelRemoteReservationRetry()
 		s.endShortcutRecording()
 		s.powerState.stopping = s.remoteEnabled() || s.monitor != nil || s.audioSession != nil || s.remoteState.reservation != nil
 		if s.coordinator != nil {
-			if err := s.coordinator.disconnect(); err != nil {
+			if err := s.disconnectRemote(); err != nil {
 				s.remoteState.err = err
 			}
 			s.report.Core = s.coordinator.report()

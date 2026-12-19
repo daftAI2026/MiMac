@@ -230,7 +230,7 @@ func (s *shell) remoteReservationRetryEligible(generation uint64) bool {
 		!s.remoteEnabled() || s.coordinator == nil || s.remoteState.reserveInFlight || s.remoteState.reservation != nil {
 		return false
 	}
-	snapshot := s.coordinator.core.Snapshot()
+	snapshot := s.remoteSnapshot()
 	return snapshot.Connected && snapshot.Generation == generation
 }
 

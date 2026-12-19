@@ -23,7 +23,7 @@ func TestLocalAudioVoiceDoesNotRequireKeyOutputSink(t *testing.T) {
 	press := voiceAudioTestPress(t, device, 1)
 	acceptVoiceAudioEdge(t, d, device, press, devices.EdgeDown)
 	snapshot := d.core.Snapshot()
-	if !snapshot.Configured || !snapshot.HasSession || snapshot.Session.Binding.Policy() != bridge.PolicyAudio {
+	if snapshot.Configured || !snapshot.HasSession || snapshot.Session.Binding.Policy() != bridge.PolicyAudio {
 		t.Fatalf("local voice did not start without the key sink: %+v", snapshot)
 	}
 	if len(snapshot.HeldKeys) != 0 {

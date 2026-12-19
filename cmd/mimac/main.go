@@ -216,11 +216,17 @@ func (s *shell) ready(ctx context.Context, show, showSpecified bool, smoke time.
 	s.report.Ready, s.report.TrayCreated = true, true
 	mygo.App.SetMenu(s.applicationMenu())
 	s.updateTrayMenu()
+	var continuation permissionGuideContinuation
+	var automaticFirstRun bool
+	if !showSpecified && !s.onboarding.showOnboardingOnLaunch {
+		continuation = readPermissionGuideResumeOnLaunch()
+		automaticFirstRun = s.shouldPresentInitialOnboarding()
+	}
+	settingsPlan := planInitialSettings(showSpecified, show, false)
 	if !s.isolatedDevelopment {
 		s.refreshRemotePermissions()
 		s.scheduleRemotePermissionPoll()
 	}
-	settingsPlan := planInitialSettings(showSpecified, show, false)
 	if settingsPlan.open {
 		s.showWorkspace()
 	}
@@ -228,8 +234,6 @@ func (s *shell) ready(ctx context.Context, show, showSpecified bool, smoke time.
 		if s.onboarding.showOnboardingOnLaunch {
 			s.showOnboarding()
 		} else {
-			continuation := readPermissionGuideResumeOnLaunch()
-			automaticFirstRun := s.shouldPresentInitialOnboarding()
 			if automaticFirstRun || continuation.onboarding {
 				s.openOnboarding(automaticFirstRun, continuation)
 			}

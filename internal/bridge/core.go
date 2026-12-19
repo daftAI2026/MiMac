@@ -178,8 +178,13 @@ type Event interface{ bridgeEvent() }
 
 type connectedEvent struct{ device Device }
 type disconnectedEvent struct{ device Device }
-type voiceBeganEvent struct{ press PressToken }
+type voiceBeganEvent struct {
+	press      PressToken
+	binding    Binding
+	hasBinding bool
+}
 type voiceEndedEvent struct{ press PressToken }
+type pressCancelledEvent struct{ press PressToken }
 type deferredVoiceBeganEvent struct {
 	press   PressToken
 	binding Binding
@@ -237,6 +242,7 @@ func (connectedEvent) bridgeEvent()            {}
 func (disconnectedEvent) bridgeEvent()         {}
 func (voiceBeganEvent) bridgeEvent()           {}
 func (voiceEndedEvent) bridgeEvent()           {}
+func (pressCancelledEvent) bridgeEvent()       {}
 func (deferredVoiceBeganEvent) bridgeEvent()   {}
 func (deferredVoiceReadyEvent) bridgeEvent()   {}
 func (deferredVoicePromoteEvent) bridgeEvent() {}
@@ -261,7 +267,19 @@ func (confirmToggleIdleEvent) bridgeEvent()    {}
 func DeviceConnected(device Device) Event    { return connectedEvent{device: device} }
 func DeviceDisconnected(device Device) Event { return disconnectedEvent{device: device} }
 func VoiceBegan(press PressToken) Event      { return voiceBeganEvent{press: press} }
-func VoiceEnded(press PressToken) Event      { return voiceEndedEvent{press: press} }
+
+// VoiceBeganWithBinding starts a press with the immutable binding resolved for
+// that press without changing Core's adopted binding.
+func VoiceBeganWithBinding(press PressToken, binding Binding) Event {
+	return voiceBeganEvent{press: press, binding: binding.clone(), hasBinding: true}
+}
+
+func VoiceEnded(press PressToken) Event { return voiceEndedEvent{press: press} }
+
+// PressCancelled retires one physical press as a cancellation. If it owns the
+// active voice session, Core cancels that session instead of stopping it as a
+// clean release.
+func PressCancelled(press PressToken) Event { return pressCancelledEvent{press: press} }
 
 // DeferredVoiceBegan records a held physical voice press while the prior
 // session drains or the selected route is temporarily unavailable. It owns
@@ -409,6 +427,12 @@ type buttonSlot struct {
 	button string
 }
 
+type deviceConnection struct {
+	device      Device
+	online      bool
+	lastPressID uint64
+}
+
 type activePress struct {
 	token  PressToken
 	kind   ownerKind
@@ -417,12 +441,26 @@ type activePress struct {
 	action ActionSpec
 }
 
+func pressLess(left, right PressToken) bool {
+	if left.device.id != right.device.id {
+		return left.device.id < right.device.id
+	}
+	if left.pressID != right.pressID {
+		return left.pressID < right.pressID
+	}
+	if left.device.generation != right.device.generation {
+		return left.device.generation < right.device.generation
+	}
+	return left.buttonID < right.buttonID
+}
+
 type sessionState struct {
-	token      SessionToken
-	press      PressToken
-	binding    Binding
-	phase      Phase
-	resourceID string
+	token         SessionToken
+	press         PressToken
+	binding       Binding
+	phase         Phase
+	resourceID    string
+	stopOnRelease bool
 }
 
 type deferredVoiceState struct {
@@ -432,14 +470,11 @@ type deferredVoiceState struct {
 }
 
 type coreState struct {
-	hasDevice           bool
-	device              Device
-	connected           bool
+	devices             map[string]deviceConnection
 	routeKnown          bool
 	routeAvailable      bool
 	scopeKnown          bool
 	scopeAvailable      bool
-	lastPressID         uint64
 	nextSessionID       uint64
 	configured          bool
 	adopted             Binding
@@ -479,6 +514,7 @@ func NewUnconfiguredCore() *Core {
 
 func newCore(initial Binding, configured bool) *Core {
 	return &Core{initialized: true, state: coreState{
+		devices:       make(map[string]deviceConnection),
 		nextSessionID: 1,
 		configured:    configured,
 		adopted:       initial.clone(),
@@ -514,12 +550,26 @@ func (c *Core) Step(event Event) ([]Effect, error) {
 		if !e.press.valid() {
 			return nil, fmt.Errorf("%w: invalid voice press", ErrInvalidInput)
 		}
-		c.voiceBegan(e.press, &effects)
+		binding := c.state.adopted
+		requireConfigured := true
+		if e.hasBinding {
+			if err := e.binding.validate(); err != nil {
+				return nil, err
+			}
+			binding = e.binding
+			requireConfigured = false
+		}
+		c.voiceBegan(e.press, binding, requireConfigured, &effects)
 	case voiceEndedEvent:
 		if !e.press.valid() {
 			return nil, fmt.Errorf("%w: invalid voice release", ErrInvalidInput)
 		}
 		c.pressEnded(e.press, &effects)
+	case pressCancelledEvent:
+		if !e.press.valid() {
+			return nil, fmt.Errorf("%w: invalid press cancellation", ErrInvalidInput)
+		}
+		c.pressCancelled(e.press, &effects)
 	case deferredVoiceBeganEvent:
 		if !e.press.valid() {
 			return nil, fmt.Errorf("%w: invalid deferred voice press", ErrInvalidInput)
@@ -670,58 +720,68 @@ func (c *Core) Step(event Event) ([]Effect, error) {
 }
 
 func (c *Core) connect(device Device, effects *[]Effect) {
-	if c.state.hasDevice {
-		if device == c.state.device {
-			// A duplicate connect must not revive a generation after disconnect.
+	previous, exists := c.state.devices[device.id]
+	if exists {
+		if device.generation <= previous.device.generation {
+			// A duplicate or stale connect cannot revive a disconnected generation.
 			return
 		}
-		if device.generation <= c.state.device.generation {
-			return
+		if previous.online {
+			c.teardownDevice(previous.device, effects)
 		}
-		c.teardownDevice(effects)
 	}
-	c.state.hasDevice = true
-	c.state.device = device
-	c.state.connected = true
-	c.state.lastPressID = 0
+	c.state.devices[device.id] = deviceConnection{device: device, online: true}
 }
 
 func (c *Core) disconnect(device Device, effects *[]Effect) {
-	if !c.state.hasDevice || !c.state.connected || device != c.state.device {
+	connection, exists := c.state.devices[device.id]
+	if !exists || !connection.online || device != connection.device {
 		return
 	}
-	c.teardownDevice(effects)
-	c.state.connected = false
+	c.teardownDevice(device, effects)
+	connection.online = false
+	c.state.devices[device.id] = connection
 }
 
-func (c *Core) teardownDevice(effects *[]Effect) {
-	c.cancelSession(effects)
-	c.releaseOrdinary(effects)
-	c.releaseOrphanLeases(effects)
-	c.state.deferredVoice = nil
-	c.state.active = make(map[buttonSlot]activePress)
+func (c *Core) teardownDevice(device Device, effects *[]Effect) {
+	if session := c.state.session; session != nil && session.token.device == device {
+		c.cancelSession(effects)
+	}
+	c.releaseOrdinaryForDevice(device, effects)
+	if pending := c.state.deferredVoice; pending != nil && pending.press.device == device {
+		c.state.deferredVoice = nil
+	}
+	for slot := range c.state.active {
+		if slot.device == device {
+			delete(c.state.active, slot)
+		}
+	}
 	c.finishOutputRecovery()
 }
 
-func (c *Core) voiceBegan(press PressToken, effects *[]Effect) {
+func (c *Core) voiceBegan(press PressToken, binding Binding, requireConfigured bool, effects *[]Effect) {
 	if !c.beginPress(press, ownerVoice, nil) {
 		return
 	}
-	allowed, reason := c.voiceStartAdmission()
+	if c.deferredFromOtherDevice(press) {
+		c.observePress(press)
+		return
+	}
+	allowed, reason := c.voiceBindingAdmission(binding, requireConfigured)
 	if reason != 0 {
 		*effects = append(*effects, BlockedEffect{Reason: reason})
 	}
 	if !allowed {
 		return
 	}
-	c.startVoiceSession(press, c.state.adopted, effects)
+	c.startVoiceSession(press, binding, effects)
 }
 
 func (c *Core) startVoiceSession(press PressToken, binding Binding, effects *[]Effect) {
 	binding = binding.clone()
 	token := SessionToken{device: press.device, id: c.state.nextSessionID}
 	c.state.nextSessionID++
-	c.state.session = &sessionState{token: token, press: press, binding: binding, phase: PhasePreparing}
+	c.state.session = &sessionState{token: token, press: press, binding: binding, phase: PhasePreparing, stopOnRelease: true}
 	if binding.policy == PolicyToggle {
 		*effects = append(*effects, TargetTapEffect{keys: cloneKeys(binding.keys)})
 	} else {
@@ -734,16 +794,36 @@ func (c *Core) deferredVoiceBegan(press PressToken, binding Binding, effects *[]
 	if !c.beginPress(press, ownerVoice, nil) {
 		return
 	}
-	if session := c.state.session; session != nil && session.phase != PhaseDraining {
+	if c.deferredFromOtherDevice(press) {
+		c.observePress(press)
+		return
+	}
+	if session := c.state.session; session != nil &&
+		(session.phase != PhaseDraining || session.press.device != press.device) {
 		// A deferred start is only meaningful after the previous physical press
-		// has ended. During capture/preparation, keep this edge observed only.
-		slot := buttonSlot{device: press.device, button: press.buttonID}
-		active := c.state.active[slot]
-		active.kind = ownerObserved
-		c.state.active[slot] = active
+		// has ended. A different input source cannot take over a live or draining
+		// session, so keep this edge observed only.
+		c.observePress(press)
 		return
 	}
 	c.state.deferredVoice = &deferredVoiceState{press: press, binding: binding.clone()}
+}
+
+func (c *Core) deferredFromOtherDevice(press PressToken) bool {
+	pending := c.state.deferredVoice
+	return pending != nil && pending.press != press && pending.press.device != press.device
+}
+
+func (c *Core) observePress(press PressToken) {
+	slot := buttonSlot{device: press.device, button: press.buttonID}
+	active, exists := c.state.active[slot]
+	if !exists || active.token != press {
+		return
+	}
+	active.kind = ownerObserved
+	active.keys = nil
+	active.owned = false
+	c.state.active[slot] = active
 }
 
 func (c *Core) deferredVoiceReady(press PressToken) {
@@ -777,15 +857,8 @@ func (c *Core) deferredPressHeld(press PressToken) bool {
 	return ok && active.token == press && active.kind == ownerVoice
 }
 
-// voiceStartAdmission is the side-effect-free session admission rule shared
-// by CanBeginVoice and voiceBegan. reason is zero when the existing behavior
-// rejects silently; otherwise it preserves the BlockedEffect reason/order.
-func (c *Core) voiceStartAdmission() (allowed bool, reason BlockReason) {
-	return c.voiceBindingAdmission(c.state.adopted)
-}
-
-func (c *Core) voiceBindingAdmission(binding Binding) (allowed bool, reason BlockReason) {
-	if c == nil || !c.initialized || c.state.outputFailureID != 0 || !c.state.configured {
+func (c *Core) voiceBindingAdmission(binding Binding, requireConfigured bool) (allowed bool, reason BlockReason) {
+	if c == nil || !c.initialized || c.state.outputFailureID != 0 || (requireConfigured && !c.state.configured) {
 		return false, 0
 	}
 	if c.hasActionLease() {
@@ -812,11 +885,12 @@ func (c *Core) CanPromoteDeferredVoice(press PressToken) bool {
 	if c == nil || !c.initialized || !press.valid() || !c.matchesCurrentDevice(press) {
 		return false
 	}
+	connection := c.state.devices[press.device.id]
 	pending := c.state.deferredVoice
-	if pending == nil || pending.press != press || !pending.ready || press.pressID != c.state.lastPressID || !c.deferredPressHeld(press) || c.state.session != nil {
+	if pending == nil || pending.press != press || !pending.ready || press.pressID != connection.lastPressID || !c.deferredPressHeld(press) || c.state.session != nil {
 		return false
 	}
-	allowed, _ := c.voiceBindingAdmission(pending.binding)
+	allowed, _ := c.voiceBindingAdmission(pending.binding, false)
 	return allowed
 }
 
@@ -825,10 +899,21 @@ func (c *Core) CanPromoteDeferredVoice(press PressToken) bool {
 // not reserve the press or mutate Core state; callers must serialize it with
 // Configure and the subsequent VoiceBegan on the Core owner thread.
 func (c *Core) CanBeginVoice(press PressToken) bool {
-	if !c.canBeginPress(press) {
+	if !c.canBeginPress(press) || c.deferredFromOtherDevice(press) {
 		return false
 	}
-	allowed, _ := c.voiceStartAdmission()
+	allowed, _ := c.voiceBindingAdmission(c.state.adopted, true)
+	return allowed
+}
+
+// CanBeginVoiceWithBinding reports whether the exact binding resolved for this
+// press can be admitted. The caller must serialize this check and
+// VoiceBeganWithBinding on the Core owner thread.
+func (c *Core) CanBeginVoiceWithBinding(press PressToken, binding Binding) bool {
+	if !c.canBeginPress(press) || binding.validate() != nil || c.deferredFromOtherDevice(press) {
+		return false
+	}
+	allowed, _ := c.voiceBindingAdmission(binding, false)
 	return allowed
 }
 
@@ -873,7 +958,10 @@ func (c *Core) CanBeginTargetAction(press PressToken, plan ActionPlan) bool {
 }
 
 func (c *Core) canBeginPress(press PressToken) bool {
-	if c == nil || !c.initialized || !press.valid() || !c.matchesCurrentDevice(press) || press.pressID <= c.state.lastPressID {
+	if c == nil || !c.initialized || !press.valid() || !c.matchesCurrentDevice(press) {
+		return false
+	}
+	if press.pressID <= c.state.devices[press.device.id].lastPressID {
 		return false
 	}
 	_, held := c.state.active[buttonSlot{device: press.device, button: press.buttonID}]
@@ -935,7 +1023,7 @@ func (c *Core) cancelToolActions(toolID string, effects *[]Effect) {
 			presses = append(presses, active)
 		}
 	}
-	sort.Slice(presses, func(i, j int) bool { return presses[i].token.pressID < presses[j].token.pressID })
+	sort.Slice(presses, func(i, j int) bool { return pressLess(presses[i].token, presses[j].token) })
 	for _, active := range presses {
 		if active.owned {
 			c.releaseKeys(active.keys, leaseOwner{kind: ownerAction, press: active.token}, effects)
@@ -969,10 +1057,10 @@ func (c *Core) interruptAction(press PressToken) {
 // beginPress applies the per-connection replay gate shared by every kind of
 // physical press, then records the token in the active button slot.
 func (c *Core) beginPress(press PressToken, kind ownerKind, keys []Key) bool {
-	if !c.matchesCurrentDevice(press) || press.pressID <= c.state.lastPressID {
+	if !c.matchesCurrentDevice(press) || press.pressID <= c.state.devices[press.device.id].lastPressID {
 		return false
 	}
-	c.advancePressID(press.pressID)
+	c.advancePressID(press.device, press.pressID)
 	slot := buttonSlot{device: press.device, button: press.buttonID}
 	if _, exists := c.state.active[slot]; exists {
 		return false
@@ -984,12 +1072,14 @@ func (c *Core) beginPress(press PressToken, kind ownerKind, keys []Key) bool {
 // advancePressID makes every newer physical edge supersede an older deferred
 // voice candidate. The active press itself remains recorded until its matching
 // release, but an obsolete candidate must not block the next deferred gesture.
-func (c *Core) advancePressID(pressID uint64) {
-	if pressID <= c.state.lastPressID {
+func (c *Core) advancePressID(device Device, pressID uint64) {
+	connection, exists := c.state.devices[device.id]
+	if !exists || !connection.online || connection.device != device || pressID <= connection.lastPressID {
 		return
 	}
-	c.state.lastPressID = pressID
-	if pending := c.state.deferredVoice; pending != nil && pending.press.pressID < pressID {
+	connection.lastPressID = pressID
+	c.state.devices[device.id] = connection
+	if pending := c.state.deferredVoice; pending != nil && pending.press.device == device && pending.press.pressID < pressID {
 		c.state.deferredVoice = nil
 	}
 }
@@ -1000,7 +1090,7 @@ func (c *Core) pressEnded(press PressToken, effects *[]Effect) {
 	}
 	// Reserve an observed press sequence even when its matching down event
 	// was lost or reordered. A later stale began must not open a session.
-	c.advancePressID(press.pressID)
+	c.advancePressID(press.device, press.pressID)
 	slot := buttonSlot{device: press.device, button: press.buttonID}
 	active, exists := c.state.active[slot]
 	if !exists || active.token != press {
@@ -1033,7 +1123,15 @@ func (c *Core) pressEnded(press PressToken, effects *[]Effect) {
 		return
 	}
 	s := c.state.session
-	if s == nil || s.press != press {
+	if s == nil || s.press != press || !s.stopOnRelease {
+		return
+	}
+	c.requestVoiceStop(s.token, effects)
+}
+
+func (c *Core) requestVoiceStop(token SessionToken, effects *[]Effect) {
+	s := c.state.session
+	if s == nil || s.token != token || s.phase == PhaseDraining {
 		return
 	}
 	canDrainBeforePrepared := s.binding.policy == PolicyAfterDrain || s.binding.policy == PolicyToggle || s.binding.policy == PolicyAudio
@@ -1050,6 +1148,33 @@ func (c *Core) pressEnded(press PressToken, effects *[]Effect) {
 	}
 	s.phase = PhaseDraining
 	*effects = append(*effects, StopSourceEffect{Token: s.token})
+}
+
+func (c *Core) pressCancelled(press PressToken, effects *[]Effect) {
+	if !c.matchesCurrentDevice(press) {
+		return
+	}
+	c.advancePressID(press.device, press.pressID)
+	slot := buttonSlot{device: press.device, button: press.buttonID}
+	active, exists := c.state.active[slot]
+	if exists && active.token == press {
+		delete(c.state.active, slot)
+		if active.kind == ownerAction {
+			if active.owned {
+				c.releaseKeys(active.keys, leaseOwner{kind: ownerAction, press: press}, effects)
+			}
+			c.interruptAction(press)
+		} else if active.kind == ownerOrdinary && active.owned {
+			c.releaseKeys(active.keys, leaseOwner{kind: ownerOrdinary, press: press}, effects)
+		}
+	}
+	if pending := c.state.deferredVoice; pending != nil && pending.press == press {
+		c.state.deferredVoice = nil
+	}
+	if session := c.state.session; session != nil && session.press == press {
+		c.cancelSession(effects)
+	}
+	c.finishOutputRecovery()
 }
 
 func (c *Core) sourcePrepared(token SessionToken, resourceID string, effects *[]Effect) {
@@ -1188,13 +1313,19 @@ func (c *Core) releaseKeys(keys []Key, owner leaseOwner, effects *[]Effect) {
 }
 
 func (c *Core) releaseOrdinary(effects *[]Effect) {
+	c.releaseOrdinaryForDevice(Device{}, effects)
+}
+
+func (c *Core) releaseOrdinaryForDevice(device Device, effects *[]Effect) {
 	presses := make([]activePress, 0)
 	for _, active := range c.state.active {
 		if (active.kind == ownerOrdinary && active.owned) || active.kind == ownerAction {
-			presses = append(presses, active)
+			if device.id == "" || active.token.device == device {
+				presses = append(presses, active)
+			}
 		}
 	}
-	sort.Slice(presses, func(i, j int) bool { return presses[i].token.pressID < presses[j].token.pressID })
+	sort.Slice(presses, func(i, j int) bool { return pressLess(presses[i].token, presses[j].token) })
 	for _, active := range presses {
 		if active.owned {
 			kind := ownerOrdinary
@@ -1254,7 +1385,8 @@ func (c *Core) hasActionLease() bool {
 }
 
 func (c *Core) matchesCurrentDevice(press PressToken) bool {
-	return c.state.hasDevice && c.state.connected && press.device == c.state.device
+	connection, exists := c.state.devices[press.device.id]
+	return exists && connection.online && connection.device == press.device
 }
 
 func intersects(left, right []Key) bool {
@@ -1295,6 +1427,7 @@ type Snapshot struct {
 	DeviceID       string
 	Generation     uint64
 	Connected      bool
+	LastPressID    uint64
 	RouteKnown     bool
 	RouteAvailable bool
 	ScopeKnown     bool
@@ -1323,12 +1456,20 @@ type Snapshot struct {
 }
 
 func (c *Core) Snapshot() Snapshot {
+	return c.snapshot("", false)
+}
+
+// SnapshotForDevice reports the device-specific connection and button state
+// together with shared Core state such as the active session and key leases.
+func (c *Core) SnapshotForDevice(id string) Snapshot {
+	return c.snapshot(id, true)
+}
+
+func (c *Core) snapshot(deviceID string, scoped bool) Snapshot {
 	if c == nil {
 		return Snapshot{}
 	}
 	s := Snapshot{
-		HasDevice:       c.state.hasDevice,
-		Connected:       c.state.connected,
 		RouteKnown:      c.state.routeKnown,
 		RouteAvailable:  c.state.routeAvailable,
 		ScopeKnown:      c.state.scopeKnown,
@@ -1339,9 +1480,15 @@ func (c *Core) Snapshot() Snapshot {
 		HasPending:      c.state.hasPending,
 		HasSession:      c.state.session != nil,
 	}
-	if c.state.hasDevice {
-		s.DeviceID = c.state.device.id
-		s.Generation = c.state.device.generation
+	if !scoped {
+		deviceID = c.snapshotDeviceID()
+	}
+	if connection, exists := c.state.devices[deviceID]; exists {
+		s.HasDevice = true
+		s.DeviceID = connection.device.id
+		s.Generation = connection.device.generation
+		s.Connected = connection.online
+		s.LastPressID = connection.lastPressID
 	}
 	if c.state.hasPending {
 		s.Pending = c.state.pending.clone()
@@ -1365,6 +1512,9 @@ func (c *Core) Snapshot() Snapshot {
 		s.LastAction = &action
 	}
 	for _, active := range c.state.active {
+		if scoped && active.token.device.id != deviceID {
+			continue
+		}
 		s.PressedButtons = append(s.PressedButtons, active.token)
 	}
 	for key := range c.state.leases {
@@ -1375,18 +1525,39 @@ func (c *Core) Snapshot() Snapshot {
 	}
 	sort.Slice(s.HeldKeys, func(i, j int) bool { return s.HeldKeys[i] < s.HeldKeys[j] })
 	sort.Slice(s.RecoveryKeys, func(i, j int) bool { return s.RecoveryKeys[i] < s.RecoveryKeys[j] })
-	sort.Slice(s.PressedButtons, func(i, j int) bool {
-		left, right := s.PressedButtons[i], s.PressedButtons[j]
-		if left.pressID != right.pressID {
-			return left.pressID < right.pressID
-		}
-		if left.device.id != right.device.id {
-			return left.device.id < right.device.id
-		}
-		if left.device.generation != right.device.generation {
-			return left.device.generation < right.device.generation
-		}
-		return left.buttonID < right.buttonID
-	})
+	sort.Slice(s.PressedButtons, func(i, j int) bool { return pressLess(s.PressedButtons[i], s.PressedButtons[j]) })
 	return s
+}
+
+func (c *Core) snapshotDeviceID() string {
+	selected := ""
+	selectedOnline := false
+	for id, connection := range c.state.devices {
+		if selected == "" || (connection.online && !selectedOnline) ||
+			(connection.online == selectedOnline && id < selected) {
+			selected, selectedOnline = id, connection.online
+		}
+	}
+	return selected
+}
+
+// ConnectedDevices returns a stable, ID-sorted copy of online device
+// generations. It is suitable for global lifecycle cleanup without exposing
+// the mutable connection map.
+func (c *Core) ConnectedDevices() []Device {
+	if c == nil || len(c.state.devices) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(c.state.devices))
+	for id, connection := range c.state.devices {
+		if connection.online {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	devices := make([]Device, 0, len(ids))
+	for _, id := range ids {
+		devices = append(devices, c.state.devices[id].device)
+	}
+	return devices
 }

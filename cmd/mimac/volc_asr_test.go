@@ -295,6 +295,12 @@ func testVolcASRRoute(t *testing.T, mode volcasr.AuthMode, quick, empty bool) {
 	press, token := beginTranscriptAudioSession(t, host)
 	if quick {
 		waitHostSignal(t, startReceived)
+		// The acknowledgement and final belong to the original plan even if
+		// the host is configured with another delivery callback in the meantime.
+		host.audioSession.deliver = func(bridge.SessionToken, string) (bool, error) {
+			t.Error("late ACK used a replacement destination")
+			return false, nil
+		}
 		waitHostSignal(t, source.reading)
 		source.samples <- []int16{1, 2, 3}
 		waitHostSignal(t, source.reading)

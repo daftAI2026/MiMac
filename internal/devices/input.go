@@ -1,7 +1,11 @@
 // Package devices defines product-neutral physical input contracts.
 package devices
 
-import "mimac.local/mimac/internal/bridge"
+import (
+	"time"
+
+	"mimac.local/mimac/internal/bridge"
+)
 
 const (
 	InputStateWaiting      = "waiting"
@@ -19,12 +23,15 @@ type EdgeKind uint8
 const (
 	EdgeDown EdgeKind = iota + 1
 	EdgeUp
+	EdgeCancel
 )
 
-// Edge carries the same press token for the physical press and release.
+// Edge carries the same press token and event timestamp for a press, release,
+// or cancellation.
 type Edge struct {
 	Kind  EdgeKind
 	Press bridge.PressToken
+	At    time.Time
 }
 
 // InputEvent reports a device-neutral input lifecycle state and any

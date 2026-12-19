@@ -120,7 +120,7 @@ func (s *shell) saveToolAction(buttonID string, ref voicetools.ActionRef) {
 		s.mappingError = "请先结束当前操作，再设置按键"
 		return
 	}
-	if err = saveProfile(s.mappingPath, next); err != nil {
+	if err = s.persistInputBindingsProfile(next); err != nil {
 		s.mappingError = "保存失败，仍使用原映射"
 		return
 	}

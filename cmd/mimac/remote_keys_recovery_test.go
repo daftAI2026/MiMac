@@ -107,10 +107,12 @@ func newSavedMultiButtonRemoteRecovery(t *testing.T, connectAt ...int) (*shell, 
 	profile := emptyProfile()
 	profile.Profiles[s.activeProfile().ID] = map[string]string{upButton: "A", downButton: "B"}
 	s.mappingPath = filepath.Join(t.TempDir(), "mappings.json")
-	testutil.NoError(t, saveProfile(s.mappingPath, profile))
-	loaded, err := readProfile(s.mappingPath)
+	s.inputBindingsPath = filepath.Join(filepath.Dir(s.mappingPath), "input-bindings.json")
+	testutil.NoError(t, s.persistInputBindingsProfile(profile))
+	saved, err := readInputBindings(s.inputBindingsPath)
 	testutil.NoError(t, err)
-	s.profile = loaded
+	s.profile, err = saved.mappingProfile()
+	testutil.NoError(t, err)
 
 	wantSources := []string{downButton, upButton} // customRemoteKeys sorts source IDs.
 	owners := make([]*remoteKeysRecoveryReservation, 0, 3)
@@ -208,6 +210,7 @@ func newRemoteKeysRecoveryStop(t *testing.T, sink *remoteKeysRecoverySink, owner
 		coordinator: coordinator,
 		monitor:     &remoteTestMonitor{},
 		remoteState: remoteState{
+			deviceID:              device.ID(),
 			reservation:           owner,
 			reservationGeneration: 7,
 			reserve: func(string) (remoteVoiceReservation, error) {

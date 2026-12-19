@@ -1,10 +1,12 @@
 flowchart LR
-    hid["Xiaomi HID monitor\n物理按键边沿"] --> coordinator["MyGo 主线程协调器"]
+    hid["Xiaomi HID monitor\n按下、松开与取消边沿，附单调时间"] --> coordinator["MyGo 主线程协调器"]
     coordinator -.-> observation["已接受的设备事件边沿计数\n包含启动前检查失败；不等于动作成功"]
     coordinator -.->|连接或重新启用| request["主线程一次认领代次与排队序号"]
     request -->|映射服务暂未就绪| retry["同代意图与退避档位共同认领定时器<br/>计划和执行均须早于两秒截止点"]
     retry -->|停用、换代、耗尽或终止| fence["失效旧回调，清理保留的设备租约"]
-    coordinator --> resolve["解析当前映射或工具动作"]
+    coordinator --> identityGate{"实例与连接代次有效？"}
+    identityGate -->|无效| ignore["丢弃旧事件"]
+    identityGate -->|有效| resolve["解析当前映射或工具动作"]
     resolve --> core["bridge.Core\n冻结唯一动作计划与会话策略"]
     resolve -.->|按下时已发现可恢复音源故障| recovery
     resolve -.->|新按压且当前路由因输入法占用失败| busyRetry["复用音频 owner 清理并重新准备一次\n仅等待同一仍按住的手势；不轮询，不重启 HID"]
@@ -27,7 +29,8 @@ flowchart LR
 一次 UUID 配置应答，不开麦、不发键"]
     controlService --> readyResources["现有 preparedOwner 发布 Ready；失败保留部分资源待清理"]
     readyResources --> prepare["用户动作后 Core 发出 PrepareSource"]
-    prepare --> runtime["audio-session Runtime\n拥有本会话的 Source 和 Sink"]
+    prepare --> plan["按 SessionToken 发布本次按压、路由、绑定、工具与交付函数"]
+    plan --> runtime["audio-session Runtime\n拥有本会话的 Source 和 Sink"]
     remoteAudio["ATVV 控制/音频通知"] --> wireOwner["按 START 归属 ATVV 流"]
     wireOwner --> source["当前 ATVV Source\n有界 PCM 环形队列"]
     wireOwner -.->|预留未认领且尚无 START| orphan["丢弃无归属音频，继续等待有效 START"]

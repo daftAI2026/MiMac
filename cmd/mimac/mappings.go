@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -296,33 +297,25 @@ func readProfile(path string) (mappingProfile, error) {
 	return profile, nil
 }
 
-// saveProfile atomically writes a complete, validated version 3 store. Reading
-// a version 1 or 2 file never rewrites it; the first successful save migrates it.
-func saveProfile(path string, p mappingProfile) error {
-	if err := p.validate(); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(p, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeAtomicFile(path, ".mappings-*", func(f *os.File) error {
-		_, err := f.Write(append(data, '\n'))
-		return err
-	})
-}
-
 func (s *shell) loadMappings() {
 	defer s.syncVoiceBinding()
-	var err error
-	s.mappingPath, err = hostDataPath("mappings.json")
-	if err == nil {
-		s.profile, err = readProfile(s.mappingPath)
+	if s.preferencesState.path != "" {
+		dir := filepath.Dir(s.preferencesState.path)
+		s.mappingPath = filepath.Join(dir, "mappings.json")
+		s.inputBindingsPath = filepath.Join(dir, "input-bindings.json")
 	}
-	if err != nil {
-		s.profile = emptyProfile()
-		s.mappingLoadFailed = true
+	ids := make([]string, 0, len(s.deviceProfiles))
+	for _, plugin := range s.deviceProfiles {
+		ids = append(ids, plugin.Profile.ID)
+	}
+	var err error
+	s.bindings, s.profile, err = loadInputBindings(s.inputBindingsPath, s.mappingPath,
+		s.preferencesState.path, s.preferencesState.value.RemoteManuallyDisabled, s.preferencesState.loadFailed, ids)
+	s.mappingLoadFailed = err != nil || s.inputBindingsPath == ""
+	s.mappingError = ""
+	if s.mappingLoadFailed {
 		s.mappingError = "无法读取按键配置，原文件已保留"
+		s.profile = emptyProfile()
 	}
 	if s.coordinator != nil {
 		profile := s.activeProfile()
@@ -351,7 +344,7 @@ func (s *shell) saveMapping(id, shortcut string) {
 		s.mappingError = "请先结束当前操作，再设置按键"
 		return
 	}
-	if err := saveProfile(s.mappingPath, next); err != nil {
+	if err := s.persistInputBindingsProfile(next); err != nil {
 		s.mappingError = "保存失败，仍使用原映射"
 		return
 	}

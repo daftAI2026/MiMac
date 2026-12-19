@@ -120,7 +120,7 @@ func TestRemoteKeyReservationFailureBlocksNewOutputButReleasesHeldKey(t *testing
 
 func TestRemoteKeyMappingSaveFailureDoesNotChangeNativeLease(t *testing.T) {
 	s, owner, _, _ := remoteKeysTestShell(t)
-	s.mappingPath = t.TempDir()
+	s.inputBindingsPath = t.TempDir()
 	s.saveMapping(toolShortcutsTestButton, "A")
 	if len(owner.updates) != 0 || s.mappingError == "" {
 		t.Fatalf("save failure mutated native lease: %v, %q", owner.updates, s.mappingError)

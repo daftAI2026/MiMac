@@ -44,12 +44,15 @@ func toolShortcutsTestSnapshot(values ...string) voicetools.Snapshot {
 
 func newToolShortcutsTestShell(t *testing.T, snapshot voicetools.Snapshot) (*shell, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "MiMac", "mappings.json")
+	dir := filepath.Join(t.TempDir(), "MiMac")
+	path := filepath.Join(dir, "input-bindings.json")
 	profileID := legacyXiaomiProfileID
 	return &shell{
 		settingsState: settingsState{
-			profile:     emptyProfile(),
-			mappingPath: path,
+			profile:           emptyProfile(),
+			bindings:          emptyInputBindings(),
+			mappingPath:       filepath.Join(dir, "mappings.json"),
+			inputBindingsPath: path,
 		},
 		voiceToolsState: voiceToolsState{
 			currentVoiceTool: "voice-typeless",
@@ -120,9 +123,10 @@ func TestTypelessMenuBindsIdentityAndTapsOnce(t *testing.T) {
 	if s.output != nil || s.coordinator.sink != nil {
 		t.Fatal("selecting a copied shortcut enabled key output")
 	}
-	persisted, err := readProfile(path)
-	if err != nil || persisted.ToolActions[legacyXiaomiProfileID][toolShortcutsTestButton] != (voicetools.ActionRef{ToolID: "voice-typeless", ActionID: "dictationMode", CandidateRaw: "Ctrl+Space"}) {
-		t.Fatalf("copied shortcut was not persisted canonically: profile=%#v err=%v", persisted, err)
+	persisted, err := readInputBindings(path)
+	persistedProfile, profileErr := persisted.mappingProfile()
+	if err != nil || profileErr != nil || persistedProfile.ToolActions[legacyXiaomiProfileID][toolShortcutsTestButton] != (voicetools.ActionRef{ToolID: "voice-typeless", ActionID: "dictationMode", CandidateRaw: "Ctrl+Space"}) {
+		t.Fatalf("copied shortcut was not persisted canonically: profile=%#v err=%v", persistedProfile, errors.Join(err, profileErr))
 	}
 	if _, exists := s.coordinator.mappings[toolShortcutsTestButton]; exists {
 		t.Fatal("action downgraded to ordinary mapping")

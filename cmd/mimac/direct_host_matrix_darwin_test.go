@@ -75,7 +75,10 @@ func TestNativeDirectHostMatrix(t *testing.T) {
 		if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") == "cocoa" {
 			from = "input"
 		}
-		runMatrixRoute(t, openAISpeechToolID, []matrixCase{{"preempt", from, "textarea", "same_range", true, nil}})
+		runMatrixRoute(t, openAISpeechToolID, []matrixCase{
+			{"foreign_press", "input", "input", "", false, nil},
+			{"preempt", from, "textarea", "same_range", true, nil},
+		})
 	})
 }
 
@@ -349,6 +352,26 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				t.Fatal("release lost its original session")
 			}
 			samples := checkMatrixWAV(t, requests, pcm)
+			if tc.name == "foreign_press" {
+				other := otherDevice(t, device.Generation())
+				foreign, err := bridge.NewPressToken(other, s.voiceButtonID(), 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mygo.RunOnMain(func() {
+					for _, kind := range []devices.EdgeKind{devices.EdgeDown, devices.EdgeUp} {
+						accepted, err := s.coordinator.accept(devices.InputEvent{State: devices.InputStateConnected, Device: other, Edges: []devices.Edge{{Kind: kind, Press: foreign}}})
+						snap := s.coordinator.core.Snapshot()
+						if !accepted || err != nil || snap.HasPending || snap.HasDeferredVoice || snap.Session.Token != active.Token || history.revoked.Load() || s.desktopPress != history {
+							t.Errorf("foreign edge displaced draining result: %+v err=%v", snap, err)
+						}
+					}
+					_, err := s.coordinator.accept(devices.InputEvent{State: devices.InputStateDisconnected, Device: other})
+					if err != nil {
+						t.Error(err)
+					}
+				})
+			}
 			action := "snapshot"
 			bound := tc.end
 			if tc.action != "" || tc.name == "capture_live_switch" {

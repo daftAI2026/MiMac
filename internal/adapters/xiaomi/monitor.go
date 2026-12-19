@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sort"
 	"sync/atomic"
+	"time"
 
 	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/devices"
@@ -35,6 +36,8 @@ const (
 func RequestListenAccess() ListenAccessState {
 	return requestListenAccess()
 }
+
+const DeviceID = "xiaomi-hid:2717:32b8"
 
 const (
 	MonitorStateWaiting      = devices.InputStateWaiting
@@ -136,6 +139,12 @@ func dispatchMonitorEvent(onEvent func(MonitorEvent), event MonitorEvent) {
 		return
 	}
 	event.Edges = append([]Edge(nil), event.Edges...)
+	if len(event.Edges) > 0 {
+		at := time.Now()
+		for i := range event.Edges {
+			event.Edges[i].At = at
+		}
+	}
 	// Do not let a consumer panic unwind through a native callback trampoline.
 	defer func() { _ = recover() }()
 	onEvent(event)

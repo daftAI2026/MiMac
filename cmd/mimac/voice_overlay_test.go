@@ -394,6 +394,9 @@ func setupVoicePromptSessionTarget(t *testing.T, s *shell, mode voicePresentatio
 	})
 	waitForVoicePromptSignal(t, connection.Done())
 	s.liveAudio.connection = connection
+	s.audioSession.connection = connection
+	s.audioSession.toolID = toolID
+	s.liveAudio.generation = 1 // beginHostVoice uses generation 1.
 	t.Cleanup(func() {
 		s.stopVoicePromptPresentation()
 		s.waitVoicePromptPresentationRestore()

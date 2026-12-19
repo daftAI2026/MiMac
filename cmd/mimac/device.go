@@ -61,12 +61,20 @@ func (s *shell) handleDeviceEvent(event xiaomi.MonitorEvent) {
 	if s.closing || s.powerInputBlocked() || s.remoteState.stopPending {
 		return
 	}
+	if id := s.remoteState.deviceID; id != "" && event.Device.ID() != "" && event.Device.ID() != id {
+		// A foreign report cannot borrow this monitor's reservation or replace
+		// its connection. Account for physical edges without dispatching actions.
+		_, _ = s.coordinator.acceptEdges(event, true, false)
+		return
+	}
 	var accepted bool
 	var err error
-	if s.editButton != "" || !s.remoteHasReservation() {
+	if s.editButton != "" {
+		accepted, err = s.coordinator.acceptWhileShortcutRecording(event)
+	} else if !s.remoteHasReservation() {
 		// Observe down edges until native suppression is confirmed. This
 		// isolation still delivers up edges to release Core's frozen plan.
-		accepted, err = s.coordinator.acceptWhileShortcutRecording(event)
+		accepted, err = s.coordinator.acceptEdges(event, true, false)
 	} else {
 		accepted, err = s.coordinator.accept(event)
 	}
@@ -74,6 +82,7 @@ func (s *shell) handleDeviceEvent(event xiaomi.MonitorEvent) {
 	if accepted {
 		switch event.State {
 		case xiaomi.MonitorStateConnected:
+			s.remoteState.deviceID = event.Device.ID()
 			if generation := event.Device.Generation(); generation != s.battery.generation {
 				s.battery.clear()
 				s.battery.generation = generation
@@ -168,7 +177,9 @@ func (s *shell) handleDeviceEvent(event xiaomi.MonitorEvent) {
 		}
 		label := s.buttonLabel(edge.Press.PhysicalButtonID())
 		action := "已按下"
-		if edge.Kind == xiaomi.EdgeUp {
+		if edge.Kind == devices.EdgeCancel {
+			action = "已取消"
+		} else if edge.Kind == xiaomi.EdgeUp {
 			action = "已松开"
 			if event.State != "connected" {
 				action = "已结束"

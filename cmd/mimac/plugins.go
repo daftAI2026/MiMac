@@ -27,6 +27,7 @@ type startHIDMonitor func(func(xiaomi.MonitorEvent)) (hidMonitor, error)
 // It alone joins the runtime, core and concrete device adapter. MyGo owns the
 // thread and loop; the plugin runtime adds no event loop or background polling.
 func (s *shell) setupPlugins() error {
+	s.remoteState.deviceID = xiaomi.DeviceID
 	s.remoteState.postMain = mygo.RunOnMain
 	s.liveAudio.bluetoothAuthorized = func() bool {
 		return permissionguide.ReadBluetoothAccess() == permissionguide.BluetoothAccessAuthorized
@@ -114,7 +115,7 @@ func (s *shell) setupPluginsWith(start startHIDMonitor) error {
 			s.monitor = monitor
 			s.report.MonitorStarts++
 			return func() error {
-				coreErr := s.coordinator.disconnect()
+				coreErr := s.disconnectRemote()
 				s.report.Core = s.coordinator.report()
 				nativeErr := monitor.Close()
 				s.report.MonitorSamples = append(s.report.MonitorSamples, monitor.Stats())

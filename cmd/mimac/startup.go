@@ -55,6 +55,7 @@ func (s *shell) shouldPresentFirstRunSettings() bool {
 		s.preferencesState.loadFailed,
 		s.preferencesState.path,
 		s.mappingPath,
+		s.inputBindingsPath,
 		s.toolPreferencesPath,
 		audioBackendPath,
 	)

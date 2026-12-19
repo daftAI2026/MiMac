@@ -42,7 +42,7 @@ func (s *shell) remoteModel(c *ui.Context, a appearance, profile devices.Profile
 	artwork := s.loadModelArtwork(s.activeDevicePlugin()).bitmap
 	pressed := make(map[string]bool)
 	if s.coordinator != nil {
-		for _, press := range s.coordinator.core.Snapshot().PressedButtons {
+		for _, press := range s.remoteSnapshot().PressedButtons {
 			pressed[press.PhysicalButtonID()] = true
 		}
 	}

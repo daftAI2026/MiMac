@@ -32,6 +32,7 @@ type remoteVoiceReservation interface {
 type remoteReserveFunc func(snapshotPath string) (remoteVoiceReservation, error)
 
 type remoteState struct {
+	deviceID              string
 	enabling              bool
 	autoEnableAttempted   bool // One attempt per confirmed permission cycle.
 	readPermissions       func() permissionGuideSnapshot
@@ -57,6 +58,60 @@ type remoteState struct {
 	err                   error
 }
 
+// Monitor callbacks bind this logical slot even before takeover. Global
+// state (sessions and leases) remains on the one shared Core.
+func (s *shell) remoteSnapshot() bridge.Snapshot {
+	if s.remoteState.deviceID == "" {
+		return s.coordinator.core.Snapshot()
+	}
+	return s.coordinator.core.SnapshotForDevice(s.remoteState.deviceID)
+}
+
+func (s *shell) disconnectRemote() error {
+	if s.remoteState.deviceID == "" {
+		return nil
+	}
+	state := s.remoteSnapshot()
+	if !state.Connected {
+		return nil
+	}
+	device, err := bridge.NewDevice(state.DeviceID, state.Generation)
+	if err != nil {
+		return err
+	}
+	_, err = s.coordinator.accept(xiaomi.MonitorEvent{State: xiaomi.MonitorStateDisconnected, Device: device})
+	return err
+}
+
+func (s *shell) otherInputOnline() bool {
+	if s.coordinator == nil {
+		return false
+	}
+	for _, device := range s.coordinator.core.ConnectedDevices() {
+		if device.ID() != s.remoteState.deviceID {
+			return true
+		}
+	}
+	return false
+}
+
+// A shared host survives a local disconnect. A connection-bound host can
+// only be retired by its exact owner. Never look up a replacement at finish.
+func (s *shell) remoteAudioOwner(generation uint64) *audioSessionHost {
+	h := s.audioSession
+	if h == nil {
+		return nil
+	}
+	if h.owner.Generation() != 0 {
+		if !s.ownsAudioHost(h) || h.owner.ID() != s.remoteState.deviceID || h.owner.Generation() != generation {
+			return nil
+		}
+	} else if s.otherInputOnline() {
+		return nil
+	}
+	return h
+}
+
 func (s *shell) remoteStart() (func() error, error) {
 	stop := func() error { return s.stopRemotePlugin() }
 	if s.monitor == nil {
@@ -74,7 +129,7 @@ func (s *shell) remoteStart() (func() error, error) {
 	}
 	s.remoteState.err = nil
 	if s.coordinator != nil {
-		snapshot := s.coordinator.core.Snapshot()
+		snapshot := s.remoteSnapshot()
 		if snapshot.Connected {
 			if err := s.acquireRemoteReservation(snapshot.Generation, true); err != nil {
 				if s.beginRemoteReservationRetry(snapshot.Generation, err, true) {
@@ -119,7 +174,7 @@ func (s *shell) acquireRemoteReservation(generation uint64, starting bool) (err 
 	if !starting && !s.remoteEnabled() {
 		return nil
 	}
-	snapshot := s.coordinator.core.Snapshot()
+	snapshot := s.remoteSnapshot()
 	if !snapshot.Connected || snapshot.Generation != generation {
 		return nil
 	}
@@ -166,14 +221,16 @@ func (s *shell) acquireRemoteReservation(generation uint64, starting bool) (err 
 }
 
 func (s *shell) stopRemotePlugin() error {
-	s.clearDictationDeliveryNotice()
+	if !s.otherInputOnline() {
+		s.clearDictationDeliveryNotice()
+	}
 	s.cancelRemoteReservationRetry()
 	if s.coordinator != nil {
-		if err := s.coordinator.disconnect(); err != nil {
+		if err := s.disconnectRemote(); err != nil {
 			s.remoteState.err = err
 			return err
 		}
-		if s.coordinator.sink != nil && len(s.coordinator.sink.Held()) != 0 {
+		if !s.otherInputOnline() && s.coordinator.sink != nil && len(s.coordinator.sink.Held()) != 0 {
 			s.remoteState.err = errors.New("remote control: synthesized keys are still held")
 			return s.remoteState.err
 		}
@@ -182,19 +239,19 @@ func (s *shell) stopRemotePlugin() error {
 	if reservation == nil {
 		return nil
 	}
-	if s.audioSession != nil && s.remoteState.cleanedAudio != s.audioSession.runtime {
-		if s.audioSession.runtime == nil {
+	if host := s.remoteAudioOwner(s.remoteState.reservationGeneration); host != nil && s.remoteState.cleanedAudio != host.runtime {
+		if host.runtime == nil {
 			s.remoteState.err = errRemoteCleanupPending
 			return s.remoteState.err
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		err := s.audioSession.close(ctx)
+		err := host.close(ctx)
 		if err != nil {
 			s.remoteState.err = errors.Join(errRemoteCleanupPending, err)
 			return s.remoteState.err
 		}
-		s.remoteState.cleanedAudio = s.audioSession.runtime
+		s.remoteState.cleanedAudio = host.runtime
 	}
 	if err := reservation.Close(); err != nil {
 		s.remoteState.err = err
@@ -211,7 +268,7 @@ func (s *shell) remoteHasReservation() bool {
 	if s.coordinator == nil {
 		return false
 	}
-	return s.remoteHasReservationWith(s.coordinator.core.Snapshot())
+	return s.remoteHasReservationWith(s.remoteSnapshot())
 }
 
 func (s *shell) remoteHasReservationWith(snapshot bridge.Snapshot) bool {
@@ -320,7 +377,7 @@ func (s *shell) remoteStatus() (string, statusTone) {
 	}
 	var snapshot bridge.Snapshot
 	if s.coordinator != nil {
-		snapshot = s.coordinator.core.Snapshot()
+		snapshot = s.remoteSnapshot()
 	}
 	if !s.remoteHasReservationWith(snapshot) {
 		if s.coordinator != nil && !snapshot.Connected {
@@ -404,25 +461,32 @@ func (s *shell) toggleRemote() {
 		s.requestToggleRecovery()
 		return
 	}
-	s.setRemoteManuallyDisabled(false)
+	if !s.setRemoteManuallyDisabled(false) {
+		return
+	}
 	s.enableRemote(true)
 }
 
-func (s *shell) setRemoteManuallyDisabled(disabled bool) {
-	next := s.preferencesState.value
-	if next.RemoteManuallyDisabled == disabled {
-		return
+func (s *shell) setRemoteManuallyDisabled(disabled bool) bool {
+	intent := inputIntentOn
+	if disabled {
+		intent = inputIntentOff
 	}
-	next.RemoteManuallyDisabled = disabled
-	if err := s.savePreferences(next); err != nil {
-		// Honor the action in this process even if the disk write fails.
-		s.preferencesState.value = next
-		log.Printf("remote preference: %v", err)
+	if err := s.persistInputIntent(legacyXiaomiProfileID, intent); err != nil {
+		s.mappingLoadFailed = true
+		s.mappingError = "设备意图保存失败，自动启用已阻止"
+		log.Printf("remote intent: %v", err)
+		return false
 	}
+	// The new file owns input intent after the first explicit operation.
+	// Keep the legacy field clear in memory so unrelated preference saves do
+	// not write a second durable copy of that intent.
+	s.preferencesState.value.RemoteManuallyDisabled = false
+	return true
 }
 
 func (s *shell) enableRemote(requestPermission bool) {
-	if s.remoteState.enabling || s.remoteEnabled() {
+	if s.mappingLoadFailed || s.remoteState.enabling || s.remoteEnabled() {
 		return
 	}
 	s.remoteState.enabling = true
@@ -512,10 +576,10 @@ func (s *shell) beginRemoteStop() {
 	sequence := s.remoteState.cleanupSequence
 	var disconnectErr error
 	if s.coordinator != nil {
-		disconnectErr = s.coordinator.disconnect()
+		disconnectErr = s.disconnectRemote()
 		s.report.Core = s.coordinator.report()
 	}
-	host := s.audioSession
+	host := s.remoteAudioOwner(s.remoteState.reservationGeneration)
 	s.closeRemoteAudio(host, func(audioErr error) {
 		s.finishRemoteStop(sequence, host, disconnectErr, audioErr)
 	})
@@ -605,7 +669,7 @@ func (s *shell) beginRemoteDisconnectCleanup(generation uint64) {
 	s.remoteState.cleanupInFlight = true
 	s.remoteState.cleanupSequence++
 	sequence := s.remoteState.cleanupSequence
-	host := s.audioSession
+	host := s.remoteAudioOwner(generation)
 	if host == nil {
 		s.postRemoteMain(func() {
 			s.finishRemoteDisconnect(sequence, generation, nil, nil)
@@ -640,6 +704,20 @@ func (s *shell) closeRemoteAudio(host *audioSessionHost, done func(error)) {
 	}()
 }
 
+// Called only after the captured owner confirmed Close. A stale completion
+// has no authority to disable a replacement plugin or detach its route.
+func (s *shell) releaseRemoteAudio(host *audioSessionHost) error {
+	if !s.ownsAudioHost(host) {
+		return nil
+	}
+	s.remoteState.cleanedAudio = host.runtime
+	if s.plugins.Active(audioSessionPlugin) {
+		return s.plugins.Disable(audioSessionPlugin)
+	}
+	s.detachAudioSession(host)
+	return nil
+}
+
 func (s *shell) finishRemoteStop(sequence uint64, host *audioSessionHost, disconnectErr, audioErr error) {
 	if s.closing {
 		return
@@ -651,28 +729,23 @@ func (s *shell) finishRemoteStop(sequence uint64, host *audioSessionHost, discon
 	s.remoteState.stopPending = false
 	if audioErr != nil {
 		s.remoteState.err = errors.Join(disconnectErr, audioErr)
-		s.report.AudioCleanupFailed = true
-		s.report.AudioError = audioErr.Error()
+		if s.ownsAudioHost(host) {
+			s.report.AudioCleanupFailed = true
+			s.report.AudioError = audioErr.Error()
+		}
 		s.invalidateDeviceView()
 		return
 	}
-	if host != nil && host.runtime != nil {
-		s.remoteState.cleanedAudio = host.runtime
-	}
-	if s.plugins.Active(audioSessionPlugin) {
-		if err := s.plugins.Disable(audioSessionPlugin); err != nil {
-			s.remoteState.err = errors.Join(disconnectErr, err)
-			s.report.AudioCleanupFailed = true
-			s.report.AudioError = err.Error()
-			s.invalidateDeviceView()
-			return
-		}
-	} else if s.audioSession == host {
-		s.detachAudioSession(host)
+	if err := s.releaseRemoteAudio(host); err != nil {
+		s.remoteState.err = errors.Join(disconnectErr, err)
+		s.report.AudioCleanupFailed = true
+		s.report.AudioError = err.Error()
+		s.invalidateDeviceView()
+		return
 	}
 
 	var stopErr error
-	if s.plugins.Active(outputPlugin) {
+	if !s.otherInputOnline() && s.plugins.Active(outputPlugin) {
 		if err := s.plugins.Disable(outputPlugin); err != nil {
 			s.outputNeedsRestart = true
 			s.remoteState.err = errors.Join(disconnectErr, err)
@@ -700,8 +773,10 @@ func (s *shell) finishRemoteStop(sequence uint64, host *audioSessionHost, discon
 		s.refreshRemotePermissions()
 	}
 	if s.remoteState.err == nil {
-		s.report.AudioCleanupFailed = false
-		s.report.AudioError = ""
+		if s.audioSession == nil {
+			s.report.AudioCleanupFailed = false
+			s.report.AudioError = ""
+		}
 		s.finishPowerStop()
 	}
 	s.syncVoiceBinding()
@@ -720,32 +795,27 @@ func (s *shell) finishRemoteDisconnect(sequence uint64, generation uint64, host 
 	if audioErr != nil {
 		s.finishInputSourceHandoff(host, audioErr)
 		s.remoteState.err = audioErr
-		s.report.AudioCleanupFailed = true
-		s.report.AudioError = audioErr.Error()
+		if s.ownsAudioHost(host) {
+			s.report.AudioCleanupFailed = true
+			s.report.AudioError = audioErr.Error()
+		}
 		s.retryPendingInputSourceSelection()
 		s.invalidateDeviceView()
 		return
 	}
-	if host != nil && host.runtime != nil {
-		s.remoteState.cleanedAudio = host.runtime
-	}
-	if s.plugins.Active(audioSessionPlugin) {
-		if err := s.plugins.Disable(audioSessionPlugin); err != nil {
-			s.finishInputSourceHandoff(host, err)
-			s.remoteState.err = err
-			s.report.AudioCleanupFailed = true
-			s.report.AudioError = err.Error()
-			s.retryPendingInputSourceSelection()
-			s.invalidateDeviceView()
-			return
-		}
-	} else if s.audioSession == host {
-		s.detachAudioSession(host)
+	if err := s.releaseRemoteAudio(host); err != nil {
+		s.finishInputSourceHandoff(host, err)
+		s.remoteState.err = err
+		s.report.AudioCleanupFailed = true
+		s.report.AudioError = err.Error()
+		s.retryPendingInputSourceSelection()
+		s.invalidateDeviceView()
+		return
 	}
 	s.finishInputSourceHandoff(host, nil)
 	// Do not restore the device mapping until the output adapter has confirmed
 	// that its synthesized key ledger is empty and its target is closed.
-	if s.plugins.Active(outputPlugin) {
+	if !s.otherInputOnline() && s.plugins.Active(outputPlugin) {
 		if err := s.plugins.Disable(outputPlugin); err != nil {
 			s.outputNeedsRestart = true
 			s.remoteState.err = err
@@ -767,7 +837,7 @@ func (s *shell) finishRemoteDisconnect(sequence uint64, generation uint64, host 
 	s.remoteState.err = nil
 	s.syncVoiceBinding()
 	if !s.powerInputBlocked() && s.remoteEnabled() && s.plugins.Failure(remotePlugin) == nil && s.coordinator != nil {
-		snapshot := s.coordinator.core.Snapshot()
+		snapshot := s.remoteSnapshot()
 		if snapshot.Connected {
 			s.reserveConnectedRemote(snapshot.Generation)
 		}

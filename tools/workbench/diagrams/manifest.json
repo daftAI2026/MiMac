@@ -2,7 +2,7 @@
   {
     "id": "architecture-boundaries",
     "title": "架构边界",
-    "summary": "MyGo 负责主线程、事件循环、菜单与窗口；cmd/mimac 作组合根。Core 持有唯一设备动作和语音会话状态，pluginrt 与设备/工具/音频/文本/显示适配分开。此前固定包 WeType 两轮真实遥控会话通过；2026-11-03 豆包固定包两轮通过。WeType 冷态首轮、外部麦克风变化和异常恢复仍待验；Pro 2 精确型号/协议仍待握手；Siri 实时随声未验。 后端选择在宿主启动前解析；保存选择不安装组件、不启用遥控器，也不等于路由就绪。 正式 App 的默认、保存、当次覆盖、覆盖后重开与清除五种配置情形已独立通过；音频准备和真实收音另验。 豆包控制服务在现有资源 worker 内、Sink.Prepare 后准备：原生应用启动完成及一次 UUID 配置应答，身份复核后才发布资源 Ready。不是录音/选路 ACK；Core、MyGo 主循环与实际 PID/UID 门保持。独立冷暖合成范围与正式 App 验收分别记录。 豆包与微信共用应用身份装饰器，将尚未注册音频的唯一应用识别为准备前空闲；原生查询错误继续拒绝。Source 明确故障且 Core 空闲、无按键时，宿主沿既有音频 owner retire/close/rebuild 一次；成功完成匹配的实际音频会话后重新开放一次独立恢复；权限、蓝牙状态与取消/超时不自动重试。不重启 HID、不补发按键，清理失败与持续故障保持保护。 云端语音供应商共用一张预设表，批量传输适配 OpenAI 兼容、Deepgram、ElevenLabs Scribe V2 和阿里云百炼的 Qwen3-ASR-Flash、Fun-ASR-Flash，Seed-ASR 使用双向流式。可选批量转写复用 16 kHz ATVV 路由、Core 和共享最终文字投递。PCM 内存有界，松键排空发送一次 WAV，取消传给 HTTP；下一次有效按下复用 Core 延后按压，取消旧上传后才接管。本地合成契约已覆盖上传、错误、焦点和回退，真实遥控器及系统钥匙串另验。 可选 Seed-ASR 1.0 和 2.0（小时版或并发版）复用直连路由，实时、录后与探测共用启动握手，拒绝后直接关连接，按阶段记录失败。实时按住时发送 16 kHz PCM，末帧后有界等定稿，取消即回收连接与读写任务。按接口分别存入新版 API Key 和旧版 App ID / Access Token。 宿主按会话令牌结算直连定稿或可核实的输入法结果，单次投递由共享文本适配器复核窗口、字段与选区。已确认可编辑且只有标记范围的字段优先用完整 Unicode 事件。受控粘贴只借用可还原的剪贴板。主窗口、菜单与页面导航由 MyGo 宿主管理。独立诊断和默认关闭的输入法接收实验共用 MyGo 文本缓冲。接收实验在开始动作前准备，失焦封存，结束后关窗，核对原进程、窗口、字段、选区及会话令牌，再绑定 5 秒租期并单次写入。交付回执区分已确认、已发送未验证与剪贴板恢复失败。两款输入法的真实回调、焦点归还和写入仍待独占现场验收。语音面板共用非激活、穿透及全屏辅助策略，按阶段停止刷新。 插件页分设备、云端供应商、本机识别与语音输入法四组呈现；配置和详情在当前窗口的 Magpie 弹窗中编辑单项参数。新上架的型号与既有导入同名时沿用已保存清单。内置模型通过固定 HTTPS 制品安装。宿主统一仲裁预热、实时与手动识别，无设备路由时使用短生命周期运行时。路由启动时后台预热，按下语音键时唤醒，松键排空等待同一次启动。校验结果按文件身份和固定 SHA-256 复用。10 分钟空闲、路由退役、失败或取消时回收。内存压力告警立即回收，MyGo 在休眠和锁屏时回收空闲模型，启动或推理时防止 App Nap。自定义 local_http 清单继续连接数字回环服务。 云端弹窗复用协议适配器测试当次草稿，并以稳定分类记录状态。 静态按键表按设备 Profile 编译一次。每个租约仍核对活动服务、原始映射和写回结果。",
+    "summary": "MyGo 负责主线程、事件循环、菜单与窗口；cmd/mimac 作组合根。Core 按输入实例隔离连接和水位，共享按键租约与唯一语音会话，pluginrt 与设备/工具/音频/文本/显示适配分开。此前固定包 WeType 两轮真实遥控会话通过；2026-11-03 豆包固定包两轮通过。WeType 冷态首轮、外部麦克风变化和异常恢复仍待验；Pro 2 精确型号/协议仍待握手；Siri 实时随声未验。 后端选择在宿主启动前解析；保存选择不安装组件、不启用遥控器，也不等于路由就绪。 正式 App 的默认、保存、当次覆盖、覆盖后重开与清除五种配置情形已独立通过；音频准备和真实收音另验。 豆包控制服务在现有资源 worker 内、Sink.Prepare 后准备：原生应用启动完成及一次 UUID 配置应答，身份复核后才发布资源 Ready。不是录音/选路 ACK；Core、MyGo 主循环与实际 PID/UID 门保持。独立冷暖合成范围与正式 App 验收分别记录。 豆包与微信共用应用身份装饰器，将尚未注册音频的唯一应用识别为准备前空闲；原生查询错误继续拒绝。Source 明确故障且 Core 空闲、无按键时，宿主沿既有音频 owner retire/close/rebuild 一次；成功完成匹配的实际音频会话后重新开放一次独立恢复；权限、蓝牙状态与取消/超时不自动重试。不重启 HID、不补发按键，清理失败与持续故障保持保护。 云端语音供应商共用一张预设表，批量传输适配 OpenAI 兼容、Deepgram、ElevenLabs Scribe V2 和阿里云百炼的 Qwen3-ASR-Flash、Fun-ASR-Flash，Seed-ASR 使用双向流式。可选批量转写复用 16 kHz ATVV 路由、Core 和共享最终文字投递。PCM 内存有界，松键排空发送一次 WAV，取消传给 HTTP；下一次有效按下复用 Core 延后按压，取消旧上传后才接管。本地合成契约已覆盖上传、错误、焦点和回退，真实遥控器及系统钥匙串另验。 可选 Seed-ASR 1.0 和 2.0（小时版或并发版）复用直连路由，实时、录后与探测共用启动握手，拒绝后直接关连接，按阶段记录失败。实时按住时发送 16 kHz PCM，末帧后有界等定稿，取消即回收连接与读写任务。按接口分别存入新版 API Key 和旧版 App ID / Access Token。 宿主按会话令牌结算直连定稿或可核实的输入法结果，单次投递由共享文本适配器复核窗口、字段与选区。已确认可编辑且只有标记范围的字段优先用完整 Unicode 事件。受控粘贴只借用可还原的剪贴板。主窗口、菜单与页面导航由 MyGo 宿主管理。独立诊断和默认关闭的输入法接收实验共用 MyGo 文本缓冲。接收实验在开始动作前准备，失焦封存，结束后关窗，核对原进程、窗口、字段、选区及会话令牌，再绑定 5 秒租期并单次写入。交付回执区分已确认、已发送未验证与剪贴板恢复失败。两款输入法的真实回调、焦点归还和写入仍待独占现场验收。语音面板共用非激活、穿透及全屏辅助策略，按阶段停止刷新。 插件页分设备、云端供应商、本机识别与语音输入法四组呈现；配置和详情在当前窗口的 Magpie 弹窗中编辑单项参数。新上架的型号与既有导入同名时沿用已保存清单。内置模型通过固定 HTTPS 制品安装。宿主统一仲裁预热、实时与手动识别，无设备路由时使用短生命周期运行时。路由启动时后台预热，按下语音键时唤醒，松键排空等待同一次启动。校验结果按文件身份和固定 SHA-256 复用。10 分钟空闲、路由退役、失败或取消时回收。内存压力告警立即回收，MyGo 在休眠和锁屏时回收空闲模型，启动或推理时防止 App Nap。自定义 local_http 清单继续连接数字回环服务。 云端弹窗复用协议适配器测试当次草稿，并以稳定分类记录状态。 静态按键表按设备 Profile 编译一次。每个租约仍核对活动服务、原始映射和写回结果。",
     "sourcePaths": [
       "cmd/mimac/openai_speech.go",
       "cmd/mimac/speech_providers.go",
@@ -104,7 +104,9 @@
       "internal/adapters/xiaomi/voice_lease.go",
       "internal/adapters/xiaomi/voice_reservation.go",
       "cmd/mimac/output.go",
-      "internal/dictation/session.go"
+      "internal/dictation/session.go",
+      "cmd/mimac/input_bindings.go",
+      "internal/devices/input.go"
     ]
   },
   {
@@ -182,7 +184,7 @@
   {
     "id": "plugin-lifecycle",
     "title": "插件依赖与生命周期",
-    "summary": "MyGo 串行调用固定 pluginrt 清单，注册时固定正向和反向依赖，按拓扑序启动。关闭和失败回滚共用逆序释放，清理失败保留故障模块及依赖。设置归单一 900×660 主窗口。插件页首行直接显示全部、设备、云端供应商、本机识别、语音输入法；本机识别的打开模型目录与筛选同行。卡片组间32pt、行列16pt，仅设备使用独立开关。语音卡首行显示配置、安装、下载、使用或当前状态，次行显示进度、实际状态或推荐。设备通过 info.circle 打开连接指引，配置类卡片使用 gearshape。配置弹窗使用520pt modalWidth、官网和密钥链接采用中性色；云端供应商弹窗不含故障兜底开关。正式版只显示适配可用插件，开发版显示全部；不改写注册或已保存配置。 日用版在实际权限齐备时静默启用遥控器。显式停用写入偏好；启动和权限读回共用已有生命周期，隔离 Dev 不接管。",
+    "summary": "MyGo 串行调用固定 pluginrt 清单，注册时固定正向和反向依赖，按拓扑序启动。关闭和失败回滚共用逆序释放，清理失败保留故障模块及依赖。设置归单一 900×660 主窗口。插件页首行直接显示全部、设备、云端供应商、本机识别、语音输入法；本机识别的打开模型目录与筛选同行。卡片组间32pt、行列16pt，仅设备使用独立开关。语音卡首行显示配置、安装、下载、使用或当前状态，次行显示进度、实际状态或推荐。设备通过 info.circle 打开连接指引，配置类卡片使用 gearshape。配置弹窗使用520pt modalWidth、官网和密钥链接采用中性色；云端供应商弹窗不含故障兜底开关。正式版只显示适配可用插件，开发版显示全部；不改写注册或已保存配置。 日用版在实际权限齐备时静默启用遥控器。显式停用写入 input-bindings.json；启动和权限读回共用已有生命周期，隔离 Dev 不接管。",
     "sourcePaths": [
       "cmd/mimac/main.go",
       "cmd/mimac/plugins.go",
@@ -221,7 +223,9 @@
       "cmd/mimac/settings_mapping_permissions.go",
       "cmd/mimac/live_audio.go",
       "cmd/mimac/voice_overlay_cold_test.go",
-      "cmd/mimac/voice_dot_view.go"
+      "cmd/mimac/voice_dot_view.go",
+      "cmd/mimac/remote_multidevice_test.go",
+      "cmd/mimac/input_bindings.go"
     ]
   },
   {
@@ -229,6 +233,13 @@
     "title": "物理按键与 PCM 双通路",
     "summary": "虚拟麦输出从停写恢复时检查播放时钟与已提交样本；已播完的空队列在原设备上重新开始，沿用同次按压和识别会话。等待接收器与 Core 期间只填有界 FIFO，双门后才输出；源停止与 EOF 完成后按有限尾部时长排空。217c47d 固定包两轮真实豆包整句追加，109680/93360 源样本与已知输出接受数分别相等；旧偶发缺字与 Siri 观感仍待。 豆包控制服务在现有资源 worker 内、Sink.Prepare 后准备：原生应用启动完成及一次 UUID 配置应答，身份复核后才发布资源 Ready。不是录音/选路 ACK；Core、MyGo 主循环与实际 PID/UID 门保持。独立冷暖合成范围与正式 App 验收分别记录。 豆包与微信共用应用身份装饰器，将尚未注册音频的唯一应用识别为准备前空闲；原生查询错误继续拒绝。 宿主按钮诊断只统计协调器接受的设备事件，启动前检查失败仍保留边沿计数；诊断计数不代表动作或音频启动成功。 日用普通启动在缺少后端配置时可自动复用已经验证的兼容端点和受支持工具，显式空值保留快捷键路径。 按下时若音源已报可恢复故障，即便主线程尚未收到通知，也先启动同一条有界恢复流程。兼容路由准备遇到当前输入法仍占用麦克风时，只在下一次有效实体语音按压后沿既有清理流程重新准备一次；由既有路由通知接续仍按住的手势。持续忙、不再按压或提前松手均不会在后台循环重试或补发按键。新按压若发生在上一会话排空或同一路由恢复期间，只保留这一枚仍按住的 press token 与冻结 Binding；仅同设备代次、工具路径、动作不变且路由就绪后晋升一次。松手、取消或身份变化清除候选，并只丢弃尚未交给 Runtime 的源，不自动补按。仅同一代际、同一连接、同一会话 token 的终止 Completion 证实 Source.Read 曾返回非空 PCM，才恢复一次音源重建预算；目标 Sink/应用消费无需成功，但准备、零样本、过期会话或清理失败均不重置预算。日用阶段日志可关联宿主按压、接收端和会话失败。 ATVV 的同一份有界 PCM 队列自会话预留起接收数据。实际订阅和 CAPS 就绪后才交给消费者。生产连接先预留首句再注册原生回调，未预留且已开始的流等自身 STOP。未认领的预留只等待有效 START，丢弃缺少归属的前导音频且不锁住路由；Runtime 已认领的流仍按协议报告音频先于 START。上一句仍在排空时，下一条实际 START 只进入同一连接的下一预留；该流在被接手前已经 STOP 时丢弃，避免串句。撤销等待中的手势只丢未交付的样本，Runtime 已接管的上一句保留到排空。 按连接和流号关联每秒包数、接收字节与解码样本，同步派发耗时和最长相邻间隔分别记录。 接收端停读只产生一次早期回执。源端中断的前缀只交给已启用的历史保存，恢复只能使用完整音频。",
     "sourcePaths": [
+      "internal/adapters/xiaomi/monitor_darwin.go",
+      "cmd/mimac/remote_model.go",
+      "cmd/mimac/input_bindings.go",
+      "cmd/mimac/mappings.go",
+      "cmd/mimac/tool_shortcuts.go",
+      "cmd/mimac/multidevice_test.go",
+      "cmd/mimac/remote_multidevice_test.go",
       "internal/adapters/audiooutput/sink.go",
       "internal/adapters/audiooutput/native_darwin.go",
       "internal/adapters/textoutput/relay_suffix.go",
@@ -286,7 +297,8 @@
       "cmd/mimac/remote_retry_properties_test.go",
       "internal/bridge/core_hotpath_test.go",
       "internal/audiosession/pcm_stage_allocation_test.go",
-      "internal/audiosession/audio_repair_properties_test.go"
+      "internal/audiosession/audio_repair_properties_test.go",
+      "internal/adapters/xiaomi/monitor.go"
     ]
   },
   {
@@ -294,6 +306,7 @@
     "title": "核心语音会话状态机",
     "summary": "Core 以完整 SessionToken 管理 admission、Preparing、Capturing、Draining 与取消。按住期间确认停读后释放识别快捷键，源 PCM 延续至匹配松键和 EOF。输入法音频路由另按同一令牌观察编辑器，松键清除中间字幕，源结束后用有界窗口核对提交。已确认的最终框提交无需重写。旧框仅在新增范围、基线和目标仍核实的情况下尝试撤回和迁移。仅明确提前停读或可读字段证实无提交时，完整源 PCM 可交 Apple 或获准的外部识别器。健康黑盒编辑器只记录工具、未回传状态与可选录音。会话被下一按取代后只更新原历史，无法安全交付的最新结果可从菜单复制。原生写入回执与真实应用验收分别核对。 立即和延后准入共用单向撤销。输入法片段按持键、包跨度与解码时长共同判定。",
     "sourcePaths": [
+      "internal/bridge/core_multidevice_test.go",
       "internal/bridge/deferred_voice_test.go",
       "internal/bridge/action_test.go",
       "internal/adapters/textoutput/relay_suffix.go",
@@ -333,7 +346,8 @@
       "internal/adapters/xiaomi/atvv/source.go",
       "internal/adapters/xiaomi/atvv/source_test.go",
       "script/inspect_atvv_arrivals.py",
-      "script/test_inspect_atvv_arrivals.py"
+      "script/test_inspect_atvv_arrivals.py",
+      "cmd/mimac/multidevice_test.go"
     ]
   },
   {
@@ -720,9 +734,10 @@
   {
     "id": "power-quit-recovery",
     "title": "睡眠、关闭与恢复",
-    "summary": "睡眠/锁屏路径先阻止新输入，再退役设备和音频 owner；恢复只尝试一次且不触发权限提示。显式停用写入偏好，休眠和退出只处理本次资源与恢复意图。最新固定包正常退出已验；断连重连、睡眠唤醒、锁屏解锁与权限撤销/恢复的实机矩阵仍待验.",
+    "summary": "睡眠/锁屏路径先阻止新输入，再退役遥控器及其所属路由；恢复只尝试一次且不触发权限提示。显式停用写入 input-bindings.json，休眠和退出只处理本次资源与恢复意图。最新固定包正常退出已验；断连重连、睡眠唤醒、锁屏解锁与权限撤销/恢复的实机矩阵仍待验.",
     "sourcePaths": [
       "cmd/mimac/power.go",
+      "cmd/mimac/input_bindings.go",
       "cmd/mimac/remote.go",
       "cmd/mimac/main.go",
       "cmd/mimac/audio_sessions.go",
@@ -819,8 +834,11 @@
   {
     "id": "first-use-setup",
     "title": "首次使用与设备连接",
-    "summary": "首启仍以欢迎页和连接遥控器、准备语音工具、系统权限三步完成。第2步只显示 Apple 语音识别、豆包输入法和微信输入法；云端供应商、本机识别与 Hex 在插件页配置。日常设置统一落在一个主窗口，按键映射左栏顶部仅放设备名与电量、遥控器保持居中、底部显示状态与启停。插件页分类为全部、设备、云端供应商、本机识别、语音输入法；设备卡片连接指引弹窗保留连接状态、电量、蓝牙设置、重试、音频重连和配对指引。 日用冷启动和授权读回均可静默启用，用户主动停用后尊重偏好。授权缺项时从映射页定位通用权限组，由统一管理动作打开引导。首启和通用仅在系统设置已运行时自动定位待授权列表。重开恢复只导航。小卡后台只读预检，显式操作与新拖放重查无凭据结果，确证旧登记后同代同项只清理成功一次。蓝牙音频在蓝牙实际获准后准备。设备指引首行的电量靠右。",
+    "summary": "首启仍以欢迎页和连接遥控器、准备语音工具、系统权限三步完成。第2步只显示 Apple 语音识别、豆包输入法和微信输入法；其他语音工具在插件页配置。日常设置统一落在一个主窗口，按键映射左栏顶部仅放设备名与电量、遥控器保持居中、底部显示状态与启停。插件页分类为全部、设备、云端供应商、本机识别、语音输入法；设备卡片连接指引弹窗保留连接状态、电量、蓝牙设置、重试、音频重连和配对指引。 日用冷启动和授权读回只对意图为 auto 或 on 的遥控器尝试静默启用，新装和新增设备默认 off。授权缺项时从映射页定位通用权限组，由统一管理动作打开引导。首启和通用仅在系统设置已运行时自动定位待授权列表。重开恢复只导航。小卡后台只读预检，显式操作与新拖放重查无凭据结果，确证旧登记后同代同项只清理成功一次。蓝牙音频在蓝牙实际获准后准备。设备指引首行的电量靠右。",
     "sourcePaths": [
+      "cmd/mimac/input_bindings_test.go",
+      "cmd/mimac/mappings.go",
+      "cmd/mimac/tool_shortcuts.go",
       "cmd/mimac/startup.go",
       "cmd/mimac/setup.go",
       "cmd/mimac/settings.go",
@@ -907,7 +925,8 @@
       "Assets/Providers/xiaomi-color.svg",
       "cmd/mimac/remote.go",
       "cmd/mimac/preferences.go",
-      "cmd/mimac/remote_auto_enable_test.go"
+      "cmd/mimac/remote_auto_enable_test.go",
+      "cmd/mimac/input_bindings.go"
     ]
   }
 ]
