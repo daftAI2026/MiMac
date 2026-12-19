@@ -33,8 +33,40 @@ func (s *shell) applicationMenu() *mygo.Menu {
 			mygo.Separator(),
 			{Role: mygo.RoleQuit},
 		}},
-		{Role: mygo.RoleFileMenu}, {Role: mygo.RoleEditMenu}, {Role: mygo.RoleViewMenu}, {Role: mygo.RoleWindowMenu},
+		{Role: mygo.RoleFileMenu, Submenu: []*mygo.MenuItem{
+			{ID: "close-window", Role: mygo.RoleClose},
+			{ID: "close-permission-guide", Label: "关闭系统权限面板", Hidden: true, Click: func(*mygo.MenuItem, *mygo.Window) {
+				s.dismissPermissionGuide(permissionGuideTraceCloseMenu)
+			}},
+		}},
+		{Role: mygo.RoleEditMenu}, {Role: mygo.RoleViewMenu}, {Role: mygo.RoleWindowMenu},
 	})
+}
+
+// AppKit can still match a hidden RoleClose before reaching the guide.
+// Move its one key equivalent with the visible command. During recording
+// only move the saved binding so the recorder keeps receiving the keys.
+func (s *shell) setPermissionGuideCloseMenu(menu *mygo.Menu, visible bool) {
+	if menu == nil {
+		return
+	}
+	from, to := menu.ItemByID("close-window"), menu.ItemByID("close-permission-guide")
+	if !visible {
+		from, to = to, from
+	}
+	if from == nil || to == nil || to.IsVisible() {
+		return
+	}
+	if paused := s.recorderAccelerators; paused != nil {
+		paused[to] = paused[from]
+		delete(paused, from)
+	} else {
+		accelerator := from.Accelerator
+		from.SetAccelerator("")
+		to.SetAccelerator(accelerator)
+	}
+	from.SetVisible(false)
+	to.SetVisible(true)
 }
 
 func (s *shell) openWorkspacePermissions() {

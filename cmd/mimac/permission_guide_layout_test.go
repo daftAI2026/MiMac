@@ -38,6 +38,10 @@ func TestPermissionGuideLayoutKeepsEveryRequiredRowVisible(t *testing.T) {
 				view := ui.NewTester(s.permissionGuideView, permissionGuideWidth, height)
 				view.SetDark(dark)
 				view.Advance(2 * time.Millisecond)
+				closeButton, ok := view.AccessByRole(ui.RoleButton, "关闭系统权限面板")
+				if !ok || closeButton.Bounds != (ui.Rect{X: 8, Y: 8, W: 20, H: 20}) {
+					t.Fatalf("guide close hit area = %v, found %t", closeButton.Bounds, ok)
+				}
 				icon := s.iconBounds
 				title, ok := view.Find("管理权限")
 				if !ok || math.Abs(float64(title.Y-160)) > 1 || title.H != 30 {

@@ -117,3 +117,18 @@ func TestOnboardingFinishesPermissionVisitOnFinalGrant(t *testing.T) {
 		})
 	}
 }
+
+func TestPermissionGuideSettledSnapshotCancelsQueuedPoll(t *testing.T) {
+	for _, access := range []permissionGuideAccess{permissionGuideGranted, permissionGuideRestricted} {
+		s := &shell{}
+		timer := time.NewTimer(time.Hour)
+		defer timer.Stop()
+		s.pollTimer = timer
+		token := s.pollGeneration
+		s.snapshot.rows = []permissionGuideRow{{id: permissionGuideBluetooth, access: access}}
+		s.publishPermissionGuideSnapshot(s.snapshot)
+		if s.pollTimer != nil || permissionGuideTimerCurrent(token, s.pollGeneration) {
+			t.Errorf("settled access %v left a pending timer or accepted its callback", access)
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/testutil"
@@ -395,4 +396,34 @@ func TestAboutSharesWorkspaceSidebarGeometry(t *testing.T) {
 	if first, ok := view.AccessByRole(ui.RoleTab, string(pageHistory)); !ok || first.Bounds != history.Bounds {
 		t.Fatal("About page changed the workspace sidebar layout")
 	}
+}
+
+func TestSettingsMenuSeparatesPermissionGuideCloseFromNativeClose(t *testing.T) {
+	s := &shell{}
+	menu := s.applicationMenu()
+	window, guide := menu.ItemByID("close-window"), menu.ItemByID("close-permission-guide")
+	if window == nil || window.Role != mygo.RoleClose || guide == nil || guide.Role != "" || guide.Click == nil {
+		t.Fatal("expected a native window command and a separate guide command")
+	}
+	check := func(active, hidden *mygo.MenuItem) {
+		t.Helper()
+		if !active.IsVisible() || hidden.IsVisible() || active.Accelerator != "CmdOrCtrl+W" || hidden.Accelerator != "" {
+			t.Fatalf("expected only %q to own Close, bindings %q / %q", active.ID, active.Accelerator, hidden.Accelerator)
+		}
+	}
+	check(window, guide)
+	s.setPermissionGuideCloseMenu(menu, true)
+	check(guide, window)
+	s.setPermissionGuideCloseMenu(menu, false)
+	s.setPermissionGuideCloseMenu(menu, false)
+	check(window, guide)
+
+	s.recorderAccelerators = map[*mygo.MenuItem]string{window: window.Accelerator}
+	window.SetAccelerator("")
+	s.setPermissionGuideCloseMenu(menu, true)
+	if guide.Accelerator != "" || window.Accelerator != "" {
+		t.Fatal("showing the panel stole the recorder's shortcut")
+	}
+	s.syncRecorderAccelerators()
+	check(guide, window)
 }

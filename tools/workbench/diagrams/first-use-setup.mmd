@@ -68,12 +68,19 @@ flowchart TD
     menuPermissions["菜单：系统权限"] --> permissionGuide
     generalPermissions -->|管理权限| permissionGuide
     permissionGuide -.-> nativeWindow["MyGo 在首帧前为可路由的可见设置窗口留出位置，小卡不取得键盘"]
+    nativeWindow --> closeCommand["小卡可见时，MiMac 文件菜单将 ⌘W 交给小卡；主窗和首启窗收到的关闭快捷键也优先收卡。原生拖放期间由系统处理取消"]
+    closeCommand --> keepSettings
     permissionGuide --> existingSettings{"系统设置已运行且有可路由的列表权限？"}
     existingSettings -->|首启授权或通用管理权限| explicitOpen
     existingSettings -->|系统重开恢复或菜单概览，仅导航| settings
     existingSettings -->|否或指定蓝牙| standalone["独立显示小卡，等待行内操作，不跟随也不显示飞标"]
     permissionGuide --> inspect["按权限类别只读查询：分别读取输入监控、AX辅助功能和蓝牙"]
     inspect --> missing{"所需能力仍缺权限？"}
+    inspect --> polling{"仍有可授权项？"}
+    polling -->|是| poll["可见小卡每 700ms 复查，授权读回期每 100ms 复查"]
+    poll --> guideRefresh
+    polling -->|否| settled["撤销小卡定时器，通用与重开保留末态；激活、主窗聚焦或重进时核对撤权"]
+    settled -->|复查发现待授权| poll
     missing -->|是| grantAction["用户显式点击授权"]
     titleLink["用户点击权限标题链接"] --> explicitOpen
     settings["释放小卡键窗口，向运行中的系统设置交接激活，再打开对应页"]
@@ -118,7 +125,7 @@ flowchart TD
     sharedSetup --> permissionGuide
     sharedSetup -.-> permissionSummary["首启最后一项获准：收起小卡，主卡保留继续；本进程点击过首启授权时，向系统设置发一次正常退出请求，再请求回到首启；通用小卡保持打开"]
     identity["日用权限归 MiMac；开发权限归 MiMac Dev，均只管理自身 Bundle"] -.-> inspect
-    permissionGuide -->|关闭| keepSettings["停止轮询与跟随，关闭示意与拖动遮罩窗口，保留设置与菜单入口"]
+    permissionGuide -->|点击小卡关闭按钮| keepSettings["恢复原生关闭命令，停止轮询与跟随，关闭示意与拖动遮罩窗口，保留设置与菜单入口"]
     detected -->|是| connected["显示已连接，无需再次配对"]
     connected --> mappings["前往按键映射，保留现有模型、键值与工具选择"]
     mappings --> remotePermissions{"输入监控和设备控制已实际就绪？"}

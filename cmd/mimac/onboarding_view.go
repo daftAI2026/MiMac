@@ -60,6 +60,9 @@ func onboardingBalancedTextWidth(c *ui.Context, text string, size float32, weigh
 
 func (s *shell) onboardingView(c *ui.Context) {
 	defer onboardingTitleBarDragRegion(c)
+	if s.guideWindow != nil && windowCloseShortcut(c) {
+		s.dismissPermissionGuide(permissionGuideTraceCloseShortcut)
+	}
 
 	a := appAppearance(c.Theme().Dark, s.preferencesState.value.TextSize)
 	a.fonts = fontSizes{caption: onboardingCaptionSize, body: onboardingBodySize, title: onboardingTitleSize}

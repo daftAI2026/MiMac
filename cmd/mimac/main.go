@@ -147,7 +147,9 @@ func (s *shell) showWorkspace() {
 		if s.closing {
 			return
 		}
-		if !s.permissionGuideRefreshSurfaceVisible() {
+		if s.permissionGuideVisible() {
+			s.refreshPermissionGuide()
+		} else if !s.onboardingPermissionSurfaceVisible() {
 			s.refreshRemotePermissions()
 		}
 		if !s.showsRemoteBattery() {
@@ -159,6 +161,9 @@ func (s *shell) showWorkspace() {
 		}
 	})
 	s.window.OnClosed(func() {
+		if s.permissionGuideVisible() {
+			permissionGuideTrace(permissionGuideTraceHostClosed, s.currentID, permissionGuideTraceObserved, permissionGuideUnknown, permissionGuideUnknown)
+		}
 		s.closePreferencesForm()
 		s.clearOpenAISpeechDraft()
 		s.settingsModalID = ""

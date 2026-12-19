@@ -18,9 +18,13 @@ func (s *shell) onboardingPermissionSurfaceVisible() bool {
 	return window != nil && !window.IsDestroyed() && window.IsVisible() && s.onboarding.step == onboardingStepPermissions
 }
 
-func (s *shell) permissionGuideRefreshSurfaceVisible() bool {
+func (s *shell) permissionGuideVisible() bool {
 	window := s.guideWindow
-	return (window != nil && !window.IsDestroyed() && window.IsVisible()) || s.onboardingPermissionSurfaceVisible()
+	return window != nil && !window.IsDestroyed() && window.IsVisible()
+}
+
+func (s *shell) permissionGuideRefreshSurfaceVisible() bool {
+	return s.permissionGuideVisible() || s.onboardingPermissionSurfaceVisible()
 }
 
 func (s *shell) permissionGuideInteractionActive() bool {
@@ -33,6 +37,11 @@ func (s *shell) publishPermissionGuideSnapshot(next permissionGuideSnapshot) (gu
 	}
 	guideChanged = !samePermissionGuideSnapshot(s.snapshot, next)
 	s.snapshot = next
+	s.finishPermissionGuideNativeRequest(next)
+	if !permissionGuideHasPendingAuthorization(next) {
+		s.stopPermissionGuideReadback()
+		s.stopPermissionGuidePolling()
+	}
 	s.reconcileRemotePermissions(next)
 	if s.onboarding.step == onboardingStepPermissions {
 		s.onboarding.permissionSnapshot = next
@@ -55,10 +64,6 @@ func (s *shell) refreshPermissionGuideSnapshot() bool {
 		}
 		next := s.readPermissionGuideSnapshot()
 		s.publishPermissionGuideSnapshot(next)
-		s.finishPermissionGuideNativeRequest(next)
-		if !permissionGuideHasPendingAuthorization(next) {
-			s.stopPermissionGuideReadback()
-		}
 		return true
 	}
 
@@ -67,7 +72,6 @@ func (s *shell) refreshPermissionGuideSnapshot() bool {
 	closeOnboardingGuide, finishSettingsVisit := s.onboarding.completePermissionVisit(previous, next)
 	previousHeight := permissionGuideWindowHeight(previous)
 	changed, _ := s.publishPermissionGuideSnapshot(next)
-	s.finishPermissionGuideNativeRequest(next)
 	if attempt := s.repairAttempt; attempt != nil && !permissionGuideRepairPending(next, attempt.id) {
 		s.repairAttempt = nil
 	}
@@ -87,9 +91,6 @@ func (s *shell) refreshPermissionGuideSnapshot() bool {
 	if changed && s.followActive && permissionGuideHasPendingAuthorization(next) {
 		s.armPermissionGuideReadback(false)
 	}
-	if !permissionGuideHasPendingAuthorization(next) {
-		s.stopPermissionGuideReadback()
-	}
 	stateChanged := s.advancePermissionGuide()
 	if changed && !stateChanged {
 		s.prepareDragRegistration(s.currentID)
@@ -103,10 +104,9 @@ func (s *shell) refreshPermissionGuideSnapshot() bool {
 func (s *shell) schedulePermissionGuideReadback() {
 	if s.followActive || s.settingsOpenedFor != 0 || s.permissionGuideNativeRequest {
 		s.armPermissionGuideReadback(s.permissionGuideNativeRequest)
-		if window := s.guideWindow; window != nil && !window.IsDestroyed() && window.IsVisible() {
-			s.schedulePermissionGuidePoll(window, s.generation)
-		}
 	}
+	// Activation can reveal a revocation on a completed, standalone card.
+	s.schedulePermissionGuidePoll(s.guideWindow, s.generation)
 }
 
 func (s *shell) stopPermissionGuideReadback() {

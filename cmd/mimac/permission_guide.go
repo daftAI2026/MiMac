@@ -194,11 +194,13 @@ func (s *shell) showPermissionGuideFor(preferred permissionGuideID, entry permis
 	window.SetMovable(true)
 	window.OnShow(func() {
 		if s.guideWindow == window && s.generation == generation {
+			s.setPermissionGuideCloseMenu(mygo.App.Menu(), true)
 			s.schedulePermissionGuidePoll(window, generation)
 		}
 	})
 	window.OnHide(func() {
 		if s.guideWindow == window && s.generation == generation {
+			s.setPermissionGuideCloseMenu(mygo.App.Menu(), false)
 			s.cancelPermissionGuidePreOpen()
 			s.stopPermissionGuidePolling()
 			s.stopPermissionGuideFollowing()
@@ -221,6 +223,8 @@ func (s *shell) showPermissionGuideFor(preferred permissionGuideID, entry permis
 	})
 	window.OnClosed(func() {
 		if s.guideWindow == window {
+			s.setPermissionGuideCloseMenu(mygo.App.Menu(), false)
+			permissionGuideTrace(permissionGuideTraceClosed, s.currentID, permissionGuideTraceObserved, permissionGuideUnknown, permissionGuideUnknown)
 			s.cancelPermissionGuideTimers()
 			s.closePermissionGuideIllustration()
 			permissionguide.CancelBluetoothRequest()
@@ -271,6 +275,19 @@ func permissionGuideStandaloneX(area, panel mygo.Rectangle) int {
 		return panel.X
 	}
 	return min(area.X+area.Width/2, area.X+area.Width-panel.Width)
+}
+
+// A pointer-only panel leaves keyboard focus with its host. Consume a close
+// command during a native drag as well, leaving cancellation to AppKit.
+func (s *shell) dismissPermissionGuide(source permissionGuideTraceEvent) bool {
+	if !s.permissionGuideVisible() {
+		return false
+	}
+	if !s.closing && !s.permissionGuideInteractionActive() {
+		permissionGuideTrace(source, s.currentID, permissionGuideTraceSubmitted, permissionGuideUnknown, permissionGuideUnknown)
+		s.closePermissionGuide()
+	}
+	return true
 }
 
 // closePermissionGuide releases the panel through MyGo's normal window close
@@ -372,6 +389,9 @@ func (s *shell) schedulePermissionGuidePoll(window *mygo.Window, generation uint
 		return
 	}
 	s.stopPermissionGuidePolling()
+	if !permissionGuideHasPendingAuthorization(s.snapshot) {
+		return
+	}
 	token := s.pollGeneration
 	interval := s.permissionGuidePollIntervalAt(time.Now())
 	if s.permissionGuideInteractionActive() {
@@ -788,7 +808,7 @@ func (s *shell) permissionGuideView(c *ui.Context) {
 				}
 			})
 			if close.Clicked() {
-				s.closePermissionGuide()
+				s.dismissPermissionGuide(permissionGuideTraceCloseButton)
 			}
 			ui.Box(c).Grow(1).FillHeight().DragWindow()
 		})

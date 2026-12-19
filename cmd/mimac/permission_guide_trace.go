@@ -18,6 +18,11 @@ const privateTraceMaxBytes = 1 << 20
 type permissionGuideTraceEvent string
 
 const (
+	permissionGuideTraceCloseButton       permissionGuideTraceEvent = "close_button"
+	permissionGuideTraceCloseShortcut     permissionGuideTraceEvent = "close_shortcut"
+	permissionGuideTraceCloseMenu         permissionGuideTraceEvent = "close_menu"
+	permissionGuideTraceClosed            permissionGuideTraceEvent = "guide_closed"
+	permissionGuideTraceHostClosed        permissionGuideTraceEvent = "workspace_closed"
 	permissionGuideTraceDragThreshold     permissionGuideTraceEvent = "drag_threshold"
 	permissionGuideTraceNativeDragStarted permissionGuideTraceEvent = "native_drag_started"
 	permissionGuideTraceSettingsCheck     permissionGuideTraceEvent = "settings_check"

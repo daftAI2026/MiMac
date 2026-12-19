@@ -72,13 +72,17 @@ const (
 	pagePlugins  settingsPage = "插件"
 )
 
+func windowCloseShortcut(c *ui.Context) bool {
+	return (c.Shortcut(ui.Cmd, ui.KeyW) || c.Shortcut(0, ui.KeyEscape)) && !c.ShortcutRepeated()
+}
+
 func (s *shell) settings(c *ui.Context) {
 	s.syncRecorderAccelerators()
-	if s.editButton == "" && s.settingsModalID == "" && (c.Shortcut(ui.Cmd, ui.KeyW) || c.Shortcut(0, ui.KeyEscape)) {
-		if s.window != nil {
+	if s.editButton == "" && s.settingsModalID == "" && windowCloseShortcut(c) {
+		if !s.dismissPermissionGuide(permissionGuideTraceCloseShortcut) && s.window != nil {
 			s.window.Close()
+			return
 		}
-		return
 	}
 	a := appAppearance(c.Theme().Dark, s.preferencesState.value.TextSize)
 	c.SetTheme(&a.theme)
