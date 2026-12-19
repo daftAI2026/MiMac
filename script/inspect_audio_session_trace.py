@@ -123,7 +123,59 @@ def metric_integer(value, line_number, low=0, high=2**64 - 1):
     return int(value)
 
 
+SEED_FINAL = {"seed_frames", "seed_samples", "seed_tail_samples", "seed_reported_audio_ms",
+              "seed_gap_min_ms", "seed_gap_max_ms", "seed_tail_to_final_ms", "seed_subscribed",
+              "seed_partials", "seed_partials_accepted", "seed_final_kind", "seed_final_bytes",
+              "pcm_peak", "pcm_rms"}
+SEED_FAILURE = {"seed_phase", "seed_http_status", "seed_dial_ms", "seed_upgrade_ms",
+                "seed_init_write_ms", "seed_ack_ms", "seed_final_wait_ms"}
+SEED_FIELDS = SEED_FINAL | SEED_FAILURE
+OPTIONAL_TRACE_FIELDS |= SEED_FIELDS
+
+
+def parse_seed(fields, record, line_number):
+    present = fields.keys() & SEED_FIELDS
+    if not present:
+        return
+    receipt = record["pcm_receipt"]
+    final = present == SEED_FINAL and record["event"] == "drained" and record["result"] == "ok"
+    failure = present == SEED_FAILURE and record["event"] == "failed"
+    if receipt is None or record["press"] or not (final or failure):
+        raise ValueError(f"line {line_number}: invalid Seed receipt")
+    for key in present:
+        value = fields[key]
+        if key == "seed_final_kind":
+            if value not in {"text", "blank", "missing_text", "no_payload"}:
+                raise ValueError(f"line {line_number}: invalid Seed final kind")
+            receipt[key] = value
+        elif key == "seed_phase":
+            if value not in {"dial", "upgrade", "init_write", "init_ack", "stream", "drain", "final"}:
+                raise ValueError(f"line {line_number}: invalid Seed phase")
+            receipt[key] = value
+        elif key == "seed_subscribed":
+            if value not in {"0", "1"}:
+                raise ValueError(f"line {line_number}: invalid Seed flag")
+            receipt[key] = value == "1"
+        elif key == "seed_reported_audio_ms":
+            receipt[key] = metric_integer(value, line_number, -1, 2**63 - 1)
+        elif key.endswith("_ms") or key == "pcm_rms":
+            if not re.fullmatch(r"[0-9]{1,20}([.][0-9]{1,3})?", value):
+                raise ValueError(f"line {line_number}: invalid Seed measurement")
+            receipt[key] = float(value)
+        else:
+            limit = {"pcm_peak": 32768, "seed_http_status": 999}.get(key, 2**63 - 1)
+            receipt[key] = metric_integer(value, line_number, high=limit)
+    if final and (not receipt["seed_frames"] or receipt["seed_gap_min_ms"] > receipt["seed_gap_max_ms"]
+                  or receipt["seed_tail_samples"] > receipt["seed_samples"]
+                  or receipt["seed_partials_accepted"] > receipt["seed_partials"]
+                  or receipt["pcm_rms"] > receipt["pcm_peak"]
+                  or (receipt["seed_final_kind"] == "text" and not receipt["seed_final_bytes"])
+                  or (receipt["seed_final_kind"] in {"no_payload", "missing_text"} and receipt["seed_final_bytes"])):
+        raise ValueError(f"line {line_number}: inconsistent Seed metrics")
+
+
 def parse_metrics(fields, record, line_number):
+    parse_seed(fields, record, line_number)
     source = fields.keys() & SOURCE_FIELDS
     if source:
         receipt = record["pcm_receipt"]
@@ -271,6 +323,7 @@ def parse_trace_line(line: str, line_number: int) -> dict:
     try:
         record = {
             "at": parse_time(fields["time"]),
+            "timestamp": fields["time"],
             "pid": int(fields["pid"]),
             "generation": int(fields["generation"]),
             "press": int(fields["press"]),
@@ -585,18 +638,48 @@ def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
     return output
 
 
+def attach_seed(records, path, pid, start, end):
+    # The host copies the exact completion into the companion log. Other
+    # adapters also write independent records there, without a press edge.
+    def identity(row):
+        return row["timestamp"], row["generation"], row["session"], row["event"]
+
+    owners = {identity(row): row for row in records if row["pcm_receipt"] is not None}
+    with path.open(encoding="utf-8") as stream:
+        for number, line in enumerate(stream, 1):
+            if not re.search(r"(?:^|\s)(?:seed_|pcm_peak=|pcm_rms=)", line):
+                continue
+            record_pid, at = trace_identity(line, number)
+            if record_pid != pid or not start <= at <= end:
+                continue
+            row = parse_trace_line(line, number)
+            owner = owners.get(identity(row))
+            if owner is None:
+                continue
+            pcm = owner["pcm_receipt"]
+            extra = row["pcm_receipt"]
+            if (any(owner[k] != row[k] for k in ("press", "stage", "result"))
+                    or pcm.keys() & SEED_FIELDS or not pcm.items() <= extra.items()):
+                raise ValueError(f"line {number}: conflicting Seed completion")
+            pcm.update(extra)
+
+
 def inspect(path: Path, *, pid: int, start: str, end: str,
             voice_report_path: Path | None = None, metrics_path: Path | None = None,
             remote_audio_path: Path | None = None) -> dict:
-    if (metrics_path is None) != (remote_audio_path is None):
-        raise ValueError("--metrics and --remote-audio must be supplied together")
+    if remote_audio_path is not None and metrics_path is None:
+        raise ValueError("--remote-audio requires --metrics")
     start_time, end_time = parse_time(start), parse_time(end)
     records = read_trace(path, pid, start_time, end_time)
+    if metrics_path is not None:
+        attach_seed(records, metrics_path, pid, start_time, end_time)
     voice_report = load_voice_report(voice_report_path) if voice_report_path else None
     raw_hash = hashlib.sha256(path.read_bytes()).hexdigest()
     result = summarize(records, pid=pid, start=start_time, end=end_time,
                        trace_sha256=raw_hash, voice_report=voice_report)
     if metrics_path is not None:
+        result["metrics_sha256"] = hashlib.sha256(metrics_path.read_bytes()).hexdigest()
+    if remote_audio_path is not None:
         attach_arrivals(result["presses"], metrics_path, remote_audio_path, pid, start_time, end_time)
     return result
 

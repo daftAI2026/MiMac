@@ -89,3 +89,16 @@ func TestPermissionGuideTraceFileProbe(t *testing.T) {
 		t.Fatalf("trace file must remain private: %v", err)
 	}
 }
+
+func TestPermissionGuideCloseSources(t *testing.T) {
+	for event, source := range map[permissionGuideTraceEvent]string{
+		permissionGuideTraceCloseButton:   "button",
+		permissionGuideTraceCloseMenu:     "menu",
+		permissionGuideTraceCloseShortcut: "shortcut",
+	} {
+		got := permissionGuideTraceRecord(time.Now(), 42, event, permissionGuideInput, permissionGuideTraceSubmitted, permissionGuideUnknown, permissionGuideUnknown)
+		if !strings.HasSuffix(got, " source="+source) {
+			t.Errorf("missing %s source in %s", source, got)
+		}
+	}
+}

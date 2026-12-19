@@ -388,16 +388,7 @@ func (s *shell) schedulePermissionGuidePoll(window *mygo.Window, generation uint
 	if window == nil || window.IsDestroyed() || !window.IsVisible() || s.guideWindow != window || s.generation != generation || s.closing {
 		return
 	}
-	s.stopPermissionGuidePolling()
-	if !permissionGuideHasPendingAuthorization(s.snapshot) {
-		return
-	}
-	token := s.pollGeneration
-	interval := s.permissionGuidePollIntervalAt(time.Now())
-	if s.permissionGuideInteractionActive() {
-		interval = permissionGuidePollInterval
-	}
-	s.pollTimer = time.AfterFunc(interval, func() {
+	s.armPermissionGuidePoll(func(token uint64) {
 		mygo.RunOnMain(func() {
 			if !permissionGuideTimerCurrent(token, s.pollGeneration) || s.guideWindow != window || s.generation != generation || s.closing || !window.IsVisible() {
 				return
@@ -411,6 +402,21 @@ func (s *shell) schedulePermissionGuidePoll(window *mygo.Window, generation uint
 			s.schedulePermissionGuidePoll(window, generation)
 		})
 	})
+}
+
+// A visible guide uses the same timer after presentation and after a
+// capability refresh on activation or focus.
+func (s *shell) armPermissionGuidePoll(fire func(uint64)) {
+	s.stopPermissionGuidePolling()
+	if !permissionGuideHasPendingAuthorization(s.snapshot) {
+		return
+	}
+	token := s.pollGeneration
+	interval := s.permissionGuidePollIntervalAt(time.Now())
+	if s.permissionGuideInteractionActive() {
+		interval = permissionGuidePollInterval
+	}
+	s.pollTimer = time.AfterFunc(interval, func() { fire(token) })
 }
 
 func (s *shell) schedulePermissionGuideFollowing(window *mygo.Window, generation uint64) {

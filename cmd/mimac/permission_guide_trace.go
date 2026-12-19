@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -95,9 +96,14 @@ func permissionGuideKnownAccess(access permissionGuideAccess) bool {
 }
 
 func permissionGuideTraceRecord(at time.Time, pid int, event permissionGuideTraceEvent, id permissionGuideID, result permissionGuideTraceResult, status, previous permissionGuideAccess) string {
-	return fmt.Sprintf("permission_guide time=%s pid=%d event=%s service=%s result=%s status=%s previous=%s",
+	record := fmt.Sprintf("permission_guide time=%s pid=%d event=%s service=%s result=%s status=%s previous=%s",
 		at.UTC().Format(time.RFC3339Nano), pid, event, permissionGuideTraceServiceName(id), result,
 		permissionGuideTraceAccessName(status), permissionGuideTraceAccessName(previous))
+	switch event {
+	case permissionGuideTraceCloseButton, permissionGuideTraceCloseShortcut, permissionGuideTraceCloseMenu:
+		record += " source=" + strings.TrimPrefix(string(event), "close_")
+	}
+	return record
 }
 
 func permissionGuideTrace(event permissionGuideTraceEvent, id permissionGuideID, result permissionGuideTraceResult, status, previous permissionGuideAccess) {

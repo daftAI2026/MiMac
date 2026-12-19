@@ -1503,6 +1503,18 @@ class SettingsFocusRecoveryTests(unittest.TestCase):
         self.assertEqual(visit_ids, ["cancel-reentry-control:1", "cancel-reentry-control:2"])
 
 
+class GuideCloseTraceTests(unittest.TestCase):
+    def test_source_matches_close_event_and_legacy_rows_still_parse(self):
+        base = ("permission_guide time=2026-12-15T12:39:43Z pid=42 event=close_button "
+                "service=ListenEvent result=submitted status=unknown previous=unknown")
+        self.assertNotIn("source", permission_guide_trace_event(base))
+        for source in ("button", "shortcut", "menu"):
+            line = base.replace("close_button", "close_" + source) + " source=" + source
+            self.assertEqual(permission_guide_trace_event(line)["source"], source)
+        self.assertIsNone(permission_guide_trace_event(base + " source=menu"))
+        self.assertIsNone(permission_guide_trace_event(base + " source=unknown"))
+
+
 class NativeDragRegressionTests(unittest.TestCase):
     def test_native_drop_receipt_binds_anonymous_operation_and_error_to_mouse_up(self):
         base = ("permission_guide time=2026-12-15T12:39:43Z pid=42 event=native_drop "

@@ -35,6 +35,57 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
             path.write_text("\n".join(rows) + "\n")
             return inspect(path, pid=pid, start=start, end=end, voice_report_path=voice_report_path)
 
+    def test_seed_final_and_failure_are_typed_and_scoped(self):
+        base = row("2026-11-28T10:00:04Z", session=8, event="drained") + pcm_fields()
+        final = (" seed_frames=3 seed_samples=12 seed_tail_samples=2 seed_reported_audio_ms=-1"
+                 " seed_gap_min_ms=0.020 seed_gap_max_ms=1.234 seed_tail_to_final_ms=0.301"
+                 " seed_subscribed=1 seed_partials=2 seed_partials_accepted=1 seed_final_kind=text"
+                 " seed_final_bytes=17 pcm_peak=32768 pcm_rms=12.3")
+        failed = base.replace("drained", "failed").replace("cutoff=0", "cutoff=1").replace("result=ok", "result=seed_connect")
+        failure = (" seed_phase=upgrade seed_http_status=401 seed_dial_ms=1.100 seed_upgrade_ms=0.100"
+                   " seed_init_write_ms=0.000 seed_ack_ms=0.000 seed_final_wait_ms=0.000")
+        self.assertEqual(parse_trace_line(failed + failure, 1)["pcm_receipt"]["seed_http_status"], 401)
+        parsed = parse_trace_line(base + final, 1)["pcm_receipt"]
+        self.assertIs(parsed["seed_subscribed"], True)
+        self.assertEqual(parsed["seed_reported_audio_ms"], -1)
+        self.assertEqual(parsed["seed_gap_max_ms"], 1.234)
+        self.assertEqual(parsed["pcm_rms"], 12.3)
+        for kind in ("blank", "no_payload", "missing_text"):
+            empty = final.replace("=text", "=" + kind).replace("bytes=17", "bytes=0")
+            self.assertEqual(parse_trace_line(base + empty, 1)["pcm_receipt"]["seed_final_kind"], kind)
+        for bad in (base + failure, failed + final, failed + failure.replace("upgrade ", "secret "),
+                    failed + failure.replace("401", "1000"), base + final + " seed_unknown=x",
+                    base + final + " seed_frames=2", base + final.split(" pcm_rms")[0],
+                    base + final.replace("=text", "=secret"), base + final.replace("=-1", "=-2"),
+                    base + final.replace("=1.234", "=nan"), base + final.replace("=12.3", "=1e2"),
+                    base + final.replace("accepted=1", "accepted=3"), base + final.replace("subscribed=1", "subscribed=2"),
+                    base + final.replace("samples=2", "samples=13"), base + final.replace("32768", "32769")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_trace_line(bad, 1)
+
+    def test_seed_companion_joins_exact_completion_without_remote_audio(self):
+        edge = row("2026-11-28T10:00:01Z", press=1, session=8, event="press")
+        base = row("2026-11-28T10:00:04Z", session=8, event="drained") + pcm_fields()
+        metrics = (base + " seed_frames=1 seed_samples=12 seed_tail_samples=12 seed_reported_audio_ms=10"
+                   " seed_gap_min_ms=0.000 seed_gap_max_ms=0.000 seed_tail_to_final_ms=1.301"
+                   " seed_subscribed=1 seed_partials=2 seed_partials_accepted=0 seed_final_kind=blank"
+                   " seed_final_bytes=0 pcm_peak=9 pcm_rms=0.2")
+        with tempfile.TemporaryDirectory() as tmp:
+            trace, companion = Path(tmp) / "trace", Path(tmp) / "metrics"
+            trace.write_text(edge + "\n" + base + "\n")
+
+            def read(lines):
+                companion.write_text(lines + "\n")
+                return inspect(trace, pid=PID, start="2026-11-28T10:00:00Z", end="2026-11-28T10:01:00Z",
+                               metrics_path=companion)["presses"][0]["pcm_receipt"]
+
+            self.assertEqual(read(metrics)["seed_final_kind"], "blank")
+            for wrong in ("session=8", "generation=4", "pid=41001", "10:00:04"):
+                self.assertNotIn("seed_final_kind", read(metrics.replace(wrong, wrong[:-1] + "9")))
+            for bad in (metrics + "\n" + metrics, metrics + " seed_other=1", metrics.replace("source_samples=12", "source_samples=8")):
+                with self.assertRaises(ValueError):
+                    read(bad)
+
     def test_atvv_and_relay_metrics_are_scoped_and_typed(self):
         base = row("2026-11-28T10:00:04Z", session=8, event="drained") + pcm_fields()
         metrics = (" ble_connection=1 ble_stream_id=2 ble_packets=12 ble_sync_count=2"

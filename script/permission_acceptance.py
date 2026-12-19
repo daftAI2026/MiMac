@@ -41,6 +41,7 @@ PERMISSION_GUIDE_TRACE_LINE = re.compile(
     r"event=(?P<event>[a-z_]+) service=(?P<service>[A-Za-z]+) "
     r"result=(?P<result>[a-z_]+) status=(?P<status>[a-z_]+) "
     r"previous=(?P<previous>[a-z_]+)"
+    r"(?: source=(?P<source>button|menu|shortcut))?"
     r"(?: operation=(?P<operation>none|copy|move|other)"
     r" native_error=(?P<native_error>none|error|timeout|canceled) escaped=(?P<escaped>[01]))?$"
 )
@@ -158,6 +159,8 @@ def permission_guide_trace_event(line):
     if not match:
         return None
     values = match.groupdict()
+    if values["source"] is not None and values["event"] != "close_" + values["source"]:
+        return None
     if values["operation"] is not None and values["event"] != "native_drop":
         return None
     values = {key: value for key, value in values.items() if value is not None}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -131,4 +132,48 @@ func TestPermissionGuideSettledSnapshotCancelsQueuedPoll(t *testing.T) {
 			t.Errorf("settled access %v left a pending timer or accepted its callback", access)
 		}
 	}
+}
+
+func TestPermissionGuidePollStopsAtThreeGrantsAndRestartsOnRevocation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &shell{}
+		granted := permissionGuideSnapshot{rows: []permissionGuideRow{
+			{id: permissionGuideInput, access: permissionGuideGranted},
+			{id: permissionGuidePostEvent, access: permissionGuideGranted},
+			{id: permissionGuideBluetooth, access: permissionGuideGranted},
+		}}
+		pending := granted
+		pending.rows = append([]permissionGuideRow(nil), granted.rows...)
+		pending.rows[1].access = permissionGuideNotGranted
+		fired := make(chan uint64, 2)
+		schedule := func() { s.armPermissionGuidePoll(func(token uint64) { fired <- token }) }
+		s.publishPermissionGuideSnapshot(pending)
+		schedule()
+		if s.pollTimer == nil {
+			t.Fatal("missing initial poll")
+		}
+		old := s.pollGeneration
+		s.publishPermissionGuideSnapshot(granted)
+		if s.pollTimer != nil || old == s.pollGeneration {
+			t.Fatal("third grant did not cancel the queued poll")
+		}
+		schedule()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if s.pollTimer != nil || len(fired) != 0 {
+			t.Fatal("settled guide continued polling")
+		}
+		s.publishPermissionGuideSnapshot(pending)
+		schedule()
+		time.Sleep(700*time.Millisecond - time.Nanosecond)
+		synctest.Wait()
+		if len(fired) != 0 {
+			t.Fatal("early poll after revocation")
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if len(fired) != 1 || <-fired != s.pollGeneration {
+			t.Fatal("revocation did not restart the 700 ms poll")
+		}
+	})
 }
