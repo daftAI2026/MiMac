@@ -106,3 +106,13 @@ func TestKeyboardKeycapCapsKeepTriggerOrderAndLiveMask(t *testing.T) {
 		t.Errorf("accessible label = %q, want a complete no-plus label", got)
 	}
 }
+
+func TestKeyboardKeycapPreviewMatchesStageAspectRatio(t *testing.T) {
+	wantRatio := keyboardKeycapReferenceW / keyboardKeycapReferenceH
+	gotRatio := keyboardKeycapPreviewWidth / keyboardKeycapPreviewHeight
+	if gotRatio != wantRatio {
+		t.Fatalf("preview aspect ratio = %.4f (%.1fx%.1f), want %.4f (%.1fx%.1f)",
+			gotRatio, keyboardKeycapPreviewWidth, keyboardKeycapPreviewHeight,
+			wantRatio, keyboardKeycapReferenceW, keyboardKeycapReferenceH)
+	}
+}

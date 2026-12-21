@@ -143,7 +143,7 @@ func keyboardKeycapChoice(c *ui.Context, a appearance, choice keyboardKeycapStyl
 	button.Border(lineWidth, border)
 	button.Children(func() {
 		ui.Column(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Justify(ui.Center).Gap(spaceXS).Children(func() {
-			drawKeyboardKeycapPreview(c, a, keyboardKeycapStyle(choice.ID), "右⌥", 96, 48, button.Pressed())
+			drawKeyboardKeycapPreview(c, a, keyboardKeycapStyle(choice.ID), "右⌥", keyboardKeycapPreviewWidth, keyboardKeycapPreviewHeight, button.Pressed())
 			weight, color := 400, a.theme.TextMuted
 			if selected {
 				weight, color = 600, a.theme.Text

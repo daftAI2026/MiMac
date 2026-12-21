@@ -22,10 +22,13 @@ const (
 	keyboardKeycapLowProfile keyboardKeycapStyle = "lowprofile"
 	keyboardKeycapMechanical keyboardKeycapStyle = "pbt"
 
-	keyboardKeycapStageHeight float32 = 112
-	keyboardKeycapReferenceH  float32 = 64
-	keyboardKeycapWideAt      float32 = 208
-	keyboardKeycapCompactAt   float32 = 120
+	keyboardKeycapStageHeight   float32 = 112
+	keyboardKeycapReferenceW    float32 = 72
+	keyboardKeycapReferenceH    float32 = 64
+	keyboardKeycapPreviewHeight float32 = 48
+	keyboardKeycapPreviewWidth  float32 = keyboardKeycapReferenceW * keyboardKeycapPreviewHeight / keyboardKeycapReferenceH
+	keyboardKeycapWideAt        float32 = 208
+	keyboardKeycapCompactAt     float32 = 120
 )
 
 type keyboardKeycapStyleChoice struct {
@@ -378,7 +381,9 @@ func paintKeyboardKeycap(p *ui.Painter, bounds ui.Rect, a appearance, style keyb
 	switch style {
 	case keyboardKeycapMinimal:
 		p.Fill(face, faceColor, radius)
-		p.Stroke(face, borderColor, radius, lineWidth)
+		if hovered {
+			p.Stroke(face, borderColor, radius, lineWidth)
+		}
 	case keyboardKeycapSlim:
 		p.Fill(face, faceColor, radius)
 		p.Stroke(face, borderColor, radius, lineWidth)
@@ -394,25 +399,21 @@ func paintKeyboardKeycap(p *ui.Painter, bounds ui.Rect, a appearance, style keyb
 		}
 	case keyboardKeycapMechanical:
 		p.Fill(bounds, a.theme.Border, radius)
-		if bounds.W > 2*shape.FaceInset && bounds.H > 0 {
-			// The middle shoulder widens toward the skirt, giving the cap a
-			// stepped trapezoid instead of a straight rectangular side wall.
-			stepTop := max(2, shape.Skirt/2)
-			var step ui.Path
-			step.MoveTo(bounds.X+shape.FaceInset, bounds.Y+stepTop).
-				LineTo(bounds.X+bounds.W-shape.FaceInset, bounds.Y+stepTop).
-				LineTo(bounds.X+bounds.W-shape.FaceInset/2, bounds.Y+bounds.H-1).
-				LineTo(bounds.X+shape.FaceInset/2, bounds.Y+bounds.H-1).
-				Close()
-			p.FillPath(&step, faceColor)
-			p.StrokePath(&step, lineWidth, borderColor)
-		}
+		p.Stroke(bounds, borderColor, radius, lineWidth)
+		topOffset := max(float32(1.5), bounds.H*2/keyboardKeycapReferenceH)
 		face.X += shape.FaceInset
 		face.W -= shape.FaceInset * 2
-		face.Y += shape.Drop
-		face.H = shape.FaceHeight
+		face.Y += topOffset + shape.Drop
+		face.H = max(0, shape.FaceHeight-topOffset)
+		mechFaceColor := a.theme.Background
+		if a.theme.Dark {
+			mechFaceColor = a.theme.Surface
+		}
+		if cap.Pressed {
+			mechFaceColor = a.theme.SurfacePressed
+		}
 		if face.W > 0 && face.H > 0 {
-			p.Fill(face, faceColor, radius)
+			p.Fill(face, mechFaceColor, radius)
 			p.Stroke(face, borderColor, radius, lineWidth)
 		}
 	default:
@@ -421,14 +422,25 @@ func paintKeyboardKeycap(p *ui.Painter, bounds ui.Rect, a appearance, style keyb
 		face.H = shape.FaceHeight
 		p.Fill(face, faceColor, radius)
 		p.Stroke(face, borderColor, radius, lineWidth)
+		rim := a.theme.Background
+		if a.theme.Dark {
+			rim = a.theme.Border
+		}
+		if cap.Pressed {
+			rim = a.theme.SurfacePressed
+		}
+		if face.W > 10 {
+			p.Fill(ui.Rect{X: face.X + 5, Y: face.Y + 0.5, W: face.W - 10, H: 0.5}, rim, 0)
+		}
 	}
 	labelRect := face
-	labelRect.X += 5
-	labelRect.W -= 10
+	labelRect.X += 4
+	labelRect.W -= 8
 	if labelRect.W <= 0 || labelRect.H <= 0 {
 		return
 	}
-	textScale := shape.Scale
+	heightScale := min(float32(1), bounds.H/keyboardKeycapReferenceH)
+	textScale := shape.Scale * max(float32(0.75), heightScale)
 	if cap.Bottom == "" {
 		paintKeycapText(p, labelRect, cap.Top, a, a.fonts.body*textScale, 500)
 		return
