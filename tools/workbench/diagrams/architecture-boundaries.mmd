@@ -55,6 +55,9 @@ flowchart LR
     routeFactory --> offline["本机识别 ASR 插件<br/>内置目录与本机导入<br/>按文件身份复用 SHA-256 校验"]
     offline -->|预热或实时按键| arbiter["宿主唯一离线执行仲裁<br/>实时优先，后台等待手动识别关闭"]
     mic["系统实麦 UID 与输入格式校验"] --> directPlan["按令牌固定路由代次、工具版本和模型配置"]
+    directPlan --> sharedHex["Hex 识别目标<br/>按令牌绑定字幕和定稿"]
+    routeFactory -->|ATVV 预备租约| sharedHex
+    sharedHex --> routeOwner
     directPlan --> sharedApple["Apple 语音识别<br/>按路由固定语言，按会话订阅字幕"]
     routeFactory --> sharedApple
     sharedApple --> routeOwner

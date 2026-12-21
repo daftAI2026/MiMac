@@ -153,17 +153,30 @@ func (k *keyboardInput) stopTimer() {
 	}
 }
 
+// A failed source can retire before physical release. Drop only its own
+// press ledger entry, including when a late completion follows a new press.
+func (s *shell) cancelKeyboardPress(token bridge.SessionToken) error {
+	k := &s.keyboardInput
+	if token.ID() == 0 || token != k.token || token.Device() != k.device {
+		return nil
+	}
+	if err := s.coordinator.step(bridge.PressCancelled(k.press)); err != nil {
+		return err
+	}
+	k.stopTimer()
+	k.gesture.Clear()
+	k.press, k.token = bridge.PressToken{}, bridge.SessionToken{}
+	return nil
+}
+
 func (s *shell) handleKeyboard(e keyboard.Event) error {
 	defer s.syncKeyboardGate()
 	k := &s.keyboardInput
 	state := s.coordinator.core.Snapshot()
 	if k.token.ID() != 0 && state.Session.Token != k.token {
-		// A failed source may end while the trigger is still physically down.
-		if err := s.coordinator.step(bridge.PressCancelled(k.press)); err != nil {
+		if err := s.cancelKeyboardPress(k.token); err != nil {
 			return err
 		}
-		k.gesture.Clear()
-		k.token = bridge.SessionToken{}
 	}
 	if s.editButton != "" || s.closing || s.powerInputBlocked() {
 		e.Kind = keyboard.Reset
@@ -213,7 +226,7 @@ func (s *shell) handleKeyboard(e keyboard.Event) error {
 		return s.coordinator.step(bridge.VoiceEnded(k.press))
 	case keyboard.Cancel:
 		defer s.syncVoiceOverlay()
-		return s.coordinator.step(bridge.PressCancelled(k.press))
+		return s.cancelKeyboardPress(k.token)
 	}
 	return nil
 }

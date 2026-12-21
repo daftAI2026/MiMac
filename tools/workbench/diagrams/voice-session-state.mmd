@@ -18,6 +18,7 @@ flowchart TD
     preparing -.->|Runtime 首次接纳本 token| observers["绑定本按的编辑器观察器与保存选项"]
     preparing -->|系统麦首个 PCM 块或原接收端就绪| prepared["SourcePrepared(token, resourceID)"]
     preparing -->|系统麦启动前松键| abortOpen["阻止启动，迟到资源由原令牌关闭"]
+    cancel -.-> keyboardReset["键盘取消或识别失败时按原令牌清除手势和计时器"]
     draining -->|允许尾段时准备回调到达| prepared
     cancel -->|取消后的迟到回调| prepared
     prepared -->|token 匹配且仍在 Preparing| capturing["Capturing：打开 PCM gate"]

@@ -262,7 +262,7 @@ func (h *audioSessionHost) close(ctx context.Context) error {
 		return errors.Join(audiosession.ErrCleanupPending, err)
 	}
 	if h.system != nil {
-		if err := h.system.destination.targets.ClosePending(); err != nil {
+		if err := h.system.destination.handoff().ClosePending(); err != nil {
 			return err
 		}
 	}
@@ -429,7 +429,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 			}
 			hostOffline.cancelBackground()
 			s.clearDictationDeliveryNotice()
-			return m.destination.BeforeStart(ctx)
+			return m.destination.handoff().BeforeStart(ctx)
 		}
 		s.coordinator.beforeAudioStart = func() error {
 			hostOffline.cancelBackground()
@@ -656,9 +656,6 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				if !cancelled {
 					err = errors.Join(completion.Err, err)
 				}
-				if err != nil {
-					s.report.AudioError = err.Error()
-				}
 				after := s.coordinator.core.SnapshotForDevice(completionToken.Device().ID())
 				if desktop && before.HasSession && !after.HasSession {
 					token := before.Session.Token
@@ -669,6 +666,12 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 						delivery == dictationSentUnverified || delivery == dictationClipboardRestoreFailed):
 						s.finishVoiceOverlay(token, err != nil)
 					}
+				}
+				if plan.system != nil && completion.Event == bridge.SourceFailed(completionToken) {
+					err = errors.Join(err, s.cancelKeyboardPress(completionToken))
+				}
+				if err != nil {
+					s.report.AudioError = err.Error()
 				}
 				if connection := s.liveAudio.connection; connection != nil && connection == plan.connection && plan.generation == s.liveAudio.generation {
 					// A ready route does not rearm recovery. Only a matching,

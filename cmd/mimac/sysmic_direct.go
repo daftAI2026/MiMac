@@ -1,5 +1,5 @@
 // [INPUT] Confirmed device, microphone selection policy and selected tool revision.
-// [OUTPUT] Frozen direct route for the shared audio host.
+// [OUTPUT] Frozen direct or streaming destination for the shared audio host.
 // [POS] No listener, permission prompt or automatic provider fallback.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -20,7 +20,7 @@ import (
 
 // Catalog callers supply ready models and configured providers only.
 func supportsSystemMic(tool string, provider speechProvider) bool {
-	return tool == appleSpeechToolID || tool == localASRToolID || tool == openAISpeechToolID && slices.Contains(speechProviders[:], provider)
+	return tool == appleSpeechToolID || tool == hexStreamToolID || tool == localASRToolID || tool == openAISpeechToolID && slices.Contains(speechProviders[:], provider)
 }
 
 func (s *shell) systemMicReady() bool {
@@ -55,11 +55,25 @@ func microphoneUID(source string) string {
 	return source
 }
 
+// Destinations own transcript leases and protocol-specific sink lifetimes.
+// Runtime takes the returned sink even if source preparation fails.
+type systemMicDestination interface {
+	handoff() *transcriptTargetHandoff
+	prepareSink(bridge.SessionToken) (audiosession.Resources, error)
+}
+
+func (r *directRecognitionRoute) handoff() *transcriptTargetHandoff { return r.targets }
+
+func (r *directRecognitionRoute) prepareSink(token bridge.SessionToken) (audiosession.Resources, error) {
+	sink := r.newSink()
+	return r.attach(audiosession.Resources{Sink: sink}, sink, token)
+}
+
 type systemMicRoute struct {
 	device      bridge.Device
 	source      string
 	identity    recognitionIdentity
-	destination *directRecognitionRoute
+	destination systemMicDestination
 	prepare     func(context.Context, string, *sysmic.Fence) (*sysmic.Capture, error)
 	deliver     func(bridge.SessionToken, string) (bool, error)
 }
@@ -71,10 +85,16 @@ func (s *shell) configureSystemMic(device bridge.Device, source, resources strin
 	if s.closing || s.liveAudio.retiring || s.report.AudioCleanupFailed || device.Generation() == 0 || !validMappingID(source) || strings.TrimSpace(source) != source || !s.systemMicReady() || device == s.liveAudio.owner {
 		return errAudioSessionResourcesNotReady
 	}
-	cfg := audioRouteConfig{recognitionConfig: tool.recognitionConfig, AppPath: tool.snapshot.AppPath, ResourcesPath: resources, OnPartial: s.voiceOverlay.interim.publishProvider, PartialsEnabled: s.voiceOverlay.interim.PartialsEnabled}
-	var dest *directRecognitionRoute
+	cfg := audioRouteConfig{
+		Locator: s.toolLocator, recognitionConfig: tool.recognitionConfig,
+		AppPath: tool.snapshot.AppPath, ResourcesPath: resources,
+		OnPartial: s.voiceOverlay.interim.publishProvider, PartialsEnabled: s.voiceOverlay.interim.PartialsEnabled,
+	}
+	var dest systemMicDestination
 	var err error
 	switch tool.id {
+	case hexStreamToolID:
+		dest, err = newHexRecognition(discoveryForHex(cfg), cfg.OnPartial, beginDirectTranscript)
 	case appleSpeechToolID:
 		dest, err = appleRecognition(cfg, beginDirectTranscript)
 	case localASRToolID:
@@ -88,7 +108,10 @@ func (s *shell) configureSystemMic(device bridge.Device, source, resources strin
 		return err
 	}
 	s.liveAudio.epoch++
-	return s.installSystemMic(&systemMicRoute{device: device, source: source, identity: recognitionFor(tool, s.liveAudio.epoch), destination: dest, prepare: sysmic.Prepare, deliver: s.finalTranscriptDelivery(dest.deliverFinalTranscript)})
+	return s.installSystemMic(&systemMicRoute{
+		device: device, source: source, identity: recognitionFor(tool, s.liveAudio.epoch),
+		destination: dest, prepare: sysmic.Prepare, deliver: s.finalTranscriptDelivery(dest.handoff().deliverFinal),
+	})
 }
 
 func (s *shell) installSystemMic(m *systemMicRoute) error {
@@ -122,8 +145,8 @@ func (m *systemMicRoute) bind(plan *sessionPlan) {
 }
 
 func (m systemMicRoute) resources(ctx context.Context, t bridge.SessionToken, f *sysmic.Fence, actual *atomic.Pointer[sysmic.Device]) (audiosession.Resources, error) {
-	sink := m.destination.newSink()
-	res, err := m.destination.attach(audiosession.Resources{Sink: sink, SampleRate: sysmic.Rate, ReadyOnPCM: true}, sink, t)
+	res, err := m.destination.prepareSink(t)
+	res.SampleRate, res.ReadyOnPCM = sysmic.Rate, true
 	if err != nil {
 		return res, err
 	}

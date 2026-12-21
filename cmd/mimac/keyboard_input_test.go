@@ -229,6 +229,11 @@ func TestKeyboardConcreteChoicesAndGate(t *testing.T) {
 		}
 		cloud.busy = false
 	}
+	s.currentVoiceTool = hex.id
+	if s.keyboardPaused() {
+		t.Error("ready Hex paused")
+	}
+	hex.snapshot.State = voicetools.ConfigMissing
 	for _, id := range []string{"", hex.id, cloud.id, apple.id} {
 		cloud.cloud.provider = speechProvider{}
 		apple.snapshot.State = voicetools.ConfigMissing
@@ -275,7 +280,7 @@ func TestKeyboardMappingAllDirectChoices(t *testing.T) {
 		s.cloudSpeechConfiguredChoices = append(s.cloudSpeechConfiguredChoices, p)
 		want = append(want, labels.sourced)
 	}
-	want = append(want, localASRChoiceLabel(local, local.snapshot.Models[0]), s.selectedVoiceTool().name)
+	want = append(want, localASRChoiceLabel(local, local.snapshot.Models[0]), s.selectedVoiceTool().name, s.voiceToolByID(hexStreamToolID).name)
 	a := appAppearance(false, 0)
 	view := ui.NewTester(func(c *ui.Context) {
 		c.SetTheme(&a.theme)

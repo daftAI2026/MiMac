@@ -16,7 +16,7 @@ import (
 
 const Rate = 16000
 
-// The longest supported opening handshake is 5 s. Runtime stages 2 s.
+// Runtime stages another 2 s. A longer stall must fail explicitly on overflow.
 const capacity = 3 * Rate
 
 var ErrOverflow = errors.New("system microphone: capture buffer overflow")

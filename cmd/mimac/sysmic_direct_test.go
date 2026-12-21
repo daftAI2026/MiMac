@@ -556,7 +556,7 @@ func TestSystemMicCloudSelection(t *testing.T) {
 
 // Use the production route and key handler. Replace only the physical input,
 // editor and external recognition dependencies before the first key edge.
-func (f *micFixture) configureKeyboard(t *testing.T) *directRecognitionRoute {
+func (f *micFixture) configureKeyboard(t *testing.T) systemMicDestination {
 	t.Helper()
 	f.bindKeyboard(t)
 	prepare := f.route.prepare
@@ -564,7 +564,7 @@ func (f *micFixture) configureKeyboard(t *testing.T) *directRecognitionRoute {
 	f.route = f.liveAudio.system
 	f.route.prepare = prepare
 	r := f.route.destination
-	r.targets.capture = f.target
+	r.handoff().capture = f.target
 	f.coordinator.voiceButton = "voice"
 	testutil.NoError(t, f.coordinator.step(bridge.DeviceConnected(f.press.Device())))
 	return r
@@ -602,7 +602,7 @@ func TestKeyboardSysMicApple(t *testing.T) {
 			view := &keyboardCaptionView{}
 			f.voiceOverlay.open = func(func() voiceOverlayFrame, func(error)) (voiceOverlayView, error) { return view, nil }
 			f.applyVoicePresentationSelection()
-			r := f.configureKeyboard(t)
+			r := f.configureKeyboard(t).(*directRecognitionRoute)
 			if r.openWithPartials == nil || r.onPartial == nil || !r.partialsEnabled() {
 				t.Fatal("missing caption subscription")
 			}
@@ -758,7 +758,7 @@ func runKeyboardHTTP(t *testing.T, p speechProvider, mode string) {
 	tool := &voiceTool{id: openAISpeechToolID, recognitionConfig: recognitionConfig{cloud: cloudSpeechSelection{provider: p, batch: cfg}}}
 	tool.setCloudSpeechProvider(p)
 	f := newMicFixture(t, tool)
-	r := f.configureKeyboard(t)
+	r := f.configureKeyboard(t).(*directRecognitionRoute)
 	frozen := f.route.identity.cloud
 	if frozen != tool.cloud || r.drainTimeout != timeout+2*time.Second || r.openWithPartials != nil {
 		t.Fatal("batch selection changed")

@@ -59,7 +59,7 @@ flowchart LR
     open --> consume["Runtime 消费 FIFO；双门前零输出与观测"]
     stage --> consume
     consume --> pcm["有序 PCM 数据块"]
-    pcm -->|系统麦或遥控器，16 kHz PCM16| direct["按句冻结 Apple 语音识别、本机模型、流式服务或 HTTP 批量服务"]
+    pcm -->|系统麦或遥控器，16 kHz PCM16| direct["按句冻结 Apple 语音识别、Hex、本机模型、流式服务或 HTTP 批量服务"]
     direct -->|松键排空并定稿，取消或失败则释放| drain
     pcm -->|遥控器| sink["独立识别或兼容音频路由"]
     sink -.->|虚拟麦输出| epoch["写入恢复时核对队列播放时钟\n已投递音频播完且队列耗尽时，在同一设备上重新开始播放"]

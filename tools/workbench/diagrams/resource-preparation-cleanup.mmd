@@ -28,6 +28,8 @@ flowchart TD
     readerStart --> sessionSink{"Sink 实现 StartSession？"}
     sessionSink -->|是| startSink["启动本次会话 Sink"]
     sessionSink -->|否| receiverCheck
+    startSink -.-> hexStart["Hex 建流与 SSE ready 各限 3 秒<br/>系统麦逐句核验服务身份"]
+    hexStart -->|失败或超时| fail
     startSink --> receiverCheck{"提供 WaitReceiver？"}
     receiverCheck -->|否| healthAfter
     receiverCheck -->|是| wait["核验活动目标输入精确 PID/UID\n两秒失败期限，不是固定延时"]
@@ -54,6 +56,8 @@ flowchart TD
 旧 deadline 回调按 context 身份失效"]
     playout -.-> consumer
     consumer -->|合法 EOF 且已 Stop| drain["清电平与观察器；等待 Stop 完成，再使用排空截止调用 Sink.Drain"]
+    drain -.-> hexFinish["Hex 排空预算 122 秒<br/>核对 Finish 与 SSE 定稿"]
+    cleanup -.-> hexClose["停止心跳和事件读取，取消未终结流<br/>关闭文字目标，清理成功后释放令牌"]
     drain --> result["停止并 join watcher；取得可选 Transcript"]
     result --> claim["锁内复核 deadline、取消与故障；认领唯一终态"]
     claim -->|成功| drained["投递 SourceDrained，由 Core 关闭本次 gate"]

@@ -126,6 +126,8 @@
       "cmd/mimac/sysmic_direct.go",
       "internal/adapters/sysmic/capture.go",
       "cmd/mimac/sysmic_direct_test.go",
+      "cmd/mimac/hex_recognition.go",
+      "cmd/mimac/sysmic_hex_test.go",
       "cmd/mimac/xiaomi_direct_route.go",
       "internal/adapters/sysmic/native/MiMacSysMic.h",
       "internal/adapters/sysmic/native_darwin.go",
@@ -371,6 +373,8 @@
       "cmd/mimac/sysmic_direct.go",
       "internal/adapters/sysmic/capture.go",
       "cmd/mimac/sysmic_direct_test.go",
+      "cmd/mimac/hex_recognition.go",
+      "cmd/mimac/sysmic_hex_test.go",
       "cmd/mimac/xiaomi_direct_route.go",
       "internal/adapters/sysmic/native/MiMacSysMic.h",
       "internal/adapters/sysmic/native_darwin.go",
@@ -439,7 +443,9 @@
       "cmd/mimac/multidevice_test.go",
       "cmd/mimac/sysmic_direct.go",
       "internal/adapters/sysmic/capture.go",
-      "cmd/mimac/sysmic_direct_test.go"
+      "cmd/mimac/sysmic_direct_test.go",
+      "cmd/mimac/hex_recognition.go",
+      "cmd/mimac/sysmic_hex_test.go"
     ]
   },
   {
@@ -477,6 +483,8 @@
       "cmd/mimac/sysmic_direct.go",
       "internal/adapters/sysmic/capture.go",
       "cmd/mimac/sysmic_direct_test.go",
+      "cmd/mimac/hex_recognition.go",
+      "cmd/mimac/sysmic_hex_test.go",
       "cmd/mimac/xiaomi_direct_route.go",
       "internal/adapters/sysmic/native/MiMacSysMic.h",
       "internal/adapters/sysmic/native_darwin.go",
@@ -537,6 +545,7 @@
       "internal/adapters/textoutput/marked_darwin.go",
       "internal/adapters/textoutput/native_other.go",
       "cmd/mimac/hex_audio.go",
+      "cmd/mimac/hex_recognition.go",
       "cmd/mimac/hex_audio_test.go",
       "cmd/mimac/direct_transcript_test.go",
       "cmd/mimac/dictation_result.go",
@@ -630,6 +639,7 @@
       "internal/adapters/hex/discovery.go",
       "internal/adapters/hex/streams.go",
       "cmd/mimac/hex_audio.go",
+      "cmd/mimac/hex_recognition.go",
       "internal/adapters/hex/application.go",
       "internal/adapters/shandian/discovery.go",
       "internal/adapters/typeless/discovery.go",
@@ -812,7 +822,9 @@
       "cmd/mimac/main.go",
       "cmd/mimac/sysmic_direct.go",
       "internal/adapters/sysmic/capture.go",
-      "cmd/mimac/sysmic_direct_test.go"
+      "cmd/mimac/sysmic_direct_test.go",
+      "cmd/mimac/hex_recognition.go",
+      "cmd/mimac/sysmic_hex_test.go"
     ]
   },
   {
