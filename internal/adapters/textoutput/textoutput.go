@@ -19,6 +19,43 @@ import (
 
 const MaxTextBytes = 64 * 1024
 
+const (
+	pasteOnlyRangeAdopted uint8 = 1 << iota
+	pasteOnlyControlChanged
+	pasteOnlyRootRequired
+	pasteOnlyOther
+	pasteOnlyLegacyGap
+)
+
+func directPasteOnlyReason(state snapshot) string {
+	switch {
+	case state.directPasteOnlyReasons&pasteOnlyOther != 0:
+		return "other"
+	case state.directPasteOnlyReasons&pasteOnlyControlChanged != 0:
+		return "control_changed"
+	case state.directPasteOnlyReasons&pasteOnlyRootRequired != 0:
+		return "root_required"
+	case state.directPasteOnlyReasons&pasteOnlyRangeAdopted != 0:
+		return "range_adopted"
+	case state.directPasteOnlyReasons&pasteOnlyLegacyGap != 0:
+		return "legacy_gap"
+	case state.directPasteOnly:
+		return "other"
+	default:
+		return "none"
+	}
+}
+
+func directRangeSource(state snapshot) string {
+	if state.directRequiresRoot || state.editableRoot != 0 {
+		return "root"
+	}
+	if state.element != 0 {
+		return "leaf"
+	}
+	return "none"
+}
+
 var (
 	ErrUnsupported               = errors.New("textoutput: unsupported platform")
 	ErrSentUnverified            = errors.New("textoutput: text was sent but could not be verified")
@@ -50,44 +87,50 @@ var (
 // snapshot holds target identity, selection, and optional empty-field evidence.
 // Capture must never return the field's text or touch the clipboard.
 type snapshot struct {
-	processID             int32
-	element               uintptr
-	window                uintptr // focused window for paste, final delivery, or IME capture
-	processStart          float64
-	capturedAt            time.Time
-	selection             uintptr
-	marker                uintptr // optional opaque selected range
-	editableRoot          uintptr // retained editable ancestor for qualified static text
-	directFinalStep       string
-	directFinalSent       bool
-	directFinalRemaining  int64
-	directFinalRootEditor bool
-	directRequiresRoot    bool    // explicit editor proof required at every paste gate
-	directSelectionGap    bool    // keep the original concrete editor through post
-	directPasteOnly       bool    // a changed responder cannot inherit Unicode eligibility
-	directFinalRoot       uintptr // optional retained root used only to prove a same-editor rebind
-	directFinalRole       string  // fixed class: editor, container, or other
-	directFinalReason     string  // fixed fallback reason; never includes AX values
-	directFinalRoute      string  // fixed route selected for this direct-final target
-	directFinalReads      int     // bounded AX focus re-reads before any output event
-	directFinalAXDepth    int
-	directFinalAXCode     int32 // native AX code that triggered the one direct-final re-read
-	captureCheck          DeliveryDiagnostic
-	directGuard           *ClipboardGuard
-	directInput           [2]uint32
-	directFinalDeadline   time.Time // shared final-focus/capture/post AX budget deadline
-	directFinalLive       *snapshot // points to Target.snapshot for in-transaction direct-final rebinding
-	pasteText             bool      // use one paste transaction
-	ownedText             bool      // final transcript is exclusively owned by this adapter
-	directFinal           bool      // bind direct dictation to the focus at finalization
-	imeField              bool      // focus-only snapshot identifies an editable field
-	focusOnly             bool      // observe the IME origin independently of delivery
-	verifyAX              bool      // require evidence of the final selected-text change
-	unicodeText           bool      // marker exists, but no AXTextOperation; use one whole text event
-	axTimeout             time.Duration
-	fieldEmpty            bool
-	fieldEmptyKnown       bool
-	requireEmptyField     bool
+	processID                int32
+	element                  uintptr
+	window                   uintptr // focused window for paste, final delivery, or IME capture
+	processStart             float64
+	capturedAt               time.Time
+	selection                uintptr
+	marker                   uintptr // optional opaque selected range
+	editableRoot             uintptr // retained editable ancestor for qualified static text
+	directFinalStep          string
+	directFinalSent          bool
+	directFinalRemaining     int64
+	directFinalRootEditor    bool
+	directRequiresRoot       bool    // explicit editor proof required at every paste gate
+	directSelectionGap       bool    // keep the original concrete editor through post
+	directPasteOnly          bool    // a changed responder cannot inherit Unicode eligibility
+	directPasteOnlyReasons   uint8   // independent fixed reasons; dangerous history is additive
+	directFinalRoot          uintptr // optional retained root used only to prove a same-editor rebind
+	directGapSkip            string  // fixed reason a missing-range reread was skipped
+	directSameLeaf           string  // fixed equality result for the last gap check
+	directSameRoot           string  // fixed equality result for the last gap check
+	directRetryReadResult    string  // fixed result of the last missing-range reread
+	directSelectionRetryUsed bool    // one read-only gap retry across before_borrow and before_post
+	directFinalRole          string  // fixed class: editor, container, or other
+	directFinalReason        string  // fixed fallback reason; never includes AX values
+	directFinalRoute         string  // fixed route selected for this direct-final target
+	directFinalReads         int     // bounded AX focus re-reads before any output event
+	directFinalAXDepth       int
+	directFinalAXCode        int32 // native AX code that triggered the one direct-final re-read
+	captureCheck             DeliveryDiagnostic
+	directGuard              *ClipboardGuard
+	directInput              [2]uint32
+	directFinalDeadline      time.Time // shared final-focus/capture/post AX budget deadline
+	directFinalLive          *snapshot // points to Target.snapshot for in-transaction direct-final rebinding
+	pasteText                bool      // use one paste transaction
+	ownedText                bool      // final transcript is exclusively owned by this adapter
+	directFinal              bool      // bind direct dictation to the focus at finalization
+	imeField                 bool      // focus-only snapshot identifies an editable field
+	focusOnly                bool      // observe the IME origin independently of delivery
+	verifyAX                 bool      // require evidence of the final selected-text change
+	unicodeText              bool      // marker exists, but no AXTextOperation; use one whole text event
+	axTimeout                time.Duration
+	fieldEmpty               bool
+	fieldEmptyKnown          bool
+	requireEmptyField        bool
 }
 
 // captureRequest carries the intent for one target lookup. Only an explicitly

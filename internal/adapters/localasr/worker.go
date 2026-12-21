@@ -1,6 +1,7 @@
 // [INPUT] A pinned catalog model, route lifecycle, host activity and bounded PCM.
 // [OUTPUT] One final transcript or error, with shared warmup and synchronous subprocess reclamation.
 // [POS] Host-leased local inference. Update CLAUDE.md when its lifecycle changes.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package localasr
 
 import (
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,6 +27,79 @@ const (
 	workerMessageLimit = 1 << 20
 	workerIdleTimeout  = 10 * time.Minute
 )
+
+var (
+	// ErrWorkerExited marks a worker that became unavailable after it had sent
+	// its ready response.
+	ErrWorkerExited = errors.New("local ASR: ready worker exited unexpectedly")
+	// ErrWorkerGenerationInvalid marks work that belongs to a retired worker
+	// generation and can no longer be submitted.
+	ErrWorkerGenerationInvalid = errors.New("local ASR: worker generation is no longer current")
+	// ErrWorkerProtocolCancelled marks a cancellation response from the worker
+	// protocol. It is distinct from cancellation of the parent request context.
+	ErrWorkerProtocolCancelled = errors.New("local ASR: worker cancelled the request")
+	ErrWorkerContextCanceled   = errors.New("local ASR: recognition context ended")
+	ErrWorkerRequestFailed     = errors.New("local ASR: managed recognition failed")
+
+	errRuntimeClosed       = errors.Join(context.Canceled, errors.New("local ASR: runtime closed"))
+	errWorkerReclaimed     = errors.New("local ASR: worker reclaimed")
+	errWorkerRetired       = errors.New("local ASR: worker retired")
+	errWorkerIdleTimeout   = errors.New("local ASR: worker idle timeout")
+	errWorkerPressReleased = errors.New("local ASR: press released before worker startup completed")
+)
+
+// WorkerExitReason is a stable, low-cardinality reason for the current worker
+// generation's termination. Its string values are suitable for host traces.
+type WorkerExitReason string
+
+const (
+	WorkerExitReasonNone              WorkerExitReason = "none"
+	WorkerExitReasonUnexpected        WorkerExitReason = "unexpected_exit"
+	WorkerExitReasonReclaimed         WorkerExitReason = "reclaimed"
+	WorkerExitReasonRetired           WorkerExitReason = "retired"
+	WorkerExitReasonIdleTimeout       WorkerExitReason = "idle_timeout"
+	WorkerExitReasonContextCancelled  WorkerExitReason = "context_cancelled"
+	WorkerExitReasonDeadlineExceeded  WorkerExitReason = "deadline_exceeded"
+	WorkerExitReasonProtocolCancelled WorkerExitReason = "protocol_cancelled"
+	WorkerExitReasonRuntimeClosed     WorkerExitReason = "runtime_closed"
+)
+
+// WorkerMetadata snapshots the generation and request state for one
+// recognizer. RequestIssued is scoped to that recognizer even when the warm
+// worker is shared by later presses.
+type WorkerMetadata struct {
+	Generation    uint64
+	RequestIssued bool
+	ExitReason    WorkerExitReason
+}
+
+// WorkerFailure carries a classified worker error and the metadata needed by
+// the host trace without including transcript or audio contents.
+type WorkerFailure struct {
+	Kind     error
+	Metadata WorkerMetadata
+	Cause    error
+}
+
+func (e *WorkerFailure) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf("%v: %v", e.Kind, e.Cause)
+	}
+	return e.Kind.Error()
+}
+
+func (e *WorkerFailure) Unwrap() error { return e.Cause }
+
+func (e *WorkerFailure) Is(target error) bool { return errors.Is(e.Kind, target) }
+
+// FailureInfo extracts metadata from any wrapped local worker failure.
+func FailureInfo(err error) (WorkerMetadata, bool) {
+	var failure *WorkerFailure
+	if !errors.As(err, &failure) {
+		return WorkerMetadata{}, false
+	}
+	return failure.Metadata, true
+}
 
 // Runtime belongs to the live route or a standalone recorded task. The host
 // exclusively leases it until the recognizer has closed.
@@ -39,6 +114,7 @@ type Runtime struct {
 	mu             sync.Mutex
 	closed         bool
 	load           *workerLoad
+	generation     uint64
 	presses        int
 	decoding       bool
 	timer          *time.Timer
@@ -64,11 +140,20 @@ const (
 type workerLoad struct {
 	plugin         *Plugin
 	reason         startupReason
-	cancel         context.CancelFunc
+	generation     uint64
+	startContext   context.Context
+	cancel         func(error)
 	done           chan struct{}
 	worker         *modelWorker
 	err            error
+	exitReason     WorkerExitReason
+	reclaimPending bool
+	invalidated    bool
 	releaseStartup func()
+}
+
+type workerRequest struct {
+	issued atomic.Bool
 }
 
 func NewRuntime(resources string, keepRunning func(string) func()) *Runtime {
@@ -78,7 +163,7 @@ func NewRuntime(resources string, keepRunning func(string) func()) *Runtime {
 func (r *Runtime) Close() error {
 	r.mu.Lock()
 	r.closed = true
-	r.releaseWorker()
+	r.releaseWorker(errRuntimeClosed)
 	r.mu.Unlock()
 	// Startup activity releases marshal to the UI. Only the background owner
 	// joins them, after publication is fenced and with no runtime lock held.
@@ -90,7 +175,31 @@ func (r *Runtime) Close() error {
 func (r *Runtime) Reclaim() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.releaseWorker()
+	r.releaseWorker(errWorkerReclaimed)
+}
+
+// BindReclaim fences the current generation immediately and returns a
+// generation-scoped reclaim callback. The fence prevents a subsequent press
+// from reusing the same worker before the callback runs.
+func (r *Runtime) BindReclaim() func() {
+	r.mu.Lock()
+	load := r.load
+	if load != nil {
+		load.reclaimPending = true
+		r.markExitReasonLocked(load, WorkerExitReasonReclaimed)
+	}
+	r.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if load != nil && r.load == load {
+				r.releaseWorker(errWorkerReclaimed)
+			}
+		})
+	}
 }
 
 // ReclaimIdle sheds the model before sleep while preserving a press in progress.
@@ -98,7 +207,7 @@ func (r *Runtime) ReclaimIdle() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.presses == 0 && !r.decoding {
-		r.releaseWorker()
+		r.releaseWorker(errWorkerIdleTimeout)
 	}
 }
 
@@ -115,19 +224,19 @@ func (r *Runtime) Warm(ctx context.Context, path string) error {
 	if model, managed := plugin.managedModel(); managed {
 		load := r.warm(ctx, plugin, model)
 		if load == nil {
-			if err := ctx.Err(); err != nil {
+			if err := contextError(ctx); err != nil {
 				return err
 			}
 			return context.Canceled
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return contextError(ctx)
 		case <-load.done:
 			return load.err
 		}
 	}
-	return ctx.Err()
+	return contextError(ctx)
 }
 
 func (r *Runtime) warm(ctx context.Context, plugin *Plugin, model Recommendation) *workerLoad {
@@ -157,13 +266,13 @@ func (r *Runtime) warm(ctx context.Context, plugin *Plugin, model Recommendation
 
 func (r *Runtime) beginPress(ctx context.Context, plugin *Plugin, model Recommendation) (*workerLoad, func(), error) {
 	r.mu.Lock()
-	if err := ctx.Err(); err != nil {
+	if err := contextError(ctx); err != nil {
 		r.mu.Unlock()
 		return nil, nil, err
 	}
 	if r.closed {
 		r.mu.Unlock()
-		return nil, nil, context.Canceled
+		return nil, nil, errRuntimeClosed
 	}
 	if load := r.matchingWorker(plugin); load != nil {
 		r.presses++
@@ -177,7 +286,7 @@ func (r *Runtime) beginPress(ctx context.Context, plugin *Plugin, model Recommen
 	// taking Runtime.mu so a suspend callback can always reclaim the route.
 	releaseStartup := r.acquireActivity(activityForPressStartup)
 	r.mu.Lock()
-	if err := ctx.Err(); err != nil {
+	if err := contextError(ctx); err != nil {
 		r.mu.Unlock()
 		releaseStartup()
 		return nil, nil, err
@@ -185,7 +294,7 @@ func (r *Runtime) beginPress(ctx context.Context, plugin *Plugin, model Recommen
 	if r.closed {
 		r.mu.Unlock()
 		releaseStartup()
-		return nil, nil, context.Canceled
+		return nil, nil, errRuntimeClosed
 	}
 	r.presses++
 	r.stopIdleTimer()
@@ -199,7 +308,7 @@ func (r *Runtime) beginPress(ctx context.Context, plugin *Plugin, model Recommen
 
 func (r *Runtime) pressRelease(ctx context.Context) func() {
 	var once sync.Once
-	releasePress := func() {
+	releasePress := func(cause error) {
 		r.mu.Lock()
 		r.presses--
 		if r.presses == 0 && !r.decoding && r.load != nil {
@@ -207,16 +316,19 @@ func (r *Runtime) pressRelease(ctx context.Context) func() {
 			case <-r.load.done:
 				r.scheduleIdle()
 			default:
-				r.releaseWorker()
+				if cause == nil {
+					cause = errWorkerPressReleased
+				}
+				r.releaseWorker(cause)
 			}
 		}
 		r.mu.Unlock()
 	}
-	release := func() { once.Do(releasePress) }
-	stop := context.AfterFunc(ctx, release)
+	release := func(cause error) { once.Do(func() { releasePress(cause) }) }
+	stop := context.AfterFunc(ctx, func() { release(contextError(ctx)) })
 	return func() {
 		stop()
-		release()
+		release(nil)
 	}
 }
 
@@ -236,13 +348,14 @@ func (r *Runtime) acquireActivity(reason string) func() {
 // same load, including its initialization result, with route warmup.
 func (r *Runtime) matchingWorker(plugin *Plugin) *workerLoad {
 	load := r.load
-	if load == nil || load.plugin.Path != plugin.Path || load.plugin.legacyDownload != plugin.legacyDownload ||
+	if load == nil || load.reclaimPending || load.plugin.Path != plugin.Path || load.plugin.legacyDownload != plugin.legacyDownload ||
 		!sameManifest(load.plugin.Manifest, plugin.Manifest) {
 		return nil
 	}
 	select {
 	case <-load.done:
 		if load.err != nil || load.worker == nil || load.worker.exited() {
+			r.markWorkerExitLocked(load)
 			return nil
 		}
 	default:
@@ -256,9 +369,23 @@ func (r *Runtime) ensureWorker(plugin *Plugin, model Recommendation, reason star
 	if load := r.matchingWorker(plugin); load != nil {
 		return load, false
 	}
-	r.releaseWorker()
-	ctx, cancel := context.WithTimeout(context.Background(), DrainTimeout)
-	load := &workerLoad{plugin: plugin, reason: reason, cancel: cancel, done: make(chan struct{}), releaseStartup: releaseStartup}
+	cause := errWorkerRetired
+	if r.load != nil && r.load.reclaimPending {
+		cause = errWorkerReclaimed
+	}
+	r.releaseWorker(cause)
+	base, cancelCause := context.WithCancelCause(context.Background())
+	ctx, timeoutCancel := context.WithTimeout(base, DrainTimeout)
+	cancel := func(cause error) {
+		cancelCause(cause)
+		timeoutCancel()
+	}
+	r.generation++
+	load := &workerLoad{
+		plugin: plugin, reason: reason, generation: r.generation, startContext: ctx,
+		cancel: cancel, done: make(chan struct{}), releaseStartup: releaseStartup,
+		exitReason: WorkerExitReasonNone,
+	}
 	r.load = load
 	r.launches.Go(func() { r.launch(ctx, load, model) })
 	return load, true
@@ -277,7 +404,11 @@ func (r *Runtime) launch(ctx context.Context, load *workerLoad, model Recommenda
 	r.mu.Lock()
 	if r.load == load {
 		if load.err != nil {
-			r.releaseWorker()
+			cause := contextError(ctx)
+			if cause == nil {
+				cause = load.err
+			}
+			r.releaseWorker(cause)
 		} else {
 			r.scheduleIdle()
 		}
@@ -286,8 +417,9 @@ func (r *Runtime) launch(ctx context.Context, load *workerLoad, model Recommenda
 	if load.err == nil {
 		<-load.worker.done
 		r.mu.Lock()
+		r.markWorkerExitLocked(load)
 		if r.load == load {
-			r.releaseWorker()
+			r.releaseWorker(ErrWorkerExited)
 		}
 		r.mu.Unlock()
 	}
@@ -308,18 +440,18 @@ func (r *Runtime) start(ctx context.Context, plugin *Plugin, model Recommendatio
 	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := contextError(ctx); err != nil {
 		return nil, err
 	}
 	worker, err := startWorker(cmd, speechWire)
 	if err != nil {
 		return nil, fmt.Errorf("local ASR: launch worker: %w", err)
 	}
-	stop := context.AfterFunc(ctx, worker.kill)
+	stop := context.AfterFunc(ctx, func() { worker.killFor(exitReasonFor(contextError(ctx))) })
 	err = worker.ready(model.ID)
 	stop()
-	if ctx.Err() != nil {
-		err = ctx.Err()
+	if cause := contextError(ctx); cause != nil {
+		err = cause
 	}
 	if err != nil {
 		worker.close()
@@ -329,26 +461,46 @@ func (r *Runtime) start(ctx context.Context, plugin *Plugin, model Recommendatio
 }
 
 func (r *Runtime) transcribe(ctx context.Context, pcm []byte, load *workerLoad) (string, error) {
+	return r.transcribeRequest(ctx, pcm, load, nil)
+}
+
+func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *workerLoad, request *workerRequest) (string, error) {
 	r.requestMu.Lock()
 	defer r.requestMu.Unlock()
 	r.mu.Lock()
-	if ctx.Err() != nil || r.closed {
+	if cause := contextError(ctx); cause != nil {
 		r.mu.Unlock()
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		return "", context.Canceled
+		return "", cause
+	}
+	if r.closed {
+		r.mu.Unlock()
+		return "", errRuntimeClosed
 	}
 	if load == nil || r.load != load {
 		r.mu.Unlock()
 		if load == nil {
-			return "", context.Canceled
+			return "", &WorkerFailure{Kind: ErrWorkerGenerationInvalid, Metadata: WorkerMetadata{ExitReason: WorkerExitReasonNone}}
 		}
 		<-load.done
-		if load.err != nil {
-			return "", load.err
+		r.mu.Lock()
+		r.markWorkerExitLocked(load)
+		if !load.invalidated && load.err != nil {
+			err := load.err
+			r.mu.Unlock()
+			return "", err
 		}
-		return "", context.Canceled
+		failure := r.workerFailureLocked(ErrWorkerGenerationInvalid, load, request, nil)
+		if load.worker != nil && load.exitReason == WorkerExitReasonUnexpected {
+			failure.Kind = ErrWorkerExited
+			failure.Cause = load.worker.waitError()
+		}
+		r.mu.Unlock()
+		return "", failure
+	}
+	if load.reclaimPending {
+		failure := r.workerFailureLocked(ErrWorkerGenerationInvalid, load, request, nil)
+		r.mu.Unlock()
+		return "", failure
 	}
 	r.stopIdleTimer()
 	r.decoding = true
@@ -357,18 +509,47 @@ func (r *Runtime) transcribe(ctx context.Context, pcm []byte, load *workerLoad) 
 	r.mu.Unlock()
 
 	releaseActivity := r.acquireActivity(activityForDecode)
-	text, err := load.transcribe(ctx, id, pcm)
+	text, issued, err := load.transcribe(ctx, id, pcm)
+	if request != nil && issued {
+		request.issued.Store(true)
+	}
 	releaseActivity()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.decoding = false
-	if r.load != load {
-		if err == nil || r.closed {
-			err = context.Canceled
+	if cause := contextError(ctx); cause != nil {
+		if r.load == load {
+			r.releaseWorker(cause)
+		}
+		r.scheduleIdle()
+		return "", cause
+	}
+	if r.closed {
+		return "", errRuntimeClosed
+	}
+	if r.load != load || load.reclaimPending {
+		r.markWorkerExitLocked(load)
+		if load.worker != nil && load.exitReason == WorkerExitReasonUnexpected {
+			err = r.workerFailureLocked(ErrWorkerExited, load, request, load.worker.waitError())
+		} else {
+			err = r.workerFailureLocked(ErrWorkerGenerationInvalid, load, request, err)
 		}
 	} else if err != nil {
-		r.releaseWorker()
+		if errors.Is(err, ErrWorkerProtocolCancelled) {
+			r.markExitReasonLocked(load, WorkerExitReasonProtocolCancelled)
+			err = r.workerFailureLocked(ErrWorkerProtocolCancelled, load, request, nil)
+			r.releaseWorker(ErrWorkerProtocolCancelled)
+		} else if load.worker != nil && (load.worker.exited() || errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed)) {
+			r.markWorkerExitLocked(load)
+			if workerExitReasonUnset(load.exitReason) {
+				r.markExitReasonLocked(load, WorkerExitReasonUnexpected)
+			}
+			err = r.workerFailureLocked(ErrWorkerExited, load, request, err)
+			r.releaseWorker(err)
+		} else {
+			r.releaseWorker(err)
+		}
 	}
 	r.scheduleIdle()
 	if err != nil {
@@ -377,22 +558,25 @@ func (r *Runtime) transcribe(ctx context.Context, pcm []byte, load *workerLoad) 
 	return strings.TrimSpace(text), nil
 }
 
-func (l *workerLoad) transcribe(ctx context.Context, id string, pcm []byte) (string, error) {
+func (l *workerLoad) transcribe(ctx context.Context, id string, pcm []byte) (string, bool, error) {
 	select {
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return "", false, contextError(ctx)
 	case <-l.done:
 	}
 	if l.err != nil {
-		return "", l.err
+		return "", false, l.err
 	}
-	stop := context.AfterFunc(ctx, l.worker.kill)
-	text, err := l.worker.transcribe(id, pcm)
+	if l.worker == nil || l.worker.exited() {
+		return "", false, ErrWorkerExited
+	}
+	stop := context.AfterFunc(ctx, func() { l.worker.killFor(exitReasonFor(contextError(ctx))) })
+	text, issued, err := l.worker.transcribe(id, pcm)
 	stop()
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+	if cause := contextError(ctx); cause != nil {
+		return "", issued, cause
 	}
-	return text, err
+	return text, issued, err
 }
 
 func (r *Runtime) scheduleIdle() {
@@ -410,7 +594,7 @@ func (r *Runtime) scheduleIdle() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if r.idleGeneration == generation {
-			r.releaseWorker()
+			r.releaseWorker(errWorkerIdleTimeout)
 		}
 	})
 }
@@ -423,18 +607,127 @@ func (r *Runtime) stopIdleTimer() {
 	}
 }
 
-func (r *Runtime) releaseWorker() {
+func (r *Runtime) releaseWorker(cause error) {
 	r.stopIdleTimer()
 	if r.load == nil {
 		return
 	}
 	load := r.load
-	load.cancel()
+	if cause == nil {
+		cause = errWorkerReclaimed
+	}
+	if errors.Is(cause, errWorkerReclaimed) || errors.Is(cause, errWorkerRetired) || errors.Is(cause, errRuntimeClosed) || errors.Is(cause, errWorkerPressReleased) {
+		load.invalidated = true
+	}
+	// A request context can kill the child before its cause reaches this lock.
+	// Record that explicit cancellation or deadline before inspecting the kill
+	// flag, which alone cannot distinguish a timeout from a crash.
+	if workerExitReasonUnset(load.exitReason) && (errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded)) {
+		r.markExitReasonLocked(load, exitReasonFor(cause))
+	}
+	r.markWorkerExitLocked(load)
+	if workerExitReasonUnset(load.exitReason) {
+		r.markExitReasonLocked(load, exitReasonFor(cause))
+	}
+	load.cancel(cause)
 	<-load.done
 	if load.worker != nil {
 		load.worker.close()
 	}
 	r.load = nil
+}
+
+func (r *Runtime) workerMetadataLocked(load *workerLoad, request *workerRequest) WorkerMetadata {
+	if load == nil {
+		return WorkerMetadata{ExitReason: WorkerExitReasonNone}
+	}
+	r.markWorkerExitLocked(load)
+	metadata := WorkerMetadata{
+		Generation: load.generation,
+		ExitReason: load.exitReason,
+	}
+	if workerExitReasonUnset(metadata.ExitReason) {
+		metadata.ExitReason = WorkerExitReasonNone
+	}
+	if request != nil {
+		metadata.RequestIssued = request.issued.Load()
+	}
+	return metadata
+}
+
+func (r *Runtime) workerFailureLocked(kind error, load *workerLoad, request *workerRequest, cause error) *WorkerFailure {
+	return &WorkerFailure{Kind: kind, Metadata: r.workerMetadataLocked(load, request), Cause: cause}
+}
+
+func (r *Runtime) markExitReasonLocked(load *workerLoad, reason WorkerExitReason) {
+	if load != nil && workerExitReasonUnset(load.exitReason) {
+		load.exitReason = reason
+	}
+}
+
+func (r *Runtime) markWorkerExitLocked(load *workerLoad) {
+	if load == nil || !workerExitReasonUnset(load.exitReason) {
+		return
+	}
+	select {
+	case <-load.done:
+	default:
+		return
+	}
+	if load.worker == nil || !load.worker.exited() {
+		return
+	}
+	if cause := context.Cause(load.startContext); load.err != nil && cause != nil {
+		r.markExitReasonLocked(load, exitReasonFor(cause))
+		return
+	}
+	if load.worker.killRequested() {
+		r.markExitReasonLocked(load, load.worker.killReason())
+		return
+	}
+	r.markExitReasonLocked(load, WorkerExitReasonUnexpected)
+}
+
+func workerExitReasonUnset(reason WorkerExitReason) bool {
+	return reason == "" || reason == WorkerExitReasonNone
+}
+
+func contextError(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	cause := context.Cause(ctx)
+	if cause == nil {
+		return nil
+	}
+	ctxErr := ctx.Err()
+	if ctxErr == nil || errors.Is(cause, ctxErr) {
+		return cause
+	}
+	return errors.Join(cause, ctxErr)
+}
+
+func exitReasonFor(cause error) WorkerExitReason {
+	switch {
+	case cause == nil:
+		return WorkerExitReasonNone
+	case errors.Is(cause, errRuntimeClosed):
+		return WorkerExitReasonRuntimeClosed
+	case errors.Is(cause, errWorkerReclaimed):
+		return WorkerExitReasonReclaimed
+	case errors.Is(cause, errWorkerRetired), errors.Is(cause, errWorkerPressReleased):
+		return WorkerExitReasonRetired
+	case errors.Is(cause, errWorkerIdleTimeout):
+		return WorkerExitReasonIdleTimeout
+	case errors.Is(cause, ErrWorkerProtocolCancelled):
+		return WorkerExitReasonProtocolCancelled
+	case errors.Is(cause, context.DeadlineExceeded):
+		return WorkerExitReasonDeadlineExceeded
+	case errors.Is(cause, context.Canceled):
+		return WorkerExitReasonContextCancelled
+	default:
+		return WorkerExitReasonUnexpected
+	}
 }
 
 func workerCommand(resources string, plugin *Plugin, model Recommendation, reason startupReason) (*exec.Cmd, bool, error) {
@@ -490,6 +783,10 @@ type modelWorker struct {
 	output *os.File
 	lines  *bufio.Scanner
 	done   chan struct{}
+	mu     sync.Mutex
+	err    error
+	reason WorkerExitReason
+	closed bool
 }
 
 func startWorker(cmd *exec.Cmd, speechWire bool) (*modelWorker, error) {
@@ -511,14 +808,17 @@ func startWorker(cmd *exec.Cmd, speechWire bool) (*modelWorker, error) {
 		return nil, err
 	}
 	worker := &modelWorker{
-		cmd: cmd, input: parentInput, output: parentOutput, done: make(chan struct{}),
+		cmd: cmd, input: parentInput, output: parentOutput, done: make(chan struct{}), reason: WorkerExitReasonNone,
 	}
 	if speechWire {
 		worker.lines = bufio.NewScanner(parentOutput)
 		worker.lines.Buffer(make([]byte, 4096), workerMessageLimit)
 	}
 	go func() {
-		_ = cmd.Wait()
+		err := cmd.Wait()
+		worker.mu.Lock()
+		worker.err = err
+		worker.mu.Unlock()
 		close(worker.done)
 	}()
 	return worker, nil
@@ -534,14 +834,65 @@ func (w *modelWorker) exited() bool {
 }
 
 func (w *modelWorker) kill() {
-	_ = w.cmd.Process.Kill()
+	w.killFor(WorkerExitReasonContextCancelled)
+}
+
+func (w *modelWorker) killFor(reason WorkerExitReason) {
+	w.mu.Lock()
+	select {
+	case <-w.done:
+		w.mu.Unlock()
+		return
+	default:
+	}
+	if workerExitReasonUnset(w.reason) {
+		w.reason = reason
+	}
+	process := w.cmd.Process
+	w.mu.Unlock()
+	if process != nil {
+		_ = process.Kill()
+	}
 }
 
 func (w *modelWorker) close() {
-	_ = w.input.Close()
 	w.kill()
 	<-w.done
+	w.closeFiles()
+}
+
+func (w *modelWorker) closeFiles() {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	w.closed = true
+	w.mu.Unlock()
+	_ = w.input.Close()
 	_ = w.output.Close()
+}
+
+func (w *modelWorker) waitError() error {
+	<-w.done
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.err
+}
+
+func (w *modelWorker) killRequested() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return !workerExitReasonUnset(w.reason)
+}
+
+func (w *modelWorker) killReason() WorkerExitReason {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if workerExitReasonUnset(w.reason) {
+		return WorkerExitReasonContextCancelled
+	}
+	return w.reason
 }
 
 type workerResponse struct {
@@ -593,32 +944,33 @@ func (w *modelWorker) read() (workerResponse, error) {
 	return response, nil
 }
 
-func (w *modelWorker) transcribe(id string, pcm []byte) (string, error) {
-	if err := w.send(id, pcm); err != nil {
-		return "", fmt.Errorf("local ASR: send PCM: %w", err)
+func (w *modelWorker) transcribe(id string, pcm []byte) (string, bool, error) {
+	issued, err := w.send(id, pcm)
+	if err != nil {
+		return "", issued, fmt.Errorf("local ASR: send PCM: %w", err)
 	}
 	for {
 		response, err := w.read()
 		if err != nil {
-			return "", fmt.Errorf("local ASR: read result: %w", err)
+			return "", issued, fmt.Errorf("local ASR: read result: %w", err)
 		}
 		if response.ID != id || (w.lines == nil && string(response.Version) != strconv.Itoa(workerProtocol)) {
-			return "", errors.New("local ASR: unexpected worker response")
+			return "", issued, errors.New("local ASR: unexpected worker response")
 		}
 		switch response.Type {
 		case "progress":
 			continue
 		case "end", "result":
-			return response.Text, nil
+			return response.Text, issued, nil
 		case "cancelled":
-			return "", context.Canceled
+			return "", issued, ErrWorkerProtocolCancelled
 		default:
-			return "", errors.New("local ASR: worker inference failed")
+			return "", issued, errors.New("local ASR: worker inference failed")
 		}
 	}
 }
 
-func (w *modelWorker) send(id string, pcm []byte) error {
+func (w *modelWorker) send(id string, pcm []byte) (bool, error) {
 	if w.lines != nil {
 		encoder := json.NewEncoder(w.input)
 		const chunkSize = 64 << 10
@@ -627,10 +979,13 @@ func (w *modelWorker) send(id string, pcm []byte) error {
 				"type": "chunk", "id": id, "seq": offset / chunkSize, "pcm": pcm[offset:min(offset+chunkSize, len(pcm))],
 			}
 			if err := encoder.Encode(chunk); err != nil {
-				return err
+				return false, err
 			}
 		}
-		return encoder.Encode(map[string]any{"type": "transcribe", "id": id, "sample_rate": SampleRate})
+		if err := encoder.Encode(map[string]any{"type": "transcribe", "id": id, "sample_rate": SampleRate}); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 
 	header, err := json.Marshal(map[string]any{
@@ -638,14 +993,16 @@ func (w *modelWorker) send(id string, pcm []byte) error {
 		"channels": 1, "sample_format": "s16le", "frames": len(pcm) / 2, "language": "auto",
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := binary.Write(w.input, binary.BigEndian, uint32(len(header))); err != nil {
-		return err
+		return false, err
 	}
 	if _, err := w.input.Write(header); err != nil {
-		return err
+		return false, err
 	}
-	_, err = w.input.Write(pcm)
-	return err
+	if _, err := w.input.Write(pcm); err != nil {
+		return false, err
+	}
+	return true, nil
 }

@@ -1,5 +1,9 @@
 //go:build darwin
 
+// [INPUT] Captured capability and refreshed focus.
+// [OUTPUT] Revalidated target and sticky identity history.
+// [POS] Direct output recovery.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -139,7 +143,7 @@ func rebuildDirectCapability(api *nativeAPI, old snapshot, fresh uintptr, code i
 	}
 	// Do not upgrade a paste decision if the board cannot be snapshotted.
 	if candidate.pasteText && !candidate.unicodeText {
-		candidate.directPasteOnly = true
+		markDirectPasteOnly(&candidate, "control_changed")
 	}
 	keep = true
 	return candidate, nil

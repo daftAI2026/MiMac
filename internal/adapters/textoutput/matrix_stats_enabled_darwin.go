@@ -1,5 +1,9 @@
 //go:build mimac_direct_matrix
 
+// [INPUT] Tagged host matrix fault plans.
+// [OUTPUT] Bounded AX counters and isolated capture and paste faults.
+// [POS] Test-only direct delivery instrumentation.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import "sync/atomic"
@@ -52,7 +56,7 @@ func ArmMatrixCaptureFault(depth int, transition func() bool) func() bool {
 }
 
 func matrixCaptureFault(api *nativeAPI) {
-	if matrixSelection.Load() != nil {
+	if gap := matrixSelection.Load(); gap != nil {
 		setter, single := api.isAttributeSettable, api.copyAttributeValue
 		api.isAttributeSettable = func(e, name uintptr, out *uint8) int32 {
 			if api.stringEquals(name, "AXSelectedText") {
@@ -61,6 +65,9 @@ func matrixCaptureFault(api *nativeAPI) {
 			return setter(e, name, out)
 		}
 		api.copyAttributeValue = func(e, name uintptr, out *uintptr) int32 {
+			if gap.adopt && api.stringEquals(name, "AXSelectedTextRange") && gap.captureReads.Add(1) == 1 {
+				return axErrorNoValue
+			}
 			if api.stringEquals(name, "AXSelectedTextMarkerRange") {
 				return axErrorAttrUnsupported
 			}
@@ -95,17 +102,19 @@ func matrixCaptureFault(api *nativeAPI) {
 }
 
 // Model a concrete editor without a writable setter or marker operation.
-// The selection, focus and all safety attributes stay native until the
-// specified paste gate. The opposite gate always reads the real range.
+// Optionally omit the initial range, so capture_check adopts the real one.
+// The opposite paste gate and all focus and safety reads remain native.
 type matrixSelectionPlan struct {
-	afterBorrow bool
-	reads       atomic.Int32
+	afterBorrow      bool
+	adopt, transient bool
+	captureReads     atomic.Int32
+	reads            atomic.Int32
 }
 
 var matrixSelection atomic.Pointer[matrixSelectionPlan]
 
-func ArmMatrixSelectionGap(afterBorrow bool) func() int32 {
-	plan := &matrixSelectionPlan{afterBorrow: afterBorrow}
+func ArmMatrixSelectionGap(afterBorrow, adopt, transient bool) func() int32 {
+	plan := &matrixSelectionPlan{afterBorrow: afterBorrow, adopt: adopt, transient: transient}
 	matrixSelection.Store(plan)
 	return func() int32 {
 		matrixSelection.CompareAndSwap(plan, nil)
@@ -121,8 +130,9 @@ func matrixPasteFault(api *nativeAPI) {
 	single := api.copyAttributeValue
 	api.copyAttributeValue = func(e, name uintptr, out *uintptr) int32 {
 		if api.stringEquals(name, "AXSelectedTextRange") && (finalPasteTransaction.pending != nil) == plan.afterBorrow {
-			plan.reads.Add(1)
-			return axErrorNoValue
+			if plan.reads.Add(1) == 1 || !plan.transient {
+				return axErrorNoValue
+			}
 		}
 		return single(e, name, out)
 	}

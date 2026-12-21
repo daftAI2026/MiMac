@@ -1,6 +1,7 @@
 // [INPUT] Synthetic session transitions and delivery errors.
 // [OUTPUT] Trace-stage, receipt and redaction regressions.
-// [POS] Host audio-session trace tests.
+// [POS] Host audio-session and bounded paste diagnostic tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -511,5 +512,16 @@ func TestDirectDeliveryTraceSeparatesMenuRetentionAndSend(t *testing.T) {
 				t.Fatalf("missing %q: %s", want, line)
 			}
 		}
+	}
+}
+
+func TestDirectFinalSelectionTraceOnlyContainsFixedCodes(t *testing.T) {
+	d := textoutput.DeliveryDiagnostic{FinalTransport: "pid_paste", GapSkip: "none", PasteOnlyReason: "range_adopted", RangeSource: "leaf", SameLeaf: "yes", SameRoot: "not_applicable", RetryReadResult: "recovered"}
+	if got := directFinalTraceFields(d); !strings.Contains(got, " gap_skip=none paste_only_reason=range_adopted range_source=leaf same_leaf=yes same_root=not_applicable retry_read_result=recovered") {
+		t.Error(got)
+	}
+	d.GapSkip, d.PasteOnlyReason, d.RangeSource, d.SameLeaf, d.SameRoot, d.RetryReadResult = "private", "private", "private", "private", "private", "private"
+	if got := directFinalTraceFields(d); strings.Contains(got, "private") {
+		t.Error(got)
 	}
 }

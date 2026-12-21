@@ -1,5 +1,5 @@
 // [INPUT] Recognition configuration and exclusive live, warm or manual requests.
-// [OUTPUT] One model runtime retained across remote disconnects.
+// [OUTPUT] One model runtime with generation-bound pressure relief and first-cause cancellation.
 // [POS] Process-wide offline worker ownership.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -8,7 +8,9 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/localasr"
@@ -18,7 +20,12 @@ import (
 // The process has one configured local runtime. A lease spans Open through Close, including
 // cancellation cleanup. Only acquisition on a background worker can wait.
 var hostOffline offlineExecution
-var errOfflineBusy = errors.New("local recognition in progress")
+var (
+	errOfflineBusy     = errors.New("local recognition in progress")
+	errOfflinePressure = errors.New("pressure_critical")
+	errOfflineRetire   = errors.New("retire")
+	errOfflineParent   = errors.New("parent_canceled")
+)
 
 type offlineUse uint8
 
@@ -42,7 +49,7 @@ type offlineLease struct {
 	kind    offlineUse
 	runtime *localasr.Runtime
 	ctx     context.Context
-	cancel  context.CancelFunc
+	cancel  context.CancelCauseFunc
 	done    chan struct{}
 }
 
@@ -77,7 +84,7 @@ func (a *offlineExecution) acquire(ctx context.Context, kind offlineUse) (*offli
 		if kind <= old.kind {
 			return nil, errOfflineBusy
 		}
-		old.cancel()
+		old.cancel(nil)
 		a.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -85,14 +92,14 @@ func (a *offlineExecution) acquire(ctx context.Context, kind offlineUse) (*offli
 		}
 		a.mu.Lock()
 	}
-	session, cancel := context.WithCancel(ctx)
+	session, cancel := context.WithCancelCause(ctx)
 	l := &offlineLease{owner: a, kind: kind, runtime: a.route, ctx: session, cancel: cancel, done: make(chan struct{})}
 	a.active = l
 	return l, nil
 }
 
 func (l *offlineLease) release() {
-	l.cancel()
+	l.cancel(nil)
 	a := l.owner
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -106,7 +113,7 @@ func (a *offlineExecution) cancelBackground() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if l := a.active; l != nil && l.kind != offlineLive {
-		l.cancel()
+		l.cancel(nil)
 	}
 }
 
@@ -178,7 +185,7 @@ func (a *offlineExecution) retire(r *localasr.Runtime) {
 	a.retiring = true
 	l := a.active
 	if l != nil {
-		l.cancel()
+		l.cancel(errOfflineRetire)
 	}
 	a.mu.Unlock()
 	if l != nil {
@@ -191,18 +198,66 @@ func (a *offlineExecution) retire(r *localasr.Runtime) {
 	a.mu.Unlock()
 }
 
-func (a *offlineExecution) watchPressure() func() {
-	stop, err := memorypressure.Watch(func(memorypressure.Level) {
-		a.mu.Lock()
-		r := a.route
-		if l := a.active; l != nil {
-			l.cancel()
+func (a *offlineExecution) pressure(level memorypressure.Level, path string) {
+	at := time.Now()
+	record := func(stage, action string) {
+		if path != "" {
+			appendPrivateTrace(path, audioTraceLine(at, os.Getpid(), 0, 0, 0, "offline_pressure", stage, action))
+		}
+	}
+	a.mu.Lock()
+	r := a.route
+	switch level {
+	case memorypressure.Warning:
+		a.mu.Unlock()
+		record("warn", "reclaim_idle")
+		if r != nil {
+			r.ReclaimIdle()
+		}
+	case memorypressure.Critical:
+		interrupted := false
+		if l := a.active; l != nil && l.ctx.Err() == nil {
+			l.cancel(errOfflinePressure)
+			interrupted = errors.Is(context.Cause(l.ctx), errOfflinePressure)
+		}
+		// Capture the load before release can hand this runtime to another press.
+		// Reaping the child must not hold the host admission lock.
+		var reclaim func()
+		if r != nil {
+			reclaim = r.BindReclaim()
 		}
 		a.mu.Unlock()
-		if r != nil {
-			r.Reclaim()
+		if interrupted {
+			record("critical", "pressure_critical")
+		} else {
+			record("critical", "reclaim")
 		}
-	})
+		if reclaim != nil {
+			reclaim()
+		}
+	default:
+		a.mu.Unlock()
+	}
+}
+
+// Snapshot before release, which also cancels the context on a normal Close.
+func (l *offlineLease) failure(err error) error {
+	if err == nil || l.ctx.Err() == nil {
+		return err
+	}
+	cause := context.Cause(l.ctx)
+	if l.ctx.Err() == context.Canceled && cause != errOfflinePressure && cause != errOfflineRetire {
+		cause = errOfflineParent
+	}
+	if errors.Is(err, cause) {
+		return err
+	}
+	return errors.Join(err, cause)
+}
+
+func (a *offlineExecution) watchPressure() func() {
+	path := audioSessionTracePath()
+	stop, err := memorypressure.Watch(func(level memorypressure.Level) { a.pressure(level, path) })
 	if err != nil {
 		log.Printf("local ASR: pressure watcher unavailable: %v", err)
 		return func() {}
@@ -213,6 +268,10 @@ func (a *offlineExecution) watchPressure() func() {
 type leasedRecognizer struct {
 	localRecognizer
 	lease *offlineLease
+}
+
+func (l *leasedRecognizer) Drain(ctx context.Context) error {
+	return l.lease.failure(l.localRecognizer.Drain(ctx))
 }
 
 func (l *leasedRecognizer) Close() error {
@@ -236,7 +295,7 @@ func (a *offlineExecution) recorded(ctx context.Context, resources string, plugi
 	}
 	sink, err := runtime.OpenVerified(l.ctx, plugin)
 	if err != nil {
-		return dictationFinal{}, err
+		return dictationFinal{}, l.failure(err)
 	}
 	defer sink.Close()
 	if err = sink.TryWrite(pcm); err != nil {
@@ -245,8 +304,8 @@ func (a *offlineExecution) recorded(ctx context.Context, resources string, plugi
 	drain, cancel := context.WithTimeout(l.ctx, localasr.DrainTimeout)
 	defer cancel()
 	if err = sink.Drain(drain); err != nil {
-		return dictationFinal{}, err
+		return dictationFinal{}, l.failure(err)
 	}
 	text, err := sink.FinalText()
-	return dictationFinal{text: text}, errors.Join(err, l.ctx.Err())
+	return dictationFinal{text: text}, l.failure(errors.Join(err, l.ctx.Err()))
 }

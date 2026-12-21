@@ -1,3 +1,7 @@
+// [INPUT] Submitted direct target.
+// [OUTPUT] Successful delivery diagnostics.
+// [POS] Text delivery receipts.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 // FinalDiagnostic reports a submitted direct target while the caller still
@@ -15,6 +19,7 @@ func (d *DictationTarget) FinalDiagnostic() DeliveryDiagnostic {
 		return DeliveryDiagnostic{}
 	}
 	dgn := DeliveryDiagnostic{Stage: "post", Operation: s.directFinalRoute, Role: s.directFinalRole, Reason: s.directFinalReason, AXCode: s.directFinalAXCode, AXDepth: s.directFinalAXDepth, FocusRefetches: s.directFinalReads, FinalTransport: s.directFinalRoute}
+	dgn.recordPasteDiagnostics(s)
 	dgn.Step, dgn.Sent, dgn.Readback = "readback", true, "confirmed"
 	dgn.FirstAXCode, dgn.LastAXCode = s.directFinalAXCode, s.directFinalAXCode
 	dgn.RemainingMS, dgn.RefetchAdopted, dgn.RefetchSkip = s.directFinalRemaining, s.directFinalReads == 1, "none"

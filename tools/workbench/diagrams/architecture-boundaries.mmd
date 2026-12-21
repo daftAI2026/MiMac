@@ -66,7 +66,7 @@ flowchart LR
     manual["历史录音手动转写"] -->|空闲时独占| arbiter
     arbiter --> worker["唯一托管进程，经私有管道读取 16 kHz PCM<br/>识别配置持有运行时，小米断连只释放自己的音源"]
     mygo -->|活跃加载和推理期间 KeepRunning| worker
-    worker --> reclaim["10 分钟空闲、配置退役、取消或失败时回收<br/>内存告警立即回收；休眠和锁屏时回收空闲模型"]
+    worker --> reclaim["10 分钟空闲、配置退役、取消或失败时回收<br/>WARN、休眠和锁屏只回收空闲模型<br/>CRITICAL 取消当前租约并限定原加载代次回收"]
     offline -->|自定义 local_http| loopback["OpenAI 兼容数字回环 HTTP"]
     offlineSettings["语音工具页<br/>按系列比较语种、体积与用途<br/>检查选中资产并配置本机服务"]
     offlineSettings -->|切换退出旧路由| offline

@@ -1,7 +1,7 @@
 //go:build darwin && mimac_direct_matrix
 
 // [INPUT] 隔离编辑器和按键用例
-// [OUTPUT] 按投递结果核对实际字段和剪贴板
+// [OUTPUT] 核对选区复读、实际字段和剪贴板
 // [POS] 原生编辑器用例和预期结果回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -40,6 +40,9 @@ func browserDirectMatrixCases() []matrixCase {
 		{"focus_drift", "input", "textarea", "same_range", false, textoutput.ErrFocusedElementChanged},
 		{"second_field_same_range", "input", "field2", "same_range", false, textoutput.ErrFocusedElementChanged},
 		{"missing_before_post", "input", "input", "", false, nil},
+		{"adopt_gap_borrow", "input", "input", "", false, nil},
+		{"adopt_gap_post", "input", "input", "", false, nil},
+		{"adopt_gap_persistent", "input", "input", "", false, textoutput.ErrSelectionChanged},
 		{"drift_after_gap", "input", "input", "borrow", false, textoutput.ErrSelectionChanged},
 		{"selection_drift", "input", "input", "move_caret", false, textoutput.ErrSelectionChanged},
 		{"deep_ax_rich", "deep", "deep", "", false, nil},
@@ -69,6 +72,9 @@ func cocoaDirectMatrixCases() []matrixCase {
 		{"focus_drift", "field", "textarea", "same_range", false, textoutput.ErrFocusedElementChanged},
 		{"second_field_same_range", "field", "field2", "same_range", false, textoutput.ErrFocusedElementChanged},
 		{"missing_before_post", "field", "field", "", false, nil},
+		{"adopt_gap_borrow", "field", "field", "", false, nil},
+		{"adopt_gap_post", "field", "field", "", false, nil},
+		{"adopt_gap_persistent", "field", "field", "", false, textoutput.ErrSelectionChanged},
 		{"drift_after_gap", "field", "field", "borrow", false, textoutput.ErrSelectionChanged},
 		{"selection_drift", "field", "field", "move_caret", false, textoutput.ErrSelectionChanged},
 	}
@@ -119,6 +125,8 @@ func checkMatrixFields(t *testing.T, before, after fixtureResult, written, text 
 	}
 }
 
+func (tc matrixCase) adoptedGap() bool { return strings.HasPrefix(tc.name, "adopt_gap_") }
+
 func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.Time, deliveryErr error) {
 	t.Helper()
 	keys, pastes := after.Web["keyCount"], after.Web["pasteCount"]
@@ -136,12 +144,12 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 			diagnostic.Sent || errors.Is(deliveryErr, context.DeadlineExceeded) {
 			t.Fatalf("not safely blocked: %v %+v", deliveryErr, diagnostic)
 		}
-	case tc.name == "missing_before_post" && tc.end == "field":
+	case (tc.name == "missing_before_post" || tc.adoptedGap()) && tc.end == "field":
 		// The Cocoa field editor reports Cmd+V through AppKit, outside the DOM paste counter.
 		if keys != "1" || after.Web["pasteShortcuts"] != "1" || !diagnostic.Sent || diagnostic.FinalTransport != "pid_paste" || status != textoutput.DeliverySentUnverified {
 			t.Fatalf("invalid field paste: %+v", diagnostic)
 		}
-	case matrixUsesPaste(tc.end) || tc.name == "missing_before_post":
+	case matrixUsesPaste(tc.end) || tc.name == "missing_before_post" || tc.adoptedGap():
 		if pastes != "1" || keys != "1" || after.Web["pasteShortcuts"] != "1" {
 			t.Fatal("expected one paste")
 		}

@@ -3,7 +3,7 @@
 // Opt in via script/verify_browser_text_output.py --direct-workflow.
 // Editors are disposable browser or Cocoa fixtures checked by PID.
 // [INPUT] 合成按键、音频和真实编辑器
-// [OUTPUT] 宿主定稿、发键计数和历史回执
+// [OUTPUT] 宿主定稿、选区复读、发键计数和历史回执
 // [POS] 按键、音频会话、投递与历史的全链路回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -294,7 +294,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				text = "上一句排队 MiMac 中文🙂"
 			}
 			var board *textoutput.MatrixClipboard
-			selectionGap := tc.name == "missing_before_post" || tc.name == "drift_after_gap"
+			selectionGap := tc.adoptedGap() || tc.name == "missing_before_post" || tc.name == "drift_after_gap"
 			if tc.keep || tc.action != "" || matrixUsesPaste(tc.end) || selectionGap {
 				board = textoutput.SeedMatrixClipboard(t, text)
 			}
@@ -411,7 +411,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				if ready.Web["inputRange"] != "2-5" {
 					t.Fatal("missing selection baseline")
 				}
-				gapReads = textoutput.ArmMatrixSelectionGap(!blocked)
+				gapReads = textoutput.ArmMatrixSelectionGap(tc.name == "missing_before_post" || tc.name == "adopt_gap_post", tc.adoptedGap(), tc.adoptedGap() && !blocked)
 				defer gapReads()
 			}
 			var fault func() bool
@@ -589,7 +589,20 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if selectionGap {
 				reads := gapReads()
 				t.Logf("missing selection reads=%d step=%s reason=%s", reads, diagnostic.Step, diagnostic.Reason)
-				if reads != 2 || diagnostic.FinalTransport != "pid_paste" || blocked && (diagnostic.Step != "before_post" || diagnostic.Reason != "range_changed") ||
+				if tc.adoptedGap() {
+					want := "recovered"
+					if blocked {
+						want = "still_missing"
+					}
+					if diagnostic.PasteOnlyReason != "range_adopted" || diagnostic.RetryReadResult != want || diagnostic.SameLeaf != "yes" || diagnostic.RangeSource != "leaf" {
+						t.Fatalf("wrong range adoption receipt: %+v", diagnostic)
+					}
+				}
+				step, reason := "before_post", "range_changed"
+				if tc.adoptedGap() {
+					step, reason = "before_borrow", "missing_selection"
+				}
+				if reads != 2 || diagnostic.FinalTransport != "pid_paste" || blocked && (diagnostic.Step != step || diagnostic.Reason != reason) ||
 					!blocked && diagnostic.Step != "readback" {
 					t.Fatalf("unexpected selection gate: %+v", diagnostic)
 				}

@@ -1,3 +1,7 @@
+// [INPUT] Window events and synthetic focus.
+// [OUTPUT] Candidate timing and lease checks.
+// [POS] Window discovery tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package windowlease
 
 import (
@@ -8,6 +12,22 @@ import (
 
 	"mimac.local/mimac/internal/testutil"
 )
+
+func TestDiscoveryTimingKeepsCandidateCountAndFixedRejectionClass(t *testing.T) {
+	probe := newVisibilityTestProbe()
+	baseline, err := CaptureBaseline(visibilityTestPID, func() error { return nil }, probe)
+	testutil.NoError(t, err)
+	probe.putWindow(visibilityTestWindowRecord(true), true)
+	ctx, timing := WithTiming(context.Background(), time.Now())
+	ctx = WithCandidateClassifier(ctx, func(Window) CandidateRejection { return CandidateRejectGeometry })
+	lease, outcome, err := baseline.Suppress(ctx, func(Window) bool { return false }, 5*time.Millisecond, time.Millisecond, 0)
+	if lease != nil || err != nil || outcome != OutcomeUnchanged {
+		t.Fatalf("unmatched discovery = (lease %v, outcome %q, err %v)", lease != nil, outcome, err)
+	}
+	if timing.CandidateCount != 1 || !timing.Rejected(CandidateRejectGeometry) {
+		t.Fatalf("candidate timing = count %d, geometry rejection %v; want 1/true", timing.CandidateCount, timing.Rejected(CandidateRejectGeometry))
+	}
+}
 
 type stalledPollProbe struct {
 	*visibilityTestProbe

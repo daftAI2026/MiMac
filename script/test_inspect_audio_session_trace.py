@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # [INPUT] Synthetic audio-session logs and delivery records.
 # [OUTPUT] Classification, schema and summary regressions.
-# [POS] Offline audio trace inspector tests.
+# [POS] Offline audio trace inspector and fixed diagnostic tests.
+# [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 import json
 from pathlib import Path
 import subprocess
@@ -34,6 +35,40 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
             path = Path(directory) / "audio-session.log"
             path.write_text("\n".join(rows) + "\n")
             return inspect(path, pid=pid, start=start, end=end, voice_report_path=voice_report_path)
+
+    def test_prompt_receipts_are_scoped_and_typed(self):
+        base = row("2026-11-28T10:00:04Z", session=8, event="prompt_skipped")
+        skip = (" prompt_hide_enabled=false prompt_skip_reason=disabled prompt_candidate_count=0"
+                " prompt_reject_geometry=false prompt_reject_layer=false prompt_reject_children=false"
+                " prompt_reject_identity=false prompt_reject_capability=false prompt_reject_visibility=false"
+                " prompt_reject_ambiguous=false prompt_reject_other=false")
+        press = row("2026-11-28T10:00:01Z", press=1, session=8, event="press")
+        result = self.inspect_rows([press, base + skip])["presses"][0]["prompt_receipts"][0]
+        self.assertIs(result["prompt_hide_enabled"], False)
+        self.assertEqual(result["prompt_skip_reason"], "disabled")
+        for bad in (base + skip.replace("disabled", "private"), press + skip, base + skip.replace("count=0", "count=-1"),
+                    base + " prompt_hide_enabled=true"):
+            with self.assertRaises(ValueError):
+                parse_trace_line(bad, 1)
+
+    def test_worker_and_selection_diagnostics_are_closed_sets(self):
+        failure = row("2026-11-28T10:00:04Z", session=8, event="failed", result="worker_exited") + pcm_fields(cutoff=1)
+        worker = " worker_generation=2 worker_request_issued=0 worker_exit_reason=unexpected_exit"
+        receipt = parse_trace_line(failure + worker, 1)["pcm_receipt"]
+        self.assertEqual(receipt["worker_generation"], 2)
+        self.assertIs(receipt["worker_request_issued"], False)
+        self.assertIs(receipt["cutoff"], True)
+        line = (row("2026-11-28T10:00:04Z", session=9, event="direct_final", stage="delivery", result="inserted")
+                + " ax_stage=post ax_role=editor ax_reason=unknown ax_operation=pid_paste ax_code=0"
+                  " focus_refetches=0 final_transport=pid_paste step=readback first_ax_code=0 last_ax_code=0"
+                  " remaining_ms=81 refetch_attempted=0 refetch_adopted=0 refetch_skip=none sent=1 readback=confirmed")
+        gap = (" gap_skip=none paste_only_reason=range_adopted range_source=leaf same_leaf=yes"
+               " same_root=not_applicable retry_read_result=recovered")
+        self.assertEqual(parse_trace_line(line + gap, 1)["direct_final"]["retry_read_result"], "recovered")
+        for bad in (failure + worker.replace("unexpected_exit", "private"), failure + worker.replace("issued=0", "issued=2"),
+                    failure + " worker_generation=2", line + gap.replace("recovered", "private"), line + " same_leaf=yes"):
+            with self.assertRaises(ValueError):
+                parse_trace_line(bad, 1)
 
     def test_seed_final_and_failure_are_typed_and_scoped(self):
         base = row("2026-11-28T10:00:04Z", session=8, event="drained") + pcm_fields()
@@ -79,6 +114,11 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
                 return inspect(trace, pid=PID, start="2026-11-28T10:00:00Z", end="2026-11-28T10:01:00Z",
                                metrics_path=companion)["presses"][0]["pcm_receipt"]
 
+            local = base + " worker_generation=7 worker_request_issued=1 worker_exit_reason=none"
+            self.assertEqual(read(local)["worker_generation"], 7)
+            self.assertNotIn("worker_generation", read(local.replace("session=8", "session=9")))
+            with self.assertRaises(ValueError):
+                read(local + "\n" + metrics)
             self.assertEqual(read(metrics)["seed_final_kind"], "blank")
             offset = " ble_first_packet_from_admission_ms="
             joined = read(metrics + offset + "-4.125")

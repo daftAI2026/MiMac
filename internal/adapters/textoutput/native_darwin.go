@@ -1257,6 +1257,7 @@ func annotateDirectFinalError(err error, state snapshot, stage, operation, trans
 		HasRejection: DictationDeliveryStatus(err) == DeliveryBlockedBeforeSend, Sent: state.directFinalSent, Readback: "none",
 		FocusRefetches: max(inner.FocusRefetches, state.directFinalReads), AXDepth: state.directFinalAXDepth, RefetchAdopted: state.directFinalReads > 0,
 		FirstAXCode: state.directFinalAXCode, LastAXCode: inner.AXCode, RefetchSkip: "none"}
+	d.recordPasteDiagnostics(state)
 	d.CaptureCheckStep = state.captureCheck.CaptureCheckStep
 	d.CaptureCheckReject = state.captureCheck.CaptureCheckReject
 	d.CaptureCheckAXCalls = state.captureCheck.CaptureCheckAXCalls

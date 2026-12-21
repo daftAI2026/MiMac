@@ -1,6 +1,7 @@
 // [INPUT] Session tokens, stage outcomes, delivery receipts and audio counters.
 // [OUTPUT] Fixed-schema diagnostics that omit transcript and PCM.
-// [POS] Host audio-session tracing.
+// [POS] Host audio-session tracing, including lease and worker failures.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -13,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/applespeech"
+	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
@@ -338,6 +340,10 @@ func directFinalTraceFields(raw textoutput.DeliveryDiagnostic) string {
 		}
 		fields += fmt.Sprintf(" capture_check_step=%s capture_check_ax_calls=%d capture_check_slowest_ms=%d refetch_start_remaining_ms=%d capture_check_reject=%s", code(d.CaptureCheckStep), d.CaptureCheckAXCalls, d.CaptureCheckSlowestMS, d.CaptureCheckStartRemainingMS, code(reject))
 	}
+	if d.GapSkip != "" || d.PasteOnlyReason != "" || d.RetryReadResult != "" {
+		fields += fmt.Sprintf(" gap_skip=%s paste_only_reason=%s range_source=%s same_leaf=%s same_root=%s retry_read_result=%s",
+			code(d.GapSkip), code(d.PasteOnlyReason), code(d.RangeSource), code(d.SameLeaf), code(d.SameRoot), code(d.RetryReadResult))
+	}
 	if d.AXDepth > 0 {
 		fields += fmt.Sprintf(" ax_depth=%d", d.AXDepth)
 	}
@@ -370,7 +376,8 @@ func dictationRelayDeliveryTraceRecord(at time.Time, pid int, token bridge.Sessi
 	return audioTraceLine(at, pid, token.Device().Generation(), 0, token.ID(), "dictation_relay_delivery", "", strings.ReplaceAll(string(outcome), "-", "_"))
 }
 
-type seedFinalReceipt struct {
+type recognitionFinalReceipt struct {
+	worker   localasr.WorkerMetadata
 	metrics  volcasr.FinalMetrics
 	accepted int64
 }
@@ -378,16 +385,27 @@ type seedFinalReceipt struct {
 // Called on the session worker before Runtime publishes a successful drain.
 // The host only reads this snapshot after receiving that same completion.
 func (p *historyPress) recordRecognitionTrace(recognizer localRecognizer, accepted int64) {
+	if leased, ok := recognizer.(*leasedRecognizer); ok {
+		if local, ok := leased.localRecognizer.(*localasr.Recognizer); ok {
+			if m := local.WorkerMetadata(); m.Generation != 0 {
+				p.recognitionTrace = &recognitionFinalReceipt{worker: m}
+			}
+		}
+		return
+	}
 	seed, ok := recognizer.(*volcasr.Sink)
 	if !ok {
 		return
 	}
-	p.recognitionTrace = &seedFinalReceipt{metrics: seed.FinalMetrics(), accepted: accepted}
+	p.recognitionTrace = &recognitionFinalReceipt{metrics: seed.FinalMetrics(), accepted: accepted}
 }
 
-func (r *seedFinalReceipt) fields() string {
+func (r *recognitionFinalReceipt) fields() string {
 	if r == nil {
 		return ""
+	}
+	if r.worker.Generation != 0 {
+		return workerTraceFields(r.worker)
 	}
 	m := r.metrics
 	return fmt.Sprintf(" seed_frames=%d seed_samples=%d seed_tail_samples=%d seed_reported_audio_ms=%d seed_gap_min_ms=%.3f seed_gap_max_ms=%.3f seed_tail_to_final_ms=%.3f"+
@@ -396,7 +414,22 @@ func (r *seedFinalReceipt) fields() string {
 		boolNumber(m.Subscribed), m.Partials, r.accepted, m.FinalKind(), m.FinalBytes, m.Peak, m.RMS)
 }
 
-func traceAudioCompletion(generation, session uint64, event string, err error, receipt audiosession.PCMReceipt, recognition *seedFinalReceipt) {
+func workerTraceFields(m localasr.WorkerMetadata) string {
+	if m.Generation == 0 {
+		return ""
+	}
+	reason := m.ExitReason
+	switch reason {
+	case localasr.WorkerExitReasonNone, localasr.WorkerExitReasonUnexpected, localasr.WorkerExitReasonReclaimed,
+		localasr.WorkerExitReasonRetired, localasr.WorkerExitReasonIdleTimeout, localasr.WorkerExitReasonContextCancelled,
+		localasr.WorkerExitReasonDeadlineExceeded, localasr.WorkerExitReasonProtocolCancelled, localasr.WorkerExitReasonRuntimeClosed:
+	default:
+		reason = "unknown"
+	}
+	return fmt.Sprintf(" worker_generation=%d worker_request_issued=%d worker_exit_reason=%s", m.Generation, boolNumber(m.RequestIssued), reason)
+}
+
+func traceAudioCompletion(generation, session uint64, event string, err error, receipt audiosession.PCMReceipt, recognition *recognitionFinalReceipt) {
 	path := audioSessionTracePath()
 	if path == "" {
 		return
@@ -404,7 +437,11 @@ func traceAudioCompletion(generation, session uint64, event string, err error, r
 	line := audioCompletionTraceRecord(time.Now(), os.Getpid(), generation, session, event, err, receipt)
 	appendPrivateTrace(path, line)
 	if metricsPath := audioSessionMetricsPath(); metricsPath != "" {
-		appendPrivateTrace(metricsPath, line+audioSourceTraceFields(receipt)+seedTraceFields(err)+recognition.fields())
+		details := recognition.fields()
+		if m, ok := localasr.FailureInfo(err); ok {
+			details = workerTraceFields(m)
+		}
+		appendPrivateTrace(metricsPath, line+audioSourceTraceFields(receipt)+seedTraceFields(err)+details)
 	}
 }
 
@@ -553,6 +590,18 @@ func audioTraceResult(err error) string {
 	switch {
 	case err == nil:
 		return "ok"
+	case errors.Is(err, errOfflinePressure):
+		return "pressure_critical"
+	case errors.Is(err, errOfflineRetire):
+		return "retire"
+	case errors.Is(err, errOfflineParent):
+		return "parent_canceled"
+	case errors.Is(err, localasr.ErrWorkerExited):
+		return "worker_exited"
+	case errors.Is(err, localasr.ErrWorkerGenerationInvalid):
+		return "worker_generation_invalid"
+	case errors.Is(err, localasr.ErrWorkerProtocolCancelled):
+		return "worker_protocol_cancelled"
 	case errors.Is(err, errActionInputSourceRead):
 		return "input_source_read_failed"
 	case errors.Is(err, errActionInputSource):

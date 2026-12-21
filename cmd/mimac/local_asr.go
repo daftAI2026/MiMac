@@ -1,5 +1,5 @@
 // [INPUT] Offline catalog, verified manifest and configuration-owned runtime.
-// [OUTPUT] Exclusively leased local recognition destination.
+// [OUTPUT] Exclusively leased local recognition with admission failure attribution.
 // [POS] Offline model selection and recognition.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -95,7 +95,7 @@ func localRecognition(config audioRouteConfig, capture func() (transcriptTarget,
 			}
 			if lease.runtime != runtime {
 				lease.release()
-				return nil, context.Canceled
+				return nil, errOfflineRetire
 			}
 			var sink *localasr.Recognizer
 			if config.local != nil {
@@ -104,6 +104,7 @@ func localRecognition(config audioRouteConfig, capture func() (transcriptTarget,
 				sink, err = runtime.Open(lease.ctx, config.AppPath)
 			}
 			if err != nil {
+				err = lease.failure(err)
 				lease.release()
 				return nil, err
 			}

@@ -1,9 +1,15 @@
+// [INPUT] Synthetic press identities and observation outcomes.
+// [OUTPUT] Per-press trace and cleanup assertions.
+// [POS] Host prompt tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +20,31 @@ import (
 	"mimac.local/mimac/internal/pluginrt"
 	"mimac.local/mimac/internal/testutil"
 )
+
+func TestVoicePromptTraceRecordsDisabledSettingForEachKey(t *testing.T) {
+	suppressor := &voicePromptTestSuppressor{called: make(chan struct{})}
+	s, _, _, _ := newSessionHostTest(t)
+	setupVoicePromptSessionTarget(t, s, voicePresentationDotBar, suppressor)
+	s.selectedVoiceTool().voicePromptOnPrepare = true
+	tracePath := filepath.Join(t.TempDir(), "prompt.log")
+	s.voiceOverlay.voicePrompt.resolveTracePath = func() string { return tracePath }
+	s.preferencesState.value.OnlyShowMiMacVoicePrompt = false
+	s.prepareVoicePromptPresentation()
+
+	token := voicePromptTestToken(t, "disabled-trace", 1)
+	s.startVoicePromptAfterShortcut(token)
+	contents, err := os.ReadFile(tracePath)
+	if err != nil {
+		t.Fatalf("read prompt trace: %v", err)
+	}
+	if !strings.Contains(string(contents), "prompt_hide_enabled=false") ||
+		!strings.Contains(string(contents), "prompt_skip_reason=disabled") {
+		t.Fatalf("disabled prompt trace lacks fixed setting fields: %q", contents)
+	}
+	if strings.Contains(string(contents), "window_title") || strings.Contains(string(contents), "transcript") || strings.Contains(string(contents), "audio=") {
+		t.Fatalf("prompt trace contains a forbidden payload field: %q", contents)
+	}
+}
 
 type voicePromptTestRoute struct {
 	bundleID, executable string
@@ -566,5 +597,38 @@ func waitForVoicePromptSignal(t *testing.T, signal <-chan struct{}) {
 	case <-signal:
 	case <-time.After(time.Second):
 		t.Fatal("voice prompt lifecycle did not reach the expected state")
+	}
+}
+
+func TestVoicePromptTraceBindsSkipToOnePress(t *testing.T) {
+	for _, reason := range []string{"not_ready", "retiring", "baseline_unavailable", "observer_unavailable"} {
+		t.Run(reason, func(t *testing.T) {
+			s, _, _, _ := newSessionHostTest(t)
+			probe := &voicePromptTestSuppressor{called: make(chan struct{})}
+			setupVoicePromptSessionTarget(t, s, voicePresentationDotBar, probe)
+			trace := filepath.Join(t.TempDir(), "prompt.log")
+			s.voiceOverlay.voicePrompt.resolveTracePath = func() string { return trace }
+			connection := s.liveAudio.connection
+			switch reason {
+			case "not_ready":
+				connection = nil
+			case "retiring":
+				s.liveAudio.retiring = true
+			case "baseline_unavailable":
+				s.selectedVoiceTool().voicePromptSuppressor = func(int32, string) voicePromptSuppressor { return nil }
+			case "observer_unavailable":
+				probe.prepareErr = errVoicePromptObservationUnavailable
+			}
+			s.prepareVoicePromptFor(connection, s.liveAudio.appPath)
+			token := voicePromptTestToken(t, "prompt-skip", 7)
+			s.startVoicePromptAfterShortcut(token)
+			s.startVoicePromptAfterShortcut(token)
+			data, err := os.ReadFile(trace)
+			if err != nil || strings.Count(string(data), "event=prompt_skipped") != 1 ||
+				!strings.Contains(string(data), "prompt_hide_enabled=true prompt_skip_reason="+reason+" prompt_candidate_count=0") ||
+				probe.calls.Load() != 0 {
+				t.Fatalf("skip receipt=%q err=%v suppressions=%d", data, err, probe.calls.Load())
+			}
+		})
 	}
 }

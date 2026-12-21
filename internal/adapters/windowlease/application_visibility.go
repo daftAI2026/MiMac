@@ -1,3 +1,7 @@
+// [INPUT] Empty application baseline, visibility snapshots, and fixed classifiers.
+// [OUTPUT] Application-hidden or parked leases with candidate diagnostics.
+// [POS] Shared app visibility ownership and prepaint verification.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package windowlease
 
 import (
@@ -315,6 +319,9 @@ func (b *HiddenBaseline) suppress(ctx context.Context, eligible, prepaintEligibl
 	deadlineC := deadline.C
 	notices := events.Events()
 	timing := timingFromContext(ctx)
+	rejectAdapterCandidate := func(window Window) {
+		rejectWindowCandidate(ctx, window, CandidateRejectOther)
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, OutcomeCancelled, err
@@ -343,12 +350,30 @@ func (b *HiddenBaseline) suppress(ctx context.Context, eligible, prepaintEligibl
 				return nil, OutcomeUnavailable, fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
 			}
 			if len(windows) > 1 {
+				for _, window := range windows {
+					observeWindowCandidate(ctx, window.ID)
+				}
+				timing.reject(CandidateRejectAmbiguous)
 				releaseWindows(b.probe, windows)
 				return nil, OutcomeAmbiguous, ErrAmbiguous
 			}
 			if len(windows) == 1 {
 				window := windows[0]
-				if window.OwnerPID != b.pid || !window.OnScreen || window.ID == 0 || window.AXMatchCount > 1 {
+				if window.ID != 0 && window.OwnerPID == b.pid {
+					observeWindowCandidate(ctx, window.ID)
+				}
+				if window.OwnerPID != b.pid || window.ID == 0 {
+					timing.reject(CandidateRejectIdentity)
+					releaseWindows(b.probe, windows)
+					return nil, OutcomeAmbiguous, ErrAmbiguous
+				}
+				if window.AXMatchCount > 1 {
+					timing.reject(CandidateRejectAmbiguous)
+					releaseWindows(b.probe, windows)
+					return nil, OutcomeAmbiguous, ErrAmbiguous
+				}
+				if !window.OnScreen {
+					timing.reject(CandidateRejectVisibility)
 					releaseWindows(b.probe, windows)
 					return nil, OutcomeAmbiguous, ErrAmbiguous
 				}
@@ -358,8 +383,12 @@ func (b *HiddenBaseline) suppress(ctx context.Context, eligible, prepaintEligibl
 						if park != nil {
 							outcome, err := park(window)
 							releaseWindows(b.probe, windows)
+							if outcome == OutcomeUnchanged && err == nil {
+								rejectAdapterCandidate(window)
+							}
 							return nil, outcome, err
 						}
+						rejectAdapterCandidate(window)
 						releaseWindows(b.probe, windows)
 						return nil, OutcomeUnchanged, nil
 					}
@@ -368,6 +397,7 @@ func (b *HiddenBaseline) suppress(ctx context.Context, eligible, prepaintEligibl
 					transferEvents = true
 					return b.hideCandidate(ctx, window, events, OutcomeSuppressed)
 				}
+				timing.reject(CandidateRejectIdentity)
 				releaseWindows(b.probe, windows)
 			}
 		}
@@ -440,6 +470,7 @@ func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleE
 	window, onScreenCount, found, err := probe.WindowForPrepaint(b.pid, element)
 	if err != nil {
 		if errors.Is(err, ErrAmbiguous) {
+			timingFromContext(ctx).reject(CandidateRejectAmbiguous)
 			return nil, OutcomeAmbiguous, true, false, err
 		}
 		return nil, OutcomeUnavailable, true, false, fmt.Errorf("%w: %v", ErrVisibilityUnavailable, err)
@@ -448,8 +479,12 @@ func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleE
 		return nil, OutcomeCancelled, true, false, err
 	}
 	if !found || window.ID == 0 || window.OwnerPID != b.pid || window.Element != element {
+		if window.ID != 0 && window.OwnerPID == b.pid {
+			rejectWindowCandidate(ctx, window, CandidateRejectIdentity)
+		}
 		return nil, OutcomeUnchanged, false, false, nil
 	}
+	observeWindowCandidate(ctx, window.ID)
 	windowIsOffscreen := !window.OnScreen && onScreenCount == 0 && prepaintEligible(window)
 	windowIsOnscreen := window.OnScreen && onScreenCount == 1 && visibleEligible(window)
 	if !windowIsOffscreen && !windowIsOnscreen {
@@ -461,7 +496,15 @@ func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleE
 		sole := (!window.OnScreen && onScreenCount == 0) || (window.OnScreen && onScreenCount == 1)
 		if park != nil && sole {
 			outcome, err := park(window)
+			if outcome == OutcomeUnchanged && err == nil {
+				rejectWindowCandidate(ctx, window, CandidateRejectOther)
+			}
 			return nil, outcome, err != nil || outcome != OutcomeUnchanged, false, err
+		}
+		if onScreenCount > 1 {
+			timingFromContext(ctx).reject(CandidateRejectAmbiguous)
+		} else {
+			rejectWindowCandidate(ctx, window, CandidateRejectOther)
 		}
 		return nil, OutcomeUnchanged, false, false, nil
 	}
@@ -480,13 +523,23 @@ func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleE
 	if err != nil {
 		return nil, OutcomeUnavailable, true, false, err
 	}
-	if !found || !samePrepaintCGWindow(window, current) {
+	if !found {
+		rejectWindowCandidate(ctx, window, CandidateRejectIdentity)
+		return nil, OutcomeUnchanged, false, false, nil
+	}
+	if current.Layer != window.Layer {
+		rejectWindowCandidate(ctx, window, CandidateRejectLayer)
+		return nil, OutcomeUnchanged, false, false, nil
+	}
+	if !samePrepaintCGWindow(window, current) {
+		rejectWindowCandidate(ctx, window, CandidateRejectGeometry)
 		return nil, OutcomeUnchanged, false, false, nil
 	}
 	if current.OnScreen {
 		visibleWindow := window
 		visibleWindow.OnScreen = true
 		if !visibleEligible(visibleWindow) {
+			rejectWindowCandidate(ctx, visibleWindow, CandidateRejectOther)
 			return nil, OutcomeUnchanged, false, false, nil
 		}
 		lease, outcome, err := b.hideCandidate(ctx, visibleWindow, events, OutcomeSuppressedOnShow)
@@ -502,9 +555,11 @@ func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleE
 		return nil, OutcomeCancelled, true, false, err
 	}
 	if state.WindowCount > 1 {
+		timing.reject(CandidateRejectAmbiguous)
 		return nil, OutcomeAmbiguous, true, false, ErrAmbiguous
 	}
 	if state.Hidden || state.WindowCount != 1 || !state.ContainsElement || state.FocusedPID != b.focusedPID {
+		timing.reject(CandidateRejectVisibility)
 		return nil, OutcomeUnchanged, false, false, nil
 	}
 	if err := b.checkIdentity(); err != nil {
@@ -557,6 +612,7 @@ func (b *HiddenBaseline) suppressPrepaintCandidate(ctx context.Context, visibleE
 
 func (b *HiddenBaseline) hideCandidate(ctx context.Context, window Window, events ApplicationEventSource, successOutcome Outcome) (result *HiddenLease, outcome Outcome, err error) {
 	if !claimWindow(b.pid, window.ID) {
+		rejectWindowCandidate(ctx, window, CandidateRejectIdentity)
 		b.probe.Release(window.Element)
 		events.Close()
 		return nil, OutcomeUnchanged, nil
@@ -590,7 +646,16 @@ func (b *HiddenBaseline) hideCandidate(ctx context.Context, window Window, event
 		if err != nil {
 			return nil, OutcomeUnavailable, err
 		}
-		if len(ids) != 1 || !found || state.Hidden || !lease.ownsPanel(state) {
+		if len(ids) != 1 {
+			timing.reject(CandidateRejectAmbiguous)
+			return nil, OutcomeUnchanged, ErrVisibilityConflict
+		}
+		if !found {
+			timing.reject(CandidateRejectIdentity)
+			return nil, OutcomeUnchanged, ErrVisibilityConflict
+		}
+		if state.Hidden || !lease.ownsPanel(state) {
+			timing.reject(CandidateRejectVisibility)
 			return nil, OutcomeUnchanged, ErrVisibilityConflict
 		}
 		if err := ctx.Err(); err != nil {
@@ -609,6 +674,7 @@ func (b *HiddenBaseline) hideCandidate(ctx context.Context, window Window, event
 			return nil, OutcomeUnavailable, err
 		}
 		if !lease.ownsPanel(state) {
+			timing.reject(CandidateRejectVisibility)
 			return nil, OutcomeUnchanged, ErrVisibilityConflict
 		}
 		if state.Hidden {

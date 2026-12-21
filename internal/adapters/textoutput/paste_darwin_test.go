@@ -1,5 +1,9 @@
 //go:build darwin
 
+// [INPUT] Synthetic selection and protection evidence.
+// [OUTPUT] Paste refusal and recovery assertions.
+// [POS] Direct paste tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -420,6 +424,8 @@ func TestDirectPasteFrozenSelection(t *testing.T) {
 		gaps                   int
 		offset, length         int64
 		other, retried, borrow bool
+		gapStarted             bool
+		adopted                bool
 		reads                  int
 		reason                 string
 	}{
@@ -427,6 +433,9 @@ func TestDirectPasteFrozenSelection(t *testing.T) {
 		{name: "missing once", gaps: 1, offset: 3, reads: 2},
 		{name: "missing twice before post", gaps: 2, reads: 2},
 		{name: "missing twice before borrow", gaps: 2, borrow: true, reads: 2},
+		{name: "persistent legacy gap reuses frozen range", gaps: 2, gapStarted: true, reads: 2},
+		{name: "adopted range recovers", gaps: 1, offset: 3, adopted: true, reads: 2},
+		{name: "adopted range persistent missing rejects", gaps: 2, adopted: true, reads: 2, reason: "missing_selection"},
 		{name: "moved on borrow reread", gaps: 1, borrow: true, offset: 2, reads: 2, reason: "range_changed"},
 		{name: "different field", gaps: 1, other: true, reads: 1, reason: "missing_selection"},
 		{name: "refetch already used", gaps: 1, retried: true, reads: 1, reason: "missing_selection"},
@@ -446,6 +455,11 @@ func TestDirectPasteFrozenSelection(t *testing.T) {
 				element: field.element, selection: before, directFinal: true, pasteText: true,
 				directFinalStep: "before_post", directFinalRole: "editor", directFinalRoute: "pid_paste",
 				directFinalDeadline: m.api.directDeadline,
+			}
+			state.directSelectionGap = tc.gapStarted
+			if tc.adopted {
+				state.directPasteOnly = true
+				state.directPasteOnlyReasons = pasteOnlyRangeAdopted
 			}
 			if tc.borrow {
 				state.directFinalStep = "before_borrow"
@@ -631,5 +645,100 @@ func TestDirectPasteSelectionGapBoundaries(t *testing.T) {
 				t.Fatal("accepted an unsafe selection gap")
 			}
 		})
+	}
+}
+
+func TestStaticPasteChildGapRequiresStableLeafAndRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		sameRoot  bool
+		sameLeaf  bool
+		wantReads int
+		wantErr   bool
+	}{
+		{name: "same child and active root rereads", sameRoot: true, sameLeaf: true, wantReads: 2},
+		{name: "different active root rejects", sameRoot: false, sameLeaf: true, wantReads: 1, wantErr: true},
+		{name: "different child rejects", sameRoot: true, sameLeaf: false, wantReads: 1, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMarkedMockAX("")
+			root := m.newField(t, 0)
+			m.objects[root.element] = markedMockObject{kind: "element", pid: m.pid, key: "static-root-one"}
+			otherRoot := m.alloc(markedMockObject{kind: "element", pid: m.pid, key: "static-root-two"})
+			defer m.release(otherRoot)
+			leaf := m.alloc(markedMockObject{kind: "element", pid: m.pid, key: "static-leaf"})
+			otherLeaf := m.alloc(markedMockObject{kind: "element", pid: m.pid, key: "other-static-leaf"})
+			defer releaseCFReferences(m.api, leaf, otherLeaf)
+			frozen := m.alloc(markedMockObject{kind: "axvalue", rangeValue: nativeRange{location: 4, length: 2}})
+			defer m.release(frozen)
+			m.api.cfRetain = func(v uintptr) uintptr { m.refs[v]++; return v }
+			m.api.eventCounter = func(int32, uint32) uint32 { return 0 }
+			m.api.directDeadline = time.Now().Add(time.Second)
+			state := snapshot{
+				element: leaf, editableRoot: root.element, selection: frozen,
+				directFinal: true, directFinalRoute: "pid_paste", directFinalStep: "before_post", directFinalRole: "editor",
+				directFinalDeadline: m.api.directDeadline,
+			}
+			fresh := state
+			fresh.selection = 0
+			if !tc.sameRoot {
+				fresh.editableRoot = otherRoot
+			}
+			if !tc.sameLeaf {
+				fresh.element = otherLeaf
+			}
+			m.selectedRange = nativeRange{location: 4, length: 2}
+			reads := 0
+			m.api.copyAttributeValue = func(e, a uintptr, v *uintptr) int32 {
+				if m.objects[a].text != "AXSelectedTextRange" {
+					return m.copyAttributeValue(e, a, v)
+				}
+				reads++
+				if reads == 1 {
+					return axErrorNoValue
+				}
+				return m.copyAttributeValue(e, a, v)
+			}
+			err := firstDirectRead(m.api, &state, func() error {
+				return pasteSelection(m.api, state, &fresh, fresh.editableRoot)
+			})
+			defer releaseCFReferences(m.api, fresh.selection)
+			if reads != tc.wantReads || (err != nil) != tc.wantErr {
+				t.Fatalf("reads=%d err=%v diagnostic=%+v", reads, err, DeliveryDiagnostics(err))
+			}
+			if tc.wantErr {
+				if !errors.Is(err, ErrSelectionChanged) || DeliveryDiagnostics(err).Reason != "missing_selection" {
+					t.Fatalf("expected missing selection rejection: %v", err)
+				}
+				return
+			}
+			if fresh.selection == 0 || fresh.selection == frozen || fresh.directRetryReadResult != "recovered" ||
+				fresh.directSameLeaf != "yes" || fresh.directSameRoot != "yes" {
+				t.Fatalf("fresh selection/identity not retained: state=%+v", fresh)
+			}
+		})
+	}
+}
+
+func TestDirectPasteAdoptedRangeKeepsChangedRootHistory(t *testing.T) {
+	m := newMarkedMockAX("")
+	field := m.newField(t, 0)
+	rootA := m.alloc(markedMockObject{kind: "element", pid: m.pid, key: "root-a"})
+	rootB := m.alloc(markedMockObject{kind: "element", pid: m.pid, key: "root-b"})
+	defer m.release(rootA)
+	defer m.release(rootB)
+	state := snapshot{
+		element: field.element, directFinalRoot: rootA, directFinalRole: "editor", directPasteOnly: true,
+		directPasteOnlyReasons: pasteOnlyRangeAdopted,
+	}
+	fresh := state
+	fresh.directFinalRoot = rootB
+	if samePasteEditor(m.api, &state, &fresh, fresh.element) {
+		t.Fatal("same leaf with a changed root was accepted")
+	}
+	markDirectPasteOnly(&state, "control_changed")
+	markDirectPasteOnly(&state, "range_adopted")
+	if got := directPasteOnlyReason(state); got != "control_changed" || samePasteEditor(m.api, &state, &state, state.element) {
+		t.Fatalf("dangerous history was overwritten: reason=%q", got)
 	}
 }

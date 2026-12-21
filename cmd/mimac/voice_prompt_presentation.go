@@ -1,3 +1,7 @@
+// [INPUT] Frozen voice-session token, preparation snapshot, and adapter outcomes.
+// [OUTPUT] Session-scoped suppression and fixed enum-only prompt diagnostics.
+// [POS] Host-side orchestration for optional external prompt leases.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -31,6 +35,28 @@ type voicePromptSuppressor interface {
 const voicePromptPendingObservationLimit = 2 * time.Second
 
 var errVoicePromptObservationUnavailable = errors.New("voice prompt observation unavailable")
+
+type voicePromptSkipReason string
+
+const (
+	voicePromptSkipNone                voicePromptSkipReason = "none"
+	voicePromptSkipDisabled            voicePromptSkipReason = "disabled"
+	voicePromptSkipNotReady            voicePromptSkipReason = "not_ready"
+	voicePromptSkipRetiring            voicePromptSkipReason = "retiring"
+	voicePromptSkipStyleIneligible     voicePromptSkipReason = "style_ineligible"
+	voicePromptSkipTargetUnavailable   voicePromptSkipReason = "target_unavailable"
+	voicePromptSkipIdentityMismatch    voicePromptSkipReason = "identity_mismatch"
+	voicePromptSkipOverlayUnavailable  voicePromptSkipReason = "overlay_unavailable"
+	voicePromptSkipBaselineUnavailable voicePromptSkipReason = "baseline_unavailable"
+	voicePromptSkipObserverUnavailable voicePromptSkipReason = "observer_unavailable"
+)
+
+type voicePromptTraceSnapshot struct {
+	hideEnabled bool
+	skipReason  voicePromptSkipReason
+	path        string
+	token       bridge.SessionToken
+}
 
 type voicePromptLeaseMaintainer interface {
 	Maintain(context.Context, <-chan struct{}) error
@@ -173,6 +199,8 @@ type voicePromptPresentation struct {
 	baseline          voicePromptSuppressor
 	resolveTracePath  func() string
 	baselineTracePath string
+	pendingTrace      *voicePromptTraceSnapshot
+	lastTracedToken   bridge.SessionToken
 	// A failed baseline has no worker to report its outcome. Keep the
 	// fixed stage code until Core assigns the session for this press.
 	preparationFailure string
@@ -211,15 +239,40 @@ type voicePromptPresentationJob struct {
 }
 
 func (s *shell) canSuppressVoiceToolPrompt(tool *voiceTool) bool {
+	return s.voicePromptSkipReason(tool) == voicePromptSkipNone
+}
+
+func voicePromptToolSupported(tool *voiceTool) bool {
+	return tool != nil && tool.voicePromptBundleID != ""
+}
+
+func (s *shell) voicePromptSkipReason(tool *voiceTool) voicePromptSkipReason {
 	if s == nil {
-		return false
+		return voicePromptSkipNotReady
+	}
+	if !voicePromptToolSupported(tool) {
+		return voicePromptSkipTargetUnavailable
+	}
+	if !s.preferencesState.value.OnlyShowMiMacVoicePrompt {
+		return voicePromptSkipDisabled
+	}
+	if s.closing || s.liveAudio.retiring {
+		return voicePromptSkipRetiring
 	}
 	mode := s.preferencesState.value.VoicePresentation
-	return tool != nil && tool.voicePromptSuppressor != nil && tool.voicePromptBundleID != "" &&
-		s.preferencesState.value.OnlyShowMiMacVoicePrompt && !s.preferencesState.loadFailed && !s.closing &&
-		(mode == voicePresentationMiMacSphere || mode == voicePresentationDotBar) &&
-		s.currentVoiceTool == tool.id && s.liveAudio.toolID == tool.id && !s.liveAudio.retiring &&
-		s.voicePresentationActive() && s.voiceOverlay.err == nil
+	if mode != voicePresentationMiMacSphere && mode != voicePresentationDotBar {
+		return voicePromptSkipStyleIneligible
+	}
+	if s.currentVoiceTool != tool.id || s.liveAudio.toolID != tool.id || s.preferencesState.loadFailed {
+		return voicePromptSkipNotReady
+	}
+	if tool.voicePromptSuppressor == nil {
+		return voicePromptSkipBaselineUnavailable
+	}
+	if s.voiceOverlay.err != nil || !s.voicePresentationActive() {
+		return voicePromptSkipOverlayUnavailable
+	}
+	return voicePromptSkipNone
 }
 
 // prepareVoicePromptPresentation captures the selected adapter's baseline
@@ -231,13 +284,24 @@ func (s *shell) prepareVoicePromptPresentation() {
 func (s *shell) prepareVoicePromptFor(connection *liveAudioConnection, appPath string) {
 	a := &s.voiceOverlay.voicePrompt
 	a.discardBaseline()
+	a.pendingTrace = nil
 	tool := s.selectedVoiceTool()
-	if !s.canSuppressVoiceToolPrompt(tool) {
+	if !voicePromptToolSupported(tool) {
+		return
+	}
+	snapshot := &voicePromptTraceSnapshot{
+		hideEnabled: s.preferencesState.value.OnlyShowMiMacVoicePrompt,
+		skipReason:  s.voicePromptSkipReason(tool),
+		path:        a.tracePath(),
+	}
+	a.pendingTrace = snapshot
+	if snapshot.skipReason != voicePromptSkipNone {
 		return
 	}
 	a.finishCompletedWorkers()
 	for _, job := range a.jobs {
 		if job.explicitStop {
+			snapshot.skipReason = voicePromptSkipRetiring
 			return // Wait for explicitly requested cleanup.
 		}
 		// Core has admitted a new press only after the previous session ended.
@@ -249,43 +313,52 @@ func (s *shell) prepareVoicePromptFor(connection *liveAudioConnection, appPath s
 	}
 
 	if connection == nil {
+		snapshot.skipReason = voicePromptSkipNotReady
 		return
 	}
 	select {
 	case <-connection.Done():
 	default:
+		snapshot.skipReason = voicePromptSkipNotReady
 		return
 	}
 	route, ok := connection.route.(voicePromptTarget)
 	if !ok {
+		snapshot.skipReason = voicePromptSkipTargetUnavailable
 		return
 	}
 	bundleID, pid, executableName, ok := route.voicePromptTarget()
-	if !ok || pid <= 0 || bundleID != tool.voicePromptBundleID || executableName == "" || appPath == "" {
+	if !ok {
+		snapshot.skipReason = voicePromptSkipTargetUnavailable
+		return
+	}
+	if pid <= 0 || bundleID != tool.voicePromptBundleID || executableName == "" || appPath == "" {
+		snapshot.skipReason = voicePromptSkipIdentityMismatch
 		return
 	}
 	executable := filepath.Join(appPath, "Contents", "MacOS", executableName)
 	if filepath.Base(executable) != executableName || !filepath.IsAbs(executable) {
+		snapshot.skipReason = voicePromptSkipIdentityMismatch
 		return
 	}
 	if tool.voicePromptOnPrepare && !s.ensureVoiceOverlayView() {
+		snapshot.skipReason = voicePromptSkipOverlayUnavailable
 		return
 	}
-	// Resolving the packaged user data path can touch the filesystem. Do it
-	// before capturing the baseline so it cannot delay discovery after posting.
-	tracePath := a.tracePath()
 	baseline := tool.voicePromptSuppressor(pid, executable)
 	if baseline == nil {
 		a.preparationFailure = "prompt_baseline_unavailable"
+		snapshot.skipReason = voicePromptSkipBaselineUnavailable
 		return
 	}
 	if err := baseline.PrepareObservation(); err != nil {
 		a.preparationFailure = "prompt_observer_unavailable"
+		snapshot.skipReason = voicePromptSkipObserverUnavailable
 		baseline.CloseObservation()
 		return
 	}
 	a.baseline = baseline
-	a.baselineTracePath = tracePath
+	a.baselineTracePath = snapshot.path
 }
 
 func (a *voicePromptPresentation) finishCompletedWorkers() {
@@ -302,8 +375,36 @@ func (a *voicePromptPresentation) finishCompletedWorkers() {
 }
 
 func (s *shell) startVoicePromptAfterShortcut(token bridge.SessionToken) {
+	if s == nil || token == (bridge.SessionToken{}) {
+		return
+	}
 	tool := s.selectedVoiceTool()
-	if !s.canSuppressVoiceToolPrompt(tool) || !tool.voicePromptOnPrepare {
+	if !voicePromptToolSupported(tool) {
+		return
+	}
+	a := &s.voiceOverlay.voicePrompt
+	if a.lastTracedToken == token {
+		return
+	}
+	snapshot := a.pendingTrace
+	if snapshot == nil {
+		snapshot = &voicePromptTraceSnapshot{
+			hideEnabled: s.preferencesState.value.OnlyShowMiMacVoicePrompt,
+			skipReason:  s.voicePromptSkipReason(tool),
+			path:        a.baselineTracePath,
+		}
+	}
+	snapshot.token = token
+	if snapshot.skipReason != voicePromptSkipNone {
+		a.pendingTrace = nil
+		a.lastTracedToken = token
+		writeVoicePromptTrace(*snapshot, token, "prompt_skipped", nil, nil, time.Time{}, time.Time{})
+		return
+	}
+	if !tool.voicePromptOnPrepare {
+		// This tool starts observation from the session frame. Keep the press
+		// snapshot until that frame arrives, or until a short press ends.
+		a.pendingTrace = snapshot
 		return
 	}
 	s.startVoicePromptDiscovery(token, true)
@@ -314,18 +415,23 @@ func (s *shell) syncVoicePromptPresentation(frame voiceOverlayFrame) {
 	a.finishCompletedWorkers()
 	tool := s.selectedVoiceTool()
 	if !s.canSuppressVoiceToolPrompt(tool) {
+		s.recordShortVoicePromptSkip(s.voicePromptSkipReason(tool))
 		s.stopVoicePromptPresentation()
 		return
 	}
 	if !frame.Visible {
+		s.recordShortVoicePromptSkip(voicePromptSkipNotReady)
 		a.discardBaseline()
+		a.pendingTrace = nil
 		for token := range a.jobs {
 			s.finishVoicePromptPresentation(token)
 		}
 		return
 	}
 	if frame.Token == (bridge.SessionToken{}) {
+		s.recordShortVoicePromptSkip(voicePromptSkipNotReady)
 		a.discardBaseline()
+		a.pendingTrace = nil
 		return
 	}
 	for token := range a.jobs {
@@ -350,6 +456,7 @@ func (s *shell) syncVoicePromptPresentation(frame voiceOverlayFrame) {
 	preparing := tool.voicePromptOnPrepare && frame.Phase == bridge.PhasePreparing
 	if !preparing && frame.Phase != bridge.PhaseCapturing {
 		if frame.Phase != bridge.PhasePreparing {
+			s.recordShortVoicePromptSkip(voicePromptSkipNotReady)
 			a.discardBaseline()
 		}
 		return
@@ -358,18 +465,49 @@ func (s *shell) syncVoicePromptPresentation(frame voiceOverlayFrame) {
 }
 
 func (s *shell) startVoicePromptDiscovery(token bridge.SessionToken, cancelOnEnd bool) {
+	if s == nil || token == (bridge.SessionToken{}) {
+		return
+	}
 	a := &s.voiceOverlay.voicePrompt
+	if a.lastTracedToken == token {
+		return
+	}
 	if a.jobs[token] != nil {
 		return
 	}
-	if a.baseline == nil {
-		if a.preparationFailure != "" {
-			traceAudioSession(token.Device().Generation(), 0, token.ID(), a.preparationFailure, errVoicePromptObservationUnavailable)
-			a.preparationFailure = ""
+	snapshot := a.pendingTrace
+	a.pendingTrace = nil
+	if snapshot == nil {
+		tool := s.selectedVoiceTool()
+		snapshot = &voicePromptTraceSnapshot{
+			hideEnabled: s.preferencesState.value.OnlyShowMiMacVoicePrompt,
+			skipReason:  s.voicePromptSkipReason(tool),
+			path:        a.baselineTracePath,
 		}
+	}
+	snapshot.token = token
+	if snapshot.skipReason != voicePromptSkipNone {
+		a.lastTracedToken = token
+		writeVoicePromptTrace(*snapshot, token, "prompt_skipped", nil, nil, time.Time{}, time.Time{})
+		a.preparationFailure = ""
 		return
 	}
-	baseline, tracePath := a.baseline, a.baselineTracePath
+	if currentReason := s.voicePromptSkipReason(s.selectedVoiceTool()); currentReason != voicePromptSkipNone {
+		snapshot.skipReason = currentReason
+		a.lastTracedToken = token
+		writeVoicePromptTrace(*snapshot, token, "prompt_skipped", nil, nil, time.Time{}, time.Time{})
+		a.preparationFailure = ""
+		return
+	}
+	if a.baseline == nil {
+		snapshot.skipReason = voicePromptSkipBaselineUnavailable
+		a.lastTracedToken = token
+		writeVoicePromptTrace(*snapshot, token, "prompt_skipped", errVoicePromptObservationUnavailable, nil, time.Time{}, time.Time{})
+		a.preparationFailure = ""
+		return
+	}
+	baseline, tracePath := a.baseline, snapshot.path
+	a.lastTracedToken = token
 	a.baseline = nil
 	a.baselineTracePath = ""
 	ctx, cancel := context.WithCancel(context.Background())
@@ -395,16 +533,12 @@ func (s *shell) startVoicePromptDiscovery(token bridge.SessionToken, cancelOnEnd
 		lease, outcome, err := baseline.Suppress(searchCtx)
 		finishedAt := time.Now()
 		job.cancelSearch()
-		if timing != nil {
-			defer func() {
+		defer func() {
+			if timing != nil {
 				timing.Finish()
-				record := audioTraceRecord(finishedAt, os.Getpid(), job.token.Device().Generation(), 0, job.token.ID(), "prompt_"+outcome, err)
-				appendPrivateTrace(tracePath, fmt.Sprintf("%s discover_us=%d detect_us=%d guard_us=%d set_begin_us=%d set_done_us=%d readback_us=%d cleanup_us=%d verified_after_show=%t"+
-					" action=%s notice_us=%d classify_begin_us=%d classify_done_us=%d focus_begin_us=%d focus_done_us=%d notice_to_set_us=%d",
-					record, finishedAt.Sub(startedAt).Microseconds(), timing.DetectUS, timing.GuardUS, timing.SetBeginUS, timing.SetDoneUS, timing.ReadbackUS, timing.CleanupUS, timing.VerifiedAfterShow,
-					timing.Action, timing.NoticeUS, timing.ClassifyBeginUS, timing.ClassifyDoneUS, timing.FocusBeginUS, timing.FocusDoneUS, timing.NoticeToSetUS))
-			}()
-		}
+			}
+			writeVoicePromptTrace(*snapshot, job.token, voicePromptOutcome(outcome), err, timing, startedAt, finishedAt)
+		}()
 		if lease == nil {
 			return
 		}
@@ -419,6 +553,102 @@ func (s *shell) startVoicePromptDiscovery(token bridge.SessionToken, cancelOnEnd
 			_ = lease.RestoreAfterDismissal(ctx)
 		}
 	}(job)
+}
+
+func (s *shell) recordShortVoicePromptSkip(reason voicePromptSkipReason) {
+	if s == nil {
+		return
+	}
+	a := &s.voiceOverlay.voicePrompt
+	snapshot := a.pendingTrace
+	if snapshot == nil || snapshot.token == (bridge.SessionToken{}) || a.lastTracedToken == snapshot.token {
+		return
+	}
+	if snapshot.skipReason == voicePromptSkipNone {
+		snapshot.skipReason = reason
+		if snapshot.skipReason == voicePromptSkipNone {
+			snapshot.skipReason = voicePromptSkipNotReady
+		}
+	}
+	a.lastTracedToken = snapshot.token
+	writeVoicePromptTrace(*snapshot, snapshot.token, "prompt_skipped", nil, nil, time.Time{}, time.Time{})
+	a.pendingTrace = nil
+}
+
+func voicePromptOutcome(outcome string) string {
+	switch outcome {
+	case string(windowlease.OutcomeUnchanged), string(windowlease.OutcomeSuppressed),
+		string(windowlease.OutcomeSuppressedPrepaint), string(windowlease.OutcomeSuppressedOnShow),
+		string(windowlease.OutcomeAmbiguous), string(windowlease.OutcomeCancelled), string(windowlease.OutcomeUnavailable):
+		return "prompt_" + outcome
+	default:
+		return "prompt_unknown"
+	}
+}
+
+func writeVoicePromptTrace(snapshot voicePromptTraceSnapshot, token bridge.SessionToken, event string, err error, timing *windowlease.Timing, startedAt, finishedAt time.Time) {
+	if snapshot.path == "" || token == (bridge.SessionToken{}) {
+		return
+	}
+	at := finishedAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	record := audioTraceRecord(at, os.Getpid(), token.Device().Generation(), 0, token.ID(), event, err)
+	appendPrivateTrace(snapshot.path, record+voicePromptTraceFields(snapshot, timing, startedAt, finishedAt))
+}
+
+func voicePromptTraceFields(snapshot voicePromptTraceSnapshot, timing *windowlease.Timing, startedAt, finishedAt time.Time) string {
+	reason := snapshot.skipReason
+	switch reason {
+	case voicePromptSkipNone, voicePromptSkipDisabled, voicePromptSkipNotReady, voicePromptSkipRetiring,
+		voicePromptSkipStyleIneligible, voicePromptSkipTargetUnavailable, voicePromptSkipIdentityMismatch,
+		voicePromptSkipOverlayUnavailable, voicePromptSkipBaselineUnavailable, voicePromptSkipObserverUnavailable:
+	default:
+		reason = voicePromptSkipNotReady
+	}
+	candidateCount := 0
+	var (
+		detectUS, guardUS, setBeginUS, setDoneUS, readbackUS, cleanupUS      int64 = -1, -1, -1, -1, -1, -1
+		noticeUS, classifyBeginUS, classifyDoneUS, focusBeginUS, focusDoneUS int64 = -1, -1, -1, -1, -1
+		noticeToSetUS                                                        int64 = -1
+		verifiedAfterShow                                                    bool
+		action                                                               = "none"
+	)
+	discoverUS := int64(-1)
+	if !startedAt.IsZero() && !finishedAt.IsZero() {
+		discoverUS = finishedAt.Sub(startedAt).Microseconds()
+	}
+	if timing != nil {
+		candidateCount = timing.CandidateCount
+		detectUS, guardUS = timing.DetectUS, timing.GuardUS
+		setBeginUS, setDoneUS, readbackUS, cleanupUS = timing.SetBeginUS, timing.SetDoneUS, timing.ReadbackUS, timing.CleanupUS
+		noticeUS, classifyBeginUS, classifyDoneUS = timing.NoticeUS, timing.ClassifyBeginUS, timing.ClassifyDoneUS
+		focusBeginUS, focusDoneUS, noticeToSetUS = timing.FocusBeginUS, timing.FocusDoneUS, timing.NoticeToSetUS
+		verifiedAfterShow, action = timing.VerifiedAfterShow, timing.Action
+	}
+	fields := fmt.Sprintf(" prompt_hide_enabled=%t prompt_skip_reason=%s prompt_candidate_count=%d"+
+		" prompt_reject_geometry=%t prompt_reject_layer=%t prompt_reject_children=%t prompt_reject_identity=%t"+
+		" prompt_reject_capability=%t prompt_reject_visibility=%t prompt_reject_ambiguous=%t prompt_reject_other=%t",
+		snapshot.hideEnabled, reason, candidateCount,
+		timing != nil && timing.Rejected(windowlease.CandidateRejectGeometry),
+		timing != nil && timing.Rejected(windowlease.CandidateRejectLayer),
+		timing != nil && timing.Rejected(windowlease.CandidateRejectChildren),
+		timing != nil && timing.Rejected(windowlease.CandidateRejectIdentity),
+		timing != nil && timing.Rejected(windowlease.CandidateRejectCapability),
+		timing != nil && timing.Rejected(windowlease.CandidateRejectVisibility),
+		timing != nil && timing.Rejected(windowlease.CandidateRejectAmbiguous),
+		timing != nil && timing.Rejected(windowlease.CandidateRejectOther))
+	if timing == nil || startedAt.IsZero() || finishedAt.IsZero() {
+		return fields
+	}
+	if action != "position" && action != "hidden" {
+		action = "none"
+	}
+	return fields + fmt.Sprintf(" discover_us=%d detect_us=%d guard_us=%d set_begin_us=%d set_done_us=%d readback_us=%d cleanup_us=%d verified_after_show=%t"+
+		" action=%s notice_us=%d classify_begin_us=%d classify_done_us=%d focus_begin_us=%d focus_done_us=%d notice_to_set_us=%d",
+		discoverUS, detectUS, guardUS, setBeginUS, setDoneUS, readbackUS, cleanupUS, verifiedAfterShow,
+		action, noticeUS, classifyBeginUS, classifyDoneUS, focusBeginUS, focusDoneUS, noticeToSetUS)
 }
 
 // finishVoicePromptPresentation requests normal end-of-session cleanup. The
@@ -450,7 +680,9 @@ func (s *shell) stopVoicePromptPresentation() {
 		return
 	}
 	a := &s.voiceOverlay.voicePrompt
+	s.recordShortVoicePromptSkip(voicePromptSkipRetiring)
 	a.discardBaseline()
+	a.pendingTrace = nil
 	for _, job := range a.jobs {
 		if job.explicitStop {
 			continue
@@ -468,7 +700,9 @@ func (s *shell) waitVoicePromptPresentationRestore() {
 		return
 	}
 	a := &s.voiceOverlay.voicePrompt
+	s.recordShortVoicePromptSkip(voicePromptSkipRetiring)
 	a.discardBaseline()
+	a.pendingTrace = nil
 	for _, job := range a.jobs {
 		<-job.done
 	}

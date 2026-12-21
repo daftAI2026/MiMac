@@ -1,3 +1,7 @@
+// [INPUT] Synthetic process and window visibility.
+// [OUTPUT] Visibility lease and rejection checks.
+// [POS] Application visibility tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package windowlease
 
 import (
@@ -905,6 +909,21 @@ func TestHiddenLeaseDiscoveryCancellationAndNonRecorderDoNotChangeApp(t *testing
 			t.Fatalf("negative writes=%d refs=%d observer closes=%d", probe.hideWrites, probe.retained[visibilityTestElement], probe.events.closeCount)
 		}
 	})
+}
+
+func TestHiddenDiscoveryTimingKeepsCandidateClassification(t *testing.T) {
+	probe := newVisibilityTestProbe()
+	baseline := captureVisibilityTestBaseline(t, probe)
+	probe.putWindow(visibilityTestWindowRecord(true), true)
+	ctx, timing := WithTiming(context.Background(), time.Now())
+	ctx = WithCandidateClassifier(ctx, func(Window) CandidateRejection { return CandidateRejectChildren })
+	lease, outcome, err := baseline.Suppress(ctx, func(Window) bool { return false }, time.Second, time.Millisecond)
+	if lease != nil || err != nil || outcome != OutcomeUnchanged {
+		t.Fatalf("unmatched hidden discovery = (lease %v, outcome %q, err %v)", lease != nil, outcome, err)
+	}
+	if timing.CandidateCount != 1 || !timing.Rejected(CandidateRejectChildren) {
+		t.Fatalf("candidate timing = count %d, children rejection %v; want 1/true", timing.CandidateCount, timing.Rejected(CandidateRejectChildren))
+	}
 }
 
 func captureVisibilityTestBaseline(t *testing.T, probe *visibilityTestProbe) *HiddenBaseline {

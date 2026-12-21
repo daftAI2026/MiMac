@@ -1,6 +1,7 @@
 // [INPUT] A live or recorded session, a verified model and its leased runtime.
 // [OUTPUT] A bounded PCM sink and a final local or loopback transcript.
 // [POS] Live and recorded local recognition. Update CLAUDE.md when this changes.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package localasr
 
 import (
@@ -63,10 +64,11 @@ func (r *Runtime) openPlugin(ctx context.Context, plugin *Plugin) (*Recognizer, 
 		if err != nil {
 			return nil, err
 		}
+		request := &workerRequest{}
 		sink := openaispeech.NewBatchSink(func(ctx context.Context, pcm []byte) (string, error) {
-			return r.transcribe(ctx, pcm, load)
+			return r.transcribeRequest(ctx, pcm, load, request)
 		})
-		return &Recognizer{Sink: sink, session: ctx, release: release}, nil
+		return &Recognizer{Sink: sink, session: ctx, release: release, runtime: r, load: load, request: request}, nil
 	}
 	if err := plugin.checkAssets(ctx); err != nil {
 		return nil, err
@@ -86,18 +88,72 @@ type Recognizer struct {
 	*openaispeech.Sink
 	session context.Context
 	release func()
+	runtime *Runtime
+	load    *workerLoad
+	request *workerRequest
 }
 
 func (s *Recognizer) Drain(ctx context.Context) error {
-	if err := s.session.Err(); err != nil {
+	if err := contextError(s.session); err != nil {
+		return s.wrapDrainError(err, err)
+	}
+	drain, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(s.session, func() { cancel(contextError(s.session)) })
+	err := s.Sink.Drain(drain)
+	stop()
+	defer cancel(context.Canceled)
+	if cause := contextError(s.session); cause != nil {
+		return s.wrapDrainError(err, cause)
+	}
+	if cause := contextError(ctx); cause != nil {
+		return s.wrapDrainError(err, cause)
+	}
+	if err == nil || s.runtime == nil {
 		return err
 	}
-	drain, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(s.session, cancel)
-	defer stop()
-	defer cancel()
-	err := s.Sink.Drain(drain)
-	return errors.Join(err, s.session.Err())
+	if _, ok := FailureInfo(err); ok {
+		return err
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return s.workerFailure(ErrWorkerContextCanceled, err)
+	}
+	return s.workerFailure(ErrWorkerRequestFailed, err)
+}
+
+func (s *Recognizer) wrapDrainError(err, cause error) error {
+	if s.runtime == nil {
+		return preserveContextCause(err, cause)
+	}
+	failure := s.workerFailure(ErrWorkerContextCanceled, cause)
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return failure
+	}
+	return errors.Join(err, failure)
+}
+
+func preserveContextCause(err, cause error) error {
+	if cause == nil {
+		return err
+	}
+	if err == nil || errors.Is(err, cause) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return cause
+	}
+	return errors.Join(err, cause)
+}
+
+func (s *Recognizer) workerFailure(kind, cause error) error {
+	return &WorkerFailure{Kind: kind, Metadata: s.WorkerMetadata(), Cause: cause}
+}
+
+// WorkerMetadata snapshots the worker generation and request state for this
+// recognizer. Non-managed recognizers return a zero-valued snapshot.
+func (s *Recognizer) WorkerMetadata() WorkerMetadata {
+	if s == nil || s.runtime == nil {
+		return WorkerMetadata{ExitReason: WorkerExitReasonNone}
+	}
+	s.runtime.mu.Lock()
+	defer s.runtime.mu.Unlock()
+	return s.runtime.workerMetadataLocked(s.load, s.request)
 }
 
 func (s *Recognizer) Close() error {

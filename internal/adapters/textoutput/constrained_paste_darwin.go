@@ -1,3 +1,7 @@
+// [INPUT] Container and active editor evidence.
+// [OUTPUT] Root-bound paste policy.
+// [POS] Direct paste preflight.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import "errors"
@@ -85,7 +89,7 @@ func constrainContainerPaste(api *nativeAPI, s *snapshot, prior uintptr, stage s
 		}
 	}
 	s.directRequiresRoot = true
-	s.directPasteOnly = true
+	markDirectPasteOnly(s, "root_required")
 	s.pasteText = true
 	s.directFinalRole = "container"
 	s.directFinalReason = "protection_missing"

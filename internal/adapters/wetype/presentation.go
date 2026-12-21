@@ -1,3 +1,7 @@
+// [INPUT] Bound process baseline, exact window metadata, and prompt outcome.
+// [OUTPUT] Existing position or visibility lease with fixed rejection classes.
+// [POS] Adapter-owned recording-window and prompt eligibility.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package wetype
 
 import (
@@ -22,7 +26,7 @@ const (
 	promptFastObserveLimit     = 600 * time.Millisecond
 	promptFastPollInterval     = 4 * time.Millisecond
 	promptDismissalQuietPeriod = 650 * time.Millisecond
-	wechatRecordingLayer       = int32(2147483629)
+	recordingWindowLayer       = int32(2147483629)
 )
 
 var (
@@ -62,6 +66,7 @@ func (b *RecordingBarBaseline) Suppress(ctx context.Context) (*RecordingBarSuppr
 	if b == nil || b.inner == nil {
 		return nil, windowlease.OutcomeUnavailable, ErrPresentationUnavailable
 	}
+	ctx = windowlease.WithCandidateClassifier(ctx, recordingBarWindowRejection)
 	lease, outcome, err := b.inner.SuppressWithWindowEvents(ctx, wechatRecordingWindow,
 		recordingObserveLimit, recordingPollInterval, recordingStableInterval)
 	if lease == nil {
@@ -74,6 +79,7 @@ func (b *RecordingBarBaseline) suppressWithPrepaint(ctx context.Context) (*Recor
 	if b == nil || b.inner == nil {
 		return nil, windowlease.OutcomeUnavailable, ErrPresentationUnavailable
 	}
+	ctx = windowlease.WithCandidateClassifier(ctx, promptWindowRejection)
 	lease, outcome, err := b.inner.SuppressWithWindowCreatedPrepaint(ctx, wechatVisiblePromptWindow, wechatPrepaintPromptWindow,
 		windowlease.PollSchedule{
 			Limit:        recordingObserveLimit,
@@ -179,18 +185,55 @@ func wechatPrepaintRecordingWindow(window windowlease.Window) bool {
 }
 
 func wechatRecordingWindowClassified(window windowlease.Window) bool {
-	return window.ID != 0 && window.OwnerPID > 0 && window.Layer == wechatRecordingLayer && finiteWindowGeometry(window) &&
-		window.Role == "AXWindow" && window.Subrole == "AXSystemDialog" &&
-		window.IdentifierKnown && window.IdentifierEmpty && window.DescriptionKnown && window.DescriptionEmpty &&
-		window.ChildrenKnown && len(window.ChildRoles) == 0 && window.AXMatchCount == 1 &&
-		window.Element != 0 && window.PositionSettable
+	return recordingWindowRejection(window) == windowlease.CandidateRejectNone
+}
+
+func recordingWindowRejection(window windowlease.Window) windowlease.CandidateRejection {
+	if window.Layer != recordingWindowLayer {
+		return windowlease.CandidateRejectLayer
+	}
+	if !finiteWindowGeometry(window) {
+		return windowlease.CandidateRejectGeometry
+	}
+	if window.ID == 0 || window.OwnerPID <= 0 || window.Role != "AXWindow" || window.Subrole != "AXSystemDialog" ||
+		!window.IdentifierKnown || !window.IdentifierEmpty || !window.DescriptionKnown || !window.DescriptionEmpty ||
+		window.AXMatchCount != 1 || window.Element == 0 {
+		return windowlease.CandidateRejectIdentity
+	}
+	if !window.PositionSettable {
+		return windowlease.CandidateRejectCapability
+	}
+	if !window.ChildrenKnown || len(window.ChildRoles) != 0 {
+		return windowlease.CandidateRejectChildren
+	}
+	return windowlease.CandidateRejectNone
+}
+
+func recordingBarWindowRejection(window windowlease.Window) windowlease.CandidateRejection {
+	if reason := recordingWindowRejection(window); reason != windowlease.CandidateRejectNone {
+		return reason
+	}
+	if window.Frame.Size != compactRecordingSize || window.Position != window.Frame.Origin || window.Size != window.Frame.Size {
+		return windowlease.CandidateRejectGeometry
+	}
+	return windowlease.CandidateRejectNone
+}
+
+func promptWindowRejection(window windowlease.Window) windowlease.CandidateRejection {
+	if reason := recordingWindowRejection(window); reason != windowlease.CandidateRejectNone {
+		return reason
+	}
+	if !knownRecordingSize(window.Frame.Size) || window.Position != window.Frame.Origin || window.Size != window.Frame.Size {
+		return windowlease.CandidateRejectGeometry
+	}
+	return windowlease.CandidateRejectNone
 }
 
 // The full role/children/string classifier runs once when the new window is
 // claimed. During its lease, the exact retained AX element, owner PID, CG ID,
 // layer, and captured writable-position capability are the identity fence.
 func wechatBoundRecordingWindow(window windowlease.Window) bool {
-	return window.OwnerPID > 0 && window.Layer == wechatRecordingLayer &&
+	return window.OwnerPID > 0 && window.Layer == recordingWindowLayer &&
 		window.AXMatchCount == 1 && window.Element != 0 && window.PositionSettable
 }
 
@@ -224,12 +267,9 @@ func wechatVisiblePromptWindow(window windowlease.Window) bool {
 }
 
 func wechatPromptLayout(window windowlease.Window) bool {
-	return wechatRecordingWindowClassified(window) && knownRecordingSize(window.Frame.Size) &&
-		window.Position == window.Frame.Origin && window.Size == window.Frame.Size
+	return promptWindowRejection(window) == windowlease.CandidateRejectNone
 }
 
 func wechatRecordingWindow(window windowlease.Window) bool {
-	return wechatRecordingWindowIdentity(window) &&
-		window.Frame.Size == compactRecordingSize &&
-		window.Position == window.Frame.Origin && window.Size == window.Frame.Size
+	return window.OnScreen && recordingBarWindowRejection(window) == windowlease.CandidateRejectNone
 }

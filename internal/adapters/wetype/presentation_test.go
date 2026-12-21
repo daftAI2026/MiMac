@@ -1,3 +1,7 @@
+// [INPUT] Synthetic window metadata.
+// [OUTPUT] Eligibility and rejection categories.
+// [POS] Prompt classification tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package wetype
 
 import (
@@ -807,6 +811,36 @@ func TestWeTypeClassifierRequiresExactObservedMetadata(t *testing.T) {
 	}
 }
 
+func TestCandidateRejectionUsesFixedCategories(t *testing.T) {
+	frame := windowlease.Rect{Origin: windowlease.Point{X: 860, Y: 980}, Size: windowlease.Size{Width: 200, Height: 130}}
+	base := windowlease.Window{
+		ID: 52574, OwnerPID: 4162, Layer: 2147483629, Frame: frame, OnScreen: true,
+		Role: "AXWindow", Subrole: "AXSystemDialog", IdentifierKnown: true, IdentifierEmpty: true,
+		DescriptionKnown: true, DescriptionEmpty: true, Element: 52574, Position: frame.Origin,
+		Size: frame.Size, AXMatchCount: 1, PositionSettable: true, ChildrenKnown: true,
+	}
+	tests := []struct {
+		name   string
+		mutate func(*windowlease.Window)
+		want   windowlease.CandidateRejection
+	}{
+		{name: "geometry", mutate: func(w *windowlease.Window) { w.Frame.Size.Width++ }, want: windowlease.CandidateRejectGeometry},
+		{name: "layer", mutate: func(w *windowlease.Window) { w.Layer++ }, want: windowlease.CandidateRejectLayer},
+		{name: "children", mutate: func(w *windowlease.Window) { w.ChildRoles = []string{"AXStaticText"} }, want: windowlease.CandidateRejectChildren},
+		{name: "identity", mutate: func(w *windowlease.Window) { w.Role = "AXGroup" }, want: windowlease.CandidateRejectIdentity},
+		{name: "capability", mutate: func(w *windowlease.Window) { w.PositionSettable = false }, want: windowlease.CandidateRejectCapability},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			window := base
+			test.mutate(&window)
+			if got := recordingBarWindowRejection(window); got != test.want {
+				t.Fatalf("rejection = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestWeTypePrepaintClassifierOnlyAcceptsExactOffscreenRecorder(t *testing.T) {
 	base := testWeTypeWindow(52574, 4162, 200, 130, true, nil)
 	base.OnScreen = false
@@ -1224,7 +1258,7 @@ func TestWeTypeNextSessionCanCaptureReusedWindowNumberAndExplicitRestore(t *test
 func testWeTypeWindow(id uint32, pid int32, width, height float64, childrenKnown bool, childRoles []string) windowlease.Window {
 	frame := windowlease.Rect{Origin: windowlease.Point{X: 860, Y: 980}, Size: windowlease.Size{Width: width, Height: height}}
 	return windowlease.Window{
-		ID: id, OwnerPID: pid, Layer: wechatRecordingLayer, Frame: frame, OnScreen: true,
+		ID: id, OwnerPID: pid, Layer: recordingWindowLayer, Frame: frame, OnScreen: true,
 		Role: "AXWindow", Subrole: "AXSystemDialog", IdentifierKnown: true, IdentifierEmpty: true,
 		DescriptionKnown: true, DescriptionEmpty: true, Element: uintptr(id), Position: frame.Origin,
 		Size: frame.Size, AXMatchCount: 1, PositionSettable: true,

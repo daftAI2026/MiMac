@@ -1,3 +1,7 @@
+// [INPUT] Synthetic PCM, controlled helper processes and lease transitions.
+// [OUTPUT] Startup, failure attribution, serialization and reclamation checks.
+// [POS] Local recognition worker lifecycle tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package localasr
 
 import (
@@ -12,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -172,6 +177,10 @@ func TestManagedWorkerHelper(t *testing.T) {
 		}
 	}
 	emit(map[string]any{"version": 3, "type": "ready", "model_id": "fixture"})
+	if os.Getenv("MIMAC_TEST_ASR_EXIT_AFTER_READY") == "1" {
+		time.Sleep(20 * time.Millisecond)
+		os.Exit(7)
+	}
 	for {
 		var length uint32
 		if err := binary.Read(reader, binary.BigEndian, &length); err != nil {
@@ -191,10 +200,243 @@ func TestManagedWorkerHelper(t *testing.T) {
 		if pcm[0] == 'X' {
 			os.Exit(6)
 		}
+		if pcm[0] == 'Q' {
+			emit(map[string]any{"version": 3, "type": "cancelled", "id": request.ID})
+			continue
+		}
 		if pcm[0] == '!' {
 			time.Sleep(time.Minute)
 		}
 		emit(map[string]any{"version": 3, "type": "result", "id": request.ID, "text": string(pcm[0])})
+	}
+}
+
+func TestManagedWorkerExitAfterReadyIsNotReportedAsCanceled(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	runtime := NewRuntime(t.TempDir(), nil)
+	t.Cleanup(func() { _ = runtime.Close() })
+	runtime.command = func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1", "MIMAC_TEST_ASR_EXIT_AFTER_READY=1")
+		return cmd, false, nil
+	}
+	plugin := &Plugin{Path: "/models/fixture/plugin.json"}
+	model := Recommendation{ID: "fixture"}
+	load, release, err := runtime.beginPress(ctx, plugin, model)
+	testutil.NoError(t, err)
+	defer release()
+	select {
+	case <-load.done:
+	case <-ctx.Done():
+		t.Fatal("worker did not finish startup")
+	}
+	select {
+	case <-load.worker.done:
+	case <-ctx.Done():
+		t.Fatal("ready worker did not exit")
+	}
+
+	// Match the saved 286800-frame recording size with synthetic PCM only.
+	pcm := make([]byte, 286800*2)
+	request := &workerRequest{}
+	if _, err := runtime.transcribeRequest(ctx, pcm, load, request); errors.Is(err, context.Canceled) {
+		t.Fatalf("ready worker exit was misreported as cancellation: %v", err)
+	} else if err == nil {
+		t.Fatal("unexpectedly exited worker returned a transcript")
+	} else if !errors.Is(err, ErrWorkerExited) {
+		t.Fatalf("ready worker exit = %v, want ErrWorkerExited", err)
+	} else if metadata, ok := FailureInfo(err); !ok || metadata.Generation != load.generation || metadata.RequestIssued || metadata.ExitReason != WorkerExitReasonUnexpected {
+		t.Fatalf("ready worker failure metadata = %+v, %t", metadata, ok)
+	}
+}
+
+func TestManagedReclaimFencesReuseAndStaleGeneration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	runtime := NewRuntime(t.TempDir(), nil)
+	t.Cleanup(func() { _ = runtime.Close() })
+	runtime.command = func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1")
+		return cmd, false, nil
+	}
+	plugin := &Plugin{Path: "/models/fixture/plugin.json"}
+	model := Recommendation{ID: "fixture"}
+	old, releaseOld, err := runtime.beginPress(ctx, plugin, model)
+	testutil.NoError(t, err)
+	defer releaseOld()
+	select {
+	case <-old.done:
+	case <-ctx.Done():
+		t.Fatal("old worker did not become ready")
+	}
+
+	reclaim := runtime.BindReclaim()
+	current, releaseCurrent, err := runtime.beginPress(ctx, plugin, model)
+	testutil.NoError(t, err)
+	defer releaseCurrent()
+	if current == old || current.generation <= old.generation {
+		t.Fatal("press reused a generation fenced for reclamation")
+	}
+	select {
+	case <-current.done:
+	case <-ctx.Done():
+		t.Fatal("replacement worker did not become ready")
+	}
+
+	// The bound callback is stale now. It must not kill the new load, even
+	// though the new load serves the same plugin and model.
+	reclaim()
+	if current.worker.exited() {
+		t.Fatal("old reclaim callback killed the replacement worker")
+	}
+	if text, err := runtime.transcribe(ctx, []byte{'N', 0}, current); err != nil || text != "N" {
+		t.Fatalf("replacement worker transcript = %q, %v", text, err)
+	}
+
+	request := &workerRequest{}
+	if _, err := runtime.transcribeRequest(ctx, []byte{'S', 0}, old, request); !errors.Is(err, ErrWorkerGenerationInvalid) || errors.Is(err, context.Canceled) {
+		t.Fatalf("stale generation returned %v", err)
+	} else if metadata, ok := FailureInfo(err); !ok || metadata.Generation != old.generation || metadata.RequestIssued || metadata.ExitReason != WorkerExitReasonReclaimed {
+		t.Fatalf("stale generation metadata = %+v, %t", metadata, ok)
+	}
+}
+
+func TestManagedReclaimTurnsStaleStartupCancelIntoGenerationFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	runtime := NewRuntime(t.TempDir(), nil)
+	t.Cleanup(func() { _ = runtime.Close() })
+	started := make(chan struct{}, 1)
+	var launches atomic.Int32
+	runtime.command = func(ctx context.Context, _ *Plugin, _ Recommendation) (*exec.Cmd, bool, error) {
+		if launches.Add(1) == 1 {
+			started <- struct{}{}
+			<-ctx.Done()
+			return nil, false, ctx.Err()
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1")
+		return cmd, false, nil
+	}
+	plugin := &Plugin{Path: "/models/fixture/plugin.json"}
+	model := Recommendation{ID: "fixture"}
+	old := runtime.warm(ctx, plugin, model)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("old startup did not begin")
+	}
+	reclaim := runtime.BindReclaim()
+	current, release, err := runtime.beginPress(ctx, plugin, model)
+	testutil.NoError(t, err)
+	defer release()
+	reclaim()
+	select {
+	case <-current.done:
+	case <-ctx.Done():
+		t.Fatal("new generation did not become ready")
+	}
+
+	if old.err == nil || !errors.Is(old.err, context.Canceled) {
+		t.Fatalf("retired startup error = %v, want cancellation", old.err)
+	}
+	if _, err := runtime.transcribe(ctx, []byte{'S', 0}, old); !errors.Is(err, ErrWorkerGenerationInvalid) || errors.Is(err, context.Canceled) {
+		t.Fatalf("stale startup returned %v", err)
+	}
+}
+
+func TestManagedRecognizerPreservesCancellationCauseAndMetadata(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	session, cancelSession := context.WithCancelCause(ctx)
+	defer cancelSession(nil)
+	runtime := NewRuntime(t.TempDir(), nil)
+	t.Cleanup(func() { _ = runtime.Close() })
+	runtime.command = func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1")
+		return cmd, false, nil
+	}
+	plugin := &Plugin{Path: "/models/fixture/plugin.json"}
+	model := Recommendation{ID: "fixture"}
+	load, release, err := runtime.beginPress(session, plugin, model)
+	testutil.NoError(t, err)
+	defer release()
+	select {
+	case <-load.done:
+	case <-ctx.Done():
+		t.Fatal("worker did not become ready")
+	}
+	request := &workerRequest{}
+	recognizer := &Recognizer{
+		Sink: openaispeech.NewBatchSink(func(ctx context.Context, pcm []byte) (string, error) {
+			return runtime.transcribeRequest(ctx, pcm, load, request)
+		}),
+		session: session, runtime: runtime, load: load, request: request,
+	}
+	reclaim := runtime.BindReclaim()
+	cause := errors.New("synthetic pressure reclaim")
+	cancelSession(cause)
+	reclaim()
+	err = recognizer.Drain(ctx)
+	if !errors.Is(err, cause) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Drain lost context cause: %v", err)
+	}
+	metadata, ok := FailureInfo(err)
+	if !ok || metadata.Generation != load.generation || metadata.RequestIssued || metadata.ExitReason != WorkerExitReasonReclaimed {
+		t.Fatalf("canceled recognizer metadata = %+v, %t", metadata, ok)
+	}
+}
+
+func TestManagedRecognizerTimeoutAndProtocolCancellationAreDistinct(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	runtime := NewRuntime(t.TempDir(), nil)
+	t.Cleanup(func() { _ = runtime.Close() })
+	runtime.command = func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagedWorkerHelper$")
+		cmd.Env = append(os.Environ(), "MIMAC_TEST_ASR_HELPER=1")
+		return cmd, false, nil
+	}
+	plugin := &Plugin{Path: "/models/fixture/plugin.json"}
+	model := Recommendation{ID: "fixture"}
+	newRecognizer := func() (*Recognizer, func()) {
+		load, release, err := runtime.beginPress(ctx, plugin, model)
+		testutil.NoError(t, err)
+		select {
+		case <-load.done:
+		case <-ctx.Done():
+			t.Fatal("worker did not become ready")
+		}
+		request := &workerRequest{}
+		return &Recognizer{
+			Sink: openaispeech.NewBatchSink(func(ctx context.Context, pcm []byte) (string, error) {
+				return runtime.transcribeRequest(ctx, pcm, load, request)
+			}),
+			session: ctx, runtime: runtime, load: load, request: request,
+		}, release
+	}
+
+	timed, releaseTimed := newRecognizer()
+	ctxTimeout, stop := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer stop()
+	testutil.NoError(t, timed.TryWrite([]int16{'!'}))
+	err := timed.Drain(ctxTimeout)
+	releaseTimed()
+	metadata, ok := FailureInfo(err)
+	if !ok || !errors.Is(err, context.DeadlineExceeded) || !metadata.RequestIssued || metadata.ExitReason != WorkerExitReasonDeadlineExceeded {
+		t.Fatalf("timed request = %v, failure metadata %+v, recognizer metadata %+v, load reason %q, none %q, %t", err, metadata, timed.WorkerMetadata(), timed.load.exitReason, WorkerExitReasonNone, ok)
+	}
+
+	protocol, releaseProtocol := newRecognizer()
+	testutil.NoError(t, protocol.TryWrite([]int16{'Q'}))
+	err = protocol.Drain(ctx)
+	releaseProtocol()
+	metadata, ok = FailureInfo(err)
+	if !ok || !errors.Is(err, ErrWorkerProtocolCancelled) || errors.Is(err, context.Canceled) || !metadata.RequestIssued || metadata.ExitReason != WorkerExitReasonProtocolCancelled {
+		t.Fatalf("protocol cancellation = %v, metadata %+v, %t", err, metadata, ok)
 	}
 }
 
@@ -660,5 +902,21 @@ func TestManagedWorkerChangeModelReapsBeforeLaunch(t *testing.T) {
 			t.Fatalf("%s: %q %v", id, text, err)
 		}
 		previous = load.worker
+	}
+}
+
+func TestReleasedStartupCannotReportAReadyWorkerCrash(t *testing.T) {
+	r := NewRuntime(t.TempDir(), nil)
+	defer r.Close()
+	r.command = func(ctx context.Context, _ *Plugin, _ Recommendation) (*exec.Cmd, bool, error) {
+		<-ctx.Done()
+		return nil, false, ctx.Err()
+	}
+	load, release, err := r.beginPress(t.Context(), &Plugin{Path: "/fixture/plugin.json"}, Recommendation{ID: "fixture"})
+	testutil.NoError(t, err)
+	release()
+	_, err = r.transcribe(t.Context(), []byte{1, 0}, load)
+	if !errors.Is(err, ErrWorkerGenerationInvalid) || errors.Is(err, context.Canceled) {
+		t.Fatalf("released startup returned %v", err)
 	}
 }

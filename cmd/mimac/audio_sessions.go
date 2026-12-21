@@ -1,6 +1,6 @@
 // [INPUT] Core effects and frozen source, tool and destination identities.
 // [OUTPUT] Token-scoped preparation, release fencing and final delivery.
-// [POS] Shared audio host.
+// [POS] Shared audio host and token-bound cancellation tracing.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
@@ -110,6 +110,11 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 		h.plans.Delete(e.Token)
 		if val, ok := h.historyPresses.LoadAndDelete(e.Token); ok {
 			p := val.(*historyPress)
+			// Terminal completions have already taken their history press. A gate
+			// closed earlier by Core may never produce a failed drain to trace.
+			if p.toolID == localASRToolID {
+				traceAudioSession(e.Token.Device().Generation(), 0, e.Token.ID(), "close_gate", errOfflineParent)
+			}
 			p.revoked.Store(true)
 			p.retireRelay()
 			if !p.awaitingCommit.Load() {
@@ -642,7 +647,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 					event = "cleanup_failed"
 				}
 				if event == "drained" || event == "failed" {
-					var recognition *seedFinalReceipt
+					var recognition *recognitionFinalReceipt
 					if event == "drained" {
 						if p, ok := host.historyPresses.Load(completionToken); ok {
 							recognition = p.(*historyPress).recognitionTrace

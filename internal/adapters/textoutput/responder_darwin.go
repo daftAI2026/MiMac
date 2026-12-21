@@ -1,5 +1,9 @@
 //go:build darwin
 
+// [INPUT] Frozen editor, selection and original deadline.
+// [OUTPUT] Revalidated paste target or classified rejection.
+// [POS] Direct paste preflight.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -58,16 +62,13 @@ func confirmPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 }
 
 func retryPasteResponder(api *nativeAPI, state *snapshot, text string, err error) error {
-	if !IsTransientFocusError(err) || state.directFinalReads != 0 {
-		return err
-	}
 	return retryPasteResponderRead(api, state, err, func() error {
 		return checkPasteResponder(api, state, text)
 	})
 }
 
 func retryPasteResponderRead(api *nativeAPI, state *snapshot, err error, read func() error) error {
-	if !IsTransientFocusError(err) || state.directFinalReads != 0 || read == nil {
+	if !IsTransientFocusError(err) || state.directFinalReads != 0 || state.directSelectionRetryUsed || read == nil {
 		return err
 	}
 	code := DeliveryDiagnostics(err).AXCode
@@ -209,7 +210,28 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 			}
 		}
 	}
-	if err = pasteSelection(api, *state, &fresh, selectionElement); err != nil {
+	if state.directPasteOnly && state.directPasteOnlyReasons == 0 {
+		markDirectPasteOnly(&fresh, "other")
+	}
+	if fresh.directRequiresRoot {
+		markDirectPasteOnly(&fresh, "root_required")
+	}
+	if state.element == 0 || api.cfEqual(state.element, fresh.element) == 0 || !samePasteRootProof(api, state, &fresh) {
+		markDirectPasteOnly(&fresh, "control_changed")
+	}
+	if state.directPasteOnlyReasons&pasteOnlyRangeAdopted != 0 || state.editableRoot != 0 {
+		if !samePasteEditor(api, state, &fresh, selectionElement) {
+			fresh.directGapSkip = "identity"
+			fresh.directSameLeaf, fresh.directSameRoot = pasteIdentityDiagnostic(api, state, &fresh)
+			fresh.directRetryReadResult = "skipped"
+			copyPasteGapDiagnostics(state, fresh)
+			return ErrFocusedElementChanged
+		}
+	}
+	err = pasteSelection(api, *state, &fresh, selectionElement)
+	// A later text or anchor failure must not start a second focus lookup.
+	copyPasteGapDiagnostics(state, fresh)
+	if err != nil {
 		return err
 	}
 	if state.requireEmptyField {
@@ -229,8 +251,9 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	}
 	// A responder accepted by the PID-only rule cannot become the new
 	// strict target if the clipboard later turns out to contain promises.
-	fresh.directPasteOnly = fresh.directSelectionGap || fresh.directRequiresRoot || state.directPasteOnly || api.cfEqual(state.element, fresh.element) == 0 ||
-		(state.selection == 0 && fresh.selection != 0)
+	if state.selection == 0 && fresh.selection != 0 {
+		markDirectPasteOnly(&fresh, "range_adopted")
+	}
 	keep = true
 	releaseCFReferences(api, state.element, state.editableRoot, state.directFinalRoot, state.selection)
 	*state = fresh
@@ -241,52 +264,260 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 }
 
 // The caller has checked the process, window, focus and protection path.
-// Only a concrete focused editor can bridge an absent attribute. A matching
-// ancestor alone cannot prove that the focused control stayed the same.
+// A frozen selection may be reread only from the same verified range source.
+// A matching ancestor alone cannot prove that the focused control stayed the same.
 func samePasteEditor(api *nativeAPI, state, fresh *snapshot, element uintptr) bool {
-	// A previous PID-only adoption may have replaced the locked editor.
-	if state.directPasteOnly && !state.directSelectionGap {
+	allowedPasteOnly := uint8(pasteOnlyRangeAdopted | pasteOnlyLegacyGap)
+	if state.directPasteOnly && (state.directPasteOnlyReasons == 0 || state.directPasteOnlyReasons&^allowedPasteOnly != 0) {
 		return false
 	}
-	return state.directFinalRole == "editor" && fresh.directFinalRole == "editor" &&
-		state.editableRoot == 0 && fresh.editableRoot == 0 && element == fresh.element &&
-		element != 0 && api.cfEqual(state.element, element) != 0
+	if state.directFinalRole != "editor" || fresh.directFinalRole != "editor" {
+		return false
+	}
+	source := directRangeSource(*state)
+	freshSource := directRangeSource(*fresh)
+	if source == "none" || source != freshSource {
+		return false
+	}
+	sameLeaf := state.element != 0 && fresh.element != 0 && api.cfEqual(state.element, fresh.element) != 0
+	if source == "leaf" {
+		return sameLeaf && sameDirectFinalRoot(api, state, fresh) && element != 0 && api.cfEqual(element, fresh.element) != 0
+	}
+	if source != "root" || state.directRequiresRoot || fresh.directRequiresRoot || state.editableRoot == 0 || fresh.editableRoot == 0 || !sameLeaf {
+		return false
+	}
+	oldRoot, freshRoot := pasteRangeElement(state), pasteRangeElement(fresh)
+	return oldRoot != 0 && freshRoot != 0 && api.cfEqual(oldRoot, freshRoot) != 0 && api.cfEqual(element, freshRoot) != 0
 }
 
-// Keep the frozen evidence across a gap so the next gate can still detect
-// drift. Each successful read owns one reference, including a retained copy.
+func sameDirectFinalRoot(api *nativeAPI, state, fresh *snapshot) bool {
+	oldRoot, newRoot := state.directFinalRoot, fresh.directFinalRoot
+	if oldRoot == 0 || newRoot == 0 {
+		return oldRoot == 0 && newRoot == 0
+	}
+	return api.cfEqual(oldRoot, newRoot) != 0
+}
+
+func samePasteRootProof(api *nativeAPI, state, fresh *snapshot) bool {
+	initialDiscovery := state.directFinalStep == "capture_check" && state.directFinalReads == 0 && state.selection == 0 &&
+		state.editableRoot == 0 && state.directFinalRoot == 0
+	if state.editableRoot != 0 {
+		return fresh.editableRoot != 0 && api.cfEqual(state.editableRoot, fresh.editableRoot) != 0
+	}
+	if fresh.editableRoot != 0 {
+		if state.directFinalRoot != 0 {
+			return api.cfEqual(state.directFinalRoot, fresh.editableRoot) != 0
+		}
+		return initialDiscovery
+	}
+	return sameDirectFinalRoot(api, state, fresh) || initialDiscovery
+}
+
+func pasteRangeElement(state *snapshot) uintptr {
+	if state == nil {
+		return 0
+	}
+	if directRangeSource(*state) == "root" {
+		if state.editableRoot != 0 {
+			return state.editableRoot
+		}
+		return state.directFinalRoot
+	}
+	return state.element
+}
+
+func pasteIdentityDiagnostic(api *nativeAPI, state, fresh *snapshot) (sameLeaf, sameRoot string) {
+	switch {
+	case state.element == 0 || fresh.element == 0:
+		sameLeaf = "unknown"
+	case api.cfEqual(state.element, fresh.element) != 0:
+		sameLeaf = "yes"
+	default:
+		sameLeaf = "no"
+	}
+	oldSource, freshSource := directRangeSource(*state), directRangeSource(*fresh)
+	if oldSource != "root" && freshSource != "root" {
+		if state.directFinalRoot == 0 && fresh.directFinalRoot == 0 {
+			return sameLeaf, "not_applicable"
+		}
+		if state.directFinalRoot == 0 || fresh.directFinalRoot == 0 {
+			return sameLeaf, "no"
+		}
+		if api.cfEqual(state.directFinalRoot, fresh.directFinalRoot) != 0 {
+			return sameLeaf, "yes"
+		}
+		return sameLeaf, "no"
+	}
+	oldRoot, newRoot := pasteRangeElement(state), pasteRangeElement(fresh)
+	switch {
+	case oldRoot == 0 || newRoot == 0:
+		sameRoot = "unknown"
+	case api.cfEqual(oldRoot, newRoot) != 0:
+		sameRoot = "yes"
+	default:
+		sameRoot = "no"
+	}
+	return sameLeaf, sameRoot
+}
+
+func markDirectPasteOnly(state *snapshot, reason string) {
+	if state == nil {
+		return
+	}
+	state.directPasteOnly = true
+	switch reason {
+	case "range_adopted":
+		state.directPasteOnlyReasons |= pasteOnlyRangeAdopted
+	case "control_changed":
+		state.directPasteOnlyReasons |= pasteOnlyControlChanged
+	case "root_required":
+		state.directPasteOnlyReasons |= pasteOnlyRootRequired
+	case "other":
+		state.directPasteOnlyReasons |= pasteOnlyOther
+	case "legacy_gap":
+		state.directPasteOnlyReasons |= pasteOnlyLegacyGap
+	default:
+		state.directPasteOnlyReasons |= pasteOnlyOther
+	}
+}
+
+func copyPasteGapDiagnostics(state *snapshot, fresh snapshot) {
+	if state == nil {
+		return
+	}
+	state.directPasteOnly, state.directPasteOnlyReasons = fresh.directPasteOnly, fresh.directPasteOnlyReasons
+	state.directGapSkip, state.directSameLeaf, state.directSameRoot = fresh.directGapSkip, fresh.directSameLeaf, fresh.directSameRoot
+	state.directRetryReadResult, state.directSelectionRetryUsed = fresh.directRetryReadResult, fresh.directSelectionRetryUsed
+}
+
+func pasteGapSkipReason(api *nativeAPI, state, fresh *snapshot, element uintptr) string {
+	if !state.directFinal || state.directFinalRoute != "pid_paste" {
+		return "not_direct"
+	}
+	if state.requireEmptyField {
+		return "empty_field"
+	}
+	if state.directFinalStep != "before_borrow" && state.directFinalStep != "before_post" {
+		return "wrong_step"
+	}
+	if state.directFinalReads != 0 || state.directSelectionRetryUsed || !api.directReserveRetry {
+		return "retry_used"
+	}
+	if api.eventCounter == nil {
+		return "no_counter"
+	}
+	if api.directDeadline.IsZero() || state.directFinalDeadline != api.directDeadline {
+		return "expired"
+	}
+	if state.directInput != api.directInput {
+		return "input_changed"
+	}
+	allowedReasons := uint8(pasteOnlyRangeAdopted | pasteOnlyLegacyGap)
+	if state.directPasteOnly && (state.directPasteOnlyReasons == 0 || state.directPasteOnlyReasons&^allowedReasons != 0) {
+		switch {
+		case state.directPasteOnlyReasons&pasteOnlyControlChanged != 0:
+			return "control_changed"
+		case state.directPasteOnlyReasons&pasteOnlyRootRequired != 0:
+			return "root_required"
+		default:
+			return "other"
+		}
+	}
+	if !samePasteEditor(api, state, fresh, element) {
+		return "identity"
+	}
+	return "none"
+}
+
+func pasteGapCanReuse(api *nativeAPI, state, fresh *snapshot, element uintptr, missingReason string) bool {
+	// Keep the original narrow editor path for a gap that was already recorded.
+	// The new range-adoption and static-child paths only accept a fresh value.
+	if !state.directFinal || state.directFinalRoute != "pid_paste" || state.requireEmptyField ||
+		(state.directFinalStep != "before_borrow" && state.directFinalStep != "before_post") || api.eventCounter == nil ||
+		state.editableRoot != 0 || directRangeSource(*state) != "leaf" ||
+		state.directPasteOnlyReasons&^(pasteOnlyLegacyGap) != 0 ||
+		!samePasteEditor(api, state, fresh, element) {
+		return false
+	}
+	return missingReason == "missing_selection" || missingReason == "marker_changed"
+}
+
+// Strict range-adoption paths require a fresh matching value. Only the legacy
+// concrete-editor gap can keep its original retained value after a second miss.
 func pasteSelection(api *nativeAPI, state snapshot, fresh *snapshot, element uintptr) error {
 	if state.directSelectionGap && !samePasteEditor(api, &state, fresh, element) {
+		fresh.directSameLeaf, fresh.directSameRoot = "no", "unknown"
+		fresh.directGapSkip, fresh.directRetryReadResult = "identity", "skipped"
 		return ErrFocusedElementChanged
 	}
-	read := func(frozen uintptr, lookup func() (uintptr, error)) (uintptr, error) {
+	read := func(frozen uintptr, lookup func() (uintptr, error), missingReason string) (uintptr, error) {
 		current, err := lookup()
 		if err != nil || current != 0 || frozen == 0 {
 			return current, err
 		}
-		if !state.directFinal || state.directFinalRoute != "pid_paste" || state.requireEmptyField ||
-			(state.directFinalStep != "before_borrow" && state.directFinalStep != "before_post") ||
-			!api.directReserveRetry || !samePasteEditor(api, &state, fresh, element) ||
-			api.eventCounter == nil || api.directDeadline.IsZero() || state.directFinalDeadline != api.directDeadline || state.directInput != api.directInput {
+		fresh.directRetryReadResult = "not_attempted"
+		fresh.directGapSkip = pasteGapSkipReason(api, &state, fresh, element)
+		fresh.directSameLeaf, fresh.directSameRoot = pasteIdentityDiagnostic(api, &state, fresh)
+		if missingReason == "marker_changed" && (fresh.directPasteOnlyReasons&pasteOnlyRangeAdopted != 0 || state.editableRoot != 0 || fresh.editableRoot != 0) {
+			fresh.directGapSkip, fresh.directRetryReadResult = "marker_missing", "skipped"
+			return 0, nil
+		}
+		if fresh.directGapSkip != "none" {
+			if fresh.directGapSkip == "retry_used" && state.directSelectionGap && pasteGapCanReuse(api, &state, fresh, element, missingReason) {
+				if err := checkDirectFinalBudget(api); err != nil {
+					fresh.directGapSkip, fresh.directRetryReadResult = "expired", "failed"
+					return 0, err
+				}
+				fresh.directRetryReadResult = "still_missing"
+				return api.cfRetain(frozen), nil
+			}
+			fresh.directRetryReadResult = "skipped"
 			return 0, nil
 		}
 		if err := checkDirectFinalBudget(api); err != nil {
+			fresh.directGapSkip, fresh.directRetryReadResult = "expired", "failed"
 			return 0, err
 		}
+		if api == nil || api.isSecureEventInputOn == nil {
+			fresh.directGapSkip, fresh.directRetryReadResult = "protection", "failed"
+			return 0, rejectDelivery(ErrProtectionUnknown, "revalidate", "editor", "protection_missing")
+		}
+		if secureEventInputEnabled(api) {
+			fresh.directGapSkip, fresh.directRetryReadResult = "protection", "failed"
+			return 0, rejectDelivery(ErrSecureInput, "revalidate", "editor", "secure_event")
+		}
+		fresh.directSelectionRetryUsed = true
 		current, err = lookup()
-		if err != nil || current != 0 {
+		if err != nil {
+			fresh.directRetryReadResult = "failed"
 			return current, err
 		}
+		if current == 0 {
+			if err := checkDirectFinalBudget(api); err != nil {
+				fresh.directGapSkip, fresh.directRetryReadResult = "expired", "failed"
+				return 0, err
+			}
+			if pasteGapCanReuse(api, &state, fresh, element, missingReason) {
+				fresh.directSelectionGap = true
+				markDirectPasteOnly(fresh, "legacy_gap")
+				fresh.directRetryReadResult = "still_missing"
+				return api.cfRetain(frozen), nil
+			}
+			fresh.directRetryReadResult = "still_missing"
+			return 0, nil
+		}
 		if err := checkDirectFinalBudget(api); err != nil {
+			fresh.directGapSkip, fresh.directRetryReadResult = "expired", "failed"
+			api.cfRelease(current)
 			return 0, err
 		}
-		fresh.directSelectionGap = true
-		return api.cfRetain(frozen), nil
+		fresh.directRetryReadResult = "recovered"
+		return current, nil
 	}
 	directCaptureCheckStep(api, "selection")
 	current, err := read(state.selection, func() (uintptr, error) {
 		return selectedRangeIfAvailable(api, element, true)
-	})
+	}, "missing_selection")
 	if err != nil {
 		return err
 	}
@@ -297,25 +528,32 @@ func pasteSelection(api *nativeAPI, state snapshot, fresh *snapshot, element uin
 		before, beforeOK := readNativeRange(api, state.selection)
 		after, afterOK := readNativeRange(api, current)
 		if !beforeOK || !afterOK || before.location < 0 || before.length < 0 || before != after {
+			if fresh.directRetryReadResult == "recovered" {
+				fresh.directRetryReadResult = "changed"
+			}
 			api.cfRelease(current)
 			return rejectDelivery(ErrSelectionChanged, "", state.directFinalRole, "range_changed")
 		}
 	}
 	fresh.selection = current
+	if state.selection == 0 && current != 0 {
+		markDirectPasteOnly(fresh, "range_adopted")
+	}
 	if state.marker != 0 {
 		directCaptureCheckStep(api, "marker")
 		marker, err := read(state.marker, func() (uintptr, error) {
 			return api.optionalAttribute(element, "AXSelectedTextMarkerRange")
-		})
+		}, "marker_changed")
 		if err != nil {
 			return err
 		}
 		if marker == 0 {
-			return ErrNoFocusedElement
+			return rejectDelivery(ErrSelectionChanged, "", state.directFinalRole, "marker_changed")
 		}
 		same := api.cfEqual(marker, state.marker) != 0
 		api.cfRelease(marker)
 		if !same {
+			fresh.directRetryReadResult = "changed"
 			directCaptureCheckReject(api, "marker_changed")
 			return rejectDelivery(ErrSelectionChanged, "", fresh.directFinalRole, "marker_changed")
 		}

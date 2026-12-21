@@ -1,6 +1,13 @@
+// [INPUT] Delivery status and target evidence.
+// [OUTPUT] Sanitized fixed diagnostic fields.
+// [POS] Text delivery receipts.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
-import "errors"
+import (
+	"cmp"
+	"errors"
+)
 
 // ErrProtectionUnknown reports that the adapter could not establish whether
 // the target or one of its ancestors is protected. It must remain distinct
@@ -64,6 +71,9 @@ type DeliveryDiagnostic struct {
 	AXDepth                              int
 	FocusRefetches                       int
 	FinalTransport                       string
+	GapSkip, PasteOnlyReason             string
+	RangeSource, SameLeaf, SameRoot      string
+	RetryReadResult                      string
 	HasRejection                         bool
 	CaptureCheckStep, CaptureCheckReject string
 	CaptureCheckAXCalls                  int
@@ -108,6 +118,32 @@ func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 	switch d.Role {
 	case "editor", "container", "other":
 		diagnostic.Role = d.Role
+	}
+	switch d.GapSkip {
+	case "none", "wrong_step", "retry_used", "input_changed", "no_counter", "expired", "not_direct",
+		"strict_route", "empty_field", "no_frozen_range", "identity", "range_source", "protection", "control_changed", "marker_missing",
+		"root_required", "other":
+		diagnostic.GapSkip = d.GapSkip
+	}
+	switch d.PasteOnlyReason {
+	case "none", "range_adopted", "control_changed", "root_required", "other", "legacy_gap":
+		diagnostic.PasteOnlyReason = d.PasteOnlyReason
+	}
+	switch d.RangeSource {
+	case "leaf", "root", "none":
+		diagnostic.RangeSource = d.RangeSource
+	}
+	switch d.SameLeaf {
+	case "yes", "no", "unknown", "not_applicable":
+		diagnostic.SameLeaf = d.SameLeaf
+	}
+	switch d.SameRoot {
+	case "yes", "no", "unknown", "not_applicable":
+		diagnostic.SameRoot = d.SameRoot
+	}
+	switch d.RetryReadResult {
+	case "not_attempted", "recovered", "still_missing", "changed", "failed", "skipped":
+		diagnostic.RetryReadResult = d.RetryReadResult
 	}
 	switch d.Reason {
 	case "secure_input", "not_editable", "editable_false", "readonly_true", "setter_unavailable",
@@ -281,4 +317,16 @@ func DictationDeliveryStatus(err error) DeliveryStatus {
 	default:
 		return DeliveryBlockedBeforeSend
 	}
+}
+
+func (d *DeliveryDiagnostic) recordPasteDiagnostics(state snapshot) {
+	if state.directFinalRoute != "pid_paste" && !state.directPasteOnly && state.directRetryReadResult == "" {
+		return
+	}
+	d.GapSkip = cmp.Or(state.directGapSkip, "none")
+	d.PasteOnlyReason = directPasteOnlyReason(state)
+	d.RangeSource = directRangeSource(state)
+	d.SameLeaf = cmp.Or(state.directSameLeaf, "unknown")
+	d.SameRoot = cmp.Or(state.directSameRoot, "unknown")
+	d.RetryReadResult = cmp.Or(state.directRetryReadResult, "not_attempted")
 }

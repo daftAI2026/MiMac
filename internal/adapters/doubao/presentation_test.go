@@ -1,3 +1,7 @@
+// [INPUT] Synthetic window metadata.
+// [OUTPUT] Eligibility and rejection categories.
+// [POS] Prompt classification tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package doubao
 
 import (
@@ -220,6 +224,31 @@ func TestRecordingBarPresentationRequiresVerifiedSemanticMarkerAndStructure(t *t
 			}
 			if got := probe.counts().writes; got != 0 {
 				t.Fatalf("AX position writes = %d, want 0", got)
+			}
+		})
+	}
+}
+
+func TestCandidateRejectionUsesFixedCategories(t *testing.T) {
+	const pid = int32(42)
+	base := testRecordingWindow(11, pid, presentationPoint{x: 220, y: 140}, true)
+	tests := []struct {
+		name   string
+		mutate func(*presentationWindow)
+		want   windowlease.CandidateRejection
+	}{
+		{name: "geometry", mutate: func(w *presentationWindow) { w.frame.size.width++ }, want: windowlease.CandidateRejectGeometry},
+		{name: "layer", mutate: func(w *presentationWindow) { w.layer++ }, want: windowlease.CandidateRejectLayer},
+		{name: "children", mutate: func(w *presentationWindow) { w.recordingBarChildren = false }, want: windowlease.CandidateRejectChildren},
+		{name: "identity", mutate: func(w *presentationWindow) { w.role = "AXGroup" }, want: windowlease.CandidateRejectIdentity},
+		{name: "capability", mutate: func(w *presentationWindow) { w.positionSettable = false }, want: windowlease.CandidateRejectCapability},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			window := base
+			test.mutate(&window)
+			if got := recordingWindowRejection(toSharedPresentationWindow(window)); got != test.want {
+				t.Fatalf("rejection = %q, want %q", got, test.want)
 			}
 		})
 	}

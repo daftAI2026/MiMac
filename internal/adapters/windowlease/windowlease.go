@@ -1,3 +1,7 @@
+// [INPUT] Bound process identity, one-shot baseline, and adapter eligibility.
+// [OUTPUT] Exact position leases and fixed discovery rejection diagnostics.
+// [POS] Shared window identity and lease lifecycle.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package windowlease
 
 import (
@@ -514,12 +518,22 @@ func (b *Baseline) suppress(ctx context.Context, eligible func(Window) bool, sch
 				newWindows = append(newWindows, window)
 			}
 			if len(newWindows) > 1 {
+				for _, window := range newWindows {
+					observeWindowCandidate(ctx, window.ID)
+				}
+				timing.reject(CandidateRejectAmbiguous)
 				releaseWindows(b.probe, newWindows)
 				return nil, OutcomeAmbiguous, ErrAmbiguous
 			}
 			if len(newWindows) == 1 {
 				window := newWindows[0]
-				if !window.OnScreen || !eligible(window) {
+				observeWindowCandidate(ctx, window.ID)
+				if !window.OnScreen {
+					timing.reject(CandidateRejectVisibility)
+					releaseWindows(b.probe, newWindows)
+					candidateID, stableSince = 0, time.Time{}
+				} else if !eligible(window) {
+					rejectWindowCandidate(ctx, window, CandidateRejectOther)
 					releaseWindows(b.probe, newWindows)
 					candidateID, stableSince = 0, time.Time{}
 				} else if stableInterval > 0 && candidateID != window.ID {
@@ -608,6 +622,7 @@ func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prep
 		}
 		if err != nil {
 			if errors.Is(err, ErrAmbiguous) {
+				timingFromContext(ctx).reject(CandidateRejectAmbiguous)
 				return nil, OutcomeAmbiguous, true, err
 			}
 			return nil, OutcomeUnavailable, true, fmt.Errorf("%w: %v", ErrUnavailable, err)
@@ -615,8 +630,20 @@ func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prep
 		if !found || window.ID == 0 || window.OwnerPID != b.pid || window.Element != element {
 			return nil, OutcomeUnchanged, false, nil
 		}
-		if target.ID != 0 && (window.ID != target.ID || window.Layer != target.Layer || !sameRect(window.Frame, target.Frame)) {
-			return nil, OutcomeUnchanged, false, nil
+		observeWindowCandidate(ctx, window.ID)
+		if target.ID != 0 {
+			if window.ID != target.ID {
+				rejectWindowCandidate(ctx, window, CandidateRejectIdentity)
+				return nil, OutcomeUnchanged, false, nil
+			}
+			if window.Layer != target.Layer {
+				rejectWindowCandidate(ctx, window, CandidateRejectLayer)
+				return nil, OutcomeUnchanged, false, nil
+			}
+			if !sameRect(window.Frame, target.Frame) {
+				rejectWindowCandidate(ctx, window, CandidateRejectGeometry)
+				return nil, OutcomeUnchanged, false, nil
+			}
 		}
 		_, existed := b.prepaintExisting[window.ID]
 		_, excluded := b.existing[window.ID]
@@ -624,13 +651,20 @@ func (b *Baseline) suppressPrepaintCandidate(ctx context.Context, eligible, prep
 			return nil, OutcomeUnchanged, false, nil
 		}
 		if window.OnScreen && (!allowVisible || visibleCount != 1) {
+			if visibleCount != 1 {
+				timingFromContext(ctx).reject(CandidateRejectAmbiguous)
+			} else {
+				timingFromContext(ctx).reject(CandidateRejectVisibility)
+			}
 			return nil, OutcomeUnchanged, false, nil
 		}
 		visibleWindow := window
 		visibleWindow.OnScreen = true
-		if (window.OnScreen || prepaintEligible(window)) && eligible(visibleWindow) {
+		prepaintAccepted := window.OnScreen || prepaintEligible(window)
+		if prepaintAccepted && eligible(visibleWindow) {
 			break
 		}
+		rejectWindowCandidate(ctx, window, CandidateRejectOther)
 		if retryable == nil || !retryable(window) {
 			return nil, OutcomeUnchanged, false, nil
 		}
@@ -680,6 +714,7 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 	if err := ctx.Err(); err != nil {
 		return nil, OutcomeCancelled, err
 	}
+	observeWindowCandidate(ctx, window.ID)
 	timing := timingFromContext(ctx)
 	timing.classified("position")
 	lease := &Lease{
@@ -706,12 +741,20 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 		timing.VerifiedAfterShow = false
 	}
 	current, found, err := b.probe.WindowByID(b.pid, window.ID)
-	if err != nil || !found || current.OwnerPID != b.pid || current.ID != window.ID ||
-		current.Layer != window.Layer || !sameRect(current.Frame, window.Frame) {
+	if err != nil || !found || current.OwnerPID != b.pid || current.ID != window.ID {
 		if err == nil {
 			err = ErrWindowChanged
 		}
+		rejectWindowCandidate(ctx, window, CandidateRejectIdentity)
 		return nil, OutcomeUnchanged, fmt.Errorf("%w: %v", ErrWindowChanged, err)
+	}
+	if current.Layer != window.Layer {
+		rejectWindowCandidate(ctx, window, CandidateRejectLayer)
+		return nil, OutcomeUnchanged, ErrWindowChanged
+	}
+	if !sameRect(current.Frame, window.Frame) {
+		rejectWindowCandidate(ctx, window, CandidateRejectGeometry)
+		return nil, OutcomeUnchanged, ErrWindowChanged
 	}
 	if current.OnScreen != window.OnScreen {
 		probe, ok := b.probe.(splitWindowPollProbe)
@@ -722,14 +765,23 @@ func (b *Baseline) moveWindow(ctx context.Context, window Window, watchWindowEve
 		// after order-front so it does not need another AX classification.
 		visible, err := probe.VisibleCandidates(b.pid, b.existing)
 		if err != nil || len(visible) == 0 {
+			timing.reject(CandidateRejectVisibility)
 			return nil, OutcomeUnchanged, nil
 		}
 		if len(visible) != 1 {
+			timing.reject(CandidateRejectAmbiguous)
 			return nil, OutcomeAmbiguous, ErrAmbiguous
 		}
 		row := visible[0]
 		if !row.OnScreen || row.OwnerPID != current.OwnerPID || row.ID != current.ID ||
 			row.Layer != current.Layer || !sameRect(row.Frame, current.Frame) {
+			if row.Layer != current.Layer {
+				timing.reject(CandidateRejectLayer)
+			} else if !sameRect(row.Frame, current.Frame) {
+				timing.reject(CandidateRejectGeometry)
+			} else {
+				timing.reject(CandidateRejectIdentity)
+			}
 			return nil, OutcomeUnchanged, nil
 		}
 		if timing != nil {

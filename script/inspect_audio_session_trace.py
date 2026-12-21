@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # [INPUT] Fixed-schema audio-session log events and selection filters.
 # [OUTPUT] Offline summaries of capture and delivery stages.
-# [POS] Private acceptance and troubleshooting CLI.
+# [POS] Private acceptance CLI with bounded selection and worker receipts.
+# [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 """Summarize fixed per-press audio-session records offline; never opens MiMac."""
 
 from __future__ import annotations
@@ -55,10 +56,20 @@ CHECK_REJECTIONS = {"identity_unknown", "cross_window", "old_control_live", "sec
 CHECK_FIELDS = {"capture_check_step", "capture_check_ax_calls", "capture_check_slowest_ms",
                 "refetch_start_remaining_ms", "capture_check_reject"}
 AX_DEPTH_FIELDS = {"ax_depth"}
+GAP_CODES = {
+    "gap_skip": {"none", "wrong_step", "retry_used", "input_changed", "no_counter", "expired", "not_direct",
+                 "strict_route", "empty_field", "no_frozen_range", "identity", "range_source", "protection",
+                 "control_changed", "root_required", "marker_missing", "other"},
+    "paste_only_reason": {"none", "range_adopted", "control_changed", "root_required", "legacy_gap", "other"},
+    "range_source": {"leaf", "root", "none"},
+    "same_leaf": {"yes", "no", "not_applicable"},
+    "same_root": {"yes", "no", "not_applicable"},
+    "retry_read_result": {"not_attempted", "recovered", "still_missing", "changed", "failed", "skipped"},
+}
 OUTPUT_FACTS = {"recovery_copy": {"copied", "changed", "blocked", "failed"},
                 "menu_available": {"0", "1"},
                 "clipboard_disposition": {"none", "retained", "restored", "changed", "blocked", "failed"}}
-DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS | DETAIL_FIELDS | CHECK_FIELDS | AX_DEPTH_FIELDS
+DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS | DETAIL_FIELDS | CHECK_FIELDS | AX_DEPTH_FIELDS | GAP_CODES.keys()
 OPTIONAL_TRACE_FIELDS = OUTPUT_FACTS.keys() | {"end_policy"} | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS | DIAGNOSTIC_FIELDS
 END_POLICIES = {"release_edge", "release_after_drain", "toggle", "audio_only"}
 OUTPUT_TRACE_RESULTS = {
@@ -130,7 +141,10 @@ SEED_FINAL = {"seed_frames", "seed_samples", "seed_tail_samples", "seed_reported
 SEED_FAILURE = {"seed_phase", "seed_http_status", "seed_dial_ms", "seed_upgrade_ms",
                 "seed_init_write_ms", "seed_ack_ms", "seed_final_wait_ms"}
 SEED_FIELDS = SEED_FINAL | SEED_FAILURE
-OPTIONAL_TRACE_FIELDS |= SEED_FIELDS
+WORKER_FIELDS = {"worker_generation", "worker_request_issued", "worker_exit_reason"}
+WORKER_EXITS = {"none", "unexpected_exit", "reclaimed", "idle_timeout", "context_cancelled",
+                "deadline_exceeded", "protocol_cancelled", "retired", "runtime_closed", "unknown"}
+OPTIONAL_TRACE_FIELDS |= SEED_FIELDS | WORKER_FIELDS
 
 
 def parse_seed(fields, record, line_number):
@@ -174,8 +188,58 @@ def parse_seed(fields, record, line_number):
         raise ValueError(f"line {line_number}: inconsistent Seed metrics")
 
 
+PROMPT_TIMES = {"discover_us", "detect_us", "guard_us", "set_begin_us", "set_done_us", "readback_us",
+                "cleanup_us", "notice_us", "classify_begin_us", "classify_done_us", "focus_begin_us",
+                "focus_done_us", "notice_to_set_us"}
+PROMPT_TIMING = PROMPT_TIMES | {"verified_after_show", "action"}
+PROMPT_FLAGS = {"prompt_hide_enabled"} | {
+    "prompt_reject_" + reason for reason in ("geometry", "layer", "children", "identity", "capability",
+                                             "visibility", "ambiguous", "other")}
+PROMPT_DETAIL = PROMPT_FLAGS | {"prompt_skip_reason", "prompt_candidate_count"}
+PROMPT_SKIPS = {"none", "disabled", "not_ready", "retiring", "style_ineligible", "target_unavailable",
+                "identity_mismatch", "overlay_unavailable", "baseline_unavailable", "observer_unavailable"}
+OPTIONAL_TRACE_FIELDS |= PROMPT_TIMING | PROMPT_DETAIL
+
+
+def parse_prompt(fields, record, line_number):
+    present = fields.keys() & (PROMPT_TIMING | PROMPT_DETAIL)
+    if not present:
+        return
+    if (not record["event"].startswith("prompt_") or not record["session"] or record["press"]
+            or present not in (PROMPT_TIMING, PROMPT_DETAIL, PROMPT_TIMING | PROMPT_DETAIL)
+            or fields.keys() - TRACE_FIELDS - present):
+        raise ValueError(f"line {line_number}: invalid prompt receipt")
+    receipt = {}
+    if present & PROMPT_DETAIL:
+        if fields["prompt_skip_reason"] not in PROMPT_SKIPS:
+            raise ValueError(f"line {line_number}: invalid prompt skip")
+        receipt["prompt_skip_reason"] = fields["prompt_skip_reason"]
+        receipt["prompt_candidate_count"] = metric_integer(fields["prompt_candidate_count"], line_number)
+    if present & PROMPT_TIMING:
+        if fields["action"] not in {"none", "position", "hidden"}:
+            raise ValueError(f"line {line_number}: invalid prompt action")
+        receipt["action"] = fields["action"]
+        for key in PROMPT_TIMES:
+            receipt[key] = metric_integer(fields[key], line_number, -(2**63), 2**63 - 1)
+    for key in present & (PROMPT_FLAGS | {"verified_after_show"}):
+        if fields[key] not in {"true", "false"}:
+            raise ValueError(f"line {line_number}: invalid prompt flag")
+        receipt[key] = fields[key] == "true"
+    record["prompt_receipt"] = receipt
+
+
 def parse_metrics(fields, record, line_number):
     parse_seed(fields, record, line_number)
+    parse_prompt(fields, record, line_number)
+    worker = fields.keys() & WORKER_FIELDS
+    if worker:
+        receipt = record["pcm_receipt"]
+        if (worker != WORKER_FIELDS or receipt is None or record["press"] or fields.keys() & SEED_FIELDS
+                or fields["worker_exit_reason"] not in WORKER_EXITS or fields["worker_request_issued"] not in {"0", "1"}):
+            raise ValueError(f"line {line_number}: invalid worker receipt")
+        receipt["worker_generation"] = metric_integer(fields["worker_generation"], line_number, low=1)
+        receipt["worker_request_issued"] = fields["worker_request_issued"] == "1"
+        receipt["worker_exit_reason"] = fields["worker_exit_reason"]
     source = fields.keys() & SOURCE_FIELDS
     if source:
         receipt = record["pcm_receipt"]
@@ -257,8 +321,12 @@ def delivery_diagnostics(fields: dict, line_number: int) -> dict:
     shape = codes.keys() | TRANSPORT_FIELDS
     success = fields.get("event") == "direct_final" and fields.get("result") == "inserted"
     allowed_shapes = (REJECTION_CODES.keys(), shape, shape | DETAIL_FIELDS, shape | DETAIL_FIELDS | CHECK_FIELDS)
+    if present & GAP_CODES.keys():
+        if (not GAP_CODES.keys() <= present or not DETAIL_FIELDS <= present
+                or any(fields[k] != "unknown" and fields[k] not in allowed for k, allowed in GAP_CODES.items())):
+            raise ValueError(f"line {line_number}: invalid selection receipt")
     if ((not success and not OUTPUT_TRACE_FIELDS.issubset(fields))
-            or present - AX_DEPTH_FIELDS not in allowed_shapes
+            or present - AX_DEPTH_FIELDS - GAP_CODES.keys() not in allowed_shapes
             or any(fields[key] not in values for key, values in codes.items())):
         raise ValueError(f"line {line_number}: invalid output rejection codes")
     result = {key: fields[key] for key in present}
@@ -482,7 +550,11 @@ def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
     for row in lifecycle:
         lifecycle_by_session.setdefault((row["generation"], row["session"]), []).append(row)
     delivery_by_session: dict[tuple[int, int], list[dict]] = {}
+    prompts = {}
     for row in records:
+        if "prompt_receipt" in row:
+            prompts.setdefault((row["generation"], row["session"]), []).append(
+                {"at": format_time(row["at"]), "event": row["event"], **row["prompt_receipt"]})
         if row["delivery_receipt"] is not None:
             delivery_by_session.setdefault((row["generation"], row["session"]), []).append(row)
 
@@ -537,6 +609,8 @@ def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
                 result["failure_codes"].append({"event": "session_owner_conflict", "stage": "", "result": ""})
             else:
                 attached_sessions.add(session_key)
+                if session_key in prompts:
+                    result["prompt_receipts"] = prompts[session_key]
                 result["delivery_receipts"] = [
                     {"at": format_time(row["at"]), **row["delivery_receipt"]}
                     for row in delivery_by_session.get(session_key, [])
@@ -642,7 +716,7 @@ def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
     return output
 
 
-def attach_seed(records, path, pid, start, end):
+def attach_recognition_metrics(records, path, pid, start, end):
     # The host copies the exact completion into the companion log. Other
     # adapters also write independent records there, without a press edge.
     def identity(row):
@@ -651,7 +725,7 @@ def attach_seed(records, path, pid, start, end):
     owners = {identity(row): row for row in records if row["pcm_receipt"] is not None}
     with path.open(encoding="utf-8") as stream:
         for number, line in enumerate(stream, 1):
-            if not re.search(r"(?:^|\s)(?:seed_|pcm_peak=|pcm_rms=)", line):
+            if not re.search(r"(?:^|\s)(?:seed_|worker_generation=|pcm_peak=|pcm_rms=)", line):
                 continue
             record_pid, at = trace_identity(line, number)
             if record_pid != pid or not start <= at <= end:
@@ -663,8 +737,8 @@ def attach_seed(records, path, pid, start, end):
             pcm = owner["pcm_receipt"]
             extra = row["pcm_receipt"]
             if (any(owner[k] != row[k] for k in ("press", "stage", "result"))
-                    or pcm.keys() & SEED_FIELDS or not pcm.items() <= extra.items()):
-                raise ValueError(f"line {number}: conflicting Seed completion")
+                    or pcm.keys() & (SEED_FIELDS | WORKER_FIELDS) or not pcm.items() <= extra.items()):
+                raise ValueError(f"line {number}: conflicting recognition completion")
             pcm.update(extra)
 
 
@@ -676,7 +750,7 @@ def inspect(path: Path, *, pid: int, start: str, end: str,
     start_time, end_time = parse_time(start), parse_time(end)
     records = read_trace(path, pid, start_time, end_time)
     if metrics_path is not None:
-        attach_seed(records, metrics_path, pid, start_time, end_time)
+        attach_recognition_metrics(records, metrics_path, pid, start_time, end_time)
     voice_report = load_voice_report(voice_report_path) if voice_report_path else None
     raw_hash = hashlib.sha256(path.read_bytes()).hexdigest()
     result = summarize(records, pid=pid, start=start_time, end=end_time,

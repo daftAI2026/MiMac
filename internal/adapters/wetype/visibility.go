@@ -1,3 +1,7 @@
+// [INPUT] Empty visibility baseline and fixed candidate classification.
+// [OUTPUT] App-hidden or parked lease with per-discovery diagnostics.
+// [POS] Adapter selection between app visibility and exact-window handling.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package wetype
 
 import (
@@ -100,6 +104,7 @@ func (b *RecordingBarVisibilityBaseline) Suppress(ctx context.Context) (Recordin
 	if b == nil || b.inner == nil {
 		return nil, windowlease.OutcomeUnavailable, ErrPresentationUnavailable
 	}
+	ctx = windowlease.WithCandidateClassifier(ctx, promptWindowRejection)
 	hidden, parked, outcome, err := b.inner.SuppressWithWindowCreatedPrepaintOrPark(ctx, wechatRecordingWindow, wechatPrepaintRecordingWindow, func(window windowlease.Window) bool {
 		return window.Frame.Size != compactRecordingSize && wechatPromptLayout(window)
 	}, visibilityObserveLimit, visibilityPollInterval)
