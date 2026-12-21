@@ -1,6 +1,6 @@
 //go:build darwin
 
-// [INPUT] 原始目标、提交证据与备用结果
+// [INPUT] 前台字段、编辑根、应用通知与提交证据
 // [OUTPUT] 中转交付和手动取回
 // [POS] 中转目标的原生读写。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -9,7 +9,9 @@ package textoutput
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -17,18 +19,15 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-const (
-	relayAXTimeout = 100 * time.Millisecond
-	maxRelayUTF16  = 16 * 1024
-)
+const relayAXTimeout = 100 * time.Millisecond
 
 var errRelayDocumentChanging = errors.New("textoutput: marked range or selection changed during the AX snapshot")
 
 type axRelayEditor struct {
 	markedTextField
-	window       uintptr
-	processStart float64
-	handoff      bool
+	window, editingRoot uintptr
+	processStart        float64
+	handoff             bool
 }
 
 type axRelayPressAnchor struct {
@@ -235,20 +234,53 @@ func relayCaptureBlock(err error) string {
 }
 
 func (e *axRelayEditor) invalidated(readErr error) bool {
-	var ax *axCallError
-	if !errors.As(readErr, &ax) || ax.code != axErrorInvalidUIElement {
-		return false
-	}
-	// A secure-state read also queries ancestors. Verify the field itself
-	// is gone before retiring its reference.
+	return relayInvalidElement(readErr) && e.leafGone()
+}
+
+func (e *axRelayEditor) leafGone() bool {
 	role, err := e.api.optionalAttribute(e.element, "AXRole")
 	if role != 0 {
 		e.api.cfRelease(role)
 	}
-	return errors.As(err, &ax) && ax.code == axErrorInvalidUIElement
+	return relayInvalidElement(err)
+}
+
+// AXEditableAncestor explicitly identifies the editing surface. Ordinary
+// containers, including the window itself, never establish continuity.
+func (e *axRelayEditor) captureEditingRoot() error {
+	root, err := directFinalEditableRootReference(e.api, e.element, e.pid, relayAXTimeout)
+	if err != nil || root == 0 {
+		return err
+	}
+	if err = e.api.secureState(root); err != nil {
+		e.api.cfRelease(root)
+		return err
+	}
+	text, err := editorRole(e.api, root)
+	if err != nil || !text {
+		e.api.cfRelease(root)
+		return nil
+	}
+	e.editingRoot = root
+	return nil
+}
+
+func (e *axRelayEditor) sameEditingRoot(other relayEditor) bool {
+	next, ok := other.(*axRelayEditor)
+	if !ok || !e.sameWindow(next) {
+		return false
+	}
+	if e.editingRoot == 0 && next.editingRoot == 0 {
+		return e.same(next)
+	}
+	return e.editingRoot != 0 && next.editingRoot != 0 && e.api.cfEqual(e.editingRoot, next.editingRoot) != 0
 }
 
 func (e *axRelayEditor) close() {
+	if e.editingRoot != 0 {
+		e.api.cfRelease(e.editingRoot)
+		e.editingRoot = 0
+	}
 	if e.window != 0 {
 		e.api.cfRelease(e.window)
 	}
@@ -262,7 +294,7 @@ func (e *axRelayEditor) sameProcess(other relayEditor) bool {
 
 func (e *axRelayEditor) processID() int32 { return e.pid }
 
-// Resolve optional AX notifications only for an opted-in relay. Failure
+// Resolve optional AX notifications once for the relay worker. Failure
 // leaves the ordinary observation loop and other delivery paths unaffected.
 type relayObserverAPI struct {
 	axObserverCreate      func(int32, uintptr, *uintptr) int32
@@ -310,68 +342,108 @@ var loadRelayObserverAPI = sync.OnceValue(func() *relayObserverAPI {
 	return api
 })
 
+type relayObserverSignal struct {
+	changed   chan struct{}
+	destroyed atomic.Bool
+}
+
 var (
-	relayDraftObservers sync.Map // AXObserverRef -> chan struct{}
-	relayDraftCallback  = sync.OnceValue(func() uintptr {
-		return purego.NewCallback(func(observer, _, _, _ uintptr) {
-			if value, ok := relayDraftObservers.Load(observer); ok {
-				select {
-				case value.(chan struct{}) <- struct{}{}:
-				default:
-				}
-			}
-		})
-	})
+	relayObserverID atomic.Uint64
+	relayObservers  sync.Map // registration generation -> *relayObserverSignal
+	relayCallback   = sync.OnceValue(func() uintptr { return purego.NewCallback(signalRelayObserver) })
 )
 
+// refcon contains a unique registration generation and one destruction bit.
+// No native handles, AX calls or user text cross into the worker here.
+func signalRelayObserver(_, _, _, refcon uintptr) {
+	if value, ok := relayObservers.Load(refcon >> 1); ok {
+		signal := value.(*relayObserverSignal)
+		if refcon&1 != 0 {
+			signal.destroyed.Store(true)
+		}
+		select {
+		case signal.changed <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (e *axRelayEditor) watchDraftChanges() (<-chan struct{}, func()) {
-	api := loadRelayObserverAPI()
-	if api == nil {
-		return nil, nil
+	changed, _, stop := watchRelayNotifications(e.api, loadRelayObserverAPI(), e.pid, e.element)
+	return changed, stop
+}
+
+func (a *axRelayPressAnchor) watchHistoryChanges() (<-chan struct{}, func() bool, func()) {
+	return watchRelayNotifications(a.api, loadRelayObserverAPI(), a.native.processID, 0)
+}
+
+func watchRelayNotifications(native *nativeAPI, api *relayObserverAPI, pid int32, element uintptr) (<-chan struct{}, func() bool, func()) {
+	if api == nil || pid <= 0 {
+		return nil, nil, nil
 	}
 	loop, mode := api.cfRunLoopGetMain(), api.cfRunLoopCommonModes
 	if loop == 0 || mode == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var observer uintptr
-	if api.axObserverCreate(e.pid, relayDraftCallback(), &observer) != axErrorSuccess || observer == 0 {
-		return nil, nil
+	if api.axObserverCreate(pid, relayCallback(), &observer) != axErrorSuccess || observer == 0 {
+		return nil, nil, nil
 	}
 	source := api.axObserverGetSource(observer)
 	if source == 0 {
-		e.api.cfRelease(observer)
-		return nil, nil
+		native.cfRelease(observer)
+		return nil, nil, nil
 	}
+	keys := []string{"AXValueChanged", "AXSelectedTextChanged"}
+	application := element == 0
+	if application {
+		element = native.createApplication(pid)
+		if element == 0 {
+			native.cfRelease(observer)
+			return nil, nil, nil
+		}
+		keys = append(keys, "AXFocusedUIElementChanged", "AXUIElementDestroyed")
+	}
+	id := uintptr(relayObserverID.Add(1))
 	var notifications []uintptr
-	for _, key := range []string{"AXSelectedTextChanged", "AXValueChanged"} {
-		name, err := e.api.makeString(key)
+	for _, key := range keys {
+		name, err := native.makeString(key)
 		if err != nil {
 			continue
 		}
-		if api.axObserverAdd(observer, e.element, name, 0) == axErrorSuccess {
+		refcon := id << 1
+		if key == "AXUIElementDestroyed" {
+			refcon |= 1
+		}
+		if api.axObserverAdd(observer, element, name, refcon) == axErrorSuccess {
 			notifications = append(notifications, name)
 		} else {
-			e.api.cfRelease(name)
+			native.cfRelease(name)
 		}
 	}
+	release := sync.OnceFunc(func() {
+		relayObservers.Delete(id)
+		if len(notifications) > 0 {
+			api.cfRunLoopRemoveSource(loop, source, mode)
+		}
+		for _, name := range notifications {
+			api.axObserverRemove(observer, element, name)
+			native.cfRelease(name)
+		}
+		if application {
+			native.cfRelease(element)
+		}
+		native.cfRelease(observer)
+	})
 	if len(notifications) == 0 {
-		e.api.cfRelease(observer)
-		return nil, nil
+		release()
+		return nil, nil, nil
 	}
-	changed := make(chan struct{}, 1)
-	relayDraftObservers.Store(observer, changed)
-	// The host owns the main run loop. The callback only wakes the relay worker.
+	signal := &relayObserverSignal{changed: make(chan struct{}, 1)}
+	relayObservers.Store(id, signal)
 	api.cfRunLoopAddSource(loop, source, mode)
 	api.cfRunLoopWakeUp(loop)
-	return changed, func() {
-		relayDraftObservers.Delete(observer)
-		api.cfRunLoopRemoveSource(loop, source, mode)
-		for _, notification := range notifications {
-			api.axObserverRemove(observer, e.element, notification)
-			e.api.cfRelease(notification)
-		}
-		e.api.cfRelease(observer)
-	}
+	return signal.changed, func() bool { return signal.destroyed.Swap(false) }, release
 }
 
 func (e *axRelayEditor) sameWindow(other relayEditor) bool {
@@ -404,6 +476,9 @@ func (e *axRelayEditor) userKeyHeld() bool {
 }
 
 func (e *axRelayEditor) safe() error {
+	if e.api.isProcessTrusted == nil || e.api.isProcessTrusted() == 0 {
+		return ErrPermissionDenied
+	}
 	if secureEventInputEnabled(e.api) {
 		return ErrSecureInput
 	}
@@ -558,7 +633,11 @@ func (e *axRelayEditor) value() (string, error) {
 	if length != 0 {
 		e.api.cfStringGetCharacters(value, nativeRange{length: length}, &units[0])
 	}
-	return string(utf16.Decode(units)), nil
+	decoded := utf16.Decode(units)
+	if !slices.Equal(units, utf16.Encode(decoded)) {
+		return "", ErrUnsupportedTarget
+	}
+	return string(decoded), nil
 }
 
 func (e *axRelayEditor) remove(before, after relayDocument, text string, destination relayEditor, expected relayDocument, input relayInput) bool {

@@ -1,8 +1,13 @@
+// [INPUT] 合成字段、按次身份与焦点事件
+// [OUTPUT] 原框观察、写入隔离与负控断言
+// [POS] 输入法中转观察回归测试。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf16"
 )
@@ -566,4 +571,31 @@ func relayWatchClosed(ch <-chan struct{}) bool {
 	default:
 		return false
 	}
+}
+
+type historyWatchFixture struct {
+	trackedRelayFixture
+	changed, stopped chan struct{}
+}
+
+func (f *historyWatchFixture) same(other relayEditor) bool { return f == other }
+func (f *historyWatchFixture) watchHistoryChanges() (<-chan struct{}, func() bool, func()) {
+	return f.changed, func() bool { return false }, func() { close(f.stopped) }
+}
+
+func TestRelayHistoryNotificationWakesAndStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &historyWatchFixture{changed: make(chan struct{}, 1), stopped: make(chan struct{})}
+		reads := 0
+		r := startDictationRelay(41, func(int32) (relayEditor, bool) { reads++; return f, true }, func() bool { return false }, nil, nil, false, DictationRelayOptions{})
+		synctest.Wait()
+		f.changed <- struct{}{}
+		synctest.Wait()
+		r.Stop()
+		<-r.Done()
+		defer r.Close()
+		if reads != 2 || !relayWatchClosed(f.stopped) {
+			t.Fatalf("samples before first tick=%d stopped=%v", reads, relayWatchClosed(f.stopped))
+		}
+	})
 }

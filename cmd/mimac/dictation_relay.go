@@ -1,5 +1,5 @@
 // [INPUT] 外部输入法回执与备用定稿
-// [OUTPUT] 按下时剪贴板保护、单次交付与原框观察结果
+// [OUTPUT] 按下时剪贴板保护、单次交付与只读历史回填
 // [POS] 宿主的输入法会话结算。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -30,6 +30,7 @@ const (
 	relayRestoreFailed   relayDeliveryOutcome = "clipboard-restore-failed"
 	relaySuperseded      relayDeliveryOutcome = "superseded"
 	relayEmpty           relayDeliveryOutcome = "empty"
+	relayHistoryObserved relayDeliveryOutcome = "history-observed"
 )
 
 // The source adapter owns stop and EOF. This interface only relates that
@@ -377,7 +378,7 @@ func (s *shell) settleRelayHistory(p *historyPress, final dictationFinal, allowD
 		switch {
 		case receipt.Delivery == textoutput.DeliverySentUnverified || receipt.Delivery == textoutput.DeliveryClipboardRestoreFailed:
 			o.Delivery = string(receipt.Delivery)
-		case unobserved:
+		case unobserved || receipt.HistoryOnly:
 			o.Delivery = dictationhistory.DeliveryIMEUnobserved
 		case p.capture == nil && !delivery.Allowed && final.text != "" && !receipt.Delivered && receipt.Text != "":
 			o.Delivery = dictationhistory.DeliveryAvailable
@@ -406,6 +407,13 @@ func (s *shell) settleRelayHistory(p *historyPress, final dictationFinal, allowD
 		final = dictationFinal{text: result.Text, source: dictationhistory.TranscriptSourceObservedEditor, pluginID: "external-ime-observer"}
 	}
 	final.text = result.Text
+	if p.capture == nil && result.HistoryOnly && result.Observed {
+		s.publishClaimedDictationFinal(p.token, p, final, false)
+		if current {
+			s.finishVoiceOverlay(p.token, false)
+		}
+		return relayHistoryObserved
+	}
 	if p.capture != nil {
 		s.publishClaimedDictationFinal(p.token, p, final, current)
 	} else {

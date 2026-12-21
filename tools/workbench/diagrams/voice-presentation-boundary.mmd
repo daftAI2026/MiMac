@@ -164,7 +164,10 @@ flowchart TD
     imeOwnsText -->|旧框正文可核实且焦点已切换| moveVerified["按已观察组字和 UTF-16 插入范围核对；点击改光标不抹除正文证据"]
     moveVerified -->|新框整句已核实| ownedResult
     moveVerified -.->|同进程实例、输入计数和两框锚点均未变| exactCleanup["仅清理已确认的原片段，跨进程不删除"]
-    imeOwnsText -.-> relayWatch["接力任务注册编辑通知，失败沿用采样，完成前撤销"]
+    imeOwnsText -.-> relayWatch["工作线程注册应用级原框通知或接力草稿通知，失败沿用采样，完成前撤销"]
+    relayWatch -->|原框通知合并唤醒| relayRoot["先验权限与保护路径，失效叶立即重取并核对同进程、同窗、同编辑根及输入计数"]
+    relayRoot -->|无竞争、无组字| relayDelta["原选区 UTF-16 前后缀与收拢光标一致才更新候选，冲突撤销"]
+    relayDelta -->|清空或离框仅保留已验证候选，只回填同一条记录| verifiedHistory
     created -->|基线可见窗、租约被占用、输入法持有焦点或身份不明| leave
     exclusive -->|其他工具| leave
     baseline -->|候选窗或匹配不确定| leave["保留原窗"]

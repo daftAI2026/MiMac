@@ -1,5 +1,5 @@
 // [INPUT] 原始目标、提交证据与备用结果
-// [OUTPUT] 中转交付和手动取回
+// [OUTPUT] 隔离原框历史回读、中转交付和手动取回
 // [POS] 输入法定稿的归属判定与交付。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -93,12 +93,14 @@ type relayTarget struct {
 	pressAnchorUntrusted                 bool
 	frozen                               bool
 	clearStaleMark, recoverAcrossEditors bool
+	history                              relayHistory
 	diagnostic                           RelayDiagnostic
 }
 
 type DictationRelayResult struct {
 	Text             string
 	Observed         bool
+	HistoryOnly      bool
 	Delivered        bool
 	ClipboardHandled bool
 	Delivery         DeliveryStatus
@@ -177,10 +179,23 @@ func (r *relayTarget) canReanchor(f *relayField) bool {
 }
 
 func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, released, admitFinal bool) {
-	r.verifyPressAnchor(focus)
 	previous := r.lastFocus
 	r.focus = nil
-	if focus != nil {
+	if !r.bindHistory(focus) {
+		if focus != nil {
+			focus.close()
+		}
+		return
+	}
+	r.verifyPressAnchor(focus)
+	if r.pressAnchorUntrusted && r.history.field == nil && !r.observesHandoff() {
+		r.rejectHistory("unverified_press")
+		if focus != nil {
+			focus.close()
+		}
+		return
+	}
+	if focus != nil && r.focus == nil {
 		for _, field := range r.fields {
 			if !field.invalidated && field.editor.same(focus) {
 				focus.close()
@@ -246,6 +261,16 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 		}
 		if err != nil {
 			r.diagnostic.block("read_failed", err)
+			if field == r.history.field {
+				if relayInvalidElement(err) {
+					r.retireHistory("invalid_element")
+					continue
+				}
+				if errors.Is(err, ErrSecureInput) || errors.Is(err, ErrPermissionDenied) || errors.Is(err, ErrProtectionUnknown) {
+					r.rejectHistory("protected")
+					continue
+				}
+			}
 			if field == r.focus {
 				r.noteGap()
 			}
@@ -308,6 +333,12 @@ func (r *relayTarget) observeFocus(ctx context.Context, focus relayEditor, relea
 				}
 			} else {
 				field.stableBaselineSamples = 0
+			}
+		}
+		if focused {
+			r.sampleHistory(field, input, released)
+			if r.history.ended || r.history.retired || r.history.changed {
+				continue
 			}
 		}
 		// An exact anchored marked span provides evidence even after focus
@@ -406,19 +437,8 @@ func (f *relayField) refreshOriginDraft(ctx context.Context) {
 }
 
 func (f *relayField) anchoredInsertion() string {
-	before, after := f.before, f.current
-	if before.unreadableValue || after.unreadableValue || after.composing ||
-		after.length != 0 || before.value == after.value || after.start <= before.start {
-		return ""
-	}
-	units := utf16.Encode([]rune(after.value))
-	if before.start < 0 || after.start > len(units) {
-		return ""
-	}
-	added := units[before.start:after.start]
-	text := string(utf16.Decode(added))
-	if strings.TrimSpace(text) == "" || !slices.Equal(added, utf16.Encode([]rune(text))) ||
-		!relayReplacementValueMatches(before, after, added) {
+	text, settled := relayDelta(f.before, f.current)
+	if !settled {
 		return ""
 	}
 	return text
@@ -523,6 +543,12 @@ const (
 )
 
 func (r *relayTarget) evidence() DictationEditorEvidence {
+	if result, only := r.historyReceipt(false); only {
+		if result.Observed {
+			return DictationEditorCommitted
+		}
+		return DictationEditorUnobserved
+	}
 	for _, field := range r.fields {
 		if field.commit != "" {
 			return DictationEditorCommitted
@@ -593,6 +619,9 @@ func (r *relayTarget) clearOldMark(destination *relayField) {
 }
 
 func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool) DictationRelayResult {
+	if result, only := r.historyReceipt(receiverStopped); only {
+		return result
+	}
 	result := DictationRelayResult{Text: fallback, Delivery: DeliveryBlockedBeforeSend, Diagnostic: r.diagnostic}
 	if receiverStopped && strings.TrimSpace(fallback) != "" {
 		if partial, ok := r.settleStoppedPartial(fallback, write, keep); ok {
@@ -739,8 +768,13 @@ func startDictationRelay(pid int32, capture func(int32) (relayEditor, bool), rel
 		target: relayTarget{clearStaleMark: options.ClearStaleMarkedText, recoverAcrossEditors: options.RecoverAcrossEditors}}
 	// Freeze the origin before the observation worker can see a different
 	// window. No later observation may fill in a missing press anchor.
-	if detailed && pid > 0 && !r.target.observesHandoff() {
-		r.target.pressAnchor = captureRelayPressAnchor(pid)
+	if detailed && !r.target.observesHandoff() {
+		if pid > 0 {
+			r.target.pressAnchor = captureRelayPressAnchor(pid)
+		}
+		if r.target.pressAnchor == nil {
+			r.target.rejectHistory("unverified_press")
+		}
 	}
 	go func() {
 		defer close(r.done)
@@ -750,6 +784,14 @@ func startDictationRelay(pid int32, capture func(int32) (relayEditor, bool), rel
 		var origin *relayField
 		var originChanges <-chan struct{}
 		var stopOriginWatch func()
+		var changes <-chan struct{}
+		var destroyed func() bool
+		watch := func(source any) {
+			if watcher, ok := source.(relayHistoryWatcher); ok {
+				changes, destroyed, stopOriginWatch = watcher.watchHistoryChanges()
+				r.target.diagnostic.ObserverRegistered = changes != nil
+			}
+		}
 		defer func() {
 			if stopOriginWatch != nil {
 				stopOriginWatch()
@@ -760,7 +802,11 @@ func startDictationRelay(pid int32, capture func(int32) (relayEditor, bool), rel
 		}
 		for ctx.Err() == nil {
 			up := released()
+			invalid := r.target.diagnostic.Invalidated
 			editor, safe := r.captureAt(pinned, !up && pinned != 0)
+			if editor == nil && invalid != r.target.diagnostic.Invalidated && ctx.Err() == nil {
+				editor, safe = r.captureAt(0, false)
+			}
 			if !up && (!safe || released()) && eligible != nil && ctx.Err() == nil {
 				eligible(false)
 			}
@@ -768,7 +814,15 @@ func startDictationRelay(pid int32, capture func(int32) (relayEditor, bool), rel
 				r.target.incomplete = true
 			}
 			up = up || released()
-			r.target.observe(ctx, editor, up)
+			r.observeSample(ctx, editor, up)
+			if !r.target.observesHandoff() && pinned != 0 && ctx.Err() == nil {
+				// Pin the first field before registration can delay capture.
+				if r.target.pressAnchor != nil {
+					watch(r.target.pressAnchor)
+				} else if !detailed {
+					watch(editor)
+				}
+			}
 			if options.RecoverAcrossEditors && pinned != 0 && !up && ctx.Err() == nil {
 				if field := r.target.focus; field != nil && field.known && field.anchorInput.known {
 					if watcher, ok := field.editor.(interface {
@@ -804,6 +858,12 @@ func startDictationRelay(pid int32, capture func(int32) (relayEditor, bool), rel
 					return
 				case <-tick.C:
 					break waitForTick
+				case <-changes:
+					r.target.diagnostic.ObserverWakes++
+					if destroyed != nil && destroyed() {
+						r.target.history.refresh = true
+					}
+					break waitForTick
 				case <-originChanges:
 					if !released() {
 						origin.refreshOriginDraft(ctx)
@@ -815,11 +875,35 @@ func startDictationRelay(pid int32, capture func(int32) (relayEditor, bool), rel
 	return r
 }
 
+// One immediate fresh query per sample. A repeated failure waits for the
+// next signal, never a loop of reads on a retired reference.
+func (r *DictationRelay) observeSample(ctx context.Context, editor relayEditor, up bool) {
+	invalid := r.target.diagnostic.Invalidated
+	r.target.observe(ctx, editor, up)
+	h := &r.target.history
+	if h.field != nil && h.field.invalidated && !h.ended && invalid != r.target.diagnostic.Invalidated && ctx.Err() == nil {
+		fresh, _ := r.captureAt(0, false)
+		r.target.observe(ctx, fresh, up)
+	}
+}
+
 func (r *DictationRelay) captureAt(pid int32, prepare bool) (relayEditor, bool) {
 	if !r.detailedCapture {
 		return r.capture(pid)
 	}
 	editor, safe := r.captureWithHandoff(pid, prepare, captureRelayEditorDetailed, frontmostProcessID)
+	if field, ok := editor.(interface{ captureEditingRoot() error }); ok && !r.target.observesHandoff() && r.target.pressAnchor != nil {
+		if err := field.captureEditingRoot(); err != nil {
+			editor.close()
+			r.target.diagnostic.block(relayCaptureBlock(err), err)
+			if relayInvalidElement(err) {
+				r.target.retireHistory("invalid_element")
+			} else {
+				r.target.rejectHistory("root_unverified")
+			}
+			return nil, false
+		}
+	}
 	if field, ok := editor.(interface{ enableHandoff() }); ok && r.target.observesHandoff() {
 		field.enableHandoff()
 	}
@@ -847,6 +931,9 @@ func (r *DictationRelay) captureWithHandoff(pid int32, prepare bool,
 		}
 	} else {
 		r.target.observationPID = 0
+	}
+	if editor == nil && relayInvalidElement(err) {
+		r.target.retireHistory("invalid_element")
 	}
 	var unavailable *relayFocusUnavailable
 	pendingPID := r.target.handoffPID
@@ -882,6 +969,9 @@ func (r *DictationRelay) captureWithHandoff(pid int32, prepare bool,
 			code = "renderer_prepare_failed"
 		}
 		r.target.diagnostic.block(code, err)
+	}
+	if !r.target.observesHandoff() && (code == "protected_input" || code == "permission" || code == "explicit_deny" || errors.Is(err, ErrProtectionUnknown)) {
+		r.target.rejectHistory("protected")
 	}
 	switch code {
 	case "protected_input", "explicit_deny", "target_changed", "permission":

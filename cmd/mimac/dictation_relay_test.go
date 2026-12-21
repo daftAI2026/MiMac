@@ -1,5 +1,5 @@
 // [INPUT] 外部输入法回执与备用定稿
-// [OUTPUT] 受剪贴板代次约束的单次交付
+// [OUTPUT] 受剪贴板代次约束的单次交付和只读历史更新
 // [POS] 宿主的输入法会话结算回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -552,5 +552,46 @@ func TestDictationRelayLostClipboardOnlyOffersManualCopy(t *testing.T) {
 	s.copyUninsertedDictation()
 	if copies != 1 {
 		t.Fatal("manual recovery lost")
+	}
+}
+
+type readOnlyHistoryRelay struct{ readyDictationRelay }
+
+func (r *readOnlyHistoryRelay) Settle(string, textoutput.DictationRelayDelivery) textoutput.DictationRelayResult {
+	return textoutput.DictationRelayResult{Observed: true, HistoryOnly: true, Text: "原框新增", Delivery: textoutput.DeliveryBlockedBeforeSend, Diagnostic: textoutput.RelayDiagnostic{Reanchored: true}}
+}
+
+func TestRelayHistoryOnlyUpdatesOriginalRow(t *testing.T) {
+	s := &shell{historyJobs: newHistoryJobQueue(), audioPost: func(f func()) { f() }}
+	s.preferencesState.value.KeepDictationText = true
+	s.preferencesState.value.CopyDictationToClipboard = true
+	copies := 0
+	s.clipboardWrite = func(string) error { copies++; return nil }
+	p := s.beginHistoryPress(xiaomiRouteSessionToken(t, 1))
+	p.released.Store(true)
+	p.saved = true
+	p.relay = &readOnlyHistoryRelay{}
+	s.relayPress = p
+	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+	testutil.NoError(t, err)
+	testutil.NoError(t, store.Save(dictationhistory.Record{ID: p.id, StartedAt: p.start, TranscriptState: dictationhistory.TranscriptUnobservedInputMethod, Outcome: dictationhistory.Outcome{Delivery: dictationhistory.DeliveryIMEUnobserved}}, nil))
+	before, err := store.Get(p.id)
+	testutil.NoError(t, err)
+	s.mergeHistoryRow(historyRow(before))
+	if s.historyRows[0].outcome.Delivery != dictationhistory.DeliveryIMEUnobserved {
+		t.Fatal("missing initial warning")
+	}
+	if outcome := s.settleRelayHistory(p, dictationFinal{}, true, false, true); outcome != relayHistoryObserved {
+		t.Fatal(outcome)
+	}
+	runHistoryJobForTest(t, s.historyJobs, store)
+	row, err := store.Get(p.id)
+	testutil.NoError(t, err)
+	s.mergeHistoryRow(historyRow(row))
+	if len(s.historyRows) != 1 || s.historyRows[0].ID != p.id || s.historyRows[0].Text != row.Transcript || s.historyRows[0].outcome.Delivery != "" || s.historyRows[0].revision == 0 {
+		t.Fatal("stale panel row")
+	}
+	if row.Transcript != "原框新增" || row.TranscriptState != dictationhistory.TranscriptAvailable || row.TranscriptSource != dictationhistory.TranscriptSourceObservedEditor || row.Outcome.Delivery != "" || historyRow(row).outcome.Delivery != "" || copies != 0 || s.uninsertedDictation != "" || historyJobCountForTest(s.historyJobs) != 0 {
+		t.Fatalf("state=%s source=%s delivery=%s copies=%d menu=%t", row.TranscriptState, row.TranscriptSource, row.Outcome.Delivery, copies, s.uninsertedDictation != "")
 	}
 }

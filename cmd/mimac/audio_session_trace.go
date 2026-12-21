@@ -1,4 +1,4 @@
-// [INPUT] Session tokens, stage outcomes, delivery receipts and audio counters.
+// [INPUT] Session tokens, stage outcomes, relay observation codes and audio counters.
 // [OUTPUT] Fixed-schema edge, microphone and completion diagnostics without device names or content.
 // [POS] Host audio-session tracing, including lease and worker failures.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -114,6 +114,9 @@ func traceDictationRelayDelivery(token bridge.SessionToken, outcome relayDeliver
 			line += " last_block=" + d.LastBlock
 		}
 		line += fmt.Sprintf(" ax_invalidated=%d ax_reanchored=%d", d.Invalidated, boolNumber(d.Reanchored))
+		reason, reject := d.ObservationCodes()
+		line += fmt.Sprintf(" observer_registered=%d observer_wakes=%d reanchor_reason=%s reanchor_reject=%s rescued_before_clear=%d",
+			boolNumber(d.ObserverRegistered), d.ObserverWakes, reason, reject, boolNumber(d.RescuedBeforeClear))
 		if suffix != "" {
 			line += " suffix=" + string(suffix)
 		}

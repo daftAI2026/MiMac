@@ -1,4 +1,4 @@
-// [INPUT] A captured voice press, its final text and its matching audio receipt.
+// [INPUT] A captured voice press, editor observation or final text and the matching audio receipt.
 // [OUTPUT] One history record with independently settled outcomes whose tool_name preserves the concrete provider or model used at press start. Late fallback updates the original token and stores the actual recognizer separately.
 // [POS] Dictation history capture and workspace actions. Update CLAUDE.md with this contract.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -386,6 +386,9 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 		r.TranscriptState = dictationhistory.TranscriptUnobservedInputMethod
 	}
 	r.Outcome = press.pendingOutcome
+	if r.TranscriptSource == dictationhistory.TranscriptSourceObservedEditor && r.Outcome.Delivery == dictationhistory.DeliveryIMEUnobserved {
+		r.Outcome.Delivery = ""
+	}
 	press.pendingOutcome = dictationhistory.Outcome{}
 	press.pendingFinal = dictationFinal{}
 	var wav *dictationhistory.WAV
@@ -615,14 +618,15 @@ func (s *shell) updateHistoryTranscript(p *historyPress, final dictationFinal) {
 	if p == nil || !p.text || !s.preferencesState.value.KeepDictationText || s.historyTextEpoch != p.textEpoch {
 		return
 	}
+	id := p.id
 	s.queueHistory(func(store *dictationhistory.Store, err error) {
 		if err == nil {
-			err = store.UpdateTranscriptWithPlugin(p.id, final.text, final.source, final.recognizer, final.pluginID)
+			err = store.UpdateTranscriptWithPlugin(id, final.text, final.source, final.recognizer, final.pluginID)
 			if errors.Is(err, dictationhistory.ErrTranscriptConflict) {
 				return
 			}
 		}
-		s.historyMutationFinished(store, p.id, false, err)
+		s.historyMutationFinished(store, id, false, err)
 	})
 }
 

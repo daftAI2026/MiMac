@@ -1,3 +1,7 @@
+// [INPUT] 合成字段、按次身份与焦点事件
+// [OUTPUT] 原框观察、写入隔离与负控断言
+// [POS] 输入法中转观察回归测试。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -94,9 +98,9 @@ func TestRelayKeepsCommitFromDestroyedField(t *testing.T) {
 
 type rebuiltRelayEditor struct {
 	replaceableRelayEditor
-	pid          int32
-	window, keys uint32
-	processStart float64
+	pid                          int32
+	window, keys, pointers, root uint32
+	processStart                 float64
 }
 
 func (e *rebuiltRelayEditor) processID() int32            { return e.pid }
@@ -114,7 +118,7 @@ func (e *rebuiltRelayEditor) sameProcess(other relayEditor) bool {
 func (e *rebuiltRelayEditor) sameWindow(other relayEditor) bool {
 	return e.sameProcess(other) && other.(*rebuiltRelayEditor).window == e.window
 }
-func (e *rebuiltRelayEditor) inputCounters() (uint32, uint32) { return e.keys, 0 }
+func (e *rebuiltRelayEditor) inputCounters() (uint32, uint32) { return e.keys, e.pointers }
 
 type rebuiltRelayPressAnchor struct {
 	pid          int32
@@ -254,5 +258,195 @@ func TestRelayRebuildAnchorsOnlyNewObservedText(t *testing.T) {
 				t.Fatal("uncertain origin allowed fallback")
 			}
 		})
+	}
+}
+
+func (e *rebuiltRelayEditor) leafGone() bool { return e.invalid }
+
+func (e *rebuiltRelayEditor) sameEditingRoot(other relayEditor) bool {
+	next, ok := other.(*rebuiltRelayEditor)
+	return e == other || ok && e.root != 0 && e.root == next.root && e.sameWindow(next)
+}
+
+func TestRelayHistoryOriginalSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"replace", true}, {"rebuild", true}, {"clear", true}, {"leave", true}, {"latest", true},
+		{"root", false}, {"live sibling", false}, {"window", false}, {"launch", false}, {"pid", false},
+		{"key", false}, {"click", false}, {"prefix", false}, {"suffix", false}, {"marked", false},
+		{"password", false}, {"permission", false}, {"unknown", false}, {"empty", false}, {"late", false},
+		{"conflict then clear", false}, {"key after", false}, {"marked after", false}, {"caret", false},
+		{"split old", false}, {"split new", false}, {"missing selection", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			anchor := newRebuiltRelayAnchor(41, 1)
+			r := relayTarget{pressAnchor: anchor, observationPID: 41}
+			old := &rebuiltRelayEditor{pid: 41, window: 1, root: 7}
+			old.doc = relayDocument{value: "😀旧文🌕", start: 2, length: 2}
+			if tc.name == "split old" {
+				old.doc.length = 3
+			}
+			old.beforePaste = func() { t.Fatal("clipboard borrowed") }
+			ctx := t.Context()
+			r.observe(ctx, old, tc.name == "late")
+			e := old
+			switch tc.name {
+			case "rebuild", "root", "live sibling", "window", "launch", "pid", "permission", "password", "unknown":
+				e = &rebuiltRelayEditor{pid: 41, window: 1, root: 7}
+				e.beforePaste = old.beforePaste
+				if tc.name != "live sibling" {
+					old.invalid = true
+					old.readErr = &axCallError{code: -25202, cause: ErrInvalidTarget}
+					r.observe(ctx, old, true)
+				}
+			}
+			e.doc = relayDocument{value: "😀本😀轮🌕", start: 6}
+			switch tc.name {
+			case "root":
+				e.root++
+			case "window":
+				e.window++
+			case "launch":
+				e.processStart = 2
+			case "pid":
+				e.pid++
+			case "password":
+				e.readErr = ErrSecureInput
+			case "permission":
+				e.readErr = ErrPermissionDenied
+			case "unknown":
+				e.readErr = ErrProtectionUnknown
+			case "key":
+				e.keys++
+			case "click":
+				e.pointers++
+			case "prefix":
+				e.doc.value = "🌕本😀轮🌕"
+			case "suffix":
+				e.doc.value = "😀本😀轮😀"
+			case "marked":
+				e.doc.composing = true
+			case "empty":
+				e.doc = relayDocument{}
+			case "caret":
+				e.doc.start--
+			case "split new":
+				e.doc.start = 4
+			case "missing selection":
+				e.doc.unreadableSelection = true
+			}
+			r.observe(ctx, e, true)
+			want := "本😀轮"
+			switch tc.name {
+			case "leave":
+				r.observe(ctx, &rebuiltRelayEditor{pid: 41, window: 1, root: 8}, true)
+			case "clear", "latest", "conflict then clear", "key after", "marked after":
+				switch tc.name {
+				case "latest":
+					e.doc.value = "😀本😀轮。🌕"
+					e.doc.start++
+					want += "。"
+				case "conflict then clear":
+					e.doc.value = "错本😀轮🌕"
+				case "key after":
+					e.keys++
+				case "marked after":
+					e.doc.composing = true
+				}
+				r.observe(ctx, e, true)
+				e.doc = relayDocument{}
+				r.observe(ctx, e, true)
+			}
+			got := r.settle("", true, true, false)
+			if got.Observed != tc.want || tc.want && got.Text != want || !tc.want && got.Text != "" || got.Delivery != DeliveryBlockedBeforeSend || got.Delivered || got.ClipboardHandled {
+				t.Fatalf("history receipt %+v", got)
+			}
+			if tc.name == "clear" && !got.Diagnostic.RescuedBeforeClear {
+				t.Fatal("missing clear receipt")
+			}
+			if tc.name == "rebuild" && (!got.Diagnostic.Reanchored || old.reads != 2 || got.Diagnostic.Invalidated != 1) {
+				t.Fatal("invalid leaf not retired once")
+			}
+			if tc.want || e != old {
+				got = r.settle("备用", true, true, true)
+				if got.Delivered || got.ClipboardHandled || old.writes+old.removals+e.writes+e.removals != 0 {
+					t.Fatal("history authorized delivery")
+				}
+			}
+		})
+	}
+}
+
+func TestRelayHistoryImmediatelyRefetchesInvalidLeaf(t *testing.T) {
+	ctx := t.Context()
+	old := &rebuiltRelayEditor{pid: 41, window: 1, root: 7}
+	fresh := &rebuiltRelayEditor{pid: 41, window: 1, root: 7}
+	fresh.doc = relayDocument{value: "已提交", start: 3}
+	r := DictationRelay{target: relayTarget{pressAnchor: newRebuiltRelayAnchor(41, 1), observationPID: 41}}
+	defer r.Close()
+	r.observeSample(ctx, old, false)
+	old.readErr = &axCallError{code: -25202, cause: ErrInvalidTarget}
+	old.invalid = true
+	captures := 0
+	r.capture = func(pid int32) (relayEditor, bool) { captures++; return fresh, true }
+	r.observeSample(ctx, old, true)
+	result := r.Settle("备用", DictationRelayDelivery{ReceiverStopped: true, KeepClipboard: true})
+	if captures != 1 || old.reads != 2 || fresh.reads != 1 || result.Text != "已提交" || !result.HistoryOnly || !result.Observed || result.Delivered || result.ClipboardHandled || result.Diagnostic.ReanchorReason != "invalid_element" || fresh.writes != 0 {
+		t.Fatalf("captures=%d old=%d new=%d receipt=%+v", captures, old.reads, fresh.reads, result)
+	}
+}
+
+func TestRelayHistoryDiagnosticsRejectPayload(t *testing.T) {
+	d := RelayDiagnostic{ReanchorReason: "private value", ReanchorReject: "\nforged=true"}
+	if reason, reject := d.ObservationCodes(); reason != "none" || reject != "none" {
+		t.Fatal("unexpected payload in metrics")
+	}
+}
+
+func TestRelayHistoryDestructionRequiresGoneLeaf(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		r := relayTarget{pressAnchor: newRebuiltRelayAnchor(41, 1), observationPID: 41}
+		old := &rebuiltRelayEditor{pid: 41, window: 1, root: 7}
+		r.observe(t.Context(), old, false)
+		r.history.refresh = true
+		old.invalid = gone
+		next := &rebuiltRelayEditor{pid: 41, window: 1, root: 7}
+		next.doc = relayDocument{value: "落字", start: 2}
+		r.observe(t.Context(), next, true)
+		got := r.settle("备用", true, true, true)
+		if got.Observed != gone || gone && (got.Text != "落字" || got.Diagnostic.ReanchorReason != "destroyed") || old.reads != 1 || got.Delivered || next.writes != 0 {
+			t.Fatalf("gone=%v result=%+v", gone, got)
+		}
+	}
+}
+
+func TestRelayHistoryWithdrawalCannotAuthorizeFallback(t *testing.T) {
+	r := relayTarget{pressAnchor: newRebuiltRelayAnchor(41, 1), observationPID: 41}
+	e := &rebuiltRelayEditor{pid: 41, window: 1, root: 7}
+	for i, doc := range []relayDocument{{}, {value: "候选", start: 2}, {composing: true, marked: "修改", length: 2}, {}} {
+		e.doc = doc
+		r.observe(t.Context(), e, i > 0)
+	}
+	got := r.settle("备用", true, true, true)
+	if got.Observed || got.Delivered || e.writes != 0 || r.evidence() != DictationEditorUnobserved {
+		t.Fatalf("withdrawal triggered recovery: %+v", got)
+	}
+}
+
+func TestRelayHistoryValuePrecedesSelection(t *testing.T) {
+	r := relayTarget{pressAnchor: newRebuiltRelayAnchor(41, 1), observationPID: 41}
+	e := &rebuiltRelayEditor{pid: 41, window: 1, root: 7}
+	r.observe(t.Context(), e, false)
+	e.doc.value = "整句"
+	r.observe(t.Context(), e, true)
+	if got := r.settle("备用", true, true, true); got.Observed || got.Delivered || e.writes != 0 {
+		t.Fatal("accepted a pending caret")
+	}
+	e.doc.start = 2
+	r.observe(t.Context(), e, true)
+	if got := r.settle("", true, true, false); !got.Observed || got.Text != "整句" || !got.HistoryOnly {
+		t.Fatalf("lost selection wake: %+v", got)
 	}
 }

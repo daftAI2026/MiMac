@@ -1,4 +1,4 @@
-// [INPUT] Delivery status and target evidence.
+// [INPUT] Delivery status, target evidence and read-only relay observation counters.
 // [OUTPUT] Sanitized fixed diagnostic fields.
 // [POS] Text delivery receipts.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -223,13 +223,30 @@ func DeliveryRejectionCodes(err error) (stage, role, reason string) {
 // RelayDiagnostic contains only fixed codes, session-local ordinals and a
 // length in UTF-16. No editor identity or user text leaves the adapter.
 type RelayDiagnostic struct {
-	FirstBlock, LastBlock, AXBlock string
-	Invalidated                    int
-	Reanchored                     bool
-	AXCode                         int32
-	Process, Window, Field         int
-	DraftPhase                     string
-	DraftUTF16                     int
+	FirstBlock, LastBlock, AXBlock         string
+	Invalidated                            int
+	Reanchored                             bool
+	ObserverRegistered, RescuedBeforeClear bool
+	ObserverWakes                          int
+	ReanchorReason, ReanchorReject         string
+	AXCode                                 int32
+	Process, Window, Field                 int
+	DraftPhase                             string
+	DraftUTF16                             int
+}
+
+// ObservationCodes limits metrics to known events even for synthetic receipts.
+func (d RelayDiagnostic) ObservationCodes() (reason, reject string) {
+	reason, reject = "none", "none"
+	switch d.ReanchorReason {
+	case "invalid_element", "destroyed", "stable_baseline":
+		reason = d.ReanchorReason
+	}
+	switch d.ReanchorReject {
+	case "protected", "input_changed", "window_changed", "target_changed", "root_changed", "live_sibling", "root_unverified", "invalid_baseline", "unreadable", "edit_conflict", "unverified_press":
+		reject = d.ReanchorReject
+	}
+	return reason, reject
 }
 
 type axCallError struct {
