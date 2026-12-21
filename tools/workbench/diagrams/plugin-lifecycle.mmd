@@ -27,6 +27,9 @@ flowchart LR
 
     host --> window["唯一 MiMac 主窗口\n900×660 内容；原生工具栏下 900×680"]
     window --> navigation["侧栏：听写记录 / 按键映射 / 插件 / 通用"]
+    about -->|第三方开源项目与许可| notices["随包索引与离线运行库清单"]
+    notices -->|展开| localText["后台读取原文，当前弹窗接收结果"]
+    localText -->|关闭并清空状态| about
     navigation -->|点击底部品牌行| about["[M] MiMac：同窗右栏关于；共用返回与前进历史"]
     shortcut["⌘, 或托盘「设置…」"] --> general["聚焦主窗口并进入通用"]
     window --> pluginPage["插件页：顶部直接显示分类筛选；本机识别行内提供模型目录入口"]

@@ -170,6 +170,7 @@ func (s *shell) showWorkspace() {
 		s.closePreferencesForm()
 		s.clearOpenAISpeechDraft()
 		s.settingsModalID = ""
+		s.licenses = nil
 		s.battery.cancelRead()
 		s.clearReadyIndicator()
 		if s.navigation != nil {

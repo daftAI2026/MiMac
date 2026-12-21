@@ -1,0 +1,186 @@
+[
+  {
+    "id": "mygo",
+    "name": "MyGo",
+    "version": "v0.9.1-0.20261119135838-5235e9d21364",
+    "group": "开源软件",
+    "source": "https://github.com/daftAI2026/mygo/tree/5235e9d21364befae764cc082eded86213a2a7f5",
+    "file": "mygo.txt"
+  },
+  {
+    "id": "mygo-shader",
+    "name": "MyGo 着色器",
+    "version": "v0.9.1-0.20261119135838-5235e9d21364",
+    "group": "开源软件",
+    "source": "https://github.com/daftAI2026/mygo/tree/5235e9d21364befae764cc082eded86213a2a7f5/internal/shader",
+    "file": "mygo-shader.txt"
+  },
+  {
+    "id": "purego",
+    "name": "purego",
+    "version": "v0.11.1",
+    "group": "开源软件",
+    "source": "https://github.com/ebitengine/purego/tree/v0.11.1",
+    "file": "purego.txt"
+  },
+  {
+    "id": "go-runtime",
+    "name": "Go 标准库与运行时",
+    "version": "1.27.3",
+    "group": "开源软件",
+    "source": "https://go.googlesource.com/go/+/refs/tags/go1.27.3",
+    "file": "go-runtime.txt"
+  },
+  {
+    "id": "go-x-image",
+    "name": "golang.org/x/image",
+    "version": "v0.46.0",
+    "group": "开源软件",
+    "source": "https://go.googlesource.com/image/+/refs/tags/v0.46.0",
+    "file": "go-x-image.txt"
+  },
+  {
+    "id": "go-x-net",
+    "name": "golang.org/x/net",
+    "version": "v0.59.0",
+    "group": "开源软件",
+    "source": "https://go.googlesource.com/net/+/refs/tags/v0.59.0",
+    "file": "go-x-net.txt"
+  },
+  {
+    "id": "go-x-text",
+    "name": "golang.org/x/text",
+    "version": "v0.43.0",
+    "group": "开源软件",
+    "source": "https://go.googlesource.com/text/+/refs/tags/v0.43.0",
+    "file": "go-x-text.txt"
+  },
+  {
+    "id": "typesetting",
+    "name": "go-text/typesetting",
+    "version": "v0.3.5",
+    "group": "开源软件",
+    "source": "https://github.com/go-text/typesetting/tree/v0.3.5",
+    "file": "typesetting.txt"
+  },
+  {
+    "id": "go-plist",
+    "name": "howett.net/plist",
+    "version": "v1.0.1",
+    "group": "开源软件",
+    "source": "https://github.com/DHowett/go-plist/tree/v1.0.1",
+    "file": "go-plist.txt"
+  },
+  {
+    "id": "dotscope",
+    "name": "Hex 点阵材质与动态模型",
+    "version": "v3.4.0",
+    "group": "开源软件",
+    "source": "https://github.com/anomalyco/hex/tree/8766d096eb3c98a5b1a54cb966a6daa717bc839d",
+    "file": "LICENSE.txt"
+  },
+  {
+    "id": "go-vendor-crypto",
+    "name": "Go 内置 golang.org/x/crypto",
+    "version": "v0.52.1-0.20260526024921-9beb694f9766",
+    "group": "开源软件",
+    "source": "https://go.googlesource.com/go/+/refs/tags/go1.27.3/src/vendor/golang.org/x/crypto",
+    "file": "go-vendor-crypto.txt"
+  },
+  {
+    "id": "go-vendor-net",
+    "name": "Go 内置 golang.org/x/net",
+    "version": "v0.55.1-0.20260731170536-c1d18010be90",
+    "group": "开源软件",
+    "source": "https://go.googlesource.com/go/+/refs/tags/go1.27.3/src/vendor/golang.org/x/net",
+    "file": "go-vendor-net.txt"
+  },
+  {
+    "id": "go-vendor-sys",
+    "name": "Go 内置 golang.org/x/sys（amd64）",
+    "version": "v0.45.0",
+    "group": "开源软件",
+    "source": "https://go.googlesource.com/go/+/refs/tags/go1.27.3/src/vendor/golang.org/x/sys",
+    "file": "go-vendor-sys.txt"
+  },
+  {
+    "id": "go-vendor-text",
+    "name": "Go 内置 golang.org/x/text",
+    "version": "v0.37.0",
+    "group": "开源软件",
+    "source": "https://go.googlesource.com/go/+/refs/tags/go1.27.3/src/vendor/golang.org/x/text",
+    "file": "go-vendor-text.txt"
+  },
+  {
+    "id": "rust-runtime",
+    "name": "Rust 标准库",
+    "version": "1.100.1",
+    "group": "开源软件",
+    "source": "https://github.com/rust-lang/rust/tree/1.100.1/library",
+    "file": "rust-runtime.txt"
+  },
+  {
+    "id": "rust-copyright",
+    "name": "Rust 标准库版权与例外",
+    "version": "1.100.1",
+    "group": "开源软件",
+    "source": "rustc 1.100.1/share/doc/rust/COPYRIGHT-library.html",
+    "file": "rust-COPYRIGHT-library.html"
+  },
+  {
+    "id": "mygo-search",
+    "name": "MingCute 搜索图标",
+    "version": "5235e9d2",
+    "group": "图标与商标",
+    "source": "https://github.com/daftAI2026/mygo/tree/5235e9d21364befae764cc082eded86213a2a7f5/ui/combobox.go",
+    "file": "mygo-search.txt"
+  },
+  {
+    "id": "social",
+    "name": "社交图标",
+    "version": "4d29a35c / 2b75f3ad",
+    "group": "图标与商标",
+    "source": "Simple Icons / Phosphor Icons",
+    "file": "NOTICE.md"
+  },
+  {
+    "id": "providers",
+    "name": "供应商与设备图标",
+    "version": "2026-11-02 / v16.35.0",
+    "group": "图标与商标",
+    "source": "Magpie icon collection / Simple Icons",
+    "file": "providers-icons-NOTICE.md"
+  },
+  {
+    "id": "hex-icon",
+    "name": "Hex 图标",
+    "version": "8766d096",
+    "group": "图标与商标",
+    "source": "https://github.com/anomalyco/hex/tree/8766d096eb3c98a5b1a54cb966a6daa717bc839d",
+    "file": "hex-icon-NOTICE.md"
+  },
+  {
+    "id": "wetype-icon",
+    "name": "微信输入法图标",
+    "version": "3.0.0 (670)",
+    "group": "图标与商标",
+    "source": "WeType.app/Contents/Resources/AppIcon.icns",
+    "file": "wetype-icon-NOTICE.md"
+  },
+  {
+    "id": "typeless-icon",
+    "name": "Typeless 图标",
+    "version": "2.8.3",
+    "group": "图标与商标",
+    "source": "Typeless.app/Contents/Resources/icon.icns",
+    "file": "typeless-icon-NOTICE.md"
+  },
+  {
+    "id": "doubao-icon",
+    "name": "豆包输入法图标",
+    "version": "1.1.0 (1)",
+    "group": "图标与商标",
+    "source": "DoubaoIme.app/Contents/Resources/AppIcon.icns",
+    "file": "doubao-icon-NOTICE.md"
+  }
+]

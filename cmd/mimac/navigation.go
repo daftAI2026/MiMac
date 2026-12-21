@@ -77,6 +77,7 @@ func (h *pageHistoryStack) move(delta int) bool {
 func (s *shell) navigationChanged() {
 	if s.settingsModalID != "" {
 		s.settingsModalID = ""
+		s.licenses = nil
 	}
 	if s.page != pagePlugins {
 		s.clearOpenAISpeechDraft()

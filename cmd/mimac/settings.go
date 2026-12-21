@@ -53,6 +53,7 @@ type settingsState struct {
 	voiceToolIcons                 map[string]*voiceToolIcon
 	aboutError                     string
 	settingsModalID                string
+	licenses                       *licenseModal
 	keyboardModal                  keyboardSettingsModalSnapshot
 	offlineFilesExpanded           bool
 	deviceConnectionModalProfileID string

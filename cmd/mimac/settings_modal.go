@@ -17,6 +17,7 @@ const deviceConnectionModalID = "device-connection"
 const keyboardSettingsModalID = "keyboard-settings"
 
 type settingsModalView struct {
+	scroll     *ui.ScrollState
 	title      string
 	artwork    string
 	fallback   string
@@ -61,7 +62,7 @@ func (s *shell) settingsModal(c *ui.Context, a appearance, view settingsModalVie
 					s.settingsExternalLinkButton(c, a, "settings-modal-website", "官网", view.websiteURL)
 				}
 			})
-			ui.Scroll(c).Key("settings-modal-scroll").FillWidth().Grow(1).MinHeight(0).Children(func() {
+			ui.Scroll(c).Key("settings-modal-scroll").TrackScroll(view.scroll).FillWidth().Grow(1).MinHeight(0).Children(func() {
 				ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(view.body)
 			})
 			footer := settingsModalFooter{}
@@ -72,7 +73,7 @@ func (s *shell) settingsModal(c *ui.Context, a appearance, view settingsModalVie
 				footer.primaryLabel = "关闭"
 				footer.primary = dismiss
 			}
-			if s.toolError != "" {
+			if s.settingsModalID != licensesModalID && s.toolError != "" {
 				ui.Text(c, s.toolError).FillWidth().MinWidth(0).FontSize(a.fonts.caption).
 					TextColor(a.theme.Danger).Role(ui.RoleStatus)
 			}
@@ -172,6 +173,11 @@ func (s *shell) openSettingsModal(id string) {
 	}
 	s.closePreferencesForm()
 	s.offlineFilesExpanded = false
+	s.licenses = nil
+	if id == licensesModalID {
+		resources, _ := mygo.App.Path(mygo.PathResources)
+		s.licenses = newLicenseModal(resources)
+	}
 	s.settingsModalID = id
 	if s.window != nil {
 		s.window.Invalidate()
@@ -206,6 +212,7 @@ func (s *shell) closeSettingsModal() {
 		s.keyboardModal = keyboardSettingsModalSnapshot{sequence: s.keyboardModal.sequence + 1}
 		s.invalidateOnboardingWindow()
 	}
+	s.licenses = nil
 	s.settingsModalID = ""
 	s.deviceConnectionModalProfileID = ""
 	if strings.HasPrefix(modalID, "cloud/") {
@@ -286,6 +293,14 @@ func (s *shell) renderSettingsModal(c *ui.Context, a appearance) {
 
 func (s *shell) settingsModalContent(c *ui.Context, a appearance, id string) settingsModalView {
 	switch {
+	case id == licensesModalID:
+		if s.licenses == nil {
+			return settingsModalView{}
+		}
+		return settingsModalView{
+			title: licensesTitle, fallback: "doc.text", scroll: &s.licenses.scroll,
+			body: func() { s.licenseDetails(c, a) },
+		}
 	case id == deviceConnectionModalID:
 		profileID := s.deviceConnectionModalProfileID
 		artwork := ""

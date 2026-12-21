@@ -16,11 +16,29 @@
   },
   "icon": "Assets/Brand/app-icon.png",
   "resources": [
-    "Assets/Social/NOTICE.md",
+    "Assets/Licenses/third-party-notices.json",
+    "Assets/Licenses/mygo.txt",
+    "Assets/Licenses/mygo-shader.txt",
+    "Assets/Licenses/purego.txt",
+    "Assets/Licenses/go-x-image.txt",
+    "Assets/Licenses/go-x-net.txt",
+    "Assets/Licenses/go-x-text.txt",
+    "Assets/Licenses/typesetting.txt",
     "Assets/Licenses/go-plist.txt",
     "internal/platform/dotscope/LICENSE.txt",
+    "Assets/Licenses/go-runtime.txt",
+    "Assets/Licenses/go-vendor-crypto.txt",
+    "Assets/Licenses/go-vendor-net.txt",
+    "Assets/Licenses/go-vendor-sys.txt",
+    "Assets/Licenses/go-vendor-text.txt",
+    "Assets/Licenses/rust-runtime.txt",
+    "Assets/Licenses/rust-COPYRIGHT-library.html",
+    "Assets/Licenses/mygo-search.txt",
+    "Assets/Social/NOTICE.md",
+    "Assets/Providers/providers-icons-NOTICE.md",
     "internal/adapters/hex/assets/hex-icon-NOTICE.md",
     "internal/adapters/wetype/assets/wetype-icon-NOTICE.md",
-    "internal/adapters/typeless/assets/typeless-icon-NOTICE.md"
+    "internal/adapters/typeless/assets/typeless-icon-NOTICE.md",
+    "internal/adapters/doubao/assets/doubao-icon-NOTICE.md"
   ]
 }

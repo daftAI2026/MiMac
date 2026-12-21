@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from test_license_bundle import ROOT, stage_notices, stage_offline_notices
 from release_version import apply_release_identity, apply_versions, bundle_version
 from verify_app_bundle import OFFLINE_ASR_LIBRARIES, OFFLINE_ASR_WORKERS, REQUIRED, REQUIRED_EXPORTS, SIRI, SYSMIC
 from verify_release import SIRI_ABI_HOST_GATE, verify_build_info, verify_release, verify_source, verify_upgrade_identity, verify_versions
@@ -131,7 +132,8 @@ def make_bundle(root: Path, include_siri: bool, arch: str = "arm64", *,
         worker.chmod(0o755)
     for name in OFFLINE_ASR_LIBRARIES:
         (offline / "lib" / name).write_bytes(("fixture " + name).encode())
-    (offline / "licenses/NOTICE").write_bytes(b"dependency notices")
+    stage_notices(resources)
+    stage_offline_notices(offline, arch)
     if include_siri:
         (resources / SIRI).write_bytes(b"fixture Siri bridge")
     installer = resources / "MiMacAudio.pkg"
@@ -203,9 +205,9 @@ def verify_fixture(bundle: Path, arch: str, profile: str, host: dict | None = No
          patch("verify_release.subprocess.check_output", side_effect=fake_check_output), \
          patch("verify_release.subprocess.run", side_effect=fake_run):
         if release_identity is None:
-            return verify_release(bundle, arch, Path(bundle.parent), REVISION, RELEASE_DATE, BUILD_NUMBER, profile)
+            return verify_release(bundle, arch, ROOT, REVISION, RELEASE_DATE, BUILD_NUMBER, profile)
         version = bundle_version(release_identity)
-        return verify_release(bundle, arch, Path(bundle.parent), REVISION, version, version, profile,
+        return verify_release(bundle, arch, ROOT, REVISION, version, version, profile,
                               release_identity=release_identity)
 
 
@@ -248,6 +250,7 @@ class VerifyReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             bundle = make_bundle(Path(directory), False)
             receipt = verify_fixture(bundle, "arm64", "core-only")
+            self.assertIn("Resources/third-party-notices.json", receipt["sha256"])
             workers = receipt["offline_asr"]["workers"]
             self.assertEqual(set(workers), set(OFFLINE_ASR_WORKERS))
             for worker in workers:

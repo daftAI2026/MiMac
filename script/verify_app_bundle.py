@@ -8,6 +8,7 @@ from pathlib import Path
 import plistlib
 import subprocess
 
+import build_offline_asr as asr
 from package_audio_component import verify_product_package
 
 
@@ -57,6 +58,80 @@ OFFLINE_ASR_WORKERS = ("speech", "mimac-offline-asr-worker")
 OFFLINE_ASR_LIBRARIES = ("libsherpa-onnx-c-api.dylib", "libonnxruntime.dylib")
 
 
+NOTICE_INDEX = "third-party-notices.json"
+SOURCE_ROOT = Path(__file__).resolve().parents[1]
+
+
+def notice_hash(path, root):
+    if (path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root.resolve())):
+        raise ValueError(f"missing or invalid notice {path}")
+    data = path.read_bytes()
+    if not data.decode("utf-8").strip():
+        raise ValueError(f"empty notice {path}")
+    return hashlib.sha256(data).hexdigest()
+
+
+def verify_notices(resources, paths=None, *, source_root=SOURCE_ROOT):
+    if paths is None:
+        paths = asr.read_json(source_root / "mygo.json")["resources"]
+    # MyGo flattens explicit resources, including files outside Assets/Licenses.
+    sources = {Path(item).name: source_root / item for item in paths}
+    if len({name.casefold() for name in sources}) != len(paths):
+        raise ValueError("duplicate resource basename")
+    if sources.pop(NOTICE_INDEX, None) != source_root / "Assets/Licenses" / NOTICE_INDEX:
+        raise ValueError("missing notice index in mygo.json")
+    hashes = {}
+
+    def compare(name, source):
+        digest = notice_hash(resources / name, resources)
+        if digest != notice_hash(source, source_root):
+            raise ValueError(f"notice hash mismatch: {name}")
+        hashes["Resources/" + name] = digest
+
+    index = source_root / "Assets/Licenses" / NOTICE_INDEX
+    compare(NOTICE_INDEX, index)
+    entries = json.loads(index.read_text(encoding="utf-8"))
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("empty or invalid notice index")
+    ids = set()
+    go_hashes = set()
+    for item in entries:
+        if (not isinstance(item, dict) or set(item) != {"id", "name", "version", "group", "source", "file"}
+                or not all(isinstance(v, str) and v.strip() for v in item.values())
+                or item["group"] not in ("开源软件", "图标与商标")
+                or item["id"] in ids or item["file"] not in sources):
+            raise ValueError(f"invalid or duplicate notice entry: {item}")
+        ids.add(item["id"])
+        name = item["file"]
+        compare(name, sources.pop(name))
+        if item["id"] == "go-runtime" or item["id"].startswith(("go-x-", "go-vendor-")):
+            go_hashes.add(hashes["Resources/" + name])
+    if "go-runtime" not in ids or len(go_hashes) != 1:
+        raise ValueError("merged Go notices must share the same copyright and license text")
+    if sources:
+        raise ValueError(f"unindexed notices: {sorted(sources)}")
+    return hashes
+
+
+def verify_offline_notices(root, arch):
+    path = root / "manifest.json"
+    notice_hash(path, root)
+    manifest = asr.read_json(path)
+    expected = asr.license_index()
+    files = manifest.get("files")
+    names = {item["file"] for item in expected}
+    if (manifest.get("licenses") != expected or not isinstance(files, dict)
+            or {name for name in files if name.startswith("licenses/")} != names
+            or {str(p.relative_to(root)) for p in (root / "licenses").rglob("*") if p.is_file()} != names):
+        raise ValueError("incomplete or unexpected offline ASR licenses")
+    if (manifest.get("architecture") != arch or manifest.get("onnxruntime_version") != asr.ONNXRUNTIME_VERSION
+            or manifest.get("source_revisions") != {key: pin[1] for key, pin in asr.PINS.items()}):
+        raise ValueError("offline ASR license source mismatch")
+    for name in names:
+        if notice_hash(root / name, root) != files[name]:
+            raise ValueError(f"offline ASR license hash mismatch: {name}")
+
+
 def verify_offline_asr(resources, arch, required=False):
     root = resources / "OfflineASR"
     if not root.exists() and not required:
@@ -65,14 +140,12 @@ def verify_offline_asr(resources, arch, required=False):
         raise ValueError("missing or invalid offline ASR runtime directory")
     workers = [root / name for name in OFFLINE_ASR_WORKERS]
     libraries = sorted((root / "lib").glob("*.dylib"))
-    licenses = sorted(file for file in (root / "licenses").rglob("*") if file.is_file())
     for name in OFFLINE_ASR_LIBRARIES:
         if root / "lib" / name not in libraries:
             raise ValueError(f"missing offline ASR library {name}")
-    if not licenses:
-        raise ValueError("missing offline ASR licenses")
+    verify_offline_notices(root, arch)
     root_path = root.resolve()
-    for file in workers + libraries + licenses:
+    for file in workers + libraries:
         if not file.is_file() or not file.resolve().is_relative_to(root_path) or file.stat().st_size == 0:
             raise ValueError(f"missing or invalid offline ASR resource {file.name}")
     for worker in workers:
@@ -124,7 +197,8 @@ def verify_audio_installer(resources, arch, required=False):
     return {**verified, "sha256": digest}
 
 
-def verify(bundle, arch, require_siri=False, development=False, require_audio_installer=False, require_offline_asr=False):
+def verify(bundle, arch, require_siri=False, development=False, require_audio_installer=False, require_offline_asr=False,
+           *, source_root=SOURCE_ROOT):
     contents = bundle / "Contents"
     with (contents / "Info.plist").open("rb") as file:
         info = plistlib.load(file)
@@ -162,6 +236,7 @@ def verify(bundle, arch, require_siri=False, development=False, require_audio_in
         for symbol in REQUIRED_EXPORTS.get(name, ()):
             if not any(line.split()[-1:] == ["_" + symbol] for line in exports.splitlines()):
                 raise ValueError(f"missing export {symbol} in {name}")
+    hashes.update(verify_notices(resources, source_root=source_root))
     audio_installer = verify_audio_installer(resources, arch, require_audio_installer)
     if audio_installer is not None:
         installer = resources / "MiMacAudio.pkg"

@@ -239,7 +239,8 @@ def verify_release(
     executable = contents / "MacOS" / executable_name
     build_info = json.loads(subprocess.check_output(["go", "version", "-m", "-json", str(executable)], text=True))
     binary = verify_build_info(build_info, arch, revision)
-    native = verify(bundle, arch, require_siri, require_audio_installer=True, require_offline_asr=True)
+    native = verify(bundle, arch, require_siri, require_audio_installer=True, require_offline_asr=True,
+                    source_root=repo)
     audio_installer = native.get("audio_installer")
     if audio_installer is None or audio_installer.get("architecture") != arch:
         raise ValueError("release app is missing a matching architecture audio installer")

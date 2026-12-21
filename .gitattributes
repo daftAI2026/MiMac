@@ -1,2 +1,5 @@
 # Empty context lines in a unified patch include the context prefix.
 native/offline_asr/speech-host-watchdog.patch whitespace=-blank-at-eol
+
+# Preserve the toolchain document byte for byte, including indented blank lines.
+Assets/Licenses/rust-COPYRIGHT-library.html -text whitespace=-blank-at-eol

@@ -34,13 +34,11 @@ func (s *shell) aboutSettings(c *ui.Context, a appearance) {
 		}
 	}
 	ui.Column(c).FillWidth().Gap(sectionGap).Children(func() {
-		settingsGroup(c, a, func() {
-			ui.Column(c).FillWidth().Padding(spaceLG, 0).Gap(spaceSM).AlignItems(ui.Center).Children(func() {
-				s.drawAppIcon(c, a, 64)
-				ui.Column(c).Gap(spaceXS).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, mygo.App.Name()).FontSize(a.fonts.title).FontWeight(600)
-					ui.Text(c, "版本 "+version).FontSize(a.fonts.body).TextColor(a.theme.TextMuted)
-				})
+		ui.Column(c).FillWidth().Padding(spaceLG, 0).Gap(spaceSM).AlignItems(ui.Center).Children(func() {
+			s.drawAppIcon(c, a, 64)
+			ui.Column(c).Gap(spaceXS).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, mygo.App.Name()).FontSize(a.fonts.title).FontWeight(600)
+				ui.Text(c, "版本 "+version).FontSize(a.fonts.body).TextColor(a.theme.TextMuted)
 			})
 		})
 		ui.Column(c).FillWidth().Gap(spaceSM).Children(func() {
@@ -63,15 +61,7 @@ func (s *shell) aboutSettings(c *ui.Context, a appearance) {
 						bottom = settingsGroupRadius
 					}
 					row.Radius(top, top, bottom, bottom)
-					if row.Hovered() {
-						row.Background(a.theme.SurfaceHover)
-					}
-					if row.Pressed() {
-						row.Background(a.theme.SurfacePressed)
-					}
-					if row.FocusVisible() {
-						row.Border(lineWidth, a.theme.Focus)
-					}
+					aboutRowFeedback(row, a)
 					row.Children(func() {
 						ui.Box(c).Width(settingsIconSize).Height(settingsIconSize).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 							icon := ui.Icon(c, s.socialIcons[link.icon]).TextColor(a.theme.Text)
@@ -99,6 +89,19 @@ func (s *shell) aboutSettings(c *ui.Context, a appearance) {
 		if s.aboutError != "" {
 			ui.Text(c, s.aboutError).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
 		}
+		row := ui.ButtonBase(c).Key(licensesModalID).FillWidth().MinHeight(settingsRowHeight).
+			Padding(settingsRowPadding, settingsRowInset).Gap(spaceSM).AlignItems(ui.Center).
+			Justify(ui.Start).FocusRing(false).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(licensesTitle).
+			Radius(settingsGroupRadius).Background(a.theme.Surface)
+		aboutRowFeedback(row, a)
+		row.Children(func() {
+			ui.Text(c, licensesTitle).Grow(1).FontSize(a.fonts.body)
+			s.licenseChevron(c, a, false)
+		})
+		if row.Clicked() {
+			s.openSettingsModal(licensesModalID)
+			c.Invalidate()
+		}
 	})
 }
 
@@ -106,5 +109,17 @@ func (s *shell) drawAppIcon(c *ui.Context, a appearance, size float32) {
 	if s.appIcon != nil {
 		ui.Image(c, s.appIcon).Size(size, size).Fit(ui.Contain).Label(mygo.App.Name() + " Logo").
 			DrawOver(func(p *ui.Painter, r ui.Rect) { p.Stroke(r, a.theme.Border, r.W/4, lineWidth) })
+	}
+}
+
+func aboutRowFeedback(row ui.Element, a appearance) {
+	if row.Hovered() {
+		row.Background(a.theme.SurfaceHover)
+	}
+	if row.Pressed() {
+		row.Background(a.theme.SurfacePressed)
+	}
+	if row.FocusVisible() {
+		row.Border(lineWidth, a.theme.Focus)
 	}
 }

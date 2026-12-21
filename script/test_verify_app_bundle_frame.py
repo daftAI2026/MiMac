@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import verify_app_bundle as bundle_check
+from test_license_bundle import stage_notices
 
 
 class FrameExportContract(unittest.TestCase):
@@ -16,6 +17,7 @@ class FrameExportContract(unittest.TestCase):
             contents = app / "Contents"
             resources = contents / "Resources"
             resources.mkdir(parents=True)
+            stage_notices(resources)
             (contents / "MacOS").mkdir()
             name = "MiMac Dev" if bundle_id.endswith(".dev") else "MiMac"
             info = {"CFBundleIdentifier": bundle_id, "CFBundleName": name,
@@ -51,7 +53,7 @@ class FrameExportContract(unittest.TestCase):
 
             with patch.object(bundle_check.subprocess, "run", side_effect=command), patch.object(bundle_check.subprocess, "check_output", side_effect=exports):
                 result = bundle_check.verify(app, arch, require_siri=True, development=development)
-            self.assertCountEqual(inspected, list(result["sha256"]))
+            self.assertCountEqual(inspected, [p for p in result["sha256"] if p.endswith(".dylib") or p.startswith("MacOS/")])
             return result
 
     def test_identity_must_match_requested_lane(self):

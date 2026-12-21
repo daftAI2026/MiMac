@@ -228,7 +228,7 @@ func headlessSettingsSymbols(dark bool, muted ui.Color) map[symbolKey]*ui.Bitmap
 	for _, entry := range sidebarEntries {
 		cache[symbolKey{name: entry.symbol, dark: dark, size: sidebarIconSize, sidebar: true}] = nil
 	}
-	for _, name := range []string{"ellipsis", "arrow.up.right", "chevron.up.chevron.down", "waveform", "apple.logo", "externaldrive", "gearshape", "info.circle"} {
+	for _, name := range []string{"ellipsis", "arrow.up.right", "chevron.right", "chevron.down", "doc.text", "chevron.up.chevron.down", "waveform", "apple.logo", "externaldrive", "gearshape", "info.circle"} {
 		cache[symbolKey{name: name, dark: dark, size: accessoryIconSize}] = nil
 		cache[symbolKey{name: name, dark: dark, size: settingsIconSize}] = nil
 	}
