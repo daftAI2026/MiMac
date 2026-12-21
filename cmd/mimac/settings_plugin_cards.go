@@ -1,5 +1,5 @@
 // [INPUT] Current plugin readiness, model catalog state and user actions.
-// [OUTPUT] Compact cards with verified status and a native success mark shared with settings.
+// [OUTPUT] Compact cards with device switches shared with the tray.
 // [POS] Plugin catalog card rendering. Update CLAUDE.md with this contract.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -486,7 +486,7 @@ func (s *shell) deviceCard(c *ui.Context, a appearance, plugin devicePlugin) {
 		name = profileID
 	}
 	selected := s.activeProfile().ID == profileID
-	enabled := s.remoteIntentAllowsStart() || s.remoteEnabled() || s.powerState.resumeRemote
+	enabled := s.remoteSwitchOn()
 	status := "未启用"
 	if selected {
 		status = s.remoteLabel()
@@ -496,31 +496,16 @@ func (s *shell) deviceCard(c *ui.Context, a appearance, plugin devicePlugin) {
 	ready := selected && s.remoteEnabled() && s.remoteTone() == toneActive
 	status = deviceCatalogStatus(status, ready, selected && s.battery.available, s.battery.percent)
 	control := func() {
-		action := s.remoteButtonLabel()
-		if action == toggleRecoveryLabel || action == "重试清理" {
+		if action := s.remoteRecoveryAction(); action != "" {
 			button := appButton(c, a, action, s.remoteButtonDisabled()).Padding(controlInset, spaceXS).Shrink(0).Label(action)
 			if button.Clicked() && !s.remoteButtonDisabled() {
 				s.toggleRemote()
 			}
 			return
 		}
-		disabled := s.remoteButtonDisabled()
+		disabled := s.remoteSwitchDisabled()
 		catalogSwitch(c, "device/"+profileID, "启用"+name, &enabled, disabled, func(next bool) {
-			if next {
-				if !selected {
-					if err := s.selectDeviceProfile(profileID); err != nil {
-						s.toolError = "请先停用当前设备，再切换遥控器"
-						return
-					}
-				}
-				if !s.remoteEnabled() {
-					s.toggleRemote()
-				}
-			} else if s.remoteEnabled() || s.powerState.resumeRemote {
-				s.toggleRemote()
-			} else if !s.setRemoteManuallyDisabled(true) {
-				s.toolError = "无法停用遥控器"
-			}
+			s.setWorkspaceRemote(profileID, next)
 		})
 	}
 	s.compactPluginCard(c, a, name, status, name, "查看"+name+"连接指引", "device/"+profileID,

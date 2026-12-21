@@ -1,5 +1,5 @@
 // [INPUT] Remote generation, reservation and shared audio host.
-// [OUTPUT] Connection-only teardown when a system microphone shares the host.
+// [OUTPUT] Target-based device switching and remote teardown on the shared host.
 // [POS] Remote lifecycle.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -440,6 +440,51 @@ func (s *shell) remoteSetupPrompt() string {
 func (s *shell) remoteLabel() string    { label, _ := s.remoteStatus(); return label }
 func (s *shell) remoteTone() statusTone { _, tone := s.remoteStatus(); return tone }
 
+func (s *shell) remoteSwitchOn() bool {
+	return s.remoteIntentAllowsStart() || s.remoteEnabled() || s.powerState.resumeRemote
+}
+
+func (s *shell) remoteRecoveryAction() string {
+	action := s.remoteButtonLabel()
+	if action == toggleRecoveryLabel || action == "重试清理" {
+		return action
+	}
+	return ""
+}
+
+func (s *shell) remoteSwitchDisabled() bool {
+	if s.mappingLoadFailed || s.closing || s.audioQuitPending || s.report.AudioCleanupFailed ||
+		s.remoteButtonDisabled() || s.remoteRecoveryAction() != "" || s.keyboardInput.timer != nil {
+		return true
+	}
+	// Cancelling a pending resume must remain possible while suspended.
+	if s.powerState.resumeRemote && !s.powerState.stopping {
+		return false
+	}
+	return s.powerState.resumeMonitor || !s.mappingChangeAllowed()
+}
+
+func (s *shell) setWorkspaceRemote(profileID string, enabled bool) {
+	if s.remoteSwitchDisabled() || enabled == s.remoteSwitchOn() {
+		return
+	}
+	if enabled && profileID != s.activeProfile().ID {
+		if err := s.selectDeviceProfile(profileID); err != nil {
+			s.toolError = "请先停用当前设备，再切换遥控器"
+			return
+		}
+	}
+	// An enabled intent may still be waiting for its first permission or lease.
+	if !enabled && !s.remoteEnabled() && !s.powerState.resumeRemote {
+		if !s.setRemoteManuallyDisabled(true) {
+			s.toolError = "无法停用遥控器"
+		}
+		s.invalidateDeviceView()
+		return
+	}
+	s.toggleRemote()
+}
+
 func (s *shell) toggleRemote() {
 	if s.closing || s.plugins == nil {
 		return
@@ -469,9 +514,13 @@ func (s *shell) toggleRemote() {
 		return
 	}
 	s.enableRemote(true)
+	if s.tray != nil {
+		s.refreshRemotePermissions()
+	}
 }
 
 func (s *shell) setRemoteManuallyDisabled(disabled bool) bool {
+	defer s.updateTrayMenu()
 	intent := inputIntentOn
 	if disabled {
 		intent = inputIntentOff

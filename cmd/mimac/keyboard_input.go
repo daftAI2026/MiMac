@@ -1,5 +1,5 @@
 // [INPUT] Keyboard binding, permissions and asynchronous microphone inventory.
-// [OUTPUT] Confirmed voice edges through the shared coordinator and audio host.
+// [OUTPUT] Confirmed voice edges and tray updates for pending keyboard gestures.
 // [POS] Main-thread owner of the listener, confirmation timer and bound token.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -69,6 +69,7 @@ func (s *shell) connectKeyboard(config keyboardSettings,
 				if err := s.handleKeyboard(e); err != nil {
 					s.keyboardInput.err = err
 				}
+				s.updateTrayMenu()
 			}
 		})
 	}, func() {
@@ -223,6 +224,7 @@ func (s *shell) handleKeyboard(e keyboard.Event) error {
 						if err := s.handleKeyboard(keyboard.Event{Kind: keyboard.Confirm, At: deadline}); err != nil {
 							k.err = err
 						}
+						s.updateTrayMenu()
 					}
 				})
 			})
@@ -362,6 +364,9 @@ func (s *shell) setWorkspaceKeyboard(enabled bool, request func(func()), guide f
 }
 
 func (s *shell) toggleWorkspaceKeyboard(enabled bool) error {
+	// saveKeyboardSettings already reconciles capabilities for a live runtime,
+	// including when no workspace exists. Publish the intent even on partial failure.
+	defer s.updateTrayMenu()
 	if s.window == nil || s.window.IsDestroyed() {
 		return s.setKeyboardEnabled(enabled)
 	}

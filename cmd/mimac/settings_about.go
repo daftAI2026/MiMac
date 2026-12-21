@@ -1,5 +1,5 @@
 // [INPUT] App identity, social links and bundled documents.
-// [OUTPUT] Shared outer corners and full-row feedback for links and offline dialogs.
+// [OUTPUT] Full-row links, offline dialogs and explicit setup replay.
 // [POS] About page in the workspace.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -89,6 +89,17 @@ func (s *shell) aboutSettings(c *ui.Context, a appearance) {
 					s.openSettingsModal(entry.id)
 					c.Invalidate()
 				}
+			}
+		})
+		ui.Column(c).FillWidth().Radius(settingsGroupRadius).Background(a.theme.Surface).Children(func() {
+			const title = "重新查看首次设置…"
+			row := aboutRow(c, a, "about/onboarding", title, 0, 1).Role(ui.RoleButton)
+			row.Children(func() {
+				ui.Text(c, title).Grow(1).FontSize(a.fonts.body)
+				s.licenseChevron(c, a, false)
+			})
+			if row.Clicked() {
+				s.showOnboarding()
 			}
 		})
 	})

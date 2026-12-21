@@ -1,5 +1,5 @@
 // [INPUT] MyGo host lifecycle, settings window callbacks and independent Dev flags.
-// [OUTPUT] Workspace and plugin lifecycle, with remote permission reconciliation at startup and activation.
+// [OUTPUT] Workspace and plugin lifecycle, with first-run and capability updates for the tray.
 // [POS] Product entry point and composition root. Update CLAUDE.md.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 // MiMac uses MyGo as its desktop host. Device and audio adapters are activated
@@ -84,9 +84,10 @@ type shell struct {
 	window          *mygo.Window
 	navigation      *navigation.Control
 	preferencesForm *nativeprefs.Control
-	tray            *mygo.Tray
+	tray            trayMenuHost
 	trayState       trayState
 	dictationHistoryState
+	initialOnboarding                bool
 	lateDictationResults             []string
 	uninsertedDictation              string
 	dictationDeliveryNotice          *dictationDeliveryNotice
@@ -225,16 +226,17 @@ func (s *shell) ready(ctx context.Context, show, showSpecified bool, smoke time.
 	s.tray = tray
 	s.report.Ready, s.report.TrayCreated = true, true
 	mygo.App.SetMenu(s.applicationMenu())
-	s.updateTrayMenu()
 	var continuation permissionGuideContinuation
 	var automaticFirstRun bool
 	if !showSpecified && !s.onboarding.showOnboardingOnLaunch {
 		continuation = readPermissionGuideResumeOnLaunch()
 		automaticFirstRun = s.shouldPresentInitialOnboarding()
 	}
+	s.initialOnboarding = automaticFirstRun
+	s.updateTrayMenu()
 	settingsPlan := planInitialSettings(showSpecified, show, false)
+	s.refreshRemotePermissions()
 	if !s.isolatedDevelopment {
-		s.refreshRemotePermissions()
 		s.scheduleRemotePermissionPoll()
 	}
 	if settingsPlan.open {

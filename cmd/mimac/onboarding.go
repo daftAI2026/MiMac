@@ -1,5 +1,5 @@
 // [INPUT] MyGo window events, setup progress, permission entry intent and readback.
-// [OUTPUT] First-use steps and workspace handoff through the shared remote permission path.
+// [OUTPUT] First-use steps, tray progress updates and workspace handoff.
 // [POS] Host onboarding lifecycle. Update CLAUDE.md.
 package main
 
@@ -220,6 +220,7 @@ func (s *shell) openOnboarding(automaticFirstRun bool, continuation permissionGu
 		Content: ui.View(s.onboardingView),
 	})
 	s.onboarding.window = window
+	s.updateTrayMenu()
 	window.OnHide(func() { s.closeSheetFor(window) })
 	window.OnClose(func(e *mygo.CloseEvent) { s.closeSheetFor(window) })
 	window.OnFocus(func() {
@@ -240,6 +241,7 @@ func (s *shell) openOnboarding(automaticFirstRun bool, continuation permissionGu
 		s.onboarding.completionIcon = nil
 		s.onboarding.permissionIcon = nil
 		s.onboarding.window = nil
+		s.updateTrayMenu()
 		if s.settingsModalID == keyboardSettingsModalID && s.keyboardModal.onboarding {
 			s.closeSettingsModal()
 		}
@@ -319,6 +321,7 @@ func (s *shell) moveOnboarding(delta int) {
 			s.onboarding.record = next
 		}
 	}
+	s.updateTrayMenu()
 	s.refreshOnboardingProjection()
 	s.refreshOnboardingChecks()
 	s.onboarding.window.Invalidate()
@@ -449,6 +452,7 @@ func (s *shell) finishOnboarding() {
 		s.report.OnboardingError = err.Error()
 	} else {
 		s.onboarding.record = record
+		s.updateTrayMenu()
 	}
 	s.stopOnboardingVoiceLocations()
 	s.page = pageMappings

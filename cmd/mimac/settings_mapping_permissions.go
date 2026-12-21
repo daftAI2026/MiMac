@@ -1,4 +1,4 @@
-// [INPUT] Read-only Input Monitoring and Accessibility capability checks.
+// [INPUT] Read-only input, output, Bluetooth and microphone capability checks.
 // [OUTPUT] Permission status, bounded automatic remote activation and pending grant readback.
 // [POS] Main-thread permission reconciliation; remote and audio adapters own resources. Update CLAUDE.md.
 package main
@@ -92,17 +92,22 @@ func (s *shell) reconcileRemotePermissions(snapshot permissionGuideSnapshot) {
 		}
 	}
 	mic, _ := permissionGuideAccessForID(snapshot, permissionGuideMicrophone)
+	bluetooth, _ := permissionGuideAccessForID(snapshot, permissionGuideBluetooth)
 	access := permissionGuideSnapshot{rows: []permissionGuideRow{
-		{id: permissionGuideInput, access: input}, {id: permissionGuidePostEvent, access: output}, {id: permissionGuideMicrophone, access: mic},
+		{id: permissionGuideInput, access: input}, {id: permissionGuidePostEvent, access: output},
+		{id: permissionGuideBluetooth, access: bluetooth}, {id: permissionGuideMicrophone, access: mic},
 	}}
-	keyboardChanged := !samePermissionGuideSnapshot(s.keyboardAccess, access)
+	accessChanged := !samePermissionGuideSnapshot(s.keyboardAccess, access)
 	s.keyboardAccess = access
 	s.reconcileKeyboard(input, output, mic)
 	if s.applyRemotePermissionSnapshot(permissionGuideSnapshot{rows: []permissionGuideRow{
 		{id: permissionGuideInput, access: input},
 		{id: permissionGuidePostEvent, access: output},
-	}}) || keyboardChanged && s.keyboardSettings().Intent != inputIntentOff {
+	}}) || accessChanged && s.keyboardSettings().Intent != inputIntentOff {
 		s.invalidateDeviceView()
+	} else {
+		// A Bluetooth-only change need not change either shared permission flag.
+		s.updateTrayMenu()
 	}
 	if s.waitingForRemoteBluetooth() && s.liveAudio.bluetoothAuthorized() {
 		s.refreshLiveAudio()
@@ -111,11 +116,15 @@ func (s *shell) reconcileRemotePermissions(snapshot permissionGuideSnapshot) {
 }
 
 func (s *shell) readRemotePermissionSnapshot() permissionGuideSnapshot {
-	rows := make([]permissionGuideRow, 0, 2)
+	rows := make([]permissionGuideRow, 0, 4)
 	for _, id := range s.requiredPermissionGuideIDs() {
 		switch id {
 		case permissionGuideInput:
 			rows = append(rows, permissionGuideRow{id: id, access: permissionGuideInputAccess(xiaomi.ListenAccess())})
+		case permissionGuideBluetooth:
+			if s.remoteSwitchOn() && s.activeDevicePlugin().UsesBluetoothAudio {
+				rows = append(rows, permissionGuideRow{id: id, access: permissionGuideBluetoothAccess(permissionguide.ReadBluetoothAccess())})
+			}
 		case permissionGuideMicrophone:
 			rows = append(rows, permissionGuideRow{id: id, access: readMicrophoneAccess()})
 		case permissionGuidePostEvent:
