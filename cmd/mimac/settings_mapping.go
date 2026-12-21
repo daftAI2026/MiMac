@@ -42,7 +42,7 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 			ui.Row(c).Gap(spaceSM).Children(func() {
 				if appButton(c, a, keyboardLabel, false).Width(width).Label(keyboardLabel).Clicked() {
 					s.viewMappingDevice(keyboard.ProfileID)
-					if err := s.setKeyboardEnabled(true); err != nil {
+					if err := s.toggleWorkspaceKeyboard(true); err != nil {
 						s.mappingError = "无法启用键盘"
 					}
 				}
@@ -65,7 +65,7 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 	}
 	voiceChoices := s.mappingVoiceChoices(activeVoiceTools)
 	if isKeyboard {
-		voiceChoices = slices.DeleteFunc(voiceChoices, func(choice mappingVoiceChoice) bool { return !voiceToolUsesDirectText(choice.tool) })
+		voiceChoices = systemMicChoices(voiceChoices)
 	}
 	// Size the shared column for every button label, excluding menu-only detail.
 	choiceWidth := max(mappingChoiceWidth, appMenuButtonWidth(c, a, s.voiceSelectionLabel()))
@@ -107,6 +107,10 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 	})
 }
 
+func systemMicChoices(choices []mappingVoiceChoice) []mappingVoiceChoice {
+	return slices.DeleteFunc(choices, func(c mappingVoiceChoice) bool { return c.tool == nil || !supportsSystemMic(c.tool.id, c.provider) })
+}
+
 func (s *shell) mappingVoiceChoices(active []*voiceTool) []mappingVoiceChoice {
 	choices := make([]mappingVoiceChoice, 0, len(s.cloudSpeechConfiguredChoices))
 	cloud := s.cloudSpeechTool()
@@ -131,7 +135,7 @@ func (s *shell) mappingVoiceChoices(active []*voiceTool) []mappingVoiceChoice {
 	}
 	local := s.voiceToolByID(localASRToolID)
 	if local != nil {
-		if !local.active && local.sequence == 0 && s.window != nil && !s.window.IsDestroyed() {
+		if !local.active && local.sequence == 0 && (s.window != nil && !s.window.IsDestroyed() || s.onboarding.window != nil && !s.onboarding.window.IsDestroyed()) {
 			s.inspectOfflineModels()
 		}
 		// Keep only ready choices before sorting. An empty installation
@@ -162,8 +166,12 @@ func (s *shell) mappingVoiceChoices(active []*voiceTool) []mappingVoiceChoice {
 }
 
 func (s *shell) mappingVoiceSelection(c *ui.Context, a appearance, choices []mappingVoiceChoice, width, height float32) {
+	label := s.voiceSelectionLabel()
+	if s.mappingProfile().ID == keyboard.ProfileID && !s.systemMicReady() {
+		label = "选择语音工具"
+	}
 	if len(choices) == 0 {
-		button := appButton(c, a, s.voiceSelectionLabel(), false).Label("选择语音工具").Width(width).MinHeight(height).Padding(controlInset, spaceSM)
+		button := appButton(c, a, label, false).Label("选择语音工具").Width(width).MinHeight(height).Padding(controlInset, spaceSM)
 		if button.Clicked() {
 			s.endShortcutRecording()
 			s.showPage(pagePlugins)
@@ -172,7 +180,7 @@ func (s *shell) mappingVoiceSelection(c *ui.Context, a appearance, choices []map
 	}
 	selectionDisabled := s.toolLoadFailed || s.closing
 	configurationBusy := s.speechConfigurationBusy()
-	appMenuButton(c, a, s.voiceSelectionLabel(), selectionDisabled, s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize), func(menu *ui.Menu) {
+	appMenuButton(c, a, label, selectionDisabled, s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize), func(menu *ui.Menu) {
 		currentProvider := speechProvider{}
 		if s.currentVoiceTool == openAISpeechToolID {
 			currentProvider = s.currentCloudProvider()
@@ -312,7 +320,7 @@ func (s *shell) beginShortcutRecording(id string) {
 func (s *shell) endShortcutRecording() {
 	s.editButton = ""
 	s.recorderModifier = 0
-	s.keyboardInput.listener.SetPaused(false)
+	s.syncKeyboardGate()
 	s.syncRecorderAccelerators()
 }
 

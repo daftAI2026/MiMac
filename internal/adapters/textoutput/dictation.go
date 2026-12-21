@@ -1,3 +1,7 @@
+// [INPUT] 听写目标与选区快照
+// [OUTPUT] 复核原框与切框恢复写入
+// [POS] 文本适配器的听写目标检查。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -253,7 +257,7 @@ func (d *DictationTarget) VerifiedFieldStillEmpty() bool {
 // InsertInSameVerifiedEmptyField sends text once only when both snapshots
 // identify the same field and selection, and both observed that field empty.
 // The candidate target rechecks that the field remains empty at write time.
-func InsertInSameVerifiedEmptyField(origin, candidate *DictationTarget, text string) error {
+func InsertInSameVerifiedEmptyField(origin, candidate *DictationTarget, text string, guard *ClipboardGuard) error {
 	if text == "" {
 		return nil
 	}
@@ -261,14 +265,14 @@ func InsertInSameVerifiedEmptyField(origin, candidate *DictationTarget, text str
 		CompareDictationTargets(origin, candidate) != DictationFieldSame || !sameCapturedSelection(origin, candidate) {
 		return ErrNoInsertionTarget
 	}
-	return candidate.Insert(text)
+	return candidate.insertRecovery(text, guard)
 }
 
 // InsertInDifferentVerifiedEmptyField writes once to a new, currently focused
 // blank field only while the original captured field still has zero characters.
 // The native insertion rechecks the candidate's identity, selection, and empty
 // count immediately before sending text.
-func InsertInDifferentVerifiedEmptyField(origin, candidate *DictationTarget, text string) error {
+func InsertInDifferentVerifiedEmptyField(origin, candidate *DictationTarget, text string, guard *ClipboardGuard) error {
 	if text == "" {
 		return nil
 	}
@@ -276,7 +280,7 @@ func InsertInDifferentVerifiedEmptyField(origin, candidate *DictationTarget, tex
 		CompareDictationTargets(origin, candidate) != DictationFieldSwitched {
 		return ErrNoInsertionTarget
 	}
-	return candidate.Insert(text)
+	return candidate.insertRecovery(text, guard)
 }
 
 type selectionComparer interface {
@@ -304,14 +308,14 @@ func sameCapturedSelection(a, b *DictationTarget) bool {
 // process/AX element differs from the original target. The target itself then
 // rechecks the captured process, element and selection immediately before its
 // single native write.
-func InsertInDifferentCapturedField(origin, candidate *DictationTarget, text string) error {
+func InsertInDifferentCapturedField(origin, candidate *DictationTarget, text string, guard *ClipboardGuard) error {
 	if text == "" {
 		return nil
 	}
 	if CompareDictationTargets(origin, candidate) != DictationFieldSwitched {
 		return ErrNoInsertionTarget
 	}
-	return candidate.Insert(text)
+	return candidate.insertRecovery(text, guard)
 }
 
 func comparisonTarget(d *DictationTarget) (*Target, bool) {
@@ -455,6 +459,11 @@ func (d *DictationTarget) CheckFocus() error {
 		return ErrNoInsertionTarget
 	}
 	return d.target.CheckFocus()
+}
+
+func (d *DictationTarget) insertRecovery(text string, guard *ClipboardGuard) error {
+	_, err := d.InsertFinalWithClipboardGuard(text, false, guard)
+	return err
 }
 
 func (d *DictationTarget) Insert(text string) error {

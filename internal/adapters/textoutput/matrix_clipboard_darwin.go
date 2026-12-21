@@ -2,6 +2,10 @@
 
 // Test-only access to the same byte-preserving native pasteboard operations
 // used by the adapter. Never expose the original clipboard to the host test.
+// [INPUT] 隔离夹具剪贴板和写入时机
+// [OUTPUT] 外部复制故障注入与观察
+// [POS] 仅在完整宿主测试中启用的剪贴板夹具。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -128,5 +132,33 @@ func (m *MatrixClipboard) OnBorrow(g *ClipboardGuard, transition func() bool) {
 		triggered = true
 		ok = transition()
 		return ok && allowed()
+	}
+}
+
+// The matrix runs one foreground case at a time on the MyGo thread.
+var copyAtFinalCheck *MatrixClipboard
+
+func (m *MatrixClipboard) CopyBeforePost() { copyAtFinalCheck = m }
+func matrixFinalCheck(check func() bool) func() bool {
+	m := copyAtFinalCheck
+	if m == nil {
+		return check
+	}
+	copyAtFinalCheck = nil
+	return func() bool {
+		if check != nil && !check() {
+			return false
+		}
+		lease := finalPasteTransaction.pending
+		if lease == nil || !m.board.owns(lease.count, lease.lease) {
+			return false
+		}
+		items := []pasteboardItem{{{kind: pasteTextType, data: []byte("matrix external copy")}}}
+		count, err := m.board.replace(lease.count, items)
+		if err != nil {
+			return false
+		}
+		m.expected, m.generation = items, count
+		return true
 	}
 }

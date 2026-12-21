@@ -1,3 +1,7 @@
+// [INPUT] Synthetic voice sessions and controlled editor targets.
+// [OUTPUT] End-to-end presentation, recovery and delivery checks.
+// [POS] Host dictation workflow tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -124,6 +128,8 @@ func TestDictationEndToEnd(t *testing.T) {
 			})
 			testutil.NoError(t, s.plugins.Enable(audioSessionPlugin))
 			testutil.NoError(t, s.plugins.Enable(voicePresentationPlugin))
+			s.liveAudio.owner = voicePromptTestToken(t, "synthetic-source", 1).Device()
+			s.audioSession.owner = s.liveAudio.owner
 			s.currentVoiceTool, s.liveAudio.toolID, s.liveAudio.generation = wetypeVoiceToolID, wetypeVoiceToolID, 1
 			var recognitions, appleCalls atomic.Int32
 			s.relayTranscriber = func(ctx context.Context, rate int, pcm []int16) (dictationFinal, error) {
@@ -266,6 +272,8 @@ func runDictationCaptureSlot(t *testing.T, hold time.Duration, insertErr error) 
 	testutil.NoError(t, s.plugins.Enable(voicePresentationPlugin))
 	tool := &voiceTool{id: wetypeVoiceToolID, liveText: voiceToolLiveTextMarkedRange}
 	s.tools = []*voiceTool{tool}
+	s.liveAudio.owner = voicePromptTestToken(t, "synthetic-source", 1).Device()
+	s.audioSession.owner = s.liveAudio.owner
 	s.currentVoiceTool, s.liveAudio.toolID, s.liveAudio.generation = tool.id, tool.id, 1
 	s.configureVoiceInterim()
 

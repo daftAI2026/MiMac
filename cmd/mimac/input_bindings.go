@@ -283,9 +283,12 @@ func (s *shell) saveKeyboardSettings(k keyboardSettings) error {
 	if err := s.commitInputBindings(next); err != nil {
 		return err
 	}
+	if previous.Trigger != k.Trigger || previous.Intent != k.Intent {
+		s.refreshKeyboardConflicts()
+	}
 	if runtimeChanged && s.plugins != nil {
 		// Bridge the asynchronous inventory read only for a live reconfiguration.
-		// The new listener reselects by source and Prepare still verifies the UID.
+		// Only the display uses this snapshot. Capture resolves the policy afresh.
 		active := s.plugins.Active(keyboard.ProfileID)
 		devices := s.keyboardInput.microphones
 		if s.settingsModalID == keyboardSettingsModalID && !s.keyboardModal.loading && !s.keyboardModal.microphoneErr {

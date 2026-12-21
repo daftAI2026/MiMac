@@ -2,6 +2,10 @@
 
 // Opt in via script/verify_browser_text_output.py --direct-workflow.
 // Editors are disposable browser or Cocoa fixtures checked by PID.
+// [INPUT] 合成按键、音频和真实编辑器
+// [OUTPUT] 宿主定稿、发键计数和历史回执
+// [POS] 按键、音频会话、投递与历史的全链路回归测试。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -295,6 +299,9 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				board = textoutput.SeedMatrixClipboard(t, text)
 			}
 			mygo.RunOnMain(func() {
+				if tc.name == "copy_before_post" {
+					board.CopyBeforePost()
+				}
 				s.preferencesState.value.CopyDictationToClipboard = tc.keep
 				if n > 0 {
 					s.preferencesState.value.ShowLiveText = false
@@ -383,8 +390,18 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					action = "focus"
 				}
 			}
+			if currentSource(t) != initial {
+				t.Fatal("input source changed before fixture focus")
+			}
 			ready := requireFocus(t, action, bound)
-			sourceSame := currentSource(t) == initial
+			deliverySource := currentSource(t)
+			if action == "focus" && matrixSecureField(bound) && deliverySource != initial {
+				// macOS may switch to an ASCII input source on secure focus.
+				// Verify the app against the source observed on each side of that transition.
+				t.Log("system input source changed during secure fixture focus")
+				initial = deliverySource
+			}
+			sourceSame := deliverySource == initial
 			fieldSame := ready.Web[bound] == before.Web[bound]
 			if ready.Web["keyCount"] != "0" || ready.Web["pasteCount"] != "0" || !fieldSame || !sourceSame {
 				t.Fatalf("editor changed before final press=%d field_unchanged=%v source_same=%v %s", n+1, fieldSame, sourceSame, matrixEvents(ready))
@@ -541,7 +558,11 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					want = "unchanged"
 				}
 				board.Check(t, want)
-				if want != "unchanged" && disposition != want || want == "unchanged" && disposition != "none" && disposition != "blocked" {
+				if tc.name == "copy_before_post" {
+					if disposition != "changed" {
+						t.Fatalf("expected lost lease, got %s", disposition)
+					}
+				} else if want != "unchanged" && disposition != want || want == "unchanged" && disposition != "none" && disposition != "blocked" {
 					t.Fatalf("receipt mismatch: %s", disposition)
 				}
 			}

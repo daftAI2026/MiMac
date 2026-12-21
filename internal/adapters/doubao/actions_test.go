@@ -1,3 +1,7 @@
+// [INPUT] 保存的语音快捷键元组
+// [OUTPUT] 只读按键证据与独立的执行契约
+// [POS] 输入法语音动作解析回归测试。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package doubao
 
 import (
@@ -38,6 +42,9 @@ func TestNormalizeVerifiedShortcutContracts(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.id, func(t *testing.T) {
 			got := candidate.action(test.id, test.name, test.prefix)
+			if got.Saved == nil {
+				t.Error("missing saved chord")
+			}
 			if got.Scope != "global" || got.Gesture != test.gesture || got.Control == nil || *got.Control != test.control {
 				t.Fatalf("normalized action = %#v", got)
 			}
@@ -122,6 +129,16 @@ func TestNormalizeRejectsUnknownOrIncompleteTuples(t *testing.T) {
 				t.Fatalf("unsupported tuple was normalized: %#v", got)
 			}
 		})
+	}
+}
+
+func TestKeyboardRecognizesSavedKeyWithoutEnablingGesture(t *testing.T) {
+	c := shortcutCandidate(t, map[string]any{
+		"asrLongPressShortcutKeyCode": 61, "asrLongPressShortcutModifierFlags": 0, "asrLongPressShortcutKeyDisplay": "rightoption",
+	})
+	action := normalizeAction(c, verifiedShortcutContracts[1])
+	if action.Saved == nil || action.Control != nil || action.Candidates[0].Supported {
+		t.Fatal("saved shortcut and executable gesture were conflated")
 	}
 }
 

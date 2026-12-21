@@ -84,3 +84,9 @@ flowchart LR
     observe -->|系统停用| rearmKeyboard["重置手势，安全输入结束后恢复监听"]
     view --> summary["键盘摘要忽略接收器，显示单台名称、唯一可信电量或设备数"]
     summary -.-> catalog
+    mapping -->|进入键盘页、开启或换键| conflicts["只读已安装输入法的语音动作，过期结果丢弃"]
+    conflicts -->|确认按键重叠| advisory["映射、插件与首启完成页共用静态提示"]
+    actions -->|主窗显式开启键盘| firstMissing{"首缺权限"}
+    firstMissing -->|仅麦克风未决定| requestMic["一次原生请求，回主线程重查意图和授权"]
+    firstMissing -->|其他缺项| overview["概览定位首缺项"]
+    keyboardDetails --> micHint["预计或实际输入为蓝牙时提示音乐音质风险"]

@@ -1,6 +1,7 @@
 // [INPUT] Owned transcripts and simulated output outcomes.
 // [OUTPUT] Settlement, history and receipt assertions for final dispatch.
 // [POS] Host dictation result tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -143,7 +144,7 @@ func TestClipboardCanObserveNativeCommitIndependentlyOfHistoryAndCaptions(t *tes
 	s.currentVoiceTool = "voice-doubao"
 	token := xiaomiRouteSessionToken(t, 1)
 	s.liveAudio.toolID = s.currentVoiceTool
-	s.liveAudio.generation = token.Device().Generation()
+	s.liveAudio.owner, s.liveAudio.generation = token.Device(), token.Device().Generation()
 	s.preferencesState.value.CopyDictationToClipboard = true
 	s.audioPost = func(f func()) { f() }
 	var writes []string
@@ -638,6 +639,10 @@ func TestRevokedVoiceRouteCannotRegainDesktop(t *testing.T) {
 	s.tools, s.currentVoiceTool = builtInVoiceTools(), appleSpeechToolID
 	tok := xiaomiRouteSessionToken(t, 1)
 	s.liveAudio.connection, s.liveAudio.toolID, s.liveAudio.generation = s.audioSession.connection, s.currentVoiceTool, tok.Device().Generation()
+	if s.desktopAllowed(s.beginHistoryPress(tok)) {
+		t.Fatal("unowned connection authorized a write")
+	}
+	s.liveAudio.owner, s.audioSession.owner = tok.Device(), tok.Device()
 	p := s.beginHistoryPress(tok)
 	if !s.desktopAllowed(p) {
 		t.Fatal("current route denied")

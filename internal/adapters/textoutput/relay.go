@@ -1,3 +1,7 @@
+// [INPUT] 原始目标、提交证据与备用结果
+// [OUTPUT] 中转交付和手动取回
+// [POS] 输入法定稿的归属判定与交付。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -74,6 +78,7 @@ type relayField struct {
 }
 
 type relayTarget struct {
+	recovery                             *ClipboardGuard
 	fields                               []*relayField
 	focus                                *relayField
 	incomplete                           bool
@@ -658,7 +663,7 @@ func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool)
 			result.Diagnostic.block("source_commit_retained", nil)
 			return result
 		}
-		moveRelayCommit(&result, committed, destination, keep)
+		r.moveRelayCommit(&result, committed, destination, keep)
 		return result
 	}
 	// A native IME can settle while the paste transaction materializes the
@@ -686,15 +691,15 @@ func (r *relayTarget) settle(fallback string, write, keep, receiverStopped bool)
 	for _, field := range r.fields {
 		owned = owned && field.readable && !field.current.unreadableValue && !field.current.unreadableSelection
 	}
-	deliverRelayText(&result, destination.editor, destination.current, result.Text, keep, pasteAllowed, owned)
+	r.deliverRelayText(&result, destination.editor, destination.current, result.Text, keep, pasteAllowed, owned)
 	return result
 }
 
-func deliverRelayText(result *DictationRelayResult, destination relayEditor, expected relayDocument, text string, keep bool, pasteAllowed func() bool, owned bool) {
+func (r *relayTarget) deliverRelayText(result *DictationRelayResult, destination relayEditor, expected relayDocument, text string, keep bool, pasteAllowed func() bool, owned bool) {
 	if editor, ok := destination.(interface {
-		deliver(relayDocument, string, bool, func() bool, bool) (DeliveryStatus, bool, error)
+		deliver(relayDocument, string, bool, func() bool, bool, *ClipboardGuard) (DeliveryStatus, bool, error)
 	}); ok {
-		status, clipboard, err := editor.deliver(expected, text, keep, pasteAllowed, owned)
+		status, clipboard, err := editor.deliver(expected, text, keep, pasteAllowed, owned, r.recovery)
 		result.Delivery, result.ClipboardHandled = status, clipboard
 		result.Delivered = status == DeliveryConfirmedInserted
 		result.Diagnostic.block(deliveryBlock(err), err)
@@ -907,6 +912,7 @@ func (r *DictationRelay) Done() <-chan struct{} { return r.done }
 func (r *DictationRelay) Evidence() DictationEditorEvidence { return r.target.evidence() }
 
 type DictationRelayDelivery struct {
+	Recovery                                *ClipboardGuard
 	Allowed, KeepClipboard, ReceiverStopped bool
 }
 
@@ -917,6 +923,7 @@ func (r *DictationRelay) Settle(fallback string, delivery DictationRelayDelivery
 		return DictationRelayResult{}
 	}
 	r.settled = true
+	r.target.recovery = delivery.Recovery
 	if delivery.Allowed {
 		// Bind the final field and selection when text is ready. A field
 		// observed earlier in the press can regain focus while recognition

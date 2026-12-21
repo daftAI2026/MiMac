@@ -1,3 +1,7 @@
+// [INPUT] 可核实的前缀及完整句
+// [OUTPUT] 按原选区和剪贴板代次补齐
+// [POS] 已核实前缀后的剩余文本交付。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -59,7 +63,7 @@ func (r *relayTarget) settleStoppedAcrossEditors(source, dest *relayField, full 
 		result.Suffix = SuffixNoAlignment
 		return result
 	}
-	moveRelayCommit(&result, source, dest, keep)
+	r.moveRelayCommit(&result, source, dest, keep)
 	return result
 }
 
@@ -77,7 +81,7 @@ func (r *relayTarget) canMoveCommit(source, dest *relayField) bool {
 
 // Never remove the source before a single confirmed write and a separate
 // readback of the complete destination document and resulting UTF-16 caret.
-func moveRelayCommit(result *DictationRelayResult, source, dest *relayField, keep bool) {
+func (r *relayTarget) moveRelayCommit(result *DictationRelayResult, source, dest *relayField, keep bool) {
 	expected, input := dest.current, dest.lastInput
 	guard := func() bool {
 		actual, err := source.editor.read()
@@ -86,7 +90,7 @@ func moveRelayCommit(result *DictationRelayResult, source, dest *relayField, kee
 	if !guard() {
 		return
 	}
-	deliverRelayText(result, dest.editor, expected, result.Text, keep, guard, false)
+	r.deliverRelayText(result, dest.editor, expected, result.Text, keep, guard, false)
 	if !result.Delivered {
 		if result.Delivery != DeliveryBlockedBeforeSend {
 			result.Suffix = SuffixDeliveryUnconfirmed
@@ -134,7 +138,7 @@ func (r *relayTarget) settleSuffix(field *relayField, full string, write, keep b
 			actual, err := field.editor.read()
 			return err == nil && actual == expected && readRelayInput(field.editor) == input
 		}
-		deliverRelayText(&result, field.editor, expected, suffix, keep, guard, false)
+		r.deliverRelayText(&result, field.editor, expected, suffix, keep, guard, false)
 		switch {
 		case result.Delivered:
 			result.Suffix = SuffixInserted

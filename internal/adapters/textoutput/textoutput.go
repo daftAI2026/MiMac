@@ -1,3 +1,8 @@
+// [INPUT] 焦点快照、写入资格与文本
+// [OUTPUT] 单次文本投递
+// [POS] 宿主使用的文本适配器入口。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+
 // Package textoutput inserts finalized recognition text into the editable
 // accessibility element that was focused when Capture was called.
 package textoutput
@@ -252,6 +257,9 @@ func (t *Target) insertFinalWithClipboardGuard(text string, keep bool, allowed f
 	// delayed retry must never write into a later field or repeat partial output.
 	t.submitted = true
 	t.snapshot.directGuard = guard
+	if err := guard.checkRecovery(); err != nil {
+		return false, err
+	}
 	if allowed != nil && !allowed() {
 		return false, ErrTargetChanged
 	}

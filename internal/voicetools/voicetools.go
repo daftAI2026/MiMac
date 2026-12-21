@@ -1,3 +1,8 @@
+// [INPUT] 安装位置和语音配置
+// [OUTPUT] 输入工具共享的只读发现契约
+// [POS] 宿主与配置读取器共用的类型。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+
 // Package voicetools contains small, read-only discovery contracts shared by
 // voice-tool adapters.
 package voicetools
@@ -26,7 +31,14 @@ type Candidate struct {
 	Supported bool
 }
 
+// SavedShortcut is display evidence only. It never authorizes an action.
+type SavedShortcut struct {
+	Codes []uint16
+	Flags uint64
+}
+
 type Action struct {
+	Saved      *SavedShortcut
 	ID         string
 	Name       string
 	Scope      string

@@ -1,3 +1,7 @@
+// [INPUT] 保存的语音快捷键元组
+// [OUTPUT] 只读按键证据与独立的执行契约
+// [POS] 输入法语音动作解析。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package doubao
 
 import (
@@ -94,6 +98,16 @@ func normalizeAction(candidate settingsCandidate, contract shortcutContract) voi
 	keyCode, keyOK := storedUnsignedInteger(fields[contract.prefix+"KeyCode"])
 	modifierFlags, flagsOK := storedUnsignedInteger(fields[contract.prefix+"ModifierFlags"])
 	display, displayPresent := candidate.strings[contract.prefix+"KeyDisplay"]
+	// A saved key can overlap either action even if its gesture has no
+	// executable contract. Never infer a key from the display alone.
+	if keyOK && flagsOK && displayPresent {
+		for _, known := range verifiedShortcutContracts {
+			if keyCode == known.keyCode && modifierFlags == known.modifierFlags && display == known.keyDisplay {
+				action.Saved = &voicetools.SavedShortcut{Codes: []uint16{uint16(keyCode)}, Flags: modifierFlags}
+				break
+			}
+		}
+	}
 	if !keyOK || !flagsOK || !displayPresent ||
 		keyCode != contract.keyCode || modifierFlags != contract.modifierFlags || display != contract.keyDisplay {
 		return action

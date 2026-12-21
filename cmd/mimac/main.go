@@ -77,6 +77,7 @@ type shell struct {
 	voiceOverlay    voiceOverlayState
 	readyIndicator  readyIndicatorState
 	keyboardInput   keyboardInput
+	conflicts       keyboardConflictState
 	keyboardProfile devicePlugin
 	powerState      powerState
 	liveAudio       liveAudioState
@@ -123,6 +124,7 @@ func (s *shell) showWorkspace() {
 	if s.page == "" {
 		s.page = initialWorkspacePage
 	}
+	s.checkMappingConflicts()
 	if s.window != nil {
 		s.refreshBatteryForVisiblePage()
 		s.syncPreferencesForm()
@@ -210,6 +212,7 @@ func (s *shell) ready(ctx context.Context, show, showSpecified bool, smoke time.
 	s.watchPower()
 	s.loadMappings()
 	s.loadVoiceTools()
+	s.refreshKeyboardConflicts()
 	s.applyVoicePresentationSelection()
 	s.refreshAudioComponent()
 	s.report.AudioBackend = s.effectiveAudioBackend()

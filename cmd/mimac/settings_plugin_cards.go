@@ -1,6 +1,7 @@
 // [INPUT] Current plugin readiness, model catalog state and user actions.
 // [OUTPUT] Compact cards with verified status and a native success mark shared with settings.
 // [POS] Plugin catalog card rendering. Update CLAUDE.md with this contract.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -389,6 +390,7 @@ func (s *shell) deviceCatalog(c *ui.Context, a appearance) {
 	cards = append(cards, func() { s.keyboardDeviceCard(c, a) })
 	if len(cards) != 0 {
 		settingsSection(c, a, "设备", s.pluginFilter == pluginCategoryDevice, cards...)
+		s.keyboardConflictHint(c, a)
 	}
 }
 
@@ -401,7 +403,7 @@ func (s *shell) keyboardDeviceCard(c *ui.Context, a appearance) {
 	enabled := s.keyboardSettings().Intent != inputIntentOff
 	control := func() {
 		catalogSwitch(c, keyboard.ProfileID, "启用键盘", &enabled, s.mappingLoadFailed || s.closing || !s.mappingChangeAllowed(), func(next bool) {
-			if err := s.setKeyboardEnabled(next); err != nil {
+			if err := s.toggleWorkspaceKeyboard(next); err != nil {
 				s.toolError = "无法更改键盘状态"
 			}
 			s.invalidateDeviceView()
@@ -428,8 +430,8 @@ func (s *shell) keyboardDeviceStatus() (label string, ready bool, needsPermissio
 			return "需要系统权限", false, true
 		}
 	}
-	if !s.directTextVoiceSelected() {
-		return "请选择语音工具", false, false
+	if !s.systemMicReady() {
+		return "请选择可用的语音识别工具", false, false
 	}
 	if s.plugins == nil || !s.plugins.Active(keyboard.ProfileID) {
 		return "正在准备", false, false

@@ -1,3 +1,7 @@
+// [INPUT] Active Core token, frozen source and live text subscription.
+// [OUTPUT] Source-scoped captions, metering and final presentation.
+// [POS] Main-thread voice presentation.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -264,9 +268,26 @@ func (s *shell) endVoiceInterim() {
 	state.interimToolID = ""
 }
 
+// The global snapshot can describe another connected device. Use the same
+// frozen press as desktop delivery, including while the remote is retiring.
+func (s *shell) voiceRouteMatches(token bridge.SessionToken) bool {
+	if p := s.desktopPress; p != nil {
+		if p.token != token || !s.desktopAllowed(p) {
+			return false
+		}
+		if p.source.system != nil {
+			return true
+		}
+	}
+	if s.liveAudio.toolID == "" {
+		return true
+	}
+	return s.currentVoiceTool == s.liveAudio.toolID && s.remoteVoiceDeviceMatches(token.Device())
+}
+
 func (s *shell) syncVoiceMarkedTextWatch(token bridge.SessionToken, tool *voiceTool) {
 	state := &s.voiceOverlay
-	if !voiceToolUsesNativeMarkedText(tool) || tool.id != s.liveAudio.toolID || token.Device().Generation() != s.liveAudio.generation {
+	if !voiceToolUsesNativeMarkedText(tool) || tool.id != s.liveAudio.toolID || !s.remoteVoiceDeviceMatches(token.Device()) {
 		if state.markedText != nil {
 			s.stopVoiceMarkedTextWatch()
 			state.interim.Publish(token, "", "")
@@ -319,7 +340,7 @@ func (s *shell) traceVoiceMarkedTextStatus(snapshot bridge.Snapshot) {
 		return
 	}
 	press := snapshot.Session.Press
-	traceVoiceCaptionMarkedStatus(snapshot.Generation, press.PressID(), snapshot.Session.Token.ID(), status)
+	traceVoiceCaptionMarkedStatus(snapshot.Session.Token.Device().Generation(), press.PressID(), snapshot.Session.Token.ID(), status)
 }
 
 func (s *shell) stopVoiceMarkedTextWatch() {
@@ -345,7 +366,7 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		DotHeight:          dims.Height,
 	}
 	if !s.voicePresentationActive() || s.voiceOverlay.err != nil || s.closing ||
-		s.powerInputBlocked() || s.remoteState.stopPending || s.liveAudio.retiring || s.coordinator == nil ||
+		s.powerInputBlocked() || s.coordinator == nil ||
 		s.audioSession == nil || s.audioSession.runtime == nil {
 		s.endVoiceInterim()
 		s.clearVoiceCaptionState()
@@ -355,9 +376,15 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 	tool := s.selectedVoiceTool()
 	frame.ShowLiveText = s.voiceLiveTextEnabled(tool)
 	snapshot := s.coordinator.core.Snapshot()
+	if (s.remoteState.stopPending || s.liveAudio.retiring) && (!snapshot.HasSession || s.audioSession.system == nil || s.audioSession.system.device != snapshot.Session.Token.Device()) {
+		s.endVoiceInterim()
+		s.clearVoiceCaptionState()
+		frame.InterimClear = true
+		return frame
+	}
 	if !snapshot.HasSession {
 		if p := s.relayPress; p != nil && s.desktopAllowed(p) && p.capture != nil && p.awaitingCommit.Load() &&
-			snapshot.Generation == p.token.Device().Generation() && s.voiceOverlay.mode == voicePresentationDotBar {
+			s.voiceRouteMatches(p.token) && s.voiceOverlay.mode == voicePresentationDotBar {
 			frame.Visible, frame.Token, frame.Phase = true, p.token, bridge.PhaseDraining
 			frame.InterimClear = true
 			return frame
@@ -369,7 +396,7 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 		frame.InterimClear = true
 		return frame
 	}
-	if p := s.desktopPress; p != nil && p.token == snapshot.Session.Token && !s.desktopAllowed(p) {
+	if p := s.desktopPress; p != nil && (p.token != snapshot.Session.Token || !s.desktopAllowed(p)) {
 		return frame
 	}
 	phase := presentVoiceSession(snapshot)
@@ -383,7 +410,7 @@ func (s *shell) voiceOverlayFrameAt(now time.Time) voiceOverlayFrame {
 	token := snapshot.Session.Token
 	frame.Visible, frame.Token, frame.Label = true, token, phase.label
 	frame.Phase = snapshot.Session.Phase
-	routeMatches := s.liveAudio.toolID == "" || (s.currentVoiceTool == s.liveAudio.toolID && snapshot.Generation == s.liveAudio.generation)
+	routeMatches := s.voiceRouteMatches(token)
 	if state.mode == voicePresentationDotBar && frame.Phase == bridge.PhaseDraining &&
 		routeMatches && s.liveAudio.toolID != "" && voiceToolUsesNativeMarkedText(tool) &&
 		(s.relayPress == nil || s.relayPress.token != token || s.relayPress.capture == nil) {
@@ -583,8 +610,7 @@ func (s *shell) presentDictationFinal(token bridge.SessionToken, text string) {
 		voiceToolUsesNativeMarkedText(tool)) {
 		return
 	}
-	routeMatches := s.liveAudio.toolID == "" ||
-		(s.currentVoiceTool == s.liveAudio.toolID && snapshot.Generation == s.liveAudio.generation)
+	routeMatches := s.voiceRouteMatches(token)
 	if !routeMatches {
 		return
 	}

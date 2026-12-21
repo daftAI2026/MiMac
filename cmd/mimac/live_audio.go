@@ -64,6 +64,10 @@ func validateAudioBackend(backend string) error {
 	return audiobackendprefs.Validate(backend)
 }
 
+func (s *shell) remoteVoiceDeviceMatches(device bridge.Device) bool {
+	return device.Generation() == s.liveAudio.generation && device == s.liveAudio.owner
+}
+
 func (s *shell) desiredLiveAudioTool() *voiceTool {
 	if s.requireDeviceAccess() != nil || !s.audioRequested() || s.closing || s.plugins == nil || s.coordinator == nil ||
 		!s.remoteHasReservation() || s.remoteState.stopPending || s.remoteState.cleanupInFlight {
@@ -85,6 +89,7 @@ func (s *shell) desiredLiveAudioTool() *voiceTool {
 // This is host composition only: the core still knows sessions, keys and PCM,
 // while device, target selection and output stay in their respective adapters.
 func (s *shell) refreshLiveAudio() {
+	defer s.syncKeyboardGate()
 	s.blockUnpreparedLiveAudio()
 	if s.closing || s.powerInputBlocked() || s.liveAudio.retiring || s.remoteState.stopPending || s.remoteState.cleanupInFlight {
 		return

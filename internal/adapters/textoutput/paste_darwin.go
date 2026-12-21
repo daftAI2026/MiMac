@@ -1,5 +1,9 @@
 //go:build darwin
 
+// [INPUT] 剪贴板代次和目标资格
+// [OUTPUT] 借板、提交与有条件恢复
+// [POS] 向锁定目标发送粘贴键。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -154,8 +158,8 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 				return err
 			}
 		}
-		if pasteAllowed != nil && !pasteAllowed() {
-			return ErrTargetChanged
+		if err := finalPasteTransaction.checkBeforePost(board, matrixFinalCheck(pasteAllowed)); err != nil {
+			return err
 		}
 		sent = true
 		api.eventPostToPID(state.processID, events[0])
@@ -176,7 +180,12 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 			// The caller must skip copy-on-completion for this clipboard.
 			transport = "unicode_event"
 			state.directFinalRoute = transport
-			return true, insertUnicodeText(api, &state, text, check)
+			return true, insertUnicodeText(api, &state, text, func() error {
+				if err := check(); err != nil {
+					return err
+				}
+				return guard.checkRecovery()
+			})
 		}
 		return true, err
 	}

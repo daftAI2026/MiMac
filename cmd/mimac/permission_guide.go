@@ -1,6 +1,7 @@
 // [INPUT] Entry intent, selected capabilities, Settings visibility and permission state.
 // [OUTPUT] Shared guide placement and routing, readback on close and main-thread teardown.
 // [POS] MyGo permission guide. Update CLAUDE.md.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -159,7 +160,7 @@ func (s *shell) showPermissionGuideFor(preferred permissionGuideID, entry permis
 			s.showPermissionGuideWindow(s.guideWindow, s.generation, entry)
 		} else {
 			s.guideWindow.ShowInactive()
-			if entry == permissionGuideAuthorization {
+			if entry == permissionGuideAuthorization || entry == permissionGuideOverview && preferred != 0 {
 				// An earlier page must not drive guidance during the new
 				// pre-open wait, even if the panel was already visible.
 				s.stopPermissionGuideFollowing()
@@ -1137,6 +1138,12 @@ func permissionGuidePresentationTarget(snapshot permissionGuideSnapshot, preferr
 }
 
 func (s *permissionGuideState) runPermissionGuidePresentation(preferred permissionGuideID, entry permissionGuideEntry, settingsRunning bool, explicit, open func(permissionGuideID)) {
+	if entry == permissionGuideOverview && preferred != 0 {
+		access, exists := permissionGuideAccessForID(s.snapshot, preferred)
+		if !exists || access == permissionGuideUnknown || access == permissionGuideRestricted || access == permissionGuideGranted {
+			return
+		}
+	}
 	id := permissionGuidePresentationTarget(s.snapshot, preferred)
 	if id == 0 {
 		return

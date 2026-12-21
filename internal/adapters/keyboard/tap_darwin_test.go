@@ -111,7 +111,9 @@ func TestKeyboardTapSuppression(t *testing.T) {
 				check(cgEventFlagsChanged, code, flags, false, swallow)
 			}
 			if len(plan.members) == 1 {
+				mod(tc.code, tc.flags, true)
 				d.listener.SetPaused(true)
+				mod(tc.code, 0, true)
 				mod(tc.code, tc.flags, false)
 				mod(tc.code, 0, false)
 				d.listener.SetPaused(false)
@@ -190,5 +192,26 @@ func TestKeyboardActiveTapCreationFailure(t *testing.T) {
 	case <-d.done:
 	default:
 		t.Fatal("failed tap still running")
+	}
+}
+
+func TestKeyboardSavedOverlap(t *testing.T) {
+	if !NamedOverlap("right_alt", "Option") || NamedOverlap("right_alt", "unknown") || Overlaps("right_alt", nil, flagOption) {
+		t.Fatal("missing or ambiguous shortcut")
+	}
+	for _, tc := range []struct {
+		key   string
+		code  uint16
+		flags uint64
+		want  bool
+	}{
+		{"right_alt", 61, 0, true}, {"left_alt", 61, 0, false}, {"alt", 61, 0, true},
+		{"right_alt+space", 61, 0, true}, {"right_alt", 49, flagOption | deviceRightOption, true},
+		{"right_alt", 49, flagOption | deviceLeftOption, false}, {"shift+meta+c", 8, flagCommand | flagShift, true},
+		{"meta+c", 8, flagShift | flagCommand, false}, {"meta+c", 8, flagCommand | 4096, false}, {"fn", 63, 0, true},
+	} {
+		if ok := Overlaps(tc.key, []uint16{tc.code}, tc.flags); ok != tc.want {
+			t.Errorf("%+v", tc)
+		}
 	}
 }

@@ -18,7 +18,9 @@ import (
 type keyboardInput struct {
 	listener    *keyboard.Listener
 	device      bridge.Device
-	uid         string
+	uid         string // UI estimate only
+	source      string
+	actual      sysmic.Device
 	microphones []sysmic.Device
 	gesture     keyboard.Gesture
 	timer       *time.Timer
@@ -74,13 +76,14 @@ func (s *shell) connectKeyboard(config keyboardSettings,
 				s.window.Invalidate()
 			}
 		})
-	}, s.editButton != "")
+	}, s.keyboardPaused())
 	if err != nil {
 		return noop, err
 	}
-	s.keyboardInput = keyboardInput{listener: listener, device: device, gesture: keyboard.Gesture{Mode: config.Gesture}}
+	s.keyboardInput = keyboardInput{source: config.Source, listener: listener, device: device, gesture: keyboard.Gesture{Mode: config.Gesture}}
 	stop := func() error {
 		closeErr := listener.Close()
+		s.keyboardInput.token = bridge.SessionToken{}
 		s.keyboardInput.stopTimer()
 		s.keyboardInput.gesture.Clear()
 		return errors.Join(closeErr, s.coordinator.step(bridge.DeviceDisconnected(device)))
@@ -89,7 +92,7 @@ func (s *shell) connectKeyboard(config keyboardSettings,
 		return stop, err
 	}
 	read(func(devices []sysmic.Device, err error) {
-		if s.keyboardCurrent(device) {
+		if s.keyboardCurrent(device) && s.keyboardInput.sequence == 0 {
 			s.keyboardInput.selectMicrophone(config.Source, devices, err)
 			s.invalidateDeviceView()
 		}
@@ -99,14 +102,23 @@ func (s *shell) connectKeyboard(config keyboardSettings,
 
 func (k *keyboardInput) selectMicrophone(source string, devices []sysmic.Device, err error) {
 	k.microphones = devices
-	if source == "auto" {
-		source = ""
-	}
 	var selected sysmic.Device
 	if err == nil {
-		selected, err = sysmic.Select(devices, source)
+		selected, err = sysmic.Select(devices, microphoneUID(source))
 	}
 	k.uid, k.err = selected.UID, err
+}
+
+func (k *keyboardInput) acceptCapture(token bridge.SessionToken, plan sessionPlan, err error) {
+	if token != k.token || token.Device() != k.device || plan.system.device != k.device {
+		return
+	}
+	k.err = err
+	if d := plan.micDevice.Load(); d != nil && d.UID != "" {
+		k.actual, k.uid = *d, d.UID
+	} else if err != nil {
+		k.uid = ""
+	}
 }
 
 func (s *shell) keyboardCurrent(d bridge.Device) bool {
@@ -142,6 +154,7 @@ func (k *keyboardInput) stopTimer() {
 }
 
 func (s *shell) handleKeyboard(e keyboard.Event) error {
+	defer s.syncKeyboardGate()
 	k := &s.keyboardInput
 	state := s.coordinator.core.Snapshot()
 	if k.token.ID() != 0 && state.Session.Token != k.token {
@@ -199,28 +212,57 @@ func (s *shell) handleKeyboard(e keyboard.Event) error {
 	case keyboard.Finish:
 		return s.coordinator.step(bridge.VoiceEnded(k.press))
 	case keyboard.Cancel:
+		defer s.syncVoiceOverlay()
 		return s.coordinator.step(bridge.PressCancelled(k.press))
 	}
 	return nil
 }
 
+func (s *shell) keyboardPaused() bool {
+	if s.editButton != "" || s.closing || s.audioQuitPending || s.powerInputBlocked() || s.report.AudioCleanupFailed {
+		return true
+	}
+	if s.coordinator != nil && s.coordinator.core != nil {
+		state := s.coordinator.core.Snapshot()
+		if state.HasSession {
+			// Keep receiving release and stop for this device's admitted gesture.
+			return state.Session.Token.Device() != s.keyboardInput.device || state.Session.Phase == bridge.PhaseDraining
+		}
+		if state.HasDeferredVoice {
+			return true
+		}
+	}
+	return s.liveAudio.retiring || !s.systemMicReady() || s.remoteCleanupBlocksKeyboard()
+}
+
+func (s *shell) remoteCleanupBlocksKeyboard() bool {
+	h := s.audioSession
+	return h != nil && h.connection != nil && h.system == nil && (s.remoteState.cleanupInFlight || s.remoteState.stopPending)
+}
+
+func (s *shell) syncKeyboardGate() {
+	if l := s.keyboardInput.listener; l != nil {
+		l.SetPaused(s.keyboardPaused())
+	}
+}
+
 func (s *shell) beginKeyboardVoice() error {
 	k := &s.keyboardInput
 	state := s.coordinator.core.Snapshot()
-	if state.HasSession || state.HasDeferredVoice || s.audioQuitPending || s.liveAudio.retiring || s.report.AudioCleanupFailed || k.uid == "" || k.selection.tool == "" || k.selection.changed(s.selectedVoiceTool()) || !s.directTextVoiceSelected() {
+	if state.HasSession || state.HasDeferredVoice || s.audioQuitPending || s.liveAudio.retiring || s.report.AudioCleanupFailed || !supportsSystemMic(k.selection.tool, k.selection.cloud.provider) || k.selection.changed(s.selectedVoiceTool()) || !s.systemMicReady() {
 		return errAudioSessionResourcesNotReady
 	}
 	// A keyboard candidate never participates in remote route recovery or deferral.
-	if s.audioSession != nil && s.audioSession.connection != nil && (s.remoteState.cleanupInFlight || s.remoteState.stopPending) && s.audioSession.system == nil {
+	if s.remoteCleanupBlocksKeyboard() {
 		return errAudioSessionResourcesNotReady
 	}
 	m := s.liveAudio.system
-	if m == nil || m.device != k.device || m.uid != k.uid || m.identity.changed(s.selectedVoiceTool()) {
+	if m == nil || m.device != k.device || m.source != k.source || m.identity.changed(s.selectedVoiceTool()) {
 		resources, err := mygo.App.Path(mygo.PathResources)
 		if err != nil {
 			return err
 		}
-		if err := s.configureSystemMic(k.device, k.uid, resources); err != nil {
+		if err := s.configureSystemMic(k.device, k.source, resources); err != nil {
 			return err
 		}
 	}
@@ -237,6 +279,48 @@ func (s *shell) beginKeyboardVoice() error {
 	if err != nil || session.Press != press {
 		return errors.Join(err, errAudioSessionResourcesNotReady, s.coordinator.step(bridge.PressCancelled(press)))
 	}
-	k.press, k.token, k.err = press, session.Token, nil
+	k.press, k.token, k.err, k.actual = press, session.Token, nil, sysmic.Device{}
 	return nil
+}
+
+func (s *shell) setWorkspaceKeyboard(enabled bool, request func(func()), guide func(permissionGuideID, permissionGuideEntry)) error {
+	wasOff := s.keyboardSettings().Intent == inputIntentOff
+	if err := s.setKeyboardEnabled(enabled); err != nil {
+		return err
+	}
+	if !enabled || !wasOff || s.closing || s.audioQuitPending || s.requireDeviceAccess() != nil || s.keyboardSettings().Intent != inputIntentOn {
+		return nil
+	}
+	for _, id := range []permissionGuideID{permissionGuideInput, permissionGuidePostEvent, permissionGuideMicrophone} {
+		access, _ := permissionGuideAccessForID(s.keyboardAccess, id)
+		if access == permissionGuideGranted {
+			continue
+		}
+		if id == permissionGuideMicrophone && access == permissionGuideNotDetermined {
+			request(func() {
+				if !s.closing && !s.audioQuitPending && s.keyboardSettings().Intent == inputIntentOn && s.requireDeviceAccess() == nil {
+					s.refreshRemotePermissions()
+				}
+			})
+		} else {
+			guide(id, permissionGuideOverview)
+		}
+		break
+	}
+	return nil
+}
+
+func (s *shell) toggleWorkspaceKeyboard(enabled bool) error {
+	if s.window == nil || s.window.IsDestroyed() {
+		return s.setKeyboardEnabled(enabled)
+	}
+	return s.setWorkspaceKeyboard(enabled, func(done func()) {
+		if s.permissionGuideAppBundlePath() == "" {
+			return
+		}
+		keyboard.RequestMicrophoneWithCompletion(func() { mygo.RunOnMain(done) })
+	}, func(id permissionGuideID, entry permissionGuideEntry) {
+		s.onboarding.permissionGuideOpened = false
+		s.showPermissionGuideFor(id, entry)
+	})
 }

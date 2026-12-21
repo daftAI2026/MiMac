@@ -1,3 +1,7 @@
+// [INPUT] 听写目标与选区快照
+// [OUTPUT] 复核原框与切框恢复写入
+// [POS] 文本适配器的听写目标检查回归测试。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -192,7 +196,7 @@ func TestInsertInDifferentCapturedFieldUsesSavedElementNotAThirdFocusRead(t *tes
 			if test.moveAfter {
 				candidateNative.current.element++
 			}
-			err = InsertInDifferentCapturedField(origin, candidate, "整句恢复")
+			err = InsertInDifferentCapturedField(origin, candidate, "整句恢复", nil)
 			if test.wantInsert && !test.moveAfter {
 				if err != nil {
 					t.Fatalf("InsertInDifferentCapturedField = %v, want one write", err)
@@ -226,7 +230,7 @@ func TestInsertInSameFieldRequiresVerifiedEmptyValueAndOriginalSelection(t *test
 		origin, candidate := newTarget(t, originNative), newTarget(t, candidateNative)
 		defer origin.Close()
 		defer candidate.Close()
-		testutil.NoError(t, InsertInSameVerifiedEmptyField(origin, candidate, "整句恢复"))
+		testutil.NoError(t, InsertInSameVerifiedEmptyField(origin, candidate, "整句恢复", nil))
 		if len(candidateNative.insertCalls) != 1 || candidateNative.insertCalls[0] != "整句恢复" {
 			t.Fatalf("same-field insert calls = %#v", candidateNative.insertCalls)
 		}
@@ -239,7 +243,7 @@ func TestInsertInSameFieldRequiresVerifiedEmptyValueAndOriginalSelection(t *test
 		defer origin.Close()
 		defer candidate.Close()
 		candidateNative.current.fieldEmpty = false // A final transcript arrived after the empty snapshot.
-		if err := InsertInSameVerifiedEmptyField(origin, candidate, "整句恢复"); !errors.Is(err, ErrNoInsertionTarget) {
+		if err := InsertInSameVerifiedEmptyField(origin, candidate, "整句恢复", nil); !errors.Is(err, ErrNoInsertionTarget) {
 			t.Fatalf("late text write = %v, want ErrNoInsertionTarget", err)
 		}
 		if len(candidateNative.insertCalls) != 0 {
@@ -277,7 +281,7 @@ func TestInsertInSameFieldRequiresVerifiedEmptyValueAndOriginalSelection(t *test
 				candidate.target.snapshot.selection = test.candidateSelection
 				candidateNative.current.selection = test.candidateSelection
 			}
-			if err := InsertInSameVerifiedEmptyField(origin, candidate, "整句恢复"); !errors.Is(err, ErrNoInsertionTarget) {
+			if err := InsertInSameVerifiedEmptyField(origin, candidate, "整句恢复", nil); !errors.Is(err, ErrNoInsertionTarget) {
 				t.Fatalf("unsafe same-field insert = %v, want ErrNoInsertionTarget", err)
 			}
 			if len(candidateNative.insertCalls) != 0 {
@@ -305,7 +309,7 @@ func TestInsertInDifferentEmptyFieldRequiresOriginStillEmpty(t *testing.T) {
 		candidate := newTarget(t, candidateNative, 731, 903)
 		defer origin.Close()
 		defer candidate.Close()
-		testutil.NoError(t, InsertInDifferentVerifiedEmptyField(origin, candidate, "整句恢复"))
+		testutil.NoError(t, InsertInDifferentVerifiedEmptyField(origin, candidate, "整句恢复", nil))
 		if len(candidateNative.insertCalls) != 1 || candidateNative.insertCalls[0] != "整句恢复" {
 			t.Fatalf("different-field insert calls = %#v", candidateNative.insertCalls)
 		}
@@ -318,7 +322,7 @@ func TestInsertInDifferentEmptyFieldRequiresOriginStillEmpty(t *testing.T) {
 		candidate := newTarget(t, candidateNative, 732, 903)
 		defer origin.Close()
 		defer candidate.Close()
-		testutil.NoError(t, InsertInDifferentVerifiedEmptyField(origin, candidate, "整句恢复"))
+		testutil.NoError(t, InsertInDifferentVerifiedEmptyField(origin, candidate, "整句恢复", nil))
 		if len(candidateNative.insertCalls) != 1 || candidateNative.insertCalls[0] != "整句恢复" {
 			t.Fatalf("different-app insert calls = %#v", candidateNative.insertCalls)
 		}
@@ -371,7 +375,7 @@ func TestInsertInDifferentEmptyFieldRequiresOriginStillEmpty(t *testing.T) {
 				candidateNative.fieldEmpty = false
 				candidateNative.current.fieldEmpty = false
 			}
-			if err := InsertInDifferentVerifiedEmptyField(origin, candidate, "整句恢复"); !errors.Is(err, ErrNoInsertionTarget) {
+			if err := InsertInDifferentVerifiedEmptyField(origin, candidate, "整句恢复", nil); !errors.Is(err, ErrNoInsertionTarget) {
 				t.Fatalf("unsafe different-field insert = %v, want ErrNoInsertionTarget", err)
 			}
 			if len(candidateNative.insertCalls) != 0 {
@@ -401,7 +405,7 @@ func TestLateWeTypeRecoveryDoesNotDuplicateNormalFinalCommitAfterFieldSwitch(t *
 		// The normal WeType final insert arrives in A while focus is already in B.
 		originNative.fieldEmpty = false
 		originNative.current.fieldEmpty = false
-		if err := InsertInDifferentVerifiedEmptyField(origin, candidate, "正常完整提交"); !errors.Is(err, ErrNoInsertionTarget) {
+		if err := InsertInDifferentVerifiedEmptyField(origin, candidate, "正常完整提交", nil); !errors.Is(err, ErrNoInsertionTarget) {
 			t.Fatalf("late local result = %v, want existing final commit to win", err)
 		}
 		if len(candidateNative.insertCalls) != 0 {

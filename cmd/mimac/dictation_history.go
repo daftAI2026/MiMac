@@ -1,6 +1,7 @@
 // [INPUT] A captured voice press, its final text and its matching audio receipt.
 // [OUTPUT] One history record whose tool_name preserves the concrete provider or model used at press start. Late fallback updates the original token and stores the actual recognizer separately.
 // [POS] Dictation history capture and workspace actions. Update CLAUDE.md with this contract.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -25,9 +26,18 @@ import (
 	"mimac.local/mimac/internal/dictationhistory"
 )
 
+// The shared host can change its remote connection during a keyboard press.
+type pressSource struct {
+	system     *systemMicRoute
+	owner      bridge.Device
+	connection *liveAudioConnection
+	identity   recognitionIdentity
+}
+
 // Each physical press captures its tool and retention choices before audio starts.
 // Switching tools or toggling retention cannot reattribute an older result.
 type historyPress struct {
+	source                pressSource
 	token                 bridge.SessionToken
 	clipboardGuard        *textoutput.ClipboardGuard
 	finalDiagnostic       textoutput.DeliveryDiagnostic
@@ -184,7 +194,7 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 		s.voiceOverlay.providerToken, s.voiceOverlay.providerCapability = token, tool.liveText
 		s.configureVoiceInterim()
 	}
-	native := voiceToolUsesNativeMarkedText(tool) && tool.id == s.liveAudio.toolID && token.Device().Generation() == s.liveAudio.generation
+	native := voiceToolUsesNativeMarkedText(tool) && tool.id == s.liveAudio.toolID && s.remoteVoiceDeviceMatches(token.Device())
 	captions := s.voiceOverlay.interim.PartialsEnabled()
 	relay := native && watch == nil && s.audioSession != nil
 	direct := voiceToolUsesDirectText(tool)
@@ -194,11 +204,18 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 	press := &historyPress{token: token, start: time.Now(), text: prefs.KeepDictationText, audio: prefs.KeepDictationAudio,
 		textEpoch: s.historyTextEpoch, audioEpoch: s.historyAudioEpoch}
 	press.host = s.audioSession
+	if h := press.host; h != nil {
+		if plan, ok := h.planFor(token); ok {
+			press.source = pressSource{plan.system, plan.owner, plan.connection, plan.identity}
+		} else {
+			press.source = pressSource{nil, h.owner, h.connection, h.identity}
+		}
+	}
 	s.desktopPress = press
 	if prefs.CopyDictationToClipboard {
 		s.clipboardPress = press
 	}
-	if s.clipboardWrite == nil && (direct || prefs.CopyDictationToClipboard) {
+	if s.clipboardWrite == nil && (direct || native || prefs.CopyDictationToClipboard) {
 		press.clipboardGuard = textoutput.NewClipboardGuard(func() bool { return s.desktopAllowed(press) }, func() bool { return s.shouldKeepFinalOnClipboard(press) })
 	}
 	if press.audio || press.text {

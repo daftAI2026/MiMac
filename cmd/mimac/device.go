@@ -1,3 +1,7 @@
+// [INPUT] 设备与插件状态
+// [OUTPUT] 主窗刷新与监听准入
+// [POS] 主线程的设备状态与界面同步。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -194,6 +198,7 @@ func (s *shell) handleDeviceEvent(event xiaomi.MonitorEvent) {
 }
 
 func (s *shell) invalidateDeviceView() {
+	s.syncKeyboardGate()
 	s.syncVoiceOverlay()
 	s.updateTrayMenu()
 	s.invalidateOnboardingWindow()

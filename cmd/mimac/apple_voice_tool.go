@@ -1,9 +1,12 @@
+// [INPUT] Apple language preferences and installed assets.
+// [OUTPUT] Readiness and remote attachment to the shared recognizer.
+// [POS] Apple voice tool discovery and remote routing.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"sync"
 	"time"
@@ -16,19 +19,12 @@ import (
 const appleSpeechToolID = "voice-apple-speech"
 const appleSpeechCleanupPendingSource = "apple-speech:cleanup-pending"
 
-func appleSpeechAudioRouteFactory(_ context.Context, config audioRouteConfig) (liveAudioRoute, error) {
-	locale, err := selectedAppleSpeechRouteLocale()
+func appleSpeechAudioRouteFactory(ctx context.Context, config audioRouteConfig) (liveAudioRoute, error) {
+	dest, err := appleRecognition(config, beginDirectTranscript)
 	if err != nil {
-		return nil, fmt.Errorf("read Apple Speech language preference: %w", err)
+		return nil, err
 	}
-	return openAppleAudioRoute(
-		config.Generation,
-		filepath.Join(config.ResourcesPath, "libMiMacATVV.dylib"),
-		filepath.Join(config.ResourcesPath, "libMiMacSpeech.dylib"),
-		locale,
-		config.OnPartial,
-		config.PartialsEnabled,
-	)
+	return remoteRecognition(ctx, config, dest)
 }
 
 // Discovery retains a partial owner if native cancellation has not joined.

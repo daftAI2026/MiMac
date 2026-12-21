@@ -1,3 +1,7 @@
+// [INPUT] 中断时保留的音频和目标
+// [OUTPUT] 原句恢复或手动取回
+// [POS] 宿主的中断录音恢复流程回归测试。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -568,5 +572,26 @@ func TestRecordedDictationSharesSlotAndSkipsCancelledWork(t *testing.T) {
 	if err != nil || manual.text != "主动重转写" || manual.source != dictationhistory.TranscriptSourceManual ||
 		manual.recognizer != appleFallbackRecognizerName {
 		t.Fatalf("manual=%+v err=%v", manual, err)
+	}
+}
+
+func TestInterruptedDictationLostClipboardNoWrite(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	s := &shell{coordinator: newDeviceCoordinator()}
+	p := &historyPress{token: token, clipboardGuard: &textoutput.ClipboardGuard{}}
+	s.clipboardPress = p
+	p.released.Store(true)
+	s.preferencesState.value.CopyDictationToClipboard = true
+	copies := 0
+	s.clipboardWrite = func(string) error { copies++; return nil }
+	clip := &audiosession.ReceiverPCM{Token: token, Status: audiosession.PCMHistoryComplete, SampleRate: 16000, Samples: []int16{1, 2}}
+	origin := &interruptedTargetProbe{}
+	posted := make(chan func(), 1)
+	s.recoverInterruptedDictationForTool(t.Context(), "", p, clip, origin, func() bool { return true }, func(context.Context, int, []int16) (dictationFinal, error) {
+		return dictationFinal{text: "manual", recognizer: "test", pluginID: "test"}, nil
+	}, func(fn func()) { posted <- fn })
+	runHostTask(t, posted)
+	if origin.targetReads != 0 || copies != 0 || s.interruptedDictation.text != "manual" {
+		t.Fatalf("reads=%d copies=%d result=%q", origin.targetReads, copies, s.interruptedDictation.text)
 	}
 }

@@ -93,6 +93,7 @@ func (s *shell) navigationChanged() {
 		s.closeHistoryPage()
 	}
 	if s.page == pageMappings {
+		s.checkMappingConflicts()
 		s.refreshRemotePermissions()
 		if s.monitor == nil && !s.deviceReadBusy && !s.deviceNeedsPermission {
 			s.detectDevice()

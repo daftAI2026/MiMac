@@ -60,6 +60,9 @@ func (s *shell) mappingProfileFrom(profiles []devices.Profile) devices.Profile {
 func (s *shell) viewMappingDevice(id string) {
 	s.endShortcutRecording()
 	s.mappingView.profileID = id
+	if id == keyboard.ProfileID {
+		s.refreshKeyboardConflicts()
+	}
 	s.mappingError = ""
 }
 
@@ -248,6 +251,9 @@ func (s *shell) mappingActionTable(c *ui.Context, a appearance, profile devices.
 			})
 			movingSelectionBackground(c, rows, selectedBounds, a.theme.Surface, settingsGroupRadius, "mapping-selection")
 		})
+		if isKeyboard {
+			s.keyboardConflictHint(c, a)
+		}
 		if isKeyboard && s.keyboardSettings().Trigger == "fn" {
 			s.keyboardFnHint(c, a)
 		}
@@ -287,7 +293,7 @@ func (s *shell) mappingDeviceFooter(c *ui.Context, a appearance, isKeyboard bool
 			}
 			if appButton(c, a, action, s.mappingLoadFailed).MinHeight(height).Padding(controlInset, spaceSM).Clicked() {
 				s.endShortcutRecording()
-				if err := s.setKeyboardEnabled(!enabled); err != nil {
+				if err := s.toggleWorkspaceKeyboard(!enabled); err != nil {
 					s.mappingError = "无法更改键盘状态"
 				} else {
 					s.mappingError = ""

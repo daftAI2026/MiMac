@@ -1,3 +1,7 @@
+// [INPUT] Synthetic devices, overlay renderer and host sessions.
+// [OUTPUT] Token-scoped presentation and cleanup checks.
+// [POS] Host voice overlay regressions.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -396,7 +400,10 @@ func setupVoicePromptSessionTarget(t *testing.T, s *shell, mode voicePresentatio
 	s.liveAudio.connection = connection
 	s.audioSession.connection = connection
 	s.audioSession.toolID = toolID
-	s.liveAudio.generation = 1 // beginHostVoice uses generation 1.
+	owner, err := bridge.NewDevice("synthetic-source", 1)
+	testutil.NoError(t, err)
+	s.liveAudio.owner, s.audioSession.owner = owner, owner
+	s.liveAudio.generation = owner.Generation()
 	t.Cleanup(func() {
 		s.stopVoicePromptPresentation()
 		s.waitVoicePromptPresentationRestore()
@@ -589,7 +596,7 @@ func TestNativeMarkedTextWatchIsScopedToDoubaoAndWeTypeDotSessions(t *testing.T)
 			press := beginHostVoice(t, s)
 			token := s.coordinator.core.Snapshot().Session.Token
 			s.liveAudio.toolID = s.currentVoiceTool
-			s.liveAudio.generation = token.Device().Generation()
+			s.liveAudio.owner, s.liveAudio.generation = token.Device(), token.Device().Generation()
 			if frame := s.voiceOverlayFrameAt(time.Now()); !frame.Visible || frame.Token != token || len(watches) != 1 {
 				t.Fatalf("marked-text watch did not start for active %s session: frame=%+v watches=%d", toolID, frame, len(watches))
 			}
@@ -641,7 +648,7 @@ func TestNativeMarkedTextWatchStopsOnPreferenceOrToolChange(t *testing.T) {
 	beginHostVoice(t, s)
 	token := s.coordinator.core.Snapshot().Session.Token
 	s.liveAudio.toolID = s.currentVoiceTool
-	s.liveAudio.generation = token.Device().Generation()
+	s.liveAudio.owner, s.liveAudio.generation = token.Device(), token.Device().Generation()
 	s.voiceOverlayFrameAt(time.Now())
 	if len(watches) != 1 {
 		t.Fatalf("watch count before changes = %d, want 1", len(watches))
@@ -875,7 +882,7 @@ func TestReleasedIMERelaySettlesWithoutPresentingFinalAfterCoreDrain(t *testing.
 	token := s.coordinator.core.Snapshot().Session.Token
 	view.visible, view.token = true, token
 	s.currentVoiceTool, s.liveAudio.toolID = "voice-wetype", "voice-wetype"
-	s.liveAudio.generation = token.Device().Generation()
+	s.liveAudio.owner, s.liveAudio.generation = token.Device(), token.Device().Generation()
 	testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 	p := &historyPress{token: token, toolID: s.currentVoiceTool}
 	p.released.Store(true)
@@ -911,7 +918,8 @@ func TestVoiceOverlayDoesNotKeepDotAliveForExternalRelay(t *testing.T) {
 	token := core.Snapshot().Session.Token
 	tool := &voiceTool{id: "voice-doubao", liveText: voiceToolLiveTextMarkedRange}
 	s.tools = []*voiceTool{tool}
-	s.currentVoiceTool, s.liveAudio.toolID, s.liveAudio.generation = tool.id, tool.id, token.Device().Generation()
+	s.currentVoiceTool, s.liveAudio.toolID = tool.id, tool.id
+	s.liveAudio.owner, s.liveAudio.generation = token.Device(), token.Device().Generation()
 	relay := &historyPress{token: token, toolID: tool.id}
 	s.relayPress = relay
 	relay.awaitingCommit.Store(true)
@@ -945,7 +953,7 @@ func TestDoubaoRelayKeepsCaptionClearAfterRelease(t *testing.T) {
 		token := s.coordinator.core.Snapshot().Session.Token
 		view.visible, view.token = true, token
 		s.currentVoiceTool, s.liveAudio.toolID = "voice-doubao", "voice-doubao"
-		s.liveAudio.generation = token.Device().Generation()
+		s.liveAudio.owner, s.liveAudio.generation = token.Device(), token.Device().Generation()
 		testutil.NoError(t, s.coordinator.step(bridge.VoiceEnded(press)))
 		p := &historyPress{token: token, toolID: s.currentVoiceTool}
 		p.released.Store(true)

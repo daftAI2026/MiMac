@@ -1,3 +1,7 @@
+// [INPUT] 本地安装身份与保存的语音动作
+// [OUTPUT] 只读配置快照和物理键证据
+// [POS] 外部输入法安装和配置发现。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package wetype
 
 import (
@@ -123,6 +127,13 @@ func wetypeAction(candidate Candidate, scope, actionID, name, keyCodes, modifier
 		Scope:      scope,
 		Gesture:    "unknown",
 		Candidates: []voicetools.Candidate{{Raw: string(raw)}},
+	}
+	codes, mods, taps := shortcut[keyCodes], shortcut[modifiers], shortcut[tapCount]
+	var keys []uint16
+	var flags, count *uint32
+	if codes.Status == "present" && mods.Status == "present" && taps.Status == "present" && codes.Type == keyCodeArrayValueType && mods.Type == int32ValueType && taps.Type == int32ValueType &&
+		json.Unmarshal(codes.Value, &keys) == nil && len(keys) > 0 && json.Unmarshal(mods.Value, &flags) == nil && flags != nil && json.Unmarshal(taps.Value, &count) == nil && count != nil && (*count == 1 || *count == 2) {
+		action.Saved = &voicetools.SavedShortcut{Codes: keys, Flags: uint64(*flags)}
 	}
 	if actionID == pttActionID && isFnPTT(candidate, keyCodes, modifiers, tapCount) {
 		action.Gesture = string(bridge.ActionHold)

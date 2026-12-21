@@ -1,3 +1,7 @@
+// [INPUT] 剪贴板代次和目标资格
+// [OUTPUT] 借板、提交与有条件恢复
+// [POS] 剪贴板租约和恢复事务回归测试。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -594,5 +598,31 @@ func TestDirectPasteConflictPreservesNewUserCopy(t *testing.T) {
 		if !errors.Is(err, ErrSelectionChanged) || guard.Disposition() != want || !samePasteboardItems(board.items, user) || tx.pending != nil {
 			t.Fatalf("during=%v err=%v disposition=%s", during, err, guard.Disposition())
 		}
+	}
+}
+
+func TestPasteBoardChangesDuringFinalFocus(t *testing.T) {
+	board := &pasteBoardFixture{count: 5}
+	tx := &pasteTransaction{wait: func() { t.Error("sent") }}
+	other := []pasteboardItem{{{kind: pasteTextType, data: []byte("new")}}}
+	err := tx.run(board, "final", false, func() error { return nil }, func() error {
+		return tx.checkBeforePost(board, func() bool { board.items = other; board.count++; return true })
+	})
+	if !errors.Is(err, ErrClipboardChanged) || !reflect.DeepEqual(other, board.items) || tx.pending != nil {
+		t.Fatalf("err=%v log=%v", err, board.log)
+	}
+}
+
+func TestClipboardRecoveryDoesNotBorrowNewGeneration(t *testing.T) {
+	board := &pasteBoardFixture{}
+	g := newClipboardGuard(board, func() bool { return true }, func() bool { return true }, nil, nil).Recovery()
+	if !g.Unchanged() {
+		t.Fatal("fresh guard")
+	}
+	board.count++
+	tx := &pasteTransaction{}
+	err := tx.runWithReadWaitGuarded(board, "fallback", false, func() error { return nil }, func() error { t.Fatal("sent"); return nil }, nil, g, nil)
+	if !errors.Is(err, ErrClipboardChanged) || len(board.log) != 0 {
+		t.Fatal("borrowed user copy")
 	}
 }

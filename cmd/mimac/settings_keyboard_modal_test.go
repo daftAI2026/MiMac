@@ -123,3 +123,17 @@ func TestKeyboardAutoMicrophoneName(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestKeyboardBluetoothWarning(t *testing.T) {
+	s := &shell{}
+	s.keyboardModal.microphones = []sysmic.Device{{UID: "bt", Name: "耳机", Transport: "bluetooth", Channels: 1}}
+	view := ui.NewTester(func(c *ui.Context) { s.keyboardSettingsDetails(c, appAppearance(false, 0)) }, 520, 600)
+	if !view.HasText("使用蓝牙耳机麦克风时，音乐音质可能下降。可改用 USB 麦克风或遥控器语音键。") {
+		t.Fatal("missing bluetooth warning")
+	}
+}
+
+func currentMicrophoneName(devices []sysmic.Device, inventoryErr bool, source string) string {
+	name, _ := (&shell{}).microphoneDisplay(keyboardSettingsModalSnapshot{microphones: devices, microphoneErr: inventoryErr}, source)
+	return name
+}

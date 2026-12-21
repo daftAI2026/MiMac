@@ -1,5 +1,9 @@
 //go:build darwin
 
+// [INPUT] 原始目标、提交证据与备用结果
+// [OUTPUT] 中转交付和手动取回
+// [POS] 中转目标的原生读写。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -716,11 +720,11 @@ func (e *axRelayEditor) checkFocus() error {
 }
 
 func (e *axRelayEditor) insert(expected relayDocument, text string, keep bool, pasteAllowed func() bool) (bool, bool) {
-	status, clipboard, _ := e.deliver(expected, text, keep, pasteAllowed, false)
+	status, clipboard, _ := e.deliver(expected, text, keep, pasteAllowed, false, nil)
 	return status == DeliveryConfirmedInserted, clipboard
 }
 
-func (e *axRelayEditor) deliver(expected relayDocument, text string, keep bool, guard func() bool, owned bool) (DeliveryStatus, bool, error) {
+func (e *axRelayEditor) deliver(expected relayDocument, text string, keep bool, guard func() bool, owned bool, recovery *ClipboardGuard) (DeliveryStatus, bool, error) {
 	target, err := captureFinalDictationTarget(captureRequest{ownedText: owned})
 	if err != nil {
 		return DeliveryBlockedBeforeSend, false, err
@@ -732,6 +736,6 @@ func (e *axRelayEditor) deliver(expected relayDocument, text string, keep bool, 
 		!e.matchesFocused(expected) || !guard() {
 		return DeliveryBlockedBeforeSend, false, ErrTargetChanged
 	}
-	clipboard, err := target.target.insertFinalGuarded(text, keep, guard)
+	clipboard, err := target.target.insertFinalWithClipboardGuard(text, keep, guard, recovery)
 	return DictationDeliveryStatus(err), clipboard, err
 }

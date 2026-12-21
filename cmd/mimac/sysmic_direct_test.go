@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -22,6 +23,7 @@ import (
 
 	"golang.org/x/net/websocket"
 	"mimac.local/mimac/internal/adapters/keyboard"
+	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/sysmic"
 	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/adapters/xiaomi"
@@ -79,9 +81,9 @@ func newMicFixture(t *testing.T, tool *voiceTool) *micFixture {
 	device, err := bridge.NewDevice("synthetic-input", 11)
 	testutil.NoError(t, err)
 	f.press = voiceAudioTestPress(t, device, 1)
-	f.route = &systemMicRoute{device: device, uid: "pinned", identity: recognitionFor(tool, 9),
+	f.route = &systemMicRoute{device: device, source: "pinned", identity: recognitionFor(tool, 9),
 		prepare: func(ctx context.Context, uid string, fence *sysmic.Fence) (*sysmic.Capture, error) {
-			if uid != "pinned" {
+			if uid != microphoneUID(f.route.source) {
 				t.Error("microphone UID changed")
 			}
 			f.capture, f.feed = sysmic.NewReplay(fence)
@@ -135,7 +137,7 @@ func (f *micFixture) begin(t *testing.T) bridge.SessionToken {
 	waitMic(t, func() bool { return !f.capture.Stats().Started.IsZero() })
 	session := f.coordinator.core.Snapshot().Session
 	plan, ok := f.audioSession.planFor(session.Token)
-	if !ok || plan.micUID != "pinned" || plan.identity != f.route.identity || session.Phase != bridge.PhasePreparing {
+	if !ok || plan.micSource != f.route.source || plan.identity != f.route.identity || session.Phase != bridge.PhasePreparing {
 		t.Fatal("admission painted capture or changed plan")
 	}
 	return session.Token
@@ -166,9 +168,13 @@ func (f *micFixture) settle(t *testing.T, final string) {
 	waitMic(t, func() bool { return f.capture.Stats().Closed })
 }
 
-func TestSystemMicLocalDirect(t *testing.T) { runLocalMic(t, false) }
-func TestKeyboardLocalDirect(t *testing.T)  { runLocalMic(t, true) }
-func runLocalMic(t *testing.T, fromKeyboard bool) {
+func TestSystemMicLocalDirect(t *testing.T) { runLocalMic(t, false, false) }
+func TestKeyboardLocalDirect(t *testing.T)  { runLocalMic(t, true, false) }
+func TestKeyboardDualOnline(t *testing.T) {
+	t.Run("local", func(t *testing.T) { runLocalMic(t, true, true) })
+	t.Run("stream", func(t *testing.T) { runStreamingMic(t, "online", true) })
+}
+func runLocalMic(t *testing.T, fromKeyboard, online bool) {
 	want := markedPCM(16003)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -204,6 +210,9 @@ func runLocalMic(t *testing.T, fromKeyboard bool) {
 	})
 	if fromKeyboard {
 		f.bindKeyboard(t)
+		if online {
+			f.route.source, f.keyboardInput.source, f.keyboardInput.uid = "auto", "auto", ""
+		}
 	}
 	f.install(t, r)
 	remote, err := newLocalASRRoute(t.Context(), cfg, func(context.Context, atvv.StreamKey) (audiosession.Source, error) {
@@ -238,11 +247,15 @@ func runLocalMic(t *testing.T, fromKeyboard bool) {
 	other := voiceAudioTestPress(t, device, 1)
 	acceptVoiceAudioEdge(t, f.coordinator, device, other, devices.EdgeDown)
 	acceptVoiceAudioEdge(t, f.coordinator, device, other, devices.EdgeUp)
-	testutil.NoError(t, f.coordinator.step(bridge.DeviceDisconnected(device)))
-	f.beginRemoteDisconnectCleanup(12)
-	runHostTask(t, f.tasks)
-	if discarded.Load() != 1 || f.liveAudio.connection != nil || f.coordinator.core.Snapshot().Session.Token != token || requests.Load() != 0 {
-		t.Fatalf("remote isolation failed: discard=%d cleanup=%v", discarded.Load(), f.remoteState.err)
+	if !online {
+		testutil.NoError(t, f.coordinator.step(bridge.DeviceDisconnected(device)))
+		f.beginRemoteDisconnectCleanup(12)
+		runHostTask(t, f.tasks)
+		if discarded.Load() != 1 || f.liveAudio.connection != nil || f.coordinator.core.Snapshot().Session.Token != token || requests.Load() != 0 {
+			t.Fatalf("remote isolation failed: discard=%d cleanup=%v", discarded.Load(), f.remoteState.err)
+		}
+	} else {
+		defer conn.Close(context.Background())
 	}
 	f.feed(want[1001:])
 	if fromKeyboard {
@@ -380,6 +393,10 @@ func runStreamingMic(t *testing.T, mode string, fromKeyboard bool) {
 		f.bindKeyboard(t)
 	}
 	f.install(t, r)
+	if mode == "online" {
+		f.connectRemote(t, 12)
+		mode = "late_ack"
+	}
 	if upgrades.Load() != 0 {
 		t.Fatal("dial before confirmation")
 	}
@@ -438,7 +455,7 @@ func runStreamingMic(t *testing.T, mode string, fromKeyboard bool) {
 	case "late_ack":
 		tool.cloud = cloudSpeechSelection{provider: openAIProvider}
 		tool.sequence++
-		f.route.uid = "changed"
+		f.route.source = "changed"
 		if fromKeyboard {
 			f.keyboardEdge(t, keyboard.Up, 300)
 		} else {
@@ -520,7 +537,7 @@ func TestSystemMicCloudSelection(t *testing.T) {
 	for _, p := range speechProviders {
 		tool := &voiceTool{id: openAISpeechToolID, recognitionConfig: recognitionConfig{cloud: cloudSpeechSelection{provider: p}}, sequence: 14}
 		frozen := recognitionFor(tool, 8)
-		route, err := cloudRecognition(audioRouteConfig{}, tool.cloud, func() (transcriptTarget, error) { panic("early target") })
+		route, err := cloudRecognition(audioRouteConfig{recognitionConfig: tool.recognitionConfig}, func() (transcriptTarget, error) { panic("early target") })
 		testutil.NoError(t, err)
 		if (route.openTimeout != 0) != (p == seedProvider) {
 			t.Fatal("wrong protocol")
@@ -534,5 +551,249 @@ func TestSystemMicCloudSelection(t *testing.T) {
 		if !frozen.changed(tool) {
 			t.Fatal("stale revision")
 		}
+	}
+}
+
+// Use the production route and key handler. Replace only the physical input,
+// editor and external recognition dependencies before the first key edge.
+func (f *micFixture) configureKeyboard(t *testing.T) *directRecognitionRoute {
+	t.Helper()
+	f.bindKeyboard(t)
+	prepare := f.route.prepare
+	testutil.NoError(t, f.configureSystemMic(f.route.device, f.route.source, t.TempDir()))
+	f.route = f.liveAudio.system
+	f.route.prepare = prepare
+	r := f.route.destination
+	r.targets.capture = f.target
+	f.coordinator.voiceButton = "voice"
+	testutil.NoError(t, f.coordinator.step(bridge.DeviceConnected(f.press.Device())))
+	return r
+}
+
+func (f *micFixture) connectRemote(t *testing.T, generation uint64) bridge.Device {
+	t.Helper()
+	d, err := bridge.NewDevice("xiaomi-rc003", generation)
+	testutil.NoError(t, err)
+	conn := &liveAudioConnection{}
+	f.liveAudio.connection, f.liveAudio.owner, f.liveAudio.generation = conn, d, generation
+	f.audioSession.connection, f.audioSession.owner = conn, d
+	f.remoteState.deviceID = d.ID()
+	testutil.NoError(t, f.coordinator.step(bridge.DeviceConnected(d)))
+	return d
+}
+
+type keyboardCaptionView struct {
+	fakeVoiceOverlay
+	final string
+}
+
+func (v *keyboardCaptionView) presentFinal(_ bridge.SessionToken, text string) bool {
+	v.final = text
+	return true
+}
+
+func TestKeyboardSysMicApple(t *testing.T) {
+	for _, mode := range []string{"same_generation", "different_generation", "reconnect", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			prepareAppleSpeechSettingsTest(t, "en-US")
+			tool := &voiceTool{id: appleSpeechToolID, liveText: voiceToolLiveTextSupported}
+			f := newMicFixture(t, tool)
+			f.preferencesState.value.VoicePresentation = voicePresentationDotBar
+			view := &keyboardCaptionView{}
+			f.voiceOverlay.open = func(func() voiceOverlayFrame, func(error)) (voiceOverlayView, error) { return view, nil }
+			f.applyVoicePresentationSelection()
+			r := f.configureKeyboard(t)
+			if r.openWithPartials == nil || r.onPartial == nil || !r.partialsEnabled() {
+				t.Fatal("missing caption subscription")
+			}
+			rec := &applePartialRecognizerTestStub{appleRecognizerTestStub: &appleRecognizerTestStub{hostPCMSink: newHostPCMSink(), text: "final"}}
+			r.openWithPartials = func(_ context.Context, enabled bool) (localRecognizer, error) {
+				if !enabled {
+					t.Error("partials off")
+				}
+				return rec, nil
+			}
+			generation := uint64(12)
+			if mode == "same_generation" {
+				generation = f.route.device.Generation()
+			}
+			remote := f.connectRemote(t, generation)
+			token := f.begin(t)
+			want := markedPCM(320)
+			f.feed(want)
+			runHostTask(t, f.tasks)
+			select {
+			case got := <-rec.writes:
+				if !slices.Equal(got, want) {
+					t.Fatal("PCM changed")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing PCM")
+			}
+			f.syncVoiceOverlay()
+			rec.emit("stable", "draft")
+			check := func() {
+				t.Helper()
+				frame := f.voiceOverlayFrameAt(time.Now())
+				if frame.Token != token || frame.InterimStable != "stable" || frame.InterimTentative != "draft" || len(f.editor.inserted()) != 0 {
+					t.Fatalf("caption lost or posted early: %+v", frame)
+				}
+			}
+			check()
+			if mode == "reconnect" {
+				testutil.NoError(t, f.coordinator.step(bridge.DeviceDisconnected(remote)))
+				f.remoteState.stopPending = true
+				check()
+				testutil.NoError(t, f.releaseRemoteAudio(f.audioSession))
+				f.remoteState.stopPending = false
+				check()
+				f.connectRemote(t, generation+1)
+				check()
+			}
+			stale := voicePromptTestToken(t, remote.ID(), token.Device().Generation())
+			if _, err := f.route.deliver(stale, "stale"); !errors.Is(err, context.Canceled) {
+				t.Fatal("foreign token delivered")
+			}
+			if mode == "cancel" {
+				f.keyboardEdge(t, keyboard.Other, 120)
+			}
+			f.keyboardEdge(t, keyboard.Up, 300)
+			if mode != "cancel" {
+				f.settle(t, "final")
+				if view.final != "final" {
+					t.Fatal("final caption not shown")
+				}
+			} else {
+				waitHostSignal(t, rec.closed)
+				if len(f.editor.inserted()) != 0 || view.final != "" || rec.drains.Load() != 0 || f.coordinator.core.Snapshot().HasSession {
+					t.Fatal("cancel committed")
+				}
+			}
+			waitMic(t, func() bool { return f.capture.Stats().Closed && rec.closeCalls.Load() == 1 })
+			rec.emit("late", "draft")
+			if f.voiceOverlay.interim.WantsPartials(token) {
+				t.Fatal("retired draft still active")
+			}
+		})
+	}
+}
+
+func TestKeyboardSysMicHTTP(t *testing.T) {
+	for _, p := range speechProviders {
+		if p == seedProvider {
+			continue
+		}
+		t.Run(p.key, func(t *testing.T) { runKeyboardHTTP(t, p, "final") })
+	}
+	for _, mode := range []string{"failure", "timeout", "cancel"} {
+		t.Run(mode, func(t *testing.T) { runKeyboardHTTP(t, openAIProvider, mode) })
+	}
+}
+
+func runKeyboardHTTP(t *testing.T, p speechProvider, mode string) {
+	want := markedPCM(1600)
+	var calls atomic.Int32
+	var released atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		calls.Add(1)
+		body, err := io.ReadAll(req.Body)
+		if err != nil || !released.Load() || req.Method != "POST" {
+			t.Error("unexpected upload")
+		}
+		auth := "Bearer test-only"
+		reply := `{"text":"final"}`
+		switch p {
+		case deepgramProvider:
+			auth = "Token test-only"
+			reply = `{"results":{"channels":[{"alternatives":[{"transcript":"final"}]}]}}`
+		case elevenLabsProvider:
+			auth = ""
+			if req.Header.Get("xi-api-key") != "test-only" {
+				t.Error("missing API key")
+			}
+		case qwenProvider:
+			reply = `{"choices":[{"finish_reason":"stop","message":{"content":"final"}}]}`
+		case funASRProvider:
+			reply = `{"output":{"text":"final","sentence":{"text":"final","sentence_end":true}}}`
+		}
+		if req.Header.Get("Authorization") != auth {
+			t.Error("wrong credential")
+		}
+		if p.dashScope() {
+			const marker = "data:audio/wav;base64,"
+			_, tail, ok := strings.Cut(string(body), marker)
+			raw, _, _ := strings.Cut(tail, "\"")
+			body, err = base64.StdEncoding.DecodeString(raw)
+			if !ok || err != nil {
+				t.Error("invalid inline WAV")
+			}
+		}
+		i := bytes.Index(body, []byte("RIFF"))
+		if i < 0 || len(body) < i+44+2*len(want) || binary.LittleEndian.Uint32(body[i+24:]) != 16000 || !slices.Equal(decodeSamples(body[i+44:i+44+2*len(want)]), want) {
+			t.Error("wrong PCM")
+		}
+		switch mode {
+		case "failure":
+			http.Error(w, "failed", http.StatusUnauthorized)
+		case "timeout":
+			select {
+			case <-req.Context().Done():
+			case <-time.After(3 * time.Second):
+				t.Error("timeout did not cancel request")
+			}
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, reply)
+		}
+	}))
+	defer server.Close()
+	timeout := 2 * time.Second
+	if mode == "timeout" {
+		timeout = 250 * time.Millisecond
+	}
+	cfg, err := (openaispeech.Config{BaseURL: server.URL + "/v1", Model: p.model, Protocol: p.protocol, Timeout: timeout}).Normalize()
+	testutil.NoError(t, err)
+	keys := speechTestSecrets{}
+	testutil.NoError(t, writeOpenAISpeechCredential(keys, cfg, "test-only"))
+	tool := &voiceTool{id: openAISpeechToolID, recognitionConfig: recognitionConfig{cloud: cloudSpeechSelection{provider: p, batch: cfg}}}
+	tool.setCloudSpeechProvider(p)
+	f := newMicFixture(t, tool)
+	r := f.configureKeyboard(t)
+	frozen := f.route.identity.cloud
+	if frozen != tool.cloud || r.drainTimeout != timeout+2*time.Second || r.openWithPartials != nil {
+		t.Fatal("batch selection changed")
+	}
+	r.open = func(ctx context.Context) (localRecognizer, error) { return frozen.open(ctx, keys) }
+	f.connectRemote(t, 12)
+	f.begin(t)
+	f.feed(want)
+	runHostTask(t, f.tasks)
+	waitMic(t, func() bool { return f.capture.Stats().Read == len(want) })
+	if calls.Load() != 0 {
+		t.Fatal("uploaded before release")
+	}
+	tool.cloud = cloudSpeechSelection{provider: seedProvider}
+	tool.sequence++
+	if mode == "cancel" {
+		f.keyboardEdge(t, keyboard.Other, 120)
+	}
+	released.Store(true)
+	f.keyboardEdge(t, keyboard.Up, 300)
+	if mode == "final" {
+		f.settle(t, "final")
+	} else {
+		if mode != "cancel" {
+			runHostTask(t, f.tasks)
+			if f.report.AudioError == "" {
+				t.Fatal("missing failure")
+			}
+		}
+		waitMic(t, func() bool { return f.capture.Stats().Closed })
+		if len(f.editor.inserted()) != 0 || f.coordinator.core.Snapshot().HasSession {
+			t.Fatal("unexpected commit")
+		}
+	}
+	if mode == "cancel" && calls.Load() != 0 || mode != "cancel" && calls.Load() != 1 {
+		t.Fatalf("requests=%d", calls.Load())
 	}
 }

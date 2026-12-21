@@ -1,6 +1,7 @@
 // [INPUT] The selected ready voice tool and its persisted provider or model choice.
 // [OUTPUT] The selected action plan and a concrete label for menus and per-press history.
 // [POS] Voice action binding and selection labels. Update CLAUDE.md with this contract.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -11,6 +12,7 @@ import (
 )
 
 func (s *shell) syncVoiceBinding() {
+	s.syncKeyboardGate()
 	s.voiceStartBlocked = ""
 	if s.coordinator == nil {
 		return

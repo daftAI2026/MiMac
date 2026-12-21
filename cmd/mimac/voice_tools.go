@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/chatgpt"
@@ -24,6 +25,7 @@ import (
 )
 
 type voiceTool struct {
+	discoveredAt time.Time
 	recognitionConfig
 	id, name              string
 	installURL            string
@@ -383,6 +385,7 @@ func (t *voiceTool) completeAttempt(sequence uint64, result voicetools.Snapshot,
 	t.cancelRequested = false
 	t.lastAttemptCancelled = wasCancelled && result.State != voicetools.Ready
 	t.snapshot = result
+	t.discoveredAt = time.Now()
 	if t.active && changed != nil {
 		changed(sequence)
 	}
@@ -436,6 +439,7 @@ func (s *shell) voiceToolManifests() []pluginrt.Manifest {
 }
 
 func (s *shell) refreshVoiceTool(tool *voiceTool) {
+	defer s.syncKeyboardGate()
 	if s.closing {
 		return
 	}

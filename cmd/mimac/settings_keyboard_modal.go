@@ -70,6 +70,7 @@ func (s *shell) keyboardSettingsDetails(c *ui.Context, a appearance) {
 			}).Padding(spaceMD).Role(ui.RoleGroup).Label("键帽样式")
 		})
 		settingsModalSection(c, a, "语音麦克风", nil, func() {
+			current, help := s.microphoneDisplay(snapshot, settings.Source)
 			settingsListGroup(c, a,
 				func() {
 					settingsFormRow(c, a, "输入设备", func() {
@@ -83,14 +84,10 @@ func (s *shell) keyboardSettingsDetails(c *ui.Context, a appearance) {
 					})
 				},
 				func() {
-					current := "正在读取设备"
-					if !snapshot.loading {
-						current = currentMicrophoneName(snapshot.microphones, snapshot.microphoneErr, settings.Source)
-					}
 					settingsValueRow(c, &a.theme, a.fonts.body, "当前使用", current)
 				},
 			).Role(ui.RoleGroup).Label("语音麦克风")
-			keyboardGroupCaption(c, a, keyboardMicrophoneHelp)
+			keyboardGroupCaption(c, a, help)
 		})
 
 		settingsModalSection(c, a, "已识别键盘", nil, func() {
@@ -215,29 +212,36 @@ func selectedMicrophoneMenuLabel(devices []sysmic.Device, inventoryErr bool, sou
 	return "所选设备不可用"
 }
 
-func currentMicrophoneName(devices []sysmic.Device, inventoryErr bool, source string) string {
-	if inventoryErr {
-		return "暂时无法读取"
+func (s *shell) microphoneDisplay(snapshot keyboardSettingsModalSnapshot, source string) (string, string) {
+	var device sysmic.Device
+	k := &s.keyboardInput
+	if k.actual.UID != "" && s.coordinator != nil && s.coordinator.core.Snapshot().Session.Token == k.token && s.liveAudio.system != nil && s.liveAudio.system.device == k.device {
+		device = k.actual
 	}
-	uid := source
-	if uid == "auto" {
-		uid = ""
-	}
-	device, err := sysmic.Select(devices, uid)
-	if err != nil {
-		if source == "auto" {
-			return "未检测到可用麦克风"
+	if device.UID == "" {
+		if snapshot.loading {
+			return "正在读取设备", keyboardMicrophoneHelp
 		}
-		return "所选麦克风不可用"
+		if snapshot.microphoneErr {
+			return "暂时无法读取", keyboardMicrophoneHelp
+		}
+		var err error
+		device, err = sysmic.Select(snapshot.microphones, microphoneUID(source))
+		if err != nil {
+			if source == "auto" {
+				return "未检测到可用麦克风", keyboardMicrophoneHelp
+			}
+			return "所选麦克风不可用", keyboardMicrophoneHelp
+		}
 	}
 	name := cleanMicrophoneName(device.Name)
 	if name == "" {
 		name = "未命名设备"
 	}
 	if device.Transport == "bluetooth" {
-		name += "（蓝牙）"
+		return name + "（蓝牙）", "使用蓝牙耳机麦克风时，音乐音质可能下降。可改用 USB 麦克风或遥控器语音键。"
 	}
-	return name
+	return name, keyboardMicrophoneHelp
 }
 
 func cleanMicrophoneName(value string) string {

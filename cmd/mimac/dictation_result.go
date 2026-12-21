@@ -1,6 +1,7 @@
 // [INPUT] Owned ASR final results, history state and a delivery sink.
 // [OUTPUT] One shared settlement, delivery receipt and safe diagnostic outcome.
 // [POS] Host final transcript settlement.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -11,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
+	"mimac.local/mimac/internal/adapters/keyboard"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -58,12 +60,31 @@ func (s *shell) desktopAllowed(p *historyPress) bool {
 	if p.revoked.Load() || s.desktopPress != nil && s.desktopPress != p {
 		return false
 	}
-	if p.host != nil && (s.audioSession != p.host || p.host.owner.Generation() != 0 && p.host.owner != p.token.Device() || p.host.connection != nil &&
-		(s.liveAudio.connection != p.host.connection || s.liveAudio.generation != p.token.Device().Generation() || s.liveAudio.retiring || p.toolID != s.currentVoiceTool || s.liveAudio.toolID != p.toolID)) {
+	if p.host != nil && !s.pressSourceCurrent(p) {
 		p.revoked.Store(true)
 		return false
 	}
 	return true
+}
+
+func (s *shell) pressSourceCurrent(p *historyPress) bool {
+	h, src, d := p.host, p.source, p.token.Device()
+	if s.audioSession != h || (src.system != nil || src.connection != nil || src.owner.Generation() != 0) && src.owner != d {
+		return false
+	}
+	if src.system == nil && src.connection == nil {
+		return h.owner == src.owner && h.connection == nil
+	}
+	if p.toolID != s.currentVoiceTool || s.liveAudio.toolID != p.toolID || h.toolID != "" && h.toolID != p.toolID {
+		return false
+	}
+	if m := src.system; m != nil {
+		return h.system == m && s.liveAudio.system == m && m.device == d && m.identity == src.identity &&
+			(d.ID() != keyboard.ProfileID || s.keyboardInput.device == d && s.keyboardInput.token == p.token)
+	}
+	return !s.liveAudio.retiring && h.owner == src.owner && s.remoteVoiceDeviceMatches(d) &&
+		h.connection == src.connection && s.liveAudio.connection == src.connection &&
+		h.identity == src.identity && s.liveAudio.identity == src.identity
 }
 
 func (s *shell) clearDictationDeliveryNotice() {

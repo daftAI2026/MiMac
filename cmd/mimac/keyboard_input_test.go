@@ -5,9 +5,12 @@
 package main
 
 import (
+	"context"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/keyboard"
 	"mimac.local/mimac/internal/adapters/sysmic"
 	"mimac.local/mimac/internal/bridge"
@@ -27,7 +30,7 @@ func (f *micFixture) bindKeyboard(t *testing.T) {
 	testutil.NoError(t, err)
 	f.route.device = device
 	f.press = voiceAudioTestPress(t, device, 1)
-	f.keyboardInput = keyboardInput{device: device, uid: f.route.uid, gesture: keyboard.Gesture{Mode: keyboard.HoldOrTapLock}}
+	f.keyboardInput = keyboardInput{device: device, source: f.route.source, uid: f.route.source, gesture: keyboard.Gesture{Mode: keyboard.HoldOrTapLock}}
 }
 
 func TestKeyboardNoImplicitActivation(t *testing.T) {
@@ -155,8 +158,8 @@ func TestKeyboardHotReload(t *testing.T) {
 	r, err := pluginrt.New(pluginrt.Manifest{ID: keyboard.ProfileID, Start: func() (pluginrt.StopFunc, error) {
 		return s.connectKeyboard(s.keyboardSettings(), func(trigger string, _ func(keyboard.Event), _ func(), paused bool) (*keyboard.Listener, error) {
 			triggers = append(triggers, trigger)
-			if paused != (s.editButton != "") {
-				t.Fatal("recording state lost")
+			if paused != (s.editButton != "" || s.currentVoiceTool == "direct" || s.audioQuitPending) {
+				t.Error("trigger suppression does not match capability")
 			}
 			return &keyboard.Listener{}, nil
 		}, func(apply func([]sysmic.Device, error)) { pending = append(pending, func() { apply(devices, nil) }) })
@@ -168,6 +171,11 @@ func TestKeyboardHotReload(t *testing.T) {
 	k.Intent = inputIntentOn
 	testutil.NoError(t, s.saveKeyboardSettings(k))
 	pending[0]()
+	if _, ready, _ := s.keyboardDeviceStatus(); ready {
+		t.Error("unsupported direct tool reported ready")
+	}
+	s.tools[0].id = localASRToolID
+	s.currentVoiceTool = localASRToolID
 	for i, change := range []func(){
 		func() { k.Gesture = keyboard.HoldOrTapLock },
 		func() { k.Gesture = keyboard.DoubleTapLock },
@@ -197,5 +205,290 @@ func TestKeyboardHotReload(t *testing.T) {
 	testutil.NoError(t, s.saveKeyboardSettings(k))
 	if len(triggers) != 6 {
 		t.Fatal("style restarted listener")
+	}
+}
+
+func TestKeyboardConcreteChoicesAndGate(t *testing.T) {
+	cloud := &voiceTool{id: openAISpeechToolID, active: true, directText: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	apple := &voiceTool{id: appleSpeechToolID, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	local := &voiceTool{id: localASRToolID, active: true, directText: true, snapshot: voicetools.Snapshot{State: voicetools.Ready, Models: []voicetools.ModelChoice{{ID: "ready", Ready: true}}}}
+	hex := &voiceTool{id: hexStreamToolID, active: true, directText: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	s := &shell{tools: []*voiceTool{cloud, apple, local, hex}, currentVoiceTool: apple.id}
+	if s.keyboardPaused() {
+		t.Error("ready Apple recognition paused")
+	}
+	for _, p := range speechProviders {
+		cloud.cloud.provider = p
+		s.currentVoiceTool = cloud.id
+		if s.keyboardPaused() {
+			t.Errorf("ready %s paused", p.key)
+		}
+		cloud.busy = true
+		if !s.keyboardPaused() {
+			t.Errorf("busy %s swallowed trigger", p.key)
+		}
+		cloud.busy = false
+	}
+	for _, id := range []string{"", hex.id, cloud.id, apple.id} {
+		cloud.cloud.provider = speechProvider{}
+		apple.snapshot.State = voicetools.ConfigMissing
+		s.currentVoiceTool = id
+		if !s.keyboardPaused() {
+			t.Errorf("unavailable %q swallowed trigger", id)
+		}
+	}
+	apple.snapshot.State = voicetools.Ready
+	s.currentVoiceTool = local.id
+	if s.keyboardPaused() {
+		t.Error("ready local model paused")
+	}
+	s.audioQuitPending = true
+	if !s.keyboardPaused() {
+		t.Fatal("quit swallowed trigger")
+	}
+}
+
+func TestKeyboardMappingAllDirectChoices(t *testing.T) {
+	s := mappingTestShell(t)
+	s.bindings.Devices[keyboard.ProfileID] = inputDeviceBinding{Intent: inputIntentOn}
+	s.viewMappingDevice(keyboard.ProfileID)
+	s.tools = builtInVoiceTools()
+	for _, tool := range s.tools {
+		tool.active = true
+		tool.snapshot.State = voicetools.Ready
+	}
+	local := s.voiceToolByID(localASRToolID)
+	local.snapshot.Models = []voicetools.ModelChoice{{ID: "ready", Name: "已安装模型", Ready: true, Imported: true}, {ID: "pending", Name: "未安装模型"}}
+	s.currentVoiceTool = appleSpeechToolID
+	s.cloudDisplay = &cloudSpeechDisplay{}
+	s.cloudProviderLabels = make(map[string]speechModelLabels)
+	var want []string
+	for _, p := range speechProviders {
+		selection := cloudSpeechSelection{provider: p}
+		selection.seed.ResourceID = "volc.seedasr.sauc.concurrent"
+		selection.batch.Model = p.model
+		if p == customProvider {
+			selection.batch.Model = "configured"
+		}
+		labels := selection.modelLabels()
+		s.cloudProviderLabels[p.key] = labels
+		s.cloudSpeechConfiguredChoices = append(s.cloudSpeechConfiguredChoices, p)
+		want = append(want, labels.sourced)
+	}
+	want = append(want, localASRChoiceLabel(local, local.snapshot.Models[0]), s.selectedVoiceTool().name)
+	a := appAppearance(false, 0)
+	view := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(&a.theme)
+		settingsContentInsets(ui.Box(c).Fill()).Children(func() { s.mappingSettings(c, a) })
+	}, 716, 660)
+	view.Frame()
+	testutil.NoError(t, view.Click("选择语音工具"))
+	if got := view.Menu(); !slices.Equal(got, want) {
+		t.Fatalf("menu=%q want=%q", got, want)
+	}
+	t.Logf("keyboard menu %q", view.Menu())
+}
+
+func TestKeyboardConflictReadsAllActions(t *testing.T) {
+	snap := voicetools.Snapshot{State: voicetools.Ready, AppPath: "installed", Actions: []voicetools.Action{{Saved: &voicetools.SavedShortcut{Codes: []uint16{54}}}, {Saved: &voicetools.SavedShortcut{Codes: []uint16{61}}}}}
+	readers := []shortcutReader{{"输入法", func(context.Context, voicetools.Locator) voicetools.Snapshot { return snap }}}
+	hint := func() string { return keyboardConflict(t.Context(), voicetools.Locator{}, "right_alt", readers) }
+	if hint() == "" {
+		t.Fatal("missed secondary shortcut")
+	}
+	snap.State = voicetools.Ambiguous
+	if hint() != "" {
+		t.Fatal("ambiguous install")
+	}
+	snap.State = voicetools.Ready
+	snap.Actions[1].Disabled = true
+	if hint() != "" {
+		t.Fatal("disabled action")
+	}
+}
+
+func TestKeyboardWorkspacePermissionRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		input, mic permissionGuideAccess
+		isolated   bool
+		guide      permissionGuideID
+		prompt     bool
+	}{
+		{"microphone", permissionGuideGranted, permissionGuideNotDetermined, false, 0, true},
+		{"granted on return", permissionGuideGranted, permissionGuideNotDetermined, false, 0, true},
+		{"first missing", permissionGuideDenied, permissionGuideNotDetermined, false, permissionGuideInput, false},
+		{"denied", permissionGuideGranted, permissionGuideDenied, false, permissionGuideMicrophone, false},
+		{"isolated", permissionGuideGranted, permissionGuideNotDetermined, true, 0, false},
+		{"restricted", permissionGuideGranted, permissionGuideRestricted, false, permissionGuideMicrophone, false},
+		{"unknown", permissionGuideGranted, permissionGuideUnknown, false, permissionGuideMicrophone, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &shell{isolatedDevelopment: tc.isolated}
+			s.bindings = emptyInputBindings()
+			s.inputBindingsPath = t.TempDir() + "/input-bindings.json"
+			s.keyboardAccess = permissionGuideSnapshot{rows: []permissionGuideRow{{id: permissionGuideBluetooth, access: permissionGuideDenied}, {id: permissionGuideInput, access: tc.input}, {id: permissionGuidePostEvent, access: permissionGuideGranted}, {id: permissionGuideMicrophone, access: tc.mic}}}
+			reads := 0
+			s.remoteState.readPermissions = func() permissionGuideSnapshot { reads++; return s.keyboardAccess }
+			var done func()
+			var shown permissionGuideID
+			set := func(on bool) {
+				testutil.NoError(t, s.setWorkspaceKeyboard(on, func(cb func()) {
+					if done != nil {
+						t.Fatal("duplicate request")
+					}
+					done = cb
+				}, func(id permissionGuideID, entry permissionGuideEntry) {
+					if entry != permissionGuideOverview || shown != 0 {
+						t.Fatal("unexpected guide")
+					}
+					shown = id
+				}))
+			}
+			testutil.NoError(t, s.setKeyboardEnabled(true))
+			set(true)
+			k := s.keyboardSettings()
+			k.KeycapStyle = "pbt"
+			testutil.NoError(t, s.saveKeyboardSettings(k))
+			set(false)
+			if done != nil || shown != 0 {
+				t.Fatal("implicit prompt")
+			}
+			set(true)
+			set(true)
+			if (done != nil) != tc.prompt || shown != tc.guide {
+				t.Fatalf("request=%t guide=%d", done != nil, shown)
+			}
+			if tc.name == "granted on return" {
+				s.keyboardAccess.rows[3].access = permissionGuideGranted
+				before := reads
+				done()
+				if before == reads || s.keyboardSettings().Intent != inputIntentOn {
+					t.Fatal("missing permission readback")
+				}
+			} else if done != nil {
+				set(false)
+				before := reads
+				done()
+				if s.keyboardSettings().Intent != inputIntentOff || before != reads {
+					t.Fatal("late callback resumed disabled keyboard")
+				}
+			}
+		})
+	}
+}
+
+func TestKeyboardDictationSourceOwnership(t *testing.T) {
+	token := voicePromptTestToken(t, keyboard.ProfileID, 5)
+	m := &systemMicRoute{device: token.Device(), identity: recognitionIdentity{tool: localASRToolID, routeEpoch: 2}}
+	h := &audioSessionHost{system: m, toolID: localASRToolID}
+	s := &shell{audioSession: h, currentVoiceTool: localASRToolID}
+	s.liveAudio.system, s.liveAudio.toolID = m, localASRToolID
+	s.keyboardInput.device, s.keyboardInput.token = m.device, token
+	p := &historyPress{host: h, token: token, toolID: localASRToolID, source: pressSource{system: m, owner: m.device, identity: m.identity}}
+	remote := voicePromptTestToken(t, "remote", 17).Device()
+	h.owner, h.connection = remote, &liveAudioConnection{}
+	s.liveAudio.epoch++
+	if !s.desktopAllowed(p) {
+		t.Fatal("unrelated reconnect revoked keyboard")
+	}
+	other := *m
+	h.system = &other
+	if s.pressSourceCurrent(p) {
+		t.Fatal("same generation replacement")
+	}
+	h.system = m
+	s.keyboardInput.device = voicePromptTestToken(t, keyboard.ProfileID, 6).Device()
+	if s.pressSourceCurrent(p) {
+		t.Fatal("new keyboard generation")
+	}
+	s.keyboardInput.device, s.keyboardInput.token = m.device, bridge.SessionToken{}
+	if s.desktopAllowed(p) || !p.revoked.Load() {
+		t.Fatal("disconnected keyboard")
+	}
+	s.keyboardInput.token = token
+	if s.desktopAllowed(p) {
+		t.Fatal("revocation reversed")
+	}
+}
+
+func TestKeyboardOnboardingDoesNotChangeRemoteSelection(t *testing.T) {
+	s := &shell{currentVoiceTool: "remote-only", isolatedDevelopment: true}
+	s.onboarding.step, s.onboarding.deviceChoice = onboardingStepVoice, onboardingDeviceKeyboard
+	local := &voiceTool{id: localASRToolID}
+	local.snapshot.Models = []voicetools.ModelChoice{{ID: "local", Name: "已安装模型", Imported: true, Ready: true}, {ID: "missing", Name: "未安装模型", Imported: true}}
+	s.tools = builtInVoiceTools()
+	s.voiceToolByID(localASRToolID).snapshot = local.snapshot
+	s.cloudDisplay = &cloudSpeechDisplay{provider: openAIProvider}
+	s.cloudSpeechConfiguredChoices = []speechProvider{seedProvider}
+	labels := seedSpeechResources[0].modelLabels()
+	s.cloudProviderLabels = map[string]speechModelLabels{seedProvider.key: labels}
+	primeOnboardingTestSymbols(s, nil)
+	v := ui.NewTester(s.onboardingView, 900, 660)
+	v.Frame()
+	if !v.HasText(onboardingStepSubheading(onboardingStepVoice)) || v.HasText("已安装模型") || v.HasText(labels.compact) || s.currentVoiceTool != "remote-only" {
+		t.Error("keyboard setup changed the shared selection or exposed plugin-only models")
+	}
+	for _, label := range []string{"Apple 语音识别", "插件设置…", "继续"} {
+		if r, ok := v.Find(label); !ok || r.Y+r.H > 660 {
+			t.Errorf("missing or clipped %q", label)
+		}
+	}
+}
+
+func TestKeyboardPermissionOverviewDoesNotRouteUnknownOrRestricted(t *testing.T) {
+	for _, access := range []permissionGuideAccess{permissionGuideUnknown, permissionGuideRestricted} {
+		s := permissionGuideState{snapshot: permissionGuideSnapshot{actionsEnabled: true, rows: []permissionGuideRow{
+			{id: permissionGuideInput, access: access}, {id: permissionGuidePostEvent, access: permissionGuideDenied},
+		}}}
+		fail := func(id permissionGuideID) { t.Errorf("overview with access %v routed to %v", access, id) }
+		s.runPermissionGuidePresentation(permissionGuideInput, permissionGuideOverview, true, fail, fail)
+	}
+}
+
+func TestKeyboardOtherSourceCannotAuthorizeRemote(t *testing.T) {
+	token := voicePromptTestToken(t, "remote", 4)
+	route := &systemMicRoute{device: voicePromptTestToken(t, keyboard.ProfileID, 7).Device()}
+	h := &audioSessionHost{system: route, owner: token.Device(), toolID: localASRToolID, connection: &liveAudioConnection{}}
+	s := &shell{audioSession: h, currentVoiceTool: localASRToolID}
+	s.liveAudio.toolID, s.liveAudio.owner, s.liveAudio.generation = h.toolID, h.owner, h.owner.Generation()
+	s.liveAudio.connection, s.liveAudio.system = h.connection, route
+	p := &historyPress{host: h, toolID: h.toolID, token: token, source: pressSource{owner: h.owner, connection: h.connection}}
+	if !s.pressSourceCurrent(p) {
+		t.Fatal("current remote rejected")
+	}
+	s.liveAudio.generation++
+	if s.pressSourceCurrent(p) {
+		t.Fatal("stale generation")
+	}
+	s.liveAudio.generation--
+	h.connection = &liveAudioConnection{}
+	if s.pressSourceCurrent(p) {
+		t.Fatal("replacement connection")
+	}
+	h.connection = p.source.connection
+	h.identity.routeEpoch++
+	if s.pressSourceCurrent(p) {
+		t.Fatal("replacement engine")
+	}
+}
+
+func TestKeyboardStaleFinalCannotWriteNewTarget(t *testing.T) {
+	token := voicePromptTestToken(t, keyboard.ProfileID, 5)
+	m := &systemMicRoute{device: token.Device(), identity: recognitionIdentity{tool: appleSpeechToolID}}
+	h := &audioSessionHost{system: m, toolID: appleSpeechToolID}
+	s := &shell{audioSession: h, currentVoiceTool: appleSpeechToolID}
+	s.liveAudio.system, s.liveAudio.toolID = m, h.toolID
+	s.keyboardInput.device, s.keyboardInput.token = m.device, token
+	s.desktopPress = &historyPress{host: h, token: token, toolID: h.toolID, source: pressSource{system: m, owner: m.device, identity: m.identity}}
+	var calls int
+	deliver := s.finalTranscriptDelivery(func(bridge.SessionToken, string, directFinalOptions) (bool, error) { calls++; return true, nil })
+	for _, old := range []bridge.SessionToken{voicePromptTestToken(t, keyboard.ProfileID, 4), voicePromptTestToken(t, "remote", 5)} {
+		if ok, err := deliver(old, "stale"); ok || err != context.Canceled || calls != 0 || s.voiceRouteMatches(old) {
+			t.Fatal("stale callback reached current target")
+		}
+	}
+	if ok, err := deliver(token, "current"); !ok || err != nil || calls != 1 || !s.voiceRouteMatches(token) {
+		t.Fatal("current callback rejected")
 	}
 }

@@ -58,7 +58,8 @@ func discoverBatchSpeech(selection cloudSpeechSelection) voicetools.Snapshot {
 	}
 }
 
-func cloudRecognition(config audioRouteConfig, selection cloudSpeechSelection, capture func() (transcriptTarget, error)) (*directRecognitionRoute, error) {
+func cloudRecognition(config audioRouteConfig, capture func() (transcriptTarget, error)) (*directRecognitionRoute, error) {
+	selection := config.cloud
 	open := func(ctx context.Context) (localRecognizer, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err

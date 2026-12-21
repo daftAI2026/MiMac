@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -278,7 +280,9 @@ func (d *darwinListener) close() error {
 func (d *darwinListener) checkRecording() bool {
 	if paused := d.listener.recording.Load(); paused != d.paused {
 		d.paused = paused
+		paired := d.state.suppressed
 		d.state.reset()
+		d.state.suppressed = paired
 		d.dispatcher.push(Event{Kind: Reset, At: time.Now()})
 	}
 	return d.paused
@@ -308,7 +312,19 @@ func (d *darwinListener) nativeCallback(eventType uint32, event uintptr) uintptr
 		return event
 	}
 	d.checkSecureInput()
-	if d.secureSuppressed || d.checkRecording() {
+	if d.secureSuppressed {
+		return event
+	}
+	if d.checkRecording() {
+		if d.state.suppressed && uint16(d.api.eventInteger(event, keyboardEventKeycode)) == d.state.suppressedCode {
+			switch eventType {
+			case cgEventKeyDown:
+				return 0
+			case cgEventFlagsChanged, cgEventKeyUp:
+				d.state.suppressed = false
+				return 0
+			}
+		}
 		return event
 	}
 	// CG timestamps and CLOCK_UPTIME_RAW both count nanoseconds excluding sleep.
@@ -589,4 +605,127 @@ func isTypingKeyCode(code uint16) bool {
 	default:
 		return false
 	}
+}
+
+// Overlaps checks identical chords and a modifier-only trigger which
+// can fire before the other chord is complete. It never installs a tap.
+func Overlaps(trigger string, codes []uint16, flags uint64) bool {
+	return len(codes) != 0 && overlaps(trigger, codes, flags)
+}
+
+func overlaps(trigger string, codes []uint16, flags uint64) bool {
+	plan, ok := nativeTrigger(trigger)
+	if !ok {
+		return false
+	}
+	held := map[uint16]bool{}
+	var main *uint16
+	for _, code := range codes {
+		if held[code] {
+			return false
+		}
+		held[code] = true
+		if sideMasks[code] == 0 && code != 63 {
+			if main != nil || !knownMainCode(code) {
+				return false
+			}
+			main = &code
+		}
+	}
+	var saved [][]uint16
+	for _, family := range []struct {
+		name string
+		mask uint64
+	}{{"shift", flagShift}, {"ctrl", flagControl}, {"meta", flagCommand}, {"alt", flagOption}, {"fn", flagFn}} {
+		sides := modifierCodes[family.name]
+		explicit := false
+		for _, code := range sides {
+			if flags&sideMasks[code] != 0 {
+				if flags&family.mask == 0 {
+					return false
+				}
+				flags &^= sideMasks[code]
+				held[code] = true
+			}
+			if held[code] {
+				explicit = true
+				saved = append(saved, []uint16{code})
+			}
+		}
+		if !explicit && flags&family.mask != 0 {
+			saved = append(saved, sides)
+		}
+		flags &^= family.mask
+	}
+	if flags != 0 {
+		return false
+	}
+	if main != nil {
+		saved = append(saved, []uint16{*main})
+	}
+	a, b := plan.members, saved
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	for _, member := range a {
+		if len(a) != len(b) {
+			if sideMasks[member[0]] == 0 && member[0] != 63 {
+				return false
+			}
+		}
+		found := false
+		for i, other := range b {
+			if slices.ContainsFunc(member, func(c uint16) bool { return slices.Contains(other, c) }) {
+				b[i] = nil
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+func knownMainCode(code uint16) bool {
+	for _, c := range macKeyCodes {
+		if c == code {
+			return true
+		}
+	}
+	return false
+}
+
+// NamedOverlap accepts canonical shortcuts from verified named-key readers.
+func NamedOverlap(trigger, shortcut string) bool {
+	var codes []uint16
+	var flags uint64
+	for _, part := range strings.Split(shortcut, "+") {
+		switch part {
+		case "RightOption":
+			codes = append(codes, 61)
+		case "RightCommand":
+			codes = append(codes, 54)
+		case "Fn":
+			codes = append(codes, 63)
+		case "Option":
+			flags |= flagOption
+		case "Command":
+			flags |= flagCommand
+		case "Control":
+			flags |= flagControl
+		case "Shift":
+			flags |= flagShift
+		default:
+			if part == "Return" {
+				part = "enter"
+			}
+			code, ok := macKeyCodes[strings.ToLower(part)]
+			if !ok {
+				return false
+			}
+			codes = append(codes, code)
+		}
+	}
+	return overlaps(trigger, codes, flags)
 }

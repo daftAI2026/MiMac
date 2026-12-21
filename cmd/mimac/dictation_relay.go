@@ -1,3 +1,7 @@
+// [INPUT] 外部输入法回执与备用定稿
+// [OUTPUT] 受剪贴板代次约束的单次交付
+// [POS] 宿主的输入法会话结算。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -314,6 +318,15 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 	delivery := textoutput.DictationRelayDelivery{
 		Allowed: current && allowDelivery, KeepClipboard: current && s.shouldKeepFinalOnClipboard(p),
 		ReceiverStopped: receiverStopped,
+	}
+	if final.text != "" && p.clipboardGuard != nil {
+		delivery.Recovery = p.clipboardGuard.Recovery()
+		if !delivery.Recovery.Unchanged() {
+			delivery.Allowed, delivery.KeepClipboard = false, false
+			if s.clipboardPress == p {
+				s.clipboardPress = nil
+			}
+		}
 	}
 	var accepted bool
 	if p.capture != nil {

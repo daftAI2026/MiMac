@@ -164,3 +164,16 @@ func (t *appleRouteTestTarget) Close() error {
 	t.closeCalls++
 	return nil
 }
+
+type appleAudioRoute = xiaomiDirectRoute
+type appleRoutePartialConfig = directRecognitionPartials
+
+func newAppleAudioRoute(generation uint64, source xiaomiAudioSourceFactory, closeDevice func() error,
+	open func(context.Context) (localRecognizer, error), capture func() (transcriptTarget, error),
+	partials ...appleRoutePartialConfig) (*appleAudioRoute, error) {
+	r, err := newDirectRecognitionRoute("apple", open, capture, partials...)
+	if err != nil {
+		return nil, err
+	}
+	return r.withXiaomi(generation, source, closeDevice)
+}

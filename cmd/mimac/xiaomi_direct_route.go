@@ -57,7 +57,7 @@ func localASRAudioRouteFactory(ctx context.Context, cfg audioRouteConfig) (liveA
 }
 
 func openAISpeechAudioRouteFactory(ctx context.Context, cfg audioRouteConfig) (liveAudioRoute, error) {
-	r, err := cloudRecognition(cfg, cfg.cloud, beginDirectTranscript)
+	r, err := cloudRecognition(cfg, beginDirectTranscript)
 	if err != nil {
 		return nil, err
 	}

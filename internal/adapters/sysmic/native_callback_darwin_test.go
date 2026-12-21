@@ -90,3 +90,62 @@ func TestSysMicInventoryKeepsNativeIndexes(t *testing.T) {
 		t.Fatal(d, err)
 	}
 }
+
+func TestSysMicHotPlugAndFence(t *testing.T) {
+	bt, usb := nativeDevice{channels: 1, transport: 4, id: 1}, nativeDevice{channels: 1, transport: 2, id: 2}
+	copy(bt.uid[:], "bt")
+	copy(usb.uid[:], "usb")
+	var inventory []nativeDevice
+	var release *Fence
+	var opened uint32
+	var token uintptr
+	reads := 0
+	api := &nativeAPI{
+		devices: func(out *nativeDevice, n uint32, count *uint32) int32 {
+			*count = uint32(len(inventory))
+			if out == nil {
+				reads++
+			} else {
+				copy(unsafe.Slice(out, n), inventory)
+				if release != nil {
+					release.Release()
+				}
+			}
+			return 0
+		},
+		create: func(d *nativeDevice, id, _ uintptr, _ *int32) uintptr { opened = d.id; token = id; return 1 },
+		start:  func(uintptr) int32 { return 0 }, stop: func(uintptr) int32 { return 0 }, close: func(uintptr) int32 { return 0 }, check: func(uintptr, *nativeDevice) int32 { return 0 },
+	}
+	prepare := func(uid string, want uint32) *Capture {
+		t.Helper()
+		opened, reads = 0, 0
+		c, err := prepareNative(t.Context(), uid, release, api)
+		if reads != 1 || opened != want || (err == nil) != (want != 0) {
+			t.Fatalf("reads=%d opened=%d want=%d err=%v", reads, opened, want, err)
+		}
+		return c
+	}
+	prepare("", 0)
+	inventory = []nativeDevice{bt}
+	c := prepare("", 1)
+	src, err := c.Claim()
+	if err != nil || src.Start(t.Context()) != nil {
+		t.Fatal("start")
+	}
+	nativeMicCallback(token, nativeCallbackFault, nil, 0, 0, -1)
+	if c.Err() == nil || src.Close() != nil {
+		t.Fatal("disconnect")
+	}
+	inventory = append(inventory, usb)
+	if prepare("", 2).Discard() != nil {
+		t.Fatal("usb")
+	}
+	inventory = inventory[1:]
+	prepare("bt", 0)
+	inventory = append(inventory, bt)
+	if prepare("bt", 1).Discard() != nil {
+		t.Fatal("reinsert")
+	}
+	release = &Fence{}
+	prepare("", 0)
+}

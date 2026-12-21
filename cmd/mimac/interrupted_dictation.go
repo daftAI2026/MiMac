@@ -1,3 +1,7 @@
+// [INPUT] 中断时保留的音频和目标
+// [OUTPUT] 原句恢复或手动取回
+// [POS] 宿主的中断录音恢复流程。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -343,6 +347,17 @@ func (s *shell) recoverInterruptedDictationForTool(parent context.Context, toolI
 				job.closeOrigin()
 				return
 			}
+			if job.history != nil && job.history.clipboardGuard != nil && !job.history.clipboardGuard.Unchanged() {
+				if s.clipboardPress == job.history {
+					s.clipboardPress = nil
+				}
+				if s.interruptedDictation == job {
+					job.text = final.text
+					s.invalidateDeviceView()
+				}
+				job.closeOrigin()
+				return
+			}
 			defer s.keepFinalOnClipboard(job.history, final.text)
 			if s.interruptedDictation != job || !deliver {
 				job.closeOrigin()
@@ -383,6 +398,10 @@ func (s *shell) insertInterruptedResult(job *interruptedDictation, text string) 
 	if !ok || origin.CapturedTarget() == nil {
 		return false
 	}
+	var guard *textoutput.ClipboardGuard
+	if job.history != nil {
+		guard = job.history.clipboardGuard.Recovery()
+	}
 	if job.toolID == wetypeVoiceToolID {
 		if !origin.CapturedTarget().HasVerifiedEmptyField() {
 			return false
@@ -397,9 +416,9 @@ func (s *shell) insertInterruptedResult(job *interruptedDictation, text string) 
 		defer target.Close()
 		switch textoutput.CompareDictationTargets(origin.CapturedTarget(), target) {
 		case textoutput.DictationFieldSame:
-			return textoutput.InsertInSameVerifiedEmptyField(origin.CapturedTarget(), target, text) == nil
+			return textoutput.InsertInSameVerifiedEmptyField(origin.CapturedTarget(), target, text, guard) == nil
 		case textoutput.DictationFieldSwitched:
-			return textoutput.InsertInDifferentVerifiedEmptyField(origin.CapturedTarget(), target, text) == nil
+			return textoutput.InsertInDifferentVerifiedEmptyField(origin.CapturedTarget(), target, text, guard) == nil
 		default:
 			return false
 		}
@@ -414,5 +433,5 @@ func (s *shell) insertInterruptedResult(job *interruptedDictation, text string) 
 	defer target.Close()
 	// Compare the original and destination snapshots directly. Do not sample a
 	// third focus state between capture and write; the target checks itself again.
-	return textoutput.InsertInDifferentCapturedField(origin.CapturedTarget(), target, text) == nil
+	return textoutput.InsertInDifferentCapturedField(origin.CapturedTarget(), target, text, guard) == nil
 }

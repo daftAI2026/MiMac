@@ -1,3 +1,7 @@
+// [INPUT] 外部输入法回执与备用定稿
+// [OUTPUT] 受剪贴板代次约束的单次交付
+// [POS] 宿主的输入法会话结算回归测试。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -521,5 +525,25 @@ func TestFailedRelayOffersCompleteInterruptedRecordingForRetry(t *testing.T) {
 	if s.canRetryRetainedDictation() || job.text != recovered || s.uninsertedDictation != "" ||
 		len(p.relay.(*readyDictationRelay).writes) != 0 {
 		t.Fatal("retry result was not confined to explicit copy")
+	}
+}
+
+func TestDictationRelayLostClipboardOnlyOffersManualCopy(t *testing.T) {
+	s := &shell{}
+	s.preferencesState.value.CopyDictationToClipboard = true
+	copies := 0
+	s.clipboardWrite = func(string) error { copies++; return nil }
+	p := s.beginHistoryPress(xiaomiRouteSessionToken(t, 1))
+	p.clipboardGuard = &textoutput.ClipboardGuard{}
+	p.released.Store(true)
+	observer := &readyDictationRelay{target: true}
+	p.relay, s.relayPress = observer, p
+	outcome := s.completeAudioRelay(p, dictationFinal{text: "fallback", source: dictationhistory.TranscriptSourceFallback}, true, true)
+	if outcome != relayAvailableToCopy || observer.sawKeep || len(observer.writes) > 0 || copies != 0 || s.uninsertedDictation != "fallback" {
+		t.Fatalf("outcome=%s writes=%d copies=%d", outcome, len(observer.writes), copies)
+	}
+	s.copyUninsertedDictation()
+	if copies != 1 {
+		t.Fatal("manual recovery lost")
 	}
 }

@@ -1,4 +1,4 @@
-// [INPUT] Confirmed device, resolved microphone UID and selected tool revision.
+// [INPUT] Confirmed device, microphone selection policy and selected tool revision.
 // [OUTPUT] Frozen direct route for the shared audio host.
 // [POS] No listener, permission prompt or automatic provider fallback.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -7,6 +7,9 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/localasr"
@@ -14,6 +17,16 @@ import (
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
 )
+
+// Catalog callers supply ready models and configured providers only.
+func supportsSystemMic(tool string, provider speechProvider) bool {
+	return tool == appleSpeechToolID || tool == localASRToolID || tool == openAISpeechToolID && slices.Contains(speechProviders[:], provider)
+}
+
+func (s *shell) systemMicReady() bool {
+	t := s.selectedVoiceTool()
+	return !s.toolLoadFailed && s.directTextVoiceSelected() && supportsSystemMic(t.id, t.cloud.provider)
+}
 
 type recognitionConfig struct {
 	local *localasr.Plugin
@@ -35,33 +48,39 @@ func (id recognitionIdentity) changed(t *voiceTool) bool {
 	return id.tool != "" && (t == nil || id != recognitionFor(t, id.routeEpoch))
 }
 
+func microphoneUID(source string) string {
+	if source == "auto" {
+		return ""
+	}
+	return source
+}
+
 type systemMicRoute struct {
 	device      bridge.Device
-	uid         string
+	source      string
 	identity    recognitionIdentity
 	destination *directRecognitionRoute
 	prepare     func(context.Context, string, *sysmic.Fence) (*sysmic.Capture, error)
 	deliver     func(bridge.SessionToken, string) (bool, error)
 }
 
-// Configure only after input activation and UID resolution. Preparing the
+// Configure only after input activation and policy validation. Preparing the
 // destination does not open the microphone, credentials or network.
-func (s *shell) configureSystemMic(device bridge.Device, uid, resources string) error {
+func (s *shell) configureSystemMic(device bridge.Device, source, resources string) error {
 	tool := s.selectedVoiceTool()
-	if s.closing || s.liveAudio.retiring || s.report.AudioCleanupFailed || device.Generation() == 0 || uid == "" || !s.directTextVoiceSelected() || device == s.liveAudio.owner {
+	if s.closing || s.liveAudio.retiring || s.report.AudioCleanupFailed || device.Generation() == 0 || !validMappingID(source) || strings.TrimSpace(source) != source || !s.systemMicReady() || device == s.liveAudio.owner {
 		return errAudioSessionResourcesNotReady
 	}
 	cfg := audioRouteConfig{recognitionConfig: tool.recognitionConfig, AppPath: tool.snapshot.AppPath, ResourcesPath: resources, OnPartial: s.voiceOverlay.interim.publishProvider, PartialsEnabled: s.voiceOverlay.interim.PartialsEnabled}
 	var dest *directRecognitionRoute
 	var err error
 	switch tool.id {
+	case appleSpeechToolID:
+		dest, err = appleRecognition(cfg, beginDirectTranscript)
 	case localASRToolID:
 		dest, _, err = localRecognition(cfg, beginDirectTranscript, mygo.Power.KeepRunning, nil)
 	case openAISpeechToolID:
-		if tool.cloud.provider != seedProvider {
-			return errAudioSessionResourcesNotReady
-		}
-		dest, err = cloudRecognition(cfg, tool.cloud, beginDirectTranscript)
+		dest, err = cloudRecognition(cfg, beginDirectTranscript)
 	default:
 		return errAudioSessionResourcesNotReady
 	}
@@ -69,7 +88,7 @@ func (s *shell) configureSystemMic(device bridge.Device, uid, resources string) 
 		return err
 	}
 	s.liveAudio.epoch++
-	return s.installSystemMic(&systemMicRoute{device: device, uid: uid, identity: recognitionFor(tool, s.liveAudio.epoch), destination: dest, prepare: sysmic.Prepare, deliver: s.finalTranscriptDelivery(dest.deliverFinalTranscript)})
+	return s.installSystemMic(&systemMicRoute{device: device, source: source, identity: recognitionFor(tool, s.liveAudio.epoch), destination: dest, prepare: sysmic.Prepare, deliver: s.finalTranscriptDelivery(dest.deliverFinalTranscript)})
 }
 
 func (s *shell) installSystemMic(m *systemMicRoute) error {
@@ -89,22 +108,26 @@ func (s *shell) installSystemMic(m *systemMicRoute) error {
 	return nil
 }
 
-func (m systemMicRoute) bind(plan *sessionPlan) {
+func (m *systemMicRoute) bind(plan *sessionPlan) {
+	plan.system, plan.owner = m, m.device
 	f := &sysmic.Fence{}
-	plan.identity, plan.toolID, plan.micUID, plan.releaseSource = m.identity, m.identity.tool, m.uid, f.Release
+	plan.identity, plan.toolID, plan.micSource, plan.releaseSource = m.identity, m.identity.tool, m.source, f.Release
 	plan.connection, plan.deliver = nil, m.deliver
+	frozen := *m
+	actual := &atomic.Pointer[sysmic.Device]{}
+	plan.micDevice = actual
 	plan.prepare = func(ctx context.Context, t bridge.SessionToken) (audiosession.Resources, error) {
-		return m.resources(ctx, t, f)
+		return frozen.resources(ctx, t, f, actual)
 	}
 }
 
-func (m systemMicRoute) resources(ctx context.Context, t bridge.SessionToken, f *sysmic.Fence) (audiosession.Resources, error) {
+func (m systemMicRoute) resources(ctx context.Context, t bridge.SessionToken, f *sysmic.Fence, actual *atomic.Pointer[sysmic.Device]) (audiosession.Resources, error) {
 	sink := m.destination.newSink()
 	res, err := m.destination.attach(audiosession.Resources{Sink: sink, SampleRate: sysmic.Rate, ReadyOnPCM: true}, sink, t)
 	if err != nil {
 		return res, err
 	}
-	capture, err := m.prepare(ctx, m.uid, f)
+	capture, err := m.prepare(ctx, microphoneUID(m.source), f)
 	if capture == nil {
 		return res, errors.Join(err, errAudioSessionResourcesNotReady)
 	}
@@ -117,5 +140,7 @@ func (m systemMicRoute) resources(ctx context.Context, t bridge.SessionToken, f 
 	if err != nil {
 		return res, err
 	}
+	device := capture.Device()
+	actual.Store(&device)
 	return res, source.Start(ctx)
 }

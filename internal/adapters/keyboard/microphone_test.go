@@ -1,3 +1,7 @@
+// [INPUT] 麦克风授权状态与用户请求
+// [OUTPUT] 合并原生请求并通知完成
+// [POS] 键盘适配器的系统权限入口回归测试。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package keyboard
 
 import (
@@ -26,7 +30,14 @@ func TestMicrophonePermissionReadAndRequestAreExplicit(t *testing.T) {
 	if got := permission.request(); got != NotDetermined {
 		t.Fatalf("duplicate in-flight request status = %v", got)
 	}
+	completed := make(chan struct{})
+	permission.requestWithCompletion(func() { close(completed) })
 	close(releaseRequest)
+	select {
+	case <-completed:
+	case <-time.After(time.Second):
+		t.Fatal("no decision callback")
+	}
 	deadline := time.After(time.Second)
 	for permission.status() != Denied {
 		select {

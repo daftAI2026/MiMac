@@ -1,5 +1,9 @@
 //go:build darwin
 
+// [INPUT] 已捕获编辑器与文本
+// [OUTPUT] 单次原生写入和回执
+// [POS] 原生焦点、选区与文本操作。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -1115,30 +1119,27 @@ func (systemNative) insert(state snapshot, text string) (err error) {
 	if api.isProcessTrusted() == 0 {
 		return ErrPermissionDenied
 	}
+	confirmWrite := func() error {
+		var err error
+		if state.directFinal {
+			err = directFinalConfirmOrRefetch(api, &state, text)
+		} else {
+			err = confirmSnapshot(api, state)
+		}
+		if err != nil {
+			return err
+		}
+		return state.directGuard.checkRecovery()
+	}
 	if state.unicodeText {
-		return insertUnicodeText(api, &state, text, func() error {
-			if state.directFinal {
-				return directFinalConfirmOrRefetch(api, &state, text)
-			}
-			return confirmSnapshot(api, state)
-		})
+		return insertUnicodeText(api, &state, text, confirmWrite)
 	}
 	if state.marker != 0 {
 		if !state.verifyAX {
-			return insertTextOperation(api, &state, text, func() error {
-				if state.directFinal {
-					return directFinalConfirmOrRefetch(api, &state, text)
-				}
-				return confirmSnapshot(api, state)
-			})
+			return insertTextOperation(api, &state, text, confirmWrite)
 		}
 		before, readable := pasteReadback(api, state)
-		err := insertTextOperation(api, &state, text, func() error {
-			if state.directFinal {
-				return directFinalConfirmOrRefetch(api, &state, text)
-			}
-			return confirmSnapshot(api, state)
-		})
+		err := insertTextOperation(api, &state, text, confirmWrite)
 		if err != nil && !errors.Is(err, ErrInsertionUnconfirmed) && !errors.Is(err, errReplacementAccepted) {
 			return err
 		}
@@ -1182,6 +1183,9 @@ func (systemNative) insert(state snapshot, text string) (err error) {
 		if err := checkDirectFinalBudget(api); err != nil {
 			return err
 		}
+	}
+	if err := state.directGuard.checkRecovery(); err != nil {
+		return err
 	}
 	return completeSelectedTextWrite(api, state.element, attribute, value, verify)
 }

@@ -1,3 +1,7 @@
+// [INPUT] 本地安装身份与保存的语音动作
+// [OUTPUT] 只读配置快照和物理键证据
+// [POS] 外部输入法安装和配置发现。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package shandian
 
 import (
@@ -86,6 +90,9 @@ func shandianAction(id, rawAction string, hotkey UnifiedHotkey) voicetools.Actio
 	}
 	if len(hotkey.Keys) == 0 {
 		return action
+	}
+	if (rawAction == "VoiceInput" || rawAction == "VoiceAssistant") && len(hotkey.Keys) == 1 && hotkey.Keys[0] == "RCmd" {
+		action.Saved = &voicetools.SavedShortcut{Codes: []uint16{54}}
 	}
 	rawCandidate, _ := json.Marshal(struct {
 		RawAction     string        `json:"raw_action"`

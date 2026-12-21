@@ -131,7 +131,10 @@
       "internal/adapters/sysmic/native_darwin.go",
       "internal/adapters/sysmic/native_callback_darwin_test.go",
       "internal/adapters/sysmic/native/MiMacSysMic.m",
-      "cmd/sysmic-calibrate/main.go"
+      "cmd/sysmic-calibrate/main.go",
+      "cmd/mimac/keyboard_conflict.go",
+      "cmd/mimac/apple_audio.go",
+      "cmd/mimac/apple_voice_tool.go"
     ]
   },
   {
@@ -203,7 +206,9 @@
       "cmd/mimac/dictation_history_test.go",
       "cmd/mimac/dictation_end_to_end_test.go",
       "cmd/mimac/CLAUDE.md",
-      "cmd/mimac/interrupted_dictation_test.go"
+      "cmd/mimac/interrupted_dictation_test.go",
+      "internal/adapters/textoutput/paste.go",
+      "internal/adapters/textoutput/paste_darwin.go"
     ]
   },
   {
@@ -276,7 +281,10 @@
       "cmd/mimac/settings_plugin_devices_test.go",
       "cmd/mimac/permission_guide_layout_test.go",
       "cmd/mimac/selection_indicator.go",
-      "cmd/mimac/onboarding_layout_test.go"
+      "cmd/mimac/onboarding_layout_test.go",
+      "cmd/mimac/keyboard_conflict.go",
+      "internal/adapters/keyboard/microphone.go",
+      "internal/voicetools/voicetools.go"
     ]
   },
   {
@@ -367,7 +375,14 @@
       "internal/adapters/sysmic/native/MiMacSysMic.h",
       "internal/adapters/sysmic/native_darwin.go",
       "internal/adapters/sysmic/native/MiMacSysMic.m",
-      "cmd/sysmic-calibrate/main.go"
+      "cmd/sysmic-calibrate/main.go",
+      "cmd/mimac/apple_audio.go",
+      "cmd/mimac/apple_audio_test.go",
+      "cmd/mimac/apple_voice_tool.go",
+      "cmd/mimac/openai_speech.go",
+      "cmd/mimac/direct_recognition_route.go",
+      "cmd/mimac/voice_overlay_test.go",
+      "cmd/mimac/dictation_result_test.go"
     ]
   },
   {
@@ -1040,7 +1055,8 @@
       "cmd/mimac/settings_keyboard_modal_test.go",
       "cmd/mimac/settings_plugin_devices_test.go",
       "cmd/mimac/selection_indicator.go",
-      "cmd/mimac/onboarding_layout_test.go"
+      "cmd/mimac/onboarding_layout_test.go",
+      "cmd/mimac/keyboard_conflict.go"
     ]
   }
 ]

@@ -1,5 +1,9 @@
 //go:build darwin && mimac_direct_matrix
 
+// [INPUT] 隔离编辑器和按键用例
+// [OUTPUT] 按投递结果核对实际字段和剪贴板
+// [POS] 原生编辑器用例和预期结果回归测试。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -45,6 +49,7 @@ func browserDirectMatrixCases() []matrixCase {
 func cocoaDirectMatrixCases() []matrixCase {
 	return []matrixCase{
 		{"offline_dot", "textview", "textview", "", false, nil},
+		{"copy_before_post", "window", "window", "", false, textoutput.ErrClipboardChanged},
 		{"textview", "textview", "textview", "", false, nil},
 		{"capture_leaf", "field", "field", "", false, nil},
 		{"capture_parent", "field", "field", "", false, nil},

@@ -18,6 +18,7 @@ import (
 	"mimac.local/mimac/internal/adapters/applecaptions"
 	"mimac.local/mimac/internal/adapters/audiooutput"
 	hexapi "mimac.local/mimac/internal/adapters/hex"
+	"mimac.local/mimac/internal/adapters/sysmic"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
@@ -45,8 +46,11 @@ type audioSourceFactory func(context.Context, bridge.SessionToken) (audiosession
 // The worker can start capture immediately. Only observer attachment waits
 // for the admitted press's editor and history policy.
 type sessionPlan struct {
+	system         *systemMicRoute
+	owner          bridge.Device
 	identity       recognitionIdentity
-	micUID         string
+	micSource      string
+	micDevice      *atomic.Pointer[sysmic.Device]
 	releaseSource  func()
 	press          bridge.PressToken
 	binding        bridge.Binding
@@ -150,7 +154,7 @@ func (h *audioSessionHost) prepareSource(effect bridge.PrepareSourceEffect) erro
 	}
 	ready := make(chan struct{})
 	defer close(ready)
-	plan := sessionPlan{identity: h.identity, press: state.Press, binding: state.Binding, toolID: h.toolID,
+	plan := sessionPlan{owner: h.owner, identity: h.identity, press: state.Press, binding: state.Binding, toolID: h.toolID,
 		connection: h.connection, generation: token.Device().Generation(), prepare: h.prepare, deliver: h.deliver, observersReady: ready}
 	if system {
 		h.system.bind(&plan)
@@ -420,7 +424,7 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		s.coordinator.stageIMECapture = s.stageIMECapture
 		s.coordinator.beginIMECaptureFinish = s.beginIMECaptureFinish
 		s.coordinator.beforeSystemMic = func(m *systemMicRoute) error {
-			if s.closing || s.powerInputBlocked() || s.report.AudioCleanupFailed || s.audioSession != host || host.system != m || m.identity.changed(s.selectedVoiceTool()) || !s.directTextVoiceSelected() {
+			if s.closing || s.powerInputBlocked() || s.report.AudioCleanupFailed || s.audioSession != host || host.system != m || m.identity.changed(s.selectedVoiceTool()) || !s.systemMicReady() {
 				return errAudioSessionResourcesNotReady
 			}
 			hostOffline.cancelBackground()
@@ -597,6 +601,9 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 					traceAudioSession(completionToken.Device().Generation(), 0, completionToken.ID(), event, completion.Err)
 				}
 				before := s.coordinator.core.SnapshotForDevice(completionToken.Device().ID())
+				if planned && before.HasSession && before.Session.Token == completionToken && plan.system != nil && host.system == plan.system && s.liveAudio.system == plan.system {
+					s.keyboardInput.acceptCapture(completionToken, plan, completion.Err)
+				}
 				var history *historyPress
 				var delivery dictationDelivery
 				var deliveryErr error
@@ -713,6 +720,7 @@ func (s *shell) deferAudioQuit(prevent func(), post func(func()), quit func()) b
 		return true
 	}
 	s.audioQuitPending = true
+	s.syncKeyboardGate()
 	s.closing = true
 	s.clearDictationDeliveryNotice()
 	host := s.audioSession

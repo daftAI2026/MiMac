@@ -8,4 +8,6 @@
 - `paste_darwin.go` respects the clipboard lease and newer copies. Never retry a possible write.
 - `direct_rebuild_darwin_test.go` covers invalid nodes and refusals. Run the [host matrix](../../../script/README_acceptance.md#直连听写与真实输入框) for actual edits, adjacent controls and history.
 
-[PROTOCOL] Update this map and the host delivery diagram when capture ownership or retry boundaries change.
+- 最后一次焦点检查后紧贴发键复核剪贴板租约。外部输入法未决时，恢复路径从原句取得剪贴板代次，换代后只保留手动取回。完整宿主夹具在最后一次检查期间插入新复制，核对零发键、原样保留和历史记录。
+
+[PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md

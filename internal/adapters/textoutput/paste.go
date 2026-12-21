@@ -1,3 +1,7 @@
+// [INPUT] 剪贴板代次和目标资格
+// [OUTPUT] 借板、提交与有条件恢复
+// [POS] 剪贴板租约和恢复事务。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -54,10 +58,10 @@ type pasteTransaction struct {
 
 // ClipboardGuard freezes the pasteboard generation at key-down and keeps the
 // host's live press and preference checks available through final delivery.
-// The generation is used only to decide whether automatic retention may
-// replace the clipboard; normal temporary paste transactions may borrow and
-// restore a newer clipboard value.
+// Normal temporary paste transactions may borrow and restore a newer value.
+// Recovery also requires the original generation before any automatic write.
 type ClipboardGuard struct {
+	strict      bool
 	mu          sync.Mutex
 	board       pasteboard
 	generation  int
@@ -67,6 +71,25 @@ type ClipboardGuard struct {
 	safe        func() error
 	sourceErr   error
 	disposition string
+}
+
+// Recovery protects the original generation even for a temporary borrow.
+func (g *ClipboardGuard) Recovery() *ClipboardGuard {
+	if g == nil {
+		return nil
+	}
+	return &ClipboardGuard{board: g.board, generation: g.generation, captured: g.captured, allowed: g.allowed, keep: g.keep, safe: g.safe, sourceErr: g.sourceErr, strict: true}
+}
+
+func (g *ClipboardGuard) checkRecovery() error {
+	if g != nil && g.strict && !g.Unchanged() {
+		return ErrClipboardChanged
+	}
+	return nil
+}
+
+func (g *ClipboardGuard) Unchanged() bool {
+	return g != nil && g.captured && g.board != nil && g.board.changeCount() == g.generation
 }
 
 func newClipboardGuard(board pasteboard, allowed, keep func() bool, safe func() error, sourceErr error) *ClipboardGuard {
@@ -237,6 +260,9 @@ func (p *pasteTransaction) runWithReadWaitGuarded(board pasteboard, text string,
 		guard.setDisposition("blocked")
 		return errors.Join(ErrTargetChanged, p.restore(board))
 	}
+	if guard != nil && guard.strict && !guard.Unchanged() {
+		return errors.Join(ErrClipboardChanged, p.restoreForGuard(board, guard))
+	}
 	retentionWanted := keep && guard != nil && guard.captured && guard.mayRetain() && p.pending == nil
 	before, original, err := p.borrow(board)
 	if err != nil {
@@ -245,6 +271,9 @@ func (p *pasteTransaction) runWithReadWaitGuarded(board pasteboard, text string,
 	// The captured source generation must be the generation this transaction
 	// actually borrowed. An owned lease from an older transaction is not proof
 	// that the original clipboard has not changed since this press.
+	if guard != nil && guard.strict && before != guard.generation {
+		return errors.Join(ErrClipboardChanged, p.restoreForGuard(board, guard))
+	}
 	retentionEligible := retentionWanted && before == guard.generation
 
 	p.serial++
@@ -430,4 +459,15 @@ func samePasteboardItems(expected, actual []pasteboardItem) bool {
 		}
 	}
 	return true
+}
+
+func (p *pasteTransaction) checkBeforePost(board pasteboard, allowed func() bool) error {
+	if allowed != nil && !allowed() {
+		return ErrTargetChanged
+	}
+	// The final focus check can cross processes. Read the lease again after it.
+	if p.pending == nil || !board.owns(p.pending.count, p.pending.lease) {
+		return ErrClipboardChanged
+	}
+	return nil
 }

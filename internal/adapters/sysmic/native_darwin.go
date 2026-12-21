@@ -277,6 +277,10 @@ func Prepare(ctx context.Context, uid string, fence *Fence) (*Capture, error) {
 	if err != nil {
 		return nil, err
 	}
+	return prepareNative(ctx, uid, fence, api)
+}
+
+func prepareNative(ctx context.Context, uid string, fence *Fence, api *nativeAPI) (*Capture, error) {
 	devices, raw, err := nativeInventory(api)
 	if err != nil {
 		return nil, err
@@ -289,7 +293,11 @@ func Prepare(ctx context.Context, uid string, fence *Fence) (*Capture, error) {
 		if device != selected {
 			continue
 		}
+		if ctx.Err() != nil || !fence.released().IsZero() {
+			return nil, context.Canceled
+		}
 		capture := newCapture(fence)
+		capture.device = selected
 		token := registerCapture(capture)
 		var nativeErr int32
 		handle := api.create(&raw[i], token, api.callback, &nativeErr)

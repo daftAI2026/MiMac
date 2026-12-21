@@ -94,6 +94,7 @@ func (f *Fence) released() time.Time {
 }
 
 type Capture struct {
+	device                                         Device
 	op                                             sync.Mutex // native calls only, never taken by the callback
 	start, stop, dispose, check                    func() error
 	monitorCancel                                  context.CancelFunc
@@ -109,6 +110,9 @@ type Capture struct {
 	head, size                                     int
 	wake                                           chan struct{}
 }
+
+// Device is immutable after queue creation.
+func (c *Capture) Device() Device { return c.device }
 
 type Source struct{ *Capture }
 

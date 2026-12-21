@@ -1,6 +1,7 @@
 // [INPUT] Synthetic press receipts and stored dictation records.
 // [OUTPUT] Regression coverage for per-press concrete tool names and history presentation.
 // [POS] Dictation history capture tests. Update CLAUDE.md with this contract.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -597,7 +598,7 @@ func TestDoubaoEditorReceiptUpdatesAudioHistoryWithoutLocalCaptions(t *testing.T
 	s.currentVoiceTool = "voice-doubao"
 	token := xiaomiRouteSessionToken(t, 1)
 	s.liveAudio.toolID = "voice-doubao"
-	s.liveAudio.generation = token.Device().Generation()
+	s.liveAudio.owner, s.liveAudio.generation = token.Device(), token.Device().Generation()
 	if s.voiceOverlay.interim.PartialsEnabled() {
 		t.Fatal("fixture unexpectedly enabled local caption fallback")
 	}

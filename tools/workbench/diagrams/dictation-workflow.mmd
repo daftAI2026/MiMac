@@ -48,3 +48,7 @@ flowchart LR
     delivery -->|保护输入或目标不可写| copy
     delivery --> receipt["分别记录菜单可取、剪贴板处置与实际发送"]
     delivery -->|文字由外部输入法写入| observer
+    fallback -->|外部交付未决且剪贴板换代| copy
+    delivery -->|最后一次焦点复核后| leaseCheck{"仍持有粘贴租约？"}
+    leaseCheck -->|是| postOnce["单次发送粘贴键"]
+    leaseCheck -->|否| preserve["停止发送，保留新复制内容"]

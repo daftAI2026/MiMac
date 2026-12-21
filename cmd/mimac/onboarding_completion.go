@@ -1,6 +1,7 @@
 // [INPUT] Current mappings and the first-use completion action.
 // [OUTPUT] Completion summary and permission readback before workspace handoff.
 // [POS] Onboarding completion surface. Update CLAUDE.md.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -101,7 +102,7 @@ func (s *shell) onboardingCompletionView(c *ui.Context, a appearance) {
 				onboardingTextHeader(c, a, width, onboardingTitleSize, onboardingStepHeading(onboardingStepCompletion), onboardingStepSubheading(onboardingStepCompletion))
 				ui.Box(c).Height(onboardingContentGap).Shrink(0)
 				if hints := s.onboardingCompletionHints(); len(hints) > 0 {
-					ui.Column(c).Width(min(width, onboardingCompletionWidth)).Children(func() {
+					ui.Column(c).Width(min(width, onboardingCompletionWidth)).Gap(spaceSM).Children(func() {
 						onboardingGroup(c, a, func() {
 							for index, hint := range hints {
 								if index > 0 {
@@ -113,6 +114,9 @@ func (s *shell) onboardingCompletionView(c *ui.Context, a appearance) {
 								})
 							}
 						})
+						if s.onboarding.deviceChoice == onboardingDeviceKeyboard {
+							s.keyboardConflictHint(c, a)
+						}
 					})
 				}
 				if s.onboarding.errorText != "" {

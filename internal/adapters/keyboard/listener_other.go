@@ -19,3 +19,6 @@ func ListenWithFeedback(trigger string, emit func(Event), feedback func(), pause
 	}
 	return nil, ErrUnsupportedTrigger
 }
+
+func Overlaps(string, []uint16, uint64) bool { return false }
+func NamedOverlap(string, string) bool       { return false }

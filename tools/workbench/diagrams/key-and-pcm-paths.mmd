@@ -32,7 +32,7 @@ flowchart LR
     prepare --> plan["按 SessionToken 发布本次按压、路由、绑定、工具与交付函数"]
     plan --> runtime["audio-session Runtime\n拥有本会话的 Source 和 Sink"]
     core -->|已确认的系统麦输入| prepare
-    runtime -->|系统麦计划| mic["系统麦固定 UID，排除虚拟输入<br/>自动优先内置、其次有线，最后回落蓝牙"]
+    runtime -->|系统麦计划| mic["工作线程逐句枚举，选择实际输入并复核释放栅栏<br/>自动优先内置、其次有线，最后回落蓝牙"]
     mic -->|purego Create / Start / Check / Stop / Dispose| nativeMic["libMiMacSysMic.dylib：纯 C AudioQueue ABI"]
     nativeMic -->|PCM 或错误；整数 token 回调| mic
     nativeMic -->|Stop 队列、等待在途回调、Dispose| micReleased["队列释放后删除 Go token"]
@@ -59,7 +59,9 @@ flowchart LR
     open --> consume["Runtime 消费 FIFO；双门前零输出与观测"]
     stage --> consume
     consume --> pcm["有序 PCM 数据块"]
-    pcm --> sink["配置的 Sink：Apple Speech、Hex 本机识别或兼容音频路由"]
+    pcm -->|系统麦或遥控器，16 kHz PCM16| direct["按句冻结 Apple 语音识别、本机模型、流式服务或 HTTP 批量服务"]
+    direct -->|松键排空并定稿，取消或失败则释放| drain
+    pcm -->|遥控器| sink["独立识别或兼容音频路由"]
     sink -.->|虚拟麦输出| epoch["写入恢复时核对队列播放时钟\n已投递音频播完且队列耗尽时，在同一设备上重新开始播放"]
     sink -.-> startupCheck["已就绪读端暂时空闲：保留首个未接受块并短时复查同一 PID/UID"]
     startupCheck -->|恢复| sink
@@ -132,6 +134,6 @@ flowchart LR
     history --> panelHistory["主窗口：听写记录（菜单栏快捷入口共用）"]
     panelHistory -->|滚动接近页尾| olderHistory["按开始时间与记录 ID 读取下一页"]
     panelHistory -->|有录音并选择服务| localTranscript["主动重新转写更新原条目"]
-    keyboard["键盘拦截触发键，配对主键松开<br/>录入、安全输入与自身合成事件放行"] --> gesture["主线程检查冷却、按住与锁定"]
-    gesture -->|确认后绑定实际麦克风 UID| coordinator
+    keyboard["键盘拦截触发键，配对主键松开<br/>不可执行时放行新按下，已拦截的松开仍配对"] --> gesture["主线程检查冷却、按住与锁定"]
+    gesture -->|确认后冻结自动策略或固定 UID| coordinator
     gesture -->|污染或失步| keyboardCancel["取消本设备候选及所属按住会话"]

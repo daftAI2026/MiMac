@@ -55,6 +55,9 @@ flowchart LR
     routeFactory --> offline["本机识别 ASR 插件<br/>内置目录与本机导入<br/>按文件身份复用 SHA-256 校验"]
     offline -->|预热或实时按键| arbiter["宿主唯一离线执行仲裁<br/>实时优先，后台等待手动识别关闭"]
     mic["系统实麦 UID 与输入格式校验"] --> directPlan["按令牌固定路由代次、工具版本和模型配置"]
+    directPlan --> sharedApple["Apple 语音识别<br/>按路由固定语言，按会话订阅字幕"]
+    routeFactory --> sharedApple
+    sharedApple --> routeOwner
     directPlan --> arbiter
     directPlan --> cloudPresets
     manual["历史录音手动转写"] -->|空闲时独占| arbiter
@@ -105,3 +108,6 @@ flowchart LR
     bindings --> keyboard["唯一键盘通道，默认关闭<br/>按逻辑键名拦截触发键，录入时放行"]
     keyboard -->|已确认的语音手势| core
     keyboard -.-> inventory["按需读取型号与可信电量，仅供展示"]
+    directPlan --> pressSource["按句冻结来源与引擎，历史绑定原令牌"]
+    pressSource -.->|按原令牌与设备身份更新字幕| interim
+    pressSource -->|键盘核对系统麦实例与设备代次，遥控器核对连接及代次| settlement
