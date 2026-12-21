@@ -1,4 +1,4 @@
-// [INPUT] Explicit capture opt-in, authorized microphone UID and trial count.
+// [INPUT] Explicit capture opt-in, optional microphone UID and trial count.
 // [OUTPUT] Timing-only JSON with paired idle and immediate-reopen trials.
 // [POS] Standalone diagnostic. Does not request permissions or retain PCM.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -172,7 +172,7 @@ func run(ctx context.Context, uid string, n int, idle time.Duration) (r report) 
 
 func main() {
 	opt := flag.Bool("capture", false, "capture timing from an already authorized microphone")
-	uid := flag.String("uid", "", "exact input UID (default selects a non-Bluetooth physical microphone)")
+	uid := flag.String("uid", "", "exact input UID (default prefers built-in or wired, then Bluetooth)")
 	n := flag.Int("pairs", 20, "number of cold/hot pairs")
 	idle := flag.Duration("idle", 10*time.Second, "idle interval before each cold start")
 	flag.Parse()

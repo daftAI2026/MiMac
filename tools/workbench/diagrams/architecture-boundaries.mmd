@@ -102,6 +102,6 @@ flowchart LR
     panel --> glass
     glass --> fault
     glass -.-> future
-    bindings --> keyboard["唯一键盘通道，默认关闭<br/>被动监听与逻辑键名"]
+    bindings --> keyboard["唯一键盘通道，默认关闭<br/>按逻辑键名拦截触发键，录入时放行"]
     keyboard -->|已确认的语音手势| core
     keyboard -.-> inventory["按需读取型号与可信电量，仅供展示"]

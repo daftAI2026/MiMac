@@ -1,4 +1,4 @@
-// [INPUT] Workspace settings, bound device profile, guide and Mapping state.
+// [INPUT] Workspace settings, bound device profile, guide and focused recorder state.
 // [OUTPUT] Workspace, transient sheet ownership and device status rows.
 // [POS] Workspace view and persistent UI state. Update CLAUDE.md.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -34,6 +34,7 @@ type settingsState struct {
 	editButton            string
 	recorderAccelerators  map[*mygo.MenuItem]string
 	recorderFocus         ui.Handle
+	recorderModifier      ui.KeyCode
 	outputNeedsPermission bool
 	outputNeedsRestart    bool
 

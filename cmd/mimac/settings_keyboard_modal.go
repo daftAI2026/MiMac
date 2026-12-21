@@ -1,5 +1,5 @@
 // [INPUT] Keyboard style preference plus live microphone and keyboard inventories.
-// [OUTPUT] Grouped keycap previews, microphone menu and keyboard inventory with captions.
+// [OUTPUT] Grouped keycap previews, microphone menu, active route and keyboard inventory with captions.
 // [POS] Keyboard settings detail modal.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -15,7 +15,7 @@ import (
 	"mimac.local/mimac/internal/adapters/sysmic"
 )
 
-const keyboardMicrophoneHelp = "自动模式会优先内置或有线麦，避免蓝牙耳机通话降质"
+const keyboardMicrophoneHelp = "自动模式优先使用内置或有线麦克风，没有时使用已连接的蓝牙麦克风"
 const keyboardRulesHelp = "规则作用于所有已连接键盘的已设触发键"
 
 type keyboardSettingsModalSnapshot struct {
@@ -230,10 +230,14 @@ func currentMicrophoneName(devices []sysmic.Device, inventoryErr bool, source st
 		}
 		return "所选麦克风不可用"
 	}
-	if name := cleanMicrophoneName(device.Name); name != "" {
-		return name
+	name := cleanMicrophoneName(device.Name)
+	if name == "" {
+		name = "未命名设备"
 	}
-	return "未命名设备"
+	if device.Transport == "bluetooth" {
+		name += "（蓝牙）"
+	}
+	return name
 }
 
 func cleanMicrophoneName(value string) string {

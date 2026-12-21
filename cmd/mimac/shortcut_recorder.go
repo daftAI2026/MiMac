@@ -1,3 +1,7 @@
+// [INPUT] Focused key events and accelerator state.
+// [OUTPUT] Device shortcuts and side-specific keyboard triggers.
+// [POS] MyGo recorder, active while the global tap passes input through.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -98,6 +102,9 @@ func (s *shell) shortcutRecorder(c *ui.Context, a appearance, width, height floa
 		field.Grow(1).MinWidth(0)
 	}
 	field.HandleInput(func(event ui.InputEvent) bool {
+		if s.editButton == keyboardTriggerRecorder && s.recordKeyboardModifier(event) {
+			return true
+		}
 		if event.Kind != ui.InputKeyDown {
 			return event.Kind == ui.InputKeyUp || event.Kind == ui.InputText
 		}
@@ -112,7 +119,15 @@ func (s *shell) shortcutRecorder(c *ui.Context, a appearance, width, height floa
 			s.mappingError = ""
 			s.endShortcutRecording()
 		} else if s.editButton == keyboardTriggerRecorder {
-			if trigger := recordedKeyboardTrigger(event); trigger != "" {
+			trigger := recordedKeyboardTrigger(event)
+			if modifier := keyboardModifierName(s.recorderModifier); modifier != "" {
+				family := strings.TrimPrefix(strings.TrimPrefix(modifier, "left_"), "right_")
+				if strings.HasPrefix(trigger, family+"+") {
+					trigger = modifier + trigger[len(family):]
+				}
+			}
+			s.recorderModifier = 0
+			if trigger != "" {
 				k := s.keyboardSettings()
 				k.Trigger = trigger
 				s.commitKeyboardRule(k)

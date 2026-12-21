@@ -2,7 +2,7 @@
 
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 
-`main.go` is an opt-in diagnostic for an already authorized macOS recording environment. Run only during an exclusive hardware handoff. Use an external acoustic reference for the first-word comparison. The command emits timing JSON and discards PCM. Omit `-uid` for automatic non-Bluetooth selection.
+`main.go` is an opt-in diagnostic for an already authorized macOS recording environment. Run only during an exclusive hardware handoff. Use an external acoustic reference for the first-word comparison. The command emits timing JSON and discards PCM. Omit `-uid` for automatic selection with Bluetooth fallback.
 
 ```sh
 GOWORK=off CGO_ENABLED=0 go run ./cmd/sysmic-calibrate -capture -pairs 20 -idle 10s -uid "$MIC_UID"

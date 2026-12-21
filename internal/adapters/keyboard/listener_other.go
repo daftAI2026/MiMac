@@ -1,12 +1,16 @@
 //go:build !darwin
 
+// [INPUT] Logical triggers on unsupported platforms.
+// [OUTPUT] Validation and a closed listener path.
+// [POS] Non-macOS keyboard adapter.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package keyboard
 
 import "fmt"
 
-// ListenWithFeedback is unavailable until a native passive input backend is implemented
+// ListenWithFeedback is unavailable until a native selective input backend is implemented
 // for the current platform.
-func ListenWithFeedback(trigger string, emit func(Event), feedback func()) (*Listener, error) {
+func ListenWithFeedback(trigger string, emit func(Event), feedback func(), paused bool) (*Listener, error) {
 	if !ValidTrigger(trigger) {
 		return nil, ErrInvalidTrigger
 	}

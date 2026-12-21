@@ -1,7 +1,7 @@
-// [INPUT] CoreAudio device metadata and callback identifiers.
+// [INPUT] CoreAudio device metadata including default input and callback identifiers.
 // [OUTPUT] Stable C ABI for native microphone queue ownership.
 // [POS] Shared header for the MiMac native microphone bridge.
-// [PROTOCOL]: 变更时更新此头部，然后检查 ../CLAUDE.md
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 #pragma once
 
 #include <AudioToolbox/AudioToolbox.h>
@@ -13,7 +13,7 @@ typedef struct {
     char uid[1024];
     char name[1024];
     int32_t transport;
-    int32_t reserved;
+    int32_t defaultInput;
     double rate;
 } MiMacSysMicDevice;
 

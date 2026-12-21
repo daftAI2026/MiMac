@@ -1,5 +1,9 @@
 //go:build darwin
 
+// [INPUT] Native keyboard and pointer edges, shortcut recording and secure input state.
+// [OUTPUT] Selective trigger suppression and ordered gesture events.
+// [POS] Run-loop thread owns edge pairing and tap recovery.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package keyboard
 
 import (
@@ -36,7 +40,7 @@ const (
 
 	cgEventTapSession    int32  = 1
 	cgEventTapHeadInsert int32  = 0
-	cgEventTapListenOnly uint32 = 1
+	cgEventTapDefault    uint32 = 0
 
 	flagShift   uint64 = 1 << 17
 	flagControl uint64 = 1 << 18
@@ -159,6 +163,8 @@ func loadListenerAPI() (*listenerAPI, error) {
 var currentTap atomic.Pointer[darwinListener]
 
 type darwinListener struct {
+	listener         Listener
+	paused           bool
 	api              *listenerAPI
 	state            *listenerState
 	dispatcher       *eventDispatcher
@@ -170,10 +176,10 @@ type darwinListener struct {
 	runLoop          uintptr
 }
 
-// ListenWithFeedback starts a passive, listen-only tap. emit runs serially on a dedicated
+// ListenWithFeedback starts a selective session tap. emit runs serially on a dedicated
 // background goroutine, not on the native tap thread or the MyGo main thread.
 // Hosts that require main-thread delivery should enqueue from emit.
-func ListenWithFeedback(trigger string, emit func(Event), feedback func()) (*Listener, error) {
+func ListenWithFeedback(trigger string, emit func(Event), feedback func(), paused bool) (*Listener, error) {
 	if !ValidTrigger(trigger) {
 		return nil, ErrInvalidTrigger
 	}
@@ -193,6 +199,9 @@ func ListenWithFeedback(trigger string, emit func(Event), feedback func()) (*Lis
 	}
 	d := &darwinListener{api: api, done: make(chan struct{}), dispatcher: newEventDispatcher(emit, feedback)}
 	d.state = newListenerState(plan, d.dispatcher)
+	d.listener.closeFn = d.close
+	d.listener.snapshot = &d.dispatcher.snapshot
+	d.listener.SetPaused(paused)
 	if !currentTap.CompareAndSwap(nil, d) {
 		d.dispatcher.Close()
 		return nil, errors.New("keyboard: listener already active")
@@ -203,7 +212,7 @@ func ListenWithFeedback(trigger string, emit func(Event), feedback func()) (*Lis
 		d.close()
 		return nil, err
 	}
-	return &Listener{closeFn: d.close, snapshot: &d.dispatcher.snapshot}, nil
+	return &d.listener, nil
 }
 
 func (d *darwinListener) runTap(ready chan<- error) {
@@ -215,9 +224,9 @@ func (d *darwinListener) runTap(ready chan<- error) {
 	for _, kind := range []uint32{cgEventLeftMouseUp, cgEventRightMouseUp, cgEventOtherMouseUp, cgEventScrollWheel, cgEventLeftMouseDown, cgEventRightMouseDown, cgEventOtherMouseDown, cgEventKeyDown, cgEventKeyUp, cgEventFlagsChanged} {
 		mask |= 1 << kind
 	}
-	d.tap = api.tapCreate(cgEventTapSession, cgEventTapHeadInsert, cgEventTapListenOnly, mask, api.callback, 0)
+	d.tap = api.tapCreate(cgEventTapSession, cgEventTapHeadInsert, cgEventTapDefault, mask, api.callback, 0)
 	if d.tap == 0 {
-		ready <- errors.New("keyboard: passive event tap unavailable")
+		ready <- errors.New("keyboard: active event tap unavailable")
 		return
 	}
 	defer api.cfRelease(d.tap)
@@ -246,7 +255,10 @@ func (d *darwinListener) runTap(ready chan<- error) {
 			d.dispatcher.push(Event{Kind: Reset, At: time.Now()})
 			break
 		}
-		d.checkSecureInput()
+		if !d.stopping.Load() {
+			d.checkSecureInput()
+			d.checkRecording()
+		}
 	}
 }
 
@@ -261,6 +273,15 @@ func (d *darwinListener) close() error {
 	<-d.done
 	currentTap.CompareAndSwap(d, nil)
 	return nil
+}
+
+func (d *darwinListener) checkRecording() bool {
+	if paused := d.listener.recording.Load(); paused != d.paused {
+		d.paused = paused
+		d.state.reset()
+		d.dispatcher.push(Event{Kind: Reset, At: time.Now()})
+	}
+	return d.paused
 }
 
 func (d *darwinListener) checkSecureInput() {
@@ -287,7 +308,7 @@ func (d *darwinListener) nativeCallback(eventType uint32, event uintptr) uintptr
 		return event
 	}
 	d.checkSecureInput()
-	if d.secureSuppressed {
+	if d.secureSuppressed || d.checkRecording() {
 		return event
 	}
 	// CG timestamps and CLOCK_UPTIME_RAW both count nanoseconds excluding sleep.
@@ -295,7 +316,13 @@ func (d *darwinListener) nativeCallback(eventType uint32, event uintptr) uintptr
 	if stamp, now := d.api.timestamp(event), d.api.uptime(8); stamp != 0 && stamp <= now {
 		at = at.Add(-time.Duration(now - stamp))
 	}
-	d.state.process(nativeObservation{kind: eventType, code: uint16(d.api.eventInteger(event, keyboardEventKeycode)), flags: d.api.eventFlags(event), repeat: d.api.eventInteger(event, keyboardEventRepeat) != 0, at: at})
+	if d.state.process(nativeObservation{
+		kind: eventType, at: at, flags: d.api.eventFlags(event),
+		code:   uint16(d.api.eventInteger(event, keyboardEventKeycode)),
+		repeat: d.api.eventInteger(event, keyboardEventRepeat) != 0,
+	}) {
+		return 0
+	}
 	return event
 }
 
@@ -371,6 +398,8 @@ type listenerState struct {
 	pressed         map[uint16]bool
 	mice            map[uint32]bool
 	active, blocked bool
+	suppressed      bool
+	suppressedCode  uint16
 }
 
 func newListenerState(plan triggerPlan, dispatcher *eventDispatcher) *listenerState {
@@ -381,7 +410,7 @@ func (s *listenerState) reset() {
 	clear(s.pressed)
 	s.dispatcher.publish(0)
 	clear(s.mice)
-	s.active, s.blocked = false, false
+	s.active, s.blocked, s.suppressed = false, false, false
 }
 
 func (s *listenerState) publishMembers() {
@@ -402,7 +431,27 @@ func (s *listenerState) pollute(kind Kind, at time.Time) {
 	s.dispatcher.push(Event{Kind: kind, At: at})
 }
 
-func (s *listenerState) process(event nativeObservation) {
+// The main key can outlive the gesture when a modifier is released first.
+// A repeat never makes a fresh decision, even after cancellation.
+func (s *listenerState) process(event nativeObservation) bool {
+	paired := s.suppressed && s.suppressedCode == event.code
+	if paired && event.kind == cgEventKeyDown && sideMasks[event.code] == 0 && event.code != 63 {
+		return true
+	}
+	wasActive := s.active
+	s.observe(event)
+	if paired && !s.pressed[event.code] && (event.kind == cgEventKeyUp || event.kind == cgEventFlagsChanged) {
+		s.suppressed = false
+		return event.kind == cgEventKeyUp || event.flags&(flagShift|flagControl|flagOption|flagCommand|flagFn) == 0
+	}
+	if !wasActive && s.active && (event.kind == cgEventKeyDown || len(s.plan.members) == 1) {
+		s.suppressed, s.suppressedCode = true, event.code
+		return true
+	}
+	return false
+}
+
+func (s *listenerState) observe(event nativeObservation) {
 	code, at := event.code, event.at
 	var down bool
 	switch event.kind {
@@ -444,7 +493,7 @@ func (s *listenerState) process(event nativeObservation) {
 			return
 		}
 		down = event.kind == cgEventKeyDown
-		if event.repeat {
+		if down && event.repeat {
 			if !s.active && isTypingKeyCode(code) {
 				s.pollute(Typing, at)
 			}
@@ -489,6 +538,18 @@ func (s *listenerState) process(event nativeObservation) {
 		return
 	}
 	// Never accept an extra modifier, even on the first event after a reset.
+	if event.kind == cgEventFlagsChanged && event.flags&flagFn != 0 && !s.pressed[63] {
+		s.pollute(Other, at)
+		return
+	}
+	if event.kind == cgEventKeyDown {
+		for other, mask := range sideMasks {
+			if event.flags&mask != 0 && !s.pressed[other] {
+				s.pollute(Other, at)
+				return
+			}
+		}
+	}
 	if event.flags&(flagShift|flagControl|flagOption|flagCommand) != 0 {
 		for flag, pair := range map[uint64][2]uint16{flagOption: {58, 61}, flagCommand: {54, 55}, flagShift: {56, 60}, flagControl: {59, 62}} {
 			if event.flags&flag != 0 && !s.pressed[pair[0]] && !s.pressed[pair[1]] {

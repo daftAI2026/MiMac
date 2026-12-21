@@ -1,5 +1,5 @@
 // [INPUT] Enabled device profiles, view selection and live capability snapshots.
-// [OUTPUT] Shared device header, stage, footer and four-column action table.
+// [OUTPUT] Shared device menu header, stage, footer and four-column action table.
 // [POS] Mapping page presentation. Device ownership stays with the input host.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -66,12 +66,17 @@ func (s *shell) viewMappingDevice(id string) {
 func (s *shell) mappingDeviceHeader(c *ui.Context, a appearance, profile devices.Profile, profiles []devices.Profile) {
 	ui.Column(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
 		if len(profiles) > 1 {
-			b := ui.ButtonBase(c).Label("切换设备，当前"+profile.Name).Role(ui.RoleMenuButton).Padding(0, spaceSM).Radius(settingsGroupRadius).Gap(spaceXS).AlignItems(ui.Center).FocusRing(false)
+			b := ui.ButtonBase(c).Label("切换设备，当前"+profile.Name).Role(ui.RoleMenuButton).MinHeight(controlHeight).Padding(controlInset, spaceSM).Radius(controlRadius).Gap(spaceXS).AlignItems(ui.Center).FocusRing(false)
 			if b.Pressed() {
 				b.Background(a.theme.SurfaceHover)
-			} else if b.Hovered() || b.FocusVisible() {
+			} else if b.Hovered() {
 				b.Background(a.theme.Surface)
 			}
+			border := ui.Transparent
+			if b.FocusVisible() {
+				border = a.theme.Focus
+			}
+			b.Border(lineWidth, border)
 			b.Children(func() {
 				ui.Text(c, profile.Name).SingleLine().FontSize(a.fonts.body).FontWeight(600)
 				if icon := s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize); icon != nil {

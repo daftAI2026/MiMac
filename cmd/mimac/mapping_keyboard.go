@@ -1,4 +1,4 @@
-// [INPUT] One logical trigger, one gesture and focused recorder events.
+// [INPUT] One logical trigger, one gesture and side-specific recorder events.
 // [OUTPUT] Keyboard fields and commands for the shared action table.
 // [POS] Mapping editor. All writes go through the binding store.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -84,8 +84,47 @@ func (s *shell) commitKeyboardRule(k keyboardSettings) {
 	s.endShortcutRecording()
 }
 
-// The focused recorder supplies modifier families. Only a side-specific
-// preset can assert a side when the input event does not distinguish it.
+func keyboardModifierName(code ui.KeyCode) string {
+	switch code {
+	case ui.CodeAltLeft:
+		return "left_alt"
+	case ui.CodeAltRight:
+		return "right_alt"
+	case ui.CodeSuperLeft:
+		return "left_meta"
+	case ui.CodeSuperRight:
+		return "right_meta"
+	}
+	return ""
+}
+
+// Wait until release before accepting a single modifier. A main key can
+// consume its physical side first, and an unmatched release never commits.
+func (s *shell) recordKeyboardModifier(event ui.InputEvent) bool {
+	name := keyboardModifierName(event.Code)
+	if name == "" {
+		return false
+	}
+	switch event.Kind {
+	case ui.InputKeyDown:
+		if !event.Repeat {
+			s.recorderModifier = 0
+			if (strings.HasSuffix(name, "alt") && event.Mods == ui.Alt) || (strings.HasSuffix(name, "meta") && event.Mods == ui.Super) {
+				s.recorderModifier = event.Code
+			}
+		}
+	case ui.InputKeyUp:
+		if s.recorderModifier == event.Code && event.Mods == 0 {
+			k := s.keyboardSettings()
+			k.Trigger = name
+			s.commitKeyboardRule(k)
+		}
+		s.recorderModifier = 0
+	}
+	return true
+}
+
+// Without physical modifier edges, preserve the families supplied by MyGo.
 func recordedKeyboardTrigger(event ui.InputEvent) string {
 	value, ok := recordedShortcut(event)
 	if !ok {

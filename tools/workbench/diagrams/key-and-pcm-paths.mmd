@@ -32,7 +32,7 @@ flowchart LR
     prepare --> plan["按 SessionToken 发布本次按压、路由、绑定、工具与交付函数"]
     plan --> runtime["audio-session Runtime\n拥有本会话的 Source 和 Sink"]
     core -->|已确认的系统麦输入| prepare
-    runtime -->|系统麦计划| mic["sysmic Capture：固定 UID 与 Go 状态"]
+    runtime -->|系统麦计划| mic["系统麦固定 UID，排除虚拟输入<br/>自动优先内置、其次有线，最后回落蓝牙"]
     mic -->|purego Create / Start / Check / Stop / Dispose| nativeMic["libMiMacSysMic.dylib：纯 C AudioQueue ABI"]
     nativeMic -->|PCM 或错误；整数 token 回调| mic
     nativeMic -->|Stop 队列、等待在途回调、Dispose| micReleased["队列释放后删除 Go token"]
@@ -132,6 +132,6 @@ flowchart LR
     history --> panelHistory["主窗口：听写记录（菜单栏快捷入口共用）"]
     panelHistory -->|滚动接近页尾| olderHistory["按开始时间与记录 ID 读取下一页"]
     panelHistory -->|有录音并选择服务| localTranscript["主动重新转写更新原条目"]
-    keyboard["键盘被动监听<br/>只传触发边沿、污染与最近输入时刻"] --> gesture["主线程检查冷却、按住与锁定"]
+    keyboard["键盘拦截触发键，配对主键松开<br/>录入、安全输入与自身合成事件放行"] --> gesture["主线程检查冷却、按住与锁定"]
     gesture -->|确认后绑定实际麦克风 UID| coordinator
     gesture -->|污染或失步| keyboardCancel["取消本设备候选及所属按住会话"]

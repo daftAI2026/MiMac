@@ -1,6 +1,6 @@
 //go:build darwin
 
-// [INPUT] Selected HAL input device and Go capture token.
+// [INPUT] HAL inventory with default input and Go capture token.
 // [OUTPUT] purego control calls and PCM callbacks for the native queue.
 // [POS] macOS bridge; callback tokens remain live through synchronous disposal.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -30,13 +30,13 @@ const (
 )
 
 type nativeDevice struct {
-	id        uint32
-	channels  uint32
-	uid       [1024]byte
-	name      [1024]byte
-	transport int32
-	reserved  int32
-	rate      float64
+	id           uint32
+	channels     uint32
+	uid          [1024]byte
+	name         [1024]byte
+	transport    int32
+	defaultInput int32
+	rate         float64
 }
 
 type nativeAPI struct {
@@ -191,12 +191,17 @@ func nativeInventory(api *nativeAPI) ([]Device, []nativeDevice, error) {
 	raw = raw[:count] // Inputs may have disappeared between the two HAL reads.
 	devices := make([]Device, 0, len(raw))
 	for _, item := range raw {
-		devices = append(devices, Device{
+		device := Device{
 			UID: nativeString(item.uid[:]), Name: nativeString(item.name[:]),
-			Transport: transportName(item.transport), Channels: int(item.channels),
-		})
+			Transport: transportName(item.transport), Channels: int(item.channels), Default: item.defaultInput != 0,
+		}
+		if device.usable() {
+			// Prepare pins the native descriptor at the same index as the menu item.
+			raw[len(devices)] = item
+			devices = append(devices, device)
+		}
 	}
-	return devices, raw, nil
+	return devices, raw[:len(devices)], nil
 }
 
 func Devices() ([]Device, error) {

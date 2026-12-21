@@ -1,5 +1,5 @@
 // [INPUT] Synthetic keyboard edges and an isolated host.
-// [OUTPUT] Admission and cancellation at the device boundary.
+// [OUTPUT] Binding reload, readiness, admission and cancellation at the device boundary.
 // [POS] No native listener or microphone.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -9,8 +9,11 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/adapters/keyboard"
+	"mimac.local/mimac/internal/adapters/sysmic"
 	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/pluginrt"
 	"mimac.local/mimac/internal/testutil"
+	"mimac.local/mimac/internal/voicetools"
 )
 
 func (f *micFixture) keyboardEdge(t *testing.T, kind keyboard.Kind, ms int) {
@@ -129,5 +132,70 @@ func TestKeyboardPermissionReadbackTracksRequestedCapability(t *testing.T) {
 	}})
 	if s.permissionGuideNativeRequest != 0 {
 		t.Fatal("unrelated capability retained microphone request")
+	}
+}
+
+func TestKeyboardHotReload(t *testing.T) {
+	s := &shell{}
+	s.inputBindingsPath = t.TempDir() + "/input-bindings.json"
+	s.bindings = emptyInputBindings()
+	s.coordinator = newDeviceCoordinator()
+	s.currentVoiceTool = "direct"
+	s.tools = []*voiceTool{{id: "direct", directText: true, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}}
+	s.remoteState.readPermissions = func() permissionGuideSnapshot {
+		return permissionGuideSnapshot{rows: []permissionGuideRow{
+			{id: permissionGuideInput, access: permissionGuideGranted},
+			{id: permissionGuidePostEvent, access: permissionGuideGranted},
+			{id: permissionGuideMicrophone, access: permissionGuideGranted},
+		}}
+	}
+	devices := []sysmic.Device{{UID: "desk", Transport: "usb", Channels: 1}, {UID: "headset", Transport: "bluetooth", Channels: 1}}
+	var triggers []string
+	var pending []func()
+	r, err := pluginrt.New(pluginrt.Manifest{ID: keyboard.ProfileID, Start: func() (pluginrt.StopFunc, error) {
+		return s.connectKeyboard(s.keyboardSettings(), func(trigger string, _ func(keyboard.Event), _ func(), paused bool) (*keyboard.Listener, error) {
+			triggers = append(triggers, trigger)
+			if paused != (s.editButton != "") {
+				t.Fatal("recording state lost")
+			}
+			return &keyboard.Listener{}, nil
+		}, func(apply func([]sysmic.Device, error)) { pending = append(pending, func() { apply(devices, nil) }) })
+	}})
+	testutil.NoError(t, err)
+	s.plugins = r
+	defer r.Close()
+	k := s.keyboardSettings()
+	k.Intent = inputIntentOn
+	testutil.NoError(t, s.saveKeyboardSettings(k))
+	pending[0]()
+	for i, change := range []func(){
+		func() { k.Gesture = keyboard.HoldOrTapLock },
+		func() { k.Gesture = keyboard.DoubleTapLock },
+		func() { s.editButton = keyboardTriggerRecorder; k.Trigger = "right_meta" },
+		func() { s.endShortcutRecording(); k.Source = "headset" },
+		func() { k.Source = "auto" },
+	} {
+		change()
+		testutil.NoError(t, s.saveKeyboardSettings(k))
+		want := "desk"
+		if k.Source != "auto" {
+			want = k.Source
+		}
+		if len(triggers) != i+2 || triggers[i+1] != k.Trigger || s.keyboardInput.gesture.Mode != k.Gesture || s.keyboardInput.uid != want {
+			t.Fatalf("step %d: %q %q %q", i, triggers, s.keyboardInput.gesture.Mode, s.keyboardInput.uid)
+		}
+		pending[i]()
+		if s.keyboardInput.uid != want {
+			t.Fatal("stale inventory")
+		}
+		if label, ready, _ := s.keyboardDeviceStatus(); !ready {
+			t.Fatal(label)
+		}
+	}
+	pending[len(pending)-1]()
+	k.KeycapStyle = "pbt"
+	testutil.NoError(t, s.saveKeyboardSettings(k))
+	if len(triggers) != 6 {
+		t.Fatal("style restarted listener")
 	}
 }

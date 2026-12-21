@@ -1,3 +1,7 @@
+// [INPUT] Synthetic device lists and isolated keyboard settings.
+// [OUTPUT] Route labels, hardware summaries and modal layout checks.
+// [POS] Keyboard settings tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -72,7 +76,7 @@ func TestKeyboardSettingsModalRendersGroupsAndHardwareSnapshot(t *testing.T) {
 		ui.TesterOptions{Dark: false})
 
 	for _, text := range []string{
-		"键帽样式", "极简", "轻薄", "矮轴", "机械", "语音麦克风", "自动模式会优先内置或有线麦，避免蓝牙耳机通话降质",
+		"键帽样式", "极简", "轻薄", "矮轴", "机械", "语音麦克风", "自动模式优先使用内置或有线麦克风，没有时使用已连接的蓝牙麦克风",
 		"当前使用", "Built-in Microphone", "已识别键盘", "Desk Keyboard", "蓝牙 67%", "规则作用于所有已连接键盘的已设触发键",
 	} {
 		if !view.HasText(text) {
@@ -107,5 +111,15 @@ func TestKeyboardStyleSaveAndFailureReadback(t *testing.T) {
 	}
 	if s.keyboardSettings().KeycapStyle != "pbt" || s.toolError == "" {
 		t.Fatal("failed write replaced persisted style")
+	}
+}
+
+func TestKeyboardAutoMicrophoneName(t *testing.T) {
+	devices := []sysmic.Device{{UID: "bt", Name: "耳机 (音频)", Transport: "bluetooth", Channels: 1}}
+	if got := currentMicrophoneName(devices, false, "auto"); got != "耳机（蓝牙）" {
+		t.Fatal(got)
+	}
+	if got := currentMicrophoneName(devices, false, "missing"); got != "所选麦克风不可用" {
+		t.Fatal(got)
 	}
 }

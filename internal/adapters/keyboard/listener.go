@@ -1,5 +1,5 @@
 // [INPUT] A single validated logical trigger and normalized events.
-// [OUTPUT] One cancellable passive input listener per keyboard profile.
+// [OUTPUT] One cancellable selective input listener per keyboard profile.
 // [POS] emit runs on a background dispatcher, never on the native event thread.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package keyboard
@@ -19,13 +19,21 @@ var (
 
 const eventQueueLimit = 64
 
-// Listener owns one passive native tap. Close stops the tap and returns
+// Listener owns one native tap. Close stops the tap and returns
 // without waiting for an emit callback that is blocked by the host's main loop.
 type Listener struct {
-	snapshot *atomic.Uint32
-	closeFn  func() error
-	close    sync.Once
-	closeErr error
+	recording atomic.Bool
+	snapshot  *atomic.Uint32
+	closeFn   func() error
+	close     sync.Once
+	closeErr  error
+}
+
+// SetPaused passes events through while the host records a shortcut.
+func (l *Listener) SetPaused(paused bool) {
+	if l != nil {
+		l.recording.Store(paused)
+	}
 }
 
 // PressedMask contains only the configured trigger members, in binding order.
@@ -37,7 +45,7 @@ func (l *Listener) PressedMask() uint32 {
 }
 
 func Listen(trigger string, emit func(Event)) (*Listener, error) {
-	return ListenWithFeedback(trigger, emit, nil)
+	return ListenWithFeedback(trigger, emit, nil, false)
 }
 
 // Close releases the native listener. Calling it more than once is safe.

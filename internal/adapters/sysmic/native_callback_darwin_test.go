@@ -1,5 +1,9 @@
 //go:build darwin
 
+// [INPUT] Synthetic HAL inventory and PCM callbacks.
+// [OUTPUT] Native descriptor alignment and callback lifetime checks.
+// [POS] No device access.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package sysmic
 
 import (
@@ -7,6 +11,7 @@ import (
 	"reflect"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 )
@@ -62,4 +67,26 @@ func TestNativeCallbackSyntheticPCMRetirementAndFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	removeCapture(failureToken)
+}
+
+func TestSysMicInventoryKeepsNativeIndexes(t *testing.T) {
+	api := &nativeAPI{devices: func(dst *nativeDevice, n uint32, count *uint32) int32 {
+		*count = 3
+		if dst != nil {
+			items := unsafe.Slice(dst, n)
+			for i, uid := range []string{"bt1", "dev.mimac.audio.compat.v1", "bt2"} {
+				items[i] = nativeDevice{id: uint32(i + 1), transport: 4, channels: 1}
+				copy(items[i].uid[:], uid)
+			}
+			items[2].defaultInput = 1
+		}
+		return 0
+	}}
+	devices, raw, err := nativeInventory(api)
+	if err != nil || len(devices) != 2 || len(raw) != 2 || raw[1].id != 3 || !devices[1].Default {
+		t.Fatal(devices, err)
+	}
+	if d, err := Select(devices, ""); err != nil || d.UID != "bt2" {
+		t.Fatal(d, err)
+	}
 }

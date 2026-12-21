@@ -1,3 +1,7 @@
+// [INPUT] Saved bindings, keyboard settings and the active input inventory.
+// [OUTPUT] Validated device rules and runtime refresh after a successful commit.
+// [POS] Host binding store.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -280,10 +284,20 @@ func (s *shell) saveKeyboardSettings(k keyboardSettings) error {
 		return err
 	}
 	if runtimeChanged && s.plugins != nil {
+		// Bridge the asynchronous inventory read only for a live reconfiguration.
+		// The new listener reselects by source and Prepare still verifies the UID.
+		active := s.plugins.Active(keyboard.ProfileID)
+		devices := s.keyboardInput.microphones
+		if s.settingsModalID == keyboardSettingsModalID && !s.keyboardModal.loading && !s.keyboardModal.microphoneErr {
+			devices = s.keyboardModal.microphones
+		}
 		if err := s.stopKeyboard(); err != nil {
 			return err
 		}
 		s.refreshRemotePermissions()
+		if active && devices != nil && s.plugins.Active(keyboard.ProfileID) {
+			s.keyboardInput.selectMicrophone(k.Source, devices, nil)
+		}
 	}
 	return nil
 }

@@ -1,7 +1,7 @@
-// [INPUT] HAL input UID, target PCM format and a purego callback address.
+// [INPUT] HAL default input, UID, target PCM format and a purego callback address.
 // [OUTPUT] Non-running queue with three 20 ms buffers and checked callbacks.
 // [POS] Native CoreAudio microphone queue and synchronous owner disposal.
-// [PROTOCOL]: 变更时更新此头部，然后检查 ../CLAUDE.md
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 #import "MiMacSysMic.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreAudio/HostTime.h>
@@ -109,10 +109,17 @@ int32_t MiMacSysMicDevices(MiMacSysMicDevice *devices, uint32_t capacity, uint32
     if (!ids) return memFullErr;
     err = AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &size, ids);
     if (err) { free(ids); return err; }
+    AudioDeviceID defaultInput = kAudioObjectUnknown;
+    if (devices && readProperty(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultInputDevice,
+                                kAudioObjectPropertyScopeGlobal, &defaultInput, sizeof(defaultInput)))
+        defaultInput = kAudioObjectUnknown;
     uint32_t total = 0;
     for (UInt32 i = 0; i < size / sizeof(*ids); ++i) {
-        MiMacSysMicDevice item = {.id = ids[i]};
-        UInt32 transport = 0;
+        MiMacSysMicDevice item = {.id = ids[i], .defaultInput = ids[i] == defaultInput};
+        UInt32 transport = 0, alive = 0;
+        if (readProperty(item.id, kAudioDevicePropertyDeviceIsAlive,
+                         kAudioObjectPropertyScopeGlobal, &alive, sizeof(alive)) || !alive)
+            continue;
         item.channels = inputChannels(item.id);
         if (!item.channels || !deviceString(item.id, kAudioDevicePropertyDeviceUID,
                                              item.uid, sizeof(item.uid)) ||

@@ -71,7 +71,7 @@ flowchart LR
     runtime -.-> flush["事务结束后重读挂起配置，退出或清理故障时停用"]
     keyboard["keyboard"] -->|依赖| core
     runtime -->|意图开启且所需权限已获准| keyboard
-    keyboard --> observe["被动监听，关闭时停止分发并断开本代"]
+    keyboard --> observe["主动拦截触发键，关闭时停止分发并断开本代"]
     mapping -->|无启用设备| empty["使用键盘或连接小米遥控器"]
     mapping --> view["切换查看设备，仅结束快捷键录入"]
     view --> stage["按查看对象展示遥控器或键帽"]
@@ -80,5 +80,7 @@ flowchart LR
     mapping -->|键盘设置| keyboardDetails
     keyboardDetails --> modal
     keyboardDetails -->|仅更新样式| stage
+    keyboard -->|触发键、手势或音源变更| reloadKeyboard["重启监听，按新代次复核系统麦"]
+    observe -->|系统停用| rearmKeyboard["重置手势，安全输入结束后恢复监听"]
     view --> summary["键盘摘要忽略接收器，显示单台名称、唯一可信电量或设备数"]
     summary -.-> catalog

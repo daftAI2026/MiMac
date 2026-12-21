@@ -1,5 +1,5 @@
 // [INPUT] Isolated device bindings and synthetic shortcut events.
-// [OUTPUT] View ownership, keyboard menus and geometry regression checks.
+// [OUTPUT] View ownership, keyboard recording, menus and fixed row geometry regression checks.
 // [POS] Mapping workspace tests.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -86,8 +86,36 @@ func TestMappingKeyboardHeaderTableAndMenus(t *testing.T) {
 		if !ok {
 			t.Fatal("missing remote voice row")
 		}
+		before := map[string]ui.Rect{}
+		labels := []string{"遥控器预览", "按键设置", "选择语音工具"}
+		for _, button := range s.activeProfile().Buttons {
+			if button.ID != s.voiceButtonID() {
+				labels = append(labels, "选择"+button.Label)
+			}
+		}
+		if len(labels) != 15 {
+			t.Fatal(labels)
+		}
+		for _, name := range labels {
+			r, ok := view.Find(name)
+			if !ok {
+				t.Fatal(name)
+			}
+			before[name] = r
+		}
 		s.bindings.Devices[keyboard.ProfileID] = inputDeviceBinding{Intent: inputIntentOn}
 		view.Frame()
+		for name, r := range before {
+			if got, ok := view.Find(name); !ok || got != r {
+				t.Fatalf("%s moved %+v -> %+v", name, r, got)
+			}
+		}
+		switcher, _ := view.Find(switchLabel)
+		view.Move(switcher.X+switcher.W/2, switcher.Y+switcher.H/2)
+		view.Frame()
+		if r, ok := view.Find(switchLabel); !ok || r.H < 24 || r != switcher || controlRadius != 5 || controlInset != 3 || spaceSM != 8 {
+			t.Errorf("switcher bounds %+v", r)
+		}
 		if err := view.Click(switchLabel); err != nil {
 			t.Fatal(err)
 		}
@@ -95,6 +123,9 @@ func TestMappingKeyboardHeaderTableAndMenus(t *testing.T) {
 			t.Fatal(err)
 		}
 		view.Frame()
+		if r, ok := view.Find("切换设备，当前键盘"); !ok || r.H < 24 {
+			t.Errorf("keyboard switcher bounds %+v", r)
+		}
 		got, ok := view.Find("选择语音工具")
 		if !ok || got != remote {
 			t.Fatalf("size %d changed voice picker %+v -> %+v", size, remote, got)
@@ -141,6 +172,39 @@ func TestMappingKeyboardFnHintFitsReferenceWidth(t *testing.T) {
 		rect, ok := view.Find("打开系统键盘设置")
 		if !ok || rect.X+rect.W > 697 {
 			t.Fatalf("size %d settings clipped: %+v", size, rect)
+		}
+	}
+}
+
+func TestKeyboardRecorderSideAndChord(t *testing.T) {
+	for _, tc := range []struct {
+		code  ui.KeyCode
+		mods  ui.Modifiers
+		chord bool
+		want  string
+	}{
+		{ui.CodeAltRight, ui.Alt, false, "right_alt"},
+		{ui.CodeSuperRight, ui.Super, false, "right_meta"},
+		{ui.CodeAltLeft, ui.Alt, true, "left_alt+space"},
+	} {
+		s := mappingTestShell(t)
+		s.bindings.Devices[keyboard.ProfileID] = inputDeviceBinding{Intent: inputIntentOn}
+		s.viewMappingDevice(keyboard.ProfileID)
+		s.editButton = keyboardTriggerRecorder
+		a := appAppearance(false, 0)
+		view := ui.NewTester(func(c *ui.Context) { s.keyboardMappingFields(c, a, controlHeight) }, 500, 80)
+		view.Frame()
+		if err := view.Click("录入快捷键"); err != nil {
+			t.Fatal(err)
+		}
+		view.CodeDown(tc.mods, tc.code)
+		if tc.chord {
+			view.Key(tc.mods, ui.KeySpace)
+		}
+		view.CodeUp(0, tc.code)
+		view.Frame()
+		if got := s.keyboardSettings().Trigger; got != tc.want || s.editButton != "" {
+			t.Errorf("got %q editing %q want %q", got, s.editButton, tc.want)
 		}
 	}
 }

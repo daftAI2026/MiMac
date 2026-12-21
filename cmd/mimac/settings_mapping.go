@@ -1,5 +1,5 @@
 // [INPUT] Active profiles, ready voice tools, configured cloud providers and verified offline models.
-// [OUTPUT] Device selection empty state, voice targets and remote controls.
+// [OUTPUT] Device selection empty state, voice targets, device controls and recorder handoff.
 // [POS] Workspace mapping page. Update CLAUDE.md with this contract.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -299,6 +299,8 @@ func (s *shell) beginShortcutRecording(id string) {
 			return
 		}
 	}
+	s.keyboardInput.listener.SetPaused(true)
+	s.recorderModifier = 0
 	s.editButton, s.mappingError = id, ""
 	if id != keyboardTriggerRecorder {
 		s.selectedButton, s.revealButton = id, id
@@ -309,6 +311,8 @@ func (s *shell) beginShortcutRecording(id string) {
 
 func (s *shell) endShortcutRecording() {
 	s.editButton = ""
+	s.recorderModifier = 0
+	s.keyboardInput.listener.SetPaused(false)
 	s.syncRecorderAccelerators()
 }
 

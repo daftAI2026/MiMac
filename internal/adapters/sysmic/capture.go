@@ -1,4 +1,4 @@
-// [INPUT] One pinned input queue or synthetic PCM callbacks.
+// [INPUT] HAL input inventory, one pinned input queue or synthetic PCM callbacks.
 // [OUTPUT] Bounded 16 kHz mono PCM16 with one transfer of ownership.
 // [POS] Capture owns native lifetime until Claim transfers it to Runtime.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,29 +26,51 @@ var errDevice = errors.New("system microphone: input unavailable or changed")
 type Device struct {
 	UID, Name, Transport string
 	Channels             int
+	Default              bool
 }
 
+func (d Device) usable() bool {
+	uid := strings.TrimSpace(d.UID)
+	if uid == "" || d.Channels < 1 {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(d.Name), "MiMac Input") || strings.EqualFold(uid, "MiMac Input") ||
+		uid == "dev.mimac.audio.compat" || strings.HasPrefix(uid, "dev.mimac.audio.compat.") {
+		return false
+	}
+	switch d.Transport {
+	case "built-in", "usb", "wired", "bluetooth":
+		return true
+	}
+	return false
+}
+
+// Select never substitutes another input for an explicit UID. In automatic
+// mode the system default only breaks ties between Bluetooth inputs.
 func Select(devices []Device, uid string) (Device, error) {
-	var selected Device
+	var wired, wireless Device
 	for _, d := range devices {
-		if d.UID == "" || d.Channels < 1 || uid != "" && d.UID != uid {
+		if uid != "" && d.UID != uid || !d.usable() {
 			continue
 		}
-		switch d.Transport {
-		case "built-in", "wired", "usb":
-			if selected.UID == "" || d.Transport == "built-in" {
-				selected = d
+		if uid != "" || d.Transport == "built-in" {
+			return d, nil
+		}
+		if d.Transport == "bluetooth" {
+			if wireless.UID == "" || d.Default {
+				wireless = d
 			}
-		case "bluetooth":
-			if uid != "" {
-				selected = d
-			}
+		} else if wired.UID == "" {
+			wired = d
 		}
 	}
-	if selected.UID == "" {
-		return Device{}, errDevice
+	if wired.UID != "" {
+		return wired, nil
 	}
-	return selected, nil
+	if wireless.UID != "" {
+		return wireless, nil
+	}
+	return Device{}, errDevice
 }
 
 type Stats struct {

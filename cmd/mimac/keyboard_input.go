@@ -1,4 +1,4 @@
-// [INPUT] One trusted keyboard binding and permission snapshot.
+// [INPUT] Keyboard binding, permissions and asynchronous microphone inventory.
 // [OUTPUT] Confirmed voice edges through the shared coordinator and audio host.
 // [POS] Main-thread owner of the listener, confirmation timer and bound token.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -16,16 +16,17 @@ import (
 )
 
 type keyboardInput struct {
-	listener  *keyboard.Listener
-	device    bridge.Device
-	uid       string
-	gesture   keyboard.Gesture
-	timer     *time.Timer
-	sequence  uint64
-	press     bridge.PressToken
-	token     bridge.SessionToken
-	selection recognitionIdentity
-	err       error
+	listener    *keyboard.Listener
+	device      bridge.Device
+	uid         string
+	microphones []sysmic.Device
+	gesture     keyboard.Gesture
+	timer       *time.Timer
+	sequence    uint64
+	press       bridge.PressToken
+	token       bridge.SessionToken
+	selection   recognitionIdentity
+	err         error
 }
 
 func (s *shell) keyboardManifest() pluginrt.Manifest {
@@ -41,11 +42,25 @@ func (s *shell) startKeyboard() (pluginrt.StopFunc, error) {
 	if config.Intent == inputIntentOff || s.powerInputBlocked() || s.closing || !keyboard.MicrophoneAuthorized() {
 		return noop, errAudioSessionResourcesNotReady
 	}
+	return s.connectKeyboard(config, keyboard.ListenWithFeedback, readKeyboardMicrophones)
+}
+
+func readKeyboardMicrophones(apply func([]sysmic.Device, error)) {
+	go func() {
+		devices, err := sysmic.Devices()
+		mygo.RunOnMain(func() { apply(devices, err) })
+	}()
+}
+
+func (s *shell) connectKeyboard(config keyboardSettings,
+	listen func(string, func(keyboard.Event), func(), bool) (*keyboard.Listener, error),
+	read func(func([]sysmic.Device, error))) (pluginrt.StopFunc, error) {
+	noop := func() error { return nil }
 	device, err := bridge.NewDevice(keyboard.ProfileID, s.keyboardInput.device.Generation()+1)
 	if err != nil {
 		return noop, err
 	}
-	listener, err := keyboard.ListenWithFeedback(config.Trigger, func(e keyboard.Event) {
+	listener, err := listen(config.Trigger, func(e keyboard.Event) {
 		mygo.RunOnMain(func() {
 			if s.keyboardCurrent(device) {
 				if err := s.handleKeyboard(e); err != nil {
@@ -59,7 +74,7 @@ func (s *shell) startKeyboard() (pluginrt.StopFunc, error) {
 				s.window.Invalidate()
 			}
 		})
-	})
+	}, s.editButton != "")
 	if err != nil {
 		return noop, err
 	}
@@ -73,25 +88,25 @@ func (s *shell) startKeyboard() (pluginrt.StopFunc, error) {
 	if err := s.coordinator.step(bridge.DeviceConnected(device)); err != nil {
 		return stop, err
 	}
-	// Enumerate without opening an input queue. Preparation rechecks the pinned UID.
-	go func() {
-		devices, err := sysmic.Devices()
-		var selected sysmic.Device
-		if err == nil {
-			uid := config.Source
-			if uid == "auto" {
-				uid = ""
-			}
-			selected, err = sysmic.Select(devices, uid)
+	read(func(devices []sysmic.Device, err error) {
+		if s.keyboardCurrent(device) {
+			s.keyboardInput.selectMicrophone(config.Source, devices, err)
+			s.invalidateDeviceView()
 		}
-		mygo.RunOnMain(func() {
-			if s.keyboardCurrent(device) {
-				s.keyboardInput.uid, s.keyboardInput.err = selected.UID, err
-				s.invalidateDeviceView()
-			}
-		})
-	}()
+	})
 	return stop, nil
+}
+
+func (k *keyboardInput) selectMicrophone(source string, devices []sysmic.Device, err error) {
+	k.microphones = devices
+	if source == "auto" {
+		source = ""
+	}
+	var selected sysmic.Device
+	if err == nil {
+		selected, err = sysmic.Select(devices, source)
+	}
+	k.uid, k.err = selected.UID, err
 }
 
 func (s *shell) keyboardCurrent(d bridge.Device) bool {

@@ -1,4 +1,4 @@
-// [INPUT] Synthetic callbacks only.
+// [INPUT] Synthetic devices and callbacks.
 // [OUTPUT] Single ownership, release, overflow and cleanup regression checks.
 // [POS] Microphone adapter tests.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -94,8 +94,8 @@ func TestDeviceSelection(t *testing.T) {
 			t.Errorf("accepted %q", id)
 		}
 	}
-	if _, err := Select(devices[:4], ""); err == nil {
-		t.Fatal("automatic headset or loopback selection")
+	if _, err := Select(devices[:3], ""); err == nil {
+		t.Fatal("automatic loopback selection")
 	}
 	for _, id := range []string{"", "headset", "cable"} {
 		d, err := Select(devices, id)
@@ -184,6 +184,28 @@ func TestReaderUnblocks(t *testing.T) {
 		}
 		if s.Close() != nil {
 			t.Fatal("close")
+		}
+	}
+}
+
+func TestSysMicAutomaticFallback(t *testing.T) {
+	devices := []Device{
+		{UID: "dev.mimac.audio.compat.v1", Name: "renamed", Transport: "usb", Channels: 1},
+		{UID: "other", Name: "MiMac Input", Transport: "built-in", Channels: 1},
+		{UID: "loop", Transport: "virtual", Channels: 1},
+		{UID: "bt", Transport: "bluetooth", Channels: 1, Default: true},
+		{UID: "usb", Transport: "usb", Channels: 1},
+		{UID: "built", Transport: "built-in", Channels: 1},
+	}
+	for i, want := range []string{"", "", "", "bt", "usb", "built"} {
+		got, err := Select(devices[:i+1], "")
+		if got.UID != want || (err == errDevice) != (want == "") {
+			t.Errorf("step %d got %v %v", i, got, err)
+		}
+	}
+	for _, d := range devices[:3] {
+		if _, err := Select(devices, d.UID); err != errDevice {
+			t.Errorf("selected %q", d.UID)
 		}
 	}
 }
