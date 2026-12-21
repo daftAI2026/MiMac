@@ -1,3 +1,7 @@
+// [INPUT] Original editor, commit focus and press clipboard generation.
+// [OUTPUT] Verified original evidence and one guarded final insertion.
+// [POS] Native capture handoff.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -56,6 +60,19 @@ func (f *IMEDictationFocus) CanObserveOriginalCommit() bool {
 	f.origin.mu.Lock()
 	defer f.origin.mu.Unlock()
 	return f.observed != nil
+}
+
+// OriginalUnchanged requires a positive readback. A missing observation or
+// an unrecognized edit cannot prove that the input method wrote nothing.
+func (f *IMEDictationFocus) OriginalUnchanged() bool {
+	f.origin.mu.Lock()
+	defer f.origin.mu.Unlock()
+	field := f.observed
+	if f.origin.closed || field == nil {
+		return false
+	}
+	current, input, read := readIMEOriginalEditor(field.editor)
+	return read && input == field.anchorInput && current == field.before
 }
 
 // ObserveOriginalCommit only reads the editor bound before the slot took the
@@ -139,6 +156,10 @@ func (f *IMEDictationFocus) HasFieldIdentity() bool {
 }
 
 func (f *IMEDictationFocus) InsertFinal(text string, keep bool, allowed func() bool) (bool, error) {
+	return f.InsertFinalWithClipboardGuard(text, keep, allowed, nil)
+}
+
+func (f *IMEDictationFocus) InsertFinalWithClipboardGuard(text string, keep bool, allowed func() bool, guard *ClipboardGuard) (bool, error) {
 	origin := f.origin
 	origin.mu.Lock()
 	defer origin.mu.Unlock()
@@ -171,5 +192,5 @@ func (f *IMEDictationFocus) InsertFinal(text string, keep bool, allowed func() b
 	if err := origin.native.checkFocus(saved); err != nil {
 		return false, err
 	}
-	return dest.insertFinalGuarded(text, keep, allowed)
+	return dest.insertFinalWithClipboardGuard(text, keep, allowed, guard)
 }

@@ -1,5 +1,5 @@
 // [INPUT] 原框观测和完整句
-// [OUTPUT] 交付资格与取回路径
+// [OUTPUT] 交付前原框未写入复核与取回路径
 // [POS] 接收槽与文本投递的交接。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -63,7 +63,7 @@ func (s *shell) ownedDictationDelivery(r *imeCaptureRelay, capture func() (final
 		if err := origin.CheckFocus(); err != nil {
 			return deliveryResult(false, err)
 		}
-		if !s.desktopAllowed(press) || press.clipboardGuard != nil && !press.clipboardGuard.Unchanged() {
+		if !origin.OriginalUnchanged() || !s.desktopAllowed(press) || press.clipboardGuard != nil && !press.clipboardGuard.Unchanged() {
 			return deliveryResult(false, context.Canceled)
 		}
 		if native, ok := target.(*textoutput.DictationTarget); ok {

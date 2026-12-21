@@ -1,3 +1,7 @@
+// [INPUT] One armed text input client and its edits.
+// [OUTPUT] Nonempty confirmed text and completion evidence.
+// [POS] Owner-thread capture slot.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package imecapture
 
 import (
@@ -53,7 +57,7 @@ func (s *Sink) Receipt() Receipt {
 	}
 	return Receipt{
 		Revision: s.revision, Confirmed: confirmed.String(),
-		Complete: s.armed && !s.closed && !s.limited && !s.hasMark && confirmed.Len() == len(s.document),
+		Complete: s.active() && !s.hasMark && confirmed.Len() > 0 && confirmed.Len() == len(s.document),
 	}
 }
 

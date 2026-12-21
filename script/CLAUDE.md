@@ -9,4 +9,5 @@
 
 - [组包校验](verify_app_bundle.py)先检查所有扁平资源的文件名唯一性，再单独核对 [隐私说明](../PRIVACY.md) 的来源和摘要。许可索引只覆盖其余声明资源。[隐私资源测试](test_verify_privacy.py)覆盖缺失、改写、错误来源及重名。
 
+- [音频会话检查器](inspect_audio_session_trace.py) 按输入设备、代次和按次区分键盘与旧日志。键盘两条边沿都带 `end_policy`，`prepared` 按同一会话附加 `mic_policy`、`mic_transport`。仅接受固定枚举，字段缺失或越界即拒绝。[回归](test_inspect_audio_session_trace.py)覆盖双设备同号按次。
 - `inspect_audio_session_trace.py` validates optional worker, selection and prompt diagnostics as complete groups of fixed fields. The companion metrics must match the same terminal event and PCM receipt. `test_inspect_audio_session_trace.py` covers older rows and rejects unrecognized values.

@@ -1,5 +1,5 @@
 // [INPUT] Core effects and frozen source, tool and destination identities.
-// [OUTPUT] Token-scoped preparation, release fencing and final delivery.
+// [OUTPUT] Token-scoped preparation receipts, release fencing and final delivery.
 // [POS] Shared audio host and token-bound cancellation tracing.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -64,6 +64,7 @@ type sessionPlan struct {
 }
 
 type audioSessionHost struct {
+	tracePath           string
 	identity            recognitionIdentity
 	system              *systemMicRoute
 	selected            func() *voiceTool
@@ -347,7 +348,8 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		// Presentation observes this same source stream. It does not own a
 		// capture device, alter PCM, or introduce another session state machine.
 		host := &audioSessionHost{
-			system: s.liveAudio.system, selected: s.selectedVoiceTool, identity: s.liveAudio.identity, core: s.coordinator.core, owner: s.liveAudio.owner, prepare: prepare,
+			tracePath: audioSessionTracePath(),
+			system:    s.liveAudio.system, selected: s.selectedVoiceTool, identity: s.liveAudio.identity, core: s.coordinator.core, owner: s.liveAudio.owner, prepare: prepare,
 			captionSlot:    applecaptions.NewRecognizerSlot(),
 			toolID:         s.liveAudio.toolID,
 			closeResources: s.audioResourcesClose, deliver: s.audioResourcesDeliver,
@@ -654,6 +656,8 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 						}
 					}
 					traceAudioCompletion(completionToken.Device().Generation(), completionToken.ID(), event, completion.Err, completion.PCMReceipt, recognition)
+				} else if event == "prepared" {
+					host.tracePrepared(completionToken, plan, completion.Err)
 				} else {
 					traceAudioSession(completionToken.Device().Generation(), 0, completionToken.ID(), event, completion.Err)
 				}

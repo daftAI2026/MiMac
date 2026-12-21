@@ -1,5 +1,5 @@
 // [INPUT] Synthetic microphone callbacks and loopback speech endpoints.
-// [OUTPUT] Source ownership, startup and final delivery regressions.
+// [OUTPUT] Source ownership, edge receipts, redaction and final delivery regressions.
 // [POS] Direct session integration tests.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -14,6 +14,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -215,6 +217,9 @@ func runLocalMic(t *testing.T, fromKeyboard, online bool) {
 		}
 	}
 	f.install(t, r)
+	if fromKeyboard {
+		f.audioSession.tracePath = filepath.Join(t.TempDir(), "audio-session.log")
+	}
 	remote, err := newLocalASRRoute(t.Context(), cfg, func(context.Context, atvv.StreamKey) (audiosession.Source, error) {
 		return &appleRouteTestPCMSource{hostPCMSource: newHostPCMSource()}, nil
 	}, func() error { return nil }, f.target, nil)
@@ -271,6 +276,28 @@ func runLocalMic(t *testing.T, fromKeyboard, online bool) {
 	}
 	f.feed([]int16{12345})
 	f.settle(t, "local final")
+	if fromKeyboard {
+		data, err := os.ReadFile(f.audioSession.tracePath)
+		testutil.NoError(t, err)
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		policy := "fixed"
+		if online {
+			policy = "auto"
+		}
+		want := []string{
+			" generation=11 press=1 session=1 event=press stage= result=ok input_device=keyboard end_policy=audio_only",
+			" generation=11 press=0 session=1 event=prepared stage= result=ok input_device=keyboard mic_policy=" + policy + " mic_transport=unknown",
+			" generation=11 press=1 session=1 event=release stage= result=ok input_device=keyboard end_policy=audio_only",
+		}
+		if len(lines) != len(want) {
+			t.Fatalf("unexpected edges %q", lines)
+		}
+		for i, line := range lines {
+			if !strings.HasSuffix(line, want[i]) {
+				t.Errorf("receipt %q want suffix %q", line, want[i])
+			}
+		}
+	}
 	if requests.Load() != 1 {
 		t.Fatal("duplicate local request")
 	}
@@ -795,5 +822,15 @@ func runKeyboardHTTP(t *testing.T, p speechProvider, mode string) {
 	}
 	if mode == "cancel" && calls.Load() != 0 || mode != "cancel" && calls.Load() != 1 {
 		t.Fatalf("requests=%d", calls.Load())
+	}
+}
+
+func TestSystemMicTraceAllowlist(t *testing.T) {
+	p := sessionPlan{micSource: "/private/device", micDevice: &atomic.Pointer[sysmic.Device]{}}
+	for raw, code := range map[string]string{"built-in": "builtin", "usb": "usb", "wired": "wired", "bluetooth": "bluetooth", "private name": "unknown", "virtual": "unknown"} {
+		p.micDevice.Store(&sysmic.Device{UID: "secret", Name: "personal", Transport: raw})
+		if got := p.micTraceFields(); got != " input_device=keyboard mic_policy=fixed mic_transport="+code {
+			t.Errorf("unexpected mic fields %q", got)
+		}
 	}
 }

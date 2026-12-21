@@ -1,5 +1,5 @@
 // [INPUT] Session tokens, stage outcomes, delivery receipts and audio counters.
-// [OUTPUT] Fixed-schema diagnostics that omit transcript and PCM.
+// [OUTPUT] Fixed-schema edge, microphone and completion diagnostics without device names or content.
 // [POS] Host audio-session tracing, including lease and worker failures.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/applespeech"
+	"mimac.local/mimac/internal/adapters/keyboard"
 	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/adapters/volcasr"
@@ -547,15 +548,33 @@ func boolNumber(value bool) int {
 	return 0
 }
 
+func (h *audioSessionHost) tracePrepared(token bridge.SessionToken, plan sessionPlan, err error) {
+	if h.tracePath == "" {
+		return
+	}
+	line := audioTraceRecord(time.Now(), os.Getpid(), token.Device().Generation(), 0, token.ID(), "prepared", err)
+	if plan.system != nil && token.Device().ID() == keyboard.ProfileID {
+		line += plan.micTraceFields()
+	}
+	appendPrivateTrace(h.tracePath, line)
+}
+
 // Write the accepted binding with the existing press receipt. It is the plan
 // adopted by this particular gesture, even if the user later changes tools.
 func traceVoiceEdge(press bridge.PressToken, state bridge.Snapshot, event string, err error) {
-	path := audioSessionTracePath()
+	traceVoiceEdgeTo(audioSessionTracePath(), press, state, event, err)
+}
+
+func traceVoiceEdgeTo(path string, press bridge.PressToken, state bridge.Snapshot, event string, err error) {
 	if path == "" {
 		return
 	}
 	record := audioTraceRecord(time.Now(), os.Getpid(), press.Device().Generation(), press.PressID(), state.Session.Token.ID(), event, err)
-	if (event == "press" || event == "press_promoted") && state.HasSession && state.Session.Press == press {
+	keyboardEdge := press.Device().ID() == keyboard.ProfileID && (event == "press" || event == "release")
+	if (keyboardEdge || event == "press" || event == "press_promoted") && state.HasSession && state.Session.Press == press {
+		if keyboardEdge {
+			record += " input_device=keyboard"
+		}
 		switch state.Session.Binding.Policy() {
 		case bridge.PolicyExactEdge:
 			record += " end_policy=release_edge"

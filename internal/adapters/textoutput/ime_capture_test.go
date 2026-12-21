@@ -1,3 +1,7 @@
+// [INPUT] Synthetic editor and clipboard changes.
+// [OUTPUT] Original evidence and late delivery lease regressions.
+// [POS] Capture handoff tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -57,9 +61,15 @@ func TestIMECaptureObservesOnlyAnchoredOriginalEditorCommits(t *testing.T) {
 				t.Fatalf("bind original: %v", err)
 			}
 			defer focus.Close()
+			if !focus.OriginalUnchanged() {
+				t.Fatal("missing unchanged baseline")
+			}
 			editor.doc = relayDocument{value: "前😀整句后", start: 5}
 			if tc.edit != nil {
 				tc.edit(editor)
+			}
+			if focus.OriginalUnchanged() {
+				t.Fatal("changed editor certified unchanged")
 			}
 			if text := focus.ObserveOriginalCommit(); text != tc.want || editor.writes != 0 {
 				t.Fatalf("readback=%q, writes=%d, want=%q", text, editor.writes, tc.want)
@@ -218,5 +228,42 @@ func TestIMECaptureBindsLastNativeCommitBeforePanelCloses(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestIMECaptureRejectsClipboardChangeDuringRebind(t *testing.T) {
+	board := &pasteBoardFixture{count: 7}
+	guard := newClipboardGuard(board, func() bool { return true }, func() bool { return false }, nil, nil).Recovery()
+	n := &imeLeaseNative{editor: snapshot{processID: 101, processStart: 45, element: 202, window: 203, pasteText: true}, moveAtBind: func(*snapshot) { board.count++ }}
+	f, err := captureIMEDictationFocus(n, 101)
+	testutil.NoError(t, err)
+	defer f.Close()
+	if f.OriginalUnchanged() {
+		t.Fatal("opaque editor certified unchanged")
+	}
+	_, err = f.InsertFinalWithClipboardGuard("槽稿", false, func() bool { return true }, guard)
+	if !errors.Is(err, ErrClipboardChanged) || len(n.insertCalls) != 0 || len(board.log) != 0 || board.count != 8 {
+		t.Fatalf("err=%v writes=%d board=%+v", err, len(n.insertCalls), board)
+	}
+}
+
+func TestIMECaptureOriginalRequiresStableReadback(t *testing.T) {
+	editor := &imeOriginalEditorFixture{focused: true}
+	n := &imeOriginalNativeFixture{original: editor, imeLeaseNative: imeLeaseNative{editor: snapshot{processID: 101, processStart: 45, element: 202, window: 203, imeField: true}}}
+	f, err := captureIMEDictationFocus(n, 101)
+	testutil.NoError(t, err)
+	defer f.Close()
+	if !f.OriginalUnchanged() {
+		t.Fatal("missing baseline")
+	}
+	for _, change := range []func(){
+		func() { editor.focused = false }, func() { editor.doc.unreadableValue = true }, func() { editor.doc.composing = true },
+		func() { editor.doc.start++ }, func() { editor.keys++ }, func() { editor.pointers++ },
+	} {
+		editor.focused, editor.doc, editor.keys, editor.pointers = true, relayDocument{}, 0, 0
+		change()
+		if f.OriginalUnchanged() {
+			t.Fatal("uncertain readback allowed recovery")
+		}
 	}
 }

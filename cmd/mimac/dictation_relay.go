@@ -1,5 +1,5 @@
 // [INPUT] 外部输入法回执与备用定稿
-// [OUTPUT] 单次交付与原框观察结果
+// [OUTPUT] 按下时剪贴板保护、单次交付与原框观察结果
 // [POS] 宿主的输入法会话结算。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -338,7 +338,8 @@ func (s *shell) settleRelayHistory(p *historyPress, final dictationFinal, allowD
 		Allowed: current && allowDelivery, KeepClipboard: current && s.shouldKeepFinalOnClipboard(p),
 		ReceiverStopped: receiverStopped,
 	}
-	if final.text != "" && p.clipboardGuard != nil {
+	// Native slot text is resolved inside settle, even with no fallback.
+	if (p.capture != nil || final.text != "") && p.clipboardGuard != nil {
 		delivery.Recovery = p.clipboardGuard.Recovery()
 		if !delivery.Recovery.Unchanged() {
 			delivery.Allowed, delivery.KeepClipboard = false, false

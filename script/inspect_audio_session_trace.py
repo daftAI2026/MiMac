@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # [INPUT] Fixed-schema audio-session log events and selection filters.
-# [OUTPUT] Offline summaries of capture and delivery stages.
+# [OUTPUT] Per-device summaries of capture, microphone selection and delivery.
 # [POS] Private acceptance CLI with bounded selection and worker receipts.
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 """Summarize fixed per-press audio-session records offline; never opens MiMac."""
@@ -70,7 +70,10 @@ OUTPUT_FACTS = {"recovery_copy": {"copied", "changed", "blocked", "failed"},
                 "menu_available": {"0", "1"},
                 "clipboard_disposition": {"none", "retained", "restored", "changed", "blocked", "failed"}}
 DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS | DETAIL_FIELDS | CHECK_FIELDS | AX_DEPTH_FIELDS | GAP_CODES.keys()
-OPTIONAL_TRACE_FIELDS = OUTPUT_FACTS.keys() | {"end_policy"} | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS | DIAGNOSTIC_FIELDS
+MIC_CODES = {"mic_policy": {"auto", "fixed"},
+             "mic_transport": {"builtin", "usb", "wired", "bluetooth", "unknown"}}
+OPTIONAL_TRACE_FIELDS = (MIC_CODES.keys() | {"input_device", "end_policy"} | OUTPUT_FACTS.keys()
+                         | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS | DIAGNOSTIC_FIELDS)
 END_POLICIES = {"release_edge", "release_after_drain", "toggle", "audio_only"}
 OUTPUT_TRACE_RESULTS = {
     "no_final", "not_claimed", "superseded", "available_to_copy", "inserted", "sent_unverified",
@@ -416,7 +419,19 @@ def parse_trace_line(line: str, line_number: int) -> dict:
             raise ValueError(f"line {line_number}: invalid code field")
     if record["end_policy"] is not None and record["end_policy"] not in END_POLICIES:
         raise ValueError(f"line {line_number}: invalid end policy")
-    if record["end_policy"] is not None and (
+    if "input_device" in fields or fields.keys() & MIC_CODES.keys():
+        if fields.get("input_device") != "keyboard" or not record["session"] or not record["generation"]:
+            raise ValueError(f"line {line_number}: invalid keyboard identity")
+        record["input_device"] = "keyboard"
+        if record["event"] == "prepared":
+            if record["press"] or any(fields.get(k) not in codes for k, codes in MIC_CODES.items()):
+                raise ValueError(f"line {line_number}: invalid microphone receipt")
+            record.update({key: fields[key] for key in MIC_CODES})
+        elif (record["event"] not in {"press", "release"} or not record["press"]
+              or not record["end_policy"] or fields.keys() & MIC_CODES.keys()):
+            raise ValueError(f"line {line_number}: invalid keyboard edge")
+    keyboard_release = record["event"] == "release" and record.get("input_device") == "keyboard"
+    if record["end_policy"] is not None and not keyboard_release and (
             record["event"] not in ACCEPTANCE_EVENTS or record["session"] == 0):
         raise ValueError(f"line {line_number}: end policy on non-acceptance event")
     if present_output_fields:
@@ -530,13 +545,19 @@ def accepted_receipt(rows: list[dict], edge: dict | None) -> tuple[dict | None, 
 
 def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
               trace_sha256: str, voice_report: tuple[str, dict] | None = None) -> dict:
-    presses: dict[tuple[int, int], list[dict]] = {}
+    # Caption diagnostics carry the session and press, but no device tag.
+    keyboard_edges = {(r["generation"], r["press"], r["session"]) for r in records
+                      if r.get("input_device") == "keyboard" and r["press"]}
+    presses: dict[tuple[str, int, int], list[dict]] = {}
     for row in records:
         if row["press"]:
-            presses.setdefault((row["generation"], row["press"]), []).append(row)
+            device = row.get("input_device", "")
+            if row["event"] == "caption_watch" and (row["generation"], row["press"], row["session"]) in keyboard_edges:
+                device = "keyboard"
+            presses.setdefault((device, row["generation"], row["press"]), []).append(row)
 
     press_details = {}
-    owners: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    owners: dict[tuple[int, int], list[tuple[str, int, int]]] = {}
     for key, rows in presses.items():
         rows.sort(key=lambda row: row["at"])
         edge = next((row for row in rows if row["event"] in PRESS_EDGE_EVENTS), None)
@@ -565,9 +586,9 @@ def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
 
     results = []
     attached_sessions = set()
-    for (generation, press), rows in sorted(presses.items(), key=lambda item: min(r["at"] for r in item[1])):
+    for (device, generation, press), rows in sorted(presses.items(), key=lambda item: min(r["at"] for r in item[1])):
         rows = sorted(rows, key=lambda row: row["at"])
-        edge, accepted, acceptance_conflict = press_details[(generation, press)]
+        edge, accepted, acceptance_conflict = press_details[(device, generation, press)]
         failures = [row for row in rows if row["event"] in PRE_SESSION_FAILURE_EVENTS or
                     row["result"] not in ("", "ok")]
         deferred_resolutions = [row for row in rows if row["event"] in DEFERRED_RESOLUTION_EVENTS]
@@ -591,6 +612,8 @@ def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
             "release_at": None,
             "delivery_receipts": [],
         }
+        if device:
+            result["input_device"] = device
         releases = [row for row in rows if row["event"] in {"release", "press_deferred_released"}]
         if releases:
             result["release_at"] = format_time(releases[-1]["at"])
@@ -619,6 +642,8 @@ def summarize(records: list[dict], *, pid: int, start: datetime, end: datetime,
                 prepared = [row for row in session_rows if row["event"] == "prepared"]
                 terminal_rows = [row for row in session_rows if row["event"] in TERMINAL_EVENTS]
                 result["prepared_count"] = len(prepared)
+                if device and len(prepared) == 1 and prepared[0].get("input_device") == device:
+                    result.update({key: prepared[0][key] for key in MIC_CODES})
                 if len(terminal_rows) == 1:
                     terminal_row = terminal_rows[0]
                     if terminal_row["event"] == "drained" and terminal_row["result"] == "ok":

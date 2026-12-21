@@ -1,5 +1,5 @@
 // [INPUT] Selected external action, physical trigger and verified compatibility endpoint.
-// [OUTPUT] A shared preference and an independently prepared keyboard receiver.
+// [OUTPUT] Selected-target conflict advice and an independently prepared keyboard receiver.
 // [POS] Main-thread keyboard admission and off-thread receiver lifecycle.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -20,7 +20,7 @@ func (s *shell) keyboardIMEBlocked(t *voiceTool) string {
 	trigger := s.keyboardSettings().Trigger
 	for _, action := range t.snapshot.Actions {
 		if !action.Disabled && shortcutOverlaps(trigger, action) {
-			return "与" + t.name + "快捷键冲突，请更换触发键"
+			return (shortcutOverlap{t.id, t.name}).message(trigger, s.currentVoiceTool)
 		}
 	}
 	if s.liveAudio.componentStatus != audioComponentAvailable {
@@ -163,7 +163,7 @@ func (s *shell) lockKeyboardVoice() error {
 		}
 	}
 	k.gesture.Clear()
-	return s.coordinator.step(bridge.VoiceEnded(k.press))
+	return s.endKeyboardVoice(bridge.VoiceEnded(k.press))
 }
 
 func (s *shell) settleKeyboard(event bridge.Event) error {
@@ -176,7 +176,7 @@ func (s *shell) settleKeyboard(event bridge.Event) error {
 	current := state.Session
 	if current.Token == token {
 		if event == bridge.ReceiverStopped(token) && current.Locked && current.Phase != bridge.PhaseDraining {
-			return s.coordinator.step(bridge.StopLockedVoice(token))
+			return s.endKeyboardVoice(bridge.StopLockedVoice(token))
 		}
 		return nil
 	}

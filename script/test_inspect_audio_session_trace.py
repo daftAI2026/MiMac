@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # [INPUT] Synthetic audio-session logs and delivery records.
-# [OUTPUT] Classification, schema and summary regressions.
+# [OUTPUT] Device isolation, microphone allowlist and summary regressions.
 # [POS] Offline audio trace inspector and fixed diagnostic tests.
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 import json
@@ -35,6 +35,35 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
             path = Path(directory) / "audio-session.log"
             path.write_text("\n".join(rows) + "\n")
             return inspect(path, pid=pid, start=start, end=end, voice_report_path=voice_report_path)
+
+    def test_keyboard_mic_receipt_and_colliding_remote_press(self):
+        press = row("2026-11-28T10:00:01Z", press=1, session=8, event="press")
+        prepared = row("2026-11-28T10:00:02Z", session=8, event="prepared")
+        release = row("2026-11-28T10:00:03Z", press=1, session=8, event="release")
+        mic = " input_device=keyboard mic_policy=fixed mic_transport=bluetooth"
+        edge = " input_device=keyboard end_policy=audio_only"
+        result = self.inspect_rows([press + edge, prepared + mic, release + edge,
+                                    row("2026-11-28T10:00:04Z", session=8, event="drained") + pcm_fields(),
+                                    row("2026-11-28T10:00:05Z", press=1, session=9, event="press")])
+        keyboard, remote = result["presses"]
+        self.assertEqual((keyboard["input_device"], keyboard["mic_policy"], keyboard["mic_transport"]),
+                         ("keyboard", "fixed", "bluetooth"))
+        self.assertEqual((keyboard["terminal"], keyboard["end_policy"]), ("drained", "audio_only"))
+        self.assertIsNotNone(keyboard["release_at"])
+        self.assertEqual(remote["accepted_session_id"], 9)
+        self.assertNotIn("mic_transport", remote)
+        for bad in (prepared + mic.replace("fixed", "private"), prepared + mic.replace("bluetooth", "/private"),
+                    prepared + mic.replace("keyboard", "other"), prepared + " input_device=keyboard",
+                    press + mic, release + " end_policy=audio_only", prepared + mic + " mic_name=private"):
+            with self.assertRaises(ValueError):
+                parse_trace_line(bad, 1)
+
+    def test_keyboard_caption_watch_uses_the_same_press(self):
+        edge = " input_device=keyboard end_policy=toggle"
+        rows = [row("2026-11-28T10:00:01Z", press=2, session=9, event="press") + edge,
+                row("2026-11-28T10:00:02Z", press=2, session=9, event="caption_watch", stage="ax_marked_text"),
+                row("2026-11-28T10:00:03Z", press=2, session=9, event="release") + edge]
+        self.assertEqual(self.inspect_rows(rows)["press_count"], 1)
 
     def test_prompt_receipts_are_scoped_and_typed(self):
         base = row("2026-11-28T10:00:04Z", session=8, event="prompt_skipped")

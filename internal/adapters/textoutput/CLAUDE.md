@@ -1,5 +1,6 @@
 # Direct final delivery on macOS
 
+- [原框核验](ime_capture.go) 只在原编辑器仍聚焦、可读、无组合态且正文、选区及硬件输入计数与基线一致时确认未写入。槽稿重绑短期目标后继续使用按下时的严格剪贴板保护。[回归](ime_capture_test.go)覆盖重绑期间复制与原框证据丢失。
 - `native_darwin.go` binds the frontmost PID, process start and focused window at finalization. `direct_budget_darwin.go` shares one 250 ms deadline, input counters and one focus refetch across capture and delivery.
 - `direct_rebuild_darwin.go` runs the same capability probe on both attempts. An invalid leaf or parent before selection binding permits a fresh probe on the same control. A different leaf requires independent AX invalidation of the original leaf. A missing optional editable ancestor alone cannot identify a focus change. Conflicting live editors and unknown predecessor identity block replacement. Each attempt owns its roots and marker. Failure releases the candidate, success releases the discarded references.
 - `constrained_paste_darwin.go` still requires an independently focused, unprotected editor ancestor when an editable wrapper lacks protection evidence. Static text still needs its active editable root.

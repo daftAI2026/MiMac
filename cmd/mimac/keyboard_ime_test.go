@@ -1,13 +1,15 @@
 // [INPUT] Replay microphone, simulated target PID, preference and editor receipts.
-// [OUTPUT] Keyboard IME audio, recovery and shared ownership regressions.
+// [OUTPUT] Keyboard IME edge policies, recovery and shared ownership regressions.
 // [POS] Host integration without desktop access.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,6 +120,7 @@ func TestKeyboardIMECompat(t *testing.T) {
 			f.route.compat = c
 			testutil.NoError(t, f.installSystemMic(f.route))
 			testutil.NoError(t, f.coordinator.step(bridge.DeviceConnected(f.route.device)))
+			f.audioSession.tracePath = filepath.Join(t.TempDir(), "audio-session.log")
 			f.audioSession.observeWeTypeEditor = func() recoverySelectionObserver { return &recoverySelectionObserverProbe{} }
 			relay := &readyDictationRelay{done: make(chan struct{}), native: "原文", target: true}
 			if tc.early && tc.name != "native-committed" {
@@ -216,8 +219,22 @@ func TestKeyboardIMECompat(t *testing.T) {
 					t.Fatal("peer took target")
 				}
 			}
+			checkEdges := func(releases int) {
+				t.Helper()
+				data, err := os.ReadFile(f.audioSession.tracePath)
+				testutil.NoError(t, err)
+				log := string(data)
+				policy := "release_after_drain"
+				if f.route.action.Spec().Trigger == bridge.ActionTap {
+					policy = "toggle"
+				}
+				if strings.Count(log, " event=press ") != 1 || strings.Count(log, " event=release ") != releases || strings.Count(log, " input_device=keyboard end_policy="+policy+"\n") != 1+releases {
+					t.Fatalf("wrong keyboard edge receipts %q", log)
+				}
+			}
 			if tc.cancel {
 				f.keyboardEdge(t, keyboard.Escape, 200)
+				checkEdges(0)
 				if len(keys.batches) != 1 || !f.toggleRecoveryNeeded() || f.keyboardInput.token.ID() != 0 {
 					t.Fatal("unsafe cancellation")
 				}
@@ -244,6 +261,7 @@ func TestKeyboardIMECompat(t *testing.T) {
 			if f.coordinator.core.Snapshot().Session.Phase != bridge.PhaseDraining {
 				t.Fatal("missing drain")
 			}
+			checkEdges(1)
 			if tc.name == "lost-after-drain" {
 				waitMic(t, func() bool { return len(f.tasks) > 0 })
 				inspector.setRunning(false)

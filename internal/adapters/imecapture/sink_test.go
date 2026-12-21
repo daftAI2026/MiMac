@@ -1,3 +1,7 @@
+// [INPUT] Synthetic text input edits.
+// [OUTPUT] Range, limit and empty slot regressions.
+// [POS] Capture slot tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package imecapture
 
 import (
@@ -146,5 +150,19 @@ func TestIMECaptureSinkRetainsNonoverlappingSpansAcrossFullRewrite(t *testing.T)
 	sink.ReplaceText(&ui.TextInputRange{Start: 0, End: 4}, "新正文😀")
 	if got := sink.CommittedDocument(); got != "新正文😀" {
 		t.Fatalf("full replacement produced %q", got)
+	}
+}
+
+func TestEmptyCaptureNeverCompletes(t *testing.T) {
+	s := NewSink(func(Event) {})
+	s.Arm()
+	for _, edit := range []func(){
+		func() {}, func() { s.SetMarkedText(nil, "", ui.TextInputRange{}) },
+		func() { s.ReplaceText(nil, "") }, func() { s.ReplaceText(nil, "稿"); s.ReplaceText(&ui.TextInputRange{End: 1}, "") },
+	} {
+		edit()
+		if r := s.Receipt(); r.Complete || r.Confirmed != "" {
+			t.Errorf("empty receipt %+v", r)
+		}
 	}
 }

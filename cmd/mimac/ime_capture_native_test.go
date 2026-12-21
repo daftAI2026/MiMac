@@ -1,5 +1,9 @@
 //go:build darwin
 
+// [INPUT] Explicit native editor fixture and synthetic fallback.
+// [OUTPUT] One verified editor write or manual retrieval for an opaque destination.
+// [POS] Native capture settlement checks.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -147,8 +151,13 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("empty slot did not settle")
 			}
+			wantCopy, wantText := "", "L|"+final+"|R"
+			if destination == "window" {
+				// A window identity cannot certify the absence of a native edit.
+				wantCopy, wantText = final, baseline.TextView
+			}
 			if keyboardHeld || !r.heldToDeadline || p.pendingFinal.source != dictationhistory.TranscriptSourceFallback ||
-				s.uninsertedDictation != "" {
+				s.uninsertedDictation != wantCopy {
 				t.Fatalf("deadline held=%t sealed=%t history=%s copy=%q",
 					keyboardHeld, r.heldToDeadline, p.pendingFinal.source, s.uninsertedDictation)
 			}
@@ -157,17 +166,13 @@ func TestNativeDictationWorkflowOwnedWindowDelivery(t *testing.T) {
 			}
 			// A late producer reply cannot edit the sealed slot.
 			r.sink.ReplaceText(nil, final)
-			wantText, wantWindow := "L|"+final+"|R", (matrixWindowEditor{})
-			if destination == "window" {
-				wantText, wantWindow = baseline.TextView, matrixWindowEditor{Text: final, Pastes: 1, Down: 1, Up: 1}
-			}
-			if got := command(t, "snapshot", destination); got.TextView != wantText || got.WindowEditor != wantWindow {
-				t.Fatalf("expected exactly one final write: %+v", got)
+			if got := command(t, "snapshot", destination); got.TextView != wantText || got.WindowEditor != baseline.WindowEditor {
+				t.Fatalf("unexpected final editor state: %+v", got)
 			}
 			if nativeFixtureClipboardDigest(t) != before {
 				t.Fatal("clipboard did not match its baseline")
 			}
-			t.Log("empty slot deadline, exact final once, other editor unchanged, clipboard matched baseline")
+			t.Log("empty slot deadline, editor evidence and clipboard verified")
 		})
 	}
 

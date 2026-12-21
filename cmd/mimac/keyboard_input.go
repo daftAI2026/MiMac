@@ -1,5 +1,5 @@
 // [INPUT] Keyboard binding, permissions and asynchronous microphone inventory.
-// [OUTPUT] Confirmed voice edges and tray updates for pending keyboard gestures.
+// [OUTPUT] Token-bound press and release receipts for accepted keyboard gestures.
 // [POS] Main-thread owner of the listener, confirmation timer and bound token.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -241,9 +241,9 @@ func (s *shell) handleKeyboard(e keyboard.Event) error {
 	case keyboard.Lock:
 		return s.lockKeyboardVoice()
 	case keyboard.Stop:
-		return s.coordinator.step(bridge.StopLockedVoice(k.token))
+		return s.endKeyboardVoice(bridge.StopLockedVoice(k.token))
 	case keyboard.Finish:
-		return s.coordinator.step(bridge.VoiceEnded(k.press))
+		return s.endKeyboardVoice(bridge.VoiceEnded(k.press))
 	case keyboard.Cancel:
 		defer s.syncVoiceOverlay()
 		return s.cancelKeyboardPress(k.token)
@@ -328,12 +328,28 @@ func (s *shell) beginKeyboardVoice() error {
 	if err == nil {
 		err = s.coordinator.step(input)
 	}
-	session := s.coordinator.core.Snapshot().Session
+	state = s.coordinator.core.Snapshot()
+	session := state.Session
 	if err != nil || session.Press != press {
 		return errors.Join(err, errAudioSessionResourcesNotReady, s.coordinator.step(bridge.PressCancelled(press)))
 	}
 	k.press, k.token, k.err, k.actual = press, session.Token, nil, sysmic.Device{}
+	if h := s.audioSession; h != nil {
+		traceVoiceEdgeTo(h.tracePath, press, state, "press", nil)
+	}
 	return nil
+}
+
+// A quick release can retire the session during the step. Keep the admitted
+// binding for the receipt, including when a later tap ends a locked gesture.
+func (s *shell) endKeyboardVoice(event bridge.Event) error {
+	state := s.coordinator.core.Snapshot()
+	h, press, token := s.audioSession, s.keyboardInput.press, s.keyboardInput.token
+	err := s.coordinator.step(event)
+	if h != nil && state.HasSession && state.Session.Token == token && state.Session.Press == press && state.Session.Phase != bridge.PhaseDraining {
+		traceVoiceEdgeTo(h.tracePath, press, state, "release", err)
+	}
+	return err
 }
 
 func (s *shell) setWorkspaceKeyboard(enabled bool, request func(func()), guide func(permissionGuideID, permissionGuideEntry)) error {

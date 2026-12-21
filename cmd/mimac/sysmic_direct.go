@@ -1,5 +1,5 @@
 // [INPUT] Confirmed device, microphone selection policy and selected tool revision.
-// [OUTPUT] Frozen direct or streaming destination for the shared audio host.
+// [OUTPUT] Frozen destination and coarse capture transport for the shared audio host.
 // [POS] No listener, permission prompt or automatic provider fallback.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -57,6 +57,25 @@ func microphoneUID(source string) string {
 		return ""
 	}
 	return source
+}
+
+// Use the claimed capture, never the settings inventory or its estimated UID.
+func (p sessionPlan) micTraceFields() string {
+	policy, transport := "auto", "unknown"
+	if microphoneUID(p.micSource) != "" {
+		policy = "fixed"
+	}
+	if p.micDevice != nil {
+		if device := p.micDevice.Load(); device != nil {
+			switch device.Transport {
+			case "built-in":
+				transport = "builtin"
+			case "usb", "wired", "bluetooth":
+				transport = device.Transport
+			}
+		}
+	}
+	return " input_device=keyboard mic_policy=" + policy + " mic_transport=" + transport
 }
 
 // Destinations own transcript leases and protocol-specific sink lifetimes.

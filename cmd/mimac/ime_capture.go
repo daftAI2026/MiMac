@@ -1,3 +1,7 @@
+// [INPUT] Slot receipts, original editor evidence and press guards.
+// [OUTPUT] One guarded delivery or manual recovery.
+// [POS] Experimental input method capture settlement.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -19,7 +23,8 @@ type imeCaptureTarget interface {
 	HasFieldIdentity() bool
 	BindCommitFocus() error
 	CheckFocus() error
-	InsertFinal(string, bool, func() bool) (bool, error)
+	OriginalUnchanged() bool
+	InsertFinalWithClipboardGuard(string, bool, func() bool, *textoutput.ClipboardGuard) (bool, error)
 	Close() error
 }
 
@@ -223,7 +228,7 @@ func (r *imeCaptureRelay) traceSealed() {
 		event = "ime_capture_original_editor_commit"
 	case r.interrupted:
 		event = "ime_capture_sealed_interrupted"
-	case !r.complete:
+	case !r.complete && (r.markedUpdates != 0 || r.insertUpdates != 0):
 		event = "ime_capture_sealed_incomplete"
 	case r.Evidence() == textoutput.DictationEditorCommitted:
 		event = "ime_capture_sealed_confirmed"
@@ -260,10 +265,10 @@ func (r *imeCaptureRelay) settle(fallback, anchor string, delivery textoutput.Di
 			if strings.TrimSpace(fallback) != "" {
 				req.Text, result.Observed = fallback, false
 				// A blur or receiver handoff can leave an external edit in
-				// flight. Only an uninterrupted deadline can deliver recovery.
+				// flight. Require a fresh, unchanged original editor as well as ownership.
 				result.Suffix = textoutput.SuffixCaptureOnly
 				req.AllowFinalFocus = delivery.Allowed && allowed() && !delivery.ReceiverStopped &&
-					!r.interrupted && r.heldToDeadline && r.finishState == imeFinishSubmitted
+					!r.interrupted && r.heldToDeadline && r.finishState == imeFinishSubmitted && r.valid() && r.target.OriginalUnchanged()
 				if req.AllowFinalFocus {
 					sink = r.recoverySink
 				}
@@ -273,8 +278,8 @@ func (r *imeCaptureRelay) settle(fallback, anchor string, delivery textoutput.Di
 		case delivery.Allowed && allowed() && r.valid() && r.finishState == imeFinishSubmitted &&
 			r.complete && strings.TrimSpace(req.Text) != "":
 			sink = dictation.DeliveryFunc(func(_ context.Context, req dictation.OwnedText) dictation.DeliveryResult {
-				handled, err := req.OriginalTarget.(imeCaptureTarget).InsertFinal(req.Text, delivery.KeepClipboard,
-					func() bool { return allowed() && r.valid() })
+				handled, err := req.OriginalTarget.(imeCaptureTarget).InsertFinalWithClipboardGuard(req.Text, delivery.KeepClipboard,
+					func() bool { return allowed() && r.valid() }, delivery.Recovery)
 				return deliveryResult(handled, err)
 			})
 		}

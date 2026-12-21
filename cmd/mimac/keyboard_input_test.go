@@ -1,11 +1,12 @@
 // [INPUT] Synthetic keyboard edges and an isolated host.
-// [OUTPUT] Binding reload, readiness, admission and cancellation at the device boundary.
+// [OUTPUT] Binding reload, conflict advice, admission and cancellation at the device boundary.
 // [POS] No native listener or microphone.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -296,18 +297,38 @@ func TestKeyboardMappingAllDirectChoices(t *testing.T) {
 
 func TestKeyboardConflictReadsAllActions(t *testing.T) {
 	snap := voicetools.Snapshot{State: voicetools.Ready, AppPath: "installed", Actions: []voicetools.Action{{Saved: &voicetools.SavedShortcut{Codes: []uint16{54}}}, {Saved: &voicetools.SavedShortcut{Codes: []uint16{61}}}}}
-	readers := []shortcutReader{{"输入法", func(context.Context, voicetools.Locator) voicetools.Snapshot { return snap }}}
-	hint := func() string { return keyboardConflict(t.Context(), voicetools.Locator{}, "right_alt", readers) }
-	if hint() == "" {
-		t.Fatal("missed secondary shortcut")
+	readers := []shortcutReader{{shortcutOverlap{"ime", "输入法"}, func(context.Context, voicetools.Locator) voicetools.Snapshot { return snap }}}
+	discover := func() shortcutOverlap {
+		return keyboardConflict(t.Context(), voicetools.Locator{}, "right_alt", readers)
+	}
+	s := &shell{bindings: emptyInputBindings(), currentVoiceTool: "local"}
+	s.bindings.Devices[keyboard.ProfileID] = inputDeviceBinding{Intent: inputIntentOn}
+	s.conflicts = keyboardConflictState{trigger: "right_alt", overlap: discover(), checked: time.Now()}
+	hint := s.keyboardConflictMessage
+	base := "输入法的语音快捷键与" + keyboard.Label("right_alt", runtime.GOOS) + "重叠，建议更换触发键"
+	if got := hint(); got != base+"或在输入法中关闭该快捷键" {
+		t.Errorf("non-target conflict %q", got)
+	}
+	s.currentVoiceTool = "ime"
+	if got := hint(); got != base {
+		t.Errorf("selected conflict %q", got)
+	}
+	s.currentVoiceTool = "other-ime"
+	if got := hint(); got != base+"或在输入法中关闭该快捷键" {
+		t.Errorf("switched conflict %q", got)
+	}
+	s.currentVoiceTool = "ime"
+	tool := &voiceTool{id: "ime", name: "输入法", snapshot: snap}
+	if got := s.keyboardIMEBlocked(tool); got != base {
+		t.Errorf("selected admission conflict %q", got)
 	}
 	snap.State = voicetools.Ambiguous
-	if hint() != "" {
+	if discover() != (shortcutOverlap{}) {
 		t.Fatal("ambiguous install")
 	}
 	snap.State = voicetools.Ready
 	snap.Actions[1].Disabled = true
-	if hint() != "" {
+	if discover() != (shortcutOverlap{}) {
 		t.Fatal("disabled action")
 	}
 }

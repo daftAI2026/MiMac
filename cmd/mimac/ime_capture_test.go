@@ -1,3 +1,7 @@
+// [INPUT] Synthetic slot callbacks and editor receipts.
+// [OUTPUT] Single delivery, manual recovery and clipboard guard regressions.
+// [POS] Host capture settlement tests.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -20,6 +24,8 @@ import (
 )
 
 type captureTestTarget struct {
+	guard      *textoutput.ClipboardGuard
+	unchanged  bool
 	open       *bool
 	writes     []string
 	focusErr   error
@@ -39,13 +45,15 @@ func (d *captureTestTarget) CheckFocus() error {
 	}
 	return d.focusErr
 }
-func (d *captureTestTarget) InsertFinal(text string, _ bool, allowed func() bool) (bool, error) {
+func (d *captureTestTarget) OriginalUnchanged() bool { return d.unchanged }
+func (d *captureTestTarget) InsertFinalWithClipboardGuard(text string, _ bool, allowed func() bool, guard *textoutput.ClipboardGuard) (bool, error) {
 	if err := d.CheckFocus(); err != nil {
 		return false, err
 	}
 	if allowed != nil && !allowed() {
 		return false, textoutput.ErrTargetChanged
 	}
+	d.guard = guard
 	d.writes = append(d.writes, text)
 	return d.paste, d.insertErr
 }
@@ -308,7 +316,8 @@ func TestIMECaptureEarlyInsertSettlesWithoutSecondCallback(t *testing.T) {
 	r.sourceEOF = true
 	s.beginIMECaptureFinish(token)(nil)
 	r.Stop()
-	if got := r.Settle("", textoutput.DictationRelayDelivery{Allowed: true}); got.Text != "首段😀末段。" || !got.Delivered {
+	guard := (&textoutput.ClipboardGuard{}).Recovery()
+	if got := r.Settle("", textoutput.DictationRelayDelivery{Allowed: true, Recovery: guard}); got.Text != "首段😀末段。" || !got.Delivered || target.guard != guard {
 		t.Fatalf("early insert settlement: %+v", got)
 	}
 }
@@ -757,11 +766,13 @@ func TestIMECaptureKeepsInputMethodCommitAlreadyInOriginalField(t *testing.T) {
 
 func TestIMECaptureEmptyDeadlineReplaysCompleteRecording(t *testing.T) {
 	for _, tc := range []struct {
-		name                       string
-		marked, lostContext, moved bool
-		fallbackDisabled           bool
+		name                                     string
+		marked, lostContext, moved               bool
+		fallbackDisabled, unknown, changedAtBind bool
 	}{
 		{name: "empty"},
+		{name: "no original readback", unknown: true},
+		{name: "original changed while binding", changedAtBind: true},
 		{name: "marked only", marked: true},
 		{name: "silent context loss", lostContext: true},
 		{name: "original editor moved", moved: true},
@@ -770,7 +781,7 @@ func TestIMECaptureEmptyDeadlineReplaysCompleteRecording(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			token := xiaomiRouteSessionToken(t, 1)
 			open := true
-			target := &captureTestTarget{open: &open}
+			target := &captureTestTarget{open: &open, unchanged: !tc.unknown}
 			r := newIMECaptureRelay(token, target, func() bool { return true }, func(fn func()) { fn() })
 			p := &historyPress{token: token, id: "capture", text: true, capture: r, relay: r}
 			p.released.Store(true)
@@ -790,6 +801,9 @@ func TestIMECaptureEmptyDeadlineReplaysCompleteRecording(t *testing.T) {
 			r.recoverySink = s.ownedDictationDelivery(r, func() (finalDictationTarget, error) {
 				if open {
 					t.Fatal("delivery bound before keyboard handoff")
+				}
+				if tc.changedAtBind {
+					target.unchanged = false
 				}
 				return finalTarget, nil
 			})
@@ -818,7 +832,7 @@ func TestIMECaptureEmptyDeadlineReplaysCompleteRecording(t *testing.T) {
 			}
 			var wantWrites []string
 			var wantCopy string
-			wantDelivery := !tc.lostContext && !tc.moved && !tc.fallbackDisabled
+			wantDelivery := !tc.changedAtBind && !tc.unknown && !tc.lostContext && !tc.moved && !tc.fallbackDisabled
 			wantSource := dictationhistory.TranscriptSourceFallback
 			if tc.fallbackDisabled {
 				wantSource = ""
@@ -829,7 +843,7 @@ func TestIMECaptureEmptyDeadlineReplaysCompleteRecording(t *testing.T) {
 			}
 			if p.pendingFinal.source != wantSource ||
 				s.uninsertedDictation != wantCopy || len(target.writes) != 0 || open ||
-				!slices.Equal(finalTarget.writes, wantWrites) || finalTarget.closed != wantDelivery {
+				!slices.Equal(finalTarget.writes, wantWrites) || finalTarget.closed != (wantDelivery || tc.changedAtBind) {
 				t.Fatalf("final=%+v copy=%q origin writes=%v delivery writes=%v closed=%t open=%v",
 					p.pendingFinal, s.uninsertedDictation, target.writes, finalTarget.writes, finalTarget.closed, open)
 			}
@@ -849,11 +863,11 @@ func (d *captureSegmentTarget) BindCommitFocus() error {
 	return nil
 }
 
-func (d *captureSegmentTarget) InsertFinal(text string, keep bool, allowed func() bool) (bool, error) {
+func (d *captureSegmentTarget) InsertFinalWithClipboardGuard(text string, keep bool, allowed func() bool, guard *textoutput.ClipboardGuard) (bool, error) {
 	if d.bound != d.field {
 		return false, textoutput.ErrTargetChanged
 	}
-	return d.captureTestTarget.InsertFinal(text, keep, allowed)
+	return d.captureTestTarget.InsertFinalWithClipboardGuard(text, keep, allowed, guard)
 }
 
 func TestIMECaptureUsesLastNativeSegmentFocus(t *testing.T) {
@@ -911,5 +925,22 @@ func TestIMECaptureScopesRelayOptionsToExperimentAndTool(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestIMECaptureSlotRequiresPressClipboardGeneration(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	open := false
+	target := &captureTestTarget{open: &open, paste: true}
+	r := newIMECaptureRelay(token, target, func() bool { return true }, func(f func()) { f() })
+	p := &historyPress{token: token, capture: r, relay: r, clipboardGuard: &textoutput.ClipboardGuard{}}
+	s := &shell{relayPress: p, clipboardPress: p}
+	r.released = func() bool { return true }
+	r.sourceEOF, r.finishState = true, imeFinishSubmitted
+	r.sink.Arm()
+	r.sink.ReplaceText(nil, "槽稿")
+	r.Stop()
+	if got := s.completeAudioRelay(p, dictationFinal{}, true, false); got != relayAvailableToCopy || len(target.writes) != 0 || s.uninsertedDictation != "槽稿" {
+		t.Fatalf("outcome=%v writes=%v manual=%q", got, target.writes, s.uninsertedDictation)
 	}
 }
