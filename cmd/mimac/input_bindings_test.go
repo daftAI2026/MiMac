@@ -25,7 +25,7 @@ func TestProjectInputBindingsKeepsLegacyRulesWithoutWriting(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "input-bindings.json")
 
-	got, err := projectInputBindings(profile, true, true, []string{legacyXiaomiProfileID, "mac-keyboard"})
+	got, err := projectInputBindings(profile, true, true, []string{legacyXiaomiProfileID, "keyboard"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,15 +35,15 @@ func TestProjectInputBindingsKeepsLegacyRulesWithoutWriting(t *testing.T) {
 	if got.Devices[legacyXiaomiProfileID].Intent != inputIntentOff {
 		t.Fatalf("legacy manually disabled Xiaomi intent = %q, want off", got.Devices[legacyXiaomiProfileID].Intent)
 	}
-	if got.Devices["mac-keyboard"].Intent != inputIntentOff {
-		t.Fatalf("new device intent = %q, want off", got.Devices["mac-keyboard"].Intent)
+	if got.Devices["keyboard"].Intent != inputIntentOff {
+		t.Fatalf("new device intent = %q, want off", got.Devices["keyboard"].Intent)
 	}
 	compiled, err := got.mappingProfile()
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantProfiles := maps.Clone(profile.Profiles)
-	wantProfiles["mac-keyboard"] = map[string]string{}
+	wantProfiles["keyboard"] = map[string]string{}
 	if !reflect.DeepEqual(compiled.Profiles, wantProfiles) || !reflect.DeepEqual(compiled.ToolActions, profile.ToolActions) {
 		t.Fatalf("projected mapping rules were lost: got %#v, want %#v", compiled, profile)
 	}
@@ -127,7 +127,7 @@ func TestLoadAndFirstMappingEditUseUnifiedFileWithoutTouchingLegacyFiles(t *test
 
 	projected, profile, err := loadInputBindings(
 		bindingsPath, legacyPath, preferencesPath, false, false,
-		[]string{legacyXiaomiProfileID, "mac-keyboard"},
+		[]string{legacyXiaomiProfileID, "keyboard"},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -135,8 +135,8 @@ func TestLoadAndFirstMappingEditUseUnifiedFileWithoutTouchingLegacyFiles(t *test
 	if projected.Devices[legacyXiaomiProfileID].Intent != inputIntentAuto || projected.Revision != 0 {
 		t.Fatalf("legacy Xiaomi projection = %+v", projected.Devices[legacyXiaomiProfileID])
 	}
-	if projected.Devices["mac-keyboard"].Intent != inputIntentOff {
-		t.Fatalf("new device intent = %q, want off", projected.Devices["mac-keyboard"].Intent)
+	if projected.Devices["keyboard"].Intent != inputIntentOff {
+		t.Fatalf("new device intent = %q, want off", projected.Devices["keyboard"].Intent)
 	}
 	if _, err := os.Stat(bindingsPath); !os.IsNotExist(err) {
 		t.Fatalf("read-only migration created unified file: %v", err)
@@ -274,4 +274,42 @@ func saveProfile(path string, p mappingProfile) error {
 		_, err := f.Write(append(data, '\n'))
 		return err
 	})
+}
+
+func TestIncrementalBindingEditPreservesUnrelatedRules(t *testing.T) {
+	value := emptyInputBindings()
+	value.Devices["other"] = inputDeviceBinding{Intent: inputIntentAuto, Source: json.RawMessage(`{"uid":"keep"}`), Rules: []inputBindingRule{{"z", "press", inputBindingAction{Kind: "keys.send", Shortcut: "Home"}}, {"a", "press", inputBindingAction{Kind: "mapping.empty"}}}}
+	value.Devices["keyboard"] = inputDeviceBinding{Intent: inputIntentOn, Source: json.RawMessage(`"pinned"`), Rules: []inputBindingRule{{"left_alt+space", "hold_or_tap_lock", inputBindingAction{Kind: "voice.dictate"}}}}
+	p := emptyProfile()
+	p.Profiles[legacyXiaomiProfileID] = map[string]string{"button": "Home"}
+	next, err := value.withMappingProfile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, old := range value.Devices {
+		if !reflect.DeepEqual(next.Devices[id], old) {
+			t.Fatalf("lost %s", id)
+		}
+	}
+}
+func TestKeyboardPermissionUnion(t *testing.T) {
+	s := &shell{}
+	s.bindings = emptyInputBindings()
+	for _, tc := range []struct {
+		remote, kb inputBindingIntent
+		want       []permissionGuideID
+	}{
+		{inputIntentOn, inputIntentOff, []permissionGuideID{1, 2, 3}},
+		{inputIntentOff, inputIntentOn, []permissionGuideID{1, 2, 4}},
+		{inputIntentAuto, inputIntentOn, []permissionGuideID{1, 2, 3, 4}},
+	} {
+		s.bindings.Devices[legacyXiaomiProfileID] = inputDeviceBinding{Intent: tc.remote}
+		s.bindings.Devices["keyboard"] = inputDeviceBinding{Intent: tc.kb}
+		if got := s.requiredPermissionGuideIDs(); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("got %v want %v", got, tc.want)
+		}
+	}
+	if permissionGuideAllowsAppDrag(4) {
+		t.Fatal("microphone must not allow drag")
+	}
 }

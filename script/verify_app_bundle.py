@@ -11,7 +11,9 @@ import subprocess
 from package_audio_component import verify_product_package
 
 
+SYSMIC = "libMiMacSysMic.dylib"
 REQUIRED = {
+    SYSMIC: "MiMacSysMicCreate",
     "libMiMacSettings.dylib": "MiMacPreferencesCreate",
     "libMiMacATVV.dylib": "MiMacATVVTransportCreate",
     "libMiMacProcessTap.dylib": "MiMacProcessTapCreate",
@@ -20,6 +22,13 @@ REQUIRED = {
     "libMiMacVoiceDots.dylib": "mi_dot_model_abi_version",
 }
 REQUIRED_EXPORTS = {
+    SYSMIC: (
+        "MiMacSysMicDevices",
+        "MiMacSysMicStart",
+        "MiMacSysMicStop",
+        "MiMacSysMicCheck",
+        "MiMacSysMicClose",
+    ),
     "libMiMacATVV.dylib": (
         "MiMacATVVTransportRequestStop",
         "MiMacATVVTransportClose",

@@ -1,0 +1,219 @@
+// [INPUT] One trusted keyboard binding and permission snapshot.
+// [OUTPUT] Confirmed voice edges through the shared coordinator and audio host.
+// [POS] Main-thread owner of the listener, confirmation timer and bound token.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+package main
+
+import (
+	"errors"
+	"time"
+
+	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/keyboard"
+	"mimac.local/mimac/internal/adapters/sysmic"
+	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/pluginrt"
+)
+
+type keyboardInput struct {
+	device    bridge.Device
+	uid       string
+	gesture   keyboard.Gesture
+	timer     *time.Timer
+	sequence  uint64
+	press     bridge.PressToken
+	token     bridge.SessionToken
+	selection recognitionIdentity
+	err       error
+}
+
+func (s *shell) keyboardManifest() pluginrt.Manifest {
+	return pluginrt.Manifest{ID: keyboard.ProfileID, Requires: []string{corePlugin}, Start: s.startKeyboard}
+}
+
+func (s *shell) startKeyboard() (pluginrt.StopFunc, error) {
+	noop := func() error { return nil }
+	if err := s.requireDeviceAccess(); err != nil {
+		return noop, err
+	}
+	config := s.keyboardSettings()
+	if config.Intent == inputIntentOff || s.powerInputBlocked() || s.closing || !keyboard.MicrophoneAuthorized() {
+		return noop, errAudioSessionResourcesNotReady
+	}
+	device, err := bridge.NewDevice(keyboard.ProfileID, s.keyboardInput.device.Generation()+1)
+	if err != nil {
+		return noop, err
+	}
+	listener, err := keyboard.Listen(config.Trigger, func(e keyboard.Event) {
+		mygo.RunOnMain(func() {
+			if s.keyboardCurrent(device) {
+				if err := s.handleKeyboard(e); err != nil {
+					s.keyboardInput.err = err
+				}
+			}
+		})
+	})
+	if err != nil {
+		return noop, err
+	}
+	s.keyboardInput = keyboardInput{device: device, gesture: keyboard.Gesture{Mode: config.Gesture}}
+	stop := func() error {
+		closeErr := listener.Close()
+		s.keyboardInput.stopTimer()
+		s.keyboardInput.gesture.Clear()
+		return errors.Join(closeErr, s.coordinator.step(bridge.DeviceDisconnected(device)))
+	}
+	if err := s.coordinator.step(bridge.DeviceConnected(device)); err != nil {
+		return stop, err
+	}
+	// Enumerate without opening an input queue. Preparation rechecks the pinned UID.
+	go func() {
+		devices, err := sysmic.Devices()
+		var selected sysmic.Device
+		if err == nil {
+			uid := config.Source
+			if uid == "auto" {
+				uid = ""
+			}
+			selected, err = sysmic.Select(devices, uid)
+		}
+		mygo.RunOnMain(func() {
+			if s.keyboardCurrent(device) {
+				s.keyboardInput.uid, s.keyboardInput.err = selected.UID, err
+			}
+		})
+	}()
+	return stop, nil
+}
+
+func (s *shell) keyboardCurrent(d bridge.Device) bool {
+	return !s.closing && !s.audioQuitPending && !s.powerInputBlocked() && s.keyboardInput.device == d && s.plugins.Active(keyboard.ProfileID)
+}
+
+func (s *shell) stopKeyboard() error {
+	if s.plugins != nil && s.plugins.Active(keyboard.ProfileID) {
+		return s.plugins.Disable(keyboard.ProfileID)
+	}
+	return nil
+}
+
+func (s *shell) reconcileKeyboard(input, output, mic permissionGuideAccess) {
+	if s.plugins == nil || s.isolatedDevelopment || s.closing || s.powerInputBlocked() {
+		return
+	}
+	ready := s.keyboardSettings().Intent != inputIntentOff && input == permissionGuideGranted && output == permissionGuideGranted && mic == permissionGuideGranted
+	if !ready {
+		if err := s.stopKeyboard(); err != nil {
+			s.keyboardInput.err = err
+		}
+	} else if !s.plugins.Active(keyboard.ProfileID) {
+		s.keyboardInput.err = s.plugins.Enable(keyboard.ProfileID)
+	}
+}
+
+func (k *keyboardInput) stopTimer() {
+	if k.timer != nil {
+		k.timer.Stop()
+		k.timer = nil
+	}
+}
+
+func (s *shell) handleKeyboard(e keyboard.Event) error {
+	k := &s.keyboardInput
+	state := s.coordinator.core.Snapshot()
+	if k.token.ID() != 0 && state.Session.Token != k.token {
+		// A failed source may end while the trigger is still physically down.
+		if err := s.coordinator.step(bridge.PressCancelled(k.press)); err != nil {
+			return err
+		}
+		k.gesture.Clear()
+		k.token = bridge.SessionToken{}
+	}
+	if s.editButton != "" || s.closing || s.powerInputBlocked() {
+		e.Kind = keyboard.Reset
+	}
+	if e.Kind != keyboard.Down {
+		k.stopTimer()
+	}
+	decision := k.gesture.Step(e)
+	if e.Kind == keyboard.Down && decision != keyboard.Stop {
+		if tool := s.selectedVoiceTool(); tool != nil {
+			k.selection = recognitionFor(tool, 0)
+		} else {
+			k.selection = recognitionIdentity{}
+		}
+	}
+	switch decision {
+	case keyboard.Wait:
+		device := k.device
+		deadline := e.At.Add(keyboard.HoldDelay)
+		// Test hosts drive Confirm explicitly with the same event clock.
+		if s.plugins.Active(keyboard.ProfileID) {
+			var timer *time.Timer
+			timer = time.AfterFunc(time.Until(deadline), func() {
+				mygo.RunOnMain(func() {
+					if s.keyboardCurrent(device) && k.timer == timer {
+						if err := s.handleKeyboard(keyboard.Event{Kind: keyboard.Confirm, At: deadline}); err != nil {
+							k.err = err
+						}
+					}
+				})
+			})
+			k.timer = timer
+		}
+	case keyboard.Start, keyboard.StartLocked:
+		if err := s.beginKeyboardVoice(); err != nil {
+			k.gesture.Clear()
+			return err
+		}
+		if decision == keyboard.StartLocked {
+			return s.coordinator.step(bridge.LockVoice(k.token))
+		}
+	case keyboard.Lock:
+		return s.coordinator.step(bridge.LockVoice(k.token))
+	case keyboard.Stop:
+		return s.coordinator.step(bridge.StopLockedVoice(k.token))
+	case keyboard.Finish:
+		return s.coordinator.step(bridge.VoiceEnded(k.press))
+	case keyboard.Cancel:
+		return s.coordinator.step(bridge.PressCancelled(k.press))
+	}
+	return nil
+}
+
+func (s *shell) beginKeyboardVoice() error {
+	k := &s.keyboardInput
+	state := s.coordinator.core.Snapshot()
+	if state.HasSession || state.HasDeferredVoice || s.audioQuitPending || s.liveAudio.retiring || s.report.AudioCleanupFailed || k.uid == "" || k.selection.tool == "" || k.selection.changed(s.selectedVoiceTool()) || !s.directTextVoiceSelected() {
+		return errAudioSessionResourcesNotReady
+	}
+	// A keyboard candidate never participates in remote route recovery or deferral.
+	if s.audioSession != nil && s.audioSession.connection != nil && (s.remoteState.cleanupInFlight || s.remoteState.stopPending) && s.audioSession.system == nil {
+		return errAudioSessionResourcesNotReady
+	}
+	m := s.liveAudio.system
+	if m == nil || m.device != k.device || m.uid != k.uid || m.identity.changed(s.selectedVoiceTool()) {
+		resources, err := mygo.App.Path(mygo.PathResources)
+		if err != nil {
+			return err
+		}
+		if err := s.configureSystemMic(k.device, k.uid, resources); err != nil {
+			return err
+		}
+	}
+	k.sequence++
+	press, err := bridge.NewPressToken(k.device, "voice", k.sequence)
+	if err != nil {
+		return err
+	}
+	input, _, err := s.coordinator.voiceInput(press)
+	if err == nil {
+		err = s.coordinator.step(input)
+	}
+	session := s.coordinator.core.Snapshot().Session
+	if err != nil || session.Press != press {
+		return errors.Join(err, errAudioSessionResourcesNotReady, s.coordinator.step(bridge.PressCancelled(press)))
+	}
+	k.press, k.token, k.err = press, session.Token, nil
+	return nil
+}

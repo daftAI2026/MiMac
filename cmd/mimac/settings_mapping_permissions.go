@@ -91,6 +91,8 @@ func (s *shell) reconcileRemotePermissions(snapshot permissionGuideSnapshot) {
 			output = permissionGuideUnknown
 		}
 	}
+	mic, _ := permissionGuideAccessForID(snapshot, permissionGuideMicrophone)
+	s.reconcileKeyboard(input, output, mic)
 	if s.applyRemotePermissionSnapshot(permissionGuideSnapshot{rows: []permissionGuideRow{
 		{id: permissionGuideInput, access: input},
 		{id: permissionGuidePostEvent, access: output},
@@ -109,6 +111,8 @@ func (s *shell) readRemotePermissionSnapshot() permissionGuideSnapshot {
 		switch id {
 		case permissionGuideInput:
 			rows = append(rows, permissionGuideRow{id: id, access: permissionGuideInputAccess(xiaomi.ListenAccess())})
+		case permissionGuideMicrophone:
+			rows = append(rows, permissionGuideRow{id: id, access: readMicrophoneAccess()})
 		case permissionGuidePostEvent:
 			rows = append(rows, permissionGuideRow{id: id, access: permissionGuideAccessibilityAccess(permissionguide.ReadAccessibilityAccess())})
 		}

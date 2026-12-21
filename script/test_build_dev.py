@@ -10,6 +10,15 @@ from dev_bundle_path import development_bundle_path, development_output_root
 
 
 class DevelopmentBuildIsolation(unittest.TestCase):
+    def test_native_bridge_build_uses_the_same_pure_go_environment(self):
+        environment = build_dev.development_environment(
+            "/toolchain/go/bin/go",
+            {"PATH": "/usr/bin", "CGO_ENABLED": "1", "GOWORK": "/other/go.work"},
+        )
+        self.assertEqual(environment["PATH"], "/toolchain/go/bin:/usr/bin")
+        self.assertEqual(environment["CGO_ENABLED"], "0")
+        self.assertEqual(environment["GOWORK"], "/other/go.work")
+
     def test_derived_configuration_preserves_production_and_points_at_same_source(self):
         root = Path(__file__).resolve().parent.parent
         original = json.loads((root / "mygo.json").read_text())

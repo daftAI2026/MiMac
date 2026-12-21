@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	brand "mimac.local/mimac/Assets/Brand"
+	"mimac.local/mimac/internal/adapters/keyboard"
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/platform/permissionguide"
 	"mimac.local/mimac/internal/platform/statuscolor"
@@ -60,7 +61,7 @@ type permissionGuideState struct {
 	followTimer                  *time.Timer
 	followGeneration             uint64
 	readbackUntil                time.Time
-	permissionGuideNativeRequest bool
+	permissionGuideNativeRequest permissionGuideID
 	followActive                 bool
 	followManual                 bool
 	followTarget                 mygo.Rectangle
@@ -99,6 +100,7 @@ const (
 	permissionGuideInput permissionGuideID = iota + 1
 	permissionGuidePostEvent
 	permissionGuideBluetooth
+	permissionGuideMicrophone
 )
 
 type permissionGuideAccess uint8
@@ -481,7 +483,7 @@ func (s *shell) followPermissionGuideSettings(window *mygo.Window, generation ui
 	s.followWindowID = settings.ID
 	s.settingsExplicitJoinPending = false
 	if initial {
-		s.armPermissionGuideReadback(false)
+		s.armPermissionGuideReadback(0)
 		s.schedulePermissionGuidePoll(window, generation)
 	}
 	pointerDown := permissionguide.PrimaryMouseButtonDown()
@@ -614,6 +616,8 @@ func (s *shell) readPermissionGuideSnapshot() permissionGuideSnapshot {
 			row.access = permissionGuideInputAccess(xiaomi.ListenAccess())
 		case permissionGuidePostEvent:
 			row.access = permissionGuideAccessibilityAccess(permissionguide.ReadAccessibilityAccess())
+		case permissionGuideMicrophone:
+			row.access = readMicrophoneAccess()
 		case permissionGuideBluetooth:
 			bluetoothAccess := permissionguide.ReadBluetoothAccess()
 			if bluetoothAccess != permissionguide.BluetoothAccessNotDetermined && bluetoothAccess != permissionguide.BluetoothAccessUnknown {
@@ -633,7 +637,32 @@ func (s *shell) readPermissionGuideSnapshot() permissionGuideSnapshot {
 	}
 }
 
+func readMicrophoneAccess() permissionGuideAccess {
+	switch keyboard.MicrophoneAuthorizationStatus() {
+	case keyboard.Authorized:
+		return permissionGuideGranted
+	case keyboard.Denied:
+		return permissionGuideDenied
+	case keyboard.Restricted:
+		return permissionGuideRestricted
+	case keyboard.NotDetermined:
+		return permissionGuideNotDetermined
+	default:
+		return permissionGuideUnknown
+	}
+}
+
 func (s *shell) requiredPermissionGuideIDs() []permissionGuideID {
+	remote := s.remoteIntentAllowsStart() || s.remoteEnabled()
+	mic := s.keyboardSettings().Intent != inputIntentOff
+	if remote || mic {
+		ids := permissionGuideCapabilityIDs(true, true, remote)
+		if mic {
+			ids = append(ids, permissionGuideMicrophone)
+		}
+		return ids
+	}
+	// Before device choice, keep the existing setup guide for the selected profile.
 	plugin := s.activeDevicePlugin()
 	hasSelectedDevice := plugin.ModuleID != "" && plugin.Profile.ID != ""
 	hasKeyOutput := hasSelectedDevice || (s.coordinator != nil && s.coordinator.hasExecutableMapping())
@@ -722,6 +751,8 @@ func permissionGuideRowFor(id permissionGuideID) permissionGuideRow {
 		return permissionGuideRow{id: id, icon: deviceIconSymbol, title: "输入监控", description: "读取所选设备的按键"}
 	case permissionGuidePostEvent:
 		return permissionGuideRow{id: id, icon: "hand.tap", title: permissionguide.AccessibilityPermissionTitle(), description: "向当前应用发送设定的按键"}
+	case permissionGuideMicrophone:
+		return permissionGuideRow{id: id, icon: "mic", title: "麦克风", description: "使用所选麦克风接收键盘语音输入"}
 	case permissionGuideBluetooth:
 		return permissionGuideRow{id: id, icon: symbols.BluetoothTemplate, title: "蓝牙", description: "接收遥控器麦克风音频，用于语音输入"}
 	default:
@@ -952,9 +983,12 @@ func (s *shell) performPermissionGuideAction(id permissionGuideID) {
 	}
 	runPermissionGuideGrant(id, access, func(id permissionGuideID) {
 		switch id {
+		case permissionGuideMicrophone:
+			s.armPermissionGuideReadback(id)
+			keyboard.RequestMicrophone()
 		case permissionGuideBluetooth:
 			generation := s.generation
-			s.armPermissionGuideReadback(true)
+			s.armPermissionGuideReadback(id)
 			_ = permissionguide.RequestBluetoothAccessWithCallback(func() {
 				if s.closing || s.guideWindow == nil || s.guideWindow.IsDestroyed() || s.generation != generation {
 					return
@@ -994,6 +1028,8 @@ func (s *shell) openPermissionGuideSettings(id permissionGuideID, force bool) {
 		s.openInputPermissionSettings()
 	case permissionGuidePostEvent:
 		_ = mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+	case permissionGuideMicrophone:
+		_ = mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
 	case permissionGuideBluetooth:
 		_ = mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth")
 	}
@@ -1016,6 +1052,8 @@ func permissionGuideIDString(id permissionGuideID) string {
 		return "post-event"
 	case permissionGuideBluetooth:
 		return "bluetooth-audio"
+	case permissionGuideMicrophone:
+		return "microphone"
 	default:
 		return "unknown"
 	}
@@ -1027,7 +1065,7 @@ func runPermissionGuideGrant(id permissionGuideID, access permissionGuideAccess,
 	if access == permissionGuideGranted || access == permissionGuideRestricted {
 		return
 	}
-	if id == permissionGuideBluetooth && access == permissionGuideNotDetermined {
+	if (id == permissionGuideBluetooth || id == permissionGuideMicrophone) && access == permissionGuideNotDetermined {
 		request(id)
 		refresh()
 		return
@@ -1083,7 +1121,7 @@ func permissionGuideCanRoute(id permissionGuideID, access permissionGuideAccess)
 // Placement and navigation must agree even before the first-use guide has
 // selected a row. Bluetooth always waits for its own explicit action.
 func permissionGuidePresentationTarget(snapshot permissionGuideSnapshot, preferred permissionGuideID) permissionGuideID {
-	if !snapshot.actionsEnabled || preferred == permissionGuideBluetooth {
+	if !snapshot.actionsEnabled || preferred == permissionGuideBluetooth || preferred == permissionGuideMicrophone {
 		return 0
 	}
 	if access, exists := permissionGuideAccessForID(snapshot, preferred); exists && permissionGuideCanRoute(preferred, access) {

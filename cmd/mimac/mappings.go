@@ -308,6 +308,9 @@ func (s *shell) loadMappings() {
 	for _, plugin := range s.deviceProfiles {
 		ids = append(ids, plugin.Profile.ID)
 	}
+	if id := s.keyboardProfile.Profile.ID; id != "" {
+		ids = append(ids, id)
+	}
 	var err error
 	s.bindings, s.profile, err = loadInputBindings(s.inputBindingsPath, s.mappingPath,
 		s.preferencesState.path, s.preferencesState.value.RemoteManuallyDisabled, s.preferencesState.loadFailed, ids)

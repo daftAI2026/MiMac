@@ -183,6 +183,18 @@ type voiceBeganEvent struct {
 	binding    Binding
 	hasBinding bool
 }
+type voiceLockEvent struct{ token SessionToken }
+type lockedStopEvent struct{ token SessionToken }
+
+func (voiceLockEvent) bridgeEvent()  {}
+func (lockedStopEvent) bridgeEvent() {}
+
+// LockVoice releases the physical slot while retaining the same audio session.
+func LockVoice(token SessionToken) Event { return voiceLockEvent{token} }
+
+// StopLockedVoice cannot stop a replacement or a still-held session.
+func StopLockedVoice(token SessionToken) Event { return lockedStopEvent{token} }
+
 type voiceEndedEvent struct{ press PressToken }
 type pressCancelledEvent struct{ press PressToken }
 type deferredVoiceBeganEvent struct {
@@ -560,6 +572,22 @@ func (c *Core) Step(event Event) ([]Effect, error) {
 			requireConfigured = false
 		}
 		c.voiceBegan(e.press, binding, requireConfigured, &effects)
+	case voiceLockEvent:
+		if !e.token.valid() {
+			return nil, ErrInvalidInput
+		}
+		s := c.state.session
+		if s != nil && s.token == e.token && s.stopOnRelease && s.phase != PhaseDraining && s.binding.policy == PolicyAudio {
+			s.stopOnRelease = false
+			c.pressEnded(s.press, &effects)
+		}
+	case lockedStopEvent:
+		if !e.token.valid() {
+			return nil, ErrInvalidInput
+		}
+		if s := c.state.session; s != nil && s.token == e.token && !s.stopOnRelease {
+			c.requestVoiceStop(e.token, &effects)
+		}
 	case voiceEndedEvent:
 		if !e.press.valid() {
 			return nil, fmt.Errorf("%w: invalid voice release", ErrInvalidInput)

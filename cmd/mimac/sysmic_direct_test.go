@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
+	"mimac.local/mimac/internal/adapters/keyboard"
 	"mimac.local/mimac/internal/adapters/sysmic"
 	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/adapters/xiaomi"
@@ -124,7 +125,12 @@ func waitMic(t *testing.T, fn func() bool) {
 }
 
 func (f *micFixture) begin(t *testing.T) bridge.SessionToken {
-	f.edge(t, devices.EdgeDown)
+	if f.press.Device().ID() == keyboard.ProfileID {
+		f.keyboardEdge(t, keyboard.Down, 0)
+		f.keyboardEdge(t, keyboard.Confirm, 100)
+	} else {
+		f.edge(t, devices.EdgeDown)
+	}
 	waitHostSignal(t, f.prepared)
 	waitMic(t, func() bool { return !f.capture.Stats().Started.IsZero() })
 	session := f.coordinator.core.Snapshot().Session
@@ -160,7 +166,9 @@ func (f *micFixture) settle(t *testing.T, final string) {
 	waitMic(t, func() bool { return f.capture.Stats().Closed })
 }
 
-func TestSystemMicLocalDirect(t *testing.T) {
+func TestSystemMicLocalDirect(t *testing.T) { runLocalMic(t, false) }
+func TestKeyboardLocalDirect(t *testing.T)  { runLocalMic(t, true) }
+func runLocalMic(t *testing.T, fromKeyboard bool) {
 	want := markedPCM(16003)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -194,6 +202,9 @@ func TestSystemMicLocalDirect(t *testing.T) {
 		}
 		hostOffline.retire(worker)
 	})
+	if fromKeyboard {
+		f.bindKeyboard(t)
+	}
 	f.install(t, r)
 	remote, err := newLocalASRRoute(t.Context(), cfg, func(context.Context, atvv.StreamKey) (audiosession.Source, error) {
 		return &appleRouteTestPCMSource{hostPCMSource: newHostPCMSource()}, nil
@@ -234,7 +245,17 @@ func TestSystemMicLocalDirect(t *testing.T) {
 		t.Fatalf("remote isolation failed: discard=%d cleanup=%v", discarded.Load(), f.remoteState.err)
 	}
 	f.feed(want[1001:])
-	f.edge(t, devices.EdgeUp)
+	if fromKeyboard {
+		f.keyboardEdge(t, keyboard.Up, 299)
+		if state := f.coordinator.core.Snapshot(); len(state.PressedButtons) != 0 || state.Session.Token != token || state.Session.Phase != bridge.PhaseCapturing {
+			t.Fatal("lock lost session")
+		}
+		f.keyboardEdge(t, keyboard.Typing, 310)
+		f.keyboardEdge(t, keyboard.Down, 340)
+		f.keyboardEdge(t, keyboard.Up, 355)
+	} else {
+		f.edge(t, devices.EdgeUp)
+	}
 	f.feed([]int16{12345})
 	f.settle(t, "local final")
 	if requests.Load() != 1 {
@@ -256,7 +277,13 @@ func TestSystemMicSeed(t *testing.T) {
 	}
 }
 
-func runMicSeed(t *testing.T, mode string) {
+func TestKeyboardStreamingDirect(t *testing.T) {
+	for _, mode := range []string{"late_ack", "cancel"} {
+		t.Run(mode, func(t *testing.T) { runStreamingMic(t, mode, true) })
+	}
+}
+func runMicSeed(t *testing.T, mode string) { runStreamingMic(t, mode, false) }
+func runStreamingMic(t *testing.T, mode string, fromKeyboard bool) {
 	var upgrades atomic.Int32
 	init, ack, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	received := make(chan []int16, 1)
@@ -349,6 +376,9 @@ func runMicSeed(t *testing.T, mode string) {
 			return prepare(ctx, uid, fence)
 		}
 	}
+	if fromKeyboard {
+		f.bindKeyboard(t)
+	}
 	f.install(t, r)
 	if upgrades.Load() != 0 {
 		t.Fatal("dial before confirmation")
@@ -399,12 +429,21 @@ func runMicSeed(t *testing.T, mode string) {
 	case "cancel":
 		close(ack)
 		waitHostSignal(t, drafts)
-		f.edge(t, devices.EdgeCancel)
+		if fromKeyboard {
+			f.keyboardEdge(t, keyboard.Other, 120)
+			f.keyboardEdge(t, keyboard.Up, 130)
+		} else {
+			f.edge(t, devices.EdgeCancel)
+		}
 	case "late_ack":
 		tool.cloud = cloudSpeechSelection{provider: openAIProvider}
 		tool.sequence++
 		f.route.uid = "changed"
-		f.edge(t, devices.EdgeUp)
+		if fromKeyboard {
+			f.keyboardEdge(t, keyboard.Up, 300)
+		} else {
+			f.edge(t, devices.EdgeUp)
+		}
 		f.feed([]int16{321, 322})
 		held := time.Now()
 		<-time.After(2200 * time.Millisecond)

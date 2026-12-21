@@ -14,6 +14,18 @@ for arch in arm64 amd64; do
 	fi
 	output_dir="$ROOT_DIR/resources/darwin-$arch"
 	mkdir -p "$output_dir"
+	xcrun --sdk macosx clang -fobjc-arc -O2 -mmacosx-version-min=14.2 \
+		-arch "$target_arch" -dynamiclib \
+		-install_name @rpath/libMiMacSysMic.dylib \
+		"$ROOT_DIR/internal/adapters/sysmic/native/MiMacSysMic.m" \
+		-framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework CoreFoundation -framework Foundation \
+		-o "$output_dir/libMiMacSysMic.dylib"
+	for symbol in MiMacSysMicDevices MiMacSysMicCreate MiMacSysMicStart MiMacSysMicStop MiMacSysMicCheck MiMacSysMicClose; do
+		/usr/bin/nm -gU "$output_dir/libMiMacSysMic.dylib" | /usr/bin/grep -q " _$symbol$" || {
+			echo "missing system microphone export: $symbol" >&2
+			exit 1
+		}
+	done
 	"$SWIFTC" \
 		-sdk "$SDK_PATH" \
 		-swift-version 5 \
@@ -107,4 +119,4 @@ else
 	python3 "$ROOT_DIR/script/build_offline_asr.py" --arch arm64 --arch amd64
 fi
 
-echo "Built native settings, ATVV, process tap, ready indicator, Apple Speech, voice dot model and offline ASR resources."
+echo "Built native settings, system microphone, ATVV, process tap, ready indicator, Apple Speech, voice dot model and offline ASR resources."

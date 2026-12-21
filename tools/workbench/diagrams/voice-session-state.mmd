@@ -27,7 +27,6 @@ flowchart TD
     preparing -->|AfterDrain/Toggle/Audio 提前松开| draining["Draining：停止 source"]
     capturing -->|原按压松开且 stopOnRelease 为真| stop["按匹配令牌请求一次正常停录"]
     capturing -->|仅释放物理槽| locked["保留会话"]
-    locked -->|按原令牌主动停止| stop
     locked -->|所属设备断开| cancel
     stop --> draining
     capturing -->|已就绪接收端输入暂时空闲| handoff["保留当前待送块；在短时确认窗口复核同一 PID/UID"]
@@ -73,3 +72,7 @@ flowchart TD
     localBoundary["Core session 回到 idle 是本地状态结果。\nSource/Sink 关闭成功前仍由 Runtime 持有；\nDrain 不证明已识别文字或目标已提交。"]
     cancel -.-> localBoundary
     finish -.-> localBoundary
+    preparing -->|干净短按或双击，先解除松手停录再清槽| locked
+    locked -->|同绑定下次按下，原令牌有效| stop
+    locked -->|取消键或监听失步| cancel
+    capturing -->|键盘按住期间混键| cancel

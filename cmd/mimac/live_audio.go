@@ -99,7 +99,9 @@ func (s *shell) refreshLiveAudio() {
 		}
 		return
 	}
-	if tool == nil || s.audioSession != nil && (s.audioSession.system == nil || s.audioSession.toolID != tool.id) {
+	// An idle microphone host may outlive its selected tool. Only immutable
+	// session plans retain the previous destination after a selection change.
+	if tool == nil || s.audioSession != nil && (s.audioSession.system == nil || s.audioSession.toolID != tool.id && s.coordinator.core.Snapshot().HasSession) {
 		return
 	}
 	if s.activeDevicePlugin().UsesBluetoothAudio && s.liveAudio.bluetoothAuthorized != nil && !s.liveAudio.bluetoothAuthorized() {
@@ -164,6 +166,7 @@ func (s *shell) refreshLiveAudio() {
 	s.audioResourcesBeforeStart = connection.BeforeStart
 	s.audioResourcesDeliver = s.finalTranscriptDelivery(connection.deliverFinalTranscript)
 	if h := s.audioSession; h != nil {
+		h.toolID = tool.id
 		h.owner, h.connection, h.identity = owner, connection, s.liveAudio.identity
 		h.prepare, h.deliver, h.closeResources = connection.Prepare, s.audioResourcesDeliver, connection.Close
 	} else if err := s.plugins.Enable(audioSessionPlugin); err != nil {

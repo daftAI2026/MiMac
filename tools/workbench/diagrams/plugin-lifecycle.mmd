@@ -61,3 +61,6 @@ flowchart LR
     hid --> sync["同步连接交给 Core，遥控器启动按代次预留按键"]
     sync -.-> projection["只投影会话，不重入插件启停"]
     runtime -.-> flush["事务结束后重读挂起配置，退出或清理故障时停用"]
+    keyboard["keyboard"] -->|依赖| core
+    runtime -->|意图开启且所需权限已获准| keyboard
+    keyboard --> observe["被动监听，关闭时停止分发并断开本代"]

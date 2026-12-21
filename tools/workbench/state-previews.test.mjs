@@ -9,7 +9,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 const hash = createHash('sha256').update(png).digest('hex');
 const id = '12345678-abcd-abcd-abcd-123456789abc';
 const date = '2026-11-07T00:00:00Z';
-const libraries = ['ATVV', 'ProcessTap', 'ReadyIndicator', 'Settings', 'Speech'].map(name => `libMiMac${name}.dylib`).concat('libSiriGlassBridge.dylib');
+const libraries = ['ATVV', 'ProcessTap', 'ReadyIndicator', 'Settings', 'Speech', 'SysMic', 'VoiceDots'].map(name => `libMiMac${name}.dylib`).concat('libSiriGlassBridge.dylib');
 async function fixture(fn) {
   const root = await mkdtemp(join(tmpdir(), 'mimac-states-'));
   const captures = join(root, 'captures'), directory = join(captures, id), out = join(root, 'dist');
@@ -33,6 +33,7 @@ for (const [name, mutate] of [
   ['changed configuration', m => { m.configurationUnchanged = false; }],
   ['open menu left behind', m => { m.menusDismissed = false; }],
   ['missing native library identity', m => { delete m.app.nativeLibrarySHA256['libMiMacSpeech.dylib']; }],
+  ['missing microphone identity', m => { delete m.app.nativeLibrarySHA256['libMiMacSysMic.dylib']; }],
   ['missing tool identity', m => { delete m.captureToolSHA256; }],
   ['missing configuration identity', m => { delete m.configurationSHA256['tools.json']; }],
   ['duplicate scene', m => { m.pages[1] = m.pages[0]; }],

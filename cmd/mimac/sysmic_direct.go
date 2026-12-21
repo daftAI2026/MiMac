@@ -58,6 +58,9 @@ func (s *shell) configureSystemMic(device bridge.Device, uid, resources string) 
 	case localASRToolID:
 		dest, _, err = localRecognition(cfg, beginDirectTranscript, mygo.Power.KeepRunning, nil)
 	case openAISpeechToolID:
+		if tool.cloud.provider != seedProvider {
+			return errAudioSessionResourcesNotReady
+		}
 		dest, err = cloudRecognition(cfg, tool.cloud, beginDirectTranscript)
 	default:
 		return errAudioSessionResourcesNotReady

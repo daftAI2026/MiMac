@@ -89,7 +89,7 @@ func (s *shell) refreshPermissionGuideSnapshot() bool {
 		return true
 	}
 	if changed && s.followActive && permissionGuideHasPendingAuthorization(next) {
-		s.armPermissionGuideReadback(false)
+		s.armPermissionGuideReadback(0)
 	}
 	stateChanged := s.advancePermissionGuide()
 	if changed && !stateChanged {
@@ -102,7 +102,7 @@ func (s *shell) refreshPermissionGuideSnapshot() bool {
 }
 
 func (s *shell) schedulePermissionGuideReadback() {
-	if s.followActive || s.settingsOpenedFor != 0 || s.permissionGuideNativeRequest {
+	if s.followActive || s.settingsOpenedFor != 0 || s.permissionGuideNativeRequest != 0 {
 		s.armPermissionGuideReadback(s.permissionGuideNativeRequest)
 	}
 	// Activation can reveal a revocation on a completed, standalone card.
@@ -111,7 +111,7 @@ func (s *shell) schedulePermissionGuideReadback() {
 
 func (s *shell) stopPermissionGuideReadback() {
 	s.readbackUntil = time.Time{}
-	s.permissionGuideNativeRequest = false
+	s.permissionGuideNativeRequest = 0
 }
 
 func permissionGuideHasPendingAuthorization(snapshot permissionGuideSnapshot) bool {
@@ -123,7 +123,7 @@ func permissionGuideHasPendingAuthorization(snapshot permissionGuideSnapshot) bo
 	return false
 }
 
-func (s *shell) armPermissionGuideReadback(nativeRequest bool) {
+func (s *shell) armPermissionGuideReadback(nativeRequest permissionGuideID) {
 	if s.closing || !s.permissionGuideRefreshSurfaceVisible() || !permissionGuideHasPendingAuthorization(s.snapshot) {
 		return
 	}
@@ -131,21 +131,21 @@ func (s *shell) armPermissionGuideReadback(nativeRequest bool) {
 	if until.After(s.readbackUntil) {
 		s.readbackUntil = until
 	}
-	if nativeRequest {
-		s.permissionGuideNativeRequest = true
+	if nativeRequest != 0 {
+		s.permissionGuideNativeRequest = nativeRequest
 	}
 }
 
 func (s *shell) finishPermissionGuideNativeRequest(snapshot permissionGuideSnapshot) {
-	if !s.permissionGuideNativeRequest {
+	if s.permissionGuideNativeRequest == 0 {
 		return
 	}
-	access, exists := permissionGuideAccessForID(snapshot, permissionGuideBluetooth)
-	if !exists || (access != permissionGuideNotDetermined && access != permissionGuideUnknown) {
-		s.permissionGuideNativeRequest = false
-		if !s.followActive {
-			s.stopPermissionGuideReadback()
-		}
+	if access, exists := permissionGuideAccessForID(snapshot, s.permissionGuideNativeRequest); exists && (access == permissionGuideNotDetermined || access == permissionGuideUnknown) {
+		return
+	}
+	s.permissionGuideNativeRequest = 0
+	if !s.followActive {
+		s.stopPermissionGuideReadback()
 	}
 }
 

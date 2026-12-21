@@ -81,6 +81,11 @@ def device_access_requested(arguments):
     return requested
 
 
+def development_environment(go, inherited=None):
+    source = os.environ if inherited is None else inherited
+    return dict(source, CGO_ENABLED='0', PATH=str(Path(go).parent) + os.pathsep + source['PATH'])
+
+
 def primary_repository_root(root):
     try:
         common_dir = subprocess.check_output(
@@ -127,7 +132,7 @@ def main():
     go = shutil.which(os.environ.get('MIMAC_GO', 'go'))
     if not go:
         parser.error('Go is not available')
-    env = dict(os.environ, CGO_ENABLED='1', PATH=str(Path(go).parent) + os.pathsep + os.environ['PATH'])
+    env = development_environment(go)
     arch = subprocess.check_output([go, 'env', 'GOARCH'], cwd=root, env=env, text=True).strip()
     if arch not in ('arm64', 'amd64') or os.uname().sysname != 'Darwin':
         parser.error('MiMac Dev requires macOS arm64 or amd64')

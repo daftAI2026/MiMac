@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/keyboard"
 	"mimac.local/mimac/internal/adapters/keyoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi"
 	"mimac.local/mimac/internal/platform/permissionguide"
@@ -67,6 +68,8 @@ func (s *shell) setupPluginsWith(start startHIDMonitor) error {
 		}
 		return result, err
 	}}}
+	// Keep the remote-only editor scoped to its original device list.
+	s.keyboardProfile = devicePlugin{ModuleID: keyboard.ProfileID, VoiceButtonID: "voice", Profile: keyboard.DeviceProfile()}
 	s.selectedProfile = profile.ID
 	s.audioOutput = newAudioOutputOwner()
 	manifests := []pluginrt.Manifest{
@@ -137,7 +140,7 @@ func (s *shell) setupPluginsWith(start startHIDMonitor) error {
 			return s.audioOutput.disable, err
 		}},
 	}
-	manifests = append(manifests, s.audioSessionManifest(), s.voicePresentationManifest())
+	manifests = append(manifests, s.keyboardManifest(), s.audioSessionManifest(), s.voicePresentationManifest())
 	manifests = append(manifests, s.voiceToolManifests()...)
 	runtime, err := pluginrt.New(manifests...)
 	if err != nil {

@@ -56,6 +56,9 @@ func (s *shell) setPowerReason(reason *bool, value bool) {
 	wasPaused := s.powerPaused()
 	*reason = value // Close the input gate before cancelling any active session.
 	if value && !wasPaused {
+		if err := s.stopKeyboard(); err != nil {
+			s.keyboardInput.err = err
+		}
 		hostOffline.cancelBackground()
 		if h := s.audioSession; h != nil && h.system != nil && s.coordinator != nil {
 			state := s.coordinator.core.Snapshot()
@@ -90,7 +93,7 @@ func (s *shell) setPowerReason(reason *bool, value bool) {
 		}
 		s.cancelRemoteReservationRetry()
 		s.endShortcutRecording()
-		s.powerState.stopping = s.remoteEnabled() || s.monitor != nil || s.audioSession != nil || s.remoteState.reservation != nil
+		s.powerState.stopping = s.remoteEnabled() || s.monitor != nil || s.audioSession != nil && (s.audioSession.system == nil || s.audioSession.connection != nil) || s.remoteState.reservation != nil
 		if s.coordinator != nil {
 			if err := s.disconnectRemote(); err != nil {
 				s.remoteState.err = err
@@ -126,6 +129,13 @@ func (s *shell) finishPowerStop() {
 func (s *shell) restorePowerIntent() {
 	if s.closing || s.powerInputBlocked() || s.plugins == nil {
 		return
+	}
+	if s.keyboardSettings().Intent != inputIntentOff && !s.isolatedDevelopment {
+		snapshot := s.readRemotePermissionSnapshot()
+		input, _ := permissionGuideAccessForID(snapshot, permissionGuideInput)
+		output, _ := permissionGuideAccessForID(snapshot, permissionGuidePostEvent)
+		mic, _ := permissionGuideAccessForID(snapshot, permissionGuideMicrophone)
+		s.reconcileKeyboard(input, output, mic)
 	}
 	remote, monitor := s.powerState.resumeRemote, s.powerState.resumeMonitor
 	s.cancelPowerResume() // One attempt. Missing permission never prompts on wake.

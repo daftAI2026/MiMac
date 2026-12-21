@@ -76,6 +76,8 @@ type shell struct {
 	appInstallState
 	voiceOverlay    voiceOverlayState
 	readyIndicator  readyIndicatorState
+	keyboardInput   keyboardInput
+	keyboardProfile devicePlugin
 	powerState      powerState
 	liveAudio       liveAudioState
 	window          *mygo.Window

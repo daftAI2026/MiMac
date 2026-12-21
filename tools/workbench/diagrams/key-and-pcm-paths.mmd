@@ -32,9 +32,12 @@ flowchart LR
     prepare --> plan["按 SessionToken 发布本次按压、路由、绑定、工具与交付函数"]
     plan --> runtime["audio-session Runtime\n拥有本会话的 Source 和 Sink"]
     core -->|已确认的系统麦输入| prepare
-    runtime -->|系统麦计划| mic["校验固定 UID，非运行态建队，复核松键后启动"]
+    runtime -->|系统麦计划| mic["sysmic Capture：固定 UID 与 Go 状态"]
+    mic -->|purego Create / Start / Check / Stop / Dispose| nativeMic["libMiMacSysMic.dylib：纯 C AudioQueue ABI"]
+    nativeMic -->|PCM 或错误；整数 token 回调| mic
+    nativeMic -->|Stop 队列、等待在途回调、Dispose| micReleased["队列释放后删除 Go token"]
     mic -->|单次 Claim| reader
-    mic -->|溢出或设备失效| micFail["终止同一令牌，关闭失败时保留所有权"]
+    nativeMic -->|溢出或设备失效| micFail["终止同一令牌，关闭失败时保留所有权"]
     remoteAudio["ATVV 控制/音频通知"] --> wireOwner["按 START 归属 ATVV 流"]
     wireOwner --> source["当前 ATVV Source\n有界 PCM 环形队列"]
     wireOwner -.->|预留未认领且尚无 START| orphan["丢弃无归属音频，继续等待有效 START"]
@@ -129,3 +132,6 @@ flowchart LR
     history --> panelHistory["主窗口：听写记录（菜单栏快捷入口共用）"]
     panelHistory -->|滚动接近页尾| olderHistory["按开始时间与记录 ID 读取下一页"]
     panelHistory -->|有录音并选择服务| localTranscript["主动重新转写更新原条目"]
+    keyboard["键盘被动监听<br/>只传触发边沿、污染与最近输入时刻"] --> gesture["主线程检查冷却、按住与锁定"]
+    gesture -->|确认后绑定实际麦克风 UID| coordinator
+    gesture -->|污染或失步| keyboardCancel["取消本设备候选及所属按住会话"]

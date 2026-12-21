@@ -9,8 +9,10 @@ import (
 	"io"
 	"maps"
 	"os"
-	"sort"
+	"slices"
+	"strings"
 
+	"mimac.local/mimac/internal/adapters/keyboard"
 	"mimac.local/mimac/internal/adapters/keyoutput"
 	"mimac.local/mimac/internal/voicetools"
 )
@@ -41,9 +43,10 @@ type inputBindingRule struct {
 }
 
 type inputDeviceBinding struct {
-	Intent inputBindingIntent `json:"intent"`
-	Source json.RawMessage    `json:"source,omitempty"`
-	Rules  []inputBindingRule `json:"rules,omitempty"`
+	KeycapStyle string             `json:"keycap_style,omitempty"`
+	Intent      inputBindingIntent `json:"intent"`
+	Source      json.RawMessage    `json:"source,omitempty"`
+	Rules       []inputBindingRule `json:"rules,omitempty"`
 }
 
 type inputBindings struct {
@@ -74,6 +77,15 @@ func (value inputBindings) validate() error {
 			if !json.Valid(trimmed) || bytes.Equal(trimmed, []byte("null")) {
 				return fmt.Errorf("invalid input source for profile %q", profileID)
 			}
+		}
+		if profileID == keyboard.ProfileID {
+			if err := device.validateKeyboard(); err != nil {
+				return err
+			}
+			continue
+		}
+		if device.KeycapStyle != "" {
+			return errors.New("unexpected keycap style")
 		}
 		seen := make(map[string]struct{}, len(device.Rules))
 		for _, rule := range device.Rules {
@@ -152,46 +164,125 @@ func (value inputBindings) withMappingProfile(profile mappingProfile) (inputBind
 	}
 	next := value
 	next.Devices = maps.Clone(value.Devices)
-	for profileID, device := range next.Devices {
-		device.Rules = nil
-		next.Devices[profileID] = device
-	}
-	for profileID, buttons := range profile.Profiles {
-		device, exists := next.Devices[profileID]
-		if !exists {
-			device.Intent = inputIntentOff
+	// The legacy editor owns only the press entries present in its projection.
+	for id := range profile.Profiles {
+		if _, ok := next.Devices[id]; !ok {
+			next.Devices[id] = inputDeviceBinding{Intent: inputIntentOff}
 		}
+	}
+	for id, buttons := range profile.Profiles {
 		for trigger, shortcut := range buttons {
 			kind := "keys.send"
 			if shortcut == "" {
 				kind = "mapping.empty"
 			}
-			device.Rules = append(device.Rules, inputBindingRule{
-				Trigger: trigger, Gesture: "press",
-				Action: inputBindingAction{Kind: kind, Shortcut: shortcut},
-			})
+			next.putPress(id, trigger, inputBindingAction{Kind: kind, Shortcut: shortcut})
 		}
-		next.Devices[profileID] = device
 	}
-	for profileID, actions := range profile.ToolActions {
-		device, exists := next.Devices[profileID]
-		if !exists {
-			device.Intent = inputIntentOff
-		}
+	for id, actions := range profile.ToolActions {
 		for trigger, action := range actions {
-			actionCopy := action
-			device.Rules = append(device.Rules, inputBindingRule{
-				Trigger: trigger, Gesture: "press",
-				Action: inputBindingAction{Kind: "tool.invoke", ToolAction: &actionCopy},
-			})
+			next.putPress(id, trigger, inputBindingAction{Kind: "tool.invoke", ToolAction: &action})
 		}
-		next.Devices[profileID] = device
 	}
-	for profileID, device := range next.Devices {
-		sort.Slice(device.Rules, func(i, j int) bool { return device.Rules[i].Trigger < device.Rules[j].Trigger })
-		next.Devices[profileID] = device
+	return next, next.validate()
+}
+
+func (v inputBindings) putPress(id, trigger string, action inputBindingAction) {
+	d, exists := v.Devices[id]
+	if !exists {
+		d.Intent = inputIntentOff
 	}
-	return next, nil
+	rule := inputBindingRule{Trigger: trigger, Gesture: "press", Action: action}
+	index := slices.IndexFunc(d.Rules, func(r inputBindingRule) bool { return r.Trigger == trigger && r.Gesture == "press" })
+	if index < 0 {
+		d.Rules = append(slices.Clip(d.Rules), rule)
+	} else {
+		old := d.Rules[index].Action
+		if old == action || old.ToolAction != nil && action.ToolAction != nil && *old.ToolAction == *action.ToolAction {
+			return
+		}
+		d.Rules = slices.Clone(d.Rules)
+		d.Rules[index] = rule
+	}
+	v.Devices[id] = d
+}
+
+// Source is "auto" or a literal hardware UID. Missing fields inherit safe defaults.
+func (d inputDeviceBinding) validateKeyboard() error {
+	switch d.KeycapStyle {
+	case "", "minimal", "laptop", keyboard.DefaultStyle, "pbt":
+	default:
+		return errors.New("invalid keyboard style")
+	}
+	if len(d.Source) > 0 {
+		var uid string
+		if json.Unmarshal(d.Source, &uid) != nil || !validMappingID(uid) || strings.TrimSpace(uid) != uid {
+			return errors.New("invalid microphone selection")
+		}
+	}
+	if len(d.Rules) > 1 {
+		return errors.New("only one keyboard voice trigger is supported")
+	}
+	for _, r := range d.Rules {
+		if !keyboard.ValidTrigger(r.Trigger) || r.Action != (inputBindingAction{Kind: "voice.dictate"}) {
+			return errors.New("invalid keyboard voice rule")
+		}
+		switch r.Gesture {
+		case keyboard.Hold, keyboard.HoldOrTapLock, keyboard.DoubleTapLock:
+		default:
+			return errors.New("invalid keyboard gesture")
+		}
+	}
+	return nil
+}
+
+type keyboardSettings struct {
+	Intent                                inputBindingIntent
+	Trigger, Gesture, Source, KeycapStyle string
+}
+
+func (s *shell) keyboardSettings() keyboardSettings {
+	d := s.bindings.Devices[keyboard.ProfileID]
+	k := keyboardSettings{Intent: d.Intent, Trigger: keyboard.DefaultTrigger, Gesture: keyboard.Hold, Source: "auto", KeycapStyle: d.KeycapStyle}
+	if k.Intent == "" || s.mappingLoadFailed {
+		k.Intent = inputIntentOff
+	}
+	if k.KeycapStyle == "" {
+		k.KeycapStyle = keyboard.DefaultStyle
+	}
+	if len(d.Source) > 0 {
+		_ = json.Unmarshal(d.Source, &k.Source)
+	}
+	if len(d.Rules) > 0 {
+		k.Trigger, k.Gesture = d.Rules[0].Trigger, d.Rules[0].Gesture
+	}
+	return k
+}
+
+func (s *shell) saveKeyboardSettings(k keyboardSettings) error {
+	if s.mappingLoadFailed || s.bindings.Devices == nil {
+		return errors.New("input bindings are unavailable")
+	}
+	if k.Intent != inputIntentOff && !s.mappingChangeAllowed() {
+		return errors.New("请先结束当前操作")
+	}
+	source, err := json.Marshal(k.Source)
+	if err != nil {
+		return err
+	}
+	next := s.bindings
+	next.Devices = maps.Clone(next.Devices)
+	next.Devices[keyboard.ProfileID] = inputDeviceBinding{Intent: k.Intent, KeycapStyle: k.KeycapStyle, Source: source, Rules: []inputBindingRule{{Trigger: k.Trigger, Gesture: k.Gesture, Action: inputBindingAction{Kind: "voice.dictate"}}}}
+	if err := s.commitInputBindings(next); err != nil {
+		return err
+	}
+	if s.plugins != nil {
+		if err := s.stopKeyboard(); err != nil {
+			return err
+		}
+		s.refreshRemotePermissions()
+	}
+	return nil
 }
 
 func projectInputBindings(profile mappingProfile, manuallyDisabled, legacyUser bool, profileIDs []string) (inputBindings, error) {
@@ -212,6 +303,9 @@ func projectInputBindings(profile mappingProfile, manuallyDisabled, legacyUser b
 func loadInputBindings(path, legacyPath, preferencesPath string, manuallyDisabled, preferencesFailed bool, profileIDs []string) (inputBindings, mappingProfile, error) {
 	value, err := readInputBindings(path)
 	if err == nil {
+		if _, exists := value.Devices[keyboard.ProfileID]; !exists {
+			value.Devices[keyboard.ProfileID] = inputDeviceBinding{Intent: inputIntentOff}
+		}
 		profile, err := value.mappingProfile()
 		return value, profile, err
 	}

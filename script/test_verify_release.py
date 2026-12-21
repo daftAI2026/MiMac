@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from release_version import apply_release_identity, apply_versions, bundle_version
-from verify_app_bundle import OFFLINE_ASR_LIBRARIES, OFFLINE_ASR_WORKERS, REQUIRED, REQUIRED_EXPORTS, SIRI
+from verify_app_bundle import OFFLINE_ASR_LIBRARIES, OFFLINE_ASR_WORKERS, REQUIRED, REQUIRED_EXPORTS, SIRI, SYSMIC
 from verify_release import SIRI_ABI_HOST_GATE, verify_build_info, verify_release, verify_source, verify_upgrade_identity, verify_versions
 
 
@@ -210,6 +210,13 @@ def verify_fixture(bundle: Path, arch: str, profile: str, host: dict | None = No
 
 
 class VerifyReleaseTests(unittest.TestCase):
+    def test_system_microphone_bridge_is_required_in_every_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = make_bundle(Path(directory), False)
+            (bundle / "Contents" / "Resources" / SYSMIC).unlink()
+            with self.assertRaisesRegex(ValueError, "missing native libraries: " + SYSMIC):
+                verify_fixture(bundle, "arm64", "core-only")
+
     def test_upgrade_checks_both_inline_requirements_on_either_output_stream(self):
         with tempfile.TemporaryDirectory() as directory:
             apps = [Path(directory).resolve() / name for name in ("old.app", "new app.app")]
@@ -294,6 +301,13 @@ class VerifyReleaseTests(unittest.TestCase):
                 siri_hash = hashlib.sha256((bundle / "Contents" / "Resources" / SIRI).read_bytes()).hexdigest() if included else None
 
                 self.assertEqual(result["schema_version"], 3)
+                sysmic_hash = hashlib.sha256((bundle / "Contents" / "Resources" / SYSMIC).read_bytes()).hexdigest()
+                self.assertEqual(result["system_microphone"], {
+                    "library": SYSMIC,
+                    "included": True,
+                    "sha256": sysmic_hash,
+                })
+                self.assertEqual(result["sha256"]["Resources/" + SYSMIC], sysmic_hash)
                 self.assertEqual(result["component_contract"]["profile"], profile)
                 self.assertEqual(siri_contract["selection"], "required" if included else "excluded")
                 self.assertIs(siri_contract["included"], included)

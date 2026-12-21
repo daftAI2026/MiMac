@@ -22,7 +22,7 @@ from release_version import (
 )
 from check_native_display import inspect_library
 from package_audio_component import PackageError
-from verify_app_bundle import SIRI, verify
+from verify_app_bundle import SYSMIC, SIRI, verify
 
 
 SIRI_ABI_HOST_GATE = {
@@ -273,6 +273,11 @@ def verify_release(
         "binary": binary,
         "native_libraries": native["native_libraries"],
         "sha256": hashes,
+        "system_microphone": {
+            "library": SYSMIC,
+            "included": True,
+            "sha256": native["sha256"]["Resources/" + SYSMIC],
+        },
         "component_contract": component_contract,
         "optional_components": {
             "siri_glass": {"included": siri_included},

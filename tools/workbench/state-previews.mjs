@@ -7,7 +7,7 @@ const scenes = {
   'mapping-menu': { title: '按键预设', source: 'cmd/mimac/settings_mapping.go', items: ['使用设备默认', '录入快捷键…'] },
   'tray-menu': { title: '菜单栏', source: 'cmd/mimac/tray.go', items: ['按键映射…', '设置…', '退出 MiMac'] },
 };
-const libraries = ['libMiMacATVV.dylib', 'libMiMacProcessTap.dylib', 'libMiMacReadyIndicator.dylib', 'libMiMacSettings.dylib', 'libMiMacSpeech.dylib', 'libSiriGlassBridge.dylib'];
+const libraries = ['libMiMacATVV.dylib', 'libMiMacProcessTap.dylib', 'libMiMacReadyIndicator.dylib', 'libMiMacSettings.dylib', 'libMiMacSpeech.dylib', 'libMiMacSysMic.dylib', 'libMiMacVoiceDots.dylib', 'libSiriGlassBridge.dylib'];
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const time = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
 const size = value => Number.isFinite(value) && value > 0 && value <= 16384;
