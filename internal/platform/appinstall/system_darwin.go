@@ -3,6 +3,7 @@
 package appinstall
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -35,14 +36,14 @@ func systemInstallHooks() installHooks {
 
 func verifyBundle(ctx context.Context, bundle bundleMetadata, identity installIdentity) (bundleProof, error) {
 	if !matchesInstallIdentity(bundle, identity) {
-		return bundleProof{}, fmt.Errorf("bundle identity mismatch: %s", bundle.Path)
+		return bundleProof{}, fmt.Errorf("%w: %s", ErrBundleConflict, bundle.Path)
 	}
 	actual, err := readBundle(bundle.Path)
 	if err != nil {
 		return bundleProof{}, err
 	}
 	if actual.BundleID != bundle.BundleID || actual.Executable != bundle.Executable {
-		return bundleProof{}, errors.New("bundle metadata changed during verification")
+		return bundleProof{}, fmt.Errorf("%w: metadata changed during verification", ErrBundleConflict)
 	}
 	executable := filepath.Join(bundle.Path, "Contents", "MacOS", bundle.Executable)
 	info, err := os.Lstat(executable)
@@ -53,7 +54,10 @@ func verifyBundle(ctx context.Context, bundle bundleMetadata, identity installId
 		return bundleProof{}, errors.New("bundle executable is not a regular file")
 	}
 	if err := exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--strict", "--deep", bundle.Path).Run(); err != nil {
-		return bundleProof{}, fmt.Errorf("codesign verification failed: %w", err)
+		if ctx.Err() != nil {
+			return bundleProof{}, ctx.Err()
+		}
+		return bundleProof{}, fmt.Errorf("%w: signature verification failed: %w", ErrBundleConflict, err)
 	}
 	display := exec.CommandContext(ctx, "/usr/bin/codesign", "--display", "--verbose=4", bundle.Path)
 	output, err := display.CombinedOutput()
@@ -65,7 +69,7 @@ func verifyBundle(ctx context.Context, bundle bundleMetadata, identity installId
 	team := signatureValue(text, `(?m)^TeamIdentifier=(.*)$`)
 	codeDirectory := signatureValue(text, codeDirectoryPattern.String())
 	if identifier != identity.BundleID || codeDirectory == "" || !isHex(codeDirectory) {
-		return bundleProof{}, errors.New("code signature does not match the app bundle identity")
+		return bundleProof{}, ErrBundleConflict
 	}
 	if strings.EqualFold(team, "not set") {
 		team = ""
@@ -139,13 +143,17 @@ func copyBundle(ctx context.Context, source, destination string) error {
 	return nil
 }
 
-func launchTarget(ctx context.Context, path string) error {
-	command := exec.CommandContext(ctx, "/usr/bin/open", "-n", "-a", path)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("open: %w: %s", err, strings.TrimSpace(string(output)))
+func launchTarget(ctx context.Context, path string) (bool, error) {
+	command := execCommandContext(ctx, "/usr/bin/open", "-n", "-a", path)
+	var output bytes.Buffer
+	command.Stdout, command.Stderr = &output, &output
+	if err := command.Start(); err != nil {
+		return false, fmt.Errorf("start open: %w", err)
 	}
-	return nil
+	if err := command.Wait(); err != nil {
+		return true, fmt.Errorf("open: %w: %s", err, strings.TrimSpace(output.String()))
+	}
+	return true, nil
 }
 
 func waitForTargetState(wantRunning bool) func(context.Context, string, string) (bool, error) {
@@ -192,6 +200,8 @@ func scheduleDetach(ctx context.Context, plan installPlan) error {
 		return err
 	}
 	defer diagnostics.Close()
+	// The first-attempt receipt compares the entire log, including on success.
+	command.Args = append(command.Args, diagnostics.Name()+".status")
 	command.Stdout, command.Stderr = diagnostics, diagnostics
 	if err := command.Start(); err != nil {
 		return fmt.Errorf("start bounded disk-image cleanup helper: %w", err)
@@ -261,7 +271,7 @@ func ensureDetachScript() (string, error) {
 const detachScript = `ObjC.import('AppKit');
 ObjC.import('Foundation');
 function run(argv) {
-  if (argv.length !== 7) throw new Error('invalid cleanup arguments');
+  if (argv.length !== 8) throw new Error('invalid cleanup arguments');
   var pid = Number(argv[0]);
   var bundleID = argv[1];
   var sourcePath = argv[2];
@@ -275,53 +285,75 @@ function run(argv) {
     throw new Error('invalid cleanup identity');
   var app = Application.currentApplication();
   app.includeStandardAdditions = true;
-  var deadline = Date.now() + 180000;
-  while (Date.now() < deadline) {
-    var running = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
-    if (running == null) break;
-    var observedID = running.bundleIdentifier;
-    var bundleURL = running.bundleURL;
-    if (observedID == null || bundleURL == null) break;
-    observedID = ObjC.unwrap(observedID);
-    var observedPath = ObjC.unwrap(bundleURL.path);
-    if (observedID !== bundleID || observedPath !== sourcePath) break;
-    delay(0.25);
-  }
-  if (Date.now() >= deadline) throw new Error('source app did not exit before cleanup deadline');
   function imageState() {
-    var output = app.doShellScript('/usr/bin/hdiutil info -plist');
+    var output = app.doShellScript('LC_ALL=C /usr/bin/hdiutil info -plist');
     var data = $.NSString.stringWithString(output).dataUsingEncoding($.NSUTF8StringEncoding);
     var root = $.NSPropertyListSerialization.propertyListWithDataOptionsFormatError(
       data, $.NSPropertyListImmutable, Ref(), Ref());
     if (root == null) throw new Error('cannot parse attached disk images');
     var images = ObjC.deepUnwrap(root).images || [];
     var matches = 0;
-    var present = false;
+    var present = 0;
     images.forEach(function(image) {
       (image['system-entities'] || []).forEach(function(entity) {
         if (entity['dev-entry'] !== volumeDevice) return;
-        present = true;
+        present += 1;
         if (image['image-path'] === imagePath && image.writeable === false &&
             entity['mount-point'] === mountPoint) matches += 1;
       });
     });
     if (!present) return 'detached';
-    if (matches === 1) return 'ready';
-    throw new Error('source image no longer matches the mounted device');
+    return present === 1 && matches === 1 ? 'mounted' : 'changed';
   }
 
-  var ejectDeadline = Date.now() + 15000;
+  function busy(error) {
+    var message = String(error);
+    if (/permission denied|not permitted|not authorized|access denied|authentication/i.test(message)) return false;
+    return /\bresource busy\b/i.test(message) ||
+      /\bcouldn't unmount\b[^\r\n]*\(16\)\s*$/i.test(message);
+  }
+  var start = Date.now();
   var attempts = 0;
-  while (true) {
-    if (imageState() === 'detached') return 'already ejected';
-    attempts += 1;
-    try {
-      app.doShellScript('/usr/bin/hdiutil detach ' + volumeDevice);
-      return 'ejected after ' + attempts + ' attempt(s)';
-    } catch (error) {
-      if (!/resource busy/i.test(String(error)) || Date.now() >= ejectDeadline) throw error;
+  var state = 'unknown';
+  try {
+    var deadline = Date.now() + 180000;
+    while (Date.now() < deadline) {
+      var running = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+      if (running == null) break;
+      var observedID = running.bundleIdentifier;
+      var bundleURL = running.bundleURL;
+      if (observedID == null || bundleURL == null) break;
+      observedID = ObjC.unwrap(observedID);
+      var observedPath = ObjC.unwrap(bundleURL.path);
+      if (observedID !== bundleID || observedPath !== sourcePath) break;
       delay(0.25);
     }
+    if (Date.now() >= deadline) throw new Error('source app did not exit before cleanup deadline');
+
+    var ejectDeadline = Date.now() + 15000;
+    while (true) {
+      state = imageState();
+      if (state === 'detached') return 'already ejected';
+      if (state !== 'mounted') throw new Error('source image no longer matches the mounted device');
+      if (Date.now() >= ejectDeadline) throw new Error('busy volume cleanup timed out');
+      attempts += 1;
+      try {
+        app.doShellScript('LC_ALL=C /usr/bin/hdiutil detach ' + volumeDevice);
+        break;
+      } catch (error) {
+        if (!busy(error) || Date.now() >= ejectDeadline) throw error;
+        delay(0.25);
+      }
+    }
+    state = imageState();
+    if (state !== 'detached') throw new Error('detach not confirmed: ' + state);
+    return 'ejected after ' + attempts + ' attempt(s)';
+  } finally {
+    if (state !== 'detached') {
+      try { state = imageState(); } catch (_) { state = 'unknown'; }
+    }
+    var status = 'attempts=' + attempts + ' elapsed_ms=' + (Date.now() - start) + ' final=' + state;
+    $.NSString.stringWithString(status).writeToFileAtomicallyEncodingError(argv[7], true, $.NSUTF8StringEncoding, Ref());
   }
 }
 `

@@ -231,12 +231,12 @@ func TestExecutePlanLaunchFailureRestoresPreviousBundle(t *testing.T) {
 	fixture.plan.TargetExists = true
 	makeFixtureBundle(t, fixture.plan.TargetPath, "2.0.0", "8", "old-release")
 	hooks := fixtureHooks(fixture)
-	hooks.launch = func(_ context.Context, path string) error {
+	hooks.launch = func(_ context.Context, path string) (bool, error) {
 		fixture.events = append(fixture.events, "launch")
 		if filepath.Clean(path) != filepath.Clean(fixture.plan.TargetPath) {
 			t.Fatalf("launch path = %q, want %q", path, fixture.plan.TargetPath)
 		}
-		return errors.New("injected launch failure")
+		return false, errors.New("injected launch failure") // Start failed.
 	}
 
 	result, err := executePlan(context.Background(), fixture.plan, hooks)
@@ -275,7 +275,7 @@ func TestExecutePlanPreservesOldBundleWhenRollbackCannotRestore(t *testing.T) {
 		return os.RemoveAll(path)
 	}
 
-	_, err := executePlan(context.Background(), fixture.plan, hooks)
+	result, err := executePlan(context.Background(), fixture.plan, hooks)
 	if err == nil || !strings.Contains(err.Error(), "injected installed verification failure") {
 		t.Fatalf("executePlan error = %v, want injected installed verification failure", err)
 	}
@@ -295,6 +295,9 @@ func TestExecutePlanPreservesOldBundleWhenRollbackCannotRestore(t *testing.T) {
 	}
 	if preserved == "" {
 		t.Fatalf("rollback copy was not preserved; Applications entries: %v", entryNames(entries))
+	}
+	if result.Disposition != RestoreFailed || result.BackupPath != preserved {
+		t.Fatalf("restore receipt = %+v, actual backup %s", result, preserved)
 	}
 	if got := readFixturePayload(t, preserved); got != "old-release" {
 		t.Fatalf("preserved rollback payload = %q, want old-release", got)
@@ -638,12 +641,12 @@ func fixtureHooks(fixture *installFixture) installHooks {
 			}
 			return true, nil
 		},
-		launch: func(_ context.Context, path string) error {
+		launch: func(_ context.Context, path string) (bool, error) {
 			fixture.events = append(fixture.events, "launch")
 			if filepath.Clean(path) != filepath.Clean(fixture.plan.TargetPath) {
-				return fmt.Errorf("launch got %s, want %s", path, fixture.plan.TargetPath)
+				return false, fmt.Errorf("launch got %s, want %s", path, fixture.plan.TargetPath)
 			}
-			return nil
+			return true, nil
 		},
 		waitRunning: func(_ context.Context, bundleID, path string) (bool, error) {
 			fixture.events = append(fixture.events, "wait-running")
@@ -734,4 +737,177 @@ func entryNames(entries []os.DirEntry) []string {
 		names = append(names, entry.Name())
 	}
 	return names
+}
+
+func TestInstallLaunchSubmittedThenCancelled(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want Disposition
+	}{
+		{"cancel", LaunchUnconfirmed}, {"wait-error", RunningAfterError},
+		{"late-process", RunningAfterError}, {"query-error", LaunchUnconfirmed},
+		{"changed-proof", LaunchUnconfirmed}, {"fresh", LaunchUnconfirmed},
+		{"reuse", LaunchUnconfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newInstallFixture(t, "2", "2", "new")
+			f.plan.TargetExists = tc.name != "fresh"
+			if tc.name == "reuse" {
+				makeFixtureBundle(t, f.plan.TargetPath, "2", "2", "new")
+			} else if f.plan.TargetExists {
+				makeFixtureBundle(t, f.plan.TargetPath, "1", "1", "old")
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			h := fixtureHooks(f)
+			launches, verified, queried := 0, false, false
+			h.launch = func(_ context.Context, path string) (bool, error) {
+				launches++
+				if path != f.plan.TargetPath {
+					t.Fatal(path)
+				}
+				switch tc.name {
+				case "late-process":
+					return true, nil
+				case "wait-error":
+					return true, errors.New("wait failed")
+				}
+				cancel()
+				return true, ctx.Err()
+			}
+			h.waitRunning = func(context.Context, string, string) (bool, error) { return false, nil }
+			h.verify = func(check context.Context, b bundleMetadata, id installIdentity) (bundleProof, error) {
+				proof, err := fixtureProof(b, id)
+				if launches != 0 {
+					if _, ok := check.Deadline(); !ok || check.Err() != nil || check == ctx || b.Path != f.plan.TargetPath || id != f.plan.Identity {
+						t.Fatal("invalid launch proof check")
+					}
+					verified = true
+					if tc.name == "changed-proof" {
+						proof.ExecutableSHA = "different"
+					}
+				}
+				return proof, err
+			}
+			h.running = func(check context.Context, id, path string) (bool, error) {
+				assertExactTargetQuery(t, f.plan, id, path)
+				if launches == 0 {
+					return false, nil
+				}
+				if _, ok := check.Deadline(); !ok || check.Err() != nil || check == ctx {
+					t.Fatal("expected independent bounded query")
+				}
+				queried = true
+				if tc.name == "query-error" {
+					return false, errors.New("query failed")
+				}
+				return tc.want == RunningAfterError || tc.name == "changed-proof", nil
+			}
+			result, err := executePlan(ctx, f.plan, h)
+			if err == nil || result.Disposition != tc.want || launches != 1 || !verified || !queried || containsEvent(f.events, "schedule-exit") {
+				t.Fatalf("launch result %+v, err %v, launches %d, verified %v, queried %v", result, err, launches, verified, queried)
+			}
+			if result.TargetPath != f.plan.TargetPath || readFixturePayload(t, result.TargetPath) != "new" {
+				t.Fatal("submitted target removed")
+			}
+			if !f.plan.TargetExists || tc.name == "reuse" {
+				if result.BackupPath != "" {
+					t.Fatal("reported nonexistent backup")
+				}
+				assertOnlyInstalledBundle(t, filepath.Dir(result.TargetPath), result.TargetPath)
+			} else if readFixturePayload(t, result.BackupPath) != "old" {
+				t.Fatal("lost old copy")
+			}
+		})
+	}
+}
+
+func TestInstallRunningCopyAndDetachWarning(t *testing.T) {
+	for _, version := range []string{"2", "3"} {
+		f := newInstallFixture(t, "2", "2", "release")
+		f.plan.TargetExists = true
+		makeFixtureBundle(t, f.plan.TargetPath, version, "2", "release")
+		h := fixtureHooks(f)
+		h.running = func(_ context.Context, id, path string) (bool, error) {
+			assertExactTargetQuery(t, f.plan, id, path)
+			return true, nil
+		}
+		warning := errors.New("cleanup denied")
+		h.scheduleExit = func(context.Context, installPlan) error { return warning }
+		result, err := executePlan(context.Background(), f.plan, h)
+		if !errors.Is(err, warning) || result.Disposition != Relaunch || len(f.events) != 0 {
+			t.Fatalf("unexpected reuse %+v %v %v", result, err, f.events)
+		}
+		target, err := readBundle(f.plan.TargetPath)
+		if err != nil || target.Version != version {
+			t.Fatal("running installation replaced")
+		}
+	}
+}
+
+func TestInstallSigningConflict(t *testing.T) {
+	f := newInstallFixture(t, "2", "2", "new")
+	f.plan.TargetExists = true
+	makeFixtureBundle(t, f.plan.TargetPath, "1", "1", "old")
+	h := fixtureHooks(f)
+	h.verify = func(_ context.Context, b bundleMetadata, id installIdentity) (bundleProof, error) {
+		proof, err := fixtureProof(b, id)
+		if b.Path == f.plan.TargetPath {
+			proof.TeamIdentifier = "different"
+		}
+		return proof, err
+	}
+	_, err := executePlan(context.Background(), f.plan, h)
+	if !errors.Is(err, ErrBundleConflict) || len(f.events) != 0 || readFixturePayload(t, f.plan.TargetPath) != "old" {
+		t.Fatalf("conflict: %v %v", err, f.events)
+	}
+}
+
+func TestInstallCancelAfterBackup(t *testing.T) {
+	f := newInstallFixture(t, "2", "2", "new")
+	f.plan.TargetExists = true
+	makeFixtureBundle(t, f.plan.TargetPath, "1", "1", "old")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := fixtureHooks(f)
+	h.verify = func(_ context.Context, b bundleMetadata, id installIdentity) (bundleProof, error) {
+		if b.Path == f.plan.TargetPath && b.Version == "2" {
+			backups, err := filepath.Glob(filepath.Join(filepath.Dir(b.Path), ".mimac-install-*", "Previous-MiMac.app"))
+			if err != nil || len(backups) != 1 || readFixturePayload(t, backups[0]) != "old" {
+				t.Fatal("missing backup before cancel")
+			}
+			cancel()
+		}
+		return fixtureProof(b, id)
+	}
+	result, err := executePlan(ctx, f.plan, h)
+	if !errors.Is(err, context.Canceled) || result.BackupPath != "" || containsEvent(f.events, "launch") || readFixturePayload(t, f.plan.TargetPath) != "old" {
+		t.Fatalf("cancel after backup: %+v %v", result, err)
+	}
+	assertOnlyInstalledBundle(t, filepath.Dir(f.plan.TargetPath), f.plan.TargetPath)
+}
+
+func TestLaunchTargetSeparatesStartAndWait(t *testing.T) {
+	original := execCommandContext
+	defer func() { execCommandContext = original }()
+	path := filepath.Join(t.TempDir(), "MiMac.app")
+	for _, tc := range []struct {
+		command         string
+		started, failed bool
+	}{
+		{filepath.Join(t.TempDir(), "missing"), false, true},
+		{"/usr/bin/false", true, true},
+		{"/usr/bin/true", true, false},
+	} {
+		execCommandContext = func(ctx context.Context, command string, args ...string) *exec.Cmd {
+			if command != "/usr/bin/open" || strings.Join(args, " ") != "-n -a "+path {
+				t.Fatalf("unexpected launch %s %v", command, args)
+			}
+			return exec.CommandContext(ctx, tc.command)
+		}
+		started, err := launchTarget(context.Background(), path)
+		if started != tc.started || (err != nil) != tc.failed {
+			t.Fatalf("%s: started=%v err=%v", tc.command, started, err)
+		}
+	}
 }

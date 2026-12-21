@@ -28,7 +28,7 @@ type installHooks struct {
 	running      func(context.Context, string, string) (bool, error)
 	terminate    func(context.Context, string, string) (bool, error)
 	waitStopped  func(context.Context, string, string) (bool, error)
-	launch       func(context.Context, string) error
+	launch       func(context.Context, string) (started bool, err error)
 	waitRunning  func(context.Context, string, string) (bool, error)
 	scheduleExit func(context.Context, installPlan) error
 	remove       func(string) error
@@ -50,7 +50,7 @@ func executePlan(ctx context.Context, plan installPlan, hooks installHooks) (Res
 		return result, fmt.Errorf("appinstall: verify source app: %w", err)
 	}
 	if sourceProof.ExecutableSHA == "" || sourceProof.CodeDirectory == "" {
-		return result, errors.New("appinstall: source signature or executable identity is incomplete")
+		return result, fmt.Errorf("%w: incomplete source proof", ErrBundleConflict)
 	}
 
 	target, targetErr := readBundle(plan.TargetPath)
@@ -58,7 +58,7 @@ func executePlan(ctx context.Context, plan installPlan, hooks installHooks) (Res
 		targetErr = nil
 	} else if targetErr == nil {
 		if !matchesInstallIdentity(target, plan.Identity) {
-			return result, fmt.Errorf("%w: %s", errBundleConflict, plan.TargetPath)
+			return result, fmt.Errorf("%w: %s", ErrBundleConflict, plan.TargetPath)
 		}
 	} else {
 		return result, fmt.Errorf("appinstall: inspect existing target: %w", targetErr)
@@ -75,10 +75,20 @@ func executePlan(ctx context.Context, plan installPlan, hooks installHooks) (Res
 			return result, fmt.Errorf("appinstall: verify installed target: %w", err)
 		}
 		if targetProof.ExecutableSHA == "" || targetProof.CodeDirectory == "" || targetProof.TeamIdentifier != sourceProof.TeamIdentifier {
-			return result, fmt.Errorf("%w: installed app signing identity differs", errBundleConflict)
+			return result, fmt.Errorf("%w: installed app signing identity differs", ErrBundleConflict)
 		}
 		if installedBuildIsNewer(target, plan.Source) || proofEqual(targetProof, sourceProof) {
-			return launchExisting(ctx, plan, hooks, result)
+			active, err := hooks.running(ctx, plan.Identity.BundleID, plan.TargetPath)
+			if err != nil {
+				return result, fmt.Errorf("appinstall: inspect installed process: %w", err)
+			}
+			if !active {
+				result.Disposition, err = launchInstalled(ctx, plan, hooks, targetProof)
+				if err != nil {
+					return result, err
+				}
+			}
+			return finishInstall(plan, hooks, result)
 		}
 	}
 
@@ -87,7 +97,7 @@ func executePlan(ctx context.Context, plan installPlan, hooks installHooks) (Res
 		return result, fmt.Errorf("appinstall: prepare Applications directory: %w", err)
 	}
 	if !writableDirectory(parent) {
-		return result, fmt.Errorf("%w: %s", errInstallAccess, parent)
+		return result, fmt.Errorf("%w: %s", ErrInstallAccess, parent)
 	}
 	stageRoot, err := os.MkdirTemp(parent, ".mimac-install-")
 	if err != nil {
@@ -104,32 +114,50 @@ func executePlan(ctx context.Context, plan installPlan, hooks installHooks) (Res
 	}
 	stageBundle := filepath.Join(stageRoot, plan.Identity.Name+".app")
 	if err := hooks.copyBundle(ctx, plan.Source.Path, stageBundle); err != nil {
-		return result, fmt.Errorf("appinstall: copy app to staging: %w", err)
+		return result, fmt.Errorf("%w: %w", ErrCopy, err)
 	}
 	staged, err := readBundle(stageBundle)
 	if err != nil {
 		return result, fmt.Errorf("appinstall: read staged app identity: %w", err)
 	}
 	if !matchesInstallIdentity(staged, plan.Identity) {
-		return result, fmt.Errorf("appinstall: staged app identity changed")
+		return result, fmt.Errorf("%w: staged app identity changed", ErrBundleConflict)
 	}
 	stageProof, err := hooks.verify(ctx, staged, plan.Identity)
 	if err != nil {
 		return result, fmt.Errorf("appinstall: verify staged app: %w", err)
 	}
 	if !proofEqual(stageProof, sourceProof) {
-		return result, errors.New("appinstall: staged signature or executable differs from source")
+		return result, fmt.Errorf("%w: staged proof differs from source", ErrBundleConflict)
 	}
 
 	oldBundle := filepath.Join(stageRoot, "Previous-"+plan.Identity.Name+".app")
-	rollback := func(cause error) error {
-		rollbackErr := rollbackInstall(plan.TargetPath, oldBundle, targetExists, hooks, cause)
-		if targetExists {
-			if _, statErr := os.Lstat(oldBundle); statErr == nil {
-				preserveStage = true
-			}
+	preserveBackup := func() {
+		if !targetExists {
+			return
 		}
-		return rollbackErr
+		info, err := os.Lstat(oldBundle)
+		preserveStage = !errors.Is(err, os.ErrNotExist)
+		if err == nil && info.IsDir() {
+			result.BackupPath = oldBundle
+		}
+	}
+	restore := func(cause error) (Result, error) {
+		if err := os.Rename(oldBundle, plan.TargetPath); err != nil {
+			preserveBackup()
+			result.Disposition = RestoreFailed
+			return result, fmt.Errorf("%w; restore old app from %s: %v", cause, oldBundle, err)
+		}
+		return result, cause
+	}
+	rollbackInstall := func(cause error) (Result, error) {
+		if err := hooks.remove(plan.TargetPath); err != nil {
+			cause = fmt.Errorf("%w; remove incomplete installation: %v", cause, err)
+		}
+		if targetExists {
+			return restore(cause)
+		}
+		return result, cause
 	}
 	if targetExists {
 		if err := stopExactTarget(ctx, plan, hooks); err != nil {
@@ -148,7 +176,7 @@ func executePlan(ctx context.Context, plan installPlan, hooks installHooks) (Res
 		currentProof, err := hooks.verify(ctx, current, plan.Identity)
 		if err != nil || !proofEqual(currentProof, targetProof) {
 			if err == nil {
-				err = errors.New("signature or executable hash changed")
+				err = ErrBundleConflict
 			}
 			return result, fmt.Errorf("appinstall: installed app changed while replacement was prepared: %w", err)
 		}
@@ -164,15 +192,11 @@ func executePlan(ctx context.Context, plan installPlan, hooks installHooks) (Res
 			return result, fmt.Errorf("appinstall: preserve old app before update: %w", err)
 		}
 		if err := ctx.Err(); err != nil {
-			if restoreErr := os.Rename(oldBundle, plan.TargetPath); restoreErr != nil {
-				preserveStage = true
-				return result, fmt.Errorf("%w; restore old app after cancellation: %v", err, restoreErr)
-			}
-			return result, err
+			return restore(err)
 		}
 	} else {
 		if _, err := os.Lstat(plan.TargetPath); err == nil {
-			return result, fmt.Errorf("%w: install target appeared during staging", errBundleConflict)
+			return result, fmt.Errorf("%w: install target appeared during staging", ErrBundleConflict)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return result, fmt.Errorf("appinstall: recheck empty target path: %w", err)
 		}
@@ -186,86 +210,79 @@ func executePlan(ctx context.Context, plan installPlan, hooks installHooks) (Res
 		}
 	}
 	if err := os.Rename(stageBundle, plan.TargetPath); err != nil {
+		err = fmt.Errorf("appinstall: install staged app: %w", err)
 		if targetExists {
-			if restoreErr := os.Rename(oldBundle, plan.TargetPath); restoreErr != nil {
-				preserveStage = true
-				return result, fmt.Errorf("appinstall: install staged app: %v; restore old app: %w", err, restoreErr)
-			}
+			return restore(err)
 		}
-		return result, fmt.Errorf("appinstall: install staged app: %w", err)
+		return result, err
 	}
 	if err := ctx.Err(); err != nil {
-		return result, rollback(err)
+		return rollbackInstall(err)
 	}
 	installed, err := readBundle(plan.TargetPath)
 	if err == nil {
 		var installedProof bundleProof
 		installedProof, err = hooks.verify(ctx, installed, plan.Identity)
 		if err == nil && !proofEqual(installedProof, sourceProof) {
-			err = errors.New("installed signature or executable differs from source")
+			err = fmt.Errorf("%w: installed proof differs from source", ErrBundleConflict)
 		}
 	}
 	if err != nil {
-		return result, rollback(fmt.Errorf("appinstall: verify installed app: %w", err))
+		return rollbackInstall(fmt.Errorf("appinstall: verify installed app: %w", err))
 	}
-	if err := ctx.Err(); err != nil {
-		return result, rollback(err)
-	}
-	if err := hooks.launch(ctx, plan.TargetPath); err != nil {
-		return result, rollback(fmt.Errorf("appinstall: launch installed app: %w", err))
-	}
-	started, err := hooks.waitRunning(ctx, plan.Identity.BundleID, plan.TargetPath)
-	if err != nil || !started {
-		// The source app has the same bundle ID while this function runs. The
-		// hook only accepts the destination's canonical path.
-		active, activeErr := hooks.running(ctx, plan.Identity.BundleID, plan.TargetPath)
-		if activeErr == nil && active {
-		} else if activeErr != nil {
-			preserveStage = targetExists
-			return result, fmt.Errorf("appinstall: cannot determine whether installed app is running; preserved rollback copy: %w", activeErr)
-		} else {
-			if err == nil {
-				err = errors.New("launch did not produce a running process at the destination")
-			}
-			return result, rollback(fmt.Errorf("appinstall: installed app did not become active: %w", err))
+	result.Disposition, err = launchInstalled(ctx, plan, hooks, sourceProof)
+	if err != nil {
+		if result.Disposition == Continue {
+			return rollbackInstall(err)
 		}
+		preserveBackup()
+		return result, err
 	}
-	if err := hooks.scheduleExit(context.Background(), plan); err != nil {
-		result.Disposition = Relaunch
-		return result, fmt.Errorf("appinstall: installed app is running but disk-image cleanup could not start: %w", err)
-	}
-	if targetExists {
-		// The previous bundle has served as a rollback copy until the new path
-		// was observed running. It contains no user configuration.
-		_ = hooks.remove(oldBundle)
-	}
-	result.Disposition = Relaunch
-	return result, nil
+	return finishInstall(plan, hooks, result)
 }
 
-func launchExisting(ctx context.Context, plan installPlan, hooks installHooks, result Result) (Result, error) {
-	active, err := hooks.running(ctx, plan.Identity.BundleID, plan.TargetPath)
-	if err != nil {
-		return result, fmt.Errorf("appinstall: inspect installed process: %w", err)
+// Only a request that never started is safe to undo. Even a negative process
+// snapshot cannot exclude a late launch once the request has been submitted.
+func launchInstalled(ctx context.Context, plan installPlan, hooks installHooks, expected bundleProof) (Disposition, error) {
+	if err := ctx.Err(); err != nil {
+		return Continue, err
 	}
-	if !active {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		if err := hooks.launch(ctx, plan.TargetPath); err != nil {
-			return result, fmt.Errorf("appinstall: launch installed app: %w", err)
-		}
+	started, err := hooks.launch(ctx, plan.TargetPath)
+	if !started {
+		return Continue, fmt.Errorf("%w: %w", ErrLaunchStart, err)
+	}
+	if err == nil {
+		var active bool
 		active, err = hooks.waitRunning(ctx, plan.Identity.BundleID, plan.TargetPath)
-		if err != nil || !active {
-			if err == nil {
-				err = errors.New("launch did not produce a running process at the destination")
-			}
-			return result, fmt.Errorf("appinstall: installed app did not become active: %w", err)
+		if err == nil && active {
+			return Relaunch, nil
+		}
+		if err == nil {
+			err = errors.New("destination process not observed before timeout")
 		}
 	}
+
+	check, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	target, proofErr := readBundle(plan.TargetPath)
+	if proofErr == nil {
+		var proof bundleProof
+		proof, proofErr = hooks.verify(check, target, plan.Identity)
+		if proofErr == nil && (!matchesInstallIdentity(target, plan.Identity) || !proofEqual(proof, expected)) {
+			proofErr = ErrBundleConflict
+		}
+	}
+	active, queryErr := hooks.running(check, plan.Identity.BundleID, plan.TargetPath)
+	if proofErr == nil && queryErr == nil && active {
+		return RunningAfterError, fmt.Errorf("appinstall: verified target running after launch error: %w", err)
+	}
+	return LaunchUnconfirmed, fmt.Errorf("appinstall: launch unconfirmed: %w", errors.Join(err, proofErr, queryErr))
+}
+
+func finishInstall(plan installPlan, hooks installHooks, result Result) (Result, error) {
 	result.Disposition = Relaunch
 	if err := hooks.scheduleExit(context.Background(), plan); err != nil {
-		return result, fmt.Errorf("appinstall: installed app is running but disk-image cleanup could not start: %w", err)
+		return result, fmt.Errorf("appinstall: %s is running; manually eject %s: %w", plan.TargetPath, plan.Image.MountPoint, err)
 	}
 	return result, nil
 }
@@ -293,21 +310,6 @@ func stopExactTarget(ctx context.Context, plan installPlan, hooks installHooks) 
 		return errNeedsUserToQuit
 	}
 	return nil
-}
-
-func rollbackInstall(target, old string, hadOld bool, hooks installHooks, cause error) error {
-	removeErr := hooks.remove(target)
-	if hadOld {
-		restoreErr := os.Rename(old, target)
-		if removeErr != nil || restoreErr != nil {
-			return fmt.Errorf("%w; rollback remove=%v restore=%v", cause, removeErr, restoreErr)
-		}
-		return cause
-	}
-	if removeErr != nil {
-		return fmt.Errorf("%w; remove incomplete installation: %v", cause, removeErr)
-	}
-	return cause
 }
 
 func validateInstallPlan(plan installPlan) error {

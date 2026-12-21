@@ -22,11 +22,7 @@ const (
 	readOnlyMount   = 0x00000001
 )
 
-var (
-	errBundleConflict  = errors.New("appinstall: another or invalid app occupies the install path")
-	errInstallAccess   = errors.New("appinstall: no writable Applications location is available")
-	errNeedsUserToQuit = errors.New("appinstall: installed MiMac did not quit normally; quit it and retry")
-)
+var errNeedsUserToQuit = errors.New("appinstall: installed MiMac did not quit normally")
 
 type bundleMetadata struct {
 	Path       string
@@ -60,7 +56,7 @@ type installPlan struct {
 
 // MaybeInstall handles first launch from an attached, read-only DMG. It is a
 // cheap no-op for ordinary installed launches and for the isolated Dev app.
-func MaybeInstall(parent context.Context) (Result, error) {
+func MaybeInstall(parent context.Context, onImageDetected func()) (Result, error) {
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -80,6 +76,12 @@ func MaybeInstall(parent context.Context) (Result, error) {
 		return Result{Disposition: Continue}, nil
 	}
 
+	if onImageDetected != nil {
+		onImageDetected()
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	target, exists, err := chooseTarget(source)
 	if err != nil {
 		return Result{Disposition: Continue, SourcePath: source.Path}, err
@@ -281,16 +283,16 @@ func chooseTarget(source bundleMetadata) (string, bool, error) {
 			return "", false, err
 		}
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return "", false, fmt.Errorf("%w: %s", errBundleConflict, location.bundle)
+			return "", false, fmt.Errorf("%w: %s", ErrBundleConflict, location.bundle)
 		}
 		observed, err := readBundle(location.bundle)
 		if err != nil || observed.BundleID != source.BundleID || observed.BundleName != source.BundleName {
-			return "", false, fmt.Errorf("%w: %s", errBundleConflict, location.bundle)
+			return "", false, fmt.Errorf("%w: %s", ErrBundleConflict, location.bundle)
 		}
 		existing = append(existing, candidate{path: location.bundle, exists: true})
 	}
 	if len(existing) > 1 {
-		return "", false, fmt.Errorf("%w: more than one installed copy exists", errBundleConflict)
+		return "", false, ErrMultipleCopies
 	}
 	if len(existing) == 1 {
 		return existing[0].path, true, nil
@@ -299,14 +301,14 @@ func chooseTarget(source bundleMetadata) (string, bool, error) {
 		return locations[0].bundle, false, nil
 	}
 	if !writableDirectory(home) {
-		return "", false, errInstallAccess
+		return "", false, ErrInstallAccess
 	}
 	userDir := locations[1].directory
 	if err := ensureRealDirectory(userDir, 0755); err != nil {
 		return "", false, err
 	}
 	if !writableDirectory(userDir) {
-		return "", false, errInstallAccess
+		return "", false, ErrInstallAccess
 	}
 	return locations[1].bundle, false, nil
 }
