@@ -22,6 +22,8 @@ const compatibilityAudioBackend = audiobackendprefs.CompatibilityBackend
 // audioRouteConfig carries host-verified identity and resources into one
 // voice tool's route adapter. It deliberately contains no device or Core state.
 type audioRouteConfig struct {
+	systemMic  bool
+	preference *compatPreference
 	recognitionConfig
 	Generation      uint64
 	AppPath         string
@@ -34,6 +36,8 @@ type audioRouteConfig struct {
 type audioRouteFactory func(context.Context, audioRouteConfig) (liveAudioRoute, error)
 
 type liveAudioState struct {
+	micRetiring            bool
+	preferences            map[string]*compatPreference
 	epoch                  uint64
 	identity               recognitionIdentity
 	system                 *systemMicRoute
@@ -109,6 +113,10 @@ func (s *shell) refreshLiveAudio() {
 	if tool == nil || s.audioSession != nil && (s.audioSession.system == nil || s.audioSession.toolID != tool.id && s.coordinator.core.Snapshot().HasSession) {
 		return
 	}
+	// A reconnect cannot inspect an idle target while the keyboard owns it.
+	if tool != nil && voiceToolUsesNativeMarkedText(tool) && s.coordinator.core.Snapshot().HasSession {
+		return
+	}
 	if s.activeDevicePlugin().UsesBluetoothAudio && s.liveAudio.bluetoothAuthorized != nil && !s.liveAudio.bluetoothAuthorized() {
 		s.liveAudio.audioFailure = atvv.ErrBluetoothPermission
 		s.scheduleRemotePermissionPoll()
@@ -130,8 +138,10 @@ func (s *shell) refreshLiveAudio() {
 			return
 		}
 		routeFactory, selection := tool.audioRouteFactory, tool.recognitionConfig
+		preference := s.compatPreferenceFor(tool.id)
 		factory = bindAudioRouteFactory(func(ctx context.Context, cfg audioRouteConfig) (liveAudioRoute, error) {
 			cfg.recognitionConfig = selection
+			cfg.preference = preference
 			return routeFactory(ctx, cfg)
 		}, resourcesPath, locator, s.voiceOverlay.interim.publishProvider, s.voiceOverlay.interim.PartialsEnabled)
 		if factory == nil {

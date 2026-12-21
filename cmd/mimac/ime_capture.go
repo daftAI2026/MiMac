@@ -377,8 +377,7 @@ func (s *shell) stageIMECapture(token bridge.SessionToken) (func(), error) {
 		return nil, nil
 	}
 	tool := s.selectedVoiceTool()
-	if s.closing || s.coordinator == nil || !voiceToolUsesNativeMarkedText(tool) || tool.id != s.liveAudio.toolID ||
-		token.Device().Generation() != s.liveAudio.generation {
+	if s.closing || s.coordinator == nil || !voiceToolUsesNativeMarkedText(tool) || !s.pressTargetMatches(token, tool) {
 		return nil, nil
 	}
 	requested := func() bool {
@@ -390,6 +389,11 @@ func (s *shell) stageIMECapture(token bridge.SessionToken) (func(), error) {
 	}
 	keys := s.coordinator.core.Snapshot().Session.Binding.Keys()
 	source, required := requiredInputSourceForSelection(tool)
+	if h := s.audioSession; h != nil {
+		if p, ok := h.planFor(token); ok && p.action.Spec().ActionID != "" && tool.requiredInputSource != nil {
+			source, required = tool.requiredInputSource(p.action.Spec().ActionID)
+		}
+	}
 	pid, err := runningapp.FrontmostPID()
 	if !required || err != nil || pid <= 0 {
 		return nil, nil

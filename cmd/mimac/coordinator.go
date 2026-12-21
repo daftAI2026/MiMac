@@ -19,6 +19,7 @@ import (
 // buttons with no guessed shortcut, key injection or audio preparation.
 type deviceCoordinator struct {
 	core                  *bridge.Core
+	afterStep             func(bridge.Event) error
 	sink                  keySink
 	audio                 audioEffectSink
 	mappings              map[string][]bridge.Key
@@ -106,7 +107,11 @@ func (d *deviceCoordinator) stepWithAudioTrace(
 	}
 	d.steps++
 	d.peakHeld = max(d.peakHeld, len(d.core.Snapshot().PressedButtons))
-	return d.dispatchEffects(effects, event, trace)
+	err = d.dispatchEffects(effects, event, trace)
+	if d.afterStep != nil {
+		err = errors.Join(err, d.afterStep(event))
+	}
+	return err
 }
 
 // accept returns false for events from a retired connection, so stale events
@@ -303,8 +308,24 @@ func (d *deviceCoordinator) voiceInput(press bridge.PressToken) (bridge.Event, b
 		}
 		if m := host.system; m != nil && m.device == press.Device() {
 			b := bridge.NewAudioBinding()
+			if m.compat != nil {
+				if d.sink == nil || d.preflightAction == nil || !m.compat.Ready() {
+					return observed, false, errAudioSessionResourcesNotReady
+				}
+				var err error
+				b, err = voiceAudioBindingForAction(m.action)
+				if err != nil {
+					return observed, false, err
+				}
+				b = b.Isolated()
+			}
 			if !d.core.CanBeginVoiceWithBinding(press, b) || d.beforeSystemMic == nil {
 				return observed, false, nil
+			}
+			if m.compat != nil {
+				if err := d.preflightAction(m.action); err != nil {
+					return observed, false, err
+				}
 			}
 			if err := d.beforeSystemMic(m); err != nil {
 				return observed, false, err

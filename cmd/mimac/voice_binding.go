@@ -38,7 +38,7 @@ func (s *shell) syncVoiceBinding() {
 		return bridge.NewAudioBinding(), true, nil
 	}
 	s.coordinator.resolveVoiceAction = func() (bridge.ActionPlan, error) {
-		if !s.remoteHasReservation() {
+		if !s.remoteHasReservation() || s.voiceButtonID() == "" {
 			return bridge.ActionPlan{}, errors.New("voice key is not reserved")
 		}
 		return s.selectedVoiceAction()
@@ -97,8 +97,12 @@ func (s *shell) voiceDeferralIdentity() (deferredAudioRouteIdentity, bool) {
 // invents F5/Fn, opens a target, or starts an audio source. Core freezes the
 // resulting plan at key-down, so a refresh cannot change the key-up action.
 func (s *shell) selectedVoiceAction() (bridge.ActionPlan, error) {
+	return s.voiceAction(false)
+}
+
+func (s *shell) voiceAction(preferToggle bool) (bridge.ActionPlan, error) {
 	unavailable := errors.New("selected voice tool has no unambiguous dictation action")
-	if s.closing || s.voiceButtonID() == "" {
+	if s.closing {
 		return bridge.ActionPlan{}, unavailable
 	}
 	var plans [2][]bridge.ActionPlan
@@ -114,7 +118,7 @@ func (s *shell) selectedVoiceAction() (bridge.ActionPlan, error) {
 			rank := -1
 			if control.Trigger == bridge.ActionHold && control.Request == bridge.RequestStart && control.ReleaseRequest == bridge.RequestFinish {
 				rank = 0
-			} else if control.Trigger == bridge.ActionTap && control.Request == bridge.RequestToggle {
+			} else if control.Trigger == bridge.ActionTap && control.Request == bridge.RequestToggle && control.ReleaseRequest == bridge.RequestNone {
 				rank = 1
 			}
 			if rank < 0 {
@@ -127,6 +131,9 @@ func (s *shell) selectedVoiceAction() (bridge.ActionPlan, error) {
 				}
 			}
 		}
+	}
+	if preferToggle && len(plans[1]) == 1 {
+		return plans[1][0], nil
 	}
 	for _, group := range plans {
 		if len(group) == 1 {

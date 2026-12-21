@@ -280,7 +280,7 @@ func TestKeyboardMappingAllDirectChoices(t *testing.T) {
 		s.cloudSpeechConfiguredChoices = append(s.cloudSpeechConfiguredChoices, p)
 		want = append(want, labels.sourced)
 	}
-	want = append(want, localASRChoiceLabel(local, local.snapshot.Models[0]), s.selectedVoiceTool().name, s.voiceToolByID(hexStreamToolID).name)
+	want = append(want, localASRChoiceLabel(local, local.snapshot.Models[0]), s.selectedVoiceTool().name, s.voiceToolByID(hexStreamToolID).name, s.voiceToolByID("voice-doubao").name, s.voiceToolByID(wetypeVoiceToolID).name)
 	a := appAppearance(false, 0)
 	view := ui.NewTester(func(c *ui.Context) {
 		c.SetTheme(&a.theme)
@@ -434,7 +434,7 @@ func TestKeyboardOnboardingDoesNotChangeRemoteSelection(t *testing.T) {
 	if !v.HasText(onboardingStepSubheading(onboardingStepVoice)) || v.HasText("已安装模型") || v.HasText(labels.compact) || s.currentVoiceTool != "remote-only" {
 		t.Error("keyboard setup changed the shared selection or exposed plugin-only models")
 	}
-	for _, label := range []string{"Apple 语音识别", "插件设置…", "继续"} {
+	for _, label := range []string{"Apple 语音识别", "豆包输入法", "微信输入法", "插件设置…", "继续"} {
 		if r, ok := v.Find(label); !ok || r.Y+r.H > 660 {
 			t.Errorf("missing or clipped %q", label)
 		}
@@ -495,5 +495,32 @@ func TestKeyboardStaleFinalCannotWriteNewTarget(t *testing.T) {
 	}
 	if ok, err := deliver(token, "current"); !ok || err != nil || calls != 1 || !s.voiceRouteMatches(token) {
 		t.Fatal("current callback rejected")
+	}
+}
+
+func TestKeyboardIMEConflictCandidates(t *testing.T) {
+	a := voicetools.Action{Candidates: []voicetools.Candidate{{Shortcut: "LeftCommand", Raw: "a", Supported: true}, {Shortcut: "Fn", Raw: "b", Supported: true}}}
+	for _, k := range []string{"meta+c", "fn", "left_meta"} {
+		if !shortcutOverlaps(k, a) {
+			t.Error("missed", k)
+		}
+	}
+	if shortcutOverlaps("right_meta", a) {
+		t.Fatal("opposite side")
+	}
+}
+
+func TestKeyboardToggleRecoveryIdleHost(t *testing.T) {
+	s := uncertainToggleShell(t)
+	s.audioSession = &audioSessionHost{system: &systemMicRoute{}}
+	if _, ok := s.captureToggleRecovery(); !ok {
+		t.Fatal("idle keyboard host blocks recovery")
+	}
+}
+
+func TestKeyboardIMESwitchIdleHost(t *testing.T) {
+	s := &shell{audioSession: &audioSessionHost{system: &systemMicRoute{}}}
+	if s.inputSourceTransitionBusy(&voiceTool{id: "voice-doubao", requiredInputSource: func(string) (string, bool) { return "test", true }}) {
+		t.Fatal("idle keyboard host blocks input source")
 	}
 }

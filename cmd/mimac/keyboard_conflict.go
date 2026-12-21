@@ -1,6 +1,6 @@
 // [INPUT] Explicit keyboard intent and saved input method voice actions.
-// [OUTPUT] Read-only shortcut advisory shared by settings and first use.
-// [POS] Independent of tool activation, input source selection and event routing.
+// [OUTPUT] Shared overlap checks for keyboard admission and settings feedback.
+// [POS] Read-only shortcut discovery and trigger comparison.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/keyboard"
+	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -103,19 +104,31 @@ func keyboardConflict(ctx context.Context, locator voicetools.Locator, trigger s
 }
 
 func shortcutOverlaps(trigger string, a voicetools.Action) bool {
-	if saved := a.Saved; saved != nil {
-		return keyboard.Overlaps(trigger, saved.Codes, saved.Flags)
+	if saved := a.Saved; saved != nil && keyboard.Overlaps(trigger, saved.Codes, saved.Flags) {
+		return true
 	}
-	if len(a.Candidates) != 1 {
-		return false
+	for _, c := range a.Candidates {
+		if c.Shortcut != "" && keyboard.NamedOverlap(trigger, c.Shortcut) {
+			return true
+		}
 	}
-	c := a.Candidates[0]
-	return c.Supported && c.Raw != "" && keyboard.NamedOverlap(trigger, c.Shortcut)
+	return false
 }
 
 func (s *shell) keyboardConflictHint(c *ui.Context, a appearance) {
 	k := s.keyboardSettings()
-	if k.Intent != inputIntentOff && k.Trigger == s.conflicts.trigger && s.conflicts.message != "" {
-		ui.Text(c, s.conflicts.message).FillWidth().FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+	message := ""
+	if k.Trigger == s.conflicts.trigger {
+		message = s.conflicts.message
+	}
+	if t := s.selectedVoiceTool(); voiceToolUsesNativeMarkedText(t) {
+		if blocked := s.keyboardIMEBlocked(t); blocked != "" {
+			message = blocked
+		} else if plan, err := s.keyboardIMEAction(); err == nil && k.Gesture != keyboard.Hold && plan.Spec().Trigger == bridge.ActionHold {
+			message = t.name + "当前仅支持按住说话"
+		}
+	}
+	if k.Intent != inputIntentOff && message != "" {
+		ui.Text(c, message).FillWidth().FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 	}
 }

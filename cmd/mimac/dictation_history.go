@@ -194,7 +194,7 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 		s.voiceOverlay.providerToken, s.voiceOverlay.providerCapability = token, tool.liveText
 		s.configureVoiceInterim()
 	}
-	native := voiceToolUsesNativeMarkedText(tool) && tool.id == s.liveAudio.toolID && s.remoteVoiceDeviceMatches(token.Device())
+	native := voiceToolUsesNativeMarkedText(tool) && s.pressTargetMatches(token, tool)
 	captions := s.voiceOverlay.interim.PartialsEnabled()
 	relay := native && watch == nil && s.audioSession != nil
 	direct := voiceToolUsesDirectText(tool)

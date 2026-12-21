@@ -40,7 +40,7 @@ func (s *shell) newLocalCaptionPress(ctx context.Context, token bridge.SessionTo
 	if s.closing || s.preferencesState.loadFailed || !s.voicePresentationActive() || s.voiceOverlay.err != nil ||
 		!prefs.LocalCaptionFallback || !prefs.ShowLiveText ||
 		prefs.VoicePresentation != voicePresentationDotBar || !voiceToolUsesNativeMarkedText(tool) ||
-		tool.id != s.liveAudio.toolID || token.Device().Generation() != s.liveAudio.generation {
+		!s.pressTargetMatches(token, tool) {
 		return nil
 	}
 	path, err := mygo.App.Path(mygo.PathResources)

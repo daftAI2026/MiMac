@@ -430,6 +430,20 @@ func (s *shell) keyboardDeviceStatus() (label string, ready bool, needsPermissio
 			return "需要系统权限", false, true
 		}
 	}
+	if t := s.selectedVoiceTool(); voiceToolUsesNativeMarkedText(t) {
+		if s.toggleRecoveryNeeded() {
+			return "请确认语音工具已结束", false, false
+		}
+		if s.keyboardIMEBlocked(t) != "" {
+			return "语音输入暂停", false, false
+		}
+		if m := s.liveAudio.system; m == nil || m.compat == nil || !m.compat.Ready() {
+			if s.keyboardInput.err != nil {
+				return "语音输入未就绪", false, false
+			}
+			return "正在准备", false, false
+		}
+	}
 	if !s.systemMicReady() {
 		return "请选择可用的语音识别工具", false, false
 	}

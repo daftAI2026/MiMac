@@ -55,8 +55,9 @@ func (p EndPolicy) valid() bool {
 // Binding is immutable outside this package. Keys preserves the caller's
 // order, which is used for key-downs and reversed for key-ups.
 type Binding struct {
-	policy EndPolicy
-	keys   []Key
+	policy   EndPolicy
+	isolated bool
+	keys     []Key
 }
 
 func NewBinding(policy EndPolicy, keys ...Key) (Binding, error) {
@@ -71,12 +72,18 @@ func NewBinding(policy EndPolicy, keys ...Key) (Binding, error) {
 // source without requesting any keyboard output.
 func NewAudioBinding() Binding { return Binding{policy: PolicyAudio} }
 
+// SupportsLock excludes protocols that keep a synthetic key held.
+func (b Binding) SupportsLock() bool { return b.policy == PolicyAudio || b.policy == PolicyToggle }
+
+// Isolated reserves the output sink for an external voice shortcut.
+func (b Binding) Isolated() Binding { b.isolated = true; return b }
+
 func (b Binding) Policy() EndPolicy { return b.policy }
 
 func (b Binding) Keys() []Key { return cloneKeys(b.keys) }
 
 func (b Binding) clone() Binding {
-	return Binding{policy: b.policy, keys: cloneKeys(b.keys)}
+	return Binding{policy: b.policy, isolated: b.isolated, keys: cloneKeys(b.keys)}
 }
 
 func (b Binding) validate() error {
@@ -467,12 +474,13 @@ func pressLess(left, right PressToken) bool {
 }
 
 type sessionState struct {
-	token         SessionToken
-	press         PressToken
-	binding       Binding
-	phase         Phase
-	resourceID    string
-	stopOnRelease bool
+	token           SessionToken
+	press           PressToken
+	binding         Binding
+	phase           Phase
+	resourceID      string
+	stopOnRelease   bool
+	receiverStopped bool
 }
 
 type deferredVoiceState struct {
@@ -577,7 +585,7 @@ func (c *Core) Step(event Event) ([]Effect, error) {
 			return nil, ErrInvalidInput
 		}
 		s := c.state.session
-		if s != nil && s.token == e.token && s.stopOnRelease && s.phase != PhaseDraining && s.binding.policy == PolicyAudio {
+		if s != nil && s.token == e.token && s.stopOnRelease && s.phase != PhaseDraining && s.binding.SupportsLock() && !s.receiverStopped {
 			s.stopOnRelease = false
 			c.pressEnded(s.press, &effects)
 		}
@@ -649,6 +657,7 @@ func (c *Core) Step(event Event) ([]Effect, error) {
 			return nil, fmt.Errorf("%w: invalid receiver session", ErrInvalidInput)
 		}
 		if s := c.state.session; s != nil && s.token == e.token && s.resourceID != "" {
+			s.receiverStopped = true
 			c.releaseKeys(s.binding.keys, leaseOwner{kind: ownerVoice, session: s.token}, &effects)
 		}
 	case sourceFailedEvent:
@@ -901,6 +910,9 @@ func (c *Core) voiceBindingAdmission(binding Binding, requireConfigured bool) (a
 	if c.hasUncertain(binding.keys) {
 		return false, BlockToggleRecoveryRequired
 	}
+	if binding.isolated && len(c.state.leases) != 0 {
+		return false, BlockActionConflictsWithHeldKey
+	}
 	if binding.policy == PolicyToggle && c.anyLeased(binding.keys) {
 		return false, BlockTapConflictsWithHeldKey
 	}
@@ -963,6 +975,10 @@ func (c *Core) ordinaryBegan(press PressToken, keys []Key, effects *[]Effect) {
 	}
 	if c.hasUncertain(keys) {
 		*effects = append(*effects, BlockedEffect{Reason: BlockToggleRecoveryRequired})
+		return
+	}
+	if s := c.state.session; s != nil && s.binding.isolated {
+		*effects = append(*effects, BlockedEffect{Reason: BlockActionConflictsWithHeldKey})
 		return
 	}
 	if s := c.state.session; s != nil && s.binding.policy == PolicyToggle && intersects(keys, s.binding.keys) {
@@ -1239,6 +1255,10 @@ func (c *Core) sourceDrained(token SessionToken, effects *[]Effect) {
 	if s.binding.policy == PolicyAfterDrain {
 		c.releaseKeys(s.binding.keys, leaseOwner{kind: ownerVoice, session: token}, effects)
 	}
+	if s.binding.policy == PolicyToggle && s.receiverStopped {
+		c.cancelSession(effects)
+		return
+	}
 	if s.binding.policy == PolicyToggle {
 		*effects = append(*effects, TargetTapEffect{keys: cloneKeys(s.binding.keys)})
 	}
@@ -1443,10 +1463,11 @@ func intersects(left, right []Key) bool {
 }
 
 type SessionSnapshot struct {
-	Token   SessionToken
-	Press   PressToken
-	Binding Binding
-	Phase   Phase
+	Locked, ReceiverStopped bool
+	Token                   SessionToken
+	Press                   PressToken
+	Binding                 Binding
+	Phase                   Phase
 }
 
 // Snapshot contains copies only. No slice or map aliases mutable core state.
@@ -1523,7 +1544,7 @@ func (c *Core) snapshot(deviceID string, scoped bool) Snapshot {
 	}
 	if current := c.state.session; current != nil {
 		s.Session = SessionSnapshot{
-			Token:   current.token,
+			Token: current.token, Locked: !current.stopOnRelease, ReceiverStopped: current.receiverStopped,
 			Press:   current.press,
 			Binding: current.binding.clone(),
 			Phase:   current.phase,

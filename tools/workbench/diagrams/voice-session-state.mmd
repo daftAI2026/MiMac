@@ -16,7 +16,7 @@ flowchart TD
     withdraw --> idle
     admission -->|其他不满足条件的按压| idle
     preparing -.->|Runtime 首次接纳本 token| observers["绑定本按的编辑器观察器与保存选项"]
-    preparing -->|系统麦首个 PCM 块或原接收端就绪| prepared["SourcePrepared(token, resourceID)"]
+    preparing -->|直连首块 PCM 或原接收端 PID 和 UID 就绪| prepared["SourcePrepared(token, resourceID)"]
     preparing -->|系统麦启动前松键| abortOpen["阻止启动，迟到资源由原令牌关闭"]
     cancel -.-> keyboardReset["键盘取消或识别失败时按原令牌清除手势和计时器"]
     draining -->|允许尾段时准备回调到达| prepared
@@ -28,6 +28,9 @@ flowchart TD
     preparing -->|AfterDrain/Toggle/Audio 提前松开| draining["Draining：停止 source"]
     capturing -->|原按压松开且 stopOnRelease 为真| stop["按匹配令牌请求一次正常停录"]
     capturing -->|仅释放物理槽| locked["保留会话"]
+    locked -->|同令牌接收端停读| stop
+    keepSource -.-> noLock["早停后释放时不能再锁定，切换动作保持未确认"]
+    draining -->|对称切换正常排空| verifyReader["确认仍为原 PID 与设备且仍在读才再次点击"]
     locked -->|所属设备断开| cancel
     stop --> draining
     capturing -->|已就绪接收端输入暂时空闲| handoff["保留当前待送块；在短时确认窗口复核同一 PID/UID"]
@@ -73,7 +76,7 @@ flowchart TD
     localBoundary["Core session 回到 idle 是本地状态结果。\nSource/Sink 关闭成功前仍由 Runtime 持有；\nDrain 不证明已识别文字或目标已提交。"]
     cancel -.-> localBoundary
     finish -.-> localBoundary
-    preparing -->|干净短按或双击，先解除松手停录再清槽| locked
+    preparing -->|仅直连或对称切换，短按或双击后确认锁定| locked
     locked -->|同绑定下次按下，原令牌有效| stop
     locked -->|取消键或监听失步| cancel
     capturing -->|键盘按住期间混键| cancel

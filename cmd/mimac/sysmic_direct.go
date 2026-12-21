@@ -20,11 +20,15 @@ import (
 
 // Catalog callers supply ready models and configured providers only.
 func supportsSystemMic(tool string, provider speechProvider) bool {
-	return tool == appleSpeechToolID || tool == hexStreamToolID || tool == localASRToolID || tool == openAISpeechToolID && slices.Contains(speechProviders[:], provider)
+	return tool == "voice-doubao" || tool == wetypeVoiceToolID || tool == appleSpeechToolID || tool == hexStreamToolID || tool == localASRToolID || tool == openAISpeechToolID && slices.Contains(speechProviders[:], provider)
 }
 
 func (s *shell) systemMicReady() bool {
 	t := s.selectedVoiceTool()
+	if voiceToolUsesNativeMarkedText(t) {
+		_, err := s.keyboardIMEAction()
+		return err == nil
+	}
 	return !s.toolLoadFailed && s.directTextVoiceSelected() && supportsSystemMic(t.id, t.cloud.provider)
 }
 
@@ -70,6 +74,8 @@ func (r *directRecognitionRoute) prepareSink(token bridge.SessionToken) (audiose
 }
 
 type systemMicRoute struct {
+	compat      *liveAudioConnection
+	action      bridge.ActionPlan
 	device      bridge.Device
 	source      string
 	identity    recognitionIdentity
@@ -135,7 +141,7 @@ func (m *systemMicRoute) bind(plan *sessionPlan) {
 	plan.system, plan.owner = m, m.device
 	f := &sysmic.Fence{}
 	plan.identity, plan.toolID, plan.micSource, plan.releaseSource = m.identity, m.identity.tool, m.source, f.Release
-	plan.connection, plan.deliver = nil, m.deliver
+	plan.connection, plan.deliver, plan.action = m.compat, m.deliver, m.action
 	frozen := *m
 	actual := &atomic.Pointer[sysmic.Device]{}
 	plan.micDevice = actual
@@ -145,8 +151,17 @@ func (m *systemMicRoute) bind(plan *sessionPlan) {
 }
 
 func (m systemMicRoute) resources(ctx context.Context, t bridge.SessionToken, f *sysmic.Fence, actual *atomic.Pointer[sysmic.Device]) (audiosession.Resources, error) {
-	res, err := m.destination.prepareSink(t)
-	res.SampleRate, res.ReadyOnPCM = sysmic.Rate, true
+	var res audiosession.Resources
+	var err error
+	if m.compat != nil {
+		res, err = m.compat.Prepare(ctx, t)
+		if err == nil && (res.SampleRate != sysmic.Rate || res.WaitReceiver == nil || res.WatchReceiver == nil || res.RecoverableReceiverStop == nil || res.ReadyOnPCM) {
+			return res, errAudioSessionResourcesNotReady
+		}
+	} else {
+		res, err = m.destination.prepareSink(t)
+		res.SampleRate, res.ReadyOnPCM = sysmic.Rate, true
+	}
 	if err != nil {
 		return res, err
 	}

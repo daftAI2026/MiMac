@@ -43,9 +43,10 @@ const (
 // audiosession.Runtime; only successful closure of both resources permits the
 // owner to prepare another group.
 type preparedAudioOwner struct {
-	mu      sync.Mutex
-	closeMu sync.Mutex // Serializes native Source/Sink Close calls.
-	changes chan struct{}
+	sinkOnly bool // The system microphone is selected and opened per press.
+	mu       sync.Mutex
+	closeMu  sync.Mutex // Serializes native Source/Sink Close calls.
+	changes  chan struct{}
 
 	prepare func(context.Context) (audiosession.Resources, error)
 	state   preparedAudioState
@@ -216,8 +217,12 @@ func (o *preparedAudioOwner) Take(token bridge.SessionToken) (audiosession.Resou
 	o.state = preparedAudioLeased
 	o.signalChangeLocked()
 	o.leaseDone = make(chan struct{})
+	var source audiosession.Source
+	if o.current.Source != nil {
+		source = preparedAudioSource{owner: o, generation: o.generation, inner: o.current.Source}
+	}
 	return audiosession.Resources{
-		Source:        preparedAudioSource{owner: o, generation: o.generation, inner: o.current.Source},
+		Source:        source,
 		Sink:          preparedAudioSink{owner: o, generation: o.generation, inner: o.current.Sink},
 		SampleRate:    o.current.SampleRate,
 		WaitReceiver:  o.current.WaitReceiver,
@@ -308,7 +313,7 @@ func (o *preparedAudioOwner) startPrepareLocked() {
 
 func (o *preparedAudioOwner) runPrepare(ctx context.Context, generation uint64, done chan struct{}) {
 	resources, err := o.prepare(ctx)
-	if err == nil && (resources.Source == nil || resources.Sink == nil || (resources.SampleRate != 8000 && resources.SampleRate != 16000)) {
+	if err == nil && (!o.sinkOnly && resources.Source == nil || resources.Sink == nil || (resources.SampleRate != 8000 && resources.SampleRate != 16000)) {
 		err = errors.New("prepared audio factory returned incomplete resources or an unsupported PCM rate")
 	}
 	if ctx.Err() != nil {

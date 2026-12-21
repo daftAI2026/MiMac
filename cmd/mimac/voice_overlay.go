@@ -279,6 +279,11 @@ func (s *shell) voiceRouteMatches(token bridge.SessionToken) bool {
 			return true
 		}
 	}
+	if h := s.audioSession; h != nil {
+		if p, ok := h.planFor(token); ok && p.system != nil {
+			return s.pressTargetMatches(token, s.selectedVoiceTool())
+		}
+	}
 	if s.liveAudio.toolID == "" {
 		return true
 	}
@@ -287,7 +292,7 @@ func (s *shell) voiceRouteMatches(token bridge.SessionToken) bool {
 
 func (s *shell) syncVoiceMarkedTextWatch(token bridge.SessionToken, tool *voiceTool) {
 	state := &s.voiceOverlay
-	if !voiceToolUsesNativeMarkedText(tool) || tool.id != s.liveAudio.toolID || !s.remoteVoiceDeviceMatches(token.Device()) {
+	if !voiceToolUsesNativeMarkedText(tool) || !s.pressTargetMatches(token, tool) {
 		if state.markedText != nil {
 			s.stopVoiceMarkedTextWatch()
 			state.interim.Publish(token, "", "")

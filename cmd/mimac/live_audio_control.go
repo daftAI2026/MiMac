@@ -34,7 +34,7 @@ func (s *compatControlPreparedSink) Prepare(ctx context.Context) error {
 // that would tear the device down on the next press.
 func (r *compatLiveAudioRoute) checkControlIdle(ctx context.Context) error {
 	err := requireCompatTargetIdle(ctx, r.inspector, r.identity, r.pid)
-	if !errors.Is(err, errCompatRouteTargetBusy) || r.route.sequence.Load() <= 1 {
+	if !errors.Is(err, errCompatRouteTargetBusy) || r.route != nil && r.route.sequence.Load() <= 1 {
 		return err
 	}
 	retired, waitErr := r.waitForCapturedTargetIdle(ctx)

@@ -157,7 +157,7 @@ func (s *shell) ensureVoiceInputSource(tool *voiceTool) error {
 func (s *shell) selectResolvedSource(tool *voiceTool, target string) error {
 	// Selecting a tool still saves Dev preferences, without changing the
 	// system input source used by the daily app.
-	if s.isolatedDevelopment || target == "" {
+	if s.isolatedDevelopment || target == "" || voiceToolUsesNativeMarkedText(tool) && s.keyboardSettings().Intent != inputIntentOff && s.keyboardIMEBlocked(tool) != "" {
 		return nil
 	}
 	return s.ensureInputSource(tool, target, true)
@@ -216,7 +216,7 @@ func (s *shell) inputSourceTransitionBusy(tool *voiceTool) bool {
 			return true
 		}
 	}
-	oldRouteOwned := s.liveAudio.connection != nil || s.audioSession != nil
+	oldRouteOwned := s.liveAudio.connection != nil || s.audioSession != nil && s.audioSession.system == nil
 	return oldRouteOwned && s.liveAudio.toolID != tool.id
 }
 
@@ -729,7 +729,7 @@ func (s *shell) selectVoiceTool(tool *voiceTool) error {
 	defer s.invalidateDeviceView()
 	defer s.refreshRemoteOutput(false)
 	s.toolError = ""
-	if (needsInputSource || deferInputSourceSelection) && s.audioSession != nil && s.liveAudio.toolID != tool.id && !s.inputSourceCleanupFailed() {
+	if (needsInputSource || deferInputSourceSelection) && s.audioSession != nil && (s.audioSession.system == nil || s.audioSession.connection != nil) && s.liveAudio.toolID != tool.id && !s.inputSourceCleanupFailed() {
 		// Complete the switch only after this exact owner exits.
 		s.pendingInputSource = &pendingVoiceToolSelection{tool: tool, sequence: tool.sequence, retiringHost: s.audioSession}
 		return nil

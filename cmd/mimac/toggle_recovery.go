@@ -26,7 +26,7 @@ func (s *shell) toggleRecoveryReady() bool {
 	if !s.toggleRecoveryNeeded() || s.closing || s.remoteEnabled() || s.remoteBusy() ||
 		s.powerPaused() || s.powerState.stopping || s.audioQuitPending ||
 		s.report.AudioCleanupFailed || s.remoteState.err != nil || s.liveAudio.retiring ||
-		s.audioSession != nil || s.liveAudio.connection != nil {
+		s.audioSession != nil && (s.audioSession.system == nil || s.audioSession.runtime != nil && s.audioSession.runtime.OwnedByOther(bridge.Device{})) || s.liveAudio.connection != nil {
 		return false
 	}
 	d := s.coordinator

@@ -28,6 +28,7 @@ type keyboardInput struct {
 	press       bridge.PressToken
 	token       bridge.SessionToken
 	selection   recognitionIdentity
+	action      bridge.ActionPlan
 	err         error
 }
 
@@ -83,10 +84,11 @@ func (s *shell) connectKeyboard(config keyboardSettings,
 	s.keyboardInput = keyboardInput{source: config.Source, listener: listener, device: device, gesture: keyboard.Gesture{Mode: config.Gesture}}
 	stop := func() error {
 		closeErr := listener.Close()
-		s.keyboardInput.token = bridge.SessionToken{}
-		s.keyboardInput.stopTimer()
-		s.keyboardInput.gesture.Clear()
-		return errors.Join(closeErr, s.coordinator.step(bridge.DeviceDisconnected(device)))
+		s.keyboardInput.listener = nil
+		err := s.coordinator.step(bridge.DeviceDisconnected(device))
+		s.keyboardInput.clearPress()
+		s.syncKeyboardIME()
+		return errors.Join(closeErr, err)
 	}
 	if err := s.coordinator.step(bridge.DeviceConnected(device)); err != nil {
 		return stop, err
@@ -143,6 +145,7 @@ func (s *shell) reconcileKeyboard(input, output, mic permissionGuideAccess) {
 		}
 	} else if !s.plugins.Active(keyboard.ProfileID) {
 		s.keyboardInput.err = s.plugins.Enable(keyboard.ProfileID)
+		s.syncKeyboardGate()
 	}
 }
 
@@ -163,9 +166,9 @@ func (s *shell) cancelKeyboardPress(token bridge.SessionToken) error {
 	if err := s.coordinator.step(bridge.PressCancelled(k.press)); err != nil {
 		return err
 	}
-	k.stopTimer()
-	k.gesture.Clear()
-	k.press, k.token = bridge.PressToken{}, bridge.SessionToken{}
+	if k.token == token {
+		k.clearPress()
+	}
 	return nil
 }
 
@@ -184,8 +187,23 @@ func (s *shell) handleKeyboard(e keyboard.Event) error {
 	if e.Kind != keyboard.Down {
 		k.stopTimer()
 	}
+	if e.Kind == keyboard.Down && k.token.ID() == 0 && voiceToolUsesNativeMarkedText(s.selectedVoiceTool()) {
+		plan, err := s.keyboardIMEAction()
+		if err != nil {
+			k.clearPress()
+			return err
+		}
+		k.action = plan
+		k.gesture.Mode = s.keyboardSettings().Gesture
+		if plan.Spec().Trigger == bridge.ActionHold {
+			k.gesture.Mode = keyboard.Hold
+		}
+	}
+	if e.Kind == keyboard.Down && k.token.ID() == 0 && !voiceToolUsesNativeMarkedText(s.selectedVoiceTool()) && s.keyboardSettings().Intent != inputIntentOff {
+		k.gesture.Mode = s.keyboardSettings().Gesture
+	}
 	decision := k.gesture.Step(e)
-	if e.Kind == keyboard.Down && decision != keyboard.Stop {
+	if e.Kind == keyboard.Down && decision != keyboard.Stop && k.token.ID() == 0 {
 		if tool := s.selectedVoiceTool(); tool != nil {
 			k.selection = recognitionFor(tool, 0)
 		} else {
@@ -212,14 +230,14 @@ func (s *shell) handleKeyboard(e keyboard.Event) error {
 		}
 	case keyboard.Start, keyboard.StartLocked:
 		if err := s.beginKeyboardVoice(); err != nil {
-			k.gesture.Clear()
+			k.clearPress()
 			return err
 		}
 		if decision == keyboard.StartLocked {
-			return s.coordinator.step(bridge.LockVoice(k.token))
+			return s.lockKeyboardVoice()
 		}
 	case keyboard.Lock:
-		return s.coordinator.step(bridge.LockVoice(k.token))
+		return s.lockKeyboardVoice()
 	case keyboard.Stop:
 		return s.coordinator.step(bridge.StopLockedVoice(k.token))
 	case keyboard.Finish:
@@ -245,7 +263,13 @@ func (s *shell) keyboardPaused() bool {
 			return true
 		}
 	}
-	return s.liveAudio.retiring || !s.systemMicReady() || s.remoteCleanupBlocksKeyboard()
+	if voiceToolUsesNativeMarkedText(s.selectedVoiceTool()) {
+		m := s.liveAudio.system
+		if m == nil || m.device != s.keyboardInput.device || m.compat == nil || m.identity.changed(s.selectedVoiceTool()) || !m.compat.Ready() || s.toggleRecoveryNeeded() || s.coordinator == nil || s.coordinator.sink == nil {
+			return true
+		}
+	}
+	return s.liveAudio.micRetiring || s.liveAudio.retiring || !s.systemMicReady() || s.remoteCleanupBlocksKeyboard()
 }
 
 func (s *shell) remoteCleanupBlocksKeyboard() bool {
@@ -255,6 +279,7 @@ func (s *shell) remoteCleanupBlocksKeyboard() bool {
 
 func (s *shell) syncKeyboardGate() {
 	if l := s.keyboardInput.listener; l != nil {
+		s.syncKeyboardIME()
 		l.SetPaused(s.keyboardPaused())
 	}
 }
@@ -270,6 +295,19 @@ func (s *shell) beginKeyboardVoice() error {
 		return errAudioSessionResourcesNotReady
 	}
 	m := s.liveAudio.system
+	if s.liveAudio.micRetiring {
+		return errAudioSessionResourcesNotReady
+	}
+	if voiceToolUsesNativeMarkedText(s.selectedVoiceTool()) {
+		if m == nil || m.compat == nil || m.device != k.device || m.identity.changed(s.selectedVoiceTool()) || s.validateKeyboardAction(k.action) != nil {
+			return errAudioSessionResourcesNotReady
+		}
+		if err := m.compat.checkKeyboardEndpoint(); err != nil {
+			s.liveAudio.componentStatus = audioComponentMissing
+			return err
+		}
+		m.action = k.action
+	}
 	if m == nil || m.device != k.device || m.source != k.source || m.identity.changed(s.selectedVoiceTool()) {
 		resources, err := mygo.App.Path(mygo.PathResources)
 		if err != nil {

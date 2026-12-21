@@ -110,6 +110,8 @@ flowchart LR
     glass -.-> future
     bindings --> keyboard["唯一键盘通道，默认关闭<br/>按逻辑键名拦截触发键，录入时放行"]
     keyboard -->|已确认的语音手势| core
+    keyboard -->|独立预备接收端| routeOwner
+    routeOwner --> sharedPref["同一外部输入法共用一份偏好租约，最后一方核实归属后恢复"]
     keyboard -.-> inventory["按需读取型号与可信电量，仅供展示"]
     directPlan --> pressSource["按句冻结来源与引擎，历史绑定原令牌"]
     pressSource -.->|按原令牌与设备身份更新字幕| interim

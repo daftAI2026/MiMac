@@ -702,6 +702,18 @@ func NamedOverlap(trigger, shortcut string) bool {
 	var flags uint64
 	for _, part := range strings.Split(shortcut, "+") {
 		switch part {
+		case "LeftOption":
+			codes = append(codes, 58)
+		case "LeftCommand":
+			codes = append(codes, 55)
+		case "LeftShift":
+			codes = append(codes, 56)
+		case "RightShift":
+			codes = append(codes, 60)
+		case "LeftControl":
+			codes = append(codes, 59)
+		case "RightControl":
+			codes = append(codes, 62)
 		case "RightOption":
 			codes = append(codes, 61)
 		case "RightCommand":

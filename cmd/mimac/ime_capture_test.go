@@ -692,11 +692,12 @@ func (*captureTargetWithOriginalCommit) CanObserveOriginalCommit() bool  { retur
 
 func TestIMECaptureKeepsInputMethodCommitAlreadyInOriginalField(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		late, stopped bool
+		name                          string
+		late, stopped, keyboardToggle bool
 	}{
 		{name: "before automatic fallback"},
 		{name: "receiver stopped with a confirmed original", stopped: true},
+		{name: "keyboard toggle stopped without a finish tap", stopped: true, keyboardToggle: true},
 		{name: "while automatic fallback runs", late: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -709,7 +710,13 @@ func TestIMECaptureKeepsInputMethodCommitAlreadyInOriginalField(t *testing.T) {
 			p := &historyPress{token: token, id: "capture", text: true, capture: r, relay: r}
 			p.released.Store(true)
 			r.released = p.released.Load
-			r.finishState = imeFinishSubmitted
+			if tc.keyboardToggle {
+				p.source.system = &systemMicRoute{}
+				p.source.connection = &liveAudioConnection{}
+				r.interrupted = true
+			} else {
+				r.finishState = imeFinishSubmitted
+			}
 			r.sink.Arm()
 			s := &shell{relayPress: p}
 			s.preferencesState.value.KeepDictationText = true
@@ -737,7 +744,7 @@ func TestIMECaptureKeepsInputMethodCommitAlreadyInOriginalField(t *testing.T) {
 			select {
 			case apply := <-posts:
 				apply()
-			case <-time.After(time.Second):
+			case <-time.After(dictationCommitWindow + time.Second):
 				t.Fatal("original edit was not settled")
 			}
 			if transcriptions != wantTranscriptions || len(target.writes) != 0 || s.uninsertedDictation != "" ||

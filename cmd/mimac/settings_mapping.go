@@ -167,7 +167,7 @@ func (s *shell) mappingVoiceChoices(active []*voiceTool) []mappingVoiceChoice {
 
 func (s *shell) mappingVoiceSelection(c *ui.Context, a appearance, choices []mappingVoiceChoice, width, height float32) {
 	label := s.voiceSelectionLabel()
-	if s.mappingProfile().ID == keyboard.ProfileID && !s.systemMicReady() {
+	if s.mappingProfile().ID == keyboard.ProfileID && !s.systemMicReady() && !voiceToolUsesNativeMarkedText(s.selectedVoiceTool()) {
 		label = "选择语音工具"
 	}
 	if len(choices) == 0 {

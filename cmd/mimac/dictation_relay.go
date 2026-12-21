@@ -143,7 +143,7 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		return
 	}
 	receiverStopped := errors.Is(c.Err, errCompatReceiverStopped)
-	if p.capture != nil {
+	if p.capture != nil || p.source.system != nil && p.source.connection != nil {
 		// Reuse the source runtime's receiver-loss classification. It may
 		// finish a healthy recording even when the target switched input UID.
 		receiverStopped = retainSourceAfterReceiverLoss(c.Err)
@@ -194,8 +194,17 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 		}
 		var final dictationFinal
 		var err error
+		// A confirmed original commit wins even after a keyboard receiver loss.
+		keyboardIME := p.source.system != nil && p.source.connection != nil && p.capture == nil
+		var evidence textoutput.DictationEditorEvidence
+		if p.capture == nil && eligible && (!receiverStopped || keyboardIME) {
+			evidence = p.relay.Evidence()
+		}
+		if keyboardIME && evidence == textoutput.DictationEditorCommitted {
+			receiverStopped = false
+		}
 		if original == "" && (receiverStopped || (eligible && p.capture != nil && p.capture.needsRecovery()) ||
-			(p.capture == nil && eligible && p.relay.Evidence() == textoutput.DictationEditorNoCommit)) {
+			(p.capture == nil && eligible && evidence == textoutput.DictationEditorNoCommit)) {
 			middle.Receive(dictation.Event{Token: p.token, Kind: dictation.EventStopped})
 		}
 		attempted := original == "" && fallbackContext != nil && fallbackContext.Err() == nil && capture.Complete && middle.NeedsRecovery()
@@ -243,7 +252,8 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 				if attempted {
 					traceAudioSession(p.token.Device().Generation(), 0, p.token.ID(), "dictation_relay_transcription", err)
 				}
-				outcome := s.completeAudioRelay(p, final, eligible, receiverStopped)
+				allow := eligible && !(keyboardIME && evidence == textoutput.DictationEditorUnobserved && final.text != "")
+				outcome := s.completeAudioRelay(p, final, allow, receiverStopped)
 				if s.desktopAllowed(p) && receiverStopped && outcome == relayEmpty && err != nil {
 					s.offerInterruptedDictationRetry(p, err)
 				}
@@ -283,9 +293,13 @@ func observeIMECaptureOriginal(p *historyPress, timer <-chan time.Time, deadline
 
 func readIMECaptureOriginal(p *historyPress) string {
 	r := p.capture
+	// Receiver loss deliberately suppresses the second toggle tap. The
+	// original editor may still prove a native commit after the source EOF.
+	interruptedKeyboard := p.source.system != nil && p.source.connection != nil &&
+		r.interrupted && r.sourceEOF && p.released.Load() && r.finishState == imeFinishPending
 	observer, ok := r.target.(imeOriginalCommitObserver)
 	if !ok || !p.awaitingCommit.Load() || (p.observed != nil && p.observed.Err() != nil) ||
-		(r.current != nil && !r.current()) || r.finishState != imeFinishSubmitted || !r.valid() {
+		(r.current != nil && !r.current()) || (!interruptedKeyboard && r.finishState != imeFinishSubmitted) || !r.valid() {
 		return ""
 	}
 	return observer.ObserveOriginalCommit()
@@ -374,7 +388,7 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 	if !current || !s.desktopAllowed(p) {
 		return relaySuperseded
 	}
-	if p.capture == nil || result.Delivered {
+	if (p.capture == nil && allowDelivery) || result.Delivered {
 		s.keepFinalOnClipboard(p, final.text)
 	}
 	if result.Delivery == textoutput.DeliverySentUnverified || result.Delivery == textoutput.DeliveryClipboardRestoreFailed {

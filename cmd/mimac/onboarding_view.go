@@ -400,9 +400,6 @@ func (s *shell) onboardingVoiceStep(c *ui.Context, a appearance) {
 			for _, tool := range s.tools {
 				// Service-only tools are enabled in Plugins. The setup scan
 				// can offer an inactive tool only when it can locate or prepare it.
-				if s.onboarding.deviceChoice == onboardingDeviceKeyboard && !voiceToolUsesDirectText(tool) {
-					continue
-				}
 				if onboardingVoiceToolVisible(tool) && tool.releaseReady && (tool.kind != voiceRecognition || tool.active || tool.locateApplication != nil || tool.prepareAssets != nil) {
 					s.onboardingVoiceToolRow(c, a, tool)
 				}

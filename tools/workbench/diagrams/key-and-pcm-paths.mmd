@@ -15,7 +15,7 @@ flowchart LR
     connection -.-> readiness["既有 route Changes / 会话 Completion 唤醒协调器"]
     readiness --> promote{"同一设备代次、工具路径和动作仍有效？\n旧会话已排空且路由资源已就绪？"}
     deferred --> promote
-    promote -->|是：按原 token 晋升一次| prepare
+    promote -->|是：按原 token 晋升一次| plan
     promote -->|仍按住且尚未就绪| deferred
     deferred -->|松手、取消、设备代次或目标变化| discard["撤销 Core 候选；仅丢弃尚未交给 Runtime 的源"]
     discard --> source
@@ -28,10 +28,12 @@ flowchart LR
     sinkPrepare --> controlService["可选 prepareControl：豆包等原生启动完成
 一次 UUID 配置应答，不开麦、不发键"]
     controlService --> readyResources["现有 preparedOwner 发布 Ready；失败保留部分资源待清理"]
-    readyResources --> prepare["用户动作后 Core 发出 PrepareSource"]
-    prepare --> plan["按 SessionToken 发布本次按压、路由、绑定、工具与交付函数"]
-    plan --> runtime["audio-session Runtime\n拥有本会话的 Source 和 Sink"]
-    core -->|已确认的系统麦输入| prepare
+    readyResources --> plan["按令牌冻结按压、路由、动作、工具与交付函数"]
+    plan -->|外部输入法| stageIME["复核动作和冲突，开接收槽并发送目标快捷键"]
+    stageIME --> prepare["执行 PrepareSource"]
+    plan -->|直连| prepare
+    prepare --> runtime["audio-session Runtime\n拥有本会话的 Source 和 Sink"]
+    core -->|已确认的系统麦输入| plan
     runtime -->|系统麦计划| mic["工作线程逐句枚举，选择实际输入并复核释放栅栏<br/>自动优先内置、其次有线，最后回落蓝牙"]
     mic -->|purego Create / Start / Check / Stop / Dispose| nativeMic["libMiMacSysMic.dylib：纯 C AudioQueue ABI"]
     nativeMic -->|PCM 或错误；整数 token 回调| mic
@@ -91,7 +93,7 @@ flowchart LR
     operation -->|是| material["呈现当前会话材质"]
     operation -->|否| failure["记录显示故障；音频会话继续"]
 
-    prepare -.->|已开启仅显示 MiMac 提示| vendor["所选输入法录音条：发快捷键前开始观察，确认录音窗后由该会话持有，退出时恢复"]
+    plan -.->|已开启仅显示 MiMac 提示| vendor["所选输入法录音条：发快捷键前开始观察，确认录音窗后由该会话持有，退出时恢复"]
     projection -.-> vendor
     renderer -.-> siri["后续：完整 Siri 前景、思考状态与业务语义"]
 

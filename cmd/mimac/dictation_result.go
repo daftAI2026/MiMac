@@ -79,8 +79,11 @@ func (s *shell) pressSourceCurrent(p *historyPress) bool {
 		return false
 	}
 	if m := src.system; m != nil {
+		// A released IME may settle after Core has retired the physical slot.
+		// Only the original, still-current observer retains that desktop grant.
+		settling := m.compat != nil && src.connection == m.compat && s.desktopPress == p && s.relayPress == p && p.awaitingCommit.Load() && s.keyboardInput.token.ID() == 0
 		return h.system == m && s.liveAudio.system == m && m.device == d && m.identity == src.identity &&
-			(d.ID() != keyboard.ProfileID || s.keyboardInput.device == d && s.keyboardInput.token == p.token)
+			(d.ID() != keyboard.ProfileID || s.keyboardInput.device == d && (s.keyboardInput.token == p.token || settling))
 	}
 	return !s.liveAudio.retiring && h.owner == src.owner && s.remoteVoiceDeviceMatches(d) &&
 		h.connection == src.connection && s.liveAudio.connection == src.connection &&

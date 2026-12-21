@@ -283,6 +283,16 @@ func (s *shell) mappingDeviceFooter(c *ui.Context, a appearance, isKeyboard bool
 			ui.Text(c, s.mappingError).FontSize(a.fonts.caption).Role(ui.RoleStatus)
 		}
 		s.mappingStatusRow(c, a, label, tone, ready, s.window, footer, readyIndicatorFooterState{permission: permission, action: action})
+		if s.toggleRecoveryNeeded() && appButton(c, a, toggleRecoveryLabel, !s.toggleRecoveryReady()).Clicked() {
+			s.requestToggleRecovery()
+		}
+		if m := s.liveAudio.system; m != nil && m.compat != nil && m.compat.Err() != nil && !s.liveAudio.micRetiring && !s.report.AudioCleanupFailed && !s.coordinator.core.Snapshot().HasSession && appButton(c, a, "重新连接输入法", false).Clicked() {
+			s.retireKeyboardIME(m)
+		}
+		if voiceToolUsesNativeMarkedText(s.selectedVoiceTool()) && s.liveAudio.componentStatus != audioComponentAvailable && appButton(c, a, "重新检查声音组件", false).Clicked() {
+			s.refreshAudioComponent()
+			s.invalidateDeviceView()
+		}
 		if permission && appButton(c, a, "打开设置", false).Label("打开权限设置").Clicked() {
 			s.openWorkspacePermissions()
 		}

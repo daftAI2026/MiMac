@@ -3,6 +3,7 @@
 package keyboard
 
 import (
+	"os"
 	"testing"
 	"time"
 )
@@ -172,4 +173,23 @@ func TestKeyboardPressedMaskTracksOnlyTriggerMembers(t *testing.T) {
 		t.Fatal("stale after reset")
 	}
 	assertKinds(t, d.queue, Down, Up, Typing)
+}
+
+func TestKeyboardSyntheticMarkerOrOwnPIDPassThrough(t *testing.T) {
+	for _, field := range []uint32{eventSourceUserData, 41} {
+		d := darwinListener{api: &listenerAPI{eventInteger: func(_ uintptr, key uint32) int64 {
+			if field != key {
+				return 0
+			}
+			if key == 41 {
+				return int64(os.Getpid())
+			}
+			return eventMarker
+		}}}
+		for _, kind := range []uint32{cgEventKeyDown, cgEventFlagsChanged, cgEventKeyUp} {
+			if d.nativeCallback(kind, 123) != 123 {
+				t.Fatal("recursive event", field, kind)
+			}
+		}
+	}
 }

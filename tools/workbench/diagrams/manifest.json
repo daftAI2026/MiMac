@@ -136,7 +136,9 @@
       "cmd/sysmic-calibrate/main.go",
       "cmd/mimac/keyboard_conflict.go",
       "cmd/mimac/apple_audio.go",
-      "cmd/mimac/apple_voice_tool.go"
+      "cmd/mimac/apple_voice_tool.go",
+      "cmd/mimac/keyboard_ime.go",
+      "cmd/mimac/keyboard_ime_test.go"
     ]
   },
   {
@@ -386,7 +388,9 @@
       "cmd/mimac/openai_speech.go",
       "cmd/mimac/direct_recognition_route.go",
       "cmd/mimac/voice_overlay_test.go",
-      "cmd/mimac/dictation_result_test.go"
+      "cmd/mimac/dictation_result_test.go",
+      "cmd/mimac/keyboard_ime.go",
+      "cmd/mimac/keyboard_ime_test.go"
     ]
   },
   {
@@ -445,7 +449,9 @@
       "internal/adapters/sysmic/capture.go",
       "cmd/mimac/sysmic_direct_test.go",
       "cmd/mimac/hex_recognition.go",
-      "cmd/mimac/sysmic_hex_test.go"
+      "cmd/mimac/sysmic_hex_test.go",
+      "cmd/mimac/keyboard_ime.go",
+      "cmd/mimac/keyboard_ime_test.go"
     ]
   },
   {
@@ -489,7 +495,9 @@
       "internal/adapters/sysmic/native/MiMacSysMic.h",
       "internal/adapters/sysmic/native_darwin.go",
       "internal/adapters/sysmic/native/MiMacSysMic.m",
-      "cmd/sysmic-calibrate/main.go"
+      "cmd/sysmic-calibrate/main.go",
+      "cmd/mimac/keyboard_ime.go",
+      "cmd/mimac/keyboard_ime_test.go"
     ]
   },
   {
@@ -824,7 +832,10 @@
       "internal/adapters/sysmic/capture.go",
       "cmd/mimac/sysmic_direct_test.go",
       "cmd/mimac/hex_recognition.go",
-      "cmd/mimac/sysmic_hex_test.go"
+      "cmd/mimac/sysmic_hex_test.go",
+      "cmd/mimac/keyboard_ime.go",
+      "cmd/mimac/keyboard_ime_test.go",
+      "cmd/mimac/live_audio_route.go"
     ]
   },
   {

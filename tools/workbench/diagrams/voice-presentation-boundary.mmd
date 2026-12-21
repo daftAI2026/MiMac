@@ -7,7 +7,8 @@ flowchart TD
     active -->|是| phase["Host 纯投影：正在准备语音 / 正在收音 / 正在结束语音"]
 
     runtime["audio-session Runtime：现有 PCM worker"] --> source["当前会话 Source 输入块"]
-    source -->|系统麦首个有效块| firstPCM["同令牌推进收音态，识别握手独立完成"]
+    source -->|外部输入法| imeIdentity["按本句目标与接收端读入状态呈现，原框提交只记历史"]
+    source -->|直连系统麦首个有效块| firstPCM["同令牌推进收音态，识别握手独立完成"]
     firstPCM --> core
     source --> meter["当前 token latest RMS / peak / ObservedAt；不留样本"]
     source --> observer["可选 PCMObserver：同一 worker 只读观测"]

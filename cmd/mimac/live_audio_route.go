@@ -1,6 +1,7 @@
 // [INPUT] Prepared source and receiver routes with a session token.
 // [OUTPUT] A live audio route and scoped release of its selection lease.
-// [POS] Host audio routing and microphone lease ownership. Update CLAUDE.md.
+// [POS] Shared compatibility receiver and per-tool microphone preference ownership.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -76,6 +77,8 @@ type compatATVVOwner interface {
 }
 
 type compatAudioRouteDependencies struct {
+	systemMic        bool
+	preference       *compatPreference
 	newInspector     func() (compatAudioInspector, error)
 	readSelection    func(context.Context, voicetools.Locator) (compatAudioSelection, error)
 	requestSelection func(context.Context, voicetools.Locator, *string) error
@@ -153,28 +156,6 @@ func doubaoAudioRouteTarget() compatAudioRouteTarget {
 	}
 }
 
-// openLiveXiaomiRoute is restricted to the Doubao input method contract and
-// the single MiMac HAL UID. The request API is a one-way
-// distributed notification with no ACK; success below means only that the
-// local post completed. Source and sink are prepared ahead of the session;
-// receiver readiness is independently checked against the captured PID and
-// exact UID before any PCM is delivered to the sink.
-func openLiveXiaomiRoute(
-	ctx context.Context,
-	generation uint64,
-	libraryPath string,
-	targetBundleID string,
-	targetAppPath string,
-	targetExecutablePath string,
-	recovery *doubaoEditorRecovery,
-	locator voicetools.Locator,
-) (liveAudioRoute, error) {
-	deps := withCompatApplicationInspector(defaultDoubaoAudioRouteDependencies(), targetBundleID,
-		targetAppPath, targetExecutablePath)
-	deps.editorRecovery = recovery
-	return openLiveXiaomiRouteWithDependencies(ctx, generation, libraryPath, targetBundleID, targetExecutablePath, locator, deps)
-}
-
 func openLiveXiaomiRouteWithDependencies(
 	ctx context.Context,
 	generation uint64,
@@ -187,12 +168,12 @@ func openLiveXiaomiRouteWithDependencies(
 	if targetBundleID != compatDoubaoBundleID {
 		return nil, errCompatRouteTarget
 	}
-	return openLiveXiaomiRouteForTargetWithDependencies(
+	return openCompatRoute(
 		ctx, generation, libraryPath, doubaoAudioRouteTarget(), targetExecutablePath, locator, deps,
 	)
 }
 
-func openLiveXiaomiRouteForTargetWithDependencies(
+func openCompatRoute(
 	ctx context.Context,
 	generation uint64,
 	libraryPath string,
@@ -213,11 +194,11 @@ func openLiveXiaomiRouteForTargetWithDependencies(
 	if err := validateCompatAudioRouteTarget(target, targetExecutablePath, locator); err != nil {
 		return nil, err
 	}
-	if !filepath.IsAbs(libraryPath) || strings.ContainsRune(libraryPath, '\x00') {
+	if !deps.systemMic && (!filepath.IsAbs(libraryPath) || strings.ContainsRune(libraryPath, '\x00')) {
 		return nil, errors.New("mimac-compat route: absolute ATVV library path is required")
 	}
 	if deps.newInspector == nil || deps.readSelection == nil || deps.requestSelection == nil ||
-		deps.captureIdentity == nil || deps.openDeviceOwner == nil || deps.openSink == nil {
+		deps.captureIdentity == nil || !deps.systemMic && deps.openDeviceOwner == nil || deps.openSink == nil {
 		return nil, errors.New("mimac-compat route: native dependencies are incomplete")
 	}
 	if (deps.prepareSelection == nil) != (deps.verifySelection == nil) {
@@ -265,9 +246,24 @@ func openLiveXiaomiRouteForTargetWithDependencies(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	saved, err := deps.readSelection(ctx, locator)
-	if err != nil {
-		return nil, fmt.Errorf("mimac-compat route: snapshot %s microphone selection: %w", target.name, err)
+	// Serialize the first snapshot and preset with last-owner restoration.
+	pref := deps.preference
+	if pref == nil {
+		pref = &compatPreference{}
+	}
+	pref.mu.Lock()
+	defer pref.mu.Unlock()
+	var saved compatAudioSelection
+	if pref.users == 0 {
+		saved, err = deps.readSelection(ctx, locator)
+		if err != nil {
+			return nil, fmt.Errorf("mimac-compat route: snapshot %s microphone selection: %w", target.name, err)
+		}
+	} else {
+		if pref.pid != process.PID || pref.path != targetExecutablePath || pref.identity.Check() != nil || pref.failed {
+			return nil, errCompatRouteTargetMissing
+		}
+		saved.preferredUID = pref.saved
 	}
 	if err := identity.Check(); err != nil {
 		return nil, fmt.Errorf("mimac-compat route: target changed while snapshotting selection: %w", err)
@@ -296,68 +292,62 @@ func openLiveXiaomiRouteForTargetWithDependencies(
 		lease.editorRetirementReceipt = &editorRetirementReceipt{}
 	}
 
+	config := audiooutput.Config{DeviceUID: compatAudioDeviceUID, SampleRate: compatAudioSampleRate}
 	var owner compatATVVOwner
-	newSource := func(sourceCtx context.Context, key atvv.StreamKey) (audiosession.Source, error) {
-		if owner == nil {
-			return nil, errCompatRouteOwnerNil
+	if deps.systemMic {
+		lease.sinks, err = newPreparedAudioOwner(func(ctx context.Context) (audiosession.Resources, error) {
+			receiver, err := lease.openReceiver(config, deps)
+			res := audiosession.Resources{SampleRate: config.SampleRate}
+			if receiver == nil {
+				return res, errors.Join(err, errXiaomiAudioSinkNil)
+			}
+			res.Sink = receiver
+			if err != nil {
+				return res, err
+			}
+			res.WaitReceiver, res.WatchReceiver = receiver.WaitReceiver, receiver.WatchReceiver
+			return res, receiver.Prepare(ctx)
+		})
+		if err != nil {
+			return nil, err
 		}
-		return owner.newSource(sourceCtx, key)
-	}
-	closeDevice := func() error {
-		if owner == nil {
-			return nil
+		lease.sinks.sinkOnly = true
+	} else {
+		newSource := func(sourceCtx context.Context, key atvv.StreamKey) (audiosession.Source, error) {
+			if owner == nil {
+				return nil, errCompatRouteOwnerNil
+			}
+			return owner.newSource(sourceCtx, key)
 		}
-		return owner.close()
+		closeDevice := func() error {
+			if owner == nil {
+				return nil
+			}
+			return owner.close()
+		}
+
+		inner, err := newXiaomiAudioRouteWithFactories(generation, newSource, closeDevice, config, func(cfg audiooutput.Config) (xiaomiPreparedSink, error) {
+			receiver, err := lease.openReceiver(cfg, deps)
+			if receiver == nil {
+				return nil, err
+			}
+			return receiver, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		lease.route = inner
 	}
-	inner, err := newXiaomiAudioRouteWithFactories(
-		generation,
-		newSource,
-		closeDevice,
-		audiooutput.Config{DeviceUID: compatAudioDeviceUID, SampleRate: compatAudioSampleRate},
-		func(config audiooutput.Config) (xiaomiPreparedSink, error) {
-			sink, openErr := deps.openSink(config)
-			if sink == nil {
-				return nil, openErr
-			}
-			if deps.prepareControl != nil {
-				sink = &compatControlPreparedSink{
-					xiaomiPreparedSink: sink,
-					prepareControl: func(ctx context.Context) error {
-						if err := identity.Check(); err != nil {
-							return err
-						}
-						if deps.editorRecovery != nil {
-							if err := deps.editorRecovery.prepareReplacement(ctx, lease); err != nil {
-								return fmt.Errorf("mimac-compat route: reconnect editor: %w", err)
-							}
-						}
-						if err := deps.prepareControl(ctx, locator, process.PID); err != nil {
-							return fmt.Errorf("mimac-compat route: prepare control service: %w", err)
-						}
-						return lease.checkControlIdle(ctx)
-					},
-				}
-			}
-			receiver := &compatAudioReceiverSink{
-				confirmStartup:     target.bundleID == compatDoubaoBundleID,
-				xiaomiPreparedSink: sink,
-				inspector:          inspector,
-				identity:           identity,
-				pid:                process.PID,
-				deviceUID:          compatAudioDeviceUID,
-			}
-			if lease.editorRecovery != nil {
-				receiver.onFault = lease.recordEditorOnExit
-				receiver.onDrained = func() { lease.editorRecovery.releaseRoute(lease) }
-			}
-			return receiver, openErr
-		},
-	)
-	if err != nil {
-		return nil, err // No selection request has been sent yet.
+	lease.preference = pref
+	if pref.users == 0 {
+		pref.pid, pref.path, pref.saved, pref.identity = process.PID, targetExecutablePath, lease.saved, identity
+		pref.attempted, pref.failed = false, false
 	}
-	lease.route = inner
-	if deps.prepareSelection != nil {
+	pref.users++
+	if deps.prepareSelection != nil && pref.users > 1 {
+		lease.preparedSelectionConfirmed = true
+	} else if deps.prepareSelection != nil {
+		pref.failed = true
 		if err := lease.verifyCapturedTargetIdle(ctx); err != nil {
 			return lease, err
 		}
@@ -369,6 +359,7 @@ func openLiveXiaomiRouteForTargetWithDependencies(
 			return lease, fmt.Errorf("mimac-compat route: prepare microphone selection: %w", err)
 		}
 		lease.preparedSelectionConfirmed = true
+		pref.failed = false
 		if err := identity.Check(); err != nil {
 			return lease, err
 		}
@@ -382,6 +373,10 @@ func openLiveXiaomiRouteForTargetWithDependencies(
 			return lease, err
 		}
 	}
+
+	if deps.systemMic {
+		return lease, nil
+	}
 	owner, err = deps.openDeviceOwner(generation, libraryPath)
 	if err != nil {
 		return lease, fmt.Errorf("mimac-compat route: open Xiaomi device owner: %w", err)
@@ -390,12 +385,51 @@ func openLiveXiaomiRouteForTargetWithDependencies(
 		return lease, errCompatRouteOwnerNil
 	}
 	if device, ok := owner.(interface{ DiscardUnclaimedPress() }); ok {
-		inner.discardUnclaimed = device.DiscardUnclaimedPress
+		lease.route.discardUnclaimed = device.DiscardUnclaimedPress
 	}
 	if err := ctx.Err(); err != nil {
 		return lease, err
 	}
 	return lease, nil
+}
+
+func (lease *compatLiveAudioRoute) openReceiver(config audiooutput.Config, deps compatAudioRouteDependencies) (*compatAudioReceiverSink, error) {
+	sink, openErr := deps.openSink(config)
+	if sink == nil {
+		return nil, openErr
+	}
+	if deps.prepareControl != nil {
+		sink = &compatControlPreparedSink{
+			xiaomiPreparedSink: sink,
+			prepareControl: func(ctx context.Context) error {
+				if err := lease.identity.Check(); err != nil {
+					return err
+				}
+				if deps.editorRecovery != nil {
+					if err := deps.editorRecovery.prepareReplacement(ctx, lease); err != nil {
+						return fmt.Errorf("mimac-compat route: reconnect editor: %w", err)
+					}
+				}
+				if err := deps.prepareControl(ctx, lease.locator, lease.pid); err != nil {
+					return fmt.Errorf("mimac-compat route: prepare control service: %w", err)
+				}
+				return lease.checkControlIdle(ctx)
+			},
+		}
+	}
+	receiver := &compatAudioReceiverSink{
+		confirmStartup:     lease.target.bundleID == compatDoubaoBundleID,
+		xiaomiPreparedSink: sink,
+		inspector:          lease.inspector,
+		identity:           lease.identity,
+		pid:                lease.pid,
+		deviceUID:          compatAudioDeviceUID,
+	}
+	if lease.editorRecovery != nil {
+		receiver.onFault = lease.recordEditorOnExit
+		receiver.onDrained = func() { lease.editorRecovery.releaseRoute(lease) }
+	}
+	return receiver, openErr
 }
 
 func validateCompatAudioRouteTarget(target compatAudioRouteTarget, executablePath string, locator voicetools.Locator) error {
@@ -457,7 +491,30 @@ func cloneMicrophoneOptional(value *string) *string {
 	return &copy
 }
 
+// One saved preference per installed target. Source owners can retire in either order.
+type compatPreference struct {
+	mu                sync.Mutex
+	users             int
+	pid               int32
+	path              string
+	identity          compatProcessIdentity
+	saved             *string
+	attempted, failed bool
+}
+
+func (s *shell) compatPreferenceFor(id string) *compatPreference {
+	if s.liveAudio.preferences == nil {
+		s.liveAudio.preferences = make(map[string]*compatPreference)
+	}
+	if s.liveAudio.preferences[id] == nil {
+		s.liveAudio.preferences[id] = &compatPreference{}
+	}
+	return s.liveAudio.preferences[id]
+}
+
 type compatLiveAudioRoute struct {
+	preference      *compatPreference
+	sinks           *preparedAudioOwner
 	generation      uint64
 	locator         voicetools.Locator
 	target          compatAudioRouteTarget
@@ -501,6 +558,9 @@ func (r *compatLiveAudioRoute) voicePromptTarget() (string, int32, string, bool)
 var _ liveAudioRoute = (*compatLiveAudioRoute)(nil)
 
 func (r *compatLiveAudioRoute) Start() error {
+	if r != nil && r.sinks != nil {
+		return r.sinks.Start()
+	}
 	if r == nil || r.route == nil {
 		return errCompatRouteUnavailable
 	}
@@ -511,7 +571,7 @@ func (r *compatLiveAudioRoute) Start() error {
 // whose contract requires action-time selection. Preference confirmation never
 // replaces WaitReceiver's exact PID/UID gate before PCM delivery.
 func (r *compatLiveAudioRoute) BeforeStart(ctx context.Context) error {
-	if r == nil || r.route == nil {
+	if r == nil || r.route == nil && r.sinks == nil {
 		return errCompatRouteUnavailable
 	}
 	if ctx == nil {
@@ -597,6 +657,9 @@ func (r *compatLiveAudioRoute) DiscardUnclaimedPress() {
 }
 
 func (r *compatLiveAudioRoute) Ready() bool {
+	if r != nil && r.sinks != nil {
+		return r.sinks.Ready()
+	}
 	if r == nil || r.route == nil {
 		return false
 	}
@@ -604,6 +667,9 @@ func (r *compatLiveAudioRoute) Ready() bool {
 }
 
 func (r *compatLiveAudioRoute) Error() error {
+	if r != nil && r.sinks != nil {
+		return r.sinks.Error()
+	}
 	if r == nil {
 		return errCompatRouteUnavailable
 	}
@@ -621,6 +687,9 @@ func (r *compatLiveAudioRoute) sourceFailure() error {
 }
 
 func (r *compatLiveAudioRoute) Changes() <-chan struct{} {
+	if r != nil && r.sinks != nil {
+		return r.sinks.Changes()
+	}
 	if r == nil || r.route == nil {
 		return nil
 	}
@@ -628,7 +697,7 @@ func (r *compatLiveAudioRoute) Changes() <-chan struct{} {
 }
 
 func (r *compatLiveAudioRoute) Prepare(ctx context.Context, token bridge.SessionToken) (audiosession.Resources, error) {
-	if r == nil || r.route == nil {
+	if r == nil || r.route == nil && r.sinks == nil {
 		return audiosession.Resources{}, errCompatRouteUnavailable
 	}
 	if token.Device().Generation() != r.generation {
@@ -637,7 +706,11 @@ func (r *compatLiveAudioRoute) Prepare(ctx context.Context, token bridge.Session
 	if r.editorRecovery != nil {
 		r.editorRecovery.bindSessionEditorIdentity(r, token)
 	}
-	resources, err := r.route.Prepare(ctx, token)
+	prepare := r.sinks.Prepare
+	if r.route != nil {
+		prepare = r.route.Prepare
+	}
+	resources, err := prepare(ctx, token)
 	if err == nil && r.target.keepSourceOnReceiverStop {
 		resources.RecoverableReceiverStop = retainSourceAfterReceiverLoss
 	}
@@ -681,6 +754,11 @@ func (r *compatLiveAudioRoute) Close(ctx context.Context) error {
 	if closed {
 		return nil
 	}
+	if !routeDone && r.sinks != nil {
+		if err := r.sinks.Close(ctx); err != nil {
+			return err
+		}
+	}
 	if !routeDone && r.route != nil {
 		if err := r.route.Close(ctx); err != nil {
 			return err
@@ -700,6 +778,12 @@ func (r *compatLiveAudioRoute) Close(ctx context.Context) error {
 	r.mu.Lock()
 	selectionAttempted, leaseDone, retired := r.selectionAttempted, r.leaseDone, r.retired
 	r.mu.Unlock()
+	if p := r.preference; p != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.attempted = p.attempted || selectionAttempted
+		selectionAttempted = p.attempted && p.users == 1
+	}
 	if selectionAttempted && !leaseDone && !retired {
 		retired, err := r.waitForCapturedTargetIdle(ctx)
 		if err != nil {
@@ -773,6 +857,9 @@ func (r *compatLiveAudioRoute) Close(ctx context.Context) error {
 
 	r.mu.Lock()
 	r.closed = true
+	if r.preference != nil {
+		r.preference.users--
+	}
 	r.mu.Unlock()
 	if r.editorRecovery != nil {
 		r.editorRecovery.finishRoute(r.editorRetirementReceipt)

@@ -361,7 +361,7 @@ func compatRouteTestFixtureForTarget(t *testing.T, target compatAudioRouteTarget
 	if target.bundleID == compatDoubaoBundleID {
 		got, err = openLiveXiaomiRouteWithDependencies(context.Background(), 7, "/tmp/libMiMacATVV.dylib", target.bundleID, executable, locator, deps)
 	} else {
-		got, err = openLiveXiaomiRouteForTargetWithDependencies(context.Background(), 7, "/tmp/libMiMacATVV.dylib", target, executable, locator, deps)
+		got, err = openCompatRoute(context.Background(), 7, "/tmp/libMiMacATVV.dylib", target, executable, locator, deps)
 	}
 	if err != nil {
 		t.Fatalf("openLiveXiaomiRouteWithDependencies() error = %v", err)

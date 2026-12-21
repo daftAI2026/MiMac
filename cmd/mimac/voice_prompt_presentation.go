@@ -225,6 +225,10 @@ func (s *shell) canSuppressVoiceToolPrompt(tool *voiceTool) bool {
 // prepareVoicePromptPresentation captures the selected adapter's baseline
 // after route preflight and immediately before Core posts its existing key.
 func (s *shell) prepareVoicePromptPresentation() {
+	s.prepareVoicePromptFor(s.liveAudio.connection, s.liveAudio.appPath)
+}
+
+func (s *shell) prepareVoicePromptFor(connection *liveAudioConnection, appPath string) {
 	a := &s.voiceOverlay.voicePrompt
 	a.discardBaseline()
 	tool := s.selectedVoiceTool()
@@ -243,7 +247,7 @@ func (s *shell) prepareVoicePromptPresentation() {
 			job.cancelSearch()
 		}
 	}
-	connection := s.liveAudio.connection
+
 	if connection == nil {
 		return
 	}
@@ -257,10 +261,10 @@ func (s *shell) prepareVoicePromptPresentation() {
 		return
 	}
 	bundleID, pid, executableName, ok := route.voicePromptTarget()
-	if !ok || pid <= 0 || bundleID != tool.voicePromptBundleID || executableName == "" || s.liveAudio.appPath == "" {
+	if !ok || pid <= 0 || bundleID != tool.voicePromptBundleID || executableName == "" || appPath == "" {
 		return
 	}
-	executable := filepath.Join(s.liveAudio.appPath, "Contents", "MacOS", executableName)
+	executable := filepath.Join(appPath, "Contents", "MacOS", executableName)
 	if filepath.Base(executable) != executableName || !filepath.IsAbs(executable) {
 		return
 	}

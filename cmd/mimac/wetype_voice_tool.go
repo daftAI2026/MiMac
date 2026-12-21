@@ -22,6 +22,7 @@ func wetypeAudioRouteTarget() compatAudioRouteTarget {
 // preference. Device ownership, PCM delivery and retirement stay shared.
 func wetypeAudioRouteFactory(ctx context.Context, config audioRouteConfig) (liveAudioRoute, error) {
 	deps := defaultCompatAudioRouteDependencies()
+	deps.systemMic, deps.preference = config.systemMic, config.preference
 	executablePath := filepath.Join(config.AppPath, "Contents", "MacOS", "WeType")
 	deps = withCompatApplicationInspector(deps, compatWeTypeBundleID, config.AppPath, executablePath)
 	deps.readSelection = func(ctx context.Context, locator voicetools.Locator) (compatAudioSelection, error) {
@@ -31,7 +32,7 @@ func wetypeAudioRouteFactory(ctx context.Context, config audioRouteConfig) (live
 	deps.requestSelection = wetype.RequestMicrophoneSelectionConfirmed
 	deps.prepareSelection = wetype.RequestMicrophoneSelectionConfirmed
 	deps.verifySelection = wetype.VerifyMicrophoneSelection
-	return openLiveXiaomiRouteForTargetWithDependencies(ctx, config.Generation,
+	return openCompatRoute(ctx, config.Generation,
 		filepath.Join(config.ResourcesPath, "libMiMacATVV.dylib"),
 		wetypeAudioRouteTarget(),
 		executablePath, config.Locator, deps)
