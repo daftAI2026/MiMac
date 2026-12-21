@@ -13,7 +13,9 @@ import (
 
 // Settings state survives disposal of the settings window.
 type settingsState struct {
+	keyboardAccess permissionGuideSnapshot
 	pageHistoryStack
+	mappingView    mappingViewState
 	battery        remoteBatteryState
 	selectedButton string
 	revealButton   string
@@ -51,6 +53,7 @@ type settingsState struct {
 	voiceToolIcons                 map[string]*voiceToolIcon
 	aboutError                     string
 	settingsModalID                string
+	keyboardModal                  keyboardSettingsModalSnapshot
 	offlineFilesExpanded           bool
 	deviceConnectionModalProfileID string
 	pluginFilter                   pluginCategory
@@ -114,7 +117,9 @@ func (s *shell) settings(c *ui.Context) {
 			settingsScroll(c, s.page, scroll, func() { s.aboutSettings(c, a) })
 		}
 	})
-	s.renderSettingsModal(c, a)
+	if s.settingsModalID != keyboardSettingsModalID || !s.keyboardModal.onboarding {
+		s.renderSettingsModal(c, a)
+	}
 }
 
 func (s *shell) deviceSettings(c *ui.Context, a appearance) {

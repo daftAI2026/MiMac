@@ -7,6 +7,7 @@ package keyboard
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,9 +22,22 @@ const eventQueueLimit = 64
 // Listener owns one passive native tap. Close stops the tap and returns
 // without waiting for an emit callback that is blocked by the host's main loop.
 type Listener struct {
+	snapshot *atomic.Uint32
 	closeFn  func() error
 	close    sync.Once
 	closeErr error
+}
+
+// PressedMask contains only the configured trigger members, in binding order.
+func (l *Listener) PressedMask() uint32 {
+	if l == nil || l.snapshot == nil {
+		return 0
+	}
+	return l.snapshot.Load()
+}
+
+func Listen(trigger string, emit func(Event)) (*Listener, error) {
+	return ListenWithFeedback(trigger, emit, nil)
 }
 
 // Close releases the native listener. Calling it more than once is safe.
@@ -34,22 +48,27 @@ func (l *Listener) Close() error {
 	l.close.Do(func() {
 		if l.closeFn != nil {
 			l.closeErr = l.closeFn()
+			if l.snapshot != nil {
+				l.snapshot.Store(0)
+			}
 		}
 	})
 	return l.closeErr
 }
 
 type eventDispatcher struct {
-	mu     sync.Mutex
-	queue  []Event
-	closed bool
-	wake   chan struct{}
-	stop   chan struct{}
-	emit   func(Event)
+	snapshot atomic.Uint32
+	feedback func()
+	mu       sync.Mutex
+	queue    []Event
+	closed   bool
+	wake     chan struct{}
+	stop     chan struct{}
+	emit     func(Event)
 }
 
-func newEventDispatcher(emit func(Event)) *eventDispatcher {
-	d := &eventDispatcher{wake: make(chan struct{}, 1), stop: make(chan struct{}), emit: emit}
+func newEventDispatcher(emit func(Event), feedback func()) *eventDispatcher {
+	d := &eventDispatcher{wake: make(chan struct{}, 1), stop: make(chan struct{}), emit: emit, feedback: feedback}
 	go d.run()
 	return d
 }
@@ -79,12 +98,26 @@ func (d *eventDispatcher) push(event Event) {
 	}
 }
 
+func (d *eventDispatcher) publish(mask uint32) {
+	if d.snapshot.Swap(mask) != mask && d.feedback != nil {
+		select {
+		case d.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (d *eventDispatcher) run() {
+	var prior uint32
 	for {
 		select {
 		case <-d.stop:
 			return
 		case <-d.wake:
+		}
+		if mask := d.snapshot.Load(); mask != prior && d.feedback != nil {
+			prior = mask
+			d.feedback()
 		}
 		for {
 			d.mu.Lock()

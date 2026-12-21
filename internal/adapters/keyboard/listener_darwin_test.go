@@ -145,3 +145,31 @@ func TestChordMainKeyAloneIsTyping(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyboardPressedMaskTracksOnlyTriggerMembers(t *testing.T) {
+	plan, _ := nativeTrigger("left_alt+space")
+	d := &eventDispatcher{wake: make(chan struct{}, 1)}
+	state := newListenerState(plan, d)
+	l := &Listener{snapshot: &d.snapshot}
+	for i, step := range []struct {
+		obs  nativeObservation
+		want uint32
+	}{
+		{event(1, cgEventFlagsChanged, 58, flagOption|deviceLeftOption), 1},
+		{event(2, cgEventKeyDown, 49, 0), 3},
+		{event(3, cgEventFlagsChanged, 58, 0), 2},
+		{event(4, cgEventKeyUp, 49, 0), 0},
+		{event(5, cgEventKeyDown, 8, 0), 0},
+		{event(6, cgEventFlagsChanged, 58, flagOption|deviceLeftOption), 1},
+	} {
+		state.process(step.obs)
+		if got := l.PressedMask(); got != step.want {
+			t.Fatalf("step %d mask %b want %b", i, got, step.want)
+		}
+	}
+	state.reset()
+	if l.PressedMask() != 0 {
+		t.Fatal("stale after reset")
+	}
+	assertKinds(t, d.queue, Down, Up, Typing)
+}

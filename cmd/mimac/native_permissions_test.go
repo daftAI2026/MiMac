@@ -98,10 +98,19 @@ func TestNativePreferencesShowsPermissionRowsOnGeneralPage(t *testing.T) {
 	snapshot := permissionGuideSnapshot{rows: []permissionGuideRow{
 		permissionGuideRowFor(permissionGuideInput),
 		permissionGuideRowFor(permissionGuidePostEvent),
+		permissionGuideRowFor(permissionGuideBluetooth),
+		permissionGuideRowFor(permissionGuideMicrophone),
 	}}
 	for _, page := range []nativeprefs.Page{nativeprefs.General, nativeprefs.Permissions} {
-		if rows := nativePreferencesPermissionRows(page, snapshot); len(rows) != 2 {
-			t.Errorf("page %q has %d permission rows, want 2", page, len(rows))
+		rows := nativePreferencesPermissionRows(page, snapshot)
+		if len(rows) != 4 {
+			t.Errorf("page %q has %d permission rows, want 4", page, len(rows))
+			continue
+		}
+		for index, row := range snapshot.rows {
+			if rows[index].ID != int32(row.id) || rows[index].Title != row.title {
+				t.Errorf("page %q row %d lost its management target: %+v", page, index, rows[index])
+			}
 		}
 	}
 	if rows := nativePreferencesPermissionRows(nativeprefs.Dictation, snapshot); len(rows) != 0 {

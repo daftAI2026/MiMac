@@ -251,7 +251,19 @@
       "cmd/mimac/voice_overlay_cold_test.go",
       "cmd/mimac/voice_dot_view.go",
       "cmd/mimac/remote_multidevice_test.go",
-      "cmd/mimac/input_bindings.go"
+      "cmd/mimac/input_bindings.go",
+      "cmd/mimac/mapping_components.go",
+      "cmd/mimac/mapping_keyboard.go",
+      "cmd/mimac/mapping_components_test.go",
+      "cmd/mimac/keycap_model.go",
+      "cmd/mimac/keycap_model_test.go",
+      "cmd/mimac/settings_keyboard_modal.go",
+      "cmd/mimac/settings_keyboard_modal_test.go",
+      "cmd/mimac/shortcut_recorder.go",
+      "cmd/mimac/settings_plugin_devices_test.go",
+      "cmd/mimac/permission_guide_layout_test.go",
+      "cmd/mimac/selection_indicator.go",
+      "cmd/mimac/onboarding_layout_test.go"
     ]
   },
   {
@@ -995,7 +1007,17 @@
       "cmd/mimac/remote.go",
       "cmd/mimac/preferences.go",
       "cmd/mimac/remote_auto_enable_test.go",
-      "cmd/mimac/input_bindings.go"
+      "cmd/mimac/input_bindings.go",
+      "cmd/mimac/mapping_components.go",
+      "cmd/mimac/mapping_keyboard.go",
+      "cmd/mimac/mapping_components_test.go",
+      "cmd/mimac/keycap_model.go",
+      "cmd/mimac/keycap_model_test.go",
+      "cmd/mimac/settings_keyboard_modal.go",
+      "cmd/mimac/settings_keyboard_modal_test.go",
+      "cmd/mimac/settings_plugin_devices_test.go",
+      "cmd/mimac/selection_indicator.go",
+      "cmd/mimac/onboarding_layout_test.go"
     ]
   }
 ]

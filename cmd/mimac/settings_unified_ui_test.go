@@ -185,7 +185,7 @@ func TestReadyPluginCardSeparatesReadinessFromCurrentSelection(t *testing.T) {
 }
 
 func TestDeviceCardStatusReplacesSwitchRedundancyWithConnectionFacts(t *testing.T) {
-	if got := deviceCatalogStatus("已启用", true, true, 82); got != "已连接 · 82%" {
+	if got := deviceCatalogStatus("已启用", true, true, 82); got != "已连接 82%" {
 		t.Fatalf("ready device status = %q, want a connection and battery fact", got)
 	}
 	if got := deviceCatalogStatus("未启用", false, true, 82); got != "未启用" {

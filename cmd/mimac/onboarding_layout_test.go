@@ -121,6 +121,39 @@ func TestOnboardingPagesFitTheMinimumWindow(t *testing.T) {
 	}
 }
 
+func TestOnboardingDeviceChoiceEnablesKeyboardOnlyPermissionPath(t *testing.T) {
+	profile, err := xiaomi.DeviceProfile()
+	testutil.NoError(t, err)
+	s := &shell{
+		settingsState: settingsState{
+			bindings:          emptyInputBindings(),
+			inputBindingsPath: filepath.Join(t.TempDir(), "input-bindings.json"),
+		},
+		deviceProfiles:  []devicePlugin{{ModuleID: xiaomiPlugin, VoiceButtonID: xiaomi.VoiceButtonID, Profile: profile}},
+		selectedProfile: profile.ID,
+	}
+	s.onboarding.step = onboardingStepDevice
+	view := ui.NewTester(func(c *ui.Context) { s.onboardingDeviceStep(c, appAppearance(false, 0)) }, 600, 420)
+	choice, ok := view.AccessByRole(ui.RoleButton, "选择键盘")
+	if !ok || choice.Bounds.W == 0 || choice.Bounds.H == 0 {
+		t.Fatal("first-use device step has no keyboard choice")
+	}
+	testutil.NoError(t, view.Click("选择键盘"))
+	if s.keyboardSettings().Intent != inputIntentOn {
+		t.Fatalf("keyboard choice did not enable the keyboard intent: %q", s.keyboardSettings().Intent)
+	}
+	ids := s.requiredPermissionGuideIDs()
+	want := []permissionGuideID{permissionGuideInput, permissionGuidePostEvent, permissionGuideMicrophone}
+	if len(ids) != len(want) {
+		t.Fatalf("keyboard-only setup requests permissions %v, want %v", ids, want)
+	}
+	for index := range want {
+		if ids[index] != want[index] {
+			t.Fatalf("keyboard-only setup requests permissions %v, want %v", ids, want)
+		}
+	}
+}
+
 func TestSummarizeOnboardingPermissionsOnlyCountsGrantedRows(t *testing.T) {
 	tests := []struct {
 		name      string

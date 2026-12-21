@@ -154,8 +154,9 @@ func TestPermissionGuideWindowHeightTracksRequiredRows(t *testing.T) {
 	noRows := permissionGuideWindowHeight(permissionGuideSnapshot{})
 	twoRows := permissionGuideWindowHeight(permissionGuideSnapshot{rows: make([]permissionGuideRow, 2)})
 	threeRows := permissionGuideWindowHeight(permissionGuideSnapshot{rows: make([]permissionGuideRow, 3)})
-	if noRows >= twoRows || twoRows >= threeRows || threeRows != 459 {
-		t.Fatalf("heights no/two/three = %d/%d/%d", noRows, twoRows, threeRows)
+	fourRows := permissionGuideWindowHeight(permissionGuideSnapshot{rows: make([]permissionGuideRow, 4)})
+	if noRows >= twoRows || twoRows >= threeRows || threeRows != 459 || fourRows != 534 {
+		t.Fatalf("heights no/two/three/four = %d/%d/%d/%d", noRows, twoRows, threeRows, fourRows)
 	}
 }
 
@@ -197,7 +198,7 @@ func TestBluetoothVoiceDeviceOffersPermissionBeforeAudioStarts(t *testing.T) {
 }
 
 func TestPermissionGuideMissingAccessUsesOneGrantAction(t *testing.T) {
-	for _, id := range []permissionGuideID{permissionGuideInput, permissionGuidePostEvent, permissionGuideBluetooth} {
+	for _, id := range []permissionGuideID{permissionGuideInput, permissionGuidePostEvent, permissionGuideBluetooth, permissionGuideMicrophone} {
 		for _, access := range []permissionGuideAccess{permissionGuideNotDetermined, permissionGuideNotGranted, permissionGuideDenied} {
 			if got := permissionGuideActionLabel(permissionGuideRow{id: id, access: access}); got != "授权…" {
 				t.Errorf("id=%v access=%v label=%q, want 授权…", id, access, got)

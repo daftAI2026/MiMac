@@ -263,7 +263,10 @@ func (s *shell) saveKeyboardSettings(k keyboardSettings) error {
 	if s.mappingLoadFailed || s.bindings.Devices == nil {
 		return errors.New("input bindings are unavailable")
 	}
-	if k.Intent != inputIntentOff && !s.mappingChangeAllowed() {
+	previous := s.keyboardSettings()
+	previous.KeycapStyle = k.KeycapStyle
+	runtimeChanged := previous != k
+	if runtimeChanged && k.Intent != inputIntentOff && !s.mappingChangeAllowed() {
 		return errors.New("请先结束当前操作")
 	}
 	source, err := json.Marshal(k.Source)
@@ -276,7 +279,7 @@ func (s *shell) saveKeyboardSettings(k keyboardSettings) error {
 	if err := s.commitInputBindings(next); err != nil {
 		return err
 	}
-	if s.plugins != nil {
+	if runtimeChanged && s.plugins != nil {
 		if err := s.stopKeyboard(); err != nil {
 			return err
 		}

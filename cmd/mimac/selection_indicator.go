@@ -83,38 +83,43 @@ func addSelectionOutline(c *ui.Context, radius float32, state *selectionOutlineS
 		return
 	}
 	ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).PassThrough().Draw(func(p *ui.Painter, bounds ui.Rect) {
-		if reduceMotion || !motionWindowVisible(window) {
-			*state = selectionOutlineState{}
-			paintSelectionOutline(p, bounds, radius, 0.72)
-			return
+		if opacity, ok := selectionOutlineFrame(p, state, window, reduceMotion); ok {
+			paintSelectionOutline(p, bounds, radius, opacity)
 		}
-
-		now := p.Now()
-		if state.started.IsZero() {
-			if state.next.IsZero() {
-				state.started = now
-			} else if wait := state.next.Sub(now); wait > 0 {
-				paintSelectionOutline(p, bounds, radius, 0.72)
-				p.After(wait)
-				return
-			} else {
-				state.next = time.Time{}
-				state.started = now
-			}
-		}
-
-		elapsed := now.Sub(state.started)
-		if elapsed >= selectionOutlineDuration {
-			state.started = time.Time{}
-			state.next = now.Add(selectionOutlineRest)
-			paintSelectionOutline(p, bounds, radius, 0.72)
-			p.After(selectionOutlineRest)
-			return
-		}
-
-		paintSelectionOutline(p, bounds, radius, selectionOutlineOpacity(elapsed))
-		p.After(decorativeMotionFrameInterval)
 	})
+}
+
+// selectionOutlineFrame reuses the app's selection curve, cadence and
+// paired-stroke painter for all selected controls.
+func selectionOutlineFrame(p *ui.Painter, state *selectionOutlineState, window *mygo.Window, reduceMotion bool) (float32, bool) {
+	if state == nil {
+		return 0, false
+	}
+	if reduceMotion || !motionWindowVisible(window) {
+		*state = selectionOutlineState{}
+		return 0.72, true
+	}
+	now := p.Now()
+	if state.started.IsZero() {
+		if state.next.IsZero() {
+			state.started = now
+		} else if wait := state.next.Sub(now); wait > 0 {
+			p.After(wait)
+			return 0.72, true
+		} else {
+			state.next = time.Time{}
+			state.started = now
+		}
+	}
+	elapsed := now.Sub(state.started)
+	if elapsed >= selectionOutlineDuration {
+		state.started = time.Time{}
+		state.next = now.Add(selectionOutlineRest)
+		p.After(selectionOutlineRest)
+		return 0.72, true
+	}
+	p.After(decorativeMotionFrameInterval)
+	return selectionOutlineOpacity(elapsed), true
 }
 
 func selectionOutlineOpacity(elapsed time.Duration) float32 {

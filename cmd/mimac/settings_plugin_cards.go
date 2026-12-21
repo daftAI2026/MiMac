@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	providerart "mimac.local/mimac/Assets/Providers"
+	"mimac.local/mimac/internal/adapters/keyboard"
 	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/platform/statuscolor"
 	"mimac.local/mimac/internal/voicetools"
@@ -377,7 +378,7 @@ func (s *shell) externalToolCard(c *ui.Context, a appearance, tool *voiceTool) {
 }
 
 func (s *shell) deviceCatalog(c *ui.Context, a appearance) {
-	cards := make([]func(), 0, len(s.deviceProfiles))
+	cards := make([]func(), 0, len(s.deviceProfiles)+1)
 	for _, candidate := range s.deviceProfiles {
 		plugin := candidate
 		if plugin.Profile.ID == "" {
@@ -385,9 +386,81 @@ func (s *shell) deviceCatalog(c *ui.Context, a appearance) {
 		}
 		cards = append(cards, func() { s.deviceCard(c, a, plugin) })
 	}
+	cards = append(cards, func() { s.keyboardDeviceCard(c, a) })
 	if len(cards) != 0 {
 		settingsSection(c, a, "设备", s.pluginFilter == pluginCategoryDevice, cards...)
 	}
+}
+
+func (s *shell) keyboardDeviceCard(c *ui.Context, a appearance) {
+	status, ready, _ := s.keyboardDeviceStatus()
+	s.refreshMappingHardware(c)
+	if s.mappingView.hardware != "" {
+		status = s.mappingView.hardware
+	}
+	enabled := s.keyboardSettings().Intent != inputIntentOff
+	control := func() {
+		catalogSwitch(c, keyboard.ProfileID, "启用键盘", &enabled, s.mappingLoadFailed || s.closing || !s.mappingChangeAllowed(), func(next bool) {
+			if err := s.setKeyboardEnabled(next); err != nil {
+				s.toolError = "无法更改键盘状态"
+			}
+			s.invalidateDeviceView()
+			c.Invalidate()
+		})
+	}
+	s.compactPluginCard(c, a, keyboard.Name, status, keyboard.Name, "查看键盘设置", "device/keyboard",
+		"keyboard-i2.svg", "keyboard", true, false, ready, false, false, nil, control,
+		func() { s.openKeyboardSettings() }, nil)
+}
+
+func (s *shell) keyboardDeviceStatus() (label string, ready bool, needsPermission bool) {
+	if s.mappingLoadFailed {
+		return "设置不可用", false, false
+	}
+	if s.keyboardSettings().Intent == inputIntentOff {
+		return "未启用", false, false
+	}
+	input, _ := permissionGuideAccessForID(s.keyboardAccess, permissionGuideInput)
+	output, _ := permissionGuideAccessForID(s.keyboardAccess, permissionGuidePostEvent)
+	microphone, _ := permissionGuideAccessForID(s.keyboardAccess, permissionGuideMicrophone)
+	for _, access := range []permissionGuideAccess{input, output, microphone} {
+		if access != permissionGuideGranted {
+			return "需要系统权限", false, true
+		}
+	}
+	if !s.directTextVoiceSelected() {
+		return "请选择语音工具", false, false
+	}
+	if s.plugins == nil || !s.plugins.Active(keyboard.ProfileID) {
+		return "正在准备", false, false
+	}
+	if s.keyboardInput.err != nil {
+		return "语音输入未就绪", false, false
+	}
+	if s.keyboardInput.uid == "" {
+		return "正在准备", false, false
+	}
+	return "已启用", true, false
+}
+
+func (s *shell) setKeyboardEnabled(enabled bool) error {
+	config := s.keyboardSettings()
+	want := inputIntentOff
+	if enabled {
+		want = inputIntentOn
+	}
+	if config.Intent == want {
+		return nil
+	}
+	config.Intent = want
+	if err := s.saveKeyboardSettings(config); err != nil {
+		return err
+	}
+	if s.window != nil && !s.window.IsDestroyed() {
+		s.window.Invalidate()
+	}
+	s.invalidateOnboardingWindow()
+	return nil
 }
 
 func (s *shell) deviceCard(c *ui.Context, a appearance, plugin devicePlugin) {
@@ -397,9 +470,12 @@ func (s *shell) deviceCard(c *ui.Context, a appearance, plugin devicePlugin) {
 		name = profileID
 	}
 	selected := s.activeProfile().ID == profileID
+	enabled := s.remoteIntentAllowsStart() || s.remoteEnabled() || s.powerState.resumeRemote
 	status := "未启用"
 	if selected {
 		status = s.remoteLabel()
+	} else if enabled {
+		status = "未选择"
 	}
 	ready := selected && s.remoteEnabled() && s.remoteTone() == toneActive
 	status = deviceCatalogStatus(status, ready, selected && s.battery.available, s.battery.percent)
@@ -412,7 +488,6 @@ func (s *shell) deviceCard(c *ui.Context, a appearance, plugin devicePlugin) {
 			}
 			return
 		}
-		enabled := selected && (s.remoteEnabled() || s.powerState.resumeRemote)
 		disabled := s.remoteButtonDisabled()
 		catalogSwitch(c, "device/"+profileID, "启用"+name, &enabled, disabled, func(next bool) {
 			if next {
@@ -425,8 +500,10 @@ func (s *shell) deviceCard(c *ui.Context, a appearance, plugin devicePlugin) {
 				if !s.remoteEnabled() {
 					s.toggleRemote()
 				}
-			} else if selected && (s.remoteEnabled() || s.powerState.resumeRemote) {
+			} else if s.remoteEnabled() || s.powerState.resumeRemote {
 				s.toggleRemote()
+			} else if !s.setRemoteManuallyDisabled(true) {
+				s.toolError = "无法停用遥控器"
 			}
 		})
 	}
@@ -443,7 +520,7 @@ func deviceCatalogStatus(status string, ready, batteryAvailable bool, batteryPer
 		status = "已连接"
 	}
 	if ready && batteryAvailable {
-		status += " · " + strconv.Itoa(batteryPercent) + "%"
+		status += " " + strconv.Itoa(batteryPercent) + "%"
 	}
 	return status
 }

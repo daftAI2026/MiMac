@@ -15,10 +15,12 @@ flowchart TD
     savedStep --> deviceStep
     savedStep --> toolStep
     savedStep --> permissionStep
-    welcome -->|继续| deviceStep["第1步：连接遥控器"]
+    welcome -->|继续| deviceStep["第1步选择遥控器或键盘"]
     welcome -->|稍后设置| finish
     deviceStep -->|上一步| welcome
-    deviceStep --> device["进入与焦点返回自动只读检测，显示插件连接指引"]
+    deviceStep -->|键盘| keyboardIntent["保存键盘意图，无需连接遥控器"]
+    keyboardIntent --> toolStep
+    deviceStep -->|遥控器| device["进入与焦点返回自动只读检测，显示插件连接指引"]
     device -->|检测失败| deviceRetry["该设备显示重试，不常驻检测按钮"]
     deviceRetry --> device
     toolStep --> toolReturn["进入与焦点返回自动检查应用和已有配置，不自动下载或收音"]
@@ -77,7 +79,7 @@ flowchart TD
     existingSettings -->|首启授权或通用管理权限| explicitOpen
     existingSettings -->|系统重开恢复或菜单概览，仅导航| settings
     existingSettings -->|否或指定蓝牙| standalone["独立显示小卡，等待行内操作，不跟随也不显示飞标"]
-    permissionGuide --> inspect["按权限类别只读查询：分别读取输入监控、AX辅助功能和蓝牙"]
+    permissionGuide --> inspect["按启用能力只读查询输入监控、辅助功能、蓝牙和麦克风"]
     inspect --> missing{"所需能力仍缺权限？"}
     inspect --> polling{"仍有可授权项？"}
     polling -->|是| poll["可见小卡每 700ms 复查，授权读回期每 100ms 复查"]
@@ -115,6 +117,7 @@ flowchart TD
     explicitOpen -->|无凭据、出错、超时或已清理| settings
     publishFile --> nativeRebind["系统接收原生文件 URL 并负责登记和确认"]
     nativeRebind --> guideRefresh
+    grantAction -->|麦克风首次授权| micGrant["用户点击后请求，跳过拖放修复"] --> guideRefresh
     grantAction --> nativeGrant{"首次蓝牙授权？"}
     nativeGrant -->|列表权限| explicitOpen
     nativeGrant -->|已处理的蓝牙权限| settings
@@ -171,6 +174,6 @@ flowchart TD
     enable --> ready
     ready -->|是| action["回到输入位置，按住说话，松开完成"]
     ready -->|否| status["显示实际缺项，不提前触发快捷键或开麦"]
-    separate["启用插件与 Current 分开；不设语音工具侧栏页，也不新增麦克风选择"] -.-> current
+    separate["启用插件和选择语音工具各自独立，麦克风在键盘详情中选择"] -.-> current
     failures["权限 / 蓝牙关闭 / 未连接按实际原因区分"] --> next["状态只读，按键映射页提供对应恢复动作"]
     navigation["单窗侧栏：听写记录 → 按键映射 → 插件 → 通用；[M] MiMac 在右栏打开关于"] -.-> mainWindow

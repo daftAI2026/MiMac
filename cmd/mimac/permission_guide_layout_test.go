@@ -15,23 +15,24 @@ import (
 )
 
 func TestPermissionGuideLayoutKeepsEveryRequiredRowVisible(t *testing.T) {
-	for count := 1; count <= 3; count++ {
+	for count := 1; count <= 4; count++ {
 		for _, dark := range []bool{false, true} {
-			for textSize := 0; textSize < 3; textSize++ {
+			for textSize := -1; textSize <= 1; textSize++ {
 				// The headless renderer has no AppKit event loop. Symbol pixels are
 				// verified in the packaged window; reserve their normal slots here.
 				s := &shell{settingsState: settingsState{navigationSymbols: make(map[symbolKey]*ui.Bitmap)}}
 				s.navigationSymbols[symbolKey{name: "xmark", dark: true, size: 11}] = nil
 				for _, palette := range []bool{false, true} {
 					s.navigationSymbols[symbolKey{name: "arrow.up.right.circle", dark: palette, size: permissionGuideLinkIconSize, weight: permissionGuideLinkIconWeight}] = nil
-					for _, id := range []permissionGuideID{permissionGuideInput, permissionGuidePostEvent, permissionGuideBluetooth} {
+					for _, id := range []permissionGuideID{permissionGuideInput, permissionGuidePostEvent, permissionGuideBluetooth, permissionGuideMicrophone} {
 						s.navigationSymbols[symbolKey{name: permissionGuideRowFor(id).icon, dark: palette, size: 18}] = nil
 					}
 				}
 				s.preferencesState.value.TextSize = textSize
-				for _, id := range []permissionGuideID{permissionGuideInput, permissionGuidePostEvent, permissionGuideBluetooth}[:count] {
+				s.snapshot.actionsEnabled = true
+				for _, id := range []permissionGuideID{permissionGuideInput, permissionGuidePostEvent, permissionGuideBluetooth, permissionGuideMicrophone}[:count] {
 					row := permissionGuideRowFor(id)
-					row.access = permissionGuideGranted
+					row.access = permissionGuideNotGranted
 					s.snapshot.rows = append(s.snapshot.rows, row)
 				}
 				height := permissionGuideWindowHeight(s.snapshot)
@@ -56,6 +57,18 @@ func TestPermissionGuideLayoutKeepsEveryRequiredRowVisible(t *testing.T) {
 					if !found || !hasDescription || label.X < 77 || label.X > 80 || description.Y+description.H > float32(height)-18 {
 						t.Fatalf("row %s clipped: %v / %v at %d", row.title, label, description, height)
 					}
+				}
+				grantButtons := 0
+				for _, access := range view.AccessAll() {
+					if access.Role == ui.RoleButton && access.Name == "授权…" {
+						grantButtons++
+						if access.Disabled || access.Bounds.W == 0 || access.Bounds.H == 0 {
+							t.Fatalf("row %s has an unavailable grant button: %+v", s.snapshot.rows[grantButtons-1].title, access)
+						}
+					}
+				}
+				if grantButtons != count {
+					t.Fatalf("rendered %d actionable permission controls for %d rows", grantButtons, count)
 				}
 				// An explicit evidence destination does not alter the view or OS permissions.
 				if out := os.Getenv("MIMAC_PERMISSION_UI_EVIDENCE"); out != "" && count == 3 && textSize == 1 {

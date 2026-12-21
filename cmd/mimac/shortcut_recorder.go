@@ -94,6 +94,9 @@ func (s *shell) shortcutRecorder(c *ui.Context, a appearance, width, height floa
 	field := ui.Box(c).Bind(&s.recorderFocus).Focusable().FocusRing(false).Role(ui.RoleButton).Label("录入快捷键").
 		Width(width).Padding(controlInset, spaceSM).MinHeight(height).Justify(ui.Center).AlignItems(ui.Center).
 		Radius(controlRadius).Border(lineWidth, a.theme.Focus).Background(a.theme.Background)
+	if s.editButton == keyboardTriggerRecorder {
+		field.Grow(1).MinWidth(0)
+	}
 	field.HandleInput(func(event ui.InputEvent) bool {
 		if event.Kind != ui.InputKeyDown {
 			return event.Kind == ui.InputKeyUp || event.Kind == ui.InputText
@@ -108,6 +111,14 @@ func (s *shell) shortcutRecorder(c *ui.Context, a appearance, width, height floa
 		if key == ui.KeyEscape && event.Mods == 0 {
 			s.mappingError = ""
 			s.endShortcutRecording()
+		} else if s.editButton == keyboardTriggerRecorder {
+			if trigger := recordedKeyboardTrigger(event); trigger != "" {
+				k := s.keyboardSettings()
+				k.Trigger = trigger
+				s.commitKeyboardRule(k)
+			} else if key != ui.KeyUnknown {
+				s.mappingError = "暂不支持此按键"
+			}
 		} else if value, ok := recordedShortcut(event); ok {
 			// AppKit can consume Command key-up before a focused view receives it.
 			// A complete chord is available on key-down; commit that single event.

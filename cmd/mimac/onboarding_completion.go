@@ -4,8 +4,11 @@
 package main
 
 import (
+	"runtime"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/keyboard"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -23,6 +26,14 @@ type onboardingCompletionHint struct {
 // These are read-only projections of the plugin's presentation metadata and
 // the existing mappings. They never create bindings or synthesize defaults.
 func (s *shell) onboardingCompletionHints() []onboardingCompletionHint {
+	if s.onboarding.deviceChoice == onboardingDeviceKeyboard {
+		settings := s.keyboardSettings()
+		return []onboardingCompletionHint{
+			{label: "语音工具", value: s.onboardingVoiceLabel()},
+			{label: "触发键", value: keyboard.Label(settings.Trigger, runtime.GOOS)},
+			{label: "说话方式", value: onboardingKeyboardGestureLabel(settings.Gesture)},
+		}
+	}
 	profile := s.activeProfile()
 	var hints [3]onboardingCompletionHint
 	n := 0
@@ -49,6 +60,15 @@ func (s *shell) onboardingCompletionHints() []onboardingCompletionHint {
 		}
 	}
 	return hints[:n]
+}
+
+func onboardingKeyboardGestureLabel(gesture string) string {
+	for _, mode := range keyboardGestures {
+		if mode.id == gesture {
+			return mode.label
+		}
+	}
+	return "未配置"
 }
 
 func (s *shell) onboardingVoiceLabel() string {

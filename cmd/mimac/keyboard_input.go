@@ -16,6 +16,7 @@ import (
 )
 
 type keyboardInput struct {
+	listener  *keyboard.Listener
 	device    bridge.Device
 	uid       string
 	gesture   keyboard.Gesture
@@ -44,7 +45,7 @@ func (s *shell) startKeyboard() (pluginrt.StopFunc, error) {
 	if err != nil {
 		return noop, err
 	}
-	listener, err := keyboard.Listen(config.Trigger, func(e keyboard.Event) {
+	listener, err := keyboard.ListenWithFeedback(config.Trigger, func(e keyboard.Event) {
 		mygo.RunOnMain(func() {
 			if s.keyboardCurrent(device) {
 				if err := s.handleKeyboard(e); err != nil {
@@ -52,11 +53,17 @@ func (s *shell) startKeyboard() (pluginrt.StopFunc, error) {
 				}
 			}
 		})
+	}, func() {
+		mygo.RunOnMain(func() {
+			if s.keyboardCurrent(device) && s.window != nil && s.page == pageMappings && !s.window.IsDestroyed() {
+				s.window.Invalidate()
+			}
+		})
 	})
 	if err != nil {
 		return noop, err
 	}
-	s.keyboardInput = keyboardInput{device: device, gesture: keyboard.Gesture{Mode: config.Gesture}}
+	s.keyboardInput = keyboardInput{listener: listener, device: device, gesture: keyboard.Gesture{Mode: config.Gesture}}
 	stop := func() error {
 		closeErr := listener.Close()
 		s.keyboardInput.stopTimer()
@@ -80,6 +87,7 @@ func (s *shell) startKeyboard() (pluginrt.StopFunc, error) {
 		mygo.RunOnMain(func() {
 			if s.keyboardCurrent(device) {
 				s.keyboardInput.uid, s.keyboardInput.err = selected.UID, err
+				s.invalidateDeviceView()
 			}
 		})
 	}()

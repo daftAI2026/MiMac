@@ -50,6 +50,9 @@ func TestKeyboardPermissionActionsAreExplicit(t *testing.T) {
 	if requests != 1 {
 		t.Fatalf("unexpected microphone requests %d", requests)
 	}
+	if permissionGuideAllowsAppDrag(permissionGuideMicrophone) {
+		t.Fatal("microphone authorization must use its explicit action, not application drag")
+	}
 }
 func TestKeyboardBindingRoundTripAndBadFile(t *testing.T) {
 	s := &shell{}

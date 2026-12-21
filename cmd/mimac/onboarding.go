@@ -77,6 +77,13 @@ func writeOnboardingRecord(path string, record onboardingRecord) error {
 
 type onboardingStep int8
 
+type onboardingDeviceChoice uint8
+
+const (
+	onboardingDeviceRemote onboardingDeviceChoice = iota
+	onboardingDeviceKeyboard
+)
+
 // Saved setup steps retain their original values for existing progress records.
 const onboardingStepWelcome onboardingStep = -1
 
@@ -133,6 +140,7 @@ type onboardingState struct {
 	completionIcon         *ui.Bitmap
 	permissionIcon         *ui.Bitmap
 	step                   onboardingStep
+	deviceChoice           onboardingDeviceChoice
 	record                 onboardingRecord
 	recordPath             string
 	persistProgress        bool
@@ -170,6 +178,10 @@ func (s *shell) openOnboarding(automaticFirstRun bool, continuation permissionGu
 		return
 	}
 	s.onboarding.step = onboardingStepWelcome
+	s.onboarding.deviceChoice = onboardingDeviceRemote
+	if s.keyboardSettings().Intent != inputIntentOff {
+		s.onboarding.deviceChoice = onboardingDeviceKeyboard
+	}
 	s.onboarding.persistProgress = automaticFirstRun
 	s.onboarding.errorText = ""
 	s.onboarding.permissionGuideOpened = false
@@ -226,6 +238,9 @@ func (s *shell) openOnboarding(automaticFirstRun bool, continuation permissionGu
 		s.onboarding.completionIcon = nil
 		s.onboarding.permissionIcon = nil
 		s.onboarding.window = nil
+		if s.settingsModalID == keyboardSettingsModalID && s.keyboardModal.onboarding {
+			s.closeSettingsModal()
+		}
 		if s.onboarding.permissionGuideOpened {
 			s.onboarding.permissionGuideOpened = false
 			s.closePermissionGuide()
@@ -272,6 +287,10 @@ func (s *shell) closeOnboarding() {
 
 func (s *shell) moveOnboarding(delta int) {
 	if s.onboarding.window == nil || s.onboarding.window.IsDestroyed() {
+		return
+	}
+	if s.onboarding.step == onboardingStepDevice && delta > 0 && !s.saveOnboardingDeviceChoice() {
+		s.invalidateOnboardingWindow()
 		return
 	}
 	step := onboardingAdjacentStep(s.onboarding.step, delta)
@@ -347,6 +366,45 @@ func (s *shell) refreshOnboardingAfterActivation() {
 	s.refreshOnboardingProjection()
 	s.onboarding.window.Show()
 	s.onboarding.window.Focus()
+}
+
+func (s *shell) chooseOnboardingDevice(choice onboardingDeviceChoice) {
+	if s.closing || (choice != onboardingDeviceRemote && choice != onboardingDeviceKeyboard) {
+		return
+	}
+	previous := s.onboarding.deviceChoice
+	s.onboarding.deviceChoice = choice
+	if !s.saveOnboardingDeviceChoice() {
+		s.onboarding.deviceChoice = previous
+		s.invalidateOnboardingWindow()
+		return
+	}
+	s.onboarding.errorText = ""
+	s.invalidateOnboardingWindow()
+}
+
+func (s *shell) saveOnboardingDeviceChoice() bool {
+	s.onboarding.errorText = ""
+	switch s.onboarding.deviceChoice {
+	case onboardingDeviceKeyboard:
+		if err := s.setKeyboardEnabled(true); err != nil {
+			s.onboarding.errorText = "无法启用键盘，请重试"
+			return false
+		}
+	case onboardingDeviceRemote:
+		if !s.setRemoteManuallyDisabled(false) {
+			s.onboarding.errorText = "无法启用遥控器，请重试"
+			return false
+		}
+	default:
+		return false
+	}
+	if s.onboarding.deviceChoice == onboardingDeviceKeyboard {
+		s.viewMappingDevice(s.keyboardProfile.Profile.ID)
+	} else {
+		s.viewMappingDevice(s.activeProfile().ID)
+	}
+	return true
 }
 
 func (s *shell) showOnboardingPermissionGuide() {

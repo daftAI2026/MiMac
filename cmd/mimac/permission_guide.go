@@ -815,7 +815,7 @@ func (s *shell) permissionGuideView(c *ui.Context) {
 		s.hidePermissionGuideIllustration()
 	}
 	rows := permissionGuideRows(s.snapshot)
-	var rowHeights [3]float32
+	rowHeights := make([]float32, len(rows))
 	rowsHeight := float32(0)
 	for index, row := range rows {
 		rowHeights[index] = permissionGuideMeasuredRowHeight(c, row)

@@ -59,7 +59,7 @@ func (s *shell) showsRemoteBattery() bool {
 }
 
 func (s *shell) refreshBatteryForVisiblePage() {
-	if s.closing || s.window == nil || !s.showsRemoteBattery() {
+	if s.isolatedDevelopment || s.closing || s.window == nil || !s.showsRemoteBattery() {
 		return
 	}
 	s.battery.read(s.activeDevicePlugin().ReadBattery, s.postRemoteMain, func() {

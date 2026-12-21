@@ -67,3 +67,7 @@ The host composes application windows, voice tools, and the product route adapte
 - [键盘宿主](keyboard_input.go) 注册单一设备模块，默认关闭。启用后由主线程核对代次和冻结的工具选择，确认手势再进入原有系统麦与直连会话。按住污染、锁屏、停用和监听失步撤销本设备的会话。解锁后复核权限，退出复用共享音频清理。
 - [绑定](input_bindings.go) 的 `keyboardSettings`、`saveKeyboardSettings` 读写逻辑触发键、手势、键帽样式、启用意图和麦克风。音源字符串 `auto` 优先内建或有线设备，指定 UID 失败时不替换。遥控器映射仅合并对应的 press 规则。
 - [权限投影](permission_guide.go) 按启用设备取并集。麦克风仅接受显式系统请求，不进入拖放修复。[合成夹具](keyboard_input_test.go) 和 [直连回环](sysmic_direct_test.go) 验证锁定、取消、跨设备隔离、单次交付与历史。
+
+- [映射入口](settings_mapping.go) 计算列宽和固定展示框。[共用组件](mapping_components.go) 负责无框设备标题、中央展示区、状态底栏与四列动作表。切看设备只结束录入，保留硬件生命周期和遥控器电量。隔离开发模式跳过主动电量查询。
+- [键盘行](mapping_keyboard.go) 通过[焦点录入器](shortcut_recorder.go)或菜单写入唯一规则。[键帽](keycap_model.go) 只读取监听器的规则成员位图，主线程核对代次后重绘。监听失步、停用或换代后丢弃视觉状态。
+- [设备卡](settings_plugin_cards.go) 和映射底栏共用启停及就绪判定。两个详情入口都交给[弹窗](settings_modal.go)和[键盘设置](settings_keyboard_modal.go)，读取真实硬件和麦克风清单。选择样式只提交绑定，写入失败保留原值。

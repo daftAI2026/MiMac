@@ -121,6 +121,9 @@ func (s *shell) onboardingView(c *ui.Context) {
 		})
 		ui.Text(c, onboardingStepPosition(s.onboarding.step)).FillWidth().FontSize(onboardingCaptionSize).TextAlign(ui.Center).TextColor(a.theme.TextMuted)
 	})
+	if s.settingsModalID == keyboardSettingsModalID && s.keyboardModal.onboarding {
+		s.renderSettingsModal(c, appAppearance(c.Theme().Dark, s.preferencesState.value.TextSize))
+	}
 }
 
 func onboardingTitleBarDragHeight(titleBarHeight float32) float32 {
@@ -254,7 +257,7 @@ func onboardingStepHeading(step onboardingStep) string {
 	case onboardingStepCompletion:
 		return "设置完成"
 	default:
-		return "连接遥控器"
+		return "选择输入设备"
 	}
 }
 func onboardingStepSubheading(step onboardingStep) string {
@@ -266,7 +269,7 @@ func onboardingStepSubheading(step onboardingStep) string {
 	case onboardingStepCompletion:
 		return "几项常用按键，来自您的当前配置"
 	default:
-		return "在蓝牙设置中连接遥控器，已连接的设备无需重新配对"
+		return "选择小米遥控器或键盘开始设置"
 	}
 }
 func onboardingStepPosition(step onboardingStep) string {
@@ -284,37 +287,102 @@ func onboardingStepPosition(step onboardingStep) string {
 
 func (s *shell) onboardingDeviceStep(c *ui.Context, a appearance) {
 	profile := s.activeProfile()
+	remoteName := profile.Name
+	if remoteName == "" {
+		remoteName = "小米蓝牙遥控器 2 Pro"
+	}
 	ui.Column(c).FillWidth().Gap(spaceMD).Children(func() {
-		onboardingGroup(c, a, func() {
-			ui.Row(c).FillWidth().MinHeight(64).Padding(spaceSM, spaceMD).AlignItems(ui.Center).Gap(spaceMD).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
-					ui.Text(c, profile.Name).FontSize(onboardingBodySize).FontWeight(600)
-					status := s.deviceConnectionLabel()
-					if s.deviceReadBusy {
-						status = "正在检测"
-					}
-					ui.Text(c, status).FontSize(onboardingCaptionSize).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-				})
-				if appButton(c, a, "蓝牙设置…", false).Clicked() {
-					s.performSetupAction(setupBluetoothConnection)
-				}
-				if s.canRetryDeviceDetection() && appButton(c, a, "重试", false).Clicked() {
-					s.detectDevice()
-				}
+		ui.Row(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
+			onboardingDeviceChoiceButton(c, a, remoteName, s.onboarding.deviceChoice == onboardingDeviceRemote, func() {
+				s.chooseOnboardingDevice(onboardingDeviceRemote)
 			})
-			sectionLine(c, a)
-			guide := profile.ConnectionGuide
-			if guide.FirstPairing == "" {
-				guide.FirstPairing = "让遥控器进入配对模式，在蓝牙设置中选择它。"
-			}
-			if guide.Reconnect == "" {
-				guide.Reconnect = "唤醒遥控器，在蓝牙设置中确认已连接。"
-			}
-			ui.Row(c).FillWidth().Gap(0).Children(func() {
-				s.onboardingInfoCard(c, a, "首次连接", guide.FirstPairing)
-				ui.Box(c).Width(lineWidth).FillHeight().Shrink(0).Background(a.separator)
-				s.onboardingInfoCard(c, a, "已经配对", guide.Reconnect)
+			onboardingDeviceChoiceButton(c, a, "键盘", s.onboarding.deviceChoice == onboardingDeviceKeyboard, func() {
+				s.chooseOnboardingDevice(onboardingDeviceKeyboard)
 			})
+		})
+		if s.onboarding.deviceChoice == onboardingDeviceKeyboard {
+			s.onboardingKeyboardDeviceSetup(c, a)
+			return
+		}
+		s.onboardingRemoteDeviceSetup(c, a, remoteName)
+	})
+}
+
+func onboardingDeviceChoiceButton(c *ui.Context, a appearance, label string, selected bool, choose func()) {
+	button := ui.ButtonBase(c).Role(ui.RoleButton).Label("选择"+label).AccessSelected(selected).
+		Grow(1).Basis(0).MinWidth(0).Height(44).Padding(0, spaceMD).Radius(settingsGroupRadius).
+		Cursor(ui.CursorPointer)
+	if selected {
+		button.Background(a.theme.SurfaceHover).Border(lineWidth, a.theme.Border)
+	} else {
+		button.Background(a.theme.Surface)
+	}
+	if button.Hovered() {
+		button.Background(a.theme.SurfaceHover)
+	}
+	button.Children(func() {
+		ui.Text(c, label).SingleLine().Shrink(1).FontSize(a.fonts.body).FontWeight(600)
+	})
+	if button.Clicked() {
+		choose()
+	}
+}
+
+func (s *shell) onboardingRemoteDeviceSetup(c *ui.Context, a appearance, name string) {
+	profile := s.activeProfile()
+	onboardingGroup(c, a, func() {
+		ui.Row(c).FillWidth().MinHeight(64).Padding(spaceSM, spaceMD).AlignItems(ui.Center).Gap(spaceMD).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
+				ui.Text(c, name).FontSize(onboardingBodySize).FontWeight(600)
+				status := s.deviceConnectionLabel()
+				if s.deviceReadBusy {
+					status = "正在检测"
+				}
+				ui.Text(c, status).FontSize(onboardingCaptionSize).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+			})
+			if appButton(c, a, "蓝牙设置…", false).Clicked() {
+				s.performSetupAction(setupBluetoothConnection)
+			}
+			if s.canRetryDeviceDetection() && appButton(c, a, "重试", false).Clicked() {
+				s.detectDevice()
+			}
+		})
+		sectionLine(c, a)
+		guide := profile.ConnectionGuide
+		if guide.FirstPairing == "" {
+			guide.FirstPairing = "让遥控器进入配对模式，在蓝牙设置中选择它。"
+		}
+		if guide.Reconnect == "" {
+			guide.Reconnect = "唤醒遥控器，在蓝牙设置中确认已连接。"
+		}
+		ui.Row(c).FillWidth().Gap(0).Children(func() {
+			s.onboardingInfoCard(c, a, "首次连接", guide.FirstPairing)
+			ui.Box(c).Width(lineWidth).FillHeight().Shrink(0).Background(a.separator)
+			s.onboardingInfoCard(c, a, "已经配对", guide.Reconnect)
+		})
+	})
+}
+
+func (s *shell) onboardingKeyboardDeviceSetup(c *ui.Context, a appearance) {
+	status, _, needsPermission := s.keyboardDeviceStatus()
+	if needsPermission {
+		status = "需要系统权限"
+	}
+	onboardingGroup(c, a, func() {
+		ui.Row(c).FillWidth().MinHeight(64).Padding(spaceSM, spaceMD).AlignItems(ui.Center).Gap(spaceMD).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
+				ui.Text(c, "键盘").FontSize(onboardingBodySize).FontWeight(600)
+				ui.Text(c, status).FontSize(onboardingCaptionSize).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+			})
+			if appButton(c, a, "键盘设置…", false).Clicked() {
+				s.openKeyboardSettingsFor(true)
+				c.Invalidate()
+			}
+		})
+		sectionLine(c, a)
+		ui.Column(c).FillWidth().Padding(spaceMD).Gap(spaceSM).Children(func() {
+			ui.Text(c, "按住触发键说话").FontSize(onboardingBodySize).FontWeight(600)
+			ui.Text(c, "您可以在按键映射中更换触发键和说话方式。").FillWidth().FontSize(onboardingCaptionSize).TextColor(a.theme.TextMuted)
 		})
 	})
 }
@@ -332,12 +400,15 @@ func (s *shell) onboardingVoiceStep(c *ui.Context, a appearance) {
 			for _, tool := range s.tools {
 				// Service-only tools are enabled in Plugins. The setup scan
 				// can offer an inactive tool only when it can locate or prepare it.
+				if s.onboarding.deviceChoice == onboardingDeviceKeyboard && !voiceToolUsesDirectText(tool) {
+					continue
+				}
 				if onboardingVoiceToolVisible(tool) && tool.releaseReady && (tool.kind != voiceRecognition || tool.active || tool.locateApplication != nil || tool.prepareAssets != nil) {
 					s.onboardingVoiceToolRow(c, a, tool)
 				}
 			}
 		}
-		if s.toolLoadFailed {
+		if s.toolLoadFailed || s.onboarding.deviceChoice == onboardingDeviceKeyboard {
 			s.onboardingPluginSettingsButton(c, a)
 		}
 	})

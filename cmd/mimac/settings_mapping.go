@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/keyboard"
 	"mimac.local/mimac/internal/platform/statuscolor"
 	"mimac.local/mimac/internal/voicetools"
 )
@@ -26,7 +27,25 @@ type mappingVoiceChoice struct {
 }
 
 func (s *shell) mappingSettings(c *ui.Context, a appearance) {
-	profile := s.activeProfile()
+	profiles := s.mappingDevices()
+	if len(profiles) == 0 && s.bindings.Devices != nil && !s.mappingLoadFailed && s.mappingView.profileID == "" {
+		ui.Column(c).Fill().Gap(spaceMD).Center().Children(func() {
+			if appButton(c, a, "使用键盘", false).Clicked() {
+				s.viewMappingDevice(keyboard.ProfileID)
+				if err := s.setKeyboardEnabled(true); err != nil {
+					s.mappingError = "无法启用键盘"
+				}
+			}
+			if appButton(c, a, "连接小米遥控器", false).Clicked() {
+				s.viewMappingDevice(s.activeProfile().ID)
+				s.deviceConnectionModalProfileID = s.activeProfile().ID
+				s.openSettingsModal(deviceConnectionModalID)
+			}
+		})
+		return
+	}
+	profile := s.mappingProfileFrom(profiles)
+	isKeyboard := profile.ID == keyboard.ProfileID
 	s.loadCloudProviderStatuses()
 	activeVoiceTools := make([]*voiceTool, 0, len(s.tools))
 	for _, tool := range s.tools {
@@ -35,6 +54,9 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 		}
 	}
 	voiceChoices := s.mappingVoiceChoices(activeVoiceTools)
+	if isKeyboard {
+		voiceChoices = slices.DeleteFunc(voiceChoices, func(choice mappingVoiceChoice) bool { return !voiceToolUsesDirectText(choice.tool) })
+	}
 	// Size the shared column for every button label, excluding menu-only detail.
 	choiceWidth := max(mappingChoiceWidth, appMenuButtonWidth(c, a, s.voiceSelectionLabel()))
 	for _, choice := range voiceChoices {
@@ -54,126 +76,24 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 	choiceWidth = min(choiceWidth, max(mappingChoiceWidth, maxListWidth-fixedWidth-mappingMenuWidth-spaceSM))
 	actionWidth := choiceWidth + mappingMenuWidth + spaceSM
 	listMinWidth := min(maxListWidth, fixedWidth+actionWidth)
-	if s.selectedButton == "" {
+	if !isKeyboard && s.selectedButton == "" {
 		s.selectedButton = profile.Model.DefaultSelectedButtonID
 	}
-	headerHeight := mappingHeaderHeight(a.fonts.caption)
+
 	rowHeight := mappingRowHeight(c, a)
 	buttonHeight := rowHeight - 2*settingsRowPadding
 	frameHeight := mappingReferenceFrameHeight(a.fonts.caption, rowHeight)
+	preview := "遥控器预览"
+	if isKeyboard {
+		preview = "键盘预览"
+	}
 	ui.Row(c).Fill().MinWidth(0).AlignItems(ui.Start).Gap(windowInset).Children(func() {
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Height(frameHeight).MaxHeightPercent(100).MinHeight(0).Role(ui.RoleGroup).Label("遥控器预览").Gap(sectionGap).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
-				if len(s.deviceProfiles) > 1 {
-					appMenuButton(c, a, profile.Name, false, s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize), func(menu *ui.Menu) {
-						for _, plugin := range s.deviceProfiles {
-							if menu.Item(plugin.Profile.Name).Checked(plugin.Profile.ID == profile.ID).Chosen() {
-								if err := s.selectDeviceProfile(plugin.Profile.ID); err != nil {
-									s.mappingError = "请先松开按键并停用当前设备"
-								}
-							}
-						}
-					}).FillWidth().MinWidth(0)
-				} else {
-					ui.Text(c, profile.Name).FillWidth().TextAlign(ui.Center).FontSize(a.fonts.body).FontWeight(600)
-				}
-				s.remoteBatteryIndicator(c, a, ui.Start)
-			})
-			ui.Column(c).Grow(1).Basis(0).FillWidth().MinHeight(0).AlignItems(ui.Center).Justify(ui.Center).Role(ui.RoleGroup).Label("遥控器展示区").Children(func() {
-				s.remoteModel(c, a, profile)
-			})
-			s.mappingFooter(c, a, buttonHeight)
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Height(frameHeight).MaxHeightPercent(100).MinHeight(0).Role(ui.RoleGroup).Label(preview).Gap(sectionGap).AlignItems(ui.Center).Children(func() {
+			s.mappingDeviceHeader(c, a, profile, profiles)
+			s.mappingDeviceStage(c, a, profile)
+			s.mappingDeviceFooter(c, a, isKeyboard, buttonHeight)
 		})
-		ui.Column(c).Grow(mappingListRatio).Basis(0).MinWidth(listMinWidth).Height(frameHeight).MaxHeightPercent(100).MinHeight(0).Role(ui.RoleGroup).Label("按键设置").Gap(spaceSM).Children(func() {
-			ui.Row(c).FillWidth().Height(headerHeight).Padding(0, settingsRowInset).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
-				ui.Text(c, "按键").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Grow(1).MinWidth(0)
-				ui.Text(c, "设备键值").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Width(mappingDefaultWidth)
-				ui.Text(c, "自定义").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Width(actionWidth)
-			})
-			ui.Scroll(c).Grow(1).Basis(0).FillWidth().MinHeight(0).Children(func() {
-				rows := ui.Column(c).Key("mapping-list/" + profile.ID).Gap(mappingRowGap).FillWidth().MinWidth(0)
-				var selectedBounds ui.Rect
-				rows.Children(func() {
-					for _, button := range profile.Buttons {
-						id := button.ID
-						row := ui.Column(c).Key(profile.ID+"/row/"+id).Gap(spaceXS).MinHeight(rowHeight).Padding(settingsRowPadding, settingsRowInset).FillWidth().MinWidth(0).Radius(settingsGroupRadius)
-						if s.selectedButton == id {
-							selectedBounds = row.LayoutBounds()
-						}
-						if s.revealButton == id {
-							row.ScrollIntoView()
-							s.revealButton = ""
-						}
-						row.Children(func() {
-							ui.Row(c).FillWidth().MinWidth(0).MinHeight(buttonHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
-								voiceButton := id == s.voiceButtonID()
-								selectLabel := "选择" + button.Label
-								selectButton := ui.ButtonBase(c).Label(selectLabel).Justify(ui.Start).Grow(1).MinWidth(0).MinHeight(buttonHeight).Padding(0).FocusRing(false)
-								if selectButton.FocusVisible() {
-									selectButton.Border(lineWidth, a.theme.Focus)
-								}
-								selectButton.Children(func() { ui.Text(c, button.Label).FontSize(a.fonts.body) })
-								if selectButton.Clicked() {
-									s.selectedButton = id
-									s.endShortcutRecording()
-									c.Invalidate()
-								}
-								ui.Text(c, button.DefaultLabel).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Width(mappingDefaultWidth)
-								if voiceButton {
-									s.mappingVoiceSelection(c, a, voiceChoices, choiceWidth, buttonHeight)
-								} else if s.editButton == id {
-									s.shortcutRecorder(c, a, choiceWidth, buttonHeight)
-								} else {
-									label := s.mappingLabel(profile.ID, id)
-									field := appButton(c, a, label, s.mappingLoadFailed).Label(button.Label+"的快捷键").Width(choiceWidth).MinHeight(buttonHeight).Padding(controlInset, spaceSM)
-									if field.Clicked() {
-										s.beginShortcutRecording(id)
-										c.Invalidate()
-									}
-								}
-								if voiceButton {
-									ui.Box(c).Width(mappingMenuWidth).MinHeight(buttonHeight).Shrink(0).PassThrough()
-								} else {
-									menuButton := styleAppButton(ui.ButtonBase(c), a, s.mappingLoadFailed).
-										Label(button.Label + "的预设").Role(ui.RoleMenuButton).
-										Width(mappingMenuWidth).MinHeight(buttonHeight).Padding(0).Center()
-									icon := s.systemSymbol("ellipsis", a.theme.Dark, accessoryIconSize)
-									menuButton.Children(func() {
-										ui.Box(c).Width(accessoryIconSize).Height(accessoryIconSize).
-											AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
-											if icon != nil {
-												image := ui.Image(c, icon).Width(accessoryIconSize).Height(accessoryIconSize).Fit(ui.Contain).Shrink(0)
-												if s.mappingLoadFailed {
-													image.Opacity(0.55)
-												}
-											} else {
-												dotColor := a.theme.Text
-												if s.mappingLoadFailed {
-													dotColor = a.disabled
-												}
-												ui.Row(c).Center().Gap(2).PassThrough().Children(func() {
-													for range 3 {
-														ui.Box(c).Size(2, 2).Radius(1).Background(dotColor).PassThrough()
-													}
-												})
-											}
-										})
-									})
-									if menuButton.Clicked() {
-										s.selectedButton = id
-										s.popupMenu(s.mappingMenu(id), menuButton.Bounds())
-									}
-								}
-							})
-							if s.editButton == id && s.mappingError != "" {
-								ui.Text(c, s.mappingError).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
-							}
-						})
-					}
-				})
-				movingSelectionBackground(c, rows, selectedBounds, a.theme.Surface, settingsGroupRadius, "mapping-selection")
-			})
-		})
+		s.mappingActionTable(c, a, profile, voiceChoices, mappingTableSize{choiceWidth, actionWidth, listMinWidth, frameHeight, rowHeight, buttonHeight})
 	})
 }
 
@@ -369,10 +289,12 @@ func (s *shell) beginShortcutRecording(id string) {
 			return
 		}
 	}
-	s.selectedButton, s.editButton, s.mappingError = id, id, ""
+	s.editButton, s.mappingError = id, ""
+	if id != keyboardTriggerRecorder {
+		s.selectedButton, s.revealButton = id, id
+	}
 	s.recorderFocus.Focus()
 	s.syncRecorderAccelerators()
-	s.revealButton = id
 }
 
 func (s *shell) endShortcutRecording() {
@@ -394,13 +316,13 @@ func (s *shell) mappingMenu(id string) *mygo.Menu {
 	} {
 		items = append(items, &mygo.MenuItem{Label: option.label, Checked: !toolBound && s.profile.Profiles[profileID][id] == option.value,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
-				if !s.closing && s.activeProfile().ID == profileID {
+				if !s.closing && s.mappingProfile().ID == profileID {
 					s.saveMapping(id, option.value)
 				}
 			}})
 	}
 	items = append(items, mygo.Separator(), &mygo.MenuItem{Label: "录入快捷键…", Click: func(*mygo.MenuItem, *mygo.Window) {
-		if !s.closing && s.activeProfile().ID == profileID {
+		if !s.closing && s.mappingProfile().ID == profileID {
 			s.beginShortcutRecording(id)
 			s.invalidateDeviceView()
 		}

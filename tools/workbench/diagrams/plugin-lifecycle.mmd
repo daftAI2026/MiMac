@@ -30,7 +30,7 @@ flowchart LR
     navigation -->|点击底部品牌行| about["[M] MiMac：同窗右栏关于；共用返回与前进历史"]
     shortcut["⌘, 或托盘「设置…」"] --> general["聚焦主窗口并进入通用"]
     window --> pluginPage["插件页：顶部直接显示分类筛选；本机识别行内提供模型目录入口"]
-    mapping["按键映射页：顶部设备名与电量；遥控器居中；底部状态与启停"] -.-> window
+    mapping["映射页共用设备标题、展示区、底栏和四列动作表"] -.-> window
 
     pluginPage --> filter{"分类：全部 / 设备 / 云端供应商 / 本机识别 / 语音输入法"}
     filter --> catalog["settingsColumns 两栏紧凑卡片\n组距 settingsSectionGap 32pt，卡片行列距 spaceLG 16pt"]
@@ -64,3 +64,12 @@ flowchart LR
     keyboard["keyboard"] -->|依赖| core
     runtime -->|意图开启且所需权限已获准| keyboard
     keyboard --> observe["被动监听，关闭时停止分发并断开本代"]
+    mapping --> view["切换查看设备，仅结束快捷键录入"]
+    view --> stage["按查看对象展示遥控器或键帽"]
+    observe -.->|只读触发键成员| stage
+    actions -->|键盘详情| keyboardDetails["键帽样式、麦克风和已识别键盘"]
+    mapping -->|键盘设置| keyboardDetails
+    keyboardDetails --> modal
+    keyboardDetails -->|仅更新样式| stage
+    view --> summary["键盘摘要忽略接收器，显示单台名称、唯一可信电量或设备数"]
+    summary -.-> catalog

@@ -14,6 +14,7 @@ import (
 )
 
 const deviceConnectionModalID = "device-connection"
+const keyboardSettingsModalID = "keyboard-settings"
 
 type settingsModalView struct {
 	title      string
@@ -177,11 +178,34 @@ func (s *shell) openSettingsModal(id string) {
 	}
 }
 
+func (s *shell) openKeyboardSettings() { s.openKeyboardSettingsFor(false) }
+
+func (s *shell) openKeyboardSettingsFor(onboarding bool) {
+	if s.closing {
+		return
+	}
+	s.endShortcutRecording()
+	s.keyboardModal.sequence++
+	sequence := s.keyboardModal.sequence
+	s.toolError = ""
+	s.keyboardModal = keyboardSettingsModalSnapshot{sequence: sequence, onboarding: onboarding, loading: s.window != nil || s.onboarding.window != nil}
+	s.openSettingsModal(keyboardSettingsModalID)
+	s.invalidateOnboardingWindow()
+	if s.keyboardModal.loading {
+		s.readKeyboardSettingsModal(sequence)
+	}
+}
+
 func (s *shell) closeSettingsModal() {
 	if s.settingsModalID == "" {
 		return
 	}
 	modalID := s.settingsModalID
+	if modalID == keyboardSettingsModalID {
+		s.toolError = ""
+		s.keyboardModal = keyboardSettingsModalSnapshot{sequence: s.keyboardModal.sequence + 1}
+		s.invalidateOnboardingWindow()
+	}
 	s.settingsModalID = ""
 	s.deviceConnectionModalProfileID = ""
 	if strings.HasPrefix(modalID, "cloud/") {
@@ -274,6 +298,11 @@ func (s *shell) settingsModalContent(c *ui.Context, a appearance, id string) set
 		return settingsModalView{
 			title: "设备连接指引", artwork: artwork, fallback: "waveform",
 			body: func() { s.deviceSettingsForProfile(c, a, profileID) },
+		}
+	case id == keyboardSettingsModalID:
+		return settingsModalView{
+			title: "键盘设置", artwork: "keyboard-i2.svg", monochrome: true, fallback: "keyboard",
+			body: func() { s.keyboardSettingsDetails(c, a) },
 		}
 	case strings.HasPrefix(id, "cloud/"):
 		provider, ok := speechProviderByKey(strings.TrimPrefix(id, "cloud/"))

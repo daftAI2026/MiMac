@@ -4,9 +4,9 @@ package keyboard
 
 import "fmt"
 
-// Listen is unavailable until a native passive input backend is implemented
+// ListenWithFeedback is unavailable until a native passive input backend is implemented
 // for the current platform.
-func Listen(trigger string, emit func(Event)) (*Listener, error) {
+func ListenWithFeedback(trigger string, emit func(Event), feedback func()) (*Listener, error) {
 	if !ValidTrigger(trigger) {
 		return nil, ErrInvalidTrigger
 	}

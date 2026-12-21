@@ -170,10 +170,10 @@ type darwinListener struct {
 	runLoop          uintptr
 }
 
-// Listen starts a passive, listen-only tap. emit runs serially on a dedicated
+// ListenWithFeedback starts a passive, listen-only tap. emit runs serially on a dedicated
 // background goroutine, not on the native tap thread or the MyGo main thread.
 // Hosts that require main-thread delivery should enqueue from emit.
-func Listen(trigger string, emit func(Event)) (*Listener, error) {
+func ListenWithFeedback(trigger string, emit func(Event), feedback func()) (*Listener, error) {
 	if !ValidTrigger(trigger) {
 		return nil, ErrInvalidTrigger
 	}
@@ -191,7 +191,7 @@ func Listen(trigger string, emit func(Event)) (*Listener, error) {
 	if !api.preflight() {
 		return nil, errors.New("keyboard: input monitoring unavailable")
 	}
-	d := &darwinListener{api: api, done: make(chan struct{}), dispatcher: newEventDispatcher(emit)}
+	d := &darwinListener{api: api, done: make(chan struct{}), dispatcher: newEventDispatcher(emit, feedback)}
 	d.state = newListenerState(plan, d.dispatcher)
 	if !currentTap.CompareAndSwap(nil, d) {
 		d.dispatcher.Close()
@@ -203,7 +203,7 @@ func Listen(trigger string, emit func(Event)) (*Listener, error) {
 		d.close()
 		return nil, err
 	}
-	return &Listener{closeFn: d.close}, nil
+	return &Listener{closeFn: d.close, snapshot: &d.dispatcher.snapshot}, nil
 }
 
 func (d *darwinListener) runTap(ready chan<- error) {
@@ -242,6 +242,7 @@ func (d *darwinListener) runTap(ready chan<- error) {
 	// as the callback, including while there is no keyboard traffic.
 	for !d.stopping.Load() {
 		if api.runLoopRun(api.defaultMode, 0.1, false) == 1 {
+			d.state.reset()
 			d.dispatcher.push(Event{Kind: Reset, At: time.Now()})
 			break
 		}
@@ -378,8 +379,21 @@ func newListenerState(plan triggerPlan, dispatcher *eventDispatcher) *listenerSt
 
 func (s *listenerState) reset() {
 	clear(s.pressed)
+	s.dispatcher.publish(0)
 	clear(s.mice)
 	s.active, s.blocked = false, false
+}
+
+func (s *listenerState) publishMembers() {
+	var mask uint32
+	for i, member := range s.plan.members {
+		for _, code := range member {
+			if s.pressed[code] {
+				mask |= 1 << i
+			}
+		}
+	}
+	s.dispatcher.publish(mask)
 }
 
 func (s *listenerState) pollute(kind Kind, at time.Time) {
@@ -441,6 +455,9 @@ func (s *listenerState) process(event nativeObservation) {
 	}
 	if down == s.pressed[code] {
 		return
+	}
+	if s.plan.codeToken[code] {
+		defer s.publishMembers()
 	}
 	if !down {
 		delete(s.pressed, code)

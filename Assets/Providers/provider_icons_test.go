@@ -15,6 +15,7 @@ import (
 func TestEveryProviderMarkParsesAndRendersAsSupportedSVG(t *testing.T) {
 	want := []string{
 		"alibabacloud-color.svg", "bailian-color.svg", "deepgram.svg", "elevenlabs.svg", "groq.svg",
+		"keyboard-i2.svg",
 		"nvidia-color.svg", "openai.svg", "qwen-color.svg", "siliconcloud-color.svg", "volcengine-color.svg",
 		"xiaomi-color.svg",
 	}

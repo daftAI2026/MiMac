@@ -92,11 +92,16 @@ func (s *shell) reconcileRemotePermissions(snapshot permissionGuideSnapshot) {
 		}
 	}
 	mic, _ := permissionGuideAccessForID(snapshot, permissionGuideMicrophone)
+	access := permissionGuideSnapshot{rows: []permissionGuideRow{
+		{id: permissionGuideInput, access: input}, {id: permissionGuidePostEvent, access: output}, {id: permissionGuideMicrophone, access: mic},
+	}}
+	keyboardChanged := !samePermissionGuideSnapshot(s.keyboardAccess, access)
+	s.keyboardAccess = access
 	s.reconcileKeyboard(input, output, mic)
 	if s.applyRemotePermissionSnapshot(permissionGuideSnapshot{rows: []permissionGuideRow{
 		{id: permissionGuideInput, access: input},
 		{id: permissionGuidePostEvent, access: output},
-	}}) {
+	}}) || keyboardChanged && s.keyboardSettings().Intent != inputIntentOff {
 		s.invalidateDeviceView()
 	}
 	if s.waitingForRemoteBluetooth() && s.liveAudio.bluetoothAuthorized() {
