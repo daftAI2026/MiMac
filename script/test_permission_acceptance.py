@@ -93,7 +93,8 @@ def ax_bounds(x, y, width=180, height=20):
 
 
 def ordinary_permission_nodes(*, input_pending=False, control_pending=False,
-                              bluetooth=False, bluetooth_pending=False):
+                              bluetooth=False, bluetooth_pending=False,
+                              microphone=False, microphone_pending=False):
     name = "MiMac Dev"
     nodes = [
         node("AXWindow", name, bounds=ax_bounds(0, 0, 1000, 700)),
@@ -133,6 +134,15 @@ def ordinary_permission_nodes(*, input_pending=False, control_pending=False,
                 node("AXStaticText", value="已授权", bounds=ax_bounds(1260, 280, 90, 22)),
                 node("AXStaticText", value="已授权", bounds=ax_bounds(440, 330, 100, 20)),
             ])
+    if microphone:
+        nodes.extend([
+            node("AXStaticText", "麦克风", bounds=ax_bounds(120, 390)),
+            node("AXButton", description="在系统设置中管理麦克风", bounds=ax_bounds(1040, 340, 220, 22)),
+            node("AXStaticText", value="未授权" if microphone_pending else "已授权",
+                 bounds=ax_bounds(440, 390, 100, 20)),
+            node("AXButton", "授权…", bounds=ax_bounds(1350, 340, 110, 22)) if microphone_pending
+            else node("AXStaticText", value="已授权", bounds=ax_bounds(1260, 340, 90, 22)),
+        ])
     return nodes
 
 
@@ -228,6 +238,91 @@ class ExistingInputTargetTests(unittest.TestCase):
 class OrdinaryGeneralPermissionViewTests(unittest.TestCase):
     def setUp(self):
         self.name = "MiMac Dev"
+
+    def test_general_dynamic_rows(self):
+        for bt, mic in [(False, False), (True, False), (False, True), (True, True)]:
+            options = dict(bluetooth=bt, microphone=mic, bluetooth_pending=bt, microphone_pending=mic)
+            cold = ordinary_permission_nodes(input_pending=True, control_pending=True, **options)
+            self.assertEqual(ordinary_permission_counts(cold, self.name)["row_count"], 2 + bt + mic)
+            self.assertEqual(general_input_action_target(cold, self.name, allow_bluetooth_pending=True), INPUT_ROW_TITLE)
+            reopened = ordinary_permission_nodes(control_pending=True, **options)
+            self.assertEqual(ordinary_existing_input_target(reopened, self.name, allow_bluetooth_pending=True),
+                             CONTROL_ROW_TITLES[0])
+            waiting = ordinary_permission_nodes(**options)
+            self.assertTrue(ordinary_permission_guide_complete(waiting, self.name, allow_bluetooth_pending=True))
+            self.assertEqual(ordinary_permission_guide_complete(waiting, self.name), not (bt or mic))
+            complete = ordinary_permission_nodes(bluetooth=bt, microphone=mic)
+            self.assertTrue(ordinary_permission_guide_complete(complete, self.name))
+
+    def test_general_rejects_lost_row_and_missing_status(self):
+        full = ordinary_permission_nodes(bluetooth=True, microphone=True)
+        self.assertIsNone(ordinary_permission_counts(full[:-3], self.name))
+        self.assertFalse(ordinary_permission_guide_complete(full[:-1], self.name))
+        runner = object.__new__(Acceptance)
+        runner.name = self.name
+        runner.general_row_keys = set(ordinary_permission_counts(full, self.name)["rows"])
+        with self.assertRaisesRegex(RuntimeError, "scope changed"):
+            runner.record_general_permissions_pass({"app": 101}, ordinary_permission_nodes(bluetooth=True), scope="test")
+
+    def test_manual_microphone_same_app_only(self):
+        runner = object.__new__(Acceptance)
+        runner.name, runner.auth_timeout = self.name, 1
+        runner.probe = lambda: {"app": 101}
+        runner.bluetooth_allow_actor = "user"
+        events, presses = [], []
+        runner.record = lambda stage, values: events.append(stage)
+        runner.press_permission_row = lambda pid, title: presses.append((pid, title))
+        initial = ordinary_permission_nodes(microphone=True, microphone_pending=True, bluetooth=True)
+        final = ordinary_permission_nodes(microphone=True, bluetooth=True)
+        runner.view = lambda pid: final if presses else initial
+        runner.record_general_permissions_pass({"app": 101, "settings": 202}, initial, scope="test")
+        self.assertEqual(presses, [(101, "在系统设置中管理麦克风")])
+        self.assertEqual(events, ["microphone_permission_request", "microphone_permission_readback",
+                                  "GENERAL_PERMISSIONS_PASS"])
+        runner.probe = lambda: {"app": 102}
+        with self.assertRaisesRegex(RuntimeError, "process changed"):
+            runner.record_general_permissions_pass({"app": 101}, initial, scope="test")
+
+    def test_runner_microphone_requires_exact_request(self):
+        runner = object.__new__(Acceptance)
+        runner.name, runner.auth_timeout = self.name, 1
+        runner.bundle, runner.identifier = Path("/tmp/MiMac Dev.app"), "dev.mimac.app.dev"
+        runner.driver = "permission-driver"
+        runner.probe = lambda: {"app": 101}
+        initial = ordinary_permission_nodes(microphone=True, microphone_pending=True, bluetooth=True)
+        final = ordinary_permission_nodes(microphone=True, bluetooth=True)
+        events = []
+        runner.record = lambda stage, values: events.append(stage)
+        runner.view = lambda pid: final if "microphone_system_allow_action" in events else initial
+        target = dict(target_app_pid=101, target_bundle_path=str(runner.bundle),
+                      target_bundle_id=runner.identifier, requested_app=self.name)
+        prompt = dict(target, status="ready", system_process_trusted=True, system_process_pid=201,
+                      requested_app_name_matched=True,
+                      system_bundle_id="com.apple.UserNotificationCenter",
+                      system_bundle_path="/System/Library/CoreServices/UserNotificationCenter.app",
+                      frontmost_bundle_id="com.apple.UserNotificationCenter",
+                      matched_prompt_line="Allow “MiMac Dev” to access your microphone?",
+                      exact_prompt_line_matched=True, allow_button_count=1, allow_button_label="Allow")
+        for changed in [dict(target_app_pid=102), dict(system_process_trusted=False), dict(allow_button_count=2),
+                        dict(target_bundle_path="/tmp/Other.app"), dict(target_bundle_id="other"),
+                        dict(requested_app="Other"), dict(frontmost_bundle_id="other"),
+                        dict(system_bundle_id="other"), dict(system_bundle_path="/tmp/Other.app"),
+                        dict(allow_button_label="Other"), dict(system_process_pid=0),
+                        dict(matched_prompt_line="Allow “MiMac Dev” to use Bluetooth?")]:
+            with patch("permission_acceptance.capture", return_value={**prompt, **changed}) as probe:
+                with self.assertRaises(RuntimeError):
+                    runner.record_general_permissions_pass({"app": 101}, initial, scope="test")
+                self.assertEqual(probe.call_count, 1)
+        runner.press_permission_row = lambda pid, label: events.append("press")
+        absent = dict(target, status="absent")
+        with patch("permission_acceptance.capture", side_effect=[
+            absent, absent, prompt, dict(prompt, performed="AXPress Allow", button_label="Allow",
+                                         authorization_actor="acceptance_runner")
+        ]) as native, patch("permission_acceptance.time.sleep") as sleep:
+            runner.record_general_permissions_pass({"app": 101, "settings": 202}, initial, scope="test")
+        sleep.assert_called_once_with(0.05)
+        self.assertEqual(native.call_args.args[1], "allow-microphone")
+        self.assertEqual(events[-2:], ["microphone_permission_readback", "GENERAL_PERMISSIONS_PASS"])
 
     def test_general_startup_waits_for_real_main_window_and_visible_navigation_button(self):
         self.assertFalse(ordinary_general_startup_ready(10892, [], self.name))
@@ -702,7 +797,7 @@ class ColdSettingsReattachTests(unittest.TestCase):
             instance.name = self.name
             instance.records = []
             instance.preflight_no_existing_sheet = lambda _scope: {
-                "app": 101, "settings": 202, "front": 202,
+                "app": 101, "settings": 0, "front": 101,
             }
             instance.view = lambda _pid, current=nodes: current
             instance.record = lambda stage, values: instance.records.append((stage, values))
@@ -715,6 +810,48 @@ class ColdSettingsReattachTests(unittest.TestCase):
                              if stage == "general_permissions_preflight")
             self.assertEqual(preflight["device_control_pending"], expected_pending)
             self.assertEqual(preflight["permission_rows"]["rows"]["device_control"], expected_state)
+
+    def test_general_cleanup_verifies_both_windows_and_preserves_unowned_settings(self):
+        runner = object.__new__(Acceptance)
+        runner.name, runner.driver, runner.bundle = self.name, "driver", "/tmp/MiMac Dev.app"
+        page = "Device Control and Data Access"
+        runner.general_settings = (202, page)
+        before = dict(app=101, settings=202, page=page, settings_process_count=1,
+                      password=False, system_sheet=False, restart=False,
+                      permission_card_window_count=1, permission_card_visible=True)
+        closed = dict(before, permission_card_window_count=0, permission_card_visible=False)
+        done = dict(closed, settings=0, settings_process_count=0)
+        receipt = dict(app=101, settings=202, page=page, settings_closed=True)
+        events = []
+        runner.record = lambda stage, values: events.append(stage)
+        runner.preflight_no_existing_sheet = lambda scope: before
+        with self.assertRaisesRegex(RuntimeError, "already running"):
+            runner.run_general_permissions()
+        for change in [dict(app=102), dict(settings=203), dict(page="Other"), dict(password=True),
+                       dict(system_sheet=True), dict(permission_card_window_count=2)]:
+            runner.probe = lambda: dict(before, **change)
+            with self.assertRaisesRegex(RuntimeError, "ownership"):
+                runner.close_general_permissions(101)
+        for final in (closed, before, done):
+            probes = iter([before, closed, final])
+            runner.probe = lambda: next(probes)
+            with patch.object(runner, "press") as press, patch(
+                "permission_acceptance.capture", return_value=receipt,
+            ) as native:
+                if final is done:
+                    runner.close_general_permissions(101)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "still open"):
+                        runner.close_general_permissions(101)
+                    self.assertEqual(events, [])
+                press.assert_called_once_with(101, "关闭系统权限面板")
+                native.assert_called_once_with("driver", "close-general-settings", runner.bundle, "101", "202", page)
+        self.assertEqual(events, ["GENERAL_PERMISSIONS_CLEANUP_PASS"])
+        runner.general_settings = None
+        probes = iter([dict(done, permission_card_window_count=1), done])
+        with patch.object(runner, "press"), patch("permission_acceptance.capture") as native:
+            runner.close_general_permissions(101)
+            native.assert_not_called()
 
     def test_full_run_targets_each_list_row_while_bluetooth_is_pending(self):
         initial = first_use_permission_nodes(input_pending=True, bluetooth=True, bluetooth_pending=True)
@@ -730,7 +867,7 @@ class ColdSettingsReattachTests(unittest.TestCase):
         instance.name = self.name
         initial = ordinary_permission_nodes(bluetooth=True, bluetooth_pending=True)
         complete = ordinary_permission_nodes(bluetooth=True)
-        state = {"app": 101, "settings": 202, "front": 202}
+        state = {"app": 101, "settings": 0, "front": 101}
         events = []
         instance.preflight_no_existing_sheet = lambda scope: state
         instance.view_if_windows_available = lambda pid: initial
@@ -741,7 +878,9 @@ class ColdSettingsReattachTests(unittest.TestCase):
             events.append("authorize_bluetooth")
             return bluetooth_permission_target(complete, self.name, scope)
         instance.ensure_bluetooth_permission = authorize
-        self.assertIs(instance.run_general_permissions(), state)
+        with patch.object(instance, "close_general_permissions") as cleanup:
+            self.assertIs(instance.run_general_permissions(), state)
+        cleanup.assert_called_once_with(101)
         self.assertEqual(events, [
             "list_permissions_ready_for_bluetooth", "authorize_bluetooth", "GENERAL_PERMISSIONS_PASS",
         ])
@@ -813,13 +952,13 @@ class ColdSettingsReattachTests(unittest.TestCase):
         native_drops = []
         control_scope = []
         final_state = {"app": 101, "settings": 202, "front": 202}
-        instance.preflight_no_existing_sheet = lambda _scope: dict(final_state)
+        instance.preflight_no_existing_sheet = lambda _scope: dict(final_state, settings=0, front=101)
         instance.view_if_windows_available = lambda _pid: initial
         instance.view = lambda _pid: next(view_sequence)
         instance.press_permission_row = lambda _pid, _row: {
             "ax_press_started_at": 1.0, "ax_press_completed_at": 1.1,
         }
-        instance.wait_auth_or = lambda _description, _predicate: dict(final_state)
+        instance.wait_auth_or = lambda _description, _predicate: dict(final_state, page="Input Monitoring")
         instance.record_window_latencies = lambda *_args: None
         instance.prepare_settings_for_drag = lambda state, **_kwargs: (state, {
             "focus_recovery_attempted": False,
@@ -854,7 +993,9 @@ class ColdSettingsReattachTests(unittest.TestCase):
             instance.record("test_bluetooth_allow", {})
             return bluetooth_permission_target(ordinary_permission_nodes(bluetooth=True), self.name, scope)
         instance.ensure_bluetooth_permission = grant_bluetooth
-        self.assertEqual(instance.run_general_permissions(), final_state)
+        with patch.object(instance, "close_general_permissions") as cleanup:
+            self.assertEqual(instance.run_general_permissions(), final_state)
+        cleanup.assert_called_once_with(101)
         stages = [stage for stage, _ in instance.records]
         self.assertEqual(stages[-3:], [
             "list_permissions_ready_for_bluetooth", "test_bluetooth_allow", "GENERAL_PERMISSIONS_PASS",
@@ -2564,10 +2705,12 @@ class BluetoothPermissionAcceptanceTests(unittest.TestCase):
         views = iter((pending, granted))
         instance.view = lambda _pid: next(views)
         absent = self.native_request_evidence("absent")
-        with patch("permission_acceptance.capture", side_effect=(absent, absent)) as native:
+        with patch("permission_acceptance.capture", side_effect=(absent, absent)) as native, \
+                patch("permission_acceptance.time.sleep") as sleep:
             result = instance.wait_for_bluetooth_state(
                 101, "ordinary-general-full", timeout=1, request_expected=True,
             )
+        sleep.assert_called_once_with(0.05)
         self.assertEqual(result["kind"], "granted")
         self.assertEqual(result["request"]["status"], "absent")
         self.assertEqual(native.call_count, 2)

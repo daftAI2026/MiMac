@@ -36,6 +36,8 @@ BLUETOOTH_REQUEST_BUNDLE = "com.apple.UserNotificationCenter"
 BLUETOOTH_REQUEST_PATH = "/System/Library/CoreServices/UserNotificationCenter.app"
 BLUETOOTH_DENY_LABELS = ("Don't Allow", "Don’t Allow", "不允许")
 DEFAULT_BLUETOOTH_ALLOW_ACTOR = "runner"
+PROMPT_POLL_SECONDS = 0.05
+RUNNER_PROMPT_TIMEOUT = 12
 PERMISSION_GUIDE_TRACE_LINE = re.compile(
     r"^permission_guide time=(?P<time>\S+) pid=(?P<pid>\d+) "
     r"event=(?P<event>[a-z_]+) service=(?P<service>[A-Za-z]+) "
@@ -48,7 +50,9 @@ PERMISSION_GUIDE_TRACE_LINE = re.compile(
 SYSTEM_SETTINGS_PATH = "/System/Applications/System Settings.app"
 PERMISSION_DROP_TRACE_SERVICES = {"input-monitoring": "ListenEvent", "device-control": "Accessibility"}
 GENERAL_PERMISSION_MANAGE = "管理权限…"
+MICROPHONE_ROW_TITLE = "在系统设置中管理麦克风"
 GENERAL_PERMISSION_TITLES = {
+    "microphone": ("麦克风",),
     "input": ("输入监控",),
     "device_control": CONTROL_PERMISSION_NAMES + ("辅助功能",),
     "bluetooth": BLUETOOTH_PERMISSION_NAMES,
@@ -80,12 +84,12 @@ def capture(*command):
     return data
 
 
-def wait_for(test, description, seconds=12):
+def wait_for(test, description, seconds=12, *, interval=0.18):
     deadline = None if seconds == 0 else time.monotonic() + seconds
     while deadline is None or time.monotonic() < deadline:
         if result := test():
             return result
-        time.sleep(0.18)
+        time.sleep(interval)
     raise RuntimeError(f"timed out waiting for {description}")
 
 
@@ -846,11 +850,17 @@ class Acceptance:
 
     def run_general_permissions(self):
         two_list_only = getattr(self, "two_list_permissions_only", False)
+        initial = self.preflight_no_existing_sheet("ordinary-general-permissions")
+        if not two_list_only and (initial["settings"] or initial.get("settings_process_count")):
+            raise RuntimeError("System Settings is already running; refusing to take ownership of user windows")
+        if not two_list_only:
+            self.general_settings = None
         state, pid, initial_nodes = self.open_ordinary_general_permission_card(
-            scope="ordinary-general-permissions",
+            scope="ordinary-general-permissions", initial_state=initial,
         )
         # Reuse existing grants if a previous run ended on this card.
         initial_counts = ordinary_permission_counts(initial_nodes, self.name)
+        self.general_row_keys = frozenset(initial_counts["rows"])
         if not two_list_only and initial_counts["rows"].get("input") == "granted":
             return self.complete_general_list_permissions(state, initial_nodes, "ordinary-general-existing-grants")
         input_title = general_input_action_target(
@@ -888,6 +898,8 @@ class Acceptance:
         ready, focus = self.prepare_settings_for_drag(
             ready, app_pid=pid, pages=INPUT_PAGES, stage="ordinary-general-input-monitoring",
         )
+        if not two_list_only:
+            self.general_settings = (settings_pid, ready["page"])
         self.record("input_ready", {**ready, **focus, "flow": "ordinary-general"})
         self.record("native_drop", self.drag(
             "drag-input", permission="input-monitoring", app_pid=pid,
@@ -1178,7 +1190,114 @@ class Acceptance:
             nodes = self.view(state["app"])
             scope = "ordinary-general-input-and-device-control"
         self.record_general_permissions_pass(state, nodes, scope=scope)
+        if hasattr(self, "general_settings"):
+            self.close_general_permissions(state["app"])
         return state
+
+    def close_general_permissions(self, pid):
+        settings_pid, page = self.general_settings or (0, "")
+        before = self.probe()
+        if (before["app"] != pid or before["permission_card_window_count"] != 1
+                or before["password"] or before["system_sheet"] or before["restart"]
+                or before["settings_process_count"] > 1
+                or (before["settings"] and (before["settings"], before["page"]) != (settings_pid, page))):
+            raise RuntimeError("permission card or Settings ownership changed before cleanup")
+        self.press(pid, "关闭系统权限面板")
+
+        def closed_card():
+            current = self.probe()
+            if current["app"] != pid or current["settings"] not in (0, settings_pid):
+                raise RuntimeError("process changed during permission cleanup")
+            if current["permission_card_window_count"] == 0 and not current["permission_card_visible"]:
+                return current
+            return None
+
+        after = wait_for(closed_card, "the exact permission card to close", 4)
+        if after["settings"]:
+            result = capture(self.driver, "close-general-settings", self.bundle,
+                             str(pid), str(settings_pid), page)
+            if (result.get("settings_closed") is not True or result.get("settings") != settings_pid
+                    or result.get("app") != pid or result.get("page") != page):
+                raise RuntimeError("missing exact Settings cleanup receipt")
+            after = closed_card()
+        if not after or after["settings_process_count"] != 0 or after["settings"]:
+            raise RuntimeError("permission card or System Settings still open")
+        self.record("GENERAL_PERMISSIONS_CLEANUP_PASS", {
+            "app": pid, "card": self.name + " 系统权限", "settings": settings_pid, "page": page,
+            "card_closed": True, "settings_closed": True, "settings_process_count": 0,
+            "permission_card_window_count": 0, "permission_card_visible": False,
+        })
+
+    def ensure_general_microphone(self, pid, rows):
+        def readback():
+            if self.probe().get("app") != pid:
+                raise RuntimeError("Dev process changed during microphone authorization")
+            counts = ordinary_permission_counts(self.view(pid), self.name)
+            if counts is None:
+                return None
+            current = counts["rows"]
+            if set(current) != set(rows) or any(
+                value != "granted" for key, value in current.items() if key != "microphone"
+            ):
+                raise RuntimeError("permission scope or previous grants changed during microphone authorization")
+            if current["microphone"] not in ("pending", "granted"):
+                raise RuntimeError("microphone denied or inconsistent across the two surfaces")
+            return counts
+
+        before = wait_for(readback, "same Dev microphone row on both surfaces", interval=PROMPT_POLL_SECONDS)
+        if before["rows"]["microphone"] == "granted":
+            return before
+        actor = getattr(self, "bluetooth_allow_actor", DEFAULT_BLUETOOTH_ALLOW_ACTOR)
+
+        def inspect_request(operation):
+            result = capture(self.driver, operation, self.bundle, str(pid))
+            if (result.get("target_app_pid") != pid or result.get("target_bundle_path") != str(self.bundle)
+                    or result.get("target_bundle_id") != self.identifier or result.get("requested_app") != self.name):
+                raise RuntimeError("microphone request target changed")
+            if operation == "inspect-microphone-request" and result.get("status") == "absent":
+                return None
+            if ((operation == "inspect-microphone-request" and result.get("status") != "ready")
+                    or result.get("system_process_pid", 0) <= 0 or result.get("requested_app_name_matched") is not True
+                    or result.get("system_process_trusted") is not True
+                    or result.get("system_bundle_id") != BLUETOOTH_REQUEST_BUNDLE
+                    or result.get("system_bundle_path") != BLUETOOTH_REQUEST_PATH
+                    or result.get("frontmost_bundle_id") != BLUETOOTH_REQUEST_BUNDLE
+                    or result.get("matched_prompt_line") != f"Allow “{self.name}” to access your microphone?"
+                    or result.get("exact_prompt_line_matched") is not True or result.get("allow_button_count") != 1
+                    or result.get("allow_button_label") != "Allow"):
+                raise RuntimeError("unverified microphone prompt")
+            return result
+
+        request = inspect_request("inspect-microphone-request") if actor == "runner" else None
+        if request is None:
+            self.press_permission_row(pid, MICROPHONE_ROW_TITLE)
+        self.record("microphone_permission_request", {
+            "app": pid, "permission_rows": before, "authorization_actor_requested": actor,
+        })
+        if actor == "runner":
+            request = request or wait_for(lambda: inspect_request("inspect-microphone-request"),
+                                          "exact microphone request", RUNNER_PROMPT_TIMEOUT,
+                                          interval=PROMPT_POLL_SECONDS)
+            self.record("microphone_system_request_matched", request)
+            action = inspect_request("allow-microphone")
+            if (action.get("performed") != "AXPress Allow" or action.get("button_label") != "Allow"
+                    or action.get("authorization_actor") != "acceptance_runner"):
+                raise RuntimeError("no native microphone Allow receipt")
+            self.record("microphone_system_allow_action", action)
+        else:
+            print("请本人在 MiMac Dev 的 macOS 麦克风窗口点「允许」。", file=sys.stderr, flush=True)
+
+        def authorized():
+            current = readback()
+            return current if current and current["rows"]["microphone"] == "granted" else None
+
+        timeout = self.auth_timeout if actor == "user" else RUNNER_PROMPT_TIMEOUT
+        final = wait_for(authorized, "microphone authorization", timeout, interval=PROMPT_POLL_SECONDS)
+        self.record("microphone_permission_readback", {
+            "app": pid, "permission_rows": final, "status": "granted",
+            "source": "same_app_general_and_card", "system_action_performed_by_runner": actor == "runner",
+        })
+        return final
 
     def record_general_permissions_pass(self, state, nodes, *, scope):
         counts = ordinary_permission_counts(nodes, self.name)
@@ -1198,6 +1317,9 @@ class Acceptance:
             return
         if rows.get("input") != "granted" or rows.get("device_control") != "granted":
             raise RuntimeError("the two list grants must be observed before continuing to Bluetooth")
+        expected = getattr(self, "general_row_keys", frozenset(rows))
+        if set(rows) != expected:
+            raise RuntimeError("ordinary permission scope changed after restart")
         if rows.get("bluetooth") == "pending":
             self.record("list_permissions_ready_for_bluetooth", {
                 "app": state["app"], "scope": scope, "permission_rows": counts,
@@ -1207,12 +1329,19 @@ class Acceptance:
                 raise RuntimeError("Bluetooth did not reach its authorized state on the same Dev")
             counts = final["counts"]
             rows = counts["rows"]
-        if counts["granted_row_count"] != counts["row_count"]:
+        if set(rows) != expected:
+            raise RuntimeError("ordinary permission scope changed after Bluetooth")
+        if rows.get("microphone") == "pending":
+            counts = self.ensure_general_microphone(state["app"], rows)
+            rows = counts["rows"]
+        if set(rows) != expected or counts["granted_row_count"] != counts["row_count"]:
             raise RuntimeError("ordinary permission completion did not retain all actual rows as granted")
         self.record("GENERAL_PERMISSIONS_PASS", {
             "scope": scope, "app": state["app"], "settings": state["settings"],
             "input_granted": rows.get("input") == "granted",
             "device_control_granted": rows.get("device_control") == "granted",
+            "microphone_present": "microphone" in rows,
+            "microphone_granted": rows.get("microphone") == "granted",
             "bluetooth_present": "bluetooth" in rows,
             "bluetooth_granted": rows.get("bluetooth") == "granted",
             "permission_rows": counts, "full_first_use_verified": False,
@@ -1670,7 +1799,7 @@ class Acceptance:
         return result
 
     def ensure_bluetooth_permission(self, pid, *, scope):
-        actor_requested = getattr(self, "bluetooth_allow_actor", "runner")
+        actor_requested = getattr(self, "bluetooth_allow_actor", DEFAULT_BLUETOOTH_ALLOW_ACTOR)
         initial = wait_for(
             lambda: bluetooth_permission_target(self.view(pid), self.name, scope),
             "the exact Dev permission rows, including any Bluetooth row",
@@ -1727,8 +1856,9 @@ class Acceptance:
                 "row_press_completed_at": press["ax_press_completed_at"],
             })
         self.record("bluetooth_permission_request", request_event)
-        outcome = self.wait_for_bluetooth_state(
-            pid, scope, timeout=self.auth_timeout, request_expected=True, initial=initial,
+        outcome = {"kind": "request", "request": existing_request} if press is None else self.wait_for_bluetooth_state(
+            pid, scope, timeout=self.auth_timeout if actor_requested == "user" else RUNNER_PROMPT_TIMEOUT,
+            request_expected=True, initial=initial,
         )
         if outcome["kind"] == "granted":
             actor = "user" if actor_requested == "user" else "external_before_runner"
@@ -1803,7 +1933,7 @@ class Acceptance:
         else:
             print("请只在已核对的 macOS 蓝牙授权窗口中点击 Allow / 允许；验收脚本不会代点。", file=sys.stderr, flush=True)
 
-        final_timeout = self.auth_timeout if actor_requested == "user" else 12
+        final_timeout = self.auth_timeout if actor_requested == "user" else RUNNER_PROMPT_TIMEOUT
         final = self.wait_for_bluetooth_state(pid, scope, timeout=final_timeout, initial=initial)
         if final["kind"] != "granted":
             raise RuntimeError("the same Dev permission row did not read Bluetooth as authorized after Allow")
@@ -1841,14 +1971,14 @@ class Acceptance:
         self.record("BLUETOOTH_ONLY_PASS", {
             "app": pid, "bundle_id": self.identifier, "bundle": str(self.bundle),
             "executable_sha256": self.sha, "scope": scope,
-            "authorization_actor_requested": getattr(self, "bluetooth_allow_actor", "runner"),
+            "authorization_actor_requested": getattr(self, "bluetooth_allow_actor", DEFAULT_BLUETOOTH_ALLOW_ACTOR),
             "permission_rows": final["counts"], "same_app_authorized_row_verified": True,
             "other_permissions_reset": False,
         })
 
     def wait_for_bluetooth_state(self, pid, scope, *, timeout, request_expected=False, initial=None,
                                  deny_action=None):
-        actor_requested = getattr(self, "bluetooth_allow_actor", "runner")
+        actor_requested = getattr(self, "bluetooth_allow_actor", DEFAULT_BLUETOOTH_ALLOW_ACTOR)
         started = time.monotonic()
         started_epoch = time.time()
         deadline = None if timeout == 0 else started + timeout
@@ -1939,7 +2069,7 @@ class Acceptance:
                     }
             if request.get("status") not in ("absent", "ready"):
                 raise RuntimeError("an unrelated or ambiguous system request is visible; no Allow button was pressed")
-            time.sleep(0.18)
+            time.sleep(PROMPT_POLL_SECONDS)
         self.record("BLUETOOTH_AUTH_TIMEOUT", {
             "scope": scope, "app": pid, "authorization_actor_requested": actor_requested,
             "permission_state": "pending", "request_expected": request_expected,
@@ -2048,6 +2178,8 @@ class Acceptance:
         ready, focus = self.prepare_settings_for_drag(
             ready, app_pid=pid, pages=CONTROL_PAGES, stage="existing-input-device-control",
         )
+        if hasattr(self, "general_settings"):
+            self.general_settings = (settings_pid, ready["page"])
         self.record("settings_page_ready", {
             "permission": "device-control", "app": ready["app"], "settings": settings_pid,
             "front": ready["front"], "page": ready["page"], "observed_at": time.time(),
@@ -3253,7 +3385,7 @@ def ordinary_permission_guide_complete(nodes, name, *, allow_bluetooth_pending=F
         return (
             states.get("input") == states.get("device_control") == "granted" and
             all(state in ("granted", "pending") for state in states.values()) and
-            pending.issubset({"bluetooth"}) and
+            pending.issubset({"bluetooth", "microphone"}) and
             exact_button_count(card, PERMISSION_ACTION_LABEL) == len(pending)
         )
     return (not pending and all(state == "granted" for state in states.values()) and
@@ -3271,9 +3403,8 @@ def general_input_action_target(nodes, name, *, allow_bluetooth_pending=False):
         return None
     if states.get("device_control") not in ("granted", "pending"):
         return None
-    if "bluetooth" in states and states["bluetooth"] not in (
-        ("granted", "pending") if allow_bluetooth_pending else ("granted",)
-    ):
+    allowed = ("granted", "pending") if allow_bluetooth_pending else ("granted",)
+    if any(states[key] not in allowed for key in ("bluetooth", "microphone") if key in states):
         return None
     expected_actions = sum(state == "pending" for state in states.values())
     if exact_button_count(card, PERMISSION_ACTION_LABEL) != expected_actions:
@@ -3289,11 +3420,10 @@ def ordinary_existing_input_target(nodes, name, *, allow_bluetooth_pending=False
     states = ordinary_permission_row_states(general, card, general_rows, card_rows)
     if states is None or states.get("input") != "granted" or states.get("device_control") != "pending":
         return None
-    if "bluetooth" in states and states["bluetooth"] not in (
-        ("granted", "pending") if allow_bluetooth_pending else ("granted",)
-    ):
+    allowed = ("granted", "pending") if allow_bluetooth_pending else ("granted",)
+    if any(states[key] not in allowed for key in ("bluetooth", "microphone") if key in states):
         return None
-    expected_actions = 2 if allow_bluetooth_pending and states.get("bluetooth") == "pending" else 1
+    expected_actions = sum(state == "pending" for state in states.values())
     if exact_button_count(card, PERMISSION_ACTION_LABEL) != expected_actions:
         return None
     return card_rows["device_control"]["route_title"]
@@ -3366,7 +3496,7 @@ def general_permission_rows(general):
             return None
         rows[kind] = row
     required = {"input", "device_control"}
-    return rows if required.issubset(rows) and set(rows).issubset(required | {"bluetooth"}) else None
+    return rows if required.issubset(rows) and set(rows).issubset(required | {"bluetooth", "microphone"}) else None
 
 
 def general_permission_row_status(general, row):
@@ -3378,6 +3508,8 @@ def general_permission_row_status(general, row):
 
 
 def permission_route_kind(label):
+    if label == MICROPHONE_ROW_TITLE:
+        return "microphone"
     if label == INPUT_ROW_TITLE:
         return "input"
     if label in CONTROL_ROW_TITLES:
@@ -3405,7 +3537,7 @@ def permission_route_rows(card):
         route_title = next(label for label in labels if permission_route_kind(label) == kind)
         rows[kind] = {**button, "route_title": route_title}
     required = {"input", "device_control"}
-    return rows if required.issubset(rows) and set(rows).issubset(required | {"bluetooth"}) else None
+    return rows if required.issubset(rows) and set(rows).issubset(required | {"bluetooth", "microphone"}) else None
 
 
 def permission_row_state(card, row):
@@ -4214,7 +4346,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--auth-timeout", default=120, type=int)
     parser.add_argument("--bluetooth-allow-actor", choices=("runner", "user"),
-                        help="record the Bluetooth Allow actor; runner mode AXPresses only the exact verified request, user mode waits for a manual Allow")
+                        help="Bluetooth and microphone Allow actor (default: runner). Use user to wait for manual Allow.")
     parser.add_argument("--bluetooth-deny", action="store_true",
                         help="on a fresh isolated first-use run, press only the unique exact macOS Bluetooth Don't Allow button and verify the same app's denied capability trace")
     parser.add_argument("--capture-device-control-frames", action="store_true",

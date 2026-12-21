@@ -206,18 +206,21 @@ let operation = args[1]
 let restartInspectionOperation = operation == "inspect-restart-prompt"
 let restartFocusOperation = operation == "recover-restart-prompt-focus"
 let orphanRestartOperation = operation == "restart-owned-orphan"
+let generalCleanupOperation = operation == "close-general-settings"
 let coldAttachCleanupOperation = operation == "close-cold-attach"
 let focusOperation = operation == "recover-settings-focus" || restartFocusOperation
-let bluetoothRequestOperation = operation == "inspect-bluetooth-request" ||
+let microphoneRequestOperation = operation == "inspect-microphone-request" || operation == "allow-microphone"
+let bluetoothRequestOperation = microphoneRequestOperation || operation == "inspect-bluetooth-request" ||
     operation == "allow-bluetooth" || operation == "deny-bluetooth"
 guard (operation == "cancel-auth" && args.count == 5) ||
       (operation == "recover-settings-focus" && args.count == 6) ||
       (restartFocusOperation && args.count == 8) ||
       (orphanRestartOperation && args.count == 7) ||
       (coldAttachCleanupOperation && args.count == 8) ||
+      (generalCleanupOperation && args.count == 6) ||
       (bluetoothRequestOperation && args.count == 4) ||
       (operation == "restart" && (args.count == 3 || args.count == 4)) ||
-      (operation != "cancel-auth" && !focusOperation && !coldAttachCleanupOperation &&
+      (operation != "cancel-auth" && !focusOperation && !coldAttachCleanupOperation && !generalCleanupOperation &&
        !bluetoothRequestOperation && args.count == 3) else {
     stop("unexpected arguments for permission operation")
 }
@@ -293,7 +296,9 @@ func inspectBluetoothRequest(expectedAppPID: Int32, performAllow: Bool, performD
     guard isTrusted else { stop("the system Bluetooth request owner failed its Apple identity check: \(trustResult)") }
     let requestPID = requestApp.processIdentifier
     let requestWindows = windows(requestPID).filter { property($0, "AXRole") == "AXWindow" }
-    let expectedPromptLine = "Allow “\(name)” to use Bluetooth?"
+    let expectedPromptLine = microphoneRequestOperation
+        ? "Allow “\(name)” to access your microphone?"
+        : "Allow “\(name)” to use Bluetooth?"
     let candidates = requestWindows.compactMap { window -> (AXUIElement, [AXUIElement], String)? in
         let windowElements = elements([window])
         let matchedLine = windowElements.flatMap { element in
@@ -371,6 +376,10 @@ func inspectBluetoothRequest(expectedAppPID: Int32, performAllow: Bool, performD
         .merging(requestEvidence) { _, new in new }
     }
     guard performAllow else { return evidence }
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == requestPID,
+          requestWindows.count == 1, !targetApp.isTerminated, !requestApp.isTerminated else {
+        stop("permission owner, foreground, or target changed before Allow")
+    }
     let startedAt = Date().timeIntervalSince1970
     guard AXUIElementPerformAction(allowButton, kAXPressAction as CFString) == .success else {
         stop("AXPress on the exact Bluetooth Allow button failed")
@@ -525,7 +534,7 @@ if bluetoothRequestOperation {
     guard let expectedAppPID = Int32(args[3]) else { stop("Bluetooth request inspection needs the exact app PID") }
     let result = inspectBluetoothRequest(
         expectedAppPID: expectedAppPID,
-        performAllow: operation == "allow-bluetooth",
+        performAllow: operation == "allow-bluetooth" || operation == "allow-microphone",
         performDeny: operation == "deny-bluetooth",
     )
     emit(result)
@@ -624,6 +633,59 @@ if operation == "probe" || focusOperation || restartInspectionOperation || opera
     extraAccessWarning = false
 }
 
+func verifySettingsForCleanup(_ expectedSettingsPID: Int32, _ expectedPage: String, pages: [String]) {
+    guard settingsApps.count == 1, settingsPID == expectedSettingsPID,
+          settingsApp?.bundleIdentifier == settingsID,
+          settingsApp?.bundleURL?.resolvingSymlinksInPath().path == settingsPath,
+          settingsWindows.count == 1, pageIndices.count == 1, title == expectedPage,
+          pages.contains(expectedPage),
+          frontPID == expectedSettingsPID || frontPID == appPID else {
+        stop("cleanup requires the exact unique Settings process and the page opened by this run")
+    }
+    let settingsScene = scene.filter {
+        $0[kCGWindowOwnerPID as String] as? Int32 == expectedSettingsPID &&
+        $0[kCGWindowName as String] as? String == expectedPage &&
+        ($0[kCGWindowAlpha as String] as? Double ?? 1) > 0.05
+    }
+    guard settingsScene.count == 1 else {
+        stop("the Settings page is not uniquely visible")
+    }
+}
+
+func terminateSettings(_ expectedSettingsPID: Int32) {
+    let settingsTerminationAccepted = settingsApp?.terminate() ?? false
+    guard settingsTerminationAccepted else {
+        stop("the exact Settings process did not accept the cleanup quit")
+    }
+    let settingsDeadline = Date(timeIntervalSinceNow: 4)
+    while Date() < settingsDeadline {
+        let remaining = NSRunningApplication.runningApplications(withBundleIdentifier: settingsID)
+            .contains { $0.processIdentifier == expectedSettingsPID && !$0.isTerminated }
+        if !remaining { break }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+    }
+    let settingsClosed = !NSRunningApplication.runningApplications(withBundleIdentifier: settingsID)
+        .contains { $0.processIdentifier == expectedSettingsPID && !$0.isTerminated }
+    guard settingsClosed else {
+        stop("the exact Settings process did not exit after cleanup")
+    }
+}
+
+if generalCleanupOperation {
+    guard let expectedAppPID = Int32(args[3]), expectedAppPID > 0,
+          let expectedSettingsPID = Int32(args[4]), expectedSettingsPID > 0,
+          appPID == expectedAppPID, apps.count == 1, candidates.count == 1,
+          !password, systemSheets.isEmpty, restartActions.isEmpty, !restartPromptOwned,
+          !extraAccessWarning, permissionCardAX.isEmpty, !permissionCardVisible else {
+        stop("General cleanup requires the exact app, a closed card and no modal")
+    }
+    verifySettingsForCleanup(expectedSettingsPID, args[5], pages: inputPage + controlPage)
+    terminateSettings(expectedSettingsPID)
+    emit(["performed": operation, "app": Int(appPID), "settings": Int(expectedSettingsPID),
+          "page": args[5], "settings_closed": true])
+    exit(0)
+}
+
 if coldAttachCleanupOperation {
     guard let expectedAppPID = Int32(args[3]), expectedAppPID > 0,
           let expectedSettingsPID = Int32(args[4]), expectedSettingsPID >= 0,
@@ -655,22 +717,7 @@ if coldAttachCleanupOperation {
             }
         }
     } else {
-        guard settingsApps.count == 1, settingsPID == expectedSettingsPID,
-              settingsApp?.bundleIdentifier == settingsID,
-              settingsApp?.bundleURL?.resolvingSymlinksInPath().path == settingsPath,
-              settingsWindows.count == 1, pageIndices.count == 1, title == expectedPage,
-              controlPage.contains(expectedPage),
-              frontPID == expectedSettingsPID || frontPID == appPID else {
-            stop("cold attachment cleanup requires the exact unique Settings process and the page opened by this run")
-        }
-        let settingsScene = scene.filter {
-            $0[kCGWindowOwnerPID as String] as? Int32 == expectedSettingsPID &&
-            $0[kCGWindowName as String] as? String == expectedPage &&
-            ($0[kCGWindowAlpha as String] as? Double ?? 1) > 0.05
-        }
-        guard settingsScene.count == 1 else {
-            stop("the cold attachment Settings page is not uniquely visible")
-        }
+        verifySettingsForCleanup(expectedSettingsPID, expectedPage, pages: controlPage)
         settingsWasOpened = true
         preserveUnownedSettings = false
     }
@@ -691,22 +738,8 @@ if coldAttachCleanupOperation {
 
     var settingsClosed: Bool
     if settingsWasOpened {
-        let settingsTerminationAccepted = settingsApp?.terminate() ?? false
-        guard settingsTerminationAccepted else {
-            stop("the exact Settings process did not accept the cleanup quit")
-        }
-        let settingsDeadline = Date(timeIntervalSinceNow: 4)
-        while Date() < settingsDeadline {
-            let remaining = NSRunningApplication.runningApplications(withBundleIdentifier: settingsID)
-                .contains { $0.processIdentifier == expectedSettingsPID && !$0.isTerminated }
-            if !remaining { break }
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
-        }
-        settingsClosed = !NSRunningApplication.runningApplications(withBundleIdentifier: settingsID)
-            .contains { $0.processIdentifier == expectedSettingsPID && !$0.isTerminated }
-        guard settingsClosed else {
-            stop("the exact cold attachment Settings process did not exit after cleanup")
-        }
+        terminateSettings(expectedSettingsPID)
+        settingsClosed = true
     } else {
         settingsClosed = settingsApps.isEmpty
     }
