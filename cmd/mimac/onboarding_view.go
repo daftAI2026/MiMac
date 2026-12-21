@@ -121,7 +121,7 @@ func (s *shell) onboardingView(c *ui.Context) {
 		})
 		ui.Text(c, onboardingStepPosition(s.onboarding.step)).FillWidth().FontSize(onboardingCaptionSize).TextAlign(ui.Center).TextColor(a.theme.TextMuted)
 	})
-	if s.settingsModalID == keyboardSettingsModalID && s.keyboardModal.onboarding {
+	if s.onboarding.window == nil && s.settingsModalID == keyboardSettingsModalID && s.keyboardModal.onboarding {
 		s.renderSettingsModal(c, appAppearance(c.Theme().Dark, s.preferencesState.value.TextSize))
 	}
 }

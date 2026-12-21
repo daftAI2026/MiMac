@@ -1,5 +1,5 @@
 // [INPUT] Current cloud settings, temporary credentials and connection test results.
-// [OUTPUT] Provider-specific fields, tinted credential symbols and probe reset when the draft changes.
+// [OUTPUT] Shared dialog sections with provider-specific fields, tinted credential symbols and probe reset when the draft changes.
 // [POS] Cloud speech configuration draft shared by provider modals. Update CLAUDE.md.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -294,8 +294,7 @@ func transcriptGroup(c *ui.Context, a appearance, title string, render func()) {
 }
 
 func transcriptGroupWithAction(c *ui.Context, a appearance, title string, trailing func(), render func()) {
-	ui.Column(c).FillWidth().Gap(spaceXS).Children(func() {
-		settingsGroupHeading(c, a, title, trailing)
+	settingsModalSection(c, a, title, trailing, func() {
 		settingsGroup(c, a, render).Role(ui.RoleGroup).Label(title)
 	})
 }
@@ -450,7 +449,7 @@ func (s *shell) updateCloudSpeech(tool *voiceTool, draft *openAISpeechSettingsDr
 }
 
 func (s *shell) updateCloudSpeechWithDispatch(tool *voiceTool, draft *openAISpeechSettingsDraft, remove bool, dispatch func(func())) {
-	if tool == nil || tool.busy || s.speechConfigurationBusy() {
+	if tool == nil || tool.busy || s.cloudSpeechSaving || s.speechConfigurationBusy() {
 		return
 	}
 	settings, selection, account, value, err := draft.prepareSave()

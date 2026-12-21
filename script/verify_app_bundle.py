@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# [INPUT] Bundle identity, native binaries and declared resources.
+# [OUTPUT] Verified launch receipt with document hashes.
+# [POS] Development and release bundle verification.
+# [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 """Reject incomplete native bundles before launching or packaging MiMac."""
 import argparse
 import hashlib
@@ -58,6 +62,7 @@ OFFLINE_ASR_WORKERS = ("speech", "mimac-offline-asr-worker")
 OFFLINE_ASR_LIBRARIES = ("libsherpa-onnx-c-api.dylib", "libonnxruntime.dylib")
 
 
+PRIVACY = "PRIVACY.md"
 NOTICE_INDEX = "third-party-notices.json"
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 
@@ -88,6 +93,10 @@ def verify_notices(resources, paths=None, *, source_root=SOURCE_ROOT):
             raise ValueError(f"notice hash mismatch: {name}")
         hashes["Resources/" + name] = digest
 
+    # Privacy participates in basename checks but is not a third-party notice.
+    if sources.pop(PRIVACY, None) != source_root / PRIVACY:
+        raise ValueError(f"missing {PRIVACY} in mygo.json")
+    compare(PRIVACY, source_root / PRIVACY)
     index = source_root / "Assets/Licenses" / NOTICE_INDEX
     compare(NOTICE_INDEX, index)
     entries = json.loads(index.read_text(encoding="utf-8"))

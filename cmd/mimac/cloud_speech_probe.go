@@ -50,9 +50,7 @@ func (s *shell) startCloudSpeechProbe(draft *openAISpeechSettingsDraft, run func
 			}
 			draft.probe = nil
 			draft.setProbeResult(err, elapsed)
-			if s.window != nil {
-				s.window.Invalidate()
-			}
+			s.invalidateSettingsModal()
 		})
 	}()
 }

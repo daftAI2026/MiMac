@@ -15,6 +15,9 @@ test('workbench source snapshots point at existing settings modules', async () =
     'cmd/mimac/settings_plugins_catalog.go',
     'cmd/mimac/settings_plugin_cards.go',
     'cmd/mimac/settings_modal.go',
+    'cmd/mimac/settings_sheet.go',
+    'cmd/mimac/settings_privacy_modal.go',
+    'cmd/mimac/settings_licenses_modal.go',
     'cmd/mimac/settings_plugins_offline_modal.go',
     'Assets/Providers/embed.go',
   ];

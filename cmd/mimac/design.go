@@ -1,6 +1,7 @@
 // [INPUT] Theme, type scale and shared UI measurements.
-// [OUTPUT] Reusable settings rows, inline credential controls, capsule badges and layout tokens.
+// [OUTPUT] Shared dialog sections, settings rows, inline credential controls, capsule badges and layout tokens.
 // [POS] Host visual design components.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -18,7 +19,8 @@ const (
 	modelSelectionLine      float32 = 1
 	windowInset             float32 = 24
 	modalWidth              float32 = 520
-	modalBackdropOpacity    float32 = 0.28
+	modalHeaderHeight       float32 = 56
+	modalFooterInset        float32 = 12
 	settingsPaneInset       float32 = 20
 	settingsPaneTop         float32 = 20
 	settingsRowInset        float32 = 10
@@ -252,6 +254,13 @@ func settingsListGroup(c *ui.Context, a appearance, rows ...func()) ui.Element {
 			row()
 			drawn = true
 		}
+	})
+}
+
+func settingsModalSection(c *ui.Context, a appearance, title string, trailing, content func()) {
+	ui.Column(c).FillWidth().MinWidth(0).Gap(spaceXS).Children(func() {
+		settingsGroupHeading(c, a, title, trailing)
+		content()
 	})
 }
 

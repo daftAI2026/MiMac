@@ -16,6 +16,10 @@ type trayState struct {
 }
 
 func (s *shell) showPage(page settingsPage) {
+	if s.modalSaving() {
+		return
+	}
+	s.closeSettingsModal()
 	s.navigate(page)
 	s.showWorkspace()
 	s.invalidateDeviceView()

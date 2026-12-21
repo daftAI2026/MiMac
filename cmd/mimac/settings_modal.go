@@ -1,6 +1,7 @@
 // [INPUT] Plugin and device configuration views backed by the current shell state.
-// [OUTPUT] Centered in-window dialog with a scrollable body and fixed footer actions and feedback.
-// [POS] Shared plugin and device modal shell. Update CLAUDE.md with this contract.
+// [OUTPUT] Shared sheet content with a fixed glass header and footer.
+// [POS] Shared settings dialog and per-opening state. Update CLAUDE.md with this contract.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -46,77 +47,97 @@ type settingsModalFooter struct {
 }
 
 func (s *shell) settingsModal(c *ui.Context, a appearance, view settingsModalView, dismiss func()) {
-	open := true
-	dialog := ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, modalBackdropOpacity))
-		panel.Width(modalWidth).MaxHeight(windowHeight-contentHeaderHeight-settingsPaneInset).Padding(settingsPaneInset).
-			Gap(spaceMD).Radius(settingsGroupRadius).Background(a.theme.Background).Border(lineWidth, a.theme.Border).
-			Role(ui.RoleDialog).Label(view.title)
-		panel.Children(func() {
-			c.OnWindowShortcut(ui.Cmd, ui.KeyW, dismiss)
-			ui.Row(c).FillWidth().MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
-				s.pluginArtwork(c, a, view.artwork, view.fallback, view.monochrome, view.tool)
-				ui.Text(c, view.title).FontSize(a.fonts.title).FontWeight(600).TextColor(a.theme.Text).
-					Grow(1).MinWidth(0).Role(ui.RoleHeading).Level(2)
-				if view.websiteURL != "" {
-					s.settingsExternalLinkButton(c, a, "settings-modal-website", "官网", view.websiteURL)
-				}
-			})
-			ui.Scroll(c).Key("settings-modal-scroll").TrackScroll(view.scroll).FillWidth().Grow(1).MinHeight(0).Children(func() {
-				ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(view.body)
-			})
-			footer := settingsModalFooter{}
-			if view.footer != nil {
-				footer = view.footer()
+	scroll := view.scroll
+	if scroll == nil {
+		if s.modalScroll == nil {
+			s.modalScroll = &ui.ScrollState{}
+		}
+		scroll = s.modalScroll
+	}
+	s.settingsSheetView(c, a, view, scroll, dismiss)
+}
+
+func (s *shell) settingsSheetView(c *ui.Context, a appearance, view settingsModalView, scroll *ui.ScrollState, dismiss func()) {
+	c.OnWindowShortcut(ui.Cmd, ui.KeyW, dismiss)
+	c.OnWindowShortcut(0, ui.KeyEscape, dismiss)
+	panel := ui.Column(c).Width(modalWidth).Background(a.theme.Background).Role(ui.RoleDialog).Label(view.title)
+	if s.sheet != nil {
+		panel.FillHeight()
+	} else {
+		// A layout-only host can render the sheet independently of the parent frame.
+		panel.Absolute().Top(0).Left(0).MaxHeight(windowHeight - contentHeaderHeight - settingsPaneInset)
+	}
+	panel.Children(func() {
+		ui.Scroll(c).Grow(1).Key("settings-modal-scroll").TrackScroll(scroll).FillWidth().MinHeight(0).Shrink(1).
+			Padding(modalHeaderHeight, settingsPaneInset, spaceLG).ScrollbarInsets(modalHeaderHeight, 0, 0).Children(func() {
+			ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(view.body)
+		})
+		scrollingHeader(c, scroll, modalHeaderHeight, 0)
+		header := ui.Row(c).Absolute().Left(0).Right(0).Top(0).Height(modalHeaderHeight).
+			Padding(0, settingsPaneInset).AlignItems(ui.Center).Gap(spaceSM)
+		header.Clicked() // Block clicks on rows scrolled behind the title.
+		header.Children(func() {
+			s.pluginArtwork(c, a, view.artwork, view.fallback, view.monochrome, view.tool)
+			ui.Text(c, view.title).FontSize(a.fonts.title).FontWeight(600).TextColor(a.theme.Text).
+				Grow(1).MinWidth(0).Role(ui.RoleHeading).Level(2)
+			if view.websiteURL != "" {
+				s.settingsExternalLinkButton(c, a, "settings-modal-website", "官网", view.websiteURL)
 			}
-			if footer.primaryLabel == "" && footer.cancelLabel == "" {
-				footer.primaryLabel = "关闭"
-				footer.primary = dismiss
-			}
-			if s.settingsModalID != licensesModalID && s.toolError != "" {
-				ui.Text(c, s.toolError).FillWidth().MinWidth(0).FontSize(a.fonts.caption).
-					TextColor(a.theme.Danger).Role(ui.RoleStatus)
-			}
-			sectionLine(c, a)
-			ui.Row(c).FillWidth().MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
-				ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
-					if footer.testConnection != nil {
-						modalFooterButton(c, a, "测试连接", footer.testDisabled, footer.testConnection, false)
-					}
-					ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
-						if footer.statusSucceeded {
-							s.settingsReadyMark(c, a, "")
-						}
-						if footer.status != "" {
-							color := a.theme.TextMuted
-							if footer.statusFailed {
-								color = a.theme.Danger
-							}
-							status := ui.Text(c, footer.status).FontSize(a.fonts.caption).TextColor(color).
-								Shrink(1).MinWidth(0).SingleLine().Role(ui.RoleStatus)
-							if footer.statusFailed {
-								status.Tooltip(footer.status)
-							}
-						}
-					})
-					if footer.auxiliaryLabel != "" {
-						modalFooterButton(c, a, footer.auxiliaryLabel, footer.auxiliaryDisabled, footer.auxiliary, false)
-					}
-				})
-				ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
-					if footer.cancelLabel != "" {
-						modalFooterButton(c, a, footer.cancelLabel, footer.cancelDisabled, footer.cancel, false)
-					}
-					if footer.primaryLabel != "" {
-						modalFooterButton(c, a, footer.primaryLabel, footer.primaryDisabled, footer.primary, footer.primaryLabel == "关闭")
-					}
-				})
-			})
+		})
+		sectionLine(c, a)
+		ui.Column(c).FillWidth().Shrink(0).Padding(modalFooterInset, settingsPaneInset).Gap(spaceSM).Children(func() {
+			s.modalActions(c, a, view, dismiss)
 		})
 	})
-	if dialog.Dismissed() {
-		dismiss()
+}
+
+func (s *shell) modalActions(c *ui.Context, a appearance, view settingsModalView, dismiss func()) {
+	footer := settingsModalFooter{}
+	if view.footer != nil {
+		footer = view.footer()
 	}
+	if footer.primaryLabel == "" && footer.cancelLabel == "" {
+		footer.primaryLabel = "关闭"
+		footer.primary = dismiss
+	}
+	if s.settingsModalID != licensesModalID && s.settingsModalID != privacyModalID && s.toolError != "" {
+		ui.Text(c, s.toolError).FillWidth().MinWidth(0).FontSize(a.fonts.caption).
+			TextColor(a.theme.Danger).Role(ui.RoleStatus)
+	}
+	ui.Row(c).FillWidth().MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
+		ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
+			if footer.testConnection != nil {
+				modalFooterButton(c, a, "测试连接", footer.testDisabled, footer.testConnection, false)
+			}
+			ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
+				if footer.statusSucceeded {
+					s.settingsReadyMark(c, a, "")
+				}
+				if footer.status != "" {
+					color := a.theme.TextMuted
+					if footer.statusFailed {
+						color = a.theme.Danger
+					}
+					status := ui.Text(c, footer.status).FontSize(a.fonts.caption).TextColor(color).
+						Shrink(1).MinWidth(0).SingleLine().Role(ui.RoleStatus)
+					if footer.statusFailed {
+						status.Tooltip(footer.status)
+					}
+				}
+			})
+			if footer.auxiliaryLabel != "" {
+				modalFooterButton(c, a, footer.auxiliaryLabel, footer.auxiliaryDisabled, footer.auxiliary, false)
+			}
+		})
+		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
+			if footer.cancelLabel != "" {
+				modalFooterButton(c, a, footer.cancelLabel, footer.cancelDisabled, footer.cancel, false)
+			}
+			if footer.primaryLabel != "" {
+				modalFooterButton(c, a, footer.primaryLabel, footer.primaryDisabled, footer.primary, footer.primaryLabel == "关闭")
+			}
+		})
+	})
 }
 
 func (s *shell) settingsExternalLinkButton(c *ui.Context, a appearance, key, label, url string) ui.Element {
@@ -165,63 +186,74 @@ func modalFooterButton(c *ui.Context, a appearance, label string, disabled bool,
 }
 
 func (s *shell) openSettingsModal(id string) {
-	if id == "" || s.closing {
+	s.beginSettingsModal(id, false, "")
+}
+
+func (s *shell) beginSettingsModal(id string, onboarding bool, profile string) {
+	if id == "" || s.closing || s.modalSaving() || s.permissionGuideVisible() {
 		return
 	}
-	if s.settingsModalID != id {
-		s.clearOpenAISpeechDraft()
+	if s.sheet != nil && s.settingsModalID == id && s.keyboardModal.onboarding == onboarding && s.deviceConnectionModalProfileID == profile {
+		return
 	}
-	s.closePreferencesForm()
-	s.offlineFilesExpanded = false
-	s.licenses = nil
-	if id == licensesModalID {
+	s.closeSettingsModal()
+	s.clearOpenAISpeechDraft()
+	if !onboarding {
+		s.closePreferencesForm()
+	}
+	if id == deviceConnectionModalID {
+		s.deviceConnectionModalProfileID = profile
+	}
+	if id == keyboardSettingsModalID {
+		s.endShortcutRecording()
+		s.toolError = ""
+		s.keyboardModal = keyboardSettingsModalSnapshot{sequence: s.keyboardModal.sequence + 1, onboarding: onboarding}
+		s.keyboardModal.loading = s.settingsModalParent(id) != nil
+	}
+	switch id {
+	case privacyModalID:
+		resources, _ := mygo.App.Path(mygo.PathResources)
+		s.privacy = readPrivacy(resources)
+	case licensesModalID:
 		resources, _ := mygo.App.Path(mygo.PathResources)
 		s.licenses = newLicenseModal(resources)
 	}
 	s.settingsModalID = id
-	if s.window != nil {
-		s.window.Invalidate()
+	s.queueSettingsSheet()
+	if id == deviceConnectionModalID && s.sheet != nil {
+		s.refreshBatteryForVisiblePage()
 	}
+	s.invalidateSettingsModal()
 }
 
 func (s *shell) openKeyboardSettings() { s.openKeyboardSettingsFor(false) }
-
 func (s *shell) openKeyboardSettingsFor(onboarding bool) {
-	if s.closing {
-		return
-	}
-	s.endShortcutRecording()
-	s.keyboardModal.sequence++
-	sequence := s.keyboardModal.sequence
-	s.toolError = ""
-	s.keyboardModal = keyboardSettingsModalSnapshot{sequence: sequence, onboarding: onboarding, loading: s.window != nil || s.onboarding.window != nil}
-	s.openSettingsModal(keyboardSettingsModalID)
-	s.invalidateOnboardingWindow()
-	if s.keyboardModal.loading {
-		s.readKeyboardSettingsModal(sequence)
-	}
+	s.beginSettingsModal(keyboardSettingsModalID, onboarding, "")
 }
 
-func (s *shell) closeSettingsModal() {
-	if s.settingsModalID == "" {
+func (s *shell) releaseModalContent() {
+	id := s.settingsModalID
+	if id == "" {
 		return
 	}
-	modalID := s.settingsModalID
-	if modalID == keyboardSettingsModalID {
+	onboarding := id == keyboardSettingsModalID && s.keyboardModal.onboarding
+	s.settingsModalID = ""
+	s.licenses = nil
+	s.privacy = nil
+	s.modalScroll = nil
+	s.offlineFilesExpanded = false
+	s.deviceConnectionModalProfileID = ""
+	if id == keyboardSettingsModalID {
 		s.toolError = ""
 		s.keyboardModal = keyboardSettingsModalSnapshot{sequence: s.keyboardModal.sequence + 1}
 		s.invalidateOnboardingWindow()
 	}
-	s.licenses = nil
-	s.settingsModalID = ""
-	s.deviceConnectionModalProfileID = ""
-	if strings.HasPrefix(modalID, "cloud/") {
+	if strings.HasPrefix(id, "cloud/") {
 		s.clearOpenAISpeechDraft()
+		s.toolError = ""
 	}
-	if s.window != nil {
-		s.window.Invalidate()
-	}
-	if s.page == pageGeneral {
+	s.invalidateSettingsModal()
+	if !onboarding && s.page == pageGeneral && s.window != nil && !s.window.IsDestroyed() && s.window.IsVisible() {
 		s.syncPreferencesForm()
 	}
 }
@@ -268,7 +300,7 @@ func (s *shell) renderSettingsModal(c *ui.Context, a appearance) {
 	}
 	view := s.settingsModalContent(c, a, id)
 	if view.title == "" || view.body == nil {
-		s.settingsModalID = ""
+		s.closeSettingsModal()
 		return
 	}
 	if tool := s.modalVoiceTool(id); tool != nil {
@@ -288,11 +320,13 @@ func (s *shell) renderSettingsModal(c *ui.Context, a appearance) {
 			})
 		}
 	}
-	s.settingsModal(c, a, view, s.closeSettingsModal)
+	s.settingsModal(c, a, view, s.dismissSettingsModal)
 }
 
 func (s *shell) settingsModalContent(c *ui.Context, a appearance, id string) settingsModalView {
 	switch {
+	case id == privacyModalID:
+		return settingsModalView{title: privacyTitle, fallback: "hand.raised", body: func() { s.privacyDetails(c, a) }}
 	case id == licensesModalID:
 		if s.licenses == nil {
 			return settingsModalView{}
@@ -395,11 +429,7 @@ func (s *shell) openAISpeechSettingsFooter(tool *voiceTool, requested *speechPro
 	footer := settingsModalFooter{
 		testDisabled: testing || busy, testConnection: func() { s.testCloudSpeechConnection(draft) },
 		status: status, statusFailed: failed, statusSucceeded: succeeded,
-		cancelLabel: "取消", cancel: func() {
-			s.clearOpenAISpeechDraft()
-			s.toolError = ""
-			s.closeSettingsModal()
-		},
+		cancelLabel: "取消", cancelDisabled: s.cloudSpeechSaving, cancel: s.dismissSettingsModal,
 		primaryLabel: "保存", primaryDisabled: busy || testing || (!changed && !credentialEdited),
 		primary: func() { s.updateCloudSpeech(tool, draft, false) },
 	}

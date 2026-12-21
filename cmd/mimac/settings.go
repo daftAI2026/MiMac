@@ -1,6 +1,7 @@
 // [INPUT] Workspace settings, bound device profile, guide and Mapping state.
-// [OUTPUT] Single settings window and device status rows with trailing accessories.
+// [OUTPUT] Workspace, transient sheet ownership and device status rows.
 // [POS] Workspace view and persistent UI state. Update CLAUDE.md.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -53,7 +54,10 @@ type settingsState struct {
 	voiceToolIcons                 map[string]*voiceToolIcon
 	aboutError                     string
 	settingsModalID                string
+	sheet                          *settingsSheet
 	licenses                       *licenseModal
+	privacy                        []privacySection
+	modalScroll                    *ui.ScrollState
 	keyboardModal                  keyboardSettingsModalSnapshot
 	offlineFilesExpanded           bool
 	deviceConnectionModalProfileID string
@@ -118,7 +122,7 @@ func (s *shell) settings(c *ui.Context) {
 			settingsScroll(c, s.page, scroll, func() { s.aboutSettings(c, a) })
 		}
 	})
-	if s.settingsModalID != keyboardSettingsModalID || !s.keyboardModal.onboarding {
+	if s.window == nil && (s.settingsModalID != keyboardSettingsModalID || !s.keyboardModal.onboarding) {
 		s.renderSettingsModal(c, a)
 	}
 }

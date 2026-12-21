@@ -8,8 +8,8 @@ flowchart LR
     cards -.-> localInventory["工作线程生成有序的本地模型快照<br/>映射菜单仅列出已就绪模型"]
     cards --> rows["首行名称、徽章与操作，次行状态与下载进度。设备独立开关，语音使用按钮"]
     cards --> deviceGuide["设备 info.circle：连接状态、电量、蓝牙设置、重试、音频重连与配对指引"]
-    cards -->|配置 / 详情| modal["当前窗口 Magpie 居中 Modal：520pt 宽、12pt 圆角、0.5pt 边框"]
-    modal --> modalRules["Logo 固定头栏、独立滚动正文与固定操作底栏；暗层、焦点隔离、Esc 关闭"]
+    cards -->|配置 / 详情| modal["主窗附属 AXSheet，宽 520pt，系统圆角与阴影"]
+    modal --> modalRules["Logo 固定头栏、独立滚动正文与固定操作底栏；系统压暗父窗，Esc 或 ⌘W 关闭"]
     modalRules --> formRows["分组表单：右对齐选择、只读值与输入"]
     cards -->|设备启停或语音停用| lifecycle["调用对应适配器启停入口"]
     cards -->|设为当前| selected
@@ -75,7 +75,7 @@ flowchart LR
     cancel --> revokeEditor["撤销原工具待执行的编辑器重连"]
     revoke["改选 / 停用 / 退出 / 新读取替代"] --> dropped
     background["登录启动 / 自动恢复 / 仅启用插件"] --> unchanged
-    selected --> appleCard["Apple 语音识别独立卡片；详情与配置使用同一 Modal"]
+    selected --> appleCard["Apple 语音识别独立卡片；详情与配置使用同一 Sheet"]
     appleCard --> language["后台任务读取本机可用语言和已安装模型"]
     language --> languageBusy{"语音会话或清理仍在进行？"}
     languageBusy -->|是| preserve["保留本轮语言，结束后再切换"]

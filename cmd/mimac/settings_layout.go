@@ -1,3 +1,7 @@
+// [INPUT] Window metrics and per-view scroll state.
+// [OUTPUT] Shared page and dialog header material and separator.
+// [POS] Workspace layout and scrolling surfaces.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -120,11 +124,11 @@ func (m settingsHeaderBackdrop) PaintMaterial(p *ui.Painter, box ui.Rect, radii 
 	p.FillRadii(box, radii, bg.Alpha(settingsHeaderTint))
 }
 
-func settingsHeader(c *ui.Context, scroll *ui.ScrollState) {
+func scrollingHeader(c *ui.Context, scroll *ui.ScrollState, height, radius float32) {
 	bar := func() ui.Element { return ui.Box(c).Absolute().Top(0).Left(0).Right(0) }
-	bar().Height(contentHeaderHeight).PassThrough().Material(settingsHeaderBackdrop{scroll: scroll})
+	bar().Height(height).Radius(radius, radius, 0, 0).PassThrough().Material(settingsHeaderBackdrop{scroll: scroll})
 	if scroll != nil {
-		bar().Top(contentHeaderHeight).Height(1).PassThrough().Draw(func(p *ui.Painter, bounds ui.Rect) {
+		bar().Top(height).Height(1).PassThrough().Draw(func(p *ui.Painter, bounds ui.Rect) {
 			strength := min(max(scroll.Y/settingsHeaderLineFade, 0), 1)
 			if strength == 0 || p.Preferences().ReduceTransparency {
 				return
@@ -137,5 +141,9 @@ func settingsHeader(c *ui.Context, scroll *ui.ScrollState) {
 			p.Fill(bounds, line.Alpha(strength*lineWidth/bounds.H), 0)
 		})
 	}
-	bar().Height(contentHeaderHeight).DragWindow()
+}
+
+func settingsHeader(c *ui.Context, scroll *ui.ScrollState) {
+	scrollingHeader(c, scroll, contentHeaderHeight, 0)
+	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(contentHeaderHeight).DragWindow()
 }

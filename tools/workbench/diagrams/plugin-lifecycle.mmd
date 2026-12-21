@@ -27,6 +27,8 @@ flowchart LR
 
     host --> window["唯一 MiMac 主窗口\n900×660 内容；原生工具栏下 900×680"]
     window --> navigation["侧栏：听写记录 / 按键映射 / 插件 / 通用"]
+    about -->|隐私说明| privacy["离线读取 PRIVACY.md，按六组展示或提示不可用"]
+    privacy -->|关闭并释放正文和滚动位置| about
     about -->|第三方开源项目与许可| notices["随包索引与离线运行库清单"]
     notices -->|展开| localText["后台读取原文，当前弹窗接收结果"]
     localText -->|关闭并清空状态| about
@@ -52,8 +54,11 @@ flowchart LR
     remote -.-> audioGrant["已允许蓝牙时才准备 ATVV 音频路由"]
     actions -->|设为当前| current["用户选择使用后更新唯一 Current，准备资源不改变选择"]
     current --> runtime
-    actions -->|配置 / 详情| modal["当前窗口内 Magpie 居中 Modal\nmodalWidth 520pt、官网与密钥链接使用中性颜色"]
-    modal --> editing["半透明暗层与焦点隔离；Esc 关闭\n只编辑所选卡片的专属参数"]
+    actions -->|配置 / 详情| modal["原生 AXSheet，固定毛玻璃顶栏与底栏\nmodalWidth 520pt、官网与密钥链接使用中性颜色"]
+    privacy --> modal
+    notices --> modal
+    modal -->|关闭或父窗退出| releaseSheet["销毁子窗，释放本次阅读位置与未提交草稿"]
+    modal --> editing["系统阻断父窗操作，Esc 或 ⌘W 关闭\n只编辑所选卡片的专属参数"]
     editing --> cloudRule["云端供应商弹窗不含故障兜底开关"]
 
     deviceGear["设备卡片 info.circle 打开连接弹窗：状态、电量、蓝牙、重试、音频重连与配对指引"] --> modal
@@ -67,6 +72,7 @@ flowchart LR
     keyboard["keyboard"] -->|依赖| core
     runtime -->|意图开启且所需权限已获准| keyboard
     keyboard --> observe["被动监听，关闭时停止分发并断开本代"]
+    mapping -->|无启用设备| empty["使用键盘或连接小米遥控器"]
     mapping --> view["切换查看设备，仅结束快捷键录入"]
     view --> stage["按查看对象展示遥控器或键帽"]
     observe -.->|只读触发键成员| stage

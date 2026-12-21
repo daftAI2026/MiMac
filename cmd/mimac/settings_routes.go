@@ -1,6 +1,7 @@
 // [INPUT] Workspace menu commands and the Key Mapping permission action.
-// [OUTPUT] Settings page navigation and a new scroll request for the General permission section.
-// [POS] Main-thread workspace route entry points. Update CLAUDE.md with this contract.
+// [OUTPUT] Workspace navigation and exclusive close commands for sheets and permission panels.
+// [POS] Main-thread workspace route entry points.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import "github.com/egoist/mygo"
@@ -35,6 +36,11 @@ func (s *shell) applicationMenu() *mygo.Menu {
 		}},
 		{Role: mygo.RoleFileMenu, Submenu: []*mygo.MenuItem{
 			{ID: "close-window", Role: mygo.RoleClose},
+			{ID: "close-settings-sheet", Label: "关闭弹窗", Hidden: true, Click: func(*mygo.MenuItem, *mygo.Window) {
+				if s.sheet != nil {
+					s.dismissSettingsModal()
+				}
+			}},
 			{ID: "close-permission-guide", Label: "关闭系统权限面板", Hidden: true, Click: func(*mygo.MenuItem, *mygo.Window) {
 				s.dismissPermissionGuide(permissionGuideTraceCloseMenu)
 			}},
@@ -43,18 +49,22 @@ func (s *shell) applicationMenu() *mygo.Menu {
 	})
 }
 
-// AppKit can still match a hidden RoleClose before reaching the guide.
+// AppKit can still match a hidden RoleClose before reaching a modal command.
 // Move its one key equivalent with the visible command. During recording
 // only move the saved binding so the recorder keeps receiving the keys.
 func (s *shell) setPermissionGuideCloseMenu(menu *mygo.Menu, visible bool) {
+	s.setModalCloseMenu(menu, "close-permission-guide", visible)
+}
+
+func (s *shell) setModalCloseMenu(menu *mygo.Menu, id string, visible bool) {
 	if menu == nil {
 		return
 	}
-	from, to := menu.ItemByID("close-window"), menu.ItemByID("close-permission-guide")
+	from, to := menu.ItemByID("close-window"), menu.ItemByID(id)
 	if !visible {
 		from, to = to, from
 	}
-	if from == nil || to == nil || to.IsVisible() {
+	if from == nil || to == nil || !from.IsVisible() || to.IsVisible() {
 		return
 	}
 	if paused := s.recorderAccelerators; paused != nil {
@@ -78,7 +88,7 @@ func (s *shell) openWorkspacePermissions() {
 }
 
 func (s *shell) focusWorkspacePage(page settingsPage) {
-	if s.closing {
+	if s.closing || s.modalSaving() {
 		return
 	}
 	s.closeSettingsModal()

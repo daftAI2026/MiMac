@@ -1,6 +1,7 @@
 // [INPUT] Workspace page requests, navigation history and current permission capability.
 // [OUTPUT] One workspace route with synchronized native content and scoped Mapping refresh.
 // [POS] Main-thread settings navigation. Update CLAUDE.md.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -24,6 +25,9 @@ type pageHistoryStack struct {
 }
 
 func (s *shell) navigate(page settingsPage) {
+	if s.modalSaving() {
+		return
+	}
 	if s.page == "" {
 		s.page = initialWorkspacePage
 	}
@@ -53,6 +57,9 @@ func appendPage(pages []settingsPage, page settingsPage) []settingsPage {
 }
 
 func (s *shell) navigateHistory(delta int) {
+	if s.modalSaving() {
+		return
+	}
 	if s.pageHistoryStack.move(delta) {
 		s.navigationChanged()
 	}
@@ -75,10 +82,7 @@ func (h *pageHistoryStack) move(delta int) bool {
 }
 
 func (s *shell) navigationChanged() {
-	if s.settingsModalID != "" {
-		s.settingsModalID = ""
-		s.licenses = nil
-	}
+	s.closeSettingsModal()
 	if s.page != pagePlugins {
 		s.clearOpenAISpeechDraft()
 	}

@@ -1,5 +1,5 @@
 // [INPUT] Bundled notice index and OfflineASR manifest.
-// [OUTPUT] Selectable, locally loaded notices scoped to one dialog opening.
+// [OUTPUT] Grouped disclosures with shared outer corners and per-opening selectable text.
 // [POS] About page in the shared settings dialog.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -158,9 +158,7 @@ func (s *shell) loadLicense(m *licenseModal, e *licenseEntry) {
 				return
 			}
 			e.text, e.loading = text, false
-			if s.window != nil {
-				s.window.Invalidate()
-			}
+			s.invalidateSettingsModal()
 		})
 	}()
 }
@@ -177,8 +175,7 @@ func (s *shell) licenseDetails(c *ui.Context, a appearance) {
 		for end < len(m.entries) && m.entries[end].Group == group {
 			end++
 		}
-		ui.Column(c).FillWidth().Gap(spaceSM).Children(func() {
-			settingsGroupHeading(c, a, group, nil)
+		settingsModalSection(c, a, group, nil, func() {
 			ui.Column(c).FillWidth().Background(a.theme.Surface).Radius(settingsGroupRadius).Children(func() {
 				for i := start; i < end; i++ {
 					if i > start {
@@ -189,7 +186,7 @@ func (s *shell) licenseDetails(c *ui.Context, a appearance) {
 						ui.Text(c, e.Name).Padding(settingsRowPadding, settingsRowInset).TextColor(a.theme.TextMuted)
 						continue
 					}
-					s.licenseRow(c, a, m, e)
+					s.licenseRow(c, a, m, e, i == start, i == end-1)
 				}
 			})
 		})
@@ -197,12 +194,12 @@ func (s *shell) licenseDetails(c *ui.Context, a appearance) {
 	}
 }
 
-func (s *shell) licenseRow(c *ui.Context, a appearance, m *licenseModal, e *licenseEntry) {
+func (s *shell) licenseRow(c *ui.Context, a appearance, m *licenseModal, e *licenseEntry, first, last bool) {
 	ui.Column(c).Key(e.ID).FillWidth().Children(func() {
 		parts := ui.CollapsibleBase(c, &e.expanded)
 		row := parts.Trigger.FillWidth().MinHeight(settingsRowHeight).Padding(settingsRowPadding, settingsRowInset).
-			AlignItems(ui.Center).Gap(spaceSM).Label(e.Name).Cursor(ui.CursorPointer).FocusRing(false).Radius(settingsGroupRadius)
-		aboutRowFeedback(row, a)
+			AlignItems(ui.Center).Gap(spaceSM).Label(e.Name).Cursor(ui.CursorPointer).FocusRing(false)
+		aboutRowFeedback(row, a, first, last && !e.expanded)
 		row.Children(func() {
 			s.licenseChevron(c, a, e.expanded)
 			ui.Text(c, e.Name).Grow(1).FontSize(a.fonts.body)

@@ -144,7 +144,11 @@ func (s *shell) showWorkspace() {
 		s.detectDevice()
 	}
 	s.window.OnShow(s.scheduleRemotePermissionPoll)
-	s.window.OnHide(s.scheduleRemotePermissionPoll)
+	s.window.OnHide(func() {
+		s.closeSheetFor(s.window)
+		s.scheduleRemotePermissionPoll()
+	})
+	s.window.OnClose(func(e *mygo.CloseEvent) { s.closeSheetFor(s.window) })
 	s.scheduleRemotePermissionPoll()
 	s.window.OnFocus(func() {
 		if s.closing {
@@ -168,9 +172,8 @@ func (s *shell) showWorkspace() {
 			permissionGuideTrace(permissionGuideTraceHostClosed, s.currentID, permissionGuideTraceObserved, permissionGuideUnknown, permissionGuideUnknown)
 		}
 		s.closePreferencesForm()
+		s.closeSheetFor(s.window)
 		s.clearOpenAISpeechDraft()
-		s.settingsModalID = ""
-		s.licenses = nil
 		s.battery.cancelRead()
 		s.clearReadyIndicator()
 		if s.navigation != nil {
@@ -519,6 +522,7 @@ func main() {
 		}
 		s.savePendingPermissionGuide()
 		s.closing = true
+		s.closeSettingsModal()
 		s.clearDictationDeliveryNotice()
 		s.stopRemotePermissionPoll()
 		s.cancelModelTransfers()

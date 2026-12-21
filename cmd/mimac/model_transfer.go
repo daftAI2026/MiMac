@@ -130,9 +130,7 @@ func (s *shell) startModelTransfer(id string, download func(context.Context, str
 }
 
 func (s *shell) invalidateModelTransfer() {
-	if !s.closing && s.window != nil && !s.window.IsDestroyed() {
-		s.window.Invalidate()
-	}
+	s.invalidateSettingsModal()
 }
 
 func (s *shell) finishModelTransfer(id string, job *modelTransfer, err error) {

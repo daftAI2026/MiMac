@@ -508,6 +508,7 @@ func (s *shell) applyAppearancePreference(source mygo.ThemeSource) error {
 		return err
 	}
 	mygo.Theme.SetSource(source)
+	s.invalidateSettingsModal()
 	return nil
 }
 
@@ -635,9 +636,6 @@ func (s *shell) applyTextSizePreference(size int) error {
 		return err
 	}
 	s.syncNavigation()
-	if s.window != nil {
-		s.window.Invalidate()
-	}
 	s.syncPreferencesForm()
 	s.invalidateDeviceView()
 	return nil

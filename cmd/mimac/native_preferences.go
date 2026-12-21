@@ -221,7 +221,7 @@ func (s *shell) consumeNativePreferencesPermissionScrollRequest(request uint64) 
 }
 
 func (s *shell) syncPreferencesForm() {
-	if s.window == nil || !nativePreferencesFormVisible(s.page, s.settingsModalID != "", s.closing) {
+	if s.window == nil || !nativePreferencesFormVisible(s.page, s.settingsModalID != "" && !s.keyboardModal.onboarding, s.closing) {
 		s.closePreferencesForm()
 		return
 	}

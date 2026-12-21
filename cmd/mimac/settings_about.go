@@ -1,3 +1,7 @@
+// [INPUT] App identity, social links and bundled documents.
+// [OUTPUT] Shared outer corners and full-row feedback for links and offline dialogs.
+// [POS] About page in the workspace.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -45,23 +49,7 @@ func (s *shell) aboutSettings(c *ui.Context, a appearance) {
 			ui.Text(c, "社交").FontSize(a.fonts.body).FontWeight(600).Padding(0, settingsRowInset).Role(ui.RoleHeading).Level(2)
 			ui.Column(c).FillWidth().Radius(settingsGroupRadius).Background(a.theme.Surface).Children(func() {
 				for i, link := range aboutLinks {
-					if i > 0 {
-						ui.Box(c).FillWidth().Padding(0, settingsRowInset).Children(func() { sectionLine(c, a) })
-					}
-					row := ui.ButtonBase(c).Key("social/"+link.icon).FillWidth().MinHeight(settingsRowHeight).
-						Padding(settingsRowPadding, settingsRowInset).Gap(spaceSM).AlignItems(ui.Center).
-						Justify(ui.Start).FocusRing(false).Cursor(ui.CursorPointer).Role(ui.RoleLink).Label(link.name)
-					// The clickable row includes its horizontal padding. Only the group's
-					// outside corners round, so hover and focus follow the same boundary.
-					var top, bottom float32
-					if i == 0 {
-						top = settingsGroupRadius
-					}
-					if i == len(aboutLinks)-1 {
-						bottom = settingsGroupRadius
-					}
-					row.Radius(top, top, bottom, bottom)
-					aboutRowFeedback(row, a)
+					row := aboutRow(c, a, "social/"+link.icon, link.name, i, len(aboutLinks)).Role(ui.RoleLink)
 					row.Children(func() {
 						ui.Box(c).Width(settingsIconSize).Height(settingsIconSize).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 							icon := ui.Icon(c, s.socialIcons[link.icon]).TextColor(a.theme.Text)
@@ -89,30 +77,45 @@ func (s *shell) aboutSettings(c *ui.Context, a appearance) {
 		if s.aboutError != "" {
 			ui.Text(c, s.aboutError).FontSize(a.fonts.caption).TextColor(a.theme.Danger).Role(ui.RoleStatus)
 		}
-		row := ui.ButtonBase(c).Key(licensesModalID).FillWidth().MinHeight(settingsRowHeight).
-			Padding(settingsRowPadding, settingsRowInset).Gap(spaceSM).AlignItems(ui.Center).
-			Justify(ui.Start).FocusRing(false).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(licensesTitle).
-			Radius(settingsGroupRadius).Background(a.theme.Surface)
-		aboutRowFeedback(row, a)
-		row.Children(func() {
-			ui.Text(c, licensesTitle).Grow(1).FontSize(a.fonts.body)
-			s.licenseChevron(c, a, false)
+		ui.Column(c).FillWidth().Radius(settingsGroupRadius).Background(a.theme.Surface).Children(func() {
+			entries := [...]struct{ id, title string }{{privacyModalID, privacyTitle}, {licensesModalID, licensesTitle}}
+			for i, entry := range entries {
+				row := aboutRow(c, a, entry.id, entry.title, i, len(entries)).Role(ui.RoleButton)
+				row.Children(func() {
+					ui.Text(c, entry.title).Grow(1).FontSize(a.fonts.body)
+					s.licenseChevron(c, a, false)
+				})
+				if row.Clicked() {
+					s.openSettingsModal(entry.id)
+					c.Invalidate()
+				}
+			}
 		})
-		if row.Clicked() {
-			s.openSettingsModal(licensesModalID)
-			c.Invalidate()
-		}
 	})
 }
 
-func (s *shell) drawAppIcon(c *ui.Context, a appearance, size float32) {
-	if s.appIcon != nil {
-		ui.Image(c, s.appIcon).Size(size, size).Fit(ui.Contain).Label(mygo.App.Name() + " Logo").
-			DrawOver(func(p *ui.Painter, r ui.Rect) { p.Stroke(r, a.theme.Border, r.W/4, lineWidth) })
+func aboutRow(c *ui.Context, a appearance, key, label string, i, count int) ui.Element {
+	if i > 0 {
+		ui.Box(c).FillWidth().Padding(0, settingsRowInset).Children(func() { sectionLine(c, a) })
 	}
+	row := ui.ButtonBase(c).Key(key).FillWidth().MinHeight(settingsRowHeight).
+		Padding(settingsRowPadding, settingsRowInset).Gap(spaceSM).AlignItems(ui.Center).
+		Justify(ui.Start).FocusRing(false).Cursor(ui.CursorPointer).Label(label)
+	aboutRowFeedback(row, a, i == 0, i == count-1)
+	return row
 }
 
-func aboutRowFeedback(row ui.Element, a appearance) {
+func aboutRowFeedback(row ui.Element, a appearance, first, last bool) {
+	// The clickable row includes its horizontal padding. Only the group's
+	// outside corners round, so hover and focus follow the same boundary.
+	var top, bottom float32
+	if first {
+		top = settingsGroupRadius
+	}
+	if last {
+		bottom = settingsGroupRadius
+	}
+	row.Radius(top, top, bottom, bottom)
 	if row.Hovered() {
 		row.Background(a.theme.SurfaceHover)
 	}
@@ -121,5 +124,12 @@ func aboutRowFeedback(row ui.Element, a appearance) {
 	}
 	if row.FocusVisible() {
 		row.Border(lineWidth, a.theme.Focus)
+	}
+}
+
+func (s *shell) drawAppIcon(c *ui.Context, a appearance, size float32) {
+	if s.appIcon != nil {
+		ui.Image(c, s.appIcon).Size(size, size).Fit(ui.Contain).Label(mygo.App.Name() + " Logo").
+			DrawOver(func(p *ui.Painter, r ui.Rect) { p.Stroke(r, a.theme.Border, r.W/4, lineWidth) })
 	}
 }

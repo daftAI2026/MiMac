@@ -1,11 +1,13 @@
 // [INPUT] Active profiles, ready voice tools, configured cloud providers and verified offline models.
-// [OUTPUT] Concrete voice targets, remote controls and permission recovery actions.
+// [OUTPUT] Device selection empty state, voice targets and remote controls.
 // [POS] Workspace mapping page. Update CLAUDE.md with this contract.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
 	"cmp"
 	"errors"
+	"math"
 	"slices"
 
 	"github.com/egoist/mygo"
@@ -30,17 +32,25 @@ func (s *shell) mappingSettings(c *ui.Context, a appearance) {
 	profiles := s.mappingDevices()
 	if len(profiles) == 0 && s.bindings.Devices != nil && !s.mappingLoadFailed && s.mappingView.profileID == "" {
 		ui.Column(c).Fill().Gap(spaceMD).Center().Children(func() {
-			if appButton(c, a, "使用键盘", false).Clicked() {
-				s.viewMappingDevice(keyboard.ProfileID)
-				if err := s.setKeyboardEnabled(true); err != nil {
-					s.mappingError = "无法启用键盘"
+			ui.Column(c).Gap(spaceXS).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "尚未启用输入设备").FontSize(a.fonts.title).FontWeight(600).Role(ui.RoleHeading).Level(2)
+				ui.Text(c, "选择键盘或小米遥控器，开始配置按键与语音输入").FontSize(a.fonts.body).TextColor(a.theme.TextMuted)
+			})
+			const keyboardLabel, remoteLabel = "使用键盘", "连接小米遥控器"
+			width, _ := c.MeasureText(0, ui.Span{Text: remoteLabel, Font: a.theme.Font, Size: a.fonts.body})
+			width = float32(math.Ceil(float64((width+2*(spaceLG+lineWidth))/spaceXS))) * spaceXS
+			ui.Row(c).Gap(spaceSM).Children(func() {
+				if appButton(c, a, keyboardLabel, false).Width(width).Label(keyboardLabel).Clicked() {
+					s.viewMappingDevice(keyboard.ProfileID)
+					if err := s.setKeyboardEnabled(true); err != nil {
+						s.mappingError = "无法启用键盘"
+					}
 				}
-			}
-			if appButton(c, a, "连接小米遥控器", false).Clicked() {
-				s.viewMappingDevice(s.activeProfile().ID)
-				s.deviceConnectionModalProfileID = s.activeProfile().ID
-				s.openSettingsModal(deviceConnectionModalID)
-			}
+				if appButton(c, a, remoteLabel, false).Width(width).Label(remoteLabel).Clicked() {
+					s.viewMappingDevice(s.activeProfile().ID)
+					s.beginSettingsModal(deviceConnectionModalID, false, s.activeProfile().ID)
+				}
+			})
 		})
 		return
 	}

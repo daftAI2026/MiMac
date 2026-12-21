@@ -1,5 +1,5 @@
 // [INPUT] Keyboard style preference plus live microphone and keyboard inventories.
-// [OUTPUT] A 520pt in-window settings body whose preference changes save immediately.
+// [OUTPUT] Grouped keycap previews, microphone menu and keyboard inventory with captions.
 // [POS] Keyboard settings detail modal.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -41,9 +41,7 @@ func (s *shell) readKeyboardSettingsModal(sequence uint64) {
 				inventory: inventory, inventoryErr: inventoryErr != nil,
 			}
 			s.invalidateOnboardingWindow()
-			if s.window != nil && !s.window.IsDestroyed() {
-				s.window.Invalidate()
-			}
+			s.invalidateSettingsModal()
 		})
 	}()
 }
@@ -53,24 +51,25 @@ func (s *shell) keyboardSettingsDetails(c *ui.Context, a appearance) {
 	snapshot := s.keyboardModal
 
 	ui.Column(c).FillWidth().MinWidth(0).Gap(sectionGap).Children(func() {
-		keyboardSettingsSection(c, a, "键帽样式", func() {
-			ui.Row(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
-				for _, choice := range keyboardKeycapStyleChoices() {
-					keyboardKeycapChoice(c, a, choice, choice.ID == settings.KeycapStyle, func() {
-						next := s.keyboardSettings()
-						next.KeycapStyle = choice.ID
-						if err := s.saveKeyboardSettings(next); err != nil {
-							s.toolError = "无法保存键帽样式"
-						} else {
-							s.toolError = ""
-						}
-						c.Invalidate()
-					})
-				}
-			})
+		settingsModalSection(c, a, "键帽样式", nil, func() {
+			settingsGroup(c, a, func() {
+				ui.Row(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
+					for _, choice := range keyboardKeycapStyleChoices() {
+						keyboardKeycapChoice(c, a, choice, choice.ID == settings.KeycapStyle, func() {
+							next := s.keyboardSettings()
+							next.KeycapStyle = choice.ID
+							if err := s.saveKeyboardSettings(next); err != nil {
+								s.toolError = "无法保存键帽样式"
+							} else {
+								s.toolError = ""
+							}
+							c.Invalidate()
+						})
+					}
+				})
+			}).Padding(spaceMD).Role(ui.RoleGroup).Label("键帽样式")
 		})
-
-		keyboardSettingsSection(c, a, "语音麦克风", func() {
+		settingsModalSection(c, a, "语音麦克风", nil, func() {
 			settingsListGroup(c, a,
 				func() {
 					settingsFormRow(c, a, "输入设备", func() {
@@ -78,14 +77,10 @@ func (s *shell) keyboardSettingsDetails(c *ui.Context, a appearance) {
 						if !snapshot.loading {
 							label = selectedMicrophoneMenuLabel(snapshot.microphones, snapshot.microphoneErr, settings.Source)
 						}
-						appMenuButton(c, a, label, snapshot.loading, keyboardSettingsIndicator(s, a), func(menu *ui.Menu) {
+						settingsMenuAccessory(c, a, label, "选择语音麦克风", snapshot.loading, keyboardSettingsIndicator(s, a), func(menu *ui.Menu) {
 							keyboardMicrophoneMenu(s, settings, snapshot.microphones, menu)
-						}).Label("选择语音麦克风")
+						})
 					})
-				},
-				func() {
-					ui.Text(c, keyboardMicrophoneHelp).FillWidth().MinWidth(0).FontSize(a.fonts.caption).
-						TextColor(a.theme.TextMuted).Padding(settingsRowPadding, 0).Role(ui.RoleText)
 				},
 				func() {
 					current := "正在读取设备"
@@ -95,10 +90,11 @@ func (s *shell) keyboardSettingsDetails(c *ui.Context, a appearance) {
 					settingsValueRow(c, &a.theme, a.fonts.body, "当前使用", current)
 				},
 			).Role(ui.RoleGroup).Label("语音麦克风")
+			keyboardGroupCaption(c, a, keyboardMicrophoneHelp)
 		})
 
-		keyboardSettingsSection(c, a, "已识别键盘", func() {
-			rows := make([]func(), 0, len(snapshot.inventory.Devices)+2)
+		settingsModalSection(c, a, "已识别键盘", nil, func() {
+			rows := make([]func(), 0, max(1, len(snapshot.inventory.Devices)))
 			switch {
 			case snapshot.loading:
 				rows = append(rows, func() { settingsValueRow(c, &a.theme, a.fonts.body, "设备", "正在读取") })
@@ -111,39 +107,43 @@ func (s *shell) keyboardSettingsDetails(c *ui.Context, a appearance) {
 					rows = append(rows, func() { keyboardInventoryRow(c, a, device) })
 				}
 			}
-			rows = append(rows, func() {
-				ui.Text(c, keyboardRulesHelp).FillWidth().MinWidth(0).FontSize(a.fonts.caption).
-					TextColor(a.theme.TextMuted).Padding(settingsRowPadding, 0).Role(ui.RoleText)
-			})
 			settingsListGroup(c, a, rows...).Role(ui.RoleGroup).Label("已识别键盘")
+			keyboardGroupCaption(c, a, keyboardRulesHelp)
 		})
 	})
 }
 
-func keyboardSettingsSection(c *ui.Context, a appearance, heading string, content func()) {
-	ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
-		ui.Text(c, heading).FontSize(a.fonts.body).FontWeight(600).TextColor(a.theme.Text).
-			Role(ui.RoleHeading).Level(3)
-		content()
-	})
+func keyboardGroupCaption(c *ui.Context, a appearance, text string) {
+	ui.Text(c, text).MinWidth(0).Margin(0, settingsRowInset).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleText)
 }
 
 func keyboardKeycapChoice(c *ui.Context, a appearance, choice keyboardKeycapStyleChoice, selected bool, choose func()) ui.Element {
 	button := ui.ButtonBase(c).Key("keyboard-keycap-" + choice.ID).Role(ui.RoleButton).
 		Label(choice.Label + "键帽样式").Tooltip(choice.Label).FocusRing(false).
 		Grow(1).Basis(0).MinWidth(0).MinHeight(84).Padding(spaceXS).
-		Radius(controlRadius).Background(a.theme.Background)
-	border := a.theme.Border
-	if selected || button.Hovered() {
-		border = a.theme.Text
+		Radius(controlRadius)
+	border, fill := ui.Transparent, ui.Transparent
+	switch {
+	case selected:
+		border, fill = a.theme.Text, a.theme.Background
+	case button.Pressed():
+		fill = a.theme.SurfacePressed
+	case button.Hovered():
+		fill = a.theme.SurfaceHover
 	}
 	if button.FocusVisible() {
 		border = a.theme.Focus
 	}
-	button.Border(lineWidth, border)
+	button.Background(fill).Border(lineWidth, border)
 	button.Children(func() {
 		ui.Column(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Justify(ui.Center).Gap(spaceXS).Children(func() {
-			drawKeyboardKeycapPreview(c, a, keyboardKeycapStyle(choice.ID), "右⌥", keyboardKeycapPreviewWidth, keyboardKeycapPreviewHeight, button.Pressed())
+			style := keyboardKeycapStyle(choice.ID)
+			// The flat key has no rim to distinguish its face from the group.
+			preview := a
+			if style == keyboardKeycapMinimal && !selected {
+				preview.theme.Surface = a.theme.Background
+			}
+			drawKeyboardKeycapPreview(c, preview, style, "右⌥", keyboardKeycapPreviewWidth, keyboardKeycapPreviewHeight, button.Pressed())
 			weight, color := 400, a.theme.TextMuted
 			if selected {
 				weight, color = 600, a.theme.Text
@@ -194,9 +194,7 @@ func keyboardChooseMicrophone(s *shell, current keyboardSettings, uid string) {
 		s.toolError = ""
 	}
 	s.invalidateOnboardingWindow()
-	if s.window != nil {
-		s.window.Invalidate()
-	}
+	s.invalidateSettingsModal()
 }
 
 func selectedMicrophoneMenuLabel(devices []sysmic.Device, inventoryErr bool, source string) string {

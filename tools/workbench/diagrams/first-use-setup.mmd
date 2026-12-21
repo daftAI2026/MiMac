@@ -20,6 +20,7 @@ flowchart TD
     deviceStep -->|上一步| welcome
     deviceStep -->|键盘| keyboardIntent["保存键盘意图，无需连接遥控器"]
     keyboardIntent --> toolStep
+    deviceStep -->|键盘设置| keyboardSheet["首次设置窗的 AXSheet，切步前关闭"]
     deviceStep -->|遥控器| device["进入与焦点返回自动只读检测，显示插件连接指引"]
     device -->|检测失败| deviceRetry["该设备显示重试，不常驻检测按钮"]
     deviceRetry --> device
@@ -69,7 +70,7 @@ flowchart TD
     generalForm --> generalPermissions["按能力显示授权状态；组末一个管理权限按钮"]
     mainWindow --> pluginPage["插件页：设备卡片与顶部分类筛选；本机识别筛选行内提供模型目录入口"]
     pluginPage --> pluginCards["settingsColumns 两栏等高原子卡片"]
-    pluginCards --> pluginModal["配置 / 详情打开 Magpie 居中 Modal；只编辑单项参数"]
+    pluginCards --> pluginModal["配置 / 详情打开原生 AXSheet，只编辑单项参数"]
     menuPermissions["菜单：系统权限"] --> permissionGuide
     generalPermissions -->|管理权限| permissionGuide
     permissionGuide -.-> nativeWindow["MyGo 在首帧前为可路由的可见设置窗口留出位置，小卡不取得键盘"]
@@ -146,7 +147,7 @@ flowchart TD
     autoStart -.-> bluetoothAudio["蓝牙已获准才准备音频；等待读回期间仍可监听按键"]
     enable --> optOut["显式启停写入 input-bindings.json 的 on 或 off"]
     detected -->|否或断连| help["插件页设备卡片的齿轮提供「连接指引…」"]
-    help --> guideModal["当前窗口内居中弹窗：状态、电量、首次配对 / 已配对说明与蓝牙入口"]
+    help --> guideModal["主窗附属 Sheet 展示状态、电量、首次配对 / 已配对说明与蓝牙入口"]
     guideModal -.-> batteryRow["设备名与电量同行，电量靠右"]
     guideModal --> pair["打开系统蓝牙设置"]
     pair --> saved{"系统设置中已有配对记录？"}
@@ -165,7 +166,7 @@ flowchart TD
     available --> cardAction{"Switch / 配置齿轮 / 按需设为当前"}
     cardAction -->|启停| activateAdapter["调用卡片对应适配器生命周期"]
     cardAction -->|设为当前| current["共用唯一 Current 和既有选择入口"]
-    cardAction -->|配置 / 详情| configModal["Magpie 居中 Modal：modalWidth、settingsGroupRadius、lineWidth、暗层与焦点隔离、Esc 关闭"]
+    cardAction -->|配置 / 详情| configModal["原生 AXSheet，宽 520pt，系统压暗父窗，Esc 或 ⌘W 关闭"]
     configModal --> configScope["只编辑当前卡片专属参数；云端供应商不含兜底开关；设备弹窗保留连接指引"]
     current --> resolve["适配器提供动作；桥接模块准备现有音频路径"]
     current --> selectSource["选择工具时，由既有插件自动选中系统输入源"]

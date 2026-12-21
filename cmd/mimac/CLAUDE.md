@@ -35,8 +35,10 @@ The host composes application windows, voice tools, and the product route adapte
 - `host_identity.go` keeps the exact Catalog Dev name and identifier paired and denies device access in that UI-only build.
 - `design.go` provides shared appearance tokens, `settingsGroup`, and `settingsListGroup` (automatic hairline `sectionLine` separators between non-nil grouped form rows), the trailing menu accessory and the secondary capsule badge.
 - `settings.go` presents the selected device name and right-aligned battery on one connection-guide row. The Mapping preview keeps its battery below the device name.
-- [关于页](settings_about.go)保留品牌与社交链接，许可入口复用设置弹窗。[许可正文](settings_licenses_modal.go)从随包索引和离线运行库清单生成分组。展开时后台读取，主线程只接收本次打开的结果。关闭、切页和销毁窗口释放折叠、滚动和正文状态。
-- `settings_modal.go` provides the centered in-window `ui.DialogBase` overlay with a brand-mark header, independently scrolling body, and fixed actions. Cloud connection feedback stays next to Test Connection in a single line. Long failures expose the full reason in a tooltip, and successful checks share the plugin cards' native green checkmark.
+- [关于页](settings_about.go)保留品牌与社交链接，隐私与许可整行入口共用分组。[隐私弹窗](settings_privacy_modal.go)只在打开时读取随包的 [PRIVACY.md](../../PRIVACY.md)，解析失败显示不可用提示。[许可正文](settings_licenses_modal.go)从随包索引和离线运行库清单生成分组。展开时后台读取，主线程只接收本次打开的结果。关闭、切页和销毁窗口释放折叠、滚动和正文状态。
+- [按键映射](settings_mapping.go)空态将键盘与遥控器入口并排等宽居中。[界面回归](settings_privacy_modal_test.go)覆盖空态、短弹窗高度和隐私滚动生命周期。
+- [原生 Sheet](settings_sheet.go)在发起帧结束后由 MyGo 主线程建窗，核对可见父窗后显示。首启键盘跟随首次设置窗，其他入口跟随主窗。实例身份隔离迟到的创建和关闭，失败、换页或父窗退出时释放。异步结果通过 `invalidateSettingsModal` 刷新子窗和工作区。[菜单](settings_routes.go)在系统关闭命令、Sheet 和权限小卡之间交接 ⌘W。[生命周期测试](settings_sheet_test.go)用替身检查单次显示与回收。
+- [共用弹窗](settings_modal.go)复用[主窗顶栏](settings_layout.go)的背景模糊和滚动细线。[分组标题和卡片间距](design.go)由键盘、许可、隐私及云端配置共用。许可行沿用关于页的外圆角，末行展开时不圆下角。每次打开独立跟踪滚动位置，优先使用视图自带状态。关闭、切页和销毁窗口由宿主释放正文和位置。 Cloud connection feedback stays next to Test Connection in a single line. Long failures expose the full reason in a tooltip, and successful checks share the plugin cards' native green checkmark.
 - `settings_plugins_catalog.go` and `settings_plugin_cards.go` render the two-column compact plugin catalog (devices, cloud providers, local recognition models, Apple, and voice input methods). The catalog uses 32pt between groups, 16pt between cards, and a readiness checkmark distinct from the unique Current engine label; `settings_plugins_offline_modal.go` owns per-model modal configuration.
 - `local_asr_settings.go` keeps the shared offline model selection persistence helper (`setLocalASRModel`) and alphabetical model name ordering used by the catalog and Mapping menu.
 - `local_asr_settings_test.go` covers true installed/manifest state for all 12 recommendations, sorting, group navigation and selection persistence.
@@ -71,4 +73,4 @@ The host composes application windows, voice tools, and the product route adapte
 
 - [映射入口](settings_mapping.go) 计算列宽和固定展示框。[共用组件](mapping_components.go) 负责无框设备标题、中央展示区、状态底栏与四列动作表。切看设备只结束录入，保留硬件生命周期和遥控器电量。隔离开发模式跳过主动电量查询。
 - [键盘行](mapping_keyboard.go) 通过[焦点录入器](shortcut_recorder.go)或菜单写入唯一规则。[键帽](keycap_model.go) 只读取监听器的规则成员位图，主线程核对代次后重绘。监听失步、停用或换代后丢弃视觉状态。
-- [设备卡](settings_plugin_cards.go) 和映射底栏共用启停及就绪判定。两个详情入口都交给[弹窗](settings_modal.go)和[键盘设置](settings_keyboard_modal.go)，读取真实硬件和麦克风清单。选择样式只提交绑定，写入失败保留原值。
+- [设备卡](settings_plugin_cards.go) 和映射底栏共用启停及就绪判定。两个详情入口都交给[弹窗](settings_modal.go)和[键盘设置](settings_keyboard_modal.go)，读取真实硬件和麦克风清单。键帽预览在同一分组中等宽排列，麦克风复用尾端菜单，说明位于各自卡片下方。选择样式只提交绑定，写入失败保留原值。

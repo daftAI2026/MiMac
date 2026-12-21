@@ -197,9 +197,7 @@ func (s *shell) invalidateDeviceView() {
 	s.syncVoiceOverlay()
 	s.updateTrayMenu()
 	s.invalidateOnboardingWindow()
-	if s.window != nil && !s.window.IsDestroyed() {
-		s.window.Invalidate()
-	}
+	s.invalidateSettingsModal()
 }
 
 func (s *shell) openInputPermissionSettings() {

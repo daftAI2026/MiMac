@@ -41,7 +41,9 @@ flowchart LR
     shell -->|设备名下方显示电量| battery["当前设备插件按需读取已连接遥控器的电池值"]
     battery -->|已有授权且读到有效百分比| ui
     shell --> keys
-    ui -->|测试连接| cloudProbe["当次云端草稿，短时探测<br/>关闭弹窗取消，只返回分类结果"]
+    ui --> sheet["MyGo 主线程按需创建 AXSheet<br/>绑定发起窗，显示前复核可见性"]
+    sheet --> sheetEnd["关闭、切页或创建失败<br/>按实例释放草稿与阅读快照"]
+    sheet -->|测试连接| cloudProbe["当次云端草稿，短时探测<br/>关闭弹窗取消，只返回分类结果"]
     cloudProbe -->|复用对应协议适配器| cloudPresets
     shell --> routeFactory
     routeFactory --> routeOwner

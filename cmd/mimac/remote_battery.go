@@ -55,7 +55,7 @@ func (b *remoteBatteryState) observeDiscovery(result deviceDiscovery) {
 }
 
 func (s *shell) showsRemoteBattery() bool {
-	return s.page == pageMappings
+	return s.page == pageMappings || s.settingsModalID == deviceConnectionModalID
 }
 
 func (s *shell) refreshBatteryForVisiblePage() {
@@ -64,7 +64,7 @@ func (s *shell) refreshBatteryForVisiblePage() {
 	}
 	s.battery.read(s.activeDevicePlugin().ReadBattery, s.postRemoteMain, func() {
 		if s.showsRemoteBattery() && s.window != nil && !s.window.IsDestroyed() {
-			s.window.Invalidate()
+			s.invalidateSettingsModal()
 		}
 	})
 }

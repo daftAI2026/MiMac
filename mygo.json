@@ -16,6 +16,7 @@
   },
   "icon": "Assets/Brand/app-icon.png",
   "resources": [
+    "PRIVACY.md",
     "Assets/Licenses/third-party-notices.json",
     "Assets/Licenses/mygo.txt",
     "Assets/Licenses/mygo-shader.txt",

@@ -144,9 +144,10 @@ func (s *shell) showPermissionGuide() {
 }
 
 func (s *shell) showPermissionGuideFor(preferred permissionGuideID, entry permissionGuideEntry) {
-	if s.closing {
+	if s.closing || s.modalSaving() {
 		return
 	}
+	s.closeSettingsModal()
 	if s.guideWindow != nil && !s.guideWindow.IsDestroyed() {
 		if !s.guideWindow.IsVisible() {
 			s.settingsOpenedFor = 0

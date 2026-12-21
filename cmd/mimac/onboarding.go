@@ -220,6 +220,8 @@ func (s *shell) openOnboarding(automaticFirstRun bool, continuation permissionGu
 		Content: ui.View(s.onboardingView),
 	})
 	s.onboarding.window = window
+	window.OnHide(func() { s.closeSheetFor(window) })
+	window.OnClose(func(e *mygo.CloseEvent) { s.closeSheetFor(window) })
 	window.OnFocus(func() {
 		if !s.closing && s.onboarding.window == window {
 			s.prepareOnboardingPresentation()
@@ -289,6 +291,7 @@ func (s *shell) moveOnboarding(delta int) {
 	if s.onboarding.window == nil || s.onboarding.window.IsDestroyed() {
 		return
 	}
+	s.closeSheetFor(s.onboarding.window)
 	if s.onboarding.step == onboardingStepDevice && delta > 0 && !s.saveOnboardingDeviceChoice() {
 		s.invalidateOnboardingWindow()
 		return

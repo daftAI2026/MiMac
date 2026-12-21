@@ -510,8 +510,7 @@ func (s *shell) deviceCard(c *ui.Context, a appearance, plugin devicePlugin) {
 	s.compactPluginCard(c, a, name, status, name, "查看"+name+"连接指引", "device/"+profileID,
 		plugin.BrandArtwork, deviceIconSymbol, false, false, ready, false, false, nil, control,
 		func() {
-			s.deviceConnectionModalProfileID = profileID
-			s.openSettingsModal(deviceConnectionModalID)
+			s.beginSettingsModal(deviceConnectionModalID, false, profileID)
 		}, func() {})
 }
 
