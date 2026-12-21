@@ -1,5 +1,5 @@
 // [INPUT] History snapshots, original outcomes and available recording actions.
-// [OUTPUT] Selectable transcripts and compact, accessible status footers.
+// [OUTPUT] Two-row cards with a selectable transcript or accessible status above the action footer.
 // [POS] Virtual history list and native action menus.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -252,6 +252,12 @@ type historyStatus struct {
 	highlightCopy bool
 }
 
+const historyProgressTip = "正在重新转写本条记录。"
+
+func (status historyStatus) text(c *ui.Context) ui.Element {
+	return ui.Text(c, status.label).Role(ui.RoleStatus).Label(status.label).Description(status.tip).Tooltip(status.tip)
+}
+
 func (entry historyPanelEntry) status(canRetry bool) historyStatus {
 	var status historyStatus
 	hasText := strings.TrimSpace(entry.Text) != ""
@@ -276,7 +282,11 @@ func (entry historyPanelEntry) status(canRetry bool) historyStatus {
 			status.label, status.tip = "仅供复制", "本句已保存，未再次发送。"
 		}
 	case dictationhistory.DeliveryIMEUnobserved:
-		status.label, status.tip = "请核对原窗口", "输入法可能已写入，请核对原窗口。"
+		status.label = "输入法可能已写入，请核对原窗口"
+		status.tip = status.label + "。"
+		if hasText {
+			status.label = "请核对原窗口"
+		}
 		if entry.RecordingAvailable && !entry.manual {
 			status.tip += "重新转写只更新本条记录。"
 		}
@@ -310,7 +320,7 @@ func (entry historyPanelEntry) status(canRetry bool) historyStatus {
 				status.label = reason
 			}
 			status.tip += reason + "。"
-		} else if status.label == "" && !entry.RecordingIncomplete {
+		} else if status.label == "" {
 			if entry.RecordingAvailable {
 				status.label, status.tip = "仅录音", "已保留录音，未记录原因。"
 			} else {
@@ -324,10 +334,6 @@ func (entry historyPanelEntry) status(canRetry bool) historyStatus {
 				status.tip += "可重新转写。"
 			}
 		}
-	}
-	if entry.transcribing {
-		status.label = "转写中"
-		status.tip = "正在重新转写本条记录。" + status.tip
 	}
 	return status
 }
@@ -347,24 +353,26 @@ func historyEntryCard(c *ui.Context, a appearance, window *mygo.Window, actions 
 			sectionLine(c, a)
 		}
 		hasText := strings.TrimSpace(entry.Text) != ""
-		padding := spaceSM
-		if hasText {
-			padding = spaceMD
-		}
 		var providers []recordedProvider
 		var issue error
 		if entry.RecordingAvailable && actions.Retranscribe != nil {
 			providers, issue = entry.providersForRecording(actions.Providers)
 		}
 		status := entry.status(!busy && len(providers) > 0)
-		ui.Column(c).Key("content").FillWidth().MinWidth(0).Gap(spaceXS).Padding(padding, 0, spaceSM).Children(func() {
+		ui.Column(c).Key("content").FillWidth().MinWidth(0).Gap(spaceXS).Padding(spaceMD, 0, spaceSM).Children(func() {
 			if hasText {
 				ui.Text(c.Key("history-body-"+strconv.FormatUint(entry.revision, 10)), entry.Text).Selectable().FillWidth().MinWidth(0).FontSize(a.fonts.body).TextColor(a.theme.Text)
+			} else {
+				status.text(c).FillWidth().MinWidth(0).FontSize(a.fonts.body).TextColor(a.theme.TextMuted)
 			}
 			ui.Row(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(spaceMD).Children(func() {
 				historyMetadata(c, a, actions, entry)
-				if status.label != "" {
-					ui.Text(c, status.label).Role(ui.RoleStatus).Label(status.label).Description(status.tip).Tooltip(status.tip).SingleLine().Shrink(0).FontSize(a.fonts.caption).TextColor(a.theme.Text)
+				if hasText && status.label != "" {
+					status.text(c).SingleLine().Shrink(0).FontSize(a.fonts.caption).TextColor(a.theme.Text)
+				}
+				if entry.transcribing {
+					progress := historyStatus{label: "转写中", tip: historyProgressTip}
+					progress.text(c).SingleLine().Shrink(0).FontSize(a.fonts.caption).TextColor(a.theme.Text)
 				}
 				ui.Box(c).Grow(1)
 				ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(10).Children(func() {
@@ -527,7 +535,7 @@ func historyDestinationTitle(p recordedProvider, fragment bool) string {
 
 func historyRetranscribeButton(c *ui.Context, a appearance, actions historyPanelActions, entry historyPanelEntry, busy, active bool, status historyStatus, providers []recordedProvider, err error) {
 	if entry.transcribing {
-		actions.iconButton(c, a, "转写中…", "hourglass", true, false).Description(status.tip).Tooltip(status.tip)
+		actions.iconButton(c, a, "转写中…", "hourglass", true, false).Description(historyProgressTip).Tooltip(historyProgressTip)
 		return
 	}
 	pending := actions.ProviderStatus != ""
@@ -552,7 +560,7 @@ func historyRetranscribeButton(c *ui.Context, a appearance, actions historyPanel
 		}
 		return
 	}
-	retry := actions.iconButton(c.Key(id), a, label, "arrow.clockwise", busy, active || entry.Text == "" && len(providers) > 0)
+	retry := actions.iconButton(c.Key(id), a, label, "arrow.clockwise", busy, active || strings.TrimSpace(entry.Text) == "" && len(providers) > 0)
 	if status.tip != "" {
 		retry.Description(status.tip).Tooltip(label + "。" + status.tip)
 	}
