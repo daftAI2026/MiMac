@@ -1,3 +1,7 @@
+// [INPUT] History records and local files.
+// [OUTPUT] Private records, recordings and optional outcomes.
+// [POS] Dictation history store.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 // Package dictationhistory stores one private, durable record per accepted
 // dictation press. It performs file I/O only from its caller; callers should
 // invoke writes away from audio callbacks and other real-time paths.
@@ -174,6 +178,18 @@ func (s *Store) Save(record Record, wav *WAV) error {
 			}
 		}
 	}
+	var outcomeErr error
+	if record.Outcome != (Outcome{}) {
+		data, err := encodeOutcome(record)
+		path := filepath.Join(stageDir, outcomeName)
+		if err == nil {
+			err = writeFileExclusive(path, data)
+		}
+		if err != nil {
+			_ = os.Remove(path)
+			outcomeErr = ErrOutcomeNotSaved
+		}
+	}
 	if err := syncDirectory(stageDir); err != nil {
 		return fmt.Errorf("dictationhistory: sync staged record: %w", err)
 	}
@@ -194,7 +210,7 @@ func (s *Store) Save(record Record, wav *WAV) error {
 	if err := s.applyRetentionLocked(now); err != nil {
 		return fmt.Errorf("dictationhistory: record saved but retention failed: %w", err)
 	}
-	return nil
+	return outcomeErr
 }
 
 func (s *Store) List() ([]Record, error) {

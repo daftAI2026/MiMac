@@ -114,7 +114,7 @@ func TestRecordedCloudLabelsUseSelectedModelBeforeCapabilityFilter(t *testing.T)
 	if len(inventory.recorded) != 1 || inventory.recorded[0].name != "TeleSpeechASR · 硅基流动" {
 		t.Fatalf("recorded choices = %+v", inventory.recorded)
 	}
-	if got := historyDestinationTitle(inventory.recorded[0], false); got != "发送至TeleSpeechASR · 硅基流动转写" {
+	if got := historyDestinationTitle(inventory.recorded[0], false); got != "发送至TeleSpeechASR 硅基流动转写" {
 		t.Fatalf("cloud destination = %q", got)
 	}
 }

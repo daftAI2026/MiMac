@@ -1,5 +1,5 @@
 // [INPUT] Owned ASR final results, history state and a delivery sink.
-// [OUTPUT] One shared settlement, delivery receipt and safe diagnostic outcome.
+// [OUTPUT] One shared settlement, delivery receipt and allowlisted history outcome.
 // [POS] Host final transcript settlement.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -253,6 +253,42 @@ func (s *shell) finalTranscriptDelivery(deliver func(bridge.SessionToken, string
 	}
 }
 
+// BlockedBeforeSend is also the adapter default for unknown errors. Only
+// persist a block when a known pre-send boundary actually rejected the write.
+func directHistoryOutcome(r dictation.DeliveryResult, attempted bool) dictationhistory.Outcome {
+	var o dictationhistory.Outcome
+	if errors.Is(r.Err, textoutput.ErrAlreadySubmitted) {
+		return o
+	}
+	switch r.Status {
+	case dictation.AvailableToCopy:
+		if !attempted {
+			o.Delivery = dictationhistory.DeliveryAvailable
+		}
+	case dictation.SentUnverified, dictation.ClipboardRestoreFailed:
+		if attempted {
+			o.Delivery = string(r.Status)
+		}
+	case dictation.BlockedBeforeSend:
+		if !attempted || errors.Is(r.Err, context.Canceled) || textoutput.DeliveryDiagnostics(r.Err).Sent {
+			return o
+		}
+		if errors.Is(r.Err, textoutput.ErrSelectionChanged) {
+			return dictationhistory.Outcome{Delivery: dictationhistory.DeliveryBlocked, Detail: dictationhistory.DetailSelectionChanged}
+		}
+		for _, cause := range []error{errDirectFocusUnavailable, textoutput.ErrNoInsertionTarget, textoutput.ErrSecureInput,
+			textoutput.ErrPermissionDenied, textoutput.ErrTargetChanged, textoutput.ErrProtectionUnknown, textoutput.ErrNotEditable,
+			textoutput.ErrNoFrontmostApp, textoutput.ErrNoFocusedElement, textoutput.ErrUnsupportedTarget,
+			textoutput.ErrClipboardSnapshotUnavailable, textoutput.ErrClipboardUnavailable, textoutput.ErrClipboardChanged} {
+			if errors.Is(r.Err, cause) {
+				o.Delivery = dictationhistory.DeliveryBlocked
+				break
+			}
+		}
+	}
+	return o
+}
+
 // The route bound its input target when the final text arrived. Publish that
 // result before attempting the write, even if the target has since disappeared.
 func (s *shell) finishDictationOutput(token bridge.SessionToken, history *historyPress, c audiosession.Completion, deliver func(bridge.SessionToken, string) (bool, error)) (dictationDelivery, error) {
@@ -337,6 +373,9 @@ func (s *shell) finishDictationOutputWithTrace(
 		discardHistoryRecording(c.Recording)
 		recordTrace(dictationOutputTraceNotClaimed, dictation.DeliveryResult{}, false)
 		return dictationNoDelivery, nil
+	}
+	if history.token == token && history.saved {
+		s.recordHistoryOutcome(history, directHistoryOutcome(receipt, attempted))
 	}
 	if !s.desktopAllowed(history) {
 		recordTrace(dictationOutputTraceSuperseded, receipt, attempted)

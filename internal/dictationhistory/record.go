@@ -1,3 +1,7 @@
+// [INPUT] History records and local files.
+// [OUTPUT] v1 metadata and revision-safe optional outcomes.
+// [POS] Dictation history store.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package dictationhistory
 
 import (
@@ -71,6 +75,7 @@ func (v Revision) Matches(other Revision) bool {
 // Record is keyed by a persistent ID allocated for one accepted press. A
 // record's ID remains the join key for its transcript and optional WAV.
 type Record struct {
+	Outcome              Outcome          `json:"-"`
 	Revision             Revision         `json:"-"`
 	ID                   string           `json:"id"`
 	StartedAt            time.Time        `json:"started_at"`
@@ -93,6 +98,7 @@ func (r Record) sameOriginal(other Record) bool {
 		return false
 	}
 	r.Revision, other.Revision = Revision{}, Revision{}
+	r.Outcome, other.Outcome = Outcome{}, Outcome{}
 	return r == other
 }
 
@@ -148,10 +154,34 @@ func (s *Store) updateTranscript(ctx context.Context, original *Record, id, text
 	record.TranscriptSource = source
 	record.TranscriptRecognizer = recognizer
 	record.TranscriptPluginID = pluginID
-	return writeRecordAtomic(ctx, filepath.Join(s.root, id), record)
+	dir := filepath.Join(s.root, id)
+	if err := writeRecordAtomic(ctx, dir, record); err != nil {
+		return err
+	}
+	// Only an accepted editor observation can resolve a pending IME warning.
+	// Keep an independent reason, and never revive the warning on a later edit.
+	if record.Outcome.Delivery == DeliveryIMEUnobserved && record.editorConfirmed() {
+		record.Outcome.Delivery = ""
+		if err := writeOutcome(dir, record); err != nil {
+			return ErrOutcomeNotSaved
+		}
+	}
+	return nil
+}
+
+func (r Record) editorConfirmed() bool {
+	return r.TranscriptSource == TranscriptSourceEditorCommit || r.TranscriptSource == TranscriptSourceObservedEditor
 }
 
 func (s *Store) readRecordLocked(id string) (Record, error) {
+	r, err := s.readPrimaryLocked(id)
+	if err == nil {
+		r.Outcome, _ = readOutcome(filepath.Join(s.root, id), r)
+	}
+	return r, err
+}
+
+func (s *Store) readPrimaryLocked(id string) (Record, error) {
 	if !validID(id) {
 		return Record{}, fmt.Errorf("%w: ID", ErrInvalidRecord)
 	}

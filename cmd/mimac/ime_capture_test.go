@@ -480,7 +480,7 @@ func TestIMECaptureHistoryDoesNotReportAnEditorObservationFailure(t *testing.T) 
 	runHistoryJobForTest(t, s.historyJobs, store)
 	record, err := store.Get(id)
 	testutil.NoError(t, err)
-	if record.TranscriptState != dictationhistory.TranscriptUnavailable || historyRow(record).DeliveryStatus != "" {
+	if record.TranscriptState != dictationhistory.TranscriptUnavailable || historyRow(record).outcome.Delivery != "" {
 		t.Fatalf("capture waiting for settlement was recorded as an editor observation failure: %+v", record)
 	}
 }
@@ -515,11 +515,11 @@ func TestIMECapturePreservesLayer4DeliveryStatus(t *testing.T) {
 				t.Fatalf("receipt=%+v writes=%v", got, target.writes)
 			}
 			r, target = makeRelay()
-			p := &historyPress{token: r.token, id: "capture", text: true, capture: r, relay: r}
+			p := &historyPress{token: r.token, id: "capture", start: time.Now(), text: true, capture: r, relay: r}
 			s := &shell{relayPress: p, uninsertedDictation: "old"}
 			s.preferencesState.value.KeepDictationText = true
 			if got := s.completeAudioRelay(p, dictationFinal{}, true, false); got != tc.outcome ||
-				s.uninsertedDictation != "" || p.pendingFinal.text != "定稿" || len(target.writes) != 1 {
+				s.uninsertedDictation != "" || p.pendingFinal.text != "定稿" || p.pendingOutcome.Delivery != string(tc.status) || len(target.writes) != 1 {
 				t.Fatalf("outcome=%s copy=%q history=%+v writes=%v", got, s.uninsertedDictation, p.pendingFinal, target.writes)
 			}
 		})

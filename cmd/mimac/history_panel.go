@@ -1,3 +1,7 @@
+// [INPUT] History snapshots, original outcomes and available recording actions.
+// [OUTPUT] Selectable transcripts and compact, accessible status footers.
+// [POS] Virtual history list and native action menus.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -25,7 +29,8 @@ type historyPanelEntry struct {
 	ToolName            string
 	TranscriptSource    string
 	Text                string
-	DeliveryStatus      string
+	outcome             dictationhistory.Outcome
+	manual              bool
 	RecordingAvailable  bool
 	RecordingIncomplete bool
 }
@@ -164,7 +169,7 @@ func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollSt
 			if row.Index > 0 {
 				gap = spaceLG
 			}
-			ui.Text(row.Context, historyDateLabel(entry.CreatedAt, today)).Margin(gap, settingsRowInset, spaceSM).FontSize(min(textCaption, a.fonts.caption)).TextColor(a.theme.TextMuted)
+			ui.Text(row.Context, historyDateLabel(entry.CreatedAt, today)).Margin(gap, settingsRowInset, spaceSM).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 		}
 		historyEntryCard(row.Context.Key("record"), a, s.window, actions, entry, snapshot.Busy, snapshot.PlayingID == entry.ID)
 	})
@@ -235,7 +240,96 @@ func (entry historyPanelEntry) transcriptionTip() string {
 	if entry.retranscribedBy == "" || historyModelName(entry.retranscribedBy) == historyModelName(entry.ToolName) || strings.TrimSpace(entry.Text) == "" {
 		return ""
 	}
-	return "原录音工具：" + entry.ToolName + "\n当前转写模型：" + entry.retranscribedBy
+	return "原录音工具：" + historyDisplayLabel(entry.ToolName) + "\n当前转写模型：" + historyDisplayLabel(entry.retranscribedBy)
+}
+
+func historyDisplayLabel(name string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(name, "·", " ")), " ")
+}
+
+type historyStatus struct {
+	label, tip    string
+	highlightCopy bool
+}
+
+func (entry historyPanelEntry) status(canRetry bool) historyStatus {
+	var status historyStatus
+	hasText := strings.TrimSpace(entry.Text) != ""
+	o := entry.outcome
+	switch o.Delivery {
+	case dictationhistory.DeliveryBlocked:
+		status.label = "未自动粘贴"
+		status.tip = "未自动粘贴。"
+		if hasText {
+			status.highlightCopy = true
+			status.tip = "未自动粘贴，已保存文字。可复制后手动粘贴。"
+		}
+		if o.Detail == dictationhistory.DetailSelectionChanged {
+			status.tip = "原窗口的选区已改变。" + status.tip
+		}
+	case dictationhistory.DeliveryUnverified:
+		status.label, status.tip = "写入待确认", "已发送，请先核对原窗口，避免重复粘贴。"
+	case dictationhistory.DeliveryRestoreFailed:
+		status.label, status.tip = "剪贴板未恢复", "听写后未能恢复剪贴板。请核对原窗口和剪贴板。"
+	case dictationhistory.DeliveryAvailable:
+		if hasText {
+			status.label, status.tip = "仅供复制", "本句已保存，未再次发送。"
+		}
+	case dictationhistory.DeliveryIMEUnobserved:
+		status.label, status.tip = "请核对原窗口", "输入法可能已写入，请核对原窗口。"
+		if entry.RecordingAvailable && !entry.manual {
+			status.tip += "重新转写只更新本条记录。"
+		}
+	}
+	if entry.manual && hasText && status.label != "" {
+		if o.Delivery == dictationhistory.DeliveryBlocked || o.Delivery == dictationhistory.DeliveryAvailable {
+			status.label = "原句未粘贴"
+		} else {
+			status.label = "原句待核对"
+		}
+		status.tip += "重新转写只更新记录，未写入编辑器。"
+	}
+	if !hasText {
+		reason := ""
+		switch o.Reason {
+		case dictationhistory.ReasonTextNotRetained:
+			reason = "未保留文字"
+		case dictationhistory.ReasonInterrupted:
+			reason = "识别中断"
+		case dictationhistory.ReasonCancelled:
+			reason = "已取消识别"
+		case dictationhistory.ReasonTimeout:
+			reason = "识别超时"
+		case dictationhistory.ReasonFailed:
+			reason = "识别失败"
+		case dictationhistory.ReasonEmptyFinal:
+			reason = "未识别出文字"
+		}
+		if reason != "" {
+			if status.label == "" {
+				status.label = reason
+			}
+			status.tip += reason + "。"
+		} else if status.label == "" && !entry.RecordingIncomplete {
+			if entry.RecordingAvailable {
+				status.label, status.tip = "仅录音", "已保留录音，未记录原因。"
+			} else {
+				status.label, status.tip = "无可用内容", "此记录没有可显示的正文或录音。"
+			}
+		}
+		if canRetry && entry.RecordingAvailable {
+			if entry.RecordingIncomplete {
+				status.tip += "可转写片段。"
+			} else {
+				status.tip += "可重新转写。"
+			}
+		}
+	}
+	if entry.transcribing {
+		status.label = "转写中"
+		status.tip = "正在重新转写本条记录。" + status.tip
+	}
+	return status
 }
 
 func historyEntryCard(c *ui.Context, a appearance, window *mygo.Window, actions historyPanelActions, entry historyPanelEntry, busy, playing bool) {
@@ -252,24 +346,29 @@ func historyEntryCard(c *ui.Context, a appearance, window *mygo.Window, actions 
 		if entry.sameDayAbove {
 			sectionLine(c, a)
 		}
-		ui.Column(c).Key("content").FillWidth().MinWidth(0).Gap(spaceXS).Padding(spaceMD, 0, spaceSM).Children(func() {
-			if strings.TrimSpace(entry.Text) != "" {
+		hasText := strings.TrimSpace(entry.Text) != ""
+		padding := spaceSM
+		if hasText {
+			padding = spaceMD
+		}
+		var providers []recordedProvider
+		var issue error
+		if entry.RecordingAvailable && actions.Retranscribe != nil {
+			providers, issue = entry.providersForRecording(actions.Providers)
+		}
+		status := entry.status(!busy && len(providers) > 0)
+		ui.Column(c).Key("content").FillWidth().MinWidth(0).Gap(spaceXS).Padding(padding, 0, spaceSM).Children(func() {
+			if hasText {
 				ui.Text(c.Key("history-body-"+strconv.FormatUint(entry.revision, 10)), entry.Text).Selectable().FillWidth().MinWidth(0).FontSize(a.fonts.body).TextColor(a.theme.Text)
-			} else {
-				status := entry.DeliveryStatus
-				if status == "" {
-					status = "此记录没有可显示的正文或录音。"
-					if entry.RecordingAvailable {
-						status = "仅录音"
-					}
-				}
-				ui.Text(c, status).FillWidth().MinWidth(0).FontSize(a.fonts.body).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 			}
 			ui.Row(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(spaceMD).Children(func() {
 				historyMetadata(c, a, actions, entry)
+				if status.label != "" {
+					ui.Text(c, status.label).Role(ui.RoleStatus).Label(status.label).Description(status.tip).Tooltip(status.tip).SingleLine().Shrink(0).FontSize(a.fonts.caption).TextColor(a.theme.Text)
+				}
 				ui.Box(c).Grow(1)
 				ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(10).Children(func() {
-					historyEntryActions(c, a, window, actions, entry, busy, playing, active)
+					historyEntryActions(c, a, window, actions, entry, busy, playing, active, status, providers, issue)
 				})
 			})
 		})
@@ -282,7 +381,7 @@ func historyMetadata(c *ui.Context, a appearance, actions historyPanelActions, e
 	}
 	label(entry.CreatedAt.Local().Format("15:04"))
 	if name := historyModelName(entry.ToolName); name != "" {
-		label(name).Shrink(1).MinWidth(0).Tooltip(entry.ToolName)
+		label(name).Shrink(1).MinWidth(0).Tooltip(historyDisplayLabel(entry.ToolName)).Description(historyDisplayLabel(entry.ToolName))
 	}
 	if duration := entry.durationLabel(); duration != "" {
 		label(duration)
@@ -290,7 +389,7 @@ func historyMetadata(c *ui.Context, a appearance, actions historyPanelActions, e
 	if tip := entry.transcriptionTip(); tip != "" {
 		historyBadge(c, a, actions, "已转写", "info.circle", tip, a.theme.TextMuted, a.theme.SurfaceHover)
 	}
-	if entry.RecordingIncomplete || strings.Contains(entry.DeliveryStatus, "收音中断") || strings.Contains(entry.DeliveryStatus, "录音中断") {
+	if entry.RecordingIncomplete {
 		// Theme.Danger is deliberately neutral. Keep the recording warning local.
 		fg, bg := ui.Hex("#b42318"), ui.Hex("#fee4e2")
 		if a.theme.Dark {
@@ -305,7 +404,7 @@ func historyBadge(c *ui.Context, a appearance, actions historyPanelActions, labe
 		if icon == "exclamationmark.circle.fill" {
 			actions.symbol(c, a, icon, accessoryIconSize, fg)
 		}
-		ui.Text(c, label).SingleLine().FontSize(min(textCaption, a.fonts.caption)).TextColor(fg)
+		ui.Text(c, label).SingleLine().FontSize(a.fonts.caption).TextColor(fg)
 		if icon == "info.circle" {
 			actions.symbol(c, a, icon, accessoryIconSize, fg)
 		}
@@ -343,7 +442,7 @@ func (actions historyPanelActions) iconButton(c *ui.Context, a appearance, label
 	return b
 }
 
-func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actions historyPanelActions, entry historyPanelEntry, busy, playing, active bool) {
+func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actions historyPanelActions, entry historyPanelEntry, busy, playing, active bool, status historyStatus, providers []recordedProvider, issue error) {
 	if actions.CopyText != nil {
 		canCopy := strings.TrimSpace(entry.Text) != ""
 		slot := ui.Box(c).Key("copy-" + strconv.FormatUint(entry.revision, 10))
@@ -354,7 +453,13 @@ func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actio
 				icon, label = "checkmark", "已复制"
 				c.After(until.Sub(c.Now()))
 			}
-			if actions.iconButton(c, a, label, icon, !canCopy, active).Clicked() && canCopy && actions.CopyText(entry.ID) {
+			copyButton := actions.iconButton(c, a, label, icon, !canCopy, active || status.highlightCopy)
+			if !canCopy {
+				copyButton.Description("没有可复制的文字").Tooltip("没有可复制的文字")
+			} else if status.highlightCopy && icon != "checkmark" {
+				copyButton.Description(status.tip).Tooltip(label + "。" + status.tip)
+			}
+			if copyButton.Clicked() && canCopy && actions.CopyText(entry.ID) {
 				*until = c.Now().Add(1500 * time.Millisecond)
 				c.Toast("已复制")
 				c.Invalidate()
@@ -375,7 +480,7 @@ func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actio
 		}
 	}
 	if entry.permitsRetranscription() && actions.Retranscribe != nil {
-		historyRetranscribeButton(c, a, actions, entry, busy, active)
+		historyRetranscribeButton(c, a, actions, entry, busy, active, status, providers, issue)
 	}
 	if actions.DeleteEntry != nil {
 		actions.iconButton(c.Key("more"), a, "更多操作", "ellipsis", false, active).Menu(func(m *ui.Menu) {
@@ -411,25 +516,20 @@ func confirmDeleteHistoryEntry(window *mygo.Window, entry historyPanelEntry, del
 
 func historyDestinationTitle(p recordedProvider, fragment bool) string {
 	if p.kind != recordedCloudKind {
-		return p.name
+		return historyDisplayLabel(p.name)
 	}
 	action := "转写"
 	if fragment {
 		action = "转写片段"
 	}
-	return "发送至" + p.name + action
+	return "发送至" + historyDisplayLabel(p.name) + action
 }
 
-func historyRetranscribeButton(c *ui.Context, a appearance, actions historyPanelActions, entry historyPanelEntry, busy, active bool) {
+func historyRetranscribeButton(c *ui.Context, a appearance, actions historyPanelActions, entry historyPanelEntry, busy, active bool, status historyStatus, providers []recordedProvider, err error) {
 	if entry.transcribing {
-		// The centered caption can use the 10 DIP gaps on either side of
-		// this slot without moving the play or more buttons.
-		ui.ButtonBase(c).Role(ui.RoleButton).Label("转写中…").Disabled(true).Width(26).Height(26).Children(func() {
-			ui.Text(c, "转写中…").FontSize(textCaption).SingleLine().Shrink(0)
-		})
+		actions.iconButton(c, a, "转写中…", "hourglass", true, false).Description(status.tip).Tooltip(status.tip)
 		return
 	}
-	providers, err := entry.providersForRecording(actions.Providers)
 	pending := actions.ProviderStatus != ""
 	menu := len(providers) > 0 || pending
 	label := "重新转写"
@@ -452,7 +552,11 @@ func historyRetranscribeButton(c *ui.Context, a appearance, actions historyPanel
 		}
 		return
 	}
-	actions.iconButton(c.Key(id), a, label, "arrow.clockwise", busy, active).Menu(func(m *ui.Menu) {
+	retry := actions.iconButton(c.Key(id), a, label, "arrow.clockwise", busy, active || entry.Text == "" && len(providers) > 0)
+	if status.tip != "" {
+		retry.Description(status.tip).Tooltip(label + "。" + status.tip)
+	}
+	retry.Menu(func(m *ui.Menu) {
 		for _, p := range providers {
 			title := historyDestinationTitle(p, entry.RecordingIncomplete)
 			if m.Item(title).ID(p.key+"/"+p.generation).Chosen() && !busy {

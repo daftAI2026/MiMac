@@ -3,7 +3,7 @@
 // Opt in via script/verify_browser_text_output.py --direct-workflow.
 // Editors are disposable browser or Cocoa fixtures checked by PID.
 // [INPUT] 合成按键、音频和真实编辑器
-// [OUTPUT] 宿主定稿、选区复读、发键计数和历史回执
+// [OUTPUT] 宿主定稿、选区复读、发键计数、首存与独立历史回执
 // [POS] 按键、音频会话、投递与历史的全链路回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -315,6 +315,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				}
 			})
 			priorAttempts := attempts
+			priorMutations := mutations.Load()
 			preempt := tc.name == "preempt"
 			blocked := tc.reject != nil
 			press, err := bridge.NewPressToken(device, s.voiceButtonID(), uint64(n+1))
@@ -569,8 +570,20 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if tc.name == "offline_dot" {
 				dots.checkExit(t, s)
 			}
-			checkMatrixHistory(t, s, n+1, text, history.id)
-			if mutations.Load() != int32(n+1) {
+			var want dictationhistory.Outcome
+			switch {
+			case preempt:
+				want.Delivery = dictationhistory.DeliveryAvailable
+			case tc.reject == textoutput.ErrSelectionChanged:
+				want.Delivery, want.Detail = dictationhistory.DeliveryBlocked, dictationhistory.DetailSelectionChanged
+			case textoutput.DictationDeliveryStatus(deliveryErr) == textoutput.DeliverySentUnverified:
+				want.Delivery = dictationhistory.DeliveryUnverified
+			case blocked || tc.end == "readonly":
+				want.Delivery = dictationhistory.DeliveryBlocked
+			}
+			checkMatrixHistory(t, s, n+1, text, history.id, want)
+			countMutations := mutations.Load() - priorMutations
+			if countMutations != int32(1+boolNumber(want.Delivery != "")) {
 				t.Fatalf("history mutation count %d", mutations.Load())
 			}
 			receipt := string(textoutput.DictationDeliveryStatus(deliveryErr))
@@ -616,7 +629,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if tc.name == "deep_ax_rich" && (depth <= 32 || diagnostic.AXDepth <= 32 || !diagnostic.Sent) {
 				t.Fatalf("deep editable path was not observed by final delivery: AXDepth=%d stats=%d/%d/%d/%d/%d", depth, batch, single, pidCalls, timeouts, hits)
 			}
-			t.Logf("receipt=%s clipboard_disposition=%s original_record=%s mutations=1", receipt, disposition, history.id)
+			t.Logf("receipt=%s clipboard_disposition=%s original_record=%s mutations=%d", receipt, disposition, history.id, countMutations)
 			t.Logf("press=%d session=%d %s->%s samples=%d keys=%s pastes=%s exact=true history=%d source_unchanged=true final_reply_to_idle=%v", n+1, active.Token.ID(), tc.start, tc.end, samples, keys, pastes, n+1, elapsed)
 		}) {
 			return
@@ -715,7 +728,7 @@ func directMatrixServer(t *testing.T) (requests chan []byte, finals chan string,
 	return requests, finals, count, server.URL
 }
 
-func checkMatrixHistory(t *testing.T, s *shell, size int, text, id string) {
+func checkMatrixHistory(t *testing.T, s *shell, size int, text, id string, want dictationhistory.Outcome) {
 	t.Helper()
 	rows := make(chan []dictationhistory.Record, 1)
 	mygo.RunOnMain(func() {
@@ -734,6 +747,9 @@ func checkMatrixHistory(t *testing.T, s *shell, size int, text, id string) {
 	if len(records) != size || records[0].ID != id || records[0].Transcript != text || records[0].ToolID != s.currentVoiceTool ||
 		records[0].TranscriptSource != dictationhistory.TranscriptSourceProvider || !records[0].HasAudio() {
 		t.Fatalf("press %d history mismatch (%d rows)", size, len(records))
+	}
+	if records[0].Outcome != want {
+		t.Fatalf("press %d outcome %+v, want %+v", size, records[0].Outcome, want)
 	}
 }
 

@@ -1,3 +1,7 @@
+// [INPUT] Private history directories and ordering keys.
+// [OUTPUT] Stable pages with optional outcomes loaded only for returned rows.
+// [POS] Dictation history index.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package dictationhistory
 
 import (
@@ -131,7 +135,7 @@ func (s *Store) ensureIndexLocked() error {
 		if err := cleanupStaging(filepath.Join(s.root, id), true); err != nil {
 			return err
 		}
-		record, err := s.readRecordLocked(id)
+		record, err := s.readPrimaryLocked(id)
 		missing := errors.Is(err, ErrRecordNotFound) || errors.Is(err, os.ErrNotExist)
 		if err != nil && !missing {
 			return fmt.Errorf("dictationhistory: backfill history index for %s: %w", id, err)
@@ -246,7 +250,7 @@ func removeIndexKey(root string, startedAt time.Time, id string) error {
 	return nil
 }
 
-// ListPage loads at most limit+1 record bodies. Index directory names are
+// ListPage uses the next valid index key for lookahead. Index names are
 // already ordered, so later pages read only their own record JSON and WAV
 // metadata; they never reload prior records or read WAV contents.
 func (s *Store) ListPage(before *Cursor, limit int) ([]Record, *Cursor, error) {
@@ -287,12 +291,16 @@ func (s *Store) listPageLocked(before *Cursor, limit, retries int) ([]Record, *C
 	if cursorKey != "" {
 		end = sort.Search(len(names), func(i int) bool { return names[i] >= cursorKey })
 	}
-	page := make([]Record, 0, limit+1)
-	for i := end - 1; i >= 0 && len(page) < limit+1; i-- {
+	page := make([]Record, 0, limit)
+	for i := end - 1; i >= 0; i-- {
 		name := names[i]
 		key, ok := parseIndexKey(name)
 		if !ok || (cursorKey != "" && name >= cursorKey) {
 			continue
+		}
+		if len(page) == limit {
+			last := page[len(page)-1]
+			return page, &Cursor{StartedAt: last.StartedAt, ID: last.ID}, nil
 		}
 		record, err := s.readRecordLocked(key.ID)
 		if errors.Is(err, ErrRecordNotFound) {
@@ -324,12 +332,7 @@ func (s *Store) listPageLocked(before *Cursor, limit, retries int) ([]Record, *C
 		}
 		page = append(page, record)
 	}
-	if len(page) <= limit {
-		return page, nil, nil
-	}
-	page = page[:limit]
-	last := page[len(page)-1]
-	return page, &Cursor{StartedAt: last.StartedAt, ID: last.ID}, nil
+	return page, nil, nil
 }
 
 func removeIndexKeysForID(root, id string) error {

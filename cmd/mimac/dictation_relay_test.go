@@ -291,8 +291,18 @@ func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 			if native || wantFallback {
 				wantJobs++
 			}
-			if next != nil {
+			wantDelivery := ""
+			if !native && !tc.receiverStopped && !tc.receiverUnknown && !tc.noCommit {
+				wantDelivery = dictationhistory.DeliveryIMEUnobserved
+			}
+			if tc.newer && wantFallback {
+				wantDelivery = dictationhistory.DeliveryAvailable
+			}
+			if wantDelivery != "" {
 				wantJobs++
+			}
+			if next != nil {
+				wantJobs += 2
 			}
 			if jobs := historyJobCountForTest(s.historyJobs); jobs != wantJobs {
 				t.Errorf("history jobs = %d, want %d", jobs, wantJobs)
@@ -323,12 +333,9 @@ func TestAudioRelayJoinsSourceEOFWithOneHistoryRow(t *testing.T) {
 			}
 			if !native && !wantFallback {
 				wantText = ""
-				wantState = dictationhistory.TranscriptUnobservedInputMethod
-				if c.Err != nil {
-					wantState = dictationhistory.TranscriptUnavailable
-				}
+				wantState = dictationhistory.TranscriptUnavailable
 			}
-			if err != nil || row.Transcript != wantText || row.TranscriptState != wantState || row.TranscriptSource != wantSource || row.TranscriptRecognizer != wantRecognizer || row.ToolName != p.toolName || row.HasAudio() != tc.keepAudio {
+			if err != nil || row.Outcome.Delivery != wantDelivery || row.Transcript != wantText || row.TranscriptState != wantState || row.TranscriptSource != wantSource || row.TranscriptRecognizer != wantRecognizer || row.ToolName != p.toolName || row.HasAudio() != tc.keepAudio {
 				t.Fatalf("history = %+v, %v", row, err)
 			}
 		})

@@ -1,5 +1,5 @@
 // [INPUT] 外部输入法回执与备用定稿
-// [OUTPUT] 受剪贴板代次约束的单次交付
+// [OUTPUT] 单次交付与原框观察结果
 // [POS] 宿主的输入法会话结算。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -253,7 +253,8 @@ func (s *shell) settleAudioRelay(p *historyPress, c audiosession.Completion, pos
 					traceAudioSession(p.token.Device().Generation(), 0, p.token.ID(), "dictation_relay_transcription", err)
 				}
 				allow := eligible && !(keyboardIME && evidence == textoutput.DictationEditorUnobserved && final.text != "")
-				outcome := s.completeAudioRelay(p, final, allow, receiverStopped)
+				unobserved := eligible && p.capture == nil && (!receiverStopped || keyboardIME) && evidence == textoutput.DictationEditorUnobserved
+				outcome := s.settleRelayHistory(p, final, allow, receiverStopped, unobserved)
 				if s.desktopAllowed(p) && receiverStopped && outcome == relayEmpty && err != nil {
 					s.offerInterruptedDictationRetry(p, err)
 				}
@@ -305,7 +306,11 @@ func readIMECaptureOriginal(p *historyPress) string {
 	return observer.ObserveOriginalCommit()
 }
 
-func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowDelivery, receiverStopped bool) (outcome relayDeliveryOutcome) {
+func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowDelivery, receiverStopped bool) relayDeliveryOutcome {
+	return s.settleRelayHistory(p, final, allowDelivery, receiverStopped, false)
+}
+
+func (s *shell) settleRelayHistory(p *historyPress, final dictationFinal, allowDelivery, receiverStopped, unobserved bool) (outcome relayDeliveryOutcome) {
 	var receipt textoutput.DictationRelayResult
 	defer func() {
 		traceDictationRelayDelivery(p.token, outcome, receipt.Delivery, receipt.Diagnostic, receipt.Suffix)
@@ -357,6 +362,26 @@ func (s *shell) completeAudioRelay(p *historyPress, final dictationFinal, allowD
 	}
 	if !accepted {
 		return relaySuperseded
+	}
+	// Capture before compatibility defaults. An empty slot or missing sink
+	// is not a blocked direct write. A verified native commit wins over fallback.
+	// Observed on a capture slot refers to the slot itself. Only a readback
+	// from the original editor confirms a native commit there.
+	originalObserved := receipt.Observed
+	if p.capture != nil {
+		originalObserved = p.capture.originalCommit != ""
+	}
+	if !originalObserved {
+		var o dictationhistory.Outcome
+		switch {
+		case receipt.Delivery == textoutput.DeliverySentUnverified || receipt.Delivery == textoutput.DeliveryClipboardRestoreFailed:
+			o.Delivery = string(receipt.Delivery)
+		case unobserved:
+			o.Delivery = dictationhistory.DeliveryIMEUnobserved
+		case p.capture == nil && !delivery.Allowed && final.text != "" && !receipt.Delivered && receipt.Text != "":
+			o.Delivery = dictationhistory.DeliveryAvailable
+		}
+		defer s.recordHistoryOutcome(p, o)
 	}
 	if receipt.Delivery == "" {
 		receipt.Delivery = textoutput.DeliveryBlockedBeforeSend

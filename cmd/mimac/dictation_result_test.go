@@ -38,12 +38,13 @@ func TestLateAudioReceiptSettlesOnlyItsOriginalHistory(t *testing.T) {
 	}
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
 	testutil.NoError(t, err)
-	if historyJobCountForTest(s.historyJobs) != 1 {
+	if historyJobCountForTest(s.historyJobs) != 2 {
 		t.Fatal("receipt did not settle exactly once")
 	}
 	runHistoryJobForTest(t, s.historyJobs, store)
+	runHistoryJobForTest(t, s.historyJobs, store)
 	row, err := store.Get(p.id)
-	if err != nil || row.Transcript != r.Transcript.Text {
+	if err != nil || row.Transcript != r.Transcript.Text || row.Outcome.Delivery != dictationhistory.DeliveryAvailable {
 		t.Fatalf("previous history = %+v, %v", row, err)
 	}
 }
@@ -671,5 +672,58 @@ func TestDirectRecoveryProtectionUnknownLeavesMenuOnly(t *testing.T) {
 	}, func(_ bridge.SessionToken, r dictationOutputTrace) { trace = r })
 	if trace.recoveryCopy != "blocked" || s.dictationDeliveryNotice == nil || s.dictationDeliveryNotice.message != "本次未写入，可从菜单栏复制" || s.uninsertedDictation != c.Transcript.Text {
 		t.Fatalf("unsafe copy receipt: %+v", trace)
+	}
+}
+
+func TestHistoryReceiptAfterSaveAndOnlyOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		rejection        error
+		delivery, detail string
+	}{
+		{"verified", nil, "", ""},
+		{"blocked", errDirectFocusUnavailable, dictationhistory.DeliveryBlocked, ""},
+		{"selection", fmt.Errorf("wrapped: %w", textoutput.ErrSelectionChanged), dictationhistory.DeliveryBlocked, dictationhistory.DetailSelectionChanged},
+		{"unverified", textoutput.ErrSentUnverified, dictationhistory.DeliveryUnverified, ""},
+		{"restore", textoutput.ErrClipboardRestoreFailed, dictationhistory.DeliveryRestoreFailed, ""},
+		{"replay", textoutput.ErrAlreadySubmitted, "", ""},
+		{"cancel", context.Canceled, "", ""},
+		{"unclassified", errors.New("unknown"), "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &shell{historyJobs: newHistoryJobQueue(), audioPost: func(f func()) { f() }}
+			s.preferencesState.value = defaultHostPreferences()
+			token := xiaomiRouteSessionToken(t, 1)
+			p := s.beginHistoryPress(token)
+			p.direct = true
+			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+			testutil.NoError(t, err)
+			completion := audiosession.Completion{Event: bridge.SourceDrained(token), SourceFinished: true, Transcript: &audiosession.Transcript{Token: token, Text: "本句"}}
+			writes := 0
+			for range 2 {
+				s.finishDictationOutput(token, p, completion, func(bridge.SessionToken, string) (bool, error) {
+					writes++
+					if historyJobCountForTest(s.historyJobs) != 1 {
+						t.Fatal("initial save missing or duplicated")
+					}
+					runHistoryJobForTest(t, s.historyJobs, store)
+					row, err := store.Get(p.id)
+					if err != nil || row.Transcript != "本句" || row.Outcome != (dictationhistory.Outcome{}) {
+						t.Fatal(row, err)
+					}
+					return false, tc.rejection
+				})
+			}
+			if writes != 1 || historyJobCountForTest(s.historyJobs) != boolNumber(tc.delivery != "") {
+				t.Fatal(writes, historyJobCountForTest(s.historyJobs))
+			}
+			if tc.delivery != "" {
+				runHistoryJobForTest(t, s.historyJobs, store)
+			}
+			rows, err := store.List()
+			if err != nil || len(rows) != 1 || rows[0].Outcome != (dictationhistory.Outcome{Delivery: tc.delivery, Detail: tc.detail}) {
+				t.Fatal(rows, err)
+			}
+		})
 	}
 }

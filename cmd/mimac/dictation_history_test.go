@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"mimac.local/mimac/internal/adapters/hex"
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -95,6 +96,7 @@ func TestHistoryPressOwnsOneRecordingAndOneFinal(t *testing.T) {
 	run()
 	s.finishDictationOutput(bridge.SessionToken{}, second, audiosession.Completion{Transcript: &audiosession.Transcript{Text: "合成二"}}, nil)
 	run()
+	run() // Separate copy-only receipt.
 	records, err := store.List()
 	if err != nil || len(records) != 2 {
 		t.Fatal("two presses must remain separate", err)
@@ -292,15 +294,21 @@ func TestHistoryRetentionChoicesAreIndependent(t *testing.T) {
 				Transcript: &audiosession.Transcript{Text: "合成验收"},
 				Recording:  &audiosession.ReceiverPCM{Status: audiosession.PCMHistoryComplete, SampleRate: 16000, Samples: pcm},
 			}, nil)
-			if historyJobCountForTest(s.historyJobs) != 1 {
+			if historyJobCountForTest(s.historyJobs) != 1+boolNumber(tc.text) {
 				t.Fatal("missing completion")
 			}
 			runHistoryJobForTest(t, s.historyJobs, store)
+			if tc.text {
+				runHistoryJobForTest(t, s.historyJobs, store)
+			}
 			reopened, err := dictationhistory.Open(root, dictationhistory.Options{})
 			testutil.NoError(t, err)
 			record, err := reopened.Get(p.id)
 			if err != nil || record.HasAudio() != tc.audio || (record.Transcript == "合成验收") != tc.text {
 				t.Fatalf("unexpected persisted choices: text=%t audio=%t err=%v", record.Transcript != "", record.HasAudio(), err)
+			}
+			if (record.Outcome.Delivery == dictationhistory.DeliveryAvailable) != tc.text || (record.Outcome.Reason == dictationhistory.ReasonTextNotRetained) != (!tc.text && tc.audio) {
+				t.Fatal(record.Outcome)
 			}
 			if !tc.text && record.Transcript != "" {
 				t.Fatal("text saved after opting out")
@@ -404,13 +412,13 @@ func TestCompletedPressIsNotDroppedBehindHistoryBacklog(t *testing.T) {
 	if !p.saved {
 		t.Fatal("full UI/read backlog rejected this completed press's history save")
 	}
-	if got := historyJobCountForTest(s.historyJobs); got != 5 {
-		t.Fatalf("queued jobs = %d, want four old jobs plus the press save", got)
+	if got := historyJobCountForTest(s.historyJobs); got != 6 {
+		t.Fatalf("queued jobs = %d, want four old jobs, save and receipt", got)
 	}
 	for historyJobCountForTest(s.historyJobs) > 0 {
 		runHistoryJobForTest(t, s.historyJobs, store)
 	}
-	if record, err := store.Get(p.id); err != nil || record.Transcript != "完整记录" {
+	if record, err := store.Get(p.id); err != nil || record.Transcript != "完整记录" || record.Outcome.Delivery != dictationhistory.DeliveryAvailable {
 		t.Fatalf("backlogged press was not persisted: %+v, %v", record, err)
 	}
 }
@@ -460,7 +468,7 @@ func TestHistoryAudioQueueIsBoundedAndStillPersistsThePress(t *testing.T) {
 	s.finishDictationOutput(p.token, p, audiosession.Completion{
 		Transcript: &audiosession.Transcript{Token: p.token, Text: "按键记录保留"}, Recording: pcm,
 	}, nil)
-	if !p.saved || historyJobCountForTest(s.historyJobs) != 2 {
+	if !p.saved || historyJobCountForTest(s.historyJobs) != 3 {
 		t.Fatal("audio backpressure dropped the press metadata")
 	}
 	if s.historyError == "" {
@@ -473,6 +481,7 @@ func TestHistoryAudioQueueIsBoundedAndStillPersistsThePress(t *testing.T) {
 	}
 	runHistoryJobForTest(t, s.historyJobs, store) // Release the prior audio reservation.
 	runHistoryJobForTest(t, s.historyJobs, store) // Persist the row without the attachment.
+	runHistoryJobForTest(t, s.historyJobs, store) // Copy-only receipt.
 	record, err := store.Get(p.id)
 	if err != nil || record.Transcript != "按键记录保留" || record.HasAudio() {
 		t.Fatalf("audio backpressure row = %+v, %v", record, err)
@@ -824,5 +833,70 @@ func TestSparseIMEHistoryPreservesAllAudioAndRequiresFragmentConfirmation(t *tes
 	testutil.NoError(t, err)
 	if len(wav) != pcmWAVHeaderSize+2*n || rate != 16000 || binary.LittleEndian.Uint16(wav[len(wav)-2:]) != 1234 {
 		t.Fatal("truncated sparse PCM")
+	}
+}
+
+func TestHistoryReasonsRequireEvidence(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	p := &historyPress{direct: true, token: token}
+	c := audiosession.Completion{Event: bridge.SourceDrained(token), SourceFinished: true, Transcript: &audiosession.Transcript{Token: token, Text: " "}}
+	if historyReason(p, c, true) != dictationhistory.ReasonEmptyFinal || historyReason(p, c, false) != dictationhistory.ReasonTextNotRetained {
+		t.Fatal("empty result or retention")
+	}
+	c.Transcript.Token = xiaomiRouteSessionToken(t, 2)
+	if historyReason(p, c, true) != "" {
+		t.Fatal("used another token")
+	}
+	c.Transcript = nil
+	c.Event, c.Err = bridge.SourceFailed(token), context.Canceled
+	if historyReason(p, c, true) != "" {
+		t.Fatal("inferred explicit cancellation")
+	}
+	c.PCMReceipt.ReceiverStoppedEarly = true
+	if historyReason(p, c, true) != dictationhistory.ReasonInterrupted {
+		t.Fatal("receiver stop")
+	}
+	c.CleanupFailed = true
+	if historyReason(p, c, true) != "" {
+		t.Fatal("cleanup")
+	}
+	for _, tc := range []struct {
+		stage string
+		err   error
+		want  string
+	}{
+		{"sink_drain", context.DeadlineExceeded, dictationhistory.ReasonTimeout},
+		{"sink_write", context.Canceled, dictationhistory.ReasonInterrupted},
+		{"transcript", hex.ErrStreamCancelled, dictationhistory.ReasonCancelled},
+		{"transcript", errors.New("internal"), dictationhistory.ReasonFailed},
+		{"prepare", errors.New("internal"), ""},
+		{"stop_deadline", context.DeadlineExceeded, ""},
+	} {
+		if got := recognitionFailureReason(tc.stage, tc.err, audiosession.PCMReceipt{}); got != tc.want {
+			t.Errorf("%s: %s", tc.stage, got)
+		}
+	}
+}
+
+func TestHistoryOutcomeRetiredBeforePatch(t *testing.T) {
+	s := &shell{historyJobs: newHistoryJobQueue(), audioPost: func(f func()) { f() }}
+	s.preferencesState.value = defaultHostPreferences()
+	p := s.beginHistoryPress(xiaomiRouteSessionToken(t, 1))
+	s.storeHistoryCompletion(p, audiosession.Completion{})
+	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+	testutil.NoError(t, err)
+	runHistoryJobForTest(t, s.historyJobs, store)
+	testutil.NoError(t, store.Delete(p.id))
+	o := dictationhistory.Outcome{Delivery: dictationhistory.DeliveryBlocked}
+	s.recordHistoryOutcome(p, o)
+	runHistoryJobForTest(t, s.historyJobs, store)
+	if _, err := store.Get(p.id); !errors.Is(err, dictationhistory.ErrRecordNotFound) || s.historyError != "" {
+		t.Fatal(err, s.historyError)
+	}
+	s.historyTextEpoch++
+	s.historyAudioEpoch++
+	s.recordHistoryOutcome(p, o)
+	if historyJobCountForTest(s.historyJobs) != 0 {
+		t.Fatal("posted for expired generations")
 	}
 }

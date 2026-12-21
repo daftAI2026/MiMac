@@ -70,14 +70,19 @@ func TestDeferredPressRevokesQueuedDelivery(t *testing.T) {
 			if len(delivered.entries()) != want || writes != want || view.outcomes != want || preempted && (s.uninsertedDictation != "current" || s.dictationDeliveryNotice != nil) {
 				t.Errorf("delivered=%d copied=%d HUD=%d menu changed=%v", len(delivered.entries()), writes, view.outcomes, s.uninsertedDictation != "current")
 			}
-			if historyJobCountForTest(s.historyJobs) != 1 {
+			if historyJobCountForTest(s.historyJobs) != 1+boolNumber(preempted) {
 				t.Fatal("missing original history")
 			}
 			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
 			testutil.NoError(t, err)
 			runHistoryJobForTest(t, s.historyJobs, store)
+			wantDelivery := ""
+			if preempted {
+				runHistoryJobForTest(t, s.historyJobs, store)
+				wantDelivery = dictationhistory.DeliveryAvailable
+			}
 			row, err := store.Get(original.id)
-			if err != nil || row.Transcript != sink.text {
+			if err != nil || row.Transcript != sink.text || row.Outcome.Delivery != wantDelivery {
 				t.Fatalf("lost old final: %v", err)
 			}
 		})

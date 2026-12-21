@@ -1,5 +1,5 @@
 // [INPUT] A captured voice press, its final text and its matching audio receipt.
-// [OUTPUT] One history record whose tool_name preserves the concrete provider or model used at press start. Late fallback updates the original token and stores the actual recognizer separately.
+// [OUTPUT] One history record with independently settled outcomes whose tool_name preserves the concrete provider or model used at press start. Late fallback updates the original token and stores the actual recognizer separately.
 // [POS] Dictation history capture and workspace actions. Update CLAUDE.md with this contract.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/applespeech"
+	"mimac.local/mimac/internal/adapters/hex"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/audiosession"
 	"mimac.local/mimac/internal/bridge"
@@ -52,6 +53,7 @@ type historyPress struct {
 	cancel                context.CancelFunc
 	middle                *dictation.MiddleLayerSession
 	pendingFinal          dictationFinal
+	pendingOutcome        dictationhistory.Outcome
 	saved                 bool
 	id, toolID, toolName  string
 	recognizer, pluginID  string
@@ -378,9 +380,13 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 		r.Transcript, r.TranscriptState, r.TranscriptSource = press.pendingFinal.text, dictationhistory.TranscriptAvailable, press.pendingFinal.source
 		r.TranscriptRecognizer = press.pendingFinal.recognizer
 		r.TranscriptPluginID = press.pendingFinal.pluginID
-	case press.capture == nil && !press.direct && c.Err == nil && !c.CleanupFailed && (text || press.relay != nil):
+	// A relay has its own final settlement. Only the legacy editor watcher
+	// needs the temporary v1 projection while its commit window is open.
+	case press.relay == nil && press.capture == nil && !press.direct && c.Err == nil && !c.CleanupFailed && text:
 		r.TranscriptState = dictationhistory.TranscriptUnobservedInputMethod
 	}
+	r.Outcome = press.pendingOutcome
+	press.pendingOutcome = dictationhistory.Outcome{}
 	press.pendingFinal = dictationFinal{}
 	var wav *dictationhistory.WAV
 	if audio && !s.ensureHistoryWorker() {
@@ -407,14 +413,18 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 		wav.Incomplete = true
 	}
 	save := func(payload *dictationhistory.WAV) func(*dictationhistory.Store, error) {
+		record := r
+		if payload != nil && record.Transcript == "" {
+			record.Outcome.Reason = historyReason(press, c, text)
+		}
 		return func(store *dictationhistory.Store, err error) {
 			if payload != nil {
 				defer clear(payload.Samples)
 			}
 			if err == nil {
-				err = store.Save(r, payload)
+				err = store.Save(record, payload)
 			}
-			s.historyMutationFinished(store, r.ID, false, err)
+			s.historyMutationFinished(store, record.ID, false, err)
 		}
 	}
 	if wav != nil {
@@ -426,6 +436,88 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 		s.setHistoryError(historyAudioFull)
 	}
 	press.saved = s.queueHistory(save(nil))
+}
+
+// A retained WAV alone says nothing about recognition. Use the runtime's
+// typed failure boundary, never the message from a provider.
+func historyReason(p *historyPress, c audiosession.Completion, keepText bool) string {
+	if !keepText {
+		return dictationhistory.ReasonTextNotRetained
+	}
+	if c.CleanupFailed || c.Transcript != nil && c.Transcript.Token != p.token {
+		return ""
+	}
+	if c.Err == nil {
+		if p.direct && c.SourceFinished && c.Transcript != nil && strings.TrimSpace(c.Transcript.Text) == "" && (c.Event == nil || c.Event == bridge.SourceDrained(p.token)) {
+			return dictationhistory.ReasonEmptyFinal
+		}
+		return ""
+	}
+	if c.Event != bridge.SourceFailed(p.token) {
+		return ""
+	}
+	if c.PCMReceipt.ReceiverStoppedEarly || errors.Is(c.Err, errCompatReceiverStopped) {
+		return dictationhistory.ReasonInterrupted
+	}
+	stage := audiosession.FailureStage(c.Err)
+	if stage == "source_read" || stage == "source_stop" {
+		return dictationhistory.ReasonInterrupted
+	}
+	if !p.direct {
+		return ""
+	}
+	return recognitionFailureReason(stage, c.Err, c.PCMReceipt)
+}
+
+func recognitionFailureReason(stage string, err error, pcm audiosession.PCMReceipt) string {
+	switch stage {
+	case "stop_deadline":
+		// Only attribute the deadline to recognition once the whole stream
+		// reached the sink. A timeout waiting for source EOF is ambiguous.
+		if pcm.SourceEOF && pcm.SourceSamples > 0 && pcm.SourceSamples == pcm.SinkSamples && errors.Is(err, context.DeadlineExceeded) {
+			return dictationhistory.ReasonTimeout
+		}
+	case "sink_write", "sink_drain", "transcript":
+		switch {
+		case errors.Is(err, hex.ErrStreamCancelled):
+			return dictationhistory.ReasonCancelled
+		case errors.Is(err, context.Canceled):
+			return dictationhistory.ReasonInterrupted
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, hex.ErrFinishTimeout):
+			return dictationhistory.ReasonTimeout
+		default:
+			return dictationhistory.ReasonFailed
+		}
+	}
+	return ""
+}
+
+// Called on the owner after settlement. Capture values only, never the press
+// or a provider error, and serialize the patch behind the original save.
+func (s *shell) recordHistoryOutcome(p *historyPress, o dictationhistory.Outcome) {
+	if p == nil || p.id == "" || p.start.IsZero() || o == (dictationhistory.Outcome{}) {
+		return
+	}
+	prefs := s.preferencesState.value
+	text := p.text && prefs.KeepDictationText && p.textEpoch == s.historyTextEpoch
+	audio := p.audio && prefs.KeepDictationAudio && p.audioEpoch == s.historyAudioEpoch
+	if !text && (!audio || o.Delivery == dictationhistory.DeliveryAvailable) {
+		return
+	}
+	if !p.saved {
+		p.pendingOutcome = o
+		return
+	}
+	id, started := p.id, p.start
+	s.queueHistory(func(store *dictationhistory.Store, err error) {
+		if err == nil {
+			err = store.UpdateOutcome(id, started, o)
+		}
+		if err != nil && !errors.Is(err, dictationhistory.ErrRecordNotFound) {
+			err = dictationhistory.ErrOutcomeNotSaved
+		}
+		s.historyMutationFinished(store, id, false, err)
+	})
 }
 
 // A burst at either edge can bias hold coverage. Require a shortfall of
@@ -451,7 +543,8 @@ func hasHistoryRecordingPCM(pcm *audiosession.ReceiverPCM) bool {
 // dictation, retranscription, or deletion without rereading older pages.
 func (s *shell) historyMutationFinished(store *dictationhistory.Store, id string, removed bool, err error) {
 	var row historyPanelEntry
-	if err == nil && !removed {
+	outcomeFailed := errors.Is(err, dictationhistory.ErrOutcomeNotSaved)
+	if (err == nil || outcomeFailed && store != nil) && !removed {
 		var record dictationhistory.Record
 		record, err = store.Get(id)
 		row = historyRow(record)
@@ -470,6 +563,9 @@ func (s *shell) historyMutationFinished(store *dictationhistory.Store, id string
 		if err != nil {
 			s.setHistoryError("听写记录未能保存更改")
 			return
+		}
+		if outcomeFailed {
+			s.setHistoryError("听写状态未能保存")
 		}
 		if s.page != pageHistory || s.window == nil {
 			return
@@ -553,12 +649,14 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 		row.retranscribedBy = r.TranscriptRecognizer
 		row.TranscriptSource = "手动重转写（" + r.TranscriptRecognizer + "）"
 	}
-	if r.TranscriptState == dictationhistory.TranscriptUnobservedInputMethod {
-		row.DeliveryStatus = "输入法可能已写入，请核对原窗口"
+	row.outcome = r.Outcome
+	if r.TranscriptState == dictationhistory.TranscriptUnobservedInputMethod && row.outcome.Delivery == "" {
+		row.outcome.Delivery = dictationhistory.DeliveryIMEUnobserved
 	}
-	if row.RecordingIncomplete && row.Text == "" && row.DeliveryStatus == "" {
-		row.DeliveryStatus = "收音中断，已保留录音片段"
+	if row.outcome.Delivery == dictationhistory.DeliveryIMEUnobserved && (r.TranscriptSource == dictationhistory.TranscriptSourceEditorCommit || r.TranscriptSource == dictationhistory.TranscriptSourceObservedEditor) {
+		row.outcome.Delivery = ""
 	}
+	row.manual = r.TranscriptSource == dictationhistory.TranscriptSourceManual
 	return row
 }
 

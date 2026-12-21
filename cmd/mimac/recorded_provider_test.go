@@ -265,7 +265,7 @@ func TestHistoryLongDestinationKeepsOriginalModelVisible(t *testing.T) {
 	var inventory cloudProviderInventory
 	inventory.add(cloudSpeechSelection{provider: funASRProvider, batch: funASRProvider.batchConfig(openaispeech.Config{})}, "test-key")
 	const original = "Whisper Large V3 Turbo · Groq"
-	const send = "发送至Fun-ASR-Flash（2026-06-15） · 阿里云百炼转写片段"
+	const send = "发送至Fun-ASR-Flash（2026-06-15） 阿里云百炼转写片段"
 	for _, size := range []int{-1, 0, 1} {
 		s := &shell{page: pageHistory}
 		s.recordedProviders = inventory.recorded

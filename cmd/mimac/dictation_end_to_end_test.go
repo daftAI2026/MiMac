@@ -230,9 +230,9 @@ func TestDictationEndToEnd(t *testing.T) {
 						recognitions.Load(), requests.Load(), appleCalls.Load(), editor, row)
 				}
 			} else if recognitions.Load() != 0 || requests.Load() != 0 || appleCalls.Load() != 0 || len(editor.writes) != 0 ||
-				row.Transcript != "" || row.TranscriptState != dictationhistory.TranscriptUnobservedInputMethod {
+				row.Transcript != "" || row.TranscriptState != dictationhistory.TranscriptUnavailable || row.Outcome.Delivery != dictationhistory.DeliveryIMEUnobserved {
 				t.Fatalf("healthy opaque field replayed: calls %d, editor %+v, row %+v", recognitions.Load(), editor, row)
-			} else if got := historyRow(row).DeliveryStatus; got != "输入法可能已写入，请核对原窗口" {
+			} else if got := historyRow(row).status(false).tip; !strings.Contains(got, "输入法可能已写入，请核对原窗口") {
 				t.Fatalf("unobserved input method result shown as %q", got)
 			}
 			if sidebarEntries[0].page != pageHistory || editor.calls != 1 || !editor.closed ||
@@ -364,7 +364,7 @@ func assertDictationWorkspace(t *testing.T, s *shell, row dictationhistory.Recor
 	s.releaseVersion = "1.0"
 	s.navigationSymbols = headlessSettingsSymbols(false, appAppearance(false, 0).theme.TextMuted)
 	workspace := ui.NewTester(s.settings, windowMinWidth, windowMinHeight)
-	if !workspace.HasText(row.Transcript) || !workspace.HasText("已转写") || !strings.Contains(s.historyRows[0].transcriptionTip(), row.TranscriptRecognizer) {
+	if !workspace.HasText(row.Transcript) || !workspace.HasText("已转写") || !strings.Contains(s.historyRows[0].transcriptionTip(), historyDisplayLabel(row.TranscriptRecognizer)) {
 		t.Fatal("initial workspace did not render the saved final and actual recognizer")
 	}
 
