@@ -35,7 +35,8 @@ func TestSettingsSheetParentAndHeight(t *testing.T) {
 	if s.settingsModalParent(keyboardSettingsModalID) != s.window {
 		t.Fatal("wrong workspace owner")
 	}
-	s.keyboardModal.onboarding = true
+	s.settingsModalID = keyboardSettingsModalID
+	s.settingsModalFromOnboarding = true
 	if s.settingsModalParent(keyboardSettingsModalID) != s.onboarding.window || s.settingsModalParent(licensesModalID) != s.window {
 		t.Fatal("wrong owner")
 	}
@@ -44,9 +45,9 @@ func TestSettingsSheetParentAndHeight(t *testing.T) {
 		t.Fatal("onboarding fell back to workspace")
 	}
 	for _, size := range []int{-1, 0, 1} {
-		keyboard := settingsSheetHeight(keyboardSettingsModalID, size, 660, false, false)
-		short := settingsSheetHeight("apple-speech", size, 660, false, false)
-		if short >= keyboard || keyboard >= 588 || settingsSheetHeight(privacyModalID, size, 610, false, false) != 538 || settingsSheetHeight(licensesModalID, size, 900, false, false) != 588 {
+		keyboard := s.settingsSheetHeight(keyboardSettingsModalID, size, 660, false, false)
+		short := s.settingsSheetHeight("apple-speech", size, 660, false, false)
+		if short >= keyboard || keyboard >= 588 || s.settingsSheetHeight(privacyModalID, size, 610, false, false) != 538 || s.settingsSheetHeight(licensesModalID, size, 900, false, false) != 588 {
 			t.Fatal(size, short, keyboard)
 		}
 	}

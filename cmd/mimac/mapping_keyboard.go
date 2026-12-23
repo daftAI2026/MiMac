@@ -57,9 +57,12 @@ func (s *shell) keyboardGestureMenu(m *ui.Menu) {
 		}
 	}
 }
+
+var keyboardTriggerPresets = [...]string{keyboard.DefaultTrigger, "fn", "right_meta", "left_alt+space"}
+
 func (s *shell) keyboardTriggerMenu(m *ui.Menu) {
 	k := s.keyboardSettings()
-	for _, trigger := range []string{keyboard.DefaultTrigger, "fn", "right_meta", "left_alt+space"} {
+	for _, trigger := range keyboardTriggerPresets {
 		if m.Item(keyboard.Label(trigger, runtime.GOOS)).Checked(k.Trigger == trigger).Chosen() {
 			k.Trigger = trigger
 			s.commitKeyboardRule(k)

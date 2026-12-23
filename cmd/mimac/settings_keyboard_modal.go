@@ -20,7 +20,6 @@ const keyboardRulesHelp = "规则作用于所有已连接键盘的已设触发�
 
 type keyboardSettingsModalSnapshot struct {
 	sequence      uint64
-	onboarding    bool
 	loading       bool
 	microphones   []sysmic.Device
 	microphoneErr bool
@@ -37,7 +36,7 @@ func (s *shell) readKeyboardSettingsModal(sequence uint64) {
 				return
 			}
 			s.keyboardModal = keyboardSettingsModalSnapshot{
-				sequence: sequence, onboarding: s.keyboardModal.onboarding, microphones: microphones, microphoneErr: microphoneErr != nil,
+				sequence: sequence, microphones: microphones, microphoneErr: microphoneErr != nil,
 				inventory: inventory, inventoryErr: inventoryErr != nil,
 			}
 			s.invalidateOnboardingWindow()

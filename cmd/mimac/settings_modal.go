@@ -193,11 +193,13 @@ func (s *shell) beginSettingsModal(id string, onboarding bool, profile string) {
 	if id == "" || s.closing || s.modalSaving() || s.permissionGuideVisible() {
 		return
 	}
-	if s.sheet != nil && s.settingsModalID == id && s.keyboardModal.onboarding == onboarding && s.deviceConnectionModalProfileID == profile {
+	if s.sheet != nil && s.settingsModalID == id && s.settingsModalFromOnboarding == onboarding && s.deviceConnectionModalProfileID == profile {
 		return
 	}
 	s.closeSettingsModal()
 	s.clearOpenAISpeechDraft()
+	s.settingsModalID = id
+	s.settingsModalFromOnboarding = onboarding
 	if !onboarding {
 		s.closePreferencesForm()
 	}
@@ -207,7 +209,7 @@ func (s *shell) beginSettingsModal(id string, onboarding bool, profile string) {
 	if id == keyboardSettingsModalID {
 		s.endShortcutRecording()
 		s.toolError = ""
-		s.keyboardModal = keyboardSettingsModalSnapshot{sequence: s.keyboardModal.sequence + 1, onboarding: onboarding}
+		s.keyboardModal = keyboardSettingsModalSnapshot{sequence: s.keyboardModal.sequence + 1}
 		s.keyboardModal.loading = s.settingsModalParent(id) != nil
 	}
 	switch id {
@@ -218,7 +220,6 @@ func (s *shell) beginSettingsModal(id string, onboarding bool, profile string) {
 		resources, _ := mygo.App.Path(mygo.PathResources)
 		s.licenses = newLicenseModal(resources)
 	}
-	s.settingsModalID = id
 	s.queueSettingsSheet()
 	if id == deviceConnectionModalID && s.sheet != nil {
 		s.refreshBatteryForVisiblePage()
@@ -236,16 +237,19 @@ func (s *shell) releaseModalContent() {
 	if id == "" {
 		return
 	}
-	onboarding := id == keyboardSettingsModalID && s.keyboardModal.onboarding
+	onboarding := s.settingsModalFromOnboarding
 	s.settingsModalID = ""
 	s.licenses = nil
 	s.privacy = nil
 	s.modalScroll = nil
 	s.offlineFilesExpanded = false
 	s.deviceConnectionModalProfileID = ""
+	s.settingsModalFromOnboarding = false
 	if id == keyboardSettingsModalID {
 		s.toolError = ""
 		s.keyboardModal = keyboardSettingsModalSnapshot{sequence: s.keyboardModal.sequence + 1}
+	}
+	if onboarding {
 		s.invalidateOnboardingWindow()
 	}
 	if strings.HasPrefix(id, "cloud/") {

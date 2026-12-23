@@ -1,5 +1,5 @@
 // [INPUT] Tool discovery, provider configuration and model manifests.
-// [OUTPUT] Revision-bound recognition settings and tool lifecycle.
+// [OUTPUT] Revision-bound recognition settings, tool lifecycle and scoped first-use completion.
 // [POS] Main-thread tool selection.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -497,6 +497,7 @@ func (s *shell) finishVoiceToolDiscovery(tool *voiceTool, sequence uint64) {
 	s.finishPendingInputSourceSelection(tool, sequence)
 	s.refreshRemoteOutput(false)
 	s.invalidateDeviceView()
+	s.onboardingVoiceDiscoveryFinished(tool, sequence)
 }
 
 func (s *shell) finishPendingInputSourceSelection(tool *voiceTool, sequence uint64) {
@@ -664,6 +665,10 @@ func (s *shell) setVoiceToolEnabled(tool *voiceTool, enabled bool) error {
 		err = s.plugins.Enable(tool.id)
 	} else {
 		err = s.plugins.Disable(tool.id)
+		if i := s.onboarding.voice.intent; tool.id == localASRToolID && i != nil {
+			s.cancelOnboardingModelDownload(i.modelID)
+			s.failOnboardingModel("本机识别已停用，请重新选择")
+		}
 	}
 	if err != nil {
 		s.toolError = "插件状态更改失败"

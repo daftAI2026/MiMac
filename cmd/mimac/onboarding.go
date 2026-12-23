@@ -1,5 +1,5 @@
-// [INPUT] MyGo window events, setup progress, permission entry intent and readback.
-// [OUTPUT] First-use steps, tray progress updates and workspace handoff.
+// [INPUT] MyGo window events, saved progress, device drafts and capability snapshots.
+// [OUTPUT] First-use transitions, scoped voice choices, tray updates and workspace handoff.
 // [POS] Host onboarding lifecycle. Update CLAUDE.md.
 package main
 
@@ -80,7 +80,7 @@ type onboardingStep int8
 type onboardingDeviceChoice uint8
 
 const (
-	onboardingDeviceRemote onboardingDeviceChoice = iota
+	onboardingDeviceRemote onboardingDeviceChoice = 1 << iota
 	onboardingDeviceKeyboard
 )
 
@@ -140,7 +140,9 @@ type onboardingState struct {
 	completionIcon         *ui.Bitmap
 	permissionIcon         *ui.Bitmap
 	step                   onboardingStep
-	deviceChoice           onboardingDeviceChoice
+	deviceDraft            onboardingDeviceChoice
+	voice                  onboardingVoiceState
+	continueButton         ui.Handle
 	record                 onboardingRecord
 	recordPath             string
 	persistProgress        bool
@@ -178,10 +180,7 @@ func (s *shell) openOnboarding(automaticFirstRun bool, continuation permissionGu
 		return
 	}
 	s.onboarding.step = onboardingStepWelcome
-	s.onboarding.deviceChoice = onboardingDeviceRemote
-	if s.keyboardSettings().Intent != inputIntentOff {
-		s.onboarding.deviceChoice = onboardingDeviceKeyboard
-	}
+	s.onboarding.deviceDraft = 0
 	s.onboarding.persistProgress = automaticFirstRun
 	s.onboarding.errorText = ""
 	s.onboarding.permissionGuideOpened = false
@@ -207,7 +206,12 @@ func (s *shell) openOnboarding(automaticFirstRun bool, continuation permissionGu
 		}
 	}
 	s.onboarding.step = onboardingInitialStep(s.onboarding.record, automaticFirstRun, continuation)
-	if s.onboarding.step == onboardingStepPermissions {
+	s.onboarding.permissionSnapshot = permissionGuideSnapshot{}
+	s.recordOnboarding("opened")
+	if s.onboarding.step == onboardingStepDevice {
+		s.prepareOnboardingDeviceDraft()
+	}
+	if s.onboarding.step == onboardingStepPermissions || s.onboarding.step == onboardingStepCompletion {
 		s.publishPermissionGuideSnapshot(s.readPermissionGuideSnapshot())
 	}
 	inactive := permissionGuideResumesWithSettings(continuation, s.onboarding.step,
@@ -220,6 +224,9 @@ func (s *shell) openOnboarding(automaticFirstRun bool, continuation permissionGu
 		Content: ui.View(s.onboardingView),
 	})
 	s.onboarding.window = window
+	if s.onboarding.step == onboardingStepVoice {
+		s.enterOnboardingVoiceStep()
+	}
 	s.updateTrayMenu()
 	window.OnHide(func() { s.closeSheetFor(window) })
 	window.OnClose(func(e *mygo.CloseEvent) { s.closeSheetFor(window) })
@@ -227,22 +234,23 @@ func (s *shell) openOnboarding(automaticFirstRun bool, continuation permissionGu
 		if !s.closing && s.onboarding.window == window {
 			s.prepareOnboardingPresentation()
 			s.refreshOnboardingChecks()
-			if s.onboarding.step != onboardingStepPermissions {
-				s.refreshRemotePermissions()
-			}
-			s.refreshOnboardingProjection()
+			s.refreshSetupPermissions()
+			window.Invalidate()
 		}
 	})
 	window.OnClosed(func() {
 		if s.onboarding.window != window {
 			return
 		}
+		s.leaveOnboardingVoiceStep()
 		s.stopOnboardingVoiceLocations()
+		s.recordOnboarding("closed")
+		s.onboarding.continueButton = ui.Handle{}
 		s.onboarding.completionIcon = nil
 		s.onboarding.permissionIcon = nil
 		s.onboarding.window = nil
 		s.updateTrayMenu()
-		if s.settingsModalID == keyboardSettingsModalID && s.keyboardModal.onboarding {
+		if s.settingsModalFromOnboarding {
 			s.closeSettingsModal()
 		}
 		if s.onboarding.permissionGuideOpened {
@@ -290,39 +298,63 @@ func (s *shell) closeOnboarding() {
 }
 
 func (s *shell) moveOnboarding(delta int) {
-	if s.onboarding.window == nil || s.onboarding.window.IsDestroyed() {
+	s.goToOnboardingStep(onboardingAdjacentStep(s.onboarding.step, delta))
+}
+
+func (s *shell) focusOnboardingContinue() {
+	if s.onboarding.step == onboardingStepVoice {
+		s.onboarding.continueButton.Focus()
+	}
+}
+
+func (s *shell) goToOnboardingStep(step onboardingStep) {
+	current := s.onboarding.step
+	if s.closing || s.onboarding.window == nil || s.onboarding.window.IsDestroyed() ||
+		step == current || step < onboardingStepWelcome || step >= onboardingStepCount ||
+		current == onboardingStepVoice && s.onboardingVoiceStepBusy() {
 		return
 	}
-	s.closeSheetFor(s.onboarding.window)
-	if s.onboarding.step == onboardingStepDevice && delta > 0 && !s.saveOnboardingDeviceChoice() {
+	if current == onboardingStepDevice && step > current && !s.saveOnboardingDeviceChoice() {
+		s.recordOnboarding("devices_rejected")
 		s.invalidateOnboardingWindow()
 		return
 	}
-	step := onboardingAdjacentStep(s.onboarding.step, delta)
-	if step == s.onboarding.step {
-		return
-	}
-	if s.onboarding.step == onboardingStepVoice {
+	s.closeSheetFor(s.onboarding.window)
+	if current == onboardingStepVoice {
+		s.onboarding.continueButton.CancelFocus()
+		s.leaveOnboardingVoiceStep()
 		s.stopOnboardingVoiceLocations()
 	}
-	if step == onboardingStepCompletion && s.onboarding.permissionGuideOpened {
+	if current == onboardingStepPermissions && s.onboarding.permissionGuideOpened {
 		s.onboarding.permissionGuideOpened = false
+		s.onboarding.permissionActionTaken = false
 		s.closePermissionGuide()
 	}
 	s.onboarding.step = step
-	if step == onboardingStepCompletion || step == onboardingStepPermissions {
+	s.onboarding.errorText = ""
+	switch step {
+	case onboardingStepDevice:
+		s.prepareOnboardingDeviceDraft()
+	case onboardingStepVoice:
+		s.enterOnboardingVoiceStep()
+	case onboardingStepCompletion, onboardingStepPermissions:
 		s.prepareOnboardingPresentation()
 	}
-	s.onboarding.errorText = ""
 	if next, needsWrite := onboardingRecordForStep(s.onboarding.record, step, s.onboarding.persistProgress); needsWrite {
 		if err := writeOnboardingRecord(s.onboarding.recordPath, next); err != nil {
-			s.onboarding.errorText = "无法保存设置进度；本次仍可继续"
+			s.recordOnboarding("progress_failed")
+			s.onboarding.errorText = "无法保存设置进度，本次仍可继续"
 		} else {
 			s.onboarding.record = next
 		}
 	}
 	s.updateTrayMenu()
-	s.refreshOnboardingProjection()
+	// Continue consumes the guide's last published snapshot. There is no
+	// second permission read or poll on the transition to completion.
+	if step == onboardingStepPermissions {
+		s.refreshPermissionGuide()
+	}
+	s.recordOnboarding("entered")
 	s.refreshOnboardingChecks()
 	s.onboarding.window.Invalidate()
 }
@@ -344,21 +376,11 @@ func (s *shell) updateOnboardingPermissions(next permissionGuideSnapshot) bool {
 		return false
 	}
 	s.onboarding.permissionSnapshot = next
-	if s.onboarding.window != nil && !s.onboarding.window.IsDestroyed() && s.onboarding.step == onboardingStepPermissions {
-		s.onboarding.window.Invalidate()
+	s.recordOnboarding("permissions_changed")
+	if s.onboarding.step == onboardingStepPermissions || s.onboarding.step == onboardingStepCompletion {
+		s.invalidateOnboardingWindow()
 	}
 	return true
-}
-
-func (s *shell) refreshOnboardingProjection() {
-	if s.onboarding.window == nil || s.onboarding.window.IsDestroyed() {
-		return
-	}
-	if s.onboarding.step == onboardingStepPermissions {
-		s.refreshPermissionGuide()
-		return
-	}
-	s.onboarding.window.Invalidate()
 }
 
 func (s *shell) refreshOnboardingAfterActivation() {
@@ -366,51 +388,11 @@ func (s *shell) refreshOnboardingAfterActivation() {
 		return
 	}
 	s.refreshSetupAfterActivation()
-	if s.onboarding.step == onboardingStepDevice && s.monitor == nil && !s.deviceReadBusy {
+	if s.onboardingNeedsDiscovery() {
 		s.detectDevice()
 	}
-	s.refreshOnboardingProjection()
 	s.onboarding.window.Show()
 	s.onboarding.window.Focus()
-}
-
-func (s *shell) chooseOnboardingDevice(choice onboardingDeviceChoice) {
-	if s.closing || (choice != onboardingDeviceRemote && choice != onboardingDeviceKeyboard) {
-		return
-	}
-	previous := s.onboarding.deviceChoice
-	s.onboarding.deviceChoice = choice
-	if !s.saveOnboardingDeviceChoice() {
-		s.onboarding.deviceChoice = previous
-		s.invalidateOnboardingWindow()
-		return
-	}
-	s.onboarding.errorText = ""
-	s.invalidateOnboardingWindow()
-}
-
-func (s *shell) saveOnboardingDeviceChoice() bool {
-	s.onboarding.errorText = ""
-	switch s.onboarding.deviceChoice {
-	case onboardingDeviceKeyboard:
-		if err := s.setKeyboardEnabled(true); err != nil {
-			s.onboarding.errorText = "无法启用键盘，请重试"
-			return false
-		}
-	case onboardingDeviceRemote:
-		if !s.setRemoteManuallyDisabled(false) {
-			s.onboarding.errorText = "无法启用遥控器，请重试"
-			return false
-		}
-	default:
-		return false
-	}
-	if s.onboarding.deviceChoice == onboardingDeviceKeyboard {
-		s.viewMappingDevice(s.keyboardProfile.Profile.ID)
-	} else {
-		s.viewMappingDevice(s.activeProfile().ID)
-	}
-	return true
 }
 
 func (s *shell) showOnboardingPermissionGuide() {
@@ -450,11 +432,21 @@ func (s *shell) finishOnboarding() {
 	record := onboardingRecord{Version: onboardingRecordVersion, Started: true, Completed: true}
 	if err := writeOnboardingRecord(s.onboarding.recordPath, record); err != nil {
 		s.report.OnboardingError = err.Error()
+		s.recordOnboarding("finish_failed")
 	} else {
 		s.onboarding.record = record
+		s.recordOnboarding("finished")
 		s.updateTrayMenu()
 	}
 	s.stopOnboardingVoiceLocations()
+	if s.onboarding.step == onboardingStepCompletion {
+		switch s.committedOnboardingDevices() {
+		case onboardingDeviceKeyboard:
+			s.viewMappingDevice(s.keyboardProfile.Profile.ID)
+		case onboardingDeviceRemote:
+			s.viewMappingDevice(s.activeProfile().ID)
+		}
+	}
 	s.page = pageMappings
 	s.closeOnboarding()
 	s.showWorkspace()
@@ -501,15 +493,18 @@ func (s *shell) refreshOnboardingVoiceLocations() {
 	s.onboarding.toolLocationCancel = cancel
 	generation := s.onboarding.toolLocationGeneration
 	window := s.onboarding.window
-	s.onboarding.toolLocations = make(map[string]voicetools.State)
-	s.onboarding.toolLocationErrors = make(map[string]bool)
-	window.Invalidate()
+	// Keep confirmed installs visible through a refocus. Each lookup
+	// replaces its own result, never clearing the whole list for one frame.
+	if s.onboarding.toolLocations == nil {
+		s.onboarding.toolLocations = make(map[string]voicetools.State)
+		s.onboarding.toolLocationErrors = make(map[string]bool)
+	}
 	if s.toolLoadFailed {
 		return
 	}
 	for _, candidate := range s.tools {
 		tool := candidate
-		if !onboardingVoiceToolVisible(tool) || !tool.releaseReady || tool.active || tool.id == appleSpeechToolID || tool.locateApplication == nil {
+		if !onboardingVoiceToolVisible(tool) || !tool.releaseReady || tool.active || tool.locateApplication == nil {
 			continue
 		}
 		locate, locator := tool.locateApplication, s.toolLocator
@@ -533,14 +528,17 @@ func (s *shell) refreshOnboardingChecks() {
 	if s.closing || s.onboarding.window == nil || s.onboarding.window.IsDestroyed() {
 		return
 	}
-	switch s.onboarding.step {
-	case onboardingStepDevice:
-		if s.monitor == nil && !s.deviceReadBusy {
-			s.detectDevice()
-		}
-	case onboardingStepVoice:
+	if s.onboardingNeedsDiscovery() {
+		s.detectDevice()
+	}
+	if s.onboarding.step == onboardingStepVoice && !s.onboardingVoiceStepBusy() {
 		s.refreshOnboardingVoiceChecks()
 	}
+}
+
+func (s *shell) onboardingNeedsDiscovery() bool {
+	return s.monitor == nil && !s.deviceReadBusy && (s.onboarding.step == onboardingStepDevice ||
+		s.onboarding.step == onboardingStepCompletion && s.onboardingSelected(onboardingDeviceRemote))
 }
 
 func (s *shell) refreshOnboardingVoiceChecks() {
@@ -548,7 +546,8 @@ func (s *shell) refreshOnboardingVoiceChecks() {
 		return
 	}
 	for _, tool := range s.tools {
-		if !onboardingVoiceToolVisible(tool) || !tool.releaseReady || !tool.active || tool.busy {
+		if !onboardingVoiceToolVisible(tool) || !tool.releaseReady || !tool.active || tool.busy ||
+			tool.id == appleSpeechToolID && s.onboarding.voice.panel != appleSpeechToolID {
 			continue
 		}
 		s.refreshVoiceTool(tool)

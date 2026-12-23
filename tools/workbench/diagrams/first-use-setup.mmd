@@ -8,41 +8,51 @@ flowchart TD
     intent -->|auto 或 on| activate["按当前能力启用设备"]
     intent -->|off、首次安装或配置不可信| quiet["保持停用，保留原文件"]
     once --> mainWindow["唯一 900×660 主窗口；普通启动默认听写记录"]
-    reopenJourney["菜单：使用引导"] --> onboarding
-    onboarding --> entry{"新用户或显式复看？"}
-    entry -->|是| welcome["欢迎页：品牌、简介、继续与稍后设置"]
-    entry -->|否| savedStep["沿既有0/1/2记录恢复设备、语音或权限页"]
+    reopenJourney["菜单栏继续设置或关于页重新查看"] --> onboarding
+    onboarding --> entry{"新用户或手动复看？"}
+    entry -->|是| welcome["按键说话，把语音变成文字"]
+    entry -->|否| savedStep["按已保存的原步骤编号恢复"]
     savedStep --> deviceStep
     savedStep --> toolStep
     savedStep --> permissionStep
-    welcome -->|继续| deviceStep["第1步选择遥控器或键盘"]
+    savedStep --> completion
+    welcome -->|继续| deviceStep["第 1 步 选择输入设备"]
     welcome -->|稍后设置| finish
     deviceStep -->|上一步| welcome
-    deviceStep -->|键盘| keyboardIntent["保存键盘意图，无需连接遥控器"]
-    keyboardIntent --> toolStep
-    deviceStep -->|键盘设置| keyboardSheet["首次设置窗的 AXSheet，切步前关闭"]
-    deviceStep -->|遥控器| device["进入与焦点返回自动只读检测，显示插件连接指引"]
-    device -->|检测失败| deviceRetry["该设备显示重试，不常驻检测按钮"]
-    deviceRetry --> device
-    toolStep --> toolReturn["进入与焦点返回自动检查应用和已有配置，不自动下载或收音"]
-    toolReturn --> toolFailure["读取失败仅在对应工具行提供重试"]
-    deviceStep --> toolStep["第2步：准备语音工具"]
-    toolStep -->|遥控器| onboardingVisible["Apple 语音识别、豆包输入法和微信输入法"]
-    toolStep -->|键盘| onboardingVisible
-    toolStep -.-> pluginOnly["云端供应商、本机识别与 Hex 在主窗口插件页配置"]
-    toolStep -.-> toolStatus["未安装保留下载入口；已安装未启用保留启用入口；已选用且就绪显示成功反馈，其他状态不标成功"]
-    toolStatus -->|下载安装| vendorDownload["打开适配器官网，不启动安装轮询或启用插件"]
-    vendorDownload --> installOutside["用户自行下载安装，可稍后完成"]
-    installOutside -->|返回窗口，复用MyGo OnFocus| toolReturn
-    toolReturn -.-> installationProjection["同一次Bundle结果更新安装状态与图标；离页取消，迟到结果按代次拒绝"]
-    toolStep --> explicitChoice["用户明确启用并选择已有工具；模型准备由插件提供"]
-    explicitChoice --> originalSelection["复用插件启停与唯一Current选择，不自动收音"]
-    toolStep -->|继续，可暂不安装或选择| permissionStep["第3步：系统权限单格摘要"]
-    permissionStep --> permissionGuide["点击授权打开可关闭的系统权限引导"]
-    permissionStep -->|继续| completion["独立完成页：当前按键、语音型号与就绪状态，开始使用与返回权限"]
-    completion -.-> completionMotion["MyGo元素单次弹簧入场与450ms角标延迟；收敛停止，减少动态效果显示最终态"]
-    completion -->|返回系统权限| permissionStep
-    completion -->|开始使用| finish["重查权限，保存首启完成并交接映射"]
+    deviceStep --> draft["读取已提交意图，新装只预勾键盘"]
+    draft -->|连接指引| device["设备识别只刷新连接状态，未连接可继续"]
+    draft -->|键盘设置或连接指引| keyboardSheet["复用设置面板，绑定首启父窗，离页关闭"]
+    draft -->|空选| emptyChoice["禁用继续，仍可稍后设置"]
+    emptyChoice -->|稍后设置| finish
+    draft -->|继续| bindings["一次保存意图差异，保留映射、手势及麦克风"]
+    bindings -->|失败或设备忙| draft
+    bindings -->|成功或无变化| toolStep["第 2 步 选择语音工具"]
+    toolStep --> toolReturn["只读检查输入法、本机模型和已配云服务"]
+    toolReturn --> primary{"已安装微信或豆包输入法？"}
+    primary -->|有| imeChoice["已安装输入法、Qwen3-ASR 0.6B、云端"]
+    primary -->|无| localChoice["Qwen3-ASR 0.6B、Qwen3-ASR 1.7B、云端"]
+    imeChoice --> panel["同区展开工具，改选前保留原选择"]
+    localChoice --> panel
+    toolStep -->|更多语音工具| panel
+    panel -->|安装输入法| vendorDownload["打开官网，返回时重查安装状态和图标"]
+    vendorDownload --> toolReturn
+    panel -->|输入法| shortcutCheck["复用插件检查，确认重叠时就地换键"]
+    panel -->|云端| providerSetup["配置后显式使用"]
+    panel -->|首次设置发起下载| transfer["共享模型任务，暂停翻页，显示字节进度和校验"]
+    transfer -->|取消或失败| panel
+    transfer -->|完成| verifyModel{"任务、发现序号和原选择仍匹配且模型就绪？"}
+    verifyModel -->|否| panel
+    verifyModel -->|是| explicitChoice["复用插件目录选用工具，留在本页"]
+    panel -->|已有模型点击使用| explicitChoice
+    shortcutCheck --> explicitChoice
+    providerSetup --> explicitChoice
+    toolStep -->|空闲时继续，可暂不选择| permissionStep["第 3 步 系统权限按设备需求合并"]
+    permissionStep -->|卡内授权| permissionGuide["独立权限小卡，末项成功时收起"]
+    permissionStep -->|继续| completion["完成页按已选设备及插件就绪状态显示真实按键、工具与待办项"]
+    completion -->|点击键帽| changeKey["保存并重查冲突，空格仅定位"]
+    completion -->|补选工具| toolStep
+    completion -->|返回或补授权| permissionStep
+    completion -->|开始使用| finish["保存完成状态并进入按键映射"]
     finish -.-> remotePermissions
     finish --> mappings
     onboarding -->|中途关闭| pending["保留未完成标记与当前步骤，下次继续"]
@@ -107,7 +117,7 @@ flowchart TD
     trackDrop -.-> dropRim["开孔外保留2pt间距及3pt轮廓，随鼠标进出改变透明度；真实落点仍由系统处理"]
     trackDrop -->|松开、取消、权限窗隐藏或关闭| endDrop["停止拖动跟踪，180ms淡出并隐藏本面板的遮罩窗口；关闭面板时统一释放"]
     endDrop --> guideRefresh["有效拖放后交还键盘焦点，并重查实际授权"]
-    missing -->|否| complete["小卡与主卡显示已授权，主卡保留继续按钮"]
+    missing -->|否| complete["末项回读成功后收起小卡，主卡保留继续按钮"]
     permissionGuide --> staleProof["显示小卡、切换待授权行或悬停图标时后台只读预检；按运行中 App 路径和权限查询"]
     staleProof --> registrationEvidence["新进程拒绝且实时 tccd 匹配旧与当前 CDHash。凭据有效期 30 秒，同项变动即失效"]
     registrationEvidence -.-> dragProbe

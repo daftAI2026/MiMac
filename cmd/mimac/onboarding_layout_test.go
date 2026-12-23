@@ -46,6 +46,7 @@ func TestOnboardingPagesFitTheMinimumWindow(t *testing.T) {
 				testutil.NoError(t, err)
 				s.deviceProfiles = []devicePlugin{{ModuleID: xiaomiPlugin, Profile: profile}}
 				s.onboarding.step = step
+				s.prepareOnboardingDeviceDraft()
 				s.onboarding.toolLocations = map[string]voicetools.State{}
 				s.tools = builtInVoiceTools()
 				for _, tool := range s.tools {
@@ -85,21 +86,21 @@ func TestOnboardingPagesFitTheMinimumWindow(t *testing.T) {
 					if _, found := v.Find("Typeless"); found {
 						t.Fatal("unfinished adapters appeared in the first-use guide")
 					}
-					for _, name := range []string{"Apple 语音识别", "豆包输入法", "微信输入法"} {
+					for _, name := range []string{"已安装的输入法", "Qwen3-ASR 0.6B", "云端语音服务"} {
 						if r, found := v.Find(name); !found || r.X < 150 || r.Y < 48 || r.Y+r.H > rect.Y {
 							t.Fatalf("tool clipped: %s %v %t", name, r, found)
 						}
 					}
 				}
 				if step == onboardingStepDevice {
-					for _, title := range []string{"首次连接", "已经配对"} {
+					for _, title := range []string{"键盘", profile.Name, "键盘设置…", "连接指引…"} {
 						if r, found := v.Find(title); !found || r.X < 150 || r.Y < 48 || r.Y+r.H > rect.Y {
-							t.Fatalf("connection guide clipped: %s %v %t", title, r, found)
+							t.Fatalf("device choice clipped: %s %v %t", title, r, found)
 						}
 					}
 				}
 				if step == onboardingStepPermissions {
-					if _, found := v.Find("尚未授权"); !found {
+					if _, found := v.Find("待授权 3 项"); !found {
 						t.Fatal("permission summary does not report the current incomplete rows")
 					}
 					if _, found := v.Find("授权…"); !found {
@@ -133,12 +134,20 @@ func TestOnboardingDeviceChoiceEnablesKeyboardOnlyPermissionPath(t *testing.T) {
 		selectedProfile: profile.ID,
 	}
 	s.onboarding.step = onboardingStepDevice
+	s.prepareOnboardingDeviceDraft()
 	view := ui.NewTester(func(c *ui.Context) { s.onboardingDeviceStep(c, appAppearance(false, 0)) }, 600, 420)
-	choice, ok := view.AccessByRole(ui.RoleButton, "选择键盘")
+	choice, ok := view.AccessByRole(ui.RoleCheckBox, "选择键盘")
 	if !ok || choice.Bounds.W == 0 || choice.Bounds.H == 0 {
 		t.Fatal("first-use device step has no keyboard choice")
 	}
 	testutil.NoError(t, view.Click("选择键盘"))
+	if s.onboarding.deviceDraft != 0 || s.bindings.Revision != 0 || s.keyboardSettings().Intent != inputIntentOff {
+		t.Fatal("unchecking the default draft committed intent")
+	}
+	testutil.NoError(t, view.Click("选择键盘"))
+	if s.onboarding.deviceDraft != onboardingDeviceKeyboard || s.bindings.Revision != 0 || !s.saveOnboardingDeviceChoice() {
+		t.Fatalf("keyboard-only Continue failed: %s", s.onboarding.errorText)
+	}
 	if s.keyboardSettings().Intent != inputIntentOn {
 		t.Fatalf("keyboard choice did not enable the keyboard intent: %q", s.keyboardSettings().Intent)
 	}
@@ -166,8 +175,8 @@ func TestSummarizeOnboardingPermissionsOnlyCountsGrantedRows(t *testing.T) {
 		{name: "empty"},
 		{name: "all granted", accesses: []permissionGuideAccess{permissionGuideGranted, permissionGuideGranted}, wantCount: 2, wantTotal: 2, wantAll: true, wantLabel: "全部已授权"},
 		{name: "partial with unknown and denied", accesses: []permissionGuideAccess{permissionGuideGranted, permissionGuideUnknown, permissionGuideDenied}, wantCount: 1, wantTotal: 3, wantLabel: "已授权 1/3"},
-		{name: "restricted is not granted", accesses: []permissionGuideAccess{permissionGuideRestricted}, wantTotal: 1, wantLabel: "尚未授权"},
-		{name: "not determined", accesses: []permissionGuideAccess{permissionGuideNotDetermined}, wantTotal: 1, wantLabel: "尚未授权"},
+		{name: "restricted is not granted", accesses: []permissionGuideAccess{permissionGuideRestricted}, wantTotal: 1, wantLabel: "待授权 1 项"},
+		{name: "not determined", accesses: []permissionGuideAccess{permissionGuideNotDetermined}, wantTotal: 1, wantLabel: "待授权 1 项"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -235,6 +244,7 @@ func primeOnboardingTestSymbols(s *shell, rows []permissionGuideRow) {
 	}
 	for _, dark := range []bool{false, true} {
 		theme := appAppearance(dark, s.preferencesState.value.TextSize).theme
+		s.navigationSymbols[symbolKey{name: "waveform", dark: dark, size: settingsIconSize}] = nil
 		s.navigationSymbols[symbolKey{name: "apple.logo", dark: dark, size: settingsIconSize}] = nil
 		s.navigationSymbols[symbolKey{name: "app", dark: dark, size: settingsIconSize}] = nil
 		s.navigationSymbols[symbolKey{name: "arrow.left", dark: dark, size: settingsIconSize, tint: theme.Text}] = nil

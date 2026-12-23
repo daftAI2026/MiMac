@@ -1,5 +1,5 @@
 // [INPUT] Workspace settings, bound device profile, guide and focused recorder state.
-// [OUTPUT] Workspace, transient sheet ownership and device status rows.
+// [OUTPUT] Workspace, device status rows and grouped, wrapping connection instructions.
 // [POS] Workspace view and persistent UI state. Update CLAUDE.md.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -62,6 +62,7 @@ type settingsState struct {
 	keyboardModal                  keyboardSettingsModalSnapshot
 	offlineFilesExpanded           bool
 	deviceConnectionModalProfileID string
+	settingsModalFromOnboarding    bool
 	pluginFilter                   pluginCategory
 	cloudProviderStatuses          map[string]bool
 	cloudProviderLabels            map[string]speechModelLabels
@@ -123,7 +124,7 @@ func (s *shell) settings(c *ui.Context) {
 			settingsScroll(c, s.page, scroll, func() { s.aboutSettings(c, a) })
 		}
 	})
-	if s.window == nil && (s.settingsModalID != keyboardSettingsModalID || !s.keyboardModal.onboarding) {
+	if s.window == nil && !s.settingsModalFromOnboarding {
 		s.renderSettingsModal(c, a)
 	}
 }
@@ -170,6 +171,11 @@ func (s *shell) deviceSettingsForProfile(c *ui.Context, a appearance, profileID 
 		if selected && s.deviceDetail != "" {
 			ui.Text(c, s.deviceDetail).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Padding(spaceSM, 0)
 		}
+		// The first-use guide is for connection only. Its draft must not
+		// start an audio retry or open the workspace permission flow.
+		if s.settingsModalFromOnboarding {
+			return
+		}
 		if action := s.nextSetupAction(); selected && action != setupNone {
 			ui.Row(c).FillWidth().Justify(ui.End).Gap(spaceSM).Padding(spaceSM, 0).Children(func() {
 				if action != setupBluetoothConnection && appButton(c, a, action.label(), false).Clicked() {
@@ -194,7 +200,9 @@ func (s *shell) deviceSettingsForProfile(c *ui.Context, a appearance, profileID 
 			})
 		}
 	})
-	if !selected || s.deviceNeedsConnection || connection != "已连接" {
+	// People open the first-use guide for the instructions themselves.
+	// Keep them visible when discovery finishes or the remote wakes up.
+	if s.settingsModalFromOnboarding || !selected || s.deviceNeedsConnection || connection != "已连接" {
 		guide := profile.ConnectionGuide
 		if guide.FirstPairing == "" {
 			guide.FirstPairing = "按照设备说明进入配对模式，然后在蓝牙设置中选择设备连接。"
@@ -202,15 +210,18 @@ func (s *shell) deviceSettingsForProfile(c *ui.Context, a appearance, profileID 
 		if guide.Reconnect == "" {
 			guide.Reconnect = "唤醒设备，然后在蓝牙设置中连接。"
 		}
-		settingsGroup(c, a, func() {
-			ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
-				ui.Text(c, "首次连接").FontSize(a.fonts.body).FontWeight(600)
-				ui.Text(c, guide.FirstPairing).FontSize(a.fonts.body).TextColor(a.theme.TextMuted)
-				sectionLine(c, a)
-				ui.Text(c, "已经配对").FontSize(a.fonts.body).FontWeight(600)
-				ui.Text(c, guide.Reconnect).FontSize(a.fonts.body).TextColor(a.theme.TextMuted)
-			})
-		})
+		instruction := func(title, detail string) func() {
+			return func() {
+				ui.Column(c).FillWidth().MinWidth(0).MinHeight(settingsRowHeight).Padding(settingsRowPadding, 0).Gap(spaceXS).Children(func() {
+					ui.Text(c, title).FillWidth().FontSize(a.fonts.body).FontWeight(600)
+					ui.Text(c, detail).FillWidth().FontSize(a.fonts.body).TextColor(a.theme.TextMuted)
+				})
+			}
+		}
+		settingsListGroup(c, a,
+			instruction("首次连接", guide.FirstPairing),
+			instruction("已经配对", guide.Reconnect),
+		).Role(ui.RoleGroup).Label("连接说明")
 	}
 }
 

@@ -654,15 +654,21 @@ func readMicrophoneAccess() permissionGuideAccess {
 	}
 }
 
+// Shared by the union in the permission guide and each individual device
+// on the completion screen. Missing capabilities are never treated as grants.
+func inputPermissionGuideIDs(remote, mic bool) []permissionGuideID {
+	ids := permissionGuideCapabilityIDs(true, true, remote)
+	if mic {
+		ids = append(ids, permissionGuideMicrophone)
+	}
+	return ids
+}
+
 func (s *shell) requiredPermissionGuideIDs() []permissionGuideID {
 	remote := s.remoteIntentAllowsStart() || s.remoteEnabled()
 	mic := s.keyboardSettings().Intent != inputIntentOff
 	if remote || mic {
-		ids := permissionGuideCapabilityIDs(true, true, remote)
-		if mic {
-			ids = append(ids, permissionGuideMicrophone)
-		}
-		return ids
+		return inputPermissionGuideIDs(remote, mic)
 	}
 	// Before device choice, keep the existing setup guide for the selected profile.
 	plugin := s.activeDevicePlugin()

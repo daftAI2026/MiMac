@@ -1,6 +1,6 @@
 // [INPUT]: 依赖 internal/adapters/localasr 的安全下载/移入废纸篓能力、internal/voicetools 模型状态与 mygo 主线程派发。
 // [OUTPUT]: 对外提供 shell 的模型下载、取消、移入废纸篓、进度渲染与离线目录重检方法。
-// [POS]: cmd/mimac 的离线模型传输状态协调器，供插件卡片与离线详情弹窗共享任务并在退出时统一取消。
+// [POS]: cmd/mimac 的离线模型传输状态协调器，供插件卡片、离线详情与首次设置共享任务，按任务身份回读并在退出时统一取消。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
@@ -19,11 +19,13 @@ import (
 // Transfer ownership outlives the card and its modal. Only the UI thread
 // updates the map. Identity checks reject late progress after a retry.
 type modelTransfer struct {
-	cancel     context.CancelFunc
-	percent    int
-	cancelling bool
-	removing   bool
-	failed     bool
+	cancel          context.CancelFunc
+	percent         int
+	downloadedBytes int64
+	totalBytes      int64
+	cancelling      bool
+	removing        bool
+	failed          bool
 }
 
 func (job *modelTransfer) status() string {
@@ -109,10 +111,10 @@ func (s *shell) startModelRemoval(id string) {
 	}()
 }
 
-func (s *shell) startModelTransfer(id string, download func(context.Context, string, string, func(localasr.DownloadProgress)) error, dispatch func(func())) {
+func (s *shell) startModelTransfer(id string, download func(context.Context, string, string, func(localasr.DownloadProgress)) error, dispatch func(func())) *modelTransfer {
 	ctx, job, root := s.beginModelTransfer(id, false)
 	if job == nil {
-		return
+		return nil
 	}
 	go func() {
 		defer job.cancel()
@@ -122,14 +124,20 @@ func (s *shell) startModelTransfer(id string, download func(context.Context, str
 					return
 				}
 				job.percent = progress.Percent
+				job.downloadedBytes = progress.DownloadedBytes
+				job.totalBytes = progress.TotalBytes
 				s.invalidateModelTransfer()
 			})
 		})
 		dispatch(func() { s.finishModelTransfer(id, job, err) })
 	}()
+	return job
 }
 
 func (s *shell) invalidateModelTransfer() {
+	if s.onboarding.step == onboardingStepVoice {
+		s.invalidateOnboardingWindow()
+	}
 	s.invalidateSettingsModal()
 }
 
@@ -155,6 +163,7 @@ func (s *shell) finishModelTransfer(id string, job *modelTransfer, err error) {
 			s.inspectOfflineModels()
 		}
 	}
+	s.onboardingVoiceModelTransferFinished(id, job, err)
 	s.invalidateModelTransfer()
 }
 
@@ -195,7 +204,9 @@ func (s *shell) inspectOfflineModels() {
 			if s.closing || tool.active || tool.sequence != seq {
 				return
 			}
-			tool.completeAttempt(seq, snapshot, nil)
+			if tool.completeAttempt(seq, snapshot, nil) {
+				s.onboardingVoiceDiscoveryFinished(tool, seq)
+			}
 			s.invalidateModelTransfer()
 		})
 	}()

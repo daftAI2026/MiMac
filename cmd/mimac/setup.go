@@ -1,5 +1,5 @@
 // [INPUT] System Settings return and existing device/audio readiness.
-// [OUTPUT] Setup actions and permission reconciliation on activation.
+// [OUTPUT] Setup actions and one shared permission refresh per activation.
 // [POS] Host setup entry points. Update CLAUDE.md.
 package main
 
@@ -82,15 +82,23 @@ func (s *shell) performSetupAction(action setupAction) {
 
 // Activation may follow a visit to System Settings. Refresh the visible
 // guide or reconcile capability directly when there is no guide surface.
+// The guide owns polling. Completion only consumes a snapshot on
+// activation and uses the same reconciliation path as the permission card.
+func (s *shell) refreshSetupPermissions() {
+	if s.permissionGuideRefreshSurfaceVisible() {
+		s.refreshPermissionGuide()
+	} else if w := s.onboarding.window; s.onboarding.step == onboardingStepCompletion && w != nil && !w.IsDestroyed() && w.IsVisible() {
+		s.publishPermissionGuideSnapshot(s.readPermissionGuideSnapshot())
+	} else {
+		s.refreshRemotePermissions()
+	}
+}
+
 func (s *shell) refreshSetupAfterActivation() {
 	if s.closing {
 		return
 	}
-	if s.permissionGuideRefreshSurfaceVisible() {
-		s.refreshPermissionGuide()
-	} else {
-		s.refreshRemotePermissions()
-	}
+	s.refreshSetupPermissions()
 	if s.outputNeedsPermission && s.requireDeviceAccess() == nil {
 		s.refreshRemoteOutput(false)
 	}

@@ -43,12 +43,8 @@ func (s *shell) publishPermissionGuideSnapshot(next permissionGuideSnapshot) (gu
 		s.stopPermissionGuidePolling()
 	}
 	s.reconcileRemotePermissions(next)
-	if s.onboarding.step == onboardingStepPermissions {
-		s.onboarding.permissionSnapshot = next
-		onboardingChanged = guideChanged
-		if onboardingChanged && s.onboardingPermissionSurfaceVisible() {
-			s.onboarding.window.Invalidate()
-		}
+	if s.onboarding.step == onboardingStepPermissions || s.onboarding.step == onboardingStepCompletion {
+		onboardingChanged = s.updateOnboardingPermissions(next)
 	}
 	return guideChanged, onboardingChanged
 }

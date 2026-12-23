@@ -1,3 +1,6 @@
+// [INPUT] Current first-use step, draft device choices and shared permission status.
+// [OUTPUT] Content-sized setup groups, shared pill actions and a fixed voice stage.
+// [POS] Onboarding presentation. Update CLAUDE.md.
 package main
 
 import (
@@ -31,10 +34,11 @@ const (
 	onboardingContentGap          float32 = 20
 	onboardingActionsTop          float32 = 24
 	onboardingPermissionTileWidth float32 = 240
+	onboardingStageHeight         float32 = 250
 	onboardingPermissionIconSize  float32 = 28
 )
 
-const onboardingWelcomeDescription = "花一点时间，连接遥控器、选择语音工具，并设置所需权限"
+const onboardingWelcomeDescription = "按键说话，把语音变成文字"
 
 // Balance the paragraph using the host's own text measurements. Keep its
 // original height while finding the narrowest width, without storing a second
@@ -92,28 +96,46 @@ func (s *shell) onboardingView(c *ui.Context) {
 		ui.Box(c).FillWidth().Height(onboardingDragFallbackHeight).Shrink(0)
 		ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 			ui.Column(c).Width(availableWidth).MinWidth(0).Children(func() {
-				s.onboardingPageHeader(c, a, availableWidth, onboardingStepHeading(s.onboarding.step), onboardingStepSubheading(s.onboarding.step))
+				step := s.onboarding.step
+				description := onboardingStepSubheading(step)
+				if step == onboardingStepDevice && s.onboarding.deviceDraft == 0 {
+					description = "请至少选择一种设备，或点「稍后设置」"
+				}
+				s.onboardingPageHeader(c, a, availableWidth, onboardingStepHeading(step), description)
 				ui.Box(c).Height(onboardingContentGap).Shrink(0)
-				switch s.onboarding.step {
-				case onboardingStepVoice:
-					s.onboardingVoiceStep(c, a)
-				case onboardingStepPermissions:
-					s.onboardingPermissionsStep(c, a)
-				default:
-					s.onboardingDeviceStep(c, a)
+				stage := ui.Column(c).FillWidth().Shrink(0)
+				if step == onboardingStepVoice {
+					stage.Height(onboardingStageHeight)
 				}
-				if s.onboarding.errorText != "" {
-					ui.Text(c, s.onboarding.errorText).FillWidth().FontSize(onboardingCaptionSize).TextAlign(ui.Center).TextColor(a.theme.Danger).Role(ui.RoleStatus)
-				}
-				ui.Box(c).Height(onboardingActionsTop).Shrink(0)
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Center).Gap(spaceSM).Children(func() {
-					if s.onboarding.step > onboardingStepWelcome {
-						if s.onboardingBackButton(c, a).Clicked() {
-							s.moveOnboarding(-1)
-						}
+				stage.Children(func() {
+					switch step {
+					case onboardingStepVoice:
+						s.onboardingVoiceContent(c, a)
+					case onboardingStepPermissions:
+						s.onboardingPermissionsStep(c, a)
+					default:
+						s.onboardingDeviceStep(c, a)
 					}
-					label := "继续"
-					if s.onboardingPrimaryButton(c, a, label, true).Clicked() {
+				})
+				ui.Box(c).FillWidth().Height(onboardingActionsTop).Shrink(0).Center().Children(func() {
+					if s.onboarding.errorText != "" {
+						ui.Text(c, s.onboarding.errorText).FillWidth().FontSize(onboardingCaptionSize).TextAlign(ui.Center).TextColor(a.theme.Danger).Role(ui.RoleStatus)
+					}
+				})
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Center).Gap(spaceSM).Children(func() {
+					busy := step == onboardingStepVoice && s.onboardingVoiceStepBusy()
+					empty := step == onboardingStepDevice && s.onboarding.deviceDraft == 0
+					back := s.onboardingBackButton(c, a).Disabled(busy)
+					next := s.onboardingPrimaryButton(c, a, "继续", true).Disabled(busy || empty)
+					if step == onboardingStepVoice {
+						next.Bind(&s.onboarding.continueButton)
+					}
+					if empty {
+						ui.Box(c).Absolute().Left(0).Right(0).Top(navigationHeight + onboardingWelcomeActionsGap).Center().Children(func() { s.onboardingSkipButton(c, a) })
+					}
+					if back.Clicked() && !busy {
+						s.moveOnboarding(-1)
+					} else if next.Clicked() && !busy && !empty {
 						s.moveOnboarding(1)
 					}
 				})
@@ -121,7 +143,7 @@ func (s *shell) onboardingView(c *ui.Context) {
 		})
 		ui.Text(c, onboardingStepPosition(s.onboarding.step)).FillWidth().FontSize(onboardingCaptionSize).TextAlign(ui.Center).TextColor(a.theme.TextMuted)
 	})
-	if s.onboarding.window == nil && s.settingsModalID == keyboardSettingsModalID && s.keyboardModal.onboarding {
+	if s.onboarding.window == nil && s.settingsModalFromOnboarding {
 		s.renderSettingsModal(c, appAppearance(c.Theme().Dark, s.preferencesState.value.TextSize))
 	}
 }
@@ -182,17 +204,21 @@ func (s *shell) onboardingWelcomeView(c *ui.Context, a appearance) {
 					s.moveOnboarding(1)
 				}
 				ui.Box(c).Height(onboardingWelcomeActionsGap).Shrink(0)
-				if ui.ButtonBase(c).Key("onboarding-skip").Label("稍后设置").Padding(0, spaceSM).Cursor(ui.CursorPointer).Children(func() {
-					ui.Text(c, "稍后设置").FontSize(onboardingCaptionSize).FontWeight(400).LetterSpacing(0).TextColor(a.theme.TextMuted)
-				}).Clicked() {
-					s.finishOnboarding()
-				}
+				s.onboardingSkipButton(c, a)
 				if s.onboarding.errorText != "" {
 					ui.Text(c, s.onboarding.errorText).FillWidth().FontSize(onboardingCaptionSize).TextAlign(ui.Center).TextColor(a.theme.Danger).Role(ui.RoleStatus)
 				}
 			})
 		})
 	})
+}
+
+func (s *shell) onboardingSkipButton(c *ui.Context, a appearance) {
+	if ui.ButtonBase(c).Key("onboarding-skip").Label("稍后设置").Padding(0, spaceSM).Cursor(ui.CursorPointer).Children(func() {
+		ui.Text(c, "稍后设置").FontSize(onboardingCaptionSize).FontWeight(400).LetterSpacing(0).TextColor(a.theme.TextMuted)
+	}).Clicked() {
+		s.finishOnboarding()
+	}
 }
 
 func (s *shell) onboardingBackButton(c *ui.Context, a appearance) ui.Element {
@@ -251,7 +277,7 @@ func onboardingStepHeading(step onboardingStep) string {
 	case onboardingStepWelcome:
 		return "欢迎使用 " + mygo.App.Name()
 	case onboardingStepVoice:
-		return "准备语音工具"
+		return "选择语音工具"
 	case onboardingStepPermissions:
 		return "系统权限"
 	case onboardingStepCompletion:
@@ -263,13 +289,13 @@ func onboardingStepHeading(step onboardingStep) string {
 func onboardingStepSubheading(step onboardingStep) string {
 	switch step {
 	case onboardingStepVoice:
-		return "选择已有输入法，或使用本机语音识别"
+		return "选一种方式把语音变成文字，也可以稍后再选"
 	case onboardingStepPermissions:
 		return "授予系统权限，开始使用 " + mygo.App.Name()
 	case onboardingStepCompletion:
 		return "几项常用按键，来自您的当前配置"
 	default:
-		return "选择小米遥控器或键盘开始设置"
+		return "选择用来开始听写的设备，可多选"
 	}
 }
 func onboardingStepPosition(step onboardingStep) string {
@@ -286,127 +312,66 @@ func onboardingStepPosition(step onboardingStep) string {
 }
 
 func (s *shell) onboardingDeviceStep(c *ui.Context, a appearance) {
-	profile := s.activeProfile()
-	remoteName := profile.Name
-	if remoteName == "" {
-		remoteName = "小米蓝牙遥控器 2 Pro"
-	}
-	ui.Column(c).FillWidth().Gap(spaceMD).Children(func() {
-		ui.Row(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
-			onboardingDeviceChoiceButton(c, a, remoteName, s.onboarding.deviceChoice == onboardingDeviceRemote, func() {
-				s.chooseOnboardingDevice(onboardingDeviceRemote)
-			})
-			onboardingDeviceChoiceButton(c, a, "键盘", s.onboarding.deviceChoice == onboardingDeviceKeyboard, func() {
-				s.chooseOnboardingDevice(onboardingDeviceKeyboard)
-			})
-		})
-		if s.onboarding.deviceChoice == onboardingDeviceKeyboard {
-			s.onboardingKeyboardDeviceSetup(c, a)
-			return
-		}
-		s.onboardingRemoteDeviceSetup(c, a, remoteName)
-	})
-}
-
-func onboardingDeviceChoiceButton(c *ui.Context, a appearance, label string, selected bool, choose func()) {
-	button := ui.ButtonBase(c).Role(ui.RoleButton).Label("选择"+label).AccessSelected(selected).
-		Grow(1).Basis(0).MinWidth(0).Height(44).Padding(0, spaceMD).Radius(settingsGroupRadius).
-		Cursor(ui.CursorPointer)
-	if selected {
-		button.Background(a.theme.SurfaceHover).Border(lineWidth, a.theme.Border)
-	} else {
-		button.Background(a.theme.Surface)
-	}
-	if button.Hovered() {
-		button.Background(a.theme.SurfaceHover)
-	}
-	button.Children(func() {
-		ui.Text(c, label).SingleLine().Shrink(1).FontSize(a.fonts.body).FontWeight(600)
-	})
-	if button.Clicked() {
-		choose()
-	}
-}
-
-func (s *shell) onboardingRemoteDeviceSetup(c *ui.Context, a appearance, name string) {
-	profile := s.activeProfile()
-	onboardingGroup(c, a, func() {
-		ui.Row(c).FillWidth().MinHeight(64).Padding(spaceSM, spaceMD).AlignItems(ui.Center).Gap(spaceMD).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
-				ui.Text(c, name).FontSize(onboardingBodySize).FontWeight(600)
-				status := s.deviceConnectionLabel()
-				if s.deviceReadBusy {
-					status = "正在检测"
+	plugin := s.activeDevicePlugin()
+	config := s.keyboardSettings()
+	hint := onboardingKeyboardInstruction(config)
+	a.theme.Surface = onboardingSurfaceColor(a)
+	var remoteRow func()
+	if plugin.Profile.ID != "" {
+		remoteRow = func() {
+			status := s.deviceConnectionLabel()
+			switch status {
+			case "已连接":
+				if !s.onboardingSelected(onboardingDeviceRemote) {
+					status = "已连接，勾选后使用"
 				}
-				ui.Text(c, status).FontSize(onboardingCaptionSize).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-			})
-			if appButton(c, a, "蓝牙设置…", false).Clicked() {
-				s.performSetupAction(setupBluetoothConnection)
+			case "未连接":
+				status = "未连接，可稍后连接"
 			}
-			if s.canRetryDeviceDetection() && appButton(c, a, "重试", false).Clicked() {
-				s.detectDevice()
+			if button := s.buttonLabel(plugin.VoiceButtonID); button != "" {
+				status = button + "键 · " + status
 			}
-		})
-		sectionLine(c, a)
-		guide := profile.ConnectionGuide
-		if guide.FirstPairing == "" {
-			guide.FirstPairing = "让遥控器进入配对模式，在蓝牙设置中选择它。"
+			s.onboardingDeviceRow(c, a, onboardingDeviceRemote, plugin.Profile.Name, status, "连接指引…", s.showOnboardingRemoteSettings)
 		}
-		if guide.Reconnect == "" {
-			guide.Reconnect = "唤醒遥控器，在蓝牙设置中确认已连接。"
-		}
-		ui.Row(c).FillWidth().Gap(0).Children(func() {
-			s.onboardingInfoCard(c, a, "首次连接", guide.FirstPairing)
-			ui.Box(c).Width(lineWidth).FillHeight().Shrink(0).Background(a.separator)
-			s.onboardingInfoCard(c, a, "已经配对", guide.Reconnect)
-		})
-	})
+	}
+	settingsListGroup(c, a, func() {
+		s.onboardingDeviceRow(c, a, onboardingDeviceKeyboard, "键盘", hint, "键盘设置…", func() { s.openKeyboardSettingsFor(true) })
+	}, remoteRow)
 }
 
-func (s *shell) onboardingKeyboardDeviceSetup(c *ui.Context, a appearance) {
-	status, _, needsPermission := s.keyboardDeviceStatus()
-	if needsPermission {
-		status = "需要系统权限"
-	}
-	onboardingGroup(c, a, func() {
-		ui.Row(c).FillWidth().MinHeight(64).Padding(spaceSM, spaceMD).AlignItems(ui.Center).Gap(spaceMD).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
-				ui.Text(c, "键盘").FontSize(onboardingBodySize).FontWeight(600)
-				ui.Text(c, status).FontSize(onboardingCaptionSize).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-			})
-			if appButton(c, a, "键盘设置…", false).Clicked() {
-				s.openKeyboardSettingsFor(true)
-				c.Invalidate()
-			}
-		})
-		sectionLine(c, a)
-		ui.Column(c).FillWidth().Padding(spaceMD).Gap(spaceSM).Children(func() {
-			ui.Text(c, "按住触发键说话").FontSize(onboardingBodySize).FontWeight(600)
-			ui.Text(c, "您可以在按键映射中更换触发键和说话方式。").FillWidth().FontSize(onboardingCaptionSize).TextColor(a.theme.TextMuted)
-		})
-	})
-}
-func (s *shell) onboardingInfoCard(c *ui.Context, a appearance, title, description string) {
-	ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(spaceMD).Gap(spaceSM).Children(func() {
-		ui.Text(c, title).FontSize(onboardingBodySize).FontWeight(600)
-		ui.Text(c, description).FillWidth().FontSize(onboardingCaptionSize).TextColor(a.theme.TextMuted)
-	})
-}
-func (s *shell) onboardingVoiceStep(c *ui.Context, a appearance) {
-	ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
-		if s.toolLoadFailed {
-			ui.Text(c, "无法读取工具设置，请在插件中重试").FontSize(onboardingBodySize).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-		} else {
-			for _, tool := range s.tools {
-				// Service-only tools are enabled in Plugins. The setup scan
-				// can offer an inactive tool only when it can locate or prepare it.
-				if onboardingVoiceToolVisible(tool) && tool.releaseReady && (tool.kind != voiceRecognition || tool.active || tool.locateApplication != nil || tool.prepareAssets != nil) {
-					s.onboardingVoiceToolRow(c, a, tool)
-				}
-			}
+func (s *shell) onboardingDeviceRow(c *ui.Context, a appearance, choice onboardingDeviceChoice, name, hint, action string, open func()) {
+	ui.Row(c).FillWidth().MinWidth(0).Height(76).Padding(0, spaceSM).AlignItems(ui.Center).Gap(spaceMD).Children(func() {
+		selected := s.onboardingSelected(choice)
+		row := ui.CheckboxBase(c, &selected).Label("选择" + name).Grow(1).MinWidth(0).Height(64).
+			Gap(spaceMD).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+		if row.Changed() {
+			s.onboarding.deviceDraft ^= choice
+			s.onboarding.errorText = ""
+			c.Invalidate()
 		}
-		if s.toolLoadFailed || s.onboarding.deviceChoice == onboardingDeviceKeyboard {
-			s.onboardingPluginSettingsButton(c, a)
+		row.Children(func() {
+			box := ui.Box(c).Size(17, 17).Shrink(0).Radius(5).Border(lineWidth, a.theme.TextMuted).Center()
+			if selected {
+				box.Background(a.theme.Text).BorderColor(a.theme.Text).Children(func() {
+					ui.Text(c, "✓").FontSize(12).FontWeight(600).TextColor(a.theme.Background)
+				})
+			}
+			if choice == onboardingDeviceKeyboard {
+				s.pluginArtwork(c, a, "keyboard-i2.svg", "keyboard", true, nil)
+			} else if asset := s.activeDevicePlugin().BrandArtwork; asset != "" {
+				s.pluginArtwork(c, a, asset, deviceIconSymbol, false, nil)
+			}
+			ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
+				ui.Text(c, name).FontSize(onboardingBodySize).FontWeight(600).SingleLine()
+				ui.Text(c, hint).FontSize(onboardingCaptionSize).TextColor(a.theme.TextMuted).SingleLine().Role(ui.RoleStatus)
+			})
+		})
+		if choice == onboardingDeviceRemote && s.canRetryDeviceDetection() && onboardingPill(c, a, "重试", "重试", false).Clicked() {
+			s.detectDevice()
+		}
+		if onboardingPill(c, a, action, action, false).MinWidth(88).Clicked() {
+			open()
+			c.Invalidate()
 		}
 	})
 }
@@ -416,77 +381,13 @@ func onboardingVoiceToolVisible(tool *voiceTool) bool {
 		return false
 	}
 	switch tool.id {
-	case appleSpeechToolID, "voice-doubao", "voice-wetype":
+	case appleSpeechToolID, "voice-doubao", "voice-wetype", hexStreamToolID:
 		return true
 	default:
 		return false
 	}
 }
 
-func (s *shell) onboardingVoiceToolRow(c *ui.Context, a appearance, tool *voiceTool) {
-	selected := tool.id == s.currentVoiceTool
-	status, canSelect, installState := s.onboardingVoiceToolStatus(tool)
-	onboardingGroup(c, a, func() {
-		ui.Row(c).Key("onboarding-tool/"+tool.id).FillWidth().MinWidth(0).MinHeight(58).Padding(spaceSM, spaceMD).AlignItems(ui.Center).Gap(spaceMD).Children(func() {
-			s.voiceToolArtwork(c, a, tool)
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(spaceXS).Children(func() {
-				ui.Text(c, tool.name).FontSize(onboardingBodySize).FontWeight(600)
-				ui.Text(c, status).FillWidth().FontSize(onboardingCaptionSize).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-			})
-			if s.onboardingVoiceToolNeedsRetry(tool) {
-				if appButton(c, a, "重试", false).Clicked() {
-					if tool.active {
-						s.refreshVoiceTool(tool)
-					} else {
-						s.refreshOnboardingVoiceLocations()
-					}
-				}
-				return
-			}
-			if s.onboardingVoiceToolNeedsSettings(tool) {
-				s.onboardingPluginSettingsButton(c, a)
-				return
-			}
-			if tool.prepareAssets != nil && tool.active {
-				if tool.preparingAssets && tool.busy {
-					label := "取消准备"
-					if tool.cancelRequested {
-						label = "正在取消"
-					}
-					if appButton(c, a, label, tool.cancelRequested).Clicked() && !tool.cancelRequested {
-						tool.requestCancel()
-						s.invalidateOnboardingWindow()
-					}
-				} else if !tool.busy && tool.snapshot.State == voicetools.ConfigMissing {
-					if appButton(c, a, "下载中文模型", false).Clicked() {
-						s.refreshVoiceToolAssetsUsing(tool, tool.prepareAssets)
-						s.invalidateOnboardingWindow()
-					}
-				}
-			}
-			if installState == voicetools.NotFound && tool.installURL != "" {
-				if appButton(c, a, "下载安装…", false).Clicked() {
-					s.openOnboardingVoiceDownload(tool, mygo.Shell.OpenExternal)
-				}
-			} else if selected && tool.active {
-				if tool.active && canSelect && !tool.busy {
-					s.successBadge(c, a, "已选用")
-				} else {
-					ui.Text(c, "已选用").FontSize(onboardingCaptionSize).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-				}
-			} else {
-				label := "启用并使用"
-				if tool.active {
-					label = "使用"
-				}
-				disabled := !canSelect || tool.busy || s.toolLoadFailed
-				if appButton(c, a, label, disabled).Clicked() && !disabled {
-					s.chooseOnboardingVoiceTool(tool)
-				}
-			}
-		})
-	})
-}
 func (s *shell) onboardingVoiceToolStatus(tool *voiceTool) (string, bool, voicetools.State) {
 	if tool.prepareAssets != nil && tool.locateApplication == nil {
 		if !tool.active {
@@ -520,37 +421,6 @@ func (s *shell) onboardingVoiceToolStatus(tool *voiceTool) (string, bool, voicet
 		return "无法读取应用信息", false, state
 	}
 }
-func (s *shell) chooseOnboardingVoiceTool(tool *voiceTool) {
-	if s.closing || s.onboarding.window == nil || s.onboarding.window.IsDestroyed() || s.toolLoadFailed || !slicesContainsVoiceTool(s.tools, tool) || !s.voicePluginVisible(tool) || !tool.releaseReady {
-		return
-	}
-	s.onboarding.errorText = ""
-	if !tool.active {
-		if tool.locateApplication != nil && s.onboarding.toolLocations[tool.id] != voicetools.Ready {
-			return
-		}
-		if err := s.setVoiceToolEnabled(tool, true); err != nil {
-			s.onboarding.errorText = "无法启用工具，请重试"
-			s.invalidateOnboardingWindow()
-			return
-		}
-	}
-	if err := s.selectVoiceTool(tool); err != nil {
-		s.onboarding.errorText = s.toolError
-		if s.onboarding.errorText == "" {
-			s.onboarding.errorText = "无法选择工具，请重试"
-		}
-	}
-	s.invalidateOnboardingWindow()
-}
-func slicesContainsVoiceTool(tools []*voiceTool, target *voiceTool) bool {
-	for _, tool := range tools {
-		if tool == target {
-			return true
-		}
-	}
-	return false
-}
 func (s *shell) onboardingPermissionsStep(c *ui.Context, a appearance) {
 	summary := summarizeOnboardingPermissions(s.onboarding.permissionSnapshot.rows)
 	if summary.total == 0 {
@@ -572,7 +442,7 @@ func (s *shell) onboardingPermissionsStep(c *ui.Context, a appearance) {
 						})
 					})
 					ui.Box(c).Height(spaceSM).Shrink(0)
-					description := "授予系统权限，获得流畅的 " + mygo.App.Name() + " 使用体验"
+					description := "仅申请所选设备需要的权限，可稍后在「通用」中设置"
 					width := onboardingBalancedTextWidth(c, description, onboardingCaptionSize, 400, onboardingPermissionTileWidth-40)
 					ui.Text(c, description).Width(width).FontSize(onboardingCaptionSize).TextAlign(ui.Center).TextColor(a.theme.TextMuted)
 					ui.Box(c).Height(24).Shrink(0)
@@ -580,8 +450,7 @@ func (s *shell) onboardingPermissionsStep(c *ui.Context, a appearance) {
 						if summary.allGranted() {
 							s.successBadge(c, a, "已授权")
 						} else {
-							button := styleAppButton(ui.ButtonBase(c).Label("授权…"), a, false).Radius(controlHeight / 2)
-							button.Children(func() { ui.Text(c, "授权…").FontSize(onboardingCaptionSize) })
+							button := onboardingPill(c, a, "授权…", "授权…", false)
 							if button.Clicked() {
 								s.showOnboardingPermissionGuide()
 							}
@@ -620,7 +489,7 @@ func (s onboardingPermissionSummary) label() string {
 		return "全部已授权"
 	}
 	if s.granted == 0 {
-		return "尚未授权"
+		return fmt.Sprintf("待授权 %d 项", s.total)
 	}
 	return fmt.Sprintf("已授权 %d/%d", s.granted, s.total)
 }
@@ -632,7 +501,7 @@ func (s *shell) invalidateOnboardingWindow() {
 }
 
 func (s *shell) onboardingPluginSettingsButton(c *ui.Context, a appearance) {
-	if appButton(c, a, "插件设置…", false).Clicked() {
+	if onboardingPill(c, a, "插件设置…", "插件设置…", false).Clicked() {
 		s.openOnboardingSettingsPage(pagePlugins)
 	}
 }
@@ -645,4 +514,13 @@ func (s *shell) onboardingVoiceToolNeedsSettings(tool *voiceTool) bool {
 		return s.onboarding.toolLocations[tool.id] == voicetools.Ambiguous
 	}
 	return tool.snapshot.State == voicetools.Ambiguous || (tool.snapshot.State == voicetools.ConfigMissing && tool.prepareAssets == nil)
+}
+
+// Reuse the setup card's control height and the permission panel's action width.
+func onboardingPill(c *ui.Context, a appearance, title, label string, disabled bool) ui.Element {
+	button := styleAppButton(ui.ButtonBase(c).Label(label), a, disabled).
+		MinWidth(64).Height(controlHeight).Padding(0, settingsRowInset, 2, settingsRowInset).Radius(controlHeight / 2).
+		Justify(ui.Center).AlignItems(ui.Center).Shrink(0)
+	button.Children(func() { ui.Text(c, title).SingleLine().FontSize(onboardingCaptionSize) })
+	return button
 }

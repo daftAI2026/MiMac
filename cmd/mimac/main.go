@@ -1,5 +1,5 @@
 // [INPUT] MyGo host lifecycle, settings window callbacks and independent Dev flags.
-// [OUTPUT] Workspace and plugin lifecycle, with first-run and capability updates for the tray.
+// [OUTPUT] Workspace and plugin lifecycle, tray projections and opt-in host diagnostics.
 // [POS] Product entry point and composition root. Update CLAUDE.md.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 // MiMac uses MyGo as its desktop host. Device and audio adapters are activated
@@ -56,6 +56,7 @@ type hostReport struct {
 	AudioBackend        string                `json:"audio_backend"` // Resolved configuration, not route readiness.
 	AudioCleanupFailed  bool                  `json:"audio_cleanup_failed,omitempty"`
 	OnboardingError     string                `json:"onboarding_error,omitempty"`
+	Onboarding          []onboardingEvent     `json:"onboarding,omitempty"`
 	RemoteRecovery      []remoteRecoveryEvent `json:"remote_recovery,omitempty"`
 }
 
@@ -437,6 +438,9 @@ func main() {
 
 	s.report.AudioBackend = s.liveAudio.backend
 	s.remoteState.reportRecovery = *reportPath != ""
+	if *reportPath != "" {
+		s.report.Onboarding = []onboardingEvent{}
+	}
 	trace, traceFile, err := openVoiceOverlayTrace(*voiceReportPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "voice overlay report:", err)

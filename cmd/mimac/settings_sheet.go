@@ -1,4 +1,4 @@
-// [INPUT] Current settings task and its initiating MyGo window.
+// [INPUT] Settings task and its workspace or first-use MyGo owner.
 // [OUTPUT] One transient document-modal sheet, released on dismissal or owner loss.
 // [POS] Main-thread presentation and lifetime of settings_modal.go content.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -28,17 +28,22 @@ type settingsSheet struct {
 	closing bool
 }
 
+// All sheets have one owner for the lifetime of this opening, including
+// asynchronous inventory reads. Losing the owner never transfers the sheet.
 func (s *shell) settingsModalParent(id string) *mygo.Window {
-	if id == keyboardSettingsModalID && s.keyboardModal.onboarding {
+	if s.settingsModalFromOnboarding && s.settingsModalID == id {
 		return s.onboarding.window
 	}
 	return s.window
 }
 
-func settingsSheetHeight(id string, size, parentHeight int, active, localesReady bool) int {
+func (s *shell) settingsSheetHeight(id string, size, parentHeight int, active, localesReady bool) int {
 	limit := min(588, parentHeight-int(contentHeaderHeight+settingsPaneInset))
 	height := limit
 	switch {
+	case id == deviceConnectionModalID && s.settingsModalFromOnboarding:
+		// Just connection status and pairing help. The workspace also has recovery actions.
+		height = 368 + 18*size
 	case id == keyboardSettingsModalID:
 		height = 536 + 12*size
 	case id == "apple-speech":
@@ -81,7 +86,7 @@ func (s *shell) queueSettingsSheet() {
 				_, err := appleSpeechSupportedLocales()
 				localesReady = err == nil
 			}
-			options.Height = settingsSheetHeight(s.settingsModalID, s.preferencesState.value.TextSize, h, s.modalVoiceTool(s.settingsModalID) != nil, localesReady)
+			options.Height = s.settingsSheetHeight(s.settingsModalID, s.preferencesState.value.TextSize, h, s.modalVoiceTool(s.settingsModalID) != nil, localesReady)
 			return mygo.NewWindow(options)
 		})
 	})

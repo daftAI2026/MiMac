@@ -440,7 +440,9 @@ func TestKeyboardDictationSourceOwnership(t *testing.T) {
 
 func TestKeyboardOnboardingDoesNotChangeRemoteSelection(t *testing.T) {
 	s := &shell{currentVoiceTool: "remote-only", isolatedDevelopment: true}
-	s.onboarding.step, s.onboarding.deviceChoice = onboardingStepVoice, onboardingDeviceKeyboard
+	s.onboarding.step = onboardingStepVoice
+	s.bindings = emptyInputBindings()
+	s.bindings.Devices[keyboard.ProfileID] = inputDeviceBinding{Intent: inputIntentOn}
 	local := &voiceTool{id: localASRToolID}
 	local.snapshot.Models = []voicetools.ModelChoice{{ID: "local", Name: "已安装模型", Imported: true, Ready: true}, {ID: "missing", Name: "未安装模型", Imported: true}}
 	s.tools = builtInVoiceTools()
@@ -455,7 +457,7 @@ func TestKeyboardOnboardingDoesNotChangeRemoteSelection(t *testing.T) {
 	if !v.HasText(onboardingStepSubheading(onboardingStepVoice)) || v.HasText("已安装模型") || v.HasText(labels.compact) || s.currentVoiceTool != "remote-only" {
 		t.Error("keyboard setup changed the shared selection or exposed plugin-only models")
 	}
-	for _, label := range []string{"Apple 语音识别", "豆包输入法", "微信输入法", "插件设置…", "继续"} {
+	for _, label := range []string{"Qwen3-ASR 0.6B", "Qwen3-ASR 1.7B", "更多语音工具…", "继续"} {
 		if r, ok := v.Find(label); !ok || r.Y+r.H > 660 {
 			t.Errorf("missing or clipped %q", label)
 		}

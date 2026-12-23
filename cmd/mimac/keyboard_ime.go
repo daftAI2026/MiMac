@@ -18,10 +18,8 @@ import (
 
 func (s *shell) keyboardIMEBlocked(t *voiceTool) string {
 	trigger := s.keyboardSettings().Trigger
-	for _, action := range t.snapshot.Actions {
-		if !action.Disabled && shortcutOverlaps(trigger, action) {
-			return (shortcutOverlap{t.id, t.name}).message(trigger, s.currentVoiceTool)
-		}
+	if keyboardShortcutConflict(trigger, t.snapshot.Actions) {
+		return (shortcutOverlap{t.id, t.name}).message(trigger, s.currentVoiceTool)
 	}
 	if s.liveAudio.componentStatus != audioComponentAvailable {
 		return "请安装或重新检查声音组件"

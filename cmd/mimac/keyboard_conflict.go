@@ -105,16 +105,20 @@ func keyboardConflict(ctx context.Context, locator voicetools.Locator, trigger s
 		if snapshot.State != voicetools.Ready || snapshot.AppPath == "" {
 			continue
 		}
-		for _, a := range snapshot.Actions {
-			if a.Disabled {
-				continue
-			}
-			if shortcutOverlaps(trigger, a) {
-				return r.tool
-			}
+		if keyboardShortcutConflict(trigger, snapshot.Actions) {
+			return r.tool
 		}
 	}
 	return shortcutOverlap{}
+}
+
+func keyboardShortcutConflict(trigger string, actions []voicetools.Action) bool {
+	for _, a := range actions {
+		if !a.Disabled && shortcutOverlaps(trigger, a) {
+			return true
+		}
+	}
+	return false
 }
 
 func shortcutOverlaps(trigger string, a voicetools.Action) bool {

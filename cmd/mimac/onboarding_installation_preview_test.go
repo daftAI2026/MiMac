@@ -15,7 +15,7 @@ import (
 
 // Exercise the actual first-use view with isolated installation snapshots.
 // No application discovery, installation or configuration writes are performed.
-func TestOnboardingMissingVoiceToolsRemainVisible(t *testing.T) {
+func TestOnboardingVoiceFrontRowsFollowInstalledInputMethods(t *testing.T) {
 	original := mygo.App.Name()
 	mygo.App.SetName("MiMac")
 	t.Cleanup(func() { mygo.App.SetName(original) })
@@ -25,6 +25,8 @@ func TestOnboardingMissingVoiceToolsRemainVisible(t *testing.T) {
 	}{
 		{"all-optional-missing", voicetools.NotFound, voicetools.NotFound, voicetools.NotFound},
 		{"hex-installed", voicetools.NotFound, voicetools.Ready, voicetools.NotFound},
+		{"wetype", voicetools.NotFound, voicetools.NotFound, voicetools.Ready},
+		{"doubao", voicetools.Ready, voicetools.NotFound, voicetools.NotFound},
 		{"hex-missing", voicetools.Ready, voicetools.NotFound, voicetools.Ready},
 	} {
 		for _, dark := range []bool{false, true} {
@@ -35,7 +37,7 @@ func TestOnboardingMissingVoiceToolsRemainVisible(t *testing.T) {
 					s.onboarding.toolLocations = map[string]voicetools.State{"voice-doubao": sample.doubao, hexStreamToolID: sample.hex, "voice-wetype": sample.wetype}
 					s.tools = builtInVoiceTools()
 					for _, tool := range s.tools {
-						if tool.id == openAISpeechToolID || tool.id == localASRToolID || tool.id == hexStreamToolID {
+						if tool.id == openAISpeechToolID || tool.id == localASRToolID {
 							tool.active = true
 						}
 						cached := &voiceToolIcon{}
@@ -87,25 +89,25 @@ func TestOnboardingMissingVoiceToolsRemainVisible(t *testing.T) {
 					if !ok {
 						t.Fatal("continue action missing")
 					}
-					for _, id := range []string{appleSpeechToolID, "voice-doubao", "voice-wetype"} {
-						tool := s.voiceToolByID(id)
-						if !onboardingVoiceToolVisible(tool) {
-							t.Fatalf("setup tool %q was filtered out", id)
-						}
-						r, ok := v.Find(tool.name)
-						if !ok || r.Y+r.H > next.Y {
-							t.Fatalf("tool missing or clipped above Continue: %s %v, continue=%v", tool.name, r, next)
+					slot := "Qwen3-ASR 1.7B"
+					switch {
+					case sample.doubao == voicetools.Ready && sample.wetype == voicetools.Ready:
+						slot = "已安装的输入法"
+					case sample.doubao == voicetools.Ready:
+						slot = "豆包输入法"
+					case sample.wetype == voicetools.Ready:
+						slot = "微信输入法"
+					}
+					for _, name := range []string{slot, "Qwen3-ASR 0.6B", "云端语音服务", "更多语音工具…"} {
+						r, found := v.Find(name)
+						if !found || r.Y+r.H > next.Y {
+							t.Fatalf("tool missing or clipped above Continue: %s %v, continue=%v", name, r, next)
 						}
 					}
-					for _, id := range []string{openAISpeechToolID, localASRToolID, hexStreamToolID} {
-						tool := s.voiceToolByID(id)
-						if onboardingVoiceToolVisible(tool) || v.HasText(tool.name) {
-							t.Errorf("plugin-only tool %q appeared in onboarding step 2", tool.name)
+					for _, name := range []string{"Apple 语音识别", "下载安装…", "Paraformer 中文", "Qwen3-ASR 1.7B", "微信输入法", "豆包输入法", s.voiceToolByID(hexStreamToolID).name} {
+						if _, present := v.Find(name); name != slot && present {
+							t.Errorf("unexpected first-screen option %q", name)
 						}
-					}
-					wantDownload := sample.doubao == voicetools.NotFound || sample.wetype == voicetools.NotFound
-					if _, ok := v.Find("下载安装…"); ok != wantDownload {
-						t.Fatal("missing installation lost its download action")
 					}
 					if _, ok := v.Find("已选用"); ok {
 						t.Fatal("a missing or inactive tool was shown as selected")

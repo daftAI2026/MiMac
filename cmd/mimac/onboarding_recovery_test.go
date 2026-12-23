@@ -19,6 +19,11 @@ func TestOnboardingDiscoveryRecoveryControls(t *testing.T) {
 			voiceToolIcons:    map[string]*voiceToolIcon{"sample": {}},
 		}}
 		s.onboarding.step = step
+		if step == onboardingStepDevice {
+			s = onboardingDeviceFixture(t)
+		} else {
+			s.onboarding.voice.panel = "voice-doubao"
+		}
 		tool := &voiceTool{id: "voice-doubao", name: "豆包输入法", kind: voiceInputMethod, releaseReady: true}
 		s.tools = []*voiceTool{tool}
 		s.onboarding.toolLocations = map[string]voicetools.State{tool.id: voicetools.Ready}
@@ -83,10 +88,10 @@ func TestOnboardingVoiceInstallationAndSelectionStates(t *testing.T) {
 		success                bool
 	}{
 		{name: "missing", state: voicetools.NotFound, status: "未安装", action: "下载安装…"},
-		{name: "installed", state: voicetools.Ready, status: "已安装，未启用", action: "启用并使用"},
-		{name: "selected disabled", selected: true, state: voicetools.Ready, status: "已安装，未启用", action: "启用并使用"},
+		{name: "installed", state: voicetools.Ready, status: "已安装，未启用", action: "使用"},
+		{name: "selected disabled", selected: true, state: voicetools.Ready, status: "已安装，未启用", action: "使用"},
 		{name: "selected ready", active: true, selected: true, state: voicetools.Ready, status: "已读取配置", action: "已选用", success: true},
-		{name: "selected reading", active: true, selected: true, busy: true, state: voicetools.Ready, status: "正在读取配置", action: "已选用"},
+		{name: "selected reading", active: true, selected: true, busy: true, state: voicetools.Ready, status: "正在检查…", action: "检查中"},
 		{name: "selected missing", active: true, selected: true, state: voicetools.NotFound, status: "未安装", action: "下载安装…"},
 	}
 	for _, dark := range []bool{false, true} {
@@ -97,6 +102,7 @@ func TestOnboardingVoiceInstallationAndSelectionStates(t *testing.T) {
 				s := &shell{settingsState: settingsState{navigationSymbols: make(map[symbolKey]*ui.Bitmap), voiceToolIcons: map[string]*voiceToolIcon{"sample": {}}}, tools: []*voiceTool{tool}}
 				s.onboarding.step = onboardingStepVoice
 				s.onboarding.toolLocations = map[string]voicetools.State{"voice-doubao": tt.state}
+				s.onboarding.voice.panel = "voice-doubao"
 				if tt.selected {
 					s.currentVoiceTool = "voice-doubao"
 				}

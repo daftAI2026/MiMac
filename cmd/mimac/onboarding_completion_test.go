@@ -10,6 +10,8 @@ import (
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/adapters/xiaomi"
+	"mimac.local/mimac/internal/bridge"
+	"mimac.local/mimac/internal/pluginrt"
 	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
 )
@@ -40,6 +42,13 @@ func TestOnboardingCompletionUsesCurrentMappingsAndFits(t *testing.T) {
 				s := &shell{settingsState: settingsState{navigationSymbols: map[symbolKey]*ui.Bitmap{}}}
 				s.onboarding.step = onboardingStepCompletion
 				s.deviceProfiles = []devicePlugin{{Profile: profile, VoiceButtonID: xiaomi.VoiceButtonID}}
+				s.bindings = emptyInputBindings()
+				s.bindings.Devices[legacyXiaomiProfileID] = inputDeviceBinding{Intent: inputIntentOn}
+				s.deviceStatus = "已连接"
+				attachOnboardingRemote(t, s)
+				for _, id := range s.requiredPermissionGuideIDs() {
+					s.onboarding.permissionSnapshot.rows = append(s.onboarding.permissionSnapshot.rows, permissionGuideRow{id: id, access: permissionGuideGranted})
+				}
 				primeOnboardingTestSymbols(s, nil)
 				v := ui.NewTester(s.onboardingView, size[0], size[1])
 				v.SetDark(dark)
@@ -54,7 +63,7 @@ func TestOnboardingCompletionUsesCurrentMappingsAndFits(t *testing.T) {
 				if _, found := v.Find("未选择语音工具"); !found {
 					t.Fatal("completion invented voice readiness")
 				}
-				s.tools = []*voiceTool{{id: "sample", name: "Sample Voice", active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}}
+				s.tools = []*voiceTool{{id: "sample", name: "Sample Voice", active: true, directText: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}}
 				s.currentVoiceTool = "sample"
 				s.profile.Profiles = map[string]map[string]string{profile.ID: {"hid:0007:0028": "Command+K"}}
 				v.Frame()
@@ -62,6 +71,11 @@ func TestOnboardingCompletionUsesCurrentMappingsAndFits(t *testing.T) {
 					if _, found := v.Find(value); !found {
 						t.Fatalf("completion did not project the current configuration: %q", value)
 					}
+				}
+				s.deviceStatus = "未连接"
+				v.Frame()
+				if v.HasText("Sample Voice") || !v.HasText("连接指引…") {
+					t.Fatal("no device ready should show pending actions only")
 				}
 				if _, found := v.Find("3 / 3"); found {
 					t.Fatal("completion is presented as a numbered setup step")
@@ -78,12 +92,20 @@ func TestOnboardingCompletionFollowsSelectedVoiceTarget(t *testing.T) {
 	s := &shell{settingsState: settingsState{navigationSymbols: map[symbolKey]*ui.Bitmap{}}}
 	s.deviceProfiles = []devicePlugin{{Profile: profile, VoiceButtonID: xiaomi.VoiceButtonID}}
 	s.onboarding.step = onboardingStepCompletion
+	s.bindings = emptyInputBindings()
+	s.bindings.Devices[legacyXiaomiProfileID] = inputDeviceBinding{Intent: inputIntentOn}
+	s.deviceStatus = "已连接"
+	attachOnboardingRemote(t, s)
+	for _, id := range s.requiredPermissionGuideIDs() {
+		s.onboarding.permissionSnapshot.rows = append(s.onboarding.permissionSnapshot.rows, permissionGuideRow{id: id, access: permissionGuideGranted})
+	}
 	primeOnboardingTestSymbols(s, nil)
-	cloud := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
-	local := &voiceTool{id: localASRToolID, name: "本机离线语音识别", active: true, snapshot: voicetools.Snapshot{
+	cloud := &voiceTool{id: openAISpeechToolID, name: "云端语音供应商", active: true, directText: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	local := &voiceTool{id: localASRToolID, name: "本机离线语音识别", active: true, directText: true, snapshot: voicetools.Snapshot{
 		State: voicetools.Ready, ModelID: "whisper-large-v3-turbo", Source: "Whisper large-v3-turbo",
 	}}
-	ime := &voiceTool{id: "voice-doubao", name: "豆包输入法", kind: voiceInputMethod, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	ime := imeTestTool("voice-doubao")
+	ime.active, ime.snapshot.State, ime.sequence = true, voicetools.Ready, 1
 	s.tools = []*voiceTool{cloud, local, ime}
 	view := ui.NewTester(s.onboardingView, 900, 660)
 	check := func(want string) {
@@ -210,4 +232,69 @@ func TestOnboardingInputCheckKeepsExplicitPermissionRequestAvailable(t *testing.
 	if len(silent) != 2 || !silent[0] || silent[1] || s.remoteState.suppressInputPrompt {
 		t.Fatalf("input monitor prompt suppression on completion and explicit retry = %v", silent)
 	}
+}
+
+// Attach the same inert device, key lease and audio route used in the tray tests.
+// Toggling plugin activation alone is not proof of a usable voice path.
+func attachOnboardingRemote(t *testing.T, s *shell) {
+	t.Helper()
+	start := func() (pluginrt.StopFunc, error) { return func() error { return nil }, nil }
+	r, err := pluginrt.New(pluginrt.Manifest{ID: remotePlugin, Start: start}, pluginrt.Manifest{ID: outputPlugin, Start: start})
+	testutil.NoError(t, err)
+	s.plugins = r
+	t.Cleanup(func() { testutil.NoError(t, r.Close()) })
+	testutil.NoError(t, r.Enable(remotePlugin))
+	testutil.NoError(t, r.Enable(outputPlugin))
+	s.coordinator = newDeviceCoordinator()
+	s.coordinator.sink = &toolShortcutsTestSink{}
+	testutil.NoError(t, s.coordinator.step(bridge.DeviceConnected(connectedEvent(t, 1).Device)))
+	s.remoteState.reservation = &remoteTestReservation{}
+	s.remoteState.reservationGeneration = 1
+	s.liveAudio.connection = &liveAudioConnection{done: make(chan struct{}), route: &liveAudioConnectionTestRoute{ready: true}}
+	close(s.liveAudio.connection.done)
+}
+
+func TestOnboardingRemoteOnlyRequiresCurrentVoicePath(t *testing.T) {
+	s := onboardingDeviceFixture(t)
+	s.onboarding.step = onboardingStepCompletion
+	s.bindings.Devices[legacyXiaomiProfileID] = inputDeviceBinding{Intent: inputIntentOn}
+	s.deviceStatus = "已连接"
+	s.onboarding.permissionSnapshot = trayGrants()
+	s.currentVoiceTool = localASRToolID
+	s.tools = builtInVoiceTools()
+	local := s.voiceToolByID(localASRToolID)
+	local.active = true
+	local.snapshot = voicetools.Snapshot{State: voicetools.Ready, ModelID: setupSmallModel, Source: "Qwen3-ASR 0.6B"}
+	attachOnboardingRemote(t, s)
+	v := ui.NewTester(s.onboardingView, 900, 660)
+	v.SetPreferences(ui.Preferences{ReduceMotion: true})
+	check := func(want bool, label string) {
+		t.Helper()
+		v.Frame()
+		got := s.onboardingSummary()
+		if got.keyboard || got.remoteReady != want || v.HasText("设置完成") != want || !v.HasText(label) || v.HasText("键盘") || v.HasText("右侧") {
+			t.Fatalf("remote only ready=%t: %+v %v", want, got, v.Texts())
+		}
+	}
+	check(true, "按住遥控器的语音键说话")
+	onboardingEvidence(t, v, "remote-ready")
+	s.remoteState.reservationGeneration = 2
+	check(false, "正在连接")
+	s.remoteState.reservationGeneration = 1
+	route := s.liveAudio.connection
+	s.liveAudio.connection = nil
+	check(false, "正在准备音频")
+	s.liveAudio.connection = route
+	check(true, "按住右上角的语音键")
+	s.deviceStatus = "按键格式暂不支持"
+	check(false, "按键格式暂不支持")
+	s.deviceReadBusy = true
+	s.deviceStatus = "正在检测"
+	check(false, "正在检测")
+	s.deviceReadBusy = false
+	s.deviceStatus = "未连接"
+	check(false, "连接指引…")
+	onboardingEvidence(t, v, "remote-offline")
+	s.deviceStatus = "已连接"
+	check(true, "设置完成")
 }
