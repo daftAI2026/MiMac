@@ -184,3 +184,289 @@ func TestDirectMetadataMixedSources(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectLeafPrefetchOneShotSelectionAndCFEqualNodeReuse(t *testing.T) {
+	native, err := loadNativeAPI()
+	testutil.NoError(t, err)
+	base := *native
+	str := func(s string) uintptr {
+		v, err := base.makeString(s)
+		testutil.NoError(t, err)
+		t.Cleanup(func() { base.cfRelease(v) })
+		return v
+	}
+	var batchCalls, singleCalls int
+	roleArea := str("AXTextArea")
+	roleWin := str("AXWindow")
+	leafPtr := str("leaf-element")
+	winPtrA := str("window-element-same")
+	winPtrB := str("window-element-" + "same") // distinct CFStringRef, CFEqual == 1
+	if winPtrA == winPtrB || base.cfEqual(winPtrA, winPtrB) == 0 {
+		// Force distinct heap CFStringRef via runtime concat.
+		suffix := "same"
+		winPtrB = str("window-element-" + suffix)
+	}
+	rangePtrA := str("range-a")
+	rangePtrB := str("range-b")
+	markerPtrA := str("marker-a")
+	markerPtrB := str("marker-b")
+	unsupportedCode := axErrorAttrUnsupported
+	unsupported := base.axValueCreate(5, unsafe.Pointer(&unsupportedCode))
+	defer base.cfRelease(unsupported)
+
+	base.setMessagingTimeout = func(uintptr, float32) int32 { return axErrorSuccess }
+	base.copyMultiple = func(element, names uintptr, _ uint32, values *uintptr) int32 {
+		batchCalls++
+		count := base.cfArrayGetCount(names)
+		out := base.cfArrayCreateMutable(0, count, base.arrayCallbacks)
+		for i := int64(0); i < count; i++ {
+			name := base.cfArrayGetValueAtIndex(names, i)
+			if base.stringEquals(name, "AXValue") || base.stringEquals(name, "AXSelectedText") {
+				t.Fatal("leaf or node batch must never read field text")
+			}
+			v := unsupported
+			switch {
+			case base.stringEquals(name, "AXRole") && element == leafPtr:
+				v = roleArea
+			case base.stringEquals(name, "AXRole") && base.cfEqual(element, winPtrA) != 0:
+				v = roleWin
+			case base.stringEquals(name, "AXWindow") && element == leafPtr:
+				v = winPtrA
+			case base.stringEquals(name, "AXSelectedTextRange") && element == leafPtr:
+				v = rangePtrA
+			case base.stringEquals(name, "AXSelectedTextMarkerRange") && element == leafPtr:
+				v = markerPtrA
+			}
+			base.cfArrayAppendValue(out, v)
+		}
+		*values = out
+		return axErrorSuccess
+	}
+	base.copyAttributeValue = func(element, attr uintptr, value *uintptr) int32 {
+		singleCalls++
+		switch {
+		case element == leafPtr && base.stringEquals(attr, "AXSelectedTextRange"):
+			*value = base.cfRetain(rangePtrB)
+			return axErrorSuccess
+		case element == leafPtr && base.stringEquals(attr, "AXSelectedTextMarkerRange"):
+			*value = base.cfRetain(markerPtrB)
+			return axErrorSuccess
+		default:
+			return axErrorAttrUnsupported
+		}
+	}
+
+	api := budgetDirectFinalAX(&base, time.Second)
+	end := api.observeDirectMetadata()
+	defer end()
+
+	testutil.NoError(t, api.prefetchDirectLeaf(leafPtr, true))
+	if batchCalls != 1 || singleCalls != 0 {
+		t.Fatalf("after leaf prefetch: batch=%d single=%d", batchCalls, singleCalls)
+	}
+	// Role, window and first selection reads must all hit the single leaf batch.
+	gotRole, err := api.requiredAttribute(leafPtr, "AXRole")
+	testutil.NoError(t, err)
+	defer base.cfRelease(gotRole)
+	if base.cfEqual(gotRole, roleArea) == 0 {
+		t.Fatalf("role mismatch")
+	}
+	gotWin, err := api.optionalAttribute(leafPtr, "AXWindow")
+	testutil.NoError(t, err)
+	defer base.cfRelease(gotWin)
+	if base.cfEqual(gotWin, winPtrA) == 0 {
+		t.Fatalf("window mismatch")
+	}
+	gotRange1, err := api.optionalAttribute(leafPtr, "AXSelectedTextRange")
+	testutil.NoError(t, err)
+	defer base.cfRelease(gotRange1)
+	if base.cfEqual(gotRange1, rangePtrA) == 0 {
+		t.Fatalf("first range mismatch")
+	}
+	gotMarker1, err := api.optionalAttribute(leafPtr, "AXSelectedTextMarkerRange")
+	testutil.NoError(t, err)
+	defer base.cfRelease(gotMarker1)
+	if base.cfEqual(gotMarker1, markerPtrA) == 0 {
+		t.Fatalf("first marker mismatch")
+	}
+	if batchCalls != 1 || singleCalls != 0 {
+		t.Fatalf("expected 0 extra IPCs on first leaf reads, got batch=%d single=%d", batchCalls, singleCalls)
+	}
+	// Second selection/marker reads (e.g. selection-gap retry) must bypass one-shot slots.
+	gotRange2, err := api.optionalAttribute(leafPtr, "AXSelectedTextRange")
+	testutil.NoError(t, err)
+	defer base.cfRelease(gotRange2)
+	if base.cfEqual(gotRange2, rangePtrB) == 0 {
+		t.Fatalf("second range mismatch")
+	}
+	gotMarker2, err := api.optionalAttribute(leafPtr, "AXSelectedTextMarkerRange")
+	testutil.NoError(t, err)
+	defer base.cfRelease(gotMarker2)
+	if base.cfEqual(gotMarker2, markerPtrB) == 0 {
+		t.Fatalf("second marker mismatch")
+	}
+	if singleCalls != 2 {
+		t.Fatalf("expected 2 fresh singleAttribute calls on retry, got %d", singleCalls)
+	}
+
+	// Reading AXRole on winPtrA populates node cache; winPtrB (CFEqual) must hit with 0 extra IPCs.
+	wRoleA, err := api.requiredAttribute(winPtrA, "AXRole")
+	testutil.NoError(t, err)
+	defer base.cfRelease(wRoleA)
+	wRoleB, err := api.requiredAttribute(winPtrB, "AXRole")
+	testutil.NoError(t, err)
+	defer base.cfRelease(wRoleB)
+	if base.cfEqual(wRoleA, roleWin) == 0 || base.cfEqual(wRoleB, roleWin) == 0 || batchCalls != 2 {
+		t.Fatalf("expected CFEqual window cache reuse: batchCalls=%d", batchCalls)
+	}
+}
+
+func TestDirectAppBatchFreshAnchorAndZeroExtraSecureState(t *testing.T) {
+	native, err := loadNativeAPI()
+	testutil.NoError(t, err)
+	base := *native
+	str := func(s string) uintptr {
+		v, err := base.makeString(s)
+		testutil.NoError(t, err)
+		t.Cleanup(func() { base.cfRelease(v) })
+		return v
+	}
+	var batchCalls int
+	appPtr := str("app-root")
+	winPtr1 := str("window-1")
+	winPtr2 := str("window-2")
+	focPtr := str("focused-leaf")
+	unsupportedCode := axErrorAttrUnsupported
+	unsupported := base.axValueCreate(5, unsafe.Pointer(&unsupportedCode))
+	defer base.cfRelease(unsupported)
+
+	base.setMessagingTimeout = func(uintptr, float32) int32 { return axErrorSuccess }
+	base.copyMultiple = func(element, names uintptr, _ uint32, values *uintptr) int32 {
+		batchCalls++
+		count := base.cfArrayGetCount(names)
+		out := base.cfArrayCreateMutable(0, count, base.arrayCallbacks)
+		for i := int64(0); i < count; i++ {
+			name := base.cfArrayGetValueAtIndex(names, i)
+			v := unsupported
+			switch {
+			case base.stringEquals(name, "AXFocusedWindow"):
+				if batchCalls == 1 {
+					v = winPtr1
+				} else {
+					v = winPtr2
+				}
+			case base.stringEquals(name, "AXFrontmost"):
+				v = base.cfBooleanTrue
+			case base.stringEquals(name, "AXFocusedUIElement"):
+				v = focPtr
+			case base.stringEquals(name, "AXContainsProtectedContent"):
+				v = base.cfBooleanFalse
+			}
+			base.cfArrayAppendValue(out, v)
+		}
+		*values = out
+		return axErrorSuccess
+	}
+
+	api := budgetDirectFinalAX(&base, time.Second)
+	end := api.observeDirectMetadata()
+	defer end()
+
+	w1, front1, known1, foc1, used1, err := api.readDirectAppBatch(appPtr, true)
+	testutil.NoError(t, err)
+	defer base.cfRelease(w1)
+	defer base.cfRelease(foc1)
+	if !used1 || base.cfEqual(w1, winPtr1) == 0 || !front1 || !known1 || base.cfEqual(foc1, focPtr) == 0 {
+		t.Fatalf("first app batch mismatch: used=%v front=%v known=%v", used1, front1, known1)
+	}
+	// secureState(appPtr) must reuse the just-fetched batch with 0 additional IPCs.
+	testutil.NoError(t, api.secureState(appPtr))
+	if batchCalls != 1 {
+		t.Fatalf("expected secureState to reuse app batch, batchCalls=%d", batchCalls)
+	}
+	// A second readDirectAppBatch must ALWAYS issue a fresh IPC (never serve stale window).
+	w2, front2, known2, foc2, used2, err := api.readDirectAppBatch(appPtr, false)
+	testutil.NoError(t, err)
+	defer base.cfRelease(w2)
+	if !used2 || base.cfEqual(w2, winPtr2) == 0 || !front2 || !known2 || foc2 != 0 || batchCalls != 2 {
+		t.Fatalf("second app batch must be fresh: used=%v front=%v known=%v foc=%v batchCalls=%d", used2, front2, known2, foc2, batchCalls)
+	}
+}
+
+func TestDirectLeafRangeAXValueAndAppRemoteFocusFallback(t *testing.T) {
+	native, err := loadNativeAPI()
+	testutil.NoError(t, err)
+	base := *native
+	str := func(s string) uintptr {
+		v, err := base.makeString(s)
+		testutil.NoError(t, err)
+		t.Cleanup(func() { base.cfRelease(v) })
+		return v
+	}
+	leafPtr := str("leaf-cfrange")
+	appPtr := str("app-webkit-remote")
+	winPtr := str("win-webkit")
+	remoteFoc := str("remote-webcontent-focus")
+	wantRange := nativeRange{location: 3, length: 5}
+	rangeVal := base.axValueCreate(axValueCFRange, unsafe.Pointer(&wantRange))
+	defer base.cfRelease(rangeVal)
+	redirectCode := int32(-25238)
+	redirectVal := base.axValueCreate(5, unsafe.Pointer(&redirectCode))
+	defer base.cfRelease(redirectVal)
+	unsupportedCode := axErrorAttrUnsupported
+	unsupported := base.axValueCreate(5, unsafe.Pointer(&unsupportedCode))
+	defer base.cfRelease(unsupported)
+
+	var singleFocusCalls int
+	base.setMessagingTimeout = func(uintptr, float32) int32 { return axErrorSuccess }
+	base.copyMultiple = func(element, names uintptr, _ uint32, values *uintptr) int32 {
+		count := base.cfArrayGetCount(names)
+		out := base.cfArrayCreateMutable(0, count, base.arrayCallbacks)
+		for i := int64(0); i < count; i++ {
+			name := base.cfArrayGetValueAtIndex(names, i)
+			v := unsupported
+			switch {
+			case element == leafPtr && base.stringEquals(name, "AXSelectedTextRange"):
+				v = rangeVal
+			case element == appPtr && base.stringEquals(name, "AXFocusedWindow"):
+				v = winPtr
+			case element == appPtr && base.stringEquals(name, "AXFrontmost"):
+				v = base.cfBooleanTrue
+			case element == appPtr && base.stringEquals(name, "AXFocusedUIElement"):
+				v = redirectVal
+			}
+			base.cfArrayAppendValue(out, v)
+		}
+		*values = out
+		return axErrorSuccess
+	}
+	base.copyAttributeValue = func(element, attr uintptr, value *uintptr) int32 {
+		if element == appPtr && base.stringEquals(attr, "AXFocusedUIElement") {
+			singleFocusCalls++
+			*value = base.cfRetain(remoteFoc)
+			return axErrorSuccess
+		}
+		return axErrorAttrUnsupported
+	}
+
+	api := budgetDirectFinalAX(&base, time.Second)
+	end := api.observeDirectMetadata()
+	defer end()
+
+	testutil.NoError(t, api.prefetchDirectLeaf(leafPtr, false))
+	gotRangeVal, err := api.optionalAttribute(leafPtr, "AXSelectedTextRange")
+	testutil.NoError(t, err)
+	defer base.cfRelease(gotRangeVal)
+	gotRange, ok := readNativeRange(api, gotRangeVal)
+	if !ok || gotRange != wantRange {
+		t.Fatalf("got range=%+v ok=%v want=%+v", gotRange, ok, wantRange)
+	}
+
+	w, front, known, foc, used, err := api.readDirectAppBatch(appPtr, true)
+	testutil.NoError(t, err)
+	defer base.cfRelease(w)
+	defer base.cfRelease(foc)
+	if !used || !front || !known || base.cfEqual(w, winPtr) == 0 || base.cfEqual(foc, remoteFoc) == 0 || singleFocusCalls != 1 {
+		t.Fatalf("remote redirect fallback mismatch: used=%v front=%v known=%v singleFocusCalls=%d", used, front, known, singleFocusCalls)
+	}
+}

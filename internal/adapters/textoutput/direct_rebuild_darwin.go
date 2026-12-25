@@ -20,6 +20,9 @@ func readDirectCapability(api *nativeAPI, s *snapshot) error {
 		return err
 	}
 	defer api.observeDirectMetadata()()
+	if err := api.prefetchDirectLeaf(s.element, true); err != nil {
+		return err
+	}
 	root, err := directFinalEditableRootReference(api, s.element, s.processID, s.axTimeout)
 	if err != nil {
 		return err

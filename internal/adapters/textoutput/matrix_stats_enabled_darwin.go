@@ -6,7 +6,10 @@
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+	"unsafe"
+)
 
 var matrixCounters [6]atomic.Int64
 
@@ -55,9 +58,45 @@ func ArmMatrixCaptureFault(depth int, transition func() bool) func() bool {
 	}
 }
 
+func maskMatrixBatchSlots(api *nativeAPI, names uintptr, out *uintptr, mask func(name uintptr) (int32, bool)) {
+	if out == nil || *out == 0 || api.cfGetTypeID(*out) != api.cfArrayGetTypeID() {
+		return
+	}
+	count := api.cfArrayGetCount(names)
+	if api.cfArrayGetCount(*out) != count {
+		return
+	}
+	var replaced uintptr
+	for i := int64(0); i < count; i++ {
+		errCode, ok := mask(api.cfArrayGetValueAtIndex(names, i))
+		if !ok {
+			if replaced != 0 {
+				api.cfArrayAppendValue(replaced, api.cfArrayGetValueAtIndex(*out, i))
+			}
+			continue
+		}
+		if replaced == 0 {
+			replaced = api.cfArrayCreateMutable(0, count, api.arrayCallbacks)
+			if replaced == 0 {
+				return
+			}
+			for j := int64(0); j < i; j++ {
+				api.cfArrayAppendValue(replaced, api.cfArrayGetValueAtIndex(*out, j))
+			}
+		}
+		v := api.axValueCreate(5, unsafe.Pointer(&errCode))
+		api.cfArrayAppendValue(replaced, v)
+		api.cfRelease(v)
+	}
+	if replaced != 0 {
+		api.cfRelease(*out)
+		*out = replaced
+	}
+}
+
 func matrixCaptureFault(api *nativeAPI) {
 	if gap := matrixSelection.Load(); gap != nil {
-		setter, single := api.isAttributeSettable, api.copyAttributeValue
+		setter, single, batch := api.isAttributeSettable, api.copyAttributeValue, api.copyMultiple
 		api.isAttributeSettable = func(e, name uintptr, out *uint8) int32 {
 			if api.stringEquals(name, "AXSelectedText") {
 				return axErrorAttrUnsupported
@@ -72,6 +111,23 @@ func matrixCaptureFault(api *nativeAPI) {
 				return axErrorAttrUnsupported
 			}
 			return single(e, name, out)
+		}
+		if batch != nil {
+			api.copyMultiple = func(e, names uintptr, options uint32, out *uintptr) int32 {
+				code := batch(e, names, options, out)
+				if code == axErrorSuccess {
+					maskMatrixBatchSlots(api, names, out, func(name uintptr) (int32, bool) {
+						if gap.adopt && api.stringEquals(name, "AXSelectedTextRange") && gap.captureReads.Add(1) == 1 {
+							return axErrorNoValue, true
+						}
+						if api.stringEquals(name, "AXSelectedTextMarkerRange") {
+							return axErrorAttrUnsupported, true
+						}
+						return 0, false
+					})
+				}
+				return code
+			}
 		}
 	}
 	plan := matrixNextCapture.Swap(nil)
@@ -97,7 +153,16 @@ func matrixCaptureFault(api *nativeAPI) {
 			plan.fired.Store(true)
 			return axErrorInvalidUIElement
 		}
-		return batch(e, names, options, out)
+		code := batch(e, names, options, out)
+		if code == axErrorSuccess {
+			maskMatrixBatchSlots(api, names, out, func(name uintptr) (int32, bool) {
+				if api.stringEquals(name, "AXEditableAncestor") {
+					return axErrorAttrUnsupported, true
+				}
+				return 0, false
+			})
+		}
+		return code
 	}
 }
 
@@ -127,7 +192,7 @@ func matrixPasteFault(api *nativeAPI) {
 	if plan == nil {
 		return
 	}
-	single := api.copyAttributeValue
+	single, batch := api.copyAttributeValue, api.copyMultiple
 	api.copyAttributeValue = func(e, name uintptr, out *uintptr) int32 {
 		if api.stringEquals(name, "AXSelectedTextRange") && (finalPasteTransaction.pending != nil) == plan.afterBorrow {
 			if plan.reads.Add(1) == 1 || !plan.transient {
@@ -135,5 +200,19 @@ func matrixPasteFault(api *nativeAPI) {
 			}
 		}
 		return single(e, name, out)
+	}
+	if batch != nil {
+		api.copyMultiple = func(e, names uintptr, options uint32, out *uintptr) int32 {
+			code := batch(e, names, options, out)
+			if code == axErrorSuccess && (finalPasteTransaction.pending != nil) == plan.afterBorrow {
+				maskMatrixBatchSlots(api, names, out, func(name uintptr) (int32, bool) {
+					if api.stringEquals(name, "AXSelectedTextRange") && (plan.reads.Add(1) == 1 || !plan.transient) {
+						return axErrorNoValue, true
+					}
+					return 0, false
+				})
+			}
+			return code
+		}
 	}
 }

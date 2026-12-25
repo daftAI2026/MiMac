@@ -114,11 +114,63 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		return ErrTargetChanged
 	}
 	directCaptureCheckStep(api, "focus")
+	defer api.observeDirectMetadata()()
 	fresh := *state
 	fresh.element, fresh.editableRoot, fresh.directFinalRoot, fresh.selection = 0, 0, 0, 0
-	fresh.element, pid, err = focusedElementWithTimeout(api, pid, state.axTimeout)
-	if err != nil {
-		return err
+	if api.directMetadataEnabled && api.copyMultiple != nil {
+		appRoot := api.createApplication(pid)
+		if appRoot == 0 {
+			return ErrPermissionDenied
+		}
+		if err = setElementAXTimeout(api, appRoot, state.axTimeout); err != nil {
+			api.cfRelease(appRoot)
+			return err
+		}
+		winVal, frontmost, frontKnown, focVal, usedBatch, batchErr := api.readDirectAppBatch(appRoot, true)
+		var appSecErr error
+		if usedBatch && batchErr == nil {
+			appSecErr = api.secureState(appRoot)
+		}
+		api.cfRelease(appRoot)
+		if usedBatch {
+			if batchErr != nil {
+				releaseCFReferences(api, winVal, focVal)
+				return batchErr
+			}
+			if appSecErr != nil {
+				releaseCFReferences(api, winVal, focVal)
+				return appSecErr
+			}
+			sameWin := api.cfEqual(winVal, state.window) != 0
+			api.cfRelease(winVal)
+			if !frontKnown || !frontmost {
+				api.cfRelease(focVal)
+				return ErrTargetChanged
+			}
+			if !sameWin {
+				api.cfRelease(focVal)
+				return ErrFocusedWindowChanged
+			}
+			var elementPID int32
+			if code := api.getPID(focVal, &elementPID); code != axErrorSuccess || elementPID <= 0 {
+				api.cfRelease(focVal)
+				if code != axErrorSuccess {
+					return nativeAXError("get focused element PID", code)
+				}
+				return ErrNoFocusedElement
+			}
+			fresh.element, pid = focVal, elementPID
+		} else {
+			fresh.element, pid, err = focusedElementWithTimeout(api, pid, state.axTimeout)
+			if err != nil {
+				return err
+			}
+		}
+	} else {
+		fresh.element, pid, err = focusedElementWithTimeout(api, pid, state.axTimeout)
+		if err != nil {
+			return err
+		}
 	}
 	keep := false
 	defer func() {
@@ -130,7 +182,9 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		return ErrTargetChanged
 	}
 	directCaptureCheckStep(api, "window")
-	defer api.observeDirectMetadata()()
+	if err = api.prefetchDirectLeaf(fresh.element, state.marker != 0); err != nil {
+		return err
+	}
 	if err = checkResponderWindow(api, fresh.element, state.window); err != nil {
 		return err
 	}

@@ -79,9 +79,9 @@ func TestInstallWindowProgressAndActions(t *testing.T) {
 			}
 		}
 		retry := func() { retries++; s.installing = true }
-		view := ui.NewTester(func(c *ui.Context) { s.installView(c, dismiss, retry) }, 440, 220)
+		view := ui.NewTester(func(c *ui.Context) { s.installView(c, dismiss, retry) }, installWindowWidth, installWindowHeight)
 		button, ok := view.AccessByRole(ui.RoleButton, "取消")
-		if !ok || button.Bounds.X < 300 || button.Bounds.Y < 150 || !view.HasText("正在安装 MiMac…") || view.HasText("重试") {
+		if !ok || button.Bounds.X < 340 || button.Bounds.Y < 120 || !view.HasText("正在安装 MiMac…") || view.HasText("重试") {
 			t.Fatalf("size %d: unexpected progress button %+v", size, button)
 		}
 		view.SetDark(true)

@@ -177,15 +177,9 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 	var element uintptr
 	var elementPID int32
 	if request.directFinal {
-		anchor, err = captureDirectFinalAnchor(api, frontPID, request.axTimeout)
-		if err != nil {
-			return snapshot{}, err
-		}
-		state.directFinalStep = "focus"
 		var reads int
-		element, elementPID, reads, state.directFinalAXCode, err = focusedDirectFinalElement(api, frontPID, request.axTimeout)
+		anchor, element, elementPID, reads, state.directFinalAXCode, state.directFinalStep, err = captureDirectFinalAnchorAndFocus(api, frontPID, request.axTimeout)
 		if err != nil {
-			api.cfRelease(anchor.window)
 			return snapshot{}, err
 		}
 		state.directFinalReads = reads
@@ -238,6 +232,16 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 			return snapshot{}, err
 		}
 	}
+	var endPass1Meta func()
+	if request.directFinal {
+		endPass1Meta = api.observeDirectMetadata()
+		defer func() {
+			if endPass1Meta != nil {
+				endPass1Meta()
+				endPass1Meta = nil
+			}
+		}()
+	}
 	if request.focusOnly {
 		if err := validateDeliveryFocus(api, element, state); err != nil {
 			return snapshot{}, err
@@ -249,6 +253,10 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 	} else if request.directFinal {
 		probe := func() error { return readDirectCapability(api, &state) }
 		if err := firstDirectRead(api, &state, probe); err != nil {
+			if endPass1Meta != nil {
+				endPass1Meta()
+				endPass1Meta = nil
+			}
 			if err := retryDirectFinalRead(api, &state, &element, err, probe, confirmDirectFinalAnchor); err != nil {
 				return snapshot{}, err
 			}
@@ -302,6 +310,10 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 	}
 	selection, err := selectedRangeIfAvailable(api, selectionElement, true)
 	if err != nil && request.directFinal {
+		if endPass1Meta != nil {
+			endPass1Meta()
+			endPass1Meta = nil
+		}
 		var retriedSelection uintptr
 		err = retryDirectFinalCaptureOperation(api, &state, &element, err, func() error {
 			selectionElement = element
@@ -361,6 +373,10 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 		state.directFinalRoute = directFinalTransport(state)
 	}
 
+	if endPass1Meta != nil {
+		endPass1Meta()
+		endPass1Meta = nil
+	}
 	// Fail closed if the foreground process, focused element, or selection moved
 	// while the initial snapshot was being assembled.
 	if state.directFinal {
@@ -488,6 +504,112 @@ func retryDirectFinalRead(api *nativeAPI, state *snapshot, element *uintptr, cau
 	return checkDirectFinalBudget(api)
 }
 
+func captureDirectFinalAnchorAndFocus(api *nativeAPI, pid int32, timeout time.Duration) (directFinalAnchor, uintptr, int32, int, int32, string, error) {
+	if pid <= 0 {
+		return directFinalAnchor{}, 0, 0, 0, 0, "anchor", ErrNoFrontmostApp
+	}
+	if api.directMetadataEnabled && api.copyMultiple != nil {
+		frontPID, err := frontmostProcessID()
+		if err != nil {
+			return directFinalAnchor{}, 0, 0, 0, 0, "anchor", err
+		}
+		if frontPID != pid {
+			return directFinalAnchor{}, 0, 0, 0, 0, "anchor", ErrTargetChanged
+		}
+		started := runningApplicationStart(pid)
+		if started == 0 {
+			return directFinalAnchor{}, 0, 0, 0, 0, "anchor", ErrTargetChanged
+		}
+		endMeta := api.observeDirectMetadata()
+		root := api.createApplication(pid)
+		if root == 0 {
+			endMeta()
+			return directFinalAnchor{}, 0, 0, 0, 0, "anchor", ErrNoFrontmostApp
+		}
+		if err := setElementAXTimeout(api, root, timeout); err != nil {
+			api.cfRelease(root)
+			endMeta()
+			return directFinalAnchor{}, 0, 0, 0, 0, "anchor", err
+		}
+		api.directReserveRetry = true
+		window, frontmost, frontKnown, focused, usedBatch, err := api.readDirectAppBatch(root, true)
+		api.directReserveRetry = false
+		if usedBatch && err == nil {
+			secErr := api.secureState(root)
+			api.cfRelease(root)
+			if secErr != nil {
+				releaseCFReferences(api, window, focused)
+				endMeta()
+				return directFinalAnchor{}, 0, 0, 0, 0, "anchor", secErr
+			}
+			if !frontKnown || !frontmost {
+				releaseCFReferences(api, window, focused)
+				endMeta()
+				return directFinalAnchor{}, 0, 0, 0, 0, "anchor", ErrTargetChanged
+			}
+			if err := validateDirectFinalWindowRef(api, window, pid); err != nil {
+				releaseCFReferences(api, window, focused)
+				endMeta()
+				return directFinalAnchor{}, 0, 0, 0, 0, "anchor", err
+			}
+			var elementPID int32
+			if code := api.getPID(focused, &elementPID); code != axErrorSuccess || elementPID <= 0 {
+				releaseCFReferences(api, window, focused)
+				endMeta()
+				if code != axErrorSuccess {
+					return directFinalAnchor{}, 0, 0, 0, 0, "focus", nativeAXError("get focused element PID", code)
+				}
+				return directFinalAnchor{}, 0, 0, 0, 0, "focus", ErrNoFocusedElement
+			}
+			endMeta()
+			return directFinalAnchor{processID: pid, processStart: started, window: window}, focused, elementPID, 0, 0, "focus", nil
+		}
+		api.cfRelease(root)
+		releaseCFReferences(api, window, focused)
+		endMeta()
+		if usedBatch && !IsTransientFocusError(err) {
+			step := "anchor"
+			if errors.Is(err, ErrNoFocusedElement) {
+				step = "focus"
+			}
+			return directFinalAnchor{}, 0, 0, 0, 0, step, err
+		}
+	}
+	anchor, err := captureDirectFinalAnchor(api, pid, timeout)
+	if err != nil {
+		return directFinalAnchor{}, 0, 0, 0, 0, "anchor", err
+	}
+	element, elementPID, reads, axCode, err := focusedDirectFinalElement(api, pid, timeout)
+	if err != nil {
+		api.cfRelease(anchor.window)
+		return directFinalAnchor{}, 0, 0, reads, axCode, "focus", err
+	}
+	return anchor, element, elementPID, reads, axCode, "focus", nil
+}
+
+func validateDirectFinalWindowRef(api *nativeAPI, window uintptr, pid int32) error {
+	if api.cfGetTypeID(window) != api.axElementGetTypeID() {
+		return ErrInvalidTarget
+	}
+	var windowPID int32
+	if code := api.getPID(window, &windowPID); code != axErrorSuccess || windowPID != pid {
+		if code != axErrorSuccess {
+			return nativeAXError("get focused window PID", code)
+		}
+		return ErrTargetChanged
+	}
+	role, err := api.requiredAttribute(window, "AXRole")
+	if err != nil {
+		return err
+	}
+	valid := api.cfGetTypeID(role) == api.cfStringGetTypeID() && api.stringEquals(role, "AXWindow")
+	api.cfRelease(role)
+	if !valid {
+		return ErrInvalidTarget
+	}
+	return api.secureState(window)
+}
+
 func captureDirectFinalAnchor(api *nativeAPI, pid int32, timeout time.Duration) (directFinalAnchor, error) {
 	if pid <= 0 {
 		return directFinalAnchor{}, ErrNoFrontmostApp
@@ -520,43 +642,39 @@ func directFinalFocusedWindow(api *nativeAPI, pid int32, timeout time.Duration) 
 	if err := setElementAXTimeout(api, root, timeout); err != nil {
 		return 0, err
 	}
+	window, front, known, _, usedBatch, err := api.readDirectAppBatch(root, false)
+	if usedBatch {
+		if err != nil {
+			return 0, err
+		}
+		if err := api.secureState(root); err != nil {
+			api.cfRelease(window)
+			return 0, err
+		}
+		if err := validateDirectFinalWindowRef(api, window, pid); err != nil {
+			api.cfRelease(window)
+			return 0, err
+		}
+		if !known || !front {
+			api.cfRelease(window)
+			return 0, ErrTargetChanged
+		}
+		return window, nil
+	}
 	if err := api.secureState(root); err != nil {
 		return 0, err
 	}
-	window, err := api.requiredAttribute(root, "AXFocusedWindow")
+	window, err = api.requiredAttribute(root, "AXFocusedWindow")
 	if err != nil {
 		return 0, err
 	}
-	if api.cfGetTypeID(window) != api.axElementGetTypeID() {
-		api.cfRelease(window)
-		return 0, ErrInvalidTarget
-	}
-	var windowPID int32
-	if code := api.getPID(window, &windowPID); code != axErrorSuccess || windowPID != pid {
-		api.cfRelease(window)
-		if code != axErrorSuccess {
-			return 0, nativeAXError("get focused window PID", code)
-		}
-		return 0, ErrTargetChanged
-	}
-	role, err := api.requiredAttribute(window, "AXRole")
-	if err != nil {
-		api.cfRelease(window)
-		return 0, err
-	}
-	valid := api.cfGetTypeID(role) == api.cfStringGetTypeID() && api.stringEquals(role, "AXWindow")
-	api.cfRelease(role)
-	if !valid {
-		api.cfRelease(window)
-		return 0, ErrInvalidTarget
-	}
-	if err := api.secureState(window); err != nil {
+	if err := validateDirectFinalWindowRef(api, window, pid); err != nil {
 		api.cfRelease(window)
 		return 0, err
 	}
 	// NSWorkspace can still expose the previous activation while the host
 	// is busy. Check the anchored application itself before accepting it.
-	front, known, err := api.deliveryBooleanAttribute(root, "AXFrontmost")
+	front, known, err = api.deliveryBooleanAttribute(root, "AXFrontmost")
 	if err != nil || !known || !front {
 		api.cfRelease(window)
 		if err != nil {
@@ -1824,6 +1942,9 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 	}
 	defer api.cfRelease(element)
 	defer api.observeDirectMetadata()()
+	if err := api.prefetchDirectLeaf(element, expected.marker != 0); err != nil {
+		return err
+	}
 	directCaptureCheckStep(api, "protection")
 	if err := validateDeliveryFocusAtStage(api, element, expected, "revalidate"); err != nil {
 		return err

@@ -7,6 +7,7 @@ The host composes application windows, the native device menu, voice tools, two-
 - [菜单栏](tray.go)在主线程按设备、取回、页面和退出分组。两行原生勾选与[设备卡](settings_plugin_cards.go)共用启用意图。[遥控器](remote.go)按目标值区分停用、取消待恢复和撤销未接管的意图，[键盘](keyboard_input.go)沿用工作区启停。点击复核身份与门控，拒绝或失败后用真实状态覆盖系统预翻转的勾选。
 - [权限回读](settings_mapping_permissions.go)合并输入监控、辅助功能实际能力、蓝牙与麦克风读数。菜单只投影启用设备的缺项，点击时重读并定位概览。菜单不另设轮询。取回命令绑定原对象，缓存不保存听写正文或录音。
 - [启动](main.go)与[首启进度](onboarding.go)决定临时继续入口。[关于页](settings_about.go)的独立行可手动重看。[菜单回归](tray_test.go)覆盖状态组合、过时点击、四项取回、保存拦截和关于页布局。
+- [安装门](install.go)在只读镜像启动时呈现 `460×180` 双段弹窗：居中水平小菊花与状态文案、通栏 `sectionLine` 分隔线和右对齐底栏（次按钮取消/关闭、主强调按钮重试），取消期间等待事务恢复再退出。
 - [设备选择](onboarding_devices.go)仅在「继续」提交勾选变化，共用 input_bindings 版本校验。设备发现只刷新状态。连接指引由[首次设置入口](onboarding_device_sheet.go)调用现有设置 Sheet。
 - [语音工具页](onboarding_voice_view.go)保留三行和固定操作区。[页内任务](onboarding_voice.go)复用[模型传输](model_transfer.go)、[工具目录](settings_plugins_catalog.go)及[发现回调](voice_tools.go)。只接收本次发起的任务和相应发现序号，在校验后选用。退出取消自己持有的任务，已有模型和主窗下载仍需显式选用。
 - [完成页](onboarding_completion.go)按已提交设备组装设置列表。遥控器沿用设备卡的启用与就绪判定，语音键的连接代次和音频状态由现有宿主维护。只需重绘，不另发探测。
