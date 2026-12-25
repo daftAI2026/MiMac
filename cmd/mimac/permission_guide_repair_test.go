@@ -242,3 +242,40 @@ func TestRegistrationDoesNotRepeatAnActiveOrSuccessfulReset(t *testing.T) {
 		}
 	}
 }
+
+func TestInFlightPassiveNoProofMarksExplicitRetryEligible(t *testing.T) {
+	const bundle = "/Applications/MiMac Dev.app"
+	var row permissionGuideRegistration
+	release := make(chan struct{})
+	calls := 0
+	probe := func(context.Context) (*permissionguide.DragRegistrationProof, error) {
+		calls++
+		if calls == 1 {
+			<-release
+		}
+		return nil, nil
+	}
+	passive := row.prepare(bundle, 7, registrationRequest{}, probe)
+	if passive.explicit {
+		t.Fatal("passive preparation marked explicit")
+	}
+	// Joining the in-flight passive probe preserves its passive marker so the caller
+	// can run one fresh explicit probe when passive finishes with no_proof.
+	joined := row.prepare(bundle, 7, registrationRequest{retryNoProof: true}, probe)
+	if joined != passive || joined.explicit {
+		t.Fatal("explicit click did not join in-flight passive probe or hid its passive origin")
+	}
+	close(release)
+	<-passive.done
+	if calls != 1 || row.takeProof(passive) != nil {
+		t.Fatalf("unexpected passive outcome: calls=%d", calls)
+	}
+	retry := row.prepare(bundle, 7, registrationRequest{retryNoProof: true}, probe)
+	if retry == passive || !retry.explicit {
+		t.Fatal("retry after in-flight passive no_proof did not start an explicit probe")
+	}
+	<-retry.done
+	if calls != 2 {
+		t.Fatalf("got %d probes, want 2", calls)
+	}
+}

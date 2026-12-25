@@ -229,7 +229,7 @@ func TestRegistrationSigningFailureSurvivesPreparationAndRecheck(t *testing.T) {
 }
 
 func TestRegistrationEvidenceGrace(t *testing.T) {
-	for _, delay := range []time.Duration{0, 350 * time.Millisecond, -1} {
+	for _, delay := range []time.Duration{0, 350 * time.Millisecond, 700 * time.Millisecond, -1} {
 		t.Run(delay.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				w := &registrationLogWatcher{evidence: make(chan RegistrationEvidence, 1), done: make(chan struct{})}
@@ -240,7 +240,7 @@ func TestRegistrationEvidenceGrace(t *testing.T) {
 						w.evidence <- RegistrationEvidence{Stale: true, StaleAt: start}
 					})
 				} else {
-					want = 450 * time.Millisecond
+					want = registrationStreamEvidenceGrace
 				}
 				got := w.evidenceAfterFreshProbe(t.Context(), start.Add(-time.Millisecond))
 				if elapsed := time.Since(start); elapsed != want || got.Stale != (delay >= 0) {

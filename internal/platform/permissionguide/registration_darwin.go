@@ -3,6 +3,7 @@
 // [INPUT] Running bundle, service, fresh denial and live signing evidence.
 // [OUTPUT] Bounded mismatch proof or signing error, and one scoped reset receipt.
 // [POS] Darwin registration checks for the host permission guide.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package permissionguide
 
 import (
@@ -24,7 +25,7 @@ var signedRegistrationHash = regexp.MustCompile(`(?m)^CDHash=([0-9a-f]{40})$`)
 
 const dragRegistrationProofTTL = 30 * time.Second
 
-const registrationStreamEvidenceGrace = 450 * time.Millisecond
+const registrationStreamEvidenceGrace = 900 * time.Millisecond
 
 func ownRegistrationBundle(service RegistrationService) (string, bool) {
 	if !validDragRegistrationService(service) {

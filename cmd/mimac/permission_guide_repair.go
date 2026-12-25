@@ -1,6 +1,7 @@
 // [INPUT] Visible row, bundle identity, user action and fresh registration proof.
 // [OUTPUT] Shared read-only preparation and scoped repair before navigation or file delivery.
 // [POS] Main-thread permission registration ownership. Update CLAUDE.md.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
@@ -41,6 +42,7 @@ type permissionGuideRegistration struct {
 type permissionGuideDragRegistrationPreparation struct {
 	bundle     string
 	generation uint64
+	explicit   bool
 	done       chan struct{}
 	cancel     context.CancelFunc
 	// The worker publishes these fields by closing done.
@@ -94,9 +96,13 @@ func permissionGuideRegistrationService(id permissionGuideID) (permissionguide.R
 }
 
 func startDragRegistrationPreparation(bundle string, generation uint64, prepare func(context.Context) (*permissionguide.DragRegistrationProof, error)) *permissionGuideDragRegistrationPreparation {
+	return startDragRegistrationPreparationWithMode(bundle, generation, false, prepare)
+}
+
+func startDragRegistrationPreparationWithMode(bundle string, generation uint64, explicit bool, prepare func(context.Context) (*permissionguide.DragRegistrationProof, error)) *permissionGuideDragRegistrationPreparation {
 	ctx, cancel := context.WithTimeout(context.Background(), permissionGuideRegistrationTimeout)
 	p := &permissionGuideDragRegistrationPreparation{
-		bundle: bundle, generation: generation, done: make(chan struct{}), cancel: cancel,
+		bundle: bundle, generation: generation, explicit: explicit, done: make(chan struct{}), cancel: cancel,
 	}
 	go func() {
 		defer cancel()
@@ -212,7 +218,7 @@ func (row *permissionGuideRegistration) prepare(bundle string, generation uint64
 	if row.preparation != nil {
 		row.preparation.discard()
 	}
-	row.preparation = startDragRegistrationPreparation(bundle, generation, probe)
+	row.preparation = startDragRegistrationPreparationWithMode(bundle, generation, request.retryNoProof, probe)
 	return row.preparation
 }
 
@@ -260,32 +266,47 @@ func (s *shell) openPermissionGuideSettingsExplicit(id permissionGuideID) {
 		}
 	}
 	waitCtx, stopWaiting := context.WithTimeout(ctx, permissionGuidePreOpenWait)
-	go func() {
-		ready := preparation.wait(waitCtx)
-		mygo.RunOnMain(func() {
-			defer stopWaiting()
-			if !current() {
-				return
-			}
-			if !ready || waitCtx.Err() != nil || !s.canPrepareDragRegistration(id) || preparation.bundle != s.snapshot.appBundlePath {
-				open()
-				return
-			}
-			proof := row.takeProof(preparation)
-			if proof == nil {
-				open()
-				return
-			}
-			row.repairing = true
-			go func() {
-				reset, _ := repairPermissionRegistration(ctx, id, proof)
-				mygo.RunOnMain(func() {
-					row.repairing, row.cleared = false, reset
+	var await func(p *permissionGuideDragRegistrationPreparation)
+	await = func(p *permissionGuideDragRegistrationPreparation) {
+		go func() {
+			ready := p.wait(waitCtx)
+			mygo.RunOnMain(func() {
+				if !current() {
+					stopWaiting()
+					return
+				}
+				if !ready || waitCtx.Err() != nil || !s.canPrepareDragRegistration(id) || p.bundle != s.snapshot.appBundlePath {
+					stopWaiting()
 					open()
-				})
-			}()
-		})
-	}()
+					return
+				}
+				proof := row.takeProof(p)
+				if proof == nil {
+					// If an explicit click joined an in-flight passive probe that finished
+					// with no_proof while pre-open budget remains, run one fresh probe.
+					if !p.explicit && p.err == nil && p == row.preparation {
+						if retry := s.prepareRegistration(id, registrationRequest{retryNoProof: true}); retry != nil && retry != p {
+							await(retry)
+							return
+						}
+					}
+					stopWaiting()
+					open()
+					return
+				}
+				stopWaiting()
+				row.repairing = true
+				go func() {
+					reset, _ := repairPermissionRegistration(ctx, id, proof)
+					mygo.RunOnMain(func() {
+						row.repairing, row.cleared = false, reset
+						open()
+					})
+				}()
+			})
+		}()
+	}
+	await(preparation)
 }
 
 // Gestures that start with Settings already open still check for a proven old
