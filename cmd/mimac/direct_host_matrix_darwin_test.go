@@ -629,6 +629,15 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if tc.name == "deep_ax_rich" && (depth <= 32 || diagnostic.AXDepth <= 32 || !diagnostic.Sent) {
 				t.Fatalf("deep editable path was not observed by final delivery: AXDepth=%d stats=%d/%d/%d/%d/%d", depth, batch, single, pidCalls, timeouts, hits)
 			}
+			if diagnostic.FinalTransport == "pid_paste" && !blocked && !preempt && !selectionGap && !tc.keep && fault == nil && tc.end != "composite" {
+				if single != 0 {
+					t.Fatalf("pid_paste %s used unbatched AX singleAttribute reads: depth=%d batch=%d single=%d", tc.name, depth, batch, single)
+				}
+				maxBatch := 4*max(depth, 1) + 14
+				if batch > maxBatch {
+					t.Fatalf("pid_paste %s exceeded batched AX IPC ceiling: depth=%d batch=%d max=%d", tc.name, depth, batch, maxBatch)
+				}
+			}
 			t.Logf("receipt=%s clipboard_disposition=%s original_record=%s mutations=%d", receipt, disposition, history.id, countMutations)
 			t.Logf("press=%d session=%d %s->%s samples=%d keys=%s pastes=%s exact=true history=%d source_unchanged=true final_reply_to_idle=%v", n+1, active.Token.ID(), tc.start, tc.end, samples, keys, pastes, n+1, elapsed)
 		}) {

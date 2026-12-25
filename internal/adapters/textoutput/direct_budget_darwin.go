@@ -1,5 +1,9 @@
 //go:build darwin
 
+// [INPUT] Direct-final 250ms deadline, hardware input counters and retry reserve flag.
+// [OUTPUT] Per-call AX timeout capping (with 25ms tail floor) and capture-check diagnostics.
+// [POS] Direct-final budget gate; never extends the 250ms total deadline.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -206,8 +210,16 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 			}
 			// Recompute the reserve for every node. A slow ancestor can
 			// otherwise consume the entire lease before the sole refetch.
+			// Keep a 25ms call floor (capped by remaining) once remaining
+			// drops below 50ms so a healthy 18-19ms IPC is not aborted into
+			// a dead refetch with <10ms left.
 			if api.directReserveRetry {
-				remaining /= 2
+				const minReserveTimeout = 25 * time.Millisecond
+				if half := remaining / 2; half < minReserveTimeout {
+					remaining = min(remaining, minReserveTimeout)
+				} else {
+					remaining = half
+				}
 				if remaining <= 0 {
 					return axBudgetExpired
 				}

@@ -808,6 +808,7 @@ func runNativeMatrix(t *testing.T, expectUnsupported bool) {
 				return command(t, action, kind)
 			}, matrixText)
 		})
+		runNativeDirectPasteBudgetRegression(t, int32(pid), command, matrixText)
 	}
 	command(t, "reset", kinds[0])
 }

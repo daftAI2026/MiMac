@@ -192,6 +192,27 @@ func TestDirectRetryReservesTimeAtSlowAncestor(t *testing.T) {
 	})
 }
 
+func TestDirectRetryReserveDoesNotStarveTailIPC(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var limits []float32
+		api := budgetDirectFinalAX(&nativeAPI{
+			setMessagingTimeout: func(_ uintptr, seconds float32) int32 { limits = append(limits, seconds); return 0 },
+			copyMultiple:        func(uintptr, uintptr, uint32, *uintptr) int32 { return axErrorSuccess },
+		}, 250*time.Millisecond)
+		state := snapshot{directFinal: true}
+		read := func() error { _ = api.copyMultiple(1, 2, 0, nil); return nil }
+		// At 40ms remaining, half (20ms) is below 25ms -> cap at 25ms.
+		time.Sleep(210 * time.Millisecond)
+		_ = firstDirectRead(api, &state, read)
+		// At 24ms remaining, keep full 24ms instead of halving to 12ms.
+		time.Sleep(16 * time.Millisecond)
+		_ = firstDirectRead(api, &state, read)
+		if !slices.Equal(limits, []float32{.025, .024}) {
+			t.Fatalf("tail reserve timeouts = %v, want [0.025 0.024]", limits)
+		}
+	})
+}
+
 func TestDirectCapabilityRetryRejectsDifferentElement(t *testing.T) {
 	m := newMarkedMockAX("")
 	field := m.newField(t, 0)

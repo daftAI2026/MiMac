@@ -501,3 +501,91 @@ func runDirectBudgetMatrix(t *testing.T, pid int32, command func(*testing.T, str
 		}
 	}
 }
+
+// Reproduces the real production PID-paste budget failures (slow 12-18ms AX IPCs
+// on a depth-2 container and long owner_wait before before_post) against a real
+// macOS WindowEditor, while locking deterministic cross-process IPC upper bounds.
+func runNativeDirectPasteBudgetRegression(t *testing.T, pid int32, command func(*testing.T, string, string) matrixResult, text string) {
+	cases := []struct {
+		name      string
+		ipcDelay  time.Duration
+		spikeCall int
+		spikeAdd  time.Duration
+		ownerWait time.Duration
+		lockIPC   bool
+	}{
+		{name: "ipc_budget_invariant", lockIPC: true},
+		{name: "slow_ipc_12ms_spike_18ms", ipcDelay: 12 * time.Millisecond, spikeCall: 6, spikeAdd: 6 * time.Millisecond},
+		{name: "owner_wait_140ms_2ms_ipc", ipcDelay: 2 * time.Millisecond, ownerWait: 140 * time.Millisecond},
+	}
+	for _, tc := range cases {
+		t.Run("direct_paste_budget/"+tc.name, func(t *testing.T) {
+			command(t, "reset", "window")
+			board, initial := seedMatrixPasteboard(t)
+			base, err := loadNativeAPI()
+			testutil.NoError(t, err)
+			api := *base
+			nativeRuntime.api = &api
+			defer func() { nativeRuntime.api = base }()
+
+			var batches, singles, ipcCalls int
+			delayIPC := func() {
+				ipcCalls++
+				if tc.ipcDelay > 0 {
+					d := tc.ipcDelay
+					if tc.spikeCall > 0 && ipcCalls == tc.spikeCall {
+						d += tc.spikeAdd
+					}
+					time.Sleep(d)
+				}
+			}
+			api.copyMultiple = func(e, a uintptr, opts uint32, out *uintptr) int32 {
+				batches++
+				delayIPC()
+				return base.copyMultiple(e, a, opts, out)
+			}
+			api.copyAttributeValue = func(e, a uintptr, out *uintptr) int32 {
+				singles++
+				delayIPC()
+				return base.copyAttributeValue(e, a, out)
+			}
+
+			d, err := CaptureDirectFinalDeliveryTarget()
+			if err != nil {
+				t.Fatalf("capture failed: err=%v diag=%+v batches=%d singles=%d", err, DeliveryDiagnostics(err), batches, singles)
+			}
+			defer d.Close()
+			if d.CapturedProcessID() != pid {
+				t.Fatalf("captured PID=%d want=%d", d.CapturedProcessID(), pid)
+			}
+			if tc.ownerWait > 0 {
+				time.Sleep(tc.ownerWait)
+			}
+			_, err = d.InsertFinal(text, false)
+			dg := DeliveryDiagnostics(err)
+			if err == nil {
+				dg = d.FinalDiagnostic()
+			}
+			after := command(t, "snapshot", "window")
+			assertMatrixClipboard(t, board, initial)
+			t.Logf("mode=%s batches=%d singles=%d capture_check_ax_calls=%d remaining_ms=%d status=%s err=%v",
+				tc.name, batches, singles, dg.CaptureCheckAXCalls, dg.RemainingMS, DictationDeliveryStatus(err), err)
+			if !dg.Sent || dg.FinalTransport != "pid_paste" || dg.FocusRefetches != 0 ||
+				(err != nil && !errors.Is(err, ErrSentUnverified)) ||
+				after.WindowEditor.Text != text || after.WindowEditor.Pastes != 1 || after.Other != "untouched" {
+				t.Fatalf("delivery failed: err=%v diag=%+v window=%+v batches=%d singles=%d", err, dg, after.WindowEditor, batches, singles)
+			}
+			if tc.lockIPC {
+				if singles != 0 {
+					t.Fatalf("expected 0 unbatched single-attribute AX IPCs on pid_paste, got singles=%d (batches=%d)", singles, batches)
+				}
+				if batches > 14 {
+					t.Fatalf("expected <= 14 batched AX IPCs across 4 pid_paste passes at depth 2, got batches=%d", batches)
+				}
+				if dg.CaptureCheckAXCalls > 16 {
+					t.Fatalf("expected capture_check_ax_calls <= 16 at depth 2, got %d", dg.CaptureCheckAXCalls)
+				}
+			}
+		})
+	}
+}
