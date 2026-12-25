@@ -89,11 +89,11 @@ type deliveryFocusRefetchCount interface {
 func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 	diagnostic := DeliveryDiagnostic{HasRejection: d.HasRejection, AXCode: d.AXCode, AXDepth: min(max(d.AXDepth, 0), 512)}
 	diagnostic.FirstAXCode, diagnostic.LastAXCode = d.FirstAXCode, d.LastAXCode
-	diagnostic.RemainingMS = min(max(d.RemainingMS, 0), 250)
+	diagnostic.RemainingMS = min(max(d.RemainingMS, 0), directFinalBudgetMS)
 	diagnostic.RefetchAdopted, diagnostic.Sent = d.RefetchAdopted, d.Sent
 	diagnostic.CaptureCheckAXCalls = min(max(d.CaptureCheckAXCalls, 0), 512)
-	diagnostic.CaptureCheckSlowestMS = min(max(d.CaptureCheckSlowestMS, 0), 250)
-	diagnostic.CaptureCheckStartRemainingMS = min(max(d.CaptureCheckStartRemainingMS, 0), 250)
+	diagnostic.CaptureCheckSlowestMS = min(max(d.CaptureCheckSlowestMS, 0), directFinalBudgetMS)
+	diagnostic.CaptureCheckStartRemainingMS = min(max(d.CaptureCheckStartRemainingMS, 0), directFinalBudgetMS)
 	switch d.Step {
 	case "anchor", "focus", "capability", "selection", "capture_check", "before_borrow", "borrow", "before_post", "prepare", "write", "readback":
 		diagnostic.Step = d.Step

@@ -77,7 +77,7 @@ func TestPasteEligibilityRequiresPositiveEditabilityAndUnsupportedSetter(t *test
 		{name: "direct final button remains blocked", role: "AXButton", editable: 1, selected: axErrorAttrUnsupported, directFinal: true, wantError: ErrNotEditable},
 		{name: "direct final checkbox remains blocked", role: "AXCheckBox", editable: 1, selected: axErrorAttrUnsupported, directFinal: true, wantError: ErrNotEditable},
 		{name: "direct final password role remains blocked", role: "AXSecureTextField", directFinal: true, wantError: ErrSecureInput},
-		{name: "direct final web area must be focused", role: "AXWebArea", unfocused: true, directFinal: true, wantError: ErrNotEditable},
+		{name: "direct final web area allows AXFocused false when focused element matches", role: "AXWebArea", unfocused: true, directFinal: true},
 		{name: "caller-owned web area remains blocked", role: "AXWebArea", selected: axErrorAttrUnsupported, value: axErrorAttrUnsupported, wantError: ErrNotEditable},
 		{name: "legacy owned AXUnknown policy remains unchanged", role: "AXUnknown", legacyOwned: true},
 		{name: "direct final known AXUnknown role uses guarded paste", role: "AXUnknown", directFinal: true},
@@ -738,7 +738,11 @@ func TestDirectPasteAdoptedRangeKeepsChangedRootHistory(t *testing.T) {
 	}
 	markDirectPasteOnly(&state, "control_changed")
 	markDirectPasteOnly(&state, "range_adopted")
-	if got := directPasteOnlyReason(state); got != "control_changed" || samePasteEditor(m.api, &state, &state, state.element) {
-		t.Fatalf("dangerous history was overwritten: reason=%q", got)
+	if got := directPasteOnlyReason(state); got != "control_changed" || !samePasteEditor(m.api, &state, &state, state.element) {
+		t.Fatalf("same live leaf after wrapper rebuild: reason=%q", got)
+	}
+	markDirectPasteOnly(&state, "root_required")
+	if samePasteEditor(m.api, &state, &state, state.element) {
+		t.Fatal("root_required paste-only state was accepted for gap retry")
 	}
 }

@@ -13,7 +13,7 @@ import (
 
 func TestAdoptedRangeRetryRequiresUnchangedEvidence(t *testing.T) {
 	for _, mode := range []string{"unchanged", "position", "length", "marker_drift", "marker_missing",
-		"key", "click", "revoked", "expired", "secure_input", "no_counter", "spent", "refetched", "replaced"} {
+		"key", "click", "revoked", "expired", "secure_input", "no_counter", "spent", "refetched", "replaced", "root_required"} {
 		t.Run(mode, func(t *testing.T) {
 			m := newMarkedMockAX("")
 			field := m.newField(t, 0)
@@ -28,6 +28,9 @@ func TestAdoptedRangeRetryRequiresUnchangedEvidence(t *testing.T) {
 			defer releaseCFReferences(m.api, state.selection, state.marker)
 			if mode == "replaced" {
 				markDirectPasteOnly(&state, "control_changed")
+			}
+			if mode == "root_required" {
+				markDirectPasteOnly(&state, "root_required")
 			}
 			markDirectPasteOnly(&state, "range_adopted")
 			var reads, markers int
@@ -85,12 +88,13 @@ func TestAdoptedRangeRetryRequiresUnchangedEvidence(t *testing.T) {
 			defer releaseCFReferences(m.api, fresh.selection)
 			wantReads, wantMarkers := 1, 0
 			switch mode {
-			case "unchanged", "marker_drift", "marker_missing":
+			case "unchanged", "replaced", "marker_drift", "marker_missing":
 				wantReads, wantMarkers = 2, 1
 			case "position", "length":
 				wantReads = 2
 			}
-			if (err == nil) != (mode == "unchanged") || reads != wantReads || markers != wantMarkers || fresh.selection == state.selection {
+			wantOK := mode == "unchanged" || mode == "replaced"
+			if (err == nil) != wantOK || reads != wantReads || markers != wantMarkers || fresh.selection == state.selection {
 				t.Fatalf("range reads=%d marker reads=%d result=%v", reads, markers, err)
 			}
 		})

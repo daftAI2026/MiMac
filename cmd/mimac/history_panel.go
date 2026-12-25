@@ -274,7 +274,9 @@ func (entry historyPanelEntry) status(canRetry bool) historyStatus {
 			status.tip = "原窗口的选区已改变。" + status.tip
 		}
 	case dictationhistory.DeliveryUnverified:
-		status.label, status.tip = "写入待确认", "已发送，请先核对原窗口，避免重复粘贴。"
+		// Cmd+V / text events on Chromium, Electron and terminals have no
+		// system-level readback ACK; keep sent_unverified in logs/outcomes
+		// without surfacing a persistent uncertainty badge on normal rows.
 	case dictationhistory.DeliveryRestoreFailed:
 		status.label, status.tip = "剪贴板未恢复", "听写后未能恢复剪贴板。请核对原窗口和剪贴板。"
 	case dictationhistory.DeliveryAvailable:

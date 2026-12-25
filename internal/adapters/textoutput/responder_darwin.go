@@ -188,6 +188,41 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	if err = checkResponderWindow(api, fresh.element, state.window); err != nil {
 		return err
 	}
+	// Lightweight before_post fast path: before_borrow already validated the
+	// full ancestor chain milliseconds earlier. When the exact same opaque
+	// leaf still holds focus with no frozen selection/marker, confirm its
+	// safety, window, non-readonly/disabled state, text and input budget in
+	// 2 IPCs instead of re-walking every intermediate ancestor.
+	if state.directFinalStep == "before_post" && state.selection == 0 && state.marker == 0 &&
+		!state.requireEmptyField && state.editableRoot == 0 && state.directFinalRoot == 0 &&
+		state.element != 0 && api.cfEqual(state.element, fresh.element) != 0 &&
+		api.directMetadataEnabled && api.copyMultiple != nil {
+		directCaptureCheckStep(api, "protection")
+		if err = api.secureState(fresh.element); err != nil {
+			return err
+		}
+		if err = checkPasteAncestor(api, fresh.element); err != nil {
+			return err
+		}
+		if err = validateContainerPaste(api, state, &fresh); err != nil {
+			return err
+		}
+		directCaptureCheckStep(api, "text")
+		if err = validateDirectFinalText(api, fresh, text, "revalidate"); err != nil {
+			return err
+		}
+		directCaptureCheckStep(api, "input")
+		if err = checkDirectFinalBudget(api); err != nil {
+			return err
+		}
+		keep = true
+		releaseCFReferences(api, state.element, state.editableRoot, state.directFinalRoot, state.selection)
+		*state = fresh
+		if state.directFinalLive != nil {
+			*state.directFinalLive = fresh
+		}
+		return nil
+	}
 	directCaptureCheckStep(api, "role")
 	role, err := api.requiredAttribute(fresh.element, "AXRole")
 	if err != nil {
@@ -321,7 +356,10 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 // A frozen selection may be reread only from the same verified range source.
 // A matching ancestor alone cannot prove that the focused control stayed the same.
 func samePasteEditor(api *nativeAPI, state, fresh *snapshot, element uintptr) bool {
-	allowedPasteOnly := uint8(pasteOnlyRangeAdopted | pasteOnlyLegacyGap)
+	// A renderer-destroyed wrapper (control_changed) already passed the
+	// old_control_live check; once the new live leaf is stable (sameLeaf),
+	// keep it eligible for selection confirmation and one-shot gap retry.
+	allowedPasteOnly := uint8(pasteOnlyRangeAdopted | pasteOnlyLegacyGap | pasteOnlyControlChanged)
 	if state.directPasteOnly && (state.directPasteOnlyReasons == 0 || state.directPasteOnlyReasons&^allowedPasteOnly != 0) {
 		return false
 	}
@@ -466,11 +504,9 @@ func pasteGapSkipReason(api *nativeAPI, state, fresh *snapshot, element uintptr)
 	if state.directInput != api.directInput {
 		return "input_changed"
 	}
-	allowedReasons := uint8(pasteOnlyRangeAdopted | pasteOnlyLegacyGap)
+	allowedReasons := uint8(pasteOnlyRangeAdopted | pasteOnlyLegacyGap | pasteOnlyControlChanged)
 	if state.directPasteOnly && (state.directPasteOnlyReasons == 0 || state.directPasteOnlyReasons&^allowedReasons != 0) {
 		switch {
-		case state.directPasteOnlyReasons&pasteOnlyControlChanged != 0:
-			return "control_changed"
 		case state.directPasteOnlyReasons&pasteOnlyRootRequired != 0:
 			return "root_required"
 		default:

@@ -141,12 +141,21 @@ func CaptureDirectFinalDeliveryTarget() (*DictationTarget, error) {
 	}}
 }
 
+const (
+	directFinalBudgetMS = 600
+	directFinalAXBudget = directFinalBudgetMS * time.Millisecond
+)
+
 func captureFinalDictationTarget(request captureRequest) (*DictationTarget, error) {
 	pid, err := frontmostProcessID()
 	if err != nil {
 		return nil, err
 	}
-	request.pid, request.axTimeout, request.finalDelivery = pid, 250*time.Millisecond, true
+	timeout := 250 * time.Millisecond
+	if request.directFinal {
+		timeout = directFinalAXBudget
+	}
+	request.pid, request.axTimeout, request.finalDelivery = pid, timeout, true
 	return captureFocusedDictationTargetWithRequest(defaultNative(), request)
 }
 

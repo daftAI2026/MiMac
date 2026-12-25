@@ -516,6 +516,7 @@ func runNativeDirectPasteBudgetRegression(t *testing.T, pid int32, command func(
 	}{
 		{name: "ipc_budget_invariant", lockIPC: true},
 		{name: "slow_ipc_12ms_spike_18ms", ipcDelay: 12 * time.Millisecond, spikeCall: 6, spikeAdd: 6 * time.Millisecond},
+		{name: "slow_ipc_37ms_electron", ipcDelay: 37 * time.Millisecond},
 		{name: "owner_wait_140ms_2ms_ipc", ipcDelay: 2 * time.Millisecond, ownerWait: 140 * time.Millisecond},
 	}
 	for _, tc := range cases {
@@ -579,8 +580,8 @@ func runNativeDirectPasteBudgetRegression(t *testing.T, pid int32, command func(
 				if singles != 0 {
 					t.Fatalf("expected 0 unbatched single-attribute AX IPCs on pid_paste, got singles=%d (batches=%d)", singles, batches)
 				}
-				if batches > 14 {
-					t.Fatalf("expected <= 14 batched AX IPCs across 4 pid_paste passes at depth 2, got batches=%d", batches)
+				if batches > 12 {
+					t.Fatalf("expected <= 12 batched AX IPCs across 4 pid_paste passes at depth 2, got batches=%d", batches)
 				}
 				if dg.CaptureCheckAXCalls > 16 {
 					t.Fatalf("expected capture_check_ax_calls <= 16 at depth 2, got %d", dg.CaptureCheckAXCalls)

@@ -704,10 +704,13 @@ func classifyDirectElement(api *nativeAPI, element uintptr, stage string, paste 
 		return "", roleClass, rejectDelivery(ErrNotEditable, stage, roleClass, "disabled")
 	}
 	focused, known, err := api.deliveryBooleanAttribute(element, "AXFocused")
-	if err != nil || (known && !focused) {
-		if err != nil {
-			return "", roleClass, rejectDelivery(err, stage, roleClass, deliveryAttributeReason(err))
-		}
+	if err != nil {
+		return "", roleClass, rejectDelivery(err, stage, roleClass, deliveryAttributeReason(err))
+	}
+	// Electron/Chromium opaque containers returned by AXFocusedUIElement
+	// commonly report AXFocused=false even while their frontmost window owns
+	// keyboard focus. Keep the strict check for concrete editor controls only.
+	if known && !focused && roleClass != "container" {
 		return "", roleClass, rejectDelivery(ErrNotEditable, stage, roleClass, "unfocused")
 	}
 	if roleClass == "editor" && !editable && stage == "capture" {

@@ -109,7 +109,7 @@ func startDirectRefetch(api *nativeAPI) {
 		if remaining < 0 {
 			remaining = 0
 		}
-		trace.startRemainingMS = min(remaining.Milliseconds(), int64(250))
+		trace.startRemainingMS = min(remaining.Milliseconds(), int64(directFinalBudgetMS))
 		trace.startRecorded = true
 		trace.reject = ""
 	}

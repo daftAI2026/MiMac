@@ -249,8 +249,8 @@ func TestDirectCaptureCheckS9DiagnosticIsFixedAndBounded(t *testing.T) {
 		CaptureCheckStartRemainingMS: 9999,
 	}).Sanitized()
 	if unsafe.CaptureCheckStep != "" || unsafe.CaptureCheckReject != "" ||
-		unsafe.CaptureCheckAXCalls != 0 || unsafe.CaptureCheckSlowestMS > 250 ||
-		unsafe.CaptureCheckStartRemainingMS > 250 {
+		unsafe.CaptureCheckAXCalls != 0 || unsafe.CaptureCheckSlowestMS > directFinalBudgetMS ||
+		unsafe.CaptureCheckStartRemainingMS > directFinalBudgetMS {
 		t.Fatalf("unsafe capture-check diagnostic survived sanitization: %+v", unsafe)
 	}
 }

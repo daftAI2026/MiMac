@@ -467,13 +467,13 @@ func TestHistoryOutcomeLabelsAndOriginalDelivery(t *testing.T) {
 			t.Error(got)
 		}
 	}
-	for delivery, want := range map[string]string{"": "", "blocked_before_send": "未自动粘贴", "sent_unverified": "写入待确认", "clipboard_restore_failed": "剪贴板未恢复", "available_to_copy": "仅供复制", "ime_unobserved": "请核对原窗口"} {
+	for delivery, want := range map[string]string{"": "", "blocked_before_send": "未自动粘贴", "sent_unverified": "", "clipboard_restore_failed": "剪贴板未恢复", "available_to_copy": "仅供复制", "ime_unobserved": "请核对原窗口"} {
 		r := dictationhistory.Record{Transcript: "正文", Outcome: dictationhistory.Outcome{Delivery: delivery}}
 		if got := historyRow(r).status(false); got.label != want || (got.highlightCopy != (delivery == "blocked_before_send")) {
 			t.Error(got)
 		}
 		r.TranscriptSource = dictationhistory.TranscriptSourceManual
-		if delivery != "" {
+		if want != "" {
 			got := historyRow(r).status(false)
 			label := "原句待核对"
 			if delivery == "blocked_before_send" || delivery == "available_to_copy" {
@@ -482,6 +482,8 @@ func TestHistoryOutcomeLabelsAndOriginalDelivery(t *testing.T) {
 			if got.label != label || !strings.Contains(got.tip, "未写入编辑器") {
 				t.Error(got)
 			}
+		} else if got := historyRow(r).status(false); got.label != "" {
+			t.Error(got)
 		}
 	}
 	if got := historyRow(dictationhistory.Record{}).status(false); got.label != "无可用内容" {
