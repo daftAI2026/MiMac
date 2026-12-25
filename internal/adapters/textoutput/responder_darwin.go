@@ -198,7 +198,7 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		state.element != 0 && api.cfEqual(state.element, fresh.element) != 0 &&
 		api.directMetadataEnabled && api.copyMultiple != nil {
 		directCaptureCheckStep(api, "protection")
-		if err = api.secureState(fresh.element); err != nil {
+		if _, err = api.nodeProtection(fresh.element); err != nil {
 			return err
 		}
 		if err = checkPasteAncestor(api, fresh.element); err != nil {

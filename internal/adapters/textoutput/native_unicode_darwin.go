@@ -1,5 +1,9 @@
 //go:build darwin
 
+// [INPUT] Verified target snapshot, UTF-16 payload and pre-send focus check.
+// [OUTPUT] Single-event Unicode delivery without pre-send AXValue stalls on direct-final paths.
+// [POS] Direct/legacy Unicode key-event transport.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -34,7 +38,10 @@ func insertUnicodeText(api *nativeAPI, state *snapshot, text string, check func(
 	}
 	var before relayDocument
 	var readable bool
-	if state.verifyAX {
+	// Direct-final delivery already validated the target and has no UI readback
+	// badge; reading full AXValue + re-walking deep ancestors inside the pre-send
+	// deadline can stall busy web/Electron editors into -25204 before sending.
+	if state.verifyAX && !state.directFinal {
 		before, readable = pasteReadback(api, *state)
 	}
 	if err := check(); err != nil {
@@ -51,7 +58,7 @@ func insertUnicodeText(api *nativeAPI, state *snapshot, text string, check func(
 	api.eventPostToPID(state.processID, events[0])
 	api.eventPostToPID(state.processID, events[1])
 	if state.verifyAX {
-		if readable && awaitTextReadback(api, *state, before, text) {
+		if !state.directFinal && readable && awaitTextReadback(api, *state, before, text) {
 			return nil
 		}
 		return errors.Join(ErrSentUnverified, ErrInsertionUnconfirmed)

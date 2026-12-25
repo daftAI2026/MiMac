@@ -470,3 +470,135 @@ func TestDirectLeafRangeAXValueAndAppRemoteFocusFallback(t *testing.T) {
 		t.Fatalf("remote redirect fallback mismatch: used=%v front=%v known=%v singleFocusCalls=%d", used, front, known, singleFocusCalls)
 	}
 }
+
+func TestDirectFinalUnicodeEventSkipsPreSendAXValueReadback(t *testing.T) {
+	native, err := loadNativeAPI()
+	testutil.NoError(t, err)
+	base := *native
+	api := budgetDirectFinalAX(&base, directFinalAXBudget)
+	api.preflightPostEvent = func() bool { return true }
+	var posted int
+	api.eventPostToPID = func(int32, uintptr) { posted++ }
+	api.copyAttributeValue = func(_, attr uintptr, _ *uintptr) int32 {
+		if base.stringEquals(attr, "AXValue") {
+			t.Fatal("direct-final unicode_event must not read AXValue before sending")
+		}
+		return axErrorAttrUnsupported
+	}
+	state := snapshot{
+		processID: 42, verifyAX: true, directFinal: true, unicodeText: true,
+		directFinalStep: "prepare", directFinalRoute: "unicode_event",
+	}
+	checked := 0
+	err = insertUnicodeText(api, &state, "测试不读正文", func() error {
+		checked++
+		return nil
+	})
+	if !errors.Is(err, ErrSentUnverified) || checked != 1 || posted != 2 {
+		t.Fatalf("insertUnicodeText: err=%v checked=%d posted=%d", err, checked, posted)
+	}
+}
+
+func TestDirectFinalUnicodePrepareFastPathAvoidsDeepAncestorWalk(t *testing.T) {
+	native, err := loadNativeAPI()
+	testutil.NoError(t, err)
+	base := *native
+	str := func(s string) uintptr {
+		v, err := base.makeString(s)
+		testutil.NoError(t, err)
+		t.Cleanup(func() { base.cfRelease(v) })
+		return v
+	}
+	// Verify confirmSnapshotWithTimeout directly against a deep tree without walking parents.
+	appPtr := str("deep-app")
+	winPtr := str("deep-window")
+	leafPtr := str("deep-leaf")
+	parentPtr := str("deep-parent-must-not-be-walked")
+	roleArea := str("AXTextArea")
+	wantRange := nativeRange{location: 2, length: 4}
+	rangeVal := base.axValueCreate(axValueCFRange, unsafe.Pointer(&wantRange))
+	defer base.cfRelease(rangeVal)
+	markerVal := str("marker-same")
+	unsupportedCode := axErrorAttrUnsupported
+	unsupported := base.axValueCreate(5, unsafe.Pointer(&unsupportedCode))
+	defer base.cfRelease(unsupported)
+
+	frontPID, err := frontmostProcessID()
+	if err != nil || frontPID <= 0 {
+		t.Skip("no frontmost process")
+	}
+	startTime := runningApplicationStart(frontPID)
+	if startTime == 0 {
+		t.Skip("no process start time")
+	}
+
+	var batches, singles int
+	base.isProcessTrusted = func() uint8 { return 1 }
+	base.isSecureEventInputOn = func() uint8 { return 0 }
+	base.createApplication = func(int32) uintptr { return base.cfRetain(appPtr) }
+	base.getPID = func(_ uintptr, out *int32) int32 { *out = frontPID; return axErrorSuccess }
+	base.setMessagingTimeout = func(uintptr, float32) int32 { return axErrorSuccess }
+	base.axElementGetTypeID = func() uintptr { return base.cfStringGetTypeID() }
+	base.copyAttributeValue = func(uintptr, uintptr, *uintptr) int32 {
+		singles++
+		return axErrorAttrUnsupported
+	}
+	base.copyMultiple = func(element, names uintptr, _ uint32, values *uintptr) int32 {
+		batches++
+		if base.cfEqual(element, parentPtr) != 0 {
+			t.Fatal("prepare fast path must not walk deep intermediate ancestors")
+		}
+		count := base.cfArrayGetCount(names)
+		out := base.cfArrayCreateMutable(0, count, base.arrayCallbacks)
+		for i := int64(0); i < count; i++ {
+			name := base.cfArrayGetValueAtIndex(names, i)
+			v := unsupported
+			switch {
+			case base.cfEqual(element, appPtr) != 0:
+				switch {
+				case base.stringEquals(name, "AXFocusedWindow"):
+					v = winPtr
+				case base.stringEquals(name, "AXFrontmost"):
+					v = base.cfBooleanTrue
+				case base.stringEquals(name, "AXFocusedUIElement"):
+					v = leafPtr
+				case base.stringEquals(name, "AXContainsProtectedContent"):
+					v = base.cfBooleanFalse
+				}
+			case base.cfEqual(element, leafPtr) != 0:
+				switch {
+				case base.stringEquals(name, "AXRole"):
+					v = roleArea
+				case base.stringEquals(name, "AXParent"):
+					v = parentPtr
+				case base.stringEquals(name, "AXWindow"):
+					v = winPtr
+				case base.stringEquals(name, "AXIsEditable"), base.stringEquals(name, "AXEnabled"), base.stringEquals(name, "AXFocused"):
+					v = base.cfBooleanTrue
+				case base.stringEquals(name, "AXReadOnly"), base.stringEquals(name, "AXContainsProtectedContent"):
+					v = base.cfBooleanFalse
+				case base.stringEquals(name, "AXSelectedTextRange"):
+					v = rangeVal
+				case base.stringEquals(name, "AXSelectedTextMarkerRange"):
+					v = markerVal
+				}
+			}
+			base.cfArrayAppendValue(out, v)
+		}
+		*values = out
+		return axErrorSuccess
+	}
+
+	api := budgetDirectFinalAX(&base, directFinalAXBudget)
+	snap := snapshot{
+		processID: frontPID, processStart: startTime, window: winPtr, element: leafPtr,
+		selection: rangeVal, marker: markerVal, capturedAt: time.Now(),
+		verifyAX: true, directFinal: true, unicodeText: true,
+		directFinalStep: "prepare", directFinalRoute: "unicode_event",
+		directFinalRole: "editor", axTimeout: directFinalAXBudget,
+	}
+	testutil.NoError(t, confirmSnapshotWithTimeout(api, snap, directFinalAXBudget))
+	if batches != 2 || singles != 0 {
+		t.Fatalf("expected exactly 2 batches and 0 singles on prepare fast path, got batches=%d singles=%d", batches, singles)
+	}
+}

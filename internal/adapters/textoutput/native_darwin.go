@@ -1935,6 +1935,131 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 	if expected.verifyAX && time.Since(expected.capturedAt) > finalTargetLifetime {
 		return ErrTargetChanged
 	}
+	// Lightweight prepare fast path for direct-final unicode_event: capture_check
+	// already walked the full ancestor chain milliseconds earlier. Confirm app
+	// frontmost/window/protection, exact focused leaf equality, leaf safety,
+	// selection/marker and hardware input budget in 2 IPCs instead of re-walking
+	// 30+ intermediate DOM ancestors before sending.
+	if expected.directFinal && expected.unicodeText && expected.directFinalStep == "prepare" &&
+		expected.window != 0 && expected.element != 0 && expected.editableRoot == 0 &&
+		api.directMetadataEnabled && api.copyMultiple != nil {
+		directCaptureCheckStep(api, "permission")
+		if api.isProcessTrusted() == 0 {
+			return ErrPermissionDenied
+		}
+		directCaptureCheckStep(api, "secure_input")
+		if secureEventInputEnabled(api) {
+			return rejectDelivery(ErrSecureInput, "", "", "secure_event")
+		}
+		directCaptureCheckStep(api, "foreground")
+		frontPID, err := frontmostProcessID()
+		if err != nil {
+			return err
+		}
+		if frontPID != expected.processID {
+			return ErrTargetChanged
+		}
+		directCaptureCheckStep(api, "focus")
+		defer api.observeDirectMetadata()()
+		appRoot := api.createApplication(expected.processID)
+		if appRoot == 0 {
+			return ErrPermissionDenied
+		}
+		if err = setElementAXTimeout(api, appRoot, timeout); err != nil {
+			api.cfRelease(appRoot)
+			return err
+		}
+		winVal, frontmost, frontKnown, focVal, usedBatch, batchErr := api.readDirectAppBatch(appRoot, true)
+		var appSecErr error
+		if usedBatch && batchErr == nil {
+			appSecErr = api.secureState(appRoot)
+		}
+		api.cfRelease(appRoot)
+		if usedBatch {
+			if batchErr != nil {
+				releaseCFReferences(api, winVal, focVal)
+				return batchErr
+			}
+			if appSecErr != nil {
+				releaseCFReferences(api, winVal, focVal)
+				return appSecErr
+			}
+			sameWin := api.cfEqual(winVal, expected.window) != 0
+			api.cfRelease(winVal)
+			if !frontKnown || !frontmost {
+				api.cfRelease(focVal)
+				return ErrTargetChanged
+			}
+			if !sameWin {
+				api.cfRelease(focVal)
+				return ErrFocusedWindowChanged
+			}
+			defer api.cfRelease(focVal)
+			var elementPID int32
+			if code := api.getPID(focVal, &elementPID); code != axErrorSuccess || elementPID != expected.processID {
+				if code != axErrorSuccess {
+					return nativeAXError("get focused element PID", code)
+				}
+				return ErrTargetChanged
+			}
+			if api.cfEqual(focVal, expected.element) == 0 {
+				if directFinalSameEditorRoot(api, expected, focVal) {
+					return errDirectFinalRebindRequired
+				}
+				return ErrFocusedElementChanged
+			}
+			directCaptureCheckStep(api, "window")
+			if err = api.prefetchDirectLeaf(focVal, expected.marker != 0); err != nil {
+				return err
+			}
+			if err = checkResponderWindow(api, focVal, expected.window); err != nil {
+				return err
+			}
+			directCaptureCheckStep(api, "protection")
+			if _, err = api.nodeProtection(focVal); err != nil {
+				return err
+			}
+			if err = checkPasteAncestor(api, focVal); err != nil {
+				return err
+			}
+			allowMissingSelection := expected.pasteText || expected.focusOnly ||
+				expected.directFinal && expected.marker != 0 && !expected.unicodeText
+			directCaptureCheckStep(api, "selection")
+			selection, err := selectedRangeIfAvailable(api, focVal, allowMissingSelection)
+			if err != nil {
+				return err
+			}
+			sameSelection := expected.selection == selection
+			if selection != 0 {
+				sameSelection = expected.selection != 0 && api.cfEqual(selection, expected.selection) != 0
+				api.cfRelease(selection)
+			}
+			if !sameSelection {
+				return ErrSelectionChanged
+			}
+			if expected.marker != 0 {
+				directCaptureCheckStep(api, "marker")
+				marker, err := api.requiredAttribute(focVal, "AXSelectedTextMarkerRange")
+				if err != nil {
+					return err
+				}
+				sameMarker := api.cfEqual(marker, expected.marker) != 0
+				api.cfRelease(marker)
+				if !sameMarker {
+					directCaptureCheckReject(api, "marker_changed")
+					return ErrSelectionChanged
+				}
+			}
+			if expected.requireEmptyField {
+				directCaptureCheckStep(api, "empty_field")
+				empty, known := api.fieldIsEmpty(focVal)
+				if !known || !empty {
+					return ErrTargetChanged
+				}
+			}
+			return checkDirectFinalBudget(api)
+		}
+	}
 	directCaptureCheckStep(api, "focus")
 	element, err := focusedSnapshotElement(api, expected, timeout)
 	if err != nil {
