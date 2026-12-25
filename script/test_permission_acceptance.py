@@ -3,6 +3,7 @@
 # [INPUT] Synthetic and saved AX snapshots for ordinary and first-use flows.
 # [OUTPUT] Checks for status-only rows, shared management routing, and guide state.
 # [POS] Unit tests for permission_acceptance.py; no live UI is driven.
+# [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 
 import json
 from datetime import datetime, timezone
@@ -20,10 +21,17 @@ from permission_acceptance import (
     BLUETOOTH_ROW_TITLES,
     GENERAL_PERMISSION_MANAGE,
     INPUT_ROW_TITLE,
+    MICROPHONE_ROW_TITLE,
+    ONBOARDING_KEYBOARD_CHECKBOX,
+    ONBOARDING_REMOTE_CHECKBOX,
+    checkbox_state,
     existing_input_target,
     first_use_input_target,
     first_use_existing_input_target,
     first_use_progress_summary,
+    first_use_bluetooth_ready,
+    first_use_microphone_ready,
+    microphone_completed_first_use_counts,
     existing_input_segment_granted,
     ordinary_existing_input_target,
     ordinary_general_nodes,
@@ -147,7 +155,8 @@ def ordinary_permission_nodes(*, input_pending=False, control_pending=False,
 
 
 def first_use_permission_nodes(*, input_pending=False, control_pending=True, bluetooth=False,
-                               bluetooth_pending=False, bluetooth_denied=False, summary=None):
+                               bluetooth_pending=False, bluetooth_denied=False,
+                               microphone=False, microphone_pending=False, summary=None):
     name = "MiMac Dev"
     rows = [
         (INPUT_ROW_TITLE, 120, "pending" if input_pending else "granted"),
@@ -156,9 +165,11 @@ def first_use_permission_nodes(*, input_pending=False, control_pending=True, blu
     if bluetooth:
         rows.append((BLUETOOTH_ROW_TITLES[0], 240, "denied" if bluetooth_denied else
                      "pending" if bluetooth_pending else "granted"))
+    if microphone:
+        rows.append((MICROPHONE_ROW_TITLE, 300, "pending" if microphone_pending else "granted"))
     granted_count = sum(state == "granted" for _, _, state in rows)
     total = len(rows)
-    summary = summary or ("尚未授权" if granted_count == 0 else f"已授权 {granted_count}/{total}")
+    summary = summary or (f"待授权 {total} 项" if granted_count == 0 else f"已授权 {granted_count}/{total}")
     nodes = [
         node("AXWindow", name + " 首次设置", bounds=ax_bounds(0, 0, 480, 340)),
         node("AXWindow", name + " 系统权限", bounds=ax_bounds(500, 0, 500, 340)),
@@ -3035,6 +3046,228 @@ class BluetoothPermissionAcceptanceTests(unittest.TestCase):
         readback = next(values for stage, values in instance.records if stage == "bluetooth_permission_readback")
         self.assertEqual(readback["authorization_actor"], "user")
         self.assertEqual(readback["action"], "manual_allow_observed")
+
+
+class FirstUseFiveScreenAcceptanceTests(unittest.TestCase):
+    def setUp(self):
+        self.name = "MiMac Dev"
+
+    def test_pending_count_summary_and_keyboard_or_dual_rows(self):
+        keyboard_cold = first_use_permission_nodes(
+            input_pending=True, control_pending=True, microphone=True, microphone_pending=True,
+        )
+        self.assertEqual(first_use_progress_summary(keyboard_cold), (0, 3, "待授权 3 项"))
+        self.assertEqual(
+            first_use_permission_counts(keyboard_cold, self.name),
+            {"row_count": 3, "granted_row_count": 0,
+             "rows": {"device_control": "pending", "input": "pending", "microphone": "pending"}},
+        )
+        self.assertEqual(first_use_input_target(keyboard_cold, self.name, allow_bluetooth_pending=True), INPUT_ROW_TITLE)
+        self.assertIsNone(first_use_input_target(keyboard_cold, self.name, allow_bluetooth_pending=False))
+
+        dual_cold = first_use_permission_nodes(
+            input_pending=True, control_pending=True,
+            bluetooth=True, bluetooth_pending=True,
+            microphone=True, microphone_pending=True,
+        )
+        self.assertEqual(first_use_progress_summary(dual_cold), (0, 4, "待授权 4 项"))
+        self.assertEqual(first_use_permission_counts(dual_cold, self.name)["row_count"], 4)
+        self.assertEqual(first_use_input_target(dual_cold, self.name, allow_bluetooth_pending=True), INPUT_ROW_TITLE)
+
+        # Legacy zero-grant badge remains readable when total is known.
+        legacy_cold = first_use_permission_nodes(
+            input_pending=True, control_pending=True, bluetooth=True, bluetooth_pending=True, summary="尚未授权",
+        )
+        self.assertEqual(first_use_progress_summary(legacy_cold, 3), (0, 3, "尚未授权"))
+        self.assertEqual(first_use_permission_counts(legacy_cold, self.name)["row_count"], 3)
+
+    def test_first_use_keyboard_microphone_completion_collapses_card(self):
+        pending_mic = first_use_permission_nodes(
+            control_pending=False, microphone=True, microphone_pending=True,
+        )
+        completed_page = [
+            node("AXWindow", self.name + " 首次设置", bounds=ax_bounds(0, 0, 480, 340)),
+            node("AXStaticText", value="全部已授权", bounds=ax_bounds(100, 70, 140, 20)),
+            node("AXButton", "继续", bounds=ax_bounds(100, 120)),
+        ]
+        counts = first_use_permission_counts(pending_mic, self.name)
+        self.assertTrue(first_use_microphone_ready(counts))
+        self.assertEqual(
+            microphone_completed_first_use_counts(counts, completed_page, self.name),
+            {"row_count": 3, "granted_row_count": 3,
+             "rows": {"device_control": "granted", "input": "granted", "microphone": "granted"}},
+        )
+
+        runner = object.__new__(Acceptance)
+        runner.name, runner.auth_timeout = self.name, 1
+        runner.bundle, runner.identifier = Path("/tmp/MiMac Dev.app"), "dev.mimac.app.dev"
+        runner.driver = "permission-driver"
+        runner.probe = lambda: {"app": 101}
+        runner.bluetooth_allow_actor = "user"
+        records, presses = [], []
+        runner.record = lambda stage, values: records.append((stage, values))
+        runner.press_permission_row = lambda pid, title: presses.append((pid, title))
+        runner.view = lambda _pid: completed_page if presses else pending_mic
+        final = runner.ensure_first_use_microphone(101)
+        self.assertEqual(presses, [(101, MICROPHONE_ROW_TITLE)])
+        self.assertEqual(final["granted_row_count"], 3)
+        self.assertEqual([stage for stage, _ in records], [
+            "microphone_permission_request", "microphone_permission_readback",
+        ])
+        self.assertEqual(records[-1][1]["source"], "completed_first_use_page_summary")
+
+    def test_first_use_dual_devices_chain_bluetooth_then_microphone(self):
+        after_list = first_use_permission_nodes(
+            control_pending=False, bluetooth=True, bluetooth_pending=True,
+            microphone=True, microphone_pending=True,
+        )
+        after_bt = first_use_permission_nodes(
+            control_pending=False, bluetooth=True, bluetooth_pending=False,
+            microphone=True, microphone_pending=True,
+        )
+        completed_page = [
+            node("AXWindow", self.name + " 首次设置", bounds=ax_bounds(0, 0, 480, 340)),
+            node("AXStaticText", value="全部已授权", bounds=ax_bounds(100, 70, 140, 20)),
+            node("AXButton", "继续", bounds=ax_bounds(100, 120)),
+        ]
+        bt_target = bluetooth_permission_target(after_list, self.name, "full-first-use")
+        self.assertTrue(first_use_bluetooth_ready(bt_target))
+        self.assertFalse(first_use_microphone_ready(first_use_permission_counts(after_list, self.name)))
+        self.assertTrue(first_use_microphone_ready(first_use_permission_counts(after_bt, self.name)))
+
+        with TemporaryDirectory() as tmp:
+            config = Path(tmp)
+            progress = config / "onboarding.json"
+            progress.write_text(json.dumps({"version": 1, "started": True, "completed": False, "step": 2}))
+            phase = {"step": "after_list"}
+            runner = object.__new__(Acceptance)
+            runner.name = self.name
+            runner.config = config
+            runner.fixed_dev = False
+            runner.records = []
+            runner.record = lambda stage, values: runner.records.append((stage, values))
+            runner.check_identity = lambda: None
+            runner.close = lambda pid: runner.records.append(("closed", {"app": pid}))
+            runner.probe = lambda: {"app": 101, "settings": 0, "front": 101, "page": "", "restart": False}
+
+            def view(_pid):
+                if phase["step"] == "after_list":
+                    return after_list
+                if phase["step"] == "after_bt":
+                    return after_bt
+                if phase["step"] == "complete_permissions":
+                    return completed_page
+                if phase["step"] == "completion":
+                    return [
+                        node("AXWindow", self.name + " 首次设置", bounds=ax_bounds(0, 0, 480, 340)),
+                        node("AXButton", "开始使用 " + self.name, bounds=ax_bounds(100, 120)),
+                    ]
+                return [node("AXWindow", self.name, bounds=ax_bounds(0, 0, 900, 660))]
+
+            runner.view = view
+            runner.view_if_windows_available = view
+
+            def do_bt(_pid, *, scope):
+                self.assertEqual(scope, "full-first-use")
+                phase["step"] = "after_bt"
+                return {"state": "granted", "counts": first_use_permission_counts(after_bt, self.name)}
+
+            def do_mic(_pid):
+                phase["step"] = "complete_permissions"
+                return microphone_completed_first_use_counts(
+                    first_use_permission_counts(after_bt, self.name), completed_page, self.name,
+                )
+
+            def do_press(_pid, label, *, role="AXButton"):
+                runner.records.append(("pressed", {"label": label, "role": role}))
+                if label == "继续":
+                    phase["step"] = "completion"
+                elif label == "开始使用 " + self.name:
+                    progress.write_text(json.dumps({"version": 1, "started": True, "completed": True, "step": 3}))
+                    phase["step"] = "done"
+
+            runner.ensure_bluetooth_permission = do_bt
+            runner.ensure_first_use_microphone = do_mic
+            runner.press = do_press
+            runner.wait_auth_or = lambda _stage, ready: ready(runner.probe())
+            with patch("permission_acceptance.pid_exists", return_value=False):
+                runner.finish(100, 101, 0)
+            stages = [stage for stage, _ in runner.records]
+            self.assertEqual(stages[:4], [
+                "list_permissions_ready_for_bluetooth",
+                "list_permissions_ready_for_microphone",
+                "both_granted",
+                "pressed",
+            ])
+            self.assertIn("PASSED", stages)
+
+    def test_configure_onboarding_devices_enables_new_before_disabling_old(self):
+        state = {"kb": True, "remote": False}
+
+        def nodes():
+            return [
+                node("AXWindow", self.name + " 首次设置", bounds=ax_bounds(0, 0, 900, 660)),
+                node("AXCheckBox", ONBOARDING_KEYBOARD_CHECKBOX, value=1 if state["kb"] else 0),
+                node("AXCheckBox", ONBOARDING_REMOTE_CHECKBOX, value=1 if state["remote"] else 0),
+                node("AXButton", "继续"),
+            ]
+
+        self.assertIs(checkbox_state(nodes(), ONBOARDING_KEYBOARD_CHECKBOX), True)
+        self.assertIs(checkbox_state(nodes(), ONBOARDING_REMOTE_CHECKBOX), False)
+
+        runner = object.__new__(Acceptance)
+        runner.onboarding_devices = "remote"
+        runner.view = lambda _pid: nodes()
+        pressed, records = [], []
+        runner.record = lambda stage, values: records.append((stage, values))
+
+        def press(_pid, label, *, role="AXButton"):
+            self.assertEqual(role, "AXCheckBox")
+            pressed.append(label)
+            if label == ONBOARDING_KEYBOARD_CHECKBOX:
+                state["kb"] = not state["kb"]
+            elif label == ONBOARDING_REMOTE_CHECKBOX:
+                state["remote"] = not state["remote"]
+            self.assertTrue(state["kb"] or state["remote"], "draft must never become empty during switch")
+
+        runner.press = press
+        runner.configure_onboarding_devices(101)
+        self.assertEqual(pressed, [ONBOARDING_REMOTE_CHECKBOX, ONBOARDING_KEYBOARD_CHECKBOX])
+        self.assertEqual(records[-1], ("onboarding_devices_selected", {
+            "app": 101, "requested": "remote", "keyboard": False, "remote": True,
+        }))
+
+        # Switching from remote -> dual enables keyboard without unchecking remote.
+        pressed.clear()
+        runner.onboarding_devices = "dual"
+        runner.configure_onboarding_devices(101)
+        self.assertEqual(pressed, [ONBOARDING_KEYBOARD_CHECKBOX])
+        self.assertEqual(records[-1][1], {
+            "app": 101, "requested": "dual", "keyboard": True, "remote": True,
+        })
+
+    def test_finish_args_accepts_dual_device_bluetooth_and_microphone_stages(self):
+        identity = {"bundle": "/tmp/MiMac Dev.app", "bundle_id": "dev.mimac.app.dev", "sha256": "a" * 64}
+        entries = [
+            {"stage": "identity", **identity},
+            {"stage": "system_restart", "app": 100, "settings": 200},
+            {"stage": "resumed", "app": 101, "settings": 200, "front": 200, "settings_above_setup": True},
+            {"stage": "native_drop", "performed": "drag-control", "app": 101, "settings": 200},
+            {"stage": "list_permissions_ready_for_bluetooth", "app": 101, "scope": "full-first-use",
+             "permission_rows": {"rows": {"input": "granted", "device_control": "granted",
+                                          "bluetooth": "pending", "microphone": "pending"}}},
+            {"stage": "app_button", "app": 101, "panel_title": self.name + " 系统权限",
+             "row_title": BLUETOOTH_ROW_TITLES[0], "action": "授权…", "scope": "permissions_panel_and_row"},
+            {"stage": "list_permissions_ready_for_microphone", "app": 101, "scope": "full-first-use",
+             "permission_rows": {"rows": {"input": "granted", "device_control": "granted",
+                                          "bluetooth": "granted", "microphone": "pending"}}},
+            {"stage": "app_button", "app": 101, "panel_title": self.name + " 系统权限",
+             "row_title": MICROPHONE_ROW_TITLE, "action": "授权…", "scope": "permissions_panel_and_row"},
+            {"stage": "microphone_permission_request", "app": 101, "scope": "full-first-use"},
+            {"stage": "microphone_permission_readback", "app": 101, "scope": "full-first-use", "status": "granted"},
+            {"stage": "both_granted", "app": 101, "settings": 0, "front": 101},
+        ]
+        self.assertEqual(finish_args(entries, identity, app_name=self.name), (100, 101, 200))
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
 
 - `build_dev.py`, `build_and_run.sh` and `package_preview.sh` build Go with `CGO_ENABLED=0`. `build_native_settings.sh` builds `libMiMacSysMic.dylib` for both supported architectures; `verify_app_bundle.py` requires and hashes it. The background verification run opens no microphone and starts no device monitor.
 - `dev_launch_registration.py` validates the primary commit’s application identity through Git when launched from a linked checkout. It checks the selected cache bundle and Dev registrations before launch.
-- [Permission acceptance](permission_acceptance.py) defaults to verified Bluetooth and microphone Allow actions. Full General acceptance requires both grant and cleanup receipts. [Runner tests](test_permission_acceptance.py) and [frozen receipt tests](test_verify_app_bundle.py) cover these boundaries.
+- [Permission acceptance](permission_acceptance.py) drives the five-screen first-use flow (`--onboarding-devices keyboard|remote|dual`, `待授权 N 项` / `已授权 M/N` / `全部已授权`), defaults to verified Bluetooth and microphone Allow actions across first-use and General scopes, and requires both grant and cleanup receipts in full General acceptance. [Runner tests](test_permission_acceptance.py) and [frozen receipt tests](test_verify_app_bundle.py) cover these boundaries.
 - [Hardware acceptance](README_acceptance.md) and [release builds](README_permissions.md) remain separate.
 
 - [组包校验](verify_app_bundle.py)先检查所有扁平资源的文件名唯一性，再单独核对 [隐私说明](../PRIVACY.md) 的来源和摘要。许可索引只覆盖其余声明资源。[隐私资源测试](test_verify_privacy.py)覆盖缺失、改写、错误来源及重名。

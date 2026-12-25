@@ -4,6 +4,7 @@
 # [INPUT] A frozen verification bundle, accessibility snapshots, and guide traces.
 # [OUTPUT] Scoped permission acceptance evidence without changing unrelated apps.
 # [POS] Permission-flow runner; System Settings owns authorization and restart behavior.
+# [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 
 import argparse
 from contextlib import contextmanager
@@ -62,6 +63,9 @@ LEGACY_GENERAL_PERMISSION_ACTIONS = (
     "管理输入监控", "管理设备控制和数据访问", "管理辅助功能", "管理蓝牙", "管理Bluetooth",
 )
 PERMISSION_ACTION_LABEL = "授权…"
+ONBOARDING_DEVICE_CHOICES = ("keyboard", "remote", "dual")
+ONBOARDING_KEYBOARD_CHECKBOX = "选择键盘"
+ONBOARDING_REMOTE_CHECKBOX = "选择小米蓝牙遥控器 2 Pro"
 DRAG_GEOMETRY_TIMEOUT = 12
 FOCUS_READBACK_TIMEOUT = 2
 FOCUS_READBACK_INTERVAL = 0.12
@@ -334,6 +338,17 @@ class Acceptance:
         self.cold_settings_reattach = getattr(args, "cold_settings_reattach", False)
         self.bluetooth_deny = getattr(args, "bluetooth_deny", False)
         self.capture_device_control_frames = getattr(args, "capture_device_control_frames", False)
+        self.onboarding_devices = getattr(args, "onboarding_devices", None)
+        if self.onboarding_devices is not None and self.onboarding_devices not in ONBOARDING_DEVICE_CHOICES:
+            raise RuntimeError("--onboarding-devices must be keyboard, remote, or dual")
+        if self.onboarding_devices is not None and (
+            self.existing_input or self.general_permissions or self.drag_regressions_only or
+            self.cancel_reentry or self.focus_check or self.bluetooth_only or
+            self.cold_settings_reattach or self.resume_input_drop or args.finish
+        ):
+            raise RuntimeError("--onboarding-devices is only valid on the full first-use route")
+        if self.bluetooth_deny and self.onboarding_devices == "keyboard":
+            raise RuntimeError("--bluetooth-deny requires remote or dual onboarding devices")
         self.bluetooth_allow_actor = bluetooth_allow_actor_for_args(args)
         if getattr(args, "bluetooth_allow_actor", None) and (
             self.existing_input or self.two_list_permissions_only or self.cancel_reentry or
@@ -469,6 +484,8 @@ class Acceptance:
                 "bluetooth_denial_requested": bool(self.bluetooth_deny),
                 "device_control_frame_capture_requested": bool(self.capture_device_control_frames),
             }
+            if self.onboarding_devices is not None:
+                identity_event["onboarding_devices_requested"] = self.onboarding_devices
             self.record("identity", identity_event)
 
     @contextmanager
@@ -1228,25 +1245,7 @@ class Acceptance:
             "permission_card_window_count": 0, "permission_card_visible": False,
         })
 
-    def ensure_general_microphone(self, pid, rows):
-        def readback():
-            if self.probe().get("app") != pid:
-                raise RuntimeError("Dev process changed during microphone authorization")
-            counts = ordinary_permission_counts(self.view(pid), self.name)
-            if counts is None:
-                return None
-            current = counts["rows"]
-            if set(current) != set(rows) or any(
-                value != "granted" for key, value in current.items() if key != "microphone"
-            ):
-                raise RuntimeError("permission scope or previous grants changed during microphone authorization")
-            if current["microphone"] not in ("pending", "granted"):
-                raise RuntimeError("microphone denied or inconsistent across the two surfaces")
-            return counts
-
-        before = wait_for(readback, "same Dev microphone row on both surfaces", interval=PROMPT_POLL_SECONDS)
-        if before["rows"]["microphone"] == "granted":
-            return before
+    def _authorize_microphone_prompt(self, pid, *, before, scope=None):
         actor = getattr(self, "bluetooth_allow_actor", DEFAULT_BLUETOOTH_ALLOW_ACTOR)
 
         def inspect_request(operation):
@@ -1271,9 +1270,12 @@ class Acceptance:
         request = inspect_request("inspect-microphone-request") if actor == "runner" else None
         if request is None:
             self.press_permission_row(pid, MICROPHONE_ROW_TITLE)
-        self.record("microphone_permission_request", {
+        request_event = {
             "app": pid, "permission_rows": before, "authorization_actor_requested": actor,
-        })
+        }
+        if scope is not None:
+            request_event["scope"] = scope
+        self.record("microphone_permission_request", request_event)
         if actor == "runner":
             request = request or wait_for(lambda: inspect_request("inspect-microphone-request"),
                                           "exact microphone request", RUNNER_PROMPT_TIMEOUT,
@@ -1285,7 +1287,29 @@ class Acceptance:
                 raise RuntimeError("no native microphone Allow receipt")
             self.record("microphone_system_allow_action", action)
         else:
-            print("请本人在 MiMac Dev 的 macOS 麦克风窗口点「允许」。", file=sys.stderr, flush=True)
+            print(f"请本人在 {self.name} 的 macOS 麦克风窗口点「允许」。", file=sys.stderr, flush=True)
+        return actor
+
+    def ensure_general_microphone(self, pid, rows):
+        def readback():
+            if self.probe().get("app") != pid:
+                raise RuntimeError("Dev process changed during microphone authorization")
+            counts = ordinary_permission_counts(self.view(pid), self.name)
+            if counts is None:
+                return None
+            current = counts["rows"]
+            if set(current) != set(rows) or any(
+                value != "granted" for key, value in current.items() if key != "microphone"
+            ):
+                raise RuntimeError("permission scope or previous grants changed during microphone authorization")
+            if current["microphone"] not in ("pending", "granted"):
+                raise RuntimeError("microphone denied or inconsistent across the two surfaces")
+            return counts
+
+        before = wait_for(readback, "same Dev microphone row on both surfaces", interval=PROMPT_POLL_SECONDS)
+        if before["rows"]["microphone"] == "granted":
+            return before
+        actor = self._authorize_microphone_prompt(pid, before=before)
 
         def authorized():
             current = readback()
@@ -1296,6 +1320,39 @@ class Acceptance:
         self.record("microphone_permission_readback", {
             "app": pid, "permission_rows": final, "status": "granted",
             "source": "same_app_general_and_card", "system_action_performed_by_runner": actor == "runner",
+        })
+        return final
+
+    def ensure_first_use_microphone(self, pid):
+        def read_initial():
+            if self.probe().get("app") != pid:
+                raise RuntimeError("first-use process changed during microphone authorization")
+            counts = first_use_permission_counts(self.view(pid), self.name)
+            if not first_use_microphone_ready(counts):
+                return None
+            return counts
+
+        before = wait_for(read_initial, "same app first-use microphone row", interval=PROMPT_POLL_SECONDS)
+        actor = self._authorize_microphone_prompt(pid, before=before, scope="full-first-use")
+
+        def authorized():
+            if self.probe().get("app") != pid:
+                raise RuntimeError("first-use process changed during microphone authorization")
+            nodes = self.view(pid)
+            completed = microphone_completed_first_use_counts(before, nodes, self.name)
+            if completed is not None:
+                return completed, "completed_first_use_page_summary"
+            counts = first_use_permission_counts(nodes, self.name)
+            if counts is not None and counts["rows"].get("microphone") == "granted":
+                return counts, "same_app_accessibility_row_snapshot"
+            return None
+
+        timeout = self.auth_timeout if actor == "user" else RUNNER_PROMPT_TIMEOUT
+        final, readback_source = wait_for(authorized, "first-use microphone authorization", timeout, interval=PROMPT_POLL_SECONDS)
+        self.record("microphone_permission_readback", {
+            "scope": "full-first-use", "app": pid, "permission": "microphone",
+            "permission_rows": final, "status": "granted",
+            "source": readback_source, "system_action_performed_by_runner": actor == "runner",
         })
         return final
 
@@ -2506,6 +2563,42 @@ class Acceptance:
         self.record("AUTH_WAIT_TIMEOUT", {"permission": stage, "last_state": last_auth_state})
         raise RuntimeError(f"{stage}: expected system confirmation did not arrive")
 
+    def configure_onboarding_devices(self, pid):
+        target = getattr(self, "onboarding_devices", None)
+        if target is None and getattr(self, "bluetooth_deny", False):
+            target = "remote"
+        nodes = wait_for(
+            lambda: (current if checkbox_state(current := self.view(pid), ONBOARDING_KEYBOARD_CHECKBOX) is not None else None),
+            "onboarding device checkboxes",
+        )
+        kb = checkbox_state(nodes, ONBOARDING_KEYBOARD_CHECKBOX)
+        remote = checkbox_state(nodes, ONBOARDING_REMOTE_CHECKBOX)
+        if target is not None:
+            want_kb = target in ("keyboard", "dual")
+            want_remote = target in ("remote", "dual")
+            if want_remote and remote is None:
+                raise RuntimeError("onboarding remote device checkbox is unavailable")
+            # Enable any newly desired device before disabling another so the draft never empties.
+            toggles = []
+            if want_kb and not kb:
+                toggles.append((ONBOARDING_KEYBOARD_CHECKBOX, True))
+            if want_remote and not remote:
+                toggles.append((ONBOARDING_REMOTE_CHECKBOX, True))
+            if not want_kb and kb:
+                toggles.append((ONBOARDING_KEYBOARD_CHECKBOX, False))
+            if not want_remote and remote:
+                toggles.append((ONBOARDING_REMOTE_CHECKBOX, False))
+            for label, expected in toggles:
+                self.press(pid, label, role="AXCheckBox")
+                wait_for(lambda l=label, e=expected: checkbox_state(self.view(pid), l) is e,
+                         f"onboarding device checkbox {label}={expected}")
+            nodes = self.view(pid)
+            kb = checkbox_state(nodes, ONBOARDING_KEYBOARD_CHECKBOX)
+            remote = checkbox_state(nodes, ONBOARDING_REMOTE_CHECKBOX)
+        self.record("onboarding_devices_selected", {
+            "app": pid, "requested": target, "keyboard": kb, "remote": remote,
+        })
+
     def run(self):
         state = self.preflight_no_existing_sheet("full-first-use")
         if state["app"]:
@@ -2517,6 +2610,8 @@ class Acceptance:
         for step in (-1, 0, 1):
             wait_for(lambda: read_json(progress).get("step", 0) == step and
                      has_button(self.view(pid), "继续"), f"onboarding step {step}")
+            if step == 0:
+                self.configure_onboarding_devices(pid)
             self.press(pid, "继续")
         wait_for(lambda: read_json(progress).get("step") == 2 and
                  has_button(self.view(pid), "授权…"), "permission summary")
@@ -2950,7 +3045,7 @@ class Acceptance:
                 if (getattr(self, "bluetooth_deny", False) and target is not None and
                     target["state"] != "pending"):
                     raise RuntimeError("the fresh first-use Bluetooth row was not pending before the denial action")
-                if bluetooth_is_last_pending(target):
+                if first_use_bluetooth_ready(target):
                     self.record("list_permissions_ready_for_bluetooth", {
                         "app": resumed_pid, "scope": "full-first-use", "permission_rows": target["counts"],
                     })
@@ -2962,6 +3057,14 @@ class Acceptance:
                         self.bluetooth_denial_verified = True
                         return {"bluetooth_denial_terminal": True, "app": resumed_pid,
                                 "settings": state.get("settings", 0), "front": resumed_pid}
+                    state = self.probe()
+                    nodes = self.view_if_windows_available(resumed_pid)
+                counts = first_use_permission_counts(nodes, self.name) if nodes else None
+                if first_use_microphone_ready(counts):
+                    self.record("list_permissions_ready_for_microphone", {
+                        "app": resumed_pid, "scope": "full-first-use", "permission_rows": counts,
+                    })
+                    self.ensure_first_use_microphone(resumed_pid)
                     state = self.probe()
             return self.granted_after_restart(state, pid, settings_pid, resumed_pid)
 
@@ -3093,6 +3196,9 @@ def finish_args(entries, identity, *, app_name=None):
             "AUTH_STATE_CHANGED", "bluetooth_permission_request", "bluetooth_state_observation",
             "bluetooth_system_request_matched", "bluetooth_system_allow_action",
             "bluetooth_permission_readback", "list_permissions_ready_for_bluetooth",
+            "list_permissions_ready_for_microphone", "microphone_permission_request",
+            "microphone_system_request_matched", "microphone_system_allow_action",
+            "microphone_permission_readback",
             "app_button", "both_granted", "AUTH_WAIT_TIMEOUT",
             "finish_postgrant_relaunch_started", "finish_postgrant_relaunched",
             "device_control_video_capture_stopped_on_runner_exit",
@@ -3111,9 +3217,7 @@ def finish_args(entries, identity, *, app_name=None):
         permission_ready = [entry for entry in trailing if entry.get("stage") == "list_permissions_ready_for_bluetooth"]
         if (len(permission_ready) > 1 or any(
             entry.get("app") != drop.get("app") or entry.get("scope") != "full-first-use" or
-            entry.get("permission_rows", {}).get("rows") != {
-                "input": "granted", "device_control": "granted", "bluetooth": "pending",
-            }
+            not first_use_bluetooth_ready_rows(entry.get("permission_rows", {}).get("rows"))
             for entry in permission_ready
         )):
             raise RuntimeError("the Bluetooth request did not begin from the same app's final pending row")
@@ -3121,12 +3225,12 @@ def finish_args(entries, identity, *, app_name=None):
         if any(
             app_name is None or entry.get("app") != drop.get("app") or
             entry.get("panel_title") != app_name + " 系统权限" or
-            entry.get("row_title") not in BLUETOOTH_ROW_TITLES or
+            entry.get("row_title") not in BLUETOOTH_ROW_TITLES + (MICROPHONE_ROW_TITLE,) or
             entry.get("action") != PERMISSION_ACTION_LABEL or
             entry.get("scope") != "permissions_panel_and_row"
             for entry in button_events
         ):
-            raise RuntimeError("a post-drop permission row action does not belong to this app's Bluetooth row")
+            raise RuntimeError("a post-drop permission row action does not belong to this app's Bluetooth or Microphone row")
         requests = [entry for entry in trailing if entry.get("stage") == "bluetooth_permission_request"]
         readbacks = [entry for entry in trailing if entry.get("stage") == "bluetooth_permission_readback"]
         allow_actions = [entry for entry in trailing if entry.get("stage") == "bluetooth_system_allow_action"]
@@ -3297,7 +3401,9 @@ def first_use_list_target(nodes, name, kind, allow_bluetooth_pending):
     if counts is None:
         return None
     states = counts["rows"]
-    if not allow_bluetooth_pending and states.get("bluetooth") == "pending":
+    if not allow_bluetooth_pending and any(
+        states.get(extra) == "pending" for extra in ("bluetooth", "microphone")
+    ):
         return None
     expected_input = "pending" if kind == "input" else "granted"
     if states["input"] != expected_input or states["device_control"] != "pending":
@@ -3578,9 +3684,12 @@ def first_use_progress_summary(nodes, total=None):
     summaries = []
     for node in nodes:
         for value in (node.get("title"), node.get("value"), node.get("description")):
-            if isinstance(value, str) and re.fullmatch(r"已授权\s*(\d+)\s*/\s*(\d+)", value):
-                match = re.fullmatch(r"已授权\s*(\d+)\s*/\s*(\d+)", value)
+            if not isinstance(value, str):
+                continue
+            if match := re.fullmatch(r"已授权\s*(\d+)\s*/\s*(\d+)", value):
                 summaries.append((int(match.group(1)), int(match.group(2)), value))
+            elif match := re.fullmatch(r"待授权\s*(\d+)\s*项", value):
+                summaries.append((0, int(match.group(1)), value))
     unique = list(dict.fromkeys(summaries))
     if len(unique) == 1:
         return unique[0]
@@ -3627,7 +3736,7 @@ def first_use_permission_counts(nodes, name, *, allow_bluetooth_denied=False):
     card = nodes_in_window(nodes, panel_window)
     rows = permission_route_rows(card) if card is not None else None
     required = {"input", "device_control"}
-    if rows is None or not required.issubset(rows) or not set(rows).issubset(required | {"bluetooth"}):
+    if rows is None or not required.issubset(rows) or not set(rows).issubset(required | {"bluetooth", "microphone"}):
         return None
     states = {kind: permission_row_state(card, row) for kind, row in rows.items()}
     granted_count = sum(state == "granted" for state in states.values())
@@ -3653,6 +3762,42 @@ def first_use_permission_counts(nodes, name, *, allow_bluetooth_denied=False):
 def bluetooth_is_last_pending(target):
     return (target is not None and target["state"] == "pending" and
             target["counts"]["rows"] == {"input": "granted", "device_control": "granted", "bluetooth": "pending"})
+
+
+def first_use_bluetooth_ready_rows(rows):
+    if not isinstance(rows, dict):
+        return False
+    if rows.get("input") != "granted" or rows.get("device_control") != "granted" or rows.get("bluetooth") != "pending":
+        return False
+    return set(rows).issubset({"input", "device_control", "bluetooth", "microphone"}) and (
+        "microphone" not in rows or rows["microphone"] in ("pending", "granted")
+    )
+
+
+def first_use_bluetooth_ready(target):
+    return target is not None and target.get("state") == "pending" and first_use_bluetooth_ready_rows(
+        target.get("counts", {}).get("rows")
+    )
+
+
+def first_use_microphone_ready(counts):
+    if not isinstance(counts, dict):
+        return False
+    rows = counts.get("rows")
+    if not isinstance(rows, dict):
+        return False
+    return (
+        rows.get("input") == "granted" and rows.get("device_control") == "granted" and
+        rows.get("microphone") == "pending" and rows.get("bluetooth", "granted") == "granted" and
+        set(rows).issubset({"input", "device_control", "bluetooth", "microphone"})
+    )
+
+
+def microphone_completed_first_use_counts(initial, nodes, name):
+    if not first_use_microphone_ready(initial) or not complete_permission_view(nodes, name):
+        return None
+    rows = {key: "granted" for key in initial["rows"]}
+    return {"row_count": len(rows), "granted_row_count": len(rows), "rows": rows}
 
 
 def bluetooth_completed_first_use_target(initial, nodes, name):
@@ -4323,6 +4468,24 @@ def has_button(nodes, label):
     )
 
 
+def checkbox_state(nodes, label):
+    if not isinstance(nodes, (list, tuple)):
+        return None
+    matches = [
+        node for node in nodes
+        if isinstance(node, dict) and node.get("role") == "AXCheckBox" and
+        label in (node.get("title"), node.get("description"))
+    ]
+    if len(matches) != 1:
+        return None
+    value = matches[0].get("value")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return None
+
+
 def has_label(nodes, label):
     return isinstance(nodes, (list, tuple)) and any(
         isinstance(node, dict) and label in (node.get("title"), node.get("value"), node.get("description"))
@@ -4349,6 +4512,8 @@ def main():
                         help="Bluetooth and microphone Allow actor (default: runner). Use user to wait for manual Allow.")
     parser.add_argument("--bluetooth-deny", action="store_true",
                         help="on a fresh isolated first-use run, press only the unique exact macOS Bluetooth Don't Allow button and verify the same app's denied capability trace")
+    parser.add_argument("--onboarding-devices", choices=ONBOARDING_DEVICE_CHOICES,
+                        help="select keyboard, remote, or dual devices on first-use step 1 before continuing (default follows the app, or remote for --bluetooth-deny)")
     parser.add_argument("--capture-device-control-frames", action="store_true",
                         help="record and scan only the exact isolated app permission card around the first-use Device Control drag; no audio or microphone")
     parser.add_argument("--bluetooth-only", action="store_true",
