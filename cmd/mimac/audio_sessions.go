@@ -1,4 +1,4 @@
-// [INPUT] Core effects and frozen source, tool and destination identities.
+// [INPUT] Core effects and frozen source, prepared action and destination identities.
 // [OUTPUT] Token-scoped preparation receipts, release fencing and final delivery.
 // [POS] Shared audio host and token-bound cancellation tracing.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -168,8 +168,14 @@ func (h *audioSessionHost) freezePlan(token bridge.SessionToken) error {
 	if system {
 		h.system.bind(&plan)
 	}
-	if h.selected != nil && plan.identity.changed(h.selected()) {
-		return errAudioSessionResourcesNotReady
+	if h.selected != nil {
+		tool := h.selected()
+		if plan.identity.changed(tool) {
+			return errAudioSessionResourcesNotReady
+		}
+		if tool != nil && tool.snapshot.DiskIdentity != "" {
+			log.Printf("audio route: generation=%d session=%d revision=%d disk=%q", plan.generation, token.ID(), plan.identity.revision, tool.snapshot.DiskIdentity)
+		}
 	}
 	h.plans.Store(token, plan)
 	return nil
@@ -441,6 +447,9 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 				s.retryBusyLiveAudioOnPress(host)
 				return bridge.Binding{}, err
 			}
+			if err := s.checkPreparedControl(host.connection, host.identity, plan); err != nil {
+				return bridge.Binding{}, err
+			}
 			b, err := voiceAudioBindingForAction(plan)
 			if voiceToolUsesNativeMarkedText(s.selectedVoiceTool()) {
 				b = b.Isolated()
@@ -475,6 +484,9 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 			if m.compat != nil {
 				admission, stop := context.WithTimeout(ctx, 500*time.Millisecond)
 				defer stop()
+				if err := s.checkPreparedControl(m.compat, m.identity, m.action); err != nil {
+					return err
+				}
 				if err := m.compat.BeforeStart(admission); err != nil {
 					return err
 				}

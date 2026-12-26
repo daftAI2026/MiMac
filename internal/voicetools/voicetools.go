@@ -1,5 +1,5 @@
 // [INPUT] 安装位置和语音配置
-// [OUTPUT] 输入工具共享的只读发现契约
+// [OUTPUT] 输入工具共享的只读发现契约与可选磁盘指纹
 // [POS] 宿主与配置读取器共用的类型。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 
@@ -60,6 +60,7 @@ type ModelChoice struct {
 type Snapshot struct {
 	State        State
 	Version      string
+	DiskIdentity string // Optional, log-safe adapter diagnostic. Never part of ActionRef.
 	AppPath      string
 	SettingsPath string
 	Source       string

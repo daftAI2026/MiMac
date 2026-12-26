@@ -5,8 +5,10 @@ import (
 	"errors"
 	"testing"
 
+	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/runningapp"
 	"mimac.local/mimac/internal/testutil"
+	"mimac.local/mimac/internal/voicetools"
 )
 
 func readyControlFixture(t *testing.T) (settingsCandidate, ControlSettings) {
@@ -24,12 +26,13 @@ func readyControlFixture(t *testing.T) (settingsCandidate, ControlSettings) {
 
 func TestLiveControlSettingsMustMatchSupportedStoredShortcuts(t *testing.T) {
 	candidate, settings := readyControlFixture(t)
-	testutil.NoError(t, matchLiveControlSettings(candidate, settings))
+	_, err := matchLiveControlSettings(candidate, settings)
+	testutil.NoError(t, err)
 	settings.LongPress.KeyCode = 53
-	if err := matchLiveControlSettings(candidate, settings); !errors.Is(err, ErrControlSettingsChanged) {
+	if _, err := matchLiveControlSettings(candidate, settings); !errors.Is(err, ErrControlSettingsChanged) {
 		t.Fatalf("changed live shortcut accepted: %v", err)
 	}
-	if err := matchLiveControlSettings(settingsCandidate{}, ControlSettings{}); !errors.Is(err, ErrControlSettingsChanged) {
+	if _, err := matchLiveControlSettings(settingsCandidate{}, ControlSettings{}); !errors.Is(err, ErrControlSettingsChanged) {
 		t.Fatalf("no supported shortcuts accepted: %v", err)
 	}
 }
@@ -51,7 +54,7 @@ func TestControlReadinessDoesNotQueryAnUnlaunchedOrChangedTarget(t *testing.T) {
 				return ControlSettings{}, nil
 			},
 		}
-		err := prepareControl(ctx, 42, deps)
+		err := new(PreparedControl).prepareControl(ctx, 42, deps)
 		cancel()
 		want := error(context.Canceled)
 		if changed {
@@ -93,7 +96,7 @@ func TestControlReadinessRechecksGenerationAndPropagatesServiceFailure(t *testin
 				return candidate, nil
 			},
 		}
-		err := prepareControl(context.Background(), 42, deps)
+		err := new(PreparedControl).prepareControl(context.Background(), 42, deps)
 		want := stale
 		if queryFails {
 			want = ErrControlSettingsNotReady
@@ -106,7 +109,7 @@ func TestControlReadinessRechecksGenerationAndPropagatesServiceFailure(t *testin
 
 func TestControlReadinessSupportsTheExistingRequiredIMEContract(t *testing.T) {
 	candidate, settings := readyControlFixture(t)
-	err := prepareControl(context.Background(), 42, controlReadiness{
+	err := new(PreparedControl).prepareControl(context.Background(), 42, controlReadiness{
 		checkIdentity: func() error { return nil },
 		launch:        func(context.Context) (int32, bool, error) { return 42, true, nil },
 		query:         func(context.Context) (ControlSettings, error) { return settings, nil },
@@ -119,11 +122,101 @@ func TestControlReadinessCannotCompleteAfterCancellationDuringConfigRead(t *test
 	candidate, settings := readyControlFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	err := prepareControl(ctx, 42, controlReadiness{
+	err := new(PreparedControl).prepareControl(ctx, 42, controlReadiness{
 		checkIdentity: func() error { return nil }, launch: func(context.Context) (int32, bool, error) { return 42, true, nil }, query: func(context.Context) (ControlSettings, error) { return settings, nil },
 		shortcuts: func(context.Context) (settingsCandidate, error) { cancel(); return candidate, nil },
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled preparation completed: %v", err)
+	}
+}
+
+func frozenControlPlan(t *testing.T, candidate settingsCandidate, index int) bridge.ActionPlan {
+	t.Helper()
+	a := normalizeAction(candidate, verifiedShortcutContracts[index])
+	plan, err := voicetools.ResolveAction(voicetools.ActionRef{ToolID: "voice-doubao", ActionID: a.ID, CandidateRaw: a.Candidates[0].Raw}, 7, voicetools.Snapshot{State: voicetools.Ready, Actions: []voicetools.Action{a}})
+	testutil.NoError(t, err)
+	return plan
+}
+
+func prepareFixture(t *testing.T, c *PreparedControl, candidate settingsCandidate, settings ControlSettings) {
+	t.Helper()
+	testutil.NoError(t, c.prepareControl(context.Background(), 42, controlReadiness{
+		checkIdentity: func() error { return nil },
+		launch:        func(context.Context) (int32, bool, error) { return 42, true, nil },
+		query:         func(context.Context) (ControlSettings, error) { return settings, nil },
+		shortcuts:     func(context.Context) (settingsCandidate, error) { return candidate, nil },
+	}))
+}
+
+func TestPreparedControlCannotAuthorizeAnotherAction(t *testing.T) {
+	for missing, contract := range verifiedShortcutContracts {
+		t.Run(contract.id, func(t *testing.T) {
+			candidate, settings := readyControlFixture(t)
+			frozen, other := frozenControlPlan(t, candidate, missing), frozenControlPlan(t, candidate, 1-missing)
+			var c PreparedControl
+			if err := c.CheckAction(frozen, 7); !errors.Is(err, ErrControlSettingsNotReady) {
+				t.Fatalf("unprepared: %v", err)
+			}
+			prepareFixture(t, &c, candidate, settings)
+			testutil.NoError(t, c.CheckAction(frozen, 7))
+			delete(candidate.values, contract.prefix+"KeyCode")
+			if missing == 1 {
+				settings.LongPress = ControlShortcutSettings{}
+			} else {
+				settings.SingleClick = ControlShortcutSettings{}
+			}
+			prepareFixture(t, &c, candidate, settings)
+			if err := c.CheckAction(frozen, 7); !errors.Is(err, ErrControlSettingsChanged) {
+				t.Fatalf("other shortcut authorized %s: %v", contract.id, err)
+			}
+			testutil.NoError(t, c.CheckAction(other, 7))
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			if err := c.PrepareControl(ctx, voicetools.Locator{}, 42); !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if err := c.CheckAction(other, 7); !errors.Is(err, ErrControlSettingsNotReady) {
+				t.Fatalf("stale preparation: %v", err)
+			}
+		})
+	}
+}
+
+func TestPreparedControlChecksWholeFrozenPlan(t *testing.T) {
+	candidate, settings := readyControlFixture(t)
+	var c PreparedControl
+	prepareFixture(t, &c, candidate, settings)
+	hold := frozenControlPlan(t, candidate, 1)
+	for _, tc := range []struct {
+		name   string
+		change func(*bridge.ActionSpec)
+	}{
+		{"tool", func(s *bridge.ActionSpec) { s.ToolID = "other" }},
+		{"id", func(s *bridge.ActionSpec) { s.ActionID = "asrShortcut" }},
+		{"raw", func(s *bridge.ActionSpec) { s.CandidateRaw += " " }},
+		{"release", func(s *bridge.ActionSpec) { s.ReleaseRequest = bridge.RequestNone }},
+		{"scope", func(s *bridge.ActionSpec) { s.Scope = bridge.ActionApp }},
+		{"revision", func(s *bridge.ActionSpec) { s.Revision++ }},
+		{"trigger", func(s *bridge.ActionSpec) {
+			s.Trigger = bridge.ActionTap
+			s.Request = bridge.RequestToggle
+			s.ReleaseRequest = bridge.RequestNone
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := hold.Spec()
+			tc.change(&spec)
+			plan, err := bridge.NewActionPlan(spec, hold.Keys()...)
+			testutil.NoError(t, err)
+			if err = c.CheckAction(plan, 7); !errors.Is(err, ErrControlSettingsChanged) {
+				t.Fatalf("altered plan accepted: %v", err)
+			}
+		})
+	}
+	wrongKey, err := bridge.NewActionPlan(hold.Spec(), "RightOption")
+	testutil.NoError(t, err)
+	if err = c.CheckAction(wrongKey, 7); !errors.Is(err, ErrControlSettingsChanged) {
+		t.Fatalf("different key accepted: %v", err)
 	}
 }

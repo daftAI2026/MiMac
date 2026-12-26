@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"path/filepath"
 
 	"mimac.local/mimac/internal/voicetools"
@@ -47,13 +48,20 @@ func LocateApplication(ctx context.Context, locator voicetools.Locator) (voiceto
 // versions are diagnostic metadata; unknown shortcut tuples stay non-executable.
 // It never consults plist fallbacks or bundled defaults.
 func Discover(ctx context.Context, locator voicetools.Locator) voicetools.Snapshot {
-	ctx, result, _, ready := locator.BeginApplicationDiscovery(
+	ctx, result, bundle, ready := locator.BeginApplicationDiscovery(
 		ctx, "macOS input method bundle metadata is required", LocateApplication,
 		"Doubao bundle metadata could not be read", "DoubaoIme.app bundle identity",
 	)
 	if !ready {
 		return result
 	}
+
+	fingerprint, err := diskIdentity(ctx, bundle)
+	if err != nil {
+		return voicetools.Snapshot{State: voicetools.ReadError, Source: "bundle changed or unavailable during discovery"}
+	}
+	result.DiskIdentity = fingerprint
+	log.Printf("doubao discovery: disk=%q", fingerprint)
 
 	settingsPath := doubaoMMKVPath(locator.Home)
 	result.SettingsPath = settingsPath

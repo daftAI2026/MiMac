@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+
+	"mimac.local/mimac/internal/bridge"
 )
 
 // This preparation decorator adds no session state. The existing prepared
@@ -49,4 +51,28 @@ func (r *compatLiveAudioRoute) checkControlIdle(ctx context.Context) error {
 		return errCompatRouteTargetMissing
 	}
 	return r.verifyCapturedTargetIdle(ctx)
+}
+
+// Both input devices use the checker owned by their own prepared receiver.
+// The ordinary input-source and process preflights still apply independently.
+func (s *shell) checkPreparedControl(c *liveAudioConnection, id recognitionIdentity, plan bridge.ActionPlan) error {
+	if c == nil {
+		return nil
+	}
+	select {
+	case <-c.Done():
+	default:
+		return errAudioSessionResourcesNotReady
+	}
+	route, ok := c.route.(*compatLiveAudioRoute)
+	if !ok || route.checkControl == nil {
+		return nil
+	}
+	if err := route.checkControl(plan, id.revision); err != nil {
+		if tool := s.selectedVoiceTool(); tool != nil && tool.id == id.tool && tool.sequence == id.revision && !tool.busy {
+			s.refreshVoiceTool(tool)
+		}
+		return err
+	}
+	return nil
 }

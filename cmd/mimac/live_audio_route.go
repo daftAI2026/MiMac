@@ -1,4 +1,4 @@
-// [INPUT] Prepared source and receiver routes with a session token.
+// [INPUT] Prepared source and receiver routes with optional action checks.
 // [OUTPUT] A live audio route and scoped release of its selection lease.
 // [POS] Shared compatibility receiver and per-tool microphone preference ownership.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -85,6 +85,7 @@ type compatAudioRouteDependencies struct {
 	// prepareControl belongs to the tool adapter, after native sink preparation
 	// and before resource readiness. It must not start recording or send keys.
 	prepareControl func(context.Context, voicetools.Locator, int32) error
+	checkControl   func(bridge.ActionPlan, uint64) error
 	// Tools that rebuild their capture graph when input changes prepare that
 	// preference before device startup. A press then verifies, without writing.
 	prepareSelection func(context.Context, voicetools.Locator, *string) error
@@ -137,7 +138,8 @@ func defaultCompatAudioRouteDependencies() compatAudioRouteDependencies {
 
 func defaultDoubaoAudioRouteDependencies() compatAudioRouteDependencies {
 	deps := defaultCompatAudioRouteDependencies()
-	deps.prepareControl = doubao.PrepareControl
+	control := new(doubao.PreparedControl)
+	deps.prepareControl, deps.checkControl = control.PrepareControl, control.CheckAction
 	deps.readSelection = func(ctx context.Context, locator voicetools.Locator) (compatAudioSelection, error) {
 		selection, err := doubao.ReadMicrophoneSelection(ctx, locator)
 		if err != nil {
@@ -283,6 +285,7 @@ func openCompatRoute(
 		readSelection:   deps.readSelection,
 		request:         deps.requestSelection,
 		verifySelection: deps.verifySelection,
+		checkControl:    deps.checkControl,
 		idleTimeout:     deps.idleTimeout,
 		idlePoll:        deps.idlePoll,
 		closeGate:       make(chan struct{}, 1),
@@ -513,6 +516,7 @@ func (s *shell) compatPreferenceFor(id string) *compatPreference {
 }
 
 type compatLiveAudioRoute struct {
+	checkControl    func(bridge.ActionPlan, uint64) error
 	preference      *compatPreference
 	sinks           *preparedAudioOwner
 	generation      uint64

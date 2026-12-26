@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/audioroute"
 	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/voicetools"
@@ -88,10 +89,10 @@ func TestCompatRouteWaitsForControlBeforePublishingResources(t *testing.T) {
 }
 
 func TestOnlyDoubaoOptsIntoControlServicePreparation(t *testing.T) {
-	if defaultDoubaoAudioRouteDependencies().prepareControl == nil {
+	if d := defaultDoubaoAudioRouteDependencies(); d.prepareControl == nil || d.checkControl == nil {
 		t.Fatal("Doubao control service preparation is not connected")
 	}
-	if defaultCompatAudioRouteDependencies().prepareControl != nil {
+	if d := defaultCompatAudioRouteDependencies(); d.prepareControl != nil || d.checkControl != nil {
 		t.Fatal("other tools inherited Doubao-specific preparation")
 	}
 }
@@ -299,5 +300,28 @@ func TestCompatControlRearmsWhilePreviousReceiverReleasesInput(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPreparedControlBoundToReceiverAndFrozenRevision(t *testing.T) {
+	plan := voiceAudioTestPlan(t, bridge.ActionTap, bridge.RequestToggle, bridge.RequestNone, "RightOption")
+	rejected := errors.New("action no longer prepared")
+	called := 0
+	route, _, _, _, requests, _, _ := compatRouteTestFixtureForTarget(t, doubaoAudioRouteTarget(), nil, nil, nil, nil, func(d *compatAudioRouteDependencies, _ *compatRouteTestInspector) {
+		d.prepareControl = func(context.Context, voicetools.Locator, int32) error { return nil }
+		d.checkControl = func(got bridge.ActionPlan, revision uint64) error {
+			called++
+			if !sameActionPlan(got, plan) || revision != 9 {
+				t.Fatalf("lost frozen plan or route revision: %v %d", got, revision)
+			}
+			return rejected
+		}
+	})
+	c := newLiveAudioConnection(func(context.Context) (liveAudioRoute, error) { return route, nil })
+	defer func() { testutil.NoError(t, c.Close(context.Background())) }()
+	waitXiaomiRoute(t, c.Ready)
+	s := new(shell)
+	if err := s.checkPreparedControl(c, recognitionIdentity{tool: "voice-doubao", revision: 9}, plan); !errors.Is(err, rejected) || called != 1 || len(requests.snapshot()) != 0 {
+		t.Fatalf("control gate: err=%v calls=%d requests=%d", err, called, len(requests.snapshot()))
 	}
 }

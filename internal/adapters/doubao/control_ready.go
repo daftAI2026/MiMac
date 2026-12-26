@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"sync/atomic"
 	"time"
 
+	"mimac.local/mimac/internal/bridge"
 	"mimac.local/mimac/internal/platform/processidentity"
 	"mimac.local/mimac/internal/platform/runningapp"
 	"mimac.local/mimac/internal/voicetools"
@@ -14,10 +17,33 @@ import (
 
 var ErrControlSettingsChanged = errors.New("doubao live shortcut settings differ from the supported configuration")
 
+// PreparedControl belongs to one audio route. Preparation can run before
+// a press exists, so publish only the verified actions for that receiver.
+type PreparedControl struct {
+	verified atomic.Pointer[voicetools.Snapshot]
+}
+
+// CheckAction compares the original press against this preparation, without
+// reading settings on the event thread or choosing a replacement action.
+func (c *PreparedControl) CheckAction(plan bridge.ActionPlan, revision uint64) error {
+	snapshot := c.verified.Load()
+	if snapshot == nil {
+		return ErrControlSettingsNotReady
+	}
+	spec := plan.Spec()
+	ref := voicetools.ActionRef{ToolID: "voice-doubao", ActionID: spec.ActionID, CandidateRaw: spec.CandidateRaw}
+	current, err := voicetools.ResolveAction(ref, revision, *snapshot)
+	if err != nil || current.Spec() != spec || !slices.Equal(current.Keys(), plan.Keys()) {
+		return ErrControlSettingsChanged
+	}
+	return nil
+}
+
 // PrepareControl prepares only the target's keyboard-control service. It sends
 // no key or microphone-selection request, and opens no input stream. Run this
 // on the preparation worker while the host main run loop continues to run.
-func PrepareControl(ctx context.Context, locator voicetools.Locator, expectedPID int32) error {
+func (c *PreparedControl) PrepareControl(ctx context.Context, locator voicetools.Locator, expectedPID int32) error {
+	c.verified.Store(nil)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -36,12 +62,12 @@ func PrepareControl(ctx context.Context, locator voicetools.Locator, expectedPID
 	if state != voicetools.Ready {
 		return ErrControlSettingsNotReady
 	}
-	executable := filepath.Join(bundle.Path, "Contents", "MacOS", "DoubaoIme")
+	executable := filepath.Join(bundle.Path, executablePath)
 	identity, err := processidentity.Capture(expectedPID, executable)
 	if err != nil {
 		return err
 	}
-	return prepareControl(ctx, expectedPID, controlReadiness{
+	return c.prepareControl(ctx, expectedPID, controlReadiness{
 		checkIdentity: identity.Check,
 		launch: func(ctx context.Context) (int32, bool, error) {
 			return runningapp.FinishedLaunching(ctx, bundleIdentifier, bundle.Path, executable)
@@ -60,7 +86,7 @@ type controlReadiness struct {
 	shortcuts     func(context.Context) (settingsCandidate, error)
 }
 
-func prepareControl(parent context.Context, expectedPID int32, deps controlReadiness) error {
+func (c *PreparedControl) prepareControl(parent context.Context, expectedPID int32, deps controlReadiness) error {
 	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -111,35 +137,40 @@ func prepareControl(parent context.Context, expectedPID int32, deps controlReadi
 	if err != nil {
 		return err
 	}
-	if err := matchLiveControlSettings(candidate, settings); err != nil {
+	actions, err := matchLiveControlSettings(candidate, settings)
+	if err != nil {
 		return err
 	}
 	if err := deps.checkIdentity(); err != nil {
 		return err
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.verified.Store(&voicetools.Snapshot{State: voicetools.Ready, Actions: actions})
+	return nil
 }
 
-func matchLiveControlSettings(candidate settingsCandidate, settings ControlSettings) error {
+func matchLiveControlSettings(candidate settingsCandidate, settings ControlSettings) ([]voicetools.Action, error) {
 	live := [2]ControlShortcutSettings{settings.SingleClick, settings.LongPress}
-	matched := false
+	var matched []voicetools.Action
 	for index, contract := range verifiedShortcutContracts {
 		if index >= len(live) {
-			return ErrControlSettingsChanged
+			return nil, ErrControlSettingsChanged
 		}
 		action := normalizeAction(candidate, contract)
 		if len(action.Candidates) != 1 || !action.Candidates[0].Supported {
 			continue
 		}
 		if !live[index].Configured || live[index].KeyCode != int64(contract.keyCode) || live[index].ModifierFlags != int64(contract.modifierFlags) {
-			return ErrControlSettingsChanged
+			return nil, ErrControlSettingsChanged
 		}
-		matched = true
+		matched = append(matched, action)
 	}
-	if !matched {
-		return ErrControlSettingsChanged
+	if len(matched) == 0 {
+		return nil, ErrControlSettingsChanged
 	}
 	// The booleans remain the target's reported fields. In particular, false
 	// globalVoiceEnabled does not override the existing required-TIS contract.
-	return nil
+	return matched, nil
 }
