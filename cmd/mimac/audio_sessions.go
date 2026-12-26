@@ -1,5 +1,5 @@
 // [INPUT] Core effects and frozen source, prepared action and destination identities.
-// [OUTPUT] Token-scoped preparation receipts, release fencing and final delivery.
+// [OUTPUT] Token-scoped preparation receipts, release fencing, final delivery and ordered diagnostics.
 // [POS] Shared audio host and token-bound cancellation tracing.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -666,7 +666,14 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 						completion.Err = errors.Join(completion.Err, err)
 					}
 				}
-				s.logAudioCompletion(completion.Event, completion.CleanupFailed, completion.Err)
+				// A direct final may already own a time-limited editor target.
+				// Retain the event timestamp and flush on this same thread.
+				deferDrain := event == "drained" && planned && plan.deliver != nil && plan.binding.Policy() == bridge.PolicyAudio &&
+					completion.Err == nil && !completion.CleanupFailed &&
+					completion.Transcript != nil && completion.Transcript.Token == completionToken
+				if !deferDrain {
+					s.logAudioCompletion(completion.Event, completion.CleanupFailed, completion.Err)
+				}
 				if terminal {
 					defer host.plans.Delete(completionToken)
 				}
@@ -677,6 +684,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				if completion.CleanupFailed {
 					event = "cleanup_failed"
 				}
+				var writeDrain func()
 				if event == "drained" || event == "failed" {
 					var recognition *recognitionFinalReceipt
 					if event == "drained" {
@@ -684,7 +692,19 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 							recognition = p.(*historyPress).recognitionTrace
 						}
 					}
-					traceAudioCompletion(completionToken.Device().Generation(), completionToken.ID(), event, completion.Err, completion.PCMReceipt, recognition)
+					at := time.Now()
+					sourceEvent, pcm, cause := completion.Event, completion.PCMReceipt, completion.Err
+					write := func() {
+						if deferDrain {
+							s.logAudioCompletion(sourceEvent, false, nil)
+						}
+						traceAudioCompletionAt(at, completionToken.Device().Generation(), completionToken.ID(), event, cause, pcm, recognition)
+					}
+					if deferDrain {
+						writeDrain = write
+					} else {
+						write()
+					}
 				} else if event == "prepared" {
 					host.tracePrepared(completionToken, plan, completion.Err)
 				} else {
@@ -697,7 +717,7 @@ func (s *shell) receiveAudioCompletions(ctx context.Context, host *audioSessionH
 				var delivery dictationDelivery
 				var deliveryErr error
 				if terminal {
-					history, delivery, deliveryErr = s.finishAudioPress(host, before, completionToken, completion)
+					history, delivery, deliveryErr = s.finishAudioPressWithDrain(host, before, completionToken, completion, writeDrain)
 					s.finishInterruptedPress(host, before, completionToken, history, completion, post)
 				} else {
 					discardHistoryRecording(completion.Recording)

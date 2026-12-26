@@ -1,5 +1,5 @@
 // [INPUT] Session tokens, stage outcomes, editor and relay observations and audio counters.
-// [OUTPUT] Fixed-schema edge, microphone and completion diagnostics without device names or content.
+// [OUTPUT] Event-timed edge, microphone and completion diagnostics without device names or content.
 // [POS] Host audio-session tracing, including lease and worker failures.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -439,12 +439,12 @@ func workerTraceFields(m localasr.WorkerMetadata) string {
 	return fmt.Sprintf(" worker_generation=%d worker_request_issued=%d worker_exit_reason=%s", m.Generation, boolNumber(m.RequestIssued), reason)
 }
 
-func traceAudioCompletion(generation, session uint64, event string, err error, receipt audiosession.PCMReceipt, recognition *recognitionFinalReceipt) {
+func traceAudioCompletionAt(at time.Time, generation, session uint64, event string, err error, receipt audiosession.PCMReceipt, recognition *recognitionFinalReceipt) {
 	path := audioSessionTracePath()
 	if path == "" {
 		return
 	}
-	line := audioCompletionTraceRecord(time.Now(), os.Getpid(), generation, session, event, err, receipt)
+	line := audioCompletionTraceRecord(at, os.Getpid(), generation, session, event, err, receipt)
 	appendPrivateTrace(path, line)
 	if metricsPath := audioSessionMetricsPath(); metricsPath != "" {
 		details := recognition.fields()

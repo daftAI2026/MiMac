@@ -1,5 +1,5 @@
 // [INPUT] Owned ASR final results, history state and a delivery sink.
-// [OUTPUT] One settlement and matching menu and history receipts.
+// [OUTPUT] One settlement, ordered traces and matching menu and history receipts.
 // [POS] Host final transcript settlement.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -495,6 +495,25 @@ func (s *shell) finishDictationOutputWithTrace(
 // belongs to its original history until an explicit cancellation retires it.
 // Taking the map entry once also prevents a duplicate receipt from saving it.
 func (s *shell) finishAudioPress(host *audioSessionHost, current bridge.Snapshot, token bridge.SessionToken, c audiosession.Completion) (*historyPress, dictationDelivery, error) {
+	return s.finishAudioPressWithDrain(host, current, token, c, nil)
+}
+
+func (s *shell) finishAudioPressWithDrain(host *audioSessionHost, current bridge.Snapshot, token bridge.SessionToken, c audiosession.Completion, writeDrain func()) (*historyPress, dictationDelivery, error) {
+	// Keep the completion record ahead of the delivery record, but do
+	// neither file write between binding the target and attempting delivery.
+	trace := traceDictationOutputDelivery
+	if writeDrain != nil {
+		defer func() {
+			if writeDrain != nil {
+				writeDrain()
+			} // no settlement callback
+		}()
+		trace = func(t bridge.SessionToken, receipt dictationOutputTrace) {
+			writeDrain()
+			writeDrain = nil
+			traceDictationOutputDelivery(t, receipt)
+		}
+	}
 	var press *historyPress
 	if value, ok := host.historyPresses.LoadAndDelete(token); ok {
 		press = value.(*historyPress)
@@ -529,7 +548,7 @@ func (s *shell) finishAudioPress(host *audioSessionHost, current bridge.Snapshot
 			deliver = host.deliver
 		}
 	}
-	outcome, err := s.finishDictationOutput(token, press, c, deliver)
+	outcome, err := s.finishDictationOutputWithTrace(token, press, c, deliver, trace)
 	return press, outcome, err
 }
 
