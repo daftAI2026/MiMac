@@ -99,3 +99,4 @@ The host composes application windows, the native device menu, voice tools, two-
 - [本机多轮整理实验](live_revision.go)只接受宿主注入的回环授权。按下冻结配置，松键停止采纳分段，识别排空后在允许的剩余时限内核对尾句。进入锁靶后不等模型。只在 [宿主结算](cleanup_host.go) 核对原稿、目标、令牌及授权后采用一次候选。无生产入口，关闭、撤权和超时不影响原稿。
 - [本机托管识别](local_asr.go)由[离线租约](offline_execution.go)持有一个识别器。[分段](../../internal/adapters/localasr/continuous.go)按连续样本推进，已确认前缀仅在启用点阵字幕时显示。松键排空后由宿主统一结算一次。导入的回环 HTTP 继续使用各自请求限制。
 - [系统麦](sysmic_direct.go) 与遥控器共享 [Apple 识别](apple_audio.go)、[Hex](hex_recognition.go)、本机模型以及[流式和 HTTP 批量识别](openai_speech.go) 构造。每句冻结目标，由音频运行时启动识别、报告失败并在排空或取消后释放。遥控器独自持有 ATVV 连接。不可执行时监听器放行新按键。历史冻结本句来源，[字幕](voice_overlay.go)和[定稿](dictation_result.go)按会话令牌核对设备身份、代次及系统麦实例或遥控器连接。外部输入法结果未决且剪贴板换代时只允许手动取回。直连借板或发键前明确拒绝且未发送时，在原记录回填发送前阻断。单独的超时错误、取消和已发事件均不推断为阻断。
+- [短句实验](pause_revision.go)随本机整理逐按冻结，仅显式启用。松键先撤销在途预览，已就绪结果须与 Final 对齐，首次确认长段清空短句候选。候选不持有焦点或写入能力。

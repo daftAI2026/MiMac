@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,15 +17,19 @@ import (
 // Injected by the experiment only. The grant is canceled on revocation,
 // configuration change or shutdown and cannot be renewed in place.
 type localRevisionConfig struct {
-	grant      context.Context
-	options    textpolish.LiveOptions
-	tailBudget time.Duration
+	PausePreview bool
+	grant        context.Context
+	options      textpolish.LiveOptions
+	tailBudget   time.Duration
 }
 
 type revisionPress struct {
-	config   localRevisionConfig
-	stopped  atomic.Bool
-	accepted atomic.Pointer[revisionChoice]
+	mu          sync.Mutex
+	cancelPause context.CancelFunc
+	ready       *pauseChoice
+	config      localRevisionConfig
+	stopped     atomic.Bool
+	accepted    atomic.Pointer[revisionChoice]
 }
 
 type revisionChoice struct {
@@ -70,6 +75,7 @@ func (s *directRecognitionSink) startRevision(ctx context.Context) {
 	}
 	worker := &revisionWorker{turns, detach, cancel}
 	err = r.EnableEarlyPieces(func(text string, covered, accepted int64) {
+		press.endPause(true)
 		if press.stopped.Load() || cfg.grant.Err() != nil {
 			return
 		}
@@ -79,6 +85,7 @@ func (s *directRecognitionSink) startRevision(ctx context.Context) {
 		worker.close()
 		return
 	}
+	press.startPause(life, r)
 	s.revision = worker
 }
 
@@ -98,6 +105,16 @@ func (s *directRecognitionSink) finishRevision(ctx context.Context) {
 	p := s.pipeline.revision
 	raw, err := s.recognizer.FinalText()
 	if err != nil || raw == "" || p.config.grant.Err() != nil {
+		return
+	}
+	p.stop()
+	if ctx.Err() != nil {
+		return
+	}
+	if text, ok := p.takePause(raw); ok {
+		if text != raw {
+			p.accepted.Store(&revisionChoice{s.token, raw, text})
+		}
 		return
 	}
 	budget := p.config.tailBudget
