@@ -1,5 +1,5 @@
 // [INPUT] A live or recorded session, a verified model, its leased runtime and optional per-press hints.
-// [OUTPUT] A bounded PCM sink and a final local or loopback transcript.
+// [OUTPUT] A bounded PCM sink for a final transcript or an optional warm preview.
 // [POS] Live and recorded local recognition. Update CLAUDE.md when this changes.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package localasr
@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"time"
 
 	"mimac.local/mimac/internal/adapters/openaispeech"
 )
@@ -39,6 +40,54 @@ func (r *Runtime) OpenWithOptions(ctx context.Context, path string, options Requ
 		return nil, err
 	}
 	return r.openPlugin(ctx, plugin, options)
+}
+
+// OpenPreview borrows an already ready managed worker for one unprompted
+// snapshot. A final Drain takes precedence, including over snapshots opened
+// before it but not yet submitted. Busy previews return context.Canceled.
+// grace bounds waiting for the old terminal response, excluding process
+// teardown and model reload. Zero selects 80 ms. The maximum is 250 ms.
+func (r *Runtime) OpenPreview(ctx context.Context, path string, grace time.Duration) (*Recognizer, error) {
+	plugin, err := readManifest(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := plugin.managedModel(); !ok || r == nil {
+		return nil, errors.New("local ASR: preview requires a managed runtime")
+	}
+	if grace <= 0 {
+		grace = 80 * time.Millisecond
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := contextError(ctx); err != nil {
+		return nil, err
+	}
+	if r.closed {
+		return nil, errRuntimeClosed
+	}
+	load := r.matchingWorker(plugin)
+	if load == nil {
+		return nil, context.Canceled
+	}
+	select {
+	case <-load.done:
+		if load.err != nil || load.worker == nil || load.worker.exited() {
+			return nil, context.Canceled
+		}
+	default:
+		return nil, context.Canceled
+	}
+	r.presses++
+	request := &workerRequest{priority: PriorityPreview, epoch: load.epoch, grace: min(grace, 250*time.Millisecond)}
+	return r.managedRecognizer(ctx, load, r.pressRelease(ctx), request), nil
+}
+
+func (r *Runtime) managedRecognizer(ctx context.Context, load *workerLoad, release func(), request *workerRequest) *Recognizer {
+	sink := openaispeech.NewBatchSink(func(ctx context.Context, pcm []byte) (string, error) {
+		return r.transcribeRequest(ctx, pcm, load, request)
+	})
+	return &Recognizer{Sink: sink, session: ctx, release: release, runtime: r, load: load, request: request}
 }
 
 // InspectModel validates a specific catalog entry without writing the selected ID.
@@ -78,11 +127,7 @@ func (r *Runtime) openPlugin(ctx context.Context, plugin *Plugin, options Reques
 		if err != nil {
 			return nil, err
 		}
-		request := &workerRequest{options: options}
-		sink := openaispeech.NewBatchSink(func(ctx context.Context, pcm []byte) (string, error) {
-			return r.transcribeRequest(ctx, pcm, load, request)
-		})
-		return &Recognizer{Sink: sink, session: ctx, release: release, runtime: r, load: load, request: request}, nil
+		return r.managedRecognizer(ctx, load, release, &workerRequest{priority: PriorityFinal, options: options}), nil
 	}
 	if err := plugin.checkAssets(ctx); err != nil {
 		return nil, err

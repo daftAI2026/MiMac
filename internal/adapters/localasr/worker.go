@@ -1,5 +1,5 @@
 // [INPUT] A pinned catalog model, route lifecycle, host activity, bounded PCM and per-request options.
-// [OUTPUT] A final transcript or error and content-free request diagnostics.
+// [OUTPUT] A final or preview transcript or error and content-free request diagnostics.
 // [POS] Host-leased local inference. Update CLAUDE.md when its lifecycle changes.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package localasr
@@ -126,6 +126,8 @@ type Runtime struct {
 	requestMu      sync.Mutex // Only one request may use the worker protocol at a time.
 	mu             sync.Mutex
 	closed         bool
+	finals         int         // waiting or running, guarded by mu
+	failedPreview  *workerLoad // only a failed preview permits rebinding a final
 	load           *workerLoad
 	generation     uint64
 	presses        int
@@ -151,6 +153,11 @@ const (
 // workerLoad owns the sole startup and its process. Closing done publishes
 // worker and err, including when retirement interrupted the launch.
 type workerLoad struct {
+	// Protected by Runtime.mu. A final seals all earlier snapshots.
+	epoch          uint64
+	cancelPreview  context.CancelFunc
+	successor      *workerLoad
+	model          Recommendation
 	plugin         *Plugin
 	reason         startupReason
 	generation     uint64
@@ -166,9 +173,13 @@ type workerLoad struct {
 }
 
 type workerRequest struct {
-	options RequestOptions
-	audio   AudioStats // guarded by Runtime.mu
-	issued  atomic.Bool
+	priority RequestPriority
+	rebound  *workerLoad // guarded by Runtime.mu
+	epoch    uint64
+	grace    time.Duration
+	options  RequestOptions
+	audio    AudioStats // guarded by Runtime.mu
+	issued   atomic.Bool
 }
 
 func NewRuntime(resources string, keepRunning func(string) func()) *Runtime {
@@ -198,6 +209,7 @@ func (r *Runtime) Reclaim() {
 // from reusing the same worker before the callback runs.
 func (r *Runtime) BindReclaim() func() {
 	r.mu.Lock()
+	r.failedPreview = nil
 	load := r.load
 	if load != nil {
 		load.reclaimPending = true
@@ -363,8 +375,7 @@ func (r *Runtime) acquireActivity(reason string) func() {
 // same load, including its initialization result, with route warmup.
 func (r *Runtime) matchingWorker(plugin *Plugin) *workerLoad {
 	load := r.load
-	if load == nil || load.reclaimPending || load.plugin.Path != plugin.Path || load.plugin.legacyDownload != plugin.legacyDownload ||
-		!sameManifest(load.plugin.Manifest, plugin.Manifest) {
+	if load == nil || load.reclaimPending || !load.matches(plugin) {
 		return nil
 	}
 	select {
@@ -388,6 +399,7 @@ func (r *Runtime) ensureWorker(plugin *Plugin, model Recommendation, reason star
 	if r.load != nil && r.load.reclaimPending {
 		cause = errWorkerReclaimed
 	}
+	previous := r.failedPreview
 	r.releaseWorker(cause)
 	base, cancelCause := context.WithCancelCause(context.Background())
 	ctx, timeoutCancel := context.WithTimeout(base, DrainTimeout)
@@ -397,9 +409,12 @@ func (r *Runtime) ensureWorker(plugin *Plugin, model Recommendation, reason star
 	}
 	r.generation++
 	load := &workerLoad{
-		plugin: plugin, reason: reason, generation: r.generation, startContext: ctx,
+		plugin: plugin, model: model, reason: reason, generation: r.generation, startContext: ctx,
 		cancel: cancel, done: make(chan struct{}), releaseStartup: releaseStartup,
 		exitReason: WorkerExitReasonNone,
+	}
+	if previous != nil && previous.matches(plugin) {
+		previous.successor = load
 	}
 	r.load = load
 	r.launches.Go(func() { r.launch(ctx, load, model) })
@@ -491,8 +506,25 @@ func hasNonZeroPCM(pcm []byte) bool {
 }
 
 func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *workerLoad, request *workerRequest) (string, error) {
-	r.requestMu.Lock()
-	defer r.requestMu.Unlock()
+	if cause := contextError(ctx); cause != nil {
+		return "", cause
+	}
+	preview := request != nil && request.priority == PriorityPreview
+	if preview {
+		// Activity can marshal to the main thread. Never hold the wire
+		// while waiting for it on behalf of a preview.
+		release := r.acquireActivity(activityForDecode)
+		defer release()
+		var ok bool
+		ctx, ok = r.tryPreview(ctx, load, request)
+		if !ok {
+			return "", context.Canceled
+		}
+	} else {
+		r.lockFinal(load)
+		load = r.recoverFinal(ctx, load, request)
+	}
+	defer r.unlockRequest(load, preview)
 	if cause := contextError(ctx); cause != nil {
 		return "", cause
 	}
@@ -566,19 +598,30 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	id := strconv.FormatUint(r.sequence, 10)
 	r.mu.Unlock()
 
-	releaseActivity := r.acquireActivity(activityForDecode)
-	text, issued, err := load.transcribe(ctx, id, pcm, options)
-	if request != nil && issued {
+	var text string
+	var issued bool
+	var err error
+	if preview {
+		text, issued, err = r.runPreview(ctx, load, id, pcm, request)
+	} else {
+		releaseActivity := r.acquireActivity(activityForDecode)
+		text, issued, err = load.transcribe(ctx, id, pcm, options)
+		releaseActivity()
+	}
+	if !preview && request != nil && issued {
 		request.issued.Store(true)
 	}
-	releaseActivity()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.decoding = false
 	if cause := contextError(ctx); cause != nil {
 		if r.load == load {
-			r.releaseWorker(cause)
+			if !preview {
+				r.releaseWorker(cause)
+			} else if err != nil && !errors.Is(err, ErrWorkerProtocolCancelled) {
+				r.discardPreview(load, cause)
+			}
 		}
 		r.scheduleIdle()
 		return "", cause
@@ -670,6 +713,7 @@ func (r *Runtime) stopIdleTimer() {
 
 func (r *Runtime) releaseWorker(cause error) {
 	r.stopIdleTimer()
+	r.failedPreview = nil
 	if r.load == nil {
 		return
 	}
@@ -701,6 +745,9 @@ func (r *Runtime) releaseWorker(cause error) {
 func (r *Runtime) workerMetadataLocked(load *workerLoad, request *workerRequest) WorkerMetadata {
 	if load == nil {
 		return WorkerMetadata{ExitReason: WorkerExitReasonNone}
+	}
+	if request != nil && request.rebound != nil {
+		load = request.rebound
 	}
 	r.markWorkerExitLocked(load)
 	metadata := WorkerMetadata{
@@ -1065,10 +1112,14 @@ func (w *modelWorker) read() (workerResponse, error) {
 }
 
 func (w *modelWorker) transcribe(id string, pcm []byte, options RequestOptions) (string, bool, error) {
-	issued, err := w.send(id, pcm, options)
+	issued, err := w.send(context.Background(), id, pcm, options)
 	if err != nil {
 		return "", issued, fmt.Errorf("local ASR: send PCM: %w", err)
 	}
+	return w.result(id, issued)
+}
+
+func (w *modelWorker) result(id string, issued bool) (string, bool, error) {
 	for {
 		response, err := w.read()
 		if err != nil {
@@ -1095,7 +1146,10 @@ func validPrompt(prompt string) bool {
 		strings.Count(prompt, "\n") < maxPromptTerms && strings.TrimSpace(prompt) != ""
 }
 
-func (w *modelWorker) send(id string, pcm []byte, options RequestOptions) (bool, error) {
+func (w *modelWorker) send(ctx context.Context, id string, pcm []byte, options RequestOptions) (bool, error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
 	if w.lines != nil {
 		encoder := json.NewEncoder(w.input)
 		const chunkSize = 64 << 10
@@ -1106,10 +1160,18 @@ func (w *modelWorker) send(id string, pcm []byte, options RequestOptions) (bool,
 			if err := encoder.Encode(chunk); err != nil {
 				return false, err
 			}
+			// Leave only complete lines on the pipe. The preview owner sends
+			// cancel for the collected chunks and consumes their terminal reply.
+			if ctx.Err() != nil {
+				return false, nil
+			}
 		}
 		message := map[string]any{"type": "transcribe", "id": id, "sample_rate": SampleRate}
 		if w.supportsPrompt && validPrompt(options.Prompt) {
 			message["prompt"] = options.Prompt
+		}
+		if ctx.Err() != nil {
+			return false, nil
 		}
 		if err := encoder.Encode(message); err != nil {
 			return false, err

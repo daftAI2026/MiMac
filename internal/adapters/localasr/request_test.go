@@ -108,7 +108,7 @@ func TestJSONWorkerHelper(t *testing.T) {
 	os.Exit(0)
 }
 
-func jsonRuntime(t *testing.T, ready string) (*Runtime, string) {
+func managedFixture(t *testing.T) (*Runtime, string) {
 	t.Helper()
 	model, _ := RecommendedModel("qwen3-asr-0-6b")
 	data := []byte("fixture")
@@ -120,6 +120,12 @@ func jsonRuntime(t *testing.T, ready string) (*Runtime, string) {
 	path := filepath.Join(root, model.ID, "plugin.json")
 	r := NewRuntime(root, nil)
 	t.Cleanup(func() { _ = r.Close() })
+	return r, path
+}
+
+func jsonRuntime(t *testing.T, ready string) (*Runtime, string) {
+	t.Helper()
+	r, path := managedFixture(t)
 	r.command = func(context.Context, *Plugin, Recommendation) (*exec.Cmd, bool, error) {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestJSONWorkerHelper$")
 		cmd.Env = append(os.Environ(), "MIMAC_TEST_JSON_READY="+ready)
