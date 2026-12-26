@@ -1,5 +1,5 @@
 // [INPUT] Owned ASR final results, history state and a delivery sink.
-// [OUTPUT] One shared settlement, delivery receipt and allowlisted history outcome.
+// [OUTPUT] One settlement and matching menu and history receipts.
 // [POS] Host final transcript settlement.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -116,9 +116,25 @@ func (s *shell) showDictationDeliveryNotice(token bridge.SessionToken, message s
 	})
 }
 
+// The notice may expire while the current copy slot still exists. Keep only
+// the issuing press and disposition alongside that slot, never a second text.
+type dictationCopyReceipt struct {
+	token    bridge.SessionToken
+	delivery dictationDelivery
+}
+
+func (s *shell) rememberDictationCopy(token bridge.SessionToken, text string, delivery dictationDelivery) {
+	s.uninsertedDictation = text
+	s.uninsertedReceipt = dictationCopyReceipt{token: token, delivery: delivery}
+	if text == "" {
+		s.uninsertedReceipt = dictationCopyReceipt{}
+	}
+}
+
 func (s *shell) copyUninsertedDictation() {
-	if s.uninsertedDictation != "" && s.writeDictationClipboard(s.uninsertedDictation) == nil {
-		s.uninsertedDictation = ""
+	receipt, text := s.uninsertedReceipt, s.uninsertedDictation
+	if text != "" && s.writeDictationClipboard(text) == nil && receipt == s.uninsertedReceipt && text == s.uninsertedDictation {
+		s.rememberDictationCopy(bridge.SessionToken{}, "", dictationNoDelivery)
 		s.clearDictationDeliveryNotice()
 		s.invalidateDeviceView()
 	}
@@ -275,7 +291,13 @@ func directHistoryOutcome(r dictation.DeliveryResult, attempted bool) dictationh
 			return o
 		}
 		if errors.Is(r.Err, textoutput.ErrSelectionChanged) {
-			return dictationhistory.Outcome{Delivery: dictationhistory.DeliveryBlocked, Detail: dictationhistory.DetailSelectionChanged}
+			// The adapter also rejects an unreadable range. Missing evidence
+			// cannot tell the user that their selection actually moved.
+			o.Delivery = dictationhistory.DeliveryBlocked
+			if diagnostic.Reason != "missing_selection" && (diagnostic.Reason != "marker_changed" || diagnostic.RetryReadResult == "changed") {
+				o.Detail = dictationhistory.DetailSelectionChanged
+			}
+			return o
 		}
 		if diagnostic.PasteRejectedBeforeSend() {
 			return dictationhistory.Outcome{Delivery: dictationhistory.DeliveryBlocked}
@@ -378,8 +400,9 @@ func (s *shell) finishDictationOutputWithTrace(
 		recordTrace(dictationOutputTraceNotClaimed, dictation.DeliveryResult{}, false)
 		return dictationNoDelivery, nil
 	}
+	evidence := directHistoryOutcome(receipt, attempted)
 	if history.token == token && history.saved {
-		s.recordHistoryOutcome(history, directHistoryOutcome(receipt, attempted))
+		s.recordHistoryOutcome(history, evidence)
 	}
 	if !s.desktopAllowed(history) {
 		recordTrace(dictationOutputTraceSuperseded, receipt, attempted)
@@ -417,15 +440,12 @@ func (s *shell) finishDictationOutputWithTrace(
 	var outcome dictationDelivery
 	switch {
 	case errors.Is(err, textoutput.ErrClipboardRestoreFailed):
-		s.uninsertedDictation = result.Text
 		s.setHistoryError("听写后未能恢复剪贴板")
 		outcome = dictationClipboardRestoreFailed
 	case receipt.Status == dictation.SentUnverified:
-		s.uninsertedDictation = result.Text
-		s.showDictationDeliveryNotice(token, "请核对本次输入结果")
+		s.showDictationDeliveryNotice(token, "已发送，请先核对原窗口")
 		outcome = dictationSentUnverified
 	case errors.Is(err, errDirectFocusUnavailable), errors.Is(err, textoutput.ErrSelectionChanged), errors.Is(err, textoutput.ErrNoInsertionTarget), errors.Is(err, textoutput.ErrSecureInput):
-		s.uninsertedDictation = result.Text
 		message := "本次未写入，可从菜单栏复制"
 		// A failed capture has no paste lease. Honor an opt-in for this
 		// released press only, without replacing any subsequent user copy.
@@ -444,18 +464,24 @@ func (s *shell) finishDictationOutputWithTrace(
 		s.showDictationDeliveryNotice(token, message)
 		outcome = dictationAvailableToCopy
 	case err != nil:
-		s.uninsertedDictation = result.Text
 		s.showDictationDeliveryNotice(token, "本次未写入，可从菜单栏复制")
 		outcome = dictationDeliveryFailed
 	default:
-		s.uninsertedDictation = ""
+		s.rememberDictationCopy(bridge.SessionToken{}, "", dictationNoDelivery)
 		outcome = dictationInserted
 		if !receipt.ClipboardHandled {
 			disposition = s.keepFinalOnClipboard(history, final.text)
 		}
 	}
-	if outcome != dictationInserted && s.clipboardPress == history {
-		s.clipboardPress = nil
+	if outcome != dictationInserted {
+		kind := outcome
+		if evidence.Delivery == dictationhistory.DeliveryBlocked {
+			kind = dictationAvailableToCopy
+		}
+		s.rememberDictationCopy(token, result.Text, kind)
+		if s.clipboardPress == history {
+			s.clipboardPress = nil
+		}
 	}
 	menu = outcome != dictationInserted
 	recordTrace(dictationOutputTraceForOutcome(outcome), receipt, true)

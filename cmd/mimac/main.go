@@ -1,5 +1,5 @@
 // [INPUT] MyGo host lifecycle, settings window callbacks and independent Dev flags.
-// [OUTPUT] Host egress policy, workspace and plugin lifecycle, tray projections and opt-in host diagnostics.
+// [OUTPUT] Host egress policy, workspace and plugin lifecycle, tray recovery receipts and opt-in host diagnostics.
 // [POS] Product entry point and composition root. Update CLAUDE.md.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 // MiMac uses MyGo as its desktop host. Device and audio adapters are activated
@@ -92,6 +92,7 @@ type shell struct {
 	initialOnboarding                bool
 	lateDictationResults             []string
 	uninsertedDictation              string
+	uninsertedReceipt                dictationCopyReceipt
 	dictationDeliveryNotice          *dictationDeliveryNotice
 	interruptedDictation             *interruptedDictation
 	automaticFallbackContext         context.Context

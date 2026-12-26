@@ -1,5 +1,5 @@
 // [INPUT] Device intent, reconciled capabilities, recovery slots and first-run progress.
-// [OUTPUT] Native menu groups and commands revalidated on the owner thread.
+// [OUTPUT] Native menu groups and receipt-bound recovery commands.
 // [POS] MyGo tray projection. AppKit owns placement, tracking and dismissal.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -34,12 +34,13 @@ type trayState struct {
 	trayRetrieval
 }
 
-// The current copy slot is a bare string. Compare a process-local fingerprint
-// and its delivery receipt without retaining discarded text or PCM in a menu.
+// Compare the issuing press, disposition and a process-local fingerprint
+// without retaining discarded text or PCM in a menu.
 var trayTextSeed = maphash.MakeSeed()
 
 type trayRetrieval struct {
 	current     uint64
+	slot        dictationCopyReceipt
 	receipt     weak.Pointer[dictationDeliveryNotice]
 	currentLen  int
 	notice      string
@@ -51,6 +52,7 @@ type trayRetrieval struct {
 
 func (s *shell) trayRetrieval() (r trayRetrieval) {
 	if text := s.uninsertedDictation; text != "" {
+		r.slot = s.uninsertedReceipt
 		r.current, r.currentLen = maphash.String(trayTextSeed, text), len(text)
 		if n := s.dictationDeliveryNotice; n != nil {
 			r.notice, r.receipt = n.message, weak.Make(n)
@@ -345,9 +347,16 @@ func (s *shell) trayRetrievalItems(r trayRetrieval) (items []*mygo.MenuItem) {
 		if r.notice != "" {
 			items = append(items, &mygo.MenuItem{Label: r.notice, Disabled: true})
 		}
-		items = append(items, &mygo.MenuItem{Label: "复制本次听写", Click: func(*mygo.MenuItem, *mygo.Window) {
+		label := "复制本次听写"
+		switch r.slot.delivery {
+		case dictationAvailableToCopy:
+			label = "复制未写入的听写"
+		case dictationSentUnverified, dictationClipboardRestoreFailed:
+			label = "复制待核对的听写"
+		}
+		items = append(items, &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) {
 			now := s.trayRetrieval()
-			if !s.closing && now.current == r.current && now.currentLen == r.currentLen &&
+			if !s.closing && now.slot == r.slot && now.current == r.current && now.currentLen == r.currentLen &&
 				(now.notice == "" || now.receipt == r.receipt) {
 				s.copyUninsertedDictation()
 			}
