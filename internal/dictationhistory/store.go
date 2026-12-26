@@ -1,5 +1,5 @@
 // [INPUT] History records and local files.
-// [OUTPUT] Private records, recordings and optional outcomes.
+// [OUTPUT] Private records, recordings, optional outcomes and recoverable deletion.
 // [POS] Dictation history store.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 // Package dictationhistory stores one private, durable record per accepted
@@ -85,7 +85,7 @@ func NewID() (string, error) {
 }
 
 // Open creates or opens a store at root and enforces private directory modes.
-// It cleans only root-level staging files older than a day, repairs the small
+// It finishes interrupted deletions, cleans stale staging files, repairs the
 // filename ordering index, then applies the supplied retention policy.
 func Open(root string, opts Options) (*Store, error) {
 	if strings.TrimSpace(root) == "" || opts.MaxAge < 0 || opts.MaxEntries < 0 || opts.MaxAudioBytes < 0 {
@@ -349,7 +349,7 @@ func (s *Store) Delete(id string) error {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("dictationhistory: record path is not a directory")
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := s.removeRecordDirectoryLocked(dir); err != nil {
 		return fmt.Errorf("dictationhistory: delete record: %w", err)
 	}
 	if err := syncDirectory(s.root); err != nil {
@@ -481,7 +481,7 @@ func (s *Store) deleteRecordLocked(record Record) error {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("dictationhistory: invalid record directory during retention")
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := s.removeRecordDirectoryLocked(dir); err != nil {
 		return fmt.Errorf("dictationhistory: remove record for retention: %w", err)
 	}
 	if err := removeIndexKey(s.root, record.StartedAt, id); err != nil {
@@ -489,6 +489,36 @@ func (s *Store) deleteRecordLocked(record Record) error {
 	}
 	s.invalidateIndexNames()
 	return nil
+}
+
+const deletingPrefix = ".deleting-"
+
+// Both explicit deletion and whole-record retention stop exposing the entire
+// row in one rename. Never remove a child while the original ID is visible.
+// A crash after the rename leaves only private cleanup and index repair for
+// Open. A unique destination lets a later record reuse the original ID safely.
+func (s *Store) removeRecordDirectoryLocked(dir string) error {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	retired := filepath.Join(s.root, deletingPrefix+hex.EncodeToString(nonce[:]))
+	if err := os.Rename(dir, retired); err != nil {
+		return err
+	}
+	if err := syncDirectory(s.root); err != nil {
+		return err
+	}
+	return os.RemoveAll(retired)
+}
+
+func deletionDirectory(name string) bool {
+	suffix, ok := strings.CutPrefix(name, deletingPrefix)
+	if !ok || len(suffix) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(suffix)
+	return err == nil
 }
 
 // Current staging lives at the store root. During backfill, remove only
@@ -506,7 +536,8 @@ func cleanupStaging(dir string, legacy bool) error {
 	for _, entry := range entries {
 		name := entry.Name()
 		metadata := strings.HasPrefix(name, ".record-") && strings.HasSuffix(name, ".tmp")
-		if !metadata && (legacy || !strings.HasPrefix(name, ".pending-")) {
+		deleting := !legacy && deletionDirectory(name)
+		if !deleting && !metadata && (legacy || !strings.HasPrefix(name, ".pending-")) {
 			continue
 		}
 		info, err := entry.Info()
@@ -516,7 +547,11 @@ func cleanupStaging(dir string, legacy bool) error {
 		if err != nil {
 			return fmt.Errorf("dictationhistory: inspect staging entry: %w", err)
 		}
-		if (legacy && !info.Mode().IsRegular()) || !stale(info.ModTime(), now) {
+		if deleting {
+			if !info.IsDir() {
+				continue
+			}
+		} else if (legacy && !info.Mode().IsRegular()) || !stale(info.ModTime(), now) {
 			continue
 		}
 		path := filepath.Join(dir, name)
@@ -526,7 +561,7 @@ func cleanupStaging(dir string, legacy bool) error {
 			err = os.Remove(path)
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("dictationhistory: remove stale staging entry: %w", err)
+			return fmt.Errorf("dictationhistory: remove retired or stale entry: %w", err)
 		}
 		removed = true
 	}
