@@ -1,5 +1,5 @@
-// [INPUT] A pinned catalog model, route lifecycle, host activity and bounded PCM.
-// [OUTPUT] One final transcript or error, with shared warmup and synchronous subprocess reclamation.
+// [INPUT] A pinned catalog model, route lifecycle, host activity, bounded PCM and per-request options.
+// [OUTPUT] A final transcript or error and content-free request diagnostics.
 // [POS] Host-leased local inference. Update CLAUDE.md when its lifecycle changes.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package localasr
@@ -20,12 +20,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const (
 	workerProtocol     = 3
 	workerMessageLimit = 1 << 20
 	workerIdleTimeout  = 10 * time.Minute
+	maxPromptBytes     = 128
+	maxPromptTerms     = 8
 )
 
 var (
@@ -64,12 +67,22 @@ const (
 	WorkerExitReasonRuntimeClosed     WorkerExitReason = "runtime_closed"
 )
 
+// AudioStats describes the complete s16le batch presented for managed decoding.
+// Zero samples means no batch. A nonzero sample warrants decoding, but does
+// not establish that the recording contains speech.
+type AudioStats struct {
+	ReceivedSamples  int
+	DigitalZeroSkips int
+	HasNonZeroPCM    bool
+}
+
 // WorkerMetadata snapshots the generation and request state for one
 // recognizer. RequestIssued is scoped to that recognizer even when the warm
 // worker is shared by later presses.
 type WorkerMetadata struct {
 	Generation    uint64
 	RequestIssued bool
+	Audio         AudioStats
 	ExitReason    WorkerExitReason
 }
 
@@ -153,7 +166,9 @@ type workerLoad struct {
 }
 
 type workerRequest struct {
-	issued atomic.Bool
+	options RequestOptions
+	audio   AudioStats // guarded by Runtime.mu
+	issued  atomic.Bool
 }
 
 func NewRuntime(resources string, keepRunning func(string) func()) *Runtime {
@@ -464,9 +479,24 @@ func (r *Runtime) transcribe(ctx context.Context, pcm []byte, load *workerLoad) 
 	return r.transcribeRequest(ctx, pcm, load, nil)
 }
 
+// Either byte of an s16le sample can carry the only nonzero bit. Never
+// trim pauses or use the capture meter's quiet threshold here.
+func hasNonZeroPCM(pcm []byte) bool {
+	for _, b := range pcm {
+		if b != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *workerLoad, request *workerRequest) (string, error) {
 	r.requestMu.Lock()
 	defer r.requestMu.Unlock()
+	if cause := contextError(ctx); cause != nil {
+		return "", cause
+	}
+	audio := AudioStats{ReceivedSamples: len(pcm) / 2, HasNonZeroPCM: hasNonZeroPCM(pcm)}
 	r.mu.Lock()
 	if cause := contextError(ctx); cause != nil {
 		r.mu.Unlock()
@@ -502,6 +532,34 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 		r.mu.Unlock()
 		return "", failure
 	}
+	if len(pcm)%2 != 0 {
+		r.mu.Unlock()
+		return "", errors.New("local ASR: incomplete s16le sample")
+	}
+	var options RequestOptions
+	if request != nil {
+		request.audio = audio
+		options = request.options
+	}
+	if !audio.HasNonZeroPCM {
+		defer r.mu.Unlock()
+		// Preserve known startup failures, but do not wait for a cold load
+		// just to skip a batch. The press still owns its normal release.
+		select {
+		case <-load.done:
+			if load.err != nil {
+				return "", load.err
+			}
+			if load.worker == nil || load.worker.exited() {
+				return "", r.workerFailureLocked(ErrWorkerExited, load, request, nil)
+			}
+		default:
+		}
+		if request != nil && audio.ReceivedSamples > 0 {
+			request.audio.DigitalZeroSkips++
+		}
+		return "", nil
+	}
 	r.stopIdleTimer()
 	r.decoding = true
 	r.sequence++
@@ -509,7 +567,7 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	r.mu.Unlock()
 
 	releaseActivity := r.acquireActivity(activityForDecode)
-	text, issued, err := load.transcribe(ctx, id, pcm)
+	text, issued, err := load.transcribe(ctx, id, pcm, options)
 	if request != nil && issued {
 		request.issued.Store(true)
 	}
@@ -558,11 +616,14 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	return strings.TrimSpace(text), nil
 }
 
-func (l *workerLoad) transcribe(ctx context.Context, id string, pcm []byte) (string, bool, error) {
+func (l *workerLoad) transcribe(ctx context.Context, id string, pcm []byte, options RequestOptions) (string, bool, error) {
 	select {
 	case <-ctx.Done():
 		return "", false, contextError(ctx)
 	case <-l.done:
+	}
+	if cause := contextError(ctx); cause != nil {
+		return "", false, cause
 	}
 	if l.err != nil {
 		return "", false, l.err
@@ -571,7 +632,7 @@ func (l *workerLoad) transcribe(ctx context.Context, id string, pcm []byte) (str
 		return "", false, ErrWorkerExited
 	}
 	stop := context.AfterFunc(ctx, func() { l.worker.killFor(exitReasonFor(contextError(ctx))) })
-	text, issued, err := l.worker.transcribe(id, pcm)
+	text, issued, err := l.worker.transcribe(id, pcm, options)
 	stop()
 	if cause := contextError(ctx); cause != nil {
 		return "", issued, cause
@@ -651,6 +712,7 @@ func (r *Runtime) workerMetadataLocked(load *workerLoad, request *workerRequest)
 	}
 	if request != nil {
 		metadata.RequestIssued = request.issued.Load()
+		metadata.Audio = request.audio
 	}
 	return metadata
 }
@@ -787,6 +849,8 @@ type modelWorker struct {
 	err    error
 	reason WorkerExitReason
 	closed bool
+
+	supportsPrompt bool // immutable after ready
 }
 
 func startWorker(cmd *exec.Cmd, speechWire bool) (*modelWorker, error) {
@@ -901,6 +965,8 @@ type workerResponse struct {
 	ModelID  string          `json:"model_id"`
 	Protocol int             `json:"protocol"`
 	Version  json.RawMessage `json:"version"`
+	Model    json.RawMessage `json:"model"`
+	Defaults json.RawMessage `json:"defaults"`
 	Text     string          `json:"text"`
 }
 
@@ -914,7 +980,61 @@ func (w *modelWorker) ready(modelID string) error {
 		(w.lines == nil && (string(response.Version) != strconv.Itoa(workerProtocol) || response.ModelID != modelID)) {
 		return errors.New("local ASR: worker could not load the model or has an incompatible protocol")
 	}
+	w.supportsPrompt = w.lines != nil && response.supportsPrompt(modelID)
 	return nil
+}
+
+// Optional capabilities must never turn a compatible ready into a hard failure.
+func (response workerResponse) supportsPrompt(modelID string) bool {
+	if response.ModelID != "" && response.ModelID != modelID {
+		return false
+	}
+	var size string
+	switch modelID {
+	case "qwen3-asr-0-6b":
+		size = "0.6B"
+	case "qwen3-asr-1-7b":
+		size = "1.7B"
+	default:
+		return false
+	}
+	var model struct {
+		Architecture string
+		Size         string `json:"size_label"`
+		Rate         int    `json:"sample_rate"`
+		Options      []struct {
+			Name, Type string
+			Required   *bool
+			Steers     bool
+			Default    json.RawMessage
+		}
+	}
+	if json.Unmarshal(response.Model, &model) != nil || model.Architecture != "qwen3-asr" || model.Size != size || model.Rate != SampleRate {
+		return false
+	}
+	if len(response.Defaults) > 0 {
+		var defaults *struct{ Prompt, Language json.RawMessage }
+		if json.Unmarshal(response.Defaults, &defaults) != nil || defaults == nil ||
+			(defaults.Prompt != nil && string(defaults.Prompt) != `""`) ||
+			(defaults.Language != nil && string(defaults.Language) != `"auto"`) {
+			return false
+		}
+	}
+	found := false
+	for _, option := range model.Options {
+		switch option.Name {
+		case "prompt":
+			if found || option.Type != "string" || option.Required == nil || *option.Required || !option.Steers || string(option.Default) != `""` {
+				return false
+			}
+			found = true
+		case "language":
+			if string(option.Default) != `"auto"` {
+				return false
+			}
+		}
+	}
+	return found
 }
 
 func (w *modelWorker) read() (workerResponse, error) {
@@ -944,8 +1064,8 @@ func (w *modelWorker) read() (workerResponse, error) {
 	return response, nil
 }
 
-func (w *modelWorker) transcribe(id string, pcm []byte) (string, bool, error) {
-	issued, err := w.send(id, pcm)
+func (w *modelWorker) transcribe(id string, pcm []byte, options RequestOptions) (string, bool, error) {
+	issued, err := w.send(id, pcm, options)
 	if err != nil {
 		return "", issued, fmt.Errorf("local ASR: send PCM: %w", err)
 	}
@@ -970,7 +1090,12 @@ func (w *modelWorker) transcribe(id string, pcm []byte) (string, bool, error) {
 	}
 }
 
-func (w *modelWorker) send(id string, pcm []byte) (bool, error) {
+func validPrompt(prompt string) bool {
+	return prompt != "" && len(prompt) <= maxPromptBytes && utf8.ValidString(prompt) &&
+		strings.Count(prompt, "\n") < maxPromptTerms && strings.TrimSpace(prompt) != ""
+}
+
+func (w *modelWorker) send(id string, pcm []byte, options RequestOptions) (bool, error) {
 	if w.lines != nil {
 		encoder := json.NewEncoder(w.input)
 		const chunkSize = 64 << 10
@@ -982,7 +1107,11 @@ func (w *modelWorker) send(id string, pcm []byte) (bool, error) {
 				return false, err
 			}
 		}
-		if err := encoder.Encode(map[string]any{"type": "transcribe", "id": id, "sample_rate": SampleRate}); err != nil {
+		message := map[string]any{"type": "transcribe", "id": id, "sample_rate": SampleRate}
+		if w.supportsPrompt && validPrompt(options.Prompt) {
+			message["prompt"] = options.Prompt
+		}
+		if err := encoder.Encode(message); err != nil {
 			return false, err
 		}
 		return true, nil

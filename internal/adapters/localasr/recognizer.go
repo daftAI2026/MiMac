@@ -1,4 +1,4 @@
-// [INPUT] A live or recorded session, a verified model and its leased runtime.
+// [INPUT] A live or recorded session, a verified model, its leased runtime and optional per-press hints.
 // [OUTPUT] A bounded PCM sink and a final local or loopback transcript.
 // [POS] Live and recorded local recognition. Update CLAUDE.md when this changes.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -17,14 +17,28 @@ func Open(ctx context.Context, path string) (*Recognizer, error) {
 	return (*Runtime)(nil).Open(ctx, path)
 }
 
+// RequestOptions applies only to the current managed recognition.
+type RequestOptions struct {
+	// Prompt is a speech-approved hint frozen by the caller for this press.
+	// Leave empty for unknown speech evidence. Use at most eight LF-separated
+	// terms and 128 UTF-8 bytes. Unsupported or invalid hints are ignored.
+	Prompt string
+}
+
 // Open freezes the manifest for one press. Imported HTTP plugins revalidate
 // files immediately. The managed worker validates files before a cold load.
 func (r *Runtime) Open(ctx context.Context, path string) (*Recognizer, error) {
+	return r.OpenWithOptions(ctx, path, RequestOptions{})
+}
+
+// OpenWithOptions freezes options for one press without changing worker defaults.
+// Imported loopback services never receive the prompt.
+func (r *Runtime) OpenWithOptions(ctx context.Context, path string, options RequestOptions) (*Recognizer, error) {
 	plugin, err := readManifest(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	return r.openPlugin(ctx, plugin)
+	return r.openPlugin(ctx, plugin, options)
 }
 
 // InspectModel validates a specific catalog entry without writing the selected ID.
@@ -52,10 +66,10 @@ func (r *Runtime) OpenVerified(ctx context.Context, verified *Plugin) (*Recogniz
 			return nil, err
 		}
 	}
-	return r.openPlugin(ctx, p)
+	return r.openPlugin(ctx, p, RequestOptions{})
 }
 
-func (r *Runtime) openPlugin(ctx context.Context, plugin *Plugin) (*Recognizer, error) {
+func (r *Runtime) openPlugin(ctx context.Context, plugin *Plugin, options RequestOptions) (*Recognizer, error) {
 	if model, managed := plugin.managedModel(); managed {
 		if r == nil {
 			return nil, errors.New("local ASR: managed runtime unavailable")
@@ -64,7 +78,7 @@ func (r *Runtime) openPlugin(ctx context.Context, plugin *Plugin) (*Recognizer, 
 		if err != nil {
 			return nil, err
 		}
-		request := &workerRequest{}
+		request := &workerRequest{options: options}
 		sink := openaispeech.NewBatchSink(func(ctx context.Context, pcm []byte) (string, error) {
 			return r.transcribeRequest(ctx, pcm, load, request)
 		})

@@ -1,5 +1,5 @@
 // [INPUT] Synthetic PCM, controlled helper processes and lease transitions.
-// [OUTPUT] Startup, failure attribution, serialization and reclamation checks.
+// [OUTPUT] Startup, silent batch activity, failure attribution, serialization and reclamation checks.
 // [POS] Local recognition worker lifecycle tests.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package localasr
@@ -536,6 +536,7 @@ func TestQwenStartupReasonControlsWarmup(t *testing.T) {
 func TestManagedWorkerActivityAndEmptyPCM(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	warmReleased := make(chan struct{})
 	var eventsMu sync.Mutex
 	var events []string
 	runtime := NewRuntime(t.TempDir(), func(reason string) func() {
@@ -546,6 +547,9 @@ func TestManagedWorkerActivityAndEmptyPCM(t *testing.T) {
 			eventsMu.Lock()
 			events = append(events, "end:"+reason)
 			eventsMu.Unlock()
+			if reason == activityForWarmup {
+				close(warmReleased)
+			}
 		}
 	})
 	t.Cleanup(func() { _ = runtime.Close() })
@@ -562,6 +566,13 @@ func TestManagedWorkerActivityAndEmptyPCM(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("background worker did not become ready")
 	}
+	// Ready is published before startup activity is released. Observe both
+	// events before asserting the activity order for subsequent presses.
+	select {
+	case <-warmReleased:
+	case <-ctx.Done():
+		t.Fatal("warmup activity did not end")
+	}
 	load, release, err := runtime.beginPress(ctx, plugin, model)
 	testutil.NoError(t, err)
 	transcribeCalls := 0
@@ -575,6 +586,11 @@ func TestManagedWorkerActivityAndEmptyPCM(t *testing.T) {
 	testutil.NoError(t, recognizer.Drain(ctx))
 	if transcribeCalls != 0 {
 		t.Fatalf("empty PCM made %d inference calls", transcribeCalls)
+	}
+	for _, pcm := range [][]byte{nil, {0, 0}} {
+		if text, err := runtime.transcribe(ctx, pcm, load); err != nil || text != "" {
+			t.Fatalf("empty or all-zero batch produced text or an error: %v", err)
+		}
 	}
 	worker := load.worker
 	runtime.ReclaimIdle()
