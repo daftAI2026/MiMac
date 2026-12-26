@@ -182,6 +182,10 @@ func (c *Client) authorized(req Request) bool {
 // Polish never publishes deltas. The caller may impose a shorter deadline
 // than the eight-second maximum for a manual request.
 func (c *Client) Polish(ctx context.Context, req Request) (resp Response, err error) {
+	return c.polish(ctx, req, nil)
+}
+
+func (c *Client) polish(ctx context.Context, req Request, history []chatMessage) (resp Response, err error) {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -201,7 +205,7 @@ func (c *Client) Polish(ctx context.Context, req Request) (resp Response, err er
 	if !validText(req.RawText) {
 		return resp, errInput
 	}
-	payload, err := requestBody(req, c.config.Model, c.config.Stream)
+	payload, err := conversationBody(req, c.config.Model, c.config.Stream, history)
 	if err != nil {
 		return resp, err
 	}
