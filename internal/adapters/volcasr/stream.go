@@ -1,4 +1,4 @@
-// [INPUT] Seed-ASR configuration, credentials and session audio.
+// [INPUT] Seed-ASR configuration, credentials, live policy and session audio.
 // [OUTPUT] Shared startup transport, streaming results and resource cleanup.
 // [POS] Seed-ASR WebSocket adapter.
 package volcasr
@@ -13,10 +13,12 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/websocket"
 	"mimac.local/mimac/internal/adapters/audiooutput"
+	"mimac.local/mimac/internal/privacy"
 )
 
 const (
@@ -113,15 +115,35 @@ type Sink struct {
 	partial     func(string, string)
 }
 
+// Client counts dial attempts, not frames or successful upgrades. Configure
+// Policy before use, support concurrent reads and never copy a used client.
+type Client struct {
+	Policy             func() privacy.EgressPolicy
+	blocked, forwarded atomic.Uint64
+}
+
+func (c *Client) Blocked() uint64   { return c.blocked.Load() }
+func (c *Client) Forwarded() uint64 { return c.forwarded.Load() }
+
+var defaultClient Client
+
 func Open(ctx context.Context, cfg Config, credentials Credentials) (*Sink, error) {
-	return OpenWithHotwords(ctx, cfg, credentials, nil)
+	return defaultClient.Open(ctx, cfg, credentials)
+}
+
+func (c *Client) Open(ctx context.Context, cfg Config, credentials Credentials) (*Sink, error) {
+	return c.OpenWithHotwords(ctx, cfg, credentials, nil)
 }
 
 // OpenWithHotwords opens one live session. The caller must supply only terms
 // approved for this destination, in priority order. The first frame is sent
 // before any audio is captured.
 func OpenWithHotwords(ctx context.Context, cfg Config, credentials Credentials, words []string) (*Sink, error) {
-	s, err := connect(ctx, cfg, credentials, words)
+	return defaultClient.OpenWithHotwords(ctx, cfg, credentials, words)
+}
+
+func (c *Client) OpenWithHotwords(ctx context.Context, cfg Config, credentials Credentials, words []string) (*Sink, error) {
+	s, err := c.connect(ctx, cfg, credentials, words, privacy.PhasePreStop)
 	if err == nil {
 		go s.writeAudio()
 	}
@@ -131,10 +153,14 @@ func OpenWithHotwords(ctx context.Context, cfg Config, credentials Credentials, 
 // TranscribeRecorded owns an independent socket and sends one PCM16 frame at
 // a time. A blocked write applies backpressure directly to this caller.
 func TranscribeRecorded(ctx context.Context, cfg Config, credentials Credentials, samples []int16) (string, error) {
+	return defaultClient.TranscribeRecorded(ctx, cfg, credentials, samples)
+}
+
+func (c *Client) TranscribeRecorded(ctx context.Context, cfg Config, credentials Credentials, samples []int16) (string, error) {
 	if len(samples) == 0 {
 		return "", ErrConfig
 	}
-	s, err := connect(ctx, cfg, credentials, nil)
+	s, err := c.connect(ctx, cfg, credentials, nil, privacy.PhasePostStop)
 	if err != nil {
 		return "", err
 	}
@@ -180,7 +206,7 @@ func (s *Sink) writeRecording(samples []int16) {
 	}
 }
 
-func startWebSocket(ctx context.Context, cfg Config, credentials Credentials, words []string) (*websocket.Conn, Diagnostics, error) {
+func (c *Client) startWebSocket(ctx context.Context, cfg Config, credentials Credentials, words []string, purpose privacy.EgressPurpose, phase privacy.EgressPhase) (*websocket.Conn, Diagnostics, error) {
 	var info Diagnostics
 	if err := ctx.Err(); err != nil {
 		return nil, info, err
@@ -216,6 +242,21 @@ func startWebSocket(ctx context.Context, cfg Config, credentials Credentials, wo
 	defer cancel()
 	deadline, _ := start.Deadline()
 	info.Phase = "dial"
+	// Check the whole requested session before DNS, TCP or upgrade. Require
+	// glossary permission even if an unsupported endpoint would strip terms.
+	policy := privacy.CurrentPolicy(c.Policy)
+	_, err = privacy.Authorize(policy, purpose, phase, wsConfig.Location.Host)
+	if err == nil && len(words) > 0 {
+		_, err = privacy.Authorize(policy, privacy.PurposeCloudGlossaryHint, phase, wsConfig.Location.Host)
+	}
+	if err != nil {
+		c.blocked.Add(1)
+		return nil, info, err
+	}
+	if err := start.Err(); err != nil {
+		return nil, info, err
+	}
+	c.forwarded.Add(1)
 	began := time.Now()
 	conn, err := dialContext(start, wsConfig)
 	info.Dial = time.Since(began)
@@ -303,8 +344,8 @@ func closeSocket(ws *websocket.Conn) {
 
 // connect starts the response reader. The caller owns the sole writer and
 // must finish it before Close returns.
-func connect(ctx context.Context, cfg Config, credentials Credentials, words []string) (*Sink, error) {
-	ws, info, err := startWebSocket(ctx, cfg, credentials, words)
+func (c *Client) connect(ctx context.Context, cfg Config, credentials Credentials, words []string, phase privacy.EgressPhase) (*Sink, error) {
+	ws, info, err := c.startWebSocket(ctx, cfg, credentials, words, privacy.PurposeCloudASR, phase)
 	if err != nil {
 		return nil, err
 	}

@@ -1,4 +1,4 @@
-// [INPUT] Validated Seed-ASR configuration, credential mode and cancelable context.
+// [INPUT] Validated Seed-ASR configuration, credential mode, live probe policy and context.
 // [OUTPUT] An authenticated WebSocket start check and stable error classification.
 // [POS] Streaming ASR adapter probe, called by the host without sending audio.
 package volcasr
@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"golang.org/x/net/websocket"
+	"mimac.local/mimac/internal/privacy"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -24,7 +25,14 @@ var errHandshakeReadLimit = errors.New("seed ASR: handshake read limit reached")
 // TestConnection checks the Seed-ASR WebSocket handshake and start request.
 // It does not send audio or expose provider response data.
 func TestConnection(ctx context.Context, cfg Config, credentials Credentials) error {
-	ws, _, err := startWebSocket(ctx, cfg, credentials, nil)
+	return defaultClient.TestConnection(ctx, cfg, credentials)
+}
+
+func (c *Client) TestConnection(ctx context.Context, cfg Config, credentials Credentials) error {
+	ws, _, err := c.startWebSocket(ctx, cfg, credentials, nil, privacy.PurposeCatalogProbe, privacy.PhaseUserInitiated)
+	if denied := privacy.Denial(err); denied != nil {
+		return denied
+	}
 	if err != nil {
 		return classifyConnectionProbeError(err)
 	}

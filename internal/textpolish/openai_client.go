@@ -1,4 +1,4 @@
-// [INPUT]: 固定端点、模型、凭据和本次授权的 Request。
+// [INPUT]: 固定端点、模型、凭据、实时出口策略和本次授权的 Request。
 // [OUTPUT]: 一次不可重放的 POST，返回通过协议和后验检查的候选或安全错误。
 // [POS]: 兼容聊天补全协议的网络适配器，禁止代理、重定向和自动重试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -20,6 +20,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mimac.local/mimac/internal/privacy"
 )
 
 const maxResponseBytes = 64 << 10
@@ -43,6 +45,9 @@ type Config struct {
 	APIKey            string
 	Stream            bool
 	AllowLoopbackHTTP bool
+	Policy            func() privacy.EgressPolicy
+	// Phase defaults to post-stop for existing completed-dictation callers.
+	Phase privacy.EgressPhase
 }
 
 // Client is safe for use by concurrent callers. It stores no request history.
@@ -50,6 +55,7 @@ type Client struct {
 	config    Config
 	local     bool
 	transport *http.Transport
+	cloud     *privacy.GuardedTransport
 }
 
 var _ Polisher = (*Client)(nil)
@@ -101,10 +107,37 @@ func NewClient(cfg Config) (*Client, error) {
 	}}
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
-	return &Client{config: cfg, local: local, transport: &http.Transport{
+	c := &Client{config: cfg, local: local, transport: &http.Transport{
 		DialContext: dialer.DialContext, Protocols: protocols,
 		DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: maxResponseBytes,
-	}}, nil
+	}}
+	if !local {
+		phase := cfg.Phase
+		if phase == 0 {
+			phase = privacy.PhasePostStop
+		}
+		c.cloud = &privacy.GuardedTransport{
+			Base: c.transport, Policy: func() privacy.EgressPolicy { return privacy.CurrentPolicy(cfg.Policy) },
+			Purpose: privacy.PurposeCloudTextPolish, Phase: phase,
+		}
+	}
+	return c, nil
+}
+
+// Blocked and Forwarded count cloud attempts only. Local workers are pinned
+// to a literal loopback peer and require separate per-request consent.
+func (c *Client) Blocked() uint64 {
+	if c.local {
+		return 0
+	}
+	return c.cloud.Blocked()
+}
+
+func (c *Client) Forwarded() uint64 {
+	if c.local {
+		return 0
+	}
+	return c.cloud.Forwarded()
 }
 
 var globalIPv6 = netip.MustParsePrefix("2000::/3")
@@ -173,7 +206,7 @@ func (c *Client) Polish(ctx context.Context, req Request) (resp Response, err er
 		return resp, err
 	}
 	resp.Status = StatusFailed
-	data, err := c.post(ctx, payload)
+	data, err := c.post(ctx, payload, len(req.ScopedTerms) > 0)
 	if err != nil {
 		return resp, err
 	}
@@ -193,7 +226,7 @@ func (c *Client) Polish(ctx context.Context, req Request) (resp Response, err er
 	return resp, nil
 }
 
-func (c *Client) post(ctx context.Context, payload []byte) ([]byte, error) {
+func (c *Client) post(ctx context.Context, payload []byte, glossaryHint bool) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.config.Endpoint, bytes.NewReader(payload))
 	if err != nil || ctx.Err() != nil {
 		return nil, errTransport
@@ -210,7 +243,15 @@ func (c *Client) post(ctx context.Context, payload []byte) ([]byte, error) {
 	req.Header.Set("Accept", expected)
 	// RoundTrip has no redirect or cookie handling. A fresh HTTP/1 connection
 	// and a non-replayable body also exclude transparent request retries.
-	res, err := c.transport.RoundTrip(req)
+	var res *http.Response
+	if c.local {
+		res, err = c.transport.RoundTrip(req)
+	} else {
+		res, err = c.cloud.Send(req, glossaryHint)
+	}
+	if denied := privacy.Denial(err); denied != nil {
+		return nil, denied
+	}
 	if err != nil {
 		return nil, errTransport
 	}

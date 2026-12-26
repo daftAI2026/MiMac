@@ -6,12 +6,19 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/adapters/volcasr"
+	"mimac.local/mimac/internal/privacy"
 )
 
 func TestCloudSettingsConnectionTestOwnsDraftAndCancelsOnClose(t *testing.T) {
@@ -104,5 +111,30 @@ func TestCloudSettingsConnectionTestOwnsDraftAndCancelsOnClose(t *testing.T) {
 	(<-dispatch)()
 	if third.ctx.Err() != context.Canceled || s.openAISpeechDraft != nil || draft.key != "" {
 		t.Fatal("closed modal retained an active connection test or credential")
+	}
+}
+
+func TestCloudSpeechProbeEgress(t *testing.T) {
+	var hits atomic.Uint64
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer server.Close()
+	t.Cleanup(func() { privacy.SetDefaultPolicy(nil) })
+	for _, selection := range []cloudSpeechSelection{
+		{provider: openAIProvider, batch: openaispeech.Config{BaseURL: server.URL}},
+		{provider: seedProvider, seed: volcasr.Config{Endpoint: strings.Replace(server.URL, "http", "ws", 1), AuthMode: volcasr.AuthAPIKey}},
+	} {
+		for _, allowFirst := range []bool{false, true} {
+			reads := 0
+			privacy.SetDefaultPolicy(func() privacy.EgressPolicy {
+				reads++
+				return privacy.EgressPolicy{AllowCatalogProbe: true, StrictLocalOnly: !allowFirst || reads > 1}
+			})
+			err := runCloudSpeechProbe(t.Context(), selection, "test-key")
+			draft := new(openAISpeechSettingsDraft)
+			draft.setProbeResult(err, 0)
+			if !errors.Is(err, privacy.ErrLocalOnlyBlocked) || !draft.probeFailed || !strings.Contains(draft.probeStatus, "严格本地") || hits.Load() != 0 {
+				t.Fatalf("allowFirst=%v err=%v status=%q hits=%d", allowFirst, err, draft.probeStatus, hits.Load())
+			}
+		}
 	}
 }

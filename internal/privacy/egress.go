@@ -1,5 +1,5 @@
 // [INPUT] Explicit purpose switches, processing phase and validated destination host.
-// [OUTPUT] Opaque one-use HTTP grants or credential-free policy errors.
+// [OUTPUT] Purpose checks, opaque one-use HTTP grants or credential-free policy errors.
 // [POS] Shared egress decision. See CLAUDE.md.
 package privacy
 
@@ -46,7 +46,9 @@ var (
 	ErrInvalidGrant     = errors.New("privacy: invalid or spent egress grant")
 )
 
-func (p EgressPolicy) check(purpose EgressPurpose, phase EgressPhase) error {
+// Check supports early refusal before reading credentials. Adapters must
+// still authorize the validated destination at the transport boundary.
+func (p EgressPolicy) Check(purpose EgressPurpose, phase EgressPhase) error {
 	if p.StrictLocalOnly {
 		return ErrLocalOnlyBlocked
 	}
@@ -74,23 +76,24 @@ func (p EgressPolicy) check(purpose EgressPurpose, phase EgressPhase) error {
 
 // EgressGrant copies share the same redemption bit. Its zero value is invalid.
 type EgressGrant struct {
-	purpose EgressPurpose
-	phase   EgressPhase
-	host    string
-	spent   *atomic.Bool
+	purpose      EgressPurpose
+	phase        EgressPhase
+	host         string
+	spent        *atomic.Bool
+	glossaryHint bool
 }
 
 // Authorize expects the validated URL.Host, including any explicit port.
 // The adapter remains responsible for approving the full endpoint and payload.
 func Authorize(policy EgressPolicy, purpose EgressPurpose, phase EgressPhase, targetHost string) (EgressGrant, error) {
-	if err := policy.check(purpose, phase); err != nil {
+	if err := policy.Check(purpose, phase); err != nil {
 		return EgressGrant{}, err
 	}
 	u, err := url.Parse("//" + targetHost)
 	if err != nil || u.Host != targetHost || u.Hostname() == "" || strings.HasSuffix(targetHost, ":") || strings.ContainsAny(targetHost, "/%?#@") {
 		return EgressGrant{}, ErrEgressDenied
 	}
-	return EgressGrant{purpose, phase, targetHost, new(atomic.Bool)}, nil
+	return EgressGrant{purpose: purpose, phase: phase, host: targetHost, spent: new(atomic.Bool)}, nil
 }
 
 type grantKey struct{}

@@ -1,4 +1,4 @@
-// [INPUT] Validated batch transcription configuration and a cancelable context.
+// [INPUT] Validated batch transcription configuration and live probe policy.
 // [OUTPUT] A bounded protocol check with a quiet synthetic tone and stable error classification.
 // [POS] HTTP ASR adapter probe, called by the host without recording a session.
 package openaispeech
@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"mimac.local/mimac/internal/privacy"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -39,7 +40,7 @@ func (c *Client) TestConnection(ctx context.Context) error {
 
 	probeClient := *c
 	probeClient.config.Prompt = ""
-	_, status, err := probeClient.transcribeWithStatus(probeCtx, connectionProbePCM(), nil)
+	_, status, err := probeClient.send(probeCtx, connectionProbePCM(), nil, c.probe)
 	if err == nil {
 		return nil
 	}
@@ -51,6 +52,9 @@ func (c *Client) TestConnection(ctx context.Context) error {
 	}
 	if status != 0 && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
 		return classifyProbeStatus(status)
+	}
+	if denied := privacy.Denial(err); denied != nil {
+		return denied
 	}
 	return classifyProbeError(err)
 }

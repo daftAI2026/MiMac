@@ -1,4 +1,4 @@
-// [INPUT] Provider configuration, PCM input and caller context.
+// [INPUT] Provider configuration, PCM input, live policy and caller context.
 // [OUTPUT] Provider-specific HTTP requests and decoded batch transcripts.
 // [POS] Batch cloud speech adapter and shared probe primitives.
 package openaispeech
@@ -17,13 +17,17 @@ import (
 	"strings"
 	"syscall"
 	"unicode/utf8"
+
+	"mimac.local/mimac/internal/privacy"
 )
 
 const maxResponseBytes = 1 << 20
 
 type Client struct {
 	config Config
-	http   *http.Client
+	// Set Policy before first use. Its callback must support concurrent reads.
+	Policy     func() privacy.EgressPolicy
+	asr, probe *privacy.GuardedTransport
 }
 
 func NewClient(config Config) (*Client, error) {
@@ -41,12 +45,22 @@ func NewClient(config Config) (*Client, error) {
 			return nil
 		}
 	}
-	return &Client{config: config, http: &http.Client{
-		Transport: &http.Transport{DialContext: dialer.DialContext, DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}}, nil
+	c := &Client{config: config}
+	base := &http.Transport{DialContext: dialer.DialContext, DisableKeepAlives: true}
+	guard := func(purpose privacy.EgressPurpose, phase privacy.EgressPhase) *privacy.GuardedTransport {
+		return &privacy.GuardedTransport{
+			Base: base, Policy: func() privacy.EgressPolicy { return privacy.CurrentPolicy(c.Policy) },
+			Purpose: purpose, Phase: phase, AllowLoopbackHTTP: dialer.Control != nil,
+		}
+	}
+	c.asr = guard(privacy.PurposeCloudASR, privacy.PhasePostStop)
+	c.probe = guard(privacy.PurposeCatalogProbe, privacy.PhaseUserInitiated)
+	return c, nil
+}
+
+func (c *Client) Blocked() uint64 { return c.asr.Blocked() + c.probe.Blocked() }
+func (c *Client) Forwarded() uint64 {
+	return c.asr.Forwarded() + c.probe.Forwarded()
 }
 
 func (c *Client) NewSink() *Sink {
@@ -59,13 +73,21 @@ func (c *Client) transcribe(ctx context.Context, pcm []byte) (string, error) {
 }
 
 func (c *Client) transcribeWithStatus(ctx context.Context, pcm []byte, hints *transcriptionHints) (string, int, error) {
+	return c.send(ctx, pcm, hints, c.asr)
+}
+
+func (c *Client) send(ctx context.Context, pcm []byte, hints *transcriptionHints, guard *privacy.GuardedTransport) (string, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.config.Timeout)
 	defer cancel()
 	request, err := c.request(ctx, pcm, hints)
 	if err != nil {
 		return "", 0, err
 	}
-	response, err := c.http.Do(request)
+	// A single RoundTrip cannot follow a redirect with credentials or PCM.
+	response, err := guard.Send(request, hints != nil)
+	if denied := privacy.Denial(err); denied != nil {
+		return "", 0, denied
+	}
 	if err != nil {
 		return "", 0, transportError(ctx)
 	}

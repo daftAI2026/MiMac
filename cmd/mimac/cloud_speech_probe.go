@@ -1,4 +1,4 @@
-// [INPUT] Current cloud modal draft, endpoint-scoped credentials and adapter probes.
+// [INPUT] Current cloud modal draft, endpoint-scoped credentials and live adapter probe policy.
 // [OUTPUT] Single-use, generation-bound checks and credential-free footer feedback.
 // [POS] Host-owned configuration check. Adapters implement the wire protocols. Update CLAUDE.md.
 package main
@@ -14,6 +14,7 @@ import (
 	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/platform/secretstore"
+	"mimac.local/mimac/internal/privacy"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -116,6 +117,14 @@ func (d *openAISpeechSettingsDraft) probeFeedback(stored bool) (text string, fai
 }
 
 func runCloudSpeechProbe(ctx context.Context, selection cloudSpeechSelection, value string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Avoid credential reads on denial. Both adapters check the live host
+	// policy again immediately before handing off the request or dial.
+	if err := privacy.CurrentPolicy(nil).Check(privacy.PurposeCatalogProbe, privacy.PhaseUserInitiated); err != nil {
+		return err
+	}
 	if selection.provider == seedProvider {
 		cfg := selection.seed
 		var credentials volcasr.Credentials
@@ -161,6 +170,10 @@ func (d *openAISpeechSettingsDraft) setProbeResult(err error, elapsed time.Durat
 	switch {
 	case err == nil:
 		d.probeStatus = fmt.Sprintf("连接成功 · %d ms", max(1, elapsed.Milliseconds()))
+	case errors.Is(err, privacy.ErrLocalOnlyBlocked):
+		d.probeStatus = "严格本地模式已阻止云端连接测试"
+	case errors.Is(err, privacy.ErrEgressDenied):
+		d.probeStatus = "未授权云端连接测试"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, voicetools.ErrProbeTimeout):
 		d.probeStatus = "连接超时，请检查网络或接口地址"
 	case errors.Is(err, voicetools.ErrProbeAuthentication):

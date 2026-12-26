@@ -36,7 +36,8 @@ func hotwordClient(t *testing.T, cfg Config, handler http.HandlerFunc) *Client {
 	testutil.NoError(t, err)
 	c, err := NewClient(cfg)
 	testutil.NoError(t, err)
-	c.http.Transport = fixtureTransport{target, c.http.Transport}
+	base := fixtureTransport{target, c.asr.Base}
+	c.asr.Base, c.probe.Base = base, base
 	return c
 }
 
