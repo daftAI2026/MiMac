@@ -95,4 +95,5 @@ The host composes application windows, the native device menu, voice tools, two-
 - [兼容路由](live_audio_route.go) 按工具共享偏好租约，每个输入独立持有预备资源，最后一个持有者核实身份后恢复原值。键盘停用由宿主关闭其接收端，遥控器断开只释放自己的资源。系统麦逐句选择物理输入，按 PID 和 UID 等待并监视接收端。[集成回归](keyboard_ime_test.go) 覆盖按住、锁定、早停排尾、恢复和双源交接。
 - [冲突提示](keyboard_conflict.go) 按需复用输入法快照或后台只读发现，停用与换键丢弃旧结果。缓存冲突工具身份，渲染时按当前目标重算建议。只对非当前目标提示可在输入法中关闭该快捷键。主窗成功开启后按首缺权限引导，首次麦克风授权完成后回主线程重查。首启不主动弹出权限请求，键盘设置面板只保留键帽、语音麦克风和已识别键盘。
 - [会话日志](audio_session_trace.go) 按键盘手势确认与实际结束记录 `press`、`release`，沿用同一按次、会话及结束策略。锁定后的停止计一次结束，取消不计松键。`prepared` 只从冻结策略和本次实际采集设备取得枚举，屏蔽名称、UID 和路径。
+- [本机托管识别](local_asr.go)由[离线租约](offline_execution.go)持有一个识别器。[分段](../../internal/adapters/localasr/continuous.go)按连续样本推进，已确认前缀仅在启用点阵字幕时显示。松键排空后由宿主统一结算一次。导入的回环 HTTP 继续使用各自请求限制。
 - [系统麦](sysmic_direct.go) 与遥控器共享 [Apple 识别](apple_audio.go)、[Hex](hex_recognition.go)、本机模型以及[流式和 HTTP 批量识别](openai_speech.go) 构造。每句冻结目标，由音频运行时启动识别、报告失败并在排空或取消后释放。遥控器独自持有 ATVV 连接。不可执行时监听器放行新按键。历史冻结本句来源，[字幕](voice_overlay.go)和[定稿](dictation_result.go)按会话令牌核对设备身份、代次及系统麦实例或遥控器连接。外部输入法结果未决且剪贴板换代时只允许手动取回。直连借板或发键前明确拒绝且未发送时，在原记录回填发送前阻断。单独的超时错误、取消和已发事件均不推断为阻断。

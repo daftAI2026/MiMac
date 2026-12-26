@@ -131,6 +131,15 @@ func (r *Runtime) recoverFinal(ctx context.Context, load *workerLoad, request *w
 		return nil
 	}
 	r.mu.Lock()
+	// Once a piece has been issued, the rest of this press must stay on
+	// its original worker generation, even if a later preview fails.
+	if request != nil && request.issued.Load() {
+		defer r.mu.Unlock()
+		if request.rebound != nil {
+			return request.rebound
+		}
+		return load
+	}
 	if r.failedPreview == load && ctx.Err() == nil {
 		r.mu.Unlock()
 		release := r.acquireActivity(activityForPressStartup)

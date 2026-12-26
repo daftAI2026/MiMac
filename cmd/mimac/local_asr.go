@@ -128,6 +128,10 @@ func localRecognition(config audioRouteConfig, capture func() (transcriptTarget,
 		return nil, nil, err
 	}
 	route.openWithVocabulary = open
+	if config.local != nil && config.local.IsManaged() {
+		route.onPartial = config.OnPartial
+		route.partialsEnabled = config.PartialsEnabled
+	}
 	route.readyOnPCM = true
 	route.drainTimeout = localasr.DrainTimeout
 	return route, runtime, nil

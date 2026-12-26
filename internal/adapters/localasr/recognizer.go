@@ -84,9 +84,15 @@ func (r *Runtime) OpenPreview(ctx context.Context, path string, grace time.Durat
 }
 
 func (r *Runtime) managedRecognizer(ctx context.Context, load *workerLoad, release func(), request *workerRequest) *Recognizer {
-	sink := openaispeech.NewBatchSink(func(ctx context.Context, pcm []byte) (string, error) {
+	decode := func(ctx context.Context, pcm []byte) (string, error) {
 		return r.transcribeRequest(ctx, pcm, load, request)
-	})
+	}
+	var sink Sink
+	if request != nil && request.priority == PriorityPreview {
+		sink = openaispeech.NewBatchSink(decode)
+	} else {
+		sink = newContinuousSink(ctx, decode)
+	}
 	return &Recognizer{Sink: sink, session: ctx, release: release, runtime: r, load: load, request: request}
 }
 
@@ -143,13 +149,36 @@ func (r *Runtime) openPlugin(ctx context.Context, plugin *Plugin, options Reques
 	return &Recognizer{Sink: client.NewSink(), session: ctx}, nil
 }
 
+// Sink preserves the same one-final contract for managed and HTTP workers.
+type Sink interface {
+	TryWrite([]int16) error
+	Drain(context.Context) error
+	Transcript() (string, bool, error)
+	FinalText() (string, error)
+	Close() error
+}
+
 type Recognizer struct {
-	*openaispeech.Sink
+	Sink
 	session context.Context
 	release func()
 	runtime *Runtime
 	load    *workerLoad
 	request *workerRequest
+}
+
+// SetPartialHandler exposes only completed, cumulative speech spans. Captions
+// are optional and never change segmentation, finalization or model input.
+func (s *Recognizer) SetPartialHandler(handler func(string, string)) error {
+	if c, ok := s.Sink.(*continuousSink); ok {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.sealed || c.closed {
+			return openaispeech.ErrSessionEnded
+		}
+		c.partial = handler
+	}
+	return nil
 }
 
 func (s *Recognizer) Drain(ctx context.Context) error {

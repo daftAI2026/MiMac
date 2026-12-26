@@ -15,7 +15,11 @@ flowchart LR
 
     capture -->|统一会话令牌| recognition
     capture -->|16 kHz PCM 与令牌| local
-    local -->|定稿沿直连路由| middle
+    local -->|托管模型 · 接收连续样本| spans["同一租约串行识别<br/>停顿优先 · 保留余尾"]
+    spans -->|录音中已确认前缀 · 启用字幕时| middle
+    spans -->|松键与 EOF 后合并完整定稿| middle
+    spans -->|撤销或分段失败| abort["取消工作并释放租约<br/>不交付片段"]
+    local -->|回环 HTTP 按供应商上限定稿| middle
     capture -->|松键与源 EOF| middle
     recognition -->|文本事件| middle
     capture -->|实验中转| anchor["确认原框及键盘归属，只有窗口时保留原生直写"]

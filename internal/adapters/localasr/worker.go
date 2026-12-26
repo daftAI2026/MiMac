@@ -570,7 +570,8 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	}
 	var options RequestOptions
 	if request != nil {
-		request.audio = audio
+		request.audio.ReceivedSamples += audio.ReceivedSamples
+		request.audio.HasNonZeroPCM = request.audio.HasNonZeroPCM || audio.HasNonZeroPCM
 		options = request.options
 	}
 	if !audio.HasNonZeroPCM {

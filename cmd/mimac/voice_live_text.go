@@ -15,6 +15,9 @@ func voiceToolLiveTextSetting(tool *voiceTool) (supported bool, status string) {
 		return false, "选择支持实时字幕的语音工具。"
 	}
 	if tool.id == localASRToolID {
+		if tool.local != nil && tool.local.IsManaged() {
+			return true, "长听写会分段显示已识别的文字，松键后写入整句。"
+		}
 		return false, "本机回环转写在松键后提供定稿。"
 	}
 	switch tool.liveText {

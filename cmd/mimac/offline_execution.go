@@ -270,6 +270,13 @@ type leasedRecognizer struct {
 	lease *offlineLease
 }
 
+func (l *leasedRecognizer) SetPartialHandler(fn func(string, string)) error {
+	if partial, ok := l.localRecognizer.(localPartialRecognizer); ok {
+		return partial.SetPartialHandler(fn)
+	}
+	return nil
+}
+
 func (l *leasedRecognizer) Drain(ctx context.Context) error {
 	return l.lease.failure(l.localRecognizer.Drain(ctx))
 }
