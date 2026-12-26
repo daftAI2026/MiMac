@@ -162,6 +162,17 @@ After `GENERAL_PERMISSIONS_PASS`, the full General route closes the exact Dev pe
 
 The ordinary runner opens General in the unified workspace and verifies one “管理权限…” action with status-only rows. Fixed legacy builds with a separate Settings window can still expose a dedicated Permissions tab.
 
+For a **remote-only** fixed Dev run, start with System Settings closed. Use one invocation to verify Input Monitoring, Device Control and Bluetooth on the same card. This also resumes when the list grants are already present. Missing Bluetooth stops before any grant. Microphone stays outside this scope even if its row is pending.
+
+```sh
+python3 script/permission_acceptance.py \
+  --bundle "$dev_app" --sha256 "$frozen_executable_sha" \
+  --fixed-dev-receipt "$dev_receipt" --output "$new_cache_directory" \
+  --interact --general-permissions --remote-only
+```
+
+Require `GENERAL_REMOTE_PASS` and `GENERAL_PERMISSIONS_CLEANUP_PASS`. The app stays open as in the full General route. Retire the exact verified Dev process before the next live preparation. Use the full General route when also testing the system microphone. Keep `--two-list-permissions-only` for isolated list tests. Switching between those and a separate Bluetooth run adds a second build and setup interval.
+
 To run only the Bluetooth stage after another scope, keep the exact Dev permission card open and pass the fixed Dev receipt. This entry reads the current full-first-use or ordinary-General card, then calls the same Bluetooth helper used by both full routes; it does not reopen or reset any permission. The default `runner` actor presses Allow only after all request checks pass. Use `--bluetooth-allow-actor user` when the user performed this turn's Allow; the journal records that declaration separately, and if the row is already authorized the stage performs readback only.
 
 For an explicit Bluetooth denial experiment, use `--bluetooth-deny` with a fresh isolated verification bundle on the default full first-use route. The runner reaches Bluetooth only after the ordinary Input Monitoring and Device Control steps, verifies the exact frontmost Apple UserNotificationCenter request and the unique enabled `Don't Allow`/localized denial control, then presses that control once. It records denial when the same app's `permission_guide` capability trace reports a `not_determined` → `denied` Bluetooth transition for the tested PID within that action's verification window, and rejects a later Bluetooth transition before readback. The first-use card can still show `授权…` with `已授权 2/3`: that row remains actionable there, and the summary counts grants rather than denied rows. A non-active ordinary General surface reports the denied status separately. The run stops before marking first-use complete. This option is isolated QA only; it cannot run against Dev/daily identities, reuse an already-authorized row, or alter TCC records. A subsequent denial run needs another unused verification identity.

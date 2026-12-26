@@ -275,6 +275,54 @@ class OrdinaryGeneralPermissionViewTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "scope changed"):
             runner.record_general_permissions_pass({"app": 101}, ordinary_permission_nodes(bluetooth=True), scope="test")
 
+    def test_remote_without_bluetooth_stops_before_the_first_drop(self):
+        runner = object.__new__(Acceptance)
+        runner.name, runner.remote_only = self.name, True
+        initial = ordinary_permission_nodes(input_pending=True, control_pending=True)
+        state = {"app": 101, "settings": 0}
+        with patch.object(runner, "preflight_no_existing_sheet", return_value=state), \
+             patch.object(runner, "open_ordinary_general_permission_card", return_value=(state, 101, initial)), \
+             patch.object(runner, "press_permission_row") as press:
+            with self.assertRaisesRegex(RuntimeError, "Bluetooth row"):
+                runner.run_general_permissions()
+            press.assert_not_called()
+
+    def test_remote_permissions_chain_stops_after_bluetooth_and_cleans_up(self):
+        for pending in (True, False):
+            with self.subTest(bluetooth_pending=pending):
+                runner = object.__new__(Acceptance)
+                runner.name, runner.remote_only = self.name, True
+                runner.general_settings = (202, "Device Control and Data Access")
+                stages = []
+                runner.record = lambda stage, values: stages.append((stage, values))
+                runner.ensure_general_microphone = lambda *_: self.fail("remote does not use the system microphone")
+                initial = ordinary_permission_nodes(bluetooth=True, bluetooth_pending=pending,
+                                                    microphone=True, microphone_pending=True)
+                granted = ordinary_permission_nodes(bluetooth=True, microphone=True, microphone_pending=True)
+                final = bluetooth_permission_target(granted, self.name, "ordinary-general-full")
+                with patch.object(runner, "ensure_bluetooth_permission", return_value=final) as bt, \
+                     patch.object(runner, "close_general_permissions") as cleanup:
+                    runner.complete_general_list_permissions({"app": 101, "settings": 202}, initial, "test")
+                self.assertEqual(bt.call_count, int(pending))
+                cleanup.assert_called_once_with(101)
+                self.assertEqual(stages[-1][0], "GENERAL_REMOTE_PASS")
+                self.assertEqual(stages[-1][1]["verified_permission_scope"], ["input", "device_control", "bluetooth"])
+                self.assertEqual(stages[-1][1]["permission_rows"]["rows"]["microphone"], "pending")
+
+    def test_remote_requires_bluetooth_and_rechecks_both_list_grants(self):
+        runner = object.__new__(Acceptance)
+        runner.name, runner.remote_only = self.name, True
+        runner.record = lambda *args: None
+        with self.assertRaisesRegex(RuntimeError, "Bluetooth"):
+            runner.record_general_permissions_pass({"app": 101, "settings": 202},
+                                                    ordinary_permission_nodes(), scope="test")
+        nodes = ordinary_permission_nodes(bluetooth=True, bluetooth_pending=True)
+        final = bluetooth_permission_target(ordinary_permission_nodes(bluetooth=True), self.name, "ordinary-general-full")
+        final["counts"]["rows"]["input"] = "pending"
+        with patch.object(runner, "ensure_bluetooth_permission", return_value=final), \
+             self.assertRaisesRegex(RuntimeError, "granted"):
+            runner.record_general_permissions_pass({"app": 101, "settings": 202}, nodes, scope="test")
+
     def test_manual_microphone_same_app_only(self):
         runner = object.__new__(Acceptance)
         runner.name, runner.auth_timeout = self.name, 1

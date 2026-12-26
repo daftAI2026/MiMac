@@ -35,7 +35,7 @@ Apple 本机识别和 Hex 本机识别省略 `--audio-backend` 与 `--target-pid
 
 安装包专项验收用 `prepare --installed-beta-manifest /path/to/release.json`，外部输入法仍传 `--target-pid`，整句验收传 `--expected-text`；多句时重复该参数。该入口启动已安装且已退出的 `/Applications/MiMac.app`，沿用正常配置。绑定日用进程之前先结束日用会话，按准备阶段结果推进；Beta 安装、系统要求重开及球体实窗变化另行核对。
 
-启动后先读按键映射的实际权限快照。出现缺权限状态时停止准备，按[固定权限流程](README_permissions.md)用同一 App 路径、可执行文件 SHA 与回执运行 `permission_acceptance.py`。只验遥控器时按实际缺项选择两项列表和蓝牙，保留已记录的原生投放，认证后核对旧新 PID 与实际权限。收尾被阻断的准备轮，复核原固定 App 再重新准备。遥控器已自动启用时直接核对本轮连接。界面仍提供「启用遥控器」时按一次，再读回权限和启用状态。观察器返回新鲜焦点样本后才报就绪，外部输入法还需本轮接收端样本。本机直连也核对当前按键映射状态。
+启动后先读按键映射的实际权限快照。出现缺权限状态时停止准备，按[固定权限流程](README_permissions.md)用同一 App 路径、可执行文件 SHA 与回执运行 `permission_acceptance.py`。只验遥控器时用 `--general-permissions --remote-only` 在同一小卡内依次核对输入监控、设备控制和蓝牙，保留已记录的原生投放，认证后核对旧新 PID 与实际权限。系统麦克风不在本次请求内。成功须同时有 `GENERAL_REMOTE_PASS` 和 `GENERAL_PERMISSIONS_CLEANUP_PASS`。收尾被阻断的准备轮，复核原固定 App 再重新准备。遥控器已自动启用时直接核对本轮连接。界面仍提供「启用遥控器」时按一次，再读回权限和启用状态。观察器返回新鲜焦点样本后才报就绪，外部输入法还需本轮接收端样本。本机直连也核对当前按键映射状态。
 
 同一轮分别收集以下证据，不能用其中一项替代其他项：
 

@@ -334,6 +334,7 @@ class Acceptance:
         self.cancel_reentry = getattr(args, "cancel_reentry", False)
         self.focus_check = getattr(args, "focus_check", False)
         self.two_list_permissions_only = getattr(args, "two_list_permissions_only", False)
+        self.remote_only = getattr(args, "remote_only", False)
         self.bluetooth_only = getattr(args, "bluetooth_only", False)
         self.cold_settings_reattach = getattr(args, "cold_settings_reattach", False)
         self.bluetooth_deny = getattr(args, "bluetooth_deny", False)
@@ -373,6 +374,8 @@ class Acceptance:
             raise RuntimeError("--capture-device-control-frames is only valid on the isolated full first-use route or its recorded input-drop resume")
         if self.two_list_permissions_only and not self.general_permissions:
             raise RuntimeError("--two-list-permissions-only requires --general-permissions")
+        if self.remote_only and (not self.general_permissions or self.two_list_permissions_only):
+            raise RuntimeError("--remote-only requires --general-permissions without --two-list-permissions-only")
         self.focus_recovery_attempts = set()
         self.focus_visit_sequence = 0
         selected_scopes = sum((self.existing_input, self.general_permissions, self.resume_input_drop,
@@ -465,6 +468,7 @@ class Acceptance:
                 "cold-settings-reattach" if self.cold_settings_reattach else
                 "ordinary-cancel-reentry" if self.cancel_reentry else
                 "ordinary-general-two-list-only" if self.two_list_permissions_only else
+                "ordinary-general-remote" if self.remote_only else
                 "ordinary-general-permissions"
             )
             self.record("identity", {**identity, "mode": mode})
@@ -877,7 +881,11 @@ class Acceptance:
         )
         # Reuse existing grants if a previous run ended on this card.
         initial_counts = ordinary_permission_counts(initial_nodes, self.name)
+        if initial_counts is None:
+            raise RuntimeError("could not verify the initial General permission rows")
         self.general_row_keys = frozenset(initial_counts["rows"])
+        if getattr(self, "remote_only", False) and "bluetooth" not in self.general_row_keys:
+            raise RuntimeError("remote acceptance requires the Bluetooth row before requesting any permission")
         if not two_list_only and initial_counts["rows"].get("input") == "granted":
             return self.complete_general_list_permissions(state, initial_nodes, "ordinary-general-existing-grants")
         input_title = general_input_action_target(
@@ -1388,6 +1396,16 @@ class Acceptance:
             rows = counts["rows"]
         if set(rows) != expected:
             raise RuntimeError("ordinary permission scope changed after Bluetooth")
+        if getattr(self, "remote_only", False):
+            required = ["input", "device_control", "bluetooth"]
+            if any(rows.get(key) != "granted" for key in required):
+                raise RuntimeError("remote input, device control and Bluetooth must all be granted")
+            self.record("GENERAL_REMOTE_PASS", {
+                "scope": scope, "verified_permission_scope": required,
+                "app": state["app"], "settings": state["settings"],
+                "permission_rows": counts, "full_first_use_verified": False,
+            })
+            return
         if rows.get("microphone") == "pending":
             counts = self.ensure_general_microphone(state["app"], rows)
             rows = counts["rows"]
@@ -4528,6 +4546,8 @@ def main():
                         help="cold-enter ordinary General settings and grant Input Monitoring; handle Bluetooth through its exact Dev request when present")
     parser.add_argument("--two-list-permissions-only", action="store_true",
                         help="with --general-permissions, grant both ordinary list rows while recording Bluetooth status separately")
+    parser.add_argument("--remote-only", action="store_true",
+                        help="with --general-permissions, verify both list grants and Bluetooth in one run, leaving the system microphone untouched")
     parser.add_argument("--cancel-reentry", action="store_true",
                         help="drop Input Monitoring once from the ordinary permission card, cancel its exact system password sheet, then verify every actual permission row and card re-entry are unchanged")
     parser.add_argument("--drag-regressions-only", action="store_true",
