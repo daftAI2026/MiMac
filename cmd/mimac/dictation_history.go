@@ -1,5 +1,5 @@
 // [INPUT] A captured voice press, editor observation or final text and the matching audio receipt.
-// [OUTPUT] One history record with independently settled outcomes whose tool_name preserves the concrete provider or model used at press start. Late fallback updates the original token and stores the actual recognizer separately.
+// [OUTPUT] At most one retained record with independently settled outcomes whose tool_name preserves the concrete provider or model used at press start. Late fallback updates the original token and stores the actual recognizer separately.
 // [POS] Dictation history capture and workspace actions. Update CLAUDE.md with this contract.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -438,6 +438,10 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 		clear(wav.Samples)
 		s.setHistoryError(historyAudioFull)
 	}
+	if !text {
+		// Audio-only retention without a WAV has no recoverable payload.
+		return
+	}
 	press.saved = s.queueHistory(save(nil))
 }
 
@@ -603,6 +607,7 @@ func (s *shell) mergeHistoryRowWithRevision(row historyPanelEntry, replaced bool
 	})
 	if at < len(s.historyRows) && s.historyRows[at].ID == row.ID {
 		old := s.historyRows[at]
+		row = preserveTemporaryHistoryRow(old, row)
 		row.revision = old.revision
 		if replaced || !old.storeRevision.Matches(row.storeRevision) || old.Text != row.Text || old.TranscriptSource != row.TranscriptSource {
 			row.revision++
@@ -766,6 +771,7 @@ func (s *shell) setHistoryRetention(voice, enabled bool) {
 		s.historyAudioEpoch++
 	} else {
 		s.historyTextEpoch++
+		s.cancelManualHistory()
 		if p := s.historyObserved; p != nil {
 			p.text, p.pendingFinal = false, dictationFinal{}
 			if !s.voiceOverlay.interim.PartialsEnabled() && s.clipboardPress != p {

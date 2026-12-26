@@ -90,6 +90,7 @@ func TestHistoryManualCommitsOnlyCurrentJob(t *testing.T) {
 			}
 			r, _ := store.Get("one")
 			s := &shell{page: pageHistory}
+			s.preferencesState.value.KeepDictationText = true
 			s.historyRows = []historyPanelEntry{historyRow(r)}
 			s.historyJobs = newHistoryJobQueue()
 			tasks := make(chan func(), 10)

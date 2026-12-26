@@ -1,5 +1,5 @@
 // [INPUT] History snapshots, original outcomes, recording actions and optional manual polish.
-// [OUTPUT] Two-row cards with a selectable transcript or accessible status above the action footer.
+// [OUTPUT] Two-row cards with a selectable saved or page-only transcript or accessible status above the action footer.
 // [POS] Virtual history list and native action menus.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -15,6 +15,8 @@ import (
 )
 
 type historyPanelEntry struct {
+	temporary       bool
+	storedText      string
 	storeRevision   dictationhistory.Revision
 	revision        uint64
 	wavBytes        int64
@@ -33,6 +35,29 @@ type historyPanelEntry struct {
 	manual              bool
 	RecordingAvailable  bool
 	RecordingIncomplete bool
+}
+
+func (entry historyPanelEntry) savedTranscript() string {
+	if entry.temporary {
+		return entry.storedText
+	}
+	return entry.Text
+}
+
+// preserveTemporaryHistoryRow overlays a page-only transcript on a fresh
+// Store snapshot only while the original row and transcript are unchanged.
+func preserveTemporaryHistoryRow(current, incoming historyPanelEntry) historyPanelEntry {
+	if !current.temporary || incoming.temporary || current.ID == "" || current.ID != incoming.ID ||
+		!current.storeRevision.Matches(incoming.storeRevision) || current.storedText != incoming.Text {
+		return incoming
+	}
+	incoming.temporary = true
+	incoming.storedText = current.storedText
+	incoming.Text = current.Text
+	incoming.manual = current.manual
+	incoming.retranscribedBy = current.retranscribedBy
+	incoming.TranscriptSource = current.TranscriptSource
+	return incoming
 }
 
 func (entry historyPanelEntry) permitsRetranscription() bool {
@@ -403,6 +428,9 @@ func historyMetadata(c *ui.Context, a appearance, actions historyPanelActions, e
 		return ui.Text(c, text).SingleLine().Shrink(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 	}
 	label(entry.CreatedAt.Local().Format("15:04"))
+	if entry.temporary {
+		historyBadge(c, a, actions, "仅本页", "info.circle", "此转写结果只显示在当前历史页，不写入已保存记录；离开历史页后清除。", a.theme.TextMuted, a.theme.SurfaceHover)
+	}
 	if name := historyModelName(entry.ToolName); name != "" {
 		label(name).Shrink(1).MinWidth(0).Tooltip(historyDisplayLabel(entry.ToolName)).Description(historyDisplayLabel(entry.ToolName))
 	}

@@ -3,7 +3,7 @@
 // Opt in via script/verify_browser_text_output.py --direct-workflow.
 // Editors are disposable browser or Cocoa fixtures checked by PID.
 // [INPUT] 合成按键、音频和真实编辑器
-// [OUTPUT] 宿主定稿、选区复读、发键计数、首存与独立历史回执
+// [OUTPUT] 宿主定稿、选区复读、发键计数、独立留存选择、首存与历史回执
 // [POS] 按键、音频会话、投递与历史的全链路回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -68,6 +68,9 @@ func TestNativeDirectHostMatrix(t *testing.T) {
 		runMatrixRoute(t, openAISpeechToolID, []matrixCase{
 			{"pipeline_exact", "input", "input", "", false, nil},
 			{"pipeline_ambiguous", "textarea", "textarea", "", false, nil},
+			{"history_audio_only", "input", "input", "", false, nil},
+			{"history_text_only", "textarea", "textarea", "", false, nil},
+			{"history_disabled", "input", "input", "", false, nil},
 			{"pipeline_password", "input", "password", "", false, textoutput.ErrSecureInput},
 			{"preempt", "input", "textarea", "same_range", true, nil},
 		})
@@ -302,6 +305,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 	waitHostSignal(t, s.liveAudio.connection.Done())
 	device, _ := bridge.NewDevice("live-host", 1)
 	input := s.inputSource.(*fakeInputSourceController)
+	historySize := 0
 	for n, tc := range cases {
 		if !t.Run(tc.name, func(t *testing.T) {
 			slowAX := tc.slowAX()
@@ -329,13 +333,15 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				raw = "用node js写，支持API和3个，v1.02 0017"
 				text = raw
 				switch tc.name {
-				case "pipeline_exact":
+				case "pipeline_exact", "history_audio_only", "history_text_only", "history_disabled":
 					text = "用Node.js写，支持 API 和 3 个，v1.02 0017"
 				case "pipeline_ambiguous":
 					raw = "Cloud Code 与 Google Cloud Code"
 					text = raw
 				}
 			}
+			keepText := tc.name != "history_disabled" && tc.name != "history_audio_only"
+			keepAudio := tc.name != "history_disabled" && tc.name != "history_text_only"
 			var board *textoutput.MatrixClipboard
 			selectionGap := tc.adoptedGap() || tc.name == "missing_before_post" || tc.name == "drift_after_gap"
 			if tc.keep || tc.action != "" || matrixUsesPaste(tc.end) || selectionGap || slowAX || tc.slowBoard() || tc.inputCounterChange() {
@@ -348,6 +354,8 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				if tc.name == "copy_before_post" {
 					board.CopyBeforePost()
 				}
+				s.setHistoryRetention(false, keepText)
+				s.setHistoryRetention(true, keepAudio)
 				s.preferencesState.value.CopyDictationToClipboard = tc.keep
 				if n > 0 {
 					s.preferencesState.value.ShowLiveText = false
@@ -382,7 +390,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			active := edge(devices.EdgeDown)
 			var history *historyPress
 			mygo.RunOnMain(func() { history = s.desktopPress })
-			if history == nil || history.token != active.Token || history.id == "" || history.clipboardGuard == nil {
+			if history == nil || history.token != active.Token || history.text != keepText || history.audio != keepAudio || (history.id != "") != (keepAudio || keepText) || history.clipboardGuard == nil {
 				t.Fatal("missing press identity or clipboard guard")
 			}
 			src, pcm := feedMatrixPCM(t, sources, n == 0 && toolID == localASRToolID)
@@ -704,9 +712,14 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			case blocked || tc.end == "readonly":
 				want.Delivery = dictationhistory.DeliveryBlocked
 			}
-			checkMatrixHistory(t, s, n+1, text, history.id, want)
+			var expectedMutations int32
+			if keepText || keepAudio {
+				historySize++
+				expectedMutations = int32(1 + boolNumber(want.Delivery != ""))
+			}
+			checkMatrixHistory(t, s, historySize, text, history, want)
 			countMutations := mutations.Load() - priorMutations
-			if countMutations != int32(1+boolNumber(want.Delivery != "")) {
+			if countMutations != expectedMutations {
 				t.Fatalf("history mutation count %d", mutations.Load())
 			}
 			receipt := string(textoutput.DictationDeliveryStatus(deliveryErr))
@@ -762,7 +775,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				}
 			}
 			t.Logf("receipt=%s clipboard_disposition=%s original_record=%s mutations=%d", receipt, disposition, history.id, countMutations)
-			t.Logf("press=%d session=%d %s->%s samples=%d keys=%s pastes=%s exact=true history=%d source_unchanged=true final_reply_to_idle=%v", n+1, active.Token.ID(), tc.start, tc.end, samples, keys, pastes, n+1, elapsed)
+			t.Logf("press=%d session=%d %s->%s samples=%d keys=%s pastes=%s exact=true history=%d source_unchanged=true final_reply_to_idle=%v", n+1, active.Token.ID(), tc.start, tc.end, samples, keys, pastes, historySize, elapsed)
 		}) {
 			return
 		}
@@ -860,24 +873,39 @@ func directMatrixServer(t *testing.T) (requests chan []byte, finals chan string,
 	return requests, finals, count, server.URL
 }
 
-func checkMatrixHistory(t *testing.T, s *shell, size int, text, id string, want dictationhistory.Outcome) {
+func checkMatrixHistory(t *testing.T, s *shell, size int, text string, press *historyPress, want dictationhistory.Outcome) {
 	t.Helper()
-	rows := make(chan []dictationhistory.Record, 1)
+	type listing struct {
+		records []dictationhistory.Record
+		err     error
+	}
+	rows := make(chan listing, 1)
 	mygo.RunOnMain(func() {
 		if !s.queueHistory(func(store *dictationhistory.Store, err error) {
 			if err != nil {
-				rows <- nil
+				rows <- listing{err: err}
 				return
 			}
-			records, _ := store.List()
-			rows <- records
+			records, err := store.List()
+			rows <- listing{records, err}
 		}) {
-			rows <- nil
+			rows <- listing{err: fmt.Errorf("history barrier not queued")}
 		}
 	})
-	records := <-rows
-	if len(records) != size || records[0].ID != id || records[0].Transcript != text || records[0].ToolID != s.currentVoiceTool ||
-		records[0].TranscriptSource != dictationhistory.TranscriptSourceProvider || !records[0].HasAudio() {
+	result := <-rows
+	records := result.records
+	if result.err != nil || len(records) != size {
+		t.Fatalf("history barrier: got %d rows, want %d: %v", len(records), size, result.err)
+	}
+	if !press.text && !press.audio {
+		return
+	}
+	state, source := dictationhistory.TranscriptAvailable, dictationhistory.TranscriptSourceProvider
+	if !press.text {
+		text, state, source = "", dictationhistory.TranscriptUnavailable, ""
+	}
+	if records[0].ID != press.id || records[0].Transcript != text || records[0].ToolID != s.currentVoiceTool ||
+		records[0].TranscriptState != state || records[0].TranscriptSource != source || records[0].HasAudio() != press.audio {
 		t.Fatalf("press %d history mismatch (%d rows)", size, len(records))
 	}
 	if records[0].Outcome != want {

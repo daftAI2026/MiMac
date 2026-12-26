@@ -38,12 +38,15 @@ flowchart LR
     snapshot -->|版本一致| manual["工作线程读取并关闭录音，8 kHz 转为 16 kHz<br/>获得识别权后复核服务配置代次"]
     snapshot -->|记录或录音已更换| keep
     manual -->|共享录后识别入口| recognize["本机独占运行时 · 已装语言 · 批量或 Seed 流式"]
-    recognize -->|非空结果，写回前复核任务和原稿版本| history
+    recognize -->|非空结果，复核任务和原稿版本| retention{"本次文字保存选择仍有效？"}
+    retention -->|开启且同代| history
+    retention -->|关闭且同代| pageOnly["仅本页显示，可主动复制<br/>离页、删除或原稿变化即清除"]
+    retention -->|已切换| keep
     recognize -->|失败、取消或记录变化| keep["原稿不变，不投递"]
     middle -->|核对 token、宿主、路由和本按撤销位| current{"仍有桌面操作资格？"}
     current -->|无| lateCopy
     current -->|有且允许实时字幕| hud
-    middle -->|唯一终稿| history
+    middle -->|按本轮留存选择结算，只有录音时须有附件| history
     current -->|有且定稿归属可证| delivery
     delivery -->|保护输入或目标不可写| copy
     delivery --> receipt["分别记录菜单可取、剪贴板处置与实际发送"]

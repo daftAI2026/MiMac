@@ -1,3 +1,6 @@
+// [INPUT] A selected recording revision, recognizer and text retention generation.
+// [OUTPUT] A validated manual transcript, stored or shown on this history page only.
+// [POS] Host manual transcription lifecycle. See CLAUDE.md.
 package main
 
 import (
@@ -34,10 +37,13 @@ type recordedHistoryState struct {
 }
 
 type manualHistoryJob struct {
-	recordID  string
-	kind, key string
-	ctx       context.Context
-	cancel    context.CancelFunc
+	keepText      bool
+	textEpoch     uint64
+	recordID      string
+	storeRevision dictationhistory.Revision
+	kind, key     string
+	ctx           context.Context
+	cancel        context.CancelFunc
 }
 
 // A canceled retry owns the slot until its worker acknowledges cancellation.
@@ -202,7 +208,7 @@ func (s *shell) startManualHistory(id, key, generation string) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), manualRecordedTimeout)
-	job := &manualHistoryJob{recordID: id, kind: selected.kind, key: selected.key, ctx: ctx, cancel: cancel}
+	job := &manualHistoryJob{keepText: s.preferencesState.value.KeepDictationText, textEpoch: s.historyTextEpoch, recordID: id, storeRevision: row.storeRevision, kind: selected.kind, key: selected.key, ctx: ctx, cancel: cancel}
 	s.manual = job
 
 	s.setHistoryError("")
@@ -223,7 +229,8 @@ func (s *shell) startManualHistory(id, key, generation string) {
 			recording, err = store.OpenRecording(id)
 		}
 		if errors.Is(err, dictationhistory.ErrAudioNotFound) || err == nil &&
-			(!recording.Revision.Matches(row.storeRevision) || recording.Transcript != row.Text || recording.AudioIncomplete != row.RecordingIncomplete) {
+			(recording.Record.ID != id || recording.Record.ID != row.ID || !recording.Revision.Matches(row.storeRevision) ||
+				recording.Transcript != row.savedTranscript() || recording.AudioIncomplete != row.RecordingIncomplete) {
 			err = dictationhistory.ErrTranscriptConflict
 		}
 		// Revalidate after waiting for the recorded-PCM gate. A menu or
@@ -279,6 +286,11 @@ func (s *shell) startManualHistory(id, key, generation string) {
 					s.finishManualHistory(job, historyPanelEntry{}, errors.Join(err, ctx.Err()))
 					return
 				}
+				if job.textEpoch != s.historyTextEpoch {
+					defer s.recordedWorkerDone()
+					s.finishManualHistory(job, historyPanelEntry{}, context.Canceled)
+					return
+				}
 				s.commitManualHistory(job, recording.Record, selected, final.text, post)
 			})
 		}()
@@ -291,13 +303,33 @@ func (s *shell) startManualHistory(id, key, generation string) {
 func (s *shell) commitManualHistory(job *manualHistoryJob, original dictationhistory.Record, p recordedProvider, text string, post func(func())) {
 	if !s.queueHistory(func(store *dictationhistory.Store, err error) {
 		var updated dictationhistory.Record
-		if err == nil {
+		if err == nil && job.keepText {
 			err = store.UpdateTranscriptIfCurrent(job.ctx, original, text, dictationhistory.TranscriptSourceManual, p.name, p.key)
+		}
+		if err == nil && !job.keepText && job.ctx != nil {
+			err = job.ctx.Err()
 		}
 		if err == nil {
 			updated, err = store.Get(job.recordID)
 		}
+		if err == nil && updated.ID != job.recordID {
+			err = dictationhistory.ErrTranscriptConflict
+		}
 		row := historyRow(updated)
+		if !job.keepText && err == nil {
+			if job.ctx != nil && job.ctx.Err() != nil {
+				err = job.ctx.Err()
+			} else if !updated.Revision.Matches(original.Revision) || updated.Transcript != original.Transcript || !updated.HasAudio() {
+				err = dictationhistory.ErrTranscriptConflict
+			} else {
+				row.temporary = true
+				row.storedText = updated.Transcript
+				row.Text = text
+				row.manual = true
+				row.retranscribedBy = p.name + "（仅本页）"
+				row.TranscriptSource = "手动重转写（仅本页）"
+			}
+		}
 		post(func() {
 			defer s.recordedWorkerDone()
 			s.finishManualHistory(job, row, err)
@@ -318,6 +350,25 @@ func (s *shell) finishManualHistory(job *manualHistoryJob, row historyPanelEntry
 	}
 	switch {
 	case err == nil:
+		found := false
+		baseStillCurrent := false
+		for _, current := range s.historyRows {
+			if current.ID == job.recordID {
+				found = true
+				baseStillCurrent = current.storeRevision.Matches(job.storeRevision)
+				break
+			}
+		}
+		if !found {
+			return
+		}
+		if !baseStillCurrent {
+			s.setHistoryError("记录已更改，未替换文字。")
+			return
+		}
+		if !job.keepText && job.textEpoch != s.historyTextEpoch {
+			return
+		}
 		s.mergeHistoryRowWithRevision(row, true)
 		s.setHistoryError("")
 	case errors.Is(err, errProviderChanged):

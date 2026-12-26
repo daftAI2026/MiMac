@@ -1,5 +1,5 @@
 // [INPUT] MyGo host lifecycle, settings window callbacks and independent Dev flags.
-// [OUTPUT] Workspace and plugin lifecycle, tray projections and opt-in host diagnostics.
+// [OUTPUT] Host egress policy, workspace and plugin lifecycle, tray projections and opt-in host diagnostics.
 // [POS] Product entry point and composition root. Update CLAUDE.md.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 // MiMac uses MyGo as its desktop host. Device and audio adapters are activated
@@ -297,6 +297,7 @@ func (s *shell) ready(ctx context.Context, show, showSpecified bool, smoke time.
 }
 
 func main() {
+	installHostEgressPolicy()
 	if len(os.Args) > 1 && os.Args[1] == permissionguide.RegistrationProbeFlag {
 		if err := runPermissionRegistrationProbe(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
