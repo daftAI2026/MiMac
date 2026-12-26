@@ -60,14 +60,24 @@ func (r *Runtime) OpenPreview(ctx context.Context, path string, grace time.Durat
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	load := r.matchingWorker(plugin)
+	request, err := r.previewRequestLocked(ctx, load, grace)
+	if err != nil {
+		return nil, err
+	}
+	r.presses++
+	return r.managedRecognizer(ctx, load, r.pressRelease(ctx), request), nil
+}
+
+// Both public snapshots and in-press previews share the exact worker fence.
+func (r *Runtime) previewRequestLocked(ctx context.Context, load *workerLoad, grace time.Duration) (*workerRequest, error) {
 	if err := contextError(ctx); err != nil {
 		return nil, err
 	}
 	if r.closed {
 		return nil, errRuntimeClosed
 	}
-	load := r.matchingWorker(plugin)
-	if load == nil {
+	if load == nil || load != r.load || load.reclaimPending {
 		return nil, context.Canceled
 	}
 	select {
@@ -78,9 +88,7 @@ func (r *Runtime) OpenPreview(ctx context.Context, path string, grace time.Durat
 	default:
 		return nil, context.Canceled
 	}
-	r.presses++
-	request := &workerRequest{priority: PriorityPreview, epoch: load.epoch, grace: min(grace, 250*time.Millisecond)}
-	return r.managedRecognizer(ctx, load, r.pressRelease(ctx), request), nil
+	return &workerRequest{priority: PriorityPreview, epoch: load.epoch, grace: min(grace, 250*time.Millisecond)}, nil
 }
 
 func (r *Runtime) managedRecognizer(ctx context.Context, load *workerLoad, release func(), request *workerRequest) *Recognizer {

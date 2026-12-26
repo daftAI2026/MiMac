@@ -37,6 +37,7 @@ var errEarlyPiecesEnabled = errors.New("local ASR: early pieces are already enab
 var errEarlyPiecesCallback = errors.New("local ASR: early pieces callback is required")
 
 type continuousSink struct {
+	pause                 *pausePreview
 	partial               func(string, string)
 	earlyNotify           func(string, int64, int64)
 	ctx                   context.Context
@@ -108,6 +109,9 @@ func (s *continuousSink) TryWrite(samples []int16) error {
 		binary.LittleEndian.PutUint16(s.pending[off+2*i:], uint16(v))
 	}
 	s.acceptedSamples += int64(len(samples))
+	if s.pause != nil {
+		s.previewAcceptedLocked(samples)
+	}
 	if s.running == nil && s.shouldConsumeLocked() {
 		s.running = make(chan struct{})
 		go s.consume()
@@ -126,6 +130,7 @@ func (s *continuousSink) failLocked(err error) {
 	if s.err == nil {
 		s.err = err
 	}
+	s.stopPauseLocked()
 	s.cancel(err)
 	s.pending = nil
 	s.result.Reset()
@@ -241,6 +246,7 @@ func (s *continuousSink) Drain(ctx context.Context) error {
 		return openaispeech.ErrSessionEnded
 	}
 	s.sealed = true
+	s.stopPauseLocked()
 	stop := context.AfterFunc(ctx, func() { s.cancel(contextError(ctx)) })
 	defer stop()
 	if ctx.Err() != nil {
@@ -284,6 +290,7 @@ func (s *continuousSink) FinalText() (string, error) {
 func (s *continuousSink) Close() error {
 	s.mu.Lock()
 	s.closed = true
+	s.stopPauseLocked()
 	s.partial = nil
 	s.earlyNotify = nil
 	s.cancel(context.Canceled)
