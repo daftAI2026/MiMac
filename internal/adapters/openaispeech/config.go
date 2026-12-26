@@ -27,6 +27,7 @@ const (
 	defaultMaxAudioBytes   = 120 * SampleRate * 2
 	maxAudioBytes          = 24 << 20
 	maxAPIKeyBytes         = 4096
+	maxPromptBytes         = 4096
 )
 
 var (
@@ -105,7 +106,7 @@ func (c Config) Normalize() (Config, error) {
 	}
 	if len(c.BaseURL) > 2048 || !validText(c.Model, 256) || strings.IndexFunc(c.Model, unicode.IsSpace) >= 0 ||
 		!validText(c.Language, 32) || strings.IndexFunc(c.Language, unicode.IsSpace) >= 0 ||
-		!validText(c.Prompt, 4096) || !ValidAPIKey(c.APIKey) ||
+		!validText(c.Prompt, maxPromptBytes) || !ValidAPIKey(c.APIKey) ||
 		c.Timeout < 0 || c.Timeout > 5*time.Minute || c.MaxAudioBytes < 2 || c.MaxAudioBytes > maxAudioBytes || c.MaxAudioBytes%2 != 0 {
 		return Config{}, ErrInvalidConfig
 	}

@@ -24,7 +24,7 @@ var errHandshakeReadLimit = errors.New("seed ASR: handshake read limit reached")
 // TestConnection checks the Seed-ASR WebSocket handshake and start request.
 // It does not send audio or expose provider response data.
 func TestConnection(ctx context.Context, cfg Config, credentials Credentials) error {
-	ws, _, err := startWebSocket(ctx, cfg, credentials)
+	ws, _, err := startWebSocket(ctx, cfg, credentials, nil)
 	if err != nil {
 		return classifyConnectionProbeError(err)
 	}

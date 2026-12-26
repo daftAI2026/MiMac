@@ -39,7 +39,7 @@ func (c *Client) TestConnection(ctx context.Context) error {
 
 	probeClient := *c
 	probeClient.config.Prompt = ""
-	_, status, err := probeClient.transcribeWithStatus(probeCtx, connectionProbePCM())
+	_, status, err := probeClient.transcribeWithStatus(probeCtx, connectionProbePCM(), nil)
 	if err == nil {
 		return nil
 	}

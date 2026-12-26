@@ -114,7 +114,14 @@ type Sink struct {
 }
 
 func Open(ctx context.Context, cfg Config, credentials Credentials) (*Sink, error) {
-	s, err := connect(ctx, cfg, credentials)
+	return OpenWithHotwords(ctx, cfg, credentials, nil)
+}
+
+// OpenWithHotwords opens one live session. The caller must supply only terms
+// approved for this destination, in priority order. The first frame is sent
+// before any audio is captured.
+func OpenWithHotwords(ctx context.Context, cfg Config, credentials Credentials, words []string) (*Sink, error) {
+	s, err := connect(ctx, cfg, credentials, words)
 	if err == nil {
 		go s.writeAudio()
 	}
@@ -127,7 +134,7 @@ func TranscribeRecorded(ctx context.Context, cfg Config, credentials Credentials
 	if len(samples) == 0 {
 		return "", ErrConfig
 	}
-	s, err := connect(ctx, cfg, credentials)
+	s, err := connect(ctx, cfg, credentials, nil)
 	if err != nil {
 		return "", err
 	}
@@ -173,7 +180,7 @@ func (s *Sink) writeRecording(samples []int16) {
 	}
 }
 
-func startWebSocket(ctx context.Context, cfg Config, credentials Credentials) (*websocket.Conn, Diagnostics, error) {
+func startWebSocket(ctx context.Context, cfg Config, credentials Credentials, words []string) (*websocket.Conn, Diagnostics, error) {
 	var info Diagnostics
 	if err := ctx.Err(); err != nil {
 		return nil, info, err
@@ -217,7 +224,10 @@ func startWebSocket(ctx context.Context, cfg Config, credentials Credentials) (*
 		err = ErrConnect
 	} else {
 		var ws *websocket.Conn
-		ws, err = initialize(start, deadline, wsConfig, &handshakeConn{Conn: conn}, &info)
+		if !cfg.supportsHotwords() {
+			words = nil
+		}
+		ws, err = initialize(start, deadline, wsConfig, &handshakeConn{Conn: conn}, &info, words)
 		if err == nil && start.Err() == nil {
 			return ws, info, nil
 		}
@@ -232,7 +242,7 @@ func startWebSocket(ctx context.Context, cfg Config, credentials Credentials) (*
 	return nil, info, &streamFailure{info, err}
 }
 
-func initialize(ctx context.Context, deadline time.Time, cfg *websocket.Config, conn *handshakeConn, info *Diagnostics) (*websocket.Conn, error) {
+func initialize(ctx context.Context, deadline time.Time, cfg *websocket.Config, conn *handshakeConn, info *Diagnostics, words []string) (*websocket.Conn, error) {
 	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, ErrConnect
 	}
@@ -264,7 +274,7 @@ func initialize(ctx context.Context, deadline time.Time, cfg *websocket.Config, 
 	ws.MaxPayloadBytes = maxResponseBytes
 	info.Phase = "init_write"
 	began = time.Now()
-	err = websocket.Message.Send(ws, startFrame())
+	err = websocket.Message.Send(ws, sessionStartFrame(words))
 	info.InitWrite = time.Since(began)
 	if err != nil {
 		return nil, ErrTransport
@@ -293,8 +303,8 @@ func closeSocket(ws *websocket.Conn) {
 
 // connect starts the response reader. The caller owns the sole writer and
 // must finish it before Close returns.
-func connect(ctx context.Context, cfg Config, credentials Credentials) (*Sink, error) {
-	ws, info, err := startWebSocket(ctx, cfg, credentials)
+func connect(ctx context.Context, cfg Config, credentials Credentials, words []string) (*Sink, error) {
+	ws, info, err := startWebSocket(ctx, cfg, credentials, words)
 	if err != nil {
 		return nil, err
 	}

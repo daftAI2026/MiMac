@@ -114,7 +114,12 @@ func checkWAV(t *testing.T, wav []byte) {
 func TestTranscriptionErrors(t *testing.T) {
 	for status, expected := range map[int]error{401: ErrUnauthorized, 429: ErrRateLimited, 503: ErrServer, 400: ErrRequest, 200: ErrResponse} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// Finish the upload before closing this single-use connection.
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					t.Error(err)
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(status)
 				fmt.Fprint(w, `{"error":"synthetic-secret"}`)

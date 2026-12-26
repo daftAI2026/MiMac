@@ -54,14 +54,14 @@ func (c *Client) NewSink() *Sink {
 }
 
 func (c *Client) transcribe(ctx context.Context, pcm []byte) (string, error) {
-	text, _, err := c.transcribeWithStatus(ctx, pcm)
+	text, _, err := c.transcribeWithStatus(ctx, pcm, nil)
 	return text, err
 }
 
-func (c *Client) transcribeWithStatus(ctx context.Context, pcm []byte) (string, int, error) {
+func (c *Client) transcribeWithStatus(ctx context.Context, pcm []byte, hints *transcriptionHints) (string, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.config.Timeout)
 	defer cancel()
-	request, err := c.request(ctx, pcm)
+	request, err := c.request(ctx, pcm, hints)
 	if err != nil {
 		return "", 0, err
 	}
@@ -108,7 +108,7 @@ func (c *Client) transcribeWithStatus(ctx context.Context, pcm []byte) (string, 
 	return text, status, err
 }
 
-func (c *Client) request(ctx context.Context, pcm []byte) (*http.Request, error) {
+func (c *Client) request(ctx context.Context, pcm []byte, hints *transcriptionHints) (*http.Request, error) {
 	if c.config.Protocol == ProtocolDeepgram {
 		return c.deepgramRequest(ctx, pcm)
 	}
@@ -120,7 +120,16 @@ func (c *Client) request(ctx context.Context, pcm []byte) (*http.Request, error)
 	if c.config.OpenAILanguageHints && c.config.Model == DefaultModel {
 		languageField = "languages[]"
 	}
-	fields := []multipartField{{"model", c.config.Model}, {languageField, c.config.Language}, {"prompt", c.config.Prompt}}
+	prompt := c.config.Prompt
+	if hints != nil {
+		prompt = hints.prompt
+	}
+	fields := []multipartField{{"model", c.config.Model}, {languageField, c.config.Language}, {"prompt", prompt}}
+	if hints != nil {
+		for _, word := range hints.keywords {
+			fields = append(fields, multipartField{"keywords[]", word})
+		}
+	}
 	if c.config.Protocol == ProtocolElevenLabs {
 		path = "/speech-to-text"
 		fields = []multipartField{{"model_id", c.config.Model}, {"language_code", c.config.Language},
