@@ -702,6 +702,9 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				dots.checkExit(t, s)
 			}
 			var want dictationhistory.Outcome
+			if keepAudio && !keepText {
+				want.Reason = dictationhistory.ReasonTextNotRetained
+			}
 			switch {
 			case preempt:
 				want.Delivery = dictationhistory.DeliveryAvailable
