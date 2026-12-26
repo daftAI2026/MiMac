@@ -3,6 +3,7 @@
 package localasr
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mimac.local/mimac/internal/adapters/openaispeech"
 )
 
 // The helper echoes a digest and its raw request. Checking each interval
@@ -277,5 +280,227 @@ func TestManagedRecordingExpandedHistory(t *testing.T) {
 				t.Fatalf("expected %d samples got %d", n, count)
 			}
 		})
+	}
+}
+
+func TestEnableEarlyPiecesRequiresManagedUnusedRecognizer(t *testing.T) {
+	callback := func(string, int64, int64) {}
+	batch := &Recognizer{Sink: openaispeech.NewBatchSink(func(context.Context, []byte) (string, error) {
+		return "", nil
+	})}
+	if err := batch.EnableEarlyPieces(callback); err == nil {
+		t.Fatal("non-managed recognizer accepted early pieces")
+	}
+
+	sink := newContinuousSink(t.Context(), func(context.Context, []byte) (string, error) { return "", nil })
+	defer sink.Close()
+	r := &Recognizer{Sink: sink}
+	if err := r.EnableEarlyPieces(nil); err == nil {
+		t.Fatal("nil callback accepted")
+	}
+	if err := r.EnableEarlyPieces(callback); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.EnableEarlyPieces(callback); err == nil {
+		t.Fatal("duplicate enable accepted")
+	}
+	later := newContinuousSink(t.Context(), func(context.Context, []byte) (string, error) { return "", nil })
+	defer later.Close()
+	r = &Recognizer{Sink: later}
+	if err := r.TryWrite([]int16{1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.EnableEarlyPieces(callback); err == nil {
+		t.Fatal("enable after first TryWrite accepted")
+	}
+}
+
+func TestContinuousEarlyPiecesKeepCoverageAcrossSmallWrites(t *testing.T) {
+	first := earlyTestPCM(20, [2]int{16 * SampleRate, 16*SampleRate + 600*SampleRate/1000})
+	tail := earlyTestPCM(4)
+	input := append(append([]int16(nil), first...), tail...)
+
+	type earlyEvent struct {
+		text              string
+		covered, accepted int64
+	}
+	events := make(chan earlyEvent, 4)
+	requests := make(chan []byte, 4)
+	lockChecks := make(chan bool, 4)
+	calls := 0
+	sink := newContinuousSink(t.Context(), func(_ context.Context, pcm []byte) (string, error) {
+		calls++
+		requests <- append([]byte(nil), pcm...)
+		return fmt.Sprintf("piece%d", calls), nil
+	})
+	defer sink.Close()
+	r := &Recognizer{Sink: sink, session: t.Context()}
+	if err := r.EnableEarlyPieces(func(text string, covered, accepted int64) {
+		locked := !sink.mu.TryLock()
+		if !locked {
+			sink.mu.Unlock()
+		}
+		lockChecks <- locked
+		events <- earlyEvent{text: text, covered: covered, accepted: accepted}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for pos, turn := 0, 0; pos < len(first); turn++ {
+		block := []int{320, 997, 16000}[turn%3]
+		end := min(len(first), pos+block)
+		if err := r.TryWrite(first[pos:end]); err != nil {
+			t.Fatalf("first input offset %d: %v", pos, err)
+		}
+		pos = end
+	}
+	var event earlyEvent
+	select {
+	case event = <-events:
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing early confirmation")
+	}
+	if event.text != "piece1" || event.covered != 16*SampleRate+300*SampleRate/1000 || event.accepted != 20*SampleRate {
+		t.Fatalf("unexpected early event: %+v", event)
+	}
+	if locked := <-lockChecks; locked {
+		t.Fatal("early callback ran while holding the sink lock")
+	}
+	if err := r.TryWrite(tail); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if text, final, err := r.Transcript(); err != nil || !final || text != "piece1 piece2" {
+		t.Fatalf("final transcript %q final=%t err=%v", text, final, err)
+	}
+	if len(events) != 0 {
+		t.Fatal("Drain emitted an early callback")
+	}
+	firstRequest, tailRequest := <-requests, <-requests
+	want := testPCMBytes(input)
+	got := append(firstRequest, tailRequest...)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("decoded PCM coverage differs: got %d bytes, want %d", len(got), len(want))
+	}
+	sink.mu.Lock()
+	covered := sink.coveredSamples
+	sink.mu.Unlock()
+	if covered != int64(len(input)) {
+		t.Fatalf("covered %d samples, want %d", covered, len(input))
+	}
+}
+
+func TestContinuousEarlyDrainWaitsAndDrainsOnlyTail(t *testing.T) {
+	input := earlyTestPCM(40, [2]int{16 * SampleRate, 16*SampleRate + 600*SampleRate/1000})
+	started, release := make(chan struct{}), make(chan struct{})
+	requests := make(chan int, 4)
+	events := make(chan struct{}, 2)
+	calls := 0
+	sink := newContinuousSink(t.Context(), func(_ context.Context, pcm []byte) (string, error) {
+		calls++
+		requests <- len(pcm) / 2
+		if len(pcm) == 0 {
+			return "", errors.New("empty decode")
+		}
+		if calls == 1 {
+			close(started)
+			<-release
+			return "early", nil
+		}
+		return "tail", nil
+	})
+	defer sink.Close()
+	r := &Recognizer{Sink: sink, session: t.Context()}
+	if err := r.EnableEarlyPieces(func(string, int64, int64) { events <- struct{}{} }); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.TryWrite(input); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("early request did not start")
+	}
+	drained := make(chan error, 1)
+	go func() { drained <- r.Drain(t.Context()) }()
+	waitContinuousSeal(t, sink)
+	close(release)
+	select {
+	case err := <-drained:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Drain did not finish after the in-flight request")
+	}
+	first, tail := <-requests, <-requests
+	wantFirst := 16*SampleRate + 300*SampleRate/1000
+	if first != wantFirst || tail != len(input)-wantFirst {
+		t.Fatalf("requests covered %d and %d samples, want %d and %d", first, tail, wantFirst, len(input)-wantFirst)
+	}
+	if len(events) != 0 {
+		t.Fatal("Stop/Drain emitted a callback after sealing")
+	}
+	if text, final, err := r.Transcript(); err != nil || !final || text != "early tail" {
+		t.Fatalf("final transcript %q final=%t err=%v", text, final, err)
+	}
+}
+
+func earlyTestPCM(seconds int, pauses ...[2]int) []int16 {
+	samples := make([]int16, seconds*SampleRate)
+	for i := range samples {
+		samples[i] = int16(2200 + i%997)
+	}
+	for _, pause := range pauses {
+		clear(samples[pause[0]:pause[1]])
+	}
+	return samples
+}
+
+func testPCMBytes(samples []int16) []byte {
+	pcm := make([]byte, len(samples)*2)
+	for i, sample := range samples {
+		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(sample))
+	}
+	return pcm
+}
+
+func waitContinuousIdle(t *testing.T, sink *continuousSink) {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		sink.mu.Lock()
+		running := sink.running
+		sink.mu.Unlock()
+		if running == nil {
+			return
+		}
+		select {
+		case <-running:
+		case <-timer.C:
+			t.Fatal("continuous worker did not become idle")
+		}
+	}
+}
+
+func waitContinuousSeal(t *testing.T, sink *continuousSink) {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		sink.mu.Lock()
+		sealed := sink.sealed
+		sink.mu.Unlock()
+		if sealed {
+			return
+		}
+		select {
+		case <-time.After(time.Millisecond):
+		case <-timer.C:
+			t.Fatal("Drain did not seal the continuous sink")
+		}
 	}
 }

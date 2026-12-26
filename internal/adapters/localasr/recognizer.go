@@ -91,7 +91,9 @@ func (r *Runtime) managedRecognizer(ctx context.Context, load *workerLoad, relea
 	if request != nil && request.priority == PriorityPreview {
 		sink = openaispeech.NewBatchSink(decode)
 	} else {
-		sink = newContinuousSink(ctx, decode)
+		managed := newContinuousSink(ctx, decode)
+		managed.request = request
+		sink = managed
 	}
 	return &Recognizer{Sink: sink, session: ctx, release: release, runtime: r, load: load, request: request}
 }
@@ -165,6 +167,17 @@ type Recognizer struct {
 	runtime *Runtime
 	load    *workerLoad
 	request *workerRequest
+}
+
+// EnableEarlyPieces opts a managed recognizer into incremental confirmed-piece
+// callbacks. Call it before the first TryWrite. Counts are cumulative 16 kHz
+// samples; acceptedSamples is the total accepted when the callback is issued.
+func (s *Recognizer) EnableEarlyPieces(notify func(confirmed string, coveredSamples, acceptedSamples int64)) error {
+	c, ok := s.Sink.(*continuousSink)
+	if !ok {
+		return errors.New("local ASR: early pieces require a managed recognizer")
+	}
+	return c.enableEarlyPieces(notify)
 }
 
 // SetPartialHandler exposes only completed, cumulative speech spans. Captions
