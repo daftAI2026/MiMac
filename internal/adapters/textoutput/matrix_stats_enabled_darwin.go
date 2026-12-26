@@ -1,7 +1,7 @@
 //go:build mimac_direct_matrix
 
 // [INPUT] Tagged host matrix fault plans.
-// [OUTPUT] Bounded AX counters and isolated capture and paste faults.
+// [OUTPUT] Bounded AX counters and isolated capture, capability and paste faults.
 // [POS] Test-only direct delivery instrumentation.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -135,9 +135,18 @@ func maskMatrixBatchSlots(api *nativeAPI, names uintptr, out *uintptr, mask func
 	}
 }
 
+// ArmMatrixPasteOnly masks only the setter and marker capabilities. The
+// browser must supply its real focus, object lifetime and selected range.
+func ArmMatrixPasteOnly() func() {
+	matrixPasteOnly.Store(true)
+	return func() { matrixPasteOnly.Store(false) }
+}
+
+var matrixPasteOnly atomic.Bool
+
 func matrixCaptureFault(api *nativeAPI) {
 	gap := matrixSelection.Load()
-	if gap != nil || matrixSlowAX.Load() != nil || matrixSlowBoard.Load() != nil || matrixInputCounter.Load() != nil {
+	if gap != nil || matrixPasteOnly.Load() || matrixSlowAX.Load() != nil || matrixSlowBoard.Load() != nil || matrixInputCounter.Load() != nil {
 		setter, single, batch := api.isAttributeSettable, api.copyAttributeValue, api.copyMultiple
 		api.isAttributeSettable = func(e, name uintptr, out *uint8) int32 {
 			if api.stringEquals(name, "AXSelectedText") {

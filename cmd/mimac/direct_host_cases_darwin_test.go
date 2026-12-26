@@ -1,7 +1,7 @@
 //go:build darwin && mimac_direct_matrix
 
 // [INPUT] 隔离编辑器和按键用例
-// [OUTPUT] 核对控件销毁、选区复读、实际字段和剪贴板
+// [OUTPUT] 核对编辑器角色、控件销毁、选区复读、实际字段和剪贴板
 // [POS] 原生编辑器用例和预期结果回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -194,7 +194,7 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 		}
 	}
 	if tc.action == "replace_input" && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Step != "before_borrow" ||
-		diagnostic.SameLeaf != "no" || diagnostic.RangeSource != "leaf" || diagnostic.PreviousEditor != "invalidated") {
+		diagnostic.Role != "editor" || diagnostic.SameLeaf != "no" || diagnostic.RangeSource != "leaf" || diagnostic.PreviousEditor != "invalidated") {
 		t.Fatalf("missing frozen editor invalidation evidence: %+v", diagnostic)
 	}
 	if tc.inputCounterChange() && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Role != "editor" || diagnostic.RangeSource != "leaf" || diagnostic.Sent == (tc.reject != nil)) {
