@@ -98,6 +98,9 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 	case bridge.PrepareSourceEffect:
 		return h.prepareSource(e, nil)
 	case bridge.StopSourceEffect:
+		if plan, ok := h.planFor(e.Token); ok && plan.pipeline != nil && plan.pipeline.revision != nil {
+			plan.pipeline.revision.stopped.Store(true)
+		}
 		h.releaseMic(e.Token)
 		if val, ok := h.historyPresses.Load(e.Token); ok {
 			val.(*historyPress).released.Store(true)

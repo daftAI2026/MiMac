@@ -16,6 +16,9 @@ flowchart LR
     capture -->|统一会话令牌| recognition
     capture -->|16 kHz PCM 与令牌| local
     local -->|托管模型 · 接收连续样本| spans["同一租约串行识别<br/>停顿优先 · 保留余尾"]
+    spans -->|实验授权 · 已确认累计文字与覆盖量| turns["本机整理实验 · 同一会话串行<br/>前文与本轮增量 · 未完句后移"]
+    turns -->|松键后复核全稿 · 逾期或撤销沿用原文| settle["宿主复核令牌、原稿和目标<br/>候选无投递权限"]
+    settle -->|仅在唯一结算前取舍| middle
     spans -->|录音中已确认前缀 · 启用字幕时| middle
     spans -->|松键与 EOF 后合并完整定稿| middle
     spans -->|撤销或分段失败| abort["取消工作并释放租约<br/>不交付片段"]

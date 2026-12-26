@@ -128,6 +128,7 @@ func localRecognition(config audioRouteConfig, capture func() (transcriptTarget,
 		return nil, nil, err
 	}
 	route.openWithVocabulary = open
+	route.earlyPieces = managedQwen(config.local)
 	if config.local != nil && config.local.IsManaged() {
 		route.onPartial = config.OnPartial
 		route.partialsEnabled = config.PartialsEnabled

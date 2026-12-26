@@ -15,9 +15,10 @@ import (
 )
 
 type pressPipeline struct {
-	vocab   *compiledVocabulary
-	cleanup textcleanup.Request
-	safe    atomic.Bool
+	revision *revisionPress
+	vocab    *compiledVocabulary
+	cleanup  textcleanup.Request
+	safe     atomic.Bool
 }
 
 func (s *shell) freezePipeline() *pressPipeline {
@@ -27,10 +28,13 @@ func (s *shell) freezePipeline() *pressPipeline {
 	}
 	prefs := &s.preferencesState.value
 	enabled := prefs.CleanupEnabled && (prefs.CleanupSpacing || prefs.CleanupFilenames || v != nil && v.hasExact)
-	if v == nil && !enabled {
+	if v == nil && !enabled && s.localRevision == nil {
 		return nil
 	}
 	p := &pressPipeline{vocab: v}
+	if cfg := s.localRevision; cfg != nil {
+		p.revision = &revisionPress{config: *cfg}
+	}
 	if enabled {
 		p.cleanup.Policy = textcleanup.Policy{Enabled: true, MixedSpacing: prefs.CleanupSpacing, Filenames: prefs.CleanupFilenames}
 		if v != nil {
@@ -44,7 +48,7 @@ func (s *shell) freezePipeline() *pressPipeline {
 // The caller already matched the draining Core press, audio binding and deliver function.
 func (s *shell) cleanupDirectFinal(host *audioSessionHost, plan sessionPlan, t bridge.SessionToken, press *historyPress, c audiosession.Completion) (audiosession.Completion, textcleanup.Status, bool) {
 	p := plan.pipeline
-	if !p.cleanup.Policy.Enabled || !p.safe.Load() {
+	if (!p.cleanup.Policy.Enabled && p.revision == nil) || !p.safe.Load() {
 		return c, "", false
 	}
 	if c.Event != bridge.SourceDrained(t) || !c.SourceFinished || c.Err != nil || c.CleanupFailed || c.Transcript == nil || c.Transcript.Token != t {
@@ -61,15 +65,27 @@ func (s *shell) cleanupDirectFinal(host *audioSessionHost, plan sessionPlan, t b
 	default:
 		return c, "", false
 	}
-	req := p.cleanup
-	req.RawText = c.Transcript.Text
-	result := textcleanup.Process(req)
-	if result.Changed {
-		tr := *c.Transcript
-		tr.Text = result.Text
-		c.Transcript = &tr
+	text := c.Transcript.Text
+	if plan.toolID == localASRToolID {
+		text = p.revision.choose(t, text)
 	}
-	return c, result.Status, result.Changed
+	var status textcleanup.Status
+	if p.cleanup.Policy.Enabled {
+		req := p.cleanup
+		req.RawText = text
+		result := textcleanup.Process(req)
+		status = result.Status
+		if result.Changed {
+			text = result.Text
+		}
+	}
+	if text == c.Transcript.Text {
+		return c, status, false
+	}
+	tr := *c.Transcript
+	tr.Text = text
+	c.Transcript = &tr
+	return c, textcleanup.StatusCleaned, true
 }
 
 // File I/O must not consume the captured target's delivery budget.

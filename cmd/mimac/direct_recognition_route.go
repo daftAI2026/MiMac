@@ -30,6 +30,7 @@ type localPartialRecognizer interface {
 }
 
 type directRecognitionRoute struct {
+	earlyPieces        bool
 	openWithVocabulary func(context.Context, *compiledVocabulary) (localRecognizer, error)
 	readyOnPCM         bool
 	drainTimeout       time.Duration
@@ -95,6 +96,7 @@ func (r *directRecognitionRoute) deliverFinalTranscript(token bridge.SessionToke
 }
 
 type directRecognitionSink struct {
+	revision         *revisionWorker
 	pipeline         *pressPipeline
 	mu               sync.Mutex
 	route            *directRecognitionRoute
@@ -147,11 +149,22 @@ func (s *directRecognitionSink) StartSession(ctx context.Context) error {
 			})
 		}
 	}
+	if err == nil {
+		s.startRevision(ctx)
+	}
 	return err
 }
 
-func (s *directRecognitionSink) TryWrite(pcm []int16) error      { return s.recognizer.TryWrite(pcm) }
-func (s *directRecognitionSink) Drain(ctx context.Context) error { return s.recognizer.Drain(ctx) }
+func (s *directRecognitionSink) TryWrite(pcm []int16) error { return s.recognizer.TryWrite(pcm) }
+func (s *directRecognitionSink) Drain(ctx context.Context) error {
+	if err := s.recognizer.Drain(ctx); err != nil {
+		return err
+	}
+	if s.revision != nil {
+		s.finishRevision(ctx)
+	}
+	return nil
+}
 func (s *directRecognitionSink) Transcript() (string, bool, error) {
 	text, err := s.recognizer.FinalText()
 	if err == nil {
@@ -161,7 +174,7 @@ func (s *directRecognitionSink) Transcript() (string, bool, error) {
 		s.mu.Lock()
 		if !s.closed {
 			safe := bindFinalTranscriptTarget(s.target, text)
-			if p := s.pipeline; p != nil && p.cleanup.Policy.Enabled {
+			if p := s.pipeline; p != nil && (p.cleanup.Policy.Enabled || p.revision != nil) {
 				p.safe.Store(safe)
 			}
 		}
@@ -171,6 +184,9 @@ func (s *directRecognitionSink) Transcript() (string, bool, error) {
 }
 
 func (s *directRecognitionSink) Close() error {
+	if s.revision != nil {
+		s.revision.close()
+	}
 	s.mu.Lock()
 	s.closed = true
 	var targetErr error
