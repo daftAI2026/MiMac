@@ -1,4 +1,4 @@
-// [INPUT] History snapshots, original outcomes and available recording actions.
+// [INPUT] History snapshots, original outcomes, recording actions and optional manual polish.
 // [OUTPUT] Two-row cards with a selectable transcript or accessible status above the action footer.
 // [POS] Virtual history list and native action menus.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -94,6 +94,7 @@ type historyPanelSnapshot struct {
 }
 
 type historyPanelActions struct {
+	Polish         *ManualPolishController
 	Snapshot       func() historyPanelSnapshot
 	OpenSettings   func()
 	CopyText       func(string) bool
@@ -119,6 +120,7 @@ func (s *shell) showHistoryPanel() {
 }
 
 func (s *shell) closeHistoryPage() {
+	s.manualPolish().Cancel()
 	s.stopRecordedHistory()
 	s.stopHistoryPlayback()
 	s.historyList = ui.ListState{}
@@ -131,6 +133,11 @@ func (s *shell) closeHistoryPage() {
 func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollState) {
 	actions := s.historyPanelActions()
 	snapshot := actions.Snapshot()
+	var preview ManualPolishPreview
+	actions.Polish = s.manualPolish()
+	if actions.Polish != nil {
+		preview = actions.Polish.reconcile(snapshot)
+	}
 	s.historyList.NearEnd = 6
 	s.historyList.EndReached = nil
 	if s.historyNext != nil {
@@ -172,6 +179,9 @@ func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollSt
 			ui.Text(row.Context, historyDateLabel(entry.CreatedAt, today)).Margin(gap, settingsRowInset, spaceSM).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
 		}
 		historyEntryCard(row.Context.Key("record"), a, s.window, actions, entry, snapshot.Busy, snapshot.PlayingID == entry.ID)
+		if preview.State != ManualPolishIdle && preview.EntryID == entry.ID {
+			actions.Polish.card(row.Context, a, preview, s.writeDictationClipboard)
+		}
 	})
 }
 
@@ -349,6 +359,9 @@ func historyEntryCard(c *ui.Context, a appearance, window *mygo.Window, actions 
 		bottom = settingsGroupRadius
 	}
 	row := ui.Column(c).FillWidth().MinWidth(0).Background(a.theme.Surface).Radius(top, top, bottom, bottom).Padding(0, spaceMD)
+	if actions.Polish != nil && row.FocusWithin() {
+		actions.Polish.focusEntry(entry.ID)
+	}
 	active := row.Hovered() || row.FocusWithin() || playing
 	row.Children(func() {
 		if entry.sameDayAbove {
@@ -492,9 +505,15 @@ func historyEntryActions(c *ui.Context, a appearance, window *mygo.Window, actio
 	if entry.permitsRetranscription() && actions.Retranscribe != nil {
 		historyRetranscribeButton(c, a, actions, entry, busy, active, status, providers, issue)
 	}
-	if actions.DeleteEntry != nil {
+	canPolish := actions.Polish.permits(entry)
+	if actions.DeleteEntry != nil || canPolish {
 		actions.iconButton(c.Key("more"), a, "更多操作", "ellipsis", false, active).Menu(func(m *ui.Menu) {
-			if m.Item("删除此记录…").Danger().Chosen() {
+			if canPolish && m.Item("润色…").ID("polish-"+entry.ID+"/"+strconv.FormatUint(entry.revision, 10)).Chosen() {
+				actions.Polish.PrepareConfirm(entry)
+				c.Invalidate()
+			}
+			if actions.DeleteEntry != nil && m.Item("删除此记录…").Danger().Chosen() {
+				actions.Polish.Cancel()
 				confirmDeleteHistoryEntry(window, entry, actions.DeleteEntry)
 			}
 		}).Role(ui.RoleButton)
@@ -570,6 +589,7 @@ func historyRetranscribeButton(c *ui.Context, a appearance, actions historyPanel
 		for _, p := range providers {
 			title := historyDestinationTitle(p, entry.RecordingIncomplete)
 			if m.Item(title).ID(p.key+"/"+p.generation).Chosen() && !busy {
+				actions.Polish.Cancel()
 				actions.Retranscribe(entry.ID, p.key, p.generation)
 			}
 		}
