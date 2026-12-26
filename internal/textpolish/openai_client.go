@@ -1,0 +1,232 @@
+// [INPUT]: 固定端点、模型、凭据和本次授权的 Request。
+// [OUTPUT]: 一次不可重放的 POST，返回通过协议和后验检查的候选或安全错误。
+// [POS]: 兼容聊天补全协议的网络适配器，禁止代理、重定向和自动重试。
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+
+package textpolish
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"path"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const maxResponseBytes = 64 << 10
+
+var (
+	errConfig       = errors.New("invalid_config")
+	errInput        = errors.New("invalid_input")
+	errUnauthorized = errors.New("unauthorized")
+	errTransport    = errors.New("transport_failed")
+	errHTTP         = errors.New("http_failed")
+	errResponse     = errors.New("invalid_response")
+	errIncomplete   = errors.New("incomplete")
+)
+
+// Config binds the full chat completions endpoint and exact response model.
+// Stream requires strict SSE. AllowLoopbackHTTP only permits literal local
+// workers and must never be used to downgrade a cloud route.
+type Config struct {
+	Endpoint          string
+	Model             string
+	APIKey            string
+	Stream            bool
+	AllowLoopbackHTTP bool
+}
+
+// Client is safe for use by concurrent callers. It stores no request history.
+type Client struct {
+	config    Config
+	local     bool
+	transport *http.Transport
+}
+
+var _ Polisher = (*Client)(nil)
+
+var (
+	hostPattern  = regexp.MustCompile(`^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*$`)
+	pathPattern  = regexp.MustCompile(`^(/[a-zA-Z0-9._-]+)*/chat/completions$`)
+	modelPattern = regexp.MustCompile(`^[a-zA-Z0-9._:/-]{1,128}$`)
+)
+
+// NewClient validates configuration without making a connection.
+func NewClient(cfg Config) (*Client, error) {
+	u, err := url.Parse(cfg.Endpoint)
+	if err != nil || u.User != nil || strings.ContainsAny(cfg.Endpoint, "?#%") ||
+		!pathPattern.MatchString(u.Path) || path.Clean(u.Path) != u.Path ||
+		!modelPattern.MatchString(cfg.Model) || strings.ContainsAny(cfg.APIKey, "\r\n") {
+		return nil, errConfig
+	}
+	local := u.Scheme == "http"
+	host := u.Hostname()
+	if strings.HasSuffix(u.Host, ":") {
+		return nil, errConfig
+	}
+	if local {
+		if !cfg.AllowLoopbackHTTP || (host != "127.0.0.1" && host != "::1") {
+			return nil, errConfig
+		}
+	} else {
+		if u.Scheme != "https" || (u.Port() != "" && u.Port() != "443") {
+			return nil, errConfig
+		}
+		if ip, err := netip.ParseAddr(host); err == nil {
+			if !publicAddress(ip.Unmap()) {
+				return nil, errConfig
+			}
+		} else if !hostPattern.MatchString(host) {
+			return nil, errConfig
+		}
+	}
+
+	// Check the resolved address at connect time. No second DNS lookup and
+	// no environment proxy can switch the destination after this check.
+	dialer := &net.Dialer{ControlContext: func(ctx context.Context, network, address string, _ syscall.RawConn) error {
+		dst, err := netip.ParseAddrPort(address)
+		if err != nil || (local && dst.Addr().String() != host) || (!local && !publicAddress(dst.Addr().Unmap())) {
+			return errConfig
+		}
+		return ctx.Err()
+	}}
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	return &Client{config: cfg, local: local, transport: &http.Transport{
+		DialContext: dialer.DialContext, Protocols: protocols,
+		DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: maxResponseBytes,
+	}}, nil
+}
+
+var globalIPv6 = netip.MustParsePrefix("2000::/3")
+
+var reservedNetworks = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+}
+
+func publicAddress(ip netip.Addr) bool {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || (ip.Is6() && !globalIPv6.Contains(ip)) {
+		return false
+	}
+	for _, p := range reservedNetworks {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) authorized(req Request) bool {
+	if !req.ExplicitlyAuthorized {
+		return false
+	}
+	switch req.Mode {
+	case ModeManualConfirmOnly:
+		return true
+	case ModeAutoLocal:
+		return c.local
+	case ModeAutoCloudExplicit:
+		return !c.local
+	}
+	return false
+}
+
+// Polish never publishes deltas. The caller may impose a shorter deadline
+// than the eight-second maximum for a manual request.
+func (c *Client) Polish(ctx context.Context, req Request) (resp Response, err error) {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	defer func() {
+		if ctx.Err() != nil {
+			resp, err = Response{Status: StatusFailed}, ctx.Err()
+		}
+		if err != nil {
+			resp.RejectionReason = err.Error()
+		}
+		resp.LatencyMS = time.Since(start).Milliseconds()
+	}()
+	resp.Status = StatusRejected
+	if !c.authorized(req) {
+		return resp, errUnauthorized
+	}
+	if !validText(req.RawText) {
+		return resp, errInput
+	}
+	payload, err := requestBody(req, c.config.Model, c.config.Stream)
+	if err != nil {
+		return resp, err
+	}
+	resp.Status = StatusFailed
+	data, err := c.post(ctx, payload)
+	if err != nil {
+		return resp, err
+	}
+	candidate, finish, err := parseCompletion(data, c.config.Model, c.config.Stream)
+	resp.FinishReason = finish
+	if err != nil {
+		return resp, err
+	}
+	if key := c.config.APIKey; key != "" && strings.Contains(candidate, key) {
+		return resp, errResponse
+	}
+	if result := ValidateCandidate(req.RawText, candidate); !result.Accepted {
+		resp.Status = StatusRejected
+		return resp, errors.New(result.RejectionReason)
+	}
+	resp.Status, resp.Candidate = StatusAccepted, candidate
+	return resp, nil
+}
+
+func (c *Client) post(ctx context.Context, payload []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.config.Endpoint, bytes.NewReader(payload))
+	if err != nil || ctx.Err() != nil {
+		return nil, errTransport
+	}
+	req.GetBody = nil
+	req.Header.Set("Content-Type", "application/json")
+	if c.config.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.config.APIKey)
+	}
+	expected := "application/json"
+	if c.config.Stream {
+		expected = "text/event-stream"
+	}
+	req.Header.Set("Accept", expected)
+	// RoundTrip has no redirect or cookie handling. A fresh HTTP/1 connection
+	// and a non-replayable body also exclude transparent request retries.
+	res, err := c.transport.RoundTrip(req)
+	if err != nil {
+		return nil, errTransport
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, errHTTP
+	}
+	media, params, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if err != nil || media != expected || len(res.Header.Values("Content-Type")) != 1 ||
+		(params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) ||
+		res.Header.Get("Content-Encoding") != "" {
+		return nil, errResponse
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
+	if err != nil || len(data) > maxResponseBytes {
+		return nil, errResponse
+	}
+	return data, nil
+}
