@@ -1,4 +1,4 @@
-// [INPUT] Synthetic voice sessions and controlled editor targets.
+// [INPUT] Synthetic voice sessions and controlled editor targets and isolated clipboard actions.
 // [OUTPUT] End-to-end presentation, recovery and delivery checks.
 // [POS] Host dictation workflow tests.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -252,15 +252,24 @@ func TestDictationEndToEnd(t *testing.T) {
 
 func TestDictationEndToEndCaptureSlot(t *testing.T) {
 	t.Run("long press confirms one write", func(t *testing.T) {
-		runDictationCaptureSlot(t, 6*time.Second, nil)
+		runDictationCaptureSlot(t, 6*time.Second, nil, false)
 	})
 	t.Run("sent without readback is never offered for copy", func(t *testing.T) {
-		runDictationCaptureSlot(t, 0, textoutput.ErrSentUnverified)
+		runDictationCaptureSlot(t, 0, textoutput.ErrSentUnverified, false)
+	})
+	t.Run("unproved clipboard generation prevents the write", func(t *testing.T) {
+		runDictationCaptureSlot(t, 0, nil, true)
 	})
 }
 
-func runDictationCaptureSlot(t *testing.T, hold time.Duration, insertErr error) {
+func runDictationCaptureSlot(t *testing.T, hold time.Duration, insertErr error, unprovedClipboard bool) {
 	s, tasks, source, sink := newSessionHostTest(t)
+	// The target accepts direct insertion. Never sample the user's pasteboard
+	// during this synthetic hold. The native matrix covers real generations.
+	s.clipboardWrite = func(string) error {
+		t.Error("unexpected clipboard write from capture slot")
+		return errors.New("fixture clipboard unavailable")
+	}
 	s.preferencesState.value = defaultHostPreferences()
 	if s.preferencesState.value.ExperimentalIMECapture {
 		t.Fatal("the capture slot must be opt-in")
@@ -306,6 +315,12 @@ func runDictationCaptureSlot(t *testing.T, hold time.Duration, insertErr error) 
 	if history == nil || history.capture == nil || !open {
 		t.Fatal("the audio host did not adopt the staged slot")
 	}
+	if history.clipboardGuard != nil {
+		t.Fatal("synthetic long press captured the live system clipboard generation")
+	}
+	if unprovedClipboard {
+		history.clipboardGuard = &textoutput.ClipboardGuard{}
+	}
 	slot := history.capture.sink
 	assertDraft := func(text string) {
 		t.Helper()
@@ -345,8 +360,12 @@ func runDictationCaptureSlot(t *testing.T, hold time.Duration, insertErr error) 
 	slot.ReplaceText(nil, "接收槽定稿")
 	history.capture.Stop()
 	runHostTask(t, tasks)
-	if open || !slices.Equal(target.writes, []string{"接收槽定稿"}) ||
-		s.relayPress != nil || s.voiceOverlayFrameAt(time.Now()).Visible || s.uninsertedDictation != "" {
+	wantWrites, wantManual := []string{"接收槽定稿"}, ""
+	if unprovedClipboard {
+		wantWrites, wantManual = nil, "接收槽定稿"
+	}
+	if open || !slices.Equal(target.writes, wantWrites) ||
+		s.relayPress != nil || s.voiceOverlayFrameAt(time.Now()).Visible || s.uninsertedDictation != wantManual {
 		t.Fatalf("settlement: slot open=%t, writes=%v, live relay=%t", open, target.writes, s.relayPress != nil)
 	}
 }
