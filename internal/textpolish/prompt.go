@@ -20,13 +20,54 @@ const (
 	maxTermBytes    = 128
 )
 
+type chatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
 func requestBody(req Request, model string, stream bool) ([]byte, error) {
-	if len(req.ScopedTerms) > maxTerms {
+	return conversationBody(req, model, stream, nil)
+}
+
+func conversationBody(req Request, model string, stream bool, history []chatMessage) ([]byte, error) {
+	if len(history)%2 != 0 {
 		return nil, errInput
+	}
+	for i, message := range history {
+		want := "user"
+		if i%2 == 1 {
+			want = "assistant"
+		}
+		if message.Role != want || message.Content == "" {
+			return nil, errInput
+		}
+	}
+	user, err := userMessageContent(req)
+	if err != nil {
+		return nil, errInput
+	}
+	messages := make([]chatMessage, 0, len(history)+2)
+	messages = append(messages, chatMessage{Role: "system", Content: systemPrompt})
+	messages = append(messages, history...)
+	messages = append(messages, chatMessage{Role: "user", Content: string(user)})
+	body, err := json.Marshal(map[string]any{
+		"model": model, "n": 1, "stream": stream, "max_tokens": 1536,
+		"thinking": map[string]string{"type": "disabled"},
+		"messages": messages,
+	})
+	if err != nil || len(body) > maxRequestBytes {
+		return nil, errInput
+	}
+	return body, nil
+}
+
+func userMessageContent(req Request) (string, error) {
+	if len(req.ScopedTerms) > maxTerms {
+		return "", errInput
 	}
 	for _, term := range req.ScopedTerms {
 		if len(term) > maxTermBytes || strings.TrimSpace(term) == "" || !strings.Contains(req.RawText, term) {
-			return nil, errInput
+			return "", errInput
 		}
 	}
 	data := struct {
@@ -35,18 +76,7 @@ func requestBody(req Request, model string, stream bool) ([]byte, error) {
 	}{req.RawText, req.ScopedTerms}
 	user, err := json.Marshal(data, jsontext.EscapeForHTML(true))
 	if err != nil {
-		return nil, errInput
+		return "", errInput
 	}
-	body, err := json.Marshal(map[string]any{
-		"model": model, "n": 1, "stream": stream, "max_tokens": 1536,
-		"thinking": map[string]string{"type": "disabled"},
-		"messages": []map[string]string{
-			{"role": "system", "content": systemPrompt},
-			{"role": "user", "content": string(user)},
-		},
-	})
-	if err != nil || len(body) > maxRequestBytes {
-		return nil, errInput
-	}
-	return body, nil
+	return string(user), nil
 }
