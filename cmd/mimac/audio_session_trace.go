@@ -1,4 +1,4 @@
-// [INPUT] Session tokens, stage outcomes, relay observation codes and audio counters.
+// [INPUT] Session tokens, stage outcomes, editor and relay observations and audio counters.
 // [OUTPUT] Fixed-schema edge, microphone and completion diagnostics without device names or content.
 // [POS] Host audio-session tracing, including lease and worker failures.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -347,6 +347,9 @@ func directFinalTraceFields(raw textoutput.DeliveryDiagnostic) string {
 	if d.GapSkip != "" || d.PasteOnlyReason != "" || d.RetryReadResult != "" {
 		fields += fmt.Sprintf(" gap_skip=%s paste_only_reason=%s range_source=%s same_leaf=%s same_root=%s retry_read_result=%s",
 			code(d.GapSkip), code(d.PasteOnlyReason), code(d.RangeSource), code(d.SameLeaf), code(d.SameRoot), code(d.RetryReadResult))
+		if d.PreviousEditor != "" {
+			fields += " previous_editor=" + d.PreviousEditor
+		}
 	}
 	if d.ClipboardSnapshotMS > 0 {
 		fields += fmt.Sprintf(" clipboard_snapshot_ms=%d", d.ClipboardSnapshotMS)

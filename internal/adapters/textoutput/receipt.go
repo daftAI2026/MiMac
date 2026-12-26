@@ -1,4 +1,4 @@
-// [INPUT] Delivery status, target evidence and read-only relay observation counters.
+// [INPUT] Delivery status, editor identity evidence and read-only relay observation counters.
 // [OUTPUT] Sanitized fixed diagnostic fields.
 // [POS] Text delivery receipts.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -73,6 +73,7 @@ type DeliveryDiagnostic struct {
 	FinalTransport                       string
 	GapSkip, PasteOnlyReason             string
 	RangeSource, SameLeaf, SameRoot      string
+	PreviousEditor                       string
 	RetryReadResult                      string
 	HasRejection                         bool
 	CaptureCheckStep, CaptureCheckReject string
@@ -134,6 +135,9 @@ func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 	switch d.RangeSource {
 	case "leaf", "root", "none":
 		diagnostic.RangeSource = d.RangeSource
+	}
+	if d.HasRejection && !d.Sent && d.FinalTransport == "pid_paste" && d.GapSkip != "" && (d.PreviousEditor == "live" || d.PreviousEditor == "invalidated") {
+		diagnostic.PreviousEditor = d.PreviousEditor
 	}
 	switch d.SameLeaf {
 	case "yes", "no", "unknown", "not_applicable":
@@ -351,6 +355,14 @@ func (d *DeliveryDiagnostic) recordPasteDiagnostics(state snapshot) {
 	}
 	d.GapSkip = cmp.Or(state.directGapSkip, "none")
 	d.PasteOnlyReason = directPasteOnlyReason(state)
+	// Show range provenance on a rejected replacement. Leaf/root equality
+	// reports the change. This diagnostic never participates in retry policy.
+	if d.HasRejection && !d.Sent {
+		d.PreviousEditor = state.directPreviousEditor
+		if d.GapSkip == "identity" && d.PreviousEditor == "invalidated" && state.directPasteOnlyReasons == pasteOnlyControlChanged|pasteOnlyRangeAdopted {
+			d.PasteOnlyReason = "range_adopted"
+		}
+	}
 	d.RangeSource = directRangeSource(state)
 	d.SameLeaf = cmp.Or(state.directSameLeaf, "unknown")
 	d.SameRoot = cmp.Or(state.directSameRoot, "unknown")

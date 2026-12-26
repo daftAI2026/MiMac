@@ -1,5 +1,5 @@
 // [INPUT] 焦点快照、输入复核与写入资格
-// [OUTPUT] 单次文本投递
+// [OUTPUT] 单次文本投递与身份复核证据
 // [POS] 宿主使用的文本适配器入口。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 
@@ -106,8 +106,9 @@ type snapshot struct {
 	directFinalRoot          uintptr // optional retained root used only to prove a same-editor rebind
 	directParentHint         uintptr // retained read-order hint only, never evidence of current ancestry
 	directGapSkip            string  // fixed reason a missing-range reread was skipped
-	directSameLeaf           string  // fixed equality result for the last gap check
-	directSameRoot           string  // fixed equality result for the last gap check
+	directPreviousEditor     string  // outcome of the existing old-editor probe, only on rejection
+	directSameLeaf           string  // last identity comparison
+	directSameRoot           string  // last identity comparison
 	directRetryReadResult    string  // fixed result of the last missing-range reread
 	directSelectionRetryUsed bool    // one read-only gap retry across before_borrow and before_post
 	directFinalRole          string  // fixed class: editor, container, or other

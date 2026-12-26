@@ -1,7 +1,7 @@
 //go:build darwin
 
 // [INPUT] Frozen editor, selection, hardware input and original deadline.
-// [OUTPUT] Revalidated paste target or classified rejection.
+// [OUTPUT] Revalidated paste target or classified rejection with editor evidence.
 // [POS] Direct paste preflight.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -329,55 +329,7 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	if err = pinPasteEditor(api, &fresh); err != nil {
 		return err
 	}
-	if state.directInputRecheck && (fresh.directFinalRole != "editor" || !samePasteEditor(api, state, &fresh, selectionElement)) {
-		return ErrFocusedElementChanged
-	}
-	if old := state.pasteEditor(); old != 0 {
-		current := fresh.pasteEditor()
-		if current == 0 || api.cfEqual(old, current) == 0 {
-			// A live second field is a conflict even at the same offset. Only
-			// AXInvalidUIElement positively identifies a destroyed wrapper.
-			role, _, probeErr := api.singleAttribute(old, "AXRole")
-			if probeErr == nil && role == 0 {
-				probeErr = ErrNoFocusedElement
-			}
-			releaseCFReferences(api, role)
-			if DeliveryDiagnostics(probeErr).AXCode == axErrorCannotComplete {
-				directCaptureCheckReject(api, "identity_unknown")
-				return probeErr
-			}
-			if DeliveryDiagnostics(probeErr).AXCode != axErrorInvalidUIElement {
-				if probeErr == nil {
-					directCaptureCheckReject(api, "old_control_live")
-				} else {
-					directCaptureCheckReject(api, "identity_unknown")
-				}
-				return ErrFocusedElementChanged
-			}
-		}
-	}
-	if state.directPasteOnly && state.directPasteOnlyReasons == 0 {
-		markDirectPasteOnly(&fresh, "other")
-	}
-	if fresh.directRequiresRoot {
-		markDirectPasteOnly(&fresh, "root_required")
-	}
-	if state.element == 0 || api.cfEqual(state.element, fresh.element) == 0 || !samePasteRootProof(api, state, &fresh) {
-		markDirectPasteOnly(&fresh, "control_changed")
-	}
-	if state.directPasteOnlyReasons&pasteOnlyRangeAdopted != 0 || state.editableRoot != 0 {
-		if !samePasteEditor(api, state, &fresh, selectionElement) {
-			fresh.directGapSkip = "identity"
-			fresh.directSameLeaf, fresh.directSameRoot = pasteIdentityDiagnostic(api, state, &fresh)
-			fresh.directRetryReadResult = "skipped"
-			copyPasteGapDiagnostics(state, fresh)
-			return ErrFocusedElementChanged
-		}
-	}
-	err = pasteSelection(api, *state, &fresh, selectionElement)
-	// A later text or anchor failure must not start a second focus lookup.
-	copyPasteGapDiagnostics(state, fresh)
-	if err != nil {
+	if err = checkPasteEditorSelection(api, state, &fresh, selectionElement); err != nil {
 		return err
 	}
 	if state.requireEmptyField {
@@ -434,6 +386,69 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		*state.directFinalLive = fresh
 	}
 	return nil
+}
+
+// The caller owns both observations and has already checked process, window
+// and protection. Do not read a new range until editor identity permits it.
+func checkPasteEditorSelection(api *nativeAPI, state, fresh *snapshot, selectionElement uintptr) error {
+	if state.directInputRecheck && (fresh.directFinalRole != "editor" || !samePasteEditor(api, state, fresh, selectionElement)) {
+		return ErrFocusedElementChanged
+	}
+	state.directPreviousEditor = ""
+	var previousEditor string
+	if old := state.pasteEditor(); old != 0 {
+		current := fresh.pasteEditor()
+		if current == 0 || api.cfEqual(old, current) == 0 {
+			// A live second field is a conflict even at the same offset. Only
+			// AXInvalidUIElement positively identifies a destroyed wrapper.
+			role, _, probeErr := api.singleAttribute(old, "AXRole")
+			if probeErr == nil && role == 0 {
+				probeErr = ErrNoFocusedElement
+			}
+			releaseCFReferences(api, role)
+			if DeliveryDiagnostics(probeErr).AXCode == axErrorCannotComplete {
+				directCaptureCheckReject(api, "identity_unknown")
+				return probeErr
+			}
+			if DeliveryDiagnostics(probeErr).AXCode != axErrorInvalidUIElement {
+				if probeErr == nil {
+					directCaptureCheckReject(api, "old_control_live")
+					state.directPreviousEditor = "live"
+					state.directSameLeaf, state.directSameRoot = pasteIdentityDiagnostic(api, state, fresh)
+				} else {
+					directCaptureCheckReject(api, "identity_unknown")
+				}
+				return ErrFocusedElementChanged
+			}
+			previousEditor = "invalidated"
+		}
+	}
+	if state.directPasteOnly && state.directPasteOnlyReasons == 0 {
+		markDirectPasteOnly(fresh, "other")
+	}
+	if fresh.directRequiresRoot {
+		markDirectPasteOnly(fresh, "root_required")
+	}
+	if state.element == 0 || api.cfEqual(state.element, fresh.element) == 0 || !samePasteRootProof(api, state, fresh) {
+		markDirectPasteOnly(fresh, "control_changed")
+	}
+	if state.directPasteOnlyReasons&pasteOnlyRangeAdopted != 0 || state.editableRoot != 0 {
+		if !samePasteEditor(api, state, fresh, selectionElement) {
+			fresh.directGapSkip = "identity"
+			fresh.directSameLeaf, fresh.directSameRoot = pasteIdentityDiagnostic(api, state, fresh)
+			fresh.directRetryReadResult = "skipped"
+			copyPasteGapDiagnostics(state, *fresh)
+			state.directPreviousEditor = previousEditor
+			return ErrFocusedElementChanged
+		}
+	}
+	err := pasteSelection(api, *state, fresh, selectionElement)
+	// A later text or anchor failure must not start a second focus lookup.
+	copyPasteGapDiagnostics(state, *fresh)
+	if err != nil && fresh.directGapSkip == "identity" {
+		state.directPreviousEditor = previousEditor
+	}
+	return err
 }
 
 // This is a read plan, never permission to paste. The normal responder

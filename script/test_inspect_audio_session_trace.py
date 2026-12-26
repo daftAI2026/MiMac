@@ -204,6 +204,18 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
         facts = " menu_available=1 clipboard_disposition=restored"
         timing = (" capture_check_step=selection capture_check_ax_calls=6 capture_check_slowest_ms=122"
                   " refetch_start_remaining_ms=97 capture_check_reject=timeout")
+        identity = (base + old.replace("range_changed", "target_changed") +
+                    " gap_skip=identity paste_only_reason=range_adopted range_source=leaf same_leaf=no"
+                    " same_root=not_applicable retry_read_result=skipped")
+        self.assertNotIn("previous_editor", parse_trace_line(identity, 1)["delivery_receipt"])
+        for probe in ("live", "invalidated"):
+            parsed = parse_trace_line(identity + " previous_editor=" + probe, 1)["delivery_receipt"]
+            self.assertEqual(parsed["previous_editor"], probe)
+            self.assertEqual(parsed["last_ax_code"], -25204)
+        for bad in (identity + " previous_editor=private", base + old + " previous_editor=live",
+                    identity.replace("sent=0", "sent=1") + " previous_editor=invalidated"):
+            with self.assertRaises(ValueError):
+                parse_trace_line(bad, 1)
         compact = base + old.split(" rejection_stage=")[0] + facts + " sent=0"
         self.assertFalse(parse_trace_line(compact, 1)["delivery_receipt"]["sent"])
         with self.assertRaises(ValueError):
