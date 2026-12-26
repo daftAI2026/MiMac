@@ -4,6 +4,8 @@
 
 - `build_dev.py`, `build_and_run.sh` and `package_preview.sh` build Go with `CGO_ENABLED=0`. `build_native_settings.sh` builds `libMiMacSysMic.dylib` for both supported architectures; `verify_app_bundle.py` requires and hashes it. The background verification run opens no microphone and starts no device monitor.
 - `dev_launch_registration.py` validates the primary commit’s application identity through Git when launched from a linked checkout. It checks the selected cache bundle and Dev registrations before launch.
+- [Dev 构建](build_dev.py)在选定工具链找不到 `actool` 时用已导出的 PNG 生成 ICNS。能编译分层图标时还要求包内有 `Assets.car`。只改临时 Dev 配置。
+- [显示桥构建](build_siri_bridge.py)供[组包](build_voice_overlay.sh)与[帧契约](test_siri_frame.sh)共用。使用 SwiftPM 默认引擎和实际产物路径。独立命令行工具只向该构建暴露当前 SDK，链接留在包的构建缓存。Xcode 保持原开发者目录。用 `siri-required` 验证原生库和导出符号，避免可选模式跳过后误判。
 - [Permission acceptance](permission_acceptance.py) drives the five-screen first-use flow (`--onboarding-devices keyboard|remote|dual`, `待授权 N 项` / `已授权 M/N` / `全部已授权`), defaults to verified Bluetooth and microphone Allow actions across first-use and General scopes, and requires both grant and cleanup receipts in full General acceptance. [Runner tests](test_permission_acceptance.py) and [frozen receipt tests](test_verify_app_bundle.py) cover these boundaries.
 - [Hardware acceptance](README_acceptance.md) and [release builds](README_permissions.md) remain separate.
 

@@ -1,4 +1,4 @@
-// [INPUT] Synthetic press edges, replay PCM, loopback recognition and pressure.
+// [INPUT] Synthetic press edges, independent PCM and recognizer startup, loopback recognition and pressure.
 // [OUTPUT] Lease cause, retained samples, delivery and recovery assertions.
 // [POS] Host offline session regression tests.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -94,12 +94,22 @@ func TestOfflinePressureDuringCapture(t *testing.T) {
 			testutil.NoError(t, err)
 			results := make(chan string, 2)
 			var opens atomic.Int32
+			opened := make(chan struct{}, 1)
+			allowOpen := make(chan struct{})
 			open := route.open
 			route.open = func(ctx context.Context) (localRecognizer, error) {
+				if mode == "warning" {
+					select {
+					case <-allowOpen:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
 				rec, err := open(ctx)
 				if err != nil {
 					return nil, err
 				}
+				opened <- struct{}{}
 				return offlineDrainProbe{localRecognizer: rec, result: results, timeout: mode == "deadline", workerExit: mode == "worker_exited" && opens.Add(1) == 1}, nil
 			}
 			f.install(t, route)
@@ -120,6 +130,12 @@ func TestOfflinePressureDuringCapture(t *testing.T) {
 				for f.coordinator.core.Snapshot().Session.Phase == bridge.PhasePreparing {
 					runHostTask(t, f.tasks)
 				}
+				// ReadyOnPCM acknowledges the first source block. The sink
+				// starts independently and owns the lease only after Open.
+				if mode == "warning" && inject {
+					close(allowOpen)
+				}
+				waitHostSignal(t, opened)
 				hostOffline.mu.Lock()
 				l := hostOffline.active
 				hostOffline.mu.Unlock()

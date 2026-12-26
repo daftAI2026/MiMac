@@ -176,8 +176,9 @@ public enum PrivateGlassAdapterError: Error, LocalizedError {
             )
         }
         guard compatible == 1 else {
-            let detail = errorBuffer.first == 0 ? "required SwiftUICore symbol or Glass metadata check failed" : String(cString: errorBuffer)
-            return detail
+            let message = errorBuffer.prefix { $0 != 0 }
+            guard !message.isEmpty else { return "required SwiftUICore symbol or Glass metadata check failed" }
+            return String(decoding: message.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         }
         guard MemoryLayout<Glass>.size == Int(systemSize), MemoryLayout<Glass>.stride == Int(systemStride) else {
             return "SwiftUI.Glass layout differs from private metadata: Swift \(MemoryLayout<Glass>.size)/\(MemoryLayout<Glass>.stride), metadata \(systemSize)/\(systemStride)"

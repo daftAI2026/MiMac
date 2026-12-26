@@ -78,6 +78,7 @@ type DeliveryDiagnostic struct {
 	CaptureCheckStep, CaptureCheckReject string
 	CaptureCheckAXCalls                  int
 	CaptureCheckSlowestMS                int64
+	ClipboardSnapshotMS                  int64
 	CaptureCheckStartRemainingMS         int64
 }
 
@@ -89,6 +90,7 @@ type deliveryFocusRefetchCount interface {
 func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 	diagnostic := DeliveryDiagnostic{HasRejection: d.HasRejection, AXCode: d.AXCode, AXDepth: min(max(d.AXDepth, 0), 512)}
 	diagnostic.FirstAXCode, diagnostic.LastAXCode = d.FirstAXCode, d.LastAXCode
+	diagnostic.ClipboardSnapshotMS = min(max(d.ClipboardSnapshotMS, 0), 60000)
 	diagnostic.RemainingMS = min(max(d.RemainingMS, 0), directFinalBudgetMS)
 	diagnostic.RefetchAdopted, diagnostic.Sent = d.RefetchAdopted, d.Sent
 	diagnostic.CaptureCheckAXCalls = min(max(d.CaptureCheckAXCalls, 0), 512)
@@ -198,6 +200,13 @@ func DeliveryDiagnostics(err error) DeliveryDiagnostic {
 		diagnostic.FocusRefetches = min(refetches.DeliveryFocusRefetches(), 1)
 	}
 	return diagnostic.Sanitized()
+}
+
+// PasteRejectedBeforeSend reports an explicit refusal at a paste gate.
+// A generic error, a timeout without a gate receipt, or an unverified
+// write cannot establish that the editor received nothing.
+func (d DeliveryDiagnostic) PasteRejectedBeforeSend() bool {
+	return d.HasRejection && !d.Sent && (d.Step == "before_borrow" || d.Step == "borrow" || d.Step == "before_post")
 }
 
 // DeliveryRejectionCodes returns fixed diagnostic codes without exposing AX

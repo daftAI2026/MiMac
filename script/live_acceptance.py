@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # [INPUT] Fixed Dev or installed identity and live acceptance request.
-# [OUTPUT] Scoped fixture, idempotent remote preflight and per-session evidence.
+# [OUTPUT] Scoped fixture, remote preflight and per-session audio, editor and local history evidence.
 # [POS] Live voice acceptance runner.
 """Prepare and close a recorded live speech acceptance run; never opens a mic.
 
@@ -24,6 +24,7 @@ import tempfile
 import time
 
 from inspect_voice_report import inspect as inspect_voice_report
+from inspect_audio_session_trace import read_trace, attach_recognition_metrics
 from acceptance_evidence import summarize_text_evidence, assess_utterance
 from acceptance_observer import run_observer
 from build_dev import launch_development, require_device_handoff
@@ -211,6 +212,18 @@ def check_permission_snapshot(snapshot):
             raise RuntimeError("permission blocked: " + label)
 
 
+def check_idle_mapping(snapshot, pid):
+    check_permission_snapshot(snapshot)
+    nodes = snapshot.get("nodes", [])
+    buttons = [n for n in nodes if n.get("role") == "AXButton"
+               and "停用遥控器" in (n.get("title"), n.get("description"))]
+    enabled = len(buttons) == 1 and buttons[0].get("enabled") is True
+    idle = any(n.get("role") in ("AXGroup", "AXStaticText") and "已启用" in
+               (n.get("value"), n.get("description"), n.get("title")) for n in nodes)
+    if snapshot.get("pid") != pid or not enabled or not idle:
+        raise RuntimeError("current remote mapping is not enabled and idle")
+
+
 def enable_mapping_remote(probe, pid, evidence):
     before = evidence.with_name(evidence.stem + "-before.json")
     action_labels = {"启用遥控器", "停用遥控器", "准备中"}
@@ -293,8 +306,122 @@ def expected_texts_from_state(state):
     return planned_text_values(state.get("expected_texts", state.get("expected_text")))
 
 
+def validate_paste_field_plan(expected_texts, paste_field):
+    if paste_field and len(expected_texts) != 1:
+        raise RuntimeError("paste-field local ASR requires exactly one planned sentence")
+
+
+def local_delivery_checks(voice, rows, history, model, appended, paste_shortcuts=None):
+    sessions = voice["io"]["sessions"]
+    session_keys = {(session["generation"], session["session"]) for session in sessions}
+    observed_keys = {(row["generation"], row["session"]) for row in rows if row.get("session", 0) > 0}
+    checks = {"session_trace_scope": bool(session_keys) and len(session_keys) == len(sessions)
+              and observed_keys == session_keys,
+              "remote_edges": bool(sessions), "local_worker": bool(sessions)}
+    if paste_shortcuts is not None:
+        checks["single_sent_unverified_paste"] = bool(sessions) and len(sessions) == 1
+        checks["native_paste"] = len(sessions) == 1 and paste_shortcuts == 1
+    else:
+        checks["single_confirmed_delivery"] = bool(sessions)
+    for session in sessions:
+        own = [r for r in rows if (r["generation"], r["session"]) ==
+               (session["generation"], session["session"])]
+        edges = [r for r in own if r["event"] in ("press", "release")]
+        checks["remote_edges"] &= (
+            [r["event"] for r in edges] == ["press", "release"]
+            and edges[0]["press"] == edges[1]["press"] > 0
+            and all(not r.get("input_device") for r in edges))
+        drains = [r["pcm_receipt"] for r in own if r["event"] == "drained"]
+        checks["local_worker"] &= len(drains) == 1 and bool(drains[0]) and (
+            drains[0].get("worker_request_issued") is True and drains[0].get("worker_exit_reason") == "none"
+            and drains[0].get("nonzero_pcm") is True and drains[0].get("digital_zero_skips") == 0
+            and drains[0].get("localasr_audio_stats_samples") == drains[0]["sink_accepted_samples"]
+            and drains[0]["source_eof"] and not drains[0]["cutoff"]
+            and drains[0]["source_read_samples"] == drains[0]["sink_accepted_samples"]
+            == session["source_read_samples"] > 0)
+        deliveries = [r["delivery_receipt"] for r in own if r["event"] == "dictation_output_delivery"]
+        if paste_shortcuts is not None:
+            checks["single_sent_unverified_paste"] &= (
+                len(deliveries) == 1 and deliveries[0].get("sent") is True
+                and deliveries[0].get("status") == "sent_unverified"
+                and deliveries[0].get("final_transport") == "pid_paste"
+                and not deliveries[0].get("has_rejection", False)
+                and not any(key.startswith("rejection_") for key in deliveries[0]))
+        else:
+            checks["single_confirmed_delivery"] &= (
+                len(deliveries) == 1 and deliveries[0].get("sent") is True
+                and deliveries[0]["status"] == "confirmed_inserted")
+    checks["local_history"] = (
+        len(history) == len(sessions) and all(
+            r.get("tool_id") == "voice-local-asr" and r.get("transcript_source") == "provider"
+            and r.get("transcript_plugin_id") == "localasr/" + model and r.get("transcript") for r in history)
+        and "".join(r["transcript"] for r in history) == appended)
+    return checks
+
+
+def local_acceptance_bounds(state):
+    try:
+        start = dt.datetime.fromisoformat(state["local_start"])
+        end = dt.datetime.fromisoformat(state["local_end"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise RuntimeError("local ASR acceptance needs a saved start and cleanup boundary") from error
+    if (start.tzinfo is None or start.utcoffset() is None or end.tzinfo is None
+            or end.utcoffset() is None or start > end):
+        raise RuntimeError("local ASR acceptance has an invalid time boundary")
+    return start.astimezone(dt.timezone.utc), end.astimezone(dt.timezone.utc)
+
+
+def freeze_local_cleanup_boundary(directory, state):
+    if not state.get("local_start") or state.get("local_end"):
+        return
+    state["local_end"] = dt.datetime.now(dt.timezone.utc).isoformat()
+    write(directory / "state.json", state)
+
+
+def paste_history_matches(directory, record):
+    path = directory / "outcome.json"
+    if (directory.name != record.get("id") or not record.get("started_at")
+            or path.is_symlink() or not path.is_file() or path.stat().st_size > 1024):
+        return False
+    return read(path) == {"version": 1, "id": record["id"], "started_at": record["started_at"],
+                          "delivery": "sent_unverified"}
+
+
+def assess_local_delivery(state, voice, final, timeline):
+    data = Path.home() / "Library/Application Support/MiMac Dev"
+    pid = state["app_pid"]
+    start, end = local_acceptance_bounds(state)
+    rows = read_trace(data / "audio-session.log", pid, start, end)
+    attach_recognition_metrics(rows, data / "audio-session-metrics.log", pid, start, end)
+    history, outcomes = [], []
+    for path in (data / "DictationHistory").glob("*/record.json"):
+        if path.is_symlink() or path.parent.is_symlink() or path.stat().st_mtime < start.timestamp():
+            continue
+        record = read(path)["record"]
+        # The history worker can flush during quit. Bound the logical
+        # start and end as well as the independently timestamped delivery.
+        if (record.get("ended_at") and start <= dt.datetime.fromisoformat(record["started_at"])
+                <= dt.datetime.fromisoformat(record["ended_at"]) <= end):
+            history.append(record)
+            if state.get("paste_field"):
+                outcomes.append(paste_history_matches(path.parent, record))
+    history.sort(key=lambda r: dt.datetime.fromisoformat(r["started_at"]))
+    appended = final["text"].removeprefix(state["baseline_text"])
+    shortcuts = final.get("paste_shortcuts", -1) if state.get("paste_field") else None
+    checks = local_delivery_checks(voice, rows, history, state["local_model"], appended, shortcuts)
+    if state.get("paste_field"):
+        checks["history_paste_outcome"] = outcomes == [True]
+    bounded_timeline = [row for row in timeline if (at := timeline_time(row)) is not None
+                        and start.timestamp() <= at <= end.timestamp()]
+    checks["direct_input_source_unchanged"] = bool(bounded_timeline) and all(
+        row.get("field", {}).get("input_source_id") == state["direct_input_source"] for row in bounded_timeline)
+    return checks
+
+
 def prepare(args):
     expected_texts = planned_text_values(getattr(args, "expected_text", None))
+    paste_field = getattr(args, "paste_field", False)
+    validate_paste_field_plan(expected_texts, paste_field)
     CACHE.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="run-", dir=CACHE))
     stage = "preflight"
@@ -314,10 +441,19 @@ def prepare(args):
         user_data = Path.home() / "Library/Application Support" / app_name
         tools = read(user_data / "tools.json")
         tool = tools.get("current")
+        if paste_field:
+            if tool != "voice-local-asr":
+                raise RuntimeError("paste-field requires local recognition")
+            state["paste_field"] = True
         if tool not in tools.get("enabled", []):
             raise RuntimeError("current voice tool is not enabled")
         expected_source = TOOL_INPUT_SOURCES.get(tool)
-        if tool not in [*TOOL_INPUT_SOURCES, "voice-apple-speech", "voice-hex-stream"]:
+        if tool == "voice-local-asr":
+            if not dev_receipt or args.target_pid is not None or args.audio_backend is not None:
+                raise RuntimeError("local ASR requires fixed Dev with no external target or audio override")
+            if not expected_texts or not read(user_data / "preferences.json").get("keep_dictation_text"):
+                raise RuntimeError("local delivery verification needs a planned sentence and enabled text history")
+        elif tool not in [*TOOL_INPUT_SOURCES, "voice-apple-speech", "voice-hex-stream"]:
             raise RuntimeError("this tool has no acceptance contract yet")
         if tool in TOOL_INPUT_SOURCES and not args.target_pid:
             raise RuntimeError("--target-pid is required for input-method receiver evidence")
@@ -357,6 +493,12 @@ def prepare(args):
         elif dev_receipt:
             stage = "fixed_dev_identity"
             bundle, arch = verify_fixed_dev(dev_receipt)
+            if tool == "voice-local-asr":
+                stage = "local_model"
+                state["local_model"] = run(
+                    args.go or os.environ.get("MIMAC_GO", "go"), "-C", ROOT, "run", "./script/fixtures/local-ready",
+                    user_data / "asr-plugins", timeout=45, env={**os.environ, "GOWORK": "off"}).strip()
+            stage = "device_handoff"
             require_device_handoff()
         else:
             go = args.go or os.environ.get("MIMAC_GO", "go")
@@ -465,12 +607,23 @@ def prepare(args):
         field.mkdir()
         state.update(field=str(field))
         write(directory / "state.json", state)
-        run("open", "-n", fixture, "--args", field)
+        fixture_args = ["--paste-field"] if state.get("paste_field") else []
+        run("open", "-n", fixture, "--args", field, *fixture_args)
         fixture_pid = wait_for(lambda: one_pid(host_exe))
         state.update(fixture_pid=fixture_pid)
         write(directory / "state.json", state)
         wait_for(lambda: (field / "pid").exists())
         ready = prepare_fixture(field, fixture_pid, expected_source)
+        if state.get("paste_field"):
+            capability = json.loads(run(probe, fixture_pid, "paste-capability", timeout=8))
+            write(directory / "paste-capability.json", capability)
+            if (not ready.get("paste_field") or ready.get("paste_shortcuts") != 0
+                    or capability.get("pid") != fixture_pid or capability.get("paste_only") is not True):
+                raise RuntimeError("fixture must expose a selection without direct editing or marker support")
+        if tool == "voice-local-asr":
+            if not ready.get("input_source_id") or read(user_data / "tools.json").get("current") != tool:
+                raise RuntimeError("local recognition selection or direct input source is unavailable")
+            state.update(direct_input_source=ready["input_source_id"], local_start=dt.datetime.now(dt.timezone.utc).isoformat())
         if not route_ready((directory / "stderr.log").read_text()):
             raise RuntimeError("audio route changed during fixture preparation")
         state.update(fixture_pid=fixture_pid, field=str(field), baseline_text=ready["text"])
@@ -480,7 +633,16 @@ def prepare(args):
         write(directory / "state.json", state)
         with (directory / "observer.log").open("w") as log:
             observer = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "observe", str(directory)], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        state.update(observer_pid=observer.pid, status="READY", stage="awaiting_user", note="No microphone or shortcut was triggered. Keep this fixture focused while testing.")
+        state.update(observer_pid=observer.pid)
+        write(directory / "state.json", state)
+        def sampled():
+            if observer.poll() is not None:
+                raise RuntimeError("observer exited before first sample")
+            paths = ["timeline.jsonl"] + (["target-timeline.jsonl"] if args.target_pid else [])
+            return all((directory / path).is_file() and (directory / path).stat().st_size for path in paths)
+        wait_for(sampled)
+        current_observation(directory, state)
+        state.update(status="READY", stage="awaiting_user", note="No microphone or shortcut was triggered. Keep this fixture focused while testing.")
         write(directory / "state.json", state)
         print(json.dumps(state, ensure_ascii=False))
         return 0
@@ -782,18 +944,44 @@ def observer_alive(directory, pid):
 
 def status(directory):
     directory, state = managed_run(directory)
-    if state.get("status") != "READY" or exact_pids(state["app_executable"]) != [state["app_pid"]] or exact_pids(state["fixture_executable"]) != [state["fixture_pid"]]:
+    if state.get("status") != "READY":
+        raise RuntimeError("prepared App/fixture run is not active")
+    latest = current_observation(directory, state)
+    print(json.dumps({"status": "READY", "run": str(directory), "observation": latest}, ensure_ascii=False))
+    return 0
+
+
+def latest_field_observation(path, after_ns=None):
+    # Only the observer writes fixture commands. Require a sample begun
+    # after the mapping check without trying to acquire focus.
+    def sample():
+        rows = path.read_text().splitlines()
+        if not rows:
+            raise RuntimeError("no live observation yet")
+        latest = json.loads(rows[-1])
+        if "error" in latest:
+            raise RuntimeError("live observation is stale or failed")
+        if after_ns is not None and latest.get("field_query_start_monotonic_ns", 0) < after_ns:
+            return None
+        if not 0 <= time.time() - latest["time"] <= .5:
+            raise RuntimeError("live observation is stale or failed")
+        return latest
+    return wait_for(sample, seconds=.5)
+
+
+def current_observation(directory, state):
+    if exact_pids(state["app_executable"]) != [state["app_pid"]] or exact_pids(state["fixture_executable"]) != [state["fixture_pid"]]:
         raise RuntimeError("prepared App/fixture run is not active")
     if state.get("observer_schema") == 2:
         if not state.get("observer_pid") or not observer_alive(directory, state["observer_pid"]) or read(directory / "observer-result.json").get("status") != "RUNNING":
             raise RuntimeError("live observer is not running")
-    rows = (directory / "timeline.jsonl").read_text().splitlines()
-    if not rows:
-        raise RuntimeError("no live observation yet")
-    latest = json.loads(rows[-1])
-    if time.time() - latest["time"] > .5 or "error" in latest:
-        raise RuntimeError("live observation is stale or failed")
-    check_fixture(latest["field"], state["fixture_pid"], state.get("input_source"))
+    if state.get("local_start"):
+        mapping = json.loads(run(state["probe"], state["app_pid"], "snapshot", timeout=8))
+        write(directory / "mapping-now.json", mapping)
+        check_idle_mapping(mapping, state["app_pid"])
+    after_ns = time.monotonic_ns() if state.get("local_start") else None
+    latest = latest_field_observation(directory / "timeline.jsonl", after_ns)
+    check_fixture(latest["field"], state["fixture_pid"], state.get("input_source") or state.get("direct_input_source"))
     if not route_ready((directory / "stderr.log").read_text()):
         raise RuntimeError("current audio connection is not ready")
     if state.get("target_pid"):
@@ -804,8 +992,7 @@ def status(directory):
         target = fresh_target(target_rows, time.time())
         validate_audio_target(target, state["target_pid"], state["input_source"].removesuffix(".pinyin"))
         latest = {**latest, "target": target, "target_observation": target_rows[-1]}
-    print(json.dumps({"status": "READY", "run": str(directory), "observation": latest}, ensure_ascii=False))
-    return 0
+    return latest
 
 
 def managed_run(directory):
@@ -891,6 +1078,7 @@ def finish(directory):
         for name, expected in identity["bundle"].items():
             if digest(Path(state["app_bundle"]) / name) != expected:
                 raise RuntimeError("frozen bundle changed; preserve run before cleanup")
+    freeze_local_cleanup_boundary(directory, state)
     errors = []
     if not stop_observer(directory, state, errors):
         # An active observer still owns fixture RPC. Never create a second writer.
@@ -963,6 +1151,8 @@ def finish(directory):
                         state.get("expected_text"), expected_texts=planned if len(planned) > 1 else None,
                         final_field=final, expected_target_pid=state.get("target_pid"))
         result["checks"]["final_text_settled"] = final is not None and final.get("has_marked_text") is False
+        if state.get("local_start"):
+            result["checks"].update(assess_local_delivery(state, voice, final, timeline))
         if state.get("target_pid") and state.get("probe"):
             target = json.loads(run(state["probe"], state["target_pid"], "audio", timeout=3))
             write(directory / "target-after.json", target)
@@ -1007,6 +1197,7 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     p = commands.add_parser("prepare", help="build, verify and prepare; no microphone/shortcut")
     p.add_argument("--go")
+    p.add_argument("--paste-field", action="store_true", help="require one native paste shortcut per local session")
     p.add_argument("--expected-text", action="append", help="planned spoken sentence; repeat once per intended press for a multi-session run")
     p.add_argument("--source-check", action="store_true", help="explicit in-memory same-source local ASR diagnostic on App exit; never writes PCM")
     p.add_argument("--reuse-build", action="store_true", help="verify/relaunch the existing stopped binary after permission refresh; never rebuild")

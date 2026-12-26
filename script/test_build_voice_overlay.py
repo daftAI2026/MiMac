@@ -8,15 +8,39 @@ import subprocess
 import tempfile
 import unittest
 
+import build_siri_bridge
 
 SOURCE_SCRIPT = Path(__file__).with_name("build_voice_overlay.sh")
 
 
 class BuildVoiceOverlayProfileTests(unittest.TestCase):
+    def test_incomplete_sibling_sdk_cannot_break_selected_tools(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            tools = root / "CommandLineTools"
+            for child in ("usr/lib", "Library/Frameworks", "SDKs/Old.sdk", "SDKs/Active.sdk"):
+                (tools / child).mkdir(parents=True)
+            active = tools / "SDKs/Active.sdk"
+            (active / "SDKSettings.plist").write_bytes(b"metadata")
+            cache = root / "cache"
+            for _ in range(2):
+                view = build_siri_bridge.swift_tools(tools, active, cache)
+                self.assertFalse((view / "SDKs/Old.sdk").exists())
+                self.assertEqual((view / "SDKs/MacOSX.sdk").resolve(), active)
+                self.assertEqual((view / "Developer/usr/lib").resolve(), tools / "usr/lib")
+                self.assertTrue((view / "Developer/Library/Frameworks").is_dir())
+            self.assertTrue((tools / "SDKs/Old.sdk").is_dir())
+            self.assertEqual(build_siri_bridge.swift_tools(root / "Xcode/Contents/Developer", active, cache),
+                             root / "Xcode/Contents/Developer")
+            (active / "SDKSettings.plist").unlink()
+            with self.assertRaisesRegex(ValueError, "SDK"):
+                build_siri_bridge.swift_tools(tools, active, cache)
+
     def staged_script(self, root: Path) -> tuple[Path, Path, Path]:
         script = root / "script" / SOURCE_SCRIPT.name
         script.parent.mkdir(parents=True)
         shutil.copy2(SOURCE_SCRIPT, script)
+        shutil.copy2(SOURCE_SCRIPT.with_name("build_siri_bridge.py"), script.parent)
         resource_dir = root / "resources" / "darwin-arm64"
         resource_dir.mkdir(parents=True)
         siri = resource_dir / "libSiriGlassBridge.dylib"

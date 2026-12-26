@@ -8,12 +8,16 @@ package textoutput
 
 import (
 	"sync/atomic"
+	"time"
 	"unsafe"
 )
 
 var matrixCounters [6]atomic.Int64
 
 func matrixAXEvent(i, value int) {
+	if plan := matrixSlowAX.Load(); plan != nil && (i == axBatchRead || i == axSingleRead) {
+		plan.wait()
+	}
 	c := &matrixCounters[i]
 	if i == axObservedDepth {
 		for old := c.Load(); old < int64(value); old = c.Load() {
@@ -37,6 +41,43 @@ func MatrixAXStats() (depth, batch, single, pid, timeout, hits int) {
 		v[i] = int(matrixCounters[i].Load())
 	}
 	return v[0], v[1], v[2], v[3], v[4], v[5]
+}
+
+// MatrixDirectFinalBudgetMS exposes the existing fixed budget to tagged
+// integration tests so a latency regression cannot be hidden by extending it.
+func MatrixDirectFinalBudgetMS() int { return directFinalBudgetMS }
+
+// The tagged counters run inside the real per-call timer. Never swap out
+// the process-wide API or change the product deadline for a fault.
+type matrixAXDelayPlan struct {
+	each           time.Duration
+	overdeadline   bool
+	firstPasteRead atomic.Bool
+	calls          atomic.Int64
+	total          atomic.Int64
+}
+
+var matrixSlowAX atomic.Pointer[matrixAXDelayPlan]
+
+func ArmMatrixSlowAX(each time.Duration, overdeadline bool) func() (int64, time.Duration) {
+	plan := &matrixAXDelayPlan{each: each, overdeadline: overdeadline}
+	matrixSlowAX.Store(plan)
+	return func() (int64, time.Duration) {
+		matrixSlowAX.CompareAndSwap(plan, nil)
+		return plan.calls.Load(), time.Duration(plan.total.Load())
+	}
+}
+
+func (plan *matrixAXDelayPlan) wait() {
+	d := plan.each
+	if plan.calls.Add(1) == 1 {
+		d = 52 * time.Millisecond
+	}
+	if plan.overdeadline && plan.firstPasteRead.Swap(false) {
+		d = 650 * time.Millisecond
+	}
+	plan.total.Add(int64(d))
+	time.Sleep(d)
 }
 
 // Scope the fault to one capture's private AX table. The refetched focus,
@@ -95,7 +136,8 @@ func maskMatrixBatchSlots(api *nativeAPI, names uintptr, out *uintptr, mask func
 }
 
 func matrixCaptureFault(api *nativeAPI) {
-	if gap := matrixSelection.Load(); gap != nil {
+	gap := matrixSelection.Load()
+	if gap != nil || matrixSlowAX.Load() != nil || matrixSlowBoard.Load() != nil || matrixInputCounter.Load() != nil {
 		setter, single, batch := api.isAttributeSettable, api.copyAttributeValue, api.copyMultiple
 		api.isAttributeSettable = func(e, name uintptr, out *uint8) int32 {
 			if api.stringEquals(name, "AXSelectedText") {
@@ -104,7 +146,7 @@ func matrixCaptureFault(api *nativeAPI) {
 			return setter(e, name, out)
 		}
 		api.copyAttributeValue = func(e, name uintptr, out *uintptr) int32 {
-			if gap.adopt && api.stringEquals(name, "AXSelectedTextRange") && gap.captureReads.Add(1) == 1 {
+			if gap != nil && gap.adopt && api.stringEquals(name, "AXSelectedTextRange") && gap.captureReads.Add(1) == 1 {
 				return axErrorNoValue
 			}
 			if api.stringEquals(name, "AXSelectedTextMarkerRange") {
@@ -117,7 +159,7 @@ func matrixCaptureFault(api *nativeAPI) {
 				code := batch(e, names, options, out)
 				if code == axErrorSuccess {
 					maskMatrixBatchSlots(api, names, out, func(name uintptr) (int32, bool) {
-						if gap.adopt && api.stringEquals(name, "AXSelectedTextRange") && gap.captureReads.Add(1) == 1 {
+						if gap != nil && gap.adopt && api.stringEquals(name, "AXSelectedTextRange") && gap.captureReads.Add(1) == 1 {
 							return axErrorNoValue, true
 						}
 						if api.stringEquals(name, "AXSelectedTextMarkerRange") {
@@ -141,7 +183,11 @@ func matrixCaptureFault(api *nativeAPI) {
 		}
 		return single(e, name, out)
 	}
-	// The first protection walk reads one metadata batch per node.
+	// The parent can be the same window already observed at the anchor.
+	// Force a real reread for the injected stale-parent case only.
+	if plan.depth > 1 {
+		api.resetDirectMetadata()
+	}
 	depth := 0
 	api.copyMultiple = func(e, names uintptr, options uint32, out *uintptr) int32 {
 		depth++
@@ -187,7 +233,113 @@ func ArmMatrixSelectionGap(afterBorrow, adopt, transient bool) func() int32 {
 	}
 }
 
+// MatrixDOMSelection observes the browser's native acknowledgement of a
+// synthetic DOM action. A DOM reply can precede its AX focus/selection update.
+// Never activate the app, change the target, or extend the delivery deadline.
+func MatrixDOMSelection(pid int32, field string, moved bool) bool {
+	base, err := loadNativeAPI()
+	if err != nil {
+		return false
+	}
+	want := nativeRange{location: 2, length: 3}
+	if moved {
+		want = nativeRange{}
+	}
+	for end := time.Now().Add(200 * time.Millisecond); time.Now().Before(end); {
+		if front, err := frontmostProcessID(); err != nil || front != pid {
+			return false
+		}
+		element, owner, err := focusedElement(base, pid)
+		if err == nil {
+			id, _ := base.optionalAttribute(element, "AXDOMIdentifier")
+			selected, _ := base.optionalAttribute(element, "AXSelectedTextRange")
+			ready := false
+			if owner == pid && id != 0 && selected != 0 && base.stringEquals(id, field) {
+				got, ok := readNativeRange(base, selected)
+				ready = ok && got == want
+			}
+			releaseCFReferences(base, selected, id, element)
+			if ready {
+				return true
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return false
+}
+
+// Model key and pointer input arriving after the final editor was locked.
+// The event counter remains the real per-instance API plus a fixed increment;
+// the saved baseline is never reset or replaced.
+type matrixInputCounterPlan struct {
+	transition   func() bool
+	fired        atomic.Bool
+	transitionOK atomic.Bool
+	reads        atomic.Int64
+}
+
+var matrixInputCounter atomic.Pointer[matrixInputCounterPlan]
+
+func ArmMatrixInputCounterChange(transition func() bool) func() (bool, int64) {
+	plan := &matrixInputCounterPlan{transition: transition}
+	matrixInputCounter.Store(plan)
+	return func() (bool, int64) {
+		matrixInputCounter.CompareAndSwap(plan, nil)
+		return plan.fired.Load() && plan.transitionOK.Load(), plan.reads.Load()
+	}
+}
+
+func matrixInputCounterFault(api *nativeAPI, plan *matrixInputCounterPlan) {
+	if api == nil || api.eventCounter == nil || plan == nil || !plan.fired.CompareAndSwap(false, true) {
+		return
+	}
+	counter := api.eventCounter
+	api.eventCounter = func(source int32, kind uint32) uint32 {
+		value := counter(source, kind)
+		if kind == 10 || kind == 1 { // HID key-down and left-button-down.
+			plan.reads.Add(1)
+			return value + 1
+		}
+		return value
+	}
+	ok := plan.transition == nil || plan.transition()
+	plan.transitionOK.Store(ok)
+}
+
+// Simulate host scheduling followed by one slow native snapshot. The fixture
+// seed, ownership checks and restoration must never consume this injection.
+type matrixBoardDelay struct {
+	delay        time.Duration
+	armed, fired atomic.Bool
+}
+
+var matrixSlowBoard atomic.Pointer[matrixBoardDelay]
+
+func ArmMatrixSlowBoard(delay time.Duration) func() bool {
+	plan := &matrixBoardDelay{delay: delay}
+	matrixSlowBoard.Store(plan)
+	return func() bool {
+		matrixSlowBoard.CompareAndSwap(plan, nil)
+		return plan.fired.Load()
+	}
+}
+
+func matrixBoardRead() {
+	if plan := matrixSlowBoard.Load(); plan != nil && plan.armed.Swap(false) {
+		plan.fired.Store(true)
+		time.Sleep(plan.delay)
+	}
+}
+
 func matrixPasteFault(api *nativeAPI) {
+	if plan := matrixSlowBoard.Load(); plan != nil {
+		time.Sleep(350 * time.Millisecond)
+		plan.armed.Store(true)
+	}
+	if slow := matrixSlowAX.Load(); slow != nil {
+		slow.firstPasteRead.Store(true)
+	}
+	matrixInputCounterFault(api, matrixInputCounter.Load())
 	plan := matrixSelection.Load()
 	if plan == nil {
 		return

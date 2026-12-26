@@ -67,10 +67,23 @@ func (api *nativeAPI) observeDirectMetadata() func() {
 	api.metadata = m
 	return func() {
 		api.metadata = nil
-		for node, values := range m.nodes {
-			releaseCFReferences(api, node, values)
-		}
-		releaseCFReferences(api, m.leaf, m.leafValues, m.names, m.leafNames, m.leafMarker, m.appNames, m.appFocus)
+		m.release(api)
+	}
+}
+
+func (m *directMetadata) release(api *nativeAPI) {
+	for node, values := range m.nodes {
+		releaseCFReferences(api, node, values)
+	}
+	releaseCFReferences(api, m.leaf, m.leafValues, m.names, m.leafNames, m.leafMarker, m.appNames, m.appFocus)
+}
+
+// A fallback inside an observation must not inherit any earlier node, path
+// or selection evidence. Keep the original scope's ownership of cleanup.
+func (api *nativeAPI) resetDirectMetadata() {
+	if m := api.metadata; m != nil {
+		m.release(api)
+		*m = directMetadata{nodes: make(map[uintptr]uintptr)}
 	}
 }
 

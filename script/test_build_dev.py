@@ -10,6 +10,47 @@ from dev_bundle_path import development_bundle_path, development_output_root
 
 
 class DevelopmentBuildIsolation(unittest.TestCase):
+    def test_dev_selects_export_only_when_layer_compiler_is_unavailable(self):
+        root = Path(__file__).resolve().parent.parent
+        original = json.loads((root / "mygo.json").read_text())
+        saved = copy.deepcopy(original)
+        env = {"DEVELOPER_DIR": "/selected"}
+        for available in (True, False):
+            dev = build_dev.development_config(original, root)
+            with self.subTest(available=available), patch("build_dev.subprocess.run") as probe:
+                probe.return_value.returncode = 0 if available else 72
+                build_dev.select_dev_icon(dev, env)
+                self.assertEqual(probe.call_args.args[0], ["/usr/bin/xcrun", "--find", "actool"])
+                self.assertEqual(probe.call_args.kwargs["env"], env)
+                self.assertEqual(dev["icon"], str(root / original["icon"]))
+                if available:
+                    self.assertEqual(dev["macos"]["icon"], str(root / original["macos"]["icon"]))
+                else:
+                    self.assertNotIn("icon", dev["macos"])
+        self.assertEqual(original, saved)
+
+    def test_precompiled_dev_icons_bypass_tool_lookup(self):
+        with patch("build_dev.subprocess.run") as probe:
+            for options in ({}, {"icon": "Assets.car"}, {"icon": "AppIcon.icns"}):
+                config = {"macos": options.copy()}
+                build_dev.select_dev_icon(config, {})
+                self.assertEqual(config["macos"], options)
+            probe.assert_not_called()
+
+    def test_dev_cannot_skip_a_missing_icon_source_or_export(self):
+        root = Path(__file__).resolve().parent.parent
+        original = json.loads((root / "mygo.json").read_text())
+        with patch("build_dev.subprocess.run") as probe:
+            probe.return_value.returncode = 72
+            for layer in (True, False):
+                dev = build_dev.development_config(original, root)
+                if layer:
+                    dev["macos"]["icon"] = str(root / "missing.icon")
+                else:
+                    dev["icon"] = str(root / "missing.png")
+                with self.subTest(layer=layer), self.assertRaisesRegex(ValueError, "icon"):
+                    build_dev.select_dev_icon(dev, {})
+
     def test_native_bridge_build_uses_the_same_pure_go_environment(self):
         environment = build_dev.development_environment(
             "/toolchain/go/bin/go",

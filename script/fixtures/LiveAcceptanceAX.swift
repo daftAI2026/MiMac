@@ -440,6 +440,26 @@ do {
     targetPID = pid
     let result: [String: Any]
     switch arguments[1] {
+    case "paste-capability":
+        guard arguments.count == 2, AXIsProcessTrusted() else { usage() }
+        let app = try applicationElement(pid: pid)
+        let (error, element) = axAttribute(app, "AXFocusedUIElement")
+        guard error == .success, let element, CFGetTypeID(element) == AXUIElementGetTypeID() else {
+            throw ToolFailure("paste_focus", "No focused editor")
+        }
+        let editor = element as! AXUIElement
+        var owner: pid_t = 0
+        var writable = DarwinBoolean(false)
+        let setter = AXUIElementIsAttributeSettable(editor, "AXSelectedText" as CFString, &writable)
+        let (marker, _) = axAttribute(editor, "AXSelectedTextMarkerRange")
+        let (range, _) = axAttribute(editor, "AXSelectedTextRange")
+        guard AXUIElementGetPid(editor, &owner) == .success, owner == pid else {
+            throw ToolFailure("paste_owner", "Unexpected editor process")
+        }
+        result = ["pid": Int(pid), "writable": writable.boolValue, "setter": setter.rawValue,
+                  "marker": marker.rawValue, "range": range.rawValue,
+                  "paste_only": (setter == .attributeUnsupported || (setter == .success && !writable.boolValue))
+                      && (marker == .attributeUnsupported || marker == .noValue) && range == .success]
     case "snapshot":
         guard arguments.count == 2 else { usage() }
         result = try snapshot(pid: pid)

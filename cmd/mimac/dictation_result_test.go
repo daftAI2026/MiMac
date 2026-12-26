@@ -689,6 +689,7 @@ func TestHistoryReceiptAfterSaveAndOnlyOnce(t *testing.T) {
 		{"replay", textoutput.ErrAlreadySubmitted, "", ""},
 		{"cancel", context.Canceled, "", ""},
 		{"unclassified", errors.New("unknown"), "", ""},
+		{"deadline without a send receipt", context.DeadlineExceeded, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &shell{historyJobs: newHistoryJobQueue(), audioPost: func(f func()) { f() }}

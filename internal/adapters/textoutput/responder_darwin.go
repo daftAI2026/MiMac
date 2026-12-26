@@ -1,6 +1,6 @@
 //go:build darwin
 
-// [INPUT] Frozen editor, selection and original deadline.
+// [INPUT] Frozen editor, selection, hardware input and original deadline.
 // [OUTPUT] Revalidated paste target or classified rejection.
 // [POS] Direct paste preflight.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -51,8 +51,14 @@ func confirmPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		return err
 	}
 	directCaptureCheckStep(api, "input")
-	if err := checkDirectFinalBudget(api); err != nil {
-		return finish(err)
+	var budgetErr error
+	if state.directFinalStep == "before_borrow" || state.directFinalStep == "before_post" {
+		budgetErr = beginDirectWriteProof(api, state)
+	} else {
+		budgetErr = checkDirectFinalBudget(api)
+	}
+	if budgetErr != nil {
+		return finish(budgetErr)
 	}
 	err := firstDirectRead(api, state, func() error {
 		return checkPasteResponder(api, state, text)
@@ -115,6 +121,7 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	}
 	directCaptureCheckStep(api, "focus")
 	defer api.observeDirectMetadata()()
+	batchedFocus, ancestorsFirst := false, false
 	fresh := *state
 	fresh.element, fresh.editableRoot, fresh.directFinalRoot, fresh.selection = 0, 0, 0, 0
 	if api.directMetadataEnabled && api.copyMultiple != nil {
@@ -123,6 +130,13 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 			return ErrPermissionDenied
 		}
 		if err = setElementAXTimeout(api, appRoot, state.axTimeout); err != nil {
+			api.cfRelease(appRoot)
+			return err
+		}
+		// Read slow ancestors first. Only then sample current app focus
+		// and the focused editor's own protection, parent and range.
+		ancestorsFirst, err = prefetchBoundPastePath(api, state, appRoot)
+		if err != nil {
 			api.cfRelease(appRoot)
 			return err
 		}
@@ -160,6 +174,7 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 				return ErrNoFocusedElement
 			}
 			fresh.element, pid = focVal, elementPID
+			batchedFocus = true
 		} else {
 			fresh.element, pid, err = focusedElementWithTimeout(api, pid, state.axTimeout)
 			if err != nil {
@@ -182,18 +197,43 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		return ErrTargetChanged
 	}
 	directCaptureCheckStep(api, "window")
+	if state.directInputRecheck && api.cfEqual(state.element, fresh.element) == 0 {
+		return ErrFocusedElementChanged
+	}
+	if ancestorsFirst && (!batchedFocus || api.cfEqual(state.element, fresh.element) == 0) {
+		api.resetDirectMetadata()
+		ancestorsFirst = false
+	}
 	if err = api.prefetchDirectLeaf(fresh.element, state.marker != 0); err != nil {
 		return err
+	}
+	if ancestorsFirst {
+		// A rebuilt hierarchy must pass the ordinary full check below.
+		parent, lookupErr := api.optionalAttribute(fresh.element, "AXParent")
+		if lookupErr != nil {
+			return lookupErr
+		}
+		ancestorsFirst = parent != 0 && api.cfEqual(parent, state.directParentHint) != 0
+		releaseCFReferences(api, parent)
 	}
 	if err = checkResponderWindow(api, fresh.element, state.window); err != nil {
 		return err
 	}
+	// Capture just checked the full path. Close that observation with
+	// a fresh app and leaf batch. Both clipboard boundaries independently
+	// check every ancestor. A root, static child or changed role also
+	// requires the ordinary walk here.
+	closingEditor := batchedFocus && state.directFinalStep == "capture_check" && api.directReserveRetry &&
+		state.directFinalRole == "editor" && !state.requireEmptyField && !state.directRequiresRoot &&
+		state.editableRoot == 0 && state.directFinalRoot == 0 && state.marker == 0 &&
+		state.element != 0 && api.cfEqual(state.element, fresh.element) != 0 &&
+		api.metadata != nil && api.metadata.matchesLeaf(api, fresh.element)
 	// Lightweight before_post fast path: before_borrow already validated the
 	// full ancestor chain milliseconds earlier. When the exact same opaque
 	// leaf still holds focus with no frozen selection/marker, confirm its
 	// safety, window, non-readonly/disabled state, text and input budget in
 	// 2 IPCs instead of re-walking every intermediate ancestor.
-	if state.directFinalStep == "before_post" && state.selection == 0 && state.marker == 0 &&
+	if state.directFinalStep == "before_post" && state.directFinalRole == "container" && state.selection == 0 && state.marker == 0 &&
 		!state.requireEmptyField && state.editableRoot == 0 && state.directFinalRoot == 0 &&
 		state.element != 0 && api.cfEqual(state.element, fresh.element) != 0 &&
 		api.directMetadataEnabled && api.copyMultiple != nil {
@@ -232,6 +272,7 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	api.cfRelease(role)
 	selectionElement := fresh.element
 	if static {
+		closingEditor = false
 		directCaptureCheckStep(api, "protection")
 		if err := api.checkProtectedPath(fresh.element, true); err != nil {
 			return err
@@ -248,7 +289,14 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		selectionElement = fresh.editableRoot
 	} else {
 		directCaptureCheckStep(api, "protection")
-		_, fresh.directFinalRole, err = classifyDirectElement(api, fresh.element, "revalidate", true)
+		if closingEditor {
+			if _, err = api.nodeProtection(fresh.element); err != nil {
+				return err
+			}
+			_, fresh.directFinalRole, err = classifyDirectLeaf(api, fresh.element, "revalidate")
+		} else {
+			_, fresh.directFinalRole, err = classifyDirectElement(api, fresh.element, "revalidate", true)
+		}
 		if err != nil {
 			return err
 		}
@@ -256,6 +304,12 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		fresh.directFinalRoot, err = directFinalEditableRootReference(api, fresh.element, pid, state.axTimeout)
 		if err != nil {
 			return err
+		}
+		if closingEditor && (fresh.directFinalRole != "editor" || fresh.directFinalRoot != 0) {
+			closingEditor = false
+			if err = api.checkProtectedPath(fresh.element, true); err != nil {
+				return err
+			}
 		}
 		if root := fresh.directFinalRoot; root != 0 && api.cfEqual(root, fresh.element) == 0 {
 			if err := checkResponderWindow(api, root, state.window); err != nil {
@@ -274,6 +328,9 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 	}
 	if err = pinPasteEditor(api, &fresh); err != nil {
 		return err
+	}
+	if state.directInputRecheck && (fresh.directFinalRole != "editor" || !samePasteEditor(api, state, &fresh, selectionElement)) {
+		return ErrFocusedElementChanged
 	}
 	if old := state.pasteEditor(); old != 0 {
 		current := fresh.pasteEditor()
@@ -334,14 +391,41 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		return err
 	}
 	directCaptureCheckStep(api, "anchor")
-	anchor := directFinalAnchor{processID: pid, processStart: state.processStart, window: state.window}
-	if err = confirmDirectFinalAnchor(api, anchor, state.axTimeout); err != nil {
-		return err
+	if closingEditor {
+		if err = confirmPasteProcess(api, state); err != nil {
+			return err
+		}
+	} else if ancestorsFirst && fresh.directFinalRole == "editor" && fresh.directFinalRoot == 0 &&
+		fresh.editableRoot == 0 && !fresh.directSelectionRetryUsed && !fresh.directSelectionGap {
+		if err = validateDirectFinalWindowRef(api, state.window, pid); err != nil {
+			return err
+		}
+		if err = confirmPasteProcess(api, state); err != nil {
+			return err
+		}
+	} else {
+		anchor := directFinalAnchor{processID: pid, processStart: state.processStart, window: state.window}
+		if err = confirmDirectFinalAnchor(api, anchor, state.axTimeout); err != nil {
+			return err
+		}
 	}
 	// A responder accepted by the PID-only rule cannot become the new
 	// strict target if the clipboard later turns out to contain promises.
 	if state.selection == 0 && fresh.selection != 0 {
 		markDirectPasteOnly(&fresh, "range_adopted")
+	}
+	// A stable editor supplies a retained starting point, never cached
+	// attributes. The capturing target releases this reference on Close.
+	if closingEditor && fresh.directParentHint == 0 && state.selection != 0 && fresh.selection != 0 && !fresh.directPasteOnly && api.axElementGetTypeID != nil {
+		parent, parentErr := api.optionalAttribute(fresh.element, "AXParent")
+		if parentErr != nil {
+			return parentErr
+		}
+		if parent != 0 && api.cfGetTypeID(parent) != api.axElementGetTypeID() {
+			api.cfRelease(parent)
+			return rejectDelivery(ErrProtectionUnknown, "revalidate", "editor", "path_invalid")
+		}
+		fresh.directParentHint = parent
 	}
 	keep = true
 	releaseCFReferences(api, state.element, state.editableRoot, state.directFinalRoot, state.selection)
@@ -350,6 +434,29 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		*state.directFinalLive = fresh
 	}
 	return nil
+}
+
+// This is a read plan, never permission to paste. The normal responder
+// checks still validate every node, range, focus and explicit denial. Only
+// use the ordering when every link to the app was fetched in this pass.
+func prefetchBoundPastePath(api *nativeAPI, s *snapshot, app uintptr) (bool, error) {
+	if (s.directFinalStep != "before_borrow" && s.directFinalStep != "before_post") ||
+		s.directFinalRole != "editor" || s.element == 0 || s.selection == 0 || s.marker != 0 ||
+		s.editableRoot != 0 || s.directFinalRoot != 0 || s.directRequiresRoot || s.requireEmptyField ||
+		s.directPasteOnly || s.directFinalReads != 0 || !api.directReserveRetry || api.metadata == nil || s.directParentHint == 0 {
+		return false, nil
+	}
+	err := verifyWindowAncestor(api, s.directParentHint, app)
+	if err != nil && !errors.Is(err, ErrFocusedWindowChanged) && DeliveryDiagnostics(err).AXCode != axErrorInvalidUIElement {
+		return false, err
+	}
+	if _, found := api.metadata.lookupNode(api, s.window); err != nil || !found {
+		// A stale hint or window-terminated AX tree is not evidence
+		// against the current responder. Start from fresh focus as usual.
+		api.resetDirectMetadata()
+		return false, nil
+	}
+	return true, nil
 }
 
 // The caller has checked the process, window, focus and protection path.
@@ -542,7 +649,7 @@ func pasteSelection(api *nativeAPI, state snapshot, fresh *snapshot, element uin
 	}
 	read := func(frozen uintptr, lookup func() (uintptr, error), missingReason string) (uintptr, error) {
 		current, err := lookup()
-		if err != nil || current != 0 || frozen == 0 {
+		if err != nil || current != 0 || frozen == 0 || state.directInputRecheck {
 			return current, err
 		}
 		fresh.directRetryReadResult = "not_attempted"

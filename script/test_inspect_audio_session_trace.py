@@ -145,6 +145,14 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
 
             local = base + " worker_generation=7 worker_request_issued=1 worker_exit_reason=none"
             self.assertEqual(read(local)["worker_generation"], 7)
+            stats = " localasr_audio_stats_samples=12 digital_zero_skips=0 nonzero_pcm=1"
+            self.assertTrue(read(local + stats)["nonzero_pcm"])
+            quiet = stats.replace("skips=0", "skips=1").replace("pcm=1", "pcm=0")
+            self.assertEqual(read(local.replace("issued=1", "issued=0") + quiet)["digital_zero_skips"], 1)
+            for bad in (base + stats, local + stats.replace("pcm=1", "pcm=0"), local + stats.split(" digital")[0], local + stats.replace("=12", "=-1"),
+                        local + stats.replace("pcm=1", "pcm=2"), local + stats.replace("skips=0", "skips=1")):
+                with self.assertRaises(ValueError):
+                    parse_trace_line(bad, 1)
             self.assertNotIn("worker_generation", read(local.replace("session=8", "session=9")))
             with self.assertRaises(ValueError):
                 read(local + "\n" + metrics)
@@ -206,6 +214,16 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
             receipt = parse_trace_line(line + facts + timing, 1)["delivery_receipt"]
             self.assertEqual(receipt["capture_check_ax_calls"], 6)
             self.assertEqual(receipt["refetch_start_remaining_ms"], 97)
+            snapshot = line.replace("step=capture_check", "step=borrow") + facts + timing + " clipboard_snapshot_ms="
+            self.assertEqual(parse_trace_line(snapshot + "410", 1)["delivery_receipt"]["clipboard_snapshot_ms"], 410)
+            for invalid in ("-1", "60001", "private"):
+                with self.assertRaises(ValueError):
+                    parse_trace_line(snapshot + invalid, 1)
+            for elapsed in (250, 251, 570, 600):
+                full = line + facts + timing.replace("=97", f"={elapsed}").replace("=122", f"={elapsed}")
+                decoded = parse_trace_line(full, 1)["delivery_receipt"]
+                self.assertEqual(decoded["refetch_start_remaining_ms"], elapsed)
+                self.assertEqual(decoded["capture_check_slowest_ms"], elapsed)
             self.assertTrue(receipt["menu_available"])
             self.assertFalse(receipt["sent"])
             self.assertEqual(receipt["clipboard_disposition"], "restored")
@@ -215,7 +233,7 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
             parse_trace_line(base + old + " recovery_copy=" + recovery, 1)
         for bad in (" recovery_copy=private", " clipboard_disposition=private", " menu_available=2",
                     " clipboard_owner=private", " capture_check_step=selection", timing.replace("=6", "=-1"),
-                    timing.replace("=97", "=251"), timing.replace("=selection", "=private"),
+                    timing.replace("=97", "=601"), timing.replace("=122", "=601"), timing.replace("=selection", "=private"),
                     timing.replace("=timeout", "=private"), timing.replace("=122", "=nan")):
             with self.assertRaises(ValueError):
                 parse_trace_line(base + old + bad, 1)
@@ -321,6 +339,9 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
         receipt = result["presses"][0]["delivery_receipts"][0]
         self.assertEqual(receipt["step"], "before_borrow")
         self.assertEqual(receipt["remaining_ms"], 0)
+        for remaining in (250, 251, 570, 600):
+            sample = line.replace("remaining_ms=0", f"remaining_ms={remaining}")
+            self.assertEqual(parse_trace_line(sample, 1)["delivery_receipt"]["remaining_ms"], remaining)
         self.assertFalse(receipt["sent"])
         self.assertTrue(receipt["clipboard_handled"])
         with_depth = parse_trace_line(line + " ax_depth=12", 1)["delivery_receipt"]
@@ -337,7 +358,7 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
                     base + failure.replace("rejection_", "ax_"), line.replace("refetch_adopted=0", "refetch_adopted=1"),
                     line.replace("refetch_attempted=0", "refetch_attempted=1"),
                     line.replace("step=before_borrow", "step=private_words"), line.replace(" sent=0", ""),
-                    line.replace("remaining_ms=0", "remaining_ms=251"), line.replace("sent=0", "sent=2"),
+                    line.replace("remaining_ms=0", "remaining_ms=601"), line.replace("sent=0", "sent=2"),
                     line.replace("ax_code=0 ", "ax_code=private "), sent.replace("ax_role=container", "ax_role=private")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse_trace_line(bad, 1)

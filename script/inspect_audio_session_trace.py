@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # [INPUT] Fixed-schema audio-session log events and selection filters.
 # [OUTPUT] Per-device summaries of capture, microphone selection and delivery.
-# [POS] Private acceptance CLI with bounded selection and worker receipts.
+# [POS] Bounded delivery, selection and worker receipt inspection.
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 """Summarize fixed per-press audio-session records offline; never opens MiMac."""
 
@@ -19,6 +19,8 @@ from inspect_atvv_arrivals import attach_arrivals
 from inspect_voice_report import inspect as inspect_voice_report
 
 
+# Matches textoutput.directFinalBudgetMS and all three clamped receipt timings.
+DIRECT_FINAL_BUDGET_MS = 600
 TRACE_FIELDS = {"time", "pid", "generation", "press", "session", "event", "stage", "result"}
 PCM_TRACE_FIELDS = {
     "pcm_rate_hz", "pcm_source_samples", "pcm_source_eof",
@@ -55,7 +57,7 @@ CHECK_REJECTIONS = {"identity_unknown", "cross_window", "old_control_live", "sec
                     "timeout", "lookup_failed", "none", "unknown"}
 CHECK_FIELDS = {"capture_check_step", "capture_check_ax_calls", "capture_check_slowest_ms",
                 "refetch_start_remaining_ms", "capture_check_reject"}
-AX_DEPTH_FIELDS = {"ax_depth"}
+OPTIONAL_TIMING_FIELDS = {"ax_depth", "clipboard_snapshot_ms"}
 GAP_CODES = {
     "gap_skip": {"none", "wrong_step", "retry_used", "input_changed", "no_counter", "expired", "not_direct",
                  "strict_route", "empty_field", "no_frozen_range", "identity", "range_source", "protection",
@@ -69,7 +71,7 @@ GAP_CODES = {
 OUTPUT_FACTS = {"recovery_copy": {"copied", "changed", "blocked", "failed"},
                 "menu_available": {"0", "1"},
                 "clipboard_disposition": {"none", "retained", "restored", "changed", "blocked", "failed"}}
-DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS | DETAIL_FIELDS | CHECK_FIELDS | AX_DEPTH_FIELDS | GAP_CODES.keys()
+DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS | DETAIL_FIELDS | CHECK_FIELDS | OPTIONAL_TIMING_FIELDS | GAP_CODES.keys()
 MIC_CODES = {"mic_policy": {"auto", "fixed"},
              "mic_transport": {"builtin", "usb", "wired", "bluetooth", "unknown"}}
 OPTIONAL_TRACE_FIELDS = (MIC_CODES.keys() | {"input_device", "end_policy"} | OUTPUT_FACTS.keys()
@@ -145,9 +147,10 @@ SEED_FAILURE = {"seed_phase", "seed_http_status", "seed_dial_ms", "seed_upgrade_
                 "seed_init_write_ms", "seed_ack_ms", "seed_final_wait_ms"}
 SEED_FIELDS = SEED_FINAL | SEED_FAILURE
 WORKER_FIELDS = {"worker_generation", "worker_request_issued", "worker_exit_reason"}
+LOCAL_AUDIO_FIELDS = {"localasr_audio_stats_samples", "digital_zero_skips", "nonzero_pcm"}
 WORKER_EXITS = {"none", "unexpected_exit", "reclaimed", "idle_timeout", "context_cancelled",
                 "deadline_exceeded", "protocol_cancelled", "retired", "runtime_closed", "unknown"}
-OPTIONAL_TRACE_FIELDS |= SEED_FIELDS | WORKER_FIELDS
+OPTIONAL_TRACE_FIELDS |= SEED_FIELDS | WORKER_FIELDS | LOCAL_AUDIO_FIELDS
 
 
 def parse_seed(fields, record, line_number):
@@ -243,6 +246,17 @@ def parse_metrics(fields, record, line_number):
         receipt["worker_generation"] = metric_integer(fields["worker_generation"], line_number, low=1)
         receipt["worker_request_issued"] = fields["worker_request_issued"] == "1"
         receipt["worker_exit_reason"] = fields["worker_exit_reason"]
+    audio = fields.keys() & LOCAL_AUDIO_FIELDS
+    if audio:
+        if not worker or audio != LOCAL_AUDIO_FIELDS or fields["nonzero_pcm"] not in {"0", "1"}:
+            raise ValueError(f"line {line_number}: incomplete local audio receipt")
+        count = metric_integer(fields["localasr_audio_stats_samples"], line_number, high=2**63 - 1)
+        skips = metric_integer(fields["digital_zero_skips"], line_number, high=1)
+        nonzero = fields["nonzero_pcm"] == "1"
+        if ((nonzero and not count) or (receipt["worker_request_issued"] and not nonzero)
+                or (skips and (nonzero or not count))):
+            raise ValueError(f"line {line_number}: conflicting local audio receipt")
+        receipt.update(localasr_audio_stats_samples=count, digital_zero_skips=skips, nonzero_pcm=nonzero)
     source = fields.keys() & SOURCE_FIELDS
     if source:
         receipt = record["pcm_receipt"]
@@ -329,17 +343,21 @@ def delivery_diagnostics(fields: dict, line_number: int) -> dict:
                 or any(fields[k] != "unknown" and fields[k] not in allowed for k, allowed in GAP_CODES.items())):
             raise ValueError(f"line {line_number}: invalid selection receipt")
     if ((not success and not OUTPUT_TRACE_FIELDS.issubset(fields))
-            or present - AX_DEPTH_FIELDS - GAP_CODES.keys() not in allowed_shapes
+            or present - OPTIONAL_TIMING_FIELDS - GAP_CODES.keys() not in allowed_shapes
             or any(fields[key] not in values for key, values in codes.items())):
         raise ValueError(f"line {line_number}: invalid output rejection codes")
     result = {key: fields[key] for key in present}
+    if "clipboard_snapshot_ms" in present:
+        if not DETAIL_FIELDS <= present or fields.get("final_transport") != "pid_paste":
+            raise ValueError(f"line {line_number}: misplaced clipboard timing")
+        result["clipboard_snapshot_ms"] = metric_integer(fields["clipboard_snapshot_ms"], line_number, high=60000)
     if "ax_depth" in present:
         result["ax_depth"] = metric_integer(fields["ax_depth"], line_number, high=512)
     if present & CHECK_FIELDS:
         if fields["capture_check_step"] not in CHECK_STEPS or fields["capture_check_reject"] not in CHECK_REJECTIONS:
             raise ValueError(f"line {line_number}: invalid capture check")
         for key in ("capture_check_ax_calls", "capture_check_slowest_ms", "refetch_start_remaining_ms"):
-            high = 512 if key == "capture_check_ax_calls" else 250
+            high = 512 if key == "capture_check_ax_calls" else DIRECT_FINAL_BUDGET_MS
             result[key] = metric_integer(fields[key], line_number, high=high)
     if not present & TRANSPORT_FIELDS:
         return result
@@ -352,7 +370,7 @@ def delivery_diagnostics(fields: dict, line_number: int) -> dict:
                                                   "not_transient", "sent", "input_changed"}):
             raise ValueError(f"line {line_number}: invalid delivery step")
     for key in present & {"ax_code", "first_ax_code", "last_ax_code", "remaining_ms"}:
-        low, high = (0, 250) if key == "remaining_ms" else (-2**31, 2**31 - 1)
+        low, high = (0, DIRECT_FINAL_BUDGET_MS) if key == "remaining_ms" else (-2**31, 2**31 - 1)
         if not re.fullmatch(r"-?[0-9]{1,10}", fields[key]) or not low <= int(fields[key]) <= high:
             raise ValueError(f"line {line_number}: invalid delivery measurement")
         result[key] = int(fields[key])

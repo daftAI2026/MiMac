@@ -19,7 +19,7 @@ import (
 )
 
 func browserDirectMatrixCases() []matrixCase {
-	return []matrixCase{
+	return append([]matrixCase{
 		// The first utterance starts from the saved cold-start dot preference.
 		{"offline_dot", "opaque", "opaque", "", false, nil},
 		{"dom_rewrap", "opaque", "opaque", "rewrap", false, nil},
@@ -46,11 +46,11 @@ func browserDirectMatrixCases() []matrixCase {
 		{"drift_after_gap", "input", "input", "borrow", false, textoutput.ErrSelectionChanged},
 		{"selection_drift", "input", "input", "move_caret", false, textoutput.ErrSelectionChanged},
 		{"deep_ax_rich", "deep", "deep", "", false, nil},
-	}
+	}, slowAXDirectMatrixCases()...)
 }
 
 func cocoaDirectMatrixCases() []matrixCase {
-	return []matrixCase{
+	return append([]matrixCase{
 		{"offline_dot", "textview", "textview", "", false, nil},
 		{"copy_before_post", "window", "window", "", false, textoutput.ErrClipboardChanged},
 		{"textview", "textview", "textview", "", false, nil},
@@ -77,6 +77,23 @@ func cocoaDirectMatrixCases() []matrixCase {
 		{"adopt_gap_persistent", "field", "field", "", false, textoutput.ErrSelectionChanged},
 		{"drift_after_gap", "field", "field", "borrow", false, textoutput.ErrSelectionChanged},
 		{"selection_drift", "field", "field", "move_caret", false, textoutput.ErrSelectionChanged},
+	}, slowAXDirectMatrixCases()...)
+}
+
+func slowAXDirectMatrixCases() []matrixCase {
+	field, second, paste := "input", "textarea", "opaque"
+	if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") == "cocoa" {
+		field, second, paste = "field", "field2", "window"
+	}
+	return []matrixCase{
+		{"slow_ax_spike_52ms", field, field, "", false, nil},
+		{"slow_ax_overdeadline", field, field, "", false, context.DeadlineExceeded},
+		{"slow_board_snapshot", field, field, "", false, nil},
+		{"slow_board_expired", field, field, "", false, context.DeadlineExceeded},
+		{"input_counter_same_leaf_same_range", field, field, "", false, nil},
+		{"input_counter_focus_drift", field, second, "", false, textoutput.ErrFocusedElementChanged},
+		{"input_counter_selection_drift", field, field, "", false, textoutput.ErrSelectionChanged},
+		{"legacy_formats", paste, paste, "", false, nil},
 	}
 }
 
@@ -125,6 +142,32 @@ func checkMatrixFields(t *testing.T, before, after fixtureResult, written, text 
 	}
 }
 
+func (tc matrixCase) slowBoard() bool { return strings.HasPrefix(tc.name, "slow_board_") }
+
+func (tc matrixCase) slowAX() bool { return strings.HasPrefix(tc.name, "slow_ax_") }
+
+func (tc matrixCase) inputCounterChange() bool { return strings.HasPrefix(tc.name, "input_counter_") }
+
+func (tc matrixCase) inputCounterAction() string {
+	switch tc.name {
+	case "input_counter_same_leaf_same_range", "input_counter_focus_drift":
+		return "same_range"
+	case "input_counter_selection_drift":
+		return "move_caret"
+	default:
+		return "snapshot"
+	}
+}
+
+// The synthetic field is three levels deep. The browser fixture has
+// a longer renderer path. Both profiles include one 52 ms stalled read.
+func (tc matrixCase) readDelay() time.Duration {
+	if tc.end == "field" {
+		return 34 * time.Millisecond
+	}
+	return 6 * time.Millisecond
+}
+
 func (tc matrixCase) adoptedGap() bool { return strings.HasPrefix(tc.name, "adopt_gap_") }
 
 func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.Time, deliveryErr error) {
@@ -132,6 +175,24 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 	keys, pastes := after.Web["keyCount"], after.Web["pasteCount"]
 	status := textoutput.DictationDeliveryStatus(deliveryErr)
 	diagnostic := textoutput.DeliveryDiagnostics(deliveryErr)
+	if tc.slowBoard() {
+		if diagnostic.ClipboardSnapshotMS < 410 || tc.reject != nil && diagnostic.ClipboardSnapshotMS < 650 || diagnostic.FinalTransport != "pid_paste" || diagnostic.Role != "editor" || diagnostic.RangeSource != "leaf" ||
+			(tc.reject != nil && (diagnostic.Step != "borrow" || diagnostic.RemainingMS != 0 || after.Web["pasteShortcuts"] != "0")) ||
+			(tc.reject == nil && (diagnostic.RemainingMS <= 0 || diagnostic.RemainingMS > 250)) {
+			t.Fatalf("unexpected snapshot phase or reset budget: %+v", diagnostic)
+		}
+	}
+	if tc.slowAX() {
+		if diagnostic.FinalTransport != "pid_paste" || diagnostic.Role != "editor" || diagnostic.RangeSource != "leaf" || diagnostic.CaptureCheckAXCalls == 0 || diagnostic.CaptureCheckSlowestMS < tc.readDelay().Milliseconds() {
+			t.Fatalf("missing slow PID paste leaf editor path: %+v", diagnostic)
+		}
+		if tc.reject != nil && (diagnostic.Step != "before_borrow" || diagnostic.RemainingMS != 0 || after.Web["pasteShortcuts"] != "0") {
+			t.Fatalf("unexpected deadline phase: %+v", diagnostic)
+		}
+	}
+	if tc.inputCounterChange() && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Role != "editor" || diagnostic.RangeSource != "leaf" || diagnostic.Sent == (tc.reject != nil)) {
+		t.Fatalf("input-counter case left the locked PID paste leaf path: %+v", diagnostic)
+	}
 	switch {
 	case tc.reject != nil:
 		if tc.name == "password_after_borrow" && diagnostic.Step != "before_post" || tc.name == "password_before_borrow" && diagnostic.Step != "before_borrow" {
@@ -141,15 +202,15 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 			t.Fatalf("unexpected rejection: %v", deliveryErr)
 		}
 		if keys != "0" || pastes != "0" || after.Web["appKitDowns"] != "" && after.Web["appKitDowns"] != "0" || after.Web["inputs"] != "0" || status != textoutput.DeliveryBlockedBeforeSend ||
-			diagnostic.Sent || errors.Is(deliveryErr, context.DeadlineExceeded) {
+			diagnostic.Sent || (tc.reject != context.DeadlineExceeded && errors.Is(deliveryErr, context.DeadlineExceeded)) {
 			t.Fatalf("not safely blocked: %v %+v", deliveryErr, diagnostic)
 		}
-	case (tc.name == "missing_before_post" || tc.adoptedGap()) && tc.end == "field":
+	case (tc.slowBoard() || tc.slowAX() || tc.inputCounterChange() || tc.name == "missing_before_post" || tc.adoptedGap()) && tc.end == "field":
 		// The Cocoa field editor reports Cmd+V through AppKit, outside the DOM paste counter.
 		if keys != "1" || after.Web["pasteShortcuts"] != "1" || !diagnostic.Sent || diagnostic.FinalTransport != "pid_paste" || status != textoutput.DeliverySentUnverified {
 			t.Fatalf("invalid field paste: %+v", diagnostic)
 		}
-	case matrixUsesPaste(tc.end) || tc.name == "missing_before_post" || tc.adoptedGap():
+	case tc.slowBoard() || tc.slowAX() || tc.inputCounterChange() || matrixUsesPaste(tc.end) || tc.name == "missing_before_post" || tc.adoptedGap():
 		if pastes != "1" || keys != "1" || after.Web["pasteShortcuts"] != "1" {
 			t.Fatal("expected one paste")
 		}

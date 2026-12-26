@@ -325,6 +325,9 @@ func TestDirectAppBatchFreshAnchorAndZeroExtraSecureState(t *testing.T) {
 	native, err := loadNativeAPI()
 	testutil.NoError(t, err)
 	base := *native
+	// The synthetic app/window pair never receives real desktop input.
+	// Counter changes are exercised independently by the budget tests.
+	base.eventCounter = func(int32, uint32) uint32 { return 0 }
 	str := func(s string) uintptr {
 		v, err := base.makeString(s)
 		testutil.NoError(t, err)

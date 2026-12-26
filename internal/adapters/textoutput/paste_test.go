@@ -127,7 +127,7 @@ func TestPasteTransaction(t *testing.T) {
 					copyNew()
 				}
 			}}
-			if err := tx.runWithReadWaitGuarded(board, "听写", tc.keep, check, post, tx.wait, guard, func() error { return nil }); !errors.Is(err, tc.wantErr) {
+			if err := tx.runWithReadWaitGuarded(board, "听写", tc.keep, check, post, tx.wait, pasteChecks{guard: guard, safeToRetain: func() error { return nil }}); !errors.Is(err, tc.wantErr) {
 				t.Fatalf("run error = %v, want %v", err, tc.wantErr)
 			}
 			if !slices.Equal(board.log, tc.wantLog) {
@@ -181,7 +181,7 @@ func TestPasteKeepRequiresPressGenerationAndCurrentAuthorization(t *testing.T) {
 					allowed = false
 				}
 			}}
-			err := tx.runWithReadWaitGuarded(board, "synthetic final", true, func() error { return nil }, func() error { return nil }, tx.wait, guard, func() error { return nil })
+			err := tx.runWithReadWaitGuarded(board, "synthetic final", true, func() error { return nil }, func() error { return nil }, tx.wait, pasteChecks{guard: guard, safeToRetain: func() error { return nil }})
 			if err != nil {
 				t.Fatalf("transaction = %v", err)
 			}
@@ -214,7 +214,7 @@ func TestPasteSafetyRefusalAfterDispatchOnlyRestores(t *testing.T) {
 	err := tx.runWithReadWaitGuarded(board, "already posted", true, func() error { return nil }, func() error {
 		posts++
 		return nil
-	}, tx.wait, guard, func() error { return ErrSecureInput })
+	}, tx.wait, pasteChecks{guard: guard, safeToRetain: func() error { return ErrSecureInput }})
 	if err != nil || posts != 1 {
 		t.Fatalf("result=%v, post count=%d, want successful cleanup after one post", err, posts)
 	}
@@ -285,7 +285,7 @@ func TestPasteKeepSelectionConflictRejectsUnsafeRetention(t *testing.T) {
 			return ErrSelectionChanged
 		}
 		return nil
-	}, func() error { return nil }, tx.wait, guard, func() error { return ErrSecureInput })
+	}, func() error { return nil }, tx.wait, pasteChecks{guard: guard, safeToRetain: func() error { return ErrSecureInput }})
 	if !errors.Is(err, ErrSelectionChanged) || !errors.Is(err, ErrSecureInput) {
 		t.Fatalf("paste result = %v, want selection conflict and unsafe protection", err)
 	}
@@ -563,7 +563,7 @@ func TestDirectRevokedDuringBorrowOrRecoveryNeverPosts(t *testing.T) {
 						allowed = false
 					}
 					return nil
-				}, func() error { t.Error("posted after revocation"); return nil }, tx.wait, guard, func() error { return nil })
+				}, func() error { t.Error("posted after revocation"); return nil }, tx.wait, pasteChecks{guard: guard, safeToRetain: func() error { return nil }})
 			}
 			if !errors.Is(err, ErrTargetChanged) || phase != "post" && board.count != 3 || string(board.items[0][0].data) != "user" {
 				t.Fatalf("unsafe operation: %v count=%d", err, board.count)
@@ -590,7 +590,7 @@ func TestDirectPasteConflictPreservesNewUserCopy(t *testing.T) {
 				copyUser()
 			}
 			return ErrSelectionChanged
-		}, func() error { t.Fatal("conflict posted"); return nil }, nil, guard, func() error { return nil })
+		}, func() error { t.Fatal("conflict posted"); return nil }, nil, pasteChecks{guard: guard, safeToRetain: func() error { return nil }})
 		want := "restored"
 		if during {
 			want = "changed"
@@ -621,7 +621,7 @@ func TestClipboardRecoveryDoesNotBorrowNewGeneration(t *testing.T) {
 	}
 	board.count++
 	tx := &pasteTransaction{}
-	err := tx.runWithReadWaitGuarded(board, "fallback", false, func() error { return nil }, func() error { t.Fatal("sent"); return nil }, nil, g, nil)
+	err := tx.runWithReadWaitGuarded(board, "fallback", false, func() error { return nil }, func() error { t.Fatal("sent"); return nil }, nil, pasteChecks{guard: g})
 	if !errors.Is(err, ErrClipboardChanged) || len(board.log) != 0 {
 		t.Fatal("borrowed user copy")
 	}

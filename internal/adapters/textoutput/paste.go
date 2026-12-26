@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
@@ -28,8 +29,9 @@ var (
 )
 
 type pasteboardFlavor struct {
-	kind string
-	data []byte
+	kind        string
+	data        []byte
+	nativeFlags uint32 // Preserve the source flavor attributes across a temporary lease.
 }
 
 type pasteboardItem []pasteboardFlavor
@@ -210,7 +212,7 @@ func (p *pasteTransaction) copyIfUnchangedGuarded(board pasteboard, expected int
 	if safe == nil {
 		return ErrSecureInput
 	}
-	before, original, err := p.borrow(board)
+	before, original, err := p.borrow(board, nil)
 	if err != nil {
 		return err
 	}
@@ -244,16 +246,31 @@ func (p *pasteTransaction) run(board pasteboard, text string, keep bool, check f
 }
 
 func (p *pasteTransaction) runWithReadWait(board pasteboard, text string, keep bool, check func() error, post func() error, wait func()) error {
-	return p.runWithReadWaitGuarded(board, text, keep, check, post, wait, nil, nil)
+	return p.runWithReadWaitGuarded(board, text, keep, check, post, wait, pasteChecks{})
 }
 
-func (p *pasteTransaction) runWithReadWaitGuarded(board pasteboard, text string, keep bool, check func() error, post func() error, wait func(), guard *ClipboardGuard, safeToRetain func() error) error {
+type pasteChecks struct {
+	guard          *ClipboardGuard
+	safeToRetain   func() error
+	beforeSnapshot func() error
+	afterSnapshot  func(start time.Time, elapsed time.Duration) error
+}
+
+func (p *pasteTransaction) runWithReadWaitGuarded(board pasteboard, text string, keep bool, check func() error, post func() error, wait func(), checks pasteChecks) error {
+	guard, safeToRetain := checks.guard, checks.safeToRetain
 	p.queued.Add(1)
 	p.mu.Lock()
 	p.queued.Add(-1)
 	defer p.mu.Unlock()
 
-	if err := check(); err != nil {
+	// A direct target already has a captured editor. Check its live grant
+	// before reading, then do the full focus check as close to mutation as
+	// possible. Legacy callers still require their check before any read.
+	prepare := checks.beforeSnapshot
+	if prepare == nil {
+		prepare = check
+	}
+	if err := prepare(); err != nil {
 		return errors.Join(err, p.restore(board))
 	}
 	if guard != nil && !guard.allowedNow() {
@@ -264,7 +281,7 @@ func (p *pasteTransaction) runWithReadWaitGuarded(board pasteboard, text string,
 		return errors.Join(ErrClipboardChanged, p.restoreForGuard(board, guard))
 	}
 	retentionWanted := keep && guard != nil && guard.captured && guard.mayRetain() && p.pending == nil
-	before, original, err := p.borrow(board)
+	before, original, err := p.borrow(board, checks.afterSnapshot)
 	if err != nil {
 		return err
 	}
@@ -287,6 +304,12 @@ func (p *pasteTransaction) runWithReadWaitGuarded(board pasteboard, text string,
 	if guard != nil && !guard.allowedNow() {
 		guard.setDisposition("blocked")
 		return errors.Join(ErrTargetChanged, p.restore(board))
+	}
+	// Reused leases skip readItems but never skip the commit gate.
+	if checks.beforeSnapshot != nil {
+		if err := check(); err != nil {
+			return errors.Join(err, p.restoreForGuard(board, guard))
+		}
 	}
 	owned, err := p.replace(board, before, original, payload)
 	if err != nil {
@@ -371,7 +394,7 @@ func (p *pasteTransaction) replace(board pasteboard, before int, original, paylo
 	return owned, nil
 }
 
-func (p *pasteTransaction) borrow(board pasteboard) (int, []pasteboardItem, error) {
+func (p *pasteTransaction) borrow(board pasteboard, afterSnapshot func(time.Time, time.Duration) error) (int, []pasteboardItem, error) {
 	if pending := p.pending; pending != nil && pending.lease != "" && board.owns(pending.count, pending.lease) {
 		return pending.count, pending.items, nil
 	}
@@ -380,12 +403,21 @@ func (p *pasteTransaction) borrow(board pasteboard) (int, []pasteboardItem, erro
 		return 0, nil, err
 	}
 	before := board.changeCount()
+	started := time.Now()
 	items, err := board.readItems()
+	elapsed := time.Since(started)
 	if board.changeCount() != before {
 		return 0, nil, ErrClipboardChanged
 	}
 	if err != nil {
 		return 0, nil, errors.Join(ErrClipboardSnapshotUnavailable, err)
+	}
+	// Only this first, generation-stable snapshot can consume a read allowance.
+	// A refusal here is not a snapshot failure and must not trigger a fallback.
+	if afterSnapshot != nil {
+		if err := afterSnapshot(started, elapsed); err != nil {
+			return 0, nil, err
+		}
 	}
 	return before, items, nil
 }
@@ -453,7 +485,7 @@ func samePasteboardItems(expected, actual []pasteboardItem) bool {
 		}
 		for j, flavor := range item {
 			other := actual[i][j]
-			if flavor.kind != other.kind || !bytes.Equal(flavor.data, other.data) {
+			if flavor.kind != other.kind || flavor.nativeFlags != other.nativeFlags || !bytes.Equal(flavor.data, other.data) {
 				return false
 			}
 		}

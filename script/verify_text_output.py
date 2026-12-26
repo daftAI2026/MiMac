@@ -28,11 +28,15 @@ def run():
                         help="exercise the complete host voice path against the Cocoa fixture")
     parser.add_argument("--short-first", action="store_true",
                         help="use one second of PCM on the cold first utterance")
+    parser.add_argument("--slow-ax-only", action="store_true",
+                        help="run the AX and clipboard snapshot timing cases and negative controls")
     args = parser.parse_args()
     if args.race_workflow and args.direct_workflow:
         parser.error("--race-workflow and --direct-workflow are separate workflows")
     if args.short_first and not args.direct_workflow:
         parser.error("--short-first requires --direct-workflow")
+    if args.slow_ax_only and not args.direct_workflow:
+        parser.error("--slow-ax-only requires --direct-workflow")
     if sys.platform != "darwin":
         raise SystemExit("This verification requires macOS")
     root = Path(__file__).resolve().parent.parent
@@ -67,7 +71,8 @@ def run():
                 go, "test", "-c", "-tags", "mimac_direct_matrix",
                 "-o", str(binary), "./cmd/mimac",
             ], cwd=root, check=True)
-            test = [str(binary), "-test.run=^TestNativeDirectHostMatrix$",
+            test_name = "TestNativeDirectSlowAXRegression" if args.slow_ax_only else "TestNativeDirectHostMatrix"
+            test = [str(binary), f"-test.run=^{test_name}$",
                     "-test.v", "-test.timeout=180s"]
             environment["MIMAC_TEXT_MATRIX_WEB_ONLY"] = "1"
             environment["MIMAC_TEXT_MATRIX_FIXTURE"] = "cocoa"

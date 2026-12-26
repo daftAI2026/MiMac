@@ -62,15 +62,11 @@ fi
 	bridge_unavailable "native package is missing: $NATIVE_DIR/Package.swift"
 }
 
-if ! /usr/bin/xcrun swift build \
-	--package-path "$NATIVE_DIR" \
-	--configuration release \
-	--product SiriGlassBridge \
-	--build-system native; then
+if ! library_dir="$(python3 "$ROOT_DIR/script/build_siri_bridge.py" "$NATIVE_DIR")"; then
 	bridge_unavailable "SwiftPM build failed."
 fi
 
-library_source="$NATIVE_DIR/.build/arm64-apple-macosx/release/$LIBRARY_NAME"
+library_source="$library_dir/$LIBRARY_NAME"
 [[ -s "$library_source" ]] || bridge_unavailable "SwiftPM output is missing: $library_source"
 /usr/bin/lipo "$library_source" -verify_arch arm64 || bridge_unavailable "compiled library is not arm64."
 

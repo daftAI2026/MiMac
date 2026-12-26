@@ -1,4 +1,4 @@
-// [INPUT] 焦点快照、写入资格与文本
+// [INPUT] 焦点快照、输入复核与写入资格
 // [OUTPUT] 单次文本投递
 // [POS] 宿主使用的文本适配器入口。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -104,6 +104,7 @@ type snapshot struct {
 	directPasteOnly          bool    // a changed responder cannot inherit Unicode eligibility
 	directPasteOnlyReasons   uint8   // independent fixed reasons; dangerous history is additive
 	directFinalRoot          uintptr // optional retained root used only to prove a same-editor rebind
+	directParentHint         uintptr // retained read-order hint only, never evidence of current ancestry
 	directGapSkip            string  // fixed reason a missing-range reread was skipped
 	directSameLeaf           string  // fixed equality result for the last gap check
 	directSameRoot           string  // fixed equality result for the last gap check
@@ -114,10 +115,12 @@ type snapshot struct {
 	directFinalRoute         string  // fixed route selected for this direct-final target
 	directFinalReads         int     // bounded AX focus re-reads before any output event
 	directFinalAXDepth       int
+	clipboardSnapshotMS      int64
 	directFinalAXCode        int32 // native AX code that triggered the one direct-final re-read
 	captureCheck             DeliveryDiagnostic
 	directGuard              *ClipboardGuard
 	directInput              [2]uint32
+	directInputRecheck       bool      // one new input baseline requires exact proof up to the sole write
 	directFinalDeadline      time.Time // shared final-focus/capture/post AX budget deadline
 	directFinalLive          *snapshot // points to Target.snapshot for in-transaction direct-final rebinding
 	pasteText                bool      // use one paste transaction

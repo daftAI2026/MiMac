@@ -10,6 +10,7 @@ import copy
 from datetime import datetime, timedelta, timezone
 import io
 import json
+import os
 import subprocess
 import plistlib
 import signal
@@ -19,6 +20,256 @@ from dev_bundle_path import legacy_development_bundle_path
 
 from live_acceptance import assess, check_fixture, route_ready, validate_audio_target, finish, assess_source_diagnostic
 from test_inspect_voice_report import report
+
+
+class LocalDeliveryTests(unittest.TestCase):
+    def test_readiness_requires_new_focus_query_after_mapping_probe(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "timeline.jsonl"
+            def publish(started, **extra):
+                row = {"time": 10, "field_query_start_monotonic_ns": started, **extra}
+                path.write_text(json.dumps(row) + "\n")
+            publish(19)
+            with patch.object(live_acceptance.time, "time", return_value=10.1), \
+                    patch.object(live_acceptance.time, "sleep", side_effect=lambda _: publish(21)):
+                self.assertEqual(live_acceptance.latest_field_observation(path, 20)["field_query_start_monotonic_ns"], 21)
+                publish(22, error="fixture lost")
+                with self.assertRaisesRegex(RuntimeError, "stale or failed"):
+                    live_acceptance.latest_field_observation(path, 20)
+
+    def test_prior_ready_log_cannot_replace_current_mapping_state(self):
+        button = {"role": "AXButton", "title": "停用遥控器", "enabled": True}
+        label = {"role": "AXStaticText", "value": "已启用"}
+        good = {"pid": 23, "status": "ok", "nodes": [button, label]}
+        live_acceptance.check_idle_mapping(good, 23)
+        for wrong in (dict(good, pid=24), dict(good, status="partial"),
+                      dict(good, nodes=[button, dict(label, value="正在连接")]),
+                      dict(good, nodes=[dict(button, title="启用遥控器"), label]),
+                      dict(good, nodes=[dict(button, enabled=False), label]),
+                      dict(good, nodes=[{"role": "AXButton", "title": "停用遥控器"}, label]),
+                      dict(good, nodes=[button, button, label])):
+            with self.assertRaises(RuntimeError):
+                live_acceptance.check_idle_mapping(wrong, 23)
+
+    def test_local_requires_this_remote_worker_delivery_and_model_history(self):
+        voice = report()
+        trace = [{"generation": 2, "session": 1, "event": event, "press": press}
+                 for event, press in (("press", 8), ("release", 8), ("drained", 0), ("dictation_output_delivery", 0))]
+        trace[2]["pcm_receipt"] = {"source_read_samples": 480, "sink_accepted_samples": 480,
+                                  "source_eof": True, "cutoff": False, "worker_request_issued": True,
+                                  "worker_exit_reason": "none", "localasr_audio_stats_samples": 480,
+                                  "digital_zero_skips": 0, "nonzero_pcm": True}
+        trace[3]["delivery_receipt"] = {"status": "confirmed_inserted", "sent": True}
+        history = [{"tool_id": "voice-local-asr", "transcript_source": "provider",
+                    "transcript_plugin_id": "localasr/test", "transcript": "新句"}]
+
+        def passed(rows, records=history):
+            return all(live_acceptance.local_delivery_checks(voice, rows, records, "test", "新句").values())
+
+        self.assertTrue(passed(trace))
+        for key, value in (("nonzero_pcm", False), ("localasr_audio_stats_samples", 0), ("localasr_audio_stats_samples", 1), ("digital_zero_skips", 1)):
+            other = copy.deepcopy(trace)
+            other[2]["pcm_receipt"][key] = value
+            self.assertFalse(passed(other))
+            del other[2]["pcm_receipt"][key]
+            self.assertFalse(passed(other))
+
+        def native(shortcuts):
+            return all(live_acceptance.local_delivery_checks(voice, trace, history, "test", "新句", shortcuts).values())
+
+        self.assertFalse(native(1))
+        trace[-1]["delivery_receipt"].update(status="sent_unverified", final_transport="pid_paste")
+        self.assertTrue(native(1))
+        self.assertFalse(native(0))
+        self.assertFalse(native(2))
+        self.assertFalse(passed(trace + trace[-1:]))
+        self.assertFalse(passed(trace, []))
+        self.assertFalse(passed(trace, [dict(history[0], transcript="旧句")]))
+        self.assertFalse(passed(trace, [dict(history[0], transcript_plugin_id="localasr/other")]))
+        for index, change in [(0, {"input_device": "keyboard"}), (1, {"press": 10}), (3, {"generation": 3}),
+                              (2, {"pcm_receipt": dict(trace[2]["pcm_receipt"], worker_request_issued=False)}),
+                              (2, {"pcm_receipt": dict(trace[2]["pcm_receipt"], source_eof=False)}),
+                              (3, {"delivery_receipt": {"status": "blocked_before_send", "sent": False}})]:
+            other = copy.deepcopy(trace)
+            other[index].update(change)
+            self.assertFalse(passed(other))
+
+    def test_paste_field_requires_single_sent_unverified_pid_paste_without_rejection(self):
+        voice = report()
+        trace = [{"generation": 2, "session": 1, "event": event, "press": press}
+                 for event, press in (("press", 8), ("release", 8), ("drained", 0), ("dictation_output_delivery", 0))]
+        trace[2]["pcm_receipt"] = {"source_read_samples": 480, "sink_accepted_samples": 480,
+                                  "source_eof": True, "cutoff": False, "worker_request_issued": True,
+                                  "worker_exit_reason": "none", "localasr_audio_stats_samples": 480,
+                                  "digital_zero_skips": 0, "nonzero_pcm": True}
+        trace[3]["delivery_receipt"] = {
+            "status": "sent_unverified", "sent": True, "final_transport": "pid_paste",
+            "ax_stage": "post", "ax_role": "editor", "ax_reason": "unknown",
+        }
+        history = [{"tool_id": "voice-local-asr", "transcript_source": "provider",
+                    "transcript_plugin_id": "localasr/test", "transcript": "新句"}]
+
+        checks = live_acceptance.local_delivery_checks(voice, trace, history, "test", "新句", 1)
+        self.assertTrue(all(checks.values()))
+        self.assertTrue(checks["single_sent_unverified_paste"])
+        self.assertNotIn("single_confirmed_delivery", checks)
+
+        for changes, shortcuts in (
+            ({"status": "confirmed_inserted"}, 1),
+            ({"sent": False}, 1),
+            ({"final_transport": "unicode_event"}, 1),
+            ({"rejection_stage": "post"}, 1),
+            ({}, 0),
+            ({}, 2),
+        ):
+            with self.subTest(changes=changes, shortcuts=shortcuts):
+                other = copy.deepcopy(trace)
+                other[3]["delivery_receipt"].update(changes)
+                result = live_acceptance.local_delivery_checks(voice, other, history, "test", "新句", shortcuts)
+                self.assertFalse(all(result.values()))
+
+        two_sessions = copy.deepcopy(voice)
+        two_sessions["io"]["sessions"].append(copy.deepcopy(two_sessions["io"]["sessions"][0]))
+        multi = live_acceptance.local_delivery_checks(two_sessions, trace, history, "test", "新句", 1)
+        self.assertFalse(multi["native_paste"])
+
+    def test_local_history_and_trace_are_capped_at_saved_cleanup_boundary(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            data = root / "Library/Application Support/MiMac Dev"
+            history_root = data / "DictationHistory"
+            first = history_root / "first"
+            later = history_root / "later"
+            first.mkdir(parents=True)
+            later.mkdir()
+            now = datetime.now(timezone.utc)
+            start = now - timedelta(seconds=20)
+            cutoff = now - timedelta(seconds=3)
+            in_scope = {"started_at": (start + timedelta(seconds=1)).isoformat(),
+                        "ended_at": (start + timedelta(seconds=2)).isoformat(),
+                        "tool_id": "voice-local-asr", "transcript_source": "provider",
+                        "transcript_plugin_id": "localasr/test", "transcript": "新句"}
+            after_cutoff = {**in_scope, "started_at": (now - timedelta(seconds=1)).isoformat(),
+                            "transcript": "后续按压"}
+            (first / "record.json").write_text(json.dumps({"record": in_scope}))
+            stamp = (cutoff - timedelta(seconds=1)).timestamp()
+            os.utime(first / "record.json", (stamp, stamp))
+            (later / "record.json").write_text(json.dumps({"record": after_cutoff}))
+
+            voice = report()
+            trace = [{"generation": 2, "session": 1, "event": event, "press": press}
+                     for event, press in (("press", 8), ("release", 8), ("drained", 0), ("dictation_output_delivery", 0))]
+            trace[2]["pcm_receipt"] = {"source_read_samples": 480, "sink_accepted_samples": 480,
+                                      "source_eof": True, "cutoff": False, "worker_request_issued": True,
+                                      "worker_exit_reason": "none", "localasr_audio_stats_samples": 480,
+                                      "digital_zero_skips": 0, "nonzero_pcm": True}
+            trace[3]["delivery_receipt"] = {"status": "confirmed_inserted", "sent": True}
+            state = {"app_pid": 23, "local_start": start.isoformat(), "local_end": cutoff.isoformat(),
+                     "local_model": "test", "baseline_text": "前缀", "direct_input_source": "local.source"}
+            timeline = [
+                {"time": (start + timedelta(seconds=2)).timestamp(),
+                 "field": {"input_source_id": "local.source"}},
+                {"time": (cutoff + timedelta(seconds=1)).timestamp(),
+                 "field": {"input_source_id": "after.cleanup.source"}},
+            ]
+            with patch.object(live_acceptance.Path, "home", return_value=root), \
+                    patch.object(live_acceptance, "read_trace", return_value=trace) as read_trace, \
+                    patch.object(live_acceptance, "attach_recognition_metrics") as attach_metrics:
+                checks = live_acceptance.assess_local_delivery(state, voice, {"text": "前缀新句"}, timeline)
+
+            audio_log = data / "audio-session.log"
+            metrics_log = data / "audio-session-metrics.log"
+            read_trace.assert_called_once_with(audio_log, 23, start, cutoff)
+            attach_metrics.assert_called_once_with(trace, metrics_log, 23, start, cutoff)
+            self.assertTrue(checks["local_history"])
+            self.assertTrue(checks["direct_input_source_unchanged"])
+            for ended, written, accepted in ((now, stamp, False), (start, stamp, False),
+                                             (start + timedelta(seconds=2), now.timestamp(), True)):
+                record = dict(in_scope, ended_at=ended.isoformat())
+                (first / "record.json").write_text(json.dumps({"record": record}))
+                os.utime(first / "record.json", (written, written))
+                with patch.object(live_acceptance.Path, "home", return_value=root), \
+                        patch.object(live_acceptance, "read_trace", return_value=trace), \
+                        patch.object(live_acceptance, "attach_recognition_metrics"):
+                    changed = live_acceptance.assess_local_delivery(state, voice, {"text": "前缀新句"}, timeline)
+                self.assertIs(changed["local_history"], accepted)
+
+    def test_paste_history_requires_this_records_own_unverified_receipt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "press-a"
+            directory.mkdir()
+            record = {"id": directory.name, "started_at": "2026-12-26T10:00:00Z"}
+            path = directory / "outcome.json"
+            match = live_acceptance.paste_history_matches
+            self.assertFalse(match(directory, record))
+            expected = dict(record, version=1, delivery="sent_unverified")
+            for delta in ({"id": "press-b"}, {"version": 2}, {"started_at": "2026-12-26T10:01:00Z"},
+                          {"delivery": "blocked_before_send"}, {"detail": "selection_changed"}, {}):
+                path.write_text(json.dumps(dict(expected, **delta)))
+                self.assertEqual(match(directory, record), not delta)
+            path.unlink()
+            target = Path(folder) / "old.json"
+            target.write_text(json.dumps(expected))
+            path.symlink_to(target)
+            self.assertFalse(match(directory, record))
+
+    def test_paste_field_plan_requires_one_explicit_sentence(self):
+        live_acceptance.validate_paste_field_plan(["本轮预期"], True)
+        for plan in ([], ["第一轮", "第二轮"]):
+            with self.assertRaisesRegex(RuntimeError, "exactly one planned sentence"):
+                live_acceptance.validate_paste_field_plan(plan, True)
+        live_acceptance.validate_paste_field_plan(["第一轮", "第二轮"], False)
+
+    def test_finish_persists_local_boundary_before_cleanup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            state = {"run": folder, "status": "READY", "app_pid": 11,
+                     "app_executable": "/app/MiMac Dev", "local_start": datetime.now(timezone.utc).isoformat(),
+                     "baseline_text": ""}
+            alive = True
+            observed_boundary = []
+
+            def pids(_path):
+                return [11] if alive else []
+
+            def request_quit(_directory, _pid):
+                self.assertTrue(alive)
+
+            def stop(_directory, prepared, _errors):
+                self.assertIn("local_end", prepared)
+                observed_boundary.append(prepared["local_end"])
+                return True
+
+            def fake_read(path):
+                if Path(path).name == "host.json":
+                    return self.host
+                if Path(path).name == "voice.json":
+                    return self.voice
+                return live_acceptance.read(path)
+
+            def assess_local(prepared, _voice, _final, _timeline):
+                self.assertEqual(prepared["local_end"], observed_boundary[0])
+                return {"local_history": True}
+
+            with patch("live_acceptance.managed_run", return_value=(directory, state)), \
+                    patch("live_acceptance.stop_observer", side_effect=stop), \
+                    patch("live_acceptance.exact_pids", side_effect=pids), \
+                    patch("live_acceptance.request_quit_once", side_effect=request_quit), \
+                    patch("live_acceptance.wait_for", side_effect=lambda check, *_args: check()), \
+                    patch("live_acceptance.read", side_effect=fake_read), \
+                    patch("live_acceptance.assess", return_value={"status": "NOT_PASSED", "checks": {}}), \
+                    patch("live_acceptance.assess_local_delivery", side_effect=assess_local), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(finish(directory), 1)
+                self.assertEqual(state["status"], "BLOCKED")
+                first_boundary = state["local_end"]
+                alive = False
+                self.assertEqual(finish(directory), 1)
+
+            self.assertEqual(state["status"], "FINISHED")
+            self.assertEqual(observed_boundary, [first_boundary, first_boundary])
+            self.assertEqual(state["local_end"], first_boundary)
+            self.assertEqual(live_acceptance.read(directory / "state.json")["local_end"], first_boundary)
 
 
 class InstalledBetaTests(unittest.TestCase):

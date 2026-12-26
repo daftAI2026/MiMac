@@ -12,8 +12,11 @@ flowchart TD
     capture -->|未取得目标| captureReceipt["保留目标捕获失败的类型，供共享结算反馈"]
     captureReceipt --> pending
     captureReceipt -->|直连焦点丢失或超期且启用保留| recoverCopy["仅未撤销、已松键、保护明确安全且剪贴板代次未变时复制一次<br/>不补发按键，单独记录复制结果"]
-    capture --> tokenLease
-    capture -.->|尚未发送，瞬态 AX 错误| refetch["首次能力和响应者读取为重取预留时间<br/>窗口已锁定且 250 ms 总预算有余时重取一次<br/>沿用原进程、启动时间、窗口、键鼠计数与租约"]
+    capture --> observation["首次观察内复用同窗和应用的属性<br/>重取先丢弃旧证据，使用新控件同批选区"]
+    observation --> closing["捕获结束时重新查询前台、窗口、焦点与选区<br/>同一具体编辑器且无独立根时复核叶节点，其他情况查全链"]
+    closing -->|一致| tokenLease
+    closing -->|冲突或预算耗尽| captureReceipt
+    capture -.->|尚未发送，瞬态 AX 错误| refetch["首次能力和响应者读取为重取预留时间<br/>窗口已锁定且 600 ms AX 预算有余时重取一次<br/>沿用原进程、启动时间、窗口、键鼠计数与租约"]
     refetch -->|不满足| pending
     refetch -->|同一控件复核通过| tokenLease
     refetch -->|初次能力读取时叶节点或祖先失效| rebuild{"焦点仍是同一控件，或已单独确认旧叶失效？"}
@@ -22,21 +25,36 @@ flowchart TD
     fresh -->|活编辑器冲突或校验失败| pending
     fresh -->|按新能力选路，锁定并复核选区和标记| tokenLease
     tokenLease -->|排空中的本按仍有桌面资格| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
+    deliver -.-> proof["完整写前检查开始时若键鼠计数变化<br/>仅已锁定具体字段和范围时可重新取样一次"]
+    proof -->|不同窗口、控件或范围，保护不明或再次输入| pending
+    proof -.->|必须完整复核，不可重绑| responder
     deliver -->|原生路由可用| insert["复核字段与选区；一次原生写入"]
     deliver -->|标记范围可读、无 AX 文本替换且可用完整事件| unicode
     deliver -->|直连定稿且 AX 无可用写入，焦点符合编辑角色或容器策略| payload{"可用粘贴负载？"}
     payload -->|弱目标及终端含控制符或换行| pending
-    payload -->|仅直连 PID 粘贴| responder["捕获末尾、借板前和发键前分别核对当前响应者<br/>选区或标记冲突、输入变化或安全检查失败即停"]
+    payload -->|仅直连 PID 粘贴| prepareBoard["核对本次投递资格、前台进程与启动时间<br/>校验权限、安全输入和键鼠计数"]
+    prepareBoard -->|通过| snapshot["只读快照或沿用尚有所有权的原快照<br/>代次变化时停止，无法完整读取时不改板"]
+    prepareBoard -->|拒绝| pending
+    snapshot -.-> legacy["旧格式保留原生标记和字节，独立临时板核对后释放"]
+    legacy -->|不可还原| unicode
+    snapshot -.-> clock["仅锁定编辑器和选区、可跟踪输入时<br/>原剪贴板的首次只读时间单独计算"]
+    snapshot -->|快照达到 600 ms 或资格失效| pending
+    snapshot -->|原快照可还原且代次匹配| responder["改板前复核响应者、保护状态、窗口与选区<br/>发键前再独立复核，原 AX 剩余时间不重置"]
     responder -.->|仅借板前和发键前，且无需空框| selectionGap["同一编辑器、进程和窗口，保护检查通过且键鼠计数不变<br/>在原预算内补读一次缺失的选区或标记<br/>仅原先锁定的具体编辑器可沿用原证据，限本次 PID 粘贴"]
     selectionGap -->|首次补得范围或静态叶节点| reread["原叶、活动根和选区来源不变<br/>只读复查必须取得相同范围，已有标记也须一致"]
     reread -->|缺值或证据不符| pending
     responder -.-> metadata["单次复核按节点批读角色、保护及父级等元数据<br/>下次复核重新读取，窗口和选区独立确认"]
-    responder -->|借板前通过| paste["串行借用可完整还原的剪贴板；写入纯文本和租约"]
-    paste -->|借用前无法保存原剪贴板| unicode["仅原可写字段且未锁定粘贴时可用完整 Unicode 事件，原剪贴板保持原所有者"]
+    responder -->|借板前| path["以原父节点为起点重读祖先，复核应用、窗口与焦点<br/>最后读取当前控件的保护状态、父节点和选区"]
+    path -->|证据不全| standard["按当前响应者完整复核，禁止凭旧焦点写入"]
+    standard -->|冲突或超期| pending
+    standard -->|一致| paste
+    path -->|一致| paste["再次核对剪贴板代次，写入纯文本和租约"]
+    snapshot -->|借用前无法保存原剪贴板| unicode["仅原可写字段且未锁定粘贴时可用完整 Unicode 事件，原剪贴板保持原所有者"]
     unicode -->|直连事件准备失败且尚未发键| responder
     unicode -->|缺少编辑证据、无可用传输或守卫失效| pending
     unicode -->|已发；复核实际出字| receipt
-    paste -->|复核当前响应者安全、Post Event 与租约| post["向同一 PID 发送一次 Cmd+V"]
+    paste --> postCheck["换板后独立重读响应者与保护信息<br/>校验按键归属、事件权限和剪贴板租约"]
+    postCheck -->|通过| post["向同一 PID 发送一次 Cmd+V"]
     post -->|已发送且开启保留| retention["复核原进程、窗口、焦点与保护状态<br/>网页内容须明确未受保护，仅外层滚动区、原窗口与应用可明确不支持该属性"]
     retention -->|资格与保护复核通过、无新复制且租约有效| keepCopy["保留本次文字，不另写剪贴板"]
     paste -->|选区冲突时同样核验保留条件| keepCopy
@@ -44,9 +62,10 @@ flowchart TD
     post -->|有界等待后需要还原| restore["按同代次与租约还原；逐项校验原字节，用户新复制优先"]
     retention -->|保护不明或资格变化| restore
     restore -->|后继已排队且仍持有租约| paste
-    paste -->|发送前未通过复核| pending
-    paste -->|发送前失败且需要还原| restore
+    postCheck -->|发送前未通过复核且租约还在| restore
+    postCheck -->|剪贴板已换代，保留新内容| pending
     restore --> receipt["写前阻断 / 已发未确认 / 确认落字 / 还原失败"]
+    receipt -->|借板或发键前明确拒绝且未发送| blockedHistory["原历史记录标为发送前阻断<br/>取消、未知结果和已发事件不作此推断"]
     receipt --> cleanup
     receipt --> deliveryTrace["记录复核子步骤、调用次数、最慢耗时、重取余量及拒因<br/>菜单、剪贴板、发送、读回分别记账<br/>仅写前阻断记录拒绝原因"]
     receipt -->|写前阻断或已发未确认| deliveryNotice["本次短时提示取回或核对；复制、新句、取消、成功时清除"]

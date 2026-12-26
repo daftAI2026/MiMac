@@ -95,6 +95,18 @@ func TestNativeDirectHostMatrix(t *testing.T) {
 	})
 }
 
+// TestNativeDirectSlowAXRegression is the focused before/after entry point for
+// the slow AX read regression and its true-overdeadline negative control.
+func TestNativeDirectSlowAXRegression(t *testing.T) {
+	if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" {
+		t.Skip("requires the disposable native fixture")
+	}
+	if got := textoutput.MatrixDirectFinalBudgetMS(); got != 600 {
+		t.Fatalf("direct-final budget changed: got %d ms, want 600 ms", got)
+	}
+	runMatrixRoute(t, localASRToolID, slowAXDirectMatrixCases())
+}
+
 func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 	pid, command := nativeFixtureCommands(t)
 	requireFocus := func(t *testing.T, action, field string) fixtureResult {
@@ -292,6 +304,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 	input := s.inputSource.(*fakeInputSourceController)
 	for n, tc := range cases {
 		if !t.Run(tc.name, func(t *testing.T) {
+			slowAX := tc.slowAX()
 			textoutput.ResetMatrixAXStats()
 			for deadline := time.Now().Add(3 * time.Second); !s.liveAudio.connection.Ready(); time.Sleep(time.Millisecond) {
 				if err := s.liveAudio.connection.Err(); err != nil || time.Now().After(deadline) {
@@ -325,8 +338,11 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			}
 			var board *textoutput.MatrixClipboard
 			selectionGap := tc.adoptedGap() || tc.name == "missing_before_post" || tc.name == "drift_after_gap"
-			if tc.keep || tc.action != "" || matrixUsesPaste(tc.end) || selectionGap {
+			if tc.keep || tc.action != "" || matrixUsesPaste(tc.end) || selectionGap || slowAX || tc.slowBoard() || tc.inputCounterChange() {
 				board = textoutput.SeedMatrixClipboard(t, text)
+				if tc.name == "legacy_formats" {
+					board.Copy(t, "legacy")
+				}
 			}
 			mygo.RunOnMain(func() {
 				if tc.name == "copy_before_post" {
@@ -412,7 +428,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			}
 			action := "snapshot"
 			bound := tc.end
-			if tc.action != "" || tc.name == "capture_live_switch" {
+			if tc.action != "" || tc.inputCounterChange() || tc.name == "capture_live_switch" {
 				bound = tc.start
 			}
 			if tc.start != bound {
@@ -476,8 +492,62 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				fault = textoutput.ArmMatrixCaptureFault(depth, pause)
 				defer fault()
 			}
-			hold.Store(tc.action != "")
+			hold.Store(tc.action != "" || tc.inputCounterChange())
 			start := time.Now()
+			if tc.slowBoard() {
+				delay := 410 * time.Millisecond
+				if blocked {
+					delay = 650 * time.Millisecond
+				}
+				stop := textoutput.ArmMatrixSlowBoard(delay)
+				defer func() {
+					if !stop() {
+						t.Error("missing clipboard snapshot injection")
+					}
+					t.Logf("snapshot_delay=%s host_delay=350ms budget_ms=%d", delay, textoutput.MatrixDirectFinalBudgetMS())
+				}()
+			}
+			if slowAX {
+				stop := textoutput.ArmMatrixSlowAX(tc.readDelay(), blocked)
+				defer func() {
+					calls, total := stop()
+					t.Logf("slow_ax_injected_calls=%d delay_total=%s budget_ms=%d", calls, total, textoutput.MatrixDirectFinalBudgetMS())
+					if calls < 2 || (blocked && total < 650*time.Millisecond) {
+						t.Error("missing AX delay injection")
+					}
+				}()
+			}
+			if tc.inputCounterChange() {
+				stop := textoutput.ArmMatrixInputCounterChange(func() bool {
+					action := tc.inputCounterAction()
+					result := make(chan fixtureResult, 1)
+					go func() { result <- command(t, action, tc.end) }()
+					select {
+					case changed := <-result:
+						ok := changed.Web["hasFocus"] == "true" && changed.Web["focused"] == tc.end &&
+							changed.Web["keyCount"] == "0" && changed.Web["pasteCount"] == "0" && changed.Web["pasteShortcuts"] == "0"
+						if tc.name == "input_counter_same_leaf_same_range" {
+							ok = ok && changed.Web["inputRange"] == "2-5"
+						}
+						if tc.name == "input_counter_selection_drift" {
+							ok = ok && changed.Web["inputRange"] == "0-0"
+						}
+						if ok && os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") != "cocoa" {
+							ok = textoutput.MatrixDOMSelection(int32(pid), tc.end, action == "move_caret")
+						}
+						return ok
+					case <-time.After(6 * time.Second):
+						return false
+					}
+				})
+				defer func() {
+					fired, reads := stop()
+					t.Logf("input_counter_injected=%t affected_counter_reads=%d", fired, reads)
+					if !fired || reads == 0 {
+						t.Error("missing locked-target input-counter change injection")
+					}
+				}()
+			}
 			select {
 			case finals <- raw:
 			case <-time.After(time.Second):
@@ -497,7 +567,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				}
 			}
 			var notice *dictationDeliveryNotice
-			if tc.action != "" {
+			if tc.action != "" || tc.inputCounterChange() {
 				var resume func()
 				select {
 				case resume = <-queued:
@@ -519,7 +589,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 							return ok
 						})
 					})
-				} else {
+				} else if tc.action != "" {
 					changed := requireFocus(t, tc.action, tc.end)
 					if changed.Web["keyCount"] != "0" || changed.Web["pasteCount"] != "0" ||
 						tc.action == "rewrap" && (ready.Web["rewrapped"] != "false" || changed.Web["rewrapped"] != "true") ||
@@ -546,6 +616,29 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			}
 			elapsed := time.Since(start)
 			after := requireFocus(t, "snapshot", tc.end)
+			// Host idle is not a renderer acknowledgement. Sample a posted
+			// Unicode event for a bounded time, never resending it. Stop at
+			// any field or event change, including a change in another field.
+			if !preempt && !blocked && tc.end != "readonly" && textoutput.DeliveryDiagnostics(deliveryErr).FinalTransport == "unicode_event" &&
+				textoutput.DictationDeliveryStatus(deliveryErr) == textoutput.DeliverySentUnverified {
+				const observe = 250 * time.Millisecond
+				for sample := 1; after.Web[tc.end] == before.Web[tc.end] && after.Web["keyCount"] == "0" && after.Web["inputs"] == "0" &&
+					after.Web["pasteCount"] == "0" && after.Web["enterCount"] == "0"; sample++ {
+					checkMatrixFields(t, before, after, "", text)
+					if after.Other != "untouched" || currentSource(t) != initial {
+						t.Fatal("unrelated change while awaiting renderer")
+					}
+					sinceIdle := time.Since(start) - elapsed
+					t.Logf("press=%d pending_sample=%d since_idle=%s %s", n+1, sample, sinceIdle, matrixEvents(after))
+					if sinceIdle >= observe {
+						break
+					}
+					after = requireFocus(t, "snapshot", tc.end)
+					if time.Since(start)-elapsed > observe {
+						t.Fatal("renderer observation exceeded 250 ms")
+					}
+				}
+			}
 			t.Logf("press=%d %s", n+1, matrixEvents(after))
 			written := tc.end
 			if blocked || preempt || tc.end == "readonly" {

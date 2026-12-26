@@ -69,6 +69,16 @@ func (m *MatrixClipboard) Copy(t *testing.T, label string) {
 		{{kind: pasteTextType, data: []byte(fmt.Sprintf("matrix %d %s", os.Getpid(), label))}, {kind: "test.matrix.binary", data: []byte{0, 42, 255}}},
 		{{kind: "test.matrix.secondary", data: []byte{1, 3, 5}}, {kind: "test.matrix.empty"}},
 	}
+	if label == "legacy" {
+		// Use a binary legacy flavor with attributes on the same board as
+		// ordinary opaque data. No system-generated text aliases are needed.
+		items[0][0].kind = "test.matrix.data"
+		items[0][1].kind = "test.matrix.legacy_type"
+		items[0][1].nativeFlags = pasteboardFlavorNotSaved
+		if err := validateLegacyPasteboardSnapshot(legacySnapshotFromItems(items)); err != nil {
+			t.Fatal("legacy fixture failed isolated round trip", err)
+		}
+	}
 	count, err := m.board.replace(m.generation, items)
 	if err != nil || count <= m.generation {
 		t.Fatal("fixture copy failed", err)

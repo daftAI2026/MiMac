@@ -10,6 +10,8 @@ func matrixAXEvent(int, int) {}
 
 func matrixCaptureFault(*nativeAPI) {}
 
+func matrixBoardRead() {}
+
 func matrixPasteFault(*nativeAPI) {}
 
 func matrixFinalCheck(check func() bool) func() bool { return check }

@@ -1,6 +1,6 @@
 //go:build darwin
 
-// [INPUT] 剪贴板代次和目标资格
+// [INPUT] 剪贴板代次、目标资格与输入复核
 // [OUTPUT] 借板、提交与有条件恢复
 // [POS] 向锁定目标发送粘贴键。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -56,6 +56,11 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 		}
 		var err error
 		if state.directFinal {
+			if state.directFinalRoute != "pid_paste" {
+				if err := beginDirectWriteProof(api, &state); err != nil {
+					return err
+				}
+			}
 			err = directFinalConfirmOrRefetch(api, &state, text)
 		} else {
 			err = confirmSnapshot(api, state)
@@ -121,6 +126,28 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 	if webPaste {
 		wait = func() { time.Sleep(chromiumWeakPasteReadWindow) }
 	}
+	checks := pasteChecks{guard: guard, safeToRetain: func() error { return safePasteboardRetention(api, state, sent && webPaste) }}
+	if state.directFinal {
+		checks.beforeSnapshot = func() error {
+			if pasteAllowed != nil && !pasteAllowed() {
+				return ErrTargetChanged
+			}
+			if api.isProcessTrusted() == 0 {
+				return ErrPermissionDenied
+			}
+			if !api.preflightPostEvent() {
+				return ErrPostEventPermissionDenied
+			}
+			return beforePasteProof(api, &state, confirmPasteProcess(api, &state))
+		}
+		checks.afterSnapshot = func(start time.Time, elapsed time.Duration) error {
+			if err := beforePasteProof(api, &state, checkPasteSnapshot(api, &state, start, elapsed)); err != nil {
+				state.directFinalStep = "borrow"
+				return err
+			}
+			return nil
+		}
+	}
 	err = finalPasteTransaction.runWithReadWaitGuarded(board, text, state.directFinal && keep, func() error {
 		if state.directFinal && state.directFinalStep == "borrow" {
 			state.directFinalStep = "before_post"
@@ -165,7 +192,7 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 		api.eventPostToPID(state.processID, events[0])
 		api.eventPostToPID(state.processID, events[1])
 		return nil
-	}, wait, guard, func() error { return safePasteboardRetention(api, state, sent && webPaste) })
+	}, wait, checks)
 	if !sent {
 		if errors.Is(err, ErrUnsupportedText) {
 			return false, err
@@ -196,6 +223,50 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 		}
 	}
 	return true, errors.Join(ErrSentUnverified, ErrInsertionUnconfirmed, err)
+}
+
+// Neither snapshot boundary can authorize mutation. Defer only input
+// mismatches to the mandatory focus check before replacing the board.
+func beforePasteProof(api *nativeAPI, s *snapshot, err error) error {
+	if errors.Is(err, errDirectInputChanged) && canRecheckInput(api, s) {
+		return nil
+	}
+	return err
+}
+
+func confirmPasteProcess(api *nativeAPI, s *snapshot) error {
+	if secureEventInputEnabled(api) {
+		return rejectDelivery(ErrSecureInput, "", "", "secure_event")
+	}
+	pid, err := frontmostProcessID()
+	if err != nil {
+		return err
+	}
+	if pid != s.processID || runningApplicationStart(pid) != s.processStart {
+		return ErrTargetChanged
+	}
+	return checkDirectFinalBudget(api)
+}
+
+// Materializing an existing pasteboard may block on its owner. Only a
+// pinned editor can exclude this one read from its AX budget. Queue time,
+// validation, replacement and posting still share the original remainder.
+// Never restart the clock, change the input baseline or grant a new retry.
+func checkPasteSnapshot(api *nativeAPI, state *snapshot, start time.Time, elapsed time.Duration) error {
+	state.clipboardSnapshotMS = max(1, elapsed.Milliseconds())
+	deadline := api.directDeadline
+	if !start.Before(deadline) || elapsed >= directFinalAXBudget {
+		return context.DeadlineExceeded
+	}
+	if state.pasteEditor() != 0 && state.selection != 0 && !state.directPasteOnly &&
+		!state.requireEmptyField && api.eventCounter != nil && state.directFinalDeadline == deadline {
+		api.directDeadline = deadline.Add(elapsed)
+		state.directFinalDeadline = api.directDeadline
+		if live := state.directFinalLive; live != nil {
+			live.directFinalDeadline = api.directDeadline
+		}
+	}
+	return checkDirectFinalBudget(api)
 }
 
 func safeReadbackWindow(api *nativeAPI, state snapshot, element uintptr) bool {
@@ -416,6 +487,7 @@ func (b nativePasteboard) changeCount() int {
 }
 
 func (b nativePasteboard) readItems() ([]pasteboardItem, error) {
+	matrixBoardRead()
 	// Promise metadata alone cannot reproduce the source's ability to deliver
 	// a file. Reject these types before asking any provider to materialize data.
 	promiseTypes := objc.ID(objc.GetClass("NSFilePromiseReceiver")).Send(objc.RegisterName("readableDraggedTypes"))
@@ -427,7 +499,11 @@ func (b nativePasteboard) readItems() ([]pasteboardItem, error) {
 		return nil, ErrClipboardUnavailable
 	}
 	count := objc.Send[int](objects, objc.RegisterName("count"))
-	items := make([]pasteboardItem, 0, count)
+	// Inspect the names before requesting any data. Materializing one
+	// flavor can change which subsequent encodings the system synthesizes.
+	items := make([]pasteboardItem, count)
+	var inline [12]objc.ID
+	kinds := inline[:0]
 	for i := 0; i < count; i++ {
 		object := objects.Send(objc.RegisterName("objectAtIndex:"), i)
 		types := object.Send(objc.RegisterName("types"))
@@ -435,17 +511,40 @@ func (b nativePasteboard) readItems() ([]pasteboardItem, error) {
 		if typeCount == 0 {
 			return nil, ErrClipboardUnavailable
 		}
-		item := make(pasteboardItem, 0, typeCount)
+		items[i] = make(pasteboardItem, typeCount)
 		for j := 0; j < typeCount; j++ {
 			kind := types.Send(objc.RegisterName("objectAtIndex:"), j)
 			name := cstrings.NSStringToString(kind)
-			data := object.Send(objc.RegisterName("dataForType:"), kind)
-			if name == "" || data == 0 {
+			if name == "" || isLegacyFilePromise(name) {
 				return nil, ErrClipboardUnavailable
 			}
-			item = append(item, pasteboardFlavor{kind: name, data: bytes.Clone(pasteboardData(data))})
+			if needsLegacyPasteboard(name) {
+				original, err := readLegacyPasteboard(b)
+				if err != nil {
+					return nil, err
+				}
+				if len(*original) != count {
+					return nil, ErrClipboardSnapshotUnavailable
+				}
+				if err := validateLegacyPasteboardSnapshot(original); err != nil {
+					return nil, err
+				}
+				return []pasteboardItem(*original), nil
+			}
+			items[i][j].kind = name
+			kinds = append(kinds, kind)
 		}
-		items = append(items, item)
+	}
+	for i, item := range items {
+		object := objects.Send(objc.RegisterName("objectAtIndex:"), i)
+		for j := range item {
+			data := object.Send(objc.RegisterName("dataForType:"), kinds[0])
+			if data == 0 {
+				return nil, ErrClipboardUnavailable
+			}
+			item[j].data = bytes.Clone(pasteboardData(data))
+			kinds = kinds[1:]
+		}
 	}
 	return items, nil
 }
@@ -470,6 +569,13 @@ func pasteboardType(name string) objc.ID {
 }
 
 func (b nativePasteboard) replace(expected int, items []pasteboardItem) (int, error) {
+	for _, item := range items {
+		for _, flavor := range item {
+			if flavor.nativeFlags != 0 || needsLegacyPasteboard(flavor.kind) {
+				return restoreLegacyPasteboard(b, expected, legacySnapshotFromItems(items))
+			}
+		}
+	}
 	// Construct every item before changing ownership, including during restore.
 	objects := objc.ID(objc.GetClass("NSMutableArray")).Send(objc.RegisterName("arrayWithCapacity:"), len(items))
 	if objects == 0 {
@@ -655,6 +761,12 @@ func classifyDirectElement(api *nativeAPI, element uintptr, stage string, paste 
 		reason := protectionFailureReason(err)
 		return "", "unknown", rejectDelivery(err, stage, "unknown", reason)
 	}
+	return classifyDirectLeaf(api, element, stage)
+}
+
+// The caller supplies protection evidence. Keep all role and explicit
+// denial checks identical for full-path and same-editor observations.
+func classifyDirectLeaf(api *nativeAPI, element uintptr, stage string) (fallback, roleClass string, err error) {
 	role, err := api.requiredAttribute(element, "AXRole")
 	if err != nil {
 		reason := "lookup_failed"

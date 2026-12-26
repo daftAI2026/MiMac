@@ -1,6 +1,6 @@
 //go:build darwin
 
-// [INPUT] 已捕获编辑器与文本
+// [INPUT] 已捕获编辑器、输入复核与文本
 // [OUTPUT] 单次原生写入和回执
 // [POS] 原生焦点、选区与文本操作。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -173,6 +173,19 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 	if (request.ownedText || request.directFinal) && !externalPasteApplication(frontPID) {
 		return snapshot{}, ErrNotEditable
 	}
+	// The anchor and capability belong to one initial observation. Their
+	// window and application references frequently form the editor's tail.
+	// Drop it before any refetch or independent focus check.
+	var endPass1Meta func()
+	if request.directFinal {
+		endPass1Meta = api.observeDirectMetadata()
+		defer func() {
+			if endPass1Meta != nil {
+				endPass1Meta()
+				endPass1Meta = nil
+			}
+		}()
+	}
 	var anchor directFinalAnchor
 	var element uintptr
 	var elementPID int32
@@ -183,6 +196,9 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 			return snapshot{}, err
 		}
 		state.directFinalReads = reads
+		if reads != 0 {
+			api.resetDirectMetadata()
+		}
 	} else {
 		element, elementPID, err = focusedElementWithTimeout(api, frontPID, request.axTimeout)
 		if request.pid > 0 && request.prepareEditor &&
@@ -221,7 +237,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 			if releaseEditableRoot {
 				editableRoot = state.editableRoot
 			}
-			releaseCFReferences(api, state.window, editableRoot, state.directFinalRoot, element)
+			releaseCFReferences(api, state.window, editableRoot, state.directFinalRoot, state.directParentHint, element)
 		}
 	}()
 	if frontPID != elementPID {
@@ -231,16 +247,6 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 		if err := setElementAXTimeout(api, element, request.axTimeout); err != nil {
 			return snapshot{}, err
 		}
-	}
-	var endPass1Meta func()
-	if request.directFinal {
-		endPass1Meta = api.observeDirectMetadata()
-		defer func() {
-			if endPass1Meta != nil {
-				endPass1Meta()
-				endPass1Meta = nil
-			}
-		}()
 	}
 	if request.focusOnly {
 		if err := validateDeliveryFocus(api, element, state); err != nil {
@@ -253,10 +259,9 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 	} else if request.directFinal {
 		probe := func() error { return readDirectCapability(api, &state) }
 		if err := firstDirectRead(api, &state, probe); err != nil {
-			if endPass1Meta != nil {
-				endPass1Meta()
-				endPass1Meta = nil
-			}
+			// Discard the failed pass. Keep the replacement leaf's own
+			// one-use selection slot until binding, as on the first attempt.
+			api.resetDirectMetadata()
 			if err := retryDirectFinalRead(api, &state, &element, err, probe, confirmDirectFinalAnchor); err != nil {
 				return snapshot{}, err
 			}
@@ -574,6 +579,7 @@ func captureDirectFinalAnchorAndFocus(api *nativeAPI, pid int32, timeout time.Du
 			}
 			return directFinalAnchor{}, 0, 0, 0, 0, step, err
 		}
+		api.resetDirectMetadata()
 	}
 	anchor, err := captureDirectFinalAnchor(api, pid, timeout)
 	if err != nil {
@@ -784,7 +790,7 @@ func directFinalConfirmOrRefetch(api *nativeAPI, state *snapshot, text string) e
 // Call only from checks that cannot have changed the document. A fresh
 // snapshot consumes the sole retry even if a later preflight fails.
 func directFinalRecoverBeforeSend(api *nativeAPI, state *snapshot, text string, err error) error {
-	if err == nil || !state.directFinal || state.directFinalReads >= 1 || (!IsTransientFocusError(err) && !errors.Is(err, errDirectFinalRebindRequired)) {
+	if err == nil || !state.directFinal || state.directInputRecheck || state.directFinalReads >= 1 || (!IsTransientFocusError(err) && !errors.Is(err, errDirectFinalRebindRequired)) {
 		return err
 	}
 	if budgetErr := checkDirectFinalBudget(api); budgetErr != nil {
@@ -1230,6 +1236,9 @@ func (systemNative) insert(state snapshot, text string) (err error) {
 	}
 	if state.directFinal {
 		api = resumeDirectFinalAX(api, state)
+		if err := beginDirectWriteProof(api, &state); err != nil {
+			return err
+		}
 	}
 	if err := directFinalRecoverBeforeSend(api, &state, text, validateDirectFinalText(api, state, text, "revalidate")); err != nil {
 		return err
@@ -1375,6 +1384,7 @@ func annotateDirectFinalError(err error, state snapshot, stage, operation, trans
 		HasRejection: DictationDeliveryStatus(err) == DeliveryBlockedBeforeSend, Sent: state.directFinalSent, Readback: "none",
 		FocusRefetches: max(inner.FocusRefetches, state.directFinalReads), AXDepth: state.directFinalAXDepth, RefetchAdopted: state.directFinalReads > 0,
 		FirstAXCode: state.directFinalAXCode, LastAXCode: inner.AXCode, RefetchSkip: "none"}
+	d.ClipboardSnapshotMS = state.clipboardSnapshotMS
 	d.recordPasteDiagnostics(state)
 	d.CaptureCheckStep = state.captureCheck.CaptureCheckStep
 	d.CaptureCheckReject = state.captureCheck.CaptureCheckReject
@@ -1437,7 +1447,7 @@ func completeSelectedTextWrite(api *nativeAPI, element, attribute, value uintptr
 
 func (systemNative) close(state snapshot) error {
 	if api, err := loadNativeAPI(); err == nil {
-		releaseCFReferences(api, state.window, state.marker, state.editableRoot, state.directFinalRoot, state.selection, state.element)
+		releaseCFReferences(api, state.window, state.marker, state.editableRoot, state.directFinalRoot, state.directParentHint, state.selection, state.element)
 		return nil
 	} else {
 		// A snapshot cannot exist until the native API was loaded. Keep an
@@ -1940,7 +1950,7 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 	// frontmost/window/protection, exact focused leaf equality, leaf safety,
 	// selection/marker and hardware input budget in 2 IPCs instead of re-walking
 	// 30+ intermediate DOM ancestors before sending.
-	if expected.directFinal && expected.unicodeText && expected.directFinalStep == "prepare" &&
+	if expected.directFinal && !expected.directInputRecheck && expected.unicodeText && expected.directFinalStep == "prepare" &&
 		expected.window != 0 && expected.element != 0 && expected.editableRoot == 0 &&
 		api.directMetadataEnabled && api.copyMultiple != nil {
 		directCaptureCheckStep(api, "permission")

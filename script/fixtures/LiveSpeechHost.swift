@@ -55,7 +55,12 @@ private func rangeJSON(_ range: NSRange) -> [String: Int] {
     ["location": range.location, "length": range.length]
 }
 
-private final class AcceptanceTextView: NSTextView {
+private final class PasteOnlyTextView: NSTextView {
+    // This test client permits normal keyboard edits while denying AX edits.
+    // AppKit exposes NSTextView writability through the attribute API.
+    override func accessibilityIsAttributeSettable(_ attribute: NSAccessibility.Attribute) -> Bool {
+        false
+    }
 }
 
 private final class HostController: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate {
@@ -67,7 +72,8 @@ private final class HostController: NSObject, NSApplicationDelegate, NSWindowDel
     private let launchUptime = ProcessInfo.processInfo.systemUptime
 
     private var window: NSWindow!
-    private var textView: AcceptanceTextView!
+    private var textView: NSTextView!
+    private var pasteShortcuts = 0
     private var pollTimer: Timer?
     private var lastCommandData: Data?
     private var lastSequence: Int64 = -1
@@ -115,7 +121,8 @@ private final class HostController: NSObject, NSApplicationDelegate, NSWindowDel
         scrollView.autohidesScrollers = true
         scrollView.borderType = .bezelBorder
 
-        textView = AcceptanceTextView(frame: scrollView.bounds)
+        textView = CommandLine.arguments.last == "--paste-field"
+            ? PasteOnlyTextView(frame: scrollView.bounds) : NSTextView(frame: scrollView.bounds)
         textView.isEditable = true
         textView.isSelectable = true
         textView.isRichText = false
@@ -140,6 +147,23 @@ private final class HostController: NSObject, NSApplicationDelegate, NSWindowDel
         window.minSize = NSSize(width: 520, height: 220)
         window.center()
         window.contentView = scrollView
+        if textView is PasteOnlyTextView {
+            let menu = NSMenu()
+            for submenu in [NSMenu(), NSMenu(title: "编辑")] {
+                let item = NSMenuItem()
+                item.submenu = submenu
+                menu.addItem(item)
+            }
+            menu.items.last?.submenu?.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+            NSApp.mainMenu = menu
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                if let self, self.window.isKeyWindow, self.window.firstResponder === self.textView,
+                   event.keyCode == 9, event.modifierFlags.contains(.command) {
+                    self.pasteShortcuts += 1
+                }
+                return event
+            }
+        }
         window.isReleasedWhenClosed = false
         window.makeKeyAndOrderFront(nil)
     }
@@ -233,6 +257,8 @@ private final class HostController: NSObject, NSApplicationDelegate, NSWindowDel
             "first_responder_is_text_view": firstResponderIsTextView,
             "input_source_id": currentInputSourceID() as Any? ?? NSNull(),
             "text": textView.string,
+            "paste_field": textView is PasteOnlyTextView,
+            "paste_shortcuts": pasteShortcuts,
             "has_marked_text": textView.hasMarkedText(),
             "marked_text_location": marked.location,
             "marked_text_length": marked.length,
@@ -307,8 +333,8 @@ private func makeResultDirectory(from path: String) throws -> URL {
 
 do {
     let arguments = Array(CommandLine.arguments.dropFirst())
-    guard arguments.count == 1 else {
-        fputs("Usage: LiveSpeechHost <existing-unique-result-directory>\n", stderr)
+    guard arguments.count == 1 || (arguments.count == 2 && arguments.last == "--paste-field") else {
+        fputs("Usage: LiveSpeechHost <existing-unique-result-directory> [--paste-field]\n", stderr)
         exit(2)
     }
     let directory = try makeResultDirectory(from: arguments[0])

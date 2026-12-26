@@ -270,11 +270,15 @@ func directHistoryOutcome(r dictation.DeliveryResult, attempted bool) dictationh
 			o.Delivery = string(r.Status)
 		}
 	case dictation.BlockedBeforeSend:
-		if !attempted || errors.Is(r.Err, context.Canceled) || textoutput.DeliveryDiagnostics(r.Err).Sent {
+		diagnostic := textoutput.DeliveryDiagnostics(r.Err)
+		if !attempted || errors.Is(r.Err, context.Canceled) || diagnostic.Sent {
 			return o
 		}
 		if errors.Is(r.Err, textoutput.ErrSelectionChanged) {
 			return dictationhistory.Outcome{Delivery: dictationhistory.DeliveryBlocked, Detail: dictationhistory.DetailSelectionChanged}
+		}
+		if diagnostic.PasteRejectedBeforeSend() {
+			return dictationhistory.Outcome{Delivery: dictationhistory.DeliveryBlocked}
 		}
 		for _, cause := range []error{errDirectFocusUnavailable, textoutput.ErrNoInsertionTarget, textoutput.ErrSecureInput,
 			textoutput.ErrPermissionDenied, textoutput.ErrTargetChanged, textoutput.ErrProtectionUnknown, textoutput.ErrNotEditable,

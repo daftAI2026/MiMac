@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# [INPUT] Current checkout and fixed Dev bundle identity.
+# [INPUT] Current checkout, selected Apple tools and fixed Dev bundle identity.
 # [OUTPUT] Build the isolated development app with the native microphone bridge.
 # [POS] Development bundle verification.
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -36,6 +36,22 @@ def development_config(config, root):
         result['macos']['icon'] = str(root / result['macos']['icon'])
     result['resources'] = [str(root / item) for item in result.get('resources', [])]
     return result
+
+
+def select_dev_icon(config, env):
+    """Choose MyGo's PNG export only for Dev hosts without an asset compiler."""
+    mac = config.get('macos', {})
+    source = Path(mac.get('icon', ''))
+    if source.suffix.lower() != '.icon':
+        return
+    if not (source / 'icon.json').is_file():
+        raise ValueError(f'missing icon document: {source}')
+    probe = subprocess.run(['/usr/bin/xcrun', '--find', 'actool'], env=env, capture_output=True)
+    if probe.returncode:
+        if not Path(config['icon']).is_file():
+            raise ValueError(f'missing Dev icon export: {config["icon"]}')
+        del mac['icon']
+        print('Dev icon uses the exported PNG for AppIcon.icns (no actool).', flush=True)
 
 
 def owned_pids(executable):
@@ -142,6 +158,7 @@ def main():
     executable = bundle / 'Contents/MacOS/MiMac Dev'
     try:
         config = development_config(json.loads((root / 'mygo.json').read_text()), root)
+        select_dev_icon(config, env)
     except ValueError as error:
         parser.error(str(error))
     device_access = device_access_requested(app_args)
@@ -163,6 +180,11 @@ def main():
             command += ['-sign', identity]
         output_root.mkdir(parents=True, exist_ok=True)
         subprocess.run(command + [str(staging)], cwd=root, env=env, check=True)
+    resources = bundle / 'Contents/Resources'
+    if not (resources / 'AppIcon.icns').is_file():
+        raise ValueError('missing AppIcon.icns in Dev bundle')
+    if Path(config['macos'].get('icon', '')).suffix.lower() == '.icon' and not (resources / 'Assets.car').is_file():
+        raise ValueError('actool did not produce the layered Dev icon')
     receipt = verify(bundle, arch, development=True, require_audio_installer=True, require_offline_asr=True)
     (bundle.parent / 'bundle-verification.json').write_text(json.dumps(receipt, indent=2) + '\n')
     print(json.dumps(receipt), flush=True)

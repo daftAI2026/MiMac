@@ -1,8 +1,8 @@
 //go:build darwin
 
-// [INPUT] Direct-final 250ms deadline, hardware input counters and retry reserve flag.
+// [INPUT] Direct-final deadline, hardware input counters, fresh proof boundary and retry reserve.
 // [OUTPUT] Per-call AX timeout capping (with 25ms tail floor) and capture-check diagnostics.
-// [POS] Direct-final budget gate; never extends the 250ms total deadline.
+// [POS] Direct-final budget gate; only a verified board snapshot is accounted separately.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
@@ -64,6 +64,29 @@ func directPreflightCode(api *nativeAPI) int32 {
 		return axBudgetExpired
 	}
 	return axErrorSuccess
+}
+
+// Only a fresh proof may succeed after input. Never relax the counter
+// comparisons inside a proof, during capture or at the native write.
+func canRecheckInput(api *nativeAPI, s *snapshot) bool {
+	return s.directFinal && s.verifyAX && !s.directFinalSent && !s.directInputRecheck &&
+		!s.requireEmptyField && !s.directPasteOnly && !s.directRequiresRoot && !s.directSelectionGap &&
+		s.processID > 0 && s.processStart != 0 && s.window != 0 && s.element != 0 && s.editableRoot == 0 &&
+		(s.selection != 0 || s.marker != 0) && (!s.pasteText || s.directFinalRole == "editor") &&
+		(s.directGuard == nil || !s.directGuard.strict) && api.eventCounter != nil &&
+		s.directFinalDeadline == api.directDeadline && s.directInput == api.directInput
+}
+
+// Called only at the start of an independent, full focus and range check.
+// Reuse the scheduled AX walk and its existing deadline and retry allowance.
+func beginDirectWriteProof(api *nativeAPI, s *snapshot) error {
+	err := checkDirectFinalBudget(api)
+	if !errors.Is(err, errDirectInputChanged) || !canRecheckInput(api, s) {
+		return err
+	}
+	api.directInput = directInputCounts(api)
+	s.directInput, s.directInputRecheck = api.directInput, true
+	return checkDirectFinalBudget(api)
 }
 
 func checkDirectFinalBudget(api *nativeAPI) error {

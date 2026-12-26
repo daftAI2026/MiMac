@@ -13,3 +13,23 @@ func TestDirectFinalSuccessDiagnostic(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestPasteRejectedBeforeSend(t *testing.T) {
+	for _, tc := range []struct {
+		d    DeliveryDiagnostic
+		want bool
+	}{
+		{DeliveryDiagnostic{Step: "before_borrow", HasRejection: true, Reason: "lookup_failed", LastAXCode: -25204}, true},
+		{DeliveryDiagnostic{Step: "before_post", HasRejection: true, Reason: "expired"}, true},
+		{DeliveryDiagnostic{Step: "borrow", HasRejection: true, Reason: "expired"}, true},
+		{DeliveryDiagnostic{Step: "borrow", HasRejection: true, Sent: true}, false},
+		{DeliveryDiagnostic{Step: "before_post", HasRejection: true, Sent: true}, false},
+		{DeliveryDiagnostic{Step: "before_borrow"}, false},
+		{DeliveryDiagnostic{Step: "readback", HasRejection: true}, false},
+		{DeliveryDiagnostic{}, false},
+	} {
+		if tc.d.PasteRejectedBeforeSend() != tc.want {
+			t.Errorf("misclassified receipt: %+v", tc.d)
+		}
+	}
+}

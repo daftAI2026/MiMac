@@ -238,8 +238,12 @@ def run():
                         help="disable renderer accessibility and verify that plain capture cannot acquire an editor")
     parser.add_argument("--direct-workflow", action="store_true",
                         help="exercise host voice edges, local HTTP recognition and real final delivery")
+    parser.add_argument("--slow-ax-only", action="store_true",
+                        help="run the AX and clipboard snapshot timing cases and negative controls")
     parser.add_argument("--short-first", action="store_true", help="one second of PCM on the cold first press")
     args = parser.parse_args()
+    if args.slow_ax_only and not args.direct_workflow:
+        parser.error("--slow-ax-only requires --direct-workflow")
     if args.short_first and not args.direct_workflow:
         parser.error("--short-first requires --direct-workflow")
     if args.force_renderer_accessibility and args.expect_unsupported:
@@ -271,7 +275,10 @@ def run():
             binary = work / "direct.test"
             subprocess.run([go, "test", "-c", "-tags", "mimac_direct_matrix", "-o", str(binary),
                             "./cmd/mimac"], cwd=root, check=True)
-            test = [str(binary), "-test.run=^TestNativeDirectHostMatrix$", "-test.v", "-test.timeout=60s"]
+            test_name = "TestNativeDirectSlowAXRegression" if args.slow_ax_only else "TestNativeDirectHostMatrix"
+            # The 9-second first utterance plus the two snapshot cases
+            # exceed the previous suite watchdog. Keep per-press limits.
+            test = [str(binary), f"-test.run=^{test_name}$", "-test.v", "-test.timeout=75s"]
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_):

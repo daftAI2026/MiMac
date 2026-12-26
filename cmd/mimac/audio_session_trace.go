@@ -348,6 +348,9 @@ func directFinalTraceFields(raw textoutput.DeliveryDiagnostic) string {
 		fields += fmt.Sprintf(" gap_skip=%s paste_only_reason=%s range_source=%s same_leaf=%s same_root=%s retry_read_result=%s",
 			code(d.GapSkip), code(d.PasteOnlyReason), code(d.RangeSource), code(d.SameLeaf), code(d.SameRoot), code(d.RetryReadResult))
 	}
+	if d.ClipboardSnapshotMS > 0 {
+		fields += fmt.Sprintf(" clipboard_snapshot_ms=%d", d.ClipboardSnapshotMS)
+	}
 	if d.AXDepth > 0 {
 		fields += fmt.Sprintf(" ax_depth=%d", d.AXDepth)
 	}
