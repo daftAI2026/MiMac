@@ -1,4 +1,4 @@
-// [INPUT] Tool discovery, provider configuration and model manifests.
+// [INPUT] Tool discovery, provider configuration, model manifests and physical memory.
 // [OUTPUT] Revision-bound recognition settings, tool lifecycle and scoped first-use completion.
 // [POS] Main-thread tool selection.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -576,6 +576,7 @@ func (s *shell) finishInputSourceHandoff(host *audioSessionHost, closeErr error)
 }
 
 func (s *shell) loadVoiceTools() {
+	go s.readCatalogMemory(physicalMemoryBytes, mygo.RunOnMain)
 	if s.coordinator != nil {
 		s.coordinator.resolveAction = s.resolveToolAction
 		s.coordinator.preflightAction = s.preflightToolAction

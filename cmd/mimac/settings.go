@@ -1,4 +1,4 @@
-// [INPUT] Workspace settings, bound device profile, guide and focused recorder state.
+// [INPUT] Workspace settings, catalog generations, memory size, bound device profile and guide.
 // [OUTPUT] Workspace, device status rows and grouped, wrapping connection instructions.
 // [POS] Workspace view and persistent UI state. Update CLAUDE.md.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -71,6 +71,9 @@ type settingsState struct {
 	cloudProviderStatusesLoaded    bool
 	cloudProviderStatusesBusy      bool
 	cloudProviderStatusSequence    uint64
+	cloudProviderRefreshPending    bool
+	catalogEditInstance            uint64
+	modelMemoryBytes               uint64
 	modelTransfers                 map[string]*modelTransfer
 }
 

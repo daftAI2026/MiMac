@@ -1,4 +1,4 @@
-// [INPUT] Verified local model files, import manifests and catalog metadata.
+// [INPUT] Verified local model files, import manifests, memory hints and catalog metadata.
 // [OUTPUT] Model details and custom import instructions without runtime startup prompts.
 // [POS] Offline model detail modal. Update CLAUDE.md with this contract.
 package main
@@ -53,6 +53,9 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 			func() { settingsValueRow(c, &a.theme, a.fonts.body, "语种", recommendation.Languages) },
 			func() { settingsValueRow(c, &a.theme, a.fonts.body, "体积", recommendation.Size) },
 		)
+		if hint := catalogMemoryHint(model, s.modelMemoryBytes); hint != "" {
+			rows = append(rows, func() { settingsValueRow(c, &a.theme, a.fonts.body, "内存建议", hint) })
+		}
 		if !model.Imported {
 			job := s.transferForModel(model)
 			canTransfer := (job != nil && !job.removing) || (!model.Ready && !model.Imported && !model.NeedsManifest && localasr.DownloadSupported(model.ID))

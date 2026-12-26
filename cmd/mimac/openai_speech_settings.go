@@ -1,5 +1,5 @@
 // [INPUT] Current cloud settings, temporary credentials and connection test results.
-// [OUTPUT] Shared dialog sections with provider-specific fields, tinted credential symbols and probe reset when the draft changes.
+// [OUTPUT] Per-provider model drafts and synchronous request invalidation on edits.
 // [POS] Cloud speech configuration draft shared by provider modals. Update CLAUDE.md.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -19,7 +19,15 @@ import (
 	"mimac.local/mimac/internal/voicetools"
 )
 
+type catalogModelDraft struct {
+	model  string
+	custom bool
+}
+
 type openAISpeechSettingsDraft struct {
+	editInstance, credentialGen, requestSeq uint64
+	models                                  map[string]catalogModelDraft
+
 	path              string
 	settings          cloudSpeechSettings
 	original, editing cloudSpeechSelection
@@ -31,6 +39,41 @@ type openAISpeechSettingsDraft struct {
 	probe             *cloudSpeechProbe
 	probeStatus       string
 	probeFailed       bool
+}
+
+func (s *shell) nextCatalogEdit() uint64 {
+	s.catalogEditInstance++
+	return s.catalogEditInstance
+}
+
+func (d *openAISpeechSettingsDraft) catalogModelField() *string {
+	if d.editing.provider == seedProvider {
+		return &d.editing.seed.ResourceID
+	}
+	return &d.editing.batch.Model
+}
+
+// Keep only model text and mode across provider switches. Credentials and
+// endpoint configuration must always come from the new provider's own scope.
+func (d *openAISpeechSettingsDraft) switchCatalogProvider(next cloudSpeechSelection) {
+	if d.models == nil {
+		d.models = make(map[string]catalogModelDraft)
+	}
+	d.models[d.editing.provider.key] = catalogModelDraft{*d.catalogModelField(), d.customModel}
+	d.editing, d.key, d.credentials = next, "", volcasr.Credentials{}
+	d.customModel, d.revealSecret = false, false
+	if saved, ok := d.models[next.provider.key]; ok {
+		*d.catalogModelField(), d.customModel = saved.model, saved.custom
+	}
+}
+
+func (d *openAISpeechSettingsDraft) catalogEdited(prior cloudSpeechSelection, credentialChanged, modeChanged bool) {
+	if credentialChanged || prior.provider != d.editing.provider || prior.seed.AuthMode != d.editing.seed.AuthMode {
+		d.credentialGen++
+	}
+	if prior != d.editing || credentialChanged || modeChanged {
+		d.resetProbe()
+	}
 }
 
 func (s *shell) openAISpeechSettings(c *ui.Context, a appearance, tool *voiceTool) {
@@ -60,7 +103,8 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 				selection, err = settings.selection(filepath.Dir(path), provider)
 				if err == nil {
 					s.openAISpeechDraft = &openAISpeechSettingsDraft{
-						path: path, settings: settings, original: selection, editing: selection, providerLocked: requested != nil,
+						editInstance: s.nextCatalogEdit(),
+						path:         path, settings: settings, original: selection, editing: selection, providerLocked: requested != nil,
 					}
 				}
 			}
@@ -91,9 +135,7 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 		if _, saved := draft.settings.Batch[provider.key]; !saved && provider.dashScope() && draft.editing.provider.dashScope() {
 			selection.batch.BaseURL = provider.dashScopeSwitchEndpoint(draft.editing.batch.BaseURL)
 		}
-		draft.editing, draft.key, draft.credentials = selection, "", volcasr.Credentials{}
-		draft.revealSecret = false
-		draft.customModel = false
+		draft.switchCatalogProvider(selection)
 		s.toolError = ""
 	}
 	transcriptGroup(c, a, "供应商设置", func() {
@@ -176,9 +218,7 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 				draft.revealSecret, func() { draft.revealSecret = !draft.revealSecret }, busy)
 		}
 	})
-	if prior != draft.editing || priorKey != draft.key || priorCredentials != draft.credentials || priorCustomModel != draft.customModel {
-		draft.resetProbe()
-	}
+	draft.catalogEdited(prior, priorKey != draft.key || priorCredentials != draft.credentials, priorCustomModel != draft.customModel)
 	if provider.dashScope() {
 		ui.Text(c, "百炼 API Key 须与接口同地域。也可填该地域的工作空间地址。").
 			FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Margin(0, settingsRowInset)
@@ -240,7 +280,7 @@ func transcriptModel(c *ui.Context, a appearance, title, field, placeholder stri
 						} else {
 							selectProvider(family)
 							if draft.editing.provider == family {
-								draft.editing.batch.Model = option.id
+								draft.editing.batch.Model, draft.customModel = option.id, false
 							}
 						}
 						c.Invalidate()
@@ -545,18 +585,21 @@ func (s *shell) finishCloudSpeechSave(tool *voiceTool, draft *openAISpeechSettin
 		if tool != nil {
 			tool.setCloudSpeechProvider(settings.provider())
 		}
+		if current := s.openAISpeechDraft; current != nil && (current == draft || current.editing.catalogEndpoint().account == selection.catalogEndpoint().account) {
+			current.resetProbe()
+			current.credentialGen++
+		}
 		if !remove && s.openAISpeechDraft == draft {
 			*draft = openAISpeechSettingsDraft{
+				editInstance: s.nextCatalogEdit(), credentialGen: draft.credentialGen,
 				path: path, settings: settings, original: selection, editing: selection, providerLocked: draft.providerLocked,
 			}
 		}
-		s.cloudProviderStatusesLoaded = false
-		s.cloudProviderStatusesBusy = false
+		s.invalidateCloudInventory()
 		s.cloudProviderStatuses = nil
 		s.cloudProviderLabels = nil
 		s.cloudDisplay = nil
 		s.cloudSpeechConfiguredChoices = nil
-		s.cloudProviderStatusSequence++
 		if !remove && s.openAISpeechDraft == draft && draft.providerLocked && s.settingsModalID == "cloud/"+selection.provider.vendor().key {
 			s.closeSettingsModal()
 		}
@@ -572,6 +615,8 @@ func (s *shell) finishCloudSpeechSave(tool *voiceTool, draft *openAISpeechSettin
 func (s *shell) clearOpenAISpeechDraft() {
 	if s.openAISpeechDraft != nil {
 		s.openAISpeechDraft.resetProbe()
+		s.openAISpeechDraft.editInstance = s.nextCatalogEdit()
+		s.openAISpeechDraft.models = nil
 		s.openAISpeechDraft.key = ""
 		s.openAISpeechDraft.credentials = volcasr.Credentials{}
 		s.openAISpeechDraft = nil

@@ -1,4 +1,4 @@
-// [INPUT] Current plugin readiness, model catalog state and user actions.
+// [INPUT] Current plugin readiness, model catalog state, memory hints and user actions.
 // [OUTPUT] Compact cards with device switches shared with the tray.
 // [POS] Plugin catalog card rendering. Update CLAUDE.md with this contract.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -273,6 +273,9 @@ func (s *shell) localASRModelCard(c *ui.Context, a appearance, tool *voiceTool, 
 		control = func() { catalogAction(c, a, title+"…", title+model.Name, false, detail) }
 	default:
 		control = func() { s.modelTransferControl(c, a, model) }
+	}
+	if hint := catalogMemoryHint(model, s.modelMemoryBytes); job == nil && hint != "" {
+		status += "  " + hint
 	}
 	asset := localASRModelArtworkAsset(model)
 	s.compactPluginCard(c, a, model.Name, status, model.Name, "查看"+model.Name+"详情", "offline/"+model.ID,

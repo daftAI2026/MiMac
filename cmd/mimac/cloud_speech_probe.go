@@ -1,5 +1,5 @@
 // [INPUT] Current cloud modal draft, endpoint-scoped credentials and adapter probes.
-// [OUTPUT] Cancellable checks and localized, credential-free footer feedback.
+// [OUTPUT] Single-use, generation-bound checks and credential-free footer feedback.
 // [POS] Host-owned configuration check. Adapters implement the wire protocols. Update CLAUDE.md.
 package main
 
@@ -19,7 +19,32 @@ import (
 
 const cloudSpeechProbeTimeout = 8 * time.Second
 
+// Only the main thread creates, invalidates and consumes these tokens.
+// The account identifies the endpoint and protocol, never the credential.
+type catalogRequestToken struct {
+	editInstance  uint64
+	endpoint      catalogEndpoint
+	credentialGen uint64
+	requestSeq    uint64
+}
+
+type catalogEndpoint struct {
+	provider, account, resource string
+}
+
+func (c cloudSpeechSelection) catalogEndpoint() catalogEndpoint {
+	if c.provider == seedProvider {
+		return catalogEndpoint{c.provider.key, volcASRAccount(c.seed), c.seed.ResourceID}
+	}
+	return catalogEndpoint{provider: c.provider.key, account: openAISpeechAccount(c.batch)}
+}
+
+func (d *openAISpeechSettingsDraft) catalogToken() catalogRequestToken {
+	return catalogRequestToken{d.editInstance, d.editing.catalogEndpoint(), d.credentialGen, d.requestSeq}
+}
+
 type cloudSpeechProbe struct {
+	token  catalogRequestToken
 	cancel context.CancelFunc
 }
 
@@ -34,7 +59,9 @@ func (s *shell) startCloudSpeechProbe(draft *openAISpeechSettingsDraft, run func
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cloudSpeechProbeTimeout)
-	probe := &cloudSpeechProbe{cancel: cancel}
+	draft.requestSeq++
+	token := draft.catalogToken()
+	probe := &cloudSpeechProbe{cancel: cancel, token: token}
 	draft.probe, draft.probeStatus, draft.probeFailed = probe, "", false
 	go func() {
 		start := time.Now()
@@ -45,10 +72,9 @@ func (s *shell) startCloudSpeechProbe(draft *openAISpeechSettingsDraft, run func
 		}
 		cancel()
 		post(func() {
-			if s.closing || s.openAISpeechDraft != draft || draft.probe != probe {
+			if s.closing || s.openAISpeechDraft != draft || !draft.consumeProbe(token) {
 				return
 			}
-			draft.probe = nil
 			draft.setProbeResult(err, elapsed)
 			s.invalidateSettingsModal()
 		})
@@ -59,7 +85,16 @@ func (s *shell) testCloudSpeechConnection(draft *openAISpeechSettingsDraft) {
 	s.startCloudSpeechProbe(draft, runCloudSpeechProbe, mygo.RunOnMain)
 }
 
+func (d *openAISpeechSettingsDraft) consumeProbe(token catalogRequestToken) bool {
+	if d.probe == nil || d.probe.token != token || token != d.catalogToken() {
+		return false
+	}
+	d.probe = nil
+	return true
+}
+
 func (d *openAISpeechSettingsDraft) resetProbe() {
+	d.requestSeq++
 	if d.probe != nil {
 		d.probe.cancel()
 		d.probe = nil

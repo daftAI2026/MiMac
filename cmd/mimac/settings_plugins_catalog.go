@@ -1,5 +1,5 @@
 // [INPUT] Plugin catalog state, cloud credential readiness and discovered offline models.
-// [OUTPUT] Atomic plugin cards plus concrete configured-provider and ready-model selection choices.
+// [OUTPUT] Coalesced provider inventory and concrete ready-model selection choices.
 // [POS] Plugin catalog and mapping target discovery. Update CLAUDE.md with this contract.
 package main
 
@@ -192,8 +192,72 @@ func (s *shell) loadCloudProviderStatuses() {
 	s.refreshCloudProviderStatuses("")
 }
 
+func (s *shell) invalidateCloudInventory() {
+	s.cloudProviderStatusSequence++
+	s.cloudProviderStatusesLoaded = false
+	s.cloudProviderStatusesBusy = false
+	s.cloudProviderRefreshPending = false
+}
+
+// A redraw can reuse a running scan. An explicit credential refresh makes
+// its baseline stale, so coalesce all such changes into one full rescan.
+func (s *shell) beginCloudInventory(only string) (string, bool) {
+	if s.closing {
+		return "", false
+	}
+	if s.cloudProviderStatusesBusy {
+		if only != "" {
+			s.cloudProviderRefreshPending = true
+		}
+		return "", false
+	}
+	if !s.cloudProviderStatusesLoaded {
+		only = ""
+	} else if only == "" {
+		return "", false
+	}
+	s.cloudProviderStatusesBusy = true
+	s.cloudProviderStatusSequence++
+	return only, true
+}
+
+func (s *shell) finishCloudInventory(sequence uint64) (publish, reload bool) {
+	if s.closing || !s.cloudProviderStatusesBusy || sequence != s.cloudProviderStatusSequence {
+		return false, false
+	}
+	if s.cloudProviderRefreshPending {
+		s.invalidateCloudInventory()
+		return false, true
+	}
+	s.cloudProviderStatusesBusy = false
+	s.cloudProviderStatusesLoaded = true
+	return true, false
+}
+
 func (s *shell) refreshCloudProviderStatuses(only string) {
-	if s.cloudProviderStatusesBusy || only == "" && s.cloudProviderStatusesLoaded {
+	if s.closing {
+		return
+	}
+	if only != "" {
+		if d := s.openAISpeechDraft; d != nil && d.editing.provider.key == only {
+			d.credentialGen++
+			d.resetProbe()
+		}
+	}
+	requested := only
+	only, start := s.beginCloudInventory(only)
+	var previous cloudProviderInventory
+	if start && only != "" {
+		previous = cloudProviderInventory{
+			configured: slices.Clone(s.cloudSpeechConfiguredChoices), recorded: slices.Clone(s.recordedCloudChoices),
+			unavailable: s.recordedCloudUnavailable, labels: maps.Clone(s.cloudProviderLabels),
+		}
+	}
+	if requested != "" {
+		s.recordedCloudChoices = replaceRecordedChoice(s.recordedCloudChoices, requested, nil)
+		s.publishRecordedProviders()
+	}
+	if !start {
 		return
 	}
 	path, err := hostDataPath(cloudSpeechSettingsFilename)
@@ -204,21 +268,11 @@ func (s *shell) refreshCloudProviderStatuses(only string) {
 		s.cloudSpeechConfiguredChoices = nil
 		s.recordedCloudChoices = nil
 		s.recordedCloudUnavailable = true
+		s.cloudProviderStatusesBusy = false
 		s.cloudProviderStatusesLoaded = true
 		return
 	}
-	s.cloudProviderStatusesBusy = true
-	s.cloudProviderStatusSequence++
 	sequence := s.cloudProviderStatusSequence
-	var previous cloudProviderInventory
-	if only != "" {
-		previous = cloudProviderInventory{
-			configured: slices.Clone(s.cloudSpeechConfiguredChoices), recorded: slices.Clone(s.recordedCloudChoices),
-			unavailable: s.recordedCloudUnavailable, labels: maps.Clone(s.cloudProviderLabels),
-		}
-		s.recordedCloudChoices = replaceRecordedChoice(s.recordedCloudChoices, only, nil)
-		s.publishRecordedProviders()
-	}
 	go func() {
 		statuses := make(map[string]bool, len(speechProviders))
 		inventory := configuredCloudSpeechProviders(path, only)
@@ -230,7 +284,11 @@ func (s *shell) refreshCloudProviderStatuses(only string) {
 			statuses[provider.vendor().key] = true
 		}
 		mygo.RunOnMain(func() {
-			if s.closing || sequence != s.cloudProviderStatusSequence {
+			publish, reload := s.finishCloudInventory(sequence)
+			if reload {
+				s.loadCloudProviderStatuses()
+			}
+			if !publish {
 				return
 			}
 			s.cloudProviderStatuses = statuses
@@ -244,8 +302,6 @@ func (s *shell) refreshCloudProviderStatuses(only string) {
 			s.cloudSpeechConfiguredChoices = configuredChoices
 			s.recordedCloudChoices = inventory.recorded
 			s.recordedCloudUnavailable = inventory.unavailable
-			s.cloudProviderStatusesBusy = false
-			s.cloudProviderStatusesLoaded = true
 			s.publishRecordedProviders()
 			s.invalidateDeviceView()
 		})
@@ -324,10 +380,49 @@ func (s *shell) selectCloudSpeechProvider(provider speechProvider) error {
 	if err := s.selectVoiceTool(tool); err != nil {
 		return err
 	}
-	s.cloudProviderStatusesLoaded = false
+	s.invalidateCloudInventory()
 	s.refreshVoiceTool(tool)
 	s.toolError = ""
 	return nil
+}
+
+// Called once off the UI thread. The result only invalidates presentation.
+func (s *shell) readCatalogMemory(read func() (uint64, error), post func(func())) {
+	bytes, err := read()
+	if err != nil || bytes == 0 {
+		return
+	}
+	post(func() {
+		if !s.closing {
+			s.modelMemoryBytes = bytes
+			s.invalidateSettingsModal()
+			s.invalidateOnboardingWindow()
+		}
+	})
+}
+
+func catalogMemoryHint(model voicetools.ModelChoice, bytes uint64) string {
+	if bytes == 0 || model.Imported {
+		return ""
+	}
+	const threshold = 16 << 30
+	switch model.ID {
+	case setupLargeModel:
+		if bytes < threshold {
+			return "建议使用 16 GB 及以上内存"
+		}
+		return "内存占用较高"
+	case setupSmallModel:
+		if bytes < threshold {
+			return "推荐轻量版"
+		}
+		return "内存占用较低"
+	case "sherpa-paraformer-zh":
+		if bytes < threshold {
+			return "轻量备选"
+		}
+	}
+	return ""
 }
 
 // Immutable names and IDs for the first frame, before discovery completes.

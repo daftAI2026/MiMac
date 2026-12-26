@@ -1,4 +1,4 @@
-// [INPUT] Installed input methods, model catalog, pending jobs and configured providers.
+// [INPUT] Installed input methods, model catalog, memory hints, pending jobs and configured providers.
 // [OUTPUT] Fixed-stage tool cards with shared pill actions and keyboard-accessible detail.
 // [POS] First-use presentation. Selection belongs to the existing plugin catalog.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -278,6 +278,9 @@ func (s *shell) onboardingModelCard(c *ui.Context, a appearance, m voicetools.Mo
 	job := s.modelTransfers[m.ID]
 	selected := s.onboardingToolSelected(t) && t.snapshot.ModelID == m.ID && m.Ready
 	hint := onboardingModelHint(m, expanded)
+	if memory := catalogMemoryHint(m, s.modelMemoryBytes); memory != "" && job == nil {
+		hint += "  " + memory
+	}
 	if job != nil && !job.failed && !expanded {
 		hint = job.status()
 	}
