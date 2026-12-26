@@ -20,6 +20,7 @@ type audioEffectSink interface {
 }
 
 type effectDispatchState struct {
+	pending            *deferredVoicePress
 	errs               error
 	submitted          uint64
 	keyFailureHandled  bool
@@ -34,6 +35,7 @@ func (d *deviceCoordinator) dispatchEffects(
 	effects []bridge.Effect,
 	originEvent bridge.Event,
 	traceAudio func(generation, press, session uint64, event string, err error),
+	pending *deferredVoicePress,
 ) error {
 	traceShortcut := traceAudioSessionAt
 	if traceAudio != nil {
@@ -41,7 +43,7 @@ func (d *deviceCoordinator) dispatchEffects(
 			traceAudio(generation, press, session, event, err)
 		}
 	}
-	state := &effectDispatchState{originEvent: originEvent, traceShortcut: traceShortcut}
+	state := &effectDispatchState{pending: pending, originEvent: originEvent, traceShortcut: traceShortcut}
 	filtered, err := filterKnownEffects(effects)
 	if err != nil {
 		d.unexpected++
@@ -149,7 +151,7 @@ func (d *deviceCoordinator) dispatchSequence(effects []bridge.Effect, state *eff
 
 		effect := effects[i]
 		i++
-		if err := d.submitAudioEffect(effect); err != nil {
+		if err := d.submitAudioEffect(effect, state.pending); err != nil {
 			state.errs = errors.Join(state.errs, fmt.Errorf("submit %T: %w", effect, err))
 			if cleanup {
 				// A cleanup failure is reported once, closes the route after the
@@ -201,13 +203,18 @@ func isAudioEffect(effect bridge.Effect) bool {
 	}
 }
 
-func (d *deviceCoordinator) submitAudioEffect(effect bridge.Effect) error {
+func (d *deviceCoordinator) submitAudioEffect(effect bridge.Effect, pending *deferredVoicePress) error {
 	if !isAudioEffect(effect) {
 		return fmt.Errorf("effect %T is not routed to audio", effect)
 	}
 	if d.audio == nil {
 		d.unexpected++
 		return errAudioEffectSinkUnavailable
+	}
+	if e, ok := effect.(bridge.PrepareSourceEffect); ok && pending != nil {
+		if h, ok := d.audio.(*audioSessionHost); ok {
+			return h.prepareSource(e, pending)
+		}
 	}
 	return d.audio.Submit(effect)
 }

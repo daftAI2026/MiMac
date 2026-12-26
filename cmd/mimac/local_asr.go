@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"reflect"
 
 	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/voicetools"
@@ -84,35 +86,48 @@ func localRecognition(config audioRouteConfig, capture func() (transcriptTarget,
 	if err != nil {
 		return nil, nil, err
 	}
-	route, err := newDirectRecognitionRoute(localASRToolID,
-		func(ctx context.Context) (localRecognizer, error) {
-			if cancelWarmup != nil {
-				cancelWarmup()
-			}
-			lease, err := hostOffline.acquire(ctx, offlineLive)
-			if err != nil {
-				return nil, err
-			}
-			if lease.runtime != runtime {
-				lease.release()
-				return nil, errOfflineRetire
-			}
-			var sink *localasr.Recognizer
-			if config.local != nil {
-				sink, err = runtime.OpenVerified(lease.ctx, config.local)
+	open := func(ctx context.Context, v *compiledVocabulary) (localRecognizer, error) {
+		if cancelWarmup != nil {
+			cancelWarmup()
+		}
+		lease, err := hostOffline.acquire(ctx, offlineLive)
+		if err != nil {
+			return nil, err
+		}
+		if lease.runtime != runtime {
+			lease.release()
+			return nil, errOfflineRetire
+		}
+		var sink *localasr.Recognizer
+		if v != nil && v.prompt != "" && managedQwen(config.local) {
+			// OpenWithOptions reads a path. Revalidate the admitted catalog entry
+			// and its assets before allowing a per-request prompt.
+			plugin := config.local
+			current, checkErr := localasr.InspectModel(lease.ctx, filepath.Dir(filepath.Dir(plugin.Path)), plugin.ID)
+			if checkErr != nil {
+				err = checkErr
+			} else if !reflect.DeepEqual(plugin, current) {
+				err = localasr.ErrManifest
 			} else {
-				sink, err = runtime.Open(lease.ctx, config.AppPath)
+				sink, err = runtime.OpenWithOptions(lease.ctx, plugin.Path, localasr.RequestOptions{Prompt: v.prompt})
 			}
-			if err != nil {
-				err = lease.failure(err)
-				lease.release()
-				return nil, err
-			}
-			return &leasedRecognizer{sink, lease}, nil
-		}, capture)
+		} else if config.local != nil {
+			sink, err = runtime.OpenVerified(lease.ctx, config.local)
+		} else {
+			sink, err = runtime.Open(lease.ctx, config.AppPath)
+		}
+		if err != nil {
+			err = lease.failure(err)
+			lease.release()
+			return nil, err
+		}
+		return &leasedRecognizer{sink, lease}, nil
+	}
+	route, err := newDirectRecognitionRoute(localASRToolID, func(ctx context.Context) (localRecognizer, error) { return open(ctx, nil) }, capture)
 	if err != nil {
 		return nil, nil, err
 	}
+	route.openWithVocabulary = open
 	route.readyOnPCM = true
 	route.drainTimeout = localasr.DrainTimeout
 	return route, runtime, nil
@@ -129,4 +144,12 @@ func localASRToolStatus(tool *voiceTool) string {
 	default:
 		return tool.snapshot.Source
 	}
+}
+
+func managedQwen(plugin *localasr.Plugin) bool {
+	if plugin == nil || !plugin.IsManaged() {
+		return false
+	}
+	model, ok := localasr.RecommendedModel(plugin.ID)
+	return ok && model.Family == localasr.FamilyQwen
 }

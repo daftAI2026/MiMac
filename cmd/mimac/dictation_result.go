@@ -487,6 +487,13 @@ func (s *shell) finishAudioPress(host *audioSessionHost, current bridge.Snapshot
 		if plan, ok := host.planFor(token); ok {
 			if plan.press == current.Session.Press && plan.binding.Policy() == bridge.PolicyAudio {
 				deliver = plan.deliver
+				if plan.pipeline != nil && deliver != nil {
+					cleaned, status, changed := s.cleanupDirectFinal(host, plan, token, press, c)
+					if status != "" {
+						c = cleaned
+						defer traceCleanup(token, plan, status, changed)
+					}
+				}
 			}
 		} else if host.runtime == nil {
 			deliver = host.deliver

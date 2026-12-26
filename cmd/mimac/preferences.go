@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/platform/dotscope"
@@ -27,6 +28,9 @@ const (
 )
 
 type hostPreferences struct {
+	CleanupEnabled         bool `json:"cleanup_enabled,omitempty"`
+	CleanupSpacing         bool `json:"cleanup_spacing,omitempty"`
+	CleanupFilenames       bool `json:"cleanup_filenames,omitempty"`
 	Version                int  `json:"version"`
 	ShowInDock             bool `json:"show_in_dock"`
 	RemoteManuallyDisabled bool `json:"remote_manually_disabled,omitempty"`
@@ -75,6 +79,9 @@ type preferencesState struct {
 }
 
 type preferencesDocument struct {
+	CleanupEnabled           bool                   `json:"cleanup_enabled"`
+	CleanupSpacing           bool                   `json:"cleanup_spacing"`
+	CleanupFilenames         bool                   `json:"cleanup_filenames"`
 	Version                  int                    `json:"version"`
 	ShowInDock               *bool                  `json:"show_in_dock"`
 	RemoteManuallyDisabled   bool                   `json:"remote_manually_disabled"`
@@ -203,7 +210,8 @@ func readHostPreferences(path string) (hostPreferences, error) {
 		Version: preferencesVersion, ShowInDock: *doc.ShowInDock,
 		RemoteManuallyDisabled:   doc.RemoteManuallyDisabled,
 		DisableDictationFallback: doc.DisableDictationFallback,
-		VoicePresentation:        voicePresentation, DirectVoicePresentation: doc.DirectVoicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback, ExperimentalIMECapture: doc.ExperimentalIMECapture,
+		CleanupEnabled:           doc.CleanupEnabled, CleanupSpacing: doc.CleanupSpacing, CleanupFilenames: doc.CleanupFilenames,
+		VoicePresentation: voicePresentation, DirectVoicePresentation: doc.DirectVoicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback, ExperimentalIMECapture: doc.ExperimentalIMECapture,
 		KeepDictationText: doc.KeepDictationText, KeepDictationAudio: doc.KeepDictationAudio,
 		CopyDictationToClipboard: doc.CopyDictationToClipboard,
 		DotAtBottom:              doc.DotAtBottom,
@@ -416,6 +424,9 @@ func (s *shell) loadPreferences() {
 	if p.loadFailed {
 		p.value.KeepDictationText = false
 		p.value.KeepDictationAudio = false
+	}
+	if !p.loadFailed {
+		s.mountVocabulary(filepath.Dir(p.path))
 	}
 	s.setDockActivationPolicy(p.value.ShowInDock)
 }

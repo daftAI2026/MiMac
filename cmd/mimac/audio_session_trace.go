@@ -409,7 +409,7 @@ func (r *recognitionFinalReceipt) fields() string {
 		return ""
 	}
 	if r.worker.Generation != 0 {
-		return workerTraceFields(r.worker)
+		return workerTraceFields(r.worker) + fmt.Sprintf(" localasr_audio_stats_samples=%d digital_zero_skips=%d nonzero_pcm=%d", r.worker.Audio.ReceivedSamples, r.worker.Audio.DigitalZeroSkips, boolNumber(r.worker.Audio.HasNonZeroPCM))
 	}
 	m := r.metrics
 	return fmt.Sprintf(" seed_frames=%d seed_samples=%d seed_tail_samples=%d seed_reported_audio_ms=%d seed_gap_min_ms=%.3f seed_gap_max_ms=%.3f seed_tail_to_final_ms=%.3f"+

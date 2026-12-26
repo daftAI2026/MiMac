@@ -30,14 +30,15 @@ type localPartialRecognizer interface {
 }
 
 type directRecognitionRoute struct {
-	readyOnPCM       bool
-	drainTimeout     time.Duration
-	open             func(context.Context) (localRecognizer, error)
-	openTimeout      time.Duration
-	targets          *transcriptTargetHandoff
-	onPartial        func(bridge.SessionToken, string, string) bool
-	partialsEnabled  func() bool
-	openWithPartials func(context.Context, bool) (localRecognizer, error)
+	openWithVocabulary func(context.Context, *compiledVocabulary) (localRecognizer, error)
+	readyOnPCM         bool
+	drainTimeout       time.Duration
+	open               func(context.Context) (localRecognizer, error)
+	openTimeout        time.Duration
+	targets            *transcriptTargetHandoff
+	onPartial          func(bridge.SessionToken, string, string) bool
+	partialsEnabled    func() bool
+	openWithPartials   func(context.Context, bool) (localRecognizer, error)
 }
 
 type directRecognitionPartials struct {
@@ -94,6 +95,7 @@ func (r *directRecognitionRoute) deliverFinalTranscript(token bridge.SessionToke
 }
 
 type directRecognitionSink struct {
+	pipeline         *pressPipeline
 	mu               sync.Mutex
 	route            *directRecognitionRoute
 	token            bridge.SessionToken
@@ -117,7 +119,9 @@ func (s *directRecognitionSink) StartSession(ctx context.Context) error {
 	partialEnabled := s.route.partialsEnabled != nil && s.route.partialsEnabled()
 	var recognizer localRecognizer
 	var err error
-	if s.route.openWithPartials != nil {
+	if s.pipeline != nil && s.pipeline.vocab != nil && s.route.openWithVocabulary != nil {
+		recognizer, err = s.route.openWithVocabulary(ctx, s.pipeline.vocab)
+	} else if s.route.openWithPartials != nil {
 		recognizer, err = s.route.openWithPartials(ctx, partialEnabled)
 	} else {
 		recognizer, err = s.open(ctx)
@@ -156,7 +160,10 @@ func (s *directRecognitionSink) Transcript() (string, bool, error) {
 		}
 		s.mu.Lock()
 		if !s.closed {
-			bindFinalTranscriptTarget(s.target, text)
+			safe := bindFinalTranscriptTarget(s.target, text)
+			if p := s.pipeline; p != nil && p.cleanup.Policy.Enabled {
+				p.safe.Store(safe)
+			}
 		}
 		s.mu.Unlock()
 	}

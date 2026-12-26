@@ -64,6 +64,15 @@ func TestNativeDirectHostMatrix(t *testing.T) {
 	if os.Getenv("MIMAC_TEXT_MATRIX_WEB_ONLY") != "1" {
 		t.Skip("requires the disposable native fixture")
 	}
+	if os.Getenv("MIMAC_TEXT_MATRIX_P0_ONLY") == "1" {
+		runMatrixRoute(t, openAISpeechToolID, []matrixCase{
+			{"pipeline_exact", "input", "input", "", false, nil},
+			{"pipeline_ambiguous", "textarea", "textarea", "", false, nil},
+			{"pipeline_password", "input", "password", "", false, textoutput.ErrSecureInput},
+			{"preempt", "input", "textarea", "same_range", true, nil},
+		})
+		return
+	}
 	local := browserDirectMatrixCases()
 	if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") == "cocoa" {
 		local = cocoaDirectMatrixCases()
@@ -177,6 +186,15 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 	}
 	if !s.directTextVoiceSelected() {
 		t.Fatalf("fixture unavailable: %v", tool.snapshot.State)
+	}
+	var pipeline *vocabularyHost
+	if os.Getenv("MIMAC_TEXT_MATRIX_P0_ONLY") == "1" {
+		pipeline = p0Vocabulary(t, true)
+		mygo.RunOnMain(func() {
+			s.vocabulary = pipeline
+			s.preferencesState.value.CleanupEnabled = true
+			s.preferencesState.value.CleanupSpacing = true
+		})
 	}
 	sources := make(chan *appleRouteTestPCMSource, 1)
 	tool.audioRouteFactory = func(ctx context.Context, cfg audioRouteConfig) (liveAudioRoute, error) {
@@ -292,6 +310,18 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			text := fmt.Sprintf("同句验证 %d MiMac 中文🙂", n+1)
 			if tc.name == "preempt" {
 				text = "上一句排队 MiMac 中文🙂"
+			}
+			raw := text
+			if pipeline != nil {
+				raw = "用node js写，支持API和3个，v1.02 0017"
+				text = raw
+				switch tc.name {
+				case "pipeline_exact":
+					text = "用Node.js写，支持 API 和 3 个，v1.02 0017"
+				case "pipeline_ambiguous":
+					raw = "Cloud Code 与 Google Cloud Code"
+					text = raw
+				}
 			}
 			var board *textoutput.MatrixClipboard
 			selectionGap := tc.adoptedGap() || tc.name == "missing_before_post" || tc.name == "drift_after_gap"
@@ -449,7 +479,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			hold.Store(tc.action != "")
 			start := time.Now()
 			select {
-			case finals <- text:
+			case finals <- raw:
 			case <-time.After(time.Second):
 				t.Fatal("request abandoned before final")
 			}

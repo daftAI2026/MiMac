@@ -46,6 +46,7 @@ type audioSourceFactory func(context.Context, bridge.SessionToken) (audiosession
 // The worker can start capture immediately. Only observer attachment waits
 // for the admitted press's editor and history policy.
 type sessionPlan struct {
+	pipeline       *pressPipeline
 	action         bridge.ActionPlan
 	system         *systemMicRoute
 	owner          bridge.Device
@@ -64,6 +65,7 @@ type sessionPlan struct {
 }
 
 type audioSessionHost struct {
+	freezePipeline      func() *pressPipeline
 	tracePath           string
 	identity            recognitionIdentity
 	system              *systemMicRoute
@@ -94,7 +96,7 @@ type audioSessionHost struct {
 func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 	switch e := effect.(type) {
 	case bridge.PrepareSourceEffect:
-		return h.prepareSource(e)
+		return h.prepareSource(e, nil)
 	case bridge.StopSourceEffect:
 		h.releaseMic(e.Token)
 		if val, ok := h.historyPresses.Load(e.Token); ok {
@@ -150,6 +152,10 @@ func (h *audioSessionHost) planFor(token bridge.SessionToken) (sessionPlan, bool
 }
 
 func (h *audioSessionHost) freezePlan(token bridge.SessionToken) error {
+	return h.freezePressPlan(token, nil)
+}
+
+func (h *audioSessionHost) freezePressPlan(token bridge.SessionToken, pending *deferredVoicePress) error {
 	if _, ok := h.planFor(token); ok {
 		return nil
 	}
@@ -177,13 +183,20 @@ func (h *audioSessionHost) freezePlan(token bridge.SessionToken) error {
 			log.Printf("audio route: generation=%d session=%d revision=%d disk=%q", plan.generation, token.ID(), plan.identity.revision, tool.snapshot.DiskIdentity)
 		}
 	}
+	if plan.binding.Policy() == bridge.PolicyAudio {
+		if pending != nil && pending.press == plan.press {
+			plan.pipeline = pending.pipeline // An empty snapshot is also frozen.
+		} else if h.freezePipeline != nil {
+			plan.pipeline = h.freezePipeline()
+		}
+	}
 	h.plans.Store(token, plan)
 	return nil
 }
 
-func (h *audioSessionHost) prepareSource(effect bridge.PrepareSourceEffect) error {
+func (h *audioSessionHost) prepareSource(effect bridge.PrepareSourceEffect, pending *deferredVoicePress) error {
 	token := effect.Token
-	if err := h.freezePlan(token); err != nil {
+	if err := h.freezePressPlan(token, pending); err != nil {
 		return err
 	}
 	plan, _ := h.planFor(token)
@@ -354,8 +367,9 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 		// Presentation observes this same source stream. It does not own a
 		// capture device, alter PCM, or introduce another session state machine.
 		host := &audioSessionHost{
-			tracePath: audioSessionTracePath(),
-			system:    s.liveAudio.system, selected: s.selectedVoiceTool, identity: s.liveAudio.identity, core: s.coordinator.core, owner: s.liveAudio.owner, prepare: prepare,
+			freezePipeline: s.freezePipeline,
+			tracePath:      audioSessionTracePath(),
+			system:         s.liveAudio.system, selected: s.selectedVoiceTool, identity: s.liveAudio.identity, core: s.coordinator.core, owner: s.liveAudio.owner, prepare: prepare,
 			captionSlot:    applecaptions.NewRecognizerSlot(),
 			toolID:         s.liveAudio.toolID,
 			closeResources: s.audioResourcesClose, deliver: s.audioResourcesDeliver,
@@ -376,6 +390,9 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 					press := record.(*historyPress)
 					if direct != nil {
 						direct.onTranscript = press.recordRecognitionTrace
+						if press.direct && press.relay == nil && direct.token == token {
+							direct.pipeline = plan.pipeline
+						}
 					}
 					resources.RetainRecording = press.audio || (press.relay != nil && resources.SampleRate == 16000)
 				}

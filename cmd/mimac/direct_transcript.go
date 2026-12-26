@@ -20,12 +20,13 @@ var errDirectFocusUnavailable = errors.New("direct final focus unavailable")
 // Direct recognizers return text to MiMac. Prepare accessibility while the user
 // speaks, then resolve the actual insertion point when the final result arrives.
 type directTranscript struct {
-	mu          sync.Mutex
-	preparation transcriptTarget
-	destination transcriptTarget
-	capture     func() (transcriptTarget, error)
-	captureErr  error
-	consumed    bool
+	mu               sync.Mutex
+	preparation      transcriptTarget
+	destination      transcriptTarget
+	capture          func() (transcriptTarget, error)
+	captureErr       error
+	checksProtection bool // Only a successful protected-input check can attest a safe bind.
+	consumed         bool
 }
 
 // transcriptTargetHandoff owns the one pending target captured for a physical
@@ -240,13 +241,15 @@ func (h *transcriptTargetHandoff) ClosePending() error {
 }
 
 func beginDirectTranscript() (transcriptTarget, error) {
-	return newDirectTranscriptTarget(textoutput.BeginDictation(), func() (transcriptTarget, error) {
+	// CaptureDirectFinalDeliveryTarget rejects secure input and requires
+	// unprotected focus evidence, including a verified root for constrained paste.
+	return &directTranscript{preparation: textoutput.BeginDictation(), checksProtection: true, capture: func() (transcriptTarget, error) {
 		t, err := textoutput.CaptureDirectFinalDeliveryTarget()
 		if err != nil {
 			return nil, err
 		}
 		return t, nil
-	})
+	}}, nil
 }
 
 func newDirectTranscriptTarget(preparation transcriptTarget, capture func() (transcriptTarget, error)) (transcriptTarget, error) {
@@ -259,15 +262,15 @@ func newDirectTranscriptTarget(preparation transcriptTarget, capture func() (tra
 // A fixed target supplied by a caller already owns its insertion point.
 // Direct recognizers bind when the route first receives the final text, before
 // the completion is queued for delivery on the Core owner.
-func bindFinalTranscriptTarget(target transcriptTarget, text string) {
+func bindFinalTranscriptTarget(target transcriptTarget, text string) bool {
 	d, ok := target.(*directTranscript)
 	if !ok || text == "" {
-		return
+		return false
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.consumed || d.capture == nil {
-		return
+		return false
 	}
 	// End key-down preparation before binding the final focus. A pending
 	// preparation must stop issuing renderer requests during delivery.
@@ -275,7 +278,7 @@ func bindFinalTranscriptTarget(target transcriptTarget, text string) {
 	d.capture = nil
 	if err := releaseTranscriptTarget(&d.preparation); err != nil {
 		d.captureErr = err
-		return
+		return false
 	}
 	d.destination, d.captureErr = capture()
 	if d.captureErr != nil {
@@ -288,6 +291,7 @@ func bindFinalTranscriptTarget(target transcriptTarget, text string) {
 	} else if d.destination == nil {
 		d.captureErr = textoutput.ErrNoInsertionTarget
 	}
+	return d.captureErr == nil && d.checksProtection
 }
 
 func (d *directTranscript) Insert(text string) error {

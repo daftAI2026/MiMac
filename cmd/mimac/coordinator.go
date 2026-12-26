@@ -53,6 +53,7 @@ type deviceCoordinator struct {
 // draining or for its replacement route to become ready. It remains a pending
 // gesture only while its original press token is still held by the device.
 type deferredVoicePress struct {
+	pipeline *pressPipeline
 	press    bridge.PressToken
 	plan     bridge.ActionPlan
 	identity deferredAudioRouteIdentity
@@ -101,13 +102,17 @@ func (d *deviceCoordinator) stepWithAudioTrace(
 	event bridge.Event,
 	trace func(generation, press, session uint64, event string, err error),
 ) error {
+	return d.stepWithPress(event, trace, nil)
+}
+
+func (d *deviceCoordinator) stepWithPress(event bridge.Event, trace func(uint64, uint64, uint64, string, error), pending *deferredVoicePress) error {
 	effects, err := d.core.Step(event)
 	if err != nil {
 		return err
 	}
 	d.steps++
 	d.peakHeld = max(d.peakHeld, len(d.core.Snapshot().PressedButtons))
-	err = d.dispatchEffects(effects, event, trace)
+	err = d.dispatchEffects(effects, event, trace, pending)
 	if d.afterStep != nil {
 		err = errors.Join(err, d.afterStep(event))
 	}
@@ -450,6 +455,9 @@ func (d *deviceCoordinator) deferVoicePress(press bridge.PressToken, plan bridge
 		d.voiceAdmitted()
 	}
 	d.deferredVoice = &deferredVoicePress{press: press, plan: plan, identity: identity}
+	if h, ok := d.audio.(*audioSessionHost); ok && h.freezePipeline != nil && binding.Policy() == bridge.PolicyAudio {
+		d.deferredVoice.pipeline = h.freezePipeline()
+	}
 	if ready {
 		_ = d.step(bridge.VoiceRouteReady(press))
 	}
@@ -555,7 +563,7 @@ func (d *deviceCoordinator) resumeDeferredVoice() bool {
 		}
 	}
 	d.deferredVoice = nil
-	stepErr := d.step(bridge.PromoteDeferredVoice(pending.press))
+	stepErr := d.stepWithPress(bridge.PromoteDeferredVoice(pending.press), traceAudioSession, pending)
 	started := d.core.Snapshot()
 	if started.HasSession && started.Session.Press == pending.press {
 		traceVoiceEdge(pending.press, started, "press_promoted", stepErr)

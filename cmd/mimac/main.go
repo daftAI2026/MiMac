@@ -69,6 +69,7 @@ type shell struct {
 
 	settingsState
 	preferencesState
+	vocabulary *vocabularyHost
 	voiceToolsState
 	openAISpeechDraft *openAISpeechSettingsDraft
 	onboarding        onboardingState

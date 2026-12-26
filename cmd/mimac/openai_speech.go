@@ -60,7 +60,7 @@ func discoverBatchSpeech(selection cloudSpeechSelection) voicetools.Snapshot {
 
 func cloudRecognition(config audioRouteConfig, capture func() (transcriptTarget, error)) (*directRecognitionRoute, error) {
 	selection := config.cloud
-	open := func(ctx context.Context) (localRecognizer, error) {
+	openWithVocabulary := func(ctx context.Context, v *compiledVocabulary) (localRecognizer, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -69,24 +69,40 @@ func cloudRecognition(config audioRouteConfig, capture func() (transcriptTarget,
 			if err != nil {
 				return nil, errVolcASRKeychain
 			}
-			return selection.open(ctx, store)
+			return openSeedSpeechRecognizer(ctx, store, selection.seed, v)
 		}
 		store, err := openAISpeechSecretStore()
 		if err != nil {
 			return nil, errOpenAISpeechKeychain
 		}
-		return selection.open(ctx, store)
+		return selection.openBatch(ctx, store, v)
 	}
-	if selection.provider == seedProvider {
-		return seedRecognition(open, capture, directRecognitionPartials{enabled: config.PartialsEnabled, onPartial: config.OnPartial})
-	}
-	if selection.provider == (speechProvider{}) {
+	open := func(ctx context.Context) (localRecognizer, error) { return openWithVocabulary(ctx, nil) }
+	var route *directRecognitionRoute
+	var err error
+	switch selection.provider {
+	case seedProvider:
+		route, err = seedRecognition(open, capture, directRecognitionPartials{enabled: config.PartialsEnabled, onPartial: config.OnPartial})
+	case speechProvider{}:
 		return nil, errAudioSessionResourcesNotReady
+	default:
+		route, err = batchRecognition(open, capture, selection.batch.Timeout)
 	}
-	return batchRecognition(open, capture, selection.batch.Timeout)
+	if err == nil {
+		route.openWithVocabulary = openWithVocabulary
+	}
+	return route, err
 }
 
 func openBatchSpeechRecognizer(ctx context.Context, store secretstore.Store, cfg openaispeech.Config, provider speechProvider) (*openaispeech.Sink, error) {
+	client, err := batchClient(ctx, store, cfg, provider)
+	if err != nil {
+		return nil, err
+	}
+	return client.NewSink(), nil
+}
+
+func batchClient(ctx context.Context, store secretstore.Store, cfg openaispeech.Config, provider speechProvider) (*openaispeech.Client, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -98,16 +114,29 @@ func openBatchSpeechRecognizer(ctx context.Context, store secretstore.Store, cfg
 		return nil, err
 	}
 	sessionConfig.OpenAILanguageHints = provider == openAIProvider
-	client, err := openaispeech.NewClient(sessionConfig)
+	return openaispeech.NewClient(sessionConfig)
+}
+
+func (s cloudSpeechSelection) openBatch(ctx context.Context, store secretstore.Store, v *compiledVocabulary) (localRecognizer, error) {
+	client, err := batchClient(ctx, store, s.batch, s.provider)
 	if err != nil {
 		return nil, err
+	}
+	if v != nil {
+		normalized, err := s.batch.Normalize()
+		if err != nil {
+			return nil, err
+		}
+		if key, options := batchDestination(s.provider, normalized); key != "" && v.allowed(key) != nil {
+			return &vocabularyBatch{vocab: v, key: key, options: options, limit: normalized.MaxAudioBytes / 2, client: client}, nil
+		}
 	}
 	return client.NewSink(), nil
 }
 
 func (s cloudSpeechSelection) open(ctx context.Context, store secretstore.Store) (localRecognizer, error) {
 	if s.provider == seedProvider {
-		return openSeedSpeechRecognizer(ctx, store, s.seed)
+		return openSeedSpeechRecognizer(ctx, store, s.seed, nil)
 	}
 	sink, err := openBatchSpeechRecognizer(ctx, store, s.batch, s.provider)
 	if err != nil {

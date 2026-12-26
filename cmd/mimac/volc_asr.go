@@ -11,6 +11,7 @@ import (
 
 	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/platform/secretstore"
+	"mimac.local/mimac/internal/vocabulary"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -53,7 +54,7 @@ func seedRecognition(open func(context.Context) (localRecognizer, error), captur
 	return route, nil
 }
 
-func openSeedSpeechRecognizer(ctx context.Context, store secretstore.Store, cfg volcasr.Config) (localRecognizer, error) {
+func openSeedSpeechRecognizer(ctx context.Context, store secretstore.Store, cfg volcasr.Config, v *compiledVocabulary) (localRecognizer, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -64,7 +65,18 @@ func openSeedSpeechRecognizer(ctx context.Context, store secretstore.Store, cfg 
 	if err != nil {
 		return nil, err
 	}
-	sink, err := volcasr.Open(ctx, cfg, creds)
+	var sink *volcasr.Sink
+	var words []string
+	if v != nil {
+		if c, e := cfg.Normalize(); e == nil && c.Endpoint == volcasr.DefaultEndpoint && (c.ResourceID == volcasr.DefaultResourceID || c.ResourceID == "volc.seedasr.sauc.concurrent") {
+			ctx, words = v.beginSend(ctx, vocabulary.DoubaoProvider)
+		}
+	}
+	if len(words) > 0 {
+		sink, err = volcasr.OpenWithHotwords(ctx, cfg, creds, words)
+	} else {
+		sink, err = volcasr.Open(ctx, cfg, creds)
+	}
 	if err != nil {
 		return nil, err
 	}
