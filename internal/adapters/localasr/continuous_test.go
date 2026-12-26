@@ -243,3 +243,39 @@ func TestContinuousCaptionIsConfirmedPrefixOnly(t *testing.T) {
 		t.Fatal("bad final")
 	}
 }
+
+// 8 kHz history doubles its PCM size on conversion. Recorded reads can
+// wait for consumption without tying up a live capture or doubling its cap.
+func TestManagedRecordingExpandedHistory(t *testing.T) {
+	for _, n := range []int{maxOutstandingBytes / 2, maxOutstandingBytes} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			var count int
+			sink := newContinuousSink(t.Context(), func(_ context.Context, p []byte) (string, error) {
+				if len(p) == 0 || len(p) > startPieceBytes {
+					return "", errors.New("unbounded model input")
+				}
+				if count == 0 && p[0] != 1 {
+					return "", errors.New("first byte lost")
+				}
+				count += len(p) / 2
+				if count == n && p[len(p)-1] != 255 {
+					return "", errors.New("final byte lost")
+				}
+				return "段", nil
+			})
+			defer sink.Close()
+			rec := &Recognizer{Sink: sink, session: t.Context()}
+			pcm := make([]int16, n)
+			pcm[0], pcm[n-1] = 1, -1
+			if err := rec.WriteRecording(pcm); err != nil {
+				t.Fatal(err)
+			}
+			if err := rec.Drain(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if count != n {
+				t.Fatalf("expected %d samples got %d", n, count)
+			}
+		})
+	}
+}

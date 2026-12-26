@@ -305,7 +305,7 @@ func (a *offlineExecution) recorded(ctx context.Context, resources string, plugi
 		return dictationFinal{}, l.failure(err)
 	}
 	defer sink.Close()
-	if err = sink.TryWrite(pcm); err != nil {
+	if err = sink.WriteRecording(pcm); err != nil {
 		return dictationFinal{}, err
 	}
 	drain, cancel := context.WithTimeout(l.ctx, localasr.DrainTimeout)

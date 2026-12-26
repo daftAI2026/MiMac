@@ -255,3 +255,30 @@ func appendPiece(b *strings.Builder, text string) {
 	}
 	b.WriteString(text)
 }
+
+// WriteRecording supplies a whole offline recording before Drain. Only this
+// producer can wait for a busy decoder. In particular, an 8 kHz history
+// attachment may double in size when resampled to the worker's sample rate.
+// A write boundary does not force a cut or finish a recognition request.
+func (s *Recognizer) WriteRecording(pcm []int16) error {
+	c, managed := s.Sink.(*continuousSink)
+	if !managed {
+		return s.TryWrite(pcm)
+	}
+	for len(pcm) > 0 {
+		n := min(len(pcm), startPieceBytes/2)
+		if err := c.TryWrite(pcm[:n]); err != nil {
+			return err
+		}
+		pcm = pcm[n:]
+		if len(pcm) > 0 {
+			c.mu.Lock()
+			running := c.running
+			c.mu.Unlock()
+			if running != nil {
+				<-running
+			}
+		}
+	}
+	return nil
+}
