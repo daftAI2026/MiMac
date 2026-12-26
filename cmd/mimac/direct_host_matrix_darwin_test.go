@@ -3,7 +3,7 @@
 // Opt in via script/verify_browser_text_output.py --direct-workflow.
 // Editors are disposable browser or Cocoa fixtures checked by PID.
 // [INPUT] 合成按键、音频和真实编辑器
-// [OUTPUT] 宿主定稿、选区复读、发键计数、独立留存选择、首存与历史回执
+// [OUTPUT] 宿主定稿、控件销毁、选区复读、发键计数、独立留存选择、首存与历史回执
 // [POS] 按键、音频会话、投递与历史的全链路回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -600,6 +600,8 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				} else if tc.action != "" {
 					changed := requireFocus(t, tc.action, tc.end)
 					if changed.Web["keyCount"] != "0" || changed.Web["pasteCount"] != "0" ||
+						tc.action == "replace_input" && (ready.Web["replacedInput"] != "false" || changed.Web["replacedInput"] != "true" ||
+							ready.Web["inputRange"] != "2-5" || changed.Web[tc.end+"Range"] != "2-5" || changed.Web["inputs"] != "0") ||
 						tc.action == "rewrap" && (ready.Web["rewrapped"] != "false" || changed.Web["rewrapped"] != "true") ||
 						tc.action == "move_caret" && (ready.Web["inputRange"] != "2-5" || changed.Web["inputRange"] != "0-0") {
 						t.Fatal("invalid pre-send DOM transition")

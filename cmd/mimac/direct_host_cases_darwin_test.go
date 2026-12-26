@@ -1,7 +1,7 @@
 //go:build darwin && mimac_direct_matrix
 
 // [INPUT] 隔离编辑器和按键用例
-// [OUTPUT] 核对选区复读、实际字段和剪贴板
+// [OUTPUT] 核对控件销毁、选区复读、实际字段和剪贴板
 // [POS] 原生编辑器用例和预期结果回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -39,6 +39,9 @@ func browserDirectMatrixCases() []matrixCase {
 		{"secure_keep", "password", "password", "", true, textoutput.ErrSecureInput},
 		{"focus_drift", "input", "textarea", "same_range", false, textoutput.ErrFocusedElementChanged},
 		{"second_field_same_range", "input", "field2", "same_range", false, textoutput.ErrFocusedElementChanged},
+		// Only the fixture knows which logical field received the replacement.
+		{"destroy_to_sibling", "input", "field2", "replace_input", false, textoutput.ErrFocusedElementChanged},
+		{"destroy_and_rebuild", "input", "input", "replace_input", false, textoutput.ErrFocusedElementChanged},
 		{"missing_before_post", "input", "input", "", false, nil},
 		{"adopt_gap_borrow", "input", "input", "", false, nil},
 		{"adopt_gap_post", "input", "input", "", false, nil},
@@ -189,6 +192,10 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 		if tc.reject != nil && (diagnostic.Step != "before_borrow" || diagnostic.RemainingMS != 0 || after.Web["pasteShortcuts"] != "0") {
 			t.Fatalf("unexpected deadline phase: %+v", diagnostic)
 		}
+	}
+	if tc.action == "replace_input" && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Step != "before_borrow" ||
+		diagnostic.SameLeaf != "no" || diagnostic.RangeSource != "leaf" || diagnostic.PreviousEditor != "invalidated") {
+		t.Fatalf("missing frozen editor invalidation evidence: %+v", diagnostic)
 	}
 	if tc.inputCounterChange() && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Role != "editor" || diagnostic.RangeSource != "leaf" || diagnostic.Sent == (tc.reject != nil)) {
 		t.Fatalf("input-counter case left the locked PID paste leaf path: %+v", diagnostic)

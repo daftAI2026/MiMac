@@ -87,6 +87,8 @@ function state(seq, error = "") {
     }), ["composite", document.getElementById("composite").textContent],
       ["opaque", document.getElementById("opaque").textContent],
       ["hasFocus", String(document.hasFocus())], ["focused", focusedField()], ["deep", deep.textContent], ["enterCount", String(enterCount)], ["pasteCount", String(pasteCount)],
+      ["replacedInput", String(replacedInput)],
+      ["field2Range", ["selectionStart", "selectionEnd"].map(key => document.getElementById("field2")[key]).join("-")],
       ["inputRange", ["selectionStart", "selectionEnd"].map(key => document.getElementById("input")[key]).join("-")],
       ["rewrapped", String(!!document.getElementById("opaque").closest("[data-wrapper]"))],
       ["pasteAtMs", String(pasteAtMs)], ["keyCount", String(keyCount)],
@@ -118,8 +120,10 @@ observeEditors("keydown", event => {
 });
 observeEditors("beforeinput", () => events.beforeInputs++);
 observeEditors("input", () => events.inputs++);
+let replacedInput = false;
 let redirectOnInput = false;
-document.getElementById("input").addEventListener("input", () => {
+document.addEventListener("input", event => {
+  if (event.target.id !== "input") return;
   if (redirectOnInput) { redirectOnInput = false; document.getElementById("other").focus(); }
 });
 let previous = 0;
@@ -136,6 +140,7 @@ async function poll() {
         const element = target === "deep" ? deep : document.getElementById(target);
         if (action === "reset") {
           resetRich();
+          replacedInput = false;
           redirectOnInput = false;
           enterCount = pasteCount = keyCount = pasteAtMs = 0;
           for (const key of Object.keys(events)) events[key] = 0;
@@ -162,12 +167,24 @@ async function poll() {
           wrapper.dataset.wrapper = "1";
           replacement.focus();
         }
+        else if (action === "replace_input") {
+          const old = document.getElementById("input");
+          if (document.activeElement !== old || old.selectionStart !== 2 || old.selectionEnd !== 5 ||
+              (target !== "input" && target !== "field2")) throw new Error("invalid replacement baseline");
+          const replacement = old.cloneNode(true);
+          replacement.value = old.value;
+          old.replaceWith(replacement);
+          replacedInput = !old.isConnected && replacement.isConnected;
+          const next = document.getElementById(target);
+          next.focus();
+          select(next, 2, 5);
+        }
         else if (action === "same_range") { element.focus(); select(element, 2, 5); }
         else if (action === "selection" || action === "move_caret") select(element, 0, 0);
         else if (action === "redirect") redirectOnInput = true;
         else if (action !== "snapshot") throw new Error("unknown command");
         // Settle DOM/AX focus only, never repeat an output request.
-        if (action !== "snapshot" && !(action === "focus" && target === "password") && action !== "same_range" && action !== "rewrap" && action !== "move_caret") await sleep(150);
+        if (action !== "snapshot" && !(action === "focus" && target === "password") && action !== "same_range" && action !== "rewrap" && action !== "replace_input" && action !== "move_caret") await sleep(150);
       } catch (failure) { error = String(failure); }
       await fetch("result", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify(state(previous, error))});

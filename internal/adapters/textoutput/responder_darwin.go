@@ -1,7 +1,7 @@
 //go:build darwin
 
 // [INPUT] Frozen editor, selection, hardware input and original deadline.
-// [OUTPUT] Revalidated paste target or classified rejection with editor evidence.
+// [OUTPUT] Revalidated paste target or conflict, including invalidated concrete editors.
 // [POS] Direct paste preflight.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -445,7 +445,7 @@ func checkPasteEditorSelection(api *nativeAPI, state, fresh *snapshot, selection
 	err := pasteSelection(api, *state, fresh, selectionElement)
 	// A later text or anchor failure must not start a second focus lookup.
 	copyPasteGapDiagnostics(state, *fresh)
-	if err != nil && fresh.directGapSkip == "identity" {
+	if err != nil && previousEditor != "" {
 		state.directPreviousEditor = previousEditor
 	}
 	return err
@@ -769,6 +769,17 @@ func pasteSelection(api *nativeAPI, state snapshot, fresh *snapshot, element uin
 			directCaptureCheckReject(api, "marker_changed")
 			return rejectDelivery(ErrSelectionChanged, "", fresh.directFinalRole, "marker_changed")
 		}
+	}
+	// The caller has already rejected live or unknown previous editors.
+	// Even after a positive invalidation and equal range/marker, two
+	// concrete fields can share an editable ancestor. Neither a range
+	// nor that ancestor identifies the replacement as the original field.
+	if state.directFinal && state.directFinalRoute == "pid_paste" && state.selection != 0 &&
+		state.directFinalRole == "editor" && fresh.directFinalRole == "editor" &&
+		directRangeSource(state) == "leaf" && directRangeSource(*fresh) == "leaf" &&
+		api.cfEqual(state.element, fresh.element) == 0 {
+		fresh.directSameLeaf, fresh.directSameRoot = pasteIdentityDiagnostic(api, &state, fresh)
+		return ErrFocusedElementChanged
 	}
 	return nil
 }
