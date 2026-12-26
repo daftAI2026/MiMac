@@ -87,7 +87,10 @@ type dictationHistoryState struct {
 }
 
 const maxQueuedHistoryAudioBytes = 64 << 20
-const historyAudioFull = "录音队列已满，本次仅保留听写记录"
+const (
+	historyAudioFull     = "录音队列已满，本次录音未保存"
+	historyAudioOverflow = "录音超出保存上限，本次录音未保存"
+)
 
 type historyJob struct {
 	run        func(*dictationhistory.Store, error)
@@ -408,6 +411,10 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 			} else {
 				s.setHistoryError(historyAudioFull)
 			}
+		} else if recordingOverflowed(c.Recording, press.token) || recordingOverflowed(c.ReceiverPCM, press.token) {
+			// Both sources have been checked. No attachment can be recovered
+			// for this press. The text and delivery receipt remain independent.
+			s.setHistoryError(historyAudioOverflow)
 		}
 	}
 	// Preserve every sample. Use the existing fragment warning and
@@ -539,6 +546,10 @@ func sparseAudioSource(r audiosession.PCMReceipt) bool {
 	span := min(r.HeldFor, s.LastPacketAt.Sub(s.FirstPacketAt))
 	duration := float64(s.DecodedSamples) / float64(r.SampleRate)
 	return span.Seconds()-duration >= 1 && duration <= 0.9*span.Seconds()
+}
+
+func recordingOverflowed(pcm *audiosession.ReceiverPCM, token bridge.SessionToken) bool {
+	return pcm != nil && pcm.Token == token && pcm.Status == audiosession.PCMHistoryOverflow
 }
 
 func hasHistoryRecordingPCM(pcm *audiosession.ReceiverPCM) bool {

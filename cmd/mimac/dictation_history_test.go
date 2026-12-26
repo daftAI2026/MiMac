@@ -900,3 +900,69 @@ func TestHistoryOutcomeRetiredBeforePatch(t *testing.T) {
 		t.Fatal("posted for expired generations")
 	}
 }
+
+func TestHistoryOverflowNoticeFollowsRetainedPress(t *testing.T) {
+	const notice = "录音超出保存上限，本次录音未保存"
+	for _, tc := range []struct {
+		name                        string
+		recording, receiver         audiosession.PCMHistoryStatus
+		audioOnly, foreign, revoked bool
+		warn, attachment            bool
+	}{
+		{name: "recording", recording: audiosession.PCMHistoryOverflow, warn: true},
+		{name: "receiver only", receiver: audiosession.PCMHistoryOverflow, warn: true},
+		{name: "audio only no empty record", recording: audiosession.PCMHistoryOverflow, audioOnly: true, warn: true},
+		{name: "foreign", recording: audiosession.PCMHistoryOverflow, foreign: true},
+		{name: "revoked", receiver: audiosession.PCMHistoryOverflow, revoked: true},
+		{name: "valid recovery", recording: audiosession.PCMHistoryOverflow, receiver: audiosession.PCMHistoryComplete, attachment: true},
+		{name: "valid recording", recording: audiosession.PCMHistoryComplete, receiver: audiosession.PCMHistoryOverflow, attachment: true},
+		{name: "missing data", recording: audiosession.PCMHistorySourceIncomplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &shell{audioPost: func(f func()) { f() }}
+			s.historyJobs = newHistoryJobQueue()
+			s.preferencesState.value = defaultHostPreferences()
+			s.preferencesState.value.KeepDictationAudio = true
+			s.preferencesState.value.KeepDictationText = !tc.audioOnly
+			p := s.beginHistoryPress(xiaomiRouteSessionToken(t, 1))
+			p.pendingFinal = dictationFinal{text: "正文", source: dictationhistory.TranscriptSourceEditorCommit}
+			if tc.revoked {
+				s.historyAudioEpoch++
+			}
+			pcm := func(status audiosession.PCMHistoryStatus) *audiosession.ReceiverPCM {
+				if status == "" {
+					return nil
+				}
+				rec := &audiosession.ReceiverPCM{Status: status, Token: p.token, SampleRate: 16000}
+				if tc.foreign {
+					rec.Token = xiaomiRouteSessionToken(t, 2)
+				}
+				if status == audiosession.PCMHistoryComplete {
+					rec.Samples = []int16{1, 2, 3}
+				}
+				return rec
+			}
+			s.storeHistoryCompletion(p, audiosession.Completion{SourcePCMRead: true, Recording: pcm(tc.recording), ReceiverPCM: pcm(tc.receiver)})
+			msg := s.historyPanelActions().Snapshot().Error
+			if (tc.warn && msg != notice) || (!tc.warn && msg != "") {
+				t.Fatalf("notice=%q want overflow=%v", msg, tc.warn)
+			}
+			if tc.audioOnly {
+				if p.saved || historyJobCountForTest(s.historyJobs) != 0 {
+					t.Fatal("queued empty audio-only row")
+				}
+				return
+			}
+			store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+			testutil.NoError(t, err)
+			if !p.saved || historyJobCountForTest(s.historyJobs) != 1 {
+				t.Fatal("expected one text row")
+			}
+			runHistoryJobForTest(t, s.historyJobs, store)
+			row, err := store.Get(p.id)
+			if err != nil || row.Transcript != "正文" || row.HasAudio() != tc.attachment {
+				t.Fatalf("row mismatch: audio=%v err=%v", row.HasAudio(), err)
+			}
+		})
+	}
+}
