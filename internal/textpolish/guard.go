@@ -24,7 +24,11 @@ func reject(reason string) GuardResult {
 }
 
 func validText(s string) bool {
-	if len(s) > maxTextRunes*utf8.UTFMax || !utf8.ValidString(s) || utf8.RuneCountInString(s) > maxTextRunes || strings.TrimSpace(s) == "" {
+	return validWithin(s, maxTextRunes)
+}
+
+func validWithin(s string, limit int) bool {
+	if len(s) > limit*utf8.UTFMax || !utf8.ValidString(s) || utf8.RuneCountInString(s) > limit || strings.TrimSpace(s) == "" {
 		return false
 	}
 	for _, r := range s {
@@ -56,7 +60,11 @@ var (
 // ValidateCandidate permits formatting edits only. Matching the ordered
 // non-format characters also preserves names, conditions and negation targets.
 func ValidateCandidate(rawText, candidate string) GuardResult {
-	if !validText(rawText) || !validText(candidate) || unsafeOutput.MatchString(candidate) {
+	return validateWithin(rawText, candidate, maxTextRunes)
+}
+
+func validateWithin(rawText, candidate string, limit int) GuardResult {
+	if !validWithin(rawText, limit) || !validWithin(candidate, limit) || unsafeOutput.MatchString(candidate) {
 		return reject("invalid_text")
 	}
 	if rawText == candidate {

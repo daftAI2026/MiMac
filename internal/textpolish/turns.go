@@ -41,8 +41,9 @@ type Turns struct {
 	client     *Client
 	generation uint64
 
-	serial sync.Mutex
-	mu     sync.Mutex
+	textLimit, requestLimit int
+	serial                  sync.Mutex
+	mu                      sync.Mutex
 
 	confirmed    string
 	history      []chatMessage
@@ -60,7 +61,7 @@ func NewTurns(client *Client, generation uint64) (*Turns, error) {
 	if client == nil || generation == 0 {
 		return nil, errTurnsConfig
 	}
-	return &Turns{client: client, generation: generation}, nil
+	return &Turns{client: client, generation: generation, textLimit: maxTextRunes, requestLimit: maxRequestBytes}, nil
 }
 
 // Append sends only the suffix after the prior confirmed ASR prefix. The
@@ -114,7 +115,7 @@ func (t *Turns) advance(ctx context.Context, generation uint64, cumulative strin
 		t.mu.Unlock()
 		return turnsFailure(StatusFailed, err)
 	}
-	if !validText(cumulative) || !strings.HasPrefix(cumulative, t.confirmed) {
+	if !validWithin(cumulative, t.textLimit) || !strings.HasPrefix(cumulative, t.confirmed) {
 		t.mu.Unlock()
 		return turnsFailure(StatusRejected, errTurnsPrefix)
 	}
@@ -140,7 +141,7 @@ func (t *Turns) advance(ctx context.Context, generation uint64, cumulative strin
 	history := slices.Clone(t.history)
 	t.mu.Unlock()
 
-	resp, err := t.client.polish(requestCtx, req, history)
+	resp, err := t.client.polish(requestCtx, req, history, t.requestLimit)
 	cancel()
 
 	t.mu.Lock()
@@ -205,7 +206,7 @@ func (t *Turns) finalLocked(raw string) (Response, error) {
 		return turnsFailure(StatusRejected, errTurnsProgress)
 	}
 	candidate := strings.Join(t.candidates, "")
-	if checked := ValidateCandidate(raw, candidate); !checked.Accepted {
+	if checked := validateWithin(raw, candidate, t.textLimit); !checked.Accepted {
 		return turnsFailure(StatusRejected, errors.New(checked.RejectionReason))
 	}
 	return Response{Candidate: candidate, Status: StatusAccepted, FinishReason: t.lastFinish, LatencyMS: t.latencyMS}, nil

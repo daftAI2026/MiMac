@@ -26,10 +26,10 @@ type chatMessage struct {
 }
 
 func requestBody(req Request, model string, stream bool) ([]byte, error) {
-	return conversationBody(req, model, stream, nil)
+	return conversationBody(req, model, stream, nil, maxRequestBytes)
 }
 
-func conversationBody(req Request, model string, stream bool, history []chatMessage) ([]byte, error) {
+func conversationBody(req Request, model string, stream bool, history []chatMessage, requestLimit int) ([]byte, error) {
 	if len(history)%2 != 0 {
 		return nil, errInput
 	}
@@ -55,7 +55,7 @@ func conversationBody(req Request, model string, stream bool, history []chatMess
 		"thinking": map[string]string{"type": "disabled"},
 		"messages": messages,
 	})
-	if err != nil || len(body) > maxRequestBytes {
+	if err != nil || len(body) > requestLimit {
 		return nil, errInput
 	}
 	return body, nil
