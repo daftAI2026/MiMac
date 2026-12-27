@@ -81,6 +81,7 @@ type DeliveryDiagnostic struct {
 	CaptureCheckSlowestMS                int64
 	ClipboardSnapshotMS                  int64
 	CaptureCheckStartRemainingMS         int64
+	FirstAXStep                          string
 }
 
 type deliveryFocusRefetchCount interface {
@@ -100,6 +101,10 @@ func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 	switch d.Step {
 	case "anchor", "focus", "capability", "selection", "capture_check", "before_borrow", "borrow", "before_post", "prepare", "write", "readback":
 		diagnostic.Step = d.Step
+	}
+	switch d.FirstAXStep {
+	case "anchor", "focus", "leaf_metadata", "editable_root", "capability", "text_capability", "selection":
+		diagnostic.FirstAXStep = d.FirstAXStep
 	}
 	switch d.RefetchSkip {
 	case "none", "no_anchor", "expired", "already_retried", "not_transient", "sent", "input_changed":

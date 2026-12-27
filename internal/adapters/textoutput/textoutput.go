@@ -117,7 +117,8 @@ type snapshot struct {
 	directFinalReads         int     // bounded AX focus re-reads before any output event
 	directFinalAXDepth       int
 	clipboardSnapshotMS      int64
-	directFinalAXCode        int32 // native AX code that triggered the one direct-final re-read
+	directFinalAXCode        int32  // native AX code that triggered the one direct-final re-read
+	directFinalFirstAXStep   string // fixed capture substage that produced the first native AX error
 	captureCheck             DeliveryDiagnostic
 	directGuard              *ClipboardGuard
 	directInput              [2]uint32

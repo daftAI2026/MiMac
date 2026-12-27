@@ -192,6 +192,10 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 	if request.directFinal {
 		var reads int
 		anchor, element, elementPID, reads, state.directFinalAXCode, state.directFinalStep, err = captureDirectFinalAnchorAndFocus(api, frontPID, request.axTimeout)
+		if state.directFinalAXCode != 0 {
+			state.directFinalFirstAXStep = state.directFinalStep
+		}
+		recordDirectFinalAXStep(&state, state.directFinalStep, err)
 		if err != nil {
 			return snapshot{}, err
 		}
@@ -222,7 +226,8 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 		requireEmptyField: request.captureEmptyField, verifyAX: request.finalDelivery,
 		focusOnly: request.focusOnly, ownedText: request.ownedText, directFinal: request.directFinal,
 		directFinalReads: state.directFinalReads, directFinalAXCode: state.directFinalAXCode,
-		directFinalDeadline: api.directDeadline, directInput: api.directInput,
+		directFinalFirstAXStep: state.directFinalFirstAXStep,
+		directFinalDeadline:    api.directDeadline, directInput: api.directInput,
 	}
 	if request.directFinal {
 		matrixCaptureFault(api)
@@ -315,6 +320,7 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 	}
 	selection, err := selectedRangeIfAvailable(api, selectionElement, true)
 	if err != nil && request.directFinal {
+		recordDirectFinalAXStep(&state, "selection", err)
 		if endPass1Meta != nil {
 			endPass1Meta()
 			endPass1Meta = nil
@@ -1383,7 +1389,7 @@ func annotateDirectFinalError(err error, state snapshot, stage, operation, trans
 	d := DeliveryDiagnostic{Stage: stage, Operation: operation, Role: role, FinalTransport: transport, Step: state.directFinalStep,
 		HasRejection: DictationDeliveryStatus(err) == DeliveryBlockedBeforeSend, Sent: state.directFinalSent, Readback: "none",
 		FocusRefetches: max(inner.FocusRefetches, state.directFinalReads), AXDepth: state.directFinalAXDepth, RefetchAdopted: state.directFinalReads > 0,
-		FirstAXCode: state.directFinalAXCode, LastAXCode: inner.AXCode, RefetchSkip: "none"}
+		FirstAXCode: state.directFinalAXCode, LastAXCode: inner.AXCode, RefetchSkip: "none", FirstAXStep: state.directFinalFirstAXStep}
 	d.ClipboardSnapshotMS = state.clipboardSnapshotMS
 	d.recordPasteDiagnostics(state)
 	d.CaptureCheckStep = state.captureCheck.CaptureCheckStep
