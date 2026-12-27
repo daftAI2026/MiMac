@@ -122,3 +122,23 @@ func TestPauseWarmLease(t *testing.T) {
 		t.Fatal("preview contaminated final", text, err)
 	}
 }
+
+func TestPauseExpiryUsesAcceptedClockBeforeFirstPiece(t *testing.T) {
+	for _, n := range []int{earlyPieceStartSamples - 1, earlyPieceStartSamples, earlyPieceStartSamples + 1} {
+		s := newContinuousSink(t.Context(), func(context.Context, []byte) (string, error) { return "完整定稿", nil })
+		rec := &Recognizer{Sink: s}
+		if err := s.enableEarlyPieces(func(string, int64, int64) { t.Error("unexpected early cut") }); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.TryWrite(slices.Repeat([]int16{250}, n)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Drain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if rec.PausePreviewExpired() != (n >= earlyPieceStartSamples) {
+			t.Errorf("wrong preview eligibility after %d samples", n)
+		}
+		s.Close()
+	}
+}

@@ -26,7 +26,6 @@ type localRevisionConfig struct {
 type revisionPress struct {
 	mu          sync.Mutex
 	cancelPause context.CancelFunc
-	ready       *pauseChoice
 	config      localRevisionConfig
 	stopped     atomic.Bool
 	accepted    atomic.Pointer[revisionChoice]
@@ -75,7 +74,7 @@ func (s *directRecognitionSink) startRevision(ctx context.Context) {
 	}
 	worker := &revisionWorker{turns, detach, cancel}
 	err = r.EnableEarlyPieces(func(text string, covered, accepted int64) {
-		press.endPause(true)
+		press.endPause()
 		if press.stopped.Load() || cfg.grant.Err() != nil {
 			return
 		}
@@ -85,7 +84,7 @@ func (s *directRecognitionSink) startRevision(ctx context.Context) {
 		worker.close()
 		return
 	}
-	press.startPause(life, r)
+	press.startPause(life, r, turns)
 	s.revision = worker
 }
 
@@ -111,11 +110,8 @@ func (s *directRecognitionSink) finishRevision(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	if text, ok := p.takePause(raw); ok {
-		if text != raw {
-			p.accepted.Store(&revisionChoice{s.token, raw, text})
-		}
-		return
+	if rec, ok := s.recognizer.(pauseRecognizer); ok && rec.PausePreviewExpired() {
+		s.revision.live.DiscardPreviews()
 	}
 	budget := p.config.tailBudget
 	if deadline, ok := ctx.Deadline(); ok {

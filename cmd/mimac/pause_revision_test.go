@@ -14,8 +14,9 @@ import (
 
 type pauseTestRecognizer struct {
 	*revisionTestRecognizer
-	life  context.Context
-	offer func(context.Context, string)
+	expired bool
+	life    context.Context
+	offer   func(context.Context, string)
 }
 
 func (r *pauseTestRecognizer) EnablePausePreview(ctx context.Context, offer func(context.Context, string)) error {
@@ -23,10 +24,12 @@ func (r *pauseTestRecognizer) EnablePausePreview(ctx context.Context, offer func
 	return nil
 }
 
+func (r *pauseTestRecognizer) PausePreviewExpired() bool { return r.expired }
+
 func TestPauseRevision(t *testing.T) {
 	const preview = "今天有个好消息。"
 	const edited = "今天有个好消息！"
-	for _, name := range []string{"match", "drift", "late", "withdraw", "piece", "off", "unchanged", "cancel"} {
+	for _, name := range []string{"match", "drift", "late", "withdraw", "piece", "long_without_piece", "off", "unchanged", "cancel"} {
 		t.Run(name, func(t *testing.T) {
 			final := preview
 			if name == "drift" {
@@ -59,6 +62,9 @@ func TestPauseRevision(t *testing.T) {
 			grant, revoke := context.WithCancel(t.Context())
 			defer revoke()
 			cfg := &localRevisionConfig{PausePreview: name != "off", grant: grant, options: textpolish.LiveOptions{Client: client, Authorized: true, HoldForLong: true}, tailBudget: time.Second}
+			if name == "late" {
+				cfg.tailBudget = 80 * time.Millisecond
+			}
 			sh := &shell{localRevision: cfg}
 			p := sh.freezePipeline()
 			tok := voicePromptTestToken(t, "pause", 51)
@@ -83,6 +89,9 @@ func TestPauseRevision(t *testing.T) {
 			} else if rec.offer != nil {
 				rec.offer(rec.life, preview)
 			}
+			if name == "long_without_piece" {
+				rec.expired = true
+			}
 			if name == "piece" {
 				rec.notify(final, 12*16000, 20*16000)
 			}
@@ -100,7 +109,7 @@ func TestPauseRevision(t *testing.T) {
 				select {
 				case <-done:
 				case <-time.After(3 * time.Second):
-					t.Fatal("Stop did not cancel request")
+					t.Fatal("Stop did not release preview callback")
 				}
 			}
 			ctx, cancel := context.WithCancel(t.Context())
@@ -113,7 +122,7 @@ func TestPauseRevision(t *testing.T) {
 			if name == "match" {
 				want = edited
 			}
-			if name == "drift" || name == "late" || name == "piece" {
+			if name == "drift" || name == "long_without_piece" || name == "piece" {
 				n = 2
 			}
 			if got := p.revision.choose(tok, final); got != want || count.Load() != n {

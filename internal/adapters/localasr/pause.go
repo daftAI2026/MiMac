@@ -105,3 +105,15 @@ func (s *continuousSink) previewAcceptedLocked(samples []int16) {
 		}
 	}()
 }
+
+// PausePreviewExpired checks accepted audio after Drain. The first piece
+// callback can be suppressed when Stop arrives during its decode.
+func (s *Recognizer) PausePreviewExpired() bool {
+	c, ok := s.Sink.(*continuousSink)
+	if !ok {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.acceptedSamples >= earlyPieceStartSamples
+}
