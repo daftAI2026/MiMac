@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -634,6 +635,66 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					})
 				} else if tc.action != "" {
 					changed := requireFocus(t, tc.action, tc.end)
+					if tc.action == "scroll_wheel_live" {
+						if changed.Web["scrollTop"] != "64" || changed.Web["scrollSameLeaf"] != "true" ||
+							changed.Web["scrollOriginalConnected"] != "true" || changed.Web["scrollFocusSame"] != "true" ||
+							changed.Web[tc.end+"Range"] != "2-5" {
+							t.Fatal("wheel fixture did not preserve the initial editor state")
+						}
+						wheelBefore, err := strconv.Atoi(changed.Web["wheelEvents"])
+						if err != nil {
+							t.Fatalf("invalid wheel event baseline %q: %v", changed.Web["wheelEvents"], err)
+						}
+						scrollBefore, err := strconv.Atoi(changed.Web["scrollEvents"])
+						if err != nil {
+							t.Fatalf("invalid scroll event baseline %q: %v", changed.Web["scrollEvents"], err)
+						}
+						x, err := strconv.ParseFloat(changed.Web["scrollWheelX"], 64)
+						if err != nil {
+							t.Fatalf("invalid wheel x coordinate %q: %v", changed.Web["scrollWheelX"], err)
+						}
+						y, err := strconv.ParseFloat(changed.Web["scrollWheelY"], 64)
+						if err != nil {
+							t.Fatalf("invalid wheel y coordinate %q: %v", changed.Web["scrollWheelY"], err)
+						}
+						if err := postMatrixScrollWheel(t, int32(pid), x, y, 64, func() bool {
+							deadline := time.Now().Add(250 * time.Millisecond)
+							for time.Now().Before(deadline) {
+								check := command(t, "snapshot", tc.end)
+								if check.Web["hasFocus"] != "true" || check.Web["focused"] != tc.end {
+									return false
+								}
+								if check.Web["overScrollScene"] == "true" {
+									return true
+								}
+							}
+							return false
+						}); err != nil {
+							t.Fatalf("post scroll wheel to fixture pid %d: %v", pid, err)
+						}
+						deadline := time.Now().Add(time.Second)
+						for {
+							changed = command(t, "snapshot", tc.end)
+							wheelAfter, wheelErr := strconv.Atoi(changed.Web["wheelEvents"])
+							scrollAfter, scrollErr := strconv.Atoi(changed.Web["scrollEvents"])
+							if wheelErr != nil || scrollErr != nil {
+								t.Fatalf("invalid wheel/scroll event counts: wheel=%q scroll=%q", changed.Web["wheelEvents"], changed.Web["scrollEvents"])
+							}
+							top, err := strconv.ParseFloat(changed.Web["scrollTop"], 64)
+							if err != nil {
+								t.Fatal("missing wheel scroll position", err)
+							}
+							if wheelAfter > wheelBefore && scrollAfter > scrollBefore && top >= 0 && top < 64 {
+								break
+							}
+							if time.Now().After(deadline) {
+								t.Logf("point %v,%v pageWheel %q move %q", x, y, changed.Web["pageWheel"], changed.Web["pageMove"])
+								t.Fatalf("targeted CoreGraphics wheel did not scroll the focused fixture: before_top=%s after_top=%s wheel=%d->%d scroll=%d->%d",
+									ready.Web["scrollTop"], changed.Web["scrollTop"], wheelBefore, wheelAfter, scrollBefore, scrollAfter)
+							}
+							time.Sleep(10 * time.Millisecond)
+						}
+					}
 					if secureTransition {
 						var ok bool
 						mygo.RunOnMain(func() { ok = observeSecureFocus() })
@@ -647,6 +708,10 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 						tc.action == "scroll_live" && (ready.Web["scrollTop"] != "64" || changed.Web["scrollTop"] != "0" ||
 							changed.Web["scrollSameLeaf"] != "true" || changed.Web["scrollOriginalConnected"] != "true" || changed.Web["scrollFocusSame"] != "true" ||
 							ready.Web["scrollInputRange"] != "2-5" || changed.Web[tc.end+"Range"] != "2-5") ||
+						tc.action == "scroll_wheel_live" && (ready.Web["scrollTop"] != "64" || changed.Web["scrollTop"] == "64" ||
+							changed.Web["scrollSameLeaf"] != "true" || changed.Web["scrollOriginalConnected"] != "true" || changed.Web["scrollFocusSame"] != "true" ||
+							ready.Web["scrollInputRange"] != "2-5" || changed.Web[tc.end+"Range"] != "2-5" ||
+							changed.Web["wheelEvents"] == "0" || changed.Web["scrollEvents"] == "0") ||
 						tc.action == "scroll_replace_input" && (ready.Web["scrollTop"] != "64" || changed.Web["scrollTop"] != "0" ||
 							ready.Web["scrollSameLeaf"] != "true" || changed.Web["scrollSameLeaf"] != "false" || changed.Web["scrollOriginalConnected"] != "false" ||
 							changed.Web["scrollFocusSame"] != "false" || changed.Web["replacedInput"] != "true" || ready.Web["scrollInputRange"] != "2-5" ||
@@ -655,13 +720,16 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 						tc.action == "move_caret" && (ready.Web["inputRange"] != "2-5" || changed.Web["inputRange"] != "0-0") {
 						t.Fatal("invalid pre-send DOM transition")
 					}
-					if (tc.action == "replace_input" || tc.action == "scroll_live" || tc.action == "scroll_replace_input") &&
+					if (tc.action == "replace_input" || tc.action == "scroll_live" || tc.action == "scroll_wheel_live" || tc.action == "scroll_replace_input") &&
 						!textoutput.MatrixDOMSelection(int32(pid), tc.end, false) {
 						t.Fatal("input transition did not reach native focus and range")
 					}
-					if tc.action == "scroll_live" || tc.action == "scroll_replace_input" {
+					if tc.action == "scroll_live" || tc.action == "scroll_wheel_live" || tc.action == "scroll_replace_input" {
 						t.Logf("scroll_top=%s same_leaf=%s original_connected=%s focused_same=%s range=%s", changed.Web["scrollTop"],
 							changed.Web["scrollSameLeaf"], changed.Web["scrollOriginalConnected"], changed.Web["scrollFocusSame"], changed.Web["scrollInputRange"])
+						if tc.action == "scroll_wheel_live" {
+							t.Logf("targeted_wheel_events=%s scroll_events=%s", changed.Web["wheelEvents"], changed.Web["scrollEvents"])
+						}
 					}
 					t.Logf("bound=%s action=%s focused=%s final_to_change=%v", bound, tc.action, tc.end, time.Since(start))
 				}
@@ -742,6 +810,19 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if !preempt {
 				tc.checkReceipt(t, after, start, deliveryErr)
 			}
+			if tc.action == "scroll_wheel_live" {
+				// Finish the browser's scroll animation after checking delivery.
+				// No delay or retry is allowed inside the write transaction.
+				deadline := time.Now().Add(time.Second)
+				settled := after
+				for settled.Web["wheelSettled"] != "1" && time.Now().Before(deadline) {
+					settled = command(t, "snapshot", tc.end)
+				}
+				if settled.Web["wheelSettled"] != "1" || settled.Web["wheelEvents"] != "1" || settled.Web[tc.end] != after.Web[tc.end] || settled.Web["inputs"] != after.Web["inputs"] {
+					t.Fatal("wheel did not finish with one stable write")
+				}
+				t.Logf("wheel_end_top=%s inputs=%s", settled.Web["scrollTop"], settled.Web["inputs"])
+			}
 			if tc.end == "readonly" || blocked {
 				var retained bool
 				mygo.RunOnMain(func() { retained = s.uninsertedDictation == text })
@@ -755,7 +836,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				if tc.name == "keep" {
 					want = "retained"
 				}
-				if tc.name == "scroll_default" || (blocked || preempt) && tc.action != "borrow" {
+				if tc.name == "scroll_default" || tc.name == "scroll_wheel_default" || (blocked || preempt) && tc.action != "borrow" {
 					want = "unchanged"
 				}
 				board.Check(t, want)

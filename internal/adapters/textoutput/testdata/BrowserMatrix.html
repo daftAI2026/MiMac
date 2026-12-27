@@ -98,6 +98,9 @@ function state(seq, error = "") {
       ["hasFocus", String(document.hasFocus())], ["focused", focusedField()], ["deep", deep.textContent], ["enterCount", String(enterCount)], ["pasteCount", String(pasteCount)],
       ["replacedInput", String(replacedInput)],
       ["scrollTop", String(document.getElementById("scrollScene").scrollTop)],
+      ["overScrollScene", String(document.getElementById("scrollScene").matches(":hover"))],
+      ["scrollWheelX", String(Math.round(window.screenX + (window.outerWidth - window.innerWidth) / 2 + document.getElementById("scrollScene").getBoundingClientRect().left + document.getElementById("scrollScene").clientWidth / 2))],
+      ["scrollWheelY", String(Math.round(window.screenY + (window.outerHeight - window.innerHeight) + document.getElementById("scrollScene").getBoundingClientRect().top + document.getElementById("scrollScene").clientHeight / 2))],
       ["scrollSameLeaf", String(scrollOriginal === null || document.getElementById("scrollInput") === scrollOriginal)],
       ["scrollOriginalConnected", String(scrollOriginal === null || scrollOriginal.isConnected)],
       ["scrollFocusSame", String(scrollOriginal === null || document.activeElement === scrollOriginal)],
@@ -123,7 +126,7 @@ observeEditors("paste", event => {
   }
 });
 // Only aggregate counts leave the disposable editor. Never retain keys or input data.
-const events = {modifiers: 0, repeats: 0, pasteShortcuts: 0, composing: 0, beforeInputs: 0, inputs: 0};
+const events = {modifiers: 0, repeats: 0, pasteShortcuts: 0, composing: 0, beforeInputs: 0, inputs: 0, wheelEvents: 0, scrollEvents: 0, wheelSettled: 0};
 observeEditors("keydown", event => {
   keyCount++;
   if (event.key === "Enter") enterCount++;
@@ -134,6 +137,12 @@ observeEditors("keydown", event => {
 });
 observeEditors("beforeinput", () => events.beforeInputs++);
 observeEditors("input", () => events.inputs++);
+const scrollScene = document.getElementById("scrollScene");
+document.addEventListener("wheel", e => { events.pageWheel = e.clientX + "," + e.clientY; }, {capture:true,passive:true});
+document.addEventListener("mousemove", e => { events.pageMove = e.clientX + "," + e.clientY; }, {capture:true,passive:true});
+scrollScene.addEventListener("scrollend", () => { if (events.wheelEvents) events.wheelSettled = 1; }, {passive:true});
+scrollScene.addEventListener("wheel", e => { if (e.isTrusted) events.wheelEvents++; }, {capture: true, passive: true});
+scrollScene.addEventListener("scroll", () => events.scrollEvents++, {passive: true});
 let replacedInput = false;
 let redirectOnInput = false;
 document.addEventListener("input", event => {
@@ -221,12 +230,20 @@ async function poll() {
             select(next, 2, 5);
           }
         }
+        else if (action === "scroll_wheel_live") {
+          const scene = document.getElementById("scrollScene");
+          if (target !== "scrollInput" || document.activeElement !== element || scene.scrollTop !== 64 ||
+              element.selectionStart !== 2 || element.selectionEnd !== 5 || !element.isConnected) {
+            throw new Error("invalid focused wheel baseline");
+          }
+          scrollOriginal = element;
+        }
         else if (action === "same_range") { element.focus(); select(element, 2, 5); }
         else if (action === "selection" || action === "move_caret") select(element, 0, 0);
         else if (action === "redirect") redirectOnInput = true;
         else if (action !== "snapshot") throw new Error("unknown command");
         // Settle DOM/AX focus only, never repeat an output request.
-        if (action !== "snapshot" && !(action === "focus" && target === "password") && action !== "same_range" && action !== "rewrap" && action !== "replace_input" && action !== "scroll_live" && action !== "scroll_replace_input" && action !== "move_caret") await sleep(150);
+        if (action !== "snapshot" && !(action === "focus" && target === "password") && action !== "same_range" && action !== "rewrap" && action !== "replace_input" && action !== "scroll_live" && action !== "scroll_wheel_live" && action !== "scroll_replace_input" && action !== "move_caret") await sleep(150);
       } catch (failure) { error = String(failure); }
       await fetch("result", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify(state(previous, error))});

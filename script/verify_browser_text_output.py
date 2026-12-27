@@ -245,7 +245,7 @@ def run():
     parser.add_argument("--slow-ax-only", action="store_true",
                         help="run the AX and clipboard snapshot timing cases and negative controls")
     parser.add_argument("--scroll-only", action="store_true",
-                        help="run only the scroll-preservation and same-ID replacement host cases")
+                        help="run scroll-preservation, targeted wheel, and same-ID replacement host cases")
     parser.add_argument("--short-first", action="store_true", help="one second of PCM on the cold first press")
     args = parser.parse_args()
     if args.slow_ax_only and not args.direct_workflow:

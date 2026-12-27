@@ -59,6 +59,7 @@ func browserDirectMatrixCases() []matrixCase {
 func browserDirectScrollMatrixCases() []matrixCase {
 	return []matrixCase{
 		{"scroll_default", "scrollInput", "scrollInput", "scroll_live", false, nil},
+		{"scroll_wheel_default", "scrollInput", "scrollInput", "scroll_wheel_live", false, nil},
 		{"scroll_preserve", "scrollInput", "scrollInput", "scroll_live", false, nil},
 		{"scroll_same_id_replacement", "scrollInput", "scrollInput", "scroll_replace_input", false, textoutput.ErrFocusedElementChanged},
 	}
@@ -211,6 +212,9 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 	}
 	if tc.name == "scroll_default" && (diagnostic.FinalTransport != "unicode_event" || diagnostic.Role != "editor" || !diagnostic.Sent || keys != "1" || pastes != "0" || after.Web["inputs"] != "1") {
 		t.Fatalf("scroll changed the default editor transaction: %+v", diagnostic)
+	}
+	if tc.name == "scroll_wheel_default" && (diagnostic.FinalTransport != "unicode_event" || diagnostic.Role != "editor" || !diagnostic.Sent || keys != "1" || pastes != "0" || after.Web["inputs"] != "1") {
+		t.Fatalf("real wheel changed the default editor transaction: %+v", diagnostic)
 	}
 	if tc.name == "scroll_preserve" && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Role != "editor" ||
 		diagnostic.RangeSource != "leaf" || !diagnostic.Sent || keys != "1" || pastes != "1" || after.Web["pasteShortcuts"] != "1" ||
