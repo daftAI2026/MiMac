@@ -228,6 +228,7 @@
       "internal/dictation/session_test.go",
       "cmd/mimac/recorded_provider_test.go",
       "internal/dictationhistory/properties_test.go",
+      "internal/dictationhistory/delete_test.go",
       "cmd/mimac/voice_preemption_test.go",
       "cmd/mimac/dictation_result_test.go",
       "cmd/mimac/dictation_history_test.go",
