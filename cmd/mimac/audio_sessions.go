@@ -398,6 +398,8 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 						}
 					}
 					resources.RetainRecording = press.audio || (press.relay != nil && resources.SampleRate == 16000)
+					// A temporary relay alone must not increase the recording budget.
+					resources.LongHistoryAudio = press.audio
 				}
 				if s.sourceCheck != nil {
 					resources = s.sourceCheck.Wrap(token, resources)
