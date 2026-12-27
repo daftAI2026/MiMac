@@ -17,11 +17,13 @@ flowchart LR
     capture -->|16 kHz PCM 与令牌| local
     local -->|托管模型 · 接收连续样本| spans["同一租约串行识别<br/>停顿优先 · 保留余尾"]
     spans -->|实验授权 · 已确认累计文字与覆盖量| turns["本机整理实验 · 同一会话串行<br/>前文与本轮增量 · 未完句后移<br/>漏字保留原段 · 全稿再次校验"]
-    turns -->|松键后复核全稿 · 逾期或撤销沿用原文| settle["宿主复核令牌、原稿和目标<br/>候选无投递权限"]
+    turns -->|松键后复核全稿 · 逾期沿用原文| settle["宿主复核令牌、原稿和目标<br/>候选无投递权限"]
     spans -.->|短句实验 · 已接收样本停顿 500 ms| preview["同一停顿中就绪才尝试 · 忙时跳过<br/>恢复说话即作废 · 候选只进本机整理"]
     preview -.->|停止只撤识别预览| short["本次按压的最近三份短稿<br/>同稿复用或在原时限内等同一请求"]
     short -.->|只修补可核对的尾字 · 拒绝或超时保留原文| settle
     short -.->|满 20 秒失效 · 短稿不进长对话| turns
+    turns -.->|已有对话撤权| revokedTurns["清除本轮上下文<br/>再次授权另开对话"]
+    revokedTurns -.->|保留原稿| settle
     settle -->|仅在唯一结算前取舍| middle
     spans -->|录音中已确认前缀 · 启用字幕时| middle
     spans -->|松键与 EOF 后合并完整定稿| middle

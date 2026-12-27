@@ -181,6 +181,7 @@
       "cmd/mimac/cleanup_host.go",
       "internal/textpolish/live.go",
       "internal/textpolish/turns.go",
+      "internal/textpolish/turns_test.go",
       "internal/textpolish/carry.go",
       "cmd/mimac/direct_recognition_route.go",
       "cmd/mimac/local_asr.go",

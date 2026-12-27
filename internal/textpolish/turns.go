@@ -1,5 +1,5 @@
 // [INPUT]: 一个固定 Client、同一会话代次、单调确认的 ASR 前缀和逐次授权。
-// [OUTPUT]: 顺序请求的分段候选，或与 Final 一致的整句候选。
+// [OUTPUT]: 分段与整句候选，已授权对话在撤权时失效。
 // [POS]: 停止后整理客户端的有界会话内多轮上下文。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 
@@ -112,6 +112,17 @@ func (t *Turns) advance(ctx context.Context, generation uint64, cumulative strin
 		t.mu.Unlock()
 		return turnsFailure(StatusRejected, errTurnsGeneration)
 	}
+	// A rejected preflight before the first turn has no private state.
+	// Once there is history, a new grant must start a new conversation.
+	// Check before prefix validation, including a repeated ASR snapshot.
+	req := Request{Mode: auth.Mode, ExplicitlyAuthorized: auth.ExplicitlyAuthorized}
+	if !t.client.authorized(req) || !t.permitted(auth) {
+		if final || len(t.history) != 0 {
+			t.finishLocked()
+		}
+		t.mu.Unlock()
+		return turnsFailure(StatusRejected, errUnauthorized)
+	}
 	if ctx.Err() != nil {
 		err := ctx.Err()
 		t.mu.Unlock()
@@ -126,14 +137,7 @@ func (t *Turns) advance(ctx context.Context, generation uint64, cumulative strin
 		t.mu.Unlock()
 		return turnsFailure(StatusRejected, errTurnsProgress)
 	}
-	req := Request{RawText: delta, ScopedTerms: slices.Clone(auth.ScopedTerms), Mode: auth.Mode, ExplicitlyAuthorized: auth.ExplicitlyAuthorized}
-	if !t.client.authorized(req) || !t.permitted(auth) {
-		if final {
-			t.finishLocked()
-		}
-		t.mu.Unlock()
-		return turnsFailure(StatusRejected, errUnauthorized)
-	}
+	req.RawText, req.ScopedTerms = delta, slices.Clone(auth.ScopedTerms)
 	if final && delta == "" {
 		defer t.mu.Unlock()
 		return t.finalLocked(cumulative)
@@ -154,15 +158,21 @@ func (t *Turns) advance(ctx context.Context, generation uint64, cumulative strin
 		return turnsFailure(StatusFailed, errTurnsClosed)
 	}
 	defer t.mu.Unlock()
+	// The transport can observe a denial even if permission has already
+	// been restored by the time the response reaches this goroutine.
+	if denied := privacy.Denial(err); denied != nil {
+		t.finishLocked()
+		return turnsFailure(StatusRejected, denied)
+	}
+	if !t.permitted(auth) {
+		t.finishLocked()
+		return turnsFailure(StatusRejected, errUnauthorized)
+	}
 	if err := ctx.Err(); err != nil {
 		if final {
 			t.finishLocked()
 		}
 		return turnsFailure(StatusFailed, err)
-	}
-	if !t.permitted(auth) {
-		t.finishLocked()
-		return turnsFailure(StatusRejected, errUnauthorized)
 	}
 	// Only a complete, parsed reply that failed the content guard can
 	// fall back per piece. Never continue through protocol, transport,

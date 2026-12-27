@@ -1,5 +1,5 @@
 // [INPUT]: 合成 ASR 累计前缀、授权标志及内存 HTTP 响应。
-// [OUTPUT]: 序列上下文、Final、代次、撤权、断流和请求预算断言。
+// [OUTPUT]: 序列上下文、Final、代次、撤权再授权、断流和请求预算断言。
 // [POS]: 多轮整理会话协议回归，不访问外部服务。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 
@@ -450,5 +450,68 @@ func TestTurnsNoImplicitPostStop(t *testing.T) {
 	p.StrictLocalOnly = true
 	if out, err := turns.Final(t.Context(), 1, "你好", auth); err == nil || out.Candidate != "" || hits != 1 {
 		t.Fatal("cached text survived revocation")
+	}
+}
+
+// Regranting consent may start a new conversation. It must never authorize a
+// previous transaction's assistant messages or cached final candidate.
+func TestTurnsRevocationEndsExistingConversation(t *testing.T) {
+	for _, kind := range []string{"explicit", "strict", "same_prefix", "transport", "late"} {
+		t.Run(kind, func(t *testing.T) {
+			p := privacy.EgressPolicy{AllowCloudTextPolish: true}
+			c, err := NewClient(Config{Endpoint: "https://worker.invalid" + route, Model: "fixed", Policy: func() privacy.EgressPolicy { return p }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hits := 0
+			c.cloud.Base = turnTransport(func(r *http.Request) (*http.Response, error) {
+				hits++
+				wire := decodeTurnsWire(t, r)
+				if hits == 2 && kind == "late" {
+					p.StrictLocalOnly = true
+				}
+				if hits == 2 && kind == "transport" {
+					return nil, privacy.ErrEgressDenied
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(reply(turnCandidate(r, wire))))}, nil
+			})
+			grant := TurnAuthorization{Phase: privacy.PhasePostStop, Mode: ModeAutoCloudExplicit, ExplicitlyAuthorized: true}
+			turns, err := NewTurns(c, 19)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := turns.Append(t.Context(), 19, "原段", grant); err != nil || hits != 1 {
+				t.Fatalf("first round %v hits=%d", err, hits)
+			}
+			next, revoked := "原段尾句", grant
+			allowedHits := 1
+			switch kind {
+			case "explicit":
+				revoked.ExplicitlyAuthorized = false
+			case "strict":
+				p.StrictLocalOnly = true
+			case "same_prefix":
+				next = "原段"
+				p.AllowCloudTextPolish = false
+			case "late", "transport":
+				allowedHits = 2
+			}
+			got, err := turns.Append(t.Context(), 19, next, revoked)
+			if err == nil || got.Candidate != "" || hits != allowedHits {
+				t.Fatalf("denied %s: err=%v hits=%d", kind, err, hits)
+			}
+			p = privacy.EgressPolicy{AllowCloudTextPolish: true}
+			got, err = turns.Final(t.Context(), 19, "原段", grant)
+			if !errors.Is(err, errTurnsClosed) || got.Candidate != "" || hits != allowedHits {
+				t.Fatalf("old conversation after regrant: candidate=%t err=%v hits=%d", got.Candidate != "", err, hits)
+			}
+			fresh, err := NewTurns(c, 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out, err := fresh.Final(t.Context(), 20, "新段", grant); err != nil || out.Candidate != "新段" || hits != allowedHits+1 {
+				t.Fatalf("fresh generation: err=%v hits=%d", err, hits)
+			}
+		})
 	}
 }
