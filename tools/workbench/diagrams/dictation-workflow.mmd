@@ -19,8 +19,9 @@ flowchart LR
     spans -->|实验授权 · 已确认累计文字与覆盖量| turns["本机整理实验 · 同一会话串行<br/>前文与本轮增量 · 未完句后移"]
     turns -->|松键后复核全稿 · 逾期或撤销沿用原文| settle["宿主复核令牌、原稿和目标<br/>候选无投递权限"]
     spans -.->|短句实验 · 已接收样本停顿 500 ms| preview["仅借热态 worker · 忙时跳过<br/>候选只进本机整理"]
-    preview -.->|松键取消在途 · 已就绪候选按原文复核| settle
-    preview -.->|确认长段后丢弃短候选 · 未命中沿用原流程| turns
+    preview -.->|停止只撤识别预览| short["本次按压的最近三份短稿<br/>同稿复用或在原时限内等同一请求"]
+    short -.->|只修补可核对的尾字 · 拒绝或超时保留原文| settle
+    short -.->|满 20 秒失效 · 短稿不进长对话| turns
     settle -->|仅在唯一结算前取舍| middle
     spans -->|录音中已确认前缀 · 启用字幕时| middle
     spans -->|松键与 EOF 后合并完整定稿| middle

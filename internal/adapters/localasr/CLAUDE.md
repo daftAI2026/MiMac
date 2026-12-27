@@ -25,4 +25,4 @@
 - `download_test.go` uses isolated HTTPS fixtures to cover download progress, cancellation and failure cleanup with retry, concurrent temporary-file ownership, existing import preservation, hash and size rejection, manifest readiness, supported URLs, and scoped removal of unchanged catalog assets.
 
 [PROTOCOL] Keep file responsibilities and source headers aligned when the adapter contract changes.
-- [pause.go](pause.go) observes only accepted samples before early pieces. A 500 ms pause may borrow the same warm worker for a single interruptible snapshot. Stop, Drain, failure and Close cancel previews. The full PCM remains authoritative.
+- [pause.go](pause.go) observes only accepted samples before early pieces. A 500 ms pause may borrow the same warm worker for a single interruptible snapshot. Stop, Drain, failure and Close cancel recognition previews. After Drain, PausePreviewExpired reports whether accepted samples reached the long-piece threshold, even if no segment callback ran. The full PCM remains authoritative.
