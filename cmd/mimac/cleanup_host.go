@@ -1,4 +1,4 @@
-// [INPUT] Frozen rules, final target evidence and a successful direct drain.
+// [INPUT] Frozen recognition schedule, rules, final target evidence and a successful direct drain.
 // [OUTPUT] One local copy for publication, history and single-use delivery.
 // [POS] Host settlement, before the middle layer claims the final.
 package main
@@ -15,10 +15,11 @@ import (
 )
 
 type pressPipeline struct {
-	revision *revisionPress
-	vocab    *compiledVocabulary
-	cleanup  textcleanup.Request
-	safe     atomic.Bool
+	earlyLocalPieces bool
+	revision         *revisionPress
+	vocab            *compiledVocabulary
+	cleanup          textcleanup.Request
+	safe             atomic.Bool
 }
 
 func (s *shell) freezePipeline() *pressPipeline {
@@ -28,10 +29,10 @@ func (s *shell) freezePipeline() *pressPipeline {
 	}
 	prefs := &s.preferencesState.value
 	enabled := prefs.CleanupEnabled && (prefs.CleanupSpacing || prefs.CleanupFilenames || v != nil && v.hasExact)
-	if v == nil && !enabled && s.localRevision == nil {
+	if v == nil && !enabled && s.localRevision == nil && !prefs.EarlyLocalPieces {
 		return nil
 	}
-	p := &pressPipeline{vocab: v}
+	p := &pressPipeline{vocab: v, earlyLocalPieces: prefs.EarlyLocalPieces}
 	if cfg := s.localRevision; cfg != nil {
 		p.revision = &revisionPress{config: *cfg}
 	}

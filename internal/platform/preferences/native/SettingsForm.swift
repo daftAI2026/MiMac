@@ -41,6 +41,7 @@ private struct PreferencesState: Decodable {
     var CleanupEnabled: Bool? = nil
     var CleanupSpacing: Bool? = nil
     var CleanupFilenames: Bool? = nil
+    var EarlyLocalPieces: Bool? = nil
  var ExperimentalIMECapture: Bool? = nil
     var CanUseLocalCaptions: Bool? = nil
     var LiveTextSupported: Bool? = nil
@@ -490,6 +491,19 @@ private struct SettingsForm: View {
                         .id(state.LocalCaptionFallback ?? false)
                         .accessibilityIdentifier("voice-local-caption-fallback")
                 }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(isOn: toggle(state.EarlyLocalPieces ?? false, kind: 25)) {
+                    experimentalLabel("长句提前识别")
+                }
+                    .id("dictation-early-local-pieces-\(state.EarlyLocalPieces ?? false)")
+                    .accessibilityIdentifier("dictation-early-local-pieces")
+                Text("本机 Qwen 收音满 20 秒后会尝试按停顿分段。可能改变断句并增加耗电，下次按下生效。")
+                    .font(.system(size: state.CaptionSize))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dictation-early-local-pieces-help")
             }
         } header: {
             Text("语音提示").font(.system(size: state.BodySize, weight: .semibold))

@@ -11,6 +11,7 @@ func TestDictationFallbackCallbackKinds(t *testing.T) {
 	var providers []int
 	var automatic []bool
 	var cleanupEnabled, cleanupSpacing, cleanupFilenames []bool
+	var earlyLocalPieces []bool
 	c := Control{
 		fallbackProviders: []FallbackProviderOption{{Key: "one"}, {Key: "two"}},
 		callbacks: Callbacks{
@@ -19,6 +20,7 @@ func TestDictationFallbackCallbackKinds(t *testing.T) {
 			CleanupEnabled:             func(enabled bool) { cleanupEnabled = append(cleanupEnabled, enabled) },
 			CleanupSpacing:             func(enabled bool) { cleanupSpacing = append(cleanupSpacing, enabled) },
 			CleanupFilenames:           func(enabled bool) { cleanupFilenames = append(cleanupFilenames, enabled) },
+			EarlyLocalPieces:           func(enabled bool) { earlyLocalPieces = append(earlyLocalPieces, enabled) },
 		},
 	}
 	for _, value := range []int32{-1, 0, 1, 2, 3} {
@@ -27,11 +29,15 @@ func TestDictationFallbackCallbackKinds(t *testing.T) {
 		c.dispatchChange(22, value)
 		c.dispatchChange(23, value)
 		c.dispatchChange(24, value)
+		c.dispatchChange(25, value)
 	}
 	wantBools := []bool{false, true}
 	if !slices.Equal(providers, []int{0, 1, 2}) || !slices.Equal(automatic, wantBools) ||
 		!slices.Equal(cleanupEnabled, wantBools) || !slices.Equal(cleanupSpacing, wantBools) || !slices.Equal(cleanupFilenames, wantBools) {
 		t.Fatalf("provider indices = %v, automatic = %v, cleanup = %v/%v/%v", providers, automatic, cleanupEnabled, cleanupSpacing, cleanupFilenames)
+	}
+	if !slices.Equal(earlyLocalPieces, wantBools) {
+		t.Fatalf("early local pieces callbacks = %v, want %v", earlyLocalPieces, wantBools)
 	}
 	if c.MatchesFallbackProviders([]FallbackProviderOption{{Key: "two"}, {Key: "one"}}) {
 		t.Fatal("reordered provider snapshot matched")

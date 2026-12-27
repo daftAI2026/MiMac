@@ -342,6 +342,10 @@ func (c *Control) dispatchChange(kind, value int32) {
 		if callback, ok := boolCallback(c.callbacks.CleanupFilenames, value); ok {
 			callback()
 		}
+	case 25:
+		if callback, ok := boolCallback(c.callbacks.EarlyLocalPieces, value); ok {
+			callback()
+		}
 	}
 }
 

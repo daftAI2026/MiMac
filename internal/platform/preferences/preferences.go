@@ -49,6 +49,7 @@ type State struct {
 	CleanupEnabled   bool
 	CleanupSpacing   bool
 	CleanupFilenames bool
+	EarlyLocalPieces bool
 	// OnlyShowMiMacVoicePrompt is a global opt-in. Only the selected tool's
 	// registered native presentation adapter can act on it.
 	OnlyShowMiMacVoicePrompt bool
@@ -117,6 +118,7 @@ type Callbacks struct {
 	CleanupEnabled             func(bool)
 	CleanupSpacing             func(bool)
 	CleanupFilenames           func(bool)
+	EarlyLocalPieces           func(bool)
 	OnlyShowMiMacVoicePrompt   func(bool)
 	DotAtBottom                func(bool)
 	Appearance                 func(string)

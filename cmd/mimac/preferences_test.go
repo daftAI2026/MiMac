@@ -55,6 +55,52 @@ func TestReadHostPreferencesMissingDefaultsToHiddenDockAndMiMacSphere(t *testing
 	if got.CleanupEnabled || got.CleanupSpacing || got.CleanupFilenames {
 		t.Fatalf("local cleanup should default off: %+v", got)
 	}
+	if got.EarlyLocalPieces {
+		t.Fatalf("early local pieces should default off: %+v", got)
+	}
+}
+
+func TestEarlyLocalPiecesPreferencePersistsAndLegacyFilesDefaultOff(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	original := []byte(`{"version":2,"show_in_dock":true,"voice_presentation":"mimac-sphere"}`)
+	testutil.NoError(t, os.WriteFile(path, original, 0600))
+
+	got, err := readHostPreferences(path)
+	testutil.NoError(t, err)
+	if got.EarlyLocalPieces {
+		t.Fatalf("legacy preferences unexpectedly enabled early local pieces: %+v", got)
+	}
+	afterRead, err := os.ReadFile(path)
+	testutil.NoError(t, err)
+	if !bytes.Equal(afterRead, original) {
+		t.Fatalf("reading legacy settings rewrote the file: got %q, want %q", afterRead, original)
+	}
+
+	got.CleanupEnabled = true
+	s := &shell{preferencesState: preferencesState{path: path, value: got}}
+	testutil.NoError(t, s.applyEarlyLocalPiecesPreference(true))
+	reopened, err := readHostPreferences(path)
+	testutil.NoError(t, err)
+	if !reopened.EarlyLocalPieces || !reopened.CleanupEnabled {
+		t.Fatalf("enabled early local pieces did not survive reopen: %+v", reopened)
+	}
+	saved, err := os.ReadFile(path)
+	testutil.NoError(t, err)
+	var savedFields map[string]any
+	testutil.NoError(t, json.Unmarshal(saved, &savedFields))
+	if savedFields["early_local_pieces"] != true {
+		t.Fatalf("early local pieces was not written under its preference key: %s", saved)
+	}
+	if s.preferencesState.value != reopened {
+		t.Fatalf("in-memory settings after enable = %+v, reopened = %+v", s.preferencesState.value, reopened)
+	}
+
+	testutil.NoError(t, s.applyEarlyLocalPiecesPreference(false))
+	reopened, err = readHostPreferences(path)
+	testutil.NoError(t, err)
+	if reopened.EarlyLocalPieces {
+		t.Fatalf("disabled early local pieces did not survive reopen: %+v", reopened)
+	}
 }
 
 func TestTextCleanupPreferencesPersistAndLegacyFilesDefaultOff(t *testing.T) {

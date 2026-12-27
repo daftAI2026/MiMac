@@ -1,4 +1,4 @@
-// [INPUT] Recognition factories and session targets.
+// [INPUT] Recognition factories, press snapshot and session targets.
 // [OUTPUT] Source-independent sink, drain policy and delivery.
 // [POS] Direct recognition destination.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -23,6 +23,17 @@ type transcriptTarget interface {
 type localRecognizer interface {
 	audiosession.Sink
 	FinalText() (string, error)
+}
+
+type earlySegmenter interface {
+	EnableEarlySegmentation() error
+}
+
+func (l *leasedRecognizer) EnableEarlySegmentation() error {
+	if rec, ok := l.localRecognizer.(earlySegmenter); ok {
+		return rec.EnableEarlySegmentation()
+	}
+	return errAudioSessionUnavailable
 }
 
 type localPartialRecognizer interface {
@@ -151,6 +162,14 @@ func (s *directRecognitionSink) StartSession(ctx context.Context) error {
 	}
 	if err == nil {
 		s.startRevision(ctx)
+		// Live revision already owns the same schedule. Without it, the
+		// per-press setting can opt into earlier cuts alone. A declined opt-in
+		// leaves the ordinary recognizer usable and never enables a text client.
+		if s.revision == nil && s.pipeline != nil && s.pipeline.earlyLocalPieces && s.route.earlyPieces {
+			if rec, ok := recognizer.(earlySegmenter); ok {
+				_ = rec.EnableEarlySegmentation()
+			}
+		}
 	}
 	return err
 }

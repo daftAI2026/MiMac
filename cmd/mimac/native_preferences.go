@@ -66,6 +66,7 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 		CleanupEnabled:             p.value.CleanupEnabled,
 		CleanupSpacing:             p.value.CleanupSpacing,
 		CleanupFilenames:           p.value.CleanupFilenames,
+		EarlyLocalPieces:           p.value.EarlyLocalPieces,
 		CanFollowVoiceTool:         canFollowVoiceToolPrompt(tool),
 		ShowLiveText:               p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
 		OnlyShowMiMacVoicePrompt: p.value.OnlyShowMiMacVoicePrompt,
@@ -286,6 +287,10 @@ func (s *shell) syncPreferencesForm() {
 		},
 		CleanupFilenames: func(enabled bool) {
 			_ = s.applyCleanupFilenamesPreference(enabled)
+			s.syncPreferencesForm()
+		},
+		EarlyLocalPieces: func(enabled bool) {
+			_ = s.applyEarlyLocalPiecesPreference(enabled)
 			s.syncPreferencesForm()
 		},
 		OnlyShowMiMacVoicePrompt: func(enabled bool) {

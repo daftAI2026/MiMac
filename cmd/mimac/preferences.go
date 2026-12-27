@@ -31,6 +31,7 @@ type hostPreferences struct {
 	CleanupEnabled         bool `json:"cleanup_enabled,omitempty"`
 	CleanupSpacing         bool `json:"cleanup_spacing,omitempty"`
 	CleanupFilenames       bool `json:"cleanup_filenames,omitempty"`
+	EarlyLocalPieces       bool `json:"early_local_pieces,omitempty"`
 	Version                int  `json:"version"`
 	ShowInDock             bool `json:"show_in_dock"`
 	RemoteManuallyDisabled bool `json:"remote_manually_disabled,omitempty"`
@@ -82,6 +83,7 @@ type preferencesDocument struct {
 	CleanupEnabled           bool                   `json:"cleanup_enabled"`
 	CleanupSpacing           bool                   `json:"cleanup_spacing"`
 	CleanupFilenames         bool                   `json:"cleanup_filenames"`
+	EarlyLocalPieces         bool                   `json:"early_local_pieces"`
 	Version                  int                    `json:"version"`
 	ShowInDock               *bool                  `json:"show_in_dock"`
 	RemoteManuallyDisabled   bool                   `json:"remote_manually_disabled"`
@@ -211,6 +213,7 @@ func readHostPreferences(path string) (hostPreferences, error) {
 		RemoteManuallyDisabled:   doc.RemoteManuallyDisabled,
 		DisableDictationFallback: doc.DisableDictationFallback,
 		CleanupEnabled:           doc.CleanupEnabled, CleanupSpacing: doc.CleanupSpacing, CleanupFilenames: doc.CleanupFilenames,
+		EarlyLocalPieces:  doc.EarlyLocalPieces,
 		VoicePresentation: voicePresentation, DirectVoicePresentation: doc.DirectVoicePresentation, ShowLiveText: showLiveText, LocalCaptionFallback: doc.LocalCaptionFallback, ExperimentalIMECapture: doc.ExperimentalIMECapture,
 		KeepDictationText: doc.KeepDictationText, KeepDictationAudio: doc.KeepDictationAudio,
 		CopyDictationToClipboard: doc.CopyDictationToClipboard,
@@ -503,6 +506,12 @@ func (s *shell) applyCleanupSpacingPreference(enabled bool) error {
 func (s *shell) applyCleanupFilenamesPreference(enabled bool) error {
 	next := s.preferencesState.value
 	next.CleanupFilenames = enabled
+	return s.savePreferences(next)
+}
+
+func (s *shell) applyEarlyLocalPiecesPreference(enabled bool) error {
+	next := s.preferencesState.value
+	next.EarlyLocalPieces = enabled
 	return s.savePreferences(next)
 }
 

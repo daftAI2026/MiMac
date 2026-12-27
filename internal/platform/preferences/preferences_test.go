@@ -89,6 +89,51 @@ func TestCallbacksExposeLocalTextCleanupPreferences(t *testing.T) {
 	}
 }
 
+func TestStateCarriesEarlyLocalPiecesAndDefaultsOlderJSONOff(t *testing.T) {
+	want := State{Page: General, EarlyLocalPieces: true}
+	raw, err := json.Marshal(want)
+	testutil.NoError(t, err)
+	var got State
+	testutil.NoError(t, json.Unmarshal(raw, &got))
+	if !got.EarlyLocalPieces {
+		t.Fatalf("early local pieces state round trip = %+v", got)
+	}
+
+	var older State
+	testutil.NoError(t, json.Unmarshal([]byte(`{"Page":"general","Login":true}`), &older))
+	if older.EarlyLocalPieces {
+		t.Fatalf("older state JSON enabled early local pieces: %+v", older)
+	}
+}
+
+func TestCallbacksExposeEarlyLocalPieces(t *testing.T) {
+	var enabled bool
+	callbacks := Callbacks{EarlyLocalPieces: func(value bool) { enabled = value }}
+	if callbacks.EarlyLocalPieces == nil {
+		t.Fatal("early local pieces callback is missing")
+	}
+	callbacks.EarlyLocalPieces(true)
+	if !enabled {
+		t.Fatal("early local pieces callback did not report enabled")
+	}
+}
+
+func TestNativeEarlyLocalPiecesControlHasAccessibleContract(t *testing.T) {
+	source, err := os.ReadFile("native/SettingsForm.swift")
+	testutil.NoError(t, err)
+	for _, contract := range []string{
+		`experimentalLabel("长句提前识别")`,
+		`var EarlyLocalPieces: Bool? = nil`,
+		`.accessibilityIdentifier("dictation-early-local-pieces")`,
+		`本机 Qwen 收音满 20 秒后会尝试按停顿分段。`,
+		`可能改变断句并增加耗电，下次按下生效。`,
+	} {
+		if !strings.Contains(string(source), contract) {
+			t.Errorf("native early local pieces form is missing contract %q", contract)
+		}
+	}
+}
+
 func TestNativeTextCleanupControlsKeepAccessibleLabelsAndMasterGate(t *testing.T) {
 	source, err := os.ReadFile("native/SettingsForm.swift")
 	testutil.NoError(t, err)
