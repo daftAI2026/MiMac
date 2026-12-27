@@ -6,7 +6,10 @@ import (
 	"mimac.local/mimac/internal/bridge"
 )
 
-const maxReceiverPCMHistoryBytes = 16 << 20
+const (
+	maxReceiverPCMHistoryBytes  = 16 << 20
+	maxRecordingPCMHistoryBytes = 40 << 20
+)
 
 type PCMHistoryStatus string
 
@@ -27,8 +30,8 @@ type ReceiverPCM struct {
 }
 
 // pcmHistory retains source samples for opted-in recording or receiver
-// recovery. Capacity grows with captured audio and is capped at
-// 16 MiB of int16 PCM per session.
+// recovery. Capacity grows with captured audio. Recovery-only sessions are
+// capped at 16 MiB; explicitly retained recordings are capped at 40 MiB.
 type pcmHistory struct {
 	mu       sync.Mutex
 	max      int
@@ -37,8 +40,12 @@ type pcmHistory struct {
 	released bool
 }
 
-func newPCMHistory() *pcmHistory {
-	return &pcmHistory{max: maxReceiverPCMHistoryBytes / 2}
+func newPCMHistory(retainRecording, longHistoryAudio bool) *pcmHistory {
+	limit := maxReceiverPCMHistoryBytes
+	if retainRecording && longHistoryAudio {
+		limit = maxRecordingPCMHistoryBytes
+	}
+	return &pcmHistory{max: limit / 2}
 }
 
 func (h *pcmHistory) append(samples []int16) {

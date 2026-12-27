@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -346,8 +347,56 @@ func sourceSamples(t *testing.T, source *sourceStub, pcm []int16) {
 	source.reads <- readResult{pcm: pcm}
 }
 
+func TestRetainedPCMHistoryCanRecordTwentyMinutesAt16k(t *testing.T) {
+	history := newPCMHistory(true, true)
+	wantSamples := 20 * 60 * 16000
+	if history.max < wantSamples {
+		t.Fatalf("retained PCM limit = %d samples, want at least %d for 20 minutes at 16 kHz", history.max, wantSamples)
+	}
+	block := make([]int16, 16000)
+	for i := range block {
+		block[i] = int16(i - len(block)/2)
+	}
+	for second := 0; second < 20*60; second++ {
+		history.append(block)
+	}
+	if history.overflow || len(history.samples) != wantSamples {
+		t.Fatalf("20-minute recording = %d samples, overflow=%t; want %d", len(history.samples), history.overflow, wantSamples)
+	}
+	recording := history.take(bridge.SessionToken{}, 16000, true)
+	defer clear(recording.Samples)
+	if recording.Status != PCMHistoryComplete || len(recording.Samples) != wantSamples ||
+		recording.Samples[0] != block[0] || recording.Samples[len(recording.Samples)-1] != block[len(block)-1] {
+		t.Fatalf("20-minute recording transfer = status %q, samples %d", recording.Status, len(recording.Samples))
+	}
+}
+
+func TestPCMHistoryLongLimitRequiresBothOptIns(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		retainRecording bool
+		longHistory     bool
+		wantLimit       int
+	}{
+		{name: "recovery only", wantLimit: maxReceiverPCMHistoryBytes},
+		{name: "long flag without recording", longHistory: true, wantLimit: maxReceiverPCMHistoryBytes},
+		{name: "recording without long flag", retainRecording: true, wantLimit: maxReceiverPCMHistoryBytes},
+		{name: "retained long recording", retainRecording: true, longHistory: true, wantLimit: maxRecordingPCMHistoryBytes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			history := newPCMHistory(tc.retainRecording, tc.longHistory)
+			if got := history.max * 2; got != tc.wantLimit {
+				t.Fatalf("PCM byte limit = %d, want %d", got, tc.wantLimit)
+			}
+		})
+	}
+}
+
 func TestRecoverableReceiverStopOverflowIsExplicit(t *testing.T) {
-	history := newPCMHistory()
+	history := newPCMHistory(false, false)
+	if got, want := history.max*2, maxReceiverPCMHistoryBytes; got != want {
+		t.Fatalf("recovery-only PCM byte limit = %d, want %d", got, want)
+	}
 	pcm := make([]int16, history.max)
 	pcm[0], pcm[len(pcm)-1] = 17, 29
 	history.append(pcm)
@@ -361,6 +410,57 @@ func TestRecoverableReceiverStopOverflowIsExplicit(t *testing.T) {
 	retained := history.take(bridge.SessionToken{}, 8000, true)
 	if retained.Status != PCMHistoryOverflow || retained.Samples != nil {
 		t.Fatalf("overflow result = %+v", retained)
+	}
+}
+
+func TestPCMHistoryAppendRacingTakeTransfersStablePrefix(t *testing.T) {
+	history := &pcmHistory{max: 1024}
+	history.append([]int16{7, 8})
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	workers.Add(2)
+	go func() {
+		defer workers.Done()
+		<-start
+		for i := 0; i < 64; i++ {
+			history.append([]int16{1})
+		}
+	}()
+	results := make(chan *ReceiverPCM, 1)
+	go func() {
+		defer workers.Done()
+		<-start
+		results <- history.take(bridge.SessionToken{}, 16000, true)
+	}()
+	close(start)
+	workers.Wait()
+	recording := <-results
+	defer clear(recording.Samples)
+	if recording.Status != PCMHistoryComplete || len(recording.Samples) < 2 || len(recording.Samples) > 66 ||
+		recording.Samples[0] != 7 || recording.Samples[1] != 8 {
+		t.Fatalf("concurrent take transferred an invalid recording: status=%q samples=%v", recording.Status, recording.Samples)
+	}
+	for _, sample := range recording.Samples[2:] {
+		if sample != 1 {
+			t.Fatalf("concurrent append mutated transferred sample to %d", sample)
+		}
+	}
+}
+
+func TestRetainedPCMHistoryCapsAt40MiBAndDropsOverflow(t *testing.T) {
+	history := newPCMHistory(true, true)
+	if got, want := history.max*2, maxRecordingPCMHistoryBytes; got != want {
+		t.Fatalf("retained PCM byte limit = %d, want %d", got, want)
+	}
+	pcm := make([]int16, history.max)
+	history.append(pcm)
+	history.append([]int16{31})
+	if !history.overflow || len(history.samples) != 0 {
+		t.Fatal("over-limit recording did not discard the retained audio")
+	}
+	recording := history.take(bridge.SessionToken{}, 16000, true)
+	if recording.Status != PCMHistoryOverflow || recording.Samples != nil {
+		t.Fatalf("over-limit recording result = %+v", recording)
 	}
 }
 
@@ -653,7 +753,7 @@ func TestRecoverableReceiverStopRaceKeepsEarlyEventBeforeTerminal(t *testing.T) 
 }
 
 func TestReceiverPCMHistoryIncompleteClearsSamples(t *testing.T) {
-	history := newPCMHistory()
+	history := newPCMHistory(false, false)
 	history.append([]int16{3, 5, 8})
 	backing := history.samples
 	result := history.take(bridge.SessionToken{}, 16000, false)
@@ -666,7 +766,7 @@ func TestReceiverPCMHistoryIncompleteClearsSamples(t *testing.T) {
 }
 
 func TestReceiverPCMHistoryTransfersPartialOnlyToOptedInHistory(t *testing.T) {
-	history := newPCMHistory()
+	history := newPCMHistory(true, false)
 	history.append([]int16{13, -21, 34})
 	backing := history.samples
 	result := history.takeForHistory(bridge.SessionToken{}, 16000, false)
@@ -691,6 +791,7 @@ func TestReceiverPCMHistoryClearedAfterNormalDrainAndCancellation(t *testing.T) 
 				resources := testResources(source, sink)
 				resources.RecoverableReceiverStop = func(error) bool { return true }
 				resources.RetainRecording = true
+				resources.LongHistoryAudio = mode == "normal-drain"
 				resources.WatchReceiver = func(ctx context.Context) error {
 					<-ctx.Done()
 					return ctx.Err()
@@ -709,6 +810,13 @@ func TestReceiverPCMHistoryClearedAfterNormalDrainAndCancellation(t *testing.T) 
 			runtime.mu.Unlock()
 			if history == nil {
 				t.Fatal("opted-in session did not allocate a PCM history")
+			}
+			wantLimit := maxReceiverPCMHistoryBytes
+			if mode == "normal-drain" {
+				wantLimit = maxRecordingPCMHistoryBytes
+			}
+			if got := history.max * 2; got != wantLimit {
+				t.Fatalf("runtime PCM byte limit = %d, want %d", got, wantLimit)
 			}
 			source.reads <- readResult{pcm: []int16{1, 2}}
 			select {

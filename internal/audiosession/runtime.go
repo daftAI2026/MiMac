@@ -76,6 +76,10 @@ type Resources struct {
 	// RetainRecording transfers source PCM to the host at normal completion.
 	// The reader shares its bounded buffer with early receiver-stop recovery.
 	RetainRecording bool
+	// LongHistoryAudio opts explicitly retained recordings into a 40 MiB PCM
+	// history limit. It has no effect unless RetainRecording is also true.
+	// The default false keeps short recovery and relay captures at 16 MiB.
+	LongHistoryAudio bool
 	// DrainTimeout optionally extends the sink-finalization phase for adapters
 	// whose documented finish operation may wait beyond the ordinary tail
 	// deadline. Zero keeps the shared default. It does not extend Source.Stop.
@@ -715,7 +719,7 @@ func (r *Runtime) run(s *resource) {
 	if validPCM {
 		s.pcmRate = resources.SampleRate
 		if resources.RecoverableReceiverStop != nil || resources.RetainRecording {
-			s.receiverPCM = newPCMHistory()
+			s.receiverPCM = newPCMHistory(resources.RetainRecording, resources.LongHistoryAudio)
 		}
 		if resources.RecoverableReceiverStop != nil {
 			s.sinkWriteCtx, s.sinkWriteCancel = context.WithCancel(s.ctx)
