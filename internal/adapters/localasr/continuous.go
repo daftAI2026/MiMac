@@ -22,12 +22,12 @@ const maxOutstandingBytes = 16 << 20
 const startPieceBytes = 60 * SampleRate * 2
 
 const (
-	managedPieceStartSamples   = 60 * SampleRate
-	managedPieceMinPending     = 30 * SampleRate
-	managedPieceMinSamples     = 20 * SampleRate
-	managedPieceMaxSamples     = 45 * SampleRate
-	managedPiecePauseSamples   = 300 * SampleRate / 1000
-	managedPieceRecheckSamples = SampleRate
+	managedPieceStartSamples = 60 * SampleRate
+	managedPieceMinPending   = 30 * SampleRate
+	managedPieceMinSamples   = 20 * SampleRate
+	managedPieceMaxSamples   = 45 * SampleRate
+	managedPiecePauseSamples = 300 * SampleRate / 1000
+	pieceRecheckSamples      = SampleRate
 
 	earlyPieceStartSamples    = 20 * SampleRate
 	earlyPieceMinPending      = 15 * SampleRate
@@ -35,7 +35,6 @@ const (
 	earlyPieceWindowEnd       = 25 * SampleRate
 	earlyPiecePauseSamples    = 300 * SampleRate / 1000
 	earlyPieceFallbackSamples = SampleRate / 10
-	earlyPieceRecheckSamples  = SampleRate
 )
 
 var errRecognitionBacklog = errors.New("local ASR: outstanding audio exceeds decoder backlog")
@@ -60,7 +59,6 @@ type continuousSink struct {
 	acceptedSamples       int64
 	coveredSamples        int64
 	nextPieceCheck        int64
-	nextEarlyCheck        int64
 	err                   error
 	result                strings.Builder
 }
@@ -86,7 +84,7 @@ func (s *continuousSink) enableEarlyPieces(notify func(string, int64, int64)) er
 		return errEarlyPiecesEnabled
 	}
 	s.earlyNotify = notify
-	s.nextEarlyCheck = earlyPieceStartSamples
+	s.nextPieceCheck = earlyPieceStartSamples
 	return nil
 }
 
@@ -130,10 +128,10 @@ func (s *continuousSink) TryWrite(samples []int16) error {
 
 func (s *continuousSink) shouldConsumeLocked() bool {
 	if s.earlyNotify != nil {
-		return !s.earlyStopped && s.acceptedSamples >= s.nextEarlyCheck && int64(len(s.pending)/2) >= earlyPieceMinPending
+		return !s.earlyStopped && s.acceptedSamples >= s.nextPieceCheck && int64(len(s.pending)/2) >= earlyPieceMinPending
 	}
 	return s.acceptedSamples >= managedPieceStartSamples && int64(len(s.pending)/2) >= managedPieceMinPending &&
-		(s.nextPieceCheck == 0 || s.acceptedSamples >= s.nextPieceCheck)
+		s.acceptedSamples >= s.nextPieceCheck
 }
 
 func (s *continuousSink) failLocked(err error) {
@@ -164,8 +162,7 @@ func (s *continuousSink) consume() {
 			return
 		}
 		early := s.earlyNotify != nil
-		planning := early && !s.sealed
-		sealed := s.sealed
+		planning := !s.sealed
 		accepted := s.acceptedSamples
 		pcm := s.pending[:n:n]
 		// Only this consumer reads or resets frame energies. Close and Drain
@@ -177,39 +174,27 @@ func (s *continuousSink) consume() {
 		s.mu.Unlock()
 		switch {
 		case planning:
-			cut, ready := frames.cut(pcm)
+			var cut int
+			var ready bool
+			if early {
+				cut, ready = frames.cut(pcm)
+			} else {
+				cut, ready = frames.managedCut(pcm)
+			}
 			s.mu.Lock()
-			// Recheck after the unlocked search. If Drain arrived first, plan
-			// nothing and restart with the entire remaining input under the seal.
+			// A concurrent Drain owns the entire unclaimed tail. Re-evaluate
+			// under its seal before starting any further recognition.
 			if s.sealed || s.closed || s.err != nil {
 				continue
 			}
 			if !ready {
-				s.nextEarlyCheck = accepted + earlyPieceRecheckSamples
-				// A write during the search may already have crossed the next check.
+				s.nextPieceCheck = accepted + pieceRecheckSamples
 				continue
 			}
 			n = cut
 			s.mu.Unlock()
 		case early:
-			// Bound each decoder request even if the producer outran it.
 			n = min(n, startPieceBytes)
-		case !sealed:
-			checkBytes := min(n, managedPieceMaxSamples*2)
-			cut, ready := managedPieceCut(pcm[:checkBytes])
-			s.mu.Lock()
-			// A seal or cancellation during the unlocked search owns the next
-			// decision. Restart so Drain keeps its existing final-piece rules.
-			if s.sealed || s.closed || s.err != nil {
-				continue
-			}
-			if !ready {
-				s.nextPieceCheck = accepted + managedPieceRecheckSamples
-				continue
-			}
-			n = cut
-			s.nextPieceCheck = 0
-			s.mu.Unlock()
 		case n >= startPieceBytes:
 			n = pieceCut(pcm[:startPieceBytes])
 		}
@@ -227,7 +212,7 @@ func (s *continuousSink) consume() {
 			// A recoverable piece rejection leaves the samples unclaimed.
 			// Only Drain may try the remaining audio. Never resubmit to a failed
 			// worker, after cancellation, or once a deadline expired.
-			if planning && s.canDeferPiece(err) {
+			if planning && early && s.canDeferPiece(err) {
 				s.earlyStopped = true
 				s.frames = nil
 				continue
@@ -244,7 +229,7 @@ func (s *continuousSink) consume() {
 		}
 		s.coveredSamples += int64(n / 2)
 		grew := appendPiece(&s.result, text)
-		if planning && !s.sealed && grew {
+		if planning && early && !s.sealed && grew {
 			notify := s.earlyNotify
 			confirmed, covered, accepted := s.result.String(), s.coveredSamples, s.acceptedSamples
 			s.mu.Unlock()
@@ -342,115 +327,6 @@ func (s *continuousSink) Close() error {
 		<-running
 	}
 	return nil
-}
-
-// managedPieceCut prefers a completed low-energy pause between 20 and 45
-// seconds. An open quiet tail is left alone while more capture may arrive.
-// At 45 seconds, retain pieceCut's existing near-30-second fallback.
-func managedPieceCut(pcm []byte) (int, bool) {
-	const frameSamples = SampleRate / 50 // 20 ms
-	const minFrames = managedPiecePauseSamples / frameSamples
-	const minFrame = managedPieceMinSamples / frameSamples
-	const maxFrame = managedPieceMaxSamples / frameSamples
-	const targetFrame = 30 * 50
-	const lookStartFrame = minFrame - minFrames
-	samples := len(pcm) / 2
-	endFrame := min(samples, managedPieceMaxSamples) / frameSamples
-	if endFrame <= minFrame {
-		return 0, false
-	}
-	energy := make([]int64, endFrame-lookStartFrame)
-	peak := int64(0)
-	for i := range energy {
-		frameIndex := lookStartFrame + i
-		begin := frameIndex * frameSamples * 2
-		frame := pcm[begin : begin+frameSamples*2]
-		for j := 0; j < len(frame); j += 2 {
-			v := int64(int16(binary.LittleEndian.Uint16(frame[j:])))
-			if v < 0 {
-				v = -v
-			}
-			energy[i] += v
-		}
-		if frameIndex >= minFrame {
-			peak = max(peak, energy[i])
-		}
-	}
-	threshold := peak / 32
-	best, bestRun := -1, 0
-	bestDistance := maxFrame
-	for i := 0; i < len(energy); {
-		if energy[i] > threshold {
-			i++
-			continue
-		}
-		j := i + 1
-		for j < len(energy) && energy[j] <= threshold {
-			j++
-		}
-		run := j - i
-		center := lookStartFrame + i + run/2
-		closed := j < len(energy)
-		if closed && run >= minFrames && center >= minFrame && center <= maxFrame {
-			distance := center - targetFrame
-			if distance < 0 {
-				distance = -distance
-			}
-			if run > bestRun || run == bestRun && distance < bestDistance {
-				best, bestRun, bestDistance = center, run, distance
-			}
-		}
-		i = j
-	}
-	if best >= 0 {
-		return best * frameSamples * 2, true
-	}
-	if samples < managedPieceMaxSamples {
-		return 0, false
-	}
-	return pieceCut(pcm[:managedPieceMaxSamples*2]), true
-}
-
-// Choose the midpoint of the longest quiet run (at least 300 ms), or the
-// quietest 100 ms when speech continues. Ties favor 30 s. This is a relative
-// energy heuristic, never an endpoint or a license to discard weak samples.
-func pieceCut(pcm []byte) int {
-	const frame = SampleRate * 2 / 50 // 20 ms
-	const lo, target, hi = 20 * 50, 30 * 50, 45 * 50
-	var energy [hi - lo]int
-	peak := 0
-	for i := range energy {
-		f := pcm[(lo+i)*frame : (lo+i+1)*frame]
-		for j := 0; j < len(f); j += 2 {
-			v := int(int16(binary.LittleEndian.Uint16(f[j:])))
-			if v < 0 {
-				v = -v
-			}
-			energy[i] += v
-		}
-		peak = max(peak, energy[i])
-	}
-	distance := func(i int) int { return max(i-(target-lo), target-lo-i) }
-	best, run, longest, window, lowest := target-lo, 0, 0, 0, -1
-	for i, e := range energy {
-		window += e
-		if i >= 5 {
-			window -= energy[i-5]
-		}
-		if i >= 4 && longest == 0 && (lowest < 0 || window < lowest || window == lowest && distance(i-2) < distance(best)) {
-			lowest, best = window, i-2
-		}
-		if e > peak/32 {
-			run = 0
-			continue
-		}
-		run++
-		center := i + 1 - run/2
-		if run >= 15 && (run > longest || run == longest && distance(center) < distance(best)) {
-			longest, best = run, center
-		}
-	}
-	return (lo + best) * frame
 }
 
 func appendPiece(b *strings.Builder, text string) bool {

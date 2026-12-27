@@ -1,5 +1,5 @@
-// [INPUT] A growing pending mono s16le PCM prefix for one early-piece search.
-// [OUTPUT] The legacy early-piece cut using incrementally accumulated frame energy.
+// [INPUT] A growing pending mono s16le PCM prefix for one fixed pause-search mode.
+// [OUTPUT] Ordinary and early cuts using incrementally accumulated frame energy.
 // [POS] One consumer owns the cache and resets it whenever pending audio is consumed or discarded.
 package localasr
 
@@ -9,7 +9,7 @@ const (
 	pauseFrameSamples     = SampleRate / 50 // 20 ms
 	pauseSearchStartFrame = earlyPieceWindowStart / pauseFrameSamples
 	pauseSearchEndFrame   = earlyPieceWindowEnd / pauseFrameSamples
-	pauseSearchFrameCount = pauseSearchEndFrame - pauseSearchStartFrame
+	pauseSearchFrameCount = (managedPieceMaxSamples - managedPieceMinSamples + managedPiecePauseSamples) / pauseFrameSamples
 )
 
 // pauseFrameCache stores only per-frame energy, never PCM. It is valid while
@@ -23,7 +23,7 @@ type pauseFrameCache struct {
 	scannedSamples int64
 }
 
-// cut matches earlyPieceCut while scanning only newly complete 20 ms frames.
+// cut applies the early schedule while scanning only newly complete 20 ms frames.
 // The relative threshold can change as the prefix grows, so classification is
 // repeated over cached scalar energies on each call.
 func (c *pauseFrameCache) cut(pcm []byte) (int, bool) {
@@ -37,26 +37,7 @@ func (c *pauseFrameCache) cut(pcm []byte) (int, bool) {
 		c.resetIfShrunk(0)
 		return 0, false
 	}
-	targetFrames := end - pauseSearchStartFrame
-	c.resetIfShrunk(targetFrames)
-	for i := c.frameCount; i < targetFrames; i++ {
-		begin := (pauseSearchStartFrame + i) * pauseFrameSamples * 2
-		frame := pcm[begin : begin+pauseFrameSamples*2]
-		var sum int64
-		for j := 0; j < len(frame); j += 2 {
-			v := int64(int16(binary.LittleEndian.Uint16(frame[j:])))
-			if v < 0 {
-				v = -v
-			}
-			sum += v
-		}
-		c.energy[i] = sum
-		c.peak = max(c.peak, sum)
-		c.scannedSamples += pauseFrameSamples
-	}
-	c.frameCount = targetFrames
-
-	energy := c.energy[:c.frameCount]
+	energy := c.measure(pcm, pauseSearchStartFrame, pauseSearchStartFrame, end)
 	threshold := c.peak / 32
 	minFrames := earlyPiecePauseSamples / pauseFrameSamples
 	best, bestRun := -1, 0
@@ -110,4 +91,119 @@ func (c *pauseFrameCache) resetIfShrunk(targetFrames int) {
 	if targetFrames < c.frameCount {
 		c.reset()
 	}
+}
+
+// measure visits each complete frame once. The press chooses one schedule
+// before accepting audio, so start and peakBegin stay fixed until reset.
+func (c *pauseFrameCache) measure(pcm []byte, start, peakBegin, end int) []int64 {
+	targetFrames := end - start
+	c.resetIfShrunk(targetFrames)
+	for i := c.frameCount; i < targetFrames; i++ {
+		begin := (start + i) * pauseFrameSamples * 2
+		frame := pcm[begin : begin+pauseFrameSamples*2]
+		var sum int64
+		for j := 0; j < len(frame); j += 2 {
+			v := int64(int16(binary.LittleEndian.Uint16(frame[j:])))
+			if v < 0 {
+				v = -v
+			}
+			sum += v
+		}
+		c.energy[i] = sum
+		if start+i >= peakBegin {
+			c.peak = max(c.peak, sum)
+		}
+		c.scannedSamples += pauseFrameSamples
+	}
+	c.frameCount = targetFrames
+
+	return c.energy[:c.frameCount]
+
+}
+
+// managedCut prefers a completed low-energy pause between 20 and 45
+// seconds. An open quiet tail is left alone while more capture may arrive.
+// At 45 seconds, retain pieceCut's existing near-30-second fallback.
+func (c *pauseFrameCache) managedCut(pcm []byte) (int, bool) {
+	const frameSamples = SampleRate / 50 // 20 ms
+	const minFrames = managedPiecePauseSamples / frameSamples
+	const minFrame = managedPieceMinSamples / frameSamples
+	const maxFrame = managedPieceMaxSamples / frameSamples
+	const targetFrame = 30 * 50
+	const lookStartFrame = minFrame - minFrames
+	samples := len(pcm) / 2
+	endFrame := min(samples, managedPieceMaxSamples) / frameSamples
+	if endFrame <= minFrame {
+		return 0, false
+	}
+	energy := c.measure(pcm, lookStartFrame, minFrame, endFrame)
+	threshold := c.peak / 32
+	best, bestRun := -1, 0
+	bestDistance := maxFrame
+	for i := 0; i < len(energy); {
+		if energy[i] > threshold {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(energy) && energy[j] <= threshold {
+			j++
+		}
+		run := j - i
+		center := lookStartFrame + i + run/2
+		closed := j < len(energy)
+		if closed && run >= minFrames && center >= minFrame && center <= maxFrame {
+			distance := center - targetFrame
+			if distance < 0 {
+				distance = -distance
+			}
+			if run > bestRun || run == bestRun && distance < bestDistance {
+				best, bestRun, bestDistance = center, run, distance
+			}
+		}
+		i = j
+	}
+	if best >= 0 {
+		return best * frameSamples * 2, true
+	}
+	if samples < managedPieceMaxSamples {
+		return 0, false
+	}
+	return fullWindowCut(energy[minFrames:], c.peak), true
+}
+
+// Choose the midpoint of the longest quiet run (at least 300 ms), or the
+// quietest 100 ms when speech continues. Ties favor 30 s. This is a relative
+// energy heuristic, never an endpoint or a license to discard weak samples.
+func pieceCut(pcm []byte) int {
+	var c pauseFrameCache
+	energy := c.measure(pcm, 20*50, 20*50, 45*50)
+	return fullWindowCut(energy, c.peak)
+}
+
+func fullWindowCut(energy []int64, peak int64) int {
+	const frame = pauseFrameSamples * 2
+	const lo, target = 20 * 50, 30 * 50
+	distance := func(i int) int { return max(i-(target-lo), target-lo-i) }
+	best, run, longest := target-lo, 0, 0
+	var window, lowest int64 = 0, -1
+	for i, e := range energy {
+		window += e
+		if i >= 5 {
+			window -= energy[i-5]
+		}
+		if i >= 4 && longest == 0 && (lowest < 0 || window < lowest || window == lowest && distance(i-2) < distance(best)) {
+			lowest, best = window, i-2
+		}
+		if e > peak/32 {
+			run = 0
+			continue
+		}
+		run++
+		center := i + 1 - run/2
+		if run >= 15 && (run > longest || run == longest && distance(center) < distance(best)) {
+			longest, best = run, center
+		}
+	}
+	return (lo + best) * frame
 }

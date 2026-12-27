@@ -671,7 +671,7 @@ func TestContinuousManagedUpperFallbackKeepsThirtySecondTie(t *testing.T) {
 
 func TestManagedPieceCutRequiresCompletedPauseOfAtLeast300ms(t *testing.T) {
 	pcm := testPCMBytes(earlyTestPCM(30, [2]int{24 * SampleRate, 24*SampleRate + 200*SampleRate/1000}))
-	if cut, ready := managedPieceCut(pcm); ready {
+	if cut, ready := new(pauseFrameCache).managedCut(pcm); ready {
 		t.Fatalf("200 ms pause selected at %d samples", cut/2)
 	}
 }

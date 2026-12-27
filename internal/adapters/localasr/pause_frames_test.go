@@ -332,3 +332,20 @@ func TestConsumerOwnsPauseFrameCache(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedGrowingSearchKeepsCoverageAndScansOnlyNewFrames(t *testing.T) {
+	data := pauseTestBytes(pauseTestPCM(45, 300))
+	var growing pauseFrameCache
+	for seconds := 30; seconds <= 45; seconds++ {
+		prefix := data[:seconds*SampleRate*2]
+		cut, ok := growing.managedCut(prefix)
+		var fresh pauseFrameCache
+		want, ready := fresh.managedCut(prefix)
+		if cut != want || ok != ready || ok != (seconds == 45) || ok && cut != 30*SampleRate*2 {
+			t.Fatalf("second %d: incremental (%d,%t) fresh (%d,%t)", seconds, cut, ok, want, ready)
+		}
+		if int(growing.scannedSamples) != seconds*SampleRate-managedPieceMinSamples+managedPiecePauseSamples {
+			t.Fatalf("rescan at %ds: %d", seconds, growing.scannedSamples)
+		}
+	}
+}
