@@ -142,3 +142,28 @@ func TestPauseExpiryUsesAcceptedClockBeforeFirstPiece(t *testing.T) {
 		s.Close()
 	}
 }
+
+func TestPauseReadinessDuringSameSilence(t *testing.T) {
+	voice := slices.Repeat([]int16{99}, SampleRate/50)
+	quiet := make([]int16, SampleRate/2)
+	for _, resume := range []bool{false, true} {
+		ready := make(chan struct{})
+		p := pausePreview{ready: ready}
+		if p.observe(voice) || p.observe(quiet) || p.observe(quiet) {
+			t.Fatal("cold launch")
+		}
+		if resume && p.observe(voice) {
+			t.Fatal("resumed while loading")
+		}
+		close(ready)
+		if p.observe(nil) {
+			t.Fatal("triggered without new PCM")
+		}
+		if p.observe(quiet[:SampleRate/50]) == resume {
+			t.Fatalf("wrong admission after resume=%t", resume)
+		}
+		if p.observe(quiet) != resume || p.observe(quiet) {
+			t.Fatal("stale or duplicate admission")
+		}
+	}
+}

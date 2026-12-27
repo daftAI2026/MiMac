@@ -14,6 +14,8 @@ type pausePreview struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	decode       func(context.Context, []byte)
+	ready        <-chan struct{}
+	armed        bool
 	busy         atomic.Bool
 	energy, peak int64
 	frame, quiet int
@@ -35,7 +37,7 @@ func (s *Recognizer) EnablePausePreview(ctx context.Context, notify func(context
 	}
 	life, cancel := context.WithCancel(ctx)
 	rt, load := s.runtime, s.load
-	c.pause = &pausePreview{ctx: life, cancel: cancel, decode: func(ctx context.Context, pcm []byte) {
+	c.pause = &pausePreview{ctx: life, cancel: cancel, ready: load.done, decode: func(ctx context.Context, pcm []byte) {
 		rt.mu.Lock()
 		request, err := rt.previewRequestLocked(ctx, load, 80*time.Millisecond)
 		rt.mu.Unlock()
@@ -55,7 +57,9 @@ func (s *Recognizer) EnablePausePreview(ctx context.Context, notify func(context
 // Keep fractional frames across writes. A pause has no effect on the final cut.
 func (p *pausePreview) observe(samples []int16) bool {
 	const frameSamples = SampleRate / 50
-	trigger := false
+	if len(samples) == 0 {
+		return false
+	}
 	for _, v := range samples {
 		n := int64(v)
 		if n < 0 {
@@ -70,15 +74,28 @@ func (p *pausePreview) observe(samples []int16) bool {
 		if p.peak > 0 && p.energy <= p.peak/32 {
 			p.quiet++
 			if p.quiet == 25 {
-				trigger = true
+				p.armed = true
 			}
 		} else {
 			p.quiet = 0
-			trigger = false
+			p.armed = false
 		}
 		p.energy, p.frame = 0, 0
 	}
-	return trigger
+	if !p.armed {
+		return false
+	}
+	// Loading may finish during the same pause. Check only when PCM
+	// arrives. A resumed voice disarms the pause before this check.
+	if p.ready != nil {
+		select {
+		case <-p.ready:
+		default:
+			return false
+		}
+	}
+	p.armed = false
+	return true
 }
 
 func (s *continuousSink) stopPauseLocked() {
