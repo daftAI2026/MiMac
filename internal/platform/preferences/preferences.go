@@ -45,6 +45,10 @@ type State struct {
 	AutomaticDictationFallback bool
 	LocalCaptionFallback       bool
 	CanUseLocalCaptions        bool
+	// Cleanup uses deterministic local rules on the next final transcript.
+	CleanupEnabled   bool
+	CleanupSpacing   bool
+	CleanupFilenames bool
 	// OnlyShowMiMacVoicePrompt is a global opt-in. Only the selected tool's
 	// registered native presentation adapter can act on it.
 	OnlyShowMiMacVoicePrompt bool
@@ -110,6 +114,9 @@ type Callbacks struct {
 	ExperimentalIMECapture     func(bool)
 	AutomaticDictationFallback func(bool)
 	LocalCaptionFallback       func(bool)
+	CleanupEnabled             func(bool)
+	CleanupSpacing             func(bool)
+	CleanupFilenames           func(bool)
 	OnlyShowMiMacVoicePrompt   func(bool)
 	DotAtBottom                func(bool)
 	Appearance                 func(string)

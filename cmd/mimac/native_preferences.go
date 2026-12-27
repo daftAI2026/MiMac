@@ -63,6 +63,9 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 		AutomaticDictationFallback: !p.value.DisableDictationFallback,
 		FallbackProviders:          fallbackProviders,
 		SelectedFallbackProvider:   selectedFallbackProvider,
+		CleanupEnabled:             p.value.CleanupEnabled,
+		CleanupSpacing:             p.value.CleanupSpacing,
+		CleanupFilenames:           p.value.CleanupFilenames,
 		CanFollowVoiceTool:         canFollowVoiceToolPrompt(tool),
 		ShowLiveText:               p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
 		OnlyShowMiMacVoicePrompt: p.value.OnlyShowMiMacVoicePrompt,
@@ -271,6 +274,18 @@ func (s *shell) syncPreferencesForm() {
 		},
 		LocalCaptionFallback: func(enabled bool) {
 			_ = s.applyLocalCaptionPreference(enabled)
+			s.syncPreferencesForm()
+		},
+		CleanupEnabled: func(enabled bool) {
+			_ = s.applyCleanupEnabledPreference(enabled)
+			s.syncPreferencesForm()
+		},
+		CleanupSpacing: func(enabled bool) {
+			_ = s.applyCleanupSpacingPreference(enabled)
+			s.syncPreferencesForm()
+		},
+		CleanupFilenames: func(enabled bool) {
+			_ = s.applyCleanupFilenamesPreference(enabled)
 			s.syncPreferencesForm()
 		},
 		OnlyShowMiMacVoicePrompt: func(enabled bool) {

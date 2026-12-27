@@ -38,6 +38,9 @@ private struct PreferencesState: Decodable {
     var CopyDictationToClipboard = false
     var AutomaticDictationFallback: Bool? = nil
     var LocalCaptionFallback: Bool? = nil
+    var CleanupEnabled: Bool? = nil
+    var CleanupSpacing: Bool? = nil
+    var CleanupFilenames: Bool? = nil
  var ExperimentalIMECapture: Bool? = nil
     var CanUseLocalCaptions: Bool? = nil
     var LiveTextSupported: Bool? = nil
@@ -369,6 +372,7 @@ private struct SettingsForm: View {
                     inputMethodEnhancementSection
                 }
                 dictationRecordSection
+                textCleanupSection
                 permissionsSection
             }
             if page == .dictation {
@@ -556,6 +560,32 @@ private struct SettingsForm: View {
             }
         } header: {
             Text("听写记录").font(.system(size: state.BodySize, weight: .semibold))
+        }
+    }
+
+    private var textCleanupSection: some View {
+        let enabled = state.CleanupEnabled ?? false
+        let spacing = state.CleanupSpacing ?? false
+        let filenames = state.CleanupFilenames ?? false
+        return Section {
+            Toggle("启用本机定稿整理", isOn: toggle(enabled, kind: 22))
+                .id("dictation-cleanup-enabled-\(enabled)")
+                .accessibilityIdentifier("dictation-cleanup-enabled")
+                .accessibilityHint("只使用本机固定规则处理最终文字，不调用生成式或联网服务。设置在下一次按下时生效。")
+
+            Toggle("中英文与数字间距", isOn: toggle(spacing, kind: 23))
+                .id("dictation-cleanup-spacing-\(enabled)-\(spacing)")
+                .accessibilityIdentifier("dictation-cleanup-spacing")
+                .accessibilityHint("在汉字与拉丁字母或数字相邻处插入半角空格。")
+                .disabled(!enabled)
+
+            Toggle("文件名格式", isOn: toggle(filenames, kind: 24))
+                .id("dictation-cleanup-filenames-\(enabled)-\(filenames)")
+                .accessibilityIdentifier("dictation-cleanup-filenames")
+                .accessibilityHint("只整理明确拼读且符合支持格式的文件名。")
+                .disabled(!enabled)
+        } header: {
+            Text("本机文字整理").font(.system(size: state.BodySize, weight: .semibold))
         }
     }
 
