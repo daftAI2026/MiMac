@@ -291,6 +291,9 @@ func TestEnableEarlyPiecesRequiresManagedUnusedRecognizer(t *testing.T) {
 	if err := batch.EnableEarlyPieces(callback); err == nil {
 		t.Fatal("non-managed recognizer accepted early pieces")
 	}
+	if err := batch.EnableEarlySegmentation(); err == nil {
+		t.Fatal("non-managed recognizer accepted early segmentation")
+	}
 
 	sink := newContinuousSink(t.Context(), func(context.Context, []byte) (string, error) { return "", nil })
 	defer sink.Close()
@@ -304,6 +307,21 @@ func TestEnableEarlyPiecesRequiresManagedUnusedRecognizer(t *testing.T) {
 	if err := r.EnableEarlyPieces(callback); err == nil {
 		t.Fatal("duplicate enable accepted")
 	}
+	if err := r.EnableEarlySegmentation(); err == nil {
+		t.Fatal("early segmentation accepted after early pieces")
+	}
+	segmented := newContinuousSink(t.Context(), func(context.Context, []byte) (string, error) { return "", nil })
+	defer segmented.Close()
+	r = &Recognizer{Sink: segmented}
+	if err := r.EnableEarlySegmentation(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.EnableEarlySegmentation(); err == nil {
+		t.Fatal("duplicate segmentation accepted")
+	}
+	if err := r.EnableEarlyPieces(callback); err == nil {
+		t.Fatal("early pieces accepted after segmentation")
+	}
 	later := newContinuousSink(t.Context(), func(context.Context, []byte) (string, error) { return "", nil })
 	defer later.Close()
 	r = &Recognizer{Sink: later}
@@ -312,6 +330,103 @@ func TestEnableEarlyPiecesRequiresManagedUnusedRecognizer(t *testing.T) {
 	}
 	if err := r.EnableEarlyPieces(callback); err == nil {
 		t.Fatal("enable after first TryWrite accepted")
+	}
+	if err := r.EnableEarlySegmentation(); err == nil {
+		t.Fatal("segmentation after first TryWrite accepted")
+	}
+}
+
+func TestContinuousEarlySegmentationDoesNotNotifyOrPreview(t *testing.T) {
+	input := earlyTestPCM(40, [2]int{16 * SampleRate, 16*SampleRate + 600*SampleRate/1000})
+	requests := make(chan []byte, 4)
+	var calls int
+	sink := newContinuousSink(t.Context(), func(_ context.Context, pcm []byte) (string, error) {
+		calls++
+		requests <- bytes.Clone(pcm)
+		return fmt.Sprintf("piece%d", calls), nil
+	})
+	defer sink.Close()
+	rec := &Recognizer{
+		Sink:    sink,
+		session: t.Context(),
+		runtime: &Runtime{},
+		load:    &workerLoad{model: Recommendation{Family: FamilyQwen}},
+	}
+	if err := rec.EnableEarlySegmentation(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.EnablePausePreview(t.Context(), func(context.Context, string) { t.Error("preview ran without a subscriber") }); err == nil {
+		t.Fatal("segmentation enabled pause preview without an early pieces subscriber")
+	}
+	if err := rec.TryWrite(input); err != nil {
+		t.Fatal(err)
+	}
+	waitContinuousIdle(t, sink)
+	earlyCalls := calls
+	if earlyCalls == 0 {
+		t.Fatal("early segmentation did not decode during capture")
+	}
+	if err := rec.Drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var decoded []byte
+	for len(requests) > 0 {
+		decoded = append(decoded, (<-requests)...)
+	}
+	if got, want := len(decoded)/2, len(input); got != want || !bytes.Equal(decoded, testPCMBytes(input)) {
+		t.Fatalf("segmented recognition covered %d samples, want %d with exact PCM", got, want)
+	}
+	if text, final, err := rec.Transcript(); err != nil || !final || text != "piece1 piece2" {
+		t.Fatalf("final transcript %q final=%t err=%v", text, final, err)
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if sink.pause != nil || sink.earlyNotify != nil {
+		t.Fatal("segmentation created a preview or text notification subscription")
+	}
+}
+
+func TestContinuousEarlySegmentationKeepsExplicitPartialHandler(t *testing.T) {
+	input := earlyTestPCM(20, [2]int{16 * SampleRate, 16*SampleRate + 600*SampleRate/1000})
+	partials := make(chan string, 2)
+	var calls int
+	sink := newContinuousSink(t.Context(), func(context.Context, []byte) (string, error) {
+		calls++
+		return fmt.Sprintf("piece%d", calls), nil
+	})
+	defer sink.Close()
+	rec := &Recognizer{Sink: sink, session: t.Context()}
+	if err := rec.SetPartialHandler(func(stable, tentative string) {
+		if tentative != "" {
+			t.Error("unexpected tentative partial")
+		}
+		partials <- stable
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.EnableEarlySegmentation(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.TryWrite(input); err != nil {
+		t.Fatal(err)
+	}
+	waitContinuousIdle(t, sink)
+	select {
+	case got := <-partials:
+		if got != "piece1" {
+			t.Fatalf("partial %q, want first confirmed segment", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("explicit partial handler did not receive the confirmed segment")
+	}
+	if err := rec.Drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if text, final, err := rec.Transcript(); err != nil || !final || text != "piece1 piece2" {
+		t.Fatalf("final transcript %q final=%t err=%v", text, final, err)
+	}
+	if len(partials) != 0 {
+		t.Fatalf("Drain emitted %d extra partial notifications", len(partials))
 	}
 }
 

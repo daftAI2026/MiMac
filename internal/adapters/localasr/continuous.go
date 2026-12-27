@@ -39,7 +39,8 @@ const (
 
 var errRecognitionBacklog = errors.New("local ASR: outstanding audio exceeds decoder backlog")
 var errEarlyPiecesStarted = errors.New("local ASR: early pieces must be enabled before writing audio")
-var errEarlyPiecesEnabled = errors.New("local ASR: early pieces are already enabled")
+var errEarlySegmentationStarted = errors.New("local ASR: early segmentation must be enabled before writing audio")
+var errEarlySegmentationEnabled = errors.New("local ASR: early segmentation is already enabled")
 var errEarlyPiecesCallback = errors.New("local ASR: early pieces callback is required")
 
 type continuousSink struct {
@@ -47,6 +48,7 @@ type continuousSink struct {
 	frames                *pauseFrameCache
 	partial               func(string, string)
 	earlyNotify           func(string, int64, int64)
+	earlyEnabled          bool
 	ctx                   context.Context
 	cancel                context.CancelCauseFunc
 	decode                func(context.Context, []byte) (string, error)
@@ -69,20 +71,25 @@ func newContinuousSink(parent context.Context, decode func(context.Context, []by
 }
 
 func (s *continuousSink) enableEarlyPieces(notify func(string, int64, int64)) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if notify == nil {
 		return errEarlyPiecesCallback
 	}
+	return s.enableEarlySegmentation(notify)
+}
+
+func (s *continuousSink) enableEarlySegmentation(notify func(string, int64, int64)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed || s.sealed {
 		return openaispeech.ErrSessionEnded
 	}
 	if s.acceptedSamples != 0 {
-		return errEarlyPiecesStarted
+		return errEarlySegmentationStarted
 	}
-	if s.earlyNotify != nil {
-		return errEarlyPiecesEnabled
+	if s.earlyEnabled {
+		return errEarlySegmentationEnabled
 	}
+	s.earlyEnabled = true
 	s.earlyNotify = notify
 	s.nextPieceCheck = earlyPieceStartSamples
 	return nil
@@ -127,7 +134,7 @@ func (s *continuousSink) TryWrite(samples []int16) error {
 }
 
 func (s *continuousSink) shouldConsumeLocked() bool {
-	if s.earlyNotify != nil {
+	if s.earlyEnabled {
 		return !s.earlyStopped && s.acceptedSamples >= s.nextPieceCheck && int64(len(s.pending)/2) >= earlyPieceMinPending
 	}
 	return s.acceptedSamples >= managedPieceStartSamples && int64(len(s.pending)/2) >= managedPieceMinPending &&
@@ -161,7 +168,7 @@ func (s *continuousSink) consume() {
 			s.final = s.sealed
 			return
 		}
-		early := s.earlyNotify != nil
+		early := s.earlyEnabled
 		planning := !s.sealed
 		accepted := s.acceptedSamples
 		pcm := s.pending[:n:n]
@@ -229,7 +236,7 @@ func (s *continuousSink) consume() {
 		}
 		s.coveredSamples += int64(n / 2)
 		grew := appendPiece(&s.result, text)
-		if planning && early && !s.sealed && grew {
+		if planning && early && !s.sealed && grew && s.earlyNotify != nil {
 			notify := s.earlyNotify
 			confirmed, covered, accepted := s.result.String(), s.coveredSamples, s.acceptedSamples
 			s.mu.Unlock()

@@ -188,6 +188,17 @@ func (s *Recognizer) EnableEarlyPieces(notify func(confirmed string, coveredSamp
 	return c.enableEarlyPieces(notify)
 }
 
+// EnableEarlySegmentation opts a managed recognizer into the early piece
+// schedule without publishing confirmed-piece callbacks. Call it before the
+// first TryWrite.
+func (s *Recognizer) EnableEarlySegmentation() error {
+	c, ok := s.Sink.(*continuousSink)
+	if !ok {
+		return errors.New("local ASR: early segmentation requires a managed recognizer")
+	}
+	return c.enableEarlySegmentation(nil)
+}
+
 // SetPartialHandler exposes only completed, cumulative speech spans. Captions
 // are optional and never change segmentation, finalization or model input.
 func (s *Recognizer) SetPartialHandler(handler func(string, string)) error {

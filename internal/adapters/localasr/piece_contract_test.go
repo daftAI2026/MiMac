@@ -24,87 +24,97 @@ func TestPieceContractTimings(t *testing.T) {
 }
 
 func TestPieceContractDrainWhileClaimed(t *testing.T) {
-	for _, name := range []string{"success", "unclaimed_error", "issued_error", "dead_worker", "cancel"} {
-		t.Run(name, func(t *testing.T) {
-			claimed, release := make(chan struct{}), make(chan struct{})
-			samples := make([]int16, 20*SampleRate)
-			for i := range samples {
-				if i < 15*SampleRate || i >= 16*SampleRate {
-					samples[i] = int16(1500 + i%100)
-				}
-			}
-			var spans [][]byte
-			firstErr := errors.New("preparation failed")
-			worker := &workerRequest{}
-			s := newContinuousSink(t.Context(), func(ctx context.Context, p []byte) (string, error) {
-				spans = append(spans, bytes.Clone(p))
-				if len(spans) == 1 {
-					close(claimed)
+	for _, mode := range []string{"early pieces", "segmentation"} {
+		t.Run(mode, func(t *testing.T) {
+			for _, name := range []string{"success", "unclaimed_error", "issued_error", "dead_worker", "cancel"} {
+				t.Run(name, func(t *testing.T) {
+					claimed, release := make(chan struct{}), make(chan struct{})
+					samples := make([]int16, 20*SampleRate)
+					for i := range samples {
+						if i < 15*SampleRate || i >= 16*SampleRate {
+							samples[i] = int16(1500 + i%100)
+						}
+					}
+					var spans [][]byte
+					firstErr := errors.New("preparation failed")
+					worker := &workerRequest{}
+					s := newContinuousSink(t.Context(), func(ctx context.Context, p []byte) (string, error) {
+						spans = append(spans, bytes.Clone(p))
+						if len(spans) == 1 {
+							close(claimed)
+							select {
+							case <-release:
+							case <-ctx.Done():
+								return "", ctx.Err()
+							}
+							switch name {
+							case "dead_worker":
+								return "", ErrWorkerGenerationInvalid
+							case "issued_error":
+								worker.issued.Store(true)
+								return "", firstErr
+							case "unclaimed_error":
+								return "", firstErr
+							}
+						}
+						return "原句。", nil
+					})
+					s.request = worker
+					defer s.Close()
+					var enableErr error
+					if mode == "early pieces" {
+						enableErr = s.enableEarlyPieces(func(string, int64, int64) { t.Error("piece escaped after seal") })
+					} else {
+						enableErr = s.enableEarlySegmentation(nil)
+					}
+					if enableErr != nil {
+						t.Fatal(enableErr)
+					}
+					if err := s.TryWrite(samples); err != nil {
+						t.Fatal(err)
+					}
 					select {
-					case <-release:
-					case <-ctx.Done():
-						return "", ctx.Err()
+					case <-claimed:
+					case <-time.After(2 * time.Second):
+						t.Fatal("missing claimed piece")
 					}
-					switch name {
-					case "dead_worker":
-						return "", ErrWorkerGenerationInvalid
-					case "issued_error":
-						worker.issued.Store(true)
-						return "", firstErr
-					case "unclaimed_error":
-						return "", firstErr
+					tail := []int16{1, -1, 7}
+					if err := s.TryWrite(tail); err != nil {
+						t.Fatal(err)
 					}
-				}
-				return "原句。", nil
-			})
-			s.request = worker
-			defer s.Close()
-			if err := s.enableEarlyPieces(func(string, int64, int64) { t.Error("piece escaped after seal") }); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.TryWrite(samples); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case <-claimed:
-			case <-time.After(2 * time.Second):
-				t.Fatal("missing claimed piece")
-			}
-			tail := []int16{1, -1, 7}
-			if err := s.TryWrite(tail); err != nil {
-				t.Fatal(err)
-			}
-			if name == "cancel" {
-				s.Close()
-				if len(spans) != 1 {
-					t.Fatal("reissued on cancel")
-				}
-				return
-			}
-			done := make(chan error, 1)
-			go func() { done <- s.Drain(t.Context()) }()
-			waitContinuousSeal(t, s)
-			close(release)
-			err := <-done
-			if name == "dead_worker" || name == "issued_error" {
-				if len(spans) != 1 || err == nil {
-					t.Fatal("failed request was replayed")
-				}
-				return
-			}
-			if err != nil || len(spans) != 2 {
-				t.Fatalf("requests=%d err=%v", len(spans), err)
-			}
-			expected, _ := binary.Append(nil, binary.LittleEndian, append(samples, tail...))
-			got := spans[1]
-			wantText := "原句。"
-			if name == "success" {
-				got = append(spans[0], got...)
-				wantText += wantText
-			}
-			text, ok, err := s.Transcript()
-			if !bytes.Equal(expected, got) || text != wantText || !ok || err != nil {
-				t.Fatal("lost or duplicated audio or words")
+					if name == "cancel" {
+						s.Close()
+						if len(spans) != 1 {
+							t.Fatal("reissued on cancel")
+						}
+						return
+					}
+					done := make(chan error, 1)
+					go func() { done <- s.Drain(t.Context()) }()
+					waitContinuousSeal(t, s)
+					close(release)
+					err := <-done
+					if name == "dead_worker" || name == "issued_error" {
+						if len(spans) != 1 || err == nil {
+							t.Fatal("failed request was replayed")
+						}
+						return
+					}
+					if err != nil || len(spans) != 2 {
+						t.Fatalf("requests=%d err=%v", len(spans), err)
+					}
+					expected, _ := binary.Append(nil, binary.LittleEndian, append(samples, tail...))
+					got := spans[1]
+					wantText := "原句。"
+					if name == "success" {
+						got = append(spans[0], got...)
+						wantText += wantText
+					}
+					text, ok, err := s.Transcript()
+					if !bytes.Equal(expected, got) || text != wantText || !ok || err != nil {
+						t.Fatal("lost or duplicated audio or words")
+					}
+				})
 			}
 		})
 	}
@@ -136,28 +146,38 @@ func TestPieceContractOpenPause(t *testing.T) {
 }
 
 func TestPieceContractStopDuringOpenPause(t *testing.T) {
-	input := earlyTestPCM(20, [2]int{19 * SampleRate, 20 * SampleRate})
-	var calls, events int
-	var got []byte
-	s := newContinuousSink(t.Context(), func(_ context.Context, pcm []byte) (string, error) {
-		calls++
-		got = append(got, pcm...)
-		return "原句。", nil
-	})
-	defer s.Close()
-	if err := s.enableEarlyPieces(func(string, int64, int64) { events++ }); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.TryWrite(input); err != nil {
-		t.Fatal(err)
-	}
-	waitContinuousIdle(t, s)
-	before := calls
-	if err := s.Drain(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	text, ok, err := s.Transcript()
-	if before != 0 || calls != 1 || events != 0 || !bytes.Equal(got, testPCMBytes(input)) || !ok || err != nil || text != "原句。" {
-		t.Fatalf("before stop=%d decodes=%d confirmed=%d samples=%d transcript=%q ok=%t err=%v", before, calls, events, len(got)/2, text, ok, err)
+	for _, mode := range []string{"early pieces", "segmentation"} {
+		t.Run(mode, func(t *testing.T) {
+			input := earlyTestPCM(20, [2]int{19 * SampleRate, 20 * SampleRate})
+			var calls, events int
+			var got []byte
+			s := newContinuousSink(t.Context(), func(_ context.Context, pcm []byte) (string, error) {
+				calls++
+				got = append(got, pcm...)
+				return "原句。", nil
+			})
+			defer s.Close()
+			var enableErr error
+			if mode == "early pieces" {
+				enableErr = s.enableEarlyPieces(func(string, int64, int64) { events++ })
+			} else {
+				enableErr = s.enableEarlySegmentation(nil)
+			}
+			if enableErr != nil {
+				t.Fatal(enableErr)
+			}
+			if err := s.TryWrite(input); err != nil {
+				t.Fatal(err)
+			}
+			waitContinuousIdle(t, s)
+			before := calls
+			if err := s.Drain(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			text, ok, err := s.Transcript()
+			if before != 0 || calls != 1 || events != 0 || !bytes.Equal(got, testPCMBytes(input)) || !ok || err != nil || text != "原句。" {
+				t.Fatalf("before stop=%d decodes=%d confirmed=%d samples=%d transcript=%q ok=%t err=%v", before, calls, events, len(got)/2, text, ok, err)
+			}
+		})
 	}
 }
