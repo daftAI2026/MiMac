@@ -213,12 +213,16 @@ def close_server(server, thread):
         return False
 
 
-def matrix_environment(base, work, expect_unsupported):
+def matrix_environment(base, work, expect_unsupported, scroll_only=False):
     env = dict(base, MIMAC_TEXT_MATRIX_DIR=str(work), MIMAC_TEXT_MATRIX_WEB_ONLY="1")
     if expect_unsupported:
         env["MIMAC_TEXT_MATRIX_EXPECT_UNSUPPORTED"] = "1"
     else:
         env.pop("MIMAC_TEXT_MATRIX_EXPECT_UNSUPPORTED", None)
+    if scroll_only:
+        env["MIMAC_TEXT_MATRIX_SCROLL_ONLY"] = "1"
+    else:
+        env.pop("MIMAC_TEXT_MATRIX_SCROLL_ONLY", None)
     return env
 
 
@@ -240,10 +244,16 @@ def run():
                         help="exercise host voice edges, local HTTP recognition and real final delivery")
     parser.add_argument("--slow-ax-only", action="store_true",
                         help="run the AX and clipboard snapshot timing cases and negative controls")
+    parser.add_argument("--scroll-only", action="store_true",
+                        help="run only the scroll-preservation and same-ID replacement host cases")
     parser.add_argument("--short-first", action="store_true", help="one second of PCM on the cold first press")
     args = parser.parse_args()
     if args.slow_ax_only and not args.direct_workflow:
         parser.error("--slow-ax-only requires --direct-workflow")
+    if args.scroll_only and not args.direct_workflow:
+        parser.error("--scroll-only requires --direct-workflow")
+    if args.scroll_only and args.slow_ax_only:
+        parser.error("--scroll-only cannot be combined with --slow-ax-only")
     if args.short_first and not args.direct_workflow:
         parser.error("--short-first requires --direct-workflow")
     if args.force_renderer_accessibility and args.expect_unsupported:
@@ -366,7 +376,7 @@ def run():
                           "version": info.get("CFBundleShortVersionString"), "pid": pid,
                           "mode": "direct-workflow" if args.direct_workflow else "unsupported-rejection" if args.expect_unsupported
                           else "editable-support"}), flush=True)
-        env = matrix_environment(os.environ, work, args.expect_unsupported)
+        env = matrix_environment(os.environ, work, args.expect_unsupported, args.scroll_only)
         env["MIMAC_TEXT_MATRIX_SHORT"] = "1" if args.short_first else "0"
         if args.force_renderer_accessibility:
             env["MIMAC_TEXT_MATRIX_FORCED_BROWSER_AX"] = "1"

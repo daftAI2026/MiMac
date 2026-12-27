@@ -1,7 +1,7 @@
 //go:build darwin && mimac_direct_matrix
 
 // [INPUT] 隔离编辑器和按键用例
-// [OUTPUT] 核对编辑器角色、控件销毁、选区复读、实际字段和剪贴板
+// [OUTPUT] 核对编辑器角色、滚动同叶、控件销毁、选区复读、实际字段和剪贴板
 // [POS] 原生编辑器用例和预期结果回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -19,7 +19,7 @@ import (
 )
 
 func browserDirectMatrixCases() []matrixCase {
-	return append([]matrixCase{
+	cases := []matrixCase{
 		// The first utterance starts from the saved cold-start dot preference.
 		{"offline_dot", "opaque", "opaque", "", false, nil},
 		{"dom_rewrap", "opaque", "opaque", "rewrap", false, nil},
@@ -39,6 +39,9 @@ func browserDirectMatrixCases() []matrixCase {
 		{"secure_keep", "password", "password", "", true, textoutput.ErrSecureInput},
 		{"focus_drift", "input", "textarea", "same_range", false, textoutput.ErrFocusedElementChanged},
 		{"second_field_same_range", "input", "field2", "same_range", false, textoutput.ErrFocusedElementChanged},
+	}
+	cases = append(cases, browserDirectScrollMatrixCases()...)
+	cases = append(cases, []matrixCase{
 		// Only the fixture knows which logical field received the replacement.
 		{"destroy_to_sibling", "input", "field2", "replace_input", false, textoutput.ErrFocusedElementChanged},
 		{"destroy_and_rebuild", "input", "input", "replace_input", false, textoutput.ErrFocusedElementChanged},
@@ -49,7 +52,15 @@ func browserDirectMatrixCases() []matrixCase {
 		{"drift_after_gap", "input", "input", "borrow", false, textoutput.ErrSelectionChanged},
 		{"selection_drift", "input", "input", "move_caret", false, textoutput.ErrSelectionChanged},
 		{"deep_ax_rich", "deep", "deep", "", false, nil},
-	}, slowAXDirectMatrixCases()...)
+	}...)
+	return append(cases, slowAXDirectMatrixCases()...)
+}
+
+func browserDirectScrollMatrixCases() []matrixCase {
+	return []matrixCase{
+		{"scroll_preserve", "scrollInput", "scrollInput", "scroll_live", false, nil},
+		{"scroll_same_id_replacement", "scrollInput", "scrollInput", "scroll_replace_input", false, textoutput.ErrFocusedElementChanged},
+	}
 }
 
 func cocoaDirectMatrixCases() []matrixCase {
@@ -109,7 +120,7 @@ type matrixCase struct {
 
 func checkMatrixFields(t *testing.T, before, after fixtureResult, written, text string) {
 	t.Helper()
-	fields := []string{"opaque", "input", "field2", "textarea", "readonly", "editable", "composite", "containerChild", "deep"}
+	fields := []string{"opaque", "input", "field2", "scrollInput", "textarea", "readonly", "editable", "composite", "containerChild", "deep"}
 	if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") == "cocoa" {
 		if after.WindowEditor.PasswordLength != 0 {
 			t.Fatal("secure control changed")
@@ -193,9 +204,14 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 			t.Fatalf("unexpected deadline phase: %+v", diagnostic)
 		}
 	}
-	if tc.action == "replace_input" && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Step != "before_borrow" ||
+	if (tc.action == "replace_input" || tc.action == "scroll_replace_input") && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Step != "before_borrow" ||
 		diagnostic.Role != "editor" || diagnostic.SameLeaf != "no" || diagnostic.RangeSource != "leaf" || diagnostic.PreviousEditor != "invalidated") {
 		t.Fatalf("missing frozen editor invalidation evidence: %+v", diagnostic)
+	}
+	if tc.action == "scroll_live" && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Role != "editor" ||
+		diagnostic.RangeSource != "leaf" || !diagnostic.Sent || keys != "1" || pastes != "1" || after.Web["pasteShortcuts"] != "1" ||
+		status != textoutput.DeliverySentUnverified) {
+		t.Fatalf("scroll-preserved editor did not receive exactly one verified-path paste: %+v", diagnostic)
 	}
 	if tc.inputCounterChange() && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Role != "editor" || diagnostic.RangeSource != "leaf" || diagnostic.Sent == (tc.reject != nil)) {
 		t.Fatalf("input-counter case left the locked PID paste leaf path: %+v", diagnostic)

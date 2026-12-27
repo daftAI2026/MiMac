@@ -6,10 +6,18 @@ body { font: 16px system-ui; margin: 32px; }
 label { display: block; margin-bottom: 16px; }
 input, textarea, [contenteditable] { display: block; font: inherit; width: 400px; min-height: 28px; }
 [contenteditable] { border: 0.5px solid #888; }
+#scrollScene { height: 150px; overflow-y: auto; width: 460px; border: 1px solid #888; }
+.scrollSpacer { height: 48px; }
+.scrollTail { height: 360px; }
 </style>
 <h1>MiMac 输入兼容性测试</h1>
 <label>Input <input id="input" aria-label="matrix input"></label>
 <label>Second <input id="field2" aria-label="matrix second input"></label>
+<div id="scrollScene" role="group" aria-label="independent scroll editor fixture">
+  <div class="scrollSpacer" aria-hidden="true">scroll context</div>
+  <label>Scroll input <input id="scrollInput" aria-label="matrix scroll input"></label>
+  <div class="scrollTail" aria-hidden="true">scroll tail</div>
+</div>
 <label>Textarea <textarea id="textarea" aria-label="matrix textarea"></textarea></label>
 <label>Contenteditable <div id="editable" contenteditable="true" role="textbox" aria-label="matrix editable"></div></label>
 <label>Composite editor <div id="composite" contenteditable="true" role="group" aria-label="matrix composite editor">L|old|R</div></label>
@@ -60,7 +68,8 @@ function focusedField() {
   if (document.activeElement !== outer) return document.activeElement.id;
   return outer.contentDocument.activeElement === inner ? nested.activeElement.id : "";
 }
-const editable = ["field2", "input", "textarea", "editable"];
+const editable = ["field2", "input", "scrollInput", "textarea", "editable"];
+let scrollOriginal = null;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function select(element, start, end) {
   if (element === deep) {
@@ -88,6 +97,11 @@ function state(seq, error = "") {
       ["opaque", document.getElementById("opaque").textContent],
       ["hasFocus", String(document.hasFocus())], ["focused", focusedField()], ["deep", deep.textContent], ["enterCount", String(enterCount)], ["pasteCount", String(pasteCount)],
       ["replacedInput", String(replacedInput)],
+      ["scrollTop", String(document.getElementById("scrollScene").scrollTop)],
+      ["scrollSameLeaf", String(scrollOriginal === null || document.getElementById("scrollInput") === scrollOriginal)],
+      ["scrollOriginalConnected", String(scrollOriginal === null || scrollOriginal.isConnected)],
+      ["scrollFocusSame", String(scrollOriginal === null || document.activeElement === scrollOriginal)],
+      ["scrollRange", ["selectionStart", "selectionEnd"].map(key => document.getElementById("scrollInput")[key]).join("-")],
       ["field2Range", ["selectionStart", "selectionEnd"].map(key => document.getElementById("field2")[key]).join("-")],
       ["inputRange", ["selectionStart", "selectionEnd"].map(key => document.getElementById("input")[key]).join("-")],
       ["rewrapped", String(!!document.getElementById("opaque").closest("[data-wrapper]"))],
@@ -139,6 +153,8 @@ async function poll() {
         const {action, target} = command;
         const element = target === "deep" ? deep : document.getElementById(target);
         if (action === "reset") {
+          document.getElementById("scrollScene").scrollTop = 0;
+          scrollOriginal = null;
           resetRich();
           replacedInput = false;
           redirectOnInput = false;
@@ -153,6 +169,7 @@ async function poll() {
           }
           document.getElementById("other").value = "untouched";
           document.getElementById("password").value = "";
+          document.getElementById("scrollInput").value = "L|old|R";
           element.focus();
           if (target !== "password" && target !== "opaque") select(element, 2, 5);
         } else if (action === "focus_document") document.activeElement.blur();
@@ -179,12 +196,34 @@ async function poll() {
           next.focus();
           select(next, 2, 5);
         }
+        else if (action === "scroll_live" || action === "scroll_replace_input") {
+          const scene = document.getElementById("scrollScene");
+          if (target !== "scrollInput" || document.activeElement !== element || scene.scrollTop !== 0 ||
+              element.selectionStart !== 2 || element.selectionEnd !== 5 || !element.isConnected) {
+            throw new Error("invalid focused scroll baseline");
+          }
+          scrollOriginal = element;
+          scene.scrollTop = 64;
+          if (scene.scrollTop !== 64 || document.activeElement !== element || !element.isConnected ||
+              document.getElementById("scrollInput") !== element || element.selectionStart !== 2 || element.selectionEnd !== 5) {
+            throw new Error("scroll did not preserve the focused editor and selection");
+          }
+          if (action === "scroll_replace_input") {
+            const replacement = element.cloneNode(true);
+            replacement.value = element.value;
+            element.replaceWith(replacement);
+            replacedInput = !element.isConnected && replacement.isConnected;
+            const next = document.getElementById("scrollInput");
+            next.focus();
+            select(next, 2, 5);
+          }
+        }
         else if (action === "same_range") { element.focus(); select(element, 2, 5); }
         else if (action === "selection" || action === "move_caret") select(element, 0, 0);
         else if (action === "redirect") redirectOnInput = true;
         else if (action !== "snapshot") throw new Error("unknown command");
         // Settle DOM/AX focus only, never repeat an output request.
-        if (action !== "snapshot" && !(action === "focus" && target === "password") && action !== "same_range" && action !== "rewrap" && action !== "replace_input" && action !== "move_caret") await sleep(150);
+        if (action !== "snapshot" && !(action === "focus" && target === "password") && action !== "same_range" && action !== "rewrap" && action !== "replace_input" && action !== "scroll_live" && action !== "scroll_replace_input" && action !== "move_caret") await sleep(150);
       } catch (failure) { error = String(failure); }
       await fetch("result", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify(state(previous, error))});
