@@ -1,0 +1,283 @@
+package localasr
+
+import (
+	"encoding/binary"
+	"fmt"
+	"testing"
+)
+
+func TestPauseFrameCacheMatchesLegacyOnGrowingPrefixes(t *testing.T) {
+	const seconds = 26
+	checkpoints := []int{15, 20, 21, 22, 23, 24, 25, 25*SampleRate + 1}
+	cases := []struct {
+		name  string
+		setup func([]int16)
+	}{
+		{
+			name: "closed threshold pause",
+			setup: func(pcm []int16) {
+				setPauseTestFrames(pcm, 900, 915, 32)
+			},
+		},
+		{
+			name:  "no pause",
+			setup: func([]int16) {},
+		},
+		{
+			name: "open quiet tail",
+			setup: func(pcm []int16) {
+				setPauseTestFrames(pcm, 1000, len(pcm)/(SampleRate/50), 0)
+			},
+		},
+		{
+			name: "equal pause runs",
+			setup: func(pcm []int16) {
+				setPauseTestFrames(pcm, 550, 565, 32)
+				setPauseTestFrames(pcm, 600, 615, 32)
+			},
+		},
+		{
+			name: "above relative threshold",
+			setup: func(pcm []int16) {
+				setPauseTestFrames(pcm, 900, 915, 33)
+			},
+		},
+		{
+			name: "short quiet run",
+			setup: func(pcm []int16) {
+				setPauseTestFrames(pcm, 900, 914, 0)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pcm := pauseTestPCM(seconds, 1024)
+			tc.setup(pcm)
+			data := pauseTestBytes(pcm)
+			var cache pauseFrameCache
+			for _, endSamples := range checkpoints {
+				prefix := data[:endSamples*2]
+				gotCut, gotReady := cache.cut(prefix)
+				wantCut, wantReady := legacyEarlyPieceCutForTest(prefix)
+				if gotCut != wantCut || gotReady != wantReady {
+					t.Fatalf("samples=%d got=(%d,%t), legacy=(%d,%t)", endSamples, gotCut, gotReady, wantCut, wantReady)
+				}
+			}
+		})
+	}
+}
+
+func TestPauseFrameCacheThresholdAndTieBreak(t *testing.T) {
+	pcm := pauseTestPCM(26, 1024)
+	setPauseTestFrames(pcm, 550, 565, 32) // energy == peak/32 is quiet.
+	setPauseTestFrames(pcm, 600, 615, 32)
+	data := pauseTestBytes(pcm)
+
+	var cache pauseFrameCache
+	cut, ready := cache.cut(data[:20*SampleRate*2])
+	want := 557 * (SampleRate / 50) * 2
+	if !ready || cut != want {
+		t.Fatalf("equal longest runs: cut=%d ready=%t, want first midpoint %d", cut, ready, want)
+	}
+
+	pcm = pauseTestPCM(26, 1024)
+	setPauseTestFrames(pcm, 550, 565, 33) // just above peak/32 is not quiet.
+	data = pauseTestBytes(pcm)
+	cache.reset()
+	if cut, ready = cache.cut(data[:20*SampleRate*2]); ready || cut != 0 {
+		t.Fatalf("above-threshold run got cut=%d ready=%t", cut, ready)
+	}
+
+	pcm = pauseTestPCM(26, 1024)
+	data = pauseTestBytes(pcm)
+	cache.reset()
+	if cut, ready = cache.cut(data[:25*SampleRate*2]); !ready || cut != (10*SampleRate+earlyPieceFallbackSamples/2)*2 {
+		t.Fatalf("equal fallback windows got cut=%d ready=%t", cut, ready)
+	}
+}
+
+func TestPauseFrameCacheOpenQuietTailAndTruncation(t *testing.T) {
+	pcm := pauseTestPCM(26, 1024)
+	setPauseTestFrames(pcm, 1000, len(pcm)/(SampleRate/50), 0)
+	data := pauseTestBytes(pcm)
+	var cache pauseFrameCache
+
+	for _, seconds := range []int{20, 24, 25} {
+		cut, ready := cache.cut(data[:seconds*SampleRate*2])
+		wantCut, wantReady := legacyEarlyPieceCutForTest(data[:seconds*SampleRate*2])
+		if cut != wantCut || ready != wantReady {
+			t.Fatalf("open tail at %ds got=(%d,%t), legacy=(%d,%t)", seconds, cut, ready, wantCut, wantReady)
+		}
+	}
+	// Once a sample beyond the 25 s search ceiling arrives, the quiet run is
+	// closed even though no additional search frame is eligible.
+	cut, ready := cache.cut(data[:25*SampleRate*2+2])
+	want := 1125 * (SampleRate / 50) * 2
+	if !ready || cut != want {
+		t.Fatalf("closed tail got cut=%d ready=%t, want midpoint %d", cut, ready, want)
+	}
+
+	cache.reset()
+	prefix := 15 * SampleRate
+	if _, _ = cache.cut(data[:prefix*2+1]); cache.scannedSamples != 5*SampleRate {
+		t.Fatalf("odd byte changed scan count: %d", cache.scannedSamples)
+	}
+	if _, _ = cache.cut(data[:(prefix+pauseFrameSamples-1)*2]); cache.scannedSamples != 5*SampleRate {
+		t.Fatalf("incomplete frame changed scan count: %d", cache.scannedSamples)
+	}
+	if _, _ = cache.cut(data[:(prefix+pauseFrameSamples)*2]); cache.scannedSamples != 5*SampleRate+pauseFrameSamples {
+		t.Fatalf("complete frame scan count: %d", cache.scannedSamples)
+	}
+	cache.reset()
+	if cache.scannedSamples != 0 || cache.frameCount != 0 || cache.peak != 0 {
+		t.Fatalf("reset left measurements: %+v", cache)
+	}
+}
+
+func TestPauseFrameCacheScansOnlyNewFrames(t *testing.T) {
+	pcm := pauseTestBytes(pauseTestPCM(25, 1024))
+	var cache pauseFrameCache
+	for seconds := 20; seconds <= 25; seconds++ {
+		prefix := pcm[:seconds*SampleRate*2]
+		cache.cut(prefix)
+		wantScanned := int64((seconds - 10) * SampleRate)
+		if cache.scannedSamples != wantScanned {
+			t.Fatalf("at %ds scanned %d samples, want %d", seconds, cache.scannedSamples, wantScanned)
+		}
+	}
+	cache.cut(pcm)
+	if cache.scannedSamples != 15*SampleRate {
+		t.Fatalf("same prefix rescanned audio: %d samples", cache.scannedSamples)
+	}
+	cache.reset()
+	if _, _ = cache.cut(pcm[:20*SampleRate*2]); cache.scannedSamples != 10*SampleRate {
+		t.Fatalf("reset did not start a fresh search: %d", cache.scannedSamples)
+	}
+}
+
+var pauseBenchmarkCut int
+var pauseBenchmarkReady bool
+
+func BenchmarkPauseFrameCacheGrowingPrefixes(b *testing.B) {
+	pcm := pauseTestBytes(pauseTestPCM(25, 1024))
+	prefixes := make([][]byte, 0, 6)
+	for seconds := 20; seconds <= 25; seconds++ {
+		prefixes = append(prefixes, pcm[:seconds*SampleRate*2])
+	}
+	b.ReportAllocs()
+	b.Run("legacy", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			for _, prefix := range prefixes {
+				pauseBenchmarkCut, pauseBenchmarkReady = legacyEarlyPieceCutForTest(prefix)
+			}
+		}
+	})
+	b.Run("incremental", func(b *testing.B) {
+		var cache pauseFrameCache
+		for i := 0; i < b.N; i++ {
+			for _, prefix := range prefixes {
+				pauseBenchmarkCut, pauseBenchmarkReady = cache.cut(prefix)
+			}
+			cache.reset()
+		}
+	})
+}
+
+func pauseTestPCM(seconds int, value int16) []int16 {
+	pcm := make([]int16, seconds*SampleRate)
+	for i := range pcm {
+		pcm[i] = value
+	}
+	return pcm
+}
+
+func setPauseTestFrames(pcm []int16, start, end int, value int16) {
+	const frameSamples = SampleRate / 50
+	for i := start * frameSamples; i < min(end*frameSamples, len(pcm)); i++ {
+		pcm[i] = value
+	}
+}
+
+func pauseTestBytes(pcm []int16) []byte {
+	data := make([]byte, len(pcm)*2)
+	for i, value := range pcm {
+		binary.LittleEndian.PutUint16(data[i*2:], uint16(value))
+	}
+	return data
+}
+
+// Keep the pre-cache implementation as a differential oracle so updates to
+// constants or boundary semantics have to pass the old behavior exactly.
+func legacyEarlyPieceCutForTest(pcm []byte) (int, bool) {
+	const frameSamples = SampleRate / 50
+	const minFrames = earlyPiecePauseSamples / frameSamples
+	const fallbackFrames = earlyPieceFallbackSamples / frameSamples
+	samples := len(pcm) / 2
+	if samples < earlyPieceMinPending {
+		return 0, false
+	}
+	start := earlyPieceWindowStart / frameSamples
+	end := min(earlyPieceWindowEnd/frameSamples, samples/frameSamples)
+	if end <= start {
+		return 0, false
+	}
+	energy := make([]int64, end-start)
+	peak := int64(0)
+	for i := range energy {
+		begin := (start + i) * frameSamples * 2
+		frame := pcm[begin : begin+frameSamples*2]
+		for j := 0; j < len(frame); j += 2 {
+			v := int64(int16(binary.LittleEndian.Uint16(frame[j:])))
+			if v < 0 {
+				v = -v
+			}
+			energy[i] += v
+		}
+		peak = max(peak, energy[i])
+	}
+	threshold := peak / 32
+	best, bestRun := -1, 0
+	for i := 0; i < len(energy); {
+		if energy[i] > threshold {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(energy) && energy[j] <= threshold {
+			j++
+		}
+		closed := j < len(energy) || samples > earlyPieceWindowEnd
+		if run := j - i; closed && run >= minFrames && run > bestRun {
+			best, bestRun = i+(run/2), run
+		}
+		i = j
+	}
+	if best >= 0 {
+		return (start + best) * frameSamples * 2, true
+	}
+	if samples < earlyPieceWindowEnd {
+		return 0, false
+	}
+	bestWindow, lowest := 0, int64(-1)
+	var sum int64
+	for i := 0; i < fallbackFrames; i++ {
+		sum += energy[i]
+	}
+	lowest = sum
+	for i := 1; i+fallbackFrames <= len(energy); i++ {
+		sum += energy[i+fallbackFrames-1] - energy[i-1]
+		if sum < lowest {
+			bestWindow, lowest = i, sum
+		}
+	}
+	return ((start+bestWindow)*frameSamples + earlyPieceFallbackSamples/2) * 2, true
+}
+
+func Example_pauseFrameCache() {
+	pcm := pauseTestBytes(pauseTestPCM(25, 1024))
+	var cache pauseFrameCache
+	cut, ready := cache.cut(pcm)
+	fmt.Printf("cut=%d ready=%t scanned=%d", cut, ready, cache.scannedSamples)
+	// Output: cut=321600 ready=true scanned=240000
+}
