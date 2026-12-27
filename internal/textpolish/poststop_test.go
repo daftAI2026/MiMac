@@ -165,6 +165,33 @@ func TestPolishPostStopStopsOnLiveRevocation(t *testing.T) {
 	}
 }
 
+func TestPolishPostStopRechecksGenerationAfterGrantBeforeFinalSend(t *testing.T) {
+	policy := &privacy.EgressPolicy{AllowCloudTextPolish: true}
+	var posts, policyReads atomic.Int32
+	var current atomic.Uint64
+	current.Store(59)
+	client := postStopCloudClient(t, policy, false, turnTransport(func(r *http.Request) (*http.Response, error) {
+		posts.Add(1)
+		return postStopReply(t, r, false)
+	}))
+	// Revoke while redeeming the single-use grant, after body preparation.
+	client.cloud.Policy = func() privacy.EgressPolicy {
+		if policyReads.Add(1) == 3 {
+			current.Store(60)
+		}
+		return *policy
+	}
+	opts := postStopOpts(client, 59, current.Load, "正文", nil, func(context.Context, PostStopTurn) (TurnAuthorization, error) {
+		return postStopGrant, nil
+	})
+
+	resp, err := PolishPostStop(t.Context(), opts)
+	wantRejected(t, resp, err)
+	if !errors.Is(err, errPostStopGeneration) || posts.Load() != 0 || client.Blocked() != 1 || client.Forwarded() != 0 || resp.Candidate != "" {
+		t.Fatalf("stale grant reached transport: reads=%d posts=%d response=%+v err=%v", policyReads.Load(), posts.Load(), resp, err)
+	}
+}
+
 func TestPolishPostStopRejectsStaleGenerationBeforeAndDuringRun(t *testing.T) {
 	policy := &privacy.EgressPolicy{AllowCloudTextPolish: true}
 	var posts, grants atomic.Int32

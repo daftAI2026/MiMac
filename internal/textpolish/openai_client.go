@@ -61,6 +61,18 @@ type Client struct {
 	cloud     *privacy.GuardedTransport
 }
 
+// A post-stop conversation can expire while the shared egress policy
+// is being consulted. Check its owner again right before the network call.
+// Cancellation still belongs to the caller once transport starts.
+type postStopGenerationKey struct{}
+
+func checkPostStopOwner(ctx context.Context) error {
+	if check, ok := ctx.Value(postStopGenerationKey{}).(func() error); ok {
+		return check()
+	}
+	return nil
+}
+
 var _ Polisher = (*Client)(nil)
 
 var (
@@ -123,8 +135,10 @@ func NewClient(cfg Config) (*Client, error) {
 			phase = privacy.PhasePostStop
 		}
 		c.cloud = &privacy.GuardedTransport{
-			Base: c.transport, Policy: func() privacy.EgressPolicy { return privacy.CurrentPolicy(cfg.Policy) },
-			Purpose: privacy.PurposeCloudTextPolish, Phase: phase,
+			Base:          c.transport,
+			BeforeForward: checkPostStopOwner,
+			Policy:        func() privacy.EgressPolicy { return privacy.CurrentPolicy(cfg.Policy) },
+			Purpose:       privacy.PurposeCloudTextPolish, Phase: phase,
 		}
 	}
 	return c, nil
@@ -263,6 +277,9 @@ func (c *Client) post(ctx context.Context, payload []byte, glossaryHint bool) ([
 		return nil, denied
 	}
 	if err != nil {
+		if errors.Is(err, errPostStopGeneration) {
+			return nil, err
+		}
 		return nil, errTransport
 	}
 	defer res.Body.Close()

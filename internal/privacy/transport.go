@@ -1,9 +1,10 @@
-// [INPUT] Validated HTTPS or explicitly local HTTP request, context grant and live policy reader.
+// [INPUT] Validated HTTPS or explicitly local HTTP request, context grant, live policy and an optional request ownership check.
 // [OUTPUT] One checked handoff to the base transport or a counted refusal.
 // [POS] Last policy check before HTTP transport. See CLAUDE.md.
 package privacy
 
 import (
+	"context"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -18,6 +19,9 @@ type GuardedTransport struct {
 	Policy  func() EgressPolicy
 	Purpose EgressPurpose
 	Phase   EgressPhase
+	// BeforeForward may further restrict an admitted request, for example
+	// when a caller no longer owns it. It must be concurrent and nonblocking.
+	BeforeForward func(context.Context) error
 	// Only enable with a direct dialer that also checks the resolved peer.
 	AllowLoopbackHTTP  bool
 	blocked, forwarded atomic.Uint64
@@ -56,6 +60,11 @@ func (t *GuardedTransport) reject(r *http.Request, err error) (*http.Response, e
 func (t *GuardedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err := t.consume(r); err != nil {
 		return t.reject(r, err)
+	}
+	if t.BeforeForward != nil {
+		if err := t.BeforeForward(r.Context()); err != nil {
+			return t.reject(r, err)
+		}
 	}
 	t.forwarded.Add(1)
 	return t.Base.RoundTrip(r)

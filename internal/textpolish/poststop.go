@@ -78,14 +78,10 @@ func PolishPostStop(ctx context.Context, opts PostStopOptions) (Response, error)
 	if err != nil {
 		return turnsFailure(StatusRejected, err)
 	}
-	runCtx, cancel := context.WithCancel(ctx)
+	baseCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stopCancel := context.AfterFunc(runCtx, turns.Cancel)
-	defer stopCancel()
-	defer turns.Cancel()
-
 	checkGeneration := func() error {
-		if err := runCtx.Err(); err != nil {
+		if err := baseCtx.Err(); err != nil {
 			return err
 		}
 		if opts.CurrentGeneration() != opts.Generation {
@@ -93,6 +89,10 @@ func PolishPostStop(ctx context.Context, opts PostStopOptions) (Response, error)
 		}
 		return nil
 	}
+	runCtx := context.WithValue(baseCtx, postStopGenerationKey{}, checkGeneration)
+	stopCancel := context.AfterFunc(runCtx, turns.Cancel)
+	defer stopCancel()
+	defer turns.Cancel()
 	authorize := func(turn PostStopTurn) (TurnAuthorization, error) {
 		if err := checkGeneration(); err != nil {
 			return TurnAuthorization{}, err
