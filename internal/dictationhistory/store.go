@@ -24,8 +24,9 @@ import (
 )
 
 const (
-	// MaxPCMBytes matches the receiver's bounded 16 MiB PCM history.
-	MaxPCMBytes = 16 << 20
+	// MaxPCMBytes bounds a stored mono PCM attachment independently of the
+	// live receiver's smaller session buffer.
+	MaxPCMBytes = 40 << 20
 	// MaxSamples is the largest mono int16 session the store accepts.
 	MaxSamples         = MaxPCMBytes / 2
 	maxTranscriptBytes = 1 << 20
@@ -118,6 +119,10 @@ func Open(root string, opts Options) (*Store, error) {
 // Save atomically creates a record directory containing metadata and, when
 // supplied, its WAV. The ID must have been allocated for this accepted press.
 func (s *Store) Save(record Record, wav *WAV) error {
+	return s.saveWithAudioWriter(record, wav, writeWAVExclusive)
+}
+
+func (s *Store) saveWithAudioWriter(record Record, wav *WAV, writeAudio func(string, [wavHeaderBytes]byte, []int16) error) error {
 	if s == nil {
 		return errors.New("dictationhistory: nil store")
 	}
@@ -169,7 +174,7 @@ func (s *Store) Save(record Record, wav *WAV) error {
 		return err
 	}
 	if wav != nil {
-		if err := writeWAVExclusive(stageDir, header, wav.Samples); err != nil {
+		if err := writeAudio(stageDir, header, wav.Samples); err != nil {
 			return err
 		}
 		if wav.Incomplete {
@@ -269,6 +274,8 @@ func (s *Store) OpenRecording(id string) (*Recording, error) {
 }
 
 // ReadWAV checks the bytes again because the file may have changed since open.
+// It makes one allocation bounded by MaxPCMBytes plus the WAV header; streaming
+// callers can read Recording.File directly to avoid that snapshot allocation.
 func (r *Recording) ReadWAV() ([]byte, error) {
 	if r.AudioBytes < wavHeaderBytes || r.AudioBytes > MaxPCMBytes+wavHeaderBytes {
 		return nil, ErrInvalidWAV
@@ -675,7 +682,20 @@ func writeWAVExclusive(dir string, header [wavHeaderBytes]byte, samples []int16)
 	if err := f.Chmod(0o600); err != nil {
 		return fmt.Errorf("dictationhistory: protect WAV: %w", err)
 	}
-	if err := writeAll(f, header[:]); err != nil {
+	if err := writeWAVContents(f, header, samples); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("dictationhistory: sync WAV: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("dictationhistory: close WAV: %w", err)
+	}
+	return nil
+}
+
+func writeWAVContents(w io.Writer, header [wavHeaderBytes]byte, samples []int16) error {
+	if err := writeAll(w, header[:]); err != nil {
 		return fmt.Errorf("dictationhistory: write WAV header: %w", err)
 	}
 	const chunkSamples = 32 * 1024
@@ -685,16 +705,10 @@ func writeWAVExclusive(dir string, header [wavHeaderBytes]byte, samples []int16)
 		for index, sample := range samples[:count] {
 			binary.LittleEndian.PutUint16(buffer[index*2:index*2+2], uint16(sample))
 		}
-		if err := writeAll(f, buffer[:count*2]); err != nil {
+		if err := writeAll(w, buffer[:count*2]); err != nil {
 			return fmt.Errorf("dictationhistory: write WAV samples: %w", err)
 		}
 		samples = samples[count:]
-	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("dictationhistory: sync WAV: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("dictationhistory: close WAV: %w", err)
 	}
 	return nil
 }
