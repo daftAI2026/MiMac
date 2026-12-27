@@ -45,7 +45,10 @@ type Config struct {
 	APIKey            string
 	Stream            bool
 	AllowLoopbackHTTP bool
-	Policy            func() privacy.EgressPolicy
+	// CompactLocalPrompt enables the measured short prompt for experimental loopback use.
+	// Requests with scoped terms use the full system prompt instead.
+	CompactLocalPrompt bool
+	Policy             func() privacy.EgressPolicy
 	// Phase defaults to post-stop for existing completed-dictation callers.
 	Phase privacy.EgressPhase
 }
@@ -75,6 +78,9 @@ func NewClient(cfg Config) (*Client, error) {
 		return nil, errConfig
 	}
 	local := u.Scheme == "http"
+	if cfg.CompactLocalPrompt && !local {
+		return nil, errConfig
+	}
 	host := u.Hostname()
 	if strings.HasSuffix(u.Host, ":") {
 		return nil, errConfig
@@ -205,7 +211,7 @@ func (c *Client) polish(ctx context.Context, req Request, history []chatMessage,
 	if !validText(req.RawText) {
 		return resp, errInput
 	}
-	payload, err := conversationBody(req, c.config.Model, c.config.Stream, history, requestLimit)
+	payload, err := conversationBodyWithPrompt(req, c.config.Model, c.config.Stream, history, requestLimit, c.config.CompactLocalPrompt)
 	if err != nil {
 		return resp, err
 	}
