@@ -71,7 +71,7 @@ GAP_CODES = {
 OUTPUT_FACTS = {"recovery_copy": {"copied", "changed", "blocked", "failed"},
                 "menu_available": {"0", "1"},
                 "clipboard_disposition": {"none", "retained", "restored", "changed", "blocked", "failed"}}
-DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS | DETAIL_FIELDS | CHECK_FIELDS | OPTIONAL_TIMING_FIELDS | GAP_CODES.keys() | {"previous_editor"}
+DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS | DETAIL_FIELDS | CHECK_FIELDS | OPTIONAL_TIMING_FIELDS | GAP_CODES.keys() | {"previous_editor", "first_ax_step"}
 MIC_CODES = {"mic_policy": {"auto", "fixed"},
              "mic_transport": {"builtin", "usb", "wired", "bluetooth", "unknown"}}
 OPTIONAL_TRACE_FIELDS = (MIC_CODES.keys() | {"input_device", "end_policy"} | OUTPUT_FACTS.keys()
@@ -342,12 +342,15 @@ def delivery_diagnostics(fields: dict, line_number: int) -> dict:
         if (not GAP_CODES.keys() <= present or not DETAIL_FIELDS <= present
                 or any(fields[k] != "unknown" and fields[k] not in allowed for k, allowed in GAP_CODES.items())):
             raise ValueError(f"line {line_number}: invalid selection receipt")
+    if "first_ax_step" in present and (not DETAIL_FIELDS <= present or fields["first_ax_step"] not in {
+            "anchor", "focus", "leaf_metadata", "editable_root", "capability", "text_capability", "selection"}):
+        raise ValueError(f"line {line_number}: invalid first AX substage")
     if "previous_editor" in present and (not GAP_CODES.keys() <= present or fields.get("sent") != "0"
             or fields.get("final_transport") != "pid_paste" or "rejection_stage" not in fields
             or fields["previous_editor"] not in {"live", "invalidated"}):
         raise ValueError(f"line {line_number}: invalid previous editor probe")
     if ((not success and not OUTPUT_TRACE_FIELDS.issubset(fields))
-            or present - OPTIONAL_TIMING_FIELDS - GAP_CODES.keys() - {"previous_editor"} not in allowed_shapes
+            or present - OPTIONAL_TIMING_FIELDS - GAP_CODES.keys() - {"previous_editor", "first_ax_step"} not in allowed_shapes
             or any(fields[key] not in values for key, values in codes.items())):
         raise ValueError(f"line {line_number}: invalid output rejection codes")
     result = {key: fields[key] for key in present}

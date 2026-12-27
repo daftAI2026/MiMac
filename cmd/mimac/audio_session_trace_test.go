@@ -397,6 +397,15 @@ func TestDirectFinalSentTraceDoesNotReportARejection(t *testing.T) {
 	}
 }
 
+func TestFirstAXStepOnlyReportsKnownCaptureStages(t *testing.T) {
+	for _, step := range []string{"editable_root", "private-data", ""} {
+		fields := directFinalTraceFields(textoutput.DeliveryDiagnostic{FirstAXCode: -25202, FirstAXStep: step, Step: "before_borrow"})
+		if strings.Contains(fields, "private-data") || strings.Contains(fields, " first_ax_step=") != (step == "editable_root") {
+			t.Fatal(fields)
+		}
+	}
+}
+
 func TestDirectFinalTraceOnlyBlockedHasRejection(t *testing.T) {
 	for _, status := range []dictation.DeliveryStatus{dictation.ConfirmedInserted, dictation.ClipboardRestoreFailed, dictation.SentUnverified, dictation.BlockedBeforeSend} {
 		d := textoutput.DeliveryDiagnostic{HasRejection: true, Reason: "lookup_failed", Step: "before_post", FirstAXCode: -25202, LastAXCode: -25204, FocusRefetches: 1, RemainingMS: 87, RefetchSkip: "private", Readback: "private"}

@@ -358,6 +358,11 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
         self.assertTrue(receipt["clipboard_handled"])
         with_depth = parse_trace_line(line + " ax_depth=12", 1)["delivery_receipt"]
         self.assertEqual(with_depth["ax_depth"], 12)
+        first = parse_trace_line(line.replace("first_ax_code=0", "first_ax_code=-25202")
+                                 + " first_ax_step=editable_root", 1)["delivery_receipt"]
+        self.assertEqual(first["first_ax_step"], "editable_root")
+        with self.assertRaises(ValueError):
+            parse_trace_line(line + " first_ax_step=untrusted", 1)
         old = parse_trace_line(base + failure + transport.replace("ax_code=0", "ax_code=-25204"), 1)
         self.assertEqual(old["delivery_receipt"]["ax_code"], -25204)
         sent = (base.replace("result=failed", "result=sent_unverified")
