@@ -5,6 +5,8 @@ package preferences
 
 import (
 	"encoding/json"
+	"os"
+	"strings"
 	"testing"
 
 	"mimac.local/mimac/internal/testutil"
@@ -47,6 +49,62 @@ func TestCallbacksExposeFallbackProviderSelection(t *testing.T) {
 	callbacks.FallbackProvider(2)
 	if selected != 2 {
 		t.Fatalf("fallback provider callback index = %d, want 2", selected)
+	}
+}
+
+func TestStateCarriesLocalTextCleanupPreferencesAndDefaultsOlderJSONOff(t *testing.T) {
+	want := State{
+		Page:             General,
+		CleanupEnabled:   true,
+		CleanupSpacing:   true,
+		CleanupFilenames: true,
+	}
+	raw, err := json.Marshal(want)
+	testutil.NoError(t, err)
+	var got State
+	testutil.NoError(t, json.Unmarshal(raw, &got))
+	if !got.CleanupEnabled || !got.CleanupSpacing || !got.CleanupFilenames {
+		t.Fatalf("cleanup state round trip = %+v", got)
+	}
+
+	var older State
+	testutil.NoError(t, json.Unmarshal([]byte(`{"Page":"general","Login":true}`), &older))
+	if older.CleanupEnabled || older.CleanupSpacing || older.CleanupFilenames {
+		t.Fatalf("older state enabled local cleanup: %+v", older)
+	}
+}
+
+func TestCallbacksExposeLocalTextCleanupPreferences(t *testing.T) {
+	var enabled, spacing, filenames bool
+	callbacks := Callbacks{
+		CleanupEnabled:   func(value bool) { enabled = value },
+		CleanupSpacing:   func(value bool) { spacing = value },
+		CleanupFilenames: func(value bool) { filenames = value },
+	}
+	callbacks.CleanupEnabled(true)
+	callbacks.CleanupSpacing(true)
+	callbacks.CleanupFilenames(true)
+	if !enabled || !spacing || !filenames {
+		t.Fatalf("cleanup callbacks did not report enabled values: %t/%t/%t", enabled, spacing, filenames)
+	}
+}
+
+func TestNativeTextCleanupControlsKeepAccessibleLabelsAndMasterGate(t *testing.T) {
+	source, err := os.ReadFile("native/SettingsForm.swift")
+	testutil.NoError(t, err)
+	for _, contract := range []string{
+		`Toggle("启用本机定稿整理"`,
+		`.accessibilityIdentifier("dictation-cleanup-enabled")`,
+		`.accessibilityHint("只使用本机固定规则处理最终文字`,
+		`Toggle("中英文与数字间距"`,
+		`.accessibilityIdentifier("dictation-cleanup-spacing")`,
+		`Toggle("文件名格式"`,
+		`.accessibilityIdentifier("dictation-cleanup-filenames")`,
+		`.disabled(!enabled)`,
+	} {
+		if !strings.Contains(string(source), contract) {
+			t.Errorf("native text cleanup form is missing accessibility contract %q", contract)
+		}
 	}
 }
 

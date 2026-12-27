@@ -330,6 +330,18 @@ func (c *Control) dispatchChange(kind, value int32) {
 		if callback, ok := boolCallback(c.callbacks.AutomaticDictationFallback, value); ok {
 			callback()
 		}
+	case 22:
+		if callback, ok := boolCallback(c.callbacks.CleanupEnabled, value); ok {
+			callback()
+		}
+	case 23:
+		if callback, ok := boolCallback(c.callbacks.CleanupSpacing, value); ok {
+			callback()
+		}
+	case 24:
+		if callback, ok := boolCallback(c.callbacks.CleanupFilenames, value); ok {
+			callback()
+		}
 	}
 }
 

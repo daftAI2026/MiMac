@@ -488,6 +488,24 @@ func (s *shell) applyAutomaticDictationFallback(enabled bool) error {
 	return nil
 }
 
+func (s *shell) applyCleanupEnabledPreference(enabled bool) error {
+	next := s.preferencesState.value
+	next.CleanupEnabled = enabled
+	return s.savePreferences(next)
+}
+
+func (s *shell) applyCleanupSpacingPreference(enabled bool) error {
+	next := s.preferencesState.value
+	next.CleanupSpacing = enabled
+	return s.savePreferences(next)
+}
+
+func (s *shell) applyCleanupFilenamesPreference(enabled bool) error {
+	next := s.preferencesState.value
+	next.CleanupFilenames = enabled
+	return s.savePreferences(next)
+}
+
 func (s *shell) stopAutomaticDictationFallback() {
 	if s.cancelAutomaticFallback != nil {
 		s.cancelAutomaticFallback()

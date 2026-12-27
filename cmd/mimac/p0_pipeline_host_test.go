@@ -163,7 +163,7 @@ func (f *p0Fixture) finish(t *testing.T, p bridge.PressToken, want string, block
 		t.Fatal("active after completion")
 	}
 	if !slices.Equal(f.caption.finals, []transcriptDelivery{{token: press.token, text: want}}) {
-		t.Fatal("caption text, count or owner mismatch")
+		t.Fatalf("caption text, count or owner mismatch: got=%+v want=%+v", f.caption.finals, []transcriptDelivery{{token: press.token, text: want}})
 	}
 	f.caption.finals = nil
 	var writes []string
@@ -244,6 +244,34 @@ func TestP0PipelineFreeze(t *testing.T) {
 		t.Fatal("next press did not pick up edit")
 	}
 	f.finish(t, second, "用Node-JS写，支持 API", false)
+}
+
+func TestFreezePipelineCleanupPreferencesAtPressBoundary(t *testing.T) {
+	s := &shell{
+		vocabulary: p0Vocabulary(t, false),
+		preferencesState: preferencesState{
+			path:  filepath.Join(t.TempDir(), "preferences.json"),
+			value: defaultHostPreferences(),
+		},
+	}
+	testutil.NoError(t, s.applyCleanupEnabledPreference(true))
+	testutil.NoError(t, s.applyCleanupSpacingPreference(true))
+	testutil.NoError(t, s.applyCleanupFilenamesPreference(true))
+
+	first := s.freezePipeline()
+	if first == nil || !first.cleanup.Policy.Enabled || !first.cleanup.Policy.MixedSpacing || !first.cleanup.Policy.Filenames {
+		t.Fatalf("press did not freeze enabled cleanup rules: %+v", first)
+	}
+
+	// Keep child choices on while disabling the master switch. The active
+	// snapshot stays fixed, and the next press does not create a cleanup path.
+	testutil.NoError(t, s.applyCleanupEnabledPreference(false))
+	if !first.cleanup.Policy.Enabled || !first.cleanup.Policy.MixedSpacing || !first.cleanup.Policy.Filenames {
+		t.Fatalf("active press changed with settings: %+v", first.cleanup.Policy)
+	}
+	if next := s.freezePipeline(); next != nil {
+		t.Fatalf("master-off press received a cleanup pipeline: %+v", next.cleanup.Policy)
+	}
 }
 
 func TestP0PipelineLate(t *testing.T) {

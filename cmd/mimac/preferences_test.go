@@ -52,6 +52,45 @@ func TestReadHostPreferencesMissingDefaultsToHiddenDockAndMiMacSphere(t *testing
 	if got.Version != preferencesVersion || got.ShowInDock || !got.KeepDictationText || !got.KeepDictationAudio || got.CopyDictationToClipboard || got.LocalCaptionFallback || got.VoicePresentation != voicePresentationMiMacSphere || got.Appearance != mygo.ThemeSystem {
 		t.Fatalf("default preferences = %+v, want version %d, hidden Dock, MiMac sphere, and system appearance", got, preferencesVersion)
 	}
+	if got.CleanupEnabled || got.CleanupSpacing || got.CleanupFilenames {
+		t.Fatalf("local cleanup should default off: %+v", got)
+	}
+}
+
+func TestTextCleanupPreferencesPersistAndLegacyFilesDefaultOff(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferences.json")
+	original := []byte(`{"version":1,"show_in_dock":true,"show_voice_overlay":true}`)
+	testutil.NoError(t, os.WriteFile(path, original, 0600))
+
+	got, err := readHostPreferences(path)
+	testutil.NoError(t, err)
+	if got.CleanupEnabled || got.CleanupSpacing || got.CleanupFilenames {
+		t.Fatalf("legacy preferences unexpectedly enabled cleanup: %+v", got)
+	}
+	afterRead, err := os.ReadFile(path)
+	testutil.NoError(t, err)
+	if !bytes.Equal(afterRead, original) {
+		t.Fatalf("reading legacy settings rewrote the file: got %q, want %q", afterRead, original)
+	}
+
+	s := &shell{preferencesState: preferencesState{path: path, value: got}}
+	testutil.NoError(t, s.applyCleanupEnabledPreference(true))
+	testutil.NoError(t, s.applyCleanupSpacingPreference(true))
+	testutil.NoError(t, s.applyCleanupFilenamesPreference(true))
+	reopened, err := readHostPreferences(path)
+	testutil.NoError(t, err)
+	if !reopened.CleanupEnabled || !reopened.CleanupSpacing || !reopened.CleanupFilenames {
+		t.Fatalf("cleanup preferences did not survive reopen: %+v", reopened)
+	}
+
+	// Child choices remain saved while the master switch is off. The host
+	// pipeline applies them only when CleanupEnabled is true.
+	testutil.NoError(t, s.applyCleanupEnabledPreference(false))
+	reopened, err = readHostPreferences(path)
+	testutil.NoError(t, err)
+	if reopened.CleanupEnabled || !reopened.CleanupSpacing || !reopened.CleanupFilenames {
+		t.Fatalf("disabled master switch changed child choices: %+v", reopened)
+	}
 }
 
 func TestSaveAndReadHostPreferencesUsesPrivateFile(t *testing.T) {
