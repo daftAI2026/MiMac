@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -165,5 +166,87 @@ func TestPauseReadinessDuringSameSilence(t *testing.T) {
 		if p.observe(quiet) != resume || p.observe(quiet) {
 			t.Fatal("stale or duplicate admission")
 		}
+	}
+}
+
+// A cold worker can become ready when the source has delivered a full
+// pause but no more PCM. Readiness must not need an extra write.
+func TestPauseReadyBetweenWrites(t *testing.T) {
+	for _, mode := range []string{"still", "resume", "stop", "close", "drain", "long", "race"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				voice := slices.Repeat([]int16{220}, SampleRate/50)
+				pause := append(slices.Clone(voice), make([]int16, SampleRate/2)...)
+				want := len(pause)
+				var got int
+				s := newContinuousSink(ctx, func(_ context.Context, p []byte) (string, error) { got += len(p) / 2; return "ok", nil })
+				defer s.Close()
+				life, stop := context.WithCancel(ctx)
+				defer stop()
+				ready := make(chan struct{})
+				first := make(chan int, 2)
+				s.pause = &pausePreview{ctx: life, cancel: stop, ready: ready, decode: func(_ context.Context, b []byte) { first <- len(b) / 2 }}
+				write := func(p []int16) {
+					if err := s.TryWrite(p); err != nil {
+						t.Fatal(err)
+					}
+				}
+				write(pause)
+				synctest.Wait()
+				if len(first) != 0 {
+					t.Fatal("preview before ready")
+				}
+				switch mode {
+				case "resume":
+					write(voice)
+					want += len(voice)
+				case "stop":
+					stop()
+				case "close":
+					s.Close()
+				case "drain":
+					if err := s.Drain(ctx); err != nil {
+						t.Fatal(err)
+					}
+				case "long":
+					write(make([]int16, earlyPieceStartSamples-len(pause)))
+					want = earlyPieceStartSamples
+				}
+				close(ready)
+				if mode == "race" {
+					write(make([]int16, SampleRate/50))
+					want += SampleRate / 50
+				}
+				synctest.Wait()
+				if mode == "still" || mode == "race" {
+					select {
+					case n := <-first:
+						if n != len(pause) && n != want {
+							t.Fatalf("wrong prefix %d", n)
+						}
+					default:
+						t.Fatal("ready during qualified pause but preview did not run")
+					}
+					write(make([]int16, SampleRate/50))
+					want += SampleRate / 50
+				}
+				synctest.Wait()
+				select {
+				case n := <-first:
+					t.Fatalf("stale or repeated preview of %d samples", n)
+				default:
+				}
+				if mode != "close" && mode != "drain" {
+					if err := s.Drain(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if mode != "close" && got != want {
+					t.Fatalf("final samples=%d want %d", got, want)
+				}
+			})
+		})
 	}
 }

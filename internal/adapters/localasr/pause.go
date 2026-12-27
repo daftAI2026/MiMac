@@ -1,4 +1,4 @@
-// [INPUT] Accepted samples on an opt-in managed press.
+// [INPUT] Accepted samples and worker readiness on an opt-in managed press.
 // [OUTPUT] Best-effort, unprompted preview on the already loaded worker.
 // [POS] Before the first long piece. Never consumes or finalizes any audio.
 package localasr
@@ -11,14 +11,14 @@ import (
 )
 
 type pausePreview struct {
-	ctx          context.Context
-	cancel       context.CancelFunc
-	decode       func(context.Context, []byte)
-	ready        <-chan struct{}
-	armed        bool
-	busy         atomic.Bool
-	energy, peak int64
-	frame, quiet int
+	ctx             context.Context
+	cancel          context.CancelFunc
+	decode          func(context.Context, []byte)
+	ready           <-chan struct{}
+	armed, watching bool
+	busy            atomic.Bool
+	energy, peak    int64
+	frame, quiet    int
 }
 
 // EnablePausePreview observes the accumulated audio only while early pieces
@@ -85,8 +85,8 @@ func (p *pausePreview) observe(samples []int16) bool {
 	if !p.armed {
 		return false
 	}
-	// Loading may finish during the same pause. Check only when PCM
-	// arrives. A resumed voice disarms the pause before this check.
+	// A write and the cold-start watcher can both observe readiness.
+	// The sink lock serializes their claim on the same pause.
 	if p.ready != nil {
 		select {
 		case <-p.ready:
@@ -111,7 +111,37 @@ func (s *continuousSink) previewAcceptedLocked(samples []int16) {
 		s.stopPauseLocked()
 		return
 	}
-	if !p.observe(samples) || !p.busy.CompareAndSwap(false, true) {
+	if p.observe(samples) {
+		s.launchPreviewLocked(p)
+	} else if p.armed && !p.watching {
+		// Only the first qualified pause that finds a cold worker needs
+		// a waiter. No timer, queued snapshot or new model request.
+		p.watching = true
+		go s.previewWhenReady(p)
+	}
+}
+
+func (s *continuousSink) previewWhenReady(p *pausePreview) {
+	select {
+	case <-s.ctx.Done():
+		return
+	case <-p.ctx.Done():
+		return
+	case <-p.ready:
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Stop, Drain or a long piece can detach the subscription. A resumed
+	// voice disarms the pause even when the worker finishes loading.
+	if s.pause != p || !p.armed || s.ctx.Err() != nil || p.ctx.Err() != nil {
+		return
+	}
+	p.armed = false
+	s.launchPreviewLocked(p)
+}
+
+func (s *continuousSink) launchPreviewLocked(p *pausePreview) {
+	if !p.busy.CompareAndSwap(false, true) {
 		return
 	}
 	pcm := s.pending[:len(s.pending):len(s.pending)]
