@@ -1,6 +1,6 @@
-// [INPUT]: 不可变原稿与协议层完整候选，包含否定分句。
+// [INPUT]: 不可变原稿与完整候选，包含否定分句及问号所在边界。
 // [OUTPUT]: 纯函数判定与固定拒绝码，不携带原文或候选。
-// [POS]: 模型之外的保守编辑白名单，发布权仍归宿主。
+// [POS]: 模型之外的保守编辑白名单，保留问句分界，发布权仍归宿主。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 
 package textpolish
@@ -94,7 +94,8 @@ func validateWithin(rawText, candidate string, limit int) GuardResult {
 	if !withinBudget(len(src), max(0, len(dst)-len(src)), max(0, len(src)-len(dst))) {
 		return reject("edit_limit")
 	}
-	return compareFormatting(src, dst)
+	allowTerminalQuestion := isQuestion && !strings.ContainsAny(rawText, "?？")
+	return compareFormatting(src, dst, allowTerminalQuestion)
 }
 
 func withinBudget(n, added, removed int) bool {
@@ -106,7 +107,7 @@ func withinBudget(n, added, removed int) bool {
 
 // Align at each uneditable rune. Punctuation and spaces may change only
 // within that gap. Count a replacement as both deletion and insertion.
-func compareFormatting(src, dst []rune) GuardResult {
+func compareFormatting(src, dst []rune, allowTerminalQuestion bool) GuardResult {
 	n := len(src)
 	var previous rune
 	var added, removed int
@@ -117,7 +118,12 @@ func compareFormatting(src, dst []rune) GuardResult {
 			return reject("content_changed")
 		}
 		if !slices.Equal(before, after) {
-			if strings.ContainsAny(string(before), "?？") && !strings.ContainsAny(string(after), "?？") {
+			sourceQuestion := strings.ContainsAny(string(before), "?？")
+			candidateQuestion := strings.ContainsAny(string(after), "?？")
+			// Keep explicit question marks at the same content boundary. A question
+			// without an explicit mark may gain one only at the end of the sentence.
+			if sourceQuestion != candidateQuestion &&
+				(sourceQuestion || !allowTerminalQuestion || len(src) != 0) {
 				return reject("question_changed")
 			}
 			if len(src) > 0 && wordRune(previous) && wordRune(src[0]) && (len(before) == 0 || len(after) == 0) {
