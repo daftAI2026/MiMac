@@ -16,6 +16,7 @@ import (
 )
 
 var (
+	errPiecePreserved  = errors.New("original_piece_preserved")
 	errTurnsConfig     = errors.New("invalid_turns_config")
 	errTurnsGeneration = errors.New("generation_mismatch")
 	errTurnsPrefix     = errors.New("confirmed_prefix_mismatch")
@@ -42,6 +43,7 @@ type Turns struct {
 	generation uint64
 
 	textLimit, requestLimit int
+	preserveRejectedPiece   bool
 	serial                  sync.Mutex
 	mu                      sync.Mutex
 
@@ -162,7 +164,21 @@ func (t *Turns) advance(ctx context.Context, generation uint64, cumulative strin
 		t.finishLocked()
 		return turnsFailure(StatusRejected, errUnauthorized)
 	}
-	if err != nil || resp.Status != StatusAccepted || resp.Candidate == "" {
+	// Only a complete, parsed reply that failed the content guard can
+	// fall back per piece. Never continue through protocol, transport,
+	// cancellation, budget or permission errors. A one-shot Final uses
+	// its normal all-or-nothing path.
+	preserved := t.preserveRejectedPiece && t.client.local && auth.Mode == ModeAutoLocal &&
+		(!final || len(t.candidates) > 0) && resp.Status == StatusRejected &&
+		resp.FinishReason == "stop" && err != nil &&
+		(resp.RejectionReason == "edit_limit" || resp.RejectionReason == "content_changed") &&
+		ValidateCandidate(delta, delta).Accepted
+	selected := resp.Candidate
+	if preserved {
+		// The next turn sees the selected version of this piece. Rejected
+		// model output cannot enter either the transcript or the context.
+		selected = delta
+	} else if err != nil || resp.Status != StatusAccepted || selected == "" {
 		if final {
 			t.finishLocked()
 		}
@@ -181,14 +197,17 @@ func (t *Turns) advance(ctx context.Context, generation uint64, cumulative strin
 	}
 	t.history = append(t.history,
 		chatMessage{Role: "user", Content: user},
-		chatMessage{Role: "assistant", Content: resp.Candidate},
+		chatMessage{Role: "assistant", Content: selected},
 	)
 	t.confirmed = cumulative
-	t.candidates = append(t.candidates, resp.Candidate)
+	t.candidates = append(t.candidates, selected)
 	t.lastFinish = resp.FinishReason
 	t.latencyMS += resp.LatencyMS
 
 	if !final {
+		if preserved {
+			return resp, errPiecePreserved
+		}
 		return resp, nil
 	}
 	return t.finalLocked(cumulative)

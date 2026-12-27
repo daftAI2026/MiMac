@@ -54,6 +54,7 @@ func NewLiveTurns(ctx context.Context, generation uint64, opts LiveOptions) (*Li
 	if err != nil {
 		return nil, err
 	}
+	turns.preserveRejectedPiece = true
 	turns.textLimit = liveTextRunes
 	turns.requestLimit = liveRequestBytes
 	life, cancel := context.WithCancel(ctx)
@@ -140,7 +141,7 @@ func (s *LiveTurns) run() {
 			if text == "" {
 				break
 			}
-			if _, err := s.turns.Append(s.ctx, s.turns.generation, text, auth); err != nil {
+			if _, err := s.turns.Append(s.ctx, s.turns.generation, text, auth); err != nil && err != errPiecePreserved {
 				s.cancel()
 				return
 			}
