@@ -1,11 +1,12 @@
 // [INPUT] Synthetic keyboard edges and an isolated host.
-// [OUTPUT] Binding reload, conflict advice, admission and cancellation at the device boundary.
+// [OUTPUT] Binding reload, conflict advice, cross-device admission and cancellation at the device boundary.
 // [POS] No native listener or microphone.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"slices"
 	"testing"
@@ -545,5 +546,50 @@ func TestKeyboardIMESwitchIdleHost(t *testing.T) {
 	s := &shell{audioSession: &audioSessionHost{system: &systemMicRoute{}}}
 	if s.inputSourceTransitionBusy(&voiceTool{id: "voice-doubao", requiredInputSource: func(string) (string, bool) { return "test", true }}) {
 		t.Fatal("idle keyboard host blocks input source")
+	}
+}
+
+func TestRemoteRetainsSessionAcrossKeyboardHold(t *testing.T) {
+	for _, phase := range []string{"starting", "capturing", "draining"} {
+		t.Run(phase, func(t *testing.T) {
+			s := &shell{}
+			testutil.NoError(t, s.setupPluginsWith(nil))
+			defer s.plugins.Close()
+			d := s.coordinator
+			order := []string{}
+			d.audio = &routedEffectsAudioSink{order: &order}
+			remote, err := bridge.NewDevice("remote", 1)
+			testutil.NoError(t, err)
+			kb, err := bridge.NewDevice(keyboard.ProfileID, 1)
+			testutil.NoError(t, err)
+			s.keyboardInput = keyboardInput{device: kb, uid: "pinned", gesture: keyboard.Gesture{Mode: keyboard.Hold}}
+			press := voiceAudioTestPress(t, remote, 1)
+			for _, e := range []bridge.Event{bridge.DeviceConnected(remote), bridge.DeviceConnected(kb), bridge.RouteAvailable(true), bridge.VoiceBeganWithBinding(press, bridge.NewAudioBinding())} {
+				testutil.NoError(t, d.step(e))
+			}
+			token := d.core.Snapshot().Session.Token
+			if phase != "starting" {
+				testutil.NoError(t, d.step(bridge.SourcePrepared(token, "remote-source")))
+			}
+			if phase == "draining" {
+				testutil.NoError(t, d.step(bridge.VoiceEnded(press)))
+			}
+			before := d.core.Snapshot()
+			if !before.HasSession || !s.keyboardPaused() {
+				t.Fatal("remote must own prior session and pause keyboard")
+			}
+			n := len(order)
+			now := time.Unix(1, 0)
+			for i, kind := range []keyboard.Kind{keyboard.Down, keyboard.Confirm, keyboard.Up, keyboard.Escape, keyboard.Reset} {
+				err = s.handleKeyboard(keyboard.Event{Kind: kind, At: now.Add(time.Duration(i) * keyboard.HoldDelay)})
+				if (kind == keyboard.Confirm && !errors.Is(err, errAudioSessionResourcesNotReady)) || (kind != keyboard.Confirm && err != nil) {
+					t.Fatalf("event=%v err=%v", kind, err)
+				}
+				after := d.core.Snapshot()
+				if !after.HasSession || after.Session.Token != token || after.Session.Phase != before.Session.Phase || after.HasDeferredVoice || after.HasPending || len(order) != n {
+					t.Fatalf("event=%v displaced remote phase=%v", kind, before.Session.Phase)
+				}
+			}
+		})
 	}
 }

@@ -1,5 +1,5 @@
 // [INPUT] 外部输入法回执与备用定稿
-// [OUTPUT] 按下时剪贴板保护、单次交付与只读历史回填
+// [OUTPUT] 按下时剪贴板保护、单次交付、取回回执与只读历史回填
 // [POS] 宿主的输入法会话结算。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -427,9 +427,9 @@ func (s *shell) settleRelayHistory(p *historyPress, final dictationFinal, allowD
 	}
 	if result.Delivery == textoutput.DeliverySentUnverified || result.Delivery == textoutput.DeliveryClipboardRestoreFailed {
 		s.finishVoiceOverlay(p.token, false)
-		s.uninsertedDictation = ""
+		s.rememberDictationCopy(p.token, "", dictationNoDelivery)
 		if result.Suffix == textoutput.SuffixDeliveryUnconfirmed {
-			s.uninsertedDictation = result.Text
+			s.rememberDictationCopy(p.token, result.Text, dictationSentUnverified)
 		}
 		if result.Delivery == textoutput.DeliveryClipboardRestoreFailed {
 			s.setHistoryError("听写后未能恢复剪贴板")
@@ -441,11 +441,11 @@ func (s *shell) settleRelayHistory(p *historyPress, final dictationFinal, allowD
 		if p.capture != nil {
 			s.finishVoiceOverlay(p.token, false)
 		}
-		s.uninsertedDictation = result.Text
+		s.rememberDictationCopy(p.token, result.Text, dictationNoDelivery)
 		return relayAvailableToCopy
 	}
 	s.finishVoiceOverlay(p.token, false)
-	s.uninsertedDictation = ""
+	s.rememberDictationCopy(p.token, "", dictationNoDelivery)
 	if s.voiceStartBlocked == interruptedRecordingAvailable {
 		s.voiceStartBlocked = ""
 	}

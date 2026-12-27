@@ -1,5 +1,5 @@
 // [INPUT] Fake focus captures, transcript targets and delivery results.
-// [OUTPUT] Final-focus binding, cleanup and capture error regressions.
+// [OUTPUT] Drain trace ordering, final-focus binding, cleanup and capture error regressions.
 // [POS] Host direct-transcript tests.
 package main
 
@@ -225,7 +225,17 @@ func TestFinishAudioPressDeliversDirectFinalWithOptionalConsumersOff(t *testing.
 				Event:      bridge.SourceDrained(token),
 				Transcript: &audiosession.Transcript{Token: token, Text: finalText},
 			}
-			press, outcome, err := host.finishAudioPress(owner, state, token, completion)
+			flushes := 0
+			flush := func() {
+				flushes++
+				if !equalStrings(finalField.inserted(), []string{finalText}) {
+					t.Error("drain log I/O inside the frozen target window")
+				}
+			}
+			press, outcome, err := host.finishAudioPressWithDrain(owner, state, token, completion, flush)
+			if flushes != 1 {
+				t.Fatal("missing or repeated drain record")
+			}
 			if err != nil || press != nil || outcome != dictationInserted {
 				t.Fatalf("finishAudioPress = press=%p outcome=%v err=%v", press, outcome, err)
 			}
@@ -233,7 +243,10 @@ func TestFinishAudioPressDeliversDirectFinalWithOptionalConsumersOff(t *testing.
 				t.Fatalf("automatic final writes = %v", got)
 			}
 			focus = laterField
-			_, _, err = host.finishAudioPress(owner, state, token, completion)
+			_, _, err = host.finishAudioPressWithDrain(owner, state, token, completion, flush)
+			if flushes != 2 {
+				t.Fatal("duplicate completion lost its own trace")
+			}
 			if !errors.Is(err, textoutput.ErrAlreadySubmitted) {
 				t.Fatalf("duplicate final error = %v, want one-shot rejection", err)
 			}
@@ -359,5 +372,15 @@ func TestDirectTargetCloseRetryAcrossBindingStages(t *testing.T) {
 				t.Errorf("%s failures=%d attempts=%d", stage, failures, target.closeAttempts)
 			}
 		}
+	}
+}
+
+func TestDrainTraceWithoutSettlement(t *testing.T) {
+	token := xiaomiRouteSessionToken(t, 1)
+	host := &shell{}
+	flushed := 0
+	host.finishAudioPressWithDrain(&audioSessionHost{}, bridge.Snapshot{}, token, audiosession.Completion{Event: bridge.SourceDrained(token)}, func() { flushed++ })
+	if flushed != 1 {
+		t.Fatal("stale completion did not flush once")
 	}
 }

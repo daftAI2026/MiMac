@@ -1,5 +1,5 @@
 // [INPUT] Owned transcripts and simulated output outcomes.
-// [OUTPUT] Settlement, history and receipt assertions for final dispatch.
+// [OUTPUT] Settlement, history and recovery assertions for final dispatch.
 // [POS] Host dictation result tests.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -205,7 +205,7 @@ func TestDictationUnverifiedDeliveryOnlyAsksToCheckTheResult(t *testing.T) {
 			outcome, err := s.finishDictationOutputWithTrace(token, press, completion, deliver, nil)
 			s.finishDictationOutputWithTrace(token, press, completion, deliver, nil)
 			if err != nil || outcome != dictationSentUnverified || deliveries != 1 || s.uninsertedDictation != completion.Transcript.Text ||
-				s.dictationDeliveryNotice == nil || s.dictationDeliveryNotice.message != "请核对本次输入结果" {
+				s.dictationDeliveryNotice == nil || s.dictationDeliveryNotice.message != "已发送，请先核对原窗口" {
 				t.Fatalf("outcome=%v err=%v calls=%d copy=%q notice=%+v", outcome, err, deliveries, s.uninsertedDictation, s.dictationDeliveryNotice)
 			}
 		})

@@ -1,5 +1,5 @@
-// [INPUT] Session tokens, stage outcomes, relay observation codes and audio counters.
-// [OUTPUT] Fixed-schema edge, microphone and completion diagnostics without device names or content.
+// [INPUT] Session tokens, stage outcomes, editor and relay observations and audio counters.
+// [OUTPUT] Event-timed edge, microphone and completion diagnostics without device names or content.
 // [POS] Host audio-session tracing, including lease and worker failures.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -347,6 +347,9 @@ func directFinalTraceFields(raw textoutput.DeliveryDiagnostic) string {
 	if d.GapSkip != "" || d.PasteOnlyReason != "" || d.RetryReadResult != "" {
 		fields += fmt.Sprintf(" gap_skip=%s paste_only_reason=%s range_source=%s same_leaf=%s same_root=%s retry_read_result=%s",
 			code(d.GapSkip), code(d.PasteOnlyReason), code(d.RangeSource), code(d.SameLeaf), code(d.SameRoot), code(d.RetryReadResult))
+		if d.PreviousEditor != "" {
+			fields += " previous_editor=" + d.PreviousEditor
+		}
 	}
 	if d.ClipboardSnapshotMS > 0 {
 		fields += fmt.Sprintf(" clipboard_snapshot_ms=%d", d.ClipboardSnapshotMS)
@@ -436,12 +439,12 @@ func workerTraceFields(m localasr.WorkerMetadata) string {
 	return fmt.Sprintf(" worker_generation=%d worker_request_issued=%d worker_exit_reason=%s", m.Generation, boolNumber(m.RequestIssued), reason)
 }
 
-func traceAudioCompletion(generation, session uint64, event string, err error, receipt audiosession.PCMReceipt, recognition *recognitionFinalReceipt) {
+func traceAudioCompletionAt(at time.Time, generation, session uint64, event string, err error, receipt audiosession.PCMReceipt, recognition *recognitionFinalReceipt) {
 	path := audioSessionTracePath()
 	if path == "" {
 		return
 	}
-	line := audioCompletionTraceRecord(time.Now(), os.Getpid(), generation, session, event, err, receipt)
+	line := audioCompletionTraceRecord(at, os.Getpid(), generation, session, event, err, receipt)
 	appendPrivateTrace(path, line)
 	if metricsPath := audioSessionMetricsPath(); metricsPath != "" {
 		details := recognition.fields()

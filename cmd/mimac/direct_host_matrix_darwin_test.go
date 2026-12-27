@@ -3,7 +3,7 @@
 // Opt in via script/verify_browser_text_output.py --direct-workflow.
 // Editors are disposable browser or Cocoa fixtures checked by PID.
 // [INPUT] 合成按键、音频和真实编辑器
-// [OUTPUT] 宿主定稿、选区复读、发键计数、独立留存选择、首存与历史回执
+// [OUTPUT] 宿主定稿、安全输入源切换、控件销毁、选区缺失与漂移、发键计数、独立留存选择、首存与历史回执
 // [POS] 按键、音频会话、投递与历史的全链路回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -461,6 +461,9 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if ready.Web["keyCount"] != "0" || ready.Web["pasteCount"] != "0" || !fieldSame || !sourceSame {
 				t.Fatalf("editor changed before final press=%d field_unchanged=%v source_same=%v %s", n+1, fieldSame, sourceSame, matrixEvents(ready))
 			}
+			if tc.action == "replace_input" {
+				defer textoutput.ArmMatrixPasteOnly()()
+			}
 			var gapReads func() int32
 			if selectionGap {
 				if ready.Web["inputRange"] != "2-5" {
@@ -582,6 +585,29 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				case <-time.After(3 * time.Second):
 					t.Fatal("no queued final")
 				}
+				// The fixture itself can trigger macOS secure input at either
+				// post-capture focus edge. Only accept the system's ASCII
+				// layout, observed on that exact edge before delivery resumes.
+				secureTransition := matrixSecureField(tc.end) && (tc.action == "focus" || tc.action == "borrow")
+				if secureTransition && currentSource(t) != initial {
+					t.Fatal("input source changed before secure transition")
+				}
+				observeSecureFocus := func() bool {
+					id, err := inputsource.CurrentID()
+					if err != nil || id == "" {
+						return false
+					}
+					if id == initial {
+						return true
+					}
+					layout, err := inputsource.ASCIILayoutID()
+					if err != nil || id != layout {
+						return false
+					}
+					t.Log("observed ASCII layout at secure fixture transition")
+					initial = id
+					return true
+				}
 				if tc.action == "borrow" {
 					mygo.RunOnMain(func() {
 						board.OnBorrow(history.clipboardGuard, func() bool {
@@ -593,16 +619,31 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 							}
 							changed := command(t, "focus", tc.end)
 							ok := changed.Web["hasFocus"] == "true" && changed.Web["focused"] == tc.end && changed.Web["keyCount"] == "0" && changed.Web["pasteCount"] == "0"
+							if secureTransition {
+								ok = ok && observeSecureFocus()
+							}
 							t.Logf("borrowed lease password transition=%t", ok)
 							return ok
 						})
 					})
 				} else if tc.action != "" {
 					changed := requireFocus(t, tc.action, tc.end)
+					if secureTransition {
+						var ok bool
+						mygo.RunOnMain(func() { ok = observeSecureFocus() })
+						if !ok {
+							t.Fatal("unexpected secure input source")
+						}
+					}
 					if changed.Web["keyCount"] != "0" || changed.Web["pasteCount"] != "0" ||
+						tc.action == "replace_input" && (ready.Web["replacedInput"] != "false" || changed.Web["replacedInput"] != "true" ||
+							ready.Web["inputRange"] != "2-5" || changed.Web[tc.end+"Range"] != "2-5" || changed.Web["inputs"] != "0") ||
 						tc.action == "rewrap" && (ready.Web["rewrapped"] != "false" || changed.Web["rewrapped"] != "true") ||
 						tc.action == "move_caret" && (ready.Web["inputRange"] != "2-5" || changed.Web["inputRange"] != "0-0") {
 						t.Fatal("invalid pre-send DOM transition")
+					}
+					if tc.action == "replace_input" && !textoutput.MatrixDOMSelection(int32(pid), tc.end, false) {
+						t.Fatal("replacement did not reach native focus and range")
 					}
 					t.Logf("bound=%s action=%s focused=%s final_to_change=%v", bound, tc.action, tc.end, time.Since(start))
 				}
@@ -648,6 +689,16 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				}
 			}
 			t.Logf("press=%d %s", n+1, matrixEvents(after))
+			if tc.action == "replace_input" {
+				t.Logf("replaced_editor=%s target_received_exact=%t original_unchanged=%t", tc.end,
+					after.Web[tc.end] == "L|"+text+"|R", before.Web[tc.start] == after.Web[tc.start])
+			}
+			if tc.name == "dom_rewrap" && after.Web[tc.end] != "L|"+text+"|R" {
+				// Preserve the first snapshot as the verdict. A second read only
+				// distinguishes a late renderer update from two empty snapshots.
+				later := requireFocus(t, "snapshot", tc.end)
+				t.Logf("rewrap_follow_up since_idle=%s exact=%t %s", time.Since(start)-elapsed, later.Web[tc.end] == "L|"+text+"|R", matrixEvents(later))
+			}
 			written := tc.end
 			if blocked || preempt || tc.end == "readonly" {
 				written = ""
@@ -708,6 +759,9 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			switch {
 			case preempt:
 				want.Delivery = dictationhistory.DeliveryAvailable
+			case tc.name == "adopt_gap_persistent":
+				// A missing range is not evidence of a different selection.
+				want.Delivery = dictationhistory.DeliveryBlocked
 			case tc.reject == textoutput.ErrSelectionChanged:
 				want.Delivery, want.Detail = dictationhistory.DeliveryBlocked, dictationhistory.DetailSelectionChanged
 			case textoutput.DictationDeliveryStatus(deliveryErr) == textoutput.DeliverySentUnverified:
