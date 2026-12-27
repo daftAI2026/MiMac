@@ -36,6 +36,8 @@ type LiveTurns struct {
 	result Response
 
 	mu                sync.Mutex
+	pause, joined     *pauseTask
+	recent            []pauseAnswer
 	covered, accepted time.Duration
 	stable            string
 	ends              []int
@@ -82,6 +84,7 @@ func (s *LiveTurns) Offer(prefix string, covered, accepted time.Duration) {
 		s.cancel()
 		return
 	}
+	s.discardPreviewsLocked()
 	s.covered, s.accepted = covered, accepted
 	s.stable = prefix
 	ready := prefix[s.queued:]
@@ -122,8 +125,15 @@ func (s *LiveTurns) run() {
 		case <-s.wake:
 		}
 		for s.ctx.Err() == nil {
+			if s.runPreview() {
+				continue
+			}
 			text, last := s.next()
 			if last {
+				if s.joined != nil {
+					s.result = s.joined.reply
+					return
+				}
 				s.result, _ = s.turns.Final(s.ctx, s.turns.generation, text, auth)
 				return
 			}
@@ -138,8 +148,8 @@ func (s *LiveTurns) run() {
 	}
 }
 
-// Finish joins the same conversation. Below threshold nothing was sent,
-// so the whole utterance is a single turn. Failure leaves the caller's
+// Finish joins the same conversation. A short utterance may have an
+// isolated preview, otherwise the whole text is one turn. Failure leaves the caller's
 // original authoritative. The caller sets the total remaining wait.
 func (s *LiveTurns) Finish(ctx context.Context, final string) (string, bool) {
 	s.mu.Lock()
@@ -151,6 +161,19 @@ func (s *LiveTurns) Finish(ctx context.Context, final string) (string, bool) {
 	if ctx == nil || ctx.Err() != nil || s.ctx.Err() != nil || !validWithin(final, liveTextRunes) || !strings.HasPrefix(final, s.stable) {
 		s.mu.Unlock()
 		s.cancel()
+		return "", false
+	}
+	ready, ok := s.matchPreviewLocked(final)
+	if s.joined == nil {
+		s.discardPreviewsLocked()
+	}
+	if ok {
+		valid := ready != "" && ctx.Err() == nil && s.ctx.Err() == nil
+		s.cancel()
+		s.mu.Unlock()
+		if valid {
+			return ready, true
+		}
 		return "", false
 	}
 	s.final = final
