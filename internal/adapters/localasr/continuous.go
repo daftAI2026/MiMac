@@ -305,7 +305,9 @@ func (s *continuousSink) Close() error {
 }
 
 // earlyPieceCut looks only at the leading 10–25 seconds of pending audio.
-// Its frame-energy pauses are a lightweight proxy for silence, not VAD.
+// An open quiet tail may be the end of the recording. Prefer a completed
+// pause so Stop need not decode an isolated silent remainder. At the search
+// ceiling the bounded low-energy fallback still guarantees progress.
 func earlyPieceCut(pcm []byte) (int, bool) {
 	const frameSamples = SampleRate / 50 // 20 ms
 	const minFrames = earlyPiecePauseSamples / frameSamples
@@ -344,7 +346,8 @@ func earlyPieceCut(pcm []byte) (int, bool) {
 		for j < len(energy) && energy[j] <= threshold {
 			j++
 		}
-		if run := j - i; run >= minFrames && run > bestRun {
+		closed := j < len(energy) || samples > earlyPieceWindowEnd
+		if run := j - i; closed && run >= minFrames && run > bestRun {
 			best, bestRun = i+(run/2), run
 		}
 		i = j
