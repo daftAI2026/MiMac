@@ -1,7 +1,7 @@
 //go:build darwin
 
 // [INPUT] Direct-final deadline, hardware input counters, fresh proof boundary and retry reserve.
-// [OUTPUT] Per-call AX timeout capping (with 25ms tail floor) and capture-check diagnostics.
+// [OUTPUT] Per-call AX timeout capping (with 25ms tail floor), capture-check and first-error-stage diagnostics.
 // [POS] Direct-final budget gate; only a verified board snapshot is accounted separately.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -149,6 +149,13 @@ func directCaptureCheckReject(api *nativeAPI, reject string) {
 	if api != nil && api.directCaptureCheck != nil {
 		api.directCaptureCheck.reject = reject
 	}
+}
+
+func recordDirectFinalAXStep(state *snapshot, step string, err error) {
+	if state == nil || state.directFinalFirstAXStep != "" || err == nil || DeliveryDiagnostics(err).AXCode == 0 {
+		return
+	}
+	state.directFinalFirstAXStep = step
 }
 
 func recordDirectCaptureAXCall(api *nativeAPI, call func() int32) int32 {

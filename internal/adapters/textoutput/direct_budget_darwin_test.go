@@ -11,6 +11,31 @@ import (
 	"time"
 )
 
+func TestDirectCaptureFailureReportsAXReadSubstage(t *testing.T) {
+	m := newMarkedMockAX("synthetic editor")
+	element := m.alloc(markedMockObject{kind: "element", pid: m.pid, key: "editor"})
+	m.attributeErrors["AXEditableAncestor"] = axErrorInvalidUIElement
+	api := budgetDirectFinalAX(m.api, 250*time.Millisecond)
+	state := snapshot{
+		processID: m.pid, element: element, directFinal: true, verifyAX: true,
+		directFinalStep: "capability", axTimeout: 250 * time.Millisecond,
+		directFinalDeadline: api.directDeadline,
+	}
+
+	err := readDirectCapability(api, &state)
+	if !IsTransientFocusError(err) {
+		t.Fatalf("capability read = %v, want transient AX failure", err)
+	}
+	diagnostic := DeliveryDiagnostics(annotateDirectFinalError(err, state, "capture", "capture_focus", ""))
+	if diagnostic.FirstAXStep != "editable_root" {
+		t.Fatalf("capture AX read stage = %q, want fixed editable_root substage", diagnostic.FirstAXStep)
+	}
+	unsafe := (DeliveryDiagnostic{FirstAXStep: "AXValue"}).Sanitized()
+	if unsafe.FirstAXStep != "" {
+		t.Fatalf("non-fixed AX read stage survived sanitization: %q", unsafe.FirstAXStep)
+	}
+}
+
 func TestDirectFinalAXDeadlineCoversEveryReferenceAndDoesNotResetOnRetry(t *testing.T) {
 	var timeouts []float32
 	var targets []uintptr

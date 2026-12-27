@@ -170,6 +170,13 @@ func TestDirectCapabilityRebuildAfterInvalidNode(t *testing.T) {
 			case "range_changed":
 				s.selection = m.alloc(markedMockObject{kind: "axvalue", rangeValue: nativeRange{location: 1}})
 			}
+			wantFirstAXStep := "capability"
+			if mode == "marker_probe" {
+				wantFirstAXStep = "text_capability"
+			}
+			if s.directFinalFirstAXStep != wantFirstAXStep {
+				t.Fatalf("first AX step=%q, want %q source", s.directFinalFirstAXStep, wantFirstAXStep)
+			}
 			s.unicodeText = true
 			element := old
 			err := retryDirectFinalRead(api, &s, &element, cause, func() error { t.Fatal("reused failed closure"); return nil }, func(_ *nativeAPI, a directFinalAnchor, _ time.Duration) error {
@@ -183,7 +190,7 @@ func TestDirectCapabilityRebuildAfterInvalidNode(t *testing.T) {
 				paste := !m.selectedTextSettable
 				if err != nil || s.directPasteOnly != paste || s.unicodeText || s.pasteText != paste ||
 					(s.directFinalRoot == 0) != (mode == "no_root") || s.element == old || element != s.element ||
-					s.directFinalReads != 1 || reads != 1 || s.directFinalDeadline != api.directDeadline {
+					s.directFinalReads != 1 || reads != 1 || s.directFinalDeadline != api.directDeadline || s.directFinalFirstAXStep != wantFirstAXStep {
 					t.Fatalf("rebuild err=%v reads=%d pasteOnly=%t", err, reads, s.directPasteOnly)
 				}
 			default:

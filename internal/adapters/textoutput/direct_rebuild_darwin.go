@@ -17,19 +17,23 @@ type confirmCaptureAnchor func(*nativeAPI, directFinalAnchor, time.Duration) err
 // this path, each with its own retained roots, routing flags and metadata.
 func readDirectCapability(api *nativeAPI, s *snapshot) error {
 	if err := setElementAXTimeout(api, s.element, s.axTimeout); err != nil {
+		recordDirectFinalAXStep(s, "capability", err)
 		return err
 	}
 	defer api.observeDirectMetadata()()
 	if err := api.prefetchDirectLeaf(s.element, true); err != nil {
+		recordDirectFinalAXStep(s, "leaf_metadata", err)
 		return err
 	}
 	root, err := directFinalEditableRootReference(api, s.element, s.processID, s.axTimeout)
 	if err != nil {
+		recordDirectFinalAXStep(s, "editable_root", err)
 		return err
 	}
 	s.directFinalRoot = root
 	probe, err := captureDirectCapability(api, s)
 	if err != nil {
+		recordDirectFinalAXStep(s, "capability", err)
 		return err
 	}
 	if s.directFinalRole == "" {
@@ -37,6 +41,7 @@ func readDirectCapability(api *nativeAPI, s *snapshot) error {
 	}
 	if s.pasteText && axRoleIs(api, s.element, "AXStaticText") {
 		s.editableRoot, err = captureActiveEditableRoot(api, s.element, s.processID, s.window, s.axTimeout)
+		recordDirectFinalAXStep(s, "editable_root", err)
 		return err
 	}
 	if !s.pasteText {
@@ -44,6 +49,7 @@ func readDirectCapability(api *nativeAPI, s *snapshot) error {
 		if errors.Is(err, ErrUnsupportedTarget) {
 			s.pasteText = true
 		} else if err != nil {
+			recordDirectFinalAXStep(s, "text_capability", err)
 			return err
 		}
 		// A marker-only editor can take a whole Unicode event. An editor
@@ -106,7 +112,7 @@ func rebuildDirectCapability(api *nativeAPI, old snapshot, fresh uintptr, code i
 		processID: old.processID, processStart: old.processStart, window: old.window, element: fresh,
 		directFinal: true, verifyAX: old.verifyAX, ownedText: old.ownedText, requireEmptyField: old.requireEmptyField,
 		directFinalStep: "capability", directFinalDeadline: old.directFinalDeadline, directInput: old.directInput,
-		axTimeout: old.axTimeout, directFinalReads: 1, directFinalAXCode: code,
+		axTimeout: old.axTimeout, directFinalReads: 1, directFinalAXCode: code, directFinalFirstAXStep: old.directFinalFirstAXStep,
 	}
 	keep := false
 	defer func() {
