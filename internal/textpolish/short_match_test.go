@@ -35,6 +35,23 @@ func TestReuseShortTailCorrectionKeepsPrefixAndSentencePunctuation(t *testing.T)
 	}
 }
 
+func TestReuseShortRejectsPunctuationAdjacentToTailCorrection(t *testing.T) {
+	preview := "请确认设备已关机"
+	final := "请确认设备已关闭"
+	for name, polished := range map[string]string{
+		"fullwidth_comma":   "请确认设备已关，机。",
+		"enumeration_comma": "请确认设备已关、机。",
+		"ascii_comma":       "请确认设备已关,机.",
+		"full_stop":         "请确认设备已关。机。",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, ok := ReuseShort(preview, polished, final); ok || got != "" {
+				t.Fatalf("ReuseShort() = %q, %v; want empty, false", got, ok)
+			}
+		})
+	}
+}
+
 func TestReuseShortRejectsUnsafeOrAmbiguousDifferences(t *testing.T) {
 	cases := map[string][3]string{
 		"over_budget":     {"你好世界", "你好，世界。", "你好世界！"},

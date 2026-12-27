@@ -46,6 +46,14 @@ func ReuseShort(preview, polished, final string) (string, bool) {
 	if end-i > 2 || old[end-1] == now[end-1] {
 		return "", false
 	}
+	polishedRunes := []rune(polished)
+	near := polishedRunes[at[i-1]+1 : at[end-1]+1]
+	if end < len(old) {
+		near = polishedRunes[at[i-1]+1 : at[end]]
+	}
+	if strings.ContainsAny(string(near), ",，。.!！?？、") {
+		return "", false
+	}
 	anchor := string(old[i-4 : i])
 	for _, body := range [][]rune{old, now} {
 		s := string(body)
