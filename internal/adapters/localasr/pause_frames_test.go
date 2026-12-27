@@ -1,6 +1,7 @@
 package localasr
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"testing"
@@ -280,4 +281,54 @@ func Example_pauseFrameCache() {
 	cut, ready := cache.cut(pcm)
 	fmt.Printf("cut=%d ready=%t scanned=%d", cut, ready, cache.scannedSamples)
 	// Output: cut=321600 ready=true scanned=240000
+}
+
+func earlyPieceCut(pcm []byte) (int, bool) {
+	var cache pauseFrameCache
+	return cache.cut(pcm)
+}
+
+func TestConsumerOwnsPauseFrameCache(t *testing.T) {
+	for _, stop := range []bool{true, false} {
+		s := newContinuousSink(t.Context(), func(context.Context, []byte) (string, error) { return "段", nil })
+		if err := s.enableEarlyPieces(func(string, int64, int64) {}); err != nil {
+			t.Fatal(err)
+		}
+		write := func(seconds int) {
+			t.Helper()
+			if err := s.TryWrite(pauseTestPCM(seconds, 512)); err != nil {
+				t.Fatal(err)
+			}
+			s.mu.Lock()
+			running := s.running
+			s.mu.Unlock()
+			if running != nil {
+				<-running
+			}
+		}
+		write(20)
+		first := s.frames
+		if first == nil || first.scannedSamples != 10*SampleRate {
+			t.Fatal("first scan")
+		}
+		write(1)
+		if s.frames != first || first.scannedSamples != 11*SampleRate {
+			t.Fatal("lost growing prefix")
+		}
+		if !stop {
+			write(4)
+			if s.coveredSamples == 0 || first.scannedSamples != 0 {
+				t.Fatal("stale frames after consumption")
+			}
+			if err := s.Drain(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if s.frames != nil || s.coveredSamples != 25*SampleRate {
+				t.Fatal("incomplete seal")
+			}
+		}
+		if err := s.Close(); err != nil || s.frames != nil {
+			t.Fatal("cache survived close")
+		}
+	}
 }

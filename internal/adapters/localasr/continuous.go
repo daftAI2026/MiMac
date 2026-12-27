@@ -16,8 +16,8 @@ import (
 )
 
 // A slow worker may fall behind, but recording duration itself has no cap.
-// Bound outstanding PCM by the size of one maximum in-memory history recording.
-// This also admits recorded tasks that supply the entire recording in one call.
+// Bound the live decoder backlog separately from optional history retention.
+// Recorded tasks feed this queue incrementally through WriteRecording.
 const maxOutstandingBytes = 16 << 20
 const startPieceBytes = 60 * SampleRate * 2
 
@@ -38,6 +38,7 @@ var errEarlyPiecesCallback = errors.New("local ASR: early pieces callback is req
 
 type continuousSink struct {
 	pause                 *pausePreview
+	frames                *pauseFrameCache
 	partial               func(string, string)
 	earlyNotify           func(string, int64, int64)
 	ctx                   context.Context
@@ -133,6 +134,7 @@ func (s *continuousSink) failLocked(err error) {
 	s.stopPauseLocked()
 	s.cancel(err)
 	s.pending = nil
+	s.frames = nil
 	s.result.Reset()
 }
 
@@ -156,10 +158,16 @@ func (s *continuousSink) consume() {
 		planning := early && !s.sealed
 		accepted := s.acceptedSamples
 		pcm := s.pending[:n:n]
+		// Only this consumer reads or resets frame energies. Close and Drain
+		// can detach the cache while the search runs without mutating it.
+		if planning && s.frames == nil {
+			s.frames = new(pauseFrameCache)
+		}
+		frames := s.frames
 		s.mu.Unlock()
 		switch {
 		case planning:
-			cut, ready := earlyPieceCut(pcm)
+			cut, ready := frames.cut(pcm)
 			s.mu.Lock()
 			// Recheck after the unlocked search. If Drain arrived first, plan
 			// nothing and restart with the entire remaining input under the seal.
@@ -195,10 +203,14 @@ func (s *continuousSink) consume() {
 			// worker, after cancellation, or once a deadline expired.
 			if planning && s.canDeferPiece(err) {
 				s.earlyStopped = true
+				s.frames = nil
 				continue
 			}
 			s.failLocked(err)
 			return
+		}
+		if s.frames != nil {
+			s.frames.reset()
 		}
 		s.pending = s.pending[n:]
 		if len(s.pending) == 0 {
@@ -246,6 +258,7 @@ func (s *continuousSink) Drain(ctx context.Context) error {
 		return openaispeech.ErrSessionEnded
 	}
 	s.sealed = true
+	s.frames = nil
 	s.stopPauseLocked()
 	stop := context.AfterFunc(ctx, func() { s.cancel(contextError(ctx)) })
 	defer stop()
@@ -296,81 +309,13 @@ func (s *continuousSink) Close() error {
 	s.cancel(context.Canceled)
 	running := s.running
 	s.pending = nil
+	s.frames = nil
 	s.result.Reset()
 	s.mu.Unlock()
 	if running != nil {
 		<-running
 	}
 	return nil
-}
-
-// earlyPieceCut looks only at the leading 10–25 seconds of pending audio.
-// An open quiet tail may be the end of the recording. Prefer a completed
-// pause so Stop need not decode an isolated silent remainder. At the search
-// ceiling the bounded low-energy fallback still guarantees progress.
-func earlyPieceCut(pcm []byte) (int, bool) {
-	const frameSamples = SampleRate / 50 // 20 ms
-	const minFrames = earlyPiecePauseSamples / frameSamples
-	const fallbackFrames = earlyPieceFallbackSamples / frameSamples
-	samples := len(pcm) / 2
-	if samples < earlyPieceMinPending {
-		return 0, false
-	}
-	start := earlyPieceWindowStart / frameSamples
-	end := min(earlyPieceWindowEnd/frameSamples, samples/frameSamples)
-	if end <= start {
-		return 0, false
-	}
-	energy := make([]int64, end-start)
-	peak := int64(0)
-	for i := range energy {
-		begin := (start + i) * frameSamples * 2
-		frame := pcm[begin : begin+frameSamples*2]
-		for j := 0; j < len(frame); j += 2 {
-			v := int64(int16(binary.LittleEndian.Uint16(frame[j:])))
-			if v < 0 {
-				v = -v
-			}
-			energy[i] += v
-		}
-		peak = max(peak, energy[i])
-	}
-	threshold := peak / 32
-	best, bestRun := -1, 0
-	for i := 0; i < len(energy); {
-		if energy[i] > threshold {
-			i++
-			continue
-		}
-		j := i + 1
-		for j < len(energy) && energy[j] <= threshold {
-			j++
-		}
-		closed := j < len(energy) || samples > earlyPieceWindowEnd
-		if run := j - i; closed && run >= minFrames && run > bestRun {
-			best, bestRun = i+(run/2), run
-		}
-		i = j
-	}
-	if best >= 0 {
-		return (start + best) * frameSamples * 2, true
-	}
-	if samples < earlyPieceWindowEnd {
-		return 0, false
-	}
-	bestWindow, lowest := 0, int64(-1)
-	var sum int64
-	for i := 0; i < fallbackFrames; i++ {
-		sum += energy[i]
-	}
-	lowest = sum
-	for i := 1; i+fallbackFrames <= len(energy); i++ {
-		sum += energy[i+fallbackFrames-1] - energy[i-1]
-		if sum < lowest {
-			bestWindow, lowest = i, sum
-		}
-	}
-	return ((start+bestWindow)*frameSamples + earlyPieceFallbackSamples/2) * 2, true
 }
 
 // Choose the midpoint of the longest quiet run (at least 300 ms), or the
