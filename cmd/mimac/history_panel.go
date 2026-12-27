@@ -18,6 +18,7 @@ type historyPanelEntry struct {
 	temporary       bool
 	storedText      string
 	storeRevision   dictationhistory.Revision
+	directFinal     bool
 	revision        uint64
 	wavBytes        int64
 	sampleRate      int

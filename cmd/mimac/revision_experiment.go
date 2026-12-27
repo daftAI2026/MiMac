@@ -1,5 +1,5 @@
 // [INPUT] Explicit one-run flags and the host's exact application identity.
-// [OUTPUT] A revocable local-only live revision configuration for this process.
+// [OUTPUT] Process-scoped local revision and a separately confirmed history action.
 // [POS] Development experiment entry point. See CLAUDE.md.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 
@@ -60,18 +60,20 @@ func buildLocalRevisionExperiment(args localRevisionExperimentArgs, appName, bun
 	if !ok || !validLocalRevisionModel(args.Model) {
 		return nil, nil, errLocalRevisionExperimentFlags
 	}
-	client, err := textpolish.NewClient(textpolish.Config{
+	endpoint := textpolish.Config{
 		Endpoint:           "http://127.0.0.1:" + strconv.Itoa(port) + "/v1/chat/completions",
 		Model:              args.Model,
 		AllowLoopbackHTTP:  true,
 		CompactLocalPrompt: true,
-	})
+	}
+	client, err := textpolish.NewClient(endpoint)
 	if err != nil {
 		return nil, nil, errLocalRevisionExperimentFlags
 	}
 	grant, revoke := context.WithCancel(parent)
 	return &localRevisionConfig{
 		PausePreview: true,
+		manual:       &endpoint,
 		grant:        grant,
 		options: textpolish.LiveOptions{
 			Client: client, Authorized: true, HoldForLong: true, CarrySentence: true,

@@ -48,6 +48,7 @@ type ManualPolishPreview struct {
 // Only the caller (normally the main thread) invokes it, never the worker.
 type ManualPolishController struct {
 	polisher    textpolish.Polisher
+	grant       context.Context
 	host, model string
 	eligible    func(string, dictationhistory.Revision) bool
 
@@ -144,7 +145,11 @@ func (p *ManualPolishController) ConfirmAndRun(seq uint64) bool {
 		p.view.State, p.view.Reason = ManualPolishFailed, "本机服务正在结束上次请求，请稍后重试。"
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	parent := p.grant
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	p.cancel, p.inFlight, p.view.State = cancel, true, ManualPolishRunning
 	go p.run(ctx, seq, v.RawText)
 	return true
@@ -272,6 +277,10 @@ func (s *shell) SetManualPolish(p *ManualPolishController) {
 		p.mu.Unlock()
 		w.Invalidate()
 	}
+	if p.grant != nil {
+		stop := context.AfterFunc(p.grant, p.Cancel)
+		off = append(off, func() { stop() })
+	}
 	historyPolish.detach = func() {
 		for _, stop := range off {
 			stop()
@@ -375,4 +384,29 @@ func (p *ManualPolishController) card(c *ui.Context, a appearance, v ManualPolis
 			}
 		})
 	})
+}
+
+// bindHistoryRevision exposes a local action only for the explicitly configured
+// Dev process. Each request still needs a fresh preview and confirmation.
+func (s *shell) bindHistoryRevision() {
+	cfg := s.localRevision
+	if cfg == nil || cfg.manual == nil || cfg.grant == nil || cfg.grant.Err() != nil || !cfg.options.Authorized {
+		return
+	}
+	p, err := NewManualPolishController(*cfg.manual, func(id string, rev dictationhistory.Revision) bool {
+		if s.closing || s.page != pageHistory || s.localRevision != cfg || cfg.grant.Err() != nil || !s.preferencesState.value.KeepDictationText || s.historyTranscribing() || rev.Matches(dictationhistory.Revision{}) {
+			return false
+		}
+		for _, e := range s.historyRows {
+			if e.ID == id {
+				return e.directFinal && !e.temporary && !e.manual && !e.RecordingIncomplete && e.outcome == (dictationhistory.Outcome{}) && e.storeRevision.Matches(rev)
+			}
+		}
+		return false
+	})
+	if err != nil {
+		return
+	}
+	p.grant = cfg.grant
+	s.SetManualPolish(p)
 }

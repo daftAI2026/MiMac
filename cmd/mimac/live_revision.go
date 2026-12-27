@@ -18,6 +18,7 @@ import (
 // configuration change or shutdown and cannot be renewed in place.
 type localRevisionConfig struct {
 	PausePreview bool
+	manual       *textpolish.Config
 	grant        context.Context
 	options      textpolish.LiveOptions
 	tailBudget   time.Duration

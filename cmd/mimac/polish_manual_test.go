@@ -309,3 +309,80 @@ func TestManualPolishTimeout(t *testing.T) {
 		}
 	})
 }
+
+func TestManualPolishExplicitDevBinding(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Error(r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"model":"fixture","choices":[{"index":0,"message":{"role":"assistant","content":"收到。"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
+	testutil.NoError(t, err)
+	testutil.NoError(t, store.Save(dictationhistory.Record{ID: "direct", ToolName: "local", Transcript: "收到", TranscriptSource: dictationhistory.TranscriptSourceProvider}, nil))
+	record, err := store.Get("direct")
+	testutil.NoError(t, err)
+	s := &shell{page: pageHistory}
+	s.preferencesState.value.KeepDictationText = true
+	s.historyRows = []historyPanelEntry{historyRow(record)}
+	s.bindHistoryRevision()
+	if s.manualPolish() != nil {
+		t.Fatal("unexpected default entry")
+	}
+	args := localRevisionExperimentArgs{Port: strings.TrimPrefix(server.URL, "http://127.0.0.1:"), Model: "fixture", DuringSpeech: "true", PortProvided: true, ModelProvided: true, DuringSpeechProvided: true}
+	cfg, revoke, err := buildLocalRevisionExperiment(args, developmentAppName, localRevisionExperimentBundleID, true, context.Background())
+	testutil.NoError(t, err)
+	defer revoke()
+	s.localRevision = cfg
+	s.bindHistoryRevision()
+	defer s.SetManualPolish(nil)
+	p := s.manualPolish()
+	if p == nil {
+		t.Fatal("missing Dev action")
+	}
+	e := s.historyRows[0]
+	for _, change := range []func(*historyPanelEntry){
+		func(r *historyPanelEntry) { r.directFinal = false },
+		func(r *historyPanelEntry) { r.temporary = true },
+		func(r *historyPanelEntry) { r.outcome.Delivery = dictationhistory.DeliveryBlocked },
+		func(r *historyPanelEntry) { r.storeRevision = dictationhistory.Revision{} },
+	} {
+		change(&s.historyRows[0])
+		if p.permits(s.historyRows[0]) {
+			t.Fatal("ineligible row allowed")
+		}
+		s.historyRows[0] = e
+	}
+	v := p.PrepareConfirm(e)
+	if v.State != ManualPolishAwaitingConfirm || v.Model != "fixture" || "http://"+v.TargetHost != server.URL {
+		t.Fatal(v.State)
+	}
+	s.preferencesState.value.KeepDictationText = false
+	if p.ConfirmAndRun(v.ReqSeq) || calls.Load() != 0 {
+		t.Fatal("unauthorized request")
+	}
+	s.preferencesState.value.KeepDictationText = true
+	done := make(chan struct{}, 3)
+	p.invalidate = func() { done <- struct{}{} }
+	v = p.PrepareConfirm(e)
+	if calls.Load() != 0 || !p.ConfirmAndRun(v.ReqSeq) {
+		t.Fatal("confirmation")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing completion")
+	}
+	if calls.Load() != 1 || p.Snapshot().State != ManualPolishReady || s.historyRows[0].Text != "收到" {
+		t.Fatalf("unexpected result: %d %v", calls.Load(), p.Snapshot().State)
+	}
+	v = p.PrepareConfirm(e)
+	revoke()
+	if p.ConfirmAndRun(v.ReqSeq) || calls.Load() != 1 {
+		t.Fatal("revoked grant")
+	}
+}

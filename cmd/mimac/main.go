@@ -138,6 +138,7 @@ func (s *shell) showWorkspace() {
 		return
 	}
 	s.window = mygo.NewWindow(settingsWindowOptions(mygo.App.Name(), s.settings))
+	s.bindHistoryRevision()
 	s.navigation = s.attachNavigation(s.window, s.navigateHistory)
 	s.syncNavigation()
 	s.syncPreferencesForm()

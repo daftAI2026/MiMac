@@ -61,6 +61,8 @@ flowchart LR
     current -->|有且允许实时字幕| hud
     middle -->|按本轮留存选择结算，只有录音时须有附件| history
     history -->|后台队列依次保存| saved["已保存的记录与可选录音<br/>重开时修复索引"]
+    saved -.->|本机实验 · 留存的直连定稿| review["本页逐条预览与确认<br/>复核版本、来源及授权"]
+    review -.->|成功仅供手动复制| compare["只读差异 · 不回写记录和编辑器<br/>离页或撤权清除"]
     saved -->|用户确认删除整条历史| removed["整条记录移出列表后清理文件<br/>清理中断时下次打开继续"]
     current -->|有且定稿归属可证| delivery
     delivery -->|保护输入或目标不可写| copy

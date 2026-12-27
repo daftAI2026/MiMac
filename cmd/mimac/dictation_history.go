@@ -658,6 +658,7 @@ func historyRow(r dictationhistory.Record) historyPanelEntry {
 	case dictationhistory.TranscriptSourceIMECapture:
 		row.TranscriptSource = row.ToolName + "（接收槽）"
 	case dictationhistory.TranscriptSourceProvider:
+		row.directFinal = true
 		row.TranscriptSource = row.ToolName + "（直接返回）"
 	case dictationhistory.TranscriptSourceUserLocal:
 		row.TranscriptSource = "Apple 本机转写（旧记录）"
