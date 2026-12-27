@@ -22,6 +22,13 @@ const maxOutstandingBytes = 16 << 20
 const startPieceBytes = 60 * SampleRate * 2
 
 const (
+	managedPieceStartSamples   = 60 * SampleRate
+	managedPieceMinPending     = 30 * SampleRate
+	managedPieceMinSamples     = 20 * SampleRate
+	managedPieceMaxSamples     = 45 * SampleRate
+	managedPiecePauseSamples   = 300 * SampleRate / 1000
+	managedPieceRecheckSamples = SampleRate
+
 	earlyPieceStartSamples    = 20 * SampleRate
 	earlyPieceMinPending      = 15 * SampleRate
 	earlyPieceWindowStart     = 10 * SampleRate
@@ -52,6 +59,7 @@ type continuousSink struct {
 	request               *workerRequest
 	acceptedSamples       int64
 	coveredSamples        int64
+	nextPieceCheck        int64
 	nextEarlyCheck        int64
 	err                   error
 	result                strings.Builder
@@ -124,7 +132,8 @@ func (s *continuousSink) shouldConsumeLocked() bool {
 	if s.earlyNotify != nil {
 		return !s.earlyStopped && s.acceptedSamples >= s.nextEarlyCheck && int64(len(s.pending)/2) >= earlyPieceMinPending
 	}
-	return len(s.pending) >= startPieceBytes
+	return s.acceptedSamples >= managedPieceStartSamples && int64(len(s.pending)/2) >= managedPieceMinPending &&
+		(s.nextPieceCheck == 0 || s.acceptedSamples >= s.nextPieceCheck)
 }
 
 func (s *continuousSink) failLocked(err error) {
@@ -156,6 +165,7 @@ func (s *continuousSink) consume() {
 		}
 		early := s.earlyNotify != nil
 		planning := early && !s.sealed
+		sealed := s.sealed
 		accepted := s.acceptedSamples
 		pcm := s.pending[:n:n]
 		// Only this consumer reads or resets frame energies. Close and Drain
@@ -184,6 +194,22 @@ func (s *continuousSink) consume() {
 		case early:
 			// Bound each decoder request even if the producer outran it.
 			n = min(n, startPieceBytes)
+		case !sealed:
+			checkBytes := min(n, managedPieceMaxSamples*2)
+			cut, ready := managedPieceCut(pcm[:checkBytes])
+			s.mu.Lock()
+			// A seal or cancellation during the unlocked search owns the next
+			// decision. Restart so Drain keeps its existing final-piece rules.
+			if s.sealed || s.closed || s.err != nil {
+				continue
+			}
+			if !ready {
+				s.nextPieceCheck = accepted + managedPieceRecheckSamples
+				continue
+			}
+			n = cut
+			s.nextPieceCheck = 0
+			s.mu.Unlock()
 		case n >= startPieceBytes:
 			n = pieceCut(pcm[:startPieceBytes])
 		}
@@ -316,6 +342,73 @@ func (s *continuousSink) Close() error {
 		<-running
 	}
 	return nil
+}
+
+// managedPieceCut prefers a completed low-energy pause between 20 and 45
+// seconds. An open quiet tail is left alone while more capture may arrive.
+// At 45 seconds, retain pieceCut's existing near-30-second fallback.
+func managedPieceCut(pcm []byte) (int, bool) {
+	const frameSamples = SampleRate / 50 // 20 ms
+	const minFrames = managedPiecePauseSamples / frameSamples
+	const minFrame = managedPieceMinSamples / frameSamples
+	const maxFrame = managedPieceMaxSamples / frameSamples
+	const targetFrame = 30 * 50
+	const lookStartFrame = minFrame - minFrames
+	samples := len(pcm) / 2
+	endFrame := min(samples, managedPieceMaxSamples) / frameSamples
+	if endFrame <= minFrame {
+		return 0, false
+	}
+	energy := make([]int64, endFrame-lookStartFrame)
+	peak := int64(0)
+	for i := range energy {
+		frameIndex := lookStartFrame + i
+		begin := frameIndex * frameSamples * 2
+		frame := pcm[begin : begin+frameSamples*2]
+		for j := 0; j < len(frame); j += 2 {
+			v := int64(int16(binary.LittleEndian.Uint16(frame[j:])))
+			if v < 0 {
+				v = -v
+			}
+			energy[i] += v
+		}
+		if frameIndex >= minFrame {
+			peak = max(peak, energy[i])
+		}
+	}
+	threshold := peak / 32
+	best, bestRun := -1, 0
+	bestDistance := maxFrame
+	for i := 0; i < len(energy); {
+		if energy[i] > threshold {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(energy) && energy[j] <= threshold {
+			j++
+		}
+		run := j - i
+		center := lookStartFrame + i + run/2
+		closed := j < len(energy)
+		if closed && run >= minFrames && center >= minFrame && center <= maxFrame {
+			distance := center - targetFrame
+			if distance < 0 {
+				distance = -distance
+			}
+			if run > bestRun || run == bestRun && distance < bestDistance {
+				best, bestRun, bestDistance = center, run, distance
+			}
+		}
+		i = j
+	}
+	if best >= 0 {
+		return best * frameSamples * 2, true
+	}
+	if samples < managedPieceMaxSamples {
+		return 0, false
+	}
+	return pieceCut(pcm[:managedPieceMaxSamples*2]), true
 }
 
 // Choose the midpoint of the longest quiet run (at least 300 ms), or the

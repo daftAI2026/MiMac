@@ -543,6 +543,150 @@ func TestContinuousEarlyDrainWaitsAndDrainsOnlyTail(t *testing.T) {
 	}
 }
 
+func TestContinuousManagedLongPausesScheduleClosedGaps(t *testing.T) {
+	input := earlyTestPCM(121,
+		[2]int{23*SampleRate + SampleRate/2, 24*SampleRate + SampleRate/2},
+		[2]int{49*SampleRate + SampleRate/2, 50*SampleRate + SampleRate/2},
+		[2]int{75*SampleRate + SampleRate/2, 76*SampleRate + SampleRate/2},
+		[2]int{101*SampleRate + SampleRate/2, 102*SampleRate + SampleRate/2},
+	)
+	requests := make(chan []byte, 8)
+	sink := newContinuousSink(t.Context(), func(_ context.Context, pcm []byte) (string, error) {
+		requests <- append([]byte(nil), pcm...)
+		return "段", nil
+	})
+	defer sink.Close()
+	if err := sink.TryWrite(input); err != nil {
+		t.Fatal(err)
+	}
+	var decoded []byte
+	for i, want := range []int{24, 26, 26, 26} {
+		select {
+		case pcm := <-requests:
+			if got := len(pcm) / 2; got != want*SampleRate {
+				t.Fatalf("request %d has %d samples, want %d", i+1, got, want*SampleRate)
+			}
+			decoded = append(decoded, pcm...)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("request %d did not start", i+1)
+		}
+	}
+	waitContinuousIdle(t, sink)
+	select {
+	case extra := <-requests:
+		t.Fatalf("decoded %d samples before Drain, extra request=%d", len(decoded)/2, len(extra)/2)
+	default:
+	}
+	if err := sink.Drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case tail := <-requests:
+		if got := len(tail) / 2; got != 19*SampleRate {
+			t.Fatalf("Drain tail has %d samples, want %d", got, 19*SampleRate)
+		}
+		decoded = append(decoded, tail...)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Drain tail did not start")
+	}
+	if want := testPCMBytes(input); !bytes.Equal(decoded, want) {
+		t.Fatalf("decoded PCM differs: got %d bytes, want %d", len(decoded), len(want))
+	}
+}
+
+func TestContinuousManagedWaitsAndRechecksForClosedPause(t *testing.T) {
+	input := earlyTestPCM(67,
+		[2]int{23*SampleRate + SampleRate/2, 24*SampleRate + SampleRate/2},
+		[2]int{65*SampleRate + SampleRate/2, 66*SampleRate + SampleRate/2},
+	)
+	requests := make(chan []byte, 4)
+	sink := newContinuousSink(t.Context(), func(_ context.Context, pcm []byte) (string, error) {
+		requests <- append([]byte(nil), pcm...)
+		return "段", nil
+	})
+	defer sink.Close()
+	if err := sink.TryWrite(input[:60*SampleRate]); err != nil {
+		t.Fatal(err)
+	}
+	first := receiveContinuousRequest(t, requests)
+	if got := len(first) / 2; got != 24*SampleRate {
+		t.Fatalf("first request has %d samples, want %d", got, 24*SampleRate)
+	}
+	waitContinuousIdle(t, sink)
+	for second := 61; second <= 67; second++ {
+		start := (second - 1) * SampleRate
+		end := second * SampleRate
+		if err := sink.TryWrite(input[start:end]); err != nil {
+			t.Fatal(err)
+		}
+		waitContinuousIdle(t, sink)
+		if second < 67 {
+			select {
+			case pcm := <-requests:
+				t.Fatalf("request began at %d seconds before the pause closed: %d samples", second, len(pcm)/2)
+			default:
+			}
+		}
+	}
+	second := receiveContinuousRequest(t, requests)
+	if got := len(second) / 2; got != 42*SampleRate {
+		t.Fatalf("second request has %d samples, want %d", got, 42*SampleRate)
+	}
+	if err := sink.Drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tail := receiveContinuousRequest(t, requests)
+	decoded := append(append(append([]byte(nil), first...), second...), tail...)
+	if want := testPCMBytes(input); !bytes.Equal(decoded, want) {
+		t.Fatalf("decoded PCM differs: got %d bytes, want %d", len(decoded), len(want))
+	}
+}
+
+func TestContinuousManagedUpperFallbackKeepsThirtySecondTie(t *testing.T) {
+	input := make([]int16, 60*SampleRate)
+	for i := range input {
+		input[i] = 2200
+	}
+	requests := make(chan []byte, 4)
+	sink := newContinuousSink(t.Context(), func(_ context.Context, pcm []byte) (string, error) {
+		requests <- append([]byte(nil), pcm...)
+		return "段", nil
+	})
+	defer sink.Close()
+	if err := sink.TryWrite(input); err != nil {
+		t.Fatal(err)
+	}
+	first := receiveContinuousRequest(t, requests)
+	if got := len(first) / 2; got != 30*SampleRate {
+		t.Fatalf("upper fallback chose %d samples, want the existing 30-second tie", got)
+	}
+	if err := sink.Drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	second := receiveContinuousRequest(t, requests)
+	if got := len(second) / 2; got != 30*SampleRate {
+		t.Fatalf("Drain tail has %d samples, want %d", got, 30*SampleRate)
+	}
+}
+
+func TestManagedPieceCutRequiresCompletedPauseOfAtLeast300ms(t *testing.T) {
+	pcm := testPCMBytes(earlyTestPCM(30, [2]int{24 * SampleRate, 24*SampleRate + 200*SampleRate/1000}))
+	if cut, ready := managedPieceCut(pcm); ready {
+		t.Fatalf("200 ms pause selected at %d samples", cut/2)
+	}
+}
+
+func receiveContinuousRequest(t *testing.T, requests <-chan []byte) []byte {
+	t.Helper()
+	select {
+	case pcm := <-requests:
+		return pcm
+	case <-time.After(5 * time.Second):
+		t.Fatal("continuous request did not start")
+		return nil
+	}
+}
+
 func earlyTestPCM(seconds int, pauses ...[2]int) []int16 {
 	samples := make([]int16, seconds*SampleRate)
 	for i := range samples {
