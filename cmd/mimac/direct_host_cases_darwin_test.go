@@ -58,6 +58,7 @@ func browserDirectMatrixCases() []matrixCase {
 
 func browserDirectScrollMatrixCases() []matrixCase {
 	return []matrixCase{
+		{"scroll_default", "scrollInput", "scrollInput", "scroll_live", false, nil},
 		{"scroll_preserve", "scrollInput", "scrollInput", "scroll_live", false, nil},
 		{"scroll_same_id_replacement", "scrollInput", "scrollInput", "scroll_replace_input", false, textoutput.ErrFocusedElementChanged},
 	}
@@ -208,7 +209,10 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 		diagnostic.Role != "editor" || diagnostic.SameLeaf != "no" || diagnostic.RangeSource != "leaf" || diagnostic.PreviousEditor != "invalidated") {
 		t.Fatalf("missing frozen editor invalidation evidence: %+v", diagnostic)
 	}
-	if tc.action == "scroll_live" && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Role != "editor" ||
+	if tc.name == "scroll_default" && (diagnostic.FinalTransport != "unicode_event" || diagnostic.Role != "editor" || !diagnostic.Sent || keys != "1" || pastes != "0" || after.Web["inputs"] != "1") {
+		t.Fatalf("scroll changed the default editor transaction: %+v", diagnostic)
+	}
+	if tc.name == "scroll_preserve" && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Role != "editor" ||
 		diagnostic.RangeSource != "leaf" || !diagnostic.Sent || keys != "1" || pastes != "1" || after.Web["pasteShortcuts"] != "1" ||
 		status != textoutput.DeliverySentUnverified) {
 		t.Fatalf("scroll-preserved editor did not receive exactly one verified-path paste: %+v", diagnostic)
@@ -233,7 +237,7 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 		if keys != "1" || after.Web["pasteShortcuts"] != "1" || !diagnostic.Sent || diagnostic.FinalTransport != "pid_paste" || status != textoutput.DeliverySentUnverified {
 			t.Fatalf("invalid field paste: %+v", diagnostic)
 		}
-	case tc.slowBoard() || tc.slowAX() || tc.inputCounterChange() || matrixUsesPaste(tc.end) || tc.name == "missing_before_post" || tc.adoptedGap():
+	case tc.slowBoard() || tc.slowAX() || tc.inputCounterChange() || tc.name == "scroll_preserve" || matrixUsesPaste(tc.end) || tc.name == "missing_before_post" || tc.adoptedGap():
 		if pastes != "1" || keys != "1" || after.Web["pasteShortcuts"] != "1" {
 			t.Fatal("expected one paste")
 		}

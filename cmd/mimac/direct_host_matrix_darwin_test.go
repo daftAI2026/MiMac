@@ -467,7 +467,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if ready.Web["keyCount"] != "0" || ready.Web["pasteCount"] != "0" || !fieldSame || !sourceSame {
 				t.Fatalf("editor changed before final press=%d field_unchanged=%v source_same=%v %s", n+1, fieldSame, sourceSame, matrixEvents(ready))
 			}
-			if tc.action == "replace_input" {
+			if tc.action == "replace_input" || tc.action == "scroll_replace_input" || tc.name == "scroll_preserve" {
 				defer textoutput.ArmMatrixPasteOnly()()
 			}
 			var gapReads func() int32
@@ -644,13 +644,13 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					if changed.Web["keyCount"] != "0" || changed.Web["pasteCount"] != "0" ||
 						tc.action == "replace_input" && (ready.Web["replacedInput"] != "false" || changed.Web["replacedInput"] != "true" ||
 							ready.Web["inputRange"] != "2-5" || changed.Web[tc.end+"Range"] != "2-5" || changed.Web["inputs"] != "0") ||
-						tc.action == "scroll_live" && (ready.Web["scrollTop"] != "0" || changed.Web["scrollTop"] != "64" ||
+						tc.action == "scroll_live" && (ready.Web["scrollTop"] != "64" || changed.Web["scrollTop"] != "0" ||
 							changed.Web["scrollSameLeaf"] != "true" || changed.Web["scrollOriginalConnected"] != "true" || changed.Web["scrollFocusSame"] != "true" ||
-							ready.Web["scrollRange"] != "2-5" || changed.Web["scrollRange"] != "2-5" || changed.Web[tc.end+"Range"] != "2-5") ||
-						tc.action == "scroll_replace_input" && (ready.Web["scrollTop"] != "0" || changed.Web["scrollTop"] != "64" ||
+							ready.Web["scrollInputRange"] != "2-5" || changed.Web[tc.end+"Range"] != "2-5") ||
+						tc.action == "scroll_replace_input" && (ready.Web["scrollTop"] != "64" || changed.Web["scrollTop"] != "0" ||
 							ready.Web["scrollSameLeaf"] != "true" || changed.Web["scrollSameLeaf"] != "false" || changed.Web["scrollOriginalConnected"] != "false" ||
-							changed.Web["scrollFocusSame"] != "false" || changed.Web["replacedInput"] != "true" || ready.Web["scrollRange"] != "2-5" ||
-							changed.Web["scrollRange"] != "2-5" || changed.Web[tc.end+"Range"] != "2-5" || changed.Web["inputs"] != "0") ||
+							changed.Web["scrollFocusSame"] != "false" || changed.Web["replacedInput"] != "true" || ready.Web["scrollInputRange"] != "2-5" ||
+							changed.Web[tc.end+"Range"] != "2-5" || changed.Web["inputs"] != "0") ||
 						tc.action == "rewrap" && (ready.Web["rewrapped"] != "false" || changed.Web["rewrapped"] != "true") ||
 						tc.action == "move_caret" && (ready.Web["inputRange"] != "2-5" || changed.Web["inputRange"] != "0-0") {
 						t.Fatal("invalid pre-send DOM transition")
@@ -661,7 +661,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					}
 					if tc.action == "scroll_live" || tc.action == "scroll_replace_input" {
 						t.Logf("scroll_top=%s same_leaf=%s original_connected=%s focused_same=%s range=%s", changed.Web["scrollTop"],
-							changed.Web["scrollSameLeaf"], changed.Web["scrollOriginalConnected"], changed.Web["scrollFocusSame"], changed.Web["scrollRange"])
+							changed.Web["scrollSameLeaf"], changed.Web["scrollOriginalConnected"], changed.Web["scrollFocusSame"], changed.Web["scrollInputRange"])
 					}
 					t.Logf("bound=%s action=%s focused=%s final_to_change=%v", bound, tc.action, tc.end, time.Since(start))
 				}
@@ -755,7 +755,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				if tc.name == "keep" {
 					want = "retained"
 				}
-				if (blocked || preempt) && tc.action != "borrow" {
+				if tc.name == "scroll_default" || (blocked || preempt) && tc.action != "borrow" {
 					want = "unchanged"
 				}
 				board.Check(t, want)

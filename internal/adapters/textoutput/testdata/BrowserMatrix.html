@@ -101,7 +101,7 @@ function state(seq, error = "") {
       ["scrollSameLeaf", String(scrollOriginal === null || document.getElementById("scrollInput") === scrollOriginal)],
       ["scrollOriginalConnected", String(scrollOriginal === null || scrollOriginal.isConnected)],
       ["scrollFocusSame", String(scrollOriginal === null || document.activeElement === scrollOriginal)],
-      ["scrollRange", ["selectionStart", "selectionEnd"].map(key => document.getElementById("scrollInput")[key]).join("-")],
+      ["scrollInputRange", ["selectionStart", "selectionEnd"].map(key => document.getElementById("scrollInput")[key]).join("-")],
       ["field2Range", ["selectionStart", "selectionEnd"].map(key => document.getElementById("field2")[key]).join("-")],
       ["inputRange", ["selectionStart", "selectionEnd"].map(key => document.getElementById("input")[key]).join("-")],
       ["rewrapped", String(!!document.getElementById("opaque").closest("[data-wrapper]"))],
@@ -169,8 +169,9 @@ async function poll() {
           }
           document.getElementById("other").value = "untouched";
           document.getElementById("password").value = "";
-          document.getElementById("scrollInput").value = "L|old|R";
+
           element.focus();
+          if (target === "scrollInput") document.getElementById("scrollScene").scrollTop = 64;
           if (target !== "password" && target !== "opaque") select(element, 2, 5);
         } else if (action === "focus_document") document.activeElement.blur();
         else if (action === "focus") element.focus();
@@ -198,13 +199,15 @@ async function poll() {
         }
         else if (action === "scroll_live" || action === "scroll_replace_input") {
           const scene = document.getElementById("scrollScene");
-          if (target !== "scrollInput" || document.activeElement !== element || scene.scrollTop !== 0 ||
+          if (target !== "scrollInput" || document.activeElement !== element || scene.scrollTop !== 64 ||
               element.selectionStart !== 2 || element.selectionEnd !== 5 || !element.isConnected) {
             throw new Error("invalid focused scroll baseline");
           }
           scrollOriginal = element;
-          scene.scrollTop = 64;
-          if (scene.scrollTop !== 64 || document.activeElement !== element || !element.isConnected ||
+          const oldTop = element.getBoundingClientRect().top;
+          scene.scrollTop = 0;
+          if (Math.abs(element.getBoundingClientRect().top - oldTop - 64) > 0.5) throw new Error("scroll did not move editor by 64px");
+          if (scene.scrollTop !== 0 || document.activeElement !== element || !element.isConnected ||
               document.getElementById("scrollInput") !== element || element.selectionStart !== 2 || element.selectionEnd !== 5) {
             throw new Error("scroll did not preserve the focused editor and selection");
           }
