@@ -3,7 +3,7 @@
 // Opt in via script/verify_browser_text_output.py --direct-workflow.
 // Editors are disposable browser or Cocoa fixtures checked by PID.
 // [INPUT] 合成按键、音频和真实编辑器
-// [OUTPUT] 宿主定稿、安全输入源切换、控件销毁、选区缺失与漂移、发键计数、独立留存选择、首存与历史回执
+// [OUTPUT] 宿主定稿、安全输入源切换、滚动后同叶验证、控件销毁、选区缺失与漂移、发键计数、独立留存选择、首存与历史回执
 // [POS] 按键、音频会话、投递与历史的全链路回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -77,11 +77,17 @@ func TestNativeDirectHostMatrix(t *testing.T) {
 		return
 	}
 	local := browserDirectMatrixCases()
-	if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") == "cocoa" {
+	scrollOnly := os.Getenv("MIMAC_TEXT_MATRIX_SCROLL_ONLY") == "1"
+	if scrollOnly {
+		local = browserDirectScrollMatrixCases()
+	} else if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") == "cocoa" {
 		local = cocoaDirectMatrixCases()
 	}
 
 	if !t.Run("local", func(t *testing.T) { runMatrixRoute(t, localASRToolID, local) }) {
+		return
+	}
+	if scrollOnly {
 		return
 	}
 	// Of these two routes, only batch recognition admits a new press during drain. Verify it
@@ -638,12 +644,24 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					if changed.Web["keyCount"] != "0" || changed.Web["pasteCount"] != "0" ||
 						tc.action == "replace_input" && (ready.Web["replacedInput"] != "false" || changed.Web["replacedInput"] != "true" ||
 							ready.Web["inputRange"] != "2-5" || changed.Web[tc.end+"Range"] != "2-5" || changed.Web["inputs"] != "0") ||
+						tc.action == "scroll_live" && (ready.Web["scrollTop"] != "0" || changed.Web["scrollTop"] != "64" ||
+							changed.Web["scrollSameLeaf"] != "true" || changed.Web["scrollOriginalConnected"] != "true" || changed.Web["scrollFocusSame"] != "true" ||
+							ready.Web["scrollRange"] != "2-5" || changed.Web["scrollRange"] != "2-5" || changed.Web[tc.end+"Range"] != "2-5") ||
+						tc.action == "scroll_replace_input" && (ready.Web["scrollTop"] != "0" || changed.Web["scrollTop"] != "64" ||
+							ready.Web["scrollSameLeaf"] != "true" || changed.Web["scrollSameLeaf"] != "false" || changed.Web["scrollOriginalConnected"] != "false" ||
+							changed.Web["scrollFocusSame"] != "false" || changed.Web["replacedInput"] != "true" || ready.Web["scrollRange"] != "2-5" ||
+							changed.Web["scrollRange"] != "2-5" || changed.Web[tc.end+"Range"] != "2-5" || changed.Web["inputs"] != "0") ||
 						tc.action == "rewrap" && (ready.Web["rewrapped"] != "false" || changed.Web["rewrapped"] != "true") ||
 						tc.action == "move_caret" && (ready.Web["inputRange"] != "2-5" || changed.Web["inputRange"] != "0-0") {
 						t.Fatal("invalid pre-send DOM transition")
 					}
-					if tc.action == "replace_input" && !textoutput.MatrixDOMSelection(int32(pid), tc.end, false) {
-						t.Fatal("replacement did not reach native focus and range")
+					if (tc.action == "replace_input" || tc.action == "scroll_live" || tc.action == "scroll_replace_input") &&
+						!textoutput.MatrixDOMSelection(int32(pid), tc.end, false) {
+						t.Fatal("input transition did not reach native focus and range")
+					}
+					if tc.action == "scroll_live" || tc.action == "scroll_replace_input" {
+						t.Logf("scroll_top=%s same_leaf=%s original_connected=%s focused_same=%s range=%s", changed.Web["scrollTop"],
+							changed.Web["scrollSameLeaf"], changed.Web["scrollOriginalConnected"], changed.Web["scrollFocusSame"], changed.Web["scrollRange"])
 					}
 					t.Logf("bound=%s action=%s focused=%s final_to_change=%v", bound, tc.action, tc.end, time.Since(start))
 				}
@@ -689,7 +707,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				}
 			}
 			t.Logf("press=%d %s", n+1, matrixEvents(after))
-			if tc.action == "replace_input" {
+			if tc.action == "replace_input" || tc.action == "scroll_replace_input" {
 				t.Logf("replaced_editor=%s target_received_exact=%t original_unchanged=%t", tc.end,
 					after.Web[tc.end] == "L|"+text+"|R", before.Web[tc.start] == after.Web[tc.start])
 			}

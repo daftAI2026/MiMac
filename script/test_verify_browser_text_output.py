@@ -176,6 +176,13 @@ class BrowserCleanupTests(unittest.TestCase):
         explicit = runner.matrix_environment({}, self.work, True)
         self.assertEqual(explicit["MIMAC_TEXT_MATRIX_EXPECT_UNSUPPORTED"], "1")
 
+    def test_scroll_only_is_opt_in_and_clears_inherited_flag(self):
+        inherited = {"MIMAC_TEXT_MATRIX_SCROLL_ONLY": "1", "OTHER": "kept"}
+        default = runner.matrix_environment(inherited, self.work, False)
+        self.assertNotIn("MIMAC_TEXT_MATRIX_SCROLL_ONLY", default)
+        explicit = runner.matrix_environment({}, self.work, False, scroll_only=True)
+        self.assertEqual(explicit["MIMAC_TEXT_MATRIX_SCROLL_ONLY"], "1")
+
 
 
 if __name__ == "__main__":
