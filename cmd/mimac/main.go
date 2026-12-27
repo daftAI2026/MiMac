@@ -320,8 +320,14 @@ func main() {
 	showOnboarding := flag.Bool("show-onboarding", false, "open the welcome, three-step setup and completion without changing saved setup state")
 	audioBackend := flag.String("audio-backend", "", "one-run override: mimac-compat or empty; never installs a component")
 	setAudioBackend := flag.String("set-audio-backend", "", "persist mimac-compat or empty, then exit before app startup")
+	experimentRevisionPort := flag.String("experiment-local-revision-port", "", localRevisionExperimentPortHelp)
+	experimentRevisionModel := flag.String("experiment-local-revision-model", "", localRevisionExperimentModelHelp)
+	experimentRevisionDuringSpeech := flag.String("experiment-local-revision-during-speech", "", localRevisionExperimentDuringSpeechHelp)
 	flag.Parse()
 	audioBackendProvided, setAudioBackendProvided := false, false
+	experimentArgs := localRevisionExperimentArgs{
+		Port: *experimentRevisionPort, Model: *experimentRevisionModel, DuringSpeech: *experimentRevisionDuringSpeech,
+	}
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "show-settings":
@@ -330,8 +336,18 @@ func main() {
 			audioBackendProvided = true
 		case "set-audio-backend":
 			setAudioBackendProvided = true
+		case "experiment-local-revision-port":
+			experimentArgs.PortProvided = true
+		case "experiment-local-revision-model":
+			experimentArgs.ModelProvided = true
+		case "experiment-local-revision-during-speech":
+			experimentArgs.DuringSpeechProvided = true
 		}
 	})
+	if experimentArgs.provided() && setAudioBackendProvided {
+		fmt.Fprintln(os.Stderr, "local revision experiment cannot be combined with a persistent settings command")
+		os.Exit(2)
+	}
 	if err := validateAudioBackend(*audioBackend); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -375,6 +391,18 @@ func main() {
 			os.Exit(2)
 		}
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	localRevision, revokeLocalRevision, experimentErr := buildLocalRevisionExperiment(
+		experimentArgs, mygo.App.Name(), bundleID, *deviceAccess, ctx,
+	)
+	if experimentErr != nil {
+		fmt.Fprintln(os.Stderr, experimentErr)
+		os.Exit(2)
+	}
+	if revokeLocalRevision != nil {
+		defer revokeLocalRevision()
+	}
 	preferencePath := ""
 	if !audioBackendProvided || setAudioBackendProvided {
 		var err error
@@ -397,13 +425,12 @@ func main() {
 	if development && !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s := &shell{
 		releaseVersion:      releaseVersion,
 		cancel:              cancel,
 		development:         development,
 		isolatedDevelopment: development && !*deviceAccess,
+		localRevision:       localRevision,
 	}
 	s.configureAudioBackend(startup, mygo.App.IsPackaged())
 	s.onboarding.showOnboardingOnLaunch = *showOnboarding
