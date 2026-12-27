@@ -1,5 +1,5 @@
 // [INPUT] Accepted mono s16le samples and one press-scoped managed decoder.
-// [OUTPUT] Ordered background recognition of disjoint spans, one final after Drain.
+// [OUTPUT] Disjoint sample coverage, growing text updates and one final after Drain.
 // [POS] Managed workers only. HTTP providers own their own request budgets.
 package localasr
 
@@ -205,15 +205,15 @@ func (s *continuousSink) consume() {
 			s.pending = nil
 		}
 		s.coveredSamples += int64(n / 2)
-		appendPiece(&s.result, text)
-		if planning && !s.sealed && text != "" {
+		grew := appendPiece(&s.result, text)
+		if planning && !s.sealed && grew {
 			notify := s.earlyNotify
 			confirmed, covered, accepted := s.result.String(), s.coveredSamples, s.acceptedSamples
 			s.mu.Unlock()
 			notify(confirmed, covered, accepted)
 			s.mu.Lock()
 		}
-		if notify := s.partial; notify != nil && text != "" && !s.sealed {
+		if notify := s.partial; notify != nil && grew && !s.sealed {
 			confirmed := s.result.String()
 			s.mu.Unlock()
 			notify(confirmed, "")
@@ -412,10 +412,10 @@ func pieceCut(pcm []byte) int {
 	return (lo + best) * frame
 }
 
-func appendPiece(b *strings.Builder, text string) {
+func appendPiece(b *strings.Builder, text string) bool {
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return
+		return false
 	}
 	last, _ := utf8.DecodeLastRuneInString(b.String())
 	first, _ := utf8.DecodeRuneInString(text)
@@ -424,6 +424,7 @@ func appendPiece(b *strings.Builder, text string) {
 		b.WriteByte(' ')
 	}
 	b.WriteString(text)
+	return true
 }
 
 // WriteRecording supplies a whole offline recording before Drain. Only this

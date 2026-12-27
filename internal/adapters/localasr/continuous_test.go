@@ -1,5 +1,5 @@
 // [INPUT] Controlled pauses and indexed PCM sent to the managed JSON worker.
-// [OUTPUT] Exact per-request byte proofs and one complete press transcript.
+// [OUTPUT] Exact sample coverage, text-only progress and one complete press transcript.
 package localasr
 
 import (
@@ -388,6 +388,101 @@ func TestContinuousEarlyPiecesKeepCoverageAcrossSmallWrites(t *testing.T) {
 	sink.mu.Unlock()
 	if covered != int64(len(input)) {
 		t.Fatalf("covered %d samples, want %d", covered, len(input))
+	}
+}
+
+func TestContinuousWhitespacePieceAdvancesCoverageWithoutDuplicateCallbacks(t *testing.T) {
+	input := earlyTestPCM(52,
+		[2]int{16 * SampleRate, 16*SampleRate + 600*SampleRate/1000},
+		[2]int{32 * SampleRate, 32*SampleRate + 600*SampleRate/1000},
+		[2]int{48 * SampleRate, 48*SampleRate + 600*SampleRate/1000},
+	)
+	type earlyEvent struct {
+		text              string
+		covered, accepted int64
+	}
+	events := make(chan earlyEvent, 4)
+	partials := make(chan string, 4)
+	requests := make(chan int, 4)
+	calls := 0
+	sink := newContinuousSink(t.Context(), func(_ context.Context, pcm []byte) (string, error) {
+		calls++
+		requests <- len(pcm) / 2
+		switch calls {
+		case 1:
+			return " alpha ", nil
+		case 2:
+			return " \t\n ", nil
+		case 3:
+			return " beta ", nil
+		default:
+			return " gamma ", nil
+		}
+	})
+	defer sink.Close()
+	r := &Recognizer{Sink: sink, session: t.Context()}
+	if err := r.EnableEarlyPieces(func(text string, covered, accepted int64) {
+		events <- earlyEvent{text: text, covered: covered, accepted: accepted}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetPartialHandler(func(stable, _ string) { partials <- stable }); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.TryWrite(input); err != nil {
+		t.Fatal(err)
+	}
+	waitContinuousIdle(t, sink)
+	if len(requests) != 3 || len(events) != 2 || len(partials) != 2 {
+		t.Fatalf("early work emitted %d requests, %d confirmations and %d partials; want 3, 2, 2", len(requests), len(events), len(partials))
+	}
+
+	first, second, third := <-requests, <-requests, <-requests
+	event1, event2 := <-events, <-events
+	if event1.text != "alpha" || event1.covered != int64(first) || event1.accepted != int64(len(input)) {
+		t.Fatalf("first confirmation %+v, first request=%d", event1, first)
+	}
+	if event2.text != "alpha beta" || event2.covered != int64(first+second+third) || event2.accepted != int64(len(input)) {
+		t.Fatalf("confirmation after whitespace %+v, requests=%d,%d,%d", event2, first, second, third)
+	}
+	if event2.covered <= event1.covered || second == 0 {
+		t.Fatalf("whitespace span did not advance coverage: first=%+v second=%+v request=%d", event1, event2, second)
+	}
+	if partial1, partial2 := <-partials, <-partials; partial1 != "alpha" || partial2 != "alpha beta" {
+		t.Fatalf("partial callbacks after whitespace: %q, %q", partial1, partial2)
+	}
+	select {
+	case extra := <-events:
+		t.Fatalf("empty normalized piece repeated confirmation: %+v", extra)
+	default:
+	}
+	select {
+	case extra := <-partials:
+		t.Fatalf("empty normalized piece repeated partial: %q", extra)
+	default:
+	}
+
+	if err := r.Drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if text, final, err := r.Transcript(); err != nil || !final || text != "alpha beta gamma" {
+		t.Fatalf("final transcript %q final=%t err=%v", text, final, err)
+	}
+	if len(requests) != 1 {
+		t.Fatalf("Drain emitted %d requests, want one tail request", len(requests))
+	}
+	if tail := <-requests; tail != len(input)-first-second-third {
+		t.Fatalf("Drain decoded %d tail samples, want %d", tail, len(input)-first-second-third)
+	}
+	select {
+	case extra := <-events:
+		t.Fatalf("Drain emitted an early callback after sealing: %+v", extra)
+	default:
+	}
+	select {
+	case extra := <-partials:
+		t.Fatalf("Drain emitted a partial after sealing: %q", extra)
+	default:
 	}
 }
 
