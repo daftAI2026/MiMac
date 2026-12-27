@@ -178,6 +178,8 @@
       "internal/adapters/localasr/pause.go",
       "internal/adapters/localasr/preview.go",
       "internal/textpolish/short_match.go",
+      "internal/textpolish/guard.go",
+      "internal/textpolish/guard_test.go",
       "cmd/mimac/cleanup_host.go",
       "internal/textpolish/live.go",
       "internal/textpolish/turns.go",

@@ -23,6 +23,6 @@
 - [live_test.go](live_test.go) 复核持有、串行差量、整句回退、取消、未完句与 80 轮合成输入。
 - [turns_test.go](turns_test.go) 验累计前缀、多轮协议、撤权、停前零外发、尾句与取消。
 - [completion_test.go](completion_test.go) 回放 JSON 与 SSE 正反控，覆盖混流、重复键、推理、工具、截断和丢尾。
-- [guard_test.go](guard_test.go) 同时验证纯函数与适配器的拒绝结果、保护片段、语义及编辑阈值。
+- [guard_test.go](guard_test.go) 同时验证纯函数与适配器的拒绝结果、保护片段、语义及编辑阈值。短稿复用和整句整理均保留否定词至下一处分句边界的文字，允许补句末标点。
 - 运行 `GOWORK=off go test -race -v ./internal/textpolish/...` 和 `GOWORK=off go vet ./internal/textpolish/...`。仅使用合成数据和回环服务。宿主链路、真实模型、独立授权和现场资源验收另行进行。
 - [短句复用](short_match.go)仅比对预览、已整理候选与定稿。无法证明保留原意时不复用，交宿主沿用定稿路径。

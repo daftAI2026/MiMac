@@ -1,4 +1,4 @@
-// [INPUT]: 不可变原稿与协议层完整候选。
+// [INPUT]: 不可变原稿与协议层完整候选，包含否定分句。
 // [OUTPUT]: 纯函数判定与固定拒绝码，不携带原文或候选。
 // [POS]: 模型之外的保守编辑白名单，发布权仍归宿主。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -39,14 +39,20 @@ func validWithin(s string, limit int) bool {
 	return true
 }
 
+const negativeWord = `(?i)(?:不要|不是|不能|不许|没有|禁止|不可|不|没|未|别|无|勿|莫|非|\b(?:no|not|never|neither|nor|without|cannot|[a-z]+n['’]t)\b)`
+
 var (
 	unsafeOutput = regexp.MustCompile("(?i)(?:```|<\\s*/?\\s*(?:think(?:ing)?|reasoning|analysis)\\b|^\\s*(?:assistant|system|user|助手|系统|回答|解释)\\s*[:：])")
 	answer       = regexp.MustCompile(`(?i)^\s*(?:好的|当然|我来|下面是|答案是|可以的|sure\b|of course\b|here (?:is|are)\b|the answer\b)`)
 	question     = regexp.MustCompile(`(?i)[?？]|(?:吗|么|呢)[。！!\s]*$|^\s*(?:how|why|what|when|where|who|can|could|would|is|are|do|does)\b`)
 	// Include the boundary after a negation: moving a comma there can reverse
 	// intent even when all the words and their order remain unchanged.
-	negation  = regexp.MustCompile(`(?i)(?:不要|不是|不能|不许|没有|禁止|不可|不|没|未|别|无|勿|莫|非|\b(?:no|not|never|neither|nor|without|cannot|[a-z]+n['’]t)\b)[ ,，。.!！?？、]*`)
-	protected = regexp.MustCompile(
+	negation = regexp.MustCompile(negativeWord + `[ ,，。.!！?？、]*`)
+	// A break after the verb can also change the scope of a negation.
+	// Preserve text through its next clause boundary, allowing a terminal
+	// mark and changes in subsequent independent clauses.
+	negatedClause = regexp.MustCompile(negativeWord + `[^,，。.!！?？、;；:：\n]*`)
+	protected     = regexp.MustCompile(
 		"(?:`[^`\\n]*`|“[^”]*”|\"[^\"\\n]*\")" +
 			`|[a-zA-Z][a-zA-Z0-9+.-]*://[^\s，。！？、；“”<>"]+` +
 			`|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}` +
@@ -58,7 +64,7 @@ var (
 )
 
 // ValidateCandidate permits formatting edits only. Matching the ordered
-// non-format characters also preserves names, conditions and negation targets.
+// non-format characters alone cannot establish that meaning is unchanged.
 func ValidateCandidate(rawText, candidate string) GuardResult {
 	return validateWithin(rawText, candidate, maxTextRunes)
 }
@@ -80,7 +86,8 @@ func validateWithin(rawText, candidate string, limit int) GuardResult {
 	if !slices.Equal(protected.FindAllString(rawText, -1), protected.FindAllString(candidate, -1)) {
 		return reject("protected_fragment")
 	}
-	if !slices.Equal(negation.FindAllString(rawText, -1), negation.FindAllString(candidate, -1)) {
+	if !slices.Equal(negation.FindAllString(rawText, -1), negation.FindAllString(candidate, -1)) ||
+		!slices.Equal(negatedClause.FindAllString(rawText, -1), negatedClause.FindAllString(candidate, -1)) {
 		return reject("negation")
 	}
 	src, dst := []rune(rawText), []rune(candidate)

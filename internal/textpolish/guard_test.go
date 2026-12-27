@@ -1,4 +1,4 @@
-// [INPUT]: 中英混排、否定、问句、受保护片段和编辑边界样本。
+// [INPUT]: 中英混排、否定范围、问句、受保护片段和编辑边界样本。
 // [OUTPUT]: 纯函数和 HTTP 适配器给出一致的保守判定。
 // [POS]: 后验护栏的正反控及幂等回归。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -99,5 +99,33 @@ func checkGuardRejection(t *testing.T, raw, candidate string) {
 	wantRejected(t, resp, err)
 	if strings.TrimSpace(candidate) != "" && (resp.Status != StatusRejected || resp.RejectionReason != result.RejectionReason) {
 		t.Fatalf("guard mismatch %+v vs %+v", result, resp)
+	}
+}
+
+func TestNegationScopeAcrossFormatting(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"我没说他偷钱", "我没说，他偷钱。"},
+		{"我没说，他偷钱。", "我没说他偷钱。"},
+		{"没有决定今天出发", "没有决定。今天出发"},
+		{"do not say he left", "do not say, he left."},
+		{"请不要转账，明天再说", "请不要转账明天，再说"},
+	} {
+		raw, polished := pair[0], pair[1]
+		if ValidateCandidate(raw, polished).Accepted {
+			t.Errorf("changed negated clause accepted: %q -> %q", raw, polished)
+		}
+		if _, ok := ReuseShort(raw, polished, raw); ok {
+			t.Errorf("reused punctuation change in %q", raw)
+		}
+	}
+	for _, pair := range [][2]string{
+		{"我没说他偷钱", "我没说他偷钱。"},
+		{"不用等，明天再说我们先走", "不用等，明天再说，我们先走。"},
+		{"这件事我不确定", "这件事，我不确定。"},
+		{"do not send it", "do not send it."},
+	} {
+		if out, ok := ReuseShort(pair[0], pair[1], pair[0]); !ok || out != pair[1] {
+			t.Errorf("safe formatting lost: %q", pair[1])
+		}
 	}
 }
