@@ -52,8 +52,8 @@ flowchart LR
     retry -->|临时录音的结果由用户自行复制| copy
     polishPlugin["插件 → 语言模型<br/>预设 · 本机 · 自定义<br/>按连接绑定模型及钥匙串<br/>退出等保存结束 · 恢复失败停用"] -.->|复用模型选择| confirmText
     history -.->|单条定稿 · 更多操作| confirmText["预览和确认<br/>正文、模型、目的地及费用"]
-    polishPlugin -.->|用户加载 · 不发正文| modelCatalog["目录查询 · 仅本次弹窗<br/>换凭据或目的地丢弃旧响应"]
-    polishPlugin -.->|点击测试连接| demoText["仅内置例句 · 当前草稿"] -.->|单轮授权| manualText
+    polishPlugin -.->|用户加载 · 不发正文| modelCatalog["目录查询 · 仅本次弹窗<br/>取密钥后计时，换凭据或目的地丢弃旧响应"]
+    polishPlugin -.->|点击测试连接| demoText["仅内置例句 · 当前草稿<br/>取密钥后计时"] -.->|单轮授权| manualText
     confirmText -->|确认后取密钥 · 停止后逐轮验权| manualText["正文或例句单轮<br/>核验原意与代次"]
     manualText -->|测试| testResult["原表单反馈 · 编辑或取消作废"]
     manualText -->|单条润色成功| manualCopy["只读对照 · 手动复制"]

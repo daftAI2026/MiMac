@@ -158,14 +158,21 @@ func (p *ManualPolishController) ConfirmAndRun(seq uint64) bool {
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if p.cloud != nil {
+		// The language client starts its request timer after Keychain returns.
+		// Retain the grant and UI cancellation across both phases.
+		ctx, cancel = context.WithCancel(parent)
+	} else {
+		ctx, cancel = context.WithTimeout(parent, 8*time.Second)
+	}
 	p.cancel, p.inFlight, p.view.State = cancel, true, ManualPolishRunning
 	go p.run(ctx, v)
 	return true
 }
 
 func (p *ManualPolishController) run(ctx context.Context, v ManualPolishPreview) {
-	started := time.Now()
 	seq, raw := v.ReqSeq, v.RawText
 	var resp textpolish.Response
 	err := ctx.Err()
@@ -194,12 +201,13 @@ func (p *ManualPolishController) run(ctx context.Context, v ManualPolishPreview)
 		p.mu.Unlock()
 		return
 	}
-	if ctx.Err() != nil {
+	timedOut := ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded)
+	if timedOut {
 		reason = "润色超时，已保留原稿。"
 	}
 	if p.cloud != nil && p.cloud.probe {
 		switch {
-		case ctx.Err() != nil:
+		case timedOut:
 			reason = "连接超时，请检查网络和服务状态。"
 		case resp.Status == textpolish.StatusRejected || reason != "" && err == nil:
 			reason = "模型回复未通过例句校验，请检查模型设置。"
@@ -211,9 +219,6 @@ func (p *ManualPolishController) run(ctx context.Context, v ManualPolishPreview)
 		p.view.State, p.view.Reason = ManualPolishFailed, reason
 	} else {
 		p.view.LatencyMS = resp.LatencyMS
-		if p.cloud != nil && p.cloud.probe {
-			p.view.LatencyMS = time.Since(started).Milliseconds()
-		}
 		p.view.State, p.view.Candidate, p.view.DiffLines = ManualPolishReady, resp.Candidate, diff
 	}
 	invalidate := p.invalidate

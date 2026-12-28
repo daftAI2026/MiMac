@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -63,7 +62,9 @@ func (s *shell) loadLanguageCatalog(load languageLoader, dispatch func(func())) 
 	d.reconcileLanguageDraft()
 	d.cancelProbe()
 	optionsBefore := d.catalog.options
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	// The sheet owns cancellation through the system credential prompt.
+	// LoadModels bounds the entire network operation, including pagination.
+	ctx, cancel := context.WithCancel(context.Background())
 	d.catalog = languageCatalog{attempt: ctx, owner: p, options: optionsBefore, keyDigest: sha256.Sum256([]byte(d.draft)), cancel: cancel}
 	r := languageRoute{scope: d.scope, provider: p, openStore: d.credentialReader(), draftKey: strings.TrimSpace(d.draft)}
 	go func() {
