@@ -1,4 +1,4 @@
-// [INPUT]: 已停止会话的完整原文、按序确认前缀与有效增量、独立取消上下文与逐轮授权器。
+// [INPUT]: 已停止会话的完整原文、授权前累计快照与冻结后的发送计划、独立取消上下文与逐轮授权器。
 // [OUTPUT]: 与完整原文一致的单一验证候选，或无候选的拒绝/失败。
 // [POS]: 云端停止后整理入口；只接触文本和当前授权，不读取音频或界面。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -8,8 +8,9 @@ package textpolish
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -50,6 +51,33 @@ type PostStopOptions struct {
 // asking to send it. The worker repeats this check on the frozen original.
 func ValidPostStopText(s string) bool { return validText(s) }
 
+// PlanPostStopPrefixes groups cumulative ASR snapshots before the caller
+// binds authorization to a request plan. Whitespace-only growth belongs to
+// the next turn. The last content and trailing whitespace travel together in
+// Final. Slice the original, so neither whitespace nor byte offsets change.
+func PlanPostStopPrefixes(original string, snapshots []string) ([]string, error) {
+	if !ValidPostStopText(original) {
+		return nil, errPostStopPrefix
+	}
+	var plan []string
+	lastContent := len(strings.TrimRightFunc(original, unicode.IsSpace))
+	previous, sent := 0, 0
+	for _, snap := range snapshots {
+		end := len(snap)
+		// Even skipped snapshots must be monotone and end at a rune boundary.
+		if end <= previous || end > len(original) || snap != original[:end] ||
+			(end < len(original) && !utf8.RuneStart(original[end])) {
+			return nil, errPostStopPrefix
+		}
+		previous = end
+		if end < lastContent && strings.TrimSpace(original[sent:end]) != "" {
+			plan = append(plan, original[:end])
+			sent = end
+		}
+	}
+	return plan, nil
+}
+
 // PolishPostStop runs a private multi-turn conversation for a completed
 // dictation. It preflights every prefix before requesting authorization or
 // sending text, uses a fresh grant for every turn, and returns no partial
@@ -65,21 +93,16 @@ func PolishPostStop(ctx context.Context, opts PostStopOptions) (Response, error)
 	if err := ctx.Err(); err != nil {
 		return turnsFailure(StatusFailed, err)
 	}
-	if !ValidPostStopText(opts.Original) {
-		return turnsFailure(StatusRejected, errPostStopPrefix)
+	// A submitted plan is already frozen. Never merge or reassign its
+	// grants. An explicit full prefix keeps its separate final validation.
+	prefixes, err := PlanPostStopPrefixes(opts.Original, opts.Prefixes)
+	if err != nil {
+		return turnsFailure(StatusRejected, err)
 	}
-
-	prefixes := slices.Clone(opts.Prefixes)
-	// An invalid later turn must not expose earlier text or spend a grant.
-	// Every prefix starts at byte zero in the same validated original.
-	covered := 0
-	for _, prefix := range prefixes {
-		if len(prefix) <= covered || !strings.HasPrefix(opts.Original, prefix) || !validText(prefix[covered:]) {
-			return turnsFailure(StatusRejected, errPostStopPrefix)
-		}
-		covered = len(prefix)
+	if n := len(opts.Prefixes); n > 0 && opts.Prefixes[n-1] == opts.Original {
+		prefixes = append(prefixes, opts.Original)
 	}
-	if covered > 0 && covered < len(opts.Original) && !validText(opts.Original[covered:]) {
+	if len(prefixes) != len(opts.Prefixes) {
 		return turnsFailure(StatusRejected, errPostStopPrefix)
 	}
 

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -285,5 +286,31 @@ func TestPolishPostStopCancellationIsScopedToItsContext(t *testing.T) {
 	cancel()
 	if err := <-firstDone; !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled request err=%v", err)
+	}
+}
+
+func TestPostStopSnapshotPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw   string
+		snaps, want []string
+		bad         bool
+	}{
+		{"prefix_space", "Please continue.", []string{"Please", "Please ", "Please c"}, []string{"Please", "Please c"}, false},
+		{"tail", "打开 文件\n", []string{"打开", "打开 ", "打开 文件"}, []string{"打开"}, false},
+		{"all", "打开 文件\n", []string{"打开", "打开 ", "打开 文件", "打开 文件\n"}, []string{"打开"}, false},
+		{"leading", "  a b", []string{" ", "  ", "  a", "  a "}, []string{"  a"}, false},
+		{"single", "完成。", []string{"完成。"}, nil, false},
+		{"rollback_after_space", "a  b", []string{"a", "a  ", "a "}, nil, true},
+		{"utf8", "大家好", []string{"大家好"[:4]}, nil, true},
+		{"changed", "报价三百", []string{"报价", "报价五"}, nil, true},
+		{"duplicate", "hello", []string{"he", "he"}, nil, true},
+		{"empty_original", " ", nil, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := PlanPostStopPrefixes(tc.raw, tc.snaps)
+			if (err != nil) != tc.bad || !slices.Equal(got, tc.want) {
+				t.Fatalf("prefixes=%q err=%v", got, err)
+			}
+		})
 	}
 }
