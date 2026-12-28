@@ -1,7 +1,7 @@
 //go:build darwin
 
 // [INPUT] 已捕获编辑器、输入复核与文本
-// [OUTPUT] 单次原生写入和回执
+// [OUTPUT] 单次原生写入和分阶段计时回执
 // [POS] 原生焦点、选区与文本操作。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -98,6 +98,7 @@ type nativeAPI struct {
 	directAXDepth               int
 	directDeadline              time.Time
 	directWriteRemaining        int64
+	directClock                 directWriteClock
 	directReserveRetry          bool
 	bundleID                    func(int32) (string, bool)
 
@@ -1391,6 +1392,7 @@ func annotateDirectFinalError(err error, state snapshot, stage, operation, trans
 		FocusRefetches: max(inner.FocusRefetches, state.directFinalReads), AXDepth: state.directFinalAXDepth, RefetchAdopted: state.directFinalReads > 0,
 		FirstAXCode: state.directFinalAXCode, LastAXCode: inner.AXCode, RefetchSkip: "none", FirstAXStep: state.directFinalFirstAXStep}
 	d.ClipboardSnapshotMS = state.clipboardSnapshotMS
+	d.Timing = state.directTiming
 	d.recordPasteDiagnostics(state)
 	d.CaptureCheckStep = state.captureCheck.CaptureCheckStep
 	d.CaptureCheckReject = state.captureCheck.CaptureCheckReject

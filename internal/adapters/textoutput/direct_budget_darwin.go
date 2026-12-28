@@ -1,7 +1,7 @@
 //go:build darwin
 
 // [INPUT] Direct-final deadline, hardware input counters, fresh proof boundary and retry reserve.
-// [OUTPUT] Per-call AX timeout capping (with 25ms tail floor), capture-check and first-error-stage diagnostics.
+// [OUTPUT] Per-call AX timeout capping (with 25ms tail floor), capture-check diagnostics and post-write phase timing.
 // [POS] Direct-final budget gate; only a verified board snapshot is accounted separately.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -38,10 +38,27 @@ func directInputCounts(api *nativeAPI) [2]uint32 {
 	return [2]uint32{keys, buttons}
 }
 
+// This clock lives only on the per-delivery API copy. No observer runs
+// between key-down and key-up. A caret repair cannot restart a write.
+type directWriteClock struct{ start, issue, completed time.Time }
+
+func (c directWriteClock) elapsed(end time.Time) WriteTiming {
+	if c.start.IsZero() {
+		return WriteTiming{}
+	}
+	if c.issue.IsZero() {
+		return WriteTiming{Measured: true, PrepareUS: end.Sub(c.start).Microseconds()}
+	}
+	return WriteTiming{Measured: true, PrepareUS: c.issue.Sub(c.start).Microseconds(),
+		CallUS: c.completed.Sub(c.issue).Microseconds(), FinishUS: end.Sub(c.completed).Microseconds()}
+}
+
 func resumeDirectFinalAX(base *nativeAPI, state snapshot) *nativeAPI {
+	start := time.Now()
 	api := budgetDirectFinalAX(base, state.axTimeout)
 	api.directDeadline, api.directInput = state.directFinalDeadline, state.directInput
 	api.directGuard = state.directGuard
+	api.directClock = directWriteClock{start: start}
 	return api
 }
 
@@ -305,7 +322,8 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 	}
 	markWrite := func() {
 		if !api.directDeadline.IsZero() {
-			api.directWriteRemaining = time.Until(api.directDeadline).Milliseconds()
+			api.directClock.issue = time.Now()
+			api.directWriteRemaining = api.directDeadline.Sub(api.directClock.issue).Milliseconds()
 			api.directDeadline = time.Time{}
 		}
 	}
@@ -332,7 +350,11 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 		if write {
 			markWrite()
 		}
-		return recordDirectCaptureAXCall(&api, func() int32 { return base.copyParameterizedValue(element, attr, arg, value) })
+		code := recordDirectCaptureAXCall(&api, func() int32 { return base.copyParameterizedValue(element, attr, arg, value) })
+		if write {
+			api.directClock.completed = time.Now()
+		}
+		return code
 	}
 	api.setAttributeValue = func(element, attr, value uintptr) int32 {
 		if code := prepare(element); code != axErrorSuccess {
@@ -342,11 +364,16 @@ func budgetDirectFinalAX(base *nativeAPI, limit time.Duration) *nativeAPI {
 			return code
 		}
 		markWrite()
-		return recordDirectCaptureAXCall(&api, func() int32 { return base.setAttributeValue(element, attr, value) })
+		code := recordDirectCaptureAXCall(&api, func() int32 { return base.setAttributeValue(element, attr, value) })
+		if !api.directClock.issue.IsZero() && api.directClock.completed.IsZero() {
+			api.directClock.completed = time.Now()
+		}
+		return code
 	}
 	api.eventPostToPID = func(pid int32, event uintptr) {
 		markWrite()
 		base.eventPostToPID(pid, event)
+		api.directClock.completed = time.Now()
 	}
 	return &api
 }
@@ -360,6 +387,7 @@ func (api *nativeAPI) observeAXDepth(depth int) {
 
 func (s *snapshot) recordDirectWrite(api *nativeAPI, transport string) {
 	if api != nil {
+		s.directTiming = api.directClock.elapsed(time.Now())
 		s.directFinalAXDepth = max(s.directFinalAXDepth, api.directAXDepth)
 	}
 	if api != nil && !s.directFinalDeadline.IsZero() && api.directDeadline.IsZero() {
@@ -371,5 +399,6 @@ func (s *snapshot) recordDirectWrite(api *nativeAPI, transport string) {
 		live.directFinalRoute = transport
 		live.directFinalRemaining = s.directFinalRemaining
 		live.directFinalSent = s.directFinalSent
+		live.directTiming = s.directTiming
 	}
 }

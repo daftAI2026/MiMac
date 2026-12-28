@@ -1,5 +1,5 @@
 // [INPUT] Session tokens, stage outcomes, editor and relay observations and audio counters.
-// [OUTPUT] Event-timed edge, microphone and completion diagnostics without device names or content.
+// [OUTPUT] Event-timed edge, microphone, write timing and completion diagnostics without device names or content.
 // [POS] Host audio-session tracing, including lease and worker failures.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -352,6 +352,12 @@ func directFinalTraceFields(raw textoutput.DeliveryDiagnostic) string {
 			code(d.GapSkip), code(d.PasteOnlyReason), code(d.RangeSource), code(d.SameLeaf), code(d.SameRoot), code(d.RetryReadResult))
 		if d.PreviousEditor != "" {
 			fields += " previous_editor=" + d.PreviousEditor
+		}
+	}
+	if t := d.Timing; t.Measured {
+		fields += fmt.Sprintf(" write_prepare_us=%d", t.PrepareUS)
+		if d.Sent {
+			fields += fmt.Sprintf(" write_call_us=%d write_finish_us=%d", t.CallUS, t.FinishUS)
 		}
 	}
 	if d.ClipboardSnapshotMS > 0 {

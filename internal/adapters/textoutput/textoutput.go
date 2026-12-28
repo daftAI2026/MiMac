@@ -97,6 +97,7 @@ type snapshot struct {
 	editableRoot             uintptr // retained editable ancestor for qualified static text
 	directFinalStep          string
 	directFinalSent          bool
+	directTiming             WriteTiming
 	directFinalRemaining     int64
 	directFinalRootEditor    bool
 	directRequiresRoot       bool    // explicit editor proof required at every paste gate

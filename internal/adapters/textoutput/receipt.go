@@ -1,5 +1,5 @@
 // [INPUT] Delivery status, editor identity evidence and read-only relay observation counters.
-// [OUTPUT] Sanitized fixed diagnostic fields.
+// [OUTPUT] Sanitized fixed diagnostics and bounded post-phase durations.
 // [POS] Text delivery receipts.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -62,6 +62,7 @@ func (e *directFinalReceipt) Unwrap() error { return e.cause }
 
 // DeliveryDiagnostic contains only fixed codes, counters and timings.
 type DeliveryDiagnostic struct {
+	Timing                               WriteTiming
 	Step, RefetchSkip, Readback          string
 	FirstAXCode, LastAXCode              int32
 	RemainingMS                          int64
@@ -84,6 +85,13 @@ type DeliveryDiagnostic struct {
 	FirstAXStep                          string
 }
 
+// WriteTiming covers native preparation, the one write (including key-up),
+// and adapter cleanup/readback. A refusal has only a preparation interval.
+type WriteTiming struct {
+	Measured                    bool
+	PrepareUS, CallUS, FinishUS int64
+}
+
 type deliveryFocusRefetchCount interface {
 	DeliveryFocusRefetches() int
 }
@@ -92,6 +100,14 @@ type deliveryFocusRefetchCount interface {
 func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 	diagnostic := DeliveryDiagnostic{HasRejection: d.HasRejection, AXCode: d.AXCode, AXDepth: min(max(d.AXDepth, 0), 512)}
 	diagnostic.FirstAXCode, diagnostic.LastAXCode = d.FirstAXCode, d.LastAXCode
+	if t := d.Timing; t.Measured {
+		diagnostic.Timing.Measured = true
+		diagnostic.Timing.PrepareUS = min(max(t.PrepareUS, 0), 60_000_000)
+		if d.Sent {
+			diagnostic.Timing.CallUS = min(max(t.CallUS, 0), 60_000_000)
+			diagnostic.Timing.FinishUS = min(max(t.FinishUS, 0), 60_000_000)
+		}
+	}
 	diagnostic.ClipboardSnapshotMS = min(max(d.ClipboardSnapshotMS, 0), 60000)
 	diagnostic.RemainingMS = min(max(d.RemainingMS, 0), directFinalBudgetMS)
 	diagnostic.RefetchAdopted, diagnostic.Sent = d.RefetchAdopted, d.Sent

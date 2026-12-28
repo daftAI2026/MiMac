@@ -194,6 +194,10 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 	status := textoutput.DictationDeliveryStatus(deliveryErr)
 	diagnostic := textoutput.DeliveryDiagnostics(deliveryErr)
 	if tc.slowBoard() {
+		fields := directFinalTraceFields(diagnostic)
+		if !strings.Contains(fields, " write_prepare_us=") || strings.Contains(fields, " write_call_us=") != (tc.reject == nil) || strings.Contains(fields, " write_finish_us=") != (tc.reject == nil) {
+			t.Errorf("missing or fabricated write phases: %s", fields)
+		}
 		if diagnostic.ClipboardSnapshotMS < 410 || tc.reject != nil && diagnostic.ClipboardSnapshotMS < 650 || diagnostic.FinalTransport != "pid_paste" || diagnostic.Role != "editor" || diagnostic.RangeSource != "leaf" ||
 			(tc.reject != nil && (diagnostic.Step != "borrow" || diagnostic.RemainingMS != 0 || after.Web["pasteShortcuts"] != "0")) ||
 			(tc.reject == nil && (diagnostic.RemainingMS <= 0 || diagnostic.RemainingMS > 250)) {

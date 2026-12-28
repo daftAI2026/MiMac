@@ -334,3 +334,37 @@ func TestDirectCaptureCheckRetryReceiptCountsInjectedCannotComplete(t *testing.T
 		}
 	})
 }
+
+func TestDirectWritePhasesKeepBothKeysAndOneSetter(t *testing.T) {
+	for _, kind := range []string{"blocked", "pair", "setter"} {
+		t.Run(kind, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				base := nativeAPI{
+					eventPostToPID:      func(int32, uintptr) { time.Sleep(13 * time.Microsecond) },
+					setAttributeValue:   func(uintptr, uintptr, uintptr) int32 { time.Sleep(11 * time.Microsecond); return axErrorSuccess },
+					setMessagingTimeout: func(uintptr, float32) int32 { return axErrorSuccess },
+				}
+				s := snapshot{directFinal: true, directFinalDeadline: time.Now().Add(500 * time.Millisecond), directFinalLive: &snapshot{}}
+				api := resumeDirectFinalAX(&base, s)
+				time.Sleep(20 * time.Millisecond)
+				want := WriteTiming{Measured: true, PrepareUS: 20000}
+				switch kind {
+				case "pair":
+					api.eventPostToPID(10, 1)
+					api.eventPostToPID(10, 2)
+					time.Sleep(250 * time.Millisecond)
+					want.CallUS, want.FinishUS = 26, 250000
+				case "setter":
+					api.setAttributeValue(1, 1, 1)
+					time.Sleep(time.Millisecond)
+					api.setAttributeValue(1, 2, 3)
+					want.CallUS, want.FinishUS = 11, 1011
+				}
+				s.recordDirectWrite(api, "")
+				if s.directTiming != want || s.directFinalLive.directTiming != want || s.directFinalSent != (kind != "blocked") {
+					t.Fatalf("timing=%+v live=%+v sent=%t", s.directTiming, s.directFinalLive.directTiming, s.directFinalSent)
+				}
+			})
+		})
+	}
+}

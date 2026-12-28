@@ -545,3 +545,18 @@ func TestDirectFinalSelectionTraceOnlyContainsFixedCodes(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestDirectWriteTimingTrace(t *testing.T) {
+	d := textoutput.DeliveryDiagnostic{Timing: textoutput.WriteTiming{Measured: true, PrepareUS: 15, CallUS: 70_000_000, FinishUS: -1}}
+	if s := directFinalTraceFields(d); !strings.Contains(s, " write_prepare_us=15") || strings.Contains(s, " write_call_us=") || strings.Contains(s, " write_finish_us=") {
+		t.Fatal(s)
+	}
+	d.Sent = true
+	if s := directFinalTraceFields(d); !strings.Contains(s, " write_prepare_us=15 write_call_us=60000000 write_finish_us=0") {
+		t.Fatal(s)
+	}
+	d.Timing.Measured = false
+	if s := directFinalTraceFields(d); strings.Contains(s, " write_prepare_us=") {
+		t.Fatal(s)
+	}
+}
