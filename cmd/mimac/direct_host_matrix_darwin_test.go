@@ -468,8 +468,17 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if ready.Web["keyCount"] != "0" || ready.Web["pasteCount"] != "0" || !fieldSame || !sourceSame {
 				t.Fatalf("editor changed before final press=%d field_unchanged=%v source_same=%v %s", n+1, fieldSame, sourceSame, matrixEvents(ready))
 			}
-			if tc.action == "replace_input" || tc.action == "scroll_replace_input" || tc.name == "scroll_preserve" {
+			if tc.action == "replace_input" || tc.action == "scroll_replace_input" || tc.name == "scroll_preserve" || tc.name == "copy_before_borrow_editor" {
 				defer textoutput.ArmMatrixPasteOnly()()
+			}
+			beforeBorrowCopy := tc.name == "copy_before_borrow_editor" || tc.name == "copy_before_borrow_opaque"
+			if beforeBorrowCopy {
+				done := board.CopyBeforeBorrow(history.clipboardGuard)
+				defer func() {
+					if !done() {
+						t.Error("independent copy was not exercised")
+					}
+				}()
 			}
 			var gapReads func() int32
 			if selectionGap {
@@ -836,7 +845,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				if tc.name == "keep" {
 					want = "retained"
 				}
-				if tc.name == "scroll_default" || tc.name == "scroll_wheel_default" || (blocked || preempt) && tc.action != "borrow" {
+				if beforeBorrowCopy || tc.name == "scroll_default" || tc.name == "scroll_wheel_default" || (blocked || preempt) && tc.action != "borrow" {
 					want = "unchanged"
 				}
 				board.Check(t, want)

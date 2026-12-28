@@ -17,6 +17,7 @@
 - `paste_darwin.go` respects the clipboard lease and newer copies. Never retry a possible write. `native_unicode_darwin.go` skips pre-send `AXValue` readback and post-send polling on `directFinal` targets, and `confirmSnapshotWithTimeout` uses a 2-IPC fast path during `prepare` when the exact leaf stays focused so deep web/Electron editors (`ax_depth > 25`) are not starved before sending.
 - `direct_rebuild_darwin_test.go` covers invalid nodes and refusals. Run the [host matrix](../../../script/README_acceptance.md#直连听写与真实输入框) for actual edits, adjacent controls and history.
 
+- 仅在普通直连听写尚未清空剪贴板时，若原生代次比较发现新复制，保留新内容。已冻结具体编辑器及叶节点选区时，按原时限完整复核焦点、选区、保护与输入计数，通过后允许一次 Unicode 整句发送。容器、恢复任务、换框或已经清板均不能走此路。
 - 最后一次焦点检查后紧贴发键复核剪贴板租约。外部输入法未决时，恢复路径从原句取得剪贴板代次，换代后只保留手动取回。完整宿主夹具在最后一次检查期间插入新复制，核对零发键、原样保留和历史记录。
 
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md

@@ -13,6 +13,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ebitengine/purego/objc"
@@ -170,5 +171,39 @@ func matrixFinalCheck(check func() bool) func() bool {
 		}
 		m.expected, m.generation = items, count
 		return true
+	}
+}
+
+// A separate application copies once after the stable snapshot, before the
+// temporary lease. Never overwrite an actual intervening clipboard owner.
+type matrixBeforeBorrow struct {
+	read, copied atomic.Bool
+}
+
+var beforeBorrowCopy atomic.Pointer[matrixBeforeBorrow]
+
+func (m *MatrixClipboard) CopyBeforeBorrow(g *ClipboardGuard) func() bool {
+	plan := new(matrixBeforeBorrow)
+	allowed := g.allowed
+	g.allowed = func() bool {
+		if !allowed() {
+			return false
+		}
+		if !plan.read.Swap(false) || plan.copied.Load() {
+			return true
+		}
+		items := []pasteboardItem{{{kind: pasteTextType, data: []byte("matrix independent copy")}}}
+		count, err := m.board.replace(m.generation, items)
+		if err != nil {
+			return false
+		}
+		m.expected, m.generation = items, count
+		plan.copied.Store(true)
+		return allowed()
+	}
+	beforeBorrowCopy.Store(plan)
+	return func() bool {
+		beforeBorrowCopy.CompareAndSwap(plan, nil)
+		return plan.copied.Load()
 	}
 }

@@ -334,6 +334,9 @@ func ArmMatrixSlowBoard(delay time.Duration) func() bool {
 }
 
 func matrixBoardRead() {
+	if plan := beforeBorrowCopy.Load(); plan != nil {
+		plan.read.Store(true)
+	}
 	if plan := matrixSlowBoard.Load(); plan != nil && plan.armed.Swap(false) {
 		plan.fired.Store(true)
 		time.Sleep(plan.delay)

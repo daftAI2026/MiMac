@@ -36,6 +36,8 @@ func browserDirectMatrixCases() []matrixCase {
 		{"password_after_borrow", "opaque", "password", "borrow", true, textoutput.ErrSecureInput},
 		{"keep", "opaque", "opaque", "", true, nil},
 		{"new_copy", "opaque", "opaque", "", true, nil},
+		{"copy_before_borrow_editor", "input", "input", "", true, nil},
+		{"copy_before_borrow_opaque", "opaque", "opaque", "", true, textoutput.ErrClipboardChanged},
 		{"secure_keep", "password", "password", "", true, textoutput.ErrSecureInput},
 		{"focus_drift", "input", "textarea", "same_range", false, textoutput.ErrFocusedElementChanged},
 		{"second_field_same_range", "input", "field2", "same_range", false, textoutput.ErrFocusedElementChanged},
@@ -209,6 +211,9 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 	if (tc.action == "replace_input" || tc.action == "scroll_replace_input") && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Step != "before_borrow" ||
 		diagnostic.Role != "editor" || diagnostic.SameLeaf != "no" || diagnostic.RangeSource != "leaf" || diagnostic.PreviousEditor != "invalidated") {
 		t.Fatalf("missing frozen editor invalidation evidence: %+v", diagnostic)
+	}
+	if tc.name == "copy_before_borrow_editor" && (diagnostic.FinalTransport != "unicode_event" || diagnostic.Role != "editor" || !diagnostic.Sent || keys != "1" || pastes != "0" || after.Web["inputs"] != "1") {
+		t.Fatalf("expected exactly one direct text event after independent copy: %+v", diagnostic)
 	}
 	if tc.name == "scroll_default" && (diagnostic.FinalTransport != "unicode_event" || diagnostic.Role != "editor" || !diagnostic.Sent || keys != "1" || pastes != "0" || after.Web["inputs"] != "1") {
 		t.Fatalf("scroll changed the default editor transaction: %+v", diagnostic)

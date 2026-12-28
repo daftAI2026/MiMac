@@ -1,7 +1,7 @@
 //go:build darwin
 
 // [INPUT] 剪贴板代次、目标资格与输入复核
-// [OUTPUT] 借板、提交与有条件恢复
+// [OUTPUT] 借板、未改板时的单次直送、提交与有条件恢复
 // [POS] 向锁定目标发送粘贴键。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"runtime"
 	"strings"
@@ -30,6 +31,18 @@ const pasteReadWindow = 250 * time.Millisecond
 const chromiumWeakPasteReadWindow = 600 * time.Millisecond
 
 var finalPasteTransaction = pasteTransaction{wait: func() { time.Sleep(pasteReadWindow) }}
+
+// Only the native count comparison before clearContents can prove that
+// this borrower has not touched another application's new clipboard.
+var errChangedBeforeClear = fmt.Errorf("%w before clear", ErrClipboardChanged)
+
+func canUseTextAfterCopy(state snapshot, err error) bool {
+	return errors.Is(err, errChangedBeforeClear) && state.directFinal && state.verifyAX &&
+		state.directFinalStep == "borrow" && state.directFinalRoute == "pid_paste" && !state.directFinalSent &&
+		state.directFinalRole == "editor" && state.selection != 0 && directRangeSource(state) == "leaf" &&
+		!state.directSelectionGap && !state.requireEmptyField && !state.directInputRecheck &&
+		state.directGuard != nil && !state.directGuard.strict
+}
 
 func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed func() bool) (clipboardHandled bool, err error) {
 	guard := state.directGuard
@@ -197,17 +210,33 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 		if errors.Is(err, ErrUnsupportedText) {
 			return false, err
 		}
-		if state.ownedText && !state.unicodeText && !state.directPasteOnly && errors.Is(err, ErrClipboardSnapshotUnavailable) {
+		newCopy := canUseTextAfterCopy(state, err)
+		if state.ownedText && !state.unicodeText && !state.directPasteOnly && (newCopy || errors.Is(err, ErrClipboardSnapshotUnavailable)) {
 			// The borrow stopped before replacing the clipboard. Only a field
 			// with positive editor evidence can receive a direct text event.
 			// The captured window, selection and delivery guard still apply.
-			if validatePasteElement(api, state.element) != nil {
+			if validateFocusedTextTarget(api, state.element, newCopy) != nil {
 				return true, err
 			}
 			// The caller must skip copy-on-completion for this clipboard.
 			transport = "unicode_event"
 			state.directFinalRoute = transport
 			return true, insertUnicodeText(api, &state, text, func() error {
+				if newCopy {
+					// No new lease, rebind or input rebase. A fresh full proof
+					// must still match the very same editor and selection.
+					state.directFinalStep = "before_post"
+					if err := checkDirectFinalBudget(api); err != nil {
+						return err
+					}
+					if pasteAllowed != nil && !pasteAllowed() {
+						return ErrTargetChanged
+					}
+					if secureEventInputEnabled(api) {
+						return rejectDelivery(ErrSecureInput, "", "", "secure_event")
+					}
+					return confirmSnapshot(api, state)
+				}
 				if err := check(); err != nil {
 					return err
 				}
@@ -596,7 +625,7 @@ func (b nativePasteboard) replace(expected int, items []pasteboardItem) (int, er
 		}
 	}
 	if b.changeCount() != expected {
-		return expected, ErrClipboardChanged
+		return expected, errChangedBeforeClear
 	}
 	count := objc.Send[int](objc.ID(b), objc.RegisterName("clearContents"))
 	if count != expected+1 || b.changeCount() != count {
@@ -1206,6 +1235,12 @@ func (api *nativeAPI) readOnlyAttribute(element uintptr) (bool, error) {
 }
 
 func validatePasteElement(api *nativeAPI, element uintptr) error {
+	return validateFocusedTextTarget(api, element, false)
+}
+
+// An AXSelectedText setter disqualifies the paste-only route. It is positive
+// editor evidence when an independent copy has ruled out borrowing instead.
+func validateFocusedTextTarget(api *nativeAPI, element uintptr, allowSetter bool) error {
 	if err := api.secureState(element); err != nil {
 		return err
 	}
@@ -1255,6 +1290,9 @@ func validatePasteElement(api *nativeAPI, element uintptr) error {
 		return err
 	}
 	if settable {
+		if allowSetter {
+			return nil
+		}
 		return ErrUnsupportedTarget
 	}
 	settable, _, err = api.attributeWritability(element, "AXValue")

@@ -1,6 +1,6 @@
 //go:build darwin
 
-// [INPUT] Synthetic selection and protection evidence.
+// [INPUT] Synthetic clipboard, selection and protection evidence.
 // [OUTPUT] Paste refusal and recovery assertions.
 // [POS] Direct paste tests.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -744,5 +744,38 @@ func TestDirectPasteAdoptedRangeKeepsChangedRootHistory(t *testing.T) {
 	markDirectPasteOnly(&state, "root_required")
 	if samePasteEditor(m.api, &state, &state, state.element) {
 		t.Fatal("root_required paste-only state was accepted for gap retry")
+	}
+}
+
+func TestIndependentCopyRequiresAnUntouchedLeaseAndFrozenEditor(t *testing.T) {
+	pinned := snapshot{
+		directFinal: true, verifyAX: true, directFinalStep: "borrow", directFinalRoute: "pid_paste",
+		directFinalRole: "editor", element: 1, selection: 2, directGuard: &ClipboardGuard{},
+	}
+	if !canUseTextAfterCopy(pinned, errors.Join(errChangedBeforeClear, nil)) || !errors.Is(errChangedBeforeClear, ErrClipboardChanged) {
+		t.Fatal("missing pre-clear evidence")
+	}
+	if canUseTextAfterCopy(pinned, ErrClipboardChanged) || canUseTextAfterCopy(pinned, ErrClipboardUnavailable) {
+		t.Fatal("ambiguous or post-mutation failure granted another transport")
+	}
+	for name, mutate := range map[string]func(*snapshot){
+		"external recovery": func(s *snapshot) { s.directGuard = s.directGuard.Recovery() },
+		"stale ownership":   func(s *snapshot) { s.directGuard = nil },
+		"old lease":         func(s *snapshot) { s.directFinalStep = "before_post" },
+		"sent":              func(s *snapshot) { s.directFinalSent = true },
+		"container":         func(s *snapshot) { s.directFinalRole = "container" },
+		"root":              func(s *snapshot) { s.editableRoot = 5 },
+		"missing selection": func(s *snapshot) { s.selection = 0 },
+		"gap":               func(s *snapshot) { s.directSelectionGap = true },
+		"rebase":            func(s *snapshot) { s.directInputRecheck = true },
+		"empty only":        func(s *snapshot) { s.requireEmptyField = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := pinned
+			mutate(&s)
+			if canUseTextAfterCopy(s, errChangedBeforeClear) {
+				t.Fatal("unqualified fallback")
+			}
+		})
 	}
 }
