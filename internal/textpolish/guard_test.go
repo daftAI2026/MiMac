@@ -136,3 +136,28 @@ func TestNegationScopeAcrossFormatting(t *testing.T) {
 		}
 	}
 }
+
+func TestSpokenAmountsAndTerminalQuestions(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"报价是三百五元吗", "报价是三百，五元吗？"},
+		{"总价二点五万元", "总价二点，五万元"},
+		{"合计壹仟贰佰", "合计壹仟 贰佰"},
+		{"编号二〇二六", "编号二〇，二六"},
+		{"首款三百，五天到", "首款三百五天到"},
+		{"你今天去吗", "你今天去吗。"},
+		{"第一句？你确定吗", "第一句？你确定吗！"},
+	} {
+		t.Run(pair[0], func(t *testing.T) { checkGuardRejection(t, pair[0], pair[1]) })
+	}
+	for _, pair := range [][2]string{
+		{"报价是三百五元吗", "报价是三百五元吗？"},
+		{"你今天去吗", "你今天去吗"},
+		{"今天出发", "今天出发。"},
+		{"现在三点开会", "现在三点，开会。"},
+		{"一共五元", "一共五元。"},
+	} {
+		if g := ValidateCandidate(pair[0], pair[1]); !g.Accepted {
+			t.Error(pair, g)
+		}
+	}
+}

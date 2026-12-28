@@ -1,4 +1,4 @@
-// [INPUT]: 不可变原稿与完整候选，包含否定分句及问号所在边界。
+// [INPUT]: 不可变原稿与完整候选，包含汉字数词、否定分句及问句边界。
 // [OUTPUT]: 纯函数判定与固定拒绝码，不携带原文或候选。
 // [POS]: 模型之外的保守编辑白名单，保留问句分界，发布权仍归宿主。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -41,10 +41,14 @@ func validWithin(s string, limit int) bool {
 
 const negativeWord = `(?i)(?:不要|不是|不能|不许|没有|禁止|不可|不|没|未|别|无|勿|莫|非|\b(?:no|not|never|neither|nor|without|cannot|[a-z]+n['’]t)\b)`
 
+// Match a spoken number as a unit, including a decimal point only when
+// another digit follows. Punctuation after a time such as 三点 stays editable.
+const spokenDigit = `[〇零一二两兩三四五六七八九十百千万萬亿億兆壹贰貳叁參肆伍陆陸柒捌玖拾佰仟]`
+
 var (
 	unsafeOutput = regexp.MustCompile("(?i)(?:```|<\\s*/?\\s*(?:think(?:ing)?|reasoning|analysis)\\b|^\\s*(?:assistant|system|user|助手|系统|回答|解释)\\s*[:：])")
 	answer       = regexp.MustCompile(`(?i)^\s*(?:好的|当然|我来|下面是|答案是|可以的|sure\b|of course\b|here (?:is|are)\b|the answer\b)`)
-	question     = regexp.MustCompile(`(?i)[?？]|(?:吗|么|呢)[。！!\s]*$|^\s*(?:how|why|what|when|where|who|can|could|would|is|are|do|does)\b`)
+	question     = regexp.MustCompile(`(?i)[?？]|(?:吗|嗎|么|呢)[。！!\s]*$|^\s*(?:how|why|what|when|where|who|can|could|would|is|are|do|does)\b`)
 	// Include the boundary after a negation: moving a comma there can reverse
 	// intent even when all the words and their order remain unchanged.
 	negation = regexp.MustCompile(negativeWord + `[ ,，。.!！?？、]*`)
@@ -60,6 +64,7 @@ var (
 			`|[a-zA-Z_][a-zA-Z0-9_.]*\([^()\n]*\)` +
 			`|--?[a-zA-Z][a-zA-Z0-9_-]*` +
 			`|[a-zA-Z0-9_-]+(?:[./\\][a-zA-Z0-9_-]+)+` +
+			`|` + spokenDigit + `+[点點]` + spokenDigit + `+|` + spokenDigit + `{2,}` +
 			`|[+-]?[0-9]+(?:[.,:][0-9]+)*(?:[%％]|[a-zA-Z]+)?`)
 )
 
@@ -118,6 +123,12 @@ func compareFormatting(src, dst []rune, allowTerminalQuestion bool) GuardResult 
 			return reject("content_changed")
 		}
 		if !slices.Equal(before, after) {
+			// An unpunctuated Mandarin yes/no question must not become a
+			// statement or exclamation. Leave other particles ambiguous.
+			if len(src) == 0 && (previous == '吗' || previous == '嗎') &&
+				strings.TrimSpace(string(before)) == "" && strings.ContainsAny(string(after), ".。!！") {
+				return reject("question_changed")
+			}
 			sourceQuestion := strings.ContainsAny(string(before), "?？")
 			candidateQuestion := strings.ContainsAny(string(after), "?？")
 			// Keep explicit question marks at the same content boundary. A question
