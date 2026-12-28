@@ -1,14 +1,35 @@
 // [INPUT] Accepted samples and worker readiness on an opt-in managed press.
-// [OUTPUT] Best-effort, unprompted preview on the already loaded worker.
+// [OUTPUT] Unprompted preview and one same-press draft for a supporting worker.
 // [POS] Before the first long piece. Never consumes or finalizes any audio.
 package localasr
 
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
+
+// Only the append-only prefix before the first cut can be a decoder hint.
+// The worker still receives all authoritative samples and verifies the tokens.
+type pauseDraft struct {
+	generation uint64
+	samples    int
+	text       string
+}
+
+// Called under Runtime.mu. A shorter cut or a replacement worker consumes
+// eligibility too, so no subsequent tail can inherit the first segment's draft.
+func (r *workerRequest) takeDraft(generation uint64, samples int) string {
+	d := r.preview
+	r.preview = pauseDraft{}
+	if r.audio.ReceivedSamples != 0 || d.generation != generation || d.samples <= 0 || d.samples > samples || r.options.Prompt != "" {
+		return ""
+	}
+	return d.text
+}
 
 type pausePreview struct {
 	ctx             context.Context
@@ -47,6 +68,17 @@ func (s *Recognizer) EnablePausePreview(ctx context.Context, notify func(context
 		// pending is append-only. Use its frozen prefix without another PCM sink.
 		text, err := rt.transcribeRequest(ctx, pcm, load, request)
 		if err == nil && text != "" && ctx.Err() == nil {
+			// This is the managed press's private request, never the worker's
+			// last result. Stop can cancel the callback without losing a
+			// prefix already completed before the handoff.
+			if len(text) <= maxDraftBytes && utf8.ValidString(text) && !strings.ContainsRune(text, 0) {
+				rt.mu.Lock()
+				if ctx.Err() == nil && rt.load == load && load.worker.supportsDraft && s.request != nil &&
+					s.request.options.Prompt == "" && s.request.audio.ReceivedSamples == 0 && load.epoch == request.epoch {
+					s.request.preview = pauseDraft{generation: load.generation, samples: len(pcm) / 2, text: text}
+				}
+				rt.mu.Unlock()
+			}
 			notify(ctx, text)
 		}
 	}}

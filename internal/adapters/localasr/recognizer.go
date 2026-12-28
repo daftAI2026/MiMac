@@ -1,5 +1,5 @@
 // [INPUT] A live or recorded session, a verified model, its leased runtime and optional per-press hints.
-// [OUTPUT] A bounded PCM sink for a final transcript or an optional warm preview.
+// [OUTPUT] A bounded PCM sink for a final transcript or an optional warm preview, with press-local hint cleanup.
 // [POS] Live and recorded local recognition. Update CLAUDE.md when this changes.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package localasr
@@ -24,6 +24,7 @@ type RequestOptions struct {
 	// Leave empty for unknown speech evidence. Use at most eight LF-separated
 	// terms and 128 UTF-8 bytes. Unsupported or invalid hints are ignored.
 	Prompt string
+	draft  string // set internally only after the same worker has completed a pause
 }
 
 // Open freezes the manifest for one press. Imported HTTP plugins revalidate
@@ -278,6 +279,11 @@ func (s *Recognizer) WorkerMetadata() WorkerMetadata {
 
 func (s *Recognizer) Close() error {
 	err := s.Sink.Close()
+	if s.request != nil && s.runtime != nil {
+		s.runtime.mu.Lock()
+		s.request.preview = pauseDraft{}
+		s.runtime.mu.Unlock()
+	}
 	if s.release != nil {
 		s.release()
 	}

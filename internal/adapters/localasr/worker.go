@@ -1,4 +1,4 @@
-// [INPUT] A pinned catalog model, route lifecycle, host activity, bounded PCM and per-request options.
+// [INPUT] A pinned catalog model, route lifecycle, host activity, bounded PCM, optional prompt or verified preview draft.
 // [OUTPUT] A final or preview transcript or error and content-free request diagnostics.
 // [POS] Host-leased local inference. Update CLAUDE.md when its lifecycle changes.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -29,6 +29,7 @@ const (
 	workerIdleTimeout  = 10 * time.Minute
 	maxPromptBytes     = 128
 	maxPromptTerms     = 8
+	maxDraftBytes      = 4096 // optional, one completed pause before the first 20 seconds
 )
 
 var (
@@ -178,6 +179,7 @@ type workerRequest struct {
 	epoch    uint64
 	grace    time.Duration
 	options  RequestOptions
+	preview  pauseDraft // completed prefix of this request only, guarded by Runtime.mu
 	audio    AudioStats // guarded by Runtime.mu
 	issued   atomic.Bool
 }
@@ -570,9 +572,12 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	}
 	var options RequestOptions
 	if request != nil {
+		options = request.options
+		if !preview {
+			options.draft = request.takeDraft(load.generation, audio.ReceivedSamples)
+		}
 		request.audio.ReceivedSamples += audio.ReceivedSamples
 		request.audio.HasNonZeroPCM = request.audio.HasNonZeroPCM || audio.HasNonZeroPCM
-		options = request.options
 	}
 	if !audio.HasNonZeroPCM {
 		defer r.mu.Unlock()
@@ -899,6 +904,7 @@ type modelWorker struct {
 	closed bool
 
 	supportsPrompt bool // immutable after ready
+	supportsDraft  bool
 }
 
 func startWorker(cmd *exec.Cmd, speechWire bool) (*modelWorker, error) {
@@ -1028,12 +1034,13 @@ func (w *modelWorker) ready(modelID string) error {
 		(w.lines == nil && (string(response.Version) != strconv.Itoa(workerProtocol) || response.ModelID != modelID)) {
 		return errors.New("local ASR: worker could not load the model or has an incompatible protocol")
 	}
-	w.supportsPrompt = w.lines != nil && response.supportsPrompt(modelID)
+	w.supportsPrompt = w.lines != nil && response.supportsTextOption(modelID, "prompt", true)
+	w.supportsDraft = w.lines != nil && response.supportsTextOption(modelID, "draft", false)
 	return nil
 }
 
 // Optional capabilities must never turn a compatible ready into a hard failure.
-func (response workerResponse) supportsPrompt(modelID string) bool {
+func (response workerResponse) supportsTextOption(modelID, name string, steers bool) bool {
 	if response.ModelID != "" && response.ModelID != modelID {
 		return false
 	}
@@ -1053,7 +1060,7 @@ func (response workerResponse) supportsPrompt(modelID string) bool {
 		Options      []struct {
 			Name, Type string
 			Required   *bool
-			Steers     bool
+			Steers     *bool
 			Default    json.RawMessage
 		}
 	}
@@ -1061,8 +1068,9 @@ func (response workerResponse) supportsPrompt(modelID string) bool {
 		return false
 	}
 	if len(response.Defaults) > 0 {
-		var defaults *struct{ Prompt, Language json.RawMessage }
+		var defaults *struct{ Prompt, Language, Draft json.RawMessage }
 		if json.Unmarshal(response.Defaults, &defaults) != nil || defaults == nil ||
+			(name == "draft" && defaults.Draft != nil && string(defaults.Draft) != `""`) ||
 			(defaults.Prompt != nil && string(defaults.Prompt) != `""`) ||
 			(defaults.Language != nil && string(defaults.Language) != `"auto"`) {
 			return false
@@ -1071,8 +1079,8 @@ func (response workerResponse) supportsPrompt(modelID string) bool {
 	found := false
 	for _, option := range model.Options {
 		switch option.Name {
-		case "prompt":
-			if found || option.Type != "string" || option.Required == nil || *option.Required || !option.Steers || string(option.Default) != `""` {
+		case name:
+			if found || option.Type != "string" || option.Required == nil || *option.Required || option.Steers == nil || *option.Steers != steers || string(option.Default) != `""` {
 				return false
 			}
 			found = true
@@ -1170,6 +1178,8 @@ func (w *modelWorker) send(ctx context.Context, id string, pcm []byte, options R
 		message := map[string]any{"type": "transcribe", "id": id, "sample_rate": SampleRate}
 		if w.supportsPrompt && validPrompt(options.Prompt) {
 			message["prompt"] = options.Prompt
+		} else if w.supportsDraft && options.draft != "" {
+			message["draft"] = options.draft
 		}
 		if ctx.Err() != nil {
 			return false, nil
