@@ -31,6 +31,7 @@ type settingsModalView struct {
 
 type settingsModalFooter struct {
 	testConnection    func()
+	testLabel         string
 	testDisabled      bool
 	status            string
 	statusFailed      bool
@@ -107,7 +108,11 @@ func (s *shell) modalActions(c *ui.Context, a appearance, view settingsModalView
 	ui.Row(c).FillWidth().MinHeight(controlHeight).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
 		ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
 			if footer.testConnection != nil {
-				modalFooterButton(c, a, "测试连接", footer.testDisabled, footer.testConnection, false)
+				label := footer.testLabel
+				if label == "" {
+					label = "测试连接"
+				}
+				modalFooterButton(c, a, label, footer.testDisabled, footer.testConnection, false)
 			}
 			ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
 				if footer.statusSucceeded {

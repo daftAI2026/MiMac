@@ -165,6 +165,7 @@ func (p *ManualPolishController) ConfirmAndRun(seq uint64) bool {
 }
 
 func (p *ManualPolishController) run(ctx context.Context, v ManualPolishPreview) {
+	started := time.Now()
 	seq, raw := v.ReqSeq, v.RawText
 	var resp textpolish.Response
 	err := ctx.Err()
@@ -196,12 +197,23 @@ func (p *ManualPolishController) run(ctx context.Context, v ManualPolishPreview)
 	if ctx.Err() != nil {
 		reason = "润色超时，已保留原稿。"
 	}
+	if p.cloud != nil && p.cloud.probe {
+		switch {
+		case ctx.Err() != nil:
+			reason = "连接超时，请检查网络和服务状态。"
+		case resp.Status == textpolish.StatusRejected || reason != "" && err == nil:
+			reason = "模型回复未通过例句校验，请检查模型设置。"
+		}
+	}
 	p.cancel()
 	p.cancel = nil
 	if reason != "" {
 		p.view.State, p.view.Reason = ManualPolishFailed, reason
 	} else {
 		p.view.LatencyMS = resp.LatencyMS
+		if p.cloud != nil && p.cloud.probe {
+			p.view.LatencyMS = time.Since(started).Milliseconds()
+		}
 		p.view.State, p.view.Candidate, p.view.DiffLines = ManualPolishReady, resp.Candidate, diff
 	}
 	invalidate := p.invalidate

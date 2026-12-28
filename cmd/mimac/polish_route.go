@@ -18,9 +18,8 @@ import (
 
 const (
 	// Not a valid persisted record ID. Never infer demo consent from text equality.
-	demoEntry  = ":language-probe:"
-	demoPrefix = "今天下午三点开会。"
-	demoText   = demoPrefix + "请带上会议资料"
+	demoEntry = ":language-probe:"
+	demoText  = "今天下午三点开会。请带上会议资料"
 )
 
 func newLanguagePanel(name, bundleID string, scope *privacy.PostStopScope) *languagePanel {
@@ -66,6 +65,7 @@ func (s *shell) clearLanguagePolish() {
 		d.cancelProbe()
 		d.resetCatalog()
 		d.draft = ""
+		d.revealKey = false
 		if p := s.manualPolish(); p != nil && p.cloud != nil {
 			s.SetManualPolish(nil)
 		}
@@ -80,7 +80,7 @@ func (p *ManualPolishController) prepareDemo() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.view.EntryID == demoEntry {
-		p.view.Risk = "仅发送内置例句，分两次请求。第二次携带上轮原文和回复。可能计费，不发送听写记录。"
+		p.view.Risk = "仅发送一次内置例句，可能计费，不发送听写记录。"
 		if p.cloud.provider.local() {
 			p.view.Risk = "仅发送内置例句到所选本机接口。服务可能转发到云端，请核对服务设置。"
 		}
@@ -109,7 +109,6 @@ func (r *languageRoute) options(ctx context.Context, v ManualPolishPreview) (tex
 		if !r.probe || v.RawText != demoText {
 			return opts, privacy.ErrEgressDenied
 		}
-		opts.Prefixes = []string{demoPrefix}
 	} else if r.probe || r.draftKey != "" || v.storeRevision.Matches(dictationhistory.Revision{}) {
 		return opts, privacy.ErrEgressDenied
 	}
@@ -132,7 +131,7 @@ func (r *languageRoute) options(ctx context.Context, v ManualPolishPreview) (tex
 		}
 		return v.ReqSeq
 	}
-	// Only the already confirmed one- or two-request plan can be consumed.
+	// A settings sample and a confirmed history row each authorize exactly one request.
 	next, last := 1, 1+len(opts.Prefixes)
 	opts.Authorize = func(turnCtx context.Context, turn textpolish.PostStopTurn) (textpolish.TurnAuthorization, error) {
 		if ctx.Err() != nil || turnCtx.Err() != nil || turn.Round != next || next > last || turn.Final != (next == last) {
@@ -200,15 +199,45 @@ func languageFailure(err error) string {
 	return "未收到可用结果。请核对网络、密钥和模型。不会自动重试。"
 }
 
+func (d *languagePanel) probeBusy() bool {
+	if d.probe == nil {
+		return false
+	}
+	st := d.probe.Snapshot().State
+	return st == ManualPolishAwaitingConfirm || st == ManualPolishRunning
+}
+
+// The main thread owns the edited fields. Drop stale options and retire any
+// in-flight example when its connection, model or credential changes.
+func (d *languagePanel) reconcileLanguageDraft() {
+	if d.catalog.owner.id != "" && !d.catalogMatches() {
+		d.resetCatalog()
+	}
+	if p := d.probe; p != nil {
+		r := p.cloud
+		if r == nil || r.provider != d.resolved() || r.model != d.model || r.draftKey != strings.TrimSpace(d.draft) {
+			d.cancelProbe()
+			d.receipt = languageTestReceipt{}
+		}
+	}
+}
+
 // The test is sheet-owned, never registered as a history or dictation consumer.
-func (s *shell) prepareLanguageTest() {
+func (s *shell) testLanguageConnection() {
+	if test := s.prepareLanguageTest(); test != nil {
+		test.ConfirmAndRun(test.Snapshot().ReqSeq)
+		s.invalidateSettingsModal()
+	}
+}
+
+func (s *shell) prepareLanguageTest() *ManualPolishController {
 	d := s.languageModels
-	if d == nil || d.saving || d.probe != nil || s.settingsModalID != d.editing.modal() || !d.resolved().accepts(d.model) {
-		return
+	if d == nil || d.saving || d.probeBusy() || d.confirmRemove || d.catalog.cancel != nil || s.closing || s.settingsModalID != d.editing.modal() || !d.resolved().accepts(d.model) {
+		return nil
 	}
 	key := strings.TrimSpace(d.draft)
 	if !d.keyReady(d.resolved()) {
-		return
+		return nil
 	}
 	r := &languageRoute{scope: d.scope, model: d.model, provider: d.resolved(), openStore: d.credentialReader(), probe: true, draftKey: key}
 	p := &ManualPolishController{host: r.provider.target(), model: r.model, cloud: r}
@@ -225,8 +254,14 @@ func (s *shell) prepareLanguageTest() {
 		}
 	}
 	s.toolError = ""
-	d.resetCatalog()
+	d.cancelProbe()
+	d.catalog.message = ""
+	d.revealKey = false
+	d.receipt = languageTestReceipt{}
+	if r.draftKey == "" && r.model == d.selection.Models[r.provider.id] && r.provider == d.selection.provider(r.provider.id) {
+		d.setTested(r.provider.id, false)
+	}
 	d.probe = p
 	p.prepareDemo()
-	s.invalidateSettingsModal()
+	return p
 }

@@ -371,6 +371,10 @@ func transcriptInputRow(c *ui.Context, a appearance, label, placeholder string, 
 
 func (s *shell) transcriptCredentialRow(c *ui.Context, a appearance, label, placeholder string, value *string, limit int, revealed bool, toggle func(), disabled bool) {
 	sectionLine(c, a)
+	s.credentialInputRow(c, a, label, placeholder, value, limit, revealed, toggle, disabled)
+}
+
+func (s *shell) credentialInputRow(c *ui.Context, a appearance, label, placeholder string, value *string, limit int, revealed bool, toggle func(), disabled bool) {
 	transcriptRow(c, a, label, func() {
 		settingsSecretInput(c, a, label, placeholder, value, limit, revealed, toggle, disabled,
 			func(name string, tint ui.Color) *ui.Bitmap {

@@ -54,14 +54,14 @@ type languagePanel struct {
 	selection languageSelection
 	loadErr   error
 	// A sheet owns its draft and pending confirmation, never a history row.
-	editing                 languageProvider
-	connection              languageConnection
-	catalog                 languageCatalog
-	manualID, confirmRemove bool
-	model, draft            string
-	probe                   *ManualPolishController
-	saving                  bool
-	resumeQuit              func()
+	editing                            languageProvider
+	connection                         languageConnection
+	catalog                            languageCatalog
+	manualID, confirmRemove, revealKey bool
+	model, draft                       string
+	probe                              *ManualPolishController
+	saving                             bool
+	resumeQuit                         func()
 }
 
 var errPolishCredential = errors.New("polish credential unavailable")
@@ -166,7 +166,7 @@ func (s *shell) beginLanguageSheet(id string) {
 	s.manualPolish().Cancel()
 	d.cancelProbe()
 	d.resetCatalog()
-	d.manualID, d.confirmRemove = false, false
+	d.manualID, d.confirmRemove, d.revealKey = false, false, false
 	d.receipt = languageTestReceipt{}
 	d.beginDraft(p)
 	d.editing, d.model, d.draft = p, d.selection.Models[p.id], ""
@@ -178,9 +178,10 @@ func (s *shell) beginLanguageSheet(id string) {
 
 func (s *shell) savePolishPlugin(remove bool, dispatch func(func())) {
 	d := s.languageModels
-	if d == nil || d.editing.id == "" || s.settingsModalID != d.editing.modal() || d.probe != nil {
+	if d == nil || d.editing.id == "" || s.settingsModalID != d.editing.modal() || d.probeBusy() {
 		return
 	}
+	d.cancelProbe()
 	p, model, key := d.resolved(), d.model, strings.TrimSpace(d.draft)
 	if remove {
 		p = d.editing
@@ -301,52 +302,38 @@ func (s *shell) polishPluginSettings(c *ui.Context, a appearance) settingsModalV
 			ui.Text(c, "删除「"+p.name+"」及其已保存的凭据？听写记录会保留。").FillWidth().FontSize(a.fonts.body)
 			return
 		}
-		if test := d.probe; test != nil {
-			v := test.Snapshot()
-			settingsGroup(c, a, func() {
-				transcriptRow(c, a, "测试连接", func() { ui.Text(c, p.label(v.Model)).FontSize(a.fonts.body) })
-				sectionLine(c, a)
-				ui.Column(c).FillWidth().Padding(spaceMD).Gap(spaceSM).Children(func() {
-					ui.Text(c, v.RawText).FillWidth().FontSize(a.fonts.body)
-					message := v.Risk
-					switch v.State {
-					case ManualPolishRunning:
-						message = "正在测试连接…"
-					case ManualPolishReady:
-						message = "连接成功"
-					case ManualPolishFailed:
-						message = v.Reason
-					}
-					ui.Text(c, v.TargetHost+" · "+message).FillWidth().FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-				})
-			})
-			return
-		}
+		d.reconcileLanguageDraft()
 		s.languageFields(c, a, d, saved)
 	}, footer: func() settingsModalFooter {
-		if test := d.probe; test != nil {
-			v := test.Snapshot()
-			f := settingsModalFooter{cancelLabel: "返回配置", cancel: func() { d.cancelProbe(); s.invalidateSettingsModal() }}
-			if v.State == ManualPolishAwaitingConfirm {
-				f.primaryLabel = "确认发送"
-				f.primary = func() { test.ConfirmAndRun(v.ReqSeq); s.invalidateSettingsModal() }
-			} else if v.State == ManualPolishRunning {
-				f.cancelLabel = "取消测试"
-			}
-			return f
-		}
 		if d.confirmRemove {
 			return settingsModalFooter{cancelLabel: "取消", cancel: func() { d.confirmRemove = false; s.invalidateSettingsModal() }, primaryLabel: "确认删除", primaryDisabled: d.saving, primary: func() { s.savePolishPlugin(true, mygo.RunOnMain) }}
 		}
 		current := d.resolved()
 		ready := !d.saving && current.accepts(d.model) && d.keyReady(current)
 		f := settingsModalFooter{cancelLabel: "取消", cancel: s.dismissSettingsModal, cancelDisabled: d.saving,
-			testConnection: s.prepareLanguageTest, testDisabled: !ready,
+			testConnection: s.testLanguageConnection, testDisabled: !ready || d.catalog.cancel != nil,
 			primaryLabel: "保存", primaryDisabled: !ready || (d.draft == "" && saved == d.model && current == p), primary: func() { s.savePolishPlugin(false, mygo.RunOnMain) }}
+		if test := d.probe; test != nil {
+			v := test.Snapshot()
+			switch v.State {
+			case ManualPolishAwaitingConfirm, ManualPolishRunning:
+				f.primaryDisabled = true
+				f.testLabel = "取消测试"
+				f.testConnection = func() { d.cancelProbe(); s.invalidateSettingsModal() }
+				f.status = "正在测试…"
+				return f
+			case ManualPolishReady:
+				f.statusSucceeded = true
+				f.status = fmt.Sprintf("连接成功 · %d ms", max(1, v.LatencyMS))
+			case ManualPolishFailed:
+				f.statusFailed = true
+				f.status = "测试失败"
+			}
+		}
 		if saved != "" || d.loadErr != nil && p.registered() {
 			f.auxiliaryLabel = "删除连接"
 			f.auxiliaryDisabled = d.saving || d.draft != "" || (d.loadErr == nil && saved != d.model)
-			f.auxiliary = func() { d.confirmRemove = true; d.resetCatalog(); s.invalidateSettingsModal() }
+			f.auxiliary = func() { d.cancelProbe(); d.confirmRemove = true; d.resetCatalog(); s.invalidateSettingsModal() }
 		}
 		if d.saving {
 			f.status = "正在更新…"

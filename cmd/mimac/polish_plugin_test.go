@@ -65,20 +65,24 @@ func TestLanguagePolishPanel(t *testing.T) {
 		if strings.Contains(strings.Join(modal.Texts(), " "), "synthetic-token") || s.settingsModalContent(nil, appAppearance(false, 0), provider.modal()).artwork != provider.artwork {
 			t.Fatal("incorrect artwork or exposed secret")
 		}
-		testutil.NoError(t, modal.Click("测试连接"))
+		if !strings.Contains(strings.Join(modal.Texts(), ""), demoText) || !modal.HasText("测试连接") {
+			t.Fatal("missing sample disclosure")
+		}
+		// Prepare only: never submit even a synthetic credential to a real service.
+		s.prepareLanguageTest()
 		modal.Frame()
 		p := d.probe
 		if p == nil || s.manualPolish() != nil {
 			t.Fatal("no sheet confirmation or leaked history control")
 		}
 		v := p.Snapshot()
-		if v.State != ManualPolishAwaitingConfirm || v.RawText != demoText || v.TargetHost != provider.host || !modal.HasText("确认发送") {
+		if v.State != ManualPolishAwaitingConfirm || v.RawText != demoText || v.TargetHost != provider.host || modal.HasText("确认发送") || !modal.HasText("保存") {
 			t.Fatal("missing test preview", modal.Texts())
 		}
 		if _, err := os.Stat(d.path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("probe persisted the draft")
 		}
-		testutil.NoError(t, modal.Click("返回配置"))
+		testutil.NoError(t, modal.Click("取消测试"))
 		if d.probe != nil || p.ConfirmAndRun(v.ReqSeq) {
 			t.Fatal("old test still live")
 		}
@@ -234,10 +238,10 @@ func TestLanguagePolishDemoAndHistorySeparation(t *testing.T) {
 	defer cancel()
 	opts, err := p.cloud.options(ctx, v)
 	testutil.NoError(t, err)
-	if opts.Client.Forwarded() != 0 || len(opts.Prefixes) != 1 || opts.Prefixes[0] != demoPrefix || !opts.ReceiverStopped || opts.Generation != v.ReqSeq {
+	if opts.Client.Forwarded() != 0 || len(opts.Prefixes) != 0 || !opts.ReceiverStopped || opts.Generation != v.ReqSeq {
 		t.Fatal("demo plan")
 	}
-	one := textpolish.PostStopTurn{Round: 1}
+	one := textpolish.PostStopTurn{Round: 1, Final: true}
 	two := textpolish.PostStopTurn{Round: 2, Final: true}
 	if _, err := opts.Authorize(ctx, two); err == nil {
 		t.Fatal("out of order")
