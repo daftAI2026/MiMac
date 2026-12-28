@@ -196,7 +196,7 @@ func (s *shell) languageFields(c *ui.Context, a appearance, d *languagePanel, sa
 				label = "访问令牌"
 			}
 			if existing {
-				hint = "留空沿用已保存的凭据"
+				hint = "留空沿用已存密钥"
 			}
 			if d.connection.ID != "" {
 				sectionLine(c, a)
@@ -272,20 +272,18 @@ func (s *shell) languageFields(c *ui.Context, a appearance, d *languagePanel, sa
 		})
 	})
 	d.reconcileLanguageDraft()
-	note := "密钥保存在系统钥匙串。加载模型只查询列表。"
-	switch {
-	case custom:
-		note = "填写 HTTPS 基础地址，不含 /chat/completions 或 /responses。保存后协议和地址锁定，密钥存入系统钥匙串。"
-	case p.local():
-		note = "请先启动服务。地址仅支持 http://127.0.0.1:端口/v1。"
-	case p.host == "openrouter.ai":
-		note += " 请求将转交所选模型的提供方。"
+	note := "测试只发送内置例句，可能计费。"
+	if p.local() {
+		note = "测试只发送内置例句，服务可能转发至云端。"
+	}
+	if p.host == "openrouter.ai" {
+		note = "测试例句将转交模型提供方，可能计费。"
 	}
 	if d.connection.BaseURL != "" && d.connection.Name != "" && d.resolved().id == "" {
 		if p.local() {
 			note = "请使用本机地址 http://127.0.0.1:端口/v1。"
 		} else {
-			note = "请检查 HTTPS 基础地址，不含账号、查询参数或接口后缀。"
+			note = "请填写 HTTPS 基础地址，不含接口后缀。"
 		}
 	} else if current := d.resolved(); current.id != "" && d.model != "" && !current.accepts(d.model) {
 		note = "请检查模型 ID。Ollama 只支持本机模型。"
@@ -308,11 +306,4 @@ func (s *shell) languageFields(c *ui.Context, a appearance, d *languagePanel, sa
 		}
 	}
 	ui.Text(c, note).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(color).Role(ui.RoleStatus)
-	if current := d.resolved(); current.registered() {
-		detail := "发送一次内置例句，可能计费。"
-		if current.local() {
-			detail = "发送一次内置例句，服务可能转发到云端。"
-		}
-		ui.Text(c, fmt.Sprintf("测试连接将向 %s %s\n「%s」", current.target(), detail, demoText)).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
-	}
 }

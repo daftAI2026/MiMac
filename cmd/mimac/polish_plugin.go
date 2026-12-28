@@ -313,12 +313,16 @@ func (s *shell) polishPluginSettings(c *ui.Context, a appearance) settingsModalV
 		f := settingsModalFooter{cancelLabel: "取消", cancel: s.dismissSettingsModal, cancelDisabled: d.saving,
 			testConnection: s.testLanguageConnection, testDisabled: !ready || d.catalog.cancel != nil,
 			primaryLabel: "保存", primaryDisabled: !ready || (d.draft == "" && saved == d.model && current == p), primary: func() { s.savePolishPlugin(false, mygo.RunOnMain) }}
+		if current.registered() {
+			f.testHint = fmt.Sprintf("%s · %s\n「%s」", current.target(), d.model, demoText)
+		}
 		if test := d.probe; test != nil {
 			v := test.Snapshot()
 			switch v.State {
 			case ManualPolishAwaitingConfirm, ManualPolishRunning:
 				f.primaryDisabled = true
 				f.testLabel = "取消测试"
+				f.testHint = ""
 				f.testConnection = func() { d.cancelProbe(); s.invalidateSettingsModal() }
 				f.status = "正在测试…"
 				return f

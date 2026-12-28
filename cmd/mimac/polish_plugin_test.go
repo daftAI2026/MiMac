@@ -65,7 +65,8 @@ func TestLanguagePolishPanel(t *testing.T) {
 		if strings.Contains(strings.Join(modal.Texts(), " "), "synthetic-token") || s.settingsModalContent(nil, appAppearance(false, 0), provider.modal()).artwork != provider.artwork {
 			t.Fatal("incorrect artwork or exposed secret")
 		}
-		if !strings.Contains(strings.Join(modal.Texts(), ""), demoText) || !modal.HasText("测试连接") {
+		hint := s.settingsModalContent(nil, appAppearance(false, 0), provider.modal()).footer().testHint
+		if !strings.Contains(hint, demoText) || !strings.Contains(hint, provider.host) || !modal.HasText("测试连接") || strings.Contains(strings.Join(modal.Texts(), ""), demoText) {
 			t.Fatal("missing sample disclosure")
 		}
 		// Prepare only: never submit even a synthetic credential to a real service.

@@ -32,6 +32,7 @@ type settingsModalView struct {
 type settingsModalFooter struct {
 	testConnection    func()
 	testLabel         string
+	testHint          string
 	testDisabled      bool
 	status            string
 	statusFailed      bool
@@ -112,7 +113,10 @@ func (s *shell) modalActions(c *ui.Context, a appearance, view settingsModalView
 				if label == "" {
 					label = "测试连接"
 				}
-				modalFooterButton(c, a, label, footer.testDisabled, footer.testConnection, false)
+				test := modalFooterButton(c, a, label, footer.testDisabled, footer.testConnection, false)
+				if footer.testHint != "" {
+					test.Tooltip(footer.testHint)
+				}
 			}
 			ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
 				if footer.statusSucceeded {
@@ -177,7 +181,7 @@ func (s *shell) settingsExternalLinkButton(c *ui.Context, a appearance, key, lab
 	return button
 }
 
-func modalFooterButton(c *ui.Context, a appearance, label string, disabled bool, action func(), close bool) {
+func modalFooterButton(c *ui.Context, a appearance, label string, disabled bool, action func(), close bool) ui.Element {
 	button := appButton(c, a, label, disabled).Padding(controlInset, spaceSM).Shrink(0).Label(label)
 	if close {
 		button.Label("关闭弹窗")
@@ -188,6 +192,7 @@ func modalFooterButton(c *ui.Context, a appearance, label string, disabled bool,
 		}
 		c.Invalidate()
 	}
+	return button
 }
 
 func (s *shell) openSettingsModal(id string) {
