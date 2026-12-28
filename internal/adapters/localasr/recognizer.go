@@ -23,8 +23,10 @@ type RequestOptions struct {
 	// Prompt is a speech-approved hint frozen by the caller for this press.
 	// Leave empty for unknown speech evidence. Use at most eight LF-separated
 	// terms and 128 UTF-8 bytes. Unsupported or invalid hints are ignored.
-	Prompt string
-	draft  string // set internally only after the same worker has completed a pause
+	Prompt        string
+	draft         string // set internally only after the same worker has completed a pause
+	windowParent  string // ID of the preceding preview in this press
+	retainWindows bool   // only set on previews that can lend complete windows
 }
 
 // Open freezes the manifest for one press. Imported HTTP plugins revalidate

@@ -1,4 +1,4 @@
-// [INPUT] A pinned catalog model, route lifecycle, host activity, bounded PCM, optional prompt or verified preview draft.
+// [INPUT] A pinned catalog model, route lifecycle, host activity, bounded PCM, optional prompt or verified preview with matching acoustic windows.
 // [OUTPUT] A final or preview transcript or error and content-free request diagnostics.
 // [POS] Host-leased local inference. Update CLAUDE.md when its lifecycle changes.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -179,6 +179,7 @@ type workerRequest struct {
 	epoch    uint64
 	grace    time.Duration
 	options  RequestOptions
+	windowID string     // wire ID only for the current press’s preview producer
 	preview  pauseDraft // completed prefix of this request only, guarded by Runtime.mu
 	audio    AudioStats // guarded by Runtime.mu
 	issued   atomic.Bool
@@ -574,7 +575,11 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	if request != nil {
 		options = request.options
 		if !preview {
+			previewID := request.preview.windowID
 			options.draft = request.takeDraft(load.generation, audio.ReceivedSamples)
+			if options.draft != "" {
+				options.windowParent = previewID
+			}
 		}
 		request.audio.ReceivedSamples += audio.ReceivedSamples
 		request.audio.HasNonZeroPCM = request.audio.HasNonZeroPCM || audio.HasNonZeroPCM
@@ -602,6 +607,9 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	r.decoding = true
 	r.sequence++
 	id := strconv.FormatUint(r.sequence, 10)
+	if preview && options.retainWindows {
+		request.windowID = id
+	}
 	r.mu.Unlock()
 
 	var text string
@@ -903,8 +911,9 @@ type modelWorker struct {
 	reason WorkerExitReason
 	closed bool
 
-	supportsPrompt bool // immutable after ready
-	supportsDraft  bool
+	supportsPrompt  bool // immutable after ready
+	supportsDraft   bool
+	supportsWindows bool
 }
 
 func startWorker(cmd *exec.Cmd, speechWire bool) (*modelWorker, error) {
@@ -1014,14 +1023,15 @@ func (w *modelWorker) killReason() WorkerExitReason {
 }
 
 type workerResponse struct {
-	Type     string          `json:"type"`
-	ID       string          `json:"id"`
-	ModelID  string          `json:"model_id"`
-	Protocol int             `json:"protocol"`
-	Version  json.RawMessage `json:"version"`
-	Model    json.RawMessage `json:"model"`
-	Defaults json.RawMessage `json:"defaults"`
-	Text     string          `json:"text"`
+	Type          string          `json:"type"`
+	ID            string          `json:"id"`
+	ModelID       string          `json:"model_id"`
+	Protocol      int             `json:"protocol"`
+	Version       json.RawMessage `json:"version"`
+	Model         json.RawMessage `json:"model"`
+	Defaults      json.RawMessage `json:"defaults"`
+	PrefixWindows json.RawMessage `json:"prefix_windows"`
+	Text          string          `json:"text"`
 }
 
 func (w *modelWorker) ready(modelID string) error {
@@ -1036,6 +1046,7 @@ func (w *modelWorker) ready(modelID string) error {
 	}
 	w.supportsPrompt = w.lines != nil && response.supportsTextOption(modelID, "prompt", true)
 	w.supportsDraft = w.lines != nil && response.supportsTextOption(modelID, "draft", false)
+	w.supportsWindows = w.supportsDraft && string(response.PrefixWindows) == "1"
 	return nil
 }
 
@@ -1176,6 +1187,14 @@ func (w *modelWorker) send(ctx context.Context, id string, pcm []byte, options R
 			}
 		}
 		message := map[string]any{"type": "transcribe", "id": id, "sample_rate": SampleRate}
+		if w.supportsWindows && options.Prompt == "" {
+			if options.retainWindows {
+				message["retain_windows"] = true
+			}
+			if options.windowParent != "" {
+				message["window_parent"] = options.windowParent
+			}
+		}
 		if w.supportsPrompt && validPrompt(options.Prompt) {
 			message["prompt"] = options.Prompt
 		} else if w.supportsDraft && options.draft != "" {

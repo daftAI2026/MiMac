@@ -98,7 +98,7 @@ func (r *Runtime) runPreview(ctx context.Context, load *workerLoad, id string, p
 			}
 		}
 	}()
-	issued, err := w.send(ctx, id, pcm, RequestOptions{})
+	issued, err := w.send(ctx, id, pcm, request.options)
 	request.issued.Store(issued)
 	sent <- err == nil
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

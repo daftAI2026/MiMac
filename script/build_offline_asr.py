@@ -176,10 +176,17 @@ def patched_speech_source(source_path: Path, patch_path: Path, cache: Path) -> t
     if revision(target) != PINS["speech.cpp"][1]:
         raise RuntimeError("patched speech.cpp build copy has the wrong base revision")
     git = ["git", "-C", str(target)]
-    patched_files = ["src/api/speech.cpp", "tools/worker/worker.cpp"]
+    patched_files = [
+        "src/api/speech.cpp",
+        "src/families/qwen3-asr/encoder.cpp",
+        "src/families/qwen3-asr/prefix-windows.h",
+        "tools/worker/inbox.cpp",
+        "tools/worker/inbox.h",
+        "tools/worker/worker.cpp",
+    ]
     changed = run(git + ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], capture=True).splitlines()
-    if [line[3:] for line in changed] != patched_files:
-        raise RuntimeError("cached speech.cpp build copy differs from its worker watchdog and opt-in Qwen timing patch")
+    if sorted(line[3:] for line in changed) != patched_files:
+        raise RuntimeError("cached speech.cpp build copy differs from the pinned worker patch")
     if revision(target / "ggml") != PINS["speech.cpp/ggml"][1]:
         raise RuntimeError("patched speech.cpp build copy has the wrong ggml revision")
 

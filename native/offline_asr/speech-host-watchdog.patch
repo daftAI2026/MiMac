@@ -1,22 +1,265 @@
+diff --git a/src/api/speech.cpp b/src/api/speech.cpp
+index 79fc7d7..d3d48ed 100644
+--- a/src/api/speech.cpp
++++ b/src/api/speech.cpp
+@@ -1,6 +1,9 @@
+ #include "speech.h"
+
+ #include <cctype>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <functional>
+ #include <memory>
+@@ -46,6 +49,16 @@ thread_local std::string last_error;
+ thread_local std::string last_input;
+ thread_local bool has_input = false;
+
++bool qwen_stage_timing_requested() {
++    const char * enabled = std::getenv("MIMAC_ASR_TIMING");
++    return enabled && enabled[0] == '1' && enabled[1] == '\0';
++}
++
++void report_qwen_stage(const char * stage, std::chrono::steady_clock::time_point started, int count = 1) {
++    const double milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
++    std::fprintf(stderr, "MIMAC_ASR_TIMING stage=%s count=%d ms=%.3f\n", stage, count, milliseconds);
++}
++
+ speech_status status_of(Fault fault) {
+     switch (fault) {
+         case Fault::InvalidArgument: return SPEECH_ERROR_INVALID_ARGUMENT;
+@@ -421,14 +434,31 @@ speech_status speech_model_load(const char * path, const speech_load_params * pa
+         const speech_load_params defaults;
+         const speech_load_params & p = params ? *params : defaults;
+         auto m = std::make_unique<speech_model>();
++        const bool timing_requested = qwen_stage_timing_requested();
++        auto stage_started = timing_requested ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+         m->file = read_file_info(path);
++        const bool time_qwen = timing_requested && std::strcmp(m->file->family->layout.architecture, "qwen3-asr") == 0;
++        if (time_qwen) report_qwen_stage("gguf_info", stage_started);
++        if (time_qwen) stage_started = std::chrono::steady_clock::now();
+         ggml_backend_dev_t device = find_device(p.device);
+         const int threads = p.threads > 0 ? p.threads : default_threads();
+         m->backend.reset(start_device(device, threads));
++        if (time_qwen) {
++            const bool metal = std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device)), "MTL") == 0;
++            report_qwen_stage(metal ? "metal_backend_init" : "backend_init", stage_started);
++            stage_started = std::chrono::steady_clock::now();
++        }
+         m->engine = m->file->family->load(path, m->backend.get(), threads);
++        if (time_qwen) report_qwen_stage("gguf_weights_load", stage_started);
+         m->device = ggml_backend_dev_name(device);
+         m->threads = ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU || m->engine->computes_on_cpu() ? threads : 0;
+-        if (p.warmup) m->engine->warm_up();
++        if (p.warmup) {
++            if (time_qwen) stage_started = std::chrono::steady_clock::now();
++            m->engine->warm_up();
++            if (time_qwen) report_qwen_stage("warmup", stage_started);
++        } else if (time_qwen) {
++            std::fprintf(stderr, "MIMAC_ASR_TIMING stage=warmup count=0 ms=0.000\n");
++        }
+         *model = m.release();
+         return SPEECH_OK;
+     });
+diff --git a/src/families/qwen3-asr/encoder.cpp b/src/families/qwen3-asr/encoder.cpp
+index efbfb35..390fda5 100644
+--- a/src/families/qwen3-asr/encoder.cpp
++++ b/src/families/qwen3-asr/encoder.cpp
+@@ -1,4 +1,6 @@
+ #include "encoder.h"
++#include "prefix-windows.h"
++#include <cstring>
+
+ #include <algorithm>
+ #include <cmath>
+@@ -185,7 +187,30 @@ ggml_tensor * Encoder::build(Graph & g, const std::vector<float> & features, con
+ std::optional<std::vector<float>> Encoder::encode(const std::vector<float> & features, const std::function<bool(size_t windows)> & keep_going) {
+     std::vector<float> out;
+     const std::vector<EncoderWindow> all = windows((int64_t) features.size() / mels_);
+-    for (size_t i = 0; i < all.size(); i += windows_per_graph_) {
++    // Only part zero starts at the same audio origin. Compare normalized
++    // feature rows exactly: a louder tail can change the log-mel floor.
++    WindowRequest * request = WindowRequest::active;
++    WindowRequest::active = nullptr;
++    const int64_t width = (int64_t) window_chunks_ * chunk_frames_;
++    constexpr size_t limit = 2; // the host stops pause previews before 20 s
++    size_t reused = 0;
++    if (request) {
++        auto & cache = request->cache;
++        for (const auto & w : all) {
++            if (reused == cache.held || w.frames != width) break;
++            const size_t first = (size_t) w.first_frame * mels_;
++            const size_t count = (size_t) width * mels_;
++            const size_t end = (size_t) (w.first_token + w.tokens) * output_dim_;
++            if (first + count > cache.features.size() || end > cache.rows.size() ||
++                std::memcmp(cache.features.data() + first, features.data() + first, count * sizeof(float))) break;
++            out.insert(out.end(), cache.rows.begin() + out.size(), cache.rows.begin() + end);
++            ++reused;
++        }
++        request->reused = reused;
++        cache.held = 0;
++        if (reused && keep_going && !keep_going(reused)) return std::nullopt;
++    }
++    for (size_t i = reused; i < all.size(); i += windows_per_graph_) {
+         const size_t done = std::min(all.size(), i + windows_per_graph_);
+         Graph g(kGraphSize);
+         ggml_tensor * embeds = build(g, features, std::vector<EncoderWindow>(all.begin() + (std::ptrdiff_t) i, all.begin() + (std::ptrdiff_t) done));
+@@ -195,6 +220,16 @@ std::optional<std::vector<float>> Encoder::encode(const std::vector<float> & fea
+         out.insert(out.end(), part.begin(), part.end());
+         if (keep_going && !keep_going(done)) return std::nullopt;
+     }
++    if (request && request->retain) {
++        const size_t keep = std::min(limit, features.size() / ((size_t) width * mels_));
++        if (keep) {
++            auto & cache = request->cache;
++            const auto & last = all[keep - 1];
++            cache.features.assign(features.begin(), features.begin() + keep * width * mels_);
++            cache.rows.assign(out.begin(), out.begin() + (last.first_token + last.tokens) * output_dim_);
++            cache.held = keep;
++        }
++    }
+     return out;
+ }
+
+diff --git a/src/families/qwen3-asr/prefix-windows.h b/src/families/qwen3-asr/prefix-windows.h
+new file mode 100644
+index 0000000..98dc5dd
+--- /dev/null
++++ b/src/families/qwen3-asr/prefix-windows.h
+@@ -0,0 +1,45 @@
++#pragma once
++
++#include <cstddef>
++#include <string>
++#include <vector>
++
++namespace qwen3_asr {
++
++// Owned by one serial worker serving one pinned model. No prompt, PCM, text
++// or decoder state. Only a completed preview may lend data to its successor.
++struct PrefixWindows {
++    std::string owner;
++    std::vector<float> features, rows;
++    std::size_t held = 0;
++};
++
++// The private worker calls the synchronous recognizer on this thread. A
++// different thread or an ordinary library caller follows the uncached path.
++struct WindowRequest {
++    inline static thread_local WindowRequest * active = nullptr;
++    PrefixWindows & cache;
++    bool retain;
++    std::size_t reused = 0;
++    bool published = false;
++
++    WindowRequest(PrefixWindows & slot, const std::string & parent, bool preview)
++        : cache(slot), retain(preview) {
++        if (parent.empty() || parent != cache.owner) cache = {};
++        active = this;
++    }
++    ~WindowRequest() {
++        active = nullptr;
++        if (!published) cache = {};
++    }
++    void finish(const std::string & id) {
++        if (retain && cache.held) {
++            cache.owner = id;
++            published = true;
++        } else {
++            cache = {};
++        }
++    }
++};
++
++} // namespace qwen3_asr
+diff --git a/tools/worker/inbox.cpp b/tools/worker/inbox.cpp
+index f1a0cd5..2f73564 100644
+--- a/tools/worker/inbox.cpp
++++ b/tools/worker/inbox.cpp
+@@ -170,7 +170,7 @@ bool Inbox::read_options(const JsonValue & message, const std::vector<std::strin
+
+ bool Inbox::read_rate(const JsonValue & message, std::vector<RequestOption> & options, int64_t & rate, std::string & option,
+                       std::string & problem) const {
+-    if (!read_options(message, {"type", "id", "sample_rate"}, true, options, option, problem)) return false;
++    if (!read_options(message, {"type", "id", "sample_rate", "window_parent", "retain_windows"}, true, options, option, problem)) return false;
+     option = "sample_rate";
+     return count_member(message, "sample_rate", 1, "the rate of the chunks' audio in Hz", rate, problem);
+ }
+@@ -369,6 +369,16 @@ void Inbox::transcribe(const std::string & id, const JsonValue & message) {
+         reply_error(&id, invalid, option, problem);
+         return;
+     }
++    const auto * parent = message.member("window_parent");
++    const auto * retain = message.member("retain_windows");
++    if ((parent && (parent->kind != JsonValue::Kind::String || parent->text.empty() || parent->text.size() > 20)) ||
++        (retain && retain->kind != JsonValue::Kind::Bool)) {
++        pending_.erase(id);
++        reply_error(&id, invalid, "", "invalid prefix window options");
++        return;
++    }
++    if (parent) job.window_parent = parent->text;
++    if (retain) job.retain_windows = retain->boolean;
+     job.sample_rate = (int) rate;
+     job.pcm = std::move(p.pcm);
+     job.serial = p.serial;
+diff --git a/tools/worker/inbox.h b/tools/worker/inbox.h
+index d545fef..053aa7d 100644
+--- a/tools/worker/inbox.h
++++ b/tools/worker/inbox.h
+@@ -51,6 +51,8 @@ struct Job {
+     /** The audio of transcribe: 16-bit samples at `sample_rate`. */
+     std::vector<int16_t> pcm;
+     int sample_rate = 0;
++    std::string window_parent;
++    bool retain_windows = false;
+ };
+
+ class Inbox {
+diff --git a/tools/worker/worker.cpp b/tools/worker/worker.cpp
+index 2661928..fd49bcd 100644
 --- a/tools/worker/worker.cpp
 +++ b/tools/worker/worker.cpp
-@@ -8,6 +8,12 @@
+@@ -8,6 +8,13 @@
  #include <thread>
  #include <vector>
- 
+
 +#if defined(__APPLE__)
 +#include <cerrno>
 +#include <sys/event.h>
 +#include <unistd.h>
 +#endif
 +
++#include "../../src/families/qwen3-asr/prefix-windows.h"
  #include "base64.h"
  #include "cancellation.h"
  #include "commands.h"
-@@ -169,7 +175,36 @@
+@@ -114,7 +121,9 @@ void synthesize(Inbox & inbox, Protocol & protocol, speech_model * model, const
+     inbox.finish(job, terminal);
+ }
+
+-void recognize(Inbox & inbox, Protocol & protocol, speech_model * model, const speech_model_info * info, const Job & job) {
++void recognize(Inbox & inbox, Protocol & protocol, speech_model * model, const speech_model_info * info, const Job & job,
++               qwen3_asr::PrefixWindows & cache) {
++    qwen3_asr::WindowRequest windows(cache, job.window_parent, job.retain_windows);
+     const Request request = new_request(model);
+     speech_request * r = request.get();
+     Cancellation cancellation;
+@@ -129,7 +138,10 @@ void recognize(Inbox & inbox, Protocol & protocol, speech_model * model, const s
+         if (check(cancellation.run(r, [&] { return speech_transcribe(r); })) == SPEECH_CANCELLED) {
+             terminal = cancelled_line(job.id);
+         } else {
++            windows.finish(job.id);
+             terminal = "{\"type\":\"end\",\"id\":" + json_string(job.id) +
++                       ",\"reused_windows\":" + std::to_string(windows.reused) +
++                       ",\"held_windows\":" + std::to_string(cache.held) +
+                        recognition_members(speech_request_result(r), timestamps_in_effect(info, job.options)) + "}";
+         }
+     } catch (const std::exception & e) {
+@@ -169,7 +181,36 @@ std::string answer_at_once(const speech_model * model, const speech_model_info *
      }
  }
- 
+
 +#if defined(__APPLE__)
 +void watch_host_process() {
 +    const pid_t parent = getppid();
@@ -50,66 +293,23 @@
      // The reader thread reads stdin until it closes, which can outlive this function when a failure ends the worker,
      // so the protocol and the inbox it uses are never freed.
      Protocol & protocol = *new Protocol(out);
-
---- a/src/api/speech.cpp
-+++ b/src/api/speech.cpp
-@@ -1,6 +1,9 @@
- #include "speech.h"
- 
- #include <cctype>
-+#include <chrono>
-+#include <cstdio>
-+#include <cstdlib>
- #include <cstring>
- #include <functional>
- #include <memory>
-@@ -45,6 +48,16 @@
- thread_local std::string last_error;
- thread_local std::string last_input;
- thread_local bool has_input = false;
-+
-+bool qwen_stage_timing_requested() {
-+    const char * enabled = std::getenv("MIMAC_ASR_TIMING");
-+    return enabled && enabled[0] == '1' && enabled[1] == '\0';
-+}
-+
-+void report_qwen_stage(const char * stage, std::chrono::steady_clock::time_point started, int count = 1) {
-+    const double milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-+    std::fprintf(stderr, "MIMAC_ASR_TIMING stage=%s count=%d ms=%.3f\n", stage, count, milliseconds);
-+}
- 
- speech_status status_of(Fault fault) {
-     switch (fault) {
-@@ -421,14 +434,31 @@
-         const speech_load_params defaults;
-         const speech_load_params & p = params ? *params : defaults;
-         auto m = std::make_unique<speech_model>();
-+        const bool timing_requested = qwen_stage_timing_requested();
-+        auto stage_started = timing_requested ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-         m->file = read_file_info(path);
-+        const bool time_qwen = timing_requested && std::strcmp(m->file->family->layout.architecture, "qwen3-asr") == 0;
-+        if (time_qwen) report_qwen_stage("gguf_info", stage_started);
-+        if (time_qwen) stage_started = std::chrono::steady_clock::now();
-         ggml_backend_dev_t device = find_device(p.device);
-         const int threads = p.threads > 0 ? p.threads : default_threads();
-         m->backend.reset(start_device(device, threads));
-+        if (time_qwen) {
-+            const bool metal = std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device)), "MTL") == 0;
-+            report_qwen_stage(metal ? "metal_backend_init" : "backend_init", stage_started);
-+            stage_started = std::chrono::steady_clock::now();
-+        }
-         m->engine = m->file->family->load(path, m->backend.get(), threads);
-+        if (time_qwen) report_qwen_stage("gguf_weights_load", stage_started);
-         m->device = ggml_backend_dev_name(device);
-         m->threads = ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU || m->engine->computes_on_cpu() ? threads : 0;
--        if (p.warmup) m->engine->warm_up();
-+        if (p.warmup) {
-+            if (time_qwen) stage_started = std::chrono::steady_clock::now();
-+            m->engine->warm_up();
-+            if (time_qwen) report_qwen_stage("warmup", stage_started);
-+        } else if (time_qwen) {
-+            std::fprintf(stderr, "MIMAC_ASR_TIMING stage=warmup count=0 ms=0.000\n");
-+        }
-         *model = m.release();
-         return SPEECH_OK;
-     });
+@@ -193,7 +234,9 @@ int run_worker(const CommandLine & line, FILE * out) {
+     }
+     const std::vector<RequestOption> defaults = defaults_for(model.get(), line.options);
+     const std::string defaults_json = options_json(defaults);
+-    protocol.line("{\"type\":\"ready\",\"protocol\":" + std::to_string(kProtocol) + ",\"version\":" + json_string(speech_version()) +
++    qwen3_asr::PrefixWindows cache;
++    const std::string windows = std::string(speech_model_info_architecture(m)) == "qwen3-asr" ? "\"prefix_windows\":1," : "";
++    protocol.line("{\"type\":\"ready\"," + windows + "\"protocol\":" + std::to_string(kProtocol) + ",\"version\":" + json_string(speech_version()) +
+                   ",\"defaults\":" + defaults_json + ",\"model\":" + speech_model_info_json(m) + "}");
+     std::fprintf(stderr, "speech worker: %s on %s, ready\n", speech_model_info_name(m), speech_model_info_device(m));
+     if (!defaults.empty()) std::fprintf(stderr, "speech worker: by default %s\n", options_text(defaults).c_str());
+@@ -207,7 +250,7 @@ int run_worker(const CommandLine & line, FILE * out) {
+         job.options = with_defaults(defaults, job.options);
+         switch (job.kind) {
+             case Job::Kind::Synthesize: synthesize(inbox, protocol, model.get(), job); break;
+-            case Job::Kind::Transcribe: recognize(inbox, protocol, model.get(), m, job); break;
++            case Job::Kind::Transcribe: recognize(inbox, protocol, model.get(), m, job, cache); break;
+             default: add_voice(inbox, model.get(), job); break;
+         }
+     }

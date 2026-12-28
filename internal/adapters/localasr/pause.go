@@ -1,5 +1,5 @@
 // [INPUT] Accepted samples and worker readiness on an opt-in managed press.
-// [OUTPUT] Unprompted preview and one same-press draft for a supporting worker.
+// [OUTPUT] Unprompted preview, matching acoustic windows and one same-press draft for a supporting worker.
 // [POS] Before the first long piece. Never consumes or finalizes any audio.
 package localasr
 
@@ -18,6 +18,7 @@ type pauseDraft struct {
 	generation uint64
 	samples    int
 	text       string
+	windowID   string
 }
 
 // Called under Runtime.mu. A shorter cut or a replacement worker consumes
@@ -61,6 +62,14 @@ func (s *Recognizer) EnablePausePreview(ctx context.Context, notify func(context
 	c.pause = &pausePreview{ctx: life, cancel: cancel, ready: load.done, decode: func(ctx context.Context, pcm []byte) {
 		rt.mu.Lock()
 		request, err := rt.previewRequestLocked(ctx, load, 80*time.Millisecond)
+		if err == nil && load.worker.supportsWindows && s.request != nil &&
+			s.request.options.Prompt == "" && s.request.audio.ReceivedSamples == 0 {
+			request.options.retainWindows = true
+			prior := s.request.preview
+			if prior.generation == load.generation && prior.samples <= len(pcm)/2 {
+				request.options.windowParent = prior.windowID
+			}
+		}
 		rt.mu.Unlock()
 		if err != nil {
 			return
@@ -75,7 +84,7 @@ func (s *Recognizer) EnablePausePreview(ctx context.Context, notify func(context
 				rt.mu.Lock()
 				if ctx.Err() == nil && rt.load == load && load.worker.supportsDraft && s.request != nil &&
 					s.request.options.Prompt == "" && s.request.audio.ReceivedSamples == 0 && load.epoch == request.epoch {
-					s.request.preview = pauseDraft{generation: load.generation, samples: len(pcm) / 2, text: text}
+					s.request.preview = pauseDraft{generation: load.generation, samples: len(pcm) / 2, text: text, windowID: request.windowID}
 				}
 				rt.mu.Unlock()
 			}

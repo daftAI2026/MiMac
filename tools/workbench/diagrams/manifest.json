@@ -200,6 +200,8 @@
       "internal/textpolish/prompt.go",
       "internal/adapters/localasr/pause.go",
       "internal/adapters/localasr/pause_draft_test.go",
+      "native/offline_asr/speech-host-watchdog.patch",
+      "script/build_offline_asr.py",
       "internal/adapters/localasr/preview.go",
       "internal/textpolish/short_match.go",
       "internal/textpolish/guard.go",
