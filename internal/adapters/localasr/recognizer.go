@@ -45,6 +45,8 @@ func (r *Runtime) OpenWithOptions(ctx context.Context, path string, options Requ
 	return r.openPlugin(ctx, plugin, options)
 }
 
+const maxPreviewGrace = 250 * time.Millisecond
+
 // OpenPreview borrows an already ready managed worker for one unprompted
 // snapshot. A final Drain takes precedence, including over snapshots opened
 // before it but not yet submitted. Busy previews return context.Canceled.
@@ -91,7 +93,7 @@ func (r *Runtime) previewRequestLocked(ctx context.Context, load *workerLoad, gr
 	default:
 		return nil, context.Canceled
 	}
-	return &workerRequest{priority: PriorityPreview, epoch: load.epoch, grace: min(grace, 250*time.Millisecond)}, nil
+	return &workerRequest{priority: PriorityPreview, epoch: load.epoch, grace: min(grace, maxPreviewGrace)}, nil
 }
 
 func (r *Runtime) managedRecognizer(ctx context.Context, load *workerLoad, release func(), request *workerRequest) *Recognizer {

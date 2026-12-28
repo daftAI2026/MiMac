@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,7 +54,11 @@ func TestPreviewWorkerHelper(t *testing.T) {
 			os.Exit(3)
 		}
 	}
-	emit("ready", "", "")
+	if mode == "window_cancel" {
+		_, _ = os.Stdout.WriteString(strings.Replace(previewReady, `"protocol":3`, `"protocol":3,"prefix_windows":1`, 1) + "\n")
+	} else {
+		emit("ready", "", "")
+	}
 	in := bufio.NewReader(os.Stdin)
 	var pending string
 	var first byte
@@ -61,6 +67,7 @@ func TestPreviewWorkerHelper(t *testing.T) {
 			ID, Type, Op string
 			PCM          []byte
 			Frames, Seq  int
+			Retain       bool `json:"retain_windows"`
 		}
 		if framed {
 			var n uint32
@@ -100,7 +107,7 @@ func TestPreviewWorkerHelper(t *testing.T) {
 				}
 			}
 		case "transcribe":
-			if first == 'P' {
+			if first == 'P' && (mode != "window_cancel" || m.Retain) {
 				if mode == "chunk" {
 					os.Exit(7)
 				}
@@ -117,6 +124,10 @@ func TestPreviewWorkerHelper(t *testing.T) {
 				os.Exit(8)
 			}
 			switch mode {
+			case "window_cancel":
+				// The current native graph must finish before the worker can acknowledge cancellation.
+				time.Sleep(125 * time.Millisecond)
+				emit("cancelled", m.ID, "")
 			case "late":
 				emit("progress", m.ID, "")
 				time.Sleep(10 * time.Millisecond)
@@ -318,5 +329,36 @@ func TestPreviewCallerCancelAndReclaimFence(t *testing.T) {
 				t.Fatalf("caller cancellation took %s, preview=%+v final=%+v", elapsed, preview.WorkerMetadata(), final.WorkerMetadata())
 			}
 		})
+	}
+}
+
+// A pause races Stop while an encoder graph is still executing. Only this
+// press's terminal response may unblock Final, with the entire PCM intact.
+func TestPauseWindowCancellationKeepsWarmFinal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	r, path, dir := previewFixture(t, "window_cancel")
+	defer r.Close()
+	s, err := r.Open(ctx, path)
+	testutil.NoError(t, err)
+	defer s.Close()
+	old := s.load.worker
+	testutil.NoError(t, s.EnableEarlyPieces(func(string, int64, int64) { t.Error("unexpected early cut") }))
+	life, stop := context.WithCancel(ctx)
+	defer stop()
+	testutil.NoError(t, s.EnablePausePreview(life, func(context.Context, string) { t.Error("canceled preview published") }))
+	pcm := append(slices.Repeat([]int16{'P'}, SampleRate/50), make([]int16, SampleRate/2)...)
+	testutil.NoError(t, s.TryWrite(pcm))
+	waitPreview(t, ctx, func() bool { _, err := os.Stat(filepath.Join(dir, "entered")); return err == nil })
+	stop()
+	testutil.NoError(t, s.Drain(ctx))
+	text, err := s.FinalText()
+	testutil.NoError(t, err)
+	meta := s.WorkerMetadata()
+	if text != "P" || meta.Audio.ReceivedSamples != len(pcm) || !meta.RequestIssued {
+		t.Fatalf("incomplete final: %q %+v", text, meta)
+	}
+	if old.exited() || meta.Generation != s.load.generation {
+		t.Fatalf("healthy worker discarded: opened=%d final=%d", s.load.generation, meta.Generation)
 	}
 }

@@ -64,6 +64,10 @@ func (s *Recognizer) EnablePausePreview(ctx context.Context, notify func(context
 		request, err := rt.previewRequestLocked(ctx, load, 80*time.Millisecond)
 		if err == nil && load.worker.supportsWindows && s.request != nil &&
 			s.request.options.Prompt == "" && s.request.audio.ReceivedSamples == 0 {
+			// The encoder can acknowledge cancellation only between graphs.
+			// Cancel immediately but allow its terminal to arrive before
+			// replacing a healthy worker and cold-starting Final.
+			request.grace = maxPreviewGrace
 			request.options.retainWindows = true
 			prior := s.request.preview
 			if prior.generation == load.generation && prior.samples <= len(pcm)/2 {
