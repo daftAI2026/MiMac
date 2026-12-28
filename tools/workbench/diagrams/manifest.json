@@ -158,6 +158,7 @@
       "cmd/mimac/language_custom.go",
       "cmd/mimac/language_catalog.go",
       "cmd/mimac/language_custom_test.go",
+      "cmd/mimac/language_poststop_chain_test.go",
       "cmd/mimac/polish_route.go",
       "cmd/mimac/polish_plugin.go",
       "cmd/mimac/polish_plugin_test.go",
@@ -198,6 +199,7 @@
       "internal/textpolish/preview_live.go",
       "internal/textpolish/prompt.go",
       "internal/adapters/localasr/pause.go",
+      "internal/adapters/localasr/pause_draft_test.go",
       "internal/adapters/localasr/preview.go",
       "internal/textpolish/short_match.go",
       "internal/textpolish/guard.go",
@@ -262,6 +264,8 @@
       "cmd/mimac/CLAUDE.md",
       "cmd/mimac/interrupted_dictation_test.go",
       "internal/adapters/textoutput/paste.go",
+      "internal/adapters/textoutput/paste_darwin_test.go",
+      "internal/adapters/textoutput/native_unicode_darwin.go",
       "internal/adapters/textoutput/paste_darwin.go"
     ]
   },
