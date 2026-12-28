@@ -31,9 +31,13 @@ var (
 	errInput        = errors.New("invalid_input")
 	errUnauthorized = errors.New("unauthorized")
 	errTransport    = errors.New("transport_failed")
-	errHTTP         = errors.New("http_failed")
-	errResponse     = errors.New("invalid_response")
-	errIncomplete   = errors.New("incomplete")
+	// Only these fixed categories may cross into the host UI. No response body.
+	ErrCredential = errors.New("credential_rejected")
+	ErrBalance    = errors.New("insufficient_balance")
+	ErrRateLimit  = errors.New("rate_limited")
+	errHTTP       = errors.New("http_failed")
+	errResponse   = errors.New("invalid_response")
+	errIncomplete = errors.New("incomplete")
 )
 
 // Config binds the full chat completions endpoint and exact response model.
@@ -284,6 +288,16 @@ func (c *Client) post(ctx context.Context, payload []byte, glossaryHint bool) ([
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
+		if !c.local {
+			switch res.StatusCode {
+			case http.StatusUnauthorized, http.StatusForbidden:
+				return nil, ErrCredential
+			case http.StatusPaymentRequired:
+				return nil, ErrBalance
+			case http.StatusTooManyRequests:
+				return nil, ErrRateLimit
+			}
+		}
 		return nil, errHTTP
 	}
 	media, params, err := mime.ParseMediaType(res.Header.Get("Content-Type"))

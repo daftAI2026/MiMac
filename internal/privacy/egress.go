@@ -30,8 +30,13 @@ const (
 	PhaseUserInitiated
 )
 
+// PostStopScope identifies a host-owned, opt-in route. A pointer must match
+// the installed host capability. The nonzero size guarantees unique addresses.
+type PostStopScope struct{ marker byte }
+
 // EgressPolicy is a snapshot. The zero value denies every purpose.
 type EgressPolicy struct {
+	PostStopScope          *PostStopScope
 	StrictLocalOnly        bool
 	AllowCloudASR          bool
 	AllowCloudGlossaryHint bool

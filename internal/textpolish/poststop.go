@@ -45,6 +45,10 @@ type PostStopOptions struct {
 	Authorize         PostStopAuthorizer
 }
 
+// ValidPostStopText lets the confirmation view reject unsupported text before
+// asking to send it. The worker repeats this check on the frozen original.
+func ValidPostStopText(s string) bool { return validText(s) }
+
 // PolishPostStop runs a private multi-turn conversation for a completed
 // dictation. It preflights every prefix before requesting authorization or
 // sending text, uses a fresh grant for every turn, and returns no partial
@@ -60,7 +64,7 @@ func PolishPostStop(ctx context.Context, opts PostStopOptions) (Response, error)
 	if err := ctx.Err(); err != nil {
 		return turnsFailure(StatusFailed, err)
 	}
-	if !validText(opts.Original) {
+	if !ValidPostStopText(opts.Original) {
 		return turnsFailure(StatusRejected, errPostStopPrefix)
 	}
 

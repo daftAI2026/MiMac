@@ -1,4 +1,4 @@
-// [INPUT] One selected history revision and a host-verified local backend.
+// [INPUT] One selected history revision or demo and a verified, fixed destination.
 // [OUTPUT] A one-use preview and an ephemeral, read-only candidate.
 // [POS] History only. No recognition, delivery, storage or automatic clipboard access.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -36,6 +36,7 @@ type ManualPolishPreview struct {
 	ReqSeq                              uint64
 	EntryID, RawText, TargetHost, Model string
 	Characters                          int
+	LatencyMS                           int64
 	Risk, Candidate, Reason             string
 	DiffLines                           []string
 	revision                            uint64
@@ -48,6 +49,7 @@ type ManualPolishPreview struct {
 // Only the caller (normally the main thread) invokes it, never the worker.
 type ManualPolishController struct {
 	polisher    textpolish.Polisher
+	cloud       *devPolishRoute
 	grant       context.Context
 	host, model string
 	eligible    func(string, dictationhistory.Revision) bool
@@ -74,7 +76,7 @@ func NewManualPolishController(cfg textpolish.Config, eligible func(string, dict
 }
 
 func (p *ManualPolishController) permits(e historyPanelEntry) bool {
-	return p != nil && p.polisher != nil && p.eligible != nil && e.ID != "" && strings.TrimSpace(e.Text) != "" &&
+	return p != nil && (p.polisher != nil || p.cloud != nil) && p.eligible != nil && e.ID != "" && strings.TrimSpace(e.Text) != "" &&
 		!e.manual && !e.transcribing && !e.RecordingIncomplete && e.outcome.Reason == "" &&
 		e.TranscriptSource != "" && e.retranscribedBy == "" && p.eligible(e.ID, e.storeRevision)
 }
@@ -92,6 +94,11 @@ func (p *ManualPolishController) PrepareConfirm(e historyPanelEntry) ManualPolis
 			TargetHost: p.host, Model: p.model, Characters: utf8.RuneCountInString(e.Text),
 			Risk: "仅将这条正文发送到本机服务。润色可能改变原意，请核对后再复制。",
 		}
+	}
+	if ok && p.cloud != nil && !textpolish.ValidPostStopText(e.Text) {
+		p.view.State, p.view.Reason = ManualPolishFailed, "正文超过 1,024 个字符或包含不支持的字符，未发送。"
+	} else if ok && p.cloud != nil {
+		p.view.Risk = "仅向 DeepSeek 发送这条正文和整理指令，可能计费。已发送的内容无法撤回。"
 	}
 	return p.view
 }
@@ -142,7 +149,7 @@ func (p *ManualPolishController) ConfirmAndRun(seq uint64) bool {
 		return false
 	}
 	if p.inFlight {
-		p.view.State, p.view.Reason = ManualPolishFailed, "本机服务正在结束上次请求，请稍后重试。"
+		p.view.State, p.view.Reason = ManualPolishFailed, "正在结束上次请求，请稍后重试。"
 		return false
 	}
 	parent := p.grant
@@ -151,19 +158,24 @@ func (p *ManualPolishController) ConfirmAndRun(seq uint64) bool {
 	}
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	p.cancel, p.inFlight, p.view.State = cancel, true, ManualPolishRunning
-	go p.run(ctx, seq, v.RawText)
+	go p.run(ctx, v)
 	return true
 }
 
-func (p *ManualPolishController) run(ctx context.Context, seq uint64, raw string) {
+func (p *ManualPolishController) run(ctx context.Context, v ManualPolishPreview) {
+	seq, raw := v.ReqSeq, v.RawText
 	var resp textpolish.Response
 	err := ctx.Err()
-	if err == nil {
+	if err == nil && p.cloud != nil {
+		resp, err = p.cloud.run(ctx, v)
+	} else if err == nil {
 		resp, err = p.polisher.Polish(ctx, textpolish.Request{RawText: raw, Mode: textpolish.ModeManualConfirmOnly, ExplicitlyAuthorized: true})
 	}
 	var reason string
 	var diff []string
 	switch {
+	case p.cloud != nil && err != nil && resp.Status != textpolish.StatusRejected:
+		reason = devPolishFailure(err)
 	case resp.Status == textpolish.StatusRejected:
 		reason = "润色稿未通过校验，已保留原稿。"
 	case err != nil || resp.Status != textpolish.StatusAccepted:
@@ -187,6 +199,7 @@ func (p *ManualPolishController) run(ctx context.Context, seq uint64, raw string
 	if reason != "" {
 		p.view.State, p.view.Reason = ManualPolishFailed, reason
 	} else {
+		p.view.LatencyMS = resp.LatencyMS
 		p.view.State, p.view.Candidate, p.view.DiffLines = ManualPolishReady, resp.Candidate, diff
 	}
 	invalidate := p.invalidate
@@ -302,6 +315,9 @@ func (p *ManualPolishController) reconcile(snapshot historyPanelSnapshot) Manual
 	if v.State == ManualPolishIdle {
 		return v
 	}
+	if p.cloud != nil && v.EntryID == demoEntry && p.eligible(v.EntryID, v.storeRevision) {
+		return v
+	}
 	for _, e := range snapshot.Entries {
 		if e.ID == v.EntryID && e.ID != snapshot.ActiveRecordID && e.revision == v.revision &&
 			e.storeRevision.Matches(v.storeRevision) && e.Text == v.RawText && p.permits(e) {
@@ -329,6 +345,9 @@ func (p *ManualPolishController) card(c *ui.Context, a appearance, v ManualPolis
 	switch v.State {
 	case ManualPolishAwaitingConfirm:
 		action = "仅此次润色"
+		if p.cloud != nil {
+			action = "确认发送"
+		}
 	case ManualPolishReady:
 		label, action = "关闭", "复制润色稿"
 	case ManualPolishFailed:
@@ -348,12 +367,23 @@ func (p *ManualPolishController) card(c *ui.Context, a appearance, v ManualPolis
 		}
 		switch v.State {
 		case ManualPolishAwaitingConfirm:
-			note(fmt.Sprintf("本机服务 %s · 模型 %s · %d 个字符", v.TargetHost, v.Model, v.Characters))
+			label := "本机服务"
+			if p.cloud != nil {
+				label = "云端服务"
+			}
+			note(fmt.Sprintf("%s %s · 模型 %s · %d 个字符", label, v.TargetHost, v.Model, v.Characters))
 			body(v.RawText)
 			note(v.Risk)
 		case ManualPolishRunning:
-			note("正在本机润色…")
+			if p.cloud != nil {
+				note("正在等待 DeepSeek 返回…")
+			} else {
+				note("正在本机润色…")
+			}
 		case ManualPolishReady:
+			if p.cloud != nil {
+				note(fmt.Sprintf("%s · 已完成 · %d 毫秒", v.Model, v.LatencyMS))
+			}
 			if len(v.DiffLines) == 0 {
 				note("与原稿相同")
 			} else {
@@ -394,19 +424,23 @@ func (s *shell) bindHistoryRevision() {
 		return
 	}
 	p, err := NewManualPolishController(*cfg.manual, func(id string, rev dictationhistory.Revision) bool {
-		if s.closing || s.page != pageHistory || s.localRevision != cfg || cfg.grant.Err() != nil || !s.preferencesState.value.KeepDictationText || s.historyTranscribing() || rev.Matches(dictationhistory.Revision{}) {
-			return false
-		}
-		for _, e := range s.historyRows {
-			if e.ID == id {
-				return e.directFinal && !e.temporary && !e.manual && !e.RecordingIncomplete && e.outcome == (dictationhistory.Outcome{}) && e.storeRevision.Matches(rev)
-			}
-		}
-		return false
+		return s.localRevision == cfg && cfg.grant.Err() == nil && s.eligibleHistoryRevision(id, rev)
 	})
 	if err != nil {
 		return
 	}
 	p.grant = cfg.grant
 	s.SetManualPolish(p)
+}
+
+func (s *shell) eligibleHistoryRevision(id string, rev dictationhistory.Revision) bool {
+	if s.closing || s.page != pageHistory || !s.preferencesState.value.KeepDictationText || s.historyTranscribing() || rev.Matches(dictationhistory.Revision{}) {
+		return false
+	}
+	for _, e := range s.historyRows {
+		if e.ID == id {
+			return e.directFinal && !e.temporary && !e.manual && !e.RecordingIncomplete && e.outcome == (dictationhistory.Outcome{}) && e.storeRevision.Matches(rev)
+		}
+	}
+	return false
 }

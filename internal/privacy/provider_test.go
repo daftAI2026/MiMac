@@ -77,3 +77,31 @@ func TestGuardedSend(t *testing.T) {
 		t.Fatal("granted send count mismatch")
 	}
 }
+
+func TestPostStopScopeRequiresMatchingLiveHost(t *testing.T) {
+	t.Cleanup(func() { SetDefaultPolicy(nil) })
+	scope := new(PostStopScope)
+	client := func() EgressPolicy { return EgressPolicy{PostStopScope: scope, AllowCloudTextPolish: true} }
+	if CurrentPolicy(client).AllowCloudTextPolish {
+		t.Fatal("missing host")
+	}
+	host := EgressPolicy{PostStopScope: scope, AllowCloudASR: true}
+	SetDefaultPolicy(func() EgressPolicy { return host })
+	if CurrentPolicy(nil).PostStopScope != nil || CurrentPolicy(nil).AllowCloudTextPolish {
+		t.Fatal("scope leak")
+	}
+	for _, s := range []*PostStopScope{nil, new(PostStopScope), scope} {
+		p := CurrentPolicy(func() EgressPolicy { return EgressPolicy{PostStopScope: s, AllowCloudTextPolish: true} })
+		if p.PostStopScope != nil || p.AllowCloudTextPolish != (s == scope) || p.AllowCloudASR || p.Check(PurposeCloudTextPolish, PhasePreStop) == nil {
+			t.Fatal("incorrect scope")
+		}
+	}
+	host.StrictLocalOnly = true
+	if CurrentPolicy(client).Check(PurposeCloudTextPolish, PhasePostStop) != ErrLocalOnlyBlocked {
+		t.Fatal("strict local")
+	}
+	host = EgressPolicy{AllowCloudTextPolish: true}
+	if CurrentPolicy(client).AllowCloudTextPolish {
+		t.Fatal("scope outlived installed owner")
+	}
+}

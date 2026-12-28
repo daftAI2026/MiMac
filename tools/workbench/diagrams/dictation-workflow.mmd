@@ -50,6 +50,11 @@ flowchart LR
     fallback -->|接收槽交付归属未知| copy
     fallback -->|接收端停读且备用未成稿| retry
     retry -->|临时录音的结果由用户自行复制| copy
+    history -.->|Dev · 已保存直连定稿| confirmText["本页独立密钥 · 预览和确认<br/>正文、模型、目的地及费用"]
+    demoText["Dev 内置例句"] -.->|独立两轮| confirmText
+    confirmText -->|停止后逐轮验权| manualText["历史正文单轮 · 例句两轮<br/>核验原意与代次"]
+    manualText -->|成功| manualCopy["只读对照 · 手动复制"]
+    manualText -->|取消、失效或失败| noRewrite["丢弃候选 · 不重发"]
     history -->|有 WAV，片段保留标识| choices["从配置快照列出录后选项<br/>不加载识别器，不切换输入法"]
     choices -->|用户选中本次服务| snapshot["串行仓库打开录音并核对所选记录版本"]
     snapshot -->|版本一致| manual["工作线程读取并关闭录音，8 kHz 转为 16 kHz<br/>获得识别权后复核服务配置代次"]

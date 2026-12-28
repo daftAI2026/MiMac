@@ -71,6 +71,7 @@ type shell struct {
 	preferencesState
 	vocabulary    *vocabularyHost
 	localRevision *localRevisionConfig
+	devPolish     *devPolishPanel
 	voiceToolsState
 	openAISpeechDraft *openAISpeechSettingsDraft
 	onboarding        onboardingState
@@ -153,6 +154,7 @@ func (s *shell) showWorkspace() {
 	}
 	s.window.OnShow(s.scheduleRemotePermissionPoll)
 	s.window.OnHide(func() {
+		s.clearDevPolish()
 		s.closeSheetFor(s.window)
 		s.scheduleRemotePermissionPoll()
 	})
@@ -300,7 +302,7 @@ func (s *shell) ready(ctx context.Context, show, showSpecified bool, smoke time.
 }
 
 func main() {
-	installHostEgressPolicy()
+	polishScope := installHostEgressPolicy()
 	if len(os.Args) > 1 && os.Args[1] == permissionguide.RegistrationProbeFlag {
 		if err := runPermissionRegistrationProbe(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -434,6 +436,9 @@ func main() {
 		isolatedDevelopment: development && !*deviceAccess,
 		localRevision:       localRevision,
 	}
+	if development && localRevision == nil && mygo.App.IsPackaged() {
+		s.devPolish = newDevPolishPanel(mygo.App.Name(), bundleID, polishScope)
+	}
 	s.configureAudioBackend(startup, mygo.App.IsPackaged())
 	s.onboarding.showOnboardingOnLaunch = *showOnboarding
 	sourceCheckLibrary := ""
@@ -563,6 +568,7 @@ func main() {
 		}
 		s.savePendingPermissionGuide()
 		s.closing = true
+		s.clearDevPolish()
 		s.closeSettingsModal()
 		s.clearDictationDeliveryNotice()
 		s.stopRemotePermissionPoll()

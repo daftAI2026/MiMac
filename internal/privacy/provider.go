@@ -26,7 +26,11 @@ func CurrentPolicy(provider func() EgressPolicy) EgressPolicy {
 	host := hostPolicy.Load()
 	if host == nil {
 		if provider != nil {
-			return provider()
+			p := provider()
+			if p.PostStopScope != nil {
+				return EgressPolicy{}
+			}
+			return p
 		}
 		return EgressPolicy{AllowCloudASR: true, AllowCloudGlossaryHint: true, AllowCloudTextPolish: true, AllowCatalogProbe: true}
 	}
@@ -36,10 +40,17 @@ func CurrentPolicy(provider func() EgressPolicy) EgressPolicy {
 		p.StrictLocalOnly = p.StrictLocalOnly || q.StrictLocalOnly
 		p.AllowCloudASR = p.AllowCloudASR && q.AllowCloudASR
 		p.AllowCloudGlossaryHint = p.AllowCloudGlossaryHint && q.AllowCloudGlossaryHint
-		p.AllowCloudTextPolish = p.AllowCloudTextPolish && q.AllowCloudTextPolish
+		// Scoped clients require a live match even when another host allows
+		// unscoped clients. Never export the host capability in a snapshot.
+		if q.PostStopScope != nil {
+			p.AllowCloudTextPolish = p.PostStopScope == q.PostStopScope && q.AllowCloudTextPolish
+		} else {
+			p.AllowCloudTextPolish = p.AllowCloudTextPolish && q.AllowCloudTextPolish
+		}
 		p.AllowCatalogProbe = p.AllowCatalogProbe && q.AllowCatalogProbe
 		p.AllowModelDownload = p.AllowModelDownload && q.AllowModelDownload
 	}
+	p.PostStopScope = nil
 	return p
 }
 
