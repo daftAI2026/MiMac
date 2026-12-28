@@ -15,8 +15,8 @@ import (
 func TestEveryProviderMarkParsesAndRendersAsSupportedSVG(t *testing.T) {
 	want := []string{
 		"alibabacloud-color.svg", "anthropic.svg", "bailian-color.svg", "deepgram.svg", "deepseek.svg", "elevenlabs.svg",
-		"gemini.svg", "groq.svg", "keyboard-i2.svg", "nvidia-color.svg", "openai.svg", "openrouter.svg", "qwen-color.svg", "siliconcloud-color.svg",
-		"volcengine-color.svg", "xiaomi-color.svg",
+		"gemini.svg", "groq.svg", "keyboard-i2.svg", "lmstudio.svg", "magpie.svg", "nvidia-color.svg", "ollama.svg",
+		"openai.svg", "openrouter.svg", "qwen-color.svg", "siliconcloud-color.svg", "volcengine-color.svg", "xiaomi-color.svg",
 	}
 	entries, err := fs.ReadDir(Files, ".")
 	testutil.NoError(t, err)
@@ -70,7 +70,7 @@ func TestNvidiaMarkUsesOfficialBrandGreen(t *testing.T) {
 }
 
 func TestCompactMonochromeMarksFollowThemeTextColor(t *testing.T) {
-	for _, name := range []string{"anthropic.svg", "deepgram.svg", "deepseek.svg", "elevenlabs.svg", "gemini.svg", "openrouter.svg"} {
+	for _, name := range []string{"anthropic.svg", "deepgram.svg", "deepseek.svg", "elevenlabs.svg", "gemini.svg", "lmstudio.svg", "magpie.svg", "ollama.svg", "openrouter.svg"} {
 		data, err := Files.ReadFile(name)
 		testutil.NoError(t, err)
 		if !strings.Contains(string(data), "currentColor") {

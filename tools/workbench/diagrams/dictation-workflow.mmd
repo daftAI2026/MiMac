@@ -50,10 +50,11 @@ flowchart LR
     fallback -->|接收槽交付归属未知| copy
     fallback -->|接收端停读且备用未成稿| retry
     retry -->|临时录音的结果由用户自行复制| copy
-    polishPlugin["插件 → 语言模型<br/>模型设置与独立钥匙串<br/>退出等保存结束 · 恢复失败停用"] -.->|复用模型选择| confirmText
+    polishPlugin["插件 → 语言模型<br/>预设 · 本机 · 自定义<br/>按连接绑定模型及钥匙串<br/>退出等保存结束 · 恢复失败停用"] -.->|复用模型选择| confirmText
     history -.->|单条定稿 · 更多操作| confirmText["预览和确认<br/>正文、模型、目的地及费用"]
-    polishPlugin -.->|测试连接| demoText["弹窗内置例句"] -.->|独立两轮| confirmText
-    confirmText -->|确认后取密钥 · 停止后逐轮验权| manualText["历史正文单轮 · 例句两轮<br/>核验原意与代次"]
+    polishPlugin -.->|用户加载 · 不发正文| modelCatalog["目录查询 · 仅本次弹窗<br/>换凭据或目的地丢弃旧响应"]
+    polishPlugin -.->|测试连接| demoText["弹窗内置例句"] -.->|单独确认| confirmText
+    confirmText -->|确认后取密钥 · 停止后逐轮验权| manualText["正文单轮 · 云端例句两轮<br/>回环例句单轮<br/>核验原意与代次"]
     manualText -->|测试| testResult["仅返回弹窗状态"]
     manualText -->|单条润色成功| manualCopy["只读对照 · 手动复制"]
     manualText -->|取消、失效或失败| noRewrite["丢弃候选 · 不重发"]

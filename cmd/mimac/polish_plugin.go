@@ -1,5 +1,5 @@
 // [INPUT] Language provider card and one explicit edit.
-// [OUTPUT] A model-only selection plus a separate, bundle-scoped Keychain item.
+// [OUTPUT] Non-secret connection settings plus a separate, bundle-scoped Keychain item.
 // [POS] Reuses the provider settings sheet, credential transaction and private file writer.
 package main
 
@@ -40,40 +40,58 @@ type languagePanel struct {
 	selection languageSelection
 	loadErr   error
 	// A sheet owns its draft and pending confirmation, never a history row.
-	editing      languageProvider
-	model, draft string
-	probe        *ManualPolishController
-	saving       bool
-	resumeQuit   func()
+	editing                 languageProvider
+	connection              languageConnection
+	catalog                 languageCatalog
+	manualID, confirmRemove bool
+	model, draft            string
+	probe                   *ManualPolishController
+	saving                  bool
+	resumeQuit              func()
 }
 
 var errPolishCredential = errors.New("polish credential unavailable")
 
 func validPolishKey(key string) bool {
-	return key != "" && len(key) <= 256 && openaispeech.ValidAPIKey(key)
+	return key != "" && len(key) <= 4096 && openaispeech.ValidAPIKey(key)
 }
 
 func commitLanguageSelection(path string, openStore polishStoreOpener, next languageSelection, provider languageProvider, key string, remove bool) error {
-	if path == "" || openStore == nil || !next.valid() || provider.id == "" || provider != languageProviderFor(provider.id) || (next.Models[provider.id] == "") != remove || key != "" && !validPolishKey(key) {
+	if path == "" || !next.valid() || !provider.registered() || provider.allowsKey() && openStore == nil {
 		return errPolishCredential
 	}
-	store, err := openStore()
-	if err != nil || store == nil {
+	if (next.Models[provider.id] == "") != remove || !remove && next.provider(provider.id) != provider {
+		return errPolishCredential
+	}
+	if key != "" && (remove || !provider.allowsKey() || !validPolishKey(key)) {
 		return errPolishCredential
 	}
 	data, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}
+	if len(data) > languageProfileLimit {
+		return errPolishCredential
+	}
 	commit := func() error { return saveSpeechSettingsFile(path, data) }
+	if !provider.allowsKey() {
+		return commit()
+	}
+	store, err := openStore()
+	if err != nil || store == nil {
+		return errPolishCredential
+	}
 	if !remove && key == "" {
-		old, err := store.Get(provider.host)
+		old, err := store.Get(provider.account())
+		if provider.local() && errors.Is(err, secretstore.ErrNotFound) {
+			return commit()
+		}
 		if err != nil || !validPolishKey(old) {
 			return errPolishCredential
 		}
 		return commit()
 	}
-	return savePluginCredential(store, provider.host, key, remove, commit)
+	return savePluginCredential(store, provider.account(), key, remove, commit)
 }
 
 // Keep the main loop running until both stores have committed or rolled back.
@@ -101,12 +119,19 @@ func (s *shell) beginLanguageSheet(id string) {
 	if d == nil {
 		return
 	}
-	p := languageProviderFor(strings.TrimPrefix(id, languageModalPrefix))
+	idPart := strings.TrimPrefix(id, languageModalPrefix)
+	p := d.selection.provider(idPart)
+	if p.id == "" {
+		p = languageTemplate(idPart)
+	}
 	if p.id == "" || id != p.modal() {
 		return
 	}
 	s.manualPolish().Cancel()
 	d.cancelProbe()
+	d.resetCatalog()
+	d.manualID, d.confirmRemove = false, false
+	d.beginDraft(p)
 	d.editing, d.model, d.draft = p, d.selection.Models[p.id], ""
 	if d.model == "" {
 		d.model = p.models[0]
@@ -119,12 +144,15 @@ func (s *shell) savePolishPlugin(remove bool, dispatch func(func())) {
 	if d == nil || d.editing.id == "" || s.settingsModalID != d.editing.modal() || d.probe != nil {
 		return
 	}
-	p, model, key := d.editing, d.model, strings.TrimSpace(d.draft)
+	p, model, key := d.resolved(), d.model, strings.TrimSpace(d.draft)
+	if remove {
+		p = d.editing
+	}
 	saved := d.selection.Models[p.id]
 	if remove && (d.draft != "" || (d.loadErr == nil && (saved == "" || saved != model))) {
 		return
 	}
-	if !remove && ((d.draft != "" && !validPolishKey(key)) || (key == "" && saved == "")) {
+	if !remove && ((d.draft != "" && !validPolishKey(key)) || (key == "" && saved == "" && !p.local())) {
 		s.toolError = "请检查 API Key 格式"
 		return
 	}
@@ -141,6 +169,7 @@ func (s *shell) updateLanguagePlugin(p languageProvider, model, key string, remo
 		s.toolError = "请重新选择模型"
 		return
 	}
+	modalID := s.settingsModalID
 	path, openStore := d.path, d.openStore
 	d.saving, s.toolError = true, ""
 	s.clearLanguagePolish()
@@ -158,9 +187,8 @@ func (s *shell) updateLanguagePlugin(p languageProvider, model, key string, remo
 			}
 			switch {
 			case errors.Is(err, errPluginCredentialRollback):
-				delete(d.selection.Models, p.id)
-				if d.selection.Active == p.id {
-					d.selection.Active = ""
+				if prior := d.selection.provider(p.id); prior.id != "" {
+					d.selection, _ = d.selection.edit(prior, d.selection.Models[p.id], true, false)
 				}
 				d.loadErr = errPolishCredential
 				s.toolError = "未能恢复原凭据，已停用该模型。请重新配置或移除凭据。"
@@ -168,7 +196,7 @@ func (s *shell) updateLanguagePlugin(p languageProvider, model, key string, remo
 				s.toolError = "未能更新配置，请检查钥匙串权限和存储空间。"
 			default:
 				d.selection, d.loadErr = next, nil
-				if s.settingsModalID == p.modal() {
+				if !selectOnly && s.settingsModalID == modalID {
 					s.closeSettingsModal()
 				}
 			}
@@ -186,10 +214,34 @@ func (s *shell) languagePluginCard(c *ui.Context, a appearance, p languageProvid
 	} else if d.loadErr != nil {
 		status = "请重新配置"
 	}
+	if p.local() {
+		status = "本机 · 未配置"
+		if saved != "" {
+			status = "本机 · " + p.label(saved)
+		}
+	}
+	if p.connection.Protocol == "magpie" {
+		status = "网关 · " + p.label(saved)
+		if saved == "" {
+			status = "本机网关"
+		}
+	}
+	if p.id == "add-custom" {
+		status = "兼容接口"
+	}
+	if p.connection.Preset != "" && saved == "" {
+		status = "添加其他账号"
+	}
 	configure := func() { s.openSettingsModal(p.modal()) }
 	var control, gear func()
 	if saved == "" {
-		control = func() { catalogAction(c, a, "配置…", "配置"+p.name+"语言模型", d.saving, configure) }
+		control = func() {
+			title, label := "配置…", "配置"+p.name+"语言模型"
+			if p.connection.Preset != "" {
+				title, label = "添加…", "添加"+p.name+"账号"
+			}
+			catalogAction(c, a, title, label, d.saving, configure)
+		}
 	} else {
 		gear = configure
 	}
@@ -203,6 +255,10 @@ func (s *shell) polishPluginSettings(c *ui.Context, a appearance) settingsModalV
 	p := d.editing
 	saved := d.selection.Models[p.id]
 	return settingsModalView{title: p.name, artwork: p.artwork, monochrome: true, fallback: "text.bubble", websiteURL: p.keys, body: func() {
+		if d.confirmRemove {
+			ui.Text(c, "删除「"+p.name+"」及其已保存的凭据？听写记录会保留。").FillWidth().FontSize(a.fonts.body)
+			return
+		}
 		if test := d.probe; test != nil {
 			v := test.Snapshot()
 			settingsGroup(c, a, func() {
@@ -224,34 +280,11 @@ func (s *shell) polishPluginSettings(c *ui.Context, a appearance) settingsModalV
 			})
 			return
 		}
-		settingsGroup(c, a, func() {
-			transcriptRow(c, a, "语言模型", func() {
-				indicator := s.systemSymbol("chevron.up.chevron.down", a.theme.Dark, accessoryIconSize)
-				settingsMenuAccessory(c, a, p.label(d.model), "选择语言模型", d.saving, indicator, func(menu *ui.Menu) {
-					for _, model := range p.models {
-						if menu.Item(p.label(model)).Checked(model == d.model).Chosen() && !d.saving {
-							d.model = model
-							s.toolError = ""
-							c.Invalidate()
-						}
-					}
-				})
-			})
-			hint := "输入 " + p.name + " API Key"
-			if saved != "" {
-				hint = "留空沿用已保存的密钥"
-			}
-			transcriptField(c, a, "API Key", hint, &d.draft, 257, true, d.saving)
-		})
-		note := "密钥保存在系统钥匙串中。在听写记录的「更多操作」中选择「润色…」，确认后才会发送该条文字。"
-		if p.id == "openrouter" {
-			note += " 服务会将请求转给所选模型的提供方。"
-		}
-		ui.Text(c, note).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
+		s.languageFields(c, a, d, saved)
 	}, footer: func() settingsModalFooter {
 		if test := d.probe; test != nil {
 			v := test.Snapshot()
-			f := settingsModalFooter{cancelLabel: "返回", cancel: func() { d.cancelProbe(); s.invalidateSettingsModal() }}
+			f := settingsModalFooter{cancelLabel: "返回配置", cancel: func() { d.cancelProbe(); s.invalidateSettingsModal() }}
 			if v.State == ManualPolishAwaitingConfirm {
 				f.primaryLabel = "确认发送"
 				f.primary = func() { test.ConfirmAndRun(v.ReqSeq); s.invalidateSettingsModal() }
@@ -260,14 +293,18 @@ func (s *shell) polishPluginSettings(c *ui.Context, a appearance) settingsModalV
 			}
 			return f
 		}
-		ready := !d.saving && ((d.draft == "" && saved != "") || validPolishKey(strings.TrimSpace(d.draft)))
+		if d.confirmRemove {
+			return settingsModalFooter{cancelLabel: "取消", cancel: func() { d.confirmRemove = false; s.invalidateSettingsModal() }, primaryLabel: "确认删除", primaryDisabled: d.saving, primary: func() { s.savePolishPlugin(true, mygo.RunOnMain) }}
+		}
+		current := d.resolved()
+		ready := !d.saving && current.accepts(d.model) && d.keyReady(current)
 		f := settingsModalFooter{cancelLabel: "取消", cancel: s.dismissSettingsModal, cancelDisabled: d.saving,
 			testConnection: s.prepareLanguageTest, testDisabled: !ready,
-			primaryLabel: "保存", primaryDisabled: !ready || (d.draft == "" && saved == d.model), primary: func() { s.savePolishPlugin(false, mygo.RunOnMain) }}
-		if saved != "" || d.loadErr != nil {
-			f.auxiliaryLabel = "移除凭据"
+			primaryLabel: "保存", primaryDisabled: !ready || (d.draft == "" && saved == d.model && current == p), primary: func() { s.savePolishPlugin(false, mygo.RunOnMain) }}
+		if saved != "" || d.loadErr != nil && p.registered() {
+			f.auxiliaryLabel = "删除连接"
 			f.auxiliaryDisabled = d.saving || d.draft != "" || (d.loadErr == nil && saved != d.model)
-			f.auxiliary = func() { s.savePolishPlugin(true, mygo.RunOnMain) }
+			f.auxiliary = func() { d.confirmRemove = true; d.resetCatalog(); s.invalidateSettingsModal() }
 		}
 		if d.saving {
 			f.status = "正在更新…"

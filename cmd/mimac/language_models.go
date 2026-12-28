@@ -1,6 +1,6 @@
-// [INPUT] Fixed text service identities and non-secret model selections.
+// [INPUT] Text connection identities and non-secret model selections.
 // [OUTPUT] One active text route, independent of audio routes and credentials.
-// [POS] Language plugin catalog. A configuration cannot override destinations.
+// [POS] Language plugin catalog. Each saved key is bound to one destination.
 package main
 
 import (
@@ -16,21 +16,23 @@ import (
 type languageProvider struct {
 	id, name, host, path, artwork, keys string
 	models                              [2]string
+	connection                          languageConnection
 }
 
 const (
-	deepSeekHost        = "api.deepseek.com"
-	deepSeekFlash       = "deepseek-flash"
-	deepSeekPro         = "deepseek-v4-pro"
-	languageModalPrefix = "text-polish/"
+	languageProfileLimit = 64 << 10
+	deepSeekHost         = "api.deepseek.com"
+	deepSeekFlash        = "deepseek-flash"
+	deepSeekPro          = "deepseek-v4-pro"
+	languageModalPrefix  = "text-polish/"
 )
 
 var languageProviders = [...]languageProvider{
-	{"deepseek", "DeepSeek", deepSeekHost, "/chat/completions", "deepseek.svg", "https://platform.deepseek.com/api_keys", [2]string{deepSeekFlash, deepSeekPro}},
-	{"openai", "OpenAI", "api.openai.com", "/v1/responses", "openai.svg", "https://platform.openai.com/api-keys", [2]string{"gpt-5.4-mini", "gpt-5.4-2026-03-05"}},
-	{"anthropic", "Anthropic", "api.anthropic.com", "/v1/messages", "anthropic.svg", "https://platform.claude.com/settings/keys", [2]string{"claude-haiku-5-5", "claude-sonnet-5-5"}},
-	{"gemini", "Google Gemini", "generativelanguage.googleapis.com", "/v1beta/openai/chat/completions", "gemini.svg", "https://aistudio.google.com/apikey", [2]string{"gemini-4-hydrogen", "gemini-3.8-flash"}},
-	{"openrouter", "OpenRouter", "openrouter.ai", "/api/v1/chat/completions", "openrouter.svg", "https://openrouter.ai/settings/keys", [2]string{"google/gemini-3.8-flash", "openai/gpt-5.4-mini"}},
+	{"deepseek", "DeepSeek", deepSeekHost, "/chat/completions", "deepseek.svg", "https://platform.deepseek.com/api_keys", [2]string{deepSeekFlash, deepSeekPro}, languageConnection{}},
+	{"openai", "OpenAI", "api.openai.com", "/v1/responses", "openai.svg", "https://platform.openai.com/api-keys", [2]string{"gpt-5.4-mini", "gpt-5.4-2026-03-05"}, languageConnection{}},
+	{"anthropic", "Anthropic", "api.anthropic.com", "/v1/messages", "anthropic.svg", "https://platform.claude.com/settings/keys", [2]string{"claude-haiku-5-5", "claude-sonnet-5-5"}, languageConnection{}},
+	{"gemini", "Google Gemini", "generativelanguage.googleapis.com", "/v1beta/openai/chat/completions", "gemini.svg", "https://aistudio.google.com/apikey", [2]string{"gemini-4-hydrogen", "gemini-3.8-flash"}, languageConnection{}},
+	{"openrouter", "OpenRouter", "openrouter.ai", "/api/v1/chat/completions", "openrouter.svg", "https://openrouter.ai/settings/keys", [2]string{"google/gemini-3.8-flash", "openai/gpt-5.4-mini"}, languageConnection{}},
 }
 
 func languageProviderFor(id string) languageProvider {
@@ -44,7 +46,18 @@ func languageProviderFor(id string) languageProvider {
 
 func (p languageProvider) modal() string { return languageModalPrefix + p.id }
 func (p languageProvider) accepts(model string) bool {
-	return p.id != "" && p == languageProviderFor(p.id) && slices.Contains(p.models[:], model)
+	if !p.registered() || !p.acceptsModel(model) {
+		return false
+	}
+	// An ID owned by another built-in preset is never inferred on restore.
+	if p.connection.Protocol == "" && p.host != "openrouter.ai" {
+		for _, other := range languageProviders {
+			if p.host != other.host && slices.Contains(other.models[:], model) {
+				return false
+			}
+		}
+	}
+	return true
 }
 func (p languageProvider) label(model string) string {
 	switch model {
@@ -61,16 +74,24 @@ func (p languageProvider) label(model string) string {
 // The launch-time snapshot contains no credentials. Removing the selected
 // provider leaves the route off, even when other providers have saved keys.
 type languageSelection struct {
-	Active string            `json:"active"`
-	Models map[string]string `json:"models"`
+	Connections []languageConnection `json:"connections,omitempty"`
+	Active      string               `json:"active"`
+	Models      map[string]string    `json:"models"`
 }
 
 func (cfg languageSelection) valid() bool {
 	if cfg.Active != "" && cfg.Models[cfg.Active] == "" {
 		return false
 	}
+	seen := map[string]bool{}
+	for _, c := range cfg.Connections {
+		if seen[c.ID] || c.provider().id == "" || cfg.Models[c.ID] == "" {
+			return false
+		}
+		seen[c.ID] = true
+	}
 	for id, model := range cfg.Models {
-		if !languageProviderFor(id).accepts(model) {
+		if !cfg.provider(id).accepts(model) {
 			return false
 		}
 	}
@@ -80,7 +101,23 @@ func (cfg languageSelection) edit(p languageProvider, model string, remove, sele
 	if !cfg.valid() || !p.accepts(model) || selectOnly && (remove || cfg.Models[p.id] != model) {
 		return cfg, errPolishCredential
 	}
-	next := languageSelection{Active: cfg.Active, Models: maps.Clone(cfg.Models)}
+	if old := cfg.provider(p.id); old.id != "" && (old.account() != p.account() || (selectOnly || remove) && old != p) {
+		return cfg, errPolishCredential
+	}
+	next := languageSelection{Active: cfg.Active, Models: maps.Clone(cfg.Models), Connections: slices.Clone(cfg.Connections)}
+	if p.connection.ID != "" {
+		index := slices.IndexFunc(next.Connections, func(c languageConnection) bool { return c.ID == p.id })
+		switch {
+		case index < 0 && remove:
+			return cfg, errPolishCredential
+		case index < 0:
+			next.Connections = append(next.Connections, p.connection)
+		case remove:
+			next.Connections = slices.Delete(next.Connections, index, index+1)
+		default:
+			next.Connections[index] = p.connection
+		}
+	}
 	if next.Models == nil {
 		next.Models = make(map[string]string)
 	}
@@ -98,7 +135,7 @@ func (cfg languageSelection) edit(p languageProvider, model string, remove, sele
 	return next, nil
 }
 func readLanguageSelection(path string) (languageSelection, error) {
-	data, err := voicetools.ReadRegularFile(context.Background(), path, 4096)
+	data, err := voicetools.ReadRegularFile(context.Background(), path, languageProfileLimit)
 	if errors.Is(err, voicetools.ErrFileMissing) {
 		return languageSelection{}, nil
 	}
@@ -114,6 +151,9 @@ func readLanguageSelection(path string) (languageSelection, error) {
 	if err == nil && json.Unmarshal(data, &legacy, json.RejectUnknownMembers(true)) == nil {
 		if legacy.Model == "" {
 			return languageSelection{}, nil
+		}
+		if !slices.Contains(languageProviders[0].models[:], legacy.Model) {
+			return languageSelection{}, errPolishCredential
 		}
 		return languageSelection{}.edit(languageProviderFor("deepseek"), legacy.Model, false, false)
 	}

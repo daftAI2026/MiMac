@@ -44,7 +44,10 @@ var (
 // Stream requires strict SSE. AllowLoopbackHTTP only permits literal local
 // workers and must never be used to downgrade a cloud route.
 type Config struct {
-	Endpoint          string
+	Endpoint string
+	// CustomProtocol explicitly selects a cloud or local connection protocol.
+	// Empty preserves exact built-in endpoint recognition and existing generic routes.
+	CustomProtocol    string
 	Model             string
 	APIKey            string
 	Stream            bool
@@ -83,8 +86,22 @@ var _ Polisher = (*Client)(nil)
 var (
 	hostPattern  = regexp.MustCompile(`^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*$`)
 	pathPattern  = regexp.MustCompile(`^(/[a-zA-Z0-9._-]+)*/chat/completions$`)
-	modelPattern = regexp.MustCompile(`^[a-zA-Z0-9._:/-]{1,128}$`)
+	modelPattern = regexp.MustCompile(`^[a-zA-Z0-9._:/-]{1,200}$`)
 )
+
+// ValidModelID accepts the model identifier syntax used by this package.
+func ValidModelID(model string) bool { return modelPattern.MatchString(model) }
+
+func validCustomModel(model, protocol string) bool {
+	if !ValidModelID(model) {
+		return false
+	}
+	if protocol == "ollama" {
+		lower := strings.ToLower(model)
+		return !strings.HasSuffix(lower, ":cloud") && !strings.HasSuffix(lower, "-cloud")
+	}
+	return true
+}
 
 // NewClient validates configuration without making a connection.
 func NewClient(cfg Config) (*Client, error) {
@@ -92,14 +109,40 @@ func NewClient(cfg Config) (*Client, error) {
 	protocol := protocolForEndpoint(cfg.Endpoint)
 	knownEndpoint := knownProviderEndpoint(cfg.Endpoint)
 	if err != nil || u.User != nil || strings.ContainsAny(cfg.Endpoint, "?#%") ||
-		(!knownEndpoint && !pathPattern.MatchString(u.Path)) || path.Clean(u.Path) != u.Path ||
 		!modelPattern.MatchString(cfg.Model) || strings.ContainsAny(cfg.APIKey, "\r\n") {
 		return nil, errConfig
 	}
-	if cfg.Stream && (protocol == protocolResponses || protocol == protocolAnthropic) {
+	custom := cfg.CustomProtocol != ""
+	if custom {
+		if err := ValidateCustomEndpoint(cfg.Endpoint, cfg.CustomProtocol); err != nil || !validCustomModel(cfg.Model, cfg.CustomProtocol) {
+			return nil, errConfig
+		}
+		switch cfg.CustomProtocol {
+		case "chat":
+			protocol = protocolCustomChat
+		case "responses":
+			protocol = protocolCustomResponses
+		case "ollama":
+			protocol = protocolCustomOllama
+		case "lmStudio":
+			protocol = protocolCustomLMStudio
+		case "magpie":
+			protocol = protocolCustomMagpie
+		}
+		if (cfg.CustomProtocol == "ollama" || cfg.CustomProtocol == "magpie") && cfg.APIKey != "" {
+			return nil, errConfig
+		}
+	} else if (!knownEndpoint && !pathPattern.MatchString(u.Path)) || path.Clean(u.Path) != u.Path {
+		return nil, errConfig
+	}
+	if cfg.Stream && (protocol == protocolResponses || protocol == protocolAnthropic || protocol == protocolCustomResponses ||
+		protocol == protocolCustomOllama || protocol == protocolCustomLMStudio || protocol == protocolCustomMagpie) {
 		return nil, errConfig
 	}
 	local := u.Scheme == "http"
+	if custom && local && !cfg.AllowLoopbackHTTP {
+		return nil, errConfig
+	}
 	if cfg.CompactLocalPrompt && !local {
 		return nil, errConfig
 	}
@@ -112,7 +155,7 @@ func NewClient(cfg Config) (*Client, error) {
 			return nil, errConfig
 		}
 	} else {
-		if u.Scheme != "https" || (u.Port() != "" && u.Port() != "443") {
+		if u.Scheme != "https" || (!custom && u.Port() != "" && u.Port() != "443") {
 			return nil, errConfig
 		}
 		if ip, err := netip.ParseAddr(host); err == nil {
@@ -239,6 +282,11 @@ func (c *Client) polish(ctx context.Context, req Request, history []chatMessage,
 	if err != nil {
 		return resp, err
 	}
+	if c.protocol == protocolCustomMagpie {
+		if err := c.checkMagpie(ctx); err != nil {
+			return resp, err
+		}
+	}
 	resp.Status = StatusFailed
 	data, err := c.post(ctx, payload, len(req.ScopedTerms) > 0)
 	if err != nil {
@@ -267,7 +315,9 @@ func (c *Client) post(ctx context.Context, payload []byte, glossaryHint bool) ([
 	}
 	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
-	if c.config.APIKey != "" {
+	if c.protocol == protocolCustomMagpie {
+		req.Header.Set("Authorization", "Bearer "+magpieCatalogClient)
+	} else if c.config.APIKey != "" {
 		if c.protocol == protocolAnthropic {
 			req.Header.Set("x-api-key", c.config.APIKey)
 		} else {

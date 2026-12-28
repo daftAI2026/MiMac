@@ -6,8 +6,14 @@
 package textpolish
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"net/netip"
+	"net/url"
+	"path"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -20,6 +26,11 @@ const (
 	protocolGeminiChat
 	protocolDeepSeekChat
 	protocolOpenRouterChat
+	protocolCustomChat
+	protocolCustomResponses
+	protocolCustomOllama
+	protocolCustomLMStudio
+	protocolCustomMagpie
 )
 
 const (
@@ -51,14 +62,63 @@ func knownProviderEndpoint(endpoint string) bool {
 	return protocolForEndpoint(endpoint) != protocolChat
 }
 
+// ValidateCustomEndpoint checks a complete cloud or literal-loopback endpoint
+// without I/O. The transport rechecks the peer address when connecting.
+func ValidateCustomEndpoint(endpoint, protocol string) error {
+	local := false
+	var suffix string
+	switch protocol {
+	case "chat":
+		suffix = "/chat/completions"
+	case "responses":
+		suffix = "/responses"
+	case "ollama", "lmStudio", "magpie":
+		local = true
+		suffix = "/v1/chat/completions"
+	default:
+		return errConfig
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" || u.User != nil || strings.ContainsAny(endpoint, "?#%") || strings.HasSuffix(u.Host, ":") ||
+		path.Clean(u.Path) != u.Path {
+		return errConfig
+	}
+	if local {
+		if u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Path != suffix || u.Port() == "" {
+			return errConfig
+		}
+	} else if u.Scheme != "https" || !strings.HasSuffix(u.Path, suffix) || !customPathPattern.MatchString(u.Path) {
+		return errConfig
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return errConfig
+		}
+	}
+	if !local {
+		host := u.Hostname()
+		if ip, err := netip.ParseAddr(host); err == nil {
+			if !publicAddress(ip.Unmap()) {
+				return errConfig
+			}
+		} else if !hostPattern.MatchString(host) {
+			return errConfig
+		}
+	}
+	return nil
+}
+
+var customPathPattern = regexp.MustCompile(`^(/[a-zA-Z0-9._-]+)*/(chat/completions|responses)$`)
+
 func providerRequestBody(protocol endpointProtocol, req Request, model string, stream bool, history []chatMessage, limit int, compactLocal bool) ([]byte, error) {
 	switch protocol {
-	case protocolResponses, protocolAnthropic:
+	case protocolResponses, protocolCustomResponses, protocolAnthropic:
 		prompt, messages, err := conversationInputs(req, history, compactLocal)
 		if err != nil {
 			return nil, err
 		}
-		if protocol == protocolResponses {
+		if protocol == protocolResponses || protocol == protocolCustomResponses {
 			body, err := json.Marshal(map[string]any{
 				"model": model, "instructions": prompt, "input": messages[1:],
 				"max_output_tokens": 1536, "stream": false, "store": false,
@@ -76,7 +136,7 @@ func providerRequestBody(protocol endpointProtocol, req Request, model string, s
 			return nil, errInput
 		}
 		return body, nil
-	case protocolGeminiChat, protocolOpenRouterChat:
+	case protocolGeminiChat, protocolOpenRouterChat, protocolCustomChat, protocolCustomOllama, protocolCustomLMStudio, protocolCustomMagpie:
 		return conversationBodyWithThinking(req, model, stream, history, limit, compactLocal, false)
 	default:
 		return conversationBodyWithPrompt(req, model, stream, history, limit, compactLocal)
@@ -87,6 +147,8 @@ func parseProviderCompletion(data []byte, model string, protocol endpointProtoco
 	switch protocol {
 	case protocolResponses:
 		return parseResponses(data, model)
+	case protocolCustomResponses:
+		return parseResponsesStrictModel(data, model)
 	case protocolAnthropic:
 		return parseAnthropic(data, model)
 	default:
@@ -95,10 +157,11 @@ func parseProviderCompletion(data []byte, model string, protocol endpointProtoco
 }
 
 type responseOutput struct {
-	Type    string `json:"type"`
-	ID      string `json:"id"`
-	Status  string `json:"status"`
-	Role    string `json:"role"`
+	Type    string         `json:"type"`
+	ID      string         `json:"id"`
+	Status  string         `json:"status"`
+	Role    string         `json:"role"`
+	Phase   jsontext.Value `json:"phase"`
 	Content []struct {
 		Type        string           `json:"type"`
 		Text        string           `json:"text"`
@@ -135,17 +198,41 @@ type responsesReply struct {
 	User               jsontext.Value `json:"user"`
 	ServiceTier        jsontext.Value `json:"service_tier"`
 	AccessPrograms     jsontext.Value `json:"access_programs"`
+	Background         jsontext.Value `json:"background"`
+	ContextManagement  jsontext.Value `json:"context_management"`
+	Logprobs           jsontext.Value `json:"logprobs"`
+	PromptCacheKey     jsontext.Value `json:"prompt_cache_key"`
+	SafetyIdentifier   jsontext.Value `json:"safety_identifier"`
+	TopLogprobs        jsontext.Value `json:"top_logprobs"`
 }
 
 func parseResponses(data []byte, model string) (string, string, error) {
+	return parseResponsesModel(data, model, true)
+}
+
+func parseResponsesStrictModel(data []byte, model string) (string, string, error) {
+	return parseResponsesModel(data, model, false)
+}
+
+func parseResponsesModel(data []byte, model string, allowDocumentedSnapshot bool) (string, string, error) {
 	var reply responsesReply
-	if json.Unmarshal(data, &reply, json.RejectUnknownMembers(true)) != nil || reply.ID == "" || reply.Object != "response" || !responseModelMatches(model, reply.Model) {
+	if json.Unmarshal(data, &reply, json.RejectUnknownMembers(true)) != nil || reply.ID == "" || reply.Object != "response" {
+		return "", "", errResponse
+	}
+	modelMatches := reply.Model == model
+	if allowDocumentedSnapshot {
+		modelMatches = responseModelMatches(model, reply.Model)
+	}
+	if !modelMatches {
 		return "", "", errResponse
 	}
 	if reply.Status != "completed" {
 		if reply.Status == "incomplete" || reply.Status == "failed" || reply.Status == "cancelled" || reply.Status == "queued" || reply.Status == "in_progress" {
 			return "", reply.Status, errIncomplete
 		}
+		return "", "", errResponse
+	}
+	if !jsonNullOrAbsent(reply.Error) || !jsonNullOrAbsent(reply.IncompleteDetails) {
 		return "", "", errResponse
 	}
 	if len(reply.Output) != 1 {
@@ -166,6 +253,10 @@ func parseResponses(data []byte, model string) (string, string, error) {
 		return "", "", errIncomplete
 	}
 	return text.String(), "stop", nil
+}
+
+func jsonNullOrAbsent(value jsontext.Value) bool {
+	return len(value) == 0 || bytes.Equal(bytes.TrimSpace(value), []byte("null"))
 }
 
 func responseModelMatches(configured, returned string) bool {

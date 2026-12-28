@@ -78,7 +78,7 @@ func TestLanguagePolishPanel(t *testing.T) {
 		if _, err := os.Stat(d.path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("probe persisted the draft")
 		}
-		testutil.NoError(t, modal.Click("返回"))
+		testutil.NoError(t, modal.Click("返回配置"))
 		if d.probe != nil || p.ConfirmAndRun(v.ReqSeq) {
 			t.Fatal("old test still live")
 		}

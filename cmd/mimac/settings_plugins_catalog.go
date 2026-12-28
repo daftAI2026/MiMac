@@ -168,11 +168,7 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 			s.externalToolCatalog(c, a)
 		}
 		if s.languageModels != nil && (s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryLanguage) {
-			cards := make([]func(), 0, len(languageProviders))
-			for _, p := range languageProviders {
-				cards = append(cards, func() { s.languagePluginCard(c, a, p) })
-			}
-			settingsSection(c, a, string(pluginCategoryLanguage), s.pluginFilter == pluginCategoryLanguage, cards...)
+			s.languageCatalogCards(c, a)
 		}
 		s.settingsModalError(c, a, s.toolError)
 	})

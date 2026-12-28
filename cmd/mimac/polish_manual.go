@@ -97,6 +97,8 @@ func (p *ManualPolishController) PrepareConfirm(e historyPanelEntry) ManualPolis
 	}
 	if ok && p.cloud != nil && !textpolish.ValidPostStopText(e.Text) {
 		p.view.State, p.view.Reason = ManualPolishFailed, "正文超过 1,024 个字符或包含不支持的字符，未发送。"
+	} else if ok && p.cloud != nil && p.cloud.provider.local() {
+		p.view.Risk = "将正文和整理指令发送到所选本机接口。服务可能转发到云端，请核对服务设置。"
 	} else if ok && p.cloud != nil {
 		p.view.Risk = "仅向" + p.cloud.provider.name + "发送这条正文和整理指令，可能计费。已发送的内容无法撤回。"
 	}

@@ -242,6 +242,8 @@ func (s *shell) releaseModalContent() {
 	s.settingsModalID = ""
 	if strings.HasPrefix(id, languageModalPrefix) && s.languageModels != nil {
 		s.languageModels.cancelProbe()
+		s.languageModels.resetCatalog()
+		s.languageModels.connection = languageConnection{}
 		s.languageModels.editing = languageProvider{}
 		s.languageModels.draft, s.languageModels.model, s.toolError = "", "", ""
 	}
