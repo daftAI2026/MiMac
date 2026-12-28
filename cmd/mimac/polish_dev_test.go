@@ -338,3 +338,72 @@ func TestDevLanguageModelCategoryIsNotSpeech(t *testing.T) {
 		t.Fatal("unavailable plugin filter leaked")
 	}
 }
+
+type failingPolishRestore struct{ speechTestSecrets }
+
+func (s failingPolishRestore) Set(account, value string) error {
+	if value == "prior" {
+		return errors.New("fixture restore failed")
+	}
+	return s.speechTestSecrets.Set(account, value)
+}
+
+func TestDevPolishFailedRestoreDisablesPriorRoute(t *testing.T) {
+	s := demoHost(t)
+	d := s.devPolish
+	store := failingPolishRestore{speechTestSecrets{devPolishHost: "prior"}}
+	d.openStore = func() (secretstore.Store, error) { return store, nil }
+	d.saved = devFlash
+	s.bindDevPolish()
+	testutil.NoError(t, os.Mkdir(d.path, 0700))
+	s.openSettingsModal(devPolishModal)
+	d.draft = "replacement"
+	done := make(chan func(), 1)
+	s.savePolishPlugin(false, func(f func()) { done <- f })
+	select {
+	case finish := <-done:
+		finish()
+	case <-time.After(2 * time.Second):
+		t.Fatal("save hung")
+	}
+	if store.speechTestSecrets[devPolishHost] != "replacement" || s.toolError == "" {
+		t.Fatal("fixture never reached failed restore")
+	}
+	if s.manualPolish() != nil || d.saved != "" || d.loadErr == nil {
+		t.Fatal("old model attached to an unconfirmed credential after rollback failed")
+	}
+}
+
+func TestDevPolishQuitWaitsForCredentialTransaction(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		s := demoHost(t)
+		d := s.devPolish
+		if fail {
+			testutil.NoError(t, os.Mkdir(d.path, 0700))
+		}
+		s.openSettingsModal(devPolishModal)
+		d.draft = "synthetic"
+		done := make(chan func(), 1)
+		s.savePolishPlugin(false, func(f func()) { done <- f })
+		prevented, resumed := 0, 0
+		prevent := func() { prevented++ }
+		quit := func() {
+			if d.saving || d.resumeQuit != nil {
+				t.Fatal("resumed before completion")
+			}
+			resumed++
+		}
+		if !s.deferPolishQuit(prevent, quit) || !s.deferPolishQuit(prevent, quit) || prevented != 2 || resumed != 0 {
+			t.Fatal("quit bypassed saving gate")
+		}
+		select {
+		case finish := <-done:
+			finish()
+		case <-time.After(2 * time.Second):
+			t.Fatal("save hung")
+		}
+		if (s.toolError != "") != fail || resumed != 1 || s.deferPolishQuit(prevent, quit) {
+			t.Fatal("wrong quit or save outcome")
+		}
+	}
+}

@@ -158,6 +158,7 @@ func migrateCloudSpeechToolPreferences(toolsPath string, preferences toolPrefere
 	return next, nil
 }
 
+var errPluginCredentialRollback = errors.New("plugin credential could not be restored")
 var errCloudSpeechCredentialWrite = errors.New("cloud speech: credential could not be updated")
 
 // Leave the former credential in effect if the atomic settings write fails.
@@ -185,10 +186,16 @@ func savePluginCredential(store secretstore.Store, account, value string, remove
 		return errCloudSpeechCredentialWrite
 	}
 	if err := commit(); err != nil {
+		var rollback error
 		if missing {
-			return errors.Join(err, store.Delete(account))
+			rollback = store.Delete(account)
+		} else {
+			rollback = store.Set(account, prior)
 		}
-		return errors.Join(err, store.Set(account, prior))
+		if rollback != nil {
+			return errors.Join(err, errPluginCredentialRollback, rollback)
+		}
+		return err
 	}
 	return nil
 }

@@ -550,6 +550,9 @@ func main() {
 	defer hostOffline.shutdown()
 	defer stopPressure()
 	mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
+		if s.deferPolishQuit(event.PreventDefault, mygo.App.Quit) {
+			return
+		}
 		s.stopAutomaticDictationFallback()
 		hostOffline.cancelBackground()
 		s.stopRecordedHistory()

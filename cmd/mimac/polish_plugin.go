@@ -45,6 +45,7 @@ type devPolishPanel struct {
 	// Only edited in the shared plugin sheet. Never pre-populate draft from Keychain.
 	model, draft string
 	saving       bool
+	resumeQuit   func()
 }
 
 type polishSelection struct {
@@ -98,6 +99,20 @@ func commitPolishSelection(path string, openStore polishStoreOpener, model, key 
 	return savePluginCredential(store, devPolishHost, key, remove, commit)
 }
 
+// Keep the main loop running until both stores have committed or rolled back.
+// Coalesce repeated quit requests without holding the main thread on Keychain.
+func (s *shell) deferPolishQuit(prevent, quit func()) bool {
+	d := s.devPolish
+	if d == nil || !d.saving {
+		return false
+	}
+	prevent()
+	if d.resumeQuit == nil {
+		d.resumeQuit = quit
+	}
+	return true
+}
+
 func (s *shell) savePolishPlugin(remove bool, dispatch func(func())) {
 	d := s.devPolish
 	if d == nil || s.settingsModalID != devPolishModal || d.saving || s.closing {
@@ -108,7 +123,7 @@ func (s *shell) savePolishPlugin(remove bool, dispatch func(func())) {
 		s.toolError = "请检查 API Key 格式"
 		return
 	}
-	if remove && (d.saved == "" || d.draft != "" || d.model != d.saved) {
+	if remove && (d.draft != "" || (d.loadErr == nil && (d.saved == "" || d.model != d.saved))) {
 		return
 	}
 	d.saving, s.toolError = true, ""
@@ -118,10 +133,19 @@ func (s *shell) savePolishPlugin(remove bool, dispatch func(func())) {
 		err := commitPolishSelection(path, openStore, model, key, remove)
 		dispatch(func() {
 			d.saving = false
+			if resume := d.resumeQuit; resume != nil {
+				d.resumeQuit = nil
+				defer resume()
+			}
 			if s.closing || s.devPolish != d {
 				return
 			}
-			if err != nil {
+			if errors.Is(err, errPluginCredentialRollback) {
+				d.saved, d.loadErr = "", errPolishCredential
+				if s.settingsModalID == devPolishModal {
+					s.toolError = "未能恢复原凭据，已停用整理。请重新配置或移除凭据。"
+				}
+			} else if err != nil {
 				if s.settingsModalID == devPolishModal {
 					s.toolError = "未能更新配置，请检查钥匙串权限和存储空间。"
 				}
@@ -192,9 +216,9 @@ func (s *shell) polishPluginSettings(c *ui.Context, a appearance) settingsModalV
 		f := settingsModalFooter{cancelLabel: "取消", cancel: s.dismissSettingsModal, cancelDisabled: d.saving,
 			primaryLabel: "保存", primaryDisabled: d.saving || (d.draft == "" && (d.saved == "" || d.saved == d.model)),
 			primary: func() { s.savePolishPlugin(false, mygo.RunOnMain) }}
-		if d.saved != "" {
+		if d.saved != "" || d.loadErr != nil {
 			f.auxiliaryLabel = "移除凭据"
-			f.auxiliaryDisabled = d.saving || d.draft != "" || d.saved != d.model
+			f.auxiliaryDisabled = d.saving || d.draft != "" || (d.loadErr == nil && d.saved != d.model)
 			f.auxiliary = func() { s.savePolishPlugin(true, mygo.RunOnMain) }
 		}
 		if d.saving {
