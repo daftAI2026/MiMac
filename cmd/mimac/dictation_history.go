@@ -188,7 +188,7 @@ func (s *shell) beginHistoryPress(token bridge.SessionToken) *historyPress {
 }
 
 func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch dictationCommitWatcher) *historyPress {
-	if s.devPolish != nil {
+	if s.languageModels != nil {
 		s.manualPolish().Cancel()
 	}
 	s.revokeVoiceDesktop()
@@ -786,7 +786,7 @@ func (s *shell) setHistoryRetention(voice, enabled bool) {
 		s.historyAudioEpoch++
 	} else {
 		s.historyTextEpoch++
-		if s.devPolish != nil {
+		if s.languageModels != nil {
 			s.manualPolish().Cancel()
 		}
 		s.cancelManualHistory()

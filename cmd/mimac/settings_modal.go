@@ -212,16 +212,8 @@ func (s *shell) beginSettingsModal(id string, onboarding bool, profile string) {
 		s.keyboardModal = keyboardSettingsModalSnapshot{sequence: s.keyboardModal.sequence + 1}
 		s.keyboardModal.loading = s.settingsModalParent(id) != nil
 	}
+	s.beginLanguageSheet(id)
 	switch id {
-	case devPolishModal:
-		if d := s.devPolish; d != nil {
-			s.manualPolish().Cancel()
-			d.model, d.draft = d.saved, ""
-			if d.model == "" {
-				d.model = devFlash
-			}
-			s.toolError = ""
-		}
 	case privacyModalID:
 		resources, _ := mygo.App.Path(mygo.PathResources)
 		s.privacy = readPrivacy(resources)
@@ -248,8 +240,10 @@ func (s *shell) releaseModalContent() {
 	}
 	onboarding := s.settingsModalFromOnboarding
 	s.settingsModalID = ""
-	if id == devPolishModal && s.devPolish != nil {
-		s.devPolish.draft, s.devPolish.model, s.toolError = "", "", ""
+	if strings.HasPrefix(id, languageModalPrefix) && s.languageModels != nil {
+		s.languageModels.cancelProbe()
+		s.languageModels.editing = languageProvider{}
+		s.languageModels.draft, s.languageModels.model, s.toolError = "", "", ""
 	}
 	s.licenses = nil
 	s.privacy = nil
@@ -341,7 +335,7 @@ func (s *shell) renderSettingsModal(c *ui.Context, a appearance) {
 
 func (s *shell) settingsModalContent(c *ui.Context, a appearance, id string) settingsModalView {
 	switch {
-	case id == devPolishModal && s.devPolish != nil:
+	case s.languageModels != nil && s.languageModels.editing.id != "" && id == s.languageModels.editing.modal():
 		return s.polishPluginSettings(c, a)
 	case id == privacyModalID:
 		return settingsModalView{title: privacyTitle, fallback: "hand.raised", body: func() { s.privacyDetails(c, a) }}

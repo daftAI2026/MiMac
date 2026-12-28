@@ -36,8 +36,31 @@ func conversationBody(req Request, model string, stream bool, history []chatMess
 }
 
 func conversationBodyWithPrompt(req Request, model string, stream bool, history []chatMessage, requestLimit int, compactLocal bool) ([]byte, error) {
-	if len(history)%2 != 0 {
+	return conversationBodyWithThinking(req, model, stream, history, requestLimit, compactLocal, true)
+}
+
+func conversationBodyWithThinking(req Request, model string, stream bool, history []chatMessage, requestLimit int, compactLocal, includeThinking bool) ([]byte, error) {
+	_, messages, err := conversationInputs(req, history, compactLocal)
+	if err != nil {
+		return nil, err
+	}
+	bodyObject := map[string]any{
+		"model": model, "n": 1, "stream": stream, "max_tokens": 1536,
+		"messages": messages,
+	}
+	if includeThinking {
+		bodyObject["thinking"] = map[string]string{"type": "disabled"}
+	}
+	body, err := json.Marshal(bodyObject)
+	if err != nil || len(body) > requestLimit {
 		return nil, errInput
+	}
+	return body, nil
+}
+
+func conversationInputs(req Request, history []chatMessage, compactLocal bool) (string, []chatMessage, error) {
+	if len(history)%2 != 0 {
+		return "", nil, errInput
 	}
 	for i, message := range history {
 		want := "user"
@@ -45,12 +68,12 @@ func conversationBodyWithPrompt(req Request, model string, stream bool, history 
 			want = "assistant"
 		}
 		if message.Role != want || message.Content == "" {
-			return nil, errInput
+			return "", nil, errInput
 		}
 	}
 	user, err := userMessageContent(req)
 	if err != nil {
-		return nil, errInput
+		return "", nil, errInput
 	}
 	prompt := systemPrompt
 	if compactLocal && len(req.ScopedTerms) == 0 {
@@ -60,15 +83,7 @@ func conversationBodyWithPrompt(req Request, model string, stream bool, history 
 	messages = append(messages, chatMessage{Role: "system", Content: prompt})
 	messages = append(messages, history...)
 	messages = append(messages, chatMessage{Role: "user", Content: string(user)})
-	body, err := json.Marshal(map[string]any{
-		"model": model, "n": 1, "stream": stream, "max_tokens": 1536,
-		"thinking": map[string]string{"type": "disabled"},
-		"messages": messages,
-	})
-	if err != nil || len(body) > requestLimit {
-		return nil, errInput
-	}
-	return body, nil
+	return prompt, messages, nil
 }
 
 func userMessageContent(req Request) (string, error) {

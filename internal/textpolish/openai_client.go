@@ -60,6 +60,7 @@ type Config struct {
 // Client is safe for use by concurrent callers. It stores no request history.
 type Client struct {
 	config    Config
+	protocol  endpointProtocol
 	local     bool
 	transport *http.Transport
 	cloud     *privacy.GuardedTransport
@@ -88,9 +89,14 @@ var (
 // NewClient validates configuration without making a connection.
 func NewClient(cfg Config) (*Client, error) {
 	u, err := url.Parse(cfg.Endpoint)
+	protocol := protocolForEndpoint(cfg.Endpoint)
+	knownEndpoint := knownProviderEndpoint(cfg.Endpoint)
 	if err != nil || u.User != nil || strings.ContainsAny(cfg.Endpoint, "?#%") ||
-		!pathPattern.MatchString(u.Path) || path.Clean(u.Path) != u.Path ||
+		(!knownEndpoint && !pathPattern.MatchString(u.Path)) || path.Clean(u.Path) != u.Path ||
 		!modelPattern.MatchString(cfg.Model) || strings.ContainsAny(cfg.APIKey, "\r\n") {
+		return nil, errConfig
+	}
+	if cfg.Stream && (protocol == protocolResponses || protocol == protocolAnthropic) {
 		return nil, errConfig
 	}
 	local := u.Scheme == "http"
@@ -129,7 +135,7 @@ func NewClient(cfg Config) (*Client, error) {
 	}}
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
-	c := &Client{config: cfg, local: local, transport: &http.Transport{
+	c := &Client{config: cfg, protocol: protocol, local: local, transport: &http.Transport{
 		DialContext: dialer.DialContext, Protocols: protocols,
 		DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: maxResponseBytes,
 	}}
@@ -229,7 +235,7 @@ func (c *Client) polish(ctx context.Context, req Request, history []chatMessage,
 	if !validText(req.RawText) {
 		return resp, errInput
 	}
-	payload, err := conversationBodyWithPrompt(req, c.config.Model, c.config.Stream, history, requestLimit, c.config.CompactLocalPrompt)
+	payload, err := providerRequestBody(c.protocol, req, c.config.Model, c.config.Stream, history, requestLimit, c.config.CompactLocalPrompt)
 	if err != nil {
 		return resp, err
 	}
@@ -238,7 +244,7 @@ func (c *Client) polish(ctx context.Context, req Request, history []chatMessage,
 	if err != nil {
 		return resp, err
 	}
-	candidate, finish, err := parseCompletion(data, c.config.Model, c.config.Stream)
+	candidate, finish, err := parseProviderCompletion(data, c.config.Model, c.protocol, c.config.Stream)
 	resp.FinishReason = finish
 	if err != nil {
 		return resp, err
@@ -262,7 +268,14 @@ func (c *Client) post(ctx context.Context, payload []byte, glossaryHint bool) ([
 	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
 	if c.config.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.config.APIKey)
+		if c.protocol == protocolAnthropic {
+			req.Header.Set("x-api-key", c.config.APIKey)
+		} else {
+			req.Header.Set("Authorization", "Bearer "+c.config.APIKey)
+		}
+	}
+	if c.protocol == protocolAnthropic {
+		req.Header.Set("anthropic-version", "2023-06-01")
 	}
 	expected := "application/json"
 	if c.config.Stream {

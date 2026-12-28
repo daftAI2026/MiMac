@@ -49,7 +49,7 @@ type ManualPolishPreview struct {
 // Only the caller (normally the main thread) invokes it, never the worker.
 type ManualPolishController struct {
 	polisher    textpolish.Polisher
-	cloud       *devPolishRoute
+	cloud       *languageRoute
 	grant       context.Context
 	host, model string
 	eligible    func(string, dictationhistory.Revision) bool
@@ -98,7 +98,7 @@ func (p *ManualPolishController) PrepareConfirm(e historyPanelEntry) ManualPolis
 	if ok && p.cloud != nil && !textpolish.ValidPostStopText(e.Text) {
 		p.view.State, p.view.Reason = ManualPolishFailed, "正文超过 1,024 个字符或包含不支持的字符，未发送。"
 	} else if ok && p.cloud != nil {
-		p.view.Risk = "仅向 DeepSeek 发送这条正文和整理指令，可能计费。已发送的内容无法撤回。"
+		p.view.Risk = "仅向" + p.cloud.provider.name + "发送这条正文和整理指令，可能计费。已发送的内容无法撤回。"
 	}
 	return p.view
 }
@@ -175,7 +175,7 @@ func (p *ManualPolishController) run(ctx context.Context, v ManualPolishPreview)
 	var diff []string
 	switch {
 	case p.cloud != nil && err != nil && resp.Status != textpolish.StatusRejected:
-		reason = devPolishFailure(err)
+		reason = languageFailure(err)
 	case resp.Status == textpolish.StatusRejected:
 		reason = "润色稿未通过校验，已保留原稿。"
 	case err != nil || resp.Status != textpolish.StatusAccepted:
@@ -315,9 +315,6 @@ func (p *ManualPolishController) reconcile(snapshot historyPanelSnapshot) Manual
 	if v.State == ManualPolishIdle {
 		return v
 	}
-	if p.cloud != nil && v.EntryID == demoEntry && p.eligible(v.EntryID, v.storeRevision) {
-		return v
-	}
 	for _, e := range snapshot.Entries {
 		if e.ID == v.EntryID && e.ID != snapshot.ActiveRecordID && e.revision == v.revision &&
 			e.storeRevision.Matches(v.storeRevision) && e.Text == v.RawText && p.permits(e) {
@@ -376,7 +373,7 @@ func (p *ManualPolishController) card(c *ui.Context, a appearance, v ManualPolis
 			note(v.Risk)
 		case ManualPolishRunning:
 			if p.cloud != nil {
-				note("正在等待 DeepSeek 返回…")
+				note("正在等待" + p.cloud.provider.name + "返回…")
 			} else {
 				note("正在本机润色…")
 			}
@@ -419,7 +416,7 @@ func (p *ManualPolishController) card(c *ui.Context, a appearance, v ManualPolis
 // bindHistoryRevision exposes a local action only for the explicitly configured
 // Dev process. Each request still needs a fresh preview and confirmation.
 func (s *shell) bindHistoryRevision() {
-	s.bindDevPolish()
+	s.bindLanguagePolish()
 	cfg := s.localRevision
 	if cfg == nil || cfg.manual == nil || cfg.grant == nil || cfg.grant.Err() != nil || !cfg.options.Authorized {
 		return

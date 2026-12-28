@@ -19,17 +19,20 @@ type completion struct {
 	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Choices []struct {
-		Index    *int           `json:"index"`
-		Message  *message       `json:"message"`
-		Delta    *message       `json:"delta"`
-		Finish   *string        `json:"finish_reason"`
-		Logprobs jsontext.Value `json:"logprobs"`
+		Index        *int           `json:"index"`
+		Message      *message       `json:"message"`
+		Delta        *message       `json:"delta"`
+		Finish       *string        `json:"finish_reason"`
+		NativeFinish jsontext.Value `json:"native_finish_reason"`
+		Error        jsontext.Value `json:"error"`
+		Logprobs     jsontext.Value `json:"logprobs"`
 	} `json:"choices"`
 	Object      string         `json:"object"`
 	Created     int64          `json:"created"`
+	Provider    string         `json:"provider"`
 	Usage       jsontext.Value `json:"usage"`
 	ServiceTier string         `json:"service_tier"`
-	Fingerprint string         `json:"system_fingerprint"`
+	Fingerprint jsontext.Value `json:"system_fingerprint"`
 }
 
 type message struct {
@@ -55,6 +58,9 @@ func (a *accumulator) add(data []byte, model string, stream bool) error {
 	}
 	ch := frame.Choices[0]
 	if ch.Index == nil || *ch.Index != 0 {
+		return errResponse
+	}
+	if len(ch.Error) != 0 {
 		return errResponse
 	}
 	msg := ch.Message

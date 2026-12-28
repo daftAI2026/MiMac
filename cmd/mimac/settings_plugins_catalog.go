@@ -121,7 +121,7 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 			for _, category := range pluginCategories {
 				filter(category)
 			}
-			if s.devPolish != nil {
+			if s.languageModels != nil {
 				filter(pluginCategoryLanguage)
 			}
 			if s.pluginFilter == pluginCategoryOffline {
@@ -167,8 +167,12 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 		if s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryVoiceInputMethod {
 			s.externalToolCatalog(c, a)
 		}
-		if s.devPolish != nil && (s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryLanguage) {
-			settingsSection(c, a, string(pluginCategoryLanguage), s.pluginFilter == pluginCategoryLanguage, func() { s.polishPluginCard(c, a) })
+		if s.languageModels != nil && (s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryLanguage) {
+			cards := make([]func(), 0, len(languageProviders))
+			for _, p := range languageProviders {
+				cards = append(cards, func() { s.languagePluginCard(c, a, p) })
+			}
+			settingsSection(c, a, string(pluginCategoryLanguage), s.pluginFilter == pluginCategoryLanguage, cards...)
 		}
 		s.settingsModalError(c, a, s.toolError)
 	})

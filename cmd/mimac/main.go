@@ -69,9 +69,9 @@ type shell struct {
 
 	settingsState
 	preferencesState
-	vocabulary    *vocabularyHost
-	localRevision *localRevisionConfig
-	devPolish     *devPolishPanel
+	vocabulary     *vocabularyHost
+	localRevision  *localRevisionConfig
+	languageModels *languagePanel
 	voiceToolsState
 	openAISpeechDraft *openAISpeechSettingsDraft
 	onboarding        onboardingState
@@ -153,9 +153,9 @@ func (s *shell) showWorkspace() {
 		s.detectDevice()
 	}
 	s.window.OnShow(s.scheduleRemotePermissionPoll)
-	s.window.OnShow(s.bindDevPolish)
+	s.window.OnShow(s.bindLanguagePolish)
 	s.window.OnHide(func() {
-		s.clearDevPolish()
+		s.clearLanguagePolish()
 		s.closeSheetFor(s.window)
 		s.scheduleRemotePermissionPoll()
 	})
@@ -437,14 +437,14 @@ func main() {
 		isolatedDevelopment: development && !*deviceAccess,
 		localRevision:       localRevision,
 	}
-	if development && localRevision == nil && mygo.App.IsPackaged() {
-		s.devPolish = newDevPolishPanel(mygo.App.Name(), bundleID, polishScope)
-		if d := s.devPolish; d != nil {
+	if localRevision == nil && mygo.App.IsPackaged() {
+		s.languageModels = newLanguagePanel(mygo.App.Name(), bundleID, polishScope)
+		if d := s.languageModels; d != nil {
 			if *hostDataDir != "" {
 				d.openStore = polishStore(bundleID, *hostDataDir)
 			}
 			d.path, _ = hostDataPath("text-polish.json")
-			d.saved, d.loadErr = readPolishSelection(d.path)
+			d.selection, d.loadErr = readLanguageSelection(d.path)
 		}
 	}
 	s.configureAudioBackend(startup, mygo.App.IsPackaged())
@@ -579,7 +579,7 @@ func main() {
 		}
 		s.savePendingPermissionGuide()
 		s.closing = true
-		s.clearDevPolish()
+		s.clearLanguagePolish()
 		s.closeSettingsModal()
 		s.clearDictationDeliveryNotice()
 		s.stopRemotePermissionPoll()

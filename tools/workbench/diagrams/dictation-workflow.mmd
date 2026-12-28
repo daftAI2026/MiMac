@@ -50,11 +50,12 @@ flowchart LR
     fallback -->|接收槽交付归属未知| copy
     fallback -->|接收端停读且备用未成稿| retry
     retry -->|临时录音的结果由用户自行复制| copy
-    polishPlugin["Dev · 插件 → 语言模型<br/>模型设置与独立钥匙串<br/>退出等保存结束 · 恢复失败停用"] -.->|复用模型选择| confirmText
-    history -.->|Dev · 已保存直连定稿| confirmText["预览和确认<br/>正文、模型、目的地及费用"]
-    demoText["Dev 内置例句"] -.->|独立两轮| confirmText
+    polishPlugin["插件 → 语言模型<br/>模型设置与独立钥匙串<br/>退出等保存结束 · 恢复失败停用"] -.->|复用模型选择| confirmText
+    history -.->|单条定稿 · 更多操作| confirmText["预览和确认<br/>正文、模型、目的地及费用"]
+    polishPlugin -.->|测试连接| demoText["弹窗内置例句"] -.->|独立两轮| confirmText
     confirmText -->|确认后取密钥 · 停止后逐轮验权| manualText["历史正文单轮 · 例句两轮<br/>核验原意与代次"]
-    manualText -->|成功| manualCopy["只读对照 · 手动复制"]
+    manualText -->|测试| testResult["仅返回弹窗状态"]
+    manualText -->|单条润色成功| manualCopy["只读对照 · 手动复制"]
     manualText -->|取消、失效或失败| noRewrite["丢弃候选 · 不重发"]
     history -->|有 WAV，片段保留标识| choices["从配置快照列出录后选项<br/>不加载识别器，不切换输入法"]
     choices -->|用户选中本次服务| snapshot["串行仓库打开录音并核对所选记录版本"]

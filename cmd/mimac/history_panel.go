@@ -146,7 +146,7 @@ func (s *shell) showHistoryPanel() {
 }
 
 func (s *shell) closeHistoryPage() {
-	s.clearDevPolish()
+	s.clearLanguagePolish()
 	s.manualPolish().Cancel()
 	s.stopRecordedHistory()
 	s.stopHistoryPlayback()
@@ -176,7 +176,7 @@ func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollSt
 	}
 	header := 0
 	hasNotice := len(snapshot.Entries) == 0 || snapshot.Status != "" || snapshot.RetryRetained
-	if hasNotice || s.devPolish != nil {
+	if hasNotice {
 		header = 1
 	}
 	today := c.Now().Local()
@@ -189,15 +189,7 @@ func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollSt
 		return snapshot.Entries[i-header].ID
 	}).Rows(func(row ui.ListRow) {
 		if row.Index < header {
-			if s.devPolish != nil {
-				s.devPolishHeader(row.Context, a, preview)
-				if hasNotice {
-					ui.Box(row.Context).Height(spaceMD)
-				}
-			}
-			if hasNotice {
-				historyListHeader(row.Context, a, snapshot, actions)
-			}
+			historyListHeader(row.Context, a, snapshot, actions)
 			return
 		}
 		i := row.Index - header

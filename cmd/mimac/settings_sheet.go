@@ -44,8 +44,8 @@ func (s *shell) settingsSheetHeight(id string, size, parentHeight int, active, l
 	case id == deviceConnectionModalID && s.settingsModalFromOnboarding:
 		// Just connection status and pairing help. The workspace also has recovery actions.
 		height = 368 + 18*size
-	case id == devPolishModal:
-		height = 342 + 22*size
+	case strings.HasPrefix(id, languageModalPrefix):
+		height = 348 + 22*size
 	case id == keyboardSettingsModalID:
 		height = 536 + 12*size
 	case id == "apple-speech":
@@ -173,7 +173,7 @@ func (s *shell) invalidateSettingsModal() {
 }
 
 func (s *shell) modalSaving() bool {
-	return s.cloudSpeechSaving && strings.HasPrefix(s.settingsModalID, "cloud/") || s.settingsModalID == devPolishModal && s.devPolish != nil && s.devPolish.saving
+	return s.cloudSpeechSaving && strings.HasPrefix(s.settingsModalID, "cloud/") || s.languageModels != nil && s.languageModels.saving
 }
 
 func (s *shell) dismissSettingsModal() {

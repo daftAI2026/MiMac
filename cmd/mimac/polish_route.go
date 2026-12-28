@@ -1,4 +1,4 @@
-// [INPUT] Exact packaged Dev identity, shared plugin selection, explicit preview.
+// [INPUT] Packaged identity, shared plugin selection, explicit preview.
 // [OUTPUT] Post-stop text only, never automatic editor or history writes.
 // [POS] Uses the existing history controller, host egress ceiling and per-turn checks.
 package main
@@ -6,58 +6,63 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo"
+
 	"mimac.local/mimac/internal/dictationhistory"
 	"mimac.local/mimac/internal/privacy"
 	"mimac.local/mimac/internal/textpolish"
 )
 
 const (
-	devPolishHost = "api.deepseek.com"
-	devFlash      = "deepseek-flash"
-	devPro        = "deepseek-v4-pro"
 	// Not a valid persisted record ID. Never infer demo consent from text equality.
-	demoEntry  = ":dev-example:"
+	demoEntry  = ":language-probe:"
 	demoPrefix = "今天下午三点开会。"
 	demoText   = demoPrefix + "请带上会议资料"
 )
 
-func newDevPolishPanel(name, bundleID string, scope *privacy.PostStopScope) *devPolishPanel {
-	if name != developmentAppName || bundleID != localRevisionExperimentBundleID || scope == nil {
+func newLanguagePanel(name, bundleID string, scope *privacy.PostStopScope) *languagePanel {
+	if scope == nil || !((name == developmentAppName && bundleID == localRevisionExperimentBundleID) || (name == "MiMac" && bundleID == "dev.mimac.app")) {
 		return nil
 	}
-	return &devPolishPanel{scope: scope, openStore: polishStore(bundleID, "")}
+	return &languagePanel{scope: scope, openStore: polishStore(bundleID, "")}
 }
 
 // A route is immutable, belongs to one controller and cannot select an ASR key,
 // alternate endpoint, fallback provider, glossary, or pre-stop phase.
-type devPolishRoute struct {
+type languageRoute struct {
 	scope     *privacy.PostStopScope
 	model     string
+	provider  languageProvider
+	probe     bool
+	draftKey  string
 	openStore polishStoreOpener
 }
 
-func (s *shell) bindDevPolish() {
-	d := s.devPolish
-	if d == nil || s.page != pageHistory || s.closing || s.localRevision != nil || d.saving || !validPolishModel(d.saved) || s.manualPolish() != nil {
+func (s *shell) bindLanguagePolish() {
+	d := s.languageModels
+	if d == nil || s.page != pageHistory || s.closing || s.localRevision != nil || d.saving || s.manualPolish() != nil {
 		return
 	}
-	p := &ManualPolishController{host: devPolishHost, model: d.saved, cloud: &devPolishRoute{scope: d.scope, model: d.saved, openStore: d.openStore}}
+	provider := languageProviderFor(d.selection.Active)
+	model := d.selection.Models[provider.id]
+	if !provider.accepts(model) {
+		return
+	}
+	p := &ManualPolishController{host: provider.host, model: model, cloud: &languageRoute{scope: d.scope, provider: provider, model: model, openStore: d.openStore}}
 	p.eligible = func(id string, rev dictationhistory.Revision) bool {
 		if s.closing || s.page != pageHistory || s.manualPolish() != p {
 			return false
-		}
-		if id == demoEntry {
-			return rev.Matches(dictationhistory.Revision{})
 		}
 		return s.eligibleHistoryRevision(id, rev)
 	}
 	s.SetManualPolish(p)
 }
 
-func (s *shell) clearDevPolish() {
-	if d := s.devPolish; d != nil {
+func (s *shell) clearLanguagePolish() {
+	if d := s.languageModels; d != nil {
+		d.cancelProbe()
 		d.draft = ""
 		if p := s.manualPolish(); p != nil && p.cloud != nil {
 			s.SetManualPolish(nil)
@@ -66,7 +71,7 @@ func (s *shell) clearDevPolish() {
 }
 
 func (p *ManualPolishController) prepareDemo() {
-	if p.cloud == nil {
+	if p.cloud == nil || !p.cloud.probe {
 		return
 	}
 	p.PrepareConfirm(historyPanelEntry{ID: demoEntry, Text: demoText, TranscriptSource: "内置例句"})
@@ -77,7 +82,7 @@ func (p *ManualPolishController) prepareDemo() {
 	}
 }
 
-func (r *devPolishRoute) run(ctx context.Context, v ManualPolishPreview) (textpolish.Response, error) {
+func (r *languageRoute) run(ctx context.Context, v ManualPolishPreview) (textpolish.Response, error) {
 	// The main thread cancels this exact context when the row, page, press or
 	// controller changes. No background reads of mutable window state.
 	opts, err := r.options(ctx, v)
@@ -87,20 +92,20 @@ func (r *devPolishRoute) run(ctx context.Context, v ManualPolishPreview) (textpo
 	return textpolish.PolishPostStop(ctx, opts)
 }
 
-func (r *devPolishRoute) options(ctx context.Context, v ManualPolishPreview) (textpolish.PostStopOptions, error) {
+func (r *languageRoute) options(ctx context.Context, v ManualPolishPreview) (textpolish.PostStopOptions, error) {
 	var opts textpolish.PostStopOptions
-	if v.State != ManualPolishAwaitingConfirm || v.ReqSeq == 0 || v.TargetHost != devPolishHost || v.Model != r.model || v.EntryID == "" || r.scope == nil || ctx.Err() != nil {
+	if v.State != ManualPolishAwaitingConfirm || v.ReqSeq == 0 || v.TargetHost != r.provider.host || v.Model != r.model || v.EntryID == "" || r.scope == nil || ctx.Err() != nil {
 		return opts, privacy.ErrEgressDenied
 	}
 	if v.EntryID == demoEntry {
-		if v.RawText != demoText {
+		if !r.probe || v.RawText != demoText {
 			return opts, privacy.ErrEgressDenied
 		}
 		opts.Prefixes = []string{demoPrefix}
-	} else if v.storeRevision.Matches(dictationhistory.Revision{}) {
+	} else if r.probe || r.draftKey != "" || v.storeRevision.Matches(dictationhistory.Revision{}) {
 		return opts, privacy.ErrEgressDenied
 	}
-	if !validPolishModel(r.model) || r.openStore == nil {
+	if !r.provider.accepts(r.model) || r.openStore == nil {
 		return opts, privacy.ErrEgressDenied
 	}
 	policy := func() privacy.EgressPolicy {
@@ -109,18 +114,24 @@ func (r *devPolishRoute) options(ctx context.Context, v ManualPolishPreview) (te
 	if err := privacy.CurrentPolicy(policy).Check(privacy.PurposeCloudTextPolish, privacy.PhasePostStop); err != nil {
 		return opts, err
 	}
-	store, err := r.openStore()
-	if err != nil || store == nil {
-		return opts, errPolishCredential
+	key := r.draftKey
+	if key == "" {
+		store, err := r.openStore()
+		if err != nil || store == nil {
+			return opts, errPolishCredential
+		}
+		key, err = store.Get(r.provider.host)
+		if err != nil {
+			return opts, errPolishCredential
+		}
 	}
-	key, err := store.Get(devPolishHost)
-	if err != nil || !validPolishKey(key) {
+	if !validPolishKey(key) {
 		return opts, errPolishCredential
 	}
 	if ctx.Err() != nil {
 		return opts, ctx.Err()
 	}
-	cfg := textpolish.Config{Endpoint: "https://" + devPolishHost + "/chat/completions", Model: r.model, APIKey: key, Phase: privacy.PhasePostStop, Policy: policy}
+	cfg := textpolish.Config{Endpoint: "https://" + r.provider.host + r.provider.path, Model: r.model, APIKey: key, Phase: privacy.PhasePostStop, Policy: policy}
 	client, err := textpolish.NewClient(cfg)
 	if err != nil {
 		return opts, err
@@ -145,43 +156,48 @@ func (r *devPolishRoute) options(ctx context.Context, v ManualPolishPreview) (te
 	return opts, nil
 }
 
-func devPolishFailure(err error) string {
+func languageFailure(err error) string {
 	switch {
 	case errors.Is(err, errPolishCredential):
 		return "无法从钥匙串读取密钥，请在插件中重新配置。"
 	case errors.Is(err, textpolish.ErrCredential):
 		return "密钥或模型权限无效。请检查插件配置。"
 	case errors.Is(err, textpolish.ErrBalance):
-		return "DeepSeek 账户余额不足。"
+		return "账户余额不足。"
 	case errors.Is(err, textpolish.ErrRateLimit):
-		return "DeepSeek 请求过于频繁，请稍后再试。"
+		return "请求过于频繁，请稍后再试。"
 	case errors.Is(err, privacy.ErrEgressDenied), errors.Is(err, privacy.ErrLocalOnlyBlocked):
 		return "当前网络授权不允许发送。"
 	}
 	return "未收到可用结果。请核对网络、密钥和模型。不会自动重试。"
 }
 
-func (s *shell) devPolishHeader(c *ui.Context, a appearance, v ManualPolishPreview) {
-	p := s.manualPolish()
-	ui.Column(c).FillWidth().Gap(spaceSM).Children(func() {
-		settingsGroup(c, a, func() {
-			ui.Row(c).FillWidth().Padding(spaceMD, 0).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
-				ui.Text(c, "DeepSeek 润色 · 实验").FontSize(a.fonts.body).TextColor(a.theme.Text)
-				ui.Box(c).Grow(1)
-				if p != nil {
-					ui.Text(c, p.model).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
-					if appButton(c, a, "测试例句", v.State == ManualPolishRunning).Clicked() {
-						p.prepareDemo()
-						c.Invalidate()
-					}
-				}
-				if appButton(c, a, "插件配置…", s.devPolish.saving).Clicked() {
-					s.openSettingsModal(devPolishModal)
+// The test is sheet-owned, never registered as a history or dictation consumer.
+func (s *shell) prepareLanguageTest() {
+	d := s.languageModels
+	if d == nil || d.saving || d.probe != nil || s.settingsModalID != d.editing.modal() || !d.editing.accepts(d.model) {
+		return
+	}
+	key := strings.TrimSpace(d.draft)
+	if (d.draft != "" && !validPolishKey(key)) || (key == "" && d.selection.Models[d.editing.id] == "") {
+		return
+	}
+	r := &languageRoute{scope: d.scope, model: d.model, provider: d.editing, openStore: d.openStore, probe: true, draftKey: key}
+	p := &ManualPolishController{host: r.provider.host, model: r.model, cloud: r}
+	p.eligible = func(id string, rev dictationhistory.Revision) bool {
+		return !s.closing && s.languageModels == d && d.probe == p && s.settingsModalID == r.provider.modal() && d.model == r.model && d.editing == r.provider && id == demoEntry && rev.Matches(dictationhistory.Revision{})
+	}
+	if sh := s.sheet; sh != nil && sh.window != nil {
+		p.invalidate = func() {
+			mygo.RunOnMain(func() {
+				if s.sheet == sh && d.probe == p {
+					s.invalidateSettingsModal()
 				}
 			})
-		})
-		if p != nil && v.EntryID == demoEntry {
-			p.card(c, a, v, s.writeDictationClipboard)
 		}
-	})
+	}
+	s.toolError = ""
+	d.probe = p
+	p.prepareDemo()
+	s.invalidateSettingsModal()
 }
