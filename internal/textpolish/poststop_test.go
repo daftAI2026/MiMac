@@ -1,5 +1,5 @@
 // [INPUT]: 合成定稿、按序前缀、内存兼容服务与可撤授权状态。
-// [OUTPUT]: 停止后入口的预检、逐轮请求、撤销、代次、断流和取消断言。
+// [OUTPUT]: 停止后入口的增量与尾句预检、逐轮请求、撤销、代次、断流和取消断言。
 // [POS]: 云端多轮适配回归；不连接真实服务或读取私人数据。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 
@@ -127,6 +127,12 @@ func TestPolishPostStopPreflightsBeforeAuthorizationOrTransport(t *testing.T) {
 	}{
 		{"not_stopped", func(o *PostStopOptions) { o.ReceiverStopped = false }, errPostStopNotStopped},
 		{"out_of_order_prefix", func(o *PostStopOptions) { o.Prefixes = []string{"打", "打文"} }, errPostStopPrefix},
+		{"blank_intermediate_delta", func(o *PostStopOptions) {
+			o.Original, o.Prefixes = "打开 文件", []string{"打开", "打开 "}
+		}, errPostStopPrefix},
+		{"blank_tail", func(o *PostStopOptions) {
+			o.Original, o.Prefixes = "打开文件\n", []string{"打开文件"}
+		}, errPostStopPrefix},
 		{"prefix_not_in_final", func(o *PostStopOptions) { o.Prefixes = []string{"打开", "打开另一"} }, errPostStopPrefix},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

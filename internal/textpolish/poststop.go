@@ -1,4 +1,4 @@
-// [INPUT]: 已停止会话的完整原文、按序确认前缀、独立取消上下文与逐轮授权器。
+// [INPUT]: 已停止会话的完整原文、按序确认前缀与有效增量、独立取消上下文与逐轮授权器。
 // [OUTPUT]: 与完整原文一致的单一验证候选，或无候选的拒绝/失败。
 // [POS]: 云端停止后整理入口；只接触文本和当前授权，不读取音频或界面。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -33,7 +33,8 @@ type PostStopTurn struct {
 type PostStopAuthorizer func(context.Context, PostStopTurn) (TurnAuthorization, error)
 
 // PostStopOptions is a frozen snapshot of one stopped dictation. Prefixes
-// must be strictly increasing byte prefixes of Original. CurrentGeneration
+// must be strictly increasing byte prefixes of Original. Each new suffix,
+// including a nonempty tail, must be valid standalone text. CurrentGeneration
 // lets the host invalidate this work if its owning session changes.
 type PostStopOptions struct {
 	Client            *Client
@@ -69,13 +70,17 @@ func PolishPostStop(ctx context.Context, opts PostStopOptions) (Response, error)
 	}
 
 	prefixes := slices.Clone(opts.Prefixes)
-	previous := ""
+	// An invalid later turn must not expose earlier text or spend a grant.
+	// Every prefix starts at byte zero in the same validated original.
+	covered := 0
 	for _, prefix := range prefixes {
-		if !validText(prefix) || len(prefix) <= len(previous) ||
-			!strings.HasPrefix(prefix, previous) || !strings.HasPrefix(opts.Original, prefix) {
+		if len(prefix) <= covered || !strings.HasPrefix(opts.Original, prefix) || !validText(prefix[covered:]) {
 			return turnsFailure(StatusRejected, errPostStopPrefix)
 		}
-		previous = prefix
+		covered = len(prefix)
+	}
+	if covered > 0 && covered < len(opts.Original) && !validText(opts.Original[covered:]) {
+		return turnsFailure(StatusRejected, errPostStopPrefix)
 	}
 
 	turns, err := NewTurns(opts.Client, opts.Generation)
