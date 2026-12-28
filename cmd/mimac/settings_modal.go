@@ -243,6 +243,7 @@ func (s *shell) releaseModalContent() {
 	if strings.HasPrefix(id, languageModalPrefix) && s.languageModels != nil {
 		s.languageModels.cancelProbe()
 		s.languageModels.resetCatalog()
+		s.languageModels.receipt = languageTestReceipt{}
 		s.languageModels.connection = languageConnection{}
 		s.languageModels.editing = languageProvider{}
 		s.languageModels.draft, s.languageModels.model, s.toolError = "", "", ""

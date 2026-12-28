@@ -33,7 +33,21 @@ func polishStore(bundleID, isolatedDir string) polishStoreOpener {
 	return func() (secretstore.Store, error) { return secretstore.New(service) }
 }
 
+// A passing sample belongs to this exact draft. Only the fact of success
+// survives the save, in memory, until an edit, a failed retest or quit.
+type languageTestReceipt struct {
+	provider  languageProvider
+	model     string
+	keyDigest [32]byte
+}
+
+func testedDraft(p languageProvider, model, key string) languageTestReceipt {
+	return languageTestReceipt{p, model, sha256.Sum256([]byte(key))}
+}
+
 type languagePanel struct {
+	tested    map[string]bool
+	receipt   languageTestReceipt
 	scope     *privacy.PostStopScope
 	openStore polishStoreOpener
 	path      string
@@ -110,9 +124,31 @@ func (s *shell) deferPolishQuit(prevent, quit func()) bool {
 
 func (d *languagePanel) cancelProbe() {
 	if d.probe != nil {
+		r := d.probe.cloud
+		state := d.probe.Snapshot().State
+		if r != nil && r.probe && state != ManualPolishAwaitingConfirm {
+			saved := r.draftKey == "" && r.model == d.selection.Models[r.provider.id] && r.provider == d.selection.provider(r.provider.id)
+			d.receipt = languageTestReceipt{}
+			if state == ManualPolishReady {
+				d.receipt = testedDraft(r.provider, r.model, r.draftKey)
+			}
+			if saved {
+				d.setTested(r.provider.id, state == ManualPolishReady)
+			}
+		}
 		d.probe.Cancel()
 		d.probe = nil
 	}
+}
+func (d *languagePanel) setTested(id string, success bool) {
+	if !success {
+		delete(d.tested, id)
+		return
+	}
+	if d.tested == nil {
+		d.tested = make(map[string]bool)
+	}
+	d.tested[id] = true
 }
 func (s *shell) beginLanguageSheet(id string) {
 	d := s.languageModels
@@ -131,6 +167,7 @@ func (s *shell) beginLanguageSheet(id string) {
 	d.cancelProbe()
 	d.resetCatalog()
 	d.manualID, d.confirmRemove = false, false
+	d.receipt = languageTestReceipt{}
 	d.beginDraft(p)
 	d.editing, d.model, d.draft = p, d.selection.Models[p.id], ""
 	if d.model == "" {
@@ -169,6 +206,7 @@ func (s *shell) updateLanguagePlugin(p languageProvider, model, key string, remo
 		s.toolError = "请重新选择模型"
 		return
 	}
+	passed := !remove && d.receipt == testedDraft(p, model, key)
 	modalID := s.settingsModalID
 	path, openStore := d.path, d.openStore
 	d.saving, s.toolError = true, ""
@@ -187,6 +225,7 @@ func (s *shell) updateLanguagePlugin(p languageProvider, model, key string, remo
 			}
 			switch {
 			case errors.Is(err, errPluginCredentialRollback):
+				d.setTested(p.id, false)
 				if prior := d.selection.provider(p.id); prior.id != "" {
 					d.selection, _ = d.selection.edit(prior, d.selection.Models[p.id], true, false)
 				}
@@ -195,6 +234,9 @@ func (s *shell) updateLanguagePlugin(p languageProvider, model, key string, remo
 			case err != nil:
 				s.toolError = "未能更新配置，请检查钥匙串权限和存储空间。"
 			default:
+				if !selectOnly {
+					d.setTested(p.id, passed)
+				}
 				d.selection, d.loadErr = next, nil
 				if !selectOnly && s.settingsModalID == modalID {
 					s.closeSettingsModal()
@@ -247,7 +289,7 @@ func (s *shell) languagePluginCard(c *ui.Context, a appearance, p languageProvid
 	}
 	selected := saved != "" && d.selection.Active == p.id
 	use := func() { s.updateLanguagePlugin(p, saved, "", false, true, mygo.RunOnMain) }
-	s.compactPluginCard(c, a, p.name, status, p.name+" 语言模型", "配置"+p.name+"语言模型", p.modal(), p.artwork, "text.bubble", true, false, saved != "", selected, saved != "" && !selected && !d.saving, nil, control, gear, use)
+	s.compactPluginCard(c, a, p.name, status, p.name+" 语言模型", "配置"+p.name+"语言模型", p.modal(), p.artwork, "text.bubble", true, false, saved != "" && d.tested[p.id], selected, saved != "" && !selected && !d.saving, nil, control, gear, use)
 }
 
 func (s *shell) polishPluginSettings(c *ui.Context, a appearance) settingsModalView {

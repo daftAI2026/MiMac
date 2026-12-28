@@ -45,9 +45,9 @@ func (s *shell) settingsSheetHeight(id string, size, parentHeight int, active, l
 		// Just connection status and pairing help. The workspace also has recovery actions.
 		height = 368 + 18*size
 	case strings.HasPrefix(id, languageModalPrefix):
-		height = 408 + 22*size
+		height = 356 + 22*size
 		if strings.HasPrefix(id, languageModalPrefix+"add-") || strings.HasPrefix(id, languageModalPrefix+"connection-") {
-			height = 520 + 18*size
+			height = 448 + 20*size
 		}
 	case id == keyboardSettingsModalID:
 		height = 536 + 12*size

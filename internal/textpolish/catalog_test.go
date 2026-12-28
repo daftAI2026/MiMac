@@ -341,11 +341,16 @@ func TestLoadModelsRejectsInvalidConfigurationAndCatalog(t *testing.T) {
 		{Endpoint: deepSeekChatEndpoint, APIKey: "bad key"},
 		{Endpoint: "https://api.deepseek.com/chat/completions?x=1", APIKey: "catalog-test-key"},
 		{Endpoint: openAIResponsesEndpoint, APIKey: "catalog-test-key", Model: "bad model"},
+		{Endpoint: "http://127.0.0.1:11434/v1/chat/completions", CustomProtocol: "ollama"},
 	} {
 		called = false
 		if _, err := loadModelsWithTransport(t.Context(), cfg, base); err == nil || called {
 			t.Errorf("invalid configuration reached transport: cfg=%+v called=%t err=%v", cfg, called, err)
 		}
+	}
+	ollamaCloud := Config{Endpoint: "http://127.0.0.1:11434/v1/chat/completions", CustomProtocol: "ollama", Model: "deepseek:cloud", AllowLoopbackHTTP: true}
+	if _, err := loadModelsWithTransport(t.Context(), ollamaCloud, base); err == nil || called {
+		t.Fatalf("Ollama cloud route reached transport: called=%t err=%v", called, err)
 	}
 	if _, _, err := decodeModelCatalog([]byte(`{"data":[{"id":"x"}],"has_more":true}`), catalogAnthropic, 0); !errors.Is(err, ErrInvalidModelCatalog) {
 		t.Fatalf("missing Anthropic cursor accepted: %v", err)

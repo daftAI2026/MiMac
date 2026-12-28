@@ -323,7 +323,37 @@ func TestLanguageLocalPanelThroughCatalogAndConfirmedInference(t *testing.T) {
 			if v.State != ManualPolishReady || posts.Load() != 1 || kind == "magpie" && identities.Load() != 2 {
 				t.Fatal("test failed", v.Reason, posts.Load(), identities.Load())
 			}
-			s.dismissSettingsModal()
+			provider := d.resolved()
+			d.cancelProbe()
+			if kind == "lmStudio" {
+				d.draft = "replacement"
+			}
+			finishPluginSave(t, s, false)
+			if d.tested[provider.id] != (kind != "lmStudio") {
+				t.Fatal("test result did not follow the exact draft")
+			}
+			s.openSettingsModal(provider.modal())
+			d.model = "changed"
+			finishPluginSave(t, s, false)
+			if d.tested[provider.id] {
+				t.Fatal("model change inherited readiness")
+			}
 		})
+	}
+}
+
+func TestLanguageSavedDoesNotImplyTested(t *testing.T) {
+	s := demoHost(t)
+	s.page = pagePlugins
+	d := s.languageModels
+	s.openSettingsModal(deepSeekModal)
+	d.draft = "fixture-only"
+	finishPluginSave(t, s, false)
+	p := languageProviderFor("deepseek")
+	view := ui.NewTester(func(c *ui.Context) { s.languagePluginCard(c, appAppearance(false, 0), p) }, 360, 90)
+	view.Frame()
+	t.Log(view.Texts())
+	if view.HasText("✓") || view.HasText("已就绪") {
+		t.Fatal("saved but untested key has a ready mark")
 	}
 }
