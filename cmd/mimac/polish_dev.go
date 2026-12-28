@@ -1,4 +1,4 @@
-// [INPUT] Exact packaged Dev identity, session-only credential, explicit preview.
+// [INPUT] Exact packaged Dev identity, shared plugin selection, explicit preview.
 // [OUTPUT] Post-stop text only, never automatic editor or history writes.
 // [POS] Uses the existing history controller, host egress ceiling and per-turn checks.
 package main
@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/dictationhistory"
@@ -24,38 +23,27 @@ const (
 	demoText   = demoPrefix + "请带上会议资料"
 )
 
-type devPolishPanel struct {
-	scope        *privacy.PostStopScope
-	expanded     bool
-	model, draft string
-}
-
 func newDevPolishPanel(name, bundleID string, scope *privacy.PostStopScope) *devPolishPanel {
 	if name != developmentAppName || bundleID != localRevisionExperimentBundleID || scope == nil {
 		return nil
 	}
-	return &devPolishPanel{scope: scope, model: devFlash}
+	return &devPolishPanel{scope: scope, openStore: polishStore(bundleID, "")}
 }
 
 // A route is immutable, belongs to one controller and cannot select an ASR key,
 // alternate endpoint, fallback provider, glossary, or pre-stop phase.
 type devPolishRoute struct {
-	scope      *privacy.PostStopScope
-	key, model string
+	scope     *privacy.PostStopScope
+	model     string
+	openStore polishStoreOpener
 }
 
-func (s *shell) configureDevPolish() bool {
+func (s *shell) bindDevPolish() {
 	d := s.devPolish
-	if d == nil || s.page != pageHistory || s.closing || s.localRevision != nil || d.scope == nil ||
-		(d.model != devFlash && d.model != devPro) {
-		return false
+	if d == nil || s.page != pageHistory || s.closing || s.localRevision != nil || d.saving || !validPolishModel(d.saved) || s.manualPolish() != nil {
+		return
 	}
-	key := strings.TrimSpace(d.draft)
-	if len(key) == 0 || len(key) > 256 || strings.IndexFunc(key, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
-		return false
-	}
-	d.draft = ""
-	p := &ManualPolishController{host: devPolishHost, model: d.model, cloud: &devPolishRoute{scope: d.scope, key: key, model: d.model}}
+	p := &ManualPolishController{host: devPolishHost, model: d.saved, cloud: &devPolishRoute{scope: d.scope, model: d.saved, openStore: d.openStore}}
 	p.eligible = func(id string, rev dictationhistory.Revision) bool {
 		if s.closing || s.page != pageHistory || s.manualPolish() != p {
 			return false
@@ -66,12 +54,11 @@ func (s *shell) configureDevPolish() bool {
 		return s.eligibleHistoryRevision(id, rev)
 	}
 	s.SetManualPolish(p)
-	return true
 }
 
 func (s *shell) clearDevPolish() {
 	if d := s.devPolish; d != nil {
-		d.expanded, d.draft, d.model = false, "", devFlash
+		d.draft = ""
 		if p := s.manualPolish(); p != nil && p.cloud != nil {
 			s.SetManualPolish(nil)
 		}
@@ -113,10 +100,27 @@ func (r *devPolishRoute) options(ctx context.Context, v ManualPolishPreview) (te
 	} else if v.storeRevision.Matches(dictationhistory.Revision{}) {
 		return opts, privacy.ErrEgressDenied
 	}
-	cfg := textpolish.Config{Endpoint: "https://" + devPolishHost + "/chat/completions", Model: r.model, APIKey: r.key,
-		Phase: privacy.PhasePostStop, Policy: func() privacy.EgressPolicy {
-			return privacy.EgressPolicy{PostStopScope: r.scope, AllowCloudTextPolish: ctx.Err() == nil}
-		}}
+	if !validPolishModel(r.model) || r.openStore == nil {
+		return opts, privacy.ErrEgressDenied
+	}
+	policy := func() privacy.EgressPolicy {
+		return privacy.EgressPolicy{PostStopScope: r.scope, AllowCloudTextPolish: ctx.Err() == nil}
+	}
+	if err := privacy.CurrentPolicy(policy).Check(privacy.PurposeCloudTextPolish, privacy.PhasePostStop); err != nil {
+		return opts, err
+	}
+	store, err := r.openStore()
+	if err != nil || store == nil {
+		return opts, errPolishCredential
+	}
+	key, err := store.Get(devPolishHost)
+	if err != nil || !validPolishKey(key) {
+		return opts, errPolishCredential
+	}
+	if ctx.Err() != nil {
+		return opts, ctx.Err()
+	}
+	cfg := textpolish.Config{Endpoint: "https://" + devPolishHost + "/chat/completions", Model: r.model, APIKey: key, Phase: privacy.PhasePostStop, Policy: policy}
 	client, err := textpolish.NewClient(cfg)
 	if err != nil {
 		return opts, err
@@ -143,8 +147,10 @@ func (r *devPolishRoute) options(ctx context.Context, v ManualPolishPreview) (te
 
 func devPolishFailure(err error) string {
 	switch {
+	case errors.Is(err, errPolishCredential):
+		return "无法从钥匙串读取密钥，请在插件中重新配置。"
 	case errors.Is(err, textpolish.ErrCredential):
-		return "密钥或模型权限无效。请清除密钥后重新配置。"
+		return "密钥或模型权限无效。请检查插件配置。"
 	case errors.Is(err, textpolish.ErrBalance):
 		return "DeepSeek 账户余额不足。"
 	case errors.Is(err, textpolish.ErrRateLimit):
@@ -156,13 +162,10 @@ func devPolishFailure(err error) string {
 }
 
 func (s *shell) devPolishHeader(c *ui.Context, a appearance, v ManualPolishPreview) {
-	d, p := s.devPolish, s.manualPolish()
-	settingsGroup(c, a, func() {
-		ui.Column(c).FillWidth().MinWidth(0).Padding(spaceMD, 0).Gap(spaceSM).Children(func() {
-			note := func(text string) {
-				ui.Text(c, text).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
-			}
-			ui.Row(c).FillWidth().Gap(spaceSM).Children(func() {
+	p := s.manualPolish()
+	ui.Column(c).FillWidth().Gap(spaceSM).Children(func() {
+		settingsGroup(c, a, func() {
+			ui.Row(c).FillWidth().Padding(spaceMD, 0).AlignItems(ui.Center).Gap(spaceSM).Children(func() {
 				ui.Text(c, "DeepSeek 润色 · 实验").FontSize(a.fonts.body).TextColor(a.theme.Text)
 				ui.Box(c).Grow(1)
 				if p != nil {
@@ -171,54 +174,14 @@ func (s *shell) devPolishHeader(c *ui.Context, a appearance, v ManualPolishPrevi
 						p.prepareDemo()
 						c.Invalidate()
 					}
-					if appButton(c, a, "清除密钥", false).Clicked() {
-						s.clearDevPolish()
-						c.Invalidate()
-					}
-				} else if d.expanded {
-					if appButton(c, a, "取消", false).Clicked() {
-						s.clearDevPolish()
-						c.Invalidate()
-					}
-				} else if appButton(c, a, "配置", false).Clicked() {
-					d.expanded = true
-					c.Invalidate()
 				}
-			})
-			if p != nil {
-				note("在直连定稿的更多操作中选择“润色…”。仅在确认后发送正文，结果需手动复制。离开本页会清除密钥。")
-				return
-			}
-			if !d.expanded {
-				return
-			}
-			note("仅整理标点和间距，每条最多 1,024 个字符。密钥仅在本页使用，配置时不会发送数据。")
-			transcriptInputRow(c, a, "API Key", "输入 DeepSeek API Key", &d.draft, 257, true, false)
-			ui.Row(c).FillWidth().Gap(spaceSM).Children(func() {
-				for _, model := range []string{devFlash, devPro} {
-					title := "Flash"
-					if model == devPro {
-						title = "Pro"
-					}
-					if model == d.model {
-						title += " ✓"
-					}
-					if appButton(c.Key(model), a, title, false).Clicked() {
-						d.model = model
-						c.Invalidate()
-					}
-				}
-				ui.Box(c).Grow(1)
-				if appButton(c, a, "本页使用", strings.TrimSpace(d.draft) == "").Clicked() {
-					if !s.configureDevPolish() {
-						c.Toast("请检查密钥格式")
-					}
-					c.Invalidate()
+				if appButton(c, a, "插件配置…", s.devPolish.saving).Clicked() {
+					s.openSettingsModal(devPolishModal)
 				}
 			})
 		})
+		if p != nil && v.EntryID == demoEntry {
+			p.card(c, a, v, s.writeDictationClipboard)
+		}
 	})
-	if p != nil && v.EntryID == demoEntry && s.manualPolish() == p {
-		p.card(c, a, v, s.writeDictationClipboard)
-	}
 }

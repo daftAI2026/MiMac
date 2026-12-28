@@ -6,12 +6,15 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/dictationhistory"
+	"mimac.local/mimac/internal/platform/secretstore"
 	"mimac.local/mimac/internal/privacy"
 	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/textpolish"
@@ -21,8 +24,22 @@ func demoHost(t *testing.T) *shell {
 	t.Helper()
 	s := &shell{page: pageHistory, devPolish: newDevPolishPanel(developmentAppName, localRevisionExperimentBundleID, installHostEgressPolicy())}
 	s.preferencesState.value.KeepDictationText = true
+	// A pure layout test has no AppKit event loop.
+	s.navigationSymbols = map[symbolKey]*ui.Bitmap{{name: "text.bubble", size: settingsIconSize}: nil}
+	store := speechTestSecrets{}
+	s.devPolish.openStore = func() (secretstore.Store, error) { return store, nil }
+	s.devPolish.path = filepath.Join(t.TempDir(), "text-polish.json")
+	s.devPolish.model = devFlash
 	t.Cleanup(func() { s.clearDevPolish(); privacy.SetDefaultPolicy(nil) })
 	return s
+}
+
+func TestDevPolishIsolation(t *testing.T) {
+	defaultID := polishServiceID(localRevisionExperimentBundleID, "")
+	a, b := polishServiceID(localRevisionExperimentBundleID, "/tmp/one"), polishServiceID(localRevisionExperimentBundleID, "/tmp/two")
+	if defaultID != "dev.mimac.app.dev.text-polish" || a == defaultID || b == defaultID || a == b || a != polishServiceID(localRevisionExperimentBundleID, "/tmp/one") {
+		t.Fatal("incorrect credential scope")
+	}
 }
 
 func TestDevPolishPanel(t *testing.T) {
@@ -36,14 +53,19 @@ func TestDevPolishPanel(t *testing.T) {
 	var scroll ui.ScrollState
 	view := ui.NewTester(func(c *ui.Context) { s.historySettings(c, appAppearance(false, 0), &scroll) }, 660, 630)
 	click := func(label string) { t.Helper(); testutil.NoError(t, view.Click(label)); view.Frame() }
-	click("配置")
-	click("Pro")
+	click("插件配置…")
+	if s.settingsModalID != devPolishModal {
+		t.Fatal("shared settings shortcut")
+	}
+	modal := ui.NewTester(func(c *ui.Context) { s.renderSettingsModal(c, appAppearance(false, 0)) }, 600, 440)
+	testutil.NoError(t, modal.Click("Pro"))
 	s.devPolish.draft = "synthetic-token"
-	view.Frame()
-	if strings.Contains(strings.Join(view.Texts(), " "), "synthetic-token") {
+	modal.Frame()
+	if strings.Contains(strings.Join(modal.Texts(), " "), "synthetic-token") {
 		t.Fatal("plaintext credential")
 	}
-	click("本页使用")
+	finishPluginSave(t, s, false)
+	view.Frame()
 	p := s.manualPolish()
 	if p == nil || p.model != devPro || s.devPolish.draft != "" || p.Snapshot().State != ManualPolishIdle {
 		t.Fatal("configuration")
@@ -53,18 +75,130 @@ func TestDevPolishPanel(t *testing.T) {
 	if v.State != ManualPolishAwaitingConfirm || v.RawText != demoText || v.TargetHost != devPolishHost || !view.HasText(v.Risk) || !view.HasText("确认发送") {
 		t.Fatal("missing preview", view.Texts())
 	}
-	click("清除密钥")
+	click("插件配置…")
+	finishPluginSave(t, s, true)
+	view.Frame()
 	if s.manualPolish() != nil || p.ConfirmAndRun(v.ReqSeq) || view.HasText("确认发送") {
 		t.Fatal("stale confirmation")
 	}
-	click("配置")
+	click("插件配置…")
 	s.devPolish.draft = "fake\nsecret"
-	if s.configureDevPolish() {
+	s.savePolishPlugin(false, nil)
+	if s.toolError == "" || s.devPolish.saving {
 		t.Fatal("injected credential")
 	}
-	s.closeHistoryPage()
-	if s.devPolish.draft != "" || s.devPolish.expanded {
+	s.dismissSettingsModal()
+	if s.devPolish.draft != "" {
 		t.Fatal("draft survived close")
+	}
+}
+
+func finishPluginSave(t *testing.T, s *shell, remove bool) {
+	t.Helper()
+	done := make(chan func(), 1)
+	s.savePolishPlugin(remove, func(f func()) { done <- f })
+	if !s.modalSaving() {
+		t.Fatal("expected pending keychain operation")
+	}
+	select {
+	case finish := <-done:
+		finish()
+	case <-time.After(2 * time.Second):
+		t.Fatal("save hung")
+	}
+	if s.settingsModalID != "" || s.toolError != "" {
+		t.Fatal("save failed", s.toolError)
+	}
+}
+
+// Seed a synthetic store without touching a user's Keychain.
+func (s *shell) configureDevPolish() bool {
+	d := s.devPolish
+	if commitPolishSelection(d.path, d.openStore, d.model, d.draft, false) != nil {
+		return false
+	}
+	d.draft = ""
+	var err error
+	d.saved, err = readPolishSelection(d.path)
+	if err != nil {
+		return false
+	}
+	s.bindDevPolish()
+	return s.manualPolish() != nil
+}
+
+func TestPolishPluginSharedStorage(t *testing.T) {
+	s := demoHost(t)
+	d := s.devPolish
+	s.page = pagePlugins
+	view := ui.NewTester(func(c *ui.Context) { s.polishPluginCard(c, appAppearance(false, 0)) }, 390, 120)
+	testutil.NoError(t, view.Click("配置DeepSeek"))
+	if s.settingsModalID != devPolishModal {
+		t.Fatal("wrong plugin")
+	}
+	d.draft = "only-in-credential-store"
+	finishPluginSave(t, s, false)
+	data, err := os.ReadFile(d.path)
+	testutil.NoError(t, err)
+	if strings.Contains(string(data), "only-in") || s.manualPolish() != nil || s.currentVoiceTool != "" {
+		t.Fatal("secret or recognition side effect")
+	}
+	saved, err := readPolishSelection(d.path)
+	testutil.NoError(t, err)
+	if saved != devFlash {
+		t.Fatal("model not persisted")
+	}
+	s.openSettingsModal(devPolishModal)
+	if d.draft != "" {
+		t.Fatal("prefilled secret")
+	}
+	d.model = devPro
+	finishPluginSave(t, s, false)
+	s.page = pageHistory
+	s.bindDevPolish()
+	p := s.manualPolish()
+	if p == nil || p.model != devPro {
+		t.Fatal("model not shared")
+	}
+	p.prepareDemo()
+	v := p.Snapshot()
+	opts, err := p.cloud.options(context.Background(), v)
+	testutil.NoError(t, err)
+	if opts.Client.Forwarded() != 0 {
+		t.Fatal("preview sent")
+	}
+	s.openSettingsModal(devPolishModal)
+	finishPluginSave(t, s, true)
+	store, _ := d.openStore()
+	if _, err = store.Get(devPolishHost); !errors.Is(err, secretstore.ErrNotFound) || p.ConfirmAndRun(v.ReqSeq) {
+		t.Fatal("unlinked credential still in use")
+	}
+	if model, err := readPolishSelection(d.path); err != nil || model != "" {
+		t.Fatal("still enabled")
+	}
+}
+
+func TestDevPolishCredentialRollback(t *testing.T) {
+	s := demoHost(t)
+	d := s.devPolish
+	store, _ := d.openStore()
+	testutil.NoError(t, store.Set(devPolishHost, "prior"))
+	testutil.NoError(t, os.Mkdir(d.path, 0700))
+	for _, remove := range []bool{false, true} {
+		if commitPolishSelection(d.path, d.openStore, devFlash, "replacement", remove) == nil {
+			t.Fatal("accepted failed write")
+		}
+		key, err := store.Get(devPolishHost)
+		if err != nil || key != "prior" {
+			t.Fatal("rollback failed")
+		}
+	}
+	testutil.NoError(t, store.Delete(devPolishHost))
+	if commitPolishSelection(d.path, d.openStore, devPro, "key", false) == nil {
+		t.Fatal("write failure hidden")
+	}
+	if _, err := store.Get(devPolishHost); !errors.Is(err, secretstore.ErrNotFound) {
+		t.Fatal("orphaned secret")
 	}
 }
 
@@ -167,5 +301,40 @@ func TestDevPolishRevokedRouteDoesNotDial(t *testing.T) {
 	}
 	if !strings.Contains(devPolishFailure(textpolish.ErrCredential), "密钥") || strings.Contains(devPolishFailure(errors.New("synthetic")), "synthetic") {
 		t.Fatal("unsafe error")
+	}
+}
+
+func TestDevLanguageModelCategoryIsNotSpeech(t *testing.T) {
+	s := demoHost(t)
+	s.page = pagePlugins
+	s.pluginFilter = pluginCategoryCloud
+	s.cloudProviderStatusesLoaded = true
+	a := appAppearance(false, 0)
+	s.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
+	s.navigationSymbols[symbolKey{name: "text.bubble", size: settingsIconSize}] = nil
+	view := ui.NewTester(func(c *ui.Context) { s.pluginSettings(c, a) }, 660, 610)
+	view.Frame()
+	if view.HasText("DeepSeek") || !view.HasText("火山引擎") {
+		t.Fatal("cloud speech must not include text models")
+	}
+	testutil.NoError(t, view.Click("语言模型"))
+	view.Frame()
+	if !view.HasText("DeepSeek") || view.HasText("火山引擎") || view.HasText("Apple 语音识别") {
+		t.Fatal("language models must not list speech engines")
+	}
+	testutil.NoError(t, view.Click("配置DeepSeek"))
+	if s.settingsModalID != devPolishModal || s.currentVoiceTool != "" {
+		t.Fatal("wrong plugin or voice side effect")
+	}
+	s.dismissSettingsModal()
+	testutil.NoError(t, view.Click("全部"))
+	view.Frame()
+	if !view.HasText("DeepSeek") {
+		t.Fatal("missing from all plugins")
+	}
+	s.devPolish = nil
+	view.Frame()
+	if view.HasText("语言模型") || view.HasText("DeepSeek") {
+		t.Fatal("unavailable plugin filter leaked")
 	}
 }

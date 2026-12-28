@@ -153,6 +153,7 @@ func (s *shell) showWorkspace() {
 		s.detectDevice()
 	}
 	s.window.OnShow(s.scheduleRemotePermissionPoll)
+	s.window.OnShow(s.bindDevPolish)
 	s.window.OnHide(func() {
 		s.clearDevPolish()
 		s.closeSheetFor(s.window)
@@ -438,6 +439,13 @@ func main() {
 	}
 	if development && localRevision == nil && mygo.App.IsPackaged() {
 		s.devPolish = newDevPolishPanel(mygo.App.Name(), bundleID, polishScope)
+		if d := s.devPolish; d != nil {
+			if *hostDataDir != "" {
+				d.openStore = polishStore(bundleID, *hostDataDir)
+			}
+			d.path, _ = hostDataPath("text-polish.json")
+			d.saved, d.loadErr = readPolishSelection(d.path)
+		}
 	}
 	s.configureAudioBackend(startup, mygo.App.IsPackaged())
 	s.onboarding.showOnboardingOnLaunch = *showOnboarding

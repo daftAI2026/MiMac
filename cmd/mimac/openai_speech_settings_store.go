@@ -165,15 +165,26 @@ func saveCloudSpeechConfiguration(path string, settings cloudSpeechSettings, sto
 	if store == nil {
 		return settings.save(path)
 	}
+	return savePluginCredential(store, account, value, false, func() error { return settings.save(path) })
+}
+
+// Both cloud settings panels commit through the same rollback boundary.
+// Each plugin supplies its own Keychain namespace and non-secret settings.
+func savePluginCredential(store secretstore.Store, account, value string, remove bool, commit func() error) error {
 	prior, err := store.Get(account)
 	missing := errors.Is(err, secretstore.ErrNotFound)
 	if err != nil && !missing {
 		return errCloudSpeechCredentialWrite
 	}
-	if err := store.Set(account, value); err != nil {
+	if remove {
+		err = store.Delete(account)
+	} else {
+		err = store.Set(account, value)
+	}
+	if err != nil {
 		return errCloudSpeechCredentialWrite
 	}
-	if err := settings.save(path); err != nil {
+	if err := commit(); err != nil {
 		if missing {
 			return errors.Join(err, store.Delete(account))
 		}

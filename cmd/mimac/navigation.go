@@ -88,6 +88,7 @@ func (s *shell) navigationChanged() {
 	}
 	s.refreshBatteryForVisiblePage()
 	if s.page == pageHistory {
+		s.bindDevPolish()
 		s.refreshHistoryPanel()
 	} else {
 		s.closeHistoryPage()

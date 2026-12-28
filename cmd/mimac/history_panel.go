@@ -191,6 +191,9 @@ func (s *shell) historySettings(c *ui.Context, a appearance, scroll *ui.ScrollSt
 		if row.Index < header {
 			if s.devPolish != nil {
 				s.devPolishHeader(row.Context, a, preview)
+				if hasNotice {
+					ui.Box(row.Context).Height(spaceMD)
+				}
 			}
 			if hasNotice {
 				historyListHeader(row.Context, a, snapshot, actions)

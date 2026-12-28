@@ -155,6 +155,7 @@
       "cmd/mimac/early_segmentation_test.go",
       "cmd/mimac/polish_manual.go",
       "cmd/mimac/polish_dev.go",
+      "cmd/mimac/polish_plugin.go",
       "cmd/mimac/polish_dev_test.go",
       "internal/privacy/provider.go",
       "internal/textpolish/openai_client.go",

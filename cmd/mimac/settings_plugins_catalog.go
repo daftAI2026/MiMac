@@ -26,6 +26,7 @@ const (
 	pluginCategoryCloud            pluginCategory = "云端供应商"
 	pluginCategoryOffline          pluginCategory = "本机识别"
 	pluginCategoryVoiceInputMethod pluginCategory = "语音输入法"
+	pluginCategoryLanguage         pluginCategory = "语言模型"
 )
 
 var pluginCategories = []pluginCategory{
@@ -111,11 +112,17 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 	}
 	ui.Column(c).FillWidth().MinWidth(0).Gap(settingsSectionGap).Children(func() {
 		ui.Row(c).FillWidth().MinWidth(0).MinHeight(navigationHeight).AlignItems(ui.Center).Gap(spaceXS).Children(func() {
-			for _, category := range pluginCategories {
+			filter := func(category pluginCategory) {
 				pluginCategoryButton(c, a, category, s.pluginFilter, func() {
 					s.pluginFilter = category
 					c.Invalidate()
 				})
+			}
+			for _, category := range pluginCategories {
+				filter(category)
+			}
+			if s.devPolish != nil {
+				filter(pluginCategoryLanguage)
 			}
 			if s.pluginFilter == pluginCategoryOffline {
 				ui.Box(c).Grow(1).MinWidth(0)
@@ -159,6 +166,9 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 		}
 		if s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryVoiceInputMethod {
 			s.externalToolCatalog(c, a)
+		}
+		if s.devPolish != nil && (s.pluginFilter == pluginCategoryAll || s.pluginFilter == pluginCategoryLanguage) {
+			settingsSection(c, a, string(pluginCategoryLanguage), s.pluginFilter == pluginCategoryLanguage, func() { s.polishPluginCard(c, a) })
 		}
 		s.settingsModalError(c, a, s.toolError)
 	})

@@ -419,6 +419,7 @@ func (p *ManualPolishController) card(c *ui.Context, a appearance, v ManualPolis
 // bindHistoryRevision exposes a local action only for the explicitly configured
 // Dev process. Each request still needs a fresh preview and confirmation.
 func (s *shell) bindHistoryRevision() {
+	s.bindDevPolish()
 	cfg := s.localRevision
 	if cfg == nil || cfg.manual == nil || cfg.grant == nil || cfg.grant.Err() != nil || !cfg.options.Authorized {
 		return
