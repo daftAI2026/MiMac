@@ -390,6 +390,8 @@ func catalogStatusError(status int) error {
 		return nil
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return ErrCredential
+	case http.StatusPaymentRequired:
+		return ErrBalance
 	case http.StatusTooManyRequests:
 		return ErrRateLimit
 	default:

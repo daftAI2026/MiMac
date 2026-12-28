@@ -167,15 +167,7 @@ func NewClient(cfg Config) (*Client, error) {
 		}
 	}
 
-	// Check the resolved address at connect time. No second DNS lookup and
-	// no environment proxy can switch the destination after this check.
-	dialer := &net.Dialer{ControlContext: func(ctx context.Context, network, address string, _ syscall.RawConn) error {
-		dst, err := netip.ParseAddrPort(address)
-		if err != nil || (local && dst.Addr().String() != host) || (!local && !publicAddress(dst.Addr().Unmap())) {
-			return errConfig
-		}
-		return ctx.Err()
-	}}
+	dialer := restrictedDialer(cfg, local, host)
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	c := &Client{config: cfg, protocol: protocol, local: local, transport: &http.Transport{
@@ -195,6 +187,38 @@ func NewClient(cfg Config) (*Client, error) {
 		}
 	}
 	return c, nil
+}
+
+var benchmarkVirtualEgress = netip.MustParsePrefix("198.18.0.0/15")
+
+// restrictedDialer pins every resolved peer at connect time. Only exact,
+// built-in HTTPS provider endpoints may use the benchmark range as a virtual
+// egress peer; publicAddress itself remains unchanged for all other routes.
+func restrictedDialer(cfg Config, local bool, host string) *net.Dialer {
+	u, parseErr := url.Parse(cfg.Endpoint)
+	allowBenchmarkEgress := !local && cfg.CustomProtocol == "" && knownProviderEndpoint(cfg.Endpoint) &&
+		parseErr == nil && u.Scheme == "https" && (u.Port() == "" || u.Port() == "443")
+
+	control := func(ctx context.Context, network, address string, _ syscall.RawConn) error {
+		dst, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return errConfig
+		}
+
+		allowed := local && dst.Addr().String() == host
+		if !local {
+			peer := dst.Addr().Unmap()
+			allowed = publicAddress(peer)
+			if !allowed && allowBenchmarkEgress && dst.Port() == 443 {
+				allowed = benchmarkVirtualEgress.Contains(peer)
+			}
+		}
+		if !allowed {
+			return errConfig
+		}
+		return ctx.Err()
+	}
+	return &net.Dialer{ControlContext: control}
 }
 
 // Blocked and Forwarded count cloud attempts only. Local workers are pinned
