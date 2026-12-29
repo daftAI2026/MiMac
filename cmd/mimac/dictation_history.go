@@ -42,6 +42,7 @@ type historyPress struct {
 	token                 bridge.SessionToken
 	clipboardGuard        *textoutput.ClipboardGuard
 	finalDiagnostic       textoutput.DeliveryDiagnostic
+	finalTargetTiming     directTargetTiming
 	recognitionTrace      *recognitionFinalReceipt // Published by Transcript before the drained completion. Never persisted in history.
 	host                  *audioSessionHost
 	revoked               atomic.Bool

@@ -560,3 +560,21 @@ func TestDirectWriteTimingTrace(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestDirectTargetTimingTraceIsNumericAndIndependent(t *testing.T) {
+	token := preparedAudioToken(t)
+	receipt := dictationOutputTrace{
+		targetTiming: directTargetTiming{Measured: true, CaptureUS: 1234, CaptureToDeliveryStartUS: 5678},
+	}
+	line := dictationOutputTraceRecord(time.Unix(0, 0), 42, token, receipt)
+	if !strings.Contains(line, " target_capture_us=1234 capture_to_delivery_start_us=5678") {
+		t.Fatal(line)
+	}
+	if line := directTargetTimingFields(directTargetTiming{}); line != "" {
+		t.Fatalf("unmeasured timing was emitted: %s", line)
+	}
+	clamped := directTargetTimingFields(directTargetTiming{Measured: true, CaptureUS: -2, CaptureToDeliveryStartUS: 70_000_000})
+	if !strings.Contains(clamped, " target_capture_us=0 capture_to_delivery_start_us=60000000") {
+		t.Fatal(clamped)
+	}
+}

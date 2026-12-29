@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	hexapi "mimac.local/mimac/internal/adapters/hex"
 	"mimac.local/mimac/internal/adapters/textoutput"
@@ -48,6 +49,53 @@ func TestDirectDictationDeliversOnceAtCurrentFocus(t *testing.T) {
 	}
 	if err := missing.Insert("keep"); !errors.Is(err, textoutput.ErrAlreadySubmitted) || captureCalls != 1 {
 		t.Fatalf("blocked final retried: error=%v captures=%d", err, captureCalls)
+	}
+}
+
+func TestDirectTargetTimingSeparatesCaptureAndDeliveryQueue(t *testing.T) {
+	destination := &transcriptTargetTestStub{}
+	direct := &directTranscript{checksProtection: true, capture: func() (transcriptTarget, error) {
+		time.Sleep(3 * time.Millisecond)
+		return destination, nil
+	}}
+	token := xiaomiRouteSessionToken(t, 405)
+	handoff := newTranscriptTargetHandoff("timing", func() (transcriptTarget, error) { return direct, nil })
+	testutil.NoError(t, handoff.BeforeStart(context.Background()))
+	if _, err := handoff.Bind(token); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := handoff.CloseAndRetire(token); err != nil {
+			t.Errorf("close target: %v", err)
+		}
+	}()
+	if !bindFinalTranscriptTarget(direct, "final") {
+		t.Fatal("final target capture failed")
+	}
+	time.Sleep(3 * time.Millisecond)
+	var timing directTargetTiming
+	_, err := handoff.deliverFinal(token, "final", directFinalOptions{timing: &timing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !timing.Measured || timing.CaptureUS < 1_000 || timing.CaptureToDeliveryStartUS < 1_000 {
+		t.Fatalf("capture and queue timing were not separated: %+v", timing)
+	}
+	if !equalStrings(destination.inserted(), []string{"final"}) {
+		t.Fatalf("wrong destination writes: %v", destination.inserted())
+	}
+	failed := &directTranscript{capture: func() (transcriptTarget, error) {
+		time.Sleep(2 * time.Millisecond)
+		return nil, textoutput.ErrNoFocusedElement
+	}}
+	bindFinalTranscriptTarget(failed, "blocked")
+	time.Sleep(2 * time.Millisecond)
+	var failedTiming directTargetTiming
+	if _, err := failed.insertFinal("blocked", directFinalOptions{timing: &failedTiming, startedAt: time.Now()}); !errors.Is(err, textoutput.ErrNoFocusedElement) {
+		t.Fatalf("capture failure changed: %v", err)
+	}
+	if !failedTiming.Measured || failedTiming.CaptureUS < 1_000 || failedTiming.CaptureToDeliveryStartUS < 1_000 {
+		t.Fatalf("failed capture timing was lost: %+v", failedTiming)
 	}
 }
 

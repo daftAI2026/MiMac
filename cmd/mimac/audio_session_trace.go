@@ -148,6 +148,7 @@ type dictationOutputTrace struct {
 	recoveryCopy         string
 	errorCode            string
 	diagnostic           textoutput.DeliveryDiagnostic
+	targetTiming         directTargetTiming
 }
 
 func dictationOutputTraceForOutcome(outcome dictationDelivery) dictationOutputTraceResult {
@@ -315,7 +316,15 @@ func dictationOutputTraceRecord(at time.Time, pid int, token bridge.SessionToken
 	if receipt.status == dictation.SentUnverified && d != (textoutput.DeliveryDiagnostic{}) {
 		d.Sent, d.Readback = true, "unverified"
 	}
-	return line + directFinalTraceFields(d)
+	return line + directFinalTraceFields(d) + directTargetTimingFields(receipt.targetTiming)
+}
+
+func directTargetTimingFields(raw directTargetTiming) string {
+	t := raw.sanitized()
+	if !t.Measured {
+		return ""
+	}
+	return fmt.Sprintf(" target_capture_us=%d capture_to_delivery_start_us=%d", t.CaptureUS, t.CaptureToDeliveryStartUS)
 }
 
 func directFinalTraceFields(raw textoutput.DeliveryDiagnostic) string {
@@ -371,13 +380,13 @@ func directFinalTraceFields(raw textoutput.DeliveryDiagnostic) string {
 
 // Confirmed writes have no error to carry the adapter receipt to settlement.
 // Record the same generation and session while their target is still leased.
-func traceDirectFinalSuccess(token bridge.SessionToken, diagnostic textoutput.DeliveryDiagnostic) {
+func traceDirectFinalSuccess(token bridge.SessionToken, diagnostic textoutput.DeliveryDiagnostic, timing directTargetTiming) {
 	if diagnostic.FinalTransport == "" {
 		return
 	}
 	if path := audioSessionMetricsPath(); path != "" {
 		line := audioTraceLine(time.Now(), os.Getpid(), token.Device().Generation(), 0, token.ID(), "direct_final", "delivery", "inserted")
-		appendPrivateTrace(path, line+directFinalTraceFields(diagnostic))
+		appendPrivateTrace(path, line+directFinalTraceFields(diagnostic)+directTargetTimingFields(timing))
 	}
 }
 

@@ -57,6 +57,7 @@ CHECK_REJECTIONS = {"identity_unknown", "cross_window", "old_control_live", "sec
                     "timeout", "lookup_failed", "none", "unknown"}
 CHECK_FIELDS = {"capture_check_step", "capture_check_ax_calls", "capture_check_slowest_ms",
                 "refetch_start_remaining_ms", "capture_check_reject"}
+TARGET_TIMING_FIELDS = {"target_capture_us", "capture_to_delivery_start_us"}
 WRITE_TIMING_FIELDS = {"write_prepare_us", "write_call_us", "write_finish_us"}
 OPTIONAL_TIMING_FIELDS = {"ax_depth", "clipboard_snapshot_ms"} | WRITE_TIMING_FIELDS
 GAP_CODES = {
@@ -76,7 +77,7 @@ DIAGNOSTIC_FIELDS = REJECTION_CODES.keys() | AX_CODES.keys() | TRANSPORT_FIELDS 
 MIC_CODES = {"mic_policy": {"auto", "fixed"},
              "mic_transport": {"builtin", "usb", "wired", "bluetooth", "unknown"}}
 OPTIONAL_TRACE_FIELDS = (MIC_CODES.keys() | {"input_device", "end_policy"} | OUTPUT_FACTS.keys()
-                         | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS | DIAGNOSTIC_FIELDS)
+                         | PCM_TRACE_FIELDS | STOP_TRACE_FIELDS | OUTPUT_TRACE_FIELDS | DIAGNOSTIC_FIELDS | TARGET_TIMING_FIELDS)
 END_POLICIES = {"release_edge", "release_after_drain", "toggle", "audio_only"}
 OUTPUT_TRACE_RESULTS = {
     "no_final", "not_claimed", "superseded", "available_to_copy", "inserted", "sent_unverified",
@@ -437,6 +438,14 @@ def parse_trace_line(line: str, line_number: int) -> dict:
                   or ("menu_available" in facts) != ("clipboard_disposition" in facts)):
         raise ValueError(f"line {line_number}: invalid clipboard receipt")
     diagnostics = delivery_diagnostics(fields, line_number)
+    target_times = fields.keys() & TARGET_TIMING_FIELDS
+    if target_times:
+        attempted = present_output_fields and fields.get("delivery_attempted") == "1"
+        direct = fields.get("event") == "direct_final" and diagnostics and fields.get("result") == "inserted"
+        if target_times != TARGET_TIMING_FIELDS or not (attempted or direct):
+            raise ValueError(f"line {line_number}: invalid target timing phases")
+        for key in target_times:
+            diagnostics[key] = metric_integer(fields[key], line_number, high=60_000_000)
     # Older relay rows used a hyphen in this one enum. Normalize that known
     # legacy value while continuing to reject arbitrary non-code payloads.
     if (fields.get("event") in {"dictation_relay_delivery", "dictation_direct_delivery"}

@@ -336,6 +336,13 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
                          [4428, 97307, 56701])
         direct = row("2026-11-28T10:00:05Z", session=8, event="direct_final", stage="delivery", result="inserted")
         self.assertEqual(parse_trace_line(direct + detail + timing, 1)["direct_final"]["write_call_us"], 97307)
+        target = " target_capture_us=0 capture_to_delivery_start_us=60000000"
+        self.assertEqual(parse_trace_line(direct + detail + target, 1)["direct_final"]["target_capture_us"], 0)
+        self.assertEqual(parse_trace_line(event + facts + target, 1)["delivery_receipt"]["capture_to_delivery_start_us"], 60000000)
+        for bad in (event + facts + " target_capture_us=15", event + facts + target.replace("60000000", "60000001"),
+                    event + facts.replace("attempted=1", "attempted=0") + target, direct + target):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_trace_line(bad, 1)
         blocked = (row("2026-11-28T10:00:04Z", session=8, event="dictation_output_delivery",
                        stage="delivery", result="failed")
                    + " delivery_status=blocked_before_send delivery_attempted=1 clipboard_handled=1"

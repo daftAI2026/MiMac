@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/bridge"
@@ -25,8 +26,28 @@ type directTranscript struct {
 	destination      transcriptTarget
 	capture          func() (transcriptTarget, error)
 	captureErr       error
+	targetCapture    directTargetTiming
+	captureCompleted time.Time
 	checksProtection bool // Only a successful protected-input check can attest a safe bind.
 	consumed         bool
+}
+
+// directTargetTiming contains only durations around target binding and delivery.
+// It never carries transcript text, AX values, or target identity.
+type directTargetTiming struct {
+	Measured                 bool
+	CaptureUS                int64
+	CaptureToDeliveryStartUS int64
+}
+
+func (t directTargetTiming) sanitized() directTargetTiming {
+	if !t.Measured {
+		return directTargetTiming{}
+	}
+	const maxTimingUS = int64(60_000_000)
+	t.CaptureUS = min(max(t.CaptureUS, 0), maxTimingUS)
+	t.CaptureToDeliveryStartUS = min(max(t.CaptureToDeliveryStartUS, 0), maxTimingUS)
+	return t
 }
 
 // transcriptTargetHandoff owns the one pending target captured for a physical
@@ -114,9 +135,12 @@ type directFinalOptions struct {
 	keep       bool
 	guard      *textoutput.ClipboardGuard
 	diagnostic *textoutput.DeliveryDiagnostic
+	timing     *directTargetTiming
+	startedAt  time.Time
 }
 
 func (h *transcriptTargetHandoff) deliverFinal(token bridge.SessionToken, text string, options directFinalOptions) (bool, error) {
+	startedAt := time.Now()
 	if h == nil {
 		return false, errors.New("transcript target handoff is unavailable")
 	}
@@ -144,9 +168,14 @@ func (h *transcriptTargetHandoff) deliverFinal(token bridge.SessionToken, text s
 	// must not permit a late result to write into the next focused field.
 	lease.delivered = true
 	if d, ok := lease.target.(*directTranscript); ok {
+		options.startedAt = startedAt
 		handled, err := d.insertFinal(text, options)
 		if err == nil && options.diagnostic != nil {
-			traceDirectFinalSuccess(token, *options.diagnostic)
+			var timing directTargetTiming
+			if options.timing != nil {
+				timing = *options.timing
+			}
+			traceDirectFinalSuccess(token, *options.diagnostic, timing)
 		}
 		return handled, err
 	}
@@ -280,7 +309,13 @@ func bindFinalTranscriptTarget(target transcriptTarget, text string) bool {
 		d.captureErr = err
 		return false
 	}
+	captureStarted := time.Now()
 	d.destination, d.captureErr = capture()
+	d.captureCompleted = time.Now()
+	d.targetCapture = directTargetTiming{
+		Measured:  true,
+		CaptureUS: max(0, d.captureCompleted.Sub(captureStarted).Microseconds()),
+	}
 	if d.captureErr != nil {
 		if errors.Is(d.captureErr, textoutput.ErrTargetChanged) || errors.Is(d.captureErr, context.DeadlineExceeded) ||
 			errors.Is(d.captureErr, textoutput.ErrNoFocusedElement) || errors.Is(d.captureErr, textoutput.ErrNoFrontmostApp) ||
@@ -300,7 +335,7 @@ func (d *directTranscript) Insert(text string) error {
 }
 
 func (d *directTranscript) InsertFinal(text string, keep bool) (bool, error) {
-	return d.insertFinal(text, directFinalOptions{keep: keep})
+	return d.insertFinal(text, directFinalOptions{keep: keep, startedAt: time.Now()})
 }
 
 func (d *directTranscript) insertFinal(text string, options directFinalOptions) (bool, error) {
@@ -313,6 +348,16 @@ func (d *directTranscript) insertFinal(text string, options directFinalOptions) 
 		return false, textoutput.ErrAlreadySubmitted
 	}
 	d.consumed = true
+	if options.startedAt.IsZero() {
+		options.startedAt = time.Now()
+	}
+	if options.timing != nil && d.targetCapture.Measured {
+		timing := d.targetCapture
+		if !d.captureCompleted.IsZero() {
+			timing.CaptureToDeliveryStartUS = max(0, options.startedAt.Sub(d.captureCompleted).Microseconds())
+		}
+		*options.timing = timing
+	}
 	if d.captureErr != nil {
 		return false, d.captureErr
 	}

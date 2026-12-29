@@ -257,7 +257,7 @@ func (s *shell) finalTranscriptDelivery(deliver func(bridge.SessionToken, string
 			if press.token != token || !s.desktopAllowed(press) {
 				return false, context.Canceled
 			}
-			options = directFinalOptions{keep: s.shouldKeepFinalOnClipboard(press), guard: press.clipboardGuard, diagnostic: &press.finalDiagnostic}
+			options = directFinalOptions{keep: s.shouldKeepFinalOnClipboard(press), guard: press.clipboardGuard, diagnostic: &press.finalDiagnostic, timing: &press.finalTargetTiming}
 		}
 		handled, err := deliver(token, text, options)
 		if handled && press != nil && s.clipboardPress == press && press.token == token {
@@ -334,7 +334,9 @@ func (s *shell) finishDictationOutputWithTrace(
 	recordTrace := func(result dictationOutputTraceResult, receipt dictation.DeliveryResult, attempted bool) {
 		if trace != nil {
 			diagnostic := textoutput.DeliveryDiagnostics(receipt.Err)
+			var timing directTargetTiming
 			if history != nil && attempted {
+				timing = history.finalTargetTiming
 				if receipt.Err == nil {
 					diagnostic = history.finalDiagnostic
 				}
@@ -345,7 +347,7 @@ func (s *shell) finishDictationOutputWithTrace(
 			trace(token, dictationOutputTrace{
 				result: result, status: receipt.Status, attempted: attempted,
 				clipboardHandled: receipt.ClipboardHandled, errorCode: dictationOutputErrorCode(receipt.Err),
-				diagnostic: diagnostic, recoveryCopy: recoveryCopy, menuAvailable: menu, clipboardDisposition: disposition,
+				diagnostic: diagnostic, targetTiming: timing, recoveryCopy: recoveryCopy, menuAvailable: menu, clipboardDisposition: disposition,
 			})
 		}
 	}
