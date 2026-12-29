@@ -281,6 +281,9 @@ func TestOfflineTracePrioritizesSpecificCauses(t *testing.T) {
 			t.Errorf("result=%s want=%s", got, tc.want)
 		}
 	}
+	if got := workerTraceFields(localasr.WorkerMetadata{Generation: 8, RecoveryFrom: 7, RequestIssued: true, ExitReason: localasr.WorkerExitReasonNone}); got != " worker_generation=8 worker_request_issued=1 worker_exit_reason=none worker_recovery_from=7" {
+		t.Fatal(got)
+	}
 	if got := workerTraceFields(localasr.WorkerMetadata{Generation: 7, RequestIssued: true, ExitReason: "sensitive"}); got != " worker_generation=7 worker_request_issued=1 worker_exit_reason=unknown" {
 		t.Fatal(got)
 	}

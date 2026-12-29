@@ -82,6 +82,7 @@ type AudioStats struct {
 // worker is shared by later presses.
 type WorkerMetadata struct {
 	Generation    uint64
+	RecoveryFrom  uint64 // previous generation of a local, drain-only suffix recovery
 	RequestIssued bool
 	Audio         AudioStats
 	ShortTail     ShortTailStats
@@ -132,6 +133,7 @@ type Runtime struct {
 	failedPreview  *workerLoad // only a failed preview permits rebinding a final
 	load           *workerLoad
 	generation     uint64
+	recoverable    uint64 // unexpected exit still owned by the sole open press
 	presses        int
 	decoding       bool
 	timer          *time.Timer
@@ -175,17 +177,19 @@ type workerLoad struct {
 }
 
 type workerRequest struct {
-	priority  RequestPriority
-	rebound   *workerLoad // guarded by Runtime.mu
-	epoch     uint64
-	grace     time.Duration
-	options   RequestOptions
-	windowID  string         // wire ID only for the current press’s preview producer
-	tail      tailWindow     // one window or draft, protected by Runtime.mu
-	shortTail ShortTailStats // press-local totals, protected by Runtime.mu
-	preview   pauseDraft     // completed prefix of this request only, guarded by Runtime.mu
-	audio     AudioStats     // guarded by Runtime.mu
-	issued    atomic.Bool
+	priority     RequestPriority
+	rebound      *workerLoad // guarded by Runtime.mu
+	epoch        uint64
+	grace        time.Duration
+	options      RequestOptions
+	windowID     string         // wire ID only for the current press’s preview producer
+	tail         tailWindow     // one window or draft, protected by Runtime.mu
+	shortTail    ShortTailStats // press-local totals, protected by Runtime.mu
+	preview      pauseDraft     // completed prefix of this request only, guarded by Runtime.mu
+	audio        AudioStats     // guarded by Runtime.mu
+	issued       atomic.Bool
+	recoveryFrom uint64         // nonzero only for a fresh, drain-only decoder
+	resume       *suffixAttempt // guarded by Runtime.mu, never lent to a later press
 }
 
 func NewRuntime(resources string, keepRunning func(string) func()) *Runtime {
@@ -216,6 +220,7 @@ func (r *Runtime) Reclaim() {
 func (r *Runtime) BindReclaim() func() {
 	r.mu.Lock()
 	r.failedPreview = nil
+	r.recoverable = 0
 	load := r.load
 	if load != nil {
 		load.reclaimPending = true
@@ -344,6 +349,9 @@ func (r *Runtime) pressRelease(ctx context.Context) func() {
 	releasePress := func(cause error) {
 		r.mu.Lock()
 		r.presses--
+		if r.presses == 0 {
+			r.recoverable = 0
+		}
 		if r.presses == 0 && !r.decoding && r.load != nil {
 			select {
 			case <-r.load.done:
@@ -742,6 +750,7 @@ func (r *Runtime) stopIdleTimer() {
 func (r *Runtime) releaseWorker(cause error) {
 	r.stopIdleTimer()
 	r.failedPreview = nil
+	r.recoverable = 0
 	if r.load == nil {
 		return
 	}
@@ -766,6 +775,11 @@ func (r *Runtime) releaseWorker(cause error) {
 	<-load.done
 	if load.worker != nil {
 		load.worker.close()
+		// Both the reader and the process monitor can discover this exit.
+		// Publish eligibility only after the child has been joined.
+		if errors.Is(cause, ErrWorkerExited) && load.exitReason == WorkerExitReasonUnexpected && !load.invalidated && !load.reclaimPending && r.presses == 1 {
+			r.recoverable = load.generation
+		}
 	}
 	r.load = nil
 }
@@ -777,6 +791,9 @@ func (r *Runtime) workerMetadataLocked(load *workerLoad, request *workerRequest)
 	if request != nil && request.rebound != nil {
 		load = request.rebound
 	}
+	if request != nil && request.resume != nil {
+		load, request = request.resume.load, &request.resume.request
+	}
 	r.markWorkerExitLocked(load)
 	metadata := WorkerMetadata{
 		Generation: load.generation,
@@ -786,7 +803,8 @@ func (r *Runtime) workerMetadataLocked(load *workerLoad, request *workerRequest)
 		metadata.ExitReason = WorkerExitReasonNone
 	}
 	if request != nil {
-		metadata.RequestIssued = request.issued.Load()
+		metadata.RecoveryFrom = request.recoveryFrom
+		metadata.RequestIssued = request.recoveryFrom != 0 || request.issued.Load()
 		metadata.Audio = request.audio
 		metadata.ShortTail = request.shortTail
 	}

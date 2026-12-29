@@ -58,7 +58,9 @@ type continuousSink struct {
 	earlyEnabled          bool
 	ctx                   context.Context
 	cancel                context.CancelCauseFunc
-	decode                func(context.Context, []byte) (string, error)
+	decode                pieceDecoder
+	restart               func(context.Context, int64, error) (pieceDecoder, error)
+	interrupted           error // preserve pending without more work until Drain
 	mu                    sync.Mutex
 	pending               []byte
 	running               chan struct{}
@@ -146,6 +148,9 @@ func (s *continuousSink) TryWrite(samples []int16) error {
 }
 
 func (s *continuousSink) shouldConsumeLocked() bool {
+	if s.interrupted != nil {
+		return false
+	}
 	if s.earlyEnabled {
 		return !s.planningEnded() && !s.earlyStopped && s.acceptedSamples >= s.nextPieceCheck && int64(len(s.pending)/2) >= earlyPieceMinPending
 	}
@@ -174,6 +179,26 @@ func (s *continuousSink) consume() {
 		if err := contextError(s.ctx); err != nil {
 			s.failLocked(err)
 			return
+		}
+		if s.interrupted != nil {
+			if !s.sealed {
+				return
+			}
+			if s.coveredSamples+int64(len(s.pending)/2) != s.acceptedSamples || len(s.pending) == 0 {
+				s.failLocked(s.interrupted)
+				return
+			}
+			restart, confirmed, cause := s.restart, s.coveredSamples, s.interrupted
+			s.restart, s.interrupted = nil, nil
+			s.mu.Unlock()
+			decode, err := restart(s.ctx, confirmed, cause)
+			s.mu.Lock()
+			if err != nil {
+				s.failLocked(err)
+				return
+			}
+			s.decode = decode
+			continue
 		}
 		n := len(s.pending)
 		if n == 0 || (!s.sealed && !s.shouldConsumeLocked()) {
@@ -244,6 +269,16 @@ func (s *continuousSink) consume() {
 			err = contextError(s.ctx)
 		}
 		if err != nil {
+			// A local process exit is distinct from a rejection. Keep the
+			// confirmed prefix and the entire unclaimed suffix in their current
+			// buffers. Only a sealed input may spend the single recovery attempt.
+			if s.restart != nil && s.coveredSamples > 0 && !s.closed && s.err == nil && s.ctx.Err() == nil && unexpectedExit(err) {
+				s.stopPauseLocked()
+				s.earlyStopped = true
+				s.frames = nil
+				s.interrupted = err
+				continue
+			}
 			// A recoverable piece rejection leaves the samples unclaimed.
 			// Only Drain may try the remaining audio. Never resubmit to a failed
 			// worker, after cancellation, or once a deadline expired.

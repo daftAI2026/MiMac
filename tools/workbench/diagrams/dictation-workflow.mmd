@@ -27,6 +27,9 @@ flowchart LR
     spans -.->|提前模式 · 确认段后从覆盖终点重新计数| tailEncode["同进程空闲 · 从切点算起余音满 2 秒可试算<br/>停顿 300 ms，或停顿至少 120 ms 后恢复一帧，取至停顿末<br/>持续有声时，认领后新增 2 秒音频也可试算<br/>完整声学窗仍需新停顿 300 ms<br/>各一次，不发文字、不推进覆盖量"]
     tailEncode -.->|完整余音核验草稿或声学窗 · 失配重算| spans
     spans -->|松键关闭规划 · 等待已认领段| remaining["只识别未覆盖的完整余音<br/>已确认前缀与余音合并一次"]
+    spans -.->|本机 Qwen 已有确认段后进程意外退出| rescue["保留确认前缀与未确认音频，沿用原上限<br/>松手后核对按压、代次与模型，等旧进程回收"]
+    rescue -->|在原时限内重启一次，不沿用旧草稿| remaining
+    rescue -.->|取消、资源回收、模型变化或再失败| abort
     remaining -->|原文仍为准| settle
     windows -.->|复用只减少编码工作| spans
     draft -.->|支持草稿校验时采用 · 否则照常解码| spans
@@ -39,7 +42,7 @@ flowchart LR
     rules -->|复制本轮定稿 · 原样或整理结果| middle
     spans -->|录音中已确认前缀 · 启用字幕时| middle
     spans -->|松键与 EOF 后合并完整定稿| middle
-    spans -->|撤销或分段失败| abort["取消工作并释放租约<br/>不交付片段"]
+    spans -->|撤销或不可恢复的分段失败| abort["取消工作并释放租约<br/>不交付片段"]
     local -->|回环 HTTP 按供应商上限定稿| middle
     capture -->|松键与源 EOF| middle
     recognition -->|文本事件| middle

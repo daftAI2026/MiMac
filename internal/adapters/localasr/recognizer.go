@@ -109,9 +109,14 @@ func (r *Runtime) managedRecognizer(ctx context.Context, load *workerLoad, relea
 	} else {
 		managed := newContinuousSink(ctx, decode)
 		managed.request = request
-		if load != nil && load.model.Family == FamilyQwen && request != nil && request.options.Prompt == "" {
-			managed.prefetch = func(ctx context.Context, start int64, pcm []byte) {
-				r.prefetchTail(ctx, load, request, start, pcm)
+		if load != nil && load.model.Family == FamilyQwen && request != nil {
+			managed.restart = func(ctx context.Context, confirmed int64, failure error) (pieceDecoder, error) {
+				return r.resumeSuffix(ctx, load, request, confirmed, failure)
+			}
+			if request.options.Prompt == "" {
+				managed.prefetch = func(ctx context.Context, start int64, pcm []byte) {
+					r.prefetchTail(ctx, load, request, start, pcm)
+				}
 			}
 		}
 		sink = managed

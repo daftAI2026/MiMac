@@ -447,7 +447,11 @@ func workerTraceFields(m localasr.WorkerMetadata) string {
 	default:
 		reason = "unknown"
 	}
-	return fmt.Sprintf(" worker_generation=%d worker_request_issued=%d worker_exit_reason=%s", m.Generation, boolNumber(m.RequestIssued), reason)
+	fields := fmt.Sprintf(" worker_generation=%d worker_request_issued=%d worker_exit_reason=%s", m.Generation, boolNumber(m.RequestIssued), reason)
+	if m.RecoveryFrom != 0 {
+		fields += fmt.Sprintf(" worker_recovery_from=%d", m.RecoveryFrom)
+	}
+	return fields
 }
 
 func traceAudioCompletionAt(at time.Time, generation, session uint64, event string, err error, receipt audiosession.PCMReceipt, recognition *recognitionFinalReceipt) {
