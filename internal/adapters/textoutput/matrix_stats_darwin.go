@@ -15,3 +15,5 @@ func matrixBoardRead() {}
 func matrixPasteFault(*nativeAPI) {}
 
 func matrixFinalCheck(check func() bool) func() bool { return check }
+
+func matrixClickAPI(base *nativeAPI) *nativeAPI { return base }

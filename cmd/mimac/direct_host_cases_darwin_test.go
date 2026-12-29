@@ -22,6 +22,8 @@ func browserDirectMatrixCases() []matrixCase {
 	cases := []matrixCase{
 		// The first utterance starts from the saved cold-start dot preference.
 		{"offline_dot", "opaque", "opaque", "", false, nil},
+		{"last_click", "input", "field2", "move_caret", false, nil},
+		{"click_selection", "input", "field2", "same_range", false, textoutput.ErrSelectionChanged},
 		{"dom_rewrap", "opaque", "opaque", "rewrap", false, nil},
 		{"capture_leaf", "opaque", "opaque", "", false, nil},
 		{"capture_parent", "opaque", "opaque", "", false, nil},
@@ -75,6 +77,8 @@ func browserDirectScrollMatrixCases() []matrixCase {
 func cocoaDirectMatrixCases() []matrixCase {
 	return append([]matrixCase{
 		{"offline_dot", "textview", "textview", "", false, nil},
+		{"last_click", "field", "field2", "move_caret", false, nil},
+		{"click_selection", "field", "field2", "same_range", false, textoutput.ErrSelectionChanged},
 		{"copy_before_post", "window", "window", "", false, textoutput.ErrClipboardChanged},
 		{"textview", "textview", "textview", "", false, nil},
 		{"capture_leaf", "field", "field", "", false, nil},
@@ -132,7 +136,7 @@ type matrixCase struct {
 	reject           error
 }
 
-func checkMatrixFields(t *testing.T, before, after fixtureResult, written, text string) {
+func checkMatrixFields(t *testing.T, before, after fixtureResult, written, text string, atStart bool) {
 	t.Helper()
 	fields := []string{"opaque", "input", "field2", "scrollInput", "textarea", "readonly", "editable", "composite", "containerChild", "deep"}
 	if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") == "cocoa" {
@@ -155,13 +159,15 @@ func checkMatrixFields(t *testing.T, before, after fixtureResult, written, text 
 			t.Fatalf("no baseline for field %s", field)
 		}
 		if field == written {
-			switch field {
-			case "deep", "rich":
+			switch {
+			case atStart:
+				value = text + value
+			case field == "deep" || field == "rich":
 				if strings.Count(value, "🙂oldworld") != 1 {
 					t.Fatal("invalid rich selection baseline")
 				}
 				value = strings.Replace(value, "🙂oldworld", text, 1)
-			case "window":
+			case field == "window":
 				value += text
 			default:
 				value = "L|" + text + "|R"

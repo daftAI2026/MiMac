@@ -368,3 +368,29 @@ func TestDirectWritePhasesKeepBothKeysAndOneSetter(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectCompletedClickIsDistinctFromPointerActivity(t *testing.T) {
+	start := pointerCounts{8, 8, 1}
+	base := [2]uint32{20, 12}
+	for _, tc := range []struct {
+		name  string
+		now   pointerCounts
+		input [2]uint32
+		want  bool
+	}{
+		{"wheel_or_motion", start, base, false},
+		{"left_down_only", pointerCounts{9, 8, 1}, [2]uint32{20, 13}, false},
+		{"click", pointerCounts{9, 9, 1}, [2]uint32{20, 13}, true},
+		{"last_of_two", pointerCounts{10, 10, 1}, [2]uint32{20, 14}, true},
+		{"drag", pointerCounts{9, 9, 2}, [2]uint32{20, 13}, false},
+		{"right_click", start, [2]uint32{20, 13}, false},
+		{"mixed_buttons", pointerCounts{9, 9, 1}, [2]uint32{20, 14}, false},
+		{"typing", pointerCounts{9, 9, 1}, [2]uint32{22, 13}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.now.completedSince(start, tc.input, base) != tc.want {
+				t.Fatalf("expected completed=%v", tc.want)
+			}
+		})
+	}
+}

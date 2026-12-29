@@ -399,3 +399,27 @@ func matrixPasteFault(api *nativeAPI) {
 		}
 	}
 }
+
+// Only the HID counts are injected. Focus, selection, target and writes go
+// through the real editor and the complete direct host path.
+var matrixClick atomic.Bool
+
+func ArmMatrixCompletedClick() func() {
+	matrixClick.Store(true)
+	return func() { matrixClick.Store(false) }
+}
+
+func matrixClickAPI(base *nativeAPI) *nativeAPI {
+	if !matrixClick.Load() {
+		return base
+	}
+	api := *base
+	api.eventCounter = func(src int32, kind uint32) uint32 {
+		n := base.eventCounter(src, kind)
+		if src == 1 && (kind == 1 || kind == 2) {
+			n++
+		}
+		return n
+	}
+	return &api
+}

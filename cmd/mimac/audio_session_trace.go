@@ -346,6 +346,12 @@ func directFinalTraceFields(raw textoutput.DeliveryDiagnostic) string {
 	}
 	fields += fmt.Sprintf(" ax_operation=%s ax_code=%d focus_refetches=%d final_transport=%s", code(d.Operation), d.AXCode, d.FocusRefetches, code(d.FinalTransport)) +
 		fmt.Sprintf(" step=%s first_ax_code=%d last_ax_code=%d remaining_ms=%d refetch_attempted=%d refetch_adopted=%d refetch_skip=%s sent=%d readback=%s", code(d.Step), d.FirstAXCode, d.LastAXCode, d.RemainingMS, d.FocusRefetches, boolNumber(d.RefetchAdopted), code(d.RefetchSkip), boolNumber(d.Sent), code(d.Readback))
+	if d.FollowedClick {
+		fields += " followed_click=1"
+	}
+	if d.HasRejection && !d.Sent && (d.ObservedClick || d.ObservedScroll) {
+		fields += fmt.Sprintf(" left_down_seen=%d wheel_seen=%d", boolNumber(d.ObservedClick), boolNumber(d.ObservedScroll))
+	}
 	if d.FirstAXStep != "" {
 		fields += " first_ax_step=" + d.FirstAXStep
 	}

@@ -62,6 +62,8 @@ func (e *directFinalReceipt) Unwrap() error { return e.cause }
 
 // DeliveryDiagnostic contains only fixed codes, counters and timings.
 type DeliveryDiagnostic struct {
+	FollowedClick                        bool
+	ObservedClick, ObservedScroll        bool
 	Timing                               WriteTiming
 	Step, RefetchSkip, Readback          string
 	FirstAXCode, LastAXCode              int32
@@ -371,6 +373,7 @@ func DictationDeliveryStatus(err error) DeliveryStatus {
 }
 
 func (d *DeliveryDiagnostic) recordPasteDiagnostics(state snapshot) {
+	d.FollowedClick = state.directClicked
 	if state.directFinalRoute != "pid_paste" && !state.directPasteOnly && state.directRetryReadResult == "" {
 		return
 	}

@@ -154,6 +154,10 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 	}
 	if request.directFinal {
 		api = budgetDirectFinalAX(api, request.axTimeout)
+		if origin := request.clickOrigin; origin != nil {
+			api.directDeadline = origin.directFinalDeadline
+			api.directGuard = origin.directGuard
+		}
 		state.directFinalDeadline = api.directDeadline
 		defer func() { state.directFinalAXDepth = api.directAXDepth }()
 	}
@@ -231,6 +235,10 @@ func (systemNative) capture(ctx context.Context, request captureRequest) (_ snap
 		directFinalDeadline:    api.directDeadline, directInput: api.directInput,
 	}
 	if request.directFinal {
+		state.directPointer = primaryPointerCounts(api)
+		if api.eventCounter != nil {
+			state.directWheel = api.eventCounter(1, 22)
+		}
 		matrixCaptureFault(api)
 		state.processStart, state.window = anchor.processStart, anchor.window
 		anchor.window = 0 // The snapshot now owns the retained window.
@@ -1394,6 +1402,13 @@ func annotateDirectFinalError(err error, state snapshot, stage, operation, trans
 	d.ClipboardSnapshotMS = state.clipboardSnapshotMS
 	d.Timing = state.directTiming
 	d.recordPasteDiagnostics(state)
+	// Scroll counters only annotate the failure. They cannot block a write.
+	if d.HasRejection && !d.Sent && state.directFinalLive != nil {
+		if api, e := loadNativeAPI(); e == nil && api.eventCounter != nil {
+			d.ObservedScroll = api.eventCounter(1, 22) != state.directWheel
+			d.ObservedClick = api.eventCounter(1, 1) != state.directPointer.down
+		}
+	}
 	d.CaptureCheckStep = state.captureCheck.CaptureCheckStep
 	d.CaptureCheckReject = state.captureCheck.CaptureCheckReject
 	d.CaptureCheckAXCalls = state.captureCheck.CaptureCheckAXCalls
@@ -1609,7 +1624,7 @@ func loadNativeAPI() (*nativeAPI, error) {
 	if nativeRuntime.err != nil {
 		return nil, nativeRuntime.err
 	}
-	return nativeRuntime.api, nil
+	return matrixClickAPI(nativeRuntime.api), nil
 }
 
 func (api *nativeAPI) makeString(value string) (uintptr, error) {

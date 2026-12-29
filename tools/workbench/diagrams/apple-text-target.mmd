@@ -25,6 +25,9 @@ flowchart TD
     fresh -->|活编辑器冲突或校验失败| pending
     fresh -->|按新能力选路，锁定并复核选区和标记| tokenLease
     tokenLease -->|排空中的本按仍有桌面资格| deliver["route.DeliverTranscript；同 token 至多尝试一次"]
+    deliver -.->|首次写入准备前，普通听写出现完整左键单击| clicked["同一预算重新确认当前可写光标一次<br/>无键盘、拖动、其他按钮或新选区"]
+    clicked -->|复核保护与新光标| responder
+    clicked -->|焦点不明或资格撤销| pending
     deliver -.-> proof["完整写前检查开始时若键鼠计数变化<br/>仅已锁定具体字段和范围时可重新取样一次"]
     proof -->|不同窗口、控件或范围，保护不明或再次输入| pending
     proof -.->|必须完整复核，不可重绑| responder

@@ -123,6 +123,9 @@ type snapshot struct {
 	captureCheck             DeliveryDiagnostic
 	directGuard              *ClipboardGuard
 	directInput              [2]uint32
+	directPointer            pointerCounts
+	directWheel              uint32 // observation only
+	directClicked            bool
 	directInputRecheck       bool      // one new input baseline requires exact proof up to the sole write
 	directFinalDeadline      time.Time // shared final-focus/capture/post AX budget deadline
 	directFinalLive          *snapshot // points to Target.snapshot for in-transaction direct-final rebinding
@@ -139,9 +142,14 @@ type snapshot struct {
 	requireEmptyField        bool
 }
 
+type pointerCounts struct {
+	down, up, drag uint32
+}
+
 // captureRequest carries the intent for one target lookup. Only an explicitly
 // bound dictation start may ask a platform adapter to prepare an editor.
 type captureRequest struct {
+	clickOrigin       *snapshot
 	pid               int32
 	prepareEditor     bool
 	axTimeout         time.Duration
@@ -311,6 +319,15 @@ func (t *Target) insertFinalWithClipboardGuard(text string, keep bool, allowed f
 	}
 	if allowed != nil && !allowed() {
 		return false, ErrTargetChanged
+	}
+	// Resolve a completed click once, before choosing the native write
+	// transport. A paste already being prepared must never switch editors.
+	if t.snapshot.directFinal {
+		if n, ok := t.native.(interface{ followFinalClick(*snapshot) error }); ok {
+			if err := n.followFinalClick(&t.snapshot); err != nil {
+				return false, err
+			}
+		}
 	}
 	if t.snapshot.pasteText {
 		paster, ok := t.native.(pasteNative)

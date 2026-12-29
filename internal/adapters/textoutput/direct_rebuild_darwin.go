@@ -111,7 +111,7 @@ func rebuildDirectCapability(api *nativeAPI, old snapshot, fresh uintptr, code i
 	candidate := snapshot{
 		processID: old.processID, processStart: old.processStart, window: old.window, element: fresh,
 		directFinal: true, verifyAX: old.verifyAX, ownedText: old.ownedText, requireEmptyField: old.requireEmptyField,
-		directFinalStep: "capability", directFinalDeadline: old.directFinalDeadline, directInput: old.directInput,
+		directFinalStep: "capability", directFinalDeadline: old.directFinalDeadline, directInput: old.directInput, directPointer: old.directPointer, directWheel: old.directWheel,
 		axTimeout: old.axTimeout, directFinalReads: 1, directFinalAXCode: code, directFinalFirstAXStep: old.directFinalFirstAXStep,
 	}
 	keep := false

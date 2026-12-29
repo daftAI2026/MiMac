@@ -257,7 +257,8 @@ async function poll() {
           events.focusReturned = 1;
         }
         else if (action === "same_range") { element.focus(); select(element, 2, 5); }
-        else if (action === "selection" || action === "move_caret") select(element, 0, 0);
+        else if (action === "move_caret") { element.focus(); select(element, 0, 0); }
+        else if (action === "selection") select(element, 0, 0);
         else if (action === "redirect") redirectOnInput = true;
         else if (action !== "snapshot") throw new Error("unknown command");
         // Settle DOM/AX focus only, never repeat an output request.

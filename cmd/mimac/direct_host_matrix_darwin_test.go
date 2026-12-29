@@ -660,6 +660,12 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					})
 				} else if tc.action != "" {
 					changed := requireFocus(t, tc.action, tc.end)
+					if tc.name == "last_click" || tc.name == "click_selection" {
+						if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") != "cocoa" && !textoutput.MatrixDOMSelection(int32(pid), tc.end, tc.name == "last_click") {
+							t.Fatal("second field caret did not reach editor")
+						}
+						defer textoutput.ArmMatrixCompletedClick()()
+					}
 					if tc.action == "scroll_wheel_live" {
 						if changed.Web["scrollTop"] != "64" || changed.Web["scrollSameLeaf"] != "true" ||
 							changed.Web["scrollOriginalConnected"] != "true" || changed.Web["scrollFocusSame"] != "true" ||
@@ -742,7 +748,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 							changed.Web["scrollFocusSame"] != "false" || changed.Web["replacedInput"] != "true" || ready.Web["scrollInputRange"] != "2-5" ||
 							changed.Web[tc.end+"Range"] != "2-5" || changed.Web["inputs"] != "0") ||
 						tc.action == "rewrap" && (ready.Web["rewrapped"] != "false" || changed.Web["rewrapped"] != "true") ||
-						tc.action == "move_caret" && (ready.Web["inputRange"] != "2-5" || changed.Web["inputRange"] != "0-0") {
+						tc.action == "move_caret" && tc.name != "last_click" && (ready.Web["inputRange"] != "2-5" || changed.Web["inputRange"] != "0-0") {
 						t.Fatal("invalid pre-send DOM transition")
 					}
 					if (tc.action == "replace_input" || tc.action == "scroll_live" || tc.action == "scroll_wheel_live" || tc.action == "scroll_replace_input") &&
@@ -784,7 +790,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				const observe = 250 * time.Millisecond
 				for sample := 1; after.Web[tc.end] == before.Web[tc.end] && after.Web["keyCount"] == "0" && after.Web["inputs"] == "0" &&
 					after.Web["pasteCount"] == "0" && after.Web["enterCount"] == "0"; sample++ {
-					checkMatrixFields(t, before, after, "", text)
+					checkMatrixFields(t, before, after, "", text, false)
 					if after.Other != "untouched" || currentSource(t) != initial {
 						t.Fatal("unrelated change while awaiting renderer")
 					}
@@ -795,7 +801,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					}
 					after = requireFocus(t, "snapshot", tc.end)
 					if time.Since(start)-elapsed > observe {
-						t.Fatal("renderer observation exceeded 250 ms")
+						t.Fatalf("renderer observation exceeded 250 ms: since_idle=%s target_changed=%t %s", time.Since(start)-elapsed, after.Web[tc.end] != before.Web[tc.end], matrixEvents(after))
 					}
 				}
 			}
@@ -814,7 +820,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if blocked || preempt || tc.end == "readonly" {
 				written = ""
 			}
-			checkMatrixFields(t, before, after, written, text)
+			checkMatrixFields(t, before, after, written, text, tc.name == "last_click")
 			keys, pastes := after.Web["keyCount"], after.Web["pasteCount"]
 			if preempt {
 				if attempts != priorAttempts || keys != "0" || pastes != "0" || s.dictationDeliveryNotice != notice || notice.message != "newer prompt" || s.uninsertedDictation != "newer menu" || after.Web["inputs"] != "0" {
@@ -862,7 +868,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				if retainClipboard {
 					want = "retained"
 				}
-				if beforeBorrowCopy || tc.name == "scroll_default" || tc.name == "scroll_wheel_default" ||
+				if beforeBorrowCopy || tc.name == "last_click" || tc.name == "scroll_default" || tc.name == "scroll_wheel_default" ||
 					(blocked || preempt) && tc.action != "borrow" && !retainClipboard {
 					want = "unchanged"
 				}
@@ -914,6 +920,9 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			diagnostic := textoutput.DeliveryDiagnostics(deliveryErr)
 			if deliveryErr == nil {
 				diagnostic = history.finalDiagnostic
+			}
+			if diagnostic.FollowedClick != (tc.name == "last_click") {
+				t.Fatalf("unexpected click receipt: followed=%v", diagnostic.FollowedClick)
 			}
 			if !preempt {
 				t.Logf("receipt_depth=%d transport=%s", diagnostic.AXDepth, diagnostic.FinalTransport)

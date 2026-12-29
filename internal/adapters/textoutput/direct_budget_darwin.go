@@ -402,3 +402,65 @@ func (s *snapshot) recordDirectWrite(api *nativeAPI, transport string) {
 		live.directTiming = s.directTiming
 	}
 }
+
+// HID mouse movement and scrolling never select a destination.
+func primaryPointerCounts(api *nativeAPI) pointerCounts {
+	if api.eventCounter == nil {
+		return pointerCounts{}
+	}
+	const hid, leftDown, leftUp, leftDrag = 1, 1, 2, 6
+	return pointerCounts{api.eventCounter(hid, leftDown), api.eventCounter(hid, leftUp), api.eventCounter(hid, leftDrag)}
+}
+
+func (p pointerCounts) completedSince(prev pointerCounts, inputs, prior [2]uint32) bool {
+	n := p.down - prev.down
+	return n != 0 && n == p.up-prev.up && p.drag == prev.drag && inputs[0] == prior[0] && n == inputs[1]-prior[1]
+}
+
+// A deliberate click between finalization and the host's first write can
+// move the caret. Without that signal the original identity proof stands.
+// No polling, new lease or retry after a write, even if AX changes again.
+func (n systemNative) followFinalClick(old *snapshot) error {
+	if !old.ownedText || !old.verifyAX || old.requireEmptyField || old.directFinalSent ||
+		old.directInputRecheck || old.directGuard != nil && old.directGuard.strict {
+		return nil
+	}
+	api, err := loadNativeAPI()
+	if err != nil {
+		return err
+	}
+	pointer := primaryPointerCounts(api)
+	if pointer.down == old.directPointer.down {
+		return nil
+	}
+	input := directInputCounts(api)
+	if !pointer.completedSince(old.directPointer, input, old.directInput) {
+		return nil
+	}
+	budget := time.Until(old.directFinalDeadline)
+	if budget <= 0 {
+		return context.DeadlineExceeded
+	}
+	next, err := n.capture(context.Background(), captureRequest{directFinal: true, ownedText: true,
+		finalDelivery: true, axTimeout: budget, clickOrigin: old})
+	if err != nil {
+		return err
+	}
+	if next.directInput != input || next.directPointer != pointer {
+		return errors.Join(errDirectInputChanged, n.close(next))
+	}
+	// Normal dictation may follow an insertion point, never overwrite an
+	// unrelated selection or fall back to an unidentified container.
+	span, ok := readNativeRange(api, next.selection)
+	if !ok || span.location < 0 || span.length != 0 || next.directPasteOnly || next.directRequiresRoot || next.pasteText && next.directFinalRole != "editor" {
+		return errors.Join(ErrSelectionChanged, n.close(next))
+	}
+	next.directGuard, next.directFinalLive = old.directGuard, old.directFinalLive
+	next.directInputRecheck = true
+	next.directClicked, next.directWheel = true, old.directWheel
+	if err := n.close(*old); err != nil {
+		return errors.Join(err, n.close(next))
+	}
+	*old = next
+	return nil
+}
