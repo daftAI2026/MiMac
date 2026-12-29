@@ -32,6 +32,7 @@ const (
 	earlyPieceStartSamples    = 20 * SampleRate
 	earlyPieceMinPending      = 15 * SampleRate
 	earlyPieceWindowStart     = 10 * SampleRate
+	earlyOtherWindowStart     = 8 * SampleRate
 	earlyPieceWindowEnd       = 25 * SampleRate
 	earlyPiecePauseSamples    = 300 * SampleRate / 1000
 	earlyPieceFallbackSamples = SampleRate / 10
@@ -41,6 +42,8 @@ var errRecognitionBacklog = errors.New("local ASR: outstanding audio exceeds dec
 var errEarlyPiecesStarted = errors.New("local ASR: early pieces must be enabled before writing audio")
 var errEarlySegmentationStarted = errors.New("local ASR: early segmentation must be enabled before writing audio")
 var errEarlySegmentationEnabled = errors.New("local ASR: early segmentation is already enabled")
+var errEarlySegmentationUnsupported = errors.New("local ASR: early segmentation is unsupported for this managed model")
+var errEarlyPiecesUnsupported = errors.New("local ASR: early pieces require a managed Qwen model")
 var errEarlyPiecesCallback = errors.New("local ASR: early pieces callback is required")
 
 type continuousSink struct {
@@ -58,6 +61,7 @@ type continuousSink struct {
 	partial               func(string, string)
 	earlyNotify           func(string, int64, int64)
 	earlyEnabled          bool
+	earlyWindowStart      int
 	preferSparse          bool // ordinary pieces only, fixed by the selected decoder
 	ctx                   context.Context
 	cancel                context.CancelCauseFunc
@@ -79,7 +83,7 @@ type continuousSink struct {
 
 func newContinuousSink(parent context.Context, decode func(context.Context, []byte) (string, error)) *continuousSink {
 	ctx, cancel := context.WithCancelCause(parent)
-	return &continuousSink{ctx: ctx, cancel: cancel, decode: decode}
+	return &continuousSink{ctx: ctx, cancel: cancel, decode: decode, earlyWindowStart: earlyPieceWindowStart}
 }
 
 func (s *continuousSink) enableEarlyPieces(notify func(string, int64, int64)) error {
@@ -90,6 +94,10 @@ func (s *continuousSink) enableEarlyPieces(notify func(string, int64, int64)) er
 }
 
 func (s *continuousSink) enableEarlySegmentation(notify func(string, int64, int64)) error {
+	return s.enableEarlySegmentationAt(notify, earlyPieceWindowStart)
+}
+
+func (s *continuousSink) enableEarlySegmentationAt(notify func(string, int64, int64), windowStart int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.sealed {
@@ -102,6 +110,7 @@ func (s *continuousSink) enableEarlySegmentation(notify func(string, int64, int6
 		return errEarlySegmentationEnabled
 	}
 	s.earlyEnabled = true
+	s.earlyWindowStart = windowStart
 	s.earlyNotify = notify
 	s.nextPieceCheck = earlyPieceStartSamples
 	return nil
@@ -259,7 +268,7 @@ func (s *continuousSink) consume() {
 			var cut int
 			var ready bool
 			if early {
-				cut, ready = frames.cut(pcm)
+				cut, ready = frames.cutFrom(pcm, s.earlyWindowStart)
 			} else {
 				cut, ready = frames.managedCut(pcm)
 			}

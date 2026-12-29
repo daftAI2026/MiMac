@@ -51,7 +51,8 @@ type localPartialRecognizer interface {
 }
 
 type directRecognitionRoute struct {
-	earlyPieces        bool
+	earlyPieces        bool // Qwen-only prefetch and incremental revision
+	batchPieces        bool // earlier cuts without Qwen worker or revision capabilities
 	openWithVocabulary func(context.Context, *compiledVocabulary) (localRecognizer, error)
 	readyOnPCM         bool
 	drainTimeout       time.Duration
@@ -180,7 +181,7 @@ func (s *directRecognitionSink) StartSession(ctx context.Context) error {
 		// Live revision already owns the same schedule. Without it, the
 		// per-press setting can opt into earlier cuts alone. A declined opt-in
 		// leaves the ordinary recognizer usable and never enables a text client.
-		if s.revision == nil && s.pipeline != nil && s.pipeline.earlyLocalPieces && s.route.earlyPieces {
+		if s.revision == nil && s.pipeline != nil && s.pipeline.earlyLocalPieces && (s.route.earlyPieces || s.route.batchPieces) {
 			if rec, ok := recognizer.(earlySegmenter); ok {
 				_ = rec.EnableEarlySegmentation()
 			}

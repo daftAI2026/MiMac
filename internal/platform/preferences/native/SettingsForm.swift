@@ -499,7 +499,7 @@ private struct SettingsForm: View {
                 }
                     .id("dictation-early-local-pieces-\(state.EarlyLocalPieces ?? false)")
                     .accessibilityIdentifier("dictation-early-local-pieces")
-                Text("本机 Qwen 收音满 20 秒后会尝试按停顿分段。可能改变断句并增加耗电，下次按下生效。")
+                Text("本机内置模型录音满 20 秒后尝试按停顿分段。可能改变断句并增加耗电，下次按下生效。")
                     .font(.system(size: state.CaptionSize))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

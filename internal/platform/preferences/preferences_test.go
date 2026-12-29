@@ -125,7 +125,7 @@ func TestNativeEarlyLocalPiecesControlHasAccessibleContract(t *testing.T) {
 		`experimentalLabel("长句提前识别")`,
 		`var EarlyLocalPieces: Bool? = nil`,
 		`.accessibilityIdentifier("dictation-early-local-pieces")`,
-		`本机 Qwen 收音满 20 秒后会尝试按停顿分段。`,
+		`本机内置模型录音满 20 秒后尝试按停顿分段。`,
 		`可能改变断句并增加耗电，下次按下生效。`,
 	} {
 		if !strings.Contains(string(source), contract) {

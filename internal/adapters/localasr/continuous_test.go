@@ -346,11 +346,15 @@ func TestContinuousEarlySegmentationDoesNotNotifyOrPreview(t *testing.T) {
 		return fmt.Sprintf("piece%d", calls), nil
 	})
 	defer sink.Close()
+	qwen, ok := RecommendedModel("qwen3-asr-0-6b")
+	if !ok {
+		t.Fatal("missing managed Qwen fixture")
+	}
 	rec := &Recognizer{
 		Sink:    sink,
 		session: t.Context(),
 		runtime: &Runtime{},
-		load:    &workerLoad{model: Recommendation{Family: FamilyQwen}},
+		load:    &workerLoad{model: qwen},
 	}
 	if err := rec.EnableEarlySegmentation(); err != nil {
 		t.Fatal(err)

@@ -54,7 +54,7 @@ type pauseDetector struct {
 // only offer a candidate, never publish text.
 func (s *Recognizer) EnablePausePreview(ctx context.Context, notify func(context.Context, string)) error {
 	c, ok := s.Sink.(*continuousSink)
-	if !ok || s.runtime == nil || s.load == nil || s.load.model.Family != FamilyQwen || notify == nil || ctx == nil {
+	if !ok || s.runtime == nil || s.load == nil || !managedQwenModel(s.load.model) || notify == nil || ctx == nil {
 		return errors.New("local ASR: pause preview unavailable")
 	}
 	c.mu.Lock()

@@ -99,6 +99,28 @@ func (r *Runtime) previewRequestLocked(ctx context.Context, load *workerLoad, gr
 	return &workerRequest{priority: PriorityPreview, epoch: load.epoch, grace: min(grace, maxPreviewGrace)}, nil
 }
 
+func managedQwenModel(model Recommendation) bool {
+	_, supported := earlySegmentationWindowStart(model)
+	return supported && model.Family == FamilyQwen
+}
+
+func earlySegmentationWindowStart(model Recommendation) (int, bool) {
+	recommended, ok := RecommendedModel(model.ID)
+	if !ok || model.Family != recommended.Family || model.Runtime != recommended.Runtime {
+		return 0, false
+	}
+	switch {
+	case model.Family == FamilyQwen && model.Runtime == "speech.cpp":
+		return earlyPieceWindowStart, true
+	case model.Family == FamilyWhisper && model.Runtime == "whisper.cpp":
+		return earlyOtherWindowStart, true
+	case (model.Family == FamilyOther || model.Family == FamilyParakeet) && model.Runtime == "sherpa-onnx":
+		return earlyOtherWindowStart, true
+	default:
+		return 0, false
+	}
+}
+
 func (r *Runtime) managedRecognizer(ctx context.Context, load *workerLoad, release func(), request *workerRequest) *Recognizer {
 	decode := func(ctx context.Context, pcm []byte) (string, error) {
 		return r.transcribeRequest(ctx, pcm, load, request)
@@ -109,7 +131,7 @@ func (r *Runtime) managedRecognizer(ctx context.Context, load *workerLoad, relea
 	} else {
 		managed := newContinuousSink(ctx, decode)
 		managed.request = request
-		if load != nil && load.model.Family == FamilyQwen && request != nil {
+		if load != nil && managedQwenModel(load.model) && request != nil {
 			managed.preferSparse = load.model.ID == "qwen3-asr-0-6b"
 			managed.restart = func(ctx context.Context, confirmed int64, failure error) (pieceDecoder, error) {
 				return r.resumeSuffix(ctx, load, request, confirmed, failure)
@@ -204,6 +226,9 @@ func (s *Recognizer) EnableEarlyPieces(notify func(confirmed string, coveredSamp
 	if !ok {
 		return errors.New("local ASR: early pieces require a managed recognizer")
 	}
+	if s.load != nil && !managedQwenModel(s.load.model) {
+		return errEarlyPiecesUnsupported
+	}
 	return c.enableEarlyPieces(notify)
 }
 
@@ -215,7 +240,14 @@ func (s *Recognizer) EnableEarlySegmentation() error {
 	if !ok {
 		return errors.New("local ASR: early segmentation requires a managed recognizer")
 	}
-	return c.enableEarlySegmentation(nil)
+	if s.load == nil {
+		return c.enableEarlySegmentation(nil)
+	}
+	windowStart, ok := earlySegmentationWindowStart(s.load.model)
+	if !ok {
+		return errEarlySegmentationUnsupported
+	}
+	return c.enableEarlySegmentationAt(nil, windowStart)
 }
 
 // SetPartialHandler exposes only completed, cumulative speech spans. Captions

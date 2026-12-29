@@ -7,7 +7,6 @@ import "encoding/binary"
 
 const (
 	pauseFrameSamples     = SampleRate / 50 // 20 ms
-	pauseSearchStartFrame = earlyPieceWindowStart / pauseFrameSamples
 	pauseSearchEndFrame   = earlyPieceWindowEnd / pauseFrameSamples
 	pauseSearchFrameCount = (managedPieceMaxSamples - managedPieceMinSamples + managedPiecePauseSamples) / pauseFrameSamples
 )
@@ -28,17 +27,22 @@ type pauseFrameCache struct {
 // The relative threshold can change as the prefix grows, so classification is
 // repeated over cached scalar energies on each call.
 func (c *pauseFrameCache) cut(pcm []byte) (int, bool) {
+	return c.cutFrom(pcm, earlyPieceWindowStart)
+}
+
+func (c *pauseFrameCache) cutFrom(pcm []byte, windowStartSamples int) (int, bool) {
 	samples := len(pcm) / 2
 	if samples < earlyPieceMinPending {
 		c.resetIfShrunk(0)
 		return 0, false
 	}
+	start := windowStartSamples / pauseFrameSamples
 	end := min(pauseSearchEndFrame, samples/pauseFrameSamples)
-	if end <= pauseSearchStartFrame {
+	if end <= start {
 		c.resetIfShrunk(0)
 		return 0, false
 	}
-	energy := c.measure(pcm, pauseSearchStartFrame, pauseSearchStartFrame, end)
+	energy := c.measure(pcm, start, start, end)
 	threshold := c.speechPeak() / 32
 	minFrames := earlyPiecePauseSamples / pauseFrameSamples
 	best, bestRun := -1, 0
@@ -65,7 +69,7 @@ func (c *pauseFrameCache) cut(pcm []byte) (int, bool) {
 		i = j
 	}
 	if best >= 0 {
-		return (pauseSearchStartFrame + best) * pauseFrameSamples * 2, true
+		return (start + best) * pauseFrameSamples * 2, true
 	}
 	if samples < earlyPieceWindowEnd {
 		return 0, false
@@ -83,7 +87,7 @@ func (c *pauseFrameCache) cut(pcm []byte) (int, bool) {
 			bestWindow, lowest = i, sum
 		}
 	}
-	return ((pauseSearchStartFrame+bestWindow)*pauseFrameSamples + earlyPieceFallbackSamples/2) * 2, true
+	return ((start+bestWindow)*pauseFrameSamples + earlyPieceFallbackSamples/2) * 2, true
 }
 
 // reset clears cached measurements and scan accounting before the cache is
