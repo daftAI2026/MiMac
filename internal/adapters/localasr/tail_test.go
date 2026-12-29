@@ -242,7 +242,7 @@ func dataForTailTest() []int16 {
 // A pause can arrive entirely while the preceding piece owns the worker.
 // Stop closes planning, not the stream of accepted samples.
 func TestTailPauseDuringClaimedPiece(t *testing.T) {
-	for _, name := range []string{"ready", "stopped", "rejected", "cancelled", "resumed"} {
+	for _, name := range []string{"ready", "stopped", "rejected", "cancelled", "resumed", "short resumed", "before pacing"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -273,14 +273,23 @@ func TestTailPauseDuringClaimedPiece(t *testing.T) {
 			if err := sink.enableEarlyPieces(func(string, int64, int64) { notifications++ }); err != nil {
 				t.Fatal(err)
 			}
-			const cut = 12*SampleRate + SampleRate/2
+			cut := 12*SampleRate + SampleRate/2
 			pcm := earlyTestPCM(24, [2]int{12 * SampleRate, 13 * SampleRate}, [2]int{23 * SampleRate, 24 * SampleRate})
 			if name == "resumed" {
 				pcm = append(pcm, earlyTestPCM(1)...)
 			}
+			end := len(pcm)
+			if name == "short resumed" || name == "before pacing" {
+				cut = 16*SampleRate + SampleRate/2
+				end = 22 * SampleRate
+				if name == "before pacing" {
+					end -= pauseFrameSamples
+				}
+				pcm = earlyTestPCM(24, [2]int{16 * SampleRate, 17 * SampleRate}, [2]int{end - 7*pauseFrameSamples, end})
+			}
 			sink.prefetch = func(_ context.Context, start int64, b []byte) {
 				hints++
-				if start != cut || !bytes.Equal(b, testPCMBytes(pcm[cut:])) {
+				if start != int64(cut) || !bytes.Equal(b, testPCMBytes(pcm[cut:end])) {
 					t.Error("preview used a different origin")
 				}
 			}
@@ -309,7 +318,8 @@ func TestTailPauseDuringClaimedPiece(t *testing.T) {
 			}
 			close(release)
 			waitTailConsumer(t, sink, ctx)
-			if (name == "ready" && hints != 1) || (name != "ready" && hints != 0) {
+			wantHint := name == "ready" || name == "short resumed"
+			if (hints == 1) != wantHint || hints > 1 {
 				t.Errorf("hints=%d", hints)
 			}
 			if notifications != 0 && (name == "stopped" || name == "rejected") {

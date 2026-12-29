@@ -50,6 +50,7 @@ type continuousSink struct {
 	attemptedShort        int64
 	shortAfter            int64
 	tailDetector          pauseDetector
+	shortEnd              int // optional draft prefix length in samples from the confirmed cut
 	pause                 *pausePreview
 	frames                *pauseFrameCache
 	partial               func(string, string)
@@ -133,7 +134,9 @@ func (s *continuousSink) TryWrite(samples []int16) error {
 		s.previewAcceptedLocked(samples)
 	}
 	if s.canTrackTailLocked() {
-		s.tailDetector.track(samples, earlyPiecePauseSamples/pauseFrameSamples)
+		for i, v := range samples {
+			s.trackTailSample(v, off/2+i+1)
+		}
 	}
 	if s.running == nil && (s.shouldConsumeLocked() || s.tailDueLocked()) {
 		s.running = make(chan struct{})
@@ -178,6 +181,9 @@ func (s *continuousSink) consume() {
 				start := s.coveredSamples
 				if n/2 < tailWindowSamples {
 					s.attemptedShort = start
+					if s.shortEnd != 0 && !s.tailDetector.armed {
+						n = 2 * s.shortEnd
+					}
 				} else {
 					s.attemptedTail = start
 				}
@@ -258,6 +264,7 @@ func (s *continuousSink) consume() {
 		}
 		s.coveredSamples += int64(n / 2)
 		s.tailDetector = pauseDetector{}
+		s.shortEnd = 0
 		// Pace speculation from the previous foreground claim, using the
 		// capture clock. Never start a timer or wait for another sample at Stop.
 		s.shortAfter = accepted + shortTailMinSamples
@@ -266,7 +273,7 @@ func (s *continuousSink) consume() {
 		// Never scan the backlog when the next piece or Drain is due.
 		if s.canTrackTailLocked() && !s.shouldConsumeLocked() {
 			for i := 0; i < len(s.pending); i += 2 {
-				s.tailDetector.trackSample(int16(binary.LittleEndian.Uint16(s.pending[i:])), earlyPiecePauseSamples/pauseFrameSamples)
+				s.trackTailSample(int16(binary.LittleEndian.Uint16(s.pending[i:])), i/2+1)
 			}
 		}
 		grew := appendPiece(&s.result, text)

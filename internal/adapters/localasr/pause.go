@@ -132,7 +132,9 @@ func (p *pauseDetector) track(samples []int16, threshold int) {
 	}
 }
 
-func (p *pauseDetector) trackSample(v int16, threshold int) {
+// trackSample returns the length in frames of a quiet run only on the first
+// completed active frame after it. An open run is still governed by threshold.
+func (p *pauseDetector) trackSample(v int16, threshold int) int {
 	const frameSamples = SampleRate / 50
 	n := int64(v)
 	if n < 0 {
@@ -141,8 +143,9 @@ func (p *pauseDetector) trackSample(v int16, threshold int) {
 	p.energy += n
 	p.frame++
 	if p.frame < frameSamples {
-		return
+		return 0
 	}
+	closed := 0
 	p.peak = max(p.peak, p.energy)
 	if p.peak > 0 && p.energy <= p.peak/32 {
 		p.quiet++
@@ -150,10 +153,12 @@ func (p *pauseDetector) trackSample(v int16, threshold int) {
 			p.armed = true
 		}
 	} else {
+		closed = p.quiet
 		p.quiet = 0
 		p.armed = false
 	}
 	p.energy, p.frame = 0, 0
+	return closed
 }
 
 func (s *continuousSink) stopPauseLocked() {

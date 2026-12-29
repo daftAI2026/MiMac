@@ -4,6 +4,7 @@
 package localasr
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -193,5 +194,83 @@ func TestShortTailCounterEvidence(t *testing.T) {
 	}
 	if stats != (ShortTailStats{Parents: 8, Reported: 3, Checked: 12, Kept: 11}) {
 		t.Fatal(stats)
+	}
+}
+
+// A brief gap is evidence for speculation only once speech resumes. The
+// optional request stops at the gap, even if a write includes more speech.
+func TestShortTailResumedGap(t *testing.T) {
+	const (
+		cut = 16*SampleRate + SampleRate/2
+		end = 22*SampleRate + SampleRate/2
+		f   = pauseFrameSamples
+	)
+	for _, tc := range []struct {
+		name          string
+		quiet, resume int
+		stop, want    bool
+	}{
+		{"six frames", 6, f, false, true},
+		{"across writes", 7, 3*f + 73, false, true},
+		{"one frame short", 5, 3 * f, false, false},
+		{"open pause", 7, 0, false, false},
+		{"partial resumption", 7, f - 1, false, false},
+		{"released", 7, 2 * f, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			planning, stop := context.WithCancel(ctx)
+			defer stop()
+			audio := earlyTestPCM(24, [2]int{16 * SampleRate, 17 * SampleRate}, [2]int{end - tc.quiet*f, end}, [2]int{23 * SampleRate, 23*SampleRate + 7*f})
+			var decoded []byte
+			s := newContinuousSink(ctx, func(_ context.Context, b []byte) (string, error) {
+				decoded = append(decoded, b...)
+				return "ok", nil
+			})
+			defer s.Close()
+			rec := &Recognizer{Sink: s, session: ctx}
+			rec.BindPiecePlanning(planning)
+			if err := rec.EnableEarlySegmentation(); err != nil {
+				t.Fatal(err)
+			}
+			hints := 0
+			s.prefetch = func(_ context.Context, start int64, b []byte) {
+				hints++
+				if start != cut || !bytes.Equal(b, testPCMBytes(audio[cut:end])) {
+					t.Errorf("hint range %d + %d", start, len(b)/2)
+				}
+			}
+			last := 0
+			write := func(to int) {
+				t.Helper()
+				if to > last {
+					if err := rec.TryWrite(audio[last:to]); err != nil {
+						t.Fatal(err)
+					}
+					waitTailConsumer(t, s, ctx)
+					last = to
+				}
+			}
+			write(20 * SampleRate)
+			write(end - 31)
+			if hints != 0 {
+				t.Fatal("premature hint")
+			}
+			if tc.stop {
+				stop()
+			}
+			write(end + tc.resume)
+			if tc.want {
+				write(len(audio))
+			}
+			stop()
+			if err := rec.Drain(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if (hints == 1) != tc.want || hints > 1 || !bytes.Equal(decoded, testPCMBytes(audio[:last])) {
+				t.Fatalf("hints=%d, decoded=%d want=%d", hints, len(decoded)/2, last)
+			}
+		})
 	}
 }

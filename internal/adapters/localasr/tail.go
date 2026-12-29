@@ -79,19 +79,34 @@ func (s *continuousSink) canTrackTailLocked() bool {
 		s.coveredSamples > s.attemptedTail && len(s.pending) <= 2*earlyPieceMinPending && !s.planningEnded()
 }
 
+// Resuming speech gives the idle worker an earlier opportunity without
+// speculating on every brief silence just before release. Only lend the
+// prefix through the gap, independent of how much new speech arrived with it.
+func (s *continuousSink) trackTailSample(v int16, end int) {
+	const resumedGapFrames = 120 * SampleRate / 1000 / pauseFrameSamples
+	closed := s.tailDetector.trackSample(v, earlyPiecePauseSamples/pauseFrameSamples)
+	if closed < resumedGapFrames || s.shortEnd != 0 || s.attemptedShort >= s.coveredSamples {
+		return
+	}
+	prefix := end - pauseFrameSamples
+	if prefix >= shortTailMinSamples && prefix < tailWindowSamples && s.coveredSamples+int64(prefix) >= s.shortAfter {
+		s.shortEnd = prefix
+	}
+}
+
 // A short draft needs a pause, not a complete encoder window. If capture
 // continues, leave the existing opportunity for a full acoustic window intact.
 // Its pause must begin after the window to limit changes to the log-mel floor.
 func (s *continuousSink) tailDueLocked() bool {
-	if !s.canTrackTailLocked() || !s.tailDetector.armed {
+	if !s.canTrackTailLocked() {
 		return false
 	}
 	samples := len(s.pending) / 2
 	if samples < tailWindowSamples {
-		return samples >= shortTailMinSamples && s.acceptedSamples >= s.shortAfter && s.coveredSamples > s.attemptedShort
+		return (s.tailDetector.armed || s.shortEnd != 0) && samples >= shortTailMinSamples && s.acceptedSamples >= s.shortAfter && s.coveredSamples > s.attemptedShort
 	}
 	quietStart := samples - s.tailDetector.quiet*pauseFrameSamples - s.tailDetector.frame
-	return quietStart >= tailWindowSamples
+	return s.tailDetector.armed && quietStart >= tailWindowSamples
 }
 
 // The worker acknowledges receipt before optional work. No speculative text
