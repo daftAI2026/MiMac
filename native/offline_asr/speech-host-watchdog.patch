@@ -63,7 +63,7 @@ index 79fc7d7..d3d48ed 100644
          return SPEECH_OK;
      });
 diff --git a/src/families/qwen3-asr/encoder.cpp b/src/families/qwen3-asr/encoder.cpp
-index efbfb35..390fda5 100644
+index efbfb35..d70b97a 100644
 --- a/src/families/qwen3-asr/encoder.cpp
 +++ b/src/families/qwen3-asr/encoder.cpp
 @@ -1,4 +1,6 @@
@@ -73,7 +73,7 @@ index efbfb35..390fda5 100644
 
  #include <algorithm>
  #include <cmath>
-@@ -185,7 +187,30 @@ ggml_tensor * Encoder::build(Graph & g, const std::vector<float> & features, con
+@@ -185,7 +187,29 @@ ggml_tensor * Encoder::build(Graph & g, const std::vector<float> & features, con
  std::optional<std::vector<float>> Encoder::encode(const std::vector<float> & features, const std::function<bool(size_t windows)> & keep_going) {
      std::vector<float> out;
      const std::vector<EncoderWindow> all = windows((int64_t) features.size() / mels_);
@@ -86,7 +86,7 @@ index efbfb35..390fda5 100644
 +    constexpr size_t limit = 2; // the host stops pause previews before 20 s
 +    size_t reused = 0;
 +    if (request) {
-+        auto & cache = request->cache;
++        const auto & cache = request->cache;
 +        for (const auto & w : all) {
 +            if (reused == cache.held || w.frames != width) break;
 +            const size_t first = (size_t) w.first_frame * mels_;
@@ -98,21 +98,21 @@ index efbfb35..390fda5 100644
 +            ++reused;
 +        }
 +        request->reused = reused;
-+        cache.held = 0;
 +        if (reused && keep_going && !keep_going(reused)) return std::nullopt;
 +    }
 +    for (size_t i = reused; i < all.size(); i += windows_per_graph_) {
          const size_t done = std::min(all.size(), i + windows_per_graph_);
          Graph g(kGraphSize);
          ggml_tensor * embeds = build(g, features, std::vector<EncoderWindow>(all.begin() + (std::ptrdiff_t) i, all.begin() + (std::ptrdiff_t) done));
-@@ -195,6 +220,16 @@ std::optional<std::vector<float>> Encoder::encode(const std::vector<float> & fea
+@@ -195,6 +219,17 @@ std::optional<std::vector<float>> Encoder::encode(const std::vector<float> & fea
          out.insert(out.end(), part.begin(), part.end());
          if (keep_going && !keep_going(done)) return std::nullopt;
      }
 +    if (request && request->retain) {
 +        const size_t keep = std::min(limit, features.size() / ((size_t) width * mels_));
-+        if (keep) {
-+            auto & cache = request->cache;
++        request->unchanged = keep == reused && keep == request->cache.held;
++        if (keep && !request->unchanged) {
++            auto & cache = request->pending;
 +            const auto & last = all[keep - 1];
 +            cache.features.assign(features.begin(), features.begin() + keep * width * mels_);
 +            cache.rows.assign(out.begin(), out.begin() + (last.first_token + last.tokens) * output_dim_);
@@ -124,14 +124,15 @@ index efbfb35..390fda5 100644
 
 diff --git a/src/families/qwen3-asr/prefix-windows.h b/src/families/qwen3-asr/prefix-windows.h
 new file mode 100644
-index 0000000..98dc5dd
+index 0000000..3bfa1e6
 --- /dev/null
 +++ b/src/families/qwen3-asr/prefix-windows.h
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,56 @@
 +#pragma once
 +
 +#include <cstddef>
 +#include <string>
++#include <utility>
 +#include <vector>
 +
 +namespace qwen3_asr {
@@ -151,7 +152,11 @@ index 0000000..98dc5dd
 +    PrefixWindows & cache;
 +    bool retain;
 +    std::size_t reused = 0;
-+    bool published = false;
++    // The published parent stays read-only until a successful terminal.
++    // Allocate new rows only when the set of complete windows changes.
++    PrefixWindows pending;
++    bool unchanged = false;
++    bool keep = false;
 +
 +    WindowRequest(PrefixWindows & slot, const std::string & parent, bool preview)
 +        : cache(slot), retain(preview) {
@@ -160,15 +165,21 @@ index 0000000..98dc5dd
 +    }
 +    ~WindowRequest() {
 +        active = nullptr;
-+        if (!published) cache = {};
++        if (!keep) cache = {};
++    }
++    void cancelled() {
++        // Only an interrupted preview can hand its *previous* owner back.
++        // A cancelled authoritative decode always consumes the slot.
++        keep = retain && cache.held != 0;
++    }
++    std::size_t held() const {
++        return unchanged ? cache.held : pending.held;
 +    }
 +    void finish(const std::string & id) {
-+        if (retain && cache.held) {
-+            cache.owner = id;
-+            published = true;
-+        } else {
-+            cache = {};
-+        }
++        if (!retain || !held()) return;
++        if (!unchanged) cache = std::move(pending);
++        cache.owner = id;
++        keep = true;
 +    }
 +};
 +
@@ -217,7 +228,7 @@ index d545fef..053aa7d 100644
 
  class Inbox {
 diff --git a/tools/worker/worker.cpp b/tools/worker/worker.cpp
-index 2661928..fd49bcd 100644
+index 2661928..4f79746 100644
 --- a/tools/worker/worker.cpp
 +++ b/tools/worker/worker.cpp
 @@ -8,6 +8,13 @@
@@ -245,18 +256,21 @@ index 2661928..fd49bcd 100644
      const Request request = new_request(model);
      speech_request * r = request.get();
      Cancellation cancellation;
-@@ -129,7 +138,10 @@ void recognize(Inbox & inbox, Protocol & protocol, speech_model * model, const s
+@@ -128,9 +137,13 @@ void recognize(Inbox & inbox, Protocol & protocol, speech_model * model, const s
+         check(speech_request_set_progress(r, on_progress, &running));
          if (check(cancellation.run(r, [&] { return speech_transcribe(r); })) == SPEECH_CANCELLED) {
              terminal = cancelled_line(job.id);
++            windows.cancelled();
          } else {
-+            windows.finish(job.id);
              terminal = "{\"type\":\"end\",\"id\":" + json_string(job.id) +
 +                       ",\"reused_windows\":" + std::to_string(windows.reused) +
-+                       ",\"held_windows\":" + std::to_string(cache.held) +
++                       ",\"held_windows\":" + std::to_string(windows.held()) +
                         recognition_members(speech_request_result(r), timestamps_in_effect(info, job.options)) + "}";
++            windows.finish(job.id);
          }
      } catch (const std::exception & e) {
-@@ -169,7 +181,36 @@ std::string answer_at_once(const speech_model * model, const speech_model_info *
+         terminal = error_line(job.id, e);
+@@ -169,7 +182,36 @@ std::string answer_at_once(const speech_model * model, const speech_model_info *
      }
  }
 
@@ -293,7 +307,7 @@ index 2661928..fd49bcd 100644
      // The reader thread reads stdin until it closes, which can outlive this function when a failure ends the worker,
      // so the protocol and the inbox it uses are never freed.
      Protocol & protocol = *new Protocol(out);
-@@ -193,7 +234,9 @@ int run_worker(const CommandLine & line, FILE * out) {
+@@ -193,7 +235,9 @@ int run_worker(const CommandLine & line, FILE * out) {
      }
      const std::vector<RequestOption> defaults = defaults_for(model.get(), line.options);
      const std::string defaults_json = options_json(defaults);
@@ -304,7 +318,7 @@ index 2661928..fd49bcd 100644
                    ",\"defaults\":" + defaults_json + ",\"model\":" + speech_model_info_json(m) + "}");
      std::fprintf(stderr, "speech worker: %s on %s, ready\n", speech_model_info_name(m), speech_model_info_device(m));
      if (!defaults.empty()) std::fprintf(stderr, "speech worker: by default %s\n", options_text(defaults).c_str());
-@@ -207,7 +250,7 @@ int run_worker(const CommandLine & line, FILE * out) {
+@@ -207,7 +251,7 @@ int run_worker(const CommandLine & line, FILE * out) {
          job.options = with_defaults(defaults, job.options);
          switch (job.kind) {
              case Job::Kind::Synthesize: synthesize(inbox, protocol, model.get(), job); break;
