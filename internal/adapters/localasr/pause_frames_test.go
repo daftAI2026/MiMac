@@ -349,3 +349,82 @@ func TestManagedGrowingSearchKeepsCoverageAndScansOnlyNewFrames(t *testing.T) {
 		}
 	}
 }
+
+func TestSingleTransientCannotMaskQuietSpeech(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		data := pauseTestPCM(35, 60)
+		start := 20
+		if early {
+			start = 10
+		}
+		setPauseTestFrames(data, (start+5)*50, (start+5)*50+1, 20000)
+		setPauseTestFrames(data, (start+7)*50, (start+8)*50, 0)
+		pcm := pauseTestBytes(data)
+		var c pauseFrameCache
+		var n int
+		var ok bool
+		if early {
+			n, ok = c.cut(pcm[:20*SampleRate*2])
+		} else {
+			n, ok = c.managedCut(pcm)
+		}
+		if want := (start*2 + 15) * SampleRate; !ok || n != want {
+			t.Errorf("early=%t transient selected %d samples, want quiet gap at %d", early, n/2, want/2)
+		}
+	}
+}
+
+func TestSparsePauseRequiresTwoClosedGaps(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		start, end, want int
+		sparse           bool
+	}{
+		{"brief voice", 1150, 1250, 21, true},
+		{"different decoder", 1150, 1250, 32, false},
+		{"long voice", 1250, 1350, 32, true},
+		{"isolated pop", 1101, 1250, 32, true},
+		{"single pause", 1150, 1150, 32, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := pauseTestPCM(45, 200)
+			setPauseTestFrames(p, 1000, 1100, 0)
+			setPauseTestFrames(p, tc.start, tc.end, 0)
+			setPauseTestFrames(p, 1500, 1700, 0)
+			c := pauseFrameCache{preferSparse: tc.sparse}
+			got, ok := c.managedCut(pauseTestBytes(p))
+			if !ok || got != tc.want*SampleRate*2 {
+				t.Fatalf("cut %d want %d seconds", got/2, tc.want)
+			}
+		})
+	}
+	p := pauseTestPCM(32, 200)
+	setPauseTestFrames(p, 1000, 1100, 0)
+	setPauseTestFrames(p, 1150, 1600, 0)
+	c := pauseFrameCache{preferSparse: true}
+	if n, ok := c.managedCut(pauseTestBytes(p)); !ok || n != 21*SampleRate*2 {
+		t.Fatalf("unclosed tail cut at %d", n/2)
+	}
+}
+
+func TestTransientPeakRecoversOnGrowthAndResets(t *testing.T) {
+	p := pauseTestPCM(21, 60)
+	setPauseTestFrames(p, 750, 751, 20000)
+	setPauseTestFrames(p, 1010, 1011, 15000)
+	data := pauseTestBytes(p)
+	c := pauseFrameCache{preferSparse: true}
+	if _, ok := c.cut(data[:20*SampleRate*2]); ok {
+		t.Fatal("single transient manufactured a pause")
+	}
+	if c.speechPeak() != 60*pauseFrameSamples {
+		t.Fatal("lost low speech peak")
+	}
+	c.cut(data)
+	if c.speechPeak() != 20000*pauseFrameSamples || c.scannedSamples != 11*SampleRate {
+		t.Fatal("threshold or incremental scan changed")
+	}
+	c.reset()
+	if c.peak != 0 || c.secondPeak != 0 || !c.preferSparse {
+		t.Fatal("cache reset lost policy or kept energy")
+	}
+}

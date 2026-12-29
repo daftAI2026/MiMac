@@ -858,3 +858,46 @@ func waitContinuousSeal(t *testing.T, sink *continuousSink) {
 		}
 	}
 }
+
+// Long gaps enclosing a short utterance are more useful than a later,
+// longer gap for a decoder prone to overcounting repeated phrases.
+func TestManagedSparsePauseCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		gapEnd int
+		want   int
+	}{
+		{"repeated", 25, 21},
+		{"one long pause", 23, 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, path := jsonRuntime(t, promptReady)
+			s, err := r.Open(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			input := earlyTestPCM(60, [2]int{20 * SampleRate, 22 * SampleRate}, [2]int{23 * SampleRate, tc.gapEnd * SampleRate}, [2]int{30 * SampleRate, 34 * SampleRate})
+			if err = s.TryWrite(input); err != nil {
+				t.Fatal(err)
+			}
+			waitContinuousIdle(t, s.Sink.(*continuousSink))
+			if err = s.Drain(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.FinalText()
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := tc.want * SampleRate
+			// The worker fixture returns a digest for each disjoint request.
+			prefix := fmt.Sprintf("%x ", sha256.Sum256(testPCMBytes(input[:first])))
+			if !strings.HasPrefix(got, prefix) {
+				t.Fatalf("first request must end at %d s, got %s", tc.want, got)
+			}
+			if n := s.WorkerMetadata().Audio.ReceivedSamples; n != len(input) {
+				t.Fatalf("sent %d of %d samples", n, len(input))
+			}
+		})
+	}
+}

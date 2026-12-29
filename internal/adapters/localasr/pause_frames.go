@@ -17,10 +17,11 @@ const (
 // Reset it after any consume attempt, success or failure, before searching a
 // different pending prefix.
 type pauseFrameCache struct {
-	energy         [pauseSearchFrameCount]int64
-	frameCount     int
-	peak           int64
-	scannedSamples int64
+	energy           [pauseSearchFrameCount]int64
+	frameCount       int
+	peak, secondPeak int64
+	preferSparse     bool
+	scannedSamples   int64
 }
 
 // cut applies the early schedule while scanning only newly complete 20 ms frames.
@@ -38,7 +39,7 @@ func (c *pauseFrameCache) cut(pcm []byte) (int, bool) {
 		return 0, false
 	}
 	energy := c.measure(pcm, pauseSearchStartFrame, pauseSearchStartFrame, end)
-	threshold := c.peak / 32
+	threshold := c.speechPeak() / 32
 	minFrames := earlyPiecePauseSamples / pauseFrameSamples
 	best, bestRun := -1, 0
 	for i := 0; i < len(energy); {
@@ -83,7 +84,7 @@ func (c *pauseFrameCache) cut(pcm []byte) (int, bool) {
 func (c *pauseFrameCache) reset() {
 	clear(c.energy[:])
 	c.frameCount = 0
-	c.peak = 0
+	c.peak, c.secondPeak = 0, 0
 	c.scannedSamples = 0
 }
 
@@ -111,6 +112,7 @@ func (c *pauseFrameCache) measure(pcm []byte, start, peakBegin, end int) []int64
 		}
 		c.energy[i] = sum
 		if start+i >= peakBegin {
+			c.secondPeak = max(c.secondPeak, min(c.peak, sum))
 			c.peak = max(c.peak, sum)
 		}
 		c.scannedSamples += pauseFrameSamples
@@ -118,7 +120,15 @@ func (c *pauseFrameCache) measure(pcm []byte, start, peakBegin, end int) []int64
 	c.frameCount = targetFrames
 
 	return c.energy[:c.frameCount]
+}
 
+// A single transient must not classify every other frame as silence.
+// Keep the usual threshold whenever a second frame exceeds it.
+func (c *pauseFrameCache) speechPeak() int64 {
+	if c.secondPeak <= c.peak/32 {
+		return c.secondPeak
+	}
+	return c.peak
 }
 
 // managedCut prefers a completed low-energy pause between 20 and 45
@@ -137,9 +147,10 @@ func (c *pauseFrameCache) managedCut(pcm []byte) (int, bool) {
 		return 0, false
 	}
 	energy := c.measure(pcm, lookStartFrame, minFrame, endFrame)
-	threshold := c.peak / 32
+	threshold := c.speechPeak() / 32
 	best, bestRun := -1, 0
 	bestDistance := maxFrame
+	var prevEnd, prevRun, prevCenter int
 	for i := 0; i < len(energy); {
 		if energy[i] > threshold {
 			i++
@@ -153,6 +164,18 @@ func (c *pauseFrameCache) managedCut(pcm []byte) (int, bool) {
 		center := lookStartFrame + i + run/2
 		closed := j < len(energy)
 		if closed && run >= minFrames && center >= minFrame && center <= maxFrame {
+			// Two long pauses around a brief utterance are a safer place
+			// to bound repeated speech than a later, longer silence. Use
+			// only closed gaps in the original search range. A lone pop
+			// separating quiet frames does not qualify as an utterance.
+			if c.preferSparse {
+				gap := min(prevRun, run)
+				voice := i - prevEnd
+				if gap >= SampleRate/frameSamples && voice >= minFrames && voice <= gap {
+					return prevCenter * frameSamples * 2, true
+				}
+				prevEnd, prevRun, prevCenter = j, run, center
+			}
 			distance := center - targetFrame
 			if distance < 0 {
 				distance = -distance
@@ -169,7 +192,7 @@ func (c *pauseFrameCache) managedCut(pcm []byte) (int, bool) {
 	if samples < managedPieceMaxSamples {
 		return 0, false
 	}
-	return fullWindowCut(energy[minFrames:], c.peak), true
+	return fullWindowCut(energy[minFrames:], c.speechPeak()), true
 }
 
 // Choose the midpoint of the longest quiet run (at least 300 ms), or the
@@ -178,7 +201,7 @@ func (c *pauseFrameCache) managedCut(pcm []byte) (int, bool) {
 func pieceCut(pcm []byte) int {
 	var c pauseFrameCache
 	energy := c.measure(pcm, 20*50, 20*50, 45*50)
-	return fullWindowCut(energy, c.peak)
+	return fullWindowCut(energy, c.speechPeak())
 }
 
 func fullWindowCut(energy []int64, peak int64) int {

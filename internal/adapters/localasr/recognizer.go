@@ -110,6 +110,7 @@ func (r *Runtime) managedRecognizer(ctx context.Context, load *workerLoad, relea
 		managed := newContinuousSink(ctx, decode)
 		managed.request = request
 		if load != nil && load.model.Family == FamilyQwen && request != nil {
+			managed.preferSparse = load.model.ID == "qwen3-asr-0-6b"
 			managed.restart = func(ctx context.Context, confirmed int64, failure error) (pieceDecoder, error) {
 				return r.resumeSuffix(ctx, load, request, confirmed, failure)
 			}

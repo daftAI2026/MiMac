@@ -56,6 +56,7 @@ type continuousSink struct {
 	partial               func(string, string)
 	earlyNotify           func(string, int64, int64)
 	earlyEnabled          bool
+	preferSparse          bool // ordinary pieces only, fixed by the selected decoder
 	ctx                   context.Context
 	cancel                context.CancelCauseFunc
 	decode                pieceDecoder
@@ -233,7 +234,7 @@ func (s *continuousSink) consume() {
 		// Only this consumer reads or resets frame energies. Close and Drain
 		// can detach the cache while the search runs without mutating it.
 		if planning && s.frames == nil {
-			s.frames = new(pauseFrameCache)
+			s.frames = &pauseFrameCache{preferSparse: s.preferSparse}
 		}
 		frames := s.frames
 		s.mu.Unlock()
@@ -260,6 +261,10 @@ func (s *continuousSink) consume() {
 			s.mu.Unlock()
 		case early:
 			n = min(n, startPieceBytes)
+		case n >= startPieceBytes && s.preferSparse:
+			// A full pending window also has a bounded cut during Drain.
+			full := pauseFrameCache{preferSparse: true}
+			n, _ = full.managedCut(pcm[:startPieceBytes])
 		case n >= startPieceBytes:
 			n = pieceCut(pcm[:startPieceBytes])
 		}
