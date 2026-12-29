@@ -394,3 +394,14 @@ func TestDirectCompletedClickIsDistinctFromPointerActivity(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectClickReceiptSurvivesSanitizing(t *testing.T) {
+	d := DeliveryDiagnostic{HasRejection: true, FollowedClick: true, ObservedClick: true, ObservedScroll: true}
+	if got := d.Sanitized().Sanitized(); !got.FollowedClick || !got.ObservedClick || !got.ObservedScroll {
+		t.Fatal("pointer evidence was discarded")
+	}
+	d.Sent = true
+	if got := d.Sanitized(); got.ObservedScroll || got.ObservedClick || !got.FollowedClick {
+		t.Fatal("post-send pointer change in receipt")
+	}
+}

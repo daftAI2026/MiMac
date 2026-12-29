@@ -113,6 +113,10 @@ func (d DeliveryDiagnostic) Sanitized() DeliveryDiagnostic {
 	diagnostic.ClipboardSnapshotMS = min(max(d.ClipboardSnapshotMS, 0), 60000)
 	diagnostic.RemainingMS = min(max(d.RemainingMS, 0), directFinalBudgetMS)
 	diagnostic.RefetchAdopted, diagnostic.Sent = d.RefetchAdopted, d.Sent
+	diagnostic.FollowedClick = d.FollowedClick
+	if d.HasRejection && !d.Sent {
+		diagnostic.ObservedClick, diagnostic.ObservedScroll = d.ObservedClick, d.ObservedScroll
+	}
 	diagnostic.CaptureCheckAXCalls = min(max(d.CaptureCheckAXCalls, 0), 512)
 	diagnostic.CaptureCheckSlowestMS = min(max(d.CaptureCheckSlowestMS, 0), directFinalBudgetMS)
 	diagnostic.CaptureCheckStartRemainingMS = min(max(d.CaptureCheckStartRemainingMS, 0), directFinalBudgetMS)
