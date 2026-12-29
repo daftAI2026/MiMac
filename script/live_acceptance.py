@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # [INPUT] Fixed Dev or installed identity and live acceptance request.
-# [OUTPUT] Scoped fixture, remote preflight and per-session audio, editor and local history evidence.
+# [OUTPUT] Scoped fixture, remote preflight and per-session source coverage, audio, editor and local history evidence.
 # [POS] Live voice acceptance runner.
 """Prepare and close a recorded live speech acceptance run; never opens a mic.
 
@@ -332,6 +332,11 @@ def local_delivery_checks(voice, rows, history, model, appended, paste_shortcuts
             and edges[0]["press"] == edges[1]["press"] > 0
             and all(not r.get("input_device") for r in edges))
         drains = [r["pcm_receipt"] for r in own if r["event"] == "drained"]
+        # The worker accounts for delivered PCM only. Keep the source's own
+        # sparse-stream verdict independent, and do not invent one for old logs.
+        if len(drains) == 1 and drains[0] and "ble_sparse" in drains[0]:
+            checks["remote_audio_not_sparse"] = (checks.get("remote_audio_not_sparse", True)
+                                                 and drains[0]["ble_sparse"] is False)
         checks["local_worker"] &= len(drains) == 1 and bool(drains[0]) and (
             drains[0].get("worker_request_issued") is True and drains[0].get("worker_exit_reason") == "none"
             and drains[0].get("nonzero_pcm") is True and drains[0].get("digital_zero_skips") == 0

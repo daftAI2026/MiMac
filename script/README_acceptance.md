@@ -142,7 +142,7 @@ python3 script/inspect_audio_session_trace.py --trace "$DATA/audio-session.log" 
 
 先按 PID、代际、会话、终态事件和时间核对两份宿主日志，再按连接号、流编号核对原生回调。流编号 0 有效。重复编号、截断或缺失时不按时间远近猜测。每次 `Audio arrival window` 记录相对 AUDIO_START 的到达区间、包数、字节数和同步派发到 Go 的耗时。相邻秒之间的间隔计入后包所在段。连续空段在下次到包或流结束时合并。没有后续事件时，尾段可能尚未输出。分别核对原生计数、解码、音源读出、接收队列和目标实际读入。`source_gap_ms` 为按住时长减去音源时长的非负差，最长回调间隔见 `max_packet_gap_us`。两者都不能独立证明蓝牙断开。
 
-若最长间隔短但总时长不足，用每段 `audio_us` 对照时间窗，按有效载荷字节和采样率换算。对照首末包跨度 `packet_span_us`、跨度减去全部音频时长的非负差 `span_shortfall_us` 和末包至停止 `last_to_stop_us`。宿主侧对应 `ble_packet_span_ms`、`ble_span_shortfall_ms` 和 `ble_last_to_stop_ms`，时钟采样位置不同。仅控制消息有同步序号，`ble_sync_count` 和首末同步序号不能推算逐包丢失。读到 EOF 且未截断时，若解码与读源相符，音频比持键和首末包跨度都短至少 1 秒且至少 10%，检查 `ble_sparse=1` 和输入法历史录音片段提示。核对末样本保留、重新转写覆盖已有文字需要确认。
+若最长间隔短但总时长不足，用每段 `audio_us` 对照时间窗，按有效载荷字节和采样率换算。对照首末包跨度 `packet_span_us`、跨度减去全部音频时长的非负差 `span_shortfall_us` 和末包至停止 `last_to_stop_us`。宿主侧对应 `ble_packet_span_ms`、`ble_span_shortfall_ms` 和 `ble_last_to_stop_ms`，时钟采样位置不同。仅控制消息有同步序号，`ble_sync_count` 和首末同步序号不能推算逐包丢失。读到 EOF 且未截断时，若解码与读源相符，音频比持键和首末包跨度都短至少 1 秒且至少 10%，检查 `ble_sparse=1` 和输入法历史录音片段提示。真遥控器本机识别验收单列 `remote_audio_not_sparse`。任一会话标记稀疏则本轮不通过，单独保留识别队列、实际落字和历史判定。旧回执缺标记时无法判断，不能据此证明录音完整。核对末样本保留、重新转写覆盖已有文字需要确认。
 
 输入法观察回执的 `first_block`、首个 AX 错误对应的 `ax_block`、`last_block` 可来自不同阶段。`ax_invalidated` 只计已复核失效的字段。普通观察路径重新取得稳定编辑器时，核对 `ax_reanchored`、松键后光标处新增原文及实际落字次数。切窗、用户编辑、基线不明时不得用观察空档授权补写。
 

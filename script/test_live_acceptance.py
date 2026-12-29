@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # [INPUT] Mock fixed bundles, permission snapshots and run reports.
-# [OUTPUT] Acceptance preflight, ownership and cleanup regressions.
+# [OUTPUT] Acceptance preflight, source coverage, ownership and cleanup regressions.
 # [POS] Live voice acceptance runner tests.
 import unittest
 from unittest.mock import patch
@@ -67,6 +67,16 @@ class LocalDeliveryTests(unittest.TestCase):
             return all(live_acceptance.local_delivery_checks(voice, rows, records, "test", "新句").values())
 
         self.assertTrue(passed(trace))
+        # A complete queue and an exact transcript cannot certify the source rate.
+        self.assertNotIn("remote_audio_not_sparse",
+                         live_acceptance.local_delivery_checks(voice, trace, history, "test", "新句"))
+        for sparse in (True, False):
+            other = copy.deepcopy(trace)
+            other[2]["pcm_receipt"]["ble_sparse"] = sparse
+            checks = live_acceptance.local_delivery_checks(voice, other, history, "test", "新句")
+            self.assertEqual(checks.get("remote_audio_not_sparse"), not sparse)
+            self.assertTrue(checks["local_worker"] and checks["single_confirmed_delivery"] and checks["local_history"])
+            self.assertEqual(passed(other), not sparse)
         for key, value in (("nonzero_pcm", False), ("localasr_audio_stats_samples", 0), ("localasr_audio_stats_samples", 1), ("digital_zero_skips", 1)):
             other = copy.deepcopy(trace)
             other[2]["pcm_receipt"][key] = value
