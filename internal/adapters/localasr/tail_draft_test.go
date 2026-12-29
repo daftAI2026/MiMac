@@ -349,11 +349,76 @@ func TestShortTailOriginAndQuiet(t *testing.T) {
 				acceptedSamples: int64(origin + tc.count), pending: testPCMBytes(pcm),
 			}
 			for j, v := range pcm {
-				s.trackTailSample(v, j+1)
+				s.trackTailSample(v, j+1, s.pieceClaim+1)
 			}
 			if got := s.tailDueLocked(); got != tc.want {
 				t.Fatalf("got %t want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+// A closed gap already overtaken while the previous piece was in flight
+// must not spend the only early hint before the next fresh opportunity.
+func TestShortTailGapAlreadyPastWhenPieceReturns(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var decoded []byte
+	s := newContinuousSink(ctx, func(c context.Context, b []byte) (string, error) {
+		if len(decoded) == 0 {
+			close(entered)
+			select {
+			case <-release:
+			case <-c.Done():
+				return "", c.Err()
+			}
+		}
+		decoded = append(decoded, b...)
+		return "ok", nil
+	})
+	defer s.Close()
+	rec := &Recognizer{Sink: s, session: ctx}
+	if err := rec.EnableEarlySegmentation(); err != nil {
+		t.Fatal(err)
+	}
+	const cut = 16460 * SampleRate / 1000
+	const end = 22040 * SampleRate / 1000
+	pcm := earlyTestPCM(24, [2]int{16 * SampleRate, 16920 * SampleRate / 1000}, [2]int{20240 * SampleRate / 1000, 20400 * SampleRate / 1000}, [2]int{21900 * SampleRate / 1000, end})
+	var hints []int
+	s.prefetch = func(_ context.Context, start int64, data []byte) {
+		if start != cut || !bytes.Equal(data, testPCMBytes(pcm[cut:cut+len(data)/2])) {
+			t.Error("wrong draft origin or changed prefix")
+		}
+		hints = append(hints, len(data)/2)
+	}
+	write := func(b []int16) {
+		t.Helper()
+		if err := rec.TryWrite(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(pcm[:20*SampleRate])
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	const ready = 20700 * SampleRate / 1000
+	write(pcm[20*SampleRate : ready])
+	close(release)
+	waitTailConsumer(t, s, ctx)
+	if len(hints) != 0 {
+		t.Errorf("spent hint on stale gap: %v", hints)
+	}
+	write(pcm[ready : 22*SampleRate])
+	waitTailConsumer(t, s, ctx)
+	write(pcm[22*SampleRate:])
+	waitTailConsumer(t, s, ctx)
+	if err := rec.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(hints) != 1 || hints[0] != end-cut || !bytes.Equal(decoded, testPCMBytes(pcm)) {
+		t.Fatalf("hints=%v, need %d, decoded=%d", hints, end-cut, len(decoded)/2)
 	}
 }

@@ -83,14 +83,14 @@ func (s *continuousSink) canTrackTailLocked() bool {
 // Resuming speech gives the idle worker an earlier opportunity without
 // speculating on every brief silence just before release. Only lend the
 // prefix through the gap, independent of how much new speech arrived with it.
-func (s *continuousSink) trackTailSample(v int16, end int) {
+func (s *continuousSink) trackTailSample(v int16, end int, earliestGapEnd int64) {
 	const resumedGapFrames = 120 * SampleRate / 1000 / pauseFrameSamples
 	closed := s.tailDetector.trackSample(v, earlyPiecePauseSamples/pauseFrameSamples)
 	if closed < resumedGapFrames || s.shortEnd != 0 || s.attemptedShort >= s.coveredSamples {
 		return
 	}
 	prefix := end - pauseFrameSamples
-	if prefix >= shortTailMinSamples && prefix < tailWindowSamples && s.coveredSamples+int64(prefix) > s.pieceClaim {
+	if prefix >= shortTailMinSamples && prefix < tailWindowSamples && s.coveredSamples+int64(prefix) >= earliestGapEnd {
 		s.shortEnd = prefix
 	}
 }

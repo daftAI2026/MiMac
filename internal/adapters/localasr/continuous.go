@@ -135,7 +135,7 @@ func (s *continuousSink) TryWrite(samples []int16) error {
 	}
 	if s.canTrackTailLocked() {
 		for i, v := range samples {
-			s.trackTailSample(v, off/2+i+1)
+			s.trackTailSample(v, off/2+i+1, s.pieceClaim+1)
 		}
 	}
 	if s.running == nil && (s.shouldConsumeLocked() || s.tailDueLocked()) {
@@ -271,8 +271,12 @@ func (s *continuousSink) consume() {
 		// decode was in flight. Seed the detector once at the confirmed cut.
 		// Never scan the backlog when the next piece or Drain is due.
 		if s.canTrackTailLocked() && !s.shouldConsumeLocked() {
+			// A brief gap that has already closed while the worker was busy
+			// cannot trigger an early hint. Rebuild the frame history and
+			// keep the normal pacing boundary for this backlog only.
+			earliestGapEnd := accepted + continuousHintInterval
 			for i := 0; i < len(s.pending); i += 2 {
-				s.trackTailSample(int16(binary.LittleEndian.Uint16(s.pending[i:])), i/2+1)
+				s.trackTailSample(int16(binary.LittleEndian.Uint16(s.pending[i:])), i/2+1, earliestGapEnd)
 			}
 		}
 		grew := appendPiece(&s.result, text)

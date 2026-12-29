@@ -291,6 +291,11 @@ func TestTailPauseDuringClaimedPiece(t *testing.T) {
 					seconds = 21
 				}
 				pcm = earlyTestPCM(seconds, [2]int{16 * SampleRate, 17 * SampleRate}, [2]int{end - 7*pauseFrameSamples, end})
+				if name == "before pacing" {
+					// This early closed gap was stale when the claim returned.
+					// Continued speech qualifies the current prefix instead.
+					end = len(pcm)
+				}
 			}
 			sink.prefetch = func(_ context.Context, start int64, b []byte) {
 				hints++
