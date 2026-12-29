@@ -640,7 +640,19 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					initial = id
 					return true
 				}
-				if tc.action == "borrow" {
+				if tc.action == "after_app_batch" {
+					stop := textoutput.ArmMatrixAppTransition(func() bool {
+						changed := command(t, "same_range", tc.end)
+						return changed.Web["focused"] == tc.end && changed.Web["hasFocus"] == "true" &&
+							changed.Web["keyCount"] == "0" && changed.Web["pasteCount"] == "0" &&
+							textoutput.MatrixDOMSelection(int32(pid), tc.end, false)
+					})
+					defer func() {
+						if !stop() {
+							t.Error("missing native focus change between AX batches")
+						}
+					}()
+				} else if tc.action == "borrow" {
 					mygo.RunOnMain(func() {
 						board.OnBorrow(history.clipboardGuard, func() bool {
 							// The page answers independently of the MyGo main loop. Check its

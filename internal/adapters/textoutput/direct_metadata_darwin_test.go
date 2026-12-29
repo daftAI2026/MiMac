@@ -536,6 +536,7 @@ func TestDirectFinalUnicodePrepareFastPathAvoidsDeepAncestorWalk(t *testing.T) {
 	}
 
 	var batches, singles int
+	focusValue := base.cfBooleanTrue
 	base.isProcessTrusted = func() uint8 { return 1 }
 	base.isSecureEventInputOn = func() uint8 { return 0 }
 	base.createApplication = func(int32) uintptr { return base.cfRetain(appPtr) }
@@ -576,7 +577,9 @@ func TestDirectFinalUnicodePrepareFastPathAvoidsDeepAncestorWalk(t *testing.T) {
 					v = parentPtr
 				case base.stringEquals(name, "AXWindow"):
 					v = winPtr
-				case base.stringEquals(name, "AXIsEditable"), base.stringEquals(name, "AXEnabled"), base.stringEquals(name, "AXFocused"):
+				case base.stringEquals(name, "AXFocused"):
+					v = focusValue
+				case base.stringEquals(name, "AXIsEditable"), base.stringEquals(name, "AXEnabled"):
 					v = base.cfBooleanTrue
 				case base.stringEquals(name, "AXReadOnly"), base.stringEquals(name, "AXContainsProtectedContent"):
 					v = base.cfBooleanFalse
@@ -603,5 +606,29 @@ func TestDirectFinalUnicodePrepareFastPathAvoidsDeepAncestorWalk(t *testing.T) {
 	testutil.NoError(t, confirmSnapshotWithTimeout(api, snap, directFinalAXBudget))
 	if batches != 2 || singles != 0 {
 		t.Fatalf("expected exactly 2 batches and 0 singles on prepare fast path, got batches=%d singles=%d", batches, singles)
+	}
+	// The application returned the original editor, then that editor lost
+	// focus before the leaf batch. Its window, range and marker still match.
+	for _, tc := range []struct {
+		name  string
+		value uintptr
+		role  string
+		want  error
+	}{
+		{"editor lost focus", base.cfBooleanFalse, "editor", ErrFocusedElementChanged},
+		{"unsupported focus", unsupported, "editor", nil},
+		{"opaque focus", base.cfBooleanFalse, "container", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			focusValue = tc.value
+			batches, singles = 0, 0
+			current := snap
+			current.directFinalRole = tc.role
+			current.capturedAt = time.Now()
+			err := confirmSnapshotWithTimeout(budgetDirectFinalAX(&base, directFinalAXBudget), current, directFinalAXBudget)
+			if !errors.Is(err, tc.want) || batches != 2 || singles != 0 {
+				t.Fatalf("focus changed between batches: err=%v want=%v batches=%d singles=%d", err, tc.want, batches, singles)
+			}
+		})
 	}
 }

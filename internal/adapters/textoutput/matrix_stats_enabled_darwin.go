@@ -362,7 +362,43 @@ func matrixBoardRead() {
 	}
 }
 
+// Suspend only the test transaction after reading the app's focus.
+// Neither the AX response nor the subsequent leaf attributes are forged.
+type matrixAppTransition struct {
+	run   func() bool
+	fired atomic.Bool
+}
+
+var matrixTransition atomic.Pointer[matrixAppTransition]
+
+func ArmMatrixAppTransition(run func() bool) func() bool {
+	plan := &matrixAppTransition{run: run}
+	matrixTransition.Store(plan)
+	return func() bool {
+		matrixTransition.CompareAndSwap(plan, nil)
+		return plan.fired.Load()
+	}
+}
+
 func matrixPasteFault(api *nativeAPI) {
+	if plan := matrixTransition.Load(); plan != nil && api.copyMultiple != nil {
+		batch := api.copyMultiple
+		api.copyMultiple = func(e, names uintptr, options uint32, out *uintptr) int32 {
+			code := batch(e, names, options, out)
+			if code == axErrorSuccess && !plan.fired.Load() {
+				for i := int64(0); i < api.cfArrayGetCount(names); i++ {
+					if api.stringEquals(api.cfArrayGetValueAtIndex(names, i), "AXFocusedUIElement") {
+						if !plan.run() {
+							return axErrorCannotComplete
+						}
+						plan.fired.Store(true)
+						break
+					}
+				}
+			}
+			return code
+		}
+	}
 	if plan := matrixSlowBoard.Load(); plan != nil {
 		time.Sleep(350 * time.Millisecond)
 		plan.armed.Store(true)

@@ -2045,6 +2045,17 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 			if err = api.prefetchDirectLeaf(focVal, expected.marker != 0); err != nil {
 				return err
 			}
+			// Focus can move between the application and leaf batches while
+			// the old editor still exposes the same range and marker. Use
+			// the leaf evidence we already fetched. Opaque containers may
+			// legitimately report false even when the window owns focus.
+			if expected.directFinalRole == "editor" {
+				if focused, known, readErr := api.deliveryBooleanAttribute(focVal, "AXFocused"); readErr != nil {
+					return readErr
+				} else if known && !focused {
+					return ErrFocusedElementChanged
+				}
+			}
 			if err = checkResponderWindow(api, focVal, expected.window); err != nil {
 				return err
 			}

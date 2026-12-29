@@ -24,3 +24,4 @@
 - 最后一次焦点检查后紧贴发键复核剪贴板租约。外部输入法未决时，恢复路径从原句取得剪贴板代次，换代后只保留手动取回。完整宿主夹具在最后一次检查期间插入新复制，核对零发键、原样保留和历史记录。
 
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+- Before posting a direct Unicode event, check the concrete editor’s focus flag from the existing leaf batch. The app can report the frozen editor just before focus moves. Preserve the opaque-container and unavailable-attribute paths. The browser case `focus_between_batches` moves real focus after the application reply.

@@ -45,6 +45,7 @@ func browserDirectMatrixCases() []matrixCase {
 		{"secure_keep", "password", "password", "", true, textoutput.ErrSecureInput},
 		{"focus_drift", "input", "textarea", "same_range", false, textoutput.ErrFocusedElementChanged},
 		{"second_field_same_range", "input", "field2", "same_range", false, textoutput.ErrFocusedElementChanged},
+		{"focus_between_batches", "input", "field2", "after_app_batch", false, textoutput.ErrFocusedElementChanged},
 	}
 	cases = append(cases, browserDirectScrollMatrixCases()...)
 	cases = append(cases, []matrixCase{
