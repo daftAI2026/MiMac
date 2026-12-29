@@ -127,29 +127,33 @@ func (p *pausePreview) observe(samples []int16) bool {
 }
 
 func (p *pauseDetector) track(samples []int16, threshold int) {
-	const frameSamples = SampleRate / 50
 	for _, v := range samples {
-		n := int64(v)
-		if n < 0 {
-			n = -n
-		}
-		p.energy += n
-		p.frame++
-		if p.frame < frameSamples {
-			continue
-		}
-		p.peak = max(p.peak, p.energy)
-		if p.peak > 0 && p.energy <= p.peak/32 {
-			p.quiet++
-			if p.quiet == threshold {
-				p.armed = true
-			}
-		} else {
-			p.quiet = 0
-			p.armed = false
-		}
-		p.energy, p.frame = 0, 0
+		p.trackSample(v, threshold)
 	}
+}
+
+func (p *pauseDetector) trackSample(v int16, threshold int) {
+	const frameSamples = SampleRate / 50
+	n := int64(v)
+	if n < 0 {
+		n = -n
+	}
+	p.energy += n
+	p.frame++
+	if p.frame < frameSamples {
+		return
+	}
+	p.peak = max(p.peak, p.energy)
+	if p.peak > 0 && p.energy <= p.peak/32 {
+		p.quiet++
+		if p.quiet == threshold {
+			p.armed = true
+		}
+	} else {
+		p.quiet = 0
+		p.armed = false
+	}
+	p.energy, p.frame = 0, 0
 }
 
 func (s *continuousSink) stopPauseLocked() {

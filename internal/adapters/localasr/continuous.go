@@ -252,6 +252,14 @@ func (s *continuousSink) consume() {
 		}
 		s.coveredSamples += int64(n / 2)
 		s.tailDetector = pauseDetector{}
+		// Some or all of the new pause may have arrived while the previous
+		// decode was in flight. Seed the detector once at the confirmed cut.
+		// Never scan the backlog when the next piece or Drain is due.
+		if s.canTrackTailLocked() && !s.shouldConsumeLocked() {
+			for i := 0; i < len(s.pending); i += 2 {
+				s.tailDetector.trackSample(int16(binary.LittleEndian.Uint16(s.pending[i:])), earlyPiecePauseSamples/pauseFrameSamples)
+			}
+		}
 		grew := appendPiece(&s.result, text)
 		if planning && early && !s.sealed && !s.planningEnded() && grew && s.earlyNotify != nil {
 			notify := s.earlyNotify

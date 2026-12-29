@@ -238,3 +238,104 @@ func dataForTailTest() []int16 {
 	}
 	return earlyTestPCM(47, pauses...)
 }
+
+// A pause can arrive entirely while the preceding piece owns the worker.
+// Stop closes planning, not the stream of accepted samples.
+func TestTailPauseDuringClaimedPiece(t *testing.T) {
+	for _, name := range []string{"ready", "stopped", "rejected", "cancelled", "resumed"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			plan, stop := context.WithCancel(ctx)
+			defer stop()
+			entered, release := make(chan struct{}), make(chan struct{})
+			var requests [][]byte
+			var hints, notifications int
+			sink := newContinuousSink(ctx, func(c context.Context, b []byte) (string, error) {
+				requests = append(requests, bytes.Clone(b))
+				if len(requests) == 1 {
+					close(entered)
+					select {
+					case <-release:
+					case <-c.Done():
+						return "", c.Err()
+					}
+					if name == "rejected" {
+						return "", fmt.Errorf("refused before submission")
+					}
+					return "first", nil
+				}
+				return "tail", nil
+			})
+			defer sink.Close()
+			rec := &Recognizer{Sink: sink, session: ctx}
+			rec.BindPiecePlanning(plan)
+			if err := sink.enableEarlyPieces(func(string, int64, int64) { notifications++ }); err != nil {
+				t.Fatal(err)
+			}
+			const cut = 12*SampleRate + SampleRate/2
+			pcm := earlyTestPCM(24, [2]int{12 * SampleRate, 13 * SampleRate}, [2]int{23 * SampleRate, 24 * SampleRate})
+			if name == "resumed" {
+				pcm = append(pcm, earlyTestPCM(1)...)
+			}
+			sink.prefetch = func(_ context.Context, start int64, b []byte) {
+				hints++
+				if start != cut || !bytes.Equal(b, testPCMBytes(pcm[cut:])) {
+					t.Error("preview used a different origin")
+				}
+			}
+			if err := sink.TryWrite(pcm[:20*SampleRate]); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if err := sink.TryWrite(pcm[20*SampleRate:]); err != nil {
+				t.Fatal(err)
+			}
+			if name == "stopped" {
+				stop()
+			}
+			if name == "cancelled" {
+				if err := sink.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if hints != 0 || notifications != 0 || len(requests) != 1 {
+					t.Fatal("cancelled work escaped")
+				}
+				return
+			}
+			close(release)
+			waitTailConsumer(t, sink, ctx)
+			if (name == "ready" && hints != 1) || (name != "ready" && hints != 0) {
+				t.Errorf("hints=%d", hints)
+			}
+			if notifications != 0 && (name == "stopped" || name == "rejected") {
+				t.Error("unexpected publication")
+			}
+			stop()
+			if err := sink.TryWrite([]int16{7, -7, 9}); err != nil {
+				t.Fatal(err)
+			}
+			if err := sink.Drain(ctx); err != nil {
+				t.Fatal(err)
+			}
+			data := testPCMBytes(append(pcm, 7, -7, 9))
+			if len(requests) != 2 || !bytes.Equal(requests[0], data[:2*cut]) {
+				t.Fatal("wrong claimed input")
+			}
+			tail, want := data[2*cut:], "first tail"
+			if name == "rejected" {
+				tail, want = data, "tail"
+			}
+			if !bytes.Equal(requests[1], tail) {
+				t.Fatal("unclaimed audio lost or duplicated")
+			}
+			if text, final, err := sink.Transcript(); err != nil || !final || text != want {
+				t.Fatalf("%q %t %v", text, final, err)
+			}
+		})
+	}
+}
