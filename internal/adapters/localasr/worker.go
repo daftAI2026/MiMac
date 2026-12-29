@@ -82,7 +82,7 @@ type AudioStats struct {
 // worker is shared by later presses.
 type WorkerMetadata struct {
 	Generation    uint64
-	RecoveryFrom  uint64 // previous generation of a local, drain-only suffix recovery
+	RecoveryFrom  uint64 // previous generation of a local suffix recovery
 	RequestIssued bool
 	Audio         AudioStats
 	ShortTail     ShortTailStats

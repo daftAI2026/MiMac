@@ -131,8 +131,8 @@ func (r *Runtime) recoverFinal(ctx context.Context, load *workerLoad, request *w
 		return nil
 	}
 	r.mu.Lock()
-	// Once a piece has been issued, the rest of this press must stay on
-	// its original worker generation, even if a later preview fails.
+	// Preview failure must never rebind an issued or replacement request.
+	// Only resumeSuffix may start a new request after a confirmed exit.
 	if request != nil && (request.issued.Load() || request.recoveryFrom != 0) {
 		defer r.mu.Unlock()
 		if request.rebound != nil {
