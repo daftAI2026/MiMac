@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# [INPUT] Fixed-schema audio-session log events with optional previous-editor evidence.
+# [INPUT] Fixed-schema audio-session log events with optional previous-editor evidence and native write timings.
 # [OUTPUT] Per-device summaries of capture, microphone selection and delivery.
 # [POS] Bounded delivery, selection and worker receipt inspection.
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -57,7 +57,8 @@ CHECK_REJECTIONS = {"identity_unknown", "cross_window", "old_control_live", "sec
                     "timeout", "lookup_failed", "none", "unknown"}
 CHECK_FIELDS = {"capture_check_step", "capture_check_ax_calls", "capture_check_slowest_ms",
                 "refetch_start_remaining_ms", "capture_check_reject"}
-OPTIONAL_TIMING_FIELDS = {"ax_depth", "clipboard_snapshot_ms"}
+WRITE_TIMING_FIELDS = {"write_prepare_us", "write_call_us", "write_finish_us"}
+OPTIONAL_TIMING_FIELDS = {"ax_depth", "clipboard_snapshot_ms"} | WRITE_TIMING_FIELDS
 GAP_CODES = {
     "gap_skip": {"none", "wrong_step", "retry_used", "input_changed", "no_counter", "expired", "not_direct",
                  "strict_route", "empty_field", "no_frozen_range", "identity", "range_source", "protection",
@@ -354,6 +355,15 @@ def delivery_diagnostics(fields: dict, line_number: int) -> dict:
             or any(fields[key] not in values for key, values in codes.items())):
         raise ValueError(f"line {line_number}: invalid output rejection codes")
     result = {key: fields[key] for key in present}
+    # Match directFinalTraceFields. A measured pre-send rejection has only
+    # preparation time. Older receipts may omit the entire timing group.
+    write_times = present & WRITE_TIMING_FIELDS
+    if write_times:
+        expected = WRITE_TIMING_FIELDS if fields.get("sent") == "1" else {"write_prepare_us"}
+        if not DETAIL_FIELDS <= present or write_times != expected:
+            raise ValueError(f"line {line_number}: invalid write timing phases")
+        for key in write_times:
+            result[key] = metric_integer(fields[key], line_number, high=60_000_000)
     if "clipboard_snapshot_ms" in present:
         if not DETAIL_FIELDS <= present or fields.get("final_transport") != "pid_paste":
             raise ValueError(f"line {line_number}: misplaced clipboard timing")

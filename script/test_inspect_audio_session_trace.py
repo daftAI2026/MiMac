@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# [INPUT] Synthetic audio-session logs and delivery records.
+# [INPUT] Synthetic audio-session logs, delivery records and write timings.
 # [OUTPUT] Device isolation, microphone allowlist and summary regressions.
 # [POS] Offline audio trace inspector and fixed diagnostic tests.
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -306,6 +306,41 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
         for rejected in (fields.replace("container", "private"), " rejection_stage=capture"):
             with self.assertRaisesRegex(ValueError, "invalid output rejection codes"):
                 parse_trace_line(line + rejected, 1)
+
+    def test_direct_write_timing_requires_the_recorded_send_phase(self):
+        event = row("2026-11-28T10:00:04Z", session=8, event="dictation_output_delivery",
+                    stage="delivery", result="inserted")
+        facts = (" delivery_status=confirmed_inserted delivery_attempted=1 clipboard_handled=0"
+                 " delivery_error=none menu_available=0 clipboard_disposition=none")
+        detail = (" ax_stage=post ax_role=editor ax_reason=unknown ax_operation=ax_selected_text ax_code=0"
+                  " focus_refetches=0 final_transport=ax_selected_text step=readback first_ax_code=0 last_ax_code=0"
+                  " remaining_ms=437 refetch_attempted=0 refetch_adopted=0 refetch_skip=none sent=1 readback=confirmed")
+        line = event + facts + detail
+        timing = " write_prepare_us=4428 write_call_us=97307 write_finish_us=56701"
+        self.assertNotIn("write_call_us", parse_trace_line(line, 1)["delivery_receipt"])
+        parsed = parse_trace_line(line + timing + " ax_depth=4", 1)["delivery_receipt"]
+        self.assertEqual([parsed[k] for k in ("write_prepare_us", "write_call_us", "write_finish_us")],
+                         [4428, 97307, 56701])
+        direct = row("2026-11-28T10:00:05Z", session=8, event="direct_final", stage="delivery", result="inserted")
+        self.assertEqual(parse_trace_line(direct + detail + timing, 1)["direct_final"]["write_call_us"], 97307)
+        blocked = (row("2026-11-28T10:00:04Z", session=8, event="dictation_output_delivery",
+                       stage="delivery", result="failed")
+                   + " delivery_status=blocked_before_send delivery_attempted=1 clipboard_handled=1"
+                     " delivery_error=deadline_exceeded rejection_stage=post rejection_role=container"
+                     " rejection_reason=expired ax_operation=pid_paste ax_code=0 focus_refetches=0"
+                     " final_transport=pid_paste step=before_borrow first_ax_code=0 last_ax_code=0"
+                     " remaining_ms=0 refetch_attempted=0 refetch_adopted=0 refetch_skip=expired sent=0 readback=none")
+        for n in (0, 60000000):
+            observed = parse_trace_line(blocked + f" write_prepare_us={n}", 1)["delivery_receipt"]
+            self.assertEqual(observed["write_prepare_us"], n)
+            self.assertNotIn("write_call_us", observed)
+        for bad in (blocked + timing, line + " write_call_us=1", line + " write_prepare_us=1",
+                    line + timing.replace(" write_call_us=97307", ""), event + facts + timing,
+                    line + timing.replace("4428", "-1"), line + timing.replace("97307", "60000001"),
+                    line + timing.replace("56701", "draft"), line + timing + " write_finish_us=2",
+                    line + timing + " write_text=unknown"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_trace_line(bad, 1)
 
     def test_ax_depth_is_optional_bounded_and_keeps_legacy_receipts_readable(self):
         base = row("2026-11-28T10:00:04Z", session=8, event="dictation_output_delivery",
