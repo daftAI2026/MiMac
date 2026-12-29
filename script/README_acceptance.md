@@ -136,6 +136,8 @@ python3 script/inspect_audio_session_trace.py --trace "$DATA/audio-session.log" 
   --pid "$PID" --start "$START_UTC" --end "$END_UTC"
 ```
 
+本机识别验短余音时，按同一按压的 `pcm_receipt` 核对四个计数。`tail_parents` 统计成功识别时引用过短余音试算的请求，`tail_reported` 统计其中返回有效词元计数的请求，`tail_checked` 和 `tail_kept` 累计核验与采纳的词元。采纳须见 `tail_kept > 0`。未报告的请求标未知，旧版本整组缺失也标未知。首段预览和完整声学窗单独处理。性能对照保留零命中轮次，分别统计松手到定稿和到编辑器回读的时间。
+
 只查 Seed 时可单独传入 `--metrics`，无需导出遥控器日志。检查器按 PID、代际、会话、终态事件和原始时间戳匹配，在 `pcm_receipt` 中保留数值与固定枚举。`seed_final_kind` 区分 `text`、`blank`、`missing_text` 和 `no_payload`。`seed_partials` 统计收到的非空草稿，`seed_partials_accepted` 统计本轮接受的草稿。`seed_reported_audio_ms=-1` 表示服务时长未知，`seed_tail_to_final_ms` 从本地开始发送尾帧计到解出末帧。空定稿另核对 `delivery_receipts` 中的 `no_final` 和未尝试写入。
 
 先按 PID、代际、会话、终态事件和时间核对两份宿主日志，再按连接号、流编号核对原生回调。流编号 0 有效。重复编号、截断或缺失时不按时间远近猜测。每次 `Audio arrival window` 记录相对 AUDIO_START 的到达区间、包数、字节数和同步派发到 Go 的耗时。相邻秒之间的间隔计入后包所在段。连续空段在下次到包或流结束时合并。没有后续事件时，尾段可能尚未输出。分别核对原生计数、解码、音源读出、接收队列和目标实际读入。`source_gap_ms` 为按住时长减去音源时长的非负差，最长回调间隔见 `max_packet_gap_us`。两者都不能独立证明蓝牙断开。

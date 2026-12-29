@@ -14,6 +14,7 @@ import (
 )
 
 func TestShortTailDraftWire(t *testing.T) {
+	t.Setenv("MIMAC_TEST_TAIL_COUNTERS", "1")
 	for _, tc := range []struct {
 		name, capability, prompt string
 		want                     bool
@@ -60,6 +61,13 @@ func TestShortTailDraftWire(t *testing.T) {
 			}
 			if strings.Contains(got, `"window_parent":"2"`) != tc.want || strings.Contains(got, `"prefetch_draft"`) || strings.Contains(got, `"prefetch"`) || strings.Contains(got, `"draft"`) {
 				t.Fatalf("unexpected tail handoff: %s", got)
+			}
+			want := ShortTailStats{}
+			if tc.want {
+				want = ShortTailStats{Parents: 1, Reported: 1, Checked: 8, Kept: 7}
+			}
+			if stats := rec.WorkerMetadata().ShortTail; stats != want {
+				t.Fatalf("short tail = %+v, want %+v", stats, want)
 			}
 			if rec.request.audio.ReceivedSamples != len(data) {
 				t.Fatalf("accounted %d", rec.request.audio.ReceivedSamples)
@@ -175,5 +183,15 @@ func TestShortTailAdmissionAndLongWindow(t *testing.T) {
 				t.Fatalf("decode %v", decoded)
 			}
 		})
+	}
+}
+
+func TestShortTailCounterEvidence(t *testing.T) {
+	var stats ShortTailStats
+	for _, pair := range [][2]string{{"", ""}, {"null", "2"}, {"0", "1"}, {"-2", "0"}, {"8", `"7"`}, {"0", "0"}, {"7", "6"}, {"5", "5"}} {
+		stats.record(workerResponse{DraftChecked: []byte(pair[0]), DraftKept: []byte(pair[1])})
+	}
+	if stats != (ShortTailStats{Parents: 8, Reported: 3, Checked: 12, Kept: 11}) {
+		t.Fatal(stats)
 	}
 }

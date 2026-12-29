@@ -107,7 +107,7 @@ func (r *Runtime) runPreview(ctx context.Context, load *workerLoad, id string, p
 	if err != nil {
 		return "", false, err
 	}
-	return w.result(id, issued)
+	return w.result(id, issued, nil)
 }
 
 // Called with mu held. No retirement, pressure fence or switch of model may

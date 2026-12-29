@@ -1,5 +1,5 @@
 // [INPUT] A pinned catalog model, route lifecycle, host activity, bounded PCM, optional prompt, acoustic window or same-press draft.
-// [OUTPUT] A final or preview transcript or error and content-free request diagnostics.
+// [OUTPUT] A final or preview transcript or error and content-free request and short-tail diagnostics.
 // [POS] Host-leased local inference. Update CLAUDE.md when its lifecycle changes.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package localasr
@@ -84,6 +84,7 @@ type WorkerMetadata struct {
 	Generation    uint64
 	RequestIssued bool
 	Audio         AudioStats
+	ShortTail     ShortTailStats
 	ExitReason    WorkerExitReason
 }
 
@@ -174,16 +175,17 @@ type workerLoad struct {
 }
 
 type workerRequest struct {
-	priority RequestPriority
-	rebound  *workerLoad // guarded by Runtime.mu
-	epoch    uint64
-	grace    time.Duration
-	options  RequestOptions
-	windowID string     // wire ID only for the current press’s preview producer
-	tail     tailWindow // one acoustic-only window, protected by Runtime.mu
-	preview  pauseDraft // completed prefix of this request only, guarded by Runtime.mu
-	audio    AudioStats // guarded by Runtime.mu
-	issued   atomic.Bool
+	priority  RequestPriority
+	rebound   *workerLoad // guarded by Runtime.mu
+	epoch     uint64
+	grace     time.Duration
+	options   RequestOptions
+	windowID  string         // wire ID only for the current press’s preview producer
+	tail      tailWindow     // one window or draft, protected by Runtime.mu
+	shortTail ShortTailStats // press-local totals, protected by Runtime.mu
+	preview   pauseDraft     // completed prefix of this request only, guarded by Runtime.mu
+	audio     AudioStats     // guarded by Runtime.mu
+	issued    atomic.Bool
 }
 
 func NewRuntime(resources string, keepRunning func(string) func()) *Runtime {
@@ -578,9 +580,13 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 		if !preview {
 			previewID := request.preview.windowID
 			options.draft = request.takeDraft(load.generation, audio.ReceivedSamples)
+			short := request.tail.shortSamples != 0
 			options.windowParent = request.takeTailWindow(load.generation, audio.ReceivedSamples)
 			if options.draft != "" {
 				options.windowParent = previewID
+			} else if short && options.windowParent != "" {
+				// Collect on the stack until generation and cancellation checks pass.
+				options.tailReceipt = new(ShortTailStats)
 			}
 		}
 		request.audio.ReceivedSamples += audio.ReceivedSamples
@@ -671,6 +677,12 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	r.scheduleIdle()
 	if err != nil {
 		return "", err
+	}
+	if s := options.tailReceipt; s != nil && issued {
+		request.shortTail.Parents += s.Parents
+		request.shortTail.Reported += s.Reported
+		request.shortTail.Checked += s.Checked
+		request.shortTail.Kept += s.Kept
 	}
 	return strings.TrimSpace(text), nil
 }
@@ -776,6 +788,7 @@ func (r *Runtime) workerMetadataLocked(load *workerLoad, request *workerRequest)
 	if request != nil {
 		metadata.RequestIssued = request.issued.Load()
 		metadata.Audio = request.audio
+		metadata.ShortTail = request.shortTail
 	}
 	return metadata
 }
@@ -1034,6 +1047,8 @@ type workerResponse struct {
 	Version       json.RawMessage `json:"version"`
 	Model         json.RawMessage `json:"model"`
 	Defaults      json.RawMessage `json:"defaults"`
+	DraftChecked  json.RawMessage `json:"draft_checked"`
+	DraftKept     json.RawMessage `json:"draft_kept"`
 	TailDraft     json.RawMessage `json:"tail_draft"`
 	TailPrefetch  json.RawMessage `json:"tail_prefetch"`
 	PrefixWindows json.RawMessage `json:"prefix_windows"`
@@ -1144,10 +1159,10 @@ func (w *modelWorker) transcribe(id string, pcm []byte, options RequestOptions) 
 	if err != nil {
 		return "", issued, fmt.Errorf("local ASR: send PCM: %w", err)
 	}
-	return w.result(id, issued)
+	return w.result(id, issued, options.tailReceipt)
 }
 
-func (w *modelWorker) result(id string, issued bool) (string, bool, error) {
+func (w *modelWorker) result(id string, issued bool, tail *ShortTailStats) (string, bool, error) {
 	for {
 		response, err := w.read()
 		if err != nil {
@@ -1160,6 +1175,9 @@ func (w *modelWorker) result(id string, issued bool) (string, bool, error) {
 		case "progress":
 			continue
 		case "end", "result":
+			if tail != nil && issued {
+				tail.record(response)
+			}
 			return response.Text, issued, nil
 		case "cancelled":
 			return "", issued, ErrWorkerProtocolCancelled

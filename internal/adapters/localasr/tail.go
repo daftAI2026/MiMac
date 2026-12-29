@@ -3,7 +3,29 @@
 // [POS] Same serial consumer and worker. Never supplies text or advances the audio cursor.
 package localasr
 
-import "context"
+import (
+	"context"
+	"strconv"
+)
+
+// ShortTailStats counts successful foreground handoffs within one press.
+// Reported distinguishes an explicit zero from absent or unusable counters.
+// Only the worker can confirm that a token was verified or accepted.
+type ShortTailStats struct {
+	Parents, Reported, Checked, Kept uint64
+}
+
+func (s *ShortTailStats) record(response workerResponse) {
+	s.Parents++
+	checked, e1 := strconv.ParseUint(string(response.DraftChecked), 10, 32)
+	kept, e2 := strconv.ParseUint(string(response.DraftKept), 10, 32)
+	if e1 != nil || e2 != nil || kept > checked {
+		return
+	}
+	s.Reported++
+	s.Checked += checked
+	s.Kept += kept
+}
 
 // v1 covers one 800-frame window plus a frame of right context for the
 // frontend. The worker compares the complete normalized features again.

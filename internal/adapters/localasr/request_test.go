@@ -1,5 +1,5 @@
 // [INPUT] Synthetic PCM and JSON Lines worker handshakes.
-// [OUTPUT] Per-press silence, prompt isolation and wire compatibility checks.
+// [OUTPUT] Per-press silence, prompt isolation, draft counters and wire compatibility checks.
 // [POS] Managed local recognition request tests.
 package localasr
 
@@ -97,7 +97,12 @@ func TestJSONWorkerHelper(t *testing.T) {
 			digest.Write(msg.PCM)
 		case "transcribe":
 			text := fmt.Sprintf("%x %s", digest.Sum(nil), lines.Text())
-			if out.Encode(map[string]string{"type": "end", "id": msg.ID, "text": text}) != nil {
+			response := map[string]any{"type": "end", "id": msg.ID, "text": text}
+			if os.Getenv("MIMAC_TEST_TAIL_COUNTERS") == "1" {
+				// Also send on unrelated requests. Only the short parent can count.
+				response["draft_checked"], response["draft_kept"] = 8, 7
+			}
+			if out.Encode(response) != nil {
 				os.Exit(4)
 			}
 			digest.Reset()

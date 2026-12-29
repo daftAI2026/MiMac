@@ -285,3 +285,15 @@ func TestOfflineTracePrioritizesSpecificCauses(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestShortTailTraceCounters(t *testing.T) {
+	m := localasr.WorkerMetadata{Generation: 1, RequestIssued: true, Audio: localasr.AudioStats{ReceivedSamples: 384000, HasNonZeroPCM: true},
+		ShortTail: localasr.ShortTailStats{Parents: 2, Reported: 1, Checked: 8, Kept: 7}}
+	r := recognitionFinalReceipt{worker: m}
+	if got := r.fields(); !strings.HasSuffix(got, " tail_parents=2 tail_reported=1 tail_checked=8 tail_kept=7") {
+		t.Fatal(got)
+	}
+	if strings.Contains(workerTraceFields(m), "tail_") {
+		t.Fatal("tail evidence outside successful local completion")
+	}
+}

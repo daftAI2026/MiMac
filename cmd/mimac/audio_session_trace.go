@@ -1,4 +1,4 @@
-// [INPUT] Session tokens, stage outcomes, editor and relay observations and audio counters.
+// [INPUT] Session tokens, stage outcomes, editor and relay observations and audio and short-tail counters.
 // [OUTPUT] Event-timed edge, microphone, write timing and completion diagnostics without device names or content.
 // [POS] Host audio-session tracing, including lease and worker failures.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -424,7 +424,9 @@ func (r *recognitionFinalReceipt) fields() string {
 		return ""
 	}
 	if r.worker.Generation != 0 {
-		return workerTraceFields(r.worker) + fmt.Sprintf(" localasr_audio_stats_samples=%d digital_zero_skips=%d nonzero_pcm=%d", r.worker.Audio.ReceivedSamples, r.worker.Audio.DigitalZeroSkips, boolNumber(r.worker.Audio.HasNonZeroPCM))
+		s := r.worker.ShortTail
+		return workerTraceFields(r.worker) + fmt.Sprintf(" localasr_audio_stats_samples=%d digital_zero_skips=%d nonzero_pcm=%d", r.worker.Audio.ReceivedSamples, r.worker.Audio.DigitalZeroSkips, boolNumber(r.worker.Audio.HasNonZeroPCM)) +
+			fmt.Sprintf(" tail_parents=%d tail_reported=%d tail_checked=%d tail_kept=%d", s.Parents, s.Reported, s.Checked, s.Kept)
 	}
 	m := r.metrics
 	return fmt.Sprintf(" seed_frames=%d seed_samples=%d seed_tail_samples=%d seed_reported_audio_ms=%d seed_gap_min_ms=%.3f seed_gap_max_ms=%.3f seed_tail_to_final_ms=%.3f"+

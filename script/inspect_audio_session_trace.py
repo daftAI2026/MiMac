@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# [INPUT] Fixed-schema audio-session log events with optional previous-editor evidence and native write timings.
+# [INPUT] Fixed-schema audio-session log events with optional previous-editor evidence and native write and short-tail diagnostics.
 # [OUTPUT] Per-device summaries of capture, microphone selection and delivery.
 # [POS] Bounded delivery, selection and worker receipt inspection.
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -148,10 +148,11 @@ SEED_FAILURE = {"seed_phase", "seed_http_status", "seed_dial_ms", "seed_upgrade_
                 "seed_init_write_ms", "seed_ack_ms", "seed_final_wait_ms"}
 SEED_FIELDS = SEED_FINAL | SEED_FAILURE
 WORKER_FIELDS = {"worker_generation", "worker_request_issued", "worker_exit_reason"}
+TAIL_FIELDS = {"tail_parents", "tail_reported", "tail_checked", "tail_kept"}
 LOCAL_AUDIO_FIELDS = {"localasr_audio_stats_samples", "digital_zero_skips", "nonzero_pcm"}
 WORKER_EXITS = {"none", "unexpected_exit", "reclaimed", "idle_timeout", "context_cancelled",
                 "deadline_exceeded", "protocol_cancelled", "retired", "runtime_closed", "unknown"}
-OPTIONAL_TRACE_FIELDS |= SEED_FIELDS | WORKER_FIELDS | LOCAL_AUDIO_FIELDS
+OPTIONAL_TRACE_FIELDS |= SEED_FIELDS | WORKER_FIELDS | LOCAL_AUDIO_FIELDS | TAIL_FIELDS
 
 
 def parse_seed(fields, record, line_number):
@@ -258,6 +259,17 @@ def parse_metrics(fields, record, line_number):
                 or (skips and (nonzero or not count))):
             raise ValueError(f"line {line_number}: conflicting local audio receipt")
         receipt.update(localasr_audio_stats_samples=count, digital_zero_skips=skips, nonzero_pcm=nonzero)
+    tail = fields.keys() & TAIL_FIELDS
+    if tail:
+        if not audio or tail != TAIL_FIELDS:
+            raise ValueError(f"line {line_number}: incomplete short-tail receipt")
+        counts = {key: metric_integer(fields[key], line_number) for key in TAIL_FIELDS}
+        if (counts["tail_reported"] > counts["tail_parents"]
+                or counts["tail_kept"] > counts["tail_checked"]
+                or (counts["tail_checked"] and not counts["tail_reported"])
+                or (counts["tail_parents"] and not receipt["worker_request_issued"])):
+            raise ValueError(f"line {line_number}: conflicting short-tail receipt")
+        receipt.update(counts)
     source = fields.keys() & SOURCE_FIELDS
     if source:
         receipt = record["pcm_receipt"]

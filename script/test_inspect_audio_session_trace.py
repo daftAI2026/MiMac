@@ -147,6 +147,19 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
             self.assertEqual(read(local)["worker_generation"], 7)
             stats = " localasr_audio_stats_samples=12 digital_zero_skips=0 nonzero_pcm=1"
             self.assertTrue(read(local + stats)["nonzero_pcm"])
+            tail = " tail_parents=1 tail_reported=1 tail_checked=8 tail_kept=7"
+            self.assertNotIn("tail_kept", read(local + stats))
+            self.assertEqual(read(local + stats + tail)["tail_kept"], 7)
+            unknown = " tail_parents=1 tail_reported=0 tail_checked=0 tail_kept=0"
+            self.assertEqual(read(local + stats + unknown)["tail_reported"], 0)
+            for bad in (local + tail, local + stats + tail.replace("=8", "=6"),
+                        local + stats + tail.replace("reported=1", "reported=0"),
+                        local + stats + tail.replace("parents=1", "parents=0"),
+                        local + stats + tail.replace("kept=7", "kept=-1"),
+                        local + stats + tail.split(" tail_kept")[0],
+                        local.replace("issued=1", "issued=0") + stats + tail):
+                with self.assertRaises(ValueError):
+                    parse_trace_line(bad, 1)
             quiet = stats.replace("skips=0", "skips=1").replace("pcm=1", "pcm=0")
             self.assertEqual(read(local.replace("issued=1", "issued=0") + quiet)["digital_zero_skips"], 1)
             for bad in (base + stats, local + stats.replace("pcm=1", "pcm=0"), local + stats.split(" digital")[0], local + stats.replace("=12", "=-1"),

@@ -24,11 +24,12 @@ type RequestOptions struct {
 	// Leave empty for unknown speech evidence. Use at most eight LF-separated
 	// terms and 128 UTF-8 bytes. Unsupported or invalid hints are ignored.
 	Prompt        string
-	prefetch      bool   // request one idle acoustic window, without decoder output
-	prefetchDraft bool   // request a checked short-tail hint, never a transcript
-	draft         string // set internally only after the same worker has completed a pause
-	windowParent  string // ID of the preceding preview in this press
-	retainWindows bool   // only set on previews that can lend complete windows
+	prefetch      bool            // request one idle acoustic window, without decoder output
+	prefetchDraft bool            // request a checked short-tail hint, never a transcript
+	draft         string          // set internally only after the same worker has completed a pause
+	windowParent  string          // ID of the preceding preview in this press
+	tailReceipt   *ShortTailStats // only on a foreground handoff of a short tail
+	retainWindows bool            // only set on previews that can lend complete windows
 }
 
 // Open freezes the manifest for one press. Imported HTTP plugins revalidate
