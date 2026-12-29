@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -178,6 +179,101 @@ func TestPieceContractStopDuringOpenPause(t *testing.T) {
 			if before != 0 || calls != 1 || events != 0 || !bytes.Equal(got, testPCMBytes(input)) || !ok || err != nil || text != "原句。" {
 				t.Fatalf("before stop=%d decodes=%d confirmed=%d samples=%d transcript=%q ok=%t err=%v", before, calls, events, len(got)/2, text, ok, err)
 			}
+		})
+	}
+}
+
+// Stop can race a later piece after the first prefix has already escaped.
+// Exercise that state separately from the initial handoff. A failed worker
+// cannot turn a previously published prefix into a successful final.
+func TestPieceContractSecondClaim(t *testing.T) {
+	for _, mode := range []string{"success", "failed", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				input := earlyTestPCM(32, [2]int{12 * SampleRate, 13 * SampleRate}, [2]int{25 * SampleRate, 26 * SampleRate})
+				tail := []int16{7, -7, 9}
+				var calls [][]byte
+				var prefixes []string
+				release := make(chan struct{})
+				request := new(workerRequest)
+				failure := errors.New("failed after issue")
+				s := newContinuousSink(t.Context(), func(ctx context.Context, p []byte) (string, error) {
+					request.issued.Store(true)
+					calls = append(calls, bytes.Clone(p))
+					switch len(calls) {
+					case 1:
+						return "一。", nil
+					case 2:
+						select {
+						case <-ctx.Done():
+							return "", ctx.Err()
+						case <-release:
+						}
+						if mode == "failed" {
+							return "", failure
+						}
+						return "二。", nil
+					default:
+						return "尾。", nil
+					}
+				})
+				defer s.Close()
+				s.request = request
+				if err := s.enableEarlyPieces(func(text string, covered, accepted int64) {
+					prefixes = append(prefixes, text)
+					if covered != int64(125*SampleRate/10) || accepted != int64(len(input)) {
+						t.Errorf("prefix covered=%d accepted=%d", covered, accepted)
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.TryWrite(input); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if len(calls) != 2 || len(prefixes) != 1 || prefixes[0] != "一。" {
+					t.Fatalf("calls=%d prefixes=%v", len(calls), prefixes)
+				}
+				if err := s.TryWrite(tail); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "cancelled" {
+					if err := s.Close(); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					drained := make(chan error, 1)
+					go func() { drained <- s.Drain(t.Context()) }()
+					synctest.Wait()
+					select {
+					case <-drained:
+						t.Fatal("Drain returned while second piece was held")
+					default:
+					}
+					close(release)
+					err := <-drained
+					if (mode == "failed" && !errors.Is(err, failure)) || (mode == "success" && err != nil) {
+						t.Fatalf("Drain returned %v", err)
+					}
+				}
+				text, final, err := s.Transcript()
+				if len(prefixes) != 1 {
+					t.Fatalf("escaped after stop: %v", prefixes)
+				}
+				if mode != "success" {
+					if final || text != "" || len(calls) != 2 {
+						t.Fatalf("partial result escaped or retried: final=%v text=%q calls=%d", final, text, len(calls))
+					}
+					return
+				}
+				want := testPCMBytes(append(input, tail...))
+				if len(calls) != 3 || !bytes.Equal(bytes.Join(calls, nil), want) {
+					t.Fatalf("lost or duplicated PCM across %d requests", len(calls))
+				}
+				if !final || err != nil || text != "一。二。尾。" {
+					t.Fatalf("final=%v text=%q err=%v", final, text, err)
+				}
+			})
 		})
 	}
 }
