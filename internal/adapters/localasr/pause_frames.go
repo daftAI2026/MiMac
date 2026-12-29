@@ -54,6 +54,13 @@ func (c *pauseFrameCache) cut(pcm []byte) (int, bool) {
 		closed := j < len(energy) || samples > earlyPieceWindowEnd
 		if run := j - i; closed && run >= minFrames && run > bestRun {
 			best, bestRun = i+(run/2), run
+			// When the search starts in silence and an impulse masks
+			// the soft onset, the true gap midpoint is unknown. Keep
+			// one pause of lead-in for the next chunk, never moving
+			// past a confirmed return to activity.
+			if i == 0 && j < len(energy) && run > 2*minFrames && c.peak > c.speechPeak() {
+				best = j - minFrames
+			}
 		}
 		i = j
 	}

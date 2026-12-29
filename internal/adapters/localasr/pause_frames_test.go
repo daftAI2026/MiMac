@@ -428,3 +428,30 @@ func TestTransientPeakRecoversOnGrowthAndResets(t *testing.T) {
 		t.Fatal("cache reset lost policy or kept energy")
 	}
 }
+
+func TestEarlyClippedPauseWithTransientKeepsOnsetContext(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		first, last int
+		pop         bool
+		want        int
+	}{
+		{"clipped left gap", 500, 725, true, 710},
+		{"same gap without transient", 500, 725, false, 612},
+		{"short left gap", 500, 520, true, 510},
+		{"complete quiet interval", 520, 720, true, 620},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := pauseTestPCM(20, 60)
+			setPauseTestFrames(data, tc.first, tc.last, 0)
+			if tc.pop {
+				setPauseTestFrames(data, 950, 951, 22000)
+			}
+			var c pauseFrameCache
+			cut, ok := c.cut(pauseTestBytes(data))
+			if !ok || cut != tc.want*pauseFrameSamples*2 {
+				t.Fatalf("got frame %d want %d", cut/(pauseFrameSamples*2), tc.want)
+			}
+		})
+	}
+}
