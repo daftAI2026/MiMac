@@ -25,6 +25,8 @@ func browserDirectMatrixCases() []matrixCase {
 		{"dom_rewrap", "opaque", "opaque", "rewrap", false, nil},
 		{"capture_leaf", "opaque", "opaque", "", false, nil},
 		{"capture_parent", "opaque", "opaque", "", false, nil},
+		{"lock_gap_once", "input", "input", "", false, nil},
+		{"lock_gap_persistent", "input", "input", "", false, textoutput.ErrSelectionChanged},
 		{"capture_live_switch", "input", "field2", "", false, textoutput.ErrFocusedElementChanged},
 		{"opaque", "opaque", "opaque", "", false, nil},
 		{"input", "input", "input", "", false, nil},
@@ -44,6 +46,7 @@ func browserDirectMatrixCases() []matrixCase {
 	}
 	cases = append(cases, browserDirectScrollMatrixCases()...)
 	cases = append(cases, []matrixCase{
+		{"input_counter_focus_return", "input", "input", "", false, nil},
 		// Only the fixture knows which logical field received the replacement.
 		{"destroy_to_sibling", "input", "field2", "replace_input", false, textoutput.ErrFocusedElementChanged},
 		{"destroy_and_rebuild", "input", "input", "replace_input", false, textoutput.ErrFocusedElementChanged},
@@ -74,6 +77,8 @@ func cocoaDirectMatrixCases() []matrixCase {
 		{"textview", "textview", "textview", "", false, nil},
 		{"capture_leaf", "field", "field", "", false, nil},
 		{"capture_parent", "field", "field", "", false, nil},
+		{"lock_gap_once", "field", "field", "", false, nil},
+		{"lock_gap_persistent", "field", "field", "", false, textoutput.ErrSelectionChanged},
 		{"capture_live_switch", "field", "field2", "", false, textoutput.ErrFocusedElementChanged},
 		{"field", "field", "field", "", false, nil},
 		{"input", "input", "input", "", false, nil},
@@ -170,6 +175,8 @@ func (tc matrixCase) inputCounterAction() string {
 	switch tc.name {
 	case "input_counter_same_leaf_same_range", "input_counter_focus_drift":
 		return "same_range"
+	case "input_counter_focus_return":
+		return "focus_bounce"
 	case "input_counter_selection_drift":
 		return "move_caret"
 	default:
@@ -186,6 +193,7 @@ func (tc matrixCase) readDelay() time.Duration {
 	return 6 * time.Millisecond
 }
 
+func (tc matrixCase) lockGap() bool    { return strings.HasPrefix(tc.name, "lock_gap_") }
 func (tc matrixCase) adoptedGap() bool { return strings.HasPrefix(tc.name, "adopt_gap_") }
 
 func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.Time, deliveryErr error) {
@@ -245,12 +253,12 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 			diagnostic.Sent || (tc.reject != context.DeadlineExceeded && errors.Is(deliveryErr, context.DeadlineExceeded)) {
 			t.Fatalf("not safely blocked: %v %+v", deliveryErr, diagnostic)
 		}
-	case (tc.slowBoard() || tc.slowAX() || tc.inputCounterChange() || tc.name == "missing_before_post" || tc.adoptedGap()) && tc.end == "field":
+	case (tc.slowBoard() || tc.slowAX() || tc.inputCounterChange() || tc.name == "missing_before_post" || tc.adoptedGap() || tc.lockGap()) && tc.end == "field":
 		// The Cocoa field editor reports Cmd+V through AppKit, outside the DOM paste counter.
 		if keys != "1" || after.Web["pasteShortcuts"] != "1" || !diagnostic.Sent || diagnostic.FinalTransport != "pid_paste" || status != textoutput.DeliverySentUnverified {
 			t.Fatalf("invalid field paste: %+v", diagnostic)
 		}
-	case tc.slowBoard() || tc.slowAX() || tc.inputCounterChange() || tc.name == "scroll_preserve" || matrixUsesPaste(tc.end) || tc.name == "missing_before_post" || tc.adoptedGap():
+	case tc.slowBoard() || tc.slowAX() || tc.inputCounterChange() || tc.name == "scroll_preserve" || matrixUsesPaste(tc.end) || tc.name == "missing_before_post" || tc.adoptedGap() || tc.lockGap():
 		if pastes != "1" || keys != "1" || after.Web["pasteShortcuts"] != "1" {
 			t.Fatal("expected one paste")
 		}
@@ -265,6 +273,13 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 			t.Logf("final_reply_to_window_paste_ms=%d", stamp-start.UnixMilli())
 		} else {
 			t.Logf("final_reply_to_DOM_paste_ms=%d", stamp-start.UnixMilli())
+			if tc.name == "input_counter_focus_return" || tc.lockGap() {
+				first, err := strconv.ParseInt(after.Web["firstInputMs"], 10, 64)
+				if err != nil || after.Web["inputs"] != "1" || stamp < start.UnixMilli() || first < stamp {
+					t.Fatal("missing or out-of-order editor input")
+				}
+				t.Logf("final_reply_to_DOM_input_ms=%d", first-start.UnixMilli())
+			}
 		}
 		if status != textoutput.DeliverySentUnverified || !diagnostic.Sent || diagnostic.FinalTransport != "pid_paste" || diagnostic.HasRejection {
 			t.Fatalf("invalid paste receipt: %s %+v", status, diagnostic)

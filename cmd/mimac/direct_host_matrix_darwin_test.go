@@ -350,7 +350,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			keepText := tc.name != "history_disabled" && tc.name != "history_audio_only"
 			keepAudio := tc.name != "history_disabled" && tc.name != "history_text_only"
 			var board *textoutput.MatrixClipboard
-			selectionGap := tc.adoptedGap() || tc.name == "missing_before_post" || tc.name == "drift_after_gap"
+			selectionGap := tc.lockGap() || tc.adoptedGap() || tc.name == "missing_before_post" || tc.name == "drift_after_gap"
 			if tc.keep || tc.action != "" || matrixUsesPaste(tc.end) || selectionGap || slowAX || tc.slowBoard() || tc.inputCounterChange() {
 				board = textoutput.SeedMatrixClipboard(t, text)
 				if tc.name == "legacy_formats" {
@@ -485,7 +485,11 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				if ready.Web["inputRange"] != "2-5" {
 					t.Fatal("missing selection baseline")
 				}
-				gapReads = textoutput.ArmMatrixSelectionGap(tc.name == "missing_before_post" || tc.name == "adopt_gap_post", tc.adoptedGap(), tc.adoptedGap() && !blocked)
+				if tc.lockGap() {
+					gapReads = textoutput.ArmMatrixCaptureRangeGap(!blocked)
+				} else {
+					gapReads = textoutput.ArmMatrixSelectionGap(tc.name == "missing_before_post" || tc.name == "adopt_gap_post", tc.adoptedGap(), tc.adoptedGap() && !blocked)
+				}
 				defer gapReads()
 			}
 			var fault func() bool
@@ -553,6 +557,9 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					case changed := <-result:
 						ok := changed.Web["hasFocus"] == "true" && changed.Web["focused"] == tc.end &&
 							changed.Web["keyCount"] == "0" && changed.Web["pasteCount"] == "0" && changed.Web["pasteShortcuts"] == "0"
+						if tc.name == "input_counter_focus_return" {
+							ok = ok && changed.Web["focusReturned"] == "1" && changed.Web["inputRange"] == "2-5"
+						}
 						if tc.name == "input_counter_same_leaf_same_range" {
 							ok = ok && changed.Web["inputRange"] == "2-5"
 						}
@@ -867,7 +874,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			switch {
 			case preempt:
 				want.Delivery = dictationhistory.DeliveryAvailable
-			case tc.name == "adopt_gap_persistent":
+			case tc.name == "adopt_gap_persistent" || tc.name == "lock_gap_persistent":
 				// A missing range is not evidence of a different selection.
 				want.Delivery = dictationhistory.DeliveryBlocked
 			case tc.reject == textoutput.ErrSelectionChanged:
@@ -903,18 +910,20 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if selectionGap {
 				reads := gapReads()
 				t.Logf("missing selection reads=%d step=%s reason=%s", reads, diagnostic.Step, diagnostic.Reason)
-				if tc.adoptedGap() {
+				if tc.adoptedGap() || tc.lockGap() {
 					want := "recovered"
 					if blocked {
 						want = "still_missing"
 					}
-					if diagnostic.PasteOnlyReason != "range_adopted" || diagnostic.RetryReadResult != want || diagnostic.SameLeaf != "yes" || diagnostic.RangeSource != "leaf" {
-						t.Fatalf("wrong range adoption receipt: %+v", diagnostic)
+					if tc.adoptedGap() && diagnostic.PasteOnlyReason != "range_adopted" || diagnostic.RetryReadResult != want || diagnostic.SameLeaf != "yes" || diagnostic.RangeSource != "leaf" {
+						t.Fatalf("wrong selection retry receipt: %+v", diagnostic)
 					}
 				}
 				step, reason := "before_post", "range_changed"
 				if tc.adoptedGap() {
 					step, reason = "before_borrow", "missing_selection"
+				} else if tc.lockGap() {
+					step, reason = "capture_check", "missing_selection"
 				}
 				if reads != 2 || diagnostic.FinalTransport != "pid_paste" || blocked && (diagnostic.Step != step || diagnostic.Reason != reason) ||
 					!blocked && diagnostic.Step != "readback" {

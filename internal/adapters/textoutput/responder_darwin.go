@@ -1,7 +1,7 @@
 //go:build darwin
 
 // [INPUT] Frozen editor, selection, hardware input and original deadline.
-// [OUTPUT] Revalidated paste target or conflict, including invalidated concrete editors.
+// [OUTPUT] Revalidated paste target, with one shared read retry and no retargeting.
 // [POS] Direct paste preflight.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -611,7 +611,17 @@ func pasteGapSkipReason(api *nativeAPI, state, fresh *snapshot, element uintptr)
 	if state.requireEmptyField {
 		return "empty_field"
 	}
-	if state.directFinalStep != "before_borrow" && state.directFinalStep != "before_post" {
+	// Closing capture may confirm a missing range once on the exact
+	// original concrete editor. It cannot adopt a different responder,
+	// reread a marker, or use the post-capture frozen-value fallback.
+	switch state.directFinalStep {
+	case "capture_check":
+		if state.directPasteOnly || state.marker != 0 || state.selection == 0 ||
+			directRangeSource(*state) != "leaf" || !samePasteEditor(api, state, fresh, element) {
+			return "wrong_step"
+		}
+	case "before_borrow", "before_post":
+	default:
 		return "wrong_step"
 	}
 	if state.directFinalReads != 0 || state.directSelectionRetryUsed || !api.directReserveRetry {

@@ -155,7 +155,7 @@ func matrixCaptureFault(api *nativeAPI) {
 			return setter(e, name, out)
 		}
 		api.copyAttributeValue = func(e, name uintptr, out *uintptr) int32 {
-			if gap != nil && gap.adopt && api.stringEquals(name, "AXSelectedTextRange") && gap.captureReads.Add(1) == 1 {
+			if gap != nil && api.stringEquals(name, "AXSelectedTextRange") && gap.omitCaptureRange() {
 				return axErrorNoValue
 			}
 			if api.stringEquals(name, "AXSelectedTextMarkerRange") {
@@ -168,7 +168,7 @@ func matrixCaptureFault(api *nativeAPI) {
 				code := batch(e, names, options, out)
 				if code == axErrorSuccess {
 					maskMatrixBatchSlots(api, names, out, func(name uintptr) (int32, bool) {
-						if gap != nil && gap.adopt && api.stringEquals(name, "AXSelectedTextRange") && gap.captureReads.Add(1) == 1 {
+						if gap != nil && api.stringEquals(name, "AXSelectedTextRange") && gap.omitCaptureRange() {
 							return axErrorNoValue, true
 						}
 						if api.stringEquals(name, "AXSelectedTextMarkerRange") {
@@ -225,16 +225,35 @@ func matrixCaptureFault(api *nativeAPI) {
 // Optionally omit the initial range, so capture_check adopts the real one.
 // The opposite paste gate and all focus and safety reads remain native.
 type matrixSelectionPlan struct {
-	afterBorrow      bool
-	adopt, transient bool
-	captureReads     atomic.Int32
-	reads            atomic.Int32
+	afterBorrow, closing bool
+	adopt, transient     bool
+	captureReads         atomic.Int32
+	reads                atomic.Int32
 }
 
 var matrixSelection atomic.Pointer[matrixSelectionPlan]
 
+// Preserve the real frozen value. Only suppress the subsequent capture
+// confirmation, leaving both clipboard boundaries completely unmodified.
+func (p *matrixSelectionPlan) omitCaptureRange() bool {
+	if p.closing {
+		if p.captureReads.Add(1) == 1 {
+			return false
+		}
+		return p.reads.Add(1) == 1 || !p.transient
+	}
+	return p.adopt && p.captureReads.Add(1) == 1
+}
+
+func ArmMatrixCaptureRangeGap(transient bool) func() int32 {
+	return armMatrixRangeGap(&matrixSelectionPlan{closing: true, transient: transient})
+}
+
 func ArmMatrixSelectionGap(afterBorrow, adopt, transient bool) func() int32 {
-	plan := &matrixSelectionPlan{afterBorrow: afterBorrow, adopt: adopt, transient: transient}
+	return armMatrixRangeGap(&matrixSelectionPlan{afterBorrow: afterBorrow, adopt: adopt, transient: transient})
+}
+
+func armMatrixRangeGap(plan *matrixSelectionPlan) func() int32 {
 	matrixSelection.Store(plan)
 	return func() int32 {
 		matrixSelection.CompareAndSwap(plan, nil)
@@ -353,7 +372,7 @@ func matrixPasteFault(api *nativeAPI) {
 	}
 	matrixInputCounterFault(api, matrixInputCounter.Load())
 	plan := matrixSelection.Load()
-	if plan == nil {
+	if plan == nil || plan.closing {
 		return
 	}
 	single, batch := api.copyAttributeValue, api.copyMultiple

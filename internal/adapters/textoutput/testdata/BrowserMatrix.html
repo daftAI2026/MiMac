@@ -136,7 +136,9 @@ observeEditors("keydown", event => {
   if (event.metaKey && event.code === "KeyV") events.pasteShortcuts++;
 });
 observeEditors("beforeinput", () => events.beforeInputs++);
-observeEditors("input", () => events.inputs++);
+observeEditors("input", () => {
+  if (events.inputs++ === 0) events.firstInputMs = Date.now();
+});
 const scrollScene = document.getElementById("scrollScene");
 document.addEventListener("wheel", e => { events.pageWheel = e.clientX + "," + e.clientY; }, {capture:true,passive:true});
 document.addEventListener("mousemove", e => { events.pageMove = e.clientX + "," + e.clientY; }, {capture:true,passive:true});
@@ -238,12 +240,28 @@ async function poll() {
           }
           scrollOriginal = element;
         }
+        else if (action === "focus_bounce") {
+          if (document.activeElement !== element || element.selectionStart !== 2 || element.selectionEnd !== 5) {
+            throw new Error("invalid focus bounce baseline");
+          }
+          let left = 0, returned = 0;
+          element.addEventListener("focusout", () => left++, {once: true});
+          element.addEventListener("focusin", () => returned++, {once: true});
+          element.blur();
+          element.focus();
+          if (left !== 1 || returned !== 1 || !element.isConnected ||
+              document.activeElement !== element || document.getElementById(target) !== element ||
+              element.selectionStart !== 2 || element.selectionEnd !== 5) {
+            throw new Error("focus failed to return to the same selected field");
+          }
+          events.focusReturned = 1;
+        }
         else if (action === "same_range") { element.focus(); select(element, 2, 5); }
         else if (action === "selection" || action === "move_caret") select(element, 0, 0);
         else if (action === "redirect") redirectOnInput = true;
         else if (action !== "snapshot") throw new Error("unknown command");
         // Settle DOM/AX focus only, never repeat an output request.
-        if (action !== "snapshot" && !(action === "focus" && target === "password") && action !== "same_range" && action !== "rewrap" && action !== "replace_input" && action !== "scroll_live" && action !== "scroll_wheel_live" && action !== "scroll_replace_input" && action !== "move_caret") await sleep(150);
+        if (action !== "snapshot" && !(action === "focus" && target === "password") && action !== "focus_bounce" && action !== "same_range" && action !== "rewrap" && action !== "replace_input" && action !== "scroll_live" && action !== "scroll_wheel_live" && action !== "scroll_replace_input" && action !== "move_caret") await sleep(150);
       } catch (failure) { error = String(failure); }
       await fetch("result", {method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify(state(previous, error))});

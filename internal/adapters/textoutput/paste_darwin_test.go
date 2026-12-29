@@ -424,11 +424,17 @@ func TestDirectPasteFrozenSelection(t *testing.T) {
 		gaps                   int
 		offset, length         int64
 		other, retried, borrow bool
+		capture                bool
 		gapStarted             bool
 		adopted                bool
 		reads                  int
 		reason                 string
 	}{
+		{name: "capture restores real selection", capture: true, gaps: 1, offset: 3, reads: 2},
+		{name: "capture must not borrow a stale range", capture: true, gaps: 2, reads: 2, reason: "missing_selection"},
+		{name: "capture changed selection", capture: true, gaps: 1, length: 2, offset: 3, reads: 2, reason: "range_changed"},
+		{name: "capture sibling same range", capture: true, other: true, gaps: 1, offset: 3, reads: 1, reason: "missing_selection"},
+		{name: "capture already retried", capture: true, retried: true, gaps: 1, offset: 3, reads: 1, reason: "missing_selection"},
 		{name: "fresh AX object", offset: 3, reads: 1},
 		{name: "missing once", gaps: 1, offset: 3, reads: 2},
 		{name: "missing twice before post", gaps: 2, reads: 2},
@@ -457,6 +463,9 @@ func TestDirectPasteFrozenSelection(t *testing.T) {
 				directFinalDeadline: m.api.directDeadline,
 			}
 			state.directSelectionGap = tc.gapStarted
+			if tc.capture {
+				state.directFinalStep = "capture_check"
+			}
 			if tc.adopted {
 				state.directPasteOnly = true
 				state.directPasteOnlyReasons = pasteOnlyRangeAdopted
