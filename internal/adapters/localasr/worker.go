@@ -183,6 +183,7 @@ type workerRequest struct {
 	grace        time.Duration
 	options      RequestOptions
 	windowID     string         // wire ID only for the current press’s preview producer
+	retiredTail  uint64         // same press only, written by the single tail producer after a fenced cancellation
 	tail         tailWindow     // one window or draft, protected by Runtime.mu
 	shortTail    ShortTailStats // press-local totals, protected by Runtime.mu
 	preview      pauseDraft     // completed prefix of this request only, guarded by Runtime.mu

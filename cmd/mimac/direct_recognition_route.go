@@ -26,12 +26,12 @@ type localRecognizer interface {
 }
 
 type piecePlanner interface {
-	BindPiecePlanning(context.Context)
+	BindPiecePlanning(context.Context, bool)
 }
 
-func (l *leasedRecognizer) BindPiecePlanning(life context.Context) {
+func (l *leasedRecognizer) BindPiecePlanning(life context.Context, ordinaryWindow bool) {
 	if r, ok := l.localRecognizer.(piecePlanner); ok {
-		r.BindPiecePlanning(life)
+		r.BindPiecePlanning(life, ordinaryWindow)
 	}
 }
 
@@ -173,7 +173,7 @@ func (s *directRecognitionSink) StartSession(ctx context.Context) error {
 	if err == nil {
 		if p := s.pipeline; p != nil && p.pieceLife != nil {
 			if r, ok := recognizer.(piecePlanner); ok {
-				r.BindPiecePlanning(p.pieceLife)
+				r.BindPiecePlanning(p.pieceLife, p.ordinaryWindow && s.route != nil && s.route.earlyPieces)
 			}
 		}
 		s.startRevision(ctx)

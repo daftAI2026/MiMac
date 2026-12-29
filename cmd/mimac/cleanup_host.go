@@ -17,6 +17,7 @@ import (
 
 type pressPipeline struct {
 	earlyLocalPieces bool
+	ordinaryWindow   bool // Dev-only until the extra work has a measured benefit.
 	pieceLife        context.Context
 	endPieces        context.CancelFunc
 	revision         *revisionPress
@@ -32,10 +33,10 @@ func (s *shell) freezePipeline() *pressPipeline {
 	}
 	prefs := &s.preferencesState.value
 	enabled := prefs.CleanupEnabled && (prefs.CleanupSpacing || prefs.CleanupFilenames || v != nil && v.hasExact)
-	if v == nil && !enabled && s.localRevision == nil && !prefs.EarlyLocalPieces {
+	if !s.development && v == nil && !enabled && s.localRevision == nil && !prefs.EarlyLocalPieces {
 		return nil
 	}
-	p := &pressPipeline{vocab: v, earlyLocalPieces: prefs.EarlyLocalPieces}
+	p := &pressPipeline{ordinaryWindow: s.development, vocab: v, earlyLocalPieces: prefs.EarlyLocalPieces}
 	if p.earlyLocalPieces || s.localRevision != nil {
 		p.pieceLife, p.endPieces = context.WithCancel(context.Background())
 	}

@@ -54,7 +54,9 @@ func TestPreviewWorkerHelper(t *testing.T) {
 			os.Exit(3)
 		}
 	}
-	if mode == "window_cancel" {
+	if strings.HasPrefix(mode, "tail_") {
+		_, _ = os.Stdout.WriteString(strings.Replace(previewReady, `"protocol":3`, `"protocol":3,"prefix_windows":1,"tail_prefetch":1`, 1) + "\n")
+	} else if mode == "window_cancel" {
 		_, _ = os.Stdout.WriteString(strings.Replace(previewReady, `"protocol":3`, `"protocol":3,"prefix_windows":1`, 1) + "\n")
 	} else {
 		emit("ready", "", "")
@@ -67,6 +69,7 @@ func TestPreviewWorkerHelper(t *testing.T) {
 			ID, Type, Op string
 			PCM          []byte
 			Frames, Seq  int
+			Prefetch     bool
 			Retain       bool `json:"retain_windows"`
 		}
 		if framed {
@@ -107,6 +110,19 @@ func TestPreviewWorkerHelper(t *testing.T) {
 				}
 			}
 		case "transcribe":
+			if m.Prefetch {
+				signal()
+				first = 'P'
+				if mode == "tail_hung" {
+					time.Sleep(time.Minute)
+				}
+				continue
+			}
+			if strings.HasPrefix(mode, "tail_") {
+				emit("end", m.ID, "part")
+				pending = ""
+				continue
+			}
 			if first == 'P' && (mode != "window_cancel" || m.Retain) {
 				if mode == "chunk" {
 					os.Exit(7)
@@ -360,5 +376,60 @@ func TestPauseWindowCancellationKeepsWarmFinal(t *testing.T) {
 	}
 	if old.exited() || meta.Generation != s.load.generation {
 		t.Fatalf("healthy worker discarded: opened=%d final=%d", s.load.generation, meta.Generation)
+	}
+}
+
+// Block the optional request at the protocol boundary after a real first
+// piece. Stop must not wait for the whole Drain timeout or replay that piece.
+func TestOrdinaryTailPreemption(t *testing.T) {
+	for _, mode := range []string{"tail_cancel", "tail_hung", "tail_close", "tail_reclaim"} {
+		t.Run(mode, func(t *testing.T) {
+			rt, path, dir := previewFixture(t, mode)
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			life, stop := context.WithCancel(ctx)
+			defer stop()
+			rec, err := rt.Open(ctx, path)
+			testutil.NoError(t, err)
+			defer rec.Close()
+			rec.BindPiecePlanning(life, true)
+			data := earlyTestPCM(60, [2]int{32 * SampleRate, 34 * SampleRate})
+			testutil.NoError(t, rec.TryWrite(data))
+			s := rec.Sink.(*continuousSink)
+			waitPreview(t, ctx, func() bool {
+				_, err := os.Stat(filepath.Join(dir, "entered"))
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if err != nil && s.running == nil {
+					t.Fatal("missing prefetch after confirmed piece")
+				}
+				return err == nil
+			})
+			first := rec.WorkerMetadata().Generation
+			if mode == "tail_close" {
+				testutil.NoError(t, rec.Close())
+				if _, ok, _ := s.Transcript(); ok {
+					t.Fatal("published after cancel")
+				}
+				return
+			}
+			if mode == "tail_reclaim" {
+				rt.Reclaim()
+			}
+			stop()
+			if mode == "tail_reclaim" {
+				if rec.Drain(ctx) == nil || rec.WorkerMetadata().RecoveryFrom != 0 {
+					t.Fatal("reclaimed worker recovered")
+				}
+				return
+			}
+			testutil.NoError(t, rec.Drain(ctx))
+			text, err := rec.FinalText()
+			testutil.NoError(t, err)
+			m := rec.WorkerMetadata()
+			if strings.Count(text, "part") != 2 || m.Audio.ReceivedSamples != len(data) || (m.RecoveryFrom == first) != (mode == "tail_hung") || (m.Generation == first) != (mode != "tail_hung") {
+				t.Fatalf("result=%q first=%d metadata=%+v", text, first, m)
+			}
+		})
 	}
 }

@@ -45,6 +45,8 @@ var errEarlyPiecesCallback = errors.New("local ASR: early pieces callback is req
 
 type continuousSink struct {
 	planning              context.Context
+	stopTail              context.CancelFunc
+	ordinaryWindow        bool
 	prefetch              func(context.Context, int64, []byte)
 	attemptedTail         int64
 	attemptedShort        int64
@@ -217,11 +219,25 @@ func (s *continuousSink) consume() {
 					}
 				} else {
 					s.attemptedTail = start
+					if !s.earlyEnabled {
+						n = 2 * tailWindowSamples
+					}
 				}
 				audio := s.pending[:n:n]
+				hint, cancel := context.WithCancel(s.ctx)
+				s.stopTail = cancel
+				var detach func() bool
+				if s.planning != nil {
+					detach = context.AfterFunc(s.planning, cancel)
+				}
 				s.mu.Unlock()
-				s.prefetch(s.ctx, start, audio)
+				s.prefetch(hint, start, audio)
+				if detach != nil {
+					detach()
+				}
+				cancel()
 				s.mu.Lock()
+				s.stopTail = nil
 				continue
 			}
 			s.final = s.sealed
@@ -282,7 +298,7 @@ func (s *continuousSink) consume() {
 			// A local process exit is distinct from a rejection. Keep the
 			// confirmed prefix and the entire unclaimed suffix in their current
 			// buffers. New work may never inherit the old preview or its tail.
-			if s.restart != nil && s.coveredSamples > 0 && !s.closed && s.err == nil && s.ctx.Err() == nil && unexpectedExit(err) {
+			if s.restart != nil && s.coveredSamples > 0 && !s.closed && s.err == nil && s.ctx.Err() == nil && (unexpectedExit(err) || retiredTailExit(s.request, err)) {
 				s.stopPauseLocked()
 				s.prefetch = nil
 				s.nextPieceCheck = s.acceptedSamples + pieceRecheckSamples
@@ -366,6 +382,9 @@ func (s *continuousSink) Drain(ctx context.Context) error {
 		return openaispeech.ErrSessionEnded
 	}
 	s.sealed = true
+	if s.stopTail != nil {
+		s.stopTail()
+	}
 	s.frames = nil
 	s.stopPauseLocked()
 	stop := context.AfterFunc(ctx, func() { s.cancel(contextError(ctx)) })

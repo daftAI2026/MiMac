@@ -1,4 +1,4 @@
-// [INPUT] One live early-segmentation press and the unclaimed PCM after a successful cut.
+// [INPUT] One live managed press and the unclaimed PCM after a successful cut.
 // [OUTPUT] Optional, single-use window or speculative token identity for the next piece or final.
 // [POS] Same serial consumer and worker. Never supplies text or advances the audio cursor.
 package localasr
@@ -59,7 +59,7 @@ func (r *workerRequest) takeTailWindow(generation uint64, samples int) string {
 
 // BindPiecePlanning closes admission on the release edge, before the final
 // short source read. Authoritative, already claimed audio still drains.
-func (r *Recognizer) BindPiecePlanning(life context.Context) {
+func (r *Recognizer) BindPiecePlanning(life context.Context, ordinaryWindow bool) {
 	c, ok := r.Sink.(*continuousSink)
 	if !ok || life == nil {
 		return
@@ -68,6 +68,7 @@ func (r *Recognizer) BindPiecePlanning(life context.Context) {
 	defer c.mu.Unlock()
 	if c.acceptedSamples == 0 && !c.closed && !c.sealed && c.planning == nil {
 		c.planning = life
+		c.ordinaryWindow = ordinaryWindow
 	}
 }
 
@@ -99,6 +100,13 @@ func (s *continuousSink) trackTailSample(v int16, end int, earliestGapEnd int64)
 // useful prefix as soon as the worker is free. Continuous speech also gets
 // one opportunity, without requiring a pause or arming a timer at Stop.
 func (s *continuousSink) tailDueLocked() bool {
+	// Ordinary live dictation needs no pause detector for the first complete
+	// window. Never spend a hint on recordings, backlog or a released press.
+	if !s.earlyEnabled {
+		return s.ordinaryWindow && s.planning != nil && s.prefetch != nil && !s.sealed && !s.closed && s.interrupted == nil &&
+			s.coveredSamples > s.attemptedTail && len(s.pending) >= 2*tailWindowSamples &&
+			len(s.pending) < 2*managedPieceMinPending && !s.planningEnded()
+	}
 	if !s.canTrackTailLocked() {
 		return false
 	}
@@ -135,11 +143,20 @@ func (r *Runtime) prefetchTail(ctx context.Context, load *workerLoad, owner *wor
 	req.options.prefetch = !short
 	req.options.prefetchDraft = short
 	r.mu.Unlock()
-	if _, err = r.transcribeRequest(ctx, pcm, load, req); err != nil || req.windowID == "" || !req.issued.Load() {
-		return
-	}
+	_, err = r.transcribeRequest(ctx, pcm, load, req)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if err != nil || req.windowID == "" || !req.issued.Load() {
+		// Only the acknowledged owner of a confirmed piece may recover a
+		// suffix after its own unresponsive hint was fenced and reaped.
+		if ctx.Err() != nil && r.failedPreview == load && load.exitReason == WorkerExitReasonContextCancelled {
+			owner.retiredTail = load.generation
+		}
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	if r.load == load && load.epoch == req.epoch && int64(owner.audio.ReceivedSamples) == start {
 		owner.tail = tailWindow{start: start, generation: load.generation, id: req.windowID}
 		if short {

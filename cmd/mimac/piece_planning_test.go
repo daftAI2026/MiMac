@@ -51,3 +51,20 @@ func TestOrdinaryLocalPlannerEndsOnRelease(t *testing.T) {
 		t.Fatal("ordinary local planning not fenced by release")
 	}
 }
+
+func TestOrdinaryWindowRequiresDevelopmentHost(t *testing.T) {
+	s, _, _, _, _ := newTranscriptAudioHost(t, nil)
+	s.development = false
+	if p := s.freezePipeline(); p != nil && p.ordinaryWindow {
+		t.Fatal("ordinary prefetch in release")
+	}
+	s.development = true
+	p := s.freezePipeline()
+	s.development = false
+	if p == nil || !p.ordinaryWindow || p.earlyLocalPieces || p.revision != nil {
+		t.Fatal("Dev did not freeze independent ordinary planning")
+	}
+	if next := s.freezePipeline(); next != nil && next.ordinaryWindow {
+		t.Fatal("ordinary prefetch leaked to next press")
+	}
+}

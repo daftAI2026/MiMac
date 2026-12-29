@@ -120,7 +120,7 @@ func TestSuffixAfterExit(t *testing.T) {
 			}
 			life, endPlanning := context.WithCancel(ctx)
 			defer endPlanning()
-			rec.BindPiecePlanning(life)
+			rec.BindPiecePlanning(life, false)
 			input := earlyTestPCM(length, [2]int{p1 * SampleRate, (p1 + 1) * SampleRate}, [2]int{p2 * SampleRate, (p2 + 1) * SampleRate})
 			first, second := p1*SampleRate+SampleRate/2, p2*SampleRate+SampleRate/2
 			if err := rec.TryWrite(input); err != nil {

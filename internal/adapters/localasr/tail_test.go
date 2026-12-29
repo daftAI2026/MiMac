@@ -124,7 +124,7 @@ func TestTailSchedulingAndStop(t *testing.T) {
 				return "ok", nil
 			})
 			rec := &Recognizer{Sink: sink, session: ctx}
-			rec.BindPiecePlanning(life)
+			rec.BindPiecePlanning(life, false)
 			defer sink.Close()
 			var starts []int64
 			hints := make(chan struct{}, 1)
@@ -269,7 +269,7 @@ func TestTailPauseDuringClaimedPiece(t *testing.T) {
 			})
 			defer sink.Close()
 			rec := &Recognizer{Sink: sink, session: ctx}
-			rec.BindPiecePlanning(plan)
+			rec.BindPiecePlanning(plan, false)
 			if err := sink.enableEarlyPieces(func(string, int64, int64) { notifications++ }); err != nil {
 				t.Fatal(err)
 			}
@@ -355,6 +355,75 @@ func TestTailPauseDuringClaimedPiece(t *testing.T) {
 			}
 			if text, final, err := sink.Transcript(); err != nil || !final || text != want {
 				t.Fatalf("%q %t %v", text, final, err)
+			}
+		})
+	}
+}
+
+func TestOrdinaryTailWindowWire(t *testing.T) {
+	for _, mode := range []string{"live", "disabled", "recorded", "released", "terms", "unsupported"} {
+		t.Run(mode, func(t *testing.T) {
+			ready := strings.Replace(previewReady, `"protocol":3`, `"protocol":3,"prefix_windows":1,"tail_prefetch":1`, 1)
+			if mode == "unsupported" {
+				ready = previewReady
+			}
+			rt, path := jsonRuntime(t, ready)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			opts := RequestOptions{}
+			if mode == "terms" {
+				opts.Prompt = "MiMac"
+			}
+			rec, err := rt.OpenWithOptions(ctx, path, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rec.Close()
+			life, stop := context.WithCancel(ctx)
+			defer stop()
+			if mode != "recorded" {
+				rec.BindPiecePlanning(life, mode != "disabled")
+			}
+			data := earlyTestPCM(62, [2]int{32 * SampleRate, 34 * SampleRate})
+			sink := rec.Sink.(*continuousSink)
+			original := sink.prefetch
+			var lengths []int
+			if original != nil {
+				sink.prefetch = func(c context.Context, start int64, b []byte) {
+					lengths = append(lengths, len(b)/2)
+					original(c, start, b)
+				}
+			}
+			if mode == "released" {
+				stop()
+			}
+			for _, part := range [][]int16{data[:60*SampleRate], data[60*SampleRate:]} {
+				if err := rec.TryWrite(part); err != nil {
+					t.Fatal(err)
+				}
+				waitTailConsumer(t, sink, ctx)
+			}
+			cut := int(sink.coveredSamples)
+			if mode == "live" && (len(lengths) != 1 || lengths[0] != tailWindowSamples || cut <= 0 || len(data)-cut <= 15*SampleRate) {
+				t.Fatalf("cut=%d windows=%v", cut, lengths)
+			}
+			if (mode == "disabled" || mode == "recorded" || mode == "released" || mode == "terms") && len(lengths) > 0 {
+				t.Fatalf("unexpected speculation: %v", lengths)
+			}
+			stop()
+			if err := rec.Drain(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got, err := rec.FinalText()
+			if err != nil || strings.Contains(got, `"window_parent":"2"`) != (mode == "live") || strings.Contains(got, "prefetch_draft") || rec.WorkerMetadata().Audio.ReceivedSamples != len(data) {
+				t.Fatalf("final=%q err=%v", got, err)
+			}
+			if mode != "released" {
+				for _, part := range [][]int16{data[:cut], data[cut:]} {
+					if strings.Count(got, fmt.Sprintf("%x", sha256.Sum256(testPCMBytes(part)))) != 1 {
+						t.Fatalf("wrong coverage: %q", got)
+					}
+				}
 			}
 		})
 	}

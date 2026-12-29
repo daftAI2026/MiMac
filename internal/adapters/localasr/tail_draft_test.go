@@ -123,7 +123,7 @@ func TestShortTailAdmissionAndLongWindow(t *testing.T) {
 			})
 			defer sink.Close()
 			rec := &Recognizer{Sink: sink, session: ctx}
-			rec.BindPiecePlanning(planning)
+			rec.BindPiecePlanning(planning, false)
 			if mode != "ordinary" {
 				if err := rec.EnableEarlySegmentation(); err != nil {
 					t.Fatal(err)
@@ -234,7 +234,7 @@ func TestShortTailResumedGap(t *testing.T) {
 			})
 			defer s.Close()
 			rec := &Recognizer{Sink: s, session: ctx}
-			rec.BindPiecePlanning(planning)
+			rec.BindPiecePlanning(planning, false)
 			if err := rec.EnableEarlySegmentation(); err != nil {
 				t.Fatal(err)
 			}
@@ -300,7 +300,7 @@ func TestEarlyReleaseWithoutPiece(t *testing.T) {
 			defer s.Close()
 			s.prefetch = func(context.Context, int64, []byte) { hints++ }
 			rec := &Recognizer{Sink: s, session: ctx}
-			rec.BindPiecePlanning(plan)
+			rec.BindPiecePlanning(plan, false)
 			if err := rec.EnableEarlySegmentation(); err != nil {
 				t.Fatal(err)
 			}

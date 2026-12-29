@@ -21,6 +21,14 @@ func unexpectedExit(err error) bool {
 		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
+func retiredTailExit(owner *workerRequest, err error) bool {
+	if owner == nil || owner.retiredTail == 0 || !errors.Is(err, ErrWorkerGenerationInvalid) {
+		return false
+	}
+	m, ok := FailureInfo(err)
+	return ok && m.RequestIssued && m.ExitReason == WorkerExitReasonContextCancelled && owner.retiredTail == m.Generation
+}
+
 // resumeSuffix never rebinds an issued request. The previous decoder cannot
 // contribute more text. The new request carries only a frozen speech hint and
 // press counters, never a draft, window ID or speculative parent.
@@ -48,9 +56,11 @@ func (r *Runtime) resumeSuffix(ctx context.Context, original *workerLoad, owner 
 	if owner.rebound != nil {
 		old = owner.rebound
 	}
+	exited := r.recoverable == old.generation && old.exitReason == WorkerExitReasonUnexpected
+	retired := r.failedPreview == old && retiredTailExit(owner, failure)
 	if ctx.Err() != nil || r.closed || r.presses != 1 || r.load != nil || r.generation != old.generation ||
-		r.recoverable != old.generation || old.generation != meta.Generation ||
-		owner.resume != nil || old.reclaimPending || old.invalidated || old.exitReason != WorkerExitReasonUnexpected {
+		(!exited && !retired) || old.generation != meta.Generation ||
+		owner.resume != nil || old.reclaimPending || old.invalidated {
 		r.mu.Unlock()
 		release()
 		if err := contextError(ctx); err != nil {
