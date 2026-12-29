@@ -209,7 +209,25 @@ final class Delegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         webReady = true
         try? String(ProcessInfo.processInfo.processIdentifier).write(to: directory.appendingPathComponent("pid"), atomically: true, encoding: .utf8)
     }
+    // Replay progress belongs to the fixture, not its editors. Only
+    // accepted test-source blocks advance it. Never activate or focus here.
+    private var nextProgressCheck: TimeInterval = 0
+    private var lastProgress = ""
+    private func refreshProgress() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard directWorkflow, now >= nextProgressCheck else { return }
+        nextProgressCheck = now + 0.25
+        guard let progress = try? String(contentsOf: directory.appendingPathComponent("replay.progress"), encoding: .utf8),
+              progress != lastProgress else { return }
+        lastProgress = progress
+        if #available(macOS 11.0, *) {
+            window.subtitle = progress
+            windowEditor.subtitle = progress
+        }
+    }
+
     func poll() {
+        if !busy { refreshProgress() }
         guard webReady, !busy,
               let data = try? Data(contentsOf: directory.appendingPathComponent("command.json")),
               let c = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],

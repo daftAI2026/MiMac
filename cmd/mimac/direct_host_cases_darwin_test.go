@@ -1,7 +1,7 @@
 //go:build darwin && mimac_direct_matrix
 
 // [INPUT] 隔离编辑器和按键用例
-// [OUTPUT] 核对编辑器角色、滚动同叶、控件销毁、选区复读、实际字段和剪贴板
+// [OUTPUT] 核对编辑器角色、滚动同叶、控件销毁、选区复读、实际写入、旁路字段和剪贴板
 // [POS] 原生编辑器用例和预期结果回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -81,6 +81,8 @@ func cocoaDirectMatrixCases() []matrixCase {
 		{"lock_gap_persistent", "field", "field", "", false, textoutput.ErrSelectionChanged},
 		{"capture_live_switch", "field", "field2", "", false, textoutput.ErrFocusedElementChanged},
 		{"field", "field", "field", "", false, nil},
+		{"second_field", "field2", "field2", "", false, nil},
+		{"web_editable", "editable", "editable", "", false, nil},
 		{"input", "input", "input", "", false, nil},
 		{"textarea", "input", "textarea", "", false, nil},
 		{"readonly", "input", "readonly", "", false, nil},
@@ -131,6 +133,9 @@ func checkMatrixFields(t *testing.T, before, after fixtureResult, written, text 
 	t.Helper()
 	fields := []string{"opaque", "input", "field2", "scrollInput", "textarea", "readonly", "editable", "composite", "containerChild", "deep"}
 	if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") == "cocoa" {
+		if before.Other != "untouched" || after.Other != before.Other {
+			t.Fatal("unrelated field changed or missing")
+		}
 		if after.WindowEditor.PasswordLength != 0 {
 			t.Fatal("secure control changed")
 		}

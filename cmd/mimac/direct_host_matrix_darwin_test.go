@@ -3,7 +3,7 @@
 // Opt in via script/verify_browser_text_output.py --direct-workflow.
 // Editors are disposable browser or Cocoa fixtures checked by PID.
 // [INPUT] 合成按键、音频和真实编辑器
-// [OUTPUT] 宿主定稿、安全输入源切换、滚动后同叶验证、控件销毁、选区缺失与漂移、发键计数、独立留存选择、首存与历史回执
+// [OUTPUT] 用例与回放进度、逐项核对计数、宿主定稿、安全输入源切换、滚动后同叶验证、控件销毁、选区缺失与漂移、发键计数、独立留存选择、首存与历史回执
 // [POS] 按键、音频会话、投递与历史的全链路回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -35,6 +35,7 @@ import (
 	"mimac.local/mimac/internal/dictationhistory"
 	"mimac.local/mimac/internal/platform/inputsource"
 	"mimac.local/mimac/internal/platform/runningapp"
+	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/testutil/dotfixture"
 	"mimac.local/mimac/internal/voicetools"
 )
@@ -313,6 +314,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 	device, _ := bridge.NewDevice("live-host", 1)
 	input := s.inputSource.(*fakeInputSourceController)
 	historySize := 0
+	completed := 0
 	for n, tc := range cases {
 		if !t.Run(tc.name, func(t *testing.T) {
 			slowAX := tc.slowAX()
@@ -400,7 +402,14 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if history == nil || history.token != active.Token || history.text != keepText || history.audio != keepAudio || (history.id != "") != (keepAudio || keepText) || history.clipboardGuard == nil {
 				t.Fatal("missing press identity or clipboard guard")
 			}
-			src, pcm := feedMatrixPCM(t, sources, n == 0 && toolID == localASRToolID)
+			progress := fmt.Sprintf("用例 %d/%d", n+1, len(cases))
+			if len(cases) == 1 {
+				progress = "单项"
+			}
+			if toolID == openAISpeechToolID {
+				progress = "批量 · " + progress
+			}
+			src, pcm := feedMatrixPCM(t, sources, n == 0 && toolID == localASRToolID, progress)
 			if tc.name == "offline_dot" {
 				var revealed bool
 				mygo.RunOnMain(func() {
@@ -950,13 +959,18 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			}
 			t.Logf("receipt=%s clipboard_disposition=%s original_record=%s mutations=%d", receipt, disposition, history.id, countMutations)
 			t.Logf("press=%d session=%d %s->%s samples=%d keys=%s pastes=%s exact=true history=%d source_unchanged=true final_reply_to_idle=%v", n+1, active.Token.ID(), tc.start, tc.end, samples, keys, pastes, historySize, elapsed)
+			completed++
 		}) {
 			return
 		}
 	}
+	if completed != len(cases) || completed == 0 {
+		t.Fatalf("incomplete matrix route: verified=%d planned=%d", completed, len(cases))
+	}
+	t.Logf("matrix route=%s verified=%d planned=%d", toolID, completed, len(cases))
 }
 
-func feedMatrixPCM(t *testing.T, sources <-chan *appleRouteTestPCMSource, firstLocal bool) (*appleRouteTestPCMSource, []int16) {
+func feedMatrixPCM(t *testing.T, sources <-chan *appleRouteTestPCMSource, firstLocal bool, label string) (*appleRouteTestPCMSource, []int16) {
 	t.Helper()
 	var src *appleRouteTestPCMSource
 	select {
@@ -973,11 +987,30 @@ func feedMatrixPCM(t *testing.T, sources <-chan *appleRouteTestPCMSource, firstL
 	}
 	pcm := slices.Repeat([]int16{47, -19}, 8000*seconds)[:16000*seconds-3]
 	next := time.Now()
+	progressDir := os.Getenv("MIMAC_TEXT_MATRIX_DIR")
+	total := (len(pcm) + 15999) / 16000
+	report := func(status string) {
+		if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") != "cocoa" || progressDir == "" {
+			return
+		}
+		path := filepath.Join(progressDir, "replay.progress")
+		testutil.NoError(t, os.WriteFile(path+".tmp", []byte(label+" · "+status), 0600))
+		testutil.NoError(t, os.Rename(path+".tmp", path))
+	}
+	report("准备回放")
+	var fed int
 	for block := range slices.Chunk(pcm, 320) {
 		next = next.Add(20 * time.Millisecond)
 		time.Sleep(time.Until(next))
 		src.samples <- block
 		waitHostSignal(t, src.reading)
+		fed += len(block)
+		// Report only source handoffs. Recognition and insertion have separate receipts.
+		if fed == len(pcm) {
+			report("核对结果")
+		} else if fed%16000 == 0 {
+			report(fmt.Sprintf("回放 %d/%d 秒", fed/16000, total))
+		}
 	}
 	return src, pcm
 }
