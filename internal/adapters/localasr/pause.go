@@ -204,6 +204,13 @@ func (s *continuousSink) previewWhenReady(p *pausePreview) {
 }
 
 func (s *continuousSink) launchPreviewLocked(p *pausePreview) {
+	// A preview launched inside the handoff budget can still be running
+	// when the first piece takes the worker, forcing a cold restart.
+	// Decline only new speculation. Never wait or advance the PCM cursor.
+	const handoffSamples = int64(maxPreviewGrace * SampleRate / time.Second)
+	if s.acceptedSamples >= earlyPieceStartSamples-handoffSamples {
+		return
+	}
 	if !p.busy.CompareAndSwap(false, true) {
 		return
 	}

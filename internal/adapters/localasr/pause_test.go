@@ -250,3 +250,68 @@ func TestPauseReadyBetweenWrites(t *testing.T) {
 		})
 	}
 }
+
+// A pause can qualify shortly before the first cut. Both readiness paths
+// must give that cut priority without truncating a release just short of it.
+func TestPauseHandoffToFirstPiece(t *testing.T) {
+	const boundary = earlyPieceStartSamples - int(maxPreviewGrace*SampleRate/time.Second)
+	for _, tc := range []struct {
+		name    string
+		samples int
+		want    int
+	}{
+		{"before", boundary - 1, 1},
+		{"at", boundary, 0},
+		{"near", 19780 * SampleRate / 1000, 0},
+		{"release", 19980 * SampleRate / 1000, 0},
+	} {
+		for _, cold := range []bool{false, true} {
+			name := tc.name + "/warm"
+			if cold {
+				name = tc.name + "/cold"
+			}
+			t.Run(name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					var received []byte
+					s := newContinuousSink(ctx, func(_ context.Context, b []byte) (string, error) { received = append(received, b...); return "ok", nil })
+					defer s.Close()
+					if err := s.enableEarlyPieces(func(string, int64, int64) { t.Error("unexpected piece") }); err != nil {
+						t.Fatal(err)
+					}
+					ready := make(chan struct{})
+					life, stop := context.WithCancel(ctx)
+					defer stop()
+					var launched int
+					s.pause = &pausePreview{ctx: life, cancel: stop, ready: ready, decode: func(context.Context, []byte) { launched++ }}
+					if !cold {
+						close(ready)
+					}
+					pcm := make([]int16, tc.samples)
+					active := tc.samples/pauseFrameSamples*pauseFrameSamples - SampleRate/2
+					for i := range pcm[:active] {
+						pcm[i] = 100
+					}
+					if err := s.TryWrite(pcm); err != nil {
+						t.Fatal(err)
+					}
+					if cold {
+						synctest.Wait()
+						close(ready)
+					}
+					synctest.Wait()
+					if launched != tc.want {
+						t.Errorf("preview launches=%d, want %d at %d samples", launched, tc.want, tc.samples)
+					}
+					if err := s.Drain(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(received, testPCMBytes(pcm)) || s.coveredSamples != int64(tc.samples) {
+						t.Fatal("release changed audio")
+					}
+				})
+			})
+		}
+	}
+}
