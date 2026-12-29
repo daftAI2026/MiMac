@@ -75,7 +75,7 @@ func TestSuffixWorkerProcess(t *testing.T) {
 }
 
 func TestSuffixAfterExit(t *testing.T) {
-	for _, mode := range []string{"early", "ordinary", "new_audio", "first_exit", "second_exit", "reclaim", "bind", "cancel", "close", "expired", "new_press", "manifest", "reclaim_on_start", "cancel_on_start", "backlog"} {
+	for _, mode := range []string{"early", "ordinary", "continued", "continued_early", "released", "new_audio", "first_exit", "second_exit", "reclaim", "bind", "cancel", "close", "expired", "new_press", "manifest", "reclaim_on_start", "cancel_on_start", "backlog"} {
 		t.Run(mode, func(t *testing.T) {
 			rt, path := managedFixture(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -113,11 +113,14 @@ func TestSuffixAfterExit(t *testing.T) {
 			defer rec.Close()
 			s := rec.Sink.(*continuousSink)
 			length, p1, p2 := 32, 12, 25
-			if mode == "ordinary" {
+			if mode == "ordinary" || mode == "continued" || mode == "released" {
 				length, p1, p2 = 92, 30, 61
 			} else if err := rec.EnableEarlySegmentation(); err != nil {
 				t.Fatal(err)
 			}
+			life, endPlanning := context.WithCancel(ctx)
+			defer endPlanning()
+			rec.BindPiecePlanning(life)
 			input := earlyTestPCM(length, [2]int{p1 * SampleRate, (p1 + 1) * SampleRate}, [2]int{p2 * SampleRate, (p2 + 1) * SampleRate})
 			first, second := p1*SampleRate+SampleRate/2, p2*SampleRate+SampleRate/2
 			if err := rec.TryWrite(input); err != nil {
@@ -181,6 +184,35 @@ func TestSuffixAfterExit(t *testing.T) {
 				if !errors.Is(rec.TryWrite(make([]int16, maxOutstandingBytes/2)), errRecognitionBacklog) {
 					t.Fatal("backlog cap bypassed")
 				}
+			case "continued", "continued_early", "released":
+				if mode == "released" {
+					endPlanning()
+				}
+				// No new worker for a partial second or a short pending tail.
+				until := max(pieceRecheckSamples, startPieceBytes/2-(len(input)-first))
+				extra := earlyTestPCM(45)
+				if err := rec.TryWrite(extra[:until-1]); err != nil {
+					t.Fatal(err)
+				}
+				waitTailConsumer(t, s, ctx)
+				if starts.Load() != 1 {
+					t.Fatal("eager recovery before the next full backlog")
+				}
+				if err := rec.TryWrite(extra[until-1 : until]); err != nil {
+					t.Fatal(err)
+				}
+				input = append(input, extra[:until]...)
+				waitTailConsumer(t, s, ctx)
+				if mode == "released" {
+					if starts.Load() != 1 {
+						t.Fatal("planning restarted after release")
+					}
+				} else if starts.Load() != 2 || s.coveredSamples <= int64(first) {
+					t.Fatal("continued capture left a full decode window for Drain")
+				}
+				if _, final, _ := s.Transcript(); final {
+					t.Fatal("premature final")
+				}
 			case "new_audio":
 				tail := []int16{7, 9, -19}
 				if err := rec.TryWrite(tail); err != nil {
@@ -188,7 +220,7 @@ func TestSuffixAfterExit(t *testing.T) {
 				}
 				input = append(input, tail...)
 			}
-			success := mode == "early" || mode == "ordinary" || mode == "new_audio"
+			success := mode == "continued" || mode == "continued_early" || mode == "released" || mode == "early" || mode == "ordinary" || mode == "new_audio"
 			if success || mode == "second_exit" {
 				wantStarts = 2
 			}

@@ -188,7 +188,7 @@ type workerRequest struct {
 	preview      pauseDraft     // completed prefix of this request only, guarded by Runtime.mu
 	audio        AudioStats     // guarded by Runtime.mu
 	issued       atomic.Bool
-	recoveryFrom uint64         // nonzero only for a fresh, drain-only decoder
+	recoveryFrom uint64         // nonzero only for a fresh suffix decoder
 	resume       *suffixAttempt // guarded by Runtime.mu, never lent to a later press
 }
 

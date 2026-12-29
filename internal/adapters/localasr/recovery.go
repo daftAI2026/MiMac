@@ -1,6 +1,6 @@
-// [INPUT] A confirmed prefix, an unexpected local exit, and the sealed press.
+// [INPUT] A confirmed prefix, an unexpected local exit, and the original press.
 // [OUTPUT] One fresh decoder for the unconfirmed suffix, or the original failure.
-// [POS] Runs only during managed Qwen Drain. The host's existing press owns the lease.
+// [POS] Managed Qwen only, at Drain or when capture fills a new window. The host's existing press owns the lease.
 package localasr
 
 import (

@@ -34,3 +34,20 @@ func TestStopFencesOnlyMatchingPiecePlanner(t *testing.T) {
 		t.Fatal("gate left the planner open")
 	}
 }
+
+// The ordinary local route must also see release before the last source read,
+// even when vocabulary, early segmentation and language tooling are all off.
+func TestOrdinaryLocalPlannerEndsOnRelease(t *testing.T) {
+	f := newP0Fixture(t, "完成")
+	f.vocabulary = nil
+	f.preferencesState.value.CleanupEnabled = false
+	f.audioSession.toolID = localASRToolID
+	press := f.start(t, 1)
+	plan, _ := f.audioSession.planFor(f.desktopPress.token)
+	p := plan.pipeline
+	active := p != nil && p.pieceLife != nil && p.pieceLife.Err() == nil && !p.earlyLocalPieces && p.revision == nil
+	f.finish(t, press, "完成", false)
+	if !active || p.pieceLife.Err() == nil {
+		t.Fatal("ordinary local planning not fenced by release")
+	}
+}

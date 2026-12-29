@@ -200,6 +200,16 @@ func (h *audioSessionHost) freezePressPlan(token bridge.SessionToken, pending *d
 		} else if h.freezePipeline != nil {
 			plan.pipeline = h.freezePipeline()
 		}
+		// Even with all optional text features off, release must close
+		// ordinary local planning before the last source buffers arrive.
+		if plan.toolID == localASRToolID {
+			if plan.pipeline == nil {
+				plan.pipeline = &pressPipeline{}
+			}
+			if plan.pipeline.pieceLife == nil {
+				plan.pipeline.pieceLife, plan.pipeline.endPieces = context.WithCancel(context.Background())
+			}
+		}
 	}
 	h.plans.Store(token, plan)
 	return nil

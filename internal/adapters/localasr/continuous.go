@@ -60,7 +60,7 @@ type continuousSink struct {
 	cancel                context.CancelCauseFunc
 	decode                pieceDecoder
 	restart               func(context.Context, int64, error) (pieceDecoder, error)
-	interrupted           error // preserve pending without more work until Drain
+	interrupted           error // preserve pending for Drain or the next full window
 	mu                    sync.Mutex
 	pending               []byte
 	running               chan struct{}
@@ -148,11 +148,16 @@ func (s *continuousSink) TryWrite(samples []int16) error {
 }
 
 func (s *continuousSink) shouldConsumeLocked() bool {
-	if s.interrupted != nil {
+	if s.planningEnded() {
 		return false
 	}
+	if s.interrupted != nil {
+		// A full decode window accumulated *while capture continued*. Use
+		// the existing recheck cadence, never a timer or a retry loop.
+		return len(s.pending) >= startPieceBytes && s.acceptedSamples >= s.nextPieceCheck
+	}
 	if s.earlyEnabled {
-		return !s.planningEnded() && !s.earlyStopped && s.acceptedSamples >= s.nextPieceCheck && int64(len(s.pending)/2) >= earlyPieceMinPending
+		return !s.earlyStopped && s.acceptedSamples >= s.nextPieceCheck && int64(len(s.pending)/2) >= earlyPieceMinPending
 	}
 	return s.acceptedSamples >= managedPieceStartSamples && int64(len(s.pending)/2) >= managedPieceMinPending &&
 		s.acceptedSamples >= s.nextPieceCheck
@@ -181,7 +186,7 @@ func (s *continuousSink) consume() {
 			return
 		}
 		if s.interrupted != nil {
-			if !s.sealed {
+			if !s.sealed && !s.shouldConsumeLocked() {
 				return
 			}
 			if s.coveredSamples+int64(len(s.pending)/2) != s.acceptedSamples || len(s.pending) == 0 {
@@ -244,7 +249,7 @@ func (s *continuousSink) consume() {
 			s.mu.Lock()
 			// A concurrent Drain owns the entire unclaimed tail. Re-evaluate
 			// under its seal before starting any further recognition.
-			if s.sealed || s.closed || s.err != nil || (early && s.planningEnded()) {
+			if s.sealed || s.closed || s.err != nil || s.planningEnded() {
 				continue
 			}
 			if !ready {
@@ -271,10 +276,11 @@ func (s *continuousSink) consume() {
 		if err != nil {
 			// A local process exit is distinct from a rejection. Keep the
 			// confirmed prefix and the entire unclaimed suffix in their current
-			// buffers. Only a sealed input may spend the single recovery attempt.
+			// buffers. New work may never inherit the old preview or its tail.
 			if s.restart != nil && s.coveredSamples > 0 && !s.closed && s.err == nil && s.ctx.Err() == nil && unexpectedExit(err) {
 				s.stopPauseLocked()
-				s.earlyStopped = true
+				s.prefetch = nil
+				s.nextPieceCheck = s.acceptedSamples + pieceRecheckSamples
 				s.frames = nil
 				s.interrupted = err
 				continue
