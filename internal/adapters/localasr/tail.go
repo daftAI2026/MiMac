@@ -30,7 +30,8 @@ func (s *ShortTailStats) record(response workerResponse) {
 // v1 covers one 800-frame window plus a frame of right context for the
 // frontend. The worker compares the complete normalized features again.
 const tailWindowSamples = 8*SampleRate + SampleRate/50
-const shortTailMinSamples = 2 * SampleRate
+const shortTailMinSamples = 2 * SampleRate    // minimum PCM the worker accepts from the cut
+const continuousHintInterval = 2 * SampleRate // pace unpaused speech from the foreground claim
 
 type tailWindow struct {
 	start        int64
@@ -89,22 +90,31 @@ func (s *continuousSink) trackTailSample(v int16, end int) {
 		return
 	}
 	prefix := end - pauseFrameSamples
-	if prefix >= shortTailMinSamples && prefix < tailWindowSamples && s.coveredSamples+int64(prefix) >= s.shortAfter {
+	if prefix >= shortTailMinSamples && prefix < tailWindowSamples && s.coveredSamples+int64(prefix) > s.pieceClaim {
 		s.shortEnd = prefix
 	}
 }
 
-// A short draft needs a pause, not a complete encoder window. If capture
-// continues, leave the existing opportunity for a full acoustic window intact.
-// Its pause must begin after the window to limit changes to the log-mel floor.
+// Only the serial consumer can spend this opportunity. A gap can release a
+// useful prefix as soon as the worker is free. Continuous speech also gets
+// one opportunity, without requiring a pause or arming a timer at Stop.
 func (s *continuousSink) tailDueLocked() bool {
 	if !s.canTrackTailLocked() {
 		return false
 	}
 	samples := len(s.pending) / 2
 	if samples < tailWindowSamples {
-		return (s.tailDetector.armed || s.shortEnd != 0) && samples >= shortTailMinSamples && s.acceptedSamples >= s.shortAfter && s.coveredSamples > s.attemptedShort
+		if samples < shortTailMinSamples || s.coveredSamples <= s.attemptedShort || s.acceptedSamples <= s.pieceClaim {
+			return false
+		}
+		if s.shortEnd != 0 || s.tailDetector.armed {
+			return true
+		}
+		// Leave a developing pause alone until it closes or reaches 300 ms.
+		return s.tailDetector.peak > 0 && s.tailDetector.quiet == 0 &&
+			s.acceptedSamples-s.pieceClaim >= continuousHintInterval
 	}
+	// Full acoustic windows still require a fresh pause after the window.
 	quietStart := samples - s.tailDetector.quiet*pauseFrameSamples - s.tailDetector.frame
 	return s.tailDetector.armed && quietStart >= tailWindowSamples
 }

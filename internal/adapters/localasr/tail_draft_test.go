@@ -138,14 +138,14 @@ func TestShortTailAdmissionAndLongWindow(t *testing.T) {
 			}
 			gaps := [][2]int{{16 * SampleRate, 17 * SampleRate}}
 			if mode != "speaking" {
-				gaps = append(gaps, [2]int{21 * SampleRate, 23 * SampleRate}, [2]int{26 * SampleRate, 27 * SampleRate})
+				gaps = append(gaps, [2]int{22*SampleRate - earlyPiecePauseSamples, 23 * SampleRate}, [2]int{26 * SampleRate, 27 * SampleRate})
 			}
 			pcm := earlyTestPCM(27, gaps...)
 			last := 0
 			for _, end := range []int{20 * SampleRate, 22*SampleRate - 1, 22 * SampleRate, 23 * SampleRate, 26 * SampleRate, 27 * SampleRate} {
 				if end == 22*SampleRate {
 					if len(hints) != 0 {
-						t.Fatal("admitted before idle interval")
+						t.Fatal("admitted before the first eligible opportunity")
 					}
 					if mode == "stop" {
 						stop()
@@ -172,6 +172,10 @@ func TestShortTailAdmissionAndLongWindow(t *testing.T) {
 			if mode == "grown" {
 				if len(hints) != 2 || hints[0] != 22*SampleRate-cut || hints[1] != len(pcm)-cut {
 					t.Fatalf("short and full hints %v", hints)
+				}
+			} else if mode == "speaking" {
+				if len(hints) != 1 || hints[0] != 22*SampleRate-cut {
+					t.Fatalf("no pause during continuous speech: hints=%v", hints)
 				}
 			} else if len(hints) != 0 {
 				t.Fatalf("unexpected hints %v", hints)
@@ -202,7 +206,7 @@ func TestShortTailCounterEvidence(t *testing.T) {
 func TestShortTailResumedGap(t *testing.T) {
 	const (
 		cut = 16*SampleRate + SampleRate/2
-		end = 22*SampleRate + SampleRate/2
+		end = 21*SampleRate + SampleRate/2
 		f   = pauseFrameSamples
 	)
 	for _, tc := range []struct {
@@ -270,6 +274,85 @@ func TestShortTailResumedGap(t *testing.T) {
 			}
 			if (hints == 1) != tc.want || hints > 1 || !bytes.Equal(decoded, testPCMBytes(audio[:last])) {
 				t.Fatalf("hints=%d, decoded=%d want=%d", hints, len(decoded)/2, last)
+			}
+		})
+	}
+}
+
+// A user's release never waits to reach the planning threshold, a pause or
+// a minimum worker prefix. An uncut utterance stays one authoritative request.
+func TestEarlyReleaseWithoutPiece(t *testing.T) {
+	for _, n := range []int{1, SampleRate / 2, 2*SampleRate - 1, 6 * SampleRate, earlyPieceStartSamples - 1, earlyPieceStartSamples, earlyPieceStartSamples + 1} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			plan, stop := context.WithCancel(ctx)
+			defer stop()
+			var calls, hints int
+			pcm := earlyTestPCM(21)[:n]
+			s := newContinuousSink(ctx, func(_ context.Context, b []byte) (string, error) {
+				calls++
+				if !bytes.Equal(b, testPCMBytes(pcm)) {
+					t.Error("changed input")
+				}
+				return "whole", nil
+			})
+			defer s.Close()
+			s.prefetch = func(context.Context, int64, []byte) { hints++ }
+			rec := &Recognizer{Sink: s, session: ctx}
+			rec.BindPiecePlanning(plan)
+			if err := rec.EnableEarlySegmentation(); err != nil {
+				t.Fatal(err)
+			}
+			if err := rec.TryWrite(pcm); err != nil {
+				t.Fatal(err)
+			}
+			waitTailConsumer(t, s, ctx)
+			if calls != 0 || hints != 0 {
+				t.Fatal("uncut audio started a segment or hint")
+			}
+			stop()
+			if err := rec.Drain(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if word, err := rec.FinalText(); err != nil || word != "whole" || calls != 1 || hints != 0 || s.coveredSamples != int64(n) {
+				t.Fatalf("final %q, %v calls=%d hints=%d coverage=%d", word, err, calls, hints, s.coveredSamples)
+			}
+		})
+	}
+}
+
+func TestShortTailOriginAndQuiet(t *testing.T) {
+	// A completed cut has already left 1.9 s of pending PCM at claim.
+	// One more 100 ms fills the protocol minimum. No further two seconds
+	// of speech are needed when the pause is already clear.
+	const origin = 18*SampleRate + SampleRate/10
+	for _, tc := range []struct {
+		name         string
+		count        int
+		silent, want bool
+	}{
+		{"below worker minimum", shortTailMinSamples - 1, false, false},
+		{"first eligible quiet", shortTailMinSamples, false, true},
+		{"silent input", 5 * SampleRate, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pcm := make([]int16, tc.count)
+			if !tc.silent {
+				for j := range pcm[:SampleRate] {
+					pcm[j] = 123
+				}
+			}
+			s := continuousSink{
+				prefetch:     func(context.Context, int64, []byte) {},
+				earlyEnabled: true, coveredSamples: origin, pieceClaim: 20 * SampleRate,
+				acceptedSamples: int64(origin + tc.count), pending: testPCMBytes(pcm),
+			}
+			for j, v := range pcm {
+				s.trackTailSample(v, j+1)
+			}
+			if got := s.tailDueLocked(); got != tc.want {
+				t.Fatalf("got %t want %t", got, tc.want)
 			}
 		})
 	}

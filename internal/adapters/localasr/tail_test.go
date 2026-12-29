@@ -242,7 +242,7 @@ func dataForTailTest() []int16 {
 // A pause can arrive entirely while the preceding piece owns the worker.
 // Stop closes planning, not the stream of accepted samples.
 func TestTailPauseDuringClaimedPiece(t *testing.T) {
-	for _, name := range []string{"ready", "stopped", "rejected", "cancelled", "resumed", "short resumed", "before pacing"} {
+	for _, name := range []string{"ready", "stopped", "rejected", "cancelled", "resumed", "short resumed", "before pacing", "before claim"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -279,13 +279,18 @@ func TestTailPauseDuringClaimedPiece(t *testing.T) {
 				pcm = append(pcm, earlyTestPCM(1)...)
 			}
 			end := len(pcm)
-			if name == "short resumed" || name == "before pacing" {
+			if name == "short resumed" || name == "before pacing" || name == "before claim" {
 				cut = 16*SampleRate + SampleRate/2
 				end = 22 * SampleRate
-				if name == "before pacing" {
+				seconds := 24
+				switch name {
+				case "before pacing":
 					end -= pauseFrameSamples
+				case "before claim":
+					end = 20*SampleRate - pauseFrameSamples
+					seconds = 21
 				}
-				pcm = earlyTestPCM(24, [2]int{16 * SampleRate, 17 * SampleRate}, [2]int{end - 7*pauseFrameSamples, end})
+				pcm = earlyTestPCM(seconds, [2]int{16 * SampleRate, 17 * SampleRate}, [2]int{end - 7*pauseFrameSamples, end})
 			}
 			sink.prefetch = func(_ context.Context, start int64, b []byte) {
 				hints++
@@ -318,7 +323,7 @@ func TestTailPauseDuringClaimedPiece(t *testing.T) {
 			}
 			close(release)
 			waitTailConsumer(t, sink, ctx)
-			wantHint := name == "ready" || name == "short resumed"
+			wantHint := name == "ready" || name == "short resumed" || name == "before pacing"
 			if (hints == 1) != wantHint || hints > 1 {
 				t.Errorf("hints=%d", hints)
 			}

@@ -48,7 +48,7 @@ type continuousSink struct {
 	prefetch              func(context.Context, int64, []byte)
 	attemptedTail         int64
 	attemptedShort        int64
-	shortAfter            int64
+	pieceClaim            int64 // accepted sample count when the last successful piece was claimed
 	tailDetector          pauseDetector
 	shortEnd              int // optional draft prefix length in samples from the confirmed cut
 	pause                 *pausePreview
@@ -265,9 +265,8 @@ func (s *continuousSink) consume() {
 		s.coveredSamples += int64(n / 2)
 		s.tailDetector = pauseDetector{}
 		s.shortEnd = 0
-		// Pace speculation from the previous foreground claim, using the
-		// capture clock. Never start a timer or wait for another sample at Stop.
-		s.shortAfter = accepted + shortTailMinSamples
+		// Keep the request clock separate from the confirmed PCM boundary.
+		s.pieceClaim = accepted
 		// Some or all of the new pause may have arrived while the previous
 		// decode was in flight. Seed the detector once at the confirmed cut.
 		// Never scan the backlog when the next piece or Drain is due.
