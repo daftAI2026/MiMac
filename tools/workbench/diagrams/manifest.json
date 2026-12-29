@@ -201,6 +201,7 @@
       "cmd/mimac/piece_planning_test.go",
       "internal/adapters/localasr/tail.go",
       "internal/adapters/localasr/tail_test.go",
+      "internal/adapters/localasr/tail_draft_test.go",
       "internal/adapters/localasr/pause.go",
       "internal/adapters/localasr/pause_draft_test.go",
       "native/offline_asr/speech-host-watchdog.patch",

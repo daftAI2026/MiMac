@@ -1,0 +1,179 @@
+// [INPUT] A synthetic JSON worker, managed cuts and a stop during recording.
+// [OUTPUT] Sample-exact segment and short tail with a speculative parent only.
+// [POS] Recognition-only regression. No live model, device or network.
+package localasr
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestShortTailDraftWire(t *testing.T) {
+	for _, tc := range []struct {
+		name, capability, prompt string
+		want                     bool
+	}{
+		{"supported", "1", "", true}, {"no support", "0", "", false}, {"unknown", "2", "", false}, {"terms", "1", "MiMac", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ready := strings.Replace(previewReady, `"protocol":3`, `"protocol":3,"prefix_windows":1,"tail_prefetch":1,"tail_draft":`+tc.capability, 1)
+			rt, path := jsonRuntime(t, ready)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			rec, err := rt.OpenWithOptions(ctx, path, RequestOptions{Prompt: tc.prompt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rec.Close()
+			if err := rec.EnableEarlySegmentation(); err != nil {
+				t.Fatal(err)
+			}
+			data := earlyTestPCM(24, [2]int{16 * SampleRate, 17 * SampleRate}, [2]int{21 * SampleRate, 24 * SampleRate})
+			sink := rec.Sink.(*continuousSink)
+			for _, part := range [][]int16{data[:20*SampleRate], data[20*SampleRate : 22*SampleRate], data[22*SampleRate:]} {
+				if err := rec.TryWrite(part); err != nil {
+					t.Fatal(err)
+				}
+				waitTailConsumer(t, sink, ctx)
+			}
+			const cut = 16*SampleRate + SampleRate/2
+			if sink.coveredSamples != cut || sink.acceptedSamples != int64(len(data)) {
+				t.Fatalf("cursor %d of %d", sink.coveredSamples, sink.acceptedSamples)
+			}
+			if err := rec.Drain(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got, err := rec.FinalText()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, part := range [][]int16{data[:cut], data[cut:]} {
+				b, _ := binary.Append(nil, binary.LittleEndian, part)
+				if strings.Count(got, fmt.Sprintf("%x", sha256.Sum256(b))) != 1 {
+					t.Fatalf("changed samples: %s", got)
+				}
+			}
+			if strings.Contains(got, `"window_parent":"2"`) != tc.want || strings.Contains(got, `"prefetch_draft"`) || strings.Contains(got, `"prefetch"`) || strings.Contains(got, `"draft"`) {
+				t.Fatalf("unexpected tail handoff: %s", got)
+			}
+			if rec.request.audio.ReceivedSamples != len(data) {
+				t.Fatalf("accounted %d", rec.request.audio.ReceivedSamples)
+			}
+		})
+	}
+}
+
+func TestShortTailSingleUse(t *testing.T) {
+	const n = 3 * SampleRate
+	for _, tc := range []struct {
+		name         string
+		offset, size int
+		generation   uint64
+		prompt       string
+		want         string
+	}{
+		{"exact", 100, n, 4, "", "12"},
+		{"more voice", 100, n + 320, 4, "", "12"},
+		{"shifted", 101, n, 4, "", ""},
+		{"truncated", 100, n - 1, 4, "", ""},
+		{"replacement", 100, n, 5, "", ""},
+		{"hinted", 100, n, 4, "terms", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := workerRequest{tail: tailWindow{start: 100, generation: 4, id: "12", shortSamples: n}}
+			r.audio.ReceivedSamples = tc.offset
+			r.options.Prompt = tc.prompt
+			if got := r.takeTailWindow(tc.generation, tc.size); got != tc.want {
+				t.Fatalf("got %q", got)
+			}
+			r.audio.ReceivedSamples = 100
+			r.options.Prompt = ""
+			if r.takeTailWindow(4, n) != "" {
+				t.Fatal("reused a consumed hint")
+			}
+		})
+	}
+}
+
+func TestShortTailAdmissionAndLongWindow(t *testing.T) {
+	for _, mode := range []string{"grown", "stop", "cancel", "ordinary", "speaking"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			planning, stop := context.WithCancel(ctx)
+			defer stop()
+			var decoded, hints []int
+			sink := newContinuousSink(ctx, func(_ context.Context, b []byte) (string, error) {
+				decoded = append(decoded, len(b)/2)
+				return "ok", nil
+			})
+			defer sink.Close()
+			rec := &Recognizer{Sink: sink, session: ctx}
+			rec.BindPiecePlanning(planning)
+			if mode != "ordinary" {
+				if err := rec.EnableEarlySegmentation(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const cut = 16*SampleRate + SampleRate/2
+			sink.prefetch = func(_ context.Context, start int64, b []byte) {
+				if start != cut {
+					t.Errorf("wrong origin %d", start)
+				}
+				hints = append(hints, len(b)/2)
+			}
+			gaps := [][2]int{{16 * SampleRate, 17 * SampleRate}}
+			if mode != "speaking" {
+				gaps = append(gaps, [2]int{21 * SampleRate, 23 * SampleRate}, [2]int{26 * SampleRate, 27 * SampleRate})
+			}
+			pcm := earlyTestPCM(27, gaps...)
+			last := 0
+			for _, end := range []int{20 * SampleRate, 22*SampleRate - 1, 22 * SampleRate, 23 * SampleRate, 26 * SampleRate, 27 * SampleRate} {
+				if end == 22*SampleRate {
+					if len(hints) != 0 {
+						t.Fatal("admitted before idle interval")
+					}
+					if mode == "stop" {
+						stop()
+					}
+				}
+				if err := rec.TryWrite(pcm[last:end]); err != nil {
+					t.Fatal(err)
+				}
+				last = end
+				waitTailConsumer(t, sink, ctx)
+				if end == 22*SampleRate && mode == "cancel" {
+					if err := sink.Close(); err != nil {
+						t.Fatal(err)
+					}
+					if len(hints) != 1 || len(decoded) != 1 {
+						t.Fatalf("cancel: %v %v", hints, decoded)
+					}
+					return
+				}
+			}
+			if err := rec.Drain(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "grown" {
+				if len(hints) != 2 || hints[0] != 22*SampleRate-cut || hints[1] != len(pcm)-cut {
+					t.Fatalf("short and full hints %v", hints)
+				}
+			} else if len(hints) != 0 {
+				t.Fatalf("unexpected hints %v", hints)
+			}
+			if mode == "ordinary" {
+				if len(decoded) != 1 || decoded[0] != len(pcm) {
+					t.Fatalf("ordinary %v", decoded)
+				}
+			} else if len(decoded) != 2 || decoded[0] != cut || decoded[1] != len(pcm)-cut {
+				t.Fatalf("decode %v", decoded)
+			}
+		})
+	}
+}

@@ -1,4 +1,4 @@
-// [INPUT] Accepted mono s16le samples and one press-scoped managed decoder.
+// [INPUT] Accepted mono s16le samples and one press-scoped decoder with optional idle work.
 // [OUTPUT] Disjoint sample coverage, growing text updates and one final after Drain.
 // [POS] Managed workers only. HTTP providers own their own request budgets.
 package localasr
@@ -47,6 +47,8 @@ type continuousSink struct {
 	planning              context.Context
 	prefetch              func(context.Context, int64, []byte)
 	attemptedTail         int64
+	attemptedShort        int64
+	shortAfter            int64
 	tailDetector          pauseDetector
 	pause                 *pausePreview
 	frames                *pauseFrameCache
@@ -174,7 +176,11 @@ func (s *continuousSink) consume() {
 		if n == 0 || (!s.sealed && !s.shouldConsumeLocked()) {
 			if s.tailDueLocked() {
 				start := s.coveredSamples
-				s.attemptedTail = start
+				if n/2 < tailWindowSamples {
+					s.attemptedShort = start
+				} else {
+					s.attemptedTail = start
+				}
 				audio := s.pending[:n:n]
 				s.mu.Unlock()
 				s.prefetch(s.ctx, start, audio)
@@ -252,6 +258,9 @@ func (s *continuousSink) consume() {
 		}
 		s.coveredSamples += int64(n / 2)
 		s.tailDetector = pauseDetector{}
+		// Pace speculation from the previous foreground claim, using the
+		// capture clock. Never start a timer or wait for another sample at Stop.
+		s.shortAfter = accepted + shortTailMinSamples
 		// Some or all of the new pause may have arrived while the previous
 		// decode was in flight. Seed the detector once at the confirmed cut.
 		// Never scan the backlog when the next piece or Drain is due.

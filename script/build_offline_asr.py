@@ -180,6 +180,7 @@ def patched_speech_source(source_path: Path, patch_path: Path, cache: Path) -> t
         "src/api/speech.cpp",
         "src/families/qwen3-asr/encoder.cpp",
         "src/families/qwen3-asr/prefix-windows.h",
+        "src/families/qwen3-asr/recognizer.cpp",
         "tools/worker/inbox.cpp",
         "tools/worker/inbox.h",
         "tools/worker/worker.cpp",

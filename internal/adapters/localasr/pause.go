@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-// Only the append-only prefix before the first cut can be a decoder hint.
+// Only the append-only prefix before the first cut can lend a preview draft here.
 // The worker still receives all authoritative samples and verifies the tokens.
 type pauseDraft struct {
 	generation uint64

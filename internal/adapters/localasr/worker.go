@@ -1,4 +1,4 @@
-// [INPUT] A pinned catalog model, route lifecycle, host activity, bounded PCM, optional prompt or verified preview with matching acoustic windows.
+// [INPUT] A pinned catalog model, route lifecycle, host activity, bounded PCM, optional prompt, acoustic window or same-press draft.
 // [OUTPUT] A final or preview transcript or error and content-free request diagnostics.
 // [POS] Host-leased local inference. Update CLAUDE.md when its lifecycle changes.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -609,7 +609,7 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	r.decoding = true
 	r.sequence++
 	id := strconv.FormatUint(r.sequence, 10)
-	if preview && (options.retainWindows || options.prefetch) {
+	if preview && (options.retainWindows || options.prefetch || options.prefetchDraft) {
 		request.windowID = id
 	}
 	r.mu.Unlock()
@@ -917,6 +917,7 @@ type modelWorker struct {
 	supportsDraft   bool
 	supportsWindows bool
 	supportsTail    bool
+	supportsShort   bool
 }
 
 func startWorker(cmd *exec.Cmd, speechWire bool) (*modelWorker, error) {
@@ -1033,6 +1034,7 @@ type workerResponse struct {
 	Version       json.RawMessage `json:"version"`
 	Model         json.RawMessage `json:"model"`
 	Defaults      json.RawMessage `json:"defaults"`
+	TailDraft     json.RawMessage `json:"tail_draft"`
 	TailPrefetch  json.RawMessage `json:"tail_prefetch"`
 	PrefixWindows json.RawMessage `json:"prefix_windows"`
 	Text          string          `json:"text"`
@@ -1052,6 +1054,7 @@ func (w *modelWorker) ready(modelID string) error {
 	w.supportsDraft = w.lines != nil && response.supportsTextOption(modelID, "draft", false)
 	w.supportsWindows = w.supportsDraft && string(response.PrefixWindows) == "1"
 	w.supportsTail = w.supportsWindows && string(response.TailPrefetch) == "1"
+	w.supportsShort = w.supportsTail && string(response.TailDraft) == "1"
 	return nil
 }
 
@@ -1193,7 +1196,9 @@ func (w *modelWorker) send(ctx context.Context, id string, pcm []byte, options R
 		}
 		message := map[string]any{"type": "transcribe", "id": id, "sample_rate": SampleRate}
 		if w.supportsWindows && options.Prompt == "" {
-			if options.prefetch && w.supportsTail {
+			if options.prefetchDraft && w.supportsShort {
+				message["prefetch_draft"] = true
+			} else if options.prefetch && w.supportsTail {
 				message["prefetch"] = true
 			}
 			if options.retainWindows {

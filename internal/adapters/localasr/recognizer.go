@@ -1,4 +1,4 @@
-// [INPUT] A live or recorded session, a verified model, its leased runtime and optional per-press hints.
+// [INPUT] A live or recorded session, a verified model, its leased runtime and optional per-press hints or idle tail work.
 // [OUTPUT] A bounded PCM sink for a final transcript or an optional warm preview, with press-local hint cleanup.
 // [POS] Live and recorded local recognition. Update CLAUDE.md when this changes.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -25,6 +25,7 @@ type RequestOptions struct {
 	// terms and 128 UTF-8 bytes. Unsupported or invalid hints are ignored.
 	Prompt        string
 	prefetch      bool   // request one idle acoustic window, without decoder output
+	prefetchDraft bool   // request a checked short-tail hint, never a transcript
 	draft         string // set internally only after the same worker has completed a pause
 	windowParent  string // ID of the preceding preview in this press
 	retainWindows bool   // only set on previews that can lend complete windows

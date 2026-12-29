@@ -133,13 +133,15 @@ index efbfb35..57af722 100644
  
 diff --git a/src/families/qwen3-asr/prefix-windows.h b/src/families/qwen3-asr/prefix-windows.h
 new file mode 100644
-index 0000000..ddd1e09
+index 0000000..688acb1
 --- /dev/null
 +++ b/src/families/qwen3-asr/prefix-windows.h
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,73 @@
 +#pragma once
 +
++#include <array>
 +#include <cstddef>
++#include <cstdint>
 +#include <functional>
 +#include <string>
 +#include <utility>
@@ -147,10 +149,19 @@ index 0000000..ddd1e09
 +
 +namespace qwen3_asr {
 +
-+// Owned by one serial worker serving one pinned model. No prompt, PCM, text
-+// or decoder state. Only a completed preview may lend data to its successor.
++// One serial worker serving one pinned model. Acoustic rows and speculative
++// tokens are mutually exclusive. No PCM, prompts or decoder state are kept.
++// Treat token IDs as text: in memory only, usable by the immediate successor.
++struct TailDraft {
++    std::vector<int32_t> ids;
++    std::array<unsigned char, 32> digest{};
++    std::size_t samples = 0;
++    uint64_t serial = 0;
++};
++
 +struct PrefixWindows {
 +    std::string owner;
++    TailDraft tail;
 +    std::vector<float> features, rows;
 +    std::size_t held = 0;
 +};
@@ -164,6 +175,9 @@ index 0000000..ddd1e09
 +    // Set only for idle, acoustic-only work. Recheck after feature extraction.
 +    std::function<bool()> idle;
 +    std::size_t reused = 0;
++    bool speculate = false;
++    bool verify = false;
++    int checked = 0, kept = 0;
 +    // The published parent stays read-only until a successful terminal.
 +    // Allocate new rows only when the set of complete windows changes.
 +    PrefixWindows pending;
@@ -196,8 +210,46 @@ index 0000000..ddd1e09
 +};
 +
 +} // namespace qwen3_asr
+diff --git a/src/families/qwen3-asr/recognizer.cpp b/src/families/qwen3-asr/recognizer.cpp
+index cceee39..a8c109e 100644
+--- a/src/families/qwen3-asr/recognizer.cpp
++++ b/src/families/qwen3-asr/recognizer.cpp
+@@ -1,4 +1,5 @@
+ #include "recognizer.h"
++#include "prefix-windows.h"
+ 
+ #include <chrono>
+ #include <cstddef>
+@@ -55,6 +56,10 @@ Recognition Recognizer::recognize(const std::vector<float> & samples, const Reco
+     }
+     std::optional<Draft> draft;
+     if (!request.draft.empty()) draft.emplace(naming("draft", [&] { return tokenizer_.encode(request.draft); }), asr_text_, false);
++    WindowRequest * window = WindowRequest::active;
++    if (window && window->verify && !draft) {
++        draft.emplace(std::move(window->cache.tail.ids), asr_text_, false);
++    }
+     Recognition out;
+     for (size_t k = 0; k < n_parts; k++) {
+         const std::vector<float> part(audio.begin() + (std::ptrdiff_t) bounds[k], audio.begin() + (std::ptrdiff_t) bounds[k + 1]);
+@@ -72,9 +77,16 @@ Recognition Recognizer::recognize(const std::vector<float> & samples, const Reco
+             log_message(LogLevel::Warn, "Qwen3-ASR wrote the language \"" + parsed->other_language +
+                                             "\", which is none of the languages its file names; the result leaves it out");
+         }
++        if (window && window->verify) {
++            window->checked = report.draft_checked;
++            window->kept = report.draft_kept;
++        }
+         out.limited = out.limited || report.limited;
+         if (parts) parts->push_back(std::move(report));
+     }
++    if (window && window->speculate && !out.limited && !out.text.empty() && out.text.size() <= 4096) {
++        window->pending.tail.ids = tokenizer_.encode(out.text);
++    }
+     return out;
+ }
+ 
 diff --git a/tools/worker/inbox.cpp b/tools/worker/inbox.cpp
-index f1a0cd5..171501b 100644
+index f1a0cd5..e858dd5 100644
 --- a/tools/worker/inbox.cpp
 +++ b/tools/worker/inbox.cpp
 @@ -170,7 +170,7 @@ bool Inbox::read_options(const JsonValue & message, const std::vector<std::strin
@@ -205,11 +257,11 @@ index f1a0cd5..171501b 100644
  bool Inbox::read_rate(const JsonValue & message, std::vector<RequestOption> & options, int64_t & rate, std::string & option,
                        std::string & problem) const {
 -    if (!read_options(message, {"type", "id", "sample_rate"}, true, options, option, problem)) return false;
-+    if (!read_options(message, {"type", "id", "sample_rate", "window_parent", "retain_windows", "prefetch"}, true, options, option, problem)) return false;
++    if (!read_options(message, {"type", "id", "sample_rate", "window_parent", "retain_windows", "prefetch", "prefetch_draft"}, true, options, option, problem)) return false;
      option = "sample_rate";
      return count_member(message, "sample_rate", 1, "the rate of the chunks' audio in Hz", rate, problem);
  }
-@@ -369,6 +369,25 @@ void Inbox::transcribe(const std::string & id, const JsonValue & message) {
+@@ -369,6 +369,34 @@ void Inbox::transcribe(const std::string & id, const JsonValue & message) {
          reply_error(&id, invalid, option, problem);
          return;
      }
@@ -230,26 +282,36 @@ index f1a0cd5..171501b 100644
 +        }
 +        job.prefetch = true;
 +    }
++    if (const auto * hint = message.member("prefetch_draft")) {
++        if (hint->kind != JsonValue::Kind::Bool || !hint->boolean || job.prefetch || parent || retain ||
++            !job.options.empty() || rate != 16000 || p.pcm.size() < 32000 || p.pcm.size() >= 128320) {
++            pending_.erase(id);
++            reply_error(&id, invalid, "prefetch_draft", "expected an unprompted short tail");
++            return;
++        }
++        job.prefetch_draft = true;
++    }
 +    if (parent) job.window_parent = parent->text;
 +    if (retain) job.retain_windows = retain->boolean;
      job.sample_rate = (int) rate;
      job.pcm = std::move(p.pcm);
      job.serial = p.serial;
 diff --git a/tools/worker/inbox.h b/tools/worker/inbox.h
-index d545fef..d41d8bc 100644
+index d545fef..a3440a9 100644
 --- a/tools/worker/inbox.h
 +++ b/tools/worker/inbox.h
-@@ -51,6 +51,9 @@ struct Job {
+@@ -51,6 +51,10 @@ struct Job {
      /** The audio of transcribe: 16-bit samples at `sample_rate`. */
      std::vector<int16_t> pcm;
      int sample_rate = 0;
 +    std::string window_parent;
 +    bool retain_windows = false;
 +    bool prefetch = false;
++    bool prefetch_draft = false;
  };
  
  class Inbox {
-@@ -67,6 +70,10 @@ public:
+@@ -67,6 +71,10 @@ public:
  
      /** The next job, waiting for one; false once stdin has closed and every job has been taken. */
      bool take(Job & job);
@@ -261,10 +323,16 @@ index d545fef..d41d8bc 100644
      /**
       * Marks the job's request as running, `cancellation` being what a cancel stops, the library's requests the job runs
 diff --git a/tools/worker/worker.cpp b/tools/worker/worker.cpp
-index 2661928..4bc58bb 100644
+index 2661928..899c8ff 100644
 --- a/tools/worker/worker.cpp
 +++ b/tools/worker/worker.cpp
-@@ -8,6 +8,13 @@
+@@ -1,4 +1,5 @@
+ #include <algorithm>
++#include <CommonCrypto/CommonDigest.h>
+ #include <chrono>
+ #include <cmath>
+ #include <cstdio>
+@@ -8,6 +9,13 @@
  #include <thread>
  #include <vector>
  
@@ -278,11 +346,19 @@ index 2661928..4bc58bb 100644
  #include "base64.h"
  #include "cancellation.h"
  #include "commands.h"
-@@ -114,11 +121,31 @@ void synthesize(Inbox & inbox, Protocol & protocol, speech_model * model, const
+@@ -114,23 +122,78 @@ void synthesize(Inbox & inbox, Protocol & protocol, speech_model * model, const
      inbox.finish(job, terminal);
  }
  
 -void recognize(Inbox & inbox, Protocol & protocol, speech_model * model, const speech_model_info * info, const Job & job) {
++// Hash the exact s16le prefix before normalization. A changed or shortened
++// prefix is a miss even if it came from the same model and press.
++std::array<unsigned char, 32> prefix_digest(const Job & job, size_t samples) {
++    std::array<unsigned char, 32> out{};
++    CC_SHA256(job.pcm.data(), static_cast<CC_LONG>(samples * sizeof(int16_t)), out.data());
++    return out;
++}
++
 +void recognize(Inbox & inbox, Protocol & protocol, speech_model * model, const speech_model_info * info, const Job & job,
 +               qwen3_asr::PrefixWindows & cache) {
      const Request request = new_request(model);
@@ -290,15 +366,32 @@ index 2661928..4bc58bb 100644
      Cancellation cancellation;
      if (!inbox.start(job, &cancellation)) return;
 +    qwen3_asr::WindowRequest windows(cache, job.window_parent, job.retain_windows || job.prefetch);
-+    if (job.prefetch) {
++    if (job.prefetch || job.prefetch_draft) {
 +        // Acknowledge ownership of the bytes, never a cache hit. The reader
-+        // can now collect the authoritative request during this single graph.
++        // can now collect the authoritative request while idle work is running.
 +        inbox.finish(job, "{\"type\":\"end\",\"id\":" + json_string(job.id) + ",\"text\":\"\"}");
 +        if (!inbox.idle() || std::string(speech_model_info_architecture(info)) != "qwen3-asr") return;
 +        try {
-+            windows.idle = [&inbox] { return inbox.idle(); };
 +            const auto samples = samples_of(job);
 +            check(speech_request_set_audio(r, samples.data(), samples.size(), job.sample_rate));
++            if (job.prefetch_draft) {
++                // Yield at encoder, prompt and token boundaries. Never send
++                // progress or a second reply for this acknowledged request.
++                windows.speculate = true;
++                check(speech_request_set_progress(r, [](double, void * p) {
++                    return static_cast<Inbox *>(p)->idle() ? 0 : 1;
++                }, &inbox));
++                if (speech_transcribe(r) != SPEECH_OK || windows.pending.tail.ids.empty()) return;
++                auto & tail = windows.pending.tail;
++                tail.samples = job.pcm.size();
++                tail.serial = job.serial;
++                tail.digest = prefix_digest(job, tail.samples);
++                windows.pending.owner = job.id;
++                cache = std::move(windows.pending);
++                windows.keep = true;
++                return;
++            }
++            windows.idle = [&inbox] { return inbox.idle(); };
 +            // The encoder returns no transcript. Only complete rows can
 +            // survive, and only under this one request's ID.
 +            check(speech_transcribe(r));
@@ -311,7 +404,13 @@ index 2661928..4bc58bb 100644
      Running running{protocol, job.id, Clock::now()};
      std::string terminal;
      try {
-@@ -128,9 +155,13 @@ void recognize(Inbox & inbox, Protocol & protocol, speech_model * model, const s
+         const std::vector<float> samples = samples_of(job);
+         check(speech_request_set_audio(r, samples.data(), samples.size(), job.sample_rate));
+         apply_options(r, job.options);
++        const auto & tail = cache.tail;
++        windows.verify = !tail.ids.empty() && tail.serial + 1 == job.serial && job.options.empty() &&
++                         !job.retain_windows && job.sample_rate == 16000 && tail.samples <= job.pcm.size() &&
++                         tail.digest == prefix_digest(job, tail.samples);
          check(speech_request_set_progress(r, on_progress, &running));
          if (check(cancellation.run(r, [&] { return speech_transcribe(r); })) == SPEECH_CANCELLED) {
              terminal = cancelled_line(job.id);
@@ -320,12 +419,14 @@ index 2661928..4bc58bb 100644
              terminal = "{\"type\":\"end\",\"id\":" + json_string(job.id) +
 +                       ",\"reused_windows\":" + std::to_string(windows.reused) +
 +                       ",\"held_windows\":" + std::to_string(windows.held()) +
++                       ",\"draft_checked\":" + std::to_string(windows.checked) +
++                       ",\"draft_kept\":" + std::to_string(windows.kept) +
                         recognition_members(speech_request_result(r), timestamps_in_effect(info, job.options)) + "}";
 +            windows.finish(job.id);
          }
      } catch (const std::exception & e) {
          terminal = error_line(job.id, e);
-@@ -169,7 +200,36 @@ std::string answer_at_once(const speech_model * model, const speech_model_info *
+@@ -169,7 +232,36 @@ std::string answer_at_once(const speech_model * model, const speech_model_info *
      }
  }
  
@@ -362,18 +463,18 @@ index 2661928..4bc58bb 100644
      // The reader thread reads stdin until it closes, which can outlive this function when a failure ends the worker,
      // so the protocol and the inbox it uses are never freed.
      Protocol & protocol = *new Protocol(out);
-@@ -193,7 +253,9 @@ int run_worker(const CommandLine & line, FILE * out) {
+@@ -193,7 +285,9 @@ int run_worker(const CommandLine & line, FILE * out) {
      }
      const std::vector<RequestOption> defaults = defaults_for(model.get(), line.options);
      const std::string defaults_json = options_json(defaults);
 -    protocol.line("{\"type\":\"ready\",\"protocol\":" + std::to_string(kProtocol) + ",\"version\":" + json_string(speech_version()) +
 +    qwen3_asr::PrefixWindows cache;
-+    const std::string windows = std::string(speech_model_info_architecture(m)) == "qwen3-asr" ? "\"prefix_windows\":1,\"tail_prefetch\":1," : "";
++    const std::string windows = std::string(speech_model_info_architecture(m)) == "qwen3-asr" ? "\"prefix_windows\":1,\"tail_prefetch\":1,\"tail_draft\":1," : "";
 +    protocol.line("{\"type\":\"ready\"," + windows + "\"protocol\":" + std::to_string(kProtocol) + ",\"version\":" + json_string(speech_version()) +
                    ",\"defaults\":" + defaults_json + ",\"model\":" + speech_model_info_json(m) + "}");
      std::fprintf(stderr, "speech worker: %s on %s, ready\n", speech_model_info_name(m), speech_model_info_device(m));
      if (!defaults.empty()) std::fprintf(stderr, "speech worker: by default %s\n", options_text(defaults).c_str());
-@@ -207,7 +269,7 @@ int run_worker(const CommandLine & line, FILE * out) {
+@@ -207,7 +301,7 @@ int run_worker(const CommandLine & line, FILE * out) {
          job.options = with_defaults(defaults, job.options);
          switch (job.kind) {
              case Job::Kind::Synthesize: synthesize(inbox, protocol, model.get(), job); break;

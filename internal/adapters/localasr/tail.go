@@ -1,5 +1,5 @@
 // [INPUT] One live early-segmentation press and the unclaimed PCM after a successful cut.
-// [OUTPUT] Optional, single-use acoustic window identity for the next piece or final.
+// [OUTPUT] Optional, single-use window or speculative token identity for the next piece or final.
 // [POS] Same serial consumer and worker. Never supplies text or advances the audio cursor.
 package localasr
 
@@ -8,18 +8,27 @@ import "context"
 // v1 covers one 800-frame window plus a frame of right context for the
 // frontend. The worker compares the complete normalized features again.
 const tailWindowSamples = 8*SampleRate + SampleRate/50
+const shortTailMinSamples = 2 * SampleRate
 
 type tailWindow struct {
-	start      int64
-	generation uint64
-	id         string
+	start        int64
+	generation   uint64
+	id           string
+	shortSamples int // nonzero only for a speculative token prefix
 }
 
 func (r *workerRequest) takeTailWindow(generation uint64, samples int) string {
 	w := r.tail
 	r.tail = tailWindow{}
+	required := tailWindowSamples
+	if w.shortSamples != 0 {
+		required = w.shortSamples
+		if required < shortTailMinSamples || required >= tailWindowSamples {
+			return ""
+		}
+	}
 	if w.start <= 0 || w.start != int64(r.audio.ReceivedSamples) || w.generation != generation ||
-		r.options.Prompt != "" || samples < tailWindowSamples {
+		r.options.Prompt != "" || samples < required {
 		return ""
 	}
 	return w.id
@@ -48,27 +57,36 @@ func (s *continuousSink) canTrackTailLocked() bool {
 		s.coveredSamples > s.attemptedTail && len(s.pending) <= 2*earlyPieceMinPending && !s.planningEnded()
 }
 
-// Wait for a new pause after the first complete window. A later louder
-// syllable can change the normalized log-mel floor across that whole window.
+// A short draft needs a pause, not a complete encoder window. If capture
+// continues, leave the existing opportunity for a full acoustic window intact.
+// Its pause must begin after the window to limit changes to the log-mel floor.
 func (s *continuousSink) tailDueLocked() bool {
 	if !s.canTrackTailLocked() || !s.tailDetector.armed {
 		return false
 	}
-	quietStart := len(s.pending)/2 - s.tailDetector.quiet*pauseFrameSamples - s.tailDetector.frame
+	samples := len(s.pending) / 2
+	if samples < tailWindowSamples {
+		return samples >= shortTailMinSamples && s.acceptedSamples >= s.shortAfter && s.coveredSamples > s.attemptedShort
+	}
+	quietStart := samples - s.tailDetector.quiet*pauseFrameSamples - s.tailDetector.frame
 	return quietStart >= tailWindowSamples
 }
 
-// The worker acknowledges receipt before optional encoding. There is no
-// preview decoder, text callback or outstanding reply for Final to cancel.
+// The worker acknowledges receipt before optional work. No speculative text
+// leaves it. The next authoritative request still carries every pending sample.
 func (r *Runtime) prefetchTail(ctx context.Context, load *workerLoad, owner *workerRequest, start int64, pcm []byte) {
 	r.mu.Lock()
 	req, err := r.previewRequestLocked(ctx, load, maxPreviewGrace)
-	if err != nil || !load.worker.supportsTail || !owner.issued.Load() ||
+	samples := len(pcm) / 2
+	short := samples < tailWindowSamples
+	if err != nil || !load.worker.supportsTail || (short && (!load.worker.supportsShort || samples < shortTailMinSamples)) ||
+		!owner.issued.Load() ||
 		start != int64(owner.audio.ReceivedSamples) || owner.options.Prompt != "" {
 		r.mu.Unlock()
 		return
 	}
-	req.options.prefetch = true
+	req.options.prefetch = !short
+	req.options.prefetchDraft = short
 	r.mu.Unlock()
 	if _, err = r.transcribeRequest(ctx, pcm, load, req); err != nil || req.windowID == "" || !req.issued.Load() {
 		return
@@ -77,5 +95,8 @@ func (r *Runtime) prefetchTail(ctx context.Context, load *workerLoad, owner *wor
 	defer r.mu.Unlock()
 	if r.load == load && load.epoch == req.epoch && int64(owner.audio.ReceivedSamples) == start {
 		owner.tail = tailWindow{start: start, generation: load.generation, id: req.windowID}
+		if short {
+			owner.tail.shortSamples = samples
+		}
 	}
 }
