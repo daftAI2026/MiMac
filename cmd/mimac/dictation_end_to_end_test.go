@@ -1,4 +1,4 @@
-// [INPUT] Synthetic voice sessions and controlled editor targets and isolated clipboard actions.
+// [INPUT] Synthetic voice sessions, injected editor observers and isolated clipboard actions.
 // [OUTPUT] End-to-end presentation, recovery and delivery checks.
 // [POS] Host dictation workflow tests.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -145,7 +145,13 @@ func TestDictationEndToEnd(t *testing.T) {
 			editor := &readyDictationRelay{done: make(chan struct{}), target: true, clipboardHandled: stopped}
 			var history *historyPress
 			s.audioSession.historyPolicy = func(token bridge.SessionToken) *historyPress {
-				history = s.beginHistoryPress(token)
+				// Inject before starting observation. Replacing a live relay here
+				// would leave its worker polling the foreground editor after the test.
+				history = s.beginHistoryPressWithObserver(token, func(context.Context, func() bool, func(string), func(string), func(bool)) {})
+				if history == nil || history.observed == nil || history.relay != nil {
+					history.retireRelay()
+					t.Fatal("expected an isolated history observation without a native relay")
+				}
 				history.relay = editor
 				history.toolID, history.toolName = wetypeVoiceToolID, "微信输入法"
 				s.relayPress = history
