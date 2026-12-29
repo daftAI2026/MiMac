@@ -24,6 +24,7 @@ type RequestOptions struct {
 	// Leave empty for unknown speech evidence. Use at most eight LF-separated
 	// terms and 128 UTF-8 bytes. Unsupported or invalid hints are ignored.
 	Prompt        string
+	prefetch      bool   // request one idle acoustic window, without decoder output
 	draft         string // set internally only after the same worker has completed a pause
 	windowParent  string // ID of the preceding preview in this press
 	retainWindows bool   // only set on previews that can lend complete windows
@@ -106,6 +107,11 @@ func (r *Runtime) managedRecognizer(ctx context.Context, load *workerLoad, relea
 	} else {
 		managed := newContinuousSink(ctx, decode)
 		managed.request = request
+		if load != nil && load.model.Family == FamilyQwen && request != nil && request.options.Prompt == "" {
+			managed.prefetch = func(ctx context.Context, start int64, pcm []byte) {
+				r.prefetchTail(ctx, load, request, start, pcm)
+			}
+		}
 		sink = managed
 	}
 	return &Recognizer{Sink: sink, session: ctx, release: release, runtime: r, load: load, request: request}

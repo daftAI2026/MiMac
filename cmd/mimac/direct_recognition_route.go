@@ -25,6 +25,16 @@ type localRecognizer interface {
 	FinalText() (string, error)
 }
 
+type piecePlanner interface {
+	BindPiecePlanning(context.Context)
+}
+
+func (l *leasedRecognizer) BindPiecePlanning(life context.Context) {
+	if r, ok := l.localRecognizer.(piecePlanner); ok {
+		r.BindPiecePlanning(life)
+	}
+}
+
 type earlySegmenter interface {
 	EnableEarlySegmentation() error
 }
@@ -161,6 +171,11 @@ func (s *directRecognitionSink) StartSession(ctx context.Context) error {
 		}
 	}
 	if err == nil {
+		if p := s.pipeline; p != nil && p.pieceLife != nil {
+			if r, ok := recognizer.(piecePlanner); ok {
+				r.BindPiecePlanning(p.pieceLife)
+			}
+		}
 		s.startRevision(ctx)
 		// Live revision already owns the same schedule. Without it, the
 		// per-press setting can opt into earlier cuts alone. A declined opt-in

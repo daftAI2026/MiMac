@@ -91,6 +91,12 @@ type audioSessionHost struct {
 	resourcesCloseMu    sync.Mutex
 }
 
+func (h *audioSessionHost) endPiecePlanning(token bridge.SessionToken) {
+	if plan, ok := h.planFor(token); ok && plan.pipeline != nil && plan.pipeline.endPieces != nil {
+		plan.pipeline.endPieces()
+	}
+}
+
 // Core can cancel a press without requesting a final transcript. Release
 // that press's host observer as soon as its audio gate closes.
 func (h *audioSessionHost) Submit(effect bridge.Effect) error {
@@ -98,6 +104,7 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 	case bridge.PrepareSourceEffect:
 		return h.prepareSource(e, nil)
 	case bridge.StopSourceEffect:
+		h.endPiecePlanning(e.Token)
 		if plan, ok := h.planFor(e.Token); ok && plan.pipeline != nil && plan.pipeline.revision != nil {
 			plan.pipeline.revision.stop()
 		}
@@ -109,6 +116,7 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 			c.Stop(applecaptions.KeyReleased)
 		}
 	case bridge.CloseGateEffect:
+		h.endPiecePlanning(e.Token)
 		h.releaseMic(e.Token)
 		if c := h.localCaptionFor(e.Token); c != nil {
 			c.Stop(applecaptions.Canceled)

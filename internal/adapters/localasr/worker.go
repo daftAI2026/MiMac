@@ -180,6 +180,7 @@ type workerRequest struct {
 	grace    time.Duration
 	options  RequestOptions
 	windowID string     // wire ID only for the current press’s preview producer
+	tail     tailWindow // one acoustic-only window, protected by Runtime.mu
 	preview  pauseDraft // completed prefix of this request only, guarded by Runtime.mu
 	audio    AudioStats // guarded by Runtime.mu
 	issued   atomic.Bool
@@ -577,6 +578,7 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 		if !preview {
 			previewID := request.preview.windowID
 			options.draft = request.takeDraft(load.generation, audio.ReceivedSamples)
+			options.windowParent = request.takeTailWindow(load.generation, audio.ReceivedSamples)
 			if options.draft != "" {
 				options.windowParent = previewID
 			}
@@ -607,7 +609,7 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	r.decoding = true
 	r.sequence++
 	id := strconv.FormatUint(r.sequence, 10)
-	if preview && options.retainWindows {
+	if preview && (options.retainWindows || options.prefetch) {
 		request.windowID = id
 	}
 	r.mu.Unlock()
@@ -914,6 +916,7 @@ type modelWorker struct {
 	supportsPrompt  bool // immutable after ready
 	supportsDraft   bool
 	supportsWindows bool
+	supportsTail    bool
 }
 
 func startWorker(cmd *exec.Cmd, speechWire bool) (*modelWorker, error) {
@@ -1030,6 +1033,7 @@ type workerResponse struct {
 	Version       json.RawMessage `json:"version"`
 	Model         json.RawMessage `json:"model"`
 	Defaults      json.RawMessage `json:"defaults"`
+	TailPrefetch  json.RawMessage `json:"tail_prefetch"`
 	PrefixWindows json.RawMessage `json:"prefix_windows"`
 	Text          string          `json:"text"`
 }
@@ -1047,6 +1051,7 @@ func (w *modelWorker) ready(modelID string) error {
 	w.supportsPrompt = w.lines != nil && response.supportsTextOption(modelID, "prompt", true)
 	w.supportsDraft = w.lines != nil && response.supportsTextOption(modelID, "draft", false)
 	w.supportsWindows = w.supportsDraft && string(response.PrefixWindows) == "1"
+	w.supportsTail = w.supportsWindows && string(response.TailPrefetch) == "1"
 	return nil
 }
 
@@ -1188,6 +1193,9 @@ func (w *modelWorker) send(ctx context.Context, id string, pcm []byte, options R
 		}
 		message := map[string]any{"type": "transcribe", "id": id, "sample_rate": SampleRate}
 		if w.supportsWindows && options.Prompt == "" {
+			if options.prefetch && w.supportsTail {
+				message["prefetch"] = true
+			}
 			if options.retainWindows {
 				message["retain_windows"] = true
 			}

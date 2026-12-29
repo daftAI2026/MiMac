@@ -33,14 +33,19 @@ func (r *workerRequest) takeDraft(generation uint64, samples int) string {
 }
 
 type pausePreview struct {
-	ctx             context.Context
-	cancel          context.CancelFunc
-	decode          func(context.Context, []byte)
-	ready           <-chan struct{}
-	armed, watching bool
-	busy            atomic.Bool
-	energy, peak    int64
-	frame, quiet    int
+	ctx      context.Context
+	cancel   context.CancelFunc
+	decode   func(context.Context, []byte)
+	ready    <-chan struct{}
+	watching bool
+	busy     atomic.Bool
+	pauseDetector
+}
+
+type pauseDetector struct {
+	armed        bool
+	energy, peak int64
+	frame, quiet int
 }
 
 // EnablePausePreview observes the accumulated audio only while early pieces
@@ -101,32 +106,10 @@ func (s *Recognizer) EnablePausePreview(ctx context.Context, notify func(context
 // At 16 kHz, exactly 25 complete quiet frames after speech arm one preview.
 // Keep fractional frames across writes. A pause has no effect on the final cut.
 func (p *pausePreview) observe(samples []int16) bool {
-	const frameSamples = SampleRate / 50
 	if len(samples) == 0 {
 		return false
 	}
-	for _, v := range samples {
-		n := int64(v)
-		if n < 0 {
-			n = -n
-		}
-		p.energy += n
-		p.frame++
-		if p.frame < frameSamples {
-			continue
-		}
-		p.peak = max(p.peak, p.energy)
-		if p.peak > 0 && p.energy <= p.peak/32 {
-			p.quiet++
-			if p.quiet == 25 {
-				p.armed = true
-			}
-		} else {
-			p.quiet = 0
-			p.armed = false
-		}
-		p.energy, p.frame = 0, 0
-	}
+	p.track(samples, 25)
 	if !p.armed {
 		return false
 	}
@@ -141,6 +124,32 @@ func (p *pausePreview) observe(samples []int16) bool {
 	}
 	p.armed = false
 	return true
+}
+
+func (p *pauseDetector) track(samples []int16, threshold int) {
+	const frameSamples = SampleRate / 50
+	for _, v := range samples {
+		n := int64(v)
+		if n < 0 {
+			n = -n
+		}
+		p.energy += n
+		p.frame++
+		if p.frame < frameSamples {
+			continue
+		}
+		p.peak = max(p.peak, p.energy)
+		if p.peak > 0 && p.energy <= p.peak/32 {
+			p.quiet++
+			if p.quiet == threshold {
+				p.armed = true
+			}
+		} else {
+			p.quiet = 0
+			p.armed = false
+		}
+		p.energy, p.frame = 0, 0
+	}
 }
 
 func (s *continuousSink) stopPauseLocked() {

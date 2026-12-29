@@ -44,6 +44,10 @@ var errEarlySegmentationEnabled = errors.New("local ASR: early segmentation is a
 var errEarlyPiecesCallback = errors.New("local ASR: early pieces callback is required")
 
 type continuousSink struct {
+	planning              context.Context
+	prefetch              func(context.Context, int64, []byte)
+	attemptedTail         int64
+	tailDetector          pauseDetector
 	pause                 *pausePreview
 	frames                *pauseFrameCache
 	partial               func(string, string)
@@ -126,7 +130,10 @@ func (s *continuousSink) TryWrite(samples []int16) error {
 	if s.pause != nil {
 		s.previewAcceptedLocked(samples)
 	}
-	if s.running == nil && s.shouldConsumeLocked() {
+	if s.canTrackTailLocked() {
+		s.tailDetector.track(samples, earlyPiecePauseSamples/pauseFrameSamples)
+	}
+	if s.running == nil && (s.shouldConsumeLocked() || s.tailDueLocked()) {
 		s.running = make(chan struct{})
 		go s.consume()
 	}
@@ -135,7 +142,7 @@ func (s *continuousSink) TryWrite(samples []int16) error {
 
 func (s *continuousSink) shouldConsumeLocked() bool {
 	if s.earlyEnabled {
-		return !s.earlyStopped && s.acceptedSamples >= s.nextPieceCheck && int64(len(s.pending)/2) >= earlyPieceMinPending
+		return !s.planningEnded() && !s.earlyStopped && s.acceptedSamples >= s.nextPieceCheck && int64(len(s.pending)/2) >= earlyPieceMinPending
 	}
 	return s.acceptedSamples >= managedPieceStartSamples && int64(len(s.pending)/2) >= managedPieceMinPending &&
 		s.acceptedSamples >= s.nextPieceCheck
@@ -165,6 +172,15 @@ func (s *continuousSink) consume() {
 		}
 		n := len(s.pending)
 		if n == 0 || (!s.sealed && !s.shouldConsumeLocked()) {
+			if s.tailDueLocked() {
+				start := s.coveredSamples
+				s.attemptedTail = start
+				audio := s.pending[:n:n]
+				s.mu.Unlock()
+				s.prefetch(s.ctx, start, audio)
+				s.mu.Lock()
+				continue
+			}
 			s.final = s.sealed
 			return
 		}
@@ -191,7 +207,7 @@ func (s *continuousSink) consume() {
 			s.mu.Lock()
 			// A concurrent Drain owns the entire unclaimed tail. Re-evaluate
 			// under its seal before starting any further recognition.
-			if s.sealed || s.closed || s.err != nil {
+			if s.sealed || s.closed || s.err != nil || (early && s.planningEnded()) {
 				continue
 			}
 			if !ready {
@@ -235,8 +251,9 @@ func (s *continuousSink) consume() {
 			s.pending = nil
 		}
 		s.coveredSamples += int64(n / 2)
+		s.tailDetector = pauseDetector{}
 		grew := appendPiece(&s.result, text)
-		if planning && early && !s.sealed && grew && s.earlyNotify != nil {
+		if planning && early && !s.sealed && !s.planningEnded() && grew && s.earlyNotify != nil {
 			notify := s.earlyNotify
 			confirmed, covered, accepted := s.result.String(), s.coveredSamples, s.acceptedSamples
 			s.mu.Unlock()

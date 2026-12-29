@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sync/atomic"
@@ -16,6 +17,8 @@ import (
 
 type pressPipeline struct {
 	earlyLocalPieces bool
+	pieceLife        context.Context
+	endPieces        context.CancelFunc
 	revision         *revisionPress
 	vocab            *compiledVocabulary
 	cleanup          textcleanup.Request
@@ -33,6 +36,9 @@ func (s *shell) freezePipeline() *pressPipeline {
 		return nil
 	}
 	p := &pressPipeline{vocab: v, earlyLocalPieces: prefs.EarlyLocalPieces}
+	if p.earlyLocalPieces || s.localRevision != nil {
+		p.pieceLife, p.endPieces = context.WithCancel(context.Background())
+	}
 	if cfg := s.localRevision; cfg != nil {
 		p.revision = &revisionPress{config: *cfg}
 	}
