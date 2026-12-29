@@ -15,6 +15,7 @@
 - [原生剪贴板格式](pasteboard_formats_darwin.go)仅处理高层接口无法表示的格式，复用原有事务和换代保护。读取前冻结全部格式标记，拒绝文件承诺和无法还原的数据。在独立临时板验证原始格式往返，释放临时板后再允许借用。见[原生格式测试](pasteboard_formats_darwin_test.go)和[换代与回滚测试](paste_flags_test.go)。
 - 直连写入沿用本次目标的原生 API 副本，用单调时钟记录写前复核、首次写调用和写后收尾。发键路径计到键抬起，光标校正和回读在收尾内。发送前拒绝只记写前耗时。三段均不含识别、捕获和主线程排队，不改变时限或发送资格。见[计时与预算](direct_budget_darwin.go)和[成功回执](receipt_success.go)。
 - [剪贴板事务](paste.go)仅在首次快照可完整读取且代次稳定时通知直连目标。已锁定编辑器和选区且可核验输入计数时，快照独立计时一次，达到 600 ms 拒绝。只读前核对进程、按键、安全输入和权限。完整焦点检查在快照后、改写前执行一次，发键前独立执行一次。后继沿用原快照时也必须通过改写门。排队、AX 与发键开销仍共用原余量。重取、失败、恢复和后继复用均不补时。
+- 直连借板前选区冲突，保持未发送。仅在用户开启复制、原快照未变且再次确认焦点安全时，用现有事务保留文字。旧网页控件失效后，新焦点仅用于在原进程和原窗口内核验保护状态，不获得投递权。严格恢复、用户并发复制、保护不明均不得替换剪贴板。
 - `paste_darwin.go` respects the clipboard lease and newer copies. Never retry a possible write. `native_unicode_darwin.go` skips pre-send `AXValue` readback and post-send polling on `directFinal` targets, and `confirmSnapshotWithTimeout` uses a 2-IPC fast path during `prepare` when the exact leaf stays focused so deep web/Electron editors (`ax_depth > 25`) are not starved before sending.
 - `direct_rebuild_darwin_test.go` covers invalid nodes and refusals. Run the [host matrix](../../../script/README_acceptance.md#直连听写与真实输入框) for actual edits, adjacent controls and history.
 

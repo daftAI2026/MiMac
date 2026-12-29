@@ -352,7 +352,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			keepText := tc.name != "history_disabled" && tc.name != "history_audio_only"
 			keepAudio := tc.name != "history_disabled" && tc.name != "history_text_only"
 			var board *textoutput.MatrixClipboard
-			selectionGap := tc.lockGap() || tc.adoptedGap() || tc.name == "missing_before_post" || tc.name == "drift_after_gap"
+			selectionGap := tc.rebuildGap() || tc.lockGap() || tc.adoptedGap() || tc.name == "missing_before_post" || tc.name == "drift_after_gap"
 			if tc.keep || tc.action != "" || matrixUsesPaste(tc.end) || selectionGap || slowAX || tc.slowBoard() || tc.inputCounterChange() {
 				board = textoutput.SeedMatrixClipboard(t, text)
 				if tc.name == "legacy_formats" {
@@ -858,10 +858,12 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			disposition := history.clipboardGuard.Disposition()
 			if board != nil {
 				want := "restored"
-				if tc.name == "keep" {
+				retainClipboard := tc.name == "keep" || tc.name == "rebuild_gap_keep"
+				if retainClipboard {
 					want = "retained"
 				}
-				if beforeBorrowCopy || tc.name == "scroll_default" || tc.name == "scroll_wheel_default" || (blocked || preempt) && tc.action != "borrow" {
+				if beforeBorrowCopy || tc.name == "scroll_default" || tc.name == "scroll_wheel_default" ||
+					(blocked || preempt) && tc.action != "borrow" && !retainClipboard {
 					want = "unchanged"
 				}
 				board.Check(t, want)
@@ -883,7 +885,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			switch {
 			case preempt:
 				want.Delivery = dictationhistory.DeliveryAvailable
-			case tc.name == "adopt_gap_persistent" || tc.name == "lock_gap_persistent":
+			case tc.rebuildGap() || tc.name == "adopt_gap_persistent" || tc.name == "adopt_gap_persistent_keep" || tc.name == "lock_gap_persistent":
 				// A missing range is not evidence of a different selection.
 				want.Delivery = dictationhistory.DeliveryBlocked
 			case tc.reject == textoutput.ErrSelectionChanged:
@@ -934,7 +936,14 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				} else if tc.lockGap() {
 					step, reason = "capture_check", "missing_selection"
 				}
-				if reads != 2 || diagnostic.FinalTransport != "pid_paste" || blocked && (diagnostic.Step != step || diagnostic.Reason != reason) ||
+				wantReads := int32(2)
+				if tc.rebuildGap() {
+					wantReads, step, reason = 1, "before_borrow", "missing_selection"
+					if diagnostic.GapSkip != "identity" || diagnostic.RetryReadResult != "skipped" {
+						t.Fatalf("unexpected replacement retry: %+v", diagnostic)
+					}
+				}
+				if reads != wantReads || diagnostic.FinalTransport != "pid_paste" || blocked && (diagnostic.Step != step || diagnostic.Reason != reason) ||
 					!blocked && diagnostic.Step != "readback" {
 					t.Fatalf("unexpected selection gate: %+v", diagnostic)
 				}

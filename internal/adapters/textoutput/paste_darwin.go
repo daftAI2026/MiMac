@@ -139,7 +139,12 @@ func (systemNative) paste(state snapshot, text string, keep bool, pasteAllowed f
 	if webPaste {
 		wait = func() { time.Sleep(chromiumWeakPasteReadWindow) }
 	}
-	checks := pasteChecks{guard: guard, safeToRetain: func() error { return safePasteboardRetention(api, state, sent && webPaste) }}
+	checks := pasteChecks{guard: guard, safeToRetain: func() error {
+		// A failed selection check permits only an opted-in copy. Independently
+		// prove the current web content safe under the same process and window.
+		webProof := webPaste && (sent || state.directFinalStep == "before_borrow" && state.directFinalRole == "editor")
+		return safePasteboardRetention(api, state, webProof)
+	}}
 	if state.directFinal {
 		checks.beforeSnapshot = func() error {
 			if pasteAllowed != nil && !pasteAllowed() {
@@ -405,7 +410,7 @@ func verifyRecoveryCopySafety() error {
 	return nil
 }
 
-func safePasteboardRetention(api *nativeAPI, state snapshot, sentToWeb bool) error {
+func safePasteboardRetention(api *nativeAPI, state snapshot, webProof bool) error {
 	if state.directRequiresRoot {
 		return ErrProtectionUnknown
 	}
@@ -422,7 +427,20 @@ func safePasteboardRetention(api *nativeAPI, state snapshot, sentToWeb bool) err
 	if pid != state.processID || state.processStart == 0 || runningApplicationStart(pid) != state.processStart {
 		return ErrTargetChanged
 	}
-	element, err := focusedSnapshotElement(api, state, state.axTimeout)
+	var element uintptr
+	if webProof && state.directFinalStep == "before_borrow" && state.directPreviousEditor == "invalidated" &&
+		state.directGapSkip == "identity" && state.directSameLeaf == "no" {
+		// For a copy only, the current focus supplies protection evidence.
+		// It must never replace the frozen destination or receive a key.
+		var observed int32
+		element, observed, err = focusedElementWithTimeout(api, pid, state.axTimeout)
+		if err == nil && observed != pid {
+			releaseCFReferences(api, element)
+			return ErrTargetChanged
+		}
+	} else {
+		element, err = focusedSnapshotElement(api, state, state.axTimeout)
+	}
 	if err != nil {
 		return errors.Join(ErrSecureInput, err)
 	}
@@ -438,15 +456,21 @@ func safePasteboardRetention(api *nativeAPI, state snapshot, sentToWeb bool) err
 	if err := validateDeliveryFocusAtStage(api, element, state, "revalidate"); err != nil {
 		return err
 	}
-	if sentToWeb {
-		return requireUnprotectedWebPaste(api, element, pid, window)
+	if webProof {
+		if err := requireUnprotectedWebPaste(api, element, pid, window); err != nil {
+			return err
+		}
+		if current, err := frontmostProcessID(); err != nil || current != pid {
+			return ErrTargetChanged
+		}
+		return nil
 	}
 	return requireExplicitlyUnprotectedPath(api, element)
 }
 
 // Chromium exposes protection on web content but can report unsupported
-// on the native scroll area, window and application above it. Only a sent
-// paste may use this evidence. No-value, read errors and unknown content
+// on the native scroll area, window and application above it. Only verified web
+// content in the original window may use this evidence. No-value, read errors and unknown content
 // nodes still deny retention, as do missing or different window anchors.
 type webPastePath struct {
 	pid                                 int32

@@ -626,3 +626,54 @@ func TestClipboardRecoveryDoesNotBorrowNewGeneration(t *testing.T) {
 		t.Fatal("borrowed user copy")
 	}
 }
+
+func TestDirectSelectionLostBeforeBorrow(t *testing.T) {
+	for _, scenario := range []string{"keep", "off", "secure", "unknown", "new copy", "revoked", "other field", "superseded"} {
+		t.Run(scenario, func(t *testing.T) {
+			initial := []pasteboardItem{{{kind: "public.rtf", data: []byte("original")}}}
+			board := &pasteBoardFixture{count: 31, items: initial}
+			allowed, keep := true, scenario != "off"
+			guard := newClipboardGuard(board, func() bool { return allowed }, func() bool { return keep }, nil, nil)
+			tx := pasteTransaction{}
+			checks := pasteChecks{guard: guard, beforeSnapshot: func() error { return nil }, safeToRetain: func() error {
+				switch scenario {
+				case "secure":
+					return ErrSecureInput
+				case "unknown":
+					return ErrProtectionUnknown
+				case "new copy":
+					board.count++
+					board.items = []pasteboardItem{{{kind: pasteTextType, data: []byte("external")}}}
+				case "revoked":
+					keep = false
+				case "superseded":
+					allowed = false
+				case "off", "other field":
+					t.Fatal("unexpected recovery")
+				}
+				return nil
+			}}
+			block := ErrSelectionChanged
+			if scenario == "other field" {
+				block = ErrFocusedElementChanged
+			}
+			err := tx.runWithReadWaitGuarded(board, "synthetic final", keep, func() error { return block }, func() error { t.Fatal("unexpected key"); return nil }, func() { t.Fatal("unexpected wait") }, checks)
+			if !errors.Is(err, block) || tx.pending != nil {
+				t.Fatalf("block=%v pending=%v", err, tx.pending)
+			}
+			want := initial
+			if scenario == "keep" {
+				if len(board.items) != 1 || len(board.items[0]) != 4 || string(board.items[0][0].data) != "synthetic final" || board.items[0][3].kind != pasteLeaseType || guard.Disposition() != "retained" {
+					t.Fatal("missing opt-in clipboard payload or ownership marker")
+				}
+				return
+			}
+			if scenario == "new copy" {
+				want = []pasteboardItem{{{kind: pasteTextType, data: []byte("external")}}}
+			}
+			if !samePasteboardItems(board.items, want) || guard.Disposition() == "retained" {
+				t.Fatalf("clipboard=%v disposition=%s", board.items, guard.Disposition())
+			}
+		})
+	}
+}

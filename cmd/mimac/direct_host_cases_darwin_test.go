@@ -49,6 +49,8 @@ func browserDirectMatrixCases() []matrixCase {
 		{"input_counter_focus_return", "input", "input", "", false, nil},
 		// Only the fixture knows which logical field received the replacement.
 		{"destroy_to_sibling", "input", "field2", "replace_input", false, textoutput.ErrFocusedElementChanged},
+		{"rebuild_gap_keep", "input", "input", "replace_input", true, textoutput.ErrSelectionChanged},
+		{"rebuild_gap_off", "input", "input", "replace_input", false, textoutput.ErrSelectionChanged},
 		{"destroy_and_rebuild", "input", "input", "replace_input", false, textoutput.ErrFocusedElementChanged},
 		{"missing_before_post", "input", "input", "", false, nil},
 		{"adopt_gap_borrow", "input", "input", "", false, nil},
@@ -100,6 +102,7 @@ func cocoaDirectMatrixCases() []matrixCase {
 		{"adopt_gap_borrow", "field", "field", "", false, nil},
 		{"adopt_gap_post", "field", "field", "", false, nil},
 		{"adopt_gap_persistent", "field", "field", "", false, textoutput.ErrSelectionChanged},
+		{"adopt_gap_persistent_keep", "field", "field", "", true, textoutput.ErrSelectionChanged},
 		{"drift_after_gap", "field", "field", "borrow", false, textoutput.ErrSelectionChanged},
 		{"selection_drift", "field", "field", "move_caret", false, textoutput.ErrSelectionChanged},
 	}, slowAXDirectMatrixCases()...)
@@ -198,6 +201,7 @@ func (tc matrixCase) readDelay() time.Duration {
 	return 6 * time.Millisecond
 }
 
+func (tc matrixCase) rebuildGap() bool { return strings.HasPrefix(tc.name, "rebuild_gap_") }
 func (tc matrixCase) lockGap() bool    { return strings.HasPrefix(tc.name, "lock_gap_") }
 func (tc matrixCase) adoptedGap() bool { return strings.HasPrefix(tc.name, "adopt_gap_") }
 
@@ -228,6 +232,10 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 	if (tc.action == "replace_input" || tc.action == "scroll_replace_input") && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Step != "before_borrow" ||
 		diagnostic.Role != "editor" || diagnostic.SameLeaf != "no" || diagnostic.RangeSource != "leaf" || diagnostic.PreviousEditor != "invalidated") {
 		t.Fatalf("missing frozen editor invalidation evidence: %+v", diagnostic)
+	}
+	if (tc.name == "adopt_gap_persistent_keep" || tc.rebuildGap()) && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Step != "before_borrow" ||
+		diagnostic.Reason != "missing_selection" || diagnostic.Sent || keys != "0" || pastes != "0" || status != textoutput.DeliveryBlockedBeforeSend) {
+		t.Fatalf("expected no send on missing selection before borrowing: %+v", diagnostic)
 	}
 	if tc.name == "copy_before_borrow_editor" && (diagnostic.FinalTransport != "unicode_event" || diagnostic.Role != "editor" || !diagnostic.Sent || keys != "1" || pastes != "0" || after.Web["inputs"] != "1") {
 		t.Fatalf("expected exactly one direct text event after independent copy: %+v", diagnostic)

@@ -219,6 +219,15 @@ func (p *pasteTransaction) copyIfUnchangedGuarded(board pasteboard, expected int
 	if before != expected {
 		return ErrClipboardChanged
 	}
+	return p.copyFromSnapshot(board, before, original, []pasteboardItem{{{kind: pasteTextType, data: []byte(text)}}}, allowed, keep, safe)
+}
+
+// Called with p.mu held and an unmodified snapshot. A recovery copy must
+// neither borrow a second time nor replace a user's concurrent copy.
+func (p *pasteTransaction) copyFromSnapshot(board pasteboard, expected int, original, payload []pasteboardItem, allowed, keep func() bool, safe func() error) error {
+	if safe == nil {
+		return ErrSecureInput
+	}
 	if !allowed() || !keep() {
 		return ErrTargetChanged
 	}
@@ -231,7 +240,7 @@ func (p *pasteTransaction) copyIfUnchangedGuarded(board pasteboard, expected int
 	if board.changeCount() != expected {
 		return ErrClipboardChanged
 	}
-	owned, err := p.replace(board, before, original, []pasteboardItem{{{kind: pasteTextType, data: []byte(text)}}})
+	owned, err := p.replace(board, expected, original, payload)
 	if err != nil {
 		return err
 	}
@@ -308,6 +317,22 @@ func (p *pasteTransaction) runWithReadWaitGuarded(board pasteboard, text string,
 	// Reused leases skip readItems but never skip the commit gate.
 	if checks.beforeSnapshot != nil {
 		if err := check(); err != nil {
+			// The direct editor lost its selection before any mutation. Honor
+			// the same opt-in as a conflict after replacement. Never send keys.
+			if retentionEligible && !guard.strict && errors.Is(err, ErrSelectionChanged) {
+				copyErr := p.copyFromSnapshot(board, before, original, payload, guard.allowed, guard.keep, safeToRetain)
+				if copyErr != nil {
+					guard.setDisposition(dispositionForClipboardError(copyErr))
+					// Preserve the reason for zero sends. A refused copy says
+					// nothing about the original editor's protection state.
+					if errors.Is(copyErr, ErrClipboardRestoreFailed) {
+						return errors.Join(err, copyErr)
+					}
+					return err
+				}
+				guard.setDisposition("retained")
+				return err
+			}
 			return errors.Join(err, p.restoreForGuard(board, guard))
 		}
 	}

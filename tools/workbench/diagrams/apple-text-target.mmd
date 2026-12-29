@@ -45,6 +45,7 @@ flowchart TD
     reread -->|缺值或证据不符| pending
     responder -.-> metadata["单次复核按节点批读角色、保护及父级等元数据<br/>下次复核重新读取，窗口和选区独立确认"]
     responder -->|借板前| path["以原父节点为起点重读祖先，复核应用、窗口与焦点<br/>最后读取当前控件的保护状态、父节点和选区"]
+    path -.->|选区冲突且已启用复制 · 重新核验安全 · 不重绑目标| recoverCopy
     path -->|证据不全| standard["按当前响应者完整复核，禁止凭旧焦点写入"]
     standard -->|冲突或超期| pending
     standard -->|一致| paste
