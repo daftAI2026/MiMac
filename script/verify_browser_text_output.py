@@ -281,14 +281,18 @@ def run():
     try:
         test = [go, "test", "./internal/adapters/textoutput", "-run",
                 "^TestNative(Editable|UnsupportedWeb)Matrix$", "-count=1", "-v"]
+        process_timeout = 90
         if args.direct_workflow:
             binary = work / "direct.test"
             subprocess.run([go, "test", "-c", "-tags", "mimac_direct_matrix", "-o", str(binary),
                             "./cmd/mimac"], cwd=root, check=True)
             test_name = "TestNativeDirectSlowAXRegression" if args.slow_ax_only else "TestNativeDirectHostMatrix"
-            # The 9-second first utterance plus the two snapshot cases
-            # exceed the previous suite watchdog. Keep per-press limits.
-            test = [str(binary), f"-test.run=^{test_name}$", "-test.v", "-test.timeout=75s"]
+            # The full matrix now takes over 75 s even with the short first
+            # press. Allow the normal 9 s first press and retain 15 s for
+            # outer process cleanup. Per-press deadlines stay in the host.
+            suite_timeout = 75 if args.slow_ax_only or args.scroll_only else 105
+            process_timeout = suite_timeout + 15
+            test = [str(binary), f"-test.run=^{test_name}$", "-test.v", f"-test.timeout={suite_timeout}s"]
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -383,7 +387,7 @@ def run():
         else:
             env.pop("MIMAC_TEXT_MATRIX_FORCED_BROWSER_AX", None)
         result = subprocess.run(
-            test, cwd=root, env=env, timeout=90,
+            test, cwd=root, env=env, timeout=process_timeout,
         ).returncode
     finally:
         original_error = sys.exc_info()[0] is not None
