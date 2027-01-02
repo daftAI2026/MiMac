@@ -1,7 +1,7 @@
 //go:build mimac_direct_matrix
 
 // [INPUT] Tagged host matrix fault plans.
-// [OUTPUT] Bounded AX counters and isolated window, marker, capability and paste faults.
+// [OUTPUT] Bounded AX counters and isolated window, marker, capability, field identity and paste faults.
 // [POS] Test-only direct delivery instrumentation.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -125,6 +125,15 @@ func maskMatrixBatchSlots(api *nativeAPI, names uintptr, out *uintptr, mask func
 				api.cfArrayAppendValue(replaced, api.cfArrayGetValueAtIndex(*out, j))
 			}
 		}
+		if hit := matrixReuseID.Load(); hit != nil && errCode == 0 && api.stringEquals(api.cfArrayGetValueAtIndex(names, i), "AXDOMIdentifier") {
+			id, err := api.makeString("field2")
+			if err == nil {
+				api.cfArrayAppendValue(replaced, id)
+				api.cfRelease(id)
+				hit.Store(true)
+				continue
+			}
+		}
 		v := api.axValueCreate(5, unsafe.Pointer(&errCode))
 		api.cfArrayAppendValue(replaced, v)
 		api.cfRelease(v)
@@ -143,6 +152,23 @@ func ArmMatrixPasteOnly() func() {
 }
 
 var matrixPasteOnly atomic.Bool
+var matrixUnnamedEditor atomic.Bool
+var matrixReuseID atomic.Pointer[atomic.Bool]
+
+// Report the neighbor's actual identifier for the original input at capture.
+// Only the synthetic fixture's independent observer knows the DOM target.
+func ArmMatrixReusedID() func() bool {
+	hit := new(atomic.Bool)
+	matrixReuseID.Store(hit)
+	return func() bool { matrixReuseID.CompareAndSwap(hit, nil); return hit.Load() }
+}
+
+// Hide the field identifier only. Keep the renderer's actual selection,
+// parent, frame and focus across the replacement.
+func ArmMatrixUnnamedEditor() func() {
+	matrixUnnamedEditor.Store(true)
+	return func() { matrixUnnamedEditor.Store(false) }
+}
 
 func matrixCaptureFault(api *nativeAPI) {
 	gap := matrixSelection.Load()
@@ -168,6 +194,12 @@ func matrixCaptureFault(api *nativeAPI) {
 				code := batch(e, names, options, out)
 				if code == axErrorSuccess {
 					maskMatrixBatchSlots(api, names, out, func(name uintptr) (int32, bool) {
+						if hit := matrixReuseID.Load(); hit != nil && api.stringEquals(name, "AXDOMIdentifier") {
+							return 0, true // synthetic equal identifier, never an AX error
+						}
+						if matrixUnnamedEditor.Load() && api.stringEquals(name, "AXDOMIdentifier") {
+							return axErrorNoValue, true
+						}
 						if gap != nil && api.stringEquals(name, "AXSelectedTextRange") && gap.omitCaptureRange() {
 							return axErrorNoValue, true
 						}
@@ -224,7 +256,12 @@ func matrixCaptureFault(api *nativeAPI) {
 // Model a concrete editor without a writable setter or marker operation.
 // Optionally omit the initial range, so capture_check adopts the real one.
 // The opposite paste gate and all focus and safety reads remain native.
+func ArmMatrixBothRangeGaps() func() int32 {
+	return armMatrixRangeGap(&matrixSelectionPlan{both: true})
+}
+
 type matrixSelectionPlan struct {
+	both                            bool
 	afterBorrow, closing, onlyAdopt bool
 	adopt, transient                bool
 	captureReads                    atomic.Int32
@@ -271,6 +308,25 @@ func armMatrixRangeGap(plan *matrixSelectionPlan) func() int32 {
 // synthetic DOM action. A DOM reply can precede its AX focus/selection update.
 // Never activate the app, change the target, or extend the delivery deadline.
 func MatrixDOMSelection(pid int32, field string, moved bool) bool {
+	return matrixDOMSelection(pid, field, moved, 0)
+}
+
+// The replaced leaf may still have the expected ID and range when the DOM
+// answers. Require a new native object before resuming this synthetic case.
+func MatrixTrackReplacement(pid int32, field string, moved bool) (check func() bool, release func()) {
+	api, err := loadNativeAPI()
+	if err != nil {
+		return nil, nil
+	}
+	old, owner, err := focusedElement(api, pid)
+	if err != nil || old == 0 || owner != pid {
+		releaseCFReferences(api, old)
+		return nil, nil
+	}
+	return func() bool { return matrixDOMSelection(pid, field, moved, old) }, func() { api.cfRelease(old) }
+}
+
+func matrixDOMSelection(pid int32, field string, moved bool, old uintptr) bool {
 	base, err := loadNativeAPI()
 	if err != nil {
 		return false
@@ -290,7 +346,7 @@ func MatrixDOMSelection(pid int32, field string, moved bool) bool {
 			ready := false
 			if owner == pid && id != 0 && selected != 0 && base.stringEquals(id, field) {
 				got, ok := readNativeRange(base, selected)
-				ready = ok && got == want
+				ready = ok && got == want && (old == 0 || base.cfEqual(old, element) == 0)
 			}
 			releaseCFReferences(base, selected, id, element)
 			if ready {
@@ -455,7 +511,7 @@ func matrixPasteFault(api *nativeAPI) {
 	}
 	single, batch := api.copyAttributeValue, api.copyMultiple
 	api.copyAttributeValue = func(e, name uintptr, out *uintptr) int32 {
-		if api.stringEquals(name, "AXSelectedTextRange") && (finalPasteTransaction.pending != nil) == plan.afterBorrow {
+		if api.stringEquals(name, "AXSelectedTextRange") && (plan.both || (finalPasteTransaction.pending != nil) == plan.afterBorrow) {
 			if plan.reads.Add(1) == 1 || !plan.transient {
 				return axErrorNoValue
 			}
@@ -465,7 +521,7 @@ func matrixPasteFault(api *nativeAPI) {
 	if batch != nil {
 		api.copyMultiple = func(e, names uintptr, options uint32, out *uintptr) int32 {
 			code := batch(e, names, options, out)
-			if code == axErrorSuccess && (finalPasteTransaction.pending != nil) == plan.afterBorrow {
+			if code == axErrorSuccess && (plan.both || (finalPasteTransaction.pending != nil) == plan.afterBorrow) {
 				maskMatrixBatchSlots(api, names, out, func(name uintptr) (int32, bool) {
 					if api.stringEquals(name, "AXSelectedTextRange") && (plan.reads.Add(1) == 1 || !plan.transient) {
 						return axErrorNoValue, true

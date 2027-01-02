@@ -1,7 +1,7 @@
 //go:build darwin && mimac_direct_matrix
 
 // [INPUT] 隔离编辑器和按键用例
-// [OUTPUT] 核对窗口读取、编辑器角色、滚动同叶、控件销毁、标记写入、普通光标和选区复读、实际写入、旁路字段和剪贴板
+// [OUTPUT] 核对窗口读取、编辑器角色、滚动同叶、控件原位重建与换框、标记写入、普通光标和选区复读、实际写入、旁路字段和剪贴板
 // [POS] 原生编辑器用例和预期结果回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -58,11 +58,17 @@ func browserDirectMatrixCases() []matrixCase {
 		{"input_counter_focus_return", "input", "input", "", false, nil},
 		// Only the fixture knows which logical field received the replacement.
 		{"post_destroy_to_sibling", "input", "field2", "borrow", false, textoutput.ErrFocusedElementChanged},
-		{"post_destroy_and_rebuild", "input", "input", "borrow", false, textoutput.ErrFocusedElementChanged},
+		{"post_destroy_unnamed", "input", "input", "borrow", false, textoutput.ErrFocusedElementChanged},
+		{"post_destroy_gap_caret", "input", "input", "borrow", false, nil},
+		{"post_destroy_and_rebuild", "input", "input", "borrow", false, nil},
+		{"destroy_reused_id", "input", "field2", "replace_input", false, textoutput.ErrFocusedElementChanged},
+		{"rebuild_gap_caret_persistent", "input", "input", "replace_input", false, textoutput.ErrSelectionChanged},
+		{"rebuild_gap_caret", "input", "input", "replace_input", false, nil},
 		{"destroy_to_sibling", "input", "field2", "replace_input", false, textoutput.ErrFocusedElementChanged},
 		{"rebuild_gap_keep", "input", "input", "replace_input", true, textoutput.ErrSelectionChanged},
 		{"rebuild_gap_off", "input", "input", "replace_input", false, textoutput.ErrSelectionChanged},
-		{"destroy_and_rebuild", "input", "input", "replace_input", false, textoutput.ErrFocusedElementChanged},
+		{"destroy_unnamed", "input", "input", "replace_input", false, textoutput.ErrFocusedElementChanged},
+		{"destroy_and_rebuild", "input", "input", "replace_input", false, nil},
 		{"missing_before_post", "input", "input", "", false, nil},
 		{"adopt_gap_borrow", "input", "input", "", false, nil},
 		{"adopt_gap_post", "input", "input", "", false, nil},
@@ -224,6 +230,12 @@ func (tc matrixCase) readDelay() time.Duration {
 	return 6 * time.Millisecond
 }
 
+func (tc matrixCase) sameSlot() bool {
+	return tc.name == "post_destroy_gap_caret" || tc.name == "rebuild_gap_caret" || tc.name == "destroy_and_rebuild" || tc.name == "post_destroy_and_rebuild"
+}
+func (tc matrixCase) unnamedSlot() bool {
+	return tc.name == "destroy_unnamed" || tc.name == "post_destroy_unnamed"
+}
 func (tc matrixCase) replacedAfterBorrow() bool { return strings.HasPrefix(tc.name, "post_destroy_") }
 func (tc matrixCase) rebuildGap() bool          { return strings.HasPrefix(tc.name, "rebuild_gap_") }
 func (tc matrixCase) caretGap() bool            { return strings.Contains(tc.name, "_gap_caret") }
@@ -254,14 +266,21 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 			t.Fatalf("unexpected deadline phase: %+v", diagnostic)
 		}
 	}
-	if tc.replacedAfterBorrow() && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Step != "before_post" || diagnostic.PreviousEditor != "invalidated" || diagnostic.PasteOnlyReason != "range_adopted" || diagnostic.SameLeaf != "no" || diagnostic.RangeSource != "leaf" || diagnostic.GapSkip != "identity" || diagnostic.Sent) {
+	if tc.sameSlot() && (!diagnostic.Sent || diagnostic.SameLeaf != "no" || diagnostic.RangeSource != "leaf" || after.Web["inputs"] != "1" || after.Web["keyCount"] != "1") {
+		t.Fatalf("rebuilt editor needs a single paste to the new leaf: %+v", diagnostic)
+	}
+	if tc.replacedAfterBorrow() && !tc.sameSlot() && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Step != "before_post" || diagnostic.PreviousEditor != "invalidated" || diagnostic.PasteOnlyReason != "range_adopted" || diagnostic.SameLeaf != "no" || diagnostic.RangeSource != "leaf" || diagnostic.GapSkip != "identity" || diagnostic.Sent) {
 		t.Fatalf("missing post-borrow editor rejection: %+v", diagnostic)
 	}
-	if (tc.action == "replace_input" || tc.action == "scroll_replace_input") && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Step != "before_borrow" ||
+	if !tc.sameSlot() && tc.name != "rebuild_gap_caret_persistent" && (tc.action == "replace_input" || tc.action == "scroll_replace_input") && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Step != "before_borrow" ||
 		diagnostic.Role != "editor" || diagnostic.SameLeaf != "no" || diagnostic.RangeSource != "leaf" || diagnostic.PreviousEditor != "invalidated") {
 		t.Fatalf("missing frozen editor invalidation evidence: %+v", diagnostic)
 	}
-	if (tc.name == "adopt_gap_persistent_keep" || tc.rebuildGap()) && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Step != "before_borrow" ||
+	gapStep := "before_borrow"
+	if tc.name == "rebuild_gap_caret_persistent" {
+		gapStep = "before_post"
+	}
+	if (tc.name == "adopt_gap_persistent_keep" || tc.rebuildGap() && tc.reject != nil) && (diagnostic.FinalTransport != "pid_paste" || diagnostic.Step != gapStep ||
 		diagnostic.Reason != "missing_selection" || diagnostic.Sent || keys != "0" || pastes != "0" || status != textoutput.DeliveryBlockedBeforeSend) {
 		t.Fatalf("expected no send on missing selection before borrowing: %+v", diagnostic)
 	}
@@ -302,7 +321,7 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 		if keys != "1" || after.Web["pasteShortcuts"] != "1" || !diagnostic.Sent || diagnostic.FinalTransport != "pid_paste" || status != textoutput.DeliverySentUnverified {
 			t.Fatalf("invalid field paste: %+v", diagnostic)
 		}
-	case tc.slowBoard() || tc.slowAX() || tc.inputCounterChange() || tc.name == "scroll_preserve" || matrixUsesPaste(tc.end) || tc.name == "missing_before_post" || tc.adoptedGap() || tc.lockGap():
+	case tc.sameSlot() || tc.slowBoard() || tc.slowAX() || tc.inputCounterChange() || tc.name == "scroll_preserve" || matrixUsesPaste(tc.end) || tc.name == "missing_before_post" || tc.adoptedGap() || tc.lockGap():
 		if pastes != "1" || keys != "1" || after.Web["pasteShortcuts"] != "1" {
 			t.Fatal("expected one paste")
 		}

@@ -1,7 +1,7 @@
 //go:build darwin
 
 // [INPUT] Frozen editor, selection, hardware input and original deadline.
-// [OUTPUT] Revalidated paste target, with one shared read retry and same-editor caret fallback.
+// [OUTPUT] Revalidated paste target, with one shared retry and scoped field replacement.
 // [POS] Direct paste preflight.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -204,7 +204,8 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		api.resetDirectMetadata()
 		ancestorsFirst = false
 	}
-	if err = api.prefetchDirectLeaf(fresh.element, state.marker != 0); err != nil {
+	web := state.directFinalRole == "editor" && (state.directFinalStep == "capture_check" || state.directWebSlot != nil)
+	if err = api.prefetchLeafBatch(fresh.element, state.marker != 0, web); err != nil {
 		return err
 	}
 	if ancestorsFirst {
@@ -379,6 +380,9 @@ func checkPasteResponder(api *nativeAPI, state *snapshot, text string) error {
 		}
 		fresh.directParentHint = parent
 	}
+	if state.directFinalStep == "capture_check" && fresh.directWebSlot == nil {
+		bindWebPasteSlot(api, &fresh)
+	}
 	keep = true
 	releaseCFReferences(api, state.element, state.editableRoot, state.directFinalRoot, state.selection)
 	*state = fresh
@@ -432,7 +436,15 @@ func checkPasteEditorSelection(api *nativeAPI, state, fresh *snapshot, selection
 	if state.element == 0 || api.cfEqual(state.element, fresh.element) == 0 || !samePasteRootProof(api, state, fresh) {
 		markDirectPasteOnly(fresh, "control_changed")
 	}
-	if state.directPasteOnlyReasons&pasteOnlyRangeAdopted != 0 || state.editableRoot != 0 {
+	if state.directSlotRebuilt {
+		// Never follow a second replacement or a field that moved after the borrow.
+		if previousEditor != "" || !samePasteEditor(api, state, fresh, selectionElement) || !matchesWebPasteSlot(api, state, fresh) {
+			return ErrFocusedElementChanged
+		}
+	} else if previousEditor == "invalidated" && matchesWebPasteSlot(api, state, fresh) {
+		fresh.directSlotRebuilt = true
+		fresh.directSameLeaf, fresh.directSameRoot = pasteIdentityDiagnostic(api, state, fresh)
+	} else if state.directPasteOnlyReasons&pasteOnlyRangeAdopted != 0 || state.editableRoot != 0 {
 		if !samePasteEditor(api, state, fresh, selectionElement) {
 			fresh.directGapSkip = "identity"
 			fresh.directSameLeaf, fresh.directSameRoot = pasteIdentityDiagnostic(api, state, fresh)
@@ -678,7 +690,7 @@ func pasteGapCanReuse(api *nativeAPI, state, fresh *snapshot, element uintptr, m
 }
 
 func pasteSelection(api *nativeAPI, state snapshot, fresh *snapshot, element uintptr) error {
-	if state.directSelectionGap && !samePasteEditor(api, &state, fresh, element) {
+	if state.directSelectionGap && !fresh.directSlotRebuilt && !samePasteEditor(api, &state, fresh, element) {
 		fresh.directSameLeaf, fresh.directSameRoot = "no", "unknown"
 		fresh.directGapSkip, fresh.directRetryReadResult = "identity", "skipped"
 		return ErrFocusedElementChanged
@@ -687,6 +699,15 @@ func pasteSelection(api *nativeAPI, state snapshot, fresh *snapshot, element uin
 		current, err := lookup()
 		if err != nil || current != 0 || frozen == 0 || state.directInputRecheck {
 			return current, err
+		}
+		// The new field may not expose its caret until after the clipboard
+		// handoff. Preserve only a collapsed caret for the scheduled pre-post
+		// comparison. A second miss, a highlight or a different range blocks.
+		if fresh.directSlotRebuilt && !state.directSlotRebuilt && state.directFinalStep == "before_borrow" && missingReason == "missing_selection" {
+			if before, ok := readNativeRange(api, frozen); ok && before.location >= 0 && before.length == 0 {
+				fresh.directSelectionRetryUsed = true
+				return api.cfRetain(frozen), nil
+			}
 		}
 		fresh.directRetryReadResult = "not_attempted"
 		fresh.directGapSkip = pasteGapSkipReason(api, &state, fresh, element)
@@ -795,7 +816,7 @@ func pasteSelection(api *nativeAPI, state snapshot, fresh *snapshot, element uin
 	// Even after a positive invalidation and equal range/marker, two
 	// concrete fields can share an editable ancestor. Neither a range
 	// nor that ancestor identifies the replacement as the original field.
-	if state.directFinal && state.directFinalRoute == "pid_paste" && state.selection != 0 &&
+	if !fresh.directSlotRebuilt && state.directFinal && state.directFinalRoute == "pid_paste" && state.selection != 0 &&
 		state.directFinalRole == "editor" && fresh.directFinalRole == "editor" &&
 		directRangeSource(state) == "leaf" && directRangeSource(*fresh) == "leaf" &&
 		api.cfEqual(state.element, fresh.element) == 0 {

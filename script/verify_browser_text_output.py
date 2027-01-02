@@ -287,10 +287,10 @@ def run():
             subprocess.run([go, "test", "-c", "-tags", "mimac_direct_matrix", "-o", str(binary),
                             "./cmd/mimac"], cwd=root, check=True)
             test_name = "TestNativeDirectSlowAXRegression" if args.slow_ax_only else "TestNativeDirectHostMatrix"
-            # The full matrix now takes over 75 s even with the short first
-            # press. Allow the normal 9 s first press and retain 15 s for
-            # outer process cleanup. Per-press deadlines stay in the host.
-            suite_timeout = 75 if args.slow_ax_only or args.scroll_only else 105
+            # The expanded browser suite exceeded 105 s before all 65 cases
+            # ran, even with a short first press. Allow the normal 9 s first
+            # press too. This does not change any per-press or AX deadline.
+            suite_timeout = 75 if args.slow_ax_only or args.scroll_only else 130
             process_timeout = suite_timeout + 15
             test = [str(binary), f"-test.run=^{test_name}$", "-test.v", f"-test.timeout={suite_timeout}s"]
 

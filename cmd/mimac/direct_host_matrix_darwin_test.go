@@ -3,7 +3,7 @@
 // Opt in via script/verify_browser_text_output.py --direct-workflow.
 // Editors are disposable browser or Cocoa fixtures checked by PID.
 // [INPUT] 合成按键、音频和真实编辑器
-// [OUTPUT] 用例与回放进度、逐项核对计数、宿主定稿、窗口读取失败、安全输入源切换、滚动后同叶验证、控件销毁、光标读空、选区缺失与漂移、发键计数、独立留存选择、首存、历史回执及未发稿的菜单插入
+// [OUTPUT] 用例与回放进度、逐项核对计数、宿主定稿、窗口读取失败、安全输入源切换、滚动后同叶验证、重建后自动与手动插入、光标读空、选区缺失与漂移、发键计数、独立留存选择、首存、历史回执及未发稿的菜单插入
 // [POS] 按键、音频会话、投递与历史的全链路回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -95,7 +95,7 @@ func TestNativeDirectHostMatrix(t *testing.T) {
 		cases := []matrixCase{}
 		for _, tc := range local {
 			switch tc.name {
-			case "lock_gap_caret", "adopt_gap_caret_borrow", "adopt_gap_caret_post", "post_destroy_and_rebuild", "post_destroy_to_sibling", "marker_range_once", "marker_range_persistent", "offline_dot", "destroy_to_sibling", "rebuild_gap_off", "destroy_and_rebuild", "adopt_gap_persistent", "second_field_same_range", "selection_drift", "adopt_gap_post":
+			case "post_destroy_gap_caret", "rebuild_gap_caret_persistent", "destroy_reused_id", "rebuild_gap_caret", "post_destroy_unnamed", "destroy_unnamed", "lock_gap_caret", "adopt_gap_caret_borrow", "adopt_gap_caret_post", "post_destroy_and_rebuild", "post_destroy_to_sibling", "marker_range_once", "marker_range_persistent", "offline_dot", "destroy_to_sibling", "rebuild_gap_off", "destroy_and_rebuild", "adopt_gap_persistent", "second_field_same_range", "selection_drift", "adopt_gap_post":
 				cases = append(cases, tc)
 			}
 		}
@@ -411,7 +411,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			keepText := saveHistory && tc.name != "history_audio_only"
 			keepAudio := saveHistory && tc.name != "history_text_only"
 			var board *textoutput.MatrixClipboard
-			selectionGap := tc.rebuildGap() || tc.lockGap() || tc.adoptedGap() || tc.name == "missing_before_post" || tc.name == "drift_after_gap"
+			selectionGap := tc.name == "post_destroy_gap_caret" || tc.rebuildGap() || tc.lockGap() || tc.adoptedGap() || tc.name == "missing_before_post" || tc.name == "drift_after_gap"
 			if strings.HasPrefix(tc.name, "marker_range_") || tc.keep || tc.action != "" || matrixUsesPaste(tc.end) || selectionGap || slowAX || tc.slowBoard() || tc.inputCounterChange() {
 				board = textoutput.SeedMatrixClipboard(t, text)
 				if tc.name == "legacy_formats" {
@@ -551,7 +551,18 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					}
 				}()
 			}
-			if tc.replacedAfterBorrow() {
+			if tc.name == "destroy_reused_id" {
+				matched := textoutput.ArmMatrixReusedID()
+				defer func() {
+					if !matched() {
+						t.Error("did not duplicate the original field ID")
+					}
+				}()
+			}
+			if tc.unnamedSlot() {
+				defer textoutput.ArmMatrixUnnamedEditor()()
+			}
+			if tc.replacedAfterBorrow() && !tc.caretGap() {
 				defer textoutput.ArmMatrixAdoptRange()()
 			}
 			var markerReads func() int32
@@ -568,7 +579,9 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				if ready.Web["inputRange"] != baseline {
 					t.Fatalf("unexpected range %q, want %s", ready.Web["inputRange"], baseline)
 				}
-				if tc.lockGap() {
+				if tc.name == "rebuild_gap_caret_persistent" {
+					gapReads = textoutput.ArmMatrixBothRangeGaps()
+				} else if tc.lockGap() {
 					gapReads = textoutput.ArmMatrixCaptureRangeGap(!blocked && !tc.caretGap())
 				} else {
 					gapReads = textoutput.ArmMatrixSelectionGap(tc.name == "missing_before_post" || tc.name == "adopt_gap_post" || tc.name == "adopt_gap_caret_post", tc.adoptedGap(), tc.adoptedGap() && !blocked && !tc.caretGap())
@@ -738,8 +751,13 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 							// The page answers independently of the MyGo main loop. Check its
 							// own focus receipt before permitting the next AX observation.
 							if tc.replacedAfterBorrow() {
+								check, release := textoutput.MatrixTrackReplacement(int32(pid), tc.end, tc.caretGap())
+								if check == nil {
+									return false
+								}
+								defer release()
 								changed := command(t, "replace_input", tc.end)
-								ok := changed.Web["hasFocus"] == "true" && changed.Web["focused"] == tc.end && changed.Web["replacedInput"] == "true" && ready.Web["replacedInput"] == "false" && changed.Web[tc.end+"Range"] == "2-5" && changed.Web["inputs"] == "0" && changed.Web["pasteCount"] == "0" && changed.Web["keyCount"] == "0"
+								ok := changed.Web["hasFocus"] == "true" && changed.Web["focused"] == tc.end && changed.Web["replacedInput"] == "true" && ready.Web["replacedInput"] == "false" && changed.Web[tc.end+"Range"] == ready.Web["inputRange"] && check() && changed.Web["inputs"] == "0" && changed.Web["pasteCount"] == "0" && changed.Web["keyCount"] == "0"
 								t.Logf("replaced while leased=%t target=%s", ok, tc.end)
 								return ok
 							}
@@ -757,6 +775,15 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 						})
 					})
 				} else if tc.action != "" {
+					var replaced func() bool
+					if tc.action == "replace_input" || tc.action == "scroll_replace_input" {
+						check, release := textoutput.MatrixTrackReplacement(int32(pid), tc.end, tc.caretGap())
+						if check == nil {
+							t.Fatal("missing original browser editor")
+						}
+						defer release()
+						replaced = check
+					}
 					changed := requireFocus(t, tc.action, tc.end)
 					if tc.name == "last_click" || tc.name == "click_selection" {
 						if os.Getenv("MIMAC_TEXT_MATRIX_FIXTURE") != "cocoa" && !textoutput.MatrixDOMSelection(int32(pid), tc.end, tc.name == "last_click") {
@@ -833,7 +860,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					}
 					if changed.Web["keyCount"] != "0" || changed.Web["pasteCount"] != "0" ||
 						tc.action == "replace_input" && (ready.Web["replacedInput"] != "false" || changed.Web["replacedInput"] != "true" ||
-							ready.Web["inputRange"] != "2-5" || changed.Web[tc.end+"Range"] != "2-5" || changed.Web["inputs"] != "0") ||
+							ready.Web["inputRange"] != changed.Web[tc.end+"Range"] || (!tc.caretGap() && ready.Web["inputRange"] != "2-5") || changed.Web["inputs"] != "0") ||
 						tc.action == "scroll_live" && (ready.Web["scrollTop"] != "64" || changed.Web["scrollTop"] != "0" ||
 							changed.Web["scrollSameLeaf"] != "true" || changed.Web["scrollOriginalConnected"] != "true" || changed.Web["scrollFocusSame"] != "true" ||
 							ready.Web["scrollInputRange"] != "2-5" || changed.Web[tc.end+"Range"] != "2-5") ||
@@ -849,8 +876,8 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 						tc.action == "move_caret" && tc.name != "last_click" && (ready.Web["inputRange"] != "2-5" || changed.Web["inputRange"] != "0-0") {
 						t.Fatal("invalid pre-send DOM transition")
 					}
-					if (tc.action == "replace_input" || tc.action == "scroll_live" || tc.action == "scroll_wheel_live" || tc.action == "scroll_replace_input") &&
-						!textoutput.MatrixDOMSelection(int32(pid), tc.end, false) {
+					if replaced != nil && !replaced() || (tc.action == "scroll_live" || tc.action == "scroll_wheel_live") &&
+						!textoutput.MatrixDOMSelection(int32(pid), tc.end, tc.caretGap()) {
 						t.Fatal("input transition did not reach native focus and range")
 					}
 					if tc.action == "scroll_live" || tc.action == "scroll_wheel_live" || tc.action == "scroll_replace_input" {
@@ -905,8 +932,12 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			}
 			t.Logf("press=%d %s", n+1, matrixEvents(after))
 			if tc.action == "replace_input" || tc.action == "scroll_replace_input" {
+				expected := "L|" + text + "|R"
+				if tc.caretGap() {
+					expected = text + before.Web[tc.end]
+				}
 				t.Logf("replaced_editor=%s target_received_exact=%t original_unchanged=%t", tc.end,
-					after.Web[tc.end] == "L|"+text+"|R", before.Web[tc.start] == after.Web[tc.start])
+					after.Web[tc.end] == expected, before.Web[tc.start] == after.Web[tc.start])
 			}
 			if tc.name == "dom_rewrap" && after.Web[tc.end] != "L|"+text+"|R" {
 				// Preserve the first snapshot as the verdict. A second read only
@@ -979,7 +1010,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					want = "retained"
 				}
 				if markerReads != nil || beforeBorrowCopy || tc.name == "last_click" || tc.name == "scroll_default" || tc.name == "scroll_wheel_default" ||
-					(blocked || preempt) && tc.action != "borrow" && !retainClipboard {
+					(blocked || preempt) && tc.action != "borrow" && tc.name != "rebuild_gap_caret_persistent" && !retainClipboard {
 					want = "unchanged"
 				}
 				board.Check(t, want)
@@ -1001,7 +1032,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			switch {
 			case preempt:
 				want.Delivery = dictationhistory.DeliveryAvailable
-			case tc.name == "marker_range_persistent" || tc.rebuildGap() || tc.name == "adopt_gap_persistent" || tc.name == "adopt_gap_persistent_keep" || tc.name == "lock_gap_persistent":
+			case tc.name == "marker_range_persistent" || tc.rebuildGap() && blocked || tc.name == "adopt_gap_persistent" || tc.name == "adopt_gap_persistent_keep" || tc.name == "lock_gap_persistent":
 				// A missing range is not evidence of a different selection.
 				want.Delivery = dictationhistory.DeliveryBlocked
 			case tc.reject == textoutput.ErrSelectionChanged:
@@ -1063,7 +1094,11 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					step, reason = "capture_check", "missing_selection"
 				}
 				wantReads := int32(2)
-				if tc.rebuildGap() {
+				if tc.name == "rebuild_gap_caret_persistent" {
+					wantReads, step, reason = 2, "before_post", "missing_selection"
+				} else if tc.rebuildGap() && !blocked {
+					wantReads = 1 // The scheduled pre-post check must observe the restored caret.
+				} else if tc.rebuildGap() {
 					wantReads, step, reason = 1, "before_borrow", "missing_selection"
 					if diagnostic.GapSkip != "identity" || diagnostic.RetryReadResult != "skipped" {
 						t.Fatalf("unexpected replacement retry: %+v", diagnostic)
@@ -1084,7 +1119,11 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				t.Fatalf("deep editable path was not observed by final delivery: AXDepth=%d stats=%d/%d/%d/%d/%d", depth, batch, single, pidCalls, timeouts, hits)
 			}
 			if diagnostic.FinalTransport == "pid_paste" && !blocked && !preempt && !selectionGap && !tc.keep && fault == nil && tc.end != "composite" {
-				if single != 0 {
+				wantSingle := 0
+				if tc.sameSlot() {
+					wantSingle = 1
+				} // AXRole on the invalidated original editor.
+				if single != wantSingle {
 					t.Fatalf("pid_paste %s used unbatched AX singleAttribute reads: depth=%d batch=%d single=%d", tc.name, depth, batch, single)
 				}
 				maxBatch := 4*max(depth, 1) + 14
@@ -1106,7 +1145,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			}
 			// Assert the original rejection before touching the recovery command.
 			// The adjacent field negative control is never explicitly authorized.
-			if tc.name == "post_destroy_and_rebuild" || tc.name == "destroy_and_rebuild" || tc.name == "rebuild_gap_off" || tc.name == "adopt_gap_persistent" {
+			if tc.unnamedSlot() || tc.name == "rebuild_gap_off" || tc.name == "adopt_gap_persistent" {
 				requireFocus(t, "snapshot", tc.end)
 				clicked := false
 				mygo.RunOnMain(func() {

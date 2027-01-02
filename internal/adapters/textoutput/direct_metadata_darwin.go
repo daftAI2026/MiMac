@@ -1,7 +1,7 @@
 //go:build darwin
 
 // [INPUT] Scoped AXUIElement references within one synchronous direct-final validation.
-// [OUTPUT] Single-IPC CopyMultiple batches for nodes, focused leaves and app anchors.
+// [OUTPUT] Single-IPC CopyMultiple batches for nodes, focused leaves, web field metadata and app anchors.
 // [POS] Direct-final AX batching; never carries evidence across refetches or pasteboard writes.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -22,8 +22,14 @@ var directNodeNames = [...]string{
 var directLeafNames = [...]string{
 	"AXSubrole", "AXRole", "AXContainsProtectedContent", "AXParent",
 	"AXIsEditable", "AXReadOnly", "AXEnabled", "AXFocused",
-	"AXWindow", "AXEditableAncestor", "AXSelectedTextRange", "AXSelectedTextMarkerRange",
+	"AXWindow", "AXEditableAncestor", "AXSelectedTextRange",
+	"AXSelectedTextMarkerRange",
 }
+
+// A paste check without an AX marker can use the same IPC for slot metadata.
+// Other operations keep the original leaf batch.
+var directWebLeafNames = append(directLeafNames[:directLeafSelectedMarkerIndex:directLeafSelectedMarkerIndex],
+	"AXDOMIdentifier", "AXPosition", "AXSize")
 
 var directAppNames = [...]string{
 	"AXSubrole", "AXRole", "AXContainsProtectedContent", "AXParent",
@@ -32,9 +38,14 @@ var directAppNames = [...]string{
 }
 
 const (
+	directLeafRoleIndex             = 1
+	directLeafParentIndex           = 3
 	directLeafWindowIndex           = 8
 	directLeafEditableAncestorIndex = 9
 	directLeafSelectedRangeIndex    = 10
+	directLeafIdentifierIndex       = 11
+	directLeafPositionIndex         = 12
+	directLeafSizeIndex             = 13
 	directLeafSelectedMarkerIndex   = 11
 
 	directAppFocusedWindowIndex = 8
@@ -46,6 +57,7 @@ type directMetadata struct {
 	paths      []verifiedAXPath
 	names      uintptr
 	leafNames  uintptr
+	leafWeb    uintptr
 	leafMarker uintptr
 	appNames   uintptr
 	appFocus   uintptr
@@ -75,7 +87,7 @@ func (m *directMetadata) release(api *nativeAPI) {
 	for node, values := range m.nodes {
 		releaseCFReferences(api, node, values)
 	}
-	releaseCFReferences(api, m.leaf, m.leafValues, m.names, m.leafNames, m.leafMarker, m.appNames, m.appFocus)
+	releaseCFReferences(api, m.leaf, m.leafValues, m.names, m.leafNames, m.leafWeb, m.leafMarker, m.appNames, m.appFocus)
 }
 
 // A fallback inside an observation must not inherit any earlier node, path
@@ -155,6 +167,10 @@ func extractDirectSlot(api *nativeAPI, values uintptr, index int, attrName strin
 // and one-shot selection attributes in a single AXUIElementCopyMultipleAttributeValues
 // IPC. Selection slots are consumed once so gap retries always perform a fresh read.
 func (api *nativeAPI) prefetchDirectLeaf(element uintptr, includeMarker bool) error {
+	return api.prefetchLeafBatch(element, includeMarker, false)
+}
+
+func (api *nativeAPI) prefetchLeafBatch(element uintptr, includeMarker, web bool) error {
 	m := api.metadata
 	if m == nil || !api.directMetadataEnabled || api.copyMultiple == nil || element == 0 {
 		return nil
@@ -164,6 +180,9 @@ func (api *nativeAPI) prefetchDirectLeaf(element uintptr, includeMarker bool) er
 	if includeMarker {
 		names = directLeafNames[:]
 		slot = &m.leafMarker
+	} else if web {
+		names = directWebLeafNames
+		slot = &m.leafWeb
 	}
 	if *slot == 0 {
 		arr, err := makeDirectAttrArray(api, names)
@@ -376,7 +395,7 @@ func (api *nativeAPI) attributeSource(element uintptr, name string) (value uintp
 					return extractDirectSlot(api, m.leafValues, directLeafSelectedRangeIndex, name)
 				}
 			case "AXSelectedTextMarkerRange":
-				if !m.markerUsed && m.leafCount > directLeafSelectedMarkerIndex {
+				if !m.markerUsed && m.leafCount == int64(len(directLeafNames)) {
 					m.markerUsed = true
 					return extractDirectSlot(api, m.leafValues, directLeafSelectedMarkerIndex, name)
 				}

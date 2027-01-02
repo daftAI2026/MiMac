@@ -1,5 +1,5 @@
 // [INPUT] 焦点快照、输入复核与写入资格
-// [OUTPUT] 单次文本投递与身份复核证据
+// [OUTPUT] 单次文本投递、字段重建与身份复核证据
 // [POS] 宿主使用的文本适配器入口。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 
@@ -100,22 +100,24 @@ type snapshot struct {
 	directTiming             WriteTiming
 	directFinalRemaining     int64
 	directFinalRootEditor    bool
-	directRequiresRoot       bool    // explicit editor proof required at every paste gate
-	directSelectionGap       bool    // keep the original concrete editor through post
-	directPasteOnly          bool    // a changed responder cannot inherit Unicode eligibility
-	directPasteOnlyReasons   uint8   // independent fixed reasons; dangerous history is additive
-	directFinalRoot          uintptr // optional retained root used only to prove a same-editor rebind
-	directParentHint         uintptr // retained read-order hint only, never evidence of current ancestry
-	directGapSkip            string  // fixed reason a missing-range reread was skipped
-	directPreviousEditor     string  // outcome of the existing old-editor probe, only on rejection
-	directSameLeaf           string  // last identity comparison
-	directSameRoot           string  // last identity comparison
-	directRetryReadResult    string  // fixed result of the last missing-range reread
-	directSelectionRetryUsed bool    // one read-only gap retry across before_borrow and before_post
-	directFinalRole          string  // fixed class: editor, container, or other
-	directFinalReason        string  // fixed fallback reason; never includes AX values
-	directFinalRoute         string  // fixed route selected for this direct-final target
-	directFinalReads         int     // bounded AX focus re-reads before any output event
+	directRequiresRoot       bool          // explicit editor proof required at every paste gate
+	directSelectionGap       bool          // keep the original concrete editor through post
+	directPasteOnly          bool          // a changed responder cannot inherit Unicode eligibility
+	directPasteOnlyReasons   uint8         // independent fixed reasons; dangerous history is additive
+	directFinalRoot          uintptr       // optional retained root used only to prove a same-editor rebind
+	directParentHint         uintptr       // retained parent, must be re-read to establish current ancestry
+	directWebSlot            *webPasteSlot // scoped to one direct paste, never logged
+	directSlotRebuilt        bool          // at most one invalidated web editor may be replaced
+	directGapSkip            string        // fixed reason a missing-range reread was skipped
+	directPreviousEditor     string        // outcome of the existing old-editor probe, only on rejection
+	directSameLeaf           string        // last identity comparison
+	directSameRoot           string        // last identity comparison
+	directRetryReadResult    string        // fixed result of the last missing-range reread
+	directSelectionRetryUsed bool          // one read-only gap retry across before_borrow and before_post
+	directFinalRole          string        // fixed class: editor, container, or other
+	directFinalReason        string        // fixed fallback reason; never includes AX values
+	directFinalRoute         string        // fixed route selected for this direct-final target
+	directFinalReads         int           // bounded AX focus re-reads before any output event
 	directFinalAXDepth       int
 	clipboardSnapshotMS      int64
 	directFinalAXCode        int32  // native AX code that triggered the one direct-final re-read
@@ -140,6 +142,13 @@ type snapshot struct {
 	fieldEmpty               bool
 	fieldEmptyKnown          bool
 	requireEmptyField        bool
+}
+
+// These attributes identify a field within its live parent only. They never
+// authorize a new window, a new document or a change of selected text.
+type webPasteSlot struct {
+	id, role       string
+	position, size [2]float64
 }
 
 type pointerCounts struct {

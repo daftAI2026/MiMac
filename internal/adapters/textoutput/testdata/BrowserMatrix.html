@@ -198,7 +198,8 @@ async function poll() {
         }
         else if (action === "replace_input") {
           const old = document.getElementById("input");
-          if (document.activeElement !== old || old.selectionStart !== 2 || old.selectionEnd !== 5 ||
+          const from = old.selectionStart, to = old.selectionEnd;
+          if (document.activeElement !== old || !((from === 2 && to === 5) || (from === 0 && to === 0)) ||
               (target !== "input" && target !== "field2")) throw new Error("invalid replacement baseline");
           const replacement = old.cloneNode(true);
           replacement.value = old.value;
@@ -206,7 +207,7 @@ async function poll() {
           replacedInput = !old.isConnected && replacement.isConnected;
           const next = document.getElementById(target);
           next.focus();
-          select(next, 2, 5);
+          select(next, from, to);
         }
         else if (action === "scroll_live" || action === "scroll_replace_input") {
           const scene = document.getElementById("scrollScene");
