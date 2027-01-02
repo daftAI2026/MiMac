@@ -423,7 +423,7 @@ func (s *shell) storeHistoryCompletion(press *historyPress, c audiosession.Compl
 	}
 	// Preserve every sample. Use the existing fragment warning and
 	// replacement confirmation even when the source drained normally.
-	if wav != nil && !press.direct && sparseAudioSource(c.PCMReceipt) {
+	if wav != nil && sparseAudioSource(c.PCMReceipt) {
 		wav.Incomplete = true
 	}
 	save := func(payload *dictationhistory.WAV) func(*dictationhistory.Store, error) {

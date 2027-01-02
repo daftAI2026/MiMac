@@ -807,26 +807,44 @@ func TestHistoryAudioHandoffBudget(t *testing.T) {
 }
 
 func TestSparseIMEHistoryPreservesAllAudioAndRequiresFragmentConfirmation(t *testing.T) {
+	checkRemoteHistoryRecording(t, false, 236, 5750*time.Millisecond, 5592*time.Millisecond, true)
+}
+
+func TestDirectHistoryWarnsOnlyForSparseRemoteAudio(t *testing.T) {
+	t.Run("sparse", func(t *testing.T) {
+		checkRemoteHistoryRecording(t, true, 245, 5439*time.Millisecond, 5242*time.Millisecond, true)
+	})
+	t.Run("complete", func(t *testing.T) {
+		checkRemoteHistoryRecording(t, true, 460, 7048*time.Millisecond, 6886*time.Millisecond, false)
+	})
+}
+
+func checkRemoteHistoryRecording(t *testing.T, direct bool, packets int, held, span time.Duration, incomplete bool) {
+	t.Helper()
 	store, err := dictationhistory.Open(t.TempDir(), dictationhistory.Options{})
 	testutil.NoError(t, err)
 	s := &shell{historyJobs: newHistoryJobQueue(), audioPost: func(f func()) { f() }}
 	s.preferencesState.value = defaultHostPreferences()
 	p := s.beginHistoryPress(xiaomiRouteSessionToken(t, 1))
-	p.direct = false
-	p.pendingFinal = dictationFinal{text: "已观察", source: dictationhistory.TranscriptSourceObservedEditor}
-	const n = 56640
+	p.direct = direct
+	source := dictationhistory.TranscriptSourceObservedEditor
+	if direct {
+		source = dictationhistory.TranscriptSourceProvider
+	}
+	p.pendingFinal = dictationFinal{text: "已观察", source: source}
+	n := packets * 240
 	pcm := &audiosession.ReceiverPCM{Token: p.token, SampleRate: 16000, Status: audiosession.PCMHistoryComplete, Samples: make([]int16, n)}
 	pcm.Samples[n-1] = 1234
 	at := time.Now()
 	s.storeHistoryCompletion(p, audiosession.Completion{Recording: pcm, SourceFinished: true, PCMReceipt: audiosession.PCMReceipt{
-		SourceEOF: true, SourceSamples: n, SinkSamples: n, SampleRate: 16000, HeldFor: 5750 * time.Millisecond,
-		SourceMetrics: audiosession.SourceMetrics{Known: true, ConnectionID: 1, Packets: 236, DecodedSamples: n, StreamStartedAt: at, FirstPacketAt: at, LastPacketAt: at.Add(5592 * time.Millisecond)},
+		SourceEOF: true, SourceSamples: uint64(n), SinkSamples: uint64(n), SampleRate: 16000, HeldFor: held,
+		SourceMetrics: audiosession.SourceMetrics{Known: true, ConnectionID: 1, Packets: uint64(packets), DecodedSamples: uint64(n), StreamStartedAt: at, FirstPacketAt: at, LastPacketAt: at.Add(span)},
 	}})
 	runHistoryJobForTest(t, s.historyJobs, store)
 	record, err := store.Get(p.id)
 	testutil.NoError(t, err)
 	row := historyRow(record)
-	if !row.RecordingIncomplete || !row.RecordingAvailable || row.Text != "已观察" {
+	if row.RecordingIncomplete != incomplete || !row.RecordingAvailable || row.Text != "已观察" || record.TranscriptSource != source {
 		t.Fatalf("fragment receipt=%+v", row)
 	}
 	wav, rate, err := store.ReadWAV(p.id)
