@@ -58,6 +58,7 @@ type continuousSink struct {
 	shortEnd              int // optional draft prefix length in samples from the confirmed cut
 	pause                 *pausePreview
 	frames                *pauseFrameCache
+	remoteScoring         *workerLoad
 	partialMu             sync.Mutex // callbacks may inspect Transcript; never call them under mu
 	caption               *captionPreview
 	partial               func(string, string)
@@ -271,7 +272,7 @@ func (s *continuousSink) consume() {
 		// Only this consumer reads or resets frame energies. Close and Drain
 		// can detach the cache while the search runs without mutating it.
 		if planning && s.frames == nil {
-			s.frames = &pauseFrameCache{preferSparse: s.preferSparse}
+			s.frames = s.newPauseFrames()
 		}
 		frames := s.frames
 		s.mu.Unlock()

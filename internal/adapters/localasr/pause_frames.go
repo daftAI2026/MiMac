@@ -19,6 +19,7 @@ const (
 // Reset it after any consume attempt, success or failure, before searching a
 // different pending prefix.
 type pauseFrameCache struct {
+	voice            *pauseVoice // only for explicitly enabled early cuts
 	energy           [pauseSearchFrameCount]int64
 	frameCount       int
 	peak, secondPeak int64
@@ -149,16 +150,23 @@ func (c *pauseFrameCache) resetIfShrunk(targetFrames int) {
 func (c *pauseFrameCache) measure(pcm []byte, start, peakBegin, end int) []int64 {
 	targetFrames := end - start
 	c.resetIfShrunk(targetFrames)
+	if c.voice != nil && c.frameCount == 0 && targetFrames > 0 {
+		c.voice.prime(pcm[:start*pauseFrameSamples*2])
+	}
 	for i := c.frameCount; i < targetFrames; i++ {
 		begin := (start + i) * pauseFrameSamples * 2
 		frame := pcm[begin : begin+pauseFrameSamples*2]
 		var sum int64
-		for j := 0; j < len(frame); j += 2 {
-			v := int64(int16(binary.LittleEndian.Uint16(frame[j:])))
-			if v < 0 {
-				v = -v
+		if c.voice != nil {
+			sum = c.voice.energy(frame)
+		} else {
+			for j := 0; j < len(frame); j += 2 {
+				v := int64(int16(binary.LittleEndian.Uint16(frame[j:])))
+				if v < 0 {
+					v = -v
+				}
+				sum += v
 			}
-			sum += v
 		}
 		c.energy[i] = sum
 		if start+i >= peakBegin {

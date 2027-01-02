@@ -44,6 +44,7 @@ func (r *xiaomiDirectRoute) Prepare(ctx context.Context, token bridge.SessionTok
 	if !ok {
 		return res, errors.New("direct recognition sink missing")
 	}
+	sink.remotePauseScoring = r.earlyPieces
 	res.ReadyOnPCM = r.readyOnPCM
 	return r.attach(res, sink, token)
 }

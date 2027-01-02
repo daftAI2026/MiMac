@@ -69,6 +69,14 @@ class Prefix:
         self.guess, self.shadow, self.parent = guess, shadow, parent
 
 
+def can_reuse_prefix_guesses(prefix, *, preview, has_draft, owner, windows,
+                             parent, window_owner, request_parent):
+    """Admit text guesses only for the same active press and caption window."""
+    return (not preview and not has_draft and bool(owner) and bool(windows) and
+            bool(parent) and parent == prefix.parent == request_parent and
+            window_owner == prefix.owner == owner)
+
+
 def extend(model, cache, embeds, layers, taps):
     """Target decoding, collecting only the draft's requested layer outputs."""
     width = embeds.shape[1]
@@ -317,6 +325,14 @@ class Decoder:
                 guesses, shadow = prefix.guess, prefix.shadow
                 if shadow:
                     stats["prefilled"] = reuse
+            elif can_reuse_prefix_guesses(
+                    prefix, preview=preview, has_draft=bool(self.draft), owner=owner,
+                    windows=self.windows, parent=self.parent,
+                    window_owner=self.window_owner,
+                    request_parent=request.get("window_parent")):
+                # Recheck these guesses against the new audio with the target.
+                # Only matching prompt KV survives a feature miss.
+                guesses = prefix.guess
         else:
             cache = model.create_cache()
         checkpoint(stop)

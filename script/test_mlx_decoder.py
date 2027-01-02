@@ -147,6 +147,44 @@ class DecoderTests(unittest.TestCase):
                         decoder.decode.assert_not_called()
 
 
+class PrefixGuessEligibilityTest(unittest.TestCase):
+    def test_requires_same_live_owner_and_window_parent(self):
+        from types import SimpleNamespace
+        prefix = SimpleNamespace(parent="caption-1", owner="press-1")
+        base = dict(
+            prefix=prefix,
+            preview=False,
+            has_draft=False,
+            owner="press-1",
+            windows=[object()],
+            parent="caption-1",
+            window_owner="press-1",
+            request_parent="caption-1",
+        )
+        eligible = worker.can_reuse_prefix_guesses
+        self.assertTrue(eligible(**base))
+
+        for change in (
+            {"preview": True},
+            {"has_draft": True},
+            {"owner": "press-2"},
+            {"window_owner": "press-2"},
+            {"prefix": SimpleNamespace(parent="caption-1", owner="press-2")},
+            {"parent": "caption-2"},
+            {"request_parent": None},
+            {"windows": []},
+        ):
+            with self.subTest(change=change):
+                case = base | change
+                self.assertFalse(eligible(**case))
+
+    def test_target_rejects_candidates_from_first_difference(self):
+        self.assertEqual(
+            worker.accept_block(10, [11, 12, 13], [11, 12, 99], set()),
+            [10, 11, 12],
+        )
+
+
 class WindowReuseTests(unittest.TestCase):
     """Real worker handoff with synthetic mel blocks, no model or MLX import."""
 

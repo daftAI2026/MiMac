@@ -63,3 +63,33 @@ func TestEarlyLocalPiecesFrozenAtPress(t *testing.T) {
 		})
 	}
 }
+
+type remoteEarlyProbe struct {
+	*earlyScheduleProbe
+	scoring int
+}
+
+func (p *remoteEarlyProbe) UseRemotePauseScoring() { p.scoring++ }
+func TestRemoteEarlyScoringNeedsSelectedInputAndSchedule(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		remote, early, reject bool
+		want                  int
+	}{
+		{"remote", true, true, false, 1}, {"mic", false, true, false, 0}, {"off", true, false, false, 0}, {"unavailable", true, true, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &remoteEarlyProbe{earlyScheduleProbe: &earlyScheduleProbe{appleRecognizerTestStub: &appleRecognizerTestStub{}}}
+			if tc.reject {
+				p.err = errors.New("not available")
+			}
+			s := &directRecognitionSink{remotePauseScoring: tc.remote, route: &directRecognitionRoute{earlyPieces: true}, pipeline: &pressPipeline{earlyLocalPieces: tc.early}, target: &appleRouteTestTarget{}, open: func(context.Context) (localRecognizer, error) { return &leasedRecognizer{localRecognizer: p}, nil }}
+			if err := s.StartSession(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if p.scoring != tc.want {
+				t.Fatalf("score requests %d want %d", p.scoring, tc.want)
+			}
+		})
+	}
+}

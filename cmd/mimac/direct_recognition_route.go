@@ -35,6 +35,14 @@ func (l *leasedRecognizer) BindPiecePlanning(life context.Context, ordinaryWindo
 	}
 }
 
+type remotePauseScorer interface{ UseRemotePauseScoring() }
+
+func (l *leasedRecognizer) UseRemotePauseScoring() {
+	if rec, ok := l.localRecognizer.(remotePauseScorer); ok {
+		rec.UseRemotePauseScoring()
+	}
+}
+
 type earlySegmenter interface {
 	EnableEarlySegmentation() error
 }
@@ -118,17 +126,18 @@ func (r *directRecognitionRoute) deliverFinalTranscript(token bridge.SessionToke
 }
 
 type directRecognitionSink struct {
-	revision         *revisionWorker
-	pipeline         *pressPipeline
-	mu               sync.Mutex
-	route            *directRecognitionRoute
-	token            bridge.SessionToken
-	target           transcriptTarget
-	open             func(context.Context) (localRecognizer, error)
-	recognizer       localRecognizer
-	closed           bool
-	acceptedPartials atomic.Int64
-	onTranscript     func(localRecognizer, int64)
+	remotePauseScoring bool
+	revision           *revisionWorker
+	pipeline           *pressPipeline
+	mu                 sync.Mutex
+	route              *directRecognitionRoute
+	token              bridge.SessionToken
+	target             transcriptTarget
+	open               func(context.Context) (localRecognizer, error)
+	recognizer         localRecognizer
+	closed             bool
+	acceptedPartials   atomic.Int64
+	onTranscript       func(localRecognizer, int64)
 }
 
 func (s *directRecognitionSink) StartSession(ctx context.Context) error {
@@ -183,7 +192,11 @@ func (s *directRecognitionSink) StartSession(ctx context.Context) error {
 		// leaves the ordinary recognizer usable and never enables a text client.
 		if s.revision == nil && s.pipeline != nil && s.pipeline.earlyLocalPieces && (s.route.earlyPieces || s.route.batchPieces) {
 			if rec, ok := recognizer.(earlySegmenter); ok {
-				_ = rec.EnableEarlySegmentation()
+				if rec.EnableEarlySegmentation() == nil && s.remotePauseScoring {
+					if scorer, ok := recognizer.(remotePauseScorer); ok {
+						scorer.UseRemotePauseScoring()
+					}
+				}
 			}
 		}
 	}
