@@ -652,34 +652,39 @@ private struct SettingsForm: View {
                             .disabled(state.DictationPolishBusy)
                     }
                 } else {
-                    Toggle("听写时使用语言模型", isOn: toggle(state.DictationPolish, kind: 28))
-                        .id("dictation-polish-\(state.DictationPolish)-\(state.SelectedDictationModel)")
-                        .accessibilityHint(state.DictationPolishNote)
-                        .accessibilityIdentifier("dictation-model-post-stop")
-                        .disabled(state.DictationPolishBusy || state.SelectedDictationModel.isEmpty)
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Picker("整理模型", selection: dictationModelSelection(models)) {
-                            if state.SelectedDictationModel.isEmpty {
-                                Text("选择模型…").tag(0)
-                            }
-                            ForEach(models.indices, id: \.self) { index in
-                                Text(models[index].Label).tag(index + 1)
-                            }
-                            Divider()
-                            Text("管理语言模型…").tag(-1)
-                        }
-                        .pickerStyle(.menu)
-                        .disabled(state.DictationPolishBusy)
-                        .accessibilityIdentifier("dictation-polish-model")
-                        .help(state.DictationPolishNote)
-                        if (!state.DictationPolish || state.DictationPolishProblem) && !state.DictationPolishNote.isEmpty {
-                            Text(state.DictationPolishNote)
+                    Toggle(isOn: toggle(state.DictationPolish, kind: 28)) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("听写时使用语言模型").fixedSize()
+                            Spacer(minLength: 0)
+                            Text(state.DictationPolish && !state.DictationPolishProblem ? "" : state.DictationPolishNote)
                                 .font(.system(size: state.CaptionSize))
                                 .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
                     }
+                    .accessibilityLabel("听写时使用语言模型")
+                    .accessibilityHint(state.DictationPolishNote)
+                    .accessibilityIdentifier("dictation-model-post-stop")
+                    .help(state.DictationPolishNote)
+                    .disabled(state.DictationPolishBusy || state.SelectedDictationModel.isEmpty)
+
+                    Picker("整理模型", selection: dictationModelSelection(models)) {
+                        if state.SelectedDictationModel.isEmpty {
+                            Text("选择模型…").tag(0)
+                        }
+                        ForEach(models.indices, id: \.self) { index in
+                            Text(models[index].Label).tag(index + 1)
+                        }
+                        Divider()
+                        Text("管理语言模型…").tag(-1)
+                    }
+                    .pickerStyle(.menu)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .disabled(state.DictationPolishBusy)
+                    .accessibilityIdentifier("dictation-polish-model")
+                    .help(state.DictationPolishNote)
                 }
             }
         } header: {
