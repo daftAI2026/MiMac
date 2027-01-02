@@ -707,3 +707,10 @@ func TestDraftReceiptSeparatesSelectionFromLoad(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerTraceInferenceFailure(t *testing.T) {
+	got := workerTraceFields(localasr.WorkerMetadata{Generation: 1, Backend: "mlx", ExitReason: "inference_failed"})
+	if !strings.Contains(got, " worker_exit_reason=inference_failed ") {
+		t.Fatalf("missing inference failure code: %s", got)
+	}
+}

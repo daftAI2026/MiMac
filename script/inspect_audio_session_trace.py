@@ -150,6 +150,7 @@ SEED_FAILURE = {"seed_phase", "seed_http_status", "seed_dial_ms", "seed_upgrade_
 SEED_FIELDS = SEED_FINAL | SEED_FAILURE
 WORKER_FIELDS = {"worker_generation", "worker_request_issued", "worker_exit_reason"}
 WORKER_BACKEND_FIELDS = {"worker_backend", "worker_mlx_fallback"}
+DFLASH_FLAGS = {"dflash_requested", "dflash_loaded"}
 WORKER_BACKENDS = {"mlx", "gguf", "whisper", "sherpa"}
 WORKER_TIMING_FIELDS = {"worker_start_ms", "worker_queue_ms", "worker_ready_wait_ms",
                         "worker_decode_ms", "worker_tail_ms", "worker_requests"}
@@ -159,10 +160,11 @@ WINDOW_FIELDS = {"window_eligible", "window_parents", "window_reported", "window
 WINDOW_MISS_FIELDS = {"window_miss_empty", "window_miss_owner", "window_miss_short", "window_miss_features"}
 TAIL_FIELDS = {"tail_parents", "tail_reported", "tail_checked", "tail_kept"}
 LOCAL_AUDIO_FIELDS = {"localasr_audio_stats_samples", "digital_zero_skips", "nonzero_pcm"}
-WORKER_EXITS = {"none", "unexpected_exit", "reclaimed", "idle_timeout", "context_cancelled",
+WORKER_EXITS = {"none", "unexpected_exit", "inference_failed", "reclaimed", "idle_timeout", "context_cancelled",
                 "deadline_exceeded", "protocol_cancelled", "retired", "runtime_closed", "unknown"}
 OPTIONAL_TRACE_FIELDS |= (SEED_FIELDS | WORKER_FIELDS | WORKER_TIMING_FIELDS | LOCAL_AUDIO_FIELDS
-                          | WORKER_BACKEND_FIELDS | DECODER_FIELDS | TAIL_FIELDS | WINDOW_FIELDS | WINDOW_MISS_FIELDS)
+                          | WORKER_BACKEND_FIELDS | DFLASH_FLAGS | DECODER_FIELDS
+                          | TAIL_FIELDS | WINDOW_FIELDS | WINDOW_MISS_FIELDS)
 
 
 def parse_seed(fields, record, line_number):
@@ -276,6 +278,15 @@ def parse_metrics(fields, record, line_number):
             raise ValueError(f"line {line_number}: invalid worker backend receipt")
         receipt["worker_backend"] = fields["worker_backend"]
         receipt["worker_mlx_fallback"] = fields["worker_mlx_fallback"] == "1"
+    # Older workers report decoder counts without the draft model state.
+    flags = fields.keys() & DFLASH_FLAGS
+    if flags:
+        if (flags != DFLASH_FLAGS or fields.get("worker_backend") != "mlx"
+                or any(fields[key] not in {"0", "1"} for key in DFLASH_FLAGS)
+                or (fields["dflash_loaded"] == "1" and fields["dflash_requested"] != "1")):
+            raise ValueError(f"line {line_number}: invalid MLX draft state")
+        for key in DFLASH_FLAGS:
+            receipt[key] = fields[key] == "1"
     decoder = fields.keys() & DECODER_FIELDS
     if decoder:
         if (decoder != DECODER_FIELDS or worker != WORKER_FIELDS or receipt is None

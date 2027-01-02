@@ -108,6 +108,16 @@ def accept_block(anchor, proposed, predicted, eos):
     return kept
 
 
+def append_verified(generated, kept, following):
+    """Stop a stuck decoder without submitting a truncated transcript."""
+    generated.extend(kept)
+    # One window can still be a dictated number. Require two full windows
+    # of identical target tokens and a matching next prediction.
+    run = 2 * 24
+    if len(generated) >= run and generated[-1] == following and generated[-run:].count(following) == run:
+        raise ValueError("repeated token loop")
+
+
 class HintDetector:
     """Local, request-scoped Silero v6. Only positive evidence enables hints."""
 
@@ -395,8 +405,8 @@ class Decoder:
                 stats["guess_accepted"] += len(kept) - 1
                 if shadow:
                     stats["shadow_checked"] += len(proposed)
-            generated.extend(kept)
             anchor = prediction[len(kept) - 1]
+            append_verified(generated, kept, anchor)
         else:
             raise ValueError("decode budget exceeded")
         if saved and keep:

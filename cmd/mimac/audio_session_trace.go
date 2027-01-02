@@ -459,7 +459,8 @@ func workerTraceFields(m localasr.WorkerMetadata) string {
 	}
 	reason := m.ExitReason
 	switch reason {
-	case localasr.WorkerExitReasonNone, localasr.WorkerExitReasonUnexpected, localasr.WorkerExitReasonReclaimed,
+	case localasr.WorkerExitReasonNone, localasr.WorkerExitReasonUnexpected, localasr.WorkerExitReasonInferenceFailed,
+		localasr.WorkerExitReasonReclaimed,
 		localasr.WorkerExitReasonRetired, localasr.WorkerExitReasonIdleTimeout, localasr.WorkerExitReasonContextCancelled,
 		localasr.WorkerExitReasonDeadlineExceeded, localasr.WorkerExitReasonProtocolCancelled, localasr.WorkerExitReasonRuntimeClosed:
 	default:

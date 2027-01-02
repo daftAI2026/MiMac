@@ -1011,3 +1011,12 @@ func TestWorkerTimingExcludesPreviewSilenceAndOtherPresses(t *testing.T) {
 		t.Fatal(m)
 	}
 }
+
+func TestWorkerExitReasonForInferenceReply(t *testing.T) {
+	if got := exitReasonFor(errWorkerInference); got != "inference_failed" {
+		t.Fatalf("inference reply reported as %q", got)
+	}
+	if got := exitReasonFor(ErrWorkerExited); got != WorkerExitReasonUnexpected {
+		t.Fatalf("worker exit reported as %q", got)
+	}
+}

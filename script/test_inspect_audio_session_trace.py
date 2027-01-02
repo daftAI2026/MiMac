@@ -167,6 +167,31 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_trace_line(failure + " worker_backend=gguf worker_mlx_fallback=0", 1)
 
+    def test_inference_failure_is_distinct_from_a_process_exit(self):
+        line = row("2026-11-28T10:00:04Z", session=8, event="failed", result="error") + pcm_fields(cutoff=1)
+        line += " worker_generation=1 worker_request_issued=1 worker_exit_reason=inference_failed"
+        self.assertEqual(parse_trace_line(line, 1)["pcm_receipt"]["worker_exit_reason"], "inference_failed")
+
+    def test_mlx_dflash_flags_are_optional_and_atomic(self):
+        base = row("2026-11-28T10:00:04Z", session=8, event="drained", result="ok") + pcm_fields()
+        worker = " worker_generation=1 worker_request_issued=1 worker_exit_reason=none"
+        mlx = " worker_backend=mlx worker_mlx_fallback=0"
+        self.assertNotIn("dflash_requested", parse_trace_line(base + worker + mlx, 1)["pcm_receipt"])
+        for requested, loaded in ((0, 0), (1, 0), (1, 1)):
+            flags = f" dflash_requested={requested} dflash_loaded={loaded}"
+            receipt = parse_trace_line(base + worker + flags + mlx, 1)["pcm_receipt"]
+            self.assertIs(receipt["dflash_requested"], bool(requested))
+            self.assertIs(receipt["dflash_loaded"], bool(loaded))
+        for bad in (" dflash_requested=0", " dflash_loaded=1", " dflash_requested=0 dflash_loaded=1",
+                    " dflash_requested=2 dflash_loaded=0", " dflash_requested=1 dflash_loaded=true"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_trace_line(base + worker + bad + mlx, 1)
+        for backend in ("", " worker_backend=gguf worker_mlx_fallback=1", " worker_backend=whisper worker_mlx_fallback=0"):
+            with self.subTest(backend=backend), self.assertRaises(ValueError):
+                parse_trace_line(base + worker + " dflash_requested=0 dflash_loaded=0" + backend, 1)
+        with self.assertRaises(ValueError):
+            parse_trace_line(base + " dflash_requested=1 dflash_loaded=1", 1)
+
     def test_mlx_decoder_receipt_is_optional_atomic_and_consistent(self):
         failure = row("2026-11-28T10:00:04Z", session=8, event="failed", result="worker_exited") + pcm_fields(cutoff=1)
         worker = " worker_generation=2 worker_request_issued=1 worker_exit_reason=none"

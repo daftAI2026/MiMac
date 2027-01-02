@@ -30,6 +30,31 @@ class DecoderTests(unittest.TestCase):
         self.assertEqual(verify(9, [2, 0, 4], [2, 0, 4, 8], {0}), [9, 2])
         self.assertEqual(verify(9, [], [6], {0}), [9])
 
+    def test_loop_guard_checks_only_consecutive_verified_tokens(self):
+        # Repeated words, dates and low-diversity numbers are valid dictation.
+        for sequence in ([5] * 23 + [8], [7, 8, 9] * 12 + [1], [1, 0, 0, 1, 1, 0] * 10,
+                         list(range(40)), [4] * 24 + [8], [9] * 30 + [8], [4] * 48 + [8]):
+            generated = []
+            for token, following in zip(sequence, sequence[1:]):
+                worker.append_verified(generated, [token], following)
+            self.assertEqual(generated, sequence[:-1])
+
+        # A full second window must also be followed by the same target token.
+        with self.assertRaisesRegex(ValueError, "repeated token loop"):
+            worker.append_verified([9] * 47, [9], 9)
+        # The target can mark several draft tokens as accepted at once.
+        for step in (1, 2, 8):
+            sequence = list(range(35)) + [99] * 172
+            generated = []
+            with self.subTest(step=step), self.assertRaisesRegex(ValueError, "repeated token loop"):
+                for i in range(0, len(sequence) - step, step):
+                    worker.append_verified(generated, sequence[i:i+step], sequence[i+step])
+            self.assertIn(len(generated), range(35 + 48, 35 + 48 + step))
+        proposal = worker.accept_block(3, [3] * 7, [3, 8] + [3] * 6, {0})
+        generated = [3] * 45
+        worker.append_verified(generated, proposal, 8)
+        self.assertEqual(generated, [3] * 47)
+
     def test_a_new_chunk_preempts_background_only(self):
         for background in (True, False):
             jobs = worker.queue.Queue()

@@ -64,6 +64,7 @@ type WorkerExitReason string
 const (
 	WorkerExitReasonNone              WorkerExitReason = "none"
 	WorkerExitReasonUnexpected        WorkerExitReason = "unexpected_exit"
+	WorkerExitReasonInferenceFailed   WorkerExitReason = "inference_failed"
 	WorkerExitReasonReclaimed         WorkerExitReason = "reclaimed"
 	WorkerExitReasonRetired           WorkerExitReason = "retired"
 	WorkerExitReasonIdleTimeout       WorkerExitReason = "idle_timeout"
@@ -1110,6 +1111,8 @@ func exitReasonFor(cause error) WorkerExitReason {
 	switch {
 	case cause == nil:
 		return WorkerExitReasonNone
+	case errors.Is(cause, errWorkerInference):
+		return WorkerExitReasonInferenceFailed
 	case errors.Is(cause, errRuntimeClosed):
 		return WorkerExitReasonRuntimeClosed
 	case errors.Is(cause, errWorkerReclaimed):
