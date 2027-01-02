@@ -16,6 +16,8 @@ import (
 
 const deviceConnectionModalID = "device-connection"
 const keyboardSettingsModalID = "keyboard-settings"
+const vocabularyModalID = "personal-vocabulary"
+const offlineComponentsModalID = "offline-components"
 
 type settingsModalView struct {
 	scroll     *ui.ScrollState
@@ -222,6 +224,9 @@ func (s *shell) beginSettingsModal(id string, onboarding bool, profile string) {
 		s.keyboardModal = keyboardSettingsModalSnapshot{sequence: s.keyboardModal.sequence + 1}
 		s.keyboardModal.loading = s.settingsModalParent(id) != nil
 	}
+	if id == vocabularyModalID {
+		s.openVocabularyEditor()
+	}
 	s.beginLanguageSheet(id)
 	switch id {
 	case privacyModalID:
@@ -250,6 +255,9 @@ func (s *shell) releaseModalContent() {
 	}
 	onboarding := s.settingsModalFromOnboarding
 	s.settingsModalID = ""
+	if id == vocabularyModalID {
+		s.resetVocabularyEditor()
+	}
 	if strings.HasPrefix(id, languageModalPrefix) && s.languageModels != nil {
 		s.languageModels.cancelProbe()
 		s.languageModels.resetCatalog()
@@ -327,20 +335,24 @@ func (s *shell) renderSettingsModal(c *ui.Context, a appearance) {
 		return
 	}
 	if tool := s.modalVoiceTool(id); tool != nil {
-		body := view.body
-		view.body = func() {
-			body()
-			busy := s.speechConfigurationBusy() || s.cloudSpeechSaving || s.toolLoadFailed || tool.busy
-			catalogAction(c, a, "停用语音", "停用语音", busy, func() {
-				if err := s.setVoiceToolEnabled(tool, false); err != nil {
-					s.toolError = "无法停用语音"
-					return
-				}
-				s.closeSettingsModal()
-				if tool.id == localASRToolID {
-					s.inspectOfflineModels()
-				}
-			})
+		stop := func() {
+			if err := s.setVoiceToolEnabled(tool, false); err != nil {
+				s.toolError = "无法停用语音"
+				return
+			}
+			s.closeSettingsModal()
+			if tool.id == localASRToolID {
+				s.inspectOfflineModels()
+			}
+		}
+		busy := s.speechConfigurationBusy() || s.cloudSpeechSaving || s.toolLoadFailed || tool.busy
+		if tool.id == localASRToolID {
+			view.footer = func() settingsModalFooter {
+				return settingsModalFooter{auxiliaryLabel: "停用语音", auxiliaryDisabled: busy, auxiliary: stop}
+			}
+		} else {
+			body := view.body
+			view.body = func() { body(); catalogAction(c, a, "停用语音", "停用语音", busy, stop) }
 		}
 	}
 	s.settingsModal(c, a, view, s.dismissSettingsModal)
@@ -350,6 +362,10 @@ func (s *shell) settingsModalContent(c *ui.Context, a appearance, id string) set
 	switch {
 	case s.languageModels != nil && s.languageModels.editing.id != "" && id == s.languageModels.editing.modal():
 		return s.polishPluginSettings(c, a)
+	case id == vocabularyModalID:
+		return settingsModalView{title: "个人热词", fallback: "text.book.closed", body: func() { s.vocabularySettings(c, a) }, footer: s.vocabularyFooter}
+	case id == offlineComponentsModalID:
+		return settingsModalView{title: "识别组件", fallback: "waveform", body: func() { s.offlineComponents(c, a) }}
 	case id == privacyModalID:
 		return settingsModalView{title: privacyTitle, fallback: "hand.raised", body: func() { s.privacyDetails(c, a) }}
 	case id == licensesModalID:

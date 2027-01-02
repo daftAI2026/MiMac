@@ -424,11 +424,11 @@ func TestOfflineModelModalKeepsTrailingGroupedValues(t *testing.T) {
 	if _, ok := view.AccessByRole(ui.RoleGroup, "离线模型详情"); !ok {
 		t.Fatal("offline model values are not in an accessible grouped modal section")
 	}
-	model, ok := view.AccessByRole(ui.RoleText, "Whisper tiny")
+	model, ok := view.AccessByRole(ui.RoleText, "MiMac 推荐")
 	if !ok {
-		t.Fatalf("offline model modal omitted its grouped model value: %v", view.Texts())
+		t.Fatalf("offline model modal omitted its grouped source value: %v", view.Texts())
 	}
-	label, ok := view.AccessByRole(ui.RoleText, "模型")
+	label, ok := view.AccessByRole(ui.RoleText, "来源")
 	if !ok || model.Bounds.X < label.Bounds.X+labelColumnWidth {
 		t.Fatalf("offline model value is not in the trailing form column: label=%+v value=%+v", label, model)
 	}

@@ -176,7 +176,8 @@ func (s *shell) invalidateSettingsModal() {
 }
 
 func (s *shell) modalSaving() bool {
-	return s.cloudSpeechSaving && strings.HasPrefix(s.settingsModalID, "cloud/") || s.languageModels != nil && s.languageModels.saving
+	return s.settingsModalID == vocabularyModalID && s.vocabularyEditor.saving ||
+		s.cloudSpeechSaving && strings.HasPrefix(s.settingsModalID, "cloud/") || s.languageModels != nil && s.languageModels.saving
 }
 
 func (s *shell) dismissSettingsModal() {

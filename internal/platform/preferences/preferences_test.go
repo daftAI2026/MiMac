@@ -134,6 +134,51 @@ func TestNativeEarlyLocalPiecesControlHasAccessibleContract(t *testing.T) {
 	}
 }
 
+func TestSpeechRecognitionSectionKeepsEarlyPreferenceAndGatesManagementActions(t *testing.T) {
+	state := State{Page: General, EarlyLocalPieces: true}
+	raw, err := json.Marshal(state)
+	testutil.NoError(t, err)
+	var decoded State
+	testutil.NoError(t, json.Unmarshal(raw, &decoded))
+	if !decoded.EarlyLocalPieces || decoded.CanManageVocabulary || decoded.CanManageOfflineComponents {
+		t.Fatalf("speech recognition state without available managers = %+v", decoded)
+	}
+
+	state.CanManageVocabulary = true
+	state.CanManageOfflineComponents = true
+	raw, err = json.Marshal(state)
+	testutil.NoError(t, err)
+	testutil.NoError(t, json.Unmarshal(raw, &decoded))
+	if !decoded.CanManageVocabulary || !decoded.CanManageOfflineComponents || !decoded.EarlyLocalPieces {
+		t.Fatalf("speech recognition management state round trip = %+v", decoded)
+	}
+
+	source, err := os.ReadFile("native/SettingsForm.swift")
+	testutil.NoError(t, err)
+	form := string(source)
+	for _, contract := range []string{
+		`Text("语音识别")`,
+		`if state.CanManageVocabulary`,
+		`Text("个人热词")`, `Button("管理…") { changed(26, 0) }`, `.accessibilityLabel("管理个人热词…")`,
+		`.accessibilityIdentifier("speech-manage-vocabulary")`,
+		`if state.CanManageOfflineComponents`,
+		`Text("识别组件")`, `Button("管理…") { changed(27, 0) }`, `.accessibilityLabel("管理识别组件…")`,
+		`.accessibilityIdentifier("speech-manage-offline-components")`,
+		`experimentalLabel("长句提前识别")`,
+		`本机内置模型录音满 20 秒后尝试按停顿分段。可能改变断句并增加耗电，下次按下生效。`,
+	} {
+		if !strings.Contains(form, contract) {
+			t.Errorf("speech recognition section is missing contract %q", contract)
+		}
+	}
+	if count := strings.Count(form, `experimentalLabel("长句提前识别")`); count != 1 {
+		t.Errorf("long-sentence preference appears %d times in the native form, want exactly once", count)
+	}
+	if count := strings.Count(form, `Text("语音识别")`); count != 1 {
+		t.Errorf("speech recognition heading appears %d times in the native form, want exactly once", count)
+	}
+}
+
 func TestNativeTextCleanupControlsKeepAccessibleLabelsAndMasterGate(t *testing.T) {
 	source, err := os.ReadFile("native/SettingsForm.swift")
 	testutil.NoError(t, err)

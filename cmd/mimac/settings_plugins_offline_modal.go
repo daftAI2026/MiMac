@@ -33,10 +33,6 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 		model = voicetools.ModelChoice{ID: recommendation.ID, Name: recommendation.Name}
 	}
 	recommendation, recommended := localasr.RecommendedModel(model.ID)
-	if recommended && recommendation.Family == localasr.FamilyQwen && s.vocabularyEditor.open && s.vocabularyEditor.modelID == model.ID {
-		s.vocabularySettings(c, a, tool, model.ID)
-		return
-	}
 	modelDir, manifestPath := "", ""
 	if root, err := localASRSettingsRoot(tool); err == nil && filepath.IsAbs(root) {
 		modelDir = filepath.Join(root, model.ID)
@@ -48,72 +44,67 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 	if model.Imported && manifestPath != "" {
 		manifest, manifestJSON, manifestValid = readImportedLocalASRManifest(manifestPath, model.ID)
 	}
+	variant := tool.variant(model.ID)
+	dual := recommended && !model.Imported && variant.available()
 	rows := []func(){
-		func() { settingsValueRow(c, &a.theme, a.fonts.body, "模型", model.Name) },
 		func() { settingsValueRow(c, &a.theme, a.fonts.body, "来源", localASRModelSource(model, recommended)) },
 	}
 	if recommended {
-		variant := tool.variant(model.ID)
-		if variant.available() {
-			rows = append(rows, func() {
-				settingsValueRow(c, &a.theme, a.fonts.body, "本机识别", variant.summary(model, localASRModelStatus(model)))
-			})
-			rows = append(rows, s.mlxRows(c, a, tool, model, variant)...)
-		}
-		sizeLabel := "体积"
-		if recommendation.Family == localasr.FamilyQwen && !model.Imported {
-			sizeLabel = "GGUF 主模型"
-		}
-		rows = append(rows,
-			func() { settingsValueRow(c, &a.theme, a.fonts.body, "语种", recommendation.Languages) },
-			func() { settingsValueRow(c, &a.theme, a.fonts.body, sizeLabel, recommendation.Size) },
-		)
+		rows = append(rows, func() { settingsValueRow(c, &a.theme, a.fonts.body, "语种", recommendation.Languages) })
 		if hint := catalogMemoryHint(model, s.modelMemoryBytes); hint != "" {
 			rows = append(rows, func() { settingsValueRow(c, &a.theme, a.fonts.body, "内存建议", hint) })
 		}
-		if !model.Imported && variant.available() {
-			rows = append(rows, func() { s.ggufRow(c, a, tool, model, variant) })
-		} else if !model.Imported {
-			job := s.transferForModel(model)
-			canTransfer := (job != nil && !job.removing) || (!model.Ready && !model.Imported && !model.NeedsManifest && localasr.DownloadSupported(model.ID))
-			canRemove := model.Ready && localasr.DownloadSupported(model.ID) && job == nil && s.modalVoiceTool("offline/"+model.ID) == nil
-			if job != nil || canTransfer || canRemove {
-				rows = append(rows, func() {
-					ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowPadding, 0).Gap(spaceSM).Children(func() {
-						if job != nil {
-							ui.Text(c, job.status()).FontSize(a.fonts.caption).Role(ui.RoleStatus)
-							if !job.failed && !job.removing {
-								ui.Progress(c, float64(job.percent)/100).FillWidth().TextColor(a.theme.Text).Label("下载" + model.Name)
-							}
-						}
-						s.modelTransferControl(c, a, model)
-						if canRemove {
-							catalogAction(c, a, "移到废纸篓", "将"+model.Name+"移到废纸篓", tool == nil || tool.busy || s.speechConfigurationBusy(), func() {
-								s.startModelRemoval(model.ID)
-							})
-						}
-					})
-				})
+	}
+	settingsListGroup(c, a, rows...).Role(ui.RoleGroup).Label("离线模型详情")
+	if recommended && !model.Imported {
+		var source func()
+		if recommendation.SourceURL != "" {
+			source = func() {
+				label := "模型来源"
+				if dual {
+					label = "GGUF 来源"
+				}
+				s.settingsExternalLinkButton(c, a, "offline-source/"+model.ID, label, recommendation.SourceURL)
 			}
 		}
-	}
-	if recommended && recommendation.SourceURL != "" {
-		rows = append(rows, func() {
-			ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowPadding, 0).Children(func() {
-				sourceLabel := "打开模型来源"
-				if variant := tool.variant(id); variant.available() {
-					sourceLabel = "打开 GGUF 来源"
+		settingsModalSection(c, a, "识别引擎", source, func() {
+			if dual {
+				settingsListGroup(c, a, func() {
+					s.mlxAssetRow(c, a, tool, model, localasr.MLXAssetMain, "MLX 主模型")
+				}, func() { s.ggufRow(c, a, tool, model, variant) })
+				hint := "优先使用 MLX。不可用时，使用已安装的 GGUF。"
+				if !variant.model.MLX.BackendReady && variant.model.GGUFReady {
+					hint = "当前使用 GGUF。MLX 就绪后优先使用 MLX。"
 				}
-				if appButton(c, a, sourceLabel, false).Clicked() {
-					if err := mygo.Shell.OpenExternal(recommendation.SourceURL); err != nil {
-						s.toolError = "无法打开模型来源"
+				localASRCaption(c, a, hint)
+				return
+			}
+			job := s.transferForModel(model)
+			settingsGroup(c, a, func() {
+				localASRSettingsRow(c).Children(func() {
+					title := "主模型"
+					if recommendation.Family == localasr.FamilyQwen {
+						title = "GGUF 主模型"
 					}
+					ui.Text(c, title).Grow(1).MinWidth(0).FontSize(a.fonts.body)
+					status := recommendation.Size
+					if model.Ready {
+						status = "已就绪，" + status
+					}
+					if job != nil {
+						status = job.status()
+					}
+					ui.Text(c, status).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+					s.modelTransferControl(c, a, model)
+					if model.Ready && localasr.DownloadSupported(model.ID) && job == nil && s.modalVoiceTool("offline/"+model.ID) == nil {
+						catalogAction(c, a, "移到废纸篓", "将"+model.Name+"移到废纸篓", tool == nil || tool.busy || s.speechConfigurationBusy(), func() { s.startModelRemoval(model.ID) })
+					}
+				})
+				if job != nil && !job.failed && !job.removing {
+					ui.Progress(c, float64(job.percent)/100).FillWidth().TextColor(a.theme.Text).Label("下载" + model.Name)
 				}
 			})
 		})
-	}
-	if recommended && recommendation.Family == localasr.FamilyQwen {
-		rows = append(rows, func() { s.vocabularySettingsEntry(c, a, tool, model.ID) })
 	}
 	manual := func() {
 		files := recommendation.Files
@@ -124,28 +115,36 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 			}
 		}
 		if len(files) > 0 {
-			ui.Text(c, "模型文件").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
-			for _, file := range files {
-				ui.Text(c, file.Path).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted)
-			}
+			localASRSettingsRow(c).Children(func() {
+				ui.Text(c, "模型文件").FontSize(a.fonts.body).Shrink(0)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
+					for _, file := range files {
+						ui.Text(c, file.Path).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).TextAlign(ui.End)
+					}
+				})
+			})
 		}
-		if manifestPath != "" {
-			settingsValueRow(c, &a.theme, a.fonts.body, "模型目录", modelDir)
+		pathAction := func(label, path, action string, fn func()) {
 			sectionLine(c, a)
-			settingsValueRow(c, &a.theme, a.fonts.body, "plugin.json", manifestPath)
-		}
-		if model.Imported && !manifestValid {
-			s.settingsModalError(c, a, "plugin.json 无法读取或内容与此模型不匹配")
+			localASRSettingsRow(c).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
+					ui.Text(c, label).FontSize(a.fonts.body)
+					if path != "" {
+						ui.Text(c, path).FillWidth().MinWidth(0).FontSize(a.fonts.caption).SingleLine().TruncateStart().TextColor(a.theme.TextMuted).Tooltip(path)
+					}
+				})
+				catalogAction(c, a, action, action, false, fn)
+			})
 		}
 		if modelDir != "" {
-			if appButton(c, a, "打开模型目录", false).Clicked() {
+			pathAction("模型目录", modelDir, "打开模型目录", func() {
 				if err := os.MkdirAll(modelDir, 0700); err != nil || mygo.Shell.OpenPath(modelDir) != nil {
 					s.toolError = "无法打开模型目录"
 				}
-			}
+			})
 		}
 		if recommended || model.Imported {
-			if appButton(c, a, "复制 plugin.json 清单", false).Clicked() {
+			pathAction("plugin.json", manifestPath, "复制 plugin.json 清单", func() {
 				raw := manifestJSON
 				var err error
 				if !model.Imported {
@@ -156,28 +155,33 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 				if err != nil || s.writeDictationClipboard(string(raw)+"\n") != nil {
 					s.toolError = "无法复制模型清单"
 				}
-			}
+			})
+		} else if manifestPath != "" {
+			settingsValueRow(c, &a.theme, a.fonts.body, "plugin.json", manifestPath)
 		}
-		if tool != nil && !tool.busy && appButton(c, a, "重新检查", s.speechConfigurationBusy()).Clicked() && !s.speechConfigurationBusy() {
-			s.inspectOfflineModels()
+		if model.Imported && !manifestValid {
+			s.settingsModalError(c, a, "plugin.json 无法读取或内容与此模型不匹配")
 		}
 	}
-	rows = append(rows, func() {
-		ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowPadding, 0).Gap(spaceSM).Children(func() {
+	settingsGroup(c, a, func() {
+		localASRSettingsRow(c).Children(func() {
+			title := "手动安装与文件"
+			if dual {
+				title = "GGUF 手动安装与文件"
+			}
 			if !model.Imported && !model.NeedsManifest && localasr.DownloadSupported(model.ID) {
-				title := "手动安装与文件"
-				if tool.variant(id).available() {
-					title = "GGUF 手动安装与文件"
-				}
-				ui.Collapsible(c, title, &s.offlineFilesExpanded, func() {
-					ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(manual)
-				}).FillWidth()
+				ui.Collapsible(c, title, &s.offlineFilesExpanded, func() {}).Grow(1).MinWidth(0)
 			} else {
-				manual()
+				ui.Text(c, title).FontSize(a.fonts.body).Grow(1).MinWidth(0)
+			}
+			if tool != nil {
+				catalogAction(c, a, "重新检查", "重新检查", tool.busy || s.speechConfigurationBusy(), func() { s.inspectOfflineModels() })
 			}
 		})
+		if s.offlineFilesExpanded || model.Imported || model.NeedsManifest || !localasr.DownloadSupported(model.ID) {
+			manual()
+		}
 	})
-	settingsListGroup(c, a, rows...).Role(ui.RoleGroup).Label("离线模型详情")
 }
 
 func readImportedLocalASRManifest(path, modelID string) (localasr.Manifest, []byte, bool) {

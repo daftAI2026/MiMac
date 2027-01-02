@@ -50,6 +50,10 @@ type State struct {
 	CleanupSpacing   bool
 	CleanupFilenames bool
 	EarlyLocalPieces bool
+	// Management actions are shown only while their corresponding local
+	// recognition settings are available in the host.
+	CanManageVocabulary        bool
+	CanManageOfflineComponents bool
 	// OnlyShowMiMacVoicePrompt is a global opt-in. Only the selected tool's
 	// registered native presentation adapter can act on it.
 	OnlyShowMiMacVoicePrompt bool
@@ -119,6 +123,8 @@ type Callbacks struct {
 	CleanupSpacing             func(bool)
 	CleanupFilenames           func(bool)
 	EarlyLocalPieces           func(bool)
+	ManageVocabulary           func()
+	ManageOfflineComponents    func()
 	OnlyShowMiMacVoicePrompt   func(bool)
 	DotAtBottom                func(bool)
 	Appearance                 func(string)

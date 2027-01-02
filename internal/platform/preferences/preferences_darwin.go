@@ -346,6 +346,14 @@ func (c *Control) dispatchChange(kind, value int32) {
 		if callback, ok := boolCallback(c.callbacks.EarlyLocalPieces, value); ok {
 			callback()
 		}
+	case 26:
+		if value == 0 && c.callbacks.ManageVocabulary != nil {
+			c.callbacks.ManageVocabulary()
+		}
+	case 27:
+		if value == 0 && c.callbacks.ManageOfflineComponents != nil {
+			c.callbacks.ManageOfflineComponents()
+		}
 	}
 }
 

@@ -133,8 +133,12 @@ func TestOfflineOptionalErrorKeepsPrimaryAndRetryVisible(t *testing.T) {
 		t.Fatal("failed draft hid the usable model or lost retry")
 	}
 	detail := ui.NewTester(func(c *ui.Context) { s.localASRModelSettings(c, a, tool, m.ID) }, 560, 1050)
-	for _, label := range []string{"重试DFlash 草稿", "下载 GGUF", "下载语音检测 VAD"} {
-		if _, ok := detail.AccessByRole(ui.RoleButton, label); !ok {
+	if _, ok := detail.AccessByRole(ui.RoleButton, "下载 GGUF"); !ok {
+		t.Fatal("failed draft disabled GGUF")
+	}
+	components := ui.NewTester(func(c *ui.Context) { s.offlineComponents(c, a) }, 560, 1050)
+	for _, label := range []string{"重试DFlash 草稿（" + m.Name + "）", "下载语音检测 VAD"} {
+		if _, ok := components.AccessByRole(ui.RoleButton, label); !ok {
 			t.Errorf("missing %s", label)
 		}
 	}
@@ -269,5 +273,85 @@ func TestSignedOfflineWithMissingGGUFAndExistingManifest(t *testing.T) {
 	}
 	if _, err = localasr.InspectModelWithResources(t.Context(), root, resources, rec.ID); err == nil {
 		t.Error("malformed user manifest bypassed")
+	}
+}
+
+func TestModelSheetKeepsFormatActionsAndOmitsSharedPreferences(t *testing.T) {
+	v, m := variantFixture()
+	s, a := vocabularySettingsTestShell(m.ID)
+	t1 := s.voiceToolByID(localASRToolID)
+	t1.offline = offlineVariants{m.ID: v}
+	t1.snapshot.Models = []voicetools.ModelChoice{m}
+	s.vocabulary = p0Vocabulary(t, false)
+	view := ui.NewTester(func(c *ui.Context) { s.renderSettingsModal(c, a) }, 560, 840)
+	for _, str := range []string{"个人热词", "DFlash", "语音检测 VAD", "词库总开关"} {
+		if view.HasText(str) {
+			t.Errorf("shared setting in model details: %s", str)
+		}
+	}
+	for _, str := range []string{"下载MLX 主模型", "下载 GGUF", "停用语音"} {
+		if _, ok := view.AccessByRole(ui.RoleButton, str); !ok {
+			t.Errorf("missing %s", str)
+		}
+	}
+	if !view.HasText("识别引擎") {
+		t.Error("missing format group")
+	}
+}
+
+func TestOfflineComponentsShareOneVADAndKeepDraftOwnership(t *testing.T) {
+	v, m := variantFixture()
+	s, a := vocabularySettingsTestShell(m.ID)
+	tool := s.voiceToolByID(localASRToolID)
+	large := voicetools.ModelChoice{ID: setupLargeModel, Name: "Qwen3-ASR 1.7B"}
+	w := v
+	w.model.ID = large.ID
+	w.model.MLX.BackendReady = true
+	w.model.MLX.Draft.Verified = true
+	w.draft = true
+	tool.offline = offlineVariants{m.ID: v, large.ID: w}
+	tool.snapshot.Models = []voicetools.ModelChoice{m, large}
+	if !s.hasOfflineComponents() {
+		t.Fatal("no component manager")
+	}
+	if selected, ok := s.sharedVADModel(tool); !ok || selected.ID != m.ID {
+		t.Fatal("active model should own the idle VAD row")
+	}
+	view := ui.NewTester(func(c *ui.Context) { s.offlineComponents(c, a) }, 520, 950)
+	n := 0
+	for _, str := range view.Texts() {
+		if str == "语音检测 VAD" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("VAD rows=%d, %v", n, view.Texts())
+	}
+	for _, model := range tool.snapshot.Models {
+		control, ok := view.AccessByRole(ui.RoleSwitch, "启用 DFlash（"+model.Name+"）")
+		if !ok || control.Disabled != (model.ID == m.ID) {
+			t.Fatalf("draft eligibility for %s: %+v", model.ID, control)
+		}
+	}
+	cancelled := 0
+	s.modelTransfers = map[string]*modelTransfer{large.ID: {asset: localasr.MLXAssetVAD, cancel: func() { cancelled++ }}}
+	if selected, ok := s.sharedVADModel(tool); !ok || selected.ID != large.ID {
+		t.Fatal("lost original VAD transfer owner")
+	}
+	view.Frame()
+	if err := view.Click("取消"); err != nil || cancelled != 1 {
+		t.Fatalf("cancel: %v calls=%d", err, cancelled)
+	}
+	s.modelTransfers = nil
+	w.model.MLX.RuntimeReady = false
+	tool.offline[large.ID] = w
+	view.Frame()
+	if _, ok := view.AccessByRole(ui.RoleSwitch, "启用 DFlash（"+large.Name+"）"); ok {
+		t.Fatal("unsupported model offered a draft")
+	}
+	v.model.MLX.RuntimeReady = false
+	tool.offline[m.ID] = v
+	if s.hasOfflineComponents() {
+		t.Fatal("manager should hide without any compatible runtime")
 	}
 }

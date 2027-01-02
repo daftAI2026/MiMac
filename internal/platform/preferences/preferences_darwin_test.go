@@ -46,3 +46,18 @@ func TestDictationFallbackCallbackKinds(t *testing.T) {
 		t.Fatal("current provider snapshot did not match")
 	}
 }
+
+func TestSpeechRecognitionManagementCallbackKinds(t *testing.T) {
+	var vocabulary, components int
+	c := Control{callbacks: Callbacks{
+		ManageVocabulary:        func() { vocabulary++ },
+		ManageOfflineComponents: func() { components++ },
+	}}
+	for _, value := range []int32{-1, 0, 1} {
+		c.dispatchChange(26, value)
+		c.dispatchChange(27, value)
+	}
+	if vocabulary != 1 || components != 1 {
+		t.Fatalf("speech management callbacks = vocabulary %d, components %d; want 1 each", vocabulary, components)
+	}
+}

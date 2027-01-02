@@ -42,6 +42,8 @@ private struct PreferencesState: Decodable {
     var CleanupSpacing: Bool? = nil
     var CleanupFilenames: Bool? = nil
     var EarlyLocalPieces: Bool? = nil
+    var CanManageVocabulary = false
+    var CanManageOfflineComponents = false
  var ExperimentalIMECapture: Bool? = nil
     var CanUseLocalCaptions: Bool? = nil
     var LiveTextSupported: Bool? = nil
@@ -369,6 +371,7 @@ private struct SettingsForm: View {
             if page == .general {
                 startupDisplaySection
                 unifiedVoiceSection
+                speechRecognitionSection
                 if state.HasEnabledExternalIME == true {
                     inputMethodEnhancementSection
                 }
@@ -493,6 +496,37 @@ private struct SettingsForm: View {
                 }
             }
 
+        } header: {
+            Text("语音提示").font(.system(size: state.BodySize, weight: .semibold))
+        }
+    }
+
+    @ViewBuilder
+    private var speechRecognitionSection: some View {
+        Section {
+            if state.CanManageVocabulary {
+                HStack {
+                    Text("个人热词")
+                    Spacer(minLength: 8)
+                    Button("管理…") { changed(26, 0) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityLabel("管理个人热词…")
+                        .accessibilityIdentifier("speech-manage-vocabulary")
+                }
+            }
+            if state.CanManageOfflineComponents {
+                HStack {
+                    Text("识别组件")
+                    Spacer(minLength: 8)
+                    Button("管理…") { changed(27, 0) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityLabel("管理识别组件…")
+                        .accessibilityIdentifier("speech-manage-offline-components")
+                }
+            }
+
             VStack(alignment: .leading, spacing: 4) {
                 Toggle(isOn: toggle(state.EarlyLocalPieces ?? false, kind: 25)) {
                     experimentalLabel("长句提前识别")
@@ -506,7 +540,7 @@ private struct SettingsForm: View {
                     .accessibilityIdentifier("dictation-early-local-pieces-help")
             }
         } header: {
-            Text("语音提示").font(.system(size: state.BodySize, weight: .semibold))
+            Text("语音识别").font(.system(size: state.BodySize, weight: .semibold))
         }
     }
 

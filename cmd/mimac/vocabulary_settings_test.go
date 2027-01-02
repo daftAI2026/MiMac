@@ -14,15 +14,15 @@ import (
 	"mimac.local/mimac/internal/voicetools"
 )
 
-func TestQwenModelDetailsExposePersonalHotwordsEditor(t *testing.T) {
+func TestSharedPersonalHotwordsEditor(t *testing.T) {
 	s, a := vocabularySettingsTestShell("qwen3-asr-0-6b")
 	s.vocabulary = p0Vocabulary(t, false)
 	posts := installVocabularyTestDispatcher(s)
 	view := ui.NewTester(func(c *ui.Context) { s.renderSettingsModal(c, a) }, 620, 720)
-	if _, ok := view.AccessByRole(ui.RoleButton, "管理个人热词"); !ok {
-		t.Fatalf("Qwen model details do not expose personal hotwords: %v", view.Texts())
+	if view.HasText("个人热词") {
+		t.Fatal("shared vocabulary leaked back into the model sheet")
 	}
-	testutil.NoError(t, view.Click("管理个人热词"))
+	s.openSettingsModal(vocabularyModalID)
 	waitVocabularyTestPost(t, posts)
 	view.Frame()
 	if !view.HasText("词库总开关") || !view.HasText("保存") || !view.HasText("取消") ||
@@ -38,7 +38,7 @@ func TestQwenModelDetailsExposePersonalHotwordsEditor(t *testing.T) {
 		t.Fatalf("unadded text has no save guidance: %v", view.Texts())
 	}
 	testutil.NoError(t, view.Click("添加"))
-	switchControl, ok := view.AccessByRole(ui.RoleToggleButton, "词库总开关")
+	switchControl, ok := view.AccessByRole(ui.RoleSwitch, "词库总开关")
 	if !ok || switchControl.Offscreen {
 		t.Fatalf("global switch is not available: %+v", switchControl)
 	}
@@ -80,6 +80,10 @@ func vocabularySettingsTestShell(modelID string) (*shell, appearance) {
 			currentVoiceTool: localASRToolID,
 		},
 	}
+	s.navigationSymbols = map[symbolKey]*ui.Bitmap{
+		{name: "text.book.closed", size: settingsIconSize}: nil,
+		{name: "waveform", size: settingsIconSize}:         nil,
+	}
 	return s, appAppearance(false, 1)
 }
 
@@ -105,7 +109,7 @@ func TestPersonalHotwordEditsPreserveComplexEntriesAndRequireExplicitEnable(t *t
 	s.vocabulary = host
 	posts := installVocabularyTestDispatcher(s)
 	view := ui.NewTester(func(c *ui.Context) { s.renderSettingsModal(c, a) }, 720, 860)
-	testutil.NoError(t, view.Click("管理个人热词"))
+	s.openSettingsModal(vocabularyModalID)
 	waitVocabularyTestPost(t, posts)
 	view.Frame()
 
@@ -155,7 +159,7 @@ func TestAddingFirstHotwordDoesNotEnablePreviouslyDisabledDictionary(t *testing.
 	s.vocabulary = host
 	posts := installVocabularyTestDispatcher(s)
 	view := ui.NewTester(func(c *ui.Context) { s.renderSettingsModal(c, a) }, 720, 860)
-	testutil.NoError(t, view.Click("管理个人热词"))
+	s.openSettingsModal(vocabularyModalID)
 	waitVocabularyTestPost(t, posts)
 	view.Frame()
 	s.vocabularyEditor.newTerm = "首个热词"
@@ -177,7 +181,7 @@ func TestCancelingHotwordEditDiscardsDraft(t *testing.T) {
 	s.vocabulary = host
 	posts := installVocabularyTestDispatcher(s)
 	view := ui.NewTester(func(c *ui.Context) { s.renderSettingsModal(c, a) }, 720, 860)
-	testutil.NoError(t, view.Click("管理个人热词"))
+	s.openSettingsModal(vocabularyModalID)
 	waitVocabularyTestPost(t, posts)
 	view.Frame()
 	s.vocabularyEditor.newTerm = "取消的热词"
@@ -226,5 +230,17 @@ func TestPersonalHotwordOrderAtSmallModelBoundary(t *testing.T) {
 	}
 	if err := addPersonalHotword(&d, "<|audio_pad|>"); err == nil {
 		t.Fatal("reserved token accepted")
+	}
+}
+
+func TestVocabularyLateLoadCannotTakeOverAnotherSheet(t *testing.T) {
+	s, _ := vocabularySettingsTestShell(setupSmallModel)
+	s.vocabulary = p0Vocabulary(t, false)
+	posts := installVocabularyTestDispatcher(s)
+	s.openSettingsModal(vocabularyModalID)
+	s.openSettingsModal(offlineComponentsModalID)
+	waitVocabularyTestPost(t, posts)
+	if s.settingsModalID != offlineComponentsModalID || s.vocabularyEditor.draft != nil || s.vocabularyEditor.open {
+		t.Fatal("late vocabulary load leaked into components")
 	}
 }

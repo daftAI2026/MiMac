@@ -341,7 +341,8 @@ func TestBuiltInOfflineModelDetailsRenderWithoutPlugin(t *testing.T) {
 	view := ui.NewTester(func(c *ui.Context) {
 		s.localASRModelSettings(c, a, nil, "whisper-tiny")
 	}, 620, 520)
-	if !view.HasText("Whisper tiny") || !view.HasText("手动安装与文件") || !view.HasText("打开模型来源") {
+	_, hasLink := view.AccessByRole(ui.RoleLink, "模型来源")
+	if _, ok := view.AccessByRole(ui.RoleButton, "下载Whisper tiny"); !ok || !view.HasText("手动安装与文件") || !hasLink {
 		t.Fatalf("built-in model details unavailable without active plugin: %v", view.Texts())
 	}
 }

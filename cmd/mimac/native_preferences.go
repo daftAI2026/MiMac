@@ -56,6 +56,13 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 		lineOpacity = settingsHeaderLineDark
 	}
 	fallbackProviders, selectedFallbackProvider := s.nativeFallbackProviderState()
+	offlineComponentsAvailable := false
+	if page == nativeprefs.General {
+		offlineComponentsAvailable = s.hasOfflineComponents()
+	}
+	canManageVocabulary, canManageOfflineComponents := nativePreferencesRecognitionManagerVisibility(
+		page, s.vocabulary != nil, offlineComponentsAvailable,
+	)
 	return nativeprefs.State{
 		Page:  page,
 		Login: p.loginEnabled, Dock: p.value.ShowInDock, VoicePresentation: presentationIndex,
@@ -67,6 +74,8 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 		CleanupSpacing:             p.value.CleanupSpacing,
 		CleanupFilenames:           p.value.CleanupFilenames,
 		EarlyLocalPieces:           p.value.EarlyLocalPieces,
+		CanManageVocabulary:        canManageVocabulary,
+		CanManageOfflineComponents: canManageOfflineComponents,
 		CanFollowVoiceTool:         canFollowVoiceToolPrompt(tool),
 		ShowLiveText:               p.value.ShowLiveText, LiveTextSupported: liveTextSupported, LiveTextStatus: liveTextStatus,
 		OnlyShowMiMacVoicePrompt: p.value.OnlyShowMiMacVoicePrompt,
@@ -89,6 +98,13 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 		ToolbarLineOpacity:      lineOpacity,
 		ToolbarLineFade:         settingsHeaderLineFade,
 	}
+}
+
+func nativePreferencesRecognitionManagerVisibility(page nativeprefs.Page, hasVocabulary, hasOfflineComponents bool) (bool, bool) {
+	if page != nativeprefs.General {
+		return false, false
+	}
+	return hasVocabulary, hasOfflineComponents
 }
 
 func (s *shell) hasEnabledExternalIME() bool {
@@ -292,6 +308,16 @@ func (s *shell) syncPreferencesForm() {
 		EarlyLocalPieces: func(enabled bool) {
 			_ = s.applyEarlyLocalPiecesPreference(enabled)
 			s.syncPreferencesForm()
+		},
+		ManageVocabulary: func() {
+			if s.page == pageGeneral && s.vocabulary != nil {
+				s.openSettingsModal(vocabularyModalID)
+			}
+		},
+		ManageOfflineComponents: func() {
+			if s.page == pageGeneral && s.hasOfflineComponents() {
+				s.openSettingsModal(offlineComponentsModalID)
+			}
 		},
 		OnlyShowMiMacVoicePrompt: func(enabled bool) {
 			_ = s.applyOnlyShowMiMacVoicePrompt(enabled)

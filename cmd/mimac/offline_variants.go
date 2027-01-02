@@ -270,73 +270,131 @@ func (s *shell) removeMLX(t *voiceTool, id string, k localasr.MLXAssetKind) {
 	}()
 }
 
-func (s *shell) mlxRows(c *ui.Context, a appearance, t *voiceTool, model voicetools.ModelChoice, v offlineVariant) []func() {
+func (s *shell) mlxAssetRow(c *ui.Context, a appearance, t *voiceTool, model voicetools.ModelChoice, k localasr.MLXAssetKind, name string) {
 	id := model.ID
-	var rows []func()
-	for _, item := range []struct {
-		kind localasr.MLXAssetKind
-		name string
-	}{
-		{localasr.MLXAssetMain, "MLX 主模型"}, {localasr.MLXAssetVAD, "语音检测 VAD"}, {localasr.MLXAssetDraft, "DFlash 草稿"},
-	} {
-		k, name := item.kind, item.name
-		asset := v.asset(k)
-		if asset.Bytes == 0 {
+	v := t.variant(id)
+	suffix := ""
+	if k == localasr.MLXAssetDraft {
+		suffix = "（" + model.Name + "）"
+	}
+	asset := v.asset(k)
+
+	job := s.transferForModel(model)
+	busy := t.busy || s.speechConfigurationBusy() || s.toolLoadFailed || job != nil && !job.failed
+	if k == localasr.MLXAssetVAD && s.sharedVADBusy(t, id, false) {
+		busy = true
+	}
+	label := assetSize(asset.Bytes)
+	if k == localasr.MLXAssetMain && !asset.Verified && !v.model.MLX.VAD.Verified {
+		label = "含 VAD · " + assetSize(asset.Bytes+v.model.MLX.VAD.Bytes)
+	}
+	switch {
+	case job != nil && job.asset == k:
+		label = job.status()
+	case asset.Verified && asset.Source == localasr.MLXAssetSourceBundle:
+		label = "应用内置"
+	case asset.Verified:
+		label = "已安装 · " + label
+	case asset.Corrupt:
+		label = "校验失败 · " + label
+	}
+	localASRSettingsRow(c).Key(id + "/" + string(k)).Children(func() {
+		ui.Text(c, name).FontSize(a.fonts.body).Grow(1).MinWidth(0)
+		ui.Text(c, label).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+		switch {
+		case job != nil && job.asset == k && !job.failed:
+			if !job.removing {
+				catalogAction(c, a, "取消", "取消下载"+name+suffix, job.cancelling, func() { job.cancelling = true; job.cancel() })
+			}
+		case !asset.Verified:
+			action := "下载"
+			if job != nil && job.failed && job.asset == k {
+				action = "重试"
+			}
+			catalogAction(c, a, action, action+name+suffix, busy, func() { s.installMLX(t, id, k) })
+		case asset.Source == localasr.MLXAssetSourceExternal && (k != localasr.MLXAssetVAD || !s.sharedVADBusy(t, id, true)) && s.modalVoiceTool("offline/"+id) == nil:
+			catalogAction(c, a, "移到废纸篓", "将"+name+suffix+"移到废纸篓", busy, func() { s.removeMLX(t, id, k) })
+		}
+	})
+}
+
+func (s *shell) hasOfflineComponents() bool {
+	t := s.voiceToolByID(localASRToolID)
+	if t == nil {
+		return false
+	}
+	for _, v := range t.offline {
+		if v.available() && (v.model.MLX.VAD.Bytes > 0 || v.model.MLX.Draft.Bytes > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// Keep retry and cancellation on the original owner of the shared VAD transfer.
+func (s *shell) sharedVADModel(t *voiceTool) (voicetools.ModelChoice, bool) {
+	var choice voicetools.ModelChoice
+	if t == nil {
+		return choice, false
+	}
+	for _, m := range t.snapshot.Models {
+		v := t.variant(m.ID)
+		if !v.available() || v.model.MLX.VAD.Bytes == 0 {
 			continue
 		}
-		rows = append(rows, func() {
-			job := s.transferForModel(model)
-			busy := t.busy || s.speechConfigurationBusy() || s.toolLoadFailed || job != nil && !job.failed
-			label := assetSize(asset.Bytes)
-			if k == localasr.MLXAssetMain && !asset.Verified && !v.model.MLX.VAD.Verified {
-				label = "含 VAD · " + assetSize(asset.Bytes+v.model.MLX.VAD.Bytes)
-			}
-			switch {
-			case job != nil && job.asset == k:
-				label = job.status()
-			case asset.Verified && asset.Source == localasr.MLXAssetSourceBundle:
-				label = "应用内置"
-			case asset.Verified:
-				label = "已安装 · " + label
-			case asset.Corrupt:
-				label = "校验失败 · " + label
-			}
-			localASRSettingsRow(c).Children(func() {
-				ui.Text(c, name).FontSize(a.fonts.body).Grow(1).MinWidth(0)
-				ui.Text(c, label).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
-				switch {
-				case job != nil && job.asset == k && !job.failed:
-					if !job.removing {
-						catalogAction(c, a, "取消", "取消下载"+name, job.cancelling, func() { job.cancelling = true; job.cancel() })
-					}
-				case !asset.Verified:
-					action := "下载"
-					if job != nil && job.failed && job.asset == k {
-						action = "重试"
-					}
-					catalogAction(c, a, action, action+name, busy, func() { s.installMLX(t, id, k) })
-				case asset.Source == localasr.MLXAssetSourceExternal && (k != localasr.MLXAssetVAD || !s.sharedVADBusy(t, id, true)) && s.modalVoiceTool("offline/"+id) == nil:
-					catalogAction(c, a, "移到废纸篓", "将"+name+"移到废纸篓", busy, func() { s.removeMLX(t, id, k) })
+		if job := s.transferForModel(m); job != nil && job.asset == localasr.MLXAssetVAD {
+			return m, true
+		}
+		if choice.ID == "" || m.ID == t.snapshot.ModelID {
+			choice = m
+		}
+	}
+	return choice, choice.ID != ""
+}
+
+func (s *shell) offlineComponents(c *ui.Context, a appearance) {
+	t := s.voiceToolByID(localASRToolID)
+	if !s.hasOfflineComponents() || len(t.snapshot.Models) == 0 {
+		localASRCaption(c, a, "当前没有可管理的本机识别组件。")
+		return
+	}
+	if m, ok := s.sharedVADModel(t); ok {
+		settingsModalSection(c, a, "语音检测", nil, func() {
+			settingsListGroup(c, a, func() { s.mlxAssetRow(c, a, t, m, localasr.MLXAssetVAD, "语音检测 VAD") })
+			localASRCaption(c, a, "Qwen 的 MLX 模型共用一份检测文件。安装主模型时会自动补齐。")
+		})
+	}
+	for _, m := range t.snapshot.Models {
+		id := m.ID
+		v := t.variant(id)
+		if !v.available() || v.model.MLX.Draft.Bytes == 0 {
+			continue
+		}
+		settingsModalSection(c, a, m.Name, nil, func() {
+			settingsListGroup(c, a, func() {
+				s.mlxAssetRow(c, a, t, m, localasr.MLXAssetDraft, "DFlash 草稿")
+			}, func() {
+				on := v.useDraft()
+				disabled := !v.model.MLX.BackendReady || !v.model.MLX.Draft.Verified || t.busy || s.toolLoadFailed || s.speechConfigurationBusy()
+				if job := s.modelTransfers[id]; job != nil && !job.failed {
+					disabled = true
 				}
+				localASRSettingsRow(c).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
+						ui.Text(c, "启用 DFlash（实验）").FontSize(a.fonts.body)
+						hint := "主模型校验草稿。加速不可用时，继续用主模型。"
+						if !v.model.MLX.BackendReady {
+							hint = "请先在插件中安装此型号的 MLX 主模型。"
+						} else if !v.model.MLX.Draft.Verified {
+							hint = "下载匹配的草稿后可以启用。"
+						}
+						localASRCaption(c, a, hint)
+					})
+					catalogSwitch(c, id+"/draft", "启用 DFlash（"+m.Name+"）", &on, disabled, func(val bool) { s.setOfflineDraft(t, id, val) })
+				})
 			})
 		})
 	}
-	if v.model.MLX.Draft.Bytes > 0 {
-		rows = append(rows, func() {
-			on := v.useDraft()
-			disabled := !v.model.MLX.BackendReady || !v.model.MLX.Draft.Verified || t.busy || s.speechConfigurationBusy()
-			if job := s.modelTransfers[id]; job != nil && !job.failed {
-				disabled = true
-			}
-			localASRSettingsRow(c).Children(func() {
-				ui.Text(c, "启用 DFlash（实验）").FontSize(a.fonts.body).Grow(1).MinWidth(0)
-				catalogSwitch(c, id+"/draft", "启用 DFlash", &on, disabled, func(value bool) { s.setOfflineDraft(t, id, value) })
-			})
-		}, func() {
-			localASRCaption(c, a, "仅用于本机识别。草稿由主模型校验，失效时继续用主模型。速度取决于设备和语音。")
-		})
-	}
-	return rows
 }
 
 // GGUF is always a separate, explicit action when a compatible MLX runtime exists.
@@ -344,16 +402,20 @@ func (s *shell) ggufRow(c *ui.Context, a appearance, t *voiceTool, m voicetools.
 	job := s.transferForModel(m)
 	busy := s.speechConfigurationBusy() || s.toolLoadFailed || t.busy || job != nil && !job.failed
 	localASRSettingsRow(c).Children(func() {
-		label := "GGUF 未安装"
+		label := "未安装"
 		if v.model.GGUFReady {
-			label = "GGUF 已就绪"
+			label = "已就绪"
 		} else if v.model.GGUFInstalled {
-			label = "需校验 GGUF"
+			label = "需校验"
 		}
 		if job != nil && job.asset == "" {
-			label = "GGUF · " + job.status()
+			label = job.status()
 		}
-		ui.Text(c, label).FontSize(a.fonts.body).Grow(1).MinWidth(0)
+		ui.Text(c, "GGUF 主模型").FontSize(a.fonts.body).Grow(1).MinWidth(0)
+		if rec, ok := localasr.RecommendedModel(m.ID); ok && (job == nil || job.asset != "") {
+			label += "，" + rec.Size
+		}
+		ui.Text(c, label).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 		switch {
 		case job != nil && job.asset == "" && !job.failed:
 			if !job.removing {
