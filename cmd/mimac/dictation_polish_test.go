@@ -113,7 +113,7 @@ func TestDictationModelPipeline(t *testing.T) {
 			}
 			d := speechPanelFor(t, srv.URL, protocol)
 			target, note, on, _ := d.dictationPreference()
-			if target != "selected" || on || !strings.Contains(note, "转发") || d.selection.provider(d.selection.Active).connection.Protocol != protocol {
+			if target != d.selection.dictationID() || on || !strings.Contains(note, "转发") || d.selection.provider(d.selection.Active).connection.Protocol != protocol {
 				t.Fatalf("wrong initial route %q / %q", target, note)
 			}
 			f.languageModels = d
@@ -207,5 +207,121 @@ func TestDictationGrantCannotTransfer(t *testing.T) {
 	toggleModelForTest(t, s, false)
 	if grant.ctx.Err() == nil || d.selection.SpeechApproval != "" {
 		t.Fatal("old consent still active")
+	}
+}
+
+func TestDictationDoesNotGuessAmongSavedModels(t *testing.T) {
+	d := demoHost(t).languageModels
+	for _, id := range []string{"deepseek", "openai", "anthropic"} {
+		p := languageProviderFor(id)
+		var err error
+		d.selection, err = d.selection.edit(p, p.models[0], false, false)
+		testutil.NoError(t, err)
+	}
+	if d.selection.Active != "deepseek" {
+		t.Fatal("missing independent manual selection")
+	}
+	if r, ok := d.speechRoute(); ok {
+		t.Fatalf("implicitly selected manual provider %s for speech", r.provider.id)
+	}
+}
+
+func chooseSpeechForTest(t *testing.T, s *shell, id string) {
+	t.Helper()
+	s.page = pageGeneral
+	done := make(chan func(), 1)
+	s.chooseDictationModel(id, func(fn func()) { done <- fn })
+	select {
+	case fn := <-done:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("speech selection did not settle")
+	}
+	d := s.languageModels
+	if d.speechError != "" || d.selection.SpeechProvider != id {
+		t.Fatal("wrong speech selection")
+	}
+}
+
+func addSpeechConnection(t *testing.T, d *languagePanel, url string) languageProvider {
+	t.Helper()
+	d.beginDraft(languageTemplate("add-ollama"))
+	d.connection.BaseURL = url + "/v1"
+	p := d.resolved()
+	var err error
+	d.selection, err = d.selection.edit(p, "selected", false, false)
+	testutil.NoError(t, err)
+	return p
+}
+
+func TestDictationPickerIndependentConnections(t *testing.T) {
+	const raw = "我们周三开会，改到周四开会。"
+	const want = "我们周四开会。"
+	var hits [2]atomic.Int32
+	service := func(i int) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits[i].Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"model":"selected","choices":[{"index":0,"message":{"role":"assistant","content":"我们周四开会。"},"finish_reason":"stop"}]}`)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	f := newP0Fixture(t, raw)
+	f.preparation = &speechPolishFocus{}
+	d := speechPanelFixture(t, service(0).URL)
+	f.languageModels = d
+	first := d.selection.provider(d.selection.Active)
+	second := addSpeechConnection(t, d, service(1).URL)
+	choices := d.speechModels()
+	if len(choices) != 2 || choices[0].Label == choices[1].Label || choices[0].Key != first.id || choices[1].Key != second.id {
+		t.Fatalf("indistinguishable choices: %v", choices)
+	}
+	chooseSpeechForTest(t, f.shell, second.id)
+	if d.auto != nil || d.selection.Active != first.id {
+		t.Fatal("choosing a speech destination must not enable it or change the manual model")
+	}
+	toggleModelForTest(t, f.shell, true)
+	f.finish(t, f.start(t, 1), want, false)
+	if hits[0].Load() != 0 || hits[1].Load() != 1 {
+		t.Fatal("request did not reach second connection only")
+	}
+	old := d.auto
+	f.page = pagePlugins
+	done := make(chan func(), 1)
+	f.updateLanguagePlugin(second, "selected", "", false, true, func(fn func()) { done <- fn })
+	select {
+	case fn := <-done:
+		fn()
+	case <-time.After(time.Second):
+		t.Fatal("manual route did not settle")
+	}
+	if d.auto != old || d.selection.Active != second.id || old.ctx.Err() != nil {
+		t.Fatal("manual switch disturbed speech grant")
+	}
+	chooseSpeechForTest(t, f.shell, first.id)
+	if d.auto == nil || old.ctx.Err() == nil || d.selection.Active != second.id {
+		t.Fatal("switch while on did not replace only speech route")
+	}
+	var err error
+	d.selection, err = readLanguageSelection(d.path)
+	testutil.NoError(t, err)
+	d.revokeDictation()
+	d.bindDictation()
+	if d.auto == nil || d.auto.route.provider.id != first.id || d.selection.Active != second.id {
+		t.Fatal("selection did not survive reopen")
+	}
+	if got := d.auto.run(t.Context(), raw); got != want || hits[0].Load() != 1 || hits[1].Load() != 1 {
+		t.Fatal("wrong service after reload")
+	}
+	toggleModelForTest(t, f.shell, false)
+	if d.selection.SpeechProvider != first.id {
+		t.Fatal("lost choice while off")
+	}
+	toggleModelForTest(t, f.shell, true)
+	removed, err := d.selection.edit(first, "selected", true, false)
+	testutil.NoError(t, err)
+	if removed.SpeechApproval != "" || removed.SpeechProvider != "" || removed.Active != second.id {
+		t.Fatal("removing speech destination transferred authority")
 	}
 }

@@ -113,6 +113,9 @@ func TestQwenLiveHotwordsRequirePerTermConsentAndRevokeDuringOpen(t *testing.T) 
 	s.openSettingsModal(vocabularyModalID)
 	waitVocabularyTestPost(t, posts)
 	view.Frame()
+	if !view.HasText("允许发至百炼北京") || !view.HasText("启用") {
+		t.Fatal("hotword permissions missing column names")
+	}
 	for _, label := range []string{"启用热词：MiMac", "允许百炼北京实时识别使用：MiMac"} {
 		if _, ok := view.AccessByRole(ui.RoleCheckBox, label); !ok {
 			t.Errorf("expected a checkable permission: %s", label)

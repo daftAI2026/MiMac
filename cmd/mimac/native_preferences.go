@@ -65,7 +65,7 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 	)
 	model, note, on, busy := s.languageModels.dictationPreference()
 	return nativeprefs.State{
-		DictationPolish: on, DictationPolishTarget: model, DictationPolishNote: note, DictationPolishBusy: busy,
+		DictationPolish: on, DictationModels: s.languageModels.speechModels(), SelectedDictationModel: model, DictationPolishNote: note, DictationPolishBusy: busy,
 		Page:  page,
 		Login: p.loginEnabled, Dock: p.value.ShowInDock, VoicePresentation: presentationIndex,
 		HasEnabledExternalIME:      s.hasEnabledExternalIME(),
@@ -112,6 +112,37 @@ func nativePreferencesRecognitionManagerVisibility(page nativeprefs.Page, hasVoc
 func (s *shell) hasEnabledExternalIME() bool {
 	tool := s.selectedVoiceTool()
 	return tool != nil && tool.active && (tool.requiredInputSource != nil || tool.voicePromptSuppressor != nil)
+}
+
+// Picker order matches the saved section in the language plugin catalog.
+func (d *languagePanel) speechModels() []nativeprefs.DictationModelOption {
+	if d == nil || d.loadErr != nil {
+		return nil
+	}
+	choices := make([]nativeprefs.DictationModelOption, 0, len(d.selection.Models))
+	counts := map[string]int{}
+	add := func(p languageProvider) {
+		model := d.selection.Models[p.id]
+		if model == "" {
+			return
+		}
+		label := p.label(model)
+		if p.connection.ID != "" || !strings.HasPrefix(strings.ToLower(label), strings.ToLower(p.name)) {
+			label += "（" + p.name + "）"
+		}
+		counts[label]++
+		if count := counts[label]; count > 1 {
+			label += fmt.Sprintf(" %d", count)
+		}
+		choices = append(choices, nativeprefs.DictationModelOption{Key: p.id, Label: label})
+	}
+	for _, p := range languageProviders {
+		add(p)
+	}
+	for _, c := range d.selection.Connections {
+		add(c.provider())
+	}
+	return choices
 }
 
 func (s *shell) configuredFallbackProviderOptions() []nativeprefs.FallbackProviderOption {
@@ -301,6 +332,15 @@ func (s *shell) syncPreferencesForm() {
 		},
 		LocalCaptionFallback: func(enabled bool) {
 			_ = s.applyLocalCaptionPreference(enabled)
+			s.syncPreferencesForm()
+		},
+		DictationModel: func(option nativeprefs.DictationModelOption) {
+			for _, saved := range s.languageModels.speechModels() {
+				if option == saved {
+					s.chooseDictationModel(option.Key, mygo.RunOnMain)
+					return
+				}
+			}
 			s.syncPreferencesForm()
 		},
 		ChooseLanguageModel: func() {

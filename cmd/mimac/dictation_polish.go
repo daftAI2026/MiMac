@@ -26,11 +26,30 @@ type dictationGrant struct {
 	id     string
 }
 
+func (cfg languageSelection) dictationID() string {
+	if cfg.SpeechProvider != "" {
+		return cfg.SpeechProvider
+	}
+	// A sole connection may be offered by name, but still requires opt-in.
+	if len(cfg.Models) == 1 {
+		for id := range cfg.Models {
+			return id
+		}
+	}
+	return ""
+}
+
 func (d *languagePanel) speechRoute() (languageRoute, bool) {
-	if d == nil || d.loadErr != nil || d.scope == nil || d.openStore == nil {
+	if d == nil {
 		return languageRoute{}, false
 	}
-	p := d.selection.provider(d.selection.Active)
+	return d.routeForSpeech(d.selection.dictationID())
+}
+func (d *languagePanel) routeForSpeech(id string) (languageRoute, bool) {
+	if id == "" || d.loadErr != nil || d.scope == nil || d.openStore == nil {
+		return languageRoute{}, false
+	}
+	p := d.selection.provider(id)
 	model := d.selection.Models[p.id]
 	return languageRoute{scope: d.scope, provider: p, model: model, openStore: d.openStore}, p.accepts(model)
 }
@@ -43,8 +62,11 @@ func (d *languagePanel) revokeDictation() {
 }
 
 func (d *languagePanel) bindDictation() {
-	d.revokeDictation()
 	r, ok := d.speechRoute()
+	if ok && d.auto != nil && d.auto.id == d.selection.SpeechApproval && d.auto.route.provider == r.provider && d.auto.route.model == r.model {
+		return
+	}
+	d.revokeDictation()
 	if !ok || d.selection.SpeechApproval == "" {
 		return
 	}
@@ -59,6 +81,7 @@ func approvalValue(id string, r languageRoute, cfg textpolish.Config) string {
 
 func persistDictation(path string, selection languageSelection, r languageRoute, on bool) (languageSelection, error) {
 	next := selection
+	next.SpeechProvider = r.provider.id
 	next.SpeechApproval = ""
 	if on {
 		next.SpeechApproval = rand.Text()
@@ -72,6 +95,9 @@ func persistDictation(path string, selection languageSelection, r languageRoute,
 		// Disabling must work even when the keychain is locked.
 		if err := commit(); err != nil {
 			return selection, err
+		}
+		if selection.SpeechApproval == "" {
+			return next, nil
 		}
 		if store, e := r.openStore(); e == nil && store != nil {
 			_ = store.Delete(approvalAccount)
@@ -94,8 +120,27 @@ func persistDictation(path string, selection languageSelection, r languageRoute,
 
 func (s *shell) setDictationPolish(on bool, post func(func())) {
 	d := s.languageModels
-	r, ok := d.speechRoute()
-	if !ok || post == nil || s.closing || d.saving || s.page != pageGeneral || s.settingsModalID != "" || (d.auto != nil) == on {
+	if d == nil || (d.auto != nil) == on {
+		return
+	}
+	s.saveDictationModel(d.selection.dictationID(), on, post)
+}
+
+func (s *shell) chooseDictationModel(id string, post func(func())) {
+	d := s.languageModels
+	if d == nil || id == "" || id == d.selection.dictationID() {
+		return
+	}
+	s.saveDictationModel(id, d.auto != nil, post)
+}
+
+func (s *shell) saveDictationModel(id string, on bool, post func(func())) {
+	d := s.languageModels
+	if d == nil || d.saving || post == nil || s.closing || s.page != pageGeneral || s.settingsModalID != "" {
+		return
+	}
+	r, ok := d.routeForSpeech(id)
+	if !ok {
 		return
 	}
 	d.revokeDictation()
@@ -114,7 +159,7 @@ func (s *shell) setDictationPolish(on bool, post func(func())) {
 				return
 			}
 			if err != nil {
-				d.speechError = "未能保存。此次运行已关闭整理，请检查钥匙串和存储权限。"
+				d.speechError = "未能保存听写设置，请检查连接和钥匙串。"
 			} else {
 				d.selection = next
 				d.bindDictation()
@@ -231,12 +276,12 @@ func (d *languagePanel) dictationPreference() (target, note string, on, busy boo
 	}
 	r, ok := d.speechRoute()
 	if !ok {
-		return "", "在插件中选择语言模型", false, d.saving
+		return "", d.speechError, false, d.saving
 	}
-	target = r.provider.label(r.model)
-	note = "停录后发送文字至 " + r.provider.target() + "，可能计费"
+	target = r.provider.id
+	note = "停录后发送文字至 " + r.provider.host + "，可能计费"
 	if r.provider.local() {
-		note = "停录后发送文字至 " + r.provider.target() + "，本机服务可能转发"
+		note = "停录后发送文字至 " + r.provider.host + "，本机服务可能转发"
 	}
 	if d.speechError != "" {
 		note = d.speechError

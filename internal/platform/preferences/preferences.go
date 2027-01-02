@@ -46,14 +46,15 @@ type State struct {
 	LocalCaptionFallback       bool
 	CanUseLocalCaptions        bool
 	// Cleanup uses deterministic local rules on the next final transcript.
-	CleanupEnabled        bool
-	CleanupSpacing        bool
-	CleanupFilenames      bool
-	DictationPolish       bool
-	DictationPolishTarget string
-	DictationPolishNote   string
-	DictationPolishBusy   bool
-	EarlyLocalPieces      bool
+	CleanupEnabled         bool
+	CleanupSpacing         bool
+	CleanupFilenames       bool
+	DictationPolish        bool
+	DictationModels        []DictationModelOption
+	SelectedDictationModel string
+	DictationPolishNote    string
+	DictationPolishBusy    bool
+	EarlyLocalPieces       bool
 	// Management actions are shown only while their corresponding local
 	// recognition settings are available in the host.
 	CanManageVocabulary        bool
@@ -96,6 +97,9 @@ type State struct {
 	Error       string
 }
 
+// DictationModelOption identifies a saved connection without exposing credentials.
+type DictationModelOption struct{ Key, Label string }
+
 // FallbackProviderOption is a configured cloud recognizer choice shown in the
 // input-method enhancement settings.
 type FallbackProviderOption struct {
@@ -128,6 +132,7 @@ type Callbacks struct {
 	CleanupFilenames           func(bool)
 	DictationPolish            func(bool)
 	ChooseLanguageModel        func()
+	DictationModel             func(DictationModelOption)
 	EarlyLocalPieces           func(bool)
 	ManageVocabulary           func()
 	ManageOfflineComponents    func()

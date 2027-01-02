@@ -74,3 +74,14 @@ func TestPostStopLanguageModelIsAnIndependentToggle(t *testing.T) {
 		t.Fatal(values)
 	}
 }
+
+func TestDictationPickerDoesNotShareFallbackIndices(t *testing.T) {
+	var calls []string
+	c := Control{dictationModels: []DictationModelOption{{Key: "first"}, {Key: "second"}}, callbacks: Callbacks{DictationModel: func(v DictationModelOption) { calls = append(calls, v.Key) }}}
+	for _, n := range []int32{-1, 0, 2, 3, 1} {
+		c.dispatchChange(30, n)
+	}
+	if !slices.Equal(calls, []string{"second", "first"}) {
+		t.Fatal(calls)
+	}
+}

@@ -212,7 +212,9 @@ func (s *shell) updateLanguagePlugin(p languageProvider, model, key string, remo
 	passed := !remove && d.receipt == testedDraft(p, model, key)
 	modalID := s.settingsModalID
 	path, openStore := d.path, d.openStore
-	d.revokeDictation()
+	if next.SpeechApproval != d.selection.SpeechApproval {
+		d.revokeDictation()
+	}
 	d.speechError = ""
 	d.saving, s.toolError = true, ""
 	s.clearLanguagePolish()

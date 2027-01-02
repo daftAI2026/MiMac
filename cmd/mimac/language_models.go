@@ -74,6 +74,8 @@ func (p languageProvider) label(model string) string {
 // The launch-time snapshot contains no credentials. Removing the selected
 // provider leaves the route off, even when other providers have saved keys.
 type languageSelection struct {
+	// SpeechProvider is the saved connection for dictation. Active is for manual polish.
+	SpeechProvider string               `json:"speech_provider,omitempty"`
 	SpeechApproval string               `json:"speech_approval,omitempty"`
 	Connections    []languageConnection `json:"connections,omitempty"`
 	Active         string               `json:"active"`
@@ -81,7 +83,10 @@ type languageSelection struct {
 }
 
 func (cfg languageSelection) valid() bool {
-	if cfg.SpeechApproval != "" && (cfg.Active == "" || !languageIDPattern.MatchString("connection-"+cfg.SpeechApproval)) {
+	if cfg.SpeechProvider != "" && cfg.Models[cfg.SpeechProvider] == "" {
+		return false
+	}
+	if cfg.SpeechApproval != "" && (cfg.SpeechProvider == "" || !languageIDPattern.MatchString("connection-"+cfg.SpeechApproval)) {
 		return false
 	}
 	if cfg.Active != "" && cfg.Models[cfg.Active] == "" {
@@ -108,7 +113,9 @@ func (cfg languageSelection) edit(p languageProvider, model string, remove, sele
 	if old := cfg.provider(p.id); old.id != "" && (old.account() != p.account() || (selectOnly || remove) && old != p) {
 		return cfg, errPolishCredential
 	}
-	next := languageSelection{Active: cfg.Active, Models: maps.Clone(cfg.Models), Connections: slices.Clone(cfg.Connections)}
+	next := cfg
+	next.Models = maps.Clone(cfg.Models)
+	next.Connections = slices.Clone(cfg.Connections)
 	if p.connection.ID != "" {
 		index := slices.IndexFunc(next.Connections, func(c languageConnection) bool { return c.ID == p.id })
 		switch {
@@ -136,10 +143,13 @@ func (cfg languageSelection) edit(p languageProvider, model string, remove, sele
 		}
 		next.Models[p.id] = model
 	}
-	// Editing the selected account, changing models or switching connections
-	// never carries speech consent. Other accounts can be managed independently.
-	if next.Active == cfg.Active && p.id != cfg.Active {
-		next.SpeechApproval = cfg.SpeechApproval
+	// Only edits to the speech connection invalidate its grant. Selecting
+	// a manual provider does not change a dictation (including an in-flight one).
+	if !selectOnly && p.id == cfg.SpeechProvider {
+		next.SpeechApproval = ""
+		if remove {
+			next.SpeechProvider = ""
+		}
 	}
 	return next, nil
 }
@@ -149,8 +159,14 @@ func readLanguageSelection(path string) (languageSelection, error) {
 		return languageSelection{}, nil
 	}
 	var cfg languageSelection
-	if err == nil && json.Unmarshal(data, &cfg, json.RejectUnknownMembers(true)) == nil && cfg.valid() {
-		return cfg, nil
+	if err == nil && json.Unmarshal(data, &cfg, json.RejectUnknownMembers(true)) == nil {
+		// Before separate selection, only explicit grants were tied to Active.
+		if cfg.SpeechApproval != "" && cfg.SpeechProvider == "" {
+			cfg.SpeechProvider = cfg.Active
+		}
+		if cfg.valid() {
+			return cfg, nil
+		}
 	}
 	// Older Dev builds only saved a single DeepSeek model. Never guess the
 	// provider of an unknown model, or rewrite a profile simply by opening it.

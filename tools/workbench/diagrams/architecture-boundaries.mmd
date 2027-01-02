@@ -146,6 +146,9 @@ flowchart LR
     audio -->|采集边沿与源 EOF，停读后继续保留 PCM| settlement
     imeSlot -->|确认段、预编辑与失焦事件| settlement
     shell --> settlement
+    shell --> languageChoices["语言模型连接与凭据<br/>手动润色与听写分别选择"]
+    languageChoices -.->|仅直接听写启用时| speechPolish["宿主按下时冻结听写选择<br/>定稿后异步请求，关闭或改选即取消"]
+    speechPolish -.->|同一按压与原稿的候选，失败保留原稿| settlement
     routeOwner -->|直连草稿与定稿或外部编辑器回执| settlement
     settlement -->|DeliverySink 单次请求| text
     text --> deliveryTrace["按 SessionToken 记录捕获与投递阶段、错误码和原生回执"]

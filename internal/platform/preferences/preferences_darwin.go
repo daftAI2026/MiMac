@@ -45,6 +45,7 @@ type Control struct {
 	token             uint64
 	callbacks         Callbacks
 	fallbackProviders []FallbackProviderOption
+	dictationModels   []DictationModelOption
 	updating          bool
 	closed            bool
 }
@@ -131,6 +132,7 @@ func (c *Control) updateOnMain(state State) error {
 	switch status := c.api.update(c.handle, string(encoded)); status {
 	case 0:
 		c.fallbackProviders = slices.Clone(state.FallbackProviders)
+		c.dictationModels = slices.Clone(state.DictationModels)
 		return nil
 	case 1:
 		return errors.New("preferences: native SwiftUI form rejected state JSON")
@@ -353,6 +355,10 @@ func (c *Control) dispatchChange(kind, value int32) {
 	case 28:
 		if callback, ok := boolCallback(c.callbacks.DictationPolish, value); ok {
 			callback()
+		}
+	case 30:
+		if value > 0 && int(value) <= len(c.dictationModels) && c.callbacks.DictationModel != nil {
+			c.callbacks.DictationModel(c.dictationModels[value-1])
 		}
 	case 29:
 		if value == 0 && c.callbacks.ChooseLanguageModel != nil {

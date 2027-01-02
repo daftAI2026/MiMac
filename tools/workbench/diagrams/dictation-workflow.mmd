@@ -71,7 +71,9 @@ flowchart LR
     fallback -->|接收槽交付归属未知| copy
     fallback -->|接收端停读且备用未成稿| retry
     retry -->|临时录音的结果由用户自行复制| copy
-    polishPlugin["插件 → 语言模型<br/>预设 · 本机 · 自定义<br/>按连接绑定模型及钥匙串<br/>退出等保存结束 · 恢复失败停用"] -.->|复用模型选择| confirmText
+    polishPlugin["插件 → 语言模型<br/>预设 · 本机 · 自定义<br/>按连接绑定模型及钥匙串<br/>退出等保存结束 · 恢复失败停用"] -.->|手动润色的选择| confirmText
+    polishPlugin -.->|已保存的连接| modelChooser["通用 → 文字整理<br/>独立选择听写模型，默认关闭"]
+    modelChooser -.->|按下时冻结连接和授权，换模型撤销旧候选| modelStop
     history -.->|单条定稿 · 更多操作| confirmText["预览和确认<br/>正文、模型、目的地及费用"]
     polishPlugin -.->|用户加载 · 不发正文| modelCatalog["目录查询 · 仅本次弹窗<br/>取密钥后计时，换凭据或目的地丢弃旧响应"]
     polishPlugin -.->|点击测试连接| demoText["仅内置例句 · 当前草稿<br/>取密钥后计时"] -.->|单轮授权| manualText

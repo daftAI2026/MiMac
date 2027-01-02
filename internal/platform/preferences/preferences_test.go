@@ -125,8 +125,8 @@ func TestNativeEarlyLocalPiecesControlHasAccessibleContract(t *testing.T) {
 		`experimentalLabel("长句提前识别")`,
 		`var EarlyLocalPieces: Bool? = nil`,
 		`.accessibilityIdentifier("dictation-early-local-pieces")`,
-		`本机内置模型录音满 20 秒后尝试按停顿分段。`,
-		`可能改变断句并增加耗电，下次按下生效。`,
+		`本机模型可在录音满 20 秒后按停顿分段，`,
+		`可能增加耗电。`,
 	} {
 		if !strings.Contains(string(source), contract) {
 			t.Errorf("native early local pieces form is missing contract %q", contract)
@@ -158,7 +158,7 @@ func TestSpeechRecognitionSectionKeepsEarlyPreferenceAndGatesManagementActions(t
 	form := string(source)
 	for _, contract := range []string{
 		`Text("语音识别")`,
-		`Button("选择语言模型…") { changed(29, 0) }`, `Text(state.DictationPolishTarget)`, `toggle(state.DictationPolish, kind: 28)`,
+		`Button("选择语言模型…") { changed(29, 0) }`, `Picker("整理模型", selection: dictationModelSelection(models))`, `Text(models[index].Label)`, `toggle(state.DictationPolish, kind: 28)`,
 		`if state.CanManageVocabulary`,
 		`Text("个人热词")`, `Button("管理…") { changed(26, 0) }`, `.accessibilityLabel("管理个人热词…")`,
 		`.accessibilityIdentifier("speech-manage-vocabulary")`,
@@ -166,7 +166,7 @@ func TestSpeechRecognitionSectionKeepsEarlyPreferenceAndGatesManagementActions(t
 		`Text("识别组件")`, `Button("管理…") { changed(27, 0) }`, `.accessibilityLabel("管理识别组件…")`,
 		`.accessibilityIdentifier("speech-manage-offline-components")`,
 		`experimentalLabel("长句提前识别")`,
-		`本机内置模型录音满 20 秒后尝试按停顿分段。可能改变断句并增加耗电，下次按下生效。`,
+		`本机模型可在录音满 20 秒后按停顿分段，可能增加耗电。`,
 	} {
 		if !strings.Contains(form, contract) {
 			t.Errorf("speech recognition section is missing contract %q", contract)

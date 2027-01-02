@@ -12,7 +12,7 @@ private struct PermissionRow: Decodable {
     let Granted: Bool
 }
 
-private struct FallbackProviderOption: Decodable, Equatable {
+private struct ProviderOption: Decodable, Equatable {
     let Key: String
     let Label: String
 }
@@ -28,7 +28,7 @@ private struct PreferencesState: Decodable {
     var Login = false
     var Dock = false
     var HasEnabledExternalIME: Bool? = nil
-    var FallbackProviders: [FallbackProviderOption]? = nil
+    var FallbackProviders: [ProviderOption]? = nil
     var SelectedFallbackProvider: String? = nil
     var VoicePresentation = 0
     var CanFollowVoiceTool: Bool? = nil
@@ -39,7 +39,8 @@ private struct PreferencesState: Decodable {
     var AutomaticDictationFallback: Bool? = nil
     var LocalCaptionFallback: Bool? = nil
     var DictationPolish = false
-    var DictationPolishTarget = ""
+    var DictationModels: [ProviderOption]? = nil
+    var SelectedDictationModel = ""
     var DictationPolishNote = ""
     var DictationPolishBusy = false
     var CleanupEnabled: Bool? = nil
@@ -537,7 +538,7 @@ private struct SettingsForm: View {
                 }
                     .id("dictation-early-local-pieces-\(state.EarlyLocalPieces ?? false)")
                     .accessibilityIdentifier("dictation-early-local-pieces")
-                Text("本机内置模型录音满 20 秒后尝试按停顿分段。可能改变断句并增加耗电，下次按下生效。")
+                Text("本机模型可在录音满 20 秒后按停顿分段，可能增加耗电。")
                     .font(.system(size: state.CaptionSize))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -595,21 +596,22 @@ private struct SettingsForm: View {
         }
     }
 
+    private func dictationModelSelection(_ models: [ProviderOption]) -> Binding<Int> {
+        let selected = models.firstIndex { $0.Key == state.SelectedDictationModel }.map { $0 + 1 } ?? 0
+        return Binding(get: { selected }, set: { index in
+            if index == -1 { changed(29, 0) }
+            else if index > 0 && index != selected { changed(30, Int32(index)) }
+        })
+    }
+
     private var dictationRecordSection: some View {
         Section {
             Toggle("保存最终文字", isOn: toggle(state.KeepDictationText ?? true, kind: 13))
             Toggle("保留录音", isOn: toggle(state.KeepDictationAudio ?? true, kind: 14))
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle("将听写结果保留在剪贴板", isOn: toggle(state.CopyDictationToClipboard, kind: 15))
-                    .id(state.CopyDictationToClipboard)
-                    .accessibilityIdentifier("dictation-copy-clipboard-row")
-                    .accessibilityHint("开启后保留本次听写，供再次粘贴。关闭时保留原剪贴板内容。")
-                Text("照常输入文字，也可再次粘贴。")
-                    .font(.system(size: state.CaptionSize))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("dictation-copy-clipboard-help")
-            }
+            Toggle("将听写结果保留在剪贴板", isOn: toggle(state.CopyDictationToClipboard, kind: 15))
+                .id(state.CopyDictationToClipboard)
+                .accessibilityIdentifier("dictation-copy-clipboard-row")
+                .accessibilityHint("开启后保留本次听写，供再次粘贴。关闭时保留原剪贴板内容。")
         } header: {
             Text("听写记录").font(.system(size: state.BodySize, weight: .semibold))
         }
@@ -637,41 +639,47 @@ private struct SettingsForm: View {
                 .accessibilityHint("只整理明确拼读且符合支持格式的文件名。")
                 .disabled(!enabled)
 
-            if state.DictationPolishTarget.isEmpty && !state.DictationPolishNote.isEmpty {
-                HStack {
-                    Text("听写时使用语言模型")
-                    Spacer(minLength: 8)
-                    Button("选择语言模型…") { changed(29, 0) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .accessibilityIdentifier("dictation-choose-model")
-                        .disabled(state.DictationPolishBusy)
-                }
-            } else if !state.DictationPolishTarget.isEmpty {
-                Toggle(isOn: toggle(state.DictationPolish, kind: 28)) {
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("听写时使用语言模型")
-                            if !state.DictationPolish {
-                                Text(state.DictationPolishNote)
-                                    .font(.system(size: state.CaptionSize))
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
+            if let models = state.DictationModels {
+                if models.isEmpty {
+                    HStack {
+                        Text("听写时使用语言模型")
+                        Spacer(minLength: 8)
+                        Button("选择语言模型…") { changed(29, 0) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .accessibilityIdentifier("dictation-choose-model")
+                            .disabled(state.DictationPolishBusy)
+                    }
+                } else {
+                    Toggle("听写时使用语言模型", isOn: toggle(state.DictationPolish, kind: 28))
+                        .id("dictation-polish-\(state.DictationPolish)-\(state.SelectedDictationModel)")
+                        .accessibilityHint(state.DictationPolishNote)
+                        .accessibilityIdentifier("dictation-model-post-stop")
+                        .disabled(state.DictationPolishBusy || state.SelectedDictationModel.isEmpty)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Picker("整理模型", selection: dictationModelSelection(models)) {
+                            if state.SelectedDictationModel.isEmpty {
+                                Text("选择模型…").tag(0)
                             }
+                            ForEach(models.indices, id: \.self) { index in
+                                Text(models[index].Label).tag(index + 1)
+                            }
+                            Divider()
+                            Text("管理语言模型…").tag(-1)
                         }
-                        Spacer(minLength: 0)
-                        Text(state.DictationPolishTarget)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        .pickerStyle(.menu)
+                        .disabled(state.DictationPolishBusy)
+                        .accessibilityIdentifier("dictation-polish-model")
+                        .help(state.DictationPolishNote)
+                        if !state.DictationPolish && !state.DictationPolishNote.isEmpty {
+                            Text(state.DictationPolishNote)
+                                .font(.system(size: state.CaptionSize))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
-                .help(state.DictationPolishNote)
-                .id("dictation-polish-\(state.DictationPolish)-\(state.DictationPolishTarget)")
-                .accessibilityLabel("听写时使用语言模型")
-                .accessibilityHint(state.DictationPolishTarget + " " + state.DictationPolishNote)
-                .accessibilityIdentifier("dictation-model-post-stop")
-                .disabled(state.DictationPolishBusy)
             }
         } header: {
             Text("文字整理").font(.system(size: state.BodySize, weight: .semibold))
@@ -759,17 +767,10 @@ private struct SettingsForm: View {
         Section {
             Toggle("保存最终文字", isOn: toggle(state.KeepDictationText ?? true, kind: 13))
             Toggle("保留录音", isOn: toggle(state.KeepDictationAudio ?? true, kind: 14))
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle("将听写结果保留在剪贴板", isOn: toggle(state.CopyDictationToClipboard, kind: 15))
-                    .id(state.CopyDictationToClipboard)
-                    .accessibilityIdentifier("dictation-copy-clipboard-row")
-                    .accessibilityHint("开启后保留本次听写，供再次粘贴。关闭时保留原剪贴板内容。")
-                Text("照常输入文字，也可再次粘贴。")
-                    .font(.system(size: state.CaptionSize))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("dictation-copy-clipboard-help")
-            }
+            Toggle("将听写结果保留在剪贴板", isOn: toggle(state.CopyDictationToClipboard, kind: 15))
+                .id(state.CopyDictationToClipboard)
+                .accessibilityIdentifier("dictation-copy-clipboard-row")
+                .accessibilityHint("开启后保留本次听写，供再次粘贴。关闭时保留原剪贴板内容。")
         } header: {
             Text("听写记录").font(.system(size: state.BodySize, weight: .semibold))
         }
@@ -885,7 +886,8 @@ private final class PreferencesHost {
     private let callback: PreferenceCallback
     private let toolbarScroll = ToolbarScrollModel()
     private var closed = false
-    private var fallbackProviders: [FallbackProviderOption] = []
+    private var fallbackProviders: [ProviderOption] = []
+    private var dictationModels: [ProviderOption]?
 
     init(window: NSWindow, left: Double, top: Double, right: Double, bottom: Double,
          token: UInt64, callback: @escaping PreferenceCallback) {
@@ -929,6 +931,7 @@ private final class PreferencesHost {
               ["system", "light", "dark"].contains(state.Appearance) else { return 1 }
         let providers = state.FallbackProviders ?? []
         fallbackProviders = providers
+        dictationModels = state.DictationModels
         view.toolbarHeight = CGFloat(state.ToolbarHeight)
         let scrollToPermissions = state.PermissionScrollRequest != 0
         view.rootView = SettingsForm(
@@ -936,6 +939,7 @@ private final class PreferencesHost {
             changed: { [weak self] kind, value in
                 guard let self, !self.closed else { return }
                 guard kind != 20 || self.fallbackProviders == providers else { return }
+                guard (kind != 30 && kind != 28) || self.dictationModels == state.DictationModels else { return }
                 self.callback(self.token, kind, value)
             }
         )

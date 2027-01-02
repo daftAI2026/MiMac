@@ -379,6 +379,17 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				}))
 				defer service.Close()
 				panel := speechPanelFixture(t, service.URL)
+				if tc.name == "pipeline_model_no_history" {
+					// Same model name, two accounts. The manual account must receive no traffic.
+					other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("speech sent to the manual account") }))
+					defer other.Close()
+					real := panel.selection.Active
+					manual := addSpeechConnection(t, panel, other.URL)
+					cfg, err := panel.selection.edit(manual, "selected", false, true)
+					testutil.NoError(t, err)
+					panel.selection = cfg
+					chooseSpeechForTest(t, &shell{languageModels: panel}, real)
+				}
 				if tc.name != "pipeline_model_off" {
 					toggleModelForTest(t, &shell{languageModels: panel}, true)
 				}

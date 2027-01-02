@@ -35,7 +35,7 @@ func (s *shell) freezePipeline() *pressPipeline {
 	prefs := &s.preferencesState.value
 	enabled := prefs.CleanupEnabled && (prefs.CleanupSpacing || prefs.CleanupFilenames || v != nil && v.hasExact)
 	var model *dictationWork
-	if d := s.languageModels; d != nil && !d.saving && d.auto != nil && d.auto.ctx.Err() == nil && s.localRevision == nil && !s.closing {
+	if d := s.languageModels; d != nil && d.auto != nil && d.auto.ctx.Err() == nil && s.localRevision == nil && !s.closing {
 		model = &dictationWork{grant: d.auto}
 	}
 	if model == nil && !s.development && v == nil && !enabled && s.localRevision == nil && !prefs.EarlyLocalPieces {

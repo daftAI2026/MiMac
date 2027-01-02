@@ -299,20 +299,33 @@ func (s *shell) vocabularySettings(c *ui.Context, a appearance) {
 			}
 		}
 		sortVocabularyEditorIndices(document.Entries, indices)
+		const cloudTitle = "允许发至百炼北京"
+		enabledWidth := 3 * a.fonts.body
+		cloudWidth := 8*a.fonts.caption + spaceSM
+		actionWidth := 2*a.fonts.body + 2*(spaceMD+lineWidth)
 		settingsGroup(c, a, func() {
+			if len(indices) > 0 {
+				localASRSettingsRow(c).Children(func() {
+					ui.Text(c, "词语").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Grow(1).MinWidth(0)
+					ui.Text(c, "启用").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Width(enabledWidth).TextAlign(ui.Center)
+					ui.Text(c, cloudTitle).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Width(cloudWidth).TextAlign(ui.Center)
+					ui.Box(c).Width(actionWidth)
+				})
+				sectionLine(c, a)
+			}
 			for _, index := range indices {
 				entry := &document.Entries[index]
 				localASRSettingsRow(c).Key("personal-hotword/" + entry.ID).Children(func() {
 					ui.Text(c, entry.Term).FontSize(a.fonts.body).Grow(1).MinWidth(0)
-					ui.Checkbox(c, &entry.Enabled, "启用").Label("启用热词：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
+					ui.Checkbox(c, &entry.Enabled, "").Width(enabledWidth).MinHeight(controlHeight).Justify(ui.Center).Tooltip("启用热词").Label("启用热词：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
 					allowed := slices.Contains(entry.Cloud, qwenLiveProvider.key)
-					ui.Checkbox(c, &allowed, "允许发至百炼北京").Label("允许百炼北京实时识别使用：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
+					ui.Checkbox(c, &allowed, "").Width(cloudWidth).MinHeight(controlHeight).Justify(ui.Center).Tooltip(cloudTitle).Label("允许百炼北京实时识别使用：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
 					if allowed && len(entry.Cloud) == 0 {
 						entry.Cloud = []string{qwenLiveProvider.key}
 					} else if !allowed && len(entry.Cloud) > 0 {
 						entry.Cloud = nil
 					}
-					if appButton(c, a, "删除", editor.saving || s.speechConfigurationBusy()).Label("删除热词：" + entry.Term).Shrink(0).Clicked() {
+					if appButton(c, a, "删除", editor.saving || s.speechConfigurationBusy()).Width(actionWidth).Label("删除热词：" + entry.Term).Shrink(0).Clicked() {
 						deletePersonalHotword(document, entry.ID)
 						c.Invalidate()
 					}
