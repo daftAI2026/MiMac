@@ -281,7 +281,12 @@ class RuntimeTests(unittest.TestCase):
     def test_dev_can_build_and_verify_the_runtime_only_profile_from_the_same_input(self):
         self.provision_runtime_source()
         config = {"resources": []}
-        self.assertTrue(mlx.add_dev_resources(config, "arm64", runtime_only=True))
+        # Mocking Path.home isolates the input, but the real Dev stages
+        # relative to the checkout. Never read or seed that build cache.
+        destination = self.home / "staging" / "runtime-only"
+        with patch.object(mlx, "RUNTIME_STAGE_RELATIVE", destination):
+            self.assertTrue(mlx.add_dev_resources(config, "arm64", runtime_only=True))
+        self.assertEqual(Path(config["resources"][0]).parent, destination)
         self.assertEqual([Path(path).name for path in config["resources"]], [
             mlx.DIRECTORY, mlx.RUNTIME_MANIFEST_DIRECTORY, mlx.LICENSE_DIRECTORY,
         ])
