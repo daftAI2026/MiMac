@@ -145,3 +145,98 @@ class DecoderTests(unittest.TestCase):
                         worker.review_final(decoder, jobs, "id", fields, stop)
                     if ident != "id":
                         decoder.decode.assert_not_called()
+
+
+class WindowReuseTests(unittest.TestCase):
+    """Real worker handoff with synthetic mel blocks, no model or MLX import."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, Mock
+
+        self.stop = worker.threading.Event()
+        decoder = self.decoder = worker.Decoder.__new__(worker.Decoder)
+        decoder.prefix = decoder.final_prefix = decoder.parent = decoder.window_owner = None
+        decoder.block, decoder.windows, decoder.draft_failed = 800, [], False
+        decoder.session = SimpleNamespace(dtype="float16")
+        self.rows = []
+        decoder.encoder = Mock()
+        decoder.encoder.encode_frames.side_effect = lambda block: SimpleNamespace(shape=(104, 1), key=block)
+        decoder.decode = Mock(side_effect=self.record)
+        self.mel = MagicMock()
+        self.mel.astype.return_value = self.mel
+        self.mel.__getitem__.side_effect = lambda index: self.keys[index[1].start // 800]
+        audio = Mock()
+        audio.compute_features.return_value = ([self.mel], None)
+        self.enterContext(patch.dict(worker.sys.modules, {"mlx_qwen3_asr.audio": audio}))
+        numpy = MagicMock()
+        numpy.asarray.side_effect = lambda block: SimpleNamespace(tobytes=lambda: block)
+        self.enterContext(patch.object(worker, "np", numpy, create=True))
+        mlx = MagicMock()
+        mlx.concatenate.side_effect = lambda rows: self.rows.extend(r.key for r in rows) or MagicMock()
+        self.enterContext(patch.object(worker, "mx", mlx, create=True))
+
+    def record(self, features, request, samples, stop, prefix, shared, keep, stats):
+        # Record exactly what the causal decoder is offered, including the window identity.
+        self.link = (prefix.parent if prefix else None, shared, keep)
+        return "text", worker.Prefix(request["decode_owner"], [1], object(), None,
+                                     [], False, request["id"])
+
+    def request(self, ident, frames, keys, owner="press", **options):
+        self.keys, self.mel.shape = keys, (128, frames)
+        self.rows.clear()
+        self.decoder.encoder.reset_mock()
+        return self.decoder.recognize(dict(id=ident, decode_owner=owner, **options), b"ab", self.stop)
+
+    def test_rolling_caption_cannot_displace_the_last_aligned_prefix(self):
+        self.request("1", 801, "At", preview=True, retain_windows=True)
+        aligned = self.decoder.prefix
+        self.request("2", 600, "X", preview=True)
+        self.assertIs(self.decoder.prefix, aligned)
+        result = self.request("3", 902, "Au", window_parent="1")
+        self.assertEqual(result["reused_windows"], 1)
+        self.assertEqual(self.link, ("1", 104, 0))
+        self.assertIsNone(self.decoder.prefix)
+        self.assertEqual(self.decoder.windows, [])
+
+    def test_reuse_rows_independently_but_only_offer_contiguous_audio_to_kv(self):
+        for keys, hits, shared in (("ABt", 2, 208), ("AXt", 1, 104),
+                                   ("XBt", 1, 0), ("XYt", 0, 0)):
+            with self.subTest(keys=keys):
+                self.request("1", 1601, "ABu", preview=True, retain_windows=True)
+                result = self.request("2", 1610, keys, window_parent="1")
+                self.assertEqual(result["reused_windows"], hits)
+                self.assertEqual(self.rows, list(keys))
+                self.assertEqual(self.decoder.encoder.encode_frames.call_count, 3 - hits)
+                self.assertEqual(self.link, ("1", shared, 0))
+                if not hits:
+                    self.assertEqual(result["window_miss"], "features")
+
+    def test_window_needs_right_context_owner_and_matching_parent(self):
+        for owner, parent, frames in (("press", "1", 800), ("other", "1", 801),
+                                      ("press", "wrong", 801)):
+            with self.subTest(owner=owner, parent=parent, frames=frames):
+                self.request("1", 801, "At", preview=True, retain_windows=True)
+                result = self.request("2", frames, "Au", owner, window_parent=parent)
+                self.assertEqual(result["reused_windows"], 0)
+                self.assertEqual(self.link[1], 0)
+                if owner == "other":
+                    self.assertIsNone(self.link[0])
+
+    def test_new_aligned_caption_replaces_the_old_window_and_its_prefix(self):
+        self.request("1", 801, "At", preview=True, retain_windows=True)
+        self.request("2", 600, "X", preview=True)
+        self.request("3", 1000, "Bu", preview=True, retain_windows=True, window_parent="1")
+        self.assertEqual(self.link, ("1", 0, 104))
+        self.assertEqual(self.decoder.prefix.parent, "3")
+        self.request("4", 600, "Y", preview=True)
+        self.request("5", 1030, "Bv", window_parent="3")
+        self.assertEqual(self.link, ("3", 104, 0))
+
+    def test_interrupted_rolling_caption_leaves_the_aligned_owner_intact(self):
+        self.request("1", 801, "At", preview=True, retain_windows=True)
+        with patch.object(self.decoder, "decode", side_effect=worker.Cancelled):
+            with self.assertRaises(worker.Cancelled):
+                self.request("2", 600, "X", preview=True)
+        self.request("3", 810, "Au", window_parent="1")
+        self.assertEqual(self.link, ("1", 104, 0))

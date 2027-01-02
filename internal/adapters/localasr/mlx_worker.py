@@ -269,7 +269,9 @@ class Decoder:
         if preview and owner:
             if hint and request.get("prompt"):
                 self.final_prefix = next_prefix
-            else:
+            elif retain or not (self.windows and prefix and prefix.parent == self.parent):
+                # A rolling caption saves only the prompt. Keep the aligned
+                # audio KV until a new window replaces it or the piece ends.
                 self.prefix = next_prefix
         result = dict(text=text, reused_windows=reused, held_windows=len(saved), decoder=stats)
         if not preview and request.get("review_echo") and request.get("prompt") and text:
