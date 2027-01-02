@@ -1,0 +1,4 @@
+*.txt -text -diff
+**/LICENSE -text -diff
+**/LICENSE.md -text -diff
+**/COPYING -text -diff

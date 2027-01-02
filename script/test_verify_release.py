@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+from contextlib import ExitStack
 from itertools import permutations
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from test_license_bundle import ROOT, stage_notices, stage_offline_notices
+import mlx_runtime
 from release_version import apply_release_identity, apply_versions, bundle_version
 from verify_app_bundle import OFFLINE_ASR_LIBRARIES, OFFLINE_ASR_WORKERS, REQUIRED, REQUIRED_EXPORTS, SIRI, SYSMIC
 from verify_release import SIRI_ABI_HOST_GATE, verify_build_info, verify_release, verify_source, verify_upgrade_identity, verify_versions
@@ -21,6 +23,18 @@ RELEASE_DATE = "2026.11.01"
 BUILD_NUMBER = "42"
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 SUPPORTED_HOST = {"os": "Darwin", "architecture": "arm64", "product_version": "27.2.1", "build_version": "fixture-build"}
+FIXTURE_RUNTIME_SHA256 = hashlib.sha256(b"fixture MLX Python").hexdigest()
+FIXTURE_MLX_PAYLOAD_SHA256 = hashlib.sha256(json.dumps(
+    {"bin/python": FIXTURE_RUNTIME_SHA256}, sort_keys=True, separators=(",", ":")
+).encode()).hexdigest()
+FIXTURE_DRAFT_FILES = {
+    "config.json": hashlib.sha256(b"fixture draft config").hexdigest(),
+    "model.safetensors": hashlib.sha256(b"fixture draft model").hexdigest(),
+}
+FIXTURE_VAD_FILES = {
+    "config.json": hashlib.sha256(b"fixture VAD config").hexdigest(),
+    "model.safetensors": hashlib.sha256(b"fixture VAD model").hexdigest(),
+}
 
 
 def git(repo: Path, *args: str) -> str:
@@ -105,7 +119,7 @@ def set_build_setting(info: dict, key: str, value: str) -> None:
 
 def make_bundle(root: Path, include_siri: bool, arch: str = "arm64", *,
                 version: str = RELEASE_DATE, build_number: str = BUILD_NUMBER,
-                release_identity: str | None = None) -> Path:
+                release_identity: str | None = None, include_mlx: bool = False) -> Path:
     bundle = root / "MiMac.app"
     contents = bundle / "Contents"
     resources = contents / "Resources"
@@ -134,6 +148,20 @@ def make_bundle(root: Path, include_siri: bool, arch: str = "arm64", *,
         (offline / "lib" / name).write_bytes(("fixture " + name).encode())
     stage_notices(resources)
     stage_offline_notices(offline, arch)
+    if include_mlx:
+        runtime = resources / mlx_runtime.DIRECTORY
+        python = runtime / "bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_bytes(b"fixture MLX Python")
+        python.chmod(0o755)
+        for folder_name, files in (
+            (mlx_runtime.DRAFT, {"config.json": b"fixture draft config", "model.safetensors": b"fixture draft model"}),
+            (mlx_runtime.VAD, {"config.json": b"fixture VAD config", "model.safetensors": b"fixture VAD model"}),
+        ):
+            folder = resources / folder_name
+            folder.mkdir()
+            for name, data in files.items():
+                (folder / name).write_bytes(data)
     if include_siri:
         (resources / SIRI).write_bytes(b"fixture Siri bridge")
     installer = resources / "MiMacAudio.pkg"
@@ -147,7 +175,8 @@ def make_bundle(root: Path, include_siri: bool, arch: str = "arm64", *,
 
 
 def verify_fixture(bundle: Path, arch: str, profile: str, host: dict | None = None, *,
-                   native_compatible: bool = True, release_identity: str | None = None) -> dict:
+                   native_compatible: bool = True, release_identity: str | None = None,
+                   offline_mlx_profile: str | None = None) -> dict:
     def fake_check_output(command, text=None):
         if command[:3] == ["go", "version", "-m"]:
             return json.dumps(build_info(arch))
@@ -197,18 +226,37 @@ def verify_fixture(bundle: Path, arch: str, profile: str, host: dict | None = No
         return {"abi_version": 1, "compatible": True,
                 "library_sha256": hashlib.sha256(library.read_bytes()).hexdigest()}
 
-    with patch("verify_release.verify_source", return_value={"revision": REVISION, "embedded_source": False,
-                                                            "release_identity": release_identity}), \
-         patch("verify_release.current_siri_abi_host", return_value=host), \
-         patch("verify_release.inspect_library", side_effect=fake_inspect_library), \
-         patch("verify_app_bundle.verify_product_package", side_effect=fake_verify_product_package), \
-         patch("verify_release.subprocess.check_output", side_effect=fake_check_output), \
-         patch("verify_release.subprocess.run", side_effect=fake_run):
-        if release_identity is None:
-            return verify_release(bundle, arch, ROOT, REVISION, RELEASE_DATE, BUILD_NUMBER, profile)
-        version = bundle_version(release_identity)
-        return verify_release(bundle, arch, ROOT, REVISION, version, version, profile,
-                              release_identity=release_identity)
+    resources = bundle / "Contents" / "Resources"
+    mlx_patches = []
+    runtime = resources / mlx_runtime.DIRECTORY / "bin/python"
+    if runtime.is_file():
+        mlx_patches.extend([
+            patch.object(mlx_runtime, "PAYLOAD_SHA256", FIXTURE_MLX_PAYLOAD_SHA256),
+            patch.object(mlx_runtime, "DRAFT_FILES", FIXTURE_DRAFT_FILES),
+            patch.object(mlx_runtime, "VAD_FILES", FIXTURE_VAD_FILES),
+        ])
+
+    with ExitStack() as stack:
+        for mlx_patch in mlx_patches:
+            stack.enter_context(mlx_patch)
+        with patch("verify_release.verify_source", return_value={"revision": REVISION, "embedded_source": False,
+                                                                "release_identity": release_identity}), \
+             patch("mlx_runtime.verify_license_bundle", return_value={
+                 "manifest_sha256": mlx_runtime.LICENSE_MANIFEST_SHA256,
+                 "files": 1,
+                 "sha256": {"Resources/OfflineMLXLicenses/manifest.json": "f" * 64},
+             }), \
+             patch("verify_release.current_siri_abi_host", return_value=host), \
+             patch("verify_release.inspect_library", side_effect=fake_inspect_library), \
+             patch("verify_app_bundle.verify_product_package", side_effect=fake_verify_product_package), \
+             patch("verify_release.subprocess.check_output", side_effect=fake_check_output), \
+             patch("verify_release.subprocess.run", side_effect=fake_run):
+            if release_identity is None:
+                return verify_release(bundle, arch, ROOT, REVISION, RELEASE_DATE, BUILD_NUMBER, profile,
+                                      offline_mlx_profile=offline_mlx_profile)
+            version = bundle_version(release_identity)
+            return verify_release(bundle, arch, ROOT, REVISION, version, version, profile,
+                                  release_identity=release_identity, offline_mlx_profile=offline_mlx_profile)
 
 
 class VerifyReleaseTests(unittest.TestCase):
@@ -261,6 +309,46 @@ class VerifyReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "offline ASR resource speech"):
                 verify_fixture(bundle, "arm64", "core-only")
 
+    def test_explicit_preview_records_fixed_mlx_profile_hashes_and_code_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = make_bundle(Path(directory), False, include_mlx=True)
+            receipt = verify_fixture(bundle, "arm64", "core-only",
+                                     offline_mlx_profile=mlx_runtime.PREVIEW_PROFILE)
+            self.assertEqual(receipt["offline_mlx"]["profile"], mlx_runtime.PREVIEW_PROFILE)
+            self.assertEqual(receipt["offline_mlx"]["sha256"], FIXTURE_MLX_PAYLOAD_SHA256)
+            self.assertEqual(receipt["offline_mlx"]["code"], {
+                "architecture": "arm64",
+                "architecture_check": "passed",
+                "signature_check": "passed",
+                "files": ["bin/python"],
+            })
+            self.assertEqual(receipt["offline_mlx"]["licenses"], {
+                "manifest_sha256": mlx_runtime.LICENSE_MANIFEST_SHA256,
+                "files": 1,
+            })
+            self.assertEqual(receipt["sha256"]["Resources/OfflineMLXLicenses/manifest.json"], "f" * 64)
+            self.assertTrue(receipt["optional_components"]["offline_mlx"]["included"])
+            self.assertEqual(receipt["sha256"]["Resources/OfflineDraft/config.json"], FIXTURE_DRAFT_FILES["config.json"])
+            self.assertEqual(receipt["sha256"]["Resources/OfflineVAD/model.safetensors"], FIXTURE_VAD_FILES["model.safetensors"])
+
+    def test_mlx_payload_requires_explicit_profile_and_rejects_wrong_arch_or_hash(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = make_bundle(root / "unselected", False, include_mlx=True)
+            with self.assertRaisesRegex(ValueError, "outside the arm64 Dev lane"):
+                verify_fixture(bundle, "arm64", "core-only")
+
+            wrong_arch = make_bundle(root / "wrong-arch", False, "amd64", include_mlx=True)
+            with self.assertRaisesRegex(ValueError, "requires arm64"):
+                verify_fixture(wrong_arch, "amd64", "core-only",
+                               offline_mlx_profile=mlx_runtime.PREVIEW_PROFILE)
+
+            corrupt = make_bundle(root / "corrupt", False, include_mlx=True)
+            (corrupt / "Contents/Resources/OfflineVAD/model.safetensors").write_bytes(b"changed model")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                verify_fixture(corrupt, "arm64", "core-only",
+                               offline_mlx_profile=mlx_runtime.PREVIEW_PROFILE)
+
     def test_new_identity_produces_equal_bundle_versions_and_manifest_fields(self):
         identity = "v0.2026.11.01.08.17.preview_04"
         numeric = bundle_version(identity)
@@ -290,6 +378,45 @@ class VerifyReleaseTests(unittest.TestCase):
             verify_versions({"CFBundleShortVersionString": RELEASE_DATE,
                              "CFBundleVersion": BUILD_NUMBER}, RELEASE_DATE, BUILD_NUMBER)
 
+    def test_source_allows_only_the_explicit_offline_mlx_resource_list(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, config_path, revision = make_repo(Path(directory) / "repo")
+            prepare_versions(config_path)
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            config["resources"].extend(mlx_runtime.preview_resource_paths())
+            write_json(config_path, config)
+            with patch("mlx_runtime.verify_preview_payload", return_value={"Resources/OfflineMLX/bin/python": "0" * 64}), \
+                 patch("mlx_runtime.verify_license_bundle", return_value={
+                     "manifest_sha256": mlx_runtime.LICENSE_MANIFEST_SHA256,
+                     "files": 1,
+                     "sha256": {"Resources/OfflineMLXLicenses/manifest.json": "f" * 64},
+                 }):
+                source = verify_source(repo, revision, RELEASE_DATE, BUILD_NUMBER,
+                                       offline_mlx_profile=mlx_runtime.PREVIEW_PROFILE)
+            self.assertEqual(source["allowed_modified_paths"], ["mygo.json"])
+
+            config["resources"].append(".mygo/offline-mlx-payload/OfflineMLXLarge")
+            write_json(config_path, config)
+            with patch("mlx_runtime.verify_preview_payload", return_value={"Resources/OfflineMLX/bin/python": "0" * 64}), \
+                 patch("mlx_runtime.verify_license_bundle", return_value={
+                     "manifest_sha256": mlx_runtime.LICENSE_MANIFEST_SHA256,
+                     "files": 1,
+                     "sha256": {"Resources/OfflineMLXLicenses/manifest.json": "f" * 64},
+                 }):
+                with self.assertRaisesRegex(ValueError, "version-only update"):
+                    verify_source(repo, revision, RELEASE_DATE, BUILD_NUMBER,
+                                  offline_mlx_profile=mlx_runtime.PREVIEW_PROFILE)
+
+    def test_core_source_cannot_smuggle_mlx_resource_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, config_path, revision = make_repo(Path(directory) / "repo")
+            prepare_versions(config_path)
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            config["resources"].append(".mygo/offline-mlx-payload/OfflineMLX")
+            write_json(config_path, config)
+            with self.assertRaisesRegex(ValueError, "version-only update"):
+                verify_source(repo, revision, RELEASE_DATE, BUILD_NUMBER)
+
     def test_manifest_records_explicit_profiles_and_component_hashes(self):
         cases = (
             ("core-only", "arm64", False, None),
@@ -303,7 +430,7 @@ class VerifyReleaseTests(unittest.TestCase):
                 siri_contract = result["component_contract"]["siri_glass"]
                 siri_hash = hashlib.sha256((bundle / "Contents" / "Resources" / SIRI).read_bytes()).hexdigest() if included else None
 
-                self.assertEqual(result["schema_version"], 3)
+                self.assertEqual(result["schema_version"], 4)
                 sysmic_hash = hashlib.sha256((bundle / "Contents" / "Resources" / SYSMIC).read_bytes()).hexdigest()
                 self.assertEqual(result["system_microphone"], {
                     "library": SYSMIC,

@@ -23,6 +23,7 @@ from release_version import (
 from check_native_display import inspect_library
 from package_audio_component import PackageError
 from verify_app_bundle import SYSMIC, SIRI, verify
+import mlx_runtime
 
 
 SIRI_ABI_HOST_GATE = {
@@ -43,6 +44,7 @@ def verify_source(
     version: str | None = None,
     build_number: str | None = None,
     release_identity: str | None = None,
+    offline_mlx_profile: str | None = None,
 ) -> dict:
     planned_release_identity = release_identity
     if release_identity is None:
@@ -82,10 +84,14 @@ def verify_source(
             raise ValueError("prepared mygo.json release identity does not match the release plan")
         expected = apply_release_identity(baseline, planned_release_identity,
                                           revision if embeds_source else None)
+    if offline_mlx_profile is not None:
+        if offline_mlx_profile != mlx_runtime.PREVIEW_PROFILE:
+            raise ValueError("unsupported offline MLX Preview profile")
+        expected["resources"].extend(mlx_runtime.preview_resource_paths())
     # Compare JSON types as well as values (Python otherwise treats True == 1).
     if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
         raise ValueError("prepared mygo.json differs from the planned version-only update")
-    return {
+    result = {
         "revision": revision,
         "prepared_config_sha256": hashlib.sha256(config_bytes).hexdigest(),
         "allowed_modified_paths": sorted(changed),
@@ -93,6 +99,21 @@ def verify_source(
         "product_version": product_version,
         "release_identity": embedded_release_identity,
     }
+    if offline_mlx_profile is not None:
+        staged = repo / mlx_runtime.PREVIEW_STAGE_RELATIVE
+        mlx_files = mlx_runtime.verify_preview_payload(staged, "arm64")
+        source_licenses = mlx_runtime.verify_license_bundle(
+            repo / mlx_runtime.LICENSE_DIRECTORY, staged, source_only=True
+        )
+        staged_licenses = mlx_runtime.verify_license_bundle(staged / mlx_runtime.LICENSE_DIRECTORY, staged)
+        if source_licenses != staged_licenses:
+            raise ValueError("staged OfflineMLX license bundle differs from its tracked source")
+        result["offline_mlx_inputs"] = {
+            "profile": offline_mlx_profile,
+            "model_files": len(mlx_files),
+            "license_manifest_sha256": source_licenses["manifest_sha256"],
+        }
+    return result
 
 
 def verify_versions(info: dict, version: str, build_number: str | None = None,
@@ -206,6 +227,7 @@ def verify_release(
     expected_release_identity: str | None = None,
     *,
     release_identity: str | None = None,
+    offline_mlx_profile: str | None = None,
 ) -> dict:
     is_new_identity = release_identity is not None
     if not is_new_identity and expected_release_identity is not None:
@@ -220,7 +242,7 @@ def verify_release(
         build_number = version
     elif version is None or build_number is None:
         raise ValueError("release identity or legacy version and build number are required")
-    source = verify_source(repo, revision, version, build_number, planned_identity)
+    source = verify_source(repo, revision, version, build_number, planned_identity, offline_mlx_profile)
     require_siri, component_contract = verify_component_profile(component_profile, arch)
     contents = bundle / "Contents"
     with (contents / "Info.plist").open("rb") as stream:
@@ -240,7 +262,9 @@ def verify_release(
     build_info = json.loads(subprocess.check_output(["go", "version", "-m", "-json", str(executable)], text=True))
     binary = verify_build_info(build_info, arch, revision)
     native = verify(bundle, arch, require_siri, require_audio_installer=True, require_offline_asr=True,
-                    source_root=repo)
+                    source_root=repo, offline_mlx_profile=offline_mlx_profile)
+    if (offline_mlx_profile is None) != (native.get("offline_mlx") is None):
+        raise ValueError("offline MLX contents do not match the explicit Preview selection")
     audio_installer = native.get("audio_installer")
     if audio_installer is None or audio_installer.get("architecture") != arch:
         raise ValueError("release app is missing a matching architecture audio installer")
@@ -261,7 +285,7 @@ def verify_release(
     component_contract["siri_glass"]["included"] = siri_included
     component_contract["siri_glass"]["sha256"] = siri_library_sha256
     return {
-        "schema_version": 3,
+        "schema_version": 4,
         "bundle": bundle.name,
         "identifier": info["CFBundleIdentifier"],
         "executable": executable_name,
@@ -282,9 +306,11 @@ def verify_release(
         "component_contract": component_contract,
         "optional_components": {
             "siri_glass": {"included": siri_included},
+            "offline_mlx": {"included": native.get("offline_mlx") is not None},
         },
         "audio_installer": audio_installer,
         "offline_asr": native["offline_asr"],
+        "offline_mlx": native.get("offline_mlx"),
         "distribution": "preview; not a Developer ID or notarization attestation",
     }
 
@@ -329,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--release-identity")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--component-profile", choices=COMPONENT_PROFILES, required=True)
+    parser.add_argument("--offline-mlx-profile", choices=[mlx_runtime.PREVIEW_PROFILE])
     parser.add_argument("--previous-signed-bundle", type=Path, help="verify mutually compatible Developer ID requirements with this prior release")
     args = parser.parse_args(argv)
     try:
@@ -347,6 +374,7 @@ def main(argv: list[str] | None = None) -> int:
             args.component_profile,
             expected_release_identity=(args.release_identity if args.release_identity and not is_new_identity else None),
             release_identity=(args.release_identity if is_new_identity else None),
+            offline_mlx_profile=args.offline_mlx_profile,
         )
         if args.previous_signed_bundle is not None:
             manifest["upgrade_identity"] = verify_upgrade_identity(args.previous_signed_bundle, args.bundle)

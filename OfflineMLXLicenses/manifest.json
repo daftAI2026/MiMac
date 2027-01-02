@@ -1,0 +1,200 @@
+{
+  "schema_version": 1,
+  "architecture": "arm64",
+  "license_files": {
+    "Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "MLX-MIT.txt": "ccfab7ccb2ea306f71531c8ca77bb55507606cd90768b1e32b8b52ab5b48cf01",
+    "Python-PSF-2.0.txt": "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf",
+    "Silero-VAD-MIT.txt": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
+    "mlx-qwen3-asr-Apache-2.0.txt": "b1bf3235db81e05ddee37f4734454807b3a6b2c72b68b2cf1cd6af6cc30baee0",
+    "numpy/LICENSE.txt": "a71740d1db015fd7e9d03304554231e47d5bd4712d7e9d43c14164219828db20",
+    "numpy/upstream/_core/src/common/pythoncapi-compat/COPYING": "3f2c1ffa76383a55ae0aac01c9737cd70050dff63e1f026694fbe9d662573c98",
+    "numpy/upstream/_core/src/highway/LICENSE": "e340270d4f64384569a91d546acb5b094d69ce47f0c015db77abb74dc6f815af",
+    "numpy/upstream/_core/src/multiarray/dragon4_LICENSE.txt": "f7b14309e5f54e5022b26448eefd419988ada2aec01d3c1162d84a0ea8f21f2c",
+    "numpy/upstream/_core/src/npysort/x86-simd-sort/LICENSE.md": "211e7d737d6179a08f791ebb0a99897ce7cd2457410c542876d125576edfe910",
+    "numpy/upstream/_core/src/umath/svml/LICENSE": "c17011467b4fe6e20fbfbeda4df09e58c2bca5480a063e55735a4000a379aad9",
+    "numpy/upstream/fft/pocketfft/LICENSE.md": "a85ca13fdf90160b64a0698215868c13b74d835ad0a4e2ba44713b8c5058a056",
+    "numpy/upstream/linalg/lapack_lite/LICENSE.txt": "a14cc25e10d40a3aa705b7de2fb764a6535d8ee9b2db4e1724900585457dfd55",
+    "numpy/upstream/ma/LICENSE": "05f3b88351988ecfad10abe92c0c50e5875c6452d5009a0084cc291551ffcca6",
+    "numpy/upstream/random/LICENSE.md": "103166b62b80443afb9eb3488e052ea06be0cff566b908f199e561fde49af19f",
+    "numpy/upstream/random/src/distributions/LICENSE.md": "469778be8f33d54e1bcaab28c281cc472916d2d273f835e55bc487d30503face",
+    "numpy/upstream/random/src/mt19937/LICENSE.md": "0e111337b25494a773106695f0e799f642b8567aaacca4f116a74a8177179156",
+    "numpy/upstream/random/src/pcg64/LICENSE.md": "e7d4f4fb20358f314210a892ae17351e04993813646f697ec387385ca2a36918",
+    "numpy/upstream/random/src/philox/LICENSE.md": "6f5828a57223d4cc7f8ea505a2623e7b978b242752c1515e355f46ba2cec1800",
+    "numpy/upstream/random/src/sfc64/LICENSE.md": "9d4098846018319cd68e228ee6220361787f73bccbf00237a85e4fc9621b998f",
+    "numpy/upstream/random/src/splitmix64/LICENSE.md": "268b0ca06759d31ea3ca68dd35f20e877916e927b1c2a835e4592a3c4354b1f9",
+    "regex-Apache-2.0-CNRI-Python.txt": "bff55ef4cdcc8c14ce259f8e8ab60e264418440d6335f4dc138273fbd506144d"
+  },
+  "entries": [
+    {
+      "id": "model.qwen3-asr-0.6b-mlx-4bit",
+      "group": "weights",
+      "name": "Qwen3-ASR-0.6B 4-bit MLX",
+      "version": "313d850181767edf09f00a9c289becca70e58cd0",
+      "spdx": "Apache-2.0",
+      "source_url": "https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit/tree/313d850181767edf09f00a9c289becca70e58cd0",
+      "source_revision": "313d850181767edf09f00a9c289becca70e58cd0",
+      "base_model_url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B",
+      "license_files": [
+        "Apache-2.0.txt"
+      ],
+      "artifacts": [
+        {
+          "path": "OfflineMLX/model/model.safetensors",
+          "sha256": "70c7e67e588062adce4f10796e47ad42ead51c6671eda61a0987eae38ca95ddf"
+        },
+        {
+          "path": "OfflineMLX/model/model.safetensors.index.json",
+          "sha256": "e3bb80ef0fd42a5be07b04e90c97d60460bbde8af3531e0bfe9100a61404d81a"
+        },
+        {
+          "path": "OfflineMLX/model/config.json",
+          "sha256": "923618cf5ca452fda0253a6be5c1a17f94a2e4851d3b98beb45848565587bd72"
+        }
+      ],
+      "notes": "Model card identifies this as an MLX conversion of Qwen/Qwen3-ASR-0.6B using mlx-audio 0.3.1; the pinned MLX Community card declares Apache-2.0."
+    },
+    {
+      "id": "model.qwen3-asr-0.6b-dflash",
+      "group": "weights",
+      "name": "Qwen3-ASR-0.6B DFlash draft",
+      "version": "fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45",
+      "spdx": "Apache-2.0",
+      "source_url": "https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash/commit/fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45",
+      "source_revision": "fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45",
+      "license_files": [
+        "Apache-2.0.txt"
+      ],
+      "artifacts": [
+        {
+          "path": "OfflineDraft/model.safetensors",
+          "sha256": "bbfc427b9e57cb3663d23ab796d05ca82070bbdfe4c42dc9a5813430a0ace219"
+        },
+        {
+          "path": "OfflineDraft/config.json",
+          "sha256": "de349d2f8494363a3a3641ca6554a3841e001f769de089974a5349c9580931da"
+        }
+      ],
+      "notes": "The payload SHA-256 is the same at card revision 75da55f3170c28ce70379b96921c1cf9a331d008; that earlier card revision omitted a license field. Apache-2.0 is declared at the later revision recorded here."
+    },
+    {
+      "id": "model.silero-vad-v6",
+      "group": "weights",
+      "name": "Silero VAD v6",
+      "version": "6.2.1",
+      "spdx": "MIT",
+      "source_url": "https://pypi.org/project/silero-vad/6.2.1/",
+      "source_revision": "7e30209a3e901f9842f81b225f3e93d8199902b1",
+      "upstream_repository_url": "https://github.com/snakers4/silero-vad/tree/v6.2.1",
+      "license_files": [
+        "Silero-VAD-MIT.txt"
+      ],
+      "artifacts": [
+        {
+          "path": "OfflineVAD/model.safetensors",
+          "sha256": "65b6c5f0293cbc44d109e58bef78b474d9c65dedbee814cf0b90ef5f0d9150ff"
+        },
+        {
+          "path": "OfflineVAD/config.json",
+          "sha256": "9fe1befb9692a0d4135adadc33f8075ef6d350bd2391b88d750f2c233f97fa0b"
+        }
+      ],
+      "notes": "The local config names the PyPI 6.2.1 / torch.hub source. The local safetensors file is a converted payload; existing records do not identify the conversion input by upstream file digest."
+    },
+    {
+      "id": "runtime.cpython",
+      "group": "runtime",
+      "name": "CPython",
+      "version": "3.12.16",
+      "spdx": "PSF-2.0",
+      "source_url": "https://github.com/python/cpython/tree/v3.12.16",
+      "source_revision": "v3.12.16",
+      "license_files": [
+        "Python-PSF-2.0.txt"
+      ],
+      "notes": "The fixed arm64 runtime was staged from the local uv-managed cpython-3.12.16-macos-aarch64-none distribution; its BUILD marker reads 20261026. The exact standalone archive digest/build revision is not present in rounds 51/53."
+    },
+    {
+      "id": "runtime.mlx",
+      "group": "runtime",
+      "name": "MLX",
+      "version": "0.33.0",
+      "spdx": "MIT",
+      "source_url": "https://pypi.org/project/mlx/0.33.0/",
+      "source_revision": "0.33.0",
+      "license_files": [
+        "MLX-MIT.txt"
+      ],
+      "notes": "Installed runtime metadata and file RECORD identify MLX 0.33.0."
+    },
+    {
+      "id": "runtime.mlx-metal",
+      "group": "runtime",
+      "name": "mlx-metal",
+      "version": "0.33.0",
+      "spdx": "MIT",
+      "source_url": "https://pypi.org/project/mlx-metal/0.33.0/",
+      "source_revision": "0.33.0",
+      "license_files": [
+        "MLX-MIT.txt"
+      ],
+      "notes": "The installed mlx-metal license text is byte-identical to the MLX 0.33.0 license text."
+    },
+    {
+      "id": "dependency.mlx-qwen3-asr",
+      "group": "dependency",
+      "name": "mlx-qwen3-asr",
+      "version": "0.4.4",
+      "spdx": "Apache-2.0",
+      "source_url": "https://pypi.org/project/mlx-qwen3-asr/0.4.4/",
+      "source_revision": "0.4.4",
+      "license_files": [
+        "mlx-qwen3-asr-Apache-2.0.txt"
+      ],
+      "source_repository_url": "https://github.com/moona3k/mlx-qwen3-asr",
+      "source_artifact_sha256": "37e7db641c93e7eff9880af856d7492800e5559006671b5fa837184166d35630",
+      "notes": "The packaged runtime inventory includes mlx-qwen3-asr 0.4.4. Hub/client and optional serving extras are not in the fixed OfflineMLX runtime."
+    },
+    {
+      "id": "dependency.numpy",
+      "group": "dependency",
+      "name": "NumPy",
+      "version": "2.6.0",
+      "spdx": "BSD-3-Clause AND 0BSD AND MIT AND CC0-1.0",
+      "source_url": "https://pypi.org/project/numpy/2.6.0/",
+      "source_revision": "2.6.0",
+      "license_files": [
+        "numpy/LICENSE.txt",
+        "numpy/upstream/_core/src/common/pythoncapi-compat/COPYING",
+        "numpy/upstream/_core/src/highway/LICENSE",
+        "numpy/upstream/_core/src/multiarray/dragon4_LICENSE.txt",
+        "numpy/upstream/_core/src/npysort/x86-simd-sort/LICENSE.md",
+        "numpy/upstream/_core/src/umath/svml/LICENSE",
+        "numpy/upstream/fft/pocketfft/LICENSE.md",
+        "numpy/upstream/linalg/lapack_lite/LICENSE.txt",
+        "numpy/upstream/ma/LICENSE",
+        "numpy/upstream/random/LICENSE.md",
+        "numpy/upstream/random/src/distributions/LICENSE.md",
+        "numpy/upstream/random/src/mt19937/LICENSE.md",
+        "numpy/upstream/random/src/pcg64/LICENSE.md",
+        "numpy/upstream/random/src/philox/LICENSE.md",
+        "numpy/upstream/random/src/sfc64/LICENSE.md",
+        "numpy/upstream/random/src/splitmix64/LICENSE.md"
+      ],
+      "notes": "All 16 License-File paths declared by the exact installed NumPy 2.6.0 METADATA are included verbatim under numpy/."
+    },
+    {
+      "id": "dependency.regex",
+      "group": "dependency",
+      "name": "regex",
+      "version": "2026.12.32",
+      "spdx": "Apache-2.0 AND CNRI-Python",
+      "source_url": "https://pypi.org/project/regex/2026.12.32/",
+      "source_revision": "2026.12.32",
+      "source_repository_url": "https://github.com/mrabarnett/mrab-regex",
+      "license_files": [
+        "regex-Apache-2.0-CNRI-Python.txt"
+      ]
+    }
+  ]
+}

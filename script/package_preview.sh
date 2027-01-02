@@ -3,12 +3,23 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-case "$#" in
-  0) output_root="$HOME/Downloads" ;;
-  2) [[ "$1" == "--output" && -n "$2" ]] || { echo "usage: package_preview.sh [--output DIRECTORY]" >&2; exit 2; }
-     output_root="$2" ;;
-  *) echo "usage: package_preview.sh [--output DIRECTORY]; do not pass a build number" >&2; exit 2 ;;
-esac
+output_root="$HOME/Downloads"
+offline_mlx=0
+while [[ "$#" -gt 0 ]]; do
+  case "$1" in
+    --output)
+      [[ "$#" -ge 2 && -n "$2" ]] || { echo "usage: package_preview.sh [--output DIRECTORY] [--offline-mlx]" >&2; exit 2; }
+      output_root="$2"
+      shift 2
+      ;;
+    --offline-mlx)
+      [[ "$offline_mlx" == 0 ]] || { echo "--offline-mlx may be specified only once" >&2; exit 2; }
+      offline_mlx=1
+      shift
+      ;;
+    *) echo "usage: package_preview.sh [--output DIRECTORY] [--offline-mlx]; do not pass a build number" >&2; exit 2 ;;
+  esac
+done
 packaging_python="${MIMAC_PACKAGING_PYTHON:-python3}"
 profile="${MIMAC_PREVIEW_PROFILE:-core-only}"
 case "$profile" in
@@ -21,6 +32,14 @@ case "$(uname -m)" in
   *) echo "Unsupported macOS architecture" >&2; exit 2 ;;
 esac
 [[ "$profile" != siri-glass || "$arch" == arm64 ]] || { echo "Siri glass requires arm64" >&2; exit 2; }
+if [[ "$offline_mlx" == 1 ]]; then
+  [[ "$(uname -s)" == Darwin ]] || { echo "offline MLX Preview requires macOS" >&2; exit 2; }
+  [[ "$arch" == arm64 ]] || { echo "offline MLX Preview requires a local arm64 host" >&2; exit 2; }
+  [[ "$profile" == core-only ]] || { echo "offline MLX Preview is currently limited to the core-only component profile" >&2; exit 2; }
+  [[ -z "${GITHUB_ACTIONS:-}" && ( -z "${CI:-}" || "${CI:-}" == false || "${CI:-}" == 0 ) ]] || {
+    echo "offline MLX Preview is local-only and unavailable in CI" >&2; exit 2;
+  }
+fi
 cd "$root"
 [[ -z "$(git status --porcelain)" ]] || { echo "Commit the source changes before packaging" >&2; exit 2; }
 revision="$(git rev-parse HEAD)"
@@ -73,6 +92,35 @@ fi
 export CGO_ENABLED=0
 
 python3 script/release_version.py --train "$train" --source-revision "$revision" --preview-revision "$preview_revision" --output "$stage/version.txt"
+offline_mlx_profile=""
+if [[ "$offline_mlx" == 1 ]]; then
+  offline_mlx_profile="offline-mlx-0.6b"
+  "$packaging_python" - "$PWD" "$HOME/Library/Developer/MiMac" "$offline_mlx_profile" <<'PYMLX'
+import json
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).resolve()
+payload = Path(sys.argv[2])
+profile = sys.argv[3]
+sys.path.insert(0, str(source / "script"))
+import mlx_runtime
+
+if profile != mlx_runtime.PREVIEW_PROFILE:
+    raise SystemExit("unsupported offline MLX profile")
+mlx_runtime.stage_preview_payload(payload, source / mlx_runtime.PREVIEW_STAGE_RELATIVE, "arm64")
+license_destination = source / mlx_runtime.PREVIEW_STAGE_RELATIVE / mlx_runtime.LICENSE_DIRECTORY
+mlx_runtime.stage_preview_licenses(source / mlx_runtime.LICENSE_DIRECTORY, license_destination,
+                                   source / mlx_runtime.PREVIEW_STAGE_RELATIVE)
+config_path = source / "mygo.json"
+config = json.loads(config_path.read_text(encoding="utf-8"))
+paths = mlx_runtime.preview_resource_paths()
+if any(path in config["resources"] for path in paths):
+    raise SystemExit("offline MLX resources are already present in the build configuration")
+config["resources"].extend(paths)
+config_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+PYMLX
+fi
 MIMAC_OFFLINE_ASR_ARCH="$arch" script/build_native_settings.sh
 if [[ "$profile" == siri-glass ]]; then
   script/build_voice_overlay.sh siri-required
@@ -83,8 +131,12 @@ python3 script/package_audio_component.py --arch "$arch"
 go tool mygo build -platform "darwin/$arch" -skip-dmg -skip-notarize
 [[ -z "$mygo_revision" || ( "$(git -C "$dependency" rev-parse HEAD)" == "$mygo_revision" && -z "$(git -C "$dependency" status --porcelain)" ) ]]
 bundle="$stage/source/dist/darwin-$arch/MiMac.app"
-python3 script/verify_release.py "$bundle" --arch "$arch" --revision "$revision" \
-  --release-identity "$release_identity" --component-profile "$profile" --output "$stage/$stem.json"
+verify_args=("$bundle" --arch "$arch" --revision "$revision"
+  --release-identity "$release_identity" --component-profile "$profile" --output "$stage/$stem.json")
+if [[ "$offline_mlx" == 1 ]]; then
+  verify_args+=(--offline-mlx-profile "$offline_mlx_profile")
+fi
+python3 script/verify_release.py "${verify_args[@]}"
 if [[ -n "$mygo_revision" ]]; then
   python3 - "$stage/$stem.json" "$mygo_revision" <<'PY'
 import json, sys

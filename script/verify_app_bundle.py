@@ -81,8 +81,12 @@ def verify_notices(resources, paths=None, *, source_root=SOURCE_ROOT):
     if paths is None:
         paths = asr.read_json(source_root / "mygo.json")["resources"]
     # MyGo flattens explicit resources, including files outside Assets/Licenses.
-    sources = {Path(item).name: source_root / item for item in paths}
-    if len({name.casefold() for name in sources}) != len(paths):
+    # These paths have their own pinned MLX provenance manifest and are checked
+    # by mlx_runtime.verify_license_bundle; they are never generic notices.
+    mlx_paths = set(mlx_runtime.preview_resource_paths())
+    notice_paths = [item for item in paths if item not in mlx_paths]
+    sources = {Path(item).name: source_root / item for item in notice_paths}
+    if len({name.casefold() for name in sources}) != len(notice_paths):
         raise ValueError("duplicate resource basename")
     if sources.pop(NOTICE_INDEX, None) != source_root / "Assets/Licenses" / NOTICE_INDEX:
         raise ValueError("missing notice index in mygo.json")
@@ -208,7 +212,7 @@ def verify_audio_installer(resources, arch, required=False):
 
 
 def verify(bundle, arch, require_siri=False, development=False, require_audio_installer=False, require_offline_asr=False,
-           *, source_root=SOURCE_ROOT):
+           *, source_root=SOURCE_ROOT, offline_mlx_profile=None):
     contents = bundle / "Contents"
     with (contents / "Info.plist").open("rb") as file:
         info = plistlib.load(file)
@@ -255,7 +259,7 @@ def verify(bundle, arch, require_siri=False, development=False, require_audio_in
         if require_audio_installer:
             receipt = resources / "MiMacAudio.pkg.json"
             hashes[str(receipt.relative_to(contents))] = hashlib.sha256(receipt.read_bytes()).hexdigest()
-    mlx_files = mlx_runtime.bundle_files(resources, arch, development)
+    mlx_files, licenses, mlx_code = mlx_runtime.verify_bundle(resources, arch, development, offline_mlx_profile)
     hashes.update(mlx_files)
     offline_asr = verify_offline_asr(resources, arch, require_offline_asr)
     if offline_asr is not None:
@@ -264,7 +268,20 @@ def verify(bundle, arch, require_siri=False, development=False, require_audio_in
     result = {"bundle": str(bundle.resolve()), "arch": arch, "native_libraries": len(libraries), "sha256": hashes, "audio_installer": audio_installer}
     if mlx_files:
         count = sum(k.startswith(f"Resources/{mlx_runtime.DIRECTORY}/") for k in mlx_files)
-        result["offline_mlx"] = {"files": count, "sha256": mlx_runtime.PAYLOAD_SHA256}
+        mlx_receipt = {"files": count, "sha256": mlx_runtime.PAYLOAD_SHA256}
+        mlx_receipt["licenses"] = {
+            "manifest_sha256": licenses["manifest_sha256"],
+            "files": licenses["files"],
+        }
+        mlx_receipt["code"] = {
+            "architecture": arch,
+            "architecture_check": "passed",
+            "signature_check": "passed",
+            "files": mlx_code,
+        }
+        if offline_mlx_profile is not None:
+            mlx_receipt["profile"] = offline_mlx_profile
+        result["offline_mlx"] = mlx_receipt
         for folder, key in mlx_runtime.OPTIONAL.items():
             n = sum(k.startswith(f"Resources/{folder}/") for k in mlx_files)
             if n:
@@ -282,10 +299,12 @@ def main():
     parser.add_argument("--development", action="store_true")
     parser.add_argument("--require-audio-installer", action="store_true")
     parser.add_argument("--require-offline-asr", action="store_true")
+    parser.add_argument("--offline-mlx-profile", choices=[mlx_runtime.PREVIEW_PROFILE])
     args = parser.parse_args()
     try:
         result = verify(args.bundle, args.arch, args.require_siri, args.development,
-                        args.require_audio_installer, args.require_offline_asr)
+                        args.require_audio_installer, args.require_offline_asr,
+                        offline_mlx_profile=args.offline_mlx_profile)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"MiMac bundle verification failed: {error}\n")
     print(json.dumps(result, indent=2))

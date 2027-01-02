@@ -6,6 +6,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
+import re
+from pathlib import PurePosixPath
 
 
 DIRECTORY = "OfflineMLX"
@@ -64,6 +68,13 @@ VAD_FILES = {
 }
 OPTIONAL = {VAD: "offline_vad", DRAFT: "offline_draft", LARGE: "offline_mlx_large", LARGE_DRAFT: "offline_draft_large"}
 
+PREVIEW_PROFILE = "offline-mlx-0.6b"
+PREVIEW_DIRECTORIES = (DIRECTORY, DRAFT, VAD)
+PREVIEW_STAGE_RELATIVE = Path(".mygo/offline-mlx-payload")
+LICENSE_DIRECTORY = "OfflineMLXLicenses"
+LICENSE_MANIFEST_SHA256 = "9c3ed0a5956073375c6b2c0f5c7a4ad04e5f78610a91c198c764cf09a7896ae8"
+LICENSE_GITATTRIBUTES_SHA256 = "a93ea98455bcb95e48b41f32d6446439a581754f2c110bbb070ce75c5c859f3c"
+
 
 def optional_files(resources):
     pairs = {VAD: VAD_FILES, DRAFT: DRAFT_FILES, LARGE: LARGE_FILES, LARGE_DRAFT: LARGE_DRAFT_FILES}
@@ -85,7 +96,7 @@ def optional_files(resources):
         yield folder, {f"Resources/{directory}/{name}": sha for name, sha in expected.items()}
 
 
-def add_dev_resources(config, arch):
+def add_dev_resources(config, arch, license_destination=None):
     if arch != "arm64":
         return False
     resources = Path.home() / "Library/Developer/MiMac"
@@ -96,18 +107,269 @@ def add_dev_resources(config, arch):
         return False
     verified_files(folder)
     config["resources"].extend([str(folder)] + [str(d) for d, _ in optional_files(resources)])
+    license_source = Path(__file__).resolve().parents[1] / LICENSE_DIRECTORY
+    if license_destination is None:
+        license_destination = (license_source.parent / ".mygo"
+                               / f"offline-mlx-licenses-{LICENSE_MANIFEST_SHA256[:12]}" / LICENSE_DIRECTORY)
+    staged_licenses = stage_preview_licenses(license_source, license_destination, resources, development=True)
+    config["resources"].append(str(staged_licenses))
     return True
 
 
-def bundle_files(resources, arch, development):
-    folder = resources / DIRECTORY
-    if not os.path.lexists(folder):
-        if any(os.path.lexists(resources / name) for name in OPTIONAL):
-            raise ValueError("model resources require the matching MLX runtime")
-        return {}
-    if not development or arch != "arm64":
-        raise ValueError("development MLX resources outside the arm64 Dev lane")
-    files = {f"Resources/{DIRECTORY}/{k}": v for k, v in verified_files(folder).items()}
-    for _, additional in optional_files(resources):
-        files.update(additional)
+def preview_resource_paths() -> list[str]:
+    return [(PREVIEW_STAGE_RELATIVE / name).as_posix() for name in (*PREVIEW_DIRECTORIES, LICENSE_DIRECTORY)]
+
+
+def verify_preview_payload(resources, arch):
+    """Verify the exact small MLX release profile, without accepting large-model extras."""
+    resources = Path(resources)
+    if arch != "arm64":
+        raise ValueError("the offline-mlx-0.6b profile requires arm64")
+    present = {name for name in (DIRECTORY, *OPTIONAL) if os.path.lexists(resources / name)}
+    expected = set(PREVIEW_DIRECTORIES)
+    if present != expected:
+        missing = sorted(expected - present)
+        extra = sorted(present - expected)
+        raise ValueError(f"offline-mlx-0.6b resources differ from the fixed profile (missing={missing}, extra={extra})")
+    runtime = verified_files(resources / DIRECTORY)
+    files = {f"Resources/{DIRECTORY}/{name}": digest for name, digest in runtime.items()}
+    for folder, additional in optional_files(resources):
+        if folder.name in expected:
+            files.update(additional)
+    if not any(name.startswith(f"Resources/{DRAFT}/") for name in files):
+        raise ValueError("offline-mlx-0.6b requires its matched OfflineDraft")
+    if not any(name.startswith(f"Resources/{VAD}/") for name in files):
+        raise ValueError("offline-mlx-0.6b requires its matched OfflineVAD")
     return files
+
+
+def stage_preview_payload(source, destination, arch):
+    """Copy only the pinned 0.6B payload into a fresh, ignored build staging directory."""
+    source = Path(source)
+    destination = Path(destination)
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError("missing or redirected offline MLX payload root")
+    verify_preview_payload(source, arch)
+    if os.path.lexists(destination):
+        raise ValueError("offline MLX staging destination already exists")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        for name in PREVIEW_DIRECTORIES:
+            shutil.copytree(source / name, destination / name, symlinks=True)
+        verify_preview_payload(destination, arch)
+    except BaseException:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
+    return destination
+
+
+def verify_license_bundle(directory, artifact_root, *, source_only=False, development=False):
+    """Verify the pinned provenance manifest, all declared notices and their payload links."""
+    directory = Path(directory)
+    artifact_root = Path(artifact_root)
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("missing or redirected OfflineMLXLicenses directory")
+    manifest_path = directory / "manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError("missing or redirected OfflineMLX license manifest")
+    manifest_bytes = manifest_path.read_bytes()
+    manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+    if manifest_digest != LICENSE_MANIFEST_SHA256:
+        raise ValueError("OfflineMLX license manifest does not match the pinned revision")
+    try:
+        manifest = json.loads(manifest_bytes)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("invalid OfflineMLX license manifest") from error
+    if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1
+            or manifest.get("architecture") != "arm64"):
+        raise ValueError("OfflineMLX license manifest identity mismatch")
+    license_files = manifest.get("license_files")
+    entries = manifest.get("entries")
+    if not isinstance(license_files, dict) or not license_files or not isinstance(entries, list) or not entries:
+        raise ValueError("OfflineMLX license manifest has no declared files or entries")
+
+    def relative_path(value, label):
+        if not isinstance(value, str) or not value or "\\" in value:
+            raise ValueError(f"invalid {label} path")
+        relative = PurePosixPath(value)
+        if relative.is_absolute() or relative.as_posix() != value or any(part in {"", ".", ".."} for part in relative.parts):
+            raise ValueError(f"unsafe {label} path: {value}")
+        return relative
+
+    expected = {"manifest.json": manifest_digest}
+    for name, digest in license_files.items():
+        relative = relative_path(name, "license")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError(f"invalid OfflineMLX license hash: {name}")
+        path = directory.joinpath(*relative.parts)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"missing or redirected OfflineMLX license file: {name}")
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual != digest:
+            raise ValueError(f"OfflineMLX license checksum mismatch: {name}")
+        expected[name] = digest
+
+    required_entry_keys = {"id", "group", "name", "version", "spdx", "source_url", "source_revision", "license_files"}
+    entry_ids = set()
+    referenced_licenses = set()
+    artifact_pairs = set()
+    expected_artifact_paths = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or not required_entry_keys <= set(entry):
+            raise ValueError("invalid OfflineMLX license entry")
+        if (entry["group"] not in {"weights", "runtime", "dependency"}
+                or not all(isinstance(entry[key], str) and entry[key].strip()
+                           for key in ("id", "name", "version", "spdx", "source_url", "source_revision"))
+                or entry["id"] in entry_ids):
+            raise ValueError("invalid or duplicate OfflineMLX license identity")
+        entry_ids.add(entry["id"])
+        names = entry["license_files"]
+        if not isinstance(names, list) or not names:
+            raise ValueError("OfflineMLX license entry has no license files")
+        for name in names:
+            relative_path(name, "license")
+            if name not in license_files:
+                raise ValueError(f"OfflineMLX license entry references an undeclared file: {name}")
+            referenced_licenses.add(name)
+        artifacts = entry.get("artifacts", [])
+        if not isinstance(artifacts, list):
+            raise ValueError("invalid OfflineMLX payload artifact list")
+        for artifact in artifacts:
+            if (not isinstance(artifact, dict) or set(artifact) != {"path", "sha256"}
+                    or not isinstance(artifact["sha256"], str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", artifact["sha256"])):
+                raise ValueError("invalid OfflineMLX payload artifact record")
+            path = relative_path(artifact["path"], "artifact")
+            key = (artifact["path"], artifact["sha256"])
+            if key in artifact_pairs:
+                raise ValueError("duplicate OfflineMLX payload artifact record")
+            artifact_pairs.add(key)
+            # A Dev install can omit a whole optional model. If present it
+            # must match, including its own optional_files() fingerprint.
+            if (development and path.parts[0] in (DRAFT, VAD)
+                    and not os.path.lexists(artifact_root / path.parts[0])):
+                continue
+            expected_artifact_paths.add(artifact["path"])
+            target = artifact_root.joinpath(*path.parts)
+            if target.is_symlink() or not target.is_file():
+                raise ValueError(f"missing or redirected OfflineMLX payload artifact: {artifact['path']}")
+            with target.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if digest != artifact["sha256"]:
+                raise ValueError(f"OfflineMLX payload artifact hash mismatch: {artifact['path']}")
+    if referenced_licenses != set(license_files):
+        raise ValueError("OfflineMLX license manifest has unreferenced license texts")
+    actual_artifact_paths = set()
+    for directory_name in ("OfflineMLX/model", DRAFT, VAD):
+        model_root = artifact_root / directory_name
+        if not os.path.lexists(model_root):
+            continue
+        if model_root.is_symlink() or not model_root.is_dir():
+            raise ValueError(f"redirected OfflineMLX payload artifact directory: {directory_name}")
+        for path in model_root.rglob("*"):
+            if path.is_symlink():
+                raise ValueError("OfflineMLX model payload contains a symlink")
+            if path.is_file():
+                actual_artifact_paths.add(path.relative_to(artifact_root).as_posix())
+    if not expected_artifact_paths <= actual_artifact_paths:
+        raise ValueError("OfflineMLX license manifest references a missing model artifact")
+    if not development and any(os.path.lexists(artifact_root / name) for name in (LARGE, LARGE_DRAFT)):
+        raise ValueError("OfflineMLX Large payloads do not have a pinned license manifest")
+
+    actual_files = set()
+    for path in directory.rglob("*"):
+        if path.is_symlink():
+            raise ValueError("OfflineMLX license bundle contains a symlink")
+        if path.is_file():
+            actual_files.add(path.relative_to(directory).as_posix())
+    allowed = set(expected)
+    if source_only:
+        for name in ("README.md", ".gitattributes"):
+            metadata = directory / name
+            if metadata.is_symlink() or not metadata.is_file():
+                raise ValueError(f"missing OfflineMLX license source metadata: {name}")
+            allowed.add(name)
+        attributes = hashlib.sha256((directory / ".gitattributes").read_bytes()).hexdigest()
+        if attributes != LICENSE_GITATTRIBUTES_SHA256:
+            raise ValueError("OfflineMLX license source attributes differ from the pinned metadata")
+    if actual_files != allowed:
+        raise ValueError("OfflineMLX license files differ from the pinned manifest")
+    return {
+        "manifest_sha256": manifest_digest,
+        "files": len(expected),
+        "sha256": {f"Resources/{LICENSE_DIRECTORY}/{name}": digest for name, digest in expected.items()},
+    }
+
+
+def stage_preview_licenses(source, destination, artifact_root, *, development=False):
+    """Stage only the fixed license manifest and its declared texts, excluding source README."""
+    source = Path(source)
+    destination = Path(destination)
+    source_receipt = verify_license_bundle(source, artifact_root, source_only=True, development=development)
+    if os.path.lexists(destination):
+        staged_receipt = verify_license_bundle(destination, artifact_root, development=development)
+        if staged_receipt != source_receipt:
+            raise ValueError("existing OfflineMLX license staging differs from its source")
+        return destination
+    destination.mkdir(parents=True)
+    try:
+        shutil.copy2(source / "manifest.json", destination / "manifest.json")
+        manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+        for name in manifest["license_files"]:
+            relative = PurePosixPath(name)
+            target = destination.joinpath(*relative.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source.joinpath(*relative.parts), target)
+        staged_receipt = verify_license_bundle(destination, artifact_root, development=development)
+        if staged_receipt != source_receipt:
+            raise ValueError("OfflineMLX staged license receipt differs from its source")
+    except BaseException:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
+    return destination
+
+
+def verify_mlx_code(resources, arch):
+    """Check the arm64 slices and nested code signatures for the pinned Python runtime."""
+    root = Path(resources) / DIRECTORY
+    if arch != "arm64":
+        raise ValueError("MLX runtime requires arm64")
+    candidates = {root / "bin/python"}
+    candidates.update(path for path in root.rglob("*") if path.is_file() and path.suffix.lower() in {".so", ".dylib"})
+    code_files = sorted(candidates, key=lambda path: path.relative_to(root).as_posix())
+    for path in code_files:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("MLX runtime contains redirected native code")
+        subprocess.run(["/usr/bin/lipo", str(path), "-verify_arch", "arm64"], check=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(path)], check=True)
+    return [path.relative_to(root).as_posix() for path in code_files]
+
+
+def bundle_files(resources, arch, development, offline_mlx_profile=None):
+    files, _, _ = verify_bundle(resources, arch, development, offline_mlx_profile)
+    return files
+
+
+def verify_bundle(resources, arch, development, offline_mlx_profile=None):
+    """Return the file map, license receipt and code inventory from a single verification."""
+    folder = resources / DIRECTORY
+    if development and offline_mlx_profile is not None:
+        raise ValueError("Preview MLX profile cannot be selected for a Dev bundle")
+    if offline_mlx_profile is not None:
+        if offline_mlx_profile != PREVIEW_PROFILE:
+            raise ValueError("unsupported offline MLX Preview profile")
+        files = verify_preview_payload(resources, arch)
+    elif not os.path.lexists(folder):
+        if any(os.path.lexists(resources / name) for name in OPTIONAL) or os.path.lexists(resources / LICENSE_DIRECTORY):
+            raise ValueError("model resources require the matching MLX runtime")
+        return {}, None, []
+    else:
+        if not development or arch != "arm64":
+            raise ValueError("development MLX resources outside the arm64 Dev lane")
+        files = {f"Resources/{DIRECTORY}/{k}": v for k, v in verified_files(folder).items()}
+        for _, additional in optional_files(resources):
+            files.update(additional)
+    code = verify_mlx_code(resources, arch)
+    licenses = verify_license_bundle(resources / LICENSE_DIRECTORY, resources, development=development)
+    files.update(licenses["sha256"])
+    return files, licenses, code
