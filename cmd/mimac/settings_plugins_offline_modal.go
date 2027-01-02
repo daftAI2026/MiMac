@@ -185,7 +185,7 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 		}
 	})
 	if revealFiles {
-		filesGroup.ScrollIntoView()
+		filesGroup.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter})
 	}
 }
 

@@ -314,9 +314,9 @@ func (s *shell) vocabularySettings(c *ui.Context, a appearance) {
 				entry := &document.Entries[index]
 				localASRSettingsRow(c).Key("personal-hotword/" + entry.ID).Children(func() {
 					ui.Text(c, entry.Term).FontSize(a.fonts.body).Grow(1).MinWidth(0)
-					ui.Toggle(c, &entry.Enabled, "启用").Label("启用热词：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
+					ui.Checkbox(c, &entry.Enabled, "启用").Label("启用热词：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
 					allowed := slices.Contains(entry.Cloud, qwenLiveProvider.key)
-					ui.Toggle(c, &allowed, "百炼").Label("允许百炼北京实时识别使用：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
+					ui.Checkbox(c, &allowed, "百炼").Label("允许百炼北京实时识别使用：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
 					if allowed && len(entry.Cloud) == 0 {
 						entry.Cloud = []string{qwenLiveProvider.key}
 					} else if !allowed && len(entry.Cloud) > 0 {

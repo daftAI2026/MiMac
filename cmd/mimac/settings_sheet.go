@@ -52,7 +52,7 @@ func (s *shell) settingsSheetHeight(id string, size, parentHeight int, active, l
 	case id == keyboardSettingsModalID:
 		height = 536 + 12*size
 	case id == vocabularyModalID:
-		height = 414 + 22*size
+		height = 466 + 22*size
 	case id == offlineComponentsModalID:
 		height = 354 + 24*size
 		if tool := s.voiceToolByID(localASRToolID); tool != nil {

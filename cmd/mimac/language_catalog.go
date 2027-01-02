@@ -307,7 +307,7 @@ func (s *shell) languageFields(c *ui.Context, a appearance, d *languagePanel, sa
 		}
 	}
 	if p.id == "deepseek" && d.catalog.message == "" && d.probe == nil && p.accepts(d.model) {
-		note += " 保存后在听写记录中选“润色…”，确认后仅发送该条文字。"
+		note += " 在听写记录中选“润色…”，确认后发送该条文字。"
 	}
 	ui.Column(c).FillWidth().MinWidth(0).Padding(0, settingsRowInset).Children(func() {
 		ui.Text(c, note).FillWidth().MinWidth(0).FontSize(a.fonts.caption).TextColor(color).Role(ui.RoleStatus)
