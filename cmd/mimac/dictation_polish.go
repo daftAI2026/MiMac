@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"time"
@@ -143,6 +144,7 @@ func (s *shell) saveDictationModel(id string, on bool, post func(func())) {
 	if !ok {
 		return
 	}
+	wasOn := d.auto != nil
 	d.revokeDictation()
 	d.saving, d.speechError = true, ""
 	path, selection := d.path, d.selection
@@ -158,11 +160,19 @@ func (s *shell) saveDictationModel(id string, on bool, post func(func())) {
 			if s.closing || s.languageModels != d {
 				return
 			}
-			if err != nil {
-				d.speechError = "未能保存听写设置，请检查连接和钥匙串。"
-			} else {
+			switch {
+			case err == nil:
 				d.selection = next
 				d.bindDictation()
+			case wasOn && on && !errors.Is(err, errPluginCredentialRollback):
+				// Failed switches leave the previous profile and keychain grant intact.
+				// Resume it for future presses only, never revive the canceled request.
+				d.bindDictation()
+				d.speechError = "切换失败，仍使用原模型。"
+			case wasOn && !on:
+				d.speechError = "本次已关闭，未能保存。重启后请检查设置。"
+			default:
+				d.speechError = "未能保存，请检查连接和钥匙串。"
 			}
 			s.syncPreferencesForm()
 		})

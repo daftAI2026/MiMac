@@ -65,7 +65,8 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 	)
 	model, note, on, busy := s.languageModels.dictationPreference()
 	return nativeprefs.State{
-		DictationPolish: on, DictationModels: s.languageModels.speechModels(), SelectedDictationModel: model, DictationPolishNote: note, DictationPolishBusy: busy,
+		DictationPolishProblem: s.languageModels != nil && s.languageModels.speechError != "",
+		DictationPolish:        on, DictationModels: s.languageModels.speechModels(), SelectedDictationModel: model, DictationPolishNote: note, DictationPolishBusy: busy,
 		Page:  page,
 		Login: p.loginEnabled, Dock: p.value.ShowInDock, VoicePresentation: presentationIndex,
 		HasEnabledExternalIME:      s.hasEnabledExternalIME(),

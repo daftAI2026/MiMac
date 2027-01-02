@@ -325,3 +325,50 @@ func TestDictationPickerIndependentConnections(t *testing.T) {
 		t.Fatal("removing speech destination transferred authority")
 	}
 }
+
+func TestDictationPickerFailedChangeKeepsPriorAccount(t *testing.T) {
+	s := demoHost(t)
+	d := s.languageModels
+	store, _ := d.openStore()
+	p := languageProviderFor("deepseek")
+	d.beginDraft(languageTemplate("add-deepseek"))
+	d.connection.Name = "工作账号"
+	work := d.resolved()
+	if p.id == work.id || p.account() == work.account() {
+		t.Fatal("same vendor accounts must be distinct")
+	}
+	var err error
+	for _, account := range []languageProvider{p, work} {
+		d.selection, err = d.selection.edit(account, deepSeekFlash, false, false)
+		testutil.NoError(t, err)
+	}
+	testutil.NoError(t, store.Set(work.account(), "synthetic-work"))
+	chooseSpeechForTest(t, s, work.id)
+	toggleModelForTest(t, s, true)
+	before := d.auto
+	// The other account has no credential. Its activation must fail.
+	done := make(chan func(), 1)
+	s.chooseDictationModel(p.id, func(fn func()) { done <- fn })
+	select {
+	case fn := <-done:
+		fn()
+	case <-time.After(time.Second):
+		t.Fatal("switch did not complete")
+	}
+	saved, err := readLanguageSelection(d.path)
+	testutil.NoError(t, err)
+	if d.speechError == "" || d.auto == nil || d.auto == before || before.ctx.Err() == nil || d.auto.id != saved.SpeechApproval || d.auto.route.provider != work || saved.SpeechProvider != work.id || saved.Active != p.id {
+		t.Fatal("failed switch diverged from account and activation on disk")
+	}
+	next, err := saved.edit(p, deepSeekFlash, true, false)
+	testutil.NoError(t, err)
+	if next.SpeechProvider != work.id || next.SpeechApproval != saved.SpeechApproval {
+		t.Fatal("deleting another account disturbed dictation")
+	}
+	next, err = saved.edit(work, deepSeekPro, false, false)
+	testutil.NoError(t, err)
+	if next.SpeechApproval != "" || next.SpeechProvider != work.id {
+		t.Fatal("changing active model reused its old approval")
+	}
+	toggleModelForTest(t, s, false)
+}

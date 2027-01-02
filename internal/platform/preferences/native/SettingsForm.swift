@@ -42,6 +42,7 @@ private struct PreferencesState: Decodable {
     var DictationModels: [ProviderOption]? = nil
     var SelectedDictationModel = ""
     var DictationPolishNote = ""
+    var DictationPolishProblem = false
     var DictationPolishBusy = false
     var CleanupEnabled: Bool? = nil
     var CleanupSpacing: Bool? = nil
@@ -672,7 +673,7 @@ private struct SettingsForm: View {
                         .disabled(state.DictationPolishBusy)
                         .accessibilityIdentifier("dictation-polish-model")
                         .help(state.DictationPolishNote)
-                        if !state.DictationPolish && !state.DictationPolishNote.isEmpty {
+                        if (!state.DictationPolish || state.DictationPolishProblem) && !state.DictationPolishNote.isEmpty {
                             Text(state.DictationPolishNote)
                                 .font(.system(size: state.CaptionSize))
                                 .foregroundStyle(.secondary)

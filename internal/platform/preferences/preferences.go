@@ -53,6 +53,7 @@ type State struct {
 	DictationModels        []DictationModelOption
 	SelectedDictationModel string
 	DictationPolishNote    string
+	DictationPolishProblem bool
 	DictationPolishBusy    bool
 	EarlyLocalPieces       bool
 	// Management actions are shown only while their corresponding local
