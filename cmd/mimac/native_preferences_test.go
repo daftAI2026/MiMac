@@ -32,3 +32,16 @@ func TestNativePreferencesRecognitionManagerVisibility(t *testing.T) {
 		})
 	}
 }
+
+func TestGeneralSpeechSheetsPreserveTheirNativeParentOnly(t *testing.T) {
+	for _, id := range []string{vocabularyModalID, offlineComponentsModalID} {
+		if !generalSpeechSheet(id) {
+			t.Fatalf("missing parent for %s", id)
+		}
+	}
+	for _, id := range []string{"", privacyModalID, keyboardSettingsModalID, "offline/" + setupSmallModel} {
+		if generalSpeechSheet(id) {
+			t.Fatalf("unexpected General parent for %s", id)
+		}
+	}
+}

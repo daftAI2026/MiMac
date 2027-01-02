@@ -240,8 +240,15 @@ func (s *shell) consumeNativePreferencesPermissionScrollRequest(request uint64) 
 	}
 }
 
+// The attached modal owns input. Keep its General form mounted behind it
+// so the user's scroll position survives opening and dismissing the sheet.
+func generalSpeechSheet(id string) bool {
+	return id == vocabularyModalID || id == offlineComponentsModalID
+}
+
 func (s *shell) syncPreferencesForm() {
-	if s.window == nil || !nativePreferencesFormVisible(s.page, s.settingsModalID != "" && !s.settingsModalFromOnboarding, s.closing) {
+	obscured := s.settingsModalID != "" && !s.settingsModalFromOnboarding && !generalSpeechSheet(s.settingsModalID)
+	if s.window == nil || !nativePreferencesFormVisible(s.page, obscured, s.closing) {
 		s.closePreferencesForm()
 		return
 	}
@@ -311,12 +318,12 @@ func (s *shell) syncPreferencesForm() {
 			s.syncPreferencesForm()
 		},
 		ManageVocabulary: func() {
-			if s.page == pageGeneral && s.vocabulary != nil {
+			if s.page == pageGeneral && s.settingsModalID == "" && s.vocabulary != nil {
 				s.openSettingsModal(vocabularyModalID)
 			}
 		},
 		ManageOfflineComponents: func() {
-			if s.page == pageGeneral && s.hasOfflineComponents() {
+			if s.page == pageGeneral && s.settingsModalID == "" && s.hasOfflineComponents() {
 				s.openSettingsModal(offlineComponentsModalID)
 			}
 		},

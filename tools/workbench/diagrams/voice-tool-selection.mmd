@@ -2,8 +2,14 @@ flowchart LR
     workspace["唯一 MiMac 主窗口：900×660 内容 / 原生工具栏下 900×680"] --> sidebar["四页：听写记录 / 按键映射 / 插件 / 通用"]
     sidebar -->|点击底部品牌行| about["[M] MiMac：右栏关于；返回与前进共用同一历史"]
     shortcuts["⌘, 与托盘「设置…」"] --> general["聚焦主窗口并进入通用"]
+    general --> recognition["语音识别 · 首次访问复用目录检查"]
+    recognition -.-> localInventory
+    recognition --> speechSheet["附属表单 · 保留通用页位置"]
+    speechSheet --> terms["个人热词 · 保存后供下一按使用"]
+    speechSheet --> assets["识别组件 · 共用 VAD，草稿匹配型号"]
+    speechSheet -->|关闭或创建失败| general
     sidebar --> pluginPage["插件页：顶部直接显示分类筛选"]
-    pluginPage --> filters["全部 / 设备 / 云端供应商 / 本机识别 / 语音输入法"]
+    pluginPage --> filters["全部 / 设备 / 云端供应商 / 本机识别 / 语音输入法 / 语言模型"]
     filters --> cards["settingsColumns 两栏紧凑卡片\n组间32pt；卡片行列16pt"]
     cards -.-> localInventory["工作线程生成有序的本地模型快照<br/>映射菜单仅列出已就绪模型"]
     cards --> rows["首行名称、徽章与操作，次行状态与下载进度。设备独立开关，语音使用按钮"]

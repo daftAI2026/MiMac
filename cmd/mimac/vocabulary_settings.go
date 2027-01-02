@@ -12,7 +12,9 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/vocabulary"
+	"mimac.local/mimac/internal/voicetools"
 )
 
 const newPersonalHotwordPriority = 9
@@ -237,10 +239,33 @@ func (s *shell) saveVocabularyEditor() {
 	}()
 }
 
+// Describe only the active route. A different service may consume a different
+// subset, and a saved word never implies permission to send it to a provider.
+func vocabularyHintStatus(t *voiceTool) string {
+	if t == nil || !t.active {
+		return "尚未启用语音识别。可以先保存热词。"
+	}
+	if t.busy || t.snapshot.State != voicetools.Ready {
+		return "识别服务尚未就绪。可以先保存热词。"
+	}
+	switch {
+	case t.id == localASRToolID && managedQwen(t.local):
+		id := t.local.ID
+		v := t.variant(id)
+		if n := localasr.MLXContextTermLimit(id); n > 0 && v.available() && v.model.MLX.BackendReady {
+			return fmt.Sprintf("当前模型优先使用 MLX，每段最多提示 %d 个词。项目词优先，实际数量受字数和语音检测影响。", n)
+		}
+		return fmt.Sprintf("当前模型使用 GGUF，每段最多提示 %d 个词。项目词优先，实际数量受词长限制。", ggufHotwordLimit)
+	case t.id == openAISpeechToolID && t.cloud.provider == qwenLiveProvider && qwenHotwordTarget(t.cloud.batch):
+		return "当前使用百炼北京流式识别。每次最多发送 8 个已授权的热词。"
+	default:
+		return "当前识别服务不接收个人热词。已保存的词会保留。"
+	}
+}
+
 func (s *shell) vocabularySettings(c *ui.Context, a appearance) {
 	editor := &s.vocabularyEditor
 	ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(func() {
-		localASRCaption(c, a, "通用热词供支持的识别服务使用。项目词、别名和替换规则保持原样。")
 		if editor.loading {
 			ui.Text(c, "正在读取本地词库…").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 			return
@@ -267,10 +292,9 @@ func (s *shell) vocabularySettings(c *ui.Context, a appearance) {
 			})
 		})
 		if document.Enabled {
-			localASRCaption(c, a, "下次按键生效，项目词优先。Qwen 本机识别每次最多使用 8 个词（GGUF）、30 个词（MLX 0.6B）或 500 个词（MLX 1.7B）。")
+			settingsSheetNote(c, a, vocabularyHintStatus(s.selectedVoiceTool()))
 		} else {
-			ui.Text(c, "总开关已关闭。打开并保存后，新词从下一次按键开始生效。").
-				FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
+			settingsSheetNote(c, a, "词库已关闭。打开并保存后，下次按键生效。")
 		}
 		indices := make([]int, 0, len(document.Entries))
 		for i, entry := range document.Entries {
@@ -280,21 +304,17 @@ func (s *shell) vocabularySettings(c *ui.Context, a appearance) {
 		}
 		sortVocabularyEditorIndices(document.Entries, indices)
 		if len(indices) == 0 {
-			localASRCaption(c, a, "还没有本机通用热词。")
+			settingsSheetNote(c, a, "还没有个人热词。")
 		}
 		if len(indices) > 0 {
-			localASRCaption(c, a, "勾选“百炼”并保存后，使用百炼北京默认接口的 Qwen 4 或 3.1 流式识别时，会发送该词。每次最多 8 个词。")
+			settingsSheetNote(c, a, "勾选“百炼”并保存，即允许百炼北京的 Qwen 4 或 3.1 流式识别使用该词。")
 		}
 		settingsGroup(c, a, func() {
 			for _, index := range indices {
 				entry := &document.Entries[index]
 				localASRSettingsRow(c).Key("personal-hotword/" + entry.ID).Children(func() {
 					ui.Text(c, entry.Term).FontSize(a.fonts.body).Grow(1).MinWidth(0)
-					label := "启用"
-					if entry.Enabled {
-						label = "停用"
-					}
-					ui.Toggle(c, &entry.Enabled, label).Label("启用热词：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
+					ui.Toggle(c, &entry.Enabled, "启用").Label("启用热词：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
 					allowed := slices.Contains(entry.Cloud, qwenLiveProvider.key)
 					ui.Toggle(c, &allowed, "百炼").Label("允许百炼北京实时识别使用：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
 					if allowed && len(entry.Cloud) == 0 {

@@ -435,3 +435,74 @@ func TestLocalCustomEndpointAndCredentialPolicies(t *testing.T) {
 		}
 	}
 }
+
+// Exercise the configured Flash model with an in-memory transport. No DNS,
+// socket, credentials, or real history row is involved.
+func TestDeepSeekFlashConfirmedFormattingIsSingleUse(t *testing.T) {
+	const raw = "我们明天上午开会，改成明天下午开会。"
+	for _, tc := range []struct {
+		name      string
+		code      int
+		candidate string
+	}{
+		{"format", http.StatusOK, "我们明天上午开会。改成明天下午开会。"},
+		{"spoken-correction", http.StatusOK, "我们明天下午开会。"},
+		{"unavailable", http.StatusServiceUnavailable, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, corrected := tc.code, tc.candidate
+			calls := 0
+			client, err := NewClient(Config{Endpoint: deepSeekChatEndpoint, Model: "deepseek-flash", APIKey: "synthetic", Policy: func() privacy.EgressPolicy { return privacy.EgressPolicy{AllowCloudTextPolish: true} }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.cloud.Base = turnTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				body, err := io.ReadAll(r.Body)
+				var wire struct {
+					Model    string        `json:"model"`
+					Messages []chatMessage `json:"messages"`
+				}
+				if err != nil || json.Unmarshal(body, &wire) != nil || r.Method != "POST" || r.URL.String() != deepSeekChatEndpoint || wire.Model != "deepseek-flash" || len(wire.Messages) != 2 || !strings.Contains(wire.Messages[1].Content, raw) {
+					t.Error("unexpected model, endpoint, or request content")
+				}
+				if code != http.StatusOK {
+					return providerJSON(code, `{"error":{"message":"fixture unavailable"}}`)
+				}
+				return providerJSON(code, `{"id":"example","object":"chat.completion","created":1,"model":"deepseek-flash","choices":[{"index":0,"message":{"role":"assistant","content":"`+corrected+`"},"finish_reason":"stop"}]}`)
+			})
+			grants := 0
+			opts := postStopOpts(client, 9, func() uint64 { return 9 }, raw, nil, func(_ context.Context, turn PostStopTurn) (TurnAuthorization, error) {
+				grants++
+				if !turn.Final || turn.Round != 1 {
+					t.Error("unexpected intermediate turn")
+				}
+				return postStopGrant, nil
+			})
+			if calls != 0 {
+				t.Fatal("sent before confirmation")
+			}
+			reply, err := PolishPostStop(t.Context(), opts)
+			if grants != 1 || calls != 1 {
+				t.Fatalf("grants=%d calls=%d", grants, calls)
+			}
+			switch {
+			case code != http.StatusOK:
+				if err == nil || reply.Status == StatusAccepted || reply.Candidate != "" {
+					t.Fatal("error published a correction")
+				}
+			case tc.name == "spoken-correction":
+				// This route approves formatting only. A revision needs a separate,
+				// explicitly chosen review policy; keep this original intact.
+				if err == nil || reply.Status != StatusRejected || reply.RejectionReason != "edit_limit" || reply.Candidate != "" {
+					t.Fatalf("revision escaped the formatting route: %+v", reply)
+				}
+			default:
+				if err != nil || reply.Status != StatusAccepted || reply.Candidate != corrected {
+					t.Fatalf("response=%+v err=%v", reply, err)
+				}
+			}
+			t.Logf("simulated status=%d grants=%d posts=%d accepted=%v", code, grants, calls, reply.Status == StatusAccepted)
+		})
+	}
+}

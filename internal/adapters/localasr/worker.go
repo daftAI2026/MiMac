@@ -1374,16 +1374,23 @@ func (w *modelWorker) readyWithOptions(modelID string, dflashRequested bool) err
 	w.supportsWindows = matched && (response.Backend == "" || w.backend == mlxBackend) && string(response.PrefixWindows) == "1"
 	w.supportsDecoder = w.backend == mlxBackend && w.supportsWindows && string(response.DecoderPrefix) == "1"
 	if w.backend == mlxBackend && w.supportsPrompt {
-		switch modelID {
-		case "qwen3-asr-0-6b":
-			w.contextTerms = 30
-		case "qwen3-asr-1-7b":
-			w.contextTerms = MaxContextTerms
-		}
+		w.contextTerms = MLXContextTermLimit(modelID)
 	}
 	w.supportsTail = w.supportsWindows && string(response.TailPrefetch) == "1"
 	w.supportsShort = w.supportsDraft && w.supportsTail && string(response.TailDraft) == "1"
 	return nil
+}
+
+// MLXContextTermLimit is the advertised ceiling, not a guarantee that an
+// individual chunk will receive hints. The worker must also negotiate prompts.
+func MLXContextTermLimit(modelID string) int {
+	switch modelID {
+	case "qwen3-asr-0-6b":
+		return 30
+	case "qwen3-asr-1-7b":
+		return MaxContextTerms
+	}
+	return 0
 }
 
 // Optional capabilities must never turn a compatible ready into a hard failure.

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"mimac.local/mimac/internal/adapters/localasr"
+	"mimac.local/mimac/internal/adapters/openaispeech"
 	"mimac.local/mimac/internal/testutil"
 	"mimac.local/mimac/internal/vocabulary"
 	"mimac.local/mimac/internal/voicetools"
@@ -243,4 +245,38 @@ func TestVocabularyLateLoadCannotTakeOverAnotherSheet(t *testing.T) {
 	if s.settingsModalID != offlineComponentsModalID || s.vocabularyEditor.draft != nil || s.vocabularyEditor.open {
 		t.Fatal("late vocabulary load leaked into components")
 	}
+}
+
+func TestVocabularyHintStatusFollowsTheSelectedRoute(t *testing.T) {
+	tool := &voiceTool{id: localASRToolID, active: true, snapshot: voicetools.Snapshot{State: voicetools.Ready}}
+	check := func(want string) {
+		t.Helper()
+		if text := vocabularyHintStatus(tool); !strings.Contains(text, want) {
+			t.Fatalf("expected %q in %q", want, text)
+		}
+	}
+	check("不接收")
+	for id, limit := range map[string]string{setupSmallModel: "30", setupLargeModel: "500"} {
+		rec, ok := localasr.RecommendedModel(id)
+		if !ok {
+			t.Fatal(id)
+		}
+		tool.local = &localasr.Plugin{Manifest: rec.ManagedManifest()}
+		tool.offline = nil
+		check("最多提示 8 个词")
+		v, _ := variantFixture()
+		v.model.ID = id
+		v.model.MLX.BackendReady = true
+		tool.offline = offlineVariants{id: v}
+		check("最多提示 " + limit + " 个词")
+	}
+	tool.id = openAISpeechToolID
+	tool.cloud = cloudSpeechSelection{provider: qwenLiveProvider, batch: qwenLiveProvider.batchConfig(openaispeech.Config{})}
+	check("已授权")
+	tool.cloud.batch.BaseURL = qwenLiveProvider.dashScopeEndpoint(dashScopeSingapore)
+	check("不接收")
+	tool.busy = true
+	check("尚未就绪")
+	tool.active = false
+	check("尚未启用")
 }

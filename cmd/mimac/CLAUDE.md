@@ -107,4 +107,4 @@ The host composes application windows, the native device menu, voice tools, two-
 - [短句实验](pause_revision.go)随本机整理逐按冻结，仅显式启用。松键先撤销识别预览，保留同稿整理请求至既有定稿时限。收到首段清空短稿。停止抑制首段回调时，排空后查询识别器的累计样本以判定短稿是否失效。候选不持有焦点或写入能力。
 
 - [百炼实时识别](qwen_stream.go)从供应商草稿读取 WebSocket 配置。按压时只为北京默认流式接口编译逐词授权，连接就绪前撤销会取消初始化。共享字幕、投递及历史结算由原直连路由负责。[本地双工测试](qwen_stream_test.go)覆盖按住期间收到字幕和松手单次交付。
-- [个人热词](vocabulary_settings.go)从「通用 → 语音识别」独立打开，后台通过[词库宿主](vocabulary_host.go)读写。保存后发布本地提示与独立授权的云词视图。按键期间固定同一快照。[设置测试](vocabulary_settings_test.go)使用临时词库。
+- [个人热词](vocabulary_settings.go)从「通用 → 语音识别」独立打开。原生表单在两个附属窗口打开期间保持挂载，MyGo 负责模态输入与关闭。目录检查失败不激活或切换模型。编辑器关闭后忽略迟到的读取结果。后台通过[词库宿主](vocabulary_host.go)读写。保存后发布本地提示与独立授权的云词视图。按键期间固定同一快照。[设置测试](vocabulary_settings_test.go)使用临时词库。

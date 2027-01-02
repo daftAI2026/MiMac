@@ -367,9 +367,9 @@ func (s *shell) offlineComponents(c *ui.Context, a appearance) {
 		return
 	}
 	if m, ok := s.sharedVADModel(t); ok {
-		settingsModalSection(c, a, "语音检测", nil, func() {
+		settingsModalSection(c, a, "共享组件", nil, func() {
 			settingsListGroup(c, a, func() { s.mlxAssetRow(c, a, t, m, localasr.MLXAssetVAD, "语音检测 VAD") })
-			localASRCaption(c, a, "Qwen 的 MLX 模型共用一份检测文件。安装主模型时会自动补齐。")
+			settingsSheetNote(c, a, "检测到语音后才使用本机热词。安装兼容的 MLX 主模型时自动下载一次。")
 		})
 	}
 	for _, m := range t.snapshot.Models {
@@ -389,8 +389,8 @@ func (s *shell) offlineComponents(c *ui.Context, a appearance) {
 				}
 				localASRSettingsRow(c).Children(func() {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
-						ui.Text(c, "启用 DFlash（实验）").FontSize(a.fonts.body)
-						hint := "主模型校验草稿。加速不可用时，继续用主模型。"
+						ui.Text(c, "本机识别加速（实验）").FontSize(a.fonts.body)
+						hint := "主模型校验 DFlash 草稿。加速不可用时，继续用主模型。"
 						if !v.model.MLX.BackendReady {
 							hint = "请先在插件中安装此型号的 MLX 主模型。"
 						} else if !v.model.MLX.Draft.Verified {

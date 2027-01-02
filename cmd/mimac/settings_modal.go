@@ -61,6 +61,13 @@ func (s *shell) settingsModal(c *ui.Context, a appearance, view settingsModalVie
 	s.settingsSheetView(c, a, view, scroll, dismiss)
 }
 
+// Align free-standing explanations with the labels inside adjacent groups.
+func settingsSheetNote(c *ui.Context, a appearance, text string) {
+	ui.Column(c).FillWidth().MinWidth(0).Padding(0, settingsRowInset).Children(func() {
+		ui.Text(c, text).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).FillWidth().MinWidth(0)
+	})
+}
+
 func (s *shell) settingsSheetView(c *ui.Context, a appearance, view settingsModalView, scroll *ui.ScrollState, dismiss func()) {
 	c.OnWindowShortcut(ui.Cmd, ui.KeyW, dismiss)
 	c.OnWindowShortcut(0, ui.KeyEscape, dismiss)
@@ -81,7 +88,10 @@ func (s *shell) settingsSheetView(c *ui.Context, a appearance, view settingsModa
 			Padding(0, settingsPaneInset).AlignItems(ui.Center).Gap(spaceSM)
 		header.Clicked() // Block clicks on rows scrolled behind the title.
 		header.Children(func() {
-			s.pluginArtwork(c, a, view.artwork, view.fallback, view.monochrome, view.tool)
+			// The title's painted centre sits one point below its line box.
+			ui.Box(c).Shrink(0).Translate(0, 1).Children(func() {
+				s.pluginArtwork(c, a, view.artwork, view.fallback, view.monochrome, view.tool)
+			})
 			ui.Text(c, view.title).FontSize(a.fonts.title).FontWeight(600).TextColor(a.theme.Text).
 				Grow(1).MinWidth(0).Role(ui.RoleHeading).Level(2)
 			if view.websiteURL != "" {
@@ -212,7 +222,7 @@ func (s *shell) beginSettingsModal(id string, onboarding bool, profile string) {
 	s.clearOpenAISpeechDraft()
 	s.settingsModalID = id
 	s.settingsModalFromOnboarding = onboarding
-	if !onboarding {
+	if !onboarding && !generalSpeechSheet(id) {
 		s.closePreferencesForm()
 	}
 	if id == deviceConnectionModalID {

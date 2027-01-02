@@ -76,7 +76,7 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 				if !variant.model.MLX.BackendReady && variant.model.GGUFReady {
 					hint = "GGUF 已就绪。安装 MLX 后优先使用 MLX。"
 				}
-				localASRCaption(c, a, hint)
+				settingsSheetNote(c, a, hint)
 				return
 			}
 			job := s.transferForModel(model)
@@ -163,14 +163,16 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 			s.settingsModalError(c, a, "plugin.json 无法读取或内容与此模型不匹配")
 		}
 	}
-	settingsGroup(c, a, func() {
+	revealFiles := false
+	filesGroup := settingsGroup(c, a, func() {
 		localASRSettingsRow(c).Children(func() {
 			title := "手动安装与文件"
 			if dual {
 				title = "GGUF 手动安装与文件"
 			}
 			if !model.Imported && !model.NeedsManifest && localasr.DownloadSupported(model.ID) {
-				ui.Collapsible(c, title, &s.offlineFilesExpanded, func() {}).Grow(1).MinWidth(0)
+				disclosure := ui.Collapsible(c, title, &s.offlineFilesExpanded, func() {}).Grow(1).MinWidth(0)
+				revealFiles = disclosure.Changed() && s.offlineFilesExpanded
 			} else {
 				ui.Text(c, title).FontSize(a.fonts.body).Grow(1).MinWidth(0)
 			}
@@ -182,6 +184,9 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 			manual()
 		}
 	})
+	if revealFiles {
+		filesGroup.ScrollIntoView()
+	}
 }
 
 func readImportedLocalASRManifest(path, modelID string) (localasr.Manifest, []byte, bool) {

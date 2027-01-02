@@ -19,6 +19,8 @@ import (
 	"mimac.local/mimac/internal/vocabulary"
 )
 
+const ggufHotwordLimit = 8
+
 const vocabularyDigestAccount = "approved-sha256"
 
 type vocabularyHost struct {
@@ -101,7 +103,7 @@ func (h *vocabularyHost) publish() {
 		h.current.Store(nil)
 		return
 	}
-	v := &compiledVocabulary{host: h, store: h.store, view: view, prompt: vocabulary.CompileLocalPrompt(view, 8, 128),
+	v := &compiledVocabulary{host: h, store: h.store, view: view, prompt: vocabulary.CompileLocalPrompt(view, ggufHotwordLimit, 128),
 		localContext: vocabulary.CompileLocalContext(view, localasr.MaxContextTerms, localasr.MaxContextChars)}
 	var terms []string
 	var aliases []textcleanup.Alias
