@@ -21,6 +21,7 @@ type pressPipeline struct {
 	pieceLife        context.Context
 	endPieces        context.CancelFunc
 	revision         *revisionPress
+	model            *dictationWork
 	vocab            *compiledVocabulary
 	cleanup          textcleanup.Request
 	safe             atomic.Bool
@@ -33,10 +34,14 @@ func (s *shell) freezePipeline() *pressPipeline {
 	}
 	prefs := &s.preferencesState.value
 	enabled := prefs.CleanupEnabled && (prefs.CleanupSpacing || prefs.CleanupFilenames || v != nil && v.hasExact)
-	if !s.development && v == nil && !enabled && s.localRevision == nil && !prefs.EarlyLocalPieces {
+	var model *dictationWork
+	if d := s.languageModels; d != nil && !d.saving && d.auto != nil && d.auto.ctx.Err() == nil && s.localRevision == nil && !s.closing {
+		model = &dictationWork{grant: d.auto}
+	}
+	if model == nil && !s.development && v == nil && !enabled && s.localRevision == nil && !prefs.EarlyLocalPieces {
 		return nil
 	}
-	p := &pressPipeline{ordinaryWindow: s.development, vocab: v, earlyLocalPieces: prefs.EarlyLocalPieces}
+	p := &pressPipeline{model: model, ordinaryWindow: s.development, vocab: v, earlyLocalPieces: prefs.EarlyLocalPieces}
 	if p.earlyLocalPieces || s.localRevision != nil {
 		p.pieceLife, p.endPieces = context.WithCancel(context.Background())
 	}
@@ -56,7 +61,7 @@ func (s *shell) freezePipeline() *pressPipeline {
 // The caller already matched the draining Core press, audio binding and deliver function.
 func (s *shell) cleanupDirectFinal(host *audioSessionHost, plan sessionPlan, t bridge.SessionToken, press *historyPress, c audiosession.Completion) (audiosession.Completion, textcleanup.Status, bool) {
 	p := plan.pipeline
-	if (!p.cleanup.Policy.Enabled && p.revision == nil) || !p.safe.Load() {
+	if (!p.cleanup.Policy.Enabled && p.revision == nil && p.model == nil) || !p.safe.Load() {
 		return c, "", false
 	}
 	if c.Event != bridge.SourceDrained(t) || !c.SourceFinished || c.Err != nil || c.CleanupFailed || c.Transcript == nil || c.Transcript.Token != t {
@@ -77,15 +82,9 @@ func (s *shell) cleanupDirectFinal(host *audioSessionHost, plan sessionPlan, t b
 	if plan.toolID == localASRToolID {
 		text = p.revision.choose(t, text)
 	}
-	var status textcleanup.Status
-	if p.cleanup.Policy.Enabled {
-		req := p.cleanup
-		req.RawText = text
-		result := textcleanup.Process(req)
-		status = result.Status
-		if result.Changed {
-			text = result.Text
-		}
+	text, status := p.clean(text)
+	if p.model != nil {
+		text = p.model.choose(t, text)
 	}
 	if text == c.Transcript.Text {
 		return c, status, false
@@ -107,4 +106,18 @@ func traceCleanup(t bridge.SessionToken, plan sessionPlan, status textcleanup.St
 		line := audioTraceRecord(time.Now(), os.Getpid(), plan.generation, plan.press.PressID(), t.ID(), "cleanup", nil)
 		appendPrivateTrace(path, line+fmt.Sprintf(" cleanup_status=%s cleanup_changed=%d vocab_revision=%d", status, boolNumber(changed), revision))
 	}
+}
+
+func (p *pressPipeline) clean(text string) (string, textcleanup.Status) {
+	var status textcleanup.Status
+	if p.cleanup.Policy.Enabled {
+		req := p.cleanup
+		req.RawText = text
+		result := textcleanup.Process(req)
+		status = result.Status
+		if result.Changed {
+			text = result.Text
+		}
+	}
+	return text, status
 }

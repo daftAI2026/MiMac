@@ -63,7 +63,9 @@ func (s *shell) nativePreferencesState(page nativeprefs.Page, dark bool) nativep
 	canManageVocabulary, canManageOfflineComponents := nativePreferencesRecognitionManagerVisibility(
 		page, s.vocabulary != nil, offlineComponentsAvailable,
 	)
+	model, note, on, busy := s.languageModels.dictationPreference()
 	return nativeprefs.State{
+		DictationPolish: on, DictationPolishTarget: model, DictationPolishNote: note, DictationPolishBusy: busy,
 		Page:  page,
 		Login: p.loginEnabled, Dock: p.value.ShowInDock, VoicePresentation: presentationIndex,
 		HasEnabledExternalIME:      s.hasEnabledExternalIME(),
@@ -301,6 +303,7 @@ func (s *shell) syncPreferencesForm() {
 			_ = s.applyLocalCaptionPreference(enabled)
 			s.syncPreferencesForm()
 		},
+		DictationPolish: func(on bool) { s.setDictationPolish(on, mygo.RunOnMain) },
 		CleanupEnabled: func(enabled bool) {
 			_ = s.applyCleanupEnabledPreference(enabled)
 			s.syncPreferencesForm()

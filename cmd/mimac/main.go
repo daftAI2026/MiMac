@@ -463,6 +463,7 @@ func main() {
 			}
 			d.path, _ = hostDataPath("text-polish.json")
 			d.selection, d.loadErr = readLanguageSelection(d.path)
+			d.bindDictation()
 		}
 	}
 	s.configureAudioBackend(startup, mygo.App.IsPackaged())
@@ -597,6 +598,7 @@ func main() {
 		}
 		s.savePendingPermissionGuide()
 		s.closing = true
+		s.languageModels.revokeDictation()
 		s.clearLanguagePolish()
 		s.closeSettingsModal()
 		s.clearDictationDeliveryNotice()

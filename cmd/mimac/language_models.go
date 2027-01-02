@@ -74,12 +74,16 @@ func (p languageProvider) label(model string) string {
 // The launch-time snapshot contains no credentials. Removing the selected
 // provider leaves the route off, even when other providers have saved keys.
 type languageSelection struct {
-	Connections []languageConnection `json:"connections,omitempty"`
-	Active      string               `json:"active"`
-	Models      map[string]string    `json:"models"`
+	SpeechApproval string               `json:"speech_approval,omitempty"`
+	Connections    []languageConnection `json:"connections,omitempty"`
+	Active         string               `json:"active"`
+	Models         map[string]string    `json:"models"`
 }
 
 func (cfg languageSelection) valid() bool {
+	if cfg.SpeechApproval != "" && (cfg.Active == "" || !languageIDPattern.MatchString("connection-"+cfg.SpeechApproval)) {
+		return false
+	}
 	if cfg.Active != "" && cfg.Models[cfg.Active] == "" {
 		return false
 	}
@@ -131,6 +135,11 @@ func (cfg languageSelection) edit(p languageProvider, model string, remove, sele
 			next.Active = p.id
 		}
 		next.Models[p.id] = model
+	}
+	// Editing the selected account, changing models or switching connections
+	// never carries speech consent. Other accounts can be managed independently.
+	if next.Active == cfg.Active && p.id != cfg.Active {
+		next.SpeechApproval = cfg.SpeechApproval
 	}
 	return next, nil
 }

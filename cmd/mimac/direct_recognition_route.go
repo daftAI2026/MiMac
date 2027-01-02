@@ -126,6 +126,8 @@ func (r *directRecognitionRoute) deliverFinalTranscript(token bridge.SessionToke
 }
 
 type directRecognitionSink struct {
+	polishOwner        *historyPress
+	drainLife          context.Context
 	remotePauseScoring bool
 	revision           *revisionWorker
 	pipeline           *pressPipeline
@@ -211,6 +213,9 @@ func (s *directRecognitionSink) Drain(ctx context.Context) error {
 	if s.revision != nil {
 		s.finishRevision(ctx)
 	}
+	if s.polishOwner != nil {
+		s.drainLife = ctx
+	}
 	return nil
 }
 func (s *directRecognitionSink) Transcript() (string, bool, error) {
@@ -219,10 +224,11 @@ func (s *directRecognitionSink) Transcript() (string, bool, error) {
 		if s.onTranscript != nil {
 			s.onTranscript(s.recognizer, s.acceptedPartials.Load())
 		}
+		s.proposeDictation(text)
 		s.mu.Lock()
 		if !s.closed {
 			safe := bindFinalTranscriptTarget(s.target, text)
-			if p := s.pipeline; p != nil && (p.cleanup.Policy.Enabled || p.revision != nil) {
+			if p := s.pipeline; p != nil && (p.cleanup.Policy.Enabled || p.revision != nil || p.model != nil) {
 				p.safe.Store(safe)
 			}
 		}

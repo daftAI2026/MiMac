@@ -46,13 +46,15 @@ func testedDraft(p languageProvider, model, key string) languageTestReceipt {
 }
 
 type languagePanel struct {
-	tested    map[string]bool
-	receipt   languageTestReceipt
-	scope     *privacy.PostStopScope
-	openStore polishStoreOpener
-	path      string
-	selection languageSelection
-	loadErr   error
+	auto        *dictationGrant
+	speechError string
+	tested      map[string]bool
+	receipt     languageTestReceipt
+	scope       *privacy.PostStopScope
+	openStore   polishStoreOpener
+	path        string
+	selection   languageSelection
+	loadErr     error
 	// A sheet owns its draft and pending confirmation, never a history row.
 	editing                            languageProvider
 	connection                         languageConnection
@@ -210,6 +212,8 @@ func (s *shell) updateLanguagePlugin(p languageProvider, model, key string, remo
 	passed := !remove && d.receipt == testedDraft(p, model, key)
 	modalID := s.settingsModalID
 	path, openStore := d.path, d.openStore
+	d.revokeDictation()
+	d.speechError = ""
 	d.saving, s.toolError = true, ""
 	s.clearLanguagePolish()
 	s.invalidateSettingsModal()
@@ -243,6 +247,7 @@ func (s *shell) updateLanguagePlugin(p languageProvider, model, key string, remo
 					s.closeSettingsModal()
 				}
 			}
+			d.bindDictation()
 			s.bindLanguagePolish()
 			s.invalidateSettingsModal()
 		})

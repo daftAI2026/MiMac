@@ -61,3 +61,14 @@ func TestSpeechRecognitionManagementCallbackKinds(t *testing.T) {
 		t.Fatalf("speech management callbacks = vocabulary %d, components %d; want 1 each", vocabulary, components)
 	}
 }
+
+func TestPostStopLanguageModelIsAnIndependentToggle(t *testing.T) {
+	var values []bool
+	c := Control{callbacks: Callbacks{DictationPolish: func(on bool) { values = append(values, on) }}}
+	for _, v := range []int32{-1, 0, 1, 2} {
+		c.dispatchChange(28, v)
+	}
+	if !slices.Equal(values, []bool{false, true}) {
+		t.Fatal(values)
+	}
+}

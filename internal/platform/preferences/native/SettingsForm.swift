@@ -38,6 +38,10 @@ private struct PreferencesState: Decodable {
     var CopyDictationToClipboard = false
     var AutomaticDictationFallback: Bool? = nil
     var LocalCaptionFallback: Bool? = nil
+    var DictationPolish = false
+    var DictationPolishTarget = ""
+    var DictationPolishNote = ""
+    var DictationPolishBusy = false
     var CleanupEnabled: Bool? = nil
     var CleanupSpacing: Bool? = nil
     var CleanupFilenames: Bool? = nil
@@ -632,8 +636,31 @@ private struct SettingsForm: View {
                 .accessibilityIdentifier("dictation-cleanup-filenames")
                 .accessibilityHint("只整理明确拼读且符合支持格式的文件名。")
                 .disabled(!enabled)
+
+            if !state.DictationPolishNote.isEmpty {
+                Toggle(isOn: toggle(state.DictationPolish, kind: 28)) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("听写时使用语言模型")
+                        if !state.DictationPolishTarget.isEmpty {
+                            Text(state.DictationPolishTarget)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.disabled)
+                        }
+                        Text(state.DictationPolishNote)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .id("dictation-polish-\(state.DictationPolish)-\(state.DictationPolishTarget)")
+                .accessibilityLabel("听写时使用语言模型")
+                .accessibilityHint(state.DictationPolishTarget + " " + state.DictationPolishNote)
+                .accessibilityIdentifier("dictation-model-post-stop")
+                .disabled(state.DictationPolishBusy || state.DictationPolishTarget.isEmpty)
+            }
         } header: {
-            Text("本机文字整理").font(.system(size: state.BodySize, weight: .semibold))
+            Text("文字整理").font(.system(size: state.BodySize, weight: .semibold))
         }
     }
 

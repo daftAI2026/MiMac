@@ -76,7 +76,9 @@ func conversationInputs(req Request, history []chatMessage, compactLocal bool) (
 		return "", nil, errInput
 	}
 	prompt := systemPrompt
-	if compactLocal && len(req.ScopedTerms) == 0 {
+	if req.dictation {
+		prompt = dictationPrompt
+	} else if compactLocal && len(req.ScopedTerms) == 0 {
 		prompt = compactLocalSystemPrompt
 	}
 	messages := make([]chatMessage, 0, len(history)+2)

@@ -350,6 +350,10 @@ func (c *Control) dispatchChange(kind, value int32) {
 		if value == 0 && c.callbacks.ManageVocabulary != nil {
 			c.callbacks.ManageVocabulary()
 		}
+	case 28:
+		if callback, ok := boolCallback(c.callbacks.DictationPolish, value); ok {
+			callback()
+		}
 	case 27:
 		if value == 0 && c.callbacks.ManageOfflineComponents != nil {
 			c.callbacks.ManageOfflineComponents()

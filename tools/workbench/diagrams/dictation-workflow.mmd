@@ -46,7 +46,10 @@ flowchart LR
     turns -.->|已有对话撤权| revokedTurns["清除本轮上下文<br/>再次授权另开对话"]
     revokedTurns -.->|保留原稿| settle
     settle -->|仅在唯一结算前取舍| rules["直连定稿 · 按下时冻结本机规则<br/>可选间距与文件名整理"]
-    rules -->|复制本轮定稿 · 原样或整理结果| middle
+    rules -->|未启用或无有效候选| middle
+    rules -.->|冻结单独授权 · 核对输入位置| modelStop["直连听写 · 松键收齐后一次请求<br/>本句与整理指令 · 不带录音和词库"]
+    modelStop -->|正式锁靶前 · 失败或超时回退| approvedEdit["校验格式、明确改口与原稿<br/>撤权、新按或过期均丢弃候选"]
+    approvedEdit -->|同一会话 · 仅取一次| middle
     spans -->|录音中已确认前缀 · 启用字幕时| middle
     spans -->|松键与 EOF 后合并完整定稿| middle
     spans -->|撤销或不可恢复的分段失败| abort["取消工作并释放租约<br/>不交付片段"]

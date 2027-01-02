@@ -324,7 +324,11 @@ func (c *Client) polish(ctx context.Context, req Request, history []chatMessage,
 	if key := c.config.APIKey; key != "" && strings.Contains(candidate, key) {
 		return resp, errResponse
 	}
-	if result := ValidateCandidate(req.RawText, candidate); !result.Accepted {
+	check := ValidateCandidate
+	if req.dictation {
+		check = validateDictation
+	}
+	if result := check(req.RawText, candidate); !result.Accepted {
 		resp.Status = StatusRejected
 		return resp, errors.New(result.RejectionReason)
 	}

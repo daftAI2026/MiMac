@@ -130,6 +130,9 @@ func (h *audioSessionHost) Submit(effect bridge.Effect) error {
 				traceAudioSession(e.Token.Device().Generation(), 0, e.Token.ID(), "close_gate", errOfflineParent)
 			}
 			p.revoked.Store(true)
+			if p.stopPolish != nil {
+				p.stopPolish()
+			}
 			p.retireRelay()
 			if !p.awaitingCommit.Load() {
 				p.middleSession().ObserveCapture(dictation.CaptureSnapshot{Token: e.Token, Kind: dictation.CaptureCanceled})
@@ -413,6 +416,9 @@ func (s *shell) audioSessionManifest() pluginrt.Manifest {
 						direct.onTranscript = press.recordRecognitionTrace
 						if press.direct && press.relay == nil && direct.token == token {
 							direct.pipeline = plan.pipeline
+							if press.polishLife != nil && press.capture == nil {
+								direct.polishOwner = press
+							}
 						}
 					}
 					resources.RetainRecording = press.audio || (press.relay != nil && resources.SampleRate == 16000)

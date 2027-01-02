@@ -38,6 +38,8 @@ type pressSource struct {
 // Each physical press captures its tool and retention choices before audio starts.
 // Switching tools or toggling retention cannot reattribute an older result.
 type historyPress struct {
+	polishLife            context.Context
+	stopPolish            context.CancelFunc
 	source                pressSource
 	token                 bridge.SessionToken
 	clipboardGuard        *textoutput.ClipboardGuard
@@ -215,6 +217,9 @@ func (s *shell) beginHistoryPressWithObserver(token bridge.SessionToken, watch d
 	press.host = s.audioSession
 	if h := press.host; h != nil {
 		if plan, ok := h.planFor(token); ok {
+			if direct && plan.pipeline != nil && plan.pipeline.model != nil {
+				press.polishLife, press.stopPolish = context.WithCancel(context.Background())
+			}
 			press.source = pressSource{plan.system, plan.owner, plan.connection, plan.identity}
 		} else {
 			press.source = pressSource{nil, h.owner, h.connection, h.identity}

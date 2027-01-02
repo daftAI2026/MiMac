@@ -53,17 +53,18 @@ func (v *p0Caption) presentFinal(t bridge.SessionToken, text string) bool {
 
 type p0Fixture struct {
 	*shell
-	device     bridge.Device
-	tasks      chan func()
-	editor     *transcriptTargetTestStub
-	caption    *p0Caption
-	history    *dictationhistory.Store
-	captureErr error
-	unknown    bool
-	raw        string
-	source     *hostPCMSource
-	recognizer *appleRecognizerTestStub
-	opened     chan *compiledVocabulary
+	device      bridge.Device
+	tasks       chan func()
+	editor      *transcriptTargetTestStub
+	caption     *p0Caption
+	history     *dictationhistory.Store
+	preparation transcriptTarget
+	captureErr  error
+	unknown     bool
+	raw         string
+	source      *hostPCMSource
+	recognizer  *appleRecognizerTestStub
+	opened      chan *compiledVocabulary
 }
 
 func newP0Fixture(t *testing.T, raw string) *p0Fixture {
@@ -89,7 +90,7 @@ func newP0Fixture(t *testing.T, raw string) *p0Fixture {
 		return f.recognizer, nil
 	}
 	r, err := newDirectRecognitionRoute("fixture", func(ctx context.Context) (localRecognizer, error) { return open(ctx, nil) }, func() (transcriptTarget, error) {
-		return &directTranscript{checksProtection: !f.unknown, capture: func() (transcriptTarget, error) {
+		return &directTranscript{preparation: f.preparation, checksProtection: !f.unknown, capture: func() (transcriptTarget, error) {
 			if f.captureErr != nil {
 				return nil, f.captureErr
 			}

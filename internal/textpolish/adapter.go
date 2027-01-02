@@ -22,6 +22,7 @@ const (
 // Request is a read-only snapshot for one call. ScopedTerms may only contain
 // literal matches in RawText. Authorization must be fresh for this endpoint.
 type Request struct {
+	dictation            bool // Set only by PolishDictation.
 	RawText              string
 	ScopedTerms          []string
 	Mode                 Mode

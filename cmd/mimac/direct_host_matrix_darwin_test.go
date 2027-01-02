@@ -71,6 +71,9 @@ func TestNativeDirectHostMatrix(t *testing.T) {
 		runMatrixRoute(t, openAISpeechToolID, []matrixCase{
 			{"pipeline_exact", "input", "input", "", false, nil},
 			{"pipeline_ambiguous", "textarea", "textarea", "", false, nil},
+			{"pipeline_model", "input", "input", "", false, nil},
+			{"pipeline_model_off", "input", "input", "", false, nil},
+			{"pipeline_model_failure", "textarea", "textarea", "", false, nil},
 			{"history_audio_only", "input", "input", "", false, nil},
 			{"history_text_only", "textarea", "textarea", "", false, nil},
 			{"history_disabled", "input", "input", "", false, nil},
@@ -345,10 +348,41 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				switch tc.name {
 				case "pipeline_exact", "history_audio_only", "history_text_only", "history_disabled":
 					text = "用Node.js写，支持 API 和 3 个，v1.02 0017"
+				case "pipeline_model", "pipeline_model_off", "pipeline_model_failure":
+					raw = "我们明天上午开会，改成明天下午开会。"
+					text = raw
+					if tc.name == "pipeline_model" {
+						text = "我们明天下午开会。"
+					}
 				case "pipeline_ambiguous":
 					raw = "Cloud Code 与 Google Cloud Code"
 					text = raw
 				}
+			}
+			var corrections atomic.Int32
+			if strings.HasPrefix(tc.name, "pipeline_model") {
+				service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					corrections.Add(1)
+					body, _ := io.ReadAll(r.Body)
+					if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" || !strings.Contains(string(body), raw) {
+						t.Error("unexpected correction input")
+					}
+					if tc.name == "pipeline_model_failure" {
+						w.WriteHeader(503)
+						return
+					}
+					// Deliberately exceed the entire AX delivery budget.
+					time.Sleep(650 * time.Millisecond)
+					w.Header().Set("Content-Type", "application/json")
+					io.WriteString(w, `{"model":"selected","choices":[{"index":0,"message":{"role":"assistant","content":"我们明天下午开会。"},"finish_reason":"stop"}]}`)
+				}))
+				defer service.Close()
+				panel := speechPanelFixture(t, service.URL)
+				if tc.name != "pipeline_model_off" {
+					toggleModelForTest(t, &shell{languageModels: panel}, true)
+				}
+				mygo.RunOnMain(func() { s.languageModels = panel })
+				defer mygo.RunOnMain(func() { s.languageModels = nil })
 			}
 			keepText := tc.name != "history_disabled" && tc.name != "history_audio_only"
 			keepAudio := tc.name != "history_disabled" && tc.name != "history_text_only"
@@ -420,7 +454,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					t.Fatal("first utterance never painted and revealed")
 				}
 			}
-			if count.Load() != int32(n) || currentSource(t) != initial {
+			if corrections.Load() != 0 || count.Load() != int32(n) || currentSource(t) != initial {
 				t.Fatal("request or input switch before release")
 			}
 			if tc.name == "new_copy" {
@@ -1008,6 +1042,16 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			}
 			t.Logf("receipt=%s clipboard_disposition=%s original_record=%s mutations=%d", receipt, disposition, history.id, countMutations)
 			t.Logf("press=%d session=%d %s->%s samples=%d keys=%s pastes=%s exact=true history=%d source_unchanged=true final_reply_to_idle=%v", n+1, active.Token.ID(), tc.start, tc.end, samples, keys, pastes, historySize, elapsed)
+			if strings.HasPrefix(tc.name, "pipeline_model") {
+				wantCalls := int32(1)
+				if tc.name == "pipeline_model_off" {
+					wantCalls = 0
+				}
+				if corrections.Load() != wantCalls {
+					t.Fatalf("model requests=%d want=%d", corrections.Load(), wantCalls)
+				}
+				t.Logf("post-stop model requests=%d", wantCalls)
+			}
 			completed++
 		}) {
 			return

@@ -46,10 +46,14 @@ type State struct {
 	LocalCaptionFallback       bool
 	CanUseLocalCaptions        bool
 	// Cleanup uses deterministic local rules on the next final transcript.
-	CleanupEnabled   bool
-	CleanupSpacing   bool
-	CleanupFilenames bool
-	EarlyLocalPieces bool
+	CleanupEnabled        bool
+	CleanupSpacing        bool
+	CleanupFilenames      bool
+	DictationPolish       bool
+	DictationPolishTarget string
+	DictationPolishNote   string
+	DictationPolishBusy   bool
+	EarlyLocalPieces      bool
 	// Management actions are shown only while their corresponding local
 	// recognition settings are available in the host.
 	CanManageVocabulary        bool
@@ -122,6 +126,7 @@ type Callbacks struct {
 	CleanupEnabled             func(bool)
 	CleanupSpacing             func(bool)
 	CleanupFilenames           func(bool)
+	DictationPolish            func(bool)
 	EarlyLocalPieces           func(bool)
 	ManageVocabulary           func()
 	ManageOfflineComponents    func()

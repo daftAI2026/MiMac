@@ -34,6 +34,9 @@ type dictationDeliveryNotice struct {
 func (s *shell) revokeVoiceDesktop() {
 	if p := s.desktopPress; p != nil {
 		p.revoked.Store(true)
+		if p.stopPolish != nil {
+			p.stopPolish()
+		}
 		if s.clipboardPress == p {
 			s.clipboardPress = nil
 		}
@@ -519,6 +522,9 @@ func (s *shell) finishAudioPressWithDrain(host *audioSessionHost, current bridge
 	var press *historyPress
 	if value, ok := host.historyPresses.LoadAndDelete(token); ok {
 		press = value.(*historyPress)
+		if press.stopPolish != nil {
+			press.stopPolish()
+		}
 	}
 	active := current.HasSession && current.Session.Token == token
 	if !active && press == nil {
