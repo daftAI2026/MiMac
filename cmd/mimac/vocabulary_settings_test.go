@@ -191,19 +191,21 @@ func TestCancelingHotwordEditDiscardsDraft(t *testing.T) {
 	}
 }
 
-func installVocabularyTestDispatcher(s *shell) <-chan struct{} {
-	posts := make(chan struct{}, 4)
+// Match MyGo's single-threaded UI dispatch. The loading worker can post
+// during a click, but cannot mutate the editor while the tester is drawing.
+func installVocabularyTestDispatcher(s *shell) <-chan func() {
+	posts := make(chan func(), 4)
 	s.vocabularyEditor.postMain = func(fn func()) {
-		fn()
-		posts <- struct{}{}
+		posts <- fn
 	}
 	return posts
 }
 
-func waitVocabularyTestPost(t *testing.T, posts <-chan struct{}) {
+func waitVocabularyTestPost(t *testing.T, posts <-chan func()) {
 	t.Helper()
 	select {
-	case <-posts:
+	case fn := <-posts:
+		fn()
 	case <-time.After(3 * time.Second):
 		t.Fatal("vocabulary configuration worker did not return to the UI")
 	}

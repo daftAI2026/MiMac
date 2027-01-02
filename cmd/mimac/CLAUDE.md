@@ -105,4 +105,5 @@ The host composes application windows, the native device menu, voice tools, two-
 - [系统麦](sysmic_direct.go) 与遥控器共享 [Apple 识别](apple_audio.go)、[Hex](hex_recognition.go)、本机模型以及[流式和 HTTP 批量识别](openai_speech.go) 构造。每句冻结目标，由音频运行时启动识别、报告失败并在排空或取消后释放。遥控器独自持有 ATVV 连接。不可执行时监听器放行新按键。历史冻结本句来源，[字幕](voice_overlay.go)和[定稿](dictation_result.go)按会话令牌核对设备身份、代次及系统麦实例或遥控器连接。外部输入法结果未决且剪贴板换代时只允许手动取回。直连借板或发键前明确拒绝且未发送时，在原记录回填发送前阻断。单独的超时错误、取消和已发事件均不推断为阻断。
 - [短句实验](pause_revision.go)随本机整理逐按冻结，仅显式启用。松键先撤销识别预览，保留同稿整理请求至既有定稿时限。收到首段清空短稿。停止抑制首段回调时，排空后查询识别器的累计样本以判定短稿是否失效。候选不持有焦点或写入能力。
 
+- [百炼实时识别](qwen_stream.go)从供应商草稿读取 WebSocket 配置。按压时只为北京默认流式接口编译逐词授权，连接就绪前撤销会取消初始化。共享字幕、投递及历史结算由原直连路由负责。[本地双工测试](qwen_stream_test.go)覆盖按住期间收到字幕和松手单次交付。
 - [个人热词](vocabulary_settings.go)从托管 Qwen 详情打开，后台通过[词库宿主](vocabulary_host.go)读写。保存后发布本地提示与独立授权的云词视图。按键期间固定同一快照。[设置测试](vocabulary_settings_test.go)使用临时词库。

@@ -107,13 +107,19 @@ flowchart LR
     migrateSeed --> providerConfig
     providerConfig -->|测试当前草稿| connectionProbe["单次有时限探测；底栏显示进度与结果"]
     connectionProbe -->|编辑字段或关闭弹窗| probeCancel["取消探测并清除反馈"]
-    connectionProbe -->|兼容 API、Deepgram、ElevenLabs 或百炼| silentRequest["协议适配器发送短静音请求"]
+    connectionProbe -->|兼容 API、Deepgram、ElevenLabs 或百炼批量| silentRequest["协议适配器发送短静音请求"]
     connectionProbe -->|Seed-ASR| streamProbe["WebSocket 验证认证与启动应答"]
+    connectionProbe -->|百炼实时| socketProbe["仅测试 WebSocket 握手，不发送音频和热词"]
+    socketProbe --> probeStatus
     silentRequest --> probeStatus["分类回执只更新当前弹窗"]
     streamProbe --> probeStatus
     providerConfig --> providerKey["保存时按应用、接口和凭据类型更新对应的钥匙串条目"]
     providerKey -->|豆包 Seed-ASR| providerStream["分别选择模型版本、计费资源与鉴权；按下时建立 WebSocket，流式上传并接收临时与最终文字"]
-    providerKey -->|兼容 API、Deepgram、ElevenLabs 或百炼| providerPCM["本次按压缓冲有界 PCM，松键后发起一次转写请求"]
+    providerKey -->|兼容 API、Deepgram、ElevenLabs 或百炼批量| providerPCM["本次按压缓冲有界 PCM，松键后发起一次转写请求"]
+    providerKey -->|百炼实时| qwenWs["按下后同时发送音频与接收字幕<br/>当前句替换，已确认句保留"]
+    qwenWs -->|临时结果| captions
+    qwenWs -->|松键并收到任务结束| finalText
+    qwenWs -->|取消或中断| discard
     providerStream -->|临时结果| captions
     providerStream -->|最终结果| finalText
     providerStream -->|取消| discard

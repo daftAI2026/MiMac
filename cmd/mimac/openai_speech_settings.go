@@ -152,12 +152,20 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 		} else {
 			cfg := &draft.editing.batch
 			transcriptModel(c, a, "识别模型", "模型", "输入模型名称", &cfg.Model, draft, busy, indicator, selectProvider, cloudSettingsShowLeadingLine(draft))
-			transcriptDescription(c, a, "出字时机", "松键后转写")
+			if provider.qwenStream() {
+				transcriptDescription(c, a, "出字时机", "边说边出字")
+			} else {
+				transcriptDescription(c, a, "出字时机", "松键后转写")
+			}
 			transcriptDescription(c, a, "适用语种", provider.languages(cfg.Model))
 			if provider.dashScope() {
 				dashScopeRegionSettings(c, a, provider, &cfg.BaseURL, busy, indicator)
 			}
-			transcriptField(c, a, "接口地址", "输入 Base URL", &cfg.BaseURL, 2048, false, busy)
+			addressHint := "输入 Base URL"
+			if provider.qwenStream() {
+				addressHint = "输入 wss:// 服务地址"
+			}
+			transcriptField(c, a, "接口地址", addressHint, &cfg.BaseURL, 2048, false, busy)
 			if provider != siliconProvider {
 				languageHint := "自动检测"
 				if provider == elevenLabsProvider || provider.dashScope() {
@@ -220,7 +228,14 @@ func (s *shell) openAISpeechProviderSettings(c *ui.Context, a appearance, tool *
 	})
 	draft.catalogEdited(prior, priorKey != draft.key || priorCredentials != draft.credentials, priorCustomModel != draft.customModel)
 	if provider.dashScope() {
-		ui.Text(c, "百炼 API Key 须与接口同地域。也可填该地域的工作空间地址。").
+		hint := "百炼 API Key 须与接口同地域。也可填该地域的工作空间地址。"
+		if provider.qwenStream() {
+			hint = "按下后音频会实时发往所选接口。请使用同地域的 API Key。"
+			if qwenHotwordTarget(draft.editing.batch) {
+				hint += "在本机 Qwen 的个人热词中逐词授权。"
+			}
+		}
+		ui.Text(c, hint).
 			FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Margin(0, settingsRowInset)
 	} else if seed {
 		hint := "在豆包语音控制台开通所选流式资源。"
@@ -272,18 +287,22 @@ func transcriptModel(c *ui.Context, a appearance, title, field, placeholder stri
 	transcriptRow(c, a, title, func() {
 		settingsMenuAccessory(c, a, buttonLabel, "选择识别模型", busy, indicator, func(menu *ui.Menu) {
 			if provider.dashScope() {
-				for _, family := range []speechProvider{qwenProvider, funASRProvider} {
-					option := family.models()[0]
-					if menu.Item(option.label).Checked(provider == family && current.id == option.id).Chosen() && !busy {
-						if provider == family {
-							*value, draft.customModel = option.id, false
-						} else {
-							selectProvider(family)
-							if draft.editing.provider == family {
-								draft.editing.batch.Model, draft.customModel = option.id, false
+				for _, family := range speechProviders {
+					if !family.dashScope() {
+						continue
+					}
+					for _, option := range family.models() {
+						if menu.Item(option.label).Checked(provider == family && current.id == option.id).Chosen() && !busy {
+							if provider == family {
+								*value, draft.customModel = option.id, false
+							} else {
+								selectProvider(family)
+								if draft.editing.provider == family {
+									draft.editing.batch.Model, draft.customModel = option.id, false
+								}
 							}
+							c.Invalidate()
 						}
-						c.Invalidate()
 					}
 				}
 			} else {
@@ -294,7 +313,7 @@ func transcriptModel(c *ui.Context, a appearance, title, field, placeholder stri
 					}
 				}
 			}
-			if menu.Item("自定义").Checked(current.id == "").Chosen() && !busy {
+			if !provider.qwenStream() && menu.Item("自定义").Checked(current.id == "").Chosen() && !busy {
 				draft.customModel = true
 				c.Invalidate()
 			}
@@ -417,7 +436,7 @@ func (d *openAISpeechSettingsDraft) validatedSelection() (cloudSpeechSelection, 
 		return selection, volcASRAccount(cfg), value, nil
 	}
 	cfg, err := selection.batch.Normalize()
-	if err != nil || strings.TrimSpace(selection.batch.BaseURL) == "" || strings.TrimSpace(selection.batch.Model) == "" {
+	if err != nil || cfg.Protocol != selection.provider.protocol || strings.TrimSpace(selection.batch.BaseURL) == "" || strings.TrimSpace(selection.batch.Model) == "" {
 		return selection, "", "", openaispeech.ErrInvalidConfig
 	}
 	if d.destinationChanged() {

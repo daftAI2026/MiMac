@@ -66,6 +66,7 @@ flowchart LR
     manual["历史录音手动转写"] -->|空闲时独占| arbiter
     arbiter --> worker["唯一托管进程，经私有管道读取 16 kHz PCM<br/>识别配置持有运行时，小米断连只释放自己的音源"]
     worker --> asrChoice{"托管 Qwen、原生 arm64、macOS 15 及以上<br/>包内有同型号 MLX，1.7B 另需内存大于 8 GiB？"}
+    mlxInputs["Dev 按已核验资源装配<br/>本地 arm64 Preview 可选 0.6B、草稿和 VAD"] --> asrChoice
     asrChoice -->|是| mlxLoad["校验并加载 MLX，空闲池上限 512 MiB，握手前不送音频"]
     asrChoice -->|否| builtinLoad["沿用内置推理后端"]
     mlxLoad -->|首次启动失败且租约有效，回收后| builtinLoad
@@ -124,6 +125,11 @@ flowchart LR
     offline -->|音源 EOF 后提交，取消终止请求| routeOwner
     provider --> routeOwner
     provider --> keychain["钥匙串：按 Bundle、接口与凭据类型隔离密钥"]
+    cloudPresets --> qwenDuplex["百炼 Qwen 实时识别<br/>按下后双向传输，字幕按句替换"]
+    qwenDuplex --> qwenWire["4 和 3.1 发送 PCM 帧，3 使用 JSON 事件<br/>仅已确认的句子进入定稿"]
+    frozenTerms -->|北京默认接口逐词授权| qwenWire
+    qwenDuplex --> keychain
+    qwenWire -->|松键等待任务结束，取消则关闭连接| routeOwner
     cloudPresets --> volcASR["可选 Seed-ASR 1.0 或 2.0 · 小时版或并发版
 按键开始连接，采集中上传 16 kHz PCM，松键发送末帧
 会话取消或定稿后关闭 WebSocket"]

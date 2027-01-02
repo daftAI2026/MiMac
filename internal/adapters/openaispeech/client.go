@@ -31,6 +31,9 @@ type Client struct {
 }
 
 func NewClient(config Config) (*Client, error) {
+	if config.IsQwenStream() {
+		return nil, ErrInvalidConfig
+	}
 	config, err := config.Normalize()
 	if err != nil {
 		return nil, err

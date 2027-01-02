@@ -227,7 +227,7 @@ func (s cloudSpeechSettings) fallbackSelection(dir string) (cloudSpeechSelection
 		}
 	}
 	choose := func(provider speechProvider) (cloudSpeechSelection, bool) {
-		if provider == (speechProvider{}) || provider == seedProvider || !s.Batch[provider.key].UseForDictationFallback {
+		if provider == (speechProvider{}) || provider == seedProvider || provider.qwenStream() || !s.Batch[provider.key].UseForDictationFallback {
 			return cloudSpeechSelection{}, false
 		}
 		selection, err := s.selection(dir, provider)
@@ -287,7 +287,7 @@ func setCloudSpeechFallbackProvider(path string, key string) (cloudSpeechSetting
 				break
 			}
 		}
-		if key != appleSpeechToolID && selected == (speechProvider{}) {
+		if selected.qwenStream() || (key != appleSpeechToolID && selected == (speechProvider{})) {
 			return cloudSpeechSettings{}, openaispeech.ErrInvalidConfig
 		}
 		if selected == seedProvider {
@@ -363,7 +363,7 @@ func (s *shell) cloudSpeechTool() *voiceTool {
 
 func (t *voiceTool) setCloudSpeechProvider(provider speechProvider) {
 	t.liveText = voiceToolLiveTextUnsupported
-	if provider == seedProvider {
+	if provider == seedProvider || provider.qwenStream() {
 		t.liveText = voiceToolLiveTextSupported
 	}
 }

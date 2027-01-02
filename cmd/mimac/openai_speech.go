@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/adapters/qwenlive"
 	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/platform/secretstore"
 	"mimac.local/mimac/internal/voicetools"
@@ -75,6 +76,9 @@ func cloudRecognition(config audioRouteConfig, capture func() (transcriptTarget,
 		if err != nil {
 			return nil, errOpenAISpeechKeychain
 		}
+		if selection.provider.qwenStream() {
+			return selection.openQwenStream(ctx, store, v)
+		}
 		return selection.openBatch(ctx, store, v)
 	}
 	open := func(ctx context.Context) (localRecognizer, error) { return openWithVocabulary(ctx, nil) }
@@ -83,6 +87,13 @@ func cloudRecognition(config audioRouteConfig, capture func() (transcriptTarget,
 	switch selection.provider {
 	case seedProvider:
 		route, err = seedRecognition(open, capture, directRecognitionPartials{enabled: config.PartialsEnabled, onPartial: config.OnPartial})
+	case qwenLiveProvider, qwenRealtimeProvider:
+		route, err = newDirectRecognitionRoute("qwen-streaming", open, capture, directRecognitionPartials{enabled: config.PartialsEnabled, onPartial: config.OnPartial})
+		if err == nil {
+			route.openTimeout = qwenlive.OpenTimeout
+			route.drainTimeout = qwenlive.FinalTimeout + 2*time.Second
+			route.readyOnPCM = true
+		}
 	case speechProvider{}:
 		return nil, errAudioSessionResourcesNotReady
 	default:
@@ -138,6 +149,9 @@ func (s cloudSpeechSelection) open(ctx context.Context, store secretstore.Store)
 	if s.provider == seedProvider {
 		return openSeedSpeechRecognizer(ctx, store, s.seed, nil)
 	}
+	if s.provider.qwenStream() {
+		return s.openQwenStream(ctx, store, nil)
+	}
 	sink, err := openBatchSpeechRecognizer(ctx, store, s.batch, s.provider)
 	if err != nil {
 		return nil, err
@@ -165,9 +179,9 @@ func openAISpeechFailureText(err error) string {
 		return volcASRFailureText(err)
 	}
 	switch {
-	case errors.Is(err, openaispeech.ErrAudioTooLong):
+	case errors.Is(err, qwenlive.ErrAudioTooLong), errors.Is(err, openaispeech.ErrAudioTooLong):
 		return "录音超过转写长度上限，请缩短后重试"
-	case errors.Is(err, openaispeech.ErrUnauthorized), errors.Is(err, errOpenAISpeechKeyMissing):
+	case errors.Is(err, qwenlive.ErrCredentials), errors.Is(err, openaispeech.ErrUnauthorized), errors.Is(err, errOpenAISpeechKeyMissing):
 		return "转写服务未授权，请检查 API 密钥"
 	case errors.Is(err, errOpenAISpeechKeychain):
 		return "无法读取 API 密钥，请检查钥匙串"
@@ -175,13 +189,15 @@ func openAISpeechFailureText(err error) string {
 		return "转写服务请求过多，请稍后重试"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "转写超时，请稍后重试"
-	case errors.Is(err, openaispeech.ErrNetwork):
+	case errors.Is(err, qwenlive.ErrTransport):
+		return "实时识别连接中断，请检查网络"
+	case errors.Is(err, qwenlive.ErrConnect), errors.Is(err, openaispeech.ErrNetwork):
 		return "无法连接转写服务，请检查网络和接口地址"
-	case errors.Is(err, openaispeech.ErrServer):
+	case errors.Is(err, qwenlive.ErrServer), errors.Is(err, openaispeech.ErrServer):
 		return "转写服务暂不可用，请稍后重试"
-	case errors.Is(err, openaispeech.ErrRequest):
+	case errors.Is(err, qwenlive.ErrConfig), errors.Is(err, openaispeech.ErrRequest):
 		return "转写请求被拒绝，请检查接口地址和模型"
-	case errors.Is(err, openaispeech.ErrResponse):
+	case errors.Is(err, qwenlive.ErrProtocol), errors.Is(err, openaispeech.ErrResponse):
 		return "转写服务返回了无法识别的结果"
 	default:
 		return volcASRFailureText(err)

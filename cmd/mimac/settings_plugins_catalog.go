@@ -291,6 +291,7 @@ func (s *shell) refreshCloudProviderStatuses(only string) {
 		}
 		configuredChoices := inventory.configured
 		for _, provider := range configuredChoices {
+			statuses[provider.key] = true // Concrete protocol controls its own credentials.
 			statuses[provider.vendor().key] = true
 		}
 		mygo.RunOnMain(func() {

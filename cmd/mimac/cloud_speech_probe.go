@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/adapters/qwenlive"
 	"mimac.local/mimac/internal/adapters/volcasr"
 	"mimac.local/mimac/internal/platform/secretstore"
 	"mimac.local/mimac/internal/privacy"
@@ -158,6 +159,12 @@ func runCloudSpeechProbe(ctx context.Context, selection cloudSpeechSelection, va
 	} else {
 		cfg.APIKey = value
 	}
+	if selection.provider.qwenStream() {
+		if cfg.Protocol != selection.provider.protocol {
+			return openaispeech.ErrInvalidConfig
+		}
+		return qwenlive.Probe(ctx, cfg.QwenStreamConfig(), qwenlive.Credentials{APIKey: cfg.APIKey})
+	}
 	client, err := openaispeech.NewClient(cfg)
 	if err != nil {
 		return err
@@ -169,7 +176,11 @@ func (d *openAISpeechSettingsDraft) setProbeResult(err error, elapsed time.Durat
 	d.probeFailed = err != nil
 	switch {
 	case err == nil:
-		d.probeStatus = fmt.Sprintf("连接成功 · %d ms", max(1, elapsed.Milliseconds()))
+		format := "连接成功 · %d ms"
+		if d.editing.provider.qwenStream() {
+			format = "握手成功 · %d ms"
+		}
+		d.probeStatus = fmt.Sprintf(format, max(1, elapsed.Milliseconds()))
 	case errors.Is(err, privacy.ErrLocalOnlyBlocked):
 		d.probeStatus = "严格本地模式已阻止云端连接测试"
 	case errors.Is(err, privacy.ErrEgressDenied):

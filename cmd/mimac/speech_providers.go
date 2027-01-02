@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/openaispeech"
+	"mimac.local/mimac/internal/adapters/qwenlive"
 	"mimac.local/mimac/internal/adapters/volcasr"
 )
 
@@ -36,6 +37,12 @@ var (
 	qwenProvider = speechProvider{name: "阿里云百炼", key: "aliyun-qwen", endpoint: openaispeech.QwenBaseURL,
 		model: openaispeech.QwenDefaultModel, protocol: openaispeech.ProtocolQwen,
 		websiteURL: "https://bailian.console.aliyun.com/", apiKeyURL: "https://bailian.console.aliyun.com/?tab=model#/api-key"}
+	qwenLiveProvider = speechProvider{name: "百炼 Qwen 流式识别", key: "aliyun-qwen-live", endpoint: qwenlive.DefaultEndpoint,
+		model: qwenlive.DefaultModel, protocol: openaispeech.ProtocolQwenLive,
+		websiteURL: qwenProvider.websiteURL, apiKeyURL: qwenProvider.apiKeyURL}
+	qwenRealtimeProvider = speechProvider{name: "百炼 Qwen3 实时识别", key: "aliyun-qwen-realtime", endpoint: qwenlive.RealtimeEndpoint,
+		model: qwenlive.RealtimeModel, protocol: openaispeech.ProtocolQwenRealtime,
+		websiteURL: qwenProvider.websiteURL, apiKeyURL: qwenProvider.apiKeyURL}
 	funASRProvider = speechProvider{name: "阿里云百炼 Fun-ASR", key: "aliyun-fun", endpoint: openaispeech.FunASRBaseURL,
 		model: openaispeech.FunASRDefaultModel, protocol: openaispeech.ProtocolFunASR,
 		websiteURL: "https://bailian.console.aliyun.com/", apiKeyURL: "https://bailian.console.aliyun.com/?tab=model#/api-key"}
@@ -43,11 +50,14 @@ var (
 		model: volcasr.DefaultResourceID, websiteURL: "https://www.volcengine.com/product/doubao-speech",
 		apiKeyURL: "https://console.volcengine.com/speech/app"}
 	customProvider  = speechProvider{name: "自定义 OpenAI 兼容", key: "custom"}
-	speechProviders = [...]speechProvider{seedProvider, qwenProvider, funASRProvider, siliconProvider,
+	speechProviders = [...]speechProvider{seedProvider, qwenProvider, qwenLiveProvider, qwenRealtimeProvider, funASRProvider, siliconProvider,
 		elevenLabsProvider, deepgramProvider, openAIProvider, groqProvider, customProvider}
 )
 
-func (p speechProvider) dashScope() bool { return p == qwenProvider || p == funASRProvider }
+func (p speechProvider) qwenStream() bool { return p == qwenLiveProvider || p == qwenRealtimeProvider }
+func (p speechProvider) dashScope() bool {
+	return p == qwenProvider || p == funASRProvider || p.qwenStream()
+}
 
 func (p speechProvider) vendor() speechProvider {
 	if p.dashScope() {
@@ -105,6 +115,13 @@ func (p speechProvider) models() []speechModelOption {
 		return []speechModelOption{{label: "Scribe v2", id: p.model}}
 	case qwenProvider:
 		return []speechModelOption{{label: "Qwen3-ASR-Flash", id: p.model}}
+	case qwenLiveProvider:
+		return []speechModelOption{
+			{label: "Qwen-Audio-4-ASR-Streaming", compactLabel: "Qwen 4 实时", id: p.model},
+			{label: "Qwen-Audio-3.1-ASR-Flash-Streaming", compactLabel: "Qwen 3.1 实时", id: "qwen-audio-3.1-asr-flash-streaming"},
+		}
+	case qwenRealtimeProvider:
+		return []speechModelOption{{label: "Qwen3-ASR-Flash-Realtime", compactLabel: "Qwen3 实时", id: p.model}}
 	case funASRProvider:
 		return []speechModelOption{{label: "Fun-ASR-Flash（2026-06-15）", id: p.model, compactLabel: "Fun-ASR-Flash"}}
 	default:
@@ -125,6 +142,8 @@ func (p speechProvider) languages(model string) string {
 	switch p {
 	case seedProvider:
 		return "中文、英语"
+	case qwenLiveProvider, qwenRealtimeProvider:
+		return "多语，含中文和英语"
 	case qwenProvider:
 		return "多语，含普通话、粤语、英语"
 	case funASRProvider:
@@ -189,7 +208,7 @@ func (p speechProvider) dashScopeSwitchEndpoint(previous string) string {
 		return p.endpoint
 	}
 	old, _ := url.Parse(previous)
-	if old.Scheme != "https" {
+	if old.Scheme != "https" && old.Scheme != "wss" {
 		return p.dashScopeEndpoint(region)
 	}
 	next, _ := url.Parse(p.endpoint)

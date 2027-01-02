@@ -458,6 +458,9 @@ func (s *shell) openAISpeechSettingsFooter(tool *voiceTool, requested *speechPro
 		primaryLabel: "保存", primaryDisabled: busy || testing || (!changed && !credentialEdited),
 		primary: func() { s.updateCloudSpeech(tool, draft, false) },
 	}
+	if draft.editing.provider.qwenStream() {
+		footer.testHint = "只测试 WebSocket 握手，不发送录音或热词。"
+	}
 	if stored {
 		footer.auxiliaryLabel = "移除凭据"
 		footer.auxiliaryDisabled = busy || testing || changed || credentialEdited

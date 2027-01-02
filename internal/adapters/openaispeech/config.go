@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"mimac.local/mimac/internal/adapters/qwenlive"
 )
 
 const (
@@ -48,7 +50,10 @@ const (
 	ProtocolDeepgram   Protocol = "deepgram"
 	ProtocolElevenLabs Protocol = "elevenlabs"
 	ProtocolQwen       Protocol = "qwen-asr"
-	ProtocolFunASR     Protocol = "fun-asr-flash"
+	// Live profiles share persisted settings and account scoping only.
+	ProtocolQwenLive     Protocol = "qwen-audio-asr-streaming"
+	ProtocolQwenRealtime Protocol = "qwen3-asr-realtime"
+	ProtocolFunASR       Protocol = "fun-asr-flash"
 )
 
 type Config struct {
@@ -81,6 +86,10 @@ func (c Config) Normalize() (Config, error) {
 		baseURL, model = ElevenLabsBaseURL, ElevenLabsDefaultModel
 	case ProtocolQwen:
 		baseURL, model = QwenBaseURL, QwenDefaultModel
+	case ProtocolQwenLive:
+		baseURL, model = qwenlive.DefaultEndpoint, qwenlive.DefaultModel
+	case ProtocolQwenRealtime:
+		baseURL, model = qwenlive.RealtimeEndpoint, qwenlive.RealtimeModel
 	case ProtocolFunASR:
 		baseURL, model = FunASRBaseURL, FunASRDefaultModel
 	default:
@@ -109,6 +118,17 @@ func (c Config) Normalize() (Config, error) {
 		!validText(c.Prompt, maxPromptBytes) || !ValidAPIKey(c.APIKey) ||
 		c.Timeout < 0 || c.Timeout > 5*time.Minute || c.MaxAudioBytes < 2 || c.MaxAudioBytes > maxAudioBytes || c.MaxAudioBytes%2 != 0 {
 		return Config{}, ErrInvalidConfig
+	}
+	if c.IsQwenStream() {
+		if c.UseForDictationFallback || c.Prompt != "" || (c.Model == qwenlive.RealtimeModel) != (c.Protocol == ProtocolQwenRealtime) {
+			return Config{}, ErrInvalidConfig
+		}
+		live, err := c.QwenStreamConfig().Normalize()
+		if err != nil {
+			return Config{}, ErrInvalidConfig
+		}
+		c.BaseURL = live.Endpoint
+		return c, nil
 	}
 	u, err := url.Parse(c.BaseURL)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
@@ -140,4 +160,14 @@ func ValidAPIKey(key string) bool {
 
 func validText(value string, limit int) bool {
 	return len(value) <= limit && utf8.ValidString(value) && strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
+func (c Config) IsQwenStream() bool {
+	return c.Protocol == ProtocolQwenLive || c.Protocol == ProtocolQwenRealtime
+}
+
+// QwenStreamConfig omits credentials and glossary grants. The host resolves
+// those afresh for the selected destination when a press actually starts.
+func (c Config) QwenStreamConfig() qwenlive.Config {
+	return qwenlive.Config{Endpoint: c.BaseURL, Model: c.Model, Language: c.Language, MaxAudioBytes: c.MaxAudioBytes}
 }

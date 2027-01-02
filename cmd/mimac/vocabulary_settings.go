@@ -1,5 +1,5 @@
 // [INPUT] A vocabulary snapshot and explicit edits from the Qwen settings view.
-// [OUTPUT] A compact local-hotword editor that saves through vocabularyHost.
+// [OUTPUT] Personal hotwords and explicit preset-specific grants that saves through vocabularyHost.
 // [POS] Qwen offline model settings. Update CLAUDE.md with this contract.
 package main
 
@@ -47,7 +47,8 @@ func cloneVocabularyDocument(document vocabulary.Document) vocabulary.Document {
 
 func vocabularyEditorEntryEditable(entry vocabulary.Entry) bool {
 	return entry.Scope == vocabulary.Global && entry.Hint && entry.Replace == vocabulary.None &&
-		len(entry.Aliases) == 0 && !entry.Protect && len(entry.Cloud) == 0
+		len(entry.Aliases) == 0 && !entry.Protect &&
+		(len(entry.Cloud) == 0 || len(entry.Cloud) == 1 && entry.Cloud[0] == qwenLiveProvider.key)
 }
 
 func vocabularyEditorDirty(editor *vocabularyEditorState) bool {
@@ -270,7 +271,7 @@ func (s *shell) vocabularySettings(c *ui.Context, a appearance, tool *voiceTool,
 				s.closeVocabularyEditor(c)
 			}
 		})
-		localASRCaption(c, a, "这里只显示本机通用热词。项目词、别名、替换规则和云端授权保持原样。")
+		localASRCaption(c, a, "这里只显示通用热词。项目词、别名、替换规则与其他供应商的授权保持原样。")
 		if editor.loading {
 			ui.Text(c, "正在读取本地词库…").FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 			return
@@ -299,7 +300,7 @@ func (s *shell) vocabularySettings(c *ui.Context, a appearance, tool *voiceTool,
 			}
 			ui.Text(c, label).FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Shrink(0)
 		})
-		localASRCaption(c, a, "总开关也会影响项目词及已获云端授权的词条。新增词仅用于本机。")
+		localASRCaption(c, a, "总开关也会影响项目词及已获云端授权的词条。新增词默认仅用于本机。")
 		if document.Enabled {
 			limit := 30
 			if modelID == "qwen3-asr-1-7b" {
@@ -320,6 +321,9 @@ func (s *shell) vocabularySettings(c *ui.Context, a appearance, tool *voiceTool,
 		if len(indices) == 0 {
 			localASRCaption(c, a, "还没有本机通用热词。")
 		}
+		if len(indices) > 0 {
+			localASRCaption(c, a, "勾选“百炼”并保存后，使用百炼北京默认接口的 Qwen 4 或 3.1 流式识别时，会发送该词。每次最多 8 个词。")
+		}
 		for _, index := range indices {
 			entry := &document.Entries[index]
 			localASRSettingsRow(c).Key("personal-hotword/" + entry.ID).Children(func() {
@@ -329,6 +333,13 @@ func (s *shell) vocabularySettings(c *ui.Context, a appearance, tool *voiceTool,
 					label = "停用"
 				}
 				ui.Toggle(c, &entry.Enabled, label).Label("启用热词：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
+				allowed := slices.Contains(entry.Cloud, qwenLiveProvider.key)
+				ui.Toggle(c, &allowed, "百炼").Label("允许百炼北京实时识别使用：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
+				if allowed && len(entry.Cloud) == 0 {
+					entry.Cloud = []string{qwenLiveProvider.key}
+				} else if !allowed && len(entry.Cloud) > 0 {
+					entry.Cloud = nil
+				}
 				if appButton(c, a, "删除", editor.saving || s.speechConfigurationBusy()).Label("删除热词：" + entry.Term).Shrink(0).Clicked() {
 					deletePersonalHotword(document, entry.ID)
 					c.Invalidate()

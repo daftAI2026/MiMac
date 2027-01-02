@@ -566,7 +566,7 @@ func TestSystemMicCloudSelection(t *testing.T) {
 		frozen := recognitionFor(tool, 8)
 		route, err := cloudRecognition(audioRouteConfig{recognitionConfig: tool.recognitionConfig}, func() (transcriptTarget, error) { panic("early target") })
 		testutil.NoError(t, err)
-		if (route.openTimeout != 0) != (p == seedProvider) {
+		if (route.openTimeout != 0) != (p == seedProvider || p.qwenStream()) {
 			t.Fatal("wrong protocol")
 		}
 		tool.cloud.batch.Model = "changed"
@@ -707,7 +707,7 @@ func TestKeyboardSysMicApple(t *testing.T) {
 
 func TestKeyboardSysMicHTTP(t *testing.T) {
 	for _, p := range speechProviders {
-		if p == seedProvider {
+		if p == seedProvider || p.qwenStream() {
 			continue
 		}
 		t.Run(p.key, func(t *testing.T) { runKeyboardHTTP(t, p, "final") })

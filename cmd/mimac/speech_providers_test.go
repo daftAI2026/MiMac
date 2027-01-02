@@ -52,7 +52,7 @@ func TestSpeechProviderPresetsUseSharedTransportAndCredentials(t *testing.T) {
 			t.Fatalf("%s was allowed without credentials", provider.name)
 		}
 	}
-	if len(seen) != 9 {
+	if len(seen) != 11 {
 		t.Fatal("preset list is incomplete")
 	}
 	custom := customProvider.batchConfig(old)
@@ -70,15 +70,17 @@ func TestSpeechProviderPresetsUseSharedTransportAndCredentials(t *testing.T) {
 
 func TestSpeechProvidersExposeOfficialWebsitesAndCredentialPages(t *testing.T) {
 	want := map[string][2]string{
-		seedProvider.key:       {"https://www.volcengine.com/product/doubao-speech", "https://console.volcengine.com/speech/app"},
-		qwenProvider.key:       {"https://bailian.console.aliyun.com/", "https://bailian.console.aliyun.com/?tab=model#/api-key"},
-		funASRProvider.key:     {"https://bailian.console.aliyun.com/", "https://bailian.console.aliyun.com/?tab=model#/api-key"},
-		siliconProvider.key:    {"https://siliconflow.cn/", "https://cloud.siliconflow.cn/account/ak"},
-		elevenLabsProvider.key: {"https://elevenlabs.io/", "https://elevenlabs.io/app/settings/api-keys"},
-		deepgramProvider.key:   {"https://deepgram.com/", "https://console.deepgram.com/"},
-		openAIProvider.key:     {"https://platform.openai.com/", "https://platform.openai.com/api-keys"},
-		groqProvider.key:       {"https://groq.com/", "https://console.groq.com/keys"},
-		customProvider.key:     {"", ""},
+		seedProvider.key:         {"https://www.volcengine.com/product/doubao-speech", "https://console.volcengine.com/speech/app"},
+		qwenProvider.key:         {"https://bailian.console.aliyun.com/", "https://bailian.console.aliyun.com/?tab=model#/api-key"},
+		qwenLiveProvider.key:     {"https://bailian.console.aliyun.com/", "https://bailian.console.aliyun.com/?tab=model#/api-key"},
+		qwenRealtimeProvider.key: {"https://bailian.console.aliyun.com/", "https://bailian.console.aliyun.com/?tab=model#/api-key"},
+		funASRProvider.key:       {"https://bailian.console.aliyun.com/", "https://bailian.console.aliyun.com/?tab=model#/api-key"},
+		siliconProvider.key:      {"https://siliconflow.cn/", "https://cloud.siliconflow.cn/account/ak"},
+		elevenLabsProvider.key:   {"https://elevenlabs.io/", "https://elevenlabs.io/app/settings/api-keys"},
+		deepgramProvider.key:     {"https://deepgram.com/", "https://console.deepgram.com/"},
+		openAIProvider.key:       {"https://platform.openai.com/", "https://platform.openai.com/api-keys"},
+		groqProvider.key:         {"https://groq.com/", "https://console.groq.com/keys"},
+		customProvider.key:       {"", ""},
 	}
 	for _, provider := range speechProviders {
 		got, ok := want[provider.key]
