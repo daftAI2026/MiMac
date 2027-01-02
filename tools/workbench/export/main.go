@@ -23,6 +23,11 @@ import (
 
 const sourcePath = "cmd/mimac/design.go"
 
+var appearanceRoles = map[string]string{
+	"separator": "Separator", "disabled": "Disabled", "accessoryPressed": "AccessoryPressed",
+	"recordingWarning": "RecordingWarning", "recordingWarningSurface": "RecordingWarningSurface", "copySuccess": "CopySuccess",
+}
+
 var paletteRoles = []string{
 	"Background", "Text", "TextMuted", "Surface", "SurfaceHover", "SurfacePressed",
 	"Border", "Accent", "AccentHover", "AccentPressed", "AccentText", "Success",
@@ -324,8 +329,8 @@ func extractPalette(fset *token.FileSet, fn *ast.FuncDecl, dark bool) (map[strin
 	if err := interpretPaletteStatements(fset, fn.Body.List, &state, dark); err != nil {
 		return nil, nil, err
 	}
-	palette := make(map[string]string, len(paletteRoles)+2)
-	refs := make([]sourceRef, 0, len(paletteRoles)+2)
+	palette := make(map[string]string, len(paletteRoles)+len(appearanceRoles))
+	refs := make([]sourceRef, 0, len(paletteRoles)+len(appearanceRoles))
 	for _, role := range paletteRoles {
 		value, ok := state.theme[role]
 		if !ok {
@@ -334,7 +339,7 @@ func extractPalette(fset *token.FileSet, fn *ast.FuncDecl, dark bool) (map[strin
 		palette[role] = value.value
 		refs = append(refs, sourceRef{Kind: paletteKind(dark), Name: role, Path: sourcePath, Line: fset.Position(value.pos).Line})
 	}
-	for key, role := range map[string]string{"separator": "Separator", "disabled": "Disabled"} {
+	for key, role := range appearanceRoles {
 		value, ok := state.aux[key]
 		if !ok {
 			return nil, nil, fmt.Errorf("appearance role %s was not assigned", role)
@@ -409,7 +414,7 @@ func interpretPaletteAssignment(fset *token.FileSet, assignment *ast.AssignStmt,
 					return fmt.Errorf("%s: unsupported appearance literal element", fset.Position(raw.Pos()))
 				}
 				key, ok := field.Key.(*ast.Ident)
-				if !ok || (key.Name != "separator" && key.Name != "disabled") {
+				if !ok || appearanceRoles[key.Name] == "" {
 					return fmt.Errorf("%s: unsupported appearance color field", fset.Position(field.Pos()))
 				}
 				value, err := evalPaletteColor(fset, field.Value, *state)
@@ -456,7 +461,7 @@ func interpretPaletteAssignment(fset *token.FileSet, assignment *ast.AssignStmt,
 			state.theme[target.field] = colorValue{value: values[i], pos: pos}
 			continue
 		}
-		if target.root == "a" && (target.field == "separator" || target.field == "disabled") {
+		if target.root == "a" && appearanceRoles[target.field] != "" {
 			state.aux[target.field] = colorValue{value: values[i], pos: pos}
 			continue
 		}
