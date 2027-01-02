@@ -219,9 +219,9 @@ func TestDictationEndToEnd(t *testing.T) {
 			}
 			row := rows[0]
 			if stopped && !tc.disabled {
-				wantRecognizer := "自定义 · configured-model"
+				wantRecognizer := "configured-model"
 				if tc.provider == elevenLabsProvider {
-					wantRecognizer = "Scribe v2 · ElevenLabs"
+					wantRecognizer = "Scribe v2 ElevenLabs"
 				}
 				if recognitions.Load() != 1 || requests.Load() != 1 || !slices.Equal(editor.writes, []string{sentence}) ||
 					row.Transcript != sentence || row.TranscriptSource != dictationhistory.TranscriptSourceFallback ||

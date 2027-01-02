@@ -180,13 +180,13 @@ func TestHistoryPressPersistsConcreteCloudProviderCapturedAtPressStart(t *testin
 	if p == nil {
 		t.Fatal("history was not captured for the cloud press")
 	}
-	if p.toolName != "TeleSpeechASR · 硅基流动" {
+	if p.toolName != "TeleSpeechASR 硅基流动" {
 		t.Fatalf("press captured provider name %q, want the selected model", p.toolName)
 	}
 	settings.Batch[siliconProvider.key] = siliconProvider.batchConfig(openaispeech.Config{})
 	testutil.NoError(t, settings.save(settingsPath))
 	tool.sequence++
-	if got := s.voiceToolSelectionName(tool); got != "SenseVoice Small · 硅基流动" {
+	if got := s.voiceToolSelectionName(tool); got != "SenseVoice Small 硅基流动" {
 		t.Fatalf("new selection = %q", got)
 	}
 	s.finishDictationOutput(bridge.SessionToken{}, p, audiosession.Completion{
@@ -194,7 +194,7 @@ func TestHistoryPressPersistsConcreteCloudProviderCapturedAtPressStart(t *testin
 	}, nil)
 	runHistoryJobForTest(t, s.historyJobs, store)
 	record, err := store.Get(p.id)
-	if err != nil || record.ToolID != openAISpeechToolID || record.ToolName != "TeleSpeechASR · 硅基流动" || record.TranscriptRecognizer != record.ToolName {
+	if err != nil || record.ToolID != openAISpeechToolID || record.ToolName != "TeleSpeechASR 硅基流动" || record.TranscriptRecognizer != record.ToolName {
 		t.Fatalf("saved history target = %q / %q, err=%v", record.ToolID, record.ToolName, err)
 	}
 }

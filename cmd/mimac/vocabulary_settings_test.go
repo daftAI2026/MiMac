@@ -27,8 +27,8 @@ func TestSharedPersonalHotwordsEditor(t *testing.T) {
 	s.openSettingsModal(vocabularyModalID)
 	waitVocabularyTestPost(t, posts)
 	view.Frame()
-	if !view.HasText("词库总开关") || !view.HasText("保存") || !view.HasText("取消") ||
-		!view.HasText("项目词及已获云端授权的词条") {
+	if !view.HasText("启用词库") || !view.HasText("保存") || !view.HasText("取消") ||
+		view.HasText("项目词及已获云端授权的词条") {
 		t.Fatalf("hotwords editor is missing its global switch or save/cancel actions: %v", view.Texts())
 	}
 	if s.vocabularyEditor.draft == nil || s.vocabularyEditor.draft.Enabled {
@@ -40,7 +40,7 @@ func TestSharedPersonalHotwordsEditor(t *testing.T) {
 		t.Fatalf("unadded text has no save guidance: %v", view.Texts())
 	}
 	testutil.NoError(t, view.Click("添加"))
-	switchControl, ok := view.AccessByRole(ui.RoleSwitch, "词库总开关")
+	switchControl, ok := view.AccessByRole(ui.RoleSwitch, "启用词库")
 	if !ok || switchControl.Offscreen {
 		t.Fatalf("global switch is not available: %+v", switchControl)
 	}

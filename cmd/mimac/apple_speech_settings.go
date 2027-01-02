@@ -218,9 +218,9 @@ func (s *shell) appleSpeechSettings(c *ui.Context, a appearance, tool *voiceTool
 		label := selectedName
 		if selectedSupported {
 			if selectedInstalled {
-				label += " · 已安装"
+				label += "（已安装）"
 			} else {
-				label += " · 需下载"
+				label += "（需下载）"
 			}
 		}
 		button := settingsAccessoryButton(c, a, label, "选择 Apple 语音识别语言", tool.busy || s.speechConfigurationBusy(), indicator)
@@ -261,9 +261,9 @@ func appleSpeechLocaleMenu(s *shell, c *ui.Context, tool *voiceTool, locales []a
 		locale := available
 		label := fmt.Sprintf("%s (%s)", locale.DisplayName, locale.Identifier)
 		if locale.Installed {
-			label += " · 已安装"
+			label += "（已安装）"
 		} else {
-			label += " · 需下载"
+			label += "（需下载）"
 		}
 		items = append(items, &mygo.MenuItem{
 			Label:   label,

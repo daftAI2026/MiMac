@@ -313,10 +313,10 @@ func TestOfflineModelStatusSeparatesInstallationManifestAndReadiness(t *testing.
 		name, want string
 		model      voicetools.ModelChoice
 	}{
-		{name: "not installed", model: voicetools.ModelChoice{ID: recommendation.ID}, want: "未安装 · " + recommendation.Size},
-		{name: "manifest exists but weights are missing", model: voicetools.ModelChoice{ID: recommendation.ID, Imported: true}, want: "未安装 · " + recommendation.Size},
-		{name: "manifest required", model: voicetools.ModelChoice{ID: recommendation.ID, Installed: true, NeedsManifest: true}, want: "需配置清单 · " + recommendation.Size},
-		{name: "ready", model: voicetools.ModelChoice{ID: recommendation.ID, Installed: true, Ready: true}, want: "已就绪 · " + recommendation.Size},
+		{name: "not installed", model: voicetools.ModelChoice{ID: recommendation.ID}, want: "未安装 " + recommendation.Size},
+		{name: "manifest exists but weights are missing", model: voicetools.ModelChoice{ID: recommendation.ID, Imported: true}, want: "未安装 " + recommendation.Size},
+		{name: "manifest required", model: voicetools.ModelChoice{ID: recommendation.ID, Installed: true, NeedsManifest: true}, want: "需配置清单 " + recommendation.Size},
+		{name: "ready", model: voicetools.ModelChoice{ID: recommendation.ID, Installed: true, Ready: true}, want: "已就绪 " + recommendation.Size},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := localASRModelStatus(test.model); got != test.want {

@@ -193,7 +193,7 @@ func TestMappingVoiceChoicesExposeConcreteConfiguredCloudAndReadyLocalModels(t *
 		labels = append(labels, choice.label)
 	}
 	want := []string{
-		"Qwen3-ASR-Flash · 阿里云百炼", "Fun-ASR-Flash（2026-06-15） · 阿里云百炼", "Qwen3-ASR 0.6B", "Apple 语音识别", "输入法识别",
+		"Qwen3-ASR-Flash 阿里云百炼", "Fun-ASR-Flash（2026-06-15） 阿里云百炼", "Qwen3-ASR 0.6B", "Apple 语音识别", "输入法识别",
 	}
 	if !reflect.DeepEqual(labels, want) {
 		t.Fatalf("mapping choices = %q, want %q", labels, want)
@@ -232,8 +232,8 @@ func TestMappingVoiceSelectionTracksSavedModelAndSource(t *testing.T) {
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{cloud, local, ime}, currentVoiceTool: cloud.id}}
 	view := mappingVoiceSelectionTester(s, s.tools)
 	for _, test := range []struct{ model, button, menu string }{
-		{"FunAudioLLM/SenseVoiceSmall", "SenseVoice Small · 硅基流动", "SenseVoice Small · 硅基流动"},
-		{"TeleAI/TeleSpeechASR", "TeleSpeechASR", "TeleSpeechASR · 硅基流动"},
+		{"FunAudioLLM/SenseVoiceSmall", "SenseVoice Small 硅基流动", "SenseVoice Small 硅基流动"},
+		{"TeleAI/TeleSpeechASR", "TeleSpeechASR", "TeleSpeechASR 硅基流动"},
 	} {
 		cfg := siliconProvider.batchConfig(openaispeech.Config{})
 		cfg.Model = test.model
@@ -245,7 +245,7 @@ func TestMappingVoiceSelectionTracksSavedModelAndSource(t *testing.T) {
 			t.Fatalf("selected %s: want %q, got %v", test.model, test.button, view.Texts())
 		}
 		testutil.NoError(t, view.Click("选择语音工具"))
-		want := []string{test.menu, "SenseVoice Small · 本机", ime.name}
+		want := []string{test.menu, "SenseVoice Small 本机", ime.name}
 		if got := view.Menu(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("native menu = %q, want %q", got, want)
 		}
@@ -271,7 +271,7 @@ func TestMappingVoiceColumnFitsCompactChoicesAtAllTextSizes(t *testing.T) {
 		var want float32
 		view := ui.NewTester(func(c *ui.Context) {
 			c.SetTheme(&a.theme)
-			want = appMenuButtonWidth(c, a, "SenseVoice Small · 硅基流动")
+			want = appMenuButtonWidth(c, a, "SenseVoice Small 硅基流动")
 			settingsContentInsets(ui.Box(c).Fill()).Children(func() { s.mappingSettings(c, a) })
 		}, windowMinWidth-int(sidebarWidth), windowMinHeight)
 		for _, test := range []struct{ id, label string }{{cloud.id, "Fun-ASR-Flash"}, {ime.id, ime.name}} {
@@ -333,7 +333,7 @@ func TestMappingVoiceChoicesSortReadyLocalModelsByCaseInsensitiveName(t *testing
 	}
 	want := []string{
 		"FireRedASR2 CTC", "paraformer 中文", "Parakeet TDT 0.6B v3", "qwen3-ASR 0.6B",
-		"Qwen3-ASR 1.7B", "SenseVoice Small · 本机", "Whisper medium", "whisper tiny", "Apple 语音识别",
+		"Qwen3-ASR 1.7B", "SenseVoice Small 本机", "Whisper medium", "whisper tiny", "Apple 语音识别",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("mapping voice choices = %q, want %q", got, want)

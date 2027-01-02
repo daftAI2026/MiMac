@@ -127,6 +127,7 @@ type Callbacks struct {
 	CleanupSpacing             func(bool)
 	CleanupFilenames           func(bool)
 	DictationPolish            func(bool)
+	ChooseLanguageModel        func()
 	EarlyLocalPieces           func(bool)
 	ManageVocabulary           func()
 	ManageOfflineComponents    func()

@@ -158,6 +158,7 @@ func TestSpeechRecognitionSectionKeepsEarlyPreferenceAndGatesManagementActions(t
 	form := string(source)
 	for _, contract := range []string{
 		`Text("语音识别")`,
+		`Button("选择语言模型…") { changed(29, 0) }`, `Text(state.DictationPolishTarget)`, `toggle(state.DictationPolish, kind: 28)`,
 		`if state.CanManageVocabulary`,
 		`Text("个人热词")`, `Button("管理…") { changed(26, 0) }`, `.accessibilityLabel("管理个人热词…")`,
 		`.accessibilityIdentifier("speech-manage-vocabulary")`,

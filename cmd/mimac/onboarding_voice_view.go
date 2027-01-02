@@ -151,7 +151,7 @@ func (s *shell) onboardingVoiceList(c *ui.Context, a appearance, inputs []*voice
 		case 1:
 			s.onboardingToolCard(c, a, inputs[0], false)
 		default:
-			label := "微信输入法、豆包输入法 · 由输入法听写"
+			label := "微信或豆包输入法负责听写"
 			for _, t := range inputs {
 				if s.onboardingToolSelected(t) {
 					label = "已选用 " + t.name
@@ -245,15 +245,15 @@ func (s *shell) onboardingModel(id string) voicetools.ModelChoice {
 func onboardingModelHint(m voicetools.ModelChoice, expanded bool) string {
 	if expanded && m.Ready {
 		if m.ID == setupSmallModel || m.ID == setupLargeModel {
-			return "本机离线 · 普通话、粤语和英语 · 语音不会上传"
+			return "本机离线，支持普通话、粤语和英语。语音不会上传"
 		}
-		return "本机离线 · 语音不会上传"
+		return "本机离线，语音不会上传"
 	}
 	if m.Ready {
-		return "已在本机 · 无需下载"
+		return "已在本机，无需下载"
 	}
 	if m.Imported {
-		return "本机导入 · 请检查模型配置"
+		return "本机已导入，请检查模型配置"
 	}
 	r, ok := localasr.RecommendedModel(m.ID)
 	if !ok {
@@ -266,9 +266,9 @@ func onboardingModelHint(m voicetools.ModelChoice, expanded bool) string {
 	case setupLargeModel:
 		use = "更高精度"
 	default:
-		return r.Use + " · 本机离线 · " + r.Size
+		return r.Use + "，本机离线，" + r.Size
 	}
-	return use + " · 本机离线 · GGUF · " + r.Size
+	return use + "，本机离线，GGUF，" + r.Size
 }
 
 func (s *shell) onboardingModelCard(c *ui.Context, a appearance, m voicetools.ModelChoice, expanded bool) {
@@ -332,15 +332,15 @@ func (s *shell) onboardingModelProgress(c *ui.Context, a appearance, intent *onb
 	value := float64(1)
 	job := intent.transfer
 	if intent.phase == onboardingVoiceChecking {
-		text = "100% · 正在完成安装"
+		text = "100%，正在完成安装"
 	}
 	if intent.phase == onboardingVoiceDownloading && job != nil {
 		text = job.status()
 		value = float64(job.percent) / 100
 		if !job.cancelling && job.percent >= 100 {
-			text = "100% · 正在完成安装"
+			text = "100%，正在完成安装"
 		} else if !job.cancelling && job.totalBytes > 0 {
-			text = fmt.Sprintf("%.1f / %.1f MB · %d%%", float64(job.downloadedBytes)/1e6, float64(job.totalBytes)/1e6, max(0, job.percent))
+			text = fmt.Sprintf("已下载 %.1f MB，共 %.1f MB，%d%%", float64(job.downloadedBytes)/1e6, float64(job.totalBytes)/1e6, max(0, job.percent))
 		}
 	}
 	ui.Progress(c, value).FillWidth().TextColor(a.theme.Text).Label("模型下载进度")
@@ -486,7 +486,7 @@ func (s *shell) onboardingCloudCard(c *ui.Context, a appearance) {
 			if tool != nil {
 				s.voiceToolArtwork(c, a, tool)
 			}
-			onboardingVoiceTitle(c, a, "云端语音服务", "火山引擎、阿里云百炼、OpenAI 等 · 自备密钥")
+			onboardingVoiceTitle(c, a, "云端语音服务", "火山引擎、阿里云百炼、OpenAI 等，需自备密钥")
 			onboardingAction(c, a, "配置…", "配置云端语音服务", false, func() { s.showOnboardingVoicePanel(setupVoiceCloud) })
 		} else {
 			s.onboardingProvider(c, a, configured, true)
@@ -497,7 +497,7 @@ func (s *shell) onboardingCloudCard(c *ui.Context, a appearance) {
 
 func (s *shell) onboardingVoiceProviders(c *ui.Context, a appearance) {
 	s.onboardingVoiceCard(c, a, true, func() {
-		title := "云端语音服务 · 自备密钥"
+		title := "云端语音服务（自备密钥）"
 		if current := s.selectedVoiceTool(); current != nil && current.active {
 			title = "当前使用 " + s.voiceToolSummary(current)
 		}

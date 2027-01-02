@@ -111,7 +111,7 @@ func TestRecordedCloudLabelsUseSelectedModelBeforeCapabilityFilter(t *testing.T)
 		inventory.labels[qwenProvider.key] != unavailable.modelLabels() {
 		t.Fatalf("configured labels = %+v", inventory.labels)
 	}
-	if len(inventory.recorded) != 1 || inventory.recorded[0].name != "TeleSpeechASR · 硅基流动" {
+	if len(inventory.recorded) != 1 || inventory.recorded[0].name != "TeleSpeechASR 硅基流动" {
 		t.Fatalf("recorded choices = %+v", inventory.recorded)
 	}
 	if got := historyDestinationTitle(inventory.recorded[0], false); got != "发送至TeleSpeechASR 硅基流动转写" {
@@ -450,8 +450,8 @@ func TestNativeFallbackProviderOptionsContainOnlyConcreteCloudProviders(t *testi
 	)
 	got := nativeFallbackProviderOptions(cloud)
 	want := []nativeprefs.FallbackProviderOption{
-		{Key: seedProvider.key, Label: "豆包流式语音识别模型 1.0 · 火山引擎"},
-		{Key: qwenProvider.key, Label: "Qwen3-ASR-Flash · 阿里云百炼"},
+		{Key: seedProvider.key, Label: "豆包流式语音识别模型 1.0 火山引擎"},
+		{Key: qwenProvider.key, Label: "Qwen3-ASR-Flash 阿里云百炼"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("fallback options = %+v, want %+v", got, want)

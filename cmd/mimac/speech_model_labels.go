@@ -37,9 +37,9 @@ func (sel cloudSpeechSelection) modelLabels() speechModelLabels {
 		if compact == "" {
 			compact = full
 		}
-		labels := speechModelLabels{full: full, compact: compact, sourced: full + " · " + vendor, summary: full}
+		labels := speechModelLabels{full: full, compact: compact, sourced: full + " " + vendor, summary: full}
 		if option.localID != "" {
-			labels.compact += " · " + vendor
+			labels.compact += " " + vendor
 			labels.summary = labels.sourced
 		}
 		return labels
@@ -53,11 +53,14 @@ func (r seedSpeechResource) modelLabels() speechModelLabels {
 		return customSpeechLabels(vendor, "自定义资源")
 	}
 	full := "豆包流式语音识别模型 " + r.version
-	return speechModelLabels{full: full, compact: "豆包流式 " + r.version, sourced: full + " · " + vendor, summary: full}
+	return speechModelLabels{full: full, compact: "豆包流式 " + r.version, sourced: full + " " + vendor, summary: full}
 }
 
 func customSpeechLabels(source, name string) speechModelLabels {
-	full := source + " · " + name
+	if source == "自定义" {
+		return speechModelLabels{full: name, compact: name, sourced: name, summary: name}
+	}
+	full := source + " " + name
 	return speechModelLabels{full: full, compact: name, sourced: full, summary: full}
 }
 
@@ -93,7 +96,7 @@ var sharedLocalSpeechLabels = func() map[string]string {
 	for _, p := range speechProviders {
 		for _, option := range p.models() {
 			if option.localID != "" {
-				labels[option.localID] = option.label + " · 本机"
+				labels[option.localID] = option.label + " 本机"
 			}
 		}
 	}
@@ -112,18 +115,32 @@ func localSpeechModelLabel(id, name string) string {
 var historyModelNames = func() map[string]string {
 	names := make(map[string]string)
 	add := func(labels speechModelLabels, vendor string) {
-		for _, name := range []string{labels.sourced, vendor + " · " + labels.full} {
-			names[name] = labels.compact
+		aliases := []string{labels.sourced}
+		if vendor != "" {
+			aliases = append(aliases,
+				labels.full+" · "+vendor,
+				vendor+" · "+labels.full,
+				vendor+" · "+labels.compact,
+			)
 		}
-		// An unqualified name shared with a local model cannot prove its vendor.
-		if !strings.Contains(labels.compact, "·") {
+		for _, name := range aliases {
+			if name != "" {
+				names[name] = labels.compact
+			}
+		}
+		// A compact name that ends in the vendor is shared by that vendor's models.
+		// Keep it qualified in history to avoid losing which one was selected.
+		if vendor == "" || !strings.HasSuffix(labels.compact, " "+vendor) {
 			names[labels.full] = labels.compact
 		}
 	}
 	for _, r := range seedSpeechResources {
 		add(r.modelLabels(), seedProvider.vendorLabel())
 	}
+	add(customSpeechLabels(seedProvider.vendorLabel(), "自定义资源"), seedProvider.vendorLabel())
 	for _, p := range speechProviders {
+		vendor := p.vendorLabel()
+		add(customSpeechLabels(vendor, "自定义模型"), vendor)
 		for _, option := range p.models() {
 			sel := cloudSpeechSelection{provider: p}
 			sel.batch.Model = option.id
@@ -136,6 +153,9 @@ var historyModelNames = func() map[string]string {
 func historyModelName(name string) string {
 	if compact := historyModelNames[name]; compact != "" {
 		name = compact
+	} else if strings.HasPrefix(name, "自定义 · ") {
+		// Earlier custom connections stored the source before their model ID.
+		name = strings.TrimPrefix(name, "自定义 · ")
 	}
 	return strings.Join(strings.Fields(strings.ReplaceAll(name, "·", " ")), " ")
 }

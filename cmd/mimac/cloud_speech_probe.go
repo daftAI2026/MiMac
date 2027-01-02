@@ -176,9 +176,9 @@ func (d *openAISpeechSettingsDraft) setProbeResult(err error, elapsed time.Durat
 	d.probeFailed = err != nil
 	switch {
 	case err == nil:
-		format := "连接成功 · %d ms"
+		format := "连接成功（%d ms）"
 		if d.editing.provider.qwenStream() {
-			format = "握手成功 · %d ms"
+			format = "握手成功（%d ms）"
 		}
 		d.probeStatus = fmt.Sprintf(format, max(1, elapsed.Milliseconds()))
 	case errors.Is(err, privacy.ErrLocalOnlyBlocked):

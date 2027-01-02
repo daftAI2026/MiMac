@@ -387,7 +387,7 @@ func (p *ManualPolishController) card(c *ui.Context, a appearance, v ManualPolis
 			if p.cloud != nil {
 				label = "云端服务"
 			}
-			note(fmt.Sprintf("%s %s · 模型 %s · %d 个字符", label, v.TargetHost, v.Model, v.Characters))
+			note(fmt.Sprintf("%s %s\n%s（%d 字）", label, v.TargetHost, v.Model, v.Characters))
 			body(v.RawText)
 			note(v.Risk)
 		case ManualPolishRunning:
@@ -398,7 +398,7 @@ func (p *ManualPolishController) card(c *ui.Context, a appearance, v ManualPolis
 			}
 		case ManualPolishReady:
 			if p.cloud != nil {
-				note(fmt.Sprintf("%s · 已完成 · %d 毫秒", v.Model, v.LatencyMS))
+				note(fmt.Sprintf("%s 已完成（%d 毫秒）", v.Model, v.LatencyMS))
 			}
 			if len(v.DiffLines) == 0 {
 				note("与原稿相同")

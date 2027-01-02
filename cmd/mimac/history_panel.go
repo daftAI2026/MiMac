@@ -444,12 +444,7 @@ func historyMetadata(c *ui.Context, a appearance, actions historyPanelActions, e
 		historyBadge(c, a, actions, "已转写", "info.circle", tip, a.theme.TextMuted, a.theme.SurfaceHover)
 	}
 	if entry.RecordingIncomplete {
-		// Theme.Danger is deliberately neutral. Keep the recording warning local.
-		fg, bg := ui.Hex("#b42318"), ui.Hex("#fee4e2")
-		if a.theme.Dark {
-			fg, bg = ui.Hex("#ffa39b"), ui.Hex("#512326")
-		}
-		historyBadge(c, a, actions, "录音不完整", "exclamationmark.circle.fill", "收音中断或录音时长短于按键时长，可能存在片段缺失。", fg, bg)
+		historyBadge(c, a, actions, "录音不完整", "exclamationmark.circle.fill", "收音中断或录音时长短于按键时长，可能存在片段缺失。", a.recordingWarning, a.recordingWarningSurface)
 	}
 }
 
@@ -487,10 +482,7 @@ func (actions historyPanelActions) iconButton(c *ui.Context, a appearance, label
 		}
 	}
 	if icon == "checkmark" {
-		tint = ui.Hex("#14804a")
-		if a.theme.Dark {
-			tint = ui.Hex("#5ed58c")
-		}
+		tint = a.copySuccess
 	}
 	b.Children(func() { actions.symbol(c, a, icon, 16, tint) })
 	return b

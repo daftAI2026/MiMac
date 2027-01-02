@@ -26,11 +26,12 @@ const halfExpr = `(?:凌晨|早上|上午|中午|下午|晚上|傍晚)`
 const timeExpr = `(?:` + dayExpr + `(?:` + halfExpr + `)?|` + halfExpr + `)`
 
 var (
+	otherTime         = regexp.MustCompile(timeExpr)
 	dayPart           = regexp.MustCompile("^" + dayExpr)
 	leadingHesitation = regexp.MustCompile(`^呃[，,]+ *`)
 	revisionMarker    = regexp.MustCompile(`(?:不对[，,。 ]*(?:改[成为到])?|改[成为到])`)
 	timeRevision      = regexp.MustCompile(`(` + timeExpr + `)([\p{Han}]{0,16})[，,。]+ *(?:不对[，,。 ]*(?:改[成为到])?|改[成为到]) *(` + timeExpr + `)([\p{Han}]{0,16})(?:[，,。！!]|$)`)
-	ambiguousRevision = regexp.MustCompile(`如果|假如|是否|能否|可以|吗|么|呢|还是|或者|以及|和|与|或|再把|比如|例如|改成了|改为了|[、:“”‘’"'？?]`)
+	ambiguousRevision = regexp.MustCompile(`如果|假如|是否|能否|可以|吗|么|呢|还是|或者|以及|或|再把|比如|例如|改成了|改为了|[、:“”‘’"'？?]`)
 )
 
 // Each allowed deletion has independent source evidence. Recheck the whole
@@ -52,15 +53,19 @@ func validateDictation(raw, candidate string) GuardResult {
 		return normal
 	}
 	prefix := without[:m[2]]
-	start := strings.LastIndexAny(prefix, "。！？\n")
-	if start < 0 {
-		start = 0
-	}
+	// Inspect the corrected clause, not unrelated people, quotes or questions.
+	start := len(strings.TrimRightFunc(prefix, func(r rune) bool { return !strings.ContainsRune("。！？?!\n", r) }))
 	clause := without[start:m[9]]
 	if ambiguousRevision.MatchString(clause) || protected.MatchString(clause) ||
 		question.MatchString(clause) || negation.MatchString(strings.Replace(clause, "不对", "", 1)) ||
-		strings.ContainsAny(without, "“”‘’\"`") || strings.HasSuffix(prefix, "把") {
+		otherTime.MatchString(prefix[start:]) || strings.HasSuffix(prefix, "把") {
 		return normal
+	}
+	// A quotation can start in an earlier sentence and span this correction.
+	for _, span := range protected.FindAllStringIndex(without, -1) {
+		if span[0] < m[6] && span[1] > m[2] {
+			return normal
+		}
 	}
 	before, after := without[m[2]:m[3]], without[m[6]:m[7]]
 	if before == after {

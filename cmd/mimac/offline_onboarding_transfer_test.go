@@ -64,16 +64,16 @@ func TestOnboardingMLXConfirmedTransfers(t *testing.T) {
 				t.Fatal("downloaded before confirmation")
 			}
 			if tc == "reuse" {
-				if _, ok := view.Find("使用" + m.Name); !ok || !view.HasText("已就绪 · MLX") {
+				if _, ok := view.Find("使用" + m.Name); !ok || !view.HasText("MLX 已就绪") {
 					t.Fatal("installed model not offered")
 				}
 				if _, ok := view.Find("下载" + m.Name); ok {
 					t.Fatal("offered duplicate download")
 				}
 			} else {
-				text := "MLX + VAD · 714.0 MB"
+				text := "MLX + VAD 714.0 MB"
 				if tc == "vad-only" {
-					text = "MLX · 712.8 MB"
+					text = "MLX 712.8 MB"
 				}
 				if !view.HasText(text) {
 					t.Fatalf("missing %q", text)
@@ -128,7 +128,7 @@ func TestOnboardingMLXConfirmedTransfers(t *testing.T) {
 			if tc == "vad-only" {
 				return
 			}
-			if !tool.variant(setupLargeModel).model.MLX.VAD.Verified || !view.HasText("MLX · 712.8 MB") {
+			if !tool.variant(setupLargeModel).model.MLX.VAD.Verified || !view.HasText("MLX 712.8 MB") {
 				t.Error("shared VAD was verified before interruption but still included in the download")
 			}
 			action := "重试"

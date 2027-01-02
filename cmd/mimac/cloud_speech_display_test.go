@@ -32,7 +32,7 @@ func TestCloudSpeechDisplayRevisionAndSavedSelection(t *testing.T) {
 		t.Fatalf("same revision read through to disk: %s", got)
 	}
 	s.finishCloudSpeechSave(tool, &openAISpeechSettingsDraft{}, path, st, cloudSpeechSelection{provider: siliconProvider}, false, nil)
-	const want = "SenseVoice Small · 硅基流动"
+	const want = "SenseVoice Small 硅基流动"
 	if s.onboardingVoiceLabel() != want || s.voiceSelectionLabel() != want || s.voiceToolSelectionName(tool) != want {
 		t.Fatalf("saved selection not shared: %+v", s.cloudSpeechDisplay())
 	}

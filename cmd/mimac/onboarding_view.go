@@ -329,7 +329,7 @@ func (s *shell) onboardingDeviceStep(c *ui.Context, a appearance) {
 				status = "未连接，可稍后连接"
 			}
 			if button := s.buttonLabel(plugin.VoiceButtonID); button != "" {
-				status = button + "键 · " + status
+				status = button + "键，" + status
 			}
 			s.onboardingDeviceRow(c, a, onboardingDeviceRemote, plugin.Profile.Name, status, "连接指引…", s.showOnboardingRemoteSettings)
 		}

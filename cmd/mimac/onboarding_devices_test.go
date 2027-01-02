@@ -40,7 +40,7 @@ func TestOnboardingDraftIgnoresDiscoveryAndNeverEnablesOnClick(t *testing.T) {
 	}
 	s.deviceStatus = "已连接"
 	v.Frame()
-	if s.onboarding.deviceDraft != onboardingDeviceKeyboard || !v.HasText(s.buttonLabel(s.voiceButtonID())+"键 · 已连接，勾选后使用") {
+	if s.onboarding.deviceDraft != onboardingDeviceKeyboard || !v.HasText(s.buttonLabel(s.voiceButtonID())+"键，已连接，勾选后使用") {
 		t.Error("connected device changed draft or lost status")
 	}
 	testutil.NoError(t, v.Click("选择键盘"))

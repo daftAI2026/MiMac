@@ -20,7 +20,7 @@ func TestSpeechModelLabelsForPresets(t *testing.T) {
 		{seedProvider, "volc.bigasr.sauc.concurrent", "火山引擎", "豆包流式语音识别模型 1.0", "豆包流式 1.0", ""},
 		{qwenProvider, "qwen3-asr-flash", "阿里云百炼", "Qwen3-ASR-Flash", "Qwen3-ASR-Flash", ""},
 		{funASRProvider, "fun-asr-flash-2026-06-15", "阿里云百炼", "Fun-ASR-Flash（2026-06-15）", "Fun-ASR-Flash", ""},
-		{siliconProvider, "FunAudioLLM/SenseVoiceSmall", "硅基流动", "SenseVoice Small", "SenseVoice Small · 硅基流动", "sherpa-sensevoice-small"},
+		{siliconProvider, "FunAudioLLM/SenseVoiceSmall", "硅基流动", "SenseVoice Small", "SenseVoice Small 硅基流动", "sherpa-sensevoice-small"},
 		{siliconProvider, "TeleAI/TeleSpeechASR", "硅基流动", "TeleSpeechASR", "TeleSpeechASR", ""},
 		{elevenLabsProvider, "scribe_v2", "ElevenLabs", "Scribe v2", "Scribe v2", ""},
 		{deepgramProvider, "nova-3", "Deepgram", "Nova-3", "Nova-3", ""},
@@ -29,8 +29,8 @@ func TestSpeechModelLabelsForPresets(t *testing.T) {
 		{openAIProvider, "gpt-4o-transcribe", "OpenAI", "GPT-4o Transcribe", "GPT-4o Transcribe", ""},
 		{openAIProvider, "gpt-4o-mini-transcribe", "OpenAI", "GPT-4o Mini Transcribe", "4o Mini Transcribe", ""},
 		{openAIProvider, "whisper-1", "OpenAI", "Whisper", "Whisper", ""},
-		{groqProvider, "whisper-large-v3-turbo", "Groq", "Whisper Large V3 Turbo", "Whisper V3 Turbo · Groq", "whisper-large-v3-turbo"},
-		{groqProvider, "whisper-large-v3", "Groq", "Whisper Large V3", "Whisper Large V3 · Groq", "whisper-large-v3"},
+		{groqProvider, "whisper-large-v3-turbo", "Groq", "Whisper Large V3 Turbo", "Whisper V3 Turbo Groq", "whisper-large-v3-turbo"},
+		{groqProvider, "whisper-large-v3", "Groq", "Whisper Large V3", "Whisper Large V3 Groq", "whisper-large-v3"},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			sel := cloudSpeechSelection{provider: tc.provider}
@@ -39,10 +39,10 @@ func TestSpeechModelLabelsForPresets(t *testing.T) {
 			} else {
 				sel.batch.Model = tc.id
 			}
-			want := speechModelLabels{full: tc.full, compact: tc.compact, sourced: tc.full + " · " + tc.vendor, summary: tc.full}
+			want := speechModelLabels{full: tc.full, compact: tc.compact, sourced: tc.full + " " + tc.vendor, summary: tc.full}
 			if tc.localID != "" {
 				want.summary = want.sourced
-				if got := localSpeechModelLabel(tc.localID, "original"); got != tc.full+" · 本机" {
+				if got := localSpeechModelLabel(tc.localID, "original"); got != tc.full+" 本机" {
 					t.Errorf("local model %s = %q", tc.localID, got)
 				}
 			}
@@ -58,14 +58,14 @@ func TestSpeechModelLabelsForCustomSelections(t *testing.T) {
 		provider          speechProvider
 		id, full, compact string
 	}{
-		{seedProvider, "demo.speech.resource", "火山引擎 · 自定义资源", "自定义资源"},
-		{seedProvider, "volc.bigasr.sauc.unlisted", "火山引擎 · 自定义资源", "自定义资源"},
-		{qwenProvider, "qwen3-asr-flash-test", "阿里云百炼 · 自定义模型", "自定义模型"},
-		{siliconProvider, "whisper-large-v3", "硅基流动 · 自定义模型", "自定义模型"},
-		{groqProvider, "", "Groq · 自定义模型", "自定义模型"},
-		{customProvider, "voice-lab", "自定义 · voice-lab", "voice-lab"},
-		{customProvider, "gpt-transcribe", "自定义 · gpt-transcribe", "gpt-transcribe"},
-		{customProvider, "听写_v2.1", "自定义 · 听写_v2.1", "听写_v2.1"},
+		{seedProvider, "demo.speech.resource", "火山引擎 自定义资源", "自定义资源"},
+		{seedProvider, "volc.bigasr.sauc.unlisted", "火山引擎 自定义资源", "自定义资源"},
+		{qwenProvider, "qwen3-asr-flash-test", "阿里云百炼 自定义模型", "自定义模型"},
+		{siliconProvider, "whisper-large-v3", "硅基流动 自定义模型", "自定义模型"},
+		{groqProvider, "", "Groq 自定义模型", "自定义模型"},
+		{customProvider, "voice-lab", "voice-lab", "voice-lab"},
+		{customProvider, "gpt-transcribe", "gpt-transcribe", "gpt-transcribe"},
+		{customProvider, "听写_v2.1", "听写_v2.1", "听写_v2.1"},
 	} {
 		sel := cloudSpeechSelection{provider: tc.provider}
 		sel.batch.Model, sel.seed.ResourceID = tc.id, tc.id
@@ -76,6 +76,21 @@ func TestSpeechModelLabelsForCustomSelections(t *testing.T) {
 	}
 	if got := (cloudSpeechSelection{}).modelLabels(); got != (speechModelLabels{}) {
 		t.Errorf("empty selection produced %+v", got)
+	}
+}
+
+func TestHistoryModelNameRecognizesLegacyVendorLabels(t *testing.T) {
+	for _, tc := range []struct{ stored, want string }{
+		{"豆包流式语音识别模型 2.0 · 火山引擎", "豆包流式 2.0"},
+		{"火山引擎 · 豆包流式语音识别模型 2.0", "豆包流式 2.0"},
+		{"Qwen3-ASR-Flash 阿里云百炼", "Qwen3-ASR-Flash"},
+		{"阿里云百炼 · Qwen3-ASR-Flash", "Qwen3-ASR-Flash"},
+		{"硅基流动 · 自定义模型", "自定义模型"},
+		{"自定义 · voice-lab", "voice-lab"},
+	} {
+		if got := historyModelName(tc.stored); got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.stored, got, tc.want)
+		}
 	}
 }
 

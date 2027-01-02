@@ -136,7 +136,7 @@ func TestOnboardingFocusedVoicePanelsKeepNavigationFixed(t *testing.T) {
 		}
 		job.percent = 100
 		check(true)
-		if !v.HasText("100% · 正在完成安装") {
+		if !v.HasText("100%，正在完成安装") {
 			t.Fatal("missing install state")
 		}
 		testutil.NoError(t, v.Click("取消下载"))
@@ -195,7 +195,7 @@ func TestOnboardingFocusedModelDoesNotAdvanceOrSelectOnRead(t *testing.T) {
 			tool.busy = false
 			s.onboardingVoiceDiscoveryFinished(tool, 17)
 		} else {
-			if s.currentVoiceTool != "" || !v.HasText("已在本机 · 无需下载") {
+			if s.currentVoiceTool != "" || !v.HasText("已在本机，无需下载") {
 				t.Fatal("local presence alone must not select")
 			}
 			testutil.NoError(t, v.Click("使用Qwen3-ASR 0.6B"))

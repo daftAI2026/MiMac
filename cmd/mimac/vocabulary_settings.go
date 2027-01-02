@@ -243,23 +243,23 @@ func (s *shell) saveVocabularyEditor() {
 // subset, and a saved word never implies permission to send it to a provider.
 func vocabularyHintStatus(t *voiceTool) string {
 	if t == nil || !t.active {
-		return "尚未启用语音识别。可以先保存热词。"
+		return "尚未启用语音识别"
 	}
 	if t.busy || t.snapshot.State != voicetools.Ready {
-		return "识别服务尚未就绪。可以先保存热词。"
+		return "识别服务尚未就绪"
 	}
 	switch {
 	case t.id == localASRToolID && managedQwen(t.local):
 		id := t.local.ID
 		v := t.variant(id)
 		if n := localasr.MLXContextTermLimit(id); n > 0 && v.available() && v.model.MLX.BackendReady {
-			return fmt.Sprintf("当前模型优先使用 MLX，每段最多提示 %d 个词。项目词优先，实际数量受字数和语音检测影响。", n)
+			return fmt.Sprintf("MLX 每段最多提示 %d 个词", n)
 		}
-		return fmt.Sprintf("当前模型使用 GGUF，每段最多提示 %d 个词。项目词优先，实际数量受词长限制。", ggufHotwordLimit)
+		return fmt.Sprintf("GGUF 每段最多提示 %d 个词", ggufHotwordLimit)
 	case t.id == openAISpeechToolID && t.cloud.provider == qwenLiveProvider && qwenHotwordTarget(t.cloud.batch):
-		return "当前使用百炼北京流式识别。每次最多发送 8 个已授权的热词。"
+		return "百炼北京每次最多接收 8 个已授权的词"
 	default:
-		return "当前识别服务不接收个人热词。已保存的词会保留。"
+		return "当前识别服务不接收热词"
 	}
 }
 
@@ -284,17 +284,13 @@ func (s *shell) vocabularySettings(c *ui.Context, a appearance) {
 		document := editor.draft
 		settingsGroup(c, a, func() {
 			localASRSettingsRow(c).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
-					ui.Text(c, "词库总开关").FontSize(a.fonts.body)
-					localASRCaption(c, a, "同时影响项目词及已获云端授权的词条。新增词默认仅用于本机。")
-				})
-				ui.Switch(c, &document.Enabled).Label("词库总开关").Disabled(editor.saving || s.speechConfigurationBusy())
+				ui.Text(c, "启用词库").FontSize(a.fonts.body).Grow(1).MinWidth(0)
+				ui.Switch(c, &document.Enabled).Label("启用词库").Disabled(editor.saving || s.speechConfigurationBusy())
 			})
 		})
 		if document.Enabled {
 			settingsSheetNote(c, a, vocabularyHintStatus(s.selectedVoiceTool()))
-		} else {
-			settingsSheetNote(c, a, "词库已关闭。打开并保存后，下次按键生效。")
+
 		}
 		indices := make([]int, 0, len(document.Entries))
 		for i, entry := range document.Entries {
@@ -303,12 +299,6 @@ func (s *shell) vocabularySettings(c *ui.Context, a appearance) {
 			}
 		}
 		sortVocabularyEditorIndices(document.Entries, indices)
-		if len(indices) == 0 {
-			settingsSheetNote(c, a, "还没有个人热词。")
-		}
-		if len(indices) > 0 {
-			settingsSheetNote(c, a, "勾选“百炼”并保存，即允许百炼北京的 Qwen 4 或 3.1 流式识别使用该词。")
-		}
 		settingsGroup(c, a, func() {
 			for _, index := range indices {
 				entry := &document.Entries[index]
@@ -316,7 +306,7 @@ func (s *shell) vocabularySettings(c *ui.Context, a appearance) {
 					ui.Text(c, entry.Term).FontSize(a.fonts.body).Grow(1).MinWidth(0)
 					ui.Checkbox(c, &entry.Enabled, "启用").Label("启用热词：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
 					allowed := slices.Contains(entry.Cloud, qwenLiveProvider.key)
-					ui.Checkbox(c, &allowed, "百炼").Label("允许百炼北京实时识别使用：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
+					ui.Checkbox(c, &allowed, "允许发至百炼北京").Label("允许百炼北京实时识别使用：" + entry.Term).Disabled(editor.saving || s.speechConfigurationBusy())
 					if allowed && len(entry.Cloud) == 0 {
 						entry.Cloud = []string{qwenLiveProvider.key}
 					} else if !allowed && len(entry.Cloud) > 0 {
@@ -349,7 +339,7 @@ func (s *shell) vocabularySettings(c *ui.Context, a appearance) {
 		}
 		pendingTerm := vocabularyEditorHasPendingTerm(editor)
 		if pendingTerm {
-			ui.Text(c, "先点“添加”再保存。取消会放弃尚未添加的文字。").
+			ui.Text(c, "先点“添加”再保存。").
 				FontSize(a.fonts.caption).TextColor(a.theme.TextMuted).Role(ui.RoleStatus)
 		}
 	})

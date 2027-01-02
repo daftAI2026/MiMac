@@ -149,7 +149,7 @@ func (s *shell) pluginSettings(c *ui.Context, a appearance) {
 				status := cloudProviderCardStatus(provider, currentProvider, configured, isFallback)
 				if model := s.cloudModelLabels(provider).full; configured && model != "" {
 					if isFallback {
-						status = "兜底 · " + model
+						status = "备用模型 " + model
 					} else {
 						status = model
 					}
@@ -480,17 +480,17 @@ func sortLocalASRModels(models []voicetools.ModelChoice) {
 func localASRModelStatus(model voicetools.ModelChoice) string {
 	if recommendation, ok := localasr.RecommendedModel(model.ID); ok {
 		if recommendation.Family == localasr.FamilyQwen {
-			recommendation.Size = "GGUF · " + recommendation.Size
+			recommendation.Size = "GGUF " + recommendation.Size
 		}
 		switch {
 		case model.Ready && model.Imported:
 			return "本地导入"
 		case model.Ready:
-			return "已就绪 · " + recommendation.Size
+			return "已就绪 " + recommendation.Size
 		case model.NeedsManifest:
-			return "需配置清单 · " + recommendation.Size
+			return "需配置清单 " + recommendation.Size
 		default:
-			return "未安装 · " + recommendation.Size
+			return "未安装 " + recommendation.Size
 		}
 	}
 	if model.Ready {

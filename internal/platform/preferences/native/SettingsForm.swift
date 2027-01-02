@@ -637,27 +637,41 @@ private struct SettingsForm: View {
                 .accessibilityHint("只整理明确拼读且符合支持格式的文件名。")
                 .disabled(!enabled)
 
-            if !state.DictationPolishNote.isEmpty {
+            if state.DictationPolishTarget.isEmpty && !state.DictationPolishNote.isEmpty {
+                HStack {
+                    Text("听写时使用语言模型")
+                    Spacer(minLength: 8)
+                    Button("选择语言模型…") { changed(29, 0) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("dictation-choose-model")
+                        .disabled(state.DictationPolishBusy)
+                }
+            } else if !state.DictationPolishTarget.isEmpty {
                 Toggle(isOn: toggle(state.DictationPolish, kind: 28)) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("听写时使用语言模型")
-                        if !state.DictationPolishTarget.isEmpty {
-                            Text(state.DictationPolishTarget)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.disabled)
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("听写时使用语言模型")
+                            if !state.DictationPolish {
+                                Text(state.DictationPolishNote)
+                                    .font(.system(size: state.CaptionSize))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
-                        Text(state.DictationPolishNote)
-                            .font(.callout)
+                        Spacer(minLength: 0)
+                        Text(state.DictationPolishTarget)
                             .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                 }
+                .help(state.DictationPolishNote)
                 .id("dictation-polish-\(state.DictationPolish)-\(state.DictationPolishTarget)")
                 .accessibilityLabel("听写时使用语言模型")
                 .accessibilityHint(state.DictationPolishTarget + " " + state.DictationPolishNote)
                 .accessibilityIdentifier("dictation-model-post-stop")
-                .disabled(state.DictationPolishBusy || state.DictationPolishTarget.isEmpty)
+                .disabled(state.DictationPolishBusy)
             }
         } header: {
             Text("文字整理").font(.system(size: state.BodySize, weight: .semibold))

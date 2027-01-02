@@ -16,7 +16,7 @@ const (
 	textBody                float32 = 13
 	textTitle               float32 = 16
 	lineWidth               float32 = 0.5
-	modelSelectionLine      float32 = 1
+	modelSelectionLine      float32 = 0.5
 	windowInset             float32 = 24
 	modalWidth              float32 = 520
 	modalHeaderHeight       float32 = 56
@@ -85,7 +85,7 @@ func mappingHeaderHeight(captionSize float32) float32 {
 
 // Selection feedback is visual only. MyGo retargets interrupted transitions,
 // stops requesting frames when settled, and honors macOS Reduce Motion.
-var selectionMotion = ui.Animation{Duration: 250 * time.Millisecond, Ease: ui.EaseInOut}
+var selectionMotion = ui.Animation{Duration: 250 * time.Millisecond, Ease: ui.EaseOut}
 
 // Read once when the host starts. Native and MyGo content share this baseline.
 var systemTextSize = textBody
@@ -105,10 +105,12 @@ const (
 // The palette extends MiMac's existing neutral light/dark appearance. Roles,
 // rather than individual views, own colors. State colors accompany text.
 type appearance struct {
-	fonts     fontSizes
-	theme     ui.Theme
-	separator ui.Color
-	disabled  ui.Color
+	accessoryPressed                                       ui.Color
+	fonts                                                  fontSizes
+	theme                                                  ui.Theme
+	separator                                              ui.Color
+	disabled                                               ui.Color
+	recordingWarning, recordingWarningSurface, copySuccess ui.Color
 }
 
 type fontSizes struct{ caption, body, title float32 }
@@ -129,8 +131,10 @@ func appAppearance(dark bool, textSize int) appearance {
 	t := *ui.LightTheme()
 	a := appearance{separator: ui.Hex("#e4e4e7"), disabled: ui.Hex("#71717a")}
 	t.Background, t.Text, t.TextMuted = ui.Hex("#ffffff"), ui.Hex("#18181b"), ui.Hex("#71717a")
-	t.Surface, t.SurfaceHover, t.SurfacePressed = ui.Hex("#f4f4f5"), ui.Hex("#e9e9ec"), ui.Hex("#dddde1")
-	t.Border = ui.Hex("#d9d9de")
+	t.Surface, t.SurfaceHover, t.SurfacePressed = ui.Hex("#f4f4f5"), ui.Hex("#e4e4e7"), ui.Hex("#d4d4d8")
+	t.Border = ui.Hex("#d4d4d8")
+	a.accessoryPressed = ui.Hex("#a1a1aa")
+	a.recordingWarning, a.recordingWarningSurface, a.copySuccess = ui.Hex("#b91c1c"), ui.Hex("#fee2e2"), ui.Hex("#15803d")
 	t.Accent, t.AccentHover, t.AccentPressed = t.Text, ui.Hex("#3f3f46"), ui.Hex("#09090b")
 	t.AccentText = ui.Hex("#ffffff")
 	t.Success, t.Warning, t.Danger = t.Text, t.Text, t.Text
@@ -139,8 +143,10 @@ func appAppearance(dark bool, textSize int) appearance {
 	if dark {
 		t.Dark = true
 		t.Background, t.Text, t.TextMuted = ui.Hex("#18181b"), ui.Hex("#f4f4f5"), ui.Hex("#a1a1aa")
-		t.Surface, t.SurfaceHover, t.SurfacePressed = ui.Hex("#27272a"), ui.Hex("#323236"), ui.Hex("#3c3c41")
+		t.Surface, t.SurfaceHover, t.SurfacePressed = ui.Hex("#27272a"), ui.Hex("#3f3f46"), ui.Hex("#52525b")
 		t.Border = ui.Hex("#52525b")
+		a.accessoryPressed = ui.Hex("#71717a")
+		a.recordingWarning, a.recordingWarningSurface, a.copySuccess = ui.Hex("#fca5a5"), ui.Hex("#450a0a"), ui.Hex("#86efac")
 		t.Accent, t.AccentHover, t.AccentPressed = t.Text, ui.Hex("#e4e4e7"), ui.Hex("#d4d4d8")
 		t.AccentText = t.Background
 		t.Success, t.Warning, t.Danger = t.Text, t.Text, t.Text
@@ -363,7 +369,7 @@ func settingsAccessoryButton(c *ui.Context, a appearance, value, label string, d
 				fill = a.theme.SurfacePressed
 			}
 			if pressed {
-				fill = a.theme.Border
+				fill = a.accessoryPressed
 			}
 			circle := ui.Box(c).Width(controlHeight).Height(controlHeight).Shrink(0).
 				Radius(controlHeight / 2).Background(fill).AlignItems(ui.Center).Justify(ui.Center)

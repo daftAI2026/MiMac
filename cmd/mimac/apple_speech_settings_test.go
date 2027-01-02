@@ -140,6 +140,9 @@ func TestAppleSpeechModalRestoresModelActions(t *testing.T) {
 	s := &shell{voiceToolsState: voiceToolsState{tools: []*voiceTool{tool}}}
 	a := appAppearance(false, 0)
 	view := ui.NewTester(func(c *ui.Context) { s.appleSpeechSettings(c, a, tool) }, 480, 360)
+	if !view.HasText("English (United States)（已安装）") {
+		t.Fatalf("installed Apple locale label missing: %v", view.Texts())
+	}
 	if !view.HasText("尚未安装 English (United States) 模型") {
 		t.Fatalf("Apple model status missing: %v", view.Texts())
 	}
@@ -162,5 +165,26 @@ func TestAppleSpeechModalRestoresModelActions(t *testing.T) {
 	testutil.NoError(t, view.Click("取消模型准备"))
 	if !tool.cancelRequested {
 		t.Fatal("cancel action did not request model preparation cancellation")
+	}
+}
+
+func TestAppleSpeechLocaleMenuUsesChineseStatusParentheses(t *testing.T) {
+	prepareAppleSpeechSettingsTest(t, "en-US")
+	locales, err := appleSpeechSupportedLocales()
+	testutil.NoError(t, err)
+	menu := appleSpeechLocaleMenu(&shell{}, nil, &voiceTool{id: appleSpeechToolID}, locales, "en-US")
+	want := map[string]bool{
+		"English (United States) (en-US)（已安装）": false,
+		"German (Germany) (de-DE)（需下载）":       false,
+	}
+	for _, item := range menu.Items() {
+		if _, ok := want[item.Label]; ok {
+			want[item.Label] = true
+		}
+	}
+	for label, found := range want {
+		if !found {
+			t.Errorf("locale menu missing %q", label)
+		}
 	}
 }

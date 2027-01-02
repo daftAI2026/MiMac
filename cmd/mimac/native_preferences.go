@@ -303,6 +303,12 @@ func (s *shell) syncPreferencesForm() {
 			_ = s.applyLocalCaptionPreference(enabled)
 			s.syncPreferencesForm()
 		},
+		ChooseLanguageModel: func() {
+			if s.page == pageGeneral && s.settingsModalID == "" && s.languageModels != nil {
+				s.pluginFilter = pluginCategoryLanguage
+				s.navigate(pagePlugins)
+			}
+		},
 		DictationPolish: func(on bool) { s.setDictationPolish(on, mygo.RunOnMain) },
 		CleanupEnabled: func(enabled bool) {
 			_ = s.applyCleanupEnabledPreference(enabled)

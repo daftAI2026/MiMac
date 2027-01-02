@@ -56,7 +56,7 @@ func TestLocalTransferProgressDoesNotSelectOrBlockOtherCards(t *testing.T) {
 	host.navigationSymbols = headlessSettingsSymbols(false, a.theme.TextMuted)
 	view := ui.NewTester(func(c *ui.Context) { host.localASRModelCard(c, a, tool, model) }, 340, 118)
 	_, download := view.AccessByRole(ui.RoleButton, "下载"+model.Name)
-	if view.HasText("使用") || download || !view.HasText("正在下载 · 34%") {
+	if view.HasText("使用") || download || !view.HasText("正在下载 34%") {
 		t.Fatalf("transfer actions: %v", view.Texts())
 	}
 	testutil.NoError(t, view.Click("取消下载"+model.Name))

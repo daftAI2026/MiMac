@@ -108,9 +108,9 @@ func (v offlineVariant) summary(m voicetools.ModelChoice, fallback string) strin
 	}
 	if v.model.MLX.BackendReady {
 		if v.useDraft() {
-			return "已就绪 · MLX · DFlash 已开启"
+			return "MLX 已就绪，已开启 DFlash"
 		}
-		return "已就绪 · MLX"
+		return "MLX 已就绪"
 	}
 	if v.firstInstall(m) {
 		size := v.model.MLX.Main.Bytes
@@ -119,7 +119,7 @@ func (v offlineVariant) summary(m voicetools.ModelChoice, fallback string) strin
 			size += v.model.MLX.VAD.Bytes
 			label += " + VAD"
 		}
-		return label + " · " + assetSize(size)
+		return label + " " + assetSize(size)
 	}
 	return fallback
 }
@@ -286,7 +286,7 @@ func (s *shell) mlxAssetRow(c *ui.Context, a appearance, t *voiceTool, model voi
 	}
 	label := assetSize(asset.Bytes)
 	if k == localasr.MLXAssetMain && !asset.Verified && !v.model.MLX.VAD.Verified {
-		label = "含 VAD · " + assetSize(asset.Bytes+v.model.MLX.VAD.Bytes)
+		label = assetSize(asset.Bytes+v.model.MLX.VAD.Bytes) + "（含 VAD）"
 	}
 	switch {
 	case job != nil && job.asset == k:
@@ -294,9 +294,9 @@ func (s *shell) mlxAssetRow(c *ui.Context, a appearance, t *voiceTool, model voi
 	case asset.Verified && asset.Source == localasr.MLXAssetSourceBundle:
 		label = "应用内置"
 	case asset.Verified:
-		label = "已安装 · " + label
+		label = "已安装 " + label
 	case asset.Corrupt:
-		label = "校验失败 · " + label
+		label = "校验失败 " + label
 	}
 	localASRSettingsRow(c).Key(id + "/" + string(k)).Children(func() {
 		ui.Text(c, name).FontSize(a.fonts.body).Grow(1).MinWidth(0)
@@ -369,7 +369,7 @@ func (s *shell) offlineComponents(c *ui.Context, a appearance) {
 	if m, ok := s.sharedVADModel(t); ok {
 		settingsModalSection(c, a, "共享组件", nil, func() {
 			settingsListGroup(c, a, func() { s.mlxAssetRow(c, a, t, m, localasr.MLXAssetVAD, "语音检测 VAD") })
-			settingsSheetNote(c, a, "检测到语音后才使用本机热词。安装兼容的 MLX 主模型时自动下载一次。")
+			settingsSheetNote(c, a, "随 MLX 主模型安装。")
 		})
 	}
 	for _, m := range t.snapshot.Models {
@@ -390,13 +390,11 @@ func (s *shell) offlineComponents(c *ui.Context, a appearance) {
 				localASRSettingsRow(c).Children(func() {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(spaceXS).Children(func() {
 						ui.Text(c, "本机识别加速（实验）").FontSize(a.fonts.body)
-						hint := "主模型校验 DFlash 草稿。加速不可用时，继续用主模型。"
 						if !v.model.MLX.BackendReady {
-							hint = "请先在插件中安装此型号的 MLX 主模型。"
+							localASRCaption(c, a, "需先安装 MLX 主模型")
 						} else if !v.model.MLX.Draft.Verified {
-							hint = "下载匹配的草稿后可以启用。"
+							localASRCaption(c, a, "需先下载 DFlash 草稿")
 						}
-						localASRCaption(c, a, hint)
 					})
 					catalogSwitch(c, id+"/draft", "启用 DFlash（"+m.Name+"）", &on, disabled, func(val bool) { s.setOfflineDraft(t, id, val) })
 				})

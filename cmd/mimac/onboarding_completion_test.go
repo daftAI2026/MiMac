@@ -125,7 +125,7 @@ func TestOnboardingCompletionFollowsSelectedVoiceTarget(t *testing.T) {
 		{qwenProvider, "qwen3-asr-flash", "Qwen3-ASR-Flash"},
 		{funASRProvider, "fun-asr-flash-2026-06-15", "Fun-ASR-Flash（2026-06-15）"},
 		{openAIProvider, "gpt-4o-mini-transcribe", "GPT-4o Mini Transcribe"},
-		{groqProvider, "whisper-large-v3-turbo", "Whisper Large V3 Turbo · Groq"},
+		{groqProvider, "whisper-large-v3-turbo", "Whisper Large V3 Turbo Groq"},
 	} {
 		p := test.provider
 		settings := cloudSpeechSettings{Provider: p.key}
@@ -140,7 +140,7 @@ func TestOnboardingCompletionFollowsSelectedVoiceTarget(t *testing.T) {
 		check(test.want)
 	}
 	s.currentVoiceTool = local.id
-	check("Whisper Large V3 Turbo · 本机")
+	check("Whisper Large V3 Turbo 本机")
 	local.snapshot.Models = []voicetools.ModelChoice{{ID: local.snapshot.ModelID, Name: "导入模型", Imported: true, Ready: true}}
 	local.snapshot.Source = "导入模型"
 	check("导入模型")

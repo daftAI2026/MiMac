@@ -72,11 +72,9 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 				settingsListGroup(c, a, func() {
 					s.mlxAssetRow(c, a, tool, model, localasr.MLXAssetMain, "MLX 主模型")
 				}, func() { s.ggufRow(c, a, tool, model, variant) })
-				hint := "优先使用 MLX。不可用时，使用已安装的 GGUF。"
-				if !variant.model.MLX.BackendReady && variant.model.GGUFReady {
-					hint = "GGUF 已就绪。安装 MLX 后优先使用 MLX。"
+				if variant.model.MLX.BackendReady && variant.model.GGUFReady {
+					settingsSheetNote(c, a, "优先使用 MLX")
 				}
-				settingsSheetNote(c, a, hint)
 				return
 			}
 			job := s.transferForModel(model)

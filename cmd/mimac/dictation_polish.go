@@ -231,12 +231,12 @@ func (d *languagePanel) dictationPreference() (target, note string, on, busy boo
 	}
 	r, ok := d.speechRoute()
 	if !ok {
-		return "", "先在“插件 → 语言模型”中配置并选用一个模型。", false, d.saving
+		return "", "在插件中选择语言模型", false, d.saving
 	}
-	target = r.provider.label(r.model) + " · " + r.provider.target()
-	note = "松开后，将本次直连听写的文字发送给该服务一次，可能计费。整理标点和明确的时间改口，超时保留原稿。"
+	target = r.provider.label(r.model)
+	note = "停录后发送文字至 " + r.provider.target() + "，可能计费"
 	if r.provider.local() {
-		note = "松开后，将本次直连听写的文字交给本机服务整理。服务可能转发到云端，超时保留原稿。"
+		note = "停录后发送文字至 " + r.provider.target() + "，本机服务可能转发"
 	}
 	if d.speechError != "" {
 		note = d.speechError

@@ -256,23 +256,15 @@ func (s *shell) updateLanguagePlugin(p languageProvider, model, key string, remo
 func (s *shell) languagePluginCard(c *ui.Context, a appearance, p languageProvider) {
 	d := s.languageModels
 	saved := d.selection.Models[p.id]
-	status := "云端 · 未配置"
+	status := "未配置"
 	if saved != "" {
-		status = "云端 · " + p.label(saved)
+		status = p.label(saved)
 	} else if d.loadErr != nil {
 		status = "请重新配置"
-	}
-	if p.local() {
-		status = "本机 · 未配置"
-		if saved != "" {
-			status = "本机 · " + p.label(saved)
-		}
-	}
-	if p.connection.Protocol == "magpie" {
-		status = "网关 · " + p.label(saved)
-		if saved == "" {
-			status = "本机网关"
-		}
+	} else if p.connection.Protocol == "magpie" {
+		status = "本机网关"
+	} else if p.local() {
+		status = "本机服务"
 	}
 	if p.id == "add-custom" {
 		status = "兼容接口"
@@ -319,7 +311,7 @@ func (s *shell) polishPluginSettings(c *ui.Context, a appearance) settingsModalV
 			testConnection: s.testLanguageConnection, testDisabled: !ready || d.catalog.cancel != nil,
 			primaryLabel: "保存", primaryDisabled: !ready || (d.draft == "" && saved == d.model && current == p), primary: func() { s.savePolishPlugin(false, mygo.RunOnMain) }}
 		if current.registered() {
-			f.testHint = fmt.Sprintf("%s · %s\n「%s」", current.target(), d.model, demoText)
+			f.testHint = fmt.Sprintf("%s\n%s\n「%s」", current.target(), d.model, demoText)
 		}
 		if test := d.probe; test != nil {
 			v := test.Snapshot()
@@ -333,7 +325,7 @@ func (s *shell) polishPluginSettings(c *ui.Context, a appearance) settingsModalV
 				return f
 			case ManualPolishReady:
 				f.statusSucceeded = true
-				f.status = fmt.Sprintf("连接成功 · %d ms", max(1, v.LatencyMS))
+				f.status = fmt.Sprintf("连接成功（%d ms）", max(1, v.LatencyMS))
 			case ManualPolishFailed:
 				f.statusFailed = true
 				f.status = "测试失败"

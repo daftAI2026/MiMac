@@ -72,6 +72,7 @@ func TestNativeDirectHostMatrix(t *testing.T) {
 			{"pipeline_exact", "input", "input", "", false, nil},
 			{"pipeline_ambiguous", "textarea", "textarea", "", false, nil},
 			{"pipeline_model", "input", "input", "", false, nil},
+			{"pipeline_model_no_history", "input", "input", "", false, nil},
 			{"pipeline_model_off", "input", "input", "", false, nil},
 			{"pipeline_model_failure", "textarea", "textarea", "", false, nil},
 			{"history_audio_only", "input", "input", "", false, nil},
@@ -348,10 +349,10 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				switch tc.name {
 				case "pipeline_exact", "history_audio_only", "history_text_only", "history_disabled":
 					text = "用Node.js写，支持 API 和 3 个，v1.02 0017"
-				case "pipeline_model", "pipeline_model_off", "pipeline_model_failure":
+				case "pipeline_model", "pipeline_model_no_history", "pipeline_model_off", "pipeline_model_failure":
 					raw = "我们明天上午开会，改成明天下午开会。"
 					text = raw
-					if tc.name == "pipeline_model" {
+					if tc.name == "pipeline_model" || tc.name == "pipeline_model_no_history" {
 						text = "我们明天下午开会。"
 					}
 				case "pipeline_ambiguous":
@@ -384,8 +385,9 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				mygo.RunOnMain(func() { s.languageModels = panel })
 				defer mygo.RunOnMain(func() { s.languageModels = nil })
 			}
-			keepText := tc.name != "history_disabled" && tc.name != "history_audio_only"
-			keepAudio := tc.name != "history_disabled" && tc.name != "history_text_only"
+			saveHistory := tc.name != "history_disabled" && tc.name != "pipeline_model_no_history"
+			keepText := saveHistory && tc.name != "history_audio_only"
+			keepAudio := saveHistory && tc.name != "history_text_only"
 			var board *textoutput.MatrixClipboard
 			selectionGap := tc.rebuildGap() || tc.lockGap() || tc.adoptedGap() || tc.name == "missing_before_post" || tc.name == "drift_after_gap"
 			if tc.keep || tc.action != "" || matrixUsesPaste(tc.end) || selectionGap || slowAX || tc.slowBoard() || tc.inputCounterChange() {

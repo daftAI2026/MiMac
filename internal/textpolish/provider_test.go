@@ -76,6 +76,22 @@ func TestPolishPostStopProviderEndpointProtocols(t *testing.T) {
 			protocolOpenRouterChat},
 	}
 	for _, tc := range tests {
+		t.Run(tc.name+"/dictation", func(t *testing.T) {
+			const raw, want = "我们周三开会，改到周四开会。", "我们周四开会。"
+			calls := 0
+			client := providerClient(t, tc.endpoint, func(r *http.Request) (*http.Response, error) {
+				calls++
+				b, err := io.ReadAll(r.Body)
+				if err != nil || r.URL.String() != tc.endpoint || r.Method != http.MethodPost || !strings.Contains(string(b), dictationPrompt) || !strings.Contains(string(b), raw) {
+					t.Error("wrong destination or prompt")
+				}
+				return providerJSON(http.StatusOK, strings.Replace(tc.response, "你好", want, 1))
+			})
+			got, err := client.PolishDictation(t.Context(), Request{Mode: ModeAutoCloudExplicit, ExplicitlyAuthorized: true, RawText: raw})
+			if err != nil || got.Candidate != want || got.Status != StatusAccepted || calls != 1 {
+				t.Fatalf("got %v calls %d err %v", got, calls, err)
+			}
+		})
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			client := providerClient(t, tc.endpoint, func(r *http.Request) (*http.Response, error) {

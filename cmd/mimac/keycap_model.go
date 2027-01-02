@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"mimac.local/mimac/internal/adapters/keyboard"
 )
@@ -257,12 +256,9 @@ func (s *shell) keycapModel(c *ui.Context, a appearance) ui.Element {
 		item.Border(lineWidth, a.theme.Focus)
 	}
 	reduceMotion := c.Preferences().ReduceMotion
-	run := selectionOutlineRun(keyboard.ProfileID, settings.Trigger)
-	window := s.window
-	outline := selectionOutlineLocal(item, true, run, window, reduceMotion)
 	hovered, focused := item.Hovered(), item.FocusVisible()
 	item.Draw(func(p *ui.Painter, bounds ui.Rect) {
-		paintKeyboardKeycapGroup(p, bounds, a, style, caps, reduceMotion, hovered, focused, outline, window)
+		paintKeyboardKeycapGroup(p, bounds, a, style, caps, reduceMotion, hovered, focused)
 	})
 	if item.Clicked() {
 		s.openKeyboardSettings()
@@ -293,7 +289,7 @@ func keyboardKeycapLabelLines(label string) (top, bottom string, ok bool) {
 	return "", "", false
 }
 
-func paintKeyboardKeycapGroup(p *ui.Painter, bounds ui.Rect, a appearance, style keyboardKeycapStyle, caps []keyboardKeycapCap, reduceMotion, hovered, focused bool, outline *selectionOutlineState, window *mygo.Window) {
+func paintKeyboardKeycapGroup(p *ui.Painter, bounds ui.Rect, a appearance, style keyboardKeycapStyle, caps []keyboardKeycapCap, reduceMotion, hovered, focused bool) {
 	if bounds.W <= 0 || bounds.H <= 0 || len(caps) == 0 {
 		return
 	}
@@ -322,14 +318,12 @@ func paintKeyboardKeycapGroup(p *ui.Painter, bounds ui.Rect, a appearance, style
 		}
 		y += rowHeight + rowGap
 	}
-	if opacity, paint := selectionOutlineFrame(p, outline, window, reduceMotion); paint {
-		for _, key := range keyBounds {
-			paintSelectionOutline(p, key, 5, opacity)
-		}
+	for _, key := range keyBounds {
+		paintSelectionOutline(p, key, controlRadius)
 	}
 	if focused {
 		outer := ui.Rect{X: bounds.X + 2, Y: bounds.Y + 2, W: max(0, bounds.W-4), H: max(0, bounds.H-4)}
-		p.Stroke(outer, a.theme.Focus, controlRadius+2, 1)
+		p.Stroke(outer, a.theme.Focus, controlRadius+2, lineWidth)
 	}
 }
 

@@ -67,7 +67,7 @@ func TestCloudConnectionFeedbackDoesNotMoveDialogOrActions(t *testing.T) {
 					{},
 					{stored: true, want: "已存入钥匙串"},
 					{stored: true, probe: &cloudSpeechProbe{}, want: "正在测试…"},
-					{stored: true, result: "连接成功 · 235 ms", want: "连接成功 · 235 ms"},
+					{stored: true, result: "连接成功（235 ms）", want: "连接成功（235 ms）"},
 					{stored: true, result: longFailure, failed: true, want: longFailure},
 				} {
 					s.cloudProviderStatuses[provider.key] = state.stored
@@ -175,34 +175,36 @@ func TestSettingsMenuAccessoryClampsLongSelectionToTrailingColumn(t *testing.T) 
 }
 
 func TestSettingsAccessoryButtonShowsHoverAndPressFeedback(t *testing.T) {
-	a := appAppearance(false, 0)
-	view := ui.NewTester(func(c *ui.Context) {
-		settingsListGroup(c, a, func() {
-			settingsFormRow(c, a, "模型", func() {
-				button := settingsAccessoryButton(c, a, "豆包 2.0", "选择识别模型", false, nil)
-				button.Clicked()
+	for _, dark := range []bool{false, true} {
+		a := appAppearance(dark, 0)
+		view := ui.NewTester(func(c *ui.Context) {
+			settingsListGroup(c, a, func() {
+				settingsFormRow(c, a, "模型", func() {
+					button := settingsAccessoryButton(c, a, "豆包 2.0", "选择识别模型", false, nil)
+					button.Clicked()
+				})
 			})
-		})
-	}, 520, 80)
-	button, ok := view.AccessByRole(ui.RoleButton, "选择识别模型")
-	if !ok {
-		t.Fatal("grouped accessory is not exposed as a button")
+		}, 520, 80)
+		button, ok := view.AccessByRole(ui.RoleButton, "选择识别模型")
+		if !ok {
+			t.Fatal("grouped accessory is not exposed as a button")
+		}
+		pixel := func() color.RGBA {
+			return view.Image().RGBAAt(int(button.Bounds.X+button.Bounds.W-controlHeight+3), int(button.Bounds.Y+button.Bounds.H/2))
+		}
+		idle := pixel()
+		view.Move(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
+		hover := pixel()
+		if idle == hover {
+			t.Fatal("menu accessory did not show hover feedback")
+		}
+		view.Press(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
+		pressed := pixel()
+		if hover == pressed {
+			t.Fatalf("menu accessory did not show press feedback: hover=%v press=%v", hover, pressed)
+		}
+		view.Release(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
 	}
-	pixel := func() color.RGBA {
-		return view.Image().RGBAAt(int(button.Bounds.X+button.Bounds.W-controlHeight+3), int(button.Bounds.Y+button.Bounds.H/2))
-	}
-	idle := pixel()
-	view.Move(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
-	hover := pixel()
-	if idle == hover {
-		t.Fatal("menu accessory did not show hover feedback")
-	}
-	view.Press(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
-	pressed := pixel()
-	if hover == pressed {
-		t.Fatalf("menu accessory did not show press feedback: hover=%v press=%v", hover, pressed)
-	}
-	view.Release(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
 }
 
 func TestCloudCredentialAndTextFieldsAdaptToModalWidth(t *testing.T) {
@@ -409,7 +411,7 @@ func TestAppleSpeechLocaleUsesGroupedMenuAccessory(t *testing.T) {
 	if !ok || button.Bounds.W >= 360 || button.Bounds.H < controlHeight {
 		t.Fatalf("Apple locale selector is not an adaptive grouped accessory: %+v", button)
 	}
-	if !view.HasText("English (United States) · 已安装") {
+	if !view.HasText("English (United States)（已安装）") {
 		t.Fatalf("Apple selector omitted the selected locale state: %v", view.Texts())
 	}
 }

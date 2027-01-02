@@ -47,8 +47,13 @@ func toggleModelForTest(t *testing.T, s *shell, on bool) {
 
 func speechPanelFixture(t *testing.T, url string) *languagePanel {
 	t.Helper()
+	return speechPanelFor(t, url, "ollama")
+}
+
+func speechPanelFor(t *testing.T, url, protocol string) *languagePanel {
+	t.Helper()
 	d := demoHost(t).languageModels
-	d.beginDraft(languageTemplate("add-ollama"))
+	d.beginDraft(languageTemplate("add-" + protocol))
 	d.connection.BaseURL = url + "/v1"
 	p := d.resolved()
 	var err error
@@ -61,7 +66,7 @@ func speechPanelFixture(t *testing.T, url string) *languagePanel {
 func TestDictationModelPipeline(t *testing.T) {
 	const raw = "我们明天上午开会，改成明天下午开会。"
 	const revised = "我们明天下午开会。"
-	for _, name := range []string{"correct", "unconfigured", "disabled", "late_enable", "withdraw", "switched", "changed_credential", "denied_focus", "opaque", "timeout", "failure", "bad_answer", "alias_before_model", "restored", "new_press_after_response", "cancel_inflight"} {
+	for _, name := range []string{"correct", "lmStudio", "unconfigured", "disabled", "late_enable", "withdraw", "switched", "changed_credential", "denied_focus", "opaque", "timeout", "failure", "bad_answer", "alias_before_model", "restored", "new_press_after_response", "cancel_inflight"} {
 		t.Run(name, func(t *testing.T) {
 			var calls atomic.Int32
 			text, answer := raw, revised
@@ -102,7 +107,15 @@ func TestDictationModelPipeline(t *testing.T) {
 			f := newP0Fixture(t, text)
 			f.preparation = &speechPolishFocus{fail: name == "denied_focus"}
 			f.unknown = name == "opaque"
-			d := speechPanelFixture(t, srv.URL)
+			protocol := "ollama"
+			if name == "lmStudio" {
+				protocol = name
+			}
+			d := speechPanelFor(t, srv.URL, protocol)
+			target, note, on, _ := d.dictationPreference()
+			if target != "selected" || on || !strings.Contains(note, "转发") || d.selection.provider(d.selection.Active).connection.Protocol != protocol {
+				t.Fatalf("wrong initial route %q / %q", target, note)
+			}
 			f.languageModels = d
 			enabled := name != "unconfigured" && name != "late_enable"
 			if enabled {
@@ -153,7 +166,7 @@ func TestDictationModelPipeline(t *testing.T) {
 			}
 			want, n := text, int32(0)
 			switch name {
-			case "correct", "restored", "alias_before_model":
+			case "correct", "lmStudio", "restored", "alias_before_model":
 				want, n = answer, 1
 			case "bad_answer", "timeout", "failure", "cancel_inflight":
 				n = 1

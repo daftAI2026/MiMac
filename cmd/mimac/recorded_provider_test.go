@@ -162,7 +162,7 @@ func TestHistoryManualCommitsOnlyCurrentJob(t *testing.T) {
 			if err != nil || got.Transcript != want || !got.AudioIncomplete || got.ToolName != "原始" {
 				t.Fatalf("%+v %v", got, err)
 			}
-			if outcome == "success" && (got.TranscriptSource != dictationhistory.TranscriptSourceManual || got.TranscriptRecognizer != "Whisper · OpenAI" || got.TranscriptPluginID != p.key) {
+			if outcome == "success" && (got.TranscriptSource != dictationhistory.TranscriptSourceManual || got.TranscriptRecognizer != "Whisper OpenAI" || got.TranscriptPluginID != p.key) {
 				t.Fatal(got)
 			}
 		})
@@ -178,7 +178,7 @@ func TestRecordedLocalChoiceDistinguishesManagedAndImportedNames(t *testing.T) {
 	imported := model.ManifestTemplate()
 	imported.DisplayName = "我的离线听写"
 	custom := recordedLocalChoice(&localasr.Plugin{Manifest: imported})
-	if managed.name != "Whisper Large V3 Turbo · 本机" || custom.name != imported.DisplayName || managed.generation == custom.generation {
+	if managed.name != "Whisper Large V3 Turbo 本机" || custom.name != imported.DisplayName || managed.generation == custom.generation {
 		t.Fatalf("managed = %+v, imported = %+v", managed, custom)
 	}
 }

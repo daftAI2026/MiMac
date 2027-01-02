@@ -211,7 +211,7 @@ func (s *shell) onboardingCompletionRows(c *ui.Context, a appearance, r onboardi
 		if r.offline {
 			todo(s.activeProfile().Name+" 未连接", "连接指引…", s.showOnboardingRemoteSettings)
 		} else if r.remoteIssue != "" {
-			todo(s.activeProfile().Name+" · "+r.remoteIssue, "查看连接…", s.showOnboardingRemoteSettings)
+			todo(s.activeProfile().Name+"，"+r.remoteIssue, "查看连接…", s.showOnboardingRemoteSettings)
 		}
 	}
 	if r.keyboardIssue != "" && !r.keyboardConflict {
@@ -295,7 +295,7 @@ func (s *shell) onboardingKeyboardRow(c *ui.Context, a appearance, issue string)
 					if face.FocusVisible() {
 						ink = a.theme.Focus
 					}
-					p.Stroke(bounds, ink, 5, 1)
+					p.Stroke(bounds, ink, controlRadius, lineWidth)
 				}
 			})
 		}

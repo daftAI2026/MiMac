@@ -42,7 +42,7 @@ func (job *modelTransfer) status() string {
 	case job.percent < 0:
 		return "正在连接"
 	default:
-		return "正在下载 · " + strconv.Itoa(job.percent) + "%"
+		return "正在下载 " + strconv.Itoa(job.percent) + "%"
 	}
 }
 

@@ -392,7 +392,7 @@ func TestDirectProvidersUseOneClaimWithTheirOwnHistorySource(t *testing.T) {
 			wantRecognizer := ""
 			if id == openAISpeechToolID {
 				configureMappingBatchChoices(t, s, openAIProvider)
-				wantRecognizer = "GPT-Transcribe · OpenAI"
+				wantRecognizer = "GPT-Transcribe OpenAI"
 			}
 			s.preferencesState.value.KeepDictationText = true
 			s.preferencesState.value.CopyDictationToClipboard = true

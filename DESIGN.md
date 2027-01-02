@@ -3,13 +3,21 @@ version: alpha
 name: MiMac
 description: 原生 macOS 遥控器与键盘工具，黑白、克制、直接。
 colors:
+  accessory-pressed: "#a1a1aa"
+  dark-accessory-pressed: "#71717a"
+  recording-warning: "#b91c1c"
+  recording-warning-surface: "#fee2e2"
+  copy-success: "#15803d"
+  dark-recording-warning: "#fca5a5"
+  dark-recording-warning-surface: "#450a0a"
+  dark-copy-success: "#86efac"
   primary: "#18181b"
   background: "#ffffff"
   muted: "#71717a"
   surface: "#f4f4f5"
-  hover: "#e9e9ec"
-  pressed: "#dddde1"
-  border: "#d9d9de"
+  hover: "#e4e4e7"
+  pressed: "#d4d4d8"
+  border: "#d4d4d8"
   separator: "#e4e4e7"
   model-highlight: "#ffffff"
   accent-hover: "#3f3f46"
@@ -18,8 +26,8 @@ colors:
   dark-background: "#18181b"
   dark-muted: "#a1a1aa"
   dark-surface: "#27272a"
-  dark-hover: "#323236"
-  dark-pressed: "#3c3c41"
+  dark-hover: "#3f3f46"
+  dark-pressed: "#52525b"
   dark-border: "#52525b"
   dark-separator: "#3f3f46"
   dark-accent-hover: "#e4e4e7"
@@ -64,7 +72,7 @@ spacing:
   window-width: 900px
   window-height: 660px
   line: 0.5px
-  model-selection-line: 1px
+  model-selection-line: 0.5px
 dimensions:
   plugin-card-height: 76px
   modal-width: 520px
@@ -87,7 +95,7 @@ components:
   selection:
     foreground: "{colors.primary}"
     duration: 250ms
-    easing: ease-in-out
+    easing: ease-out
 ---
 
 <!-- 听写记录统一两行，首行显示正文或状态，底栏显示元信息与操作。 -->
@@ -107,6 +115,19 @@ components:
 2. 再保证状态准确、操作顺序清楚、原生键盘与辅助功能可用。
 3. 复用同一套布局、控件和令牌。最后用真实窗口测量间距和动效。
 4. 可逆操作直接执行。不可逆操作才二次确认，风险用简短文字说明。
+
+## 界面检查
+
+1. 文案不用中点分隔。用户正文和已有记录原样保留。
+2. 删除重复解释，只有当前操作需要的信息才出现在页面上。
+3. 用用户熟悉的书面语，按控件用途决定长度。
+4. 自绘界面使用 UI Colors 的 Zinc 中性色阶，录音警示和复制成功分别使用 Red 和 Green。原生表单沿用系统语义色，品牌原图保留原色。
+5. 图标和标题共用视觉中线，同组文字按列对齐。嵌套边界按内缩量减小圆角。
+6. 普通边框和分隔线使用 0.5pt，按屏幕倍率绘制。
+7. 页面默认无过渡，必要的选中反馈优先使用 250ms ease-out。
+8. 正文、标题和辅助文字用三档字号，单页至多四档，最小 12pt。
+9. 可以由当前配置确定的选项不再询问。在授权或选择发生的位置给出必要信息。
+10. 只在需要表达分组和控件边界时使用圆角。不加装饰阴影或彩色侧线。
 
 ## Colors
 
@@ -150,7 +171,7 @@ YAML 使用规范支持的 px 单位；在本项目中全部按 macOS 逻辑点 
 
 ## Shapes
 
-普通按钮圆角 5，设置分组圆角 12。社交链接仅首行上角、末行下角继承分组圆角，中间行保持平直；hover、按下与焦点使用同一命中边界。设备模型图保持真实轮廓，不再套装饰性卡片。所有设备Artwork经统一渲染入口使用MyGo Grayscale，原图和alpha不改，复用同一纹理；不创建额外灰度图缓存。插件卡片的彩色品牌 SVG 通过 ui.Image 保留真实颜色与渐变，单色 SVG 通过 ui.Icon 随主题前景色变化；图标放在20pt槽内居中。OpenAI、Groq、ElevenLabs 与 Deepgram 使用主题色单色标。真实图片上的选中按键使用黑色外缘与白色内环，各 1pt，中心始终透明。选中后只让轮廓闪动两次，总计 600ms；稳定显示 6.5 秒后重复，Reduce Motion 下直接显示稳定轮廓。按下和 hover 只改变边框，保留原始按键图案。原生控件的形状由系统定义。
+普通按钮圆角 5，设置分组圆角 12。社交链接仅首行上角、末行下角继承分组圆角，中间行保持平直；hover、按下与焦点使用同一命中边界。设备模型图保持真实轮廓，不再套装饰性卡片。所有设备Artwork经统一渲染入口使用MyGo Grayscale，原图和alpha不改，复用同一纹理；不创建额外灰度图缓存。插件卡片的彩色品牌 SVG 通过 ui.Image 保留真实颜色与渐变，单色 SVG 通过 ui.Icon 随主题前景色变化；图标放在20pt槽内居中。OpenAI、Groq、ElevenLabs 与 Deepgram 使用主题色单色标。真实图片上的选中按键使用黑色外缘与白色内环，各 0.5pt，中心透明，选中后静态显示。按下和 hover 只改变边框，保留原始按键图案。原生控件的形状由系统定义。
 
 ## Components
 
@@ -195,7 +216,7 @@ YAML 使用规范支持的 px 单位；在本项目中全部按 macOS 逻辑点 
 
 设置弹窗的标题图标使用 20 pt 图标槽，与标题间距 8 pt。光学中心对齐标题字面，组外说明和行标签沿同一缩进排列。
 
-「通用 → 文字整理 → 听写时使用语言模型」为独立的原生开关，默认关闭。未选服务时指向「插件 → 语言模型」。选定后显示当前模型、目的地、发送时机及计费或转发提醒。只对该连接、模型和凭据生效。切换或重新配置当前连接后需重新启用。撤销立即使旧按压的候选失效。
+「通用 → 文字整理 → 听写时使用语言模型」为独立的原生开关，默认关闭。未选服务时显示「选择语言模型…」，点击直达「插件 → 语言模型」，沿用正常页面返回路径。选定后在开关前显示当前模型。仅在启用前显示发送时机、目的地和计费或转发提醒，悬停与辅助功能保留完整信息。只对该连接、模型和凭据生效。切换或重新配置当前连接后需重新启用。撤销立即使旧按压的候选失效。
 
 已授权的直连识别在按下时冻结配置。松开并收齐后，在原输入位置可核实时，先应用已启用的本机规则，再将本句文字和整理指令交给选中的模型，最多一次，不附录音、完整词库或历史。模型只提议修改标点间距、去掉开头单独的「呃」或更正有明确口述依据的中文日期和时段。最长 1,024 字，等待不超过 1.5 秒，另受本次排空剩余时限约束。失败、超时、超限或无法核对时沿用已有定稿。正式锁定编辑器后不等待模型。最终字幕、交付和允许保留的历史使用同一稿。已经发送的结果不补写。输入法自行提交、录音重转写及备用识别不走此路径。
 
@@ -320,7 +341,7 @@ MiMac 发起依赖输入法的语音动作时，在本次按压获准启动后�
 
 ### Motion 与可访问性
 
-侧栏和映射列表在各自区域内移动同一选中背景，使用实际行边界定位，MyGo AnimateTo 为 250ms ease-in-out。选中模型按键时，黑色外缘与白色内环同步以 ease-in-out 闪烁两次，四段各150ms、总计600ms；随后稳定6.5秒，再重复一轮。两道描边均保持1pt，中心透明。使用 MyGo Painter.After 单次安排下一轮，活动期间按最多30fps安排自身重绘，曲线按实际时间推进；不改变布局，窗口隐藏时停止调度，视图移除后状态随之销毁。Reduce Motion 下显示静态描边，不运行闪烁。遥控器已就绪的系统绿点本体为8 DIP并保持常亮，外围光晕由CoreAnimation驱动，以1.5秒周期从8扩至20 DIP，缩放使用ease-out，透明度按0.10、0.16、0.0与ease-in-out变化。不使用MyGo逐帧重绘驱动这个原生指示器；仅健康可执行状态且可见时播放，隐藏时停止，Reduce Motion下保留静态点与低透明度外晕。执行参数见internal/platform/readyindicator/native/ReadyIndicator.m。配置不足时按实际缺项显示“请启用语音插件”“请选择语音工具”或“请检查语音配置”，只用静态文字、不点击；未启用无点；该灯不表示第三方已录音。物理按下/松开、快捷键保存、hover 和焦点即时处理，不等待动画。保留原生控件动效。使用真实 AX 角色、可聚焦控件和系统标签，不用无语义画布替换功能按钮。
+侧栏和映射列表在各自区域内移动同一选中背景，使用实际行边界定位，MyGo AnimateTo 为 250ms ease-out。选中按键使用静态同心描边，不安排循环刷新。遥控器已就绪的系统绿点本体为8 DIP并保持常亮，外围光晕由CoreAnimation驱动，以1.5秒周期从8扩至20 DIP，缩放使用ease-out，透明度按0.10、0.16、0.0与ease-in-out变化。不使用MyGo逐帧重绘驱动这个原生指示器；仅健康可执行状态且可见时播放，隐藏时停止，Reduce Motion下保留静态点与低透明度外晕。执行参数见internal/platform/readyindicator/native/ReadyIndicator.m。配置不足时按实际缺项显示“请启用语音插件”“请选择语音工具”或“请检查语音配置”，只用静态文字、不点击；未启用无点；该灯不表示第三方已录音。物理按下/松开、快捷键保存、hover 和焦点即时处理，不等待动画。保留原生控件动效。使用真实 AX 角色、可聚焦控件和系统标签，不用无语义画布替换功能按钮。
 
 ## Do's and Don'ts
 

@@ -230,7 +230,7 @@ func TestCloudSecretVisibilityToggleFitsModalWidthAndClosesHidden(t *testing.T) 
 	if !draft.revealSecret {
 		t.Fatal("API key reveal button did not expose its state")
 	}
-	if draft.probeStatus != "连接成功 · 1 ms" {
+	if draft.probeStatus != "连接成功（1 ms）" {
 		t.Fatal("revealing a credential reset the connection result without changing the draft")
 	}
 	if _, ok := view.AccessByRole(ui.RoleButton, "隐藏 API 密钥"); !ok {

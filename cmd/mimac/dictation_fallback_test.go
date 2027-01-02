@@ -111,7 +111,7 @@ func TestTranscribeDictationFallbackUsesSelectedCloudOrApple(t *testing.T) {
 		return dictationFinal{text: "cloud", recognizer: selected.modelLabels().sourced}, nil
 	}
 	final, err := transcribeDictationFallbackWithSelection(context.Background(), openaispeech.SampleRate, []int16{1}, selection, true, apple, cloud)
-	if err != nil || final.recognizer != "Qwen3-ASR-Flash · 阿里云百炼" || appleCalls != 0 || cloudCalls != 1 {
+	if err != nil || final.recognizer != "Qwen3-ASR-Flash 阿里云百炼" || appleCalls != 0 || cloudCalls != 1 {
 		t.Fatalf("selected cloud fallback result = %+v, %v (Apple %d, cloud %d)", final, err, appleCalls, cloudCalls)
 	}
 
