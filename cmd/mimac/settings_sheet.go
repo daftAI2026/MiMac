@@ -51,6 +51,23 @@ func (s *shell) settingsSheetHeight(id string, size, parentHeight int, active, l
 		}
 	case id == keyboardSettingsModalID:
 		height = 536 + 12*size
+	case id == vocabularyModalID:
+		height = 414 + 22*size
+	case id == offlineComponentsModalID:
+		height = 354 + 24*size
+		if tool := s.voiceToolByID(localASRToolID); tool != nil {
+			drafts := 0
+			for _, v := range tool.offline {
+				if v.available() && v.model.MLX.Draft.Bytes > 0 {
+					drafts++
+				}
+			}
+			if drafts > 1 {
+				height += 160 + 12*size
+			}
+		}
+	case strings.HasPrefix(id, "offline/"):
+		height = 456 + 22*size
 	case id == "apple-speech":
 		height = 252 + 10*size
 		if !localesReady {

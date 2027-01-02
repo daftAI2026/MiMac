@@ -318,6 +318,14 @@ func (s *shell) mlxAssetRow(c *ui.Context, a appearance, t *voiceTool, model voi
 	})
 }
 
+func (s *shell) publishOfflineVariants(tool *voiceTool, variants offlineVariants) {
+	tool.offline = variants
+	// The native form only receives state changes, not MyGo invalidations.
+	if s.preferencesForm != nil && s.page == pageGeneral {
+		s.syncPreferencesForm()
+	}
+}
+
 func (s *shell) hasOfflineComponents() bool {
 	t := s.voiceToolByID(localASRToolID)
 	if t == nil {

@@ -161,3 +161,23 @@ func TestSettingsSheetReplacementAndNativeClose(t *testing.T) {
 		t.Fatal("native close was not settled exactly once")
 	}
 }
+
+func TestSettingsSheetKeepsCompactModelAndRecognitionControls(t *testing.T) {
+	v, m := variantFixture()
+	s, _ := vocabularySettingsTestShell(m.ID)
+	tool := s.voiceToolByID(localASRToolID)
+	tool.offline = offlineVariants{m.ID: v}
+	for _, size := range []int{-1, 0, 1} {
+		model := s.settingsSheetHeight("offline/"+m.ID, size, 680, false, false)
+		components := s.settingsSheetHeight(offlineComponentsModalID, size, 680, false, false)
+		words := s.settingsSheetHeight(vocabularyModalID, size, 680, false, false)
+		if components >= model || model >= 520 || words >= 500 || components < 305 {
+			t.Errorf("size %d: model %d, components %d, vocabulary %d", size, model, components, words)
+		}
+		tool.offline[setupLargeModel] = v
+		if s.settingsSheetHeight(offlineComponentsModalID, size, 680, false, false) <= components {
+			t.Error("two draft groups need more room")
+		}
+		delete(tool.offline, setupLargeModel)
+	}
+}

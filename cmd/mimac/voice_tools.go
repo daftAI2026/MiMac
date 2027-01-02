@@ -454,7 +454,7 @@ func (s *shell) refreshVoiceTool(tool *voiceTool) {
 	tool.refreshUsing(s.toolLocator, mygo.RunOnMain, func(sequence uint64) {
 		tool.recognitionConfig = selected
 		if tool.id == localASRToolID {
-			tool.offline = variants
+			s.publishOfflineVariants(tool, variants)
 		}
 		if tool.id == openAISpeechToolID {
 			tool.setCloudSpeechProvider(selected.cloud.provider)

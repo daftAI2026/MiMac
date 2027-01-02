@@ -199,6 +199,14 @@ func (s *shell) cancelModelTransfers() {
 	s.modelTransfers = nil
 }
 
+// General and Plugins can be the first page to need the local inventory.
+// Reuse the existing asynchronous inspection without activating a model.
+func (s *shell) ensureOfflineCatalog(tool *voiceTool) {
+	if tool != nil && !tool.active && !tool.busy && tool.sequence == 0 && s.window != nil && !s.window.IsDestroyed() {
+		s.inspectOfflineModels()
+	}
+}
+
 // An explicit inspection may read the user's model folder without changing
 // Enabled or Current. Keep the existing catalog visible during a refresh.
 func (s *shell) inspectOfflineModels() {
@@ -227,7 +235,7 @@ func (s *shell) inspectOfflineModels() {
 				return
 			}
 			if tool.completeAttempt(seq, snapshot, nil) {
-				tool.offline = variants
+				s.publishOfflineVariants(tool, variants)
 				s.onboardingVoiceDiscoveryFinished(tool, seq)
 			}
 			s.invalidateModelTransfer()

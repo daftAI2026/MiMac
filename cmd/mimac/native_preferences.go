@@ -245,6 +245,7 @@ func (s *shell) syncPreferencesForm() {
 		s.closePreferencesForm()
 		return
 	}
+	s.ensureOfflineCatalog(s.voiceToolByID(localASRToolID))
 	page := nativeprefs.General
 	state := s.nativePreferencesState(page, mygo.Theme.IsDark())
 	if s.preferencesForm != nil {

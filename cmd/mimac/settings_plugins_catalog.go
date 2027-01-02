@@ -453,9 +453,7 @@ func (s *shell) localASRCatalog(c *ui.Context, a appearance) {
 		if len(tool.snapshot.Models) > 0 {
 			models = tool.snapshot.Models
 		}
-		if !tool.active && !tool.busy && tool.sequence == 0 && s.window != nil && !s.window.IsDestroyed() {
-			s.inspectOfflineModels()
-		}
+		s.ensureOfflineCatalog(tool)
 	}
 	cards := make([]func(), 1, 1+len(models))
 	cards[0] = func() { s.appleSpeechCard(c, a) }

@@ -74,7 +74,7 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 				}, func() { s.ggufRow(c, a, tool, model, variant) })
 				hint := "优先使用 MLX。不可用时，使用已安装的 GGUF。"
 				if !variant.model.MLX.BackendReady && variant.model.GGUFReady {
-					hint = "当前使用 GGUF。MLX 就绪后优先使用 MLX。"
+					hint = "GGUF 已就绪。安装 MLX 后优先使用 MLX。"
 				}
 				localASRCaption(c, a, hint)
 				return
