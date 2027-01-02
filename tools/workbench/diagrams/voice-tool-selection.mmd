@@ -16,9 +16,14 @@ flowchart LR
 
     cards --> localOrder["Apple 在首位；本机模型按名称排序，推荐仍标记"]
     localOrder -.-> mappingMenu
-    cards -->|内置本机模型| transfer["固定 HTTPS 下载；卡片与详情共用任务<br/>离开页面继续，退出应用取消"]
+    cards -->|托管本机模型| inventory{"运行时、架构、内存和已有权重"}
+    inventory -->|MLX 就绪，或仅有 GGUF 可用| fileReady
+    inventory -->|用户选定格式| transfer["首启与详情共用后台任务<br/>固定来源和摘要，离页继续，退出取消"]
+    transfer -->|MLX 主模型与缺少的 VAD| available["校验后可用，复用内置和外置数据"]
+    available --> fileReady
+    inventory -->|另选兼容草稿| draftAsset["分型号下载和启用 DFlash<br/>默认关闭，失效时用主模型"]
     transfer -->|失败| retry["保留已校验文件，可重试"]
-    transfer -->|校验通过| fileReady["写入托管清单，随 App 提供推理进程"]
+    transfer -->|普通模型校验通过并写入清单| fileReady["本机识别可选"]
     fileReady -->|用户选择使用| selected
     selected -->|当前工具是受支持的输入法| enhancements["通用显示输入法增强，兜底限已配置的录后服务"]
 

@@ -685,3 +685,25 @@ func TestWorkerTraceDecoderReceiptIsOptionalAndMLXOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestDraftReceiptSeparatesSelectionFromLoad(t *testing.T) {
+	for _, tc := range []struct {
+		requested, loaded bool
+		want              string
+	}{
+		{false, false, "dflash_requested=0 dflash_loaded=0"},
+		{true, false, "dflash_requested=1 dflash_loaded=0"},
+		{true, true, "dflash_requested=1 dflash_loaded=1"},
+		{false, true, ""},
+	} {
+		m := localasr.WorkerMetadata{Generation: 1, Backend: "mlx", DFlashRequested: tc.requested, DFlashLoaded: tc.loaded}
+		line := workerTraceFields(m)
+		if !strings.Contains(line, tc.want) || tc.want == "" && strings.Contains(line, "dflash_loaded") {
+			t.Fatalf("incorrect draft receipt %q", line)
+		}
+		m.Backend = "gguf"
+		if strings.Contains(workerTraceFields(m), "dflash_loaded") {
+			t.Error("reported a draft on an unrelated backend")
+		}
+	}
+}

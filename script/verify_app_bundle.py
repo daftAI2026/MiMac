@@ -84,6 +84,7 @@ def verify_notices(resources, paths=None, *, source_root=SOURCE_ROOT):
     # These paths have their own pinned MLX provenance manifest and are checked
     # by mlx_runtime.verify_license_bundle; they are never generic notices.
     mlx_paths = set(mlx_runtime.preview_resource_paths())
+    mlx_paths.update(mlx_runtime.runtime_preview_resource_paths())
     notice_paths = [item for item in paths if item not in mlx_paths]
     sources = {Path(item).name: source_root / item for item in notice_paths}
     if len({name.casefold() for name in sources}) != len(notice_paths):
@@ -268,7 +269,16 @@ def verify(bundle, arch, require_siri=False, development=False, require_audio_in
     result = {"bundle": str(bundle.resolve()), "arch": arch, "native_libraries": len(libraries), "sha256": hashes, "audio_installer": audio_installer}
     if mlx_files:
         count = sum(k.startswith(f"Resources/{mlx_runtime.DIRECTORY}/") for k in mlx_files)
-        mlx_receipt = {"files": count, "sha256": mlx_runtime.PAYLOAD_SHA256}
+        if offline_mlx_profile == mlx_runtime.RUNTIME_PREVIEW_PROFILE:
+            manifest, runtime_files = mlx_runtime._runtime_manifest(resources)
+            mlx_receipt = {
+                "files": count,
+                "sha256": mlx_runtime._file_map_sha256(runtime_files),
+                "source_payload_sha256": manifest["source_payload_sha256"],
+                "weights_included": False,
+            }
+        else:
+            mlx_receipt = {"files": count, "sha256": mlx_runtime.PAYLOAD_SHA256}
         mlx_receipt["licenses"] = {
             "manifest_sha256": licenses["manifest_sha256"],
             "files": licenses["files"],
@@ -299,7 +309,8 @@ def main():
     parser.add_argument("--development", action="store_true")
     parser.add_argument("--require-audio-installer", action="store_true")
     parser.add_argument("--require-offline-asr", action="store_true")
-    parser.add_argument("--offline-mlx-profile", choices=[mlx_runtime.PREVIEW_PROFILE])
+    parser.add_argument("--offline-mlx-profile", choices=[mlx_runtime.PREVIEW_PROFILE,
+                                                               mlx_runtime.RUNTIME_PREVIEW_PROFILE])
     args = parser.parse_args()
     try:
         result = verify(args.bundle, args.arch, args.require_siri, args.development,

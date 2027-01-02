@@ -452,6 +452,9 @@ func main() {
 		isolatedDevelopment: development && !*deviceAccess,
 		localRevision:       localRevision,
 	}
+	if mygo.App.IsPackaged() {
+		s.offlineResources, _ = mygo.App.Path(mygo.PathResources)
+	}
 	if localRevision == nil && mygo.App.IsPackaged() {
 		s.languageModels = newLanguagePanel(mygo.App.Name(), bundleID, polishScope)
 		if d := s.languageModels; d != nil {

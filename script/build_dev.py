@@ -103,6 +103,23 @@ def development_environment(go, inherited=None):
     return dict(source, CGO_ENABLED='0', PATH=str(Path(go).parent) + os.pathsep + source['PATH'])
 
 
+def parse_arguments(argv=None):
+    values = list(sys.argv[1:] if argv is None else argv)
+    parser = argparse.ArgumentParser(description=__doc__)
+    separator = values.index('--') if '--' in values else len(values)
+    runtime_flags = values[:separator].count('--mlx-runtime')
+    if runtime_flags > 1:
+        parser.error('--mlx-runtime may be specified only once')
+    values = [value for value in values[:separator] if value != '--mlx-runtime'] + values[separator:]
+    parser.add_argument('--mlx-runtime', action='store_true',
+                        help='stage and verify only the pinned arm64 MLX runtime')
+    parser.add_argument('mode', nargs='?', choices=['run', 'build', 'verify'], default='run')
+    parser.add_argument('app_args', nargs=argparse.REMAINDER)
+    args = parser.parse_args(values)
+    args.mlx_runtime = runtime_flags == 1
+    return parser, args
+
+
 def primary_repository_root(root):
     try:
         common_dir = subprocess.check_output(
@@ -136,10 +153,7 @@ def launch_development(bundle, root, arch, open_options, app_args, device_access
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', nargs='?', choices=['run', 'build', 'verify'], default='run')
-    parser.add_argument('app_args', nargs=argparse.REMAINDER)
-    args = parser.parse_args()
+    parser, args = parse_arguments()
     app_args = args.app_args
     if app_args[:1] == ['--']:
         app_args = app_args[1:]
@@ -160,7 +174,7 @@ def main():
     try:
         config = development_config(json.loads((root / 'mygo.json').read_text()), root)
         select_dev_icon(config, env)
-        expected_mlx = mlx_runtime.add_dev_resources(config, arch)
+        expected_mlx = mlx_runtime.add_dev_resources(config, arch, runtime_only=args.mlx_runtime)
     except ValueError as error:
         parser.error(str(error))
     device_access = device_access_requested(app_args)
@@ -187,7 +201,8 @@ def main():
         raise ValueError('missing AppIcon.icns in Dev bundle')
     if Path(config['macos'].get('icon', '')).suffix.lower() == '.icon' and not (resources / 'Assets.car').is_file():
         raise ValueError('actool did not produce the layered Dev icon')
-    receipt = verify(bundle, arch, development=True, require_audio_installer=True, require_offline_asr=True)
+    receipt = verify(bundle, arch, development=True, require_audio_installer=True, require_offline_asr=True,
+                     offline_mlx_profile=(mlx_runtime.RUNTIME_PREVIEW_PROFILE if args.mlx_runtime else None))
     for folder, key in mlx_runtime.OPTIONAL.items():
         supplied = any(Path(path).name == folder for path in config["resources"])
         if supplied != (key in receipt):

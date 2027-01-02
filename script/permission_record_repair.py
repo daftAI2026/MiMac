@@ -9,6 +9,7 @@ import subprocess
 
 from dev_launch_registration import DEV_BUNDLE_IDENTIFIER, require_unique_dev_registration
 from dev_bundle_path import development_bundle_path
+import mlx_runtime
 from verify_app_bundle import verify
 
 
@@ -83,7 +84,9 @@ def main():
     bundle = development_bundle_path(root, arch)
     if bundle.resolve(strict=True) != bundle:
         raise RuntimeError("fixed Dev bundle must not traverse a symlink")
-    verify(bundle, arch, development=True, require_audio_installer=True)
+    marker = bundle / "Contents/Resources" / mlx_runtime.RUNTIME_MANIFEST_DIRECTORY
+    profile = mlx_runtime.RUNTIME_PREVIEW_PROFILE if marker.exists() or marker.is_symlink() else None
+    verify(bundle, arch, development=True, require_audio_installer=True, offline_mlx_profile=profile)
     service = SERVICES[args.permission]
     is_stale = inspect(bundle, service)
     state = "stale_registration" if is_stale else "no_stale_evidence"

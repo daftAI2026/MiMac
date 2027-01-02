@@ -34,6 +34,18 @@ class FixedDevReceiptTests(unittest.TestCase):
         self.assertEqual(verify_fixed_dev(self.receipt), (self.bundle, "arm64"))
         self.verify.assert_called_once_with(self.bundle, "arm64", development=True, require_audio_installer=True)
 
+    def test_reverify_runtime_only_dev_with_receipt_profile(self):
+        record = json.loads(self.receipt.read_text())
+        record["offline_mlx"] = {"profile": "mlx-runtime-only"}
+        self.receipt.write_text(json.dumps(record))
+        self.verify.return_value = record
+        self.assertEqual(verify_fixed_dev(self.receipt), (self.bundle, "arm64"))
+        self.verify.assert_called_once_with(self.bundle, "arm64", development=True,
+                                             require_audio_installer=True, offline_mlx_profile="mlx-runtime-only")
+        self.verify.return_value = {**record, "sha256": {}}
+        with self.assertRaisesRegex(RuntimeError, "differs"):
+            verify_fixed_dev(self.receipt)
+
     def test_changed_payload_rejected(self):
         for name in self.hashes:
             with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, "differs"):

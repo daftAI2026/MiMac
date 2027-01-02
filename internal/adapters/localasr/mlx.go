@@ -54,28 +54,33 @@ const (
 	mlxBackend
 )
 
-func mlxCommand(goos, arch, root string, model Recommendation) *exec.Cmd {
-	if goos != "darwin" || arch != "arm64" || !filepath.IsAbs(root) ||
-		!managedQwenModel(model) {
+func mlxCommandForAssets(goos, arch, runtimeRoot, modelDir, draftDir, vadDir string, model Recommendation, dflashEnabled bool) *exec.Cmd {
+	if goos != "darwin" || arch != "arm64" || !filepath.IsAbs(runtimeRoot) || !filepath.IsAbs(modelDir) || !managedQwenModel(model) {
 		return nil
 	}
-	python, assets := filepath.Join(root, "bin", "python"), filepath.Join(root, "model")
-	switch model.ID {
-	case "qwen3-asr-0-6b":
-	case "qwen3-asr-1-7b":
-		assets = filepath.Join(filepath.Dir(root), "OfflineMLXLarge")
-	default:
-		return nil
-	}
-	for _, dir := range []string{root, filepath.Dir(python), assets} {
-		if f, err := os.Lstat(dir); err != nil || !f.IsDir() {
+	python := filepath.Join(runtimeRoot, "bin", "python")
+	for _, dir := range []string{runtimeRoot, filepath.Dir(python), modelDir} {
+		f, err := os.Lstat(dir)
+		if err != nil || !f.IsDir() || f.Mode()&os.ModeSymlink != 0 {
 			return nil
 		}
 	}
-	if f, err := os.Lstat(python); err != nil || !f.Mode().IsRegular() || f.Mode().Perm()&0111 == 0 {
+	info, err := os.Lstat(python)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0111 == 0 {
 		return nil
 	}
-	cmd := exec.Command(python, "-I", "-B", "-u", "-c", mlxDraft+"\n"+mlxSource, "--model-id", model.ID, "--cache-limit-mb", "512", assets)
+	if !dflashEnabled {
+		draftDir = ""
+	}
+	args := []string{"-I", "-B", "-u", "-c", mlxDraft + "\n" + mlxSource, "--model-id", model.ID, "--dflash-enabled", strconv.FormatBool(dflashEnabled)}
+	if draftDir != "" && filepath.IsAbs(draftDir) {
+		args = append(args, "--draft", draftDir)
+	}
+	if vadDir != "" && filepath.IsAbs(vadDir) {
+		args = append(args, "--vad", vadDir)
+	}
+	args = append(args, "--cache-limit-mb", "512", modelDir)
+	cmd := exec.Command(python, args...)
 	cmd.Env = []string{"HF_HUB_OFFLINE=1", "HF_HUB_DISABLE_TELEMETRY=1", "TOKENIZERS_PARALLELISM=false", "OPENBLAS_NUM_THREADS=1", "PATH=/usr/bin:/bin"}
 	return cmd
 }
@@ -84,10 +89,10 @@ func mlxCommand(goos, arch, root string, model Recommendation) *exec.Cmd {
 // preview timeout stays with the original backend, even if assets disappeared.
 func (r *Runtime) start(ctx context.Context, load *workerLoad, root string) (*modelWorker, error) {
 	plugin, model := load.plugin, load.model
-	if err := plugin.checkAssets(ctx); err != nil {
-		return nil, err
-	}
 	if r.command != nil {
+		if err := plugin.checkAssets(ctx); err != nil {
+			return nil, err
+		}
 		cmd, wire, err := r.command(ctx, plugin, model)
 		if err != nil {
 			return nil, err
@@ -95,13 +100,27 @@ func (r *Runtime) start(ctx context.Context, load *workerLoad, root string) (*mo
 		return launchReady(ctx, cmd, wire, model.ID, bundledBackend)
 	}
 	if load.pin != bundledBackend {
-		cmd := mlxCommand(runtime.GOOS, runtime.GOARCH, root, model)
+		var cmd *exec.Cmd
+		if managedQwenModel(model) {
+			dataRoot := mlxDataRoot(plugin.Path)
+			status, assets, err := inspectMLXModelStatus(ctx, dataRoot, r.resources, model.ID)
+			if err != nil {
+				return nil, err
+			}
+			if status.BackendReady && root != "" {
+				cmd = mlxCommandForAssets(runtime.GOOS, runtime.GOARCH, root, assets.main, draftPathIfEnabled(status, assets, load.dflashEnabled), assets.vad, model, load.dflashEnabled)
+			}
+		}
 		if cmd != nil {
 			startup, cancel := context.WithTimeout(ctx, 12*time.Second)
-			worker, err := launchReady(startup, cmd, true, model.ID, mlxBackend)
+			worker, err := launchReadyWithOptions(startup, cmd, true, model.ID, mlxBackend, load.dflashEnabled)
 			cancel()
-			if err == nil || load.pin == mlxBackend {
+			if err == nil {
+				load.pin = mlxBackend
 				return worker, err
+			}
+			if load.pin == mlxBackend {
+				return nil, err
 			}
 			load.mlxFallback = true
 			// launchReady has reaped the failed child. No PCM was sent.
@@ -112,9 +131,19 @@ func (r *Runtime) start(ctx context.Context, load *workerLoad, root string) (*mo
 			return nil, errors.New("local ASR: selected MLX backend unavailable")
 		}
 	}
+	if err := plugin.checkAssets(ctx); err != nil {
+		return nil, err
+	}
 	cmd, wire, err := workerCommand(r.resources, plugin, model, load.reason)
 	if err != nil {
 		return nil, err
 	}
 	return launchReady(ctx, cmd, wire, model.ID, bundledBackend)
+}
+
+func draftPathIfEnabled(status MLXModelStatus, assets mlxResolvedAssets, enabled bool) string {
+	if enabled && status.Draft.Verified {
+		return assets.draft
+	}
+	return ""
 }

@@ -13,6 +13,15 @@ spec.loader.exec_module(worker)
 
 
 class DecoderTests(unittest.TestCase):
+    def test_packaged_and_external_catalogs_use_the_same_decoder_files(self):
+        import mlx_runtime
+        self.assertEqual(worker.LARGE_ASSETS, mlx_runtime.LARGE_FILES)
+        self.assertEqual(set(worker.ASSETS), set(worker.LARGE_ASSETS))
+        for group in (worker.ASSETS, worker.LARGE_ASSETS):
+            for digest in group.values():
+                self.assertRegex(digest, r"^[a-f0-9]{64}$")
+
+
     def test_only_the_verified_prefix_survives(self):
         verify = worker.accept_block
         self.assertEqual(verify(9, [2, 3, 4], [2, 3, 4, 8], {0}), [9, 2, 3, 4])

@@ -156,6 +156,22 @@ class RuntimeTests(unittest.TestCase):
             "model.safetensors": hashlib.sha256(b"vad weights").hexdigest(),
         }))
 
+    def provision_runtime_source(self):
+        self.provision()
+        model = self.folder / "model"
+        model.mkdir()
+        (model / "config.json").write_bytes(b"fixture model config")
+        (model / "model.safetensors").write_bytes(b"fixture model weights")
+        files = {
+            "bin/python": hashlib.sha256(self.python.read_bytes()).hexdigest(),
+            "model/config.json": hashlib.sha256(b"fixture model config").hexdigest(),
+            "model/model.safetensors": hashlib.sha256(b"fixture model weights").hexdigest(),
+        }
+        key = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        self.enterContext(patch.object(mlx, "PAYLOAD_SHA256", key))
+        self.assertEqual(mlx.verified_files(self.folder), files)
+        return files
+
     def test_preview_profile_requires_exact_small_runtime_draft_and_vad(self):
         self.provision_preview()
         files = mlx.verify_preview_payload(self.resources, "arm64")
@@ -193,6 +209,86 @@ class RuntimeTests(unittest.TestCase):
                          mlx.verify_preview_payload(source, "arm64"))
         with self.assertRaisesRegex(ValueError, "already exists"):
             mlx.stage_preview_payload(source, destination, "arm64")
+
+    def test_runtime_only_preview_stages_signed_runtime_without_any_weights(self):
+        source_files = self.provision_runtime_source()
+        source = self.resources
+        destination = self.home / "staging" / "mlx-runtime-payload"
+        mlx.stage_runtime_preview_payload(source, destination, "arm64")
+
+        runtime = destination / mlx.DIRECTORY
+        self.assertTrue((runtime / "bin/python").is_file())
+        self.assertFalse((runtime / "model").exists())
+        self.assertFalse((destination / mlx.DRAFT).exists())
+        self.assertFalse((destination / mlx.VAD).exists())
+        files = mlx.verify_runtime_preview_payload(destination, "arm64")
+        self.assertEqual(set(files), {
+            "Resources/OfflineMLX/bin/python",
+            f"Resources/{mlx.RUNTIME_MANIFEST_DIRECTORY}/{mlx.RUNTIME_MANIFEST_NAME}",
+        })
+        manifest = json.loads((destination / mlx.RUNTIME_MANIFEST_DIRECTORY / mlx.RUNTIME_MANIFEST_NAME).read_text())
+        self.assertEqual(manifest["source_payload_sha256"], mlx.PAYLOAD_SHA256)
+        self.assertEqual(manifest["source_files"], source_files)
+        self.assertEqual(mlx.runtime_preview_resource_paths(), [
+            f"{mlx.RUNTIME_STAGE_RELATIVE.as_posix()}/{mlx.DIRECTORY}",
+            f"{mlx.RUNTIME_STAGE_RELATIVE.as_posix()}/{mlx.RUNTIME_MANIFEST_DIRECTORY}",
+            f"{mlx.RUNTIME_STAGE_RELATIVE.as_posix()}/{mlx.LICENSE_DIRECTORY}",
+        ])
+
+    def test_runtime_only_preview_rejects_symlink_and_extra_weight_files(self):
+        self.provision_runtime_source()
+        destination = self.home / "staging" / "mlx-runtime-payload"
+        mlx.stage_runtime_preview_payload(self.resources, destination, "arm64")
+        python = destination / mlx.DIRECTORY / "bin/python"
+        python.unlink()
+        python.symlink_to(self.python)
+        with self.assertRaisesRegex(ValueError, "symlink|redirect"):
+            mlx.verify_runtime_preview_payload(destination, "arm64")
+
+        python.unlink()
+        python.write_bytes(b"synthetic")
+        python.chmod(0o700)
+        model = destination / mlx.DIRECTORY / "model"
+        model.mkdir()
+        (model / "model.safetensors").write_bytes(b"must not be packaged")
+        with self.assertRaisesRegex(ValueError, "differ|unexpected|weight"):
+            mlx.verify_runtime_preview_payload(destination, "arm64")
+
+    def test_runtime_only_preview_rejects_a_redirected_manifest_and_optional_model_resources(self):
+        self.provision_runtime_source()
+        destination = self.home / "staging" / "mlx-runtime-payload"
+        mlx.stage_runtime_preview_payload(self.resources, destination, "arm64")
+        manifest = destination / mlx.RUNTIME_MANIFEST_DIRECTORY / mlx.RUNTIME_MANIFEST_NAME
+        contents = manifest.read_bytes()
+        manifest.unlink()
+        manifest.symlink_to(self.python)
+        with self.assertRaisesRegex(ValueError, "manifest|redirect"):
+            mlx.verify_runtime_preview_payload(destination, "arm64")
+        manifest.unlink()
+        manifest.write_bytes(contents)
+
+        tampered = json.loads(contents)
+        tampered["source_files"]["model/model.safetensors"] = "0" * 64
+        manifest.write_text(json.dumps(tampered), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "pinned source payload"):
+            mlx.verify_runtime_preview_payload(destination, "arm64")
+        manifest.write_bytes(contents)
+
+        (destination / mlx.DRAFT).mkdir()
+        with self.assertRaisesRegex(ValueError, "fixed profile"):
+            mlx.verify_runtime_preview_payload(destination, "arm64")
+
+    def test_dev_can_build_and_verify_the_runtime_only_profile_from_the_same_input(self):
+        self.provision_runtime_source()
+        config = {"resources": []}
+        self.assertTrue(mlx.add_dev_resources(config, "arm64", runtime_only=True))
+        self.assertEqual([Path(path).name for path in config["resources"]], [
+            mlx.DIRECTORY, mlx.RUNTIME_MANIFEST_DIRECTORY, mlx.LICENSE_DIRECTORY,
+        ])
+        staged = Path(config["resources"][0]).parent
+        files = mlx.bundle_files(staged, "arm64", True, mlx.RUNTIME_PREVIEW_PROFILE)
+        self.assertIn(f"Resources/{mlx.RUNTIME_MANIFEST_DIRECTORY}/{mlx.RUNTIME_MANIFEST_NAME}", files)
+        self.assertFalse(any(path.startswith("Resources/OfflineDraft/") or path.startswith("Resources/OfflineVAD/") for path in files))
 
     def test_pinned_runtime_native_code_checks_signature_and_arm64_slice(self):
         self.provision()
@@ -312,3 +408,24 @@ class LicenseBundleTests(unittest.TestCase):
         (self.source / "unlisted.txt").write_text("extra\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "differ from the pinned manifest"):
             mlx.verify_license_bundle(self.source, self.artifacts, source_only=True)
+
+    def test_runtime_only_license_bundle_keeps_all_notices_and_rejects_omitted_artifacts(self):
+        runtime_only = self.root / "runtime-only"
+        runtime_only.mkdir()
+        omitted = ("OfflineMLX/model",)
+        source_receipt = mlx.verify_license_bundle(
+            self.source, runtime_only, source_only=True, allow_omitted_artifact_roots=omitted
+        )
+        destination = runtime_only / mlx.LICENSE_DIRECTORY
+        mlx.stage_preview_licenses(self.source, destination, self.artifacts)
+        staged_receipt = mlx.verify_license_bundle(
+            destination, runtime_only, allow_omitted_artifact_roots=omitted
+        )
+        self.assertEqual(source_receipt, staged_receipt)
+        self.assertEqual(sorted(path.name for path in destination.iterdir()), ["Apache-2.0.txt", "manifest.json"])
+
+        artifact = runtime_only / "OfflineMLX/model/model.safetensors"
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(b"fixed model fixture")
+        with self.assertRaisesRegex(ValueError, "unexpected omitted"):
+            mlx.verify_license_bundle(destination, runtime_only, allow_omitted_artifact_roots=omitted)

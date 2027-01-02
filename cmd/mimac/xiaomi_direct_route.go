@@ -126,7 +126,7 @@ func newLocalASRRoute(ctx context.Context, config audioRouteConfig, source xiaom
 		cancelWarmup()
 		return nil, err
 	}
-	return &localASRDirectRoute{xiaomiDirectRoute: remote, runtime: runtime, warmContext: warmContext, cancelWarmup: cancelWarmup, manifestPath: config.AppPath}, nil
+	return &localASRDirectRoute{xiaomiDirectRoute: remote, runtime: runtime, warmContext: warmContext, cancelWarmup: cancelWarmup, manifestPath: config.AppPath, plugin: config.local, draft: config.dflash}, nil
 }
 
 // localASRDirectRoute starts its background warmup only after the existing
@@ -138,6 +138,8 @@ type localASRDirectRoute struct {
 	warmContext  context.Context
 	cancelWarmup context.CancelFunc
 	manifestPath string
+	plugin       *localasr.Plugin
+	draft        bool
 }
 
 func (r *localASRDirectRoute) Start() error {
@@ -153,7 +155,12 @@ func (r *localASRDirectRoute) Start() error {
 		if lease.runtime != r.runtime {
 			return
 		}
-		if err := r.runtime.Warm(lease.ctx, r.manifestPath); err != nil && !errors.Is(err, context.Canceled) {
+		if r.plugin != nil {
+			err = r.runtime.WarmVerifiedWithOptions(lease.ctx, r.plugin, localasr.RequestOptions{DFlashEnabled: r.draft})
+		} else {
+			err = r.runtime.Warm(lease.ctx, r.manifestPath)
+		}
+		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("local ASR: background warmup: %v", err)
 		}
 	}()

@@ -253,11 +253,14 @@ func catalogAction(c *ui.Context, a appearance, title, label string, disabled bo
 func (s *shell) localASRModelCard(c *ui.Context, a appearance, tool *voiceTool, model voicetools.ModelChoice) {
 	recommendation, recommended := localasr.RecommendedModel(model.ID)
 	selected := tool != nil && tool.active && tool.snapshot.ModelID == model.ID && s.currentVoiceTool == localASRToolID
-	status := localASRModelStatus(model)
+	status := tool.offlineSummary(model, localASRModelStatus(model))
 	busy := s.toolLoadFailed || s.speechConfigurationBusy() || tool == nil || tool.busy
 	detail := func() { s.openSettingsModal("offline/" + model.ID) }
 	info := detail
 	job := s.transferForModel(model)
+	if job != nil && job.failed && model.Ready {
+		job = nil
+	} // A failed optional transfer does not disable the installed engine.
 	var control func()
 	switch {
 	case job != nil:

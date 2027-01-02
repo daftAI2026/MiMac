@@ -31,6 +31,7 @@ LARGE_ASSETS = {
     "config.json": "1b76b3b6c655fc54595da025f7a96474ad9fa86363303fbdd61a7d8483ccfaf7",
     "model.safetensors": "bf304b009cc7eca79283056f787b44c952d24ac22cec787b39732bba3c23c13c",
     "model.safetensors.index.json": "0a5d0ec11188602242ff81a9969883d0fdeb98cd5d85cd1413089d897c201af5",
+    "tokenizer_config.json": "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
 }
 
 
@@ -485,11 +486,12 @@ def review_final(decoder, jobs, ident, fields, stop):
         checkpoint(stop)
 
 
-def serve(decoder, model_id):
+def serve(decoder, model_id, dflash_requested):
     jobs = queue.Queue(maxsize=1)
     threading.Thread(target=reader, args=(jobs,), daemon=True).start()
     emit("ready", protocol=3, model_id=model_id, backend="mlx",
          prefix_windows=1, decoder_prefix=1, tail_prefetch=1, defaults={},
+         dflash_requested=dflash_requested, dflash_loaded=decoder.draft is not None,
          model=dict(architecture="qwen3-asr", size_label="1.7B" if model_id == LARGE else "0.6B",
                     sample_rate=16000,
                     options=[dict(name="prompt", type="string", required=False,
@@ -532,6 +534,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cache-limit-mb", type=int, required=True)
     parser.add_argument("--model-id", choices=(SMALL, LARGE), default=SMALL)
+    parser.add_argument("--dflash-enabled", choices=("false", "true"), required=True)
+    parser.add_argument("--draft", type=Path)
+    parser.add_argument("--vad", type=Path)
     parser.add_argument("model", type=Path)
     args = parser.parse_args()
     if args.cache_limit_mb <= 0:
@@ -545,18 +550,17 @@ if __name__ == "__main__":
     mx.set_cache_limit(args.cache_limit_mb << 20)
     decoder = Decoder(path)
     large = args.model_id == LARGE
-    draft = path.parent / "OfflineDraftLarge" if large else path.parent.parent / "OfflineDraft"
-    vad = draft.parent / "OfflineVAD"
-    if vad.exists():
+    dflash_requested = args.dflash_enabled == "true"
+    if args.vad is not None and args.vad.exists():
         try:
             with mx.stream(mx.cpu):
-                decoder.detector = HintDetector(vad)
+                decoder.detector = HintDetector(args.vad)
         except Exception:
             # Optional data can never prevent a normal speech request.
             decoder.detector = None
-    if draft.exists():
+    if dflash_requested and args.draft is not None and args.draft.exists():
         try:
-            decoder.draft = load_draft(draft, large=large)
+            decoder.draft = load_draft(args.draft, large=large)
         except Exception:
             decoder.draft_failed = True
-    serve(decoder, args.model_id)
+    serve(decoder, args.model_id, dflash_requested)

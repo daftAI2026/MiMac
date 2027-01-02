@@ -21,6 +21,10 @@ func discoverLocalASR(ctx context.Context, _ voicetools.Locator) voicetools.Snap
 }
 
 func discoverLocalSelection(ctx context.Context, selected *recognitionConfig) voicetools.Snapshot {
+	return discoverOfflineCatalog(ctx, "", selected, nil)
+}
+
+func discoverOfflineCatalog(ctx context.Context, resources string, selected *recognitionConfig, variants offlineVariants) voicetools.Snapshot {
 	root := os.Getenv("MIMAC_LOCAL_ASR_DIR")
 	if root == "" {
 		var err error
@@ -29,10 +33,17 @@ func discoverLocalSelection(ctx context.Context, selected *recognitionConfig) vo
 			return voicetools.Snapshot{State: voicetools.ReadError, Source: "无法定位模型目录"}
 		}
 	}
-	catalog, err := localasr.Inspect(ctx, root)
+	catalog, err := localasr.InspectWithResources(ctx, root, resources)
 	result := voicetools.Snapshot{State: voicetools.ReadError, SettingsPath: root, ModelID: catalog.SelectedID}
 	selectedCatalog := false
 	for _, model := range catalog.Models {
+		if variants != nil && !model.Imported && model.MLX.Supported {
+			choice := offlineVariant{model: model, draft: draftPreference(ctx, root, model.ID)}
+			variants[model.ID] = choice
+			if model.ID == catalog.SelectedID {
+				selected.dflash = choice.useDraft()
+			}
+		}
 		result.Models = append(result.Models, voicetools.ModelChoice{
 			ID: model.ID, Name: model.DisplayName, Imported: model.Imported,
 			Installed: model.Installed, Ready: model.Ready, NeedsManifest: model.NeedsManifest,
@@ -97,10 +108,12 @@ func localRecognition(config audioRouteConfig, capture func() (transcriptTarget,
 			return nil, errOfflineRetire
 		}
 		var sink *localasr.Recognizer
-		if v != nil && (v.prompt != "" || v.localContext != "") && managedQwen(config.local) {
-			sink, err = runtime.OpenVerifiedWithOptions(lease.ctx, config.local, localasr.RequestOptions{Prompt: v.prompt, LocalContext: v.localContext})
-		} else if config.local != nil {
-			sink, err = runtime.OpenVerified(lease.ctx, config.local)
+		if config.local != nil {
+			opts := localasr.RequestOptions{DFlashEnabled: config.dflash}
+			if v != nil && managedQwen(config.local) {
+				opts.Prompt, opts.LocalContext = v.prompt, v.localContext
+			}
+			sink, err = runtime.OpenVerifiedWithOptions(lease.ctx, config.local, opts)
 		} else {
 			sink, err = runtime.Open(lease.ctx, config.AppPath)
 		}

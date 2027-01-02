@@ -45,9 +45,10 @@ var (
 	ErrWorkerGenerationInvalid = errors.New("local ASR: worker generation is no longer current")
 	// ErrWorkerProtocolCancelled marks a cancellation response from the worker
 	// protocol. It is distinct from cancellation of the parent request context.
-	ErrWorkerProtocolCancelled = errors.New("local ASR: worker cancelled the request")
-	ErrWorkerContextCanceled   = errors.New("local ASR: recognition context ended")
-	ErrWorkerRequestFailed     = errors.New("local ASR: managed recognition failed")
+	ErrWorkerProtocolCancelled     = errors.New("local ASR: worker cancelled the request")
+	ErrWorkerContextCanceled       = errors.New("local ASR: recognition context ended")
+	ErrWorkerRequestFailed         = errors.New("local ASR: managed recognition failed")
+	ErrWorkerConfigurationConflict = errors.New("local ASR: worker options changed while a press is active")
 
 	errRuntimeClosed       = errors.Join(context.Canceled, errors.New("local ASR: runtime closed"))
 	errWorkerReclaimed     = errors.New("local ASR: worker reclaimed")
@@ -164,17 +165,19 @@ type WorkerTiming struct {
 // recognizer. RequestIssued is scoped to that recognizer even when the warm
 // worker is shared by later presses.
 type WorkerMetadata struct {
-	Decoder       DecoderStats
-	Backend       string // successful handshake only
-	MLXFallback   bool   // failed MLX startup before a successful GGUF handshake
-	Timing        WorkerTiming
-	Generation    uint64
-	RecoveryFrom  uint64 // previous generation of a local suffix recovery
-	RequestIssued bool
-	Audio         AudioStats
-	Windows       AcousticWindowStats
-	ShortTail     ShortTailStats
-	ExitReason    WorkerExitReason
+	Decoder         DecoderStats
+	Backend         string // successful handshake only
+	MLXFallback     bool   // failed MLX startup before a successful GGUF handshake
+	DFlashRequested bool
+	DFlashLoaded    bool
+	Timing          WorkerTiming
+	Generation      uint64
+	RecoveryFrom    uint64 // previous generation of a local suffix recovery
+	RequestIssued   bool
+	Audio           AudioStats
+	Windows         AcousticWindowStats
+	ShortTail       ShortTailStats
+	ExitReason      WorkerExitReason
 }
 
 // WorkerFailure carries a classified worker error and the metadata needed by
@@ -245,9 +248,10 @@ const (
 // workerLoad owns the sole startup and its process. Closing done publishes
 // worker and err, including when retirement interrupted the launch.
 type workerLoad struct {
-	mlxFallback bool          // published with done
-	startup     time.Duration // published with done
-	pin         backendChoice // immutable before launch, inherited only by this press
+	mlxFallback   bool          // published with done
+	startup       time.Duration // published with done
+	pin           backendChoice // immutable before launch, inherited only by this press
+	dflashEnabled bool          // captured when this press or warm request selected the worker
 	// Protected by Runtime.mu. A final seals all earlier snapshots.
 	epoch          uint64
 	cancelPreview  context.CancelFunc
@@ -372,7 +376,7 @@ func (r *Runtime) Warm(ctx context.Context, path string) error {
 		return err
 	}
 	if model, managed := plugin.managedModel(); managed {
-		load := r.warm(ctx, plugin, model)
+		load := r.warmWithOptions(ctx, plugin, model, false)
 		if load == nil {
 			if err := contextError(ctx); err != nil {
 				return err
@@ -389,7 +393,40 @@ func (r *Runtime) Warm(ctx context.Context, path string) error {
 	return contextError(ctx)
 }
 
+// WarmVerifiedWithOptions warms a frozen plugin snapshot with the same
+// optional per-press DFlash choice that OpenVerifiedWithOptions will use.
+func (r *Runtime) WarmVerifiedWithOptions(ctx context.Context, verified *Plugin, options RequestOptions) error {
+	if r == nil {
+		return errors.New("local ASR: managed runtime unavailable")
+	}
+	plugin, err := verifyOpenPlugin(ctx, verified, true, r.resources)
+	if err != nil {
+		return err
+	}
+	model, managed := plugin.managedModel()
+	if !managed {
+		return contextError(ctx)
+	}
+	load := r.warmWithOptions(ctx, plugin, model, options.DFlashEnabled)
+	if load == nil {
+		if err := contextError(ctx); err != nil {
+			return err
+		}
+		return context.Canceled
+	}
+	select {
+	case <-ctx.Done():
+		return contextError(ctx)
+	case <-load.done:
+		return load.err
+	}
+}
+
 func (r *Runtime) warm(ctx context.Context, plugin *Plugin, model Recommendation) *workerLoad {
+	return r.warmWithOptions(ctx, plugin, model, false)
+}
+
+func (r *Runtime) warmWithOptions(ctx context.Context, plugin *Plugin, model Recommendation, dflashEnabled bool) *workerLoad {
 	if ctx == nil || ctx.Err() != nil {
 		return nil
 	}
@@ -406,7 +443,7 @@ func (r *Runtime) warm(ctx context.Context, plugin *Plugin, model Recommendation
 		release()
 		return nil
 	}
-	load, created := r.ensureWorker(plugin, model, startupForWarmup, release, autoBackend)
+	load, created := r.ensureWorker(plugin, model, startupForWarmup, release, autoBackend, dflashEnabled)
 	r.mu.Unlock()
 	if !created {
 		release()
@@ -415,6 +452,10 @@ func (r *Runtime) warm(ctx context.Context, plugin *Plugin, model Recommendation
 }
 
 func (r *Runtime) beginPress(ctx context.Context, plugin *Plugin, model Recommendation) (*workerLoad, func(), error) {
+	return r.beginPressWithOptions(ctx, plugin, model, false)
+}
+
+func (r *Runtime) beginPressWithOptions(ctx context.Context, plugin *Plugin, model Recommendation, dflashEnabled bool) (*workerLoad, func(), error) {
 	r.mu.Lock()
 	if err := contextError(ctx); err != nil {
 		r.mu.Unlock()
@@ -424,11 +465,17 @@ func (r *Runtime) beginPress(ctx context.Context, plugin *Plugin, model Recommen
 		r.mu.Unlock()
 		return nil, nil, errRuntimeClosed
 	}
-	if load := r.matchingWorker(plugin); load != nil {
-		r.presses++
-		r.stopIdleTimer()
-		r.mu.Unlock()
-		return load, r.pressRelease(ctx), nil
+	if current := r.matchingWorker(plugin); current != nil {
+		if current.dflashEnabled != dflashEnabled && r.presses > 0 {
+			r.mu.Unlock()
+			return nil, nil, ErrWorkerConfigurationConflict
+		}
+		if current.dflashEnabled == dflashEnabled {
+			r.presses++
+			r.stopIdleTimer()
+			r.mu.Unlock()
+			return current, r.pressRelease(ctx), nil
+		}
 	}
 	r.mu.Unlock()
 
@@ -448,7 +495,7 @@ func (r *Runtime) beginPress(ctx context.Context, plugin *Plugin, model Recommen
 	}
 	r.presses++
 	r.stopIdleTimer()
-	load, created := r.ensureWorker(plugin, model, startupForPress, releaseStartup, autoBackend)
+	load, created := r.ensureWorker(plugin, model, startupForPress, releaseStartup, autoBackend, dflashEnabled)
 	r.mu.Unlock()
 	if !created {
 		releaseStartup()
@@ -516,9 +563,17 @@ func (r *Runtime) matchingWorker(plugin *Plugin) *workerLoad {
 	return load
 }
 
+func (r *Runtime) matchingWorkerFor(plugin *Plugin, dflashEnabled bool) *workerLoad {
+	load := r.matchingWorker(plugin)
+	if load == nil || load.dflashEnabled != dflashEnabled {
+		return nil
+	}
+	return load
+}
+
 // ensureWorker is called with mu held and may return an existing matching load.
-func (r *Runtime) ensureWorker(plugin *Plugin, model Recommendation, reason startupReason, releaseStartup func(), pin backendChoice) (*workerLoad, bool) {
-	if load := r.matchingWorker(plugin); load != nil {
+func (r *Runtime) ensureWorker(plugin *Plugin, model Recommendation, reason startupReason, releaseStartup func(), pin backendChoice, dflashEnabled bool) (*workerLoad, bool) {
+	if load := r.matchingWorkerFor(plugin, dflashEnabled); load != nil {
 		return load, false
 	}
 	cause := errWorkerRetired
@@ -538,8 +593,9 @@ func (r *Runtime) ensureWorker(plugin *Plugin, model Recommendation, reason star
 	}
 	r.generation++
 	load := &workerLoad{
-		pin:    pin,
-		plugin: plugin, model: model, reason: reason, generation: r.generation, startContext: ctx,
+		pin:           pin,
+		dflashEnabled: dflashEnabled,
+		plugin:        plugin, model: model, reason: reason, generation: r.generation, startContext: ctx,
 		cancel: cancel, done: make(chan struct{}), releaseStartup: releaseStartup,
 		exitReason: WorkerExitReasonNone,
 	}
@@ -588,6 +644,10 @@ func (r *Runtime) launch(ctx context.Context, load *workerLoad) {
 }
 
 func launchReady(ctx context.Context, cmd *exec.Cmd, speechWire bool, modelID string, backend backendChoice) (*modelWorker, error) {
+	return launchReadyWithOptions(ctx, cmd, speechWire, modelID, backend, false)
+}
+
+func launchReadyWithOptions(ctx context.Context, cmd *exec.Cmd, speechWire bool, modelID string, backend backendChoice, dflashRequested bool) (*modelWorker, error) {
 	if err := contextError(ctx); err != nil {
 		return nil, err
 	}
@@ -597,7 +657,7 @@ func launchReady(ctx context.Context, cmd *exec.Cmd, speechWire bool, modelID st
 	}
 	stop := context.AfterFunc(ctx, func() { worker.killFor(exitReasonFor(contextError(ctx))) })
 	worker.backend = backend
-	err = worker.ready(modelID)
+	err = worker.readyWithOptions(modelID, dflashRequested)
 	stop()
 	if cause := contextError(ctx); cause != nil {
 		err = cause
@@ -954,8 +1014,9 @@ func (r *Runtime) workerMetadataLocked(load *workerLoad, request *workerRequest)
 	}
 	r.markWorkerExitLocked(load)
 	metadata := WorkerMetadata{
-		Generation: load.generation,
-		ExitReason: load.exitReason,
+		Generation:      load.generation,
+		ExitReason:      load.exitReason,
+		DFlashRequested: load.dflashEnabled,
 	}
 	if workerExitReasonUnset(metadata.ExitReason) {
 		metadata.ExitReason = WorkerExitReasonNone
@@ -973,6 +1034,7 @@ func (r *Runtime) workerMetadataLocked(load *workerLoad, request *workerRequest)
 	case <-load.done:
 		metadata.Timing.Startup = load.startup
 		if w := load.worker; w != nil && load.err == nil {
+			metadata.DFlashLoaded = w.dflashLoaded
 			if w.backend == mlxBackend {
 				metadata.Backend = "mlx"
 			} else if w.backend == bundledBackend {
@@ -1133,6 +1195,8 @@ type modelWorker struct {
 	supportsWindows bool
 	supportsTail    bool
 	supportsShort   bool
+	dflashRequested bool
+	dflashLoaded    bool
 }
 
 func startWorker(cmd *exec.Cmd, speechWire bool) (*modelWorker, error) {
@@ -1244,28 +1308,34 @@ func (w *modelWorker) killReason() WorkerExitReason {
 var errWorkerInference = errors.New("local ASR: worker inference failed")
 
 type workerResponse struct {
-	Decoder       json.RawMessage `json:"decoder"`
-	Backend       string          `json:"backend"`
-	Type          string          `json:"type"`
-	ID            string          `json:"id"`
-	ModelID       string          `json:"model_id"`
-	Protocol      int             `json:"protocol"`
-	Version       json.RawMessage `json:"version"`
-	Model         json.RawMessage `json:"model"`
-	Defaults      json.RawMessage `json:"defaults"`
-	WindowMiss    json.RawMessage `json:"window_miss"`
-	ReusedWindows json.RawMessage `json:"reused_windows"`
-	DraftChecked  json.RawMessage `json:"draft_checked"`
-	DraftKept     json.RawMessage `json:"draft_kept"`
-	TailDraft     json.RawMessage `json:"tail_draft"`
-	TailPrefetch  json.RawMessage `json:"tail_prefetch"`
-	DecoderPrefix json.RawMessage `json:"decoder_prefix"`
-	PrefixWindows json.RawMessage `json:"prefix_windows"`
-	Text          string          `json:"text"`
-	Plain         *string         `json:"plain"`
+	Decoder         json.RawMessage `json:"decoder"`
+	Backend         string          `json:"backend"`
+	Type            string          `json:"type"`
+	ID              string          `json:"id"`
+	ModelID         string          `json:"model_id"`
+	Protocol        int             `json:"protocol"`
+	Version         json.RawMessage `json:"version"`
+	Model           json.RawMessage `json:"model"`
+	Defaults        json.RawMessage `json:"defaults"`
+	WindowMiss      json.RawMessage `json:"window_miss"`
+	ReusedWindows   json.RawMessage `json:"reused_windows"`
+	DraftChecked    json.RawMessage `json:"draft_checked"`
+	DraftKept       json.RawMessage `json:"draft_kept"`
+	TailDraft       json.RawMessage `json:"tail_draft"`
+	TailPrefetch    json.RawMessage `json:"tail_prefetch"`
+	DecoderPrefix   json.RawMessage `json:"decoder_prefix"`
+	PrefixWindows   json.RawMessage `json:"prefix_windows"`
+	Text            string          `json:"text"`
+	Plain           *string         `json:"plain"`
+	DFlashRequested *bool           `json:"dflash_requested"`
+	DFlashLoaded    *bool           `json:"dflash_loaded"`
 }
 
 func (w *modelWorker) ready(modelID string) error {
+	return w.readyWithOptions(modelID, false)
+}
+
+func (w *modelWorker) readyWithOptions(modelID string, dflashRequested bool) error {
 	response, err := w.read()
 	if err != nil {
 		return fmt.Errorf("local ASR: worker initialization: %w", err)
@@ -1281,6 +1351,20 @@ func (w *modelWorker) ready(modelID string) error {
 	w.supportsDraft = matched && model.supportsTextOption(response, "draft", false)
 	if w.backend == mlxBackend && (response.Backend != "mlx" || response.ModelID != modelID || !w.supportsPrompt || w.supportsDraft) {
 		return errors.New("local ASR: incompatible MLX worker")
+	}
+	if w.backend == mlxBackend {
+		if response.DFlashRequested == nil || response.DFlashLoaded == nil {
+			if dflashRequested {
+				return errors.New("local ASR: MLX worker did not identify the requested DFlash state")
+			}
+			// Older signed app runtimes remain compatible with the disabled default.
+			w.dflashRequested, w.dflashLoaded = false, false
+		} else {
+			if *response.DFlashRequested != dflashRequested || *response.DFlashLoaded && !*response.DFlashRequested {
+				return errors.New("local ASR: MLX worker DFlash identity mismatch")
+			}
+			w.dflashRequested, w.dflashLoaded = *response.DFlashRequested, *response.DFlashLoaded
+		}
 	}
 	// Window v1 describes complete normalized encoder rows. Text drafts
 	// are a separate decoder capability. Reject a foreign provider label.

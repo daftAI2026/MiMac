@@ -1,4 +1,4 @@
-// [INPUT] Workspace settings, catalog generations, memory size, bound device profile and guide.
+// [INPUT] Workspace settings, catalog generations, offline transfer hooks, memory size, bound device profile and guide.
 // [OUTPUT] Workspace, device status rows and grouped, wrapping connection instructions.
 // [POS] Workspace view and persistent UI state. Update CLAUDE.md.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -73,6 +73,8 @@ type settingsState struct {
 	cloudProviderStatusSequence    uint64
 	cloudProviderRefreshPending    bool
 	catalogEditInstance            uint64
+	offlineResources               string
+	offlineTransfers               mlxTransferIO
 	modelMemoryBytes               uint64
 	modelTransfers                 map[string]*modelTransfer
 	vocabularyEditor               vocabularyEditorState

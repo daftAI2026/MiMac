@@ -23,6 +23,14 @@ from test_inspect_voice_report import report
 
 
 class LocalDeliveryTests(unittest.TestCase):
+    def test_local_readiness_probes_verified_bundle_and_model_root_together(self):
+        bundle = Path("/isolated/MiMac Dev.app")
+        root = Path("/isolated/asr-plugins")
+        with patch.object(live_acceptance, "run", return_value="qwen3-asr-0-6b\n") as run:
+            self.assertEqual(live_acceptance.fixed_dev_local_model("go", root, bundle), "qwen3-asr-0-6b")
+        self.assertEqual(run.call_args.args[-3:], ("./script/fixtures/local-ready", root,
+                                                  bundle / "Contents/Resources"))
+
     def test_readiness_requires_new_focus_query_after_mapping_probe(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "timeline.jsonl"

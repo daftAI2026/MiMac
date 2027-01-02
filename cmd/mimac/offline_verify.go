@@ -15,7 +15,7 @@ import (
 )
 
 func verifyOfflineASR(out io.Writer) error {
-	root, err := hostDataPath("asr-plugins")
+	root, err := localASRSettingsRoot(nil)
 	if err != nil {
 		return err
 	}
@@ -26,7 +26,7 @@ func verifyOfflineASR(out io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), localasr.DrainTimeout)
 	defer cancel()
 	const id = "qwen3-asr-0-6b"
-	plugin, err := localasr.InspectModel(ctx, root, id)
+	plugin, err := localasr.InspectModelWithResources(ctx, root, resources, id)
 	if err != nil {
 		return err
 	}
@@ -35,7 +35,7 @@ func verifyOfflineASR(out io.Writer) error {
 	}
 	r := localasr.NewRuntime(resources, nil)
 	defer r.Close()
-	recognizer, err := r.OpenVerified(ctx, plugin)
+	recognizer, err := r.OpenVerifiedWithOptions(ctx, plugin, localasr.RequestOptions{DFlashEnabled: draftPreference(ctx, root, id)})
 	if err != nil {
 		return err
 	}
@@ -56,6 +56,7 @@ func verifyOfflineASR(out io.Writer) error {
 	}
 	return json.NewEncoder(out).Encode(map[string]any{
 		"decoder": meta.Decoder, "pid": os.Getpid(), "model": id, "backend": meta.Backend, "mlx_fallback": meta.MLXFallback,
+		"dflash_requested": meta.DFlashRequested, "dflash_loaded": meta.DFlashLoaded,
 		"samples": meta.Audio.ReceivedSamples, "requests": meta.Timing.Requests, "startup_ms": meta.Timing.Startup.Milliseconds(), "decode_ms": meta.Timing.Decode.Milliseconds(),
 	})
 }

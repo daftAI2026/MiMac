@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 internal/adapters/localasr 的安全下载/移入废纸篓能力、internal/voicetools 模型状态与 mygo 主线程派发。
-// [OUTPUT]: 对外提供 shell 的模型下载、取消、移入废纸篓、进度渲染与离线目录重检方法。
+// [OUTPUT]: 对外提供 shell 的模型下载、取消、移入废纸篓、进度渲染与按任务身份回读已校验组件的方法。
 // [POS]: cmd/mimac 的离线模型传输状态协调器，供插件卡片、离线详情与首次设置共享任务，按任务身份回读并在退出时统一取消。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -19,6 +19,7 @@ import (
 // Transfer ownership outlives the card and its modal. Only the UI thread
 // updates the map. Identity checks reject late progress after a retry.
 type modelTransfer struct {
+	asset           localasr.MLXAssetKind
 	cancel          context.CancelFunc
 	percent         int
 	downloadedBytes int64
@@ -48,7 +49,17 @@ func (job *modelTransfer) status() string {
 // A successful manual installation supersedes any previous download error.
 func (s *shell) transferForModel(model voicetools.ModelChoice) *modelTransfer {
 	job := s.modelTransfers[model.ID]
-	if job != nil && job.failed && (model.Ready || model.Imported) {
+	if job != nil && job.failed {
+		v := s.voiceToolByID(localASRToolID).variant(model.ID)
+		ready := model.Ready
+		if job.asset != "" {
+			ready = v.asset(job.asset).Verified
+		} else if v.available() {
+			ready = v.model.GGUFReady
+		}
+		if !ready && !model.Imported {
+			return job
+		}
 		delete(s.modelTransfers, model.ID)
 		return nil
 	}
@@ -64,6 +75,10 @@ func (s *shell) modelTransferControl(c *ui.Context, a appearance, model voicetoo
 		catalogAction(c, a, "取消", "取消下载"+model.Name, job.cancelling, func() { job.cancelling = true; job.cancel() })
 		return
 	}
+	if job != nil && job.asset != "" {
+		catalogAction(c, a, "重试", "重试"+model.Name, s.toolLoadFailed || s.closing, func() { s.installMLX(s.voiceToolByID(localASRToolID), model.ID, job.asset) })
+		return
+	}
 	if model.Ready || model.Imported || !localasr.DownloadSupported(model.ID) {
 		return
 	}
@@ -73,8 +88,9 @@ func (s *shell) modelTransferControl(c *ui.Context, a appearance, model voicetoo
 	} else if job != nil {
 		title = "重试"
 	}
-	catalogAction(c, a, title, title+model.Name, s.toolLoadFailed || s.closing, func() {
-		s.startModelTransfer(model.ID, localasr.Download, mygo.RunOnMain)
+	tool := s.voiceToolByID(localASRToolID)
+	catalogAction(c, a, title, title+model.Name, s.toolLoadFailed || s.closing || tool != nil && tool.busy, func() {
+		s.installOfflineModel(tool, model)
 	})
 }
 
@@ -116,6 +132,11 @@ func (s *shell) startModelTransfer(id string, download func(context.Context, str
 	if job == nil {
 		return nil
 	}
+	s.runModelTransfer(ctx, root, id, job, download, dispatch)
+	return job
+}
+
+func (s *shell) runModelTransfer(ctx context.Context, root, id string, job *modelTransfer, download func(context.Context, string, string, func(localasr.DownloadProgress)) error, dispatch func(func())) {
 	go func() {
 		defer job.cancel()
 		err := download(ctx, root, id, func(progress localasr.DownloadProgress) {
@@ -131,7 +152,6 @@ func (s *shell) startModelTransfer(id string, download func(context.Context, str
 		})
 		dispatch(func() { s.finishModelTransfer(id, job, err) })
 	}()
-	return job
 }
 
 func (s *shell) invalidateModelTransfer() {
@@ -197,14 +217,17 @@ func (s *shell) inspectOfflineModels() {
 	tool.sequence++
 	seq := tool.sequence
 	tool.cancel, tool.busy = cancel, true
+	resources := s.offlineResources
 	go func() {
 		defer cancel()
-		snapshot := discoverLocalASR(ctx, voicetools.Locator{})
+		variants := offlineVariants{}
+		snapshot := discoverOfflineCatalog(ctx, resources, &recognitionConfig{}, variants)
 		mygo.RunOnMain(func() {
 			if s.closing || tool.active || tool.sequence != seq {
 				return
 			}
 			if tool.completeAttempt(seq, snapshot, nil) {
+				tool.offline = variants
 				s.onboardingVoiceDiscoveryFinished(tool, seq)
 			}
 			s.invalidateModelTransfer()

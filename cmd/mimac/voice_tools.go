@@ -25,6 +25,7 @@ import (
 )
 
 type voiceTool struct {
+	offline      offlineVariants
 	discoveredAt time.Time
 	recognitionConfig
 	id, name              string
@@ -448,15 +449,20 @@ func (s *shell) refreshVoiceTool(tool *voiceTool) {
 		return
 	}
 	var selected recognitionConfig
+	variants := offlineVariants{}
+	resources := s.offlineResources
 	tool.refreshUsing(s.toolLocator, mygo.RunOnMain, func(sequence uint64) {
 		tool.recognitionConfig = selected
+		if tool.id == localASRToolID {
+			tool.offline = variants
+		}
 		if tool.id == openAISpeechToolID {
 			tool.setCloudSpeechProvider(selected.cloud.provider)
 		}
 		s.finishVoiceToolDiscovery(tool, sequence)
 	}, func(ctx context.Context, _ voicetools.Locator) voicetools.Snapshot {
 		if tool.id == localASRToolID {
-			return discoverLocalSelection(ctx, &selected)
+			return discoverOfflineCatalog(ctx, resources, &selected, variants)
 		}
 		return discoverCloudSelection(ctx, &selected.cloud)
 	})

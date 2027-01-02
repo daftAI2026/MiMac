@@ -5,16 +5,22 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"mimac.local/mimac/internal/adapters/localasr"
 )
 
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "expected an absolute model directory")
+	if (len(os.Args) != 2 && len(os.Args) != 3) || !filepath.IsAbs(os.Args[1]) ||
+		(len(os.Args) == 3 && !filepath.IsAbs(os.Args[2])) {
+		fmt.Fprintln(os.Stderr, "expected an absolute model directory and optional absolute app resources directory")
 		os.Exit(2)
 	}
-	catalog, err := localasr.Inspect(context.Background(), os.Args[1])
+	var resources string
+	if len(os.Args) == 3 {
+		resources = os.Args[2]
+	}
+	catalog, err := localasr.InspectWithResources(context.Background(), os.Args[1], resources)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

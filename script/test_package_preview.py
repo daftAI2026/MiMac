@@ -17,6 +17,35 @@ class PackagePreviewCLITests(unittest.TestCase):
         return subprocess.run(["/bin/bash", str(SCRIPT), *args], env=env,
                               capture_output=True, text=True, check=False)
 
+    def run_with_host(self, *args: str, host_os: str, host_arch: str,
+                      profile: str = "core-only") -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shim = root / "bin"
+            shim.mkdir()
+            uname = shim / "uname"
+            uname.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                '  -s) printf "%s\\n" "$TEST_UNAME_S" ;;\n'
+                '  -m) printf "%s\\n" "$TEST_UNAME_M" ;;\n'
+                '  *) exit 64 ;;\n'
+                'esac\n',
+                encoding="utf-8",
+            )
+            uname.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{shim}:{os.environ.get('PATH', '')}",
+                "TEST_UNAME_S": host_os,
+                "TEST_UNAME_M": host_arch,
+                "MIMAC_PREVIEW_PROFILE": profile,
+                "CI": "",
+                "GITHUB_ACTIONS": "",
+            }
+            return subprocess.run(["/bin/bash", str(SCRIPT), *args], env=env,
+                                  capture_output=True, text=True, check=False)
+
     def test_no_arguments_uses_default_output_and_reaches_profile_validation(self):
         result = self.run_script()
         self.assertEqual(result.returncode, 2)
@@ -74,6 +103,52 @@ class PackagePreviewCLITests(unittest.TestCase):
         })
         self.assertEqual(result.returncode, 2)
         self.assertIn("limited to the core-only component profile", result.stderr)
+
+    def test_mlx_runtime_flag_is_separate_and_local_arm64_only(self):
+        result = self.run_script("--mlx-runtime")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Expected core-only or siri-glass", result.stderr)
+        self.assertNotIn("usage:", result.stderr)
+
+        unselected = self.run_script(extra_env={"MIMAC_PREVIEW_PROFILE": "mlx-runtime-only"})
+        self.assertEqual(unselected.returncode, 2)
+        self.assertIn("Expected core-only or siri-glass", unselected.stderr)
+
+        duplicate = self.run_script("--mlx-runtime", "--mlx-runtime")
+        self.assertEqual(duplicate.returncode, 2)
+        self.assertIn("may be specified only once", duplicate.stderr)
+
+        combined = self.run_script("--offline-mlx", "--mlx-runtime")
+        self.assertEqual(combined.returncode, 2)
+        self.assertIn("choose one MLX profile", combined.stderr)
+
+        ci = self.run_script("--mlx-runtime", extra_env={
+            "MIMAC_PREVIEW_PROFILE": "core-only",
+            "CI": "true",
+        })
+        self.assertEqual(ci.returncode, 2)
+        self.assertIn("MLX runtime Preview is local-only and unavailable in CI", ci.stderr)
+
+        component = self.run_script("--mlx-runtime", extra_env={
+            "MIMAC_PREVIEW_PROFILE": "siri-glass",
+            "CI": "",
+        })
+        self.assertEqual(component.returncode, 2)
+        self.assertIn("limited to the core-only component profile", component.stderr)
+
+    def test_mlx_profiles_check_the_actual_host_before_any_packaging_work(self):
+        for flag in ("--offline-mlx", "--mlx-runtime"):
+            cases = (
+                ("Linux", "arm64", "core-only", "requires macOS"),
+                ("Darwin", "x86_64", "core-only", "requires a local arm64 host"),
+                ("Darwin", "arm64", "siri-glass", "limited to the core-only component profile"),
+            )
+            for host_os, host_arch, profile, expected in cases:
+                with self.subTest(flag=flag, host_os=host_os, host_arch=host_arch, profile=profile):
+                    result = self.run_with_host(flag, host_os=host_os, host_arch=host_arch, profile=profile)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(expected, result.stderr)
+                    self.assertNotIn("Creating Preview", result.stderr)
 
 
 if __name__ == "__main__":

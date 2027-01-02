@@ -6,17 +6,23 @@ package localasr
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"mimac.local/mimac/internal/testutil"
 )
+
+func sha256Hex(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 
 const mlxHello = `"backend":"mlx","model_id":"qwen3-asr-0-6b","prefix_windows":1,"tail_prefetch":1,`
 
@@ -41,6 +47,180 @@ func TestMLXReady(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMLXReadyBindsDFlashWorkerIdentity(t *testing.T) {
+	base := strings.Replace(promptReady, `"protocol"`, mlxHello+`"dflash_requested":false,"dflash_loaded":false,"protocol"`, 1)
+	for _, tc := range []struct {
+		name      string
+		requested bool
+		reply     string
+		valid     bool
+	}{
+		{"disabled", false, base, true},
+		{"enabled", true, strings.Replace(base, `"dflash_requested":false,"dflash_loaded":false`, `"dflash_requested":true,"dflash_loaded":true`, 1), true},
+		{"wrong request identity", true, base, false},
+		{"not loaded remains optional", true, strings.Replace(base, `"dflash_requested":false,"dflash_loaded":false`, `"dflash_requested":true,"dflash_loaded":false`, 1), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := modelWorker{backend: mlxBackend, lines: bufio.NewScanner(strings.NewReader(tc.reply))}
+			err := w.readyWithOptions("qwen3-asr-0-6b", tc.requested)
+			if (err == nil) != tc.valid {
+				t.Fatalf("DFlash handshake ready=%v, want valid=%v", err, tc.valid)
+			}
+		})
+	}
+}
+
+func TestDFlashChoiceCannotReplaceAnActivePressWorker(t *testing.T) {
+	model, _ := RecommendedModel("qwen3-asr-0-6b")
+	plugin := &Plugin{Path: filepath.Join(t.TempDir(), model.ID, "plugin.json"), Manifest: model.ManagedManifest()}
+	load := &workerLoad{plugin: plugin, model: model, dflashEnabled: false}
+	r := &Runtime{load: load, presses: 1}
+	if _, _, err := r.beginPressWithOptions(t.Context(), plugin, model, true); !errors.Is(err, ErrWorkerConfigurationConflict) {
+		t.Fatalf("option change did not preserve active worker: %v", err)
+	}
+	if r.load != load || r.presses != 1 || load.dflashEnabled {
+		t.Fatal("new DFlash setting mutated the active press")
+	}
+}
+
+func TestMLXExternalCatalogAndIndependentDirectories(t *testing.T) {
+	for _, tc := range []struct {
+		id                        string
+		main, draft, vad          []ModelFile
+		memoryGated, downloadable bool
+	}{
+		{"qwen3-asr-0-6b", mlxMainFiles("qwen3-asr-0-6b"), mlxDraftFiles("qwen3-asr-0-6b"), mlxVADFiles(), false, true},
+		{"qwen3-asr-1-7b", mlxMainFiles("qwen3-asr-1-7b"), mlxDraftFiles("qwen3-asr-1-7b"), mlxVADFiles(), true, true},
+	} {
+		if len(tc.main) != 9 || len(tc.draft) != 2 || len(tc.vad) != 2 ||
+			mlxModelMemoryGated(tc.id) != tc.memoryGated || MLXDownloadSupported(tc.id, MLXAssetMain) != tc.downloadable {
+			t.Fatalf("unexpected fixed MLX catalog for %s: main=%d draft=%d vad=%d", tc.id, len(tc.main), len(tc.draft), len(tc.vad))
+		}
+		for _, files := range [][]ModelFile{tc.main, tc.draft, tc.vad} {
+			if err := validatePinnedFiles(files, false); err != nil {
+				t.Fatalf("invalid pinned MLX files for %s: %v", tc.id, err)
+			}
+		}
+	}
+	if MLXDownloadSupported("qwen3-asr-0-6b", MLXAssetDraft) != true ||
+		MLXDownloadSupported("qwen3-asr-0-6b", MLXAssetVAD) != true ||
+		MLXDownloadSupported("qwen3-asr-0-6b", MLXAssetKind("other")) {
+		t.Fatal("MLX components are not independently catalogued")
+	}
+}
+
+func TestMLXExternalDirectoryValidation(t *testing.T) {
+	data := []byte("pinned file")
+	files := []ModelFile{{Path: "weights.bin", Bytes: int64(len(data)), SHA256: sha256Hex(data)}}
+	root := t.TempDir()
+	dir := filepath.Join(root, "model")
+	testutil.NoError(t, os.Mkdir(dir, 0700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(dir, "weights.bin"), data, 0600))
+	if err := verifyMLXDirectory(t.Context(), dir, files); err != nil {
+		t.Fatalf("valid external directory: %v", err)
+	}
+	if err := verifyMLXDirectory(t.Context(), dir, []ModelFile{{Path: "weights.bin", Bytes: int64(len(data)), SHA256: strings.Repeat("0", 64)}}); err == nil {
+		t.Fatal("same-size corrupt external weight was accepted")
+	}
+	testutil.NoError(t, os.Remove(filepath.Join(dir, "weights.bin")))
+	testutil.NoError(t, os.Symlink(filepath.Join(root, "missing"), filepath.Join(dir, "weights.bin")))
+	if err := verifyMLXDirectory(t.Context(), dir, files); err == nil {
+		t.Fatal("symlinked external weight was accepted")
+	}
+}
+
+func TestMLXCommandUsesOnlyAppRuntimeAndSkipsDisabledDraft(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"bin", "model", "draft", "vad"} {
+		testutil.NoError(t, os.Mkdir(filepath.Join(root, dir), 0700))
+	}
+	python := filepath.Join(root, "bin", "python")
+	testutil.NoError(t, os.WriteFile(python, []byte("unused"), 0700))
+	model, _ := RecommendedModel("qwen3-asr-0-6b")
+	for _, enabled := range []bool{false, true} {
+		cmd := mlxCommandForAssets("darwin", "arm64", root, filepath.Join(root, "model"), filepath.Join(root, "draft"), filepath.Join(root, "vad"), model, enabled)
+		if cmd == nil || cmd.Path != python {
+			t.Fatalf("command did not use signed app runtime: %#v", cmd)
+		}
+		args := strings.Join(cmd.Args, " ")
+		if strings.Contains(args, "--dflash-enabled true") != enabled || strings.Contains(args, "--dflash-enabled false") == enabled ||
+			!strings.Contains(args, filepath.Join(root, "model")) || !strings.Contains(args, filepath.Join(root, "vad")) {
+			t.Fatalf("wrong MLX asset args: %q", args)
+		}
+		if strings.Contains(args, filepath.Join(root, "draft")) != enabled {
+			t.Fatalf("disabled draft path was passed to worker: %q", args)
+		}
+	}
+	outside := t.TempDir()
+	testutil.NoError(t, os.Mkdir(filepath.Join(outside, "bin"), 0700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(outside, "bin", "python"), []byte("unused"), 0700))
+	if cmd := mlxCommandForAssets("darwin", "arm64", outside, filepath.Join(root, "model"), "", "", model, false); cmd == nil || cmd.Path != filepath.Join(outside, "bin", "python") {
+		t.Fatal("app resource root did not control the interpreter path")
+	}
+}
+
+func TestMLXInspectRetainsGGUFAndExternalStatusSeparately(t *testing.T) {
+	choice := ModelChoice{
+		ID: "qwen3-asr-0-6b", Installed: true, Ready: true,
+		GGUFInstalled: false, GGUFReady: false,
+		MLX: MLXModelStatus{Supported: true, RuntimeReady: true, BackendReady: true,
+			Main: MLXAssetStatus{Source: MLXAssetSourceExternal, Present: true, Verified: true},
+			VAD:  MLXAssetStatus{Source: MLXAssetSourceBundle, Present: true, Verified: true}},
+	}
+	if !choice.Ready || choice.GGUFReady || !choice.MLX.BackendReady || choice.MLX.Main.Source != MLXAssetSourceExternal || choice.MLX.VAD.Source != MLXAssetSourceBundle {
+		t.Fatal("aggregate readiness lost backend or asset provenance")
+	}
+}
+
+func stageSyntheticMLXRoute(t *testing.T, reply string) (*Runtime, *Plugin, string, Recommendation) {
+	t.Helper()
+	modelID := "qwen3-asr-0-6b"
+	gguf := []byte("small GGUF fixture")
+	modelFiles := []ModelFile{{Path: "fixture.gguf", Bytes: int64(len(gguf)), SHA256: sha256Hex(gguf), DownloadURL: "https://models.example/fixture.gguf"}}
+	replaceRecommendedFiles(t, modelID, modelFiles)
+	original := mlxPinnedModels[modelID]
+	modified := original
+	mlxWeights := []byte("small MLX fixture")
+	modified.main = []ModelFile{{Path: "weights.bin", Bytes: int64(len(mlxWeights)), SHA256: sha256Hex(mlxWeights)}}
+	mlxPinnedModels[modelID] = modified
+	t.Cleanup(func() { mlxPinnedModels[modelID] = original })
+
+	model, _ := RecommendedModel(modelID)
+	resources := t.TempDir()
+	modelRoot := t.TempDir()
+	modelDir := filepath.Join(modelRoot, modelID)
+	testutil.NoError(t, os.Mkdir(modelDir, 0700))
+	testutil.NoError(t, os.WriteFile(filepath.Join(modelDir, "fixture.gguf"), gguf, 0600))
+	plugin := &Plugin{Path: filepath.Join(modelDir, "plugin.json"), Manifest: model.ManagedManifest()}
+	writeManifest(t, plugin.Path, plugin.Manifest)
+
+	for _, dir := range []string{"OfflineMLX/bin", "OfflineMLX/model", "OfflineASR"} {
+		testutil.NoError(t, os.MkdirAll(filepath.Join(resources, dir), 0700))
+	}
+	testutil.NoError(t, os.WriteFile(filepath.Join(resources, "OfflineMLX/model/weights.bin"), mlxWeights, 0600))
+	write := func(path, output string) {
+		t.Helper()
+		testutil.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho '"+output+"'\nread line\n"), 0700))
+	}
+	write(filepath.Join(resources, "OfflineASR/speech"), legacyReady)
+	python := filepath.Join(resources, "OfflineMLX/bin/python")
+	write(python, reply)
+	return NewRuntime(resources, nil), plugin, python, model
+}
+
+func mlxReadyReply() string {
+	return strings.Replace(promptReady, `"protocol":3`, `"backend":"mlx","model_id":"qwen3-asr-0-6b","dflash_requested":false,"dflash_loaded":false,"protocol":3`, 1)
+}
+
+// Isolate command-line construction from asset verification in platform tests.
+func mlxCommand(goos, arch, root string, model Recommendation) *exec.Cmd {
+	main := filepath.Join(root, "model")
+	if model.ID == "qwen3-asr-1-7b" {
+		main = mlxBundleDirectory(filepath.Dir(root), model.ID, MLXAssetMain)
+	}
+	return mlxCommandForAssets(goos, arch, root, main, "", "", model, false)
 }
 
 func TestMLXPlatform(t *testing.T) {
@@ -84,51 +264,29 @@ func TestMLXFallbackFence(t *testing.T) {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		t.Skip("native selection")
 	}
-	root := t.TempDir()
-	for _, d := range []string{"bin", "model", "OfflineASR"} {
-		testutil.NoError(t, os.Mkdir(filepath.Join(root, d), 0700))
-	}
-	write := func(name, reply string) {
-		file := filepath.Join(root, name)
-		testutil.NoError(t, os.WriteFile(file, []byte("#!/bin/sh\necho started >> \"$0.log\"\necho '"+reply+"'\nread line\n"), 0700))
-	}
-	write("OfflineASR/speech", legacyReady)
-	write("bin/python", legacyReady)
-	model, _ := RecommendedModel("qwen3-asr-0-6b")
-	load := &workerLoad{plugin: &Plugin{Path: filepath.Join(root, "plugin.json")}, model: model}
-	r := NewRuntime(root, nil)
+	r, plugin, python, model := stageSyntheticMLXRoute(t, mlxReadyReply())
 	defer r.Close()
-	start := func(pin backendChoice, want backendChoice) {
-		t.Helper()
-		load.pin = pin
-		w, err := r.start(t.Context(), load, root)
-		if w != nil {
-			defer w.close()
-		}
-		if want == autoBackend {
-			if err == nil || w != nil {
-				t.Fatal("recovered request silently switched backends")
-			}
-		} else if err != nil || w == nil || w.backend != want {
-			t.Fatalf("route %d failed: %v", want, err)
-		}
+	load := &workerLoad{plugin: plugin, model: model}
+	w, err := r.start(t.Context(), load, r.mlxDirectory(load))
+	if err != nil || w == nil || w.backend != mlxBackend || load.pin != mlxBackend {
+		t.Fatalf("automatic route = %v / %v, pin=%d", w, err, load.pin)
 	}
-	start(autoBackend, bundledBackend)
-	start(mlxBackend, autoBackend)
-	write("bin/python", strings.Replace(promptReady, `"protocol"`, mlxHello+`"protocol"`, 1))
-	start(bundledBackend, bundledBackend)
-	start(autoBackend, mlxBackend)
+	w.close()
+	load.pin = mlxBackend
+	testutil.NoError(t, os.WriteFile(python, []byte("#!/bin/sh\necho '"+legacyReady+"'\nread line\n"), 0700))
+	if w, err := r.start(t.Context(), load, r.mlxDirectory(load)); err == nil || w != nil {
+		t.Fatal("recovered MLX request silently switched backends")
+	}
+	load.pin = bundledBackend
+	w, err = r.start(t.Context(), load, "")
+	if err != nil || w == nil || w.backend != bundledBackend {
+		t.Fatalf("explicit GGUF pin failed: %v", err)
+	}
+	w.close()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if w, err := r.start(ctx, load, root); !errors.Is(err, context.Canceled) || w != nil {
+	if w, err := r.start(ctx, load, ""); !errors.Is(err, context.Canceled) || w != nil {
 		t.Fatal("cancelled launch retried")
-	}
-	for path, want := range map[string]int{"bin/python.log": 3, "OfflineASR/speech.log": 2} {
-		b, err := os.ReadFile(filepath.Join(root, path))
-		testutil.NoError(t, err)
-		if strings.Count(string(b), "started") != want {
-			t.Errorf("unexpected launches %s: %q", path, b)
-		}
 	}
 }
 
@@ -136,7 +294,6 @@ func TestPackagedMLXRoute(t *testing.T) {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		t.Skip("native arm64")
 	}
-	model, _ := RecommendedModel("qwen3-asr-0-6b")
 	if !mlxHostSupported() {
 		t.Skip("requires macOS 15")
 	}
@@ -147,28 +304,18 @@ func TestPackagedMLXRoute(t *testing.T) {
 		{"ready", "mlx", false}, {"wrong_identity", "gguf", true}, {"missing", "gguf", false}, {"symlink", "gguf", false},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
-			root := t.TempDir()
-			for _, d := range []string{"OfflineMLX/bin", "OfflineMLX/model", "OfflineASR"} {
-				testutil.NoError(t, os.MkdirAll(filepath.Join(root, d), 0700))
-			}
-			write := func(name, reply string) {
-				testutil.NoError(t, os.WriteFile(filepath.Join(root, name), []byte("#!/bin/sh\necho '"+reply+"'\nread line\n"), 0700))
-			}
-			write("OfflineASR/speech", legacyReady)
-			write("OfflineMLX/bin/python", strings.Replace(promptReady, `"protocol"`, mlxHello+`"protocol"`, 1))
-			python := filepath.Join(root, "OfflineMLX/bin/python")
+			r, plugin, python, model := stageSyntheticMLXRoute(t, mlxReadyReply())
+			defer r.Close()
 			switch tc.mode {
 			case "wrong_identity":
-				write("OfflineMLX/bin/python", legacyReady)
+				testutil.NoError(t, os.WriteFile(python, []byte("#!/bin/sh\necho '"+legacyReady+"'\nread line\n"), 0700))
 			case "missing":
 				testutil.NoError(t, os.Remove(python))
 			case "symlink":
 				testutil.NoError(t, os.Remove(python))
-				testutil.NoError(t, os.Symlink(filepath.Join(root, "OfflineASR/speech"), python))
+				testutil.NoError(t, os.Symlink(filepath.Join(r.resources, "OfflineASR/speech"), python))
 			}
-			r := NewRuntime(root, nil)
-			defer r.Close()
-			load := r.warm(t.Context(), &Plugin{Path: filepath.Join(root, "plugin.json")}, model)
+			load := r.warm(t.Context(), plugin, model)
 			<-load.done
 			testutil.NoError(t, load.err)
 			r.mu.Lock()
@@ -179,6 +326,41 @@ func TestPackagedMLXRoute(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMLXOnlyBundledReceiptFlowsThroughInspectWarmAndOpen(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || !mlxHostSupported() {
+		t.Skip("requires supported macOS arm64")
+	}
+	r, plugin, _, model := stageSyntheticMLXRoute(t, mlxReadyReply())
+	defer r.Close()
+	testutil.NoError(t, os.Remove(plugin.Path))
+	root := filepath.Dir(filepath.Dir(plugin.Path))
+	testutil.NoError(t, os.Remove(filepath.Join(root, model.ID, "fixture.gguf")))
+	catalog, err := InspectWithResources(t.Context(), root, r.resources)
+	if err != nil || catalog.Plugin == nil || catalog.SelectedID != model.ID {
+		t.Fatalf("bundled MLX-only inspect = %+v, %v", catalog, err)
+	}
+	index := slices.IndexFunc(catalog.Models, func(choice ModelChoice) bool { return choice.ID == model.ID })
+	if index < 0 {
+		t.Fatal("missing MLX choice")
+	}
+	choice := catalog.Models[index]
+	if !choice.Ready || choice.GGUFReady || choice.MLX.Main.Source != MLXAssetSourceBundle || !choice.MLX.BackendReady {
+		t.Fatalf("bundle-only choice = %+v", choice)
+	}
+	verified, err := InspectModelWithResources(t.Context(), root, r.resources, model.ID)
+	if err != nil || verified == nil || !verified.IsManaged() {
+		t.Fatalf("bundle-only model inspect = %+v, %v", verified, err)
+	}
+	if err := r.WarmVerifiedWithOptions(t.Context(), verified, RequestOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	recognizer, err := r.OpenVerifiedWithOptions(t.Context(), verified, RequestOptions{})
+	if err != nil || recognizer == nil {
+		t.Fatalf("bundle-only open = %v, %v", recognizer, err)
+	}
+	testutil.NoError(t, recognizer.Close())
 }
 
 func TestMLXSystemVersion(t *testing.T) {

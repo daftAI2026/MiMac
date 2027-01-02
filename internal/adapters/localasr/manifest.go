@@ -74,6 +74,11 @@ type ModelChoice struct {
 	Installed     bool
 	Ready         bool
 	NeedsManifest bool
+	// GGUFInstalled and GGUFReady describe only the existing bundled-runtime
+	// model files. Installed and Ready include MLX when resources are supplied.
+	GGUFInstalled bool
+	GGUFReady     bool
+	MLX           MLXModelStatus
 }
 
 type Catalog struct {
@@ -85,6 +90,16 @@ type Catalog struct {
 // Inspect reads the available manifests and checks the assets of the selected
 // model. The service is contacted only when a completed recording is sent.
 func Inspect(ctx context.Context, root string) (Catalog, error) {
+	return inspect(ctx, root, "")
+}
+
+// InspectWithResources also probes the app resource MLX runtime and the
+// independently pinned MLX data. It never starts a worker or changes selection.
+func InspectWithResources(ctx context.Context, root, resources string) (Catalog, error) {
+	return inspect(ctx, root, resources)
+}
+
+func inspect(ctx context.Context, root, resources string) (Catalog, error) {
 	var catalog Catalog
 	if err := ctx.Err(); err != nil {
 		return catalog, err
@@ -96,6 +111,22 @@ func Inspect(ctx context.Context, root string) (Catalog, error) {
 		choice, err := inspectRecommendedModel(ctx, root, model)
 		if err != nil {
 			return catalog, err
+		}
+		choice.GGUFInstalled = choice.Installed
+		choice.GGUFReady = choice.Ready
+		if model.Family == FamilyQwen {
+			status, _, err := inspectMLXModelStatus(ctx, root, resources, model.ID)
+			if err != nil {
+				return catalog, err
+			}
+			choice.MLX = status
+			if status.Main.Verified {
+				choice.Installed = true
+			}
+			if resources != "" && status.BackendReady && !choice.Imported {
+				choice.Ready = true
+				choice.NeedsManifest = false
+			}
 		}
 		catalog.Models = append(catalog.Models, choice)
 	}
@@ -139,6 +170,11 @@ func Inspect(ctx context.Context, root string) (Catalog, error) {
 			}
 		}
 	}
+	for _, model := range catalog.Models {
+		if model.MLX.Main.Verified && !slices.Contains(installed, model.ID) {
+			installed = append(installed, model.ID)
+		}
+	}
 	selection, err := readSmallFile(filepath.Join(root, "selected"), 256)
 	switch {
 	case err == nil:
@@ -157,6 +193,14 @@ func Inspect(ctx context.Context, root string) (Catalog, error) {
 		return catalog, ErrChoose
 	}
 	path := filepath.Join(root, catalog.SelectedID, "plugin.json")
+	// A valid MLX installation can be used independently of the GGUF
+	// payload. Preserve custom manifests and reject malformed profiles.
+	for _, choice := range catalog.Models {
+		if choice.ID == catalog.SelectedID && !choice.Imported && choice.MLX.BackendReady {
+			catalog.Plugin, err = loadWithVerifiedMLX(ctx, root, choice.ID)
+			return catalog, err
+		}
+	}
 	catalog.Plugin, err = load(ctx, path)
 	if errors.Is(err, os.ErrNotExist) {
 		if model, recommended := RecommendedModel(catalog.SelectedID); recommended {
@@ -240,6 +284,28 @@ func modelFilesPresent(ctx context.Context, directory string, files []ModelFile)
 func Discover(ctx context.Context, root string) (*Plugin, error) {
 	catalog, err := Inspect(ctx, root)
 	return catalog.Plugin, err
+}
+
+// Called only with a verified MLX runtime and the exact pinned main
+// model. Never reinterpret an imported endpoint as a managed worker.
+func loadWithVerifiedMLX(ctx context.Context, root, id string) (*Plugin, error) {
+	p, err := readManifest(ctx, mlxPluginPath(root, id))
+	if errors.Is(err, os.ErrNotExist) {
+		if managed := mlxPluginForModel(root, id); managed != nil {
+			return managed, nil
+		}
+		return nil, ErrManifest
+	}
+	if err != nil {
+		return nil, err
+	}
+	if model, managed := p.managedModel(); managed && managedQwenModel(model) {
+		return p, nil
+	}
+	if err := p.checkAssets(ctx); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 func load(ctx context.Context, path string) (*Plugin, error) {
@@ -486,6 +552,7 @@ var verifiedModelFiles = struct {
 }{byPath: make(map[string]verifiedModelFile)}
 
 var errModelFileChanged = errors.New("model file changed during verification")
+var errModelFileMismatch = errors.New("model file does not match pinned contents")
 
 func sameModelFile(a, b os.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) &&
@@ -509,7 +576,7 @@ func checkModelFile(ctx context.Context, path string, want ModelFile) error {
 		return err
 	}
 	if !info.Mode().IsRegular() || info.Size() == 0 || (want.Bytes > 0 && want.Bytes != info.Size()) {
-		return errors.New("invalid file size or type")
+		return fmt.Errorf("%w: invalid file size or type", errModelFileMismatch)
 	}
 	file, err := os.Open(canonical)
 	if err != nil {
@@ -580,7 +647,7 @@ func verifyModelDigest(ctx context.Context, file io.Reader, expected string) err
 				return err
 			}
 			if hex.EncodeToString(digest.Sum(nil)) != expected {
-				return errors.New("SHA-256 mismatch")
+				return fmt.Errorf("%w: SHA-256 mismatch", errModelFileMismatch)
 			}
 			return nil
 		}

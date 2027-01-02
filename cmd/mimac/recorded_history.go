@@ -87,8 +87,9 @@ func (s *shell) prepareRecordedChoices(refreshApple func(context.Context) error,
 			s.recordedWorkers++
 			models = slices.Clone(models)
 			root, _ := localASRSettingsRoot(local)
+			resources := s.offlineResources
 			go func() {
-				list := recordedLocalProviders(context.Background(), root, models)
+				list := recordedLocalInventory(context.Background(), root, resources, models)
 				post(func() {
 					defer s.recordedWorkerDone()
 					s.recordedLocalBusy = false

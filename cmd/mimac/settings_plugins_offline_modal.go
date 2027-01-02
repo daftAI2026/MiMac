@@ -53,14 +53,27 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 		func() { settingsValueRow(c, &a.theme, a.fonts.body, "来源", localASRModelSource(model, recommended)) },
 	}
 	if recommended {
+		variant := tool.variant(model.ID)
+		if variant.available() {
+			rows = append(rows, func() {
+				settingsValueRow(c, &a.theme, a.fonts.body, "本机识别", variant.summary(model, localASRModelStatus(model)))
+			})
+			rows = append(rows, s.mlxRows(c, a, tool, model, variant)...)
+		}
+		sizeLabel := "体积"
+		if recommendation.Family == localasr.FamilyQwen && !model.Imported {
+			sizeLabel = "GGUF 主模型"
+		}
 		rows = append(rows,
 			func() { settingsValueRow(c, &a.theme, a.fonts.body, "语种", recommendation.Languages) },
-			func() { settingsValueRow(c, &a.theme, a.fonts.body, "体积", recommendation.Size) },
+			func() { settingsValueRow(c, &a.theme, a.fonts.body, sizeLabel, recommendation.Size) },
 		)
 		if hint := catalogMemoryHint(model, s.modelMemoryBytes); hint != "" {
 			rows = append(rows, func() { settingsValueRow(c, &a.theme, a.fonts.body, "内存建议", hint) })
 		}
-		if !model.Imported {
+		if !model.Imported && variant.available() {
+			rows = append(rows, func() { s.ggufRow(c, a, tool, model, variant) })
+		} else if !model.Imported {
 			job := s.transferForModel(model)
 			canTransfer := (job != nil && !job.removing) || (!model.Ready && !model.Imported && !model.NeedsManifest && localasr.DownloadSupported(model.ID))
 			canRemove := model.Ready && localasr.DownloadSupported(model.ID) && job == nil && s.modalVoiceTool("offline/"+model.ID) == nil
@@ -87,7 +100,11 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 	if recommended && recommendation.SourceURL != "" {
 		rows = append(rows, func() {
 			ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowPadding, 0).Children(func() {
-				if appButton(c, a, "打开模型来源", false).Clicked() {
+				sourceLabel := "打开模型来源"
+				if variant := tool.variant(id); variant.available() {
+					sourceLabel = "打开 GGUF 来源"
+				}
+				if appButton(c, a, sourceLabel, false).Clicked() {
 					if err := mygo.Shell.OpenExternal(recommendation.SourceURL); err != nil {
 						s.toolError = "无法打开模型来源"
 					}
@@ -148,7 +165,11 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 	rows = append(rows, func() {
 		ui.Column(c).FillWidth().MinWidth(0).Padding(settingsRowPadding, 0).Gap(spaceSM).Children(func() {
 			if !model.Imported && !model.NeedsManifest && localasr.DownloadSupported(model.ID) {
-				ui.Collapsible(c, "手动安装与文件", &s.offlineFilesExpanded, func() {
+				title := "手动安装与文件"
+				if tool.variant(id).available() {
+					title = "GGUF 手动安装与文件"
+				}
+				ui.Collapsible(c, title, &s.offlineFilesExpanded, func() {
 					ui.Column(c).FillWidth().MinWidth(0).Gap(spaceSM).Children(manual)
 				}).FillWidth()
 			} else {

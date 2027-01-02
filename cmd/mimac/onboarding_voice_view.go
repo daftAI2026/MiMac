@@ -268,7 +268,7 @@ func onboardingModelHint(m voicetools.ModelChoice, expanded bool) string {
 	default:
 		return r.Use + " · 本机离线 · " + r.Size
 	}
-	return use + " · 本机离线 · 普通话、粤语和英语 · " + r.Size
+	return use + " · 本机离线 · GGUF · " + r.Size
 }
 
 func (s *shell) onboardingModelCard(c *ui.Context, a appearance, m voicetools.ModelChoice, expanded bool) {
@@ -277,7 +277,7 @@ func (s *shell) onboardingModelCard(c *ui.Context, a appearance, m voicetools.Mo
 	state := &s.onboarding.voice
 	job := s.modelTransfers[m.ID]
 	selected := s.onboardingToolSelected(t) && t.snapshot.ModelID == m.ID && m.Ready
-	hint := onboardingModelHint(m, expanded)
+	hint := t.offlineSummary(m, onboardingModelHint(m, expanded))
 	if memory := catalogMemoryHint(m, s.modelMemoryBytes); memory != "" && job == nil {
 		hint += "  " + memory
 	}

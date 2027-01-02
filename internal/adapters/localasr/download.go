@@ -110,7 +110,7 @@ func DownloadWithClient(ctx context.Context, root, modelID string, client *http.
 			continue
 		}
 
-		downloaded, err := downloadModelFile(ctx, &secureClient, directory, modelID, file, completedBytes, progress)
+		downloaded, err := downloadModelFile(ctx, &secureClient, directory, modelID, file, completedBytes, progress, false)
 		if err != nil {
 			return err
 		}
@@ -267,7 +267,7 @@ func existingDownloadFileIsValid(ctx context.Context, path string, file ModelFil
 	return true, nil
 }
 
-func downloadModelFile(ctx context.Context, client *http.Client, directory, modelID string, file ModelFile, completedBytes int64, progress *downloadProgressReporter) (downloaded int64, resultErr error) {
+func downloadModelFile(ctx context.Context, client *http.Client, directory, modelID string, file ModelFile, completedBytes int64, progress *downloadProgressReporter, replaceCorrupt bool) (downloaded int64, resultErr error) {
 	tempFile, err := os.CreateTemp(directory, ".download-"+file.Path+"-*.tmp")
 	if err != nil {
 		return 0, downloadFileError(modelID, file.Path, fmt.Errorf("create temporary file: %w", err))
@@ -358,6 +358,17 @@ func downloadModelFile(ctx context.Context, client *http.Client, directory, mode
 			return 0, downloadFileError(modelID, file.Path, fmt.Errorf("install verified file: %w", err))
 		}
 		valid, checkErr := existingDownloadFileIsValid(ctx, targetPath, file)
+		if replaceCorrupt && errors.Is(checkErr, errModelFileMismatch) {
+			// MLX assets live in dedicated app-owned directories. Replace a
+			// regular file whose size or pinned digest is wrong only after the
+			// new bytes have passed validation; rename keeps readers from seeing
+			// a partially installed model.
+			if err := os.Rename(tempPath, targetPath); err != nil {
+				return 0, downloadFileError(modelID, file.Path, fmt.Errorf("replace corrupt file: %w", err))
+			}
+			committed = true
+			return downloaded, nil
+		}
 		if checkErr != nil {
 			return 0, downloadFileError(modelID, file.Path, fmt.Errorf("preserve existing file: %w", checkErr))
 		}

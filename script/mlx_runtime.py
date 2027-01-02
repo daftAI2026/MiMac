@@ -71,9 +71,14 @@ OPTIONAL = {VAD: "offline_vad", DRAFT: "offline_draft", LARGE: "offline_mlx_larg
 PREVIEW_PROFILE = "offline-mlx-0.6b"
 PREVIEW_DIRECTORIES = (DIRECTORY, DRAFT, VAD)
 PREVIEW_STAGE_RELATIVE = Path(".mygo/offline-mlx-payload")
+RUNTIME_PREVIEW_PROFILE = "mlx-runtime-only"
+RUNTIME_MANIFEST_DIRECTORY = "OfflineMLXRuntimeManifest"
+RUNTIME_MANIFEST_NAME = "manifest.json"
+RUNTIME_STAGE_RELATIVE = Path(".mygo/offline-mlx-runtime-payload")
 LICENSE_DIRECTORY = "OfflineMLXLicenses"
 LICENSE_MANIFEST_SHA256 = "9c3ed0a5956073375c6b2c0f5c7a4ad04e5f78610a91c198c764cf09a7896ae8"
 LICENSE_GITATTRIBUTES_SHA256 = "a93ea98455bcb95e48b41f32d6446439a581754f2c110bbb070ce75c5c859f3c"
+RUNTIME_OMITTED_ARTIFACT_ROOTS = ("OfflineMLX/model", DRAFT, VAD)
 
 
 def optional_files(resources):
@@ -96,15 +101,33 @@ def optional_files(resources):
         yield folder, {f"Resources/{directory}/{name}": sha for name, sha in expected.items()}
 
 
-def add_dev_resources(config, arch, license_destination=None):
+def add_dev_resources(config, arch, license_destination=None, *, runtime_only=False):
     if arch != "arm64":
+        if runtime_only:
+            raise ValueError("the MLX runtime-only Dev profile requires arm64")
         return False
     resources = Path.home() / "Library/Developer/MiMac"
     folder = resources / DIRECTORY
     if not os.path.lexists(folder):
+        if runtime_only:
+            raise ValueError("requested MLX runtime-only Dev input is missing")
         if any(os.path.lexists(resources / name) for name in OPTIONAL):
             raise ValueError("model resources require the matching MLX runtime")
         return False
+    if runtime_only:
+        project_root = Path(__file__).resolve().parents[1]
+        destination = project_root / RUNTIME_STAGE_RELATIVE
+        if os.path.lexists(destination):
+            verify_runtime_preview_payload(destination, arch)
+        else:
+            stage_runtime_preview_payload(resources, destination, arch)
+        license_source = project_root / LICENSE_DIRECTORY
+        license_destination = destination / LICENSE_DIRECTORY
+        staged_licenses = stage_preview_licenses(license_source, license_destination, resources, development=True)
+        config["resources"].extend(str(destination / name)
+                                   for name in (DIRECTORY, RUNTIME_MANIFEST_DIRECTORY))
+        config["resources"].append(str(staged_licenses))
+        return True
     verified_files(folder)
     config["resources"].extend([str(folder)] + [str(d) for d, _ in optional_files(resources)])
     license_source = Path(__file__).resolve().parents[1] / LICENSE_DIRECTORY
@@ -118,6 +141,129 @@ def add_dev_resources(config, arch, license_destination=None):
 
 def preview_resource_paths() -> list[str]:
     return [(PREVIEW_STAGE_RELATIVE / name).as_posix() for name in (*PREVIEW_DIRECTORIES, LICENSE_DIRECTORY)]
+
+
+def runtime_preview_resource_paths() -> list[str]:
+    return [(RUNTIME_STAGE_RELATIVE / name).as_posix()
+            for name in (DIRECTORY, RUNTIME_MANIFEST_DIRECTORY, LICENSE_DIRECTORY)]
+
+
+def _file_map_sha256(files):
+    return hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _runtime_manifest(resources):
+    directory = Path(resources) / RUNTIME_MANIFEST_DIRECTORY
+    manifest_path = directory / RUNTIME_MANIFEST_NAME
+    if (directory.is_symlink() or not directory.is_dir()
+            or {item.name for item in directory.iterdir()} != {RUNTIME_MANIFEST_NAME}
+            or manifest_path.is_symlink() or not manifest_path.is_file()):
+        raise ValueError("missing or redirected MLX runtime manifest")
+    try:
+        manifest = json.loads(manifest_path.read_bytes())
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("invalid MLX runtime manifest") from error
+    if (not isinstance(manifest, dict)
+            or set(manifest) != {"schema_version", "profile", "source_payload_sha256", "source_files"}
+            or manifest.get("schema_version") != 1
+            or manifest.get("profile") != RUNTIME_PREVIEW_PROFILE
+            or manifest.get("source_payload_sha256") != PAYLOAD_SHA256):
+        raise ValueError("MLX runtime manifest identity mismatch")
+    source_files = manifest.get("source_files")
+    if not isinstance(source_files, dict) or not source_files:
+        raise ValueError("invalid MLX runtime source file manifest")
+    for name, digest in source_files.items():
+        relative = PurePosixPath(name) if isinstance(name, str) else None
+        if (relative is None or not name or "\\" in name or relative.is_absolute()
+                or relative.as_posix() != name or any(part in {"", ".", ".."} for part in relative.parts)
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise ValueError("invalid MLX runtime source file manifest")
+    if _file_map_sha256(source_files) != PAYLOAD_SHA256:
+        raise ValueError("MLX runtime manifest does not match the pinned source payload")
+    model_files = [name for name in source_files if name.startswith("model/")]
+    runtime_files = {name: digest for name, digest in source_files.items() if not name.startswith("model/")}
+    if not model_files or "bin/python" not in runtime_files:
+        raise ValueError("MLX runtime manifest is missing its model or interpreter identity")
+    return manifest, runtime_files
+
+
+def verify_runtime_preview_payload(resources, arch):
+    """Verify the signed runtime profile, bound to a full-payload source manifest."""
+    resources = Path(resources)
+    if arch != "arm64":
+        raise ValueError("the MLX runtime-only profile requires arm64")
+    if resources.is_symlink() or not resources.is_dir():
+        raise ValueError("missing or redirected MLX runtime-only resources")
+    present = {name for name in (DIRECTORY, *OPTIONAL, RUNTIME_MANIFEST_DIRECTORY) if os.path.lexists(resources / name)}
+    expected = {DIRECTORY, RUNTIME_MANIFEST_DIRECTORY}
+    if present != expected:
+        missing = sorted(expected - present)
+        extra = sorted(present - expected)
+        raise ValueError(f"MLX runtime-only resources differ from the fixed profile (missing={missing}, extra={extra})")
+    _, expected_files = _runtime_manifest(resources)
+    folder = resources / DIRECTORY
+    if folder.is_symlink() or not folder.is_dir() or not os.access(folder / "bin/python", os.X_OK):
+        raise ValueError("missing or redirected MLX runtime")
+    if os.path.lexists(folder / "model"):
+        raise ValueError("MLX runtime-only profile must not contain model weights")
+    actual_files = {}
+    for path in folder.rglob("*"):
+        if path.is_symlink():
+            raise ValueError("MLX runtime-only payload contains a symlink")
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            raise ValueError("invalid MLX runtime-only resource")
+        with path.open("rb") as stream:
+            actual_files[path.relative_to(folder).as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
+    if actual_files.keys() != expected_files.keys():
+        raise ValueError("MLX runtime-only files differ from the pinned source manifest")
+    for name, digest in actual_files.items():
+        if expected_files[name] != digest:
+            raise ValueError(f"MLX runtime-only checksum mismatch: {name}")
+    manifest_path = resources / RUNTIME_MANIFEST_DIRECTORY / RUNTIME_MANIFEST_NAME
+    manifest_digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    return {
+        **{f"Resources/{DIRECTORY}/{name}": digest for name, digest in actual_files.items()},
+        f"Resources/{RUNTIME_MANIFEST_DIRECTORY}/{RUNTIME_MANIFEST_NAME}": manifest_digest,
+    }
+
+
+def stage_runtime_preview_payload(source, destination, arch):
+    """Verify the full local input, then stage only its signed runtime and hash manifest."""
+    source = Path(source)
+    destination = Path(destination)
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError("missing or redirected offline MLX payload root")
+    if arch != "arm64":
+        raise ValueError("the MLX runtime-only profile requires arm64")
+    full_files = verified_files(source / DIRECTORY)
+    if os.path.lexists(destination):
+        raise ValueError("offline MLX runtime staging destination already exists")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        def ignore_model(directory, names):
+            if Path(directory) == source / DIRECTORY:
+                return {"model"} if "model" in names else set()
+            return set()
+
+        shutil.copytree(source / DIRECTORY, destination / DIRECTORY, symlinks=True, ignore=ignore_model)
+        manifest_directory = destination / RUNTIME_MANIFEST_DIRECTORY
+        manifest_directory.mkdir()
+        manifest = {
+            "schema_version": 1,
+            "profile": RUNTIME_PREVIEW_PROFILE,
+            "source_payload_sha256": PAYLOAD_SHA256,
+            "source_files": full_files,
+        }
+        (manifest_directory / RUNTIME_MANIFEST_NAME).write_text(
+            json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8"
+        )
+        verify_runtime_preview_payload(destination, arch)
+    except BaseException:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
+    return destination
 
 
 def verify_preview_payload(resources, arch):
@@ -163,7 +309,8 @@ def stage_preview_payload(source, destination, arch):
     return destination
 
 
-def verify_license_bundle(directory, artifact_root, *, source_only=False, development=False):
+def verify_license_bundle(directory, artifact_root, *, source_only=False, development=False,
+                          allow_omitted_artifact_roots=()):
     """Verify the pinned provenance manifest, all declared notices and their payload links."""
     directory = Path(directory)
     artifact_root = Path(artifact_root)
@@ -248,6 +395,13 @@ def verify_license_bundle(directory, artifact_root, *, source_only=False, develo
             # must match, including its own optional_files() fingerprint.
             if (development and path.parts[0] in (DRAFT, VAD)
                     and not os.path.lexists(artifact_root / path.parts[0])):
+                continue
+            omitted = any(path.as_posix() == root or path.as_posix().startswith(root + "/")
+                          for root in allow_omitted_artifact_roots)
+            if omitted:
+                if os.path.lexists(artifact_root.joinpath(*path.parts)):
+                    artifact_path = artifact["path"]
+                    raise ValueError(f"unexpected omitted OfflineMLX payload artifact: {artifact_path}")
                 continue
             expected_artifact_paths.add(artifact["path"])
             target = artifact_root.joinpath(*path.parts)
@@ -353,12 +507,17 @@ def bundle_files(resources, arch, development, offline_mlx_profile=None):
 def verify_bundle(resources, arch, development, offline_mlx_profile=None):
     """Return the file map, license receipt and code inventory from a single verification."""
     folder = resources / DIRECTORY
-    if development and offline_mlx_profile is not None:
+    if development and offline_mlx_profile not in (None, RUNTIME_PREVIEW_PROFILE):
         raise ValueError("Preview MLX profile cannot be selected for a Dev bundle")
     if offline_mlx_profile is not None:
-        if offline_mlx_profile != PREVIEW_PROFILE:
+        if offline_mlx_profile == PREVIEW_PROFILE:
+            files = verify_preview_payload(resources, arch)
+            omitted_artifact_roots = ()
+        elif offline_mlx_profile == RUNTIME_PREVIEW_PROFILE:
+            files = verify_runtime_preview_payload(resources, arch)
+            omitted_artifact_roots = RUNTIME_OMITTED_ARTIFACT_ROOTS
+        else:
             raise ValueError("unsupported offline MLX Preview profile")
-        files = verify_preview_payload(resources, arch)
     elif not os.path.lexists(folder):
         if any(os.path.lexists(resources / name) for name in OPTIONAL) or os.path.lexists(resources / LICENSE_DIRECTORY):
             raise ValueError("model resources require the matching MLX runtime")
@@ -369,7 +528,9 @@ def verify_bundle(resources, arch, development, offline_mlx_profile=None):
         files = {f"Resources/{DIRECTORY}/{k}": v for k, v in verified_files(folder).items()}
         for _, additional in optional_files(resources):
             files.update(additional)
+        omitted_artifact_roots = ()
     code = verify_mlx_code(resources, arch)
-    licenses = verify_license_bundle(resources / LICENSE_DIRECTORY, resources, development=development)
+    licenses = verify_license_bundle(resources / LICENSE_DIRECTORY, resources, development=development,
+                                     allow_omitted_artifact_roots=omitted_artifact_roots)
     files.update(licenses["sha256"])
     return files, licenses, code

@@ -481,6 +481,9 @@ func sortLocalASRModels(models []voicetools.ModelChoice) {
 
 func localASRModelStatus(model voicetools.ModelChoice) string {
 	if recommendation, ok := localasr.RecommendedModel(model.ID); ok {
+		if recommendation.Family == localasr.FamilyQwen {
+			recommendation.Size = "GGUF · " + recommendation.Size
+		}
 		switch {
 		case model.Ready && model.Imported:
 			return "本地导入"

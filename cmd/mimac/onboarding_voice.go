@@ -8,8 +8,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/egoist/mygo"
-	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/voicetools"
 )
 
@@ -82,7 +80,7 @@ func (s *shell) startOnboardingModelDownload(id string) {
 	if t == nil || t.busy || s.onboardingModel(id).Ready {
 		return
 	}
-	job := s.startModelTransfer(id, localasr.Download, mygo.RunOnMain)
+	job := s.installOfflineModel(t, s.onboardingModel(id))
 	if job == nil {
 		s.onboarding.errorText = "无法开始下载，请检查模型目录后重试"
 		s.recordOnboarding("model_failed")

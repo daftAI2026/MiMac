@@ -65,11 +65,11 @@ flowchart LR
     directPlan --> cloudPresets
     manual["历史录音手动转写"] -->|空闲时独占| arbiter
     arbiter --> worker["唯一托管进程，经私有管道读取 16 kHz PCM<br/>识别配置持有运行时，小米断连只释放自己的音源"]
-    worker --> asrChoice{"托管 Qwen、原生 arm64、macOS 15 及以上<br/>包内有同型号 MLX，1.7B 另需内存大于 8 GiB？"}
-    mlxInputs["Dev 按已核验资源装配<br/>本地 arm64 Preview 可选 0.6B、草稿和 VAD"] --> asrChoice
+    worker --> asrChoice{"托管 Qwen、原生 arm64、macOS 15 及以上<br/>运行时和同型号权重可用，1.7B 另需内存大于 8 GiB？"}
+    mlxInputs["包内校验推理运行时<br/>模型可内置或在本机模型库按摘要复用"] --> asrChoice
     asrChoice -->|是| mlxLoad["校验并加载 MLX，空闲池上限 512 MiB，握手前不送音频"]
     asrChoice -->|否| builtinLoad["沿用内置推理后端"]
-    mlxLoad -->|首次启动失败且租约有效，回收后| builtinLoad
+    mlxLoad -->|启动失败，租约有效且 GGUF 已就绪| builtinLoad
     mlxLoad -->|就绪| backendLease["记录实际后端与启动回退<br/>按压内的预览、定稿和余段恢复沿用同一后端"]
     builtinLoad -->|就绪| backendLease
     backendLease --> capabilities["就绪握手分别校验模型规格、声学窗、提示与文字草稿"]
@@ -82,7 +82,7 @@ flowchart LR
     voiceEvidence -->|缺失或不可用，原音频无提示| acousticReuse
     acousticReuse -->|MLX 同片段| decodeReuse["提示头匹配，复用连续验证的 KV"]
     decodeReuse -->|空闲余段| shadow["预填与推测定稿，新请求抢占"]
-    decodeReuse -->|配套权重| proposal["DFlash 提议，最多七个词元"]
+    decodeReuse -->|按型号开启且配套草稿可用| proposal["DFlash 提议，最多七个词元"]
     shadow --> targetCheck["主模型校验，裁回首个分歧之前"]
     proposal --> targetCheck
     capabilities -->|支持文字草稿且无热词提示| draftCheck["按实际音频验证推测文字"]

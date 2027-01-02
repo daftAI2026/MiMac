@@ -17,6 +17,8 @@ flowchart LR
     profile -->|siri-glass| gate{"公开API下限与原生实际能力检查通过？"}
     gate -->|否| reject["停止构建；不复用旧库"]
     gate -->|是| siri["七个必需原生库与可选显示库"]
+    core -->|本地 arm64 可选| runtimeOnly["MLX 运行时与许可<br/>权重由用户独立下载或复用"]
+    runtimeOnly --> buildApp
     core --> buildApp["MyGo 构建 App"]
     siri --> buildApp
     buildApp --> verify["核对源码、版本、架构、符号、签名与 SHA"]

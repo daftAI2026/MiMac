@@ -343,7 +343,7 @@ func (l *leasedRecognizer) Close() error {
 	return nil
 }
 
-func (a *offlineExecution) recorded(ctx context.Context, resources string, plugin *localasr.Plugin, pcm []int16) (dictationFinal, error) {
+func (a *offlineExecution) recorded(ctx context.Context, resources string, plugin *localasr.Plugin, pcm []int16, draft bool) (dictationFinal, error) {
 	l, err := a.acquire(ctx, offlineManual)
 	if err != nil {
 		return dictationFinal{}, err
@@ -354,7 +354,7 @@ func (a *offlineExecution) recorded(ctx context.Context, resources string, plugi
 		runtime = localasr.NewRuntime(resources, mygo.Power.KeepRunning)
 		defer runtime.Close()
 	}
-	sink, err := runtime.OpenVerified(l.ctx, plugin)
+	sink, err := runtime.OpenVerifiedWithOptions(l.ctx, plugin, localasr.RequestOptions{DFlashEnabled: draft})
 	if err != nil {
 		return dictationFinal{}, l.failure(err)
 	}

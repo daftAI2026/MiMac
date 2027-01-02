@@ -5,10 +5,11 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 output_root="$HOME/Downloads"
 offline_mlx=0
+mlx_runtime=0
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --output)
-      [[ "$#" -ge 2 && -n "$2" ]] || { echo "usage: package_preview.sh [--output DIRECTORY] [--offline-mlx]" >&2; exit 2; }
+      [[ "$#" -ge 2 && -n "$2" ]] || { echo "usage: package_preview.sh [--output DIRECTORY] [--offline-mlx | --mlx-runtime]" >&2; exit 2; }
       output_root="$2"
       shift 2
       ;;
@@ -17,9 +18,15 @@ while [[ "$#" -gt 0 ]]; do
       offline_mlx=1
       shift
       ;;
-    *) echo "usage: package_preview.sh [--output DIRECTORY] [--offline-mlx]; do not pass a build number" >&2; exit 2 ;;
+    --mlx-runtime)
+      [[ "$mlx_runtime" == 0 ]] || { echo "--mlx-runtime may be specified only once" >&2; exit 2; }
+      mlx_runtime=1
+      shift
+      ;;
+    *) echo "usage: package_preview.sh [--output DIRECTORY] [--offline-mlx | --mlx-runtime]; do not pass a build number" >&2; exit 2 ;;
   esac
 done
+[[ "$offline_mlx" == 0 || "$mlx_runtime" == 0 ]] || { echo "choose one MLX profile" >&2; exit 2; }
 packaging_python="${MIMAC_PACKAGING_PYTHON:-python3}"
 profile="${MIMAC_PREVIEW_PROFILE:-core-only}"
 case "$profile" in
@@ -36,8 +43,19 @@ if [[ "$offline_mlx" == 1 ]]; then
   [[ "$(uname -s)" == Darwin ]] || { echo "offline MLX Preview requires macOS" >&2; exit 2; }
   [[ "$arch" == arm64 ]] || { echo "offline MLX Preview requires a local arm64 host" >&2; exit 2; }
   [[ "$profile" == core-only ]] || { echo "offline MLX Preview is currently limited to the core-only component profile" >&2; exit 2; }
+elif [[ "$mlx_runtime" == 1 ]]; then
+  [[ "$(uname -s)" == Darwin ]] || { echo "MLX runtime Preview requires macOS" >&2; exit 2; }
+  [[ "$arch" == arm64 ]] || { echo "MLX runtime Preview requires a local arm64 host" >&2; exit 2; }
+  [[ "$profile" == core-only ]] || { echo "MLX runtime Preview is currently limited to the core-only component profile" >&2; exit 2; }
+fi
+if [[ "$offline_mlx" == 1 || "$mlx_runtime" == 1 ]]; then
   [[ -z "${GITHUB_ACTIONS:-}" && ( -z "${CI:-}" || "${CI:-}" == false || "${CI:-}" == 0 ) ]] || {
-    echo "offline MLX Preview is local-only and unavailable in CI" >&2; exit 2;
+    if [[ "$offline_mlx" == 1 ]]; then
+      echo "offline MLX Preview is local-only and unavailable in CI" >&2
+    else
+      echo "MLX runtime Preview is local-only and unavailable in CI" >&2
+    fi
+    exit 2
   }
 fi
 cd "$root"
@@ -93,8 +111,12 @@ export CGO_ENABLED=0
 
 python3 script/release_version.py --train "$train" --source-revision "$revision" --preview-revision "$preview_revision" --output "$stage/version.txt"
 offline_mlx_profile=""
-if [[ "$offline_mlx" == 1 ]]; then
-  offline_mlx_profile="offline-mlx-0.6b"
+if [[ "$offline_mlx" == 1 || "$mlx_runtime" == 1 ]]; then
+  if [[ "$offline_mlx" == 1 ]]; then
+    offline_mlx_profile="offline-mlx-0.6b"
+  else
+    offline_mlx_profile="mlx-runtime-only"
+  fi
   "$packaging_python" - "$PWD" "$HOME/Library/Developer/MiMac" "$offline_mlx_profile" <<'PYMLX'
 import json
 import sys
@@ -106,15 +128,24 @@ profile = sys.argv[3]
 sys.path.insert(0, str(source / "script"))
 import mlx_runtime
 
-if profile != mlx_runtime.PREVIEW_PROFILE:
+if profile not in (mlx_runtime.PREVIEW_PROFILE, mlx_runtime.RUNTIME_PREVIEW_PROFILE):
     raise SystemExit("unsupported offline MLX profile")
-mlx_runtime.stage_preview_payload(payload, source / mlx_runtime.PREVIEW_STAGE_RELATIVE, "arm64")
-license_destination = source / mlx_runtime.PREVIEW_STAGE_RELATIVE / mlx_runtime.LICENSE_DIRECTORY
+if profile == mlx_runtime.PREVIEW_PROFILE:
+    staged = source / mlx_runtime.PREVIEW_STAGE_RELATIVE
+    mlx_runtime.stage_preview_payload(payload, staged, "arm64")
+    license_artifact_root = staged
+else:
+    staged = source / mlx_runtime.RUNTIME_STAGE_RELATIVE
+    mlx_runtime.stage_runtime_preview_payload(payload, staged, "arm64")
+    license_artifact_root = payload
+license_destination = staged / mlx_runtime.LICENSE_DIRECTORY
 mlx_runtime.stage_preview_licenses(source / mlx_runtime.LICENSE_DIRECTORY, license_destination,
-                                   source / mlx_runtime.PREVIEW_STAGE_RELATIVE)
+                                   license_artifact_root,
+                                   development=(profile == mlx_runtime.RUNTIME_PREVIEW_PROFILE))
 config_path = source / "mygo.json"
 config = json.loads(config_path.read_text(encoding="utf-8"))
-paths = mlx_runtime.preview_resource_paths()
+paths = (mlx_runtime.preview_resource_paths() if profile == mlx_runtime.PREVIEW_PROFILE
+         else mlx_runtime.runtime_preview_resource_paths())
 if any(path in config["resources"] for path in paths):
     raise SystemExit("offline MLX resources are already present in the build configuration")
 config["resources"].extend(paths)
@@ -133,7 +164,7 @@ go tool mygo build -platform "darwin/$arch" -skip-dmg -skip-notarize
 bundle="$stage/source/dist/darwin-$arch/MiMac.app"
 verify_args=("$bundle" --arch "$arch" --revision "$revision"
   --release-identity "$release_identity" --component-profile "$profile" --output "$stage/$stem.json")
-if [[ "$offline_mlx" == 1 ]]; then
+if [[ "$offline_mlx" == 1 || "$mlx_runtime" == 1 ]]; then
   verify_args+=(--offline-mlx-profile "$offline_mlx_profile")
 fi
 python3 script/verify_release.py "${verify_args[@]}"

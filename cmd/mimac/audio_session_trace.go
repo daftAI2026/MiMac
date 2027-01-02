@@ -473,6 +473,9 @@ func workerTraceFields(m localasr.WorkerMetadata) string {
 		fields += fmt.Sprintf(" worker_start_ms=%d worker_queue_ms=%d worker_ready_wait_ms=%d worker_decode_ms=%d worker_tail_ms=%d worker_requests=%d",
 			t.Startup.Milliseconds(), t.Queue.Milliseconds(), t.ReadyWait.Milliseconds(), t.Decode.Milliseconds(), t.Tail.Milliseconds(), t.Requests)
 	}
+	if m.Backend == "mlx" && !m.MLXFallback && (!m.DFlashLoaded || m.DFlashRequested) {
+		fields += fmt.Sprintf(" dflash_requested=%d dflash_loaded=%d", boolNumber(m.DFlashRequested), boolNumber(m.DFlashLoaded))
+	}
 	fields += workerBackendTraceFields(m)
 	fields += workerDecoderTraceFields(m)
 	return fields

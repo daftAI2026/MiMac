@@ -145,7 +145,7 @@ func (r *Runtime) recoverFinal(ctx context.Context, load *workerLoad, request *w
 		release := r.acquireActivity(activityForPressStartup)
 		r.mu.Lock()
 		if r.failedPreview == load && ctx.Err() == nil {
-			r.ensureWorker(load.plugin, load.model, startupForPress, release, load.worker.backend)
+			r.ensureWorker(load.plugin, load.model, startupForPress, release, load.worker.backend, load.dflashEnabled)
 		} else {
 			defer release()
 		}

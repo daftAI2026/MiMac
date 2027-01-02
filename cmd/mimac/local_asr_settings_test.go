@@ -92,7 +92,11 @@ func TestLocalASREmptyDirectoryMarksEveryRecommendationNotInstalled(t *testing.T
 		if choice.Installed || choice.Ready || choice.NeedsManifest {
 			t.Errorf("empty model directory marked %q installed: %+v", recommendation.ID, choice)
 		}
-		if got, want := localASRModelStatus(choice), "未安装 · "+recommendation.Size; got != want || strings.Contains(got, "已下载") {
+		size := recommendation.Size
+		if recommendation.Family == localasr.FamilyQwen {
+			size = "GGUF · " + size
+		}
+		if got, want := localASRModelStatus(choice), "未安装 · "+size; got != want || strings.Contains(got, "已下载") {
 			t.Errorf("empty model %q status = %q, want %q", recommendation.ID, got, want)
 		}
 	}

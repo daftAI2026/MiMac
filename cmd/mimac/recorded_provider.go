@@ -121,16 +121,41 @@ func recordedLocalChoice(plugin *localasr.Plugin) recordedProvider {
 }
 
 func recordedLocalProviders(ctx context.Context, root string, models []voicetools.ModelChoice) []recordedProvider {
+	return recordedLocalInventory(ctx, root, "", models)
+}
+
+func recordedPlugin(ctx context.Context, root, resources, id string) (*localasr.Plugin, error) {
+	// Retain the inexpensive manifest path for traditional and imported models.
+	// A managed MLX-only installation has no GGUF plugin.json.
+	p, err := localasr.ReadModelManifest(ctx, root, id)
+	if err == nil || resources == "" {
+		return p, err
+	}
+	rec, known := localasr.RecommendedModel(id)
+	if !known || rec.Family != localasr.FamilyQwen {
+		return nil, err
+	}
+	return localasr.InspectModelWithResources(ctx, root, resources, id)
+}
+
+func recordedLocalInventory(ctx context.Context, root, resources string, models []voicetools.ModelChoice) []recordedProvider {
 	if root == "" {
 		return nil
 	}
 	// An inactive tool may have no catalog yet. Only inspect installed
-	// directories, never the selected model, recommendations or runtime.
+	// directories and the supported MLX catalog. Never activate a tool.
 	if models == nil {
 		entries, _ := os.ReadDir(root)
 		for _, entry := range entries {
 			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 				models = append(models, voicetools.ModelChoice{ID: entry.Name(), Ready: true})
+			}
+		}
+		if resources != "" {
+			for _, rec := range localasr.RecommendedModels() {
+				if rec.Family == localasr.FamilyQwen && !slices.ContainsFunc(models, func(m voicetools.ModelChoice) bool { return m.ID == rec.ID }) {
+					models = append(models, voicetools.ModelChoice{ID: rec.ID, Ready: true})
+				}
 			}
 		}
 	}
@@ -142,7 +167,7 @@ func recordedLocalProviders(ctx context.Context, root string, models []voicetool
 		if !model.Ready || model.NeedsManifest {
 			continue
 		}
-		if plugin, err := localasr.ReadModelManifest(ctx, root, model.ID); err == nil {
+		if plugin, err := recordedPlugin(ctx, root, resources, model.ID); err == nil {
 			out = append(out, recordedLocalChoice(plugin))
 		}
 	}
@@ -180,14 +205,15 @@ func resolveRecordedProvider(ctx context.Context, selected recordedProvider) (re
 		if err != nil {
 			return recordedProvider{}, err
 		}
-		plugin, err := localasr.ReadModelManifest(ctx, root, id)
+		plugin, err := recordedPlugin(ctx, root, resources, id)
 		if err != nil {
 			return recordedProvider{}, errProviderChanged
 		}
 		p := recordedLocalChoice(plugin)
+		draft := managedQwen(plugin) && draftPreference(ctx, root, id)
 		p.recognize = func(ctx context.Context, _ int, samples []int16) (dictationFinal, error) {
 			// OpenVerified re-reads this manifest and checks asset hashes.
-			return hostOffline.recorded(ctx, resources, plugin, samples)
+			return hostOffline.recorded(ctx, resources, plugin, samples, draft)
 		}
 		return p, nil
 	case "apple":

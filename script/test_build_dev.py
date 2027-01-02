@@ -10,6 +10,15 @@ from dev_bundle_path import development_bundle_path, development_output_root
 
 
 class DevelopmentBuildIsolation(unittest.TestCase):
+    def test_runtime_only_mlx_is_an_explicit_dev_option(self):
+        self.assertFalse(build_dev.parse_arguments(["build"])[1].mlx_runtime)
+        self.assertTrue(build_dev.parse_arguments(["--mlx-runtime", "build"])[1].mlx_runtime)
+        self.assertTrue(build_dev.parse_arguments(["build", "--mlx-runtime"])[1].mlx_runtime)
+        self.assertEqual(build_dev.parse_arguments(["run", "--", "--mlx-runtime"])[1].app_args,
+                         ["--mlx-runtime"])
+        with self.assertRaises(SystemExit):
+            build_dev.parse_arguments(["build", "--mlx-runtime", "--mlx-runtime"])
+
     def test_dev_selects_export_only_when_layer_compiler_is_unavailable(self):
         root = Path(__file__).resolve().parent.parent
         original = json.loads((root / "mygo.json").read_text())

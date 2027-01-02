@@ -180,7 +180,14 @@
       "cmd/mimac/apple_audio.go",
       "cmd/mimac/apple_voice_tool.go",
       "cmd/mimac/keyboard_ime.go",
-      "cmd/mimac/keyboard_ime_test.go"
+      "cmd/mimac/keyboard_ime_test.go",
+      "cmd/mimac/offline_variants.go",
+      "cmd/mimac/offline_variants_test.go",
+      "cmd/mimac/offline_onboarding_transfer_test.go",
+      "internal/adapters/localasr/mlx_catalog.go",
+      "cmd/mimac/model_transfer.go",
+      "internal/adapters/localasr/mlx_transfer_test.go",
+      "cmd/mimac/audio_session_trace_test.go"
     ]
   },
   {
@@ -324,7 +331,12 @@
       "internal/adapters/textoutput/paste.go",
       "internal/adapters/textoutput/paste_darwin_test.go",
       "internal/adapters/textoutput/native_unicode_darwin.go",
-      "internal/adapters/textoutput/paste_darwin.go"
+      "internal/adapters/textoutput/paste_darwin.go",
+      "cmd/mimac/offline_variants.go",
+      "cmd/mimac/offline_variants_test.go",
+      "cmd/mimac/offline_onboarding_transfer_test.go",
+      "internal/adapters/localasr/mlx_catalog.go",
+      "cmd/mimac/model_transfer.go"
     ]
   },
   {
@@ -830,7 +842,15 @@
       "internal/voicetools/discovery.go",
       "internal/voicetools/discovery_properties_test.go",
       "cmd/mimac/local_asr.go",
-      "cmd/mimac/local_model_menu_test.go"
+      "cmd/mimac/local_model_menu_test.go",
+      "cmd/mimac/offline_variants.go",
+      "cmd/mimac/offline_variants_test.go",
+      "cmd/mimac/offline_onboarding_transfer_test.go",
+      "internal/adapters/localasr/mlx_catalog.go",
+      "cmd/mimac/recorded_provider.go",
+      "internal/adapters/localasr/mlx_transfer_test.go",
+      "cmd/mimac/audio_session_trace.go",
+      "cmd/mimac/audio_session_trace_test.go"
     ]
   },
   {
@@ -1086,7 +1106,9 @@
       "script/README_permissions.md",
       "internal/platform/appinstall/running_darwin.go",
       "internal/platform/appinstall/execute_darwin.go",
-      "script/check_native_display.py"
+      "script/check_native_display.py",
+      "script/mlx_runtime.py",
+      "script/test_mlx_runtime.py"
     ]
   },
   {

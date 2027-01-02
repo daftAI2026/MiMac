@@ -33,8 +33,9 @@ func (s *shell) systemMicReady() bool {
 }
 
 type recognitionConfig struct {
-	local *localasr.Plugin
-	cloud cloudSpeechSelection
+	dflash bool
+	local  *localasr.Plugin
+	cloud  cloudSpeechSelection
 }
 
 type recognitionIdentity struct {

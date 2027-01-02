@@ -57,10 +57,19 @@ def verify_fixed_dev(receipt_path):
     # migrated cache bundle when every recorded payload hash matches it.
     if receipt_bundle not in (bundle, legacy_bundle) or bundle.resolve(strict=True) != bundle:
         raise RuntimeError("fixed Dev receipt does not identify this checkout's canonical bundle")
-    checked = verify(bundle, arch, development=True, require_audio_installer=True)
+    profile = (receipt.get("offline_mlx") or {}).get("profile")
+    options = {"offline_mlx_profile": profile} if profile is not None else {}
+    checked = verify(bundle, arch, development=True, require_audio_installer=True, **options)
     if checked["sha256"] != receipt["sha256"]:
         raise RuntimeError("fixed Dev bundle differs from the verified receipt")
     return bundle, arch
+
+
+def fixed_dev_local_model(go, model_root, bundle):
+    # Reuse the resource root of the just-verified Dev. Don't launch a worker
+    # or grab the device to decide whether this model can be opened.
+    return run(go, "-C", ROOT, "run", "./script/fixtures/local-ready",
+               model_root, bundle / "Contents/Resources", timeout=45, env={**os.environ, "GOWORK": "off"}).strip()
 
 
 def read(path):
@@ -504,9 +513,8 @@ def prepare(args):
             bundle, arch = verify_fixed_dev(dev_receipt)
             if tool == "voice-local-asr":
                 stage = "local_model"
-                state["local_model"] = run(
-                    args.go or os.environ.get("MIMAC_GO", "go"), "-C", ROOT, "run", "./script/fixtures/local-ready",
-                    user_data / "asr-plugins", timeout=45, env={**os.environ, "GOWORK": "off"}).strip()
+                state["local_model"] = fixed_dev_local_model(
+                    args.go or os.environ.get("MIMAC_GO", "go"), user_data / "asr-plugins", bundle)
             stage = "device_handoff"
             require_device_handoff()
         else:

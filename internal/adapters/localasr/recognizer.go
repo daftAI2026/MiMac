@@ -7,6 +7,7 @@ package localasr
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -29,7 +30,10 @@ type RequestOptions struct {
 	Prompt string
 	// LocalContext holds the scoped dictionary for models with a negotiated
 	// larger context. Never sent to imported endpoints or legacy workers.
-	LocalContext  string
+	LocalContext string
+	// DFlashEnabled opts this press into the pinned model-specific MLX draft.
+	// The value is captured before worker startup and cannot change mid-press.
+	DFlashEnabled bool
 	prefetch      bool                 // request one idle acoustic window, without decoder output
 	prefetchDraft bool                 // request a checked short-tail hint, never a transcript
 	draft         string               // set internally only after the same worker has completed a pause
@@ -162,6 +166,24 @@ func InspectModel(ctx context.Context, root, id string) (*Plugin, error) {
 	return load(ctx, filepath.Join(root, id, "plugin.json"))
 }
 
+// InspectModelWithResources verifies an MLX-only selection against the signed
+// app runtime and either bundled or fixed external data. It never writes selection.
+func InspectModelWithResources(ctx context.Context, root, resources, id string) (*Plugin, error) {
+	if !pluginID.MatchString(id) || !filepath.IsAbs(root) {
+		return nil, ErrManifest
+	}
+	if model, ok := RecommendedModel(id); ok && managedQwenModel(model) && resources != "" {
+		status, _, err := inspectMLXModelStatus(ctx, root, resources, id)
+		if err != nil {
+			return nil, err
+		}
+		if status.BackendReady {
+			return loadWithVerifiedMLX(ctx, root, id)
+		}
+	}
+	return load(ctx, filepath.Join(root, id, "plugin.json"))
+}
+
 // OpenVerified rejects a manifest replacement between menu validation and admission.
 func (r *Runtime) OpenVerified(ctx context.Context, verified *Plugin) (*Recognizer, error) {
 	return r.OpenVerifiedWithOptions(ctx, verified, RequestOptions{})
@@ -170,20 +192,12 @@ func (r *Runtime) OpenVerified(ctx context.Context, verified *Plugin) (*Recogniz
 // OpenVerifiedWithOptions binds per-press options to the same checked
 // manifest and assets as the worker, with a single read on admission.
 func (r *Runtime) OpenVerifiedWithOptions(ctx context.Context, verified *Plugin, options RequestOptions) (*Recognizer, error) {
-	if verified == nil {
-		return nil, ErrManifest
+	if r == nil {
+		return nil, errors.New("local ASR: managed runtime unavailable")
 	}
-	p, err := readManifest(ctx, verified.Path)
+	p, err := verifyOpenPlugin(ctx, verified, false, r.resources)
 	if err != nil {
 		return nil, err
-	}
-	if p.legacyDownload != verified.legacyDownload || !sameManifest(p.Manifest, verified.Manifest) {
-		return nil, ErrManifest
-	}
-	if _, managed := p.managedModel(); managed {
-		if err := p.checkAssets(ctx); err != nil {
-			return nil, err
-		}
 	}
 	return r.openPlugin(ctx, p, options)
 }
@@ -193,7 +207,7 @@ func (r *Runtime) openPlugin(ctx context.Context, plugin *Plugin, options Reques
 		if r == nil {
 			return nil, errors.New("local ASR: managed runtime unavailable")
 		}
-		load, release, err := r.beginPress(ctx, plugin, model)
+		load, release, err := r.beginPressWithOptions(ctx, plugin, model, options.DFlashEnabled)
 		if err != nil {
 			return nil, err
 		}
@@ -211,6 +225,41 @@ func (r *Runtime) openPlugin(ctx context.Context, plugin *Plugin, options Reques
 		return nil, err
 	}
 	return &Recognizer{Sink: client.NewSink(), session: ctx}, nil
+}
+
+func verifyOpenPlugin(ctx context.Context, verified *Plugin, warm bool, resources string) (*Plugin, error) {
+	if verified == nil {
+		return nil, ErrManifest
+	}
+	p, err := readManifest(ctx, verified.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		model, ok := RecommendedModel(verified.ID)
+		root := mlxDataRoot(verified.Path)
+		if ok && managedQwenModel(model) && verified.IsManaged() &&
+			filepath.Clean(verified.Path) == filepath.Clean(mlxPluginPath(root, model.ID)) &&
+			sameManifest(verified.Manifest, model.ManagedManifest()) {
+			status, _, statusErr := inspectMLXModelStatus(ctx, root, resources, model.ID)
+			if statusErr != nil {
+				return nil, statusErr
+			}
+			if status.BackendReady {
+				return mlxPluginForModel(root, model.ID), nil
+			}
+		}
+		return nil, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	if p.legacyDownload != verified.legacyDownload || !sameManifest(p.Manifest, verified.Manifest) {
+		return nil, ErrManifest
+	}
+	if model, managed := p.managedModel(); managed && !managedQwenModel(model) && !warm {
+		if err := p.checkAssets(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
 }
 
 // Sink preserves the same one-final contract for managed and HTTP workers.

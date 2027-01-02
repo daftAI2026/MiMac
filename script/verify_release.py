@@ -85,9 +85,12 @@ def verify_source(
         expected = apply_release_identity(baseline, planned_release_identity,
                                           revision if embeds_source else None)
     if offline_mlx_profile is not None:
-        if offline_mlx_profile != mlx_runtime.PREVIEW_PROFILE:
+        if offline_mlx_profile == mlx_runtime.PREVIEW_PROFILE:
+            expected["resources"].extend(mlx_runtime.preview_resource_paths())
+        elif offline_mlx_profile == mlx_runtime.RUNTIME_PREVIEW_PROFILE:
+            expected["resources"].extend(mlx_runtime.runtime_preview_resource_paths())
+        else:
             raise ValueError("unsupported offline MLX Preview profile")
-        expected["resources"].extend(mlx_runtime.preview_resource_paths())
     # Compare JSON types as well as values (Python otherwise treats True == 1).
     if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
         raise ValueError("prepared mygo.json differs from the planned version-only update")
@@ -100,19 +103,39 @@ def verify_source(
         "release_identity": embedded_release_identity,
     }
     if offline_mlx_profile is not None:
-        staged = repo / mlx_runtime.PREVIEW_STAGE_RELATIVE
-        mlx_files = mlx_runtime.verify_preview_payload(staged, "arm64")
+        if offline_mlx_profile == mlx_runtime.PREVIEW_PROFILE:
+            staged = repo / mlx_runtime.PREVIEW_STAGE_RELATIVE
+            mlx_files = mlx_runtime.verify_preview_payload(staged, "arm64")
+            omitted_artifact_roots = ()
+        else:
+            staged = repo / mlx_runtime.RUNTIME_STAGE_RELATIVE
+            mlx_files = mlx_runtime.verify_runtime_preview_payload(staged, "arm64")
+            omitted_artifact_roots = mlx_runtime.RUNTIME_OMITTED_ARTIFACT_ROOTS
         source_licenses = mlx_runtime.verify_license_bundle(
-            repo / mlx_runtime.LICENSE_DIRECTORY, staged, source_only=True
+            repo / mlx_runtime.LICENSE_DIRECTORY, staged, source_only=True,
+            allow_omitted_artifact_roots=omitted_artifact_roots,
         )
-        staged_licenses = mlx_runtime.verify_license_bundle(staged / mlx_runtime.LICENSE_DIRECTORY, staged)
+        staged_licenses = mlx_runtime.verify_license_bundle(
+            staged / mlx_runtime.LICENSE_DIRECTORY, staged,
+            allow_omitted_artifact_roots=omitted_artifact_roots,
+        )
         if source_licenses != staged_licenses:
             raise ValueError("staged OfflineMLX license bundle differs from its tracked source")
-        result["offline_mlx_inputs"] = {
-            "profile": offline_mlx_profile,
-            "model_files": len(mlx_files),
-            "license_manifest_sha256": source_licenses["manifest_sha256"],
-        }
+        if offline_mlx_profile == mlx_runtime.RUNTIME_PREVIEW_PROFILE:
+            manifest, runtime_files = mlx_runtime._runtime_manifest(staged)
+            result["offline_mlx_inputs"] = {
+                "profile": offline_mlx_profile,
+                "runtime_files": len(runtime_files),
+                "weights_included": False,
+                "source_payload_sha256": manifest["source_payload_sha256"],
+                "license_manifest_sha256": source_licenses["manifest_sha256"],
+            }
+        else:
+            result["offline_mlx_inputs"] = {
+                "profile": offline_mlx_profile,
+                "model_files": len(mlx_files),
+                "license_manifest_sha256": source_licenses["manifest_sha256"],
+            }
     return result
 
 
@@ -355,7 +378,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--release-identity")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--component-profile", choices=COMPONENT_PROFILES, required=True)
-    parser.add_argument("--offline-mlx-profile", choices=[mlx_runtime.PREVIEW_PROFILE])
+    parser.add_argument("--offline-mlx-profile", choices=[mlx_runtime.PREVIEW_PROFILE,
+                                                               mlx_runtime.RUNTIME_PREVIEW_PROFILE])
     parser.add_argument("--previous-signed-bundle", type=Path, help="verify mutually compatible Developer ID requirements with this prior release")
     args = parser.parse_args(argv)
     try:

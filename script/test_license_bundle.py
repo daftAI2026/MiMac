@@ -63,6 +63,12 @@ class LicenseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Go notices"):
             check.verify_notices(self.resources, source_root=source)
 
+    def test_runtime_only_preview_uses_separate_notice_manifest(self):
+        paths = json.loads((ROOT / "mygo.json").read_text())["resources"]
+        staged = paths + list(check.mlx_runtime.runtime_preview_resource_paths())
+        self.assertEqual(check.verify_notices(self.resources, staged),
+                         check.verify_notices(self.resources, paths))
+
     def test_basename_collision(self):
         paths = json.loads((ROOT / "mygo.json").read_text())["resources"]
         with self.assertRaisesRegex(ValueError, "basename"):
