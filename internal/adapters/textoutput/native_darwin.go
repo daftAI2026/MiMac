@@ -1,7 +1,7 @@
 //go:build darwin
 
 // [INPUT] 同一窗口的属性、已捕获编辑器、输入复核与文本
-// [OUTPUT] 单次原生写入和分阶段计时回执
+// [OUTPUT] 选区身份确认、单次原生写入和分阶段计时回执
 // [POS] 原生焦点、选区与文本操作。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -817,7 +817,12 @@ func directFinalConfirmOrRefetch(api *nativeAPI, state *snapshot, text string) e
 	if state.directFinal && state.directFinalRoute == "pid_paste" {
 		return confirmPasteResponder(api, state, text)
 	}
-	err := firstDirectRead(api, state, func() error { return confirmSnapshot(api, *state) })
+	confirm := func() error { return confirmSnapshot(api, *state) }
+	err := firstDirectRead(api, state, confirm)
+	if state.directFinalRoute == "ax_text_operation" && state.directFinalStep == "write" && errors.Is(err, ErrSelectionChanged) &&
+		DeliveryDiagnostics(err).Reason == "missing_selection" {
+		return confirmMissingMarkerRange(api, state, err, confirm)
+	}
 	return directFinalRecoverBeforeSend(api, state, text, err)
 }
 
@@ -1281,6 +1286,9 @@ func (systemNative) insert(state snapshot, text string) (err error) {
 		return ErrPermissionDenied
 	}
 	confirmWrite := func() error {
+		if state.directFinal && state.marker != 0 && state.directFinalRoute == "ax_text_operation" {
+			matrixMarkerFault(api)
+		}
 		var err error
 		if state.directFinal {
 			err = directFinalConfirmOrRefetch(api, &state, text)
@@ -2153,7 +2161,14 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		sameSelection = expected.selection != 0 && api.cfEqual(selection, expected.selection) != 0
 		api.cfRelease(selection)
 	}
-	if !sameSelection {
+	// The editor can briefly omit its numeric range even while the
+	// original marker remains valid. Check that marker before reporting a gap.
+	markerWrite := expected.directFinal && expected.directFinalRoute == "ax_text_operation" && expected.directFinalStep == "write" && expected.marker != 0
+	missing := markerWrite && expected.selection != 0 && selection == 0
+	if !sameSelection && !missing {
+		if markerWrite {
+			return rejectDelivery(ErrSelectionChanged, "", expected.directFinalRole, "range_changed")
+		}
 		return ErrSelectionChanged
 	}
 	if expected.marker != 0 {
@@ -2166,8 +2181,14 @@ func confirmSnapshotWithTimeout(api *nativeAPI, expected snapshot, timeout time.
 		api.cfRelease(marker)
 		if !sameMarker {
 			directCaptureCheckReject(api, "marker_changed")
+			if markerWrite {
+				return rejectDelivery(ErrSelectionChanged, "", expected.directFinalRole, "marker_changed")
+			}
 			return ErrSelectionChanged
 		}
+	}
+	if missing {
+		return rejectDelivery(ErrSelectionChanged, "", expected.directFinalRole, "missing_selection")
 	}
 	if expected.requireEmptyField {
 		directCaptureCheckStep(api, "empty_field")

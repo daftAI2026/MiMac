@@ -12,6 +12,8 @@ func matrixCaptureFault(*nativeAPI) {}
 
 func matrixBoardRead() {}
 
+func matrixMarkerFault(*nativeAPI) {}
+
 func matrixPasteFault(*nativeAPI) {}
 
 func matrixFinalCheck(check func() bool) func() bool { return check }

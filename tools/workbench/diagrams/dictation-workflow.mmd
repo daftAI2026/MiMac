@@ -101,6 +101,11 @@ flowchart LR
     saved -->|用户确认删除整条历史| removed["整条记录移出列表后清理文件<br/>清理中断时下次打开继续"]
     current -->|有且定稿归属可证| delivery
     delivery -->|保护输入或目标不可写| copy
+    delivery -->|原标记仍在，数字选区暂缺| verifyRange["原预算内完整复核一次<br/>原框和选区均未变才写入"]
+    delivery -->|原框失效或选区冲突，确认未发送| manualInsert["菜单栏可插入或复制<br/>下一次按压撤销插入操作"]
+    verifyRange -->|仍缺少选区，未发送| manualInsert
+    manualInsert -->|用户选择插入到当前光标| manualWrite["重新捕获当前焦点<br/>复核后单次写入，原记录不变"]
+    manualWrite -->|未写入或结果待核对| copy
     delivery --> receipt["分别记录菜单可取、剪贴板处置与实际发送"]
     delivery -->|文字由外部输入法写入| observer
     fallback -->|外部交付未决且剪贴板换代| copy

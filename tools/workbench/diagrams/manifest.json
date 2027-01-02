@@ -347,7 +347,11 @@
       "cmd/mimac/offline_variants_test.go",
       "cmd/mimac/offline_onboarding_transfer_test.go",
       "internal/adapters/localasr/mlx_catalog.go",
-      "cmd/mimac/model_transfer.go"
+      "cmd/mimac/model_transfer.go",
+      "cmd/mimac/dictation_retrieval.go",
+      "cmd/mimac/dictation_retrieval_test.go",
+      "internal/adapters/textoutput/native_text_operation_darwin.go",
+      "internal/adapters/textoutput/marker_range_darwin_test.go"
     ]
   },
   {

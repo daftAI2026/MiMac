@@ -1,5 +1,9 @@
 //go:build darwin
 
+// [INPUT] Frozen editor, text marker and optional numeric selection.
+// [OUTPUT] Verified marker operation and one pre-send range recheck.
+// [POS] Native text-operation transport.
+// [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
 
 import (
@@ -309,4 +313,34 @@ func (api *nativeAPI) selectedTextFieldLength(element uintptr) (int64, bool) {
 		return 0, false
 	}
 	return api.cfStringGetLength(value), true
+}
+
+// confirmMissingMarkerRange repeats the proof, never the write. The first
+// pass matched the marker but lacked the numeric range. No rebind, cached
+// range substitution or second recovery is allowed on this path.
+func confirmMissingMarkerRange(api *nativeAPI, s *snapshot, missing error, confirm func() error) error {
+	if !canRecheckInput(api, s) || s.directFinalReads != 0 || s.directSelectionRetryUsed ||
+		s.directFinalDeadline.IsZero() || s.marker == 0 || s.selection == 0 || s.directFinalRole != "editor" {
+		return missing
+	}
+	if err := checkDirectFinalBudget(api); err != nil {
+		return err
+	}
+	s.directSelectionRetryUsed = true
+	err := confirm()
+	switch {
+	case err == nil:
+		s.directRetryReadResult = "recovered"
+		s.directSameLeaf = "yes"
+	case DeliveryDiagnostics(err).Reason == "missing_selection":
+		s.directRetryReadResult = "still_missing"
+	case errors.Is(err, ErrSelectionChanged):
+		s.directRetryReadResult = "changed"
+	default:
+		s.directRetryReadResult = "failed"
+	}
+	if live := s.directFinalLive; live != nil {
+		copyPasteGapDiagnostics(live, *s)
+	}
+	return err
 }

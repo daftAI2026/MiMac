@@ -1,5 +1,5 @@
 // [INPUT] Owned ASR final results, history state and a delivery sink.
-// [OUTPUT] One settlement, ordered traces and matching menu and history receipts.
+// [OUTPUT] One automatic settlement and a separate user action for unsent direct text.
 // [POS] Host final transcript settlement.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -32,6 +32,8 @@ type dictationDeliveryNotice struct {
 // authority even if the new gesture ends before promotion. The original
 // middle session and history epochs remain valid for a queued final.
 func (s *shell) revokeVoiceDesktop() {
+	// A new press retires the prior insertion action even if no new final arrives.
+	s.uninsertedReceipt.canInsert = false
 	if p := s.desktopPress; p != nil {
 		p.revoked.Store(true)
 		if p.stopPolish != nil {
@@ -122,8 +124,9 @@ func (s *shell) showDictationDeliveryNotice(token bridge.SessionToken, message s
 // The notice may expire while the current copy slot still exists. Keep only
 // the issuing press and disposition alongside that slot, never a second text.
 type dictationCopyReceipt struct {
-	token    bridge.SessionToken
-	delivery dictationDelivery
+	token     bridge.SessionToken
+	delivery  dictationDelivery
+	canInsert bool
 }
 
 func (s *shell) rememberDictationCopy(token bridge.SessionToken, text string, delivery dictationDelivery) {
@@ -484,6 +487,11 @@ func (s *shell) finishDictationOutputWithTrace(
 			kind = dictationAvailableToCopy
 		}
 		s.rememberDictationCopy(token, result.Text, kind)
+		// An unknown error can also have a blocked status. Offer insertion only
+		// after positive proof of a pre-send selection or editor rejection.
+		s.uninsertedReceipt.canInsert = history.direct && evidence.Delivery == dictationhistory.DeliveryBlocked &&
+			(errors.Is(err, textoutput.ErrSelectionChanged) || errors.Is(err, textoutput.ErrFocusedElementChanged)) &&
+			!errors.Is(err, textoutput.ErrSecureInput) && !errors.Is(err, textoutput.ErrProtectionUnknown) && !errors.Is(err, textoutput.ErrPermissionDenied)
 		if s.clipboardPress == history {
 			s.clipboardPress = nil
 		}

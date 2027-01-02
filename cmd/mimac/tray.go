@@ -1,5 +1,5 @@
 // [INPUT] Device intent, reconciled capabilities, recovery slots and first-run progress.
-// [OUTPUT] Native menu groups and receipt-bound recovery commands.
+// [OUTPUT] Native menus with separate insert and copy commands for unsent dictation.
 // [POS] MyGo tray projection. AppKit owns placement, tracking and dismissal.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -347,6 +347,11 @@ func (s *shell) trayRetrievalItems(r trayRetrieval) (items []*mygo.MenuItem) {
 		if r.notice != "" {
 			items = append(items, &mygo.MenuItem{Label: r.notice, Disabled: true})
 		}
+		if r.slot.canInsert {
+			items = append(items, &mygo.MenuItem{Label: "插入到当前光标", Click: func(*mygo.MenuItem, *mygo.Window) {
+				s.insertUnsent(r, insertAtCurrentFocus)
+			}})
+		}
 		label := "复制本次听写"
 		switch r.slot.delivery {
 		case dictationAvailableToCopy:
@@ -355,9 +360,7 @@ func (s *shell) trayRetrievalItems(r trayRetrieval) (items []*mygo.MenuItem) {
 			label = "复制待核对的听写"
 		}
 		items = append(items, &mygo.MenuItem{Label: label, Click: func(*mygo.MenuItem, *mygo.Window) {
-			now := s.trayRetrieval()
-			if !s.closing && now.slot == r.slot && now.current == r.current && now.currentLen == r.currentLen &&
-				(now.notice == "" || now.receipt == r.receipt) {
+			if s.currentTrayDictation(r) {
 				s.copyUninsertedDictation()
 			}
 		}})

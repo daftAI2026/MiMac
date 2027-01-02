@@ -4,6 +4,7 @@
 
 The host composes application windows, the native device menu, voice tools, two-row per-press history, and the product route adapters. The project map and platform boundaries are described in [AGENTS.md](../../AGENTS.md).
 
+- [未送达的听写](dictation_retrieval.go)只在直连编辑器或选区明确阻断发送时提供一次手动插入。点击时绑定当前焦点，沿用原生写入与剪贴板保护。后续按压撤销旧操作。已发送、恢复剪贴板失败与不确定结果只提供复制。参考[菜单回归](dictation_retrieval_test.go)。
 - [菜单栏](tray.go)在主线程按设备、取回、页面和退出分组。两行原生勾选与[设备卡](settings_plugin_cards.go)共用启用意图。[遥控器](remote.go)按目标值区分停用、取消待恢复和撤销未接管的意图，[键盘](keyboard_input.go)沿用工作区启停。点击复核身份与门控，拒绝或失败后用真实状态覆盖系统预翻转的勾选。
 - [权限回读](settings_mapping_permissions.go)合并输入监控、辅助功能实际能力、蓝牙与麦克风读数。菜单只投影启用设备的缺项，点击时重读并定位概览。菜单不另设轮询。取回命令绑定原对象，缓存不保存听写正文或录音。
 - [启动](main.go)与[首启进度](onboarding.go)决定临时继续入口。[关于页](settings_about.go)的独立行可手动重看。[菜单回归](tray_test.go)覆盖状态组合、过时点击、四项取回、保存拦截和关于页布局。

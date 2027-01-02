@@ -1,7 +1,7 @@
 //go:build mimac_direct_matrix
 
 // [INPUT] Tagged host matrix fault plans.
-// [OUTPUT] Bounded AX counters and isolated window, capture, capability and paste faults.
+// [OUTPUT] Bounded AX counters and isolated window, marker, capability and paste faults.
 // [POS] Test-only direct delivery instrumentation.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -225,10 +225,10 @@ func matrixCaptureFault(api *nativeAPI) {
 // Optionally omit the initial range, so capture_check adopts the real one.
 // The opposite paste gate and all focus and safety reads remain native.
 type matrixSelectionPlan struct {
-	afterBorrow, closing bool
-	adopt, transient     bool
-	captureReads         atomic.Int32
-	reads                atomic.Int32
+	afterBorrow, closing, onlyAdopt bool
+	adopt, transient                bool
+	captureReads                    atomic.Int32
+	reads                           atomic.Int32
 }
 
 var matrixSelection atomic.Pointer[matrixSelectionPlan]
@@ -247,6 +247,12 @@ func (p *matrixSelectionPlan) omitCaptureRange() bool {
 
 func ArmMatrixCaptureRangeGap(transient bool) func() int32 {
 	return armMatrixRangeGap(&matrixSelectionPlan{closing: true, transient: transient})
+}
+
+// Omit the initial numeric range only. Both paste checks use the
+// renderer's complete live batches even when a replacement has focus.
+func ArmMatrixAdoptRange() func() int32 {
+	return armMatrixRangeGap(&matrixSelectionPlan{adopt: true, onlyAdopt: true})
 }
 
 func ArmMatrixSelectionGap(afterBorrow, adopt, transient bool) func() int32 {
@@ -380,6 +386,42 @@ func ArmMatrixAppTransition(run func() bool) func() bool {
 	}
 }
 
+// Drop only the numeric selection on the final AXTextOperation check.
+// The actual target, marker and native write remain under the renderer.
+var markerGap atomic.Pointer[matrixSelectionPlan]
+
+func ArmMatrixMarkerGap(transient bool) func() int32 {
+	plan := &matrixSelectionPlan{transient: transient}
+	markerGap.Store(plan)
+	return func() int32 { markerGap.CompareAndSwap(plan, nil); return plan.reads.Load() }
+}
+
+func matrixMarkerFault(api *nativeAPI) {
+	plan := markerGap.Load()
+	if plan == nil {
+		return
+	}
+	omit := func(name uintptr) bool {
+		return api.stringEquals(name, "AXSelectedTextRange") && (plan.reads.Add(1) == 1 || !plan.transient)
+	}
+	single, batch := api.copyAttributeValue, api.copyMultiple
+	api.copyAttributeValue = func(e, name uintptr, out *uintptr) int32 {
+		if !api.directDeadline.IsZero() && omit(name) {
+			return axErrorNoValue
+		}
+		return single(e, name, out)
+	}
+	if batch != nil {
+		api.copyMultiple = func(e, names uintptr, options uint32, out *uintptr) int32 {
+			code := batch(e, names, options, out)
+			if code == axErrorSuccess && !api.directDeadline.IsZero() {
+				maskMatrixBatchSlots(api, names, out, func(n uintptr) (int32, bool) { return axErrorNoValue, omit(n) })
+			}
+			return code
+		}
+	}
+}
+
 func matrixPasteFault(api *nativeAPI) {
 	if plan := matrixTransition.Load(); plan != nil && api.copyMultiple != nil {
 		batch := api.copyMultiple
@@ -408,7 +450,7 @@ func matrixPasteFault(api *nativeAPI) {
 	}
 	matrixInputCounterFault(api, matrixInputCounter.Load())
 	plan := matrixSelection.Load()
-	if plan == nil || plan.closing {
+	if plan == nil || plan.closing || plan.onlyAdopt {
 		return
 	}
 	single, batch := api.copyAttributeValue, api.copyMultiple
