@@ -1,7 +1,7 @@
 //go:build darwin && mimac_direct_matrix
 
 // [INPUT] 隔离编辑器和按键用例
-// [OUTPUT] 核对窗口读取、编辑器角色、滚动同叶、控件销毁、标记写入与选区复读、实际写入、旁路字段和剪贴板
+// [OUTPUT] 核对窗口读取、编辑器角色、滚动同叶、控件销毁、标记写入、普通光标和选区复读、实际写入、旁路字段和剪贴板
 // [POS] 原生编辑器用例和预期结果回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -30,6 +30,9 @@ func browserDirectMatrixCases() []matrixCase {
 		{"window_switch", "input", "field2", "", false, textoutput.ErrFocusedElementChanged},
 		{"capture_leaf", "opaque", "opaque", "", false, nil},
 		{"capture_parent", "opaque", "opaque", "", false, nil},
+		{"lock_gap_caret", "input", "input", "", false, nil},
+		{"adopt_gap_caret_borrow", "input", "input", "", false, nil},
+		{"adopt_gap_caret_post", "input", "input", "", false, nil},
 		{"lock_gap_once", "input", "input", "", false, nil},
 		{"lock_gap_persistent", "input", "input", "", false, textoutput.ErrSelectionChanged},
 		{"capture_live_switch", "input", "field2", "", false, textoutput.ErrFocusedElementChanged},
@@ -92,6 +95,9 @@ func cocoaDirectMatrixCases() []matrixCase {
 		{"window_switch", "field", "field2", "", false, textoutput.ErrNotEditable},
 		{"capture_leaf", "field", "field", "", false, nil},
 		{"capture_parent", "field", "field", "", false, nil},
+		{"lock_gap_caret", "field", "field", "", false, nil},
+		{"adopt_gap_caret_borrow", "field", "field", "", false, nil},
+		{"adopt_gap_caret_post", "field", "field", "", false, nil},
 		{"lock_gap_once", "field", "field", "", false, nil},
 		{"lock_gap_persistent", "field", "field", "", false, textoutput.ErrSelectionChanged},
 		{"capture_live_switch", "field", "field2", "", false, textoutput.ErrFocusedElementChanged},
@@ -220,6 +226,7 @@ func (tc matrixCase) readDelay() time.Duration {
 
 func (tc matrixCase) replacedAfterBorrow() bool { return strings.HasPrefix(tc.name, "post_destroy_") }
 func (tc matrixCase) rebuildGap() bool          { return strings.HasPrefix(tc.name, "rebuild_gap_") }
+func (tc matrixCase) caretGap() bool            { return strings.Contains(tc.name, "_gap_caret") }
 func (tc matrixCase) lockGap() bool             { return strings.HasPrefix(tc.name, "lock_gap_") }
 func (tc matrixCase) adoptedGap() bool          { return strings.HasPrefix(tc.name, "adopt_gap_") }
 

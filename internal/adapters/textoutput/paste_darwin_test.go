@@ -1,7 +1,7 @@
 //go:build darwin
 
 // [INPUT] Synthetic clipboard, selection and protection evidence.
-// [OUTPUT] Paste refusal and recovery assertions.
+// [OUTPUT] Paste refusal, caret gaps and recovery assertions.
 // [POS] Direct paste tests.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -423,6 +423,7 @@ func TestDirectPasteFrozenSelection(t *testing.T) {
 		name                   string
 		gaps                   int
 		offset, length         int64
+		selected               int64
 		other, retried, borrow bool
 		capture                bool
 		gapStarted             bool
@@ -431,7 +432,8 @@ func TestDirectPasteFrozenSelection(t *testing.T) {
 		reason                 string
 	}{
 		{name: "capture restores real selection", capture: true, gaps: 1, offset: 3, reads: 2},
-		{name: "capture must not borrow a stale range", capture: true, gaps: 2, reads: 2, reason: "missing_selection"},
+		{name: "capture with highlighted text needs range", capture: true, gaps: 2, selected: 3, reads: 2, reason: "missing_selection"},
+		{name: "capture with caret only", capture: true, gaps: 2, reads: 2},
 		{name: "capture changed selection", capture: true, gaps: 1, length: 2, offset: 3, reads: 2, reason: "range_changed"},
 		{name: "capture sibling same range", capture: true, other: true, gaps: 1, offset: 3, reads: 1, reason: "missing_selection"},
 		{name: "capture already retried", capture: true, retried: true, gaps: 1, offset: 3, reads: 1, reason: "missing_selection"},
@@ -441,7 +443,12 @@ func TestDirectPasteFrozenSelection(t *testing.T) {
 		{name: "missing twice before borrow", gaps: 2, borrow: true, reads: 2},
 		{name: "persistent legacy gap reuses frozen range", gaps: 2, gapStarted: true, reads: 2},
 		{name: "adopted range recovers", gaps: 1, offset: 3, adopted: true, reads: 2},
-		{name: "adopted range persistent missing rejects", gaps: 2, adopted: true, reads: 2, reason: "missing_selection"},
+		{name: "adopted highlight persistent missing rejects", gaps: 2, selected: 3, adopted: true, reads: 2, reason: "missing_selection"},
+		{name: "adopted caret before borrow", gaps: 2, adopted: true, borrow: true, reads: 2},
+		{name: "adopted caret before post", gaps: 2, adopted: true, reads: 2},
+		{name: "adopted caret now highlighted", gaps: 1, adopted: true, offset: 3, length: 1, reads: 2, reason: "range_changed"},
+		{name: "adopted caret moved", gaps: 1, adopted: true, offset: 2, reads: 2, reason: "range_changed"},
+		{name: "adopted caret sibling", gaps: 2, adopted: true, other: true, reads: 1, reason: "missing_selection"},
 		{name: "moved on borrow reread", gaps: 1, borrow: true, offset: 2, reads: 2, reason: "range_changed"},
 		{name: "different field", gaps: 1, other: true, reads: 1, reason: "missing_selection"},
 		{name: "refetch already used", gaps: 1, retried: true, reads: 1, reason: "missing_selection"},
@@ -452,7 +459,7 @@ func TestDirectPasteFrozenSelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newMarkedMockAX("")
 			field := m.newField(t, 0)
-			before := m.alloc(markedMockObject{kind: "axvalue", rangeValue: nativeRange{location: 3}})
+			before := m.alloc(markedMockObject{kind: "axvalue", rangeValue: nativeRange{location: 3, length: tc.selected}})
 			defer m.release(before)
 			m.api.eventCounter = func(int32, uint32) uint32 { return 0 }
 			m.api.cfRetain = func(v uintptr) uintptr { m.refs[v]++; return v }
@@ -499,6 +506,9 @@ func TestDirectPasteFrozenSelection(t *testing.T) {
 				return pasteSelection(m.api, state, &fresh, element)
 			})
 			got := fresh.selection
+			if (tc.adopted || tc.capture) && tc.gaps == 2 && tc.reason == "" && (got != before || !fresh.directSelectionGap || !fresh.directPasteOnly) {
+				t.Fatalf("missing caret must pin original editor for paste only: range=%v gap=%v paste=%v", got, fresh.directSelectionGap, fresh.directPasteOnly)
+			}
 			if got != 0 {
 				defer m.release(got)
 			}

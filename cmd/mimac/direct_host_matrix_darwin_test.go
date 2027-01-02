@@ -3,7 +3,7 @@
 // Opt in via script/verify_browser_text_output.py --direct-workflow.
 // Editors are disposable browser or Cocoa fixtures checked by PID.
 // [INPUT] 合成按键、音频和真实编辑器
-// [OUTPUT] 用例与回放进度、逐项核对计数、宿主定稿、窗口读取失败、安全输入源切换、滚动后同叶验证、控件销毁、选区缺失与漂移、发键计数、独立留存选择、首存、历史回执及未发稿的菜单插入
+// [OUTPUT] 用例与回放进度、逐项核对计数、宿主定稿、窗口读取失败、安全输入源切换、滚动后同叶验证、控件销毁、光标读空、选区缺失与漂移、发键计数、独立留存选择、首存、历史回执及未发稿的菜单插入
 // [POS] 按键、音频会话、投递与历史的全链路回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -95,7 +95,7 @@ func TestNativeDirectHostMatrix(t *testing.T) {
 		cases := []matrixCase{}
 		for _, tc := range local {
 			switch tc.name {
-			case "post_destroy_and_rebuild", "post_destroy_to_sibling", "marker_range_once", "marker_range_persistent", "offline_dot", "destroy_to_sibling", "rebuild_gap_off", "destroy_and_rebuild", "adopt_gap_persistent", "second_field_same_range", "selection_drift", "adopt_gap_post":
+			case "lock_gap_caret", "adopt_gap_caret_borrow", "adopt_gap_caret_post", "post_destroy_and_rebuild", "post_destroy_to_sibling", "marker_range_once", "marker_range_persistent", "offline_dot", "destroy_to_sibling", "rebuild_gap_off", "destroy_and_rebuild", "adopt_gap_persistent", "second_field_same_range", "selection_drift", "adopt_gap_post":
 				cases = append(cases, tc)
 			}
 		}
@@ -523,6 +523,9 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			if currentSource(t) != initial {
 				t.Fatal("input source changed before fixture focus")
 			}
+			if tc.caretGap() {
+				action = "move_caret"
+			}
 			ready := requireFocus(t, action, bound)
 			deliverySource := currentSource(t)
 			if action == "focus" && matrixSecureField(bound) && deliverySource != initial {
@@ -558,13 +561,17 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			}
 			var gapReads func() int32
 			if selectionGap {
-				if ready.Web["inputRange"] != "2-5" {
-					t.Fatal("missing selection baseline")
+				baseline := "2-5"
+				if tc.caretGap() {
+					baseline = "0-0"
+				}
+				if ready.Web["inputRange"] != baseline {
+					t.Fatalf("unexpected range %q, want %s", ready.Web["inputRange"], baseline)
 				}
 				if tc.lockGap() {
-					gapReads = textoutput.ArmMatrixCaptureRangeGap(!blocked)
+					gapReads = textoutput.ArmMatrixCaptureRangeGap(!blocked && !tc.caretGap())
 				} else {
-					gapReads = textoutput.ArmMatrixSelectionGap(tc.name == "missing_before_post" || tc.name == "adopt_gap_post", tc.adoptedGap(), tc.adoptedGap() && !blocked)
+					gapReads = textoutput.ArmMatrixSelectionGap(tc.name == "missing_before_post" || tc.name == "adopt_gap_post" || tc.name == "adopt_gap_caret_post", tc.adoptedGap(), tc.adoptedGap() && !blocked && !tc.caretGap())
 				}
 				defer gapReads()
 			}
@@ -923,7 +930,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 					t.Errorf("window capture failed: %+v", d)
 				}
 			}
-			checkMatrixFields(t, before, after, written, text, tc.name == "last_click")
+			checkMatrixFields(t, before, after, written, text, tc.name == "last_click" || tc.caretGap())
 			keys, pastes := after.Web["keyCount"], after.Web["pasteCount"]
 			if preempt {
 				if attempts != priorAttempts || keys != "0" || pastes != "0" || s.dictationDeliveryNotice != notice || notice.message != "newer prompt" || s.uninsertedDictation != "newer menu" || after.Web["inputs"] != "0" {
@@ -1042,7 +1049,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				t.Logf("missing selection reads=%d step=%s reason=%s", reads, diagnostic.Step, diagnostic.Reason)
 				if tc.adoptedGap() || tc.lockGap() {
 					want := "recovered"
-					if blocked {
+					if blocked || tc.caretGap() {
 						want = "still_missing"
 					}
 					if tc.adoptedGap() && diagnostic.PasteOnlyReason != "range_adopted" || diagnostic.RetryReadResult != want || diagnostic.SameLeaf != "yes" || diagnostic.RangeSource != "leaf" {

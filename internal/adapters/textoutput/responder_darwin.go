@@ -1,7 +1,7 @@
 //go:build darwin
 
 // [INPUT] Frozen editor, selection, hardware input and original deadline.
-// [OUTPUT] Revalidated paste target, with one shared read retry and no retargeting.
+// [OUTPUT] Revalidated paste target, with one shared read retry and same-editor caret fallback.
 // [POS] Direct paste preflight.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -613,7 +613,7 @@ func pasteGapSkipReason(api *nativeAPI, state, fresh *snapshot, element uintptr)
 	}
 	// Closing capture may confirm a missing range once on the exact
 	// original concrete editor. It cannot adopt a different responder,
-	// reread a marker, or use the post-capture frozen-value fallback.
+	// reread a marker, or assume a highlighted selection is unchanged.
 	switch state.directFinalStep {
 	case "capture_check":
 		if state.directPasteOnly || state.marker != 0 || state.selection == 0 ||
@@ -652,20 +652,31 @@ func pasteGapSkipReason(api *nativeAPI, state, fresh *snapshot, element uintptr)
 }
 
 func pasteGapCanReuse(api *nativeAPI, state, fresh *snapshot, element uintptr, missingReason string) bool {
-	// Keep the original narrow editor path for a gap that was already recorded.
-	// The new range-adoption and static-child paths only accept a fresh value.
 	if !state.directFinal || state.directFinalRoute != "pid_paste" || state.requireEmptyField ||
-		(state.directFinalStep != "before_borrow" && state.directFinalStep != "before_post") || api.eventCounter == nil ||
-		state.editableRoot != 0 || directRangeSource(*state) != "leaf" ||
-		state.directPasteOnlyReasons&^(pasteOnlyLegacyGap) != 0 ||
+		api.eventCounter == nil || state.editableRoot != 0 || directRangeSource(*state) != "leaf" ||
 		!samePasteEditor(api, state, fresh, element) {
 		return false
 	}
-	return missingReason == "missing_selection" || missingReason == "marker_changed"
+	switch state.directFinalStep {
+	case "before_borrow", "before_post":
+		if state.directPasteOnlyReasons&^pasteOnlyLegacyGap == 0 {
+			return missingReason == "missing_selection" || missingReason == "marker_changed"
+		}
+	case "capture_check":
+	default:
+		return false
+	}
+	// A caret can disappear from AX even though the same editor still owns
+	// it. Keep it for comparison if it reappears. Cmd+V uses the live caret,
+	// never this offset. Do not infer a replacement range or a marker.
+	if missingReason != "missing_selection" || state.marker != 0 || state.selection == 0 ||
+		state.directPasteOnlyReasons&^(pasteOnlyRangeAdopted|pasteOnlyLegacyGap) != 0 {
+		return false
+	}
+	before, ok := readNativeRange(api, state.selection)
+	return ok && before.location >= 0 && before.length == 0
 }
 
-// Strict range-adoption paths require a fresh matching value. Only the legacy
-// concrete-editor gap can keep its original retained value after a second miss.
 func pasteSelection(api *nativeAPI, state snapshot, fresh *snapshot, element uintptr) error {
 	if state.directSelectionGap && !samePasteEditor(api, &state, fresh, element) {
 		fresh.directSameLeaf, fresh.directSameRoot = "no", "unknown"
