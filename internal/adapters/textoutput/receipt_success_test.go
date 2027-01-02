@@ -8,8 +8,10 @@ func TestDirectFinalSuccessDiagnostic(t *testing.T) {
 		t.Fatalf("unsent target: %+v", got)
 	}
 	d.target.submitted = true
+	d.target.snapshot.directFinalAXCode = -25204
+	d.target.snapshot.directFinalFirstAXStep = "anchor"
 	got := d.FinalDiagnostic()
-	if got.HasRejection || got.Operation != "pid_paste" || got.FinalTransport != "pid_paste" || got.FocusRefetches != 1 || got.Reason != "setter_unavailable" || got.Role != "editor" || got.AXDepth != 43 {
+	if got.FirstAXStep != "anchor" || got.FirstAXCode != -25204 || got.HasRejection || got.Operation != "pid_paste" || got.FinalTransport != "pid_paste" || got.FocusRefetches != 1 || got.Reason != "setter_unavailable" || got.Role != "editor" || got.AXDepth != 43 {
 		t.Fatal(got)
 	}
 }

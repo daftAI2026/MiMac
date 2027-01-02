@@ -503,6 +503,12 @@ class AcceptanceTests(unittest.TestCase):
         self.assertTrue(route_ready("audio route: ready=false error=<nil>\naudio route: ready=true error=<nil>"))
         self.assertFalse(route_ready("audio route: ready=true error=<nil>\naudio route: ready=false error=failed"))
 
+    def test_new_fixture_cannot_freeze_input_from_setup(self):
+        for text in (" ", "a", "试"):
+            with self.subTest(text=text), patch.object(live_acceptance, "command", return_value={**self.field, "text": text}):
+                with self.assertRaisesRegex(RuntimeError, "initially empty"):
+                    live_acceptance.prepare_fixture("field", 42, self.source)
+
     def test_prepare_handshake_is_required(self):
         check_fixture(self.field, 42, self.source, prepared=True)
         for key, value in [("action_ready", False), ("pid", 43), ("focused", False), ("has_marked_text", True)]:

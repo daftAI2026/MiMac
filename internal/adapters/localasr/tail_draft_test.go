@@ -170,11 +170,11 @@ func TestShortTailAdmissionAndLongWindow(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mode == "grown" {
-				if len(hints) != 2 || hints[0] != 22*SampleRate-cut || hints[1] != len(pcm)-cut {
+				if len(hints) != 2 || hints[0] != 22*SampleRate-cut || hints[1] != 26*SampleRate-cut {
 					t.Fatalf("short and full hints %v", hints)
 				}
 			} else if mode == "speaking" {
-				if len(hints) != 1 || hints[0] != 22*SampleRate-cut {
+				if len(hints) != 2 || hints[0] != 22*SampleRate-cut || hints[1] != 26*SampleRate-cut {
 					t.Fatalf("no pause during continuous speech: hints=%v", hints)
 				}
 			} else if len(hints) != 0 {

@@ -12,9 +12,15 @@ import (
 	"unicode/utf8"
 )
 
-// Only the append-only prefix before the first cut can lend a preview draft here.
+// Check the worker protocol limits before retaining a guess.
+func validPreviewDraft(text string) bool {
+	return text != "" && len(text) <= maxDraftBytes && utf8.ValidString(text) && !strings.ContainsRune(text, 0)
+}
+
+// Only a preview from the same append-only prefix can lend a draft.
 // The worker still receives all authoritative samples and verifies the tokens.
 type pauseDraft struct {
+	start      int64 // absolute sample at the start of the preview
 	generation uint64
 	samples    int
 	text       string
@@ -22,14 +28,26 @@ type pauseDraft struct {
 }
 
 // Called under Runtime.mu. A shorter cut or a replacement worker consumes
-// eligibility too, so no subsequent tail can inherit the first segment's draft.
-func (r *workerRequest) takeDraft(generation uint64, samples int) string {
+// eligibility too, so no subsequent tail can inherit a different prefix.
+func (r *workerRequest) takePreview(generation uint64, samples int) pauseDraft {
 	d := r.preview
 	r.preview = pauseDraft{}
-	if r.audio.ReceivedSamples != 0 || d.generation != generation || d.samples <= 0 || d.samples > samples || r.options.Prompt != "" {
-		return ""
+	if int64(r.audio.ReceivedSamples) != d.start || d.generation != generation || d.samples <= 0 || d.samples > samples {
+		return pauseDraft{}
 	}
-	return d.text
+	// A final prompt changes text decoding only. Keep a complete acoustic
+	// reference from the same press but never verify an unprompted draft.
+	if r.options.prompted() {
+		if d.samples < tailWindowSamples || d.windowID == "" {
+			return pauseDraft{}
+		}
+		d.text = ""
+	}
+	// A later tail prefetch can have replaced the caption window.
+	if d.start != 0 && (d.windowID == "" || r.tail.id != d.windowID || r.tail.start != d.start || r.tail.generation != generation || r.tail.shortSamples != 0) {
+		return pauseDraft{}
+	}
+	return d
 }
 
 type pausePreview struct {
@@ -68,7 +86,7 @@ func (s *Recognizer) EnablePausePreview(ctx context.Context, notify func(context
 		rt.mu.Lock()
 		request, err := rt.previewRequestLocked(ctx, load, 80*time.Millisecond)
 		if err == nil && load.worker.supportsWindows && s.request != nil &&
-			s.request.options.Prompt == "" && s.request.audio.ReceivedSamples == 0 {
+			s.request.audio.ReceivedSamples == 0 && (!s.request.options.prompted() || len(pcm)/2 >= tailWindowSamples) {
 			// The encoder can acknowledge cancellation only between graphs.
 			// Cancel immediately but allow its terminal to arrive before
 			// replacing a healthy worker and cold-starting Final.
@@ -83,21 +101,25 @@ func (s *Recognizer) EnablePausePreview(ctx context.Context, notify func(context
 		if err != nil {
 			return
 		}
+		request.refreshOwner = s.request
 		// pending is append-only. Use its frozen prefix without another PCM sink.
 		text, err := rt.transcribeRequest(ctx, pcm, load, request)
-		if err == nil && text != "" && ctx.Err() == nil {
-			// This is the managed press's private request, never the worker's
-			// last result. Stop can cancel the callback without losing a
-			// prefix already completed before the handoff.
-			if len(text) <= maxDraftBytes && utf8.ValidString(text) && !strings.ContainsRune(text, 0) {
-				rt.mu.Lock()
-				if ctx.Err() == nil && rt.load == load && load.worker.supportsDraft && s.request != nil &&
-					s.request.options.Prompt == "" && s.request.audio.ReceivedSamples == 0 && load.epoch == request.epoch {
-					s.request.preview = pauseDraft{generation: load.generation, samples: len(pcm) / 2, text: text, windowID: request.windowID}
+		if err == nil && ctx.Err() == nil {
+			// A completed encoder window can be handed off even when the
+			// decoder returns no text or cannot verify speculative tokens.
+			rt.mu.Lock()
+			if ctx.Err() == nil && rt.load == load && s.request != nil &&
+				s.request.audio.ReceivedSamples == 0 && load.epoch == request.epoch {
+				prefix := pauseDraft{generation: load.generation, samples: len(pcm) / 2, windowID: request.windowID}
+				if !s.request.options.prompted() && load.worker.supportsDraft && validPreviewDraft(text) {
+					prefix.text = text
 				}
-				rt.mu.Unlock()
+				s.request.preview = prefix
 			}
-			notify(ctx, text)
+			rt.mu.Unlock()
+			if text != "" && ctx.Err() == nil {
+				notify(ctx, text)
+			}
 		}
 	}}
 	return nil

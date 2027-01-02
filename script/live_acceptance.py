@@ -190,6 +190,10 @@ def prepare_fixture(field, pid, source):
         wait_for(settled, 3)
         ready = command(field, "prepare")
     check_fixture(ready, pid, source, prepared=True)
+    # The new native fixture starts empty. A keystroke during activation
+    # must not become a prefix required of every later dictation.
+    if ready.get("text"):
+        raise RuntimeError("expected an initially empty fixture, found input during setup")
     return ready
 
 

@@ -119,10 +119,10 @@ func TestCompletedPauseIsEligibleOnlyForFirstCoveringDecode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := workerRequest{preview: pauseDraft{generation: 9, samples: 100, text: "draft", windowID: "1"}, options: RequestOptions{Prompt: tc.prompt}}
 			r.audio.ReceivedSamples = tc.prior
-			if got := r.takeDraft(tc.generation, tc.samples); got != tc.want {
+			if got := r.takePreview(tc.generation, tc.samples).text; got != tc.want {
 				t.Fatalf("first eligibility %q", got)
 			}
-			if got := r.takeDraft(9, 101); got != "" {
+			if got := r.takePreview(9, 101).text; got != "" {
 				t.Fatal("a later segment reused an earlier preview")
 			}
 		})
@@ -136,10 +136,14 @@ func TestPauseWindowHandoff(t *testing.T) {
 		name, version, prompt string
 		want                  bool
 	}{
-		{"negotiated", "1", "", true}, {"legacy", "null", "", false}, {"unrecognized", "2", "", false}, {"wrong type", "true", "", false}, {"prompt", "1", "pinned", false},
+		{"windows without draft", "1", "", true}, {"negotiated", "1", "", true}, {"legacy", "null", "", false}, {"unrecognized", "2", "", false}, {"wrong type", "true", "", false}, {"prompt", "1", "pinned", false}, {"prompt with window", "1", "pinned", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ready := strings.Replace(previewReady, `"protocol":3`, `"protocol":3,"prefix_windows":`+tc.version, 1)
+			base := previewReady
+			if tc.name == "windows without draft" {
+				base = promptReady
+			}
+			ready := strings.Replace(base, `"protocol":3`, `"protocol":3,"prefix_windows":`+tc.version, 1)
 			rt, path := jsonRuntime(t, ready)
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -154,6 +158,12 @@ func TestPauseWindowHandoff(t *testing.T) {
 				}
 				if !ok || json.Unmarshal([]byte(raw), &msg) != nil || msg.ID == "" {
 					t.Fatal("invalid preview receipt")
+				}
+				if tc.prompt != "" && !preview && !strings.Contains(raw, `"prompt":"pinned"`) {
+					t.Fatal("missing final prompt")
+				}
+				if (tc.prompt != "" || tc.name == "windows without draft") && strings.Contains(raw, `"draft":`) {
+					t.Fatal("acoustic support enabled draft")
 				}
 				if msg.Parent != parent || msg.Retain != (tc.want && preview) {
 					t.Fatalf("parent=%q want=%q retain=%t preview=%t", msg.Parent, parent, msg.Retain, preview)
@@ -178,8 +188,12 @@ func TestPauseWindowHandoff(t *testing.T) {
 					t.Fatal(err)
 				}
 				p := s.Sink.(*continuousSink).pause
-				for range 2 {
-					if err := s.TryWrite(append(slices.Repeat([]int16{900}, SampleRate/50), make([]int16, SampleRate/2)...)); err != nil {
+				for i := range 2 {
+					voiced := SampleRate / 50
+					if i == 0 && tc.name == "prompt with window" {
+						voiced = tailWindowSamples
+					}
+					if err := s.TryWrite(append(slices.Repeat([]int16{900}, voiced), make([]int16, SampleRate/2)...)); err != nil {
 						stop()
 						t.Fatal(err)
 					}

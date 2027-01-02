@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mimac.local/mimac/internal/adapters/applespeech"
+	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/adapters/textoutput"
 	"mimac.local/mimac/internal/adapters/xiaomi/atvv"
 	"mimac.local/mimac/internal/audiosession"
@@ -576,5 +577,111 @@ func TestDirectTargetTimingTraceIsNumericAndIndependent(t *testing.T) {
 	clamped := directTargetTimingFields(directTargetTiming{Measured: true, CaptureUS: -2, CaptureToDeliveryStartUS: 70_000_000})
 	if !strings.Contains(clamped, " target_capture_us=0 capture_to_delivery_start_us=60000000") {
 		t.Fatal(clamped)
+	}
+}
+
+func TestWorkerTraceBackendReceiptUsesKnownCodes(t *testing.T) {
+	for _, tc := range []struct {
+		backend  string
+		fallback bool
+	}{
+		{backend: "mlx"},
+		{backend: "gguf"},
+		{backend: "gguf", fallback: true},
+		{backend: "whisper"},
+		{backend: "sherpa"},
+	} {
+		got := workerTraceFields(localasr.WorkerMetadata{
+			Generation: 1, Backend: tc.backend, MLXFallback: tc.fallback,
+		})
+		want := fmt.Sprintf(" worker_backend=%s worker_mlx_fallback=%d", tc.backend, boolNumber(tc.fallback))
+		if !strings.HasSuffix(got, want) {
+			t.Errorf("backend receipt = %q, want suffix %q", got, want)
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		backend  string
+		fallback bool
+	}{
+		{name: "unknown backend", backend: "private-input"},
+		{name: "empty backend"},
+		{name: "mlx cannot be fallback", backend: "mlx", fallback: true},
+		{name: "whisper cannot be fallback", backend: "whisper", fallback: true},
+		{name: "sherpa cannot be fallback", backend: "sherpa", fallback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := workerTraceFields(localasr.WorkerMetadata{
+				Generation: 1, Backend: tc.backend, MLXFallback: tc.fallback,
+			})
+			if strings.Contains(got, "worker_backend=") || strings.Contains(got, "worker_mlx_fallback=") ||
+				strings.Contains(got, "private-input") {
+				t.Fatalf("invalid or unbounded backend receipt: %q", got)
+			}
+		})
+	}
+	if got := workerTraceFields(localasr.WorkerMetadata{Backend: "mlx"}); got != "" {
+		t.Fatalf("backend without a worker generation was recorded: %q", got)
+	}
+}
+
+func TestWorkerTraceDecoderReceiptIsOptionalAndMLXOnly(t *testing.T) {
+	stats := localasr.DecoderStats{
+		Reports: 2, KVReused: 9, Prefilled: 4, GuessChecked: 7, GuessAccepted: 5,
+		ShadowChecked: 3, DFlashProposed: 8, DFlashAccepted: 6, DFlashFailed: 2,
+	}
+	want := " decoder_reports=2 kv_reused=9 prefilled=4 guess_checked=7 guess_accepted=5 shadow_checked=3 dflash_proposed=8 dflash_accepted=6 dflash_failed=2"
+	got := workerTraceFields(localasr.WorkerMetadata{Generation: 1, Backend: "mlx", Decoder: stats})
+	if !strings.HasSuffix(got, want) {
+		t.Fatalf("decoder receipt = %q, want suffix %q", got, want)
+	}
+	if strings.Contains(got, "recognized_text") || strings.Contains(got, "transcript") {
+		t.Fatalf("decoder receipt contains content: %q", got)
+	}
+
+	legacy := workerTraceFields(localasr.WorkerMetadata{Generation: 1, Backend: "mlx"})
+	if strings.Contains(legacy, "decoder_reports=") {
+		t.Fatalf("empty optional decoder receipt was emitted: %q", legacy)
+	}
+
+	for _, tc := range []struct {
+		name string
+		meta localasr.WorkerMetadata
+	}{
+		{name: "zero reports", meta: localasr.WorkerMetadata{Generation: 1, Backend: "mlx", Decoder: localasr.DecoderStats{Reports: 0}}},
+		{name: "non MLX", meta: localasr.WorkerMetadata{Generation: 1, Backend: "gguf", Decoder: stats}},
+		{name: "unknown backend", meta: localasr.WorkerMetadata{Generation: 1, Backend: "private", Decoder: stats}},
+		{name: "invalid fallback identity", meta: localasr.WorkerMetadata{Generation: 1, Backend: "mlx", MLXFallback: true, Decoder: stats}},
+		{name: "no worker generation", meta: localasr.WorkerMetadata{Backend: "mlx", Decoder: stats}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := workerTraceFields(tc.meta); strings.Contains(got, "decoder_reports=") {
+				t.Fatalf("invalid or unavailable decoder receipt was emitted: %q", got)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		stats localasr.DecoderStats
+	}{
+		{name: "negative KV reused", stats: localasr.DecoderStats{Reports: 1, KVReused: -1}},
+		{name: "negative prefill", stats: localasr.DecoderStats{Reports: 1, Prefilled: -1}},
+		{name: "prefill exceeds reused KV", stats: localasr.DecoderStats{Reports: 1, KVReused: 1, Prefilled: 2}},
+		{name: "negative guess checked", stats: localasr.DecoderStats{Reports: 1, GuessChecked: -1}},
+		{name: "guess accepted exceeds checked", stats: localasr.DecoderStats{Reports: 1, GuessChecked: 1, GuessAccepted: 2}},
+		{name: "negative shadow checked", stats: localasr.DecoderStats{Reports: 1, ShadowChecked: -1}},
+		{name: "shadow checked exceeds guesses", stats: localasr.DecoderStats{Reports: 1, GuessChecked: 1, ShadowChecked: 2}},
+		{name: "negative DFlash proposed", stats: localasr.DecoderStats{Reports: 1, DFlashProposed: -1}},
+		{name: "DFlash accepted exceeds proposed", stats: localasr.DecoderStats{Reports: 1, DFlashProposed: 1, DFlashAccepted: 2}},
+		{name: "negative DFlash failed", stats: localasr.DecoderStats{Reports: 1, DFlashFailed: -1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := workerTraceFields(localasr.WorkerMetadata{Generation: 1, Backend: "mlx", Decoder: tc.stats})
+			if strings.Contains(got, "decoder_reports=") {
+				t.Fatalf("invalid decoder receipt was emitted: %q", got)
+			}
+		})
 	}
 }

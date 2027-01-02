@@ -936,3 +936,78 @@ func TestReleasedStartupCannotReportAReadyWorkerCrash(t *testing.T) {
 		t.Fatalf("released startup returned %v", err)
 	}
 }
+
+func TestBindIdleReclaimCannotCrossPress(t *testing.T) {
+	r, path := jsonRuntime(t, promptReady)
+	for _, outcome := range []string{"silent", "canceled", "normal"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			rec, err := r.Open(ctx, path)
+			testutil.NoError(t, err)
+			old := rec.load
+			if r.BindIdleReclaim() != nil {
+				t.Fatal("pressure fenced an active press")
+			}
+			switch outcome {
+			case "canceled":
+				cancel()
+			case "silent":
+				testutil.NoError(t, rec.TryWrite([]int16{0}))
+				testutil.NoError(t, rec.Drain(t.Context()))
+			default:
+				testutil.NoError(t, rec.TryWrite([]int16{1}))
+				testutil.NoError(t, rec.Drain(t.Context()))
+			}
+			testutil.NoError(t, rec.Close())
+			release := r.BindIdleReclaim()
+			if release == nil {
+				t.Fatal("missing idle worker")
+			}
+			if outcome == "normal" {
+				if !release() || release() || !old.worker.exited() {
+					t.Fatal("idle worker not joined exactly once")
+				}
+				return
+			}
+			next, err := r.Open(t.Context(), path)
+			testutil.NoError(t, err)
+			defer next.Close()
+			if next.load == old || release() || !old.worker.exited() {
+				t.Fatal("stale idle callback reached successor")
+			}
+			testutil.NoError(t, next.TryWrite([]int16{1}))
+			testutil.NoError(t, next.Drain(t.Context()))
+		})
+	}
+}
+
+func TestWorkerTimingExcludesPreviewSilenceAndOtherPresses(t *testing.T) {
+	r, path := jsonRuntime(t, promptReady)
+	s, err := r.Open(t.Context(), path)
+	testutil.NoError(t, err)
+	if m := s.WorkerMetadata().Timing; m.Startup <= 0 || m.Requests != 0 {
+		t.Fatal(m)
+	}
+	r.mu.Lock()
+	req, err := r.previewRequestLocked(t.Context(), s.load, maxPreviewGrace)
+	r.mu.Unlock()
+	testutil.NoError(t, err)
+	_, err = r.transcribeRequest(t.Context(), []byte{1, 0}, s.load, req)
+	testutil.NoError(t, err)
+	for i, v := range []byte{1, 2, 0} {
+		_, err = r.transcribeRequest(t.Context(), []byte{v, 0}, s.load, s.request)
+		testutil.NoError(t, err)
+		m := s.WorkerMetadata().Timing
+		if m.Requests != min(i+1, 2) || m.Tail <= 0 || m.Decode < m.Tail || i >= 1 && m.Decode == m.Tail {
+			t.Fatalf("step %d timing %+v", i, m)
+		}
+	}
+	testutil.NoError(t, s.Close())
+	next, err := r.Open(t.Context(), path)
+	testutil.NoError(t, err)
+	defer next.Close()
+	if m := next.WorkerMetadata().Timing; m.Requests != 0 || m.Decode != 0 || m.Tail != 0 || m.Startup == 0 {
+		t.Fatal(m)
+	}
+}

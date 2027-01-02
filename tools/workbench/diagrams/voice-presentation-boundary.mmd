@@ -80,11 +80,18 @@ flowchart TD
     target["未来：可靠目标思考反馈；当前未知保持false"] -.-> thinkEdge
 
     dots --> captionPref{"本句供应商支持字幕、偏好开启且本按未撤销？"}
-    captionPref -->|Apple / Hex / OpenAI 兼容| providerPartial["音频会话获准时绑定 token，首帧前即可接收草稿"]
+    captionPref -->|Hex 支持流式| hexWindow["新窗口有字才替换上一窗口的确认稿，仅整句定稿可投递"]
+    hexWindow --> providerPartial
+    captionPref -->|Apple / OpenAI 兼容| providerPartial["音频会话获准时绑定 token，首帧前即可接收草稿"]
     captionPref -->|外部音频路由的普通听写| markedWatch["DictationRelay：按本次 token 观察当前可编辑字段的组字与焦点"]
     markedWatch -->|新预编辑文字| imeDraft["当前会话的临时字幕"]
     markedWatch -->|焦点离开或标记区清空| clearCaption["立即清空字幕"]
     captionPref -->|不支持| dotOnly["仅收窄点阵，收尾不首开字幕"]
+    captionPref -->|托管本机识别| managedSpan["已确认段按本句令牌显示"]
+    managedSpan --> providerPartial
+    captionPref -->|托管 Qwen| managedPreview["非静音包起算 300 毫秒首试，随后按秒预览。同切点的完整窗口兼作余音预计算"]
+    managedPreview -->|新草稿替换显示| providerPartial
+    managedPreview -->|确认分段、撤销或松键| stopPreview["作废在途草稿，保留定稿的全部样本"]
     providerPartial --> caption["屏幕内侧的非激活字幕窗：顶部点阵下方、底部点阵上方"]
     imeDraft --> caption
     captionPref -->|已接管输入上下文| slotDraft["接收槽确认段与预编辑优先"]

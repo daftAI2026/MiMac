@@ -25,3 +25,5 @@
 
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 - Before posting a direct Unicode event, check the concrete editor’s focus flag from the existing leaf batch. The app can report the frozen editor just before focus moves. Preserve the opaque-container and unavailable-attribute paths. The browser case `focus_between_batches` moves real focus after the application reply.
+
+- 初次批读已给出前台窗口和焦点控件时，窗口属性返回 AXCannotComplete 可在原时限内重读同一个窗口一次。沿用原控件和输入计数，消耗既有重取额度。窗口仍不可验证或焦点变化就停止。完整宿主用例覆盖瞬时失败、持续失败和读取期间切框。

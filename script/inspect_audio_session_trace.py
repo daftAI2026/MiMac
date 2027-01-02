@@ -149,11 +149,20 @@ SEED_FAILURE = {"seed_phase", "seed_http_status", "seed_dial_ms", "seed_upgrade_
                 "seed_init_write_ms", "seed_ack_ms", "seed_final_wait_ms"}
 SEED_FIELDS = SEED_FINAL | SEED_FAILURE
 WORKER_FIELDS = {"worker_generation", "worker_request_issued", "worker_exit_reason"}
+WORKER_BACKEND_FIELDS = {"worker_backend", "worker_mlx_fallback"}
+WORKER_BACKENDS = {"mlx", "gguf", "whisper", "sherpa"}
+WORKER_TIMING_FIELDS = {"worker_start_ms", "worker_queue_ms", "worker_ready_wait_ms",
+                        "worker_decode_ms", "worker_tail_ms", "worker_requests"}
+DECODER_FIELDS = {"decoder_reports", "kv_reused", "prefilled", "guess_checked", "guess_accepted",
+                  "shadow_checked", "dflash_proposed", "dflash_accepted", "dflash_failed"}
+WINDOW_FIELDS = {"window_eligible", "window_parents", "window_reported", "window_hits", "window_reused"}
+WINDOW_MISS_FIELDS = {"window_miss_empty", "window_miss_owner", "window_miss_short", "window_miss_features"}
 TAIL_FIELDS = {"tail_parents", "tail_reported", "tail_checked", "tail_kept"}
 LOCAL_AUDIO_FIELDS = {"localasr_audio_stats_samples", "digital_zero_skips", "nonzero_pcm"}
 WORKER_EXITS = {"none", "unexpected_exit", "reclaimed", "idle_timeout", "context_cancelled",
                 "deadline_exceeded", "protocol_cancelled", "retired", "runtime_closed", "unknown"}
-OPTIONAL_TRACE_FIELDS |= SEED_FIELDS | WORKER_FIELDS | LOCAL_AUDIO_FIELDS | TAIL_FIELDS
+OPTIONAL_TRACE_FIELDS |= (SEED_FIELDS | WORKER_FIELDS | WORKER_TIMING_FIELDS | LOCAL_AUDIO_FIELDS
+                          | WORKER_BACKEND_FIELDS | DECODER_FIELDS | TAIL_FIELDS | WINDOW_FIELDS | WINDOW_MISS_FIELDS)
 
 
 def parse_seed(fields, record, line_number):
@@ -249,6 +258,39 @@ def parse_metrics(fields, record, line_number):
         receipt["worker_generation"] = metric_integer(fields["worker_generation"], line_number, low=1)
         receipt["worker_request_issued"] = fields["worker_request_issued"] == "1"
         receipt["worker_exit_reason"] = fields["worker_exit_reason"]
+    worker_timing = fields.keys() & WORKER_TIMING_FIELDS
+    if worker_timing:
+        if worker != WORKER_FIELDS or worker_timing != WORKER_TIMING_FIELDS:
+            raise ValueError(f"line {line_number}: incomplete worker timing receipt")
+        for key in WORKER_TIMING_FIELDS:
+            value = fields[key]
+            if not re.fullmatch(r"[0-9]{1,20}", value):
+                raise ValueError(f"line {line_number}: invalid worker timing metric")
+            receipt[key] = metric_integer(value, line_number)
+    backend = fields.keys() & WORKER_BACKEND_FIELDS
+    if backend:
+        if (backend != WORKER_BACKEND_FIELDS or worker != WORKER_FIELDS
+                or fields["worker_backend"] not in WORKER_BACKENDS
+                or fields["worker_mlx_fallback"] not in {"0", "1"}
+                or (fields["worker_mlx_fallback"] == "1" and fields["worker_backend"] != "gguf")):
+            raise ValueError(f"line {line_number}: invalid worker backend receipt")
+        receipt["worker_backend"] = fields["worker_backend"]
+        receipt["worker_mlx_fallback"] = fields["worker_mlx_fallback"] == "1"
+    decoder = fields.keys() & DECODER_FIELDS
+    if decoder:
+        if (decoder != DECODER_FIELDS or worker != WORKER_FIELDS or receipt is None
+                or receipt.get("worker_backend") != "mlx"):
+            raise ValueError(f"line {line_number}: incomplete or non-MLX decoder receipt")
+        if any(not re.fullmatch(r"[0-9]{1,19}", fields[key]) for key in DECODER_FIELDS):
+            raise ValueError(f"line {line_number}: invalid decoder count")
+        counts = {key: metric_integer(fields[key], line_number, high=2**63 - 1) for key in DECODER_FIELDS}
+        if (counts["decoder_reports"] == 0
+                or counts["prefilled"] > counts["kv_reused"]
+                or counts["guess_accepted"] > counts["guess_checked"]
+                or counts["shadow_checked"] > counts["guess_checked"]
+                or counts["dflash_accepted"] > counts["dflash_proposed"]):
+            raise ValueError(f"line {line_number}: inconsistent decoder receipt")
+        receipt.update(counts)
     audio = fields.keys() & LOCAL_AUDIO_FIELDS
     if audio:
         if not worker or audio != LOCAL_AUDIO_FIELDS or fields["nonzero_pcm"] not in {"0", "1"}:
@@ -260,6 +302,32 @@ def parse_metrics(fields, record, line_number):
                 or (skips and (nonzero or not count))):
             raise ValueError(f"line {line_number}: conflicting local audio receipt")
         receipt.update(localasr_audio_stats_samples=count, digital_zero_skips=skips, nonzero_pcm=nonzero)
+    windows = fields.keys() & WINDOW_FIELDS
+    window_misses = fields.keys() & WINDOW_MISS_FIELDS
+    if window_misses and window_misses != WINDOW_MISS_FIELDS:
+        raise ValueError(f"line {line_number}: incomplete acoustic window miss receipt")
+    if windows:
+        if not audio or windows != WINDOW_FIELDS:
+            raise ValueError(f"line {line_number}: incomplete acoustic window receipt")
+        counts = {key: metric_integer(fields[key], line_number) for key in WINDOW_FIELDS}
+        if (not counts["window_hits"] <= counts["window_reported"] <= counts["window_parents"] <= counts["window_eligible"]
+                or counts["window_reused"] < counts["window_hits"]
+                or (counts["window_reused"] and not counts["window_hits"])
+                or (counts["window_eligible"] and not receipt["worker_request_issued"])):
+            raise ValueError(f"line {line_number}: conflicting acoustic window receipt")
+        if window_misses:
+            miss_counts = {}
+            for key in WINDOW_MISS_FIELDS:
+                value = fields[key]
+                if not re.fullmatch(r"[0-9]{1,20}", value):
+                    raise ValueError(f"line {line_number}: invalid acoustic window miss count")
+                miss_counts[key] = metric_integer(value, line_number)
+            if sum(miss_counts.values()) > counts["window_reported"] - counts["window_hits"]:
+                raise ValueError(f"line {line_number}: conflicting acoustic window miss receipt")
+            counts.update(miss_counts)
+        receipt.update(counts)
+    elif window_misses:
+        raise ValueError(f"line {line_number}: incomplete acoustic window receipt")
     tail = fields.keys() & TAIL_FIELDS
     if tail:
         if not audio or tail != TAIL_FIELDS:

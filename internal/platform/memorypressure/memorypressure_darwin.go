@@ -1,7 +1,7 @@
 //go:build darwin
 
 // [INPUT] libSystem dispatch memory-pressure source events.
-// [OUTPUT] WARN/CRITICAL callbacks and synchronous watcher shutdown.
+// [OUTPUT] NORMAL/WARN/CRITICAL callbacks and synchronous watcher shutdown.
 // [POS] Darwin implementation of the host memory-pressure bridge. Update CLAUDE.md when this changes.
 package memorypressure
 
@@ -15,6 +15,7 @@ import (
 
 const (
 	libSystemPath                  = "/usr/lib/libSystem.B.dylib"
+	dispatchMemoryPressureNormal   = uintptr(0x01)
 	dispatchMemoryPressureWarn     = uintptr(0x02)
 	dispatchMemoryPressureCritical = uintptr(0x04)
 )
@@ -81,7 +82,7 @@ func Watch(onPressure func(Level)) (func(), error) {
 		clearWatcher()
 		return func() {}, errors.New("memory pressure: default dispatch queue unavailable")
 	}
-	source := api.sourceCreate(sourceType, 0, dispatchMemoryPressureWarn|dispatchMemoryPressureCritical, queue)
+	source := api.sourceCreate(sourceType, 0, dispatchMemoryPressureNormal|dispatchMemoryPressureWarn|dispatchMemoryPressureCritical, queue)
 	if source == 0 {
 		clearWatcher()
 		return func() {}, errors.New("memory pressure: dispatch source unavailable")
@@ -182,6 +183,9 @@ func levelForDispatchFlags(flags uintptr) (Level, bool) {
 	}
 	if flags&dispatchMemoryPressureWarn != 0 {
 		return Warning, true
+	}
+	if flags&dispatchMemoryPressureNormal != 0 {
+		return Normal, true
 	}
 	return 0, false
 }

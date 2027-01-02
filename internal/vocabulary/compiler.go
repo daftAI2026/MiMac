@@ -61,6 +61,44 @@ func CompileLocalPrompt(v *PressView, maxTerms, maxRunes int) string {
 	return b.String()
 }
 
+// CompileLocalContext prepares whole terms for dictionary-aware models.
+// The worker can take a shorter prefix. Preserve scope and priority order.
+func CompileLocalContext(v *PressView, maxTerms, maxChars int) string {
+	if v == nil || maxTerms <= 0 || maxChars <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	seen := make(map[string]bool)
+	for _, e := range v.entries {
+		if !e.Hint {
+			continue
+		}
+		term := strings.Join(strings.Fields(e.Term), " ")
+		key := strings.ToLower(term)
+		if term == "" || seen[key] || strings.Contains(term, "<|") {
+			continue
+		}
+		n := utf8.RuneCountInString(term)
+		if b.Len() > 0 {
+			n++
+		}
+		if n > maxChars {
+			break
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(term)
+		seen[key] = true
+		maxChars -= n
+		maxTerms--
+		if maxTerms == 0 || maxChars == 0 {
+			break
+		}
+	}
+	return b.String()
+}
+
 // CompileDoubaoCorpusContext returns the inner JSON as a string. Assign it
 // directly to corpus.context and marshal the outer request once. Charge one
 // estimated token per encoded UTF-8 byte, including all JSON syntax and escapes.

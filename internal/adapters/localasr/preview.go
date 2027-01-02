@@ -65,7 +65,7 @@ func (r *Runtime) unlockRequest(load *workerLoad, preview bool) {
 
 // runPreview holds requestMu until both the sole reader and the cancel writer
 // have finished. Start the watchdog even if a pipe write is still blocked.
-func (r *Runtime) runPreview(ctx context.Context, load *workerLoad, id string, pcm []byte, request *workerRequest) (string, bool, error) {
+func (r *Runtime) runPreview(ctx context.Context, load *workerLoad, id string, pcm []byte, request *workerRequest, options RequestOptions) (string, bool, error) {
 	w := load.worker
 	sent := make(chan bool, 1)
 	var timer *time.Timer
@@ -98,7 +98,7 @@ func (r *Runtime) runPreview(ctx context.Context, load *workerLoad, id string, p
 			}
 		}
 	}()
-	issued, err := w.send(ctx, id, pcm, request.options)
+	issued, err := w.send(ctx, id, pcm, options)
 	request.issued.Store(issued)
 	sent <- err == nil
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -107,7 +107,7 @@ func (r *Runtime) runPreview(ctx context.Context, load *workerLoad, id string, p
 	if err != nil {
 		return "", false, err
 	}
-	return w.result(id, issued, nil)
+	return w.result(id, issued, options)
 }
 
 // Called with mu held. No retirement, pressure fence or switch of model may
@@ -145,7 +145,7 @@ func (r *Runtime) recoverFinal(ctx context.Context, load *workerLoad, request *w
 		release := r.acquireActivity(activityForPressStartup)
 		r.mu.Lock()
 		if r.failedPreview == load && ctx.Err() == nil {
-			r.ensureWorker(load.plugin, load.model, startupForPress, release)
+			r.ensureWorker(load.plugin, load.model, startupForPress, release, load.worker.backend)
 		} else {
 			defer release()
 		}

@@ -1,4 +1,4 @@
-// [INPUT] MyGo host lifecycle, settings window callbacks and independent Dev flags.
+// [INPUT] MyGo host lifecycle, settings window callbacks and isolated Dev checks.
 // [OUTPUT] Host egress policy, workspace and plugin lifecycle, tray recovery receipts and opt-in host diagnostics.
 // [POS] Product entry point and composition root. Update CLAUDE.md.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -317,6 +317,7 @@ func main() {
 	showSettingsSpecified := false
 	smoke := flag.Duration("smoke-duration", 0, "quit after a bounded host smoke run (1s to 30s)")
 	capturePath := flag.String("host-capture", "", "capture this app settings content as PNG to this explicit path")
+	verifyASR := flag.Bool("verify-offline-asr", false, "isolated Dev only: verify one synthetic managed Qwen request and exit")
 	reportPath := flag.String("host-report", "", "write host lifecycle metadata to this explicit path")
 	hostDataDir := flag.String("host-data-dir", "", "isolated development only: use an existing configuration directory")
 	voiceReportPath := flag.String("voice-overlay-report", "", "write bounded I/O timing and frequency/display metadata on exit; excludes PCM and text")
@@ -378,6 +379,20 @@ func main() {
 	if identityErr != nil {
 		fmt.Fprintln(os.Stderr, identityErr)
 		os.Exit(2)
+	}
+	if *verifyASR {
+		if !development || bundleID != "dev.mimac.app.dev" || *deviceAccess || flag.NFlag() != 1 || flag.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, "verify-offline-asr runs alone in the isolated development bundle")
+			os.Exit(2)
+		}
+		if !mygo.App.RequestSingleInstanceLock() {
+			os.Exit(2)
+		}
+		if err := verifyOfflineASR(os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "offline ASR check:", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if *hostDataDir != "" {
 		if !development || *deviceAccess || !filepath.IsAbs(*hostDataDir) {

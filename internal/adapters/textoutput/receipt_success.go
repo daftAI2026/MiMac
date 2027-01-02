@@ -1,5 +1,5 @@
 // [INPUT] Submitted direct target.
-// [OUTPUT] Successful delivery diagnostics and write-phase timings.
+// [OUTPUT] Successful delivery diagnostics including the first AX stage and write-phase timings.
 // [POS] Text delivery receipts.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -23,6 +23,7 @@ func (d *DictationTarget) FinalDiagnostic() DeliveryDiagnostic {
 	dgn.Timing = s.directTiming
 	dgn.Step, dgn.Sent, dgn.Readback = "readback", true, "confirmed"
 	dgn.FirstAXCode, dgn.LastAXCode = s.directFinalAXCode, s.directFinalAXCode
+	dgn.FirstAXStep = s.directFinalFirstAXStep
 	dgn.RemainingMS, dgn.RefetchAdopted, dgn.RefetchSkip = s.directFinalRemaining, s.directFinalReads == 1, "none"
 	dgn.CaptureCheckStep = s.captureCheck.CaptureCheckStep
 	dgn.CaptureCheckReject = s.captureCheck.CaptureCheckReject

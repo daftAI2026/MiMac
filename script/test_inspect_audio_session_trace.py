@@ -99,6 +99,125 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_trace_line(bad, 1)
 
+    def test_worker_timing_metrics_are_optional_atomic_and_nonnegative_integers(self):
+        failure = row("2026-11-28T10:00:04Z", session=8, event="failed", result="worker_exited") + pcm_fields(cutoff=1)
+        worker = " worker_generation=2 worker_request_issued=1 worker_exit_reason=none"
+        legacy = parse_trace_line(failure + worker, 1)["pcm_receipt"]
+        self.assertNotIn("worker_start_ms", legacy)
+
+        timing = (" worker_start_ms=2 worker_queue_ms=99 worker_ready_wait_ms=0"
+                  " worker_decode_ms=0 worker_tail_ms=7 worker_requests=0")
+        receipt = parse_trace_line(failure + worker + timing, 1)["pcm_receipt"]
+        self.assertEqual({key: receipt[key] for key in (
+            "worker_start_ms", "worker_queue_ms", "worker_ready_wait_ms",
+            "worker_decode_ms", "worker_tail_ms", "worker_requests",
+        )}, {
+            "worker_start_ms": 2, "worker_queue_ms": 99, "worker_ready_wait_ms": 0,
+            "worker_decode_ms": 0, "worker_tail_ms": 7, "worker_requests": 0,
+        })
+
+        tokens = timing.split()
+        for missing in ("worker_start_ms", "worker_queue_ms", "worker_ready_wait_ms",
+                        "worker_decode_ms", "worker_tail_ms", "worker_requests"):
+            partial = " " + " ".join(token for token in tokens if not token.startswith(missing + "="))
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                parse_trace_line(failure + worker + partial, 1)
+
+        for field, invalid in (("worker_start_ms", "-1"), ("worker_queue_ms", "1.0"),
+                               ("worker_ready_wait_ms", "+1"),
+                               ("worker_decode_ms", "18446744073709551616"),
+                               ("worker_tail_ms", "private"), ("worker_requests", "-0")):
+            malformed = timing.replace(field + "=" + next(
+                token.split("=", 1)[1] for token in tokens if token.startswith(field + "=")),
+                field + "=" + invalid)
+            with self.subTest(field=field, invalid=invalid), self.assertRaises(ValueError):
+                parse_trace_line(failure + worker + malformed, 1)
+
+        with self.assertRaises(ValueError):
+            parse_trace_line(failure + timing, 1)
+
+    def test_worker_backend_receipt_is_optional_closed_and_scoped(self):
+        failure = row("2026-11-28T10:00:04Z", session=8, event="failed", result="worker_exited") + pcm_fields(cutoff=1)
+        worker = " worker_generation=2 worker_request_issued=1 worker_exit_reason=none"
+        legacy = parse_trace_line(failure + worker, 1)["pcm_receipt"]
+        self.assertNotIn("worker_backend", legacy)
+        self.assertNotIn("worker_mlx_fallback", legacy)
+
+        for backend, fallback in (("mlx", "0"), ("gguf", "0"), ("gguf", "1"),
+                                  ("whisper", "0"), ("sherpa", "0")):
+            with self.subTest(backend=backend, fallback=fallback):
+                receipt = parse_trace_line(
+                    failure + worker + f" worker_backend={backend} worker_mlx_fallback={fallback}", 1
+                )["pcm_receipt"]
+                self.assertEqual(receipt["worker_backend"], backend)
+                self.assertIs(receipt["worker_mlx_fallback"], fallback == "1")
+
+        for extra in (
+            " worker_backend=mlx",
+            " worker_mlx_fallback=0",
+            " worker_backend=private-input worker_mlx_fallback=0",
+            " worker_backend=mlx worker_mlx_fallback=2",
+            " worker_backend=mlx worker_mlx_fallback=1",
+            " worker_backend=whisper worker_mlx_fallback=1",
+            " worker_backend=sherpa worker_mlx_fallback=1",
+        ):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                parse_trace_line(failure + worker + extra, 1)
+
+        with self.assertRaises(ValueError):
+            parse_trace_line(failure + " worker_backend=gguf worker_mlx_fallback=0", 1)
+
+    def test_mlx_decoder_receipt_is_optional_atomic_and_consistent(self):
+        failure = row("2026-11-28T10:00:04Z", session=8, event="failed", result="worker_exited") + pcm_fields(cutoff=1)
+        worker = " worker_generation=2 worker_request_issued=1 worker_exit_reason=none"
+        mlx = " worker_backend=mlx worker_mlx_fallback=0"
+        legacy = parse_trace_line(failure + worker + mlx, 1)["pcm_receipt"]
+        self.assertNotIn("decoder_reports", legacy)
+
+        decoder = (" decoder_reports=2 kv_reused=9 prefilled=4 guess_checked=7 guess_accepted=5"
+                   " shadow_checked=3 dflash_proposed=8 dflash_accepted=6 dflash_failed=2")
+        receipt = parse_trace_line(failure + worker + mlx + decoder, 1)["pcm_receipt"]
+        expected = {
+            "decoder_reports": 2, "kv_reused": 9, "prefilled": 4, "guess_checked": 7,
+            "guess_accepted": 5, "shadow_checked": 3, "dflash_proposed": 8,
+            "dflash_accepted": 6, "dflash_failed": 2,
+        }
+        self.assertEqual({key: receipt[key] for key in expected}, expected)
+        self.assertNotIn("recognized_text", receipt)
+        self.assertNotIn("transcript", receipt)
+
+        zero_counts = (" decoder_reports=1 kv_reused=0 prefilled=0 guess_checked=0 guess_accepted=0"
+                       " shadow_checked=0 dflash_proposed=0 dflash_accepted=0 dflash_failed=0")
+        self.assertEqual(parse_trace_line(failure + worker + mlx + zero_counts, 1)["pcm_receipt"]["decoder_reports"], 1)
+
+        tokens = decoder.split()
+        for missing in expected:
+            partial = " " + " ".join(token for token in tokens if not token.startswith(missing + "="))
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                parse_trace_line(failure + worker + mlx + partial, 1)
+
+        for field, invalid in (("decoder_reports", "0"), ("kv_reused", "-1"), ("prefilled", "1.0"),
+                               ("guess_checked", "+1"), ("guess_accepted", "18446744073709551616"),
+                               ("shadow_checked", "-0"), ("dflash_proposed", "private"),
+                               ("dflash_accepted", "-2"), ("dflash_failed", "99999999999999999999")):
+            original = next(token.split("=", 1)[1] for token in tokens if token.startswith(field + "="))
+            malformed = decoder.replace(field + "=" + original, field + "=" + invalid)
+            with self.subTest(field=field, invalid=invalid), self.assertRaises(ValueError):
+                parse_trace_line(failure + worker + mlx + malformed, 1)
+
+        for bad in (decoder,
+                    failure + worker + decoder,
+                    failure + worker + " worker_backend=gguf worker_mlx_fallback=0" + decoder,
+                    failure + worker + " worker_backend=whisper worker_mlx_fallback=0" + decoder,
+                    failure + " worker_backend=mlx worker_mlx_fallback=0" + decoder,
+                    failure + worker + mlx + decoder.replace("prefilled=4", "prefilled=10"),
+                    failure + worker + mlx + decoder.replace("guess_accepted=5", "guess_accepted=8"),
+                    failure + worker + mlx + decoder.replace("shadow_checked=3", "shadow_checked=8"),
+                    failure + worker + mlx + decoder.replace("dflash_accepted=6", "dflash_accepted=9"),
+                    failure + worker + mlx + decoder + " transcript=private_words"):
+            with self.assertRaises(ValueError):
+                parse_trace_line(bad, 1)
+
     def test_seed_final_and_failure_are_typed_and_scoped(self):
         base = row("2026-11-28T10:00:04Z", session=8, event="drained") + pcm_fields()
         final = (" seed_frames=3 seed_samples=12 seed_tail_samples=2 seed_reported_audio_ms=-1"
@@ -150,6 +269,37 @@ class AudioSessionTraceInspectionTests(unittest.TestCase):
             tail = " tail_parents=1 tail_reported=1 tail_checked=8 tail_kept=7"
             self.assertNotIn("tail_kept", read(local + stats))
             self.assertEqual(read(local + stats + tail)["tail_kept"], 7)
+            windows = " window_eligible=4 window_parents=3 window_reported=2 window_hits=1 window_reused=2"
+            self.assertNotIn("window_hits", read(local + stats + tail))
+            self.assertEqual(read(local + stats + windows + tail)["window_hits"], 1)
+            misses = (" window_miss_empty=1 window_miss_owner=0"
+                      " window_miss_short=0 window_miss_features=0")
+            with_misses = read(local + stats + windows + misses + tail)
+            self.assertEqual({key: with_misses[key] for key in (
+                "window_miss_empty", "window_miss_owner", "window_miss_short", "window_miss_features",
+            )}, {
+                "window_miss_empty": 1, "window_miss_owner": 0,
+                "window_miss_short": 0, "window_miss_features": 0,
+            })
+            no_misses = misses.replace("empty=1", "empty=0")
+            self.assertEqual(read(local + stats + windows + no_misses)["window_miss_empty"], 0)
+            unknown_zero_reuse = windows.replace("hits=1", "hits=0").replace("reused=2", "reused=0")
+            unknown_zero_receipt = read(local + stats + unknown_zero_reuse)
+            self.assertNotIn("window_miss_empty", unknown_zero_receipt)
+            for bad in (windows.replace("eligible=4", "eligible=2"), windows.replace("reported=2", "reported=0"),
+                        windows.replace("hits=1", "hits=0"), windows.replace("reused=2", "reused=0"),
+                        windows.replace("reported=2", "reported=4"), windows.split(" window_hits")[0]):
+                with self.assertRaises(ValueError):
+                    read(local + stats + bad)
+            for bad in (windows + misses.replace("features=0", "features=1"),
+                        windows + misses.replace("empty=1", "empty=-1"),
+                        windows + misses.replace("owner=0", "owner=-0"),
+                        windows + misses.replace("short=0", "short=1.0"),
+                        windows + misses.replace("empty=1", "empty=2"),
+                        windows + misses.split(" window_miss_features")[0],
+                        local + stats + misses):
+                with self.assertRaises(ValueError):
+                    read(local + stats + bad)
             unknown = " tail_parents=1 tail_reported=0 tail_checked=0 tail_kept=0"
             self.assertEqual(read(local + stats + unknown)["tail_reported"], 0)
             for bad in (local + tail, local + stats + tail.replace("=8", "=6"),

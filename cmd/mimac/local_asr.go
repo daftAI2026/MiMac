@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"reflect"
 
 	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/voicetools"
@@ -99,18 +97,8 @@ func localRecognition(config audioRouteConfig, capture func() (transcriptTarget,
 			return nil, errOfflineRetire
 		}
 		var sink *localasr.Recognizer
-		if v != nil && v.prompt != "" && managedQwen(config.local) {
-			// OpenWithOptions reads a path. Revalidate the admitted catalog entry
-			// and its assets before allowing a per-request prompt.
-			plugin := config.local
-			current, checkErr := localasr.InspectModel(lease.ctx, filepath.Dir(filepath.Dir(plugin.Path)), plugin.ID)
-			if checkErr != nil {
-				err = checkErr
-			} else if !reflect.DeepEqual(plugin, current) {
-				err = localasr.ErrManifest
-			} else {
-				sink, err = runtime.OpenWithOptions(lease.ctx, plugin.Path, localasr.RequestOptions{Prompt: v.prompt})
-			}
+		if v != nil && (v.prompt != "" || v.localContext != "") && managedQwen(config.local) {
+			sink, err = runtime.OpenVerifiedWithOptions(lease.ctx, config.local, localasr.RequestOptions{Prompt: v.prompt, LocalContext: v.localContext})
 		} else if config.local != nil {
 			sink, err = runtime.OpenVerified(lease.ctx, config.local)
 		} else {

@@ -1,7 +1,7 @@
 //go:build darwin && mimac_direct_matrix
 
 // [INPUT] 隔离编辑器和按键用例
-// [OUTPUT] 核对编辑器角色、滚动同叶、控件销毁、选区复读、实际写入、旁路字段和剪贴板
+// [OUTPUT] 核对窗口读取、编辑器角色、滚动同叶、控件销毁、选区复读、实际写入、旁路字段和剪贴板
 // [POS] 原生编辑器用例和预期结果回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -25,6 +25,9 @@ func browserDirectMatrixCases() []matrixCase {
 		{"last_click", "input", "field2", "move_caret", false, nil},
 		{"click_selection", "input", "field2", "same_range", false, textoutput.ErrSelectionChanged},
 		{"dom_rewrap", "opaque", "opaque", "rewrap", false, nil},
+		{"window_once", "input", "input", "", false, nil},
+		{"window_persistent", "input", "input", "", false, textoutput.ErrNativeAX},
+		{"window_switch", "input", "field2", "", false, textoutput.ErrFocusedElementChanged},
 		{"capture_leaf", "opaque", "opaque", "", false, nil},
 		{"capture_parent", "opaque", "opaque", "", false, nil},
 		{"lock_gap_once", "input", "input", "", false, nil},
@@ -82,6 +85,9 @@ func cocoaDirectMatrixCases() []matrixCase {
 		{"click_selection", "field", "field2", "same_range", false, textoutput.ErrSelectionChanged},
 		{"copy_before_post", "window", "window", "", false, textoutput.ErrClipboardChanged},
 		{"textview", "textview", "textview", "", false, nil},
+		{"window_once", "field", "field", "", false, nil},
+		{"window_persistent", "field", "field", "", false, textoutput.ErrNativeAX},
+		{"window_switch", "field", "field2", "", false, textoutput.ErrNotEditable},
 		{"capture_leaf", "field", "field", "", false, nil},
 		{"capture_parent", "field", "field", "", false, nil},
 		{"lock_gap_once", "field", "field", "", false, nil},
@@ -265,6 +271,9 @@ func (tc matrixCase) checkReceipt(t *testing.T, after fixtureResult, start time.
 	case tc.reject != nil:
 		if tc.name == "password_after_borrow" && diagnostic.Step != "before_post" || tc.name == "password_before_borrow" && diagnostic.Step != "before_borrow" {
 			t.Fatalf("wrong lease phase %s", diagnostic.Step)
+		}
+		if tc.name == "window_switch" && tc.start == "field" && (diagnostic.Reason != "unfocused" || diagnostic.Step != "capability") {
+			t.Fatalf("expected old field to report loss of focus: %+v", diagnostic)
 		}
 		if !errors.Is(deliveryErr, tc.reject) {
 			t.Fatalf("unexpected rejection: %v", deliveryErr)

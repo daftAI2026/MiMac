@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"mimac.local/mimac/internal/adapters/localasr"
 	"mimac.local/mimac/internal/platform/permissionguide"
 	"mimac.local/mimac/internal/platform/secretstore"
 	"mimac.local/mimac/internal/textcleanup"
@@ -31,13 +32,14 @@ type vocabularyHost struct {
 }
 
 type compiledVocabulary struct {
-	host     *vocabularyHost
-	store    *vocabulary.Store
-	view     *vocabulary.PressView
-	prompt   string
-	aliases  textcleanup.AliasTable
-	terms    textcleanup.Terms
-	hasExact bool
+	host         *vocabularyHost
+	store        *vocabulary.Store
+	view         *vocabulary.PressView
+	prompt       string
+	localContext string
+	aliases      textcleanup.AliasTable
+	terms        textcleanup.Terms
+	hasExact     bool
 }
 
 func (s *shell) mountVocabulary(dir string) {
@@ -99,7 +101,8 @@ func (h *vocabularyHost) publish() {
 		h.current.Store(nil)
 		return
 	}
-	v := &compiledVocabulary{host: h, store: h.store, view: view, prompt: vocabulary.CompileLocalPrompt(view, 8, 128)}
+	v := &compiledVocabulary{host: h, store: h.store, view: view, prompt: vocabulary.CompileLocalPrompt(view, 8, 128),
+		localContext: vocabulary.CompileLocalContext(view, localasr.MaxContextTerms, localasr.MaxContextChars)}
 	var terms []string
 	var aliases []textcleanup.Alias
 	for _, e := range view.Entries() {

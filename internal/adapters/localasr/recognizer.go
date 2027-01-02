@@ -20,17 +20,26 @@ func Open(ctx context.Context, path string) (*Recognizer, error) {
 
 // RequestOptions applies only to the current managed recognition.
 type RequestOptions struct {
+	review  *finalReview // borrowed for one synchronous call, never stored on a press
+	decoder *decoderLink
+	timing  *WorkerTiming // call-local receipt, never sent or retained by the worker
 	// Prompt is a speech-approved hint frozen by the caller for this press.
 	// Leave empty for unknown speech evidence. Use at most eight LF-separated
 	// terms and 128 UTF-8 bytes. Unsupported or invalid hints are ignored.
-	Prompt        string
-	prefetch      bool            // request one idle acoustic window, without decoder output
-	prefetchDraft bool            // request a checked short-tail hint, never a transcript
-	draft         string          // set internally only after the same worker has completed a pause
-	windowParent  string          // ID of the preceding preview in this press
-	tailReceipt   *ShortTailStats // only on a foreground handoff of a short tail
-	retainWindows bool            // only set on previews that can lend complete windows
+	Prompt string
+	// LocalContext holds the scoped dictionary for models with a negotiated
+	// larger context. Never sent to imported endpoints or legacy workers.
+	LocalContext  string
+	prefetch      bool                 // request one idle acoustic window, without decoder output
+	prefetchDraft bool                 // request a checked short-tail hint, never a transcript
+	draft         string               // set internally only after the same worker has completed a pause
+	windowParent  string               // ID of the preceding preview in this press
+	windowReceipt *AcousticWindowStats // one foreground request, merged on success only
+	tailReceipt   *ShortTailStats      // only on a foreground handoff of a short tail
+	retainWindows bool                 // only set on previews that can lend complete windows
 }
+
+func (o RequestOptions) prompted() bool { return o.Prompt != "" || o.LocalContext != "" }
 
 // Open freezes the manifest for one press. Imported HTTP plugins revalidate
 // files immediately. The managed worker validates files before a cold load.
@@ -136,10 +145,8 @@ func (r *Runtime) managedRecognizer(ctx context.Context, load *workerLoad, relea
 			managed.restart = func(ctx context.Context, confirmed int64, failure error) (pieceDecoder, error) {
 				return r.resumeSuffix(ctx, load, request, confirmed, failure)
 			}
-			if request.options.Prompt == "" {
-				managed.prefetch = func(ctx context.Context, start int64, pcm []byte) {
-					r.prefetchTail(ctx, load, request, start, pcm)
-				}
+			managed.prefetch = func(ctx context.Context, start int64, pcm []byte) {
+				r.prefetchTail(ctx, load, request, start, pcm)
 			}
 		}
 		sink = managed
@@ -157,6 +164,12 @@ func InspectModel(ctx context.Context, root, id string) (*Plugin, error) {
 
 // OpenVerified rejects a manifest replacement between menu validation and admission.
 func (r *Runtime) OpenVerified(ctx context.Context, verified *Plugin) (*Recognizer, error) {
+	return r.OpenVerifiedWithOptions(ctx, verified, RequestOptions{})
+}
+
+// OpenVerifiedWithOptions binds per-press options to the same checked
+// manifest and assets as the worker, with a single read on admission.
+func (r *Runtime) OpenVerifiedWithOptions(ctx context.Context, verified *Plugin, options RequestOptions) (*Recognizer, error) {
 	if verified == nil {
 		return nil, ErrManifest
 	}
@@ -172,7 +185,7 @@ func (r *Runtime) OpenVerified(ctx context.Context, verified *Plugin) (*Recogniz
 			return nil, err
 		}
 	}
-	return r.openPlugin(ctx, p, RequestOptions{})
+	return r.openPlugin(ctx, p, options)
 }
 
 func (r *Runtime) openPlugin(ctx context.Context, plugin *Plugin, options RequestOptions) (*Recognizer, error) {
@@ -250,14 +263,19 @@ func (s *Recognizer) EnableEarlySegmentation() error {
 	return c.enableEarlySegmentationAt(nil, windowStart)
 }
 
-// SetPartialHandler exposes only completed, cumulative speech spans. Captions
-// are optional and never change segmentation, finalization or model input.
+// SetPartialHandler publishes confirmed spans and, on managed Qwen, optional
+// tentative captions. Neither advances the final request or the piece cursor.
 func (s *Recognizer) SetPartialHandler(handler func(string, string)) error {
 	if c, ok := s.Sink.(*continuousSink); ok {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.sealed || c.closed {
 			return openaispeech.ErrSessionEnded
+		}
+		c.cancelCaptionLocked()
+		c.caption = nil
+		if handler != nil {
+			c.caption = s.newCaptionPreview(c)
 		}
 		c.partial = handler
 	}

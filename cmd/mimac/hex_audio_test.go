@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"mimac.local/mimac/internal/dictation"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -458,5 +460,100 @@ func TestDirectHexFinalReceiptsKeepFirstTextAndTarget(t *testing.T) {
 				t.Fatalf("first delivery = %v, first=%v, later=%v", err, atFirst.inserted(), later.inserted())
 			}
 		})
+	}
+}
+
+// Keep the shared caption path covered even when only the recognizer changes.
+func TestHexCaptionContinuesAcrossStableAndTentativeRevisions(t *testing.T) {
+	token := voiceInterimTestToken(t, 1)
+	var feed voiceInterimFeed
+	feed.SetEnabled(true)
+	session := dictation.NewSession(token)
+	feed.bindWorkflow(token, session)
+	sink := &hexSessionSink{token: token, stream: newHexRouteTestStream(1), onPartial: feed.publishProvider}
+	caption := &fakeVoiceCaption{}
+	view := &voiceDotView{newCaption: func() (voiceCaptionView, error) { return caption, nil }}
+	for i, e := range []hexapi.Event{
+		{Type: "partial", Tentative: "先说"},
+		{Type: "partial", Stable: "先说", Tentative: " 今天"},
+		{Type: "partial", Stable: "先说", Tentative: " 明天"},
+		{Type: "partial", Stable: strings.Repeat("长句", maxVoiceInterimScanBytes), Tentative: " 仍在继续"},
+		{Type: "partial", Stable: strings.Repeat("长句", maxVoiceInterimScanBytes), Tentative: " 最后一句"},
+	} {
+		sink.receiveEvent(e)
+		d := feed.Snapshot(token)
+		view.syncCaption(voiceOverlayFrame{Visible: true, ShowLiveText: true, Token: token, InterimStable: d.Stable, InterimTentative: d.Tentative}, time.Now())
+		if len(caption.updates) != i+1 || caption.updates[i].tentative != e.Tentative {
+			t.Fatalf("revision %d did not reach caption renderer", i)
+		}
+	}
+	session.Receive(dictation.Event{Token: token, Kind: dictation.EventFinal, Text: "整句"})
+	sink.receiveEvent(hexapi.Event{Type: "partial", Tentative: "迟到"})
+	if feed.Snapshot(token).Tentative != " 最后一句" {
+		t.Fatal("late partial replaced sealed caption")
+	}
+}
+
+// A completed streaming window can correct the last partial even when
+// the speaker pauses before the next window. It is never an editor final.
+func TestHexCaptionSegmentCompletesPartialWithoutCommitting(t *testing.T) {
+	for _, streamable := range []bool{false, true} {
+		stream := newHexRouteTestStream(1)
+		stream.partials = streamable
+		var drafts [][2]string
+		sink := &hexSessionSink{stream: stream, onPartial: func(_ bridge.SessionToken, a, b string) bool {
+			drafts = append(drafts, [2]string{a, b})
+			return true
+		}}
+		sink.receiveEvent(hexapi.Event{Type: "partial", Stable: "今天", Tentative: "去开"})
+		sink.receiveEvent(hexapi.Event{Type: "segment", Text: "今天去开会。"})
+		sink.receiveEvent(hexapi.Event{Type: "partial", Tentative: "明天"})
+		sink.finishing = true
+		sink.receiveEvent(hexapi.Event{Type: "segment", Text: "收尾"})
+		if _, done, err := sink.Transcript(); err != nil || done {
+			t.Fatal("segment finalized press")
+		}
+		sink.receiveEvent(hexapi.Event{Type: "final", Text: "整句"})
+		sink.receiveEvent(hexapi.Event{Type: "partial", Tentative: "迟到"})
+		if text, done, err := sink.Transcript(); err != nil || !done || text != "整句" {
+			t.Fatal(text, done, err)
+		}
+		if streamable {
+			if len(drafts) != 3 || drafts[0] != [2]string{"今天", "去开"} || drafts[1] != [2]string{"今天去开会。", ""} || drafts[2] != [2]string{"", "明天"} {
+				t.Fatalf("drafts=%q", drafts)
+			}
+		} else if len(drafts) > 0 {
+			t.Fatal("non-streaming model exposed a caption")
+		}
+	}
+}
+
+// The next window can publish an empty placeholder before a single frame
+// elapses. No timer or audio level should participate in this transition.
+func TestHexCaptionWindowHandoffBeforePaint(t *testing.T) {
+	token := voiceInterimTestToken(t, 1)
+	var feed voiceInterimFeed
+	feed.SetEnabled(true)
+	session := dictation.NewSession(token)
+	feed.bindWorkflow(token, session)
+	sink := &hexSessionSink{token: token, stream: newHexRouteTestStream(1), onPartial: feed.publishProvider}
+	sink.receiveEvent(hexapi.Event{Type: "partial", Stable: "The meeting starts"})
+	for _, text := range []string{"The meeting starts at 3:30.", "Please turn off the lights"} {
+		sink.receiveEvent(hexapi.Event{Type: "segment", Text: text})
+		sink.receiveEvent(hexapi.Event{Type: "partial"})
+		if d := feed.Snapshot(token); d.Clear || d.Stable != text || d.Tentative != "" {
+			t.Fatalf("window correction lost before paint: %+v", d)
+		}
+	}
+	sink.receiveEvent(hexapi.Event{Type: "partial", Tentative: "Next"})
+	if d := feed.Snapshot(token); d.Clear || d.Stable != "" || d.Tentative != "Next" {
+		t.Fatalf("new speech did not replace completed window: %+v", d)
+	}
+	sink.receiveEvent(hexapi.Event{Type: "partial"})
+	if d := feed.Snapshot(token); !d.Clear {
+		t.Fatalf("in-window revision did not clear: %+v", d)
+	}
+	if _, done, err := sink.Transcript(); done || err != nil {
+		t.Fatalf("caption changed final state: done=%t err=%v", done, err)
 	}
 }

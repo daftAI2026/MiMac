@@ -1,7 +1,7 @@
 //go:build mimac_direct_matrix
 
 // [INPUT] Tagged host matrix fault plans.
-// [OUTPUT] Bounded AX counters and isolated capture, capability and paste faults.
+// [OUTPUT] Bounded AX counters and isolated window, capture, capability and paste faults.
 // [POS] Test-only direct delivery instrumentation.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package textoutput
@@ -445,11 +445,55 @@ func ArmMatrixCompletedClick() func() {
 	return func() { matrixClick.Store(false) }
 }
 
+// Only the window's role slot is replaced, after a real window response.
+// The editor, its selection, the other attributes and all later checks stay live.
+type matrixWindowRead struct {
+	persistent bool
+	reads      atomic.Int32
+	pause      func() bool
+}
+
+var matrixWindow atomic.Pointer[matrixWindowRead]
+
+func ArmMatrixWindowRead(persistent bool, pause func() bool) func() int32 {
+	plan := &matrixWindowRead{persistent: persistent, pause: pause}
+	matrixWindow.Store(plan)
+	return func() int32 {
+		matrixWindow.CompareAndSwap(plan, nil)
+		return plan.reads.Load()
+	}
+}
+
 func matrixClickAPI(base *nativeAPI) *nativeAPI {
-	if !matrixClick.Load() {
+	plan := matrixWindow.Load()
+	click := matrixClick.Load()
+	if !click && plan == nil {
 		return base
 	}
 	api := *base
+	if plan != nil && base.copyMultiple != nil {
+		api.copyMultiple = func(e, names uintptr, options uint32, out *uintptr) int32 {
+			code := base.copyMultiple(e, names, options, out)
+			if code == axErrorSuccess && *out != 0 && base.cfArrayGetCount(names) == int64(len(directNodeNames)) && base.cfArrayGetCount(*out) == int64(len(directNodeNames)) {
+				role := base.cfArrayGetValueAtIndex(*out, 1)
+				if role != 0 && base.cfGetTypeID(role) == base.cfStringGetTypeID() && base.stringEquals(role, "AXWindow") {
+					n := plan.reads.Add(1)
+					if n == 1 && plan.pause != nil && !plan.pause() {
+						return axErrorInvalidUIElement
+					}
+					if n == 1 || plan.persistent {
+						maskMatrixBatchSlots(base, names, out, func(name uintptr) (int32, bool) {
+							return axErrorCannotComplete, base.stringEquals(name, "AXRole")
+						})
+					}
+				}
+			}
+			return code
+		}
+	}
+	if !click {
+		return &api
+	}
 	api.eventCounter = func(src int32, kind uint32) uint32 {
 		n := base.eventCounter(src, kind)
 		if src == 1 && (kind == 1 || kind == 2) {

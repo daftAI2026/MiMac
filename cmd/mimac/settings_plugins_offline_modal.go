@@ -33,6 +33,10 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 		model = voicetools.ModelChoice{ID: recommendation.ID, Name: recommendation.Name}
 	}
 	recommendation, recommended := localasr.RecommendedModel(model.ID)
+	if recommended && recommendation.Family == localasr.FamilyQwen && s.vocabularyEditor.open && s.vocabularyEditor.modelID == model.ID {
+		s.vocabularySettings(c, a, tool, model.ID)
+		return
+	}
 	modelDir, manifestPath := "", ""
 	if root, err := localASRSettingsRoot(tool); err == nil && filepath.IsAbs(root) {
 		modelDir = filepath.Join(root, model.ID)
@@ -90,6 +94,9 @@ func (s *shell) localASRModelSettings(c *ui.Context, a appearance, tool *voiceTo
 				}
 			})
 		})
+	}
+	if recommended && recommendation.Family == localasr.FamilyQwen {
+		rows = append(rows, func() { s.vocabularySettingsEntry(c, a, tool, model.ID) })
 	}
 	manual := func() {
 		files := recommendation.Files

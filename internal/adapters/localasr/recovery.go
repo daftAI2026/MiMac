@@ -70,14 +70,17 @@ func (r *Runtime) resumeSuffix(ctx context.Context, original *workerLoad, owner 
 	}
 	// No current load, and the original worker was reaped under mu. Startup
 	// revalidates the same managed assets and shares the existing press lease.
-	next, _ := r.ensureWorker(old.plugin, old.model, startupForPress, release)
+	next, _ := r.ensureWorker(old.plugin, old.model, startupForPress, release, old.worker.backend)
 	a := &suffixAttempt{load: next}
 	a.request.priority = PriorityFinal
 	a.request.recoveryFrom = old.generation
 	a.request.options.Prompt = owner.options.Prompt
+	a.request.options.LocalContext = owner.options.LocalContext
+	a.request.timing = owner.timing
 	a.request.audio = owner.audio
 	a.request.audio.ReceivedSamples = int(confirmed)
 	a.request.shortTail = owner.shortTail
+	a.request.windows = owner.windows
 	owner.resume = a
 	r.mu.Unlock()
 	return func(c context.Context, pcm []byte) (string, error) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # [INPUT] Current checkout, selected Apple tools and fixed Dev bundle identity.
-# [OUTPUT] Build the isolated development app with the native microphone bridge.
+# [OUTPUT] Build the isolated development app with verified native and optional offline MLX resources.
 # [POS] Development bundle verification.
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 """Build an isolated development bundle through MyGo, then verify before launch."""
@@ -16,6 +16,7 @@ import tempfile
 import time
 
 from verify_app_bundle import verify
+import mlx_runtime
 from dev_launch_registration import ensure_current_dev_registration
 from dev_bundle_path import development_bundle_path, development_output_root
 from release_version import apply_release_identity, build_train, channel_identity
@@ -159,6 +160,7 @@ def main():
     try:
         config = development_config(json.loads((root / 'mygo.json').read_text()), root)
         select_dev_icon(config, env)
+        expected_mlx = mlx_runtime.add_dev_resources(config, arch)
     except ValueError as error:
         parser.error(str(error))
     device_access = device_access_requested(app_args)
@@ -186,6 +188,12 @@ def main():
     if Path(config['macos'].get('icon', '')).suffix.lower() == '.icon' and not (resources / 'Assets.car').is_file():
         raise ValueError('actool did not produce the layered Dev icon')
     receipt = verify(bundle, arch, development=True, require_audio_installer=True, require_offline_asr=True)
+    for folder, key in mlx_runtime.OPTIONAL.items():
+        supplied = any(Path(path).name == folder for path in config["resources"])
+        if supplied != (key in receipt):
+            raise ValueError(f"packaged {folder} differs from the selected Dev inputs")
+    if expected_mlx != ("offline_mlx" in receipt):
+        raise ValueError("packaged MLX resources differ from the selected Dev inputs")
     (bundle.parent / 'bundle-verification.json').write_text(json.dumps(receipt, indent=2) + '\n')
     print(json.dumps(receipt), flush=True)
     if args.mode == 'build':

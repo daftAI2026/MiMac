@@ -1,5 +1,5 @@
 // [INPUT] Authenticated Hex discovery and a token-bound transcript target.
-// [OUTPUT] Streaming PCM sink, SSE captions and one final receipt.
+// [OUTPUT] Streaming PCM sink, SSE drafts and window captions with one whole-stream final receipt.
 // [POS] Device-independent Hex recognition destination.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -142,14 +142,15 @@ type hexSessionSink struct {
 	target        transcriptTarget
 	onPartial     func(bridge.SessionToken, string, string) bool
 
-	readySignalled bool
-	finalPresent   bool
-	finalText      string
-	finalErr       error
-	eventErr       error
-	terminal       bool
-	finishing      bool
-	closed         bool
+	captionIsSegment bool
+	readySignalled   bool
+	finalPresent     bool
+	finalText        string
+	finalErr         error
+	eventErr         error
+	terminal         bool
+	finishing        bool
+	closed           bool
 }
 
 func (s *hexSessionSink) StartSession(ctx context.Context) error {
@@ -383,11 +384,22 @@ func (s *hexSessionSink) receiveEvent(event hexapi.Event) {
 	switch event.Type {
 	case "ready":
 		s.signalReadyLocked()
-	case "partial":
+	case "partial", "segment":
 		callback := s.onPartial
 		token := s.token
 		stable, tentative := event.Stable, event.Tentative
-		partials := s.stream != nil && s.stream.Partials()
+		// A window can finish before another partial arrives. Show its
+		// correction in place without binding a target or finalizing the press.
+		if event.Type == "segment" {
+			stable, tentative = event.Text, ""
+		} else if s.captionIsSegment && stable == "" && tentative == "" {
+			// The next window opens empty, often in the same frame. It
+			// has no draft of its own to retract until it publishes text.
+			s.mu.Unlock()
+			return
+		}
+		s.captionIsSegment = event.Type == "segment" && stable != ""
+		partials := !s.finishing && !s.terminal && s.stream != nil && s.stream.Partials()
 		s.mu.Unlock()
 		if partials && callback != nil {
 			callback(token, stable, tentative)

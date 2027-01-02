@@ -1,5 +1,5 @@
 // [INPUT] Session tokens, stage outcomes, editor and relay observations and audio and short-tail counters.
-// [OUTPUT] Event-timed edge, microphone, write timing and completion diagnostics without device names or content.
+// [OUTPUT] Event-timed edge, microphone, write timing and bounded worker diagnostics without device names or content.
 // [POS] Host audio-session tracing, including lease and worker failures.
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -440,7 +440,10 @@ func (r *recognitionFinalReceipt) fields() string {
 	}
 	if r.worker.Generation != 0 {
 		s := r.worker.ShortTail
+		w := r.worker.Windows
 		return workerTraceFields(r.worker) + fmt.Sprintf(" localasr_audio_stats_samples=%d digital_zero_skips=%d nonzero_pcm=%d", r.worker.Audio.ReceivedSamples, r.worker.Audio.DigitalZeroSkips, boolNumber(r.worker.Audio.HasNonZeroPCM)) +
+			fmt.Sprintf(" window_eligible=%d window_parents=%d window_reported=%d window_hits=%d window_reused=%d", w.Eligible, w.Parents, w.Reported, w.Hits, w.Reused) +
+			fmt.Sprintf(" window_miss_empty=%d window_miss_owner=%d window_miss_short=%d window_miss_features=%d", w.MissEmpty, w.MissOwner, w.MissShort, w.MissFeatures) +
 			fmt.Sprintf(" tail_parents=%d tail_reported=%d tail_checked=%d tail_kept=%d", s.Parents, s.Reported, s.Checked, s.Kept)
 	}
 	m := r.metrics
@@ -466,7 +469,45 @@ func workerTraceFields(m localasr.WorkerMetadata) string {
 	if m.RecoveryFrom != 0 {
 		fields += fmt.Sprintf(" worker_recovery_from=%d", m.RecoveryFrom)
 	}
+	if t := m.Timing; t != (localasr.WorkerTiming{}) {
+		fields += fmt.Sprintf(" worker_start_ms=%d worker_queue_ms=%d worker_ready_wait_ms=%d worker_decode_ms=%d worker_tail_ms=%d worker_requests=%d",
+			t.Startup.Milliseconds(), t.Queue.Milliseconds(), t.ReadyWait.Milliseconds(), t.Decode.Milliseconds(), t.Tail.Milliseconds(), t.Requests)
+	}
+	fields += workerBackendTraceFields(m)
+	fields += workerDecoderTraceFields(m)
 	return fields
+}
+
+// Backend details are fixed receipt codes. Unknown values and impossible
+// fallback combinations are omitted rather than copied into the diagnostic.
+func workerBackendTraceFields(m localasr.WorkerMetadata) string {
+	switch m.Backend {
+	case "mlx", "gguf", "whisper", "sherpa":
+	default:
+		return ""
+	}
+	if m.MLXFallback && m.Backend != "gguf" {
+		return ""
+	}
+	return fmt.Sprintf(" worker_backend=%s worker_mlx_fallback=%d", m.Backend, boolNumber(m.MLXFallback))
+}
+
+// Decoder statistics are optional cumulative counts. Keep the entire group
+// out of the trace when the worker identity or any count invariant is unknown.
+func workerDecoderTraceFields(m localasr.WorkerMetadata) string {
+	if m.Backend != "mlx" || m.MLXFallback {
+		return ""
+	}
+	s := m.Decoder
+	if s.Reports <= 0 || s.KVReused < 0 || s.Prefilled < 0 || s.Prefilled > s.KVReused ||
+		s.GuessChecked < 0 || s.GuessAccepted < 0 || s.GuessAccepted > s.GuessChecked ||
+		s.ShadowChecked < 0 || s.ShadowChecked > s.GuessChecked ||
+		s.DFlashProposed < 0 || s.DFlashAccepted < 0 || s.DFlashAccepted > s.DFlashProposed || s.DFlashFailed < 0 {
+		return ""
+	}
+	return fmt.Sprintf(" decoder_reports=%d kv_reused=%d prefilled=%d guess_checked=%d guess_accepted=%d shadow_checked=%d dflash_proposed=%d dflash_accepted=%d dflash_failed=%d",
+		s.Reports, s.KVReused, s.Prefilled, s.GuessChecked, s.GuessAccepted, s.ShadowChecked,
+		s.DFlashProposed, s.DFlashAccepted, s.DFlashFailed)
 }
 
 func traceAudioCompletionAt(at time.Time, generation, session uint64, event string, err error, receipt audiosession.PCMReceipt, recognition *recognitionFinalReceipt) {

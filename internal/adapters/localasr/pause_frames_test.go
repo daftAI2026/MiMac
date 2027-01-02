@@ -455,3 +455,71 @@ func TestEarlyClippedPauseWithTransientKeepsOnsetContext(t *testing.T) {
 		})
 	}
 }
+
+// A quiet recording with soft background noise can have enough quiet frames
+// even though individual frames keep crossing the fixed relative threshold.
+func TestEarlyQuietFloor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		qwen bool
+		high int16
+		open bool
+		want int
+	}{
+		{"low noise", true, 9, false, 562},
+		{"open tail", true, 9, true, 0},
+		{"unrelated model", false, 9, false, 0},
+		{"weak syllables", true, 15, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pcm := pauseTestPCM(20, 256)
+			for _, start := range []int{550, 700, 850, 975} {
+				end := start + 25
+				if !tc.open && start == 975 {
+					continue
+				}
+				if tc.open && start != 975 {
+					end = start + 14
+				}
+				setPauseTestFrames(pcm, start, end, 5)
+				for j := start + 3; j < end; j += 4 {
+					setPauseTestFrames(pcm, j, j+1, tc.high)
+				}
+			}
+			f := pauseFrameCache{preferSparse: tc.qwen}
+			got, ok := f.cut(pauseTestBytes(pcm))
+			if ok != (tc.want > 0) || got != tc.want*pauseFrameSamples*2 {
+				t.Fatalf("cut %d, ready %v, want frame %d", got/2, ok, tc.want)
+			}
+		})
+	}
+}
+
+func TestLowNoiseCannotBridgeWeakWord(t *testing.T) {
+	// The 240 ms weak word is above the original quiet threshold but below
+	// twice the noise floor. Its midpoint is not a pause.
+	pcm := pauseTestPCM(20, 256)
+	setPauseTestFrames(pcm, 550, 602, 5)
+	setPauseTestFrames(pcm, 570, 582, 9)
+	setPauseTestFrames(pcm, 800, 812, 5)
+	f := pauseFrameCache{preferSparse: true}
+	got, ok := f.cut(pauseTestBytes(pcm))
+	if !ok || got != 560*pauseFrameSamples*2 {
+		t.Fatalf("expected middle of first gap, got frame %d", got/2/pauseFrameSamples)
+	}
+}
+
+func BenchmarkEarlyQuietFloor(b *testing.B) {
+	pcm := pauseTestPCM(20, 256)
+	for i := 500; i < 1000; i += 5 {
+		setPauseTestFrames(pcm, i, i+1, 5)
+	}
+	data := pauseTestBytes(pcm)
+	f := pauseFrameCache{preferSparse: true}
+	f.cut(data)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		f.cut(data)
+	}
+}

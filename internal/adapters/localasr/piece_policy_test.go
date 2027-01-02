@@ -8,20 +8,18 @@ import (
 
 func TestManagedEarlySegmentationUsesSelectedModelSchedule(t *testing.T) {
 	quiet := [2]int{8*SampleRate + SampleRate/2, 9 * SampleRate}
-	models := []struct {
-		name      string
-		modelID   string
-		wantEarly bool
-	}{
-		{"whisper", "whisper-tiny", true},
-		{"sherpa", "sherpa-sensevoice-small", true},
-		{"qwen", "qwen3-asr-0-6b", false},
-	}
-	for _, tc := range models {
-		t.Run(tc.name, func(t *testing.T) {
-			model, ok := RecommendedModel(tc.modelID)
-			if !ok {
-				t.Fatal("missing catalog model", tc.modelID)
+	for _, model := range RecommendedModels() {
+		t.Run(model.ID, func(t *testing.T) {
+			// The same 8.5 s gap is in the current Whisper/Sherpa search
+			// interval, but before the Qwen interval.
+			var wantEarly bool
+			switch model.Runtime {
+			case "whisper.cpp", "sherpa-onnx":
+				wantEarly = true
+			case "speech.cpp":
+				wantEarly = false
+			default:
+				t.Fatalf("missing scheduling case for %s", model.Runtime)
 			}
 			input := earlyTestPCM(20, quiet)
 			input[len(input)-1] = 2468
@@ -50,14 +48,14 @@ func TestManagedEarlySegmentationUsesSelectedModelSchedule(t *testing.T) {
 			waitContinuousIdle(t, sink)
 			select {
 			case samples := <-requests:
-				if !tc.wantEarly {
+				if !wantEarly {
 					t.Fatalf("Qwen split its pre-10s pause at %d samples", samples)
 				}
 				if samples < 8*SampleRate || samples >= 9*SampleRate {
 					t.Fatalf("piece cut at %d samples, want the closed 8-9s pause", samples)
 				}
 			default:
-				if tc.wantEarly {
+				if wantEarly {
 					t.Fatal("Whisper/Sherpa did not search from 8s")
 				}
 			}

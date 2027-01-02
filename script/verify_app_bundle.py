@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # [INPUT] Bundle identity, native binaries and declared resources.
-# [OUTPUT] Verified launch receipt with document hashes.
+# [OUTPUT] Verified launch receipt covering documents and packaged workers.
 # [POS] Development and release bundle verification.
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 """Reject incomplete native bundles before launching or packaging MiMac."""
@@ -13,6 +13,7 @@ import plistlib
 import subprocess
 
 import build_offline_asr as asr
+import mlx_runtime
 from package_audio_component import verify_product_package
 
 
@@ -254,11 +255,20 @@ def verify(bundle, arch, require_siri=False, development=False, require_audio_in
         if require_audio_installer:
             receipt = resources / "MiMacAudio.pkg.json"
             hashes[str(receipt.relative_to(contents))] = hashlib.sha256(receipt.read_bytes()).hexdigest()
+    mlx_files = mlx_runtime.bundle_files(resources, arch, development)
+    hashes.update(mlx_files)
     offline_asr = verify_offline_asr(resources, arch, require_offline_asr)
     if offline_asr is not None:
         hashes.update({"Resources/" + path: sha for path, sha in offline_asr["sha256"].items()})
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(bundle)], check=True)
     result = {"bundle": str(bundle.resolve()), "arch": arch, "native_libraries": len(libraries), "sha256": hashes, "audio_installer": audio_installer}
+    if mlx_files:
+        count = sum(k.startswith(f"Resources/{mlx_runtime.DIRECTORY}/") for k in mlx_files)
+        result["offline_mlx"] = {"files": count, "sha256": mlx_runtime.PAYLOAD_SHA256}
+        for folder, key in mlx_runtime.OPTIONAL.items():
+            n = sum(k.startswith(f"Resources/{folder}/") for k in mlx_files)
+            if n:
+                result[key] = {"files": n}
     if offline_asr is not None:
         result["offline_asr"] = {key: offline_asr[key] for key in ("workers", "libraries")}
     return result

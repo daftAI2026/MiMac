@@ -1,5 +1,5 @@
 // [INPUT] Accepted mono s16le samples and one press-scoped decoder with optional idle work.
-// [OUTPUT] Disjoint sample coverage, growing text updates and one final after Drain.
+// [OUTPUT] Disjoint sample coverage, confirmed text and optional display drafts and one final after Drain.
 // [POS] Managed workers only. HTTP providers own their own request budgets.
 package localasr
 
@@ -58,6 +58,8 @@ type continuousSink struct {
 	shortEnd              int // optional draft prefix length in samples from the confirmed cut
 	pause                 *pausePreview
 	frames                *pauseFrameCache
+	partialMu             sync.Mutex // callbacks may inspect Transcript; never call them under mu
+	caption               *captionPreview
 	partial               func(string, string)
 	earlyNotify           func(string, int64, int64)
 	earlyEnabled          bool
@@ -143,6 +145,14 @@ func (s *continuousSink) TryWrite(samples []int16) error {
 	for i, v := range samples {
 		binary.LittleEndian.PutUint16(s.pending[off+2*i:], uint16(v))
 	}
+	// Ignore digital silence before the first packet with audio. A large
+	// first write counts in full, including any leading quiet samples.
+	if p := s.caption; p != nil && p.next == 0 && hasNonZeroPCM(s.pending[off:]) {
+		p.next = s.acceptedSamples + captionFirst
+		if p.resume {
+			p.next = s.acceptedSamples + captionStep
+		}
+	}
 	s.acceptedSamples += int64(len(samples))
 	if s.pause != nil {
 		s.previewAcceptedLocked(samples)
@@ -153,9 +163,11 @@ func (s *continuousSink) TryWrite(samples []int16) error {
 		}
 	}
 	if s.running == nil && (s.shouldConsumeLocked() || s.tailDueLocked()) {
+		s.cancelCaptionLocked()
 		s.running = make(chan struct{})
 		go s.consume()
 	}
+	s.maybeCaptionLocked()
 	return nil
 }
 
@@ -361,7 +373,9 @@ func (s *continuousSink) consume() {
 		if notify := s.partial; notify != nil && grew && !s.sealed {
 			confirmed := s.result.String()
 			s.mu.Unlock()
+			s.partialMu.Lock()
 			notify(confirmed, "")
+			s.partialMu.Unlock()
 			s.mu.Lock()
 		}
 	}
@@ -391,6 +405,7 @@ func (s *continuousSink) Drain(ctx context.Context) error {
 		return openaispeech.ErrSessionEnded
 	}
 	s.sealed = true
+	s.cancelCaptionLocked()
 	if s.stopTail != nil {
 		s.stopTail()
 	}
@@ -439,6 +454,7 @@ func (s *continuousSink) FinalText() (string, error) {
 func (s *continuousSink) Close() error {
 	s.mu.Lock()
 	s.closed = true
+	s.cancelCaptionLocked()
 	s.stopPauseLocked()
 	s.partial = nil
 	s.earlyNotify = nil

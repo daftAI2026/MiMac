@@ -235,12 +235,12 @@ func TestP0PipelineFreeze(t *testing.T) {
 	testutil.NoError(t, err)
 	doc.Entries[0].Term = "Node-JS"
 	testutil.NoError(t, f.vocabulary.save(doc))
-	if frozen.prompt != "Node.js" || frozen.view.Revision() != 1 {
+	if frozen.localContext != frozen.prompt || frozen.prompt != "Node.js" || frozen.view.Revision() != 1 {
 		t.Fatal("first press changed")
 	}
 	f.finish(t, first, "用Node.js写，支持API", false)
 	second := f.start(t, 2)
-	if next := <-f.opened; next.prompt != "Node-JS" || next.view.Revision() != 2 {
+	if next := <-f.opened; next.localContext != next.prompt || next.prompt != "Node-JS" || next.view.Revision() != 2 {
 		t.Fatal("next press did not pick up edit")
 	}
 	f.finish(t, second, "用Node-JS写，支持 API", false)

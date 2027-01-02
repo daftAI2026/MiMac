@@ -1,6 +1,6 @@
 //go:build darwin
 
-// [INPUT] 已捕获编辑器、输入复核与文本
+// [INPUT] 同一窗口的属性、已捕获编辑器、输入复核与文本
 // [OUTPUT] 单次原生写入和分阶段计时回执
 // [POS] 原生焦点、选区与文本操作。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -567,22 +567,23 @@ func captureDirectFinalAnchorAndFocus(api *nativeAPI, pid int32, timeout time.Du
 				endMeta()
 				return directFinalAnchor{}, 0, 0, 0, 0, "anchor", ErrTargetChanged
 			}
-			if err := validateDirectFinalWindowRef(api, window, pid); err != nil {
+			reads, trigger, err := validateCapturedWindow(api, window, pid)
+			if err != nil {
 				releaseCFReferences(api, window, focused)
 				endMeta()
-				return directFinalAnchor{}, 0, 0, 0, 0, "anchor", err
+				return directFinalAnchor{}, 0, 0, reads, trigger, "anchor", err
 			}
 			var elementPID int32
 			if code := api.getPID(focused, &elementPID); code != axErrorSuccess || elementPID <= 0 {
 				releaseCFReferences(api, window, focused)
 				endMeta()
 				if code != axErrorSuccess {
-					return directFinalAnchor{}, 0, 0, 0, 0, "focus", nativeAXError("get focused element PID", code)
+					return directFinalAnchor{}, 0, 0, reads, trigger, "focus", nativeAXError("get focused element PID", code)
 				}
-				return directFinalAnchor{}, 0, 0, 0, 0, "focus", ErrNoFocusedElement
+				return directFinalAnchor{}, 0, 0, reads, trigger, "focus", ErrNoFocusedElement
 			}
 			endMeta()
-			return directFinalAnchor{processID: pid, processStart: started, window: window}, focused, elementPID, 0, 0, "focus", nil
+			return directFinalAnchor{processID: pid, processStart: started, window: window}, focused, elementPID, reads, trigger, "anchor", nil
 		}
 		api.cfRelease(root)
 		releaseCFReferences(api, window, focused)
@@ -606,6 +607,24 @@ func captureDirectFinalAnchorAndFocus(api *nativeAPI, pid int32, timeout time.Du
 		return directFinalAnchor{}, 0, 0, reads, axCode, "focus", err
 	}
 	return anchor, element, elementPID, reads, axCode, "focus", nil
+}
+
+// The application already returned both the window and the focused element.
+// Spend the single refetch on that window only, keeping the original element,
+// input counters and deadline. Cached attribute errors must not survive it.
+func validateCapturedWindow(api *nativeAPI, window uintptr, pid int32) (int, int32, error) {
+	err := validateDirectFinalWindowRef(api, window, pid)
+	if err == nil || DeliveryDiagnostics(err).AXCode != axErrorCannotComplete {
+		return 0, 0, err
+	}
+	if err := checkDirectFinalBudget(api); err != nil {
+		return 0, axErrorCannotComplete, err
+	}
+	api.resetDirectMetadata()
+	if err := validateDirectFinalWindowRef(api, window, pid); err != nil {
+		return 1, axErrorCannotComplete, &directFinalFocusReadError{cause: err, refetches: 1, axCode: axErrorCannotComplete}
+	}
+	return 1, axErrorCannotComplete, nil
 }
 
 func validateDirectFinalWindowRef(api *nativeAPI, window uintptr, pid int32) error {

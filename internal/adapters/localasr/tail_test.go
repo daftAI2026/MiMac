@@ -14,12 +14,23 @@ import (
 	"time"
 )
 
+func TestAcousticWindowEvidence(t *testing.T) {
+	var got AcousticWindowStats
+	for _, raw := range []string{"", "null", "-1", "1.5", "4294967296", "0", "2"} {
+		got.record([]byte(raw), nil)
+	}
+	if got != (AcousticWindowStats{Parents: 7, Reported: 2, Hits: 1, Reused: 2}) {
+		t.Fatal(got)
+	}
+}
+
 func TestEarlyTailWindowWire(t *testing.T) {
+	t.Setenv("MIMAC_TEST_WINDOW_COUNTERS", "1")
 	for _, tc := range []struct {
 		name, capability, prompt string
 		want                     bool
 	}{
-		{"supported", "1", "", true}, {"no support", "0", "", false}, {"unknown", "2", "", false}, {"terms", "1", "MiMac", false},
+		{"supported", "1", "", true}, {"no support", "0", "", false}, {"unknown", "2", "", false}, {"terms", "1", "MiMac", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ready := strings.Replace(previewReady, `"protocol":3`, `"protocol":3,"prefix_windows":1,"tail_prefetch":`+tc.capability, 1)
@@ -62,6 +73,18 @@ func TestEarlyTailWindowWire(t *testing.T) {
 			if strings.Contains(got, `"window_parent":"2"`) != tc.want || strings.Contains(got, `"prefetch"`) || strings.Contains(got, `"draft"`) {
 				t.Fatalf("unexpected tail handoff: %s", got)
 			}
+			if tc.prompt != "" && strings.Count(got, `"prompt":"MiMac"`) != 2 {
+				t.Fatalf("missing frozen terms on foreground: %s", got)
+			}
+			want := AcousticWindowStats{}
+			if tc.want {
+				want = AcousticWindowStats{Eligible: 1, Parents: 1, Reported: 1, Hits: 1, Reused: 1}
+			} else if tc.prompt == "" {
+				want.Eligible = 1
+			}
+			if got := rec.WorkerMetadata().Windows; got != want {
+				t.Fatalf("window counters %+v, want %+v", got, want)
+			}
 			if rec.request.audio.ReceivedSamples != len(data) {
 				t.Fatalf("accounted %d", rec.request.audio.ReceivedSamples)
 			}
@@ -95,7 +118,7 @@ func TestTailWindowIdentity(t *testing.T) {
 		{"shifted", 201, tailWindowSamples, 3, "", ""},
 		{"short", 200, tailWindowSamples - 1, 3, "", ""},
 		{"other worker", 200, tailWindowSamples, 4, "", ""},
-		{"prompt", 200, tailWindowSamples, 3, "term", ""},
+		{"prompt", 200, tailWindowSamples, 3, "term", "18"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := workerRequest{tail: tailWindow{start: 200, generation: 3, id: "18"}}
@@ -182,7 +205,7 @@ func TestTailSchedulingAndStop(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := 0
-			if tc == "enabled" || tc == "busy" {
+			if tc == "enabled" || tc == "busy" || tc == "open speech" {
 				want = 1
 			}
 			if len(starts) != want || want == 1 && starts[0] != 12*SampleRate+SampleRate/2 {
@@ -328,7 +351,8 @@ func TestTailPauseDuringClaimedPiece(t *testing.T) {
 			}
 			close(release)
 			waitTailConsumer(t, sink, ctx)
-			wantHint := name == "ready" || name == "short resumed" || name == "before pacing"
+			// Resumed speech still has a complete prefix for the idle encoder.
+			wantHint := name == "ready" || name == "resumed" || name == "short resumed" || name == "before pacing"
 			if (hints == 1) != wantHint || hints > 1 {
 				t.Errorf("hints=%d", hints)
 			}
@@ -404,10 +428,10 @@ func TestOrdinaryTailWindowWire(t *testing.T) {
 				waitTailConsumer(t, sink, ctx)
 			}
 			cut := int(sink.coveredSamples)
-			if mode == "live" && (len(lengths) != 1 || lengths[0] != tailWindowSamples || cut <= 0 || len(data)-cut <= 15*SampleRate) {
+			if (mode == "live" || mode == "terms") && (len(lengths) != 1 || lengths[0] != tailWindowSamples || cut <= 0 || len(data)-cut <= 15*SampleRate) {
 				t.Fatalf("cut=%d windows=%v", cut, lengths)
 			}
-			if (mode == "disabled" || mode == "recorded" || mode == "released" || mode == "terms") && len(lengths) > 0 {
+			if (mode == "disabled" || mode == "recorded" || mode == "released") && len(lengths) > 0 {
 				t.Fatalf("unexpected speculation: %v", lengths)
 			}
 			stop()
@@ -415,7 +439,7 @@ func TestOrdinaryTailWindowWire(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := rec.FinalText()
-			if err != nil || strings.Contains(got, `"window_parent":"2"`) != (mode == "live") || strings.Contains(got, "prefetch_draft") || rec.WorkerMetadata().Audio.ReceivedSamples != len(data) {
+			if err != nil || strings.Contains(got, `"window_parent":"2"`) != (mode == "live" || mode == "terms") || strings.Contains(got, "prefetch_draft") || rec.WorkerMetadata().Audio.ReceivedSamples != len(data) {
 				t.Fatalf("final=%q err=%v", got, err)
 			}
 			if mode != "released" {
@@ -426,5 +450,56 @@ func TestOrdinaryTailWindowWire(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAcousticOpportunityDoesNotPreemptCaption(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	s := newContinuousSink(ctx, nil)
+	defer s.Close()
+	s.earlyEnabled = true
+	s.planning = ctx
+	s.prefetch = func(context.Context, int64, []byte) {}
+	s.coveredSamples = 10 * SampleRate
+	s.pending = make([]byte, tailWindowSamples*2)
+	s.acceptedSamples = s.coveredSamples + tailWindowSamples
+	s.tailDetector.peak = 1000
+	s.caption = &captionPreview{cancel: stop}
+	if s.tailDueLocked() {
+		t.Fatal("prefetch would interrupt active display")
+	}
+	s.caption = nil
+	if !s.tailDueLocked() {
+		t.Fatal("continuous speech needs a window even without a display or a new pause")
+	}
+	stop()
+	if s.tailDueLocked() {
+		t.Fatal("released press admitted prefetch")
+	}
+}
+
+// With a long first decode, a complete suffix and a due display can both
+// be waiting when the consumer gets its worker back. No display can launch
+// until it returns. Claim only the acoustic hint while the worker is idle.
+func TestDueCaptionAtPieceCompletion(t *testing.T) {
+	s := newContinuousSink(t.Context(), nil)
+	defer s.Close()
+	s.planning = t.Context()
+	s.earlyEnabled = true
+	s.prefetch = func(context.Context, int64, []byte) {}
+	s.coveredSamples = 10 * SampleRate
+	s.pending = make([]byte, tailWindowSamples*2)
+	s.acceptedSamples = s.coveredSamples + tailWindowSamples
+	s.tailDetector.peak = 1000
+	s.caption = &captionPreview{next: 1}
+	if s.tailDueLocked() {
+		t.Fatal("new write delayed a due display")
+	}
+	s.running = make(chan struct{})
+	due := s.tailDueLocked()
+	s.running = nil
+	if !due {
+		t.Fatal("due display suppressed idle work while consumer was still running")
 	}
 }

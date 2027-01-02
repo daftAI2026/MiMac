@@ -17,6 +17,18 @@ Beta uses the daily identity so its preferences and permissions carry across upg
 
 Dev permissions do not authorize the daily app, or vice versa; an ad-hoc rebuild may require revalidation even when the Bundle ID stays the same. Never rename a Dev bundle to make it a daily package.
 
+## Optional MLX in an arm64 Dev build
+
+The local build checks for `~/Library/Developer/MiMac/OfflineMLX`. An absent directory keeps the normal bundled path. A supplied tree must match the SHA-256 pin in [mlx_runtime.py](mlx_runtime.py), including the signed interpreter, offline packages and Qwen 0.6B weights. Never put it in the shared production resources tree. MyGo seals it inside the arm64 Dev application. Verification hashes the payload again and binds every file to the fixed receipt. An unexpected tree fails the build. Release bundles reject this development payload.
+
+For a paired local Dev build, place only the reviewed config and weights in `~/Library/Developer/MiMac/OfflineDraft`. The optional resource requires OfflineMLX. Both stages check each file against `DRAFT_FILES` and the bundle verification receipt records both identities. A plain target build has no draft directory. Production verification rejects the Dev payload.
+
+For local MLX hints, provide the pinned Silero v6 files in `OfflineVAD` next to `OfflineMLX`. Both hashes are sealed in the receipt. Without this detector MLX continues without hints.
+
+The optional 1.7B target lives alongside OfflineMLX in `OfflineMLXLarge`. Its paired draft goes in `OfflineDraftLarge` and requires the matching target. The two sizes have separate file manifests. Missing or unknown physical memory and machines with at most 8 GiB skip MLX for the 1.7B model. Test first inference and memory pressure separately on each supported machine.
+
+Native Apple Silicon running macOS 15 or later prefers packaged MLX when the matching managed Qwen plugin is selected. The standard GGUF plugin must remain installed and valid for fallback. Other systems, an absent payload and other models use their regular backends. Startup can fall back to GGUF only before any PCM is sent. A press keeps its chosen backend for recovery.
+
 ## Build, test and package
 
 1. For independent development, run `script/build_and_run.sh --dev --verify`. This builds and checks the Dev identity before a smoke launch. The default Dev lane does not acquire the remote, send keys, switch the input method or prepare live audio; it can coexist with the daily app.

@@ -15,7 +15,12 @@ func TestManagedLongCaptionCapability(t *testing.T) {
 	}
 	tool := &voiceTool{id: localASRToolID}
 	tool.local = &localasr.Plugin{Manifest: model.ManagedManifest()}
-	if enabled, detail := voiceToolLiveTextSetting(tool); !enabled || !strings.Contains(detail, "分段") {
+	if enabled, detail := voiceToolLiveTextSetting(tool); !enabled || !strings.Contains(detail, "分段") || !strings.Contains(detail, "临时字幕") {
+		t.Fatal(enabled, detail)
+	}
+	other, _ := localasr.RecommendedModel("whisper-tiny")
+	tool.local = &localasr.Plugin{Manifest: other.ManagedManifest()}
+	if enabled, detail := voiceToolLiveTextSetting(tool); !enabled || strings.Contains(detail, "临时字幕") {
 		t.Fatal(enabled, detail)
 	}
 	tool.local = &localasr.Plugin{Manifest: model.ManifestTemplate()}
@@ -27,12 +32,8 @@ func TestManagedLongCaptionCapability(t *testing.T) {
 // Exercise the host's actual catalog routing. Only the native decoder is
 // replaced, so this test neither downloads nor opens any model.
 func TestManagedEarlyScheduleByPlugin(t *testing.T) {
-	for _, id := range []string{"qwen3-asr-0-6b", "whisper-tiny", "sherpa-paraformer-zh", "sherpa-sensevoice-small", "sherpa-firered-asr2-ctc", "sherpa-parakeet-tdt-v3"} {
-		model, ok := localasr.RecommendedModel(id)
-		if !ok {
-			t.Errorf("missing model %s", id)
-			continue
-		}
+	for _, model := range localasr.RecommendedModels() {
+		id := model.ID
 		for _, managed := range []bool{true, false} {
 			manifest := model.ManifestTemplate()
 			if managed {
@@ -41,6 +42,10 @@ func TestManagedEarlyScheduleByPlugin(t *testing.T) {
 			plugin := &localasr.Plugin{Manifest: manifest}
 			if plugin.IsManaged() != managed {
 				t.Fatalf("%s: test plugin identity", id)
+			}
+			supported, detail := voiceToolLiveTextSetting(&voiceTool{id: localASRToolID, local: plugin})
+			if supported != managed || strings.Contains(detail, "临时字幕") != (managed && model.Family == localasr.FamilyQwen) {
+				t.Fatalf("%s managed=%v caption support=%v detail=%s", id, managed, supported, detail)
 			}
 			cfg := audioRouteConfig{recognitionConfig: recognitionConfig{local: plugin}, AppPath: t.TempDir() + "/model.json"}
 			route, worker, err := localRecognition(cfg, beginDirectTranscript, nil, nil)

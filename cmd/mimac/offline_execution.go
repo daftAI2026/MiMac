@@ -43,6 +43,8 @@ type offlineExecution struct {
 	retiring            bool
 	active              *offlineLease
 	waitingLive         int
+	pressureLevel       memorypressure.Level // observed state, survives route replacement
+	pressurePath        string
 }
 type offlineLease struct {
 	owner   *offlineExecution
@@ -68,13 +70,19 @@ func (a *offlineExecution) acquire(ctx context.Context, kind offlineUse) (*offli
 	defer a.mu.Unlock()
 	if kind == offlineLive {
 		a.waitingLive++
-		defer func() { a.waitingLive-- }()
+		defer func() {
+			a.waitingLive--
+			// A canceled last waiter can otherwise strand the old warm model.
+			if a.waitingLive == 0 && a.active == nil {
+				a.releaseIdleLocked()
+			}
+		}()
 	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if a.retiring || kind != offlineLive && a.waitingLive != 0 {
+		if a.retiring || (kind != offlineLive && a.waitingLive != 0) || (kind == offlineWarm && a.underPressure()) {
 			return nil, errOfflineBusy
 		}
 		old := a.active
@@ -105,6 +113,7 @@ func (l *offlineLease) release() {
 	defer a.mu.Unlock()
 	if a.active == l {
 		a.active = nil
+		a.releaseIdleLocked()
 		close(l.done)
 	}
 }
@@ -198,23 +207,68 @@ func (a *offlineExecution) retire(r *localasr.Runtime) {
 	a.mu.Unlock()
 }
 
-func (a *offlineExecution) pressure(level memorypressure.Level, path string) {
-	at := time.Now()
-	record := func(stage, action string) {
-		if path != "" {
-			appendPrivateTrace(path, audioTraceLine(at, os.Getpid(), 0, 0, 0, "offline_pressure", stage, action))
-		}
+// Called with mu held. Explicit live and manual work keep their existing
+// priorities even when a new speculative warmup is disallowed.
+func (a *offlineExecution) underPressure() bool {
+	return a.pressureLevel == memorypressure.Warning || a.pressureLevel == memorypressure.Critical
+}
+
+func pressureTrace(path, stage, action string) {
+	if path != "" {
+		appendPrivateTrace(path, audioTraceLine(time.Now(), os.Getpid(), 0, 0, 0, "offline_pressure", stage, action))
 	}
+}
+
+// Bind before handing the runtime to another lease. The process join and
+// trace write stay outside the admission lock and the delivery path.
+func (a *offlineExecution) releaseIdleLocked() {
+	if !a.underPressure() || a.retiring || a.active != nil || a.waitingLive != 0 || a.route == nil {
+		return
+	}
+	if reclaim := a.route.BindIdleReclaim(); reclaim != nil || (a.pressureLevel == memorypressure.Warning && a.pressurePath != "") {
+		go finishIdleReclaim(a.pressurePath, reclaim)
+	}
+}
+
+func finishIdleReclaim(path string, reclaim func() bool) {
+	if reclaim == nil {
+		pressureTrace(path, "idle", "no_eligible_worker")
+	} else if reclaim() {
+		pressureTrace(path, "idle", "reclaimed")
+	} else {
+		pressureTrace(path, "idle", "superseded")
+	}
+}
+
+func (a *offlineExecution) pressure(level memorypressure.Level, path string) {
 	a.mu.Lock()
 	r := a.route
 	switch level {
-	case memorypressure.Warning:
+	case memorypressure.Normal:
+		a.pressureLevel, a.pressurePath = level, ""
 		a.mu.Unlock()
-		record("warn", "reclaim_idle")
-		if r != nil {
-			r.ReclaimIdle()
+		pressureTrace(path, "normal", "warm_allowed")
+	case memorypressure.Warning:
+		a.pressureLevel, a.pressurePath = level, path
+		if a.active != nil || a.waitingLive != 0 || a.retiring {
+			action := "deferred"
+			if l := a.active; l != nil && l.kind == offlineWarm {
+				l.cancel(nil)
+				action = "warm_cancel_requested"
+			}
+			a.mu.Unlock()
+			pressureTrace(path, "warn", action)
+			return
 		}
+		var reclaim func() bool
+		if r != nil {
+			reclaim = r.BindIdleReclaim()
+		}
+		a.mu.Unlock()
+		pressureTrace(path, "warn", "reclaim_idle")
+		finishIdleReclaim(path, reclaim)
 	case memorypressure.Critical:
+		a.pressureLevel, a.pressurePath = level, path
 		interrupted := false
 		if l := a.active; l != nil && l.ctx.Err() == nil {
 			l.cancel(errOfflinePressure)
@@ -228,9 +282,9 @@ func (a *offlineExecution) pressure(level memorypressure.Level, path string) {
 		}
 		a.mu.Unlock()
 		if interrupted {
-			record("critical", "pressure_critical")
+			pressureTrace(path, "critical", "pressure_critical")
 		} else {
-			record("critical", "reclaim")
+			pressureTrace(path, "critical", "reclaim")
 		}
 		if reclaim != nil {
 			reclaim()

@@ -528,3 +528,34 @@ func TestVoiceCaptionNewPressDuringFade(t *testing.T) {
 		t.Fatal("old fade changed next caption")
 	}
 }
+
+// One press, one window. No new event differs from an explicit empty draft.
+// Shorter corrections, restarts and stale completions must remain independent.
+func TestCaptionPauseRevisionAndResume(t *testing.T) {
+	caption := &fakeVoiceCaption{}
+	view := &voiceDotView{newCaption: func() (voiceCaptionView, error) { return caption, nil }}
+	token := voiceInterimTestToken(t, 1)
+	frame := voiceOverlayFrame{Visible: true, ShowLiveText: true, Token: token}
+	now := time.Now()
+	for _, step := range []struct {
+		draft          string
+		clear          bool
+		updates, hides int
+	}{
+		{"", false, 0, 0},
+		{"临时句子很长，后面还要修订", false, 1, 0},
+		{"临时句子很长，后面还要修订", false, 1, 0},
+		{"改成短句", false, 2, 0},
+		{"", false, 2, 0},
+		{"", true, 2, 1},
+		{"再开口", false, 3, 1},
+	} {
+		frame.InterimTentative = step.draft
+		frame.InterimClear = step.clear
+		view.syncCaption(frame, now)
+		if len(caption.updates) != step.updates || caption.hides != step.hides || step.draft != "" && caption.updates[len(caption.updates)-1].tentative != step.draft {
+			t.Fatalf("step=%+v caption=%+v", step, caption)
+		}
+		now = now.Add(time.Second)
+	}
+}

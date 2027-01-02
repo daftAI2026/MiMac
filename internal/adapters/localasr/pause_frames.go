@@ -3,7 +3,10 @@
 // [POS] One consumer owns the cache and resets it whenever pending audio is consumed or discarded.
 package localasr
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"slices"
+)
 
 const (
 	pauseFrameSamples     = SampleRate / 50 // 20 ms
@@ -44,6 +47,10 @@ func (c *pauseFrameCache) cutFrom(pcm []byte, windowStartSamples int) (int, bool
 	}
 	energy := c.measure(pcm, start, start, end)
 	threshold := c.speechPeak() / 32
+	quiet := threshold
+	if c.preferSparse {
+		quiet = lowNoiseCeiling(energy, threshold)
+	}
 	minFrames := earlyPiecePauseSamples / pauseFrameSamples
 	best, bestRun := -1, 0
 	for i := 0; i < len(energy); {
@@ -51,12 +58,24 @@ func (c *pauseFrameCache) cutFrom(pcm []byte, windowStartSamples int) (int, bool
 			i++
 			continue
 		}
-		j := i + 1
-		for j < len(energy) && energy[j] <= threshold {
+		// Bridge only isolated fluctuations. Three consecutive frames
+		// above the original threshold mark an onset even at low level.
+		j, below, above := i, 0, 0
+		for j < len(energy) && energy[j] <= quiet {
+			if energy[j] <= threshold {
+				below++
+				above = 0
+			} else {
+				above++
+				if above == 3 {
+					j -= above - 1
+					break
+				}
+			}
 			j++
 		}
 		closed := j < len(energy) || samples > earlyPieceWindowEnd
-		if run := j - i; closed && run >= minFrames && run > bestRun {
+		if run := j - i; closed && below >= minFrames && 2*below >= run && run > bestRun {
 			best, bestRun = i+(run/2), run
 			// When the search starts in silence and an impulse masks
 			// the soft onset, the true gap midpoint is unknown. Keep
@@ -88,6 +107,26 @@ func (c *pauseFrameCache) cutFrom(pcm []byte, windowStartSamples int) (int, bool
 		}
 	}
 	return ((start+bestWindow)*pauseFrameSamples + earlyPieceFallbackSamples/2) * 2, true
+}
+
+// Low-level background noise can interrupt an otherwise quiet gap. Allow
+// fluctuations up to 6 dB above its lower decile only for a low noise floor
+// (at most -60 dBFS) already below the original threshold. Never lower
+// the required count of quiet frames or reclassify a sustained weak word.
+func lowNoiseCeiling(energy []int64, threshold int64) int64 {
+	const limit = 32 * pauseFrameSamples
+	if threshold >= 2*limit || threshold == 0 || len(energy) == 0 {
+		return threshold
+	}
+	var scratch [pauseSearchEndFrame]int64
+	values := scratch[:len(energy)]
+	copy(values, energy)
+	slices.Sort(values)
+	floor := values[len(values)/10]
+	if floor > limit || floor > threshold {
+		return threshold
+	}
+	return max(threshold, 2*floor)
 }
 
 // reset clears cached measurements and scan accounting before the cache is

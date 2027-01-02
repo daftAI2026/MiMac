@@ -98,6 +98,9 @@ func TestJSONWorkerHelper(t *testing.T) {
 		case "transcribe":
 			text := fmt.Sprintf("%x %s", digest.Sum(nil), lines.Text())
 			response := map[string]any{"type": "end", "id": msg.ID, "text": text}
+			if os.Getenv("MIMAC_TEST_WINDOW_COUNTERS") == "1" {
+				response["reused_windows"] = 1 // Also sent without a parent to test attribution.
+			}
 			if os.Getenv("MIMAC_TEST_TAIL_COUNTERS") == "1" {
 				// Also send on unrelated requests. Only the short parent can count.
 				response["draft_checked"], response["draft_kept"] = 8, 7
@@ -283,5 +286,68 @@ func TestManagedSilencePreservesFailures(t *testing.T) {
 	}
 	if m := s.WorkerMetadata(); m.RequestIssued || m.Audio.DigitalZeroSkips != 0 {
 		t.Fatalf("failed batch was counted: %+v", m)
+	}
+}
+
+func TestIndependentWindowNegotiation(t *testing.T) {
+	acoustic := strings.Replace(promptReady, `"protocol":3`, `"protocol":3,"prefix_windows":1,"tail_prefetch":1,"tail_draft":1`, 1)
+	for _, tc := range []struct {
+		name, reply, id string
+		windows, draft  bool
+	}{
+		{"acoustic only", strings.Replace(acoustic, ","+promptOption, "", 1), "qwen3-asr-0-6b", true, false},
+		{"larger", strings.Replace(acoustic, "0.6B", "1.7B", 1), "qwen3-asr-1-7b", true, false},
+		{"draft only", previewReady, "qwen3-asr-0-6b", false, true},
+		{"wrong rate", strings.Replace(acoustic, "16000", "8000", 1), "qwen3-asr-0-6b", false, false},
+		{"unrelated runtime", acoustic, "whisper-base", false, false},
+		{"wrong architecture", strings.Replace(acoustic, "qwen3-asr", "other", 1), "qwen3-asr-0-6b", false, false},
+		{"wrong identity", strings.Replace(acoustic, `"model":`, `"model_id":"other","model":`, 1), "qwen3-asr-0-6b", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := modelWorker{backend: bundledBackend, lines: bufio.NewScanner(strings.NewReader(tc.reply))}
+			testutil.NoError(t, w.ready(tc.id))
+			if w.supportsWindows != tc.windows || w.supportsDraft != tc.draft || w.supportsShort || w.supportsTail != tc.windows {
+				t.Fatalf("windows=%v draft=%v short=%v tail=%v", w.supportsWindows, w.supportsDraft, w.supportsShort, w.supportsTail)
+			}
+		})
+	}
+}
+
+func TestWindowMissReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		reason, reused, counter string
+		parent                  bool
+	}{
+		{`"features"`, "0", "MissFeatures", true},
+		{`"owner"`, "0", "MissOwner", true},
+		{`"empty"`, "0", "MissEmpty", true},
+		{`"short"`, "0", "MissShort", true},
+		{`"features"`, "1", "", true},
+		{`"features"`, "null", "", true},
+		{`"features"`, "0", "", false},
+		{`"untrusted"`, "0", "", true},
+		{`{}`, "0", "", true},
+	} {
+		line := fmt.Sprintf(`{"id":"2","type":"end","text":"done","reused_windows":%s,"window_miss":%s}`, tc.reused, tc.reason)
+		w := modelWorker{supportsWindows: true, lines: bufio.NewScanner(strings.NewReader(line))}
+		stats := new(AcousticWindowStats)
+		options := RequestOptions{windowReceipt: stats}
+		if tc.parent {
+			options.windowParent = "1"
+		}
+		text, issued, err := w.result("2", true, options)
+		if text != "done" || !issued || err != nil {
+			t.Fatal(text, issued, err)
+		}
+		counters := map[string]uint64{"MissFeatures": stats.MissFeatures, "MissShort": stats.MissShort, "MissEmpty": stats.MissEmpty, "MissOwner": stats.MissOwner}
+		for _, name := range []string{"MissFeatures", "MissShort", "MissEmpty", "MissOwner"} {
+			var want uint64
+			if name == tc.counter {
+				want = 1
+			}
+			if counters[name] != want {
+				t.Fatalf("%s %s got %v want %s", tc.reason, tc.reused, counters, tc.counter)
+			}
+		}
 	}
 }

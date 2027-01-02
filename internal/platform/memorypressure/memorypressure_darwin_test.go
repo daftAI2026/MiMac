@@ -14,7 +14,9 @@ func TestLevelForDispatchFlags(t *testing.T) {
 		{name: "warning", flags: dispatchMemoryPressureWarn, level: Warning, ok: true},
 		{name: "critical", flags: dispatchMemoryPressureCritical, level: Critical, ok: true},
 		{name: "critical wins", flags: dispatchMemoryPressureWarn | dispatchMemoryPressureCritical, level: Critical, ok: true},
-		{name: "normal ignored", flags: 0x01},
+		{name: "normal", flags: 0x01, level: Normal, ok: true},
+		{name: "unrelated", flags: 0x08},
+		{name: "warning wins", flags: 0x03, level: Warning, ok: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, ok := levelForDispatchFlags(test.flags)

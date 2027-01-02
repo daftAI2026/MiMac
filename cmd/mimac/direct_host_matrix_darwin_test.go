@@ -3,7 +3,7 @@
 // Opt in via script/verify_browser_text_output.py --direct-workflow.
 // Editors are disposable browser or Cocoa fixtures checked by PID.
 // [INPUT] 合成按键、音频和真实编辑器
-// [OUTPUT] 用例与回放进度、逐项核对计数、宿主定稿、安全输入源切换、滚动后同叶验证、控件销毁、选区缺失与漂移、发键计数、独立留存选择、首存与历史回执
+// [OUTPUT] 用例与回放进度、逐项核对计数、宿主定稿、窗口读取失败、安全输入源切换、滚动后同叶验证、控件销毁、选区缺失与漂移、发键计数、独立留存选择、首存与历史回执
 // [POS] 按键、音频会话、投递与历史的全链路回归测试。
 // [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 package main
@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -452,7 +453,7 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			}
 			action := "snapshot"
 			bound := tc.end
-			if tc.action != "" || tc.inputCounterChange() || tc.name == "capture_live_switch" {
+			if tc.action != "" || tc.inputCounterChange() || tc.name == "capture_live_switch" || tc.name == "window_switch" {
 				bound = tc.start
 			}
 			if tc.start != bound {
@@ -501,17 +502,18 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 				}
 				defer gapReads()
 			}
+			var windowReads func() int32
 			var fault func() bool
 			var transition string
 			var atFault chan struct{}
 			var resumeFault chan bool
 			switch tc.name {
-			case "capture_leaf", "capture_parent", "capture_live_switch":
+			case "capture_leaf", "capture_parent", "capture_live_switch", "window_once", "window_persistent", "window_switch":
 				depth := 1
 				if tc.name == "capture_parent" {
 					depth = 2
 				}
-				if tc.name == "capture_live_switch" {
+				if tc.name == "capture_live_switch" || tc.name == "window_switch" {
 					transition = "same_range"
 				} else if tc.name == "capture_leaf" && tc.end == "opaque" {
 					transition = "rewrap"
@@ -529,8 +531,13 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 						}
 					}
 				}
-				fault = textoutput.ArmMatrixCaptureFault(depth, pause)
-				defer fault()
+				if strings.HasPrefix(tc.name, "window_") {
+					windowReads = textoutput.ArmMatrixWindowRead(tc.name == "window_persistent", pause)
+					defer windowReads()
+				} else {
+					fault = textoutput.ArmMatrixCaptureFault(depth, pause)
+					defer fault()
+				}
 			}
 			hold.Store(tc.action != "" || tc.inputCounterChange())
 			start := time.Now()
@@ -831,6 +838,18 @@ func runMatrixRoute(t *testing.T, toolID string, cases []matrixCase) {
 			written := tc.end
 			if blocked || preempt || tc.end == "readonly" {
 				written = ""
+			}
+			if windowReads != nil {
+				d := textoutput.DeliveryDiagnostics(deliveryErr)
+				if deliveryErr == nil {
+					d = history.finalDiagnostic
+				}
+				n := windowReads()
+				t.Logf("window_reads=%d step=%s first=%d last=%d refetches=%d sent=%t remaining_ms=%d", n, d.Step, d.FirstAXCode, d.LastAXCode, d.FocusRefetches, d.Sent, d.RemainingMS)
+				if n < 2 || d.FocusRefetches != 1 || d.FirstAXCode != -25204 || d.FirstAXStep != "anchor" || d.Sent == blocked ||
+					tc.name == "window_persistent" && (n != 2 || d.Step != "anchor" || d.LastAXCode != -25204 || d.RefetchAdopted) {
+					t.Errorf("window capture failed: %+v", d)
+				}
 			}
 			checkMatrixFields(t, before, after, written, text, tc.name == "last_click")
 			keys, pastes := after.Web["keyCount"], after.Web["pasteCount"]

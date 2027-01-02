@@ -29,7 +29,11 @@ const (
 	workerIdleTimeout  = 10 * time.Minute
 	maxPromptBytes     = 128
 	maxPromptTerms     = 8
-	maxDraftBytes      = 4096 // optional, one completed pause before the first 20 seconds
+	// MaxContextTerms and MaxContextChars bound precompiled local dictionary
+	// snapshots. Smaller models use a shorter prefix of the same snapshot.
+	MaxContextTerms = 500
+	MaxContextChars = 8000
+	maxDraftBytes   = 4096 // bounded candidate for one covering decode
 )
 
 var (
@@ -77,14 +81,98 @@ type AudioStats struct {
 	HasNonZeroPCM    bool
 }
 
+// DecoderStats records only confirmed work. Prompt tokens include any
+// acoustic positions in that prefix. They must not be added to window counts.
+type DecoderStats struct {
+	Reports        int `json:"-"`
+	KVReused       int `json:"kv_reused"`
+	Prefilled      int `json:"prefilled"`
+	GuessChecked   int `json:"guess_checked"`
+	GuessAccepted  int `json:"guess_accepted"`
+	ShadowChecked  int `json:"shadow_checked"`
+	DFlashProposed int `json:"dflash_proposed"`
+	DFlashAccepted int `json:"dflash_accepted"`
+	DFlashFailed   int `json:"dflash_failed"`
+}
+
+func (s *DecoderStats) add(v DecoderStats) {
+	s.Reports += v.Reports
+	s.KVReused += v.KVReused
+	s.Prefilled += v.Prefilled
+	s.GuessChecked += v.GuessChecked
+	s.GuessAccepted += v.GuessAccepted
+	s.ShadowChecked += v.ShadowChecked
+	s.DFlashProposed += v.DFlashProposed
+	s.DFlashAccepted += v.DFlashAccepted
+	s.DFlashFailed += v.DFlashFailed
+}
+
+type decoderLink struct {
+	key     string
+	preview bool
+	stats   DecoderStats
+}
+
+// Called under Runtime.mu with the wire reserved. Every committed piece
+// consumes its segment key. A later press has a different workerRequest.
+// Only the bundled MLX worker receives this optional wire extension.
+func (r *workerRequest) decoderLink(id string, preview bool) (*workerRequest, *decoderLink) {
+	if r == nil {
+		return nil, nil
+	}
+	owner := r
+	if preview {
+		owner = r.refreshOwner
+		if owner == nil {
+			return nil, nil
+		}
+	}
+	if owner.decodeKey == "" {
+		owner.decodeKey = id
+	}
+	link := &decoderLink{key: owner.decodeKey, preview: preview}
+	if !preview {
+		owner.decodeKey = ""
+	}
+	return owner, link
+}
+
+func (d *decoderLink) record(raw json.RawMessage) {
+	var v DecoderStats
+	if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &v) != nil ||
+		v.Prefilled < 0 || v.Prefilled > v.KVReused || v.KVReused > 65536 ||
+		v.GuessAccepted < 0 || v.GuessAccepted > v.GuessChecked || v.GuessChecked > 8 ||
+		v.ShadowChecked < 0 || v.ShadowChecked > v.GuessChecked ||
+		v.DFlashAccepted < 0 || v.DFlashAccepted > v.DFlashProposed || v.DFlashProposed > 65536 ||
+		v.DFlashFailed < 0 || v.DFlashFailed > 1 {
+		return
+	}
+	v.Reports = 1
+	d.stats = v
+}
+
+// WorkerTiming separates generation startup from per-press waits.
+// ReadyWait overlaps Startup. Tail is the last issued foreground call,
+// already included in Decode along with PCM transport and reply time.
+type WorkerTiming struct {
+	Startup, Queue, ReadyWait, Decode, Tail time.Duration
+	Requests                                int
+	Reviews, Trimmed                        int // optional plain decodes and shortened segments, included in Decode
+}
+
 // WorkerMetadata snapshots the generation and request state for one
 // recognizer. RequestIssued is scoped to that recognizer even when the warm
 // worker is shared by later presses.
 type WorkerMetadata struct {
+	Decoder       DecoderStats
+	Backend       string // successful handshake only
+	MLXFallback   bool   // failed MLX startup before a successful GGUF handshake
+	Timing        WorkerTiming
 	Generation    uint64
 	RecoveryFrom  uint64 // previous generation of a local suffix recovery
 	RequestIssued bool
 	Audio         AudioStats
+	Windows       AcousticWindowStats
 	ShortTail     ShortTailStats
 	ExitReason    WorkerExitReason
 }
@@ -157,6 +245,9 @@ const (
 // workerLoad owns the sole startup and its process. Closing done publishes
 // worker and err, including when retirement interrupted the launch.
 type workerLoad struct {
+	mlxFallback bool          // published with done
+	startup     time.Duration // published with done
+	pin         backendChoice // immutable before launch, inherited only by this press
 	// Protected by Runtime.mu. A final seals all earlier snapshots.
 	epoch          uint64
 	cancelPreview  context.CancelFunc
@@ -177,14 +268,19 @@ type workerLoad struct {
 }
 
 type workerRequest struct {
+	timing       WorkerTiming // foreground only, protected by Runtime.mu
 	priority     RequestPriority
 	rebound      *workerLoad // guarded by Runtime.mu
 	epoch        uint64
 	grace        time.Duration
 	options      RequestOptions
 	windowID     string         // wire ID only for the current press’s preview producer
-	retiredTail  uint64         // same press only, written by the single tail producer after a fenced cancellation
-	tail         tailWindow     // one window or draft, protected by Runtime.mu
+	refreshOwner *workerRequest // parent of caption, pause and tail previews
+	decodeKey    string
+	decoder      DecoderStats
+	retiredTail  uint64     // generation retired by a fenced same-press preview
+	tail         tailWindow // one window or draft, protected by Runtime.mu
+	windows      AcousticWindowStats
 	shortTail    ShortTailStats // press-local totals, protected by Runtime.mu
 	preview      pauseDraft     // completed prefix of this request only, guarded by Runtime.mu
 	audio        AudioStats     // guarded by Runtime.mu
@@ -220,24 +316,39 @@ func (r *Runtime) Reclaim() {
 // from reusing the same worker before the callback runs.
 func (r *Runtime) BindReclaim() func() {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.failedPreview = nil
 	r.recoverable = 0
+	reclaim := r.bindReclaimLocked()
+	return func() { reclaim() }
+}
+
+// BindIdleReclaim never invalidates an active press or its recovery rights.
+// The caller runs the returned function outside the host admission lock.
+// A false result means another owner already retired this generation.
+func (r *Runtime) BindIdleReclaim() func() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.presses != 0 || r.decoding || r.load == nil || r.load.reclaimPending {
+		return nil
+	}
+	return r.bindReclaimLocked()
+}
+
+func (r *Runtime) bindReclaimLocked() func() bool {
 	load := r.load
 	if load != nil {
 		load.reclaimPending = true
 		r.markExitReasonLocked(load, WorkerExitReasonReclaimed)
 	}
-	r.mu.Unlock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			if load != nil && r.load == load {
-				r.releaseWorker(errWorkerReclaimed)
-			}
-		})
+	return func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if load == nil || r.load != load {
+			return false
+		}
+		r.releaseWorker(errWorkerReclaimed)
+		return true
 	}
 }
 
@@ -295,7 +406,7 @@ func (r *Runtime) warm(ctx context.Context, plugin *Plugin, model Recommendation
 		release()
 		return nil
 	}
-	load, created := r.ensureWorker(plugin, model, startupForWarmup, release)
+	load, created := r.ensureWorker(plugin, model, startupForWarmup, release, autoBackend)
 	r.mu.Unlock()
 	if !created {
 		release()
@@ -337,7 +448,7 @@ func (r *Runtime) beginPress(ctx context.Context, plugin *Plugin, model Recommen
 	}
 	r.presses++
 	r.stopIdleTimer()
-	load, created := r.ensureWorker(plugin, model, startupForPress, releaseStartup)
+	load, created := r.ensureWorker(plugin, model, startupForPress, releaseStartup, autoBackend)
 	r.mu.Unlock()
 	if !created {
 		releaseStartup()
@@ -406,7 +517,7 @@ func (r *Runtime) matchingWorker(plugin *Plugin) *workerLoad {
 }
 
 // ensureWorker is called with mu held and may return an existing matching load.
-func (r *Runtime) ensureWorker(plugin *Plugin, model Recommendation, reason startupReason, releaseStartup func()) (*workerLoad, bool) {
+func (r *Runtime) ensureWorker(plugin *Plugin, model Recommendation, reason startupReason, releaseStartup func(), pin backendChoice) (*workerLoad, bool) {
 	if load := r.matchingWorker(plugin); load != nil {
 		return load, false
 	}
@@ -415,6 +526,9 @@ func (r *Runtime) ensureWorker(plugin *Plugin, model Recommendation, reason star
 		cause = errWorkerReclaimed
 	}
 	previous := r.failedPreview
+	if previous != nil && previous.matches(plugin) && r.presses > 0 {
+		pin = previous.worker.backend
+	}
 	r.releaseWorker(cause)
 	base, cancelCause := context.WithCancelCause(context.Background())
 	ctx, timeoutCancel := context.WithTimeout(base, DrainTimeout)
@@ -424,6 +538,7 @@ func (r *Runtime) ensureWorker(plugin *Plugin, model Recommendation, reason star
 	}
 	r.generation++
 	load := &workerLoad{
+		pin:    pin,
 		plugin: plugin, model: model, reason: reason, generation: r.generation, startContext: ctx,
 		cancel: cancel, done: make(chan struct{}), releaseStartup: releaseStartup,
 		exitReason: WorkerExitReasonNone,
@@ -432,12 +547,14 @@ func (r *Runtime) ensureWorker(plugin *Plugin, model Recommendation, reason star
 		previous.successor = load
 	}
 	r.load = load
-	r.launches.Go(func() { r.launch(ctx, load, model) })
+	r.launches.Go(func() { r.launch(ctx, load) })
 	return load, true
 }
 
-func (r *Runtime) launch(ctx context.Context, load *workerLoad, model Recommendation) {
-	load.worker, load.err = r.start(ctx, load.plugin, model, load.reason)
+func (r *Runtime) launch(ctx context.Context, load *workerLoad) {
+	started := time.Now()
+	load.worker, load.err = r.start(ctx, load, r.mlxDirectory(load))
+	load.startup = time.Since(started)
 	releaseStartup := load.releaseStartup
 	load.releaseStartup = nil
 	close(load.done)
@@ -470,21 +587,7 @@ func (r *Runtime) launch(ctx context.Context, load *workerLoad, model Recommenda
 	}
 }
 
-func (r *Runtime) start(ctx context.Context, plugin *Plugin, model Recommendation, reason startupReason) (*modelWorker, error) {
-	if err := plugin.checkAssets(ctx); err != nil {
-		return nil, err
-	}
-	var cmd *exec.Cmd
-	var speechWire bool
-	var err error
-	if r.command != nil {
-		cmd, speechWire, err = r.command(ctx, plugin, model)
-	} else {
-		cmd, speechWire, err = workerCommand(r.resources, plugin, model, reason)
-	}
-	if err != nil {
-		return nil, err
-	}
+func launchReady(ctx context.Context, cmd *exec.Cmd, speechWire bool, modelID string, backend backendChoice) (*modelWorker, error) {
 	if err := contextError(ctx); err != nil {
 		return nil, err
 	}
@@ -493,7 +596,8 @@ func (r *Runtime) start(ctx context.Context, plugin *Plugin, model Recommendatio
 		return nil, fmt.Errorf("local ASR: launch worker: %w", err)
 	}
 	stop := context.AfterFunc(ctx, func() { worker.killFor(exitReasonFor(contextError(ctx))) })
-	err = worker.ready(model.ID)
+	worker.backend = backend
+	err = worker.ready(modelID)
 	stop()
 	if cause := contextError(ctx); cause != nil {
 		err = cause
@@ -524,6 +628,7 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	if cause := contextError(ctx); cause != nil {
 		return "", cause
 	}
+	var timing WorkerTiming
 	preview := request != nil && request.priority == PriorityPreview
 	if preview {
 		// Activity can marshal to the main thread. Never hold the wire
@@ -536,7 +641,9 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 			return "", context.Canceled
 		}
 	} else {
+		queued := time.Now()
 		r.lockFinal(load)
+		timing.Queue = time.Since(queued)
 		load = r.recoverFinal(ctx, load, request)
 	}
 	defer r.unlockRequest(load, preview)
@@ -587,15 +694,20 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	if request != nil {
 		options = request.options
 		if !preview {
-			previewID := request.preview.windowID
-			options.draft = request.takeDraft(load.generation, audio.ReceivedSamples)
+			request.timing.Queue += timing.Queue
+			options.timing = &timing
+			prefix := request.takePreview(load.generation, audio.ReceivedSamples)
+			options.draft = prefix.text
 			short := request.tail.shortSamples != 0
 			options.windowParent = request.takeTailWindow(load.generation, audio.ReceivedSamples)
-			if options.draft != "" {
-				options.windowParent = previewID
+			if prefix.windowID != "" {
+				options.windowParent = prefix.windowID
 			} else if short && options.windowParent != "" {
 				// Collect on the stack until generation and cancellation checks pass.
 				options.tailReceipt = new(ShortTailStats)
+			}
+			if request.audio.ReceivedSamples > 0 && audio.HasNonZeroPCM && audio.ReceivedSamples >= tailWindowSamples && options.tailReceipt == nil {
+				options.windowReceipt = new(AcousticWindowStats)
 			}
 		}
 		request.audio.ReceivedSamples += audio.ReceivedSamples
@@ -624,6 +736,13 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	r.decoding = true
 	r.sequence++
 	id := strconv.FormatUint(r.sequence, 10)
+	var decoderOwner *workerRequest
+	if managedQwenModel(load.model) {
+		decoderOwner, options.decoder = request.decoderLink(id, preview)
+		if preview && decoderOwner != nil && (options.retainWindows || options.prefetch) && load.worker != nil && load.worker.supportsDecoder {
+			options.Prompt, options.LocalContext = decoderOwner.options.Prompt, decoderOwner.options.LocalContext
+		}
+	}
 	if preview && (options.retainWindows || options.prefetch || options.prefetchDraft) {
 		request.windowID = id
 	}
@@ -633,7 +752,7 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	var issued bool
 	var err error
 	if preview {
-		text, issued, err = r.runPreview(ctx, load, id, pcm, request)
+		text, issued, err = r.runPreview(ctx, load, id, pcm, request, options)
 	} else {
 		releaseActivity := r.acquireActivity(activityForDecode)
 		text, issued, err = load.transcribe(ctx, id, pcm, options)
@@ -646,12 +765,29 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.decoding = false
+	if !preview && request != nil {
+		request.timing.ReadyWait += timing.ReadyWait
+		if issued {
+			request.timing.Decode += timing.Decode
+			request.timing.Tail = timing.Decode
+			request.timing.Requests++
+			request.timing.Reviews += timing.Reviews
+			request.timing.Trimmed += timing.Trimmed
+		}
+	}
 	if cause := contextError(ctx); cause != nil {
 		if r.load == load {
 			if !preview {
 				r.releaseWorker(cause)
 			} else if err != nil && !errors.Is(err, ErrWorkerProtocolCancelled) {
 				r.discardPreview(load, cause)
+			}
+		}
+		// Record the fenced cancellation before unlocking the protocol reader.
+		// A confirmed piece cannot be replayed. Only its suffix may restart.
+		if preview && r.failedPreview == load && load.exitReason == WorkerExitReasonContextCancelled {
+			if owner := request.refreshOwner; owner != nil && owner.issued.Load() {
+				owner.retiredTail = load.generation
 			}
 		}
 		r.scheduleIdle()
@@ -687,6 +823,20 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 	if err != nil {
 		return "", err
 	}
+	if decoderOwner != nil && issued {
+		decoderOwner.decoder.add(options.decoder.stats)
+	}
+	if s := options.windowReceipt; s != nil && issued {
+		request.windows.Eligible += s.Eligible
+		request.windows.Parents += s.Parents
+		request.windows.Reported += s.Reported
+		request.windows.Hits += s.Hits
+		request.windows.Reused += s.Reused
+		request.windows.MissEmpty += s.MissEmpty
+		request.windows.MissOwner += s.MissOwner
+		request.windows.MissShort += s.MissShort
+		request.windows.MissFeatures += s.MissFeatures
+	}
 	if s := options.tailReceipt; s != nil && issued {
 		request.shortTail.Parents += s.Parents
 		request.shortTail.Reported += s.Reported
@@ -697,10 +847,13 @@ func (r *Runtime) transcribeRequest(ctx context.Context, pcm []byte, load *worke
 }
 
 func (l *workerLoad) transcribe(ctx context.Context, id string, pcm []byte, options RequestOptions) (string, bool, error) {
+	wait := time.Now()
 	select {
 	case <-ctx.Done():
-		return "", false, contextError(ctx)
 	case <-l.done:
+	}
+	if options.timing != nil {
+		options.timing.ReadyWait = time.Since(wait)
 	}
 	if cause := contextError(ctx); cause != nil {
 		return "", false, cause
@@ -712,7 +865,11 @@ func (l *workerLoad) transcribe(ctx context.Context, id string, pcm []byte, opti
 		return "", false, ErrWorkerExited
 	}
 	stop := context.AfterFunc(ctx, func() { l.worker.killFor(exitReasonFor(contextError(ctx))) })
+	start := time.Now()
 	text, issued, err := l.worker.transcribe(id, pcm, options)
+	if options.timing != nil {
+		options.timing.Decode = time.Since(start)
+	}
 	stop()
 	if cause := contextError(ctx); cause != nil {
 		return "", issued, cause
@@ -804,10 +961,33 @@ func (r *Runtime) workerMetadataLocked(load *workerLoad, request *workerRequest)
 		metadata.ExitReason = WorkerExitReasonNone
 	}
 	if request != nil {
+		metadata.Timing = request.timing
 		metadata.RecoveryFrom = request.recoveryFrom
 		metadata.RequestIssued = request.recoveryFrom != 0 || request.issued.Load()
 		metadata.Audio = request.audio
 		metadata.ShortTail = request.shortTail
+		metadata.Decoder = request.decoder
+		metadata.Windows = request.windows
+	}
+	select {
+	case <-load.done:
+		metadata.Timing.Startup = load.startup
+		if w := load.worker; w != nil && load.err == nil {
+			if w.backend == mlxBackend {
+				metadata.Backend = "mlx"
+			} else if w.backend == bundledBackend {
+				switch load.model.Runtime {
+				case "speech.cpp":
+					metadata.Backend = "gguf"
+					metadata.MLXFallback = load.mlxFallback
+				case "whisper.cpp":
+					metadata.Backend = "whisper"
+				case "sherpa-onnx":
+					metadata.Backend = "sherpa"
+				}
+			}
+		}
+	default:
 	}
 	return metadata
 }
@@ -935,18 +1115,21 @@ func workerCommand(resources string, plugin *Plugin, model Recommendation, reaso
 }
 
 type modelWorker struct {
-	cmd    *exec.Cmd
-	input  *os.File
-	output *os.File
-	lines  *bufio.Scanner
-	done   chan struct{}
-	mu     sync.Mutex
-	err    error
-	reason WorkerExitReason
-	closed bool
+	backend backendChoice
+	cmd     *exec.Cmd
+	input   *os.File
+	output  *os.File
+	lines   *bufio.Scanner
+	done    chan struct{}
+	mu      sync.Mutex
+	err     error
+	reason  WorkerExitReason
+	closed  bool
 
 	supportsPrompt  bool // immutable after ready
+	contextTerms    int
 	supportsDraft   bool
+	supportsDecoder bool
 	supportsWindows bool
 	supportsTail    bool
 	supportsShort   bool
@@ -1058,7 +1241,11 @@ func (w *modelWorker) killReason() WorkerExitReason {
 	return w.reason
 }
 
+var errWorkerInference = errors.New("local ASR: worker inference failed")
+
 type workerResponse struct {
+	Decoder       json.RawMessage `json:"decoder"`
+	Backend       string          `json:"backend"`
 	Type          string          `json:"type"`
 	ID            string          `json:"id"`
 	ModelID       string          `json:"model_id"`
@@ -1066,12 +1253,16 @@ type workerResponse struct {
 	Version       json.RawMessage `json:"version"`
 	Model         json.RawMessage `json:"model"`
 	Defaults      json.RawMessage `json:"defaults"`
+	WindowMiss    json.RawMessage `json:"window_miss"`
+	ReusedWindows json.RawMessage `json:"reused_windows"`
 	DraftChecked  json.RawMessage `json:"draft_checked"`
 	DraftKept     json.RawMessage `json:"draft_kept"`
 	TailDraft     json.RawMessage `json:"tail_draft"`
 	TailPrefetch  json.RawMessage `json:"tail_prefetch"`
+	DecoderPrefix json.RawMessage `json:"decoder_prefix"`
 	PrefixWindows json.RawMessage `json:"prefix_windows"`
 	Text          string          `json:"text"`
+	Plain         *string         `json:"plain"`
 }
 
 func (w *modelWorker) ready(modelID string) error {
@@ -1084,18 +1275,46 @@ func (w *modelWorker) ready(modelID string) error {
 		(w.lines == nil && (string(response.Version) != strconv.Itoa(workerProtocol) || response.ModelID != modelID)) {
 		return errors.New("local ASR: worker could not load the model or has an incompatible protocol")
 	}
-	w.supportsPrompt = w.lines != nil && response.supportsTextOption(modelID, "prompt", true)
-	w.supportsDraft = w.lines != nil && response.supportsTextOption(modelID, "draft", false)
-	w.supportsWindows = w.supportsDraft && string(response.PrefixWindows) == "1"
+	model, matched := response.speechModel(modelID)
+	matched = matched && w.lines != nil
+	w.supportsPrompt = matched && model.supportsTextOption(response, "prompt", true)
+	w.supportsDraft = matched && model.supportsTextOption(response, "draft", false)
+	if w.backend == mlxBackend && (response.Backend != "mlx" || response.ModelID != modelID || !w.supportsPrompt || w.supportsDraft) {
+		return errors.New("local ASR: incompatible MLX worker")
+	}
+	// Window v1 describes complete normalized encoder rows. Text drafts
+	// are a separate decoder capability. Reject a foreign provider label.
+	w.supportsWindows = matched && (response.Backend == "" || w.backend == mlxBackend) && string(response.PrefixWindows) == "1"
+	w.supportsDecoder = w.backend == mlxBackend && w.supportsWindows && string(response.DecoderPrefix) == "1"
+	if w.backend == mlxBackend && w.supportsPrompt {
+		switch modelID {
+		case "qwen3-asr-0-6b":
+			w.contextTerms = 30
+		case "qwen3-asr-1-7b":
+			w.contextTerms = MaxContextTerms
+		}
+	}
 	w.supportsTail = w.supportsWindows && string(response.TailPrefetch) == "1"
-	w.supportsShort = w.supportsTail && string(response.TailDraft) == "1"
+	w.supportsShort = w.supportsDraft && w.supportsTail && string(response.TailDraft) == "1"
 	return nil
 }
 
 // Optional capabilities must never turn a compatible ready into a hard failure.
-func (response workerResponse) supportsTextOption(modelID, name string, steers bool) bool {
+type speechModelInfo struct {
+	Architecture string
+	Size         string `json:"size_label"`
+	Rate         int    `json:"sample_rate"`
+	Options      []struct {
+		Name, Type string
+		Required   *bool
+		Steers     *bool
+		Default    json.RawMessage
+	}
+}
+
+func (response workerResponse) speechModel(modelID string) (model speechModelInfo, ok bool) {
 	if response.ModelID != "" && response.ModelID != modelID {
-		return false
+		return model, false
 	}
 	var size string
 	switch modelID {
@@ -1104,22 +1323,15 @@ func (response workerResponse) supportsTextOption(modelID, name string, steers b
 	case "qwen3-asr-1-7b":
 		size = "1.7B"
 	default:
-		return false
-	}
-	var model struct {
-		Architecture string
-		Size         string `json:"size_label"`
-		Rate         int    `json:"sample_rate"`
-		Options      []struct {
-			Name, Type string
-			Required   *bool
-			Steers     *bool
-			Default    json.RawMessage
-		}
+		return model, false
 	}
 	if json.Unmarshal(response.Model, &model) != nil || model.Architecture != "qwen3-asr" || model.Size != size || model.Rate != SampleRate {
-		return false
+		return model, false
 	}
+	return model, true
+}
+
+func (model speechModelInfo) supportsTextOption(response workerResponse, name string, steers bool) bool {
 	if len(response.Defaults) > 0 {
 		var defaults *struct{ Prompt, Language, Draft json.RawMessage }
 		if json.Unmarshal(response.Defaults, &defaults) != nil || defaults == nil ||
@@ -1174,14 +1386,20 @@ func (w *modelWorker) read() (workerResponse, error) {
 }
 
 func (w *modelWorker) transcribe(id string, pcm []byte, options RequestOptions) (string, bool, error) {
+	// runPreview bypasses this branch. One lease and deadline cover both passes.
+	if !options.prefetch && !options.prefetchDraft && (options.decoder == nil || !options.decoder.preview) {
+		if prompt := w.promptFor(options); prompt != "" {
+			options.review = &finalReview{prompt: prompt, pcm: pcm, timing: options.timing}
+		}
+	}
 	issued, err := w.send(context.Background(), id, pcm, options)
 	if err != nil {
 		return "", issued, fmt.Errorf("local ASR: send PCM: %w", err)
 	}
-	return w.result(id, issued, options.tailReceipt)
+	return w.result(id, issued, options)
 }
 
-func (w *modelWorker) result(id string, issued bool, tail *ShortTailStats) (string, bool, error) {
+func (w *modelWorker) result(id string, issued bool, options RequestOptions) (string, bool, error) {
 	for {
 		response, err := w.read()
 		if err != nil {
@@ -1193,11 +1411,36 @@ func (w *modelWorker) result(id string, issued bool, tail *ShortTailStats) (stri
 		switch response.Type {
 		case "progress":
 			continue
+		case "candidate":
+			if w.backend != mlxBackend || !issued || options.review == nil || options.review.decided {
+				return "", issued, errors.New("local ASR: unexpected review candidate")
+			}
+			if err := options.review.decide(w, id, response.Text); err != nil {
+				return "", issued, err
+			}
+			continue
 		case "end", "result":
-			if tail != nil && issued {
-				tail.record(response)
+			// The replacement worker's negotiated capabilities are published
+			// only after load.done. Count them here, with the matching result.
+			if issued && options.windowReceipt != nil && w.supportsWindows {
+				options.windowReceipt.Eligible++
+				if options.windowParent != "" {
+					options.windowReceipt.record(response.ReusedWindows, response.WindowMiss)
+				}
+			}
+			if d := options.decoder; d != nil && w.supportsDecoder && issued {
+				d.record(response.Decoder)
+			}
+			if issued && options.tailReceipt != nil {
+				options.tailReceipt.record(response)
+			}
+			if review := options.review; review != nil && issued {
+				text, err := review.finish(w, id, response)
+				return text, issued, err
 			}
 			return response.Text, issued, nil
+		case "error":
+			return "", issued, errWorkerInference
 		case "cancelled":
 			return "", issued, ErrWorkerProtocolCancelled
 		default:
@@ -1209,6 +1452,35 @@ func (w *modelWorker) result(id string, issued bool, tail *ShortTailStats) (stri
 func validPrompt(prompt string) bool {
 	return prompt != "" && len(prompt) <= maxPromptBytes && utf8.ValidString(prompt) &&
 		strings.Count(prompt, "\n") < maxPromptTerms && strings.TrimSpace(prompt) != ""
+}
+
+func (w *modelWorker) promptFor(o RequestOptions) string {
+	if !w.supportsPrompt {
+		return ""
+	}
+	if w.contextTerms > 0 && o.LocalContext != "" {
+		text := o.LocalContext
+		if len(text) > 4*MaxContextChars || !utf8.ValidString(text) || utf8.RuneCountInString(text) > MaxContextChars || strings.Contains(text, "<|") {
+			return ""
+		}
+		// Truncate only between whole entries, keeping the frozen order.
+		cursor := 0
+		for i := 0; i < w.contextTerms; i++ {
+			part, _, more := strings.Cut(text[cursor:], "\n")
+			if strings.TrimSpace(part) == "" {
+				return ""
+			}
+			cursor += len(part)
+			if !more || i+1 == w.contextTerms {
+				return text[:cursor]
+			}
+			cursor++
+		}
+	}
+	if validPrompt(o.Prompt) && !strings.Contains(o.Prompt, "<|") {
+		return o.Prompt
+	}
+	return ""
 }
 
 func (w *modelWorker) send(ctx context.Context, id string, pcm []byte, options RequestOptions) (bool, error) {
@@ -1232,8 +1504,15 @@ func (w *modelWorker) send(ctx context.Context, id string, pcm []byte, options R
 			}
 		}
 		message := map[string]any{"type": "transcribe", "id": id, "sample_rate": SampleRate}
-		if w.supportsWindows && options.Prompt == "" {
-			if options.prefetchDraft && w.supportsShort {
+		if d := options.decoder; d != nil && w.supportsDecoder {
+			message["decode_owner"] = d.key
+			if d.preview {
+				message["preview"] = true
+			}
+		}
+		preview := options.decoder != nil && options.decoder.preview && w.supportsDecoder
+		if w.supportsWindows && (!options.prompted() || preview) {
+			if options.prefetchDraft && w.supportsShort && !options.prompted() {
 				message["prefetch_draft"] = true
 			} else if options.prefetch && w.supportsTail {
 				message["prefetch"] = true
@@ -1241,13 +1520,24 @@ func (w *modelWorker) send(ctx context.Context, id string, pcm []byte, options R
 			if options.retainWindows {
 				message["retain_windows"] = true
 			}
-			if options.windowParent != "" {
-				message["window_parent"] = options.windowParent
-			}
 		}
-		if w.supportsPrompt && validPrompt(options.Prompt) {
-			message["prompt"] = options.Prompt
-		} else if w.supportsDraft && options.draft != "" {
+		// A text prompt changes decoding, never the encoder input. Prompted
+		// requests can borrow complete acoustic rows but not speculative text.
+		if w.supportsWindows && options.windowParent != "" && (!options.prompted() || len(pcm)/2 >= tailWindowSamples) {
+			message["window_parent"] = options.windowParent
+		}
+		if prompt := w.promptFor(options); prompt != "" {
+			switch {
+			case !preview || (options.prefetch && w.supportsTail):
+				message["prompt"] = prompt
+				if options.review != nil && w.backend == mlxBackend {
+					message["review_echo"] = true
+				}
+			case options.retainWindows && w.supportsWindows:
+				// Keep captions independent. Only the idle Final pass uses this hint.
+				message["final_prompt"] = prompt
+			}
+		} else if !options.prompted() && w.supportsDraft && options.draft != "" {
 			message["draft"] = options.draft
 		}
 		if ctx.Err() != nil {

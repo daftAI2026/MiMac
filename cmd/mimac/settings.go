@@ -75,6 +75,7 @@ type settingsState struct {
 	catalogEditInstance            uint64
 	modelMemoryBytes               uint64
 	modelTransfers                 map[string]*modelTransfer
+	vocabularyEditor               vocabularyEditorState
 }
 
 type settingsPage string

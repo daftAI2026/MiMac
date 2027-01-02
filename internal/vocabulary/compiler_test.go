@@ -178,3 +178,30 @@ func TestEmptyFastPath(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalContextBoundaries(t *testing.T) {
+	ignored := hint("skip", "私有别名")
+	ignored.Hint = false
+	v := &PressView{entries: []Entry{ignored, hint("a", "两字"), hint("b", " A  B "), hint("c", "a b"), hint("d", "<|audio_pad|>"), hint("e", "尾")}}
+	for _, tc := range []struct {
+		terms, chars int
+		want         string
+	}{
+		{0, 10, ""}, {4, 0, ""}, {1, 5, "两字"}, {4, 5, "两字"}, {2, 6, "两字\nA B"}, {4, 8, "两字\nA B\n尾"},
+	} {
+		if got := CompileLocalContext(v, tc.terms, tc.chars); got != tc.want {
+			t.Errorf("%+v got %q", tc, got)
+		}
+	}
+	doc, err := ParseDocument([]byte(example))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := CompileLocalContext(publish(doc, nil)["project:demo"], 500, 8000); got != "Clove Code\nNode.js\n林知远" {
+		t.Fatalf("scope or priority lost: %q", got)
+	}
+	doc.Enabled = false
+	if got := CompileLocalContext(publish(doc, nil)["project:demo"], 500, 8000); got != "" {
+		t.Fatal("disabled vocabulary leaked")
+	}
+}

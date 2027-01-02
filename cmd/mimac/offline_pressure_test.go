@@ -88,6 +88,7 @@ func TestOfflinePressureDuringCapture(t *testing.T) {
 			tool.snapshot = discoverLocalSelection(t.Context(), &tool.recognitionConfig)
 			cfg := audioRouteConfig{recognitionConfig: tool.recognitionConfig, Generation: 12, AppPath: tool.snapshot.AppPath}
 			t.Cleanup(hostOffline.shutdown)
+			t.Cleanup(func() { hostOffline.pressure(memorypressure.Normal, "") })
 			f := newMicFixture(t, tool)
 			f.preferencesState.value.KeepDictationAudio = true
 			route, _, err := localRecognition(cfg, f.target, nil, nil)
@@ -187,7 +188,7 @@ func TestOfflinePressureDuringCapture(t *testing.T) {
 			if mode != "worker_exited" {
 				line, err := os.ReadFile(path)
 				testutil.NoError(t, err)
-				expected := "stage=warn result=reclaim_idle"
+				expected := "stage=warn result=deferred"
 				if mode == "critical" {
 					expected = "stage=critical result=pressure_critical"
 				}
@@ -289,6 +290,16 @@ func TestOfflineTracePrioritizesSpecificCauses(t *testing.T) {
 	}
 }
 
+func TestAcousticWindowTraceCounters(t *testing.T) {
+	r := recognitionFinalReceipt{worker: localasr.WorkerMetadata{Generation: 1, RequestIssued: true}}
+	if got := r.fields(); !strings.Contains(got, " window_eligible=0 window_parents=0 window_reported=0 window_hits=0 window_reused=0 ") {
+		t.Fatalf("missing separate window counters: %s", got)
+	}
+	r.worker.Windows = localasr.AcousticWindowStats{Eligible: 11, Parents: 11, Reported: 11, Hits: 1, Reused: 1, MissEmpty: 1, MissOwner: 2, MissShort: 3, MissFeatures: 4}
+	if got := r.fields(); !strings.Contains(got, " window_miss_empty=1 window_miss_owner=2 window_miss_short=3 window_miss_features=4 ") {
+		t.Fatalf("window miss breakdown lost: %s", got)
+	}
+}
 func TestShortTailTraceCounters(t *testing.T) {
 	m := localasr.WorkerMetadata{Generation: 1, RequestIssued: true, Audio: localasr.AudioStats{ReceivedSamples: 384000, HasNonZeroPCM: true},
 		ShortTail: localasr.ShortTailStats{Parents: 2, Reported: 1, Checked: 8, Kept: 7}}
@@ -299,4 +310,110 @@ func TestShortTailTraceCounters(t *testing.T) {
 	if strings.Contains(workerTraceFields(m), "tail_") {
 		t.Fatal("tail evidence outside successful local completion")
 	}
+}
+
+func TestPressureWarmAdmissionAndNormal(t *testing.T) {
+	for _, level := range []memorypressure.Level{memorypressure.Warning, memorypressure.Critical} {
+		var a offlineExecution
+		// A pressure event can arrive even before a device has a route.
+		a.pressure(level, "")
+		r := localasr.NewRuntime(t.TempDir(), nil)
+		if !a.attach(r) {
+			t.Fatal("attach")
+		}
+		defer r.Close()
+		if l, err := a.acquire(t.Context(), offlineWarm); l != nil || !errors.Is(err, errOfflineBusy) {
+			if l != nil {
+				l.release()
+			}
+			t.Errorf("pressure %d admitted new warmup", level)
+		}
+		for _, kind := range []offlineUse{offlineManual, offlineLive} {
+			l, err := a.acquire(t.Context(), kind)
+			testutil.NoError(t, err)
+			a.pressure(memorypressure.Warning, "")
+			if l.ctx.Err() != nil {
+				t.Fatal("warning canceled explicit work")
+			}
+			l.release()
+		}
+		a.pressure(memorypressure.Normal, "")
+		warm, err := a.acquire(t.Context(), offlineWarm)
+		testutil.NoError(t, err)
+		a.pressure(memorypressure.Warning, "")
+		if warm.ctx.Err() == nil {
+			t.Error("queued or starting warmup survived warning")
+		}
+		warm.release()
+	}
+}
+
+func TestWarningDeferAndRecovery(t *testing.T) {
+	var a offlineExecution
+	r := localasr.NewRuntime(t.TempDir(), nil)
+	defer r.Close()
+	if !a.attach(r) {
+		t.Fatal("attach")
+	}
+	path := filepath.Join(t.TempDir(), "warning.log")
+	l, err := a.acquire(t.Context(), offlineLive)
+	testutil.NoError(t, err)
+	a.pressure(memorypressure.Warning, path)
+	a.pressure(memorypressure.Normal, path)
+	l.release()
+	l.release()
+	b, err := os.ReadFile(path)
+	testutil.NoError(t, err)
+	if !strings.Contains(string(b), "stage=warn result=deferred") || !strings.Contains(string(b), "stage=normal result=warm_allowed") || strings.Contains(string(b), "stage=idle ") {
+		t.Fatalf("missing or stale warning action: %s", b)
+	}
+}
+
+func TestWorkerTraceTimingUnits(t *testing.T) {
+	got := workerTraceFields(localasr.WorkerMetadata{Generation: 2, Timing: localasr.WorkerTiming{
+		Startup: time.Second, Queue: 5 * time.Millisecond, ReadyWait: 19 * time.Millisecond, Decode: 2005 * time.Millisecond, Tail: 22 * time.Millisecond, Requests: 3,
+	}})
+	if !strings.HasSuffix(got, " worker_start_ms=1000 worker_queue_ms=5 worker_ready_wait_ms=19 worker_decode_ms=2005 worker_tail_ms=22 worker_requests=3") {
+		t.Fatal(got)
+	}
+}
+
+func TestWarningYieldsToWaitingLiveAndChecksLastRelease(t *testing.T) {
+	var a offlineExecution
+	r := localasr.NewRuntime(t.TempDir(), nil)
+	defer r.Close()
+	if !a.attach(r) {
+		t.Fatal("attach")
+	}
+	path := filepath.Join(t.TempDir(), "pressure.log")
+	warm, err := a.acquire(t.Context(), offlineWarm)
+	testutil.NoError(t, err)
+	done := make(chan *offlineLease, 1)
+	go func() {
+		live, _ := a.acquire(t.Context(), offlineLive)
+		done <- live
+	}()
+	waitHostSignal(t, warm.ctx.Done())
+	a.pressure(memorypressure.Warning, path)
+	warm.release()
+	var live *offlineLease
+	select {
+	case live = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("live admission stalled")
+	}
+	if live == nil || live.ctx.Err() != nil {
+		t.Fatal("live lost to warning")
+	}
+	live.release()
+	waitMic(t, func() bool {
+		b, err := os.ReadFile(path)
+		return err == nil && strings.Contains(string(b), "stage=idle result=no_eligible_worker")
+	})
+	b, err := os.ReadFile(path)
+	testutil.NoError(t, err)
+	if strings.Count(string(b), "stage=idle ") != 1 || !strings.Contains(string(b), "stage=warn result=warm_cancel_requested") {
+		t.Fatalf("bad handoff %s", b)
+	}
+	a.pressure(memorypressure.Normal, "")
 }

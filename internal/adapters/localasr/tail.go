@@ -8,6 +8,41 @@ import (
 	"strconv"
 )
 
+// AcousticWindowStats counts successful foreground requests after a cut.
+// Eligible is the number with enough audio for a complete window, Parents
+// is the subset sent with a long-window reference. Only an explicit worker
+// count can distinguish a miss from an unknown result. One hit may reuse
+// more than one window. Never include speculative short-token handoffs.
+type AcousticWindowStats struct {
+	Eligible, Parents, Reported, Hits, Reused uint64
+	// Unattributed misses (including legacy workers) stay outside these counters.
+	MissEmpty, MissOwner, MissShort, MissFeatures uint64
+}
+
+func (s *AcousticWindowStats) record(raw, reason []byte) {
+	s.Parents++
+	n, err := strconv.ParseUint(string(raw), 10, 32)
+	if err != nil {
+		return
+	}
+	s.Reported++
+	if n > 0 {
+		s.Hits++
+		s.Reused += n
+		return
+	}
+	switch string(reason) {
+	case `"empty"`:
+		s.MissEmpty++
+	case `"owner"`:
+		s.MissOwner++
+	case `"short"`:
+		s.MissShort++
+	case `"features"`:
+		s.MissFeatures++
+	}
+}
+
 // ShortTailStats counts successful foreground handoffs within one press.
 // Reported distinguishes an explicit zero from absent or unusable counters.
 // Only the worker can confirm that a token was verified or accepted.
@@ -46,12 +81,12 @@ func (r *workerRequest) takeTailWindow(generation uint64, samples int) string {
 	required := tailWindowSamples
 	if w.shortSamples != 0 {
 		required = w.shortSamples
-		if required < shortTailMinSamples || required >= tailWindowSamples {
+		if r.options.prompted() || required < shortTailMinSamples || required >= tailWindowSamples {
 			return ""
 		}
 	}
 	if w.start <= 0 || w.start != int64(r.audio.ReceivedSamples) || w.generation != generation ||
-		r.options.Prompt != "" || samples < required {
+		samples < required {
 		return ""
 	}
 	return w.id
@@ -100,6 +135,11 @@ func (s *continuousSink) trackTailSample(v int16, end int, earliestGapEnd int64)
 // useful prefix as soon as the worker is free. Continuous speech also gets
 // one opportunity, without requiring a pause or arming a timer at Stop.
 func (s *continuousSink) tailDueLocked() bool {
+	// An optional hint must never cancel a display request. The next audio
+	// write will recheck, and an aligned caption can provide the window.
+	if s.caption != nil && s.caption.cancel != nil {
+		return false
+	}
 	// Ordinary live dictation needs no pause detector for the first complete
 	// window. Never spend a hint on recordings, backlog or a released press.
 	if !s.earlyEnabled {
@@ -112,7 +152,7 @@ func (s *continuousSink) tailDueLocked() bool {
 	}
 	samples := len(s.pending) / 2
 	if samples < tailWindowSamples {
-		if samples < shortTailMinSamples || s.coveredSamples <= s.attemptedShort || s.acceptedSamples <= s.pieceClaim {
+		if (s.request != nil && s.request.options.prompted()) || samples < shortTailMinSamples || s.coveredSamples <= s.attemptedShort || s.acceptedSamples <= s.pieceClaim {
 			return false
 		}
 		if s.shortEnd != 0 || s.tailDetector.armed {
@@ -122,7 +162,13 @@ func (s *continuousSink) tailDueLocked() bool {
 		return s.tailDetector.peak > 0 && s.tailDetector.quiet == 0 &&
 			s.acceptedSamples-s.pieceClaim >= continuousHintInterval
 	}
-	// Full acoustic windows still require a fresh pause after the window.
+	// During continuous speech a complete window needs no second pause.
+	// On a new write, let a due aligned caption provide the window. At
+	// piece completion the consumer still owns the idle worker and the
+	// display cannot start yet. Lend that prefix before handing it back.
+	if s.planning != nil && s.tailDetector.peak > 0 && s.tailDetector.quiet == 0 {
+		return s.running != nil || s.caption == nil || s.caption.next == 0 || s.acceptedSamples < s.caption.next
+	}
 	quietStart := samples - s.tailDetector.quiet*pauseFrameSamples - s.tailDetector.frame
 	return s.tailDetector.armed && quietStart >= tailWindowSamples
 }
@@ -134,12 +180,13 @@ func (r *Runtime) prefetchTail(ctx context.Context, load *workerLoad, owner *wor
 	req, err := r.previewRequestLocked(ctx, load, maxPreviewGrace)
 	samples := len(pcm) / 2
 	short := samples < tailWindowSamples
-	if err != nil || !load.worker.supportsTail || (short && (!load.worker.supportsShort || samples < shortTailMinSamples)) ||
+	if err != nil || !load.worker.supportsTail || (short && (owner.options.prompted() || !load.worker.supportsShort || samples < shortTailMinSamples)) ||
 		!owner.issued.Load() ||
-		start != int64(owner.audio.ReceivedSamples) || owner.options.Prompt != "" {
+		start != int64(owner.audio.ReceivedSamples) {
 		r.mu.Unlock()
 		return
 	}
+	req.refreshOwner = owner
 	req.options.prefetch = !short
 	req.options.prefetchDraft = short
 	r.mu.Unlock()
